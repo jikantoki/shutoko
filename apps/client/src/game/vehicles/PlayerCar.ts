@@ -1,0 +1,296 @@
+/**
+ * プレイヤーの車。物理エンジンは使わず、アーケード寄りの簡易モデルで動かす。
+ *
+ * - アクセル・ブレーキ・空気抵抗・坂道
+ * - ハンドルは速度が上がるほど切れ角を小さく
+ * - タイヤのグリップを超えると曲がりきれない（アンダーステア）
+ * - 横滑りは少しずつ収まる。サイドブレーキ中は滑りやすい（ドリフト）
+ * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
+ */
+import * as THREE from 'three'
+import type { Edge, Plate } from '@shutoko/shared'
+import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
+import { buildCar, createLightsMaterial } from './CarFactory.ts'
+import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import type { InputState } from '../input/Input.ts'
+
+export interface Obstacle {
+  x: number
+  y: number
+  z: number
+  /** 向き（進行方向の単位ベクトル） */
+  dx: number
+  dz: number
+  len: number
+  width: number
+}
+
+const WHEELBASE = 2.7
+const MAX_SPEED = 75 // m/s（270km/h）
+const GRAVITY = 9.8
+
+export class PlayerCar {
+  readonly object = new THREE.Group()
+  readonly position = new THREE.Vector3()
+  /** 向き。前方 = (cos h, 0, -sin h) */
+  heading = 0
+  vx = 0
+  vz = 0
+  vy = 0
+  steer = 0
+  /** 前向きの速度（m/s） */
+  speed = 0
+  /** 今いる道路 */
+  edge: Edge | null = null
+  /** 今いる道路の上での位置（MOB に避けてもらうためにサーバーへ送る） */
+  hit: RoadHit | null = null
+  braking = false
+  crashed = 0
+  private bodyMat: THREE.MeshStandardMaterial
+  private lightsMat: THREE.MeshBasicMaterial
+  private body: THREE.Mesh
+  private plates: THREE.Mesh[] = []
+  private pitch = 0
+  private roll = 0
+  private lastRoadDir: [number, number] = [1, 0]
+  private lastLateral = 0
+
+  constructor(
+    private index: RoadIndex,
+    color: string,
+    plate: Plate,
+  ) {
+    const car = buildCar(0)
+    this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
+    this.bodyMat.color.set(color)
+    this.body = new THREE.Mesh(car.body, this.bodyMat)
+    this.lightsMat = createLightsMaterial()
+    this.object.add(this.body, new THREE.Mesh(car.lights, this.lightsMat))
+    // 前照灯が路面を照らす（ライト1つだけなので軽い）
+    const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
+    head.position.set(2.2, 0.8, 0)
+    head.target.position.set(20, -0.5, 0)
+    this.object.add(head, head.target)
+    this.setPlate(plate)
+  }
+
+  setColor(color: string): void {
+    this.bodyMat.color.set(color)
+  }
+
+  setPlate(plate: Plate): void {
+    for (const p of this.plates) {
+      this.object.remove(p)
+      ;(p.material as THREE.MeshBasicMaterial).map?.dispose()
+    }
+    const tex = plateTexture(plate)
+    const front = createPlateMesh(tex)
+    front.position.set(4.7 / 2 + 0.06, 0.5, 0)
+    front.rotation.y = Math.PI / 2
+    const rear = createPlateMesh(tex)
+    rear.position.set(-4.7 / 2 - 0.06, 0.58, 0)
+    rear.rotation.y = -Math.PI / 2
+    this.plates = [front, rear]
+    this.object.add(front, rear)
+  }
+
+  /** 道路のエッジ上に置く */
+  placeOn(edge: Edge, s: number, lateral: number): void {
+    const i = edge.segmentAt(s)
+    const dx = edge.xs[i + 1] - edge.xs[i]
+    const dz = edge.zs[i + 1] - edge.zs[i]
+    const len = Math.hypot(dx, dz) || 1
+    const t = (s - edge.cum[i]) / len
+    const ux = dx / len, uz = dz / len
+    this.position.set(
+      edge.xs[i] + dx * t - uz * lateral,
+      edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * t,
+      edge.zs[i] + dz * t + ux * lateral,
+    )
+    this.heading = Math.atan2(-uz, ux)
+    this.vx = this.vz = this.vy = 0
+    this.speed = 0
+    this.edge = edge
+    this.syncObject()
+  }
+
+  /** 一番近い道路に戻す（R キー） */
+  reset(): void {
+    const hit = this.index.query(this.position.x, this.position.z, this.position.y, 50, 30)
+    if (hit) this.placeOn(hit.edge, hit.s, 0)
+  }
+
+  get forwardX(): number {
+    return Math.cos(this.heading)
+  }
+
+  get forwardZ(): number {
+    return -Math.sin(this.heading)
+  }
+
+  update(dt: number, input: InputState, obstacles: Obstacle[]): void {
+    const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
+    const rx = -fz, rz = fx
+    let vf = this.vx * fx + this.vz * fz
+    let vl = this.vx * rx + this.vz * rz
+
+    // ---- ハンドル ----
+    const maxSteer = 0.6 / (1 + Math.abs(vf) / 14)
+    const target = -input.steer * maxSteer
+    const rate = input.analog ? 8 : 2.6
+    this.steer += Math.max(-rate * dt, Math.min(rate * dt, target - this.steer))
+
+    // ---- 加減速 ----
+    let acc = 0
+    if (input.throttle > 0) {
+      const r = Math.max(0, vf) / MAX_SPEED
+      acc += input.throttle * (vf < 0 ? 9 : 7.5 * (1 - r * r) + 1.2 * (1 - r))
+    }
+    this.braking = false
+    if (input.brake > 0) {
+      if (vf > 0.5) {
+        acc -= input.brake * 11
+        this.braking = true
+      } else if (vf > -14) {
+        acc -= input.brake * 4 // バック
+      }
+    }
+    // 空気抵抗・転がり抵抗
+    acc -= 0.00042 * vf * Math.abs(vf)
+    if (Math.abs(vf) > 0.1) acc -= 0.15 * Math.sign(vf)
+    // 坂道
+    acc -= GRAVITY * Math.sin(this.pitch)
+    vf += acc * dt
+    if (input.throttle === 0 && input.brake === 0 && Math.abs(vf) < 0.3) vf = 0
+    if (input.handbrake) vf *= Math.exp(-0.6 * dt)
+
+    // ---- 曲がる ----
+    let yawRate = (vf * Math.tan(this.steer)) / WHEELBASE
+    const grip = input.handbrake ? 5 : 10
+    if (Math.abs(yawRate * vf) > grip) yawRate = (Math.sign(yawRate) * grip) / Math.max(Math.abs(vf), 0.1)
+    this.heading += yawRate * dt
+
+    // 向きが変わった分、速度は横向きの成分になる → タイヤのグリップで少しずつ消える
+    const nfx = Math.cos(this.heading), nfz = -Math.sin(this.heading)
+    const nrx = -nfz, nrz = nfx
+    const wx = fx * vf + rx * vl
+    const wz = fz * vf + rz * vl
+    vf = wx * nfx + wz * nfz
+    vl = wx * nrx + wz * nrz
+    vl *= Math.exp(-(input.handbrake ? 1.3 : 8) * dt)
+    this.vx = nfx * vf + nrx * vl
+    this.vz = nfz * vf + nrz * vl
+    this.speed = vf
+
+    // ---- 移動と路面 ----
+    const px = this.position.x, pz = this.position.z
+    const nx = px + this.vx * dt
+    const nz = pz + this.vz * dt
+    const y = this.position.y
+    const hit = this.index.query(nx, nz, y, 2.5)
+    this.hit = hit
+    if (hit) {
+      this.edge = hit.edge
+      this.lastRoadDir = [hit.dx, hit.dz]
+      this.lastLateral = hit.lateral
+      this.position.x = nx
+      this.position.z = nz
+      this.followGround(hit.y, dt)
+    } else if (y > 1.2 || y < -1.2) {
+      // 高架・トンネル・掘割の外 = 壁。道路の向きに沿った速度だけ残して跳ね返す
+      const [dx, dz] = this.lastRoadDir
+      const along = this.vx * dx + this.vz * dz
+      this.vx = dx * along * 0.7
+      this.vz = dz * along * 0.7
+      this.crashed = 0.4
+      // 壁から少し内側へ押し戻す（カーブの外側で壁に張り付いたままにならないように）
+      const inward = -Math.sign(this.lastLateral || 1) * 0.12
+      this.position.x += -dz * inward
+      this.position.z += dx * inward
+      // 向きも少し道路に沿わせる
+      const roadHeading = Math.atan2(-dz, dx) + (along < 0 ? Math.PI : 0)
+      let d = roadHeading - this.heading
+      d = Math.atan2(Math.sin(d), Math.cos(d))
+      this.heading += d * 0.3
+    } else {
+      // 地上の道路の外（空き地など）は地面を走れる
+      this.edge = null
+      this.hit = null
+      this.position.x = nx
+      this.position.z = nz
+      this.followGround(0, dt)
+    }
+
+    this.collide(obstacles)
+    this.crashed = Math.max(0, this.crashed - dt)
+
+    // 見た目用の傾き（前後の路面の高さの差）
+    const ahead = this.index.query(this.position.x + nfx * 1.4, this.position.z + nfz * 1.4, this.position.y, 1.5)
+    const behind = this.index.query(this.position.x - nfx * 1.4, this.position.z - nfz * 1.4, this.position.y, 1.5)
+    const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 2.8) : 0
+    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 8)
+    const targetRoll = Math.max(-0.06, Math.min(0.06, yawRate * vf * 0.006))
+    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 5)
+
+    this.syncObject()
+  }
+
+  private followGround(groundY: number, dt: number): void {
+    const y = this.position.y
+    if (groundY >= y - 0.05) {
+      this.position.y = groundY
+      this.vy = 0
+    } else {
+      // 下り坂・段差では重力で落ちる
+      this.vy -= GRAVITY * dt
+      this.position.y = Math.max(groundY, y + this.vy * dt)
+      if (this.position.y === groundY) this.vy = 0
+    }
+  }
+
+  /** MOB との接触（円で近似） */
+  private collide(obs: Obstacle[]): void {
+    const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
+    const p = this.position
+    for (const o of obs) {
+      if (Math.abs(o.y - p.y) > 2) continue
+      const cdx = o.x - p.x, cdz = o.z - p.z
+      if (cdx * cdx + cdz * cdz > 144) continue
+      // 自分（前・中・後）と相手（長さに沿って数個）の円どうし
+      const myR = 1.0
+      const theirR = o.width / 2
+      const steps = Math.max(1, Math.round(o.len / 2))
+      for (let a = -1; a <= 1; a++) {
+        const ax = p.x + fx * a * 1.5, az = p.z + fz * a * 1.5
+        for (let b = 0; b <= steps; b++) {
+          const t = (b / steps - 0.5) * (o.len - theirR * 2)
+          const bx = o.x + o.dx * t, bz = o.z + o.dz * t
+          const dx = ax - bx, dz = az - bz
+          const d = Math.hypot(dx, dz)
+          const min = myR + theirR
+          if (d < min && d > 1e-3) {
+            const nx = dx / d, nz = dz / d
+            const push = min - d
+            p.x += nx * push
+            p.z += nz * push
+            const vn = this.vx * nx + this.vz * nz
+            if (vn < 0) {
+              this.vx -= nx * vn * 1.4
+              this.vz -= nz * vn * 1.4
+              this.vx *= 0.85
+              this.vz *= 0.85
+              this.crashed = 0.3
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private syncObject(): void {
+    this.object.position.copy(this.position)
+    this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
+    // ブレーキランプ
+    this.lightsMat.color.setScalar(this.braking ? 1.6 : 1)
+  }
+}

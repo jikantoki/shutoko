@@ -1,0 +1,21 @@
+{
+  "name": "@shutoko/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "首都高ドライブのゲームサーバー（MOBの交通シミュレーション＋プレイヤー同期）",
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "start": "node src/index.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@shutoko/shared": "*",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "typescript": "~5.9.3"
+  }
+}

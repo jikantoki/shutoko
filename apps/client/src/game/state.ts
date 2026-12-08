@@ -1,0 +1,84 @@
+/**
+ * 画面（Vue）とゲーム本体をつなぐ状態。
+ *
+ * - hud: ゲームが 4回/秒 ぐらいで書き込み、Vue が表示する
+ * - settings: Vue の設定画面が書き込み、ゲームが読む（localStorage に保存）
+ *
+ * Three.js のオブジェクトはここに入れない（Vue が中身を監視して重くなるため）。
+ */
+import { reactive, watch } from 'vue'
+import { DEFAULT_PLATE, sanitizePlate, type Plate } from '@shutoko/shared'
+import type { QualityLevel } from './quality.ts'
+
+export const hud = reactive({
+  loading: '準備中…',
+  speedKmh: 0,
+  gear: 'D',
+  limit: 0,
+  roadName: '',
+  overSpeed: false,
+  violations: 0,
+  fps: 0,
+  drawCalls: 0,
+  triangles: 0,
+  mobVisible: 0,
+  mobTotal: 0,
+  buildings: 0,
+  mode: 'offline' as 'online' | 'offline' | 'connecting',
+  players: 0,
+  camera: 'chase' as 'chase' | 'far' | 'hood',
+})
+
+export interface Settings {
+  quality: QualityLevel
+  /** 例: ws://192.168.1.10:8787 。空ならオフライン（1人用） */
+  serverUrl: string
+  /** オフライン時の MOB 台数 */
+  offlineTraffic: number
+  plate: Plate
+  carColor: string
+  showStats: boolean
+}
+
+const KEY = 'shutoko.settings.v1'
+
+function defaultServerUrl(): string {
+  // サーバーから配信されている（http/https で開いている）なら、同じサーバーにつなぐ
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
+    if (location.port === '5173') return '' // vite の開発サーバー
+    return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
+  }
+  return ''
+}
+
+function load(): Settings {
+  const base: Settings = {
+    quality: 'mid',
+    serverUrl: defaultServerUrl(),
+    offlineTraffic: 1500,
+    plate: { ...DEFAULT_PLATE },
+    carColor: '#c8102e',
+    showStats: true,
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
+    if (saved) return { ...base, ...saved, plate: sanitizePlate(saved.plate ?? base.plate) }
+  } catch {
+    // localStorage が使えない環境でもそのまま動かす
+  }
+  return base
+}
+
+export const settings = reactive<Settings>(load())
+
+watch(
+  settings,
+  (s) => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(s))
+    } catch {
+      // 保存できなくても遊べるようにする
+    }
+  },
+  { deep: true },
+)

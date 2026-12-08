@@ -1,0 +1,15 @@
+# 作業用（PLATEAU・OSMの元データや一時ファイル）
+work/
+
+# 依存パッケージ・ビルド成果物
+node_modules/
+dist/
+apps/client/release/
+
+# 変換ツールが生成するデータ（npm run data で作り直せる）
+apps/client/public/data/
+
+# ログ・OS
+*.log
+.DS_Store
+Thumbs.db

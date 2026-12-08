@@ -1,0 +1,54 @@
+/**
+ * 画質プリセット。Android は「低〜中」、Windows は「高」を想定。
+ */
+export type QualityLevel = 'low' | 'mid' | 'high'
+
+export interface QualityPreset {
+  label: string
+  /** 画面の解像度の倍率（1 = そのまま） */
+  pixelRatio: number
+  /** 光のにじみ（ブルーム） */
+  bloom: boolean
+  /** 建物を読み込む半径（m） */
+  buildingRadius: number
+  /** 道路パーツを表示する半径（m） */
+  roadRadius: number
+  /** 描画する最大距離（霧で隠す） */
+  viewDistance: number
+  /** 路面の光だまり */
+  lightPools: boolean
+  antialias: boolean
+}
+
+export const QUALITY: Record<QualityLevel, QualityPreset> = {
+  low: {
+    label: '低',
+    pixelRatio: 0.75,
+    bloom: false,
+    buildingRadius: 900,
+    roadRadius: 1200,
+    viewDistance: 1300,
+    lightPools: false,
+    antialias: false,
+  },
+  mid: {
+    label: '中',
+    pixelRatio: 1,
+    bloom: true,
+    buildingRadius: 1500,
+    roadRadius: 1800,
+    viewDistance: 2000,
+    lightPools: true,
+    antialias: false,
+  },
+  high: {
+    label: '高',
+    pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
+    bloom: true,
+    buildingRadius: 2500,
+    roadRadius: 2800,
+    viewDistance: 3000,
+    lightPools: true,
+    antialias: true,
+  },
+}

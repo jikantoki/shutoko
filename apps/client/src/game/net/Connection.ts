@@ -1,0 +1,116 @@
+/**
+ * 交通データ・プレイヤー情報の入手先。
+ *
+ * - RemoteConnection: 自宅サーバー（Docker）に WebSocket でつなぐ（マルチプレイ）
+ * - LocalConnection : ブラウザ内の Web Worker でシミュレーション（オフライン・1人用）
+ *
+ * どちらも同じ形で使えるようにしてある。
+ */
+import { decodeTraffic, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
+
+export interface Connection {
+  readonly mode: 'online' | 'offline'
+  onTraffic: (snap: TrafficSnapshot) => void
+  onPlayers: (list: RemotePlayer[]) => void
+  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
+  sendState(s: PlayerState): void
+  sendPlate(plate: Plate, color: string): void
+  setTrafficCount(n: number): void
+  close(): void
+}
+
+export class RemoteConnection implements Connection {
+  readonly mode = 'online' as const
+  onTraffic: (snap: TrafficSnapshot) => void = () => {}
+  onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  private ws: WebSocket | null = null
+  private closed = false
+  private retry = 0
+
+  constructor(
+    private url: string,
+    private plate: Plate,
+    private color: string,
+  ) {
+    this.open()
+  }
+
+  private open(): void {
+    this.onStatus('connecting')
+    const ws = new WebSocket(this.url)
+    ws.binaryType = 'arraybuffer'
+    this.ws = ws
+    ws.onopen = () => {
+      this.retry = 0
+      ws.send(JSON.stringify({ t: 'hello', plate: this.plate, color: this.color }))
+    }
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        this.onTraffic(decodeTraffic(ev.data))
+        return
+      }
+      const msg = JSON.parse(ev.data as string) as ServerMessage
+      if (msg.t === 'welcome') this.onStatus('online', msg.id)
+      else if (msg.t === 'players') this.onPlayers(msg.list)
+    }
+    ws.onclose = () => {
+      if (this.closed) return
+      this.onStatus('connecting')
+      // つながらないときは少しずつ間隔をあけて再接続
+      const wait = Math.min(10000, 1000 * 2 ** this.retry++)
+      setTimeout(() => !this.closed && this.open(), wait)
+    }
+  }
+
+  sendState(s: PlayerState): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'state', s }))
+  }
+
+  sendPlate(plate: Plate, color: string): void {
+    this.plate = plate
+    this.color = color
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', plate, color }))
+  }
+
+  setTrafficCount(): void {
+    // 台数はサーバー側（TRAFFIC_COUNT）で決める
+  }
+
+  close(): void {
+    this.closed = true
+    this.ws?.close()
+  }
+}
+
+export class LocalConnection implements Connection {
+  readonly mode = 'offline' as const
+  onTraffic: (snap: TrafficSnapshot) => void = () => {}
+  onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  private worker: Worker
+
+  constructor(networkUrl: string, count: number) {
+    this.worker = new Worker(new URL('./simWorker.ts', import.meta.url), { type: 'module' })
+    this.worker.onmessage = (ev: MessageEvent<ArrayBuffer>) => this.onTraffic(decodeTraffic(ev.data))
+    this.worker.postMessage({ type: 'init', networkUrl: new URL(networkUrl, location.href).href, count })
+    queueMicrotask(() => this.onStatus('offline'))
+  }
+
+  sendState(s: PlayerState): void {
+    const ghost = s.e !== undefined && s.s !== undefined && s.l !== undefined ? { edge: s.e, s: s.s, lanePos: s.l, v: s.v } : null
+    this.worker.postMessage({ type: 'player', x: s.x, z: s.z, ghost })
+  }
+
+  sendPlate(): void {
+    // 1人用なので送る相手はいない
+  }
+
+  setTrafficCount(n: number): void {
+    this.worker.postMessage({ type: 'count', count: n })
+  }
+
+  close(): void {
+    this.worker.terminate()
+  }
+}

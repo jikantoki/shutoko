@@ -1,0 +1,95 @@
+/**
+ * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
+ *
+ * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
+ *             R 道路に戻る、C 視点切り替え
+ * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、Y 道路に戻る
+ */
+export interface InputState {
+  /** -1（左）〜 1（右） */
+  steer: number
+  throttle: number
+  brake: number
+  handbrake: boolean
+  /** アナログ入力（スティック・ハンコン）か */
+  analog: boolean
+}
+
+/** 画面のタッチボタン（Vue のコンポーネントが書き込む） */
+export const touchInput = {
+  left: false,
+  right: false,
+  accel: false,
+  brake: false,
+}
+
+export class Input {
+  readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, analog: false }
+  private keys = new Set<string>()
+  onReset: () => void = () => {}
+  onCamera: () => void = () => {}
+  private prevPadButtons: boolean[] = []
+
+  constructor() {
+    window.addEventListener('keydown', this.down)
+    window.addEventListener('keyup', this.up)
+    window.addEventListener('blur', this.blur)
+  }
+
+  private down = (e: KeyboardEvent) => {
+    if ((e.target as HTMLElement)?.closest?.('input, select, textarea')) return
+    if (e.code === 'KeyR' && !this.keys.has(e.code)) this.onReset()
+    if (e.code === 'KeyC' && !this.keys.has(e.code)) this.onCamera()
+    this.keys.add(e.code)
+    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault()
+  }
+
+  private up = (e: KeyboardEvent) => {
+    this.keys.delete(e.code)
+  }
+
+  private blur = () => this.keys.clear()
+
+  update(): InputState {
+    const k = this.keys
+    const s = this.state
+    let steer = 0
+    if (k.has('KeyA') || k.has('ArrowLeft') || touchInput.left) steer -= 1
+    if (k.has('KeyD') || k.has('ArrowRight') || touchInput.right) steer += 1
+    s.steer = steer
+    s.throttle = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel ? 1 : 0
+    s.brake = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake ? 1 : 0
+    s.handbrake = k.has('Space')
+    s.analog = false
+
+    // ゲームパッド・ハンドルコントローラー（標準マッピング）
+    const pads = navigator.getGamepads?.() ?? []
+    for (const pad of pads) {
+      if (!pad) continue
+      const ax = pad.axes[0] ?? 0
+      if (Math.abs(ax) > 0.08) {
+        s.steer = ax
+        s.analog = true
+      }
+      const rt = pad.buttons[7]?.value ?? 0
+      const lt = pad.buttons[6]?.value ?? 0
+      if (rt > 0.05) s.throttle = rt
+      if (lt > 0.05) s.brake = lt
+      if (pad.buttons[0]?.pressed) s.handbrake = true
+      const y = !!pad.buttons[3]?.pressed
+      const back = !!pad.buttons[8]?.pressed
+      if (y && !this.prevPadButtons[3]) this.onReset()
+      if (back && !this.prevPadButtons[8]) this.onCamera()
+      this.prevPadButtons[3] = y
+      this.prevPadButtons[8] = back
+      break
+    }
+    return s
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.down)
+    window.removeEventListener('keyup', this.up)
+    window.removeEventListener('blur', this.blur)
+  }
+}

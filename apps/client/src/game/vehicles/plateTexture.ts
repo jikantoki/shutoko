@@ -1,0 +1,72 @@
+/**
+ * ナンバープレートを Canvas に描いてテクスチャにする。
+ */
+import * as THREE from 'three'
+import { formatPlateNumber, type Plate } from '@shutoko/shared'
+
+const COLORS: Record<Plate['kind'], { bg: string; fg: string }> = {
+  private: { bg: '#f3f3ec', fg: '#1d5a30' },
+  commercial: { bg: '#1d5a30', fg: '#f3f3ec' },
+  kei: { bg: '#f2cf34', fg: '#1a1a1a' },
+  keiCommercial: { bg: '#1a1a1a', fg: '#f2cf34' },
+}
+
+const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
+
+export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasElement {
+  const c = canvas ?? document.createElement('canvas')
+  c.width = 440
+  c.height = 220
+  const ctx = c.getContext('2d')!
+  const { bg, fg } = COLORS[plate.kind]
+
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(0, 0, 440, 220, 18)
+  ctx.fill()
+  ctx.strokeStyle = fg
+  ctx.lineWidth = 5
+  ctx.beginPath()
+  ctx.roundRect(8, 8, 424, 204, 12)
+  ctx.stroke()
+  // ネジ
+  ctx.fillStyle = '#9a9a96'
+  for (const x of [70, 370]) {
+    ctx.beginPath()
+    ctx.arc(x, 40, 8, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  ctx.fillStyle = fg
+  ctx.textBaseline = 'middle'
+  // 上段：地名＋分類番号
+  ctx.font = `bold 50px ${FONT}`
+  ctx.textAlign = 'center'
+  ctx.fillText(`${plate.region} ${plate.classNo}`, 220, 50)
+  // 下段左：ひらがな
+  ctx.font = `bold 58px ${FONT}`
+  ctx.fillText(plate.kana, 52, 148)
+  // 下段：一連番号
+  ctx.font = `bold 118px ${FONT}`
+  const num = formatPlateNumber(plate.number)
+  ctx.save()
+  ctx.translate(250, 150)
+  ctx.scale(0.8, 1) // 横を少し詰めて本物っぽく
+  ctx.fillText(num, 0, 0)
+  ctx.restore()
+  return c
+}
+
+export function plateTexture(plate: Plate): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(drawPlate(plate))
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 4
+  return t
+}
+
+/** プレートの板（車の前後に貼る）。少し光らせて夜でも読めるようにする */
+export function createPlateMesh(tex: THREE.Texture): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(0.44, 0.22)
+  const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(0.9, 0.9, 0.9) })
+  return new THREE.Mesh(geo, mat)
+}

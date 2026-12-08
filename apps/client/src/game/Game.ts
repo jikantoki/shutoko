@@ -1,0 +1,324 @@
+/**
+ * ゲーム本体。描画・入力・車・交通・通信をまとめて、毎フレーム動かす。
+ * Vue からは start() / dispose() / applySettings() だけを呼ぶ。
+ */
+import * as THREE from 'three'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { LANE_WIDTH, RoadNetwork, sanitizePlate, type NetworkData, type PlayerState } from '@shutoko/shared'
+import { QUALITY, type QualityPreset } from './quality.ts'
+import { hud, settings } from './state.ts'
+import { Input } from './input/Input.ts'
+import { RoadBuilder } from './world/RoadBuilder.ts'
+import { RoadIndex } from './world/RoadIndex.ts'
+import { Buildings } from './world/Buildings.ts'
+import { Environment } from './world/Environment.ts'
+import { PlayerCar } from './vehicles/PlayerCar.ts'
+import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
+import { RemotePlayers } from './vehicles/RemotePlayers.ts'
+import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
+
+const DATA = './data'
+const PHYSICS_STEP = 1 / 120
+const CAMERA_MODES = ['chase', 'far', 'hood'] as const
+
+export class Game {
+  private renderer!: THREE.WebGLRenderer
+  private scene = new THREE.Scene()
+  private camera = new THREE.PerspectiveCamera(65, 1, 0.3, 10000)
+  private composer: EffectComposer | null = null
+  private bloom: UnrealBloomPass | null = null
+  private quality!: QualityPreset
+  private net!: RoadNetwork
+  private index!: RoadIndex
+  private roads!: RoadBuilder
+  private buildings!: Buildings
+  private env!: Environment
+  private player!: PlayerCar
+  private traffic!: TrafficRenderer
+  private remotes = new RemotePlayers()
+  private input = new Input()
+  private conn: Connection | null = null
+  private timer = new THREE.Timer()
+  private accum = 0
+  private time = 0
+  private raf = 0
+  private stats = { frames: 0, last: 0 }
+  private lastSend = 0
+  private lastStream = -10
+  private camPos = new THREE.Vector3()
+  private camLook = new THREE.Vector3()
+  private overSince = 0
+  private resizeObserver: ResizeObserver | null = null
+  private disposed = false
+
+  constructor(private container: HTMLElement) {}
+
+  async start(): Promise<void> {
+    this.quality = QUALITY[settings.quality]
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: this.quality.antialias,
+      powerPreference: 'high-performance',
+      stencil: true,
+    })
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 1.0
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace
+    this.renderer.info.autoReset = false
+    this.container.appendChild(this.renderer.domElement)
+    this.renderer.domElement.style.display = 'block'
+
+    hud.loading = '道路データを読み込み中…'
+    const res = await fetch(`${DATA}/road/network.json`)
+    if (!res.ok) {
+      hud.loading = '道路データがありません（npm run data で作成してください）'
+      return
+    }
+    const data = (await res.json()) as NetworkData
+    if (this.disposed) return
+    this.net = new RoadNetwork(data)
+    this.index = new RoadIndex(this.net)
+
+    hud.loading = '道路を組み立て中…'
+    await new Promise((r) => setTimeout(r, 0))
+    this.env = new Environment(this.scene, this.renderer, this.net)
+    this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools })
+    this.scene.add(this.roads.root)
+
+    this.buildings = new Buildings(`${DATA}/bldg`)
+    await this.buildings.init()
+    this.scene.add(this.buildings.root)
+
+    this.traffic = new TrafficRenderer(this.net)
+    this.scene.add(this.traffic.root, this.remotes.root)
+
+    this.player = new PlayerCar(this.index, settings.carColor, settings.plate)
+    this.scene.add(this.player.object)
+    this.spawn()
+
+    this.input.onReset = () => this.player.reset()
+    this.input.onCamera = () => {
+      const i = CAMERA_MODES.indexOf(hud.camera)
+      hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
+    }
+
+    this.setupPostprocessing()
+    this.resizeObserver = new ResizeObserver(() => this.resize())
+    this.resizeObserver.observe(this.container)
+    this.resize()
+    this.connect()
+    hud.loading = ''
+    // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
+    ;(globalThis as { __game?: Game }).__game = this
+    this.loop()
+  }
+
+  /** 都心環状線の一番長い区間からスタート */
+  private spawn(): void {
+    const c1 = this.net.edges
+      .filter((e) => e.sim && !e.link && e.name.includes('都心環状線'))
+      .sort((a, b) => b.length - a.length)[0]
+    const e = c1 ?? this.net.simEdges[0] ?? this.net.edges[0]
+    this.player.placeOn(e, Math.min(40, e.length / 2), RoadNetwork.laneOffset(e, 0))
+    this.camPos.copy(this.player.position).add(new THREE.Vector3(-8, 3, 0))
+  }
+
+  private setupPostprocessing(): void {
+    this.composer?.dispose()
+    this.composer = null
+    this.bloom = null
+    if (!this.quality.bloom) return
+    const size = this.renderer.getSize(new THREE.Vector2())
+    const target = new THREE.WebGLRenderTarget(size.x, size.y, {
+      type: THREE.HalfFloatType,
+      stencilBuffer: true,
+      depthBuffer: true,
+    })
+    this.composer = new EffectComposer(this.renderer, target)
+    this.composer.addPass(new RenderPass(this.scene, this.camera))
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.6, 0.45, 0.95)
+    this.composer.addPass(this.bloom)
+    this.composer.addPass(new OutputPass())
+  }
+
+  private connect(): void {
+    this.conn?.close()
+    const url = settings.serverUrl.trim()
+    const conn: Connection = url
+      ? new RemoteConnection(url, settings.plate, settings.carColor)
+      : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
+    conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
+    conn.onPlayers = (list) => {
+      this.remotes.setList(list, this.time)
+      hud.players = list.length
+    }
+    conn.onStatus = (status, myId) => {
+      hud.mode = status
+      if (myId !== undefined) this.remotes.myId = myId
+    }
+    this.conn = conn
+  }
+
+  /** 設定画面で変更されたときに呼ぶ */
+  applySettings(what: 'quality' | 'server' | 'plate' | 'traffic'): void {
+    if (!this.player) return
+    if (what === 'quality') {
+      this.quality = QUALITY[settings.quality]
+      this.roads.setLightPools(this.quality.lightPools)
+      this.setupPostprocessing()
+      this.resize()
+    } else if (what === 'server') {
+      this.connect()
+    } else if (what === 'plate') {
+      settings.plate = sanitizePlate(settings.plate)
+      this.player.setPlate(settings.plate)
+      this.player.setColor(settings.carColor)
+      this.conn?.sendPlate(settings.plate, settings.carColor)
+    } else if (what === 'traffic') {
+      this.conn?.setTrafficCount(settings.offlineTraffic)
+    }
+  }
+
+  private resize(): void {
+    const w = this.container.clientWidth || 1
+    const h = this.container.clientHeight || 1
+    this.renderer.setPixelRatio(this.quality.pixelRatio)
+    this.renderer.setSize(w, h, false)
+    this.renderer.domElement.style.width = '100%'
+    this.renderer.domElement.style.height = '100%'
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+    if (this.composer) {
+      this.composer.setPixelRatio(this.quality.pixelRatio)
+      this.composer.setSize(w, h)
+    }
+  }
+
+  private loop = (timestamp?: number): void => {
+    if (this.disposed) return
+    this.raf = requestAnimationFrame(this.loop)
+    this.timer.update(timestamp)
+    const dt = Math.min(this.timer.getDelta(), 0.1)
+    this.time += dt
+    const input = this.input.update()
+
+    // 物理は細かい一定の刻みで進める（速度が上がっても安定するように）
+    this.accum += dt
+    while (this.accum >= PHYSICS_STEP) {
+      this.player.update(PHYSICS_STEP, input, this.traffic.obstacles)
+      this.accum -= PHYSICS_STEP
+    }
+
+    const p = this.player.position
+    // 周りの読み込み（0.5秒ごと）
+    if (this.time - this.lastStream > 0.5) {
+      this.lastStream = this.time
+      this.roads.update(p.x, p.z, this.quality.roadRadius)
+      this.buildings.update(p.x, p.z, this.quality.buildingRadius)
+    }
+    this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
+    this.remotes.update(dt, this.time)
+    this.buildings.tick(this.time)
+
+    // 位置をサーバー（または Worker）に送る（10回/秒）
+    if (this.time - this.lastSend > 0.1 && this.conn) {
+      this.lastSend = this.time
+      const st: PlayerState = { x: p.x, y: p.y, z: p.z, h: this.player.heading, v: this.player.speed }
+      const hit = this.player.hit
+      if (hit && hit.edge.sim) {
+        // 先頭の位置（車の長さの半分だけ前）と、車線の番号（小数）
+        const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
+        st.e = hit.edge.id
+        st.s = hit.s + 2.35 * Math.sign(along || 1)
+        st.l = hit.lateral / LANE_WIDTH + (hit.edge.lanes - 1) / 2
+        st.v = Math.max(0, this.player.speed * along)
+      }
+      this.conn.sendState(st)
+    }
+
+    this.updateCamera(dt)
+    this.env.update(this.camera, this.time, this.quality.viewDistance)
+
+    this.renderer.info.reset()
+    if (this.composer) this.composer.render(dt)
+    else this.renderer.render(this.scene, this.camera)
+
+    this.updateHud()
+  }
+
+  private updateCamera(dt: number): void {
+    const p = this.player.position
+    const fx = this.player.forwardX
+    const fz = this.player.forwardZ
+    const speed = Math.abs(this.player.speed)
+    const mode = hud.camera
+    if (mode === 'hood') {
+      this.camera.position.set(p.x + fx * 1.7, p.y + 1.15, p.z + fz * 1.7)
+      this.camLook.set(p.x + fx * 30, p.y + 1.0, p.z + fz * 30)
+      this.camPos.copy(this.camera.position)
+    } else {
+      const dist = mode === 'far' ? 11 : 6.2
+      const height = mode === 'far' ? 4 : 2.1
+      const want = new THREE.Vector3(p.x - fx * dist, p.y + height, p.z - fz * dist)
+      // 少し遅れて追いかける
+      this.camPos.lerp(want, 1 - Math.exp(-dt * 6))
+      // トンネルの天井・高架の床をすり抜けないよう、車より極端に高く／低くしない
+      this.camPos.y = Math.min(Math.max(this.camPos.y, p.y + 0.8), p.y + height + 1)
+      this.camera.position.copy(this.camPos)
+      this.camLook.set(p.x + fx * 4, p.y + 1.1, p.z + fz * 4)
+    }
+    // ぶつかったときの揺れ
+    if (this.player.crashed > 0) {
+      const a = this.player.crashed * 0.25
+      this.camera.position.x += (Math.random() - 0.5) * a
+      this.camera.position.y += (Math.random() - 0.5) * a
+    }
+    this.camera.lookAt(this.camLook)
+    // スピード感（速いほど視野を広く）
+    const fov = 62 + Math.min(18, speed * 0.22)
+    if (Math.abs(this.camera.fov - fov) > 0.05) {
+      this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3)
+      this.camera.updateProjectionMatrix()
+    }
+  }
+
+  private updateHud(): void {
+    this.stats.frames++
+    const now = this.time
+    if (now - this.stats.last < 0.25) return
+    const elapsed = now - this.stats.last
+    hud.fps = Math.round(this.stats.frames / elapsed)
+    this.stats.frames = 0
+    this.stats.last = now
+    const info = this.renderer.info.render
+    hud.drawCalls = info.calls
+    hud.triangles = info.triangles
+    hud.mobVisible = this.traffic.visibleCount
+    hud.buildings = this.buildings.buildingCount
+
+    const kmh = this.player.speed * 3.6
+    hud.speedKmh = Math.round(Math.abs(kmh))
+    hud.gear = kmh < -1 ? 'R' : 'D'
+    const e = this.player.edge
+    hud.limit = e ? e.limit : 0
+    hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
+    // 速度超過の検知（制限 +0km/h を超えたら警告、1回の超過を1件と数える）
+    const over = !!e && Math.abs(kmh) > e.limit
+    if (over && !hud.overSpeed && now - this.overSince > 2) hud.violations++
+    if (!over && hud.overSpeed) this.overSince = now
+    hud.overSpeed = over
+  }
+
+  dispose(): void {
+    this.disposed = true
+    cancelAnimationFrame(this.raf)
+    this.resizeObserver?.disconnect()
+    this.input.dispose()
+    this.conn?.close()
+    this.composer?.dispose()
+    this.renderer?.dispose()
+    this.renderer?.domElement.remove()
+  }
+}

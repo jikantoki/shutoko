@@ -1,0 +1,10 @@
+{
+  "name": "@shutoko/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "サーバーとクライアントで共用する道路網・交通シミュレーション・通信形式",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

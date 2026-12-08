@@ -1,0 +1,50 @@
+{
+  "name": "@shutoko/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "首都高ドライブ クライアント（Vue + Three.js / Web・Android・Windows）",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc -p tsconfig.json",
+    "android:sync": "vite build && cap sync android",
+    "android:open": "cap open android",
+    "electron:dev": "cross-env ELECTRON_DEV_URL=http://localhost:5173 electron .",
+    "electron:build": "vite build && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/core": "^9.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.0",
+    "@shutoko/shared": "*",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "cross-env": "^10.0.0",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.0.0",
+    "three": "^0.187.0",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.0",
+    "vue": "^3.5.0",
+    "vue-tsc": "^3.4.0"
+  },
+  "build": {
+    "appId": "xyz.enoki.shutoko",
+    "productName": "Shutoko Drive",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "win": {
+      "target": "nsis"
+    }
+  }
+}

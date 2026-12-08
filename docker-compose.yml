@@ -1,0 +1,11 @@
+services:
+  shutoko:
+    build: .
+    image: shutoko-server
+    container_name: shutoko-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # MOB の台数（増やすほど渋滞しやすい）
+      TRAFFIC_COUNT: "2500"

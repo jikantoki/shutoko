@@ -1,0 +1,398 @@
+/**
+ * 道路ネットワークから、見た目（路面・壁・高架・トンネル・橋脚・街灯）を作る。
+ *
+ * 「1車線分のパーツを道の線に沿って押し出す」考え方:
+ *   - 路面 = 道路の断面（幅）を中心線に沿って押し出した帯
+ *   - 壁   = 路面の端から上に伸ばした帯
+ *   - 高架 = 路面の下にスラブ（床版）と橋脚を足す
+ *   - トンネル = 壁を高くして天井を付ける
+ *
+ * 描画命令を減らすため、1km 四方のタイルごとに1つのメッシュにまとめる。
+ */
+import * as THREE from 'three'
+import { RoadNetwork, type Edge } from '@shutoko/shared'
+import { GeoBuffer } from './geoBuffer.ts'
+import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, roadTexture, roadTextureKey } from './textures.ts'
+
+export const ROAD_TILE = 1000
+/** パーツを区切る長さ（m） */
+const PIECE_LEN = 150
+const SLAB = 1.3 // 高架の床版の厚さ
+const PARAPET = 1.0 // 壁の高さ
+const TUNNEL_H = 5.5
+
+/** 街灯の色 */
+const LAMP_WARM = new THREE.Color(2.6, 1.9, 1.1)
+const LAMP_WHITE = new THREE.Color(2.2, 2.3, 2.5)
+const LAMP_SODIUM = new THREE.Color(2.8, 1.3, 0.35)
+
+class InstanceList {
+  matrices: number[] = []
+  colors: number[] = []
+  private m = new THREE.Matrix4()
+  private q = new THREE.Quaternion()
+  private e = new THREE.Euler()
+  private p = new THREE.Vector3()
+  private s = new THREE.Vector3()
+
+  add(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, color?: THREE.Color, pitch = 0): void {
+    this.e.set(0, yaw, pitch, 'YXZ')
+    this.q.setFromEuler(this.e)
+    this.p.set(x, y, z)
+    this.s.set(sx, sy, sz)
+    this.m.compose(this.p, this.q, this.s)
+    this.matrices.push(...this.m.elements)
+    if (color) this.colors.push(color.r, color.g, color.b)
+  }
+
+  get count(): number {
+    return this.matrices.length / 16
+  }
+
+  toMesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.InstancedMesh | null {
+    const n = this.count
+    if (n === 0) return null
+    const mesh = new THREE.InstancedMesh(geo, mat, n)
+    mesh.instanceMatrix.array.set(this.matrices)
+    mesh.instanceMatrix.needsUpdate = true
+    if (this.colors.length === n * 3) {
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.colors), 3)
+    }
+    mesh.computeBoundingSphere()
+    return mesh
+  }
+}
+
+interface TileParts {
+  surfaces: Map<string, { geo: GeoBuffer; edge: Edge }>
+  walls: GeoBuffer
+  mask: GeoBuffer
+  pillars: InstanceList
+  poles: InstanceList
+  heads: InstanceList
+  pools: InstanceList
+}
+
+export interface RoadTile {
+  key: string
+  cx: number
+  cz: number
+  group: THREE.Group
+}
+
+export class RoadBuilder {
+  readonly tiles: RoadTile[] = []
+  readonly root = new THREE.Group()
+  private parts = new Map<string, TileParts>()
+
+  // 共有するマテリアル
+  private wallMat: THREE.MeshStandardMaterial
+  private poleMat: THREE.MeshStandardMaterial
+  private headMat: THREE.MeshBasicMaterial
+  private poolMat: THREE.MeshBasicMaterial
+  private maskMat: THREE.MeshBasicMaterial
+  private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
+  private boxGeo = new THREE.BoxGeometry(1, 1, 1)
+  private poolGeo: THREE.PlaneGeometry
+
+  constructor(
+    private net: RoadNetwork,
+    private opts: { lightPools: boolean },
+  ) {
+    const concrete = concreteTexture()
+    this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0x9a9a9e, roughness: 0.95, side: THREE.DoubleSide })
+    this.poleMat = new THREE.MeshStandardMaterial({ color: 0x55595f, roughness: 0.6, metalness: 0.4 })
+    this.headMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+    this.poolMat = new THREE.MeshBasicMaterial({
+      map: lightPoolTexture(),
+      transparent: true,
+      opacity: 0.32,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    })
+    // 掘割の部分だけ地面を消すための型（色は描かず、ステンシルに印を付ける）
+    this.maskMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp,
+    })
+    this.poolGeo = new THREE.PlaneGeometry(1, 1)
+    this.poolGeo.rotateX(-Math.PI / 2)
+    this.build()
+  }
+
+  private tileParts(x: number, z: number): TileParts {
+    const key = `${Math.floor(x / ROAD_TILE)}_${Math.floor(z / ROAD_TILE)}`
+    let t = this.parts.get(key)
+    if (!t) {
+      t = {
+        surfaces: new Map(),
+        walls: new GeoBuffer(),
+        mask: new GeoBuffer(),
+        pillars: new InstanceList(),
+        poles: new InstanceList(),
+        heads: new InstanceList(),
+        pools: new InstanceList(),
+      }
+      this.parts.set(key, t)
+    }
+    return t
+  }
+
+  private surfaceMaterial(e: Edge): THREE.MeshStandardMaterial {
+    const key = roadTextureKey(e)
+    let m = this.surfaceMats.get(key)
+    if (!m) {
+      // 交差点で道路が重なったときのチラつき防止に、種類ごとに少し手前に描く
+      const order = e.kind === 'motorway' ? 0 : e.kind === 'trunk' ? -1 : e.kind === 'primary' ? -2 : -3
+      m = new THREE.MeshStandardMaterial({
+        map: roadTexture(e),
+        roughness: 0.82,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: order,
+        polygonOffsetUnits: order,
+      })
+      this.surfaceMats.set(key, m)
+    }
+    return m
+  }
+
+  private build(): void {
+    for (const e of this.net.edges) this.buildEdge(e)
+    for (const [key, p] of this.parts) {
+      const [tx, tz] = key.split('_').map(Number)
+      const group = new THREE.Group()
+      group.name = `road_${key}`
+      const maskGeo = p.mask.toGeometry()
+      if (maskGeo) {
+        const m = new THREE.Mesh(maskGeo, this.maskMat)
+        m.renderOrder = -10
+        group.add(m)
+      }
+      for (const { geo, edge } of p.surfaces.values()) {
+        const g = geo.toGeometry()
+        if (g) group.add(new THREE.Mesh(g, this.surfaceMaterial(edge)))
+      }
+      const wallGeo = p.walls.toGeometry()
+      if (wallGeo) group.add(new THREE.Mesh(wallGeo, this.wallMat))
+      const pillars = p.pillars.toMesh(this.boxGeo, this.wallMat)
+      if (pillars) group.add(pillars)
+      const poles = p.poles.toMesh(this.boxGeo, this.poleMat)
+      if (poles) group.add(poles)
+      const heads = p.heads.toMesh(this.boxGeo, this.headMat)
+      if (heads) group.add(heads)
+      if (this.opts.lightPools) {
+        const pools = p.pools.toMesh(this.poolGeo, this.poolMat)
+        if (pools) {
+          pools.renderOrder = 5
+          group.add(pools)
+        }
+      }
+      this.root.add(group)
+      this.tiles.push({ key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group })
+    }
+    this.parts.clear()
+  }
+
+  /** 近くのタイルだけ表示する */
+  update(x: number, z: number, radius: number): void {
+    const r = radius + ROAD_TILE * 0.71
+    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+  }
+
+  setLightPools(on: boolean): void {
+    this.poolMat.visible = on
+  }
+
+  private buildEdge(e: Edge): void {
+    const n = e.pointCount
+    if (n < 2) return
+    const hw = e.width / 2
+    // 各点の「右方向」（角では左右の区間の平均にして、つなぎ目をきれいにする）
+    const rx = new Float32Array(n)
+    const rz = new Float32Array(n)
+    const scale = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 1)
+      const b = Math.min(n - 1, i + 1)
+      let d0x = e.xs[i] - e.xs[a], d0z = e.zs[i] - e.zs[a]
+      let d1x = e.xs[b] - e.xs[i], d1z = e.zs[b] - e.zs[i]
+      const l0 = Math.hypot(d0x, d0z) || 1
+      const l1 = Math.hypot(d1x, d1z) || 1
+      d0x /= l0; d0z /= l0; d1x /= l1; d1z /= l1
+      if (i === 0) { d0x = d1x; d0z = d1z }
+      if (i === n - 1) { d1x = d0x; d1z = d0z }
+      let tx = d0x + d1x, tz = d0z + d1z
+      const tl = Math.hypot(tx, tz) || 1
+      tx /= tl; tz /= tl
+      rx[i] = -tz
+      rz[i] = tx
+      // 角で幅が細くならないように（ただし極端に尖らせない）
+      const cos = Math.max(0.5, tx * d1x + tz * d1z)
+      scale[i] = 1 / cos
+    }
+
+    const motorway = e.kind === 'motorway'
+    let start = 0
+    while (start < n - 1) {
+      let end = start + 1
+      while (end < n - 1 && e.cum[end] - e.cum[start] < PIECE_LEN) end++
+      this.buildPiece(e, start, end, hw, rx, rz, scale, motorway)
+      start = end
+    }
+  }
+
+  private buildPiece(
+    e: Edge, a: number, b: number, hw: number,
+    rx: Float32Array, rz: Float32Array, scale: Float32Array, motorway: boolean,
+  ): void {
+    const mid = (a + b) >> 1
+    const tp = this.tileParts(e.xs[mid], e.zs[mid])
+    const surfKey = roadTextureKey(e)
+    let surf = tp.surfaces.get(surfKey)
+    if (!surf) tp.surfaces.set(surfKey, (surf = { geo: new GeoBuffer(), edge: e }))
+
+    const yOff = motorway ? 0.03 : 0.02
+    let minY = Infinity
+    let maxY = -Infinity
+    for (let i = a; i <= b; i++) {
+      minY = Math.min(minY, e.ys[i])
+      maxY = Math.max(maxY, e.ys[i])
+    }
+
+    // ---- 路面 ----
+    const g = surf.geo
+    let prevL = -1, prevR = -1
+    for (let i = a; i <= b; i++) {
+      const w = hw * scale[i]
+      const v = e.cum[i] / ROAD_TEX_LENGTH
+      const y = e.ys[i] + yOff
+      const L = g.vertex(e.xs[i] - rx[i] * w, y, e.zs[i] - rz[i] * w, 0, 1, 0, 0, v)
+      const R = g.vertex(e.xs[i] + rx[i] * w, y, e.zs[i] + rz[i] * w, 0, 1, 0, 1, v)
+      if (prevL >= 0) {
+        g.tri(prevL, prevR, L)
+        g.tri(prevR, R, L)
+      }
+      prevL = L
+      prevR = R
+    }
+
+    const tunnel = e.tunnel
+    const cut = !tunnel && minY < -0.5
+    const elevated = maxY > 1.5
+
+    // ---- 掘割：地面に穴をあける型 ----
+    if (cut) {
+      const m = tp.mask
+      let pL = -1, pR = -1
+      for (let i = a; i <= b; i++) {
+        const w = hw * scale[i] + 0.6
+        const L = m.vertex(e.xs[i] - rx[i] * w, 0.01, e.zs[i] - rz[i] * w, 0, 1, 0, 0, 0)
+        const R = m.vertex(e.xs[i] + rx[i] * w, 0.01, e.zs[i] + rz[i] * w, 0, 1, 0, 0, 0)
+        if (pL >= 0) {
+          m.tri(pL, pR, L)
+          m.tri(pR, R, L)
+        }
+        pL = L
+        pR = R
+      }
+    }
+
+    // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル） ----
+    if (motorway || tunnel) {
+      const wall = tp.walls
+      for (const side of [-1, 1]) {
+        let pb = -1, pt = -1
+        for (let i = a; i <= b; i++) {
+          const y = e.ys[i]
+          const w = hw * scale[i] + 0.15
+          const x = e.xs[i] + rx[i] * w * side
+          const z = e.zs[i] + rz[i] * w * side
+          let top = y + PARAPET
+          if (tunnel) top = y + TUNNEL_H
+          else if (y < -0.5) top = Math.max(y + PARAPET, 0.8)
+          const bottom = y > 1.5 ? y - SLAB : y - 0.3
+          const u = e.cum[i] / 4
+          const B = wall.vertex(x, bottom, z, rx[i] * side, 0, rz[i] * side, u, bottom / 4)
+          const T = wall.vertex(x, top, z, rx[i] * side, 0, rz[i] * side, u, top / 4)
+          if (pb >= 0) wall.quad(pb, B, pt, T)
+          pb = B
+          pt = T
+        }
+      }
+      // 高架の床版の裏・トンネルの天井
+      if (elevated || tunnel) {
+        let pL = -1, pR = -1
+        for (let i = a; i <= b; i++) {
+          const w = hw * scale[i] + 0.15
+          const y = tunnel ? e.ys[i] + TUNNEL_H : e.ys[i] - SLAB
+          const L = wall.vertex(e.xs[i] - rx[i] * w, y, e.zs[i] - rz[i] * w, 0, -1, 0, 0, e.cum[i] / 4)
+          const R = wall.vertex(e.xs[i] + rx[i] * w, y, e.zs[i] + rz[i] * w, 0, -1, 0, (w * 2) / 4, e.cum[i] / 4)
+          if (pL >= 0) wall.quad(pL, L, pR, R)
+          pL = L
+          pR = R
+        }
+      }
+    }
+
+    // ---- 橋脚・街灯（区間に沿って一定間隔で置く） ----
+    const startS = e.cum[a]
+    const endS = e.cum[b]
+    const pillarStep = 36
+    const lampStep = tunnel ? 6 : motorway ? 48 : 36
+    const yaw = (i: number) => Math.atan2(-(e.zs[i + 1] - e.zs[i]), e.xs[i + 1] - e.xs[i])
+
+    for (let s = Math.ceil(startS / pillarStep) * pillarStep; motorway && !tunnel && s < endS; s += pillarStep) {
+      const i = Math.min(e.segmentAt(s), e.pointCount - 2)
+      const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+      const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+      if (y < 4) continue
+      const x = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
+      const z = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
+      const h = y - SLAB
+      tp.pillars.add(x, h / 2, z, yaw(i), 2.2, h, Math.min(e.width * 0.45, 3.5))
+    }
+
+    for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {
+      const i = Math.min(e.segmentAt(s), e.pointCount - 2)
+      const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+      const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+      const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
+      const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
+      const ry = yaw(i)
+      const k = Math.round(s / lampStep)
+      if (tunnel) {
+        // トンネル：両側の天井近くにオレンジの照明が並ぶ
+        for (const side of [-1, 1]) {
+          const w = hw - 0.4
+          tp.heads.add(cx + rx[i] * w * side, y + TUNNEL_H - 0.3, cz + rz[i] * w * side, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
+        }
+        if (k % 2 === 0) tp.pools.add(cx, y + 0.06, cz, ry, e.width * 1.1, 1, 9, LAMP_SODIUM)
+        continue
+      }
+      // 地上・高架：片側（一般道は左右交互）に街灯
+      const side = motorway ? -1 : k % 2 === 0 ? -1 : 1
+      const w = hw + 0.2
+      const px = cx + rx[i] * w * side
+      const pz = cz + rz[i] * w * side
+      const baseY = motorway ? y + PARAPET : y
+      const poleH = motorway ? 7.5 : 8.5
+      const color = motorway ? LAMP_WARM : (k * 7919) % 5 === 0 ? LAMP_SODIUM : LAMP_WHITE
+      tp.poles.add(px, baseY + poleH / 2, pz, ry, 0.2, poleH, 0.2)
+      // 灯具は道路の内側に張り出す
+      const arm = 1.6
+      const hx = px - rx[i] * arm * side
+      const hz = pz - rz[i] * arm * side
+      tp.heads.add(hx, baseY + poleH, hz, ry, 0.9, 0.16, 0.45, color)
+      const poolOff = Math.min(hw * 0.6, 4)
+      tp.pools.add(px - rx[i] * (arm + poolOff) * side, y + 0.06, pz - rz[i] * (arm + poolOff) * side, ry, 18, 1, 18, color)
+    }
+  }
+}
