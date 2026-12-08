@@ -22,7 +22,7 @@ import { hud, settings, ui, type JumpTarget } from './state.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Railway } from './world/Railway.ts'
-import { Terrain } from './world/Terrain.ts'
+import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
@@ -142,14 +142,16 @@ export class Game {
     }
     const data = (await res.json()) as NetworkData
     if (this.disposed) return
+    hud.loading = '地形を読み込み中…'
+    this.terrain = await Terrain.load(`${DATA}/terrain`)
     this.net = new RoadNetwork(data)
+    // 道路の高さに地形の標高を足す（路面・物理・MOB の描画がすべて合う）
+    if (this.terrain) applyTerrainToNetwork(this.net, this.terrain)
     this.index = new RoadIndex(this.net)
 
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
     const waterUrl = `${DATA}/water/water.json`
-    hud.loading = '地形を読み込み中…'
-    this.terrain = await Terrain.load(`${DATA}/terrain`)
     this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
     this.minimap = new Minimap(this.net, waterUrl)

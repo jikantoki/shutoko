@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-道路ネットワーク（network.json）の各点の高さに、地形の標高を足すスクリプト。
+道路ネットワーク（network.json）の各点の高さに、地形の標高を焼き込むスクリプト。
+
+通常は不要（ゲームが読み込み時に標高を足す）。サーバー側で高さが必要なとき用。
 
 使い方:
   python3 tools/terrain/apply_terrain.py \

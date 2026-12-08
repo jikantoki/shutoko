@@ -28,7 +28,7 @@ tools/
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
   terrain/extract_terrain.py 国土地理院DEMから標高グリッド（heightmap）を作る
-  terrain/apply_terrain.py   道路ネットワークに標高を足す
+  terrain/apply_terrain.py   道路ネットワークに標高を焼き込む（通常は不要）
   road/build-network.ts  道路ネットワーク（network.json）を作る
   plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン）
@@ -70,8 +70,7 @@ npm run data:water
 # 鉄道の線路を作る（同じく Overpass API から取得）
 npm run data:rail
 
-# 地形の標高を作って道路ネットワークに適用する
-# （道路ネットワークを作り直したら、そのあとで実行する）
+# 地形の標高を作る（道路への適用は読み込み時に自動で行われる）
 npm run data:terrain
 ```
 

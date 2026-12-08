@@ -191,3 +191,40 @@ export class Terrain {
     }
   }
 }
+
+/**
+ * 道路ネットワークの各点の高さに、地形の標高を足す。
+ * 一般道は地面に沿わせ（80mの範囲で平均）、高架・トンネル・掘割は
+ * 橋の下の川や谷で路面が沈まないよう、400mの範囲で平均した標高を足す。
+ * MOB の位置はエッジと距離で届くので、描画側のネットワークに足すだけで合う。
+ */
+export function applyTerrainToNetwork(
+  net: { edges: { xs: Float32Array; ys: Float32Array; zs: Float32Array; cum: Float32Array; bridge: boolean; tunnel: boolean }[] },
+  terrain: Terrain,
+): void {
+  for (const e of net.edges) {
+    const n = e.xs.length
+    if (n === 0) continue
+    const heights = new Float64Array(n)
+    let structure = e.bridge || e.tunnel
+    for (let i = 0; i < n; i++) {
+      heights[i] = terrain.sample(e.xs[i], e.zs[i])
+      if (Math.abs(e.ys[i]) > 1.5) structure = true
+    }
+    const window = structure ? 400 : 80
+    // 距離に沿った移動平均（台形近似の累積を使う）
+    const cum = new Float64Array(n)
+    for (let i = 1; i < n; i++) {
+      cum[i] = cum[i - 1] + ((heights[i - 1] + heights[i]) / 2) * (e.cum[i] - e.cum[i - 1])
+    }
+    let lo = 0
+    let hi = 0
+    for (let i = 0; i < n; i++) {
+      while (e.cum[lo] < e.cum[i] - window / 2) lo++
+      if (hi < i) hi = i
+      while (hi + 1 < n && e.cum[hi + 1] <= e.cum[i] + window / 2) hi++
+      const span = Math.max(e.cum[hi] - e.cum[lo], 1e-6)
+      e.ys[i] += hi > lo ? (cum[hi] - cum[lo]) / span : heights[i]
+    }
+  }
+}
