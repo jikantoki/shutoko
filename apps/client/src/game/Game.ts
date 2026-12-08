@@ -88,6 +88,12 @@ export class Game {
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
+    // シェーダーが GPU で動かなかったとき：理由をコンソールに出し、ビルなら単色に切り替える
+    this.renderer.debug.onShaderError = (gl, _program, vs, fs) => {
+      const log = `${gl.getShaderInfoLog(vs) ?? ''}\n${gl.getShaderInfoLog(fs) ?? ''}`.trim()
+      console.error('[シェーダー] コンパイルに失敗しました:', log)
+      if (gl.getShaderSource(fs)?.includes('pickStyle')) this.buildings?.useFallbackMaterial(log)
+    }
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.touchAction = 'none'
@@ -433,6 +439,7 @@ export class Game {
     hud.triangles = info.triangles
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
+    hud.problem = this.buildings.problem
     hud.clock = this.clock.label
 
     const kmh = this.player.speed * 3.6

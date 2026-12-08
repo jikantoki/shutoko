@@ -29,6 +29,8 @@ export const hud = reactive({
   mode: 'offline' as 'online' | 'offline' | 'connecting',
   players: 0,
   camera: 'chase' as 'chase' | 'far' | 'hood',
+  /** 表示の問題（建物が出ないときなど）。性能表示に出す */
+  problem: '',
   /** 全体地図のダイアログを開いているか */
   mapOpen: false,
   /** ゲーム内の時刻（例: 17:30） */

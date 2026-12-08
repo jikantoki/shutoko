@@ -128,8 +128,8 @@ const fragmentShader = /* glsl */ `
       }
       wc *= (0.45 + 0.75 * hash(vec3(id, 3.0))) * windowGlow;
       // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
-      float reflect = style == 2 ? 0.55 : 0.32;
-      vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * reflect + light * 0.1, day);
+      float mirror = style == 2 ? 0.55 : 0.32;
+      vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);
       vec3 w = mix(glass, wc, lit);
 
       // マンションのベランダ（窓の下の手すり）
