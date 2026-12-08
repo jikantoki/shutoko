@@ -21,14 +21,25 @@ export interface PlayerState {
 
 export interface RemotePlayer extends PlayerState {
   id: number
+  /** プレイヤー名（車の上に表示） */
+  name: string
   plate: Plate
   color: string
 }
 
+/** プレイヤー名を整える（長さ・空白・制御文字） */
+export function sanitizeName(name: unknown): string {
+  const s = String(name ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 16)
+  return s || 'ゲスト'
+}
+
 /** クライアント → サーバー */
 export type ClientMessage =
-  | { t: 'hello'; plate: Plate; color: string }
-  | { t: 'plate'; plate: Plate; color: string }
+  | { t: 'hello'; name: string; plate: Plate; color: string }
+  | { t: 'plate'; name: string; plate: Plate; color: string }
   | { t: 'state'; s: PlayerState }
 
 /**

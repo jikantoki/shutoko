@@ -10,7 +10,7 @@
 import * as THREE from 'three'
 import type { Edge, Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
-import { buildCar, createLightsMaterial } from './CarFactory.ts'
+import { buildCar, createGlassMaterial, createLightsMaterial, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import type { InputState } from '../input/Input.ts'
 
@@ -55,6 +55,8 @@ export class PlayerCar {
   private lastRoadDir: [number, number] = [1, 0]
   private lastLateral = 0
   private headlight: THREE.SpotLight
+  private glassMat: THREE.MeshStandardMaterial
+  private geo: CarGeometry
 
   constructor(
     private index: RoadIndex,
@@ -62,13 +64,17 @@ export class PlayerCar {
     plate: Plate,
   ) {
     const car = buildCar(0)
+    this.geo = car
+    this.glassMat = createGlassMaterial(false)
     this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
     this.bodyMat.color.set(color)
     this.body = new THREE.Mesh(car.body, this.bodyMat)
     this.body.castShadow = true
     this.body.receiveShadow = true
     this.lightsMat = createLightsMaterial()
-    this.object.add(this.body, new THREE.Mesh(car.lights, this.lightsMat))
+    const glass = new THREE.Mesh(car.glass, this.glassMat)
+    glass.renderOrder = 2
+    this.object.add(this.body, glass, new THREE.Mesh(car.lights, this.lightsMat))
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
     head.position.set(2.2, 0.8, 0)
@@ -87,6 +93,11 @@ export class PlayerCar {
 
   private lightLevel = 1
 
+  /** 高画質ではガラスを透明度70%に */
+  setGlassTransparent(on: boolean): void {
+    setGlassTransparent(this.glassMat, on)
+  }
+
   setColor(color: string): void {
     this.bodyMat.color.set(color)
   }
@@ -98,10 +109,10 @@ export class PlayerCar {
     }
     const tex = plateTexture(plate)
     const front = createPlateMesh(tex)
-    front.position.set(4.7 / 2 + 0.06, 0.5, 0)
+    front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
     front.rotation.y = Math.PI / 2
     const rear = createPlateMesh(tex)
-    rear.position.set(-4.7 / 2 - 0.06, 0.58, 0)
+    rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
     rear.rotation.y = -Math.PI / 2
     this.plates = [front, rear]
     this.object.add(front, rear)

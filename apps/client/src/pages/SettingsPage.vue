@@ -1,0 +1,154 @@
+<script setup lang="ts">
+/**
+ * 設定画面（/settings）。ナンバー・グラフィック・サーバー・オフラインの設定。
+ * アプリ（Android・Windows）ではこの画面から始まる。
+ */
+import { RouterLink } from 'vue-router'
+import { hud } from '../game/state.ts'
+import { isNativeApp } from '../platform.ts'
+import PlateEditor from '../components/PlateEditor.vue'
+import GraphicsSettings from '../components/GraphicsSettings.vue'
+import ServerSettings from '../components/ServerSettings.vue'
+import OfflineSettings from '../components/OfflineSettings.vue'
+import ControlsTable from '../components/ControlsTable.vue'
+import InstallButton from '../components/InstallButton.vue'
+
+const native = isNativeApp()
+// 設定画面ではゲームが動いていないので、変更は保存だけ（次に走るときに反映）
+const noop = () => {}
+</script>
+
+<template>
+  <div class="settings-page">
+    <header class="bar">
+      <component :is="native ? 'span' : RouterLink" to="/" class="logo">
+        <img src="/icons/icon-192.png" alt="" width="28" height="28" />
+        <span>Shutoko Drive</span>
+      </component>
+      <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
+    </header>
+
+    <main>
+      <h1>設定</h1>
+      <p class="lead">ここで決めた内容はこの端末に保存され、次に走るときに使われます。</p>
+      <div v-if="hud.violations > 0" class="lead small">前回の走行：速度超過 {{ hud.violations }} 件</div>
+
+      <div class="grid">
+        <section class="card plate">
+          <h2>プレイヤー名・車・ナンバー</h2>
+          <PlateEditor embedded />
+        </section>
+
+        <section class="card">
+          <h2>グラフィック</h2>
+          <GraphicsSettings @apply="noop" />
+        </section>
+
+        <section class="card">
+          <h2>サーバー</h2>
+          <ServerSettings @apply="noop" />
+        </section>
+
+        <section class="card">
+          <h2>オフライン（1人用）</h2>
+          <OfflineSettings @apply="noop" />
+        </section>
+
+        <section class="card wide">
+          <h2>操作方法</h2>
+          <ControlsTable />
+        </section>
+      </div>
+
+      <div class="go">
+        <RouterLink to="/play" class="btn primary big">走りに行く</RouterLink>
+        <InstallButton />
+      </div>
+    </main>
+
+    <footer>
+      建物: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">PLATEAU</a>（国土交通省） /
+      道路・信号: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<br />
+      制作: <a href="https://enoki.xyz" target="_blank" rel="noopener">エノキ電気 ENOKI ELECTRONICS</a>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.settings-page {
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 500px at 80% -10%, rgba(240, 162, 58, 0.12), transparent 60%),
+    radial-gradient(900px 500px at 0% 0%, rgba(80, 110, 220, 0.12), transparent 60%),
+    var(--bg);
+}
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  background: rgba(5, 7, 15, 0.8);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.logo img {
+  border-radius: 6px;
+}
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 16px 40px;
+}
+h1 {
+  margin: 8px 0 4px;
+  font-size: 28px;
+}
+.lead {
+  color: var(--sub);
+  margin: 0 0 20px;
+}
+.lead.small {
+  margin-top: -12px;
+  font-size: 13px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+.card.wide {
+  grid-column: 1 / -1;
+}
+.go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 28px;
+}
+.btn.big {
+  font-size: 18px;
+  padding: 14px 40px;
+  border-radius: 12px;
+}
+footer {
+  text-align: center;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.8;
+  padding: 24px 16px max(24px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+</style>

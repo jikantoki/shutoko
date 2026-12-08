@@ -1,98 +1,82 @@
 <script setup lang="ts">
-/**
- * 画面全体。3D の描画は Game クラスに任せ、ここではボタンや表示（HUD）だけを扱う。
- */
-import { markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Game } from './game/Game.ts'
-import { hud } from './game/state.ts'
-import HudPanel from './components/HudPanel.vue'
-import PlateEditor from './components/PlateEditor.vue'
-import SettingsPanel from './components/SettingsPanel.vue'
-import TouchControls from './components/TouchControls.vue'
-import MiniMap from './components/MiniMap.vue'
-
-const view = ref<HTMLDivElement>()
-const panel = ref<'none' | 'plate' | 'settings'>('none')
-let game: Game | null = null
-
-onMounted(async () => {
-  // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
-  game = markRaw(new Game(view.value!))
-  await game.start()
-})
-
-onBeforeUnmount(() => game?.dispose())
-
-function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
-  game?.applySettings(what)
-}
+/** 画面の切り替えだけを行う（中身は pages/ の各ページ） */
+import { RouterView } from 'vue-router'
 </script>
 
 <template>
-  <div class="root">
-    <div ref="view" class="view" />
-    <div v-if="hud.loading" class="loading">{{ hud.loading }}</div>
-    <HudPanel />
-    <MiniMap />
-    <div class="buttons">
-      <button @click="panel = panel === 'plate' ? 'none' : 'plate'">ナンバー</button>
-      <button @click="panel = panel === 'settings' ? 'none' : 'settings'">設定</button>
-    </div>
-    <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
-    <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
-    <TouchControls />
-    <div class="credit">建物: PLATEAU（国土交通省） / 道路: © OpenStreetMap contributors</div>
-  </div>
+  <RouterView />
 </template>
 
 <style>
-.root {
-  position: relative;
-  width: 100%;
+/* ---- 全ページ共通 ---- */
+:root {
+  --bg: #05070f;
+  --bg2: #0c1020;
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #e8ecf5;
+  --sub: #9aa4ba;
+  --accent: #f0a23a;
+  --accent2: #ff6b3d;
+  color-scheme: dark;
+}
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', 'Meiryo', sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+/* プレイ中は画面を固定（スクロールやバウンドを防ぐ） */
+html.playing,
+html.playing body {
+  overflow: hidden;
+  overscroll-behavior: none;
   height: 100%;
-  user-select: none;
-  -webkit-user-select: none;
 }
-.credit {
-  position: absolute;
-  right: 8px;
-  bottom: 4px;
-  font-size: 10px;
-  color: rgba(255, 255, 255, 0.45);
-  pointer-events: none;
-}
-.view {
-  position: absolute;
-  inset: 0;
-}
-.loading {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-size: 20px;
-  background: #05070f;
-}
-.buttons {
-  position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  right: 12px;
-  display: flex;
-  gap: 8px;
+a {
+  color: var(--accent);
 }
 button,
-.panel select,
-.panel input {
+input,
+select {
   font: inherit;
 }
-.buttons button,
-.panel button {
-  background: rgba(20, 24, 38, 0.8);
-  color: #e8ecf5;
+
+/* ボタン */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(20, 24, 38, 0.82);
+  color: var(--text);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 8px;
   padding: 8px 14px;
   cursor: pointer;
+  text-decoration: none;
+  font-size: 15px;
+  line-height: 1.2;
+}
+.btn:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.btn.primary {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border: none;
+  color: #1a0e02;
+  font-weight: 700;
+}
+
+/* 設定の部品（プレイ中は浮いたパネル、設定ページではカード） */
+.panel,
+.card {
+  background: rgba(12, 15, 26, 0.94);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  box-sizing: border-box;
 }
 .panel {
   position: absolute;
@@ -101,42 +85,44 @@ button,
   width: min(360px, calc(100% - 24px));
   max-height: calc(100% - 80px);
   overflow: auto;
-  background: rgba(12, 15, 26, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 12px;
-  padding: 16px;
-  box-sizing: border-box;
+  z-index: 10;
 }
-.panel h2 {
+.panel h2,
+.card h2 {
   margin: 0 0 12px;
   font-size: 17px;
 }
-.panel label {
+.panel label,
+.card label {
   display: block;
-  margin: 10px 0 4px;
+  margin: 12px 0 4px;
   font-size: 13px;
   color: #aab3c8;
 }
 .panel input,
-.panel select {
+.panel select,
+.card input,
+.card select {
   width: 100%;
   box-sizing: border-box;
   background: #1a1f30;
   color: #fff;
   border: 1px solid #333a52;
   border-radius: 6px;
-  padding: 7px 9px;
+  padding: 8px 10px;
 }
-.panel .row {
+.panel .row,
+.card .row {
   display: flex;
   gap: 8px;
   margin-top: 14px;
   justify-content: flex-end;
 }
-.panel .note {
+.panel .note,
+.card .note {
   font-size: 12px;
   color: #8d96ab;
   margin-top: 6px;
-  line-height: 1.5;
+  line-height: 1.6;
 }
 </style>

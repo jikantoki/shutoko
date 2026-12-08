@@ -1,0 +1,156 @@
+/**
+ * 全体地図（ダイアログで開く、北が上の地図）。ドラッグで移動、ホイール・ピンチで拡大縮小。
+ * 道路網全体・MOB・ほかのプレイヤー・自分・IC/JCT 名を描く。
+ */
+import type { RoadNetwork } from '@shutoko/shared'
+
+export interface MapLive {
+  x: number
+  z: number
+  fx: number
+  fz: number
+  mob: Float32Array
+  mobCount: number
+  others: { x: number; z: number }[]
+}
+
+export interface MapView {
+  /** 地図の中心（ゲーム内座標） */
+  cx: number
+  cz: number
+  /** 1m が何px か */
+  scale: number
+}
+
+const STYLES = [
+  { kind: 'secondary', link: false, color: '#343b4b' },
+  { kind: 'primary', link: false, color: '#454d60' },
+  { kind: 'trunk', link: false, color: '#566075' },
+  { kind: 'motorway', link: true, color: '#a87b36' },
+  { kind: 'motorway', link: false, color: '#e8a63a' },
+] as const
+
+export class WorldMap {
+  readonly bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
+  private labels: { name: string; x: number; z: number }[] = []
+
+  constructor(private net: RoadNetwork) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (const e of net.edges) {
+      minX = Math.min(minX, e.cx - e.radius)
+      maxX = Math.max(maxX, e.cx + e.radius)
+      minZ = Math.min(minZ, e.cz - e.radius)
+      maxZ = Math.max(maxZ, e.cz + e.radius)
+    }
+    this.bounds = { minX, maxX, minZ, maxZ }
+    const seen = new Set<string>()
+    for (const p of net.points) {
+      if (p.kind !== 'motorway_junction' || !p.name || seen.has(p.name)) continue
+      seen.add(p.name)
+      this.labels.push({ name: p.name, x: p.x, z: p.z })
+    }
+  }
+
+  draw(canvas: HTMLCanvasElement, view: MapView, live: MapLive): void {
+    const dpr = Math.min(globalThis.devicePixelRatio ?? 1, 2)
+    const w = Math.round((canvas.clientWidth || 600) * dpr)
+    const h = Math.round((canvas.clientHeight || 400) * dpr)
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
+    const ctx = canvas.getContext('2d')!
+    const k = view.scale * dpr
+    const toX = (x: number) => (x - view.cx) * k + w / 2
+    const toY = (z: number) => (z - view.cz) * k + h / 2
+    const viewR = Math.hypot(w, h) / 2 / k
+
+    ctx.fillStyle = '#0a0e18'
+    ctx.fillRect(0, 0, w, h)
+
+    // 道路
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const st of STYLES) {
+      ctx.strokeStyle = st.color
+      for (const e of this.net.edges) {
+        if (e.kind !== st.kind || (st.kind === 'motorway' && e.link !== st.link)) continue
+        if (Math.hypot(e.cx - view.cx, e.cz - view.cz) - e.radius > viewR) continue
+        ctx.lineWidth = Math.max(dpr * (st.kind === 'motorway' ? 1.6 : 1), e.width * k)
+        ctx.beginPath()
+        for (let i = 0; i < e.pointCount; i++) {
+          const x = toX(e.xs[i]), y = toY(e.zs[i])
+          if (i === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+      }
+    }
+
+    // MOB
+    if (view.scale > 0.15) {
+      ctx.fillStyle = 'rgba(220, 228, 245, 0.85)'
+      const d = Math.max(1.5, 2 * dpr * Math.min(1, view.scale))
+      for (let i = 0; i < live.mobCount; i++) {
+        ctx.fillRect(toX(live.mob[i * 2]) - d / 2, toY(live.mob[i * 2 + 1]) - d / 2, d, d)
+      }
+    }
+
+    // IC・JCT 名（拡大しているときだけ全部、引いているときは間引く）
+    ctx.font = `${11 * dpr}px system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const placed: [number, number][] = []
+    for (const l of this.labels) {
+      const x = toX(l.x), y = toY(l.z)
+      if (x < -50 || y < -20 || x > w + 50 || y > h + 20) continue
+      if (placed.some(([px, py]) => Math.abs(px - x) < 70 * dpr && Math.abs(py - y) < 16 * dpr)) continue
+      placed.push([x, y])
+      ctx.lineWidth = 3 * dpr
+      ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)'
+      ctx.strokeText(l.name, x, y)
+      ctx.fillStyle = '#ffd88a'
+      ctx.fillText(l.name, x, y)
+    }
+
+    // ほかのプレイヤー
+    ctx.fillStyle = '#4fb3ff'
+    for (const o of live.others) {
+      ctx.beginPath()
+      ctx.arc(toX(o.x), toY(o.z), 5 * dpr, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // 自分（向きのある矢印）
+    const px = toX(live.x), py = toY(live.z)
+    const ang = Math.atan2(live.fz, live.fx) + Math.PI / 2
+    ctx.save()
+    ctx.translate(px, py)
+    ctx.rotate(ang)
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = '#d8282b'
+    ctx.lineWidth = 2 * dpr
+    ctx.beginPath()
+    ctx.moveTo(0, -12 * dpr)
+    ctx.lineTo(8 * dpr, 9 * dpr)
+    ctx.lineTo(0, 4 * dpr)
+    ctx.lineTo(-8 * dpr, 9 * dpr)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+
+    // 縮尺
+    const nice = [50, 100, 200, 500, 1000, 2000, 5000]
+    const meters = nice.find((m) => m * view.scale > 80) ?? 5000
+    const barW = meters * k
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'
+    ctx.fillRect(16 * dpr, h - 20 * dpr, barW, 3 * dpr)
+    ctx.textAlign = 'left'
+    ctx.fillText(meters >= 1000 ? `${meters / 1000}km` : `${meters}m`, 16 * dpr, h - 32 * dpr)
+    ctx.textAlign = 'right'
+    ctx.fillStyle = '#ff6b5e'
+    ctx.font = `bold ${13 * dpr}px system-ui, sans-serif`
+    ctx.fillText('↑N', w - 14 * dpr, 22 * dpr)
+  }
+}

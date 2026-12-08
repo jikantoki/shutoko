@@ -9,6 +9,8 @@
 import { reactive, watch } from 'vue'
 import { DEFAULT_PLATE, sanitizePlate, type Plate } from '@shutoko/shared'
 import type { QualityLevel } from './quality.ts'
+import { isNativeApp } from '../platform.ts'
+import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
 export const hud = reactive({
   loading: '準備中…',
@@ -27,6 +29,8 @@ export const hud = reactive({
   mode: 'offline' as 'online' | 'offline' | 'connecting',
   players: 0,
   camera: 'chase' as 'chase' | 'far' | 'hood',
+  /** 全体地図のダイアログを開いているか */
+  mapOpen: false,
   /** ゲーム内の時刻（例: 17:30） */
   clock: '--:--',
 })
@@ -34,6 +38,10 @@ export const hud = reactive({
 /** Vue の画面部品が用意する描画先（Vue に監視させないので reactive にしない） */
 export const ui = {
   minimap: null as HTMLCanvasElement | null,
+  /** 全体地図（ゲームが用意する） */
+  worldMap: null as WorldMap | null,
+  /** 全体地図に描く、今の自分・MOB・ほかのプレイヤーの位置 */
+  mapLive: null as (() => MapLive) | null,
 }
 
 export interface Settings {
@@ -42,6 +50,8 @@ export interface Settings {
   serverUrl: string
   /** オフライン時の MOB 台数 */
   offlineTraffic: number
+  /** プレイヤー名（ほかのプレイヤーの画面で、車の上に表示される） */
+  playerName: string
   plate: Plate
   carColor: string
   showStats: boolean
@@ -56,6 +66,8 @@ export interface Settings {
 const KEY = 'shutoko.settings.v1'
 
 function defaultServerUrl(): string {
+  // アプリ（Android・Windows）は最初はオフライン。設定画面でサーバーを入れる
+  if (isNativeApp()) return ''
   // サーバーから配信されている（http/https で開いている）なら、同じサーバーにつなぐ
   if (location.protocol === 'http:' || location.protocol === 'https:') {
     if (location.port === '5173') return '' // vite の開発サーバー
@@ -69,6 +81,7 @@ function load(): Settings {
     quality: 'mid',
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
+    playerName: `ドライバー${Math.floor(1000 + Math.random() * 9000)}`,
     plate: { ...DEFAULT_PLATE },
     carColor: '#c8102e',
     showStats: true,

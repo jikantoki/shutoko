@@ -16,7 +16,7 @@ export interface Connection {
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
   sendState(s: PlayerState): void
-  sendPlate(plate: Plate, color: string): void
+  sendPlate(name: string, plate: Plate, color: string): void
   setTrafficCount(n: number): void
   close(): void
 }
@@ -33,6 +33,7 @@ export class RemoteConnection implements Connection {
 
   constructor(
     private url: string,
+    private name: string,
     private plate: Plate,
     private color: string,
   ) {
@@ -46,7 +47,7 @@ export class RemoteConnection implements Connection {
     this.ws = ws
     ws.onopen = () => {
       this.retry = 0
-      ws.send(JSON.stringify({ t: 'hello', plate: this.plate, color: this.color }))
+      ws.send(JSON.stringify({ t: 'hello', name: this.name, plate: this.plate, color: this.color }))
     }
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
@@ -71,10 +72,11 @@ export class RemoteConnection implements Connection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'state', s }))
   }
 
-  sendPlate(plate: Plate, color: string): void {
+  sendPlate(name: string, plate: Plate, color: string): void {
+    this.name = name
     this.plate = plate
     this.color = color
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', plate, color }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, plate, color }))
   }
 
   setTrafficCount(): void {

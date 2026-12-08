@@ -22,8 +22,10 @@ import { LocalConnection, RemoteConnection, type Connection } from './net/Connec
 import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
 import { applySkyToBuildings } from './world/buildingMaterial.ts'
 import { Minimap } from './ui/Minimap.ts'
+import { WorldMap } from './ui/WorldMap.ts'
+import { JunctionLabels } from './world/JunctionLabels.ts'
 
-const DATA = './data'
+const DATA = `${import.meta.env.BASE_URL}data`
 const PHYSICS_STEP = 1 / 120
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
@@ -59,6 +61,14 @@ export class Game {
   private sky = createSkyState()
   private minimap!: Minimap
   private lastMinimap = 0
+  private junctions!: JunctionLabels
+  // ドラッグで回した視点（離して少しすると戻る）
+  private camYaw = 0
+  private camPitch = 0
+  private dragId = -1
+  private dragX = 0
+  private dragY = 0
+  private lastDragAt = -10
   private disposed = false
 
   constructor(private container: HTMLElement) {}
@@ -79,6 +89,11 @@ export class Game {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
+    this.renderer.domElement.style.touchAction = 'none'
+    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown)
+    window.addEventListener('pointermove', this.onPointerMove)
+    window.addEventListener('pointerup', this.onPointerUp)
+    window.addEventListener('pointercancel', this.onPointerUp)
 
     hud.loading = '道路データを読み込み中…'
     const res = await fetch(`${DATA}/road/network.json`)
@@ -96,6 +111,9 @@ export class Game {
     this.env = new Environment(this.scene, this.renderer, this.net)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
     this.minimap = new Minimap(this.net)
+    this.junctions = new JunctionLabels(this.net, this.index)
+    this.scene.add(this.junctions.root)
+    ui.worldMap = new WorldMap(this.net)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools })
     this.scene.add(this.roads.root)
 
@@ -106,11 +124,24 @@ export class Game {
     this.traffic = new TrafficRenderer(this.net)
     this.scene.add(this.traffic.root, this.remotes.root)
 
+    settings.plate = sanitizePlate(settings.plate)
     this.player = new PlayerCar(this.index, settings.carColor, settings.plate)
     this.scene.add(this.player.object)
     this.spawn()
 
+    ui.mapLive = () => ({
+      x: this.player.position.x,
+      z: this.player.position.z,
+      fx: this.player.forwardX,
+      fz: this.player.forwardZ,
+      mob: this.traffic.positions,
+      mobCount: this.traffic.visibleCount,
+      others: this.remotes.positions,
+    })
+    this.applyCarDetail()
+
     this.input.onReset = () => this.player.reset()
+    this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
@@ -159,7 +190,7 @@ export class Game {
     this.conn?.close()
     const url = settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.plate, settings.carColor)
+      ? new RemoteConnection(url, settings.playerName, settings.plate, settings.carColor)
       : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
     conn.onPlayers = (list) => {
@@ -192,6 +223,7 @@ export class Game {
       this.quality = QUALITY[settings.quality]
       this.roads.setLightPools(this.quality.lightPools)
       this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
+      this.applyCarDetail()
       this.setupPostprocessing()
       this.resize()
     } else if (what === 'server') {
@@ -200,10 +232,42 @@ export class Game {
       settings.plate = sanitizePlate(settings.plate)
       this.player.setPlate(settings.plate)
       this.player.setColor(settings.carColor)
-      this.conn?.sendPlate(settings.plate, settings.carColor)
+      this.conn?.sendPlate(settings.playerName, settings.plate, settings.carColor)
     } else if (what === 'traffic') {
       this.conn?.setTrafficCount(settings.offlineTraffic)
     }
+  }
+
+  /** 高画質のときだけ: ガラスの透過・MOB のナンバー */
+  private applyCarDetail(): void {
+    const on = this.quality.carDetail
+    this.traffic.setHighDetail(on)
+    this.player.setGlassTransparent(on)
+    this.remotes.setGlassTransparent(on)
+  }
+
+  // ---- ドラッグで視点を回す ----
+  private onPointerDown = (e: PointerEvent): void => {
+    if (this.dragId !== -1) return
+    this.dragId = e.pointerId
+    this.dragX = e.clientX
+    this.dragY = e.clientY
+  }
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerId !== this.dragId) return
+    const dx = e.clientX - this.dragX
+    const dy = e.clientY - this.dragY
+    this.dragX = e.clientX
+    this.dragY = e.clientY
+    this.camYaw -= dx * 0.006
+    // 上にドラッグすると上から見下ろす
+    this.camPitch = Math.min(0.9, Math.max(-0.25, this.camPitch - dy * 0.004))
+    this.lastDragAt = this.time
+  }
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (e.pointerId === this.dragId) this.dragId = -1
   }
 
   private resize(): void {
@@ -272,12 +336,13 @@ export class Game {
     applySkyToBuildings(this.buildings.material, sky)
     if (this.bloom) {
       // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
-      this.bloom.threshold = 0.95 + 1.3 * sky.day
-      this.bloom.strength = 0.6 - 0.2 * sky.day
+      this.bloom.threshold = 0.95 + 2.5 * sky.day
+      this.bloom.strength = 0.6 - 0.4 * sky.day
     }
 
     this.updateCamera(dt)
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
+    this.junctions.update(this.camera)
 
     // ミニマップ（1秒に15回）
     if (ui.minimap && this.time - this.lastMinimap > 1 / 15) {
@@ -311,20 +376,33 @@ export class Game {
     const fz = this.player.forwardZ
     const speed = Math.abs(this.player.speed)
     const mode = hud.camera
+    // ドラッグをやめて 1.5秒たったら、視点を少しずつ後ろに戻す
+    const dragging = this.dragId !== -1
+    if (!dragging && this.time - this.lastDragAt > 1.5) {
+      const k = Math.exp(-dt * 2.5)
+      this.camYaw = Math.atan2(Math.sin(this.camYaw), Math.cos(this.camYaw)) * k
+      this.camPitch *= k
+    }
+    const cy = Math.cos(this.camYaw), sy = Math.sin(this.camYaw)
+    // 回した後の「前」方向
+    const lx = fx * cy - fz * sy
+    const lz = fx * sy + fz * cy
     if (mode === 'hood') {
       this.camera.position.set(p.x + fx * 1.7, p.y + 1.15, p.z + fz * 1.7)
-      this.camLook.set(p.x + fx * 30, p.y + 1.0, p.z + fz * 30)
+      this.camLook.set(this.camera.position.x + lx * 30, p.y + 1.0 - this.camPitch * 25, this.camera.position.z + lz * 30)
       this.camPos.copy(this.camera.position)
     } else {
       const dist = mode === 'far' ? 11 : 6.2
-      const height = mode === 'far' ? 4 : 2.1
-      const want = new THREE.Vector3(p.x - fx * dist, p.y + height, p.z - fz * dist)
-      // 少し遅れて追いかける
-      this.camPos.lerp(want, 1 - Math.exp(-dt * 6))
+      const height = (mode === 'far' ? 4 : 2.1) + this.camPitch * dist
+      const want = new THREE.Vector3(p.x - lx * dist, p.y + height, p.z - lz * dist)
+      // 少し遅れて追いかける（ドラッグ中はすぐに）
+      this.camPos.lerp(want, dragging ? 1 : 1 - Math.exp(-dt * 6))
       // トンネルの天井・高架の床をすり抜けないよう、車より極端に高く／低くしない
-      this.camPos.y = Math.min(Math.max(this.camPos.y, p.y + 0.8), p.y + height + 1)
+      // 横から見るときは、高架の壁（約1m）に隠れないように少し高くする
+      const minY = p.y + 0.8 + 1.2 * Math.abs(Math.sin(this.camYaw))
+      this.camPos.y = Math.min(Math.max(this.camPos.y, minY), p.y + Math.max(height, minY - p.y) + 1)
       this.camera.position.copy(this.camPos)
-      this.camLook.set(p.x + fx * 4, p.y + 1.1, p.z + fz * 4)
+      this.camLook.set(p.x + lx * 4, p.y + 1.1, p.z + lz * 4)
     }
     // ぶつかったときの揺れ
     if (this.player.crashed > 0) {
@@ -374,6 +452,14 @@ export class Game {
     cancelAnimationFrame(this.raf)
     this.resizeObserver?.disconnect()
     this.input.dispose()
+    this.renderer?.domElement.removeEventListener('pointerdown', this.onPointerDown)
+    window.removeEventListener('pointermove', this.onPointerMove)
+    window.removeEventListener('pointerup', this.onPointerUp)
+    window.removeEventListener('pointercancel', this.onPointerUp)
+    this.buildings?.dispose()
+    ui.worldMap = null
+    ui.mapLive = null
+    hud.mapOpen = false
     this.conn?.close()
     this.composer?.dispose()
     this.renderer?.dispose()

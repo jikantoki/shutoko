@@ -1,10 +1,53 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
-  // Electron / Capacitor でファイルから開けるように相対パスにする
-  base: './',
-  plugins: [vue()],
+  // /play・/settings のようなページの切り替え（history モード）に合わせて、絶対パスにする
+  // Electron は app://game/、Capacitor は http://localhost/ がそれぞれの「/」になる
+  base: '/',
+  plugins: [
+    vue(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      // 登録は src/pwa.ts で行う（アプリ版では登録しないため）
+      injectRegister: false,
+      includeAssets: ['icons/*.png', 'images/*.webp'],
+      manifest: {
+        name: 'Shutoko Drive',
+        short_name: 'Shutoko',
+        description: '夜の首都高を走る3Dドライブゲーム',
+        lang: 'ja',
+        start_url: '/settings',
+        scope: '/',
+        display: 'standalone',
+        display_override: ['fullscreen', 'standalone'],
+        orientation: 'any',
+        background_color: '#05070f',
+        theme_color: '#05070f',
+        icons: [
+          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,png,webp,svg}'],
+        // 道路・建物データは数が多いので、最初に全部は保存せず、読み込んだものから保存していく
+        globIgnores: ['data/**'],
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/admin/, /^\/health/, /^\/data\//],
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/data/'),
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'shutoko-data', expiration: { maxEntries: 800 } },
+          },
+        ],
+      },
+    }),
+  ],
   worker: {
     format: 'es',
   },

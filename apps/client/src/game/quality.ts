@@ -21,6 +21,8 @@ export interface QualityPreset {
   /** 太陽の影（車の周り約200m） */
   shadows: boolean
   shadowMapSize: number
+  /** 車の細部（ガラスの透過・MOB のナンバー） */
+  carDetail: boolean
 }
 
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
@@ -35,6 +37,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     antialias: false,
     shadows: false,
     shadowMapSize: 1024,
+    carDetail: false,
   },
   mid: {
     label: '中',
@@ -47,6 +50,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     antialias: false,
     shadows: false,
     shadowMapSize: 1024,
+    carDetail: false,
   },
   high: {
     label: '高',
@@ -59,5 +63,6 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     antialias: true,
     shadows: true,
     shadowMapSize: 2048,
+    carDetail: true,
   },
 }

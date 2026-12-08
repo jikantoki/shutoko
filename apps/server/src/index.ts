@@ -5,6 +5,9 @@
  * - 各プレイヤーの周り（半径 RADIUS m）の車だけをバイナリで送る
  * - プレイヤーどうしの位置・ナンバーを JSON で配る
  * - ビルド済みのクライアント（apps/client/dist）とデータも配信する（ブラウザで遊べる）
+ *     /         ゲームの紹介ページ
+ *     /settings 設定画面
+ *     /play     プレイ画面
  *
  * 環境変数
  *   PORT           待ち受けポート（既定 8787）
@@ -20,12 +23,13 @@
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { extname, join, normalize, resolve } from 'node:path'
+import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import {
   RoadNetwork,
   TrafficSim,
   rateFromDayMinutes,
+  sanitizeName,
   sanitizePlate,
   visibleEdges,
   type ClientMessage,
@@ -71,15 +75,22 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.bin': 'application/octet-stream',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
 }
 
 function sendFile(res: import('node:http').ServerResponse, file: string): boolean {
   if (!existsSync(file) || !statSync(file).isFile()) return false
+  // ファイル名にハッシュが付いている assets/ は長くキャッシュ、それ以外（index.html・sw.js・データ）は毎回確認
+  const immutable = file.includes(`${sep}assets${sep}`)
   res.writeHead(200, {
     'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
     'Access-Control-Allow-Origin': '*',
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
   })
   createReadStream(file).pipe(res)
   return true
@@ -91,7 +102,8 @@ const http = createServer((req, res) => {
   if (path.startsWith('/data/')) {
     if (sendFile(res, join(DATA_DIR, path.slice('/data/'.length)))) return
   } else if (path === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
+    // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
     res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount, time: fmtHour(clock.hour) }))
     return
   } else if (path === '/admin/time') {
@@ -158,7 +170,13 @@ wss.on('connection', (ws) => {
     }
     if (msg.t === 'hello' || msg.t === 'plate') {
       const base: PlayerState = c.player ?? { x: 0, y: 0, z: 0, h: 0, v: 0 }
-      c.player = { ...base, id: c.id, plate: sanitizePlate(msg.plate), color: String(msg.color).slice(0, 16) }
+      c.player = {
+        ...base,
+        id: c.id,
+        name: sanitizeName(msg.name),
+        plate: sanitizePlate(msg.plate),
+        color: String(msg.color).slice(0, 16),
+      }
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
       if (![s.x, s.y, s.z, s.h, s.v].every(Number.isFinite)) return

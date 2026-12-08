@@ -1,0 +1,64 @@
+<script setup lang="ts">
+/** 操作方法の表 */
+const ROWS = [
+  ['アクセル', 'W / ↑', 'RT', 'アクセル'],
+  ['ブレーキ・バック', 'S / ↓', 'LT', 'ブレーキ'],
+  ['ハンドル', 'A D / ← →', '左スティック・ハンドル', '◀ ▶'],
+  ['サイドブレーキ', 'Space', 'A', '—'],
+  ['道路に戻る', 'R', 'Y', '—'],
+  ['視点の切り替え', 'C', 'Back', '—'],
+  ['視点を回す', 'マウスでドラッグ', '—', '画面をドラッグ'],
+  ['地図を開く', 'M（ミニマップをクリック）', '—', 'ミニマップをタップ'],
+]
+</script>
+
+<template>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>操作</th><th>キーボード</th><th>ゲームパッド・ハンコン</th><th>スマホ</th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="r in ROWS" :key="r[0]">
+          <td>{{ r[0] }}</td>
+          <td><kbd>{{ r[1] }}</kbd></td>
+          <td>{{ r[2] }}</td>
+          <td>{{ r[3] }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">視点は手を離して少しすると後ろに戻ります。制限速度を超えると「速度超過」として数えられます。</p>
+</template>
+
+<style scoped>
+.table-wrap {
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th,
+td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+th {
+  color: var(--sub);
+  font-weight: 600;
+  font-size: 12px;
+}
+kbd {
+  background: #1a1f30;
+  border: 1px solid #333a52;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 13px;
+}
+</style>

@@ -1,16 +1,19 @@
 /**
- * ほかのプレイヤーの車（ナンバー付き）。届いた位置になめらかに追いつくように動かす。
+ * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
 import type { RemotePlayer } from '@shutoko/shared'
-import { buildCar, createLightsMaterial } from './CarFactory.ts'
+import { buildCar, createGlassMaterial, createLightsMaterial, setGlassTransparent } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
 
 interface Entry {
   group: THREE.Group
   mat: THREE.MeshStandardMaterial
   plates: THREE.Mesh[]
   plateKey: string
+  label: THREE.Sprite | null
+  name: string
   target: RemotePlayer
   seen: number
 }
@@ -20,7 +23,12 @@ export class RemotePlayers {
   private entries = new Map<number, Entry>()
   private geo = buildCar(0)
   private lightsMat = createLightsMaterial()
+  private glassMat = createGlassMaterial(false)
   myId = -1
+
+  setGlassTransparent(on: boolean): void {
+    setGlassTransparent(this.glassMat, on)
+  }
 
   setList(list: RemotePlayer[], now: number): void {
     for (const p of list) {
@@ -29,11 +37,13 @@ export class RemotePlayers {
       if (!e) {
         const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
         const group = new THREE.Group()
-        group.add(new THREE.Mesh(this.geo.body, mat), new THREE.Mesh(this.geo.lights, this.lightsMat))
+        const glass = new THREE.Mesh(this.geo.glass, this.glassMat)
+        glass.renderOrder = 2
+        group.add(new THREE.Mesh(this.geo.body, mat), glass, new THREE.Mesh(this.geo.lights, this.lightsMat))
         group.position.set(p.x, p.y, p.z)
         group.rotation.y = p.h
         this.root.add(group)
-        e = { group, mat, plates: [], plateKey: '', target: p, seen: now }
+        e = { group, mat, plates: [], plateKey: '', label: null, name: '', target: p, seen: now }
         this.entries.set(p.id, e)
       }
       e.target = p
@@ -45,13 +55,24 @@ export class RemotePlayers {
         for (const m of e.plates) e.group.remove(m)
         const tex = plateTexture(p.plate)
         const f = createPlateMesh(tex)
-        f.position.set(2.41, 0.5, 0)
+        f.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
         f.rotation.y = Math.PI / 2
         const r = createPlateMesh(tex)
-        r.position.set(-2.41, 0.58, 0)
+        r.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
         r.rotation.y = -Math.PI / 2
         e.plates = [f, r]
         e.group.add(f, r)
+      }
+      // 車の上の名前
+      if (p.name !== e.name) {
+        e.name = p.name
+        if (e.label) {
+          e.group.remove(e.label)
+          disposeLabel(e.label)
+        }
+        e.label = makeLabel(p.name, NAME_STYLE)
+        e.label.position.set(0, 2.4, 0)
+        e.group.add(e.label)
       }
     }
   }
@@ -69,6 +90,7 @@ export class RemotePlayers {
     for (const [id, e] of this.entries) {
       if (now - e.seen > 3) {
         this.root.remove(e.group)
+        if (e.label) disposeLabel(e.label)
         this.entries.delete(id)
         continue
       }

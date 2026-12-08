@@ -2,12 +2,13 @@
  * Windows 版（Electron）の起動ファイル。
  *
  * - 開発時: ELECTRON_DEV_URL（http://localhost:5173）を開く
- * - 製品版: dist/ の中身を app://game/ として配信して開く
+ * - 製品版: dist/ の中身を app://game/ として配信して開く（トップページは /settings に転送される）
  *   （file:// だと fetch や Web Worker が使えないため、独自のスキームを使う）
  */
 const { app, BrowserWindow, protocol, net } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const fs = require('node:fs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 
@@ -33,8 +34,10 @@ app.whenReady().then(() => {
     const url = new URL(req.url)
     let p = decodeURIComponent(url.pathname)
     if (p === '/' || p === '') p = '/index.html'
-    const file = path.normalize(path.join(DIST, p))
+    let file = path.normalize(path.join(DIST, p))
     if (!file.startsWith(DIST)) return new Response('forbidden', { status: 403 })
+    // /settings や /play のようなページは index.html を返す（画面の切り替えは Vue が行う）
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html')
     return net.fetch(pathToFileURL(file).toString())
   })
   createWindow()

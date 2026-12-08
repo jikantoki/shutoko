@@ -31,6 +31,7 @@ interface Profile {
 const BODY = new THREE.Color(1, 1, 1) // インスタンスの色（塗装）がそのまま出る
 const GLASS = new THREE.Color(0.035, 0.04, 0.05)
 const DARK = new THREE.Color(0.06, 0.06, 0.065)
+const INTERIOR = new THREE.Color(0.04, 0.04, 0.045)
 
 const PROFILES: Record<VehicleType['name'], Profile> = {
   sedan: {
@@ -116,8 +117,14 @@ function extrude(pts: Pt[], depth: number, L: number): THREE.BufferGeometry {
 
 export interface CarGeometry {
   type: VehicleType
+  /** ボディ・タイヤ・車内（不透明） */
   body: THREE.BufferGeometry
+  /** ガラス（高画質では透けて見える） */
+  glass: THREE.BufferGeometry
   lights: THREE.BufferGeometry
+  /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ） */
+  plateRear: { x: number; y: number }
+  plateFront: { x: number; y: number }
 }
 
 const HEAD = new THREE.Color(2.0, 1.9, 1.7)
@@ -130,7 +137,38 @@ export function buildCar(typeIndex: number): CarGeometry {
   const L = type.length
   const W = type.width
   const parts: THREE.BufferGeometry[] = []
-  for (const part of p.parts) parts.push(colorize(extrude(part.pts, W * part.width - 0.08, L), part.color))
+  const glassParts: THREE.BufferGeometry[] = []
+  let beltY = Infinity
+  let glassMinX = Infinity
+  let glassMaxX = -Infinity
+  for (const part of p.parts) {
+    const g = colorize(extrude(part.pts, W * part.width - 0.08, L), part.color)
+    if (part.color === GLASS) {
+      glassParts.push(g)
+      for (const [x, y] of part.pts) {
+        beltY = Math.min(beltY, y)
+        glassMinX = Math.min(glassMinX, x)
+        glassMaxX = Math.max(glassMaxX, x)
+      }
+    } else {
+      parts.push(g)
+    }
+  }
+  // 車内（ガラスが透けたときに見える座席とダッシュボード）
+  if (glassParts.length > 0) {
+    const seatW = W * 0.36
+    const inX0 = glassMinX - L / 2 + 0.35
+    const inX1 = glassMaxX - L / 2 - 0.35
+    const rows = Math.max(1, Math.floor((inX1 - inX0) / 1.0))
+    for (let r = 0; r < rows; r++) {
+      const x = inX0 + ((r + 0.5) * (inX1 - inX0)) / rows
+      for (const side of [-1, 1]) {
+        const seat = new THREE.BoxGeometry(0.5, 0.55, seatW)
+        seat.translate(x, beltY + 0.1, side * W * 0.2)
+        parts.push(colorize(seat, INTERIOR))
+      }
+    }
+  }
   for (const wx of p.wheels) {
     for (const side of [-1, 1]) {
       const w = new THREE.CylinderGeometry(p.wheelR, p.wheelR, 0.26, 14)
@@ -140,7 +178,9 @@ export function buildCar(typeIndex: number): CarGeometry {
     }
   }
   for (const g of parts) g.deleteAttribute('uv')
+  for (const g of glassParts) g.deleteAttribute('uv')
   const body = mergeGeometries(parts)!
+  const glass = mergeGeometries(glassParts) ?? new THREE.BufferGeometry()
 
   const lights: THREE.BufferGeometry[] = []
   const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color) => {
@@ -154,9 +194,17 @@ export function buildCar(typeIndex: number): CarGeometry {
     box(0.06, 0.14, big ? 0.35 : 0.3, L / 2 + 0.02, p.lightY, side * (W / 2 - 0.3), HEAD)
     box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
   }
-  box(0.04, 0.17, 0.34, -L / 2 - 0.04, big ? 0.75 : 0.55, 0, PLATE)
+  const plateY = big ? 0.75 : 0.55
+  box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
-  return { type, body, lights: lightsGeo }
+  return {
+    type,
+    body,
+    glass,
+    lights: lightsGeo,
+    plateRear: { x: -L / 2 - 0.07, y: plateY },
+    plateFront: { x: L / 2 + 0.06, y: big ? 0.6 : 0.45 },
+  }
 }
 
 /** 塗装の色（白・黒・シルバーが多い、日本の道路っぽい割合） */
@@ -179,6 +227,21 @@ export function paintFor(id: number): THREE.Color {
 /** 車のボディ用マテリアル（環境マップでツヤが出る） */
 export function createBodyMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.55, envMapIntensity: 1.4 })
+}
+
+/** ガラスのマテリアル。transparent = true で透明度70%（高画質のみ） */
+export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.05, metalness: 0.3, envMapIntensity: 1.6 })
+  setGlassTransparent(m, transparent)
+  return m
+}
+
+export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: boolean): void {
+  m.transparent = transparent
+  m.opacity = transparent ? 0.3 : 1
+  m.depthWrite = !transparent
+  m.color.set(transparent ? 0x22303e : 0x0b0e14)
+  m.needsUpdate = true
 }
 
 export function createLightsMaterial(): THREE.MeshBasicMaterial {

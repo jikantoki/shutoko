@@ -123,6 +123,11 @@ export class Buildings {
     this.buildingCount -= t.count
   }
 
+  dispose(): void {
+    this.worker.terminate()
+    for (const t of [...this.loaded.values()]) this.unload(t)
+  }
+
   /** 航空障害灯の点滅 */
   tick(time: number): void {
     const on = time % 1.6 < 0.8

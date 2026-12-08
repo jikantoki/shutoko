@@ -1,0 +1,33 @@
+/**
+ * 画面の切り替え
+ *   /          ゲームの紹介（ブラウザ）。アプリでは /settings に転送
+ *   /settings  ナンバー・グラフィック・接続などの設定
+ *   /play      プレイ画面
+ */
+import { createRouter, createWebHistory } from 'vue-router'
+import { isNativeApp } from './platform.ts'
+
+export const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    {
+      path: '/',
+      component: () => import('./pages/HomePage.vue'),
+      meta: { title: 'Shutoko Drive — 夜の首都高を走る' },
+    },
+    { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '設定 — Shutoko Drive' } },
+    { path: '/play', component: () => import('./pages/PlayPage.vue'), meta: { title: 'Shutoko Drive' } },
+    { path: '/:rest(.*)*', redirect: '/' },
+  ],
+  scrollBehavior: () => ({ top: 0 }),
+})
+
+router.beforeEach((to) => {
+  // Android・Windows のアプリでは、紹介ページの代わりに設定画面から始める
+  if (to.path === '/' && isNativeApp()) return '/settings'
+  return true
+})
+
+router.afterEach((to) => {
+  if (typeof to.meta.title === 'string') document.title = to.meta.title
+})

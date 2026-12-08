@@ -5,6 +5,14 @@ import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
 import { sanitizePlate } from '@shutoko/shared'
 
+/** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
+const props = defineProps<{ embedded?: boolean }>()
+/** ボディカラーの候補 */
+const COLORS = [
+  ['#c8102e', 'レッド'], ['#f2f2ee', 'ホワイト'], ['#111214', 'ブラック'], ['#a9adb2', 'シルバー'],
+  ['#4a4e56', 'ガンメタ'], ['#1d3f8f', 'ブルー'], ['#2b8fd6', 'ライトブルー'], ['#1f6b3a', 'グリーン'],
+  ['#f2c200', 'イエロー'], ['#e86a10', 'オレンジ'], ['#6a1fa0', 'パープル'], ['#ff5fa2', 'ピンク'],
+]
 const emit = defineEmits<{ apply: []; close: [] }>()
 const preview = ref<HTMLCanvasElement>()
 
@@ -21,8 +29,29 @@ function save() {
 </script>
 
 <template>
-  <div class="panel">
-    <h2>ナンバープレート</h2>
+  <div :class="props.embedded ? 'plate-editor' : 'panel'">
+    <h2 v-if="!props.embedded">車・ナンバー</h2>
+    <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
+    <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
+
+    <label>ボディカラー</label>
+    <div class="swatches">
+      <button
+        v-for="[c, name] in COLORS"
+        :key="c"
+        class="swatch"
+        :class="{ on: settings.carColor.toLowerCase() === c }"
+        :style="{ background: c }"
+        :title="name"
+        :aria-label="name"
+        @click="settings.carColor = c"
+      />
+      <label class="swatch custom" title="好きな色">
+        <input v-model="settings.carColor" type="color" />
+      </label>
+    </div>
+
+    <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />
     <label>種類</label>
     <select v-model="settings.plate.kind">
@@ -39,12 +68,11 @@ function save() {
     <input v-model="settings.plate.kana" maxlength="1" placeholder="さ" />
     <label>番号（1〜4桁）</label>
     <input v-model="settings.plate.number" maxlength="4" inputmode="numeric" placeholder="1234" />
-    <label>車の色</label>
-    <input v-model="settings.carColor" type="color" class="color" />
-    <div class="row">
-      <button @click="emit('close')">閉じる</button>
-      <button @click="save">反映する</button>
+    <div v-if="!props.embedded" class="row">
+      <button class="btn" @click="emit('close')">閉じる</button>
+      <button class="btn primary" @click="save">反映する</button>
     </div>
+    <div v-else class="note">入力した内容はこの端末に保存され、次に走るときに使われます。</div>
   </div>
 </template>
 
@@ -54,8 +82,35 @@ function save() {
   aspect-ratio: 2 / 1;
   border-radius: 6px;
 }
-.color {
-  height: 40px;
-  padding: 2px;
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 8px;
+}
+.swatch {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  padding: 0;
+  margin: 0 !important;
+}
+.swatch.on {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.swatch.custom {
+  display: grid !important;
+  place-items: center;
+  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  overflow: hidden;
+  position: relative;
+}
+.swatch.custom input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  padding: 0 !important;
 }
 </style>
