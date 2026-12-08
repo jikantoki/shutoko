@@ -8,9 +8,16 @@
  * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
  */
 import * as THREE from 'three'
-import type { Edge, Plate } from '@shutoko/shared'
+import type { CarModel, Edge, Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
-import { buildCar, createGlassMaterial, createLightsMaterial, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
+import {
+  PLAYER_CARS,
+  buildCarModel,
+  createGlassMaterial,
+  createLightsMaterial,
+  setGlassTransparent,
+  type CarGeometry,
+} from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import type { InputState } from '../input/Input.ts'
 
@@ -26,7 +33,6 @@ export interface Obstacle {
 }
 
 const WHEELBASE = 2.7
-const MAX_SPEED = 75 // m/s（270km/h）
 const GRAVITY = 9.8
 
 export class PlayerCar {
@@ -49,7 +55,13 @@ export class PlayerCar {
   private bodyMat: THREE.MeshStandardMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
+  private glass: THREE.Mesh
+  private lights: THREE.Mesh
+  /** バックランプ（バック中だけ表示） */
+  private reverseLamp: THREE.Mesh
   private plates: THREE.Mesh[] = []
+  private plate: Plate
+  model: CarModel
   private pitch = 0
   private roll = 0
   private lastRoadDir: [number, number] = [1, 0]
@@ -60,28 +72,46 @@ export class PlayerCar {
 
   constructor(
     private index: RoadIndex,
+    model: CarModel,
     color: string,
     plate: Plate,
   ) {
-    const car = buildCar(0)
-    this.geo = car
+    this.model = model
+    this.plate = plate
+    this.geo = buildCarModel(model)
     this.glassMat = createGlassMaterial(false)
     this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
     this.bodyMat.color.set(color)
-    this.body = new THREE.Mesh(car.body, this.bodyMat)
+    this.lightsMat = createLightsMaterial()
+    this.body = new THREE.Mesh(this.geo.body, this.bodyMat)
     this.body.castShadow = true
     this.body.receiveShadow = true
-    this.lightsMat = createLightsMaterial()
-    const glass = new THREE.Mesh(car.glass, this.glassMat)
-    glass.renderOrder = 2
-    this.object.add(this.body, glass, new THREE.Mesh(car.lights, this.lightsMat))
+    this.glass = new THREE.Mesh(this.geo.glass, this.glassMat)
+    this.glass.renderOrder = 2
+    this.lights = new THREE.Mesh(this.geo.lights, this.lightsMat)
+    this.reverseLamp = new THREE.Mesh(this.geo.reverse, createLightsMaterial())
+    this.reverseLamp.visible = false
+    this.object.add(this.body, this.glass, this.lights, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
-    head.position.set(2.2, 0.8, 0)
+    head.position.set(this.geo.length / 2 - 0.1, 0.8, 0)
     head.target.position.set(20, -0.5, 0)
     this.object.add(head, head.target)
     this.headlight = head
     this.setPlate(plate)
+  }
+
+  /** 車種を変える（形・性能・ナンバーの位置） */
+  setModel(model: CarModel): void {
+    if (model === this.model) return
+    this.model = model
+    this.geo = buildCarModel(model)
+    this.body.geometry = this.geo.body
+    this.glass.geometry = this.geo.glass
+    this.lights.geometry = this.geo.lights
+    this.reverseLamp.geometry = this.geo.reverse
+    this.headlight.position.x = this.geo.length / 2 - 0.1
+    this.setPlate(this.plate)
   }
 
   /** 夜はヘッドライトで路面を照らす。昼は消す */
@@ -93,7 +123,7 @@ export class PlayerCar {
 
   private lightLevel = 1
 
-  /** 高画質ではガラスを透明度70%に */
+  /** 高画質ではガラスを透明度30%に */
   setGlassTransparent(on: boolean): void {
     setGlassTransparent(this.glassMat, on)
   }
@@ -103,6 +133,7 @@ export class PlayerCar {
   }
 
   setPlate(plate: Plate): void {
+    this.plate = plate
     for (const p of this.plates) {
       this.object.remove(p)
       ;(p.material as THREE.MeshBasicMaterial).map?.dispose()
@@ -164,11 +195,12 @@ export class PlayerCar {
     const rate = input.analog ? 8 : 2.6
     this.steer += Math.max(-rate * dt, Math.min(rate * dt, target - this.steer))
 
-    // ---- 加減速 ----
+    // ---- 加減速（車種ごとの性能） ----
+    const spec = PLAYER_CARS[this.model]
     let acc = 0
     if (input.throttle > 0) {
-      const r = Math.max(0, vf) / MAX_SPEED
-      acc += input.throttle * (vf < 0 ? 9 : 7.5 * (1 - r * r) + 1.2 * (1 - r))
+      const r = Math.max(0, vf) / spec.maxSpeed
+      acc += input.throttle * (vf < 0 ? 9 : spec.accel * (1 - r * r) + 1.2 * (1 - r))
     }
     this.braking = false
     if (input.brake > 0) {
@@ -190,7 +222,7 @@ export class PlayerCar {
 
     // ---- 曲がる ----
     let yawRate = (vf * Math.tan(this.steer)) / WHEELBASE
-    const grip = input.handbrake ? 5 : 10
+    const grip = input.handbrake ? 5 : spec.grip
     if (Math.abs(yawRate * vf) > grip) yawRate = (Math.sign(yawRate) * grip) / Math.max(Math.abs(vf), 0.1)
     this.heading += yawRate * dt
 
@@ -314,7 +346,8 @@ export class PlayerCar {
   private syncObject(): void {
     this.object.position.copy(this.position)
     this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
-    // ブレーキランプ
+    // ブレーキランプ・バックランプ
     this.lightsMat.color.setScalar((this.braking ? 1.6 : 1) * this.lightLevel)
+    this.reverseLamp.visible = this.speed < -0.2
   }
 }

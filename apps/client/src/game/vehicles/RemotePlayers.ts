@@ -3,13 +3,18 @@
  */
 import * as THREE from 'three'
 import type { RemotePlayer } from '@shutoko/shared'
-import { buildCar, createGlassMaterial, createLightsMaterial, setGlassTransparent } from './CarFactory.ts'
+import { buildCarModel, createGlassMaterial, createLightsMaterial, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
 
 interface Entry {
   group: THREE.Group
   mat: THREE.MeshStandardMaterial
+  body: THREE.Mesh
+  glass: THREE.Mesh
+  lights: THREE.Mesh
+  reverse: THREE.Mesh
+  geo: CarGeometry
   plates: THREE.Mesh[]
   plateKey: string
   label: THREE.Sprite | null
@@ -21,7 +26,6 @@ interface Entry {
 export class RemotePlayers {
   readonly root = new THREE.Group()
   private entries = new Map<number, Entry>()
-  private geo = buildCar(0)
   private lightsMat = createLightsMaterial()
   private glassMat = createGlassMaterial(false)
   myId = -1
@@ -36,16 +40,31 @@ export class RemotePlayers {
       let e = this.entries.get(p.id)
       if (!e) {
         const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
+        const geo = buildCarModel(p.model ?? 'sedan')
         const group = new THREE.Group()
-        const glass = new THREE.Mesh(this.geo.glass, this.glassMat)
+        const body = new THREE.Mesh(geo.body, mat)
+        const glass = new THREE.Mesh(geo.glass, this.glassMat)
         glass.renderOrder = 2
-        group.add(new THREE.Mesh(this.geo.body, mat), glass, new THREE.Mesh(this.geo.lights, this.lightsMat))
+        const lights = new THREE.Mesh(geo.lights, this.lightsMat)
+        const reverse = new THREE.Mesh(geo.reverse, this.lightsMat)
+        reverse.visible = false
+        group.add(body, glass, lights, reverse)
         group.position.set(p.x, p.y, p.z)
         group.rotation.y = p.h
         this.root.add(group)
-        e = { group, mat, plates: [], plateKey: '', label: null, name: '', target: p, seen: now }
+        e = { group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now }
         this.entries.set(p.id, e)
       }
+      // 車種が変わったら形を差し替える
+      if ((p.model ?? 'sedan') !== e.geo.name) {
+        e.geo = buildCarModel(p.model ?? 'sedan')
+        e.body.geometry = e.geo.body
+        e.glass.geometry = e.geo.glass
+        e.lights.geometry = e.geo.lights
+        e.reverse.geometry = e.geo.reverse
+        e.plateKey = ''
+      }
+      e.reverse.visible = p.v < -0.3
       e.target = p
       e.seen = now
       e.mat.color.set(p.color || '#cccccc')
@@ -55,10 +74,10 @@ export class RemotePlayers {
         for (const m of e.plates) e.group.remove(m)
         const tex = plateTexture(p.plate)
         const f = createPlateMesh(tex)
-        f.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
+        f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, 0)
         f.rotation.y = Math.PI / 2
         const r = createPlateMesh(tex)
-        r.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
+        r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, 0)
         r.rotation.y = -Math.PI / 2
         e.plates = [f, r]
         e.group.add(f, r)

@@ -71,7 +71,9 @@ self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
   for (let b = 0; b < count; b++) {
     const n = dv.getUint16(o, true)
     // 隣どうしで屋上の高さがぴったり同じだとチラつくので、建物ごとにほんの少しずらす
-    const h = dv.getUint16(o + 2, true) / 10 + (b % 7) * 0.04
+    // 建物ごとにばらばらの値（0〜1）
+    const jitter = ((Math.imul(b + 1, 2654435761) >>> 0) % 10007) / 10007
+    const h = dv.getUint16(o + 2, true) / 10 + jitter * 0.6
     o += 4
     pts.length = 0
     let area2 = 0
@@ -85,11 +87,23 @@ self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
       cx += x
       cz += z
     }
+    // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
+    const shrink = 0.03 + jitter * 0.3
+    const mx = cx / n, mz = cz / n
+    for (const p of pts) {
+      const dx = mx - p.x, dz = mz - p.y
+      const d = Math.hypot(dx, dz)
+      if (d > shrink * 4) {
+        p.x += (dx / d) * shrink
+        p.y += (dz / d) * shrink
+      }
+    }
     for (let i = 0; i < n; i++) {
       const p = pts[i], q = pts[(i + 1) % n]
       area2 += p.x * q.y - q.x * p.y
     }
-    const sd = (base + b * 0.6180339887) % 1
+    // seed = 建物の高さ（整数部分）＋ 乱数（小数部分）。シェーダーで外壁パターンを選ぶのに使う
+    const sd = Math.floor(Math.min(h, 999)) + ((base + b * 0.6180339887) % 1)
     const ccw = area2 > 0
 
     // ---- 壁 ----

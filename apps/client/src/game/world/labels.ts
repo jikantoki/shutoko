@@ -23,8 +23,8 @@ export interface LabelStyle {
 }
 
 export const NAME_STYLE: LabelStyle = { bg: 'rgba(10, 14, 24, 0.75)', fg: '#ffffff', fontSize: 56, height: 0.7 }
-/** 首都高の案内標識っぽい緑の看板 */
-export const SIGN_STYLE: LabelStyle = { bg: '#0d6b3f', fg: '#ffffff', border: '#ffffff', fontSize: 72, height: 9, screenSize: 0.045 }
+/** 首都高の案内標識っぽい緑の看板（上空に実際に置いてある物のように、遠いほど小さく見える） */
+export const SIGN_STYLE: LabelStyle = { bg: '#0d6b3f', fg: '#ffffff', border: '#ffffff', fontSize: 72, height: 14 }
 
 const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
 

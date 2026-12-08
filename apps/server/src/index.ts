@@ -29,6 +29,7 @@ import {
   RoadNetwork,
   TrafficSim,
   rateFromDayMinutes,
+  sanitizeModel,
   sanitizeName,
   sanitizePlate,
   visibleEdges,
@@ -174,6 +175,7 @@ wss.on('connection', (ws) => {
         ...base,
         id: c.id,
         name: sanitizeName(msg.name),
+        model: sanitizeModel(msg.model),
         plate: sanitizePlate(msg.plate),
         color: String(msg.color).slice(0, 16),
       }

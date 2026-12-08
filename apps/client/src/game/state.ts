@@ -7,7 +7,7 @@
  * Three.js のオブジェクトはここに入れない（Vue が中身を監視して重くなるため）。
  */
 import { reactive, watch } from 'vue'
-import { DEFAULT_PLATE, sanitizePlate, type Plate } from '@shutoko/shared'
+import { CAR_MODELS, DEFAULT_PLATE, sanitizeModel, sanitizePlate, type CarModel, type Plate } from '@shutoko/shared'
 import type { QualityLevel } from './quality.ts'
 import { isNativeApp } from '../platform.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
@@ -52,6 +52,8 @@ export interface Settings {
   offlineTraffic: number
   /** プレイヤー名（ほかのプレイヤーの画面で、車の上に表示される） */
   playerName: string
+  /** 車種（初回はランダム） */
+  carModel: CarModel
   plate: Plate
   carColor: string
   showStats: boolean
@@ -82,6 +84,7 @@ function load(): Settings {
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
     playerName: `ドライバー${Math.floor(1000 + Math.random() * 9000)}`,
+    carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
     plate: { ...DEFAULT_PLATE },
     carColor: '#c8102e',
     showStats: true,
@@ -91,7 +94,14 @@ function load(): Settings {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
-    if (saved) return { ...base, ...saved, plate: sanitizePlate(saved.plate ?? base.plate) }
+    if (saved) {
+      return {
+        ...base,
+        ...saved,
+        carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
+        plate: sanitizePlate(saved.plate ?? base.plate),
+      }
+    }
   } catch {
     // localStorage が使えない環境でもそのまま動かす
   }

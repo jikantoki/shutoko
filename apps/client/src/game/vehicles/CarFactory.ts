@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { VEHICLE_TYPES, type VehicleType } from '@shutoko/shared'
+import { VEHICLE_TYPES, type CarModel, type VehicleType } from '@shutoko/shared'
 
 type Pt = [number, number]
 
@@ -33,7 +33,28 @@ const GLASS = new THREE.Color(0.035, 0.04, 0.05)
 const DARK = new THREE.Color(0.06, 0.06, 0.065)
 const INTERIOR = new THREE.Color(0.04, 0.04, 0.045)
 
-const PROFILES: Record<VehicleType['name'], Profile> = {
+/** 形のデータがある車種（MOB の車種＋プレイヤー専用のクーペ） */
+export type ModelName = VehicleType['name'] | 'coupe'
+
+/** 大きさ（MOB の車種は VEHICLE_TYPES と同じ） */
+const DIMS: Record<ModelName, { length: number; width: number }> = {
+  sedan: { length: 4.7, width: 1.8 },
+  kei: { length: 3.4, width: 1.48 },
+  minivan: { length: 4.8, width: 1.8 },
+  truck: { length: 7.6, width: 2.2 },
+  bus: { length: 10.5, width: 2.5 },
+  coupe: { length: 4.5, width: 1.82 },
+}
+
+/** プレイヤーが選べる車種の表示名と性能 */
+export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpeed: number; accel: number; grip: number }> = {
+  sedan: { label: 'セダン', note: 'バランス型。最高速 約260km/h', maxSpeed: 72, accel: 7.5, grip: 10 },
+  kei: { label: '軽自動車', note: '小回り重視。最高速 約140km/h', maxSpeed: 39, accel: 5.2, grip: 9.5 },
+  minivan: { label: 'ミニバン', note: '背が高く重め。最高速 約190km/h', maxSpeed: 53, accel: 5.8, grip: 8.5 },
+  coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
+}
+
+const PROFILES: Record<ModelName, Profile> = {
   sedan: {
     parts: [
       { pts: [[0.05, 0.3], [4.62, 0.3], [4.7, 0.48], [4.68, 0.7], [4.45, 0.86], [3.7, 0.96], [0.4, 0.98], [0.05, 0.88], [0, 0.6]], width: 1, color: BODY },
@@ -79,6 +100,18 @@ const PROFILES: Record<VehicleType['name'], Profile> = {
     wheelR: 0.48,
     lightY: 0.9,
   },
+  coupe: {
+    parts: [
+      { pts: [[0.05, 0.28], [4.42, 0.28], [4.5, 0.45], [4.48, 0.62], [4.2, 0.76], [3.25, 0.88], [0.3, 0.93], [0.05, 0.84], [0, 0.55]], width: 1, color: BODY },
+      { pts: [[0.5, 0.92], [3.3, 0.88], [2.45, 1.25], [1.15, 1.27]], width: 0.82, color: GLASS },
+      { pts: [[1.2, 1.24], [2.42, 1.23], [2.38, 1.31], [1.25, 1.31]], width: 0.78, color: BODY },
+      { pts: [[0.3, 0.9], [0.62, 0.9], [0.6, 0.98], [0.28, 0.98]], width: 1.0, color: BODY },
+      { pts: [[0, 0.24], [4.5, 0.24], [4.5, 0.38], [0, 0.38]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.85, 3.6],
+    wheelR: 0.33,
+    lightY: 0.66,
+  },
   bus: {
     parts: [
       { pts: [[0, 0.35], [10.5, 0.35], [10.5, 1.3], [0, 1.3]], width: 1, color: BODY },
@@ -116,7 +149,10 @@ function extrude(pts: Pt[], depth: number, L: number): THREE.BufferGeometry {
 }
 
 export interface CarGeometry {
-  type: VehicleType
+  name: ModelName
+  length: number
+  /** バックランプ（バック中だけ表示） */
+  reverse: THREE.BufferGeometry
   /** ボディ・タイヤ・車内（不透明） */
   body: THREE.BufferGeometry
   /** ガラス（高画質では透けて見える） */
@@ -130,12 +166,28 @@ export interface CarGeometry {
 const HEAD = new THREE.Color(2.0, 1.9, 1.7)
 const TAIL = new THREE.Color(0.95, 0.008, 0.006)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
+const REVERSE = new THREE.Color(2.2, 2.2, 2.1)
 
+/** MOB の車種番号から作る */
 export function buildCar(typeIndex: number): CarGeometry {
-  const type = VEHICLE_TYPES[typeIndex]
-  const p = PROFILES[type.name]
-  const L = type.length
-  const W = type.width
+  return buildCarModel(VEHICLE_TYPES[typeIndex].name)
+}
+
+const geometryCache = new Map<ModelName, CarGeometry>()
+
+/** 車種名から作る（同じ車種は作り置きを使い回す） */
+export function buildCarModel(name: ModelName): CarGeometry {
+  const cached = geometryCache.get(name)
+  if (cached) return cached
+  const g = createCar(name)
+  geometryCache.set(name, g)
+  return g
+}
+
+function createCar(name: ModelName): CarGeometry {
+  const p = PROFILES[name]
+  const L = DIMS[name].length
+  const W = DIMS[name].width
   const parts: THREE.BufferGeometry[] = []
   const glassParts: THREE.BufferGeometry[] = []
   let beltY = Infinity
@@ -189,7 +241,7 @@ export function buildCar(typeIndex: number): CarGeometry {
     b.deleteAttribute('uv')
     lights.push(colorize(b, c))
   }
-  const big = type.name === 'truck' || type.name === 'bus'
+  const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
     box(0.06, 0.14, big ? 0.35 : 0.3, L / 2 + 0.02, p.lightY, side * (W / 2 - 0.3), HEAD)
     box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
@@ -197,8 +249,14 @@ export function buildCar(typeIndex: number): CarGeometry {
   const plateY = big ? 0.75 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
+  // バックランプ（テールランプの内側・少し下）
+  lights.length = 0
+  for (const side of [-1, 1]) box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
+  const reverseGeo = mergeGeometries(lights)!
   return {
-    type,
+    name,
+    length: L,
+    reverse: reverseGeo,
     body,
     glass,
     lights: lightsGeo,
@@ -229,7 +287,7 @@ export function createBodyMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.55, envMapIntensity: 1.4 })
 }
 
-/** ガラスのマテリアル。transparent = true で透明度70%（高画質のみ） */
+/** ガラスのマテリアル。transparent = true で透明度30%（高画質のみ） */
 export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.05, metalness: 0.3, envMapIntensity: 1.6 })
   setGlassTransparent(m, transparent)
@@ -238,7 +296,8 @@ export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMat
 
 export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: boolean): void {
   m.transparent = transparent
-  m.opacity = transparent ? 0.3 : 1
+  // 透明度30% = 不透明度0.7
+  m.opacity = transparent ? 0.7 : 1
   m.depthWrite = !transparent
   m.color.set(transparent ? 0x22303e : 0x0b0e14)
   m.needsUpdate = true

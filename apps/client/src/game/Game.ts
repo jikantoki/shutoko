@@ -32,7 +32,8 @@ const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 export class Game {
   private renderer!: THREE.WebGLRenderer
   private scene = new THREE.Scene()
-  private camera = new THREE.PerspectiveCamera(65, 1, 0.3, 10000)
+  // near を少し大きくして、遠くの建物の重なりのチラつき（奥行きの精度不足）を減らす
+  private camera = new THREE.PerspectiveCamera(65, 1, 0.5, 10000)
   private composer: EffectComposer | null = null
   private bloom: UnrealBloomPass | null = null
   private quality!: QualityPreset
@@ -86,7 +87,7 @@ export class Game {
     this.renderer.info.autoReset = false
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.touchAction = 'none'
@@ -125,7 +126,7 @@ export class Game {
     this.scene.add(this.traffic.root, this.remotes.root)
 
     settings.plate = sanitizePlate(settings.plate)
-    this.player = new PlayerCar(this.index, settings.carColor, settings.plate)
+    this.player = new PlayerCar(this.index, settings.carModel, settings.carColor, settings.plate)
     this.scene.add(this.player.object)
     this.spawn()
 
@@ -190,7 +191,7 @@ export class Game {
     this.conn?.close()
     const url = settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.playerName, settings.plate, settings.carColor)
+      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor)
       : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
     conn.onPlayers = (list) => {
@@ -230,9 +231,10 @@ export class Game {
       this.connect()
     } else if (what === 'plate') {
       settings.plate = sanitizePlate(settings.plate)
+      this.player.setModel(settings.carModel)
       this.player.setPlate(settings.plate)
       this.player.setColor(settings.carColor)
-      this.conn?.sendPlate(settings.playerName, settings.plate, settings.carColor)
+      this.conn?.sendPlate(settings.playerName, settings.carModel, settings.plate, settings.carColor)
     } else if (what === 'traffic') {
       this.conn?.setTrafficCount(settings.offlineTraffic)
     }
@@ -322,7 +324,6 @@ export class Game {
         st.e = hit.edge.id
         st.s = hit.s + 2.35 * Math.sign(along || 1)
         st.l = hit.lateral / LANE_WIDTH + (hit.edge.lanes - 1) / 2
-        st.v = Math.max(0, this.player.speed * along)
       }
       this.conn.sendState(st)
     }

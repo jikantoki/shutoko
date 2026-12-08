@@ -3,7 +3,8 @@
 import { onMounted, ref, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
-import { sanitizePlate } from '@shutoko/shared'
+import { CAR_MODELS, sanitizePlate } from '@shutoko/shared'
+import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
 const props = defineProps<{ embedded?: boolean }>()
@@ -33,6 +34,20 @@ function save() {
     <h2 v-if="!props.embedded">車・ナンバー</h2>
     <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
     <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
+
+    <label>車種</label>
+    <div class="models">
+      <button
+        v-for="m in CAR_MODELS"
+        :key="m"
+        class="model"
+        :class="{ on: settings.carModel === m }"
+        @click="settings.carModel = m"
+      >
+        {{ PLAYER_CARS[m].label }}
+      </button>
+    </div>
+    <div class="note">{{ PLAYER_CARS[settings.carModel].note }}</div>
 
     <label>ボディカラー</label>
     <div class="swatches">
@@ -81,6 +96,25 @@ function save() {
   width: 100%;
   aspect-ratio: 2 / 1;
   border-radius: 6px;
+}
+.models {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.model {
+  background: #1a1f30;
+  color: var(--text);
+  border: 1px solid #333a52;
+  border-radius: 8px;
+  padding: 9px 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.model.on {
+  border-color: var(--accent);
+  background: rgba(240, 162, 58, 0.16);
+  font-weight: 700;
 }
 .swatches {
   display: grid;

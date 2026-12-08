@@ -1,21 +1,36 @@
 /**
- * 夜のビルの見た目（シェーダー）。
- * 窓の画像は使わず、壁の「横の位置」と「高さ」から窓の格子を計算し、ランダムに明かりを点ける。
- * 遠くでは窓が細かくなりすぎてチラつくので、平均の色に溶かす。
+ * ビルの見た目（シェーダー）。
+ *
+ * 画像は使わず、壁の「横の位置」と「高さ」（m）から窓の格子を計算して描く。
+ * 外壁のパターンは6種類あり、建物ごとに乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
+ *
+ *   0 オフィス     … 格子状の窓
+ *   1 連続窓       … 横一列につながった窓（白いパネル）
+ *   2 ガラス張り   … カーテンウォール（ほぼ全面ガラス）
+ *   3 マンション   … 縦長の窓＋ベランダの手すり
+ *   4 雑居ビル     … カラフルな外壁、夜はネオン色の窓も
+ *   5 低層タイル   … 茶色いタイルと小さな窓
+ *
+ * 夜はランダムに窓の明かりを点け、遠くでは窓が細かくなりすぎてチラつくので平均の色に溶かす。
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
+
+export const FACADE_NAMES = ['オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル']
 
 const vertexShader = /* glsl */ `
   attribute float seed;
   varying vec2 vUv;
   varying vec3 vNormal;
   varying float vSeed;
+  varying float vHeight;
   #include <fog_pars_vertex>
   void main() {
     vUv = uv;
     vNormal = normal;
-    vSeed = seed;
+    // 頂点シェーダーは精度が高いので、ここで「高さ」と「乱数」に分けて渡す（スマホ対策）
+    vHeight = floor(seed);
+    vSeed = fract(seed);
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
@@ -34,6 +49,7 @@ const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vNormal;
   varying float vSeed;
+  varying float vHeight;
   #include <fog_pars_fragment>
 
   float hash(vec3 p) {
@@ -42,48 +58,108 @@ const fragmentShader = /* glsl */ `
     return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
   }
 
+  // 高さで傾向を変えつつ、乱数で外壁パターンを選ぶ
+  int pickStyle(float h, float r) {
+    if (h >= 60.0) return r < 0.45 ? 2 : (r < 0.8 ? 0 : 1);
+    if (h >= 20.0) return r < 0.3 ? 0 : (r < 0.5 ? 1 : (r < 0.62 ? 2 : 3));
+    if (h >= 9.0) return r < 0.4 ? 3 : (r < 0.75 ? 4 : 5);
+    return r < 0.45 ? 5 : (r < 0.8 ? 4 : 3);
+  }
+
   void main() {
     vec3 n = normalize(vNormal);
-    float tone = 0.22 + 0.22 * hash(vec3(vSeed * 91.0, 1.0, 2.0));
-    vec3 base = vec3(tone) * mix(vec3(1.0), vec3(1.08, 1.0, 0.9), hash(vec3(vSeed * 17.0, 3.0, 1.0)));
+    // 補間でわずかにずれた値が乱数（hash）で大きく増幅されて、窓がザラつくのを防ぐため丸める
+    float bh = floor(vHeight + 0.5);                 // 建物の高さ（m）
+    float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数
+    int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)));
+    float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
+    float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
+
+    // ---- パターンごとの寸法と色 ----
+    float floorH = 3.6;           // 1フロアの高さ
+    float bayW = 2.4;             // 窓の間隔
+    vec4 win = vec4(0.16, 0.84, 0.24, 0.80);  // 窓の範囲（横の始まり・終わり、縦の始まり・終わり）
+    vec3 wallCol = vec3(0.34 + 0.12 * v1);
+    vec3 glassCol = vec3(0.02, 0.025, 0.04);
+    float shops = 1.0;            // 1階を店舗にするか
+    if (style == 1) {
+      floorH = 3.8; bayW = 1.6; win = vec4(0.03, 0.97, 0.30, 0.78);
+      wallCol = mix(vec3(0.62, 0.62, 0.6), vec3(0.6, 0.57, 0.5), v2);
+    } else if (style == 2) {
+      floorH = 4.0; bayW = 1.5; win = vec4(0.05, 0.95, 0.10, 0.97);
+      wallCol = vec3(0.12, 0.13, 0.15);
+      glassCol = mix(vec3(0.03, 0.05, 0.08), vec3(0.04, 0.07, 0.06), v2);
+    } else if (style == 3) {
+      floorH = 2.9; bayW = 3.4; win = vec4(0.12, 0.58, 0.38, 0.9);
+      wallCol = mix(vec3(0.56, 0.5, 0.42), vec3(0.62, 0.6, 0.56), v2) * (0.85 + 0.2 * v1);
+      shops = 0.0;
+    } else if (style == 4) {
+      floorH = 3.2; bayW = 3.0; win = vec4(0.18, 0.82, 0.30, 0.78);
+      vec3 a = vec3(0.62, 0.45, 0.48), b = vec3(0.45, 0.58, 0.52), c = vec3(0.62, 0.58, 0.45), d = vec3(0.45, 0.47, 0.52);
+      wallCol = v2 < 0.25 ? a : (v2 < 0.5 ? b : (v2 < 0.75 ? c : d));
+    } else if (style == 5) {
+      floorH = 3.0; bayW = 2.2; win = vec4(0.28, 0.72, 0.32, 0.74);
+      wallCol = mix(vec3(0.4, 0.25, 0.17), vec3(0.5, 0.38, 0.28), v2);
+      shops = 0.0;
+    }
+
     // 太陽（月）の光＋空からの光
     vec3 ambient = mix(hemiGround, hemiSky, 0.5 + 0.5 * n.y);
     vec3 light = (lightColor * max(dot(n, lightDir), 0.0) + ambient) * 0.42;
-    vec3 wall = base * light;
+    vec3 wall = wallCol * light;
     vec3 col = wall;
 
     if (n.y < 0.5) {
-      // 窓の格子（1フロア 3.6m、窓の間隔 2.4m）
-      vec2 cell = vec2(vUv.x / 2.4, vUv.y / 3.6);
+      vec2 cell = vec2(vUv.x / bayW, vUv.y / floorH);
       vec2 id = floor(cell);
       vec2 f = fract(cell);
-      float inWin = step(0.16, f.x) * step(f.x, 0.84) * step(0.24, f.y) * step(f.y, 0.80);
-      float density = litRatio * mix(0.45, 1.3, hash(vec3(vSeed * 7.0, 5.0, 9.0)));
-      float lit = step(1.0 - density, hash(vec3(id, vSeed * 113.0)));
+      float inWin = step(win.x, f.x) * step(f.x, win.y) * step(win.z, f.y) * step(f.y, win.w);
+      float density = litRatio * mix(0.45, 1.3, hash(vec3(sd * 7.0, 5.0, 9.0)));
+      if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
+      float lit = step(1.0 - density, hash(vec3(id, sd * 113.0)));
       vec3 warm = vec3(1.0, 0.76, 0.45);
       vec3 cool = vec3(0.72, 0.86, 1.0);
-      vec3 wc = mix(warm, cool, step(0.62, hash(vec3(id.y, vSeed * 31.0, 7.0))));
+      float coolRate = style == 3 ? 0.85 : (style == 0 || style == 2 ? 0.45 : 0.62);
+      vec3 wc = mix(warm, cool, step(coolRate, hash(vec3(id.y, sd * 31.0, 7.0))));
+      // 雑居ビルは、ときどきネオン色
+      if (style == 4) {
+        float neon = hash(vec3(id, sd * 3.0));
+        if (neon > 0.82) wc = neon > 0.91 ? vec3(1.0, 0.35, 0.65) : vec3(0.35, 0.9, 1.0);
+      }
       wc *= (0.45 + 0.75 * hash(vec3(id, 3.0))) * windowGlow;
-      // 昼のガラスは空を映して明るく見える
-      vec3 glass = mix(vec3(0.02, 0.025, 0.04) + base * 0.08, skyColor * 0.32 + light * 0.1, day);
-      vec3 win = mix(glass, wc, lit);
+      // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
+      float reflect = style == 2 ? 0.55 : 0.32;
+      vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * reflect + light * 0.1, day);
+      vec3 w = mix(glass, wc, lit);
 
+      // マンションのベランダ（窓の下の手すり）
+      if (style == 3) {
+        float rail = step(f.y, 0.34) * step(0.04, f.x) * step(f.x, 0.96);
+        w = mix(w, wallCol * 1.25 * light, rail);
+        inWin = max(inWin, rail);
+      }
+      // ガラス張りは、各階の床の位置に暗い帯
+      if (style == 2) {
+        inWin *= step(0.1, f.y);
+      }
       // 1階は店舗（明るい大きな窓）
-      if (vUv.y < 4.2) {
-        float shop = step(0.45, hash(vec3(floor(vUv.x / 6.0), vSeed * 5.0, 1.0)));
+      if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
+        float shop = step(0.45, hash(vec3(floor(vUv.x / 6.0), sd * 5.0, 1.0)));
         float shopWin = step(0.6, vUv.y) * step(vUv.y, 3.4) * step(0.08, fract(vUv.x / 6.0));
-        win = mix(glass, vec3(1.0, 0.86, 0.66) * 1.1 * windowGlow, shop);
+        w = mix(glass, vec3(1.0, 0.86, 0.66) * 1.1 * windowGlow, shop);
         inWin = shopWin;
       }
 
-      vec3 pattern = mix(wall, win, inWin);
+      vec3 pattern = mix(wall, w, inWin);
       // 遠くは平均の色に（チラつき防止）
       vec2 fw = fwidth(cell);
-      float fade = clamp(1.6 - max(fw.x, fw.y) * 2.5, 0.0, 1.0);
-      vec3 avg = wall * 0.6 + mix(glass, wc, density) * 0.28;
+      float fade = 1.0 - smoothstep(0.12, 0.38, max(fw.x, fw.y));
+      float area = (win.y - win.x) * (win.w - win.z);
+      vec3 avg = mix(wall, mix(glass, wc, density), area);
       col = mix(avg, pattern, fade);
     } else {
-      col = base * 0.7 * light;
+      // 屋上
+      col = wallCol * (style == 2 ? 0.6 : 0.75) * light;
     }
 
     gl_FragColor = vec4(col, 1.0);

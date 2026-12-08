@@ -19,8 +19,18 @@ export interface PlayerState {
   l?: number
 }
 
+/** プレイヤーが選べる車種 */
+export const CAR_MODELS = ['sedan', 'kei', 'minivan', 'coupe'] as const
+export type CarModel = (typeof CAR_MODELS)[number]
+
+export function sanitizeModel(m: unknown): CarModel {
+  return (CAR_MODELS as readonly string[]).includes(String(m)) ? (m as CarModel) : 'sedan'
+}
+
 export interface RemotePlayer extends PlayerState {
   id: number
+  /** 車種 */
+  model: CarModel
   /** プレイヤー名（車の上に表示） */
   name: string
   plate: Plate
@@ -38,8 +48,8 @@ export function sanitizeName(name: unknown): string {
 
 /** クライアント → サーバー */
 export type ClientMessage =
-  | { t: 'hello'; name: string; plate: Plate; color: string }
-  | { t: 'plate'; name: string; plate: Plate; color: string }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string }
+  | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string }
   | { t: 'state'; s: PlayerState }
 
 /**

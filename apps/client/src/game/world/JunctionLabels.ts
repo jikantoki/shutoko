@@ -2,7 +2,8 @@
  * インターチェンジ・ジャンクションの名前を、その場所の上空に看板で出す。
  * （OSM の motorway_junction の点。同じ名前が近くに複数あれば1つにまとめる）
  *
- * 看板は近くに来たものだけ作り、遠くなったら捨てる。遠いほど薄くする。
+ * 看板は半径1km以内のものだけ作り、遠くなったら捨てる。
+ * 空中に実際に置いてある物として描くので、遠いほど小さく見え、手前のビルに隠れることもある。
  */
 import * as THREE from 'three'
 import type { RoadNetwork } from '@shutoko/shared'
@@ -18,10 +19,12 @@ interface Spot {
   pole: THREE.Line | null
 }
 
-/** 看板を出す高さ（道路から） */
-const HEIGHT = 32
-const SHOW = 1800
-const FADE_START = 1100
+/** 看板を出す高さ（道路から）。ビルに隠れにくいよう高めに置く */
+const HEIGHT = 48
+/** 表示する半径（m）。これより遠い看板は出さない */
+const SHOW = 1000
+/** ここから先は少しずつ薄くする */
+const FADE_START = 700
 
 export class JunctionLabels {
   readonly root = new THREE.Group()
@@ -34,8 +37,8 @@ export class JunctionLabels {
       if (p.kind !== 'motorway_junction' || !p.name) continue
       let list = groups.get(p.name)
       if (!list) groups.set(p.name, (list = []))
-      // 300m 以内の同じ名前は同じ場所としてまとめる
-      const near = list.find((g) => Math.hypot(g.x / g.n - p.x, g.z / g.n - p.z) < 300)
+      // 800m 以内の同じ名前（入口と出口など）は同じ場所としてまとめる
+      const near = list.find((g) => Math.hypot(g.x / g.n - p.x, g.z / g.n - p.z) < 800)
       if (near) {
         near.x += p.x
         near.z += p.z
