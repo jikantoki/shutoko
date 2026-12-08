@@ -252,6 +252,7 @@ setInterval(() => {
   sim.setGhosts(ghosts)
   ground.setGhosts(ghosts)
   sim.step(TICK)
+  ground.hour = clock.hour
   ground.step(TICK)
   const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
   const playersMsg = JSON.stringify({ t: 'players', list: players } satisfies ServerMessage)

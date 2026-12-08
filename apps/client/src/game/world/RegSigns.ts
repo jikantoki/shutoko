@@ -1,0 +1,489 @@
+/**
+ * 規制標識（道路の規制から自動で作る）。
+ *
+ *   最高速度（JARTIC の規制がある道路だけ。法定速度の道路には立てない）
+ *   駐車禁止・駐停車禁止・路線バス等専用／優先通行帯・転回禁止（時間帯があれば補助標識「8-20」）
+ *   一方通行・車両進入禁止（一方通行の出口側）・止まれ・指定方向外進行禁止（進める向きの矢印）
+ *
+ * 同じ標識は、同じ向きで一定の距離（最高速度 220m、駐車禁止 120m など）をあけて、進む向きの左側に立てる。
+ * 標識の絵は1枚の画像（アトラス）にまとめ、1km 四方ごとに InstancedMesh 2つ（標識・柱）で描く。
+ */
+import * as THREE from 'three'
+import { RoadNetwork, turnType, type Edge } from '@shutoko/shared'
+
+const COLS = 16
+const CELL = 128
+const TILE = 1000
+
+interface SignInst {
+  key: string
+  x: number
+  y: number
+  z: number
+  /** 標識の面が向く方向（来る車の方） */
+  yaw: number
+  w: number
+  h: number
+}
+
+interface PoleInst {
+  x: number
+  y: number
+  z: number
+  h: number
+}
+
+interface Tile {
+  cx: number
+  cz: number
+  group: THREE.Group
+}
+
+/** 補助標識の文字（800, 2000 → 「8-20」） */
+function timeText(t: [number, number]): string {
+  const f = (v: number) => {
+    const h = Math.floor(v / 100), m = v % 100
+    return m ? `${h}:${String(m).padStart(2, '0')}` : `${h}`
+  }
+  return `${f(t[0])}-${f(t[1])}`
+}
+
+export class RegSigns {
+  readonly root = new THREE.Group()
+  readonly counts: Record<string, number> = {}
+  private tiles: Tile[] = []
+  private keys = new Map<string, number>()
+  private signs: SignInst[] = []
+  private poles: PoleInst[] = []
+  /** 同じ標識を近くに重ねないための升目（key → 置いた場所） */
+  private placed = new Map<string, Map<number, { x: number; z: number; fx: number; fz: number }[]>>()
+  private material: THREE.MeshStandardMaterial
+  private poleMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.5, metalness: 0.6 })
+  private glow = { value: 0.15 }
+  private smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+
+  constructor(private net: RoadNetwork) {
+    this.collect()
+    const atlas = this.drawAtlas()
+    this.material = new THREE.MeshStandardMaterial({
+      map: atlas,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.55,
+    })
+    const rows = Math.ceil(this.keys.size / COLS)
+    this.material.onBeforeCompile = (shader) => {
+      shader.uniforms.uGlow = this.glow
+      shader.vertexShader = 'attribute float aCell;\n' + shader.vertexShader.replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        float sc = mod(aCell, ${COLS}.0);
+        float sr = floor(aCell / ${COLS}.0);
+        vMapUv = vec2((sc + uv.x) / ${COLS}.0, 1.0 - (sr + 1.0 - uv.y) / ${rows}.0);`,
+      )
+      shader.fragmentShader = 'uniform float uGlow;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        // 裏は灰色の板。表は夜に少し光って見える（反射材）
+        if (!gl_FrontFacing) diffuseColor.rgb = vec3(0.4);
+        else totalEmissiveRadiance += diffuseColor.rgb * uGlow;`,
+      )
+    }
+    this.buildMeshes()
+  }
+
+  get total(): number {
+    return this.signs.length
+  }
+
+  // ---------------------------------------------------------------
+  // どこにどの標識を立てるか
+  // ---------------------------------------------------------------
+  private collect(): void {
+    const net = this.net
+    for (const e of net.groundEdges) {
+      if (e.length < 10) continue
+      // 最高速度（規制がある道路だけ）
+      if (e.limitSrc > 0) this.along(e, `speed:${e.limit}`, 220, Math.min(15, e.length / 2), 0.62)
+      // 駐車禁止・駐停車禁止
+      if (e.noParking) {
+        this.along(e, e.noParking === 2 ? 'nostop' : 'nopark', 120, Math.min(25, e.length / 2), 0.6, e.noParkingTime)
+      }
+      // 路線バス等専用・優先通行帯
+      if (e.busLane) this.along(e, e.busLane === 1 ? 'bus' : 'busP', 150, Math.min(20, e.length / 2), 0.62, e.busTime, 0.75)
+      // 転回禁止
+      if (e.noUturn) this.along(e, 'nouturn', 250, Math.min(35, e.length / 2), 0.6)
+      // 一方通行（入口の近く）
+      if (e.oneway && e.reverseOf < 0) this.along(e, 'oneway', 100, Math.min(8, e.length / 2), 0.6)
+      // 止まれ（停止線の手前）
+      if (e.stopSign) this.place(e, Math.max(0, e.length - 3), 'stop', 15, 0.8)
+      // 指定方向外進行禁止（進める向きの矢印）
+      if (e.turnBans.length && e.length > 15) {
+        const allowed = new Set<string>()
+        for (const id of e.next) {
+          if (e.turnBans.some((b) => b.to === id)) continue
+          const t = turnType(e, net.allEdges[id])
+          if (t !== 'U') allowed.add(t)
+        }
+        const k = ['L', 'S', 'R'].filter((c) => allowed.has(c)).join('')
+        const time = e.turnBans.find((b) => b.t)?.t
+        if (k) this.place(e, Math.max(0, e.length - 12), `turn:${k}`, 20, 0.62, time)
+      }
+    }
+    // 車両進入禁止: 一方通行の出口（逆向きに入ろうとする車に見える向き）
+    const degree = new Map<number, number>()
+    for (const e of net.edges) {
+      if (e.kind === 'motorway') continue
+      degree.set(e.from, (degree.get(e.from) ?? 0) + 1)
+      degree.set(e.to, (degree.get(e.to) ?? 0) + 1)
+    }
+    // 一方通行がその先も同じ向きで続くなら、そこは出口ではない（車両進入禁止は立てない）
+    const onewayFrom = new Map<number, Edge[]>()
+    for (const e of net.edges) {
+      if (e.kind === 'motorway' || !e.oneway) continue
+      const l = onewayFrom.get(e.from)
+      if (l) l.push(e)
+      else onewayFrom.set(e.from, [e])
+    }
+    const dir = (e: Edge, end: boolean) => {
+      const i = end ? e.pointCount - 2 : 0
+      return Math.atan2(e.zs[i + 1] - e.zs[i], e.xs[i + 1] - e.xs[i])
+    }
+    for (const e of net.edges) {
+      // 交差点（3本以上の道路が集まる所）だけ
+      if (e.kind === 'motorway' || !e.oneway || e.length < 12 || (degree.get(e.to) ?? 0) < 3) continue
+      const a = dir(e, true)
+      if ((onewayFrom.get(e.to) ?? []).some((f) => Math.cos(dir(f, false) - a) > 0.8)) continue
+      net.sample(e, e.length - 4, e.width / 2 + 0.7, this.smp)
+      // 逆向きに来る車から見て左側・こちら向き
+      this.add('noentry', this.smp.x, this.smp.y, this.smp.z, -this.smp.dx, -this.smp.dz, 0.62, 25)
+    }
+    // 首都高の最高速度（左の壁の上）
+    for (const e of net.simEdges) {
+      if (e.limitSrc === 0 || e.length < 30) continue
+      for (let s = Math.min(30, e.length / 2); s < e.length; s += 400) {
+        net.sample(e, s, -(e.width / 2 + 0.25), this.smp)
+        this.add(`speed:${e.limit}`, this.smp.x, this.smp.y + 1.0, this.smp.z, this.smp.dx, this.smp.dz, 1.1, 650, undefined, 2.4)
+      }
+    }
+  }
+
+  /** エッジに沿って、間隔 gap をあけて立てる */
+  private along(e: Edge, key: string, gap: number, first: number, size: number, time?: [number, number], hFactor = 1): void {
+    for (let s = first; s < e.length; s += gap) this.place(e, s, key, gap * 0.85, size, time, hFactor)
+  }
+
+  /** 進む向きの左側（歩道の上）に立てる */
+  private place(e: Edge, s: number, key: string, gap: number, size: number, time?: [number, number], hFactor = 1): void {
+    this.net.sample(e, s, -(e.width / 2 + 0.7), this.smp)
+    this.add(key, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, size, gap, time, 2.45, hFactor)
+  }
+
+  private add(
+    key: string, x: number, y: number, z: number, fx: number, fz: number, size: number, gap: number,
+    time?: [number, number], height = 2.45, hFactor = 1,
+  ): void {
+    // 同じ標識が、同じ向きで近くにあれば立てない
+    const g = Math.max(20, gap)
+    let m = this.placed.get(key)
+    if (!m) this.placed.set(key, (m = new Map()))
+    const cx = Math.floor(x / g), cz = Math.floor(z / g)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const p of m.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
+          if (p.fx * fx + p.fz * fz > 0.6 && Math.hypot(p.x - x, p.z - z) < gap) return
+        }
+      }
+    }
+    const k = (cx + 32768) * 65536 + (cz + 32768)
+    let l = m.get(k)
+    if (!l) m.set(k, (l = []))
+    l.push({ x, z, fx, fz })
+
+    const yaw = Math.atan2(-fx, -fz)
+    const h = size * hFactor
+    this.sign(key, x, y + height, z, yaw, size, h)
+    let top = height + h / 2
+    let bottom = height - h / 2
+    if (time) {
+      // 補助標識（時間帯）
+      const tk = `time:${timeText(time)}`
+      this.sign(tk, x, y + bottom - 0.2, z, yaw, size * 0.95, size * 0.36)
+      bottom -= 0.42
+    }
+    void bottom
+    top = Math.max(top, height + 0.1)
+    // 柱は標識の少し後ろ
+    this.poles.push({ x: x + fx * 0.06, y, z: z + fz * 0.06, h: top })
+    const name = key.split(':')[0]
+    this.counts[name] = (this.counts[name] ?? 0) + 1
+  }
+
+  private sign(key: string, x: number, y: number, z: number, yaw: number, w: number, h: number): void {
+    if (!this.keys.has(key)) this.keys.set(key, this.keys.size)
+    this.signs.push({ key, x, y, z, yaw, w, h })
+  }
+
+  // ---------------------------------------------------------------
+  // 標識の絵（アトラス）
+  // ---------------------------------------------------------------
+  private drawAtlas(): THREE.CanvasTexture {
+    const rows = Math.max(1, Math.ceil(this.keys.size / COLS))
+    const c = document.createElement('canvas')
+    c.width = COLS * CELL
+    c.height = rows * CELL
+    const ctx = c.getContext('2d')!
+    for (const [key, i] of this.keys) {
+      ctx.save()
+      ctx.translate((i % COLS) * CELL, Math.floor(i / COLS) * CELL)
+      drawSign(ctx, key)
+      ctx.restore()
+    }
+    const tex = new THREE.CanvasTexture(c)
+    tex.colorSpace = THREE.SRGBColorSpace
+    tex.anisotropy = 4
+    return tex
+  }
+
+  // ---------------------------------------------------------------
+  // 1km 四方ごとに InstancedMesh
+  // ---------------------------------------------------------------
+  private buildMeshes(): void {
+    const byTile = new Map<string, { signs: SignInst[]; poles: PoleInst[] }>()
+    const tileOf = (x: number, z: number) => {
+      const k = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
+      let t = byTile.get(k)
+      if (!t) byTile.set(k, (t = { signs: [], poles: [] }))
+      return t
+    }
+    for (const s of this.signs) tileOf(s.x, s.z).signs.push(s)
+    for (const p of this.poles) tileOf(p.x, p.z).poles.push(p)
+    const plane = new THREE.PlaneGeometry(1, 1)
+    const box = new THREE.BoxGeometry(1, 1, 1)
+    box.translate(0, 0.5, 0)
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const e = new THREE.Euler()
+    const p = new THREE.Vector3()
+    const sc = new THREE.Vector3()
+    for (const [k, t] of byTile) {
+      const [tx, tz] = k.split('_').map(Number)
+      const group = new THREE.Group()
+      if (t.signs.length) {
+        const geo = plane.clone()
+        const cells = new Float32Array(t.signs.length)
+        const mesh = new THREE.InstancedMesh(geo, this.material, t.signs.length)
+        t.signs.forEach((s, i) => {
+          e.set(0, s.yaw, 0)
+          q.setFromEuler(e)
+          p.set(s.x, s.y, s.z)
+          sc.set(s.w, s.h, 1)
+          m.compose(p, q, sc)
+          mesh.setMatrixAt(i, m)
+          cells[i] = this.keys.get(s.key)!
+        })
+        geo.setAttribute('aCell', new THREE.InstancedBufferAttribute(cells, 1))
+        mesh.computeBoundingSphere()
+        group.add(mesh)
+      }
+      if (t.poles.length) {
+        const mesh = new THREE.InstancedMesh(box, this.poleMat, t.poles.length)
+        t.poles.forEach((s, i) => {
+          m.compose(p.set(s.x, s.y, s.z), q.identity(), sc.set(0.07, s.h, 0.07))
+          mesh.setMatrixAt(i, m)
+        })
+        mesh.computeBoundingSphere()
+        mesh.castShadow = true
+        group.add(mesh)
+      }
+      this.root.add(group)
+      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group })
+    }
+    this.placed.clear()
+  }
+
+  /** 近くのタイルだけ表示する */
+  update(x: number, z: number, radius: number): void {
+    const r = radius + TILE * 0.71
+    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+  }
+
+  setNight(night: number): void {
+    this.glow.value = 0.12 + 0.5 * night
+  }
+}
+
+// ---------------------------------------------------------------
+// 標識の絵（1マス 128px）
+// ---------------------------------------------------------------
+const RED = '#d0202a'
+const BLUE = '#1f4fa8'
+
+function disk(ctx: CanvasRenderingContext2D, color: string, ring?: string) {
+  const c = CELL / 2
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.arc(c, c, c - 3, 0, Math.PI * 2)
+  ctx.fill()
+  if (ring) {
+    ctx.fillStyle = ring
+    ctx.beginPath()
+    ctx.arc(c, c, c - 6, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = color
+  ctx.beginPath()
+  ctx.arc(c, c, ring ? c - 19 : c - 6, 0, Math.PI * 2)
+  ctx.fill()
+}
+
+function arrow(ctx: CanvasRenderingContext2D, dir: 'S' | 'L' | 'R', color = '#ffffff') {
+  const c = CELL / 2
+  ctx.strokeStyle = color
+  ctx.fillStyle = color
+  ctx.lineWidth = 11
+  ctx.lineCap = 'butt'
+  ctx.beginPath()
+  if (dir === 'S') {
+    ctx.moveTo(c, c + 38)
+    ctx.lineTo(c, c - 18)
+    ctx.stroke()
+    head(ctx, c, c - 40, -Math.PI / 2)
+  } else {
+    const s = dir === 'L' ? -1 : 1
+    ctx.moveTo(c, c + 38)
+    ctx.lineTo(c, c + 2)
+    ctx.quadraticCurveTo(c, c - 12, c + s * 14, c - 12)
+    ctx.lineTo(c + s * 22, c - 12)
+    ctx.stroke()
+    head(ctx, c + s * 40, c - 12, s < 0 ? Math.PI : 0)
+  }
+}
+
+function head(ctx: CanvasRenderingContext2D, x: number, y: number, ang: number) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(ang)
+  ctx.beginPath()
+  ctx.moveTo(0, 0)
+  ctx.lineTo(-22, -15)
+  ctx.lineTo(-22, 15)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+}
+
+function text(ctx: CanvasRenderingContext2D, s: string, y: number, px: number, color: string, maxW = CELL - 20) {
+  ctx.fillStyle = color
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  let size = px
+  const font = (v: number) => `bold ${v}px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif`
+  ctx.font = font(size)
+  while (ctx.measureText(s).width > maxW && size > 8) ctx.font = font((size -= 2))
+  ctx.fillText(s, CELL / 2, y)
+}
+
+function drawSign(ctx: CanvasRenderingContext2D, key: string): void {
+  const c = CELL / 2
+  const i = key.indexOf(':')
+  const name = i < 0 ? key : key.slice(0, i)
+  const arg = i < 0 ? '' : key.slice(i + 1)
+  switch (name) {
+    case 'speed':
+      disk(ctx, '#ffffff', RED)
+      text(ctx, arg, c + 3, 58, BLUE, 80)
+      break
+    case 'nopark':
+    case 'nostop':
+      disk(ctx, BLUE, RED)
+      ctx.strokeStyle = RED
+      ctx.lineWidth = 12
+      ctx.beginPath()
+      ctx.moveTo(c - 32, c - 32)
+      ctx.lineTo(c + 32, c + 32)
+      if (name === 'nostop') {
+        ctx.moveTo(c + 32, c - 32)
+        ctx.lineTo(c - 32, c + 32)
+      }
+      ctx.stroke()
+      break
+    case 'noentry':
+      disk(ctx, RED)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(c - 40, c - 9, 80, 18)
+      break
+    case 'nouturn':
+      disk(ctx, BLUE, RED)
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 9
+      ctx.beginPath()
+      ctx.moveTo(c + 14, c + 34)
+      ctx.lineTo(c + 14, c - 6)
+      ctx.arc(c, c - 6, 14, 0, Math.PI, true)
+      ctx.lineTo(c - 14, c + 16)
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      head(ctx, c - 14, c + 30, Math.PI / 2)
+      ctx.strokeStyle = RED
+      ctx.lineWidth = 10
+      ctx.beginPath()
+      ctx.moveTo(c - 34, c - 34)
+      ctx.lineTo(c + 34, c + 34)
+      ctx.stroke()
+      break
+    case 'stop':
+      // 逆三角形「止まれ」
+      ctx.fillStyle = '#ffffff'
+      ctx.beginPath()
+      ctx.moveTo(4, 12)
+      ctx.lineTo(CELL - 4, 12)
+      ctx.lineTo(c, CELL - 6)
+      ctx.closePath()
+      ctx.fill()
+      ctx.fillStyle = RED
+      ctx.beginPath()
+      ctx.moveTo(14, 18)
+      ctx.lineTo(CELL - 14, 18)
+      ctx.lineTo(c, CELL - 18)
+      ctx.closePath()
+      ctx.fill()
+      text(ctx, '止まれ', 44, 24, '#ffffff', 58)
+      break
+    case 'oneway':
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(14, 4, CELL - 28, CELL - 8)
+      ctx.fillStyle = BLUE
+      ctx.fillRect(18, 8, CELL - 36, CELL - 16)
+      arrow(ctx, 'S')
+      text(ctx, '一方通行', CELL - 22, 15, '#ffffff', 80)
+      break
+    case 'bus':
+    case 'busP':
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(4, 4, CELL - 8, CELL - 8)
+      ctx.fillStyle = BLUE
+      ctx.fillRect(8, 8, CELL - 16, CELL - 16)
+      text(ctx, 'バス', c - 18, 30, '#ffffff')
+      text(ctx, name === 'bus' ? '専用' : '優先', c + 22, 30, '#ffffff')
+      break
+    case 'turn':
+      disk(ctx, BLUE)
+      for (const d of arg as string) arrow(ctx, d as 'S' | 'L' | 'R')
+      break
+    case 'time':
+      // 補助標識（白地に黒字）。板は横長なので、縦に伸ばして描いておく
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(2, 2, CELL - 4, CELL - 4)
+      ctx.strokeStyle = '#222'
+      ctx.lineWidth = 4
+      ctx.strokeRect(6, 6, CELL - 12, CELL - 12)
+      ctx.save()
+      ctx.translate(0, c)
+      ctx.scale(1, 2.4)
+      ctx.translate(0, -c)
+      text(ctx, arg, c + 1, 26, '#111', CELL - 24)
+      ctx.restore()
+      break
+  }
+}

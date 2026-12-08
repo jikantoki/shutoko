@@ -11,7 +11,7 @@
  *
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
-import { signalState, type Edge, type RoadNetwork } from './network.ts'
+import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
   name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike'
@@ -133,6 +133,8 @@ export class TrafficSim {
   private typeTable: number[] = []
   private ghosts: Vehicle[] = []
   readonly mode: 'motorway' | 'ground'
+  /** ゲーム内の時刻（時間帯つきの規制に使う。サーバーが毎回入れる） */
+  hour = 12
   /** 走るエッジ */
   private pool: Edge[]
   /** 一般道: 長さの累積（どこからでも出てくる） */
@@ -144,7 +146,7 @@ export class TrafficSim {
     this.mode = opts.mode ?? 'motorway'
     this.nextId = opts.idBase ?? 1
     this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : 0))
-    this.pool = this.mode === 'ground' ? net.groundEdges : net.simEdges
+    this.pool = this.mode === 'ground' ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind)) : net.simEdges
     if (this.mode === 'ground') {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
@@ -245,20 +247,23 @@ export class TrafficSim {
     if (n.length === 0) return -1
     if (n.length === 1) return n[0]
     if (this.mode === 'ground') {
-      // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない
+      // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない。
+      // 指定方向外進行禁止・右左折禁止の先へは行かない
       const m = e.pointCount - 1
       const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
       let total = 0
       const w = n.map((id) => {
         const c = this.net.allEdges[id]
+        if (e.banned(id, this.hour)) return total
         const a1 = Math.atan2(c.zs[1] - c.zs[0], c.xs[1] - c.xs[0])
         const straight = Math.cos(a1 - a0) > 0.85
-        const minor = c.kind === 'tertiary' && e.kind !== 'tertiary'
-        return (total += (straight ? 5 : 1) * (minor ? 0.4 : 1))
+        const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.02
+        return (total += (straight ? 5 : 1) * kindW)
       })
+      if (total <= 0) return -1
       const r = this.rng() * total
-      for (let i = 0; i < n.length; i++) if (w[i] >= r) return n[i]
-      return n[n.length - 1]
+      for (let i = 0; i < n.length; i++) if (w[i] >= r && (i === 0 ? w[i] > 0 : w[i] > w[i - 1])) return n[i]
+      return -1
     }
     // 本線を優先、ランプ（出口・JCT）は少なめ
     let total = 0

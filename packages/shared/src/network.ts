@@ -39,6 +39,16 @@ export interface EdgeData {
   ref?: string
   /** 行き先（OSM の destination。案内標識に使う） */
   dest?: string
+  /** 制限速度の出どころ（1 = JARTIC の最高速度の線、2 = JARTIC の区域（ゾーン30など）。なし = OSM か推定） */
+  ls?: 1 | 2
+  /** 駐車禁止（1）・駐停車禁止（2）と、その時間帯（[800, 2000] = 8時〜20時。なし = 終日） */
+  np?: 1 | 2
+  npt?: [number, number]
+  /** 路線バス等専用通行帯（1）・優先通行帯（2）と、その時間帯 */
+  bus?: 1 | 2
+  bust?: [number, number]
+  /** 転回禁止 */
+  nu?: 1
   /** この先に進めるエッジ（一方通行の高速道路のみ） */
   next: number[]
 }
@@ -50,11 +60,28 @@ export interface PointData {
   name?: string
 }
 
+/**
+ * 指定方向外進行禁止・右左折禁止（JARTIC）。
+ * 交差点の位置 (x, z)、進入する道路の上の点 (ax, az)、進める向きの道路の上の点 allow（または禁止する曲がり方 ban）
+ */
+export interface TurnData {
+  x: number
+  z: number
+  ax: number
+  az: number
+  allow?: [number, number][]
+  /** L = 左折、R = 右折、S = 直進（組み合わせ可） */
+  ban?: string
+  /** 規制の時間帯 */
+  t?: [number, number]
+}
+
 export interface NetworkData {
   version: 1
   origin: { lat: number; lon: number }
   edges: EdgeData[]
   points: PointData[]
+  turns?: TurnData[]
 }
 
 /** 1車線の幅（m） */
@@ -102,6 +129,17 @@ export class Edge {
   signalOffset = 0
   /** 終点で一時停止 */
   stopSign = false
+  /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
+  turnBans: { to: number; t?: [number, number] }[] = []
+  /** 駐車禁止（1）・駐停車禁止（2） */
+  readonly noParking: number
+  readonly noParkingTime: [number, number] | undefined
+  /** 路線バス等専用（1）・優先（2）通行帯 */
+  readonly busLane: number
+  readonly busTime: [number, number] | undefined
+  readonly noUturn: boolean
+  /** 制限速度の出どころ（0 = OSM か推定、1 = JARTIC の線、2 = JARTIC の区域） */
+  readonly limitSrc: number
 
   constructor(d: EdgeData) {
     this.id = d.id
@@ -118,6 +156,12 @@ export class Edge {
     this.name = d.name ?? ''
     this.ref = d.ref ?? ''
     this.dest = d.dest ?? ''
+    this.noParking = d.np ?? 0
+    this.noParkingTime = d.npt
+    this.busLane = d.bus ?? 0
+    this.busTime = d.bust
+    this.noUturn = d.nu === 1
+    this.limitSrc = d.ls ?? 0
     this.next = d.next
     const n = d.pts.length / 3
     this.xs = new Float32Array(n)
@@ -141,6 +185,12 @@ export class Edge {
     this.cz = (minZ + maxZ) / 2
     this.radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
     this.sim = this.oneway && this.kind === 'motorway'
+  }
+
+  /** 終点から edge へ進むのが禁止されているか（時刻 hour は 0〜24） */
+  banned(to: number, hour: number): boolean {
+    for (const b of this.turnBans) if (b.to === to && inTime(b.t, hour)) return true
+    return false
   }
 
   /** この向きに走れる車線の数（対面通行は片側の車線数） */
@@ -183,8 +233,30 @@ export function createSample(): Sample {
   return { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
 }
 
-/** 一般道の MOB が走る道路の種類（生活道路・施設内の道は走らない） */
-const GROUND_SIM_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary']
+/** 一般道のつながり（向きのあるエッジ）を作る道路の種類（信号・一時停止・方向規制の判定にも使う） */
+const GROUND_SIM_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
+/** MOB が主に走る道路（生活道路・施設内の道には、ほかに行き先がないときだけ入る） */
+export const MAJOR_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary']
+
+/** 時刻（0〜24の小数）が、規制の時間帯 [800, 2000] に入っているか（夜をまたぐ時間帯にも対応） */
+export function inTime(t: [number, number] | undefined, hour: number): boolean {
+  if (!t) return true
+  const hm = Math.floor(hour) * 100 + Math.floor((hour % 1) * 60)
+  return t[0] <= t[1] ? hm >= t[0] && hm < t[1] : hm >= t[0] || hm < t[1]
+}
+
+/** 曲がり方（S = 直進、L = 左折、R = 右折、U = Uターン）。from の終点から to へ進むとき */
+export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
+  const m = from.pointCount - 1
+  const fx = from.xs[m] - from.xs[m - 1], fz = from.zs[m] - from.zs[m - 1]
+  // to の 20m 先までの向き
+  const k = Math.min(to.segmentAt(Math.min(20, to.length)) + 1, to.pointCount - 1)
+  const tx = to.xs[k] - to.xs[0], tz = to.zs[k] - to.zs[0]
+  const a = Math.atan2(fx * tz - fz * tx, fx * tx + fz * tz) // 右回りがプラス（z が南向きのため）
+  if (Math.abs(a) < 0.6) return 'S'
+  if (Math.abs(a) > 2.6) return 'U'
+  return a < 0 ? 'L' : 'R'
+}
 
 /** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青 */
 export const SIGNAL_CYCLE = 64
@@ -209,8 +281,10 @@ export class RoadNetwork {
   readonly points: PointData[]
   /** 首都高の MOB が走るエッジ */
   readonly simEdges: Edge[]
-  /** 一般道の MOB が走るエッジ（向きごと） */
+  /** 一般道のエッジ（向きごと。生活道路・施設内の道も含む） */
   readonly groundEdges: Edge[]
+  /** 当てはめられた方向規制の数 */
+  turnRulesApplied = 0
 
   constructor(data: NetworkData) {
     this.edges = data.edges.map((e) => new Edge(e))
@@ -294,9 +368,7 @@ export class RoadNetwork {
       const last = list[0]
       const n = last.pointCount - 1
       const x = last.xs[n], z = last.zs[n]
-      const signal = near(x, z, 'traffic_signals', 14)
-      const stop = !signal && near(x, z, 'stop', 12)
-      if (!signal && !stop) continue
+      if (!near(x, z, 'traffic_signals', 14)) continue
       // 一番車線の多い道路の向きを基準にする
       const ref = list.reduce((a, b) => (b.lanes > a.lanes ? b : a))
       const angle = (e: Edge) => {
@@ -306,15 +378,127 @@ export class RoadNetwork {
       const ra = angle(ref)
       const offset = ((Math.imul(node | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
       for (const e of list) {
-        if (signal) {
-          e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
-          e.signalOffset = offset
-        } else if (e.kind !== ref.kind || e.lanes < ref.lanes || list.length <= 2) {
-          // 一時停止は、細い方の道路だけ（太い道路が優先）
-          e.stopSign = e !== ref
-        }
+        e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
+        e.signalOffset = offset
       }
     }
+    // 一時停止: 点の近くで終わるエッジのうち、点が一番近く（終点の手前 30m の中）にあるもの
+    const endGrid = new Map<number, Edge[]>()
+    for (const e of out) {
+      const n = e.pointCount - 1
+      const k = key(e.xs[n], e.zs[n])
+      let l = endGrid.get(k)
+      if (!l) endGrid.set(k, (l = []))
+      l.push(e)
+    }
+    const endsNear = (x: number, z: number, r: number): Edge[] => {
+      const res: Edge[] = []
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const e of endGrid.get(key(x + dx * CELL, z + dz * CELL)) ?? []) {
+            const n = e.pointCount - 1
+            if (Math.hypot(e.xs[n] - x, e.zs[n] - z) < r) res.push(e)
+          }
+        }
+      }
+      return res
+    }
+    /** 点からエッジの終点側（手前 len m）までの距離 */
+    const distTail = (e: Edge, x: number, z: number, len: number): number => {
+      let best = Infinity
+      const start = e.segmentAt(Math.max(0, e.length - len))
+      for (let i = start; i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        best = Math.min(best, Math.hypot(x - ax - sx * t, z - az - sz * t))
+      }
+      return best
+    }
+    for (const p of this.points) {
+      if (p.kind !== 'stop') continue
+      let best: Edge | null = null
+      let bd = 7
+      for (const e of endsNear(p.x, p.z, 24)) {
+        if (e.signal >= 0) continue
+        const d = distTail(e, p.x, p.z, 30)
+        if (d < bd) {
+          bd = d
+          best = e
+        }
+      }
+      if (best) best.stopSign = true
+    }
+    // ---- 指定方向外進行禁止・右左折禁止（JARTIC） ----
+    /** 点から、エッジの始点側（先 len m）までの距離 */
+    const distHead = (e: Edge, x: number, z: number, len: number): number => {
+      let best = Infinity
+      const end = e.segmentAt(Math.min(e.length, len))
+      for (let i = 0; i <= end && i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        best = Math.min(best, Math.hypot(x - ax - sx * t, z - az - sz * t))
+      }
+      return best
+    }
+    const all = this.allEdges
+    let applied = 0
+    for (const tr of data.turns ?? []) {
+      // 進入する道路: 交差点の近くで終わり、進入方向の点が手前にあるもの
+      let from: Edge | null = null
+      let bd = 15
+      for (const e of endsNear(tr.x, tr.z, 32)) {
+        const d = distTail(e, tr.ax, tr.az, 60)
+        if (d < bd) {
+          bd = d
+          from = e
+        }
+      }
+      if (!from || from.next.length < 2) continue
+      // 行き先ごとの向き（交差点から 20m 先。交差点の中の短い区間は、その先までたどる）
+      const fn = from.pointCount - 1
+      const nx = from.xs[fn], nz = from.zs[fn]
+      const headAngle = (c: Edge): number => {
+        let e = c
+        let s = 20
+        if (e.length < s && e.next.length === 1) {
+          s -= e.length
+          e = all[e.next[0]]
+        }
+        const k = Math.min(e.segmentAt(Math.min(s, e.length)) + 1, e.pointCount - 1)
+        return Math.atan2(e.zs[k] - nz, e.xs[k] - nx)
+      }
+      const angDiff = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+      const banned: number[] = []
+      if (tr.allow) {
+        // 指定された向きの点ごとに、向きが一番近い行き先を「進んでよい先」にする
+        const ok = new Set<number>()
+        for (const [x, z] of tr.allow) {
+          const want = Math.atan2(z - nz, x - nx)
+          let best = -1
+          let bd = 0.8
+          for (const id of from.next) {
+            const d = angDiff(headAngle(all[id]), want)
+            if (d < bd) {
+              bd = d
+              best = id
+            }
+          }
+          if (best >= 0) ok.add(best)
+        }
+        if (ok.size === 0) continue // うまく当てはめられなかった
+        for (const id of from.next) if (!ok.has(id)) banned.push(id)
+      } else if (tr.ban) {
+        for (const id of from.next) if (tr.ban.includes(turnType(from, all[id]))) banned.push(id)
+      }
+      if (banned.length === 0 || banned.length >= from.next.length) continue
+      for (const id of banned) from.turnBans.push(tr.t ? { to: id, t: tr.t } : { to: id })
+      applied++
+    }
+    this.turnRulesApplied = applied
     return out
   }
 

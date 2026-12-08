@@ -2,7 +2,8 @@
  * OSMから取り出した道路（GeoJSON）を、ゲーム用の道路ネットワーク（network.json）に変換する。
  *
  * 使い方:
- *   node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road
+ *   node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road [work/jartic/regs_c1.csv]
+ *   （3つ目に JARTIC の交通規制情報を渡すと、制限速度・駐車禁止・方向規制などを当てはめる）
  *
  * やっていること:
  *   1. 道路を交差点・JCT（他の道路と共有している点）で区切って「エッジ」にする
@@ -12,17 +13,18 @@
  *   5. 高速道路どうしのつながり（次に進めるエッジ）を作る
  *   6. 分岐・合流で、ランプが本線に重ならないように横へずらす（本線の隣の車線から分かれていく形にする）
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ORIGIN, lonLatToLocal } from '../../packages/shared/src/geo.ts'
-import type { EdgeData, NetworkData, PointData, RoadKind } from '../../packages/shared/src/network.ts'
+import type { EdgeData, NetworkData, PointData, RoadKind, TurnData } from '../../packages/shared/src/network.ts'
+import { applyJartic } from './jartic.ts'
 
 interface Feature {
   geometry: { type: 'LineString' | 'Point'; coordinates: any }
   properties: Record<string, any>
 }
 
-const [src, outDir] = process.argv.slice(2)
+const [src, outDir, jarticCsv] = process.argv.slice(2)
 if (!src || !outDir) {
   console.error('使い方: node tools/road/build-network.ts <入力.geojson> <出力フォルダ>')
   process.exit(1)
@@ -446,7 +448,17 @@ const points: PointData[] = pointFeatures.map((f) => {
   return p
 })
 
-const data: NetworkData = { version: 1, origin: { lat: ORIGIN.lat, lon: ORIGIN.lon }, edges, points }
+// ---- JARTIC の交通規制 ----
+let turns: TurnData[] | undefined
+if (jarticCsv && existsSync(jarticCsv)) {
+  const r = applyJartic(jarticCsv, edges, points)
+  turns = r.turns
+  console.log('JARTIC の交通規制:', Object.entries(r.stats).map(([k, v]) => `${k} ${v}`).join(' / '))
+} else if (jarticCsv) {
+  console.warn(`JARTIC の交通規制のファイルがありません: ${jarticCsv}（規制なしで作ります）`)
+}
+
+const data: NetworkData = { version: 1, origin: { lat: ORIGIN.lat, lon: ORIGIN.lon }, edges, points, ...(turns ? { turns } : {}) }
 mkdirSync(outDir, { recursive: true })
 const outFile = join(outDir, 'network.json')
 writeFileSync(outFile, JSON.stringify(data))

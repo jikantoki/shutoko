@@ -25,6 +25,7 @@ import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
 import { GuideSigns } from './world/GuideSigns.ts'
+import { RegSigns } from './world/RegSigns.ts'
 import { setBodyEnvMap } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
@@ -58,6 +59,8 @@ export class Game {
   private signals!: Signals
   /** 案内標識（青・緑） */
   private guideSigns!: GuideSigns
+  /** 規制標識（道路の規制から自動で立てる） */
+  private regSigns!: RegSigns
   /** 信号無視・一時不停止の検知用（今いる一般道のエッジと、停止線の手前の最低速度） */
   private lastGround: { edge: Edge; minV: number; s: number } | null = null
   /** 建物の当たり判定 */
@@ -160,6 +163,8 @@ export class Game {
     this.scene.add(this.signals.root)
     this.guideSigns = new GuideSigns(this.net)
     this.scene.add(this.guideSigns.root)
+    this.regSigns = new RegSigns(this.net)
+    this.scene.add(this.regSigns.root)
 
     settings.plate = sanitizePlate(settings.plate)
     this.player = new PlayerCar(
@@ -222,8 +227,17 @@ export class Game {
         edge = this.net.allEdges[edge.reverseId]
         s = edge.length - s
       } else if (along < 0) {
+        // 一方通行の道路を逆向きに走っている
+        if (edge.oneway && Math.abs(this.player.speed) > 2 && this.wrongWayEdge !== edge.id) {
+          this.wrongWayEdge = edge.id
+          this.addViolation('通行禁止違反（一方通行の逆走）')
+        }
         edge = null
       }
+    }
+    if (!hit || hit.edge.id !== this.wrongWayEdge) {
+      // 一方通行の道路から出たら、次の逆走をまた数える
+      if (hit && hit.edge.id !== this.wrongWayEdge) this.wrongWayEdge = -1
     }
     const prev = this.lastGround
     if (prev && edge !== prev.edge) {
@@ -232,6 +246,7 @@ export class Game {
       if (passedEnd && Math.abs(this.player.speed) > 1) {
         if (prev.edge.signal >= 0 && signalState(prev.edge, simTime) === 2) this.addViolation('信号無視')
         else if (prev.edge.stopSign && prev.minV > 1.4) this.addViolation('一時不停止')
+        else if (edge && prev.edge.banned(edge.id, this.clock.hour)) this.addViolation('指定方向外進行禁止')
       }
     }
     if (edge) {
@@ -251,6 +266,8 @@ export class Game {
   }
 
   private violationUntil = 0
+  /** 逆走を数えた一方通行のエッジ（同じ道路で何度も数えないため） */
+  private wrongWayEdge = -1
 
   /**
    * 地図でクリックした (x, z) の近くにある道路を探す（半径 300m 以内で一番近いもの）。
@@ -454,6 +471,7 @@ export class Game {
       this.buildings.update(p.x, p.z, this.quality.buildingRadius, this.quality.lod2Radius)
       this.buildingCollider.update(p.x, p.z)
       this.guideSigns.update(p.x, p.z)
+      this.regSigns.update(p.x, p.z, Math.min(900, this.quality.roadRadius))
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)
@@ -492,6 +510,7 @@ export class Game {
     this.player.setNight(sky.night)
     this.remotes.setNight(sky.night)
     this.guideSigns.setNight(sky.night)
+    this.regSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
     if (this.bloom) {
       // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
