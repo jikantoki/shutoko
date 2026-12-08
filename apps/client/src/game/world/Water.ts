@@ -2,8 +2,8 @@
  * 海・川・運河・池の水面。
  * 形は tools/osm/extract_water.py が OpenStreetMap から作った water.json
  * （ゲーム内座標のポリゴン。島や中州は穴になっている）をそのまま三角分割して描く。
- * 地面（y = -0.02）の少し上、路面（y = 0.02〜）の少し下に置くので、
- * 橋や高架は水面の上に来る。
+ * 水面の高さは標高データ作成時にポリゴンごとに決まる（海は海抜0.1m、
+ * 皇居のお堀など高い場所の水はその場所の高さ）。橋や高架は水面の上に来る。
  */
 import * as THREE from 'three'
 import { waterNormalTexture } from './textures.ts'
@@ -52,7 +52,7 @@ function buildGeometry(data: WaterData): THREE.BufferGeometry {
     const verts = [...contour, ...holes.flat()]
     const base = positions.length / 3
     for (const v of verts) {
-      positions.push(v.x, 0, v.y)
+      positions.push(v.x, poly.y ?? 0.1, v.y)
       normals.push(0, 1, 0)
       uvs.push(v.x / NORMAL_TILE_M, v.y / NORMAL_TILE_M)
     }
@@ -89,7 +89,7 @@ export class Water {
       normalMap: this.normalMap,
       normalScale: new THREE.Vector2(0.22, 0.22),
       envMapIntensity: 0.55,
-      // 地面と1cmしか離れていないので、遠くでちらつかないように手前に寄せる
+      // 地形と近いので、遠くでちらつかないように手前に寄せる
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -99,7 +99,6 @@ export class Water {
       stencilFunc: THREE.NotEqualStencilFunc,
     })
     this.mesh = new THREE.Mesh(buildGeometry(data), this.material)
-    this.mesh.position.y = -0.005
     this.mesh.renderOrder = -4
     this.mesh.receiveShadow = true
     this.mesh.frustumCulled = false

@@ -1,0 +1,193 @@
+/**
+ * 地形（標高）。国土地理院の標高タイル（DEM5A）から作ったグリッド
+ * （tools/terrain/extract_terrain.py の heightmap.json）を使う。
+ *
+ * - 地面はこのグリッドから作るメッシュ（掘割の部分はステンシルで穴があく）
+ * - sample() で任意の場所の地面の標高が分かる（鉄道の擁壁や橋脚の足元など）
+ * - 建物はシェーダーで標高ぶん持ち上げる（heightTexture を使う）
+ */
+import * as THREE from 'three'
+import { groundTexture } from './textures.ts'
+
+interface HeightmapMeta {
+  originX: number
+  originZ: number
+  spacing: number
+  cols: number
+  rows: number
+  /** 標高（cm 単位の int16 が2面分）を base64 にしたもの */
+  data: string
+}
+
+/** 建物シェーダーに足す、地形の高さを読むための GLSL */
+export const TERRAIN_GLSL = /* glsl */ `
+  uniform sampler2D terrainMap;
+  uniform vec2 terrainOrigin;
+  uniform vec2 terrainSize;
+  float terrainHeight(vec2 xz) {
+    vec2 uv = (xz - terrainOrigin) / terrainSize;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+    return texture2D(terrainMap, uv).r * 102.0 - 2.0;
+  }
+`
+
+const TILE = 1000
+
+export class Terrain {
+  readonly root = new THREE.Group()
+  private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+  /** 地面の標高（m） */
+  private ground: Float32Array
+  /** 地形メッシュ用の標高（水域の中は水底） */
+  private surface: Float32Array
+  private texture: THREE.DataTexture | null = null
+
+  private constructor(
+    private meta: HeightmapMeta,
+    surface: Float32Array,
+    ground: Float32Array,
+  ) {
+    this.surface = surface
+    this.ground = ground
+    this.buildMesh()
+  }
+
+  static async load(baseUrl: string): Promise<Terrain | null> {
+    try {
+      const res = await fetch(`${baseUrl}/heightmap.json`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const meta = (await res.json()) as HeightmapMeta
+      const bin = atob(meta.data)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      const cm = new Int16Array(bytes.buffer)
+      const n = meta.cols * meta.rows
+      const surface = new Float32Array(n)
+      const ground = new Float32Array(n)
+      for (let i = 0; i < n; i++) {
+        surface[i] = cm[i] / 100
+        ground[i] = cm[n + i] / 100
+      }
+      return new Terrain(meta, surface, ground)
+    } catch (e) {
+      console.warn('[地形] 標高データ（data/terrain/heightmap）が読み込めませんでした。npm run data:terrain で作成してください。', e)
+      return null
+    }
+  }
+
+  /** 地面の標高（m）。範囲外は 0 */
+  sample(x: number, z: number): number {
+    return this.sampleGrid(this.ground, x, z)
+  }
+
+  private sampleGrid(grid: Float32Array, x: number, z: number): number {
+    const { originX, originZ, spacing, cols, rows } = this.meta
+    const gx = (x - originX) / spacing
+    const gz = (z - originZ) / spacing
+    if (gx < 0 || gz < 0 || gx > cols - 1 || gz > rows - 1) return 0
+    const ix = Math.min(Math.floor(gx), cols - 2)
+    const iz = Math.min(Math.floor(gz), rows - 2)
+    const fx = gx - ix
+    const fz = gz - iz
+    const a = grid[iz * cols + ix]
+    const b = grid[iz * cols + ix + 1]
+    const c = grid[(iz + 1) * cols + ix]
+    const d = grid[(iz + 1) * cols + ix + 1]
+    return a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz
+  }
+
+  /** 建物シェーダー用の標高テクスチャと uniform */
+  uniforms(): Record<string, THREE.IUniform> {
+    if (!this.texture) {
+      const { cols, rows } = this.meta
+      const data = new Uint8Array(cols * rows)
+      for (let i = 0; i < data.length; i++) {
+        data[i] = Math.max(0, Math.min(255, Math.round((this.ground[i] + 2) / 0.4)))
+      }
+      this.texture = new THREE.DataTexture(data, cols, rows, THREE.RedFormat)
+      this.texture.magFilter = THREE.LinearFilter
+      this.texture.minFilter = THREE.LinearFilter
+      this.texture.wrapS = this.texture.wrapT = THREE.ClampToEdgeWrapping
+      this.texture.needsUpdate = true
+    }
+    const { originX, originZ, spacing, cols, rows } = this.meta
+    return {
+      terrainMap: { value: this.texture },
+      terrainOrigin: { value: new THREE.Vector2(originX, originZ) },
+      terrainSize: { value: new THREE.Vector2((cols - 1) * spacing, (rows - 1) * spacing) },
+    }
+  }
+
+  /** 近くのタイルだけ表示する */
+  update(x: number, z: number, radius: number): void {
+    const r = radius + TILE * 0.71
+    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+  }
+
+  private buildMesh(): void {
+    const { originX, originZ, spacing, cols, rows } = this.meta
+    const material = new THREE.MeshStandardMaterial({
+      map: groundTexture(),
+      color: 0x9a9ca2,
+      roughness: 1,
+      // 掘割の部分はステンシルで穴があく（道路・鉄道のマスク）
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+    })
+    const cellsPerTile = Math.round(TILE / spacing)
+    for (let tz = 0; tz * cellsPerTile < rows - 1; tz++) {
+      for (let tx = 0; tx * cellsPerTile < cols - 1; tx++) {
+        const ix0 = tx * cellsPerTile
+        const iz0 = tz * cellsPerTile
+        const ix1 = Math.min(ix0 + cellsPerTile, cols - 1)
+        const iz1 = Math.min(iz0 + cellsPerTile, rows - 1)
+        const w = ix1 - ix0 + 1
+        const h = iz1 - iz0 + 1
+        const pos = new Float32Array(w * h * 3)
+        const uv = new Float32Array(w * h * 2)
+        for (let j = 0; j < h; j++) {
+          for (let i = 0; i < w; i++) {
+            const gx = ix0 + i
+            const gz = iz0 + j
+            const x = originX + gx * spacing
+            const z = originZ + gz * spacing
+            const v = j * w + i
+            pos[v * 3] = x
+            pos[v * 3 + 1] = this.surface[gz * cols + gx] - 0.02
+            pos[v * 3 + 2] = z
+            uv[v * 2] = x / 6
+            uv[v * 2 + 1] = z / 6
+          }
+        }
+        const idx: number[] = []
+        for (let j = 0; j < h - 1; j++) {
+          for (let i = 0; i < w - 1; i++) {
+            const a = j * w + i
+            const b = a + 1
+            const c = a + w
+            const d = c + 1
+            idx.push(a, c, b, b, c, d)
+          }
+        }
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+        geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+        geo.setIndex(idx)
+        geo.computeVertexNormals()
+        geo.computeBoundingSphere()
+        const mesh = new THREE.Mesh(geo, material)
+        mesh.renderOrder = -5
+        mesh.receiveShadow = true
+        const group = new THREE.Group()
+        group.add(mesh)
+        this.root.add(group)
+        this.tiles.push({
+          cx: originX + ((ix0 + ix1) / 2) * spacing,
+          cz: originZ + ((iz0 + iz1) / 2) * spacing,
+          group,
+        })
+      }
+    }
+  }
+}

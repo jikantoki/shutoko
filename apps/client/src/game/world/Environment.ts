@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
 import { Water } from './Water.ts'
+import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 
 const skyVertex = /* glsl */ `
@@ -59,6 +60,7 @@ export class Environment {
     private scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
     waterUrl: string,
+    terrain: Terrain | null = null,
   ) {
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -95,25 +97,38 @@ export class Environment {
     this.light.shadow.normalBias = 0.6
     scene.add(this.light, this.light.target)
 
-    // 地面（掘割の部分はステンシルで穴があく）
-    const gt = groundTexture()
-    gt.repeat.set(30000 / 6, 30000 / 6)
-    this.ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(30000, 30000),
-      new THREE.MeshStandardMaterial({
-        map: gt,
-        color: 0x9a9ca2,
-        roughness: 1,
-        stencilWrite: true,
-        stencilRef: 1,
-        stencilFunc: THREE.NotEqualStencilFunc,
-      }),
-    )
-    this.ground.rotation.x = -Math.PI / 2
-    this.ground.position.y = -0.02
-    this.ground.renderOrder = -5
-    this.ground.receiveShadow = true
-    scene.add(this.ground)
+    if (terrain) {
+      // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ
+      scene.add(terrain.root)
+      this.ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(30000, 30000),
+        new THREE.MeshStandardMaterial({ color: 0x55565c, roughness: 1 }),
+      )
+      this.ground.rotation.x = -Math.PI / 2
+      this.ground.position.y = -1.6
+      this.ground.renderOrder = -6
+      scene.add(this.ground)
+    } else {
+      // 地形データがないときは平らな地面（掘割の部分はステンシルで穴があく）
+      const gt = groundTexture()
+      gt.repeat.set(30000 / 6, 30000 / 6)
+      this.ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(30000, 30000),
+        new THREE.MeshStandardMaterial({
+          map: gt,
+          color: 0x9a9ca2,
+          roughness: 1,
+          stencilWrite: true,
+          stencilRef: 1,
+          stencilFunc: THREE.NotEqualStencilFunc,
+        }),
+      )
+      this.ground.rotation.x = -Math.PI / 2
+      this.ground.position.y = -0.02
+      this.ground.renderOrder = -5
+      this.ground.receiveShadow = true
+      scene.add(this.ground)
+    }
 
     // 海・川の水面（地面の上に重ねる。読み込みを待たずにゲームを始める）
     void Water.load(waterUrl).then((water) => {

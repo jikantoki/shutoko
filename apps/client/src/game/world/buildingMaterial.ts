@@ -16,11 +16,13 @@
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
+import { TERRAIN_GLSL } from './Terrain.ts'
 
 export const FACADE_NAMES = ['オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル']
 
 const vertexShader = /* glsl */ `
   attribute float seed;
+  ${TERRAIN_GLSL}
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec2 vUv;
@@ -31,13 +33,16 @@ const vertexShader = /* glsl */ `
     // seed = 高さ(m) × 256 + 乱数(0〜255)。頂点シェーダーで分けて渡す
     vHeight = floor(seed / 256.0);
     vSeed = (seed - vHeight * 256.0) / 256.0;
-    vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    // 地形の標高ぶん持ち上げる（足元が少し埋まるよう 0.3m 下げる）
+    world.y += terrainHeight(world.xz) - 0.3;
+    vWorld = world.xyz;
     vNormal = normal;
     // 窓の位置: 横 = 壁に沿った距離、縦 = 高さ（タイルの原点からの距離で計算して誤差を小さく）
-    vec3 lp = vWorld - modelMatrix[3].xyz;
+    vec3 lp = (modelMatrix * vec4(position, 1.0)).xyz - modelMatrix[3].xyz;
     vec2 th = normalize(vec2(-normal.z, normal.x) + vec2(1e-4, 0.0));
     vUv = vec2(dot(lp.xz, th), lp.y);
-    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    vec4 mvPosition = viewMatrix * world;
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
   }
@@ -192,8 +197,10 @@ export function applySkyToBuildings(mat: THREE.ShaderMaterial, sky: SkyState): v
   u.skyColor.value.copy(sky.horizon)
 }
 
-export function createBuildingMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+export function createBuildingMaterial(
+  terrainUniforms?: Record<string, THREE.IUniform>,
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
       {
@@ -213,4 +220,37 @@ export function createBuildingMaterial(): THREE.ShaderMaterial {
     // LOD2 の面は向きがそろっていないことがあるので、両面を描く
     side: THREE.DoubleSide,
   })
+  Object.assign(mat.uniforms, terrainUniforms ?? dummyTerrainUniforms())
+  return mat
+}
+
+/** 地形データがないとき用（どこでも標高0） */
+export function dummyTerrainUniforms(): Record<string, THREE.IUniform> {
+  const tex = new THREE.DataTexture(new Uint8Array([5]), 1, 1, THREE.RedFormat)
+  tex.needsUpdate = true
+  return {
+    terrainMap: { value: tex },
+    terrainOrigin: { value: new THREE.Vector2(-1e7, -1e7) },
+    terrainSize: { value: new THREE.Vector2(1, 1) },
+  }
+}
+
+/**
+ * 標準マテリアル（単色表示・影用）にも、建物シェーダーと同じ地形の持ち上げを足す。
+ */
+export function applyTerrainDisplacement(
+  mat: THREE.Material,
+  terrainUniforms?: Record<string, THREE.IUniform>,
+): void {
+  const uniforms = terrainUniforms ?? dummyTerrainUniforms()
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms)
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${TERRAIN_GLSL}`)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         transformed.y += terrainHeight((modelMatrix * vec4(position, 1.0)).xz) - 0.3;`,
+      )
+  }
 }

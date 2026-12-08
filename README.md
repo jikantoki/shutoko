@@ -2,8 +2,10 @@
 
 夜の首都高（C1 都心環状線とその周辺）を走れる 3D ドライブゲームのデモです。
 
+- 地形は国土地理院の標高タイル（DEM5A）から作った標高グリッドで、地面・一般道・地上の線路・建物の足元が標高に沿う。皇居や上野の台地、坂道がそのまま出る
 - 建物は PLATEAU（国土交通省の3D都市モデル）を使い、近くは LOD2（屋根の形・屋上の設備まで）、遠くは LOD1（豆腐）で表示。窓の明かりはシェーダーで描画
 - 海・川・運河・池は OpenStreetMap の海岸線と水域から作った水面で、東京湾や隅田川、皇居のお堀などが水として出る。波の模様がゆっくり流れ、昼・夕方・夜で色が変わる。ミニマップと全体地図でも水色に出る
+- 鉄道は地下鉄と地下区間を除いて OpenStreetMap から線路を生成。山手線などの高架には床版・欄干・橋脚、架線区間には電柱と架線、掘割には擁壁が付く。ゆりかもめと東京モノレールも出る
 - 道路は OpenStreetMap から作った道路ネットワークに、路面・壁・高架・トンネル・街灯を自動生成。首都高・国道・都道のほか、区道・生活道路・施設内の道まで、車が走れる道はすべて入っている
 - JCT・IC の分岐と合流では、ランプを本線の隣の車線から分かれる形にずらし、重なった部分の壁と白線を消して、間にゼブラ（導流帯）を描く。ゼブラの先から車線がなくなるまで（分岐では車線ができてからゼブラまで）の本線との境目は、太い点線
 - MOB（自動運転の車）はサーバーで交通シミュレーション。合流部で自然に渋滞が起きる
@@ -24,6 +26,9 @@ apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Ca
 tools/
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
+  osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
+  terrain/extract_terrain.py 国土地理院DEMから標高グリッド（heightmap）を作る
+  terrain/apply_terrain.py   道路ネットワークに標高を足す
   road/build-network.ts  道路ネットワーク（network.json）を作る
   plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン）
@@ -61,6 +66,13 @@ npm run data
 
 # 海・川の水面を作る（Overpass API から取得するので元データは要らない）
 npm run data:water
+
+# 鉄道の線路を作る（同じく Overpass API から取得）
+npm run data:rail
+
+# 地形の標高を作って道路ネットワークに適用する
+# （道路ネットワークを作り直したら、そのあとで実行する）
+npm run data:terrain
 ```
 
 取り出す範囲は `tools/osm/extract_osm.py` の `BBOX` で変えられます。

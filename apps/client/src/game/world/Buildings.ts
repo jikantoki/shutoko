@@ -8,7 +8,8 @@
  *   どちらもブラウザのコンソールに理由を出す
  */
 import * as THREE from 'three'
-import { createBuildingMaterial } from './buildingMaterial.ts'
+import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
+import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
 
 export interface TileInfo {
@@ -32,7 +33,8 @@ const WORKER_TIMEOUT = 8000
 export class Buildings {
   readonly root = new THREE.Group()
   /** 窓の模様を描くシェーダー（使えないときは fallbackMaterial に切り替える） */
-  readonly material = createBuildingMaterial()
+  readonly material: THREE.ShaderMaterial
+  private depthMaterial: THREE.MeshDepthMaterial
   readonly beaconMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.15, 0.1), toneMapped: false })
   private fallbackMaterial: THREE.MeshStandardMaterial | null = null
   private tileSize = 500
@@ -54,7 +56,14 @@ export class Buildings {
   /** 今表示している LOD2 の建物の数 */
   lod2Count = 0
 
-  constructor(private baseUrl: string) {
+  constructor(
+    private baseUrl: string,
+    private terrain: Terrain | null = null,
+  ) {
+    this.material = createBuildingMaterial(terrain?.uniforms())
+    // 影も地形の分だけ持ち上げる
+    this.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
+    applyTerrainDisplacement(this.depthMaterial, terrain?.uniforms())
     try {
       this.worker = new Worker(new URL('./buildingWorker.ts', import.meta.url), { type: 'module' })
       this.worker.onmessage = (ev: MessageEvent<BuildingResult>) => this.onBuilt(ev.data)
@@ -103,6 +112,7 @@ export class Buildings {
       roughness: 0.9,
       side: THREE.DoubleSide,
     })
+    applyTerrainDisplacement(this.fallbackMaterial, this.terrain?.uniforms())
     for (const t of this.loaded.values()) t.mesh.material = this.fallbackMaterial
   }
 
@@ -218,6 +228,7 @@ export class Buildings {
     mesh.updateMatrix()
     mesh.matrixAutoUpdate = false
     mesh.castShadow = true
+    mesh.customDepthMaterial = this.depthMaterial
     this.root.add(mesh)
 
     let beacons: THREE.InstancedMesh | null = null
@@ -226,7 +237,9 @@ export class Buildings {
       beacons = new THREE.InstancedMesh(this.beaconGeo, this.beaconMaterial, nb)
       const m = new THREE.Matrix4()
       for (let i = 0; i < nb; i++) {
-        m.makeTranslation(r.beacons[i * 3], r.beacons[i * 3 + 1], r.beacons[i * 3 + 2])
+        const bx = r.beacons[i * 3]
+        const bz = r.beacons[i * 3 + 2]
+        m.makeTranslation(bx, r.beacons[i * 3 + 1] + (this.terrain?.sample(bx, bz) ?? 0) - 0.3, bz)
         beacons.setMatrixAt(i, m)
       }
       beacons.computeBoundingSphere()

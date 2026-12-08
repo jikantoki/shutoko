@@ -51,7 +51,7 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
     <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
     <TouchControls />
     <MapDialog v-if="hud.mapOpen" />
-    <div class="credit">建物: PLATEAU（国土交通省） / 道路・水面: © OpenStreetMap contributors</div>
+    <div class="credit">建物: PLATEAU（国土交通省） / 地形: 国土地理院 / 道路・水面・鉄道: © OpenStreetMap contributors</div>
   </div>
 </template>
 

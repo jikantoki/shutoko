@@ -17,7 +17,9 @@
     "data:jartic": "python tools/jartic/extract_jartic.py work/typeD_tokyo.zip work/jartic/regs_c1.csv",
     "data:road": "node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road work/jartic/regs_c1.csv",
     "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data",
-    "data": "npm run data:road && npm run data:bldg"
+    "data": "npm run data:road && npm run data:bldg",
+    "data:rail": "python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --terrain apps/client/public/data/terrain/heightmap.json",
+    "data:terrain": "python3 tools/terrain/extract_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/water/water.json && python3 tools/terrain/apply_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/road/network.json"
   },
   "engines": {
     "node": ">=22.18"

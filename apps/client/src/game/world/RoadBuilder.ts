@@ -16,6 +16,7 @@ import * as THREE from 'three'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
+import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, roadTexture, roadTextureKey, zebraTexture } from './textures.ts'
 
 export const ROAD_TILE = 1000
@@ -115,10 +116,13 @@ export class RoadBuilder {
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private poolGeo: THREE.PlaneGeometry
 
+  private terrain: Terrain | null
+
   constructor(
     private net: RoadNetwork,
-    opts: { lightPools: boolean },
+    opts: { lightPools: boolean; terrain?: Terrain | null },
   ) {
+    this.terrain = opts.terrain ?? null
     const concrete = concreteTexture()
     this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0x9a9a9e, roughness: 0.95, side: THREE.DoubleSide })
     this.poleMat = new THREE.MeshStandardMaterial({ color: 0x55595f, roughness: 0.6, metalness: 0.4 })
@@ -296,6 +300,11 @@ export class RoadBuilder {
     this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
   }
 
+  /** 地面の標高（地形データがなければ 0） */
+  private groundY(x: number, z: number): number {
+    return this.terrain?.sample(x, z) ?? 0
+  }
+
   private buildEdge(e: Edge): void {
     const n = e.pointCount
     if (n < 2) return
@@ -324,12 +333,6 @@ export class RoadBuilder {
     if (!surf) tp.surfaces.set(surfKey, (surf = { geo: new GeoBuffer(), edge: e }))
 
     const yOff = motorway ? 0.03 : 0.02
-    let minY = Infinity
-    let maxY = -Infinity
-    for (let i = a; i <= b; i++) {
-      minY = Math.min(minY, e.ys[i])
-      maxY = Math.max(maxY, e.ys[i])
-    }
 
     // ---- 路面（本線に覆われている部分は描かない） ----
     const g = surf.geo
@@ -404,8 +407,16 @@ export class RoadBuilder {
     }
 
     const tunnel = e.tunnel
-    const cut = !tunnel && minY < -0.5
-    const elevated = maxY > 1.5
+    // 高架か掘割かは、地形の標高からの高さで決める
+    let minAbove = Infinity
+    let maxAbove = -Infinity
+    for (let i = a; i <= b; i++) {
+      const above = e.ys[i] - this.groundY(e.xs[i], e.zs[i])
+      minAbove = Math.min(minAbove, above)
+      maxAbove = Math.max(maxAbove, above)
+    }
+    const cut = !tunnel && minAbove < -2
+    const elevated = maxAbove > 2.5
 
     // ---- 掘割：地面に穴をあける型 ----
     if (cut) {
@@ -413,8 +424,9 @@ export class RoadBuilder {
       let pL = -1, pR = -1
       for (let i = a; i <= b; i++) {
         const w = hw * scale[i] + 0.6
-        const L = m.vertex(e.xs[i] - rx[i] * w, 0.01, e.zs[i] - rz[i] * w, 0, 1, 0, 0, 0)
-        const R = m.vertex(e.xs[i] + rx[i] * w, 0.01, e.zs[i] + rz[i] * w, 0, 1, 0, 0, 0)
+        const my = this.groundY(e.xs[i], e.zs[i]) + 0.01
+        const L = m.vertex(e.xs[i] - rx[i] * w, my, e.zs[i] - rz[i] * w, 0, 1, 0, 0, 0)
+        const R = m.vertex(e.xs[i] + rx[i] * w, my, e.zs[i] + rz[i] * w, 0, 1, 0, 0, 0)
         if (pL >= 0) {
           m.tri(pL, pR, L)
           m.tri(pR, R, L)
@@ -439,10 +451,11 @@ export class RoadBuilder {
           }
           const x = e.xs[i] + rx[i] * t
           const z = e.zs[i] + rz[i] * t
+          const gy = this.groundY(x, z)
           let top = y + PARAPET
           if (tunnel) top = y + TUNNEL_H
-          else if (y < -0.5) top = Math.max(y + PARAPET, 0.8)
-          const bottom = y > 1.5 ? y - SLAB : y - 0.3
+          else if (y - gy < -2) top = Math.max(y + PARAPET, gy + 0.8)
+          const bottom = y - gy > 1.5 ? y - SLAB : y - 0.3
           const u = e.cum[i] / 4
           const B = wall.vertex(x, bottom, z, rx[i] * side, 0, rz[i] * side, u, bottom / 4)
           const T = wall.vertex(x, top, z, rx[i] * side, 0, rz[i] * side, u, top / 4)
@@ -480,11 +493,12 @@ export class RoadBuilder {
       const i = Math.min(e.segmentAt(s), e.pointCount - 2)
       const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
-      if (y < 4) continue
       const x = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
       const z = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
-      const h = y - SLAB
-      tp.pillars.add(x, h / 2, z, yaw(i), 2.2, h, Math.min(e.width * 0.45, 3.5))
+      const gy = this.groundY(x, z)
+      if (y - gy < 4) continue
+      const h = y - SLAB - gy
+      tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, Math.min(e.width * 0.45, 3.5))
     }
 
     for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {

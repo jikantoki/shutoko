@@ -21,6 +21,8 @@ import { QUALITY, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
+import { Railway } from './world/Railway.ts'
+import { Terrain } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
@@ -55,6 +57,8 @@ export class Game {
   private net!: RoadNetwork
   private index!: RoadIndex
   private roads!: RoadBuilder
+  private railway!: Railway
+  private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
   private signals!: Signals
   /** 案内標識（青・緑） */
@@ -144,16 +148,20 @@ export class Game {
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
     const waterUrl = `${DATA}/water/water.json`
-    this.env = new Environment(this.scene, this.renderer, waterUrl)
+    hud.loading = '地形を読み込み中…'
+    this.terrain = await Terrain.load(`${DATA}/terrain`)
+    this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
     this.minimap = new Minimap(this.net, waterUrl)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     ui.worldMap = new WorldMap(this.net, waterUrl)
-    this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools })
+    this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
+    this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain)
+    this.scene.add(this.railway.root)
 
-    this.buildings = new Buildings(`${DATA}/bldg`)
+    this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)
     await this.buildings.init()
     this.scene.add(this.buildings.root)
     this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
@@ -176,6 +184,10 @@ export class Game {
       settings.plate,
       sanitizeCarOptions(settings.carOptions),
     )
+    if (this.terrain) {
+      const terrain = this.terrain
+      this.player.groundHeight = (x, z) => terrain.sample(x, z)
+    }
     this.scene.add(this.player.object)
     this.player.buildings = this.buildingCollider
     this.spawn()
@@ -469,6 +481,8 @@ export class Game {
     if (this.time - this.lastStream > 0.5) {
       this.lastStream = this.time
       this.roads.update(p.x, p.z, this.quality.roadRadius)
+      this.railway.update(p.x, p.z, this.quality.roadRadius)
+      this.terrain?.update(p.x, p.z, this.quality.roadRadius)
       this.buildings.update(p.x, p.z, this.quality.buildingRadius, this.quality.lod2Radius)
       this.buildingCollider.update(p.x, p.z)
       this.guideSigns.update(p.x, p.z)

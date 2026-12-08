@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""
+国土地理院の標高タイル（DEM5A）から、地形の標高グリッドを作るスクリプト。
+
+使い方:
+  python3 tools/terrain/extract_terrain.py \
+      apps/client/public/data/terrain/heightmap.json \
+      apps/client/public/data/water/water.json
+
+出力:
+  heightmap.json … グリッドの原点・間隔・大きさと、標高データ（data）
+                   data は標高（cm 単位の int16）が2面分を base64 にしたもの
+                   1面目: 地形メッシュ用（水域の中は水面より低くしてある）
+                   2面目: 地面の標高そのまま（道路・線路・建物の高さ合わせ用）
+  water.json     … 各水面ポリゴンに水面の高さ y を書き足す
+
+ポイント:
+  - DEM5A は航空レーザ測量の5mメッシュで、建物や高架は除去された地面の高さ。
+    ズームレベル15の PNG タイル（256×256）から読み取る。
+  - グリッド間隔は20m。細かい凹凸は平滑化して、なだらかな地形にする。
+  - 海や川の中は DEM に値がない／水面の高さが入っているので、
+    水面ポリゴン（water.json）の中は水面より1.2m低くして、水底にする。
+  - 水面の高さは、ポリゴンの縁の標高の中央値から少し下げて決める。
+    海と大きな川は海抜0.1mになる。皇居のお堀のような高い場所の水も合う。
+"""
+import argparse
+import base64
+import io
+import json
+import math
+import os
+import statistics
+import tempfile
+import time
+import urllib.request
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+# 取り出す範囲（南, 西, 北, 東）。水面・鉄道と同じ範囲
+BBOX = (35.595, 139.695, 35.725, 139.835)
+# グリッド間隔（m）
+SPACING = 20.0
+# 標高タイルのズームレベル（DEM5A は最大15）
+ZOOM = 15
+
+# geo.ts と同じ原点・換算
+ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+M_PER_DEG_LAT = 110_950
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
+
+
+def proj(lon, lat):
+    return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
+
+
+def unproj(x, z):
+    return (ORIGIN_LON + x / M_PER_DEG_LON, ORIGIN_LAT - z / M_PER_DEG_LAT)
+
+
+def tile_xy(lon, lat, z=ZOOM):
+    n = 2**z
+    x = (lon + 180) / 360 * n
+    rad = np.radians(lat)
+    y = (1 - np.log(np.tan(rad) + 1 / np.cos(rad)) / np.pi) / 2 * n
+    return x, y
+
+
+def fetch_tile(tx, ty):
+    cache = os.path.join(tempfile.gettempdir(), "shutoko-dem-cache", f"{ZOOM}_{tx}_{ty}.png")
+    if os.path.exists(cache):
+        with open(cache, "rb") as f:
+            data = f.read()
+    else:
+        url = f"https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{ZOOM}/{tx}/{ty}.png"
+        req = urllib.request.Request(url, headers={"User-Agent": "shutoko-terrain-extract/1.0 (github.com/jikantoki/shutoko)"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                data = res.read()
+        except Exception as e:
+            print(f"  タイル {tx}/{ty} が取れませんでした（{e}）。値なしとして扱います")
+            return None
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache, "wb") as f:
+            f.write(data)
+    img = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(np.int32)
+    v = img[:, :, 0] * 65536 + img[:, :, 1] * 256 + img[:, :, 2]
+    elev = np.where(v == 8388608, np.nan, np.where(v > 8388608, v - 16777216, v) * 0.01)
+    return elev
+
+
+def sample_dem(lons, lats):
+    """緯度経度の格子（2次元配列）に対する標高を返す。値なしは nan"""
+    fx, fy = tile_xy(lons, lats)
+    tx0, ty0 = int(np.floor(fx.min())), int(np.floor(fy.min()))
+    tx1, ty1 = int(np.floor(fx.max())), int(np.floor(fy.max()))
+    print(f"標高タイル {(tx1 - tx0 + 1) * (ty1 - ty0 + 1)} 枚を取得中…")
+    tiles = {}
+    for ty in range(ty0, ty1 + 1):
+        for tx in range(tx0, tx1 + 1):
+            tiles[(tx, ty)] = fetch_tile(tx, ty)
+    # 1枚の大きな配列に貼る
+    big = np.full(((ty1 - ty0 + 1) * 256, (tx1 - tx0 + 1) * 256), np.nan)
+    for (tx, ty), elev in tiles.items():
+        if elev is not None:
+            big[(ty - ty0) * 256:(ty - ty0 + 1) * 256, (tx - tx0) * 256:(tx - tx0 + 1) * 256] = elev
+    px = np.clip(((fx - tx0) * 256).astype(int), 0, big.shape[1] - 1)
+    py = np.clip(((fy - ty0) * 256).astype(int), 0, big.shape[0] - 1)
+    return big[py, px]
+
+
+def smooth(grid, passes=2):
+    """3×3 の平滑化（nan は周りで埋める）"""
+    g = grid.copy()
+    for _ in range(passes):
+        padded = np.pad(g, 1, mode="edge")
+        acc = np.zeros_like(g)
+        cnt = np.zeros_like(g)
+        for dy in range(3):
+            for dx in range(3):
+                part = padded[dy:dy + g.shape[0], dx:dx + g.shape[1]]
+                ok = ~np.isnan(part)
+                acc += np.where(ok, part, 0)
+                cnt += ok
+        g = np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
+    return g
+
+
+def main():
+    ap = argparse.ArgumentParser(description="国土地理院DEMから標高グリッドを作る")
+    ap.add_argument("dst", help="出力先（heightmap.json）")
+    ap.add_argument("water", help="水面データ（water.json。水面の高さを書き足す）")
+    args = ap.parse_args()
+    t0 = time.time()
+
+    s, w, n, e = BBOX
+    x0, z_south = proj(w, s)
+    x1, z_north = proj(e, n)
+    cols = int((x1 - x0) / SPACING) + 1
+    rows = int((z_south - z_north) / SPACING) + 1
+    xs = x0 + np.arange(cols) * SPACING
+    zs = z_north + np.arange(rows) * SPACING
+    grid_x, grid_z = np.meshgrid(xs, zs)
+    lons = ORIGIN_LON + grid_x / M_PER_DEG_LON
+    lats = ORIGIN_LAT - grid_z / M_PER_DEG_LAT
+
+    raw = sample_dem(lons, lats)
+    ground = smooth(raw, passes=2)
+    # 値なし（海など）は 0m とみなす
+    ground = np.where(np.isnan(ground), 0.0, ground)
+    ground = np.clip(ground, -2.0, 80.0)
+
+    def sample_ground(x, z):
+        gx = np.clip((x - x0) / SPACING, 0, cols - 1.001)
+        gz = np.clip((z - z_north) / SPACING, 0, rows - 1.001)
+        ix, iz = int(gx), int(gz)
+        fx, fz = gx - ix, gz - iz
+        return float(
+            ground[iz, ix] * (1 - fx) * (1 - fz)
+            + ground[iz, ix + 1] * fx * (1 - fz)
+            + ground[iz + 1, ix] * (1 - fx) * fz
+            + ground[iz + 1, ix + 1] * fx * fz
+        )
+
+    # 水面の高さを決めて、水域の中の地形を水底にする
+    with open(args.water, encoding="utf-8") as f:
+        water = json.load(f)
+    terrain = ground.copy()
+    mask_img = Image.new("I", (cols, rows), 0)
+    draw = ImageDraw.Draw(mask_img)
+    for i, poly in enumerate(water["polygons"], start=1):
+        rings = [poly["outer"], *poly["holes"]]
+        # 縁の標高の中央値から水面の高さを決める（大きな水面は海抜近くになる）
+        edge_h = []
+        for ring in rings[:1]:
+            pts = [(ring[j], ring[j + 1]) for j in range(0, len(ring), 2)]
+            step = max(1, len(pts) // 200)
+            edge_h += [sample_ground(x, z) for x, z in pts[::step]]
+        y = max(0.1, statistics.median(edge_h) - 0.4) if edge_h else 0.1
+        # 海・大きな川・湾は海面にそろえる
+        area = 0.0
+        ring = rings[0]
+        for j in range(0, len(ring), 2):
+            k = (j + 2) % len(ring)
+            area += ring[j] * ring[k + 1] - ring[k] * ring[j + 1]
+        if abs(area) / 2 > 200_000:
+            y = 0.1
+        poly["y"] = round(y, 2)
+        # グリッド上にポリゴンを塗る（穴は消す）
+        for ri, ring in enumerate(rings):
+            pts = [
+                ((ring[j] - x0) / SPACING, (ring[j + 1] - z_north) / SPACING)
+                for j in range(0, len(ring), 2)
+            ]
+            if len(pts) >= 3:
+                draw.polygon(pts, fill=i if ri == 0 else 0)
+    mask = np.asarray(mask_img)
+    for i, poly in enumerate(water["polygons"], start=1):
+        inside = mask == i
+        if inside.any():
+            terrain[inside] = np.minimum(terrain[inside], poly["y"] - 1.2)
+    with open(args.water, "w", encoding="utf-8") as f:
+        json.dump(water, f, ensure_ascii=False, separators=(",", ":"))
+
+    meta = {
+        "source": "国土地理院 標高タイル（DEM5A）",
+        "bbox": list(BBOX),
+        "originX": round(float(x0), 2),
+        "originZ": round(float(z_north), 2),
+        "spacing": SPACING,
+        "cols": cols,
+        "rows": rows,
+    }
+    raw = (
+        np.round(terrain * 100).astype("<i2").tobytes()
+        + np.round(ground * 100).astype("<i2").tobytes()
+    )
+    meta["data"] = base64.b64encode(raw).decode()
+    os.makedirs(os.path.dirname(args.dst) or ".", exist_ok=True)
+    with open(args.dst, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+    print(
+        f"標高グリッド {cols}×{rows}（間隔{SPACING:.0f}m、標高 {ground.min():.1f}〜{ground.max():.1f}m）を"
+        f" {args.dst} に保存（{time.time() - t0:.0f}秒）"
+    )
+
+
+if __name__ == "__main__":
+    main()

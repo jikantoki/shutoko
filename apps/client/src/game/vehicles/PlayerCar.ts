@@ -64,6 +64,8 @@ export class PlayerCar {
   crashed = 0
   /** 建物の当たり判定（読み込み前は null） */
   buildings: BuildingCollider | null = null
+  /** 道路の外の地面の高さ（地形の標高）。Game が設定する */
+  groundHeight: ((x: number, z: number) => number) | null = null
   private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
@@ -335,7 +337,7 @@ export class PlayerCar {
       this.hit = null
       this.position.x = nx
       this.position.z = nz
-      this.followGround(0, dt)
+      this.followGround(this.groundHeight?.(nx, nz) ?? 0, dt)
     }
 
     this.collideWalls()

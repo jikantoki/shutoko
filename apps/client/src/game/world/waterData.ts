@@ -5,7 +5,7 @@
  */
 
 export interface WaterData {
-  polygons: { outer: number[]; holes: number[][] }[]
+  polygons: { outer: number[]; holes: number[][]; /** 水面の高さ（標高 m）。地形データ作成時に書き足される */ y?: number }[]
 }
 
 let cache: Promise<WaterData | null> | null = null

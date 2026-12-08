@@ -269,3 +269,37 @@ export function waterNormalTexture(): THREE.CanvasTexture {
   waterNormal.colorSpace = THREE.NoColorSpace
   return waterNormal
 }
+
+const railCache = new Map<number, THREE.CanvasTexture>()
+/**
+ * 線路のテクスチャ（横 = バラストの幅 4.4m、縦 = 6m）。
+ * 枕木と2本のレールを描く。gauge は軌間（mm）。
+ */
+export function railTexture(gauge: number): THREE.CanvasTexture {
+  const cached = railCache.get(gauge)
+  if (cached) return cached
+  const W = 256
+  const H = 256
+  const [c, ctx] = canvas(W, H)
+  // バラスト（砕石）
+  noise(ctx, W, H, 74, 36, 9000)
+  const px = (m: number) => ((m + 2.2) / 4.4) * W
+  // 枕木（0.6m間隔、長さ2.4m）
+  ctx.fillStyle = '#4a3a2c'
+  for (let i = 0; i < 10; i++) {
+    const y = (i / 10) * H
+    ctx.fillRect(px(-1.2), y, px(1.2) - px(-1.2), H / 10 * 0.45)
+  }
+  // レール（頭部の光る面と側面の影）
+  const half = gauge / 2000
+  for (const side of [-1, 1]) {
+    const x = px(side * half)
+    ctx.fillStyle = '#2e2e33'
+    ctx.fillRect(x - 3, 0, 6, H)
+    ctx.fillStyle = '#c8ccd4'
+    ctx.fillRect(x - 1.5, 0, 3, H)
+  }
+  const t = finish(c)
+  railCache.set(gauge, t)
+  return t
+}
