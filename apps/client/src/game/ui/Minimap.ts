@@ -3,6 +3,7 @@
  * 毎フレームではなく 1秒に15回ほど描き直す。
  */
 import type { RoadNetwork } from '@shutoko/shared'
+import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 
 export interface MinimapView {
   x: number
@@ -22,20 +23,13 @@ interface Label {
   z: number
 }
 
-// 道路の色（下から順に描く）
-const STYLES = [
-  { kind: 'secondary', link: false, color: '#3a4152' },
-  { kind: 'primary', link: false, color: '#4a5264' },
-  { kind: 'trunk', link: false, color: '#5a6377' },
-  { kind: 'motorway', link: true, color: '#a87b36' },
-  { kind: 'motorway', link: false, color: '#e8a63a' },
-] as const
-
 export class Minimap {
   private labels: Label[] = []
   private range = 400
+  private grid: EdgeGrid
 
-  constructor(private net: RoadNetwork) {
+  constructor(net: RoadNetwork) {
+    this.grid = new EdgeGrid(net)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
     for (const p of net.points) {
@@ -83,10 +77,13 @@ export class Minimap {
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     const reach = R * 1.45
-    for (const st of STYLES) {
+    const near = this.grid.query(px, pz, reach)
+    for (const st of MAP_STYLES) {
+      // 広く見ているときは細い道を省く
+      if (st.minor && R > 900) continue
       ctx.strokeStyle = st.color
-      for (const e of this.net.edges) {
-        if (e.kind !== st.kind || (st.kind === 'motorway' && e.link !== st.link)) continue
+      for (const e of near) {
+        if (!styleMatches(st, e)) continue
         if (Math.hypot(e.cx - px, e.cz - pz) - e.radius > reach) continue
         ctx.lineWidth = Math.max(1.2 * dpr, e.width * k)
         ctx.beginPath()

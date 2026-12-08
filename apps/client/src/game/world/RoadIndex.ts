@@ -44,6 +44,15 @@ export class RoadIndex {
     })
   }
 
+  edge(id: number): Edge {
+    return this.net.edges[id]
+  }
+
+  /** (x, z) の升目にある区間（エッジ番号, 区間番号 の並び） */
+  segmentsAt(x: number, z: number): number[] | undefined {
+    return this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)))
+  }
+
   private key(cx: number, cz: number): number {
     return (cx + 32768) * 65536 + (cz + 32768)
   }

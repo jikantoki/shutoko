@@ -3,6 +3,7 @@
  * 道路網全体・MOB・ほかのプレイヤー・自分・IC/JCT 名を描く。
  */
 import type { RoadNetwork } from '@shutoko/shared'
+import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 
 export interface MapLive {
   x: number
@@ -22,19 +23,15 @@ export interface MapView {
   scale: number
 }
 
-const STYLES = [
-  { kind: 'secondary', link: false, color: '#343b4b' },
-  { kind: 'primary', link: false, color: '#454d60' },
-  { kind: 'trunk', link: false, color: '#566075' },
-  { kind: 'motorway', link: true, color: '#a87b36' },
-  { kind: 'motorway', link: false, color: '#e8a63a' },
-] as const
-
 export class WorldMap {
   readonly bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
   private labels: { name: string; x: number; z: number }[] = []
+  private grid: EdgeGrid
+  private majors: RoadNetwork['edges']
 
-  constructor(private net: RoadNetwork) {
+  constructor(net: RoadNetwork) {
+    this.grid = new EdgeGrid(net)
+    this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
       minX = Math.min(minX, e.cx - e.radius)
@@ -71,12 +68,16 @@ export class WorldMap {
     // 道路
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
-    for (const st of STYLES) {
+    // 引いて見ているときは細い道を省く（数が多く、つぶれて見えないため）
+    const showMinor = view.scale > 0.35
+    const edges = showMinor ? this.grid.query(view.cx, view.cz, viewR) : this.majors
+    for (const st of MAP_STYLES) {
+      if (st.minor && !showMinor) continue
       ctx.strokeStyle = st.color
-      for (const e of this.net.edges) {
-        if (e.kind !== st.kind || (st.kind === 'motorway' && e.link !== st.link)) continue
+      for (const e of edges) {
+        if (!styleMatches(st, e)) continue
         if (Math.hypot(e.cx - view.cx, e.cz - view.cz) - e.radius > viewR) continue
-        ctx.lineWidth = Math.max(dpr * (st.kind === 'motorway' ? 1.6 : 1), e.width * k)
+        ctx.lineWidth = Math.max(dpr * (e.kind === 'motorway' ? 1.6 : st.minor ? 0.6 : 1), e.width * k)
         ctx.beginPath()
         for (let i = 0; i < e.pointCount; i++) {
           const x = toX(e.xs[i]), y = toY(e.zs[i])

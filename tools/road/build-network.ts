@@ -10,6 +10,7 @@
  *   3. 車線数・幅・制限速度を決める（タグがなければ道路の種類から推定）
  *   4. 高さを決める（高架・トンネル・掘割をタグから推定し、つなぎ目はなめらかに坂にする）
  *   5. 高速道路どうしのつながり（次に進めるエッジ）を作る
+ *   6. 分岐・合流で、ランプが本線に重ならないように横へずらす（本線の隣の車線から分かれていく形にする）
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -63,9 +64,14 @@ for (const w of ways) {
 function kindOf(hw: string): { kind: RoadKind; link: boolean } {
   const link = hw.endsWith('_link')
   const base = hw.replace('_link', '')
-  const kind = (['motorway', 'trunk', 'primary', 'secondary'].includes(base) ? base : 'secondary') as RoadKind
-  return { kind, link }
+  if (['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(base)) return { kind: base as RoadKind, link }
+  if (base === 'service') return { kind: 'service', link: false }
+  // unclassified・residential・living_street など
+  return { kind: 'residential', link: false }
 }
+
+/** 細い道（区道・生活道路・施設内の道）か */
+const isMinor = (k: RoadKind) => k === 'residential' || k === 'service'
 
 function onewayOf(props: Record<string, any>, kind: RoadKind): 1 | 0 | -1 {
   const o = props.oneway
@@ -84,7 +90,17 @@ function lanesOf(props: Record<string, any>, kind: RoadKind, link: boolean, onew
   if (kind === 'motorway') return link ? 1 : 2
   if (kind === 'trunk') return oneway ? 2 : 4
   if (kind === 'primary') return oneway ? 2 : 2
-  return oneway ? 1 : 2
+  if (kind === 'secondary' || kind === 'tertiary') return oneway ? 1 : 2
+  // 細い道は、センターラインのない1車線（すれ違い）
+  return 1
+}
+
+/** 細い道の幅（width タグがあればそれ、なければ種類から） */
+function minorWidth(props: Record<string, any>, kind: RoadKind, oneway: boolean): number {
+  const w = parseFloat(String(props.width ?? ''))
+  if (Number.isFinite(w) && w >= 2.5 && w <= 12) return w
+  if (kind === 'service') return oneway ? 3.5 : 4.0
+  return oneway ? 4.0 : 5.0
 }
 
 function limitOf(props: Record<string, any>, kind: RoadKind, link: boolean): number {
@@ -93,7 +109,9 @@ function limitOf(props: Record<string, any>, kind: RoadKind, link: boolean): num
   if (kind === 'motorway') return link ? 40 : 60
   if (kind === 'trunk') return 60
   if (kind === 'primary') return 50
-  return 40
+  if (kind === 'secondary' || kind === 'tertiary') return 40
+  if (kind === 'residential') return 30
+  return 20
 }
 
 /** タグから「その道路の本来の高さ」を推定する */
@@ -150,7 +168,7 @@ for (const p of pieces) {
   drafts.push({
     from: ids[0],
     to: ids[ids.length - 1],
-    xz: densify(xz, kind === 'motorway' ? 15 : 30),
+    xz: densify(xz, kind === 'motorway' ? 10 : 30),
     props: p.props,
     kind,
     link,
@@ -164,7 +182,9 @@ for (const p of pieces) {
 // ノードの高さ = つながっている道路の高さの平均。一般道が1本でもつながっていれば地面（0）
 const nodeHeights = new Map<number, number[]>()
 const groundNodes = new Set<number>()
+// （施設内の道 service は、首都高のパーキングなど高架の上にもあるので、高さを決めるのには使わない）
 for (const d of drafts) {
+  if (d.kind === 'service') continue
   for (const n of [d.from, d.to]) {
     if (d.kind !== 'motorway') groundNodes.add(n)
     let list = nodeHeights.get(n)
@@ -172,9 +192,17 @@ for (const d of drafts) {
     list.push(d.target)
   }
 }
+// service は、つながっている先の高さに合わせる
+for (const d of drafts) {
+  if (d.kind !== 'service') continue
+  const hs = nodeHeights.has(d.from) ? nodeHeight(d.from) : 0
+  const he = nodeHeights.has(d.to) ? nodeHeight(d.to) : 0
+  if (Math.abs(hs) > 0.5 || Math.abs(he) > 0.5) d.target = (hs + he) / 2
+}
 function nodeHeight(n: number): number {
   if (groundNodes.has(n)) return 0
-  const list = nodeHeights.get(n)!
+  const list = nodeHeights.get(n)
+  if (!list) return 0
   return list.reduce((a, b) => a + b, 0) / list.length
 }
 const smooth = (t: number) => t * t * (3 - 2 * t)
@@ -187,8 +215,8 @@ const edges: EdgeData[] = drafts.map((d, id) => {
     cum.push(cum[i - 1] + Math.hypot(d.xz[i][0] - d.xz[i - 1][0], d.xz[i][1] - d.xz[i - 1][1]))
   }
   const len = cum[cum.length - 1]
-  const hs = nodeHeight(d.from)
-  const he = nodeHeight(d.to)
+  const hs = d.kind === 'service' && !nodeHeights.has(d.from) ? d.target : nodeHeight(d.from)
+  const he = d.kind === 'service' && !nodeHeights.has(d.to) ? d.target : nodeHeight(d.to)
   const blend = Math.min(220, len / 2)
   const pts: number[] = []
   for (let i = 0; i < d.xz.length; i++) {
@@ -203,7 +231,9 @@ const edges: EdgeData[] = drafts.map((d, id) => {
   const width =
     d.kind === 'motorway'
       ? perDir * 3.5 + (d.link ? 1.5 : 2.5)
-      : (d.oneway ? d.lanes : perDir * 2) * 3.25 + 1.0
+      : isMinor(d.kind) && !Number.isFinite(parseFloat(d.props.lanes))
+        ? minorWidth(d.props, d.kind, d.oneway)
+        : (d.oneway ? d.lanes : perDir * 2) * (d.kind === 'tertiary' || isMinor(d.kind) ? 3.0 : 3.25) + 1.0
   const tunnel = !!d.props.tunnel && d.props.tunnel !== 'no'
   const bridge = !!d.props.bridge && d.props.bridge !== 'no'
   return {
@@ -236,6 +266,172 @@ for (const e of edges) {
 for (const e of edges) {
   if (!(e.oneway && e.kind === 'motorway')) continue
   e.next = (byFrom.get(e.to) ?? []).filter((n) => edges[n].to !== e.from)
+}
+
+
+// ---- 6. 分岐・合流のランプを本線の隣へずらす ----
+// OSM では、ランプの線は本線の中心線から枝分かれしている。そのままだと分岐の根元でランプが本線に重なり、
+// 車線や壁が重なって見える。そこで、ランプを「本線の一番外側の車線の隣」から少しずつ離れていく形に直す。
+{
+  const LANE = 3.5
+  const TAPER = 80 // 本線の隣の位置まで離れるのにかける距離（m）
+  const sim = edges.filter((e) => e.oneway && e.kind === 'motorway')
+  const outOf = new Map<number, EdgeData[]>()
+  const inOf = new Map<number, EdgeData[]>()
+  for (const e of sim) {
+    ;(outOf.get(e.from) ?? outOf.set(e.from, []).get(e.from)!).push(e)
+    ;(inOf.get(e.to) ?? inOf.set(e.to, []).get(e.to)!).push(e)
+  }
+  const score = (e: EdgeData, ref?: EdgeData) =>
+    (e.link ? 0 : 100) + e.lanes * 10 + (ref && e.name && e.name === ref.name ? 5 : 0) + (ref && e.ref && e.ref === ref.ref ? 3 : 0)
+  const ptsOf = (e: EdgeData, reverse: boolean): [number, number][] => {
+    const out: [number, number][] = []
+    for (let i = 0; i < e.pts.length; i += 3) out.push([e.pts[i], e.pts[i + 2]])
+    return reverse ? out.reverse() : out
+  }
+  /** 本線の折れ線（分岐点から先 maxLen m。少し手前からも含める） */
+  function mainPath(first: EdgeData, forward: boolean, before: EdgeData | undefined, maxLen: number): [number, number][] {
+    const line: [number, number][] = []
+    if (before) {
+      const b = ptsOf(before, !forward)
+      // 分岐点の手前 40m 分（逆向きに並べ直す）
+      const back: [number, number][] = []
+      let len = 0
+      for (let i = b.length - 1; i > 0 && len < 40; i--) {
+        back.unshift(b[i - 1])
+        len += Math.hypot(b[i][0] - b[i - 1][0], b[i][1] - b[i - 1][1])
+      }
+      line.push(...back)
+    }
+    let e: EdgeData | undefined = first
+    let len = 0
+    const seen = new Set<number>()
+    while (e && len < maxLen && !seen.has(e.id)) {
+      seen.add(e.id)
+      const p = ptsOf(e, !forward)
+      for (let i = line.length ? 1 : 0; i < p.length; i++) {
+        if (line.length) len += Math.hypot(p[i][0] - line[line.length - 1][0], p[i][1] - line[line.length - 1][1])
+        line.push(p[i])
+      }
+      const cands: EdgeData[] = forward ? (outOf.get(e.to) ?? []) : (inOf.get(e.from) ?? [])
+      let best: EdgeData | undefined
+      for (const c of cands) if (!best || score(c, e) > score(best, e)) best = c
+      e = best
+    }
+    return line
+  }
+  /** 点の、折れ線からの横の距離（右がプラス） */
+  function lateralTo(line: [number, number][], x: number, z: number): { d: number; nx: number; nz: number } {
+    let best = { dist: Infinity, d: 0, nx: 0, nz: 0 }
+    for (let i = 0; i < line.length - 1; i++) {
+      const [ax, az] = line[i]
+      const [bx, bz] = line[i + 1]
+      const sx = bx - ax, sz = bz - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+      const px = ax + sx * t, pz = az + sz * t
+      const dist = Math.hypot(x - px, z - pz)
+      if (dist < best.dist) {
+        const l = Math.sqrt(l2)
+        const nx = -sz / l, nz = sx / l
+        best = { dist, d: (x - px) * nx + (z - pz) * nz, nx, nz }
+      }
+    }
+    return best
+  }
+  let moved = 0
+  const handle = (node: number, main: EdgeData, branch: EdgeData, before: EdgeData | undefined, forward: boolean) => {
+    // ランプの頂点を、分岐点から近い順に並べる（ランプが短ければ、その先の1本道も続ける）
+    const chain: { e: EdgeData; i: number; s: number }[] = []
+    let e: EdgeData | undefined = branch
+    let s = 0
+    let prev: [number, number] | null = null
+    const seen = new Set<number>()
+    while (e && s < 500 && !seen.has(e.id)) {
+      seen.add(e.id)
+      const n = e.pts.length / 3
+      for (let k = 0; k < n; k++) {
+        const i = forward ? k : n - 1 - k
+        const x = e.pts[i * 3], z = e.pts[i * 3 + 2]
+        if (prev) s += Math.hypot(x - prev[0], z - prev[1])
+        prev = [x, z]
+        chain.push({ e, i, s })
+      }
+      const endNode = forward ? e.to : e.from
+      const nexts = forward ? (outOf.get(endNode) ?? []) : (inOf.get(endNode) ?? [])
+      const backs = forward ? (inOf.get(endNode) ?? []) : (outOf.get(endNode) ?? [])
+      e = nexts.length === 1 && backs.length === 1 ? nexts[0] : undefined
+    }
+    if (chain.length < 2) return
+    const line = mainPath(main, forward, before, 650)
+    if (line.length < 2) return
+    // ランプはどちら側に分かれるか
+    let side = 0
+    for (const c of chain) {
+      const d = lateralTo(line, c.e.pts[c.i * 3], c.e.pts[c.i * 3 + 2]).d * (forward ? 1 : -1)
+      if (Math.abs(d) > 3) {
+        side = Math.sign(d)
+        break
+      }
+    }
+    if (side === 0) return
+    const mainW = main.lanes * LANE
+    const brW = branch.lanes * LANE
+    const end = mainW / 2 + brW / 2 // 本線の隣の車線の中心
+    const start = Math.max(0, mainW / 2 - brW / 2) // 本線の一番外側の車線の中心
+    const push: number[] = []
+    let done = false
+    for (const c of chain) {
+      if (done) {
+        push.push(0)
+        continue
+      }
+      const want = start + (end - start) * smooth(Math.min(1, c.s / TAPER))
+      const nat = lateralTo(line, c.e.pts[c.i * 3], c.e.pts[c.i * 3 + 2]).d * (forward ? 1 : -1) * side
+      const p = Math.max(0, want - nat)
+      push.push(p)
+      if (c.s > TAPER && p <= 0) done = true
+    }
+    // ずらしたまま途中で終わる場合は、最後の 60m で元に戻す
+    const last = chain[chain.length - 1].s
+    if (push[push.length - 1] > 0) {
+      for (let k = 0; k < chain.length; k++) {
+        const r = (last - chain[k].s) / 60
+        if (r < 1) push[k] *= Math.max(0, r)
+      }
+    }
+    for (let k = 0; k < chain.length; k++) {
+      if (push[k] <= 0.01) continue
+      const c = chain[k]
+      const lt = lateralTo(line, c.e.pts[c.i * 3], c.e.pts[c.i * 3 + 2])
+      // 本線の向きの「右」= (nx, nz)。逆向きにたどった本線は向きが反対なので符号を戻す
+      const sgn = side * (forward ? 1 : -1)
+      c.e.pts[c.i * 3] = r2(c.e.pts[c.i * 3] + lt.nx * push[k] * sgn)
+      c.e.pts[c.i * 3 + 2] = r2(c.e.pts[c.i * 3 + 2] + lt.nz * push[k] * sgn)
+      moved++
+    }
+    void node
+  }
+  for (const [node, outs] of outOf) {
+    const ins = inOf.get(node) ?? []
+    if (outs.length === 2 && ins.length >= 1) {
+      const before = ins.reduce((a, b) => (score(b) > score(a) ? b : a))
+      const [a, b] = outs
+      const main = score(a, before) >= score(b, before) ? a : b
+      handle(node, main, main === a ? b : a, before, true)
+    }
+  }
+  for (const [node, ins] of inOf) {
+    const outs = outOf.get(node) ?? []
+    if (ins.length === 2 && outs.length >= 1) {
+      const after = outs.reduce((a, b) => (score(b) > score(a) ? b : a))
+      const [a, b] = ins
+      const main = score(a, after) >= score(b, after) ? a : b
+      handle(node, main, main === a ? b : a, after, false)
+    }
+  }
+  console.log(`分岐・合流のランプをずらした点 ${moved} 個`)
 }
 
 // ---- 点（信号・一時停止・JCT名） ----

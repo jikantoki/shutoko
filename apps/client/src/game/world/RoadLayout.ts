@@ -1,0 +1,276 @@
+/**
+ * 道路どうしが重なる場所（JCT・IC の分岐と合流、上下線が隣り合う高架）の「見た目と当たり判定の整理」。
+ *
+ * OSM の道路は中心線しかないので、幅を付けて描くと分岐・合流の根元で道路が重なる。
+ * そのままだと、白線が二重になったり、壁（ガードレール）が相手の道路の上に立ったりする。
+ * ここでは壁のある道路（首都高・トンネル）について、頂点ごとに次を決める。
+ *
+ *   路面の範囲 clipL〜clipR … 優先度の高い道路（本線）に覆われている部分は描かない
+ *   壁の位置 wallL / wallR   … 相手の路面の中に入ってしまう壁は作らない（NaN）。
+ *                              逆向きの道路と重なるときは、2本の間に壁を立てる
+ *   ゼブラ zebra0〜zebra1     … 本線の外側の線と、ランプの線の間（導流帯）
+ *
+ * 横の位置はすべて「その頂点の右方向 r（角では前後の区間の平均）に沿った距離（m）」。右がプラス。
+ * 見た目（RoadBuilder）と、プレイヤーの車の壁への当たり判定（PlayerCar）の両方がこの結果を使うので、
+ * 「壁が見えているのに通り抜けられる」「何もないのにぶつかる」がなくなる。
+ */
+import type { Edge, RoadNetwork } from '@shutoko/shared'
+
+const CELL = 40
+/** 壁は路面の端から少し外 */
+export const WALL_GAP = 0.15
+
+export interface EdgeLayout {
+  /** 各頂点の右方向 */
+  rx: Float32Array
+  rz: Float32Array
+  /** 角で幅が細くならないための倍率（1/cos） */
+  scale: Float32Array
+  /** 路面を描く範囲（左端・右端） */
+  clipL: Float32Array
+  clipR: Float32Array
+  /** 壁の位置（NaN = 壁なし） */
+  wallL: Float32Array
+  wallR: Float32Array
+  /** ゼブラ（導流帯）の範囲（NaN = なし） */
+  zebra0: Float32Array
+  zebra1: Float32Array
+}
+
+/** 壁がある道路か */
+export const hasWalls = (e: Edge): boolean => e.kind === 'motorway' || e.tunnel
+
+/** 車線の外側の線の位置（中心から） */
+export function laneHalf(e: Edge): number {
+  const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
+  return ((e.oneway ? e.lanes : perDir * 2) * (e.kind === 'motorway' ? 3.5 : 3.25)) / 2
+}
+
+/** 重なったとき上に描く順（本線 > ランプ、車線が多いほど上） */
+const priority = (e: Edge) => (e.link ? 0 : 100) + e.lanes * 10 - e.id * 1e-6
+
+/** 各頂点の右方向（RoadBuilder の路面の作り方と同じ） */
+export function edgeNormals(e: Edge): { rx: Float32Array; rz: Float32Array; scale: Float32Array } {
+  const n = e.pointCount
+  const rx = new Float32Array(n)
+  const rz = new Float32Array(n)
+  const scale = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - 1)
+    const b = Math.min(n - 1, i + 1)
+    let d0x = e.xs[i] - e.xs[a], d0z = e.zs[i] - e.zs[a]
+    let d1x = e.xs[b] - e.xs[i], d1z = e.zs[b] - e.zs[i]
+    const l0 = Math.hypot(d0x, d0z) || 1
+    const l1 = Math.hypot(d1x, d1z) || 1
+    d0x /= l0; d0z /= l0; d1x /= l1; d1z /= l1
+    if (i === 0) { d0x = d1x; d0z = d1z }
+    if (i === n - 1) { d1x = d0x; d1z = d0z }
+    let tx = d0x + d1x, tz = d0z + d1z
+    const tl = Math.hypot(tx, tz) || 1
+    tx /= tl; tz /= tl
+    rx[i] = -tz
+    rz[i] = tx
+    const cos = Math.max(0.5, tx * d1x + tz * d1z)
+    scale[i] = 1 / cos
+  }
+  return { rx, rz, scale }
+}
+
+interface Near {
+  f: Edge
+  /** 最も近い区間 */
+  seg: number
+  /** 区間上の位置（0〜1） */
+  u: number
+  /** 点の、相手の中心線からの横の距離（相手の右がプラス） */
+  lat: number
+  /** 相手の右方向 */
+  fx: number
+  fz: number
+  /** 相手の路面の高さ */
+  y: number
+}
+
+export class RoadLayout {
+  private layouts = new Map<number, EdgeLayout>()
+  private cells = new Map<number, number[]>()
+
+  constructor(private net: RoadNetwork) {
+    // 全道路の区間を升目に登録（相手を探すため）
+    net.edges.forEach((e, ei) => {
+      const pad = e.width / 2 + 1
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL)
+        const x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + pad) / CELL)
+        const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - pad) / CELL)
+        const z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + pad) / CELL)
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cz = z0; cz <= z1; cz++) {
+            const k = this.key(cx, cz)
+            let list = this.cells.get(k)
+            if (!list) this.cells.set(k, (list = []))
+            list.push(ei, i)
+          }
+        }
+      }
+    })
+    for (const e of net.edges) if (hasWalls(e)) this.layouts.set(e.id, this.compute(e))
+  }
+
+  /** 壁のある道路の整理結果（壁のない道路は undefined） */
+  get(e: Edge): EdgeLayout | undefined {
+    return this.layouts.get(e.id)
+  }
+
+  private key(cx: number, cz: number): number {
+    return (cx + 32768) * 65536 + (cz + 32768)
+  }
+
+  /** (x, z) の近くにある道路ごとの、一番近い区間 */
+  private nearby(x: number, z: number, y: number, self: Edge): Near[] {
+    const best = new Map<number, Near & { dist: number }>()
+    const list = this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)))
+    if (!list) return []
+    for (let k = 0; k < list.length; k += 2) {
+      const f = this.net.edges[list[k]]
+      if (f === self) continue
+      const i = list[k + 1]
+      const ax = f.xs[i], az = f.zs[i]
+      const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const u = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+      const px = ax + sx * u, pz = az + sz * u
+      const dist = Math.hypot(x - px, z - pz)
+      if (dist > f.width / 2 + 25) continue
+      const fy = f.ys[i] + (f.ys[i + 1] - f.ys[i]) * u
+      if (Math.abs(fy - y) > 1.6) continue
+      const prev = best.get(f.id)
+      if (prev && prev.dist <= dist) continue
+      const l = Math.sqrt(l2)
+      const fx = -sz / l, fz = sx / l
+      best.set(f.id, { f, seg: i, u, lat: (x - px) * fx + (z - pz) * fz, fx, fz, y: fy, dist })
+    }
+    return [...best.values()]
+  }
+
+  /** 区間の端（道路の始まり・終わり）より外の点は「相手の路面の中」とみなさない */
+  private within(n: Near): boolean {
+    const f = n.f
+    if (n.seg === 0 && n.u <= 0) return false
+    if (n.seg === f.pointCount - 2 && n.u >= 1) return false
+    return true
+  }
+
+  /** つながっているだけの前後の道路（重なりの相手にしない） */
+  private sequential(e: Edge, f: Edge): boolean {
+    if (!hasWalls(f) || f.kind !== e.kind) return false
+    return f.from === e.to || f.to === e.from
+  }
+
+  private compute(e: Edge): EdgeLayout {
+    const n = e.pointCount
+    const { rx, rz, scale } = edgeNormals(e)
+    const L: EdgeLayout = {
+      rx, rz, scale,
+      clipL: new Float32Array(n),
+      clipR: new Float32Array(n),
+      wallL: new Float32Array(n),
+      wallR: new Float32Array(n),
+      zebra0: new Float32Array(n).fill(NaN),
+      zebra1: new Float32Array(n).fill(NaN),
+    }
+    const hw = e.width / 2
+    const lw = laneHalf(e)
+    const prio = priority(e)
+    for (let i = 0; i < n; i++) {
+      const sc = scale[i]
+      const w = hw * sc
+      let cl = -w, cr = w
+      let wl = -(w + WALL_GAP), wr = w + WALL_GAP
+      let suppressL = false, suppressR = false
+      const x = e.xs[i], z = e.zs[i], y = e.ys[i]
+      const r0x = rx[i], r0z = rz[i]
+
+      // ---- 中心の点から見た相手（路面の重なり・逆向きの道路） ----
+      for (const nb of this.nearby(x, z, y, e)) {
+        const f = nb.f
+        if (this.sequential(e, f)) continue
+        if (f.kind !== 'motorway' || !f.oneway || !e.oneway) continue
+        const c = r0x * nb.fx + r0z * nb.fz // 向きの近さ（1 = 同じ向き、-1 = 逆向き）
+        const hwf = f.width / 2
+        if (c > 0.6) {
+          // 同じ向き（分岐・合流）: 相手の路面が覆う範囲
+          const t0 = (-hwf - nb.lat) / c
+          const t1 = (hwf - nb.lat) / c
+          if (priority(f) <= prio || !this.within(nb)) continue
+          if (t0 <= cl + 0.01 && t1 > cl) {
+            cl = Math.max(cl, t1)
+            // 導流帯: 本線の右の線 〜 自分の左の線
+            const lf = laneHalf(f)
+            const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
+            const own = -lw * sc
+            if (tLine < own - 0.2 && cl > -w + 0.01) {
+              L.zebra0[i] = tLine
+              L.zebra1[i] = own
+            }
+          } else if (t1 >= cr - 0.01 && t0 < cr) {
+            cr = Math.min(cr, t0)
+            const lf = laneHalf(f)
+            const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
+            const own = lw * sc
+            if (tLine > own + 0.2 && cr < w - 0.01) {
+              L.zebra0[i] = own
+              L.zebra1[i] = tLine
+            }
+          }
+        } else if (c < -0.6) {
+          // 逆向き（上下線が隣り合う）: 重なっていたら、間で分けて壁を立てる
+          const tf = -nb.lat / c
+          const hf = hwf * sc
+          if (Math.abs(tf) >= w + hf) continue
+          const b = (tf * w) / (w + hf)
+          if (tf > 0) {
+            cr = Math.min(cr, b)
+            wr = Math.min(wr, b - 0.08)
+          } else {
+            cl = Math.max(cl, b)
+            wl = Math.max(wl, b + 0.08)
+          }
+        }
+      }
+
+      // ---- 壁の位置が、相手の路面の中に入っていないか ----
+      for (const side of [-1, 1]) {
+        const t = side < 0 ? wl : wr
+        const px = x + r0x * t, pz = z + r0z * t
+        for (const nb of this.nearby(px, pz, y, e)) {
+          const f = nb.f
+          if (this.sequential(e, f)) continue
+          const c = r0x * nb.fx + r0z * nb.fz
+          if (c < -0.6 && f.oneway && f.kind === 'motorway' && e.oneway) continue // 逆向きは上で処理済み
+          if (!this.within(nb)) continue
+          if (Math.abs(nb.lat) < f.width / 2 - 0.3) {
+            if (side < 0) suppressL = true
+            else suppressR = true
+          }
+        }
+      }
+      if (cl > cr) cl = cr = (cl + cr) / 2
+      L.clipL[i] = cl
+      L.clipR[i] = cr
+      L.wallL[i] = suppressL ? NaN : wl
+      L.wallR[i] = suppressR ? NaN : wr
+    }
+    // 1点だけ残った壁（ギザギザ）は消す
+    for (const arr of [L.wallL, L.wallR]) {
+      for (let i = 0; i < n; i++) {
+        if (Number.isNaN(arr[i])) continue
+        const a = i > 0 ? arr[i - 1] : NaN
+        const b = i < n - 1 ? arr[i + 1] : NaN
+        if (Number.isNaN(a) && Number.isNaN(b) && n > 2) arr[i] = NaN
+      }
+    }
+    return L
+  }
+}

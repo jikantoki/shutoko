@@ -132,7 +132,7 @@ export class Game {
     this.scene.add(this.traffic.root, this.remotes.root)
 
     settings.plate = sanitizePlate(settings.plate)
-    this.player = new PlayerCar(this.index, settings.carModel, settings.carColor, settings.plate)
+    this.player = new PlayerCar(this.index, this.roads.layout, settings.carModel, settings.carColor, settings.plate)
     this.scene.add(this.player.object)
     this.spawn()
 

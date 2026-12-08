@@ -6,10 +6,13 @@
  * - タイヤのグリップを超えると曲がりきれない（アンダーステア）
  * - 横滑りは少しずつ収まる。サイドブレーキ中は滑りやすい（ドリフト）
  * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
+ * - 壁（ガードレール）との当たり判定は、車体の四隅と側面の中央で見る（車体がはみ出さない）。
+ *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる
  */
 import * as THREE from 'three'
 import type { CarModel, Edge, Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
+import type { RoadLayout } from '../world/RoadLayout.ts'
 import {
   PLAYER_CARS,
   WHEELBASE,
@@ -73,6 +76,7 @@ export class PlayerCar {
 
   constructor(
     private index: RoadIndex,
+    private layout: RoadLayout,
     model: CarModel,
     color: string,
     plate: Plate,
@@ -126,7 +130,7 @@ export class PlayerCar {
 
   private lightLevel = 1
 
-  /** 高画質ではガラスを透明度30%に */
+  /** 高画質ではガラスを透明度20%に */
   setGlassTransparent(on: boolean): void {
     setGlassTransparent(this.glassMat, on)
   }
@@ -285,7 +289,9 @@ export class PlayerCar {
       this.followGround(0, dt)
     }
 
+    this.collideWalls()
     this.collide(obstacles)
+    this.collideWalls()
     this.crashed = Math.max(0, this.crashed - dt)
 
     // 見た目用の傾き（前後の路面の高さの差）
@@ -313,6 +319,87 @@ export class PlayerCar {
       this.position.y = Math.max(groundY, y + this.vy * dt)
       if (this.position.y === groundY) this.vy = 0
     }
+  }
+
+  /**
+   * 壁（ガードレール・高架の側壁・トンネルの壁）との当たり判定。
+   * 車体の四隅と側面の中央が壁を越えていたら、越えた分だけ押し戻し、壁に向かう速度を消す。
+   * 「車の中心が壁のどちら側にあるか」を基準にするので、外から壁に近づいても止まる。
+   */
+  private collideWalls(): void {
+    const p = this.position
+    const net = this.index
+    for (let iter = 0; iter < 2; iter++) {
+      const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
+      const rx = -fz, rz = fx
+      const hl = (this.geo.length / 2) * 0.96
+      const hw = this.geo.width / 2
+      let pushed = false
+      for (const [a, b] of [[hl, -hw], [hl, hw], [0, -hw], [0, hw], [-hl, -hw], [-hl, hw]] as const) {
+        const cx = p.x + fx * a + rx * b
+        const cz = p.z + fz * a + rz * b
+        const list = net.segmentsAt(cx, cz)
+        if (!list) continue
+        let best = 0, bx = 0, bz = 0
+        for (let k = 0; k < list.length; k += 2) {
+          const e = this.layoutEdge(list[k])
+          if (!e) continue
+          const { edge, lay } = e
+          const i = list[k + 1]
+          const ax = edge.xs[i], az = edge.zs[i]
+          const sx = edge.xs[i + 1] - ax, sz = edge.zs[i + 1] - az
+          const l2 = sx * sx + sz * sz
+          if (l2 < 1e-6) continue
+          const u = ((cx - ax) * sx + (cz - az) * sz) / l2
+          if (u < 0 || u > 1) continue
+          const ey = edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * u
+          if (Math.abs(ey - p.y) > 2) continue
+          const l = Math.sqrt(l2)
+          const nx = -sz / l, nz = sx / l
+          const latC = (cx - ax) * nx + (cz - az) * nz
+          const latP = (p.x - ax) * nx + (p.z - az) * nz
+          for (const arr of [lay.wallL, lay.wallR]) {
+            const w0 = arr[i] / lay.scale[i], w1 = arr[i + 1] / lay.scale[i + 1]
+            if (Number.isNaN(w0) || Number.isNaN(w1)) continue
+            const w = w0 + (w1 - w0) * u
+            // 中心と角が壁をはさんでいる = 越えている
+            let pen = 0, dir = 0
+            if (latP < w && latC > w - 0.05) {
+              pen = latC - w + 0.05
+              dir = -1
+            } else if (latP > w && latC < w + 0.05) {
+              pen = w + 0.05 - latC
+              dir = 1
+            }
+            if (pen > best) {
+              best = pen
+              bx = nx * dir
+              bz = nz * dir
+            }
+          }
+        }
+        if (best > 0) {
+          p.x += bx * best
+          p.z += bz * best
+          const vn = this.vx * bx + this.vz * bz
+          if (vn < 0) {
+            this.vx -= bx * vn
+            this.vz -= bz * vn
+            this.vx *= 0.985
+            this.vz *= 0.985
+            if (vn < -4) this.crashed = 0.3
+          }
+          pushed = true
+        }
+      }
+      if (!pushed) break
+    }
+  }
+
+  private layoutEdge(id: number) {
+    const edge = this.index.edge(id)
+    const lay = this.layout.get(edge)
+    return lay ? { edge, lay } : null
   }
 
   /** MOB との接触（円で近似） */

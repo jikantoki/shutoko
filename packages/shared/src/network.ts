@@ -8,8 +8,12 @@
  * network.json は tools/road/build-network.ts が OSM から作る。
  */
 
-/** 道路の種類 */
-export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary'
+/**
+ * 道路の種類
+ *   motorway 首都高・高速道路 / trunk 主要国道 / primary 国道・主要都道 / secondary 都道
+ *   tertiary 区道などの幹線 / residential 区道・生活道路 / service 施設内・ビルの間の道
+ */
+export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'residential' | 'service'
 
 /** network.json に入っている1本分のデータ */
 export interface EdgeData {

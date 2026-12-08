@@ -159,6 +159,8 @@ function extrude(pts: Pt[], depth: number, L: number): THREE.BufferGeometry {
 export interface CarGeometry {
   name: ModelName
   length: number
+  /** 車幅（当たり判定用） */
+  width: number
   /** バックランプ（バック中だけ表示） */
   reverse: THREE.BufferGeometry
   /** ボディ・タイヤ・車内（不透明） */
@@ -270,6 +272,7 @@ function createCar(name: ModelName): CarGeometry {
   return {
     name,
     length: L,
+    width: W,
     reverse: reverseGeo,
     body,
     glass,
@@ -391,6 +394,7 @@ function createBike(): CarGeometry {
   return {
     name: 'bike',
     length: L,
+    width: 0.7,
     reverse: emptyGeometry(),
     body,
     glass,
@@ -433,7 +437,7 @@ export function createBodyMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.55, envMapIntensity: 1.4 })
 }
 
-/** ガラスのマテリアル。transparent = true で透明度30%（高画質のみ） */
+/** ガラスのマテリアル。transparent = true で透明度20%（高画質のみ） */
 export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.05, metalness: 0.3, envMapIntensity: 1.6 })
   setGlassTransparent(m, transparent)
@@ -442,8 +446,8 @@ export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMat
 
 export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: boolean): void {
   m.transparent = transparent
-  // 透明度30% = 不透明度0.7
-  m.opacity = transparent ? 0.7 : 1
+  // 透明度20% = 不透明度0.8
+  m.opacity = transparent ? 0.8 : 1
   m.depthWrite = !transparent
   m.color.set(transparent ? 0x22303e : 0x0b0e14)
   m.needsUpdate = true

@@ -38,10 +38,25 @@ function finish(c: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
 
 const roadCache = new Map<string, THREE.CanvasTexture>()
 
+/** 道路の見た目のグループ（m = 首都高、g = 国道・都道、t = 区道の幹線、r = 生活道路、s = 施設内の道） */
+function group(e: Edge): string {
+  if (e.kind === 'motorway') return 'm'
+  if (e.kind === 'tertiary') return 't'
+  if (e.kind === 'residential') return 'r'
+  if (e.kind === 'service') return 's'
+  return 'g'
+}
+
+/** 車線の幅（build-network.ts の幅の決め方と合わせる） */
+function laneWidth(e: Edge): number {
+  const g = group(e)
+  return g === 'm' ? LANE_WIDTH : g === 'g' ? 3.25 : 3.0
+}
+
 /** 道路の種類ごとのテクスチャのキー */
 export function roadTextureKey(e: Edge): string {
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
-  return `${e.kind === 'motorway' ? 'm' : 'g'}${e.link ? 'l' : ''}_${perDir}_${e.oneway ? 1 : 2}`
+  return `${group(e)}${e.link ? 'l' : ''}_${perDir}_${e.oneway ? 1 : 2}_${Math.round(e.width * 2)}`
 }
 
 /**
@@ -55,15 +70,14 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
   const W = 256
   const H = 512
   const [c, ctx] = canvas(W, H)
-  noise(ctx, W, H, 64, 28, 6000)
+  const g = group(e)
+  // 細い道は少し明るく古いアスファルト
+  noise(ctx, W, H, g === 'r' || g === 's' ? 70 : 64, 28, 6000)
 
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
-  const motorway = e.kind === 'motorway'
-  // build-network.ts の幅の決め方と合わせる
-  const width = motorway
-    ? perDir * LANE_WIDTH + (e.link ? 1.5 : 2.5)
-    : (e.oneway ? e.lanes : perDir * 2) * 3.25 + 1.0
-  const laneW = motorway ? LANE_WIDTH : 3.25
+  const motorway = g === 'm'
+  const width = e.width
+  const laneW = laneWidth(e)
   const px = (m: number) => (m / width) * W
   const lineW = Math.max(2, px(0.15))
 
@@ -77,6 +91,18 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     for (let y = 0; y < ROAD_TEX_LENGTH; y += period) {
       ctx.fillRect(px(xm) - lineW / 2, (y / ROAD_TEX_LENGTH) * H, lineW, (line / ROAD_TEX_LENGTH) * H)
     }
+  }
+
+  // 生活道路（センターラインなし）: 端に細い白線だけ。施設内の道は線なし
+  const narrow = (g === 'r' || g === 's') && e.lanes <= 1
+  if (narrow) {
+    if (g === 'r' && width >= 4.5) {
+      solid(0.45)
+      solid(width - 0.45)
+    }
+    const t = finish(c)
+    roadCache.set(key, t)
+    return t
   }
 
   if (e.oneway) {
@@ -114,6 +140,28 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
   const t = finish(c)
   roadCache.set(key, t)
   return t
+}
+
+let zebra: THREE.CanvasTexture | null = null
+/**
+ * ゼブラ（導流帯）の斜めの白線。1枚 = 3m × 3m。透明の地に白い斜線
+ */
+export function zebraTexture(): THREE.CanvasTexture {
+  if (zebra) return zebra
+  const S = 128
+  const [c, ctx] = canvas(S, S)
+  ctx.clearRect(0, 0, S, S)
+  ctx.strokeStyle = 'rgba(236, 236, 228, 0.95)'
+  ctx.lineWidth = S * 0.16
+  // 45度の線を1本（つなぎ目でつながるように、はみ出す分も描く）
+  for (const o of [-S, 0, S]) {
+    ctx.beginPath()
+    ctx.moveTo(o, S)
+    ctx.lineTo(o + S, 0)
+    ctx.stroke()
+  }
+  zebra = finish(c)
+  return zebra
 }
 
 let concrete: THREE.CanvasTexture | null = null
