@@ -6,5 +6,5 @@ import { buildTile, type BuildingRequest, type BuildingResult } from './building
 
 self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
   const r: BuildingResult = buildTile(ev.data.key, ev.data.buffer)
-  ;(self as unknown as Worker).postMessage(r, [r.position.buffer, r.normal.buffer, r.seed.buffer, r.index.buffer, r.beacons.buffer])
+  ;(self as unknown as Worker).postMessage(r, [r.position.buffer, r.normal.buffer, r.seed.buffer, r.index.buffer, r.beacons.buffer, r.rooftops.buffer])
 }

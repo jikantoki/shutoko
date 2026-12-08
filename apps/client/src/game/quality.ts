@@ -9,6 +9,10 @@ export interface QualityPreset {
   pixelRatio: number
   /** 光のにじみ（ブルーム） */
   bloom: boolean
+  /** 接地感を出す環境遮蔽（GTAO） */
+  ao: boolean
+  /** ポストプロセス時のアンチエイリアス（MSAA のサンプル数） */
+  msaa: number
   /** 建物を読み込む半径（m） */
   buildingRadius: number
   /** この半径（m）以内は、LOD2（屋根の形・外壁の凹凸）で表示する。0 なら使わない */
@@ -35,6 +39,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     label: '低',
     pixelRatio: 0.75,
     bloom: false,
+    ao: false,
+    msaa: 0,
     buildingRadius: 900,
     lod2Radius: 0,
     roadRadius: 1200,
@@ -51,6 +57,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     label: '中',
     pixelRatio: 1,
     bloom: true,
+    ao: false,
+    msaa: 2,
     buildingRadius: 1500,
     lod2Radius: 600,
     roadRadius: 1800,
@@ -67,6 +75,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     label: '高',
     pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
     bloom: true,
+    ao: true,
+    msaa: 4,
     buildingRadius: 2500,
     lod2Radius: 1100,
     roadRadius: 2800,

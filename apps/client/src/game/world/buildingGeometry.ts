@@ -32,6 +32,8 @@ export interface BuildingResult {
   originZ: number
   /** 屋上の航空障害灯（高さ60m以上の建物）: x, y, z の並び */
   beacons: Float32Array
+  /** 屋上設備の置き場所（LOD1 のみ）: 中心x, 屋上高さ, 中心z, 乱数, 足元の広さ の並び */
+  rooftops: Float32Array
 }
 
 /**
@@ -102,7 +104,7 @@ function buildLod2(key: string, buffer: ArrayBuffer): BuildingResult {
   const index = new Uint32Array(buffer.slice(o, o + ic * 4))
   o += ic * 4
   const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
-  return { key, count, position, normal: new Int16Array(0), seed, index, scale: 0.02, originX, originZ, beacons }
+  return { key, count, position, normal: new Int16Array(0), seed, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
 }
 
 function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
@@ -124,6 +126,7 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
   const seed = new Uint16Array(verts)
   const index = new Uint32Array(tris * 3)
   const beacons: number[] = []
+  const rooftops: number[] = []
   let vp = 0
   let ip = 0
 
@@ -215,6 +218,12 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
     }
 
     if (h >= 60) beacons.push(mx, h + 0.6, mz)
+    if (h >= 8) {
+      // 屋上設備（エレベーター機械室・室外機）を置くための情報
+      let rad = 0
+      for (const p of pts) rad = Math.max(rad, Math.hypot(p.x - mx, p.y - mz))
+      rooftops.push(mx, h, mz, jitter, rad)
+    }
   }
 
   return {
@@ -228,5 +237,6 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
     originX,
     originZ,
     beacons: new Float32Array(beacons),
+    rooftops: new Float32Array(rooftops),
   }
 }

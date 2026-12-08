@@ -7,6 +7,8 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import {
   RoadNetwork,
   rateFromDayMinutes,
@@ -43,6 +45,47 @@ import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
 
 const DATA = `${import.meta.env.BASE_URL}data`
+
+/**
+ * 仕上げ（実写のカメラっぽさ）: 周辺減光と、夜だけ少しの粒子感。
+ * トーンマッピング後の色に対してかけるので、OutputPass の後ろに置く。
+ */
+const GradeShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    time: { value: 0 },
+    night: { value: 1 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    uniform float night;
+    varying vec2 vUv;
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    }
+    void main() {
+      vec4 col = texture2D(tDiffuse, vUv);
+      vec2 d = vUv - 0.5;
+      // 周辺減光（レンズの自然な落ち込み）
+      col.rgb *= 1.0 - dot(d, d) * 0.42;
+      // 暗部だけ、わずかに青へ寄せる（夜の空気感）
+      float lum = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+      col.rgb += vec3(-0.004, 0.0, 0.010) * night * (1.0 - smoothstep(0.0, 0.35, lum));
+      // 粒子感（夜のセンサー感度。明るい所では目立たせない）
+      float grain = hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5;
+      col.rgb += grain * 0.016 * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
+      gl_FragColor = col;
+    }
+  `,
+}
 const PHYSICS_STEP = 1 / 120
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
@@ -53,6 +96,7 @@ export class Game {
   private camera = new THREE.PerspectiveCamera(65, 1, 0.5, 10000)
   private composer: EffectComposer | null = null
   private bloom: UnrealBloomPass | null = null
+  private grade: ShaderPass | null = null
   private quality!: QualityPreset
   private net!: RoadNetwork
   private index!: RoadIndex
@@ -341,18 +385,31 @@ export class Game {
     this.composer?.dispose()
     this.composer = null
     this.bloom = null
+    this.grade = null
     if (!this.quality.bloom) return
     const size = this.renderer.getSize(new THREE.Vector2())
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
       stencilBuffer: true,
       depthBuffer: true,
+      // ポストプロセスを通すと通常のアンチエイリアスが効かないので、ここで効かせる
+      samples: this.quality.msaa,
     })
     this.composer = new EffectComposer(this.renderer, target)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.6, 0.45, 0.95)
+    if (this.quality.ao) {
+      // 接地感（タイヤと路面、壁と地面の境目の暗がり）
+      const ao = new GTAOPass(this.scene, this.camera, size.x, size.y)
+      ao.blendIntensity = 0.85
+      ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 16 })
+      this.composer.addPass(ao)
+    }
+    // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.55, 0.35, 1.0)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
+    this.grade = new ShaderPass(GradeShader)
+    this.composer.addPass(this.grade)
   }
 
   private connect(): void {
@@ -531,10 +588,14 @@ export class Game {
     applySkyToBuildings(this.buildings.material, sky)
     if (this.bloom) {
       // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
-      this.bloom.threshold = 0.95 + 2.5 * sky.day
-      this.bloom.strength = 0.6 - 0.4 * sky.day
+      this.bloom.threshold = 1.0 + 2.5 * sky.day
+      this.bloom.strength = 0.55 - 0.38 * sky.day
     }
 
+    if (this.grade) {
+      this.grade.uniforms.time.value = this.time
+      this.grade.uniforms.night.value = sky.night
+    }
     this.updateCamera(dt)
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     const simTime = this.traffic.simTime(this.time)

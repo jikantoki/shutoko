@@ -74,6 +74,38 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
   // 細い道は少し明るく古いアスファルト
   noise(ctx, W, H, g === 'r' || g === 's' ? 70 : 64, 28, 6000)
 
+  // 補修跡（四角い継ぎはぎ）と油染みとひび割れ
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = `rgba(18,18,20,${0.10 + Math.random() * 0.14})`
+    ctx.fillRect(Math.random() * W, Math.random() * H, 30 + Math.random() * 90, 40 + Math.random() * 130)
+  }
+  for (let i = 0; i < 7; i++) {
+    const x = Math.random() * W
+    const y = Math.random() * H
+    const r = 14 + Math.random() * 42
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
+    grad.addColorStop(0, 'rgba(12,12,14,0.28)')
+    grad.addColorStop(1, 'rgba(12,12,14,0)')
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.strokeStyle = 'rgba(20,20,22,0.5)'
+  ctx.lineWidth = 1
+  for (let i = 0; i < 6; i++) {
+    let x = Math.random() * W
+    let y = Math.random() * H
+    ctx.beginPath()
+    ctx.moveTo(x, y)
+    for (let j = 0; j < 7; j++) {
+      x += (Math.random() - 0.5) * 26
+      y += 12 + Math.random() * 26
+      ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+  }
+
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
   const motorway = g === 'm'
   const width = e.width
@@ -136,10 +168,120 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     ctx.fillRect(px(cx + 0.5), 0, px(0.5), H)
   }
   ctx.globalAlpha = 1
+  // 白線のかすれと、路面全体の摩耗（真っ白な線は実在しない）
+  for (let i = 0; i < 2600; i++) {
+    const v = 52 + Math.random() * 30
+    ctx.fillStyle = `rgba(${v},${v},${v + 2},${0.25 + Math.random() * 0.5})`
+    ctx.fillRect(Math.random() * W, Math.random() * H, 1 + Math.random() * 3, 1 + Math.random() * 4)
+  }
+  // マンホール（ときどき）
+  if (Math.random() < 0.55) {
+    const x = W * (0.25 + Math.random() * 0.5)
+    const y = Math.random() * H
+    const r = Math.max(6, px(0.32))
+    ctx.fillStyle = '#33343a'
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(140,142,148,0.55)'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.arc(x, y, r * 0.78, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(x, y, r * 0.4, 0, Math.PI * 2)
+    ctx.stroke()
+  }
 
   const t = finish(c)
   roadCache.set(key, t)
   return t
+}
+
+const roadRoughCache = new Map<string, THREE.CanvasTexture>()
+
+/**
+ * 路面の粗さ（ラフネスマップ）。暗い所ほどツルツルで、街灯やテールランプが縦に伸びて映る。
+ * タイヤの通る跡と、水たまり状のまだらを滑らかにして「半濡れ」の質感にする。
+ */
+export function roadRoughnessTexture(e: Edge): THREE.CanvasTexture {
+  const key = roadTextureKey(e)
+  const cached = roadRoughCache.get(key)
+  if (cached) return cached
+  const W = 256
+  const H = 512
+  const [c, ctx] = canvas(W, H)
+  // 基本はざらざら（明るい = 粗い）
+  noise(ctx, W, H, 205, 34, 5000)
+  const g = group(e)
+  const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
+  const laneW = laneWidth(e)
+  const px = (m: number) => (m / e.width) * W
+  // 水たまり状のまだら（つなぎ目で切れないよう上下にも描く）
+  for (let i = 0; i < 16; i++) {
+    const x = Math.random() * W
+    const y = Math.random() * H
+    const r = 22 + Math.random() * 70
+    for (const dy of [-H, 0, H]) {
+      const grad = ctx.createRadialGradient(x, y + dy, 0, x, y + dy, r)
+      grad.addColorStop(0, 'rgba(58,58,58,0.85)')
+      grad.addColorStop(0.7, 'rgba(90,90,90,0.45)')
+      grad.addColorStop(1, 'rgba(90,90,90,0)')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(x, y + dy, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  // タイヤの跡は磨かれて滑らか
+  const lanes = e.oneway ? e.lanes : perDir * 2
+  const left0 = (e.width - lanes * laneW) / 2
+  ctx.fillStyle = 'rgba(96,96,96,0.75)'
+  for (let i = 0; i < lanes; i++) {
+    const cx = left0 + (i + 0.5) * laneW
+    ctx.fillRect(px(cx - 1.0), 0, px(0.55), H)
+    ctx.fillRect(px(cx + 0.45), 0, px(0.55), H)
+  }
+  void g
+  const t = finish(c)
+  t.colorSpace = THREE.NoColorSpace
+  roadRoughCache.set(key, t)
+  return t
+}
+
+let asphaltNormal: THREE.CanvasTexture | null = null
+/** アスファルトの凹凸（法線マップ）。周期の合うノイズから作るので繰り返してもつなぎ目が出ない */
+export function asphaltNormalTexture(): THREE.CanvasTexture {
+  if (asphaltNormal) return asphaltNormal
+  const S = 256
+  const [c, ctx] = canvas(S, S)
+  const img = ctx.createImageData(S, S)
+  const waves: [number, number, number, number][] = [
+    [7, 5, 1.0, 0.4], [13, -9, 0.7, 2.1], [23, 17, 0.5, 4.4],
+    [-37, 29, 0.34, 1.2], [53, -41, 0.22, 5.6], [89, 67, 0.13, 3.3],
+  ]
+  const height = (u: number, v: number) =>
+    waves.reduce((sum, [fx, fy, amp, phase]) => sum + amp * Math.sin(2 * Math.PI * (fx * u + fy * v) + phase), 0)
+  const eps = 1 / S
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S
+      const v = y / S
+      const dx = (height(u + eps, v) - height(u - eps, v)) * 0.55
+      const dy = (height(u, v + eps) - height(u, v - eps)) * 0.55
+      const inv = 1 / Math.hypot(dx, dy, 1)
+      const i = (y * S + x) * 4
+      img.data[i] = ((-dx * inv) * 0.5 + 0.5) * 255
+      img.data[i + 1] = ((-dy * inv) * 0.5 + 0.5) * 255
+      img.data[i + 2] = (inv * 0.5 + 0.5) * 255
+      img.data[i + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  asphaltNormal = finish(c)
+  asphaltNormal.colorSpace = THREE.NoColorSpace
+  asphaltNormal.repeat.set(5, 10)
+  return asphaltNormal
 }
 
 let zebra: THREE.CanvasTexture | null = null

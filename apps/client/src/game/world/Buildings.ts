@@ -24,6 +24,8 @@ interface LoadedTile {
   key: string
   mesh: THREE.Mesh
   beacons: THREE.InstancedMesh | null
+  /** 屋上設備（機械室・室外機） */
+  props: THREE.InstancedMesh | null
   count: number
 }
 
@@ -50,6 +52,8 @@ export class Buildings {
   private buffers = new Map<string, ArrayBuffer>()
   private worker: Worker | null = null
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
+  private propGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+  private propMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0.05 })
   buildingCount = 0
   /** 最後に起きた問題（性能表示に出す） */
   problem = ''
@@ -245,8 +249,73 @@ export class Buildings {
       beacons.computeBoundingSphere()
       this.root.add(beacons)
     }
-    this.loaded.set(r.key, { key: r.key, mesh, beacons, count: r.count })
+    const props = this.buildRooftopProps(r.rooftops)
+    if (props) this.root.add(props)
+    this.loaded.set(r.key, { key: r.key, mesh, beacons, props, count: r.count })
     this.countIn(r.key, r.count)
+  }
+
+  /**
+   * 屋上設備（エレベーター機械室・空調室外機・給水タンク）を建物ごとに自動配置する。
+   * 高層ビル群のシルエットの単調さを消すためのもの。位置は建物ごとの乱数から決める。
+   */
+  private buildRooftopProps(rooftops: Float32Array): THREE.InstancedMesh | null {
+    const mats: THREE.Matrix4[] = []
+    const cols: THREE.Color[] = []
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const e = new THREE.Euler()
+    const pos = new THREE.Vector3()
+    const scl = new THREE.Vector3()
+    const col = new THREE.Color()
+    const rnd = (seed: number, i: number) => {
+      const h = Math.imul(Math.floor(seed * 1e6) ^ Math.imul(i + 1, 2654435761), 1274126177) >>> 0
+      return (h % 10007) / 10007
+    }
+    for (let b = 0; b + 4 < rooftops.length; b += 5) {
+      const cx = rooftops[b]
+      const h = rooftops[b + 1]
+      const cz = rooftops[b + 2]
+      const seed = rooftops[b + 3]
+      const rad = rooftops[b + 4]
+      const ground = (this.terrain?.sample(cx, cz) ?? 0) - 0.3
+      const yaw = rnd(seed, 0) * Math.PI
+      // 機械室（大きめの箱。足元が広い建物だけ）
+      if (rad > 7) {
+        const w = 3 + rnd(seed, 1) * Math.min(6, rad * 0.7)
+        const d = 2.5 + rnd(seed, 2) * Math.min(5, rad * 0.6)
+        const ph = 2.2 + rnd(seed, 3) * 1.6
+        e.set(0, yaw, 0)
+        q.setFromEuler(e)
+        pos.set(cx + (rnd(seed, 4) - 0.5) * rad * 0.5, h + ground, cz + (rnd(seed, 5) - 0.5) * rad * 0.5)
+        scl.set(w, ph, d)
+        mats.push(m.compose(pos, q, scl).clone())
+        col.setScalar(0.42 + rnd(seed, 6) * 0.2)
+        cols.push(col.clone())
+      }
+      // 室外機（小さな箱を数個）
+      const acCount = 1 + Math.floor(rnd(seed, 7) * 4)
+      for (let i = 0; i < acCount; i++) {
+        const a = rnd(seed, 10 + i) * Math.PI * 2
+        const dist = rad * (0.25 + rnd(seed, 20 + i) * 0.45)
+        e.set(0, rnd(seed, 30 + i) * Math.PI, 0)
+        q.setFromEuler(e)
+        pos.set(cx + Math.cos(a) * dist, h + ground, cz + Math.sin(a) * dist)
+        scl.set(0.9 + rnd(seed, 40 + i) * 1.4, 0.7 + rnd(seed, 50 + i) * 0.8, 0.7 + rnd(seed, 60 + i) * 0.9)
+        mats.push(m.compose(pos, q, scl).clone())
+        col.setScalar(0.5 + rnd(seed, 70 + i) * 0.25)
+        cols.push(col.clone())
+      }
+    }
+    if (mats.length === 0) return null
+    const mesh = new THREE.InstancedMesh(this.propGeo, this.propMat, mats.length)
+    mats.forEach((mm, i) => {
+      mesh.setMatrixAt(i, mm)
+      mesh.setColorAt(i, cols[i])
+    })
+    mesh.castShadow = true
+    mesh.computeBoundingSphere()
+    return mesh
   }
 
   private unload(t: LoadedTile): void {
@@ -255,6 +324,10 @@ export class Buildings {
     if (t.beacons) {
       this.root.remove(t.beacons)
       t.beacons.dispose()
+    }
+    if (t.props) {
+      this.root.remove(t.props)
+      t.props.dispose()
     }
     this.loaded.delete(t.key)
     this.countIn(t.key, -t.count)

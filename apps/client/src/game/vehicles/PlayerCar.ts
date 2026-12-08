@@ -126,9 +126,10 @@ export class PlayerCar {
     this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
     this.object.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
-    const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
+    // 横に広く、手前を強く照らす配光（日本のロービームらしく）
+    const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
     head.position.set(this.geo.length / 2 - 0.1, this.geo.leans ? 1.0 : 0.8, 0)
-    head.target.position.set(20, -0.5, 0)
+    head.target.position.set(24, -1.1, 0)
     this.object.add(head, head.target)
     this.headlight = head
     this.setPlate(plate)
@@ -156,7 +157,7 @@ export class PlayerCar {
   /** 夜はヘッドライトで路面を照らす。昼は消す */
   setNight(night: number): void {
     // visible を切り替えるとシェーダーの作り直しでカクつくので、明るさだけ変える
-    this.headlight.intensity = 60 * night
+    this.headlight.intensity = 75 * night
     this.lightLevel = 0.45 + 0.55 * night
     this.updateLampColors()
   }

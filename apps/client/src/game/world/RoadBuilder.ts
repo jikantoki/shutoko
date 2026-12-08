@@ -17,7 +17,9 @@ import { RoadNetwork, type Edge } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import type { Terrain } from './Terrain.ts'
-import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, roadTexture, roadTextureKey, zebraTexture } from './textures.ts'
+import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, roadTexture,
+  roadRoughnessTexture,
+  asphaltNormalTexture, roadTextureKey, zebraTexture } from './textures.ts'
 
 export const ROAD_TILE = 1000
 /** パーツを区切る長さ（m） */
@@ -204,7 +206,12 @@ export class RoadBuilder {
       const order = ORDER[e.kind]
       m = new THREE.MeshStandardMaterial({
         map: roadTexture(e),
-        roughness: 0.82,
+        // 半濡れアスファルト: 場所で粗さが変わり、街灯やテールランプが路面に伸びて映る
+        roughnessMap: roadRoughnessTexture(e),
+        roughness: 1.0,
+        normalMap: asphaltNormalTexture(),
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        envMapIntensity: 0.85,
         metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: order,

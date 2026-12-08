@@ -27,9 +27,11 @@ const skyFragment = /* glsl */ `
   void main() {
     vec3 d = normalize(vDir);
     float y = max(d.y, 0.0);
-    vec3 col = mix(horizon, zenith, pow(y, 0.45));
+    vec3 col = mix(horizon, zenith, pow(y, 0.38));
     // 夜は街明かりで地平線がオレンジに明るい
-    col += vec3(0.16, 0.07, 0.03) * exp(-y * 9.0) * glow;
+    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * glow;
+    // 街明かりの層（地平線のすぐ上がほんのり明るい）
+    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * glow;
     // 太陽（本体と、まわりのにじみ）
     float s = max(dot(d, sunDir), 0.0);
     col += sunDisc * (pow(s, 900.0) * 30.0 + pow(s, 12.0) * 0.35);
@@ -179,6 +181,18 @@ export class Environment {
       ground.position.y = -4
       env.add(ground)
     } else {
+      // ビルのシルエット（塗装に映ると街の中にいる感じが出る）
+      for (let i = 0; i < 70; i++) {
+        const a = (i / 70) * Math.PI * 2 + Math.sin(i * 12.9898) * 0.05
+        const hgt = 5 + ((i * 37) % 13)
+        const m = new THREE.Mesh(
+          box,
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(0.012, 0.014, 0.022) }),
+        )
+        m.position.set(Math.cos(a) * 34, hgt / 2 - 2, Math.sin(a) * 34)
+        m.scale.set(3.2, hgt, 3.2)
+        env.add(m)
+      }
       for (let i = 0; i < 40; i++) {
         const a = (i / 40) * Math.PI * 2
         const warm = i % 3 !== 0
@@ -209,7 +223,8 @@ export class Environment {
 
     // 昼は遠くまで見える。夜は霧で遠くを隠す
     this.fog.color.copy(sky.fog)
-    this.fog.density = (1.73 / viewDistance) * (1 - 0.35 * sky.day)
+    // 夜は少し濃くして、遠くのビルのミニチュア感を消す（空気遠近法）
+    this.fog.density = (1.73 / viewDistance) * (1 - 0.35 * sky.day) * (1 + 0.18 * sky.night)
 
     this.hemi.color.copy(sky.hemiSky)
     this.hemi.groundColor.copy(sky.hemiGround)

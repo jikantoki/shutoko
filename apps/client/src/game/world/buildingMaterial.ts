@@ -13,6 +13,8 @@
  *   5 低層タイル   … 茶色いタイルと小さな窓
  *
  * 夜はランダムに窓の明かりを点け、遠くでは窓が細かくなりすぎてチラつくので平均の色に溶かす。
+ * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
+ * 視点が動くと窓の向こうに立体感が出る。1階は店舗・看板帯・シャッターを描き分ける。
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
@@ -25,6 +27,7 @@ const vertexShader = /* glsl */ `
   ${TERRAIN_GLSL}
   varying vec3 vWorld;
   varying vec3 vNormal;
+  varying vec3 vTangent;
   varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
@@ -41,6 +44,7 @@ const vertexShader = /* glsl */ `
     // 窓の位置: 横 = 壁に沿った距離、縦 = 高さ（タイルの原点からの距離で計算して誤差を小さく）
     vec3 lp = (modelMatrix * vec4(position, 1.0)).xyz - modelMatrix[3].xyz;
     vec2 th = normalize(vec2(-normal.z, normal.x) + vec2(1e-4, 0.0));
+    vTangent = vec3(th.x, 0.0, th.y);
     vUv = vec2(dot(lp.xz, th), lp.y);
     vec4 mvPosition = viewMatrix * world;
     gl_Position = projectionMatrix * mvPosition;
@@ -59,6 +63,7 @@ const fragmentShader = /* glsl */ `
   uniform vec3 skyColor;
   varying vec3 vWorld;
   varying vec3 vNormal;
+  varying vec3 vTangent;
   varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
@@ -121,6 +126,17 @@ const fragmentShader = /* glsl */ `
     vec3 ambient = mix(hemiGround, hemiSky, 0.5 + 0.5 * n.y);
     vec3 light = (lightColor * max(dot(n, lightDir), 0.0) + ambient) * 0.42;
     vec3 wall = wallCol * light;
+    // 外壁の質感: 雨だれの筋、パネルの目地、階ごとのスラブの影
+    if (n.y < 0.55) {
+      float streak = hash(vec3(floor(vUv.x * 1.7), sd * 13.0, 4.0));
+      wall *= 1.0 - 0.16 * smoothstep(0.72, 1.0, streak) * (0.4 + 0.6 * hash(vec3(floor(vUv.y * 0.35), floor(vUv.x * 1.7), sd)));
+      float seam = 1.0 - smoothstep(0.0, 0.015, abs(fract(vUv.x / 3.6) - 0.5) - 0.485);
+      wall *= 1.0 - 0.18 * seam;
+      float slab = 1.0 - smoothstep(0.0, 0.10, fract(vUv.y / floorH));
+      wall *= 1.0 - 0.22 * slab;
+      // 足元の汚れ
+      wall *= 0.72 + 0.28 * smoothstep(0.0, 1.6, vUv.y);
+    }
     vec3 col = wall;
 
     if (n.y < 0.55) {
@@ -143,8 +159,40 @@ const fragmentShader = /* glsl */ `
       wc *= (0.45 + 0.75 * hash(vec3(id, 3.0))) * windowGlow;
       // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
       float mirror = style == 2 ? 0.55 : 0.32;
+      vec3 viewDir = normalize(cameraPosition - vWorld);
+      // 斜めから見たガラスほど空を映す（フレネル）
+      float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
       vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);
-      vec3 w = mix(glass, wc, lit);
+      glass += skyColor * fres * (0.25 + 0.55 * day);
+      // インテリアマッピング: 明かりの窓の向こうに部屋の奥行きを描く
+      vec2 roomUv = vec2((f.x - win.x) / max(win.y - win.x, 0.01), (f.y - win.z) / max(win.w - win.z, 0.01));
+      vec3 tan3 = normalize(vTangent - n * dot(vTangent, n) + vec3(1e-4, 0.0, 0.0));
+      float vz = max(dot(viewDir, n), 0.18);
+      vec2 par = vec2(dot(viewDir, tan3), viewDir.y) / vz;
+      float depth = 0.55 + 0.45 * hash(vec3(id, sd * 41.0));
+      vec2 ruv = roomUv - par * 0.16 * depth;
+      vec3 room = wc * (0.82 + 0.3 * hash(vec3(id, 6.0)));
+      // 天井（明るい）と床（暗い）と左右の壁
+      room = mix(room, wc * 1.35, smoothstep(0.80, 0.97, ruv.y));
+      room = mix(room, wc * 0.38, 1.0 - smoothstep(0.02, 0.20, ruv.y));
+      room *= 0.72 + 0.28 * smoothstep(0.0, 0.22, ruv.x) * (1.0 - smoothstep(0.78, 1.0, ruv.x));
+      // 奥の壁の家具・間仕切りの影
+      float furn = step(0.55, hash(vec3(id, sd * 23.0))) *
+        step(0.25, ruv.x) * step(ruv.x, 0.72) * step(ruv.y, 0.42);
+      room = mix(room, wc * 0.45, furn * 0.8);
+      // ブラインド（横縞）が半分だけ下りている部屋
+      float blind = step(0.62, hash(vec3(id, sd * 29.0)));
+      float blindY = 0.45 + 0.5 * hash(vec3(id, 8.0));
+      room *= 1.0 - blind * step(blindY, roomUv.y) * (0.35 + 0.3 * step(0.5, fract(roomUv.y * 22.0)));
+      // 窓の外側に出た分は壁の暗がりに
+      float insideRoom = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
+      room = mix(wc * 0.30, room, insideRoom);
+      vec3 w = mix(glass, room, lit);
+      // サッシ（窓枠）と中桟
+      vec2 edgeD = min(roomUv, 1.0 - roomUv);
+      float frame = 1.0 - smoothstep(0.015, 0.045, min(edgeD.x, edgeD.y));
+      float mullion = (1.0 - smoothstep(0.008, 0.03, abs(roomUv.x - 0.5))) * step(0.5, hash(vec3(id, sd * 37.0)));
+      w = mix(w, wallCol * 0.35 * light + vec3(0.015), max(frame, mullion * 0.8));
 
       // マンションのベランダ（窓の下の手すり）
       if (style == 3) {
@@ -156,12 +204,31 @@ const fragmentShader = /* glsl */ `
       if (style == 2) {
         inWin *= step(0.1, f.y);
       }
-      // 1階は店舗（明るい大きな窓）
+      // 1階は店舗・看板帯・シャッター・入口を描き分ける（目線の高さの情報量）
       if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
-        float shop = step(0.45, hash(vec3(floor(vUv.x / 6.0), sd * 5.0, 1.0)));
-        float shopWin = step(0.6, vUv.y) * step(vUv.y, 3.4) * step(0.08, fract(vUv.x / 6.0));
-        w = mix(glass, vec3(1.0, 0.86, 0.66) * 1.1 * windowGlow, shop);
+        float unit = floor(vUv.x / 6.0);
+        float uf = fract(vUv.x / 6.0);
+        float shop = step(0.4, hash(vec3(unit, sd * 5.0, 1.0)));
+        float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
+        // 店内（棚の影で奥行きを出す）
+        vec3 interior = vec3(1.0, 0.86, 0.66) * (0.85 + 0.5 * windowGlow);
+        interior *= 0.75 + 0.25 * step(0.5, fract(uf * 7.0 + hash(vec3(unit, sd, 2.0))));
+        interior = mix(interior, interior * 0.45, step(vUv.y, 0.9) * 0.55);
+        // シャッター（横の筋）
+        vec3 shutter = wallCol * 0.8 * light * (0.82 + 0.18 * step(0.5, fract(vUv.y * 9.0)));
+        w = mix(shutter, interior, shop);
         inWin = shopWin;
+        // 看板帯（店ごとに色が違う。夜は光る）
+        float signBand = step(3.25, vUv.y) * step(vUv.y, 4.05) * step(0.04, uf) * step(uf, 0.96);
+        float sh = hash(vec3(unit, sd * 11.0, 3.0));
+        vec3 signCol = sh < 0.3 ? vec3(0.95, 0.25, 0.18) : sh < 0.55 ? vec3(0.15, 0.45, 0.95)
+          : sh < 0.8 ? vec3(0.98, 0.8, 0.25) : vec3(0.92, 0.92, 0.9);
+        w = mix(w, signCol * (0.35 * day + 1.25 * windowGlow) * shop, signBand * shop);
+        inWin = max(inWin, signBand * shop);
+        // 入口（暗い開口）
+        float door = step(0.42, uf) * step(uf, 0.58) * step(vUv.y, 2.5) * (1.0 - shop);
+        w = mix(w, vec3(0.02, 0.025, 0.03) + skyColor * 0.08 * day, door);
+        inWin = max(inWin, door);
       }
 
       vec3 pattern = mix(wall, w, inWin);
@@ -172,8 +239,14 @@ const fragmentShader = /* glsl */ `
       vec3 avg = mix(wall, mix(glass, wc, density), area);
       col = mix(avg, pattern, fade);
     } else {
-      // 屋上
+      // 屋上: 防水シートの継ぎ目とまだら、設備の影っぽい四角
       col = wallCol * (style == 2 ? 0.6 : 0.75) * light;
+      vec2 rp = vWorld.xz;
+      float seamR = max(
+        (1.0 - smoothstep(0.0, 0.06, abs(fract(rp.x / 4.5) - 0.5) - 0.47)),
+        (1.0 - smoothstep(0.0, 0.06, abs(fract(rp.y / 4.5) - 0.5) - 0.47)));
+      col *= 1.0 - 0.22 * seamR;
+      col *= 0.88 + 0.24 * hash(vec3(floor(rp.x / 7.0), floor(rp.y / 7.0), sd * 19.0));
     }
 
     gl_FragColor = vec4(col, 1.0);

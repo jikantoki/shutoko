@@ -142,7 +142,7 @@ function colorize(g: THREE.BufferGeometry, c: THREE.Color): THREE.BufferGeometry
   return geo
 }
 
-function extrude(pts: Pt[], depth: number, L: number): THREE.BufferGeometry {
+function extrude(pts: Pt[], depth: number, L: number, taper = 0): THREE.BufferGeometry {
   const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x - L / 2, y)))
   const g = new THREE.ExtrudeGeometry(shape, {
     depth,
@@ -153,6 +153,19 @@ function extrude(pts: Pt[], depth: number, L: number): THREE.BufferGeometry {
     curveSegments: 2,
   })
   g.translate(0, 0, -depth / 2)
+  if (taper > 0) {
+    // 上に行くほど幅を絞る（台形化）。Aピラー・Cピラーに傾きがつき、乗用車のシルエットになる
+    const ys = pts.map(([, y]) => y)
+    const y0 = Math.min(...ys)
+    const y1 = Math.max(...ys)
+    const pos = g.attributes.position
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.min(1, Math.max(0, (pos.getY(i) - y0) / Math.max(y1 - y0, 0.01)))
+      pos.setZ(i, pos.getZ(i) * (1 - taper * t * t * (3 - 2 * t)))
+    }
+    pos.needsUpdate = true
+    g.computeVertexNormals()
+  }
   return g
 }
 
@@ -260,8 +273,8 @@ function createCar(name: ModelName): CarGeometry {
       const depth = W * part.width - 0.08
       const rear = clipX(part.pts, split, true)
       const front = clipX(part.pts, split, false)
-      if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L), GLASS))
-      if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L), GLASS))
+      if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L, 0.16), GLASS))
+      if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L, 0.16), GLASS))
       // Bピラー（前と後ろのガラスの境目）
       const ys = part.pts.map(([, y]) => y)
       const pillar = new THREE.BoxGeometry(0.1, Math.max(...ys) - Math.min(...ys) - 0.04, depth + 0.02)
@@ -274,7 +287,9 @@ function createCar(name: ModelName): CarGeometry {
       }
       continue
     }
-    const g = colorize(extrude(part.pts, W * part.width - 0.08, L), part.color)
+    const minY = Math.min(...part.pts.map(([, y]) => y))
+    const taper = part.color === GLASS ? 0.16 : part.width < 0.9 && minY > 0.8 ? 0.12 : 0
+    const g = colorize(extrude(part.pts, W * part.width - 0.08, L, taper), part.color)
     if (part.color === GLASS) {
       glassParts.push(g)
       for (const [x, y] of part.pts) {
@@ -301,13 +316,76 @@ function createCar(name: ModelName): CarGeometry {
       }
     }
   }
+  const ARCH = new THREE.Color(0.012, 0.012, 0.014)
+  const HUB = new THREE.Color(0.55, 0.56, 0.58)
   for (const wx of p.wheels) {
     for (const side of [-1, 1]) {
-      const w = new THREE.CylinderGeometry(p.wheelR, p.wheelR, 0.26, 14)
+      const z = side * (W / 2 - 0.16)
+      // ホイールアーチの奥（真っ黒に塗ることで足回りが引き締まる）
+      const arch = new THREE.CylinderGeometry(p.wheelR * 1.24, p.wheelR * 1.24, 0.3, 18)
+      arch.rotateX(Math.PI / 2)
+      arch.translate(wx - L / 2, p.wheelR, z)
+      parts.push(colorize(arch, ARCH))
+      // タイヤ
+      const w = new THREE.CylinderGeometry(p.wheelR, p.wheelR, 0.26, 20)
       w.rotateX(Math.PI / 2)
-      w.translate(wx - L / 2, p.wheelR, side * (W / 2 - 0.16))
+      w.translate(wx - L / 2, p.wheelR, z)
       parts.push(colorize(w, DARK))
+      // ホイール（リムとスポーク）
+      const rim = new THREE.CylinderGeometry(p.wheelR * 0.58, p.wheelR * 0.58, 0.27, 18)
+      rim.rotateX(Math.PI / 2)
+      rim.translate(wx - L / 2, p.wheelR, z)
+      parts.push(colorize(rim, ARCH))
+      for (let i = 0; i < 5; i++) {
+        const spoke = new THREE.BoxGeometry(p.wheelR * 1.02, p.wheelR * 0.17, 0.285)
+        spoke.rotateZ((i / 5) * Math.PI)
+        spoke.translate(wx - L / 2, p.wheelR, z)
+        parts.push(colorize(spoke, HUB))
+      }
+      const cap = new THREE.CylinderGeometry(p.wheelR * 0.2, p.wheelR * 0.2, 0.29, 12)
+      cap.rotateX(Math.PI / 2)
+      cap.translate(wx - L / 2, p.wheelR, z)
+      parts.push(colorize(cap, HUB))
     }
+  }
+  if (name !== 'bus' && name !== 'truck') {
+    // ドアミラー
+    for (const side of [-1, 1]) {
+      const stalk = new THREE.BoxGeometry(0.16, 0.04, 0.12)
+      stalk.translate(glassMaxX - L / 2 - 0.32, beltY + 0.3, side * (W / 2 - 0.02))
+      parts.push(colorize(stalk, DARK))
+      const mirror = new THREE.BoxGeometry(0.24, 0.13, 0.07)
+      mirror.translate(glassMaxX - L / 2 - 0.36, beltY + 0.34, side * (W / 2 + 0.05))
+      parts.push(colorize(mirror, BODY))
+    }
+    // ボディ側面のキャラクターラインとドアハンドル
+    for (const side of [-1, 1]) {
+      const crease = new THREE.BoxGeometry(L * 0.72, 0.025, 0.014)
+      crease.translate(0, beltY - 0.22, side * (W / 2 + 0.004))
+      parts.push(colorize(crease, DARK))
+      for (const hx of [glassMinX + 0.55, glassMaxX - 0.75]) {
+        const handle = new THREE.BoxGeometry(0.2, 0.035, 0.02)
+        handle.translate(hx - L / 2, beltY - 0.1, side * (W / 2 + 0.006))
+        parts.push(colorize(handle, DARK))
+      }
+    }
+    // フロントグリルと下部インテーク、マフラー
+    const grille = new THREE.BoxGeometry(0.05, 0.17, W * 0.52)
+    grille.translate(L / 2 + 0.005, p.lightY - 0.08, 0)
+    parts.push(colorize(grille, ARCH))
+    const intake = new THREE.BoxGeometry(0.05, 0.13, W * 0.72)
+    intake.translate(L / 2 + 0.005, 0.36, 0)
+    parts.push(colorize(intake, ARCH))
+    const exhaust = new THREE.CylinderGeometry(0.045, 0.045, 0.16, 10)
+    exhaust.rotateZ(Math.PI / 2)
+    exhaust.translate(-L / 2 - 0.02, 0.24, W / 2 - 0.34)
+    parts.push(colorize(exhaust, HUB))
+  }
+  // ヘッドライトのハウジング（レンズの奥の暗がり）
+  for (const side of [-1, 1]) {
+    const housing = new THREE.BoxGeometry(0.05, 0.19, (name === 'truck' || name === 'bus' ? 0.42 : 0.4))
+    housing.translate(L / 2 + 0.01, p.lightY, side * (W / 2 - 0.3))
+    parts.push(colorize(housing, ARCH))
   }
   for (const g of parts) g.deleteAttribute('uv')
   for (const g of [...glassParts, ...rearParts]) g.deleteAttribute('uv')
@@ -326,6 +404,7 @@ function createCar(name: ModelName): CarGeometry {
   for (const side of [-1, 1]) {
     box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
   }
+  if (!big) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   const plateY = big ? 0.75 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
@@ -335,7 +414,12 @@ function createCar(name: ModelName): CarGeometry {
   const reverseGeo = mergeGeometries(lights)!
   // ヘッドライト（白。色は描くときに付ける）
   lights.length = 0
-  for (const side of [-1, 1]) box(0.06, 0.14, big ? 0.35 : 0.3, L / 2 + 0.02, p.lightY, side * (W / 2 - 0.3), WHITE)
+  for (const side of [-1, 1]) {
+    // プロジェクター2灯＋デイライトのライン
+    box(0.06, 0.1, 0.11, L / 2 + 0.03, p.lightY, side * (W / 2 - 0.38), WHITE)
+    box(0.06, 0.1, 0.11, L / 2 + 0.03, p.lightY, side * (W / 2 - 0.22), WHITE)
+    box(0.055, 0.035, big ? 0.36 : 0.34, L / 2 + 0.03, p.lightY + 0.085, side * (W / 2 - 0.3), WHITE)
+  }
   const headsGeo = mergeGeometries(lights)!
   // フォグランプ（バンパーの下の方）
   lights.length = 0
@@ -523,11 +607,12 @@ let bodyEnvMap: THREE.Texture | null = null
 export function createBodyMaterial(): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
-    roughness: 0.24,
-    metalness: 0.55,
+    // 塗装は金属ではない。クリア層の映り込みで「金属の車体」に見せる
+    roughness: 0.34,
+    metalness: 0.22,
     clearcoat: 1,
-    clearcoatRoughness: 0.03,
-    envMapIntensity: 1.6,
+    clearcoatRoughness: 0.055,
+    envMapIntensity: 1.45,
   })
   m.envMap = bodyEnvMap
   bodyMaterials.add(m)
@@ -552,7 +637,7 @@ export function setBodyEnvMap(tex: THREE.Texture | null): void {
 
 /** ガラスのマテリアル。transparent = true で透明度20%（高画質のみ） */
 export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.05, metalness: 0.3, envMapIntensity: 1.6 })
+  const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.04, metalness: 0.15, envMapIntensity: 1.8 })
   setGlassTransparent(m, transparent)
   return m
 }
