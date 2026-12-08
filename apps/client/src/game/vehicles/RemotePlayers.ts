@@ -3,13 +3,31 @@
  */
 import * as THREE from 'three'
 import type { RemotePlayer } from '@shutoko/shared'
-import { buildCarModel, createGlassMaterial, createLightsMaterial, leanAngle, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
+import {
+  buildCarModel,
+  createBodyMaterial,
+  createGlassMaterial,
+  createLightsMaterial,
+  disposeBodyMaterial,
+  leanAngle,
+  setGlassTransparent,
+  type CarGeometry,
+} from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
 
+/** 地図に出すほかのプレイヤー */
+export interface OtherPlayer {
+  x: number
+  z: number
+  name: string
+  /** 向き（前方 = (cos h, -sin h)） */
+  heading: number
+}
+
 interface Entry {
   group: THREE.Group
-  mat: THREE.MeshStandardMaterial
+  mat: THREE.MeshPhysicalMaterial
   body: THREE.Mesh
   glass: THREE.Mesh
   lights: THREE.Mesh
@@ -43,7 +61,7 @@ export class RemotePlayers {
       if (p.id === this.myId) continue
       let e = this.entries.get(p.id)
       if (!e) {
-        const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
+        const mat = createBodyMaterial()
         const geo = buildCarModel(p.model ?? 'sedan')
         const group = new THREE.Group()
         const body = new THREE.Mesh(geo.body, mat)
@@ -104,9 +122,14 @@ export class RemotePlayers {
     }
   }
 
-  /** ミニマップ用の位置 */
-  get positions(): { x: number; z: number }[] {
-    return [...this.entries.values()].map((e) => ({ x: e.group.position.x, z: e.group.position.z }))
+  /** 地図用の位置・名前・向き */
+  get positions(): OtherPlayer[] {
+    return [...this.entries.values()].map((e) => ({
+      x: e.group.position.x,
+      z: e.group.position.z,
+      name: e.name,
+      heading: e.heading,
+    }))
   }
 
   get count(): number {
@@ -118,6 +141,7 @@ export class RemotePlayers {
       if (now - e.seen > 3) {
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
+        disposeBodyMaterial(e.mat)
         this.entries.delete(id)
         continue
       }

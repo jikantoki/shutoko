@@ -4,6 +4,8 @@
  */
 import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
+import { drawOtherPlayers } from './drawPlayers.ts'
+import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MinimapView {
   x: number
@@ -44,7 +46,7 @@ export class Minimap {
     view: MinimapView,
     mob: Float32Array,
     mobCount: number,
-    others: { x: number; z: number }[],
+    others: OtherPlayer[],
   ): void {
     const dpr = Math.min(globalThis.devicePixelRatio ?? 1, 2)
     const cssW = canvas.clientWidth || 180
@@ -106,13 +108,30 @@ export class Minimap {
       ctx.fillRect(toU(x, z) - dot / 2, toV(x, z) - dot / 2, dot, dot)
     }
 
-    // ---- ほかのプレイヤー ----
-    ctx.fillStyle = '#4fb3ff'
-    for (const o of others) {
-      ctx.beginPath()
-      ctx.arc(toU(o.x, o.z), toV(o.x, o.z), 3.5 * dpr, 0, Math.PI * 2)
-      ctx.fill()
-    }
+    // ---- ほかのプレイヤー（向きのある矢印と名前。範囲の外は縁に寄せて方向だけ示す） ----
+    const edgeR = half - 12 * dpr
+    drawOtherPlayers(
+      ctx,
+      others,
+      dpr,
+      (x, z) => {
+        let u = toU(x, z) - half, v = toV(x, z) - half
+        const d = Math.hypot(u, v)
+        if (d > edgeR) {
+          u = (u / d) * edgeR
+          v = (v / d) * edgeR
+        }
+        return [u + half, v + half]
+      },
+      // 前方 (cos h, -sin h) を、画面（上 = 自分の前、右 = 自分の右）に直す
+      (h) => {
+        const ox = Math.cos(h), oz = -Math.sin(h)
+        const su = ox * rx + oz * rz
+        const sv = -(ox * fx + oz * fz)
+        return Math.atan2(su, -sv)
+      },
+      0.9,
+    )
 
     // ---- JCT・出入口の名前 ----
     ctx.font = `${10 * dpr}px system-ui, sans-serif`

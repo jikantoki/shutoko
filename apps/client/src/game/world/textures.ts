@@ -164,6 +164,26 @@ export function zebraTexture(): THREE.CanvasTexture {
   return zebra
 }
 
+let laneDash: THREE.CanvasTexture | null = null
+/**
+ * 合流・分岐の車線の境目の太い点線。横 = 0.7m（中央に幅0.3mの線）、縦 = 12m（6m 引いて 6m あける）。
+ * 下地は路面と同じアスファルトにして、本線の実線を隠す
+ */
+export function laneDashTexture(): THREE.CanvasTexture {
+  if (laneDash) return laneDash
+  const W = 18
+  const H = 307
+  const [c, ctx] = canvas(W, H)
+  noise(ctx, W, H, 64, 28, Math.round((6000 * W * H) / (256 * 512)))
+  ctx.fillStyle = '#e4e4dc'
+  const lw = (0.3 / 0.7) * W
+  ctx.fillRect((W - lw) / 2, 0, lw, H / 2)
+  laneDash = finish(c, false)
+  laneDash.wrapT = THREE.RepeatWrapping
+  laneDash.wrapS = THREE.ClampToEdgeWrapping
+  return laneDash
+}
+
 let concrete: THREE.CanvasTexture | null = null
 /** コンクリート（高架の側面・橋脚・壁） */
 export function concreteTexture(): THREE.CanvasTexture {

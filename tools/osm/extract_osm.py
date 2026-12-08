@@ -19,13 +19,22 @@ import osmium
 # 取り出す範囲（南, 西, 北, 東）。C1 都心環状線の周辺。
 BBOX = (35.625, 139.715, 35.715, 139.805)
 
-# 取り出す道路の種類
+# 取り出す道路の種類（車が走れる道はすべて）
 HIGHWAYS = {
     "motorway", "motorway_link",      # 首都高・高速道路
     "trunk", "trunk_link",            # 主要国道
     "primary", "primary_link",        # 国道・主要都道
     "secondary", "secondary_link",    # 都道
+    "tertiary", "tertiary_link",      # 区道などの幹線
+    "unclassified", "residential",    # 区道・生活道路
+    "living_street",                  # 生活道路（歩行者優先）
+    "service",                        # 施設内・ビルの間の道
 }
+
+# service のうち、駐車場の中の通路や個人の敷地への入口は除く（数が多いわりに走れない）
+SKIP_SERVICE = {"parking_aisle", "driveway", "drive-through", "emergency_access"}
+# 車が入れない道
+NO_ACCESS = {"no", "private"}
 
 # 信号・一時停止など、点として残すもの
 POINT_KINDS = {"traffic_signals", "stop", "motorway_junction"}
@@ -34,6 +43,7 @@ POINT_KINDS = {"traffic_signals", "stop", "motorway_junction"}
 KEEP_TAGS = {
     "highway", "name", "ref", "oneway", "lanes", "maxspeed", "layer",
     "bridge", "tunnel", "junction", "lanes:forward", "lanes:backward",
+    "service", "width",
 }
 
 
@@ -65,7 +75,16 @@ def main():
                              "geometry": {"type": "Point", "coordinates": [round(lon, 7), round(lat, 7)]},
                              "properties": props})
         elif obj.is_way():
-            if obj.tags.get("highway") not in HIGHWAYS:
+            hw = obj.tags.get("highway")
+            if hw not in HIGHWAYS:
+                continue
+            if hw == "service" and obj.tags.get("service") in SKIP_SERVICE:
+                continue
+            if obj.tags.get("area") == "yes":
+                continue
+            if hw in ("service", "residential", "unclassified", "living_street") and (
+                obj.tags.get("access") in NO_ACCESS or obj.tags.get("motor_vehicle") in NO_ACCESS
+            ):
                 continue
             # 範囲内に入っている部分だけを線にする。
             # 範囲の外にはみ出す最初の1点も残す（範囲の端で道が途切れて、行き止まりにならないように）

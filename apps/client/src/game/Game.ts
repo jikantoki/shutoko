@@ -9,9 +9,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { LANE_WIDTH, RoadNetwork, rateFromDayMinutes, sanitizePlate, type NetworkData, type PlayerState } from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
-import { hud, settings, ui } from './state.ts'
+import { hud, settings, ui, type JumpTarget } from './state.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
+import { CarReflection } from './vehicles/CarReflection.ts'
+import { setBodyEnvMap } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
@@ -40,6 +42,9 @@ export class Game {
   private net!: RoadNetwork
   private index!: RoadIndex
   private roads!: RoadBuilder
+  /** 車のボディに映る景色 */
+  private reflection: CarReflection | null = null
+  private reflectPos = new THREE.Vector3()
   private buildings!: Buildings
   private env!: Environment
   private player!: PlayerCar
@@ -145,6 +150,8 @@ export class Game {
       mobCount: this.traffic.visibleCount,
       others: this.remotes.positions,
     })
+    ui.findJump = (x, z) => this.findJump(x, z)
+    ui.jumpTo = (t) => this.jumpTo(t)
     this.applyCarDetail()
 
     this.input.onReset = () => this.player.reset()
@@ -163,6 +170,49 @@ export class Game {
     // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
     ;(globalThis as { __game?: Game }).__game = this
     this.loop()
+  }
+
+  /**
+   * 地図でクリックした (x, z) の近くにある道路を探す（半径 300m 以内で一番近いもの）。
+   * 高架と下の一般道が重なっているときは、少しだけ首都高を優先する。
+   */
+  private findJump(x: number, z: number): JumpTarget | null {
+    let best: JumpTarget | null = null
+    let bestScore = Infinity
+    for (const e of this.net.edges) {
+      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > 300) continue
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i]
+        const sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        const px = ax + sx * t, pz = az + sz * t
+        const d = Math.hypot(x - px, z - pz)
+        const score = d - (e.kind === 'motorway' ? 6 : 0) - (e.kind === 'service' ? -4 : 0)
+        if (d > 300 || score >= bestScore) continue
+        bestScore = score
+        const name = e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道')
+        best = { edgeId: e.id, s: e.cum[i] + Math.sqrt(l2) * t, x: px, z: pz, name, distance: d }
+      }
+    }
+    return best
+  }
+
+  /** ジャンプ先の道路へ車を移す（止まった状態で、道路の向きに合わせて置く） */
+  private jumpTo(t: JumpTarget): void {
+    const e = this.net.edges[t.edgeId]
+    if (!e) return
+    // 一方通行は一番左の車線、対面通行は左側（日本は左側通行）
+    const lateral = e.oneway ? RoadNetwork.laneOffset(e, 0) : -e.width / 4
+    this.player.placeOn(e, Math.min(Math.max(t.s, 1), e.length - 1), lateral)
+    // カメラもすぐ車の後ろへ（遠くから飛んでこないように）
+    this.camPos.set(
+      this.player.position.x - this.player.forwardX * 8,
+      this.player.position.y + 3,
+      this.player.position.z - this.player.forwardZ * 8,
+    )
+    this.lastStream = -1
   }
 
   /** 都心環状線の一番長い区間からスタート */
@@ -246,12 +296,18 @@ export class Game {
     }
   }
 
-  /** 高画質のときだけ: ガラスの透過・MOB のナンバー */
+  /** 高画質のときだけ: ガラスの透過・MOB のナンバー。中・高: ボディに景色が映る */
   private applyCarDetail(): void {
     const on = this.quality.carDetail
     this.traffic.setHighDetail(on)
     this.player.setGlassTransparent(on)
     this.remotes.setGlassTransparent(on)
+    this.reflection?.dispose()
+    this.reflection = null
+    setBodyEnvMap(null)
+    if (this.quality.reflectionSize > 0) {
+      this.reflection = new CarReflection(this.quality.reflectionSize, this.quality.reflectionFaces)
+    }
   }
 
   // ---- ドラッグで視点を回す ----
@@ -370,6 +426,13 @@ export class Game {
       )
     }
 
+    // 車のボディに映る景色（自分の車の少し上から、少しずつ撮る）
+    if (this.reflection) {
+      this.reflectPos.set(p.x, p.y + 1.2, p.z)
+      this.reflection.update(this.renderer, this.scene, this.reflectPos, [this.player.object, this.junctions.root])
+      setBodyEnvMap(this.reflection.texture)
+    }
+
     this.renderer.info.reset()
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
@@ -459,6 +522,8 @@ export class Game {
   dispose(): void {
     this.disposed = true
     cancelAnimationFrame(this.raf)
+    this.reflection?.dispose()
+    setBodyEnvMap(null)
     this.resizeObserver?.disconnect()
     this.input.dispose()
     this.renderer?.domElement.removeEventListener('pointerdown', this.onPointerDown)
@@ -468,6 +533,8 @@ export class Game {
     this.buildings?.dispose()
     ui.worldMap = null
     ui.mapLive = null
+    ui.findJump = null
+    ui.jumpTo = null
     hud.mapOpen = false
     this.conn?.close()
     this.composer?.dispose()

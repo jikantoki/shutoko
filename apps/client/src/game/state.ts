@@ -46,6 +46,23 @@ export const ui = {
   worldMap: null as WorldMap | null,
   /** 全体地図に描く、今の自分・MOB・ほかのプレイヤーの位置 */
   mapLive: null as (() => MapLive) | null,
+  /** 地図でクリックした場所の近くの道路を探す（ジャンプ先の候補） */
+  findJump: null as ((x: number, z: number) => JumpTarget | null) | null,
+  /** 候補の道路へ車を移す */
+  jumpTo: null as ((t: JumpTarget) => void) | null,
+}
+
+/** ジャンプ先（地図でクリックした場所の近くの道路） */
+export interface JumpTarget {
+  edgeId: number
+  /** 道路上の位置（始点からの距離） */
+  s: number
+  x: number
+  z: number
+  /** 表示用の道路名 */
+  name: string
+  /** クリックした場所からの距離（m） */
+  distance: number
 }
 
 export interface Settings {

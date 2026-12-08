@@ -4,6 +4,8 @@
  */
 import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
+import { drawOtherPlayers } from './drawPlayers.ts'
+import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MapLive {
   x: number
@@ -12,7 +14,7 @@ export interface MapLive {
   fz: number
   mob: Float32Array
   mobCount: number
-  others: { x: number; z: number }[]
+  others: OtherPlayer[]
 }
 
 export interface MapView {
@@ -21,6 +23,8 @@ export interface MapView {
   cz: number
   /** 1m が何px か */
   scale: number
+  /** ジャンプ先の印（なければ描かない） */
+  marker?: { x: number; z: number } | null
 }
 
 export class WorldMap {
@@ -114,12 +118,28 @@ export class WorldMap {
       ctx.fillText(l.name, x, y)
     }
 
-    // ほかのプレイヤー
-    ctx.fillStyle = '#4fb3ff'
-    for (const o of live.others) {
+    // ほかのプレイヤー（向きのある矢印と名前）
+    drawOtherPlayers(
+      ctx,
+      live.others,
+      dpr,
+      (x, z) => [toX(x), toY(z)],
+      // 北が上の地図: 前方 (cos h, -sin h) → 画面では右 = +x、上 = -z
+      (h) => Math.atan2(Math.cos(h), Math.sin(h)),
+    )
+
+    // ジャンプ先の候補（クリックした場所の近くの道路）
+    if (view.marker) {
+      const mx = toX(view.marker.x), my = toY(view.marker.z)
+      ctx.strokeStyle = '#ffffff'
+      ctx.fillStyle = '#ff5a4e'
+      ctx.lineWidth = 2 * dpr
       ctx.beginPath()
-      ctx.arc(toX(o.x), toY(o.z), 5 * dpr, 0, Math.PI * 2)
+      ctx.arc(mx, my - 16 * dpr, 7 * dpr, Math.PI * 0.15, Math.PI * 0.85, true)
+      ctx.lineTo(mx, my)
+      ctx.closePath()
       ctx.fill()
+      ctx.stroke()
     }
 
     // 自分（向きのある矢印）

@@ -17,8 +17,9 @@ import {
   PLAYER_CARS,
   WHEELBASE,
   buildCarModel,
-  leanAngle,
+  createBodyMaterial,
   createGlassMaterial,
+  leanAngle,
   createLightsMaterial,
   setGlassTransparent,
   type CarGeometry,
@@ -56,7 +57,7 @@ export class PlayerCar {
   hit: RoadHit | null = null
   braking = false
   crashed = 0
-  private bodyMat: THREE.MeshStandardMaterial
+  private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
   private glass: THREE.Mesh
@@ -85,7 +86,7 @@ export class PlayerCar {
     this.plate = plate
     this.geo = buildCarModel(model)
     this.glassMat = createGlassMaterial(false)
-    this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
+    this.bodyMat = createBodyMaterial()
     this.bodyMat.color.set(color)
     this.lightsMat = createLightsMaterial()
     this.body = new THREE.Mesh(this.geo.body, this.bodyMat)

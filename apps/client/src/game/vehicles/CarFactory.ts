@@ -432,9 +432,42 @@ export function paintFor(id: number): THREE.Color {
   return PAINT_TABLE[h % PAINT_TABLE.length]
 }
 
-/** 車のボディ用マテリアル（環境マップでツヤが出る） */
-export function createBodyMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.55, envMapIntensity: 1.4 })
+/** 作ったボディのマテリアル（映り込みの画像をまとめて差し替えるため） */
+const bodyMaterials = new Set<THREE.MeshPhysicalMaterial>()
+let bodyEnvMap: THREE.Texture | null = null
+
+/**
+ * 車のボディ用マテリアル。塗装の上に透明なクリア層があり、周りの景色がうっすら映る。
+ * （映り込みの画像は setBodyEnvMap で全部の車に配る。なければ空の明るさだけが映る）
+ */
+export function createBodyMaterial(): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    roughness: 0.24,
+    metalness: 0.55,
+    clearcoat: 1,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 1.6,
+  })
+  m.envMap = bodyEnvMap
+  bodyMaterials.add(m)
+  return m
+}
+
+/** いらなくなったボディのマテリアルを片付ける */
+export function disposeBodyMaterial(m: THREE.Material): void {
+  bodyMaterials.delete(m as THREE.MeshPhysicalMaterial)
+  m.dispose()
+}
+
+/** 全部の車のボディに映す景色を差し替える（null = 空の明るさだけ） */
+export function setBodyEnvMap(tex: THREE.Texture | null): void {
+  if (tex === bodyEnvMap) return
+  bodyEnvMap = tex
+  for (const m of bodyMaterials) {
+    m.envMap = tex
+    m.needsUpdate = true
+  }
 }
 
 /** ガラスのマテリアル。transparent = true で透明度20%（高画質のみ） */

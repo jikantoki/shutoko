@@ -16,7 +16,7 @@ import * as THREE from 'three'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
-import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, roadTexture, roadTextureKey, zebraTexture } from './textures.ts'
+import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, roadTexture, roadTextureKey, zebraTexture } from './textures.ts'
 
 export const ROAD_TILE = 1000
 /** パーツを区切る長さ（m） */
@@ -24,6 +24,9 @@ const PIECE_LEN = 150
 const SLAB = 1.3 // 高架の床版の厚さ
 const PARAPET = 1.0 // 壁の高さ
 const TUNNEL_H = 5.5
+/** 点線の帯の幅と、点線のくり返しの長さ（m）。textures.ts の laneDashTexture と合わせる */
+const DASH_STRIP = 0.7
+const DASH_PERIOD = 12
 
 /** 街灯の色 */
 const LAMP_WARM = new THREE.Color(2.6, 1.9, 1.1)
@@ -71,6 +74,7 @@ interface TileParts {
   surfaces: Map<string, { geo: GeoBuffer; edge: Edge }>
   walls: GeoBuffer
   zebra: GeoBuffer
+  dash: GeoBuffer
   mask: GeoBuffer
   pillars: InstanceList
   poles: InstanceList
@@ -103,6 +107,8 @@ export class RoadBuilder {
   private lightPoolsEnabled: boolean
   private maskMat: THREE.MeshBasicMaterial
   private zebraMat: THREE.MeshStandardMaterial
+  /** 本線の実線を隠して、点線を描く帯 */
+  private dashMat: THREE.MeshStandardMaterial
   /** 重なりの整理結果（プレイヤーの壁の当たり判定にも使う） */
   readonly layout: RoadLayout
   private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
@@ -150,6 +156,13 @@ export class RoadBuilder {
       polygonOffsetFactor: -6,
       polygonOffsetUnits: -6,
     })
+    this.dashMat = new THREE.MeshStandardMaterial({
+      map: laneDashTexture(),
+      roughness: 0.82,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    })
     this.layout = new RoadLayout(net)
     this.build()
   }
@@ -162,6 +175,7 @@ export class RoadBuilder {
         surfaces: new Map(),
         walls: new GeoBuffer(),
         zebra: new GeoBuffer(),
+        dash: new GeoBuffer(),
         mask: new GeoBuffer(),
         pillars: new InstanceList(),
         poles: new InstanceList(),
@@ -219,6 +233,13 @@ export class RoadBuilder {
       const zebraGeo = p.zebra.toGeometry()
       if (zebraGeo) {
         const m = new THREE.Mesh(zebraGeo, this.zebraMat)
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const dashGeo = p.dash.toGeometry()
+      if (dashGeo) {
+        const m = new THREE.Mesh(dashGeo, this.dashMat)
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -358,6 +379,27 @@ export class RoadBuilder {
         }
         pA = A
         pB = B
+      }
+      // 点線（本線の実線の上に、アスファルト＋太い点線の帯を重ねる）
+      const d = tp.dash
+      let pD0 = -1, pD1 = -1
+      for (let i = a; i <= b; i++) {
+        const t = lay.dash[i]
+        if (Number.isNaN(t)) {
+          pD0 = pD1 = -1
+          continue
+        }
+        const y = e.ys[i] + yOff + 0.012
+        const v = e.cum[i] / DASH_PERIOD
+        const h = DASH_STRIP / 2
+        const A = d.vertex(e.xs[i] + rx[i] * (t - h), y, e.zs[i] + rz[i] * (t - h), 0, 1, 0, 0, v)
+        const B = d.vertex(e.xs[i] + rx[i] * (t + h), y, e.zs[i] + rz[i] * (t + h), 0, 1, 0, 1, v)
+        if (pD0 >= 0) {
+          d.tri(pD0, pD1, A)
+          d.tri(pD1, B, A)
+        }
+        pD0 = A
+        pD1 = B
       }
     }
 

@@ -9,6 +9,8 @@
  *   壁の位置 wallL / wallR   … 相手の路面の中に入ってしまう壁は作らない（NaN）。
  *                              逆向きの道路と重なるときは、2本の間に壁を立てる
  *   ゼブラ zebra0〜zebra1     … 本線の外側の線と、ランプの線の間（導流帯）
+ *   点線 dash                 … ランプが本線のすぐ隣を走る区間（ゼブラの先〜車線がなくなるまで）では、
+ *                              本線の外側の実線を、車線の境目の太い点線に描き直す
  *
  * 横の位置はすべて「その頂点の右方向 r（角では前後の区間の平均）に沿った距離（m）」。右がプラス。
  * 見た目（RoadBuilder）と、プレイヤーの車の壁への当たり判定（PlayerCar）の両方がこの結果を使うので、
@@ -35,6 +37,8 @@ export interface EdgeLayout {
   /** ゼブラ（導流帯）の範囲（NaN = なし） */
   zebra0: Float32Array
   zebra1: Float32Array
+  /** 本線の外側の線を点線にする位置（NaN = なし） */
+  dash: Float32Array
 }
 
 /** 壁がある道路か */
@@ -179,6 +183,7 @@ export class RoadLayout {
       wallR: new Float32Array(n),
       zebra0: new Float32Array(n).fill(NaN),
       zebra1: new Float32Array(n).fill(NaN),
+      dash: new Float32Array(n).fill(NaN),
     }
     const hw = e.width / 2
     const lw = laneHalf(e)
@@ -189,6 +194,8 @@ export class RoadLayout {
       let cl = -w, cr = w
       let wl = -(w + WALL_GAP), wr = w + WALL_GAP
       let suppressL = false, suppressR = false
+      /** 本線の外側の線の位置（ランプから見た位置） */
+      let lineL = NaN, lineR = NaN
       const x = e.xs[i], z = e.zs[i], y = e.ys[i]
       const r0x = rx[i], r0z = rz[i]
 
@@ -210,6 +217,7 @@ export class RoadLayout {
             const lf = laneHalf(f)
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
             const own = -lw * sc
+            lineL = tLine
             if (tLine < own - 0.2 && cl > -w + 0.01) {
               L.zebra0[i] = tLine
               L.zebra1[i] = own
@@ -219,6 +227,7 @@ export class RoadLayout {
             const lf = laneHalf(f)
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
             const own = lw * sc
+            lineR = tLine
             if (tLine > own + 0.2 && cr < w - 0.01) {
               L.zebra0[i] = own
               L.zebra1[i] = tLine
@@ -257,6 +266,11 @@ export class RoadLayout {
         }
       }
       if (cl > cr) cl = cr = (cl + cr) / 2
+      // ゼブラがなく、ランプの車線が本線の外に見えている区間 → 本線の外側の線を点線に
+      if (Number.isNaN(L.zebra0[i]) && cr - cl > 0.3) {
+        const t = !Number.isNaN(lineL) ? lineL : lineR
+        if (!Number.isNaN(t) && t > -w - 0.5 && t < w + 0.5) L.dash[i] = t
+      }
       L.clipL[i] = cl
       L.clipR[i] = cr
       L.wallL[i] = suppressL ? NaN : wl

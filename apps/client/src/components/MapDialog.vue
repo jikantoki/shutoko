@@ -2,9 +2,10 @@
 /**
  * 全体地図のダイアログ。ミニマップのクリック（または M キー）で開く。
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
+ * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか聞く。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { hud, ui } from '../game/state.ts'
+import { hud, ui, type JumpTarget } from '../game/state.ts'
 import type { MapView } from '../game/ui/WorldMap.ts'
 
 const canvas = ref<HTMLCanvasElement>()
@@ -14,6 +15,11 @@ let raf = 0
 let last = 0
 const pointers = new Map<number, { x: number; y: number }>()
 let pinchDist = 0
+/** クリックかドラッグかを見分けるため、押した位置と動いた量 */
+let downAt: { x: number; y: number; moved: number; multi: boolean } | null = null
+/** ジャンプするか聞いている道路 */
+const jump = ref<JumpTarget | null>(null)
+const jumpMiss = ref(false)
 
 function close() {
   hud.mapOpen = false
@@ -46,6 +52,8 @@ function onWheel(e: WheelEvent) {
 function onDown(e: PointerEvent) {
   ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  if (pointers.size === 1) downAt = { x: e.clientX, y: e.clientY, moved: 0, multi: false }
+  else if (downAt) downAt.multi = true
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()]
     pinchDist = Math.hypot(a.x - b.x, a.y - b.y)
@@ -56,9 +64,14 @@ function onMove(e: PointerEvent) {
   const p = pointers.get(e.pointerId)
   if (!p) return
   if (pointers.size === 1) {
-    follow = false
-    view.cx -= (e.clientX - p.x) / view.scale
-    view.cz -= (e.clientY - p.y) / view.scale
+    const dx = e.clientX - p.x, dy = e.clientY - p.y
+    if (downAt) downAt.moved += Math.hypot(dx, dy)
+    // 少しだけ動いたのはクリックとみなす（ドラッグで地図を動かさない）
+    if (!downAt || downAt.moved > 6) {
+      follow = false
+      view.cx -= dx / view.scale
+      view.cz -= dy / view.scale
+    }
   }
   p.x = e.clientX
   p.y = e.clientY
@@ -73,19 +86,57 @@ function onMove(e: PointerEvent) {
 function onUp(e: PointerEvent) {
   pointers.delete(e.pointerId)
   pinchDist = 0
+  const d = downAt
+  if (pointers.size === 0) downAt = null
+  if (e.type !== 'pointerup' || !d || d.multi || d.moved > 6 || pointers.size > 0) return
+  pick(e.clientX, e.clientY)
+}
+
+/** クリックした画面の位置 → ゲーム内の座標 → 近くの道路 */
+function pick(sx: number, sy: number) {
+  const c = canvas.value
+  if (!c || !ui.findJump) return
+  const r = c.getBoundingClientRect()
+  const x = view.cx + (sx - r.left - r.width / 2) / view.scale
+  const z = view.cz + (sy - r.top - r.height / 2) / view.scale
+  const t = ui.findJump(x, z)
+  jump.value = t
+  jumpMiss.value = !t
+  view.marker = t ? { x: t.x, z: t.z } : null
+  last = 0
+}
+
+function cancelJump() {
+  jump.value = null
+  jumpMiss.value = false
+  view.marker = null
+  last = 0
+}
+
+function doJump() {
+  if (jump.value && ui.jumpTo) ui.jumpTo(jump.value)
+  view.marker = null
+  jump.value = null
+  follow = true
+  close()
 }
 
 function onKey(e: KeyboardEvent) {
+  if (jump.value || jumpMiss.value) {
+    if (e.code === 'Escape') cancelJump()
+    else if (e.code === 'Enter' && jump.value) doJump()
+    return
+  }
   if (e.code === 'Escape' || e.code === 'KeyM') close()
 }
 
 function frame(t: number) {
   raf = requestAnimationFrame(frame)
   // 地図は 1秒に10回描けば十分
-  if (t - last < 100 || !canvas.value || !ui.worldMap || !ui.mapLive) return
+  if ((last > 0 && t - last < 100) || !canvas.value || !ui.worldMap || !ui.mapLive) return
   last = t
   const live = ui.mapLive()
-  if (follow) {
+  if (follow && !jump.value) {
     view.cx = live.x
     view.cz = live.z
   }
@@ -107,7 +158,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでその場所へジャンプ</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -119,6 +170,24 @@ onBeforeUnmount(() => {
         @pointerup="onUp"
         @pointercancel="onUp"
       />
+      <div v-if="jump" class="confirm card">
+        <div class="q">ここにジャンプしますか？</div>
+        <div class="where">
+          {{ jump.name }}
+          <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
+        </div>
+        <div class="row">
+          <button class="btn" @click="cancelJump">やめる</button>
+          <button class="btn primary" @click="doJump">ジャンプする</button>
+        </div>
+      </div>
+      <div v-else-if="jumpMiss" class="confirm card">
+        <div class="q">近くに道路がありません</div>
+        <div class="where sub">道路の近く（300m以内）をクリックしてください</div>
+        <div class="row">
+          <button class="btn" @click="cancelJump">閉じる</button>
+        </div>
+      </div>
       <div class="tools">
         <button class="btn" @click="zoom(1.5)">＋</button>
         <button class="btn" @click="zoom(1 / 1.5)">－</button>
@@ -178,4 +247,35 @@ onBeforeUnmount(() => {
 .tools .btn {
   min-width: 56px;
 }
+.confirm {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  min-width: 280px;
+  max-width: calc(100% - 120px);
+  padding: 14px 16px;
+  background: rgba(14, 18, 30, 0.96);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+.confirm .q {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.confirm .where {
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.confirm .sub {
+  color: var(--sub);
+  font-size: 12px;
+}
+.confirm .row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 </style>
