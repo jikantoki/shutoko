@@ -251,6 +251,10 @@ const edges: EdgeData[] = drafts.map((d, id) => {
     tunnel,
     name: d.props.name,
     ref: d.props.ref,
+    // 行き先（案内標識に使う。ほとんどの道路には入っていない）
+    ...(d.props.destination || d.props['destination:ref']
+      ? { dest: String(d.props.destination ?? d.props['destination:ref']).replace(/;/g, '・') }
+      : {}),
     next: [],
   }
 })

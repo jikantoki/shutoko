@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { createBuildingMaterial } from './buildingMaterial.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
 
-interface TileInfo {
+export interface TileInfo {
   x: number
   z: number
   count: number
@@ -36,7 +36,12 @@ export class Buildings {
   readonly beaconMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.15, 0.1), toneMapped: false })
   private fallbackMaterial: THREE.MeshStandardMaterial | null = null
   private tileSize = 500
-  private index: TileInfo[] = []
+  /** タイルの大きさ（m） */
+  get tileSizeM(): number {
+    return this.tileSize
+  }
+  /** タイルの一覧（当たり判定でも使う） */
+  index: TileInfo[] = []
   private loaded = new Map<string, LoadedTile>()
   /** 形状づくりを待っているタイル（いつ頼んだか） */
   private pending = new Map<string, number>()

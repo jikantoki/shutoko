@@ -8,14 +8,17 @@
  * 高画質のときだけ: ガラスが透けて見える／近くの車にナンバープレートが付く
  */
 import * as THREE from 'three'
-import { RoadNetwork, VEHICLE_TYPES, createSample, type Edge, type TrafficSnapshot } from '@shutoko/shared'
+import { RoadNetwork, VEHICLE_TYPES, createSample, mobCarOptions, type Edge, type TrafficSnapshot } from '@shutoko/shared'
 import {
   buildCar,
   createBodyMaterial,
-  leanAngle,
   createGlassMaterial,
   createLightsMaterial,
+  FOG_COLORS,
+  HEAD_COLORS,
+  leanAngle,
   paintFor,
+  SMOKE_TINT,
   setGlassTransparent,
   type CarGeometry,
 } from './CarFactory.ts'
@@ -32,8 +35,15 @@ interface TypeMeshes {
   geo: CarGeometry
   body: THREE.InstancedMesh
   glass: THREE.InstancedMesh
+  /** 後ろのガラス（スモークの車は暗く） */
+  rearGlass: THREE.InstancedMesh
   lights: THREE.InstancedMesh
+  /** ヘッドライト（車ごとの色） */
+  heads: THREE.InstancedMesh
+  /** フォグランプ（付いている車だけ） */
+  fog: THREE.InstancedMesh
   count: number
+  fogCount: number
   /** ナンバーの位置（車の座標から見た位置） */
   rearPlate: THREE.Matrix4
   frontPlate: THREE.Matrix4 | null
@@ -49,6 +59,7 @@ export class TrafficRenderer {
   private meshes: TypeMeshes[] = []
   private lightsMat: THREE.MeshBasicMaterial
   private glassMat: THREE.MeshStandardMaterial
+  private rearGlassMat: THREE.MeshStandardMaterial
   private plates: THREE.InstancedMesh
   private plateIndex: THREE.InstancedBufferAttribute
   private highDetail = false
@@ -65,35 +76,48 @@ export class TrafficRenderer {
   private one = new THREE.Vector3(1, 1, 1)
   private brakeOn = new THREE.Color(1.7, 1.7, 1.7)
   private brakeOff = new THREE.Color(1, 1, 1)
+  private white = new THREE.Color(1, 1, 1)
   private obstaclePool: Obstacle[] = []
 
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
     this.lightsMat = createLightsMaterial()
     this.glassMat = createGlassMaterial(false)
+    this.rearGlassMat = createGlassMaterial(false)
     const plateRot = (y: number) => new THREE.Matrix4().makeRotationY(y)
     VEHICLE_TYPES.forEach((_, i) => {
       const geo = buildCar(i)
       const body = new THREE.InstancedMesh(geo.body, bodyMat, CAPACITY)
       const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
-      for (const m of [body, glass, lights]) {
+      const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
+      const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, CAPACITY)
+      const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
+      for (const m of [body, glass, lights, rearGlass, heads, fog]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 車は画面全体に散らばるので、まとめての視錐台カリングはしない
         m.frustumCulled = false
       }
       body.setColorAt(0, new THREE.Color())
       lights.setColorAt(0, new THREE.Color())
-      body.count = glass.count = lights.count = 0
+      rearGlass.setColorAt(0, new THREE.Color())
+      heads.setColorAt(0, new THREE.Color())
+      fog.setColorAt(0, new THREE.Color())
+      body.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
       body.castShadow = true
       glass.renderOrder = 2
-      this.root.add(body, glass, lights)
+      rearGlass.renderOrder = 2
+      this.root.add(body, glass, rearGlass, lights, heads, fog)
       this.meshes.push({
         geo,
         body,
         glass,
+        rearGlass,
         lights,
+        heads,
+        fog,
         count: 0,
+        fogCount: 0,
         rearPlate: new THREE.Matrix4()
           .makeTranslation(geo.plateRear.x, geo.plateRear.y, 0)
           .multiply(plateRot(-Math.PI / 2))
@@ -121,6 +145,7 @@ export class TrafficRenderer {
   setHighDetail(on: boolean): void {
     this.highDetail = on
     setGlassTransparent(this.glassMat, on)
+    setGlassTransparent(this.rearGlassMat, on)
     this.plates.visible = on
   }
 
@@ -129,13 +154,18 @@ export class TrafficRenderer {
     this.lightsMat.color.setScalar(0.45 + 0.55 * night)
   }
 
+  /** シミュレーションの今の時刻（信号の色を合わせるため） */
+  simTime(now: number): number {
+    return this.snap ? this.snap.time + Math.min(now - this.snapTime, 1) : now
+  }
+
   setSnapshot(snap: TrafficSnapshot, now: number): void {
     this.snap = snap
     this.snapTime = now
   }
 
   update(now: number, px: number, py: number, pz: number, radius: number): void {
-    for (const m of this.meshes) m.count = 0
+    for (const m of this.meshes) m.count = m.fogCount = 0
     this.obstacles.length = 0
     let plates = 0
     const snap = this.snap
@@ -144,7 +174,7 @@ export class TrafficRenderer {
       return
     }
     const ahead = Math.min(now - this.snapTime, 0.35)
-    const edges = this.net.edges
+    const edges = this.net.allEdges
     const r2 = radius * radius
     const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
     let used = 0
@@ -162,7 +192,7 @@ export class TrafficRenderer {
           s = edge.length
         }
       }
-      const lanePos = Math.min(snap.lanePos[i], edge.lanes - 1)
+      const lanePos = Math.min(snap.lanePos[i], edge.simLanes - 1)
       const smp = this.net.sample(edge, s, RoadNetwork.laneOffset(edge, lanePos), this.sample)
       const dx = smp.x - px, dz = smp.z - pz
       const d2 = dx * dx + dz * dz
@@ -186,6 +216,17 @@ export class TrafficRenderer {
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
+      // 装備（車の番号から決まる）
+      const opts = mobCarOptions(snap.id[i])
+      tm.rearGlass.setMatrixAt(k, this.m)
+      tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
+      tm.heads.setMatrixAt(k, this.m)
+      tm.heads.setColorAt(k, HEAD_COLORS[opts.head])
+      if (opts.fog !== 'off') {
+        const f = tm.fogCount++
+        tm.fog.setMatrixAt(f, this.m)
+        tm.fog.setColorAt(f, FOG_COLORS[opts.fog])
+      }
       if (used < this.positions.length / 2) {
         this.positions[used * 2] = smp.x
         this.positions[used * 2 + 1] = smp.z
@@ -233,12 +274,12 @@ export class TrafficRenderer {
 
   private finish(plates: number): void {
     for (const m of this.meshes) {
-      m.body.count = m.glass.count = m.lights.count = m.count
-      m.body.instanceMatrix.needsUpdate = true
-      m.glass.instanceMatrix.needsUpdate = true
-      m.lights.instanceMatrix.needsUpdate = true
-      if (m.body.instanceColor) m.body.instanceColor.needsUpdate = true
-      if (m.lights.instanceColor) m.lights.instanceColor.needsUpdate = true
+      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
+      m.fog.count = m.fogCount
+      for (const im of [m.body, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+        im.instanceMatrix.needsUpdate = true
+        if (im.instanceColor) im.instanceColor.needsUpdate = true
+      }
     }
     this.plates.count = plates
     this.plates.instanceMatrix.needsUpdate = true

@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { VEHICLE_TYPES, type CarModel, type VehicleType } from '@shutoko/shared'
+import { VEHICLE_TYPES, type CarModel, type FogLamp, type Headlight, type VehicleType } from '@shutoko/shared'
 
 type Pt = [number, number]
 
@@ -167,7 +167,14 @@ export interface CarGeometry {
   body: THREE.BufferGeometry
   /** ガラス（高画質では透けて見える） */
   glass: THREE.BufferGeometry
+  /** 後ろのガラス（リアガラススモークで暗くする部分。ない車種は空） */
+  rearGlass: THREE.BufferGeometry
+  /** テールランプ・ナンバー灯（ブレーキで明るくなる） */
   lights: THREE.BufferGeometry
+  /** ヘッドライト（色は車ごとに変える。形は白） */
+  heads: THREE.BufferGeometry
+  /** フォグランプ（付いている車だけ描く。形は白） */
+  fog: THREE.BufferGeometry
   /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ） */
   plateRear: { x: number; y: number }
   /** 前のナンバー（バイクは無し） */
@@ -178,7 +185,37 @@ export interface CarGeometry {
   leans: boolean
 }
 
-const HEAD = new THREE.Color(2.0, 1.9, 1.7)
+const WHITE = new THREE.Color(1, 1, 1)
+
+/** ヘッドライトの色（明るさ込み） */
+export const HEAD_COLORS: Record<Headlight, THREE.Color> = {
+  white: new THREE.Color(1.85, 1.95, 2.3), // HID・LED の青白い光
+  halogen: new THREE.Color(2.1, 1.8, 1.25), // ハロゲンの暖かい白
+  yellow: new THREE.Color(2.2, 1.55, 0.32),
+}
+/** フォグランプの色（なしは描かない） */
+export const FOG_COLORS: Record<Exclude<FogLamp, 'off'>, THREE.Color> = {
+  yellow: new THREE.Color(2.2, 1.45, 0.22),
+  white: new THREE.Color(2.0, 2.0, 2.15),
+}
+/** リアガラススモークの暗さ（ガラスの色にかける） */
+export const SMOKE_TINT = new THREE.Color(0.22, 0.22, 0.24)
+
+/** 多角形（x, y の並び）を、x = split の線で切って後ろ側（rear）か前側を残す */
+function clipX(pts: Pt[], split: number, rear: boolean): Pt[] {
+  const inside = (p: Pt) => (rear ? p[0] <= split : p[0] >= split)
+  const out: Pt[] = []
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length]
+    const ia = inside(a), ib = inside(b)
+    if (ia) out.push(a)
+    if (ia !== ib) {
+      const t = (split - a[0]) / (b[0] - a[0])
+      out.push([split, a[1] + (b[1] - a[1]) * t])
+    }
+  }
+  return out
+}
 const TAIL = new THREE.Color(0.95, 0.008, 0.006)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
 const REVERSE = new THREE.Color(2.2, 2.2, 2.1)
@@ -209,7 +246,34 @@ function createCar(name: ModelName): CarGeometry {
   let beltY = Infinity
   let glassMinX = Infinity
   let glassMaxX = -Infinity
+  const rearParts: THREE.BufferGeometry[] = []
+  // 後ろのガラス（Bピラーより後ろ）を分ける。バス・トラックは分けない
+  const rearShare = name === 'minivan' || name === 'kei' ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
   for (const part of p.parts) {
+    if (part.color === GLASS && rearShare > 0) {
+      let x0 = Infinity, x1 = -Infinity
+      for (const [x] of part.pts) {
+        x0 = Math.min(x0, x)
+        x1 = Math.max(x1, x)
+      }
+      const split = x0 + (x1 - x0) * rearShare
+      const depth = W * part.width - 0.08
+      const rear = clipX(part.pts, split, true)
+      const front = clipX(part.pts, split, false)
+      if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L), GLASS))
+      if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L), GLASS))
+      // Bピラー（前と後ろのガラスの境目）
+      const ys = part.pts.map(([, y]) => y)
+      const pillar = new THREE.BoxGeometry(0.1, Math.max(...ys) - Math.min(...ys) - 0.04, depth + 0.02)
+      pillar.translate(split - L / 2, (Math.max(...ys) + Math.min(...ys)) / 2, 0)
+      parts.push(colorize(pillar, DARK))
+      for (const [x, y] of part.pts) {
+        beltY = Math.min(beltY, y)
+        glassMinX = Math.min(glassMinX, x)
+        glassMaxX = Math.max(glassMaxX, x)
+      }
+      continue
+    }
     const g = colorize(extrude(part.pts, W * part.width - 0.08, L), part.color)
     if (part.color === GLASS) {
       glassParts.push(g)
@@ -246,9 +310,10 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   for (const g of parts) g.deleteAttribute('uv')
-  for (const g of glassParts) g.deleteAttribute('uv')
+  for (const g of [...glassParts, ...rearParts]) g.deleteAttribute('uv')
   const body = mergeGeometries(parts)!
-  const glass = mergeGeometries(glassParts) ?? new THREE.BufferGeometry()
+  const glass = mergeGeometries(glassParts) ?? emptyGeometry()
+  const rearGlass = rearParts.length ? mergeGeometries(rearParts)! : emptyGeometry()
 
   const lights: THREE.BufferGeometry[] = []
   const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color) => {
@@ -259,7 +324,6 @@ function createCar(name: ModelName): CarGeometry {
   }
   const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
-    box(0.06, 0.14, big ? 0.35 : 0.3, L / 2 + 0.02, p.lightY, side * (W / 2 - 0.3), HEAD)
     box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
   }
   const plateY = big ? 0.75 : 0.55
@@ -269,6 +333,14 @@ function createCar(name: ModelName): CarGeometry {
   lights.length = 0
   for (const side of [-1, 1]) box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
   const reverseGeo = mergeGeometries(lights)!
+  // ヘッドライト（白。色は描くときに付ける）
+  lights.length = 0
+  for (const side of [-1, 1]) box(0.06, 0.14, big ? 0.35 : 0.3, L / 2 + 0.02, p.lightY, side * (W / 2 - 0.3), WHITE)
+  const headsGeo = mergeGeometries(lights)!
+  // フォグランプ（バンパーの下の方）
+  lights.length = 0
+  for (const side of [-1, 1]) box(0.05, 0.08, 0.17, L / 2 + 0.025, big ? 0.55 : 0.36, side * (W / 2 - 0.36), WHITE)
+  const fogGeo = mergeGeometries(lights)!
   return {
     name,
     length: L,
@@ -276,7 +348,10 @@ function createCar(name: ModelName): CarGeometry {
     reverse: reverseGeo,
     body,
     glass,
+    rearGlass,
     lights: lightsGeo,
+    heads: headsGeo,
+    fog: fogGeo,
     plateRear: { x: -L / 2 - 0.07, y: plateY },
     plateFront: { x: L / 2 + 0.06, y: big ? 0.6 : 0.45 },
     plateScale: 1,
@@ -388,9 +463,11 @@ function createBike(): CarGeometry {
     b.deleteAttribute('uv')
     lights.push(colorize(b, c))
   }
-  lamp(0.06, 0.12, 0.2, 1.95, 0.92, HEAD)
   lamp(0.05, 0.07, 0.18, 0.1, 0.84, TAIL)
   lamp(0.03, 0.15, 0.23, 0.07, 0.6, PLATE) // ナンバーの台
+  const lightsGeo = mergeGeometries(lights)!
+  lights.length = 0
+  lamp(0.06, 0.12, 0.2, 1.95, 0.92, WHITE)
   return {
     name: 'bike',
     length: L,
@@ -398,7 +475,10 @@ function createBike(): CarGeometry {
     reverse: emptyGeometry(),
     body,
     glass,
-    lights: mergeGeometries(lights)!,
+    rearGlass: emptyGeometry(),
+    lights: lightsGeo,
+    heads: mergeGeometries(lights)!,
+    fog: emptyGeometry(),
     plateRear: { x: X(0.05), y: 0.6 },
     plateFront: null,
     plateScale: 0.6,
@@ -479,11 +559,20 @@ export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMat
 
 export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: boolean): void {
   m.transparent = transparent
-  // 透明度20% = 不透明度0.8
-  m.opacity = transparent ? 0.8 : 1
+  m.userData.transparent = transparent
+  const smoke = m.userData.smoke === true
+  // 透明度20% = 不透明度0.8（スモークは中がほとんど見えない 0.95）
+  m.opacity = transparent ? (smoke ? 0.95 : 0.8) : 1
   m.depthWrite = !transparent
   m.color.set(transparent ? 0x22303e : 0x0b0e14)
+  if (smoke) m.color.multiply(SMOKE_TINT)
   m.needsUpdate = true
+}
+
+/** 1台分の後ろのガラスに、リアガラススモークを付ける・外す */
+export function setGlassSmoke(m: THREE.MeshStandardMaterial, smoke: boolean): void {
+  m.userData.smoke = smoke
+  setGlassTransparent(m, m.userData.transparent === true)
 }
 
 export function createLightsMaterial(): THREE.MeshBasicMaterial {

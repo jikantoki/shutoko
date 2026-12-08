@@ -43,7 +43,7 @@ POINT_KINDS = {"traffic_signals", "stop", "motorway_junction"}
 KEEP_TAGS = {
     "highway", "name", "ref", "oneway", "lanes", "maxspeed", "layer",
     "bridge", "tunnel", "junction", "lanes:forward", "lanes:backward",
-    "service", "width",
+    "service", "width", "destination", "destination:ref",
 }
 
 

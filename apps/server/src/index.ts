@@ -13,7 +13,8 @@
  *   PORT           待ち受けポート（既定 8787）
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
- *   TRAFFIC_COUNT  MOB の台数（既定 2500）
+ *   TRAFFIC_COUNT  首都高の MOB の台数（既定 2500）
+ *   GROUND_TRAFFIC 一般道の MOB の台数（既定 3000）
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
@@ -31,9 +32,11 @@ import {
   TrafficSim,
   rateFromDayMinutes,
   sanitizeModel,
+  sanitizeCarOptions,
   sanitizeName,
   sanitizePlate,
   visibleEdges,
+  encodeSims,
   type ClientMessage,
   type GameTime,
   type Ghost,
@@ -47,6 +50,7 @@ const PORT = Number(process.env.PORT ?? 8787)
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 2500)
+const GROUND_TRAFFIC = Number(process.env.GROUND_TRAFFIC ?? 3000)
 const TICK = 0.1
 const RADIUS = 1500
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? ''
@@ -67,7 +71,11 @@ if (!existsSync(networkFile)) {
 }
 const net = new RoadNetwork(JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData)
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
-console.log(`道路 ${net.edges.length} 本（シミュレーション対象 ${net.simEdges.length} 本）/ MOB ${TRAFFIC_COUNT} 台`)
+// 一般道の MOB（番号は 100万から）
+const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })
+console.log(
+  `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台`,
+)
 
 // ---- HTTP（静的ファイル配信） ----
 const MIME: Record<string, string> = {
@@ -140,7 +148,7 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount, time: fmtHour(clock.hour) }))
+    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }))
     return
   } else if (path === '/admin/time') {
     adminTime(url, res)
@@ -190,9 +198,9 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 }
 
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.edges.length) }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length) }
   clients.set(ws, c)
-  send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length })
+  send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   ws.send(timeMessage())
   console.log(`接続: プレイヤー${c.id}（${clients.size}人）`)
 
@@ -213,6 +221,7 @@ wss.on('connection', (ws) => {
         model: sanitizeModel(msg.model),
         plate: sanitizePlate(msg.plate),
         color: String(msg.color).slice(0, 16),
+        opts: sanitizeCarOptions(msg.opts),
       }
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
@@ -239,15 +248,18 @@ setInterval(() => {
     const msg = timeMessage()
     for (const c of clients.values()) if (c.ws.readyState === c.ws.OPEN) c.ws.send(msg)
   }
-  sim.setGhosts([...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : [])))
+  const ghosts = [...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : []))
+  sim.setGhosts(ghosts)
+  ground.setGhosts(ghosts)
   sim.step(TICK)
+  ground.step(TICK)
   const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
   const playersMsg = JSON.stringify({ t: 'players', list: players } satisfies ServerMessage)
   for (const c of clients.values()) {
     if (c.ws.readyState !== c.ws.OPEN) continue
     const p = c.player
     if (p) visibleEdges(net, p.x, p.z, RADIUS, c.visible)
-    c.ws.send(sim.encode(p ? c.visible : undefined))
+    c.ws.send(encodeSims([sim, ground], p ? c.visible : undefined))
     c.ws.send(playersMsg)
   }
 }, TICK * 1000)

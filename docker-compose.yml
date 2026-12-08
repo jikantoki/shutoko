@@ -9,6 +9,7 @@ services:
     environment:
       # MOB の台数（増やすほど渋滞しやすい）
       TRAFFIC_COUNT: "2500"
+      GROUND_TRAFFIC: "3000"
       # 起動時のゲーム内の時刻（0〜24）
       START_HOUR: "17"
       # ゲーム内の1日が現実の何分か（0 で時刻を止める）

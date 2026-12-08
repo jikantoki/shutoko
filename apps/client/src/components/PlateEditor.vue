@@ -3,7 +3,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
-import { CAR_MODELS, sanitizePlate } from '@shutoko/shared'
+import { CAR_MODELS, sanitizePlate, type FogLamp, type Headlight } from '@shutoko/shared'
 import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
@@ -14,6 +14,8 @@ const COLORS = [
   ['#4a4e56', 'ガンメタ'], ['#1d3f8f', 'ブルー'], ['#2b8fd6', 'ライトブルー'], ['#1f6b3a', 'グリーン'],
   ['#f2c200', 'イエロー'], ['#e86a10', 'オレンジ'], ['#6a1fa0', 'パープル'], ['#ff5fa2', 'ピンク'],
 ]
+const FOG_LABELS: [FogLamp, string][] = [['off', 'なし'], ['yellow', '黄色'], ['white', '白']]
+const HEAD_LABELS: [Headlight, string][] = [['white', '白'], ['halogen', 'ハロゲン'], ['yellow', '黄色']]
 const emit = defineEmits<{ apply: []; close: [] }>()
 const preview = ref<HTMLCanvasElement>()
 
@@ -66,6 +68,42 @@ function save() {
       </label>
     </div>
 
+    <label>装備</label>
+    <div class="opt-row">
+      <span class="opt-name">リアガラススモーク</span>
+      <div class="seg">
+        <button :class="{ on: !settings.carOptions.smoke }" @click="settings.carOptions.smoke = false">なし</button>
+        <button :class="{ on: settings.carOptions.smoke }" @click="settings.carOptions.smoke = true">あり</button>
+      </div>
+    </div>
+    <div class="opt-row">
+      <span class="opt-name">フォグランプ</span>
+      <div class="seg">
+        <button
+          v-for="[v, label] in FOG_LABELS"
+          :key="v"
+          :class="{ on: settings.carOptions.fog === v }"
+          @click="settings.carOptions.fog = v"
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
+    <div class="opt-row">
+      <span class="opt-name">ヘッドライト</span>
+      <div class="seg">
+        <button
+          v-for="[v, label] in HEAD_LABELS"
+          :key="v"
+          :class="{ on: settings.carOptions.head === v }"
+          @click="settings.carOptions.head = v"
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
+    <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
+
     <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />
     <label>種類</label>
@@ -115,6 +153,39 @@ function save() {
 .model.on {
   border-color: var(--accent);
   background: rgba(240, 162, 58, 0.16);
+  font-weight: 700;
+}
+.opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.opt-name {
+  font-size: 13px;
+}
+.seg {
+  display: flex;
+  border: 1px solid #333a52;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg button {
+  background: #1a1f30;
+  color: var(--text);
+  border: none;
+  border-left: 1px solid #333a52;
+  padding: 7px 11px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.seg button:first-child {
+  border-left: none;
+}
+.seg button.on {
+  background: rgba(240, 162, 58, 0.22);
+  color: var(--accent);
   font-weight: 700;
 }
 .swatches {

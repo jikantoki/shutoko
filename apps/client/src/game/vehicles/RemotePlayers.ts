@@ -2,14 +2,17 @@
  * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
-import type { RemotePlayer } from '@shutoko/shared'
+import { sanitizeCarOptions, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
   createGlassMaterial,
   createLightsMaterial,
   disposeBodyMaterial,
+  FOG_COLORS,
+  HEAD_COLORS,
   leanAngle,
+  setGlassSmoke,
   setGlassTransparent,
   type CarGeometry,
 } from './CarFactory.ts'
@@ -43,6 +46,13 @@ interface Entry {
   heading: number
   /** バイクの傾き */
   lean: number
+  rearGlass: THREE.Mesh
+  rearGlassMat: THREE.MeshStandardMaterial
+  heads: THREE.Mesh
+  headsMat: THREE.MeshBasicMaterial
+  fog: THREE.Mesh
+  fogMat: THREE.MeshBasicMaterial
+  optsKey: string
 }
 
 export class RemotePlayers {
@@ -50,10 +60,28 @@ export class RemotePlayers {
   private entries = new Map<number, Entry>()
   private lightsMat = createLightsMaterial()
   private glassMat = createGlassMaterial(false)
+  private transparent = false
+  /** 夜の明るさ（ヘッドライトなど） */
+  private level = 1
   myId = -1
 
   setGlassTransparent(on: boolean): void {
+    this.transparent = on
     setGlassTransparent(this.glassMat, on)
+    for (const e of this.entries.values()) setGlassTransparent(e.rearGlassMat, on)
+  }
+
+  setNight(night: number): void {
+    this.level = 0.45 + 0.55 * night
+    this.lightsMat.color.setScalar(this.level)
+    for (const e of this.entries.values()) this.applyLampColors(e)
+  }
+
+  private applyLampColors(e: Entry): void {
+    const o = sanitizeCarOptions(e.target.opts)
+    e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(this.level)
+    e.fog.visible = o.fog !== 'off'
+    if (o.fog !== 'off') e.fogMat.color.copy(FOG_COLORS[o.fog]).multiplyScalar(this.level)
   }
 
   setList(list: RemotePlayer[], now: number): void {
@@ -70,11 +98,21 @@ export class RemotePlayers {
         const lights = new THREE.Mesh(geo.lights, this.lightsMat)
         const reverse = new THREE.Mesh(geo.reverse, this.lightsMat)
         reverse.visible = false
-        group.add(body, glass, lights, reverse)
+        const rearGlassMat = createGlassMaterial(this.transparent)
+        const rearGlass = new THREE.Mesh(geo.rearGlass, rearGlassMat)
+        rearGlass.renderOrder = 2
+        const headsMat = createLightsMaterial()
+        const heads = new THREE.Mesh(geo.heads, headsMat)
+        const fogMat = createLightsMaterial()
+        const fog = new THREE.Mesh(geo.fog, fogMat)
+        group.add(body, glass, rearGlass, lights, heads, fog, reverse)
         group.position.set(p.x, p.y, p.z)
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
-        e = { group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now, heading: p.h, lean: 0 }
+        e = {
+          group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
+          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, optsKey: '',
+        }
         this.entries.set(p.id, e)
       }
       // 車種が変わったら形を差し替える
@@ -84,10 +122,20 @@ export class RemotePlayers {
         e.glass.geometry = e.geo.glass
         e.lights.geometry = e.geo.lights
         e.reverse.geometry = e.geo.reverse
+        e.rearGlass.geometry = e.geo.rearGlass
+        e.heads.geometry = e.geo.heads
+        e.fog.geometry = e.geo.fog
         e.plateKey = ''
       }
       e.reverse.visible = p.v < -0.3
       e.target = p
+      // 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）
+      const optsKey = JSON.stringify(p.opts ?? null)
+      if (optsKey !== e.optsKey) {
+        e.optsKey = optsKey
+        setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts).smoke)
+        this.applyLampColors(e)
+      }
       e.seen = now
       e.mat.color.set(p.color || '#cccccc')
       const key = JSON.stringify(p.plate)
@@ -142,6 +190,9 @@ export class RemotePlayers {
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
         disposeBodyMaterial(e.mat)
+        e.rearGlassMat.dispose()
+        e.headsMat.dispose()
+        e.fogMat.dispose()
         this.entries.delete(id)
         continue
       }

@@ -52,9 +52,6 @@ export class Environment {
   private skyMat: THREE.ShaderMaterial
   private envNight: THREE.Texture
   private envDay: THREE.Texture
-  private signals: THREE.InstancedMesh | null = null
-  private signalPhase: Float32Array = new Float32Array(0)
-  private lastSignalUpdate = -1
 
   constructor(
     private scene: THREE.Scene,
@@ -122,7 +119,6 @@ export class Environment {
     scene.environment = this.envNight
     scene.environmentIntensity = 0.5
 
-    this.buildSignals(net)
   }
 
   /** 影を出すか（高画質のみ） */
@@ -177,26 +173,6 @@ export class Environment {
     return tex
   }
 
-  /** 信号機（OSM の信号の位置）。色はそれぞれ違うタイミングで切り替わる */
-  private buildSignals(net: RoadNetwork): void {
-    const pts = net.points.filter((p) => p.kind === 'traffic_signals')
-    if (pts.length === 0) return
-    const geo = new THREE.BoxGeometry(0.5, 0.5, 0.5)
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
-    const mesh = new THREE.InstancedMesh(geo, mat, pts.length)
-    const m = new THREE.Matrix4()
-    this.signalPhase = new Float32Array(pts.length)
-    pts.forEach((p, i) => {
-      m.makeTranslation(p.x, 5.4, p.z)
-      mesh.setMatrixAt(i, m)
-      mesh.setColorAt(i, new THREE.Color(0, 2, 1))
-      this.signalPhase[i] = (Math.sin(p.x * 12.9898 + p.z * 78.233) * 43758.5453) % 1
-    })
-    mesh.computeBoundingSphere()
-    this.signals = mesh
-    this.scene.add(mesh)
-  }
-
   update(camera: THREE.Camera, time: number, viewDistance: number, sky: SkyState, focus: THREE.Vector3): void {
     this.sky.position.copy(camera.position)
     const u = this.skyMat.uniforms
@@ -225,17 +201,5 @@ export class Environment {
     if (this.scene.environment !== env) this.scene.environment = env
     this.scene.environmentIntensity = 0.5 + 0.3 * sky.day
 
-    if (this.signals && time - this.lastSignalUpdate > 0.5) {
-      this.lastSignalUpdate = time
-      const c = new THREE.Color()
-      for (let i = 0; i < this.signalPhase.length; i++) {
-        const t = (time / 60 + Math.abs(this.signalPhase[i])) % 1
-        if (t < 0.45) c.setRGB(0.1, 2.2, 1.4) // 青
-        else if (t < 0.5) c.setRGB(2.6, 1.6, 0.1) // 黄
-        else c.setRGB(2.8, 0.15, 0.1) // 赤
-        this.signals.setColorAt(i, c)
-      }
-      this.signals.instanceColor!.needsUpdate = true
-    }
   }
 }

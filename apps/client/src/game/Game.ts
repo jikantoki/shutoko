@@ -7,12 +7,24 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { LANE_WIDTH, RoadNetwork, rateFromDayMinutes, sanitizePlate, type NetworkData, type PlayerState } from '@shutoko/shared'
+import {
+  RoadNetwork,
+  rateFromDayMinutes,
+  sanitizeCarOptions,
+  sanitizePlate,
+  signalState,
+  type Edge,
+  type NetworkData,
+  type PlayerState,
+} from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
+import { BuildingCollider } from './world/BuildingCollider.ts'
+import { Signals } from './world/Signals.ts'
+import { GuideSigns } from './world/GuideSigns.ts'
 import { setBodyEnvMap } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
@@ -42,6 +54,14 @@ export class Game {
   private net!: RoadNetwork
   private index!: RoadIndex
   private roads!: RoadBuilder
+  /** 一般道の信号機（MOB と同じタイミングで変わる） */
+  private signals!: Signals
+  /** 案内標識（青・緑） */
+  private guideSigns!: GuideSigns
+  /** 信号無視・一時不停止の検知用（今いる一般道のエッジと、停止線の手前の最低速度） */
+  private lastGround: { edge: Edge; minV: number; s: number } | null = null
+  /** 建物の当たり判定 */
+  private buildingCollider!: BuildingCollider
   /** 車のボディに映る景色 */
   private reflection: CarReflection | null = null
   private reflectPos = new THREE.Vector3()
@@ -132,13 +152,26 @@ export class Game {
     this.buildings = new Buildings(`${DATA}/bldg`)
     await this.buildings.init()
     this.scene.add(this.buildings.root)
+    this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
 
     this.traffic = new TrafficRenderer(this.net)
     this.scene.add(this.traffic.root, this.remotes.root)
+    this.signals = new Signals(this.net)
+    this.scene.add(this.signals.root)
+    this.guideSigns = new GuideSigns(this.net)
+    this.scene.add(this.guideSigns.root)
 
     settings.plate = sanitizePlate(settings.plate)
-    this.player = new PlayerCar(this.index, this.roads.layout, settings.carModel, settings.carColor, settings.plate)
+    this.player = new PlayerCar(
+      this.index,
+      this.roads.layout,
+      settings.carModel,
+      settings.carColor,
+      settings.plate,
+      sanitizeCarOptions(settings.carOptions),
+    )
     this.scene.add(this.player.object)
+    this.player.buildings = this.buildingCollider
     this.spawn()
 
     ui.mapLive = () => ({
@@ -171,6 +204,53 @@ export class Game {
     ;(globalThis as { __game?: Game }).__game = this
     this.loop()
   }
+
+  /**
+   * 信号無視・一時不停止の検知。
+   * 一般道のエッジの終点（交差点）を前向きに通り抜けたときに、その瞬間の信号が赤なら信号無視、
+   * 一時停止の交差点で停止線の手前 15m の間に一度も止まらなかった（時速5km以上のまま）なら一時不停止。
+   */
+  private checkSignals(simTime: number): void {
+    const hit = this.player.hit
+    let edge: Edge | null = null
+    let s = 0
+    if (hit && hit.edge.sim && hit.edge.kind !== 'motorway') {
+      const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
+      edge = hit.edge
+      s = hit.s
+      if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
+        edge = this.net.allEdges[edge.reverseId]
+        s = edge.length - s
+      } else if (along < 0) {
+        edge = null
+      }
+    }
+    const prev = this.lastGround
+    if (prev && edge !== prev.edge) {
+      // 前のエッジの終点を通り抜けた（終点の近くから、つながっている先へ）
+      const passedEnd = prev.edge.length - prev.s < 12 && (!edge || prev.edge.next.includes(edge.id))
+      if (passedEnd && Math.abs(this.player.speed) > 1) {
+        if (prev.edge.signal >= 0 && signalState(prev.edge, simTime) === 2) this.addViolation('信号無視')
+        else if (prev.edge.stopSign && prev.minV > 1.4) this.addViolation('一時不停止')
+      }
+    }
+    if (edge) {
+      const same = prev && prev.edge === edge
+      const remain = edge.length - s
+      const minV = same ? prev.minV : Infinity
+      this.lastGround = { edge, s, minV: remain < 15 ? Math.min(minV, Math.abs(this.player.speed)) : minV }
+    } else {
+      this.lastGround = null
+    }
+  }
+
+  private addViolation(kind: string): void {
+    hud.violations++
+    hud.violationText = kind
+    this.violationUntil = this.time + 3
+  }
+
+  private violationUntil = 0
 
   /**
    * 地図でクリックした (x, z) の近くにある道路を探す（半径 300m 以内で一番近いもの）。
@@ -247,7 +327,7 @@ export class Game {
     this.conn?.close()
     const url = settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor)
+      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
       : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
     conn.onPlayers = (list) => {
@@ -290,7 +370,9 @@ export class Game {
       this.player.setModel(settings.carModel)
       this.player.setPlate(settings.plate)
       this.player.setColor(settings.carColor)
-      this.conn?.sendPlate(settings.playerName, settings.carModel, settings.plate, settings.carColor)
+      settings.carOptions = sanitizeCarOptions(settings.carOptions)
+      this.player.setOptions(settings.carOptions)
+      this.conn?.sendPlate(settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
     } else if (what === 'traffic') {
       this.conn?.setTrafficCount(settings.offlineTraffic)
     }
@@ -370,6 +452,8 @@ export class Game {
       this.lastStream = this.time
       this.roads.update(p.x, p.z, this.quality.roadRadius)
       this.buildings.update(p.x, p.z, this.quality.buildingRadius, this.quality.lod2Radius)
+      this.buildingCollider.update(p.x, p.z)
+      this.guideSigns.update(p.x, p.z)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)
@@ -383,9 +467,19 @@ export class Game {
       if (hit && hit.edge.sim) {
         // 先頭の位置（車の長さの半分だけ前）と、車線の番号（小数）
         const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
-        st.e = hit.edge.id
-        st.s = hit.s + 2.35 * Math.sign(along || 1)
-        st.l = hit.lateral / LANE_WIDTH + (hit.edge.lanes - 1) / 2
+        let edge = hit.edge
+        let s = hit.s
+        let lateral = hit.lateral
+        // 対面通行の道路を逆向きに走っているときは、逆向きのエッジの上にいることにする
+        if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
+          edge = this.net.allEdges[edge.reverseId]
+          s = edge.length - s
+          lateral = -lateral
+        }
+        const forward = edge === hit.edge ? Math.sign(along || 1) : 1
+        st.e = edge.id
+        st.s = s + 2.35 * forward
+        st.l = RoadNetwork.lanePosOf(edge, lateral)
       }
       this.conn.sendState(st)
     }
@@ -396,6 +490,8 @@ export class Game {
     this.roads.setNight(sky.night)
     this.traffic.setNight(sky.night)
     this.player.setNight(sky.night)
+    this.remotes.setNight(sky.night)
+    this.guideSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
     if (this.bloom) {
       // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
@@ -405,6 +501,9 @@ export class Game {
 
     this.updateCamera(dt)
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
+    const simTime = this.traffic.simTime(this.time)
+    this.signals.update(simTime)
+    this.checkSignals(simTime)
     this.junctions.update(this.camera)
 
     // ミニマップ（1秒に15回）
@@ -517,6 +616,7 @@ export class Game {
     if (over && !hud.overSpeed && now - this.overSince > 2) hud.violations++
     if (!over && hud.overSpeed) this.overSince = now
     hud.overSpeed = over
+    if (hud.violationText && this.time > this.violationUntil) hud.violationText = ''
   }
 
   dispose(): void {

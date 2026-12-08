@@ -29,6 +29,7 @@ ENV PORT=8787 \
     STATIC_DIR=/app/apps/client/dist \
     DATA_DIR=/app/apps/client/dist/data \
     TRAFFIC_COUNT=2500 \
+    GROUND_TRAFFIC=3000 \
     START_HOUR=17 \
     DAY_MINUTES=20
 WORKDIR /app/apps/server

@@ -6,7 +6,7 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, type CarModel, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -16,7 +16,7 @@ export interface Connection {
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
   sendState(s: PlayerState): void
-  sendPlate(name: string, model: CarModel, plate: Plate, color: string): void
+  sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void
   setTrafficCount(n: number): void
   close(): void
 }
@@ -37,6 +37,7 @@ export class RemoteConnection implements Connection {
     private model: CarModel,
     private plate: Plate,
     private color: string,
+    private opts: CarOptions,
   ) {
     this.open()
   }
@@ -48,7 +49,9 @@ export class RemoteConnection implements Connection {
     this.ws = ws
     ws.onopen = () => {
       this.retry = 0
-      ws.send(JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color }))
+      ws.send(
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts }),
+      )
     }
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
@@ -73,12 +76,13 @@ export class RemoteConnection implements Connection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'state', s }))
   }
 
-  sendPlate(name: string, model: CarModel, plate: Plate, color: string): void {
+  sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void {
     this.name = name
     this.model = model
     this.plate = plate
     this.color = color
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, model, plate, color }))
+    this.opts = opts
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, model, plate, color, opts }))
   }
 
   setTrafficCount(): void {

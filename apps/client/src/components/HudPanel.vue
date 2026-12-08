@@ -15,6 +15,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <div class="limit-row">
       <span v-if="hud.limit" class="limit">{{ hud.limit }}</span>
       <span v-if="hud.overSpeed" class="warn">速度超過</span>
+      <span v-else-if="hud.violationText" class="warn">{{ hud.violationText }}</span>
       <span class="viol">違反 {{ hud.violations }} 件</span>
     </div>
   </div>

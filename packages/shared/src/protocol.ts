@@ -27,6 +27,45 @@ export function sanitizeModel(m: unknown): CarModel {
   return (CAR_MODELS as readonly string[]).includes(String(m)) ? (m as CarModel) : 'sedan'
 }
 
+/** フォグランプ（なし・黄色・白）とヘッドライトの色（白・ハロゲン・黄色） */
+export const FOG_LAMPS = ['off', 'yellow', 'white'] as const
+export const HEADLIGHTS = ['white', 'halogen', 'yellow'] as const
+export type FogLamp = (typeof FOG_LAMPS)[number]
+export type Headlight = (typeof HEADLIGHTS)[number]
+
+/** 車の装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
+export interface CarOptions {
+  smoke: boolean
+  fog: FogLamp
+  head: Headlight
+}
+
+export const DEFAULT_CAR_OPTIONS: CarOptions = { smoke: false, fog: 'off', head: 'white' }
+
+export function sanitizeCarOptions(o: unknown): CarOptions {
+  const v = (o ?? {}) as Partial<CarOptions>
+  return {
+    smoke: v.smoke === true,
+    fog: (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
+    head: (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
+  }
+}
+
+/** MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備） */
+export function mobCarOptions(id: number): CarOptions {
+  let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
+  const r = () => {
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0
+    return (h % 10000) / 10000
+  }
+  const smoke = r() < 0.45
+  const f = r()
+  const fog: FogLamp = f < 0.68 ? 'off' : f < 0.82 ? 'yellow' : 'white'
+  const k = r()
+  const head: Headlight = k < 0.5 ? 'white' : k < 0.88 ? 'halogen' : 'yellow'
+  return { smoke, fog, head }
+}
+
 export interface RemotePlayer extends PlayerState {
   id: number
   /** 車種 */
@@ -35,6 +74,8 @@ export interface RemotePlayer extends PlayerState {
   name: string
   plate: Plate
   color: string
+  /** 装備（古いクライアントからは届かないことがある） */
+  opts?: CarOptions
 }
 
 /** プレイヤー名を整える（長さ・空白・制御文字） */
@@ -48,8 +89,8 @@ export function sanitizeName(name: unknown): string {
 
 /** クライアント → サーバー */
 export type ClientMessage =
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string }
-  | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
+  | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
 
 /**

@@ -6,9 +6,12 @@
  * - 車線変更は「得をするなら移る」簡易版 MOBIL。空いていれば左車線に戻る
  * - 合流・車線減少では、合流点に近い車を先に行かせる（ファスナー合流）→ ここで自然に渋滞が起きる
  *
+ * 一般道（mode: 'ground'）では、交差点でランダムに曲がり、赤信号と一時停止で止まる。
+ * 首都高と一般道は別々の TrafficSim で動かし、送るときに encodeSims で1つにまとめる。
+ *
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
-import type { Edge, RoadNetwork } from './network.ts'
+import { signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
   name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike'
@@ -55,6 +58,12 @@ export interface Vehicle {
   a: number
   /** プレイヤーの車（シミュレーションでは動かさず、MOB が避ける対象としてだけ使う） */
   ghost?: boolean
+  /** 赤信号・一時停止で止まろうとしている（ほかの車はこの車に譲らない） */
+  held?: boolean
+  /** 一時停止を済ませた */
+  stopped?: boolean
+  /** 信号でもないのに止まったままの時間（一般道で動けなくなった車を片付ける） */
+  stuck?: number
 }
 
 /** MOB に「ここに車がいる」と知らせるプレイヤーの位置 */
@@ -71,6 +80,10 @@ export interface TrafficOptions {
   /** 走らせる台数 */
   count: number
   seed?: number
+  /** motorway = 首都高（既定）、ground = 一般道 */
+  mode?: 'motorway' | 'ground'
+  /** 車の番号の始まり（首都高と一般道で番号が重ならないように） */
+  idBase?: number
 }
 
 // IDM のパラメータ
@@ -103,6 +116,8 @@ function makeRng(seed: number): () => number {
 }
 
 const laneKey = (edge: number, lane: number) => edge * 8 + lane
+/** 停止線（交差点の手前 m） */
+const STOP_LINE = 4
 
 export class TrafficSim {
   readonly net: RoadNetwork
@@ -117,13 +132,28 @@ export class TrafficSim {
   private approach = new Map<number, Vehicle[]>()
   private typeTable: number[] = []
   private ghosts: Vehicle[] = []
+  readonly mode: 'motorway' | 'ground'
+  /** 走るエッジ */
+  private pool: Edge[]
+  /** 一般道: 長さの累積（どこからでも出てくる） */
+  private poolWeights: number[] = []
+  private poolTotal = 0
 
   constructor(net: RoadNetwork, opts: TrafficOptions) {
     this.net = net
-    this.rng = makeRng(opts.seed ?? 12345)
-    // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
-    this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
-    if (this.entries.length === 0) this.entries = net.simEdges
+    this.mode = opts.mode ?? 'motorway'
+    this.nextId = opts.idBase ?? 1
+    this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : 0))
+    this.pool = this.mode === 'ground' ? net.groundEdges : net.simEdges
+    if (this.mode === 'ground') {
+      // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
+      this.entries = this.pool
+      for (const e of this.pool) this.poolWeights.push((this.poolTotal += e.length * e.simLanes))
+    } else {
+      // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
+      this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
+      if (this.entries.length === 0) this.entries = net.simEdges
+    }
     VEHICLE_TYPES.forEach((t, i) => {
       for (let k = 0; k < t.weight; k++) this.typeTable.push(i)
     })
@@ -161,14 +191,16 @@ export class TrafficSim {
   setGhosts(list: Ghost[]): void {
     this.ghosts = []
     for (const g of list) {
-      const e = this.net.edges[g.edge]
+      const e = this.net.allEdges[g.edge]
       if (!e || !e.sim || !Number.isFinite(g.s)) continue
-      const lp = Math.max(0, Math.min(e.lanes - 1, g.lanePos))
+      // 自分の受け持ち（首都高・一般道）のエッジだけ
+      if ((e.kind === 'motorway') !== (this.mode === 'motorway')) continue
+      const lp = Math.max(0, Math.min(e.simLanes - 1, g.lanePos))
       const lanes = new Set([Math.round(lp)])
       const frac = lp - Math.floor(lp)
       if (frac > 0.25 && frac < 0.75) {
         lanes.add(Math.floor(lp))
-        lanes.add(Math.min(e.lanes - 1, Math.ceil(lp)))
+        lanes.add(Math.min(e.simLanes - 1, Math.ceil(lp)))
       }
       for (const lane of lanes) {
         this.ghosts.push({
@@ -181,20 +213,20 @@ export class TrafficSim {
 
   /** 最初に全体へばらまく */
   private scatter(): void {
-    const edges = this.net.simEdges
+    const edges = this.pool
     if (edges.length === 0) return
     let total = 0
-    const weights = edges.map((e) => (total += e.length * e.lanes))
+    const weights = edges.map((e) => (total += e.length * e.simLanes))
     for (const v of this.vehicles) {
       const r = this.rng() * total
       let i = 0
       while (weights[i] < r) i++
       const e = edges[i]
       v.edge = e.id
-      v.lane = Math.floor(this.rng() * e.lanes)
+      v.lane = Math.floor(this.rng() * e.simLanes)
       v.lanePos = v.lane
       v.s = this.rng() * e.length
-      v.v = (e.limit / 3.6) * 0.8
+      v.v = this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
       v.next = this.chooseNext(e)
       v.active = true
     }
@@ -212,9 +244,25 @@ export class TrafficSim {
     const n = e.next
     if (n.length === 0) return -1
     if (n.length === 1) return n[0]
+    if (this.mode === 'ground') {
+      // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない
+      const m = e.pointCount - 1
+      const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      let total = 0
+      const w = n.map((id) => {
+        const c = this.net.allEdges[id]
+        const a1 = Math.atan2(c.zs[1] - c.zs[0], c.xs[1] - c.xs[0])
+        const straight = Math.cos(a1 - a0) > 0.85
+        const minor = c.kind === 'tertiary' && e.kind !== 'tertiary'
+        return (total += (straight ? 5 : 1) * (minor ? 0.4 : 1))
+      })
+      const r = this.rng() * total
+      for (let i = 0; i < n.length; i++) if (w[i] >= r) return n[i]
+      return n[n.length - 1]
+    }
     // 本線を優先、ランプ（出口・JCT）は少なめ
     let total = 0
-    const w = n.map((id) => (total += this.net.edges[id].link && !e.link ? 1 : 3))
+    const w = n.map((id) => (total += this.net.allEdges[id].link && !e.link ? 1 : 3))
     const r = this.rng() * total
     for (let i = 0; i < n.length; i++) if (w[i] >= r) return n[i]
     return n[n.length - 1]
@@ -241,13 +289,13 @@ export class TrafficSim {
   /** 合流点に向かっている車を、合流先の車線ごとに集める */
   private buildApproach(): void {
     for (const list of this.approach.values()) list.length = 0
-    const edges = this.net.edges
+    const edges = this.net.allEdges
     for (const v of this.vehicles) {
-      if (!v.active || v.next < 0) continue
+      if (!v.active || v.next < 0 || v.held) continue
       const e = edges[v.edge]
       if (e.length - v.s > 100) continue
       const ne = edges[v.next]
-      const k = laneKey(ne.id, Math.min(v.lane, ne.lanes - 1))
+      const k = laneKey(ne.id, Math.min(v.lane, ne.simLanes - 1))
       let list = this.approach.get(k)
       if (!list) this.approach.set(k, (list = []))
       list.push(v)
@@ -258,23 +306,50 @@ export class TrafficSim {
   }
 
   private desiredSpeed(v: Vehicle, e: Edge): number {
-    return (e.limit / 3.6) * v.desire * (this.slow.get(e.id) ?? 1)
+    // 一般道は飛ばしすぎない（制限速度の 1.1 倍まで）
+    const desire = this.mode === 'ground' ? Math.min(v.desire, 1.1) : v.desire
+    return (e.limit / 3.6) * desire * (this.slow.get(e.id) ?? 1)
   }
 
   /** 前の車までの距離と速度差 */
   private leader(v: Vehicle, list: Vehicle[], idx: number, e: Edge): [number, number] {
     let gap = NO_GAP
     let dv = 0
+    // 一般道: 赤信号・黄信号（止まれるとき）・一時停止は、停止線に止まっている車があるとみなす
+    v.held = false
+    if (this.mode === 'ground') {
+      const remain = e.length - v.s
+      const toLine = remain - STOP_LINE
+      if (toLine > -1 && toLine < 80) {
+        let hold = false
+        if (e.signal >= 0) {
+          const st = signalState(e, this.time)
+          hold = st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5))
+        } else if (e.stopSign && !v.stopped) {
+          hold = true
+          if (toLine < 3 && v.v < 0.4) v.stopped = true
+        }
+        if (hold) {
+          v.held = true
+          gap = Math.max(0.1, toLine) + IDM_S0
+          dv = v.v
+        }
+      }
+    }
     const ahead = list[idx + 1]
     if (ahead) {
-      gap = ahead.s - VEHICLE_TYPES[ahead.type].length - v.s
-      dv = v.v - ahead.v
+      const g = ahead.s - VEHICLE_TYPES[ahead.type].length - v.s
+      if (g < gap) {
+        gap = g
+        dv = v.v - ahead.v
+      }
       return [gap, dv]
     }
+    if (v.held) return [gap, dv]
     const remain = e.length - v.s
     if (v.next >= 0) {
-      const ne = this.net.edges[v.next]
-      const nl = Math.min(v.lane, ne.lanes - 1)
+      const ne = this.net.allEdges[v.next]
+      const nl = Math.min(v.lane, ne.simLanes - 1)
       const nlist = this.lanesMap.get(laneKey(ne.id, nl))
       if (nlist && nlist.length > 0) {
         const lead = nlist[0]
@@ -288,7 +363,7 @@ export class TrafficSim {
         if (i > 0) {
           const p = alist[i - 1]
           if (p.edge !== v.edge || p.lane !== v.lane) {
-            const pRemain = this.net.edges[p.edge].length - p.s
+            const pRemain = this.net.allEdges[p.edge].length - p.s
             const g = remain - pRemain - VEHICLE_TYPES[p.type].length
             if (g < gap) {
               gap = g
@@ -314,25 +389,45 @@ export class TrafficSim {
   }
 
   private spawn(v: Vehicle): boolean {
-    const e = this.entries[Math.floor(this.rng() * this.entries.length)]
-    const lane = Math.floor(this.rng() * e.lanes)
+    let e = this.entries[Math.floor(this.rng() * this.entries.length)]
+    let s0 = 0
+    if (this.mode === 'ground') {
+      const r = this.rng() * this.poolTotal
+      let lo = 0, hi = this.poolWeights.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (this.poolWeights[mid] < r) lo = mid + 1
+        else hi = mid
+      }
+      e = this.pool[lo]
+      s0 = this.rng() * e.length * 0.5
+    }
+    const lane = Math.floor(this.rng() * e.simLanes)
     const list = this.lanesMap.get(laneKey(e.id, lane))
-    if (list && list.length > 0 && list[0].s - VEHICLE_TYPES[list[0].type].length < 12) return false
+    if (list) {
+      for (const o of list) {
+        if (Math.abs(o.s - s0) < 14 + VEHICLE_TYPES[o.type].length) return false
+      }
+    }
     v.edge = e.id
     v.lane = lane
     v.lanePos = lane
-    v.s = 0
-    v.v = (e.limit / 3.6) * 0.7
+    v.s = s0
+    v.stopped = false
+    v.held = false
+    v.v = this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
     v.next = this.chooseNext(e)
     v.active = true
     v.cooldown = 2
-    if (list) list.unshift(v)
-    else this.lanesMap.set(laneKey(e.id, lane), [v])
+    if (list) {
+      list.push(v)
+      list.sort((a, b) => a.s - b.s)
+    } else this.lanesMap.set(laneKey(e.id, lane), [v])
     return true
   }
 
   step(dt: number): void {
-    const edges = this.net.edges
+    const edges = this.net.allEdges
     this.buildLanes()
     // 出口から出た車を入口から出し直す（1回の更新で多すぎないように）
     let spawned = 0
@@ -353,14 +448,14 @@ export class TrafficSim {
         let a = idm(v.v, this.desiredSpeed(v, e), gap, dv)
 
         // 2) 車線変更（簡易MOBIL）
-        if (v.cooldown <= 0 && e.lanes > 1 && e.length - v.s > 60) {
+        if (v.cooldown <= 0 && e.simLanes > 1 && e.length - v.s > 60) {
           v.cooldown = 0.6 + this.rng() * 0.6
           const v0 = this.desiredSpeed(v, e)
           let best = 0
           let bestLane = -1
           let bestAcc = a
           for (const nl of [v.lane - 1, v.lane + 1]) {
-            if (nl < 0 || nl >= e.lanes) continue
+            if (nl < 0 || nl >= e.simLanes) continue
             const [ahead, behind] = this.neighbors(this.lanesMap.get(laneKey(e.id, nl)), v.s)
             const myLen = VEHICLE_TYPES[v.type].length
             const gapAhead = ahead ? ahead.s - VEHICLE_TYPES[ahead.type].length - v.s : NO_GAP
@@ -393,6 +488,15 @@ export class TrafficSim {
       const a = Math.max(-MAX_DECEL, v.a)
       v.braking = a < -1.2
       v.v = Math.max(0, v.v + a * dt)
+      // 一般道で、交差点の譲り合いなどで動けなくなった車は、しばらくしたら別の場所から出し直す
+      if (this.mode === 'ground') {
+        v.stuck = !v.held && v.v < 0.3 ? (v.stuck ?? 0) + dt : 0
+        if (v.stuck > 40) {
+          v.active = false
+          v.stuck = 0
+          continue
+        }
+      }
       v.s += v.v * dt
       // 見た目の車線位置を少しずつ寄せる
       const d = v.lane - v.lanePos
@@ -408,9 +512,10 @@ export class TrafficSim {
         v.s -= e.length
         e = edges[v.next]
         v.edge = e.id
-        v.lane = Math.min(v.lane, e.lanes - 1)
-        v.lanePos = Math.min(v.lanePos, e.lanes - 1)
+        v.lane = Math.min(v.lane, e.simLanes - 1)
+        v.lanePos = Math.min(v.lanePos, e.simLanes - 1)
         v.next = this.chooseNext(e)
+        v.stopped = false
       }
     }
     this.time += dt
@@ -421,18 +526,27 @@ export class TrafficSim {
    * 送信用のバイナリにまとめる。visible を渡すと、そのエッジ上の車だけを入れる。
    */
   encode(visible?: Uint8Array): ArrayBuffer {
-    let n = 0
-    for (const v of this.vehicles) if (v.active && (!visible || visible[v.edge])) n++
-    const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
-    const dv = new DataView(buf)
-    dv.setUint8(0, MSG_TRAFFIC)
-    dv.setUint8(1, 1)
-    dv.setUint16(2, n, true)
-    dv.setUint32(4, this.tick, true)
-    dv.setFloat32(8, this.time, true)
-    let o = SNAPSHOT_HEADER
-    for (const v of this.vehicles) {
-      if (!v.active || (visible && !visible[v.edge])) continue
+    return encodeSims([this], visible)
+  }
+}
+
+/** 首都高と一般道など、複数のシミュレーションの車を1つのバイナリにまとめる */
+export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffer {
+  let n = 0
+  for (const sim of sims) for (const v of sim.vehicles) if (v.active && (!visible || visible[v.edge])) n++
+  n = Math.min(n, 65535)
+  const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
+  const dv = new DataView(buf)
+  dv.setUint8(0, MSG_TRAFFIC)
+  dv.setUint8(1, 1)
+  dv.setUint16(2, n, true)
+  dv.setUint32(4, sims[0]?.tick ?? 0, true)
+  dv.setFloat32(8, sims[0]?.time ?? 0, true)
+  let o = SNAPSHOT_HEADER
+  let k = 0
+  for (const sim of sims) {
+    for (const v of sim.vehicles) {
+      if (!v.active || (visible && !visible[v.edge]) || k >= n) continue
       dv.setUint32(o, v.id, true)
       dv.setUint16(o + 4, v.edge, true)
       dv.setUint16(o + 6, v.next < 0 ? 0xffff : v.next, true)
@@ -441,9 +555,10 @@ export class TrafficSim {
       dv.setUint8(o + 14, Math.min(255, Math.round(v.lanePos * 32)))
       dv.setUint8(o + 15, v.type | (v.braking ? 0x80 : 0))
       o += SNAPSHOT_RECORD
+      k++
     }
-    return buf
   }
+  return buf
 }
 
 // ---- 通信フォーマット（交通） ----
@@ -499,11 +614,22 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
   return snap
 }
 
-/** 指定位置から半径 radius に入るエッジに 1 を立てる */
-export function visibleEdges(net: RoadNetwork, x: number, z: number, radius: number, out?: Uint8Array): Uint8Array {
-  const vis = out ?? new Uint8Array(net.edges.length)
-  for (const e of net.edges) {
-    vis[e.id] = Math.hypot(e.cx - x, e.cz - z) - e.radius < radius ? 1 : 0
+/**
+ * 指定位置から半径 radius に入るエッジに 1 を立てる。
+ * 一般道は車が多いので、groundRadius（既定 800m）までにして送る量を減らす
+ */
+export function visibleEdges(
+  net: RoadNetwork,
+  x: number,
+  z: number,
+  radius: number,
+  out?: Uint8Array,
+  groundRadius = 800,
+): Uint8Array {
+  const vis = out ?? new Uint8Array(net.allEdges.length)
+  for (const e of net.allEdges) {
+    const r = e.kind === 'motorway' ? radius : groundRadius
+    vis[e.id] = Math.hypot(e.cx - x, e.cz - z) - e.radius < r ? 1 : 0
   }
   return vis
 }

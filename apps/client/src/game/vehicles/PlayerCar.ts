@@ -10,9 +10,10 @@
  *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる
  */
 import * as THREE from 'three'
-import type { CarModel, Edge, Plate } from '@shutoko/shared'
+import type { CarModel, CarOptions, Edge, Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
 import type { RoadLayout } from '../world/RoadLayout.ts'
+import type { BuildingCollider } from '../world/BuildingCollider.ts'
 import {
   PLAYER_CARS,
   WHEELBASE,
@@ -21,6 +22,9 @@ import {
   createGlassMaterial,
   leanAngle,
   createLightsMaterial,
+  FOG_COLORS,
+  HEAD_COLORS,
+  setGlassSmoke,
   setGlassTransparent,
   type CarGeometry,
 } from './CarFactory.ts'
@@ -39,6 +43,7 @@ export interface Obstacle {
 }
 
 const GRAVITY = 9.8
+const EMPTY: number[] = []
 
 export class PlayerCar {
   readonly object = new THREE.Group()
@@ -57,6 +62,8 @@ export class PlayerCar {
   hit: RoadHit | null = null
   braking = false
   crashed = 0
+  /** 建物の当たり判定（読み込み前は null） */
+  buildings: BuildingCollider | null = null
   private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
@@ -73,6 +80,15 @@ export class PlayerCar {
   private lastLateral = 0
   private headlight: THREE.SpotLight
   private glassMat: THREE.MeshStandardMaterial
+  /** 後ろのガラス（スモーク用に別のマテリアル） */
+  private rearGlass: THREE.Mesh
+  private rearGlassMat: THREE.MeshStandardMaterial
+  /** ヘッドライト・フォグランプ（色を変えられる） */
+  private heads: THREE.Mesh
+  private headsMat: THREE.MeshBasicMaterial
+  private fog: THREE.Mesh
+  private fogMat: THREE.MeshBasicMaterial
+  private opts: CarOptions
   private geo: CarGeometry
 
   constructor(
@@ -81,8 +97,10 @@ export class PlayerCar {
     model: CarModel,
     color: string,
     plate: Plate,
+    opts: CarOptions,
   ) {
     this.model = model
+    this.opts = opts
     this.plate = plate
     this.geo = buildCarModel(model)
     this.glassMat = createGlassMaterial(false)
@@ -97,7 +115,14 @@ export class PlayerCar {
     this.lights = new THREE.Mesh(this.geo.lights, this.lightsMat)
     this.reverseLamp = new THREE.Mesh(this.geo.reverse, createLightsMaterial())
     this.reverseLamp.visible = false
-    this.object.add(this.body, this.glass, this.lights, this.reverseLamp)
+    this.rearGlassMat = createGlassMaterial(false)
+    this.rearGlass = new THREE.Mesh(this.geo.rearGlass, this.rearGlassMat)
+    this.rearGlass.renderOrder = 2
+    this.headsMat = createLightsMaterial()
+    this.heads = new THREE.Mesh(this.geo.heads, this.headsMat)
+    this.fogMat = createLightsMaterial()
+    this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
+    this.object.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
     head.position.set(this.geo.length / 2 - 0.1, this.geo.leans ? 1.0 : 0.8, 0)
@@ -105,6 +130,7 @@ export class PlayerCar {
     this.object.add(head, head.target)
     this.headlight = head
     this.setPlate(plate)
+    this.setOptions(opts)
   }
 
   /** 車種を変える（形・性能・ナンバーの位置） */
@@ -116,6 +142,9 @@ export class PlayerCar {
     this.glass.geometry = this.geo.glass
     this.lights.geometry = this.geo.lights
     this.reverseLamp.geometry = this.geo.reverse
+    this.rearGlass.geometry = this.geo.rearGlass
+    this.heads.geometry = this.geo.heads
+    this.fog.geometry = this.geo.fog
     this.headlight.position.x = this.geo.length / 2 - 0.1
     this.headlight.position.y = this.geo.leans ? 1.0 : 0.8
     this.roll = 0
@@ -127,6 +156,7 @@ export class PlayerCar {
     // visible を切り替えるとシェーダーの作り直しでカクつくので、明るさだけ変える
     this.headlight.intensity = 60 * night
     this.lightLevel = 0.45 + 0.55 * night
+    this.updateLampColors()
   }
 
   private lightLevel = 1
@@ -134,6 +164,24 @@ export class PlayerCar {
   /** 高画質ではガラスを透明度20%に */
   setGlassTransparent(on: boolean): void {
     setGlassTransparent(this.glassMat, on)
+    setGlassTransparent(this.rearGlassMat, on)
+  }
+
+  /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）を変える */
+  setOptions(opts: CarOptions): void {
+    this.opts = opts
+    setGlassSmoke(this.rearGlassMat, opts.smoke)
+    this.fog.visible = opts.fog !== 'off'
+    // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）
+    const c = HEAD_COLORS[opts.head]
+    const m = Math.max(c.r, c.g, c.b)
+    this.headlight.color.setRGB(c.r / m, c.g / m, c.b / m)
+    this.updateLampColors()
+  }
+
+  private updateLampColors(): void {
+    this.headsMat.color.copy(HEAD_COLORS[this.opts.head]).multiplyScalar(this.lightLevel)
+    if (this.opts.fog !== 'off') this.fogMat.color.copy(FOG_COLORS[this.opts.fog]).multiplyScalar(this.lightLevel)
   }
 
   setColor(color: string): void {
@@ -339,8 +387,7 @@ export class PlayerCar {
       for (const [a, b] of [[hl, -hw], [hl, hw], [0, -hw], [0, hw], [-hl, -hw], [-hl, hw]] as const) {
         const cx = p.x + fx * a + rx * b
         const cz = p.z + fz * a + rz * b
-        const list = net.segmentsAt(cx, cz)
-        if (!list) continue
+        const list = net.segmentsAt(cx, cz) ?? EMPTY
         let best = 0, bx = 0, bz = 0
         for (let k = 0; k < list.length; k += 2) {
           const e = this.layoutEdge(list[k])
@@ -377,6 +424,15 @@ export class PlayerCar {
               bx = nx * dir
               bz = nz * dir
             }
+          }
+        }
+        // 建物（道路の上にいる角は見ない。データのずれで建物が道路にはみ出していても走れるように）
+        if (this.buildings && !this.index.query(cx, cz, p.y, 2.5, 0)) {
+          const hit = this.buildings.test(cx, cz, p.y)
+          if (hit && hit.depth + 0.05 > best) {
+            best = hit.depth + 0.05
+            bx = hit.nx
+            bz = hit.nz
           }
         }
         if (best > 0) {

@@ -37,6 +37,8 @@ export interface EdgeData {
   tunnel: boolean
   name?: string
   ref?: string
+  /** 行き先（OSM の destination。案内標識に使う） */
+  dest?: string
   /** この先に進めるエッジ（一方通行の高速道路のみ） */
   next: number[]
 }
@@ -72,6 +74,8 @@ export class Edge {
   readonly tunnel: boolean
   readonly name: string
   readonly ref: string
+  /** 行き先（案内標識用。なければ空） */
+  readonly dest: string
   readonly next: number[]
   /** 前から入ってくるエッジ（シミュレーション用） */
   readonly prev: number[] = []
@@ -86,8 +90,18 @@ export class Edge {
   readonly cx: number
   readonly cz: number
   readonly radius: number
-  /** 交通シミュレーションの対象か（一方通行の高速道路・ランプ） */
-  readonly sim: boolean
+  /** 交通シミュレーションの対象か（一方通行の高速道路・ランプ、MOB が走る一般道） */
+  sim: boolean
+  /** 対面通行の道路を逆向きにたどるための「逆向きのエッジ」なら、元のエッジの番号（それ以外は -1） */
+  reverseOf = -1
+  /** 対面通行の道路なら、逆向きのエッジの番号（それ以外は -1） */
+  reverseId = -1
+  /** 終点の信号（-1 = なし、0 / 1 = どちらの向きの青に従うか） */
+  signal = -1
+  /** 信号の周期のずれ（秒） */
+  signalOffset = 0
+  /** 終点で一時停止 */
+  stopSign = false
 
   constructor(d: EdgeData) {
     this.id = d.id
@@ -103,6 +117,7 @@ export class Edge {
     this.tunnel = d.tunnel
     this.name = d.name ?? ''
     this.ref = d.ref ?? ''
+    this.dest = d.dest ?? ''
     this.next = d.next
     const n = d.pts.length / 3
     this.xs = new Float32Array(n)
@@ -126,6 +141,11 @@ export class Edge {
     this.cz = (minZ + maxZ) / 2
     this.radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
     this.sim = this.oneway && this.kind === 'motorway'
+  }
+
+  /** この向きに走れる車線の数（対面通行は片側の車線数） */
+  get simLanes(): number {
+    return this.oneway ? this.lanes : Math.max(1, Math.round(this.lanes / 2))
   }
 
   get pointCount(): number {
@@ -163,10 +183,34 @@ export function createSample(): Sample {
   return { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
 }
 
+/** 一般道の MOB が走る道路の種類（生活道路・施設内の道は走らない） */
+const GROUND_SIM_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary']
+
+/** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青 */
+export const SIGNAL_CYCLE = 64
+const GREEN = 26
+const YELLOW = 3
+
+/** 信号の色（0 = 青、1 = 黄、2 = 赤） */
+export function signalState(edge: Edge, time: number): 0 | 1 | 2 {
+  if (edge.signal < 0) return 0
+  const t = (((time + edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
+  if (local < GREEN) return 0
+  if (local < GREEN + YELLOW) return 1
+  return 2
+}
+
 export class RoadNetwork {
+  /** 道路（network.json のまま） */
   readonly edges: Edge[]
+  /** edges ＋ 対面通行の道路の逆向き（MOB 用。番号は edges の続き） */
+  readonly allEdges: Edge[]
   readonly points: PointData[]
+  /** 首都高の MOB が走るエッジ */
   readonly simEdges: Edge[]
+  /** 一般道の MOB が走るエッジ（向きごと） */
+  readonly groundEdges: Edge[]
 
   constructor(data: NetworkData) {
     this.edges = data.edges.map((e) => new Edge(e))
@@ -175,6 +219,103 @@ export class RoadNetwork {
       for (const n of e.next) this.edges[n].prev.push(e.id)
     }
     this.simEdges = this.edges.filter((e) => e.sim)
+    this.allEdges = [...this.edges]
+    this.groundEdges = this.buildGround(data)
+  }
+
+  /**
+   * 一般道の MOB 用に、向きのあるエッジのつながりを作る。
+   * 対面通行の道路は、逆向きのエッジを作って両方向に走れるようにする（日本は左側通行）。
+   * 交差点の信号・一時停止も、ここでエッジの終点に割り当てる。
+   */
+  private buildGround(data: NetworkData): Edge[] {
+    const out: Edge[] = []
+    for (const e of this.edges) {
+      if (!GROUND_SIM_KINDS.includes(e.kind) || e.length < 1) continue
+      e.sim = true
+      out.push(e)
+      if (e.oneway) continue
+      const d = data.edges[e.id]
+      const pts: number[] = []
+      for (let i = d.pts.length - 3; i >= 0; i -= 3) pts.push(d.pts[i], d.pts[i + 1], d.pts[i + 2])
+      const r = new Edge({ ...d, id: this.allEdges.length, from: d.to, to: d.from, pts, next: [] })
+      r.reverseOf = e.id
+      r.sim = true
+      e.reverseId = r.id
+      this.allEdges.push(r)
+      out.push(r)
+    }
+    // ノードごとに、そこから出ていくエッジ
+    const fromNode = new Map<number, Edge[]>()
+    for (const e of out) {
+      let l = fromNode.get(e.from)
+      if (!l) fromNode.set(e.from, (l = []))
+      l.push(e)
+    }
+    for (const e of out) {
+      const cands = fromNode.get(e.to) ?? []
+      // Uターンは、ほかに行き先がないときだけ
+      const noU = cands.filter((c) => c.to !== e.from || c.from !== e.to)
+      for (const c of noU.length ? noU : cands) {
+        if (c === e) continue
+        e.next.push(c.id)
+        c.prev.push(e.id)
+      }
+    }
+    // ---- 信号・一時停止をエッジの終点に割り当てる ----
+    const CELL = 20
+    const grid = new Map<number, PointData[]>()
+    const key = (x: number, z: number) => (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768)
+    for (const p of this.points) {
+      if (p.kind !== 'traffic_signals' && p.kind !== 'stop') continue
+      const k = key(p.x, p.z)
+      let l = grid.get(k)
+      if (!l) grid.set(k, (l = []))
+      l.push(p)
+    }
+    const near = (x: number, z: number, kind: string, r: number): boolean => {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const p of grid.get(key(x + dx * CELL, z + dz * CELL)) ?? []) {
+            if (p.kind === kind && Math.hypot(p.x - x, p.z - z) < r) return true
+          }
+        }
+      }
+      return false
+    }
+    // 交差点（ノード）ごとに、入ってくるエッジの向きで 0 / 1 に分ける
+    const intoNode = new Map<number, Edge[]>()
+    for (const e of out) {
+      let l = intoNode.get(e.to)
+      if (!l) intoNode.set(e.to, (l = []))
+      l.push(e)
+    }
+    for (const [node, list] of intoNode) {
+      const last = list[0]
+      const n = last.pointCount - 1
+      const x = last.xs[n], z = last.zs[n]
+      const signal = near(x, z, 'traffic_signals', 14)
+      const stop = !signal && near(x, z, 'stop', 12)
+      if (!signal && !stop) continue
+      // 一番車線の多い道路の向きを基準にする
+      const ref = list.reduce((a, b) => (b.lanes > a.lanes ? b : a))
+      const angle = (e: Edge) => {
+        const m = e.pointCount - 1
+        return Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      }
+      const ra = angle(ref)
+      const offset = ((Math.imul(node | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
+      for (const e of list) {
+        if (signal) {
+          e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
+          e.signalOffset = offset
+        } else if (e.kind !== ref.kind || e.lanes < ref.lanes || list.length <= 2) {
+          // 一時停止は、細い方の道路だけ（太い道路が優先）
+          e.stopSign = e !== ref
+        }
+      }
+    }
+    return out
   }
 
   /**
@@ -198,9 +339,22 @@ export class RoadNetwork {
     return out
   }
 
-  /** 車線 lanePos（0=左端、小数もOK）の中心の横オフセット */
+  /** 横オフセット → 車線の番号（小数。laneOffset の逆） */
+  static lanePosOf(edge: Edge, lateral: number): number {
+    if (edge.oneway) return lateral / LANE_WIDTH + (edge.lanes - 1) / 2
+    const per = edge.simLanes
+    const w = Math.min(LANE_WIDTH, edge.width / (per * 2 + 0.6))
+    return (lateral + per * w) / w - 0.5
+  }
+
+  /**
+   * 車線 lanePos（0=左端、小数もOK）の中心の横オフセット。
+   * 対面通行の道路は、進む向きの左半分に車線がある（日本は左側通行）
+   */
   static laneOffset(edge: Edge, lanePos: number): number {
-    const lanes = edge.oneway ? edge.lanes : Math.max(1, Math.round(edge.lanes / 2))
-    return (lanePos - (lanes - 1) / 2) * LANE_WIDTH
+    if (edge.oneway) return (lanePos - (edge.lanes - 1) / 2) * LANE_WIDTH
+    const per = edge.simLanes
+    const w = Math.min(LANE_WIDTH, edge.width / (per * 2 + 0.6))
+    return -per * w + (lanePos + 0.5) * w
   }
 }

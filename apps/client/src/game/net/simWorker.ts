@@ -2,7 +2,7 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
@@ -10,6 +10,8 @@ type InMsg =
   | { type: 'count'; count: number }
 
 let sim: TrafficSim | null = null
+/** 一般道の MOB（首都高の台数の 0.8 倍） */
+let ground: TrafficSim | null = null
 let net: RoadNetwork | null = null
 let px = 0
 let pz = 0
@@ -21,19 +23,23 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     const data = (await (await fetch(msg.networkUrl)).json()) as NetworkData
     net = new RoadNetwork(data)
     sim = new TrafficSim(net, { count: msg.count })
-    vis = new Uint8Array(net.edges.length)
+    ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })
+    vis = new Uint8Array(net.allEdges.length)
     setInterval(() => {
-      if (!sim || !net || !vis) return
+      if (!sim || !ground || !net || !vis) return
       sim.step(0.1)
+      ground.step(0.1)
       visibleEdges(net, px, pz, 1500, vis)
-      const buf = sim.encode(vis)
+      const buf = encodeSims([sim, ground], vis)
       ;(self as unknown as Worker).postMessage(buf, [buf])
     }, 100)
   } else if (msg.type === 'player') {
     px = msg.x
     pz = msg.z
     sim?.setGhosts(msg.ghost ? [msg.ghost] : [])
+    ground?.setGhosts(msg.ghost ? [msg.ghost] : [])
   } else if (msg.type === 'count' && sim) {
     sim.setCount(msg.count)
+    ground?.setCount(Math.round(msg.count * 0.8))
   }
 }

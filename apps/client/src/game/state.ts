@@ -7,7 +7,17 @@
  * Three.js のオブジェクトはここに入れない（Vue が中身を監視して重くなるため）。
  */
 import { reactive, watch } from 'vue'
-import { CAR_MODELS, DEFAULT_PLATE, sanitizeModel, sanitizePlate, type CarModel, type Plate } from '@shutoko/shared'
+import {
+  CAR_MODELS,
+  DEFAULT_CAR_OPTIONS,
+  DEFAULT_PLATE,
+  sanitizeCarOptions,
+  sanitizeModel,
+  sanitizePlate,
+  type CarModel,
+  type CarOptions,
+  type Plate,
+} from '@shutoko/shared'
 import type { QualityLevel } from './quality.ts'
 import { isNativeApp } from '../platform.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
@@ -20,6 +30,8 @@ export const hud = reactive({
   roadName: '',
   overSpeed: false,
   violations: 0,
+  /** 直前の違反の内容（数秒だけ表示） */
+  violationText: '',
   fps: 0,
   drawCalls: 0,
   triangles: 0,
@@ -77,6 +89,8 @@ export interface Settings {
   carModel: CarModel
   plate: Plate
   carColor: string
+  /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
+  carOptions: CarOptions
   showStats: boolean
   /** オフライン時の時刻（0〜24） */
   offlineHour: number
@@ -108,6 +122,7 @@ function load(): Settings {
     carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
     plate: { ...DEFAULT_PLATE },
     carColor: '#c8102e',
+    carOptions: { ...DEFAULT_CAR_OPTIONS },
     showStats: true,
     offlineHour: 17,
     offlineDayMinutes: 20,
@@ -121,6 +136,7 @@ function load(): Settings {
         ...saved,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),
+        carOptions: sanitizeCarOptions(saved.carOptions),
       }
     }
   } catch {
