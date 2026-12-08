@@ -13,6 +13,7 @@
     "build": "npm -w apps/client run build:web",
     "typecheck": "npm -w apps/client run typecheck && npm -w apps/server run typecheck",
     "data:osm": "python tools/osm/extract_osm.py",
+    "data:water": "python tools/osm/extract_water.py apps/client/public/data/water/water.json",
     "data:jartic": "python tools/jartic/extract_jartic.py work/typeD_tokyo.zip work/jartic/regs_c1.csv",
     "data:road": "node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road work/jartic/regs_c1.csv",
     "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data",

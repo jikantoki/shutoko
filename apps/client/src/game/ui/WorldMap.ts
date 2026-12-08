@@ -5,6 +5,7 @@
 import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
+import { WaterLayer } from './waterLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MapLive {
@@ -32,9 +33,11 @@ export class WorldMap {
   private labels: { name: string; x: number; z: number }[] = []
   private grid: EdgeGrid
   private majors: RoadNetwork['edges']
+  private water: WaterLayer
 
-  constructor(net: RoadNetwork) {
+  constructor(net: RoadNetwork, waterUrl: string) {
     this.grid = new EdgeGrid(net)
+    this.water = new WaterLayer(waterUrl)
     this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
@@ -68,6 +71,16 @@ export class WorldMap {
 
     ctx.fillStyle = '#0a0e18'
     ctx.fillRect(0, 0, w, h)
+
+    // 海・川
+    this.water.draw(
+      ctx,
+      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
+      view.cx,
+      view.cz,
+      viewR,
+      '#1d4e73',
+    )
 
     // 道路
     ctx.lineCap = 'round'

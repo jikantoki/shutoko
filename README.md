@@ -3,6 +3,7 @@
 夜の首都高（C1 都心環状線とその周辺）を走れる 3D ドライブゲームのデモです。
 
 - 建物は PLATEAU（国土交通省の3D都市モデル）を使い、近くは LOD2（屋根の形・屋上の設備まで）、遠くは LOD1（豆腐）で表示。窓の明かりはシェーダーで描画
+- 海・川・運河・池は OpenStreetMap の海岸線と水域から作った水面で、東京湾や隅田川、皇居のお堀などが水として出る。波の模様がゆっくり流れ、昼・夕方・夜で色が変わる。ミニマップと全体地図でも水色に出る
 - 道路は OpenStreetMap から作った道路ネットワークに、路面・壁・高架・トンネル・街灯を自動生成。首都高・国道・都道のほか、区道・生活道路・施設内の道まで、車が走れる道はすべて入っている
 - JCT・IC の分岐と合流では、ランプを本線の隣の車線から分かれる形にずらし、重なった部分の壁と白線を消して、間にゼブラ（導流帯）を描く。ゼブラの先から車線がなくなるまで（分岐では車線ができてからゼブラまで）の本線との境目は、太い点線
 - MOB（自動運転の車）はサーバーで交通シミュレーション。合流部で自然に渋滞が起きる
@@ -22,6 +23,7 @@ apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Ca
   src/components/    画面の部品（HUD・ナンバー編集・設定）
 tools/
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す
+  osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   road/build-network.ts  道路ネットワーク（network.json）を作る
   plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン）
@@ -31,7 +33,7 @@ work/              元データ・一時ファイル置き場（git には入れ
 ## 必要なもの
 
 - Node.js **22.18 以上**（`.ts` のツールやサーバーをそのまま実行するため）
-- Python 3 と pyosmium（`pip install osmium`）… OSM の取り出しのときだけ
+- Python 3 と pyosmium（`pip install osmium`）… OSM の取り出しのときだけ。水面を作るときは shapely（`pip install shapely`）も要る
 - Docker（サーバーを動かすとき）
 - Android Studio（Android 版をビルドするとき）
 
@@ -56,6 +58,9 @@ npm run data:jartic
 
 # 道路ネットワークと建物タイルを作る → apps/client/public/data/
 npm run data
+
+# 海・川の水面を作る（Overpass API から取得するので元データは要らない）
+npm run data:water
 ```
 
 取り出す範囲は `tools/osm/extract_osm.py` の `BBOX` で変えられます。

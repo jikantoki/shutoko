@@ -5,6 +5,7 @@
 import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
+import { WaterLayer } from './waterLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MinimapView {
@@ -29,9 +30,11 @@ export class Minimap {
   private labels: Label[] = []
   private range = 400
   private grid: EdgeGrid
+  private water: WaterLayer
 
-  constructor(net: RoadNetwork) {
+  constructor(net: RoadNetwork, waterUrl: string) {
     this.grid = new EdgeGrid(net)
+    this.water = new WaterLayer(waterUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
     for (const p of net.points) {
@@ -74,6 +77,16 @@ export class Minimap {
     ctx.clip()
     ctx.fillStyle = 'rgba(10, 14, 24, 0.8)'
     ctx.fillRect(0, 0, size, size)
+
+    // ---- 海・川 ----
+    this.water.draw(
+      ctx,
+      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
+      px,
+      pz,
+      R * 1.45,
+      'rgba(43, 102, 156, 0.85)',
+    )
 
     // ---- 道路 ----
     ctx.lineCap = 'round'

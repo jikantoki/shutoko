@@ -1,10 +1,10 @@
 /**
- * 空・霧・太陽と月の光・地面・映り込み（環境マップ）・信号機。
+ * 空・霧・太陽と月の光・地面・海と川の水面・映り込み（環境マップ）・信号機。
  * 色や光の強さは DayNight.ts の computeSky() の結果に合わせて毎フレーム変える。
  */
 import * as THREE from 'three'
-import type { RoadNetwork } from '@shutoko/shared'
 import { groundTexture } from './textures.ts'
+import { Water } from './Water.ts'
 import type { SkyState } from './DayNight.ts'
 
 const skyVertex = /* glsl */ `
@@ -50,13 +50,15 @@ export class Environment {
   readonly light: THREE.DirectionalLight
   readonly hemi: THREE.HemisphereLight
   private skyMat: THREE.ShaderMaterial
+  /** 海・川の水面（読み込みが終わるまでは null） */
+  private water: Water | null = null
   private envNight: THREE.Texture
   private envDay: THREE.Texture
 
   constructor(
     private scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
-    net: RoadNetwork,
+    waterUrl: string,
   ) {
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -112,6 +114,13 @@ export class Environment {
     this.ground.renderOrder = -5
     this.ground.receiveShadow = true
     scene.add(this.ground)
+
+    // 海・川の水面（地面の上に重ねる。読み込みを待たずにゲームを始める）
+    void Water.load(waterUrl).then((water) => {
+      if (!water) return
+      this.water = water
+      scene.add(water.mesh)
+    })
 
     // 車の塗装に映り込む環境マップ（夜の街・昼の空）
     this.envNight = this.makeEnvMap(renderer, false)
@@ -196,6 +205,8 @@ export class Environment {
     this.light.target.position.copy(focus)
     this.light.position.copy(focus).addScaledVector(sky.lightDir, 400)
     this.light.target.updateMatrixWorld()
+
+    this.water?.update(time, sky)
 
     const env = sky.night > 0.5 ? this.envNight : this.envDay
     if (this.scene.environment !== env) this.scene.environment = env

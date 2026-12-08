@@ -143,12 +143,13 @@ export class Game {
 
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
-    this.env = new Environment(this.scene, this.renderer, this.net)
+    const waterUrl = `${DATA}/water/water.json`
+    this.env = new Environment(this.scene, this.renderer, waterUrl)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
-    this.minimap = new Minimap(this.net)
+    this.minimap = new Minimap(this.net, waterUrl)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
-    ui.worldMap = new WorldMap(this.net)
+    ui.worldMap = new WorldMap(this.net, waterUrl)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools })
     this.scene.add(this.roads.root)
 

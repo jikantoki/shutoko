@@ -228,3 +228,44 @@ export function lightPoolTexture(): THREE.CanvasTexture {
   pool.colorSpace = THREE.NoColorSpace
   return pool
 }
+
+let waterNormal: THREE.CanvasTexture | null = null
+/**
+ * 水面の波の法線マップ。周期の合う波を重ねて作るので、繰り返してもつなぎ目が出ない。
+ * ずらしながら使うと波が流れて見える（Water.ts）。
+ */
+export function waterNormalTexture(): THREE.CanvasTexture {
+  if (waterNormal) return waterNormal
+  const S = 256
+  const [c, ctx] = canvas(S, S)
+  const img = ctx.createImageData(S, S)
+  // [x方向の周期, y方向の周期, 強さ, 位相]
+  const waves: [number, number, number, number][] = [
+    [3, 2, 1.0, 0.0],
+    [5, -3, 0.7, 1.7],
+    [8, 6, 0.45, 4.1],
+    [-11, 9, 0.3, 2.3],
+    [17, -13, 0.18, 5.2],
+  ]
+  const height = (u: number, v: number) =>
+    waves.reduce((sum, [fx, fy, amp, phase]) => sum + amp * Math.sin(2 * Math.PI * (fx * u + fy * v) + phase), 0)
+  const eps = 1 / S
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S
+      const v = y / S
+      const dx = (height(u + eps, v) - height(u - eps, v)) * 0.6
+      const dy = (height(u, v + eps) - height(u, v - eps)) * 0.6
+      const inv = 1 / Math.hypot(dx, dy, 1)
+      const i = (y * S + x) * 4
+      img.data[i] = ((-dx * inv) * 0.5 + 0.5) * 255
+      img.data[i + 1] = ((-dy * inv) * 0.5 + 0.5) * 255
+      img.data[i + 2] = (inv * 0.5 + 0.5) * 255
+      img.data[i + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  waterNormal = finish(c)
+  waterNormal.colorSpace = THREE.NoColorSpace
+  return waterNormal
+}

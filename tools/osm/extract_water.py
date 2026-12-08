@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""
+OpenStreetMap から海・川・運河・池の形を取り出して、水面データ（water.json）を作るスクリプト。
+
+使い方:
+  pip install shapely
+  python3 tools/osm/extract_water.py apps/client/public/data/water/water.json
+
+  # Overpass API の応答を保存済みのファイルから作る場合
+  python3 tools/osm/extract_water.py apps/client/public/data/water/water.json --input overpass.json
+
+ポイント:
+  - 海は OSM に面として入っていないので、海岸線（natural=coastline）と範囲の枠、
+    川などの水域ポリゴンの境界で面を作り、海岸線の水側にある面を海として拾う。
+    河口で海岸線が途切れる部分は、川のポリゴンが隙間を塞ぐ。
+  - 川・運河は面（natural=water）で入っているものが大半だが、線（waterway=*）だけの
+    ものもあるので、種類ごとの幅で膨らませて面にする。
+  - 座標はゲーム内座標（メートル。x = 東、z = 南）に変換して保存する。
+    変換式は packages/shared/src/geo.ts と同じ。
+"""
+import argparse
+import json
+import math
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
+from shapely.ops import polygonize, unary_union
+from shapely.strtree import STRtree
+
+# 取り出す範囲（南, 西, 北, 東）。道路の範囲（extract_osm.py の BBOX）より広めに取る。
+# 海や川が範囲の端で急に途切れないようにするため。
+BBOX = (35.595, 139.695, 35.725, 139.835)
+
+# geo.ts と同じ原点・換算
+ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+M_PER_DEG_LAT = 110_950
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
+
+# 線でしか入っていない水路の幅（m）。width タグがあればそちらを使う
+LINE_WIDTH = {"river": 24, "canal": 20, "stream": 5, "tidal_channel": 16}
+
+# これより小さい水たまりは省く（m²）
+MIN_AREA = 40
+# これより小さい島・中州（穴）は省く（m²）。細長い穴が残ると
+# クライアント側の三角分割が壊れるため。桟橋程度の大きさは水になっても目立たない
+MIN_HOLE_AREA = 500
+# 輪郭の簡略化（m）。海岸線の細かい凹凸を落としてデータ量を減らす
+SIMPLIFY = 2.0
+
+
+def proj(lon, lat):
+    """緯度経度 → ゲーム内座標（x = 東、z = 南。単位はメートル）"""
+    return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
+
+
+def fetch_overpass():
+    s, w, n, e = BBOX
+    bbox = f"({s},{w},{n},{e})"
+    query = f"""[out:json][timeout:180];
+(
+  way["natural"="coastline"]{bbox};
+  way["natural"="water"]{bbox};
+  relation["natural"="water"]{bbox};
+  way["waterway"="riverbank"]{bbox};
+  relation["waterway"="riverbank"]{bbox};
+  way["waterway"~"^(river|stream|canal|tidal_channel)$"]{bbox};
+);
+out geom;
+"""
+    req = urllib.request.Request(
+        "https://overpass-api.de/api/interpreter",
+        data=urllib.parse.urlencode({"data": query}).encode(),
+        headers={"User-Agent": "shutoko-water-extract/1.0 (github.com/jikantoki/shutoko)"},
+    )
+    with urllib.request.urlopen(req, timeout=240) as res:
+        return json.load(res)
+
+
+def member_lines(members, role):
+    """リレーションのメンバー（way）を線のリストにする"""
+    segs = []
+    for m in members:
+        if m.get("type") != "way" or (m.get("role") or "outer") != role:
+            continue
+        pts = [proj(g["lon"], g["lat"]) for g in m.get("geometry", [])]
+        if len(pts) >= 2:
+            segs.append(LineString(pts))
+    if not segs:
+        return []
+    merged = unary_union(segs)
+    return list(getattr(merged, "geoms", [merged]))
+
+
+def as_polygons(geoms):
+    """閉じた線や面の集まりを Polygon のリストにする"""
+    out = []
+    for g in geoms:
+        if isinstance(g, Polygon):
+            out.append(g)
+        elif isinstance(g, MultiPolygon):
+            out.extend(g.geoms)
+        else:
+            out.extend(polygonize([g]))
+    return [p for p in out if p.area > 0]
+
+
+def collect(elements):
+    """OSM の要素を、海岸線・水域ポリゴン・水路線（幅で膨らませた面）に分ける"""
+    coast, polys, lines = [], [], []
+    for el in elements:
+        tags = el.get("tags", {})
+        if el["type"] == "way":
+            pts = [proj(g["lon"], g["lat"]) for g in el.get("geometry", [])]
+            if len(pts) < 2:
+                continue
+            if tags.get("natural") == "coastline":
+                coast.append(LineString(pts))
+            elif tags.get("natural") == "water" or tags.get("waterway") == "riverbank":
+                if len(pts) >= 4 and pts[0] == pts[-1]:
+                    p = Polygon(pts)
+                    if not p.is_valid:
+                        p = p.buffer(0)
+                    polys.extend(as_polygons([p]))
+            elif tags.get("waterway") in LINE_WIDTH:
+                width = LINE_WIDTH[tags["waterway"]]
+                try:
+                    width = float(str(tags.get("width", "")).split()[0])
+                except (ValueError, IndexError):
+                    pass
+                width = max(2.0, min(width, 60.0))
+                lines.append(LineString(pts).buffer(width / 2, cap_style=1, join_style=1))
+        elif el["type"] == "relation":
+            members = el.get("members", [])
+            holes = as_polygons(member_lines(members, "inner"))
+            for p in as_polygons(member_lines(members, "outer")):
+                hs = [h.exterior.coords for h in holes if p.contains(h.representative_point())]
+                pp = Polygon(p.exterior.coords, hs)
+                if not pp.is_valid:
+                    pp = pp.buffer(0)
+                polys.extend(as_polygons([pp]))
+    return coast, polys, lines
+
+
+def sea_faces(coast, poly_union, rect):
+    """
+    海岸線と水域ポリゴンの境界と範囲の枠で範囲全体を面に分け、
+    海岸線の水側にある面を海として返す。
+
+    OSM の海岸線は「陸が左、水が右」向きに描かれている。
+    ゲーム内座標は z = 南向きで地図と鏡像になるため、水側は進行方向の左になる。
+    """
+    coast_clip = []
+    for line in coast:
+        for g in getattr(line.intersection(rect), "geoms", [line.intersection(rect)]):
+            if g.geom_type == "LineString" and g.length > 0:
+                coast_clip.append(g)
+    bounds = [rect.boundary, *coast_clip]
+    for g in getattr(poly_union, "geoms", [poly_union]):
+        if g.geom_type == "Polygon":
+            bounds.append(g.boundary)
+    faces = list(polygonize(unary_union(bounds)))
+
+    tree = STRtree(faces)
+    marked = set()
+    for line in coast_clip:
+        coords = list(line.coords)
+        for (ax, az), (bx, bz) in zip(coords, coords[1:]):
+            dx, dz = bx - ax, bz - az
+            length = math.hypot(dx, dz)
+            if length < 2:
+                continue
+            # 進行方向の左（水側）に少しずれた点が入っている面を海にする
+            pt = Point((ax + bx) / 2 + dz / length * 8, (az + bz) / 2 - dx / length * 8)
+            for i in tree.query(pt):
+                if faces[i].contains(pt):
+                    marked.add(i)
+                    break
+    sea = [faces[i] for i in marked]
+
+    # 向きを取り違えると陸と海が入れ替わるので、既知の2点で確かめる
+    sea_union = unary_union(sea) if sea else Polygon()
+    if sea_union.contains(Point(0, 0)):
+        raise SystemExit("東京駅（原点）が海になってしまいました。海岸線の向きの判定を確認してください")
+    if not sea_union.contains(Point(*proj(139.80, 35.64))):
+        raise SystemExit("東京湾が海になっていません。海岸線の向きの判定を確認してください")
+    return sea
+
+
+def ring_coords(ring):
+    """輪郭を [x, z, x, z, ...] の平らな配列にする（閉じと連続の重複点は落とす）"""
+    pts = [(round(x, 1), round(z, 1)) for x, z in ring.coords]
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    pts = [pt for i, pt in enumerate(pts) if i == 0 or pt != pts[i - 1]]
+    return [v for xy in pts for v in xy]
+
+
+def main():
+    ap = argparse.ArgumentParser(description="OSM から海・川の水面データを作る")
+    ap.add_argument("dst", help="出力先（water.json）")
+    ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
+    args = ap.parse_args()
+    t0 = time.time()
+
+    if args.input:
+        with open(args.input, encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        print("Overpass API から取得中…")
+        data = fetch_overpass()
+
+    coast, polys, lines = collect(data["elements"])
+    s, w, n, e = BBOX
+    x0, z_south = proj(w, s)
+    x1, z_north = proj(e, n)
+    rect = box(x0, z_north, x1, z_south)
+
+    poly_union = unary_union([p.intersection(rect) for p in polys + lines])
+    sea = sea_faces(coast, poly_union, rect)
+
+    water = unary_union([poly_union, *sea]).intersection(rect)
+    water = water.simplify(SIMPLIFY, preserve_topology=True)
+    parts = sorted(
+        (p for p in as_polygons([water]) if p.area >= MIN_AREA),
+        key=lambda p: -p.area,
+    )
+
+    out = {
+        "source": "OpenStreetMap contributors",
+        "license": "ODbL",
+        "bbox": list(BBOX),
+        "polygons": [
+            {
+                "outer": ring_coords(p.exterior),
+                "holes": [
+                    ring_coords(h) for h in p.interiors if Polygon(h).area >= MIN_HOLE_AREA
+                ],
+            }
+            for p in parts
+        ],
+    }
+    with open(args.dst, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+
+    verts = sum(len(p["outer"]) // 2 + sum(len(h) // 2 for h in p["holes"]) for p in out["polygons"])
+    area = sum(p.area for p in parts) / 1e6
+    print(
+        f"水面 {len(parts)} 面（頂点 {verts}・面積 {area:.1f}km²）を {args.dst} に保存"
+        f"（{time.time() - t0:.0f}秒）"
+    )
+
+
+if __name__ == "__main__":
+    main()
