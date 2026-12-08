@@ -18,6 +18,9 @@ export interface QualityPreset {
   /** 路面の光だまり */
   lightPools: boolean
   antialias: boolean
+  /** 太陽の影（車の周り約200m） */
+  shadows: boolean
+  shadowMapSize: number
 }
 
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
@@ -30,6 +33,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     viewDistance: 1300,
     lightPools: false,
     antialias: false,
+    shadows: false,
+    shadowMapSize: 1024,
   },
   mid: {
     label: '中',
@@ -40,6 +45,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     viewDistance: 2000,
     lightPools: true,
     antialias: false,
+    shadows: false,
+    shadowMapSize: 1024,
   },
   high: {
     label: '高',
@@ -50,5 +57,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     viewDistance: 3000,
     lightPools: true,
     antialias: true,
+    shadows: true,
+    shadowMapSize: 2048,
   },
 }

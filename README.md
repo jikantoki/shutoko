@@ -73,7 +73,30 @@ docker compose up -d --build
 ```
 
 ブラウザで `http://サーバーのIP:8787` を開くと、そのまま遊べます（自動でそのサーバーに接続）。
-MOB の台数は `docker-compose.yml` の `TRAFFIC_COUNT` で変えられます。
+
+`docker-compose.yml` の環境変数で、サーバーの動きを変えられます。
+
+| 変数 | 内容 | 既定 |
+|---|---|---|
+| `TRAFFIC_COUNT` | MOB の台数（増やすほど渋滞しやすい） | 2500 |
+| `START_HOUR` | 起動したときのゲーム内の時刻（0〜24） | 17 |
+| `DAY_MINUTES` | ゲーム内の1日が現実の何分か（0 で時刻を止める） | 20 |
+| `ADMIN_TOKEN` | 時刻を変える管理用URLの合言葉（空なら管理用URLは無効） | 空 |
+
+### 遊んでいる途中で時刻を変える
+
+`ADMIN_TOKEN` を設定しておくと、サーバーを止めずに時刻を変えられます。つないでいる全員にすぐ反映されます。
+
+```bash
+# 12時にする
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&hour=12"
+# 22時にして、時間を止める
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&hour=22&day=0"
+# 1日を60分にする（時刻はそのまま）
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
+```
+
+今の時刻は `/health` でも確認できます。
 
 ## 4. Android 版（Capacitor）
 
@@ -106,6 +129,13 @@ npm run electron:build   # apps/client/release/ にインストーラーがで�
 | 視点切り替え | C | Back |
 
 スマホ・タブレットでは画面にボタンが出ます。
+
+右上のミニマップは進行方向が上です。オレンジが首都高、灰色が一般道、白い点が MOB、青い点がほかのプレイヤーです。タップすると表示範囲（半径 250m・400m・800m・1600m）が切り替わります。
+
+## 昼と夜
+
+太陽は 6時に東から昇り、12時に南、18時に西へ沈みます。夜は街灯・トンネル照明・窓の明かり・ヘッドライトが点きます。画質「高」では、車の周り約200mに太陽の影が出ます。
+オフライン（1人用）のときは、設定画面で時刻と1日の長さを変えられます。
 
 ## 性能の確認
 

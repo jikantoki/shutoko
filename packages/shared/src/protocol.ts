@@ -31,7 +31,23 @@ export type ClientMessage =
   | { t: 'plate'; plate: Plate; color: string }
   | { t: 'state'; s: PlayerState }
 
+/**
+ * ゲーム内の時刻
+ *   hour: 0〜24（小数。12.5 = 12時30分）
+ *   rate: 現実の1秒で進むゲーム内の時間（時間単位）。0 なら時刻が止まっている
+ */
+export interface GameTime {
+  hour: number
+  rate: number
+}
+
+/** 1日の長さ（現実の分）から rate を求める。0 以下なら時間を止める */
+export function rateFromDayMinutes(dayMinutes: number): number {
+  return dayMinutes > 0 ? 24 / (dayMinutes * 60) : 0
+}
+
 /** サーバー → クライアント（JSON） */
 export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
+  | ({ t: 'time' } & GameTime)

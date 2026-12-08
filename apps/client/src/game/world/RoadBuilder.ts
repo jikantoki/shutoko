@@ -71,6 +71,8 @@ interface TileParts {
   poles: InstanceList
   heads: InstanceList
   pools: InstanceList
+  tunnelHeads: InstanceList
+  tunnelPools: InstanceList
 }
 
 export interface RoadTile {
@@ -90,6 +92,10 @@ export class RoadBuilder {
   private poleMat: THREE.MeshStandardMaterial
   private headMat: THREE.MeshBasicMaterial
   private poolMat: THREE.MeshBasicMaterial
+  /** トンネルの照明は昼も点いたまま */
+  private tunnelHeadMat: THREE.MeshBasicMaterial
+  private tunnelPoolMat: THREE.MeshBasicMaterial
+  private lightPoolsEnabled: boolean
   private maskMat: THREE.MeshBasicMaterial
   private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
@@ -97,7 +103,7 @@ export class RoadBuilder {
 
   constructor(
     private net: RoadNetwork,
-    private opts: { lightPools: boolean },
+    opts: { lightPools: boolean },
   ) {
     const concrete = concreteTexture()
     this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0x9a9a9e, roughness: 0.95, side: THREE.DoubleSide })
@@ -122,6 +128,9 @@ export class RoadBuilder {
       stencilFunc: THREE.AlwaysStencilFunc,
       stencilZPass: THREE.ReplaceStencilOp,
     })
+    this.tunnelHeadMat = this.headMat.clone()
+    this.tunnelPoolMat = this.poolMat.clone()
+    this.lightPoolsEnabled = opts.lightPools
     this.poolGeo = new THREE.PlaneGeometry(1, 1)
     this.poolGeo.rotateX(-Math.PI / 2)
     this.build()
@@ -139,6 +148,8 @@ export class RoadBuilder {
         poles: new InstanceList(),
         heads: new InstanceList(),
         pools: new InstanceList(),
+        tunnelHeads: new InstanceList(),
+        tunnelPools: new InstanceList(),
       }
       this.parts.set(key, t)
     }
@@ -178,18 +189,33 @@ export class RoadBuilder {
       }
       for (const { geo, edge } of p.surfaces.values()) {
         const g = geo.toGeometry()
-        if (g) group.add(new THREE.Mesh(g, this.surfaceMaterial(edge)))
+        if (!g) continue
+        const m = new THREE.Mesh(g, this.surfaceMaterial(edge))
+        m.receiveShadow = true
+        group.add(m)
       }
       const wallGeo = p.walls.toGeometry()
-      if (wallGeo) group.add(new THREE.Mesh(wallGeo, this.wallMat))
+      if (wallGeo) {
+        const m = new THREE.Mesh(wallGeo, this.wallMat)
+        m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
       const pillars = p.pillars.toMesh(this.boxGeo, this.wallMat)
-      if (pillars) group.add(pillars)
+      if (pillars) {
+        pillars.castShadow = pillars.receiveShadow = true
+        group.add(pillars)
+      }
       const poles = p.poles.toMesh(this.boxGeo, this.poleMat)
-      if (poles) group.add(poles)
+      if (poles) {
+        poles.castShadow = true
+        group.add(poles)
+      }
       const heads = p.heads.toMesh(this.boxGeo, this.headMat)
       if (heads) group.add(heads)
-      if (this.opts.lightPools) {
-        const pools = p.pools.toMesh(this.poolGeo, this.poolMat)
+      const tHeads = p.tunnelHeads.toMesh(this.boxGeo, this.tunnelHeadMat)
+      if (tHeads) group.add(tHeads)
+      for (const [list, mat] of [[p.pools, this.poolMat], [p.tunnelPools, this.tunnelPoolMat]] as const) {
+        const pools = list.toMesh(this.poolGeo, mat)
         if (pools) {
           pools.renderOrder = 5
           group.add(pools)
@@ -208,7 +234,16 @@ export class RoadBuilder {
   }
 
   setLightPools(on: boolean): void {
-    this.poolMat.visible = on
+    this.lightPoolsEnabled = on
+    this.tunnelPoolMat.visible = on
+  }
+
+  /** 夜の度合い（0 = 昼、1 = 夜）に合わせて街灯を点けたり消したりする */
+  setNight(night: number): void {
+    const on = Math.min(1, Math.max(0, (night - 0.15) / 0.5))
+    this.headMat.color.setScalar(0.12 + 0.88 * on)
+    this.poolMat.opacity = 0.32 * on
+    this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
   }
 
   private buildEdge(e: Edge): void {
@@ -372,9 +407,9 @@ export class RoadBuilder {
         // トンネル：両側の天井近くにオレンジの照明が並ぶ
         for (const side of [-1, 1]) {
           const w = hw - 0.4
-          tp.heads.add(cx + rx[i] * w * side, y + TUNNEL_H - 0.3, cz + rz[i] * w * side, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
+          tp.tunnelHeads.add(cx + rx[i] * w * side, y + TUNNEL_H - 0.3, cz + rz[i] * w * side, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
         }
-        if (k % 2 === 0) tp.pools.add(cx, y + 0.06, cz, ry, e.width * 1.1, 1, 9, LAMP_SODIUM)
+        if (k % 2 === 0) tp.tunnelPools.add(cx, y + 0.06, cz, ry, e.width * 1.1, 1, 9, LAMP_SODIUM)
         continue
       }
       // 地上・高架：片側（一般道は左右交互）に街灯

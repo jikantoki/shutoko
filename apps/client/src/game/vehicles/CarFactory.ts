@@ -120,7 +120,7 @@ export interface CarGeometry {
   lights: THREE.BufferGeometry
 }
 
-const HEAD = new THREE.Color(3.2, 3.0, 2.6)
+const HEAD = new THREE.Color(2.0, 1.9, 1.7)
 const TAIL = new THREE.Color(0.95, 0.008, 0.006)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
 

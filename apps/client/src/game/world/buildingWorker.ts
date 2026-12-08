@@ -70,7 +70,8 @@ self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
   const pts: Vector2[] = []
   for (let b = 0; b < count; b++) {
     const n = dv.getUint16(o, true)
-    const h = dv.getUint16(o + 2, true) / 10
+    // 隣どうしで屋上の高さがぴったり同じだとチラつくので、建物ごとにほんの少しずらす
+    const h = dv.getUint16(o + 2, true) / 10 + (b % 7) * 0.04
     o += 4
     pts.length = 0
     let area2 = 0

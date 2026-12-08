@@ -28,7 +28,9 @@ COPY --from=build /app/apps/client/dist ./apps/client/dist
 ENV PORT=8787 \
     STATIC_DIR=/app/apps/client/dist \
     DATA_DIR=/app/apps/client/dist/data \
-    TRAFFIC_COUNT=2500
+    TRAFFIC_COUNT=2500 \
+    START_HOUR=17 \
+    DAY_MINUTES=20
 WORKDIR /app/apps/server
 EXPOSE 8787
 CMD ["node", "src/index.ts"]

@@ -56,6 +56,11 @@ export class RemotePlayers {
     }
   }
 
+  /** ミニマップ用の位置 */
+  get positions(): { x: number; z: number }[] {
+    return [...this.entries.values()].map((e) => ({ x: e.group.position.x, z: e.group.position.z }))
+  }
+
   get count(): number {
     return this.entries.size
   }

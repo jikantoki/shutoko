@@ -11,6 +11,12 @@
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   TRAFFIC_COUNT  MOB の台数（既定 2500）
+ *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
+ *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
+ *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
+ *
+ * 時刻の変更（例: 12時にして、1日を60分にする）
+ *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -19,9 +25,11 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import {
   RoadNetwork,
   TrafficSim,
+  rateFromDayMinutes,
   sanitizePlate,
   visibleEdges,
   type ClientMessage,
+  type GameTime,
   type Ghost,
   type NetworkData,
   type PlayerState,
@@ -35,6 +43,15 @@ const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 2500)
 const TICK = 0.1
 const RADIUS = 1500
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? ''
+
+// ---- ゲーム内の時計 ----
+const clock: GameTime = {
+  hour: (((Number(process.env.START_HOUR ?? 17) % 24) + 24) % 24) || 0,
+  rate: rateFromDayMinutes(Number(process.env.DAY_MINUTES ?? 20)),
+}
+const timeMessage = () => JSON.stringify({ t: 'time', hour: clock.hour, rate: clock.rate } satisfies ServerMessage)
+const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
 const networkFile = join(DATA_DIR, 'road', 'network.json')
@@ -75,7 +92,10 @@ const http = createServer((req, res) => {
     if (sendFile(res, join(DATA_DIR, path.slice('/data/'.length)))) return
   } else if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount }))
+    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount, time: fmtHour(clock.hour) }))
+    return
+  } else if (path === '/admin/time') {
+    adminTime(url, res)
     return
   } else {
     if (sendFile(res, join(STATIC_DIR, path === '/' ? 'index.html' : path))) return
@@ -84,6 +104,25 @@ const http = createServer((req, res) => {
   res.writeHead(404)
   res.end('not found')
 })
+
+/** 時刻を変える管理用URL。?token=合言葉&hour=時刻&day=1日の長さ（分） */
+function adminTime(url: URL, res: import('node:http').ServerResponse): void {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  if (!ADMIN_TOKEN || url.searchParams.get('token') !== ADMIN_TOKEN) {
+    res.writeHead(403)
+    res.end(JSON.stringify({ ok: false, error: ADMIN_TOKEN ? '合言葉が違います' : 'ADMIN_TOKEN が設定されていません' }))
+    return
+  }
+  const hour = url.searchParams.get('hour')
+  const day = url.searchParams.get('day')
+  if (hour !== null && Number.isFinite(Number(hour))) clock.hour = ((Number(hour) % 24) + 24) % 24
+  if (day !== null && Number.isFinite(Number(day))) clock.rate = rateFromDayMinutes(Number(day))
+  const msg = timeMessage()
+  for (const c of clients.values()) if (c.ws.readyState === c.ws.OPEN) c.ws.send(msg)
+  console.log(`時刻を変更: ${fmtHour(clock.hour)}（1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}）`)
+  res.writeHead(200)
+  res.end(JSON.stringify({ ok: true, time: fmtHour(clock.hour), dayMinutes: clock.rate > 0 ? 24 / clock.rate / 60 : 0 }))
+}
 
 // ---- WebSocket ----
 interface Client {
@@ -106,6 +145,7 @@ wss.on('connection', (ws) => {
   const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.edges.length) }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length })
+  ws.send(timeMessage())
   console.log(`接続: プレイヤー${c.id}（${clients.size}人）`)
 
   ws.on('message', (data, isBinary) => {
@@ -136,7 +176,14 @@ wss.on('connection', (ws) => {
 })
 
 // ---- メインループ ----
+let tickCount = 0
 setInterval(() => {
+  clock.hour = (clock.hour + clock.rate * TICK) % 24
+  // 時刻は1秒ごとに配る（あいだはクライアント側で進める）
+  if (++tickCount % 10 === 0) {
+    const msg = timeMessage()
+    for (const c of clients.values()) if (c.ws.readyState === c.ws.OPEN) c.ws.send(msg)
+  }
   sim.setGhosts([...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : [])))
   sim.step(TICK)
   const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
@@ -152,4 +199,5 @@ setInterval(() => {
 
 http.listen(PORT, () => {
   console.log(`サーバー起動: http://localhost:${PORT}`)
+  console.log(`ゲーム内の時刻 ${fmtHour(clock.hour)} / 1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}${ADMIN_TOKEN ? '' : '（ADMIN_TOKEN 未設定のため /admin/time は無効）'}`)
 })

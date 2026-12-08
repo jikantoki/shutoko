@@ -3,8 +3,9 @@
 import { settings } from '../game/state.ts'
 import { QUALITY, type QualityLevel } from '../game/quality.ts'
 
-const emit = defineEmits<{ apply: [what: 'quality' | 'server' | 'plate' | 'traffic']; close: [] }>()
+const emit = defineEmits<{ apply: [what: 'quality' | 'server' | 'plate' | 'traffic' | 'time']; close: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
+const hourLabel = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`
 </script>
 
 <template>
@@ -30,6 +31,19 @@ const levels = Object.keys(QUALITY) as QualityLevel[]
       @change="emit('apply', 'traffic')"
     />
     <div class="note">台数を増やすと、JCT の合流で渋滞が起きやすくなります。</div>
+
+    <label>オフライン時の時刻：{{ hourLabel(settings.offlineHour) }}</label>
+    <input
+      v-model.number="settings.offlineHour"
+      type="range"
+      min="0"
+      max="23.75"
+      step="0.25"
+      @input="emit('apply', 'time')"
+    />
+    <label>オフライン時の1日の長さ（分、0 で時刻を止める）</label>
+    <input v-model.number="settings.offlineDayMinutes" type="number" min="0" max="1440" @change="emit('apply', 'time')" />
+    <div class="note">サーバーにつないでいるときは、サーバーの時刻（START_HOUR・DAY_MINUTES）に合わせます。</div>
 
     <label class="check"><input v-model="settings.showStats" type="checkbox" /> 性能の数字（fps など）を表示</label>
     <div class="row">

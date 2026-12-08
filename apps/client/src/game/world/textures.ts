@@ -55,7 +55,7 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
   const W = 256
   const H = 512
   const [c, ctx] = canvas(W, H)
-  noise(ctx, W, H, 46, 26, 6000)
+  noise(ctx, W, H, 64, 28, 6000)
 
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
   const motorway = e.kind === 'motorway'
@@ -139,7 +139,7 @@ let ground: THREE.CanvasTexture | null = null
 export function groundTexture(): THREE.CanvasTexture {
   if (ground) return ground
   const [c, ctx] = canvas(256, 256)
-  noise(ctx, 256, 256, 34, 18, 8000)
+  noise(ctx, 256, 256, 92, 22, 8000)
   ground = finish(c)
   return ground
 }

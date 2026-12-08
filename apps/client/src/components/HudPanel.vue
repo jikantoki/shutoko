@@ -8,7 +8,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 
 <template>
   <div class="speed" :class="{ over: hud.overSpeed }">
-    <div class="road">{{ hud.roadName }}</div>
+    <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}</div>
     <div class="kmh">
       <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span>
     </div>
@@ -41,6 +41,12 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 .road {
   font-size: 13px;
   color: #aab3c8;
+}
+.clock {
+  color: #e8ecf5;
+  font-weight: 700;
+  margin-right: 8px;
+  font-variant-numeric: tabular-nums;
 }
 .kmh {
   display: flex;

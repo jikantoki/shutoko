@@ -54,6 +54,7 @@ export class PlayerCar {
   private roll = 0
   private lastRoadDir: [number, number] = [1, 0]
   private lastLateral = 0
+  private headlight: THREE.SpotLight
 
   constructor(
     private index: RoadIndex,
@@ -64,6 +65,8 @@ export class PlayerCar {
     this.bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.6, envMapIntensity: 1.6 })
     this.bodyMat.color.set(color)
     this.body = new THREE.Mesh(car.body, this.bodyMat)
+    this.body.castShadow = true
+    this.body.receiveShadow = true
     this.lightsMat = createLightsMaterial()
     this.object.add(this.body, new THREE.Mesh(car.lights, this.lightsMat))
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
@@ -71,8 +74,18 @@ export class PlayerCar {
     head.position.set(2.2, 0.8, 0)
     head.target.position.set(20, -0.5, 0)
     this.object.add(head, head.target)
+    this.headlight = head
     this.setPlate(plate)
   }
+
+  /** 夜はヘッドライトで路面を照らす。昼は消す */
+  setNight(night: number): void {
+    // visible を切り替えるとシェーダーの作り直しでカクつくので、明るさだけ変える
+    this.headlight.intensity = 60 * night
+    this.lightLevel = 0.45 + 0.55 * night
+  }
+
+  private lightLevel = 1
 
   setColor(color: string): void {
     this.bodyMat.color.set(color)
@@ -291,6 +304,6 @@ export class PlayerCar {
     this.object.position.copy(this.position)
     this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
     // ブレーキランプ
-    this.lightsMat.color.setScalar(this.braking ? 1.6 : 1)
+    this.lightsMat.color.setScalar((this.braking ? 1.6 : 1) * this.lightLevel)
   }
 }

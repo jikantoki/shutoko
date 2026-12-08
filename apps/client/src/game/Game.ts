@@ -7,9 +7,9 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { LANE_WIDTH, RoadNetwork, sanitizePlate, type NetworkData, type PlayerState } from '@shutoko/shared'
+import { LANE_WIDTH, RoadNetwork, rateFromDayMinutes, sanitizePlate, type NetworkData, type PlayerState } from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
-import { hud, settings } from './state.ts'
+import { hud, settings, ui } from './state.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
@@ -19,6 +19,9 @@ import { PlayerCar } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
 import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
+import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
+import { applySkyToBuildings } from './world/buildingMaterial.ts'
+import { Minimap } from './ui/Minimap.ts'
 
 const DATA = './data'
 const PHYSICS_STEP = 1 / 120
@@ -52,6 +55,10 @@ export class Game {
   private camLook = new THREE.Vector3()
   private overSince = 0
   private resizeObserver: ResizeObserver | null = null
+  private clock = new GameClock()
+  private sky = createSkyState()
+  private minimap!: Minimap
+  private lastMinimap = 0
   private disposed = false
 
   constructor(private container: HTMLElement) {}
@@ -67,6 +74,9 @@ export class Game {
     this.renderer.toneMappingExposure = 1.0
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.info.autoReset = false
+    // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
 
@@ -84,6 +94,8 @@ export class Game {
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
     this.env = new Environment(this.scene, this.renderer, this.net)
+    this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
+    this.minimap = new Minimap(this.net)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools })
     this.scene.add(this.roads.root)
 
@@ -154,6 +166,12 @@ export class Game {
       this.remotes.setList(list, this.time)
       hud.players = list.length
     }
+    // 時刻：オンラインはサーバーに合わせる。オフラインは設定の時刻から
+    if (!url) {
+      this.clock.hour = settings.offlineHour
+      this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
+    }
+    conn.onTime = (hour, rate) => this.clock.sync(hour, rate)
     conn.onStatus = (status, myId) => {
       hud.mode = status
       if (myId !== undefined) this.remotes.myId = myId
@@ -162,11 +180,18 @@ export class Game {
   }
 
   /** 設定画面で変更されたときに呼ぶ */
-  applySettings(what: 'quality' | 'server' | 'plate' | 'traffic'): void {
+  applySettings(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time'): void {
     if (!this.player) return
-    if (what === 'quality') {
+    if (what === 'time') {
+      // サーバーにつないでいるときはサーバーの時刻が優先
+      if (this.conn?.mode === 'offline') {
+        this.clock.hour = settings.offlineHour
+        this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
+      }
+    } else if (what === 'quality') {
       this.quality = QUALITY[settings.quality]
       this.roads.setLightPools(this.quality.lightPools)
+      this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
       this.setupPostprocessing()
       this.resize()
     } else if (what === 'server') {
@@ -238,8 +263,40 @@ export class Game {
       this.conn.sendState(st)
     }
 
+    // 時刻と明るさ
+    this.clock.update(dt)
+    const sky = computeSky(this.clock.hour, this.sky)
+    this.roads.setNight(sky.night)
+    this.traffic.setNight(sky.night)
+    this.player.setNight(sky.night)
+    applySkyToBuildings(this.buildings.material, sky)
+    if (this.bloom) {
+      // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
+      this.bloom.threshold = 0.95 + 1.3 * sky.day
+      this.bloom.strength = 0.6 - 0.2 * sky.day
+    }
+
     this.updateCamera(dt)
-    this.env.update(this.camera, this.time, this.quality.viewDistance)
+    this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
+
+    // ミニマップ（1秒に15回）
+    if (ui.minimap && this.time - this.lastMinimap > 1 / 15) {
+      this.lastMinimap = this.time
+      this.minimap.draw(
+        ui.minimap,
+        {
+          x: p.x,
+          z: p.z,
+          fx: this.player.forwardX,
+          fz: this.player.forwardZ,
+          speed: this.player.speed,
+          range: settings.minimapRange,
+        },
+        this.traffic.positions,
+        this.traffic.visibleCount,
+        this.remotes.positions,
+      )
+    }
 
     this.renderer.info.reset()
     if (this.composer) this.composer.render(dt)
@@ -297,6 +354,7 @@ export class Game {
     hud.triangles = info.triangles
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
+    hud.clock = this.clock.label
 
     const kmh = this.player.speed * 3.6
     hud.speedKmh = Math.round(Math.abs(kmh))

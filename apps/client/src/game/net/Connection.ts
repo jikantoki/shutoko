@@ -13,6 +13,8 @@ export interface Connection {
   onTraffic: (snap: TrafficSnapshot) => void
   onPlayers: (list: RemotePlayer[]) => void
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
+  /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
+  onTime: (hour: number, rate: number) => void
   sendState(s: PlayerState): void
   sendPlate(plate: Plate, color: string): void
   setTrafficCount(n: number): void
@@ -24,6 +26,7 @@ export class RemoteConnection implements Connection {
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  onTime: (hour: number, rate: number) => void = () => {}
   private ws: WebSocket | null = null
   private closed = false
   private retry = 0
@@ -53,6 +56,7 @@ export class RemoteConnection implements Connection {
       const msg = JSON.parse(ev.data as string) as ServerMessage
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
       else if (msg.t === 'players') this.onPlayers(msg.list)
+      else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
     }
     ws.onclose = () => {
       if (this.closed) return
@@ -88,6 +92,7 @@ export class LocalConnection implements Connection {
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  onTime: (hour: number, rate: number) => void = () => {}
   private worker: Worker
 
   constructor(networkUrl: string, count: number) {

@@ -93,6 +93,7 @@ export class Buildings {
     g.computeBoundingSphere()
     const mesh = new THREE.Mesh(g, this.material)
     mesh.matrixAutoUpdate = false
+    mesh.castShadow = true
     this.root.add(mesh)
 
     let beacons: THREE.InstancedMesh | null = null

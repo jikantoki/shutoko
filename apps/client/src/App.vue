@@ -9,6 +9,7 @@ import HudPanel from './components/HudPanel.vue'
 import PlateEditor from './components/PlateEditor.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import TouchControls from './components/TouchControls.vue'
+import MiniMap from './components/MiniMap.vue'
 
 const view = ref<HTMLDivElement>()
 const panel = ref<'none' | 'plate' | 'settings'>('none')
@@ -22,7 +23,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => game?.dispose())
 
-function apply(what: 'quality' | 'server' | 'plate' | 'traffic') {
+function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   game?.applySettings(what)
 }
 </script>
@@ -32,6 +33,7 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic') {
     <div ref="view" class="view" />
     <div v-if="hud.loading" class="loading">{{ hud.loading }}</div>
     <HudPanel />
+    <MiniMap />
     <div class="buttons">
       <button @click="panel = panel === 'plate' ? 'none' : 'plate'">ナンバー</button>
       <button @click="panel = panel === 'settings' ? 'none' : 'settings'">設定</button>

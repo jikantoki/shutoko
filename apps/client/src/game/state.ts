@@ -27,7 +27,14 @@ export const hud = reactive({
   mode: 'offline' as 'online' | 'offline' | 'connecting',
   players: 0,
   camera: 'chase' as 'chase' | 'far' | 'hood',
+  /** ゲーム内の時刻（例: 17:30） */
+  clock: '--:--',
 })
+
+/** Vue の画面部品が用意する描画先（Vue に監視させないので reactive にしない） */
+export const ui = {
+  minimap: null as HTMLCanvasElement | null,
+}
 
 export interface Settings {
   quality: QualityLevel
@@ -38,6 +45,12 @@ export interface Settings {
   plate: Plate
   carColor: string
   showStats: boolean
+  /** オフライン時の時刻（0〜24） */
+  offlineHour: number
+  /** オフライン時の1日の長さ（分）。0 で時刻を止める */
+  offlineDayMinutes: number
+  /** ミニマップの表示範囲（半径 m） */
+  minimapRange: number
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -59,6 +72,9 @@ function load(): Settings {
     plate: { ...DEFAULT_PLATE },
     carColor: '#c8102e',
     showStats: true,
+    offlineHour: 17,
+    offlineDayMinutes: 20,
+    minimapRange: 400,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')

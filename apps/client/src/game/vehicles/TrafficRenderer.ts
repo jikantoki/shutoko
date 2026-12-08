@@ -24,7 +24,10 @@ export class TrafficRenderer {
   /** プレイヤーとの当たり判定用（近くの車だけ） */
   readonly obstacles: Obstacle[] = []
   visibleCount = 0
+  /** ミニマップ用の位置（x, z の並び。visibleCount 台分） */
+  readonly positions = new Float32Array(CAPACITY * 2 * 5)
   private meshes: TypeMeshes[] = []
+  private lightsMat: THREE.MeshBasicMaterial
   private snap: TrafficSnapshot | null = null
   private snapTime = 0
   private sample = createSample()
@@ -40,6 +43,7 @@ export class TrafficRenderer {
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
     const lightsMat = createLightsMaterial()
+    this.lightsMat = lightsMat
     VEHICLE_TYPES.forEach((_, i) => {
       const g = buildCar(i)
       const body = new THREE.InstancedMesh(g.body, bodyMat, CAPACITY)
@@ -51,9 +55,15 @@ export class TrafficRenderer {
       body.count = lights.count = 0
       // 車は画面全体に散らばるので、まとめての視錐台カリングはしない
       body.frustumCulled = lights.frustumCulled = false
+      body.castShadow = true
       this.root.add(body, lights)
       this.meshes.push({ body, lights, count: 0 })
     })
+  }
+
+  /** 夜はライトを明るく、昼は控えめに */
+  setNight(night: number): void {
+    this.lightsMat.color.setScalar(0.45 + 0.55 * night)
   }
 
   setSnapshot(snap: TrafficSnapshot, now: number): void {
@@ -107,6 +117,10 @@ export class TrafficRenderer {
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
+      if (used < this.positions.length / 2) {
+        this.positions[used * 2] = smp.x
+        this.positions[used * 2 + 1] = smp.z
+      }
       used++
 
       if (dx * dx + dz * dz < 40 * 40 && Math.abs(smp.y - py) < 4) {
