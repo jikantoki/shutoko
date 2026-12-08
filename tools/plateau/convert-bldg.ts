@@ -1,74 +1,172 @@
 /**
- * PLATEAU の建物（CityGML）を、ゲーム用の「豆腐」データに変換する。
+ * PLATEAU の建物（CityGML）を、ゲーム用の建物タイルに変換する。
  *
  * 使い方:
- *   node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data/bldg
+ *   node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data
  *   （時間制限つき）node tools/plateau/convert-bldg.ts <入力> <出力> --max-seconds 150
  *
- * - 各建物の LOD1（箱型）から「足元の形」と「高さ」だけを取り出す
- * - 500m 四方のタイルごとに1ファイルにまとめる（近くのタイルだけ読み込むため）
- * - 途中結果は work/plateau/cache に保存。時間切れで止まっても、もう一度実行すれば続きから
+ * 出力（500m 四方のタイルごと）
+ *   bldg/{x}_{z}.bin    LOD1（箱）… LOD2 がない建物
+ *   bldg/{x}_{z}_h.bin  LOD1（箱）… LOD2 がある建物（遠くから見るとき用）
+ *   bldg2/{x}_{z}.bin   LOD2（屋根の形・外壁の凹凸）… 近くで見るとき用
+ *   bldg/index.json     タイルの一覧
  *
- * タイルのバイナリ形式（リトルエンディアン）
+ * 途中結果は work/plateau/cache に保存。時間切れで止まっても、もう一度実行すれば続きから。
+ *
+ * ---- LOD1 の形式（BLD1、リトルエンディアン）----
  *   u32 'BLD1' / u32 建物数
  *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / f32 x, f32 z を n 組
+ *
+ * ---- LOD2 の形式（BLD2）----
+ *   u32 'BLD2' / u32 建物数 / f32 原点x / f32 原点z / u32 頂点数 / u32 三角形の頂点番号の数 / u32 航空障害灯の数
+ *   u16 位置 (x, y, z) × 頂点数（原点からの距離、2cm 単位）
+ *   u16 seed × 頂点数（高さ(m) × 256 + 乱数。外壁パターンを選ぶのに使う）
+ *   （4バイト境界にそろえる）
+ *   u32 頂点番号 × 三角形の頂点番号の数
+ *   f32 航空障害灯の位置 (x, y, z) × 数
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { lonLatToLocal } from '../../packages/shared/src/geo.ts'
 
 export const TILE_SIZE = 500
+/** LOD2 の位置の単位（m） */
+const UNIT = 0.02
+/** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
+const MARGIN = 100
+const CACHE_VERSION = 'v2'
 
 const args = process.argv.slice(2)
-const [srcDir, outDir] = args
+const [srcDir, outRoot] = args
 const maxIdx = args.indexOf('--max-seconds')
 const maxSeconds = maxIdx >= 0 ? Number(args[maxIdx + 1]) : Infinity
-if (!srcDir || !outDir) {
-  console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ> [--max-seconds 秒]')
+if (!srcDir || !outRoot) {
+  console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ（public/data）> [--max-seconds 秒]')
   process.exit(1)
 }
 const cacheDir = join(dirname(srcDir), 'cache')
-mkdirSync(cacheDir, { recursive: true })
-mkdirSync(outDir, { recursive: true })
+const out1 = join(outRoot, 'bldg')
+const out2 = join(outRoot, 'bldg2')
+for (const d of [cacheDir, out1, out2]) mkdirSync(d, { recursive: true })
 
 interface Building {
+  /** LOD1 の高さ */
   height: number
+  /** LOD1 の足元（x, z の並び） */
   xz: number[]
+  /** LOD2 の頂点（x, y, z の並び。y は地面からの高さ）。ない建物は空 */
+  pos: Float32Array
+  /** LOD2 の三角形（頂点番号） */
+  idx: Uint32Array
 }
 
-/** 1つの CityGML ファイルから建物を取り出す */
-function parseFile(file: string): Building[] {
-  const text = readFileSync(file, 'utf8')
-  const out: Building[] = []
-  const solidRe = /<bldg:lod1Solid>([\s\S]*?)<\/bldg:lod1Solid>/g
-  const posRe = /<gml:posList[^>]*>([^<]+)<\/gml:posList>/g
-  let m: RegExpExecArray | null
-  while ((m = solidRe.exec(text))) {
-    const polys: number[][] = []
-    let minZ = Infinity
-    let maxZ = -Infinity
-    let p: RegExpExecArray | null
-    posRe.lastIndex = 0
-    while ((p = posRe.exec(m[1]))) {
-      const nums = p[1].trim().split(/\s+/).map(Number)
-      polys.push(nums)
-      for (let i = 2; i < nums.length; i += 3) {
-        minZ = Math.min(minZ, nums[i])
-        maxZ = Math.max(maxZ, nums[i])
-      }
-    }
-    if (polys.length === 0) continue
-    // 足元 = すべての点が一番低い高さにある面のうち、いちばん点が多いもの
-    let foot: number[] | null = null
-    for (const nums of polys) {
-      let flat = true
-      for (let i = 2; i < nums.length; i += 3) {
-        if (Math.abs(nums[i] - minZ) > 0.05) {
-          flat = false
+// ---------------------------------------------------------------
+// 多角形の三角形分割（耳刈り法）
+// ---------------------------------------------------------------
+function triangulate(xs: number[], ys: number[]): number[] {
+  const n = xs.length
+  if (n < 3) return []
+  if (n === 3) return [0, 1, 2]
+  let area = 0
+  for (let i = 0, j = n - 1; i < n; j = i++) area += xs[j] * ys[i] - xs[i] * ys[j]
+  const ring = [...Array(n).keys()]
+  if (area < 0) ring.reverse()
+  const out: number[] = []
+  const inTri = (p: number, a: number, b: number, c: number) => {
+    const d1 = (xs[p] - xs[b]) * (ys[a] - ys[b]) - (xs[a] - xs[b]) * (ys[p] - ys[b])
+    const d2 = (xs[p] - xs[c]) * (ys[b] - ys[c]) - (xs[b] - xs[c]) * (ys[p] - ys[c])
+    const d3 = (xs[p] - xs[a]) * (ys[c] - ys[a]) - (xs[c] - xs[a]) * (ys[p] - ys[a])
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))
+  }
+  let guard = 0
+  while (ring.length > 3 && guard++ < n * n) {
+    let cut = false
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[(i + ring.length - 1) % ring.length], b = ring[i], c = ring[(i + 1) % ring.length]
+      const cross = (xs[b] - xs[a]) * (ys[c] - ys[a]) - (ys[b] - ys[a]) * (xs[c] - xs[a])
+      if (cross <= 1e-10) continue
+      let ok = true
+      for (const p of ring) {
+        if (p === a || p === b || p === c) continue
+        if (inTri(p, a, b, c)) {
+          ok = false
           break
         }
       }
-      if (flat && (!foot || nums.length > foot.length)) foot = nums
+      if (!ok) continue
+      out.push(a, b, c)
+      ring.splice(i, 1)
+      cut = true
+      break
+    }
+    if (!cut) break
+  }
+  // 残り（うまく切れなかった部分は扇形で埋める）
+  for (let i = 1; i < ring.length - 1; i++) out.push(ring[0], ring[i], ring[i + 1])
+  return out
+}
+
+/** 3D の多角形（x,y,z の並び）を三角形にする。返すのは頂点番号 */
+function triangulate3d(p: number[]): number[] {
+  const n = p.length / 3
+  // ニューウェル法で面の向き
+  let nx = 0, ny = 0, nz = 0
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n
+    nx += (p[i * 3 + 1] - p[j * 3 + 1]) * (p[i * 3 + 2] + p[j * 3 + 2])
+    ny += (p[i * 3 + 2] - p[j * 3 + 2]) * (p[i * 3] + p[j * 3])
+    nz += (p[i * 3] - p[j * 3]) * (p[i * 3 + 1] + p[j * 3 + 1])
+  }
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz)
+  // いちばん大きい向きの軸を落として 2D にする
+  const [u, v] = ax >= ay && ax >= az ? [1, 2] : ay >= az ? [2, 0] : [0, 1]
+  const xs: number[] = [], ys: number[] = []
+  for (let i = 0; i < n; i++) {
+    xs.push(p[i * 3 + u])
+    ys.push(p[i * 3 + v])
+  }
+  return triangulate(xs, ys)
+}
+
+// ---------------------------------------------------------------
+// CityGML の読み取り
+// ---------------------------------------------------------------
+const nums = (s: string) => s.trim().split(/\s+/).map(Number)
+
+function parseFile(file: string): Building[] {
+  const text = readFileSync(file, 'utf8')
+  const out: Building[] = []
+  const bRe = /<bldg:Building\b[\s\S]*?<\/bldg:Building>/g
+  const posRe = /<gml:posList[^>]*>([^<]+)<\/gml:posList>/g
+  const surfRe = /<bldg:(WallSurface|RoofSurface|OuterCeilingSurface|OuterFloorSurface)\b[\s\S]*?<\/bldg:\1>/g
+  const polyRe = /<gml:Polygon\b[\s\S]*?<\/gml:Polygon>/g
+  const extRe = /<gml:exterior>[\s\S]*?<gml:posList[^>]*>([^<]+)<\/gml:posList>/
+  let bm: RegExpExecArray | null
+  while ((bm = bRe.exec(text))) {
+    const block = bm[0]
+    // ---- LOD1（足元と高さ） ----
+    const s1 = block.indexOf('<bldg:lod1Solid>')
+    const e1 = block.indexOf('</bldg:lod1Solid>')
+    if (s1 < 0 || e1 < 0) continue
+    const solid = block.slice(s1, e1)
+    const polys: number[][] = []
+    let minZ = Infinity, maxZ = -Infinity
+    let p: RegExpExecArray | null
+    posRe.lastIndex = 0
+    while ((p = posRe.exec(solid))) {
+      const v = nums(p[1])
+      polys.push(v)
+      for (let i = 2; i < v.length; i += 3) {
+        minZ = Math.min(minZ, v[i])
+        maxZ = Math.max(maxZ, v[i])
+      }
+    }
+    if (polys.length === 0) continue
+    let foot: number[] | null = null
+    for (const v of polys) {
+      let flat = true
+      for (let i = 2; i < v.length; i += 3) if (Math.abs(v[i] - minZ) > 0.05) { flat = false; break }
+      if (flat && (!foot || v.length > foot.length)) foot = v
     }
     if (!foot) foot = polys[0]
     const xz: number[] = []
@@ -76,21 +174,98 @@ function parseFile(file: string): Building[] {
       // CityGML は「緯度 経度 高さ」の順
       const [x, z] = lonLatToLocal(foot[i + 1], foot[i])
       const n = xz.length
-      // 近すぎる点は省く（閉じるための最後の点も含めて）
       if (n >= 2 && Math.hypot(x - xz[n - 2], z - xz[n - 1]) < 0.3) continue
       xz.push(x, z)
     }
-    if (xz.length >= 4 && Math.hypot(xz[0] - xz[xz.length - 2], xz[1] - xz[xz.length - 1]) < 0.3) {
-      xz.length -= 2
-    }
+    if (xz.length >= 4 && Math.hypot(xz[0] - xz[xz.length - 2], xz[1] - xz[xz.length - 1]) < 0.3) xz.length -= 2
     if (xz.length < 6) continue
-    out.push({ height: Math.max(2.5, maxZ - minZ), xz })
+
+    // ---- LOD2（壁・屋根の面） ----
+    const pos: number[] = []
+    const idx: number[] = []
+    let sm: RegExpExecArray | null
+    surfRe.lastIndex = 0
+    while ((sm = surfRe.exec(block))) {
+      if (!sm[0].includes('lod2MultiSurface')) continue
+      let pm: RegExpExecArray | null
+      polyRe.lastIndex = 0
+      while ((pm = polyRe.exec(sm[0]))) {
+        const ext = extRe.exec(pm[0])
+        if (!ext) continue
+        const v = nums(ext[1])
+        const pts: number[] = []
+        for (let i = 0; i + 2 < v.length; i += 3) {
+          const [x, z] = lonLatToLocal(v[i + 1], v[i])
+          pts.push(x, Math.max(0, v[i + 2] - minZ), z)
+        }
+        // 最後の点（最初の点と同じ）を除く
+        const m = pts.length
+        if (m >= 6 && pts[0] === pts[m - 3] && pts[1] === pts[m - 2] && pts[2] === pts[m - 1]) pts.length -= 3
+        if (pts.length < 9) continue
+        const base = pos.length / 3
+        for (const t of triangulate3d(pts)) idx.push(base + t)
+        pos.push(...pts)
+      }
+    }
+    out.push({
+      height: Math.max(2.5, maxZ - minZ),
+      xz,
+      pos: new Float32Array(pos),
+      idx: new Uint32Array(idx),
+    })
   }
   return out
 }
 
-/** 建物リストをバイナリにする */
-function encode(list: Building[]): Buffer {
+// ---------------------------------------------------------------
+// キャッシュ（ファイルごとの途中結果）
+// ---------------------------------------------------------------
+function encodeCache(list: Building[]): Buffer {
+  let size = 8
+  for (const b of list) size += 4 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
+  const buf = Buffer.alloc(size)
+  let o = 0
+  buf.writeUInt32LE(list.length, o); o += 8
+  for (const b of list) {
+    buf.writeUInt16LE(b.xz.length / 2, o)
+    buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
+    o += 4
+    for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
+    buf.writeUInt32LE(b.pos.length / 3, o)
+    buf.writeUInt32LE(b.idx.length, o + 4)
+    o += 8
+    Buffer.from(b.pos.buffer, b.pos.byteOffset, b.pos.byteLength).copy(buf, o); o += b.pos.byteLength
+    Buffer.from(b.idx.buffer, b.idx.byteOffset, b.idx.byteLength).copy(buf, o); o += b.idx.byteLength
+  }
+  return buf
+}
+
+function decodeCache(buf: Buffer): Building[] {
+  const n = buf.readUInt32LE(0)
+  let o = 8
+  const out: Building[] = []
+  for (let i = 0; i < n; i++) {
+    const cnt = buf.readUInt16LE(o)
+    const height = buf.readUInt16LE(o + 2) / 10
+    o += 4
+    const xz: number[] = []
+    for (let k = 0; k < cnt * 2; k++) { xz.push(buf.readFloatLE(o)); o += 4 }
+    const vc = buf.readUInt32LE(o)
+    const ic = buf.readUInt32LE(o + 4)
+    o += 8
+    const pos = new Float32Array(vc * 3)
+    for (let k = 0; k < vc * 3; k++) { pos[k] = buf.readFloatLE(o); o += 4 }
+    const idx = new Uint32Array(ic)
+    for (let k = 0; k < ic; k++) { idx[k] = buf.readUInt32LE(o); o += 4 }
+    out.push({ height, xz, pos, idx })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------
+// タイルの書き出し
+// ---------------------------------------------------------------
+function encodeLod1(list: Building[]): Buffer {
   let size = 8
   for (const b of list) size += 4 + b.xz.length * 4
   const buf = Buffer.alloc(size)
@@ -101,52 +276,96 @@ function encode(list: Building[]): Buffer {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
     o += 4
-    for (const v of b.xz) {
-      buf.writeFloatLE(v, o)
-      o += 4
-    }
+    for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
   }
   return buf
 }
 
-function decode(buf: Buffer): Building[] {
-  const n = buf.readUInt32LE(4)
-  const out: Building[] = []
-  let o = 8
+/**
+ * 建物ごとの乱数（0〜255）。足元の中心から決めるので、LOD1 と LOD2 で同じ外壁パターンになる。
+ * （クライアントの buildingGeometry.ts と同じ計算）
+ */
+export function buildingRandom(xz: ArrayLike<number>): number {
+  let cx = 0, cz = 0
+  const n = xz.length / 2
   for (let i = 0; i < n; i++) {
-    const cnt = buf.readUInt16LE(o)
-    const height = buf.readUInt16LE(o + 2) / 10
-    o += 4
-    const xz: number[] = []
-    for (let k = 0; k < cnt * 2; k++) {
-      xz.push(buf.readFloatLE(o))
-      o += 4
-    }
-    out.push({ height, xz })
+    cx += Math.fround(xz[i * 2])
+    cz += Math.fround(xz[i * 2 + 1])
   }
-  return out
+  const h = Math.imul(Math.round(cx / n) | 0, 73856093) ^ Math.imul(Math.round(cz / n) | 0, 19349663)
+  return (Math.imul(h ^ (h >>> 13), 1274126177) >>> 24) & 255
+}
+
+function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
+  let vc = 0, ic = 0
+  const beacons: number[] = []
+  for (const b of list) {
+    vc += b.pos.length / 3
+    ic += b.idx.length
+  }
+  const posBytes = vc * 6
+  const seedBytes = vc * 2
+  const pad = (posBytes + seedBytes) % 4 === 0 ? 0 : 4 - ((posBytes + seedBytes) % 4)
+  const head = 28
+  const buf = Buffer.alloc(head + posBytes + seedBytes + pad + ic * 4 + list.length * 12)
+  buf.write('BLD2', 0, 'ascii')
+  buf.writeUInt32LE(list.length, 4)
+  buf.writeFloatLE(ox, 8)
+  buf.writeFloatLE(oz, 12)
+  buf.writeUInt32LE(vc, 16)
+  buf.writeUInt32LE(ic, 20)
+  let po = head
+  let so = head + posBytes
+  let io = head + posBytes + seedBytes + pad
+  let base = 0
+  const q = (v: number) => Math.max(0, Math.min(65535, Math.round(v / UNIT)))
+  for (const b of list) {
+    const seed = Math.min(255, Math.floor(b.height)) * 256 + buildingRandom(b.xz)
+    const n = b.pos.length / 3
+    let maxY = 0, sx = 0, sz = 0
+    for (let i = 0; i < n; i++) {
+      const x = b.pos[i * 3], y = b.pos[i * 3 + 1], z = b.pos[i * 3 + 2]
+      buf.writeUInt16LE(q(x - ox), po)
+      buf.writeUInt16LE(q(y), po + 2)
+      buf.writeUInt16LE(q(z - oz), po + 4)
+      po += 6
+      buf.writeUInt16LE(seed, so)
+      so += 2
+      maxY = Math.max(maxY, y)
+      sx += x
+      sz += z
+    }
+    for (const t of b.idx) {
+      buf.writeUInt32LE(base + t, io)
+      io += 4
+    }
+    base += n
+    if (maxY >= 60) beacons.push(sx / n, maxY + 0.6, sz / n)
+  }
+  buf.writeUInt32LE(beacons.length / 3, 24)
+  for (const v of beacons) {
+    buf.writeFloatLE(v, io)
+    io += 4
+  }
+  return buf.subarray(0, io)
 }
 
 // ---- 1. ファイルごとに変換してキャッシュ ----
 const t0 = Date.now()
 const files = readdirSync(srcDir).filter((f) => f.endsWith('.gml')).sort()
-let done = 0
 let skipped = 0
 for (const f of files) {
   const src = join(srcDir, f)
-  const cache = join(cacheDir, basename(f, '.gml') + '.bin')
-  if (existsSync(cache) && statSync(cache).mtimeMs >= statSync(src).mtimeMs) {
-    done++
-    continue
-  }
+  const cache = join(cacheDir, `${basename(f, '.gml')}.${CACHE_VERSION}.bin`)
+  if (existsSync(cache) && statSync(cache).mtimeMs >= statSync(src).mtimeMs) continue
   if ((Date.now() - t0) / 1000 > maxSeconds) {
     skipped++
     continue
   }
   const list = parseFile(src)
-  writeFileSync(cache, encode(list))
-  done++
-  console.log(`${f}: ${list.length} 棟`)
+  writeFileSync(cache, encodeCache(list))
+  const l2 = list.filter((b) => b.idx.length > 0).length
+  console.log(`${f}: ${list.length} 棟（うち LOD2 ${l2} 棟）`)
 }
 if (skipped > 0) {
   console.log(`時間切れ: 残り ${skipped} ファイル。もう一度実行すると続きから変換します。`)
@@ -154,13 +373,18 @@ if (skipped > 0) {
 }
 
 // ---- 2. タイルに振り分け ----
-const tiles = new Map<string, Building[]>()
+interface Tile {
+  lod1: Building[]
+  lod2: Building[]
+}
+const tiles = new Map<string, Tile>()
 let total = 0
+let total2 = 0
+let tris = 0
 for (const f of files) {
-  const list = decode(readFileSync(join(cacheDir, basename(f, '.gml') + '.bin')))
+  const list = decodeCache(readFileSync(join(cacheDir, `${basename(f, '.gml')}.${CACHE_VERSION}.bin`)))
   for (const b of list) {
-    let cx = 0
-    let cz = 0
+    let cx = 0, cz = 0
     const n = b.xz.length / 2
     for (let i = 0; i < n; i++) {
       cx += b.xz[i * 2]
@@ -168,17 +392,32 @@ for (const f of files) {
     }
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
-    if (!t) tiles.set(key, (t = []))
-    t.push(b)
+    if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
+    if (b.idx.length > 0) {
+      t.lod2.push(b)
+      total2++
+      tris += b.idx.length / 3
+    } else {
+      t.lod1.push(b)
+    }
     total++
   }
 }
 
-const index: { tileSize: number; tiles: { x: number; z: number; count: number }[] } = { tileSize: TILE_SIZE, tiles: [] }
-for (const [key, list] of tiles) {
+const index: { tileSize: number; tiles: { x: number; z: number; count: number; lod2: number }[] } = { tileSize: TILE_SIZE, tiles: [] }
+let bytes2 = 0
+for (const [key, t] of tiles) {
   const [x, z] = key.split('_').map(Number)
-  writeFileSync(join(outDir, `${key}.bin`), encode(list))
-  index.tiles.push({ x, z, count: list.length })
+  writeFileSync(join(out1, `${key}.bin`), encodeLod1(t.lod1))
+  if (t.lod2.length > 0) {
+    writeFileSync(join(out1, `${key}_h.bin`), encodeLod1(t.lod2))
+    const b2 = encodeLod2(t.lod2, x * TILE_SIZE - MARGIN, z * TILE_SIZE - MARGIN)
+    writeFileSync(join(out2, `${key}.bin`), b2)
+    bytes2 += b2.length
+  }
+  index.tiles.push({ x, z, count: t.lod1.length, lod2: t.lod2.length })
 }
-writeFileSync(join(outDir, 'index.json'), JSON.stringify(index))
-console.log(`建物 ${total} 棟 / タイル ${tiles.size} 枚 → ${outDir}（${((Date.now() - t0) / 1000).toFixed(0)}秒）`)
+writeFileSync(join(out1, 'index.json'), JSON.stringify(index))
+console.log(
+  `建物 ${total} 棟（LOD2 ${total2} 棟・${(tris / 1e6).toFixed(2)}百万三角形・${(bytes2 / 1e6).toFixed(1)}MB）/ タイル ${tiles.size} 枚 → ${outRoot}（${((Date.now() - t0) / 1000).toFixed(0)}秒）`,
+)

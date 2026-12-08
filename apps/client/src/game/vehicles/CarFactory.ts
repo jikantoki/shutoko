@@ -5,6 +5,9 @@
  * ライト類は別のジオメトリにして、光らせる（ブルームで光がにじむ）。
  *
  * 形を変えたいときは、PROFILES の数字（x = 後ろから前への位置、y = 高さ、単位 m）をいじる。
+ * バイクだけは形が違うので createBike で箱と円柱を組み合わせて作る（ライダー付き）。
+ *
+ * 座標: x = 前、y = 上、z = 右。原点は車の中心の真下（地面）。
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -44,6 +47,7 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   truck: { length: 7.6, width: 2.2 },
   bus: { length: 10.5, width: 2.5 },
   coupe: { length: 4.5, width: 1.82 },
+  bike: { length: 2.1, width: 0.8 },
 }
 
 /** プレイヤーが選べる車種の表示名と性能 */
@@ -52,9 +56,13 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
   kei: { label: '軽自動車', note: '小回り重視。最高速 約140km/h', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   minivan: { label: 'ミニバン', note: '背が高く重め。最高速 約190km/h', maxSpeed: 53, accel: 5.8, grip: 8.5 },
   coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
+  bike: { label: 'バイク', note: '加速が鋭く小回りが利く。曲がるときに車体が傾く。最高速 約280km/h', maxSpeed: 78, accel: 10.5, grip: 10.5 },
 }
 
-const PROFILES: Record<ModelName, Profile> = {
+/** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, kei: 2.3, minivan: 2.85, coupe: 2.6, bike: 1.45 }
+
+const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   sedan: {
     parts: [
       { pts: [[0.05, 0.3], [4.62, 0.3], [4.7, 0.48], [4.68, 0.7], [4.45, 0.86], [3.7, 0.96], [0.4, 0.98], [0.05, 0.88], [0, 0.6]], width: 1, color: BODY },
@@ -160,7 +168,12 @@ export interface CarGeometry {
   lights: THREE.BufferGeometry
   /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ） */
   plateRear: { x: number; y: number }
-  plateFront: { x: number; y: number }
+  /** 前のナンバー（バイクは無し） */
+  plateFront: { x: number; y: number } | null
+  /** ナンバーの大きさの倍率（バイクは小さい） */
+  plateScale: number
+  /** 曲がるときに内側へ傾く（バイク） */
+  leans: boolean
 }
 
 const HEAD = new THREE.Color(2.0, 1.9, 1.7)
@@ -185,6 +198,7 @@ export function buildCarModel(name: ModelName): CarGeometry {
 }
 
 function createCar(name: ModelName): CarGeometry {
+  if (name === 'bike') return createBike()
   const p = PROFILES[name]
   const L = DIMS[name].length
   const W = DIMS[name].width
@@ -262,7 +276,139 @@ function createCar(name: ModelName): CarGeometry {
     lights: lightsGeo,
     plateRear: { x: -L / 2 - 0.07, y: plateY },
     plateFront: { x: L / 2 + 0.06, y: big ? 0.6 : 0.45 },
+    plateScale: 1,
+    leans: false,
   }
+}
+
+const METAL = new THREE.Color(0.45, 0.46, 0.48)
+const ENGINE = new THREE.Color(0.16, 0.16, 0.17)
+const JACKET = new THREE.Color(0.07, 0.07, 0.08)
+const PANTS = new THREE.Color(0.1, 0.11, 0.14)
+
+/** 何も描かない形（バイクのバックランプなど） */
+function emptyGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute([], 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute([], 3))
+  g.setAttribute('color', new THREE.Float32BufferAttribute([], 3))
+  return g
+}
+
+/**
+ * バイク（ライダー付き）。全長 2.1m。
+ * 横から見た形を、後ろの端 = 0、前の端 = 2.1 の位置で書いている。
+ */
+function createBike(): CarGeometry {
+  const L = DIMS.bike.length
+  const X = (x: number) => x - L / 2 // 後ろの端からの位置 → 中心からの位置
+  const parts: THREE.BufferGeometry[] = []
+  const glassParts: THREE.BufferGeometry[] = []
+  const add = (g: THREE.BufferGeometry, c: THREE.Color, list = parts) => {
+    g.deleteAttribute('uv')
+    list.push(colorize(g, c))
+  }
+  const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, rotZ = 0) => {
+    const b = new THREE.BoxGeometry(sx, sy, sz)
+    if (rotZ) b.rotateZ(rotZ)
+    b.translate(X(x), y, z)
+    add(b, c)
+  }
+  /** 2点（後ろからの位置, 高さ）を結ぶ角棒（腕・脚・フォーク） */
+  const limb = (ax: number, ay: number, bx: number, by: number, thick: number, z: number, c: THREE.Color) => {
+    const len = Math.hypot(bx - ax, by - ay)
+    const b = new THREE.BoxGeometry(len + thick * 0.6, thick, thick)
+    b.rotateZ(Math.atan2(by - ay, bx - ax))
+    b.translate(X((ax + bx) / 2), (ay + by) / 2, z)
+    add(b, c)
+  }
+
+  // ---- タイヤ ----
+  const R = 0.31
+  for (const wx of [0.36, 1.78]) {
+    const w = new THREE.CylinderGeometry(R, R, 0.13, 16)
+    w.rotateX(Math.PI / 2)
+    w.translate(X(wx), R, 0)
+    add(w, DARK)
+    const hub = new THREE.CylinderGeometry(0.11, 0.11, 0.15, 10)
+    hub.rotateX(Math.PI / 2)
+    hub.translate(X(wx), R, 0)
+    add(hub, METAL)
+  }
+  // ---- 車体 ----
+  for (const side of [-1, 1]) limb(1.78, R, 1.58, 1.02, 0.06, side * 0.09, METAL) // フロントフォーク
+  limb(0.36, R, 0.95, 0.42, 0.08, 0, ENGINE) // スイングアーム
+  box(0.55, 0.36, 0.34, 1.1, 0.5, 0, ENGINE) // エンジン
+  const muffler = new THREE.CylinderGeometry(0.055, 0.065, 0.62, 8)
+  muffler.rotateZ(Math.PI / 2 - 0.15)
+  muffler.translate(X(0.42), 0.42, 0.17)
+  add(muffler, METAL)
+  // タンク＋フロントカウル（塗装色）
+  add(
+    extrude(
+      [[0.78, 0.66], [1.5, 0.66], [1.74, 0.72], [1.94, 0.9], [1.86, 1.1], [1.66, 1.12], [1.45, 0.99], [1.1, 0.99], [0.82, 0.92]],
+      0.32,
+      L,
+    ),
+    BODY,
+  )
+  // テールカウル
+  add(extrude([[0.12, 0.8], [0.78, 0.74], [0.82, 0.9], [0.5, 0.97], [0.18, 0.93]], 0.22, L), BODY)
+  box(0.56, 0.08, 0.28, 0.56, 0.96, 0, DARK) // シート
+  box(0.05, 0.05, 0.64, 1.56, 1.1, 0, DARK) // ハンドル
+  // スクリーン（ガラス）
+  add(extrude([[1.64, 1.1], [1.86, 1.1], [1.72, 1.34], [1.62, 1.3]], 0.28, L), GLASS, glassParts)
+
+  // ---- ライダー（前かがみ） ----
+  const torso = new THREE.BoxGeometry(0.34, 0.56, 0.38)
+  torso.rotateZ(-0.75)
+  torso.translate(X(0.9), 1.27, 0)
+  add(torso, JACKET)
+  const helmet = new THREE.SphereGeometry(0.155, 12, 8)
+  helmet.translate(X(1.18), 1.56, 0)
+  add(helmet, BODY) // ヘルメットは車体と同じ色
+  box(0.08, 0.09, 0.22, 1.31, 1.55, 0, GLASS) // シールド
+  for (const side of [-1, 1]) {
+    limb(1.02, 1.44, 1.56, 1.1, 0.1, side * 0.22, JACKET) // 腕
+    limb(0.66, 1.0, 1.08, 0.86, 0.15, side * 0.17, PANTS) // ふともも
+    limb(1.08, 0.86, 0.86, 0.46, 0.12, side * 0.2, PANTS) // すね
+    box(0.22, 0.08, 0.1, 0.9, 0.44, side * 0.2, DARK) // ブーツ
+  }
+  const body = mergeGeometries(parts)!
+  const glass = mergeGeometries(glassParts)!
+
+  // ---- ライト ----
+  const lights: THREE.BufferGeometry[] = []
+  const lamp = (sx: number, sy: number, sz: number, x: number, y: number, c: THREE.Color) => {
+    const b = new THREE.BoxGeometry(sx, sy, sz)
+    b.translate(X(x), y, 0)
+    b.deleteAttribute('uv')
+    lights.push(colorize(b, c))
+  }
+  lamp(0.06, 0.12, 0.2, 1.95, 0.92, HEAD)
+  lamp(0.05, 0.07, 0.18, 0.1, 0.84, TAIL)
+  lamp(0.03, 0.15, 0.23, 0.07, 0.6, PLATE) // ナンバーの台
+  return {
+    name: 'bike',
+    length: L,
+    reverse: emptyGeometry(),
+    body,
+    glass,
+    lights: mergeGeometries(lights)!,
+    plateRear: { x: X(0.05), y: 0.6 },
+    plateFront: null,
+    plateScale: 0.6,
+    leans: true,
+  }
+}
+
+/**
+ * バイクが曲がるときの傾き（ラジアン、プラス = 右に傾く）。
+ * 速度 v（m/s）と、右に曲がる速さ（ラジアン/秒、プラス = 右）から。遠心力と重力がつり合う角度。
+ */
+export function leanAngle(v: number, yawRateRight: number): number {
+  const a = Math.atan((v * yawRateRight) / 9.8)
+  return Math.max(-0.75, Math.min(0.75, a))
 }
 
 /** 塗装の色（白・黒・シルバーが多い、日本の道路っぽい割合） */

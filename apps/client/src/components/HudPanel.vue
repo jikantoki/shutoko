@@ -21,7 +21,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   <div v-if="settings.showStats" class="stats">
     <div>{{ hud.fps }} fps</div>
     <div>描画命令 {{ hud.drawCalls }} / 三角形 {{ (hud.triangles / 1000).toFixed(0) }}k</div>
-    <div>MOB 表示 {{ hud.mobVisible }} 台 / 建物 {{ hud.buildings.toLocaleString() }} 棟</div>
+    <div>MOB 表示 {{ hud.mobVisible }} 台 / 建物 {{ hud.buildings.toLocaleString() }} 棟（LOD2 {{ hud.lod2.toLocaleString() }}）</div>
     <div v-if="hud.problem" class="problem">⚠ {{ hud.problem }}</div>
     <div>{{ modeLabel[hud.mode] }}<template v-if="hud.mode === 'online'"> / {{ hud.players }} 人</template></div>
     <div>視点: {{ camLabel[hud.camera] }}（C で切替）</div>

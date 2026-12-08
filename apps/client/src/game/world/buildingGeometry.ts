@@ -1,6 +1,13 @@
 /**
- * 建物タイル（足元の形＋高さ）から「豆腐」の形状データを作る。
+ * 建物タイルから、描画用の形状データを作る。
  * ふだんは Web Worker（buildingWorker.ts）で動かし、Worker が使えない環境ではメインの処理で動かす。
+ *
+ *   BLD1（LOD1）… 足元の形＋高さから「豆腐」を組み立てる
+ *   BLD2（LOD2）… 変換ツールが作った三角形をそのまま使う（位置は 2cm 単位の整数）
+ *
+ * 窓の位置はシェーダーで「面の向き」と位置から計算する。面の向き（法線）はここで三角形から求める。
+ * （シェーダーで位置の変化から求めると、座標が大きい場所で誤差が出て窓がザラつくため）
+ * seed = 建物の高さ(m) × 256 + 乱数(0〜255)。外壁パターンを選ぶのに使う。
  */
 import { ShapeUtils, Vector2 } from 'three'
 
@@ -12,27 +19,97 @@ export interface BuildingRequest {
 export interface BuildingResult {
   key: string
   count: number
-  position: Float32Array
-  normal: Int8Array
-  uv: Float32Array
-  seed: Float32Array
+  /** LOD1 は Float32（m）、LOD2 は Uint16（2cm 単位。scale と origin で戻す） */
+  position: Float32Array | Uint16Array
+  /** 面の向き（-32767〜32767 で -1〜1） */
+  normal: Int16Array
+  seed: Uint16Array
   index: Uint32Array
+  /** Uint16 の位置を m に戻すための倍率と原点（LOD1 は 1 と 0） */
+  scale: number
+  /** 位置の原点（m）。タイルの近くを原点にして、座標を小さく保つ */
+  originX: number
+  originZ: number
   /** 屋上の航空障害灯（高さ60m以上の建物）: x, y, z の並び */
   beacons: Float32Array
 }
 
-function hashKey(key: string): number {
-  let h = 2166136261
-  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619)
-  return (h >>> 0) / 4294967296
+/**
+ * 建物ごとの乱数（0〜255）。足元の中心から決めるので、LOD1 と LOD2 で同じ外壁パターンになる。
+ * （tools/plateau/convert-bldg.ts の buildingRandom と同じ計算）
+ */
+function buildingRandom(xs: number[], zs: number[]): number {
+  let cx = 0, cz = 0
+  const n = xs.length
+  for (let i = 0; i < n; i++) {
+    cx += Math.fround(xs[i])
+    cz += Math.fround(zs[i])
+  }
+  const h = Math.imul(Math.round(cx / n) | 0, 73856093) ^ Math.imul(Math.round(cz / n) | 0, 19349663)
+  return (Math.imul(h ^ (h >>> 13), 1274126177) >>> 24) & 255
 }
 
-/** 建物タイル（バイナリ）から形状を作る。Worker でもメインの処理でも使う */
 export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
+  const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4))
+  const r = magic === 'BLD2' ? buildLod2(key, buffer) : buildLod1(key, buffer)
+  r.normal = computeNormals(r.position, r.index)
+  return r
+}
+
+/**
+ * 三角形の向きを頂点に配る。頂点は面（多角形）ごとに別々なので、結果はその面の向きになる。
+ */
+function computeNormals(pos: ArrayLike<number>, idx: Uint32Array): Int16Array {
+  const vc = pos.length / 3
+  const acc = new Float32Array(vc * 3)
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2]
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2]
+    // 外積（長さ＝面積の2倍。大きい三角形ほど重く数える）
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
+    for (const i of [a, b, c]) {
+      acc[i] += nx
+      acc[i + 1] += ny
+      acc[i + 2] += nz
+    }
+  }
+  const out = new Int16Array(vc * 3)
+  for (let i = 0; i < vc; i++) {
+    const x = acc[i * 3], y = acc[i * 3 + 1], z = acc[i * 3 + 2]
+    const l = Math.hypot(x, y, z) || 1
+    out[i * 3] = Math.round((x / l) * 32767)
+    out[i * 3 + 1] = Math.round((y / l) * 32767)
+    out[i * 3 + 2] = Math.round((z / l) * 32767)
+  }
+  return out
+}
+
+function buildLod2(key: string, buffer: ArrayBuffer): BuildingResult {
+  const dv = new DataView(buffer)
+  const count = dv.getUint32(4, true)
+  const originX = dv.getFloat32(8, true)
+  const originZ = dv.getFloat32(12, true)
+  const vc = dv.getUint32(16, true)
+  const ic = dv.getUint32(20, true)
+  const bc = dv.getUint32(24, true)
+  let o = 28
+  const position = new Uint16Array(buffer.slice(o, o + vc * 6))
+  o += vc * 6
+  const seed = new Uint16Array(buffer.slice(o, o + vc * 2))
+  o += vc * 2
+  if (o % 4) o += 4 - (o % 4)
+  const index = new Uint32Array(buffer.slice(o, o + ic * 4))
+  o += ic * 4
+  const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
+  return { key, count, position, normal: new Int16Array(0), seed, index, scale: 0.02, originX, originZ, beacons }
+}
+
+function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
   const dv = new DataView(buffer)
   const count = dv.getUint32(4, true)
 
-  // まず必要な頂点数を数える
+  // まず必要な頂点数を数える（壁は四角形ごとに4頂点、屋根は n 頂点）
   let o = 8
   let verts = 0
   let tris = 0
@@ -44,39 +121,37 @@ export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
   }
 
   const position = new Float32Array(verts * 3)
-  const normal = new Int8Array(verts * 3)
-  const uv = new Float32Array(verts * 2)
-  const seed = new Float32Array(verts)
+  const seed = new Uint16Array(verts)
   const index = new Uint32Array(tris * 3)
   const beacons: number[] = []
-  let vp = 0 // 頂点の番号
-  let ip = 0 // index の位置
-  const base = hashKey(key)
+  let vp = 0
+  let ip = 0
 
-  const pushV = (x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, sd: number) => {
-    position[vp * 3] = x
+  // 原点は最初の建物の位置（座標を小さくして、窓の計算の誤差を減らす）
+  const originX = count > 0 ? Math.round(dv.getFloat32(12, true)) : 0
+  const originZ = count > 0 ? Math.round(dv.getFloat32(16, true)) : 0
+  const pushV = (x: number, y: number, z: number, sd: number) => {
+    position[vp * 3] = x - originX
     position[vp * 3 + 1] = y
-    position[vp * 3 + 2] = z
-    normal[vp * 3] = Math.round(nx * 127)
-    normal[vp * 3 + 1] = Math.round(ny * 127)
-    normal[vp * 3 + 2] = Math.round(nz * 127)
-    uv[vp * 2] = u
-    uv[vp * 2 + 1] = v
+    position[vp * 3 + 2] = z - originZ
     seed[vp] = sd
     return vp++
   }
 
   o = 8
   const pts: Vector2[] = []
+  const xs: number[] = []
+  const zs: number[] = []
   for (let b = 0; b < count; b++) {
     const n = dv.getUint16(o, true)
-    // 隣どうしで屋上の高さがぴったり同じだとチラつくので、建物ごとにほんの少しずらす
-    // 建物ごとにばらばらの値（0〜1）
+    // 建物ごとにばらばらの値（0〜1）。屋上の高さと壁の位置をほんの少しずらして、重なりのチラつきを防ぐ
     const jitter = ((Math.imul(b + 1, 2654435761) >>> 0) % 10007) / 10007
-    const h = dv.getUint16(o + 2, true) / 10 + jitter * 0.6
+    const baseH = dv.getUint16(o + 2, true) / 10
+    const h = baseH + jitter * 0.6
     o += 4
     pts.length = 0
-    let area2 = 0
+    xs.length = 0
+    zs.length = 0
     let cx = 0
     let cz = 0
     for (let i = 0; i < n; i++) {
@@ -84,9 +159,12 @@ export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
       const z = dv.getFloat32(o + 4, true)
       o += 8
       pts.push(new Vector2(x, z))
+      xs.push(x)
+      zs.push(z)
       cx += x
       cz += z
     }
+    const sd = Math.min(255, Math.floor(baseH)) * 256 + buildingRandom(xs, zs)
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3
     const mx = cx / n, mz = cz / n
@@ -98,66 +176,57 @@ export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
         p.y += (dz / d) * shrink
       }
     }
+    let area2 = 0
     for (let i = 0; i < n; i++) {
       const p = pts[i], q = pts[(i + 1) % n]
       area2 += p.x * q.y - q.x * p.y
     }
-    // seed = 建物の高さ（整数部分）＋ 乱数（小数部分）。シェーダーで外壁パターンを選ぶのに使う
-    const sd = Math.floor(Math.min(h, 999)) + ((base + b * 0.6180339887) % 1)
     const ccw = area2 > 0
 
     // ---- 壁 ----
-    let perim = 0
     for (let i = 0; i < n; i++) {
       const p = pts[i], q = pts[(i + 1) % n]
-      const dx = q.x - p.x, dz = q.y - p.y
-      const len = Math.hypot(dx, dz) || 1
-      // 外向きの法線
-      const nx = ccw ? dz / len : -dz / len
-      const nz = ccw ? -dx / len : dx / len
-      const b0 = pushV(p.x, 0, p.y, nx, 0, nz, perim, 0, sd)
-      const b1 = pushV(q.x, 0, q.y, nx, 0, nz, perim + len, 0, sd)
-      const t1 = pushV(q.x, h, q.y, nx, 0, nz, perim + len, h, sd)
-      const t0 = pushV(p.x, h, p.y, nx, 0, nz, perim, h, sd)
-      if (!ccw) {
-        index.set([b0, b1, t1, b0, t1, t0], ip)
-      } else {
-        index.set([b0, t1, b1, b0, t0, t1], ip)
-      }
+      const b0 = pushV(p.x, 0, p.y, sd)
+      const b1 = pushV(q.x, 0, q.y, sd)
+      const t1 = pushV(q.x, h, q.y, sd)
+      const t0 = pushV(p.x, h, p.y, sd)
+      if (!ccw) index.set([b0, b1, t1, b0, t1, t0], ip)
+      else index.set([b0, t1, b1, b0, t0, t1], ip)
       ip += 6
-      perim += len
     }
 
     // ---- 屋根 ----
     const first = vp
-    for (let i = 0; i < n; i++) pushV(pts[i].x, h, pts[i].y, 0, 1, 0, 0, -1, sd)
+    for (let i = 0; i < n; i++) pushV(pts[i].x, h, pts[i].y, sd)
     let faces: number[][] = []
     try {
-      faces = ShapeUtils.triangulateShape(pts, [])
+      faces = ShapeUtils.triangulateShape(pts.slice(), [])
     } catch {
       faces = []
     }
     for (const f of faces) {
       if (ip + 3 > index.length) break
       const a = pts[f[0]], bb = pts[f[1]], c = pts[f[2]]
+      if (!a || !bb || !c) continue
       const cross = (bb.x - a.x) * (c.y - a.y) - (bb.y - a.y) * (c.x - a.x)
       if (cross < 0) index.set([first + f[0], first + f[1], first + f[2]], ip)
       else index.set([first + f[0], first + f[2], first + f[1]], ip)
       ip += 3
     }
 
-    if (h >= 60) beacons.push(cx / n, h + 0.6, cz / n)
+    if (h >= 60) beacons.push(mx, h + 0.6, mz)
   }
 
-  const result: BuildingResult = {
+  return {
     key,
     count,
     position,
-    normal,
-    uv,
+    normal: new Int16Array(0),
     seed,
-    index: index.subarray(0, ip),
+    index: index.slice(0, ip),
+    scale: 1,
+    originX,
+    originZ,
     beacons: new Float32Array(beacons),
   }
-  return result
 }

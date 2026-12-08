@@ -11,7 +11,7 @@
 import type { Edge, RoadNetwork } from './network.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike'
   length: number
   width: number
   height: number
@@ -27,6 +27,8 @@ export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 20 },
   { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
   { name: 'bus', length: 10.5, width: 2.5, height: 3.1, speedFactor: 0.85, weight: 6 },
+  // 番号は通信で使うので、新しい車種は必ず最後に足す
+  { name: 'bike', length: 2.1, width: 0.8, height: 1.6, speedFactor: 1.05, weight: 6 },
 ]
 
 export interface Vehicle {

@@ -6,9 +6,9 @@ import { QUALITY, type QualityLevel } from '../game/quality.ts'
 const emit = defineEmits<{ apply: [what: 'quality'] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
 const DESCRIPTION: Record<QualityLevel, string> = {
-  low: 'スマホ・タブレット向け。建物は半径900mまで、光のにじみなし。',
-  mid: '標準。建物は半径1.5kmまで、街灯の光のにじみあり。',
-  high: 'ゲーミングPC向け。建物は半径2.5kmまで、太陽の影とアンチエイリアスあり。',
+  low: 'スマホ・タブレット向け。建物は半径900mまで（すべて箱型）、光のにじみなし。',
+  mid: '標準。建物は半径1.5kmまで、600m以内は屋根の形まで（LOD2）、街灯の光のにじみあり。',
+  high: 'ゲーミングPC向け。建物は半径2.5kmまで、1.1km以内は屋根の形まで（LOD2）、太陽の影とアンチエイリアスあり。',
 }
 const RANGES = [250, 400, 800, 1600]
 </script>

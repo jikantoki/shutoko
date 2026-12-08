@@ -99,7 +99,7 @@ function save() {
 }
 .models {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
 }
 .model {
@@ -107,9 +107,10 @@ function save() {
   color: var(--text);
   border: 1px solid #333a52;
   border-radius: 8px;
-  padding: 9px 4px;
+  padding: 9px 2px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 .model.on {
   border-color: var(--accent);

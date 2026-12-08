@@ -26,6 +26,8 @@ export const hud = reactive({
   mobVisible: 0,
   mobTotal: 0,
   buildings: 0,
+  /** そのうち LOD2 で表示している棟数 */
+  lod2: 0,
   mode: 'offline' as 'online' | 'offline' | 'connecting',
   players: 0,
   camera: 'chase' as 'chase' | 'far' | 'hood',

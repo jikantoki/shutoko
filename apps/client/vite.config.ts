@@ -42,7 +42,7 @@ export default defineConfig({
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/data/'),
             handler: 'StaleWhileRevalidate',
-            options: { cacheName: 'shutoko-data', expiration: { maxEntries: 800 } },
+            options: { cacheName: 'shutoko-data', expiration: { maxEntries: 2000 } },
           },
         ],
       },

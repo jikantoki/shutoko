@@ -22,7 +22,8 @@
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import {
@@ -84,15 +85,49 @@ const MIME: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 
-function sendFile(res: import('node:http').ServerResponse, file: string): boolean {
-  if (!existsSync(file) || !statSync(file).isFile()) return false
+/** 圧縮すると小さくなるファイル（地図・建物のデータなど） */
+const COMPRESSIBLE = new Set(['.bin', '.json', '.js', '.css', '.html', '.svg', '.webmanifest'])
+/** 圧縮済みデータの置き場（ファイル名 → 更新時刻と中身）。合計 300MB まで */
+const gzCache = new Map<string, { mtime: number; data: Buffer }>()
+let gzCacheBytes = 0
+
+function gzipped(file: string, mtime: number): Buffer {
+  const hit = gzCache.get(file)
+  if (hit && hit.mtime === mtime) return hit.data
+  const data = gzipSync(readFileSync(file), { level: 6 })
+  if (hit) gzCacheBytes -= hit.data.length
+  gzCache.set(file, { mtime, data })
+  gzCacheBytes += data.length
+  // 多すぎたら古いものから捨てる
+  for (const [k, v] of gzCache) {
+    if (gzCacheBytes <= 300e6) break
+    gzCache.delete(k)
+    gzCacheBytes -= v.data.length
+  }
+  return data
+}
+
+function sendFile(req: IncomingMessage, res: ServerResponse, file: string): boolean {
+  if (!existsSync(file)) return false
+  const st = statSync(file)
+  if (!st.isFile()) return false
   // ファイル名にハッシュが付いている assets/ は長くキャッシュ、それ以外（index.html・sw.js・データ）は毎回確認
   const immutable = file.includes(`${sep}assets${sep}`)
-  res.writeHead(200, {
+  const headers: Record<string, string> = {
     'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
     'Access-Control-Allow-Origin': '*',
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-  })
+    Vary: 'Accept-Encoding',
+  }
+  // 建物データ（LOD2）は圧縮すると 1/3 くらいになるので、対応しているブラウザには圧縮して送る
+  const gz = COMPRESSIBLE.has(extname(file)) && st.size > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+  if (gz) {
+    const data = gzipped(file, st.mtimeMs)
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(data.length) })
+    res.end(data)
+    return true
+  }
+  res.writeHead(200, headers)
   createReadStream(file).pipe(res)
   return true
 }
@@ -101,7 +136,7 @@ const http = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
   if (path.startsWith('/data/')) {
-    if (sendFile(res, join(DATA_DIR, path.slice('/data/'.length)))) return
+    if (sendFile(req, res, join(DATA_DIR, path.slice('/data/'.length)))) return
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -111,8 +146,8 @@ const http = createServer((req, res) => {
     adminTime(url, res)
     return
   } else {
-    if (sendFile(res, join(STATIC_DIR, path === '/' ? 'index.html' : path))) return
-    if (sendFile(res, join(STATIC_DIR, 'index.html'))) return
+    if (sendFile(req, res, join(STATIC_DIR, path === '/' ? 'index.html' : path))) return
+    if (sendFile(req, res, join(STATIC_DIR, 'index.html'))) return
   }
   res.writeHead(404)
   res.end('not found')

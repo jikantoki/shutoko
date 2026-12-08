@@ -313,7 +313,7 @@ export class Game {
     if (this.time - this.lastStream > 0.5) {
       this.lastStream = this.time
       this.roads.update(p.x, p.z, this.quality.roadRadius)
-      this.buildings.update(p.x, p.z, this.quality.buildingRadius)
+      this.buildings.update(p.x, p.z, this.quality.buildingRadius, this.quality.lod2Radius)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)
@@ -439,6 +439,7 @@ export class Game {
     hud.triangles = info.triangles
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
+    hud.lod2 = this.buildings.lod2Count
     hud.problem = this.buildings.problem
     hud.clock = this.clock.label
 

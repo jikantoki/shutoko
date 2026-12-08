@@ -8,10 +8,11 @@
  * 高画質のときだけ: ガラスが透けて見える／近くの車にナンバープレートが付く
  */
 import * as THREE from 'three'
-import { RoadNetwork, VEHICLE_TYPES, createSample, type TrafficSnapshot } from '@shutoko/shared'
+import { RoadNetwork, VEHICLE_TYPES, createSample, type Edge, type TrafficSnapshot } from '@shutoko/shared'
 import {
   buildCar,
   createBodyMaterial,
+  leanAngle,
   createGlassMaterial,
   createLightsMaterial,
   paintFor,
@@ -35,7 +36,7 @@ interface TypeMeshes {
   count: number
   /** ナンバーの位置（車の座標から見た位置） */
   rearPlate: THREE.Matrix4
-  frontPlate: THREE.Matrix4
+  frontPlate: THREE.Matrix4 | null
 }
 
 export class TrafficRenderer {
@@ -54,6 +55,8 @@ export class TrafficRenderer {
   private snap: TrafficSnapshot | null = null
   private snapTime = 0
   private sample = createSample()
+  /** バイクの傾きを求めるための、少し先の位置 */
+  private sample2 = createSample()
   private m = new THREE.Matrix4()
   private pm = new THREE.Matrix4()
   private q = new THREE.Quaternion()
@@ -91,8 +94,13 @@ export class TrafficRenderer {
         glass,
         lights,
         count: 0,
-        rearPlate: new THREE.Matrix4().makeTranslation(geo.plateRear.x, geo.plateRear.y, 0).multiply(plateRot(-Math.PI / 2)),
-        frontPlate: new THREE.Matrix4().makeTranslation(geo.plateFront.x, geo.plateFront.y, 0).multiply(plateRot(Math.PI / 2)),
+        rearPlate: new THREE.Matrix4()
+          .makeTranslation(geo.plateRear.x, geo.plateRear.y, 0)
+          .multiply(plateRot(-Math.PI / 2))
+          .multiply(new THREE.Matrix4().makeScale(geo.plateScale, geo.plateScale, 1)),
+        frontPlate: geo.plateFront
+          ? new THREE.Matrix4().makeTranslation(geo.plateFront.x, geo.plateFront.y, 0).multiply(plateRot(Math.PI / 2))
+          : null,
       })
     })
 
@@ -164,7 +172,10 @@ export class TrafficRenderer {
       const tm = this.meshes[type]
       if (!tm || tm.count >= CAPACITY) continue
       const yaw = Math.atan2(-smp.dz, smp.dx)
-      this.e.set(0, yaw, Math.atan(smp.grade), 'YXZ')
+      const vt = VEHICLE_TYPES[type]
+      let lean = 0
+      if (tm.geo.leans && snap.v[i] > 2) lean = this.leanOf(edge, s, lanePos, smp.dx, smp.dz, snap.v[i])
+      this.e.set(lean, yaw, Math.atan(smp.grade), 'YXZ')
       this.q.setFromEuler(this.e)
       this.p.set(smp.x, smp.y + 0.03, smp.z)
       this.m.compose(this.p, this.q, this.one)
@@ -172,7 +183,6 @@ export class TrafficRenderer {
       tm.body.setMatrixAt(k, this.m)
       tm.glass.setMatrixAt(k, this.m)
       tm.lights.setMatrixAt(k, this.m)
-      const vt = VEHICLE_TYPES[type]
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
@@ -185,7 +195,7 @@ export class TrafficRenderer {
       // 近くの車にだけナンバーを付ける（前後2枚）
       if (this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name === 'kei')
-        for (const local of [tm.rearPlate, tm.frontPlate]) {
+        for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
           this.pm.multiplyMatrices(this.m, local)
           this.plates.setMatrixAt(plates, this.pm)
           this.plateIndex.setX(plates, idx)
@@ -204,6 +214,21 @@ export class TrafficRenderer {
     }
     this.visibleCount = used
     this.finish(plates)
+  }
+
+  /**
+   * バイクの傾き。少し先（4m）の道路の向きとの差から「どれだけ曲がっているか」を求める。
+   */
+  private leanOf(edge: Edge, s: number, lanePos: number, dx: number, dz: number, v: number): number {
+    const step = 4
+    const ahead = s + step <= edge.length
+    const s2 = ahead ? s + step : Math.max(0, s - step)
+    if (Math.abs(s2 - s) < 0.5) return 0
+    const b = this.net.sample(edge, s2, RoadNetwork.laneOffset(edge, lanePos), this.sample2)
+    // 進行方向の右 = (-dz, dx)。向きの変化を右向きの成分で見る
+    const sign = ahead ? 1 : -1
+    const turnRight = (((b.dx - dx) * -dz + (b.dz - dz) * dx) * sign) / step // 右に曲がる曲率（1/m）
+    return leanAngle(v, turnRight * v)
   }
 
   private finish(plates: number): void {

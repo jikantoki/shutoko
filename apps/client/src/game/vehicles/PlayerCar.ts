@@ -12,7 +12,9 @@ import type { CarModel, Edge, Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
 import {
   PLAYER_CARS,
+  WHEELBASE,
   buildCarModel,
+  leanAngle,
   createGlassMaterial,
   createLightsMaterial,
   setGlassTransparent,
@@ -32,7 +34,6 @@ export interface Obstacle {
   width: number
 }
 
-const WHEELBASE = 2.7
 const GRAVITY = 9.8
 
 export class PlayerCar {
@@ -94,7 +95,7 @@ export class PlayerCar {
     this.object.add(this.body, this.glass, this.lights, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     const head = new THREE.SpotLight(0xfff2dd, 60, 70, 0.45, 0.6, 1.6)
-    head.position.set(this.geo.length / 2 - 0.1, 0.8, 0)
+    head.position.set(this.geo.length / 2 - 0.1, this.geo.leans ? 1.0 : 0.8, 0)
     head.target.position.set(20, -0.5, 0)
     this.object.add(head, head.target)
     this.headlight = head
@@ -111,6 +112,8 @@ export class PlayerCar {
     this.lights.geometry = this.geo.lights
     this.reverseLamp.geometry = this.geo.reverse
     this.headlight.position.x = this.geo.length / 2 - 0.1
+    this.headlight.position.y = this.geo.leans ? 1.0 : 0.8
+    this.roll = 0
     this.setPlate(this.plate)
   }
 
@@ -139,14 +142,19 @@ export class PlayerCar {
       ;(p.material as THREE.MeshBasicMaterial).map?.dispose()
     }
     const tex = plateTexture(plate)
-    const front = createPlateMesh(tex)
-    front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
-    front.rotation.y = Math.PI / 2
+    this.plates = []
     const rear = createPlateMesh(tex)
     rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
     rear.rotation.y = -Math.PI / 2
-    this.plates = [front, rear]
-    this.object.add(front, rear)
+    rear.scale.setScalar(this.geo.plateScale)
+    this.plates.push(rear)
+    if (this.geo.plateFront) {
+      const front = createPlateMesh(tex)
+      front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
+      front.rotation.y = Math.PI / 2
+      this.plates.push(front)
+    }
+    this.object.add(...this.plates)
   }
 
   /** 道路のエッジ上に置く */
@@ -221,7 +229,7 @@ export class PlayerCar {
     if (input.handbrake) vf *= Math.exp(-0.6 * dt)
 
     // ---- 曲がる ----
-    let yawRate = (vf * Math.tan(this.steer)) / WHEELBASE
+    let yawRate = (vf * Math.tan(this.steer)) / WHEELBASE[this.model]
     const grip = input.handbrake ? 5 : spec.grip
     if (Math.abs(yawRate * vf) > grip) yawRate = (Math.sign(yawRate) * grip) / Math.max(Math.abs(vf), 0.1)
     this.heading += yawRate * dt
@@ -285,8 +293,11 @@ export class PlayerCar {
     const behind = this.index.query(this.position.x - nfx * 1.4, this.position.z - nfz * 1.4, this.position.y, 1.5)
     const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 2.8) : 0
     this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 8)
-    const targetRoll = Math.max(-0.06, Math.min(0.06, yawRate * vf * 0.006))
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 5)
+    // 車は外側に少し沈む。バイクは内側へ大きく傾ける（yawRate はプラスが左曲がり）
+    const targetRoll = this.geo.leans
+      ? leanAngle(vf, -yawRate)
+      : Math.max(-0.06, Math.min(0.06, yawRate * vf * 0.006))
+    this.roll += (targetRoll - this.roll) * Math.min(1, dt * (this.geo.leans ? 6 : 5))
 
     this.syncObject()
   }
@@ -313,11 +324,11 @@ export class PlayerCar {
       const cdx = o.x - p.x, cdz = o.z - p.z
       if (cdx * cdx + cdz * cdz > 144) continue
       // 自分（前・中・後）と相手（長さに沿って数個）の円どうし
-      const myR = 1.0
+      const myR = this.geo.leans ? 0.55 : 1.0
       const theirR = o.width / 2
       const steps = Math.max(1, Math.round(o.len / 2))
       for (let a = -1; a <= 1; a++) {
-        const ax = p.x + fx * a * 1.5, az = p.z + fz * a * 1.5
+        const ax = p.x + fx * a * (this.geo.leans ? 0.6 : 1.5), az = p.z + fz * a * (this.geo.leans ? 0.6 : 1.5)
         for (let b = 0; b <= steps; b++) {
           const t = (b / steps - 0.5) * (o.len - theirR * 2)
           const bx = o.x + o.dx * t, bz = o.z + o.dz * t

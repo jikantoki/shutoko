@@ -14,7 +14,7 @@
     "typecheck": "npm -w apps/client run typecheck && npm -w apps/server run typecheck",
     "data:osm": "python tools/osm/extract_osm.py",
     "data:road": "node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road",
-    "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data/bldg",
+    "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data",
     "data": "npm run data:road && npm run data:bldg"
   },
   "engines": {

@@ -20,7 +20,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'kei', 'minivan', 'coupe'] as const
+export const CAR_MODELS = ['sedan', 'kei', 'minivan', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {

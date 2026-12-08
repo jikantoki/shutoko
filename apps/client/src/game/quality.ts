@@ -11,6 +11,8 @@ export interface QualityPreset {
   bloom: boolean
   /** 建物を読み込む半径（m） */
   buildingRadius: number
+  /** この半径（m）以内は、LOD2（屋根の形・外壁の凹凸）で表示する。0 なら使わない */
+  lod2Radius: number
   /** 道路パーツを表示する半径（m） */
   roadRadius: number
   /** 描画する最大距離（霧で隠す） */
@@ -31,6 +33,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     pixelRatio: 0.75,
     bloom: false,
     buildingRadius: 900,
+    lod2Radius: 0,
     roadRadius: 1200,
     viewDistance: 1300,
     lightPools: false,
@@ -44,6 +47,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     pixelRatio: 1,
     bloom: true,
     buildingRadius: 1500,
+    lod2Radius: 600,
     roadRadius: 1800,
     viewDistance: 2000,
     lightPools: true,
@@ -57,6 +61,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
     bloom: true,
     buildingRadius: 2500,
+    lod2Radius: 1100,
     roadRadius: 2800,
     viewDistance: 3000,
     lightPools: true,

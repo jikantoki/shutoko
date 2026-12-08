@@ -3,7 +3,7 @@
  */
 import * as THREE from 'three'
 import type { RemotePlayer } from '@shutoko/shared'
-import { buildCarModel, createGlassMaterial, createLightsMaterial, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
+import { buildCarModel, createGlassMaterial, createLightsMaterial, leanAngle, setGlassTransparent, type CarGeometry } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
 
@@ -21,6 +21,10 @@ interface Entry {
   name: string
   target: RemotePlayer
   seen: number
+  /** 向き（傾きと分けて持つ） */
+  heading: number
+  /** バイクの傾き */
+  lean: number
 }
 
 export class RemotePlayers {
@@ -50,9 +54,9 @@ export class RemotePlayers {
         reverse.visible = false
         group.add(body, glass, lights, reverse)
         group.position.set(p.x, p.y, p.z)
-        group.rotation.y = p.h
+        group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
-        e = { group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now }
+        e = { group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now, heading: p.h, lean: 0 }
         this.entries.set(p.id, e)
       }
       // 車種が変わったら形を差し替える
@@ -73,14 +77,18 @@ export class RemotePlayers {
         e.plateKey = key
         for (const m of e.plates) e.group.remove(m)
         const tex = plateTexture(p.plate)
-        const f = createPlateMesh(tex)
-        f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, 0)
-        f.rotation.y = Math.PI / 2
         const r = createPlateMesh(tex)
         r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, 0)
         r.rotation.y = -Math.PI / 2
-        e.plates = [f, r]
-        e.group.add(f, r)
+        r.scale.setScalar(e.geo.plateScale)
+        e.plates = [r]
+        if (e.geo.plateFront) {
+          const f = createPlateMesh(tex)
+          f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, 0)
+          f.rotation.y = Math.PI / 2
+          e.plates.push(f)
+        }
+        e.group.add(...e.plates)
       }
       // 車の上の名前
       if (p.name !== e.name) {
@@ -118,9 +126,13 @@ export class RemotePlayers {
       e.group.position.x += (t.x - e.group.position.x) * k
       e.group.position.y += (t.y - e.group.position.y) * k
       e.group.position.z += (t.z - e.group.position.z) * k
-      let d = t.h - e.group.rotation.y
+      let d = t.h - e.heading
       d = Math.atan2(Math.sin(d), Math.cos(d))
-      e.group.rotation.y += d * k
+      e.heading += d * k
+      // バイクは曲がる速さと速度から傾きを決める（向きがプラス方向に回る = 左曲がり）
+      const target = e.geo.leans && dt > 0 ? leanAngle(t.v, -(d * k) / dt) : 0
+      e.lean += (target - e.lean) * Math.min(1, dt * 6)
+      e.group.rotation.set(e.lean, e.heading, 0, 'YXZ')
     }
   }
 }

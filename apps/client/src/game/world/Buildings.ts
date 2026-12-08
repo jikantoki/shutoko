@@ -15,6 +15,8 @@ interface TileInfo {
   x: number
   z: number
   count: number
+  /** LOD2 がある建物の数（0 ならこのタイルは LOD1 だけ） */
+  lod2?: number
 }
 
 interface LoadedTile {
@@ -44,6 +46,8 @@ export class Buildings {
   buildingCount = 0
   /** 最後に起きた問題（性能表示に出す） */
   problem = ''
+  /** 今表示している LOD2 の建物の数 */
+  lod2Count = 0
 
   constructor(private baseUrl: string) {
     try {
@@ -89,12 +93,24 @@ export class Buildings {
     if (this.fallbackMaterial) return
     console.warn(`[建物] ビルのシェーダーがこの GPU で動きませんでした → 単色で表示します。${reason}`)
     this.problem = 'シェーダーが動かないため単色表示'
-    this.fallbackMaterial = new THREE.MeshStandardMaterial({ color: 0x9a9ea6, roughness: 0.9 })
+    this.fallbackMaterial = new THREE.MeshStandardMaterial({
+      color: 0x9a9ea6,
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    })
     for (const t of this.loaded.values()) t.mesh.material = this.fallbackMaterial
   }
 
-  /** 位置 (x, z) から半径 radius のタイルを読み込み、遠いものは捨てる */
-  update(x: number, z: number, radius: number): void {
+  /**
+   * 位置 (x, z) から半径 radius のタイルを読み込み、遠いものは捨てる。
+   * LOD2 がある建物は、半径 lod2Radius 以内なら LOD2、それより遠ければ LOD1 で表示する。
+   *
+   * 1つのタイルは最大3つの層に分かれている
+   *   {key}    LOD1（LOD2 がない建物）
+   *   {key}_h  LOD1（LOD2 がある建物を遠くから見るとき）
+   *   {key}@2  LOD2（近くで見るとき）
+   */
+  update(x: number, z: number, radius: number, lod2Radius: number): void {
     const ts = this.tileSize
     const half = ts * 0.71
     const now = performance.now()
@@ -107,22 +123,40 @@ export class Buildings {
         }
       }
     }
-    // 近い順に読み込む
-    const want = this.index
-      .map((t) => ({ t, d: Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) }))
-      .filter((o) => o.d - half < radius)
-      .sort((a, b) => a.d - b.d)
-    for (const { t } of want) {
+    const want = new Map<string, number>() // 層の名前 → 距離
+    for (const t of this.index) {
+      const d = Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) - half
+      if (d >= radius) continue
       const key = `${t.x}_${t.z}`
-      if (this.loaded.has(key) || this.pending.has(key)) continue
-      if (this.pending.size >= 2) break
-      this.load(key)
+      want.set(key, d)
+      if (t.lod2) {
+        // 境目で行ったり来たりしないよう、今 LOD2 なら少し遠くまで LOD2 のまま
+        const near = lod2Radius > 0 && d < lod2Radius + (this.loaded.has(`${key}@2`) ? 100 : 0)
+        want.set(near ? `${key}@2` : `${key}_h`, d)
+      }
     }
-    for (const [key, tile] of this.loaded) {
-      const [tx, tz] = key.split('_').map(Number)
-      const d = Math.hypot((tx + 0.5) * ts - x, (tz + 0.5) * ts - z)
-      if (d - half > radius + 400) this.unload(tile)
+    // 近い順に読み込む
+    const order = [...want.entries()].sort((a, b) => a[1] - b[1])
+    for (const [id] of order) {
+      if (this.loaded.has(id) || this.pending.has(id)) continue
+      if (this.pending.size >= 3) break
+      this.load(id)
     }
+    // いらなくなった層を捨てる（LOD の切り替えは、もう片方が表示できてから）
+    for (const [id, tile] of this.loaded) {
+      if (want.has(id)) continue
+      const key = id.replace(/(_h|@2)$/, '')
+      if (want.has(key)) {
+        const other = id.endsWith('@2') ? `${key}_h` : id.endsWith('_h') ? `${key}@2` : null
+        if (other && want.has(other) && !this.loaded.has(other)) continue
+      }
+      this.unload(tile)
+    }
+  }
+
+  private urlFor(id: string): string {
+    if (id.endsWith('@2')) return `${this.baseUrl}2/${id.slice(0, -2)}.bin`
+    return `${this.baseUrl}/${id}.bin`
   }
 
   get loadedCount(): number {
@@ -132,7 +166,7 @@ export class Buildings {
   private async load(key: string): Promise<void> {
     this.pending.set(key, performance.now())
     try {
-      const res = await fetch(`${this.baseUrl}/${key}.bin`)
+      const res = await fetch(this.urlFor(key))
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const buffer = await res.arrayBuffer()
       if (this.worker) {
@@ -169,11 +203,14 @@ export class Buildings {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(r.position, 3))
     g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3, true))
-    g.setAttribute('uv', new THREE.BufferAttribute(r.uv, 2))
     g.setAttribute('seed', new THREE.BufferAttribute(r.seed, 1))
     g.setIndex(new THREE.BufferAttribute(r.index, 1))
     g.computeBoundingSphere()
     const mesh = new THREE.Mesh(g, this.fallbackMaterial ?? this.material)
+    // LOD2 は位置が 2cm 単位の整数なので、倍率と原点で m に戻す
+    mesh.scale.setScalar(r.scale)
+    mesh.position.set(r.originX, 0, r.originZ)
+    mesh.updateMatrix()
     mesh.matrixAutoUpdate = false
     mesh.castShadow = true
     this.root.add(mesh)
@@ -191,7 +228,7 @@ export class Buildings {
       this.root.add(beacons)
     }
     this.loaded.set(r.key, { key: r.key, mesh, beacons, count: r.count })
-    this.buildingCount += r.count
+    this.countIn(r.key, r.count)
   }
 
   private unload(t: LoadedTile): void {
@@ -202,7 +239,15 @@ export class Buildings {
       t.beacons.dispose()
     }
     this.loaded.delete(t.key)
-    this.buildingCount -= t.count
+    this.countIn(t.key, -t.count)
+  }
+
+  /** 表示中の棟数（LOD1 と LOD2 の同じ建物を二重に数えない） */
+  private countIn(id: string, n: number): void {
+    if (id.endsWith('@2')) this.lod2Count += n
+    else this.buildingCount += n
+    if (id.endsWith('_h')) return
+    if (id.endsWith('@2')) this.buildingCount += n
   }
 
   dispose(): void {

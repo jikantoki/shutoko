@@ -2,6 +2,7 @@
  * ビルの見た目（シェーダー）。
  *
  * 画像は使わず、壁の「横の位置」と「高さ」（m）から窓の格子を計算して描く。
+ * 面の向きと位置から窓の位置を求めるので、LOD1（箱）にも LOD2（屋根の形あり）にも同じように使える。
  * 外壁のパターンは6種類あり、建物ごとに乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
  *
  *   0 オフィス     … 格子状の窓
@@ -20,17 +21,22 @@ export const FACADE_NAMES = ['オフィス', '連続窓', 'ガラス張り', '�
 
 const vertexShader = /* glsl */ `
   attribute float seed;
-  varying vec2 vUv;
+  varying vec3 vWorld;
   varying vec3 vNormal;
+  varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
   #include <fog_pars_vertex>
   void main() {
-    vUv = uv;
+    // seed = 高さ(m) × 256 + 乱数(0〜255)。頂点シェーダーで分けて渡す
+    vHeight = floor(seed / 256.0);
+    vSeed = (seed - vHeight * 256.0) / 256.0;
+    vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
     vNormal = normal;
-    // 頂点シェーダーは精度が高いので、ここで「高さ」と「乱数」に分けて渡す（スマホ対策）
-    vHeight = floor(seed);
-    vSeed = fract(seed);
+    // 窓の位置: 横 = 壁に沿った距離、縦 = 高さ（タイルの原点からの距離で計算して誤差を小さく）
+    vec3 lp = vWorld - modelMatrix[3].xyz;
+    vec2 th = normalize(vec2(-normal.z, normal.x) + vec2(1e-4, 0.0));
+    vUv = vec2(dot(lp.xz, th), lp.y);
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
@@ -46,8 +52,9 @@ const fragmentShader = /* glsl */ `
   uniform float windowGlow;
   uniform float day;
   uniform vec3 skyColor;
-  varying vec2 vUv;
+  varying vec3 vWorld;
   varying vec3 vNormal;
+  varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
   #include <fog_pars_fragment>
@@ -68,6 +75,8 @@ const fragmentShader = /* glsl */ `
 
   void main() {
     vec3 n = normalize(vNormal);
+    // LOD2 は面の表裏がそろっていないことがあるので、カメラ側を向くようにそろえる
+    if (dot(n, cameraPosition - vWorld) < 0.0) n = -n;
     // 補間でわずかにずれた値が乱数（hash）で大きく増幅されて、窓がザラつくのを防ぐため丸める
     float bh = floor(vHeight + 0.5);                 // 建物の高さ（m）
     float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数
@@ -109,7 +118,7 @@ const fragmentShader = /* glsl */ `
     vec3 wall = wallCol * light;
     vec3 col = wall;
 
-    if (n.y < 0.5) {
+    if (n.y < 0.55) {
       vec2 cell = vec2(vUv.x / bayW, vUv.y / floorH);
       vec2 id = floor(cell);
       vec2 f = fract(cell);
@@ -201,5 +210,7 @@ export function createBuildingMaterial(): THREE.ShaderMaterial {
     vertexShader,
     fragmentShader,
     fog: true,
+    // LOD2 の面は向きがそろっていないことがあるので、両面を描く
+    side: THREE.DoubleSide,
   })
 }
