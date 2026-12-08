@@ -133,6 +133,8 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 
 今の時刻は `/health` でも確認できます。
 
+サーバーの CPU・メモリ・ネットワーク帯域は `/stats` の画面で見られます（1秒ごとに更新、直近3分のグラフ付き）。数値だけ欲しいときは `/stats.json` です。
+
 ## 4. Android 版（Capacitor）
 
 ```bash

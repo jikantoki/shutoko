@@ -3,6 +3,7 @@
  *   /          ゲームの紹介（ブラウザ）。アプリでは /settings に転送
  *   /settings  ナンバー・グラフィック・接続などの設定
  *   /play      プレイ画面
+ *   /stats     サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isNativeApp } from './platform.ts'
@@ -17,6 +18,11 @@ export const router = createRouter({
     },
     { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '設定 — Shutoko Drive' } },
     { path: '/play', component: () => import('./pages/PlayPage.vue'), meta: { title: 'Shutoko Drive' } },
+    {
+      path: '/stats',
+      component: () => import('./pages/StatsPage.vue'),
+      meta: { title: 'サーバーの使用状況 — Shutoko Drive' },
+    },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
   scrollBehavior: () => ({ top: 0 }),

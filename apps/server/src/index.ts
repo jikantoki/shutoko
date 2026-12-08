@@ -8,6 +8,9 @@
  *     /         ゲームの紹介ページ
  *     /settings 設定画面
  *     /play     プレイ画面
+ *     /stats    サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
+ *     /stats.json その数値（JSON）
+ *     /health   稼働確認（JSON）
  *
  * 環境変数
  *   PORT           待ち受けポート（既定 8787）
@@ -27,6 +30,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { ServerStats } from './stats.ts'
 import {
   RoadNetwork,
   TrafficSim,
@@ -140,6 +144,8 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
   return true
 }
 
+const stats = new ServerStats()
+
 const http = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
@@ -149,6 +155,14 @@ const http = createServer((req, res) => {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
     res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }))
+    return
+  } else if (path === '/stats.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
+    res.end(
+      JSON.stringify(
+        stats.snapshot({ players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }),
+      ),
+    )
     return
   } else if (path === '/admin/time') {
     adminTime(url, res)
@@ -174,7 +188,7 @@ function adminTime(url: URL, res: import('node:http').ServerResponse): void {
   if (hour !== null && Number.isFinite(Number(hour))) clock.hour = ((Number(hour) % 24) + 24) % 24
   if (day !== null && Number.isFinite(Number(day))) clock.rate = rateFromDayMinutes(Number(day))
   const msg = timeMessage()
-  for (const c of clients.values()) if (c.ws.readyState === c.ws.OPEN) c.ws.send(msg)
+  for (const c of clients.values()) sendRaw(c.ws, msg)
   console.log(`時刻を変更: ${fmtHour(clock.hour)}（1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}）`)
   res.writeHead(200)
   res.end(JSON.stringify({ ok: true, time: fmtHour(clock.hour), dayMinutes: clock.rate > 0 ? 24 / clock.rate / 60 : 0 }))
@@ -193,18 +207,31 @@ const clients = new Map<WebSocket, Client>()
 let nextId = 1
 const wss = new WebSocketServer({ server: http })
 
+function sendRaw(ws: WebSocket, data: string | Uint8Array | ArrayBuffer): void {
+  if (ws.readyState !== ws.OPEN) return
+  stats.recordWsOut(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength)
+  ws.send(data)
+}
+
 function send(ws: WebSocket, msg: ServerMessage): void {
-  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg))
+  sendRaw(ws, JSON.stringify(msg))
 }
 
 wss.on('connection', (ws) => {
   const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length) }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
-  ws.send(timeMessage())
+  sendRaw(ws, timeMessage())
   console.log(`接続: プレイヤー${c.id}（${clients.size}人）`)
 
   ws.on('message', (data, isBinary) => {
+    stats.recordWsIn(
+      Array.isArray(data)
+        ? data.reduce((a, b) => a + b.length, 0)
+        : Buffer.isBuffer(data)
+          ? data.length
+          : data.byteLength,
+    )
     if (isBinary) return
     let msg: ClientMessage
     try {
@@ -241,12 +268,15 @@ wss.on('connection', (ws) => {
 
 // ---- メインループ ----
 let tickCount = 0
+let tickMsAvg = 0
+stats.attach(http)
 setInterval(() => {
+  const tickStart = performance.now()
   clock.hour = (clock.hour + clock.rate * TICK) % 24
   // 時刻は1秒ごとに配る（あいだはクライアント側で進める）
   if (++tickCount % 10 === 0) {
     const msg = timeMessage()
-    for (const c of clients.values()) if (c.ws.readyState === c.ws.OPEN) c.ws.send(msg)
+    for (const c of clients.values()) sendRaw(c.ws, msg)
   }
   const ghosts = [...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : []))
   sim.setGhosts(ghosts)
@@ -260,9 +290,12 @@ setInterval(() => {
     if (c.ws.readyState !== c.ws.OPEN) continue
     const p = c.player
     if (p) visibleEdges(net, p.x, p.z, RADIUS, c.visible)
-    c.ws.send(encodeSims([sim, ground], p ? c.visible : undefined))
-    c.ws.send(playersMsg)
+    sendRaw(c.ws, encodeSims([sim, ground], p ? c.visible : undefined))
+    sendRaw(c.ws, playersMsg)
   }
+  const tickMs = performance.now() - tickStart
+  tickMsAvg = tickMsAvg === 0 ? tickMs : tickMsAvg * 0.95 + tickMs * 0.05
+  if (tickCount % 10 === 0) stats.sample(clients.size, tickMsAvg)
 }, TICK * 1000)
 
 http.listen(PORT, () => {
