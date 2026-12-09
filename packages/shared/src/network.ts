@@ -82,6 +82,11 @@ export interface NetworkData {
   edges: EdgeData[]
   points: PointData[]
   turns?: TurnData[]
+  /**
+   * 高さに地形の標高が入っているとき、その標高データの名前とハッシュ（build-network.ts の --terrain）。
+   * ないときの高さは「地面からの高さ」で、ゲームが読み込み時に地形を足す
+   */
+  terrain?: { source: string; hash: string }
 }
 
 /** 1車線の幅（m） */

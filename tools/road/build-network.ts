@@ -3,7 +3,9 @@
  *
  * 使い方:
  *   node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road [work/jartic/regs_c1.csv]
+ *        [--terrain apps/client/public/data/terrain/heightmap.json] [--decks work/plateau/bridge_decks.bin]
  *   （3つ目に JARTIC の交通規制情報を渡すと、制限速度・駐車禁止・方向規制などを当てはめる）
+ *   （--terrain を渡すと、道路の高さを地形の標高込みで決める（7.）。--decks は PLATEAU の橋の床版の高さ）
  *
  * やっていること:
  *   1. 道路を交差点・JCT（他の道路と共有している点）で区切って「エッジ」にする
@@ -12,19 +14,31 @@
  *   4. 高さを決める（高架・トンネル・掘割をタグから推定し、つなぎ目はなめらかに坂にする）
  *   5. 高速道路どうしのつながり（次に進めるエッジ）を作る
  *   6. 分岐・合流で、ランプが本線に重ならないように横へずらす（本線の隣の車線から分かれていく形にする）
+ *   7. 高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差。tools/road/heights.ts）
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ORIGIN, lonLatToLocal } from '../../packages/shared/src/geo.ts'
 import type { EdgeData, NetworkData, PointData, RoadKind, TurnData } from '../../packages/shared/src/network.ts'
 import { applyJartic } from './jartic.ts'
+import { loadDecks, loadGround, solveHeights, type HeightInfo } from './heights.ts'
 
 interface Feature {
   geometry: { type: 'LineString' | 'Point'; coordinates: any }
   properties: Record<string, any>
 }
 
-const [src, outDir, jarticCsv] = process.argv.slice(2)
+// 位置で決まる引数と、--terrain / --decks
+const args: string[] = []
+const flags: Record<string, string> = {}
+{
+  const argv = process.argv.slice(2)
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) flags[argv[i].slice(2)] = argv[++i]
+    else args.push(argv[i])
+  }
+}
+const [src, outDir, jarticCsv] = args
 if (!src || !outDir) {
   console.error('使い方: node tools/road/build-network.ts <入力.geojson> <出力フォルダ>')
   process.exit(1)
@@ -116,16 +130,23 @@ function limitOf(props: Record<string, any>, kind: RoadKind, link: boolean): num
   return 20
 }
 
-/** タグから「その道路の本来の高さ」を推定する */
+/**
+ * タグから「その道路の地面からの高さ（路面）」の目安を推定する。
+ *
+ * 首都高の高架は、PLATEAU の橋のモデル（中央区・港区・江東区などの約30%の区間）で測った
+ * 「床版の上面 − 地面」の中央値に合わせてある: layer=2 で約9m、layer=3 で約13m（1段あたり約4.4m）。
+ * 以前は 8m＋1段7m としていて、layer=3〜4 の区間（両国付近の6号向島線など）が実際より10m以上高かった。
+ * layer は「上下の順番」で高さではないので、立体交差で足りない高さは tools/road/heights.ts が持ち上げる。
+ * 一般道の橋は、川の橋が多いので地面＋0.5m を目安にし、道路をまたぐ陸橋は立体交差の条件で持ち上がる。
+ */
 function targetHeight(props: Record<string, any>, kind: RoadKind): number {
   const layer = parseInt(props.layer ?? '0', 10) || 0
   const tunnel = props.tunnel && props.tunnel !== 'no'
   const bridge = props.bridge && props.bridge !== 'no'
-  if (kind !== 'motorway') return tunnel ? -6 : 0
+  if (kind !== 'motorway') return tunnel ? -6 : bridge || layer > 0 ? 0.5 : 0
   if (tunnel) return Math.min(-8, layer * 7 - 1)
-  if (bridge) return 8 + Math.max(0, layer - 1) * 7
+  if (bridge || layer > 0) return Math.max(6.5, 4.4 * layer + 0.5)
   if (layer < 0) return layer * 6 // 掘割
-  if (layer > 0) return layer * 7
   return 0
 }
 
@@ -440,6 +461,26 @@ for (const e of edges) {
   console.log(`分岐・合流のランプをずらした点 ${moved} 個`)
 }
 
+// ---- 7. 高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差） ----
+let terrainMark: { source: string; hash: string } | undefined
+if (flags.terrain && !existsSync(flags.terrain)) {
+  console.warn(`地形の標高データがありません: ${flags.terrain}（高さは地面からの高さのまま。ゲームが読み込み時に地形を足します）`)
+} else if (flags.terrain) {
+  const ground = loadGround(flags.terrain)
+  const decks = flags.decks ? loadDecks(flags.decks) : null
+  if (flags.decks && !decks) console.warn(`PLATEAU の橋の床版のデータがありません: ${flags.decks}（タグからの推定だけで決めます）`)
+  const infos: HeightInfo[] = edges.map((e, i) => {
+    const rel: number[] = []
+    for (let k = 1; k < e.pts.length; k += 3) rel.push(e.pts[k])
+    return { layer: parseInt(drafts[i].props.layer ?? '0', 10) || 0, rel }
+  })
+  const r = solveHeights(edges, infos, ground, decks)
+  terrainMark = { source: ground.source, hash: ground.hash }
+  console.log(
+    `高さ: 点 ${r.points} 個 / PLATEAU の橋に合わせた点 ${r.deckPoints} 個 / 立体交差 ${r.crossings} か所（高さが 0.5m 以上足りないまま ${r.unresolved} か所、最大 ${r.worst.toFixed(1)}m）`,
+  )
+}
+
 // ---- 点（信号・一時停止・JCT名） ----
 const points: PointData[] = pointFeatures.map((f) => {
   const [x, z] = lonLatToLocal(f.geometry.coordinates[0], f.geometry.coordinates[1])
@@ -458,7 +499,15 @@ if (jarticCsv && existsSync(jarticCsv)) {
   console.warn(`JARTIC の交通規制のファイルがありません: ${jarticCsv}（規制なしで作ります）`)
 }
 
-const data: NetworkData = { version: 1, origin: { lat: ORIGIN.lat, lon: ORIGIN.lon }, edges, points, ...(turns ? { turns } : {}) }
+const data: NetworkData = {
+  version: 1,
+  origin: { lat: ORIGIN.lat, lon: ORIGIN.lon },
+  edges,
+  points,
+  ...(turns ? { turns } : {}),
+  // 高さに地形の標高が入っている（ゲームは読み込み時に地形を足さない）
+  ...(terrainMark ? { terrain: terrainMark } : {}),
+}
 mkdirSync(outDir, { recursive: true })
 const outFile = join(outDir, 'network.json')
 writeFileSync(outFile, JSON.stringify(data))

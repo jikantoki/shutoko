@@ -193,8 +193,9 @@ export class Game {
     hud.loading = '地形を読み込み中…'
     this.terrain = await Terrain.load(`${DATA}/terrain`)
     this.net = new RoadNetwork(data)
-    // 道路の高さに地形の標高を足す（路面・物理・MOB の描画がすべて合う）
-    if (this.terrain) applyTerrainToNetwork(this.net, this.terrain)
+    // 道路の高さに地形の標高を足す（路面・物理・MOB の描画がすべて合う）。
+    // データ作成時に標高込みで高さを決めてある（data.terrain がある）ときは足さない
+    if (this.terrain && !data.terrain) applyTerrainToNetwork(this.net, this.terrain)
     this.index = new RoadIndex(this.net)
 
     hud.loading = '道路を組み立て中…'
@@ -403,7 +404,8 @@ export class Game {
       type: THREE.HalfFloatType,
       stencilBuffer: true,
       depthBuffer: true,
-      depthTexture,
+      // undefined を渡すと three.js が落ちるので、使うときだけ指定する
+      ...(depthTexture ? { depthTexture } : {}),
       // ポストプロセスを通すと通常のアンチエイリアスが効かないので、ここで効かせる
       samples: this.quality.msaa,
     })

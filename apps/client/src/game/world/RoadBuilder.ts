@@ -678,8 +678,8 @@ export class RoadBuilder {
       }
     }
 
-    // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル） ----
-    if (motorway || tunnel) {
+    // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル・橋） ----
+    if (motorway || tunnel || e.bridge) {
       const wall = tp.walls
       for (const side of [-1, 1]) {
         let pb = -1, pt = -1
@@ -749,7 +749,7 @@ export class RoadBuilder {
     const lampStep = tunnel ? 6 : motorway ? 48 : minor ? 40 : 36
     const yaw = (i: number) => Math.atan2(-(e.zs[i + 1] - e.zs[i]), e.xs[i + 1] - e.xs[i])
 
-    for (let s = Math.ceil(startS / pillarStep) * pillarStep; motorway && !tunnel && s < endS; s += pillarStep) {
+    for (let s = Math.ceil(startS / pillarStep) * pillarStep; (motorway || e.bridge) && !tunnel && s < endS; s += pillarStep) {
       const i = Math.min(e.segmentAt(s), e.pointCount - 2)
       const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
@@ -757,10 +757,22 @@ export class RoadBuilder {
       const z = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
       const gy = this.groundY(x, z)
       if (y - gy < 4) continue
-      // 他の道路の路面を貫く橋脚は描かない
-      if (this.layout.occupancy.inside(x, z, gy + 0.3, y - 1.2, e.id)) continue
+      // 吊り橋の中央部のような高さ 40m を超える所（レインボーブリッジの海の上）には橋脚を立てない
+      if (y - gy > 40) continue
+      // 他の道路の路面を貫く橋脚は描かない（橋脚の足元の四隅と中心で調べる。上下2層の橋の下の道路など）
+      const across = Math.min(e.width * 0.45, 3.5)
+      let blocked = false
+      for (const [a, b] of [[0, 0], [-1.1, -across / 2], [-1.1, across / 2], [1.1, -across / 2], [1.1, across / 2]]) {
+        const fx = (e.xs[i + 1] - e.xs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+        const fz = (e.zs[i + 1] - e.zs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+        if (this.layout.occupancy.inside(x + fx * a + rx[i] * b, z + fz * a + rz[i] * b, gy + 0.3, y - 1.2, e.id)) {
+          blocked = true
+          break
+        }
+      }
+      if (blocked) continue
       const h = y - SLAB - gy
-      tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, Math.min(e.width * 0.45, 3.5))
+      tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, across)
     }
 
     for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {

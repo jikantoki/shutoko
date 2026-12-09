@@ -48,8 +48,8 @@ export interface EdgeLayout {
   dash: Float32Array
 }
 
-/** 壁がある道路か */
-export const hasWalls = (e: Edge): boolean => e.kind === 'motorway' || e.tunnel
+/** 壁がある道路か（首都高・トンネル・一般道の橋。橋の欄干も壁として描き、当たり判定を付ける） */
+export const hasWalls = (e: Edge): boolean => e.kind === 'motorway' || e.tunnel || e.bridge
 
 /** 車線の外側の線の位置（中心から） */
 export function laneHalf(e: Edge): number {

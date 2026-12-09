@@ -1,0 +1,536 @@
+/**
+ * 道路の高さ（標高）を、道路網全体でまとめて決める。build-network.ts から使う。
+ *
+ * 入力:
+ *   - 地形の標高グリッド（heightmap.json の2面目 = 地面の標高。国土地理院 DEM5A）
+ *   - PLATEAU の橋の床版の高さ（tools/plateau/extract_bridges.py が作る bridge_decks.bin。なくてもよい）
+ *   - 各道路の「地面からの高さの目安」（OSM の bridge・tunnel・layer タグからの推定。build-network.ts の targetHeight）
+ *
+ * 決め方（道路の点をすべてつないだ網の上で、次の3つを同時に満たすように少しずつ直していく）:
+ *   1. 目安に近い … 一般道は地面にしっかり合わせる。高架・トンネルは目安にゆるく合わせる
+ *   2. PLATEAU の橋がある所は、その床版の上面の高さにしっかり合わせる（実測の高さ）
+ *   3. なめらか … となりの点との高さの差を小さくする（道路のつなぎ目で段差ができない）
+ *   さらに、立体交差（交差点でつながっていないのに平面上で交わる2本の道路）では、
+ *   上を通る道路が下の道路より 6m（首都高どうしは 6.5m）以上高くなるように持ち上げる
+ *   （下がトンネルなら、トンネルの方を下げる）。
+ *
+ * 結果は標高そのもの（地形を足した後の高さ）なので、ゲームは読み込み時に地形を足さない
+ * （network.json の terrain に、使った標高データの名前とハッシュを書いておく）。
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import type { EdgeData } from '../../packages/shared/src/network.ts'
+
+/** 高さを決めるのに使う、道路ごとの情報 */
+export interface HeightInfo {
+  /** OSM の layer タグ */
+  layer: number
+  /** 地面からの高さの目安（m）。各点ごと */
+  rel: number[]
+}
+
+interface Ground {
+  originX: number
+  originZ: number
+  spacing: number
+  cols: number
+  rows: number
+  /** 地面の標高（m） */
+  raw: Float64Array
+  /** 一般道用（±40m の平均。細かい凹凸を消す） */
+  near: Float64Array
+  /** 高架・トンネル用（±200m の平均。橋の下の川や谷で路面が沈まないように） */
+  wide: Float64Array
+  source: string
+  hash: string
+}
+
+/** heightmap.json を読む（2面目 = 地面の標高） */
+export function loadGround(path: string): Ground {
+  const meta = JSON.parse(readFileSync(path, 'utf8'))
+  const buf = Buffer.from(meta.data, 'base64')
+  const n = meta.cols * meta.rows
+  const raw = new Float64Array(n)
+  for (let i = 0; i < n; i++) raw[i] = buf.readInt16LE((n + i) * 2) / 100
+  const blur = (r: number) => {
+    // 縦横に分けた箱型の平均
+    const tmp = new Float64Array(n)
+    const out = new Float64Array(n)
+    const { cols, rows } = meta
+    for (let z = 0; z < rows; z++) {
+      for (let x = 0; x < cols; x++) {
+        let s = 0, c = 0
+        for (let k = Math.max(0, x - r); k <= Math.min(cols - 1, x + r); k++) {
+          s += raw[z * cols + k]
+          c++
+        }
+        tmp[z * cols + x] = s / c
+      }
+    }
+    for (let z = 0; z < rows; z++) {
+      for (let x = 0; x < cols; x++) {
+        let s = 0, c = 0
+        for (let k = Math.max(0, z - r); k <= Math.min(rows - 1, z + r); k++) {
+          s += tmp[k * cols + x]
+          c++
+        }
+        out[z * cols + x] = s / c
+      }
+    }
+    return out
+  }
+  const step = meta.spacing as number
+  return {
+    originX: meta.originX,
+    originZ: meta.originZ,
+    spacing: step,
+    cols: meta.cols,
+    rows: meta.rows,
+    raw,
+    near: blur(Math.max(1, Math.round(40 / step))),
+    wide: blur(Math.max(1, Math.round(200 / step))),
+    source: meta.source ?? '',
+    // tools/terrain/apply_terrain.py と同じハッシュ（同じ標高データかどうかの目印）
+    hash: createHash('sha256').update(buf).digest('hex').slice(0, 16),
+  }
+}
+
+function sampleGrid(g: Ground, arr: Float64Array, x: number, z: number): number {
+  const gx = Math.min(Math.max((x - g.originX) / g.spacing, 0), g.cols - 1.001)
+  const gz = Math.min(Math.max((z - g.originZ) / g.spacing, 0), g.rows - 1.001)
+  const ix = Math.floor(gx), iz = Math.floor(gz)
+  const fx = gx - ix, fz = gz - iz
+  const i = iz * g.cols + ix
+  return (
+    arr[i] * (1 - fx) * (1 - fz) + arr[i + 1] * fx * (1 - fz) + arr[i + g.cols] * (1 - fx) * fz + arr[i + g.cols + 1] * fx * fz
+  )
+}
+
+/** PLATEAU の橋の床版（2m 四方のマスごとに、上向きの面の高さの一覧） */
+export interface Decks {
+  cell: number
+  levels: Map<number, Float32Array>
+}
+
+/** bridge_decks.bin を読む（形式は tools/plateau/extract_bridges.py を参照） */
+export function loadDecks(path: string): Decks | null {
+  if (!existsSync(path)) return null
+  const b = readFileSync(path)
+  if (b.toString('ascii', 0, 4) !== 'DECK') throw new Error(`${path} は橋の床版のデータではありません`)
+  const cell = b.readFloatLE(8)
+  const count = b.readUInt32LE(12)
+  const levels = new Map<number, Float32Array>()
+  let o = 16
+  for (let k = 0; k < count; k++) {
+    const ix = b.readInt16LE(o)
+    const iz = b.readInt16LE(o + 2)
+    const n = b.readUInt8(o + 4)
+    o += 5
+    const lv = new Float32Array(n)
+    for (let j = 0; j < n; j++) lv[j] = b.readInt16LE(o + j * 2) / 100
+    o += n * 2
+    levels.set((ix + 32768) * 65536 + (iz + 32768), lv)
+  }
+  return { cell, levels }
+}
+
+function deckLevels(d: Decks, x: number, z: number): Float32Array | undefined {
+  const ix = Math.floor(x / d.cell), iz = Math.floor(z / d.cell)
+  return d.levels.get((ix + 32768) * 65536 + (iz + 32768))
+}
+
+const isStructureEdge = (e: EdgeData, info: HeightInfo) =>
+  e.bridge || e.tunnel || info.layer !== 0 || info.rel.some((r) => Math.abs(r) > 1.5)
+
+/** 上下の順（大きいほど上）: layer、同じなら 橋 > 高架の首都高 > 地面 > 掘割 > トンネル。同じなら首都高が上 */
+function stackScore(e: EdgeData, info: HeightInfo): number {
+  let s = info.layer * 10
+  if (e.tunnel) s -= 5
+  else if (e.bridge) s += 3
+  else if (e.kind === 'motorway' && info.rel.some((r) => r > 1.5)) s += 2
+  if (e.kind === 'motorway') s += 1
+  return s
+}
+
+/** 床版の高さの一覧を、5m 以上離れた「段」に分ける（段の高さはその中で一番低い面 = 路面。高欄の上面などを除く） */
+function tiers(lv: Float32Array, above: number): number[] {
+  const out: number[] = []
+  let last = -Infinity
+  for (const h of lv) {
+    if (h < above) continue
+    if (h - last >= 5) out.push(h)
+    last = h
+  }
+  return out
+}
+
+/**
+ * 道路の点の高さ（pts の y）を、標高そのものに書き換える。
+ * 戻り値は集計（ログ用）
+ */
+export function solveHeights(
+  edges: EdgeData[],
+  infos: HeightInfo[],
+  ground: Ground,
+  decks: Decks | null,
+): { points: number; deckPoints: number; crossings: number; unresolved: number; worst: number } {
+  // ---- 点に番号を付ける（道路の端はノードで共有） ----
+  const nodeVid = new Map<number, number>()
+  const vids: Int32Array[] = []
+  let V = 0
+  for (const e of edges) {
+    const n = e.pts.length / 3
+    const ids = new Int32Array(n)
+    for (let i = 0; i < n; i++) {
+      const node = i === 0 ? e.from : i === n - 1 ? e.to : -1
+      if (i === 0 || i === n - 1) {
+        let v = nodeVid.get(node)
+        if (v === undefined) nodeVid.set(node, (v = V++))
+        ids[i] = v
+      } else ids[i] = V++
+    }
+    vids.push(ids)
+  }
+  const tw = new Float64Array(V) // Σ 重み × 目安
+  const w = new Float64Array(V) // Σ 重み
+  const X = new Float64Array(V)
+  const Z = new Float64Array(V)
+  // となりの点とのつながり（CSR）
+  const deg = new Int32Array(V)
+  for (const ids of vids) for (let i = 0; i + 1 < ids.length; i++) if (ids[i] !== ids[i + 1]) deg[ids[i]]++, deg[ids[i + 1]]++
+  const off = new Int32Array(V + 1)
+  for (let v = 0; v < V; v++) off[v + 1] = off[v] + deg[v]
+  const nb = new Int32Array(off[V])
+  const nk = new Float64Array(off[V])
+  const fill = new Int32Array(V)
+  /** なめらかさの強さ。重みの弱い高架は約100m、地面に合わせる一般道は約40m の範囲で目安からのずれをならす */
+  const STIFF = 50
+  let deckPoints = 0
+  // 道路ごと・点ごとの目安と重み（点はノードで共有されるので、あとで足し合わせる）
+  const estT: Float64Array[] = []
+  const estW: Float64Array[] = []
+  // 一般道の橋・陸橋の端のノード（ここにつながる地面の道路は、橋の手前 120m を坂にしてよい）
+  const bridgeNodes = new Set<number>()
+  // トンネルの出入口のノード（トンネルとそれ以外の道路がつながっている所。ここから 80m かけて地下へ下りる）
+  const tunnelNodes = new Set<number>()
+  const openNodes = new Set<number>()
+  edges.forEach((e, ei) => {
+    if (e.kind !== 'motorway' && !e.tunnel && (e.bridge || infos[ei].layer > 0)) {
+      bridgeNodes.add(e.from)
+      bridgeNodes.add(e.to)
+    }
+    for (const nd of [e.from, e.to]) (e.tunnel ? tunnelNodes : openNodes).add(nd)
+  })
+  const portal = (nd: number) => tunnelNodes.has(nd) && openNodes.has(nd)
+  /** PLATEAU の床版の面の高さ（地面より 1m 以上高いものだけ。橋脚の土台などを除く） */
+  const lvAt: (number[] | null)[][] = []
+  const onDeck = new Int32Array(edges.length)
+  edges.forEach((e, ei) => {
+    const info = infos[ei]
+    const ids = vids[ei]
+    const n = ids.length
+    const motorway = e.kind === 'motorway'
+    const T = new Float64Array(n)
+    const W = new Float64Array(n)
+    const LV: (number[] | null)[] = []
+    const cum = new Float64Array(n)
+    for (let i = 1; i < n; i++) {
+      cum[i] = cum[i - 1] + Math.hypot(e.pts[i * 3] - e.pts[i * 3 - 3], e.pts[i * 3 + 2] - e.pts[i * 3 - 1])
+    }
+    for (let i = 0; i < n; i++) {
+      const x = e.pts[i * 3], z = e.pts[i * 3 + 2]
+      const v = ids[i]
+      X[v] = x
+      Z[v] = z
+      const rel = info.rel[i]
+      const gNear = sampleGrid(ground, ground.near, x, z)
+      const gWide = sampleGrid(ground, ground.wide, x, z)
+      let t: number
+      let wt: number
+      if (motorway) {
+        if (e.tunnel || rel < -1.5) {
+          t = gWide + rel
+          wt = 0.05
+        } else if (rel > 1.5 || e.bridge) {
+          t = gWide + rel
+          wt = 0.05
+        } else {
+          t = gNear + rel
+          wt = 0.3
+        }
+      } else if (e.tunnel) {
+        // 出入口から 80m かけて深くなる
+        const d = Math.min(portal(e.from) ? cum[i] : Infinity, portal(e.to) ? cum[n - 1] - cum[i] : Infinity)
+        t = gNear + rel * Math.min(1, d / 80)
+        wt = 0.1
+      } else if (e.bridge || info.layer > 0) {
+        // 一般道の橋: 川の橋は地面とほぼ同じ高さ。道路や線路をまたぐ陸橋は、立体交差の条件で持ち上がる
+        t = gNear + Math.max(0.5, rel)
+        wt = 0.05
+      } else if (e.kind === 'service') {
+        // 施設内の道は、首都高のパーキングのように高架の上にもあるので、つながっている道路の高さに任せる
+        t = gNear
+        wt = 0.02
+      } else {
+        t = gNear
+        wt = 1
+        // 陸橋の手前の坂（取り付け部）: 橋の端に近いほど地面に合わせる力を弱める
+        if (bridgeNodes.has(e.from) || bridgeNodes.has(e.to)) {
+          const sFrom = cum[i], sTo = cum[n - 1] - cum[i]
+          const d = Math.min(bridgeNodes.has(e.from) ? sFrom : Infinity, bridgeNodes.has(e.to) ? sTo : Infinity)
+          const k = Math.min(1, d / 120)
+          wt = Math.max(0.05, k * k)
+        }
+      }
+      T[i] = t
+      W[i] = wt
+      // PLATEAU の橋の床版（高架・橋の道路だけ。下をくぐる道路は合わせない）
+      let lv: number[] | null = null
+      // 掘割・トンネルの道路は合わせない（上に架かっている橋の床版は、その道路のものではない）
+      if (decks && (e.bridge || info.layer > 0 || rel > 1.5) && !e.tunnel && rel >= -1.5) {
+        const raw = deckLevels(decks, x, z)
+        if (raw) {
+          const g = sampleGrid(ground, ground.raw, x, z)
+          lv = [...raw].filter((h) => h >= g + 1.0)
+          if (!lv.length) lv = null
+          else onDeck[ei]++
+        }
+      }
+      LV.push(lv)
+    }
+    estT.push(T)
+    estW.push(W)
+    lvAt.push(LV)
+    for (let i = 0; i + 1 < n; i++) {
+      const a = ids[i], b = ids[i + 1]
+      if (a === b) continue
+      const d = Math.max(1, Math.hypot(e.pts[(i + 1) * 3] - e.pts[i * 3], e.pts[(i + 1) * 3 + 2] - e.pts[i * 3 + 2]))
+      const k = STIFF / d
+      nb[off[a] + fill[a]] = b
+      nk[off[a] + fill[a]++] = k
+      nb[off[b] + fill[b]] = a
+      nk[off[b] + fill[b]++] = k
+    }
+  })
+
+  // ---- PLATEAU の床版に合わせる ----
+  // 道路に沿って床版の面をたどる（となりの点と高さが急に変わる面には乗り移らない。上を横切る別の橋や
+  // 鉄道の高架、塔の上面などに飛び移らないように）。たどり始めの面は:
+  //   - 道路の大部分（6割以上）が床版の上にある道路（橋・高架そのもの）は、上下の順で段を選ぶ
+  //     （15m 以内で重なっている同じような道路のうち、自分より上の順の道路の数 = 上から何段目か。
+  //     重なりがなければ一番上の段。レインボーブリッジの上下2層や JCT の立体交差もこれで分かれる）
+  //   - それ以外は、目安に一番近い面（14m 以内）
+  const big = (ei: number) => onDeck[ei] >= 0.6 * (edges[ei].pts.length / 3)
+  const STACK = 15
+  const sgrid = new Map<number, [number, number][]>()
+  const skey = (x: number, z: number) => (Math.floor(x / STACK) + 32768) * 65536 + (Math.floor(z / STACK) + 32768)
+  edges.forEach((e, ei) => {
+    if (!big(ei)) return
+    lvAt[ei].forEach((lv, i) => {
+      if (!lv) return
+      const k = skey(e.pts[i * 3], e.pts[i * 3 + 2])
+      const l = sgrid.get(k)
+      if (l) l.push([ei, i])
+      else sgrid.set(k, [[ei, i]])
+    })
+  })
+  const rankAt = (ei: number, i: number) => {
+    const e = edges[ei]
+    const x = e.pts[i * 3], z = e.pts[i * 3 + 2]
+    const me = stackScore(e, infos[ei])
+    const above = new Set<number>()
+    const cx = Math.floor(x / STACK), cz = Math.floor(z / STACK)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const [oj, oi] of sgrid.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
+          if (oj === ei) continue
+          const o = edges[oj]
+          if (Math.hypot(o.pts[oi * 3] - x, o.pts[oi * 3 + 2] - z) > STACK) continue
+          if (stackScore(o, infos[oj]) > me) above.add(oj)
+        }
+      }
+    }
+    return above.size
+  }
+  edges.forEach((e, ei) => {
+    if (!onDeck[ei]) return
+    const n = e.pts.length / 3
+    let prev = NaN
+    let lastS = -1e9
+    let s = 0
+    for (let i = 0; i < n; i++) {
+      if (i > 0) s += Math.hypot(e.pts[i * 3] - e.pts[i * 3 - 3], e.pts[i * 3 + 2] - e.pts[i * 3 - 1])
+      const lv = lvAt[ei][i]
+      if (!lv) continue
+      if (s - lastS > 60) prev = NaN
+      let pick = NaN
+      if (Number.isNaN(prev)) {
+        const t = estT[ei][i]
+        let near = NaN
+        for (const h of lv) if (Math.abs(h - t) < 14 && (Number.isNaN(near) || Math.abs(h - t) < Math.abs(near - t))) near = h
+        const r = big(ei) ? rankAt(ei, i) : 0
+        const tr = tiers(Float32Array.from(lv), -Infinity).reverse()
+        if (big(ei) && tr.length) pick = tr[Math.min(r, tr.length - 1)]
+        else pick = near
+      } else {
+        let near = NaN
+        for (const h of lv) if (Number.isNaN(near) || Math.abs(h - prev) < Math.abs(near - prev)) near = h
+        if (Math.abs(near - prev) <= 1.5 + 0.12 * (s - lastS)) pick = near
+      }
+      if (Number.isNaN(pick)) continue
+      estT[ei][i] = pick
+      estW[ei][i] = 3
+      prev = pick
+      lastS = s
+      deckPoints++
+    }
+  })
+  edges.forEach((_, ei) => {
+    const ids = vids[ei]
+    for (let i = 0; i < ids.length; i++) {
+      tw[ids[i]] += estW[ei][i] * estT[ei][i]
+      w[ids[i]] += estW[ei][i]
+    }
+  })
+
+  const h = new Float64Array(V)
+  for (let v = 0; v < V; v++) h[v] = w[v] > 0 ? tw[v] / w[v] : 0
+
+  // ---- 立体交差を探す ----
+  interface Cross {
+    ua: number; ub: number; ut: number
+    la: number; lb: number; lt: number
+    gap: number
+    /** true = 上の道路を持ち上げる、false = 下の道路を下げる */
+    raiseUpper: boolean
+  }
+  const crosses: Cross[] = []
+  {
+    const CELL = 40
+    const grid = new Map<number, number[]>()
+    const segs: [number, number][] = [] // [edge, i]
+    edges.forEach((e, ei) => {
+      const n = e.pts.length / 3
+      for (let i = 0; i + 1 < n; i++) {
+        const x0 = e.pts[i * 3], z0 = e.pts[i * 3 + 2], x1 = e.pts[i * 3 + 3], z1 = e.pts[i * 3 + 5]
+        const s = segs.length
+        segs.push([ei, i])
+        for (let cx = Math.floor(Math.min(x0, x1) / CELL); cx <= Math.floor(Math.max(x0, x1) / CELL); cx++) {
+          for (let cz = Math.floor(Math.min(z0, z1) / CELL); cz <= Math.floor(Math.max(z0, z1) / CELL); cz++) {
+            const k = (cx + 32768) * 65536 + (cz + 32768)
+            const l = grid.get(k)
+            if (l) l.push(s)
+            else grid.set(k, [s])
+          }
+        }
+      }
+    })
+    const seen = new Set<string>()
+    for (const list of grid.values()) {
+      for (let p = 0; p < list.length; p++) {
+        for (let q = p + 1; q < list.length; q++) {
+          const [ea, ia] = segs[list[p]]
+          const [eb, ib] = segs[list[q]]
+          if (ea === eb) continue
+          const A = edges[ea], B = edges[eb]
+          if (A.from === B.from || A.from === B.to || A.to === B.from || A.to === B.to) continue
+          const sa = isStructureEdge(A, infos[ea]), sb = isStructureEdge(B, infos[eb])
+          if (!sa && !sb) continue
+          const ax0 = A.pts[ia * 3], az0 = A.pts[ia * 3 + 2], ax1 = A.pts[ia * 3 + 3], az1 = A.pts[ia * 3 + 5]
+          const bx0 = B.pts[ib * 3], bz0 = B.pts[ib * 3 + 2], bx1 = B.pts[ib * 3 + 3], bz1 = B.pts[ib * 3 + 5]
+          const dax = ax1 - ax0, daz = az1 - az0, dbx = bx1 - bx0, dbz = bz1 - bz0
+          const den = dax * dbz - daz * dbx
+          const la = Math.hypot(dax, daz), lb = Math.hypot(dbx, dbz)
+          if (la < 1e-3 || lb < 1e-3) continue
+          // ほぼ平行（合流・分岐のそば）は立体交差とみなさない
+          if (Math.abs(den) / (la * lb) < Math.sin((15 * Math.PI) / 180)) continue
+          const ta = ((bx0 - ax0) * dbz - (bz0 - az0) * dbx) / den
+          const tb = ((bx0 - ax0) * daz - (bz0 - az0) * dax) / den
+          if (ta < 0 || ta > 1 || tb < 0 || tb > 1) continue
+          const key = list[p] < list[q] ? `${list[p]}_${list[q]}` : `${list[q]}_${list[p]}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const lvA = stackScore(A, infos[ea]), lvB = stackScore(B, infos[eb])
+          if (lvA === lvB) {
+            // 同じ高さの順位: 首都高どうし（平面交差はありえない）だけ、今の高さの高い方を上にする
+            if (!(A.kind === 'motorway' && B.kind === 'motorway')) continue
+          }
+          const upper = lvA > lvB || (lvA === lvB && (h[vids[ea][ia]] + h[vids[ea][ia + 1]]) >= (h[vids[eb][ib]] + h[vids[eb][ib + 1]])) ? 'a' : 'b'
+          const U = upper === 'a' ? { e: A, ei: ea, i: ia, t: ta, s: sa } : { e: B, ei: eb, i: ib, t: tb, s: sb }
+          const L = upper === 'a' ? { e: B, ei: eb, i: ib, t: tb, s: sb } : { e: A, ei: ea, i: ia, t: ta, s: sa }
+          // 動かせるのは構造物（高架・橋・トンネル）だけ。地面の一般道は動かさない。
+          // 下が掘割・トンネルで、上が一般道（掘割に架かる橋など）なら、下の方を下げる
+          const lowerBelow =
+            L.e.tunnel || infos[L.ei].layer < 0 || (L.e.kind === 'motorway' && infos[L.ei].rel.some((r) => r < -1.5))
+          const raiseUpper = U.s && !U.e.tunnel && !(lowerBelow && U.e.kind !== 'motorway')
+          if (!raiseUpper && !(L.s && (L.e.tunnel || infos[L.ei].layer < 0))) continue
+          let gap = L.e.tunnel ? 7 : U.e.kind === 'motorway' && L.e.kind === 'motorway' ? 6.5 : 6
+          if (L.e.tunnel) {
+            // トンネルの出入口のすぐそばは浅くてよい（出入口から 60m で 7m の深さ）
+            const n = L.e.pts.length / 3
+            let s0 = 0, total = 0
+            for (let k = 1; k < n; k++) {
+              const d = Math.hypot(L.e.pts[k * 3] - L.e.pts[k * 3 - 3], L.e.pts[k * 3 + 2] - L.e.pts[k * 3 - 1])
+              if (k <= L.i) s0 += d
+              if (k === L.i + 1) s0 += d * L.t
+              total += d
+            }
+            const dPortal = Math.min(portal(L.e.from) ? s0 : Infinity, portal(L.e.to) ? total - s0 : Infinity)
+            gap = Math.min(7, 1.5 + (dPortal * 5.5) / 60)
+          }
+          crosses.push({
+            ua: vids[U.ei][U.i], ub: vids[U.ei][U.i + 1], ut: U.t,
+            la: vids[L.ei][L.i], lb: vids[L.ei][L.i + 1], lt: L.t,
+            gap,
+            raiseUpper,
+          })
+        }
+      }
+    }
+  }
+
+  // ---- 少しずつ直す（ガウス・ザイデル法＋立体交差の条件） ----
+  // 立体交差で足りない高さは「目安の持ち上げ」として足していく（なめらかさで前後へ広がる）
+  const lift = new Float64Array(V)
+  let unresolved = 0
+  const ITER = 800
+  for (let it = 0; it < ITER; it++) {
+    for (let v = 0; v < V; v++) {
+      let s = (w[v] > 0 ? tw[v] / w[v] + lift[v] : h[v]) * w[v]
+      let k = w[v]
+      for (let j = off[v]; j < off[v + 1]; j++) {
+        s += nk[j] * h[nb[j]]
+        k += nk[j]
+      }
+      if (k > 0) h[v] = s / k
+    }
+    if (it % 5 === 4) {
+      for (const c of crosses) {
+        const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
+        const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
+        // 足りなければ持ち上げ（下げ）、余っていれば持ち上げすぎた分を少し戻す（行き過ぎを防ぐ）
+        const short = hl + c.gap - hu
+        const step = short > 0.05 ? short * 0.3 : short < -0.3 ? short * 0.3 : 0
+        if (step === 0) continue
+        if (c.raiseUpper) {
+          for (const v of [c.ua, c.ub]) lift[v] = Math.max(0, lift[v] + step)
+        } else {
+          for (const v of [c.la, c.lb]) lift[v] = Math.min(0, lift[v] - step)
+        }
+      }
+    }
+  }
+  let worst = 0
+  for (const c of crosses) {
+    const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
+    const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
+    if (hu - hl < c.gap - 0.5) unresolved++
+    worst = Math.max(worst, c.gap - (hu - hl))
+  }
+  // ---- 書き戻す ----
+  edges.forEach((e, ei) => {
+    const ids = vids[ei]
+    for (let i = 0; i < ids.length; i++) e.pts[i * 3 + 1] = Math.round(h[ids[i]] * 100) / 100
+  })
+  return { points: V, deckPoints, crossings: crosses.length, unresolved, worst }
+}
