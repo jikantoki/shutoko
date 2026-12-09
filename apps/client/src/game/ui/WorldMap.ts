@@ -6,6 +6,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
+import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
@@ -35,11 +36,13 @@ export class WorldMap {
   private grid: EdgeGrid
   private majors: RoadNetwork['edges']
   private water: WaterLayer
+  private landuse: LandUseLayer
   private rail: RailLayer
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string) {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
+    this.landuse = new LandUseLayer(landuseUrl)
     this.rail = new RailLayer(railUrl, stationsUrl)
     this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
@@ -74,6 +77,9 @@ export class WorldMap {
 
     ctx.fillStyle = '#0a0e18'
     ctx.fillRect(0, 0, w, h)
+
+    // 土地利用（公園・農地など）
+    this.landuse.draw(ctx, [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k], view.cx, view.cz, viewR)
 
     // 海・川
     this.water.draw(

@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
 import { Water } from './Water.ts'
+import { LandUse } from './LandUse.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 
@@ -63,6 +64,7 @@ export class Environment {
     renderer: THREE.WebGLRenderer,
     waterUrl: string,
     terrain: Terrain | null = null,
+    landuseUrl = '',
   ) {
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -133,6 +135,12 @@ export class Environment {
     }
 
     // 海・川の水面（地面の上に重ねる。読み込みを待たずにゲームを始める）
+    // 土地利用（公園・農地など）の色分け面
+    if (landuseUrl) {
+      void LandUse.load(landuseUrl, terrain).then((landuse) => {
+        if (landuse) scene.add(landuse.mesh)
+      })
+    }
     void Water.load(waterUrl).then((water) => {
       if (!water) return
       this.water = water

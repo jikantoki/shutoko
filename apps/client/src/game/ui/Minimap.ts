@@ -6,6 +6,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
+import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
@@ -32,11 +33,13 @@ export class Minimap {
   private range = 400
   private grid: EdgeGrid
   private water: WaterLayer
+  private landuse: LandUseLayer
   private rail: RailLayer
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string) {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
+    this.landuse = new LandUseLayer(landuseUrl)
     this.rail = new RailLayer(railUrl, stationsUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
@@ -80,6 +83,15 @@ export class Minimap {
     ctx.clip()
     ctx.fillStyle = 'rgba(10, 14, 24, 0.8)'
     ctx.fillRect(0, 0, size, size)
+
+    // ---- 土地利用（公園・農地など） ----
+    this.landuse.draw(
+      ctx,
+      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
+      px,
+      pz,
+      R * 1.45,
+    )
 
     // ---- 海・川 ----
     this.water.draw(

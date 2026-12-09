@@ -202,12 +202,12 @@ export class Game {
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
     const waterUrl = `${DATA}/water/water.json`
-    this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain)
+    this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain, `${DATA}/landuse/landuse.json`)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
-    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`)
+    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
-    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`)
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
