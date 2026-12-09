@@ -14,6 +14,7 @@ import {
   createBodyMaterial,
   createGlassMaterial,
   createLightsMaterial,
+  createWheelMaterial,
   FOG_COLORS,
   HEAD_COLORS,
   leanAngle,
@@ -34,6 +35,7 @@ const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new
 interface TypeMeshes {
   geo: CarGeometry
   body: THREE.InstancedMesh
+  wheels: THREE.InstancedMesh
   glass: THREE.InstancedMesh
   /** 後ろのガラス（スモークの車は暗く） */
   rearGlass: THREE.InstancedMesh
@@ -77,10 +79,13 @@ export class TrafficRenderer {
   private brakeOn = new THREE.Color(1.7, 1.7, 1.7)
   private brakeOff = new THREE.Color(1, 1, 1)
   private white = new THREE.Color(1, 1, 1)
+  private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
+  private wheelBlack = new THREE.Color(0.32, 0.32, 0.32)
   private obstaclePool: Obstacle[] = []
 
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
+    const wheelMat = createWheelMaterial({ wheelAspect: 55, wheelMaterial: 'aluminum', wheelColor: 'silver' })
     this.lightsMat = createLightsMaterial()
     this.glassMat = createGlassMaterial(false)
     this.rearGlassMat = createGlassMaterial(false)
@@ -88,29 +93,32 @@ export class TrafficRenderer {
     VEHICLE_TYPES.forEach((_, i) => {
       const geo = buildCar(i)
       const body = new THREE.InstancedMesh(geo.body, bodyMat, CAPACITY)
+      const wheels = new THREE.InstancedMesh(geo.wheels, wheelMat, CAPACITY)
       const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
       const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
       const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, CAPACITY)
       const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
-      for (const m of [body, glass, lights, rearGlass, heads, fog]) {
+      for (const m of [body, wheels, glass, lights, rearGlass, heads, fog]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 車は画面全体に散らばるので、まとめての視錐台カリングはしない
         m.frustumCulled = false
       }
       body.setColorAt(0, new THREE.Color())
+      wheels.setColorAt(0, new THREE.Color())
       lights.setColorAt(0, new THREE.Color())
       rearGlass.setColorAt(0, new THREE.Color())
       heads.setColorAt(0, new THREE.Color())
       fog.setColorAt(0, new THREE.Color())
-      body.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
+      body.count = wheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
       body.castShadow = true
       glass.renderOrder = 2
       rearGlass.renderOrder = 2
-      this.root.add(body, glass, rearGlass, lights, heads, fog)
+      this.root.add(body, wheels, glass, rearGlass, lights, heads, fog)
       this.meshes.push({
         geo,
         body,
+        wheels,
         glass,
         rearGlass,
         lights,
@@ -211,6 +219,7 @@ export class TrafficRenderer {
       this.m.compose(this.p, this.q, this.one)
       const k = tm.count++
       tm.body.setMatrixAt(k, this.m)
+      tm.wheels.setMatrixAt(k, this.m)
       tm.glass.setMatrixAt(k, this.m)
       tm.lights.setMatrixAt(k, this.m)
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
@@ -218,6 +227,11 @@ export class TrafficRenderer {
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
       // 装備（車の番号から決まる）
       const opts = mobCarOptions(snap.id[i])
+      // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
+      tm.wheels.setColorAt(
+        k,
+        opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white,
+      )
       tm.rearGlass.setMatrixAt(k, this.m)
       tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
       tm.heads.setMatrixAt(k, this.m)
@@ -274,9 +288,9 @@ export class TrafficRenderer {
 
   private finish(plates: number): void {
     for (const m of this.meshes) {
-      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
+      m.body.count = m.wheels.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
       m.fog.count = m.fogCount
-      for (const im of [m.body, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+      for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
         im.instanceMatrix.needsUpdate = true
         if (im.instanceColor) im.instanceColor.needsUpdate = true
       }

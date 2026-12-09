@@ -8,6 +8,7 @@ import {
   createBodyMaterial,
   createGlassMaterial,
   createLightsMaterial,
+  createWheelMaterial,
   disposeBodyMaterial,
   FOG_COLORS,
   HEAD_COLORS,
@@ -32,6 +33,7 @@ interface Entry {
   group: THREE.Group
   mat: THREE.MeshPhysicalMaterial
   body: THREE.Mesh
+  wheels: THREE.Mesh
   glass: THREE.Mesh
   lights: THREE.Mesh
   reverse: THREE.Mesh
@@ -93,6 +95,7 @@ export class RemotePlayers {
         const geo = buildCarModel(p.model ?? 'sedan')
         const group = new THREE.Group()
         const body = new THREE.Mesh(geo.body, mat)
+        const wheels = new THREE.Mesh(geo.wheels, createWheelMaterial(sanitizeCarOptions(p.opts)))
         const glass = new THREE.Mesh(geo.glass, this.glassMat)
         glass.renderOrder = 2
         const lights = new THREE.Mesh(geo.lights, this.lightsMat)
@@ -105,12 +108,12 @@ export class RemotePlayers {
         const heads = new THREE.Mesh(geo.heads, headsMat)
         const fogMat = createLightsMaterial()
         const fog = new THREE.Mesh(geo.fog, fogMat)
-        group.add(body, glass, rearGlass, lights, heads, fog, reverse)
+        group.add(body, wheels, glass, rearGlass, lights, heads, fog, reverse)
         group.position.set(p.x, p.y, p.z)
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
-          group, mat, body, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
+          group, mat, body, wheels, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
           heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, optsKey: '',
         }
         this.entries.set(p.id, e)
@@ -119,6 +122,7 @@ export class RemotePlayers {
       if ((p.model ?? 'sedan') !== e.geo.name) {
         e.geo = buildCarModel(p.model ?? 'sedan')
         e.body.geometry = e.geo.body
+        e.wheels.geometry = e.geo.wheels
         e.glass.geometry = e.geo.glass
         e.lights.geometry = e.geo.lights
         e.reverse.geometry = e.geo.reverse
@@ -134,6 +138,7 @@ export class RemotePlayers {
       if (optsKey !== e.optsKey) {
         e.optsKey = optsKey
         setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts).smoke)
+        e.wheels.material = createWheelMaterial(sanitizeCarOptions(p.opts))
         this.applyLampColors(e)
       }
       e.seen = now

@@ -22,6 +22,7 @@ import {
   createGlassMaterial,
   leanAngle,
   createLightsMaterial,
+  createWheelMaterial,
   FOG_COLORS,
   HEAD_COLORS,
   setGlassSmoke,
@@ -69,6 +70,7 @@ export class PlayerCar {
   private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
+  private wheels: THREE.Mesh
   private glass: THREE.Mesh
   private lights: THREE.Mesh
   /** バックランプ（バック中だけ表示） */
@@ -110,6 +112,7 @@ export class PlayerCar {
     this.bodyMat.color.set(color)
     this.lightsMat = createLightsMaterial()
     this.body = new THREE.Mesh(this.geo.body, this.bodyMat)
+    this.wheels = new THREE.Mesh(this.geo.wheels, createWheelMaterial(opts))
     this.body.castShadow = true
     this.body.receiveShadow = true
     this.glass = new THREE.Mesh(this.geo.glass, this.glassMat)
@@ -124,7 +127,7 @@ export class PlayerCar {
     this.heads = new THREE.Mesh(this.geo.heads, this.headsMat)
     this.fogMat = createLightsMaterial()
     this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
-    this.object.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
+    this.object.add(this.body, this.wheels, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 横に広く、手前を強く照らす配光（日本のロービームらしく）
     const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
@@ -142,6 +145,7 @@ export class PlayerCar {
     this.model = model
     this.geo = buildCarModel(model)
     this.body.geometry = this.geo.body
+    this.wheels.geometry = this.geo.wheels
     this.glass.geometry = this.geo.glass
     this.lights.geometry = this.geo.lights
     this.reverseLamp.geometry = this.geo.reverse
@@ -173,6 +177,7 @@ export class PlayerCar {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）を変える */
   setOptions(opts: CarOptions): void {
     this.opts = opts
+    this.wheels.material = createWheelMaterial(opts)
     setGlassSmoke(this.rearGlassMat, opts.smoke)
     this.fog.visible = opts.fog !== 'off'
     // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）

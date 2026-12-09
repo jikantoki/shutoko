@@ -3,7 +3,14 @@
 import { onMounted, ref, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
-import { CAR_MODELS, sanitizePlate, type FogLamp, type Headlight } from '@shutoko/shared'
+import {
+  CAR_MODELS,
+  sanitizePlate,
+  type FogLamp,
+  type Headlight,
+  type WheelColor,
+  type WheelMaterial,
+} from '@shutoko/shared'
 import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
@@ -16,6 +23,8 @@ const COLORS = [
 ]
 const FOG_LABELS: [FogLamp, string][] = [['off', 'なし'], ['yellow', '黄色'], ['white', '白']]
 const HEAD_LABELS: [Headlight, string][] = [['white', '白'], ['halogen', 'ハロゲン'], ['yellow', '黄色']]
+const WHEEL_MATERIAL_LABELS: [WheelMaterial, string][] = [['steel', '鉄チン'], ['aluminum', 'アルミ']]
+const WHEEL_COLOR_LABELS: [WheelColor, string][] = [['silver', 'シルバー'], ['black', 'ブラック']]
 const emit = defineEmits<{ apply: []; close: [] }>()
 const preview = ref<HTMLCanvasElement>()
 
@@ -102,6 +111,40 @@ function save() {
         </button>
       </div>
     </div>
+    <div class="opt-row">
+      <span class="opt-name">タイヤ扁平率</span>
+      <div class="aspect">
+        <input v-model.number="settings.carOptions.wheelAspect" type="range" min="35" max="65" step="5" />
+        <span class="aspect-val">{{ settings.carOptions.wheelAspect }}</span>
+      </div>
+    </div>
+    <div class="opt-row">
+      <span class="opt-name">ホイール素材</span>
+      <div class="seg">
+        <button
+          v-for="[v, label] in WHEEL_MATERIAL_LABELS"
+          :key="v"
+          :class="{ on: settings.carOptions.wheelMaterial === v }"
+          @click="settings.carOptions.wheelMaterial = v"
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
+    <div v-if="settings.carOptions.wheelMaterial === 'aluminum'" class="opt-row">
+      <span class="opt-name">ホイール色</span>
+      <div class="seg">
+        <button
+          v-for="[v, label] in WHEEL_COLOR_LABELS"
+          :key="v"
+          :class="{ on: settings.carOptions.wheelColor === v }"
+          @click="settings.carOptions.wheelColor = v"
+        >
+          {{ label }}
+        </button>
+      </div>
+    </div>
+    <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
 
     <label>ナンバープレート</label>
@@ -130,6 +173,21 @@ function save() {
 </template>
 
 <style scoped>
+.aspect {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  justify-content: flex-end;
+}
+.aspect input[type='range'] {
+  width: min(180px, 45vw);
+}
+.aspect-val {
+  min-width: 2em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .preview {
   width: 100%;
   aspect-ratio: 2 / 1;

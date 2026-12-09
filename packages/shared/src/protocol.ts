@@ -33,21 +33,46 @@ export const HEADLIGHTS = ['white', 'halogen', 'yellow'] as const
 export type FogLamp = (typeof FOG_LAMPS)[number]
 export type Headlight = (typeof HEADLIGHTS)[number]
 
-/** 車の装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
+export const WHEEL_MATERIALS = ['steel', 'aluminum'] as const
+export type WheelMaterial = (typeof WHEEL_MATERIALS)[number]
+export const WHEEL_COLORS = ['silver', 'black'] as const
+export type WheelColor = (typeof WHEEL_COLORS)[number]
+
+/** 車の装備（リアガラススモーク・フォグランプ・ヘッドライトの色・タイヤとホイール） */
 export interface CarOptions {
   smoke: boolean
   fog: FogLamp
   head: Headlight
+  /** タイヤの扁平率（35〜65。小さいほどタイヤが薄くホイールが大きく見える） */
+  wheelAspect: number
+  /** ホイールの素材（鉄チン / アルミ） */
+  wheelMaterial: WheelMaterial
+  /** アルミホイールの色 */
+  wheelColor: WheelColor
 }
 
-export const DEFAULT_CAR_OPTIONS: CarOptions = { smoke: false, fog: 'off', head: 'white' }
-
+export const DEFAULT_CAR_OPTIONS: CarOptions = {
+  smoke: false,
+  fog: 'off',
+  head: 'white',
+  wheelAspect: 55,
+  wheelMaterial: 'aluminum',
+  wheelColor: 'silver',
+}
 export function sanitizeCarOptions(o: unknown): CarOptions {
   const v = (o ?? {}) as Partial<CarOptions>
+  const aspect = Number(v.wheelAspect)
   return {
     smoke: v.smoke === true,
     fog: (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
     head: (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
+    wheelAspect: Number.isFinite(aspect) ? Math.min(65, Math.max(35, Math.round(aspect / 5) * 5)) : 55,
+    wheelMaterial: (WHEEL_MATERIALS as readonly string[]).includes(String(v.wheelMaterial))
+      ? (v.wheelMaterial as WheelMaterial)
+      : 'aluminum',
+    wheelColor: (WHEEL_COLORS as readonly string[]).includes(String(v.wheelColor))
+      ? (v.wheelColor as WheelColor)
+      : 'silver',
   }
 }
 
@@ -63,7 +88,10 @@ export function mobCarOptions(id: number): CarOptions {
   const fog: FogLamp = f < 0.68 ? 'off' : f < 0.82 ? 'yellow' : 'white'
   const k = r()
   const head: Headlight = k < 0.5 ? 'white' : k < 0.88 ? 'halogen' : 'yellow'
-  return { smoke, fog, head }
+  const wheelAspect = [40, 45, 50, 55, 60, 65][Math.floor(r() * 6)]
+  const wheelMaterial: WheelMaterial = r() < 0.3 ? 'steel' : 'aluminum'
+  const wheelColor: WheelColor = r() < 0.72 ? 'silver' : 'black'
+  return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor }
 }
 
 export interface RemotePlayer extends PlayerState {
