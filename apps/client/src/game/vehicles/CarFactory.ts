@@ -560,13 +560,12 @@ function createCar(name: ModelName): CarGeometry {
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
     if (wagon) {
-      // 横に長くフェンダーへ回り込むつり目。レンズカバーは半透明ガラス素材で、
-      // ボディラインからはみ出さず、レンズ（発光部）はその前に出す
-      const housing = new THREE.BoxGeometry(0.3, 0.15, 0.42)
-      housing.rotateY(side * 0.5)
-      housing.rotateZ(0.06)
-      housing.translate(L / 2 - 0.2, p.lightY + 0.02, side * (W / 2 - 0.26))
-      glassParts.push(colorize(housing, GLASS))
+      // レンズの奥の暗いパネル（不透明）。ボディラインの内側に収め、
+      // 半端に見えたり消えたりしないようにする
+      const housing = new THREE.BoxGeometry(0.08, 0.17, 0.44)
+      housing.rotateY(side * 0.28)
+      housing.translate(L / 2 - 0.06, p.lightY + 0.01, side * (W / 2 - 0.27))
+      parts.push(colorize(housing, ARCH))
     } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
       housing.rotateZ(Math.PI / 2)
@@ -630,10 +629,9 @@ function createCar(name: ModelName): CarGeometry {
   lights.length = 0
   for (const side of [-1, 1]) {
     if (wagon) {
-      // プロジェクター1灯＋横に伸びるライン
-      disc(0.055, L / 2 + 0.03, p.lightY + 0.01, side * (W / 2 - 0.3), WHITE)
-      box(0.05, 0.045, 0.34, L / 2 + 0.02, p.lightY + 0.07, side * (W / 2 - 0.27), WHITE)
-      box(0.05, 0.04, 0.2, L / 2 + 0.015, p.lightY - 0.05, side * (W / 2 - 0.22), WHITE)
+      // 4灯式（片側2灯のプロジェクター）
+      disc(0.055, L / 2 + 0.02, p.lightY + 0.01, side * (W / 2 - 0.38), WHITE)
+      disc(0.055, L / 2 + 0.02, p.lightY + 0.01, side * (W / 2 - 0.2), WHITE)
     } else if (round) {
       // 大きな丸目＋小さな丸いウインカー
       disc(0.13, L / 2 + 0.09, p.lightY, side * (W / 2 - 0.3), WHITE)
