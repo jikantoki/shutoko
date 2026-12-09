@@ -151,23 +151,18 @@ export class GuideSigns {
         const ref = !e.link ? (num ? num[1] : e.ref || undefined) : undefined
         return { arrow, text, sub, ref, en: englishOf(text) || undefined }
       }
-      const panels = [panelFor(left, 'left'), panelFor(right, 'right')]
-      // 真ん中に白地の JCT 名＋距離パネル（実写の「江戸橋 JCT 200m」式）
-      if (jname) {
-        const short = jname.replace(/ジャンクション$/, ' JCT').replace(/出入口$/, '').replace(/出口$/, '')
-        panels.splice(1, 0, { arrow: 'up', text: short, sub: '100m', note: true })
-      }
-      // 看板の位置: 分岐の 120m 手前（本線が短ければ、その始まり）
-      const s = Math.max(0, main.length - 120)
-      const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-      net.sample(main, s, 0, smp)
-      const w = Math.min(12, Math.max(6.5, main.width * 0.95))
-      // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
-      for (const dist of [500, 200, 100]) {
+      const basePanels = [panelFor(left, 'left'), panelFor(right, 'right')]
+      const jshort = jname
+        ? jname.replace(/ジャンクション$/, ' JCT').replace(/出入口$/, '').replace(/出口$/, '')
+        : ''
+      // 分岐から dist m 手前の位置。前の分岐より手前になる場合は null（配置しない）
+      const walkBack = (dist: number): { edge: Edge; at: number } | null => {
         let cur: Edge | undefined = main
         let remain = dist
         while (cur && remain > cur.length) {
           remain -= cur.length
+          // cur の始点が前の分岐なら、それより手前には置かない
+          if ((outOf.get(cur.from)?.length ?? 0) >= 2) return null
           const prevs: Edge[] = (inOf.get(cur.from) ?? []).filter(
             (f) => f.kind === 'motorway' && !f.link && f !== cur,
           )
@@ -177,12 +172,46 @@ export class GuideSigns {
               b.lanes - a.lanes,
           )[0]
         }
-        if (!cur) continue
-        const at = cur.length - remain
+        if (!cur) return null
+        return { edge: cur, at: cur.length - remain }
+      }
+      // 緑看板は分岐の 1km・500m・200m・0m 手前の4か所
+      for (const dist of [1000, 500, 200, 0]) {
+        const pos = walkBack(dist)
+        if (!pos) continue
+        const panels = basePanels.map((p) => ({ ...p }))
+        if (jshort || dist > 0) {
+          panels.splice(1, 0, {
+            arrow: 'up',
+            text: jshort || `${dist}m`,
+            sub: jshort && dist > 0 ? `${dist}m` : undefined,
+            note: true,
+          })
+        }
+        const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+        net.sample(pos.edge, pos.at, 0, smp)
+        this.specs.push({
+          kind: 'green',
+          x: smp.x,
+          y: smp.y + 6.4,
+          z: smp.z,
+          yaw: Math.atan2(-smp.dz, smp.dx),
+          w: Math.min(12, Math.max(6.5, pos.edge.width * 0.95)),
+          h: 3.0,
+          panels,
+          span: pos.edge.width / 2 + 0.6,
+          key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
+        })
+      }
+      // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
+      for (const dist of [500, 200, 100]) {
+        const pos = walkBack(dist)
+        if (!pos) continue
+        const cur = pos.edge
         for (let lane = 0; lane < cur.lanes; lane++) {
           const off = RoadNetwork.laneOffset(cur, lane)
           const ms = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-          net.sample(cur, at, off, ms)
+          net.sample(cur, pos.at, off, ms)
           this.specs.push({
             kind: 'marking',
             x: ms.x,
@@ -197,18 +226,6 @@ export class GuideSigns {
           })
         }
       }
-      this.specs.push({
-        kind: 'green',
-        x: smp.x,
-        y: smp.y + 6.4,
-        z: smp.z,
-        yaw: Math.atan2(-smp.dz, smp.dx),
-        w,
-        h: 3.0,
-        panels,
-        span: main.width / 2 + 0.6,
-        key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
-      })
     }
   }
 
