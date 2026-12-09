@@ -51,6 +51,7 @@ const optPath = (name: string) => {
 }
 const landusePath = optPath('--landuse')
 const shopsPath = optPath('--shops')
+const osmBuildingsPath = optPath('--osm-buildings')
 if (!srcDir || !outRoot) {
   console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ（public/data）> [--max-seconds 秒]')
   process.exit(1)
@@ -447,6 +448,18 @@ if (shopsPath && existsSync(shopsPath)) {
   }
   console.log(`店 ${data.shops.length} 件を読み込みました`)
 }
+const osmGrid = new Map<string, { x: number; z: number; k: number }[]>()
+if (osmBuildingsPath && existsSync(osmBuildingsPath)) {
+  const data = JSON.parse(readFileSync(osmBuildingsPath, 'utf8')) as { buildings: [number, number, number][] }
+  for (const [bx, bz, bk] of data.buildings) {
+    const b = { x: bx, z: bz, k: bk }
+    const key = `${Math.floor(b.x / 100)}_${Math.floor(b.z / 100)}`
+    let list = osmGrid.get(key)
+    if (!list) osmGrid.set(key, (list = []))
+    list.push(b)
+  }
+  console.log(`OSM建物 ${data.buildings.length} 件を読み込みました`)
+}
 function pointInPoly(x: number, z: number, pts: number[]): boolean {
   let inside = false
   for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
@@ -458,6 +471,24 @@ function pointInPoly(x: number, z: number, pts: number[]): boolean {
 /** 土地利用カテゴリと高さから用途クラスを推定する */
 function inferUsage(b: Building, cx: number, cz: number): number {
   if (b.usage > 0) return b.usage
+  // OSM の建物タグが一番近いもの（25m以内）を最優先する
+  {
+    const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
+    let best: { x: number; z: number; k: number } | null = null
+    let bestD = 25
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const o of osmGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          const d = Math.hypot(o.x - cx, o.z - cz)
+          if (d < bestD) {
+            bestD = d
+            best = o
+          }
+        }
+      }
+    }
+    if (best) return best.k === 1 && b.height >= 12 ? 2 : best.k
+  }
   // 近くに店があれば店舗（高い建物はオフィス寄りに）
   const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
   for (let i = -1; i <= 1; i++) {

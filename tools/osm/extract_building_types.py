@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+OpenStreetMap の建物タグ（building=*）から、建物の種類を取り出して
+osm-buildings.json を作るスクリプト（標準ライブラリのみ、Overpass API 使用）。
+
+使い方:
+  python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json
+
+k は用途クラス（1 住宅 / 2 共同住宅 / 3 店舗 / 4 業務 / 5 宿泊 / 6 文化厚生 /
+7 教育 / 8 官公庁 / 9 運輸倉庫 / 10 工場）。convert-bldg.ts が位置で突き合わせる。
+座標はゲーム内座標（x = 東、z = 南、メートル）。
+"""
+import argparse
+import json
+import math
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+BBOX = (35.595, 139.655, 35.755, 139.835)
+ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+M_PER_DEG_LAT = 110_950
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
+
+# building=* の値 → 用途クラス（yes・garage など種類が分からないものは除く）
+BUILDING_USAGE = {
+    "house": 1, "detached": 1, "residential": 1, "terrace": 1, "bungalow": 1, "semidetached_house": 1,
+    "apartments": 2, "dormitory": 2,
+    "commercial": 3, "retail": 3, "kiosk": 3, "supermarket": 3,
+    "office": 4,
+    "hotel": 5,
+    "hospital": 6, "church": 6, "temple": 6, "shrine": 6, "chapel": 6, "mosque": 6,
+    "school": 7, "university": 7, "kindergarten": 7, "college": 7,
+    "government": 8, "public": 8, "civic": 8, "fire_station": 8,
+    "warehouse": 9, "train_station": 9, "transportation": 9, "hangar": 9,
+    "industrial": 10, "factory": 10, "manufacture": 10,
+}
+
+
+def proj(lon, lat):
+    return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
+
+
+def fetch_area(s, w, n, e, depth=0):
+    bbox = f"({s},{w},{n},{e})"
+    query = f'[out:json][timeout:120];(way["building"]{bbox};);out center;'
+    for attempt in range(6):
+        try:
+            endpoint = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+                        "https://overpass-api.de/api/interpreter",
+                        "https://overpass.private.coffee/api/interpreter"][attempt % 3]
+            req = urllib.request.Request(
+                endpoint,
+                data=urllib.parse.urlencode({"data": query}).encode(),
+                headers={"User-Agent": "shutoko-buildings-extract/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=180) as res:
+                data = json.load(res)
+            els = data.get("elements", [])
+            print(f"区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(els)} 件", file=sys.stderr)
+            time.sleep(2)
+            return els
+        except Exception as err:
+            print(f"Overpass 失敗（{attempt + 1}回目）: {err}", file=sys.stderr)
+            time.sleep(10 * (attempt + 1))
+    if depth >= 3:
+        raise SystemExit("Overpass API から取得できませんでした")
+    elements = []
+    for i in range(2):
+        for j in range(2):
+            elements += fetch_area(s + (n - s) * i / 2, w + (e - w) * j / 2,
+                                   s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1)
+    return elements
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("output")
+    args = ap.parse_args()
+    lat0, lon0, lat1, lon1 = BBOX
+    elements = []
+    for i in range(4):
+        for j in range(4):
+            elements += fetch_area(lat0 + (lat1 - lat0) * i / 4, lon0 + (lon1 - lon0) * j / 4,
+                                   lat0 + (lat1 - lat0) * (i + 1) / 4, lon0 + (lon1 - lon0) * (j + 1) / 4)
+    buildings = []
+    seen = set()
+    counts = {}
+    for el in elements:
+        if el["id"] in seen:
+            continue
+        seen.add(el["id"])
+        k = BUILDING_USAGE.get((el.get("tags") or {}).get("building", ""))
+        center = el.get("center") or {}
+        if k is None or "lat" not in center:
+            continue
+        x, z = proj(center["lon"], center["lat"])
+        buildings.append([round(x, 1), round(z, 1), k])
+        counts[k] = counts.get(k, 0) + 1
+    with open(args.output, "w") as f:
+        json.dump({"buildings": buildings}, f, separators=(",", ":"))
+    print(f"{len(buildings)} 件を書き出しました: {args.output}")
+    print("用途別:", dict(sorted(counts.items())))
+
+
+if __name__ == "__main__":
+    main()
