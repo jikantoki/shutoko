@@ -31,7 +31,8 @@ const noop = () => {}
     <main>
       <h1>設定</h1>
       <p class="lead">ここで決めた内容はこの端末に保存され、次に走るときに使われます。</p>
-      <div v-if="hud.violations > 0" class="lead small">前回の走行：速度超過 {{ hud.violations }} 件</div>
+      <div v-if="hud.violations > 0" class="lead small">今回の走行の違反：{{ hud.violations }} 件</div>
+      <p class="lead small"><RouterLink to="/violations">違反履歴とランキングを見る</RouterLink></p>
 
       <div class="grid">
         <section class="card plate">

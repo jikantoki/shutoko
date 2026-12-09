@@ -21,6 +21,7 @@ import {
 } from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
+import { recordViolation } from './violations.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Railway } from './world/Railway.ts'
@@ -329,6 +330,7 @@ export class Game {
 
   private addViolation(kind: string): void {
     hud.violations++
+    recordViolation(kind, hud.roadName)
     hud.violationText = kind
     this.violationUntil = this.time + 3
   }
@@ -810,7 +812,10 @@ export class Game {
     hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
     // 速度超過の検知（制限 +0km/h を超えたら警告、1回の超過を1件と数える）
     const over = !!e && Math.abs(kmh) > e.limit
-    if (over && !hud.overSpeed && now - this.overSince > 2) hud.violations++
+    if (over && !hud.overSpeed && now - this.overSince > 2) {
+      hud.violations++
+      recordViolation('速度超過', `${hud.roadName}（制限${e!.limit}km/h・${hud.speedKmh}km/h）`)
+    }
     if (!over && hud.overSpeed) this.overSince = now
     hud.overSpeed = over
     if (hud.violationText && this.time > this.violationUntil) hud.violationText = ''
