@@ -76,6 +76,7 @@ class InstanceList {
 interface TileParts {
   surfaces: Map<string, { geo: GeoBuffer; edge: Edge }>
   walls: GeoBuffer
+  rails: GeoBuffer
   zebra: GeoBuffer
   dash: GeoBuffer
   mask: GeoBuffer
@@ -101,6 +102,7 @@ export class RoadBuilder {
 
   // 共有するマテリアル
   private wallMat: THREE.MeshStandardMaterial
+  private railMat: THREE.MeshStandardMaterial
   private poleMat: THREE.MeshStandardMaterial
   private headMat: THREE.MeshBasicMaterial
   private poolMat: THREE.MeshBasicMaterial
@@ -126,8 +128,15 @@ export class RoadBuilder {
   ) {
     this.terrain = opts.terrain ?? null
     const concrete = concreteTexture()
-    this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0x9a9a9e, roughness: 0.95, side: THREE.DoubleSide })
-    this.poleMat = new THREE.MeshStandardMaterial({ color: 0x55595f, roughness: 0.6, metalness: 0.4 })
+    this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0xe3ddd0, roughness: 0.92, envMapIntensity: 0.5, side: THREE.DoubleSide })
+    this.poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.55, metalness: 0.5 })
+    this.railMat = new THREE.MeshStandardMaterial({
+      color: 0xb9bec6,
+      roughness: 0.38,
+      metalness: 0.65,
+      envMapIntensity: 0.9,
+      side: THREE.DoubleSide,
+    })
     this.headMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
     this.poolMat = new THREE.MeshBasicMaterial({
       map: lightPoolTexture(),
@@ -180,6 +189,7 @@ export class RoadBuilder {
       t = {
         surfaces: new Map(),
         walls: new GeoBuffer(),
+        rails: new GeoBuffer(),
         zebra: new GeoBuffer(),
         dash: new GeoBuffer(),
         mask: new GeoBuffer(),
@@ -210,7 +220,7 @@ export class RoadBuilder {
         roughnessMap: roadRoughnessTexture(e),
         roughness: 1.0,
         normalMap: asphaltNormalTexture(),
-        normalScale: new THREE.Vector2(0.55, 0.55),
+        normalScale: new THREE.Vector2(0.16, 0.16),
         envMapIntensity: 0.85,
         metalness: 0.0,
         polygonOffset: true,
@@ -259,6 +269,11 @@ export class RoadBuilder {
       if (wallGeo) {
         const m = new THREE.Mesh(wallGeo, this.wallMat)
         m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
+      const railGeo = p.rails.toGeometry()
+      if (railGeo) {
+        const m = new THREE.Mesh(railGeo, this.railMat)
         group.add(m)
       }
       const pillars = p.pillars.toMesh(this.boxGeo, this.wallMat)
@@ -448,12 +463,13 @@ export class RoadBuilder {
       const wall = tp.walls
       for (const side of [-1, 1]) {
         let pb = -1, pt = -1
+        let pCapL = -1, pCapR = -1, pRailB = -1, pRailT = -1
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
           // 壁の位置（相手の路面に入る部分は作らない）
           const t = lay ? (side < 0 ? lay.wallL[i] : lay.wallR[i]) : (hw * scale[i] + WALL_GAP) * side
           if (Number.isNaN(t)) {
-            pb = pt = -1
+            pb = pt = pCapL = pCapR = pRailB = pRailT = -1
             continue
           }
           const x = e.xs[i] + rx[i] * t
@@ -469,6 +485,23 @@ export class RoadBuilder {
           if (pb >= 0) wall.quad(pb, B, pt, T)
           pb = B
           pt = T
+          // 壁の笠木（上面）と金属レール（実写の首都高らしい明るい縁取り）
+          if (!tunnel) {
+            const rail = tp.rails
+            const capY = top + 0.02
+            const cl = rail.vertex(x - rx[i] * side * 0.2, capY, z - rz[i] * side * 0.2, 0, 1, 0, u, 0)
+            const cr = rail.vertex(x + rx[i] * side * 0.2, capY, z + rz[i] * side * 0.2, 0, 1, 0, u, 0.4)
+            if (pCapL >= 0) rail.quad(pCapL, cl, pCapR, cr)
+            pCapL = cl
+            pCapR = cr
+            const rx2 = x + rx[i] * side * 0.06
+            const rz2 = z + rz[i] * side * 0.06
+            const rb = rail.vertex(rx2, top + 0.3, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
+            const rt = rail.vertex(rx2, top + 0.44, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0.14)
+            if (pRailB >= 0) rail.quad(pRailB, rb, pRailT, rt)
+            pRailB = rb
+            pRailT = rt
+          }
         }
       }
       // 高架の床版の裏・トンネルの天井

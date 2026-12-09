@@ -58,8 +58,8 @@ const smooth = (a: number, b: number, x: number) => {
 // 色（リニア）
 const NIGHT_ZENITH = new THREE.Color(0.004, 0.006, 0.018)
 const NIGHT_HORIZON = new THREE.Color(0.05, 0.04, 0.075)
-const DAY_ZENITH = new THREE.Color(0.1, 0.25, 0.62)
-const DAY_HORIZON = new THREE.Color(0.52, 0.64, 0.8)
+const DAY_ZENITH = new THREE.Color(0.05, 0.16, 0.52)
+const DAY_HORIZON = new THREE.Color(0.42, 0.54, 0.72)
 const SUNSET_ZENITH = new THREE.Color(0.16, 0.18, 0.4)
 const SUNSET_HORIZON = new THREE.Color(0.95, 0.42, 0.16)
 const SUN_DAY = new THREE.Color(1, 0.96, 0.9)
@@ -68,7 +68,7 @@ const MOON = new THREE.Color(0.62, 0.7, 1)
 const HEMI_SKY_NIGHT = new THREE.Color(0.29, 0.35, 0.53)
 const HEMI_SKY_DAY = new THREE.Color(0.55, 0.65, 0.85)
 const HEMI_GROUND_NIGHT = new THREE.Color(0.14, 0.1, 0.07)
-const HEMI_GROUND_DAY = new THREE.Color(0.42, 0.38, 0.32)
+const HEMI_GROUND_DAY = new THREE.Color(0.34, 0.3, 0.25)
 
 const TILT = (55 * Math.PI) / 180
 

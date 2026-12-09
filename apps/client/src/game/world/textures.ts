@@ -72,7 +72,7 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
   const [c, ctx] = canvas(W, H)
   const g = group(e)
   // 細い道は少し明るく古いアスファルト
-  noise(ctx, W, H, g === 'r' || g === 's' ? 70 : 64, 28, 6000)
+  noise(ctx, W, H, g === 'r' || g === 's' ? 62 : 54, 16, 6000)
 
   // 補修跡（四角い継ぎはぎ）と油染みとひび割れ
   for (let i = 0; i < 5; i++) {
@@ -280,7 +280,7 @@ export function asphaltNormalTexture(): THREE.CanvasTexture {
   ctx.putImageData(img, 0, 0)
   asphaltNormal = finish(c)
   asphaltNormal.colorSpace = THREE.NoColorSpace
-  asphaltNormal.repeat.set(5, 10)
+  asphaltNormal.repeat.set(2, 4)
   return asphaltNormal
 }
 
@@ -331,7 +331,7 @@ let concrete: THREE.CanvasTexture | null = null
 export function concreteTexture(): THREE.CanvasTexture {
   if (concrete) return concrete
   const [c, ctx] = canvas(256, 256)
-  noise(ctx, 256, 256, 120, 30, 5000)
+  noise(ctx, 256, 256, 158, 22, 5000)
   // 雨だれの筋
   for (let i = 0; i < 40; i++) {
     ctx.fillStyle = `rgba(40,40,45,${0.05 + Math.random() * 0.08})`
