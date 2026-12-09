@@ -4,6 +4,10 @@
  * 使い方:
  *   node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data
  *   （時間制限つき）node tools/plateau/convert-bldg.ts <入力> <出力> --max-seconds 150
+ *   用途の推定（任意）: --landuse apps/client/public/data/landuse/landuse.json
+ *                        --shops apps/client/public/data/shops/shops.json
+ *   この PLATEAU データ（2022年版・東京23区）には用途属性が入っていないため、
+ *   bldg:usage がない建物は土地利用と店の場所から用途を推定する。
  *
  * 出力（500m 四方のタイルごと）
  *   bldg/{x}_{z}.bin    LOD1（箱）… LOD2 がない建物
@@ -35,12 +39,18 @@ export const TILE_SIZE = 500
 const UNIT = 0.02
 /** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
 const MARGIN = 100
-const CACHE_VERSION = 'v3'
+const CACHE_VERSION = 'v4'
 
 const args = process.argv.slice(2)
 const [srcDir, outRoot] = args
 const maxIdx = args.indexOf('--max-seconds')
 const maxSeconds = maxIdx >= 0 ? Number(args[maxIdx + 1]) : Infinity
+const optPath = (name: string) => {
+  const i = args.indexOf(name)
+  return i >= 0 ? args[i + 1] : null
+}
+const landusePath = optPath('--landuse')
+const shopsPath = optPath('--shops')
 if (!srcDir || !outRoot) {
   console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ（public/data）> [--max-seconds 秒]')
   process.exit(1)
@@ -403,6 +413,76 @@ if (skipped > 0) {
   process.exit(2)
 }
 
+// ---- 1.5 用途の推定（bldg:usage がない建物向け）----
+// 土地利用の面と店の点を格子に入れて、建物の中心で引けるようにする
+interface LandPoly { k: number; pts: number[] }
+const landGrid = new Map<string, LandPoly[]>()
+if (landusePath && existsSync(landusePath)) {
+  const data = JSON.parse(readFileSync(landusePath, 'utf8')) as { polygons: LandPoly[] }
+  for (const poly of data.polygons) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (let i = 0; i + 1 < poly.pts.length; i += 2) {
+      minX = Math.min(minX, poly.pts[i]); maxX = Math.max(maxX, poly.pts[i])
+      minZ = Math.min(minZ, poly.pts[i + 1]); maxZ = Math.max(maxZ, poly.pts[i + 1])
+    }
+    for (let gx = Math.floor(minX / 500); gx <= Math.floor(maxX / 500); gx++) {
+      for (let gz = Math.floor(minZ / 500); gz <= Math.floor(maxZ / 500); gz++) {
+        const key = `${gx}_${gz}`
+        let list = landGrid.get(key)
+        if (!list) landGrid.set(key, (list = []))
+        list.push(poly)
+      }
+    }
+  }
+  console.log(`土地利用 ${data.polygons.length} 面を読み込みました`)
+}
+const shopGrid = new Map<string, { x: number; z: number }[]>()
+if (shopsPath && existsSync(shopsPath)) {
+  const data = JSON.parse(readFileSync(shopsPath, 'utf8')) as { shops: { x: number; z: number }[] }
+  for (const shop of data.shops) {
+    const key = `${Math.floor(shop.x / 100)}_${Math.floor(shop.z / 100)}`
+    let list = shopGrid.get(key)
+    if (!list) shopGrid.set(key, (list = []))
+    list.push(shop)
+  }
+  console.log(`店 ${data.shops.length} 件を読み込みました`)
+}
+function pointInPoly(x: number, z: number, pts: number[]): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+    const xi = pts[i], zi = pts[i + 1], xj = pts[j], zj = pts[j + 1]
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
+  }
+  return inside
+}
+/** 土地利用カテゴリと高さから用途クラスを推定する */
+function inferUsage(b: Building, cx: number, cz: number): number {
+  if (b.usage > 0) return b.usage
+  // 近くに店があれば店舗（高い建物はオフィス寄りに）
+  const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
+  for (let i = -1; i <= 1; i++) {
+    for (let j = -1; j <= 1; j++) {
+      for (const shop of shopGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+        if (Math.hypot(shop.x - cx, shop.z - cz) < 18) return b.height >= 35 ? 4 : 3
+      }
+    }
+  }
+  const polys = landGrid.get(`${Math.floor(cx / 500)}_${Math.floor(cz / 500)}`) ?? []
+  // 面は小さいものが後ろに来る並びなので、後ろから探して具体的な土地利用を優先する
+  for (let i = polys.length - 1; i >= 0; i--) {
+    if (!pointInPoly(cx, cz, polys[i].pts)) continue
+    switch (polys[i].k) {
+      case 2: return 10 // 工業・倉庫 → 工場
+      case 3: return b.height >= 25 ? 4 : 3 // 商業 → 店舗／業務
+      case 4: return b.height >= 12 ? 2 : 1 // 住宅地 → 共同住宅／住宅
+      case 5: return 7 // 学校・病院 → 教育
+      case 6: return 9 // 鉄道用地 → 運輸倉庫
+      default: return 0
+    }
+  }
+  return 0
+}
+
 // ---- 2. タイルに振り分け ----
 interface Tile {
   lod1: Building[]
@@ -421,6 +501,7 @@ for (const f of files) {
       cx += b.xz[i * 2]
       cz += b.xz[i * 2 + 1]
     }
+    b.usage = inferUsage(b, cx / n, cz / n)
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
     if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
