@@ -439,7 +439,9 @@ function createCar(name: ModelName): CarGeometry {
   const ARCH = new THREE.Color(0.012, 0.012, 0.014)
   const HUB = new THREE.Color(0.55, 0.56, 0.58) // マフラー用
   for (const wx of p.wheels) {
-    // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）
+    // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）。
+    // ワゴンはホイールが覆われて見えなくなるので付けない
+    if (wagon) continue
     parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, p.wheelR * 1.24, W / 2 - 0.16), ARCH))
     for (const side of [-1, 1]) {
       const wall = new THREE.CircleGeometry(p.wheelR * 1.24, 28)
@@ -472,8 +474,8 @@ function createCar(name: ModelName): CarGeometry {
         const rail = new THREE.BoxGeometry(0.85, 0.03, 0.016)
         rail.translate(0.55 - L / 2, 0.68, side * (W / 2 + 0.004))
         parts.push(colorize(rail, DARK))
-        const skirt = new THREE.BoxGeometry(1.9, 0.13, 0.03)
-        skirt.translate(1.75 - L / 2, 0.2, side * (W / 2 - 0.01))
+        const skirt = new THREE.BoxGeometry(1.55, 0.13, 0.03)
+        skirt.translate(1.75 - L / 2, 0.2, side * (W / 2 - 0.04))
         parts.push(colorize(skirt, BODY))
         // Cピラー（後ろの小窓との境目）
         const cpillar = new THREE.BoxGeometry(0.09, 0.62, 0.03)
@@ -513,7 +515,7 @@ function createCar(name: ModelName): CarGeometry {
         const ry = 0.62 - r * 0.095
         const half = (W * (0.74 - r * 0.04)) / 2 - 0.05
         for (let cz = -half; cz <= half; cz += 0.085) {
-          if (Math.abs(cz) < 0.19 && ry > 0.36 && ry < 0.58) continue // ナンバーの場所
+          if (Math.abs(cz) < 0.21 && ry > 0.34 && ry < 0.62) continue // ナンバーの場所
           const cell = new THREE.BoxGeometry(0.02, 0.045, 0.055)
           cell.translate(L / 2 + 0.035, ry, cz + (r % 2) * 0.04)
           parts.push(colorize(cell, CELL))
@@ -669,7 +671,7 @@ function createCar(name: ModelName): CarGeometry {
     heads: headsGeo,
     fog: fogGeo,
     plateRear: { x: -L / 2 - (round ? 0.13 : 0.07), y: wagon ? 0.92 : plateY },
-    plateFront: { x: L / 2 + (round ? 0.12 : 0.06), y: big ? 0.6 : wagon ? 0.47 : 0.45 },
+    plateFront: { x: L / 2 + (round ? 0.12 : wagon ? 0.11 : 0.06), y: big ? 0.6 : wagon ? 0.47 : 0.45 },
     plateScale: 1,
     leans: false,
   }
