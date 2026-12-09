@@ -123,7 +123,7 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   'kei-wagon': {
     parts: [
       // 下半分: 短いノーズ、ほぼ垂直のリア、ベルトラインは前下がり
-      { pts: [[0.1, 0.3], [3.24, 0.3], [3.37, 0.38], [3.4, 0.55], [3.38, 0.74], [3.3, 0.9], [3.08, 0.99], [2.2, 1.04], [0.34, 1.06], [0.12, 1.02], [0.04, 0.88], [0.03, 0.55], [0.05, 0.38]], width: 1, color: BODY },
+      { pts: [[0.02, 0.3], [3.24, 0.3], [3.37, 0.38], [3.4, 0.55], [3.38, 0.74], [3.3, 0.9], [3.08, 0.99], [2.2, 1.04], [0.34, 1.06], [0.12, 1.02], [0.04, 0.88], [0.03, 0.55], [0.05, 0.38]], width: 1, color: BODY },
       // ガラス: 大きなフロントガラス、後ろまで続くサイドガラス
       { pts: [[0.14, 1.05], [2.98, 1.0], [2.72, 1.32], [2.48, 1.6], [2.34, 1.67], [0.3, 1.68], [0.16, 1.62]], width: 0.9, color: GLASS },
       { pts: [[0.22, 1.65], [2.36, 1.64], [2.42, 1.69], [2.34, 1.735], [0.3, 1.735], [0.2, 1.7]], width: 0.88, color: BODY },
@@ -197,12 +197,12 @@ const WHEEL_LIFT = 0.035
  * 下辺にタイヤハウスのアーチを切り抜く。
  * プロファイルの下辺（最初の辺）に沿って、タイヤの位置で円弧状にえぐる。
  */
-function cutArches(pts: Pt[], wheels: number[], wheelR: number): Pt[] {
+function cutArches(pts: Pt[], wheels: number[], wheelR: number, archScale = 1.24): Pt[] {
   const [a, b] = pts
   if (!a || !b || Math.abs(a[1] - b[1]) > 0.06 || b[0] - a[0] < 1.2) return pts
   const y0 = Math.min(a[1], b[1])
   const cy = wheelR + WHEEL_LIFT
-  const archR = wheelR * 1.24
+  const archR = wheelR * archScale
   if (y0 > cy + archR * 0.55) return pts
   const out: Pt[] = [a]
   for (const wx of [...wheels].sort((x, y) => x - y)) {
@@ -407,7 +407,7 @@ function createCar(name: ModelName): CarGeometry {
     // 下部のボディはタイヤハウスを切り抜いて、タイヤとホイールが全部見えるようにする
     const pts =
       part.color !== GLASS && part.width >= 0.9 && minY < p.wheelR + 0.3
-        ? cutArches(part.pts, p.wheels, p.wheelR)
+        ? cutArches(part.pts, p.wheels, p.wheelR, wagon ? 1.55 : 1.24)
         : part.pts
     const g = colorize(extrude(pts, W * part.width - 0.08, L, taper, bevel), part.color)
     if (part.color === GLASS) {
