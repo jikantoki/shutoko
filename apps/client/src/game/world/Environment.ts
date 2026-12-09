@@ -1,6 +1,7 @@
 /**
  * 空・霧・太陽と月の光・地面・海と川の水面・映り込み（環境マップ）・信号機。
  * 色や光の強さは DayNight.ts の computeSky() の結果に合わせて毎フレーム変える。
+ * 雲は空のシェーダーでノイズから生成し、風でゆっくり流れる。
  */
 import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
@@ -21,25 +22,97 @@ const skyFragment = /* glsl */ `
   uniform vec3 horizon;
   uniform vec3 sunDir;
   uniform vec3 sunDisc;
+  uniform vec3 moonDir;
+  uniform float moon;
   uniform float glow;
   uniform float stars;
+  uniform float sunset;
+  uniform float day;
+  uniform float cloudCover;
+  uniform float rain;
+  uniform float time;
   varying vec3 vDir;
+
   float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x),
+               mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+  // 雲の濃さ（4オクターブの値ノイズ）
+  float cloudNoise(vec2 p) {
+    float v = 0.0;
+    float amp = 0.55;
+    for (int i = 0; i < 4; i++) {
+      v += amp * noise(p);
+      p = p * 2.13 + vec2(17.3, 9.1);
+      amp *= 0.5;
+    }
+    return v;
+  }
+
   void main() {
     vec3 d = normalize(vDir);
     float y = max(d.y, 0.0);
-    vec3 col = mix(horizon, zenith, pow(y, 0.38));
-    // 夜は街明かりで地平線がオレンジに明るい
-    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * glow;
-    // 街明かりの層（地平線のすぐ上がほんのり明るい）
-    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * glow;
-    // 太陽（本体と、まわりのにじみ）
     float s = max(dot(d, sunDir), 0.0);
+    // 基本のグラデーション。夕方は太陽側の地平線が強く焼ける
+    vec3 col = mix(horizon, zenith, pow(y, 0.38));
+    float horizonBand = exp(-y * 7.0);
+    col += vec3(0.55, 0.20, 0.05) * horizonBand * pow(s, 3.0) * sunset * (1.0 - cloudCover * 0.75);
+    col += vec3(0.22, 0.10, 0.16) * exp(-y * 3.2) * sunset * (1.0 - cloudCover * 0.6);
+    // 反対側の空は青紫に沈む（地球影）
+    float anti = max(dot(normalize(vec3(d.x, 0.0, d.z)), normalize(vec3(-sunDir.x, 0.0, -sunDir.z))), 0.0);
+    col += vec3(0.03, 0.035, 0.09) * horizonBand * pow(anti, 2.0) * sunset;
+    // 夜は街明かりで地平線がオレンジに明るい（雨・曇りでは雲底に反射して強まる）
+    float cityGlow = glow * (1.0 + 0.7 * cloudCover);
+    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * cityGlow;
+    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * cityGlow;
+    // 太陽（本体と、まわりのにじみ）。曇りでは雲の後ろのぼんやりした明るさだけ残る
     col += sunDisc * (pow(s, 900.0) * 30.0 + pow(s, 12.0) * 0.35);
-    // 星
-    float star = step(0.9975, hash(floor(d * 300.0))) * smoothstep(0.15, 0.5, y);
-    col += vec3(star) * 0.6 * stars;
-    if (d.y < 0.0) col = horizon * 0.9 + vec3(0.16, 0.07, 0.03) * glow;
+    col += vec3(0.9, 0.75, 0.55) * pow(s, 6.0) * 0.10 * cloudCover * day;
+    // 月（円盤とにじみ。欠けは簡易に、方向で明暗をつける）
+    float m = max(dot(d, moonDir), 0.0);
+    float moonDisc = smoothstep(0.9993, 0.9997, m);
+    col += vec3(0.75, 0.82, 1.0) * moonDisc * 1.6 * moon;
+    col += vec3(0.35, 0.42, 0.65) * pow(m, 90.0) * 0.22 * moon;
+    // 星（雲があると隠れる。明るさにばらつき）
+    float starHash = hash(floor(d * 300.0));
+    float star = step(0.9975, starHash) * smoothstep(0.15, 0.5, y);
+    float twinkle = 0.75 + 0.25 * sin(time * 2.0 + starHash * 80.0);
+    col += vec3(0.85, 0.9, 1.0) * star * 0.7 * stars * twinkle;
+
+    // ---- 雲 ----
+    // 空を平面に投影してノイズを引く（地平線近くは遠くの雲として潰れる）
+    if (d.y > 0.005) {
+      vec2 cuv = d.xz / (d.y + 0.14);
+      vec2 drift = vec2(time * 0.006, time * 0.0022);
+      float n = cloudNoise(cuv * 0.55 + drift);
+      float n2 = cloudNoise(cuv * 1.7 - drift * 1.6 + 31.0);
+      float density = n * 0.78 + n2 * 0.34;
+      // 快晴でも少しだけ浮かぶ。曇り・雨では全面を覆う
+      float cover = mix(0.16, 0.98, cloudCover);
+      float cloudA = smoothstep(1.02 - cover, 1.28 - cover, density);
+      // 地平線のすぐ上は霧に溶け込ませる
+      cloudA *= smoothstep(0.005, 0.09, d.y);
+      if (cloudA > 0.001) {
+        // 雲の色: 昼は白、夕方は太陽側が橙に染まり、夜は街明かりで下が明るい
+        vec3 cloudCol = mix(vec3(0.035, 0.04, 0.06), vec3(0.92, 0.94, 0.97), day);
+        cloudCol = mix(cloudCol, vec3(0.42, 0.45, 0.5), cloudCover * day * 0.55);
+        cloudCol = mix(cloudCol, vec3(0.3, 0.33, 0.38), rain * day * 0.6);
+        // 濃い部分ほど暗い（雨雲の底）
+        cloudCol *= 1.0 - 0.38 * smoothstep(0.55, 1.05, density) * (0.35 + 0.65 * cloudCover);
+        // 太陽に近い縁が光る（銀の縁）と、夕焼けの染まり
+        cloudCol += vec3(1.0, 0.85, 0.65) * pow(s, 5.0) * 0.35 * day * (1.0 - cloudCover * 0.7);
+        cloudCol += vec3(0.85, 0.32, 0.1) * pow(s, 2.0) * sunset * 0.55;
+        cloudCol += vec3(0.16, 0.08, 0.03) * exp(-y * 6.0) * cityGlow;
+        cloudCol += vec3(0.3, 0.36, 0.55) * pow(m, 8.0) * 0.25 * moon;
+        col = mix(col, cloudCol, cloudA * mix(0.75, 0.97, cloudCover));
+      }
+    }
+    if (d.y < 0.0) col = horizon * 0.9 + vec3(0.16, 0.07, 0.03) * cityGlow;
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -58,6 +131,9 @@ export class Environment {
   private water: Water | null = null
   private envNight: THREE.Texture
   private envDay: THREE.Texture
+  private envSize: number
+  private shadowRadius = 200
+  private groundMat: THREE.MeshStandardMaterial
 
   constructor(
     private scene: THREE.Scene,
@@ -65,20 +141,30 @@ export class Environment {
     waterUrl: string,
     terrain: Terrain | null = null,
     landuseUrl = '',
+    envSize = 128,
   ) {
+    this.envSize = envSize
     this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
         zenith: { value: new THREE.Color() },
         horizon: { value: new THREE.Color() },
         sunDir: { value: new THREE.Vector3(0, 1, 0) },
         sunDisc: { value: new THREE.Color() },
+        moonDir: { value: new THREE.Vector3(0, 1, 0) },
+        moon: { value: 0 },
         glow: { value: 1 },
         stars: { value: 1 },
+        sunset: { value: 0 },
+        day: { value: 0 },
+        cloudCover: { value: 0 },
+        rain: { value: 0 },
+        time: { value: 0 },
       },
       vertexShader: skyVertex,
       fragmentShader: skyFragment,
       side: THREE.BackSide,
       depthWrite: false,
+      fog: false,
     })
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(9000, 32, 16), this.skyMat)
     this.sky.renderOrder = -100
@@ -104,10 +190,8 @@ export class Environment {
     if (terrain) {
       // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ
       scene.add(terrain.root)
-      this.ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(30000, 30000),
-        new THREE.MeshStandardMaterial({ color: 0x55565c, roughness: 1 }),
-      )
+      this.groundMat = new THREE.MeshStandardMaterial({ color: 0x55565c, roughness: 1 })
+      this.ground = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), this.groundMat)
       this.ground.rotation.x = -Math.PI / 2
       this.ground.position.y = -1.6
       this.ground.renderOrder = -6
@@ -116,17 +200,15 @@ export class Environment {
       // 地形データがないときは平らな地面（掘割の部分はステンシルで穴があく）
       const gt = groundTexture()
       gt.repeat.set(30000 / 6, 30000 / 6)
-      this.ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(30000, 30000),
-        new THREE.MeshStandardMaterial({
-          map: gt,
-          color: 0x9a9ca2,
-          roughness: 1,
-          stencilWrite: true,
-          stencilRef: 1,
-          stencilFunc: THREE.NotEqualStencilFunc,
-        }),
-      )
+      this.groundMat = new THREE.MeshStandardMaterial({
+        map: gt,
+        color: 0x9a9ca2,
+        roughness: 1,
+        stencilWrite: true,
+        stencilRef: 1,
+        stencilFunc: THREE.NotEqualStencilFunc,
+      })
+      this.ground = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), this.groundMat)
       this.ground.rotation.x = -Math.PI / 2
       this.ground.position.y = -0.02
       this.ground.renderOrder = -5
@@ -148,74 +230,140 @@ export class Environment {
     })
 
     // 車の塗装に映り込む環境マップ（夜の街・昼の空）
-    this.envNight = this.makeEnvMap(renderer, false)
-    this.envDay = this.makeEnvMap(renderer, true)
+    this.envNight = this.makeEnvMap(false, envSize)
+    this.envDay = this.makeEnvMap(true, envSize)
     scene.environment = this.envNight
     scene.environmentIntensity = 0.5
-
+    void renderer
   }
 
-  /** 影を出すか（高画質のみ） */
-  setShadows(on: boolean, mapSize: number): void {
+  /**
+   * 影を出すかと、その範囲・解像度（画質プリセットの shadowRadius / shadowMapSize）。
+   * 範囲を広げるほど1テクセルが粗くなるので、にじみ防止のオフセットも合わせる。
+   */
+  setShadows(on: boolean, mapSize: number, radius = this.shadowRadius): void {
     this.light.castShadow = on
+    this.shadowRadius = radius
+    const cam = this.light.shadow.camera
+    if (cam.right !== radius) {
+      cam.left = -radius
+      cam.right = radius
+      cam.top = radius
+      cam.bottom = -radius
+      cam.far = radius * 3 + 400
+      cam.updateProjectionMatrix()
+    }
     if (on && this.light.shadow.mapSize.x !== mapSize) {
       this.light.shadow.mapSize.set(mapSize, mapSize)
       this.light.shadow.map?.dispose()
       this.light.shadow.map = null
     }
+    // 影のテクセルの大きさに比例した法線オフセット（アクネとピーターパンの釣り合い）
+    const texel = (radius * 2) / Math.max(mapSize, 1)
+    this.light.shadow.normalBias = Math.min(1.4, Math.max(0.15, texel * 1.6))
+    this.light.shadow.bias = -0.0002 - texel * 0.0004
   }
 
-  private makeEnvMap(renderer: THREE.WebGLRenderer, day: boolean): THREE.Texture {
-    const env = new THREE.Scene()
-    env.background = day ? new THREE.Color(0.35, 0.5, 0.75) : new THREE.Color(0.02, 0.022, 0.04)
-    const glow = new THREE.Mesh(
-      new THREE.CylinderGeometry(40, 40, 6, 32, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: day ? new THREE.Color(0.75, 0.78, 0.82) : new THREE.Color(0.5, 0.25, 0.12),
-        side: THREE.BackSide,
-      }),
-    )
-    glow.position.y = -2
-    env.add(glow)
-    const box = new THREE.BoxGeometry(1, 1, 1)
+  /** 環境マップの解像度を画質に合わせる（変わったときだけ作り直す） */
+  setEnvSize(size: number): void {
+    if (size === this.envSize) return
+    this.envSize = size
+    const night = this.makeEnvMap(false, size)
+    const day = this.makeEnvMap(true, size)
+    if (this.scene.environment === this.envNight) this.scene.environment = night
+    else if (this.scene.environment === this.envDay) this.scene.environment = day
+    this.envNight.dispose()
+    this.envDay.dispose()
+    this.envNight = night
+    this.envDay = day
+  }
+
+  /**
+   * 環境マップ（全天の絵を横長に描いたもの。横 = envSize*2、縦 = envSize）。
+   * 昼は空と太陽と地平線の街並み、夜はビルのシルエットと街灯の列。
+   * 塗装やガラス、水面に映ると「街の中にいる」感じが出る。
+   */
+  private makeEnvMap(day: boolean, size: number): THREE.Texture {
+    const W = Math.max(64, size * 2)
+    const H = Math.max(32, size)
+    const c = document.createElement('canvas')
+    c.width = W
+    c.height = H
+    const ctx = c.getContext('2d')!
+    // 空のグラデーション（上 = 天頂、真ん中 = 地平線、下 = 地面）
+    const grad = ctx.createLinearGradient(0, 0, 0, H)
     if (day) {
-      // 太陽のハイライト
-      const sun = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: new THREE.Color(30, 28, 24) }))
-      sun.position.set(0, 25, 18)
-      sun.scale.setScalar(3)
-      env.add(sun)
-      const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: 0x3a3a3c }))
-      ground.rotation.x = -Math.PI / 2
-      ground.position.y = -4
-      env.add(ground)
+      grad.addColorStop(0, '#2c5aa8')
+      grad.addColorStop(0.38, '#6f9fd4')
+      grad.addColorStop(0.5, '#c3d4e4')
+      grad.addColorStop(0.52, '#8a8d90')
+      grad.addColorStop(1, '#3c3d40')
     } else {
-      // ビルのシルエット（塗装に映ると街の中にいる感じが出る）
-      for (let i = 0; i < 70; i++) {
-        const a = (i / 70) * Math.PI * 2 + Math.sin(i * 12.9898) * 0.05
-        const hgt = 5 + ((i * 37) % 13)
-        const m = new THREE.Mesh(
-          box,
-          new THREE.MeshBasicMaterial({ color: new THREE.Color(0.012, 0.014, 0.022) }),
-        )
-        m.position.set(Math.cos(a) * 34, hgt / 2 - 2, Math.sin(a) * 34)
-        m.scale.set(3.2, hgt, 3.2)
-        env.add(m)
-      }
-      for (let i = 0; i < 40; i++) {
-        const a = (i / 40) * Math.PI * 2
-        const warm = i % 3 !== 0
-        const m = new THREE.Mesh(
-          box,
-          new THREE.MeshBasicMaterial({ color: warm ? new THREE.Color(4, 2.6, 1.4) : new THREE.Color(2.5, 3, 4) }),
-        )
-        m.position.set(Math.cos(a) * 30, 4 + (i % 5) * 2, Math.sin(a) * 30)
-        m.scale.set(1.5, 0.4, 1.5)
-        env.add(m)
+      grad.addColorStop(0, '#05070f')
+      grad.addColorStop(0.36, '#0a0e1c')
+      grad.addColorStop(0.5, '#2a1c12')
+      grad.addColorStop(0.53, '#141114')
+      grad.addColorStop(1, '#060606')
+    }
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, W, H)
+    const horizonY = H * 0.5
+    if (day) {
+      // 太陽（塗装のハイライトの芯）
+      const sx = W * 0.3
+      const sy = H * 0.2
+      const sun = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.22)
+      sun.addColorStop(0, 'rgba(255,252,240,1)')
+      sun.addColorStop(0.12, 'rgba(255,244,210,0.95)')
+      sun.addColorStop(1, 'rgba(255,240,200,0)')
+      ctx.fillStyle = sun
+      ctx.fillRect(sx - H * 0.22, sy - H * 0.22, H * 0.44, H * 0.44)
+      // 雲の帯
+      ctx.fillStyle = 'rgba(255,255,255,0.5)'
+      for (let i = 0; i < 26; i++) {
+        const x = ((i * 137) % W) + Math.sin(i * 7.3) * 8
+        const y = H * (0.16 + ((i * 29) % 20) / 100)
+        const w = W * (0.05 + ((i * 11) % 7) / 100)
+        ctx.beginPath()
+        ctx.ellipse(x, y, w, H * 0.016, 0, 0, Math.PI * 2)
+        ctx.fill()
       }
     }
-    const pmrem = new THREE.PMREMGenerator(renderer)
-    const tex = pmrem.fromScene(env, 0.02).texture
-    pmrem.dispose()
+    // ビルのシルエット（地平線の帯）
+    const buildings = day ? 90 : 110
+    for (let i = 0; i < buildings; i++) {
+      const x = (i / buildings) * W + Math.sin(i * 12.9898) * W * 0.004
+      const w = W * (0.008 + ((i * 37) % 10) / 900)
+      const h = H * (0.03 + ((i * 53) % 17) / 100)
+      ctx.fillStyle = day ? 'rgba(88,96,110,0.9)' : 'rgba(4,5,9,0.96)'
+      ctx.fillRect(x, horizonY - h, w, h + H * 0.02)
+      if (!day) {
+        // 窓の明かり
+        for (let wy = 0; wy < h - 2; wy += Math.max(2, H * 0.012)) {
+          for (let wx = 1; wx < w - 1; wx += Math.max(2, W * 0.004)) {
+            if ((i * 31 + wy * 7 + wx * 13) % 5 !== 0) continue
+            ctx.fillStyle = (wx + wy) % 3 === 0 ? 'rgba(190,215,255,0.95)' : 'rgba(255,196,120,0.95)'
+            ctx.fillRect(x + wx, horizonY - h + wy, Math.max(1, W * 0.002), Math.max(1, H * 0.006))
+          }
+        }
+      }
+    }
+    if (!day) {
+      // 街灯の列（地平線の少し下に暖色の点が並ぶ）
+      for (let i = 0; i < 64; i++) {
+        const x = (i / 64) * W
+        const y = horizonY + H * 0.015 + ((i * 17) % 3) * H * 0.008
+        const warm = i % 3 !== 0
+        const g = ctx.createRadialGradient(x, y, 0, x, y, H * 0.035)
+        g.addColorStop(0, warm ? 'rgba(255,190,110,1)' : 'rgba(180,210,255,1)')
+        g.addColorStop(1, 'rgba(255,180,100,0)')
+        ctx.fillStyle = g
+        ctx.fillRect(x - H * 0.035, y - H * 0.035, H * 0.07, H * 0.07)
+      }
+    }
+    const tex = new THREE.CanvasTexture(c)
+    tex.mapping = THREE.EquirectangularReflectionMapping
+    tex.colorSpace = THREE.SRGBColorSpace
     return tex
   }
 
@@ -226,29 +374,43 @@ export class Environment {
     u.horizon.value.copy(sky.horizon)
     u.sunDir.value.copy(sky.sunDir)
     u.sunDisc.value.copy(sky.sunDisc)
+    u.moonDir.value.copy(sky.moonDir)
+    u.moon.value = sky.moon
     u.glow.value = sky.night
-    u.stars.value = sky.night
+    u.stars.value = sky.night * (1 - sky.cloud)
+    u.sunset.value = sky.sunset
+    u.day.value = sky.day
+    u.cloudCover.value = sky.cloud
+    u.rain.value = sky.rain
+    u.time.value = time
 
-    // 昼は遠くまで見える。夜は霧で遠くを隠す
+    // 昼は遠くまで見える。夜・曇り・雨は霧で遠くを隠す（大気散乱）
     this.fog.color.copy(sky.fog)
-    // 夜は少し濃くして、遠くのビルのミニチュア感を消す（空気遠近法）
-    this.fog.density = (1.73 / viewDistance) * (1 - 0.35 * sky.day) * (1 + 0.18 * sky.night)
+    this.fog.density =
+      (1.73 / viewDistance) *
+      (1 - 0.35 * sky.day) *
+      (1 + 0.18 * sky.night) *
+      (1 + 0.35 * sky.cloud + 0.85 * sky.rain)
 
     this.hemi.color.copy(sky.hemiSky)
     this.hemi.groundColor.copy(sky.hemiGround)
     this.hemi.intensity = sky.hemiIntensity
     this.light.color.copy(sky.lightColor)
     this.light.intensity = sky.lightIntensity
-    // 影は車の周りだけ（光の向きから車を見下ろす）
+    // 影は車の周りだけ（光の向きから車を見下ろす）。範囲が広いほど光源を遠くに置く
     this.light.target.position.copy(focus)
-    this.light.position.copy(focus).addScaledVector(sky.lightDir, 400)
+    this.light.position.copy(focus).addScaledVector(sky.lightDir, Math.max(400, this.shadowRadius * 1.8))
     this.light.target.updateMatrixWorld()
 
     this.water?.update(time, sky)
 
+    // 雨で地面が濡れると暗く、空を映して光る
+    this.groundMat.roughness = 1 - 0.55 * sky.rain
+    this.groundMat.envMapIntensity = 0.4 + 1.1 * sky.rain
+
     const env = sky.night > 0.5 ? this.envNight : this.envDay
     if (this.scene.environment !== env) this.scene.environment = env
-    this.scene.environmentIntensity = 0.5 + 0.3 * sky.day
-
+    // 曇り・雨は映り込みが弱く、濡れた面では逆に強く出る
+    this.scene.environmentIntensity = (0.5 + 0.3 * sky.day) * (1 - 0.3 * sky.cloud) + 0.18 * sky.rain
   }
 }

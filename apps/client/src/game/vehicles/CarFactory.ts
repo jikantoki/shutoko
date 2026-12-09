@@ -833,13 +833,47 @@ let bodyEnvMap: THREE.Texture | null = null
 export function createBodyMaterial(): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
-    // 塗装は金属ではない。クリア層の映り込みで「金属の車体」に見せる
-    roughness: 0.34,
-    metalness: 0.22,
+    // 塗装は金属ではない。金属度を下げてクリア層の映り込みで見せる
+    // （金属度が高いと塗装色が暗く沈んでしまう）
+    roughness: 0.27,
+    metalness: 0.08,
     clearcoat: 1,
-    clearcoatRoughness: 0.055,
-    envMapIntensity: 1.45,
+    clearcoatRoughness: 0.035,
+    specularIntensity: 1.15,
+    // メタリック塗装のフレーク感（角度でわずかに色が揺れる）
+    iridescence: 0.18,
+    iridescenceIOR: 1.3,
+    envMapIntensity: 1.65,
   })
+  // 車体の下部（タイヤの跳ね上げ・排気のすす）の汚れ。
+  // 頂点のローカル高さと位置のまだらで、色を落として粗くする
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vDirt;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        {
+          float lowBand = 1.0 - smoothstep(0.12, 0.62, position.y);
+          float mottle = fract(sin(dot(floor(position.xz * 14.0) + floor(position.yy * 14.0), vec2(12.9898, 78.233))) * 43758.5453);
+          float streak = fract(sin(dot(floor(vec2(position.x * 26.0, position.z * 3.0)), vec2(26.651, 41.317))) * 24634.6345);
+          vDirt = lowBand * (0.45 + 0.4 * mottle + 0.25 * streak);
+        }`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vDirt;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.45) + vec3(0.012, 0.01, 0.008), clamp(vDirt, 0.0, 0.8));`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));`,
+      )
+  }
+  m.customProgramCacheKey = () => 'car-body-dirt'
   m.envMap = bodyEnvMap
   bodyMaterials.add(m)
   return m
@@ -863,7 +897,8 @@ export function setBodyEnvMap(tex: THREE.Texture | null): void {
 
 /** ガラスのマテリアル。transparent = true で透明度20%（高画質のみ） */
 export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.04, metalness: 0.15, envMapIntensity: 1.8 })
+  // ガラスは誘電体（金属度0）。斜めから見たときのフレネル反射で空が映る
+  const m = new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.03, metalness: 0, envMapIntensity: 2.3 })
   setGlassTransparent(m, transparent)
   return m
 }
@@ -895,22 +930,30 @@ export function createLightsMaterial(): THREE.MeshBasicMaterial {
  * 扁平率でホイールの大きさが変わり、素材（鉄チン/アルミ）とアルミの色で描き分ける。
  */
 const wheelTexCache = new Map<string, THREE.CanvasTexture>()
+/** 生成テクスチャの解像度倍率（画質プリセットの textureScale。Game が設定する） */
+let carTextureScale = 1
+export function setCarTextureScale(scale: number): void {
+  carTextureScale = Math.min(2, Math.max(0.5, scale))
+}
+
 export function wheelTexture(
   aspect: number,
   material: CarOptions['wheelMaterial'],
   color: CarOptions['wheelColor'],
 ): THREE.CanvasTexture {
-  const key = `${aspect}_${material}_${color}`
+  // 512 を基準に、最高画質では 1024 で描く（絵は 512 の座標系のまま拡大する）
+  const S = Math.round(512 * carTextureScale)
+  const key = `${aspect}_${material}_${color}_${S}`
   const cached = wheelTexCache.get(key)
   if (cached) return cached
-  const S = 512
   const c = document.createElement('canvas')
   c.width = S
   c.height = S
   const ctx = c.getContext('2d')!
-  const cx = S / 2
-  const cy = S / 2
-  const R = S * 0.49
+  ctx.scale(S / 512, S / 512)
+  const cx = 256
+  const cy = 256
+  const R = 512 * 0.49
   const circle = (r: number, fill: string) => {
     ctx.fillStyle = fill
     ctx.beginPath()
@@ -939,6 +982,24 @@ export function wheelTexture(
     ctx.rotate(a + Math.PI / 2)
     ctx.fillRect(-4, -1.6, 8, 3.2)
     ctx.restore()
+  }
+  // サイドウォールの溝と、リム際のブレーキダスト・汚れ
+  for (let i = 0; i < 90; i++) {
+    const a = (i / 90) * Math.PI * 2
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'
+    ctx.lineWidth = 2.2
+    ctx.beginPath()
+    ctx.moveTo(cx + Math.cos(a) * R * 0.955, cy + Math.sin(a) * R * 0.955)
+    ctx.lineTo(cx + Math.cos(a + 0.05) * R * 0.995, cy + Math.sin(a + 0.05) * R * 0.995)
+    ctx.stroke()
+  }
+  for (let i = 0; i < 260; i++) {
+    const a = Math.random() * Math.PI * 2
+    const r = R * (0.55 + Math.random() * 0.42)
+    ctx.fillStyle = `rgba(70,58,44,${0.05 + Math.random() * 0.13})`
+    ctx.beginPath()
+    ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 1 + Math.random() * 3.2, 0, Math.PI * 2)
+    ctx.fill()
   }
   // 扁平率 → ホイールの半径（35 = 薄いタイヤで大きなホイール、65 = 厚いタイヤ）
   const rimR = R * Math.min(0.72, Math.max(0.4, 1.05 - aspect / 100))
@@ -1023,7 +1084,7 @@ export function wheelTexture(
 
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+  t.anisotropy = 16
   wheelTexCache.set(key, t)
   return t
 }
@@ -1033,15 +1094,15 @@ const wheelMatCache = new Map<string, THREE.MeshStandardMaterial>()
 export function createWheelMaterial(
   opts: Pick<CarOptions, 'wheelAspect' | 'wheelMaterial' | 'wheelColor'>,
 ): THREE.MeshStandardMaterial {
-  const key = `${opts.wheelAspect}_${opts.wheelMaterial}_${opts.wheelColor}`
+  const key = `${opts.wheelAspect}_${opts.wheelMaterial}_${opts.wheelColor}_${carTextureScale}`
   let m = wheelMatCache.get(key)
   if (!m) {
     m = new THREE.MeshStandardMaterial({
       map: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
       vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.08,
-      envMapIntensity: 1.15,
+      roughness: 0.36,
+      metalness: 0.32,
+      envMapIntensity: 1.35,
       // 夜の影側でもスポークが見えるよう、テクスチャをほんの少しだけ自発光させる
       emissive: new THREE.Color(0x2a2a2a),
       emissiveMap: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),

@@ -24,8 +24,8 @@ interface LoadedTile {
   key: string
   mesh: THREE.Mesh
   beacons: THREE.InstancedMesh | null
-  /** 屋上設備（機械室・室外機） */
-  props: THREE.InstancedMesh | null
+  /** 屋上設備（機械室・室外機・給水タンク等。形状ごとに分かれる） */
+  props: THREE.InstancedMesh[]
   count: number
 }
 
@@ -53,7 +53,11 @@ export class Buildings {
   private worker: Worker | null = null
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
   private propGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+  private propCylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0)
+  private propConeGeo = new THREE.CylinderGeometry(0.04, 0.55, 1, 14).translate(0, 0.5, 0)
   private propMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0.05 })
+  private propMetalMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.55 })
+  private propSolarMat = new THREE.MeshStandardMaterial({ roughness: 0.28, metalness: 0.4 })
   buildingCount = 0
   /** 最後に起きた問題（性能表示に出す） */
   problem = ''
@@ -250,72 +254,238 @@ export class Buildings {
       this.root.add(beacons)
     }
     const props = this.buildRooftopProps(r.rooftops)
-    if (props) this.root.add(props)
+    for (const prop of props) this.root.add(prop)
     this.loaded.set(r.key, { key: r.key, mesh, beacons, props, count: r.count })
     this.countIn(r.key, r.count)
   }
 
   /**
-   * 屋上設備（エレベーター機械室・空調室外機・給水タンク）を建物ごとに自動配置する。
-   * 高層ビル群のシルエットの単調さを消すためのもの。位置は建物ごとの乱数から決める。
+   * 屋上設備（機械室・室外機・給水タンク・換気筒・アンテナ・太陽光パネル・設備フェンス）を
+   * 建物ごとに自動配置する。高層ビル群のシルエットの単調さを消すためのもの。
+   * 位置は建物ごとの乱数から決める。rooftops の rad は「中心から壁までの最短距離」なので、
+   * 設備の中心＋大きさが rad の内側に収まるよう配置し、屋上からはみ出させない。
+   * 形状（箱・円筒・円錐・パネル）ごとに InstancedMesh を分けるので描画回数は最大4回。
    */
-  private buildRooftopProps(rooftops: Float32Array): THREE.InstancedMesh | null {
-    const mats: THREE.Matrix4[] = []
-    const cols: THREE.Color[] = []
+  private buildRooftopProps(rooftops: Float32Array): THREE.InstancedMesh[] {
+    interface Bucket {
+      geo: THREE.BufferGeometry
+      mat: THREE.Material
+      mats: THREE.Matrix4[]
+      cols: THREE.Color[]
+    }
+    const buckets: Bucket[] = [
+      { geo: this.propGeo, mat: this.propMat, mats: [], cols: [] },
+      { geo: this.propCylGeo, mat: this.propMetalMat, mats: [], cols: [] },
+      { geo: this.propConeGeo, mat: this.propMetalMat, mats: [], cols: [] },
+      { geo: this.propGeo, mat: this.propSolarMat, mats: [], cols: [] },
+    ]
+    const [boxes, cyls, cones, panels] = buckets
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const e = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
+    const put = (
+      b: Bucket, x: number, y: number, z: number, yaw: number,
+      sx: number, sy: number, sz: number, col: THREE.Color, tiltX = 0,
+    ) => {
+      e.set(tiltX, yaw, 0, 'YXZ')
+      q.setFromEuler(e)
+      pos.set(x, y, z)
+      scl.set(sx, sy, sz)
+      b.mats.push(m.compose(pos, q, scl).clone())
+      b.cols.push(col.clone())
+    }
     const col = new THREE.Color()
+    const gray = (v: number, warm = 0) => col.setRGB(v + warm, v, v - warm * 0.6)
     const rnd = (seed: number, i: number) => {
       const h = Math.imul(Math.floor(seed * 1e6) ^ Math.imul(i + 1, 2654435761), 1274126177) >>> 0
       return (h % 10007) / 10007
     }
+    // 中心から rad の内側に収まるよう、オフセットを丸める
+    const clampOff = (v: number, room: number) => Math.max(-room, Math.min(room, v))
+
     for (let b = 0; b + 4 < rooftops.length; b += 5) {
       const cx = rooftops[b]
       const h = rooftops[b + 1]
       const cz = rooftops[b + 2]
       const seed = rooftops[b + 3]
       const rad = rooftops[b + 4]
-      const ground = (this.terrain?.sample(cx, cz) ?? 0) - 0.3
+      if (rad < 1.6) continue
+      const roofY = h + (this.terrain?.sample(cx, cz) ?? 0) - 0.3
       const yaw = rnd(seed, 0) * Math.PI
-      // 機械室（大きめの箱。足元が広い建物だけ）
-      if (rad > 7) {
-        const w = 3 + rnd(seed, 1) * Math.min(6, rad * 0.7)
-        const d = 2.5 + rnd(seed, 2) * Math.min(5, rad * 0.6)
-        const ph = 2.2 + rnd(seed, 3) * 1.6
-        e.set(0, yaw, 0)
-        q.setFromEuler(e)
-        pos.set(cx + (rnd(seed, 4) - 0.5) * rad * 0.5, h + ground, cz + (rnd(seed, 5) - 0.5) * rad * 0.5)
-        scl.set(w, ph, d)
-        mats.push(m.compose(pos, q, scl).clone())
-        col.setScalar(0.42 + rnd(seed, 6) * 0.2)
-        cols.push(col.clone())
+      const cosY = Math.cos(yaw)
+      const sinY = Math.sin(yaw)
+      // 建物の向きに合わせたローカル座標 → ワールド座標
+      const at = (lx: number, lz: number): [number, number] => [
+        cx + lx * cosY + lz * sinY,
+        cz - lx * sinY + lz * cosY,
+      ]
+
+      // 機械室（大きめの箱＋屋根スラブ＋扉＋ガラリ。足元が広い建物だけ）
+      if (rad > 4.2) {
+        const w = Math.min(3 + rnd(seed, 1) * 5, rad * 1.05)
+        const d = Math.min(2.5 + rnd(seed, 2) * 4, rad * 0.9)
+        const ph = 2.2 + rnd(seed, 3) * 1.5
+        const lx = clampOff((rnd(seed, 4) - 0.5) * rad * 0.7, Math.max(0, rad - w / 2 - 0.4))
+        const lz = clampOff((rnd(seed, 5) - 0.5) * rad * 0.7, Math.max(0, rad - d / 2 - 0.4))
+        const [x, z] = at(lx, lz)
+        put(boxes, x, roofY, z, yaw, w, ph, d, gray(0.4 + rnd(seed, 6) * 0.2, (rnd(seed, 7) - 0.5) * 0.07))
+        put(boxes, x, roofY + ph, z, yaw, w + 0.35, 0.18, d + 0.35, gray(0.34 + rnd(seed, 8) * 0.12))
+        // 扉（側面の暗い板）と換気ガラリ
+        const [dx, dz] = at(lx + w * 0.22, lz + d / 2 + 0.04)
+        put(boxes, dx, roofY, dz, yaw, 0.9, 1.9, 0.08, gray(0.16))
+        const [vx, vz] = at(lx - w * 0.25, lz + d / 2 + 0.04)
+        put(boxes, vx, roofY + ph * 0.45, vz, yaw, 1.1, 0.8, 0.08, gray(0.22))
+        // 機械室から伸びるダクト
+        if (rnd(seed, 9) > 0.45) {
+          const [ux, uz] = at(lx, lz - d / 2 - 1.1)
+          put(boxes, ux, roofY + 0.25, uz, yaw, 0.7, 0.55, 2.2, gray(0.52))
+        }
       }
-      // 室外機（小さな箱を数個）
-      const acCount = 1 + Math.floor(rnd(seed, 7) * 4)
+      // 塔屋（階段室・エレベーター機械室。機械室より背が高い）
+      if (rad > 6 && rnd(seed, 12) > 0.4) {
+        const w = 2.2 + rnd(seed, 13) * 1.6
+        const d = 2 + rnd(seed, 14) * 1.4
+        const ph = 2.8 + rnd(seed, 15) * 1.4
+        const lx = clampOff((rnd(seed, 16) - 0.5) * rad, Math.max(0, rad - w / 2 - 0.4))
+        const lz = clampOff((rnd(seed, 17) - 0.5) * rad, Math.max(0, rad - d / 2 - 0.4))
+        const [x, z] = at(lx, lz)
+        put(boxes, x, roofY, z, yaw, w, ph, d, gray(0.44 + rnd(seed, 18) * 0.16, 0.02))
+        put(boxes, x, roofY + ph, z, yaw, w + 0.3, 0.16, d + 0.3, gray(0.36))
+      }
+      // 給水タンク（円筒＋円錐屋根。半分は脚の上に載る）
+      if (rad > 3.6 && rnd(seed, 20) > 0.52) {
+        const tr = Math.min(1 + rnd(seed, 21) * 1.1, rad * 0.34)
+        const th = 1.7 + rnd(seed, 22) * 1.3
+        const lx = clampOff((rnd(seed, 23) - 0.5) * rad * 0.9, Math.max(0, rad - tr - 0.5))
+        const lz = clampOff((rnd(seed, 24) - 0.5) * rad * 0.9, Math.max(0, rad - tr - 0.5))
+        const [x, z] = at(lx, lz)
+        const onLegs = rnd(seed, 25) > 0.5
+        const baseY = roofY + (onLegs ? 1.5 : 0.25)
+        if (onLegs) {
+          for (const [ox, oz] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]] as const) {
+            put(boxes, x + ox * tr, roofY, z + oz * tr, yaw, 0.14, 1.5, 0.14, gray(0.3))
+          }
+          put(boxes, x, roofY + 1.42, z, yaw, tr * 1.7, 0.12, tr * 1.7, gray(0.34))
+        }
+        const tankCol = rnd(seed, 26) > 0.6
+          ? col.setRGB(0.55, 0.62, 0.68)
+          : gray(0.58 + rnd(seed, 27) * 0.18)
+        put(cyls, x, baseY, z, yaw, tr * 2, th, tr * 2, tankCol)
+        // 胴の帯（継ぎ目）と円錐屋根
+        put(cyls, x, baseY + th * 0.55, z, yaw, tr * 2.04, 0.1, tr * 2.04, gray(0.4))
+        put(cones, x, baseY + th, z, yaw, tr * 2.15, 0.55 + tr * 0.25, tr * 2.15, gray(0.42))
+      }
+      // 室外機（列に並ぶことが多い。天面のファン付き）
+      const acCount = Math.min(6, 1 + Math.floor(rad / 2.2) + Math.floor(rnd(seed, 30) * 3))
+      const acYaw = yaw + (rnd(seed, 31) > 0.5 ? 0 : Math.PI / 2)
+      const rowX = clampOff((rnd(seed, 32) - 0.5) * rad * 0.6, Math.max(0, rad - 2.2))
+      const rowZ = clampOff((rnd(seed, 33) - 0.5) * rad * 0.6, Math.max(0, rad - 2.2))
       for (let i = 0; i < acCount; i++) {
-        const a = rnd(seed, 10 + i) * Math.PI * 2
-        const dist = rad * (0.25 + rnd(seed, 20 + i) * 0.45)
-        e.set(0, rnd(seed, 30 + i) * Math.PI, 0)
-        q.setFromEuler(e)
-        pos.set(cx + Math.cos(a) * dist, h + ground, cz + Math.sin(a) * dist)
-        scl.set(0.9 + rnd(seed, 40 + i) * 1.4, 0.7 + rnd(seed, 50 + i) * 0.8, 0.7 + rnd(seed, 60 + i) * 0.9)
-        mats.push(m.compose(pos, q, scl).clone())
-        col.setScalar(0.5 + rnd(seed, 70 + i) * 0.25)
-        cols.push(col.clone())
+        const along = (i - (acCount - 1) / 2) * (1.35 + rnd(seed, 34) * 0.5)
+        const jitterA = (rnd(seed, 40 + i) - 0.5) * 0.5
+        const lx = clampOff(rowX + along * Math.cos(acYaw - yaw) + jitterA, Math.max(0, rad - 1.1))
+        const lz = clampOff(rowZ - along * Math.sin(acYaw - yaw) + (rnd(seed, 50 + i) - 0.5) * 0.5, Math.max(0, rad - 1.1))
+        const [x, z] = at(lx, lz)
+        const aw = 0.9 + rnd(seed, 60 + i) * 1.1
+        const ah = 0.7 + rnd(seed, 70 + i) * 0.7
+        const ad = 0.7 + rnd(seed, 80 + i) * 0.7
+        const rusty = rnd(seed, 90 + i) > 0.82
+        put(boxes, x, roofY, z, acYaw, aw, ah, ad,
+          rusty ? col.setRGB(0.52, 0.4, 0.32) : gray(0.52 + rnd(seed, 100 + i) * 0.22, 0.015))
+        if (aw > 1.25) {
+          put(cyls, x, roofY + ah, z, acYaw, Math.min(aw, ad) * 0.72, 0.07, Math.min(aw, ad) * 0.72, gray(0.2))
+        }
+      }
+      // 換気筒（細い円筒＋傘）
+      const ventCount = rad > 5 ? 1 + Math.floor(rnd(seed, 110) * 3) : 1
+      for (let i = 0; i < ventCount; i++) {
+        const lx = clampOff((rnd(seed, 120 + i) - 0.5) * rad * 1.1, Math.max(0, rad - 0.7))
+        const lz = clampOff((rnd(seed, 130 + i) - 0.5) * rad * 1.1, Math.max(0, rad - 0.7))
+        const [x, z] = at(lx, lz)
+        const vh = 0.8 + rnd(seed, 140 + i) * 1.1
+        const vr = 0.22 + rnd(seed, 150 + i) * 0.22
+        put(cyls, x, roofY, z, yaw, vr * 2, vh, vr * 2, gray(0.5 + rnd(seed, 160 + i) * 0.15))
+        put(cones, x, roofY + vh, z, yaw, vr * 2.7, 0.3, vr * 2.7, gray(0.4))
+      }
+      // アンテナ（高い建物。マスト＋横棒）
+      if ((h > 32 || (rad > 7 && rnd(seed, 170) > 0.6)) && rad > 3) {
+        const lx = clampOff((rnd(seed, 171) - 0.5) * rad * 0.7, Math.max(0, rad - 1.2))
+        const lz = clampOff((rnd(seed, 172) - 0.5) * rad * 0.7, Math.max(0, rad - 1.2))
+        const [x, z] = at(lx, lz)
+        const mh = 3.5 + rnd(seed, 173) * 5
+        put(cyls, x, roofY, z, yaw, 0.14, mh, 0.14, gray(0.36))
+        const bars = 2 + Math.floor(rnd(seed, 174) * 2)
+        for (let i = 0; i < bars; i++) {
+          put(boxes, x, roofY + mh * (0.62 + i * 0.16), z, yaw + i * 0.7,
+            1.5 - i * 0.3, 0.07, 0.07, gray(0.4))
+        }
+        put(boxes, x, roofY, z, yaw, 0.7, 0.5, 0.5, gray(0.45))
+      }
+      // 太陽光パネル（傾けた板の列。広い屋上だけ）
+      if (rad > 6.5 && rnd(seed, 180) > 0.62) {
+        const colsN = 3
+        const rowsN = 2
+        const cxL = clampOff((rnd(seed, 181) - 0.5) * rad * 0.4, Math.max(0, rad - 3.4))
+        const czL = clampOff((rnd(seed, 182) - 0.5) * rad * 0.4, Math.max(0, rad - 2.2))
+        for (let rI = 0; rI < rowsN; rI++) {
+          for (let cI = 0; cI < colsN; cI++) {
+            const lx = cxL + (cI - (colsN - 1) / 2) * 1.85
+            const lz = czL + (rI - (rowsN - 1) / 2) * 1.7
+            const [x, z] = at(lx, lz)
+            put(panels, x, roofY + 0.32, z, yaw, 1.7, 0.07, 1.15,
+              col.setRGB(0.1 + rnd(seed, 190 + rI * 3 + cI) * 0.05, 0.14, 0.3), -0.42)
+            put(boxes, x, roofY, z, yaw, 1.4, 0.3, 0.12, gray(0.4))
+          }
+        }
+      }
+      // 設備フェンス（機械まわりの囲い。支柱＋上下のレール）
+      if (rad > 7.5 && rnd(seed, 200) > 0.55) {
+        const hw = Math.min(rad * 0.52, 5.5)
+        const hd = Math.min(rad * 0.42, 4.5)
+        const fx = clampOff((rnd(seed, 201) - 0.5) * rad * 0.3, Math.max(0, rad - hw - 0.3))
+        const fz = clampOff((rnd(seed, 202) - 0.5) * rad * 0.3, Math.max(0, rad - hd - 0.3))
+        const fenceCol = gray(0.46)
+        const post = (lx: number, lz: number) => {
+          const [x, z] = at(fx + lx, fz + lz)
+          put(boxes, x, roofY, z, yaw, 0.07, 1.15, 0.07, fenceCol)
+        }
+        const nx = Math.max(2, Math.round(hw))
+        const nz = Math.max(2, Math.round(hd))
+        for (let i = 0; i <= nx; i++) {
+          const lx = -hw + (2 * hw * i) / nx
+          post(lx, -hd)
+          post(lx, hd)
+        }
+        for (let i = 1; i < nz; i++) {
+          const lz = -hd + (2 * hd * i) / nz
+          post(-hw, lz)
+          post(hw, lz)
+        }
+        for (const railY of [0.55, 1.12]) {
+          for (const sgn of [-1, 1]) {
+            const [x1, z1] = at(fx, fz + sgn * hd)
+            put(boxes, x1, roofY + railY, z1, yaw, hw * 2, 0.05, 0.05, fenceCol)
+            const [x2, z2] = at(fx + sgn * hw, fz)
+            put(boxes, x2, roofY + railY, z2, yaw, 0.05, 0.05, hd * 2, fenceCol)
+          }
+        }
       }
     }
-    if (mats.length === 0) return null
-    const mesh = new THREE.InstancedMesh(this.propGeo, this.propMat, mats.length)
-    mats.forEach((mm, i) => {
-      mesh.setMatrixAt(i, mm)
-      mesh.setColorAt(i, cols[i])
-    })
-    mesh.castShadow = true
-    mesh.computeBoundingSphere()
-    return mesh
+    const out: THREE.InstancedMesh[] = []
+    for (const b of buckets) {
+      if (b.mats.length === 0) continue
+      const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.mats.length)
+      b.mats.forEach((mm, i) => {
+        mesh.setMatrixAt(i, mm)
+        mesh.setColorAt(i, b.cols[i])
+      })
+      mesh.castShadow = true
+      mesh.computeBoundingSphere()
+      out.push(mesh)
+    }
+    return out
   }
 
   private unload(t: LoadedTile): void {
@@ -325,9 +495,9 @@ export class Buildings {
       this.root.remove(t.beacons)
       t.beacons.dispose()
     }
-    if (t.props) {
-      this.root.remove(t.props)
-      t.props.dispose()
+    for (const prop of t.props) {
+      this.root.remove(prop)
+      prop.dispose()
     }
     this.loaded.delete(t.key)
     this.countIn(t.key, -t.count)

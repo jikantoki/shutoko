@@ -28,6 +28,14 @@ export interface SkyState {
   fog: THREE.Color
   /** 空に描く太陽の色（沈んでいれば黒） */
   sunDisc: THREE.Color
+  /** 雲の量 0 = 快晴、1 = 雨雲で全面 */
+  cloud: number
+  /** 雨の強さ 0〜1（路面の濡れ・雨粒・霧の濃さに使う） */
+  rain: number
+  /** 月の方向（夜に空へ月を描く用） */
+  moonDir: THREE.Vector3
+  /** 月の明るさ 0〜1（雲で隠れると下がる） */
+  moon: number
 }
 
 export function createSkyState(): SkyState {
@@ -47,6 +55,10 @@ export function createSkyState(): SkyState {
     hemiIntensity: 1,
     fog: new THREE.Color(),
     sunDisc: new THREE.Color(),
+    cloud: 0,
+    rain: 0,
+    moonDir: new THREE.Vector3(0, 1, 0),
+    moon: 0,
   }
 }
 
@@ -70,9 +82,24 @@ const HEMI_SKY_DAY = new THREE.Color(0.55, 0.65, 0.85)
 const HEMI_GROUND_NIGHT = new THREE.Color(0.14, 0.1, 0.07)
 const HEMI_GROUND_DAY = new THREE.Color(0.34, 0.3, 0.25)
 
+// 曇り・雨の空（彩度を落として灰色へ寄せる）
+const CLOUD_ZENITH_DAY = new THREE.Color(0.16, 0.19, 0.24)
+const CLOUD_HORIZON_DAY = new THREE.Color(0.38, 0.41, 0.45)
+const RAIN_ZENITH_DAY = new THREE.Color(0.11, 0.13, 0.17)
+const RAIN_HORIZON_DAY = new THREE.Color(0.3, 0.33, 0.37)
+const CLOUD_ZENITH_NIGHT = new THREE.Color(0.012, 0.014, 0.022)
+const CLOUD_HORIZON_NIGHT = new THREE.Color(0.055, 0.05, 0.06)
+const GREY = new THREE.Color()
+
 const TILT = (55 * Math.PI) / 180
 
-export function computeSky(hour: number, out: SkyState): SkyState {
+/**
+ * cloud / rain は 0〜1 のなめらかな値（天候の切り替えを数秒かけて混ぜるため）。
+ * 省略すれば快晴。
+ */
+export function computeSky(hour: number, out: SkyState, cloud = 0, rain = 0): SkyState {
+  out.cloud = Math.min(1, Math.max(0, cloud))
+  out.rain = Math.min(1, Math.max(0, rain))
   out.hour = hour
   // 6時 = 東（+x）、12時 = 南（+z）、18時 = 西（-x）
   const a = ((hour - 6) / 12) * Math.PI
@@ -85,26 +112,42 @@ export function computeSky(hour: number, out: SkyState): SkyState {
 
   out.zenith.copy(NIGHT_ZENITH).lerp(DAY_ZENITH, out.day).lerp(SUNSET_ZENITH, out.sunset * 0.5)
   out.horizon.copy(NIGHT_HORIZON).lerp(DAY_HORIZON, out.day).lerp(SUNSET_HORIZON, out.sunset)
+  if (out.cloud > 0) {
+    // 曇り: 青を灰色へ寄せ、夕焼けは雲に隠れて弱まる。雨はさらに暗く青灰色に
+    GREY.copy(CLOUD_ZENITH_NIGHT).lerp(CLOUD_ZENITH_DAY, out.day).lerp(RAIN_ZENITH_DAY, out.rain * out.day)
+    out.zenith.lerp(GREY, out.cloud * 0.92)
+    GREY.copy(CLOUD_HORIZON_NIGHT).lerp(CLOUD_HORIZON_DAY, out.day).lerp(RAIN_HORIZON_DAY, out.rain * out.day)
+    out.horizon.lerp(GREY, out.cloud * 0.9)
+  }
 
   // 太陽の光（地平線の下に沈むと 0）、沈んだあとは月の光
-  const sunI = 3.2 * smooth(-0.03, 0.15, e)
-  const moonI = 0.55 * (1 - smooth(-0.15, -0.03, e))
+  // 雲が太陽を隠すと直射光はほぼ消え、拡散光（半球光）だけが残る
+  const sunI = 3.2 * smooth(-0.03, 0.15, e) * (1 - 0.88 * out.cloud)
+  const moonI = 0.55 * (1 - smooth(-0.15, -0.03, e)) * (1 - 0.8 * out.cloud)
+  out.moonDir.set(-out.sunDir.x, Math.max(0.3, -out.sunDir.y), -out.sunDir.z).normalize()
+  out.moon = (1 - smooth(-0.15, -0.03, e)) * (1 - out.cloud)
   if (sunI >= moonI) {
     out.lightDir.copy(out.sunDir)
     out.lightColor.copy(SUN_LOW).lerp(SUN_DAY, smooth(0.0, 0.3, e))
     out.lightIntensity = sunI
   } else {
-    out.lightDir.set(-out.sunDir.x, Math.max(0.35, -out.sunDir.y), -out.sunDir.z).normalize()
+    out.lightDir.copy(out.moonDir)
     out.lightColor.copy(MOON)
     out.lightIntensity = moonI
   }
 
   out.hemiSky.copy(HEMI_SKY_NIGHT).lerp(HEMI_SKY_DAY, out.day)
   out.hemiGround.copy(HEMI_GROUND_NIGHT).lerp(HEMI_GROUND_DAY, out.day)
-  out.hemiIntensity = 0.9 + 0.4 * out.day
+  if (out.cloud > 0) {
+    // 曇りの拡散光は色味が薄く、地面からの照り返しも弱い
+    const lum = (out.hemiSky.r + out.hemiSky.g + out.hemiSky.b) / 3
+    out.hemiSky.lerp(GREY.setScalar(lum), out.cloud * 0.55)
+    out.hemiGround.multiplyScalar(1 - 0.25 * out.cloud)
+  }
+  out.hemiIntensity = (0.9 + 0.4 * out.day) * (1 - 0.28 * out.cloud) * (1 - 0.12 * out.rain)
   out.fog.copy(out.horizon).multiplyScalar(0.95)
 
-  const vis = smooth(-0.04, 0.02, e)
+  const vis = smooth(-0.04, 0.02, e) * (1 - 0.96 * out.cloud)
   out.sunDisc.copy(SUN_LOW).lerp(SUN_DAY, smooth(0.0, 0.3, e)).multiplyScalar(vis)
   return out
 }

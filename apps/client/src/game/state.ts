@@ -98,6 +98,8 @@ export interface Settings {
   offlineDayMinutes: number
   /** ミニマップの表示範囲（半径 m） */
   minimapRange: number
+  /** 天候 */
+  weather: 'clear' | 'cloudy' | 'rain'
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -127,6 +129,7 @@ function load(): Settings {
     offlineHour: 17,
     offlineDayMinutes: 20,
     minimapRange: 400,
+    weather: 'clear',
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')

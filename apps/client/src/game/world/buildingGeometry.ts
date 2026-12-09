@@ -33,7 +33,7 @@ export interface BuildingResult {
   originZ: number
   /** 屋上の航空障害灯（高さ60m以上の建物）: x, y, z の並び */
   beacons: Float32Array
-  /** 屋上設備の置き場所（LOD1 のみ）: 中心x, 屋上高さ, 中心z, 乱数, 足元の広さ の並び */
+  /** 屋上設備の置き場所（LOD1 のみ）: 中心x, 屋上高さ, 中心z, 乱数, 中心から壁までの最短距離 の並び */
   rooftops: Float32Array
 }
 
@@ -224,10 +224,17 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
 
     if (h >= 60) beacons.push(mx, h + 0.6, mz)
     if (h >= 8) {
-      // 屋上設備（エレベーター機械室・室外機）を置くための情報
-      let rad = 0
-      for (const p of pts) rad = Math.max(rad, Math.hypot(p.x - mx, p.y - mz))
-      rooftops.push(mx, h, mz, jitter, rad)
+      // 屋上設備を置くための情報。広さは頂点までの最大距離ではなく
+      // 中心から壁（辺）までの最短距離にする（細長い建物で設備が屋上からはみ出さないため）
+      let rad = Infinity
+      for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n]
+        const abx = b.x - a.x, abz = b.y - a.y
+        const len2 = abx * abx + abz * abz
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((mx - a.x) * abx + (mz - a.y) * abz) / len2)) : 0
+        rad = Math.min(rad, Math.hypot(mx - (a.x + abx * t), mz - (a.y + abz * t)))
+      }
+      rooftops.push(mx, h, mz, jitter, Number.isFinite(rad) ? rad : 0)
     }
   }
 

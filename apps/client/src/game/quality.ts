@@ -1,7 +1,9 @@
 /**
- * 画質プリセット。Android は「低〜中」、Windows は「高」を想定。
+ * 画質プリセット。
+ * 低 = スマホでも遊べる / 中 = デスクトップPCのオンボードでも動く /
+ * 高 = GTX 1080 で快適 / 最高 = 考えられる限りの最高画質
  */
-export type QualityLevel = 'low' | 'mid' | 'high'
+export type QualityLevel = 'low' | 'mid' | 'high' | 'ultra'
 
 export interface QualityPreset {
   label: string
@@ -34,6 +36,20 @@ export interface QualityPreset {
   /** 車のボディに映る景色の画像の大きさ（0 = 空だけ映す）と、1フレームに撮る方向の数 */
   reflectionSize: number
   reflectionFaces: number
+  /** 小物（自販機・看板・コーン等）の配置密度 0〜1 */
+  propDensity: number
+  /** 街路樹・植え込みの配置密度 0〜1 */
+  treeDensity: number
+  /** 雨粒パーティクルの数（0 = 雨粒なし。路面の濡れだけ） */
+  rainParticles: number
+  /** ポストプロセスの段階。0 = なし / 1 = ブルーム+グレード / 2 = +色収差・フレア等 / 3 = +被写界深度・モーションブラー */
+  postFx: number
+  /** 環境マップ（空の映り込み）の解像度 */
+  envSize: number
+  /** 太陽の影を落とす範囲の半径（m） */
+  shadowRadius: number
+  /** 生成テクスチャの解像度倍率 */
+  textureScale: number
 }
 
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
@@ -55,6 +71,13 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     wheels: false,
     reflectionSize: 0,
     reflectionFaces: 0,
+    propDensity: 0.15,
+    treeDensity: 0.2,
+    rainParticles: 0,
+    postFx: 0,
+    envSize: 64,
+    shadowRadius: 120,
+    textureScale: 0.5,
   },
   mid: {
     label: '中',
@@ -74,6 +97,13 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     wheels: true,
     reflectionSize: 64,
     reflectionFaces: 1,
+    propDensity: 0.5,
+    treeDensity: 0.55,
+    rainParticles: 1500,
+    postFx: 1,
+    envSize: 128,
+    shadowRadius: 200,
+    textureScale: 1,
   },
   high: {
     label: '高',
@@ -92,6 +122,39 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     carDetail: true,
     wheels: true,
     reflectionSize: 128,
-    reflectionFaces: 1,
+    reflectionFaces: 2,
+    propDensity: 0.85,
+    treeDensity: 0.85,
+    rainParticles: 4000,
+    postFx: 2,
+    envSize: 256,
+    shadowRadius: 320,
+    textureScale: 1,
+  },
+  ultra: {
+    label: '最高',
+    pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
+    bloom: true,
+    ao: true,
+    msaa: 8,
+    buildingRadius: 3500,
+    lod2Radius: 1600,
+    roadRadius: 3800,
+    viewDistance: 4200,
+    lightPools: true,
+    antialias: true,
+    shadows: true,
+    shadowMapSize: 4096,
+    carDetail: true,
+    wheels: true,
+    reflectionSize: 256,
+    reflectionFaces: 3,
+    propDensity: 1,
+    treeDensity: 1,
+    rainParticles: 9000,
+    postFx: 3,
+    envSize: 512,
+    shadowRadius: 480,
+    textureScale: 2,
   },
 }

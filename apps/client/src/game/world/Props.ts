@@ -1,0 +1,872 @@
+/**
+ * 道路沿いの小物・街路樹・駐車車両を自動配置する。
+ *
+ * 自販機・看板・カラーコーン・クッションドラム・バス停・消火栓・ゴミ箱・
+ * 電柱と電線・街路樹・植え込み・駐車車両を、道路の種類に応じた密度で
+ * 歩道側（駐車車両とコーンは車道の端）に決定的乱数で置く。
+ * 店データ（shops.json）が読めたら、店先にも自販機・立て看板・コーンを足す。
+ *
+ * 配置そのものはコンストラクタで全件決めておく（座標の配列だけなので軽い）。
+ * 描画は 300m 四方のタイルごとに InstancedMesh を作り、update() で
+ * 近くのタイルだけ作って表示し、遠ざかったタイルは捨てる。
+ * 密度（propDensity / treeDensity）は各配置の「しきい値」と比べて間引くので、
+ * setDensity() で作り直せば低画質でも軽く、高画質では全部出る。
+ */
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import type { Edge, RoadNetwork } from '@shutoko/shared'
+import type { Terrain } from './Terrain.ts'
+import { buildCarModel, paintFor, type ModelName } from '../vehicles/CarFactory.ts'
+
+export interface PropsOptions {
+  net: RoadNetwork
+  terrain: Terrain | null
+  /** shops.json の URL（店先の小物用。読めなければ道路沿いだけ） */
+  shopsUrl: string
+  /** 小物の配置密度 0〜1（画質プリセットの propDensity） */
+  propDensity: number
+  /** 街路樹・植え込みの配置密度 0〜1（画質プリセットの treeDensity） */
+  treeDensity: number
+}
+
+const TILE = 300
+/** 小物が見える距離の上限（update の radius がこれより大きくてもここまで） */
+const MAX_RADIUS = 1500
+
+// 配置の種類
+const K_VENDING = 0 // 自販機
+const K_SIGN = 1 // 立て看板（A型）
+const K_POLE_SIGN = 2 // 袖看板（柱つきの縦看板）
+const K_CONE = 3 // カラーコーン
+const K_DRUM = 4 // クッションドラム
+const K_BUS = 5 // バス停（標識柱＋ベンチ）
+const K_HYDRANT = 6 // 消火栓
+const K_TRASH = 7 // ゴミ箱
+const K_POLE = 8 // 電柱
+const K_TREE = 9 // 街路樹
+const K_HEDGE = 10 // 植え込み
+const K_CAR = 11 // 駐車車両（variant = 車種）
+
+const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'sedan', 'minivan']
+
+/** 決定的な 0〜1 の乱数 */
+function hash01(a: number, b: number, c: number): number {
+  let h =
+    Math.imul(a ^ 0x9e3779b9, 2654435761) ^
+    Math.imul(b + 0x85ebca6b, 1597334677) ^
+    Math.imul(c + 0xc2b2ae35, 3266489917)
+  h = Math.imul(h ^ (h >>> 15), 2246822519)
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296
+}
+
+// ---------------------------------------------------------------------------
+// 小物のジオメトリ（頂点色つきの低ポリゴン。1種類 = 1ジオメトリ）
+// ローカル座標: 原点 = 足元、+Z = 正面（道路を向く側）、+X = 右
+// ---------------------------------------------------------------------------
+
+type Col = [number, number, number]
+const WHITE: Col = [1, 1, 1]
+
+function paint(geoIn: THREE.BufferGeometry, col: Col): THREE.BufferGeometry {
+  // 箱・円柱（インデックスあり）と多面体（なし）を混ぜて merge できるよう揃える
+  const geo = geoIn.index ? geoIn.toNonIndexed() : geoIn
+  const n = geo.attributes.position.count
+  const arr = new Float32Array(n * 3)
+  for (let i = 0; i < n; i++) {
+    arr[i * 3] = col[0]
+    arr[i * 3 + 1] = col[1]
+    arr[i * 3 + 2] = col[2]
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  geo.deleteAttribute('uv')
+  return geo
+}
+
+function box(w: number, h: number, d: number, x: number, y: number, z: number, col: Col, ry = 0, rx = 0): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d)
+  if (rx) g.rotateX(rx)
+  if (ry) g.rotateY(ry)
+  g.translate(x, y, z)
+  return paint(g, col)
+}
+
+function cyl(rt: number, rb: number, h: number, seg: number, x: number, y: number, z: number, col: Col, rz = 0, rx = 0, capped = false): THREE.BufferGeometry {
+  // 蓋は見えない所が多いので既定で省く（三角形数を減らす）
+  const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, !capped)
+  if (rz) g.rotateZ(rz)
+  if (rx) g.rotateX(rx)
+  g.translate(x, y, z)
+  return paint(g, col)
+}
+
+function blob(r: number, x: number, y: number, z: number, col: Col, sy = 1): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(r, 0)
+  g.scale(1, sy, 1)
+  g.translate(x, y, z)
+  return paint(g, col)
+}
+
+function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const g = mergeGeometries(parts, false)
+  if (!g) throw new Error('Props: geometry merge failed')
+  return g
+}
+
+/** 自販機（本体はインスタンス色で色替え。前面の明るいパネルは夜に光って見える） */
+function vendingGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [
+    box(1.05, 1.85, 0.72, 0, 0.93, 0, WHITE),
+    // 前面の商品パネル（明るい。色は本体色に染まる）
+    box(0.72, 1.05, 0.04, -0.1, 1.22, 0.37, [1.55, 1.5, 1.42]),
+    // 商品の列（暗い点々）
+    box(0.64, 0.1, 0.02, -0.1, 1.52, 0.4, [0.25, 0.22, 0.2]),
+    box(0.64, 0.1, 0.02, -0.1, 1.24, 0.4, [0.3, 0.24, 0.2]),
+    box(0.64, 0.1, 0.02, -0.1, 0.96, 0.4, [0.22, 0.24, 0.28]),
+    // 取り出し口と小銭入れ
+    box(0.62, 0.34, 0.03, -0.1, 0.42, 0.37, [0.08, 0.08, 0.09]),
+    box(0.16, 0.5, 0.03, 0.4, 1.15, 0.37, [0.16, 0.16, 0.18]),
+    box(0.16, 0.14, 0.03, 0.4, 1.62, 0.37, [1.3, 1.25, 1.1]),
+    // 足元の影になる台
+    box(1.12, 0.07, 0.8, 0, 0.035, 0, [0.32, 0.32, 0.33]),
+  ]
+  return merge(parts)
+}
+
+/** A型立て看板 */
+function signGeo(): THREE.BufferGeometry {
+  const tilt = 0.24
+  return merge([
+    box(0.62, 0.92, 0.045, 0, 0.47, 0.11, WHITE, 0, -tilt),
+    box(0.62, 0.92, 0.045, 0, 0.47, -0.11, [0.92, 0.92, 0.92], 0, tilt),
+    // 前面の文字らしい帯
+    box(0.5, 0.16, 0.02, 0, 0.72, 0.185, [0.18, 0.18, 0.2], 0, -tilt),
+    box(0.5, 0.09, 0.02, 0, 0.5, 0.21, [0.35, 0.35, 0.38], 0, -tilt),
+    box(0.5, 0.09, 0.02, 0, 0.34, 0.235, [0.35, 0.35, 0.38], 0, -tilt),
+  ])
+}
+
+/** 柱つき縦看板（袖看板） */
+function poleSignGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.045, 0.055, 3.1, 6, 0, 1.55, 0, [0.42, 0.44, 0.47]),
+    box(0.52, 1.7, 0.14, 0, 2.35, 0, WHITE),
+    box(0.4, 0.28, 0.03, 0, 2.85, 0.085, [1.35, 1.32, 1.25]),
+    box(0.4, 0.28, 0.03, 0, 2.4, 0.085, [1.2, 1.18, 1.12]),
+    box(0.4, 0.28, 0.03, 0, 1.95, 0.085, [1.35, 1.32, 1.25]),
+    box(0.4, 0.28, 0.03, 0, 2.85, -0.085, [1.2, 1.18, 1.12]),
+    box(0.4, 0.28, 0.03, 0, 2.4, -0.085, [1.35, 1.32, 1.25]),
+    box(0.4, 0.28, 0.03, 0, 1.95, -0.085, [1.2, 1.18, 1.12]),
+  ])
+}
+
+/** カラーコーン */
+function coneGeo(): THREE.BufferGeometry {
+  return merge([
+    box(0.38, 0.035, 0.38, 0, 0.018, 0, [0.85, 0.32, 0.08]),
+    cyl(0.035, 0.17, 0.68, 9, 0, 0.37, 0, [0.95, 0.36, 0.09]),
+    cyl(0.095, 0.125, 0.16, 9, 0, 0.42, 0, [0.92, 0.92, 0.9]),
+  ])
+}
+
+/** クッションドラム（黄色に黒帯） */
+function drumGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.3, 0.34, 0.92, 11, 0, 0.46, 0, [0.95, 0.72, 0.1], 0, 0, true),
+    cyl(0.325, 0.335, 0.2, 11, 0, 0.62, 0, [0.1, 0.1, 0.11]),
+    cyl(0.345, 0.35, 0.16, 11, 0, 0.2, 0, [0.1, 0.1, 0.11]),
+    cyl(0.24, 0.3, 0.1, 11, 0, 0.97, 0, [0.9, 0.66, 0.09]),
+  ])
+}
+
+/** バス停（標識柱＋ベンチ＋小さな屋根） */
+function busGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.04, 0.05, 2.9, 6, -1.15, 1.45, 0, [0.45, 0.47, 0.5]),
+    box(0.56, 0.72, 0.05, -1.15, 2.45, 0, [0.16, 0.42, 0.72]),
+    box(0.46, 0.16, 0.02, -1.15, 2.62, 0.04, [1.15, 1.15, 1.12]),
+    box(0.46, 0.3, 0.02, -1.15, 2.32, 0.04, [0.9, 0.92, 0.95]),
+    // ベンチ
+    box(1.9, 0.07, 0.42, 0.25, 0.46, 0, [0.45, 0.34, 0.24]),
+    box(1.9, 0.3, 0.05, 0.25, 0.72, -0.2, [0.45, 0.34, 0.24]),
+    box(0.07, 0.46, 0.36, -0.55, 0.23, 0, [0.3, 0.31, 0.33]),
+    box(0.07, 0.46, 0.36, 1.05, 0.23, 0, [0.3, 0.31, 0.33]),
+    // 屋根
+    cyl(0.035, 0.04, 2.4, 6, -0.7, 1.2, -0.32, [0.45, 0.47, 0.5]),
+    cyl(0.035, 0.04, 2.4, 6, 1.2, 1.2, -0.32, [0.45, 0.47, 0.5]),
+    box(2.5, 0.06, 1.05, 0.25, 2.42, 0.05, [0.55, 0.6, 0.63], 0, 0.06),
+  ])
+}
+
+/** 消火栓（赤い地上式） */
+function hydrantGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.13, 0.16, 0.62, 8, 0, 0.31, 0, [0.72, 0.12, 0.1], 0, 0, true),
+    cyl(0.1, 0.14, 0.14, 8, 0, 0.69, 0, [0.78, 0.14, 0.11]),
+    cyl(0.055, 0.055, 0.12, 6, 0.15, 0.5, 0, [0.55, 0.1, 0.09], Math.PI / 2),
+    cyl(0.055, 0.055, 0.12, 6, -0.15, 0.5, 0, [0.55, 0.1, 0.09], Math.PI / 2),
+    cyl(0.19, 0.21, 0.08, 8, 0, 0.04, 0, [0.4, 0.4, 0.42]),
+  ])
+}
+
+/** ゴミ箱 */
+function trashGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.27, 0.23, 0.72, 9, 0, 0.36, 0, WHITE, 0, 0, true),
+    cyl(0.3, 0.28, 0.09, 9, 0, 0.76, 0, [0.2, 0.21, 0.22]),
+    box(0.3, 0.1, 0.03, 0, 0.58, 0.26, [0.1, 0.1, 0.11]),
+  ])
+}
+
+/** 電柱（腕木と柱上変圧器つき） */
+function poleGeo(): THREE.BufferGeometry {
+  const concrete: Col = [0.52, 0.51, 0.49]
+  return merge([
+    cyl(0.11, 0.17, 10.5, 7, 0, 5.25, 0, concrete),
+    box(1.9, 0.11, 0.11, 0, 9.9, 0, [0.4, 0.4, 0.42]),
+    box(1.5, 0.1, 0.1, 0, 9.25, 0, [0.4, 0.4, 0.42]),
+    box(1.1, 0.09, 0.09, 0, 8.55, 0, [0.42, 0.42, 0.44]),
+    // 柱上変圧器（円筒の缶）
+    cyl(0.34, 0.34, 0.95, 8, 0.48, 8.0, 0, [0.46, 0.48, 0.5], 0, 0, true),
+    cyl(0.36, 0.36, 0.08, 9, 0.48, 8.5, 0, [0.38, 0.4, 0.42]),
+    // 足元の黄色い注意帯
+    cyl(0.175, 0.185, 0.5, 7, 0, 1.1, 0, [0.85, 0.68, 0.12]),
+  ])
+}
+
+/** 街路樹（幹＋樹冠の塊。色はインスタンスで少し変える） */
+function treeGeo(): THREE.BufferGeometry {
+  const leaf: Col = [0.24, 0.42, 0.2]
+  const leaf2: Col = [0.3, 0.5, 0.23]
+  return merge([
+    cyl(0.09, 0.16, 2.6, 6, 0, 1.3, 0, [0.32, 0.25, 0.2]),
+    cyl(0.05, 0.08, 1.3, 5, 0.35, 2.9, 0.1, [0.32, 0.25, 0.2], -0.5),
+    cyl(0.05, 0.08, 1.2, 5, -0.32, 2.85, -0.12, [0.3, 0.24, 0.19], 0.52),
+    blob(1.55, 0, 4.15, 0, leaf, 0.92),
+    blob(1.12, 0.95, 3.55, 0.35, leaf2, 0.9),
+    blob(1.05, -0.92, 3.65, -0.3, leaf, 0.9),
+    blob(0.92, 0.15, 4.95, -0.25, leaf2, 0.88),
+    // 植え枡
+    box(1.15, 0.16, 1.15, 0, 0.08, 0, [0.42, 0.4, 0.38]),
+    box(0.95, 0.05, 0.95, 0, 0.17, 0, [0.3, 0.25, 0.19]),
+  ])
+}
+
+/** 植え込み（プランターつきの低木） */
+function hedgeGeo(): THREE.BufferGeometry {
+  return merge([
+    box(1.7, 0.42, 0.62, 0, 0.21, 0, [0.48, 0.46, 0.43]),
+    blob(0.52, -0.5, 0.72, 0, [0.22, 0.4, 0.19], 0.78),
+    blob(0.58, 0.05, 0.8, 0.05, [0.27, 0.47, 0.21], 0.8),
+    blob(0.5, 0.58, 0.7, -0.03, [0.2, 0.37, 0.17], 0.76),
+  ])
+}
+
+/**
+ * 駐車車両のジオメトリ。既存 CarFactory のボディ・ガラス・ライトを流用し、
+ * タイヤだけ簡易な円柱を足して1つにまとめる（インスタンス色 = 塗装色）。
+ * CarFactory は world から import しても循環しない（vehicles → shared のみ）。
+ */
+function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
+  const car = buildCarModel(model)
+  const parts: THREE.BufferGeometry[] = []
+  // ヘッドライトは駐車中は消えているので付けない（塗装色に染まるのも防ぐ）
+  for (const src of [car.body, car.glass, car.rearGlass, car.lights]) {
+    if (src.attributes.position.count === 0) continue
+    const g0 = src.clone()
+    const g = g0.index ? g0.toNonIndexed() : g0
+    g.deleteAttribute('uv')
+    if (!g.attributes.color) paint(g, [0.1, 0.1, 0.11])
+    parts.push(g)
+  }
+  for (const c of car.wheelCenters) {
+    const g = new THREE.CylinderGeometry(car.wheelRadius, car.wheelRadius, 0.22, 12)
+    g.rotateX(Math.PI / 2)
+    g.translate(c.x, car.wheelRadius, c.z)
+    parts.push(paint(g, [0.05, 0.05, 0.055]))
+    // ホイールの中心だけ少し明るく
+    const hub = new THREE.CylinderGeometry(car.wheelRadius * 0.45, car.wheelRadius * 0.45, 0.235, 8)
+    hub.rotateX(Math.PI / 2)
+    hub.translate(c.x, car.wheelRadius, c.z)
+    parts.push(paint(hub, [0.45, 0.46, 0.48]))
+  }
+  return merge(parts)
+}
+
+// 種類ごとのインスタンス色の候補
+const TINTS: Record<number, THREE.Color[]> = {
+  [K_VENDING]: [0xc0272d, 0x1d5fae, 0xe8e8e6, 0x1a7a4a, 0xe86a10, 0x24304a, 0x7a2e6e].map((c) => new THREE.Color(c)),
+  [K_SIGN]: [0xf2ead8, 0x2e2e33, 0xa03c26, 0x1d4e9e, 0xf5c542, 0xe8e8e6].map((c) => new THREE.Color(c)),
+  [K_POLE_SIGN]: [0xc8102e, 0x1d4e9e, 0x1a7a4a, 0xe86a10, 0xf2f2ee, 0x7a2e22].map((c) => new THREE.Color(c)),
+  [K_TRASH]: [0x2e4a3a, 0x3a3f45, 0x5a4a32, 0x24304a].map((c) => new THREE.Color(c)),
+  [K_TREE]: [0xffffff, 0xd8e8c8, 0xbcd8a8, 0xe8d8a8, 0xc8e0d0].map((c) => new THREE.Color(c)),
+  [K_HEDGE]: [0xffffff, 0xd0e4c0, 0xb8d4a4].map((c) => new THREE.Color(c)),
+}
+
+// ---------------------------------------------------------------------------
+// 配置データ（構造体配列。タイルごとに並べ替えて持つ）
+// ---------------------------------------------------------------------------
+
+interface Placements {
+  x: number[]
+  y: number[]
+  z: number[]
+  yaw: number[]
+  scale: number[]
+  /** 0〜1。密度がこれより大きければ表示 */
+  threshold: number[]
+  kind: number[]
+  variant: number[]
+}
+
+function emptyPlacements(): Placements {
+  return { x: [], y: [], z: [], yaw: [], scale: [], threshold: [], kind: [], variant: [] }
+}
+
+interface Tile {
+  key: string
+  cx: number
+  cz: number
+  group: THREE.Group | null
+}
+
+export class Props {
+  readonly group = new THREE.Group()
+
+  private net: RoadNetwork
+  private terrain: Terrain | null
+  private propDensity: number
+  private treeDensity: number
+  private disposed = false
+
+  private place: Placements = emptyPlacements()
+  /** 電線の区間 [x1,y1,z1,x2,y2,z2,threshold] の並び */
+  private wires: number[] = []
+  /** タイルキー → 配置の添字範囲（sorted の中） */
+  private tileRanges = new Map<number, { start: number; end: number; wireStart: number; wireEnd: number }>()
+  private sorted: number[] = []
+  private wireSorted: number[] = []
+
+  private tiles = new Map<string, Tile>()
+  private lastX = 0
+  private lastZ = 0
+  private lastRadius = 0
+  private hasUpdated = false
+  /** 時間切れで作り残したタイルがある（次の update で続きを作る） */
+  private pendingBuild = false
+
+  private geos: THREE.BufferGeometry[] = []
+  private carGeos: THREE.BufferGeometry[] = []
+  private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
+  private leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true })
+  private carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.25, envMapIntensity: 1.1 })
+  private wireMat = new THREE.LineBasicMaterial({ color: 0x1c1e22, transparent: true, opacity: 0.85 })
+
+  constructor(opts: PropsOptions) {
+    this.net = opts.net
+    this.terrain = opts.terrain
+    this.propDensity = clamp01(opts.propDensity)
+    this.treeDensity = clamp01(opts.treeDensity)
+    this.geos = [
+      vendingGeo(), signGeo(), poleSignGeo(), coneGeo(), drumGeo(), busGeo(),
+      hydrantGeo(), trashGeo(), poleGeo(), treeGeo(), hedgeGeo(),
+    ]
+    this.carGeos = CAR_MODELS.map(parkedCarGeo)
+    this.planRoadside()
+    this.reindex()
+    if (opts.shopsUrl) void this.loadShops(opts.shopsUrl)
+  }
+
+  // ------------------------------------------------------------- 配置計画
+
+  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0): void {
+    const p = this.place
+    p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
+    p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
+  }
+
+  /** 歩道の幅の目安（textures.ts の sidewalkWidth と合わせる） */
+  private walkWidth(e: Edge): number {
+    switch (e.kind) {
+      case 'trunk': return 2.4
+      case 'primary': return 2.2
+      case 'secondary': return 1.9
+      case 'tertiary': return 1.4
+      case 'residential': return e.width >= 7 ? 0.8 : 0
+      default: return 0
+    }
+  }
+
+  private planRoadside(): void {
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    for (const e of this.net.edges) {
+      if (e.kind === 'motorway' || e.tunnel || e.bridge || e.length < 18) continue
+      const hw = e.width / 2
+      const walk = this.walkWidth(e)
+      const major = e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary'
+      const margin = Math.min(9, e.length * 0.22)
+      // 歩道側に置くときの横位置と高さ（幹線は立体歩道の上）
+      const sideLat = (side: number, extra: number) =>
+        side * (hw + (walk > 0 ? Math.min(walk - 0.45, 0.7 + extra) : 0.75 + extra))
+      const baseY = (x: number, z: number, roadY: number) => {
+        let y = roadY + (major && walk > 0 ? 0.15 : 0)
+        if (this.terrain) {
+          const gy = this.terrain.sample(x, z)
+          // 擁壁や盛土で大きくずれる所では路面の高さに寄せる（浮き・埋まり防止）
+          y = Math.min(Math.max(gy + (major && walk > 0 ? 0.15 : 0), roadY - 0.6), roadY + 1.0)
+        }
+        return y
+      }
+      const faceRoadYaw = (side: number, dx: number, dz: number) => {
+        // 右方向 = (-dz, dx)。正面(+Z)を道路中心へ向ける
+        const fx = side * dz
+        const fz = -side * dx
+        return Math.atan2(fx, fz)
+      }
+
+      // ---- 小物（自販機・看板・バス停など） ----
+      const propStep = major ? 21 : e.kind === 'tertiary' ? 19 : e.kind === 'residential' ? 17 : 26
+      const propRate = major ? 0.52 : e.kind === 'tertiary' ? 0.46 : e.kind === 'residential' ? 0.4 : 0.16
+      for (let s = margin + hash01(e.id, 1, 0) * propStep; s < e.length - margin; s += propStep) {
+        const slot = Math.round(s / propStep)
+        if (hash01(e.id, 2, slot) > propRate) continue
+        const side = hash01(e.id, 3, slot) < 0.5 ? -1 : 1
+        const pick = hash01(e.id, 4, slot)
+        const threshold = hash01(e.id, 5, slot)
+        this.net.sample(e, s, 0, smp)
+        const yawFace = faceRoadYaw(side, smp.dx, smp.dz)
+        const yawAlong = Math.atan2(-smp.dz, smp.dx)
+        const placeAt = (kind: number, lat: number, yaw: number, scale = 1, ds = 0, variant = 0) => {
+          this.net.sample(e, s + ds, lat, smp)
+          this.add(kind, smp.x, baseY(smp.x, smp.z, smp.y), smp.z, yaw, scale, threshold, variant)
+        }
+        if (pick < 0.2) {
+          placeAt(K_VENDING, sideLat(side, hash01(e.id, 6, slot) * 0.5), yawFace, 0.95 + hash01(e.id, 7, slot) * 0.12)
+        } else if (pick < 0.38) {
+          placeAt(K_SIGN, sideLat(side, 0.1), yawFace + (hash01(e.id, 6, slot) - 0.5) * 0.5)
+        } else if (pick < 0.48) {
+          placeAt(K_POLE_SIGN, sideLat(side, 0.55), yawAlong + Math.PI / 2)
+        } else if (pick < 0.6) {
+          // コーンは車道の端に2〜4個並ぶ（工事・駐車場の入口風）
+          const n = 2 + Math.floor(hash01(e.id, 6, slot) * 3)
+          for (let i = 0; i < n; i++) {
+            placeAt(K_CONE, side * Math.max(hw - 0.45, 0.8), yawAlong, 1, (i - (n - 1) / 2) * 2.6)
+          }
+        } else if (pick < 0.66) {
+          placeAt(K_DRUM, side * Math.max(hw - 0.5, 0.8), yawAlong)
+        } else if (pick < 0.76 && e.kind !== 'residential' && e.kind !== 'service') {
+          placeAt(K_BUS, sideLat(side, 0.35), yawFace)
+        } else if (pick < 0.87) {
+          placeAt(K_HYDRANT, sideLat(side, -0.25), yawFace)
+        } else {
+          placeAt(K_TRASH, sideLat(side, 0.15), yawFace)
+        }
+      }
+
+      // ---- 街路樹・植え込み ----
+      const treeStep = major ? 16 : e.kind === 'tertiary' ? 20 : e.kind === 'residential' ? 29 : 0
+      if (treeStep > 0) {
+        const treeRate = major ? 0.58 : e.kind === 'tertiary' ? 0.36 : 0.2
+        for (let s = margin + hash01(e.id, 11, 0) * treeStep; s < e.length - margin; s += treeStep) {
+          const slot = Math.round(s / treeStep)
+          if (hash01(e.id, 12, slot) > treeRate) continue
+          const side = hash01(e.id, 13, slot) < 0.5 ? -1 : 1
+          const threshold = hash01(e.id, 14, slot)
+          const lat = side * (hw + (walk > 0 ? Math.max(walk - 0.75, 0.65) : 0.95))
+          this.net.sample(e, s, lat, smp)
+          const y = baseY(smp.x, smp.z, smp.y)
+          if (hash01(e.id, 15, slot) < 0.22) {
+            this.add(K_HEDGE, smp.x, y, smp.z, Math.atan2(-smp.dz, smp.dx), 0.9 + hash01(e.id, 16, slot) * 0.5, threshold)
+          } else {
+            this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold)
+          }
+        }
+      }
+
+      // ---- 電柱と電線（生活道路・区道・都道。片側に並ぶ） ----
+      if (e.kind === 'residential' || e.kind === 'tertiary' || e.kind === 'secondary') {
+        const poleStep = 38
+        const side = hash01(e.id, 21, 0) < 0.5 ? -1 : 1
+        const lat = side * (hw + (walk > 0 ? walk - 0.3 : 0.85))
+        const poleAt = (slot: number) => {
+          const s = margin + slot * poleStep
+          if (s > e.length - margin) return null
+          if (hash01(e.id, 22, slot) > 0.68) return null
+          this.net.sample(e, s, lat, smp)
+          return {
+            x: smp.x, z: smp.z,
+            y: baseY(smp.x, smp.z, smp.y),
+            // 腕木（ローカルX）が道路と直角になる向き
+            yaw: Math.atan2(-smp.dx, -smp.dz),
+            // 電柱は密度を下げても残りやすい（しきい値を小さく）
+            threshold: hash01(e.id, 23, slot) * 0.55,
+          }
+        }
+        const slots = Math.floor((e.length - margin * 2) / poleStep)
+        let prev: ReturnType<typeof poleAt> = null
+        for (let slot = 0; slot <= slots; slot++) {
+          const cur = poleAt(slot)
+          if (cur) {
+            this.add(K_POLE, cur.x, cur.y, cur.z, cur.yaw, 0.94 + hash01(e.id, 24, slot) * 0.12, cur.threshold)
+            if (prev) {
+              // 電線3本（腕木の両端と中央）。両端の電柱が表示されるときだけ出す
+              const t = Math.max(prev.threshold, cur.threshold)
+              const offs: [number, number][] = [[-0.85, 9.9], [0.85, 9.9], [0, 9.25], [-0.65, 8.55], [0.65, 8.55]]
+              for (const [ox, oy] of offs) {
+                // 腕木は道路と直角（ローカルX）。向きは yaw から
+                const px = Math.cos(prev.yaw), pz = -Math.sin(prev.yaw)
+                const qx = Math.cos(cur.yaw), qz = -Math.sin(cur.yaw)
+                this.wires.push(
+                  prev.x + px * ox, prev.y + oy, prev.z + pz * ox,
+                  cur.x + qx * ox, cur.y + oy, cur.z + qz * ox,
+                  t,
+                )
+              }
+            }
+          }
+          prev = cur
+        }
+      }
+
+      // ---- 駐車車両（路肩。駐車禁止の道は少なめに。データ上は大半の道が
+      //      駐車禁止で、厳密に守ると駐車車両がほぼ出なくなるため） ----
+      const carOk =
+        (e.kind === 'residential' && e.width >= 4.6) ||
+        ((e.kind === 'tertiary' || e.kind === 'secondary') && e.width >= 6)
+      if (carOk) {
+        const carStep = 23
+        const carRate = (e.kind === 'residential' ? 0.17 : 0.12) * (e.noParking === 1 ? 0.35 : 1)
+        for (let s = margin + 4 + hash01(e.id, 31, 0) * carStep; s < e.length - margin - 4; s += carStep) {
+          const slot = Math.round(s / carStep)
+          if (hash01(e.id, 32, slot) > carRate) continue
+          const side = hash01(e.id, 33, slot) < 0.5 ? -1 : 1
+          const lat = side * Math.max(hw - 0.98, 0.9)
+          this.net.sample(e, s, lat, smp)
+          // 左側通行: 左側（side=-1）はエッジの向き、右側は逆向きに停まる
+          const dirx = side < 0 ? smp.dx : -smp.dx
+          const dirz = side < 0 ? smp.dz : -smp.dz
+          const yaw = Math.atan2(-dirz, dirx) + (hash01(e.id, 34, slot) - 0.5) * 0.04
+          const variant = Math.floor(hash01(e.id, 35, slot) * CAR_MODELS.length)
+          this.add(K_CAR, smp.x, smp.y + 0.02, smp.z, yaw, 1, hash01(e.id, 36, slot), variant)
+        }
+      }
+    }
+  }
+
+  /** 店先の小物（shops.json が読めたら追加して作り直す） */
+  private async loadShops(url: string): Promise<void> {
+    try {
+      const r = await fetch(url)
+      if (!r.ok || this.disposed) return
+      const data = (await r.json()) as { shops: { x: number; z: number; k: number; name: string }[] }
+      if (this.disposed) return
+      // 一番近い道路を探すための格子（Shops.ts と同じやり方）
+      const cell = 60
+      const grid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
+      for (const e of this.net.edges) {
+        if (e.kind === 'motorway' || e.bridge || e.tunnel) continue
+        for (let i = 0; i < e.pointCount - 1; i++) {
+          const dx = e.xs[i + 1] - e.xs[i]
+          const dz = e.zs[i + 1] - e.zs[i]
+          const len = Math.hypot(dx, dz) || 1
+          const steps = Math.max(1, Math.floor(len / 25))
+          for (let s = 0; s <= steps; s++) {
+            const x = e.xs[i] + (dx * s) / steps
+            const z = e.zs[i] + (dz * s) / steps
+            const key = `${Math.floor(x / cell)}_${Math.floor(z / cell)}`
+            let list = grid.get(key)
+            if (!list) grid.set(key, (list = []))
+            list.push({ x, z, dx: dx / len, dz: dz / len })
+          }
+        }
+      }
+      const nearestRoad = (x: number, z: number) => {
+        let best: { x: number; z: number; dx: number; dz: number } | null = null
+        let bestD = Infinity
+        const gx = Math.floor(x / cell)
+        const gz = Math.floor(z / cell)
+        for (let i = -1; i <= 1; i++) {
+          for (let j = -1; j <= 1; j++) {
+            for (const p of grid.get(`${gx + i}_${gz + j}`) ?? []) {
+              const d = (p.x - x) ** 2 + (p.z - z) ** 2
+              if (d < bestD) {
+                bestD = d
+                best = p
+              }
+            }
+          }
+        }
+        return best
+      }
+      data.shops.forEach((shop, idx) => {
+        // 種類ごとの置く確率（コンビニの前には自販機と看板、飲食には立て看板など）
+        const rate = [0.85, 0.4, 0.55, 0.45, 0.4, 0.25][shop.k] ?? 0.4
+        if (hash01(idx, 41, shop.k) > rate) return
+        const road = nearestRoad(shop.x, shop.z)
+        if (!road) return
+        const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
+        if (dist > 60) return
+        // 店と道路の間、道路寄りに置く（建物の中に埋まらないように）
+        const t = dist > 7 ? 0.55 : 0.25
+        const bx = shop.x + (road.x - shop.x) * t
+        const bz = shop.z + (road.z - shop.z) * t
+        const y = this.terrain?.sample(bx, bz) ?? 0
+        const yawAlong = Math.atan2(-road.dz, road.dx)
+        const yawFace = Math.atan2(road.x - shop.x, road.z - shop.z)
+        const threshold = hash01(idx, 42, shop.k) * 0.8
+        const pick = hash01(idx, 43, shop.k)
+        const off = (hash01(idx, 44, shop.k) - 0.5) * 5
+        const x = bx + road.dx * off
+        const z = bz + road.dz * off
+        if (shop.k === 0 || pick < 0.34) {
+          this.add(K_VENDING, x, y, z, yawFace, 1, threshold)
+          if (hash01(idx, 45, shop.k) < 0.5) {
+            this.add(K_TRASH, x + road.dx * 1.1, y, z + road.dz * 1.1, yawFace, 1, threshold)
+          }
+        } else if (pick < 0.72) {
+          this.add(K_SIGN, x, y, z, yawFace + (hash01(idx, 46, shop.k) - 0.5) * 0.6, 1, threshold)
+        } else if (pick < 0.86) {
+          this.add(K_POLE_SIGN, x, y, z, yawAlong + Math.PI / 2, 1, threshold)
+        } else {
+          this.add(K_CONE, x, y, z, yawAlong, 1, threshold)
+          this.add(K_CONE, x + road.dx * 2.4, y, z + road.dz * 2.4, yawAlong, 1, threshold)
+        }
+      })
+      this.reindex()
+      // 既に作ったタイルは作り直す（店先の分が増えたため）
+      this.clearTiles()
+      if (this.hasUpdated) this.update(this.lastX, this.lastZ, this.lastRadius)
+    } catch {
+      // 店データがなくても道路沿いだけで動く
+    }
+  }
+
+  /** 配置をタイルごとに並べ替えて、タイルごとの範囲を作る */
+  private reindex(): void {
+    const p = this.place
+    const keyOf = (x: number, z: number) => tileKey(Math.floor(x / TILE), Math.floor(z / TILE))
+    const keys = new Int32Array(p.x.length)
+    for (let i = 0; i < p.x.length; i++) keys[i] = keyOf(p.x[i], p.z[i])
+    this.sorted = p.x.map((_, i) => i)
+    this.sorted.sort((a, b) => keys[a] - keys[b] || a - b)
+    this.wireSorted = []
+    for (let i = 0; i + 6 < this.wires.length; i += 7) this.wireSorted.push(i)
+    const wireKeys = new Map<number, number>()
+    for (const o of this.wireSorted) {
+      wireKeys.set(o, keyOf((this.wires[o] + this.wires[o + 3]) / 2, (this.wires[o + 2] + this.wires[o + 5]) / 2))
+    }
+    this.wireSorted.sort((a, b) => (wireKeys.get(a) ?? 0) - (wireKeys.get(b) ?? 0) || a - b)
+    this.tileRanges.clear()
+    const range = (key: number) => {
+      let r = this.tileRanges.get(key)
+      if (!r) this.tileRanges.set(key, (r = { start: -1, end: -1, wireStart: -1, wireEnd: -1 }))
+      return r
+    }
+    this.sorted.forEach((idx, pos) => {
+      const r = range(keyOf(p.x[idx], p.z[idx]))
+      if (r.start < 0) r.start = pos
+      r.end = pos + 1
+    })
+    this.wireSorted.forEach((off, pos) => {
+      const r = range(keyOf((this.wires[off] + this.wires[off + 3]) / 2, (this.wires[off + 2] + this.wires[off + 5]) / 2))
+      if (r.wireStart < 0) r.wireStart = pos
+      r.wireEnd = pos + 1
+    })
+  }
+
+  // ------------------------------------------------------------- 描画
+
+  /** 近くのタイルだけ作って表示する。毎フレーム呼んでよい（移動が小さいときは何もしない） */
+  update(x: number, z: number, radius: number): void {
+    if (this.disposed) return
+    const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
+    const moved = Math.hypot(x - this.lastX, z - this.lastZ)
+    if (this.hasUpdated && !this.pendingBuild && moved < 60 && Math.abs(r - this.lastRadius) < 1) {
+      // 表示の切り替えだけ（タイルの中心との距離）
+      for (const t of this.tiles.values()) {
+        if (t.group) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r + TILE * 0.71
+      }
+      this.lastX = x
+      this.lastZ = z
+      return
+    }
+    this.lastX = x
+    this.lastZ = z
+    this.lastRadius = r
+    this.hasUpdated = true
+
+    const tx0 = Math.floor((x - r) / TILE)
+    const tx1 = Math.floor((x + r) / TILE)
+    const tz0 = Math.floor((z - r) / TILE)
+    const tz1 = Math.floor((z + r) / TILE)
+    // 近いタイルから作る。1回の update で使う時間を区切ってカクつきを防ぐ
+    const wanted: { key: string; tx: number; tz: number; cx: number; cz: number; d: number }[] = []
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const cx = (tx + 0.5) * TILE
+        const cz = (tz + 0.5) * TILE
+        const d = Math.hypot(cx - x, cz - z)
+        if (d < r + TILE * 0.71) wanted.push({ key: `${tx}_${tz}`, tx, tz, cx, cz, d })
+      }
+    }
+    wanted.sort((a, b) => a.d - b.d)
+    const deadline = performance.now() + 6
+    this.pendingBuild = false
+    for (const w of wanted) {
+      let tile = this.tiles.get(w.key)
+      if (!tile) {
+        if (performance.now() > deadline && this.tiles.size > 0) {
+          this.pendingBuild = true
+          break
+        }
+        tile = { key: w.key, cx: w.cx, cz: w.cz, group: this.buildTile(tileKey(w.tx, w.tz)) }
+        this.tiles.set(w.key, tile)
+        if (tile.group) this.group.add(tile.group)
+      }
+      if (tile.group) tile.group.visible = true
+    }
+    // 遠ざかったタイルは捨てる（少し余分に残して、往復で作り直さない）
+    for (const [key, tile] of this.tiles) {
+      const d = Math.hypot(tile.cx - x, tile.cz - z)
+      if (d > r * 1.3 + TILE) {
+        if (tile.group) {
+          this.group.remove(tile.group)
+          disposeTile(tile.group)
+        }
+        this.tiles.delete(key)
+      } else if (tile.group) {
+        tile.group.visible = d < r + TILE * 0.71
+      }
+    }
+  }
+
+  /** 密度を変える（画質変更時）。作ってあるタイルは作り直す */
+  setDensity(propDensity: number, treeDensity: number): void {
+    const p = clamp01(propDensity)
+    const t = clamp01(treeDensity)
+    if (Math.abs(p - this.propDensity) < 0.005 && Math.abs(t - this.treeDensity) < 0.005) return
+    this.propDensity = p
+    this.treeDensity = t
+    this.clearTiles()
+    if (this.hasUpdated) this.update(this.lastX, this.lastZ, this.lastRadius)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearTiles()
+    for (const g of [...this.geos, ...this.carGeos]) g.dispose()
+    this.mat.dispose()
+    this.leafMat.dispose()
+    this.carMat.dispose()
+    this.wireMat.dispose()
+    this.group.clear()
+  }
+
+  private clearTiles(): void {
+    for (const tile of this.tiles.values()) {
+      if (tile.group) {
+        this.group.remove(tile.group)
+        disposeTile(tile.group)
+      }
+    }
+    this.tiles.clear()
+    // 次の update で必ず作り直す
+    this.lastRadius = -1
+  }
+
+  private densityOf(kind: number): number {
+    return kind === K_TREE || kind === K_HEDGE ? this.treeDensity : this.propDensity
+  }
+
+  private buildTile(key: number): THREE.Group | null {
+    const range = this.tileRanges.get(key)
+    if (!range) return null
+    const p = this.place
+    // 種類ごとに集める（車は車種ごと）
+    const buckets = new Map<string, number[]>()
+    if (range.start >= 0) {
+      for (let pos = range.start; pos < range.end; pos++) {
+        const i = this.sorted[pos]
+        if (p.threshold[i] >= this.densityOf(p.kind[i])) continue
+        const bk = p.kind[i] === K_CAR ? `car${p.variant[i]}` : `k${p.kind[i]}`
+        let list = buckets.get(bk)
+        if (!list) buckets.set(bk, (list = []))
+        list.push(i)
+      }
+    }
+    const group = new THREE.Group()
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const eul = new THREE.Euler()
+    const pos = new THREE.Vector3()
+    const scl = new THREE.Vector3()
+    for (const [bk, list] of buckets) {
+      const isCar = bk.startsWith('car')
+      const kind = isCar ? K_CAR : Number(bk.slice(1))
+      const geo = isCar ? this.carGeos[Number(bk.slice(3))] : this.geos[kind]
+      const mat = isCar ? this.carMat : kind === K_TREE || kind === K_HEDGE ? this.leafMat : this.mat
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length)
+      const tints = TINTS[kind]
+      list.forEach((i, n) => {
+        // 車のジオメトリは +X が前、それ以外は +Z が正面。yaw の意味をそろえる
+        eul.set(0, p.yaw[i], 0)
+        q.setFromEuler(eul)
+        pos.set(p.x[i], p.y[i], p.z[i])
+        scl.setScalar(p.scale[i])
+        m.compose(pos, q, scl)
+        mesh.setMatrixAt(n, m)
+        if (isCar) mesh.setColorAt(n, paintFor(i * 31 + 7))
+        else if (tints) mesh.setColorAt(n, tints[Math.floor(hash01(i, 51, kind) * tints.length)])
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      mesh.castShadow = kind !== K_CONE && kind !== K_HYDRANT && kind !== K_TRASH
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false
+      group.add(mesh)
+    }
+    // 電線（たるみをつけて3区間で描く）
+    if (range.wireStart >= 0) {
+      const pts: number[] = []
+      for (let pos = range.wireStart; pos < range.wireEnd; pos++) {
+        const o = this.wireSorted[pos]
+        if (this.wires[o + 6] >= this.propDensity) continue
+        const [x1, y1, z1, x2, y2, z2] = this.wires.slice(o, o + 6)
+        const sag = Math.min(0.55, Math.hypot(x2 - x1, z2 - z1) * 0.016)
+        let px = x1, py = y1, pz = z1
+        for (let k = 1; k <= 3; k++) {
+          const t = k / 3
+          const cx = x1 + (x2 - x1) * t
+          const cz = z1 + (z2 - z1) * t
+          const cy = y1 + (y2 - y1) * t - sag * 4 * t * (1 - t)
+          pts.push(px, py, pz, cx, cy, cz)
+          px = cx; py = cy; pz = cz
+        }
+      }
+      if (pts.length) {
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+        const lines = new THREE.LineSegments(geo, this.wireMat)
+        lines.frustumCulled = false
+        group.add(lines)
+      }
+    }
+    return group.children.length ? group : null
+  }
+}
+
+/** タイル座標を1つの数に（座標は ±150km 以内を想定） */
+function tileKey(tx: number, tz: number): number {
+  return (tx + 512) * 2048 + (tz + 512)
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v || 0))
+}
+
+function disposeTile(group: THREE.Group): void {
+  for (const child of group.children) {
+    if (child instanceof THREE.InstancedMesh) child.dispose()
+    else if (child instanceof THREE.LineSegments) child.geometry.dispose()
+  }
+  group.clear()
+}

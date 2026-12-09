@@ -9,6 +9,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
   rateFromDayMinutes,
@@ -25,6 +26,8 @@ import { recordViolation } from './violations.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
+import { Props } from './world/Props.ts'
+import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
 import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
@@ -32,10 +35,11 @@ import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
 import { GuideSigns } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
-import { setBodyEnvMap } from './vehicles/CarFactory.ts'
+import { setBodyEnvMap, setCarTextureScale } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
+import { Weather } from './world/Weather.ts'
 import { PlayerCar } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
@@ -57,6 +61,15 @@ const GradeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     time: { value: 0 },
     night: { value: 1 },
+    /** ポストプロセス段階（1 = ブルーム+グレード / 2 = +色収差・フレア・色調 / 3 = +速度ブラー） */
+    fxLevel: { value: 1 },
+    /** 太陽の画面位置（uv）とフレアの強さ */
+    sunPos: { value: new THREE.Vector2(0.5, 0.5) },
+    flare: { value: 0 },
+    sunset: { value: 0 },
+    /** 速度感ブラーの強さ 0〜1（最高画質のみ） */
+    speedBlur: { value: 0 },
+    vignette: { value: 0.42 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -69,22 +82,70 @@ const GradeShader = {
     uniform sampler2D tDiffuse;
     uniform float time;
     uniform float night;
+    uniform float fxLevel;
+    uniform vec2 sunPos;
+    uniform float flare;
+    uniform float sunset;
+    uniform float speedBlur;
+    uniform float vignette;
     varying vec2 vUv;
     float hash(vec2 p) {
       return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
     }
     void main() {
-      vec4 col = texture2D(tDiffuse, vUv);
       vec2 d = vUv - 0.5;
-      // 周辺減光（レンズの自然な落ち込み）
-      col.rgb *= 1.0 - dot(d, d) * 0.42;
+      float r2 = dot(d, d);
+      vec3 col;
+      if (fxLevel >= 2.0) {
+        // 色収差（レンズの色ずれ。画面の端ほど強い）
+        vec2 ca = d * r2 * 0.012;
+        col = vec3(
+          texture2D(tDiffuse, vUv + ca).r,
+          texture2D(tDiffuse, vUv).g,
+          texture2D(tDiffuse, vUv - ca).b
+        );
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+      if (fxLevel >= 3.0 && speedBlur > 0.003) {
+        // 速度感ブラー（中心から放射状に流す簡易モーションブラー）
+        vec3 acc = col;
+        for (int i = 1; i <= 5; i++) {
+          float f = float(i) / 5.0;
+          acc += texture2D(tDiffuse, vUv - d * speedBlur * 0.055 * f).rgb;
+        }
+        col = acc / 6.0;
+      }
+      if (fxLevel >= 2.0) {
+        // カラーグレーディング: 彩度とコントラストを少し上げ、暗部は青緑・明部は暖色へ
+        float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        col = mix(vec3(lum0), col, 1.09);
+        col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
+        col += vec3(-0.006, 0.004, 0.010) * (1.0 - smoothstep(0.0, 0.45, lum0));
+        col += vec3(0.012, 0.004, -0.006) * smoothstep(0.55, 1.0, lum0) * (0.4 + sunset);
+        // レンズフレア（太陽の反対側にゴーストが並ぶ）
+        if (flare > 0.003) {
+          vec2 toSun = sunPos - 0.5;
+          float halo = (1.0 - smoothstep(0.0, 0.42, abs(length(d) - 0.34))) * 0.05;
+          col += vec3(0.5, 0.62, 0.85) * halo * flare;
+          for (int i = 1; i <= 4; i++) {
+            vec2 gp = 0.5 - toSun * (float(i) * 0.55);
+            float g = 1.0 - smoothstep(0.0, 0.16 - float(i) * 0.022, length(vUv - gp));
+            col += vec3(0.45, 0.55, 0.8) * g * g * 0.055 * flare;
+          }
+          float core = 1.0 - smoothstep(0.0, 0.3, length(vUv - sunPos));
+          col += vec3(1.0, 0.82, 0.55) * core * core * 0.12 * flare;
+        }
+      }
+      // 周辺減光（レンズの自然な落ち込み。夜・トンネルでは少し強く）
+      col *= 1.0 - r2 * vignette;
       // 暗部だけ、わずかに青へ寄せる（夜の空気感）
-      float lum = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
-      col.rgb += vec3(-0.004, 0.0, 0.010) * night * (1.0 - smoothstep(0.0, 0.35, lum));
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col += vec3(-0.004, 0.0, 0.010) * night * (1.0 - smoothstep(0.0, 0.35, lum));
       // 粒子感（夜のセンサー感度。明るい所では目立たせない）
       float grain = hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5;
-      col.rgb += grain * 0.016 * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
-      gl_FragColor = col;
+      col += grain * 0.016 * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
+      gl_FragColor = vec4(col, 1.0);
     }
   `,
 }
@@ -99,10 +160,30 @@ export class Game {
   private composer: EffectComposer | null = null
   private bloom: UnrealBloomPass | null = null
   private grade: ShaderPass | null = null
+  private bokeh: BokehPass | null = null
+  /** 雨粒 */
+  private weatherFx = new Weather()
+  /** 天候のなめらかな値（設定を変えても数秒かけて移る） */
+  private cloudBlend = 0
+  private rainBlend = 0
+  private wetBlend = 0
+  /** トンネルの中かどうか 0〜1（明暗順応に使う） */
+  private tunnelBlend = 0
+  /** 現在の露出（トンネル・天候でなめらかに変える） */
+  private exposure = 1
+  /** 路面マテリアル（雨で濡らすため。粗さマップを持つもの） */
+  private roadMats: THREE.MeshStandardMaterial[] = []
+  /** 自車のヘッドライトと、配光を広げる補助灯 */
+  private headSpot: THREE.SpotLight | null = null
+  private headFill: THREE.SpotLight | null = null
+  private sunScreen = new THREE.Vector3()
+  private camDir = new THREE.Vector3()
   private quality!: QualityPreset
   private net!: RoadNetwork
   private index!: RoadIndex
   private roads!: RoadBuilder
+  private props!: Props
+  private shops: Shops | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
@@ -169,7 +250,10 @@ export class Game {
     this.renderer.info.autoReset = false
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFShadowMap
+    this.renderer.shadowMap.type =
+      this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+    setCarTextureScale(this.quality.textureScale)
+    setTextureScale(this.quality.textureScale)
     // シェーダーが GPU で動かなかったとき：理由をコンソールに出し、ビルなら単色に切り替える
     this.renderer.debug.onShaderError = (gl, _program, vs, fs) => {
       const log = `${gl.getShaderInfoLog(vs) ?? ''}\n${gl.getShaderInfoLog(fs) ?? ''}`.trim()
@@ -203,18 +287,40 @@ export class Game {
     hud.loading = '道路を組み立て中…'
     await new Promise((r) => setTimeout(r, 0))
     const waterUrl = `${DATA}/water/water.json`
-    this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain, `${DATA}/landuse/landuse.json`)
-    this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
+    this.env = new Environment(
+      this.scene,
+      this.renderer,
+      waterUrl,
+      this.terrain,
+      `${DATA}/landuse/landuse.json`,
+      this.quality.envSize,
+    )
+    this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
+    this.scene.add(this.weatherFx.root)
+    this.weatherFx.setCount(settings.weather === 'rain' ? this.quality.rainParticles : 0)
     this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     // 店の看板・店先（読み込みを待たずに始める）
     void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
-      if (shops) this.scene.add(shops.group)
+      if (shops) {
+        this.shops = shops
+        this.scene.add(shops.group)
+      }
     })
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
+    // 小物・街路樹・駐車車両の自動配置（密度は画質プリセット）
+    this.props = new Props({
+      net: this.net,
+      terrain: this.terrain,
+      shopsUrl: `${DATA}/shops/shops.json`,
+      propDensity: this.quality.propDensity,
+      treeDensity: this.quality.treeDensity,
+    })
+    this.scene.add(this.props.group)
+    this.collectRoadMaterials()
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
     this.scene.add(this.railway.root)
 
@@ -246,6 +352,7 @@ export class Game {
       this.player.groundHeight = (x, z) => terrain.sample(x, z)
     }
     this.scene.add(this.player.object)
+    this.setupHeadlight()
     this.player.buildings = this.buildingCollider
     this.spawn()
 
@@ -438,12 +545,50 @@ export class Game {
     this.camPos.copy(this.player.position).add(new THREE.Vector3(-8, 3, 0))
   }
 
+
+  /** 路面マテリアルを集める（雨の日に粗さを下げて濡れた路面にするため） */
+  private collectRoadMaterials(): void {
+    const found = new Set<THREE.MeshStandardMaterial>()
+    this.roads.root.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial
+        // 路面は粗さマップ（半濡れアスファルト）を持つ
+        if (std.isMeshStandardMaterial && std.roughnessMap) found.add(std)
+      }
+    })
+    this.roadMats = [...found]
+  }
+
+  /**
+   * ヘッドライトの配光。主灯（遠くまで届く）＋補助灯（手前を横に広く照らす）の2灯で
+   * 日本のロービームらしくする。補助灯は主灯の色と明るさに追従する。
+   */
+  private setupHeadlight(): void {
+    this.player.object.traverse((o) => {
+      if ((o as THREE.SpotLight).isSpotLight && !this.headSpot) this.headSpot = o as THREE.SpotLight
+    })
+    if (!this.headSpot) return
+    this.headSpot.angle = 0.62
+    this.headSpot.penumbra = 0.9
+    this.headSpot.decay = 1.35
+    this.headSpot.distance = 120
+    const fill = new THREE.SpotLight(0xfff2dd, 0, 42, 0.98, 1, 1.5)
+    fill.position.copy(this.headSpot.position)
+    fill.target.position.set(11, -1.3, 0)
+    this.player.object.add(fill, fill.target)
+    this.headFill = fill
+  }
+
   private setupPostprocessing(): void {
     this.composer?.dispose()
     this.composer = null
     this.bloom = null
     this.grade = null
-    if (!this.quality.bloom) return
+    this.bokeh = null
+    // postFx 0（低画質）はポストプロセスなしで直接描く
+    if (this.quality.postFx < 1 || !this.quality.bloom) return
     const size = this.renderer.getSize(new THREE.Vector2())
     // 環境遮蔽（GTAO）は、本番の描画の深度をそのまま使う（シーンをもう一度描かずに済む）
     let depthTexture: THREE.DepthTexture | undefined
@@ -487,11 +632,18 @@ export class Game {
       ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 16 })
       this.composer.addPass(ao)
     }
+    if (this.quality.postFx >= 3) {
+      // 被写界深度（最高画質のみ。深度をもう一度描くので重い）。
+      // ピントは自車の少し先、遠景と手前だけがわずかにぼける程度に弱くかける
+      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 12, aperture: 0.000045, maxblur: 0.0055 })
+      this.composer.addPass(this.bokeh)
+    }
     // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.55, 0.35, 1.0)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.grade = new ShaderPass(GradeShader)
+    this.grade.uniforms.fxLevel.value = this.quality.postFx
     this.composer.addPass(this.grade)
   }
 
@@ -531,7 +683,21 @@ export class Game {
     } else if (what === 'quality') {
       this.quality = QUALITY[settings.quality]
       this.roads.setLightPools(this.quality.lightPools)
-      this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
+      this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
+      this.env.setEnvSize(this.quality.envSize)
+      setCarTextureScale(this.quality.textureScale)
+      this.weatherFx.setCount(settings.weather === 'rain' ? this.quality.rainParticles : 0)
+      this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
+      const shadowType =
+        this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+      if (this.renderer.shadowMap.type !== shadowType) {
+        this.renderer.shadowMap.type = shadowType
+        this.scene.traverse((o) => {
+          const mesh = o as THREE.Mesh
+          const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+          for (const m of mats) m.needsUpdate = true
+        })
+      }
       this.applyCarDetail()
       this.setupPostprocessing()
       this.resize()
@@ -639,6 +805,8 @@ export class Game {
       this.buildingCollider.update(p.x, p.z)
       this.guideSigns.update(p.x, p.z)
       this.regSigns.update(p.x, p.z, Math.min(900, this.quality.roadRadius))
+      this.props.update(p.x, p.z, Math.min(1400, this.quality.roadRadius))
+      this.shops?.update(p.x, p.z, this.quality.roadRadius)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)
@@ -672,27 +840,99 @@ export class Game {
       this.conn.sendState(st)
     }
 
+    // 天候（設定を変えても数秒かけて移る。路面は雨が止んでもしばらく濡れている）
+    const weather = settings.weather
+    const cloudTarget = weather === 'clear' ? 0 : weather === 'cloudy' ? 0.72 : 1
+    const rainTarget = weather === 'rain' ? 1 : 0
+    const blendK = 1 - Math.exp(-dt * 0.45)
+    this.cloudBlend += (cloudTarget - this.cloudBlend) * blendK
+    this.rainBlend += (rainTarget - this.rainBlend) * blendK
+    const wetTarget = Math.max(this.rainBlend, weather === 'rain' ? 1 : 0)
+    this.wetBlend += (wetTarget - this.wetBlend) * (1 - Math.exp(-dt * (wetTarget > this.wetBlend ? 0.5 : 0.06)))
+    if (weather === 'rain') this.weatherFx.setCount(this.quality.rainParticles)
+    else if (this.rainBlend < 0.02) this.weatherFx.setCount(0)
+
+    // トンネルの明暗順応（今いる道路がトンネルかどうか）
+    const inTunnel = this.player.hit?.edge.tunnel === true
+    this.tunnelBlend += ((inTunnel ? 1 : 0) - this.tunnelBlend) * (1 - Math.exp(-dt * (inTunnel ? 1.6 : 0.9)))
+
     // 時刻と明るさ
     this.clock.update(dt)
-    const sky = computeSky(this.clock.hour, this.sky)
+    const sky = computeSky(this.clock.hour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night)
     this.traffic.setNight(sky.night)
-    this.player.setNight(sky.night)
+    // トンネル内では昼でもヘッドライトが点く
+    this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
     this.remotes.setNight(sky.night)
     this.guideSigns.setNight(sky.night)
     this.regSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
+    if (this.cloudBlend > 0.03) {
+      // 曇り・雨の昼はビルの窓明かりが増える
+      const u = this.buildings.material.uniforms
+      u.litRatio.value += 0.16 * this.cloudBlend * sky.day
+      u.windowGlow.value += 0.35 * this.cloudBlend * sky.day
+    }
+    // 濡れた路面: 粗さを下げて街灯・テールランプ・空を映す。色も少し沈む
+    if (this.roadMats.length > 0) {
+      const wet = this.wetBlend
+      for (const m of this.roadMats) {
+        m.roughness = 1 - 0.58 * wet
+        m.envMapIntensity = 0.85 + 1.25 * wet
+        const c = 1 - 0.22 * wet
+        m.color.setRGB(c, c, c * 1.02)
+      }
+    }
+    // ヘッドライト: 雨・トンネルでは少し強く。補助灯は主灯に追従
+    if (this.headSpot && this.headFill) {
+      this.headSpot.intensity *= 1 + 0.45 * this.rainBlend + 0.3 * this.tunnelBlend
+      this.headFill.position.copy(this.headSpot.position)
+      this.headFill.color.copy(this.headSpot.color)
+      this.headFill.intensity = this.headSpot.intensity * 0.38
+    }
+    // 露出: 夜と雨天は少し上げ、トンネル内は目が慣れるように上げる。
+    // 出口では一瞬まぶしくなってから戻る（tunnelBlend の戻りの遅さで表現）
+    const exposureTarget =
+      (1 + 0.1 * sky.night + 0.07 * this.rainBlend * sky.day + 0.05 * sky.sunset) *
+      (1 + 0.38 * this.tunnelBlend * sky.day + 0.12 * this.tunnelBlend * sky.night)
+    this.exposure += (exposureTarget - this.exposure) * (1 - Math.exp(-dt * 1.8))
+    this.renderer.toneMappingExposure = this.exposure
     if (this.bloom) {
-      // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする
-      this.bloom.threshold = 1.0 + 2.5 * sky.day
-      this.bloom.strength = 0.55 - 0.38 * sky.day
+      // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする。
+      // 夜・雨・トンネルでは光のにじみを強める（濡れた路面の反射が伸びる）
+      this.bloom.threshold = 1.0 + 2.5 * sky.day * (1 - this.tunnelBlend)
+      this.bloom.strength = 0.55 - 0.38 * sky.day + 0.22 * this.rainBlend + 0.18 * this.tunnelBlend
+      this.bloom.radius = 0.35 + 0.25 * this.rainBlend
     }
 
-    if (this.grade) {
-      this.grade.uniforms.time.value = this.time
-      this.grade.uniforms.night.value = sky.night
-    }
     this.updateCamera(dt)
+    // 雨粒はカメラの周りに降らせる
+    this.weatherFx.update(dt, this.camera.position, this.rainBlend, sky.night)
+    if (this.bokeh) {
+      // ピント: チェイスは自車の少し先、ボンネット視点は前方
+      const focus = hud.camera === 'hood' ? 26 : hud.camera === 'far' ? 15 : 10
+      const bu = this.bokeh.uniforms as Record<string, THREE.IUniform>
+      bu.focus.value += (focus - bu.focus.value) * Math.min(1, dt * 4)
+      bu.aspect.value = this.camera.aspect
+    }
+    if (this.grade) {
+      const u = this.grade.uniforms
+      u.time.value = this.time
+      u.night.value = sky.night
+      u.sunset.value = sky.sunset
+      u.vignette.value = 0.4 + 0.14 * sky.night + 0.12 * this.tunnelBlend
+      u.speedBlur.value = Math.min(1, Math.max(0, (Math.abs(this.player.speed) - 22) / 45))
+      // 太陽の画面位置（レンズフレア用。画面外・背後・曇り・トンネルでは消える）
+      this.sunScreen.copy(sky.sunDir).multiplyScalar(1000).add(this.camera.position).project(this.camera)
+      const facing = sky.sunDir.dot(this.camera.getWorldDirection(this.camDir))
+      u.sunPos.value.set(this.sunScreen.x * 0.5 + 0.5, this.sunScreen.y * 0.5 + 0.5)
+      u.flare.value =
+        Math.max(0, facing) *
+        (sky.day * 0.8 + sky.sunset) *
+        (1 - this.cloudBlend) *
+        (1 - this.tunnelBlend) *
+        (this.sunScreen.z < 1 ? 1 : 0)
+    }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     const simTime = this.traffic.simTime(this.time)
     this.signals.update(simTime)
@@ -847,6 +1087,8 @@ export class Game {
     ui.jumpTo = null
     hud.mapOpen = false
     this.conn?.close()
+    this.weatherFx.dispose()
+    this.props?.dispose()
     this.composer?.dispose()
     this.renderer?.dispose()
     this.renderer?.domElement.remove()

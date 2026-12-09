@@ -14,6 +14,8 @@ import type { SkyState } from './DayNight.ts'
 const DAY_COLOR = new THREE.Color(0x0d3d5c)
 const NIGHT_COLOR = new THREE.Color(0x0a1e30)
 const SUNSET_COLOR = new THREE.Color(0x3d4a63)
+/** 雨の日の水面（空の灰色を映す） */
+const RAIN_COLOR = new THREE.Color(0x2c363e)
 /** 法線マップ1枚が何m分か */
 const NORMAL_TILE_M = 28
 
@@ -84,11 +86,12 @@ export class Water {
     this.normalMap = waterNormalTexture()
     this.material = new THREE.MeshStandardMaterial({
       color: NIGHT_COLOR.clone(),
-      roughness: 0.28,
-      metalness: 0,
+      // つるつるに近い面 + 法線の波で、空と夕焼けと街灯が伸びて映る
+      roughness: 0.14,
+      metalness: 0.05,
       normalMap: this.normalMap,
-      normalScale: new THREE.Vector2(0.22, 0.22),
-      envMapIntensity: 0.55,
+      normalScale: new THREE.Vector2(0.3, 0.3),
+      envMapIntensity: 0.95,
       // 地形と近いので、遠くでちらつかないように手前に寄せる
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -111,13 +114,25 @@ export class Water {
   }
 
   update(time: number, sky: SkyState): void {
-    // 波の模様をゆっくり流す
-    this.normalMap.offset.set(time * 0.006, time * 0.004)
+    // 波の模様をゆっくり流す（2方向にずらして単調な流れに見せない）
+    this.normalMap.offset.set(
+      time * 0.006 + Math.sin(time * 0.05) * 0.02,
+      time * 0.004 + Math.cos(time * 0.037) * 0.02,
+    )
     this.material.color
       .copy(NIGHT_COLOR)
       .lerp(DAY_COLOR, sky.day)
-      .lerp(SUNSET_COLOR, sky.sunset * 0.4)
-    // 夜でも真っ黒にならないよう、色の分だけほんのり光らせる
+      .lerp(SUNSET_COLOR, sky.sunset * 0.55)
+      .lerp(RAIN_COLOR, sky.rain * 0.7)
+    // 夜でも真っ黒にならないよう、色の分だけほんのり光らせる。
+    // 夕方は夕焼け色、夜は街明かりの暖色をわずかに混ぜる
     this.material.emissive.copy(this.material.color).multiplyScalar(0.12)
+    this.material.emissive.r += 0.1 * sky.sunset + 0.025 * sky.night
+    this.material.emissive.g += 0.035 * sky.sunset + 0.012 * sky.night
+    // 雨粒で水面が細かく波立つ。曇り・雨では映り込みが散って粗く見える
+    const ripple = 0.3 + 0.55 * sky.rain + 0.05 * Math.sin(time * 0.7)
+    this.material.normalScale.set(ripple, ripple)
+    this.material.roughness = 0.13 + 0.16 * sky.cloud + 0.1 * sky.rain - 0.04 * sky.sunset
+    this.material.envMapIntensity = 0.95 - 0.35 * sky.cloud + 0.25 * sky.sunset
   }
 }

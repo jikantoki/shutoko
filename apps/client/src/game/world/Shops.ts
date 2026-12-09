@@ -7,7 +7,7 @@
  */
 import * as THREE from 'three'
 import type { RoadNetwork } from '@shutoko/shared'
-import { shopSignTexture } from './textures.ts'
+import { awningTexture, shopSignTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 
 interface Shop {
@@ -27,8 +27,17 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
   { w: 7, awning: 0x123a6e },
 ]
 
+const TILE = 700
+
 export class Shops {
   readonly group = new THREE.Group()
+  private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+
+  /** 近くのタイルだけ表示する（呼ばなければ全部表示。Game.ts から毎フレーム呼ぶ想定） */
+  update(x: number, z: number, radius: number): void {
+    const r = radius + TILE * 0.71
+    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+  }
 
   private constructor(shops: Shop[], net: RoadNetwork, terrain: Terrain | null) {
     // 道路の点を格子に入れて、一番近い道路の向きを探せるようにする
@@ -70,7 +79,8 @@ export class Shops {
       return best
     }
 
-    const byKind = new Map<number, { x: number; y: number; z: number; yaw: number }[]>()
+    type Place = { x: number; y: number; z: number; yaw: number }
+    const byTileKind = new Map<string, { tx: number; tz: number; k: number; list: Place[] }>()
     for (const shop of shops) {
       const road = nearestRoad(shop.x, shop.z)
       if (!road) continue
@@ -83,14 +93,20 @@ export class Shops {
       // 看板の向き: 道路の方向と平行（店先は道路に面する）
       const yaw = Math.atan2(-road.dz, road.dx)
       const y = terrain?.sample(x, z) ?? 0
-      let list = byKind.get(shop.k)
-      if (!list) byKind.set(shop.k, (list = []))
-      list.push({ x, y, z, yaw })
+      const tx = Math.floor(x / TILE)
+      const tz = Math.floor(z / TILE)
+      const key = `${tx}_${tz}_${shop.k}`
+      let entry = byTileKind.get(key)
+      if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, list: [] }))
+      entry.list.push({ x, y, z, yaw })
     }
 
     const signGeo = new THREE.PlaneGeometry(1, 1)
     const awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
     const glassGeo = new THREE.PlaneGeometry(1, 1)
+    const bladeGeo = new THREE.BoxGeometry(1, 1, 1)
+    const stepGeo = new THREE.BoxGeometry(1, 1, 1)
+    const stepMat = new THREE.MeshStandardMaterial({ color: 0x6a675f, roughness: 0.95 })
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x2a3d4a,
       roughness: 0.15,
@@ -103,8 +119,17 @@ export class Shops {
     const eul = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
-    for (const [k, list] of byKind) {
+    const tileGroups = new Map<string, THREE.Group>()
+    for (const { tx, tz, k, list } of byTileKind.values()) {
       const style = SHOP_STYLE[k] ?? SHOP_STYLE[3]
+      const tileKey = `${tx}_${tz}`
+      let tileGroup = tileGroups.get(tileKey)
+      if (!tileGroup) {
+        tileGroup = new THREE.Group()
+        tileGroups.set(tileKey, tileGroup)
+        this.group.add(tileGroup)
+        this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group: tileGroup })
+      }
       const signMat = new THREE.MeshStandardMaterial({
         map: shopSignTexture(k, ''),
         roughness: 0.6,
@@ -113,10 +138,13 @@ export class Shops {
         emissiveIntensity: 0.35,
         side: THREE.DoubleSide,
       })
-      const awningMat = new THREE.MeshStandardMaterial({ color: style.awning, roughness: 0.85 })
+      const awningMat = new THREE.MeshStandardMaterial({ map: awningTexture(k), roughness: 0.85 })
       const signs = new THREE.InstancedMesh(signGeo, signMat, list.length)
       const awnings = new THREE.InstancedMesh(awningGeo, awningMat, list.length)
       const glasses = new THREE.InstancedMesh(glassGeo, glassMat, list.length)
+      // 袖看板（店先の端に立つ縦看板）と入口の段差
+      const blades = new THREE.InstancedMesh(bladeGeo, signMat, list.length)
+      const steps = new THREE.InstancedMesh(stepGeo, stepMat, list.length)
       list.forEach((s, i) => {
         // 看板（高さ3.1m、幅は種類ごと）
         eul.set(0, -s.yaw + Math.PI / 2, 0)
@@ -139,11 +167,23 @@ export class Shops {
         scl.set(style.w * 0.94, 2.3, 1)
         m.compose(pos, q, scl)
         glasses.setMatrixAt(i, m)
+        // 袖看板（看板の幅方向の端。道路を走る車から見える）
+        const alongX = Math.sin(s.yaw)
+        const alongZ = -Math.cos(s.yaw)
+        pos.set(s.x + alongX * (style.w / 2 + 0.25), s.y + 3.3, s.z + alongZ * (style.w / 2 + 0.25))
+        scl.set(0.85, 1.7, 0.16)
+        m.compose(pos, q, scl)
+        blades.setMatrixAt(i, m)
+        // 入口の段差・マット
+        pos.set(s.x, s.y + 0.06, s.z)
+        scl.set(style.w * 0.7, 0.12, 1.1)
+        m.compose(pos, q, scl)
+        steps.setMatrixAt(i, m)
       })
-      for (const mesh of [signs, awnings, glasses]) {
+      for (const mesh of [signs, awnings, glasses, blades, steps]) {
         mesh.instanceMatrix.needsUpdate = true
         mesh.frustumCulled = false
-        this.group.add(mesh)
+        tileGroup.add(mesh)
       }
     }
   }
