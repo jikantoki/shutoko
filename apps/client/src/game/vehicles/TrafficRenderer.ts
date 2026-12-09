@@ -15,6 +15,7 @@ import {
   createGlassMaterial,
   createLightsMaterial,
   createWheelMaterial,
+  wheelCenterY,
   FOG_COLORS,
   HEAD_COLORS,
   leanAngle,
@@ -71,7 +72,13 @@ export class TrafficRenderer {
   /** バイクの傾きを求めるための、少し先の位置 */
   private sample2 = createSample()
   private m = new THREE.Matrix4()
+  private wm = new THREE.Matrix4()
+  private tm2 = new THREE.Matrix4()
+  private rm = new THREE.Matrix4()
   private pm = new THREE.Matrix4()
+  /** MOB ごとのタイヤの回転角（車の番号 → 角度） */
+  private wheelAngles = new Map<number, number>()
+  private lastUpdate = 0
   private q = new THREE.Quaternion()
   private e = new THREE.Euler()
   private p = new THREE.Vector3()
@@ -93,7 +100,7 @@ export class TrafficRenderer {
     VEHICLE_TYPES.forEach((_, i) => {
       const geo = buildCar(i)
       const body = new THREE.InstancedMesh(geo.body, bodyMat, CAPACITY)
-      const wheels = new THREE.InstancedMesh(geo.wheels, wheelMat, CAPACITY)
+      const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, CAPACITY * geo.wheelCenters.length)
       const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
       const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
@@ -173,6 +180,9 @@ export class TrafficRenderer {
   }
 
   update(now: number, px: number, py: number, pz: number, radius: number): void {
+    const dt = Math.min(Math.max(now - this.lastUpdate, 0), 0.1)
+    this.lastUpdate = now
+    if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
     for (const m of this.meshes) m.count = m.fogCount = 0
     this.obstacles.length = 0
     let plates = 0
@@ -219,7 +229,6 @@ export class TrafficRenderer {
       this.m.compose(this.p, this.q, this.one)
       const k = tm.count++
       tm.body.setMatrixAt(k, this.m)
-      tm.wheels.setMatrixAt(k, this.m)
       tm.glass.setMatrixAt(k, this.m)
       tm.lights.setMatrixAt(k, this.m)
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
@@ -227,11 +236,20 @@ export class TrafficRenderer {
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
       // 装備（車の番号から決まる）
       const opts = mobCarOptions(snap.id[i])
+      // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
+      const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (snap.v[i] * dt) / tm.geo.wheelRadius
+      this.wheelAngles.set(snap.id[i], angle)
+      this.rm.makeRotationZ(angle)
       // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
-      tm.wheels.setColorAt(
-        k,
-        opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white,
-      )
+      const wheelTint =
+        opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
+      tm.geo.wheelCenters.forEach((c, wi) => {
+        const idx = k * tm.geo.wheelCenters.length + wi
+        this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
+        this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
+        tm.wheels.setMatrixAt(idx, this.wm)
+        tm.wheels.setColorAt(idx, wheelTint)
+      })
       tm.rearGlass.setMatrixAt(k, this.m)
       tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
       tm.heads.setMatrixAt(k, this.m)
@@ -288,7 +306,8 @@ export class TrafficRenderer {
 
   private finish(plates: number): void {
     for (const m of this.meshes) {
-      m.body.count = m.wheels.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
+      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
+      m.wheels.count = m.count * m.geo.wheelCenters.length
       m.fog.count = m.fogCount
       for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
         im.instanceMatrix.needsUpdate = true

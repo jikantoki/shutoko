@@ -23,6 +23,7 @@ import {
   leanAngle,
   createLightsMaterial,
   createWheelMaterial,
+  createWheelMeshes,
   FOG_COLORS,
   HEAD_COLORS,
   setGlassSmoke,
@@ -70,7 +71,8 @@ export class PlayerCar {
   private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
   private body: THREE.Mesh
-  private wheels: THREE.Mesh
+  private wheels: THREE.Mesh[] = []
+  private wheelAngle = 0
   private glass: THREE.Mesh
   private lights: THREE.Mesh
   /** バックランプ（バック中だけ表示） */
@@ -112,7 +114,7 @@ export class PlayerCar {
     this.bodyMat.color.set(color)
     this.lightsMat = createLightsMaterial()
     this.body = new THREE.Mesh(this.geo.body, this.bodyMat)
-    this.wheels = new THREE.Mesh(this.geo.wheels, createWheelMaterial(opts))
+    this.wheels = createWheelMeshes(this.geo, createWheelMaterial(opts))
     this.body.castShadow = true
     this.body.receiveShadow = true
     this.glass = new THREE.Mesh(this.geo.glass, this.glassMat)
@@ -127,7 +129,7 @@ export class PlayerCar {
     this.heads = new THREE.Mesh(this.geo.heads, this.headsMat)
     this.fogMat = createLightsMaterial()
     this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
-    this.object.add(this.body, this.wheels, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
+    this.object.add(this.body, ...this.wheels, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 横に広く、手前を強く照らす配光（日本のロービームらしく）
     const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
@@ -145,7 +147,9 @@ export class PlayerCar {
     this.model = model
     this.geo = buildCarModel(model)
     this.body.geometry = this.geo.body
-    this.wheels.geometry = this.geo.wheels
+    for (const w of this.wheels) this.object.remove(w)
+    this.wheels = createWheelMeshes(this.geo, createWheelMaterial(this.opts))
+    this.object.add(...this.wheels)
     this.glass.geometry = this.geo.glass
     this.lights.geometry = this.geo.lights
     this.reverseLamp.geometry = this.geo.reverse
@@ -177,7 +181,7 @@ export class PlayerCar {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）を変える */
   setOptions(opts: CarOptions): void {
     this.opts = opts
-    this.wheels.material = createWheelMaterial(opts)
+    for (const w of this.wheels) w.material = createWheelMaterial(opts)
     setGlassSmoke(this.rearGlassMat, opts.smoke)
     this.fog.visible = opts.fog !== 'off'
     // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）
@@ -306,6 +310,9 @@ export class PlayerCar {
     this.vx = nfx * vf + nrx * vl
     this.vz = nfz * vf + nrz * vl
     this.speed = vf
+    // タイヤを転がす（前進で時計回り = z 軸まわりのマイナス回転）
+    this.wheelAngle -= (vf * dt) / this.geo.wheelRadius
+    for (const w of this.wheels) w.rotation.z = this.wheelAngle
 
     // ---- 移動と路面 ----
     const px = this.position.x, pz = this.position.z

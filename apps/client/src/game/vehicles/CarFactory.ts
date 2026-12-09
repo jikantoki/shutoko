@@ -267,8 +267,12 @@ export interface CarGeometry {
   reverse: THREE.BufferGeometry
   /** ボディ・車内（不透明） */
   body: THREE.BufferGeometry
-  /** タイヤとホイール（テクスチャで描く。素材・扁平率はマテリアル側で変える） */
-  wheels: THREE.BufferGeometry
+  /** タイヤとホイール1輪分（中心が原点。回転させるため1輪ずつ置く） */
+  wheel: THREE.BufferGeometry
+  /** 各タイヤの中心位置（x = 前後、z = 左右） */
+  wheelCenters: { x: number; z: number }[]
+  /** タイヤの半径（回転速度の計算用） */
+  wheelRadius: number
   /** ガラス（高画質では透けて見える） */
   glass: THREE.BufferGeometry
   /** 後ろのガラス（リアガラススモークで暗くする部分。ない車種は空） */
@@ -557,11 +561,11 @@ function createCar(name: ModelName): CarGeometry {
     width: W,
     reverse: reverseGeo,
     body,
-    wheels: buildWheels(
-      p.wheels.flatMap((wx) => [-1, 1].map((side) => ({ x: wx - L / 2, z: side * (W / 2 - 0.11) }))),
-      p.wheelR,
-      0.26,
+    wheel: buildWheel(p.wheelR, 0.26),
+    wheelCenters: p.wheels.flatMap((wx) =>
+      [-1, 1].map((side) => ({ x: wx - L / 2, z: side * (W / 2 - 0.11) })),
     ),
+    wheelRadius: p.wheelR,
     glass,
     rearGlass,
     lights: lightsGeo,
@@ -618,7 +622,7 @@ function createBike(): CarGeometry {
 
   // ---- タイヤ ----
   const R = 0.31
-  // タイヤは buildWheels で別に作る（テクスチャ描画）
+  // タイヤは buildWheel で別に作る（テクスチャ描画・回転する）
   // ---- 車体 ----
   for (const side of [-1, 1]) limb(1.78, R, 1.58, 1.02, 0.06, side * 0.09, METAL) // フロントフォーク
   limb(0.36, R, 0.95, 0.42, 0.08, 0, ENGINE) // スイングアーム
@@ -680,7 +684,9 @@ function createBike(): CarGeometry {
     width: 0.7,
     reverse: emptyGeometry(),
     body,
-    wheels: buildWheels([{ x: X(0.36), z: 0 }, { x: X(1.78), z: 0 }], R, 0.13),
+    wheel: buildWheel(R, 0.13),
+    wheelCenters: [{ x: X(0.36), z: 0 }, { x: X(1.78), z: 0 }],
+    wheelRadius: R,
     glass,
     rearGlass: emptyGeometry(),
     lights: lightsGeo,
@@ -949,10 +955,11 @@ export function createWheelMaterial(
 }
 
 /**
- * タイヤの形状（全輪を1つにまとめる）。
+ * タイヤ1輪の形状（中心が原点、車軸は z 方向）。
  * 横の面は64分割の円盤で、テクスチャの絵がそのまま出る。接地面は帯でつなぐ。
+ * 置く側で z 軸まわりに回すとタイヤが転がる。
  */
-function buildWheels(centers: { x: number; z: number }[], radius: number, width: number): THREE.BufferGeometry {
+function buildWheel(radius: number, width: number): THREE.BufferGeometry {
   const SEG = 64
   const pos: number[] = []
   const nor: number[] = []
@@ -966,41 +973,35 @@ function buildWheels(centers: { x: number; z: number }[], radius: number, width:
     col.push(c, c, c)
     return pos.length / 3 - 1
   }
-  for (const { x: cx, z: cz } of centers) {
-    const cy = radius + WHEEL_LIFT
-    // 両側の円盤（外側はテクスチャ、内側は暗く）
-    for (const side of [1, -1]) {
-      const z = cz + (side * width) / 2
-      const outer = cz === 0 || Math.sign(cz) === side
-      const center = push(cx, cy, z, 0, 0, side, 0.5, 0.5, outer ? 1 : 0.25)
-      const ringIdx: number[] = []
-      for (let i = 0; i <= SEG; i++) {
-        const a = (i / SEG) * Math.PI * 2
-        const px = Math.cos(a)
-        const py = Math.sin(a)
-        ringIdx.push(
-          push(cx + px * radius, cy + py * radius, z, 0, 0, side, 0.5 + px * 0.5, 0.5 + py * 0.5, outer ? 1 : 0.25),
-        )
-      }
-      for (let i = 0; i < SEG; i++) {
-        if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
-        else idx.push(center, ringIdx[i + 1], ringIdx[i])
-      }
-    }
-    // 接地面（トレッドの帯）
-    const band: number[][] = []
+  // 両側の円盤
+  for (const side of [1, -1]) {
+    const z = (side * width) / 2
+    const center = push(0, 0, z, 0, 0, side, 0.5, 0.5, 1)
+    const ringIdx: number[] = []
     for (let i = 0; i <= SEG; i++) {
       const a = (i / SEG) * Math.PI * 2
       const px = Math.cos(a)
       const py = Math.sin(a)
-      band.push([
-        push(cx + px * radius, cy + py * radius, cz - width / 2, px, py, 0, 0.5, 0.99, 0.5),
-        push(cx + px * radius, cy + py * radius, cz + width / 2, px, py, 0, 0.5, 0.99, 0.5),
-      ])
+      ringIdx.push(push(px * radius, py * radius, z, 0, 0, side, 0.5 + px * 0.5, 0.5 + py * 0.5, 1))
     }
     for (let i = 0; i < SEG; i++) {
-      idx.push(band[i][0], band[i + 1][0], band[i][1], band[i][1], band[i + 1][0], band[i + 1][1])
+      if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
+      else idx.push(center, ringIdx[i + 1], ringIdx[i])
     }
+  }
+  // 接地面（トレッドの帯）
+  const band: number[][] = []
+  for (let i = 0; i <= SEG; i++) {
+    const a = (i / SEG) * Math.PI * 2
+    const px = Math.cos(a)
+    const py = Math.sin(a)
+    band.push([
+      push(px * radius, py * radius, -width / 2, px, py, 0, 0.5, 0.99, 0.5),
+      push(px * radius, py * radius, width / 2, px, py, 0, 0.5, 0.99, 0.5),
+    ])
+  }
+  for (let i = 0; i < SEG; i++) {
+    idx.push(band[i][0], band[i + 1][0], band[i][1], band[i][1], band[i + 1][0], band[i + 1][1])
   }
   const g = new THREE.BufferGeometry()
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
@@ -1009,4 +1010,18 @@ function buildWheels(centers: { x: number; z: number }[], radius: number, width:
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
   g.setIndex(idx)
   return g
+}
+
+/** タイヤの中心の高さ（半径 + 路面の描画ぶんの浮かせ） */
+export function wheelCenterY(geo: CarGeometry): number {
+  return geo.wheelRadius + WHEEL_LIFT
+}
+
+/** タイヤ全輪分のメッシュを作る（各輪の中心に置く。rotation.z で転がる） */
+export function createWheelMeshes(geo: CarGeometry, material: THREE.Material): THREE.Mesh[] {
+  return geo.wheelCenters.map((c) => {
+    const mesh = new THREE.Mesh(geo.wheel, material)
+    mesh.position.set(c.x, wheelCenterY(geo), c.z)
+    return mesh
+  })
 }
