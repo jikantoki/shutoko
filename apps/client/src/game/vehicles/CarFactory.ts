@@ -499,10 +499,34 @@ function createCar(name: ModelName): CarGeometry {
         slit.translate(L / 2 + 0.012, p.lightY + dy, 0)
         parts.push(colorize(slit, ARCH))
       }
-      // 大きな台形の下部グリル（ハニカム）
-      const lower = new THREE.BoxGeometry(0.05, 0.34, W * 0.66)
-      lower.translate(L / 2 + 0.005, 0.47, 0)
-      parts.push(colorize(lower, ARCH))
+      // 大きな台形の下部グリル（上が広く下が狭い。ハニカムの目を小さな箱で描く）
+      const rows: [number, number][] = [[0.62, 0.74], [0.52, 0.71], [0.42, 0.67], [0.33, 0.62]]
+      for (const [ry, rw] of rows) {
+        const seg = new THREE.BoxGeometry(0.05, 0.11, W * rw)
+        seg.translate(L / 2 + 0.005, ry, 0)
+        parts.push(colorize(seg, ARCH))
+      }
+      const CELL = new THREE.Color(0.16, 0.17, 0.18)
+      for (let r = 0; r < 4; r++) {
+        const ry = 0.62 - r * 0.095
+        const half = (W * (0.74 - r * 0.04)) / 2 - 0.05
+        for (let cz = -half; cz <= half; cz += 0.085) {
+          if (Math.abs(cz) < 0.19 && ry > 0.36 && ry < 0.58) continue // ナンバーの場所
+          const cell = new THREE.BoxGeometry(0.02, 0.045, 0.055)
+          cell.translate(L / 2 + 0.035, ry, cz + (r % 2) * 0.04)
+          parts.push(colorize(cell, CELL))
+        }
+      }
+      // フォグランプまわりの黒いハウジングとバンパー下部のリップ
+      for (const side of [-1, 1]) {
+        const fogHouse = new THREE.BoxGeometry(0.06, 0.2, 0.24)
+        fogHouse.rotateY(side * -0.35)
+        fogHouse.translate(L / 2 - 0.01, 0.42, side * (W / 2 - 0.15))
+        parts.push(colorize(fogHouse, ARCH))
+      }
+      const lip = new THREE.BoxGeometry(0.1, 0.09, W * 0.94)
+      lip.translate(L / 2 - 0.03, 0.2, 0)
+      parts.push(colorize(lip, BODY))
       // ルーフスポイラー
       const spoiler = new THREE.BoxGeometry(0.34, 0.045, W * 0.82)
       spoiler.rotateZ(0.1)
@@ -531,7 +555,14 @@ function createCar(name: ModelName): CarGeometry {
   }
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
-    if (round) {
+    if (wagon) {
+      // 横に長く、フェンダーへ回り込むつり目のハウジング
+      const housing = new THREE.BoxGeometry(0.34, 0.15, 0.42)
+      housing.rotateY(side * 0.5)
+      housing.rotateZ(0.06)
+      housing.translate(L / 2 - 0.1, p.lightY + 0.02, side * (W / 2 - 0.24))
+      parts.push(colorize(housing, ARCH))
+    } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
       housing.rotateZ(Math.PI / 2)
       housing.translate(L / 2 + 0.065, p.lightY, side * (W / 2 - 0.3))
@@ -566,8 +597,8 @@ function createCar(name: ModelName): CarGeometry {
   const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
     if (wagon) {
-      // 縦型テールランプ（リアガラスの両脇）
-      box(0.06, 0.62, 0.11, -L / 2 - 0.03, 1.32, side * (W / 2 - 0.12), TAIL)
+      // 縦型テールランプ（リアガラスの両脇に埋め込む。ブレーキもここが光る）
+      box(0.14, 0.62, 0.13, -L / 2 + 0.05, 1.32, side * (W / 2 - 0.1), TAIL)
     } else if (round) {
       // 丸いテールランプ2灯
       disc(0.095, -L / 2 - 0.09, p.lightY + 0.08, side * (W / 2 - 0.24), TAIL)
@@ -577,13 +608,15 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
-  const plateY = big ? 0.75 : 0.55
+  // ハイマウントストップランプ（リアガラス上部。ブレーキでテールと一緒に光る）
+  if (wagon) box(0.1, 0.05, 0.34, -L / 2 + 0.06, 1.66, 0, TAIL)
+  const plateY = big ? 0.75 : wagon ? 0.92 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (wagon) box(0.06, 0.16, 0.11, -L / 2 - 0.035, 1.06, side * (W / 2 - 0.12), REVERSE)
+    if (wagon) box(0.14, 0.16, 0.13, -L / 2 + 0.05, 1.06, side * (W / 2 - 0.1), REVERSE)
     else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
     else box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
   }
@@ -591,7 +624,12 @@ function createCar(name: ModelName): CarGeometry {
   // ヘッドライト（白。色は描くときに付ける）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (round) {
+    if (wagon) {
+      // プロジェクター1灯＋横に伸びるライン
+      disc(0.055, L / 2 + 0.03, p.lightY + 0.01, side * (W / 2 - 0.3), WHITE)
+      box(0.05, 0.045, 0.34, L / 2 + 0.02, p.lightY + 0.07, side * (W / 2 - 0.27), WHITE)
+      box(0.05, 0.04, 0.2, L / 2 + 0.015, p.lightY - 0.05, side * (W / 2 - 0.22), WHITE)
+    } else if (round) {
       // 大きな丸目＋小さな丸いウインカー
       disc(0.13, L / 2 + 0.09, p.lightY, side * (W / 2 - 0.3), WHITE)
       disc(0.045, L / 2 + 0.085, p.lightY - 0.02, side * (W / 2 - 0.1), WHITE)
