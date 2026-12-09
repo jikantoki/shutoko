@@ -495,11 +495,11 @@ function createCar(name: ModelName): CarGeometry {
     if (wagon) {
       // ヘッドライトをつなぐメッキグリルバー
       const CHROME = new THREE.Color(0.82, 0.84, 0.86)
-      const bar = new THREE.BoxGeometry(0.05, 0.13, W * 0.62)
+      const bar = new THREE.BoxGeometry(0.05, 0.13, W * 0.34)
       bar.translate(L / 2 + 0.01, p.lightY, 0)
       parts.push(colorize(bar, CHROME))
       for (const dy of [-0.035, 0.035]) {
-        const slit = new THREE.BoxGeometry(0.055, 0.022, W * 0.6)
+        const slit = new THREE.BoxGeometry(0.055, 0.022, W * 0.32)
         slit.translate(L / 2 + 0.012, p.lightY + dy, 0)
         parts.push(colorize(slit, ARCH))
       }
@@ -521,12 +521,13 @@ function createCar(name: ModelName): CarGeometry {
           parts.push(colorize(cell, CELL))
         }
       }
-      // フォグランプまわりの黒いハウジングとバンパー下部のリップ
+      // フォグランプの消灯表示: ランプと全く同じ場所・同じ大きさの黒い丸。
+      // 点灯時はその前のレンズが光って覆う
       for (const side of [-1, 1]) {
-        const fogHouse = new THREE.BoxGeometry(0.06, 0.2, 0.24)
-        fogHouse.rotateY(side * -0.35)
-        fogHouse.translate(L / 2 - 0.01, 0.42, side * (W / 2 - 0.15))
-        parts.push(colorize(fogHouse, ARCH))
+        const fogOff = new THREE.CylinderGeometry(0.055, 0.055, 0.04, 22)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.01, 0.42, side * (W / 2 - 0.14))
+        parts.push(colorize(fogOff, ARCH))
       }
       const lip = new THREE.BoxGeometry(0.1, 0.09, W * 0.94)
       lip.translate(L / 2 - 0.03, 0.2, 0)
@@ -560,11 +561,10 @@ function createCar(name: ModelName): CarGeometry {
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
     if (wagon) {
-      // レンズの奥の暗いパネル（不透明）。ボディラインの内側に収め、
-      // 半端に見えたり消えたりしないようにする
-      const housing = new THREE.BoxGeometry(0.08, 0.17, 0.44)
-      housing.rotateY(side * 0.28)
-      housing.translate(L / 2 - 0.06, p.lightY + 0.01, side * (W / 2 - 0.27))
+      // ヘッドライトアッシー（黒い四角いパネル）。左右のライト部分だけを覆い、
+      // 真ん中のメッキバーとは被らない。レンズはこの前に置く
+      const housing = new THREE.BoxGeometry(0.06, 0.17, 0.36)
+      housing.translate(L / 2 - 0.02, p.lightY + 0.01, side * (W / 2 - 0.29))
       parts.push(colorize(housing, ARCH))
     } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
