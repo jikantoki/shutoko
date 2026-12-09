@@ -29,6 +29,8 @@ export interface QualityPreset {
   shadowMapSize: number
   /** 車の細部（ガラスの透過・MOB のナンバー） */
   carDetail: boolean
+  /** ホイールの描画とタイヤの回転（低では省略して真っ黒なタイヤだけ） */
+  wheels: boolean
   /** 車のボディに映る景色の画像の大きさ（0 = 空だけ映す）と、1フレームに撮る方向の数 */
   reflectionSize: number
   reflectionFaces: number
@@ -50,6 +52,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadows: false,
     shadowMapSize: 1024,
     carDetail: false,
+    wheels: false,
     reflectionSize: 0,
     reflectionFaces: 0,
   },
@@ -68,6 +71,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadows: false,
     shadowMapSize: 1024,
     carDetail: false,
+    wheels: true,
     reflectionSize: 64,
     reflectionFaces: 1,
   },
@@ -86,6 +90,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadows: true,
     shadowMapSize: 2048,
     carDetail: true,
+    wheels: true,
     reflectionSize: 128,
     reflectionFaces: 1,
   },

@@ -1025,3 +1025,15 @@ export function createWheelMeshes(geo: CarGeometry, material: THREE.Material): T
     return mesh
   })
 }
+
+let simpleWheelMat: THREE.MeshStandardMaterial | null = null
+/** 低画質用: ホイールの絵を省いた真っ黒なタイヤ */
+export function createSimpleWheelMaterial(): THREE.MeshStandardMaterial {
+  simpleWheelMat ??= new THREE.MeshStandardMaterial({
+    color: 0x141518,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0,
+  })
+  return simpleWheelMat
+}

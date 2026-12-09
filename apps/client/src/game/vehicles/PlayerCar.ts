@@ -23,6 +23,7 @@ import {
   leanAngle,
   createLightsMaterial,
   createWheelMaterial,
+  createSimpleWheelMaterial,
   createWheelMeshes,
   FOG_COLORS,
   HEAD_COLORS,
@@ -73,6 +74,7 @@ export class PlayerCar {
   private body: THREE.Mesh
   private wheels: THREE.Mesh[] = []
   private wheelAngle = 0
+  private wheelsEnabled = true
   private glass: THREE.Mesh
   private lights: THREE.Mesh
   /** バックランプ（バック中だけ表示） */
@@ -148,7 +150,10 @@ export class PlayerCar {
     this.geo = buildCarModel(model)
     this.body.geometry = this.geo.body
     for (const w of this.wheels) this.object.remove(w)
-    this.wheels = createWheelMeshes(this.geo, createWheelMaterial(this.opts))
+    this.wheels = createWheelMeshes(
+      this.geo,
+      this.wheelsEnabled ? createWheelMaterial(this.opts) : createSimpleWheelMaterial(),
+    )
     this.object.add(...this.wheels)
     this.glass.geometry = this.geo.glass
     this.lights.geometry = this.geo.lights
@@ -169,7 +174,8 @@ export class PlayerCar {
   private night = 0
   private lightsOverride: boolean | null = null
 
-  private get lightsOn(): boolean {
+  /** 今ライトが点いているか（ほかのプレイヤーへ同期するため公開） */
+  get lightsOn(): boolean {
     return this.lightsOverride ?? this.night > 0.3
   }
 
@@ -205,7 +211,7 @@ export class PlayerCar {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）を変える */
   setOptions(opts: CarOptions): void {
     this.opts = opts
-    for (const w of this.wheels) w.material = createWheelMaterial(opts)
+    for (const w of this.wheels) w.material = this.wheelsEnabled ? createWheelMaterial(opts) : createSimpleWheelMaterial()
     setGlassSmoke(this.rearGlassMat, opts.smoke)
     // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）
     const c = HEAD_COLORS[opts.head]
@@ -217,6 +223,15 @@ export class PlayerCar {
   private updateLampColors(): void {
     this.headsMat.color.copy(HEAD_COLORS[this.opts.head]).multiplyScalar(this.lightLevel)
     if (this.opts.fog !== 'off') this.fogMat.color.copy(FOG_COLORS[this.opts.fog]).multiplyScalar(this.lightLevel)
+  }
+
+  /** 低画質ではホイールの描画とタイヤの回転を省略する */
+  setWheelsEnabled(on: boolean): void {
+    this.wheelsEnabled = on
+    for (const w of this.wheels) {
+      w.material = on ? createWheelMaterial(this.opts) : createSimpleWheelMaterial()
+      if (!on) w.rotation.z = 0
+    }
   }
 
   setColor(color: string): void {
@@ -334,8 +349,10 @@ export class PlayerCar {
     this.vz = nfz * vf + nrz * vl
     this.speed = vf
     // タイヤを転がす（前進で時計回り = z 軸まわりのマイナス回転）
-    this.wheelAngle -= (vf * dt) / this.geo.wheelRadius
-    for (const w of this.wheels) w.rotation.z = this.wheelAngle
+    if (this.wheelsEnabled) {
+      this.wheelAngle -= (vf * dt) / this.geo.wheelRadius
+      for (const w of this.wheels) w.rotation.z = this.wheelAngle
+    }
 
     // ---- 移動と路面 ----
     const px = this.position.x, pz = this.position.z

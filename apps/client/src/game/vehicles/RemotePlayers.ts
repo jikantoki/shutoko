@@ -9,6 +9,7 @@ import {
   createGlassMaterial,
   createLightsMaterial,
   createWheelMaterial,
+  createSimpleWheelMaterial,
   createWheelMeshes,
   disposeBodyMaterial,
   FOG_COLORS,
@@ -38,7 +39,9 @@ interface Entry {
   wheelAngle: number
   glass: THREE.Mesh
   lights: THREE.Mesh
+  lightsMat: THREE.MeshBasicMaterial
   reverse: THREE.Mesh
+  reverseMat: THREE.MeshBasicMaterial
   geo: CarGeometry
   plates: THREE.Mesh[]
   plateKey: string
@@ -60,9 +63,9 @@ interface Entry {
 }
 
 export class RemotePlayers {
+  private wheelsEnabled = true
   readonly root = new THREE.Group()
   private entries = new Map<number, Entry>()
-  private lightsMat = createLightsMaterial()
   private glassMat = createGlassMaterial(false)
   private transparent = false
   /** 夜の明るさ（ヘッドライトなど） */
@@ -75,17 +78,31 @@ export class RemotePlayers {
     for (const e of this.entries.values()) setGlassTransparent(e.rearGlassMat, on)
   }
 
+  /** 低画質ではホイールの描画とタイヤの回転を省略する */
+  setWheelsEnabled(on: boolean): void {
+    this.wheelsEnabled = on
+    for (const e of this.entries.values()) {
+      for (const w of e.wheels) {
+        w.material = on ? createWheelMaterial(sanitizeCarOptions(e.target.opts)) : createSimpleWheelMaterial()
+        if (!on) w.rotation.z = 0
+      }
+    }
+  }
+
   setNight(night: number): void {
     this.level = 0.45 + 0.55 * night
-    this.lightsMat.color.setScalar(night > 0.3 ? this.level : 0.1)
     for (const e of this.entries.values()) this.applyLampColors(e)
   }
 
   private applyLampColors(e: Entry): void {
     const o = sanitizeCarOptions(e.target.opts)
-    const on = this.level > 0.45 + 0.55 * 0.3
+    // 本人の L キー切り替えを優先。届いていない（古いクライアント）場合は時刻で自動判定
+    const on = e.target.lights ?? this.level > 0.45 + 0.55 * 0.3
     e.heads.visible = on
     e.fog.visible = on && o.fog !== 'off'
+    // テールは点灯時だけ。ブレーキとバックは昼間でも明るく光る
+    e.lightsMat.color.setScalar(e.target.brake ? 1.7 : on ? this.level : 0.1)
+    e.reverseMat.color.setScalar(1)
     e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(this.level)
     if (o.fog !== 'off') e.fogMat.color.copy(FOG_COLORS[o.fog]).multiplyScalar(this.level)
   }
@@ -99,11 +116,16 @@ export class RemotePlayers {
         const geo = buildCarModel(p.model ?? 'sedan')
         const group = new THREE.Group()
         const body = new THREE.Mesh(geo.body, mat)
-        const wheels = createWheelMeshes(geo, createWheelMaterial(sanitizeCarOptions(p.opts)))
+        const wheels = createWheelMeshes(
+          geo,
+          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial(),
+        )
         const glass = new THREE.Mesh(geo.glass, this.glassMat)
         glass.renderOrder = 2
-        const lights = new THREE.Mesh(geo.lights, this.lightsMat)
-        const reverse = new THREE.Mesh(geo.reverse, this.lightsMat)
+        const lightsMat = createLightsMaterial()
+        const lights = new THREE.Mesh(geo.lights, lightsMat)
+        const reverseMat = createLightsMaterial()
+        const reverse = new THREE.Mesh(geo.reverse, reverseMat)
         reverse.visible = false
         const rearGlassMat = createGlassMaterial(this.transparent)
         const rearGlass = new THREE.Mesh(geo.rearGlass, rearGlassMat)
@@ -117,7 +139,7 @@ export class RemotePlayers {
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
-          group, mat, body, wheels, wheelAngle: 0, glass, lights, reverse, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
+          group, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
           heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, optsKey: '',
         }
         this.entries.set(p.id, e)
@@ -127,7 +149,10 @@ export class RemotePlayers {
         e.geo = buildCarModel(p.model ?? 'sedan')
         e.body.geometry = e.geo.body
         for (const w of e.wheels) e.group.remove(w)
-        e.wheels = createWheelMeshes(e.geo, createWheelMaterial(sanitizeCarOptions(p.opts)))
+        e.wheels = createWheelMeshes(
+          e.geo,
+          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial(),
+        )
         e.group.add(...e.wheels)
         e.glass.geometry = e.geo.glass
         e.lights.geometry = e.geo.lights
@@ -139,12 +164,14 @@ export class RemotePlayers {
       }
       e.reverse.visible = p.v < -0.3
       e.target = p
+      this.applyLampColors(e)
       // 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）
       const optsKey = JSON.stringify(p.opts ?? null)
       if (optsKey !== e.optsKey) {
         e.optsKey = optsKey
         setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts).smoke)
-        for (const w of e.wheels) w.material = createWheelMaterial(sanitizeCarOptions(p.opts))
+        for (const w of e.wheels)
+          w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial()
         this.applyLampColors(e)
       }
       e.seen = now
@@ -204,6 +231,8 @@ export class RemotePlayers {
         e.rearGlassMat.dispose()
         e.headsMat.dispose()
         e.fogMat.dispose()
+        e.lightsMat.dispose()
+        e.reverseMat.dispose()
         this.entries.delete(id)
         continue
       }
@@ -220,8 +249,10 @@ export class RemotePlayers {
       e.lean += (target - e.lean) * Math.min(1, dt * 6)
       e.group.rotation.set(e.lean, e.heading, 0, 'YXZ')
       // タイヤを転がす
-      e.wheelAngle -= ((t.v ?? 0) * dt) / e.geo.wheelRadius
-      for (const w of e.wheels) w.rotation.z = e.wheelAngle
+      if (this.wheelsEnabled) {
+        e.wheelAngle -= ((t.v ?? 0) * dt) / e.geo.wheelRadius
+        for (const w of e.wheels) w.rotation.z = e.wheelAngle
+      }
     }
   }
 }

@@ -253,7 +253,12 @@ wss.on('connection', (ws) => {
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
       if (![s.x, s.y, s.z, s.h, s.v].every(Number.isFinite)) return
-      Object.assign(c.player, { x: s.x, y: s.y, z: s.z, h: s.h, v: s.v })
+      Object.assign(c.player, {
+        x: s.x, y: s.y, z: s.z, h: s.h, v: s.v,
+        // 古いクライアントは省略するので、その場合は未定義のまま（受け手が時刻で自動判定）
+        lights: typeof s.lights === 'boolean' ? s.lights : undefined,
+        brake: typeof s.brake === 'boolean' ? s.brake : undefined,
+      })
       c.ghost =
         Number.isInteger(s.e) && Number.isFinite(s.s) && Number.isFinite(s.l)
           ? { edge: s.e!, s: s.s!, lanePos: s.l!, v: s.v }

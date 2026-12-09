@@ -474,6 +474,10 @@ export class Game {
     this.traffic.setHighDetail(on)
     this.player.setGlassTransparent(on)
     this.remotes.setGlassTransparent(on)
+    // 低画質ではホイールの描画とタイヤの回転を省略
+    this.traffic.setWheelsEnabled(this.quality.wheels)
+    this.player.setWheelsEnabled(this.quality.wheels)
+    this.remotes.setWheelsEnabled(this.quality.wheels)
     this.reflection?.dispose()
     this.reflection = null
     setBodyEnvMap(null)
@@ -555,7 +559,10 @@ export class Game {
     // 位置をサーバー（または Worker）に送る（10回/秒）
     if (this.time - this.lastSend > 0.1 && this.conn) {
       this.lastSend = this.time
-      const st: PlayerState = { x: p.x, y: p.y, z: p.z, h: this.player.heading, v: this.player.speed }
+      const st: PlayerState = {
+        x: p.x, y: p.y, z: p.z, h: this.player.heading, v: this.player.speed,
+        lights: this.player.lightsOn, brake: this.player.braking,
+      }
       const hit = this.player.hit
       if (hit && hit.edge.sim) {
         // 先頭の位置（車の長さの半分だけ前）と、車線の番号（小数）

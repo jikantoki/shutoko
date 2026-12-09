@@ -14,6 +14,7 @@ import {
   createBodyMaterial,
   createGlassMaterial,
   createLightsMaterial,
+  createSimpleWheelMaterial,
   createWheelMaterial,
   wheelCenterY,
   FOG_COLORS,
@@ -78,6 +79,8 @@ export class TrafficRenderer {
   private pm = new THREE.Matrix4()
   /** MOB ごとのタイヤの回転角（車の番号 → 角度） */
   private wheelAngles = new Map<number, number>()
+  private wheelsEnabled = true
+  private wheelMat: THREE.Material
   private lastUpdate = 0
   private q = new THREE.Quaternion()
   private e = new THREE.Euler()
@@ -95,6 +98,7 @@ export class TrafficRenderer {
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
     const wheelMat = createWheelMaterial({ wheelAspect: 55, wheelMaterial: 'aluminum', wheelColor: 'silver' })
+    this.wheelMat = wheelMat
     this.lightsMat = createLightsMaterial()
     this.glassMat = createGlassMaterial(false)
     this.rearGlassMat = createGlassMaterial(false)
@@ -164,6 +168,12 @@ export class TrafficRenderer {
     setGlassTransparent(this.glassMat, on)
     setGlassTransparent(this.rearGlassMat, on)
     this.plates.visible = on
+  }
+
+  /** 低画質ではホイールの描画とタイヤの回転を省略する */
+  setWheelsEnabled(on: boolean): void {
+    this.wheelsEnabled = on
+    for (const m of this.meshes) m.wheels.material = on ? this.wheelMat : createSimpleWheelMaterial()
   }
 
   /** 夜はライトを明るく、昼は控えめに */
@@ -246,9 +256,13 @@ export class TrafficRenderer {
       // 装備（車の番号から決まる）
       const opts = mobCarOptions(snap.id[i])
       // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
-      const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (snap.v[i] * dt) / tm.geo.wheelRadius
-      this.wheelAngles.set(snap.id[i], angle)
-      this.rm.makeRotationZ(angle)
+      if (this.wheelsEnabled) {
+        const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (snap.v[i] * dt) / tm.geo.wheelRadius
+        this.wheelAngles.set(snap.id[i], angle)
+        this.rm.makeRotationZ(angle)
+      } else {
+        this.rm.identity()
+      }
       // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
       const wheelTint =
         opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white

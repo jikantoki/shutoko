@@ -13,6 +13,10 @@ export interface PlayerState {
   h: number
   /** 速度（m/s） */
   v: number
+  /** ライト（ヘッド・フォグ・テール）が点いているか。L キーの手動切り替えも含む。古いクライアントは省略 */
+  lights?: boolean
+  /** ブレーキを踏んでいるか。古いクライアントは省略 */
+  brake?: boolean
   /** 走っている高速道路のエッジ・先頭の位置・車線（MOB に避けてもらうため。道路外なら省略） */
   e?: number
   s?: number
