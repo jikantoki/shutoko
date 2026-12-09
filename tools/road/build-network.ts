@@ -477,7 +477,7 @@ if (flags.terrain && !existsSync(flags.terrain)) {
   const r = solveHeights(edges, infos, ground, decks)
   terrainMark = { source: ground.source, hash: ground.hash }
   console.log(
-    `高さ: 点 ${r.points} 個 / PLATEAU の橋に合わせた点 ${r.deckPoints} 個 / 立体交差 ${r.crossings} か所（高さが 0.5m 以上足りないまま ${r.unresolved} か所、最大 ${r.worst.toFixed(1)}m）`,
+    `高さ: 点 ${r.points} 個 / PLATEAU の橋に合わせた点 ${r.deckPoints} 個 / 立体交差 ${r.crossings} か所・横に重なった所 ${r.overlaps} か所（高さが 0.5m 以上足りないまま ${r.unresolved} か所、最大 ${r.worst.toFixed(1)}m）`,
   )
 }
 

@@ -12,7 +12,8 @@
  *   3. なめらか … となりの点との高さの差を小さくする（道路のつなぎ目で段差ができない）
  *   さらに、立体交差（交差点でつながっていないのに平面上で交わる2本の道路）では、
  *   上を通る道路が下の道路より 6m（首都高どうしは 6.5m）以上高くなるように持ち上げる
- *   （下がトンネルなら、トンネルの方を下げる）。
+ *   （下がトンネルなら、トンネルの方を下げる）。並んで走る首都高の高架が横に重なっている所も同じように離す。
+ *   最後に、それでも足りない所をなめらかなこぶで直接直す（足りない所を残さない）。
  *
  * 結果は標高そのもの（地形を足した後の高さ）なので、ゲームは読み込み時に地形を足さない
  * （network.json の terrain に、使った標高データの名前とハッシュを書いておく）。
@@ -173,7 +174,7 @@ export function solveHeights(
   infos: HeightInfo[],
   ground: Ground,
   decks: Decks | null,
-): { points: number; deckPoints: number; crossings: number; unresolved: number; worst: number } {
+): { points: number; deckPoints: number; crossings: number; overlaps: number; unresolved: number; worst: number } {
   // ---- 点に番号を付ける（道路の端はノードで共有） ----
   const nodeVid = new Map<number, number>()
   const vids: Int32Array[] = []
@@ -352,9 +353,23 @@ export function solveHeights(
     }
     return above.size
   }
+  // 一般道が「高い橋の上」を走っているか（レインボーブリッジの下層のように、床版の一番低い段でも地面から
+  // 15m 以上ある所がほとんど）。そうでない一般道（川の橋など）は、首都高の高架の下にあっても上下の順の段は使わず、
+  // 目安の近く（−3m〜＋6m）の床版にだけ合わせる（高架の桁の上面などに乗らないように）
+  const tallFor = (ei: number): boolean => {
+    const e = edges[ei]
+    const lows: number[] = []
+    lvAt[ei].forEach((lv, i) => {
+      if (lv) lows.push(lv[0] - sampleGrid(ground, ground.raw, e.pts[i * 3], e.pts[i * 3 + 2]))
+    })
+    if (!lows.length) return false
+    lows.sort((a, b) => a - b)
+    return lows[lows.length >> 1] > 15
+  }
   edges.forEach((e, ei) => {
     if (!onDeck[ei]) return
     const n = e.pts.length / 3
+    const stacked = big(ei) && (e.kind === 'motorway' || tallFor(ei))
     let prev = NaN
     let lastS = -1e9
     let s = 0
@@ -366,11 +381,12 @@ export function solveHeights(
       let pick = NaN
       if (Number.isNaN(prev)) {
         const t = estT[ei][i]
+        const lo = e.kind === 'motorway' || stacked ? t - 14 : t - 3
+        const hi = e.kind === 'motorway' || stacked ? t + 14 : t + 6
         let near = NaN
-        for (const h of lv) if (Math.abs(h - t) < 14 && (Number.isNaN(near) || Math.abs(h - t) < Math.abs(near - t))) near = h
-        const r = big(ei) ? rankAt(ei, i) : 0
+        for (const h of lv) if (h > lo && h < hi && (Number.isNaN(near) || Math.abs(h - t) < Math.abs(near - t))) near = h
         const tr = tiers(Float32Array.from(lv), -Infinity).reverse()
-        if (big(ei) && tr.length) pick = tr[Math.min(r, tr.length - 1)]
+        if (stacked && tr.length) pick = tr[Math.min(rankAt(ei, i), tr.length - 1)]
         else pick = near
       } else {
         let near = NaN
@@ -396,6 +412,33 @@ export function solveHeights(
   const h = new Float64Array(V)
   for (let v = 0; v < V; v++) h[v] = w[v] > 0 ? tw[v] / w[v] : 0
 
+  /** 点 va から道路網をたどって limit m 以内に点 vb があるか */
+  const gdist = new Float64Array(V).fill(Infinity)
+  const graphNear = (va: number, vb: number, limit: number): boolean => {
+    const visited: number[] = [va]
+    const queue: number[] = [va]
+    gdist[va] = 0
+    let found = false
+    while (queue.length && !found) {
+      let bi = 0
+      for (let k = 1; k < queue.length; k++) if (gdist[queue[k]] < gdist[queue[bi]]) bi = k
+      const v = queue[bi]
+      queue[bi] = queue[queue.length - 1]
+      queue.pop()
+      if (v === vb) found = true
+      for (let j = off[v]; j < off[v + 1] && !found; j++) {
+        const u = nb[j]
+        const d = gdist[v] + STIFF / nk[j]
+        if (d < gdist[u] && d <= limit) {
+          if (gdist[u] === Infinity) visited.push(u)
+          gdist[u] = d
+          queue.push(u)
+        }
+      }
+    }
+    for (const v of visited) gdist[v] = Infinity
+    return found
+  }
   // ---- 立体交差を探す ----
   interface Cross {
     ua: number; ub: number; ut: number
@@ -403,12 +446,19 @@ export function solveHeights(
     gap: number
     /** true = 上の道路を持ち上げる、false = 下の道路を下げる */
     raiseUpper: boolean
+    /** ログ用: 上・下の道路の番号と場所 */
+    ue: number
+    le: number
+    x: number
+    z: number
   }
   const crosses: Cross[] = []
+  /** 2本の道路の上下（キー = 小さい番号_大きい番号、値 = 上の道路の番号）。同じ2本はどこでも同じ上下にする */
+  const pairUpper = new Map<string, number>()
+  const CELL = 40
+  const grid = new Map<number, number[]>()
+  const segs: [number, number][] = [] // [edge, i]
   {
-    const CELL = 40
-    const grid = new Map<number, number[]>()
-    const segs: [number, number][] = [] // [edge, i]
     edges.forEach((e, ei) => {
       const n = e.pts.length / 3
       for (let i = 0; i + 1 < n; i++) {
@@ -450,12 +500,20 @@ export function solveHeights(
           const key = list[p] < list[q] ? `${list[p]}_${list[q]}` : `${list[q]}_${list[p]}`
           if (seen.has(key)) continue
           seen.add(key)
+          // 道路網をたどって 150m 以内でつながっている2本は、合流・分岐の線が斜めに交わっているだけ（立体交差ではない）
+          if (graphNear(vids[ea][ia], vids[eb][ib], 150)) continue
           const lvA = stackScore(A, infos[ea]), lvB = stackScore(B, infos[eb])
           if (lvA === lvB) {
             // 同じ高さの順位: 首都高どうし（平面交差はありえない）だけ、今の高さの高い方を上にする
             if (!(A.kind === 'motorway' && B.kind === 'motorway')) continue
           }
-          const upper = lvA > lvB || (lvA === lvB && (h[vids[ea][ia]] + h[vids[ea][ia + 1]]) >= (h[vids[eb][ib]] + h[vids[eb][ib + 1]])) ? 'a' : 'b'
+          const pk = ea < eb ? `${ea}_${eb}` : `${eb}_${ea}`
+          let up = pairUpper.get(pk)
+          if (up === undefined) {
+            up = lvA > lvB || (lvA === lvB && (h[vids[ea][ia]] + h[vids[ea][ia + 1]]) >= (h[vids[eb][ib]] + h[vids[eb][ib + 1]])) ? ea : eb
+            pairUpper.set(pk, up)
+          }
+          const upper = up === ea ? 'a' : 'b'
           const U = upper === 'a' ? { e: A, ei: ea, i: ia, t: ta, s: sa } : { e: B, ei: eb, i: ib, t: tb, s: sb }
           const L = upper === 'a' ? { e: B, ei: eb, i: ib, t: tb, s: sb } : { e: A, ei: ea, i: ia, t: ta, s: sa }
           // 動かせるのは構造物（高架・橋・トンネル）だけ。地面の一般道は動かさない。
@@ -483,20 +541,125 @@ export function solveHeights(
             la: vids[L.ei][L.i], lb: vids[L.ei][L.i + 1], lt: L.t,
             gap,
             raiseUpper,
+            ue: U.ei,
+            le: L.ei,
+            x: ax0 + dax * ta,
+            z: az0 + daz * ta,
           })
         }
       }
     }
   }
 
+  // ---- 横に重なっている首都高（並んで走る2本の高架の路面が、平面上で重なっている所） ----
+  // 交わる角度が小さいので立体交差としては見つからないが、高さが近いと壁や床版がぶつかる
+  // （箱崎JCT 付近の9号深川線など）。次の条件をすべて満たす所に、上下 6.5m の条件を足す:
+  //   - どちらも首都高の高架（一般道の地下道と地上の車線が並ぶような所は除く）
+  //   - ほぼ平行（25度以内）で、壁まで含めて横に 1m 以上重なっている（壁どうしが触れるだけの所は除く）
+  //   - 直している途中の高さで、高さの差が 1.2m〜6.5m（1.2m 以下は同じ高さで並んでいる道路とみなす）。
+  //     高さは直している間に変わるので、何回か調べ直して見つかったものを足していく
+  //   - 分岐・合流のそばではない（道路網をたどって 300m 以内でつながっている2本は、これから合流する・
+  //     分かれたばかりの道路なので、同じ高さに近づいていくのが正しい）
+  let overlaps = 0
+  const findOverlaps = (): Cross[] => {
+    const found: Cross[] = []
+    const seen = new Set<string>()
+    /** 2本の組ごとの候補（上下を決めるのは全部集めてから） */
+    const cand = new Map<string, { ea: number; ia: number; eb: number; ib: number; tb: number; d: number; mx: number; mz: number }[]>()
+    for (const list of grid.values()) {
+      for (let p = 0; p < list.length; p++) {
+        for (let q = p + 1; q < list.length; q++) {
+          const [ea, ia] = segs[list[p]]
+          const [eb, ib] = segs[list[q]]
+          if (ea === eb) continue
+          const A = edges[ea], B = edges[eb]
+          if (A.kind !== 'motorway' || B.kind !== 'motorway' || A.tunnel || B.tunnel) continue
+          const sa = isStructureEdge(A, infos[ea]), sb = isStructureEdge(B, infos[eb])
+          if (!sa && !sb) continue
+          // ほぼ平行か
+          {
+            const ax = A.pts[ia * 3 + 3] - A.pts[ia * 3], az = A.pts[ia * 3 + 5] - A.pts[ia * 3 + 2]
+            const bx = B.pts[ib * 3 + 3] - B.pts[ib * 3], bz = B.pts[ib * 3 + 5] - B.pts[ib * 3 + 2]
+            const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz)
+            if (la < 1e-3 || lb < 1e-3) continue
+            if (Math.abs(ax * bx + az * bz) / (la * lb) < Math.cos((25 * Math.PI) / 180)) continue
+          }
+          // A の区間の中点から B の区間までの距離
+          const mx = (A.pts[ia * 3] + A.pts[ia * 3 + 3]) / 2, mz = (A.pts[ia * 3 + 2] + A.pts[ia * 3 + 5]) / 2
+          const bx0 = B.pts[ib * 3], bz0 = B.pts[ib * 3 + 2]
+          const dbx = B.pts[ib * 3 + 3] - bx0, dbz = B.pts[ib * 3 + 5] - bz0
+          const l2 = dbx * dbx + dbz * dbz
+          if (l2 < 1e-6) continue
+          const tb = Math.max(0, Math.min(1, ((mx - bx0) * dbx + (mz - bz0) * dbz) / l2))
+          const d = Math.hypot(mx - (bx0 + dbx * tb), mz - (bz0 + dbz * tb))
+          if (d > (A.width + B.width) / 2 + 2 * 0.3 - 1.0) continue
+          const key = ea < eb ? `${ea}_${eb}` : `${eb}_${ea}`
+          // 同じ2本の組は、30m ごとに1つ
+          const k2 = `${key}_${Math.round(mx / 30)}_${Math.round(mz / 30)}`
+          if (seen.has(k2)) continue
+          if (graphNear(vids[ea][ia], vids[eb][ib], 300)) {
+            seen.add(k2)
+            continue
+          }
+          // どちらも PLATEAU の床版に合わせた所（実測で並んでいる）は、データの線の幅が重なっているだけなので除く
+          const pinned = (v: number) => w[v] >= 3
+          if ((pinned(vids[ea][ia]) || pinned(vids[ea][ia + 1])) && (pinned(vids[eb][ib]) || pinned(vids[eb][ib + 1]))) continue
+          seen.add(k2)
+          const ha = (h[vids[ea][ia]] + h[vids[ea][ia + 1]]) / 2
+          const hb = h[vids[eb][ib]] * (1 - tb) + h[vids[eb][ib + 1]] * tb
+          const l = cand.get(key) ?? cand.set(key, []).get(key)!
+          l.push({ ea, ia, eb, ib, tb, d: ha - hb, mx, mz })
+        }
+      }
+    }
+    const GAP = 6.5
+    for (const [key, list] of cand) {
+      // 上下は、立体交差で決めた順があればそれ。なければ重なっている所の高さの順だが、
+      // 場所によって上下が入れ替わる2本（重なったまま高さが入れ替わる）は、高さを合わせて並べる所なので除く
+      const fixed = pairUpper.get(key)
+      const ea0 = list[0].ea
+      let aUp: boolean
+      if (fixed !== undefined) aUp = fixed === ea0
+      else {
+        const pos = list.filter((c) => c.d > 0.3).length
+        const neg = list.filter((c) => c.d < -0.3).length
+        if (pos && neg) continue
+        aUp = pos > 0
+      }
+      for (const c of list) {
+        const dd = aUp ? c.d : -c.d
+        if (Math.abs(dd) <= 1.2 || dd >= GAP) continue
+        const A = edges[c.ea], B = edges[c.eb]
+        const sa = isStructureEdge(A, infos[c.ea]), sb = isStructureEdge(B, infos[c.eb])
+        const U = aUp ? { ei: c.ea, i: c.ia, t: 0.5, s: sa, e: A } : { ei: c.eb, i: c.ib, t: c.tb, s: sb, e: B }
+        const L = aUp ? { ei: c.eb, i: c.ib, t: c.tb, s: sb, e: B } : { ei: c.ea, i: c.ia, t: 0.5, s: sa, e: A }
+        found.push({
+          ua: vids[U.ei][U.i], ub: vids[U.ei][U.i + 1], ut: U.t,
+          la: vids[L.ei][L.i], lb: vids[L.ei][L.i + 1], lt: L.t,
+          gap: GAP,
+          raiseUpper: U.s && !U.e.tunnel,
+          ue: U.ei, le: L.ei, x: c.mx, z: c.mz,
+        })
+      }
+    }
+    return found
+  }
+
   // ---- 少しずつ直す（ガウス・ザイデル法＋立体交差の条件） ----
-  // 立体交差で足りない高さは「目安の持ち上げ」として足していく（なめらかさで前後へ広がる）
-  const lift = new Float64Array(V)
+  // 立体交差で足りない高さは「目安の持ち上げ（上の道路）・押し下げ（下の道路）」として足していく
+  // （なめらかさで前後へ広がる）。足りない分は、動かしやすい方（目安に合わせる力が弱い方）を多めに動かす。
+  // もとの方針（上を持ち上げる／下を下げる）の側を4倍動かしやすくする。
+  // 地面の一般道や PLATEAU の床版に合わせた点（合わせる力が強い点）は、上下 1.5m までしか動かさない
+  const liftUp = new Float64Array(V)
+  const liftDown = new Float64Array(V)
+  const CAP = 1.5
+  /** どの点も、目安から 15m を超えては動かさない（条件どうしが食い違っていても、高さが限りなく上がらないように） */
+  const MAX_LIFT = 15
   let unresolved = 0
-  const ITER = 800
+  const ITER = 1000
   for (let it = 0; it < ITER; it++) {
     for (let v = 0; v < V; v++) {
-      let s = (w[v] > 0 ? tw[v] / w[v] + lift[v] : h[v]) * w[v]
+      let s = (w[v] > 0 ? tw[v] / w[v] + liftUp[v] + liftDown[v] : h[v]) * w[v]
       let k = w[v]
       for (let j = off[v]; j < off[v + 1]; j++) {
         s += nk[j] * h[nb[j]]
@@ -508,23 +671,102 @@ export function solveHeights(
       for (const c of crosses) {
         const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
         const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
-        // 足りなければ持ち上げ（下げ）、余っていれば持ち上げすぎた分を少し戻す（行き過ぎを防ぐ）
+        // 足りなければ持ち上げ（下げ）、余っていれば動かしすぎた分を少し戻す（行き過ぎを防ぐ）
         const short = hl + c.gap - hu
         const step = short > 0.05 ? short * 0.3 : short < -0.3 ? short * 0.3 : 0
         if (step === 0) continue
-        if (c.raiseUpper) {
-          for (const v of [c.ua, c.ub]) lift[v] = Math.max(0, lift[v] + step)
-        } else {
-          for (const v of [c.la, c.lb]) lift[v] = Math.min(0, lift[v] - step)
+        const mu = (c.raiseUpper ? 4 : 1) / (w[c.ua] + w[c.ub] + 0.1)
+        const ml = (c.raiseUpper ? 1 : 4) / (w[c.la] + w[c.lb] + 0.1)
+        const fu = mu / (mu + ml)
+        for (const v of [c.ua, c.ub]) {
+          liftUp[v] = Math.min(w[v] >= 1 ? CAP : MAX_LIFT, Math.max(0, liftUp[v] + step * fu))
+        }
+        for (const v of [c.la, c.lb]) {
+          liftDown[v] = Math.max(w[v] >= 1 ? -CAP : -MAX_LIFT, Math.min(0, liftDown[v] - step * (1 - fu)))
         }
       }
     }
   }
+  // ---- 仕上げ: まだ高さが足りない所を、なめらかなこぶ（くぼみ）で直接直す ----
+  // 上の道路（または下の道路）を、交差する点を頂点に、道路に沿って前後 100m かけて 0 に戻る形で持ち上げる（下げる）。
+  // つながっている先の道路にも同じように広がるので段差はできない。こぶで別の交差が足りなくなることがあるので6回くり返す
+  const BUMP = 100
+  const smoothstep = (t: number) => {
+    const x = Math.min(1, Math.max(0, t))
+    return x * x * (3 - 2 * x)
+  }
+  const dist = new Float64Array(V).fill(Infinity)
+  const touched: number[] = []
+  /** 仕上げで動かした量（点ごと。12m を超えては動かさない） */
+  const moved = new Float64Array(V)
+  const MAX_BUMP = 12
+  const bump = (seeds: number[], amount: number) => {
+    // 道路網の上で、種の点からの距離（BUMP 以内）を求める（ダイクストラ法を簡単にしたもの）
+    const queue: number[] = []
+    for (const v of seeds) {
+      dist[v] = 0
+      touched.push(v)
+      queue.push(v)
+    }
+    while (queue.length) {
+      // 距離の小さい順に取り出す（数が少ないので単純な探し方で十分）
+      let bi = 0
+      for (let k = 1; k < queue.length; k++) if (dist[queue[k]] < dist[queue[bi]]) bi = k
+      const v = queue[bi]
+      queue[bi] = queue[queue.length - 1]
+      queue.pop()
+      for (let j = off[v]; j < off[v + 1]; j++) {
+        const u = nb[j]
+        const d = dist[v] + STIFF / nk[j]
+        if (d < dist[u] && d < BUMP) {
+          if (dist[u] === Infinity) touched.push(u)
+          dist[u] = d
+          queue.push(u)
+        }
+      }
+    }
+    // 一番動かす点が上限を超えないように、量を減らす
+    let lim = Math.abs(amount)
+    for (const v of seeds) lim = Math.min(lim, Math.max(0, MAX_BUMP - Math.abs(moved[v])))
+    const a = Math.sign(amount) * lim
+    for (const v of touched) {
+      const d = a * (1 - smoothstep(dist[v] / BUMP))
+      h[v] += d
+      moved[v] += d
+      dist[v] = Infinity
+    }
+    touched.length = 0
+  }
+  const finalOverlaps: Cross[] = []
+  for (let round = 0; round < 6; round++) {
+    const ov = findOverlaps()
+    if (round === 0) overlaps = ov.length
+    if (round === 5) finalOverlaps.push(...ov)
+    for (const c of [...crosses, ...ov]) {
+      const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
+      const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
+      const short = hl + c.gap - hu
+      if (short <= 0) continue
+      if (c.raiseUpper) bump([c.ua, c.ub], short + 0.3)
+      else bump([c.la, c.lb], -(short + 0.3))
+    }
+  }
+
   let worst = 0
-  for (const c of crosses) {
+  for (const c of [...crosses, ...finalOverlaps]) {
     const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
     const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
-    if (hu - hl < c.gap - 0.5) unresolved++
+    if (hu - hl < c.gap - 0.5) {
+      unresolved++
+      if (process.env.DEBUG_HEIGHTS) {
+        const U = edges[c.ue], L = edges[c.le]
+        console.log(
+          `  足りない立体交差: 上 ${c.ue} ${U.kind} ${U.name ?? ''} ${hu.toFixed(1)}m / 下 ${c.le} ${L.kind} ${L.name ?? ''} ${hl.toFixed(1)}m ` +
+            `必要 ${c.gap.toFixed(1)}m（${c.x.toFixed(0)}, ${c.z.toFixed(0)}）${c.raiseUpper ? '上を持ち上げ' : '下を下げる'} ` +
+            `上の重み ${(w[c.ua] + w[c.ub]).toFixed(2)} 下の重み ${(w[c.la] + w[c.lb]).toFixed(2)}`,
+        )
+      }
+    }
     worst = Math.max(worst, c.gap - (hu - hl))
   }
   // ---- 書き戻す ----
@@ -532,5 +774,5 @@ export function solveHeights(
     const ids = vids[ei]
     for (let i = 0; i < ids.length; i++) e.pts[i * 3 + 1] = Math.round(h[ids[i]] * 100) / 100
   })
-  return { points: V, deckPoints, crossings: crosses.length, unresolved, worst }
+  return { points: V, deckPoints, crossings: crosses.length, overlaps, unresolved, worst }
 }
