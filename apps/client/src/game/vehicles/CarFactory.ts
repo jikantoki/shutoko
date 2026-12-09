@@ -123,10 +123,10 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   'kei-wagon': {
     parts: [
       // 下半分: 短いノーズ、ほぼ垂直のリア、ベルトラインは前下がり
-      { pts: [[0.04, 0.3], [3.3, 0.3], [3.4, 0.42], [3.4, 0.72], [3.34, 0.9], [3.05, 1.0], [2.2, 1.04], [0.3, 1.06], [0.06, 1.0], [0.02, 0.62]], width: 1, color: BODY },
+      { pts: [[0.1, 0.3], [3.24, 0.3], [3.37, 0.38], [3.4, 0.55], [3.38, 0.74], [3.3, 0.9], [3.08, 0.99], [2.2, 1.04], [0.34, 1.06], [0.12, 1.02], [0.04, 0.88], [0.03, 0.55], [0.05, 0.38]], width: 1, color: BODY },
       // ガラス: 大きなフロントガラス、後ろまで続くサイドガラス
-      { pts: [[0.1, 1.05], [3.02, 1.0], [2.42, 1.66], [0.18, 1.68]], width: 0.9, color: GLASS },
-      { pts: [[0.16, 1.65], [2.42, 1.64], [2.38, 1.735], [0.2, 1.735]], width: 0.88, color: BODY },
+      { pts: [[0.14, 1.05], [2.98, 1.0], [2.72, 1.32], [2.48, 1.6], [2.34, 1.67], [0.3, 1.68], [0.16, 1.62]], width: 0.9, color: GLASS },
+      { pts: [[0.22, 1.65], [2.36, 1.64], [2.42, 1.69], [2.34, 1.735], [0.3, 1.735], [0.2, 1.7]], width: 0.88, color: BODY },
       { pts: [[0.02, 0.24], [3.36, 0.24], [3.38, 0.38], [0.02, 0.38]], width: 1.01, color: DARK },
     ],
     wheels: [0.55, 2.95],
@@ -340,6 +340,8 @@ function clipX(pts: Pt[], split: number, rear: boolean): Pt[] {
   return out
 }
 const TAIL = new THREE.Color(0.95, 0.008, 0.006)
+/** スモークテール（不点灯時はほぼ黒でガラスに溶け込み、ブレーキで赤く光る） */
+const TAIL_SMOKE = new THREE.Color(0.42, 0.012, 0.01)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
 const REVERSE = new THREE.Color(2.2, 2.2, 2.1)
 
@@ -373,7 +375,7 @@ function createCar(name: ModelName): CarGeometry {
   // 後ろのガラス（Bピラーより後ろ）を分ける。バス・トラックは分けない
   const round = name.endsWith('-round')
   const wagon = name === 'kei-wagon' // 軽スーパーハイトワゴン（パレットSW風）
-  const bevel = round ? 0.09 : 0.04
+  const bevel = round ? 0.09 : wagon ? 0.07 : 0.04
   const rearShare = name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
   for (const part of p.parts) {
     if (part.color === GLASS && rearShare > 0) {
@@ -556,12 +558,13 @@ function createCar(name: ModelName): CarGeometry {
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
     if (wagon) {
-      // 横に長く、フェンダーへ回り込むつり目のハウジング
-      const housing = new THREE.BoxGeometry(0.34, 0.15, 0.42)
+      // 横に長くフェンダーへ回り込むつり目。レンズカバーは半透明ガラス素材で、
+      // ボディラインからはみ出さず、レンズ（発光部）はその前に出す
+      const housing = new THREE.BoxGeometry(0.3, 0.15, 0.42)
       housing.rotateY(side * 0.5)
       housing.rotateZ(0.06)
-      housing.translate(L / 2 - 0.1, p.lightY + 0.02, side * (W / 2 - 0.24))
-      parts.push(colorize(housing, ARCH))
+      housing.translate(L / 2 - 0.2, p.lightY + 0.02, side * (W / 2 - 0.26))
+      glassParts.push(colorize(housing, GLASS))
     } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
       housing.rotateZ(Math.PI / 2)
@@ -598,7 +601,7 @@ function createCar(name: ModelName): CarGeometry {
   for (const side of [-1, 1]) {
     if (wagon) {
       // 縦型テールランプ（リアガラスの両脇に埋め込む。ブレーキもここが光る）
-      box(0.14, 0.62, 0.13, -L / 2 + 0.05, 1.32, side * (W / 2 - 0.1), TAIL)
+      box(0.12, 0.62, 0.13, -L / 2 + 0.09, 1.32, side * (W / 2 - 0.1), TAIL_SMOKE)
     } else if (round) {
       // 丸いテールランプ2灯
       disc(0.095, -L / 2 - 0.09, p.lightY + 0.08, side * (W / 2 - 0.24), TAIL)
@@ -609,14 +612,14 @@ function createCar(name: ModelName): CarGeometry {
   }
   if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   // ハイマウントストップランプ（リアガラス上部。ブレーキでテールと一緒に光る）
-  if (wagon) box(0.1, 0.05, 0.34, -L / 2 + 0.06, 1.66, 0, TAIL)
+  if (wagon) box(0.1, 0.05, 0.34, -L / 2 + 0.1, 1.66, 0, TAIL_SMOKE)
   const plateY = big ? 0.75 : wagon ? 0.92 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (wagon) box(0.14, 0.16, 0.13, -L / 2 + 0.05, 1.06, side * (W / 2 - 0.1), REVERSE)
+    if (wagon) box(0.12, 0.16, 0.13, -L / 2 + 0.09, 1.06, side * (W / 2 - 0.1), REVERSE)
     else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
     else box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
   }
