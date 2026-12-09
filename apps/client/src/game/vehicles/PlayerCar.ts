@@ -398,11 +398,18 @@ export class PlayerCar {
     this.collideWalls()
     this.crashed = Math.max(0, this.crashed - dt)
 
-    // 見た目用の傾き（前後の路面の高さの差）
-    const ahead = this.index.query(this.position.x + nfx * 1.4, this.position.z + nfz * 1.4, this.position.y, 1.5)
-    const behind = this.index.query(this.position.x - nfx * 1.4, this.position.z - nfz * 1.4, this.position.y, 1.5)
-    const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 2.8) : 0
-    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 8)
+    // 見た目用の傾き（前後の路面の高さの差）。
+    // 高さも前後輪の平均に合わせ、路面の折れ目（区間ごとの勾配変化）で跳ねないようにする
+    const ahead = this.index.query(this.position.x + nfx * 2.0, this.position.z + nfz * 2.0, this.position.y, 1.5)
+    const behind = this.index.query(this.position.x - nfx * 2.0, this.position.z - nfz * 2.0, this.position.y, 1.5)
+    if (ahead && behind && this.hit) {
+      const avgY = (ahead.y + behind.y) / 2
+      if (Math.abs(avgY - this.position.y) < 0.45) {
+        this.position.y += (avgY - this.position.y) * Math.min(1, dt * 18)
+      }
+    }
+    const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 4.0) : 0
+    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 10)
     // 車は外側に少し沈む。バイクは内側へ大きく傾ける（yawRate はプラスが左曲がり）
     const targetRoll = this.geo.leans
       ? leanAngle(vf, -yawRate)
@@ -414,11 +421,11 @@ export class PlayerCar {
 
   private followGround(groundY: number, dt: number): void {
     const y = this.position.y
-    if (groundY >= y - 0.05) {
+    if (groundY >= y - 0.6) {
+      // 路面に張り付く（下り坂でも浮かない。大きな段差だけ重力で落ちる）
       this.position.y = groundY
       this.vy = 0
     } else {
-      // 下り坂・段差では重力で落ちる
       this.vy -= GRAVITY * dt
       this.position.y = Math.max(groundY, y + this.vy * dt)
       if (this.position.y === groundY) this.vy = 0
