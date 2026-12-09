@@ -38,7 +38,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 # 取り出す範囲（南, 西, 北, 東）。水面・鉄道と同じ範囲
-BBOX = (35.595, 139.695, 35.725, 139.835)
+BBOX = (35.595, 139.655, 35.755, 139.835)
 # グリッド間隔（m）
 SPACING = 20.0
 # 標高タイルのズームレベル（DEM5A は最大15）

@@ -18,7 +18,7 @@ import sys
 import zipfile
 
 # 取り出す範囲（南, 西, 北, 東）。tools/osm/extract_osm.py と同じにする
-BBOX = (35.625, 139.715, 35.715, 139.805)
+BBOX = (35.600, 139.660, 35.750, 139.805)
 
 
 def inside(row, ix):

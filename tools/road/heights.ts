@@ -366,6 +366,8 @@ export function solveHeights(
     lows.sort((a, b) => a - b)
     return lows[lows.length >> 1] > 15
   }
+  const baseT = estT.map((a) => a.slice())
+  const baseW = estW.map((a) => a.slice())
   edges.forEach((e, ei) => {
     if (!onDeck[ei]) return
     const n = e.pts.length / 3
@@ -401,6 +403,60 @@ export function solveHeights(
       deckPoints++
     }
   })
+  // ---- 上下に重なっている首都高が、同じ床版の面を選んでしまった所 ----
+  // 江戸橋JCT の都心環状線（外回りが内回りの真上を走る）のように、2本の線がほぼ重なっていて、
+  // OSM の layer では上下が分かれているのに、たどった面が同じになった所。layer の小さい（下の）道路を、
+  // 5.5m 以上下の段があればその段へ、なければ床版に合わせるのをやめる（立体交差の条件で下がる）
+  {
+    const NEAR = 4
+    const pgrid = new Map<number, [number, number][]>()
+    const pkey = (x: number, z: number) => (Math.floor(x / 8) + 32768) * 65536 + (Math.floor(z / 8) + 32768)
+    edges.forEach((e, ei) => {
+      if (e.kind !== 'motorway' || !onDeck[ei]) return
+      for (let i = 0; i < e.pts.length / 3; i++) {
+        if (estW[ei][i] !== 3) continue
+        const k = pkey(e.pts[i * 3], e.pts[i * 3 + 2])
+        const l = pgrid.get(k)
+        if (l) l.push([ei, i])
+        else pgrid.set(k, [[ei, i]])
+      }
+    })
+    let moved = 0
+    edges.forEach((e, ei) => {
+      if (e.kind !== 'motorway' || !onDeck[ei]) return
+      for (let i = 0; i < e.pts.length / 3; i++) {
+        if (estW[ei][i] !== 3) continue
+        const x = e.pts[i * 3], z = e.pts[i * 3 + 2], t = estT[ei][i]
+        let under = false
+        const cx = Math.floor(x / 8), cz = Math.floor(z / 8)
+        for (let dx = -1; dx <= 1 && !under; dx++) {
+          for (let dz = -1; dz <= 1 && !under; dz++) {
+            for (const [oj, oi] of pgrid.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
+              if (oj === ei || infos[oj].layer <= infos[ei].layer) continue
+              const o = edges[oj]
+              if (o.from === e.from || o.from === e.to || o.to === e.from || o.to === e.to) continue
+              if (Math.hypot(o.pts[oi * 3] - x, o.pts[oi * 3 + 2] - z) > NEAR) continue
+              if (Math.abs(estT[oj][oi] - t) > 1.5) continue
+              under = true
+              break
+            }
+          }
+        }
+        if (!under) continue
+        const lv = lvAt[ei][i]
+        let lower = NaN
+        if (lv) for (const hh of lv) if (hh <= t - 5.5 && (Number.isNaN(lower) || hh > lower)) lower = hh
+        if (!Number.isNaN(lower)) estT[ei][i] = lower
+        else {
+          estT[ei][i] = baseT[ei][i]
+          estW[ei][i] = baseW[ei][i]
+          deckPoints--
+        }
+        moved++
+      }
+    })
+    if (process.env.DEBUG_HEIGHTS) console.log(`  上下に重なっていて下の段へ移した床版の点: ${moved}`)
+  }
   edges.forEach((_, ei) => {
     const ids = vids[ei]
     for (let i = 0; i < ids.length; i++) {
@@ -557,6 +613,8 @@ export function solveHeights(
   //   - どちらも首都高の高架（一般道の地下道と地上の車線が並ぶような所は除く）
   //   - ほぼ平行（25度以内）で、壁まで含めて横に 1m 以上重なっている（壁どうしが触れるだけの所は除く）
   //   - 直している途中の高さで、高さの差が 1.2m〜6.5m（1.2m 以下は同じ高さで並んでいる道路とみなす）。
+  //     ただし OSM の layer が違う2本は、高さの差が 1.2m 以下でも上下に離す（layer の大きい方が上）。
+  //     江戸橋JCT の都心環状線の内回り・外回りのように、小さい角度で交差していて立体交差として見つからない所
   //     高さは直している間に変わるので、何回か調べ直して見つかったものを足していく
   //   - 分岐・合流のそばではない（道路網をたどって 300m 以内でつながっている2本は、これから合流する・
   //     分かれたばかりの道路なので、同じ高さに近づいていくのが正しい）
@@ -565,7 +623,7 @@ export function solveHeights(
     const found: Cross[] = []
     const seen = new Set<string>()
     /** 2本の組ごとの候補（上下を決めるのは全部集めてから） */
-    const cand = new Map<string, { ea: number; ia: number; eb: number; ib: number; tb: number; d: number; mx: number; mz: number }[]>()
+    const cand = new Map<string, { ea: number; ia: number; eb: number; ib: number; tb: number; d: number; mx: number; mz: number; layer: number; side: number }[]>()
     for (const list of grid.values()) {
       for (let p = 0; p < list.length; p++) {
         for (let q = p + 1; q < list.length; q++) {
@@ -608,7 +666,9 @@ export function solveHeights(
           const ha = (h[vids[ea][ia]] + h[vids[ea][ia + 1]]) / 2
           const hb = h[vids[eb][ib]] * (1 - tb) + h[vids[eb][ib + 1]] * tb
           const l = cand.get(key) ?? cand.set(key, []).get(key)!
-          l.push({ ea, ia, eb, ib, tb, d: ha - hb, mx, mz })
+          // B から見て A が左右どちらにあるか（2本の線が交わっていれば、場所によって入れ替わる）
+          const side = Math.sign((mx - bx0) * dbz - (mz - bz0) * dbx)
+          l.push({ ea, ia, eb, ib, tb, d: ha - hb, mx, mz, layer: Math.sign(infos[ea].layer - infos[eb].layer), side: d > 0.5 ? side : 0 })
         }
       }
     }
@@ -618,17 +678,25 @@ export function solveHeights(
       // 場所によって上下が入れ替わる2本（重なったまま高さが入れ替わる）は、高さを合わせて並べる所なので除く
       const fixed = pairUpper.get(key)
       const ea0 = list[0].ea
+      // OSM の layer が違う2本（上下に重なっていると書かれている）は、同じ高さになっていても離す
+      const byLayer = list[0].layer
+      const crossing = list.some((c) => c.side > 0) && list.some((c) => c.side < 0)
       let aUp: boolean
       if (fixed !== undefined) aUp = fixed === ea0
       else {
         const pos = list.filter((c) => c.d > 0.3).length
         const neg = list.filter((c) => c.d < -0.3).length
-        if (pos && neg) continue
-        aUp = pos > 0
+        const apart = list.some((c) => Math.abs(c.d) > 1.2)
+        if (!apart && byLayer && crossing) aUp = byLayer > 0 // どこも同じ高さで交わっている → layer の順
+        else if (pos && neg) continue
+        else aUp = pos > 0
       }
+      // 同じ高さ（1.2m 以下）でも離すのは、どこも同じ高さで layer の順で決めたときで、
+      // 2本の線が小さい角度で交わっている（左右が入れ替わる）ときだけ。並んでいるだけの2本は、データの線が近いだけ
+      const sameLevelToo = fixed === undefined && byLayer !== 0 && crossing && !list.some((c) => Math.abs(c.d) > 1.2)
       for (const c of list) {
         const dd = aUp ? c.d : -c.d
-        if (Math.abs(dd) <= 1.2 || dd >= GAP) continue
+        if ((!sameLevelToo && Math.abs(dd) <= 1.2) || dd >= GAP) continue
         const A = edges[c.ea], B = edges[c.eb]
         const sa = isStructureEdge(A, infos[c.ea]), sb = isStructureEdge(B, infos[c.eb])
         const U = aUp ? { ei: c.ea, i: c.ia, t: 0.5, s: sa, e: A } : { ei: c.eb, i: c.ib, t: c.tb, s: sb, e: B }
@@ -637,7 +705,8 @@ export function solveHeights(
           ua: vids[U.ei][U.i], ub: vids[U.ei][U.i + 1], ut: U.t,
           la: vids[L.ei][L.i], lb: vids[L.ei][L.i + 1], lt: L.t,
           gap: GAP,
-          raiseUpper: U.s && !U.e.tunnel,
+          // layer で上下を決めた所（同じ床版にいた下の道路を外した所）は、下の道路を下げる
+          raiseUpper: U.s && !U.e.tunnel && !(sameLevelToo && Math.abs(c.d) <= 1.2),
           ue: U.ei, le: L.ei, x: c.mx, z: c.mz,
         })
       }

@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 
 # 取り出す範囲（南, 西, 北, 東）。水面（extract_water.py）と同じ範囲
-BBOX = (35.595, 139.695, 35.725, 139.835)
+BBOX = (35.595, 139.655, 35.755, 139.835)
 
 # geo.ts と同じ原点・換算
 ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625

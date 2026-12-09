@@ -11,7 +11,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-BBOX = (35.595, 139.695, 35.725, 139.835)
+BBOX = (35.595, 139.655, 35.755, 139.835)
 ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))

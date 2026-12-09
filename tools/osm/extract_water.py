@@ -32,7 +32,7 @@ from shapely.strtree import STRtree
 
 # 取り出す範囲（南, 西, 北, 東）。道路の範囲（extract_osm.py の BBOX）より広めに取る。
 # 海や川が範囲の端で急に途切れないようにするため。
-BBOX = (35.595, 139.695, 35.725, 139.835)
+BBOX = (35.595, 139.655, 35.755, 139.835)
 
 # geo.ts と同じ原点・換算
 ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625

@@ -543,7 +543,7 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
   const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
   const dv = new DataView(buf)
   dv.setUint8(0, MSG_TRAFFIC)
-  dv.setUint8(1, 1)
+  dv.setUint8(1, SNAPSHOT_VERSION)
   dv.setUint16(2, n, true)
   dv.setUint32(4, sims[0]?.tick ?? 0, true)
   dv.setFloat32(8, sims[0]?.time ?? 0, true)
@@ -553,12 +553,12 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
     for (const v of sim.vehicles) {
       if (!v.active || (visible && !visible[v.edge]) || k >= n) continue
       dv.setUint32(o, v.id, true)
-      dv.setUint16(o + 4, v.edge, true)
-      dv.setUint16(o + 6, v.next < 0 ? 0xffff : v.next, true)
-      dv.setFloat32(o + 8, v.s, true)
-      dv.setUint16(o + 12, Math.min(65535, Math.round(v.v * 100)), true)
-      dv.setUint8(o + 14, Math.min(255, Math.round(v.lanePos * 32)))
-      dv.setUint8(o + 15, v.type | (v.braking ? 0x80 : 0))
+      dv.setUint32(o + 4, v.edge, true)
+      dv.setUint32(o + 8, v.next < 0 ? 0xffffffff : v.next, true)
+      dv.setFloat32(o + 12, v.s, true)
+      dv.setUint16(o + 16, Math.min(65535, Math.round(v.v * 100)), true)
+      dv.setUint8(o + 18, Math.min(255, Math.round(v.lanePos * 32)))
+      dv.setUint8(o + 19, v.type | (v.braking ? 0x80 : 0))
       o += SNAPSHOT_RECORD
       k++
     }
@@ -570,14 +570,21 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
 
 export const MSG_TRAFFIC = 1
 const SNAPSHOT_HEADER = 12
-const SNAPSHOT_RECORD = 16
+/**
+ * 版 2: 1台 20バイト（番号 u32・エッジ u32・次のエッジ u32・位置 f32・速度 u16・車線 u8・種類 u8）。
+ * 範囲を豊島区〜目黒区まで広げてエッジが 65,535 本を超えたので、エッジの番号を 32bit にした。
+ * 版 1（エッジ u16、16バイト）も読める
+ */
+const SNAPSHOT_VERSION = 2
+const SNAPSHOT_RECORD = 20
+const SNAPSHOT_RECORD_V1 = 16
 
 export interface TrafficSnapshot {
   tick: number
   time: number
   count: number
   id: Uint32Array
-  edge: Uint16Array
+  edge: Uint32Array
   next: Int32Array
   s: Float32Array
   v: Float32Array
@@ -594,7 +601,7 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
     time: dv.getFloat32(8, true),
     count: n,
     id: new Uint32Array(n),
-    edge: new Uint16Array(n),
+    edge: new Uint32Array(n),
     next: new Int32Array(n),
     s: new Float32Array(n),
     v: new Float32Array(n),
@@ -603,18 +610,28 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
     braking: new Uint8Array(n),
   }
   let o = SNAPSHOT_HEADER
+  const v1 = dv.getUint8(1) === 1
   for (let i = 0; i < n; i++) {
     snap.id[i] = dv.getUint32(o, true)
-    snap.edge[i] = dv.getUint16(o + 4, true)
-    const nx = dv.getUint16(o + 6, true)
-    snap.next[i] = nx === 0xffff ? -1 : nx
-    snap.s[i] = dv.getFloat32(o + 8, true)
-    snap.v[i] = dv.getUint16(o + 12, true) / 100
-    snap.lanePos[i] = dv.getUint8(o + 14) / 32
-    const t = dv.getUint8(o + 15)
+    let p: number
+    if (v1) {
+      snap.edge[i] = dv.getUint16(o + 4, true)
+      const nx = dv.getUint16(o + 6, true)
+      snap.next[i] = nx === 0xffff ? -1 : nx
+      p = o + 8
+    } else {
+      snap.edge[i] = dv.getUint32(o + 4, true)
+      const nx = dv.getUint32(o + 8, true)
+      snap.next[i] = nx === 0xffffffff ? -1 : nx
+      p = o + 12
+    }
+    snap.s[i] = dv.getFloat32(p, true)
+    snap.v[i] = dv.getUint16(p + 4, true) / 100
+    snap.lanePos[i] = dv.getUint8(p + 6) / 32
+    const t = dv.getUint8(p + 7)
     snap.type[i] = t & 0x7f
     snap.braking[i] = t >> 7
-    o += SNAPSHOT_RECORD
+    o += v1 ? SNAPSHOT_RECORD_V1 : SNAPSHOT_RECORD
   }
   return snap
 }
