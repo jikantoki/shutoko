@@ -361,7 +361,7 @@ export class RoadBuilder {
     let prevL = -1, prevR = -1
     let prevHidden = true
     for (let i = a; i <= b; i++) {
-      const w = hw * scale[i]
+      const w = (lay ? lay.halfWidth[i] : hw) * scale[i]
       const cl = lay ? lay.clipL[i] : -w
       const cr = lay ? lay.clipR[i] : w
       const hidden = cr - cl < 0.02
@@ -508,7 +508,7 @@ export class RoadBuilder {
       if (elevated || tunnel) {
         let pL = -1, pR = -1
         for (let i = a; i <= b; i++) {
-          const w = hw * scale[i] + WALL_GAP
+          const w = (lay ? lay.halfWidth[i] : hw) * scale[i] + WALL_GAP
           const l = lay ? Math.max(-w, lay.clipL[i] - WALL_GAP) : -w
           const r = lay ? Math.min(w, lay.clipR[i] + WALL_GAP) : w
           const y = tunnel ? e.ys[i] + TUNNEL_H : e.ys[i] - SLAB

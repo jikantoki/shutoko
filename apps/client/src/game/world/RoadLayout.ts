@@ -28,6 +28,8 @@ export interface EdgeLayout {
   rz: Float32Array
   /** 角で幅が細くならないための倍率（1/cos） */
   scale: Float32Array
+  /** 各頂点の道路の半幅（車線数が変わる接続部では前後の道路へなめらかに寄せる） */
+  halfWidth: Float32Array
   /** 路面を描く範囲（左端・右端） */
   clipL: Float32Array
   clipR: Float32Array
@@ -97,6 +99,8 @@ interface Near {
 
 export class RoadLayout {
   private layouts = new Map<number, EdgeLayout>()
+  /** ノード → そこへ入る道路 */
+  private inOf = new Map<number, Edge[]>()
   private cells = new Map<number, number[]>()
 
   constructor(private net: RoadNetwork) {
@@ -118,6 +122,11 @@ export class RoadLayout {
         }
       }
     })
+    for (const e of net.edges) {
+      const list = this.inOf.get(e.to)
+      if (list) list.push(e)
+      else this.inOf.set(e.to, [e])
+    }
     for (const e of net.edges) if (hasWalls(e)) this.layouts.set(e.id, this.compute(e))
   }
 
@@ -172,11 +181,49 @@ export class RoadLayout {
     return f.from === e.to || f.to === e.from
   }
 
+  /**
+   * 車線数が変わる接続部で幅が急に切り替わらないよう、
+   * 前後の道路の幅へ 60m かけてなめらかに寄せた半幅を返す。
+   */
+  private taperedHalfWidth(e: Edge): Float32Array {
+    const n = e.pointCount
+    const out = new Float32Array(n).fill(e.width / 2)
+    const pick = (cands: Edge[]): Edge | undefined => {
+      const same = cands.filter((f) => f.kind === e.kind && f.link === e.link && f.oneway === e.oneway)
+      if (!same.length) return undefined
+      // 本線らしいもの（同じ路線名・車線が多い）を優先
+      return same.sort(
+        (a, b) =>
+          Number(b.name === e.name && !!e.name) - Number(a.name === e.name && !!e.name) || b.lanes - a.lanes,
+      )[0]
+    }
+    const prev = pick(this.inOf.get(e.from) ?? [])
+    const next = pick(e.next.map((id) => this.net.allEdges[id]).filter(Boolean))
+    const TAPER = 60
+    const smooth = (t: number) => {
+      const x = Math.min(1, Math.max(0, t))
+      return x * x * (3 - 2 * x)
+    }
+    for (let i = 0; i < n; i++) {
+      let hw = e.width / 2
+      if (prev && prev.width !== e.width) {
+        hw = prev.width / 2 + (hw - prev.width / 2) * smooth(e.cum[i] / TAPER)
+      }
+      if (next && next.width !== e.width) {
+        const remain = e.length - e.cum[i]
+        hw = next.width / 2 + (hw - next.width / 2) * smooth(remain / TAPER)
+      }
+      out[i] = hw
+    }
+    return out
+  }
+
   private compute(e: Edge): EdgeLayout {
     const n = e.pointCount
     const { rx, rz, scale } = edgeNormals(e)
     const L: EdgeLayout = {
       rx, rz, scale,
+      halfWidth: this.taperedHalfWidth(e),
       clipL: new Float32Array(n),
       clipR: new Float32Array(n),
       wallL: new Float32Array(n),
@@ -185,12 +232,11 @@ export class RoadLayout {
       zebra1: new Float32Array(n).fill(NaN),
       dash: new Float32Array(n).fill(NaN),
     }
-    const hw = e.width / 2
     const lw = laneHalf(e)
     const prio = priority(e)
     for (let i = 0; i < n; i++) {
       const sc = scale[i]
-      const w = hw * sc
+      const w = L.halfWidth[i] * sc
       let cl = -w, cr = w
       let wl = -(w + WALL_GAP), wr = w + WALL_GAP
       let suppressL = false, suppressR = false
