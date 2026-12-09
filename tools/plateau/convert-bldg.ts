@@ -13,14 +13,15 @@
  *
  * 途中結果は work/plateau/cache に保存。時間切れで止まっても、もう一度実行すれば続きから。
  *
- * ---- LOD1 の形式（BLD1、リトルエンディアン）----
- *   u32 'BLD1' / u32 建物数
- *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / f32 x, f32 z を n 組
+ * ---- LOD1 の形式（BLU1、リトルエンディアン）----
+ *   u32 'BLU1' / u32 建物数
+ *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / u16 用途クラス / f32 x, f32 z を n 組
+ *   （旧形式 BLD1 は用途なし。クライアントは両方読める）
  *
- * ---- LOD2 の形式（BLD2）----
+ * ---- LOD2 の形式（BLU2）----
  *   u32 'BLD2' / u32 建物数 / f32 原点x / f32 原点z / u32 頂点数 / u32 三角形の頂点番号の数 / u32 航空障害灯の数
  *   u16 位置 (x, y, z) × 頂点数（原点からの距離、2cm 単位）
- *   u16 seed × 頂点数（高さ(m) × 256 + 乱数。外壁パターンを選ぶのに使う）
+ *   u16 seed × 頂点数（高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス。外壁パターンを選ぶのに使う）
  *   （4バイト境界にそろえる）
  *   u32 頂点番号 × 三角形の頂点番号の数
  *   f32 航空障害灯の位置 (x, y, z) × 数
@@ -34,7 +35,7 @@ export const TILE_SIZE = 500
 const UNIT = 0.02
 /** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
 const MARGIN = 100
-const CACHE_VERSION = 'v2'
+const CACHE_VERSION = 'v3'
 
 const args = process.argv.slice(2)
 const [srcDir, outRoot] = args
@@ -52,6 +53,8 @@ for (const d of [cacheDir, out1, out2]) mkdirSync(d, { recursive: true })
 interface Building {
   /** LOD1 の高さ */
   height: number
+  /** 用途クラス（0 不明 / 1 住宅 / 2 共同住宅 / 3 店舗 / 4 業務 / 5 宿泊 / 6 文化厚生 / 7 教育 / 8 官公庁 / 9 運輸倉庫 / 10 工場 / 11 その他） */
+  usage: number
   /** LOD1 の足元（x, z の並び） */
   xz: number[]
   /** LOD2 の頂点（x, y, z の並び。y は地面からの高さ）。ない建物は空 */
@@ -133,6 +136,30 @@ function triangulate3d(p: number[]): number[] {
 // ---------------------------------------------------------------
 const nums = (s: string) => s.trim().split(/\s+/).map(Number)
 
+/**
+ * PLATEAU の用途コード（bldg:usage）を用途クラスに直す。
+ * コードは 401 住宅 / 402 共同住宅 / 403 店舗等 / 404 業務施設 / 405 宿泊施設 /
+ * 406 文化・厚生施設 / 407 教育施設 / 408 官公庁施設 / 409 運輸・倉庫施設 /
+ * 410 工場 / 411 その他（自治体によっては日本語や別のコードのこともあるので両対応）。
+ * 複数あるときは最初のものを使う。
+ */
+function usageClass(block: string): number {
+  const m = /<bldg:usage[^>]*>([^<]+)<\/bldg:usage>/.exec(block)
+  if (!m) return 0
+  const v = m[1].trim()
+  const code = Number(v)
+  if (code >= 401 && code <= 411) return code - 400
+  if (code >= 1 && code <= 11) return code
+  const words: [string, number][] = [
+    ['共同住宅', 2], ['マンション', 2], ['住宅', 1], ['店舗', 3], ['商業', 3],
+    ['業務', 4], ['事務所', 4], ['オフィス', 4], ['宿泊', 5], ['ホテル', 5],
+    ['文化', 6], ['厚生', 6], ['病院', 6], ['教育', 7], ['学校', 7],
+    ['官公庁', 8], ['運輸', 9], ['倉庫', 9], ['工場', 10],
+  ]
+  for (const [w, c] of words) if (v.includes(w)) return c
+  return 11
+}
+
 function parseFile(file: string): Building[] {
   const text = readFileSync(file, 'utf8')
   const out: Building[] = []
@@ -209,6 +236,7 @@ function parseFile(file: string): Building[] {
     }
     out.push({
       height: Math.max(2.5, maxZ - minZ),
+      usage: usageClass(block),
       xz,
       pos: new Float32Array(pos),
       idx: new Uint32Array(idx),
@@ -222,14 +250,15 @@ function parseFile(file: string): Building[] {
 // ---------------------------------------------------------------
 function encodeCache(list: Building[]): Buffer {
   let size = 8
-  for (const b of list) size += 4 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
+  for (const b of list) size += 6 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
   const buf = Buffer.alloc(size)
   let o = 0
   buf.writeUInt32LE(list.length, o); o += 8
   for (const b of list) {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
-    o += 4
+    buf.writeUInt16LE(b.usage, o + 4)
+    o += 6
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
     buf.writeUInt32LE(b.pos.length / 3, o)
     buf.writeUInt32LE(b.idx.length, o + 4)
@@ -247,7 +276,8 @@ function decodeCache(buf: Buffer): Building[] {
   for (let i = 0; i < n; i++) {
     const cnt = buf.readUInt16LE(o)
     const height = buf.readUInt16LE(o + 2) / 10
-    o += 4
+    const usage = buf.readUInt16LE(o + 4)
+    o += 6
     const xz: number[] = []
     for (let k = 0; k < cnt * 2; k++) { xz.push(buf.readFloatLE(o)); o += 4 }
     const vc = buf.readUInt32LE(o)
@@ -257,7 +287,7 @@ function decodeCache(buf: Buffer): Building[] {
     for (let k = 0; k < vc * 3; k++) { pos[k] = buf.readFloatLE(o); o += 4 }
     const idx = new Uint32Array(ic)
     for (let k = 0; k < ic; k++) { idx[k] = buf.readUInt32LE(o); o += 4 }
-    out.push({ height, xz, pos, idx })
+    out.push({ height, usage, xz, pos, idx })
   }
   return out
 }
@@ -267,15 +297,16 @@ function decodeCache(buf: Buffer): Building[] {
 // ---------------------------------------------------------------
 function encodeLod1(list: Building[]): Buffer {
   let size = 8
-  for (const b of list) size += 4 + b.xz.length * 4
+  for (const b of list) size += 6 + b.xz.length * 4
   const buf = Buffer.alloc(size)
-  buf.write('BLD1', 0, 'ascii')
+  buf.write('BLU1', 0, 'ascii')
   buf.writeUInt32LE(list.length, 4)
   let o = 8
   for (const b of list) {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
-    o += 4
+    buf.writeUInt16LE(b.usage, o + 4)
+    o += 6
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
   }
   return buf
@@ -308,7 +339,7 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
   const pad = (posBytes + seedBytes) % 4 === 0 ? 0 : 4 - ((posBytes + seedBytes) % 4)
   const head = 28
   const buf = Buffer.alloc(head + posBytes + seedBytes + pad + ic * 4 + list.length * 12)
-  buf.write('BLD2', 0, 'ascii')
+  buf.write('BLU2', 0, 'ascii')
   buf.writeUInt32LE(list.length, 4)
   buf.writeFloatLE(ox, 8)
   buf.writeFloatLE(oz, 12)
@@ -320,7 +351,7 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
   let base = 0
   const q = (v: number) => Math.max(0, Math.min(65535, Math.round(v / UNIT)))
   for (const b of list) {
-    const seed = Math.min(255, Math.floor(b.height)) * 256 + buildingRandom(b.xz)
+    const seed = Math.min(255, Math.floor(b.height)) * 256 + (buildingRandom(b.xz) & 0xf0) + (b.usage & 15)
     const n = b.pos.length / 3
     let maxY = 0, sx = 0, sz = 0
     for (let i = 0; i < n; i++) {
@@ -365,7 +396,7 @@ for (const f of files) {
   const list = parseFile(src)
   writeFileSync(cache, encodeCache(list))
   const l2 = list.filter((b) => b.idx.length > 0).length
-  console.log(`${f}: ${list.length} 棟（うち LOD2 ${l2} 棟）`)
+  console.log(`${f}: ${list.length} 棟（うち LOD2 ${l2} 棟、用途あり ${list.filter((b) => b.usage > 0).length} 棟）`)
 }
 if (skipped > 0) {
   console.log(`時間切れ: 残り ${skipped} ファイル。もう一度実行すると続きから変換します。`)

@@ -2,12 +2,13 @@
  * 建物タイルから、描画用の形状データを作る。
  * ふだんは Web Worker（buildingWorker.ts）で動かし、Worker が使えない環境ではメインの処理で動かす。
  *
- *   BLD1（LOD1）… 足元の形＋高さから「豆腐」を組み立てる
- *   BLD2（LOD2）… 変換ツールが作った三角形をそのまま使う（位置は 2cm 単位の整数）
+ *   BLU1（LOD1）… 足元の形＋高さから「豆腐」を組み立てる（用途クラス付き）
+ *   BLU2（LOD2）… 変換ツールが作った三角形をそのまま使う（位置は 2cm 単位の整数）
+ *   旧形式 BLD1 / BLD2（用途なし）も読める。その場合の用途は 0（不明）
  *
  * 窓の位置はシェーダーで「面の向き」と位置から計算する。面の向き（法線）はここで三角形から求める。
  * （シェーダーで位置の変化から求めると、座標が大きい場所で誤差が出て窓がザラつくため）
- * seed = 建物の高さ(m) × 256 + 乱数(0〜255)。外壁パターンを選ぶのに使う。
+ * seed = 建物の高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス(0〜11)。外壁パターンを選ぶのに使う。
  */
 import { ShapeUtils, Vector2 } from 'three'
 
@@ -53,7 +54,7 @@ function buildingRandom(xs: number[], zs: number[]): number {
 
 export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
   const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4))
-  const r = magic === 'BLD2' ? buildLod2(key, buffer) : buildLod1(key, buffer)
+  const r = magic === 'BLD2' || magic === 'BLU2' ? buildLod2(key, buffer, magic === 'BLU2') : buildLod1(key, buffer, magic === 'BLU1')
   r.normal = computeNormals(r.position, r.index)
   return r
 }
@@ -87,7 +88,7 @@ function computeNormals(pos: ArrayLike<number>, idx: Uint32Array): Int16Array {
   return out
 }
 
-function buildLod2(key: string, buffer: ArrayBuffer): BuildingResult {
+function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): BuildingResult {
   const dv = new DataView(buffer)
   const count = dv.getUint32(4, true)
   const originX = dv.getFloat32(8, true)
@@ -99,6 +100,8 @@ function buildLod2(key: string, buffer: ArrayBuffer): BuildingResult {
   const position = new Uint16Array(buffer.slice(o, o + vc * 6))
   o += vc * 6
   const seed = new Uint16Array(buffer.slice(o, o + vc * 2))
+  // 旧形式は乱数の下位4bitが用途ではないので、不明（0）にそろえる
+  if (!hasUsage) for (let i = 0; i < vc; i++) seed[i] &= 0xfff0
   o += vc * 2
   if (o % 4) o += 4 - (o % 4)
   const index = new Uint32Array(buffer.slice(o, o + ic * 4))
@@ -107,7 +110,7 @@ function buildLod2(key: string, buffer: ArrayBuffer): BuildingResult {
   return { key, count, position, normal: new Int16Array(0), seed, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
 }
 
-function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
+function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): BuildingResult {
   const dv = new DataView(buffer)
   const count = dv.getUint32(4, true)
 
@@ -115,9 +118,10 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
   let o = 8
   let verts = 0
   let tris = 0
+  const headSize = hasUsage ? 6 : 4
   for (let i = 0; i < count; i++) {
     const n = dv.getUint16(o, true)
-    o += 4 + n * 8
+    o += headSize + n * 8
     verts += n * 4 + n
     tris += n * 2 + (n - 2)
   }
@@ -131,8 +135,8 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
   let ip = 0
 
   // 原点は最初の建物の位置（座標を小さくして、窓の計算の誤差を減らす）
-  const originX = count > 0 ? Math.round(dv.getFloat32(12, true)) : 0
-  const originZ = count > 0 ? Math.round(dv.getFloat32(16, true)) : 0
+  const originX = count > 0 ? Math.round(dv.getFloat32(8 + headSize, true)) : 0
+  const originZ = count > 0 ? Math.round(dv.getFloat32(12 + headSize, true)) : 0
   const pushV = (x: number, y: number, z: number, sd: number) => {
     position[vp * 3] = x - originX
     position[vp * 3 + 1] = y
@@ -150,8 +154,9 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
     // 建物ごとにばらばらの値（0〜1）。屋上の高さと壁の位置をほんの少しずらして、重なりのチラつきを防ぐ
     const jitter = ((Math.imul(b + 1, 2654435761) >>> 0) % 10007) / 10007
     const baseH = dv.getUint16(o + 2, true) / 10
+    const usage = hasUsage ? dv.getUint16(o + 4, true) & 15 : 0
     const h = baseH + jitter * 0.6
-    o += 4
+    o += headSize
     pts.length = 0
     xs.length = 0
     zs.length = 0
@@ -167,7 +172,7 @@ function buildLod1(key: string, buffer: ArrayBuffer): BuildingResult {
       cx += x
       cz += z
     }
-    const sd = Math.min(255, Math.floor(baseH)) * 256 + buildingRandom(xs, zs)
+    const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3
     const mx = cx / n, mz = cz / n

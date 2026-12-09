@@ -3,7 +3,10 @@
  *
  * 画像は使わず、壁の「横の位置」と「高さ」（m）から窓の格子を計算して描く。
  * 面の向きと位置から窓の位置を求めるので、LOD1（箱）にも LOD2（屋根の形あり）にも同じように使える。
- * 外壁のパターンは6種類あり、建物ごとに乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
+ * 外壁のパターンは7種類あり、PLATEAU の用途クラス（seed の下位4bit）で選ぶ。
+ * 用途が不明な建物は高さと乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
+ *   用途: 1 住宅→5 / 2 共同住宅→3 / 3 店舗→4 / 4 業務→0・1・2 / 5 宿泊→0・1 /
+ *         6 文化厚生・7 教育・8 官公庁→0・1 / 9 運輸倉庫・10 工場→6
  *
  *   0 オフィス     … 格子状の窓
  *   1 連続窓       … 横一列につながった窓（白いパネル）
@@ -11,6 +14,7 @@
  *   3 マンション   … 縦長の窓＋ベランダの手すり
  *   4 雑居ビル     … カラフルな外壁、夜はネオン色の窓も
  *   5 低層タイル   … 茶色いタイルと小さな窓
+ *   6 工場・倉庫   … 窓の少ない大きな壁
  *
  * 夜はランダムに窓の明かりを点け、遠くでは窓が細かくなりすぎてチラつくので平均の色に溶かす。
  * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
@@ -20,7 +24,7 @@ import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
 import { TERRAIN_GLSL } from './Terrain.ts'
 
-export const FACADE_NAMES = ['オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル']
+export const FACADE_NAMES = ['オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫']
 
 const vertexShader = /* glsl */ `
   attribute float seed;
@@ -31,11 +35,14 @@ const vertexShader = /* glsl */ `
   varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
+  varying float vUsage;
   #include <fog_pars_vertex>
   void main() {
-    // seed = 高さ(m) × 256 + 乱数(0〜255)。頂点シェーダーで分けて渡す
+    // seed = 高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス。頂点シェーダーで分けて渡す
     vHeight = floor(seed / 256.0);
-    vSeed = (seed - vHeight * 256.0) / 256.0;
+    float low = seed - vHeight * 256.0;
+    vUsage = mod(low, 16.0);
+    vSeed = floor(low / 16.0) / 16.0;
     vec4 world = modelMatrix * vec4(position, 1.0);
     // 地形の標高ぶん持ち上げる（足元が少し埋まるよう 0.3m 下げる）
     world.y += terrainHeight(world.xz) - 0.3;
@@ -67,6 +74,7 @@ const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   varying float vSeed;
   varying float vHeight;
+  varying float vUsage;
   #include <fog_pars_fragment>
 
   float hash(vec3 p) {
@@ -75,8 +83,16 @@ const fragmentShader = /* glsl */ `
     return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
   }
 
-  // 高さで傾向を変えつつ、乱数で外壁パターンを選ぶ
-  int pickStyle(float h, float r) {
+  // 用途クラスで外壁パターンを選ぶ（不明なときは高さと乱数）
+  int pickStyle(float h, float r, float usage) {
+    int u = int(usage + 0.5);
+    if (u == 1) return 5;                          // 住宅
+    if (u == 2) return 3;                          // 共同住宅
+    if (u == 3) return 4;                          // 店舗
+    if (u == 4) return h >= 40.0 ? (r < 0.5 ? 2 : 0) : (r < 0.6 ? 0 : 1); // 業務
+    if (u == 5) return r < 0.6 ? 1 : 0;            // 宿泊
+    if (u == 6 || u == 7 || u == 8) return r < 0.65 ? 1 : 0; // 文化厚生・教育・官公庁
+    if (u == 9 || u == 10) return 6;               // 運輸倉庫・工場
     if (h >= 60.0) return r < 0.45 ? 2 : (r < 0.8 ? 0 : 1);
     if (h >= 20.0) return r < 0.3 ? 0 : (r < 0.5 ? 1 : (r < 0.62 ? 2 : 3));
     if (h >= 9.0) return r < 0.4 ? 3 : (r < 0.75 ? 4 : 5);
@@ -90,7 +106,7 @@ const fragmentShader = /* glsl */ `
     // 補間でわずかにずれた値が乱数（hash）で大きく増幅されて、窓がザラつくのを防ぐため丸める
     float bh = floor(vHeight + 0.5);                 // 建物の高さ（m）
     float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数
-    int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)));
+    int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), vUsage);
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
 
@@ -119,6 +135,11 @@ const fragmentShader = /* glsl */ `
     } else if (style == 5) {
       floorH = 3.0; bayW = 2.2; win = vec4(0.28, 0.72, 0.32, 0.74);
       wallCol = mix(vec3(0.4, 0.25, 0.17), vec3(0.5, 0.38, 0.28), v2);
+      shops = 0.0;
+    } else if (style == 6) {
+      // 工場・倉庫: 大きな壁に小さな窓がまばらに付く
+      floorH = 4.6; bayW = 4.2; win = vec4(0.3, 0.7, 0.55, 0.85);
+      wallCol = mix(vec3(0.42, 0.4, 0.36), vec3(0.36, 0.38, 0.4), v2);
       shops = 0.0;
     }
 
