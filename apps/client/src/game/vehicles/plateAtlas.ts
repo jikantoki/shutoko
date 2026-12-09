@@ -1,43 +1,112 @@
 /**
- * MOB 用のランダムなナンバープレートを、1枚の画像（8×8 = 64枚）にまとめて作る。
+ * MOB 用のランダムなナンバープレートを、1枚の画像（8×16 = 128枚）にまとめて作る。
  * 1枚の画像にすると、何百台分のプレートでも描画命令1回で描ける。
  *
- *   0〜47 番: 普通車（自家用が多め、ときどき事業用）
- *   48〜63 番: 軽自動車（黄色）
+ * マスは「車の区分 × 自家用／事業用」の組ごとにまとめてある（GROUPS）。分類番号は区分ごとに決まった範囲から選ぶ。
+ *   トラック 100〜103・130〜140 / バス 200〜203・230〜240 / 大きい乗用車 300〜309・330〜399 /
+ *   小さい乗用車 500〜509・530〜560 / 軽自動車 580〜599
+ * セダン・ミニバンは、車ごとに大きい乗用車（3ナンバー）か小さい乗用車（5ナンバー）のどちらかになる。
+ *
+ * 事業用になる割合は車種で変える（commercialRate）。トラック・バスは 90%、それ以外は 10%。
+ * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
  */
 import * as THREE from 'three'
-import type { Plate } from '@shutoko/shared'
+import type { Plate, PlateKind } from '@shutoko/shared'
 import { drawPlate } from './plateTexture.ts'
 
 export const ATLAS_COLS = 8
-export const ATLAS_ROWS = 8
+export const ATLAS_ROWS = 16
 const CELL_W = 256
 const CELL_H = 128
-export const KEI_START = 48
+
+/** 事業用ナンバーになる割合（車種ごと） */
+export function commercialRate(type: string): number {
+  return type === 'truck' || type === 'bus' ? 0.9 : 0.1
+}
 
 const REGIONS = [
   '品川', '練馬', '足立', '多摩', '世田谷', '杉並', '江東', '葛飾', '八王子', '横浜', '川崎', '湘南', '相模',
   '大宮', '川口', '所沢', '春日部', '越谷', '千葉', '習志野', '袖ケ浦', '野田', '柏', '市川', '船橋', '成田',
   'つくば', '水戸', '宇都宮', '高崎',
 ]
-const KANA = 'さすせそたちつてとなにぬねのはひふほまみむめもやゆよらりるろれわ'.split('')
-const KANA_COMMERCIAL = 'あいうえかきくけこを'.split('')
+/** 自家用: さ〜を（「し」「へ」「ん」は使わない。「り」「れ」は2輪の事業用なので使わない） */
+const KANA = 'さすせそたちつてとなにぬねのはひふほまみむめもやゆよらるろわ'.split('')
+/** 事業用（緑・黒ナンバー）: あ〜こ（「お」は使わない） */
+const KANA_COMMERCIAL = 'あいうえかきくけこ'.split('')
+/** 2輪の事業用 */
+const KANA_BIKE_COMMERCIAL = ['り', 'れ']
+
+/** a〜b の分類番号（文字列） */
+function range(a: number, b: number): string[] {
+  const out: string[] = []
+  for (let n = a; n <= b; n++) out.push(String(n))
+  return out
+}
+const CLASS = {
+  truck: [...range(100, 103), ...range(130, 140)],
+  bus: [...range(200, 203), ...range(230, 240)],
+  large: [...range(300, 309), ...range(330, 399)],
+  small: [...range(500, 509), ...range(530, 560)],
+  kei: range(580, 599),
+}
+
+type Category = 'truck' | 'bus' | 'large' | 'small' | 'kei' | 'bike'
+
+interface Group {
+  cat: Category
+  biz: boolean
+  kind: PlateKind
+  classes: string[]
+  kana: string[]
+  /** マスの数と、最初のマスの番号 */
+  count: number
+  start: number
+}
+
+/** 組ごとのマスの数は、その組の車の多さに合わせて配分（合計は 128 以下） */
+const GROUPS: Group[] = []
+{
+  const def: [Category, boolean, PlateKind, string[], string[], number][] = [
+    ['large', false, 'private', CLASS.large, KANA, 22],
+    ['large', true, 'commercial', CLASS.large, KANA_COMMERCIAL, 6],
+    ['small', false, 'private', CLASS.small, KANA, 22],
+    ['small', true, 'commercial', CLASS.small, KANA_COMMERCIAL, 6],
+    ['kei', false, 'kei', CLASS.kei, KANA, 16],
+    ['kei', true, 'keiCommercial', CLASS.kei, KANA_COMMERCIAL, 6],
+    ['truck', false, 'private', CLASS.truck, KANA, 4],
+    ['truck', true, 'commercial', CLASS.truck, KANA_COMMERCIAL, 12],
+    ['bus', false, 'private', CLASS.bus, KANA, 4],
+    ['bus', true, 'commercial', CLASS.bus, KANA_COMMERCIAL, 12],
+    // 2輪の自家用は小さい乗用車の自家用のマスを使う
+    ['bike', true, 'commercial', CLASS.small, KANA_BIKE_COMMERCIAL, 4],
+  ]
+  let start = 0
+  for (const [cat, biz, kind, classes, kana, count] of def) {
+    GROUPS.push({ cat, biz, kind, classes, kana, count, start })
+    start += count
+  }
+  if (start > ATLAS_COLS * ATLAS_ROWS) throw new Error('plate atlas overflow')
+}
+const CELLS_USED = GROUPS.reduce((a, g) => a + g.count, 0)
+
+function groupOf(cat: Category, biz: boolean): Group {
+  if (cat === 'bike' && !biz) cat = 'small'
+  return GROUPS.find((g) => g.cat === cat && g.biz === biz)!
+}
 
 function rand<T>(list: T[], r: () => number): T {
   return list[Math.floor(r() * list.length)]
 }
 
-function randomPlate(i: number, r: () => number): Plate {
-  const kei = i >= KEI_START
-  const commercial = !kei && r() < 0.15
+function randomPlate(g: Group, r: () => number): Plate {
   const digits = 1 + Math.floor(Math.pow(r(), 0.4) * 4) // 4桁が多め
   let number = String(1 + Math.floor(r() * 9))
   while (number.length < digits) number += String(Math.floor(r() * 10))
   return {
-    kind: kei ? (r() < 0.1 ? 'keiCommercial' : 'kei') : commercial ? 'commercial' : 'private',
+    kind: g.kind,
     region: rand(REGIONS, r),
-    classNo: kei ? rand(['580', '581', '583', '50'], r) : rand(['300', '330', '332', '500', '501', '530', '533', '34', '33'], r),
-    kana: commercial ? rand(KANA_COMMERCIAL, r) : rand(KANA, r),
+    classNo: rand(g.classes, r),
+    kana: rand(g.kana, r),
     number,
   }
 }
@@ -56,8 +125,9 @@ export function plateAtlas(): THREE.CanvasTexture {
     seed = (seed * 1664525 + 1013904223) >>> 0
     return seed / 4294967296
   }
-  for (let i = 0; i < ATLAS_COLS * ATLAS_ROWS; i++) {
-    drawPlate(randomPlate(i, r), tmp)
+  for (let i = 0; i < CELLS_USED; i++) {
+    const g = GROUPS.find((g) => i >= g.start && i < g.start + g.count)!
+    drawPlate(randomPlate(g, r), tmp)
     const cx = (i % ATLAS_COLS) * CELL_W
     const cy = Math.floor(i / ATLAS_COLS) * CELL_H
     ctx.drawImage(tmp, cx + 4, cy + 2, CELL_W - 8, CELL_H - 4)
@@ -68,15 +138,25 @@ export function plateAtlas(): THREE.CanvasTexture {
   return atlas
 }
 
-/** 車種と車の番号から、使うプレートの番号を決める */
-export function plateIndexFor(id: number, kei: boolean): number {
+/**
+ * 車種と車の番号から、使うプレートの番号を決める（同じ車はいつも同じナンバー）。
+ * セダン・ミニバンは車ごとに3ナンバーか5ナンバーのどちらか。事業用になる割合は commercialRate
+ */
+export function plateIndexFor(id: number, type: string): number {
   const h = Math.imul(id ^ 0x5bd1e995, 2654435761) >>> 0
-  return kei ? KEI_START + (h % (ATLAS_COLS * ATLAS_ROWS - KEI_START)) : h % KEI_START
+  const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
+  const biz = (h2 % 1000) / 1000 < commercialRate(type)
+  const cat: Category =
+    type === 'truck' || type === 'bus' || type === 'kei' || type === 'bike'
+      ? type
+      : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
+  const g = groupOf(cat, biz)
+  return g.start + (h % g.count)
 }
 
 /**
  * アトラスのどのマスを使うかをインスタンスごとに変えるマテリアル。
- * ジオメトリに aPlate（0〜63）という属性を付けて使う。
+ * ジオメトリに aPlate（マスの番号）という属性を付けて使う。
  */
 export function createAtlasPlateMaterial(): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ map: plateAtlas(), color: new THREE.Color(0.85, 0.85, 0.85) })

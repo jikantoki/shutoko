@@ -140,6 +140,13 @@ export class Edge {
   readonly noUturn: boolean
   /** 制限速度の出どころ（0 = OSM か推定、1 = JARTIC の線、2 = JARTIC の区域） */
   readonly limitSrc: number
+  /**
+   * 車線数が変わる所で、車線が増える・減る側（首都高のみ。RoadNetwork.alignJunctions が決める）。
+   * start は始点側で車線が増えてくる、end は終点側で車線が減っていく。
+   * side = -1 左 / 1 右、amount = 増減する幅（m）
+   */
+  taperStart: { side: number; amount: number } | null = null
+  taperEnd: { side: number; amount: number } | null = null
 
   constructor(d: EdgeData) {
     this.id = d.id
@@ -211,6 +218,39 @@ export class Edge {
     this.cz = (minZ + maxZ) / 2
     this.radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
     this.sim = this.oneway && this.kind === 'motorway'
+  }
+
+  /**
+   * 中心線を横にずらす（JCT・IC や車線数の変わる所で、前後の道路と路面の端・車線の位置をそろえるため）。
+   * off(s) は始点からの距離 s での右方向のずれ（m、左はマイナス）
+   */
+  shiftLateral(off: (s: number) => number): void {
+    const n = this.pointCount
+    const xs = this.xs, zs = this.zs
+    const ox = Float32Array.from(xs), oz = Float32Array.from(zs)
+    for (let i = 0; i < n; i++) {
+      const o = off(this.cum[i])
+      if (o === 0) continue
+      const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1)
+      const tx = ox[b] - ox[a], tz = oz[b] - oz[a]
+      const tl = Math.hypot(tx, tz) || 1
+      xs[i] = ox[i] - (tz / tl) * o
+      zs[i] = oz[i] + (tx / tl) * o
+    }
+    // 長さ・範囲を測り直す
+    const self = this as unknown as { length: number; cx: number; cz: number; radius: number }
+    let len = 0
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (let i = 0; i < n; i++) {
+      if (i > 0) len += Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1])
+      this.cum[i] = len
+      minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i])
+      minZ = Math.min(minZ, zs[i]); maxZ = Math.max(maxZ, zs[i])
+    }
+    self.length = Math.max(len, 0.01)
+    self.cx = (minX + maxX) / 2
+    self.cz = (minZ + maxZ) / 2
+    self.radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
   }
 
   /** 終点から edge へ進むのが禁止されているか（時刻 hour は 0〜24） */
@@ -318,9 +358,133 @@ export class RoadNetwork {
     for (const e of this.edges) {
       for (const n of e.next) this.edges[n].prev.push(e.id)
     }
+    this.alignJunctions()
     this.simEdges = this.edges.filter((e) => e.sim)
     this.allEdges = [...this.edges]
     this.groundEdges = this.buildGround(data)
+  }
+
+  /**
+   * 首都高の分岐・合流・車線数の変わる所で、道路の端と車線の位置をそろえる。
+   *
+   * OSM の道路は中心線しかなく、分岐では2本の道路が元の道路の「中心」から出ていく。
+   * そのまま幅を付けると、分岐した道路が元の道路の外にはみ出したり、車線の位置が飛んだりする。
+   * 実際の道路に合わせて、次のように中心線を横にずらす（ずれは JCT から最大 110m で 0 に戻す）。
+   *
+   *   分岐（1本 → 2本）… 左の道路の左端を元の道路の左端に、右の道路の右端を元の道路の右端にそろえる
+   *   合流（2本 → 1本）… 同じく、合流する前の2本の外側の端を、合流した後の道路の端にそろえる
+   *   車線数の変化（1本 → 1本）… 片側の端をそろえ（細い方の道路をずらす）、反対側で車線を増減させる。
+   *       増減する側は、直前の合流・直後の分岐の側（加速車線・減速車線）。どちらもなければ右側
+   *
+   * 車（MOB）もずらした中心線の上を走るので、車線の位置は前後の道路とつながる。
+   */
+  private alignJunctions(): void {
+    const mw = (e: Edge) => e.kind === 'motorway' && e.oneway && e.pointCount >= 2
+    const outOf = new Map<number, Edge[]>()
+    const inOf = new Map<number, Edge[]>()
+    for (const e of this.edges) {
+      if (!mw(e)) continue
+      ;(outOf.get(e.from) ?? outOf.set(e.from, []).get(e.from)!).push(e)
+      ;(inOf.get(e.to) ?? inOf.set(e.to, []).get(e.to)!).push(e)
+    }
+    const main = (list: Edge[]) =>
+      list.reduce((a, b) => (Number(!b.link) * 100 + b.lanes > Number(!a.link) * 100 + a.lanes ? b : a))
+    // 向き（単位ベクトル）: 始点側 / 終点側
+    const dirStart = (e: Edge) => {
+      const k = Math.min(e.segmentAt(Math.min(15, e.length)) + 1, e.pointCount - 1)
+      const dx = e.xs[k] - e.xs[0], dz = e.zs[k] - e.zs[0]
+      const l = Math.hypot(dx, dz) || 1
+      return [dx / l, dz / l]
+    }
+    const dirEnd = (e: Edge) => {
+      const n = e.pointCount - 1
+      const k = Math.max(0, Math.min(e.segmentAt(Math.max(0, e.length - 15)), n - 1))
+      const dx = e.xs[n] - e.xs[k], dz = e.zs[n] - e.zs[k]
+      const l = Math.hypot(dx, dz) || 1
+      return [dx / l, dz / l]
+    }
+    // 点 (x, z) が、(px, pz) から向き d の道路の右にどれだけあるか
+    const lateral = (x: number, z: number, px: number, pz: number, d: number[]) => (x - px) * -d[1] + (z - pz) * d[0]
+    const at = (e: Edge, s: number) => {
+      const i = Math.min(e.segmentAt(s) + 1, e.pointCount - 1)
+      return [e.xs[i], e.zs[i]]
+    }
+    const startShift = new Map<Edge, number>()
+    const endShift = new Map<Edge, number>()
+    const add = (m: Map<Edge, number>, e: Edge, v: number) => {
+      if (Math.abs(v) > 0.05) m.set(e, (m.get(e) ?? 0) + v)
+    }
+    // 分岐・合流でのずらし（車線の増減の側を決めるのに使う: ノード → ランプの出ていく / 入ってくる側）
+    const divergeSide = new Map<number, number>()
+    const mergeSide = new Map<number, number>()
+    for (const [node, outs] of outOf) {
+      const ins = inOf.get(node) ?? []
+      if (outs.length !== 2 || ins.length !== 1) continue
+      const m = ins[0]
+      const n = m.pointCount - 1
+      const d = dirEnd(m)
+      const lat = (e: Edge) => {
+        const [x, z] = at(e, Math.min(60, e.length * 0.9))
+        return lateral(x, z, m.xs[n], m.zs[n], d)
+      }
+      const [a, b] = outs
+      const left = lat(a) <= lat(b) ? a : b
+      const right = left === a ? b : a
+      const W = m.width / 2
+      add(startShift, left, -Math.max(0, W - left.width / 2))
+      add(startShift, right, Math.max(0, W - right.width / 2))
+      const ramp = main(outs) === left ? right : left
+      divergeSide.set(node, ramp === left ? -1 : 1)
+    }
+    for (const [node, ins] of inOf) {
+      const outs = outOf.get(node) ?? []
+      if (ins.length !== 2 || outs.length !== 1) continue
+      const m = outs[0]
+      const d = dirStart(m)
+      const lat = (e: Edge) => {
+        const [x, z] = at(e, Math.max(0, e.length - Math.min(60, e.length * 0.9)))
+        return lateral(x, z, m.xs[0], m.zs[0], d)
+      }
+      const [a, b] = ins
+      const left = lat(a) <= lat(b) ? a : b
+      const right = left === a ? b : a
+      const W = m.width / 2
+      add(endShift, left, -Math.max(0, W - left.width / 2))
+      add(endShift, right, Math.max(0, W - right.width / 2))
+      const ramp = main(ins) === left ? right : left
+      mergeSide.set(node, ramp === left ? -1 : 1)
+    }
+    // 車線数の変化（1本 → 1本）
+    for (const [node, outs] of outOf) {
+      const ins = inOf.get(node) ?? []
+      if (outs.length !== 1 || ins.length !== 1) continue
+      const a = ins[0], b = outs[0]
+      const D = a.width - b.width
+      if (Math.abs(D) < 0.5) continue
+      // 増減する側 S: 減るときは直前の合流の側、増えるときは直後の分岐の側
+      const S = D > 0 ? (mergeSide.get(a.from) ?? 1) : (divergeSide.get(b.to) ?? 1)
+      const K = -S // 端をそろえる側
+      if (D > 0) {
+        // 減る: 細い b の始点をずらし、太い a の終点側で S 側の車線を消す
+        add(startShift, b, K * (a.width / 2 - b.width / 2))
+        a.taperEnd = { side: S, amount: D }
+      } else {
+        // 増える: 細い a の終点をずらし、太い b の始点側で S 側の車線を足す
+        add(endShift, a, K * (b.width / 2 - a.width / 2))
+        b.taperStart = { side: S, amount: -D }
+      }
+    }
+    const smooth = (t: number) => {
+      const x = Math.min(1, Math.max(0, t))
+      return x * x * (3 - 2 * x)
+    }
+    for (const e of new Set([...startShift.keys(), ...endShift.keys()])) {
+      const s0 = startShift.get(e) ?? 0
+      const s1 = endShift.get(e) ?? 0
+      // 両端をずらすときは、真ん中で 0 に戻す
+      const L = Math.min(110, e.length * (s0 && s1 ? 0.45 : 0.85))
+      e.shiftLateral((s) => s0 * smooth(1 - s / L) + s1 * smooth(1 - (e.length - s) / L))
+    }
   }
 
   /**

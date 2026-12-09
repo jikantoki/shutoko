@@ -28,8 +28,13 @@ export interface EdgeLayout {
   rz: Float32Array
   /** 角で幅が細くならないための倍率（1/cos） */
   scale: Float32Array
-  /** 各頂点の道路の半幅（車線数が変わる接続部では前後の道路へなめらかに寄せる） */
+  /** 各頂点の道路の半幅（路面の模様の幅。車線数の増減で端が動いても、模様は伸び縮みさせない） */
   halfWidth: Float32Array
+  /** 路面の左端・右端（中心から、角の倍率をかける前）。車線が増減する側だけ端が動く */
+  extL: Float32Array
+  extR: Float32Array
+  /** 車線が増減する区間で、動いていく外側の線の位置（NaN = なし） */
+  taperLine: Float32Array
   /** 路面を描く範囲（左端・右端） */
   clipL: Float32Array
   clipR: Float32Array
@@ -237,48 +242,53 @@ export class RoadLayout {
   }
 
   /**
-   * 車線数が変わる接続部で幅が急に切り替わらないよう、
-   * 前後の道路の幅へ 60m かけてなめらかに寄せた半幅を返す。
+   * 車線数が変わる所の路面の端。片側の端は前後の道路とそろえてあり（RoadNetwork.alignJunctions）、
+   * 反対側（増減する側）の端だけを 80m かけて動かす。動く端に沿って外側の線も斜めに引く。
    */
-  private taperedHalfWidth(e: Edge): Float32Array {
+  private extents(e: Edge, sc: Float32Array): { l: Float32Array; r: Float32Array; line: Float32Array } {
     const n = e.pointCount
-    const out = new Float32Array(n).fill(e.width / 2)
-    const pick = (cands: Edge[]): Edge | undefined => {
-      const same = cands.filter((f) => f.kind === e.kind && f.link === e.link && f.oneway === e.oneway)
-      if (!same.length) return undefined
-      // 本線らしいもの（同じ路線名・車線が多い）を優先
-      return same.sort(
-        (a, b) =>
-          Number(b.name === e.name && !!e.name) - Number(a.name === e.name && !!e.name) || b.lanes - a.lanes,
-      )[0]
-    }
-    const prev = pick(this.inOf.get(e.from) ?? [])
-    const next = pick(e.next.map((id) => this.net.allEdges[id]).filter(Boolean))
-    const TAPER = 60
+    const hw = e.width / 2
+    const lh = laneHalf(e)
+    const l = new Float32Array(n).fill(-hw)
+    const r = new Float32Array(n).fill(hw)
+    const line = new Float32Array(n).fill(NaN)
     const smooth = (t: number) => {
       const x = Math.min(1, Math.max(0, t))
       return x * x * (3 - 2 * x)
     }
+    const T = Math.min(80, e.length * 0.8)
     for (let i = 0; i < n; i++) {
-      let hw = e.width / 2
-      if (prev && prev.width !== e.width) {
-        hw = prev.width / 2 + (hw - prev.width / 2) * smooth(e.cum[i] / TAPER)
+      let cutL = 0, cutR = 0
+      // 始点側で車線が増えてくる（始点では amount だけ狭い）
+      if (e.taperStart) {
+        const c = e.taperStart.amount * smooth(1 - e.cum[i] / T)
+        if (e.taperStart.side < 0) cutL += c
+        else cutR += c
       }
-      if (next && next.width !== e.width) {
-        const remain = e.length - e.cum[i]
-        hw = next.width / 2 + (hw - next.width / 2) * smooth(remain / TAPER)
+      // 終点側で車線が減っていく
+      if (e.taperEnd) {
+        const c = e.taperEnd.amount * smooth(1 - (e.length - e.cum[i]) / T)
+        if (e.taperEnd.side < 0) cutL += c
+        else cutR += c
       }
-      out[i] = hw
+      l[i] = -hw + cutL
+      r[i] = hw - cutR
+      if (cutL > 0.02) line[i] = (-lh + cutL) * sc[i]
+      else if (cutR > 0.02) line[i] = (lh - cutR) * sc[i]
     }
-    return out
+    return { l, r, line }
   }
 
   private compute(e: Edge): EdgeLayout {
     const n = e.pointCount
     const { rx, rz, scale } = edgeNormals(e)
+    const ext = this.extents(e, scale)
     const L: EdgeLayout = {
       rx, rz, scale,
-      halfWidth: this.taperedHalfWidth(e),
+      halfWidth: new Float32Array(n).fill(e.width / 2),
+      extL: ext.l,
+      extR: ext.r,
+      taperLine: ext.line,
       clipL: new Float32Array(n),
       clipR: new Float32Array(n),
       wallL: new Float32Array(n),
@@ -292,8 +302,8 @@ export class RoadLayout {
     for (let i = 0; i < n; i++) {
       const sc = scale[i]
       const w = L.halfWidth[i] * sc
-      let cl = -w, cr = w
-      let wl = -(w + WALL_GAP), wr = w + WALL_GAP
+      let cl = L.extL[i] * sc, cr = L.extR[i] * sc
+      let wl = cl - WALL_GAP, wr = cr + WALL_GAP
       let suppressL = false, suppressR = false
       /** 本線の外側の線の位置（ランプから見た位置） */
       let lineL = NaN, lineR = NaN

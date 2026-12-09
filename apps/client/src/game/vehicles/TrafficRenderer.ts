@@ -290,7 +290,7 @@ export class TrafficRenderer {
 
       // 近くの車にだけナンバーを付ける（前後2枚）
       if (this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
-        const idx = plateIndexFor(snap.id[i], vt.name === 'kei')
+        const idx = plateIndexFor(snap.id[i], vt.name)
         for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
           this.pm.multiplyMatrices(this.m, local)
           this.plates.setMatrixAt(plates, this.pm)

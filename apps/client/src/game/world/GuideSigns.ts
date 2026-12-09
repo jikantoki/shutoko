@@ -11,11 +11,15 @@
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
  */
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
+/** 緑看板の板の高さと、路面から板の中心までの高さ（板の下端は路面から約 5m） */
+const GREEN_H = 2.3
+const GREEN_Y = 5.0 + GREEN_H / 2
 
 type Kind = 'green' | 'blue' | 'blueDest' | 'marking'
 
@@ -208,11 +212,11 @@ export class GuideSigns {
         this.specs.push({
           kind: 'green',
           x: smp.x,
-          y: smp.y + 6.4,
+          y: smp.y + GREEN_Y,
           z: smp.z,
           yaw: Math.atan2(-smp.dz, smp.dx),
           w,
-          h: 3.0,
+          h: GREEN_H,
           panels,
           span: pos.edge.width / 2 + 0.6,
           spanL: sp.l,
@@ -405,6 +409,7 @@ export class GuideSigns {
     // 緑看板は実写どおり板を1枚ずつ分けて掛ける（白い距離パネルは少し背が低い）
     const boardMesh = new THREE.Group()
     const rects: UvRect[] = tex.userData.rects ?? [{ u0: 0, u1: 1, v0: 0, v1: 1 }]
+    const boards: THREE.BufferGeometry[] = []
     for (const r of rects) {
       const board = new THREE.BoxGeometry(0.12, (r.v1 - r.v0) * s.h, (r.u1 - r.u0) * s.w)
       const uv = board.getAttribute('uv') as THREE.BufferAttribute
@@ -415,8 +420,12 @@ export class GuideSigns {
         else uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
       }
       board.translate(0, ((r.v0 + r.v1) / 2 - 0.5) * s.h, ((r.u0 + r.u1) / 2 - 0.5) * s.w)
-      boardMesh.add(new THREE.Mesh(board, mat))
+      boards.push(board)
     }
+    // 板はまとめて1つのメッシュにする（描画命令を減らす）
+    const merged = boards.length > 1 ? mergeGeometries(boards, false) : boards[0]
+    if (merged !== boards[0]) for (const b of boards) b.dispose()
+    boardMesh.add(new THREE.Mesh(merged, mat))
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
@@ -433,7 +442,7 @@ export class GuideSigns {
       const zl = hasL ? l : bz - half
       const zr = hasR ? r : bz + half
       const b0 = Math.min(zl, bz - half), b1 = Math.max(zr, bz + half)
-      const POLE_BOTTOM = -6.4 + WALL_TOP // 壁の上端（看板の中心からの高さ）
+      const POLE_BOTTOM = -GREEN_Y + WALL_TOP // 壁の上端（看板の中心からの高さ）
       const poleH = s.h / 2 + 0.4 - POLE_BOTTOM
       for (const [has, z, side] of [[hasL, zl, -1], [hasR, zr, 1]] as const) {
         if (!has) continue
@@ -459,9 +468,11 @@ export class GuideSigns {
       pole.translate(0.12, -(3.2 + s.h / 2) / 2 + s.h / 2, 0)
       parts.push(pole)
     }
-    for (const p of parts) {
-      const m = new THREE.Mesh(p, s.kind === 'green' ? this.frameMat : this.poleMat)
-      g.add(m)
+    // 柱・梁・斜材もまとめて1つのメッシュにする
+    if (parts.length) {
+      const frame = parts.length > 1 ? mergeGeometries(parts, false) : parts[0]
+      if (frame !== parts[0]) for (const p of parts) p.dispose()
+      g.add(new THREE.Mesh(frame, s.kind === 'green' ? this.frameMat : this.poleMat))
     }
     g.position.set(s.x, s.y, s.z)
     g.rotation.set(0, s.yaw, 0)
@@ -528,7 +539,7 @@ export class GuideSigns {
       this.textures.set(s.key, { tex, refs: 1 })
       return tex
     }
-    const pxPerM = s.kind === 'green' ? 96 : 128
+    const pxPerM = s.kind === 'green' ? 120 : 128
     const W = Math.min(2048, Math.round(s.w * pxPerM))
     const H = Math.round(s.h * pxPerM)
     const c = document.createElement('canvas')

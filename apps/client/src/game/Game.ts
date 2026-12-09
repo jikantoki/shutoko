@@ -146,6 +146,8 @@ export class Game {
   private dragX = 0
   /** マウスは逆向き（右にドラッグ = 右を向く）。タッチは画面をつかんで動かす向きのまま */
   private dragSign = 1
+  /** フレームの番号（映り込みを1フレームおきに撮るため） */
+  private frameNo = 0
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
@@ -391,10 +393,17 @@ export class Game {
     this.grade = null
     if (!this.quality.bloom) return
     const size = this.renderer.getSize(new THREE.Vector2())
+    // 環境遮蔽（GTAO）は、本番の描画の深度をそのまま使う（シーンをもう一度描かずに済む）
+    let depthTexture: THREE.DepthTexture | undefined
+    if (this.quality.ao) {
+      depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedInt248Type)
+      depthTexture.format = THREE.DepthStencilFormat
+    }
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
       stencilBuffer: true,
       depthBuffer: true,
+      depthTexture,
       // ポストプロセスを通すと通常のアンチエイリアスが効かないので、ここで効かせる
       samples: this.quality.msaa,
     })
@@ -402,7 +411,25 @@ export class Game {
     this.composer.addPass(new RenderPass(this.scene, this.camera))
     if (this.quality.ao) {
       // 接地感（タイヤと路面、壁と地面の境目の暗がり）
-      const ao = new GTAOPass(this.scene, this.camera, size.x, size.y)
+      // 法線は深度から求める（法線を描くためにシーン全体をもう一度描くと、描画命令が倍になって重い）
+      const ao = new GTAOPass(this.scene, this.camera, size.x, size.y, { depthTexture })
+      // 描画先は2枚を交互に使うので、そのフレームで描いた方の深度を渡す
+      type AoMats = { gtaoMaterial: THREE.ShaderMaterial; pdMaterial: THREE.ShaderMaterial; depthRenderMaterial: THREE.ShaderMaterial }
+      const aoRender = ao.render.bind(ao)
+      ao.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
+        const d = readBuffer.depthTexture
+        if (d && ao.depthTexture !== d) {
+          ao.depthTexture = d
+          const m = ao as unknown as AoMats
+          m.gtaoMaterial.uniforms.tDepth.value = d
+          m.pdMaterial.uniforms.tDepth.value = d
+          m.depthRenderMaterial.uniforms.tDepth.value = d
+        }
+        aoRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive)
+      }
+      // 暗がりはぼんやりしたものなので、半分の解像度で計算する（WQHD・4K で GPU の負担が大きいため）
+      const aoSetSize = ao.setSize.bind(ao)
+      ao.setSize = (w, h) => aoSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)))
       ao.blendIntensity = 0.85
       ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 16 })
       this.composer.addPass(ao)
@@ -633,10 +660,21 @@ export class Game {
       )
     }
 
-    // 車のボディに映る景色（自分の車の少し上から、少しずつ撮る）
-    if (this.reflection) {
+    // 車のボディに映る景色（自分の車の少し上から、2フレームに1方向ずつ撮る）。
+    // 近くの建物・道路・空だけを写す（看板・MOB・遠くの道路まで写すと、シーンをもう一度丸ごと描くことになり重い）
+    if (this.reflection && (this.frameNo++ & 1) === 0) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
-      this.reflection.update(this.renderer, this.scene, this.reflectPos, [this.player.object, this.junctions.root])
+      this.roads.setReflectionView(true, p.x, p.z)
+      this.reflection.update(this.renderer, this.scene, this.reflectPos, [
+        this.player.object,
+        this.junctions.root,
+        this.guideSigns.root,
+        this.regSigns.root,
+        this.signals.root,
+        this.railway.root,
+        this.traffic.root,
+      ])
+      this.roads.setReflectionView(false)
       setBodyEnvMap(this.reflection.texture)
     }
 

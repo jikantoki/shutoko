@@ -13,6 +13,7 @@
  * 相手の路面に入る壁は作らない・本線とランプの線の間にゼブラ（導流帯）を描く）。
  */
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
@@ -22,6 +23,16 @@ import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, ro
   asphaltNormalTexture, chevronTexture, roadTextureKey, zebraTexture } from './textures.ts'
 
 export const ROAD_TILE = 1000
+/**
+ * 距離による描き分け（描画命令の数を減らすため。道路は1km四方のタイルごとにメッシュをまとめてある）。
+ *   DETAIL_R より遠いタイル … ゼブラ・点線・ガードレール上の金属・矢印板・光だまりを描かない
+ *   FAR_R より遠いタイル    … 路面を道路の種類ごとに分けず1つにまとめた模様なしの路面で描き、
+ *                              生活道路・施設内の道と街灯の柱を描かない（白線は見えない距離）
+ *   REFLECT_R               … 車のボディの映り込みに写す範囲（その先の道路と細かい物は写さない）
+ */
+const DETAIL_R = 900
+const FAR_R = 1600
+const REFLECT_R = 700
 /** パーツを区切る長さ（m） */
 const PIECE_LEN = 150
 const SLAB = 1.3 // 高架の床版の厚さ
@@ -79,6 +90,8 @@ interface TileParts {
   rails: GeoBuffer
   zebra: GeoBuffer
   dash: GeoBuffer
+  /** 車線が増減する所の、斜めの外側の線 */
+  taper: GeoBuffer
   mask: GeoBuffer
   pillars: InstanceList
   poles: InstanceList
@@ -97,6 +110,8 @@ export interface RoadTile {
   cx: number
   cz: number
   group: THREE.Group
+  /** いま近い・中くらい・遠いのどれで描いているか（-1 = 未設定） */
+  lod: number
 }
 
 export class RoadBuilder {
@@ -118,6 +133,14 @@ export class RoadBuilder {
   private zebraMat: THREE.MeshStandardMaterial
   /** 本線の実線を隠して、点線を描く帯 */
   private dashMat: THREE.MeshStandardMaterial
+  /** 車線の増減で斜めに引く白線 */
+  private taperMat = new THREE.MeshStandardMaterial({
+    color: 0xe4e4dc,
+    roughness: 0.8,
+    polygonOffset: true,
+    polygonOffsetFactor: -6,
+    polygonOffsetUnits: -6,
+  })
   private redPaveMat = new THREE.MeshStandardMaterial({
     color: 0x9e3a30,
     roughness: 0.92,
@@ -130,6 +153,11 @@ export class RoadBuilder {
   /** 重なりの整理結果（プレイヤーの壁の当たり判定にも使う） */
   readonly layout: RoadLayout
   private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
+  /** 遠くの路面（模様なし。色は路面の画像の平均） */
+  private farSurfaceMat = new THREE.MeshStandardMaterial({ color: 0x46494e, roughness: 0.95 })
+  private farColorSet = false
+  /** 映り込みを撮る間だけ隠したもの */
+  private hiddenForReflection: THREE.Object3D[] = []
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private poolGeo: THREE.PlaneGeometry
 
@@ -205,6 +233,7 @@ export class RoadBuilder {
         rails: new GeoBuffer(),
         zebra: new GeoBuffer(),
         dash: new GeoBuffer(),
+        taper: new GeoBuffer(),
         mask: new GeoBuffer(),
         pillars: new InstanceList(),
         poles: new InstanceList(),
@@ -257,19 +286,50 @@ export class RoadBuilder {
       const maskGeo = p.mask.toGeometry()
       if (maskGeo) {
         const m = new THREE.Mesh(maskGeo, this.maskMat)
+        m.name = 'mask'
         m.renderOrder = -10
         group.add(m)
       }
+      const farParts: THREE.BufferGeometry[] = []
       for (const { geo, edge } of p.surfaces.values()) {
         const g = geo.toGeometry()
         if (!g) continue
         const m = new THREE.Mesh(g, this.surfaceMaterial(edge))
+        const minor = edge.kind === 'residential' || edge.kind === 'service'
+        m.name = minor ? 'minorSurface' : 'surface'
         m.receiveShadow = true
         group.add(m)
+        if (!minor) farParts.push(g)
+      }
+      // 遠くから見る用に、路面を1つにまとめたもの（色は首都高の路面の画像の平均）
+      if (farParts.length && !this.farColorSet) {
+        const mw = [...p.surfaces.values()].find((v) => v.edge.kind === 'motorway')
+        if (mw) {
+          this.farColorSet = true
+          const img = roadTexture(mw.edge).image as HTMLCanvasElement
+          const c = document.createElement('canvas')
+          c.width = c.height = 1
+          const ctx = c.getContext('2d')
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, 1, 1)
+            const d = ctx.getImageData(0, 0, 1, 1).data
+            this.farSurfaceMat.color.setRGB(d[0] / 255, d[1] / 255, d[2] / 255, THREE.SRGBColorSpace)
+          }
+        }
+      }
+      if (farParts.length) {
+        const merged = mergeGeometries(farParts, false)
+        if (merged) {
+          const m = new THREE.Mesh(merged, this.farSurfaceMat)
+          m.name = 'farSurface'
+          m.visible = false
+          group.add(m)
+        }
       }
       const zebraGeo = p.zebra.toGeometry()
       if (zebraGeo) {
         const m = new THREE.Mesh(zebraGeo, this.zebraMat)
+        m.name = 'detail'
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -277,6 +337,15 @@ export class RoadBuilder {
       const dashGeo = p.dash.toGeometry()
       if (dashGeo) {
         const m = new THREE.Mesh(dashGeo, this.dashMat)
+        m.name = 'detail'
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const taperGeo = p.taper.toGeometry()
+      if (taperGeo) {
+        const m = new THREE.Mesh(taperGeo, this.taperMat)
+        m.name = 'detail'
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -284,6 +353,7 @@ export class RoadBuilder {
       const redGeo = p.redPave.toGeometry()
       if (redGeo) {
         const m = new THREE.Mesh(redGeo, this.redPaveMat)
+        m.name = 'detail'
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -291,52 +361,119 @@ export class RoadBuilder {
       const wallGeo = p.walls.toGeometry()
       if (wallGeo) {
         const m = new THREE.Mesh(wallGeo, this.wallMat)
+        m.name = 'walls'
         m.castShadow = m.receiveShadow = true
         group.add(m)
       }
       const railGeo = p.rails.toGeometry()
       if (railGeo) {
         const m = new THREE.Mesh(railGeo, this.railMat)
+        m.name = 'detail'
         group.add(m)
       }
       const pillars = p.pillars.toMesh(this.boxGeo, this.wallMat)
       if (pillars) {
         pillars.castShadow = pillars.receiveShadow = true
+        pillars.name = 'pillars'
         group.add(pillars)
       }
       const poles = p.poles.toMesh(this.boxGeo, this.poleMat)
       if (poles) {
         poles.castShadow = true
+        poles.name = 'lamp'
         group.add(poles)
       }
       const heads = p.heads.toMesh(this.boxGeo, this.headMat)
-      if (heads) group.add(heads)
+      if (heads) {
+        heads.name = 'lamp'
+        group.add(heads)
+      }
       for (const [list, dir] of [[p.chevronL, -1], [p.chevronR, 1]] as const) {
         const m = list.toMesh(
           this.boxGeo,
           new THREE.MeshStandardMaterial({ map: chevronTexture(dir), roughness: 0.5, emissive: 0xffffff, emissiveMap: chevronTexture(dir), emissiveIntensity: 0.25 }),
         )
-        if (m) group.add(m)
+        if (m) {
+          m.name = 'detail'
+          group.add(m)
+        }
       }
       const tHeads = p.tunnelHeads.toMesh(this.boxGeo, this.tunnelHeadMat)
-      if (tHeads) group.add(tHeads)
+      if (tHeads) {
+        tHeads.name = 'lamp'
+        group.add(tHeads)
+      }
       for (const [list, mat] of [[p.pools, this.poolMat], [p.tunnelPools, this.tunnelPoolMat]] as const) {
         const pools = list.toMesh(this.poolGeo, mat)
         if (pools) {
           pools.renderOrder = 5
+          pools.name = 'pools'
           group.add(pools)
         }
       }
       this.root.add(group)
-      this.tiles.push({ key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group })
+      this.tiles.push({ key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group, lod: -1 })
     }
     this.parts.clear()
   }
 
-  /** 近くのタイルだけ表示する */
+  /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く */
   update(x: number, z: number, radius: number): void {
     const r = radius + ROAD_TILE * 0.71
-    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+    for (const t of this.tiles) {
+      const d = Math.hypot(t.cx - x, t.cz - z)
+      t.group.visible = d < r
+      if (!t.group.visible) continue
+      const lod = d > FAR_R ? 2 : d > DETAIL_R ? 1 : 0
+      if (lod === t.lod) continue
+      t.lod = lod
+      for (const c of t.group.children) {
+        switch (c.name) {
+          case 'surface':
+          case 'minorSurface':
+            c.visible = lod < 2
+            break
+          case 'farSurface':
+            c.visible = lod === 2
+            break
+          case 'lamp':
+            // 夜の街灯の灯りは遠くでも見えるので、柱ごと中くらいの距離まで
+            c.visible = lod < 2
+            break
+          case 'detail':
+          case 'pools':
+            c.visible = lod === 0
+            break
+        }
+      }
+    }
+  }
+
+  /**
+   * 車のボディの映り込みを撮る間だけ、遠くのタイルと細かい物を隠す（on = true で隠す、false で戻す）。
+   * 映り込みは小さい画像なので、近くのビル・道路・空が写れば十分
+   */
+  setReflectionView(on: boolean, x = 0, z = 0): void {
+    if (!on) {
+      for (const o of this.hiddenForReflection) o.visible = true
+      this.hiddenForReflection.length = 0
+      return
+    }
+    const hide = (o: THREE.Object3D) => {
+      if (!o.visible) return
+      o.visible = false
+      this.hiddenForReflection.push(o)
+    }
+    for (const t of this.tiles) {
+      if (!t.group.visible) continue
+      if (Math.hypot(t.cx - x, t.cz - z) > REFLECT_R + ROAD_TILE * 0.71) {
+        hide(t.group)
+        continue
+      }
+      for (const c of t.group.children) {
+        if (c.name !== 'surface' && c.name !== 'walls' && c.name !== 'farSurface') hide(c)
+      }
+    }
   }
 
   setLightPools(on: boolean): void {
@@ -486,6 +623,28 @@ export class RoadBuilder {
         }
         pD0 = A
         pD1 = B
+      }
+    }
+
+    // ---- 車線が増減する所: 動いていく端に沿って、外側の白線を斜めに引く ----
+    if (lay) {
+      const tg = tp.taper
+      let p0 = -1, p1 = -1
+      for (let i = a; i <= b; i++) {
+        const t = lay.taperLine[i]
+        if (Number.isNaN(t)) {
+          p0 = p1 = -1
+          continue
+        }
+        const y = e.ys[i] + yOff + 0.012
+        const A = tg.vertex(e.xs[i] + rx[i] * (t - 0.08), y, e.zs[i] + rz[i] * (t - 0.08), 0, 1, 0, 0, 0)
+        const B = tg.vertex(e.xs[i] + rx[i] * (t + 0.08), y, e.zs[i] + rz[i] * (t + 0.08), 0, 1, 0, 1, 0)
+        if (p0 >= 0) {
+          tg.tri(p0, p1, A)
+          tg.tri(p1, B, A)
+        }
+        p0 = A
+        p1 = B
       }
     }
 
