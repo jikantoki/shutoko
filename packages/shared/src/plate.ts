@@ -18,6 +18,8 @@ export interface Plate {
   kana: string
   /** 一連指定番号（1〜4桁の数字） */
   number: string
+  /** 字光式（普通車の自家用だけ。文字が光る） */
+  illuminated?: boolean
 }
 
 const PLATE_REGIONS = [
@@ -53,8 +55,10 @@ export const DEFAULT_PLATE: Plate = {
 export function sanitizePlate(p: Partial<Plate>): Plate {
   const kinds: PlateKind[] = ['private', 'commercial', 'kei', 'keiCommercial']
   const digits = String(p.number ?? '').replace(/[^0-9]/g, '').slice(0, 4)
+  const kind = kinds.includes(p.kind as PlateKind) ? (p.kind as PlateKind) : 'private'
   return {
-    kind: kinds.includes(p.kind as PlateKind) ? (p.kind as PlateKind) : 'private',
+    kind,
+    illuminated: kind === 'private' && p.illuminated === true,
     region: String(p.region ?? DEFAULT_PLATE.region).slice(0, 4) || DEFAULT_PLATE.region,
     classNo: String(p.classNo ?? '').replace(/[^0-9A-Za-z]/g, '').slice(0, 3) || '300',
     kana: Array.from(String(p.kana ?? 'さ'))[0] ?? 'さ',

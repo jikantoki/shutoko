@@ -18,7 +18,9 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   c.width = 440
   c.height = 220
   const ctx = c.getContext('2d')!
-  const { bg, fg } = COLORS[plate.kind]
+  const illuminated = plate.kind === 'private' && plate.illuminated === true
+  // 字光式: 地は少し透けた白、文字は光る緑
+  const { bg, fg } = illuminated ? { bg: '#e8f0e4', fg: '#27c95e' } : COLORS[plate.kind]
 
   ctx.fillStyle = bg
   ctx.beginPath()
@@ -38,6 +40,10 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   }
 
   ctx.fillStyle = fg
+  if (illuminated) {
+    ctx.shadowColor = '#2ee66b'
+    ctx.shadowBlur = 16
+  }
   ctx.textBaseline = 'middle'
   // 上段：地名＋分類番号
   ctx.font = `bold 50px ${FONT}`
@@ -65,8 +71,10 @@ export function plateTexture(plate: Plate): THREE.CanvasTexture {
 }
 
 /** プレートの板（車の前後に貼る）。少し光らせて夜でも読めるようにする */
-export function createPlateMesh(tex: THREE.Texture): THREE.Mesh {
+export function createPlateMesh(tex: THREE.Texture, illuminated = false): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(0.44, 0.22)
-  const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(0.9, 0.9, 0.9) })
+  // 字光式は文字が光るので明るめに
+  const b = illuminated ? 1.5 : 0.9
+  const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(b, b, b) })
   return new THREE.Mesh(geo, mat)
 }

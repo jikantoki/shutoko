@@ -181,13 +181,13 @@ export class RemotePlayers {
         e.plateKey = key
         for (const m of e.plates) e.group.remove(m)
         const tex = plateTexture(p.plate)
-        const r = createPlateMesh(tex)
+        const r = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
         r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, 0)
         r.rotation.y = -Math.PI / 2
         r.scale.setScalar(e.geo.plateScale)
         e.plates = [r]
         if (e.geo.plateFront) {
-          const f = createPlateMesh(tex)
+          const f = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
           f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, 0)
           f.rotation.y = Math.PI / 2
           e.plates.push(f)

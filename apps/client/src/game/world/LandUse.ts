@@ -1,25 +1,45 @@
 /**
  * 土地利用（公園・農地・工業地帯など）の色分け面。
- * 地形の標高に沿わせて地面のすぐ上に重ねる。道路はその上に描かれる。
+ * カテゴリごとに3種類の地面テクスチャを用意し、面ごとにどれかを使う
+ * （同じ公園ばかり同じ絵にならないように）。地形の標高に沿わせて地面のすぐ上に重ねる。
  */
 import * as THREE from 'three'
-import { LANDUSE_COLORS, loadLandUseData, type LandUseData } from './landuseData.ts'
+import { loadLandUseData, type LandUseData } from './landuseData.ts'
+import { landuseTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 
-function buildGeometry(data: LandUseData, terrain: Terrain | null): THREE.BufferGeometry {
-  const positions: number[] = []
-  const normals: number[] = []
-  const colors: number[] = []
-  const indices: number[] = []
-  const color = new THREE.Color()
+/** テクスチャ1枚が何m分か */
+const TILE_M = 24
 
+interface Bucket {
+  positions: number[]
+  normals: number[]
+  uvs: number[]
+  colors: number[]
+  indices: number[]
+}
+
+function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, Bucket> {
+  const buckets = new Map<string, Bucket>()
   for (const poly of data.polygons) {
     const contour: THREE.Vector2[] = []
+    let cx = 0, cz = 0
     for (let i = 0; i + 1 < poly.pts.length; i += 2) {
       const v = new THREE.Vector2(poly.pts[i], poly.pts[i + 1])
+      cx += v.x
+      cz += v.y
       if (contour.length === 0 || !contour[contour.length - 1].equals(v)) contour.push(v)
     }
     if (contour.length < 3) continue
+    cx /= contour.length
+    cz /= contour.length
+    // 面の中心から決定的にテクスチャの種類と明るさを選ぶ
+    const h = Math.imul(Math.round(cx) | 0, 73856093) ^ Math.imul(Math.round(cz) | 0, 19349663)
+    const variant = ((h >>> 8) % 3 + 3) % 3
+    const tint = 0.88 + (((h >>> 16) % 100) / 100) * 0.2
+    const key = `${poly.k}_${variant}`
+    let b = buckets.get(key)
+    if (!b) buckets.set(key, (b = { positions: [], normals: [], uvs: [], colors: [], indices: [] }))
     if (!THREE.ShapeUtils.isClockWise(contour)) contour.reverse()
     let faces: number[][]
     try {
@@ -27,50 +47,56 @@ function buildGeometry(data: LandUseData, terrain: Terrain | null): THREE.Buffer
     } catch {
       continue
     }
-    color.setHex(LANDUSE_COLORS[poly.k] ?? 0x666666)
-    const base = positions.length / 3
+    const base = b.positions.length / 3
     for (const v of contour) {
       const y = (terrain?.sample(v.x, v.y) ?? 0) + 0.04
-      positions.push(v.x, y, v.y)
-      normals.push(0, 1, 0)
-      colors.push(color.r, color.g, color.b)
+      b.positions.push(v.x, y, v.y)
+      b.normals.push(0, 1, 0)
+      b.uvs.push(v.x / TILE_M, v.y / TILE_M)
+      b.colors.push(tint, tint, tint)
     }
     for (const face of faces) {
-      const [a, b, c] = face.map((i) => contour[i])
-      const crossY = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y)
+      const [a, bb, c] = face.map((i) => contour[i])
+      const crossY = (bb.y - a.y) * (c.x - a.x) - (bb.x - a.x) * (c.y - a.y)
       if (Math.abs(crossY) < 1e-6) continue
-      if (crossY > 0) indices.push(base + face[0], base + face[1], base + face[2])
-      else indices.push(base + face[0], base + face[2], base + face[1])
+      if (crossY > 0) b.indices.push(base + face[0], base + face[1], base + face[2])
+      else b.indices.push(base + face[0], base + face[2], base + face[1])
     }
   }
-
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-  geo.setIndex(indices)
-  geo.computeBoundingSphere()
-  return geo
+  return buckets
 }
 
 export class LandUse {
-  readonly mesh: THREE.Mesh
+  readonly group = new THREE.Group()
 
   private constructor(data: LandUseData, terrain: Terrain | null) {
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 1,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-      stencilWrite: true,
-      stencilRef: 1,
-      stencilFunc: THREE.NotEqualStencilFunc,
-    })
-    this.mesh = new THREE.Mesh(buildGeometry(data, terrain), material)
-    this.mesh.renderOrder = -4
-    this.mesh.receiveShadow = true
-    this.mesh.frustumCulled = false
+    for (const [key, b] of buildBuckets(data, terrain)) {
+      if (b.indices.length === 0) continue
+      const [k, variant] = key.split('_').map(Number)
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.positions, 3))
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.normals, 3))
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uvs, 2))
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(b.colors, 3))
+      geo.setIndex(b.indices)
+      geo.computeBoundingSphere()
+      const material = new THREE.MeshStandardMaterial({
+        map: landuseTexture(k, variant),
+        vertexColors: true,
+        roughness: 1,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        stencilWrite: true,
+        stencilRef: 1,
+        stencilFunc: THREE.NotEqualStencilFunc,
+      })
+      const mesh = new THREE.Mesh(geo, material)
+      mesh.renderOrder = -4
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false
+      this.group.add(mesh)
+    }
   }
 
   static async load(url: string, terrain: Terrain | null): Promise<LandUse | null> {

@@ -246,13 +246,13 @@ export class PlayerCar {
     }
     const tex = plateTexture(plate)
     this.plates = []
-    const rear = createPlateMesh(tex)
+    const rear = createPlateMesh(tex, plate.kind === 'private' && plate.illuminated === true)
     rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
     rear.rotation.y = -Math.PI / 2
     rear.scale.setScalar(this.geo.plateScale)
     this.plates.push(rear)
     if (this.geo.plateFront) {
-      const front = createPlateMesh(tex)
+      const front = createPlateMesh(tex, plate.kind === 'private' && plate.illuminated === true)
       front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
       front.rotation.y = Math.PI / 2
       this.plates.push(front)

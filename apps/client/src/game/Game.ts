@@ -24,6 +24,7 @@ import { hud, settings, ui, type JumpTarget } from './state.ts'
 import { recordViolation } from './violations.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
+import { Shops } from './world/Shops.ts'
 import { Railway } from './world/Railway.ts'
 import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
@@ -208,6 +209,10 @@ export class Game {
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
+    // 店の看板・店先（読み込みを待たずに始める）
+    void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
+      if (shops) this.scene.add(shops.group)
+    })
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)

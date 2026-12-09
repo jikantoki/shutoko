@@ -138,7 +138,7 @@ export class Environment {
     // 土地利用（公園・農地など）の色分け面
     if (landuseUrl) {
       void LandUse.load(landuseUrl, terrain).then((landuse) => {
-        if (landuse) scene.add(landuse.mesh)
+        if (landuse) scene.add(landuse.group)
       })
     }
     void Water.load(waterUrl).then((water) => {

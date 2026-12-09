@@ -172,6 +172,9 @@ function save() {
       <option value="kei">軽自動車（黄）</option>
       <option value="keiCommercial">軽・事業用（黒）</option>
     </select>
+    <label v-if="settings.plate.kind === 'private'" class="check">
+      <input type="checkbox" v-model="settings.plate.illuminated" /> 字光式（文字が光る）
+    </label>
     <label>地名</label>
     <input v-model="settings.plate.region" maxlength="4" placeholder="品川" />
     <label>分類番号</label>

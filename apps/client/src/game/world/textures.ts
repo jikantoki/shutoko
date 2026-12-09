@@ -480,3 +480,163 @@ export function railTexture(gauge: number): THREE.CanvasTexture {
   railCache.set(gauge, t)
   return t
 }
+
+// ---------------------------------------------------------------
+// 土地利用の地面テクスチャ（カテゴリごとに3種類）
+//   0 緑地 / 1 農地 / 2 工業 / 3 商業 / 4 住宅地 / 5 学校・病院 /
+//   6 鉄道用地 / 7 墓地 / 8 砂浜 / 9 空き地
+// ---------------------------------------------------------------
+const landuseCache = new Map<string, THREE.CanvasTexture>()
+
+/** 決定的な乱数（同じテクスチャは毎回同じ絵になる） */
+function seeded(seed: number): () => number {
+  let s = seed * 2654435761 >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+export function landuseTexture(k: number, variant: number): THREE.CanvasTexture {
+  const key = `${k}_${variant}`
+  let t = landuseCache.get(key)
+  if (t) return t
+  const S = 256
+  const [c, ctx] = canvas(S, S)
+  const rnd = seeded(k * 10 + variant + 1)
+  const fill = (col: string) => {
+    ctx.fillStyle = col
+    ctx.fillRect(0, 0, S, S)
+  }
+  const speckle = (colors: string[], count: number, size: number) => {
+    for (let i = 0; i < count; i++) {
+      ctx.fillStyle = colors[Math.floor(rnd() * colors.length)]
+      ctx.fillRect(rnd() * S, rnd() * S, 1 + rnd() * size, 1 + rnd() * size)
+    }
+  }
+  const blobs = (colors: string[], count: number, rMin: number, rMax: number) => {
+    for (let i = 0; i < count; i++) {
+      ctx.fillStyle = colors[Math.floor(rnd() * colors.length)]
+      ctx.beginPath()
+      ctx.arc(rnd() * S, rnd() * S, rMin + rnd() * (rMax - rMin), 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  const stripes = (a: string, b: string, w: number, vertical = false) => {
+    for (let i = 0; i < S / w; i++) {
+      ctx.fillStyle = i % 2 ? a : b
+      if (vertical) ctx.fillRect(i * w, 0, w, S)
+      else ctx.fillRect(0, i * w, S, w)
+    }
+  }
+  const grid = (line: string, step: number, width = 2) => {
+    ctx.fillStyle = line
+    for (let i = 0; i <= S; i += step) {
+      ctx.fillRect(i - width / 2, 0, width, S)
+      ctx.fillRect(0, i - width / 2, S, width)
+    }
+  }
+  const rows = (soil: string, crop: string, step: number) => {
+    fill(soil)
+    for (let y = step / 2; y < S; y += step) {
+      for (let x = 0; x < S; x += 7) {
+        ctx.fillStyle = crop
+        ctx.beginPath()
+        ctx.arc(x + rnd() * 4, y + (rnd() - 0.5) * 4, 2.5 + rnd() * 2, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+  }
+
+  switch (k) {
+    case 0: // 緑地
+      if (variant === 0) { fill('#3f6d34'); speckle(['#4c7f3e', '#355e2c', '#598c46', '#2f5527'], 5200, 2.4) }
+      else if (variant === 1) { stripes('#47763a', '#3c6831', 32); speckle(['#528544', '#335c29'], 2600, 2) } // 芝生の刈り跡
+      else { fill('#2f5228'); blobs(['#3a6531', '#27471f', '#446f38', '#1f3d1a'], 220, 7, 20) } // 林の樹冠
+      break
+    case 1: // 農地
+      if (variant === 0) rows('#5d4a33', '#6f9a44', 26)
+      else if (variant === 1) { fill('#7d94a0'); grid('#5d6b52', 64, 5); speckle(['#93aab4', '#6d8591'], 900, 3) } // 水田
+      else { fill('#6b5a3e'); for (let y = 16; y < S; y += 42) for (let x = 16; x < S; x += 42) { ctx.fillStyle = '#4c7038'; ctx.beginPath(); ctx.arc(x, y, 11, 0, Math.PI * 2); ctx.fill() } speckle(['#7d6c4c'], 1200, 2) } // 果樹園
+      break
+    case 2: // 工業・倉庫
+      if (variant === 0) { fill('#8a8781'); grid('#6f6c66', 64, 3); speckle(['#97948d', '#7b7872'], 2400, 2) } // コンクリート舗装
+      else if (variant === 1) { fill('#6e6a63'); speckle(['#7d7971', '#5d5952', '#8b867c'], 6000, 3) } // 砂利
+      else { fill('#4a4c4f'); speckle(['#56595d', '#3e4043'], 3600, 2); ctx.fillStyle = 'rgba(230,200,80,0.75)'; ctx.fillRect(0, 120, S, 5) } // アスファルト＋区画線
+      break
+    case 3: // 商業
+      if (variant === 0) { fill('#9a8f88'); grid('#7d736c', 32, 2); speckle(['#a89c94', '#8b8078'], 1600, 2) } // 舗装タイル
+      else if (variant === 1) { fill('#8f8578'); grid('#776e60', 64, 3); speckle(['#9d9484', '#80776a'], 2000, 2) } // 石畳の広場
+      else { fill('#4c4e52'); speckle(['#585b60', '#404245'], 3200, 2); ctx.fillStyle = 'rgba(240,240,235,0.8)'; for (let x = 0; x <= S; x += 64) ctx.fillRect(x, 30, 4, 120) } // 駐車場
+      break
+    case 4: // 住宅地
+      if (variant === 0) { fill('#8d8a84'); grid('#74716b', 42, 2); speckle(['#9a978f', '#7e7b74'], 2000, 2) }
+      else if (variant === 1) { fill('#7a7264'); speckle(['#8a8172', '#6a6255', '#968b78'], 5200, 3) } // 砂利敷き
+      else { fill('#5c6e4e'); speckle(['#6b7f5a', '#4f6142', '#7d8f68'], 4200, 2.4) } // 庭の草地
+      break
+    case 5: // 学校・病院の敷地
+      if (variant === 0) { fill('#a08b6d'); speckle(['#b09a7a', '#8f7a5e'], 3600, 2.4) } // 土のグラウンド
+      else if (variant === 1) { fill('#4a7a3e'); speckle(['#578a48', '#3f6c34'], 3800, 2.2); ctx.strokeStyle = 'rgba(240,240,235,0.85)'; ctx.lineWidth = 4; ctx.strokeRect(28, 28, S - 56, S - 56) } // 芝＋白線
+      else { fill('#97938c'); grid('#7f7c75', 52, 2); speckle(['#a5a19a', '#8a877f'], 1800, 2) }
+      break
+    case 6: // 鉄道用地
+      if (variant === 0) { fill('#5e5a55'); speckle(['#6f6a63', '#4e4a45', '#7d786f'], 7000, 3.4) } // バラスト
+      else if (variant === 1) { fill('#4c4844'); speckle(['#5a564f', '#3e3a36'], 6000, 3) }
+      else { fill('#7c7a74'); grid('#65635d', 86, 3); speckle(['#8a8880', '#6e6c66'], 2200, 2) }
+      break
+    case 7: // 墓地
+      if (variant === 0) { fill('#46663c'); speckle(['#527549', '#3a5832'], 3000, 2.2); ctx.fillStyle = '#9aa0a4'; for (let y = 18; y < S; y += 36) for (let x = 14; x < S; x += 30) ctx.fillRect(x, y, 9, 14) } // 芝＋墓石
+      else if (variant === 1) { fill('#8a8274'); speckle(['#9a9282', '#786f60'], 4600, 3); ctx.fillStyle = '#6d675c'; for (let y = 0; y < S; y += 52) ctx.fillRect(0, y, S, 7) } // 砂利＋通路
+      else { fill('#3e5c3a'); blobs(['#4a6b44', '#334f30', '#557a4e'], 160, 6, 16); speckle(['#5d8455'], 1800, 2) }
+      break
+    case 8: // 砂浜・砂地
+      if (variant === 0) { fill('#cdbb92'); for (let y = 0; y < S; y += 9) { ctx.fillStyle = 'rgba(180,160,115,0.55)'; ctx.fillRect(0, y + Math.sin(y) * 2, S, 3) } speckle(['#dcc9a2', '#bfa87e'], 1600, 2) }
+      else if (variant === 1) { fill('#b3a07c'); speckle(['#c0ac86', '#a08d68'], 2600, 2.2) } // 濡れた砂
+      else { fill('#a89a84'); speckle(['#bab09c', '#978a72', '#c6bba6', '#8a7c64'], 5200, 3.6) } // 小石
+      break
+    default: // 空き地・建設中
+      if (variant === 0) { fill('#7d6c52'); speckle(['#8d7c60', '#6b5c44'], 3400, 2.6); blobs(['#5d7248', '#4c613c'], 90, 4, 11) } // 土＋雑草
+      else if (variant === 1) { fill('#75706a'); speckle(['#85807a', '#65615c', '#948f87'], 5800, 3.2) }
+      else { fill('#8f8c86'); grid('#74716b', 64, 3); ctx.strokeStyle = 'rgba(70,68,64,0.8)'; ctx.lineWidth = 1.6; for (let i = 0; i < 7; i++) { ctx.beginPath(); let x = rnd() * S, y = rnd() * S; ctx.moveTo(x, y); for (let j = 0; j < 5; j++) { x += (rnd() - 0.5) * 70; y += (rnd() - 0.5) * 70; ctx.lineTo(x, y) } ctx.stroke() } } // ひび割れコンクリート
+      break
+  }
+  t = finish(c)
+  landuseCache.set(key, t)
+  return t
+}
+
+/** 店の看板テクスチャ（カテゴリごと。店名を入れる） */
+const shopSignCache = new Map<string, THREE.CanvasTexture>()
+export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
+  const key = `${k}_${name}`
+  let t = shopSignCache.get(key)
+  if (t) return t
+  if (shopSignCache.size > 400) shopSignCache.clear()
+  const [c, ctx] = canvas(512, 128)
+  const styles: [string, string, string][] = [
+    ['#ffffff', '#1a7a4a', '#e86a10'], // コンビニ: 白地に緑と橙の帯
+    ['#1d4e9e', '#ffffff', '#f2c200'], // スーパー: 青地
+    ['#7a2e22', '#ffe9c9', '#c8552e'], // 飲食: 暖色
+    ['#f4f1ea', '#333a44', '#c8102e'], // 小売: 白地
+    ['#0e7a8a', '#ffffff', '#7fd4de'], // 薬局: 青緑
+    ['#123a6e', '#ffffff', '#9ec4ea'], // 銀行・郵便
+  ]
+  const [bg, fg, accent] = styles[k] ?? styles[3]
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, 512, 128)
+  ctx.fillStyle = accent
+  ctx.fillRect(0, 104, 512, 24)
+  if (k === 0) {
+    ctx.fillStyle = fg
+    ctx.fillRect(0, 0, 512, 18)
+  }
+  ctx.fillStyle = fg
+  ctx.font = 'bold 54px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const label = name || ['コンビニ', 'スーパー', '飲食店', 'お店', '薬局', '銀行'][k] || 'お店'
+  ctx.fillText(label, 256, 58, 480)
+  t = finish(c, false)
+  shopSignCache.set(key, t)
+  return t
+}

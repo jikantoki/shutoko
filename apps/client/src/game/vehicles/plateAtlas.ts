@@ -8,6 +8,8 @@
  * セダン・ミニバンは、車ごとに大きい乗用車（3ナンバー）か小さい乗用車（5ナンバー）のどちらかになる。
  *
  * 事業用になる割合は車種で変える（commercialRate）。トラック・バスは 90%、それ以外は 10%。
+ * 字光式は普通車（大きい・小さい乗用車）の自家用だけに出る。MOB 全体での出現率が
+ * 約3%になるよう、対象車の中では約4.9%にしている。
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
  */
 import * as THREE from 'three'
@@ -23,6 +25,9 @@ const CELL_H = 128
 export function commercialRate(type: string): number {
   return type === 'truck' || type === 'bus' ? 0.9 : 0.1
 }
+
+/** 字光式になる割合（普通車の自家用の中での割合。MOB 全体では約3%） */
+export const ILLUMINATED_RATE = 0.049
 
 const REGIONS = [
   '品川', '練馬', '足立', '多摩', '世田谷', '杉並', '江東', '葛飾', '八王子', '横浜', '川崎', '湘南', '相模',
@@ -61,6 +66,8 @@ interface Group {
   /** マスの数と、最初のマスの番号 */
   count: number
   start: number
+  /** 字光式のマスかどうか */
+  illuminated?: boolean
 }
 
 /** 組ごとのマスの数は、その組の車の多さに合わせて配分（合計は 128 以下） */
@@ -79,19 +86,22 @@ const GROUPS: Group[] = []
     ['bus', true, 'commercial', CLASS.bus, KANA_COMMERCIAL, 12],
     // 2輪の自家用は小さい乗用車の自家用のマスを使う
     ['bike', true, 'commercial', CLASS.small, KANA_BIKE_COMMERCIAL, 4],
+    // 字光式（普通車の自家用）
+    ['large', false, 'private', CLASS.large, KANA, 3],
+    ['small', false, 'private', CLASS.small, KANA, 3],
   ]
   let start = 0
-  for (const [cat, biz, kind, classes, kana, count] of def) {
-    GROUPS.push({ cat, biz, kind, classes, kana, count, start })
+  def.forEach(([cat, biz, kind, classes, kana, count], i) => {
+    GROUPS.push({ cat, biz, kind, classes, kana, count, start, illuminated: i >= def.length - 2 })
     start += count
-  }
+  })
   if (start > ATLAS_COLS * ATLAS_ROWS) throw new Error('plate atlas overflow')
 }
 const CELLS_USED = GROUPS.reduce((a, g) => a + g.count, 0)
 
-function groupOf(cat: Category, biz: boolean): Group {
+function groupOf(cat: Category, biz: boolean, illuminated = false): Group {
   if (cat === 'bike' && !biz) cat = 'small'
-  return GROUPS.find((g) => g.cat === cat && g.biz === biz)!
+  return GROUPS.find((g) => g.cat === cat && g.biz === biz && !!g.illuminated === illuminated)!
 }
 
 function rand<T>(list: T[], r: () => number): T {
@@ -104,6 +114,7 @@ function randomPlate(g: Group, r: () => number): Plate {
   while (number.length < digits) number += String(Math.floor(r() * 10))
   return {
     kind: g.kind,
+    illuminated: g.illuminated,
     region: rand(REGIONS, r),
     classNo: rand(g.classes, r),
     kana: rand(g.kana, r),
@@ -150,7 +161,9 @@ export function plateIndexFor(id: number, type: string): number {
     type === 'truck' || type === 'bus' || type === 'kei' || type === 'bike'
       ? type
       : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
-  const g = groupOf(cat, biz)
+  const illuminated =
+    !biz && (cat === 'large' || cat === 'small') && ((h2 >>> 20) % 1000) / 1000 < ILLUMINATED_RATE
+  const g = groupOf(cat, biz, illuminated)
   return g.start + (h % g.count)
 }
 

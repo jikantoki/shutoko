@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+OpenStreetMap から店の場所を取り出して shops.json を作るスクリプト（標準ライブラリのみ）。
+
+使い方:
+  python3 tools/osm/extract_shops.py apps/client/public/data/shops/shops.json
+  python3 tools/osm/extract_shops.py <出力> --input overpass.json
+
+カテゴリ（k）:
+  0 コンビニ 1 スーパー・百貨店 2 飲食（レストラン・カフェ・居酒屋など）
+  3 小売（その他） 4 薬局・ドラッグストア 5 銀行・郵便局
+座標はゲーム内座標（x = 東、z = 南、メートル）。変換式は geo.ts と同じ。
+"""
+import argparse
+import json
+import math
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+BBOX = (35.595, 139.655, 35.755, 139.835)
+ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+M_PER_DEG_LAT = 110_950
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
+
+FOOD = {"restaurant", "cafe", "fast_food", "bar", "pub", "izakaya", "bakery", "confectionery", "ice_cream", "food_court"}
+
+
+def proj(lon, lat):
+    return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
+
+
+def category_of(tags):
+    shop = tags.get("shop", "")
+    amenity = tags.get("amenity", "")
+    if shop == "convenience":
+        return 0
+    if shop in ("supermarket", "department_store", "mall", "wholesale"):
+        return 1
+    if amenity in FOOD or shop in FOOD:
+        return 2
+    if shop in ("chemist", "pharmacy", "drugstore") or amenity == "pharmacy":
+        return 4
+    if amenity in ("bank", "post_office"):
+        return 5
+    if shop:
+        return 3
+    return None
+
+
+def fetch_query(query):
+    for attempt in range(6):
+        try:
+            endpoint = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+                        "https://overpass-api.de/api/interpreter",
+                        "https://overpass.private.coffee/api/interpreter"][attempt % 3]
+            req = urllib.request.Request(
+                endpoint,
+                data=urllib.parse.urlencode({"data": query}).encode(),
+                headers={"User-Agent": "shutoko-shops-extract/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=180) as res:
+                data = json.load(res)
+            time.sleep(2)
+            return data.get("elements", [])
+        except Exception as err:
+            print(f"Overpass 失敗（{attempt + 1}回目）: {err}", file=sys.stderr)
+            time.sleep(10 * (attempt + 1))
+    return None
+
+
+def fetch_area(s, w, n, e, depth=0):
+    bbox = f"({s},{w},{n},{e})"
+    # shop と amenity を分けると軽い（まとめたクエリは失敗しやすい）
+    queries = [
+        f'[out:json][timeout:120];(node["shop"]{bbox};way["shop"]{bbox};);out center;',
+        # 正規表現クエリを受け付けないミラーがあるので、値を並べる
+        '[out:json][timeout:120];(' + ''.join(
+            f'{t}["amenity"="{a}"]{bbox};'
+            for a in ('restaurant', 'cafe', 'fast_food', 'bar', 'pub', 'bank', 'post_office', 'pharmacy')
+            for t in ('node', 'way')
+        ) + ');out center;',
+    ]
+    elements = []
+    for query in queries:
+        els = fetch_query(query)
+        if els is None:
+            break
+        elements += els
+    else:
+        print(f"区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(elements)} 件", file=sys.stderr)
+        return elements
+    if depth >= 3:
+        raise SystemExit("Overpass API から取得できませんでした")
+    print("区画を4分割して再取得します", file=sys.stderr)
+    elements = []
+    for i in range(2):
+        for j in range(2):
+            elements += fetch_area(
+                s + (n - s) * i / 2, w + (e - w) * j / 2,
+                s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1,
+            )
+    return elements
+
+
+def fetch_overpass():
+    lat0, lon0, lat1, lon1 = BBOX
+    elements = []
+    for i in range(4):
+        for j in range(4):
+            elements += fetch_area(
+                lat0 + (lat1 - lat0) * i / 4, lon0 + (lon1 - lon0) * j / 4,
+                lat0 + (lat1 - lat0) * (i + 1) / 4, lon0 + (lon1 - lon0) * (j + 1) / 4,
+            )
+    return {"elements": elements}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("output")
+    ap.add_argument("--input")
+    args = ap.parse_args()
+    data = json.load(open(args.input)) if args.input else fetch_overpass()
+    shops = []
+    seen = set()
+    counts = {}
+    for el in data.get("elements", []):
+        key = (el["type"], el["id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        tags = el.get("tags", {})
+        k = category_of(tags)
+        if k is None:
+            continue
+        center = el.get("center") or el
+        if "lat" not in center or "lon" not in center:
+            continue
+        x, z = proj(center["lon"], center["lat"])
+        shops.append({"x": round(x, 1), "z": round(z, 1), "k": k, "name": (tags.get("name") or "")[:24]})
+        counts[k] = counts.get(k, 0) + 1
+    with open(args.output, "w") as f:
+        json.dump({"shops": shops}, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"{len(shops)} 件を書き出しました: {args.output}")
+    print("カテゴリ別:", dict(sorted(counts.items())))
+
+
+if __name__ == "__main__":
+    main()
