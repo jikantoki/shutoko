@@ -144,6 +144,8 @@ export class Game {
   private camPitch = 0
   private dragId = -1
   private dragX = 0
+  /** マウスは逆向き（右にドラッグ = 右を向く）。タッチは画面をつかんで動かす向きのまま */
+  private dragSign = 1
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
@@ -216,7 +218,7 @@ export class Game {
     this.scene.add(this.traffic.root, this.remotes.root)
     this.signals = new Signals(this.net)
     this.scene.add(this.signals.root)
-    this.guideSigns = new GuideSigns(this.net)
+    this.guideSigns = new GuideSigns(this.net, this.roads.layout)
     this.scene.add(this.guideSigns.root)
     this.regSigns = new RegSigns(this.net)
     this.scene.add(this.regSigns.root)
@@ -490,6 +492,7 @@ export class Game {
   private onPointerDown = (e: PointerEvent): void => {
     if (this.dragId !== -1) return
     this.dragId = e.pointerId
+    this.dragSign = e.pointerType === 'mouse' ? -1 : 1
     this.dragX = e.clientX
     this.dragY = e.clientY
   }
@@ -500,9 +503,9 @@ export class Game {
     const dy = e.clientY - this.dragY
     this.dragX = e.clientX
     this.dragY = e.clientY
-    this.camYaw -= dx * 0.006
-    // 上にドラッグすると上から見下ろす
-    this.camPitch = Math.min(0.9, Math.max(-0.25, this.camPitch - dy * 0.004))
+    this.camYaw -= dx * 0.006 * this.dragSign
+    // タッチ: 上にドラッグすると上から見下ろす。マウス: 下にドラッグすると上から見下ろす
+    this.camPitch = Math.min(0.9, Math.max(-0.25, this.camPitch - dy * 0.004 * this.dragSign))
     this.lastDragAt = this.time
   }
 

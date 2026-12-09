@@ -1,7 +1,8 @@
 /**
  * 案内標識（青看板・緑看板）。
  *
- *   緑（首都高の分岐）… 分岐の約120m手前に、門型の柱で道路の上に掲げる。
+ *   緑（首都高の分岐）… 分岐の手前に、門型の柱で道路の上に掲げる。柱は左右の壁（ガードレール）の上から立て、
+ *                       看板は自分の車線の上に収める（対向車線・隣の道路の上にはみ出さない）。
  *                       行き先は OSM の destination、なければ分岐点の名前（○○出口・○○JCT）や
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
  *   青（交差点名）     … 名前のある信号交差点の、それぞれの入口の信号の上
@@ -11,6 +12,10 @@
  */
 import * as THREE from 'three'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
+import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
+
+/** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
+const WALL_TOP = 1.0
 
 type Kind = 'green' | 'blue' | 'blueDest' | 'marking'
 
@@ -37,6 +42,9 @@ interface Spec {
   panels: Panel[]
   /** 門型の柱の間隔（緑看板のみ） */
   span: number
+  /** 緑看板: 左右の柱の位置（道路の中心から。右がプラス、NaN = その側は柱なし＝片持ち） */
+  spanL?: number
+  spanR?: number
   key: string
 }
 
@@ -92,7 +100,11 @@ export class GuideSigns {
   private frameMat = new THREE.MeshStandardMaterial({ color: 0xcfc8b8, roughness: 0.55, metalness: 0.35 })
   private glow = 0.2
 
-  constructor(private net: RoadNetwork) {
+  constructor(
+    private net: RoadNetwork,
+    /** 道路の重なりの整理結果（壁の位置）。看板の柱を壁の上に立てるのに使う */
+    private layout?: RoadLayout,
+  ) {
     this.buildGreen()
     this.buildBlue()
   }
@@ -190,16 +202,20 @@ export class GuideSigns {
         }
         const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
         net.sample(pos.edge, pos.at, 0, smp)
+        const sp = this.spanAt(pos.edge, pos.at)
         this.specs.push({
           kind: 'green',
           x: smp.x,
           y: smp.y + 6.4,
           z: smp.z,
           yaw: Math.atan2(-smp.dz, smp.dx),
-          w: Math.min(12, Math.max(6.5, pos.edge.width * 0.95)),
+          // 看板は柱（壁）の内側に収める。対向車線や隣の道路の上にはみ出さない
+          w: Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7),
           h: 3.0,
           panels,
           span: pos.edge.width / 2 + 0.6,
+          spanL: sp.l,
+          spanR: sp.r,
           key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
         })
       }
@@ -227,6 +243,27 @@ export class GuideSigns {
         }
       }
     }
+  }
+
+  /**
+   * 緑看板の柱の位置。道路の左右の壁（ガードレール）の位置を RoadLayout から取る。
+   * 分岐・合流で壁がない側（隣の道路と路面がつながっている側）は NaN（柱を立てず片持ちにする）
+   */
+  private spanAt(e: Edge, at: number): { l: number; r: number; inner: number } {
+    const hw = e.width / 2 + WALL_GAP
+    const lay = this.layout?.get(e)
+    if (!lay) return { l: -hw, r: hw, inner: hw * 2 }
+    // 前後の頂点のうち近い方
+    const i = e.segmentAt(at)
+    const k = at - e.cum[i] > e.cum[i + 1] - at ? i + 1 : i
+    const sc = lay.scale[k] || 1
+    const l = lay.wallL[k] / sc
+    const r = lay.wallR[k] / sc
+    // 看板を載せてよい幅: 壁があれば壁の間、なければ自分の路面の端まで
+    const il = Number.isNaN(l) ? Math.max(-hw, lay.clipL[k] / sc) : l
+    const ir = Number.isNaN(r) ? Math.min(hw, lay.clipR[k] / sc) : r
+    if (Number.isNaN(l) && Number.isNaN(r)) return { l: -hw, r: hw, inner: ir - il }
+    return { l, r, inner: ir - il }
   }
 
   /** 分岐の先の行き先（出口の名前、または合流する路線の名前） */
@@ -374,19 +411,34 @@ export class GuideSigns {
     // 柱
     const parts: THREE.BufferGeometry[] = []
     if (s.kind === 'green') {
-      // 門型フレーム: 両側の柱＋上下の梁＋斜材（実写のベージュ色のトラス）
-      for (const side of [-1, 1]) {
-        const pole = new THREE.BoxGeometry(0.45, 7.6, 0.45)
-        pole.translate(0.35, -6.4 / 2 + s.h / 2 - 0.4, side * s.span)
+      // 門型フレーム: 柱は左右の壁（ガードレール）の上から立てる。上下の梁＋斜材（実写のベージュ色のトラス）
+      // 壁のない側（分岐・合流で隣の道路とつながっている側）は柱を立てず、反対側からの片持ちにする
+      const l = s.spanL ?? -s.span
+      const r = s.spanR ?? s.span
+      const hasL = !Number.isNaN(l), hasR = !Number.isNaN(r)
+      const half = s.w / 2
+      // 看板の中心: 両側に柱があれば柱の間の真ん中、片側だけなら柱から自分の道路の側へ張り出す
+      const bz = hasL && hasR ? (l + r) / 2 : hasL ? l + 0.35 + half : hasR ? r - 0.35 - half : 0
+      boardMesh.position.z = bz
+      const zl = hasL ? l : bz - half
+      const zr = hasR ? r : bz + half
+      const b0 = Math.min(zl, bz - half), b1 = Math.max(zr, bz + half)
+      const POLE_BOTTOM = -6.4 + WALL_TOP // 壁の上端（看板の中心からの高さ）
+      const poleH = s.h / 2 + 0.4 - POLE_BOTTOM
+      for (const [has, z, side] of [[hasL, zl, -1], [hasR, zr, 1]] as const) {
+        if (!has) continue
+        // 壁の線の真上に立てる（柱の太さの分だけ外へ）
+        const pole = new THREE.BoxGeometry(0.45, poleH, 0.45)
+        pole.translate(0.35, POLE_BOTTOM + poleH / 2, z + side * 0.12)
         parts.push(pole)
       }
       for (const dy of [s.h / 2 + 0.25, -s.h / 2 - 0.25]) {
-        const beam = new THREE.BoxGeometry(0.3, 0.35, s.span * 2 + 0.5)
-        beam.translate(0.35, dy, 0)
+        const beam = new THREE.BoxGeometry(0.3, 0.35, b1 - b0 + 0.5)
+        beam.translate(0.35, dy, (b0 + b1) / 2)
         parts.push(beam)
       }
       const diagLen = Math.hypot(2.2, s.h + 0.5)
-      for (let z = -s.span + 1.1; z < s.span; z += 2.2) {
+      for (let z = b0 + 1.1; z < b1; z += 2.2) {
         const diag = new THREE.BoxGeometry(0.14, diagLen, 0.14)
         diag.rotateX(Math.atan2(2.2, s.h + 0.5) * (Math.round(z / 2.2) % 2 === 0 ? 1 : -1))
         diag.translate(0.35, 0, z)
