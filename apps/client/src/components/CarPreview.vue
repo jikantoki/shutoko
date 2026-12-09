@@ -1,0 +1,210 @@
+<script setup lang="ts">
+/**
+ * 設定画面の車両プレビュー。車種・色・装備・ホイール・ナンバーを変えると
+ * その場で見た目に反映される。ドラッグで回せる（触っていないときはゆっくり回る）。
+ */
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as THREE from 'three'
+import { settings } from '../game/state.ts'
+import {
+  buildCarModel,
+  createBodyMaterial,
+  createGlassMaterial,
+  createLightsMaterial,
+  createWheelMaterial,
+  createWheelMeshes,
+  disposeBodyMaterial,
+  setGlassSmoke,
+  HEAD_COLORS,
+  FOG_COLORS,
+  type CarGeometry,
+} from '../game/vehicles/CarFactory.ts'
+import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
+import { sanitizePlate } from '@shutoko/shared'
+
+const host = ref<HTMLDivElement>()
+let renderer: THREE.WebGLRenderer | null = null
+let scene: THREE.Scene | null = null
+let camera: THREE.PerspectiveCamera | null = null
+let carGroup: THREE.Group | null = null
+let raf = 0
+let yaw = -2.25
+let dragging = false
+let lastX = 0
+let lastTouch = 0
+
+function buildCar(): THREE.Group {
+  const geo: CarGeometry = buildCarModel(settings.carModel)
+  const opts = settings.carOptions
+  const g = new THREE.Group()
+  const bodyMat = createBodyMaterial()
+  bodyMat.color.set(settings.carColor)
+  const body = new THREE.Mesh(geo.body, bodyMat)
+  body.castShadow = true
+  const glassMat = createGlassMaterial(false)
+  const rearGlassMat = createGlassMaterial(false)
+  setGlassSmoke(rearGlassMat, opts.smoke)
+  const headsMat = createLightsMaterial()
+  headsMat.color.copy(HEAD_COLORS[opts.head])
+  const fogMat = createLightsMaterial()
+  if (opts.fog !== 'off') fogMat.color.copy(FOG_COLORS[opts.fog])
+  const fog = new THREE.Mesh(geo.fog, fogMat)
+  fog.visible = opts.fog !== 'off'
+  g.add(
+    body,
+    ...createWheelMeshes(geo, createWheelMaterial(opts)),
+    new THREE.Mesh(geo.glass, glassMat),
+    new THREE.Mesh(geo.rearGlass, rearGlassMat),
+    new THREE.Mesh(geo.lights, createLightsMaterial()),
+    new THREE.Mesh(geo.heads, headsMat),
+    fog,
+  )
+  const tex = plateTexture(sanitizePlate(settings.plate))
+  const rear = createPlateMesh(tex)
+  rear.position.set(geo.plateRear.x, geo.plateRear.y, 0)
+  rear.rotation.y = -Math.PI / 2
+  rear.scale.setScalar(geo.plateScale)
+  g.add(rear)
+  if (geo.plateFront) {
+    const front = createPlateMesh(tex)
+    front.position.set(geo.plateFront.x, geo.plateFront.y, 0)
+    front.rotation.y = Math.PI / 2
+    g.add(front)
+  }
+  g.userData.length = geo.length
+  return g
+}
+
+function disposeCar(g: THREE.Group) {
+  g.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      const m = o.material as THREE.MeshStandardMaterial
+      if (m.map && o.geometry.type === 'PlaneGeometry') m.map.dispose()
+      if (m instanceof THREE.MeshPhysicalMaterial) disposeBodyMaterial(m)
+      else m.dispose()
+    }
+  })
+}
+
+function refresh() {
+  if (!scene || !camera) return
+  if (carGroup) {
+    scene.remove(carGroup)
+    disposeCar(carGroup)
+  }
+  carGroup = buildCar()
+  scene.add(carGroup)
+  const len = carGroup.userData.length as number
+  camera.position.set(0, len * 0.42, len * 1.25)
+  camera.lookAt(0, 0.55, 0)
+}
+
+onMounted(() => {
+  const el = host.value!
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+  renderer.shadowMap.enabled = true
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  el.appendChild(renderer.domElement)
+  scene = new THREE.Scene()
+  camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100)
+  const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x2a2f3a, 1.15)
+  const sun = new THREE.DirectionalLight(0xfff2dd, 2.4)
+  sun.position.set(5, 8, 4)
+  sun.castShadow = true
+  const fill = new THREE.DirectionalLight(0xbcd0ff, 0.7)
+  fill.position.set(-6, 3, -5)
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(4.2, 48),
+    new THREE.ShadowMaterial({ opacity: 0.35 }),
+  )
+  ground.rotation.x = -Math.PI / 2
+  ground.receiveShadow = true
+  scene.add(hemi, sun, fill, ground)
+  refresh()
+
+  const resize = () => {
+    const w = el.clientWidth || 320
+    const h = el.clientHeight || 200
+    renderer!.setSize(w, h)
+    camera!.aspect = w / h
+    camera!.updateProjectionMatrix()
+  }
+  resize()
+  const ro = new ResizeObserver(resize)
+  ro.observe(el)
+
+  const dom = renderer.domElement
+  dom.style.touchAction = 'pan-y'
+  const down = (x: number) => {
+    dragging = true
+    lastX = x
+    lastTouch = performance.now()
+  }
+  const move = (x: number) => {
+    if (!dragging) return
+    yaw += (x - lastX) * 0.01
+    lastX = x
+    lastTouch = performance.now()
+  }
+  const up = () => {
+    dragging = false
+    lastTouch = performance.now()
+  }
+  dom.addEventListener('pointerdown', (e) => down(e.clientX))
+  dom.addEventListener('pointermove', (e) => move(e.clientX))
+  dom.addEventListener('pointerup', up)
+  dom.addEventListener('pointerleave', up)
+
+  let prev = performance.now()
+  const loop = (now: number) => {
+    raf = requestAnimationFrame(loop)
+    const dt = Math.min(0.05, (now - prev) / 1000)
+    prev = now
+    if (!dragging && now - lastTouch > 2500) yaw += dt * 0.35
+    if (carGroup) carGroup.rotation.y = yaw
+    renderer!.render(scene!, camera!)
+  }
+  raf = requestAnimationFrame(loop)
+  onBeforeUnmount(() => {
+    cancelAnimationFrame(raf)
+    ro.disconnect()
+    if (carGroup) disposeCar(carGroup)
+    renderer!.dispose()
+    dom.remove()
+  })
+})
+
+// 車種・色・装備・ナンバーのどれが変わっても作り直す（軽いので毎回でよい）
+watch(
+  () => [
+    settings.carModel,
+    settings.carColor,
+    { ...settings.carOptions },
+    { ...settings.plate },
+  ],
+  refresh,
+  { deep: true },
+)
+</script>
+
+<template>
+  <div ref="host" class="car-preview" title="ドラッグで回せます" />
+</template>
+
+<style scoped>
+.car-preview {
+  width: 100%;
+  height: 210px;
+  border-radius: 10px;
+  background:
+    radial-gradient(420px 180px at 50% 78%, rgba(240, 162, 58, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(30, 38, 60, 0.55), rgba(10, 14, 24, 0.75));
+  border: 1px solid var(--line, #2a3049);
+  cursor: grab;
+  overflow: hidden;
+}
+.car-preview:active {
+  cursor: grabbing;
+}
+</style>

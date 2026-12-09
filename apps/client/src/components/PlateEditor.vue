@@ -13,6 +13,7 @@ import {
   type WheelMaterial,
 } from '@shutoko/shared'
 import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
+import CarPreview from './CarPreview.vue'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
 const props = defineProps<{ embedded?: boolean }>()
@@ -56,6 +57,9 @@ function save() {
     <h2 v-if="!props.embedded">車・ナンバー</h2>
     <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
     <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
+
+    <label>プレビュー（ドラッグで回せます）</label>
+    <CarPreview />
 
     <label>車種</label>
     <div class="models">

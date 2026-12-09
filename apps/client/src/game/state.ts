@@ -10,7 +10,7 @@ import { reactive, watch } from 'vue'
 import {
   CAR_MODELS,
   DEFAULT_CAR_OPTIONS,
-  DEFAULT_PLATE,
+  randomPlate,
   sanitizeCarOptions,
   sanitizeModel,
   sanitizePlate,
@@ -120,7 +120,7 @@ function load(): Settings {
     offlineTraffic: 1500,
     playerName: `ドライバー${Math.floor(1000 + Math.random() * 9000)}`,
     carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
-    plate: { ...DEFAULT_PLATE },
+    plate: randomPlate(), // 初回はランダムに割り振る（保存済み設定があればそちらを使う）
     carColor: '#c8102e',
     carOptions: { ...DEFAULT_CAR_OPTIONS },
     showStats: true,

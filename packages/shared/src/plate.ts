@@ -20,6 +20,27 @@ export interface Plate {
   number: string
 }
 
+const PLATE_REGIONS = [
+  '品川', '足立', '練馬', '板橋', '杉並', '世田谷', '江東', '葛飾', '多摩', '八王子',
+  '横浜', '川崎', '湘南', '相模', '千葉', '習志野', '野田', '柏', '大宮', '所沢',
+  '川越', '春日部', '越谷', '熊谷', '水戸', 'つくば', '宇都宮', '前橋', '高崎',
+]
+// 自家用で使われるひらがな（お・し・へ・ん は除く）
+const PLATE_KANA = 'あいうえかきくけこさすせそたちつてとなにぬねのはひふほまみむめもやゆよらりるれろわ'
+
+/** ランダムなナンバープレート（初回アクセス時の割り振り用） */
+export function randomPlate(): Plate {
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]
+  const kei = Math.random() < 0.3
+  return {
+    kind: kei ? 'kei' : 'private',
+    region: pick(PLATE_REGIONS),
+    classNo: kei ? pick(['580', '581', '582', '583', '584', '585']) : pick(['300', '301', '302', '303', '304', '305', '500', '501', '502', '503', '504', '505']),
+    kana: PLATE_KANA[Math.floor(Math.random() * PLATE_KANA.length)],
+    number: String(1 + Math.floor(Math.random() * 9999)),
+  }
+}
+
 export const DEFAULT_PLATE: Plate = {
   kind: 'private',
   region: '品川',
