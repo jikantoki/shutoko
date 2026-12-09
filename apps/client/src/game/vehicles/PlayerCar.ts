@@ -280,6 +280,15 @@ export class PlayerCar {
     this.syncObject()
   }
 
+  /** 保存していた位置と向きに置く（再読み込み時の復帰用。止まった状態） */
+  placeAt(x: number, y: number, z: number, heading: number): void {
+    this.position.set(x, y, z)
+    this.heading = heading
+    this.vx = this.vz = this.vy = 0
+    this.speed = 0
+    this.syncObject()
+  }
+
   /** 一番近い道路に戻す（R キー） */
   reset(): void {
     const hit = this.index.query(this.position.x, this.position.z, this.position.y, 50, 30)

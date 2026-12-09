@@ -264,6 +264,9 @@ export class Game {
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
     }
 
+    // タブを閉じる・切り替える直前にも現在地を保存する
+    window.addEventListener('pagehide', this.savePosition)
+    document.addEventListener('visibilitychange', this.onVisibility)
     this.setupPostprocessing()
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(this.container)
@@ -377,8 +380,49 @@ export class Game {
     this.lastStream = -1
   }
 
-  /** 都心環状線の一番長い区間からスタート */
+  /** 現在地と向きの保存先（再読み込みしても最後にいた場所から始めるため） */
+  private static readonly POS_KEY = 'shutoko.position.v1'
+  private lastPosSave = 0
+
+  private onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') this.savePosition()
+  }
+
+  private savePosition = (): void => {
+    try {
+      const p = this.player.position
+      localStorage.setItem(
+        Game.POS_KEY,
+        JSON.stringify({ x: p.x, y: p.y, z: p.z, h: this.player.heading }),
+      )
+    } catch {
+      // 保存できなくても遊べるようにする
+    }
+  }
+
+  /** 保存していた位置があればそこへ。なければ都心環状線の一番長い区間からスタート */
   private spawn(): void {
+    try {
+      const saved = JSON.parse(localStorage.getItem(Game.POS_KEY) ?? 'null')
+      if (
+        saved &&
+        [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
+        Math.abs(saved.x) < 20000 &&
+        Math.abs(saved.z) < 20000 &&
+        saved.y > -10 &&
+        saved.y < 200
+      ) {
+        this.player.placeAt(saved.x, saved.y, saved.z, saved.h)
+        this.camPos.set(
+          saved.x - this.player.forwardX * 8,
+          saved.y + 3,
+          saved.z - this.player.forwardZ * 8,
+        )
+        return
+      }
+    } catch {
+      // 壊れた保存は無視して通常のスタート位置へ
+    }
     const c1 = this.net.edges
       .filter((e) => e.sim && !e.link && e.name.includes('都心環状線'))
       .sort((a, b) => b.length - a.length)[0]
@@ -573,6 +617,11 @@ export class Game {
     }
 
     const p = this.player.position
+    // 現在地と向きを保存（1秒ごと。再読み込みでここから再開できる）
+    if (this.time - this.lastPosSave > 1) {
+      this.lastPosSave = this.time
+      this.savePosition()
+    }
     // 周りの読み込み（0.5秒ごと）
     if (this.time - this.lastStream > 0.5) {
       this.lastStream = this.time
@@ -768,6 +817,9 @@ export class Game {
   }
 
   dispose(): void {
+    this.savePosition()
+    window.removeEventListener('pagehide', this.savePosition)
+    document.removeEventListener('visibilitychange', this.onVisibility)
     this.disposed = true
     cancelAnimationFrame(this.raf)
     this.reflection?.dispose()
