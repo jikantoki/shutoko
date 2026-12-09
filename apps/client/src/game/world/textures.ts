@@ -288,6 +288,41 @@ let zebra: THREE.CanvasTexture | null = null
 /**
  * ゼブラ（導流帯）の斜めの白線。1枚 = 3m × 3m。透明の地に白い斜線
  */
+/** 急カーブの赤い矢印標示（dir: -1 = 左向き、1 = 右向き） */
+const chevronCache = new Map<number, THREE.CanvasTexture>()
+export function chevronTexture(dir: number): THREE.CanvasTexture {
+  const hit = chevronCache.get(dir)
+  if (hit) return hit
+  const [c, ctx] = canvas(256, 96)
+  ctx.fillStyle = '#e8e6df'
+  ctx.fillRect(0, 0, 256, 96)
+  ctx.fillStyle = '#c81e1e'
+  for (let k = 0; k < 3; k++) {
+    const cx = 48 + k * 80
+    ctx.beginPath()
+    if (dir > 0) {
+      ctx.moveTo(cx - 26, 10)
+      ctx.lineTo(cx + 26, 48)
+      ctx.lineTo(cx - 26, 86)
+      ctx.lineTo(cx - 26, 62)
+      ctx.lineTo(cx + 2, 48)
+      ctx.lineTo(cx - 26, 34)
+    } else {
+      ctx.moveTo(cx + 26, 10)
+      ctx.lineTo(cx - 26, 48)
+      ctx.lineTo(cx + 26, 86)
+      ctx.lineTo(cx + 26, 62)
+      ctx.lineTo(cx - 2, 48)
+      ctx.lineTo(cx + 26, 34)
+    }
+    ctx.closePath()
+    ctx.fill()
+  }
+  const t = finish(c)
+  chevronCache.set(dir, t)
+  return t
+}
+
 export function zebraTexture(): THREE.CanvasTexture {
   if (zebra) return zebra
   const S = 128

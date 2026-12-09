@@ -163,7 +163,33 @@ export class Edge {
     this.noUturn = d.nu === 1
     this.limitSrc = d.ls ?? 0
     this.next = d.next
-    const n = d.pts.length / 3
+    // カーブがカクカクしないよう、Catmull-Rom 曲線で点を密にする（元の点は通る）
+    const raw = d.pts
+    const rn = raw.length / 3
+    const pts: number[] = []
+    if (rn >= 3 && d.kind === 'motorway') {
+      const P = (i: number, c: number) => raw[Math.min(rn - 1, Math.max(0, i)) * 3 + c]
+      for (let i = 0; i < rn - 1; i++) {
+        const segLen = Math.hypot(P(i + 1, 0) - P(i, 0), P(i + 1, 2) - P(i, 2))
+        const sub = Math.max(1, Math.min(8, Math.ceil(segLen / 4)))
+        for (let j = 0; j < sub; j++) {
+          const t = j / sub
+          const t2 = t * t, t3 = t2 * t
+          for (let c = 0; c < 3; c++) {
+            const p0 = P(i - 1, c), p1 = P(i, c), p2 = P(i + 1, c), p3 = P(i + 2, c)
+            let v =
+              0.5 *
+              (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+            if (c === 1) v = Math.min(Math.max(v, Math.min(p1, p2) - 0.25), Math.max(p1, p2) + 0.25)
+            pts.push(v)
+          }
+        }
+      }
+      pts.push(raw[(rn - 1) * 3], raw[(rn - 1) * 3 + 1], raw[(rn - 1) * 3 + 2])
+    } else {
+      pts.push(...raw)
+    }
+    const n = pts.length / 3
     this.xs = new Float32Array(n)
     this.ys = new Float32Array(n)
     this.zs = new Float32Array(n)
@@ -171,7 +197,7 @@ export class Edge {
     let len = 0
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (let i = 0; i < n; i++) {
-      const x = d.pts[i * 3], y = d.pts[i * 3 + 1], z = d.pts[i * 3 + 2]
+      const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2]
       this.xs[i] = x
       this.ys[i] = y
       this.zs[i] = z

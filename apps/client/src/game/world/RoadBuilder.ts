@@ -19,7 +19,7 @@ import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, concreteTexture, lightPoolTexture, laneDashTexture, roadTexture,
   roadRoughnessTexture,
-  asphaltNormalTexture, roadTextureKey, zebraTexture } from './textures.ts'
+  asphaltNormalTexture, chevronTexture, roadTextureKey, zebraTexture } from './textures.ts'
 
 export const ROAD_TILE = 1000
 /** パーツを区切る長さ（m） */
@@ -86,6 +86,10 @@ interface TileParts {
   pools: InstanceList
   tunnelHeads: InstanceList
   tunnelPools: InstanceList
+  chevronL: InstanceList
+  chevronR: InstanceList
+  /** 急カーブの赤いカラー舗装 */
+  redPave: GeoBuffer
 }
 
 export interface RoadTile {
@@ -114,6 +118,15 @@ export class RoadBuilder {
   private zebraMat: THREE.MeshStandardMaterial
   /** 本線の実線を隠して、点線を描く帯 */
   private dashMat: THREE.MeshStandardMaterial
+  private redPaveMat = new THREE.MeshStandardMaterial({
+    color: 0x9e3a30,
+    roughness: 0.92,
+    transparent: true,
+    opacity: 0.82,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  })
   /** 重なりの整理結果（プレイヤーの壁の当たり判定にも使う） */
   readonly layout: RoadLayout
   private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
@@ -199,6 +212,9 @@ export class RoadBuilder {
         pools: new InstanceList(),
         tunnelHeads: new InstanceList(),
         tunnelPools: new InstanceList(),
+        chevronL: new InstanceList(),
+        chevronR: new InstanceList(),
+        redPave: new GeoBuffer(),
       }
       this.parts.set(key, t)
     }
@@ -265,6 +281,13 @@ export class RoadBuilder {
         m.receiveShadow = true
         group.add(m)
       }
+      const redGeo = p.redPave.toGeometry()
+      if (redGeo) {
+        const m = new THREE.Mesh(redGeo, this.redPaveMat)
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
+      }
       const wallGeo = p.walls.toGeometry()
       if (wallGeo) {
         const m = new THREE.Mesh(wallGeo, this.wallMat)
@@ -288,6 +311,13 @@ export class RoadBuilder {
       }
       const heads = p.heads.toMesh(this.boxGeo, this.headMat)
       if (heads) group.add(heads)
+      for (const [list, dir] of [[p.chevronL, -1], [p.chevronR, 1]] as const) {
+        const m = list.toMesh(
+          this.boxGeo,
+          new THREE.MeshStandardMaterial({ map: chevronTexture(dir), roughness: 0.5, emissive: 0xffffff, emissiveMap: chevronTexture(dir), emissiveIntensity: 0.25 }),
+        )
+        if (m) group.add(m)
+      }
       const tHeads = p.tunnelHeads.toMesh(this.boxGeo, this.tunnelHeadMat)
       if (tHeads) group.add(tHeads)
       for (const [list, mat] of [[p.pools, this.poolMat], [p.tunnelPools, this.tunnelPoolMat]] as const) {
@@ -360,6 +390,22 @@ export class RoadBuilder {
     const g = surf.geo
     let prevL = -1, prevR = -1
     let prevHidden = true
+    // 特に急なカーブは赤いカラー舗装（前後30mで約22度以上）
+    const sharpAt = (i: number): boolean => {
+      if (!motorway || e.tunnel) return false
+      const s = e.cum[i]
+      if (s < 18 || s > e.length - 18) return false
+      const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      this.net.sample(e, s - 15, 0, smp)
+      const h0 = Math.atan2(-smp.dz, smp.dx)
+      this.net.sample(e, s + 15, 0, smp)
+      const h1 = Math.atan2(-smp.dz, smp.dx)
+      let dh = h1 - h0
+      dh = Math.atan2(Math.sin(dh), Math.cos(dh))
+      return Math.abs(dh) >= 0.38
+    }
+    let prevRedL = -1, prevRedR = -1
+    let prevSharp = false
     for (let i = a; i <= b; i++) {
       const w = (lay ? lay.halfWidth[i] : hw) * scale[i]
       const cl = lay ? lay.clipL[i] : -w
@@ -376,6 +422,21 @@ export class RoadBuilder {
       prevL = L
       prevR = R
       prevHidden = hidden
+      const sharp = !hidden && sharpAt(i)
+      if (sharp || prevSharp) {
+        const rg = tp.redPave
+        const RL = rg.vertex(e.xs[i] + rx[i] * cl, y + 0.015, e.zs[i] + rz[i] * cl, 0, 1, 0, 0, v)
+        const RR = rg.vertex(e.xs[i] + rx[i] * cr, y + 0.015, e.zs[i] + rz[i] * cr, 0, 1, 0, 1, v)
+        if (prevRedL >= 0) {
+          rg.tri(prevRedL, prevRedR, RL)
+          rg.tri(prevRedR, RR, RL)
+        }
+        prevRedL = RL
+        prevRedR = RR
+      } else {
+        prevRedL = prevRedR = -1
+      }
+      prevSharp = sharp
     }
 
     // ---- ゼブラ（導流帯） ----
@@ -587,6 +648,32 @@ export class RoadBuilder {
       const poolOff = Math.min(hw * 0.6, 4)
       const poolSize = minor ? 11 : 18
       tp.pools.add(px - rx[i] * (arm + poolOff) * side, y + 0.06, pz - rz[i] * (arm + poolOff) * side, ry, poolSize, 1, poolSize, color)
+    }
+
+    // ---- 急カーブの赤い矢印標示（外側の壁） ----
+    if (motorway && !tunnel && lay) {
+      const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      for (let s = Math.ceil(startS / 14) * 14; s < endS; s += 14) {
+        if (s < 18 || s > e.length - 18) continue
+        this.net.sample(e, s - 15, 0, smp)
+        const h0 = Math.atan2(-smp.dz, smp.dx)
+        this.net.sample(e, s + 15, 0, smp)
+        const h1 = Math.atan2(-smp.dz, smp.dx)
+        let dh = h1 - h0
+        dh = Math.atan2(Math.sin(dh), Math.cos(dh))
+        if (Math.abs(dh) < 0.22) continue
+        const side = dh > 0 ? 1 : -1 // 左カーブなら外側は右
+        const i = Math.min(e.segmentAt(s), e.pointCount - 2)
+        const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
+        if (Number.isNaN(wall)) continue
+        const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+        const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
+        const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
+        const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+        const off = wall - side * 0.12
+        const list = dh > 0 ? tp.chevronL : tp.chevronR
+        list.add(cx + rx[i] * off, y + 1.05, cz + rz[i] * off, yaw(i), 0.08, 0.75, 2.0)
+      }
     }
   }
 }
