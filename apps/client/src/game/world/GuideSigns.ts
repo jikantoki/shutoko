@@ -203,20 +203,21 @@ export class GuideSigns {
         const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
         net.sample(pos.edge, pos.at, 0, smp)
         const sp = this.spanAt(pos.edge, pos.at)
+        // 看板は柱（壁）の内側に収める。対向車線や隣の道路の上にはみ出さない
+        const w = Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7)
         this.specs.push({
           kind: 'green',
           x: smp.x,
           y: smp.y + 6.4,
           z: smp.z,
           yaw: Math.atan2(-smp.dz, smp.dx),
-          // 看板は柱（壁）の内側に収める。対向車線や隣の道路の上にはみ出さない
-          w: Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7),
+          w,
           h: 3.0,
           panels,
           span: pos.edge.width / 2 + 0.6,
           spanL: sp.l,
           spanR: sp.r,
-          key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
+          key: `g|${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
         })
       }
       // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
@@ -364,8 +365,10 @@ export class GuideSigns {
     this.glow = 0.12 + 0.45 * night
     for (const l of this.live.values()) {
       if (l.spec.kind === 'marking') continue
-      const m = (l.mesh.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial
-      m.emissiveIntensity = this.glow
+      // 最初の子は板（緑看板は板が複数ある Group。材質は共通）
+      const board = l.mesh.children[0]
+      const mesh = (board instanceof THREE.Mesh ? board : board.children[0]) as THREE.Mesh
+      ;(mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
     }
   }
 
@@ -398,15 +401,22 @@ export class GuideSigns {
       emissiveIntensity: this.glow,
       roughness: 0.6,
     })
-    // 看板（表に文字、ほかの面は灰色 = テクスチャの角の色）
-    const board = new THREE.BoxGeometry(0.12, s.h, s.w)
-    const uv = board.getAttribute('uv') as THREE.BufferAttribute
-    // BoxGeometry の面の順: +x, -x, +y, -y, +z, -z。-x（来る車の方）が表
-    for (let i = 0; i < uv.count; i++) {
-      const face = Math.floor(i / 4)
-      if (face !== 1) uv.setXY(i, 0.003, 0.003)
+    // 看板（表に文字、ほかの面は灰色 = テクスチャの角の色）。
+    // 緑看板は実写どおり板を1枚ずつ分けて掛ける（白い距離パネルは少し背が低い）
+    const boardMesh = new THREE.Group()
+    const rects: UvRect[] = tex.userData.rects ?? [{ u0: 0, u1: 1, v0: 0, v1: 1 }]
+    for (const r of rects) {
+      const board = new THREE.BoxGeometry(0.12, (r.v1 - r.v0) * s.h, (r.u1 - r.u0) * s.w)
+      const uv = board.getAttribute('uv') as THREE.BufferAttribute
+      // BoxGeometry の面の順: +x, -x, +y, -y, +z, -z。-x（来る車の方）が表（u は右へ、v は上へ増える）
+      for (let i = 0; i < uv.count; i++) {
+        const face = Math.floor(i / 4)
+        if (face !== 1) uv.setXY(i, 0.003, 0.003)
+        else uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
+      }
+      board.translate(0, ((r.v0 + r.v1) / 2 - 0.5) * s.h, ((r.u0 + r.u1) / 2 - 0.5) * s.w)
+      boardMesh.add(new THREE.Mesh(board, mat))
     }
-    const boardMesh = new THREE.Mesh(board, mat)
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
@@ -528,89 +538,18 @@ export class GuideSigns {
     // いちばん外（箱のほかの面が使う色）
     ctx.fillStyle = '#5b6068'
     ctx.fillRect(0, 0, W, H)
-    const bg = s.kind === 'green' ? GREEN : BLUE
-    const b = Math.max(3, H * 0.05)
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(4, 4, W - 8, H - 8)
-    ctx.fillStyle = bg
-    ctx.fillRect(4 + b, 4 + b, W - 8 - b * 2, H - 8 - b * 2)
-    ctx.fillStyle = '#ffffff'
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'center'
-    const font = (px: number) => `bold ${px}px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif`
+    let rects: PanelRect[] = [{ x0: 0, x1: W, y0: 0, y1: H }]
     if (s.kind === 'green') {
-      // パネルごとに枠を分ける（実写は板が分かれている）
-      const n = s.panels.length
-      const gap = H * 0.035
-      const pw = (W - 8 - gap * (n - 1)) / n
-      s.panels.forEach((p, i) => {
-        const x0 = 4 + (pw + gap) * i
-        const cx = x0 + pw / 2
-        ctx.fillStyle = p.note ? '#f2f2ee' : bg
-        ctx.fillRect(x0, 4, pw, H - 8)
-        ctx.strokeStyle = p.note ? '#22262a' : '#ffffff'
-        ctx.lineWidth = Math.max(3, H * 0.018)
-        ctx.strokeRect(x0 + b * 0.7, 4 + b * 0.7, pw - b * 1.4, H - 8 - b * 1.4)
-        ctx.fillStyle = p.note ? '#1c2024' : '#ffffff'
-        if (p.note) {
-          let px = H * 0.3
-          ctx.font = font(px)
-          while (ctx.measureText(p.text).width > pw - H * 0.25 && px > H * 0.13) {
-            px -= 2
-            ctx.font = font(px)
-          }
-          ctx.fillText(p.text, cx, H * 0.36)
-          if (p.sub) {
-            ctx.font = font(H * 0.26)
-            ctx.fillText(p.sub, cx, H * 0.68)
-          }
-          return
-        }
-        // 路線番号シールド（左上）
-        let textLeft = x0 + H * 0.14
-        if (p.ref) {
-          const sw = H * 0.34
-          const sh = H * 0.3
-          const sx = x0 + H * 0.12
-          const sy = H * 0.1
-          ctx.strokeStyle = '#ffffff'
-          ctx.lineWidth = Math.max(2.5, H * 0.016)
-          ctx.beginPath()
-          ctx.roundRect(sx, sy, sw, sh, H * 0.07)
-          ctx.stroke()
-          ctx.font = font(H * 0.19)
-          ctx.fillStyle = '#ffffff'
-          ctx.fillText(p.ref, sx + sw / 2, sy + sh / 2 + 1)
-          textLeft = sx + sw + H * 0.08
-        }
-        // 行き先（上段）
-        const textW = x0 + pw - H * 0.12 - textLeft
-        let px = H * 0.3
-        ctx.font = font(px)
-        while (ctx.measureText(p.text).width > textW && px > H * 0.13) {
-          px -= 2
-          ctx.font = font(px)
-        }
-        ctx.fillStyle = '#ffffff'
-        ctx.fillText(p.text, textLeft + textW / 2, H * 0.26)
-        // 英語表記（中段）
-        if (p.en) {
-          let epx = H * 0.13
-          ctx.font = font(epx)
-          while (ctx.measureText(p.en).width > pw - H * 0.3 && epx > H * 0.07) {
-            epx -= 1
-            ctx.font = font(epx)
-          }
-          ctx.fillText(p.en, cx, H * 0.47)
-        }
-        if (p.sub) {
-          ctx.font = font(H * 0.15)
-          ctx.fillText(p.sub, cx, H * 0.47)
-        }
-        // 矢印（下段・車線を指す下向き。分岐は斜め下）
-        drawDownArrow(ctx, cx, H * 0.76, H * 0.34, p.arrow)
-      })
+      rects = drawGreen(ctx, s.panels, W, H)
     } else {
+      const b = Math.max(3, H * 0.05)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(4, 4, W - 8, H - 8)
+      ctx.fillStyle = BLUE
+      ctx.fillRect(4 + b, 4 + b, W - 8 - b * 2, H - 8 - b * 2)
+      ctx.fillStyle = '#ffffff'
       const p = s.panels[0]
       let px = H * (s.kind === 'blue' ? 0.55 : 0.36)
       const maxW = W - b * 2 - 20 - (s.kind === 'blueDest' ? H * 0.5 : 0)
@@ -629,9 +568,205 @@ export class GuideSigns {
     const tex = new THREE.CanvasTexture(c)
     tex.colorSpace = THREE.SRGBColorSpace
     tex.anisotropy = 4
+    // 板ごとの、テクスチャ上の範囲（0〜1）。create() で板を分けて貼るのに使う
+    tex.userData.rects = rects.map(
+      (r): UvRect => ({ u0: r.x0 / W, u1: r.x1 / W, v0: 1 - r.y1 / H, v1: 1 - r.y0 / H }),
+    )
     this.textures.set(s.key, { tex, refs: 1 })
     return tex
   }
+}
+
+/** キャンバス上の板の範囲（px） */
+interface PanelRect {
+  x0: number
+  x1: number
+  y0: number
+  y1: number
+}
+
+/** テクスチャ上の板の範囲（0〜1、v は下が 0） */
+interface UvRect {
+  u0: number
+  u1: number
+  v0: number
+  v1: number
+}
+
+const font = (px: number) => `bold ${px}px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif`
+/** 英字（英語表記・路線番号・JCT・距離）。実写の細めの書体に寄せる */
+const fontEn = (px: number) => `bold ${px}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif`
+
+/** (x, y) を中心に、横 sx・縦 sy 倍で文字を書く（ctx.font は先に設定しておく） */
+function textAt(ctx: CanvasRenderingContext2D, str: string, x: number, y: number, sx: number, sy: number): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(sx, sy)
+  ctx.fillText(str, 0, 0)
+  ctx.restore()
+}
+
+/**
+ * 入りきらない文字の縮め方。まず横だけ縮め（長体、0.8 倍まで）、それでも入らなければ全体を小さくする。
+ * 下限は作らない（必ず板の中に収める）
+ */
+function fitScale(natural: number, avail: number): { sx: number; sy: number } {
+  const f = natural > 0 ? Math.min(1, avail / natural) : 1
+  return { sx: f, sy: f >= 0.8 ? 1 : f / 0.8 }
+}
+
+/**
+ * 行き先を語に分ける。「羽田・銀座」→ 羽田 / 銀座（実写は語を横に並べ、それぞれの下に英語）。
+ * 実写の1枚の板に出る行き先は2つまでなので、3つ目以降は出さない（OSM の車線ごとの「|」区切りの重複も消す）。
+ * 路線番号が丸で出るときは「6号向島線」の「6号」を外す
+ */
+function itemsOf(p: Panel): { ja: string; en: string }[] {
+  let text = p.text
+  if (p.ref && text.startsWith(`${p.ref}号`) && text.length > p.ref.length + 2) text = text.slice(p.ref.length + 1)
+  const parts = [...new Set(text.split(/[・／/|;]/).map((t) => t.trim()).filter(Boolean))].slice(0, 2)
+  if (parts.length <= 1) {
+    const one = parts[0] ?? text
+    return [{ ja: one, en: englishOf(one) || (one === p.text ? (p.en ?? '') : '') }]
+  }
+  return parts.map((t) => ({ ja: t, en: englishOf(t) }))
+}
+
+/** 首都高の路線番号（白い丸囲み。実写の ⑥ C1 など） */
+function drawRouteBadge(ctx: CanvasRenderingContext2D, ref: string, x: number, y: number, r: number): void {
+  ctx.save()
+  ctx.strokeStyle = '#ffffff'
+  ctx.fillStyle = '#ffffff'
+  ctx.lineWidth = r * 0.14
+  ctx.beginPath()
+  ctx.arc(x, y, r, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.font = fontEn(ref.length > 1 ? r * 1.05 : r * 1.35)
+  const w = ctx.measureText(ref).width
+  textAt(ctx, ref, x, y + r * 0.06, Math.min(1, (r * 1.5) / w), 1)
+  ctx.restore()
+}
+
+/**
+ * 緑看板（首都高）。実写（江戸橋JCT手前など）に寄せたレイアウト:
+ *   - 板は行き先ごとに1枚ずつ分かれ、すき間を空けて並ぶ。板の幅は中身の量に合わせて配分
+ *   - 上段に行き先（日本語・大）、その下に英語（小）。「羽田・銀座」は語ごとに横に並べる
+ *   - 下段に車線を指す下向き矢印（分岐は斜め下）、その左に路線番号の丸
+ *   - 白い距離パネル（江戸橋 / JCT / 200m）は細く、緑の板より背が低い
+ * 文字は板の幅を超えない（長体 → 縮小の順に、必ず収める）
+ */
+function drawGreen(ctx: CanvasRenderingContext2D, panels: Panel[], W: number, H: number): PanelRect[] {
+  const M = 4 // 外周（箱のほかの面の色を残す）
+  const gap = H * 0.08
+  const pad = H * 0.12
+  const JA = H * 0.27
+  const EN = H * 0.1
+  const ITEM_GAP = H * 0.16
+  const plans = panels.map((p) => {
+    if (p.note) {
+      // 「芝浦JCT」も「芝浦 / JCT」の段に分ける（実写は 江戸橋 / JCT / 200m の3段）
+      const name = p.text.replace(/\s*(JCT|IC)$/, ' $1')
+      const lines = [...name.split(' '), ...(p.sub ? [p.sub] : [])].filter(Boolean)
+      const k3 = lines.length >= 3 ? 0.82 : 1
+      const sizes = lines.map((l, i) => k3 * (i === 0 ? H * 0.2 : /^\d+m$/.test(l) ? H * 0.17 : H * 0.14))
+      let top = 0
+      lines.forEach((l, i) => {
+        ctx.font = (/^[\x20-\x7e]+$/.test(l) ? fontEn : font)(sizes[i])
+        top = Math.max(top, ctx.measureText(l).width)
+      })
+      return { p, lines, sizes, items: [], top, nat: Math.max(H * 0.5, top + H * 0.16) }
+    }
+    const items = itemsOf(p).map((it) => {
+      ctx.font = font(JA)
+      const wj = ctx.measureText(it.ja).width
+      ctx.font = fontEn(EN)
+      const we = it.en ? ctx.measureText(it.en).width : 0
+      // 英語が長すぎるときは英語の方を余分に縮める（日本語が小さくなりすぎないように）
+      return { ...it, wj, we, w: Math.max(wj, Math.min(we, wj * 1.4 + H * 0.2)) }
+    })
+    const top = items.reduce((a, it) => a + it.w, 0) + ITEM_GAP * (items.length - 1)
+    const bottom = p.ref || p.sub ? H * 0.95 : H * 0.5
+    return { p, lines: [] as string[], sizes: [] as number[], items, top, nat: Math.max(top + pad * 2, bottom, H * 0.8) }
+  })
+  // 板の幅の配分: 距離パネルを先に（看板全体の3割まで）取り、残りを緑の板に中身の量の割合で分ける
+  const avail = W - M * 2 - gap * (panels.length - 1)
+  let noteSum = 0
+  let greenSum = 0
+  for (const pl of plans) {
+    if (pl.p.note) noteSum += pl.nat
+    else greenSum += pl.nat
+  }
+  let noteK = 1
+  let greenK = 1
+  if (greenSum === 0) noteK = avail / noteSum
+  else {
+    if (noteSum > 0) noteK = Math.min(1, (avail * 0.3) / noteSum)
+    greenK = (avail - noteSum * noteK) / greenSum
+  }
+  const rects: PanelRect[] = []
+  let x = M
+  for (const pl of plans) {
+    const p = pl.p
+    const pw = pl.nat * (p.note ? noteK : greenK)
+    const y0 = M
+    const y1 = p.note ? M + (H - M * 2) * 0.7 : H - M
+    const hh = y1 - y0
+    const cx = x + pw / 2
+    rects.push({ x0: x, x1: x + pw, y0, y1 })
+    // 板と、内側の縁取り線
+    const ins = H * 0.035
+    ctx.fillStyle = p.note ? '#f3f3ef' : GREEN
+    ctx.beginPath()
+    ctx.roundRect(x, y0, pw, hh, H * 0.03)
+    ctx.fill()
+    ctx.strokeStyle = p.note ? '#1c2024' : '#ffffff'
+    ctx.lineWidth = Math.max(3, H * 0.014)
+    ctx.beginPath()
+    ctx.roundRect(x + ins, y0 + ins, pw - ins * 2, hh - ins * 2, H * 0.04)
+    ctx.stroke()
+    if (p.note) {
+      // 白い距離パネル: 「江戸橋」「JCT」「200m」を縦に3段
+      ctx.fillStyle = '#1c2024'
+      const n = pl.lines.length
+      pl.lines.forEach((l, i) => {
+        ctx.font = (/^[\x20-\x7e]+$/.test(l) ? fontEn : font)(pl.sizes[i])
+        const w = ctx.measureText(l).width
+        const k = Math.min(1, (pw - H * 0.14) / w)
+        textAt(ctx, l, cx, y0 + hh * (0.12 + (0.76 * (i + 0.5)) / n), k, k >= 0.8 ? 1 : k / 0.8)
+      })
+    } else {
+      ctx.fillStyle = '#ffffff'
+      const { sx, sy } = fitScale(pl.top, pw - pad * 2)
+      const hasEn = pl.items.some((it) => it.en)
+      let ix = cx - (pl.top * sx) / 2
+      for (const it of pl.items) {
+        const icx = ix + (it.w * sx) / 2
+        ctx.font = font(JA)
+        textAt(ctx, it.ja, icx, hasEn ? H * 0.27 : H * 0.33, sx * Math.min(1, it.w / it.wj), sy)
+        if (it.en) {
+          ctx.font = fontEn(EN)
+          const ek = Math.min(1, it.w / it.we)
+          textAt(ctx, it.en, icx, H * 0.49, sx * ek, sy)
+        }
+        ix += (it.w + ITEM_GAP) * sx
+      }
+      // 下段: 真ん中に矢印、左に路線番号の丸、右に「出口」。板が細いときは下段ごと小さくする
+      const ay = H * 0.76
+      const need = (p.ref || p.sub ? H * 0.44 : H * 0.2) * 2
+      const k = Math.min(1, (pw - H * 0.1) / need)
+      const r = H * 0.1 * k
+      const off = H * 0.3 * k
+      drawDownArrow(ctx, cx, ay, H * 0.3 * k, p.arrow)
+      if (p.ref) drawRouteBadge(ctx, p.ref, cx - off, ay, r)
+      if (p.sub) {
+        ctx.font = font(H * 0.13 * k)
+        const w = ctx.measureText(p.sub).width
+        ctx.fillStyle = '#ffffff'
+        textAt(ctx, p.sub, cx + off + H * 0.04 * k, ay, Math.min(1, (H * 0.3 * k) / w), 1)
+      }
+    }
+    x += pw + gap
+  }
+  return rects
 }
 
 /** 白い矢印（上・左上・右上） */
