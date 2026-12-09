@@ -670,9 +670,10 @@ export class RoadBuilder {
         const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
         const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
         const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
-        const off = wall - side * 0.12
+        // 壁に沿わせつつ、少しだけ運転者側へ向ける
+        const off = wall - side * 0.42
         const list = dh > 0 ? tp.chevronL : tp.chevronR
-        list.add(cx + rx[i] * off, y + 1.05, cz + rz[i] * off, yaw(i), 0.08, 0.75, 2.0)
+        list.add(cx + rx[i] * off, y + 1.05, cz + rz[i] * off, yaw(i) + side * 1.12, 0.08, 0.75, 2.0)
       }
     }
   }

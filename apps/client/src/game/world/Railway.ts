@@ -311,8 +311,12 @@ export class Railway {
         const tp = this.tileParts(p.x, p.z)
         const px = p.x + p.rx * 2.7
         const pz = p.z + p.rz * 2.7
-        // 道路の路面に刺さる電柱は描かない
-        if (this.occupancy?.inside(px, pz, p.y - 0.5, p.y + 6.2)) continue
+        // 道路の路面に刺さる電柱は描かない（腕が道路の上に出る場合も含む）
+        if (
+          this.occupancy?.inside(px, pz, p.y - 0.5, p.y + 6.2) ||
+          this.occupancy?.inside(p.x + p.rx * 1.35, p.z + p.rz * 1.35, p.y + 0.5, p.y + 6.2)
+        )
+          continue
         // 柱と、線路の上へ伸びる腕
         tp.poles.add(px, p.y + 3.1, pz, p.rx, p.rz, 0.28, 6.2, 0.28)
         tp.poles.add(p.x + p.rx * 1.35, p.y + 6.0, p.z + p.rz * 1.35, p.rx, p.rz, 2.9, 0.18, 0.18)
@@ -322,9 +326,20 @@ export class Railway {
         for (let i = 0; i + 1 < pts.length; i++) {
           const a = pts[i]
           const b = pts[i + 1]
-          // 道路の路面と重なる高さの架線は描かない
-          const my = (a.y + b.y) / 2 + h
-          if (this.occupancy?.inside((a.x + b.x) / 2, (a.z + b.z) / 2, my - 0.4, my + 0.4)) continue
+          // 道路の上へ飛び出す架線は描かない（区間を細かく見て、路面から5.5m以内なら消す）
+          if (this.occupancy) {
+            const segLen = Math.hypot(b.x - a.x, b.z - a.z)
+            const steps = Math.max(1, Math.ceil(segLen / 3))
+            let blocked = false
+            for (let k = 0; k <= steps && !blocked; k++) {
+              const t = k / steps
+              const wx = a.x + (b.x - a.x) * t
+              const wz = a.z + (b.z - a.z) * t
+              const wy = a.y + (b.y - a.y) * t + h
+              blocked = this.occupancy.inside(wx, wz, wy - 5.5, wy + 0.5)
+            }
+            if (blocked) continue
+          }
           const tp = this.tileParts((a.x + b.x) / 2, (a.z + b.z) / 2)
           tp.wires.push(a.x, a.y + h, a.z, b.x, b.y + h, b.z)
         }

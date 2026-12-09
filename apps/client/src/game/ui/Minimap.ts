@@ -6,6 +6,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
+import { RailLayer } from './railLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MinimapView {
@@ -31,10 +32,12 @@ export class Minimap {
   private range = 400
   private grid: EdgeGrid
   private water: WaterLayer
+  private rail: RailLayer
 
-  constructor(net: RoadNetwork, waterUrl: string) {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string) {
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
+    this.rail = new RailLayer(railUrl, stationsUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
     for (const p of net.points) {
@@ -111,6 +114,16 @@ export class Minimap {
         ctx.stroke()
       }
     }
+
+    // ---- 鉄道の線路と駅 ----
+    this.rail.draw(
+      ctx,
+      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
+      (x, z) => [toU(x, z), toV(x, z)],
+      k,
+      dpr,
+      R < 900,
+    )
 
     // ---- MOB（点） ----
     ctx.fillStyle = 'rgba(220, 228, 245, 0.85)'

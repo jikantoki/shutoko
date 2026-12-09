@@ -19,7 +19,8 @@
     "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data",
     "data": "npm run data:road && npm run data:bldg",
     "data:rail": "python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --terrain apps/client/public/data/terrain/heightmap.json",
-    "data:terrain": "python3 tools/terrain/extract_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/water/water.json"
+    "data:terrain": "python3 tools/terrain/extract_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/water/water.json",
+    "data:stations": "python3 tools/osm/extract_stations.py apps/client/public/data/rail/stations.json"
   },
   "engines": {
     "node": ">=22.18"

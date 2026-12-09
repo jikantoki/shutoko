@@ -6,6 +6,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
+import { RailLayer } from './railLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MapLive {
@@ -34,10 +35,12 @@ export class WorldMap {
   private grid: EdgeGrid
   private majors: RoadNetwork['edges']
   private water: WaterLayer
+  private rail: RailLayer
 
-  constructor(net: RoadNetwork, waterUrl: string) {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string) {
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
+    this.rail = new RailLayer(railUrl, stationsUrl)
     this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
@@ -104,6 +107,16 @@ export class WorldMap {
         ctx.stroke()
       }
     }
+
+    // 鉄道の線路と駅
+    this.rail.draw(
+      ctx,
+      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
+      (x, z) => [toX(x), toY(z)],
+      k,
+      dpr,
+      view.scale > 0.08,
+    )
 
     // MOB
     if (view.scale > 0.15) {

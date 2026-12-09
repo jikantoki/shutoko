@@ -198,10 +198,10 @@ export class Game {
     const waterUrl = `${DATA}/water/water.json`
     this.env = new Environment(this.scene, this.renderer, waterUrl, this.terrain)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize)
-    this.minimap = new Minimap(this.net, waterUrl)
+    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
-    ui.worldMap = new WorldMap(this.net, waterUrl)
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
