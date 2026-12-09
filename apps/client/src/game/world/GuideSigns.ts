@@ -18,6 +18,12 @@ interface Panel {
   arrow: 'up' | 'left' | 'right'
   text: string
   sub?: string
+  /** 路線番号（C1、6 など。シールドで描く） */
+  ref?: string
+  /** 英語表記 */
+  en?: string
+  /** 白地の案内パネル（JCT名＋距離） */
+  note?: boolean
 }
 
 interface Spec {
@@ -39,7 +45,7 @@ interface Live {
   mesh: THREE.Group
 }
 
-const GREEN = '#1f7a45'
+const GREEN = '#0a6b3a'
 const BLUE = '#1d4fa8'
 const NEAR = { green: 900, blue: 320, blueDest: 400 }
 
@@ -48,12 +54,42 @@ function shortRoute(name: string): string {
   return name.replace(/^首都高速(道路)?/, '').replace(/^\d+号/, (m) => m) || name
 }
 
+/** よく出る地名・路線名の英語表記 */
+const EN: Record<string, string> = {
+  羽田: 'Haneda', 銀座: 'Ginza', 横浜: 'Yokohama', 成田: 'Narita', 箱崎: 'Hakozaki',
+  江戸橋: 'Edobashi', 向島: 'Mukojima', 湾岸: 'Bayshore', 都心環状: 'Inner Circular',
+  台場: 'Daiba', 深川: 'Fukagawa', 小松川: 'Komatsugawa', 中央環状: 'Central Circular',
+  新宿: 'Shinjuku', 渋谷: 'Shibuya', 池袋: 'Ikebukuro', 上野: 'Ueno', 品川: 'Shinagawa',
+  目黒: 'Meguro', 大橋: 'Ohashi', 板橋: 'Itabashi', 埼玉: 'Saitama', 千葉: 'Chiba',
+  葛西: 'Kasai', 有明: 'Ariake', 豊洲: 'Toyosu', 木場: 'Kiba', 辰巳: 'Tatsumi',
+  汐留: 'Shiodome', 芝浦: 'Shibaura', 大井: 'Oi', 平和島: 'Heiwajima', 川崎: 'Kawasaki',
+  浮島: 'Ukishima', 浦安: 'Urayasu', 市川: 'Ichikawa', 船橋: 'Funabashi', 松戸: 'Matsudo',
+  練馬: 'Nerima', 高速埼玉大宮: 'Saitama-Omiya', 三郷: 'Misato', 川口: 'Kawaguchi',
+  戸田: 'Toda', 美女木: 'Bijogi', 大宮: 'Omiya', 東北: 'Tohoku', 常磐: 'Joban',
+  関越: 'Kan-etsu', 中央: 'Chuo', 東名: 'Tomei', 第三京浜: 'Daisan-Keihin',
+  横浜横須賀: 'Yokohama-Yokosuka', 館山: 'Tateyama', 京葉: 'Keiyo', 東関東: 'Higashi-Kanto',
+  新空港: 'Shinkuko', アクアライン: 'Aqua-Line', 圏央: 'Ken-O', 外環: 'Gaikan',
+  首都高: 'Shutoko', 空港: 'Airport', 方面: '',
+}
+
+/** 行き先の英語表記を作る（分からなければ空） */
+function englishOf(text: string): string {
+  const route = text.match(/^(?:\d+号)?(.+?)線$/)
+  if (route) {
+    const en = EN[route[1]]
+    return en ? `${en} Route` : ''
+  }
+  const parts = text.split(/[・／/]/).map((t) => EN[t.replace(/方面$/, '')] ?? '')
+  return parts.every(Boolean) ? parts.join(' / ') : ''
+}
+
 export class GuideSigns {
   readonly root = new THREE.Group()
   private specs: Spec[] = []
   private live = new Map<Spec, Live>()
   private textures = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
+  private frameMat = new THREE.MeshStandardMaterial({ color: 0xcfc8b8, roughness: 0.55, metalness: 0.35 })
   private glow = 0.2
 
   constructor(private net: RoadNetwork) {
@@ -110,10 +146,17 @@ export class GuideSigns {
       const panelFor = (e: Edge, dir: 'left' | 'right'): Panel => {
         const text = e.dest || this.routeAhead(e, jname)
         const arrow = straight(e) && !e.link ? 'up' : dir
-        const sub = e.link && /出口|出入口/.test(jname) ? '出口' : e.ref && !e.link ? e.ref : undefined
-        return { arrow, text, sub }
+        const sub = e.link && /出口|出入口/.test(jname) ? '出口' : undefined
+        const num = text.match(/^(\d+)号/)
+        const ref = !e.link ? (num ? num[1] : e.ref || undefined) : undefined
+        return { arrow, text, sub, ref, en: englishOf(text) || undefined }
       }
       const panels = [panelFor(left, 'left'), panelFor(right, 'right')]
+      // 真ん中に白地の JCT 名＋距離パネル（実写の「江戸橋 JCT 200m」式）
+      if (jname) {
+        const short = jname.replace(/ジャンクション$/, ' JCT').replace(/出入口$/, '').replace(/出口$/, '')
+        panels.splice(1, 0, { arrow: 'up', text: short, sub: '100m', note: true })
+      }
       // 看板の位置: 分岐の 120m 手前（本線が短ければ、その始まり）
       const s = Math.max(0, main.length - 120)
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
@@ -122,14 +165,14 @@ export class GuideSigns {
       this.specs.push({
         kind: 'green',
         x: smp.x,
-        y: smp.y + 5.8,
+        y: smp.y + 6.4,
         z: smp.z,
         yaw: Math.atan2(-smp.dz, smp.dx),
         w,
-        h: 2.4,
+        h: 3.0,
         panels,
         span: main.width / 2 + 0.6,
-        key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '')).join('|')}`,
+        key: `g|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
       })
     }
   }
@@ -259,21 +302,31 @@ export class GuideSigns {
     // 柱
     const parts: THREE.BufferGeometry[] = []
     if (s.kind === 'green') {
+      // 門型フレーム: 両側の柱＋上下の梁＋斜材（実写のベージュ色のトラス）
       for (const side of [-1, 1]) {
-        const pole = new THREE.BoxGeometry(0.35, s.y - (s.y - 5.8) + 1.2, 0.35)
-        pole.translate(0.25, -5.8 / 2 + s.h / 2 - 0.3, side * s.span)
+        const pole = new THREE.BoxGeometry(0.45, 7.6, 0.45)
+        pole.translate(0.35, -6.4 / 2 + s.h / 2 - 0.4, side * s.span)
         parts.push(pole)
       }
-      const beam = new THREE.BoxGeometry(0.25, 0.3, s.span * 2 + 0.4)
-      beam.translate(0.25, s.h / 2 - 0.2, 0)
-      parts.push(beam)
+      for (const dy of [s.h / 2 + 0.25, -s.h / 2 - 0.25]) {
+        const beam = new THREE.BoxGeometry(0.3, 0.35, s.span * 2 + 0.5)
+        beam.translate(0.35, dy, 0)
+        parts.push(beam)
+      }
+      const diagLen = Math.hypot(2.2, s.h + 0.5)
+      for (let z = -s.span + 1.1; z < s.span; z += 2.2) {
+        const diag = new THREE.BoxGeometry(0.14, diagLen, 0.14)
+        diag.rotateX(Math.atan2(2.2, s.h + 0.5) * (Math.round(z / 2.2) % 2 === 0 ? 1 : -1))
+        diag.translate(0.35, 0, z)
+        parts.push(diag)
+      }
     } else if (s.kind === 'blueDest') {
       const pole = new THREE.BoxGeometry(0.14, 3.2 + s.h / 2, 0.14)
       pole.translate(0.12, -(3.2 + s.h / 2) / 2 + s.h / 2, 0)
       parts.push(pole)
     }
     for (const p of parts) {
-      const m = new THREE.Mesh(p, this.poleMat)
+      const m = new THREE.Mesh(p, s.kind === 'green' ? this.frameMat : this.poleMat)
       g.add(m)
     }
     g.position.set(s.x, s.y, s.z)
@@ -288,7 +341,7 @@ export class GuideSigns {
     l.mesh.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose()
-        if (o.material !== this.poleMat) (o.material as THREE.Material).dispose()
+        if (o.material !== this.poleMat && o.material !== this.frameMat) (o.material as THREE.Material).dispose()
       }
     })
     const t = this.textures.get(l.spec.key)
@@ -326,32 +379,76 @@ export class GuideSigns {
     ctx.textAlign = 'center'
     const font = (px: number) => `bold ${px}px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif`
     if (s.kind === 'green') {
+      // パネルごとに枠を分ける（実写は板が分かれている）
       const n = s.panels.length
-      const pw = (W - 8) / n
+      const gap = H * 0.035
+      const pw = (W - 8 - gap * (n - 1)) / n
       s.panels.forEach((p, i) => {
-        const x0 = 4 + pw * i
-        if (i > 0) {
-          ctx.fillStyle = '#ffffff'
-          ctx.fillRect(x0 - 2, 4 + b, 4, H - 8 - b * 2)
+        const x0 = 4 + (pw + gap) * i
+        const cx = x0 + pw / 2
+        ctx.fillStyle = p.note ? '#f2f2ee' : bg
+        ctx.fillRect(x0, 4, pw, H - 8)
+        ctx.strokeStyle = p.note ? '#22262a' : '#ffffff'
+        ctx.lineWidth = Math.max(3, H * 0.018)
+        ctx.strokeRect(x0 + b * 0.7, 4 + b * 0.7, pw - b * 1.4, H - 8 - b * 1.4)
+        ctx.fillStyle = p.note ? '#1c2024' : '#ffffff'
+        if (p.note) {
+          let px = H * 0.3
+          ctx.font = font(px)
+          while (ctx.measureText(p.text).width > pw - H * 0.25 && px > H * 0.13) {
+            px -= 2
+            ctx.font = font(px)
+          }
+          ctx.fillText(p.text, cx, H * 0.36)
+          if (p.sub) {
+            ctx.font = font(H * 0.26)
+            ctx.fillText(p.sub, cx, H * 0.68)
+          }
+          return
         }
-        // 矢印
-        const ax = p.arrow === 'right' ? x0 + pw - H * 0.32 : x0 + H * 0.32
-        drawArrow(ctx, ax, H * 0.5, H * 0.42, p.arrow)
-        // 行き先（長いときは小さく）
-        const textW = pw - H * 0.75
-        const tx = p.arrow === 'right' ? x0 + (pw - H * 0.6) / 2 : x0 + H * 0.6 + textW / 2
-        let px = H * 0.34
+        // 路線番号シールド（左上）
+        let textLeft = x0 + H * 0.14
+        if (p.ref) {
+          const sw = H * 0.34
+          const sh = H * 0.3
+          const sx = x0 + H * 0.12
+          const sy = H * 0.1
+          ctx.strokeStyle = '#ffffff'
+          ctx.lineWidth = Math.max(2.5, H * 0.016)
+          ctx.beginPath()
+          ctx.roundRect(sx, sy, sw, sh, H * 0.07)
+          ctx.stroke()
+          ctx.font = font(H * 0.19)
+          ctx.fillStyle = '#ffffff'
+          ctx.fillText(p.ref, sx + sw / 2, sy + sh / 2 + 1)
+          textLeft = sx + sw + H * 0.08
+        }
+        // 行き先（上段）
+        const textW = x0 + pw - H * 0.12 - textLeft
+        let px = H * 0.3
         ctx.font = font(px)
-        while (ctx.measureText(p.text).width > textW && px > H * 0.14) {
+        while (ctx.measureText(p.text).width > textW && px > H * 0.13) {
           px -= 2
           ctx.font = font(px)
         }
         ctx.fillStyle = '#ffffff'
-        ctx.fillText(p.text, tx, p.sub ? H * 0.42 : H * 0.5)
-        if (p.sub) {
-          ctx.font = font(H * 0.16)
-          ctx.fillText(p.sub, tx, H * 0.75)
+        ctx.fillText(p.text, textLeft + textW / 2, H * 0.26)
+        // 英語表記（中段）
+        if (p.en) {
+          let epx = H * 0.13
+          ctx.font = font(epx)
+          while (ctx.measureText(p.en).width > pw - H * 0.3 && epx > H * 0.07) {
+            epx -= 1
+            ctx.font = font(epx)
+          }
+          ctx.fillText(p.en, cx, H * 0.47)
         }
+        if (p.sub) {
+          ctx.font = font(H * 0.15)
+          ctx.fillText(p.sub, cx, H * 0.47)
+        }
+        // 矢印（下段・車線を指す下向き。分岐は斜め下）
+        drawDownArrow(ctx, cx, H * 0.76, H * 0.34, p.arrow)
       })
     } else {
       const p = s.panels[0]
@@ -392,6 +489,32 @@ function drawArrow(ctx: CanvasRenderingContext2D, x: number, y: number, size: nu
   ctx.lineTo(-s * 0.11, s * 0.5)
   ctx.lineTo(-s * 0.11, -s * 0.12)
   ctx.lineTo(-s * 0.32, -s * 0.12)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+}
+
+/** 下向き矢印（直進は真下、分岐は斜め下） */
+function drawDownArrow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  dir: 'up' | 'left' | 'right',
+): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(dir === 'up' ? Math.PI : dir === 'left' ? Math.PI + Math.PI / 4 : Math.PI - Math.PI / 4)
+  const s = size
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.moveTo(0, -s * 0.5)
+  ctx.lineTo(s * 0.34, -s * 0.1)
+  ctx.lineTo(s * 0.13, -s * 0.1)
+  ctx.lineTo(s * 0.13, s * 0.5)
+  ctx.lineTo(-s * 0.13, s * 0.5)
+  ctx.lineTo(-s * 0.13, -s * 0.1)
+  ctx.lineTo(-s * 0.34, -s * 0.1)
   ctx.closePath()
   ctx.fill()
   ctx.restore()

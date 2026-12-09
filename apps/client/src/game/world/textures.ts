@@ -56,7 +56,7 @@ function laneWidth(e: Edge): number {
 /** 道路の種類ごとのテクスチャのキー */
 export function roadTextureKey(e: Edge): string {
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
-  return `${group(e)}${e.link ? 'l' : ''}_${perDir}_${e.oneway ? 1 : 2}_${Math.round(e.width * 2)}`
+  return `${group(e)}${e.link ? 'l' : ''}_${perDir}_${e.oneway ? 1 : 2}_${Math.round(e.width * 2)}_${group(e) === 'm' && !e.link ? (e.ref ?? '') : ''}`
 }
 
 /**
@@ -155,6 +155,42 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     for (let i = 1; i < perDir; i++) {
       dashed(left + i * laneW, 5, 5)
       dashed(width - left - i * laneW, 5, 5)
+    }
+  }
+  // 路面標示（高速本線）: 車線ごとの進行方向矢印と、路線番号の文字
+  if (motorway && !e.link && e.oneway) {
+    ctx.fillStyle = 'rgba(232,232,224,0.85)'
+    const lanesTotal2 = e.lanes * laneW
+    const left2 = (width - lanesTotal2) / 2
+    for (let i = 0; i < e.lanes; i++) {
+      const cxm = left2 + (i + 0.5) * laneW
+      const cx = px(cxm)
+      const aw = px(0.55)
+      const ah = H * 0.24 // 約4.8m
+      const cy = H * 0.5
+      ctx.beginPath()
+      ctx.moveTo(cx, cy - ah / 2)
+      ctx.lineTo(cx + aw, cy - ah * 0.08)
+      ctx.lineTo(cx + aw * 0.38, cy - ah * 0.08)
+      ctx.lineTo(cx + aw * 0.38, cy + ah / 2)
+      ctx.lineTo(cx - aw * 0.38, cy + ah / 2)
+      ctx.lineTo(cx - aw * 0.38, cy - ah * 0.08)
+      ctx.lineTo(cx - aw, cy - ah * 0.08)
+      ctx.closePath()
+      ctx.fill()
+    }
+    if (e.ref) {
+      // 路線番号（進行方向に縦長に伸ばした文字。左から2車線目あたり）
+      const lane = Math.min(1, e.lanes - 1)
+      const cx = px(left2 + (lane + 0.5) * laneW)
+      ctx.save()
+      ctx.translate(cx, H * 0.08)
+      ctx.scale(1, 2.4)
+      ctx.font = `bold ${Math.round(px(1.15))}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(e.ref, 0, 0)
+      ctx.restore()
     }
   }
   // タイヤの跡（車線の中央を少し暗く）
