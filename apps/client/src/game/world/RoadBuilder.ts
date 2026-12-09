@@ -537,6 +537,8 @@ export class RoadBuilder {
       const z = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
       const gy = this.groundY(x, z)
       if (y - gy < 4) continue
+      // 他の道路の路面を貫く橋脚は描かない
+      if (this.layout.occupancy.inside(x, z, gy + 0.3, y - 1.2, e.id)) continue
       const h = y - SLAB - gy
       tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, Math.min(e.width * 0.45, 3.5))
     }
@@ -571,6 +573,8 @@ export class RoadBuilder {
       }
       const px = cx + rx[i] * w * side
       const pz = cz + rz[i] * w * side
+      // 他の道路の路面に刺さる街灯は描かない
+      if (this.layout.occupancy.inside(px, pz, y - 1, y + 8, e.id)) continue
       const baseY = motorway ? y + PARAPET : y
       const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
       const color = motorway ? LAMP_WARM : (k * 7919) % 5 === 0 ? LAMP_SODIUM : LAMP_WHITE

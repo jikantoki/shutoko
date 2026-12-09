@@ -97,13 +97,68 @@ interface Near {
   y: number
 }
 
+/**
+ * 道路の路面が占める範囲の判定。
+ * 他の道路の路面に刺さる橋脚・電柱・架線を描かないために使う。
+ */
+export class RoadOccupancy {
+  private cells = new Map<number, number[]>()
+
+  constructor(private net: RoadNetwork) {
+    net.edges.forEach((e, ei) => {
+      const pad = e.width / 2 + 1
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL)
+        const x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + pad) / CELL)
+        const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - pad) / CELL)
+        const z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + pad) / CELL)
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cz = z0; cz <= z1; cz++) {
+            const k = (cx + 32768) * 65536 + (cz + 32768)
+            let list = this.cells.get(k)
+            if (!list) this.cells.set(k, (list = []))
+            list.push(ei, i)
+          }
+        }
+      }
+    })
+  }
+
+  /**
+   * 点 (x, z) が、高さ y0〜y1 の範囲で他の道路の路面と重なるか。
+   * excludeId の道路（自分の道路）は除く。
+   */
+  inside(x: number, z: number, y0: number, y1: number, excludeId = -1): boolean {
+    const list = this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
+    if (!list) return false
+    for (let k = 0; k < list.length; k += 2) {
+      const f = this.net.edges[list[k]]
+      if (f.id === excludeId) continue
+      const i = list[k + 1]
+      const ax = f.xs[i], az = f.zs[i]
+      const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const u = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+      const px = ax + sx * u, pz = az + sz * u
+      if (Math.hypot(x - px, z - pz) > f.width / 2 - 0.2) continue
+      const fy = f.ys[i] + (f.ys[i + 1] - f.ys[i]) * u
+      if (fy >= y0 && fy <= y1) return true
+    }
+    return false
+  }
+}
+
 export class RoadLayout {
+  /** 他の道路の路面との重なり判定 */
+  readonly occupancy: RoadOccupancy
   private layouts = new Map<number, EdgeLayout>()
   /** ノード → そこへ入る道路 */
   private inOf = new Map<number, Edge[]>()
   private cells = new Map<number, number[]>()
 
   constructor(private net: RoadNetwork) {
+    this.occupancy = new RoadOccupancy(net)
     // 全道路の区間を升目に登録（相手を探すため）
     net.edges.forEach((e, ei) => {
       const pad = e.width / 2 + 1

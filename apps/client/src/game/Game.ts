@@ -204,7 +204,7 @@ export class Game {
     ui.worldMap = new WorldMap(this.net, waterUrl)
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
-    this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain)
+    this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
     this.scene.add(this.railway.root)
 
     this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)

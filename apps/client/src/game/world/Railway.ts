@@ -8,6 +8,7 @@ import * as THREE from 'three'
 import { GeoBuffer } from './geoBuffer.ts'
 import { concreteTexture, railTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
+import type { RoadOccupancy } from './RoadLayout.ts'
 
 interface RailSegment {
   /** 種類: 0 = 鉄道、1 = 新交通（ゆりかもめ等）、2 = モノレール、3 = 路面電車 */
@@ -92,7 +93,7 @@ export class Railway {
   private wireMat: THREE.LineBasicMaterial
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
 
-  constructor(url: string, private terrain: Terrain | null = null) {
+  constructor(url: string, private terrain: Terrain | null = null, private occupancy: RoadOccupancy | null = null) {
     const concrete = concreteTexture()
     this.concreteMat = new THREE.MeshStandardMaterial({
       map: concrete,
@@ -296,6 +297,8 @@ export class Railway {
       const p = at(d)
       const gy = this.terrain?.sample(p.x, p.z) ?? 0
       if (p.y - gy < 3.5) continue
+      // 道路の路面を貫く橋脚は描かない
+      if (this.occupancy?.inside(p.x, p.z, gy + 0.3, p.y - 1.2)) continue
       const tp = this.tileParts(p.x, p.z)
       const top = p.y - 1.2
       // 橋脚（横に広い柱）と、その上の梁
@@ -308,6 +311,8 @@ export class Railway {
         const tp = this.tileParts(p.x, p.z)
         const px = p.x + p.rx * 2.7
         const pz = p.z + p.rz * 2.7
+        // 道路の路面に刺さる電柱は描かない
+        if (this.occupancy?.inside(px, pz, p.y - 0.5, p.y + 6.2)) continue
         // 柱と、線路の上へ伸びる腕
         tp.poles.add(px, p.y + 3.1, pz, p.rx, p.rz, 0.28, 6.2, 0.28)
         tp.poles.add(p.x + p.rx * 1.35, p.y + 6.0, p.z + p.rz * 1.35, p.rx, p.rz, 2.9, 0.18, 0.18)
@@ -317,6 +322,9 @@ export class Railway {
         for (let i = 0; i + 1 < pts.length; i++) {
           const a = pts[i]
           const b = pts[i + 1]
+          // 道路の路面と重なる高さの架線は描かない
+          const my = (a.y + b.y) / 2 + h
+          if (this.occupancy?.inside((a.x + b.x) / 2, (a.z + b.z) / 2, my - 0.4, my + 0.4)) continue
           const tp = this.tileParts((a.x + b.x) / 2, (a.z + b.z) / 2)
           tp.wires.push(a.x, a.y + h, a.z, b.x, b.y + h, b.z)
         }

@@ -12,7 +12,7 @@
 import * as THREE from 'three'
 import { RoadNetwork, type Edge } from '@shutoko/shared'
 
-type Kind = 'green' | 'blue' | 'blueDest'
+type Kind = 'green' | 'blue' | 'blueDest' | 'marking'
 
 interface Panel {
   arrow: 'up' | 'left' | 'right'
@@ -47,7 +47,7 @@ interface Live {
 
 const GREEN = '#0a6b3a'
 const BLUE = '#1d4fa8'
-const NEAR = { green: 900, blue: 320, blueDest: 400 }
+const NEAR = { green: 900, blue: 320, blueDest: 400, marking: 700 }
 
 /** 「首都高速都心環状線」→「都心環状線」 */
 function shortRoute(name: string): string {
@@ -162,6 +162,41 @@ export class GuideSigns {
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
       net.sample(main, s, 0, smp)
       const w = Math.min(12, Math.max(6.5, main.width * 0.95))
+      // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
+      for (const dist of [500, 200, 100]) {
+        let cur: Edge | undefined = main
+        let remain = dist
+        while (cur && remain > cur.length) {
+          remain -= cur.length
+          const prevs: Edge[] = (inOf.get(cur.from) ?? []).filter(
+            (f) => f.kind === 'motorway' && !f.link && f !== cur,
+          )
+          cur = prevs.sort(
+            (a, b) =>
+              Number(b.name === main.name && !!main.name) - Number(a.name === main.name && !!main.name) ||
+              b.lanes - a.lanes,
+          )[0]
+        }
+        if (!cur) continue
+        const at = cur.length - remain
+        for (let lane = 0; lane < cur.lanes; lane++) {
+          const off = RoadNetwork.laneOffset(cur, lane)
+          const ms = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+          net.sample(cur, at, off, ms)
+          this.specs.push({
+            kind: 'marking',
+            x: ms.x,
+            y: ms.y + 0.07,
+            z: ms.z,
+            yaw: Math.atan2(-ms.dz, ms.dx),
+            w: 1.7,
+            h: 8,
+            panels: [{ arrow: 'up', text: cur.ref ?? '' }],
+            span: 0,
+            key: `m|${cur.ref ?? ''}`,
+          })
+        }
+      }
       this.specs.push({
         kind: 'green',
         x: smp.x,
@@ -274,12 +309,32 @@ export class GuideSigns {
   setNight(night: number): void {
     this.glow = 0.12 + 0.45 * night
     for (const l of this.live.values()) {
+      if (l.spec.kind === 'marking') continue
       const m = (l.mesh.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial
       m.emissiveIntensity = this.glow
     }
   }
 
   private create(s: Spec): void {
+    if (s.kind === 'marking') {
+      const g = new THREE.Group()
+      const tex = this.texture(s)
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+      })
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.h, s.w), mat)
+      mesh.rotation.set(-Math.PI / 2, 0, 0)
+      g.add(mesh)
+      g.position.set(s.x, s.y, s.z)
+      g.rotation.set(0, s.yaw, 0)
+      this.root.add(g)
+      this.live.set(s, { spec: s, mesh: g })
+      return
+    }
     const g = new THREE.Group()
     const tex = this.texture(s)
     const mat = new THREE.MeshStandardMaterial({
@@ -357,6 +412,42 @@ export class GuideSigns {
     if (hit) {
       hit.refs++
       return hit.tex
+    }
+    if (s.kind === 'marking') {
+      const c = document.createElement('canvas')
+      c.width = 512
+      c.height = 128
+      const ctx = c.getContext('2d')!
+      ctx.clearRect(0, 0, 512, 128)
+      ctx.fillStyle = 'rgba(235,235,228,0.88)'
+      // 矢印（右が進行方向）
+      ctx.beginPath()
+      ctx.moveTo(500, 64)
+      ctx.lineTo(400, 14)
+      ctx.lineTo(400, 44)
+      ctx.lineTo(300, 44)
+      ctx.lineTo(300, 84)
+      ctx.lineTo(400, 84)
+      ctx.lineTo(400, 114)
+      ctx.closePath()
+      ctx.fill()
+      // 路線番号（進行方向に縦長）
+      const ref = s.panels[0].text
+      if (ref) {
+        ctx.save()
+        ctx.translate(150, 64)
+        ctx.scale(2.2, 1)
+        ctx.font = 'bold 64px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(ref, 0, 2)
+        ctx.restore()
+      }
+      const tex = new THREE.CanvasTexture(c)
+      tex.colorSpace = THREE.SRGBColorSpace
+      tex.anisotropy = 4
+      this.textures.set(s.key, { tex, refs: 1 })
+      return tex
     }
     const pxPerM = s.kind === 'green' ? 96 : 128
     const W = Math.min(2048, Math.round(s.w * pxPerM))
