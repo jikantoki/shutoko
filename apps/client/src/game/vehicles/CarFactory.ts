@@ -175,6 +175,62 @@ function colorize(g: THREE.BufferGeometry, c: THREE.Color): THREE.BufferGeometry
   return geo
 }
 
+/** タイヤの中心の高さ（路面の描画ぶん少し浮かせて埋まらないように） */
+const WHEEL_LIFT = 0.035
+
+/**
+ * 下辺にタイヤハウスのアーチを切り抜く。
+ * プロファイルの下辺（最初の辺）に沿って、タイヤの位置で円弧状にえぐる。
+ */
+function cutArches(pts: Pt[], wheels: number[], wheelR: number): Pt[] {
+  const [a, b] = pts
+  if (!a || !b || Math.abs(a[1] - b[1]) > 0.06 || b[0] - a[0] < 1.2) return pts
+  const y0 = Math.min(a[1], b[1])
+  const cy = wheelR + WHEEL_LIFT
+  const archR = wheelR * 1.24
+  if (y0 > cy + archR * 0.55) return pts
+  const out: Pt[] = [a]
+  for (const wx of [...wheels].sort((x, y) => x - y)) {
+    const dy = y0 - cy
+    const half = Math.sqrt(Math.max(archR * archR - dy * dy, 0.01))
+    if (wx - half <= a[0] + 0.05 || wx + half >= b[0] - 0.05) continue
+    out.push([wx - half, y0])
+    const SEG = 14
+    for (let i = 1; i < SEG; i++) {
+      const x = wx - half + (2 * half * i) / SEG
+      const y = cy + Math.sqrt(Math.max(archR * archR - (x - wx) * (x - wx), 0))
+      out.push([x, y])
+    }
+    out.push([wx + half, y0])
+  }
+  out.push(...pts.slice(1))
+  return out
+}
+
+/** タイヤハウスの内側（アーチの天井。切り抜いた穴の奥をふさぐ） */
+function archTub(cx: number, cy: number, r: number, halfWidth: number): THREE.BufferGeometry {
+  const SEG = 20
+  const pos: number[] = []
+  const nor: number[] = []
+  const idx: number[] = []
+  for (let i = 0; i <= SEG; i++) {
+    const a = (i / SEG) * Math.PI
+    const px = Math.cos(a)
+    const py = Math.sin(a)
+    pos.push(cx + px * r, cy + py * r, -halfWidth, cx + px * r, cy + py * r, halfWidth)
+    nor.push(-px, -py, 0, -px, -py, 0)
+  }
+  for (let i = 0; i < SEG; i++) {
+    const k = i * 2
+    idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+  g.setIndex(idx)
+  return g
+}
+
 function extrude(pts: Pt[], depth: number, L: number, taper = 0, bevel = 0.04): THREE.BufferGeometry {
   const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x - L / 2, y)))
   const g = new THREE.ExtrudeGeometry(shape, {
@@ -326,7 +382,12 @@ function createCar(name: ModelName): CarGeometry {
     }
     const minY = Math.min(...part.pts.map(([, y]) => y))
     const taper = part.color === GLASS ? 0.16 : part.width < 0.9 && minY > 0.8 ? 0.12 : 0
-    const g = colorize(extrude(part.pts, W * part.width - 0.08, L, taper, bevel), part.color)
+    // 下部のボディはタイヤハウスを切り抜いて、タイヤとホイールが全部見えるようにする
+    const pts =
+      part.color !== GLASS && part.width >= 0.9 && minY < p.wheelR + 0.3
+        ? cutArches(part.pts, p.wheels, p.wheelR)
+        : part.pts
+    const g = colorize(extrude(pts, W * part.width - 0.08, L, taper, bevel), part.color)
     if (part.color === GLASS) {
       glassParts.push(g)
       for (const [x, y] of part.pts) {
@@ -356,13 +417,13 @@ function createCar(name: ModelName): CarGeometry {
   const ARCH = new THREE.Color(0.012, 0.012, 0.014)
   const HUB = new THREE.Color(0.55, 0.56, 0.58) // マフラー用
   for (const wx of p.wheels) {
+    // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）
+    parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, p.wheelR * 1.24, W / 2 - 0.16), ARCH))
     for (const side of [-1, 1]) {
-      const z = side * (W / 2 - 0.16)
-      // ホイールアーチの奥（真っ黒に塗ることで足回りが引き締まる）
-      const arch = new THREE.CylinderGeometry(p.wheelR * 1.24, p.wheelR * 1.24, 0.3, 18)
-      arch.rotateX(Math.PI / 2)
-      arch.translate(wx - L / 2, p.wheelR, z)
-      parts.push(colorize(arch, ARCH))
+      const wall = new THREE.CircleGeometry(p.wheelR * 1.24, 28)
+      if (side < 0) wall.rotateY(Math.PI)
+      wall.translate(wx - L / 2, p.wheelR + WHEEL_LIFT, side * (W / 2 - 0.31))
+      parts.push(colorize(wall, ARCH))
     }
   }
   if (name !== 'bus' && name !== 'truck') {
@@ -497,7 +558,7 @@ function createCar(name: ModelName): CarGeometry {
     reverse: reverseGeo,
     body,
     wheels: buildWheels(
-      p.wheels.flatMap((wx) => [-1, 1].map((side) => ({ x: wx - L / 2, z: side * (W / 2 - 0.16) }))),
+      p.wheels.flatMap((wx) => [-1, 1].map((side) => ({ x: wx - L / 2, z: side * (W / 2 - 0.11) }))),
       p.wheelR,
       0.26,
     ),
@@ -798,8 +859,8 @@ export function wheelTexture(
 
   if (material === 'steel') {
     // 鉄チン: 暗い円盤に丸い穴が並ぶ
-    circle(rimR, '#333538')
-    ring(rimR * 0.99, 5, '#4b4e52')
+    circle(rimR, '#585c61')
+    ring(rimR * 0.99, 6, '#83878d')
     ring(rimR * 0.86, 3, '#26282b')
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2
@@ -811,17 +872,17 @@ export function wheelTexture(
       ctx.lineWidth = 1.5
       ctx.stroke()
     }
-    circle(rimR * 0.34, '#3d3f43')
+    circle(rimR * 0.34, '#6a6e74')
     ring(rimR * 0.34, 3, '#55585d')
   } else {
     // アルミ: 5本スポーク（ツイン）
-    const main = color === 'silver' ? '#c9ccd1' : '#232428'
-    const edge = color === 'silver' ? '#eef0f3' : '#4a4c52'
-    const shade = color === 'silver' ? '#8f939a' : '#101114'
+    const main = color === 'silver' ? '#e6e9ed' : '#2e3034'
+    const edge = color === 'silver' ? '#ffffff' : '#6d7078'
+    const shade = color === 'silver' ? '#a8adb5' : '#141518'
     ring(rimR * 0.985, rimR * 0.07, main)
     ring(rimR * 0.95, 2, edge)
     for (let i = 0; i < 5; i++) {
-      for (const off of [-0.11, 0.11]) {
+      for (const off of [-0.13, 0.13]) {
         const a = (i / 5) * Math.PI * 2 + off
         ctx.save()
         ctx.translate(cx, cy)
@@ -831,8 +892,8 @@ export function wheelTexture(
         grad.addColorStop(0.45, main)
         grad.addColorStop(1, shade)
         ctx.fillStyle = grad
-        const w0 = rimR * 0.085
-        const w1 = rimR * 0.055
+        const w0 = rimR * 0.115
+        const w1 = rimR * 0.08
         ctx.beginPath()
         ctx.moveTo(rimR * 0.16, -w0)
         ctx.lineTo(rimR * 0.97, -w1)
@@ -875,9 +936,12 @@ export function createWheelMaterial(
     m = new THREE.MeshStandardMaterial({
       map: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
       vertexColors: true,
-      roughness: 0.58,
-      metalness: 0.28,
-      envMapIntensity: 0.85,
+      roughness: 0.42,
+      metalness: 0.08,
+      envMapIntensity: 1.15,
+      // 夜の影側でもスポークが見えるよう、テクスチャをほんの少しだけ自発光させる
+      emissive: new THREE.Color(0x2a2a2a),
+      emissiveMap: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
     })
     wheelMatCache.set(key, m)
   }
@@ -903,7 +967,7 @@ function buildWheels(centers: { x: number; z: number }[], radius: number, width:
     return pos.length / 3 - 1
   }
   for (const { x: cx, z: cz } of centers) {
-    const cy = radius
+    const cy = radius + WHEEL_LIFT
     // 両側の円盤（外側はテクスチャ、内側は暗く）
     for (const side of [1, -1]) {
       const z = cz + (side * width) / 2
@@ -919,8 +983,8 @@ function buildWheels(centers: { x: number; z: number }[], radius: number, width:
         )
       }
       for (let i = 0; i < SEG; i++) {
-        if (side > 0) idx.push(center, ringIdx[i + 1], ringIdx[i])
-        else idx.push(center, ringIdx[i], ringIdx[i + 1])
+        if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
+        else idx.push(center, ringIdx[i + 1], ringIdx[i])
       }
     }
     // 接地面（トレッドの帯）
