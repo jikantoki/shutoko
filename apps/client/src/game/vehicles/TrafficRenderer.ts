@@ -85,6 +85,8 @@ export class TrafficRenderer {
   private one = new THREE.Vector3(1, 1, 1)
   private brakeOn = new THREE.Color(1.7, 1.7, 1.7)
   private brakeOff = new THREE.Color(1, 1, 1)
+  private tailOff = new THREE.Color(0.1, 0.1, 0.1)
+  private lightsOn = true
   private white = new THREE.Color(1, 1, 1)
   private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
   private wheelBlack = new THREE.Color(0.32, 0.32, 0.32)
@@ -167,6 +169,13 @@ export class TrafficRenderer {
   /** 夜はライトを明るく、昼は控えめに */
   setNight(night: number): void {
     this.lightsMat.color.setScalar(0.45 + 0.55 * night)
+    // 昼間はヘッドライトとフォグランプを消して走る（テールランプはそのまま）
+    const on = night > 0.3
+    this.lightsOn = on
+    for (const m of this.meshes) {
+      m.heads.visible = on
+      m.fog.visible = on
+    }
   }
 
   /** シミュレーションの今の時刻（信号の色を合わせるため） */
@@ -233,7 +242,7 @@ export class TrafficRenderer {
       tm.lights.setMatrixAt(k, this.m)
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
       tm.body.setColorAt(k, paint)
-      tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.brakeOff)
+      tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
       // 装備（車の番号から決まる）
       const opts = mobCarOptions(snap.id[i])
       // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）

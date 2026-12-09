@@ -253,6 +253,7 @@ export class Game {
 
     this.input.onReset = () => this.player.reset()
     this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
+    this.input.onLights = () => this.player.toggleLights()
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]

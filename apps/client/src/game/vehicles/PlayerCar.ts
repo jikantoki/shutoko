@@ -162,11 +162,35 @@ export class PlayerCar {
     this.setPlate(this.plate)
   }
 
-  /** 夜はヘッドライトで路面を照らす。昼は消す */
+  /**
+   * ヘッドライトとフォグランプは昼間は消灯、夕方〜夜は点灯（自動）。
+   * L キーで手動切り替えすると、その状態を優先する。
+   */
+  private night = 0
+  private lightsOverride: boolean | null = null
+
+  private get lightsOn(): boolean {
+    return this.lightsOverride ?? this.night > 0.3
+  }
+
+  /** ライトのオン/オフを切り替える（ヘッドライトとフォグランプ連動） */
+  toggleLights(): void {
+    this.lightsOverride = !this.lightsOn
+    this.applyLights()
+  }
+
   setNight(night: number): void {
-    // visible を切り替えるとシェーダーの作り直しでカクつくので、明るさだけ変える
-    this.headlight.intensity = 75 * night
+    this.night = night
     this.lightLevel = 0.45 + 0.55 * night
+    this.applyLights()
+  }
+
+  private applyLights(): void {
+    const on = this.lightsOn
+    this.heads.visible = on
+    this.fog.visible = on && this.opts.fog !== 'off'
+    // 路面を照らす光（昼間に手動で付けたときも少し照らす）
+    this.headlight.intensity = on ? 75 * Math.max(this.night, 0.25) : 0
     this.updateLampColors()
   }
 
@@ -183,12 +207,11 @@ export class PlayerCar {
     this.opts = opts
     for (const w of this.wheels) w.material = createWheelMaterial(opts)
     setGlassSmoke(this.rearGlassMat, opts.smoke)
-    this.fog.visible = opts.fog !== 'off'
     // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）
     const c = HEAD_COLORS[opts.head]
     const m = Math.max(c.r, c.g, c.b)
     this.headlight.color.setRGB(c.r / m, c.g / m, c.b / m)
-    this.updateLampColors()
+    this.applyLights()
   }
 
   private updateLampColors(): void {
@@ -517,7 +540,8 @@ export class PlayerCar {
     this.object.position.copy(this.position)
     this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
     // ブレーキランプ・バックランプ
-    this.lightsMat.color.setScalar((this.braking ? 1.6 : 1) * this.lightLevel)
+    // テールランプは点灯時だけ。ブレーキは昼間でも明るく光る（消灯時は暗いレンズ色）
+    this.lightsMat.color.setScalar(this.braking ? 1.7 : this.lightsOn ? this.lightLevel : 0.1)
     this.reverseLamp.visible = this.speed < -0.2
   }
 }

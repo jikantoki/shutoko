@@ -2,7 +2,7 @@
  * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
  *
  * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
- *             R 道路に戻る、C 視点切り替え、M 地図、マウスのドラッグで視点を回す
+ *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、マウスのドラッグで視点を回す
  * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、Y 道路に戻る
  */
 export interface InputState {
@@ -29,6 +29,7 @@ export class Input {
   onReset: () => void = () => {}
   onCamera: () => void = () => {}
   onMap: () => void = () => {}
+  onLights: () => void = () => {}
   private prevPadButtons: boolean[] = []
 
   constructor() {
@@ -42,6 +43,7 @@ export class Input {
     if (e.code === 'KeyR' && !this.keys.has(e.code)) this.onReset()
     if (e.code === 'KeyC' && !this.keys.has(e.code)) this.onCamera()
     if (e.code === 'KeyM' && !this.keys.has(e.code)) this.onMap()
+    if (e.code === 'KeyL' && !this.keys.has(e.code)) this.onLights()
     this.keys.add(e.code)
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault()
   }

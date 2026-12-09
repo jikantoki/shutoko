@@ -77,14 +77,16 @@ export class RemotePlayers {
 
   setNight(night: number): void {
     this.level = 0.45 + 0.55 * night
-    this.lightsMat.color.setScalar(this.level)
+    this.lightsMat.color.setScalar(night > 0.3 ? this.level : 0.1)
     for (const e of this.entries.values()) this.applyLampColors(e)
   }
 
   private applyLampColors(e: Entry): void {
     const o = sanitizeCarOptions(e.target.opts)
+    const on = this.level > 0.45 + 0.55 * 0.3
+    e.heads.visible = on
+    e.fog.visible = on && o.fog !== 'off'
     e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(this.level)
-    e.fog.visible = o.fog !== 'off'
     if (o.fog !== 'off') e.fogMat.color.copy(FOG_COLORS[o.fog]).multiplyScalar(this.level)
   }
 
