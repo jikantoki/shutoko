@@ -25,7 +25,7 @@ const COLORS = [
 const FOG_LABELS: [FogLamp, string][] = [['off', 'なし'], ['yellow', '黄色'], ['white', '白']]
 const HEAD_LABELS: [Headlight, string][] = [['white', '白'], ['halogen', 'ハロゲン'], ['yellow', '黄色']]
 const WHEEL_MATERIAL_LABELS: [WheelMaterial, string][] = [['steel', '鉄チン'], ['aluminum', 'アルミ']]
-/** 車種で決まっているホイールの素材（セダン・クーペはアルミだけ） */
+/** 車種で決まっているホイールの素材（セダン・クーペ・バイクはアルミだけ） */
 const fixedWheel = computed(() => fixedWheelMaterial(settings.carModel))
 // 車種を変えたら、決まっている素材に合わせる
 watch(
@@ -156,7 +156,7 @@ function save() {
       </div>
     </div>
     <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。</div>
-    <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペはアルミホイールだけです。</div>
+    <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
 
     <label>ナンバープレート</label>

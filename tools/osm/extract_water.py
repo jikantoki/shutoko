@@ -149,8 +149,11 @@ def sea_faces(coast, poly_union, rect):
     海岸線と水域ポリゴンの境界と範囲の枠で範囲全体を面に分け、
     海岸線の水側にある面を海として返す。
 
-    OSM の海岸線は「陸が左、水が右」向きに描かれている。
-    ゲーム内座標は z = 南向きで地図と鏡像になるため、水側は進行方向の左になる。
+    OSM の海岸線は「陸が左、水が右」向きに描かれている（北が上の地図で見て）。
+    下の計算の (dz, -dx) は、ゲーム内座標（x = 東、z = 南）を北が上の地図として見たときの
+    進行方向の右に当たるので、こちらが水側になる。
+    （以前は左を水側としていて、東京湾の点の確認に有明・東雲の陸地の点を使っていたため、
+     豊洲・有明・台場などの埋立地が海になっていた）
     """
     coast_clip = []
     for line in coast:
@@ -164,7 +167,18 @@ def sea_faces(coast, poly_union, rect):
     faces = list(polygonize(unary_union(bounds)))
 
     tree = STRtree(faces)
-    marked = set()
+    # 海岸線の区間ごとに、すぐ左（水側）と右（陸側）の点がどの面に入るかで投票する。
+    # 左に来た回数が右に来た回数より多い面を海にする。
+    # （以前は左に 8m ずらした1点で決めていたが、海岸線が細い運河に沿う所では 8m 先が運河を越えて
+    #  向こう岸の島に入り、豊洲・有明・台場などの埋立地がまるごと海になっていた）
+    votes = {}
+
+    def vote(pt, v):
+        for i in tree.query(pt):
+            if faces[i].contains(pt):
+                votes[i] = votes.get(i, 0) + v
+                return
+
     for line in coast_clip:
         coords = list(line.coords)
         for (ax, az), (bx, bz) in zip(coords, coords[1:]):
@@ -172,19 +186,18 @@ def sea_faces(coast, poly_union, rect):
             length = math.hypot(dx, dz)
             if length < 2:
                 continue
-            # 進行方向の左（水側）に少しずれた点が入っている面を海にする
-            pt = Point((ax + bx) / 2 + dz / length * 8, (az + bz) / 2 - dx / length * 8)
-            for i in tree.query(pt):
-                if faces[i].contains(pt):
-                    marked.add(i)
-                    break
-    sea = [faces[i] for i in marked]
+            mx, mz = (ax + bx) / 2, (az + bz) / 2
+            ox, oz = dz / length * 1.0, -dx / length * 1.0  # 1m 横（陸側）
+            vote(Point(mx + ox, mz + oz), -1)  # 陸側
+            vote(Point(mx - ox, mz - oz), 1)  # 水側
+    sea = [faces[i] for i, v in votes.items() if v > 0]
 
     # 向きを取り違えると陸と海が入れ替わるので、既知の2点で確かめる
     sea_union = unary_union(sea) if sea else Polygon()
     if sea_union.contains(Point(0, 0)):
         raise SystemExit("東京駅（原点）が海になってしまいました。海岸線の向きの判定を確認してください")
-    if not sea_union.contains(Point(*proj(139.80, 35.64))):
+    # 東京湾の真ん中（有明・東雲の沖）。以前の確認点 (139.80, 35.64) は有明の陸地だった
+    if not sea_union.contains(Point(*proj(139.80, 35.62))):
         raise SystemExit("東京湾が海になっていません。海岸線の向きの判定を確認してください")
     return sea
 

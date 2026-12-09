@@ -65,11 +65,11 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
 }
 /**
  * 車種で決まっているホイールの素材（null = 自由に選べる）。
- * バス・トラックは鉄チン、セダン（丸目を含む）・クーペはアルミ
+ * バス・トラックは鉄チン、セダン（丸目を含む）・クーペ・バイクはアルミ
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
   if (model === 'bus' || model === 'truck') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'coupe') return 'aluminum'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
 
@@ -96,8 +96,8 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
 
 /**
  * MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備）。
- * ホイールは、バス・トラックは鉄チン、セダンはアルミ（シルバー・黒）、
- * それ以外（軽・ミニバン・バイク）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ
+ * ホイールは、バス・トラックは鉄チン、セダン・バイクはアルミ（シルバー6割・黒4割）、
+ * それ以外（軽・ミニバン）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ
  */
 export function mobCarOptions(id: number, type?: string): CarOptions {
   let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
