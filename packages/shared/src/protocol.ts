@@ -63,25 +63,43 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
   wheelMaterial: 'aluminum',
   wheelColor: 'silver',
 }
-export function sanitizeCarOptions(o: unknown): CarOptions {
+/**
+ * 車種で決まっているホイールの素材（null = 自由に選べる）。
+ * バス・トラックは鉄チン、セダン（丸目を含む）・クーペはアルミ
+ */
+export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
+  if (model === 'bus' || model === 'truck') return 'steel'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'coupe') return 'aluminum'
+  return null
+}
+
+/** 送られてきた装備を正しい値にそろえる。車種（model）を渡すと、車種で決まっているホイールの素材に合わせる */
+export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
   const v = (o ?? {}) as Partial<CarOptions>
   const aspect = Number(v.wheelAspect)
+  const fixed = fixedWheelMaterial(model)
   return {
     smoke: v.smoke === true,
     fog: (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
     head: (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
     wheelAspect: Number.isFinite(aspect) ? Math.min(65, Math.max(35, Math.round(aspect / 5) * 5)) : 55,
-    wheelMaterial: (WHEEL_MATERIALS as readonly string[]).includes(String(v.wheelMaterial))
-      ? (v.wheelMaterial as WheelMaterial)
-      : 'aluminum',
+    wheelMaterial:
+      fixed ??
+      ((WHEEL_MATERIALS as readonly string[]).includes(String(v.wheelMaterial))
+        ? (v.wheelMaterial as WheelMaterial)
+        : 'aluminum'),
     wheelColor: (WHEEL_COLORS as readonly string[]).includes(String(v.wheelColor))
       ? (v.wheelColor as WheelColor)
       : 'silver',
   }
 }
 
-/** MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備） */
-export function mobCarOptions(id: number): CarOptions {
+/**
+ * MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備）。
+ * ホイールは、バス・トラックは鉄チン、セダンはアルミ（シルバー・黒）、
+ * それ以外（軽・ミニバン・バイク）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ
+ */
+export function mobCarOptions(id: number, type?: string): CarOptions {
   let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
   const r = () => {
     h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0
@@ -93,8 +111,20 @@ export function mobCarOptions(id: number): CarOptions {
   const k = r()
   const head: Headlight = k < 0.5 ? 'white' : k < 0.88 ? 'halogen' : 'yellow'
   const wheelAspect = [40, 45, 50, 55, 60, 65][Math.floor(r() * 6)]
-  const wheelMaterial: WheelMaterial = r() < 0.3 ? 'steel' : 'aluminum'
-  const wheelColor: WheelColor = r() < 0.72 ? 'silver' : 'black'
+  const wr = r()
+  const fixed = fixedWheelMaterial(type)
+  let wheelMaterial: WheelMaterial
+  let wheelColor: WheelColor
+  if (fixed === 'steel') {
+    wheelMaterial = 'steel'
+    wheelColor = 'silver'
+  } else if (fixed === 'aluminum') {
+    wheelMaterial = 'aluminum'
+    wheelColor = wr < 0.6 ? 'silver' : 'black'
+  } else {
+    wheelMaterial = wr < 1 / 3 ? 'steel' : 'aluminum'
+    wheelColor = wr < 2 / 3 ? 'silver' : 'black'
+  }
   return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor }
 }
 

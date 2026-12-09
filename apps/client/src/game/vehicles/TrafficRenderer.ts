@@ -254,7 +254,7 @@ export class TrafficRenderer {
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
       // 装備（車の番号から決まる）
-      const opts = mobCarOptions(snap.id[i])
+      const opts = mobCarOptions(snap.id[i], vt.name)
       // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
       if (this.wheelsEnabled) {
         const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (snap.v[i] * dt) / tm.geo.wheelRadius

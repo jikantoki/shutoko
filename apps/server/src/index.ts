@@ -248,7 +248,7 @@ wss.on('connection', (ws) => {
         model: sanitizeModel(msg.model),
         plate: sanitizePlate(msg.plate),
         color: String(msg.color).slice(0, 16),
-        opts: sanitizeCarOptions(msg.opts),
+        opts: sanitizeCarOptions(msg.opts, msg.model),
       }
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s

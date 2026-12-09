@@ -233,7 +233,7 @@ export class Game {
       settings.carModel,
       settings.carColor,
       settings.plate,
-      sanitizeCarOptions(settings.carOptions),
+      sanitizeCarOptions(settings.carOptions, settings.carModel),
     )
     if (this.terrain) {
       const terrain = this.terrain
@@ -491,7 +491,7 @@ export class Game {
       this.player.setModel(settings.carModel)
       this.player.setPlate(settings.plate)
       this.player.setColor(settings.carColor)
-      settings.carOptions = sanitizeCarOptions(settings.carOptions)
+      settings.carOptions = sanitizeCarOptions(settings.carOptions, settings.carModel)
       this.player.setOptions(settings.carOptions)
       this.conn?.sendPlate(settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
     } else if (what === 'traffic') {

@@ -83,7 +83,7 @@ export class RemotePlayers {
     this.wheelsEnabled = on
     for (const e of this.entries.values()) {
       for (const w of e.wheels) {
-        w.material = on ? createWheelMaterial(sanitizeCarOptions(e.target.opts)) : createSimpleWheelMaterial()
+        w.material = on ? createWheelMaterial(sanitizeCarOptions(e.target.opts, e.target.model)) : createSimpleWheelMaterial()
         if (!on) w.rotation.z = 0
       }
     }
@@ -95,7 +95,7 @@ export class RemotePlayers {
   }
 
   private applyLampColors(e: Entry): void {
-    const o = sanitizeCarOptions(e.target.opts)
+    const o = sanitizeCarOptions(e.target.opts, e.target.model)
     // 本人の L キー切り替えを優先。届いていない（古いクライアント）場合は時刻で自動判定
     const on = e.target.lights ?? this.level > 0.45 + 0.55 * 0.3
     e.heads.visible = on
@@ -118,7 +118,7 @@ export class RemotePlayers {
         const body = new THREE.Mesh(geo.body, mat)
         const wheels = createWheelMeshes(
           geo,
-          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial(),
+          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial(),
         )
         const glass = new THREE.Mesh(geo.glass, this.glassMat)
         glass.renderOrder = 2
@@ -151,7 +151,7 @@ export class RemotePlayers {
         for (const w of e.wheels) e.group.remove(w)
         e.wheels = createWheelMeshes(
           e.geo,
-          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial(),
+          this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial(),
         )
         e.group.add(...e.wheels)
         e.glass.geometry = e.geo.glass
@@ -169,9 +169,9 @@ export class RemotePlayers {
       const optsKey = JSON.stringify(p.opts ?? null)
       if (optsKey !== e.optsKey) {
         e.optsKey = optsKey
-        setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts).smoke)
+        setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts, p.model).smoke)
         for (const w of e.wheels)
-          w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts)) : createSimpleWheelMaterial()
+          w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial()
         this.applyLampColors(e)
       }
       e.seen = now

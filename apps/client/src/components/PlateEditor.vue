@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /** ナンバープレートと車の色の編集。入力すると下のプレビューがすぐ変わる */
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
 import {
   CAR_MODELS,
+  fixedWheelMaterial,
   sanitizePlate,
   type FogLamp,
   type Headlight,
@@ -24,6 +25,16 @@ const COLORS = [
 const FOG_LABELS: [FogLamp, string][] = [['off', 'なし'], ['yellow', '黄色'], ['white', '白']]
 const HEAD_LABELS: [Headlight, string][] = [['white', '白'], ['halogen', 'ハロゲン'], ['yellow', '黄色']]
 const WHEEL_MATERIAL_LABELS: [WheelMaterial, string][] = [['steel', '鉄チン'], ['aluminum', 'アルミ']]
+/** 車種で決まっているホイールの素材（セダン・クーペはアルミだけ） */
+const fixedWheel = computed(() => fixedWheelMaterial(settings.carModel))
+// 車種を変えたら、決まっている素材に合わせる
+watch(
+  () => settings.carModel,
+  () => {
+    if (fixedWheel.value) settings.carOptions.wheelMaterial = fixedWheel.value
+  },
+  { immediate: true },
+)
 const WHEEL_COLOR_LABELS: [WheelColor, string][] = [['silver', 'シルバー'], ['black', 'ブラック']]
 const emit = defineEmits<{ apply: []; close: [] }>()
 const preview = ref<HTMLCanvasElement>()
@@ -122,7 +133,7 @@ function save() {
       <span class="opt-name">ホイール素材</span>
       <div class="seg">
         <button
-          v-for="[v, label] in WHEEL_MATERIAL_LABELS"
+          v-for="[v, label] in WHEEL_MATERIAL_LABELS.filter(([m]) => !fixedWheel || m === fixedWheel)"
           :key="v"
           :class="{ on: settings.carOptions.wheelMaterial === v }"
           @click="settings.carOptions.wheelMaterial = v"
@@ -145,6 +156,7 @@ function save() {
       </div>
     </div>
     <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。</div>
+    <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
 
     <label>ナンバープレート</label>
