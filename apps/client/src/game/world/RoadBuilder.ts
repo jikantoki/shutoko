@@ -103,6 +103,12 @@ interface TileParts {
   chevronR: InstanceList
   /** 急カーブの赤いカラー舗装 */
   redPave: GeoBuffer
+  /** 下道の交差点の舗装（道路同士のぶつかりを隠す面） */
+  junction: GeoBuffer
+  /** 交差点の歩道の角（コンクリート） */
+  junctionWalk: GeoBuffer
+  /** 交差点の横断歩道・停止線 */
+  junctionMark: GeoBuffer
 }
 
 export interface RoadTile {
@@ -140,6 +146,27 @@ export class RoadBuilder {
     polygonOffset: true,
     polygonOffsetFactor: -6,
     polygonOffsetUnits: -6,
+  })
+  private junctionMat = new THREE.MeshStandardMaterial({
+    color: 0x3d4046,
+    roughness: 0.95,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  })
+  private junctionWalkMat = new THREE.MeshStandardMaterial({
+    color: 0x9a968c,
+    roughness: 0.95,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  })
+  private junctionMarkMat = new THREE.MeshStandardMaterial({
+    color: 0xe8e8e0,
+    roughness: 0.85,
+    polygonOffset: true,
+    polygonOffsetFactor: -7,
+    polygonOffsetUnits: -7,
   })
   private redPaveMat = new THREE.MeshStandardMaterial({
     color: 0x9e3a30,
@@ -244,6 +271,9 @@ export class RoadBuilder {
         chevronL: new InstanceList(),
         chevronR: new InstanceList(),
         redPave: new GeoBuffer(),
+        junction: new GeoBuffer(),
+        junctionWalk: new GeoBuffer(),
+        junctionMark: new GeoBuffer(),
       }
       this.parts.set(key, t)
     }
@@ -279,6 +309,7 @@ export class RoadBuilder {
 
   private build(): void {
     for (const e of this.net.edges) this.buildEdge(e)
+    this.buildJunctions()
     for (const [key, p] of this.parts) {
       const [tx, tz] = key.split('_').map(Number)
       const group = new THREE.Group()
@@ -353,6 +384,28 @@ export class RoadBuilder {
       const redGeo = p.redPave.toGeometry()
       if (redGeo) {
         const m = new THREE.Mesh(redGeo, this.redPaveMat)
+        m.name = 'detail'
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const walkGeo = p.junctionWalk.toGeometry()
+      if (walkGeo) {
+        const m = new THREE.Mesh(walkGeo, this.junctionWalkMat)
+        m.name = 'surface'
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const junctionGeo = p.junction.toGeometry()
+      if (junctionGeo) {
+        const m = new THREE.Mesh(junctionGeo, this.junctionMat)
+        m.name = 'surface'
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const markGeo = p.junctionMark.toGeometry()
+      if (markGeo) {
+        const m = new THREE.Mesh(markGeo, this.junctionMarkMat)
         m.name = 'detail'
         m.renderOrder = 1
         m.receiveShadow = true
@@ -492,6 +545,170 @@ export class RoadBuilder {
   /** 地面の標高（地形データがなければ 0） */
   private groundY(x: number, z: number): number {
     return this.terrain?.sample(x, z) ?? 0
+  }
+
+
+  /**
+   * 下道の交差点を綺麗に描く。
+   * 道路の帯同士がぶつかっているだけだと、白線が交差点の中を突っ切ったり
+   * 角が尖ったりするので、交差点の範囲を1枚の舗装面で覆い、角は丸く切り、
+   * 外側に歩道のコンクリート、信号のある交差点（と幹線）には横断歩道と停止線を描く。
+   */
+  private buildJunctions(): void {
+    interface Arm {
+      dx: number
+      dz: number
+      hw: number
+      kind: Edge['kind']
+      signal: boolean
+    }
+    const RANK: Record<Edge['kind'], number> = {
+      motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, residential: 1, service: 0,
+    }
+    const byNode = new Map<number, { x: number; y: number; z: number; arms: Arm[] }>()
+    const addArm = (node: number, x: number, y: number, z: number, arm: Arm) => {
+      let n = byNode.get(node)
+      if (!n) byNode.set(node, (n = { x, y, z, arms: [] }))
+      // 同じ向きの腕（一対の一方通行など）は太い方だけ残す
+      const dup = n.arms.find((a) => a.dx * arm.dx + a.dz * arm.dz > 0.985)
+      if (dup) {
+        if (arm.hw > dup.hw) dup.hw = arm.hw
+        if (RANK[arm.kind] > RANK[dup.kind]) dup.kind = arm.kind
+        dup.signal = dup.signal || arm.signal
+      } else {
+        n.arms.push(arm)
+      }
+    }
+    for (const e of this.net.edges) {
+      if (e.kind === 'motorway' || e.tunnel || e.bridge || e.pointCount < 2) continue
+      const n = e.pointCount
+      const dirAt = (i: number, j: number) => {
+        const dx = e.xs[j] - e.xs[i]
+        const dz = e.zs[j] - e.zs[i]
+        const l = Math.hypot(dx, dz) || 1
+        return { dx: dx / l, dz: dz / l }
+      }
+      // 始点側の腕（交差点へ入ってくる向きの信号は、このエッジの終点側に付く）
+      addArm(e.from, e.xs[0], e.ys[0], e.zs[0], {
+        ...dirAt(0, 1), hw: e.width / 2, kind: e.kind, signal: false,
+      })
+      addArm(e.to, e.xs[n - 1], e.ys[n - 1], e.zs[n - 1], {
+        ...dirAt(n - 1, n - 2), hw: e.width / 2, kind: e.kind, signal: e.signal >= 0,
+      })
+    }
+
+    for (const node of byNode.values()) {
+      const arms = node.arms
+      if (arms.length < 3) continue
+      const maxRank = Math.max(...arms.map((a) => RANK[a.kind]))
+      if (maxRank === 0) continue // 施設内の道だけの交わりはそのまま
+      arms.sort((a, b) => Math.atan2(a.dz, a.dx) - Math.atan2(b.dz, b.dx))
+      const { x: cx, z: cz } = node
+      const y = node.y
+      // 腕と腕の間の角（隣り合う道路の縁の線の交点）
+      const corners: { x: number; z: number; cut: number }[] = []
+      for (let i = 0; i < arms.length; i++) {
+        const a = arms[i]
+        const b = arms[(i + 1) % arms.length]
+        // a の左縁と b の右縁（法線 n = (-dz, dx) が左）
+        const ax = cx - a.dz * a.hw, az = cz + a.dx * a.hw
+        const bx = cx + b.dz * b.hw, bz = cz - b.dx * b.hw
+        const den = a.dx * b.dz - a.dz * b.dx
+        let px: number, pz: number
+        if (Math.abs(den) > 0.08) {
+          const t = ((bx - ax) * b.dz - (bz - az) * b.dx) / den
+          px = ax + a.dx * t
+          pz = az + a.dz * t
+          if (Math.hypot(px - cx, pz - cz) > 34) {
+            const mx = -a.dz - b.dz, mz = a.dx + b.dx
+            const ml = Math.hypot(mx, mz) || 1
+            px = cx + (mx / ml) * Math.max(a.hw, b.hw) * 1.5
+            pz = cz + (mz / ml) * Math.max(a.hw, b.hw) * 1.5
+          }
+        } else {
+          const mx = -a.dz - b.dz, mz = a.dx + b.dx
+          const ml = Math.hypot(mx, mz) || 1
+          px = cx + (mx / ml) * Math.max(a.hw, b.hw) * 1.5
+          pz = cz + (mz / ml) * Math.max(a.hw, b.hw) * 1.5
+        }
+        corners.push({ x: px, z: pz, cut: Math.min(3, Math.max(a.hw, b.hw) * 0.55) })
+      }
+      // 境界: 角を丸く切った多角形
+      const ring: { x: number; z: number }[] = []
+      for (let i = 0; i < arms.length; i++) {
+        const a = arms[i]
+        const b = arms[(i + 1) % arms.length]
+        const c = corners[i]
+        const ax = c.x - a.dx * c.cut, az = c.z - a.dz * c.cut
+        const bx = c.x - b.dx * c.cut, bz = c.z - b.dz * c.cut
+        for (let k = 0; k <= 4; k++) {
+          const t = k / 4
+          const u = 1 - t
+          ring.push({
+            x: u * u * ax + 2 * u * t * c.x + t * t * bx,
+            z: u * u * az + 2 * u * t * c.z + t * t * bz,
+          })
+        }
+      }
+      const tp = this.tileParts(cx, cz)
+      const fan = (g: GeoBuffer, yy: number, expand: number) => {
+        const center = g.vertex(cx, yy, cz, 0, 1, 0, 0, 0)
+        const idx = ring.map((p) => {
+          const dx = p.x - cx, dz = p.z - cz
+          const l = Math.hypot(dx, dz) || 1
+          return g.vertex(p.x + (dx / l) * expand, yy, p.z + (dz / l) * expand, 0, 1, 0, 0, 0)
+        })
+        for (let i = 0; i < idx.length; i++) {
+          g.tri(center, idx[(i + 1) % idx.length], idx[i])
+        }
+      }
+      // 歩道（少し広げて下に敷く。道路と重なる部分は路面の下に隠れる）
+      fan(tp.junctionWalk, y + 0.012, 1.1)
+      // 舗装面（路面より少し上なので、交差点の中の白線が隠れる）
+      fan(tp.junction, y + 0.035, 0)
+
+      // 横断歩道と停止線（信号のある交差点と幹線道路の交差点）
+      const hasSignal = arms.some((a) => a.signal)
+      if (!hasSignal && maxRank < 4) continue
+      const mark = tp.junctionMark
+      const quad = (x0: number, z0: number, x1: number, z1: number, x2: number, z2: number, x3: number, z3: number) => {
+        const yy = y + 0.045
+        const A = mark.vertex(x0, yy, z0, 0, 1, 0, 0, 0)
+        const B = mark.vertex(x1, yy, z1, 0, 1, 0, 0, 0)
+        const C = mark.vertex(x2, yy, z2, 0, 1, 0, 0, 0)
+        const D = mark.vertex(x3, yy, z3, 0, 1, 0, 0, 0)
+        mark.tri(A, B, C)
+        mark.tri(A, C, D)
+      }
+      for (let i = 0; i < arms.length; i++) {
+        const a = arms[i]
+        if (RANK[a.kind] === 0) continue
+        // この腕の口の位置（両側の角のうち遠い方）
+        const cPrev = corners[(i - 1 + arms.length) % arms.length]
+        const cNext = corners[i]
+        const mouth = Math.max(
+          (cPrev.x - cx) * a.dx + (cPrev.z - cz) * a.dz,
+          (cNext.x - cx) * a.dx + (cNext.z - cz) * a.dz,
+        )
+        const nx = -a.dz, nz = a.dx
+        const at = (along: number, lat: number) => ({
+          x: cx + a.dx * along + nx * lat,
+          z: cz + a.dz * along + nz * lat,
+        })
+        // 横断歩道（道路の向きに長い縞を横に並べる）
+        const cw0 = mouth + 0.8
+        const cw1 = cw0 + 2.4
+        for (let lat = -a.hw + 0.5; lat + 0.45 <= a.hw - 0.4; lat += 0.95) {
+          const p0 = at(cw0, lat), p1 = at(cw1, lat), p2 = at(cw1, lat + 0.45), p3 = at(cw0, lat + 0.45)
+          quad(p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z)
+        }
+        // 停止線（入ってくる側＝左半分）
+        const sl = mouth + 0.35
+        const s0 = at(sl, -a.hw + 0.3), s1 = at(sl + 0.4, -a.hw + 0.3)
+        const s2 = at(sl + 0.4, -0.25), s3 = at(sl, -0.25)
+        quad(s0.x, s0.z, s1.x, s1.z, s2.x, s2.z, s3.x, s3.z)
+      }
+    }
   }
 
   private buildEdge(e: Edge): void {
