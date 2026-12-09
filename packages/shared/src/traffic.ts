@@ -14,7 +14,7 @@
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon'
   length: number
   width: number
   height: number
@@ -26,12 +26,13 @@ export interface VehicleType {
 
 export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 40 },
-  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 22 },
+  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 14 },
   { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 20 },
   { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
   { name: 'bus', length: 10.5, width: 2.5, height: 3.1, speedFactor: 0.85, weight: 6 },
   // 番号は通信で使うので、新しい車種は必ず最後に足す
   { name: 'bike', length: 2.1, width: 0.8, height: 1.6, speedFactor: 1.05, weight: 6 },
+  { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 12 },
 ]
 
 export interface Vehicle {

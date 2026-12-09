@@ -52,6 +52,7 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   'sedan-round': { length: 4.7, width: 1.8 },
   kei: { length: 3.4, width: 1.48 },
   'kei-round': { length: 3.4, width: 1.48 },
+  'kei-wagon': { length: 3.4, width: 1.48 },
   minivan: { length: 4.8, width: 1.8 },
   truck: { length: 7.6, width: 2.2 },
   bus: { length: 10.5, width: 2.5 },
@@ -65,13 +66,14 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
   'sedan-round': { label: 'セダン（丸目）', note: '角丸ボディに丸いライト。性能はセダンと同じ', maxSpeed: 72, accel: 7.5, grip: 10 },
   kei: { label: '軽自動車', note: '小回り重視。最高速 約140km/h', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-round': { label: '軽（丸目）', note: 'まるい軽。性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
+  'kei-wagon': { label: '軽スーパーハイトワゴン', note: '背の高い軽ワゴン。両側スライドドア、性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   minivan: { label: 'ミニバン', note: '背が高く重め。最高速 約190km/h', maxSpeed: 53, accel: 5.8, grip: 8.5 },
   coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
   bike: { label: 'バイク', note: '加速が鋭く小回りが利く。曲がるときに車体が傾く。最高速 約280km/h', maxSpeed: 78, accel: 10.5, grip: 10.5 },
 }
 
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
-export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, kei: 2.3, 'kei-round': 2.3, minivan: 2.85, coupe: 2.6, bike: 1.45 }
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, minivan: 2.85, coupe: 2.6, bike: 1.45 }
 
 const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   sedan: {
@@ -117,6 +119,19 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
     wheels: [0.6, 2.85],
     wheelR: 0.29,
     lightY: 0.78,
+  },
+  'kei-wagon': {
+    parts: [
+      // 下半分: 短いノーズ、ほぼ垂直のリア、ベルトラインは前下がり
+      { pts: [[0.04, 0.3], [3.3, 0.3], [3.4, 0.42], [3.4, 0.72], [3.34, 0.9], [3.05, 1.0], [2.2, 1.04], [0.3, 1.06], [0.06, 1.0], [0.02, 0.62]], width: 1, color: BODY },
+      // ガラス: 大きなフロントガラス、後ろまで続くサイドガラス
+      { pts: [[0.1, 1.05], [3.02, 1.0], [2.42, 1.66], [0.18, 1.68]], width: 0.9, color: GLASS },
+      { pts: [[0.16, 1.65], [2.42, 1.64], [2.38, 1.735], [0.2, 1.735]], width: 0.88, color: BODY },
+      { pts: [[0.02, 0.24], [3.36, 0.24], [3.38, 0.38], [0.02, 0.38]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.55, 2.95],
+    wheelR: 0.29,
+    lightY: 0.82,
   },
   minivan: {
     parts: [
@@ -357,6 +372,7 @@ function createCar(name: ModelName): CarGeometry {
   const rearParts: THREE.BufferGeometry[] = []
   // 後ろのガラス（Bピラーより後ろ）を分ける。バス・トラックは分けない
   const round = name.endsWith('-round')
+  const wagon = name === 'kei-wagon' // 軽スーパーハイトワゴン（パレットSW風）
   const bevel = round ? 0.09 : 0.04
   const rearShare = name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
   for (const part of p.parts) {
@@ -449,6 +465,19 @@ function createCar(name: ModelName): CarGeometry {
     }
     // ボディ側面のキャラクターラインとドアハンドル
     for (const side of [-1, 1]) {
+      if (wagon) {
+        // スライドドアのレール（後ろ寄りの横線）とサイドスカート
+        const rail = new THREE.BoxGeometry(0.85, 0.03, 0.016)
+        rail.translate(0.55 - L / 2, 0.68, side * (W / 2 + 0.004))
+        parts.push(colorize(rail, DARK))
+        const skirt = new THREE.BoxGeometry(1.9, 0.13, 0.03)
+        skirt.translate(1.75 - L / 2, 0.2, side * (W / 2 - 0.01))
+        parts.push(colorize(skirt, BODY))
+        // Cピラー（後ろの小窓との境目）
+        const cpillar = new THREE.BoxGeometry(0.09, 0.62, 0.03)
+        cpillar.translate(0.62 - L / 2, 1.36, side * (W / 2 - 0.06))
+        parts.push(colorize(cpillar, DARK))
+      }
       const crease = new THREE.BoxGeometry(L * 0.72, 0.025, 0.014)
       crease.translate(0, beltY - 0.22, side * (W / 2 + 0.004))
       parts.push(colorize(crease, DARK))
@@ -459,7 +488,27 @@ function createCar(name: ModelName): CarGeometry {
       }
     }
     // フロントグリルと下部インテーク、マフラー
-    if (round) {
+    if (wagon) {
+      // ヘッドライトをつなぐメッキグリルバー
+      const CHROME = new THREE.Color(0.82, 0.84, 0.86)
+      const bar = new THREE.BoxGeometry(0.05, 0.13, W * 0.62)
+      bar.translate(L / 2 + 0.01, p.lightY, 0)
+      parts.push(colorize(bar, CHROME))
+      for (const dy of [-0.035, 0.035]) {
+        const slit = new THREE.BoxGeometry(0.055, 0.022, W * 0.6)
+        slit.translate(L / 2 + 0.012, p.lightY + dy, 0)
+        parts.push(colorize(slit, ARCH))
+      }
+      // 大きな台形の下部グリル（ハニカム）
+      const lower = new THREE.BoxGeometry(0.05, 0.34, W * 0.66)
+      lower.translate(L / 2 + 0.005, 0.47, 0)
+      parts.push(colorize(lower, ARCH))
+      // ルーフスポイラー
+      const spoiler = new THREE.BoxGeometry(0.34, 0.045, W * 0.82)
+      spoiler.rotateZ(0.1)
+      spoiler.translate(0.14 - L / 2, 1.76, 0)
+      parts.push(colorize(spoiler, BODY))
+    } else if (round) {
       const grille = new THREE.CylinderGeometry(0.11, 0.11, 0.05, 20)
       grille.rotateZ(Math.PI / 2)
       grille.scale(1, 1, 2.6)
@@ -470,9 +519,11 @@ function createCar(name: ModelName): CarGeometry {
       grille.translate(L / 2 + 0.005, p.lightY - 0.08, 0)
       parts.push(colorize(grille, ARCH))
     }
-    const intake = new THREE.BoxGeometry(0.05, 0.13, W * 0.72)
-    intake.translate(L / 2 + 0.005, 0.36, 0)
-    parts.push(colorize(intake, ARCH))
+    if (!wagon) {
+      const intake = new THREE.BoxGeometry(0.05, 0.13, W * 0.72)
+      intake.translate(L / 2 + 0.005, 0.36, 0)
+      parts.push(colorize(intake, ARCH))
+    }
     const exhaust = new THREE.CylinderGeometry(0.045, 0.045, 0.16, 10)
     exhaust.rotateZ(Math.PI / 2)
     exhaust.translate(-L / 2 - 0.02, 0.24, W / 2 - 0.34)
@@ -514,7 +565,10 @@ function createCar(name: ModelName): CarGeometry {
   }
   const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
-    if (round) {
+    if (wagon) {
+      // 縦型テールランプ（リアガラスの両脇）
+      box(0.06, 0.62, 0.11, -L / 2 - 0.03, 1.32, side * (W / 2 - 0.12), TAIL)
+    } else if (round) {
       // 丸いテールランプ2灯
       disc(0.095, -L / 2 - 0.09, p.lightY + 0.08, side * (W / 2 - 0.24), TAIL)
       disc(0.065, -L / 2 - 0.09, p.lightY + 0.08, side * (W / 2 - 0.44), TAIL)
@@ -522,14 +576,15 @@ function createCar(name: ModelName): CarGeometry {
       box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
     }
   }
-  if (!big && !round) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
+  if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   const plateY = big ? 0.75 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
+    if (wagon) box(0.06, 0.16, 0.11, -L / 2 - 0.035, 1.06, side * (W / 2 - 0.12), REVERSE)
+    else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
     else box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
   }
   const reverseGeo = mergeGeometries(lights)!
@@ -551,7 +606,8 @@ function createCar(name: ModelName): CarGeometry {
   // フォグランプ（バンパーの下の方）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (round) disc(0.065, L / 2 + 0.075, 0.38, side * (W / 2 - 0.36), WHITE)
+    if (wagon) disc(0.055, L / 2 + 0.04, 0.42, side * (W / 2 - 0.14), WHITE)
+    else if (round) disc(0.065, L / 2 + 0.075, 0.38, side * (W / 2 - 0.36), WHITE)
     else box(0.05, 0.08, 0.17, L / 2 + 0.025, big ? 0.55 : 0.36, side * (W / 2 - 0.36), WHITE)
   }
   const fogGeo = mergeGeometries(lights)!
@@ -571,8 +627,8 @@ function createCar(name: ModelName): CarGeometry {
     lights: lightsGeo,
     heads: headsGeo,
     fog: fogGeo,
-    plateRear: { x: -L / 2 - (round ? 0.13 : 0.07), y: plateY },
-    plateFront: { x: L / 2 + (round ? 0.12 : 0.06), y: big ? 0.6 : 0.45 },
+    plateRear: { x: -L / 2 - (round ? 0.13 : 0.07), y: wagon ? 0.92 : plateY },
+    plateFront: { x: L / 2 + (round ? 0.12 : 0.06), y: big ? 0.6 : wagon ? 0.47 : 0.45 },
     plateScale: 1,
     leans: false,
   }

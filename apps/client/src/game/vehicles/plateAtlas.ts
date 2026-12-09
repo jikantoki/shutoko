@@ -158,8 +158,10 @@ export function plateIndexFor(id: number, type: string): number {
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
   const biz = (h2 % 1000) / 1000 < commercialRate(type)
   const cat: Category =
-    type === 'truck' || type === 'bus' || type === 'kei' || type === 'bike'
+    type === 'truck' || type === 'bus' || type === 'bike'
       ? type
+      : type === 'kei' || type === 'kei-wagon'
+        ? 'kei'
       : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
   const illuminated =
     !biz && (cat === 'large' || cat === 'small') && ((h2 >>> 20) % 1000) / 1000 < ILLUMINATED_RATE
