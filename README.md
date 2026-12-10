@@ -136,6 +136,8 @@ npm run data:shops
 ブラウザ版は PWA に対応しています。「アプリとしてインストール」ボタン、またはブラウザのメニューからホーム画面に追加できます。
 一度読み込んだ道路・建物データは端末に保存されるので、2回目からは早く起動します。
 
+公開URLは https://shutoko.enoki.xyz です。OGP／Twitterカードのサムネイルは `public/images/hero.webp`（1600×900）を絶対URLで指定し、PWAマニフェストのスクリーンショットにも `public/images/` の画像（hero・night・sunset・day・aerial）を登録しています。ドメインを変える場合は `apps/client/index.html` と `apps/client/vite.config.ts` のURLを直してください。
+
 ## 2. 開発中に動かす
 
 ```bash

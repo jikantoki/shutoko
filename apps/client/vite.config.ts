@@ -30,6 +30,44 @@ export default defineConfig({
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
           { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
+        // インストール画面に出るスクリーンショット（https://shutoko.enoki.xyz 前提）
+        screenshots: [
+          {
+            src: 'https://shutoko.enoki.xyz/images/hero.webp',
+            sizes: '1600x900',
+            type: 'image/webp',
+            form_factor: 'wide',
+            label: '夜の首都高を走る',
+          },
+          {
+            src: 'https://shutoko.enoki.xyz/images/night.webp',
+            sizes: '1280x720',
+            type: 'image/webp',
+            form_factor: 'wide',
+            label: '夜景の中のドライブ',
+          },
+          {
+            src: 'https://shutoko.enoki.xyz/images/sunset.webp',
+            sizes: '1280x720',
+            type: 'image/webp',
+            form_factor: 'wide',
+            label: '夕方の首都高',
+          },
+          {
+            src: 'https://shutoko.enoki.xyz/images/day.webp',
+            sizes: '1280x720',
+            type: 'image/webp',
+            form_factor: 'wide',
+            label: '昼間の首都高',
+          },
+          {
+            src: 'https://shutoko.enoki.xyz/images/aerial.webp',
+            sizes: '1280x720',
+            type: 'image/webp',
+            form_factor: 'wide',
+            label: '上空から見た街並み',
+          },
+        ],
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,png,webp,svg}'],
