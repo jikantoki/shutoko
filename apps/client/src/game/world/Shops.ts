@@ -3,6 +3,8 @@
  * 場所と種類は tools/osm/extract_shops.py が OpenStreetMap から作った shops.json。
  * 看板は一番近い道路の方を向き、道路に少し寄せて置く（建物の中に埋まらないように）。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
+ * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
+ * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  */
 import * as THREE from 'three'
@@ -27,7 +29,14 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
   { w: 7, awning: 0x123a6e },
 ]
 
-const TILE = 700
+const TILE = 400
+
+/**
+ * 部品ごとの表示距離の上限（m）。update の radius より小さい方までしか出さない。
+ * 入口の段差やガラスは遠くでは見分けがつかず、発光する看板だけ遠くまで残す。
+ * radius の具体値には依存しない。
+ */
+const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, step: 220 }
 
 export class Shops {
   readonly group = new THREE.Group()
@@ -35,8 +44,17 @@ export class Shops {
 
   /** 近くのタイルだけ表示する（呼ばなければ全部表示。Game.ts から毎フレーム呼ぶ想定） */
   update(x: number, z: number, radius: number): void {
-    const r = radius + TILE * 0.71
-    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+    for (const t of this.tiles) {
+      const d = Math.hypot(t.cx - x, t.cz - z)
+      t.group.visible = d < radius + TILE * 0.71
+      if (!t.group.visible) continue
+      // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
+      const near = d - TILE * 0.71
+      for (const child of t.group.children) {
+        const dist = child.userData.viewDist as number | undefined
+        child.visible = dist === undefined || near < Math.min(radius, dist)
+      }
+    }
   }
 
   private constructor(shops: Shop[], net: RoadNetwork, terrain: Terrain | null) {
@@ -120,6 +138,9 @@ export class Shops {
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
     const tileGroups = new Map<string, THREE.Group>()
+    // 看板・日よけのマテリアルは種類ごとに1つを共有する（タイルごとに作らない）
+    const signMats = new Map<number, THREE.MeshStandardMaterial>()
+    const awningMats = new Map<number, THREE.MeshStandardMaterial>()
     for (const { tx, tz, k, list } of byTileKind.values()) {
       const style = SHOP_STYLE[k] ?? SHOP_STYLE[3]
       const tileKey = `${tx}_${tz}`
@@ -130,15 +151,24 @@ export class Shops {
         this.group.add(tileGroup)
         this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group: tileGroup })
       }
-      const signMat = new THREE.MeshStandardMaterial({
-        map: shopSignTexture(k, ''),
-        roughness: 0.6,
-        emissive: 0xffffff,
-        emissiveMap: shopSignTexture(k, ''),
-        emissiveIntensity: 0.35,
-        side: THREE.DoubleSide,
-      })
-      const awningMat = new THREE.MeshStandardMaterial({ map: awningTexture(k), roughness: 0.85 })
+      let signMat = signMats.get(k)
+      if (!signMat) {
+        const tex = shopSignTexture(k, '')
+        signMat = new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.6,
+          emissive: 0xffffff,
+          emissiveMap: tex,
+          emissiveIntensity: 0.35,
+          side: THREE.DoubleSide,
+        })
+        signMats.set(k, signMat)
+      }
+      let awningMat = awningMats.get(k)
+      if (!awningMat) {
+        awningMat = new THREE.MeshStandardMaterial({ map: awningTexture(k), roughness: 0.85 })
+        awningMats.set(k, awningMat)
+      }
       const signs = new THREE.InstancedMesh(signGeo, signMat, list.length)
       const awnings = new THREE.InstancedMesh(awningGeo, awningMat, list.length)
       const glasses = new THREE.InstancedMesh(glassGeo, glassMat, list.length)
@@ -180,9 +210,17 @@ export class Shops {
         m.compose(pos, q, scl)
         steps.setMatrixAt(i, m)
       })
-      for (const mesh of [signs, awnings, glasses, blades, steps]) {
+      const parts: [THREE.InstancedMesh, number][] = [
+        [signs, VIEW_DIST.sign],
+        [awnings, VIEW_DIST.awning],
+        [glasses, VIEW_DIST.glass],
+        [blades, VIEW_DIST.blade],
+        [steps, VIEW_DIST.step],
+      ]
+      for (const [mesh, dist] of parts) {
         mesh.instanceMatrix.needsUpdate = true
-        mesh.frustumCulled = false
+        mesh.computeBoundingSphere()
+        mesh.userData.viewDist = dist
         tileGroup.add(mesh)
       }
     }

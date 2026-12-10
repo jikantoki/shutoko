@@ -27,7 +27,17 @@ interface LoadedTile {
   /** 屋上設備（機械室・室外機・給水タンク等。形状ごとに分かれる） */
   props: THREE.InstancedMesh[]
   count: number
+  /** タイル中心（屋上設備の距離カリング用） */
+  cx: number
+  cz: number
 }
+
+/**
+ * 屋上設備を出す距離の上限（m）。室外機や給水タンクはこれより遠くでは
+ * 数ピクセル以下になるので、タイルごと消す。建物本体と航空障害灯は
+ * radius いっぱいまで出す（LOD1/LOD2 の切り替えは従来どおり lod2Radius）。
+ */
+const ROOFTOP_VIEW_DIST = 650
 
 /** Worker からこの秒数返事がなければ、Worker は使えないとみなす */
 const WORKER_TIMEOUT = 8000
@@ -58,6 +68,10 @@ export class Buildings {
   private propMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0.05 })
   private propMetalMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.55 })
   private propSolarMat = new THREE.MeshStandardMaterial({ roughness: 0.28, metalness: 0.4 })
+  /** 最後の update の位置（読み込み直後のタイルにも距離カリングを効かせるため） */
+  private viewX = 0
+  private viewZ = 0
+  private hasView = false
   buildingCount = 0
   /** 最後に起きた問題（性能表示に出す） */
   problem = ''
@@ -134,6 +148,9 @@ export class Buildings {
    *   {key}@2  LOD2（近くで見るとき）
    */
   update(x: number, z: number, radius: number, lod2Radius: number): void {
+    this.viewX = x
+    this.viewZ = z
+    this.hasView = true
     const ts = this.tileSize
     const half = ts * 0.71
     const now = performance.now()
@@ -175,6 +192,16 @@ export class Buildings {
       }
       this.unload(tile)
     }
+    // 遠いタイルの屋上設備は消す（建物本体はそのまま。影も一緒に外れる）
+    for (const tile of this.loaded.values()) this.applyRooftopVisibility(tile)
+  }
+
+  /** 屋上設備だけを距離で切り替える（判定はタイルの最近点） */
+  private applyRooftopVisibility(tile: LoadedTile): void {
+    if (!this.hasView || tile.props.length === 0) return
+    const d = Math.hypot(tile.cx - this.viewX, tile.cz - this.viewZ) - this.tileSize * 0.71
+    const visible = d < ROOFTOP_VIEW_DIST
+    for (const prop of tile.props) prop.visible = visible
   }
 
   private urlFor(id: string): string {
@@ -255,7 +282,13 @@ export class Buildings {
     }
     const props = this.buildRooftopProps(r.rooftops)
     for (const prop of props) this.root.add(prop)
-    this.loaded.set(r.key, { key: r.key, mesh, beacons, props, count: r.count })
+    const [tx, tz] = r.key.replace(/(_h|@2)$/, '').split('_').map(Number)
+    const tile: LoadedTile = {
+      key: r.key, mesh, beacons, props, count: r.count,
+      cx: (tx + 0.5) * this.tileSize, cz: (tz + 0.5) * this.tileSize,
+    }
+    this.loaded.set(r.key, tile)
+    this.applyRooftopVisibility(tile)
     this.countIn(r.key, r.count)
   }
 
@@ -481,7 +514,9 @@ export class Buildings {
         mesh.setMatrixAt(i, mm)
         mesh.setColorAt(i, b.cols[i])
       })
-      mesh.castShadow = true
+      // 屋上の設備の影は屋根の上にしか落ちず、街路からはほぼ見えないので落とさない
+      // （タイルごとに最大4回の影描画を省く。建物本体の影は従来どおり）
+      mesh.castShadow = false
       mesh.computeBoundingSphere()
       out.push(mesh)
     }

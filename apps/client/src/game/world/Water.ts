@@ -104,7 +104,8 @@ export class Water {
     this.mesh = new THREE.Mesh(buildGeometry(data), this.material)
     this.mesh.renderOrder = -4
     this.mesh.receiveShadow = true
-    this.mesh.frustumCulled = false
+    // boundingSphere は計算済み（水域全体で1メッシュなので球は大きく、
+    // カリングが効く場面は限られるが、無効化する理由はない）
   }
 
   /** water.json を読み込む。なければ null（水面なしでゲームは動く） */

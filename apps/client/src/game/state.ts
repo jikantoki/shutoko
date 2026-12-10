@@ -23,7 +23,7 @@ import {
   type HornType,
   type Plate,
 } from '@shutoko/shared'
-import type { QualityLevel } from './quality.ts'
+import { QUALITY, sanitizeQuality, type QualityChoice, type QualityPreset } from './quality.ts'
 import { isNativeApp } from '../platform.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
@@ -44,6 +44,12 @@ export const hud = reactive({
   fps: 0,
   drawCalls: 0,
   triangles: 0,
+  /** フレーム時間（ms）の平均と内訳。性能表示用 */
+  frameMs: 0,
+  cpuMs: 0,
+  renderMs: 0,
+  /** 現在の解像度倍率（動的解像度で変わる） */
+  pixelRatio: 1,
   mobVisible: 0,
   mobTotal: 0,
   buildings: 0,
@@ -87,7 +93,9 @@ export interface JumpTarget {
 }
 
 export interface Settings {
-  quality: QualityLevel
+  quality: QualityChoice
+  /** カスタム画質の各項目（プリセット選択時はその値が入る） */
+  customQuality: QualityPreset
   /** 例: ws://192.168.1.10:8787 。空ならオフライン（1人用） */
   serverUrl: string
   /** オフライン時の MOB 台数 */
@@ -133,6 +141,7 @@ function defaultServerUrl(): string {
 function load(): Settings {
   const base: Settings = {
     quality: 'mid',
+    customQuality: { ...QUALITY.mid },
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
     playerName: `ドライバー${Math.floor(1000 + Math.random() * 9000)}`,
@@ -163,6 +172,8 @@ function load(): Settings {
           // キャリパーの色がまだ保存されていない（追加前の設定）ならランダムに決める
           caliper: isHexColor(saved.carOptions?.caliper) ? saved.carOptions.caliper.toLowerCase() : base.carOptions.caliper,
         },
+        quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
+        customQuality: sanitizeQuality(saved.customQuality, QUALITY.mid),
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,
         hornFreqs: (() => {

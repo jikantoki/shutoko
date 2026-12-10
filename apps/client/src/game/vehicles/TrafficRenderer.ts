@@ -10,6 +10,10 @@
  * ゲームの時刻は重いフレームで1回0.1秒までしか進まず実際の時刻より遅れることがあるので、ここでは使わない。
  *
  * 高画質のときだけ: ガラスが透けて見える／近くの車にナンバープレートが付く
+ *
+ * カリング: 車種ごとに毎フレーム表示範囲の boundingSphere を更新して
+ * 視錐台・影カメラで切れるようにし、台数0の部品は visible=false にする。
+ * ホイールは遠くでは見分けがつかないので WHEEL_DISTANCE 以内だけ詰める。
  */
 import * as THREE from 'three'
 import { RoadNetwork, VEHICLE_TYPES, createSample, mobCarOptions, MOB_CALIPER_GRAY, MOB_CALIPER_BLACK, type Edge, type TrafficSnapshot } from '@shutoko/shared'
@@ -36,6 +40,8 @@ const CAPACITY = 2500
 /** ナンバーを付ける距離（これより遠いと読めないので省く） */
 const PLATE_DISTANCE = 70
 const PLATE_CAPACITY = 600
+/** ホイールを詰める距離（m）。これより遠い車はボディ・ガラス・ライトだけ */
+const WHEEL_DISTANCE = 400
 const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new THREE.Color('#b8bcc2'), new THREE.Color('#3a5a8c')]
 
 interface TypeMeshes {
@@ -52,6 +58,15 @@ interface TypeMeshes {
   fog: THREE.InstancedMesh
   count: number
   fogCount: number
+  /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
+  wheelCount: number
+  /** 今フレームの車の広がり（boundingSphere 用） */
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+  minZ: number
+  maxZ: number
   /** ナンバーの位置（車の座標から見た位置） */
   rearPlate: THREE.Matrix4
   frontPlate: THREE.Matrix4 | null
@@ -175,8 +190,10 @@ export class TrafficRenderer {
       const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
       for (const m of [body, wheels, glass, lights, rearGlass, heads, fog]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-        // 車は画面全体に散らばるので、まとめての視錐台カリングはしない
-        m.frustumCulled = false
+        // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
+        // 更新する（車種ごとに視錐台・影カメラで切れる）
+        m.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
+        m.visible = false
       }
       body.setColorAt(0, new THREE.Color())
       wheels.setColorAt(0, new THREE.Color())
@@ -200,6 +217,8 @@ export class TrafficRenderer {
         fog,
         count: 0,
         fogCount: 0,
+        wheelCount: 0,
+        minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0,
         rearPlate: new THREE.Matrix4()
           .makeTranslation(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
           .multiply(plateRot(-Math.PI / 2))
@@ -217,6 +236,8 @@ export class TrafficRenderer {
     plateGeo.setAttribute('aPlate', this.plateIndex)
     this.plates = new THREE.InstancedMesh(plateGeo, createAtlasPlateMaterial(), PLATE_CAPACITY)
     this.plates.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    // ナンバーは自車の周り70m以内にしか付かないので、まとめてのカリングはしない
+    // （台数0のときは finish で visible=false にする）
     this.plates.frustumCulled = false
     this.plates.count = 0
     this.plates.visible = false
@@ -228,7 +249,7 @@ export class TrafficRenderer {
     this.highDetail = on
     setGlassTransparent(this.glassMat, on)
     setGlassTransparent(this.rearGlassMat, on)
-    this.plates.visible = on
+    this.plates.visible = on && this.plates.count > 0
   }
 
   /** 低画質ではホイールの描画とタイヤの回転を省略する */
@@ -244,8 +265,8 @@ export class TrafficRenderer {
     const on = night > 0.3
     this.lightsOn = on
     for (const m of this.meshes) {
-      m.heads.visible = on
-      m.fog.visible = on
+      m.heads.visible = on && m.count > 0
+      m.fog.visible = on && m.fogCount > 0
     }
   }
 
@@ -354,7 +375,11 @@ export class TrafficRenderer {
     const dt = Math.min(Math.max(now - this.lastUpdate, 0), 0.1)
     this.lastUpdate = now
     if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
-    for (const m of this.meshes) m.count = m.fogCount = 0
+    for (const m of this.meshes) {
+      m.count = m.fogCount = m.wheelCount = 0
+      m.minX = m.minY = m.minZ = Infinity
+      m.maxX = m.maxY = m.maxZ = -Infinity
+    }
     this.obstacles.length = 0
     let plates = 0
     const newest = this.snaps[this.snaps.length - 1]
@@ -386,6 +411,7 @@ export class TrafficRenderer {
     const edges = this.net.allEdges
     const r2 = radius * radius
     const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
+    const wheel2 = WHEEL_DISTANCE * WHEEL_DISTANCE
     let used = 0
     for (let i = 0; i < snap.count; i++) {
       let edge = edges[snap.edge[i]]
@@ -454,6 +480,12 @@ export class TrafficRenderer {
       this.p.set(smp.x, smp.y + 0.03, smp.z)
       this.m.compose(this.p, this.q, this.one)
       const k = tm.count++
+      if (smp.x < tm.minX) tm.minX = smp.x
+      if (smp.x > tm.maxX) tm.maxX = smp.x
+      if (smp.y < tm.minY) tm.minY = smp.y
+      if (smp.y > tm.maxY) tm.maxY = smp.y
+      if (smp.z < tm.minZ) tm.minZ = smp.z
+      if (smp.z > tm.maxZ) tm.maxZ = smp.z
       tm.body.setMatrixAt(k, this.m)
       tm.glass.setMatrixAt(k, this.m)
       tm.lights.setMatrixAt(k, this.m)
@@ -468,24 +500,28 @@ export class TrafficRenderer {
       const calAttr = tm.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute
       if (opts.wheelMaterial === 'steel') calAttr.setXYZ(k, -1, 0, 0)
       else calAttr.setXYZ(k, cal.r, cal.g, cal.b)
-      // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
-      if (this.wheelsEnabled) {
-        const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (v * dt) / tm.geo.wheelRadius
-        this.wheelAngles.set(snap.id[i], angle)
-        this.rm.makeRotationZ(angle)
-      } else {
-        this.rm.identity()
+      // ホイールは近い車だけ詰める（遠くではタイヤは数ピクセル以下で、
+      // ホイールアーチの暗さで十分に見える）
+      if (d2 < wheel2) {
+        // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
+        if (this.wheelsEnabled) {
+          const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (v * dt) / tm.geo.wheelRadius
+          this.wheelAngles.set(snap.id[i], angle)
+          this.rm.makeRotationZ(angle)
+        } else {
+          this.rm.identity()
+        }
+        // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
+        const wheelTint =
+          opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
+        for (const c of tm.geo.wheelCenters) {
+          const idx = tm.wheelCount++
+          this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
+          this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
+          tm.wheels.setMatrixAt(idx, this.wm)
+          tm.wheels.setColorAt(idx, wheelTint)
+        }
       }
-      // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
-      const wheelTint =
-        opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
-      tm.geo.wheelCenters.forEach((c, wi) => {
-        const idx = k * tm.geo.wheelCenters.length + wi
-        this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
-        this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
-        tm.wheels.setMatrixAt(idx, this.wm)
-        tm.wheels.setColorAt(idx, wheelTint)
-      })
       tm.rearGlass.setMatrixAt(k, this.m)
       tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
       tm.heads.setMatrixAt(k, this.m)
@@ -544,8 +580,24 @@ export class TrafficRenderer {
   private finish(plates: number): void {
     for (const m of this.meshes) {
       m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
-      m.wheels.count = m.count * m.geo.wheelCenters.length
+      m.wheels.count = m.wheelCount
       m.fog.count = m.fogCount
+      // 台数0の部品は描画命令ごと省く。ヘッドライト・フォグは昼も消す
+      m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.count > 0
+      m.wheels.visible = m.wheelCount > 0
+      m.heads.visible = this.lightsOn && m.count > 0
+      m.fog.visible = this.lightsOn && m.fogCount > 0
+      // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
+      if (m.count > 0) {
+        const cx = (m.minX + m.maxX) / 2
+        const cy = (m.minY + m.maxY) / 2 + 1
+        const cz = (m.minZ + m.maxZ) / 2
+        const radius = Math.hypot(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ) / 2 + 8
+        for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+          im.boundingSphere?.center.set(cx, cy, cz)
+          if (im.boundingSphere) im.boundingSphere.radius = radius
+        }
+      }
       ;(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute).needsUpdate = true
       for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
         im.instanceMatrix.needsUpdate = true
@@ -553,6 +605,7 @@ export class TrafficRenderer {
       }
     }
     this.plates.count = plates
+    this.plates.visible = this.highDetail && plates > 0
     this.plates.instanceMatrix.needsUpdate = true
     this.plateIndex.needsUpdate = true
   }

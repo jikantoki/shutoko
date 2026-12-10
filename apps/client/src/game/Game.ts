@@ -9,6 +9,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
@@ -22,7 +23,7 @@ import {
   type NetworkData,
   type PlayerState,
 } from '@shutoko/shared'
-import { QUALITY, type QualityPreset } from './quality.ts'
+import { DynamicResolution, resolveQuality, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
 import {
   fetchJsonWithProgress,
@@ -176,6 +177,12 @@ export class Game {
   private composer: EffectComposer | null = null
   private bloom: UnrealBloomPass | null = null
   private grade: ShaderPass | null = null
+  private fxaa: ShaderPass | null = null
+  /** 動的解像度（fps を見て解像度倍率を調整） */
+  private dynRes = new DynamicResolution()
+  private frameNo = 0
+  /** 性能計測（ms の移動平均） */
+  private perf = { frame: 16.7, cpu: 0, render: 0 }
   private bokeh: BokehPass | null = null
   /** 雨粒 */
   private weatherFx = new Weather()
@@ -245,8 +252,6 @@ export class Game {
   private dragX = 0
   /** マウスは逆向き（右にドラッグ = 右を向く）。タッチは画面をつかんで動かす向きのまま */
   private dragSign = 1
-  /** フレームの番号（映り込みを1フレームおきに撮るため） */
-  private frameNo = 0
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
@@ -277,7 +282,7 @@ export class Game {
   async start(): Promise<void> {
     hud.loadingProgress = 0
     this.setLoading('prepare', 0, '準備中…')
-    this.quality = QUALITY[settings.quality]
+    this.quality = resolveQuality(settings.quality, settings.customQuality)
     this.renderer = new THREE.WebGLRenderer({
       antialias: this.quality.antialias,
       powerPreference: 'high-performance',
@@ -289,6 +294,9 @@ export class Game {
     this.renderer.info.autoReset = false
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
+    // 影マップは毎フレームではなく間隔を空けて更新する（軽量化）
+    this.renderer.shadowMap.autoUpdate = false
+    this.renderer.shadowMap.needsUpdate = true
     this.renderer.shadowMap.type =
       this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
     setCarTextureScale(this.quality.textureScale)
@@ -764,6 +772,7 @@ export class Game {
     this.composer = null
     this.bloom = null
     this.grade = null
+    this.fxaa = null
     this.bokeh = null
     // postFx 0（低画質）はポストプロセスなしで直接描く
     if (this.quality.postFx < 1 || !this.quality.bloom) return
@@ -781,7 +790,7 @@ export class Game {
       // undefined を渡すと three.js が落ちるので、使うときだけ指定する
       ...(depthTexture ? { depthTexture } : {}),
       // ポストプロセスを通すと通常のアンチエイリアスが効かないので、ここで効かせる
-      samples: this.quality.msaa,
+      samples: this.quality.aa === 'msaa' ? this.quality.msaa : 0,
     })
     this.composer = new EffectComposer(this.renderer, target)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
@@ -807,7 +816,7 @@ export class Game {
       const aoSetSize = ao.setSize.bind(ao)
       ao.setSize = (w, h) => aoSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)))
       ao.blendIntensity = 0.85
-      ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 16 })
+      ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: this.quality.aoSamples })
       this.composer.addPass(ao)
     }
     if (this.quality.postFx >= 3) {
@@ -823,6 +832,11 @@ export class Game {
     this.grade = new ShaderPass(GradeShader)
     this.grade.uniforms.fxLevel.value = this.quality.postFx
     this.composer.addPass(this.grade)
+    // FXAA は MSAA より帯域が安い。最後に1パスでかける
+    if (this.quality.aa === 'fxaa') {
+      this.fxaa = new ShaderPass(FXAAShader)
+      this.composer.addPass(this.fxaa)
+    }
   }
 
   private connect(): void {
@@ -859,7 +873,7 @@ export class Game {
         this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
       }
     } else if (what === 'quality') {
-      this.quality = QUALITY[settings.quality]
+      this.quality = resolveQuality(settings.quality, settings.customQuality)
       this.roads.setLightPools(this.quality.lightPools)
       this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
       this.env.setEnvSize(this.quality.envSize)
@@ -876,6 +890,8 @@ export class Game {
           for (const m of mats) m.needsUpdate = true
         })
       }
+      this.dynRes.reset()
+      this.renderer.shadowMap.needsUpdate = true
       this.applyCarDetail()
       this.setupPostprocessing()
       this.resize()
@@ -937,26 +953,45 @@ export class Game {
     if (e.pointerId === this.dragId) this.dragId = -1
   }
 
+  /** 動的解像度を掛けた実際の解像度倍率 */
+  private effectivePixelRatio(): number {
+    return this.quality.pixelRatio * this.dynRes.scale
+  }
+
   private resize(): void {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
-    this.renderer.setPixelRatio(this.quality.pixelRatio)
+    const pr = this.effectivePixelRatio()
+    hud.pixelRatio = pr
+    this.renderer.setPixelRatio(pr)
     this.renderer.setSize(w, h, false)
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     if (this.composer) {
-      this.composer.setPixelRatio(this.quality.pixelRatio)
+      this.composer.setPixelRatio(pr)
       this.composer.setSize(w, h)
+    }
+    if (this.fxaa) {
+      this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr))
     }
   }
 
   private loop = (timestamp?: number): void => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
+    const frameStart = performance.now()
     this.timer.update(timestamp)
-    const dt = Math.min(this.timer.getDelta(), 0.1)
+    const rawDt = this.timer.getDelta()
+    const dt = Math.min(rawDt, 0.1)
+    this.frameNo++
+    // 動的解像度: 実フレーム時間で調整する
+    if (this.dynRes.update(rawDt * 1000, this.quality)) this.resize()
+    // 影マップは間隔を空けて更新する
+    if (this.quality.shadows && this.frameNo % Math.max(1, this.quality.shadowUpdateInterval) === 0) {
+      this.renderer.shadowMap.needsUpdate = true
+    }
     this.time += dt
     const input = this.input.update()
 
@@ -1140,7 +1175,7 @@ export class Game {
     // 車のボディに映る景色（自分の車の少し上から、2フレームに1方向ずつ撮る）。
     // 近くの建物・道路・空だけを写す（看板・遠くの道路まで写すと、シーンをもう一度丸ごと描くことになり重い）。
     // MOB は画質「最高」だけ写す
-    if (this.reflection && (this.frameNo++ & 1) === 0) {
+    if (this.reflection && this.frameNo % Math.max(1, this.quality.reflectionInterval) === 0) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
       this.roads.setReflectionView(true, p.x, p.z)
       this.reflection.update(this.renderer, this.scene, this.reflectPos, [
@@ -1158,8 +1193,14 @@ export class Game {
 
     this.renderer.info.reset()
     updateListener(this.camera)
+    const renderStart = performance.now()
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
+    const nowMs = performance.now()
+    const k = 0.05
+    this.perf.cpu += (renderStart - frameStart - this.perf.cpu) * k
+    this.perf.render += (nowMs - renderStart - this.perf.render) * k
+    this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
 
     this.updateHud()
   }
@@ -1224,6 +1265,10 @@ export class Game {
     const info = this.renderer.info.render
     hud.drawCalls = info.calls
     hud.triangles = info.triangles
+    hud.frameMs = this.perf.frame
+    hud.cpuMs = this.perf.cpu
+    hud.renderMs = this.perf.render
+    hud.pixelRatio = this.effectivePixelRatio()
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
     hud.lod2 = this.buildings.lod2Count

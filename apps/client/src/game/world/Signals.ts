@@ -14,6 +14,8 @@
  *
  * 数が多い（1万5千か所ほど）ので、カメラの近く（500m）のものだけを、部品ごとのインスタンスでまとめて描く。
  * カメラが 25m 動くたびに、近くのものを選び直す。交差点名の板（文字の画像が1枚ずつ違う）は 250m 以内だけ作る。
+ * 歩行者用（小さい）は 220m 以内だけ詰める。各インスタンスは選び直しのたびに
+ * 表示範囲の boundingSphere を更新して視錐台・影カメラでカリングできるようにする。
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -35,6 +37,8 @@ const SHOW = 500
 const CAPACITY = 2500
 /** 交差点名の板を作る距離 */
 const NAME_SHOW = 250
+/** 歩行者用（灯器・板・灯）を詰める距離。これより遠くでは数ピクセル以下 */
+const PED_SHOW = 220
 const MOVE = 25
 
 const GRAY = new THREE.Color(0.66, 0.68, 0.69)
@@ -66,6 +70,8 @@ export class Signals {
   private sites: Site[] = []
   private grid = new Map<number, Site[]>()
   private active: Site[] = []
+  /** active の各サイトが歩行者用インスタンスの何番目か（-1 = 遠いので詰めていない） */
+  private pedIndex: number[] = []
   private poles: THREE.InstancedMesh
   private arms: THREE.InstancedMesh
   private heads: THREE.InstancedMesh
@@ -181,11 +187,13 @@ export class Signals {
     this.pedLamps = new THREE.InstancedMesh(pedLamp, lampMat, CAPACITY)
     for (const im of [this.poles, this.arms, this.heads, this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
       im.count = 0
-      im.frustumCulled = false // 中身を毎回入れ替えるので、全体の範囲で切らない
+      // 中身は選び直しのたびに入れ替わるので、refresh で boundingSphere を
+      // 表示範囲に合わせて更新する（視錐台・影カメラの両方で切れる）
+      im.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
       this.root.add(im)
     }
     this.poles.castShadow = true
-    this.arms.castShadow = true
+    // 腕は細い管で影は1テクセル以下になるので落とさない（柱と灯器の影は残す）
     this.heads.castShadow = true
     // 色の配列を最初に作っておく
     this.lamps.setColorAt(0, this.colors[0])
@@ -223,6 +231,13 @@ export class Signals {
       this.active.length = CAPACITY
     }
     let k = 0
+    let pedK = 0
+    this.pedIndex.length = 0
+    // 表示範囲の boundingSphere（サイトの重心と、そこからの最大距離＋部品の張り出し分）
+    let gx = 0, gy = 0, gz = 0
+    for (const s of this.active) { gx += s.x; gy += s.y; gz += s.z }
+    if (this.active.length) { gx /= this.active.length; gy /= this.active.length; gz /= this.active.length }
+    let range = 0
     for (const s of this.active) {
       this.put(this.poles, k, s, BACK, -0.15, s.poleLat)
       const armEnd = s.headLat + HEAD.w / 2 - 0.1
@@ -230,17 +245,32 @@ export class Signals {
       this.sc.set(1, 1, len)
       this.put(this.arms, k, s, BACK, ARM_Y, s.poleLat + len / 2, this.sc)
       this.put(this.heads, k, s, 0, ARM_Y, s.headLat)
-      // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける
-      this.put(this.peds, k, s, BACK, PED_Y, s.poleLat + 0.24)
-      this.put(this.pedSigns, k, s, BACK, PED_Y - 0.72, s.poleLat + 0.15)
+      // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
+      if ((s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
+        this.put(this.peds, pedK, s, BACK, PED_Y, s.poleLat + 0.24)
+        this.put(this.pedSigns, pedK, s, BACK, PED_Y - 0.72, s.poleLat + 0.15)
+        this.pedIndex.push(pedK)
+        pedK++
+      } else {
+        this.pedIndex.push(-1)
+      }
+      range = Math.max(range, Math.hypot(s.x - gx, s.y - gy, s.z - gz))
       k++
     }
-    for (const im of [this.poles, this.arms, this.heads, this.peds, this.pedSigns]) {
+    for (const im of [this.poles, this.arms, this.heads]) {
       im.count = k
       im.instanceMatrix.needsUpdate = true
     }
+    for (const im of [this.peds, this.pedSigns]) {
+      im.count = pedK
+      im.instanceMatrix.needsUpdate = true
+    }
     this.lamps.count = k
-    this.pedLamps.count = k
+    this.pedLamps.count = pedK
+    for (const im of [this.poles, this.arms, this.heads, this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
+      im.boundingSphere?.center.set(gx, gy + POLE_H / 2, gz)
+      if (im.boundingSphere) im.boundingSphere.radius = range + 20
+    }
     this.last = -1 // 灯も置き直す
 
     // 交差点名の板（近いものだけ作り、遠くなったら捨てる）
@@ -309,10 +339,13 @@ export class Signals {
       // 運転席から見て左から 青・黄・赤
       this.put(this.lamps, i, s, -HEAD.d / 2 - 0.004, ARM_Y, s.headLat + (st - 1) * HEAD.gap, sc)
       this.lamps.setColorAt(i, this.colors[st])
-      // 歩行者用: 車が赤のときだけ青（下の灯）、ほかは赤（上の灯）
-      const walk = st === 2
-      this.put(this.pedLamps, i, s, BACK, PED_Y + (walk ? -0.17 : 0.17), s.poleLat + 0.24 + 0.095, sc)
-      this.pedLamps.setColorAt(i, this.pedColors[walk ? 0 : 1])
+      // 歩行者用: 車が赤のときだけ青（下の灯）、ほかは赤（上の灯）。近いものだけ詰めてある
+      const pi = this.pedIndex[i]
+      if (pi >= 0) {
+        const walk = st === 2
+        this.put(this.pedLamps, pi, s, BACK, PED_Y + (walk ? -0.17 : 0.17), s.poleLat + 0.24 + 0.095, sc)
+        this.pedLamps.setColorAt(pi, this.pedColors[walk ? 0 : 1])
+      }
     }
     this.lamps.instanceMatrix.needsUpdate = true
     this.pedLamps.instanceMatrix.needsUpdate = true

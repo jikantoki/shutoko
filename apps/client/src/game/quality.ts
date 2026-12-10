@@ -1,19 +1,34 @@
 /**
- * 画質プリセット。
- * 低 = スマホでも遊べる / 中 = デスクトップPCのオンボードでも動く /
- * 高 = GTX 1080 で快適 / 最高 = 考えられる限りの最高画質
+ * 画質プリセットとカスタム設定。
+ * 低 = スマホで30fps目安 / 中 = オンボードで1080p30fps目安 /
+ * 高 = GTX 1080 で1080p60fps目安 / 最高 = 考えられる限りの最高画質
+ *
+ * 実測（GTX1080）で旧配分は 中30fps・高12fps・最高8fps だったため、
+ * 解像度上限・動的解像度・AA方式・影と反射の更新頻度を見直して再配分した。
  */
 export type QualityLevel = 'low' | 'mid' | 'high' | 'ultra'
+export type QualityChoice = QualityLevel | 'custom'
+export type AaMode = 'none' | 'fxaa' | 'msaa'
 
 export interface QualityPreset {
   label: string
-  /** 画面の解像度の倍率（1 = そのまま） */
+  /** 画面の解像度の倍率（1 = そのまま）。動的解像度の上限にもなる */
   pixelRatio: number
+  /** 動的解像度: fps を見て解像度倍率を自動調整する */
+  dynamicResolution: boolean
+  /** 動的解像度の目標 fps */
+  targetFps: number
+  /** 動的解像度で下げる下限（pixelRatio に対する倍率 0.4〜1） */
+  minResolutionScale: number
   /** 光のにじみ（ブルーム） */
   bloom: boolean
-  /** 接地感を出す環境遮蔽（GTAO） */
+  /** 接地感を出す環境遮蔽（GTAO、半解像度） */
   ao: boolean
-  /** ポストプロセス時のアンチエイリアス（MSAA のサンプル数） */
+  /** GTAO のサンプル数 */
+  aoSamples: number
+  /** アンチエイリアス方式。fxaa は安い、msaa は綺麗だが帯域を食う */
+  aa: AaMode
+  /** aa='msaa' のときのサンプル数 */
   msaa: number
   /** 建物を読み込む半径（m） */
   buildingRadius: number
@@ -26,16 +41,20 @@ export interface QualityPreset {
   /** 路面の光だまり */
   lightPools: boolean
   antialias: boolean
-  /** 太陽の影（車の周り約200m） */
+  /** 太陽の影 */
   shadows: boolean
   shadowMapSize: number
+  /** 影マップを更新する間隔（フレーム）。大きいほど軽いが影の動きが粗くなる */
+  shadowUpdateInterval: number
   /** 車の細部（ガラスの透過・MOB のナンバー） */
   carDetail: boolean
   /** ホイールの描画とタイヤの回転（低では省略して真っ黒なタイヤだけ） */
   wheels: boolean
-  /** 車のボディ・ガラスに映る景色の画像の大きさ（0 = 空だけ映す）と、1フレームに撮る方向の数 */
+  /** 車のボディ・ガラスに映る景色の画像の大きさ（0 = 空だけ映す）と、1回に撮る方向の数 */
   reflectionSize: number
   reflectionFaces: number
+  /** 反射を撮る間隔（フレーム） */
+  reflectionInterval: number
   /** 映り込みにほかの車（MOB）も写す */
   reflectTraffic: boolean
   /** 小物（自販機・看板・コーン等）の配置密度 0〜1 */
@@ -54,28 +73,37 @@ export interface QualityPreset {
   textureScale: number
 }
 
+const dpr = () => globalThis.devicePixelRatio ?? 1
+
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
   low: {
     label: '低',
-    pixelRatio: 0.75,
+    pixelRatio: 0.6,
+    dynamicResolution: true,
+    targetFps: 30,
+    minResolutionScale: 0.7,
     bloom: false,
     ao: false,
+    aoSamples: 8,
+    aa: 'none',
     msaa: 0,
-    buildingRadius: 900,
+    buildingRadius: 700,
     lod2Radius: 0,
-    roadRadius: 1200,
-    viewDistance: 1300,
+    roadRadius: 900,
+    viewDistance: 1000,
     lightPools: false,
     antialias: false,
     shadows: false,
     shadowMapSize: 1024,
+    shadowUpdateInterval: 4,
     carDetail: false,
     wheels: false,
     reflectionSize: 0,
     reflectionFaces: 0,
+    reflectionInterval: 6,
     reflectTraffic: false,
-    propDensity: 0.15,
-    treeDensity: 0.2,
+    propDensity: 0.05,
+    treeDensity: 0.1,
     rainParticles: 0,
     postFx: 0,
     envSize: 64,
@@ -85,25 +113,32 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
   mid: {
     label: '中',
     pixelRatio: 1,
+    dynamicResolution: true,
+    targetFps: 30,
+    minResolutionScale: 0.6,
     bloom: true,
     ao: false,
-    msaa: 2,
-    buildingRadius: 1500,
-    lod2Radius: 600,
-    roadRadius: 1800,
-    viewDistance: 2000,
+    aoSamples: 8,
+    aa: 'fxaa',
+    msaa: 0,
+    buildingRadius: 1200,
+    lod2Radius: 400,
+    roadRadius: 1500,
+    viewDistance: 1700,
     lightPools: true,
     antialias: false,
     shadows: false,
     shadowMapSize: 1024,
+    shadowUpdateInterval: 3,
     carDetail: false,
     wheels: true,
-    reflectionSize: 96,
+    reflectionSize: 64,
     reflectionFaces: 1,
+    reflectionInterval: 4,
     reflectTraffic: false,
-    propDensity: 0.5,
-    treeDensity: 0.55,
-    rainParticles: 1500,
+    propDensity: 0.35,
+    treeDensity: 0.4,
+    rainParticles: 1000,
     postFx: 1,
     envSize: 128,
     shadowRadius: 200,
@@ -111,56 +146,174 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
   },
   high: {
     label: '高',
-    pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
+    pixelRatio: Math.min(dpr(), 1.25),
+    dynamicResolution: true,
+    targetFps: 60,
+    minResolutionScale: 0.6,
     bloom: true,
     ao: true,
-    msaa: 4,
-    buildingRadius: 2500,
-    lod2Radius: 1100,
-    roadRadius: 2800,
-    viewDistance: 3000,
+    aoSamples: 8,
+    aa: 'fxaa',
+    msaa: 0,
+    buildingRadius: 2000,
+    lod2Radius: 800,
+    roadRadius: 2200,
+    viewDistance: 2600,
     lightPools: true,
-    antialias: true,
+    antialias: false,
     shadows: true,
     shadowMapSize: 2048,
+    shadowUpdateInterval: 2,
     carDetail: true,
     wheels: true,
-    reflectionSize: 256,
-    reflectionFaces: 2,
+    reflectionSize: 128,
+    reflectionFaces: 1,
+    reflectionInterval: 3,
     reflectTraffic: false,
-    propDensity: 0.85,
-    treeDensity: 0.85,
-    rainParticles: 4000,
+    propDensity: 0.7,
+    treeDensity: 0.7,
+    rainParticles: 3000,
     postFx: 2,
     envSize: 256,
-    shadowRadius: 320,
+    shadowRadius: 240,
     textureScale: 1,
   },
   ultra: {
     label: '最高',
-    pixelRatio: Math.min(globalThis.devicePixelRatio ?? 1, 2),
+    pixelRatio: Math.min(dpr(), 1.5),
+    dynamicResolution: true,
+    targetFps: 60,
+    minResolutionScale: 0.7,
     bloom: true,
     ao: true,
-    msaa: 8,
-    buildingRadius: 3500,
-    lod2Radius: 1600,
-    roadRadius: 3800,
-    viewDistance: 4200,
+    aoSamples: 16,
+    aa: 'msaa',
+    msaa: 4,
+    buildingRadius: 3000,
+    lod2Radius: 1300,
+    roadRadius: 3200,
+    viewDistance: 3800,
     lightPools: true,
     antialias: true,
     shadows: true,
     shadowMapSize: 4096,
+    shadowUpdateInterval: 1,
     carDetail: true,
     wheels: true,
-    reflectionSize: 512,
-    reflectionFaces: 3,
-    reflectTraffic: true,
+    reflectionSize: 256,
+    reflectionFaces: 2,
+    reflectionInterval: 2,
+    reflectTraffic: false,
     propDensity: 1,
     treeDensity: 1,
     rainParticles: 9000,
     postFx: 3,
     envSize: 512,
-    shadowRadius: 480,
+    shadowRadius: 400,
     textureScale: 2,
   },
+}
+
+const clamp = (v: unknown, lo: number, hi: number, fallback: number): number => {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  return Math.min(hi, Math.max(lo, n))
+}
+const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+
+/** 保存されたカスタム設定を安全な範囲に直す（壊れた値・古い形式でも動くように） */
+export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mid): QualityPreset {
+  const o = (input && typeof input === 'object' ? input : {}) as Partial<QualityPreset>
+  const aa: AaMode = o.aa === 'fxaa' || o.aa === 'msaa' || o.aa === 'none' ? o.aa : base.aa
+  return {
+    label: 'カスタム',
+    pixelRatio: clamp(o.pixelRatio, 0.4, 2, base.pixelRatio),
+    dynamicResolution: bool(o.dynamicResolution, base.dynamicResolution),
+    targetFps: clamp(o.targetFps, 15, 144, base.targetFps),
+    minResolutionScale: clamp(o.minResolutionScale, 0.4, 1, base.minResolutionScale),
+    bloom: bool(o.bloom, base.bloom),
+    ao: bool(o.ao, base.ao),
+    aoSamples: Math.round(clamp(o.aoSamples, 4, 32, base.aoSamples)),
+    aa,
+    msaa: [0, 2, 4, 8].includes(o.msaa as number) ? (o.msaa as number) : base.msaa,
+    buildingRadius: clamp(o.buildingRadius, 300, 4000, base.buildingRadius),
+    lod2Radius: clamp(o.lod2Radius, 0, 2500, base.lod2Radius),
+    roadRadius: clamp(o.roadRadius, 500, 4500, base.roadRadius),
+    viewDistance: clamp(o.viewDistance, 600, 5000, base.viewDistance),
+    lightPools: bool(o.lightPools, base.lightPools),
+    antialias: bool(o.antialias, base.antialias),
+    shadows: bool(o.shadows, base.shadows),
+    shadowMapSize: [512, 1024, 2048, 4096].includes(o.shadowMapSize as number)
+      ? (o.shadowMapSize as number)
+      : base.shadowMapSize,
+    shadowUpdateInterval: Math.round(clamp(o.shadowUpdateInterval, 1, 8, base.shadowUpdateInterval)),
+    carDetail: bool(o.carDetail, base.carDetail),
+    wheels: bool(o.wheels, base.wheels),
+    reflectionSize: [0, 64, 128, 256, 512].includes(o.reflectionSize as number)
+      ? (o.reflectionSize as number)
+      : base.reflectionSize,
+    reflectionFaces: Math.round(clamp(o.reflectionFaces, 0, 3, base.reflectionFaces)),
+    reflectionInterval: Math.round(clamp(o.reflectionInterval, 1, 12, base.reflectionInterval)),
+    reflectTraffic: bool(o.reflectTraffic, base.reflectTraffic),
+    propDensity: clamp(o.propDensity, 0, 1, base.propDensity),
+    treeDensity: clamp(o.treeDensity, 0, 1, base.treeDensity),
+    rainParticles: Math.round(clamp(o.rainParticles, 0, 12000, base.rainParticles)),
+    postFx: Math.round(clamp(o.postFx, 0, 3, base.postFx)),
+    envSize: [64, 128, 256, 512].includes(o.envSize as number) ? (o.envSize as number) : base.envSize,
+    shadowRadius: clamp(o.shadowRadius, 60, 600, base.shadowRadius),
+    textureScale: clamp(o.textureScale, 0.5, 2, base.textureScale),
+  }
+}
+
+/** 設定（プリセット名 or カスタム）から実際に使う画質を決める */
+export function resolveQuality(choice: QualityChoice, custom: unknown): QualityPreset {
+  if (choice === 'custom') return sanitizeQuality(custom)
+  return QUALITY[choice] ?? QUALITY.mid
+}
+
+/**
+ * 動的解像度の制御。フレーム時間の移動平均を見て、解像度倍率を少しずつ動かす。
+ * 下げるのは速く、上げるのはゆっくり（ちらつき防止）。戻り値が変わったら resize する。
+ */
+export class DynamicResolution {
+  scale = 1
+  private emaMs = 16.7
+  private cooldown = 0
+
+  reset(): void {
+    this.scale = 1
+    this.emaMs = 16.7
+    this.cooldown = 0
+  }
+
+  /** 1フレーム進める。倍率が変わったら true */
+  update(frameMs: number, preset: QualityPreset): boolean {
+    if (!preset.dynamicResolution) {
+      if (this.scale !== 1) {
+        this.scale = 1
+        return true
+      }
+      return false
+    }
+    if (frameMs > 0 && frameMs < 250) {
+      this.emaMs += (frameMs - this.emaMs) * 0.05
+    }
+    if (this.cooldown > 0) {
+      this.cooldown--
+      return false
+    }
+    const targetMs = 1000 / preset.targetFps
+    const min = preset.minResolutionScale
+    let next = this.scale
+    if (this.emaMs > targetMs * 1.12 && this.scale > min) {
+      next = Math.max(min, this.scale - 0.08)
+    } else if (this.emaMs < targetMs * 0.78 && this.scale < 1) {
+      next = Math.min(1, this.scale + 0.04)
+    }
+    if (next !== this.scale) {
+      this.scale = next
+      this.cooldown = 20 // 20フレーム待ってから次を判断する
+      return true
+    }
+    return false
+  }
 }

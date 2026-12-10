@@ -9,6 +9,8 @@
  * 配置そのものはコンストラクタで全件決めておく（座標の配列だけなので軽い）。
  * 描画は 300m 四方のタイルごとに InstancedMesh を作り、update() で
  * 近くのタイルだけ作って表示し、遠ざかったタイルは捨てる。
+ * 各メッシュは boundingSphere で視錐台・影カメラの両方からカリングされ、
+ * 小さい種類ほど短い表示距離（VIEW_DIST）でタイルごと消える。
  * 密度（propDensity / treeDensity）は各配置の「しきい値」と比べて間引くので、
  * setDensity() で作り直せば低画質でも軽く、高画質では全部出る。
  */
@@ -48,6 +50,29 @@ const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
 
 const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'sedan', 'sport-sedan', 'minivan', 'taxi']
+
+/**
+ * 種類ごとの表示距離の上限（m）。update の radius より小さい方までしか出さない。
+ * 小さい物は遠くでは数ピクセル以下になるので、タイル単位で早めに消す。
+ * 街路樹はシルエットが残るので radius いっぱいまで出す。
+ * radius の具体値には依存しない（プリセットを変えても小物の見え方は同じ）。
+ */
+const VIEW_DIST: Record<number, number> = {
+  [K_VENDING]: 500,
+  [K_SIGN]: 300,
+  [K_POLE_SIGN]: 650,
+  [K_CONE]: 250,
+  [K_DRUM]: 350,
+  [K_BUS]: 550,
+  [K_HYDRANT]: 250,
+  [K_TRASH]: 300,
+  [K_POLE]: 1000,
+  [K_TREE]: MAX_RADIUS,
+  [K_HEDGE]: 400,
+  [K_CAR]: 1000,
+}
+/** 電線の表示距離（1ピクセルの線は遠くでは見えない） */
+const WIRE_VIEW_DIST = 750
 
 /** 決定的な 0〜1 の乱数 */
 function hash01(a: number, b: number, c: number): number {
@@ -367,7 +392,8 @@ export class Props {
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
   private leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true })
   private carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.25, envMapIntensity: 1.1 })
-  private wireMat = new THREE.LineBasicMaterial({ color: 0x1c1e22, transparent: true, opacity: 0.85 })
+  // 電線は不透明にする（透明パスでの描画順・オーバードローを避ける。色は元の半透明を焼き込んだ濃さ）
+  private wireMat = new THREE.LineBasicMaterial({ color: 0x24262b })
 
   constructor(opts: PropsOptions) {
     this.net = opts.net
@@ -689,10 +715,8 @@ export class Props {
     const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
     if (this.hasUpdated && !this.pendingBuild && moved < 60 && Math.abs(r - this.lastRadius) < 1) {
-      // 表示の切り替えだけ（タイルの中心との距離）
-      for (const t of this.tiles.values()) {
-        if (t.group) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r + TILE * 0.71
-      }
+      // 表示の切り替えだけ（タイルの中心との距離と種類ごとの表示距離）
+      for (const t of this.tiles.values()) this.applyVisibility(t, x, z, r)
       this.lastX = x
       this.lastZ = z
       return
@@ -730,7 +754,6 @@ export class Props {
         this.tiles.set(w.key, tile)
         if (tile.group) this.group.add(tile.group)
       }
-      if (tile.group) tile.group.visible = true
     }
     // 遠ざかったタイルは捨てる（少し余分に残して、往復で作り直さない）
     for (const [key, tile] of this.tiles) {
@@ -741,9 +764,27 @@ export class Props {
           disposeTile(tile.group)
         }
         this.tiles.delete(key)
-      } else if (tile.group) {
-        tile.group.visible = d < r + TILE * 0.71
+      } else {
+        this.applyVisibility(tile, x, z, r)
       }
+    }
+  }
+
+  /**
+   * タイルと、その中の種類ごとのメッシュの表示を距離で切り替える。
+   * 種類ごとの判定はタイルの最近点（中心距離 − 半対角）で行うので、
+   * タイルの手前側にある物が表示距離の内側なら消えない。
+   * visible=false のメッシュは影の描画からも外れる。
+   */
+  private applyVisibility(tile: Tile, x: number, z: number, r: number): void {
+    if (!tile.group) return
+    const d = Math.hypot(tile.cx - x, tile.cz - z)
+    tile.group.visible = d < r + TILE * 0.71
+    if (!tile.group.visible) return
+    const near = d - TILE * 0.71
+    for (const child of tile.group.children) {
+      const dist = child.userData.viewDist as number | undefined
+      child.visible = dist === undefined || near < Math.min(r, dist)
     }
   }
 
@@ -828,9 +869,14 @@ export class Props {
       })
       mesh.instanceMatrix.needsUpdate = true
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-      mesh.castShadow = kind !== K_CONE && kind !== K_HYDRANT && kind !== K_TRASH
+      // 影は背の高い物だけ（低い・薄い物の影は影マップの1テクセル以下で見えない）。
+      // boundingSphere があるので、影カメラの外のタイルは影の描画からも外れる
+      mesh.castShadow =
+        kind === K_VENDING || kind === K_POLE_SIGN || kind === K_BUS ||
+        kind === K_POLE || kind === K_TREE || kind === K_CAR
       mesh.receiveShadow = true
-      mesh.frustumCulled = false
+      mesh.computeBoundingSphere()
+      mesh.userData.viewDist = VIEW_DIST[kind] ?? MAX_RADIUS
       group.add(mesh)
     }
     // 電線（たるみをつけて3区間で描く）
@@ -854,8 +900,9 @@ export class Props {
       if (pts.length) {
         const geo = new THREE.BufferGeometry()
         geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+        geo.computeBoundingSphere()
         const lines = new THREE.LineSegments(geo, this.wireMat)
-        lines.frustumCulled = false
+        lines.userData.viewDist = WIRE_VIEW_DIST
         group.add(lines)
       }
     }

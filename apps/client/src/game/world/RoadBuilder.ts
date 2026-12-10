@@ -221,11 +221,11 @@ export class RoadBuilder {
     polygonOffsetFactor: -7,
     polygonOffsetUnits: -7,
   })
+  // 急カーブの赤い舗装は不透明にする（透明パスを避ける。色は従来の
+  // 「赤 0x9e3a30 を不透明度0.82でアスファルトに重ねた色」を焼き込んだもの）
   private redPaveMat = new THREE.MeshStandardMaterial({
-    color: 0x9e3a30,
+    color: 0x8e3d35,
     roughness: 0.92,
-    transparent: true,
-    opacity: 0.82,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,

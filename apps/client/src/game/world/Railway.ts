@@ -111,7 +111,8 @@ export class Railway {
       stencilFunc: THREE.AlwaysStencilFunc,
       stencilZPass: THREE.ReplaceStencilOp,
     })
-    this.wireMat = new THREE.LineBasicMaterial({ color: 0x1c1e24, transparent: true, opacity: 0.85 })
+    // 架線は不透明にする（透明パスでの描画順・オーバードローを避ける。色は元の半透明を焼き込んだ濃さ）
+    this.wireMat = new THREE.LineBasicMaterial({ color: 0x23252c })
     void this.load(url)
   }
 

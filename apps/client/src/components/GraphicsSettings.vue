@@ -1,25 +1,132 @@
 <script setup lang="ts">
-/** グラフィックの設定（画質・ミニマップ・性能表示） */
+/** グラフィックの設定（画質プリセット／カスタム・天候・ミニマップ・性能表示） */
 import { settings } from '../game/state.ts'
-import { QUALITY, type QualityLevel } from '../game/quality.ts'
+import { QUALITY, type QualityChoice, type QualityLevel } from '../game/quality.ts'
 
 const emit = defineEmits<{ apply: [what: 'quality'] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
-const DESCRIPTION: Record<QualityLevel, string> = {
-  low: 'スマホでも遊べる設定。建物は半径900mまで（すべて箱型）、光のにじみ・影なし、小物と街路樹は少なめ。',
-  mid: 'デスクトップPCのオンボードでも動く設定。建物は半径1.5kmまで、600m以内は屋根の形まで（LOD2）、街灯の光のにじみあり。',
-  high: 'GTX 1080で快適に遊べる設定。建物は半径2.5kmまで、1.1km以内は屋根の形まで（LOD2）、太陽の影・環境遮蔽・色収差あり。',
-  ultra: '考えられる限りの最高画質。建物は半径3.5kmまで、1.6km以内はLOD2、4K影・被写界深度・モーションブラー・小物と街路樹は最大密度。',
+const DESCRIPTION: Record<QualityChoice, string> = {
+  low: 'スマホで30fps目安。建物は半径700mまで（すべて箱型）、光のにじみ・影なし、小物と街路樹は最小限、動的解像度あり。',
+  mid: 'オンボードで1080p30fps目安。建物は半径1.2kmまで、400m以内はLOD2、ブルーム＋FXAA、動的解像度あり。',
+  high: 'GTX 1080で1080p60fps目安。建物は半径2kmまで、800m以内はLOD2、影・環境遮蔽・色収差あり、動的解像度あり。',
+  ultra: '考えられる限りの最高画質。建物は半径3kmまで、1.3km以内はLOD2、4K影・MSAA・被写界深度・モーションブラー・小物と街路樹は最大密度。',
+  custom: '各項目を個別に設定しています。プリセットを選ぶとその値に戻ります。',
 }
 const RANGES = [250, 400, 800, 1600]
+const c = () => settings.customQuality
+
+function onPreset(e: Event) {
+  const v = (e.target as HTMLSelectElement).value as QualityChoice
+  settings.quality = v
+  if (v !== 'custom') settings.customQuality = { ...QUALITY[v] }
+  emit('apply', 'quality')
+}
+/** カスタム項目を変えたら「カスタム」扱いにして即時反映する */
+function onCustom() {
+  settings.quality = 'custom'
+  emit('apply', 'quality')
+}
 </script>
 
 <template>
   <label>画質</label>
-  <select v-model="settings.quality" @change="emit('apply', 'quality')">
+  <select :value="settings.quality" @change="onPreset">
     <option v-for="l in levels" :key="l" :value="l">{{ QUALITY[l].label }}</option>
+    <option value="custom">カスタム</option>
   </select>
-  <div class="note">{{ DESCRIPTION[settings.quality] }}アンチエイリアスの切り替えだけは、走り直したときに反映されます。</div>
+  <div class="note">{{ DESCRIPTION[settings.quality] }}</div>
+  <div class="note">下の項目を変えると自動で「カスタム」になります。テクスチャ解像度とアンチエイリアス（描画方式）は走り直したときに反映されます。</div>
+
+  <details class="custom">
+    <summary>カスタム設定（個別項目）</summary>
+
+    <label>解像度倍率（上限） {{ c().pixelRatio.toFixed(2) }}</label>
+    <input v-model.number="c().pixelRatio" type="range" min="0.4" max="2" step="0.05" @change="onCustom" />
+    <label class="check"><input v-model="c().dynamicResolution" type="checkbox" @change="onCustom" /> 動的解像度（fpsに合わせて自動調整）</label>
+    <label>目標fps</label>
+    <select v-model.number="c().targetFps" @change="onCustom">
+      <option :value="30">30</option><option :value="60">60</option><option :value="90">90</option><option :value="120">120</option>
+    </select>
+    <label>動的解像度の下限 {{ Math.round(c().minResolutionScale * 100) }}%</label>
+    <input v-model.number="c().minResolutionScale" type="range" min="0.4" max="1" step="0.05" @change="onCustom" />
+
+    <label>ポストプロセス段階</label>
+    <select v-model.number="c().postFx" @change="onCustom">
+      <option :value="0">0: なし</option>
+      <option :value="1">1: ブルーム＋グレード</option>
+      <option :value="2">2: ＋色収差・フレア</option>
+      <option :value="3">3: ＋被写界深度・モーションブラー</option>
+    </select>
+    <label class="check"><input v-model="c().bloom" type="checkbox" @change="onCustom" /> ブルーム（光のにじみ）</label>
+    <label class="check"><input v-model="c().ao" type="checkbox" @change="onCustom" /> 環境遮蔽（GTAO・半解像度）</label>
+    <label>GTAOサンプル数</label>
+    <select v-model.number="c().aoSamples" @change="onCustom">
+      <option :value="4">4</option><option :value="8">8</option><option :value="16">16</option><option :value="32">32</option>
+    </select>
+    <label>アンチエイリアス</label>
+    <select v-model="c().aa" @change="onCustom">
+      <option value="none">なし</option>
+      <option value="fxaa">FXAA（軽い）</option>
+      <option value="msaa">MSAA（綺麗・重い）</option>
+    </select>
+    <label>MSAAサンプル数</label>
+    <select v-model.number="c().msaa" @change="onCustom">
+      <option :value="0">0</option><option :value="2">2</option><option :value="4">4</option><option :value="8">8</option>
+    </select>
+
+    <label class="check"><input v-model="c().shadows" type="checkbox" @change="onCustom" /> 太陽の影</label>
+    <label>影マップ解像度</label>
+    <select v-model.number="c().shadowMapSize" @change="onCustom">
+      <option :value="512">512</option><option :value="1024">1024</option><option :value="2048">2048</option><option :value="4096">4096</option>
+    </select>
+    <label>影の範囲 {{ c().shadowRadius }}m</label>
+    <input v-model.number="c().shadowRadius" type="range" min="60" max="600" step="20" @change="onCustom" />
+    <label>影の更新間隔（フレーム）</label>
+    <select v-model.number="c().shadowUpdateInterval" @change="onCustom">
+      <option :value="1">毎フレーム</option><option :value="2">2</option><option :value="3">3</option><option :value="4">4</option><option :value="8">8</option>
+    </select>
+
+    <label>反射の解像度</label>
+    <select v-model.number="c().reflectionSize" @change="onCustom">
+      <option :value="0">なし（空だけ）</option><option :value="64">64</option><option :value="128">128</option><option :value="256">256</option><option :value="512">512</option>
+    </select>
+    <label>反射を撮る方向の数</label>
+    <select v-model.number="c().reflectionFaces" @change="onCustom">
+      <option :value="0">0</option><option :value="1">1</option><option :value="2">2</option><option :value="3">3</option>
+    </select>
+    <label>反射の更新間隔（フレーム）</label>
+    <select v-model.number="c().reflectionInterval" @change="onCustom">
+      <option :value="1">毎フレーム</option><option :value="2">2</option><option :value="3">3</option><option :value="4">4</option><option :value="6">6</option><option :value="12">12</option>
+    </select>
+    <label class="check"><input v-model="c().reflectTraffic" type="checkbox" @change="onCustom" /> 反射にMOBも写す（重い）</label>
+    <label>環境マップ解像度</label>
+    <select v-model.number="c().envSize" @change="onCustom">
+      <option :value="64">64</option><option :value="128">128</option><option :value="256">256</option><option :value="512">512</option>
+    </select>
+
+    <label>建物の表示距離 {{ c().buildingRadius }}m</label>
+    <input v-model.number="c().buildingRadius" type="range" min="300" max="4000" step="100" @change="onCustom" />
+    <label>LOD2（屋根の形）の距離 {{ c().lod2Radius }}m</label>
+    <input v-model.number="c().lod2Radius" type="range" min="0" max="2500" step="100" @change="onCustom" />
+    <label>道路の表示距離 {{ c().roadRadius }}m</label>
+    <input v-model.number="c().roadRadius" type="range" min="500" max="4500" step="100" @change="onCustom" />
+    <label>描画距離（霧） {{ c().viewDistance }}m</label>
+    <input v-model.number="c().viewDistance" type="range" min="600" max="5000" step="100" @change="onCustom" />
+
+    <label>小物の密度 {{ Math.round(c().propDensity * 100) }}%</label>
+    <input v-model.number="c().propDensity" type="range" min="0" max="1" step="0.05" @change="onCustom" />
+    <label>街路樹の密度 {{ Math.round(c().treeDensity * 100) }}%</label>
+    <input v-model.number="c().treeDensity" type="range" min="0" max="1" step="0.05" @change="onCustom" />
+    <label>雨粒の数 {{ c().rainParticles }}</label>
+    <input v-model.number="c().rainParticles" type="range" min="0" max="12000" step="500" @change="onCustom" />
+    <label class="check"><input v-model="c().lightPools" type="checkbox" @change="onCustom" /> 路面の光だまり</label>
+    <label class="check"><input v-model="c().carDetail" type="checkbox" @change="onCustom" /> 車の細部（ガラス透過・MOBナンバー）</label>
+    <label class="check"><input v-model="c().wheels" type="checkbox" @change="onCustom" /> ホイールの描画と回転</label>
+    <label>テクスチャ解像度倍率（要・走り直し） {{ c().textureScale }}</label>
+    <select v-model.number="c().textureScale" @change="onCustom">
+      <option :value="0.5">0.5</option><option :value="1">1</option><option :value="2">2</option>
+    </select>
+  </details>
 
   <label>天候</label>
   <select v-model="settings.weather">
@@ -34,7 +141,7 @@ const RANGES = [250, 400, 800, 1600]
     <option v-for="r in RANGES" :key="r" :value="r">半径 {{ r }}m</option>
   </select>
 
-  <label class="check"><input v-model="settings.showStats" type="checkbox" /> 性能の数字（fps など）を表示</label>
+  <label class="check"><input v-model="settings.showStats" type="checkbox" /> 性能の数字（fps・フレーム時間・描画命令など）を表示</label>
 </template>
 
 <style scoped>
@@ -45,5 +152,12 @@ const RANGES = [250, 400, 800, 1600]
 }
 .check input {
   width: auto !important;
+}
+.custom {
+  margin: 8px 0;
+}
+.custom summary {
+  cursor: pointer;
+  padding: 6px 0;
 }
 </style>

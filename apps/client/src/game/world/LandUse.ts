@@ -94,7 +94,9 @@ export class LandUse {
       const mesh = new THREE.Mesh(geo, material)
       mesh.renderOrder = -4
       mesh.receiveShadow = true
-      mesh.frustumCulled = false
+      // boundingSphere は計算済み。カテゴリ全体を1メッシュにしているので球は市全域に
+      // 及び、視錐台カリングが効く場面は限られるが、無効化する理由はない。
+      // タイル分割すると頂点は減る代わりに描画命令が数倍になる（全頂点でも約7.6万）ためしない
       this.group.add(mesh)
     }
   }
