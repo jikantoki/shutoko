@@ -1,15 +1,17 @@
 <script setup lang="ts">
-/** 違反履歴ページ（/violations）。よくやる違反のランキングと履歴一覧。 */
+/** 違反履歴ページ（/violations）。よくやる違反・事故のランキングと履歴一覧。事故（車どうしの衝突）は赤い印で見分ける */
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { clearViolations, totalViolations, violationStore } from '../game/violations.ts'
+import { clearViolations, isAccident, totalAccidents, totalViolations, violationStore } from '../game/violations.ts'
 
 const ranking = computed(() =>
   Object.entries(violationStore.counts)
-    .map(([kind, count]) => ({ kind, count }))
+    .map(([kind, count]) => ({ kind, count, accident: isAccident(kind) }))
     .sort((a, b) => b.count - a.count),
 )
-const total = computed(() => totalViolations())
+const violations = computed(() => totalViolations())
+const accidents = computed(() => totalAccidents())
+const total = computed(() => violations.value + accidents.value)
 const max = computed(() => ranking.value[0]?.count ?? 1)
 
 function fmt(at: number): string {
@@ -19,7 +21,7 @@ function fmt(at: number): string {
 }
 
 function clearAll() {
-  if (confirm('違反履歴をすべて消しますか？')) clearViolations()
+  if (confirm('違反・事故の履歴をすべて消しますか？')) clearViolations()
 }
 </script>
 
@@ -37,21 +39,21 @@ function clearAll() {
     </header>
 
     <main>
-      <h1>違反履歴</h1>
+      <h1>違反・事故履歴</h1>
       <p class="lead">
-        この端末に保存されています（再読み込みしても消えません）。累計
-        <strong>{{ total }} 件</strong>。
+        この端末に保存されています（再読み込みしても消えません）。違反
+        <strong>{{ violations }} 件</strong>・交通事故 <strong class="acc-total">{{ accidents }} 件</strong>。
       </p>
 
       <section class="card">
-        <h2>よくやる違反ランキング</h2>
-        <p v-if="ranking.length === 0" class="empty">まだ違反はありません。安全運転です。</p>
+        <h2>よくやる違反・事故ランキング</h2>
+        <p v-if="ranking.length === 0" class="empty">まだ違反も事故もありません。安全運転です。</p>
         <ol v-else class="ranking">
           <li v-for="(r, i) in ranking" :key="r.kind">
             <span class="rank">{{ i + 1 }}位</span>
-            <span class="kind">{{ r.kind }}</span>
+            <span class="kind"><span v-if="r.accident" class="tag">事故</span>{{ r.kind }}</span>
             <span class="bar-wrap">
-              <span class="bar-fill" :style="{ width: `${(r.count / max) * 100}%` }" />
+              <span class="bar-fill" :class="{ acc: r.accident }" :style="{ width: `${(r.count / max) * 100}%` }" />
             </span>
             <span class="count">{{ r.count }} 件</span>
             <span class="share">{{ total ? Math.round((r.count / total) * 100) : 0 }}%</span>
@@ -63,9 +65,9 @@ function clearAll() {
         <h2>履歴（新しい順）</h2>
         <p v-if="violationStore.history.length === 0" class="empty">履歴はまだありません。</p>
         <ul v-else class="history">
-          <li v-for="(h, i) in violationStore.history" :key="i">
+          <li v-for="(h, i) in violationStore.history" :key="i" :class="{ accident: h.accident }">
             <span class="when">{{ fmt(h.at) }}</span>
-            <span class="kind">{{ h.kind }}</span>
+            <span class="kind"><span v-if="h.accident" class="tag">事故</span>{{ h.kind }}</span>
             <span v-if="h.road" class="road">{{ h.road }}</span>
           </li>
         </ul>
@@ -216,5 +218,25 @@ h1 {
   .bar-wrap {
     display: none;
   }
+}
+.tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #d8342c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+.bar-fill.acc {
+  background: linear-gradient(90deg, #ff6a5a, #d8342c);
+}
+.history li.accident .kind {
+  color: #ff8a7e;
+}
+.acc-total {
+  color: #ff8a7e;
 }
 </style>

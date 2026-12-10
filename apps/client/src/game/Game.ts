@@ -16,13 +16,15 @@ import {
   sanitizeCarOptions,
   sanitizePlate,
   signalState,
+  VEHICLE_TYPES,
   type Edge,
   type NetworkData,
   type PlayerState,
 } from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
-import { recordViolation } from './violations.ts'
+import { recordAccident, recordViolation } from './violations.ts'
+import { Horn, updateListener } from './audio.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
@@ -40,7 +42,7 @@ import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
-import { PlayerCar } from './vehicles/PlayerCar.ts'
+import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
 import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
@@ -150,6 +152,12 @@ const GradeShader = {
   `,
 }
 const PHYSICS_STEP = 1 / 120
+/** 自分の車の長さの半分（MOB に伝える「車の先頭」の位置） */
+const HALF_LEN = 2.35
+/** 交通事故の記録に出す MOB の車種の名前 */
+const MOB_LABEL: Record<string, string> = {
+  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン',
+}
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
 export class Game {
@@ -438,6 +446,112 @@ export class Game {
     } else {
       this.lastGround = null
     }
+  }
+
+  /**
+   * 自分の車が MOB の走る道路のどこにいるか（エッジ・車の先頭の位置・車線の番号（小数））。
+   * MOB に避けてもらう（ゴースト）のと、後ろの車を止めているかを調べるのに使う。道路の外なら null
+   */
+  private laneState(): { edge: Edge; s: number; l: number } | null {
+    const hit = this.player.hit
+    if (!hit || !hit.edge.sim) return null
+    // 先頭の位置（車の長さの半分だけ前）と、車線の番号（小数）
+    const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
+    let edge = hit.edge
+    let s = hit.s
+    let lateral = hit.lateral
+    // 対面通行の道路を逆向きに走っているときは、逆向きのエッジの上にいることにする
+    if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
+      edge = this.net.allEdges[edge.reverseId]
+      s = edge.length - s
+      lateral = -lateral
+    }
+    const forward = edge === hit.edge ? Math.sign(along || 1) : 1
+    return { edge, s: s + HALF_LEN * forward, l: RoadNetwork.lanePosOf(edge, lateral) }
+  }
+
+  // ---- MOB との衝突 ----
+  private pushAcc = new Map<number, { dv: number; ds: number }>()
+  private lastPush = 0
+  private accidentAt = new Map<number, number>()
+
+  private handleImpacts(): void {
+    const list = this.player.impacts
+    for (const im of list) {
+      const a = this.pushAcc.get(im.id) ?? { dv: 0, ds: 0 }
+      a.dv += im.dv
+      a.ds += im.ds
+      this.pushAcc.set(im.id, a)
+      this.traffic.pushLocal(im.id, im.ds, this.time)
+      // ぶつかった（時速 3.6km 以上で近づいた）ら交通事故。同じ車とは5秒に1回だけ数える（押し続けている間は数えない）
+      if (im.speed >= 1 && this.time - (this.accidentAt.get(im.id) ?? -1e9) > 5) {
+        if (this.accidentAt.size > 200) this.accidentAt.clear()
+        this.accidentAt.set(im.id, this.time)
+        this.addAccident(im)
+      }
+    }
+    list.length = 0
+    // 押した分はまとめて送る（1秒に20回まで）
+    if (this.pushAcc.size && this.time - this.lastPush > 0.05) {
+      this.lastPush = this.time
+      for (const [id, a] of this.pushAcc) this.conn?.sendPush(id, a.dv, a.ds)
+      this.pushAcc.clear()
+    }
+  }
+
+  private addAccident(im: Impact): void {
+    const how =
+      im.where === 'rear' ? '追突' : im.where === 'front' ? (this.player.speed < -0.3 ? '後退中の衝突' : '正面衝突') : '側面衝突'
+    const kind = `交通事故（${how}）`
+    const other = MOB_LABEL[VEHICLE_TYPES[im.type]?.name ?? ''] ?? '車'
+    hud.accidents++
+    recordAccident(kind, `${hud.roadName}（相手: ${other}・時速${Math.round(im.speed * 3.6)}km）`)
+    hud.violationText = kind
+    this.violationUntil = this.time + 3
+  }
+
+  // ---- 後ろの車を止めているとき、後ろの車がクラクションを鳴らす ----
+  private myHorn = new Horn(false)
+  private mobHorn = new Horn(true, 0.42)
+  private blockTime = 0
+  private lastBlockCheck = 0
+  private nextHonk = 0
+
+  /**
+   * 自分の車のせいで後ろの MOB が進めない（自分は止まっていて、前は赤信号でも一時停止でもなく、前に車もいないのに、
+   * すぐ後ろの同じ車線で MOB が止まっている）状態が 10秒続いたら、その車がクラクションを鳴らす。続く間は数秒おきに鳴らす
+   */
+  private checkBlocking(simTime: number): void {
+    const step = this.time - this.lastBlockCheck
+    if (step < 0.25) return
+    this.lastBlockCheck = this.time
+    const f = this.blockedFollower(simTime)
+    this.blockTime = f ? this.blockTime + Math.min(step, 0.5) : 0
+    if (!f || this.blockTime < 10 || this.time < this.nextHonk) return
+    const patterns = [[0.16, 0.1, 0.16], [0.75], [0.14, 0.1, 0.14, 0.12, 0.6], [0.3]]
+    this.mobHorn.beep(patterns[Math.floor(Math.random() * patterns.length)], f.x, f.y, f.z)
+    this.nextHonk = this.time + 3.5 + Math.random() * 3
+  }
+
+  private blockedFollower(simTime: number): { x: number; y: number; z: number } | null {
+    if (Math.abs(this.player.speed) > 1) return null
+    const lane = this.laneState()
+    if (!lane) return null
+    const { edge, s } = lane
+    const ln = Math.round(Math.max(0, Math.min(edge.simLanes - 1, lane.l)))
+    const remain = edge.length - s
+    // 前が赤・黄信号、一時停止の手前、前に車がいる → 止まっているのは自分のせいではない
+    if (edge.signal >= 0 && remain < 30 && signalState(edge, simTime) !== 0) return null
+    if (edge.stopSign && remain < 8) return null
+    if (this.traffic.findInLane(edge, ln, s, s + 16)) return null
+    if (remain < 16) {
+      for (const id of edge.next) {
+        const ne = this.net.allEdges[id]
+        if (this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return null
+      }
+    }
+    const f = this.traffic.findInLane(edge, ln, s - HALF_LEN * 2 - 15, s - HALF_LEN * 2 + 1.5)
+    return f && f.v < 0.5 ? f : null
   }
 
   private addViolation(kind: string): void {
@@ -788,6 +902,13 @@ export class Game {
       this.player.update(PHYSICS_STEP, input, this.traffic.obstacles)
       this.accum -= PHYSICS_STEP
     }
+    // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
+    this.handleImpacts()
+    // クラクション（自分の車は H キーを押している間）
+    if (input.horn !== this.myHorn.playing) {
+      if (input.horn) this.myHorn.start()
+      else this.myHorn.stop()
+    }
 
     const p = this.player.position
     // 現在地と向きを保存（1秒ごと。再読み込みでここから再開できる）
@@ -819,23 +940,12 @@ export class Game {
         x: p.x, y: p.y, z: p.z, h: this.player.heading, v: this.player.speed,
         lights: this.player.lightsOn, brake: this.player.braking,
       }
-      const hit = this.player.hit
-      if (hit && hit.edge.sim) {
-        // 先頭の位置（車の長さの半分だけ前）と、車線の番号（小数）
-        const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
-        let edge = hit.edge
-        let s = hit.s
-        let lateral = hit.lateral
-        // 対面通行の道路を逆向きに走っているときは、逆向きのエッジの上にいることにする
-        if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
-          edge = this.net.allEdges[edge.reverseId]
-          s = edge.length - s
-          lateral = -lateral
-        }
-        const forward = edge === hit.edge ? Math.sign(along || 1) : 1
-        st.e = edge.id
-        st.s = s + 2.35 * forward
-        st.l = RoadNetwork.lanePosOf(edge, lateral)
+      if (input.horn) st.horn = true
+      const lane = this.laneState()
+      if (lane) {
+        st.e = lane.edge.id
+        st.s = lane.s
+        st.l = lane.l
       }
       this.conn.sendState(st)
     }
@@ -937,6 +1047,7 @@ export class Game {
     const simTime = this.traffic.simTime(this.time)
     this.signals.update(simTime, this.camera.position)
     this.checkSignals(simTime)
+    this.checkBlocking(simTime)
     this.junctions.update(this.camera)
 
     // ミニマップ（1秒に15回）
@@ -977,6 +1088,7 @@ export class Game {
     }
 
     this.renderer.info.reset()
+    updateListener(this.camera)
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
 
@@ -1067,6 +1179,8 @@ export class Game {
   }
 
   dispose(): void {
+    this.myHorn.stop()
+    this.mobHorn.stop()
     this.savePosition()
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)

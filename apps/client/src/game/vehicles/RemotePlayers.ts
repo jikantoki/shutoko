@@ -21,6 +21,7 @@ import {
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
+import { Horn } from '../audio.ts'
 
 /** 地図に出すほかのプレイヤー */
 export interface OtherPlayer {
@@ -32,6 +33,8 @@ export interface OtherPlayer {
 }
 
 interface Entry {
+  /** クラクション（その車の場所から聞こえる。鳴らしている間だけ音を作る） */
+  horn?: Horn
   group: THREE.Group
   mat: THREE.MeshPhysicalMaterial
   body: THREE.Mesh
@@ -225,6 +228,7 @@ export class RemotePlayers {
   update(dt: number, now: number): void {
     for (const [id, e] of this.entries) {
       if (now - e.seen > 3) {
+        e.horn?.stop()
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
         disposeBodyMaterial(e.mat)
@@ -253,6 +257,13 @@ export class RemotePlayers {
         e.wheelAngle -= ((t.v ?? 0) * dt) / e.geo.wheelRadius
         for (const w of e.wheels) w.rotation.z = e.wheelAngle
       }
+      // クラクション
+      const gp = e.group.position
+      if (t.horn) {
+        e.horn ??= new Horn(true)
+        if (!e.horn.playing) e.horn.start(gp.x, gp.y, gp.z)
+        else e.horn.move(gp.x, gp.y, gp.z)
+      } else if (e.horn?.playing) e.horn.stop()
     }
   }
 }

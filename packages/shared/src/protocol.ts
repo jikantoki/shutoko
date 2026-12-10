@@ -17,6 +17,8 @@ export interface PlayerState {
   lights?: boolean
   /** ブレーキを踏んでいるか。古いクライアントは省略 */
   brake?: boolean
+  /** クラクションを鳴らしているか（鳴らしていなければ省略） */
+  horn?: boolean
   /** 走っている高速道路のエッジ・先頭の位置・車線（MOB に避けてもらうため。道路外なら省略） */
   e?: number
   s?: number
@@ -154,6 +156,8 @@ export type ClientMessage =
   | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
+  /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
+  | { t: 'push'; id: number; dv: number; ds: number }
 
 /**
  * ゲーム内の時刻

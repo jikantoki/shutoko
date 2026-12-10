@@ -18,6 +18,8 @@ export interface Connection {
   sendState(s: PlayerState): void
   sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void
   setTrafficCount(n: number): void
+  /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
+  sendPush(id: number, dv: number, ds: number): void
   close(): void
 }
 
@@ -89,6 +91,10 @@ export class RemoteConnection implements Connection {
     // 台数はサーバー側（TRAFFIC_COUNT）で決める
   }
 
+  sendPush(id: number, dv: number, ds: number): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'push', id, dv, ds }))
+  }
+
   close(): void {
     this.closed = true
     this.ws?.close()
@@ -121,6 +127,10 @@ export class LocalConnection implements Connection {
 
   setTrafficCount(n: number): void {
     this.worker.postMessage({ type: 'count', count: n })
+  }
+
+  sendPush(id: number, dv: number, ds: number): void {
+    this.worker.postMessage({ type: 'push', id, dv, ds })
   }
 
   close(): void {

@@ -214,6 +214,21 @@ export class TrafficSim {
     }
   }
 
+  /**
+   * プレイヤーの車に押された車を動かす（ぶつかった勢いで、進む向きに dv だけ速く・ds だけ前へ。後ろ向きはマイナス）。
+   * MOB は道路に沿ってしか動かないので、横向きの押し出しはプレイヤーの車の側で受け持つ。見つかれば true
+   */
+  push(id: number, dv: number, ds: number): boolean {
+    for (const v of this.vehicles) {
+      if (v.id !== id || !v.active) continue
+      v.v = Math.max(0, Math.min(v.v + dv, 45))
+      v.s = Math.max(0, v.s + ds)
+      v.stuck = 0
+      return true
+    }
+    return false
+  }
+
   /** 最初に全体へばらまく */
   private scatter(): void {
     const edges = this.pool

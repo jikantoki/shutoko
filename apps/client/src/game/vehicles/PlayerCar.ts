@@ -10,7 +10,7 @@
  *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる
  */
 import * as THREE from 'three'
-import type { CarModel, CarOptions, Edge, Plate } from '@shutoko/shared'
+import { VEHICLE_TYPES, type CarModel, type CarOptions, type Edge, type Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
 import type { RoadLayout } from '../world/RoadLayout.ts'
 import type { BuildingCollider } from '../world/BuildingCollider.ts'
@@ -43,7 +43,34 @@ export interface Obstacle {
   dz: number
   len: number
   width: number
+  /** MOB の車の番号・車種（VEHICLE_TYPES の番号）・速度（m/s、進む向き） */
+  id: number
+  type: number
+  v: number
 }
+
+/** MOB にぶつかったときの記録（Game が MOB を押す命令と、交通事故の記録に使う） */
+export interface Impact {
+  id: number
+  type: number
+  /** MOB の進む向きの速度の変化（m/s）と位置の変化（m） */
+  dv: number
+  ds: number
+  /** ぶつかった瞬間の近づく速さ（m/s。押しているだけなら 0） */
+  speed: number
+  /** rear = 相手の後ろに追突、front = 相手の前（後退・正面）、side = 横 */
+  where: 'rear' | 'front' | 'side'
+}
+
+/** 車の重さ（kg）。ぶつかったとき、重い方ほど動かない */
+const PLAYER_MASS: Record<string, number> = {
+  sedan: 1450, 'sedan-round': 1400, kei: 850, 'kei-round': 850, 'kei-wagon': 950, minivan: 1800, coupe: 1350, bike: 240,
+}
+export const MOB_MASS: Record<string, number> = {
+  sedan: 1450, kei: 850, minivan: 1800, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950,
+}
+/** はね返りの強さ（0 = くっつく、1 = 完全にはね返る） */
+const RESTITUTION = 0.15
 
 const GRAVITY = 9.8
 const EMPTY: number[] = []
@@ -65,6 +92,8 @@ export class PlayerCar {
   hit: RoadHit | null = null
   braking = false
   crashed = 0
+  /** この物理の刻みで MOB にぶつかった記録（Game が読んで空にする） */
+  readonly impacts: Impact[] = []
   /** 建物の当たり判定（読み込み前は null） */
   buildings: BuildingCollider | null = null
   /** 道路の外の地面の高さ（地形の標高）。Game が設定する */
@@ -531,42 +560,66 @@ export class PlayerCar {
     return lay ? { edge, lay } : null
   }
 
-  /** MOB との接触（円で近似） */
+  /**
+   * MOB との接触（円で近似）。重さに応じて両方を押し分ける。
+   * MOB は道路に沿ってしか動かないので、押し分ける量・ぶつかった勢いのうち MOB の進む向きの分だけを MOB に渡し
+   * （impacts に入れて Game がサーバーへ送る）、横向きの分は自分の車が受け持つ。
+   * 追突すると、相手は前へ押し出されて速くなり、自分は相手の重さの分だけ遅くなる（軽い車に追突すれば押していく）
+   */
   private collide(obs: Obstacle[]): void {
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
     const p = this.position
+    const myR = this.geo.leans ? 0.55 : 1.0
+    const m1 = PLAYER_MASS[this.model] ?? 1400
     for (const o of obs) {
       if (Math.abs(o.y - p.y) > 2) continue
       const cdx = o.x - p.x, cdz = o.z - p.z
       if (cdx * cdx + cdz * cdz > 144) continue
-      // 自分（前・中・後）と相手（長さに沿って数個）の円どうし
-      const myR = this.geo.leans ? 0.55 : 1.0
+      // 自分（前・中・後）と相手（長さに沿って数個）の円どうしで、いちばん深くめり込んでいる所
       const theirR = o.width / 2
       const steps = Math.max(1, Math.round(o.len / 2))
+      let push = 0, nx = 0, nz = 0
       for (let a = -1; a <= 1; a++) {
         const ax = p.x + fx * a * (this.geo.leans ? 0.6 : 1.5), az = p.z + fz * a * (this.geo.leans ? 0.6 : 1.5)
         for (let b = 0; b <= steps; b++) {
           const t = (b / steps - 0.5) * (o.len - theirR * 2)
-          const bx = o.x + o.dx * t, bz = o.z + o.dz * t
-          const dx = ax - bx, dz = az - bz
+          const dx = ax - (o.x + o.dx * t), dz = az - (o.z + o.dz * t)
           const d = Math.hypot(dx, dz)
-          const min = myR + theirR
-          if (d < min && d > 1e-3) {
-            const nx = dx / d, nz = dz / d
-            const push = min - d
-            p.x += nx * push
-            p.z += nz * push
-            const vn = this.vx * nx + this.vz * nz
-            if (vn < 0) {
-              this.vx -= nx * vn * 1.4
-              this.vz -= nz * vn * 1.4
-              this.vx *= 0.85
-              this.vz *= 0.85
-              this.crashed = 0.3
-            }
+          const pen = myR + theirR - d
+          if (pen > push && d > 1e-3) {
+            push = pen
+            nx = dx / d
+            nz = dz / d
           }
         }
       }
+      if (push <= 0) continue
+      const vt = VEHICLE_TYPES[o.type]
+      const m2 = MOB_MASS[vt?.name ?? 'sedan'] ?? 1450
+      // n（相手から自分へ）のうち、相手の進む向きの成分
+      const nh = nx * o.dx + nz * o.dz
+      // めり込みを、重さの逆の割合で分ける（相手は進む向きにしか動けない）
+      const ds = -nh * push * (m1 / (m1 + m2))
+      p.x += nx * push + o.dx * ds
+      p.z += nz * push + o.dz * ds
+      // ぶつかった勢い（近づく速さ）を、運動量を保って分ける
+      const vRel = (this.vx - o.dx * o.v) * nx + (this.vz - o.dz * o.v) * nz
+      let dv = 0
+      let speed = 0
+      if (vRel < 0) {
+        const j = (-(1 + RESTITUTION) * vRel) / (1 / m1 + (nh * nh) / m2)
+        this.vx += (nx * j) / m1
+        this.vz += (nz * j) / m1
+        // こすれる向きの速さは少し落ちる
+        const tvx = this.vx - nx * (this.vx * nx + this.vz * nz)
+        const tvz = this.vz - nz * (this.vx * nx + this.vz * nz)
+        this.vx -= tvx * 0.08
+        this.vz -= tvz * 0.08
+        dv = (-nh * j) / m2
+        speed = -vRel
+        if (speed > 2) this.crashed = Math.min(0.4, 0.1 + speed * 0.03)
+      }
+      this.impacts.push({ id: o.id, type: o.type, dv, ds, speed, where: nh < -0.6 ? 'rear' : nh > 0.6 ? 'front' : 'side' })
     }
   }
 

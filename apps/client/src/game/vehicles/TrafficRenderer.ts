@@ -53,6 +53,16 @@ interface TypeMeshes {
   frontPlate: THREE.Matrix4 | null
 }
 
+/** 押した MOB の見た目のずれ（TrafficRenderer.pushes） */
+interface PushOffset {
+  ds: number
+  edge: number
+  s0: number
+  t0: number
+  snap: TrafficSnapshot
+  until: number
+}
+
 export class TrafficRenderer {
   readonly root = new THREE.Group()
   /** プレイヤーとの当たり判定用（近くの車だけ） */
@@ -94,6 +104,11 @@ export class TrafficRenderer {
   private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
   private wheelBlack = new THREE.Color(0.32, 0.32, 0.32)
   private obstaclePool: Obstacle[] = []
+  /**
+   * プレイヤーが押した MOB の、サーバーに届いて反映されるまでの見た目のずれ（車の番号 → 進む向きに ds m）。
+   * 押した後に届いた交通データで、その車が予想より ds の半分以上前に出ていたら（＝サーバーが押した）消す
+   */
+  private pushes = new Map<number, PushOffset>()
 
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
@@ -193,6 +208,49 @@ export class TrafficRenderer {
     return this.snap ? this.snap.time + Math.min(now - this.snapTime, 1) : now
   }
 
+  /** プレイヤーが MOB を押した（サーバーに届くまで、見た目だけ先に動かす） */
+  pushLocal(id: number, ds: number, now: number): void {
+    const snap = this.snap
+    if (!snap || Math.abs(ds) < 1e-4) return
+    const old = this.pushes.get(id)
+    if (old && old.snap === snap) {
+      old.ds += ds
+      old.until = now + 1.2
+      return
+    }
+    for (let i = 0; i < snap.count; i++) {
+      if (snap.id[i] !== id) continue
+      this.pushes.set(id, { ds: (old?.ds ?? 0) + ds, edge: snap.edge[i], s0: snap.s[i], t0: snap.time, snap, until: now + 1.2 })
+      return
+    }
+  }
+
+  /**
+   * 指定のエッジ・車線の、s0〜s1（エッジ始点からの距離。マイナスは手前のエッジ）にいる MOB のうち、s1 にいちばん近い車。
+   * 自分の車の後ろで待っている車（クラクション）や、前に車がいるかを調べるのに使う
+   */
+  findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number } | null {
+    const snap = this.snap
+    if (!snap) return null
+    let best = -1
+    let bestS = -Infinity
+    const prev = s0 < 0 ? edge.prev : []
+    for (let i = 0; i < snap.count; i++) {
+      if (Math.abs(snap.lanePos[i] - lane) > 0.6) continue
+      let s: number
+      if (snap.edge[i] === edge.id) s = snap.s[i]
+      else if (prev.length && prev.includes(snap.edge[i])) s = snap.s[i] - this.net.allEdges[snap.edge[i]].length
+      else continue
+      if (s < s0 || s > s1 || s <= bestS) continue
+      best = i
+      bestS = s
+    }
+    if (best < 0) return null
+    const e = this.net.allEdges[snap.edge[best]]
+    const smp = this.net.sample(e, snap.s[best], RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1)), this.sample)
+    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best] }
+  }
+
   setSnapshot(snap: TrafficSnapshot, now: number): void {
     this.snap = snap
     this.snapTime = now
@@ -219,6 +277,17 @@ export class TrafficRenderer {
       let edge = edges[snap.edge[i]]
       if (!edge) continue
       let s = snap.s[i] + snap.v[i] * ahead
+      const pushed: PushOffset | undefined = this.pushes.size ? this.pushes.get(snap.id[i]) : undefined
+      if (pushed) {
+        if (snap !== pushed.snap) {
+          // 新しい交通データ: サーバーが押した分が入っていれば、見た目のずれは要らない
+          const expect = pushed.s0 + snap.v[i] * (snap.time - pushed.t0)
+          const moved = (snap.s[i] - expect) * Math.sign(pushed.ds)
+          if (snap.edge[i] !== pushed.edge || moved > Math.abs(pushed.ds) * 0.5 || now > pushed.until) {
+            this.pushes.delete(snap.id[i])
+          } else s += pushed.ds
+        } else s += pushed.ds
+      }
       if (s > edge.length) {
         const nx = snap.next[i]
         if (nx >= 0 && edges[nx]) {
@@ -301,10 +370,11 @@ export class TrafficRenderer {
 
       if (d2 < 40 * 40 && Math.abs(smp.y - py) < 4) {
         let o = this.obstaclePool[this.obstacles.length]
-        if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8 }))
+        if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
         o.x = smp.x; o.y = smp.y; o.z = smp.z
         o.dx = smp.dx; o.dz = smp.dz
         o.len = vt.length; o.width = vt.width
+        o.id = snap.id[i]; o.type = type; o.v = snap.v[i]
         this.obstacles.push(o)
       }
     }

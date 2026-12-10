@@ -8,6 +8,7 @@ type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
   | { type: 'player'; x: number; z: number; ghost: Ghost | null }
   | { type: 'count'; count: number }
+  | { type: 'push'; id: number; dv: number; ds: number }
 
 let sim: TrafficSim | null = null
 /** 一般道の MOB（首都高の台数の 0.8 倍） */
@@ -38,6 +39,9 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     pz = msg.z
     sim?.setGhosts(msg.ghost ? [msg.ghost] : [])
     ground?.setGhosts(msg.ghost ? [msg.ghost] : [])
+  } else if (msg.type === 'push') {
+    // プレイヤーの車に押された MOB（一般道は番号が 1,000,000 から）
+    ;(msg.id >= 1_000_000 ? ground : sim)?.push(msg.id, msg.dv, msg.ds)
   } else if (msg.type === 'count' && sim) {
     sim.setCount(msg.count)
     ground?.setCount(Math.round(msg.count * 0.8))

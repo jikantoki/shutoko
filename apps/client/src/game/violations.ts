@@ -1,6 +1,7 @@
 /**
  * 違反履歴（端末に保存。再読み込みしても消えない）。
  * 種類ごとの累計（ランキング用）と、直近の履歴（日時・場所）を持つ。
+ * 車どうしの衝突（交通事故）も同じ履歴に入れ、accident で見分ける（ランキングも事故は事故の種類ごとに並ぶ）。
  */
 import { reactive } from 'vue'
 
@@ -10,11 +11,15 @@ export interface ViolationEntry {
   at: number
   /** 場所（道路名など） */
   road: string
+  /** 交通事故（車どうしの衝突）なら true */
+  accident?: boolean
 }
 
 interface ViolationStore {
   counts: Record<string, number>
   history: ViolationEntry[]
+  /** 事故の種類（counts のキーのうち事故のもの） */
+  accidentKinds: string[]
 }
 
 const KEY = 'shutoko.violations.v1'
@@ -27,12 +32,13 @@ function load(): ViolationStore {
       return {
         counts: saved.counts && typeof saved.counts === 'object' ? saved.counts : {},
         history: Array.isArray(saved.history) ? saved.history.slice(0, HISTORY_MAX) : [],
+        accidentKinds: Array.isArray(saved.accidentKinds) ? saved.accidentKinds : [],
       }
     }
   } catch {
     // 壊れた保存は無視
   }
-  return { counts: {}, history: [] }
+  return { counts: {}, history: [], accidentKinds: [] }
 }
 
 export const violationStore = reactive<ViolationStore>(load())
@@ -49,20 +55,43 @@ function save(): void {
 export function recordViolation(kind: string, road = ''): void {
   violationStore.counts[kind] = (violationStore.counts[kind] ?? 0) + 1
   violationStore.history.unshift({ kind, at: Date.now(), road })
+  trim()
+  save()
+}
+
+/** 交通事故（車どうしの衝突）を1件記録する。kind は「交通事故（追突）」など */
+export function recordAccident(kind: string, road = ''): void {
+  violationStore.counts[kind] = (violationStore.counts[kind] ?? 0) + 1
+  if (!violationStore.accidentKinds.includes(kind)) violationStore.accidentKinds.push(kind)
+  violationStore.history.unshift({ kind, at: Date.now(), road, accident: true })
+  trim()
+  save()
+}
+
+function trim(): void {
   if (violationStore.history.length > HISTORY_MAX) {
     violationStore.history.length = HISTORY_MAX
   }
-  save()
 }
 
 /** 履歴をすべて消す */
 export function clearViolations(): void {
   violationStore.counts = {}
   violationStore.history = []
+  violationStore.accidentKinds = []
   save()
 }
 
-/** 累計の合計 */
+/** 違反の累計（事故は含まない） */
 export function totalViolations(): number {
-  return Object.values(violationStore.counts).reduce((a, b) => a + b, 0)
+  return Object.entries(violationStore.counts).reduce((a, [k, n]) => a + (isAccident(k) ? 0 : n), 0)
+}
+
+/** 交通事故の累計 */
+export function totalAccidents(): number {
+  return Object.entries(violationStore.counts).reduce((a, [k, n]) => a + (isAccident(k) ? n : 0), 0)
+}
+
+export function isAccident(kind: string): boolean {
+  return violationStore.accidentKinds.includes(kind)
 }

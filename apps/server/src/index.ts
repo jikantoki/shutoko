@@ -200,6 +200,9 @@ interface Client {
   ws: WebSocket
   player: RemotePlayer | null
   ghost: Ghost | null
+  /** MOB を押した回数を数える窓（連打を防ぐ） */
+  pushWindow: number
+  pushCount: number
   visible: Uint8Array
 }
 
@@ -218,7 +221,7 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 }
 
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length) }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0 }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -250,6 +253,18 @@ wss.on('connection', (ws) => {
         color: String(msg.color).slice(0, 16),
         opts: sanitizeCarOptions(msg.opts, msg.model),
       }
+    } else if (msg.t === 'push') {
+      // プレイヤーの車にぶつかられた MOB を押し出す（1人あたり1秒に30回まで、大きすぎる値は丸める）
+      const now = Date.now()
+      if (now - c.pushWindow > 1000) {
+        c.pushWindow = now
+        c.pushCount = 0
+      }
+      if (++c.pushCount > 30) return
+      if (![msg.id, msg.dv, msg.ds].every(Number.isFinite)) return
+      const dv = Math.max(-15, Math.min(15, msg.dv))
+      const ds = Math.max(-3, Math.min(3, msg.ds))
+      ;(msg.id >= 1_000_000 ? ground : sim).push(msg.id, dv, ds)
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
       if (![s.x, s.y, s.z, s.h, s.v].every(Number.isFinite)) return
@@ -258,6 +273,7 @@ wss.on('connection', (ws) => {
         // 古いクライアントは省略するので、その場合は未定義のまま（受け手が時刻で自動判定）
         lights: typeof s.lights === 'boolean' ? s.lights : undefined,
         brake: typeof s.brake === 'boolean' ? s.brake : undefined,
+        horn: s.horn === true ? true : undefined,
       })
       c.ghost =
         Number.isInteger(s.e) && Number.isFinite(s.s) && Number.isFinite(s.l)

@@ -30,6 +30,8 @@ export const hud = reactive({
   roadName: '',
   overSpeed: false,
   violations: 0,
+  /** 今回の走行の交通事故（車どうしの衝突）の数 */
+  accidents: 0,
   /** 直前の違反の内容（数秒だけ表示） */
   violationText: '',
   fps: 0,

@@ -2,8 +2,8 @@
  * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
  *
  * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
- *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、マウスのドラッグで視点を回す
- * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、Y 道路に戻る
+ *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、マウスのドラッグで視点を回す
+ * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、Y 道路に戻る
  */
 export interface InputState {
   /** -1（左）〜 1（右） */
@@ -11,6 +11,8 @@ export interface InputState {
   throttle: number
   brake: number
   handbrake: boolean
+  /** クラクション（押している間） */
+  horn: boolean
   /** アナログ入力（スティック・ハンコン）か */
   analog: boolean
 }
@@ -24,7 +26,7 @@ export const touchInput = {
 }
 
 export class Input {
-  readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, analog: false }
+  readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, analog: false }
   private keys = new Set<string>()
   onReset: () => void = () => {}
   onCamera: () => void = () => {}
@@ -64,6 +66,7 @@ export class Input {
     s.throttle = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel ? 1 : 0
     s.brake = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake ? 1 : 0
     s.handbrake = k.has('Space')
+    s.horn = k.has('KeyH')
     s.analog = false
 
     // ゲームパッド・ハンドルコントローラー（標準マッピング）
@@ -80,6 +83,7 @@ export class Input {
       if (rt > 0.05) s.throttle = rt
       if (lt > 0.05) s.brake = lt
       if (pad.buttons[0]?.pressed) s.handbrake = true
+      if (pad.buttons[1]?.pressed) s.horn = true
       const y = !!pad.buttons[3]?.pressed
       const back = !!pad.buttons[8]?.pressed
       if (y && !this.prevPadButtons[3]) this.onReset()

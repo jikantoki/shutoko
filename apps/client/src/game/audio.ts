@@ -1,0 +1,148 @@
+/**
+ * 効果音（クラクション）。Web Audio で音を作る（音声ファイルは使わない）。
+ *
+ * 日本の乗用車のクラクションは、2つの音（約 415Hz と 495Hz）を重ねた「プー」という音。
+ * ノコギリ波を2つ重ねて、こもった感じにするため高い音を少し削る。
+ * ほかの車の音は、その車の場所から聞こえるように立体音響（PannerNode）で鳴らす。聞く位置はカメラ。
+ *
+ * ブラウザは、画面をクリック・タップするかキーを押すまで音を出させないので、
+ * 最初の操作で AudioContext を作る（それまでの音は鳴らさない）。
+ */
+import type * as THREE from 'three'
+
+let ctx: AudioContext | null = null
+let master: GainNode | null = null
+
+function unlock(): void {
+  try {
+    if (!ctx) {
+      ctx = new AudioContext()
+      master = ctx.createGain()
+      master.gain.value = 0.9
+      master.connect(ctx.destination)
+    }
+    if (ctx.state === 'suspended') void ctx.resume()
+  } catch {
+    // 音が使えない環境ではそのまま無音で遊べるようにする
+  }
+}
+if (typeof window !== 'undefined') {
+  for (const ev of ['keydown', 'pointerdown', 'touchstart']) window.addEventListener(ev, unlock, { passive: true })
+}
+
+/** 聞く位置（カメラ）を合わせる（毎フレーム） */
+export function updateListener(camera: THREE.Camera): void {
+  if (!ctx || ctx.state !== 'running') return
+  const l = ctx.listener
+  const e = camera.matrixWorld.elements
+  const t = ctx.currentTime
+  // 前 = -z 列、上 = y 列
+  if (l.positionX) {
+    l.positionX.setValueAtTime(e[12], t)
+    l.positionY.setValueAtTime(e[13], t)
+    l.positionZ.setValueAtTime(e[14], t)
+    l.forwardX.setValueAtTime(-e[8], t)
+    l.forwardY.setValueAtTime(-e[9], t)
+    l.forwardZ.setValueAtTime(-e[10], t)
+    l.upX.setValueAtTime(e[4], t)
+    l.upY.setValueAtTime(e[5], t)
+    l.upZ.setValueAtTime(e[6], t)
+  } else {
+    l.setPosition(e[12], e[13], e[14])
+    l.setOrientation(-e[8], -e[9], -e[10], e[4], e[5], e[6])
+  }
+}
+
+/** クラクション1つ分（鳴らしている間だけ音の部品を持つ） */
+export class Horn {
+  private nodes: { oscs: OscillatorNode[]; gain: GainNode; panner: PannerNode | null } | null = null
+
+  /** positional: その車の場所から聞こえるようにする（ほかの車）。false なら自分の車（そのまま聞こえる） */
+  constructor(private positional: boolean, private volume = 0.32) {}
+
+  get playing(): boolean {
+    return this.nodes !== null
+  }
+
+  start(x = 0, y = 0, z = 0): void {
+    if (this.nodes || !ctx || !master || ctx.state !== 'running') return
+    const t = ctx.currentTime
+    const gain = ctx.createGain()
+    gain.gain.setValueAtTime(0, t)
+    gain.gain.linearRampToValueAtTime(this.volume, t + 0.015)
+    const tone = ctx.createBiquadFilter()
+    tone.type = 'lowpass'
+    tone.frequency.value = 2400
+    tone.Q.value = 0.8
+    // 鳴り始めに少しだけ音程が上がる（振動板の立ち上がり）
+    const oscs = [415, 495].map((f) => {
+      const o = ctx!.createOscillator()
+      o.type = 'sawtooth'
+      o.frequency.setValueAtTime(f * 0.97, t)
+      o.frequency.linearRampToValueAtTime(f, t + 0.04)
+      o.connect(tone)
+      o.start(t)
+      return o
+    })
+    tone.connect(gain)
+    let panner: PannerNode | null = null
+    if (this.positional) {
+      panner = ctx.createPanner()
+      panner.panningModel = 'equalpower'
+      panner.distanceModel = 'inverse'
+      panner.refDistance = 6
+      panner.rolloffFactor = 1.2
+      panner.maxDistance = 400
+      gain.connect(panner)
+      panner.connect(master)
+    } else {
+      gain.connect(master)
+    }
+    this.nodes = { oscs, gain, panner }
+    this.move(x, y, z)
+  }
+
+  /** 鳴らしている車の位置を合わせる */
+  move(x: number, y: number, z: number): void {
+    const p = this.nodes?.panner
+    if (!p || !ctx) return
+    if (p.positionX) {
+      const t = ctx.currentTime
+      p.positionX.setValueAtTime(x, t)
+      p.positionY.setValueAtTime(y + 0.8, t)
+      p.positionZ.setValueAtTime(z, t)
+    } else {
+      p.setPosition(x, y + 0.8, z)
+    }
+  }
+
+  stop(): void {
+    const n = this.nodes
+    if (!n || !ctx) return
+    this.nodes = null
+    const t = ctx.currentTime
+    n.gain.gain.cancelScheduledValues(t)
+    n.gain.gain.setValueAtTime(n.gain.gain.value, t)
+    n.gain.gain.linearRampToValueAtTime(0, t + 0.06)
+    for (const o of n.oscs) o.stop(t + 0.08)
+    setTimeout(() => {
+      n.gain.disconnect()
+      n.panner?.disconnect()
+    }, 200)
+  }
+
+  /**
+   * 決まった長さで鳴らす（MOB のクラクション）。pattern は [鳴らす秒, 休む秒, 鳴らす秒, ...]
+   * 例: [0.18, 0.12, 0.7] = 「プッ、プー」
+   */
+  beep(pattern: number[], x: number, y: number, z: number): void {
+    let at = 0
+    pattern.forEach((len, i) => {
+      if (i % 2 === 0) {
+        setTimeout(() => this.start(x, y, z), at * 1000)
+        setTimeout(() => this.stop(), (at + len) * 1000)
+      }
+      at += len
+    })
+  }
+}
