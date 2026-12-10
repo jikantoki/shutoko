@@ -14,7 +14,7 @@
  */
 import * as THREE from 'three'
 import type { Plate, PlateKind } from '@shutoko/shared'
-import { drawPlate } from './plateTexture.ts'
+import { addIlluminatedGlow, drawPlate } from './plateTexture.ts'
 
 export const ATLAS_COLS = 8
 export const ATLAS_ROWS = 16
@@ -174,8 +174,12 @@ export function plateIndexFor(id: number, type: string): number {
  * ジオメトリに aPlate（マスの番号）という属性を付けて使う。
  */
 export function createAtlasPlateMaterial(): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ map: plateAtlas(), color: new THREE.Color(0.85, 0.85, 0.85) })
-  m.onBeforeCompile = (shader) => {
+  const m = new THREE.MeshBasicMaterial({ map: plateAtlas(), color: new THREE.Color(0.92, 0.92, 0.92) })
+  // 字光式は白い地ではなく緑の文字だけが光る（通常の緑文字はマスクの閾値以下でほぼ光らない）
+  addIlluminatedGlow(m)
+  const glowCompile = m.onBeforeCompile
+  m.onBeforeCompile = (shader, renderer) => {
+    glowCompile(shader, renderer)
     shader.vertexShader = 'attribute float aPlate;\n' + shader.vertexShader.replace(
       '#include <uv_vertex>',
       `#include <uv_vertex>
