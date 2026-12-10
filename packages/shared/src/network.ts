@@ -58,6 +58,8 @@ export interface PointData {
   x: number
   z: number
   name?: string
+  /** 英語表記（OSM の name:en。交差点名の板の下の段） */
+  en?: string
 }
 
 /**

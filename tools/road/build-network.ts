@@ -486,6 +486,7 @@ const points: PointData[] = pointFeatures.map((f) => {
   const [x, z] = lonLatToLocal(f.geometry.coordinates[0], f.geometry.coordinates[1])
   const p: PointData = { kind: f.properties.kind, x: r2(x), z: r2(z) }
   if (f.properties.name) p.name = f.properties.name
+  if (f.properties['name:en']) p.en = f.properties['name:en']
   return p
 })
 

@@ -5,7 +5,7 @@
  *                       看板は自分の車線の上に収める（対向車線・隣の道路の上にはみ出さない）。
  *                       行き先は OSM の destination、なければ分岐点の名前（○○出口・○○JCT）や
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
- *   青（交差点名）     … 名前のある信号交差点の、それぞれの入口の信号の上
+ *   交差点名           … 信号機の腕に掛ける（Signals.ts）
  *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
@@ -291,47 +291,8 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   private buildBlue(): void {
     const net = this.net
-    const CELL = 30
-    const ends = new Map<number, Edge[]>()
-    const key = (x: number, z: number) => (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768)
-    for (const e of net.groundEdges) {
-      if (e.length < 12) continue
-      const n = e.pointCount - 1
-      const k = key(e.xs[n], e.zs[n])
-      ;(ends.get(k) ?? ends.set(k, []).get(k)!).push(e)
-    }
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    const seen = new Set<string>()
-    for (const p of net.points) {
-      if (p.kind !== 'traffic_signals' || !p.name) continue
-      const found: Edge[] = []
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          for (const e of ends.get(key(p.x + dx * CELL, p.z + dz * CELL)) ?? []) {
-            const n = e.pointCount - 1
-            if (Math.hypot(e.xs[n] - p.x, e.zs[n] - p.z) < 18) found.push(e)
-          }
-        }
-      }
-      for (const e of found.slice(0, 6)) {
-        net.sample(e, Math.max(0, e.length - 3), RoadNetwork.laneOffset(e, 0), smp)
-        const k = `${p.name}|${Math.round(smp.x / 4)}|${Math.round(smp.z / 4)}`
-        if (seen.has(k)) continue
-        seen.add(k)
-        this.specs.push({
-          kind: 'blue',
-          x: smp.x,
-          y: smp.y + 6.5,
-          z: smp.z,
-          yaw: Math.atan2(-smp.dz, smp.dx),
-          w: Math.min(3.2, 0.9 + p.name.length * 0.32),
-          h: 0.6,
-          panels: [{ arrow: 'up', text: p.name }],
-          span: 0,
-          key: `b|${p.name}`,
-        })
-      }
-    }
+    // 交差点名の板は信号機（Signals）が腕に掛ける
     // 行き先の入っている一般道の分岐（ランプなど）
     for (const e of net.edges) {
       if (!e.dest || e.kind === 'motorway' || e.length < 20) continue

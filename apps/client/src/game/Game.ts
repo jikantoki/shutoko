@@ -935,7 +935,7 @@ export class Game {
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     const simTime = this.traffic.simTime(this.time)
-    this.signals.update(simTime)
+    this.signals.update(simTime, this.camera.position)
     this.checkSignals(simTime)
     this.junctions.update(this.camera)
 
