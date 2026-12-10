@@ -21,6 +21,8 @@ export interface PlayerState {
   horn?: boolean
   /** クラクションの音の高さ（Hz。300〜1200 の100刻み、1〜3つ。古いクライアントは省略） */
   hornFreqs?: number[]
+  /** クラクションの種類（渦巻き／平型。古いクライアントは省略＝渦巻き扱い） */
+  hornType?: HornType
   /** 走っている高速道路のエッジ・先頭の位置・車線（MOB に避けてもらうため。道路外なら省略） */
   e?: number
   s?: number
@@ -28,7 +30,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'minivan', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'minivan', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -69,10 +71,10 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
 }
 /**
  * 車種で決まっているホイールの素材（null = 自由に選べる）。
- * バス・トラックは鉄チン、セダン（丸目を含む）・クーペ・バイクはアルミ
+ * バス・トラック・軽トラは鉄チン、セダン（丸目を含む）・クーペ・バイクはアルミ
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
-  if (model === 'bus' || model === 'truck') return 'steel'
+  if (model === 'bus' || model === 'truck' || model === 'kei-truck') return 'steel'
   if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
@@ -182,6 +184,14 @@ export type ServerMessage =
   | { t: 'players'; list: RemotePlayer[] }
   | ({ t: 'time' } & GameTime)
 
+/** クラクションの種類。spiral=渦巻き（倍音豊かで厚い音）、flat=平型（安物。薄くチープな音） */
+export const HORN_TYPES = ['spiral', 'flat'] as const
+export type HornType = (typeof HORN_TYPES)[number]
+
+export function sanitizeHornType(v: unknown): HornType | undefined {
+  return v === 'flat' || v === 'spiral' ? v : undefined
+}
+
 /** クラクションの音の高さの既定値（約 415Hz と 495Hz の2音を100Hz刻みに丸めたもの） */
 export const DEFAULT_HORN_FREQS = [400, 500]
 
@@ -216,4 +226,40 @@ export function mobHornFreqs(id: number): number[] {
   let second = 400 + Math.floor(r() * 4) * 100
   if (second === first) second = first >= 700 ? first - 100 : first + 100
   return [Math.min(first, second), Math.max(first, second)]
+}
+
+/** MOB のクラクション（種類と音の高さ） */
+export interface MobHorn {
+  type: HornType
+  freqs: number[]
+}
+
+/**
+ * MOB のクラクションの種類と音を車種（と5ナンバーかどうか）から決める。
+ * - セダン系・クーペ・バス・トラック: ナンバー区分によらず確実に渦巻きホーン（400〜700Hzの1〜2音）
+ * - 軽自動車・ミニバン・バイク・それ以外の5ナンバーの車: 平型ホーンで確実にシングル（400〜700Hzの1音）
+ * fiveNumber はナンバープレートの分類番号が5ナンバー（500番台）かどうか。
+ * 音の高さは車の番号から決定的に決まる（同じ車はいつも同じ音）。
+ */
+export function mobHorn(id: number, vehicleType: string, fiveNumber = false): MobHorn {
+  const spiral =
+    vehicleType === 'sedan' ||
+    vehicleType === 'sedan-round' ||
+    vehicleType === 'sport-sedan' ||
+    vehicleType === 'coupe' ||
+    vehicleType === 'bus' ||
+    vehicleType === 'truck'
+  const flat =
+    !spiral &&
+    (fiveNumber ||
+      vehicleType === 'kei' ||
+      vehicleType === 'kei-round' ||
+      vehicleType === 'kei-wagon' ||
+      vehicleType === 'kei-truck' ||
+      vehicleType === 'minivan' ||
+      vehicleType === 'bike')
+  if (!flat) return { type: 'spiral', freqs: mobHornFreqs(id) }
+  // 平型はシングルホーンのみ。音は400〜700Hzの100Hz刻みで車ごとに決まる
+  const h = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
+  return { type: 'flat', freqs: [400 + (h % 4) * 100] }
 }

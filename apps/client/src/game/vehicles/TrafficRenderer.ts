@@ -192,11 +192,11 @@ export class TrafficRenderer {
         count: 0,
         fogCount: 0,
         rearPlate: new THREE.Matrix4()
-          .makeTranslation(geo.plateRear.x, geo.plateRear.y, 0)
+          .makeTranslation(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
           .multiply(plateRot(-Math.PI / 2))
           .multiply(new THREE.Matrix4().makeScale(geo.plateScale, geo.plateScale, 1)),
         frontPlate: geo.plateFront
-          ? new THREE.Matrix4().makeTranslation(geo.plateFront.x, geo.plateFront.y, 0).multiply(plateRot(Math.PI / 2))
+          ? new THREE.Matrix4().makeTranslation(geo.plateFront.x, geo.plateFront.y, geo.plateFront.z ?? 0).multiply(plateRot(Math.PI / 2))
           : null,
       })
     })
@@ -295,7 +295,7 @@ export class TrafficRenderer {
    * 指定のエッジ・車線の、s0〜s1（エッジ始点からの距離。マイナスは手前のエッジ）にいる MOB のうち、s1 にいちばん近い車。
    * 自分の車の後ろで待っている車（クラクション）や、前に車がいるかを調べるのに使う
    */
-  findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number } | null {
+  findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number; type: number } | null {
     const snap = this.snap
     if (!snap) return null
     let best = -1
@@ -314,7 +314,7 @@ export class TrafficRenderer {
     if (best < 0) return null
     const e = this.net.allEdges[snap.edge[best]]
     const smp = this.net.sample(e, snap.s[best], RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1)), this.sample)
-    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best] }
+    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best], type: snap.type[best] }
   }
 
   setSnapshot(snap: TrafficSnapshot, _now: number): void {

@@ -13,10 +13,12 @@ import {
   randomPlate,
   sanitizeCarOptions,
   sanitizeHornFreqs,
+  sanitizeHornType,
   sanitizeModel,
   sanitizePlate,
   type CarModel,
   type CarOptions,
+  type HornType,
   type Plate,
 } from '@shutoko/shared'
 import type { QualityLevel } from './quality.ts'
@@ -103,6 +105,8 @@ export interface Settings {
   minimapRange: number
   /** 天候 */
   weather: 'clear' | 'cloudy' | 'rain'
+  /** クラクションの種類（渦巻き／平型） */
+  hornType: HornType
   /** クラクションの重ね合わせの数（1〜3） */
   hornCount: number
   /** クラクションの音の高さ（Hz。300〜1200 の100刻み。3つ分を持ち、hornCount の数だけ使う） */
@@ -137,6 +141,7 @@ function load(): Settings {
     offlineDayMinutes: 20,
     minimapRange: 400,
     weather: 'clear',
+    hornType: 'spiral',
     hornCount: 2,
     hornFreqs: [400, 500, 600],
   }
@@ -149,6 +154,7 @@ function load(): Settings {
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),
         carOptions: sanitizeCarOptions(saved.carOptions),
+        hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,
         hornFreqs: (() => {
           const f = sanitizeHornFreqs(saved.hornFreqs) ?? []

@@ -185,13 +185,13 @@ export class RemotePlayers {
         for (const m of e.plates) e.group.remove(m)
         const tex = plateTexture(p.plate)
         const r = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
-        r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, 0)
+        r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, e.geo.plateRear.z ?? 0)
         r.rotation.y = -Math.PI / 2
         r.scale.setScalar(e.geo.plateScale)
         e.plates = [r]
         if (e.geo.plateFront) {
           const f = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
-          f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, 0)
+          f.position.set(e.geo.plateFront.x, e.geo.plateFront.y, e.geo.plateFront.z ?? 0)
           f.rotation.y = Math.PI / 2
           e.plates.push(f)
         }
@@ -261,7 +261,7 @@ export class RemotePlayers {
       const gp = e.group.position
       if (t.horn) {
         e.horn ??= new Horn(true)
-        e.horn.setFreqs(t.hornFreqs ?? [400, 500])
+        e.horn.setSound(t.hornFreqs ?? [400, 500], t.hornType ?? 'spiral')
         if (!e.horn.playing) e.horn.start(gp.x, gp.y, gp.z)
         else e.horn.move(gp.x, gp.y, gp.z)
       } else if (e.horn?.playing) e.horn.stop()

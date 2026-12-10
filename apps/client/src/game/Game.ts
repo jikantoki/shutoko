@@ -12,7 +12,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
-  mobHornFreqs,
+  mobHorn,
   rateFromDayMinutes,
   sanitizeCarOptions,
   sanitizePlate,
@@ -45,6 +45,7 @@ import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
 import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
+import { plateCategoryFor } from './vehicles/plateAtlas.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
 import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
 import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
@@ -157,7 +158,7 @@ const PHYSICS_STEP = 1 / 120
 const HALF_LEN = 2.35
 /** 交通事故の記録に出す MOB の車種の名前 */
 const MOB_LABEL: Record<string, string> = {
-  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン',
+  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン', 'kei-truck': '軽トラ',
 }
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
@@ -530,13 +531,16 @@ export class Game {
     this.blockTime = f ? this.blockTime + Math.min(step, 0.5) : 0
     if (!f || this.blockTime < 10 || this.time < this.nextHonk) return
     const patterns = [[0.16, 0.1, 0.16], [0.75], [0.14, 0.1, 0.14, 0.12, 0.6], [0.3]]
-    // MOB の音は車ごとに決まる（400〜700Hz、1つまたは2つの重ね合わせ）
-    this.mobHorn.setFreqs(mobHornFreqs(f.id))
+    // MOB の音は車ごとに決まる。セダン系・クーペ・バス・トラックはナンバー区分によらず
+    // 確実に渦巻き（400〜700Hzの1〜2音）、軽・ミニバン・バイクとそれ以外の5ナンバーは平型シングル（1音）
+    const typeName = VEHICLE_TYPES[f.type]?.name ?? 'sedan'
+    const horn = mobHorn(f.id, typeName, plateCategoryFor(f.id, typeName) === 'small')
+    this.mobHorn.setSound(horn.freqs, horn.type)
     this.mobHorn.beep(patterns[Math.floor(Math.random() * patterns.length)], f.x, f.y, f.z)
     this.nextHonk = this.time + 3.5 + Math.random() * 3
   }
 
-  private blockedFollower(simTime: number): { id: number; x: number; y: number; z: number } | null {
+  private blockedFollower(simTime: number): { id: number; x: number; y: number; z: number; type: number } | null {
     if (Math.abs(this.player.speed) > 1) return null
     const lane = this.laneState()
     if (!lane) return null
@@ -909,7 +913,7 @@ export class Game {
     this.handleImpacts()
     // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）
     const hornFreqs = settings.hornFreqs.slice(0, settings.hornCount)
-    this.myHorn.setFreqs(hornFreqs)
+    this.myHorn.setSound(hornFreqs, settings.hornType)
     if (input.horn !== this.myHorn.playing) {
       if (input.horn) this.myHorn.start()
       else this.myHorn.stop()
@@ -947,6 +951,7 @@ export class Game {
       }
       if (input.horn) st.horn = true
       st.hornFreqs = hornFreqs
+      st.hornType = settings.hornType
       const lane = this.laneState()
       if (lane) {
         st.e = lane.edge.id

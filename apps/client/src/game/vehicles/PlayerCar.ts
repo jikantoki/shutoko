@@ -64,10 +64,10 @@ export interface Impact {
 
 /** 車の重さ（kg）。ぶつかったとき、重い方ほど動かない */
 const PLAYER_MASS: Record<string, number> = {
-  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, kei: 850, 'kei-round': 850, 'kei-wagon': 950, minivan: 1800, coupe: 1350, bike: 240,
+  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, kei: 850, 'kei-round': 850, 'kei-wagon': 950, 'kei-truck': 800, minivan: 1800, coupe: 1350, bike: 240,
 }
 export const MOB_MASS: Record<string, number> = {
-  sedan: 1450, 'sport-sedan': 1650, kei: 850, minivan: 1800, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950,
+  sedan: 1450, 'sport-sedan': 1650, kei: 850, minivan: 1800, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950, 'kei-truck': 800,
 }
 /** はね返りの強さ（0 = くっつく、1 = 完全にはね返る） */
 const RESTITUTION = 0.15
@@ -277,13 +277,13 @@ export class PlayerCar {
     const tex = plateTexture(plate)
     this.plates = []
     const rear = createPlateMesh(tex, plate.kind === 'private' && plate.illuminated === true)
-    rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, 0)
+    rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, this.geo.plateRear.z ?? 0)
     rear.rotation.y = -Math.PI / 2
     rear.scale.setScalar(this.geo.plateScale)
     this.plates.push(rear)
     if (this.geo.plateFront) {
       const front = createPlateMesh(tex, plate.kind === 'private' && plate.illuminated === true)
-      front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, 0)
+      front.position.set(this.geo.plateFront.x, this.geo.plateFront.y, this.geo.plateFront.z ?? 0)
       front.rotation.y = Math.PI / 2
       this.plates.push(front)
     }

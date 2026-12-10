@@ -63,13 +63,13 @@ function buildCar(): THREE.Group {
   )
   const tex = plateTexture(sanitizePlate(settings.plate))
   const rear = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
-  rear.position.set(geo.plateRear.x, geo.plateRear.y, 0)
+  rear.position.set(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
   rear.rotation.y = -Math.PI / 2
   rear.scale.setScalar(geo.plateScale)
   g.add(rear)
   if (geo.plateFront) {
     const front = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
-    front.position.set(geo.plateFront.x, geo.plateFront.y, 0)
+    front.position.set(geo.plateFront.x, geo.plateFront.y, geo.plateFront.z ?? 0)
     front.rotation.y = Math.PI / 2
     g.add(front)
   }

@@ -7,7 +7,7 @@
  *   小さい乗用車 500〜509・530〜560 / 軽自動車 580〜599
  * セダン・ミニバンは、車ごとに大きい乗用車（3ナンバー）か小さい乗用車（5ナンバー）のどちらかになる。
  *
- * 事業用になる割合は車種で変える（commercialRate）。トラック・バスは 90%、それ以外は 10%。
+ * 事業用になる割合は車種で変える（commercialRate）。トラック・バスは 90%、軽トラは 50%、それ以外は 10%。
  * 字光式は普通車（大きい・小さい乗用車）の自家用だけに出る。MOB 全体での出現率が
  * 約3%になるよう、対象車の中では約4.9%にしている。
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
@@ -23,7 +23,7 @@ const CELL_H = 128
 
 /** 事業用ナンバーになる割合（車種ごと） */
 export function commercialRate(type: string): number {
-  return type === 'truck' || type === 'bus' ? 0.9 : 0.1
+  return type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-truck' ? 0.5 : 0.1
 }
 
 /** 字光式になる割合（普通車の自家用の中での割合。MOB 全体では約3%） */
@@ -153,16 +153,25 @@ export function plateAtlas(): THREE.CanvasTexture {
  * 車種と車の番号から、使うプレートの番号を決める（同じ車はいつも同じナンバー）。
  * セダン・ミニバンは車ごとに3ナンバーか5ナンバーのどちらか。事業用になる割合は commercialRate
  */
+/**
+ * 車種と車の番号からナンバーの区分を決める（large=3ナンバー、small=5ナンバー、kei=軽）。
+ * セダン・ミニバン等は車ごとに3ナンバーか5ナンバーのどちらかになる。
+ * クラクションの種類（セダン系以外で5ナンバーなら平型）の判定にも使う。
+ */
+export function plateCategoryFor(id: number, type: string): Category {
+  const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
+  return type === 'truck' || type === 'bus' || type === 'bike'
+    ? type
+    : type === 'kei' || type === 'kei-wagon' || type === 'kei-truck'
+      ? 'kei'
+      : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
+}
+
 export function plateIndexFor(id: number, type: string): number {
   const h = Math.imul(id ^ 0x5bd1e995, 2654435761) >>> 0
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
   const biz = (h2 % 1000) / 1000 < commercialRate(type)
-  const cat: Category =
-    type === 'truck' || type === 'bus' || type === 'bike'
-      ? type
-      : type === 'kei' || type === 'kei-wagon'
-        ? 'kei'
-      : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
+  const cat = plateCategoryFor(id, type)
   const illuminated =
     !biz && (cat === 'large' || cat === 'small') && ((h2 >>> 20) % 1000) / 1000 < ILLUMINATED_RATE
   const g = groupOf(cat, biz, illuminated)

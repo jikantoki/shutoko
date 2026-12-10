@@ -58,6 +58,7 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   kei: { length: 3.4, width: 1.48 },
   'kei-round': { length: 3.4, width: 1.48 },
   'kei-wagon': { length: 3.4, width: 1.48 },
+  'kei-truck': { length: 3.395, width: 1.475 },
   minivan: { length: 4.8, width: 1.8 },
   truck: { length: 7.6, width: 2.2 },
   bus: { length: 10.5, width: 2.5 },
@@ -73,13 +74,14 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
   kei: { label: '軽自動車', note: '小回り重視。最高速 約140km/h', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-round': { label: '軽（丸目）', note: 'まるい軽。性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-wagon': { label: '軽スーパーハイトワゴン', note: '背の高い軽ワゴン。両側スライドドア、性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
+  'kei-truck': { label: '軽トラ', note: '平ボディのキャブオーバー軽トラック。性能は軽自動車より少し下。最高速 約130km/h', maxSpeed: 36, accel: 4.6, grip: 9 },
   minivan: { label: 'ミニバン', note: '背が高く重め。最高速 約190km/h', maxSpeed: 53, accel: 5.8, grip: 8.5 },
   coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
   bike: { label: 'バイク', note: '加速が鋭く小回りが利く。曲がるときに車体が傾く。最高速 約280km/h', maxSpeed: 78, accel: 10.5, grip: 10.5 },
 }
 
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
-export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, minivan: 2.85, coupe: 2.6, bike: 1.45 }
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, minivan: 2.85, coupe: 2.6, bike: 1.45 }
 
 const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   sedan: {
@@ -152,6 +154,22 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
     wheels: [0.55, 2.95],
     wheelR: 0.29,
     lightY: 0.82,
+  },
+  'kei-truck': {
+    // ハイゼットトラック／ピクシストラック風: 全長3.395・全幅1.475・全高1.78・ホイールベース1.90。
+    // キャブ（後ろの端から約1.92mより前）だけを押し出し、荷台・鳥居・シャーシは箱の組み合わせで作る
+    parts: [
+      // キャブ下半分: ほぼ垂直のフロント、前輪はキャブ下
+      { pts: [[1.92, 0.28], [3.3, 0.28], [3.38, 0.42], [3.395, 0.62], [3.38, 0.92], [3.3, 1.02], [2.0, 1.04], [1.94, 0.95], [1.92, 0.55]], width: 1, color: BODY },
+      // ガラス: 大きなフロントガラスと、後ろ上がりのドア窓
+      { pts: [[2.02, 1.03], [3.28, 1.02], [3.12, 1.62], [3.02, 1.7], [2.1, 1.7], [2.02, 1.6]], width: 0.92, color: GLASS },
+      { pts: [[2.06, 1.68], [3.06, 1.68], [3.02, 1.78], [2.12, 1.78]], width: 0.88, color: BODY },
+      // シャーシ（荷台下の黒い下回り。細めにしてホイールの外側を覆わない）
+      { pts: [[0.04, 0.32], [3.28, 0.32], [3.28, 0.5], [0.04, 0.5]], width: 0.8, color: DARK },
+    ],
+    wheels: [0.85, 2.75],
+    wheelR: 0.27,
+    lightY: 0.88,
   },
   minivan: {
     parts: [
@@ -526,10 +544,10 @@ export interface CarGeometry {
   heads: THREE.BufferGeometry
   /** フォグランプ（付いている車だけ描く。形は白） */
   fog: THREE.BufferGeometry
-  /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ） */
-  plateRear: { x: number; y: number }
+  /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ、z = 左右のずれ。省略は中央） */
+  plateRear: { x: number; y: number; z?: number }
   /** 前のナンバー（バイクは無し） */
-  plateFront: { x: number; y: number } | null
+  plateFront: { x: number; y: number; z?: number } | null
   /** ナンバーの大きさの倍率（バイクは小さい） */
   plateScale: number
   /** 曲がるときに内側へ傾く（バイク） */
@@ -687,8 +705,9 @@ function createCar(name: ModelName): CarGeometry {
   const round = name.endsWith('-round')
   const wagon = name === 'kei-wagon' // 軽スーパーハイトワゴン（パレットSW風）
   const sport = name === 'sport-sedan' // スポーツセダン（クラウンRS風）
-  const bevel = round ? 0.09 : wagon ? 0.07 : sport ? 0.05 : 0.04
-  const rearShare = name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
+  const keiTruck = name === 'kei-truck' // 軽トラ（ハイゼットトラック風）
+  const bevel = round ? 0.09 : wagon ? 0.07 : sport ? 0.05 : keiTruck ? 0.03 : 0.04
+  const rearShare = keiTruck ? 0 : name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
   /** 後ろのガラスの形と厚み（ワゴンのテールランプをこの面に沿わせる） */
   let rearGlassPts: Pt[] = []
   let rearGlassDepth = 0
@@ -781,8 +800,8 @@ function createCar(name: ModelName): CarGeometry {
     // ドアミラー（開いた状態）。窓の前の下の角の、ボディの横の面から外へ張り出す。
     // 鏡の箱は横（車の外側）に長く、前後に薄い。後ろ向きの面に暗い鏡を貼る
     const sideZ = W / 2 - 0.04 + bevel // ボディの横の面
-    const mx = glassMaxX - L / 2 - 0.3
-    const my = beltY + 0.11
+    const mx = glassMaxX - L / 2 - (keiTruck ? 0.14 : 0.3)
+    const my = beltY + (keiTruck ? 0.3 : 0.11)
     for (const side of [-1, 1]) {
       const stalk = new THREE.BoxGeometry(0.1, 0.05, 0.14)
       stalk.translate(mx + 0.02, my - 0.035, side * (sideZ + 0.01))
@@ -801,7 +820,7 @@ function createCar(name: ModelName): CarGeometry {
       } else {
         const mirror = new THREE.BoxGeometry(0.1, 0.15, 0.22)
         mirror.translate(mx, my, out)
-        parts.push(colorize(mirror, BODY))
+        parts.push(colorize(mirror, keiTruck ? DARK : BODY))
         const glass = new THREE.BoxGeometry(0.01, 0.12, 0.19)
         glass.translate(mx - 0.051, my, out)
         parts.push(colorize(glass, GLASS))
@@ -870,13 +889,37 @@ function createCar(name: ModelName): CarGeometry {
         seam([[1.42, 0.45], [1.42, top]])
         seam([[1.42, 0.45], [3.32, 0.45]])
       }
-      const crease = new THREE.BoxGeometry(sport ? 2.0 : L * 0.72, 0.025, 0.014)
-      crease.translate(0, beltY - 0.22, side * (sideZ + 0.004))
-      parts.push(colorize(crease, DARK))
-      for (const hx of [glassMinX + 0.55, glassMaxX - 0.75]) {
-        const handle = new THREE.BoxGeometry(0.2, 0.035, 0.02)
-        handle.translate(hx - L / 2, beltY - 0.1, side * (sideZ + 0.006))
+      if (keiTruck) {
+        // 大きなドアの合わせ目（下の端は前輪のアーチより上）とドアハンドル
+        const z = side * (sideZ + 0.002)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number) => new THREE.Vector3(x - L / 2, y, z)
+        const seam = (pts: [number, number][]) => {
+          for (let i = 0; i + 1 < pts.length; i++) parts.push(colorize(seamBar(P(...pts[i]), P(...pts[i + 1]), 0.012, 0.006, out), DARK))
+        }
+        seam([[2.08, 0.5], [2.08, 1.0]])
+        seam([[3.14, 0.68], [3.16, 1.0]])
+        seam([[2.08, 0.68], [3.14, 0.68]])
+        const handle = new THREE.BoxGeometry(0.18, 0.04, 0.02)
+        handle.translate(2.24 - L / 2, 0.94, side * (sideZ + 0.006))
         parts.push(colorize(handle, DARK))
+        // ドア窓の後ろの枠（Bピラー）と、フロントガラス脇のAピラー
+        const bpillar = new THREE.BoxGeometry(0.06, 0.64, 0.03)
+        bpillar.translate(2.14 - L / 2, 1.36, side * (W / 2 - 0.1))
+        parts.push(colorize(bpillar, DARK))
+        const apillar = new THREE.BoxGeometry(0.06, 0.66, 0.03)
+        apillar.rotateZ(0.24)
+        apillar.translate(3.16 - L / 2, 1.34, side * (W / 2 - 0.1))
+        parts.push(colorize(apillar, DARK))
+      } else {
+        const crease = new THREE.BoxGeometry(sport ? 2.0 : L * 0.72, 0.025, 0.014)
+        crease.translate(0, beltY - 0.22, side * (sideZ + 0.004))
+        parts.push(colorize(crease, DARK))
+        for (const hx of [glassMinX + 0.55, glassMaxX - 0.75]) {
+          const handle = new THREE.BoxGeometry(0.2, 0.035, 0.02)
+          handle.translate(hx - L / 2, beltY - 0.1, side * (sideZ + 0.006))
+          parts.push(colorize(handle, DARK))
+        }
       }
     }
     if (wagon) {
@@ -1081,6 +1124,41 @@ function createCar(name: ModelName): CarGeometry {
       spoiler.rotateZ(0.1)
       spoiler.translate(0.14 - L / 2, 1.76, 0)
       parts.push(colorize(spoiler, BODY))
+    } else if (keiTruck) {
+      // 下部の横長格子グリル（黒い面に細い格子。ナンバーは左寄りに付くので右寄りは避けない）
+      const panel = new THREE.BoxGeometry(0.05, 0.3, 1.02)
+      panel.translate(L / 2 - 0.005, 0.5, 0)
+      parts.push(colorize(panel, ARCH))
+      const BAR = new THREE.Color(0.62, 0.63, 0.65)
+      for (const gy of [0.41, 0.5, 0.59]) {
+        const bar = new THREE.BoxGeometry(0.02, 0.025, 0.98)
+        bar.translate(L / 2 + 0.025, gy, 0)
+        parts.push(colorize(bar, BAR))
+      }
+      for (let gz = -0.42; gz <= 0.43; gz += 0.14) {
+        const bar = new THREE.BoxGeometry(0.02, 0.27, 0.025)
+        bar.translate(L / 2 + 0.025, 0.5, gz)
+        parts.push(colorize(bar, BAR))
+      }
+      // 中央のエンブレム
+      const emblem = new THREE.CylinderGeometry(0.05, 0.05, 0.03, 18)
+      emblem.rotateZ(Math.PI / 2)
+      emblem.translate(L / 2 + 0.02, 0.9, 0)
+      parts.push(colorize(emblem, CHROME))
+      // フォグランプ消灯時の黒丸（点灯時は前のレンズが覆う）
+      for (const side of [-1, 1]) {
+        const fogOff = new THREE.CylinderGeometry(0.04, 0.04, 0.04, 18)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.01, 0.42, side * (W / 2 - 0.16))
+        parts.push(colorize(fogOff, ARCH))
+      }
+      // ワイパー（フロントガラスの下部）
+      for (const side of [-1, 1]) {
+        const wiper = new THREE.BoxGeometry(0.02, 0.46, 0.025)
+        wiper.rotateZ(-0.45)
+        wiper.translate(3.27 - L / 2, 1.2, side * 0.3)
+        parts.push(colorize(wiper, DARK))
+      }
     } else if (round) {
       const grille = new THREE.CylinderGeometry(0.11, 0.11, 0.05, 20)
       grille.rotateZ(Math.PI / 2)
@@ -1092,7 +1170,7 @@ function createCar(name: ModelName): CarGeometry {
       grille.translate(L / 2 + 0.005, p.lightY - 0.08, 0)
       parts.push(colorize(grille, ARCH))
     }
-    if (!wagon && !sport) {
+    if (!wagon && !sport && !keiTruck) {
       const intake = new THREE.BoxGeometry(0.05, 0.13, W * 0.72)
       intake.translate(L / 2 + 0.005, 0.36, 0)
       parts.push(colorize(intake, ARCH))
@@ -1117,6 +1195,64 @@ function createCar(name: ModelName): CarGeometry {
       exhaust.translate(-L / 2 - 0.02, 0.24, W / 2 - 0.34)
       parts.push(colorize(exhaust, HUB))
     }
+  }
+  if (keiTruck) {
+    // 荷台（平ボディ）・鳥居・シャーシ下回りを箱の組み合わせで作る。x は後ろの端から
+    const X = (x: number) => x - L / 2
+    const addBox = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color) => {
+      const b = new THREE.BoxGeometry(sx, sy, sz)
+      b.translate(X(x), y, z)
+      parts.push(colorize(b, c))
+    }
+    const BED = new THREE.Color(0.52, 0.5, 0.47) // 荷台床（鉄板風）
+    // 荷台床と縦の溝
+    addBox(1.94, 0.06, W - 0.02, 1.0, 0.65, 0, BED)
+    for (let gz = -0.48; gz <= 0.49; gz += 0.24) addBox(1.9, 0.012, 0.02, 1.0, 0.685, gz, ARCH)
+    // 左右のアオリ（側板・上枠・横リブ・蝶番と留め金）
+    for (const side of [-1, 1]) {
+      addBox(1.94, 0.34, 0.04, 1.0, 0.86, side * (W / 2 - 0.02), BODY)
+      addBox(1.98, 0.05, 0.07, 1.0, 1.05, side * (W / 2 - 0.02), BODY)
+      addBox(1.9, 0.035, 0.015, 1.0, 0.9, side * (W / 2 + 0.005), BODY)
+      addBox(1.9, 0.03, 0.015, 1.0, 0.74, side * (W / 2 + 0.005), BODY)
+      for (const hx of [0.15, 0.65, 1.15, 1.65]) {
+        addBox(0.05, 0.09, 0.02, hx, 1.0, side * (W / 2 + 0.01), DARK) // 留め金
+        addBox(0.05, 0.07, 0.02, hx, 0.7, side * (W / 2 + 0.01), DARK) // 蝶番
+      }
+      // 荷台下のサイドガード
+      addBox(1.15, 0.05, 0.04, 1.2, 0.48, side * (W / 2 - 0.07), HUB)
+      // 泥よけ（前後輪の後ろ）
+      addBox(0.03, 0.32, 0.3, 0.48, 0.28, side * 0.6, DARK)
+      addBox(0.03, 0.28, 0.3, 2.38, 0.26, side * 0.6, DARK)
+    }
+    // 後ろのアオリ（後板）と前板
+    addBox(0.04, 0.34, W - 0.04, 0.04, 0.86, 0, BODY)
+    addBox(0.07, 0.05, W, 0.04, 1.05, 0, BODY)
+    addBox(0.015, 0.035, W - 0.1, 0.015, 0.9, 0, BODY)
+    for (const side of [-1, 1]) addBox(0.02, 0.09, 0.05, 0.01, 1.0, side * 0.55, DARK)
+    addBox(0.04, 0.34, W - 0.04, 1.96, 0.86, 0, BODY)
+    addBox(0.07, 0.05, W, 1.96, 1.05, 0, BODY)
+    // 鳥居（キャブ後ろの荷台フレーム。縦バー付き）
+    for (const side of [-1, 1]) addBox(0.05, 0.78, 0.05, 1.93, 1.4, side * (W / 2 - 0.08), BODY)
+    addBox(0.05, 0.06, W - 0.1, 1.93, 1.76, 0, BODY)
+    addBox(0.04, 0.05, W - 0.14, 1.93, 1.44, 0, BODY)
+    for (const gz of [-0.36, 0, 0.36]) addBox(0.04, 0.7, 0.04, 1.93, 1.4, gz, BODY)
+    // キャブ背面のリアウィンドウ
+    addBox(0.03, 0.44, 0.98, 1.99, 1.38, 0, GLASS)
+    // シャーシ下回り: フレームレール・燃料タンク・バッテリー・スペアタイヤ
+    for (const side of [-1, 1]) addBox(1.9, 0.14, 0.08, 1.0, 0.5, side * 0.32, DARK)
+    const tank = new THREE.CylinderGeometry(0.16, 0.16, 0.55, 14)
+    tank.rotateZ(Math.PI / 2)
+    tank.translate(X(1.45), 0.42, 0.42)
+    parts.push(colorize(tank, HUB))
+    addBox(0.35, 0.25, 0.25, 1.5, 0.42, -0.45, DARK)
+    const spare = new THREE.CylinderGeometry(0.26, 0.26, 0.13, 24)
+    spare.translate(X(0.42), 0.4, 0)
+    parts.push(colorize(spare, ARCH))
+    const spareHub = new THREE.CylinderGeometry(0.1, 0.1, 0.14, 16)
+    spareHub.translate(X(0.42), 0.4, 0)
+    parts.push(colorize(spareHub, HUB))
+    // 後ろのステップ（アオリ下）
+    addBox(0.1, 0.06, 0.9, 0.02, 0.42, 0, DARK)
   }
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
@@ -1145,6 +1281,11 @@ function createCar(name: ModelName): CarGeometry {
       housing.rotateY(Math.PI / 2)
       housing.rotateZ(f.angle)
       housing.translate(f.x - L / 2 + f.nx * 0.006, WAGON_HEAD.y + f.ny * 0.006, side * (W / 2 - (WAGON_HEAD.z1 + WAGON_HEAD.z2) / 2))
+      parts.push(colorize(housing, ARCH))
+    } else if (keiTruck) {
+      // 角ばった四角いヘッドライトのアッシー（不点灯時も黒い面として読み取れる）
+      const housing = new THREE.BoxGeometry(0.06, 0.24, 0.34)
+      housing.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.26))
       parts.push(colorize(housing, ARCH))
     } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
@@ -1187,6 +1328,10 @@ function createCar(name: ModelName): CarGeometry {
       // 横に長いスモーク調テールランプ＋赤いライン。後端はボディライン（-L/2）より内側
       box(0.05, 0.12, 0.56, -L / 2 + 0.03, 0.9, side * (W / 2 - 0.33), TAIL_SMOKE)
       box(0.055, 0.032, 0.52, -L / 2 + 0.028, 0.93, side * (W / 2 - 0.33), TAIL)
+    } else if (keiTruck) {
+      // アオリ下の小さな四角いテールランプ（内側が赤、外側が橙のウインカー）
+      box(0.05, 0.13, 0.2, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.3), TAIL)
+      box(0.05, 0.13, 0.11, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.145), new THREE.Color(0.95, 0.42, 0.02))
     } else if (wagon) {
       // 縦型テールランプ（リアガラスの両脇。下で左右まとめて作る）
     } else if (round) {
@@ -1197,7 +1342,7 @@ function createCar(name: ModelName): CarGeometry {
       box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
     }
   }
-  if (!big && !round && !wagon && !sport) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
+  if (!big && !round && !wagon && !sport && !keiTruck) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   if (wagon && rearGlassPts.length) {
     // 縦型テールランプ: 後ろのガラスの左右の角に、後ろの面と角の丸みの後ろ寄りに沿って貼る
     // （ボディから出っ張らず、真横からは見えない）
@@ -1212,13 +1357,14 @@ function createCar(name: ModelName): CarGeometry {
     hm.deleteAttribute('uv')
     skin(hm, TAIL_SMOKE, 2)
   }
-  const plateY = big ? 0.75 : wagon ? 0.92 : sport ? 0.76 : 0.55
+  const plateY = big ? 0.75 : wagon ? 0.92 : sport ? 0.76 : keiTruck ? 0.52 : 0.55
   box(0.04, 0.17, 0.34, sport ? -L / 2 + 0.02 : -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (sport) box(0.05, 0.06, 0.18, -L / 2 + 0.028, 0.845, side * (W / 2 - 0.5), REVERSE)
+    if (keiTruck) box(0.05, 0.09, 0.12, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.46), REVERSE)
+    else if (sport) box(0.05, 0.06, 0.18, -L / 2 + 0.028, 0.845, side * (W / 2 - 0.5), REVERSE)
     else if (wagon) {
       // テールランプの下の方（同じ面の少し外側。バックのときだけ見える）
       if (side > 0 && rearGlassPts.length) {
@@ -1244,6 +1390,9 @@ function createCar(name: ModelName): CarGeometry {
       proj.translate(L / 2 - 0.045, p.lightY - 0.025, side * (W / 2 - 0.42))
       proj.deleteAttribute('uv')
       lights.push(smokeAttr(colorize(proj, WHITE), false))
+    } else if (keiTruck) {
+      // 四角いレンズ（アッシーの少し前）
+      box(0.05, 0.2, 0.3, L / 2 + 0.03, p.lightY, side * (W / 2 - 0.26), WHITE)
     } else if (wagon) {
       // 4灯式（片側2灯のプロジェクター）。アッシーと同じ傾きで、その少し前に置く
       const f = frontSurface(p.parts[0].pts, WAGON_HEAD.y, bevel)
@@ -1265,7 +1414,8 @@ function createCar(name: ModelName): CarGeometry {
   // フォグランプ（バンパーの下の方）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (sport) disc(0.045, L / 2 + 0.03, 0.38, side * (W / 2 - 0.24), WHITE)
+    if (keiTruck) disc(0.04, L / 2 + 0.035, 0.42, side * (W / 2 - 0.16), WHITE)
+    else if (sport) disc(0.045, L / 2 + 0.03, 0.38, side * (W / 2 - 0.24), WHITE)
     else if (wagon) disc(0.055, L / 2 + 0.04, 0.42, side * (W / 2 - 0.14), WHITE)
     else if (round) disc(0.065, L / 2 + 0.075, 0.38, side * (W / 2 - 0.36), WHITE)
     else box(0.05, 0.08, 0.17, L / 2 + 0.025, big ? 0.55 : 0.36, side * (W / 2 - 0.36), WHITE)
@@ -1288,7 +1438,9 @@ function createCar(name: ModelName): CarGeometry {
     heads: headsGeo,
     fog: fogGeo,
     plateRear: { x: sport ? -L / 2 - 0.01 : -L / 2 - (round ? 0.13 : 0.07), y: wagon ? 0.92 : plateY },
-    plateFront: { x: L / 2 + (round ? 0.12 : wagon ? 0.11 : sport ? 0.04 : 0.06), y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : 0.45 },
+    plateFront: keiTruck
+      ? { x: L / 2 + 0.05, y: 0.5, z: 0.3 } // 軽トラはグリルの左寄り（車の右側）
+      : { x: L / 2 + (round ? 0.12 : wagon ? 0.11 : sport ? 0.04 : 0.06), y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : 0.45 },
     plateScale: 1,
     leans: false,
   }
