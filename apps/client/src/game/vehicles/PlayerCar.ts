@@ -92,6 +92,11 @@ export class PlayerCar {
   /** 今いる道路の上での位置（MOB に避けてもらうためにサーバーへ送る） */
   hit: RoadHit | null = null
   braking = false
+  /**
+   * 前進中にブレーキを踏んで止まった状態。ブレーキを押し続けても後退せず、
+   * 一度離してから踏み直すと後退できる（実車のブレーキ→リバースの操作感）
+   */
+  private reverseLock = false
   crashed = 0
   /** この物理の刻みで MOB にぶつかった記録（Game が読んで空にする） */
   readonly impacts: Impact[] = []
@@ -309,6 +314,7 @@ export class PlayerCar {
     this.heading = Math.atan2(-uz, ux)
     this.vx = this.vz = this.vy = 0
     this.speed = 0
+    this.reverseLock = false
     this.edge = edge
     this.syncObject()
   }
@@ -319,6 +325,7 @@ export class PlayerCar {
     this.heading = heading
     this.vx = this.vz = this.vy = 0
     this.speed = 0
+    this.reverseLock = false
     this.syncObject()
   }
 
@@ -351,17 +358,23 @@ export class PlayerCar {
     // ---- 加減速（車種ごとの性能） ----
     const spec = PLAYER_CARS[this.model]
     let acc = 0
+    this.braking = false
     if (input.throttle > 0) {
       const r = Math.max(0, vf) / spec.maxSpeed
       acc += input.throttle * (vf < 0 ? 9 : spec.accel * (1 - r * r) + 1.2 * (1 - r))
+      // 後退中にアクセルで止めようとしているときもブレーキランプを点ける
+      if (vf < -0.1) this.braking = true
     }
-    this.braking = false
-    if (input.brake > 0) {
-      if (vf > 0.5) {
-        acc -= input.brake * 11
+    // ブレーキを離したら後退ロック解除（アナログ入力は小さい値を離したとみなす）
+    if (input.brake <= 0.05) this.reverseLock = false
+    if (input.brake > 0.05) {
+      if (vf > 0.15 || this.reverseLock) {
+        // 前進中（または前進から止まった保持中）: 減速して0km/hで止まり、そのままでは後退しない
+        if (vf > 0.15) this.reverseLock = true
+        if (vf > 0) acc -= input.brake * 11
         this.braking = true
       } else if (vf > -14) {
-        acc -= input.brake * 4 // バック
+        acc -= input.brake * 4 // バック（止まっている状態から踏めば従来どおり）
       }
     }
     // 空気抵抗・転がり抵抗
@@ -370,6 +383,8 @@ export class PlayerCar {
     // 坂道
     acc -= GRAVITY * Math.sin(this.pitch)
     vf += acc * dt
+    // 前進からブレーキで止まった保持中は、坂道でも後ろへ転がらず0km/hで保持する
+    if (this.reverseLock && input.brake > 0.05 && vf < 0) vf = 0
     if (input.throttle === 0 && input.brake === 0 && Math.abs(vf) < 0.3) vf = 0
     if (input.handbrake) vf *= Math.exp(-0.6 * dt)
 
