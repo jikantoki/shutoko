@@ -553,9 +553,13 @@ const TAIL_SMOKE = new THREE.Color(0.55, 0.014, 0.012)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
 const REVERSE = new THREE.Color(2.2, 2.2, 2.1)
 
-/** ライトの形に、スモークテールかどうか（1 = スモーク）を付ける。ライトの材質が不点灯時の暗さを変える */
-function smokeAttr(g: THREE.BufferGeometry, smoke: boolean): THREE.BufferGeometry {
-  g.setAttribute('smoke', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(smoke ? 1 : 0), 1))
+/**
+ * ライトの形に、スモークテールかどうかを付ける（0 = ふつう、1 = スモークのテール、2 = スモークのハイマウントストップランプ）。
+ * ライトの材質が、消灯・車幅灯・ブレーキでの明るさを変える
+ */
+function smokeAttr(g: THREE.BufferGeometry, smoke: boolean | number): THREE.BufferGeometry {
+  const v = typeof smoke === 'number' ? smoke : smoke ? 1 : 0
+  g.setAttribute('smoke', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(v), 1))
   return g
 }
 
@@ -1013,7 +1017,8 @@ function createCar(name: ModelName): CarGeometry {
     lights.push(smokeAttr(colorize(d, c), false))
   }
   /** ボディの面に沿わせた皮のライト（ワゴンのテールランプなど） */
-  const skin = (g: THREE.BufferGeometry, c: THREE.Color) => lights.push(smokeAttr(colorize(g, c), c === TAIL_SMOKE))
+  const skin = (g: THREE.BufferGeometry, c: THREE.Color, smoke: boolean | number = c === TAIL_SMOKE) =>
+    lights.push(smokeAttr(colorize(g, c), smoke))
   const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
     if (wagon) {
@@ -1027,13 +1032,12 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
-  // ハイマウントストップランプ（リアガラス上部。ブレーキでテールと一緒に光る）
   if (wagon && rearGlassPts.length) {
     // 縦型テールランプ: 後ろのガラスの左右の角に、後ろの面と角の丸みの後ろ寄りに沿って貼る
     // （ボディから出っ張らず、真横からは見えない）
     skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.08, y1: 1.6, corner: true, width: 0.12, reach: 0, rearOnly: true }), TAIL_SMOKE)
-    // ハイマウントストップランプ（リアガラスの上の端、後ろの面に沿わせる）
-    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.55, y1: 1.6, corner: false, width: 0.34, reach: 0 }), TAIL_SMOKE)
+    // ハイマウントストップランプ（リアガラスの上の端、後ろの面に沿わせる）。ブレーキのときだけ光る（smoke = 2）
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.55, y1: 1.6, corner: false, width: 0.34, reach: 0 }), TAIL_SMOKE, 2)
   }
   const plateY = big ? 0.75 : wagon ? 0.92 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
@@ -1351,7 +1355,9 @@ export function setGlassSmoke(m: THREE.MeshStandardMaterial, smoke: boolean): vo
 export function createLightsMaterial(): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
   // スモークテール（形に smoke = 1 が付いた部分）は、明るさの倍率が小さい（消灯）ほど余計に暗くして、
-  // 不点灯時はほぼ黒く見せる。点灯（車幅灯）・ブレーキではふつうのテールと同じように光る
+  // 不点灯時はほぼ黒く見せる。車幅灯だけのときはブレーキの半分ほどの暗い赤、ブレーキではふつうのテールと同じように光る。
+  // ハイマウントストップランプ（smoke = 2）はブレーキのときだけ光り、車幅灯では点かない。
+  // ブレーキかどうか: MOB はインスタンスの色（ブレーキ 1.7・点灯 1・消灯 0.1）、自分・ほかのプレイヤーは材質の色（ブレーキ 1.7）
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float smoke;\nvarying float vSmoke;\nvarying float vLampLevel;')
@@ -1363,7 +1369,12 @@ export function createLightsMaterial(): THREE.MeshBasicMaterial {
       .replace('#include <common>', '#include <common>\nvarying float vSmoke;\nvarying float vLampLevel;')
       .replace(
         '#include <color_fragment>',
-        '#include <color_fragment>\nif (vSmoke > 0.5) diffuseColor.rgb *= 0.06 + 0.94 * smoothstep(0.06, 0.7, diffuse.r * vLampLevel);',
+        '#include <color_fragment>\n' +
+          'if (vSmoke > 0.5) {\n' +
+          '  float brake = (vLampLevel > 1.3 || diffuse.r > 1.3) ? 1.0 : 0.0;\n' +
+          '  if (vSmoke > 1.5) diffuseColor.rgb *= brake;\n' +
+          '  else diffuseColor.rgb *= (0.06 + 0.94 * smoothstep(0.06, 0.7, diffuse.r * vLampLevel)) * mix(0.5, 1.0, brake);\n' +
+          '}',
       )
   }
   m.customProgramCacheKey = () => 'car-lights-smoke'
