@@ -47,7 +47,7 @@ const K_TREE = 9 // 街路樹
 const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
 
-const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'sedan', 'minivan']
+const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'sedan', 'sport-sedan', 'minivan']
 
 /** 決定的な 0〜1 の乱数 */
 function hash01(a: number, b: number, c: number): number {
