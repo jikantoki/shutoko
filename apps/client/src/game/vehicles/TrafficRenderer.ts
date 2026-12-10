@@ -12,7 +12,7 @@
  * 高画質のときだけ: ガラスが透けて見える／近くの車にナンバープレートが付く
  */
 import * as THREE from 'three'
-import { RoadNetwork, VEHICLE_TYPES, createSample, mobCarOptions, type Edge, type TrafficSnapshot } from '@shutoko/shared'
+import { RoadNetwork, VEHICLE_TYPES, createSample, mobCarOptions, MOB_CALIPER_GRAY, MOB_CALIPER_BLACK, type Edge, type TrafficSnapshot } from '@shutoko/shared'
 import {
   buildCar,
   createBodyMaterial,
@@ -139,6 +139,8 @@ export class TrafficRenderer {
   private lightsOn = true
   private white = new THREE.Color(1, 1, 1)
   private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
+  private caliperGray = new THREE.Color(MOB_CALIPER_GRAY)
+  private caliperBlack = new THREE.Color(MOB_CALIPER_BLACK)
   private wheelBlack = new THREE.Color(0.32, 0.32, 0.32)
   private obstaclePool: Obstacle[] = []
   /**
@@ -157,7 +159,14 @@ export class TrafficRenderer {
     const plateRot = (y: number) => new THREE.Matrix4().makeRotationY(y)
     VEHICLE_TYPES.forEach((_, i) => {
       const geo = buildCar(i)
-      const body = new THREE.InstancedMesh(geo.body, bodyMat, CAPACITY)
+      // ボディの形は共有のまま、インスタンスごとのキャリパーの色を足した入れ物を作る（ほかの車と形のデータは同じ）
+      const bodyGeo = new THREE.BufferGeometry()
+      for (const [k, a] of Object.entries(geo.body.attributes)) bodyGeo.setAttribute(k, a)
+      if (geo.body.index) bodyGeo.setIndex(geo.body.index)
+      const caliper = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 3), 3)
+      caliper.setUsage(THREE.DynamicDrawUsage)
+      bodyGeo.setAttribute('instanceCaliper', caliper)
+      const body = new THREE.InstancedMesh(bodyGeo, bodyMat, CAPACITY)
       const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, CAPACITY * geo.wheelCenters.length)
       const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
@@ -454,6 +463,11 @@ export class TrafficRenderer {
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
       // 装備（車の番号から決まる）
       const opts = mobCarOptions(snap.id[i], vt.name)
+      // ブレーキキャリパー（灰色か黒。鉄チンホイールの車は付けない＝赤をマイナスにして描かない）
+      const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
+      const calAttr = tm.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute
+      if (opts.wheelMaterial === 'steel') calAttr.setXYZ(k, -1, 0, 0)
+      else calAttr.setXYZ(k, cal.r, cal.g, cal.b)
       // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
       if (this.wheelsEnabled) {
         const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (v * dt) / tm.geo.wheelRadius
@@ -532,6 +546,7 @@ export class TrafficRenderer {
       m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
       m.wheels.count = m.count * m.geo.wheelCenters.length
       m.fog.count = m.fogCount
+      ;(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute).needsUpdate = true
       for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
         im.instanceMatrix.needsUpdate = true
         if (im.instanceColor) im.instanceColor.needsUpdate = true

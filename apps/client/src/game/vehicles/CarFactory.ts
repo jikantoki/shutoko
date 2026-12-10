@@ -12,6 +12,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import {
+  DEFAULT_CAR_OPTIONS,
   VEHICLE_TYPES,
   type CarModel,
   type CarOptions,
@@ -60,7 +61,8 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   'kei-wagon': { length: 3.4, width: 1.48 },
   'kei-truck': { length: 3.395, width: 1.475 },
   minivan: { length: 4.8, width: 1.8 },
-  taxi: { length: 4.4, width: 1.695 },
+  // タクシーは実車（4.40m）より 10% 短くしている（TAXI_X_SCALE）
+  taxi: { length: 3.96, width: 1.695 },
   truck: { length: 7.6, width: 2.2 },
   bus: { length: 10.5, width: 2.5 },
   coupe: { length: 4.5, width: 1.82 },
@@ -83,7 +85,7 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
 }
 
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
-export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, minivan: 2.85, taxi: 2.75, coupe: 2.6, bike: 1.45 }
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, minivan: 2.85, taxi: 2.475, coupe: 2.6, bike: 1.45 }
 
 const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   sedan: {
@@ -550,6 +552,8 @@ export interface CarGeometry {
   wheelCenters: { x: number; z: number }[]
   /** タイヤの半径（回転速度の計算用） */
   wheelRadius: number
+  /** タイヤの幅（ブレーキキャリパーをホイールの面の奥に置くため） */
+  wheelWidth: number
   /** ガラス（高画質では透けて見える） */
   glass: THREE.BufferGeometry
   /** 後ろのガラス（リアガラススモークで暗くする部分。ない車種は空） */
@@ -702,14 +706,94 @@ export function buildCarModel(name: ModelName): CarGeometry {
   const cached = geometryCache.get(name)
   if (cached) return cached
   const g = createCar(name)
+  g.body = mergeGeometries([g.body, caliperGeometry(g)])!
   geometryCache.set(name, g)
   return g
+}
+
+/**
+ * ブレーキキャリパーの印の色。ボディの形のうちこの頂点の色の所を、ボディのマテリアルがキャリパーの色で塗る
+ * （プレイヤー・ほかのプレイヤーはマテリアルごとの色 setCaliperColor、MOB はインスタンスごとの色 instanceCaliper）。
+ * 色の赤がマイナスのときはキャリパーを描かない（鉄チンホイールの車）
+ */
+export const CALIPER_MARK = new THREE.Color(0.123, 0.456, 0.789)
+/** ホイールの面からブレーキディスクの面までの奥行き（タイヤの幅に対する割合）。キャリパーはこの間に置く */
+const WHEEL_RECESS = 0.27
+
+/**
+ * 各輪のブレーキキャリパー（ボディの一部。タイヤと一緒には回らない）。
+ * ホイールの面とその奥のブレーキディスクの間に、ディスクの後ろ寄り・少し上を抱える弓形の箱を置く。
+ * スポークのすき間（鉄チンは穴）から見える
+ */
+function caliperGeometry(g: CarGeometry): THREE.BufferGeometry {
+  const r = g.wheelRadius
+  const recess = g.wheelWidth * WHEEL_RECESS
+  const cy = wheelCenterY(g)
+  const depth = recess * 0.6
+  const r1 = r * 0.24
+  const r2 = r * 0.43
+  // 角度は前（+x）から上回り。後ろ寄り・少し上（真後ろから 20° 上）を中心に ±27°
+  const ac = Math.PI - 0.35
+  const a0 = ac - 0.47
+  const a1 = ac + 0.47
+  const list: THREE.BufferGeometry[] = []
+  for (const c of g.wheelCenters) {
+    const side = c.z >= 0 ? 1 : -1 // バイク（z = 0）は右側だけ
+    const shape = new THREE.Shape()
+    shape.absarc(0, 0, r2, a0, a1, false)
+    shape.absarc(0, 0, r1, a1, a0, true)
+    shape.closePath()
+    const cal = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 1,
+      curveSegments: 8,
+    })
+    cal.deleteAttribute('uv')
+    // ホイールの面（c.z ± 幅/2）から奥へ recess の真ん中あたり
+    const zFace = c.z + (side * g.wheelWidth) / 2
+    cal.translate(c.x, cy, zFace - side * recess * 0.5 - depth / 2)
+    list.push(colorize(cal, CALIPER_MARK))
+  }
+  return mergeGeometries(list)!
+}
+
+/**
+ * プレイヤー・ほかのプレイヤーの車のキャリパーの色（ボディのマテリアルごと。'#rrggbb'）。
+ * 鉄チンホイール（wheelMaterial = 'steel'）のときは付けない（キャリパーを描かない）
+ */
+export function setCaliperColor(m: THREE.Material, hex: string, wheelMaterial: CarOptions['wheelMaterial']): void {
+  const u = (m.userData as { caliper?: { value: THREE.Color } }).caliper
+  if (!u) return
+  if (wheelMaterial === 'steel') u.value.setRGB(-1, 0, 0, THREE.LinearSRGBColorSpace)
+  else u.value.set(hex)
+}
+
+/**
+ * タクシーの前後方向の縮め方。形は実車（JPN TAXI、全長4.40m）の寸法で作り、最後に前後だけ 0.9 倍して全長 3.96m にする
+ * （タイヤは縮めない。タイヤハウスのアーチは縮めた後に丸くなるよう、切り抜くときだけ縮めた座標で切る）
+ */
+const TAXI_X_SCALE = 0.9
+
+/** 軽トラの後ろのアオリ（後板）の後ろの面の位置（後ろの端から m）。テールランプの後ろの面をここにそろえる */
+const KT_REAR = 0.02
+
+/** 前後だけ縮める車種は、縮めた座標でタイヤハウスを丸く切り抜いてから、元の座標に戻す */
+function cutArchesScaled(pts: Pt[], wheels: number[], wheelR: number, archScale: number, xs: number): Pt[][] {
+  if (xs === 1) return cutArches(pts, wheels, wheelR, archScale)
+  const scaled = pts.map(([x, y]): Pt => [x * xs, y])
+  return cutArches(scaled, wheels.map((w) => w * xs), wheelR, archScale).map((pc) => pc.map(([x, y]): Pt => [x / xs, y]))
 }
 
 function createCar(name: ModelName): CarGeometry {
   if (name === 'bike') return createBike()
   const p = PROFILES[name]
-  const L = DIMS[name].length
+  /** 前後の縮め方（タクシーだけ 0.9） */
+  const XS = name === 'taxi' ? TAXI_X_SCALE : 1
+  // 形を作るときの全長（縮める前）
+  const L = DIMS[name].length / XS
   const W = DIMS[name].width
   const parts: THREE.BufferGeometry[] = []
   const glassParts: THREE.BufferGeometry[] = []
@@ -772,7 +856,7 @@ function createCar(name: ModelName): CarGeometry {
     // 下部のボディはタイヤハウスを切り抜いて、タイヤとホイールが全部見えるようにする
     const pieces =
       part.color !== GLASS && part.width >= 0.9 && minY < p.wheelR + 0.3
-        ? cutArches(part.pts, p.wheels, p.wheelR, ARCH_SCALE(name))
+        ? cutArchesScaled(part.pts, p.wheels, p.wheelR, ARCH_SCALE(name), XS)
         : [part.pts]
     if (part.color !== GLASS) {
       for (const pc of pieces) parts.push(colorize(extrude(pc, W * part.width - 0.08, L, taper, bevel), part.color))
@@ -791,7 +875,8 @@ function createCar(name: ModelName): CarGeometry {
     const seatW = W * 0.36
     const inX0 = glassMinX - L / 2 + 0.35
     const inX1 = glassMaxX - L / 2 - 0.35
-    const rows = Math.max(1, Math.floor((inX1 - inX0) / 1.0))
+    // タクシーは5人乗り（前2席＋後ろ3席の2列）
+    const rows = taxi ? 2 : Math.max(1, Math.floor((inX1 - inX0) / 1.0))
     for (let r = 0; r < rows; r++) {
       const x = inX0 + ((r + 0.5) * (inX1 - inX0)) / rows
       for (const side of [-1, 1]) {
@@ -1455,12 +1540,12 @@ function createCar(name: ModelName): CarGeometry {
       box(0.05, 0.12, 0.56, -L / 2 + 0.03, 0.9, side * (W / 2 - 0.33), TAIL_SMOKE)
       box(0.055, 0.032, 0.52, -L / 2 + 0.028, 0.93, side * (W / 2 - 0.33), TAIL)
     } else if (keiTruck) {
-      // アオリ下の小さな四角いテールランプ（内側が赤、外側が橙のウインカー）
-      box(0.05, 0.13, 0.2, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.3), TAIL)
-      box(0.05, 0.13, 0.11, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.145), new THREE.Color(0.95, 0.42, 0.02))
+      // アオリ下の小さな四角いテールランプ（内側が赤、外側が橙のウインカー）。
+      // 後ろの面を後ろのアオリの面（後ろの端から 0.02m）にそろえ、出っ張らないようにする
+      box(0.05, 0.13, 0.2, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.3), TAIL)
+      box(0.05, 0.13, 0.11, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.145), new THREE.Color(0.95, 0.42, 0.02))
     } else if (taxi) {
-      // 縦長のテールランプ（リアガラス脇から下へ）
-      box(0.05, 0.54, 0.15, -L / 2 - 0.01, 1.1, side * (W / 2 - 0.14), TAIL)
+      // 縦長のテールランプ（リアガラス脇から下へ）。左右まとめて下で、ボディとガラスの面に沿わせて作る
     } else if (wagon) {
       // 縦型テールランプ（リアガラスの両脇。下で左右まとめて作る）
     } else if (round) {
@@ -1472,6 +1557,12 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   if (!big && !round && !wagon && !sport && !keiTruck && !taxi) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
+  if (taxi && rearGlassPts.length) {
+    // 縦長のテールランプ: 後ろの角に、ボディの後ろの面（ベルトラインまで）とガラスの後ろの面（Dピラー脇）に沿わせて貼る。
+    // 出っ張らず、真横からは見えない
+    skin(rearSkin(p.parts[0].pts, W * p.parts[0].width - 0.08, L, 0, bevel, 0.005, { y0: 0.84, y1: 1.06, corner: true, width: 0.17, reach: 0, rearOnly: true }), TAIL)
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.03, y1: 1.4, corner: true, width: 0.21, reach: 0, rearOnly: true }), TAIL)
+  }
   if (wagon && rearGlassPts.length) {
     // 縦型テールランプ: 後ろのガラスの左右の角に、後ろの面と角の丸みの後ろ寄りに沿って貼る
     // （ボディから出っ張らず、真横からは見えない）
@@ -1485,6 +1576,21 @@ function createCar(name: ModelName): CarGeometry {
     hm.translate(0.92 - L / 2, 1.3, 0)
     hm.deleteAttribute('uv')
     skin(hm, TAIL_SMOKE, 2)
+  } else if (keiTruck) {
+    // ハイマウントストップランプ: キャブの背面、リアウィンドウの上（鳥居の奥）。ブレーキのときだけ光る
+    const hm = new THREE.BoxGeometry(0.02, 0.035, 0.3)
+    hm.translate(1.965 - L / 2, 1.645, 0)
+    hm.deleteAttribute('uv')
+    skin(hm, TAIL_SMOKE, 2)
+  } else if (big) {
+    // バス・トラック: 後ろの面のいちばん上の真ん中（後ろの端まである部品のうち、いちばん高いもの＝バスの屋根・トラックの荷箱の後ろの面に沿わせる）。ブレーキのときだけ光る
+    const top = p.parts.filter((pt) => pt.color !== GLASS && Math.min(...pt.pts.map(([x]) => x)) < 0.1).reduce((a, b) => (Math.max(...b.pts.map(([, y]) => y)) > Math.max(...a.pts.map(([, y]) => y)) ? b : a))
+    const ty = Math.max(...top.pts.map(([, y]) => y))
+    skin(rearSkin(top.pts, W * top.width - 0.08, L, 0, bevel, 0.005, { y0: ty - 0.16, y1: ty - 0.1, corner: false, width: 0.42, reach: 0 }), TAIL_SMOKE, 2)
+  } else if (!wagon && rearGlassPts.length) {
+    // ハイマウントストップランプ: リアガラスのいちばん上の真ん中（ガラスの面に沿わせる）。ブレーキのときだけ光る
+    const ty = Math.max(...rearGlassPts.map(([, y]) => y))
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: ty - 0.08, y1: ty - 0.035, corner: false, width: round ? 0.3 : 0.34, reach: 0 }), TAIL_SMOKE, 2)
   }
   const plateY = big ? 0.75 : wagon ? 0.92 : sport ? 0.76 : keiTruck ? 0.52 : taxi ? 0.66 : 0.55
   box(0.04, 0.17, 0.34, sport ? -L / 2 + 0.02 : -L / 2 - 0.04, plateY, 0, PLATE)
@@ -1492,8 +1598,10 @@ function createCar(name: ModelName): CarGeometry {
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (taxi) box(0.05, 0.12, 0.13, -L / 2 - 0.012, 0.98, side * (W / 2 - 0.14), REVERSE)
-    else if (keiTruck) box(0.05, 0.09, 0.12, -L / 2 - 0.01, 0.55, side * (W / 2 - 0.46), REVERSE)
+    if (taxi) {
+      // テールランプの下の方（同じ面に少し浮かせて重ねる。バックのときだけ見える）
+      if (side > 0) skin(rearSkin(p.parts[0].pts, W * p.parts[0].width - 0.08, L, 0, bevel, 0.009, { y0: 0.86, y1: 0.98, corner: true, width: 0.17, reach: 0, rearOnly: true }), REVERSE)
+    } else if (keiTruck) box(0.05, 0.09, 0.12, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.46), REVERSE)
     else if (sport) box(0.05, 0.06, 0.18, -L / 2 + 0.028, 0.845, side * (W / 2 - 0.5), REVERSE)
     else if (wagon) {
       // テールランプの下の方（同じ面の少し外側。バックのときだけ見える）
@@ -1555,15 +1663,20 @@ function createCar(name: ModelName): CarGeometry {
     else box(0.05, 0.08, 0.17, L / 2 + 0.025, big ? 0.55 : 0.36, side * (W / 2 - 0.36), WHITE)
   }
   const fogGeo = lights.length ? mergeGeometries(lights)! : emptyGeometry()
+  if (XS !== 1) {
+    // 前後だけ縮める（タクシー）。タイヤの形は縮めない
+    for (const g of [reverseGeo, body, glass, rearGlass, lightsGeo, headsGeo, fogGeo]) g.scale(XS, 1, 1)
+  }
   return {
     name,
-    length: L,
+    length: L * XS,
     width: W,
     reverse: reverseGeo,
     body,
     wheel: buildWheel(p.wheelR, 0.26),
+    wheelWidth: 0.26,
     wheelCenters: p.wheels.flatMap((wx) =>
-      [-1, 1].map((side) => ({ x: wx - L / 2, z: side * (W / 2 - 0.11) })),
+      [-1, 1].map((side) => ({ x: (wx - L / 2) * XS, z: side * (W / 2 - 0.11) })),
     ),
     wheelRadius: p.wheelR,
     glass,
@@ -1571,10 +1684,10 @@ function createCar(name: ModelName): CarGeometry {
     lights: lightsGeo,
     heads: headsGeo,
     fog: fogGeo,
-    plateRear: { x: sport ? -L / 2 - 0.01 : -L / 2 - (round ? 0.13 : 0.07), y: wagon ? 0.92 : plateY },
+    plateRear: { x: (sport ? -L / 2 - 0.01 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY },
     plateFront: keiTruck
       ? { x: L / 2 + 0.05, y: 0.5, z: 0.3 } // 軽トラはグリルの左寄り（車の右側）
-      : { x: L / 2 + (round ? 0.12 : wagon ? 0.11 : sport ? 0.04 : 0.06), y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : taxi ? 0.66 : 0.45 },
+      : { x: (L / 2 + (round ? 0.12 : wagon ? 0.11 : sport ? 0.04 : 0.06)) * XS, y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : taxi ? 0.66 : 0.45 },
     plateScale: 1,
     leans: false,
   }
@@ -1687,6 +1800,7 @@ function createBike(): CarGeometry {
     reverse: emptyGeometry(),
     body,
     wheel: buildWheel(R, 0.13),
+    wheelWidth: 0.13,
     wheelCenters: [{ x: X(0.36), z: 0 }, { x: X(1.78), z: 0 }],
     wheelRadius: R,
     glass,
@@ -1753,6 +1867,7 @@ const CLEARCOAT_ENV_BOOST = 2.6
  * - 白（1, 1, 1）= 塗装: 塗装色（プレイヤーはマテリアルの色、MOB はインスタンスの色）＋クリア層。景色がはっきり映る
  * - メッキ・金属の色（グリルのメッキ・マフラー・バイクの金属部品）= 金属: 塗装色に染めず、鏡のように映す
  * - それ以外（黒い樹脂のバンパー・モール・タイヤハウスなど）= 樹脂: 塗装色に染めず、少し暗くしてクリア層なしのつや消し
+ * - キャリパーの印の色（CALIPER_MARK）= ブレーキキャリパー: キャリパーの色（マテリアルごと / MOB はインスタンスごと）のつやのある塗装
  *
  * 車の形は平らな板の組み合わせなので、そのままだと映り込みが板ごとに一色になって作り物っぽい。
  * 塗装の所は、本物の車のパネルのふくらみに合わせて向き（法線）を少し曲げる:
@@ -1776,14 +1891,20 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
     iridescenceIOR: 1.3,
     envMapIntensity: 1.25,
   })
+  // ブレーキキャリパーの色（setCaliperColor で変える。MOB はインスタンスごとの色を使う）
+  const caliper = { value: new THREE.Color(DEFAULT_CAR_OPTIONS.caliper) }
+  m.userData.caliper = caliper
   // 車体の下部（タイヤの跳ね上げ・排気のすす）の汚れ。
   // 頂点のローカル高さと位置のまだらで、色を落として粗くする
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.uCaliper = caliper
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         '#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;\n' +
-          'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;',
+          'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;\n' +
+          'varying float vCaliper;\nvarying vec3 vCaliperCol;\n' +
+          '#ifdef USE_INSTANCING\nattribute vec3 instanceCaliper;\n#else\nuniform vec3 uCaliper;\n#endif',
       )
       .replace(
         '#include <begin_vertex>',
@@ -1801,6 +1922,13 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
           step(distance(color.rgb, vec3(${CHROME.r}, ${CHROME.g}, ${CHROME.b})), 0.015),
           max(step(distance(color.rgb, vec3(${HUB.r}, ${HUB.g}, ${HUB.b})), 0.015),
               step(distance(color.rgb, vec3(${METAL.r}, ${METAL.g}, ${METAL.b})), 0.015)));
+        // ブレーキキャリパー（印の色の所）とその色
+        vCaliper = step(distance(color.rgb, vec3(${CALIPER_MARK.r}, ${CALIPER_MARK.g}, ${CALIPER_MARK.b})), 0.01);
+        #ifdef USE_INSTANCING
+          vCaliperCol = instanceCaliper;
+        #else
+          vCaliperCol = uCaliper;
+        #endif
         // パネルのふくらみ用: 車の中での位置・向きと、車の上・前・横の向き（画面の向きで）
         vLocal = position;
         vObjN = objectNormal;
@@ -1818,20 +1946,25 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
       .replace(
         '#include <common>',
         `#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;
-        varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;`,
+        varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;
+        varying float vCaliper;\nvarying vec3 vCaliperCol;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         // 塗装以外の部品は塗装色に染めない
         diffuseColor.rgb = mix(vRaw * mix(0.55, 1.0, vChrome), diffuseColor.rgb, vPaint);
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.45) + vec3(0.012, 0.01, 0.008), clamp(vDirt, 0.0, 0.8));`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.45) + vec3(0.012, 0.01, 0.008), clamp(vDirt, 0.0, 0.8));
+        // キャリパーは汚れの上から選んだ色で塗る（色がはっきり見えるように）。色の赤がマイナス = 付けない（鉄チンホイール）
+        if (vCaliper > 0.5 && vCaliperCol.r < -0.5) discard;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vCaliperCol, vCaliper);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         roughnessFactor = mix(mix(0.62, 0.1, vChrome), roughnessFactor, vPaint);
-        roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));`,
+        roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));
+        roughnessFactor = mix(roughnessFactor, 0.3, vCaliper);`,
       )
       .replace(
         '#include <normal_fragment_begin>',
@@ -1959,8 +2092,11 @@ export function createLightsMaterial(): THREE.MeshBasicMaterial {
 }
 
 /**
- * タイヤとホイールのテクスチャ（横から見た絵を1枚描く）。
- * 扁平率でホイールの大きさが変わり、素材（鉄チン/アルミ）とアルミの色で描き分ける。
+ * タイヤとホイールのテクスチャ（横から見た絵）。扁平率でホイールの大きさが変わり、素材（鉄チン/アルミ）とアルミの色で描き分ける。
+ * 横に2枚並べる:
+ * - 左半分 = ホイールの面（タイヤ・リム・スポーク）。スポークのすき間（鉄チンは穴）は透明で、奥が見える
+ * - 右半分 = 奥の面（ブレーキディスクと、リムの中の暗がり）。ホイールの面より少し奥に置く
+ * すき間から、奥のディスクと、その手前に置いたブレーキキャリパー（ボディの一部。回らない）が見える
  */
 const wheelTexCache = new Map<string, THREE.CanvasTexture>()
 /** 生成テクスチャの解像度倍率（画質プリセットの textureScale。Game が設定する） */
@@ -1980,7 +2116,7 @@ export function wheelTexture(
   const cached = wheelTexCache.get(key)
   if (cached) return cached
   const c = document.createElement('canvas')
-  c.width = S
+  c.width = S * 2
   c.height = S
   const ctx = c.getContext('2d')!
   ctx.scale(S / 512, S / 512)
@@ -2000,7 +2136,9 @@ export function wheelTexture(
     ctx.arc(cx, cy, r, 0, Math.PI * 2)
     ctx.stroke()
   }
-  // タイヤ
+  // タイヤ（円の外の角も同じ色で塗っておく。透明だとタイヤの縁にすき間が見える）
+  ctx.fillStyle = '#151619'
+  ctx.fillRect(0, 0, 512, 512)
   circle(R, '#151619')
   ring(R * 0.985, 3, '#26282c')
   ring(R * 0.93, 2, '#232529')
@@ -2036,37 +2174,32 @@ export function wheelTexture(
   }
   // 扁平率 → ホイールの半径（35 = 薄いタイヤで大きなホイール、65 = 厚いタイヤ）
   const rimR = R * Math.min(0.72, Math.max(0.4, 1.05 - aspect / 100))
-  // ブレーキディスク（スポークの奥）
-  circle(rimR * 0.98, '#0e0f11')
-  circle(rimR * 0.8, '#7d8085')
-  ring(rimR * 0.8, 2, '#5c5f63')
-  ctx.fillStyle = '#4c4f53'
-  for (let i = 0; i < 24; i++) {
-    const a = (i / 24) * Math.PI * 2
+  // ホイールの内側をくり抜く（スポーク・リムだけを上から描き、すき間は透明のまま）
+  const cut = (x: number, y: number, r: number) => {
+    ctx.save()
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.fillStyle = '#000' // 不透明な色で消す（半透明の色のままだと少ししか消えない）
     ctx.beginPath()
-    ctx.arc(cx + Math.cos(a) * rimR * 0.68, cy + Math.sin(a) * rimR * 0.68, 3, 0, Math.PI * 2)
+    ctx.arc(x, y, r, 0, Math.PI * 2)
     ctx.fill()
+    ctx.restore()
   }
-  // ブレーキキャリパー
-  ctx.strokeStyle = '#7e1d22'
-  ctx.lineWidth = rimR * 0.16
-  ctx.beginPath()
-  ctx.arc(cx, cy, rimR * 0.66, -0.5, 0.35)
-  ctx.stroke()
+  cut(cx, cy, rimR)
 
   if (material === 'steel') {
-    // 鉄チン: 暗い円盤に丸い穴が並ぶ
+    // 鉄チン: 暗い円盤に丸い穴が並ぶ（穴は透明）
     circle(rimR, '#585c61')
     ring(rimR * 0.99, 6, '#83878d')
     ring(rimR * 0.86, 3, '#26282b')
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2
-      ctx.fillStyle = '#0c0d0f'
-      ctx.beginPath()
-      ctx.arc(cx + Math.cos(a) * rimR * 0.68, cy + Math.sin(a) * rimR * 0.68, rimR * 0.105, 0, Math.PI * 2)
-      ctx.fill()
+      const hx = cx + Math.cos(a) * rimR * 0.68
+      const hy = cy + Math.sin(a) * rimR * 0.68
+      cut(hx, hy, rimR * 0.105)
       ctx.strokeStyle = 'rgba(200,202,206,0.35)'
       ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.arc(hx, hy, rimR * 0.105, 0, Math.PI * 2)
       ctx.stroke()
     }
     circle(rimR * 0.34, '#6a6e74')
@@ -2115,6 +2248,37 @@ export function wheelTexture(
   }
   circle(Math.max(4, rimR * 0.055), '#17181a')
 
+  // 右半分: 奥の面（リムの中の暗がりと、ブレーキディスク）
+  ctx.save()
+  ctx.translate(512, 0)
+  const shadow = ctx.createRadialGradient(cx, cy, rimR * 0.5, cx, cy, R)
+  shadow.addColorStop(0, '#141518')
+  shadow.addColorStop(1, '#060607')
+  ctx.fillStyle = shadow
+  ctx.fillRect(0, 0, 512, 512)
+  // ディスク（ローター）: 金属の円盤＋摺動面の同心円＋ベンチレーションの穴
+  const disc = ctx.createRadialGradient(cx - rimR * 0.2, cy - rimR * 0.25, rimR * 0.1, cx, cy, rimR * 0.8)
+  disc.addColorStop(0, '#9a9da2')
+  disc.addColorStop(1, '#6a6d72')
+  ctx.fillStyle = disc
+  ctx.beginPath()
+  ctx.arc(cx, cy, rimR * 0.8, 0, Math.PI * 2)
+  ctx.fill()
+  for (const rr of [0.74, 0.66, 0.58, 0.5]) ring(rimR * rr, 1, 'rgba(60,62,66,0.45)')
+  ring(rimR * 0.8, 2, '#4a4c50')
+  ctx.fillStyle = '#3e4044'
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2
+    ctx.beginPath()
+    ctx.arc(cx + Math.cos(a) * rimR * 0.62, cy + Math.sin(a) * rimR * 0.62, 2.6, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  // ディスクの真ん中（ハット部）とハブ
+  circle(rimR * 0.4, '#45474c')
+  ring(rimR * 0.4, 2, '#2a2b2e')
+  circle(rimR * 0.2, '#26272a')
+  ctx.restore()
+
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
   t.anisotropy = 16
@@ -2136,6 +2300,8 @@ export function createWheelMaterial(
       roughness: 0.36,
       metalness: 0.32,
       envMapIntensity: 1.35,
+      // ホイールの面のスポークのすき間（テクスチャの透明な所）は描かない（奥のディスクとキャリパーが見える）
+      alphaTest: 0.5,
       // 夜の影側でもスポークが見えるよう、テクスチャをほんの少しだけ自発光させる
       emissive: new THREE.Color(0x2a2a2a),
       emissiveMap: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
@@ -2164,20 +2330,24 @@ function buildWheel(radius: number, width: number): THREE.BufferGeometry {
     col.push(c, c, c)
     return pos.length / 3 - 1
   }
-  // 両側の円盤
-  for (const side of [1, -1]) {
-    const z = (side * width) / 2
-    const center = push(0, 0, z, 0, 0, side, 0.5, 0.5, 1)
-    const ringIdx: number[] = []
-    for (let i = 0; i <= SEG; i++) {
-      const a = (i / SEG) * Math.PI * 2
-      const px = Math.cos(a)
-      const py = Math.sin(a)
-      ringIdx.push(push(px * radius, py * radius, z, 0, 0, side, 0.5 + px * 0.5, 0.5 + py * 0.5, 1))
-    }
-    for (let i = 0; i < SEG; i++) {
-      if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
-      else idx.push(center, ringIdx[i + 1], ringIdx[i])
+  // 両側の円盤: ホイールの面（テクスチャの左半分。スポークのすき間は透明）と、
+  // その少し奥の面（右半分。ブレーキディスクと暗がり）。奥の面とホイールの面の間にキャリパーが入る
+  const recess = width * WHEEL_RECESS
+  for (const [half, u0, c] of [[width / 2, 0.25, 1], [width / 2 - recess, 0.75, 1]] as const) {
+    for (const side of [1, -1]) {
+      const z = side * half
+      const center = push(0, 0, z, 0, 0, side, u0, 0.5, c)
+      const ringIdx: number[] = []
+      for (let i = 0; i <= SEG; i++) {
+        const a = (i / SEG) * Math.PI * 2
+        const px = Math.cos(a)
+        const py = Math.sin(a)
+        ringIdx.push(push(px * radius, py * radius, z, 0, 0, side, u0 + px * 0.25, 0.5 + py * 0.5, c))
+      }
+      for (let i = 0; i < SEG; i++) {
+        if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
+        else idx.push(center, ringIdx[i + 1], ringIdx[i])
+      }
     }
   }
   // 接地面（トレッドの帯）
@@ -2187,8 +2357,9 @@ function buildWheel(radius: number, width: number): THREE.BufferGeometry {
     const px = Math.cos(a)
     const py = Math.sin(a)
     band.push([
-      push(px * radius, py * radius, -width / 2, px, py, 0, 0.5, 0.99, 0.5),
-      push(px * radius, py * radius, width / 2, px, py, 0, 0.5, 0.99, 0.5),
+      // 接地面はテクスチャのタイヤの部分の色（左半分の、タイヤの側面のあたり）
+      push(px * radius, py * radius, -width / 2, px, py, 0, 0.48, 0.5, 0.5),
+      push(px * radius, py * radius, width / 2, px, py, 0, 0.48, 0.5, 0.5),
     ])
   }
   for (let i = 0; i < SEG; i++) {

@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
 import {
+  CALIPER_COLORS,
   CAR_MODELS,
   fixedWheelMaterial,
   sanitizePlate,
@@ -168,6 +169,25 @@ function save() {
     <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
     <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
+
+    <label>ブレーキキャリパー</label>
+    <div v-if="settings.carOptions.wheelMaterial === 'steel'" class="note">鉄チンホイールのときはキャリパーは見えません（アルミホイールにすると色を選べます）。</div>
+    <div v-else class="swatches">
+      <button
+        v-for="[c, name] in CALIPER_COLORS"
+        :key="c"
+        class="swatch"
+        :class="{ on: settings.carOptions.caliper.toLowerCase() === c }"
+        :style="{ background: c }"
+        :title="name"
+        :aria-label="name"
+        @click="settings.carOptions.caliper = c"
+      />
+      <label class="swatch custom" title="好きな色">
+        <input v-model="settings.carOptions.caliper" type="color" />
+      </label>
+    </div>
+    <div v-if="settings.carOptions.wheelMaterial !== 'steel'" class="note">ホイールのすき間から見えるブレーキの部品です。</div>
 
     <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />

@@ -10,6 +10,7 @@ import { settings } from '../game/state.ts'
 import {
   buildCarModel,
   createBodyMaterial,
+  setCaliperColor,
   createGlassMaterial,
   createLightsMaterial,
   createWheelMaterial,
@@ -41,6 +42,7 @@ function buildCar(): THREE.Group {
   const g = new THREE.Group()
   const bodyMat = createBodyMaterial(true)
   bodyMat.color.set(settings.carColor)
+  setCaliperColor(bodyMat, opts.caliper, opts.wheelMaterial)
   const body = new THREE.Mesh(geo.body, bodyMat)
   body.castShadow = true
   const glassMat = createGlassMaterial(false, true)

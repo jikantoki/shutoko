@@ -35,7 +35,7 @@ export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 12 },
   { name: 'sport-sedan', length: 4.91, width: 1.8, height: 1.46, speedFactor: 1.03, weight: 6 },
   { name: 'kei-truck', length: 3.395, width: 1.475, height: 1.78, speedFactor: 0.92, weight: 7 },
-  { name: 'taxi', length: 4.4, width: 1.695, height: 1.75, speedFactor: 0.98, weight: 8 },
+  { name: 'taxi', length: 3.96, width: 1.695, height: 1.75, speedFactor: 0.98, weight: 8 },
 ]
 
 export interface Vehicle {

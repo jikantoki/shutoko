@@ -59,6 +59,27 @@ export interface CarOptions {
   wheelMaterial: WheelMaterial
   /** アルミホイールの色 */
   wheelColor: WheelColor
+  /** ブレーキキャリパーの色（'#rrggbb'） */
+  caliper: string
+}
+
+/** ブレーキキャリパーの色の候補（設定画面の色見本と、プレイヤーの初期のランダムな色） */
+export const CALIPER_COLORS: [string, string][] = [
+  ['#c8102e', 'レッド'], ['#f2b705', 'イエロー'], ['#1f5fbf', 'ブルー'], ['#e8590c', 'オレンジ'],
+  ['#2f9e44', 'グリーン'], ['#c9a227', 'ゴールド'], ['#a9adb2', 'シルバー'], ['#1a1b1e', 'ブラック'],
+]
+/** MOB のキャリパーの色（灰色か黒） */
+export const MOB_CALIPER_GRAY = '#6b6e73'
+export const MOB_CALIPER_BLACK = '#18191b'
+
+/** '#rrggbb' の形の色か */
+export function isHexColor(v: unknown): v is string {
+  return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)
+}
+
+/** キャリパーの色をランダムに選ぶ（プレイヤーの初期値） */
+export function randomCaliperColor(): string {
+  return CALIPER_COLORS[Math.floor(Math.random() * CALIPER_COLORS.length)][0]
 }
 
 export const DEFAULT_CAR_OPTIONS: CarOptions = {
@@ -68,6 +89,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
   wheelAspect: 55,
   wheelMaterial: 'aluminum',
   wheelColor: 'silver',
+  caliper: MOB_CALIPER_GRAY,
 }
 /**
  * 車種で決まっているホイールの素材（null = 自由に選べる）。
@@ -99,13 +121,14 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
     wheelColor: (WHEEL_COLORS as readonly string[]).includes(String(v.wheelColor))
       ? (v.wheelColor as WheelColor)
       : 'silver',
+    caliper: isHexColor(v.caliper) ? v.caliper.toLowerCase() : DEFAULT_CAR_OPTIONS.caliper,
   }
 }
 
 /**
  * MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備）。
  * ホイールは、バス・トラックは鉄チン、セダン・バイクはアルミ（シルバー6割・黒4割）、
- * それ以外（軽・ミニバン）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ
+ * それ以外（軽・ミニバン）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ。ブレーキキャリパーは灰色か黒が半々
  */
 export function mobCarOptions(id: number, type?: string): CarOptions {
   let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
@@ -134,8 +157,10 @@ export function mobCarOptions(id: number, type?: string): CarOptions {
     wheelColor = wr < 2 / 3 ? 'silver' : 'black'
   }
   // タクシーはフォグランプなし・白のヘッドライトで確実に出す
-  if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor }
-  return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor }
+  // キャリパーは灰色か黒（半々）
+  const caliper = r() < 0.5 ? MOB_CALIPER_GRAY : MOB_CALIPER_BLACK
+  if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor, caliper }
+  return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor, caliper }
 }
 
 export interface RemotePlayer extends PlayerState {

@@ -19,6 +19,7 @@ import {
   WHEELBASE,
   buildCarModel,
   createBodyMaterial,
+  setCaliperColor,
   createGlassMaterial,
   leanAngle,
   createLightsMaterial,
@@ -143,6 +144,7 @@ export class PlayerCar {
     this.glassMat = createGlassMaterial(false)
     this.bodyMat = createBodyMaterial()
     this.bodyMat.color.set(color)
+    setCaliperColor(this.bodyMat, opts.caliper, opts.wheelMaterial)
     this.lightsMat = createLightsMaterial()
     this.body = new THREE.Mesh(this.geo.body, this.bodyMat)
     this.wheels = createWheelMeshes(this.geo, createWheelMaterial(opts))
@@ -243,6 +245,7 @@ export class PlayerCar {
     this.opts = opts
     for (const w of this.wheels) w.material = this.wheelsEnabled ? createWheelMaterial(opts) : createSimpleWheelMaterial()
     setGlassSmoke(this.rearGlassMat, opts.smoke)
+    setCaliperColor(this.bodyMat, opts.caliper, opts.wheelMaterial)
     // 路面を照らす光もヘッドライトの色に（明るさの分は割って色味だけ）
     const c = HEAD_COLORS[opts.head]
     const m = Math.max(c.r, c.g, c.b)

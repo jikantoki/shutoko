@@ -16,7 +16,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Edge, RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
-import { buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
+import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -277,6 +277,13 @@ function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
     g.deleteAttribute('uv')
     g.deleteAttribute('smoke') // ライトだけにある「スモークテールか」の印（駐車車両は使わない）
     if (!g.attributes.color) paint(g, [0.1, 0.1, 0.11])
+    else if (src === car.body) {
+      // ブレーキキャリパー（印の色の所）は簡易なタイヤの中に隠れるので、タイヤと同じ暗い色にしておく
+      const col = g.attributes.color
+      for (let i = 0; i < col.count; i++) {
+        if (Math.abs(col.getX(i) - CALIPER_MARK.r) + Math.abs(col.getY(i) - CALIPER_MARK.g) + Math.abs(col.getZ(i) - CALIPER_MARK.b) < 0.01) col.setXYZ(i, 0.05, 0.05, 0.055)
+      }
+    }
     parts.push(g)
   }
   for (const c of car.wheelCenters) {

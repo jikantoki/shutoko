@@ -6,6 +6,7 @@ import { sanitizeCarOptions, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
+  setCaliperColor,
   createGlassMaterial,
   createLightsMaterial,
   createWheelMaterial,
@@ -173,6 +174,8 @@ export class RemotePlayers {
       if (optsKey !== e.optsKey) {
         e.optsKey = optsKey
         setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts, p.model).smoke)
+        const o = sanitizeCarOptions(p.opts, p.model)
+        setCaliperColor(e.mat, o.caliper, o.wheelMaterial)
         for (const w of e.wheels)
           w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial()
         this.applyLampColors(e)

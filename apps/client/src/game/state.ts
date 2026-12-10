@@ -12,6 +12,8 @@ import {
   DEFAULT_CAR_OPTIONS,
   randomPlate,
   sanitizeCarOptions,
+  isHexColor,
+  randomCaliperColor,
   sanitizeHornFreqs,
   sanitizeHornType,
   sanitizeModel,
@@ -137,7 +139,8 @@ function load(): Settings {
     carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
     plate: randomPlate(), // 初回はランダムに割り振る（保存済み設定があればそちらを使う）
     carColor: '#c8102e',
-    carOptions: { ...DEFAULT_CAR_OPTIONS },
+    // ブレーキキャリパーの色は初めて起動したときにランダムに決める
+    carOptions: { ...DEFAULT_CAR_OPTIONS, caliper: randomCaliperColor() },
     showStats: true,
     offlineHour: 17,
     offlineDayMinutes: 20,
@@ -155,7 +158,11 @@ function load(): Settings {
         ...saved,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),
-        carOptions: sanitizeCarOptions(saved.carOptions),
+        carOptions: {
+          ...sanitizeCarOptions(saved.carOptions),
+          // キャリパーの色がまだ保存されていない（追加前の設定）ならランダムに決める
+          caliper: isHexColor(saved.carOptions?.caliper) ? saved.carOptions.caliper.toLowerCase() : base.carOptions.caliper,
+        },
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,
         hornFreqs: (() => {
