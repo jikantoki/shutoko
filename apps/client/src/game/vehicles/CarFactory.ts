@@ -401,7 +401,7 @@ function clipPolyY(poly: THREE.Vector3[], y: number, keepAbove: boolean): THREE.
  */
 function rearSkin(
   pts: Pt[], depth: number, L: number, taper: number, bevel: number, lift: number,
-  r: { y0: number; y1: number; corner: boolean; width: number; reach: number },
+  r: { y0: number; y1: number; corner: boolean; width: number; reach: number; rearOnly?: boolean },
 ): THREE.BufferGeometry {
   const segs = bevel > 0.05 ? 3 : 1
   const g = extrude(pts, depth, L, taper, bevel + lift, Math.ceil(depth / 0.02), segs)
@@ -420,6 +420,7 @@ function rearSkin(
     vc.fromBufferAttribute(pos, i + 2)
     n.crossVectors(e1.subVectors(vb, va), e2.subVectors(vc, va)).normalize()
     if (Math.abs(n.z) > 0.985) continue // 横の面（下で別に作る）
+    if (r.rearOnly && n.x > -0.8) continue // 後ろから見える面だけ（角の丸みの横寄りは除く）
     const cy = (va.y + vb.y + vc.y) / 3
     const cx = (va.x + vb.x + vc.x) / 3 + L / 2
     if (cx > rearXAt(pts, Math.min(Math.max(cy, ty0 + 0.001), ty1 - 0.001)) + 0.005) continue // 後ろの面と角の丸み以外
@@ -429,7 +430,7 @@ function rearSkin(
     poly = poly.length ? clipPolyY(poly, r.y1, false) : poly
     for (let k = 1; k + 1 < poly.length; k++) tri(poly[0], poly[k], poly[k + 1])
   }
-  if (r.corner) {
+  if (r.corner && r.reach > 0) {
     // 横の面（ボディの横の面と同じ三角形分割で z を求め、細かい格子で貼る）
     let cap = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y))).extractPoints(2).shape
     if (!THREE.ShapeUtils.isClockWise(cap)) cap = cap.reverse()
@@ -704,20 +705,33 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   if (name !== 'bus' && name !== 'truck') {
-    // ドアミラー
+    // ドアミラー（開いた状態）。窓の前の下の角の、ボディの横の面から外へ張り出す。
+    // 鏡の箱は横（車の外側）に長く、前後に薄い。後ろ向きの面に暗い鏡を貼る
+    const sideZ = W / 2 - 0.04 + bevel // ボディの横の面
+    const mx = glassMaxX - L / 2 - 0.3
+    const my = beltY + 0.11
     for (const side of [-1, 1]) {
-      const stalk = new THREE.BoxGeometry(0.16, 0.04, 0.12)
-      stalk.translate(glassMaxX - L / 2 - 0.32, beltY + 0.3, side * (W / 2 - 0.02))
+      const stalk = new THREE.BoxGeometry(0.1, 0.05, 0.14)
+      stalk.translate(mx + 0.02, my - 0.035, side * (sideZ + 0.01))
       parts.push(colorize(stalk, DARK))
+      const out = side * (sideZ + 0.05 + 0.11) // 鏡の箱の真ん中
       if (round) {
         const mirror = new THREE.SphereGeometry(0.11, 14, 10)
-        mirror.scale(1.15, 0.72, 0.45)
-        mirror.translate(glassMaxX - L / 2 - 0.36, beltY + 0.34, side * (W / 2 + 0.05))
+        mirror.scale(0.5, 0.68, 1.0)
+        mirror.translate(mx, my, out)
         parts.push(colorize(mirror, BODY))
+        const glass = new THREE.CircleGeometry(0.085, 16)
+        glass.rotateY(-Math.PI / 2)
+        glass.scale(1, 0.72, 1)
+        glass.translate(mx - 0.052, my, out)
+        parts.push(colorize(glass, GLASS))
       } else {
-        const mirror = new THREE.BoxGeometry(0.24, 0.13, 0.07)
-        mirror.translate(glassMaxX - L / 2 - 0.36, beltY + 0.34, side * (W / 2 + 0.05))
+        const mirror = new THREE.BoxGeometry(0.1, 0.15, 0.22)
+        mirror.translate(mx, my, out)
         parts.push(colorize(mirror, BODY))
+        const glass = new THREE.BoxGeometry(0.01, 0.12, 0.19)
+        glass.translate(mx - 0.051, my, out)
+        parts.push(colorize(glass, GLASS))
       }
     }
     // ボディ側面のキャラクターラインとドアハンドル
@@ -880,8 +894,9 @@ function createCar(name: ModelName): CarGeometry {
   if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   // ハイマウントストップランプ（リアガラス上部。ブレーキでテールと一緒に光る）
   if (wagon && rearGlassPts.length) {
-    // 縦型テールランプ: 後ろのガラスの左右の角に、面と角の丸みに沿って貼る（ボディから出っ張らない）
-    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.08, y1: 1.6, corner: true, width: 0.12, reach: 0.1 }), TAIL_SMOKE)
+    // 縦型テールランプ: 後ろのガラスの左右の角に、後ろの面と角の丸みの後ろ寄りに沿って貼る
+    // （ボディから出っ張らず、真横からは見えない）
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.08, y1: 1.6, corner: true, width: 0.12, reach: 0, rearOnly: true }), TAIL_SMOKE)
     // ハイマウントストップランプ（リアガラスの上の端、後ろの面に沿わせる）
     skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.55, y1: 1.6, corner: false, width: 0.34, reach: 0 }), TAIL_SMOKE)
   }
@@ -894,7 +909,7 @@ function createCar(name: ModelName): CarGeometry {
     if (wagon) {
       // テールランプの下の方（同じ面の少し外側。バックのときだけ見える）
       if (side > 0 && rearGlassPts.length) {
-        skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.009, { y0: 1.08, y1: 1.2, corner: true, width: 0.12, reach: 0.1 }), REVERSE)
+        skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.009, { y0: 1.08, y1: 1.2, corner: true, width: 0.12, reach: 0, rearOnly: true }), REVERSE)
       }
     } else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
     else box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
