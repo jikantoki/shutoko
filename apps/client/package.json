@@ -10,7 +10,7 @@
     "build:web": "vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc -p tsconfig.json",
-    "android:sync": "vite build && cap sync android",
+    "android:sync": "vite build && cap sync android && node scripts/patch-android.mjs",
     "android:open": "cap open android",
     "electron:dev": "cross-env ELECTRON_DEV_URL=http://localhost:5173 electron .",
     "electron:build": "vite build && electron-builder --win --x64"

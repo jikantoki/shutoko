@@ -80,6 +80,7 @@
 | `/violations` | 違反履歴と、よくやる違反のランキング |
 
 - ブラウザ版は PWA に対応しています。「アプリとしてインストール」ボタン、またはブラウザのメニューからホーム画面に追加できます
+- スマホ・タブレットでは、フルスクリーンの横向き画面を強制します。インストール済み PWA はマニフェスト（`display: fullscreen` / `orientation: landscape`）で最初から横向きフルスクリーンになり、ブラウザで開いた場合もプレイ画面でタップしたタイミングに Fullscreen API と `screen.orientation.lock('landscape')` で固定を試みます。API が使えない環境（iOS Safari など）では、縦向きの間「横向きにしてください」の案内を表示します（`apps/client/src/components/LandscapeGate.vue`）。デスクトップブラウザと Electron では強制しません
 - 一度読み込んだ道路・建物データは端末に保存されるので、2回目からは早く起動します
 - プレイ画面の初回読み込み中は、作業名とプログレスバー（％表示）で進捗が分かります。配分は実態に寄せてあり、一番重い道路データ（network.json）の取得が全体の約半分を占め、受信バイト数でバーが進みます（`apps/client/src/game/loadingProgress.ts`）
 - OGP／Twitterカードのサムネイルは `public/images/hero.webp`（1600×900）を絶対URLで指定し、PWAマニフェストのスクリーンショットにも `public/images/` の画像（hero・night・sunset・day・aerial）を登録しています。ドメインを変える場合は `apps/client/index.html` と `apps/client/vite.config.ts` のURLを直してください
@@ -696,6 +697,13 @@ npm run android:open    # Android Studio で開いてビルド・実行
 ```
 
 アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れます（空欄ならオフライン）。
+
+Android アプリもフルスクリーンの横向き固定です。`android/` フォルダは生成物でリポジトリに入っていないため、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果）。
+
+- `AndroidManifest.xml` の `MainActivity` に `android:screenOrientation="sensorLandscape"`（左右どちらの横向きでもよい固定）
+- `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）
+
+`MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は上記2点を手作業で入れてください。
 
 ### Windows 版（Electron）
 

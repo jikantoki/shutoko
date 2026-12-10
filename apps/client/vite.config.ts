@@ -20,9 +20,10 @@ export default defineConfig({
         lang: 'ja',
         start_url: '/settings',
         scope: '/',
-        display: 'standalone',
+        // スマホではフルスクリーンの横向きで固定する（fullscreen 非対応環境は standalone に落ちる）
+        display: 'fullscreen',
         display_override: ['fullscreen', 'standalone'],
-        orientation: 'any',
+        orientation: 'landscape',
         background_color: '#05070f',
         theme_color: '#05070f',
         icons: [
