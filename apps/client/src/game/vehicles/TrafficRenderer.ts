@@ -24,7 +24,7 @@ import {
   FOG_COLORS,
   HEAD_COLORS,
   leanAngle,
-  paintFor,
+  paintForType,
   SMOKE_TINT,
   setGlassTransparent,
   type CarGeometry,
@@ -448,7 +448,8 @@ export class TrafficRenderer {
       tm.body.setMatrixAt(k, this.m)
       tm.glass.setMatrixAt(k, this.m)
       tm.lights.setMatrixAt(k, this.m)
-      const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintFor(snap.id[i])
+      // タクシーは確実に黒色ボディで出現する
+      const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
       // 装備（車の番号から決まる）

@@ -14,7 +14,7 @@
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi'
   length: number
   width: number
   height: number
@@ -25,7 +25,7 @@ export interface VehicleType {
 }
 
 export const VEHICLE_TYPES: VehicleType[] = [
-  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 34 },
+  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 30 },
   { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 9 },
   { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 20 },
   { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
@@ -35,6 +35,7 @@ export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 12 },
   { name: 'sport-sedan', length: 4.91, width: 1.8, height: 1.46, speedFactor: 1.03, weight: 6 },
   { name: 'kei-truck', length: 3.395, width: 1.475, height: 1.78, speedFactor: 0.92, weight: 7 },
+  { name: 'taxi', length: 4.4, width: 1.695, height: 1.75, speedFactor: 0.98, weight: 8 },
 ]
 
 export interface Vehicle {

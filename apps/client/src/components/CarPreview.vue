@@ -21,7 +21,7 @@ import {
   type CarGeometry,
 } from '../game/vehicles/CarFactory.ts'
 import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
-import { sanitizePlate } from '@shutoko/shared'
+import { sanitizeCarOptions, sanitizePlate } from '@shutoko/shared'
 
 const host = ref<HTMLDivElement>()
 let renderer: THREE.WebGLRenderer | null = null
@@ -37,7 +37,7 @@ let lastTouch = 0
 
 function buildCar(): THREE.Group {
   const geo: CarGeometry = buildCarModel(settings.carModel)
-  const opts = settings.carOptions
+  const opts = sanitizeCarOptions(settings.carOptions, settings.carModel) // タクシーはフォグなし・白ヘッドライト固定
   const g = new THREE.Group()
   const bodyMat = createBodyMaterial(true)
   bodyMat.color.set(settings.carColor)

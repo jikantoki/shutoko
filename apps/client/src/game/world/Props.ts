@@ -16,7 +16,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Edge, RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
-import { buildCarModel, paintFor, type ModelName } from '../vehicles/CarFactory.ts'
+import { buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -47,7 +47,7 @@ const K_TREE = 9 // 街路樹
 const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
 
-const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'sedan', 'sport-sedan', 'minivan']
+const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'sedan', 'sport-sedan', 'minivan', 'taxi']
 
 /** 決定的な 0〜1 の乱数 */
 function hash01(a: number, b: number, c: number): number {
@@ -815,7 +815,8 @@ export class Props {
         scl.setScalar(p.scale[i])
         m.compose(pos, q, scl)
         mesh.setMatrixAt(n, m)
-        if (isCar) mesh.setColorAt(n, paintFor(i * 31 + 7))
+        // 駐車車両のタクシーも黒で統一する
+        if (isCar) mesh.setColorAt(n, paintForType(i * 31 + 7, CAR_MODELS[p.variant[i]]))
         else if (tints) mesh.setColorAt(n, tints[Math.floor(hash01(i, 51, kind) * tints.length)])
       })
       mesh.instanceMatrix.needsUpdate = true

@@ -30,7 +30,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'minivan', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'minivan', 'taxi', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -75,7 +75,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
   if (model === 'bus' || model === 'truck' || model === 'kei-truck') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'coupe' || model === 'bike') return 'aluminum'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
 
@@ -84,10 +84,12 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
   const v = (o ?? {}) as Partial<CarOptions>
   const aspect = Number(v.wheelAspect)
   const fixed = fixedWheelMaterial(model)
+  // タクシーはフォグランプなし・ヘッドライトは白で固定
+  const taxi = model === 'taxi'
   return {
     smoke: v.smoke === true,
-    fog: (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
-    head: (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
+    fog: taxi ? 'off' : (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
+    head: taxi ? 'white' : (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
     wheelAspect: Number.isFinite(aspect) ? Math.min(65, Math.max(35, Math.round(aspect / 5) * 5)) : 55,
     wheelMaterial:
       fixed ??
@@ -131,6 +133,8 @@ export function mobCarOptions(id: number, type?: string): CarOptions {
     wheelMaterial = wr < 1 / 3 ? 'steel' : 'aluminum'
     wheelColor = wr < 2 / 3 ? 'silver' : 'black'
   }
+  // タクシーはフォグランプなし・白のヘッドライトで確実に出す
+  if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor }
   return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor }
 }
 

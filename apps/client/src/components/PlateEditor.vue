@@ -33,6 +33,11 @@ watch(
   () => settings.carModel,
   () => {
     if (fixedWheel.value) settings.carOptions.wheelMaterial = fixedWheel.value
+    // タクシーはフォグランプなし・ヘッドライトは白で固定
+    if (settings.carModel === 'taxi') {
+      settings.carOptions.fog = 'off'
+      settings.carOptions.head = 'white'
+    }
   },
   { immediate: true },
 )
@@ -104,7 +109,7 @@ function save() {
       <span class="opt-name">フォグランプ</span>
       <div class="seg">
         <button
-          v-for="[v, label] in FOG_LABELS"
+          v-for="[v, label] in FOG_LABELS.filter(([v]) => settings.carModel !== 'taxi' || v === 'off')"
           :key="v"
           :class="{ on: settings.carOptions.fog === v }"
           @click="settings.carOptions.fog = v"
@@ -117,7 +122,7 @@ function save() {
       <span class="opt-name">ヘッドライト</span>
       <div class="seg">
         <button
-          v-for="[v, label] in HEAD_LABELS"
+          v-for="[v, label] in HEAD_LABELS.filter(([v]) => settings.carModel !== 'taxi' || v === 'white')"
           :key="v"
           :class="{ on: settings.carOptions.head === v }"
           @click="settings.carOptions.head = v"
@@ -162,6 +167,7 @@ function save() {
     <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。</div>
     <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
+    <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
 
     <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />
