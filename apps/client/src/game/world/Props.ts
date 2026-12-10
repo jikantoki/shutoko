@@ -19,6 +19,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Edge, RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
+import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -120,13 +121,6 @@ function cyl(rt: number, rb: number, h: number, seg: number, x: number, y: numbe
   const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, !capped)
   if (rz) g.rotateZ(rz)
   if (rx) g.rotateX(rx)
-  g.translate(x, y, z)
-  return paint(g, col)
-}
-
-function blob(r: number, x: number, y: number, z: number, col: Col, sy = 1): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(r, 0)
-  g.scale(1, sy, 1)
   g.translate(x, y, z)
   return paint(g, col)
 }
@@ -258,34 +252,6 @@ function poleGeo(): THREE.BufferGeometry {
   ])
 }
 
-/** 街路樹（幹＋樹冠の塊。色はインスタンスで少し変える） */
-function treeGeo(): THREE.BufferGeometry {
-  const leaf: Col = [0.24, 0.42, 0.2]
-  const leaf2: Col = [0.3, 0.5, 0.23]
-  return merge([
-    cyl(0.09, 0.16, 2.6, 6, 0, 1.3, 0, [0.32, 0.25, 0.2]),
-    cyl(0.05, 0.08, 1.3, 5, 0.35, 2.9, 0.1, [0.32, 0.25, 0.2], -0.5),
-    cyl(0.05, 0.08, 1.2, 5, -0.32, 2.85, -0.12, [0.3, 0.24, 0.19], 0.52),
-    blob(1.55, 0, 4.15, 0, leaf, 0.92),
-    blob(1.12, 0.95, 3.55, 0.35, leaf2, 0.9),
-    blob(1.05, -0.92, 3.65, -0.3, leaf, 0.9),
-    blob(0.92, 0.15, 4.95, -0.25, leaf2, 0.88),
-    // 植え枡
-    box(1.15, 0.16, 1.15, 0, 0.08, 0, [0.42, 0.4, 0.38]),
-    box(0.95, 0.05, 0.95, 0, 0.17, 0, [0.3, 0.25, 0.19]),
-  ])
-}
-
-/** 植え込み（プランターつきの低木） */
-function hedgeGeo(): THREE.BufferGeometry {
-  return merge([
-    box(1.7, 0.42, 0.62, 0, 0.21, 0, [0.48, 0.46, 0.43]),
-    blob(0.52, -0.5, 0.72, 0, [0.22, 0.4, 0.19], 0.78),
-    blob(0.58, 0.05, 0.8, 0.05, [0.27, 0.47, 0.21], 0.8),
-    blob(0.5, 0.58, 0.7, -0.03, [0.2, 0.37, 0.17], 0.76),
-  ])
-}
-
 /**
  * 駐車車両のジオメトリ。既存 CarFactory のボディ・ガラス・ライトを流用し、
  * タイヤだけ簡易な円柱を足して1つにまとめる（インスタンス色 = 塗装色）。
@@ -331,8 +297,8 @@ const TINTS: Record<number, THREE.Color[]> = {
   [K_SIGN]: [0xf2ead8, 0x2e2e33, 0xa03c26, 0x1d4e9e, 0xf5c542, 0xe8e8e6].map((c) => new THREE.Color(c)),
   [K_POLE_SIGN]: [0xc8102e, 0x1d4e9e, 0x1a7a4a, 0xe86a10, 0xf2f2ee, 0x7a2e22].map((c) => new THREE.Color(c)),
   [K_TRASH]: [0x2e4a3a, 0x3a3f45, 0x5a4a32, 0x24304a].map((c) => new THREE.Color(c)),
-  [K_TREE]: [0xffffff, 0xd8e8c8, 0xbcd8a8, 0xe8d8a8, 0xc8e0d0].map((c) => new THREE.Color(c)),
-  [K_HEDGE]: [0xffffff, 0xd0e4c0, 0xb8d4a4].map((c) => new THREE.Color(c)),
+  [K_TREE]: [0xffffff, 0xeef5e2, 0xe2efd2, 0xf5ecd2, 0xe4f0e6].map((c) => new THREE.Color(c)),
+  [K_HEDGE]: [0xffffff, 0xeaf2de, 0xdfeccf].map((c) => new THREE.Color(c)),
 }
 
 // ---------------------------------------------------------------------------
@@ -388,9 +354,11 @@ export class Props {
   private pendingBuild = false
 
   private geos: THREE.BufferGeometry[] = []
+  private treeGeos: THREE.BufferGeometry[] = []
+  private hedgeGeos: THREE.BufferGeometry[] = []
   private carGeos: THREE.BufferGeometry[] = []
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
-  private leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true })
+  private leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, envMapIntensity: 0.35 })
   private carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.25, envMapIntensity: 1.1 })
   // 電線は不透明にする（透明パスでの描画順・オーバードローを避ける。色は元の半透明を焼き込んだ濃さ）
   private wireMat = new THREE.LineBasicMaterial({ color: 0x24262b })
@@ -402,8 +370,10 @@ export class Props {
     this.treeDensity = clamp01(opts.treeDensity)
     this.geos = [
       vendingGeo(), signGeo(), poleSignGeo(), coneGeo(), drumGeo(), busGeo(),
-      hydrantGeo(), trashGeo(), poleGeo(), treeGeo(), hedgeGeo(),
+      hydrantGeo(), trashGeo(), poleGeo(),
     ]
+    this.treeGeos = buildTreeGeometries()
+    this.hedgeGeos = buildHedgeGeometries()
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
     this.planRoadside()
     this.reindex()
@@ -509,9 +479,14 @@ export class Props {
           this.net.sample(e, s, lat, smp)
           const y = baseY(smp.x, smp.z, smp.y)
           if (hash01(e.id, 15, slot) < 0.22) {
-            this.add(K_HEDGE, smp.x, y, smp.z, Math.atan2(-smp.dz, smp.dx), 0.9 + hash01(e.id, 16, slot) * 0.5, threshold)
+            const variant = Math.floor(hash01(e.id, 18, slot) * this.hedgeGeos.length)
+            this.add(K_HEDGE, smp.x, y, smp.z, Math.atan2(-smp.dz, smp.dx), 0.9 + hash01(e.id, 16, slot) * 0.5, threshold, variant)
           } else {
-            this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold)
+            // 樹種は道路の区間（約140m）ごとに揃える（街路樹は同種が並ぶのが実物らしい）。
+            // 両側も同じ樹種にして、区間が変わると樹種も変わる
+            const segment = Math.floor(s / 140)
+            const variant = pickTreeSpecies(hash01(e.id, 19, segment))
+            this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold, variant)
           }
         }
       }
@@ -802,7 +777,7 @@ export class Props {
   dispose(): void {
     this.disposed = true
     this.clearTiles()
-    for (const g of [...this.geos, ...this.carGeos]) g.dispose()
+    for (const g of [...this.geos, ...this.treeGeos, ...this.hedgeGeos, ...this.carGeos]) g.dispose()
     this.mat.dispose()
     this.leafMat.dispose()
     this.carMat.dispose()
@@ -836,7 +811,7 @@ export class Props {
       for (let pos = range.start; pos < range.end; pos++) {
         const i = this.sorted[pos]
         if (p.threshold[i] >= this.densityOf(p.kind[i])) continue
-        const bk = p.kind[i] === K_CAR ? `car${p.variant[i]}` : `k${p.kind[i]}`
+        const bk = p.kind[i] === K_CAR ? `car${p.variant[i]}` : p.kind[i] === K_TREE || p.kind[i] === K_HEDGE ? `k${p.kind[i]}v${p.variant[i]}` : `k${p.kind[i]}`
         let list = buckets.get(bk)
         if (!list) buckets.set(bk, (list = []))
         list.push(i)
@@ -850,8 +825,15 @@ export class Props {
     const scl = new THREE.Vector3()
     for (const [bk, list] of buckets) {
       const isCar = bk.startsWith('car')
-      const kind = isCar ? K_CAR : Number(bk.slice(1))
-      const geo = isCar ? this.carGeos[Number(bk.slice(3))] : this.geos[kind]
+      const kind = isCar ? K_CAR : Number(bk.slice(1).split('v')[0])
+      const variant = bk.includes('v') ? Number(bk.split('v')[1]) : 0
+      const geo = isCar
+        ? this.carGeos[Number(bk.slice(3))]
+        : kind === K_TREE
+          ? this.treeGeos[variant]
+          : kind === K_HEDGE
+            ? this.hedgeGeos[variant]
+            : this.geos[kind]
       const mat = isCar ? this.carMat : kind === K_TREE || kind === K_HEDGE ? this.leafMat : this.mat
       const mesh = new THREE.InstancedMesh(geo, mat, list.length)
       const tints = TINTS[kind]
@@ -860,7 +842,14 @@ export class Props {
         eul.set(0, p.yaw[i], 0)
         q.setFromEuler(eul)
         pos.set(p.x[i], p.y[i], p.z[i])
-        scl.setScalar(p.scale[i])
+        if (kind === K_TREE || kind === K_HEDGE) {
+          // 個体ごとに高さと幅のばらつきを付ける（同じ樹種でも並びが単調にならない）
+          const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
+          const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
+          scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+        } else {
+          scl.setScalar(p.scale[i])
+        }
         m.compose(pos, q, scl)
         mesh.setMatrixAt(n, m)
         // 駐車車両のタクシーも黒で統一する

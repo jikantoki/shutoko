@@ -1,0 +1,571 @@
+/**
+ * 街路樹・植え込みのジオメトリ（樹種パターンつき）。
+ *
+ * 実物の街路樹らしく、樹種ごとに樹形（扇形・円錐・傘型・球形・松の段形など）、
+ * 幹の太さ・枝分かれ・樹皮の色、葉の色味を変える。樹冠は1つの塊ではなく、
+ * 暗い芯の周りに大きさの違う葉の塊を重ね、頂点色で明暗と色むらを付けて
+ * 葉の密度感を出す。配置側（Props.ts）は道路の区間ごとに樹種を選び、
+ * 個体ごとに回転・縦横のスケール・色味を変えるので、同じ並びでも単調にならない。
+ *
+ * ローカル座標: 原点 = 足元、+Y = 上。頂点色つき（インスタンス色で微調整）。
+ * 1本あたり数百三角形程度に抑え、インスタンシングで大量に描く前提。
+ */
+import * as THREE from 'three'
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+
+type Col = [number, number, number]
+
+export interface TreeSpecies {
+  /** 表示名（README・確認用） */
+  name: string
+  /** 出現の重み（合計に対する割合は Props 側で正規化） */
+  weight: number
+}
+
+export const TREE_SPECIES: TreeSpecies[] = [
+  { name: 'ケヤキ風', weight: 0.22 },
+  { name: 'イチョウ風', weight: 0.18 },
+  { name: 'サクラ風', weight: 0.14 },
+  { name: 'クスノキ風', weight: 0.16 },
+  { name: 'プラタナス風', weight: 0.12 },
+  { name: 'マツ風', weight: 0.06 },
+  { name: 'ハナミズキ風', weight: 0.12 },
+]
+
+export const HEDGE_KINDS = ['刈り込み', '丸い低木', '花つき低木'] as const
+
+/** 決定的な乱数（ジオメトリ生成専用。毎回同じ形になる） */
+function rng(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function mix(a: Col, b: Col, t: number): Col {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/** 方向ベクトルから決まる疑似ノイズ（-1〜1）。重なった頂点でも同じ値になる */
+function dirNoise(x: number, y: number, z: number, seed: number): number {
+  const s = seed * 1.618
+  return (
+    Math.sin(x * 3.1 + s) * 0.45 +
+    Math.sin(y * 4.3 + z * 2.2 + s * 1.7) * 0.35 +
+    Math.sin(z * 5.1 + x * 1.9 + s * 0.6) * 0.2
+  )
+}
+
+function finish(geoIn: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = geoIn.index ? geoIn.toNonIndexed() : geoIn
+  geo.deleteAttribute('uv')
+  return geo
+}
+
+/**
+ * 頂点色を付ける。面ごとに明暗のばらつき（jitter）を入れ、
+ * 高さによるグラデーション（下は暗く、上は明るく）も掛ける。
+ */
+function colorize(
+  geo: THREE.BufferGeometry,
+  base: Col,
+  opts: { seed?: number; jitter?: number; topLight?: number; y0?: number; y1?: number; accent?: Col; accentRate?: number } = {},
+): THREE.BufferGeometry {
+  const g = finish(geo)
+  const pos = g.attributes.position
+  const n = pos.count
+  const arr = new Float32Array(n * 3)
+  const rand = rng((opts.seed ?? 1) * 7919 + 13)
+  const jitter = opts.jitter ?? 0.16
+  const y0 = opts.y0 ?? 0
+  const y1 = opts.y1 ?? 1
+  for (let f = 0; f < n; f += 3) {
+    const faceRand = rand()
+    const useAccent = opts.accent !== undefined && faceRand < (opts.accentRate ?? 0.06)
+    const faceCol = useAccent ? opts.accent! : base
+    const shade = 1 + (rand() * 2 - 1) * jitter
+    for (let k = 0; k < 3; k++) {
+      const i = f + k
+      const t = y1 > y0 ? Math.min(1, Math.max(0, (pos.getY(i) - y0) / (y1 - y0))) : 0.5
+      const grad = 1 - (opts.topLight ?? 0) / 2 + (opts.topLight ?? 0) * t
+      const c = shade * grad
+      arr[i * 3] = faceCol[0] * c
+      arr[i * 3 + 1] = faceCol[1] * c
+      arr[i * 3 + 2] = faceCol[2] * c
+    }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  return g
+}
+
+interface Palette {
+  dark: Col
+  base: Col
+  light: Col
+  accent?: Col
+  accentRate?: number
+}
+
+/**
+ * 葉の塊1つ。球を方向ノイズで凸凹にし、色は芯に近い下側を暗く、
+ * 外側・上側を明るくして葉の密度感を出す。
+ */
+function leafCluster(
+  cx: number, cy: number, cz: number,
+  rx: number, ry: number, rz: number,
+  pal: Palette, seed: number, detail = 0,
+): THREE.BufferGeometry {
+  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, detail)
+  const pos = g.attributes.position
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize()
+    const bump = 1 + dirNoise(v.x, v.y, v.z, seed) * 0.24 + dirNoise(v.x * 2.7, v.y * 2.7, v.z * 2.7, seed + 5) * 0.07
+    pos.setXYZ(i, cx + v.x * rx * bump, cy + v.y * ry * bump, cz + v.z * rz * bump)
+  }
+  // 頂点を溶接して滑らかな法線にする（面のカクつきを消し、葉の塊らしく）
+  g = mergeVertices(g)
+  g.computeVertexNormals()
+  const out = finish(g)
+  const p2 = out.attributes.position
+  const n = p2.count
+  const arr = new Float32Array(n * 3)
+  for (let i = 0; i < n; i++) {
+    // 塊の中での相対位置: 上ほど・外ほど明るい。細かいノイズで葉の明暗を付ける
+    const dy = (p2.getY(i) - cy) / Math.max(ry, 0.001)
+    const dx = (p2.getX(i) - cx) / Math.max(rx, 0.001)
+    const dz = (p2.getZ(i) - cz) / Math.max(rz, 0.001)
+    const outness = Math.min(1, Math.hypot(dx, dz))
+    let t = 0.32 + dy * 0.34 + outness * 0.22 + dirNoise(dx, dy, dz, seed + 3) * 0.16
+    t = Math.min(1, Math.max(0, t))
+    let col = t < 0.5 ? mix(pal.dark, pal.base, t * 2) : mix(pal.base, pal.light, (t - 0.5) * 2)
+    // 花・紅葉の混ざりはノイズの山の所だけ薄く
+    if (pal.accent && dy > -0.2) {
+      const a = dirNoise(dx * 1.8, dy * 1.8, dz * 1.8, seed + 21)
+      const th = 1 - (pal.accentRate ?? 0.05) * 6
+      if (a > th) col = mix(col, pal.accent, Math.min(0.65, (a - th) * 2.2))
+    }
+    const shade = 1 + dirNoise(dx * 3.4, dy * 3.4, dz * 3.4, seed + 9) * 0.17
+    arr[i * 3] = col[0] * shade
+    arr[i * 3 + 1] = col[1] * shade
+    arr[i * 3 + 2] = col[2] * shade
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  return out
+}
+
+/** 枝・幹の1区間（2点を結ぶ円錐台。樹皮の色むらつき） */
+function limb(
+  from: [number, number, number], to: [number, number, number],
+  r0: number, r1: number, bark: Col, seed: number, seg = 6,
+  mottle?: Col,
+): THREE.BufferGeometry {
+  const a = new THREE.Vector3(...from)
+  const b = new THREE.Vector3(...to)
+  const dir = b.clone().sub(a)
+  const len = dir.length()
+  const g = new THREE.CylinderGeometry(r1, r0, len, seg, 1, true)
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize())
+  g.applyQuaternion(q)
+  const mid = a.clone().add(b).multiplyScalar(0.5)
+  g.translate(mid.x, mid.y, mid.z)
+  // 樹皮: 縦の筋と斑（プラタナスのまだら等）
+  const out = finish(g)
+  const pos = out.attributes.position
+  const n = pos.count
+  const arr = new Float32Array(n * 3)
+  const rand = rng(seed * 31 + 5)
+  for (let f = 0; f < n; f += 3) {
+    const shade = 0.82 + rand() * 0.36
+    const patch = mottle !== undefined && rand() < 0.3
+    const col = patch ? mottle! : bark
+    for (let k = 0; k < 3; k++) {
+      const i = f + k
+      const stripe = 1 + Math.sin(Math.atan2(pos.getZ(i) - mid.z, pos.getX(i) - mid.x) * seg * 1.5 + seed) * 0.07
+      const c = shade * stripe
+      arr[i * 3] = col[0] * c
+      arr[i * 3 + 1] = col[1] * c
+      arr[i * 3 + 2] = col[2] * c
+    }
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  return out
+}
+
+function box(w: number, h: number, d: number, x: number, y: number, z: number, col: Col, seed = 1): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d)
+  g.translate(x, y, z)
+  return colorize(g, col, { seed, jitter: 0.05 })
+}
+
+/** 植え枡と土（全樹種共通） */
+function planter(seed: number): THREE.BufferGeometry[] {
+  return [
+    box(1.2, 0.17, 1.2, 0, 0.085, 0, [0.44, 0.42, 0.4], seed),
+    box(1.0, 0.06, 1.0, 0, 0.18, 0, [0.27, 0.22, 0.17], seed + 1),
+  ]
+}
+
+function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const g = mergeGeometries(parts, false)
+  if (!g) throw new Error('Trees: geometry merge failed')
+  g.computeBoundingSphere()
+  return g
+}
+
+interface ClusterSpec {
+  x: number; y: number; z: number; r: number; sy?: number
+}
+
+/**
+ * 樹冠を組む。暗い芯（detail 1）を置き、周りに葉の塊を重ねる。
+ * 芯が隙間を埋めるので、塊の間から空が透けて見えない。
+ */
+function canopy(
+  core: ClusterSpec, clusters: ClusterSpec[], pal: Palette, seed: number,
+): THREE.BufferGeometry[] {
+  const parts: THREE.BufferGeometry[] = []
+  const corePal: Palette = { dark: pal.dark, base: mix(pal.dark, pal.base, 0.45), light: pal.base }
+  parts.push(leafCluster(core.x, core.y, core.z, core.r, core.r * (core.sy ?? 1), core.r, corePal, seed, 1))
+  clusters.forEach((c, i) => {
+    parts.push(leafCluster(c.x, c.y, c.z, c.r, c.r * (c.sy ?? 0.88), c.r, pal, seed + 11 + i * 7, 0))
+  })
+  return parts
+}
+
+/** 楕円体の表面に葉の塊を散らす（上側に寄せると傘型、下を絞ると扇形になる） */
+function shellClusters(
+  rand: () => number, count: number,
+  cx: number, cy: number, cz: number, rx: number, ry: number,
+  rMin: number, rMax: number, yBias = 0,
+): ClusterSpec[] {
+  const out: ClusterSpec[] = []
+  for (let i = 0; i < count; i++) {
+    const th = rand() * Math.PI * 2
+    // yBias > 0 で上側に、< 0 で下側に寄る
+    let u = rand() * 2 - 1
+    u = Math.sign(u) * Math.pow(Math.abs(u), 1 - yBias * 0.55)
+    const ring = Math.sqrt(Math.max(0, 1 - u * u))
+    const depth = 0.72 + rand() * 0.3
+    out.push({
+      x: cx + Math.cos(th) * ring * rx * depth,
+      y: cy + u * ry * depth,
+      z: cz + Math.sin(th) * ring * rx * depth,
+      r: rMin + rand() * (rMax - rMin),
+      sy: 0.8 + rand() * 0.25,
+    })
+  }
+  return out
+}
+
+/** 幹から樹冠の数か所へ枝を伸ばす */
+function branches(
+  parts: THREE.BufferGeometry[], from: [number, number, number],
+  targets: ClusterSpec[], bark: Col, seed: number, r = 0.055, mottle?: Col,
+): void {
+  targets.forEach((t, i) => {
+    const mid: [number, number, number] = [
+      from[0] + (t.x - from[0]) * 0.45,
+      from[1] + (t.y - from[1]) * 0.5,
+      from[2] + (t.z - from[2]) * 0.45,
+    ]
+    parts.push(limb(from, mid, r, r * 0.72, bark, seed + i * 3, 5, mottle))
+    parts.push(limb(mid, [t.x, t.y - t.r * 0.35, t.z], r * 0.72, r * 0.34, bark, seed + i * 3 + 1, 5, mottle))
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 樹種ごとの形
+// ---------------------------------------------------------------------------
+
+function keyaki(): THREE.BufferGeometry {
+  // ケヤキ: 幹から枝が扇状に分かれ、上ほど広い樹冠
+  const rand = rng(101)
+  const bark: Col = [0.3, 0.25, 0.21]
+  const pal: Palette = { dark: [0.07, 0.16, 0.06], base: [0.15, 0.33, 0.12], light: [0.31, 0.5, 0.19] }
+  const parts: THREE.BufferGeometry[] = [...planter(1)]
+  parts.push(limb([0, 0.1, 0], [0.04, 1.6, 0.02], 0.21, 0.155, bark, 2, 7))
+  parts.push(limb([0.04, 1.6, 0.02], [0.08, 2.7, 0.04], 0.155, 0.11, bark, 3, 7))
+  const clusters = shellClusters(rand, 17, 0.1, 5.0, 0, 2.15, 1.55, 0.62, 1.05, 0.25)
+  // 下側は絞る（扇形）
+  for (const c of clusters) if (c.y < 4.3) { c.x *= 0.62; c.z *= 0.62 }
+  branches(parts, [0.08, 2.55, 0.04], clusters.filter((_, i) => i % 3 === 0), bark, 10, 0.075)
+  parts.push(...canopy({ x: 0.1, y: 5.0, z: 0, r: 1.85, sy: 0.82 }, clusters, pal, 20))
+  return merge(parts)
+}
+
+function icho(): THREE.BufferGeometry {
+  // イチョウ: まっすぐな幹に円錐形の樹冠。黄緑で、所々に黄色が混ざる
+  const rand = rng(202)
+  const bark: Col = [0.26, 0.22, 0.19]
+  const pal: Palette = {
+    dark: [0.1, 0.2, 0.07], base: [0.24, 0.42, 0.14], light: [0.46, 0.58, 0.2],
+    accent: [0.66, 0.56, 0.16], accentRate: 0.1,
+  }
+  const parts: THREE.BufferGeometry[] = [...planter(2)]
+  parts.push(limb([0, 0.1, 0], [0.02, 2.2, 0], 0.19, 0.13, bark, 2, 7))
+  parts.push(limb([0.02, 2.2, 0], [0.05, 4.6, 0.02], 0.13, 0.05, bark, 3, 6))
+  const clusters: ClusterSpec[] = []
+  for (let tier = 0; tier < 6; tier++) {
+    const y = 2.9 + tier * 0.78
+    const ringR = 1.55 * (1 - tier / 7.5)
+    const n = tier < 2 ? 5 : 4
+    for (let i = 0; i < n; i++) {
+      const th = (i / n) * Math.PI * 2 + tier * 0.7 + rand() * 0.5
+      clusters.push({
+        x: Math.cos(th) * ringR * (0.75 + rand() * 0.3),
+        y: y + (rand() - 0.5) * 0.4,
+        z: Math.sin(th) * ringR * (0.75 + rand() * 0.3),
+        r: 0.62 + rand() * 0.34, sy: 0.95,
+      })
+    }
+  }
+  clusters.push({ x: 0.05, y: 7.15, z: 0.02, r: 0.55, sy: 1.15 })
+  branches(parts, [0.03, 2.6, 0.01], clusters.filter((_, i) => i % 5 === 0), bark, 10, 0.05)
+  parts.push(...canopy({ x: 0.03, y: 4.9, z: 0, r: 1.25, sy: 1.55 }, clusters, pal, 30))
+  return merge(parts)
+}
+
+function sakura(): THREE.BufferGeometry {
+  // サクラ: 横に広い傘型。淡い緑に、控えめに薄桃色が混ざる
+  const rand = rng(303)
+  const bark: Col = [0.24, 0.19, 0.17]
+  const pal: Palette = {
+    dark: [0.09, 0.18, 0.08], base: [0.2, 0.38, 0.16], light: [0.4, 0.56, 0.24],
+    accent: [0.74, 0.5, 0.52], accentRate: 0.12,
+  }
+  const parts: THREE.BufferGeometry[] = [...planter(3)]
+  parts.push(limb([0, 0.1, 0], [-0.12, 1.5, 0.06], 0.23, 0.17, bark, 2, 7))
+  parts.push(limb([-0.12, 1.5, 0.06], [-0.2, 2.5, 0.1], 0.17, 0.12, bark, 3, 7))
+  const clusters = shellClusters(rand, 19, 0, 4.35, 0, 2.5, 1.05, 0.6, 1.0, 0.35)
+  branches(parts, [-0.2, 2.4, 0.1], clusters.filter((_, i) => i % 3 === 0), bark, 10, 0.08)
+  parts.push(...canopy({ x: 0, y: 4.35, z: 0, r: 2.05, sy: 0.52 }, clusters, pal, 40))
+  return merge(parts)
+}
+
+function kusunoki(): THREE.BufferGeometry {
+  // クスノキ: 太い幹に丸く密な常緑の樹冠（濃い緑）
+  const rand = rng(404)
+  const bark: Col = [0.22, 0.18, 0.15]
+  const pal: Palette = { dark: [0.05, 0.13, 0.06], base: [0.11, 0.27, 0.11], light: [0.24, 0.42, 0.17] }
+  const parts: THREE.BufferGeometry[] = [...planter(4)]
+  parts.push(limb([0, 0.1, 0], [0.05, 1.7, -0.03], 0.27, 0.2, bark, 2, 8))
+  parts.push(limb([0.05, 1.7, -0.03], [0.1, 2.9, -0.05], 0.2, 0.14, bark, 3, 7))
+  const clusters = shellClusters(rand, 20, 0.1, 4.9, 0, 2.0, 1.8, 0.6, 1.0, 0)
+  branches(parts, [0.1, 2.75, -0.05], clusters.filter((_, i) => i % 4 === 0), bark, 10, 0.09)
+  parts.push(...canopy({ x: 0.1, y: 4.9, z: 0, r: 1.9, sy: 0.95 }, clusters, pal, 50))
+  return merge(parts)
+}
+
+function platanus(): THREE.BufferGeometry {
+  // プラタナス: 背が高く、樹皮がまだら。大きな葉の塊
+  const rand = rng(505)
+  const bark: Col = [0.34, 0.3, 0.25]
+  const mottle: Col = [0.55, 0.52, 0.44]
+  const pal: Palette = { dark: [0.08, 0.18, 0.07], base: [0.18, 0.37, 0.14], light: [0.38, 0.56, 0.22] }
+  const parts: THREE.BufferGeometry[] = [...planter(5)]
+  parts.push(limb([0, 0.1, 0], [-0.05, 2.0, 0.04], 0.24, 0.17, bark, 2, 8, mottle))
+  parts.push(limb([-0.05, 2.0, 0.04], [-0.1, 3.6, 0.08], 0.17, 0.11, bark, 3, 7, mottle))
+  const clusters = shellClusters(rand, 16, -0.05, 5.9, 0.05, 2.2, 1.9, 0.78, 1.25, 0.1)
+  branches(parts, [-0.1, 3.45, 0.08], clusters.filter((_, i) => i % 3 === 0), bark, 10, 0.08, mottle)
+  parts.push(...canopy({ x: -0.05, y: 5.9, z: 0.05, r: 1.95, sy: 0.95 }, clusters, pal, 60))
+  return merge(parts)
+}
+
+function matsu(): THREE.BufferGeometry {
+  // マツ: 曲がった幹に、平たい葉の段（パッド）が不規則に付く
+  const rand = rng(606)
+  const bark: Col = [0.2, 0.15, 0.12]
+  const pal: Palette = { dark: [0.04, 0.11, 0.06], base: [0.09, 0.23, 0.1], light: [0.2, 0.36, 0.15] }
+  const parts: THREE.BufferGeometry[] = [...planter(6)]
+  const trunkPts: [number, number, number][] = [
+    [0, 0.1, 0], [0.18, 1.3, 0.05], [0.05, 2.5, -0.08], [0.34, 3.7, 0.1], [0.3, 4.8, 0.05],
+  ]
+  for (let i = 0; i < trunkPts.length - 1; i++) {
+    parts.push(limb(trunkPts[i], trunkPts[i + 1], 0.2 - i * 0.035, 0.165 - i * 0.035, bark, 2 + i, 7))
+  }
+  // 段形のパッド（平たく広い塊を枝先に）
+  const pads: { from: [number, number, number]; c: ClusterSpec }[] = [
+    { from: trunkPts[1], c: { x: -1.35, y: 2.15, z: 0.5, r: 1.05, sy: 0.34 } },
+    { from: trunkPts[2], c: { x: 1.5, y: 3.15, z: -0.45, r: 1.2, sy: 0.34 } },
+    { from: trunkPts[2], c: { x: -1.15, y: 3.55, z: -0.75, r: 0.95, sy: 0.36 } },
+    { from: trunkPts[3], c: { x: 1.35, y: 4.45, z: 0.65, r: 1.05, sy: 0.36 } },
+    { from: trunkPts[4], c: { x: 0.3, y: 5.55, z: 0.05, r: 1.15, sy: 0.42 } },
+    { from: trunkPts[3], c: { x: -0.85, y: 4.85, z: 0.35, r: 0.8, sy: 0.38 } },
+  ]
+  for (const [i, pad] of pads.entries()) {
+    const mid: [number, number, number] = [
+      pad.from[0] + (pad.c.x - pad.from[0]) * 0.55,
+      pad.from[1] + (pad.c.y - pad.from[1]) * 0.45,
+      pad.from[2] + (pad.c.z - pad.from[2]) * 0.55,
+    ]
+    parts.push(limb(pad.from, mid, 0.07, 0.05, bark, 20 + i * 2, 5))
+    parts.push(limb(mid, [pad.c.x, pad.c.y - 0.12, pad.c.z], 0.05, 0.028, bark, 21 + i * 2, 5))
+    // パッドは小さい塊の寄せ集めで縁を不規則に
+    parts.push(leafCluster(pad.c.x, pad.c.y, pad.c.z, pad.c.r, pad.c.r * (pad.c.sy ?? 0.35), pad.c.r * 0.85, pal, 70 + i * 9, 1))
+    for (let k = 0; k < 3; k++) {
+      const th = rand() * Math.PI * 2
+      parts.push(leafCluster(
+        pad.c.x + Math.cos(th) * pad.c.r * 0.8,
+        pad.c.y + (rand() - 0.5) * 0.22,
+        pad.c.z + Math.sin(th) * pad.c.r * 0.68,
+        pad.c.r * 0.42, pad.c.r * 0.2, pad.c.r * 0.42, pal, 75 + i * 9 + k, 0,
+      ))
+    }
+  }
+  return merge(parts)
+}
+
+function hanamizuki(): THREE.BufferGeometry {
+  // ハナミズキ: 小ぶりで、枝が横に張って層状になる。淡い色の混ざり
+  const rand = rng(707)
+  const bark: Col = [0.28, 0.23, 0.2]
+  const pal: Palette = {
+    dark: [0.08, 0.17, 0.07], base: [0.17, 0.35, 0.14], light: [0.36, 0.53, 0.21],
+    accent: [0.78, 0.68, 0.62], accentRate: 0.09,
+  }
+  const parts: THREE.BufferGeometry[] = [...planter(7)]
+  parts.push(limb([0, 0.1, 0], [0.06, 1.4, 0.02], 0.15, 0.11, bark, 2, 7))
+  parts.push(limb([0.06, 1.4, 0.02], [0.1, 2.3, 0.04], 0.11, 0.08, bark, 3, 6))
+  const clusters: ClusterSpec[] = []
+  for (let tier = 0; tier < 4; tier++) {
+    const y = 2.75 + tier * 0.62
+    const ringR = 1.45 - Math.abs(tier - 1.2) * 0.32
+    const n = 6
+    for (let i = 0; i < n; i++) {
+      const th = (i / n) * Math.PI * 2 + tier * 0.55 + rand() * 0.4
+      clusters.push({
+        x: Math.cos(th) * ringR * (0.8 + rand() * 0.3),
+        y: y + (rand() - 0.5) * 0.3,
+        z: Math.sin(th) * ringR * (0.8 + rand() * 0.3),
+        r: 0.52 + rand() * 0.3, sy: 0.62,
+      })
+    }
+  }
+  clusters.push({ x: 0.1, y: 4.95, z: 0.04, r: 0.62, sy: 0.8 })
+  branches(parts, [0.1, 2.2, 0.04], clusters.filter((_, i) => i % 4 === 0), bark, 10, 0.055)
+  parts.push(...canopy({ x: 0.05, y: 3.7, z: 0.02, r: 1.35, sy: 0.95 }, clusters, pal, 80))
+  return merge(parts)
+}
+
+/** 樹種パターン全件（TREE_SPECIES と同じ順） */
+export function buildTreeGeometries(): THREE.BufferGeometry[] {
+  return [keyaki(), icho(), sakura(), kusunoki(), platanus(), matsu(), hanamizuki()]
+}
+
+// ---------------------------------------------------------------------------
+// 植え込み（3パターン）
+// ---------------------------------------------------------------------------
+
+function hedgePlanter(seed: number): THREE.BufferGeometry[] {
+  return [
+    box(1.8, 0.4, 0.66, 0, 0.2, 0, [0.5, 0.48, 0.45], seed),
+    box(1.66, 0.06, 0.54, 0, 0.42, 0, [0.27, 0.22, 0.17], seed + 1),
+  ]
+}
+
+function hedgeTrimmed(): THREE.BufferGeometry {
+  // 刈り込んだ生垣: 角を落とした箱に凸凹と色むら
+  const pal: Palette = { dark: [0.06, 0.15, 0.06], base: [0.13, 0.3, 0.11], light: [0.27, 0.46, 0.17] }
+  const parts: THREE.BufferGeometry[] = [...hedgePlanter(11)]
+  const g = new THREE.BoxGeometry(1.72, 0.62, 0.6, 7, 3, 3)
+  const pos = g.attributes.position
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    v.set(pos.getX(i), pos.getY(i), pos.getZ(i))
+    const n = dirNoise(v.x * 1.6, v.y * 2.2, v.z * 2.6, 12)
+    // 上面と側面だけ膨らませる（底は平ら）
+    const lift = v.y > 0 ? n * 0.055 : 0
+    pos.setXYZ(i, v.x + Math.sign(v.x) * Math.abs(n) * 0.02, v.y + lift, v.z + Math.sign(v.z) * Math.abs(n) * 0.03)
+  }
+  g.translate(0, 0.74, 0)
+  g.computeVertexNormals()
+  const out = finish(g)
+  const p2 = out.attributes.position
+  const arr = new Float32Array(p2.count * 3)
+  const rand = rng(1234)
+  for (let f = 0; f < p2.count; f += 3) {
+    const shade = 1 + (rand() * 2 - 1) * 0.2
+    for (let k = 0; k < 3; k++) {
+      const i = f + k
+      const t = Math.min(1, Math.max(0, (p2.getY(i) - 0.45) / 0.65))
+      const col = t < 0.5 ? mix(pal.dark, pal.base, t * 2) : mix(pal.base, pal.light, (t - 0.5) * 2)
+      arr[i * 3] = col[0] * shade
+      arr[i * 3 + 1] = col[1] * shade
+      arr[i * 3 + 2] = col[2] * shade
+    }
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  parts.push(out)
+  return merge(parts)
+}
+
+function hedgeRound(): THREE.BufferGeometry {
+  // 丸い低木の寄せ植え
+  const rand = rng(808)
+  const pal: Palette = { dark: [0.06, 0.14, 0.06], base: [0.14, 0.31, 0.12], light: [0.3, 0.48, 0.18] }
+  const parts: THREE.BufferGeometry[] = [...hedgePlanter(12)]
+  const centers: ClusterSpec[] = [
+    { x: -0.58, y: 0.72, z: 0.02, r: 0.46 },
+    { x: -0.12, y: 0.86, z: -0.06, r: 0.54 },
+    { x: 0.38, y: 0.78, z: 0.08, r: 0.5 },
+    { x: 0.72, y: 0.66, z: -0.04, r: 0.4 },
+  ]
+  centers.forEach((c, i) => {
+    parts.push(leafCluster(c.x, c.y, c.z, c.r, c.r * 0.82, c.r * 0.9, pal, 90 + i * 7, 1))
+    for (let k = 0; k < 3; k++) {
+      const th = rand() * Math.PI * 2
+      parts.push(leafCluster(
+        c.x + Math.cos(th) * c.r * 0.75, c.y + c.r * (0.25 + rand() * 0.4), c.z + Math.sin(th) * c.r * 0.6,
+        c.r * 0.45, c.r * 0.38, c.r * 0.45, pal, 95 + i * 7 + k, 0,
+      ))
+    }
+  })
+  return merge(parts)
+}
+
+function hedgeFlower(): THREE.BufferGeometry {
+  // 花つき低木（サツキ風）: 濃い緑に薄桃・白の花が混ざる
+  const rand = rng(909)
+  const pal: Palette = {
+    dark: [0.05, 0.13, 0.06], base: [0.12, 0.28, 0.11], light: [0.25, 0.43, 0.16],
+    accent: [0.8, 0.52, 0.58], accentRate: 0.16,
+  }
+  const parts: THREE.BufferGeometry[] = [...hedgePlanter(13)]
+  const centers: ClusterSpec[] = [
+    { x: -0.52, y: 0.7, z: 0, r: 0.5 },
+    { x: 0.02, y: 0.82, z: 0.04, r: 0.56 },
+    { x: 0.56, y: 0.68, z: -0.03, r: 0.47 },
+  ]
+  centers.forEach((c, i) => {
+    parts.push(leafCluster(c.x, c.y, c.z, c.r, c.r * 0.8, c.r * 0.9, pal, 110 + i * 7, 1))
+    for (let k = 0; k < 4; k++) {
+      const th = rand() * Math.PI * 2
+      parts.push(leafCluster(
+        c.x + Math.cos(th) * c.r * 0.8, c.y + c.r * (0.1 + rand() * 0.55), c.z + Math.sin(th) * c.r * 0.65,
+        c.r * 0.34, c.r * 0.28, c.r * 0.34, pal, 115 + i * 7 + k, 0,
+      ))
+    }
+  })
+  return merge(parts)
+}
+
+/** 植え込みパターン全件（HEDGE_KINDS と同じ順） */
+export function buildHedgeGeometries(): THREE.BufferGeometry[] {
+  return [hedgeTrimmed(), hedgeRound(), hedgeFlower()]
+}
+
+/** 重みつき抽選（u は 0〜1 の決定的乱数） */
+export function pickTreeSpecies(u: number): number {
+  const total = TREE_SPECIES.reduce((s, t) => s + t.weight, 0)
+  let acc = 0
+  for (let i = 0; i < TREE_SPECIES.length; i++) {
+    acc += TREE_SPECIES[i].weight / total
+    if (u < acc) return i
+  }
+  return TREE_SPECIES.length - 1
+}
