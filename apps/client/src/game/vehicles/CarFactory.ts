@@ -593,6 +593,45 @@ function frontSurface(pts: Pt[], y: number, bevel: number): { x: number; nx: num
   return best
 }
 
+/** 横から見た形の、高さ y での後ろの面（後ろの端からの x。bevel ぶん外へふくらんだ面） */
+function rearSurfaceX(pts: Pt[], y: number, bevel: number): number {
+  let best = Infinity
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    if ((a[1] - y) * (b[1] - y) > 0 || a[1] === b[1]) continue
+    const x = a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0])
+    if (x >= best) continue
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const len = Math.hypot(dx, dy)
+    let nx = dy / len
+    let ny = -dx / len
+    if (nx > 0) {
+      nx = -nx
+      ny = -ny
+    }
+    best = x + nx * bevel - (ny * bevel * dx) / dy
+  }
+  return best
+}
+
+/** 2点を結ぶ細い棒（ドアの合わせ目・ゴムパッキンなど）。w = 幅、h = 厚み（面から出る高さ） */
+function seamBar(a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, up: THREE.Vector3): THREE.BufferGeometry {
+  const dir = new THREE.Vector3().subVectors(b, a)
+  const len = dir.length()
+  dir.normalize()
+  // up（面の外向き）と dir に直交する向きを幅の向きにする
+  const n = new THREE.Vector3().crossVectors(dir, new THREE.Vector3().crossVectors(up, dir)).normalize()
+  // 右手系の向き（左手系にすると面の表裏が逆になって、外から見えなくなる）
+  const across = new THREE.Vector3().crossVectors(dir, n)
+  const g = new THREE.BoxGeometry(len, h, w)
+  const m = new THREE.Matrix4().makeBasis(dir, n, across)
+  g.applyMatrix4(m)
+  g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+  return g
+}
+
 /** MOB の車種番号から作る */
 export function buildCar(typeIndex: number): CarGeometry {
   return buildCarModel(VEHICLE_TYPES[typeIndex].name)
@@ -628,6 +667,11 @@ function createCar(name: ModelName): CarGeometry {
   /** 後ろのガラスの形と厚み（ワゴンのテールランプをこの面に沿わせる） */
   let rearGlassPts: Pt[] = []
   let rearGlassDepth = 0
+  /** Bピラーの位置（後ろの端から） */
+  let bPillarX = NaN
+  /** 前のガラスの形と厚み（ワゴンの Aピラーをこの角に沿わせる） */
+  let frontGlassPts: Pt[] = []
+  let frontGlassDepth = 0
   for (const part of p.parts) {
     if (part.color === GLASS && rearShare > 0) {
       let x0 = Infinity, x1 = -Infinity
@@ -636,6 +680,7 @@ function createCar(name: ModelName): CarGeometry {
         x1 = Math.max(x1, x)
       }
       const split = x0 + (x1 - x0) * rearShare
+      bPillarX = split
       const depth = W * part.width - 0.08
       const rear = clipX(part.pts, split, true)
       const front = clipX(part.pts, split, false)
@@ -643,6 +688,10 @@ function createCar(name: ModelName): CarGeometry {
       if (rear.length >= 3) {
         rearGlassPts = rear
         rearGlassDepth = depth
+      }
+      if (front.length >= 3) {
+        frontGlassPts = front
+        frontGlassDepth = depth
       }
       if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L, 0.16, bevel), GLASS))
       // Bピラー（前と後ろのガラスの境目）
@@ -739,7 +788,7 @@ function createCar(name: ModelName): CarGeometry {
       if (wagon) {
         // スライドドアのレール（後ろ寄りの横線）とサイドスカート
         const rail = new THREE.BoxGeometry(0.85, 0.03, 0.016)
-        rail.translate(0.55 - L / 2, 0.68, side * (W / 2 + 0.004))
+        rail.translate(0.55 - L / 2, 0.68, side * (sideZ + 0.004))
         parts.push(colorize(rail, DARK))
         const skirt = new THREE.BoxGeometry(1.55, 0.13, 0.03)
         skirt.translate(1.75 - L / 2, 0.2, side * (W / 2 - 0.04))
@@ -748,14 +797,100 @@ function createCar(name: ModelName): CarGeometry {
         const cpillar = new THREE.BoxGeometry(0.09, 0.62, 0.03)
         cpillar.translate(0.62 - L / 2, 1.36, side * (W / 2 - 0.06))
         parts.push(colorize(cpillar, DARK))
+        // ドアの合わせ目（横の面に細い線）。前のドア（前輪のアーチのすぐ後ろ〜Bピラー）と、
+        // その後ろのスライドドア（Bピラー〜後ろのレールの始まり）。下の端は車体の下の黒い帯のすぐ上
+        const z = side * (sideZ + 0.002)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number) => new THREE.Vector3(x - L / 2, y, z)
+        const seam = (pts: [number, number][]) => {
+          for (let i = 0; i + 1 < pts.length; i++) parts.push(colorize(seamBar(P(...pts[i]), P(...pts[i + 1]), 0.012, 0.006, out), DARK))
+        }
+        const doorBottom = 0.48
+        const top = beltY - 0.02
+        const frontArchRear = p.wheels[p.wheels.length - 1] - p.wheelR * ARCH_SCALE(name) - 0.06
+        // 前のドア: 前の端はアーチの後ろから、窓の前の下の角へ斜めに上がる
+        seam([[frontArchRear, doorBottom], [frontArchRear + 0.04, 0.72], [glassMaxX - 0.2, top]])
+        seam([[bPillarX + 0.03, doorBottom], [bPillarX + 0.03, top]])
+        seam([[bPillarX + 0.03, doorBottom], [frontArchRear, doorBottom]])
+        // スライドドア
+        const slideRear = 0.55 + 0.43
+        seam([[bPillarX - 0.03, doorBottom], [bPillarX - 0.03, top]])
+        seam([[slideRear, doorBottom], [slideRear, top]])
+        seam([[slideRear, doorBottom], [bPillarX - 0.03, doorBottom]])
       }
       const crease = new THREE.BoxGeometry(L * 0.72, 0.025, 0.014)
-      crease.translate(0, beltY - 0.22, side * (W / 2 + 0.004))
+      crease.translate(0, beltY - 0.22, side * (sideZ + 0.004))
       parts.push(colorize(crease, DARK))
       for (const hx of [glassMinX + 0.55, glassMaxX - 0.75]) {
         const handle = new THREE.BoxGeometry(0.2, 0.035, 0.02)
-        handle.translate(hx - L / 2, beltY - 0.1, side * (W / 2 + 0.006))
+        handle.translate(hx - L / 2, beltY - 0.1, side * (sideZ + 0.006))
         parts.push(colorize(handle, DARK))
+      }
+    }
+    if (wagon) {
+      // テールゲートの合わせ目: 後ろの面の、左右のテールランプの内側の縦線と、バンパーの上の横線。
+      // 後ろの面は上ほど少し前に傾いているので、面に沿って細かく折って描く
+      const body = p.parts[0].pts
+      const gateZ = W / 2 - 0.18
+      const gateBottom = 0.48
+      const gateTop = Math.min(...rearGlassPts.map(([, y]) => y)) + 0.01
+      const back = new THREE.Vector3(-1, 0, 0)
+      const R = (y: number, z: number) => new THREE.Vector3(rearSurfaceX(body, y, bevel) - L / 2 - 0.002, y, z)
+      for (const side of [-1, 1]) {
+        const N = 6
+        for (let i = 0; i < N; i++) {
+          const ya = gateBottom + ((gateTop - gateBottom) * i) / N
+          const yb = gateBottom + ((gateTop - gateBottom) * (i + 1)) / N
+          parts.push(colorize(seamBar(R(ya, side * gateZ), R(yb, side * gateZ), 0.012, 0.006, back), DARK))
+        }
+      }
+      parts.push(colorize(seamBar(R(gateBottom, -gateZ), R(gateBottom, gateZ), 0.012, 0.006, back), DARK))
+      // Aピラー: フロントガラスと横の窓の境目の角に沿った、透けない黒い柱。
+      // 前のガラスの外周のうち前を向いた辺（フロントガラスの左右の端）を、角の丸みの真ん中あたりでなぞる
+      if (frontGlassPts.length) {
+        const g = frontGlassPts
+        const ys = g.map(([, y]) => y)
+        const gy0 = Math.min(...ys)
+        const gy1 = Math.max(...ys)
+        const half = frontGlassDepth / 2
+        const k = 0.72 // 角の丸み（半径 bevel）の 45° の位置
+        for (let i = 0; i < g.length; i++) {
+          const a = g[i]
+          const b = g[(i + 1) % g.length]
+          if (Math.min(a[0], b[0]) < bPillarX + 0.2) continue
+          const dx = b[0] - a[0]
+          const dy = b[1] - a[1]
+          const len = Math.hypot(dx, dy)
+          let nx = dy / len
+          let ny = -dx / len
+          if (nx < 0) {
+            nx = -nx
+            ny = -ny
+          }
+          if (nx < 0.3) continue // 前を向いた辺だけ
+          for (const side of [-1, 1]) {
+            const C = (q: Pt) => {
+              const sc = taperScale(q[1], gy0, gy1, 0.16)
+              return new THREE.Vector3(q[0] - L / 2 + nx * bevel * k + nx * 0.006, q[1] + ny * bevel * k + ny * 0.006, side * (half + bevel * k + 0.006) * sc)
+            }
+            const out = new THREE.Vector3(nx, ny, side).normalize()
+            parts.push(colorize(seamBar(C(a), C(b), 0.075, 0.02, out), ARCH))
+          }
+        }
+      }
+      // 屋根のゴムモール: 左右の端から屋根の幅の 10% の位置を、前から後ろまで（太さ 1cm の黒い線）
+      const roof = p.parts[2]
+      const rx0 = Math.min(...roof.pts.filter(([, y]) => y > 1.7).map(([x]) => x)) + 0.03
+      const rx1 = Math.max(...roof.pts.filter(([, y]) => y > 1.7).map(([x]) => x)) - 0.03
+      const roofY = Math.max(...roof.pts.map(([, y]) => y))
+      const roofDepth = W * roof.width - 0.08
+      const roofHalf = (roofDepth / 2 + bevel) * (1 - 0.12) // 屋根は上ほど 12% 絞っている
+      const up = new THREE.Vector3(0, 1, 0)
+      for (const side of [-1, 1]) {
+        const z = side * roofHalf * 0.8
+        const a = new THREE.Vector3(rx0 - L / 2, roofY + bevel + 0.003, z)
+        const b = new THREE.Vector3(rx1 - L / 2, roofY + bevel + 0.003, z)
+        parts.push(colorize(seamBar(a, b, 0.01, 0.006, up), ARCH))
       }
     }
     // フロントグリルと下部インテーク、マフラー

@@ -135,7 +135,8 @@ export class PlayerCar {
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 横に広く、手前を強く照らす配光（日本のロービームらしく）
     const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
-    head.position.set(this.geo.length / 2 - 0.1, this.geo.leans ? 1.0 : 0.8, 0)
+    // 光の出どころは車体の前の面より少し前（車体の中に置くと、グリルの隙間などの部品をすぐ近くから照らして白く光ってしまう）
+    head.position.set(this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14), this.geo.leans ? 1.0 : 0.8, 0)
     head.target.position.set(24, -1.1, 0)
     this.object.add(head, head.target)
     this.headlight = head
@@ -161,7 +162,7 @@ export class PlayerCar {
     this.rearGlass.geometry = this.geo.rearGlass
     this.heads.geometry = this.geo.heads
     this.fog.geometry = this.geo.fog
-    this.headlight.position.x = this.geo.length / 2 - 0.1
+    this.headlight.position.x = this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14)
     this.headlight.position.y = this.geo.leans ? 1.0 : 0.8
     this.roll = 0
     this.setPlate(this.plate)
