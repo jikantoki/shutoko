@@ -932,7 +932,7 @@ export class Game {
   private onPointerDown = (e: PointerEvent): void => {
     if (this.dragId !== -1) return
     this.dragId = e.pointerId
-    this.dragSign = e.pointerType === 'mouse' ? -1 : 1
+    this.dragSign = -1 // マウスもタッチも、ドラッグした向きに視点が向く
     this.dragX = e.clientX
     this.dragY = e.clientY
   }
@@ -944,7 +944,7 @@ export class Game {
     this.dragX = e.clientX
     this.dragY = e.clientY
     this.camYaw -= dx * 0.006 * this.dragSign
-    // タッチ: 上にドラッグすると上から見下ろす。マウス: 下にドラッグすると上から見下ろす
+    // 下にドラッグすると上から見下ろす（マウス・タッチ共通）
     this.camPitch = Math.min(0.9, Math.max(-0.25, this.camPitch - dy * 0.004 * this.dragSign))
     this.lastDragAt = this.time
   }
