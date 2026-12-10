@@ -275,6 +275,7 @@ function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
     const g0 = src.clone()
     const g = g0.index ? g0.toNonIndexed() : g0
     g.deleteAttribute('uv')
+    g.deleteAttribute('smoke') // ライトだけにある「スモークテールか」の印（駐車車両は使わない）
     if (!g.attributes.color) paint(g, [0.1, 0.1, 0.11])
     parts.push(g)
   }

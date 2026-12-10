@@ -195,30 +195,119 @@ const WHEEL_LIFT = 0.035
 
 /**
  * 下辺にタイヤハウスのアーチを切り抜く。
- * プロファイルの下辺（最初の辺）に沿って、タイヤの位置で円弧状にえぐる。
+ * 外周のうちタイヤの円の中に入る部分を、円の上側の弧に置き換える（円は下辺から入って、どこから出てもよい。
+ * タイヤが前後の端に近くて、アーチが下辺の先の斜めの辺や前の面にかかる形でも切れる）。
+ * 細い帯（サイドスカートなど）は、弧が帯の上の辺を突き抜けないように上の辺の少し下で止める
+ * （突き抜けると形が自分自身と交差して、三角形に分けたときにタイヤの外側が帯の色で埋まってしまう）。
  */
-function cutArches(pts: Pt[], wheels: number[], wheelR: number, archScale = 1.24): Pt[] {
+function cutArches(pts: Pt[], wheels: number[], wheelR: number, archScale = 1.24): Pt[][] {
   const [a, b] = pts
-  if (!a || !b || Math.abs(a[1] - b[1]) > 0.06 || b[0] - a[0] < 1.2) return pts
+  if (!a || !b || Math.abs(a[1] - b[1]) > 0.06 || b[0] - a[0] < 1.2) return [pts]
   const y0 = Math.min(a[1], b[1])
   const cy = wheelR + WHEEL_LIFT
   const archR = wheelR * archScale
-  if (y0 > cy + archR * 0.55) return pts
-  const out: Pt[] = [a]
-  for (const wx of [...wheels].sort((x, y) => x - y)) {
-    const dy = y0 - cy
-    const half = Math.sqrt(Math.max(archR * archR - dy * dy, 0.01))
-    if (wx - half <= a[0] + 0.05 || wx + half >= b[0] - 0.05) continue
-    out.push([wx - half, y0])
-    const SEG = 14
-    for (let i = 1; i < SEG; i++) {
-      const x = wx - half + (2 * half * i) / SEG
-      const y = cy + Math.sqrt(Math.max(archR * archR - (x - wx) * (x - wx), 0))
-      out.push([x, y])
-    }
-    out.push([wx + half, y0])
+  if (y0 > cy + archR * 0.55) return [pts]
+  let area = 0
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    const q = pts[(i + 1) % pts.length]
+    area += p[0] * q[1] - q[0] * p[1]
   }
-  out.push(...pts.slice(1))
+  let poly = pts
+  // 弧が帯の上の辺で止まった範囲（そこは帯を切り離す。細い切れ端を残すと、角の丸みでふくらんでタイヤの前を横切るため）
+  const cuts: [number, number][] = []
+  for (const wx of [...wheels].sort((x, y) => x - y)) poly = cutCircle(poly, wx, cy, archR, y0, area > 0, cuts)
+  if (cuts.length === 0) return [poly]
+  const pieces: Pt[][] = []
+  let from = -Infinity
+  for (const [x1, x2] of [...cuts, [Infinity, Infinity] as [number, number]]) {
+    let piece = poly
+    if (from > -Infinity) piece = clipX(piece, from, false)
+    if (x1 < Infinity && piece.length >= 3) piece = clipX(piece, x1, true)
+    if (piece.length >= 3) pieces.push(piece)
+    from = x2
+  }
+  return pieces
+}
+
+function cutCircle(poly: Pt[], cx: number, cy: number, R: number, y0: number, ccw: boolean, cuts: [number, number][]): Pt[] {
+  const inCircle = (p: Pt) => (p[0] - cx) ** 2 + (p[1] - cy) ** 2 < R * R
+  const start = poly.findIndex((p) => !inCircle(p))
+  if (start < 0) return poly
+  const n = poly.length
+  // 縦の線 x で、下辺のすぐ上の点を含む区間の上の端（細い帯なら帯の上の辺）
+  const topAt = (x: number): number => {
+    const ys: number[] = []
+    for (let i = 0; i < n; i++) {
+      const p = poly[i]
+      const q = poly[(i + 1) % n]
+      if ((p[0] - x) * (q[0] - x) > 0 || p[0] === q[0]) continue
+      ys.push(p[1] + ((x - p[0]) / (q[0] - p[0])) * (q[1] - p[1]))
+    }
+    ys.sort((u, v) => u - v)
+    for (let k = 0; k + 1 < ys.length; k += 2) if (ys[k] <= y0 + 0.005 && y0 + 0.005 <= ys[k + 1]) return ys[k + 1]
+    return Infinity
+  }
+  const out: Pt[] = []
+  let inside = false
+  let cutting = false
+  let entry: Pt = [0, 0]
+  for (let k = 0; k < n; k++) {
+    const p = poly[(start + k) % n]
+    const q = poly[(start + k + 1) % n]
+    if (!cutting) out.push(p)
+    // p → q と円の交点（進む順）
+    const dx = q[0] - p[0]
+    const dy = q[1] - p[1]
+    const fx = p[0] - cx
+    const fy = p[1] - cy
+    const A = dx * dx + dy * dy
+    const B = 2 * (fx * dx + fy * dy)
+    const C = fx * fx + fy * fy - R * R
+    const disc = B * B - 4 * A * C
+    if (disc <= 1e-12 || A < 1e-12) continue
+    const sq = Math.sqrt(disc)
+    for (const t of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) {
+      if (t <= 1e-9 || t >= 1 - 1e-9) continue
+      const pt: Pt = [p[0] + dx * t, p[1] + dy * t]
+      if (!inside) {
+        inside = true
+        // 円の左側（タイヤの後ろ）から入ったときだけ切る。右側から入るのは帯の上の辺を戻ってくるところ
+        if (pt[0] < cx) {
+          cutting = true
+          entry = pt
+          out.push(pt)
+        }
+      } else {
+        inside = false
+        if (cutting) {
+          // 入った点から出た点まで、円の上側を回る弧
+          const te = Math.atan2(entry[1] - cy, entry[0] - cx)
+          let tx = Math.atan2(pt[1] - cy, pt[0] - cx)
+          if (ccw) {
+            if (tx >= te) tx -= Math.PI * 2
+          } else if (tx <= te) tx += Math.PI * 2
+          const seg = Math.max(2, Math.ceil(Math.abs(tx - te) / (Math.PI / 14)))
+          let c0 = Infinity
+          let c1 = -Infinity
+          for (let i = 1; i < seg; i++) {
+            const th = te + ((tx - te) * i) / seg
+            const x = cx + R * Math.cos(th)
+            const y = cy + R * Math.sin(th)
+            const top = topAt(x) - 0.01
+            if (y > top) {
+              c0 = Math.min(c0, x)
+              c1 = Math.max(c1, x)
+            }
+            out.push([x, Math.min(y, top)])
+          }
+          if (c0 < c1) cuts.push([c0, c1])
+          out.push(pt)
+          cutting = false
+        }
+      }
+    }
+  }
   return out
 }
 
@@ -246,14 +335,21 @@ function archTub(cx: number, cy: number, r: number, halfWidth: number): THREE.Bu
   return g
 }
 
-function extrude(pts: Pt[], depth: number, L: number, taper = 0, bevel = 0.04): THREE.BufferGeometry {
+/** 上に行くほど幅を絞る割合（extrude の taper と同じ式）。y0〜y1 は形の高さの範囲 */
+function taperScale(y: number, y0: number, y1: number, taper: number): number {
+  const t = Math.min(1, Math.max(0, (y - y0) / Math.max(y1 - y0, 0.01)))
+  return 1 - taper * t * t * (3 - 2 * t)
+}
+
+function extrude(pts: Pt[], depth: number, L: number, taper = 0, bevel = 0.04, steps = 1, bevelSegments = bevel > 0.05 ? 3 : 1): THREE.BufferGeometry {
   const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x - L / 2, y)))
   const g = new THREE.ExtrudeGeometry(shape, {
     depth,
+    steps,
     bevelEnabled: true,
     bevelThickness: bevel,
     bevelSize: bevel,
-    bevelSegments: bevel > 0.05 ? 3 : 1,
+    bevelSegments,
     curveSegments: 2,
   })
   g.translate(0, 0, -depth / 2)
@@ -264,13 +360,124 @@ function extrude(pts: Pt[], depth: number, L: number, taper = 0, bevel = 0.04): 
     const y1 = Math.max(...ys)
     const pos = g.attributes.position
     for (let i = 0; i < pos.count; i++) {
-      const t = Math.min(1, Math.max(0, (pos.getY(i) - y0) / Math.max(y1 - y0, 0.01)))
-      pos.setZ(i, pos.getZ(i) * (1 - taper * t * t * (3 - 2 * t)))
+      pos.setZ(i, pos.getZ(i) * taperScale(pos.getY(i), y0, y1, taper))
     }
     pos.needsUpdate = true
     g.computeVertexNormals()
   }
   return g
+}
+
+/** 多角形の外周と横線 y の交点のうち、いちばん後ろ（x が小さい）の x */
+function rearXAt(pts: Pt[], y: number): number {
+  let best = Infinity
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    if ((a[1] - y) * (b[1] - y) > 0 || a[1] === b[1]) continue
+    best = Math.min(best, a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0]))
+  }
+  return best
+}
+
+/** 三角形（3D の点の並び）を、高さ y0〜y1 の範囲に切り取る */
+function clipPolyY(poly: THREE.Vector3[], y: number, keepAbove: boolean): THREE.Vector3[] {
+  const out: THREE.Vector3[] = []
+  const inside = (p: THREE.Vector3) => (keepAbove ? p.y >= y : p.y <= y)
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    if (inside(a)) out.push(a)
+    if (inside(a) !== inside(b)) out.push(a.clone().lerp(b, (y - a.y) / (b.y - a.y)))
+  }
+  return out
+}
+
+/**
+ * ボディの表面に貼る薄い皮（テールランプなどを、ボディの面にぴったり沿わせて描く）。
+ * extrude で作った形（pts・depth・taper・bevel が同じ）を lift だけ大きくして、
+ * 後ろの面（と角の丸み、corner なら横の面の後ろ寄り reach m まで）の高さ y0〜y1 の部分だけを残す。
+ * corner: 左右の角（後ろの面の外側 width m ＋角の丸み＋横の面）/ そうでなければ真ん中の幅 width m の後ろの面だけ
+ */
+function rearSkin(
+  pts: Pt[], depth: number, L: number, taper: number, bevel: number, lift: number,
+  r: { y0: number; y1: number; corner: boolean; width: number; reach: number },
+): THREE.BufferGeometry {
+  const segs = bevel > 0.05 ? 3 : 1
+  const g = extrude(pts, depth, L, taper, bevel + lift, Math.ceil(depth / 0.02), segs)
+  const ys = pts.map(([, y]) => y)
+  const ty0 = Math.min(...ys)
+  const ty1 = Math.max(...ys)
+  const halfCap = depth / 2 + bevel + lift
+  const pos = g.attributes.position
+  const out: number[] = []
+  const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => out.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z)
+  const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3()
+  const n = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i += 3) {
+    va.fromBufferAttribute(pos, i)
+    vb.fromBufferAttribute(pos, i + 1)
+    vc.fromBufferAttribute(pos, i + 2)
+    n.crossVectors(e1.subVectors(vb, va), e2.subVectors(vc, va)).normalize()
+    if (Math.abs(n.z) > 0.985) continue // 横の面（下で別に作る）
+    const cy = (va.y + vb.y + vc.y) / 3
+    const cx = (va.x + vb.x + vc.x) / 3 + L / 2
+    if (cx > rearXAt(pts, Math.min(Math.max(cy, ty0 + 0.001), ty1 - 0.001)) + 0.005) continue // 後ろの面と角の丸み以外
+    const zu = Math.abs((va.z + vb.z + vc.z) / 3) / taperScale(cy, ty0, ty1, taper)
+    if (r.corner ? zu < halfCap - lift - r.width : zu > r.width / 2) continue
+    let poly = clipPolyY([va.clone(), vb.clone(), vc.clone()], r.y0, true)
+    poly = poly.length ? clipPolyY(poly, r.y1, false) : poly
+    for (let k = 1; k + 1 < poly.length; k++) tri(poly[0], poly[k], poly[k + 1])
+  }
+  if (r.corner) {
+    // 横の面（ボディの横の面と同じ三角形分割で z を求め、細かい格子で貼る）
+    let cap = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y))).extractPoints(2).shape
+    if (!THREE.ShapeUtils.isClockWise(cap)) cap = cap.reverse()
+    const faces = THREE.ShapeUtils.triangulateShape(cap, [])
+    const capS = (x: number, y: number): number => {
+      for (const [ia, ib, ic] of faces) {
+        const A = cap[ia], B = cap[ib], C = cap[ic]
+        const d = (B.y - C.y) * (A.x - C.x) + (C.x - B.x) * (A.y - C.y)
+        if (Math.abs(d) < 1e-12) continue
+        const wa = ((B.y - C.y) * (x - C.x) + (C.x - B.x) * (y - C.y)) / d
+        const wb = ((C.y - A.y) * (x - C.x) + (A.x - C.x) * (y - C.y)) / d
+        const wc = 1 - wa - wb
+        if (wa < -1e-6 || wb < -1e-6 || wc < -1e-6) continue
+        return wa * taperScale(A.y, ty0, ty1, taper) + wb * taperScale(B.y, ty0, ty1, taper) + wc * taperScale(C.y, ty0, ty1, taper)
+      }
+      return taperScale(y, ty0, ty1, taper)
+    }
+    const NX = 4, NY = 14
+    const grid: THREE.Vector3[][] = []
+    for (let j = 0; j <= NY; j++) {
+      const y = r.y0 + ((r.y1 - r.y0) * j) / NY
+      const x0 = rearXAt(pts, y) + 0.002
+      const row: THREE.Vector3[] = []
+      for (let k = 0; k <= NX; k++) {
+        const x = x0 + (r.reach * k) / NX
+        row.push(new THREE.Vector3(x - L / 2, y, halfCap * capS(x, y)))
+      }
+      grid.push(row)
+    }
+    for (const side of [1, -1]) {
+      const P = (j: number, k: number) => { const v = grid[j][k].clone(); v.z *= side; return v }
+      for (let j = 0; j < NY; j++) {
+        for (let k = 0; k < NX; k++) {
+          if (side > 0) {
+            tri(P(j, k), P(j, k + 1), P(j + 1, k + 1))
+            tri(P(j, k), P(j + 1, k + 1), P(j + 1, k))
+          } else {
+            tri(P(j, k), P(j + 1, k + 1), P(j, k + 1))
+            tri(P(j, k), P(j + 1, k), P(j + 1, k + 1))
+          }
+        }
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(out, 3))
+  geo.computeVertexNormals()
+  return geo
 }
 
 export interface CarGeometry {
@@ -341,9 +548,49 @@ function clipX(pts: Pt[], split: number, rear: boolean): Pt[] {
 }
 const TAIL = new THREE.Color(0.95, 0.008, 0.006)
 /** スモークテール（不点灯時はほぼ黒でガラスに溶け込み、ブレーキで赤く光る） */
-const TAIL_SMOKE = new THREE.Color(0.42, 0.012, 0.01)
+const TAIL_SMOKE = new THREE.Color(0.55, 0.014, 0.012)
 const PLATE = new THREE.Color(0.85, 0.85, 0.8)
 const REVERSE = new THREE.Color(2.2, 2.2, 2.1)
+
+/** ライトの形に、スモークテールかどうか（1 = スモーク）を付ける。ライトの材質が不点灯時の暗さを変える */
+function smokeAttr(g: THREE.BufferGeometry, smoke: boolean): THREE.BufferGeometry {
+  g.setAttribute('smoke', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(smoke ? 1 : 0), 1))
+  return g
+}
+
+/** タイヤハウスのアーチの半径（タイヤの半径の何倍か） */
+const ARCH_SCALE = (name: ModelName) => (name === 'kei-wagon' ? 1.32 : 1.24)
+
+/** ワゴンのヘッドライト（片側2灯）の高さ・車の端からの距離・半径 */
+const WAGON_HEAD = { y: 0.83, z1: 0.2, z2: 0.38, r: 0.055 }
+
+/**
+ * 横から見た形の、高さ y での鼻先の面（後ろの端からの x、外向きの法線、傾き）。
+ * extrude の bevel ぶん外へふくらんだ面を返す。
+ */
+function frontSurface(pts: Pt[], y: number, bevel: number): { x: number; nx: number; ny: number; angle: number } {
+  let best = { x: -Infinity, nx: 1, ny: 0, angle: 0 }
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    if ((a[1] - y) * (b[1] - y) > 0 || a[1] === b[1]) continue
+    const x = a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0])
+    if (x <= best.x) continue
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const len = Math.hypot(dx, dy)
+    let nx = dy / len
+    let ny = -dx / len
+    if (nx < 0) {
+      nx = -nx
+      ny = -ny
+    }
+    // ふくらませた線（元の辺を法線方向に bevel ずらした線）の、高さ y での x
+    const sx = x + nx * bevel - (ny * bevel * dx) / dy
+    best = { x: sx, nx, ny, angle: Math.atan2(ny, nx) }
+  }
+  return best
+}
 
 /** MOB の車種番号から作る */
 export function buildCar(typeIndex: number): CarGeometry {
@@ -377,6 +624,9 @@ function createCar(name: ModelName): CarGeometry {
   const wagon = name === 'kei-wagon' // 軽スーパーハイトワゴン（パレットSW風）
   const bevel = round ? 0.09 : wagon ? 0.07 : 0.04
   const rearShare = name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
+  /** 後ろのガラスの形と厚み（ワゴンのテールランプをこの面に沿わせる） */
+  let rearGlassPts: Pt[] = []
+  let rearGlassDepth = 0
   for (const part of p.parts) {
     if (part.color === GLASS && rearShare > 0) {
       let x0 = Infinity, x1 = -Infinity
@@ -389,6 +639,10 @@ function createCar(name: ModelName): CarGeometry {
       const rear = clipX(part.pts, split, true)
       const front = clipX(part.pts, split, false)
       if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L, 0.16, bevel), GLASS))
+      if (rear.length >= 3) {
+        rearGlassPts = rear
+        rearGlassDepth = depth
+      }
       if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L, 0.16, bevel), GLASS))
       // Bピラー（前と後ろのガラスの境目）
       const ys = part.pts.map(([, y]) => y)
@@ -405,20 +659,20 @@ function createCar(name: ModelName): CarGeometry {
     const minY = Math.min(...part.pts.map(([, y]) => y))
     const taper = part.color === GLASS ? 0.16 : part.width < 0.9 && minY > 0.8 ? 0.12 : 0
     // 下部のボディはタイヤハウスを切り抜いて、タイヤとホイールが全部見えるようにする
-    const pts =
+    const pieces =
       part.color !== GLASS && part.width >= 0.9 && minY < p.wheelR + 0.3
-        ? cutArches(part.pts, p.wheels, p.wheelR, wagon ? 1.55 : 1.24)
-        : part.pts
-    const g = colorize(extrude(pts, W * part.width - 0.08, L, taper, bevel), part.color)
-    if (part.color === GLASS) {
-      glassParts.push(g)
-      for (const [x, y] of part.pts) {
-        beltY = Math.min(beltY, y)
-        glassMinX = Math.min(glassMinX, x)
-        glassMaxX = Math.max(glassMaxX, x)
-      }
-    } else {
-      parts.push(g)
+        ? cutArches(part.pts, p.wheels, p.wheelR, ARCH_SCALE(name))
+        : [part.pts]
+    if (part.color !== GLASS) {
+      for (const pc of pieces) parts.push(colorize(extrude(pc, W * part.width - 0.08, L, taper, bevel), part.color))
+      continue
+    }
+    // ガラス（バス・トラックなど、前後に分けない車種）
+    glassParts.push(colorize(extrude(part.pts, W * part.width - 0.08, L, taper, bevel), part.color))
+    for (const [x, y] of part.pts) {
+      beltY = Math.min(beltY, y)
+      glassMinX = Math.min(glassMinX, x)
+      glassMaxX = Math.max(glassMaxX, x)
     }
   }
   // 車内（ガラスが透けたときに見える座席とダッシュボード）
@@ -439,12 +693,11 @@ function createCar(name: ModelName): CarGeometry {
   const ARCH = new THREE.Color(0.012, 0.012, 0.014)
   const HUB = new THREE.Color(0.55, 0.56, 0.58) // マフラー用
   for (const wx of p.wheels) {
-    // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）。
-    // ワゴンはホイールが覆われて見えなくなるので付けない
-    if (wagon) continue
-    parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, p.wheelR * 1.24, W / 2 - 0.16), ARCH))
+    // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）。半径は切り抜いたアーチと同じ
+    const archR = p.wheelR * ARCH_SCALE(name)
+    parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, archR, W / 2 - 0.16), ARCH))
     for (const side of [-1, 1]) {
-      const wall = new THREE.CircleGeometry(p.wheelR * 1.24, 28)
+      const wall = new THREE.CircleGeometry(archR, 28)
       if (side < 0) wall.rotateY(Math.PI)
       wall.translate(wx - L / 2, p.wheelR + WHEEL_LIFT, side * (W / 2 - 0.31))
       parts.push(colorize(wall, ARCH))
@@ -561,10 +814,22 @@ function createCar(name: ModelName): CarGeometry {
   // ヘッドライトのハウジング（レンズの奥の暗がり）
   for (const side of [-1, 1]) {
     if (wagon) {
-      // ヘッドライトアッシー（黒い四角いパネル）。左右のライト部分だけを覆い、
-      // 真ん中のメッキバーとは被らない。レンズはこの前に置く
-      const housing = new THREE.BoxGeometry(0.06, 0.17, 0.36)
-      housing.translate(L / 2 - 0.02, p.lightY + 0.01, side * (W / 2 - 0.29))
+      // ヘッドライトアッシー: 2灯のレンズをひとまわり大きく囲む角の丸い黒いパネル。
+      // 鼻先の傾いた面に沿わせて置く（レンズはこの前に、同じ傾きで置く）
+      const f = frontSurface(p.parts[0].pts, WAGON_HEAD.y, bevel)
+      const hl = (WAGON_HEAD.z2 - WAGON_HEAD.z1) / 2 + WAGON_HEAD.r + 0.022
+      const rr = WAGON_HEAD.r + 0.022
+      const shape = new THREE.Shape()
+      shape.moveTo(-hl + rr, -rr)
+      shape.lineTo(hl - rr, -rr)
+      shape.absarc(hl - rr, 0, rr, -Math.PI / 2, Math.PI / 2, false)
+      shape.lineTo(-hl + rr, rr)
+      shape.absarc(-hl + rr, 0, rr, Math.PI / 2, (Math.PI * 3) / 2, false)
+      const housing = new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: false, curveSegments: 10 })
+      housing.translate(0, 0, -0.015)
+      housing.rotateY(Math.PI / 2)
+      housing.rotateZ(f.angle)
+      housing.translate(f.x - L / 2 + f.nx * 0.006, WAGON_HEAD.y + f.ny * 0.006, side * (W / 2 - (WAGON_HEAD.z1 + WAGON_HEAD.z2) / 2))
       parts.push(colorize(housing, ARCH))
     } else if (round) {
       const housing = new THREE.CylinderGeometry(0.155, 0.155, 0.06, 22)
@@ -588,21 +853,22 @@ function createCar(name: ModelName): CarGeometry {
     const b = new THREE.BoxGeometry(sx, sy, sz)
     b.translate(x, y, z)
     b.deleteAttribute('uv')
-    lights.push(colorize(b, c))
+    lights.push(smokeAttr(colorize(b, c), c === TAIL_SMOKE))
   }
-  /** 丸いライト（x方向を向いた円盤） */
-  const disc = (r: number, x: number, y: number, z: number, c: THREE.Color) => {
+  /** 丸いライト（x方向を向いた円盤。tilt は上向きに傾ける角度） */
+  const disc = (r: number, x: number, y: number, z: number, c: THREE.Color, tilt = 0) => {
     const d = new THREE.CylinderGeometry(r, r, 0.055, 22)
-    d.rotateZ(Math.PI / 2)
+    d.rotateZ(Math.PI / 2 + tilt)
     d.translate(x, y, z)
     d.deleteAttribute('uv')
-    lights.push(colorize(d, c))
+    lights.push(smokeAttr(colorize(d, c), false))
   }
+  /** ボディの面に沿わせた皮のライト（ワゴンのテールランプなど） */
+  const skin = (g: THREE.BufferGeometry, c: THREE.Color) => lights.push(smokeAttr(colorize(g, c), c === TAIL_SMOKE))
   const big = name === 'truck' || name === 'bus'
   for (const side of [-1, 1]) {
     if (wagon) {
-      // 縦型テールランプ（リアガラスの両脇に埋め込む。ブレーキもここが光る）
-      box(0.12, 0.62, 0.13, -L / 2 + 0.09, 1.32, side * (W / 2 - 0.1), TAIL_SMOKE)
+      // 縦型テールランプ（リアガラスの両脇。下で左右まとめて作る）
     } else if (round) {
       // 丸いテールランプ2灯
       disc(0.095, -L / 2 - 0.09, p.lightY + 0.08, side * (W / 2 - 0.24), TAIL)
@@ -613,15 +879,24 @@ function createCar(name: ModelName): CarGeometry {
   }
   if (!big && !round && !wagon) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   // ハイマウントストップランプ（リアガラス上部。ブレーキでテールと一緒に光る）
-  if (wagon) box(0.1, 0.05, 0.34, -L / 2 + 0.1, 1.66, 0, TAIL_SMOKE)
+  if (wagon && rearGlassPts.length) {
+    // 縦型テールランプ: 後ろのガラスの左右の角に、面と角の丸みに沿って貼る（ボディから出っ張らない）
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.08, y1: 1.6, corner: true, width: 0.12, reach: 0.1 }), TAIL_SMOKE)
+    // ハイマウントストップランプ（リアガラスの上の端、後ろの面に沿わせる）
+    skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: 1.55, y1: 1.6, corner: false, width: 0.34, reach: 0 }), TAIL_SMOKE)
+  }
   const plateY = big ? 0.75 : wagon ? 0.92 : 0.55
   box(0.04, 0.17, 0.34, -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (wagon) box(0.12, 0.16, 0.13, -L / 2 + 0.09, 1.06, side * (W / 2 - 0.1), REVERSE)
-    else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
+    if (wagon) {
+      // テールランプの下の方（同じ面の少し外側。バックのときだけ見える）
+      if (side > 0 && rearGlassPts.length) {
+        skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.009, { y0: 1.08, y1: 1.2, corner: true, width: 0.12, reach: 0.1 }), REVERSE)
+      }
+    } else if (round) disc(0.05, -L / 2 - 0.095, p.lightY - 0.1, side * (W / 2 - 0.3), REVERSE)
     else box(0.05, 0.1, 0.16, -L / 2 - 0.035, p.lightY - 0.04, side * (W / 2 - 0.58), REVERSE)
   }
   const reverseGeo = mergeGeometries(lights)!
@@ -629,9 +904,11 @@ function createCar(name: ModelName): CarGeometry {
   lights.length = 0
   for (const side of [-1, 1]) {
     if (wagon) {
-      // 4灯式（片側2灯のプロジェクター）
-      disc(0.055, L / 2 + 0.02, p.lightY + 0.01, side * (W / 2 - 0.38), WHITE)
-      disc(0.055, L / 2 + 0.02, p.lightY + 0.01, side * (W / 2 - 0.2), WHITE)
+      // 4灯式（片側2灯のプロジェクター）。アッシーと同じ傾きで、その少し前に置く
+      const f = frontSurface(p.parts[0].pts, WAGON_HEAD.y, bevel)
+      for (const zz of [WAGON_HEAD.z1, WAGON_HEAD.z2]) {
+        disc(WAGON_HEAD.r, f.x - L / 2 + f.nx * 0.026, WAGON_HEAD.y + f.ny * 0.026, side * (W / 2 - zz), WHITE, f.angle)
+      }
     } else if (round) {
       // 大きな丸目＋小さな丸いウインカー
       disc(0.13, L / 2 + 0.09, p.lightY, side * (W / 2 - 0.3), WHITE)
@@ -922,7 +1199,25 @@ export function setGlassSmoke(m: THREE.MeshStandardMaterial, smoke: boolean): vo
 }
 
 export function createLightsMaterial(): THREE.MeshBasicMaterial {
-  return new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
+  const m = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
+  // スモークテール（形に smoke = 1 が付いた部分）は、明るさの倍率が小さい（消灯）ほど余計に暗くして、
+  // 不点灯時はほぼ黒く見せる。点灯（車幅灯）・ブレーキではふつうのテールと同じように光る
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float smoke;\nvarying float vSmoke;\nvarying float vLampLevel;')
+      .replace(
+        '#include <color_vertex>',
+        '#include <color_vertex>\nvSmoke = smoke;\n#ifdef USE_INSTANCING_COLOR\nvLampLevel = instanceColor.r;\n#else\nvLampLevel = 1.0;\n#endif',
+      )
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vSmoke;\nvarying float vLampLevel;')
+      .replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\nif (vSmoke > 0.5) diffuseColor.rgb *= 0.06 + 0.94 * smoothstep(0.06, 0.7, diffuse.r * vLampLevel);',
+      )
+  }
+  m.customProgramCacheKey = () => 'car-lights-smoke'
+  return m
 }
 
 /**
