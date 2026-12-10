@@ -64,10 +64,10 @@ export interface Impact {
 
 /** 車の重さ（kg）。ぶつかったとき、重い方ほど動かない */
 const PLAYER_MASS: Record<string, number> = {
-  sedan: 1450, 'sedan-round': 1400, kei: 850, 'kei-round': 850, 'kei-wagon': 950, minivan: 1800, coupe: 1350, bike: 240,
+  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, kei: 850, 'kei-round': 850, 'kei-wagon': 950, minivan: 1800, coupe: 1350, bike: 240,
 }
 export const MOB_MASS: Record<string, number> = {
-  sedan: 1450, kei: 850, minivan: 1800, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950,
+  sedan: 1450, 'sport-sedan': 1650, kei: 850, minivan: 1800, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950,
 }
 /** はね返りの強さ（0 = くっつく、1 = 完全にはね返る） */
 const RESTITUTION = 0.15

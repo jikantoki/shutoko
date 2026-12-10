@@ -26,7 +26,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'kei', 'kei-round', 'kei-wagon', 'minivan', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'minivan', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -71,7 +71,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
   if (model === 'bus' || model === 'truck') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'coupe' || model === 'bike') return 'aluminum'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
 
