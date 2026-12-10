@@ -30,7 +30,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'minivan', 'taxi', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku', 'compact-sport', 'eco-car', 'compact-car', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -97,7 +97,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
   if (model === 'bus' || model === 'truck' || model === 'kei-truck' || model === 'kei-van') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'classic-sedan' || model === 'matsuroku' || model === 'kei-special' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'classic-sedan' || model === 'matsuroku' || model === 'compact-sport' || model === 'eco-car' || model === 'compact-car' || model === 'kei-special' || model === 'luxury-minivan' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
 
@@ -282,6 +282,7 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
     vehicleType === 'sport-sedan' ||
     vehicleType === 'classic-sedan' ||
     vehicleType === 'matsuroku' ||
+    vehicleType === 'eco-car' ||
     vehicleType === 'coupe' ||
     vehicleType === 'bus' ||
     vehicleType === 'truck'
@@ -294,9 +295,13 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
       vehicleType === 'kei-truck' ||
       vehicleType === 'kei-van' ||
       vehicleType === 'kei-offroad' ||
+      vehicleType === 'compact-sport' ||
+      vehicleType === 'compact-car' ||
       vehicleType === 'kei-special' ||
       vehicleType === 'kei-basic' ||
       vehicleType === 'minivan' ||
+      vehicleType === 'luxury-minivan' ||
+      vehicleType === 'one-box' ||
       vehicleType === 'bike')
   if (!flat) return { type: 'spiral', freqs: mobHornFreqs(id) }
   // 平型はシングルホーンのみ。音は400〜700Hzの100Hz刻みで車ごとに決まる

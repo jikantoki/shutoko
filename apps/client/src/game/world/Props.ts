@@ -50,7 +50,7 @@ const K_TREE = 9 // 街路樹
 const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
 
-const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'sedan', 'sport-sedan', 'classic-sedan', 'matsuroku', 'minivan', 'taxi']
+const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'sedan', 'sport-sedan', 'classic-sedan', 'matsuroku', 'compact-sport', 'eco-car', 'compact-car', 'minivan', 'luxury-minivan', 'one-box', 'taxi']
 
 /**
  * 種類ごとの表示距離の上限（m）。update の radius より小さい方までしか出さない。

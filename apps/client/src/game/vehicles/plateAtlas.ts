@@ -8,7 +8,7 @@
  * セダン・ミニバンは、車ごとに大きい乗用車（3ナンバー）か小さい乗用車（5ナンバー）のどちらかになる。
  *
  * 事業用になる割合は車種で変える（commercialRate）。タクシーは確実に事業用（緑ナンバー）で 100%、
- * トラック・バスは 90%、軽バンは 85%（黒ナンバー）、軽トラは 50%、それ以外は 10%。
+ * トラック・バスは 90%、軽バンは 85%（黒ナンバー）、ワンボックスは 60%（4ナンバー貨物の緑ナンバー）、軽トラは 50%、それ以外は 10%。
  * 字光式は普通車（大きい・小さい乗用車）の自家用だけに出る。MOB 全体での出現率が
  * 約3%になるよう、対象車の中では約4.9%にしている。
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
@@ -24,7 +24,7 @@ const CELL_H = 128
 
 /** 事業用ナンバーになる割合（車種ごと） */
 export function commercialRate(type: string): number {
-  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-van' ? 0.85 : type === 'kei-truck' ? 0.5 : 0.1
+  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-van' ? 0.85 : type === 'one-box' ? 0.6 : type === 'kei-truck' ? 0.5 : 0.1
 }
 
 /** 字光式になる割合（普通車の自家用の中での割合。MOB 全体では約3%） */
@@ -54,9 +54,10 @@ const CLASS = {
   large: [...range(300, 309), ...range(330, 399)],
   small: [...range(500, 509), ...range(530, 560)],
   kei: range(580, 599),
+  van: [...range(400, 409), ...range(430, 499)], // 4ナンバー（貨物）
 }
 
-type Category = 'truck' | 'bus' | 'large' | 'small' | 'kei' | 'bike'
+type Category = 'truck' | 'bus' | 'large' | 'small' | 'kei' | 'bike' | 'van'
 
 interface Group {
   cat: Category
@@ -87,6 +88,8 @@ const GROUPS: Group[] = []
     ['bus', true, 'commercial', CLASS.bus, KANA_COMMERCIAL, 12],
     // 2輪の自家用は小さい乗用車の自家用のマスを使う
     ['bike', true, 'commercial', CLASS.small, KANA_BIKE_COMMERCIAL, 4],
+    ['van', false, 'private', CLASS.van, KANA, 3],
+    ['van', true, 'commercial', CLASS.van, KANA_COMMERCIAL, 5],
     // 字光式（普通車の自家用）
     ['large', false, 'private', CLASS.large, KANA, 3],
     ['small', false, 'private', CLASS.small, KANA, 3],
@@ -167,6 +170,16 @@ export function plateCategoryFor(id: number, type: string): Category {
       ? 'kei'
       : type === 'taxi'
         ? 'small' // タクシーは5ナンバー（事業用の緑ナンバー）
+        : type === 'one-box'
+          ? 'van' // ワンボックスは4ナンバー（貨物）中心
+          : type === 'luxury-minivan'
+          ? (h2 % 100) < 85 ? 'large' : 'small' // 高級ミニバンは3ナンバー中心
+          : type === 'compact-sport'
+            ? (h2 % 100) < 85 ? 'small' : 'large' // コンパクトスポーツは5ナンバー中心
+          : type === 'eco-car'
+            ? (h2 % 100) < 85 ? 'large' : 'small' // 低燃費カーは3ナンバー中心
+          : type === 'compact-car'
+            ? (h2 % 100) < 85 ? 'small' : 'large' // コンパクトカーは5ナンバー中心
         : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
 }
 

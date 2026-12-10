@@ -14,7 +14,7 @@
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car'
   length: number
   width: number
   height: number
@@ -25,9 +25,9 @@ export interface VehicleType {
 }
 
 export const VEHICLE_TYPES: VehicleType[] = [
-  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 22 },
+  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 16 },
   { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 4 },
-  { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 20 },
+  { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 10 },
   { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
   { name: 'bus', length: 10.5, width: 2.5, height: 3.1, speedFactor: 0.85, weight: 6 },
   // 番号は通信で使うので、新しい車種は必ず最後に足す
@@ -42,6 +42,11 @@ export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'kei-offroad', length: 3.395, width: 1.475, height: 1.725, speedFactor: 0.93, weight: 5 },
   { name: 'kei-special', length: 3.395, width: 1.475, height: 1.535, speedFactor: 0.97, weight: 4 },
   { name: 'kei-basic', length: 3.395, width: 1.475, height: 1.53, speedFactor: 0.95, weight: 4 },
+  { name: 'luxury-minivan', length: 4.995, width: 1.85, height: 1.935, speedFactor: 0.98, weight: 6 },
+  { name: 'one-box', length: 4.695, width: 1.695, height: 2.24, speedFactor: 0.96, weight: 10 },
+  { name: 'compact-sport', length: 3.89, width: 1.735, height: 1.5, speedFactor: 1.04, weight: 5 },
+  { name: 'eco-car', length: 4.48, width: 1.745, height: 1.49, speedFactor: 0.99, weight: 12 },
+  { name: 'compact-car', length: 3.79, width: 1.645, height: 1.745, speedFactor: 0.97, weight: 8 },
 ]
 
 export interface Vehicle {
