@@ -33,9 +33,11 @@ export interface QualityPreset {
   carDetail: boolean
   /** ホイールの描画とタイヤの回転（低では省略して真っ黒なタイヤだけ） */
   wheels: boolean
-  /** 車のボディに映る景色の画像の大きさ（0 = 空だけ映す）と、1フレームに撮る方向の数 */
+  /** 車のボディ・ガラスに映る景色の画像の大きさ（0 = 空だけ映す）と、1フレームに撮る方向の数 */
   reflectionSize: number
   reflectionFaces: number
+  /** 映り込みにほかの車（MOB）も写す */
+  reflectTraffic: boolean
   /** 小物（自販機・看板・コーン等）の配置密度 0〜1 */
   propDensity: number
   /** 街路樹・植え込みの配置密度 0〜1 */
@@ -71,6 +73,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     wheels: false,
     reflectionSize: 0,
     reflectionFaces: 0,
+    reflectTraffic: false,
     propDensity: 0.15,
     treeDensity: 0.2,
     rainParticles: 0,
@@ -95,8 +98,9 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadowMapSize: 1024,
     carDetail: false,
     wheels: true,
-    reflectionSize: 64,
+    reflectionSize: 96,
     reflectionFaces: 1,
+    reflectTraffic: false,
     propDensity: 0.5,
     treeDensity: 0.55,
     rainParticles: 1500,
@@ -121,8 +125,9 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadowMapSize: 2048,
     carDetail: true,
     wheels: true,
-    reflectionSize: 128,
+    reflectionSize: 256,
     reflectionFaces: 2,
+    reflectTraffic: false,
     propDensity: 0.85,
     treeDensity: 0.85,
     rainParticles: 4000,
@@ -147,8 +152,9 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     shadowMapSize: 4096,
     carDetail: true,
     wheels: true,
-    reflectionSize: 256,
+    reflectionSize: 512,
     reflectionFaces: 3,
+    reflectTraffic: true,
     propDensity: 1,
     treeDensity: 1,
     rainParticles: 9000,

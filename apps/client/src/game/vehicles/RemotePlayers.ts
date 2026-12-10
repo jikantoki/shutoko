@@ -232,7 +232,7 @@ export class RemotePlayers {
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
         disposeBodyMaterial(e.mat)
-        e.rearGlassMat.dispose()
+        disposeBodyMaterial(e.rearGlassMat)
         e.headsMat.dispose()
         e.fogMat.dispose()
         e.lightsMat.dispose()

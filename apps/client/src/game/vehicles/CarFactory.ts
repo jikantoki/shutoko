@@ -42,6 +42,10 @@ const BODY = new THREE.Color(1, 1, 1) // インスタンスの色（塗装）が
 const GLASS = new THREE.Color(0.035, 0.04, 0.05)
 const DARK = new THREE.Color(0.06, 0.06, 0.065)
 const INTERIOR = new THREE.Color(0.04, 0.04, 0.045)
+/** メッキ（グリルバー）。ボディのマテリアルはこの色の所を金属として描く */
+const CHROME = new THREE.Color(0.82, 0.84, 0.86)
+/** マフラー。ボディのマテリアルはこの色の所を金属として描く */
+const HUB = new THREE.Color(0.55, 0.56, 0.58)
 
 /** 形のデータがある車種（MOB の車種＋プレイヤー専用のクーペ） */
 export type ModelName = VehicleType['name'] | CarModel
@@ -745,7 +749,6 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   const ARCH = new THREE.Color(0.012, 0.012, 0.014)
-  const HUB = new THREE.Color(0.55, 0.56, 0.58) // マフラー用
   for (const wx of p.wheels) {
     // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）。半径は切り抜いたアーチと同じ
     const archR = p.wheelR * ARCH_SCALE(name)
@@ -900,7 +903,6 @@ function createCar(name: ModelName): CarGeometry {
     // フロントグリルと下部インテーク、マフラー
     if (wagon) {
       // ヘッドライトをつなぐメッキグリルバー
-      const CHROME = new THREE.Color(0.82, 0.84, 0.86)
       const bar = new THREE.BoxGeometry(0.05, 0.13, W * 0.34)
       bar.translate(L / 2 + 0.01, p.lightY, 0)
       parts.push(colorize(bar, CHROME))
@@ -1253,34 +1255,56 @@ export function paintFor(id: number): THREE.Color {
   return PAINT_TABLE[h % PAINT_TABLE.length]
 }
 
-/** 作ったボディのマテリアル（映り込みの画像をまとめて差し替えるため） */
-const bodyMaterials = new Set<THREE.MeshPhysicalMaterial>()
+/** 景色の映り込みを使うマテリアル（ボディ・ガラス。映り込みの画像をまとめて差し替えるため） */
+const reflectiveMaterials = new Set<THREE.MeshStandardMaterial>()
 let bodyEnvMap: THREE.Texture | null = null
 
 /**
- * 車のボディ用マテリアル。塗装の上に透明なクリア層があり、周りの景色がうっすら映る。
- * （映り込みの画像は setBodyEnvMap で全部の車に配る。なければ空の明るさだけが映る）
+ * 映り込みの強さ。クリア層（塗装の上の透明な層）に映る景色だけを強くする
+ * （envMapIntensity を上げると、景色から来る拡散光まで増えて車全体が白っぽく浮くため）
  */
-export function createBodyMaterial(): THREE.MeshPhysicalMaterial {
+const CLEARCOAT_ENV_BOOST = 2.6
+
+/**
+ * 車のボディ用マテリアル。塗装の上に透明なクリア層があり、周りの景色（空・ビル・道路）が映る。
+ * （映り込みの画像は setBodyEnvMap で全部の車に配る。なければ空の明るさだけが映る）
+ *
+ * ボディの形には部品ごとの色が頂点の色で入っているので、その色で仕上げを分ける:
+ * - 白（1, 1, 1）= 塗装: 塗装色（プレイヤーはマテリアルの色、MOB はインスタンスの色）＋クリア層。景色がはっきり映る
+ * - メッキ・金属の色（グリルのメッキ・マフラー・バイクの金属部品）= 金属: 塗装色に染めず、鏡のように映す
+ * - それ以外（黒い樹脂のバンパー・モール・タイヤハウスなど）= 樹脂: 塗装色に染めず、少し暗くしてクリア層なしのつや消し
+ *
+ * 車の形は平らな板の組み合わせなので、そのままだと映り込みが板ごとに一色になって作り物っぽい。
+ * 塗装の所は、本物の車のパネルのふくらみに合わせて向き（法線）を少し曲げる:
+ * - 側面: 上ほど上向き・下ほど下向き（タンブルホーム）、前後の端ほど前・後ろ向き。ドアに地平線（空と路面の境目）が映り、上が明るく下が暗くなる
+ * - 上面（ボンネット・屋根）: 左右の端ほど外向き、前後の端ほど前・後ろ向き
+ *
+ * standalone = true は設定画面のプレビュー用（ゲームの映り込みの画像を使わず、プレビューの場面の環境光で映す）
+ */
+export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
     // 塗装は金属ではない。金属度を下げてクリア層の映り込みで見せる
     // （金属度が高いと塗装色が暗く沈んでしまう）
-    roughness: 0.27,
-    metalness: 0.08,
+    roughness: 0.3,
+    metalness: 0.12,
     clearcoat: 1,
-    clearcoatRoughness: 0.035,
+    clearcoatRoughness: 0.02,
     specularIntensity: 1.15,
     // メタリック塗装のフレーク感（角度でわずかに色が揺れる）
     iridescence: 0.18,
     iridescenceIOR: 1.3,
-    envMapIntensity: 1.65,
+    envMapIntensity: 1.25,
   })
   // 車体の下部（タイヤの跳ね上げ・排気のすす）の汚れ。
   // 頂点のローカル高さと位置のまだらで、色を落として粗くする
   m.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vDirt;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;\n' +
+          'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;',
+      )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
@@ -1289,48 +1313,121 @@ export function createBodyMaterial(): THREE.MeshPhysicalMaterial {
           float mottle = fract(sin(dot(floor(position.xz * 14.0) + floor(position.yy * 14.0), vec2(12.9898, 78.233))) * 43758.5453);
           float streak = fract(sin(dot(floor(vec2(position.x * 26.0, position.z * 3.0)), vec2(26.651, 41.317))) * 24634.6345);
           vDirt = lowBand * (0.45 + 0.4 * mottle + 0.25 * streak);
+        }
+        // 部品の仕上げ（頂点の色で見分ける）
+        vRaw = color.rgb;
+        vPaint = step(0.985, min(color.r, min(color.g, color.b)));
+        vChrome = (1.0 - vPaint) * max(
+          step(distance(color.rgb, vec3(${CHROME.r}, ${CHROME.g}, ${CHROME.b})), 0.015),
+          max(step(distance(color.rgb, vec3(${HUB.r}, ${HUB.g}, ${HUB.b})), 0.015),
+              step(distance(color.rgb, vec3(${METAL.r}, ${METAL.g}, ${METAL.b})), 0.015)));
+        // パネルのふくらみ用: 車の中での位置・向きと、車の上・前・横の向き（画面の向きで）
+        vLocal = position;
+        vObjN = objectNormal;
+        {
+          mat3 im = mat3(1.0);
+          #ifdef USE_INSTANCING
+            im = mat3(instanceMatrix);
+          #endif
+          vUpV = normalMatrix * (im * vec3(0.0, 1.0, 0.0));
+          vFwdV = normalMatrix * (im * vec3(1.0, 0.0, 0.0));
+          vSideV = normalMatrix * (im * vec3(0.0, 0.0, 1.0));
         }`,
       )
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vDirt;')
+      .replace(
+        '#include <common>',
+        `#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;
+        varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;`,
+      )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        // 塗装以外の部品は塗装色に染めない
+        diffuseColor.rgb = mix(vRaw * mix(0.55, 1.0, vChrome), diffuseColor.rgb, vPaint);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.45) + vec3(0.012, 0.01, 0.008), clamp(vDirt, 0.0, 0.8));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
+        roughnessFactor = mix(mix(0.62, 0.1, vChrome), roughnessFactor, vPaint);
         roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));`,
       )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        if (vPaint > 0.5) {
+          vec3 on = normalize(vObjN);
+          float side = smoothstep(0.55, 0.9, abs(on.z));
+          float top = smoothstep(0.55, 0.9, on.y);
+          float ex = clamp(vLocal.x / 2.4, -1.0, 1.0);
+          vec3 bend = normalize(vUpV) * (side * clamp((vLocal.y - 0.68) / 0.4, -1.0, 1.0) * 0.3)
+            + normalize(vFwdV) * (ex * (0.12 * side + 0.1 * top))
+            + normalize(vSideV) * (top * clamp(vLocal.z / 0.85, -1.0, 1.0) * 0.22);
+          normal = normalize(normal + bend);
+          nonPerturbedNormal = normalize(nonPerturbedNormal + bend);
+        }`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(mix(0.0, 1.0, vChrome), metalnessFactor, vPaint);`,
+      )
+      .replace(
+        '#include <lights_physical_fragment>',
+        `#include <lights_physical_fragment>
+        // クリア層とフレークは塗装の所だけ（汚れた所はクリア層も曇る）
+        #ifdef USE_CLEARCOAT
+          material.clearcoat *= vPaint * (1.0 - 0.7 * clamp(vDirt, 0.0, 1.0));
+        #endif
+        #ifdef USE_IRIDESCENCE
+          material.iridescence *= vPaint;
+        #endif`,
+      )
+      .replace(
+        '#include <lights_fragment_maps>',
+        `#include <lights_fragment_maps>
+        #ifdef USE_CLEARCOAT
+          clearcoatRadiance *= ${CLEARCOAT_ENV_BOOST.toFixed(2)};
+        #endif`,
+      )
   }
-  m.customProgramCacheKey = () => 'car-body-dirt'
-  m.envMap = bodyEnvMap
-  bodyMaterials.add(m)
+  m.customProgramCacheKey = () => 'car-body-finish'
+  if (!standalone) {
+    m.envMap = bodyEnvMap
+    reflectiveMaterials.add(m)
+  }
   return m
 }
 
-/** いらなくなったボディのマテリアルを片付ける */
+/** いらなくなったボディ・ガラスのマテリアルを片付ける */
 export function disposeBodyMaterial(m: THREE.Material): void {
-  bodyMaterials.delete(m as THREE.MeshPhysicalMaterial)
+  reflectiveMaterials.delete(m as THREE.MeshStandardMaterial)
   m.dispose()
 }
 
-/** 全部の車のボディに映す景色を差し替える（null = 空の明るさだけ） */
+/** 全部の車のボディとガラスに映す景色を差し替える（null = 空の明るさだけ） */
 export function setBodyEnvMap(tex: THREE.Texture | null): void {
   if (tex === bodyEnvMap) return
   bodyEnvMap = tex
-  for (const m of bodyMaterials) {
+  for (const m of reflectiveMaterials) {
     m.envMap = tex
     m.needsUpdate = true
   }
 }
 
-/** ガラスのマテリアル。transparent = true で透明度20%（高画質のみ） */
-export function createGlassMaterial(transparent: boolean): THREE.MeshStandardMaterial {
-  // ガラスは誘電体（金属度0）。斜めから見たときのフレネル反射で空が映る
-  const m = new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.03, metalness: 0, envMapIntensity: 2.3 })
+/**
+ * ガラスのマテリアル。transparent = true で透明度20%（高画質のみ）。
+ * ボディと同じ映り込みの画像を使うので、窓に周りのビルや空が映る（standalone はボディと同じ）
+ */
+export function createGlassMaterial(transparent: boolean, standalone = false): THREE.MeshStandardMaterial {
+  // ガラスは誘電体（金属度0）。斜めから見たときのフレネル反射で景色が映る
+  const m = new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.02, metalness: 0, envMapIntensity: 2.3 })
   setGlassTransparent(m, transparent)
+  if (!standalone) {
+    m.envMap = bodyEnvMap
+    reflectiveMaterials.add(m)
+  }
   return m
 }
 

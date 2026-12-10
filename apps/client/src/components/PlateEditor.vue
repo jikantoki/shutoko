@@ -67,7 +67,7 @@ function save() {
         v-for="m in CAR_MODELS"
         :key="m"
         class="model"
-        :class="{ on: settings.carModel === m }"
+        :class="{ on: settings.carModel === m, wide: PLAYER_CARS[m].label.length > 8 }"
         @click="settings.carModel = m"
       >
         {{ PLAYER_CARS[m].label }}
@@ -214,7 +214,8 @@ function save() {
 }
 .models {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  /* 画面の幅に合わせて列の数を変える（狭い画面でも枠からはみ出さない） */
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
   gap: 6px;
 }
 .model {
@@ -222,10 +223,19 @@ function save() {
   color: var(--text);
   border: 1px solid #333a52;
   border-radius: 8px;
-  padding: 9px 2px;
+  padding: 7px 4px;
   cursor: pointer;
   font-size: 13px;
-  white-space: nowrap;
+  line-height: 1.25;
+  /* 長い車種名（軽スーパーハイトワゴン）はボタンの中で折り返す。単語の切れ目で折れるブラウザではそこで折る */
+  min-width: 0;
+  white-space: normal;
+  word-break: auto-phrase;
+  overflow-wrap: anywhere;
+}
+/* 長い車種名は2列ぶんの幅を使う */
+.model.wide {
+  grid-column: span 2;
 }
 .model.on {
   border-color: var(--accent);

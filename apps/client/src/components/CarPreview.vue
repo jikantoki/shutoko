@@ -5,6 +5,7 @@
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { settings } from '../game/state.ts'
 import {
   buildCarModel,
@@ -27,6 +28,7 @@ let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let carGroup: THREE.Group | null = null
+let envTex: THREE.Texture | null = null
 let raf = 0
 let yaw = -2.25
 let dragging = false
@@ -37,12 +39,12 @@ function buildCar(): THREE.Group {
   const geo: CarGeometry = buildCarModel(settings.carModel)
   const opts = settings.carOptions
   const g = new THREE.Group()
-  const bodyMat = createBodyMaterial()
+  const bodyMat = createBodyMaterial(true)
   bodyMat.color.set(settings.carColor)
   const body = new THREE.Mesh(geo.body, bodyMat)
   body.castShadow = true
-  const glassMat = createGlassMaterial(false)
-  const rearGlassMat = createGlassMaterial(false)
+  const glassMat = createGlassMaterial(false, true)
+  const rearGlassMat = createGlassMaterial(false, true)
   setGlassSmoke(rearGlassMat, opts.smoke)
   const headsMat = createLightsMaterial()
   headsMat.color.copy(HEAD_COLORS[opts.head])
@@ -107,6 +109,12 @@ onMounted(() => {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   el.appendChild(renderer.domElement)
   scene = new THREE.Scene()
+  // ボディ・ガラスに映す景色（明るい部屋の環境光。ゲーム中の映り込みの画像は別の描画先のものなので使わない）
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+  pmrem.dispose()
+  scene.environment = envTex
+  scene.environmentIntensity = 0.55
   camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100)
   const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x2a2f3a, 1.15)
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.4)
@@ -170,6 +178,7 @@ onMounted(() => {
     cancelAnimationFrame(raf)
     ro.disconnect()
     if (carGroup) disposeCar(carGroup)
+    envTex?.dispose()
     renderer!.dispose()
     dom.remove()
   })

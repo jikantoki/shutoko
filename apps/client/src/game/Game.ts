@@ -1070,7 +1070,8 @@ export class Game {
     }
 
     // 車のボディに映る景色（自分の車の少し上から、2フレームに1方向ずつ撮る）。
-    // 近くの建物・道路・空だけを写す（看板・MOB・遠くの道路まで写すと、シーンをもう一度丸ごと描くことになり重い）
+    // 近くの建物・道路・空だけを写す（看板・遠くの道路まで写すと、シーンをもう一度丸ごと描くことになり重い）。
+    // MOB は画質「最高」だけ写す
     if (this.reflection && (this.frameNo++ & 1) === 0) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
       this.roads.setReflectionView(true, p.x, p.z)
@@ -1081,7 +1082,7 @@ export class Game {
         this.regSigns.root,
         this.signals.root,
         this.railway.root,
-        this.traffic.root,
+        ...(this.quality.reflectTraffic ? [] : [this.traffic.root]),
       ])
       this.roads.setReflectionView(false)
       setBodyEnvMap(this.reflection.texture)

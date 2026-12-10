@@ -2,8 +2,12 @@
  * MOB を描く。車種ごとに InstancedMesh を数個（ボディ・ガラス・ライト）だけ使い、
  * 何百台いても描画命令は 15 回程度で済ませる。
  *
- * サーバー（またはオフライン用の Worker）から 10回/秒 届く「エッジ・距離・車線」から、
- * 毎フレーム少し先まで予測して位置を計算する（カクつかないように）。
+ * サーバー（またはオフライン用の Worker）から 10回/秒 届く「エッジ・距離・車線」を数回分ためておき、
+ * 少し（DELAY 秒）前の時刻の位置を、前後2回分のデータの間を補間して毎フレーム計算する（滑らかに動くように）。
+ * データの届く間隔は通信やフレームの都合で揺れるので、届いた時刻ではなく、データに入っている
+ * シミュレーションの回数（tick × 0.1秒）を時計にし、実際の時刻（performance.now）で滑らかに進める。
+ * サーバーが重くてシミュレーションが実際の時刻より遅く進むときは、その速さに合わせて描く時計も遅く進める。
+ * ゲームの時刻は重いフレームで1回0.1秒までしか進まず実際の時刻より遅れることがあるので、ここでは使わない。
  *
  * 高画質のときだけ: ガラスが透けて見える／近くの車にナンバープレートが付く
  */
@@ -58,9 +62,35 @@ interface PushOffset {
   ds: number
   edge: number
   s0: number
+  /** 押したときの交通データのシミュレーション時刻（tick × SIM_TICK） */
   t0: number
   snap: TrafficSnapshot
   until: number
+}
+
+/** サーバー・Worker が交通シミュレーションを1回進める時間（秒）。交通データの tick をこれで時刻にする */
+const SIM_TICK = 0.1
+/**
+ * どれだけ前の時刻を描くか（秒）。データは 0.1 秒ごとに届くが、届く間隔が揺れても
+ * 前後2回分のデータの間に収まるよう、1.5 回分遅らせる
+ */
+const DELAY = 0.15
+/** ためておく交通データの数 */
+const SNAP_BUFFER = 5
+/** 次のデータが遅れたとき、最新のデータから速度で先読みする最大の時間（秒） */
+const MAX_EXTRAPOLATE = 0.3
+
+/** 実際の時刻（秒） */
+const wallClock = (): number => performance.now() / 1000
+
+/** ためておく交通データ（車の番号 → 並びの何番目か、の表付き） */
+interface BufferedSnap {
+  snap: TrafficSnapshot
+  /** シミュレーション時刻（tick × SIM_TICK。時刻 time は 32bit 小数で長く動かすと粗くなるので使わない） */
+  t: number
+  /** 届いた実際の時刻（秒） */
+  wall: number
+  index: Map<number, number>
 }
 
 export class TrafficRenderer {
@@ -78,7 +108,14 @@ export class TrafficRenderer {
   private plateIndex: THREE.InstancedBufferAttribute
   private highDetail = false
   private snap: TrafficSnapshot | null = null
-  private snapTime = 0
+  /** 届いた交通データ（古い順。最大 SNAP_BUFFER 個） */
+  private snaps: BufferedSnap[] = []
+  /** 描いているシミュレーション時刻（後戻りしない。NaN = まだ決まっていない） */
+  private renderT = NaN
+  /** renderT を最後に進めた実際の時刻 */
+  private lastWall = 0
+  /** シミュレーションが実際の時刻の何倍の速さで進んでいるか（ふつうは 1。サーバーが重いと小さくなる） */
+  private rate = 1
   private sample = createSample()
   /** バイクの傾きを求めるための、少し先の位置 */
   private sample2 = createSample()
@@ -203,9 +240,38 @@ export class TrafficRenderer {
     }
   }
 
-  /** シミュレーションの今の時刻（信号の色を合わせるため） */
+  /** シミュレーションの今の時刻（信号の色を合わせるため。MOB と同じく DELAY 秒前の時刻） */
   simTime(now: number): number {
-    return this.snap ? this.snap.time + Math.min(now - this.snapTime, 1) : now
+    const last = this.snaps[this.snaps.length - 1]
+    if (!last) return now
+    return last.snap.time + Math.min(this.renderClock() - last.t, 1)
+  }
+
+  /**
+   * 描くシミュレーション時刻。実際の時刻の経過 × 進む速さで進め、
+   * 「今のシミュレーション時刻の見込み − DELAY」に少しずつ寄せる。後戻りはしない
+   */
+  private renderClock(): number {
+    const newest = this.snaps[this.snaps.length - 1]
+    if (!newest) return 0
+    const wall = wallClock()
+    if (Number.isNaN(this.renderT)) {
+      this.renderT = newest.t - DELAY
+      this.lastWall = wall
+      return this.renderT
+    }
+    const dw = Math.min(Math.max(wall - this.lastWall, 0), 0.25)
+    this.lastWall = wall
+    if (dw > 0) {
+      const target = newest.t + Math.min(wall - newest.wall, 1) * this.rate - DELAY
+      let t = this.renderT + dw * this.rate + (target - this.renderT) * Math.min(1, dw * 2)
+      // ためたデータより前まで遅れてしまった（タブを裏にしていた等）ら一気に追いつく
+      if (t < this.snaps[0].t) t = Math.min(target, newest.t)
+      // データが遅れているときは、先読みの上限で止めて次のデータを待つ
+      t = Math.min(t, newest.t + MAX_EXTRAPOLATE)
+      if (t > this.renderT) this.renderT = t
+    }
+    return this.renderT
   }
 
   /** プレイヤーが MOB を押した（サーバーに届くまで、見た目だけ先に動かす） */
@@ -220,7 +286,7 @@ export class TrafficRenderer {
     }
     for (let i = 0; i < snap.count; i++) {
       if (snap.id[i] !== id) continue
-      this.pushes.set(id, { ds: (old?.ds ?? 0) + ds, edge: snap.edge[i], s0: snap.s[i], t0: snap.time, snap, until: now + 1.2 })
+      this.pushes.set(id, { ds: (old?.ds ?? 0) + ds, edge: snap.edge[i], s0: snap.s[i], t0: snap.tick * SIM_TICK, snap, until: now + 1.2 })
       return
     }
   }
@@ -251,9 +317,28 @@ export class TrafficRenderer {
     return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best] }
   }
 
-  setSnapshot(snap: TrafficSnapshot, now: number): void {
+  setSnapshot(snap: TrafficSnapshot, _now: number): void {
+    const t = snap.tick * SIM_TICK
+    const last = this.snaps[this.snaps.length - 1]
+    if (last && snap.tick <= last.snap.tick) {
+      // 順番が入れ替わって届いた古いデータは捨てる。大きく戻った（サーバーの再起動・オンライン/オフラインの切り替え）なら最初から
+      if (last.snap.tick - snap.tick < 30) return
+      this.snaps.length = 0
+      this.renderT = NaN
+      this.rate = 1
+    }
+    const wall = wallClock()
+    const index = new Map<number, number>()
+    for (let i = 0; i < snap.count; i++) index.set(snap.id[i], i)
+    this.snaps.push({ snap, t, wall, index })
+    if (this.snaps.length > SNAP_BUFFER) this.snaps.shift()
     this.snap = snap
-    this.snapTime = now
+    // シミュレーションの進む速さ（ためたデータの最初から最後まで、シミュレーション時刻 ÷ 実際の時刻）
+    const first = this.snaps[0]
+    if (this.snaps.length >= 3 && wall - first.wall > 0.15) {
+      const r = Math.min(Math.max((t - first.t) / (wall - first.wall), 0.25), 1.5)
+      this.rate += (r - this.rate) * 0.2
+    }
   }
 
   update(now: number, px: number, py: number, pz: number, radius: number): void {
@@ -263,12 +348,32 @@ export class TrafficRenderer {
     for (const m of this.meshes) m.count = m.fogCount = 0
     this.obstacles.length = 0
     let plates = 0
-    const snap = this.snap
-    if (!snap) {
+    const newest = this.snaps[this.snaps.length - 1]
+    if (!newest) {
       this.finish(0)
       return
     }
-    const ahead = Math.min(now - this.snapTime, 0.35)
+    // 描く時刻をはさむ2回分のデータ（a = 前、b = 後）を選ぶ。最新より後なら最新から先読み、いちばん古いより前ならそのまま
+    const rt = this.renderClock()
+    let a: BufferedSnap | null = null
+    let b = newest
+    let extra = 0
+    if (rt >= newest.t) {
+      extra = Math.min(rt - newest.t, MAX_EXTRAPOLATE)
+    } else {
+      b = this.snaps[0]
+      for (let k = this.snaps.length - 1; k > 0; k--) {
+        if (this.snaps[k - 1].t <= rt) {
+          a = this.snaps[k - 1]
+          b = this.snaps[k]
+          break
+        }
+      }
+    }
+    const f = a ? (rt - a.t) / Math.max(b.t - a.t, 1e-3) : 0
+    const back = a ? b.t - rt : 0
+    const snap = b.snap
+    const prev = a?.snap
     const edges = this.net.allEdges
     const r2 = radius * radius
     const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
@@ -276,12 +381,36 @@ export class TrafficRenderer {
     for (let i = 0; i < snap.count; i++) {
       let edge = edges[snap.edge[i]]
       if (!edge) continue
-      let s = snap.s[i] + snap.v[i] * ahead
+      let s: number
+      let v = snap.v[i]
+      let lanePosRaw = snap.lanePos[i]
+      const j = prev ? a!.index.get(snap.id[i]) : undefined
+      if (prev && j !== undefined) {
+        v = prev.v[j] + (snap.v[i] - prev.v[j]) * f
+        if (prev.edge[j] === snap.edge[i]) {
+          s = prev.s[j] + (snap.s[i] - prev.s[j]) * f
+          lanePosRaw = prev.lanePos[j] + (snap.lanePos[i] - prev.lanePos[j]) * f
+        } else if (prev.next[j] === snap.edge[i] && edges[prev.edge[j]]) {
+          // 間にエッジをまたいだ: 前のデータの位置を今のエッジの手前（マイナス）として補間し、まだ前のエッジならそちらで描く
+          const pe = edges[prev.edge[j]]
+          s = prev.s[j] - pe.length + (snap.s[i] - (prev.s[j] - pe.length)) * f
+          if (s < 0) {
+            s += pe.length
+            edge = pe
+            lanePosRaw = prev.lanePos[j]
+          }
+        } else {
+          s = Math.max(0, snap.s[i] - snap.v[i] * back)
+        }
+      } else {
+        // 前のデータにいない車（出てきたばかり）は、速度でさかのぼる。最新のデータより後は速度で先読み
+        s = prev ? Math.max(0, snap.s[i] - snap.v[i] * back) : snap.s[i] + snap.v[i] * extra
+      }
       const pushed: PushOffset | undefined = this.pushes.size ? this.pushes.get(snap.id[i]) : undefined
       if (pushed) {
         if (snap !== pushed.snap) {
           // 新しい交通データ: サーバーが押した分が入っていれば、見た目のずれは要らない
-          const expect = pushed.s0 + snap.v[i] * (snap.time - pushed.t0)
+          const expect = pushed.s0 + snap.v[i] * (b.t - pushed.t0)
           const moved = (snap.s[i] - expect) * Math.sign(pushed.ds)
           if (snap.edge[i] !== pushed.edge || moved > Math.abs(pushed.ds) * 0.5 || now > pushed.until) {
             this.pushes.delete(snap.id[i])
@@ -298,7 +427,7 @@ export class TrafficRenderer {
           s = edge.length
         }
       }
-      const lanePos = Math.min(snap.lanePos[i], edge.simLanes - 1)
+      const lanePos = Math.min(lanePosRaw, edge.simLanes - 1)
       const smp = this.net.sample(edge, s, RoadNetwork.laneOffset(edge, lanePos), this.sample)
       const dx = smp.x - px, dz = smp.z - pz
       const d2 = dx * dx + dz * dz
@@ -310,7 +439,7 @@ export class TrafficRenderer {
       const yaw = Math.atan2(-smp.dz, smp.dx)
       const vt = VEHICLE_TYPES[type]
       let lean = 0
-      if (tm.geo.leans && snap.v[i] > 2) lean = this.leanOf(edge, s, lanePos, smp.dx, smp.dz, snap.v[i])
+      if (tm.geo.leans && v > 2) lean = this.leanOf(edge, s, lanePos, smp.dx, smp.dz, v)
       this.e.set(lean, yaw, Math.atan(smp.grade), 'YXZ')
       this.q.setFromEuler(this.e)
       this.p.set(smp.x, smp.y + 0.03, smp.z)
@@ -326,7 +455,7 @@ export class TrafficRenderer {
       const opts = mobCarOptions(snap.id[i], vt.name)
       // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
       if (this.wheelsEnabled) {
-        const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (snap.v[i] * dt) / tm.geo.wheelRadius
+        const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (v * dt) / tm.geo.wheelRadius
         this.wheelAngles.set(snap.id[i], angle)
         this.rm.makeRotationZ(angle)
       } else {
@@ -374,7 +503,7 @@ export class TrafficRenderer {
         o.x = smp.x; o.y = smp.y; o.z = smp.z
         o.dx = smp.dx; o.dz = smp.dz
         o.len = vt.length; o.width = vt.width
-        o.id = snap.id[i]; o.type = type; o.v = snap.v[i]
+        o.id = snap.id[i]; o.type = type; o.v = v
         this.obstacles.push(o)
       }
     }
