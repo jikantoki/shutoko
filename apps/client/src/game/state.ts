@@ -12,6 +12,7 @@ import {
   DEFAULT_CAR_OPTIONS,
   randomPlate,
   sanitizeCarOptions,
+  sanitizeHornFreqs,
   sanitizeModel,
   sanitizePlate,
   type CarModel,
@@ -102,6 +103,10 @@ export interface Settings {
   minimapRange: number
   /** 天候 */
   weather: 'clear' | 'cloudy' | 'rain'
+  /** クラクションの重ね合わせの数（1〜3） */
+  hornCount: number
+  /** クラクションの音の高さ（Hz。300〜1200 の100刻み。3つ分を持ち、hornCount の数だけ使う） */
+  hornFreqs: number[]
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -132,6 +137,8 @@ function load(): Settings {
     offlineDayMinutes: 20,
     minimapRange: 400,
     weather: 'clear',
+    hornCount: 2,
+    hornFreqs: [400, 500, 600],
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -142,6 +149,11 @@ function load(): Settings {
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),
         carOptions: sanitizeCarOptions(saved.carOptions),
+        hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,
+        hornFreqs: (() => {
+          const f = sanitizeHornFreqs(saved.hornFreqs) ?? []
+          return [f[0] ?? 400, f[1] ?? 500, f[2] ?? 600]
+        })(),
       }
     }
   } catch {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** プレイ中に開く設定パネル（画質・サーバー・オフライン） */
 import GraphicsSettings from './GraphicsSettings.vue'
+import HornSettings from './HornSettings.vue'
 import ServerSettings from './ServerSettings.vue'
 import OfflineSettings from './OfflineSettings.vue'
 
@@ -13,6 +14,8 @@ const forward = (w: What) => emit('apply', w)
   <div class="panel">
     <h2>設定</h2>
     <GraphicsSettings @apply="forward" />
+    <h2 class="sub">クラクション</h2>
+    <HornSettings />
     <h2 class="sub">サーバー</h2>
     <ServerSettings @apply="forward" />
     <h2 class="sub">オフライン（1人用）</h2>

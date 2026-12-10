@@ -38,6 +38,7 @@ import {
   sanitizeModel,
   sanitizeCarOptions,
   sanitizeName,
+  sanitizeHornFreqs,
   sanitizePlate,
   visibleEdges,
   encodeSims,
@@ -274,6 +275,7 @@ wss.on('connection', (ws) => {
         lights: typeof s.lights === 'boolean' ? s.lights : undefined,
         brake: typeof s.brake === 'boolean' ? s.brake : undefined,
         horn: s.horn === true ? true : undefined,
+        hornFreqs: sanitizeHornFreqs(s.hornFreqs),
       })
       c.ghost =
         Number.isInteger(s.e) && Number.isFinite(s.s) && Number.isFinite(s.l)

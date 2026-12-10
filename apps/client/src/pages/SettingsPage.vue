@@ -8,6 +8,7 @@ import { hud } from '../game/state.ts'
 import { isNativeApp } from '../platform.ts'
 import PlateEditor from '../components/PlateEditor.vue'
 import GraphicsSettings from '../components/GraphicsSettings.vue'
+import HornSettings from '../components/HornSettings.vue'
 import ServerSettings from '../components/ServerSettings.vue'
 import OfflineSettings from '../components/OfflineSettings.vue'
 import ControlsTable from '../components/ControlsTable.vue'
@@ -38,6 +39,11 @@ const noop = () => {}
         <section class="card plate">
           <h2>プレイヤー名・車・ナンバー</h2>
           <PlateEditor embedded />
+        </section>
+
+        <section class="card">
+          <h2>クラクション</h2>
+          <HornSettings />
         </section>
 
         <section class="card">

@@ -19,6 +19,8 @@ export interface PlayerState {
   brake?: boolean
   /** クラクションを鳴らしているか（鳴らしていなければ省略） */
   horn?: boolean
+  /** クラクションの音の高さ（Hz。300〜1200 の100刻み、1〜3つ。古いクライアントは省略） */
+  hornFreqs?: number[]
   /** 走っている高速道路のエッジ・先頭の位置・車線（MOB に避けてもらうため。道路外なら省略） */
   e?: number
   s?: number
@@ -179,3 +181,39 @@ export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
   | ({ t: 'time' } & GameTime)
+
+/** クラクションの音の高さの既定値（約 415Hz と 495Hz の2音を100Hz刻みに丸めたもの） */
+export const DEFAULT_HORN_FREQS = [400, 500]
+
+/**
+ * クラクションの周波数配列を正しい値にそろえる（300〜1200Hz、100Hz刻み、最大3つ）。
+ * 配列でない・使える値がない場合は undefined（省略扱い）。
+ */
+export function sanitizeHornFreqs(v: unknown): number[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const out: number[] = []
+  for (const raw of v) {
+    const f = Number(raw)
+    if (!Number.isFinite(f)) continue
+    out.push(Math.min(1200, Math.max(300, Math.round(f / 100) * 100)))
+    if (out.length >= 3) break
+  }
+  return out.length ? out : undefined
+}
+
+/**
+ * MOB のクラクションの音（車の番号から決める。いつ見ても同じ車は同じ音）。
+ * 400〜700Hz の100Hz刻みで、1つまたは2つ重ねる（2つのときは違う高さ）。
+ */
+export function mobHornFreqs(id: number): number[] {
+  let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b) >>> 0
+  const r = () => {
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0
+    return (h % 10000) / 10000
+  }
+  const first = 400 + Math.floor(r() * 4) * 100
+  if (r() < 0.45) return [first]
+  let second = 400 + Math.floor(r() * 4) * 100
+  if (second === first) second = first >= 700 ? first - 100 : first + 100
+  return [Math.min(first, second), Math.max(first, second)]
+}

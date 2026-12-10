@@ -12,6 +12,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
+  mobHornFreqs,
   rateFromDayMinutes,
   sanitizeCarOptions,
   sanitizePlate,
@@ -529,11 +530,13 @@ export class Game {
     this.blockTime = f ? this.blockTime + Math.min(step, 0.5) : 0
     if (!f || this.blockTime < 10 || this.time < this.nextHonk) return
     const patterns = [[0.16, 0.1, 0.16], [0.75], [0.14, 0.1, 0.14, 0.12, 0.6], [0.3]]
+    // MOB の音は車ごとに決まる（400〜700Hz、1つまたは2つの重ね合わせ）
+    this.mobHorn.setFreqs(mobHornFreqs(f.id))
     this.mobHorn.beep(patterns[Math.floor(Math.random() * patterns.length)], f.x, f.y, f.z)
     this.nextHonk = this.time + 3.5 + Math.random() * 3
   }
 
-  private blockedFollower(simTime: number): { x: number; y: number; z: number } | null {
+  private blockedFollower(simTime: number): { id: number; x: number; y: number; z: number } | null {
     if (Math.abs(this.player.speed) > 1) return null
     const lane = this.laneState()
     if (!lane) return null
@@ -904,7 +907,9 @@ export class Game {
     }
     // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
     this.handleImpacts()
-    // クラクション（自分の車は H キーを押している間）
+    // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）
+    const hornFreqs = settings.hornFreqs.slice(0, settings.hornCount)
+    this.myHorn.setFreqs(hornFreqs)
     if (input.horn !== this.myHorn.playing) {
       if (input.horn) this.myHorn.start()
       else this.myHorn.stop()
@@ -941,6 +946,7 @@ export class Game {
         lights: this.player.lightsOn, brake: this.player.braking,
       }
       if (input.horn) st.horn = true
+      st.hornFreqs = hornFreqs
       const lane = this.laneState()
       if (lane) {
         st.e = lane.edge.id

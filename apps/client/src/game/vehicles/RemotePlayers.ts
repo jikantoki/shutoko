@@ -261,6 +261,7 @@ export class RemotePlayers {
       const gp = e.group.position
       if (t.horn) {
         e.horn ??= new Horn(true)
+        e.horn.setFreqs(t.hornFreqs ?? [400, 500])
         if (!e.horn.playing) e.horn.start(gp.x, gp.y, gp.z)
         else e.horn.move(gp.x, gp.y, gp.z)
       } else if (e.horn?.playing) e.horn.stop()

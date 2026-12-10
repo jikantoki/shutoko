@@ -2,6 +2,7 @@
  * 効果音（クラクション）。Web Audio で音を作る（音声ファイルは使わない）。
  *
  * 日本の乗用車のクラクションは、2つの音（約 415Hz と 495Hz）を重ねた「プー」という音。
+ * 音の高さは設定で変えられる（300〜1200Hz の100Hz刻み、1〜3音の重ね合わせ）。
  * ノコギリ波を2つ重ねて、こもった感じにするため高い音を少し削る。
  * ほかの車の音は、その車の場所から聞こえるように立体音響（PannerNode）で鳴らす。聞く位置はカメラ。
  *
@@ -57,8 +58,34 @@ export function updateListener(camera: THREE.Camera): void {
 export class Horn {
   private nodes: { oscs: OscillatorNode[]; gain: GainNode; panner: PannerNode | null } | null = null
 
+  private freqs: number[]
+
   /** positional: その車の場所から聞こえるようにする（ほかの車）。false なら自分の車（そのまま聞こえる） */
-  constructor(private positional: boolean, private volume = 0.32) {}
+  constructor(private positional: boolean, private volume = 0.32, freqs: number[] = [400, 500]) {
+    this.freqs = freqs.length ? [...freqs] : [400, 500]
+  }
+
+  /** 音の高さを変える（鳴らしている最中ならその場で反映。音の数が変わる場合は鳴り直しになる） */
+  setFreqs(freqs: number[]): void {
+    if (!freqs.length) return
+    if (freqs.length === this.freqs.length && freqs.every((f, i) => f === this.freqs[i])) return
+    const sameCount = freqs.length === this.freqs.length
+    this.freqs = [...freqs]
+    if (this.nodes && ctx) {
+      if (sameCount) {
+        const t = ctx.currentTime
+        this.nodes.oscs.forEach((o, i) => o.frequency.setTargetAtTime(this.freqs[i], t, 0.02))
+      } else {
+        // 音の数が変わったら作り直す（位置は呼び出し側が次フレームで合わせ直す）
+        const p = this.nodes.panner
+        const x = p?.positionX?.value ?? 0
+        const y = (p?.positionY?.value ?? 0.8) - 0.8
+        const z = p?.positionZ?.value ?? 0
+        this.stop()
+        this.start(x, y, z)
+      }
+    }
+  }
 
   get playing(): boolean {
     return this.nodes !== null
@@ -69,13 +96,14 @@ export class Horn {
     const t = ctx.currentTime
     const gain = ctx.createGain()
     gain.gain.setValueAtTime(0, t)
-    gain.gain.linearRampToValueAtTime(this.volume, t + 0.015)
+    // 音の数が多いほど1音あたりを小さくして、全体の音量がそろうようにする
+    gain.gain.linearRampToValueAtTime(this.volume * Math.sqrt(2 / this.freqs.length), t + 0.015)
     const tone = ctx.createBiquadFilter()
     tone.type = 'lowpass'
     tone.frequency.value = 2400
     tone.Q.value = 0.8
     // 鳴り始めに少しだけ音程が上がる（振動板の立ち上がり）
-    const oscs = [415, 495].map((f) => {
+    const oscs = this.freqs.map((f) => {
       const o = ctx!.createOscillator()
       o.type = 'sawtooth'
       o.frequency.setValueAtTime(f * 0.97, t)
@@ -145,4 +173,17 @@ export class Horn {
       at += len
     })
   }
+}
+
+/** 設定画面の試聴（選んだ音を0.8秒だけ鳴らす） */
+export function previewHorn(freqs: number[]): void {
+  unlock()
+  if (!ctx) return
+  const play = () => {
+    const horn = new Horn(false, 0.32, freqs)
+    horn.start()
+    setTimeout(() => horn.stop(), 800)
+  }
+  if (ctx.state === 'running') play()
+  else void ctx.resume().then(play).catch(() => {})
 }
