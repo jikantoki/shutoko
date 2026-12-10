@@ -24,6 +24,12 @@ import {
 } from '@shutoko/shared'
 import { QUALITY, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
+import {
+  fetchJsonWithProgress,
+  monotonicProgress,
+  stageProgress,
+  type LoadingStage,
+} from './loadingProgress.ts'
 import { recordAccident, recordViolation } from './violations.ts'
 import { Horn, updateListener } from './audio.ts'
 import { Input } from './input/Input.ts'
@@ -247,7 +253,30 @@ export class Game {
 
   constructor(private container: HTMLElement) {}
 
+  /** 読み込み進捗を進める（単調増加）。label を渡すと作業名も変える */
+  private setLoading(stage: LoadingStage, ratio: number, label?: string): void {
+    if (label) hud.loading = label
+    hud.loadingProgress = monotonicProgress(hud.loadingProgress, stageProgress(stage, ratio))
+  }
+
+  /** 同期処理の合間に描画を挟み、プログレスバーが止まって見えないようにする */
+  private async yieldToPaint(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (!done) {
+          done = true
+          resolve()
+        }
+      }
+      requestAnimationFrame(() => requestAnimationFrame(finish))
+      setTimeout(finish, 100)
+    })
+  }
+
   async start(): Promise<void> {
+    hud.loadingProgress = 0
+    this.setLoading('prepare', 0, '準備中…')
     this.quality = QUALITY[settings.quality]
     this.renderer = new THREE.WebGLRenderer({
       antialias: this.quality.antialias,
@@ -278,24 +307,35 @@ export class Game {
     window.addEventListener('pointerup', this.onPointerUp)
     window.addEventListener('pointercancel', this.onPointerUp)
 
-    hud.loading = '道路データを読み込み中…'
-    const res = await fetch(`${DATA}/road/network.json`)
-    if (!res.ok) {
+    this.setLoading('prepare', 1)
+    this.setLoading('networkFetch', 0, '道路データを読み込み中…')
+    const res = await fetchJsonWithProgress<NetworkData>(
+      `${DATA}/road/network.json`,
+      (ratio) => this.setLoading('networkFetch', ratio),
+      () => this.setLoading('networkParse', 0, '道路データを解析中…'),
+    )
+    if (!res.ok || !res.data) {
       hud.loading = '道路データがありません（npm run data で作成してください）'
+      hud.loadingProgress = -1
       return
     }
-    const data = (await res.json()) as NetworkData
+    const data = res.data
     if (this.disposed) return
-    hud.loading = '地形を読み込み中…'
+    this.setLoading('networkParse', 1)
+    this.setLoading('terrain', 0, '地形を読み込み中…')
     this.terrain = await Terrain.load(`${DATA}/terrain`)
+    this.setLoading('terrain', 1)
+    this.setLoading('networkBuild', 0, '道路を組み立て中…')
+    await this.yieldToPaint()
     this.net = new RoadNetwork(data)
     // 道路の高さに地形の標高を足す（路面・物理・MOB の描画がすべて合う）。
     // データ作成時に標高込みで高さを決めてある（data.terrain がある）ときは足さない
     if (this.terrain && !data.terrain) applyTerrainToNetwork(this.net, this.terrain)
     this.index = new RoadIndex(this.net)
+    this.setLoading('networkBuild', 1)
 
-    hud.loading = '道路を組み立て中…'
-    await new Promise((r) => setTimeout(r, 0))
+    this.setLoading('environment', 0, '街並みを組み立て中…')
+    await this.yieldToPaint()
     const waterUrl = `${DATA}/water/water.json`
     this.env = new Environment(
       this.scene,
@@ -319,8 +359,14 @@ export class Game {
         this.scene.add(shops.group)
       }
     })
+    this.setLoading('environment', 1)
+    this.setLoading('roads', 0, '道路を組み立て中…')
+    await this.yieldToPaint()
     this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
     this.scene.add(this.roads.root)
+    this.setLoading('roads', 1)
+    this.setLoading('propsRailway', 0, '小物と鉄道を組み立て中…')
+    await this.yieldToPaint()
     // 小物・街路樹・駐車車両の自動配置（密度は画質プリセット）
     this.props = new Props({
       net: this.net,
@@ -334,10 +380,16 @@ export class Game {
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
     this.scene.add(this.railway.root)
 
+    this.setLoading('propsRailway', 1)
+    this.setLoading('buildings', 0, '建物を読み込み中…')
+    await this.yieldToPaint()
     this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)
     await this.buildings.init()
     this.scene.add(this.buildings.root)
     this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
+    this.setLoading('buildings', 1)
+    this.setLoading('finishing', 0, '仕上げ中…')
+    await this.yieldToPaint()
 
     this.traffic = new TrafficRenderer(this.net)
     this.scene.add(this.traffic.root, this.remotes.root)
@@ -390,11 +442,16 @@ export class Game {
     // タブを閉じる・切り替える直前にも現在地を保存する
     window.addEventListener('pagehide', this.savePosition)
     document.addEventListener('visibilitychange', this.onVisibility)
+    this.setLoading('finishing', 0.6)
+    await this.yieldToPaint()
     this.setupPostprocessing()
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(this.container)
     this.resize()
     this.connect()
+    // 100% を見せてから消す
+    hud.loadingProgress = 1
+    await this.yieldToPaint()
     hud.loading = ''
     // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
     ;(globalThis as { __game?: Game }).__game = this

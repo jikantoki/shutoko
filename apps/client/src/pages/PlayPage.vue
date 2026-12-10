@@ -20,6 +20,7 @@ let game: Game | null = null
 onMounted(async () => {
   document.documentElement.classList.add('playing')
   hud.loading = '準備中…'
+  hud.loadingProgress = 0
   // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
   game = markRaw(new Game(view.value!))
   await game.start()
@@ -39,7 +40,24 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
 <template>
   <div class="play">
     <div ref="view" class="view" />
-    <div v-if="hud.loading" class="loading">{{ hud.loading }}</div>
+    <div v-if="hud.loading" class="loading">
+      <div class="loading-inner">
+        <div class="loading-label">{{ hud.loading }}</div>
+        <template v-if="hud.loadingProgress >= 0">
+          <div
+            class="loading-bar"
+            role="progressbar"
+            aria-label="読み込みの進捗"
+            :aria-valuenow="Math.round(hud.loadingProgress * 100)"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div class="loading-fill" :style="{ width: `${Math.round(hud.loadingProgress * 100)}%` }" />
+          </div>
+          <div class="loading-percent">{{ Math.round(hud.loadingProgress * 100) }}%</div>
+        </template>
+      </div>
+    </div>
     <HudPanel />
     <MiniMap />
     <div class="buttons">
@@ -74,6 +92,33 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   place-items: center;
   font-size: 20px;
   background: #05070f;
+  z-index: 10;
+}
+.loading-inner {
+  width: min(420px, 80vw);
+  display: grid;
+  gap: 14px;
+  text-align: center;
+}
+.loading-label {
+  color: #e8ecf4;
+}
+.loading-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.loading-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2e9e5b, #7ee2a8);
+  transition: width 0.15s ease-out;
+}
+.loading-percent {
+  font-size: 15px;
+  color: rgba(232, 236, 244, 0.75);
+  font-variant-numeric: tabular-nums;
 }
 .buttons {
   position: absolute;

@@ -27,6 +27,8 @@ import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
 export const hud = reactive({
   loading: '準備中…',
+  /** 初回読み込みの進捗（0〜1）。-1 のときはバーを出さない（エラー表示など） */
+  loadingProgress: 0,
   speedKmh: 0,
   gear: 'D',
   limit: 0,
