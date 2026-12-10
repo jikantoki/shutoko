@@ -8,7 +8,7 @@
  * セダン・ミニバンは、車ごとに大きい乗用車（3ナンバー）か小さい乗用車（5ナンバー）のどちらかになる。
  *
  * 事業用になる割合は車種で変える（commercialRate）。タクシーは確実に事業用（緑ナンバー）で 100%、
- * トラック・バスは 90%、軽トラは 50%、それ以外は 10%。
+ * トラック・バスは 90%、軽バンは 85%（黒ナンバー）、軽トラは 50%、それ以外は 10%。
  * 字光式は普通車（大きい・小さい乗用車）の自家用だけに出る。MOB 全体での出現率が
  * 約3%になるよう、対象車の中では約4.9%にしている。
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
@@ -24,7 +24,7 @@ const CELL_H = 128
 
 /** 事業用ナンバーになる割合（車種ごと） */
 export function commercialRate(type: string): number {
-  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-truck' ? 0.5 : 0.1
+  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-van' ? 0.85 : type === 'kei-truck' ? 0.5 : 0.1
 }
 
 /** 字光式になる割合（普通車の自家用の中での割合。MOB 全体では約3%） */
@@ -163,7 +163,7 @@ export function plateCategoryFor(id: number, type: string): Category {
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
   return type === 'truck' || type === 'bus' || type === 'bike'
     ? type
-    : type === 'kei' || type === 'kei-wagon' || type === 'kei-truck'
+    : type === 'kei' || type === 'kei-wagon' || type === 'kei-truck' || type === 'kei-van' || type === 'kei-offroad' || type === 'kei-special' || type === 'kei-basic'
       ? 'kei'
       : type === 'taxi'
         ? 'small' // タクシーは5ナンバー（事業用の緑ナンバー）

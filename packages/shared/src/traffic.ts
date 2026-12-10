@@ -14,7 +14,7 @@
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic'
   length: number
   width: number
   height: number
@@ -25,17 +25,23 @@ export interface VehicleType {
 }
 
 export const VEHICLE_TYPES: VehicleType[] = [
-  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 30 },
-  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 9 },
+  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 22 },
+  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 4 },
   { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 20 },
   { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
   { name: 'bus', length: 10.5, width: 2.5, height: 3.1, speedFactor: 0.85, weight: 6 },
   // 番号は通信で使うので、新しい車種は必ず最後に足す
   { name: 'bike', length: 2.1, width: 0.8, height: 1.6, speedFactor: 1.05, weight: 6 },
-  { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 12 },
+  { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 9 },
   { name: 'sport-sedan', length: 4.91, width: 1.8, height: 1.46, speedFactor: 1.03, weight: 6 },
   { name: 'kei-truck', length: 3.395, width: 1.475, height: 1.78, speedFactor: 0.92, weight: 7 },
   { name: 'taxi', length: 3.96, width: 1.695, height: 1.75, speedFactor: 0.98, weight: 8 },
+  { name: 'classic-sedan', length: 4.59, width: 1.695, height: 1.525, speedFactor: 0.98, weight: 5 },
+  { name: 'matsuroku', length: 4.865, width: 1.84, height: 1.45, speedFactor: 1.02, weight: 5 },
+  { name: 'kei-van', length: 3.395, width: 1.475, height: 1.915, speedFactor: 0.94, weight: 8 },
+  { name: 'kei-offroad', length: 3.395, width: 1.475, height: 1.725, speedFactor: 0.93, weight: 5 },
+  { name: 'kei-special', length: 3.395, width: 1.475, height: 1.535, speedFactor: 0.97, weight: 4 },
+  { name: 'kei-basic', length: 3.395, width: 1.475, height: 1.53, speedFactor: 0.95, weight: 4 },
 ]
 
 export interface Vehicle {

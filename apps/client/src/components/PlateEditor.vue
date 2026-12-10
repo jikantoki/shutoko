@@ -39,6 +39,11 @@ watch(
       settings.carOptions.fog = 'off'
       settings.carOptions.head = 'white'
     }
+    // 軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけ（黄色は出ない）
+    if (settings.carModel === 'kei-van') {
+      settings.carOptions.fog = 'off'
+      if (settings.carOptions.head === 'yellow') settings.carOptions.head = 'halogen'
+    }
   },
   { immediate: true },
 )
@@ -110,7 +115,7 @@ function save() {
       <span class="opt-name">フォグランプ</span>
       <div class="seg">
         <button
-          v-for="[v, label] in FOG_LABELS.filter(([v]) => settings.carModel !== 'taxi' || v === 'off')"
+          v-for="[v, label] in FOG_LABELS.filter(([v]) => (settings.carModel !== 'taxi' && settings.carModel !== 'kei-van') || v === 'off')"
           :key="v"
           :class="{ on: settings.carOptions.fog === v }"
           @click="settings.carOptions.fog = v"
@@ -123,7 +128,7 @@ function save() {
       <span class="opt-name">ヘッドライト</span>
       <div class="seg">
         <button
-          v-for="[v, label] in HEAD_LABELS.filter(([v]) => settings.carModel !== 'taxi' || v === 'white')"
+          v-for="[v, label] in HEAD_LABELS.filter(([v]) => (settings.carModel !== 'taxi' || v === 'white') && (settings.carModel !== 'kei-van' || v !== 'yellow'))"
           :key="v"
           :class="{ on: settings.carOptions.head === v }"
           @click="settings.carOptions.head = v"
@@ -169,6 +174,7 @@ function save() {
     <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
     <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
+    <div v-if="settings.carModel === 'kei-van'" class="note">軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけです（黄色は出ません）。</div>
 
     <label>ブレーキキャリパー</label>
     <div v-if="settings.carOptions.wheelMaterial === 'steel'" class="note">鉄チンホイールのときはキャリパーは見えません（アルミホイールにすると色を選べます）。</div>

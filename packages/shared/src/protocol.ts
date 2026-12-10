@@ -30,7 +30,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'minivan', 'taxi', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'minivan', 'taxi', 'coupe', 'bike'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -96,8 +96,8 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
  * バス・トラック・軽トラは鉄チン、セダン（丸目を含む）・クーペ・バイクはアルミ
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
-  if (model === 'bus' || model === 'truck' || model === 'kei-truck') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
+  if (model === 'bus' || model === 'truck' || model === 'kei-truck' || model === 'kei-van') return 'steel'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'classic-sedan' || model === 'matsuroku' || model === 'kei-special' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
   return null
 }
 
@@ -106,12 +106,13 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
   const v = (o ?? {}) as Partial<CarOptions>
   const aspect = Number(v.wheelAspect)
   const fixed = fixedWheelMaterial(model)
-  // タクシーはフォグランプなし・ヘッドライトは白で固定
+  // タクシーはフォグランプなし・ヘッドライトは白で固定。軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけ（黄色は出ない）
   const taxi = model === 'taxi'
+  const keiVan = model === 'kei-van'
   return {
     smoke: v.smoke === true,
-    fog: taxi ? 'off' : (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
-    head: taxi ? 'white' : (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
+    fog: taxi || keiVan ? 'off' : (FOG_LAMPS as readonly string[]).includes(String(v.fog)) ? (v.fog as FogLamp) : 'off',
+    head: taxi ? 'white' : keiVan ? (v.head === 'halogen' ? 'halogen' : 'white') : (HEADLIGHTS as readonly string[]).includes(String(v.head)) ? (v.head as Headlight) : 'white',
     wheelAspect: Number.isFinite(aspect) ? Math.min(65, Math.max(35, Math.round(aspect / 5) * 5)) : 55,
     wheelMaterial:
       fixed ??
@@ -160,6 +161,10 @@ export function mobCarOptions(id: number, type?: string): CarOptions {
   // キャリパーは灰色か黒（半々）
   const caliper = r() < 0.5 ? MOB_CALIPER_GRAY : MOB_CALIPER_BLACK
   if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor, caliper }
+  // 軽バンはフォグランプなし、ヘッドライトはハロゲン70%・白30%（黄色は出ない）
+  if (type === 'kei-van') return { smoke, fog: 'off', head: r() < 0.7 ? 'halogen' : 'white', wheelAspect, wheelMaterial, wheelColor, caliper }
+  // 軽オフロードは太いタイヤ（厚いサイドウォール）で出す
+  if (type === 'kei-offroad') return { smoke, fog, head, wheelAspect: r() < 0.5 ? 60 : 65, wheelMaterial, wheelColor, caliper }
   return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor, caliper }
 }
 
@@ -275,6 +280,8 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
     vehicleType === 'sedan' ||
     vehicleType === 'sedan-round' ||
     vehicleType === 'sport-sedan' ||
+    vehicleType === 'classic-sedan' ||
+    vehicleType === 'matsuroku' ||
     vehicleType === 'coupe' ||
     vehicleType === 'bus' ||
     vehicleType === 'truck'
@@ -285,6 +292,10 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
       vehicleType === 'kei-round' ||
       vehicleType === 'kei-wagon' ||
       vehicleType === 'kei-truck' ||
+      vehicleType === 'kei-van' ||
+      vehicleType === 'kei-offroad' ||
+      vehicleType === 'kei-special' ||
+      vehicleType === 'kei-basic' ||
       vehicleType === 'minivan' ||
       vehicleType === 'bike')
   if (!flat) return { type: 'spiral', freqs: mobHornFreqs(id) }

@@ -165,7 +165,7 @@ const PHYSICS_STEP = 1 / 120
 const HALF_LEN = 2.35
 /** 交通事故の記録に出す MOB の車種の名前 */
 const MOB_LABEL: Record<string, string> = {
-  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン', 'kei-truck': '軽トラ', taxi: 'タクシー',
+  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン', 'classic-sedan': 'クラシックセダン', matsuroku: 'マツロク', 'kei-truck': '軽トラ', 'kei-van': '軽バン', 'kei-offroad': '軽オフロード', 'kei-special': '軽スペシャルカー', 'kei-basic': '軽ベーシックカー', taxi: 'タクシー',
 }
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 

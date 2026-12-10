@@ -56,10 +56,16 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   sedan: { length: 4.7, width: 1.8 },
   'sedan-round': { length: 4.7, width: 1.8 },
   'sport-sedan': { length: 4.91, width: 1.8 },
+  'classic-sedan': { length: 4.59, width: 1.695 },
+  matsuroku: { length: 4.865, width: 1.84 },
   kei: { length: 3.4, width: 1.48 },
   'kei-round': { length: 3.4, width: 1.48 },
   'kei-wagon': { length: 3.4, width: 1.48 },
   'kei-truck': { length: 3.395, width: 1.475 },
+  'kei-van': { length: 3.395, width: 1.475 },
+  'kei-offroad': { length: 3.395, width: 1.475 },
+  'kei-special': { length: 3.395, width: 1.475 },
+  'kei-basic': { length: 3.395, width: 1.475 },
   minivan: { length: 4.8, width: 1.8 },
   // タクシーは実車（4.40m）より 10% 短くしている（TAXI_X_SCALE）
   taxi: { length: 3.96, width: 1.695 },
@@ -74,10 +80,16 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
   sedan: { label: 'セダン', note: 'バランス型。最高速 約260km/h', maxSpeed: 72, accel: 7.5, grip: 10 },
   'sedan-round': { label: 'セダン（丸目）', note: '角丸ボディに丸いライト。性能はセダンと同じ', maxSpeed: 72, accel: 7.5, grip: 10 },
   'sport-sedan': { label: 'スポーツセダン', note: '低く長いFRセダン。大きな台形グリル、性能はセダンより少し上。最高速 約275km/h', maxSpeed: 76, accel: 8.6, grip: 10.8 },
+  'classic-sedan': { label: 'クラシックセダン', note: '角ばったフォーマルセダン。横バーのメッキグリルとフェンダーミラー、性能はセダンより少し下。最高速 約200km/h', maxSpeed: 56, accel: 6.2, grip: 9.2 },
+  matsuroku: { label: 'マツロク', note: '流麗なクーペ風セダン。五角形メッシュグリルと丸みのある曲面、性能はスポーツセダン並み。最高速 約270km/h', maxSpeed: 75, accel: 8.4, grip: 10.6 },
   kei: { label: '軽自動車', note: '小回り重視。最高速 約140km/h', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-round': { label: '軽（丸目）', note: 'まるい軽。性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-wagon': { label: '軽スーパーハイトワゴン', note: '背の高い軽ワゴン。両側スライドドア、性能は軽自動車と同じ', maxSpeed: 39, accel: 5.2, grip: 9.5 },
   'kei-truck': { label: '軽トラ', note: '平ボディのキャブオーバー軽トラック。性能は軽自動車より少し下。最高速 約130km/h', maxSpeed: 36, accel: 4.6, grip: 9 },
+  'kei-van': { label: '軽バン', note: '箱型の1BOX軽バン。フォグランプなし、ヘッドライトは白かハロゲン。性能は軽トラより少し上。最高速 約140km/h', maxSpeed: 39, accel: 4.9, grip: 9.2 },
+  'kei-offroad': { label: '軽オフロード', note: '角ばった箱型の軽オフロード。丸目と縦スリットグリル、背面スペアタイヤ、太いタイヤ。性能は軽自動車並み。最高速 約140km/h', maxSpeed: 39, accel: 5.0, grip: 9.3 },
+  'kei-special': { label: '軽スペシャルカー', note: '丸みのある5ドアハッチバック。大きな台形グリルと涙目ヘッドライト、ルーフスポイラー。ターボ車らしく性能は軽自動車より少し上。最高速 約150km/h', maxSpeed: 42, accel: 6.0, grip: 9.8 },
+  'kei-basic': { label: '軽ベーシックカー', note: '丸みのある5ドアハッチバック。小さな横長グリルと涙目ヘッドライト、縦に長いテールランプ。性能は軽自動車並み。最高速 約140km/h', maxSpeed: 39, accel: 5.0, grip: 9.4 },
   minivan: { label: 'ミニバン', note: '背が高く重め。最高速 約190km/h', maxSpeed: 53, accel: 5.8, grip: 8.5 },
   taxi: { label: 'タクシー', note: '背の高いボックス型タクシー。側面にTAXIの文字、フォグランプなし・白いヘッドライト。性能はセダンより少し下。最高速 約170km/h', maxSpeed: 47, accel: 6, grip: 9 },
   coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
@@ -85,7 +97,7 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
 }
 
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
-export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, minivan: 2.85, taxi: 2.475, coupe: 2.6, bike: 1.45 }
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, 'classic-sedan': 2.68, matsuroku: 2.83, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, 'kei-van': 2.43, 'kei-offroad': 2.25, 'kei-special': 2.36, 'kei-basic': 2.49, minivan: 2.85, taxi: 2.475, coupe: 2.6, bike: 1.45 }
 
 const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
   sedan: {
@@ -123,6 +135,33 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
     wheels: [0.99, 3.91],
     wheelR: 0.34,
     lightY: 0.8,
+  },
+  'classic-sedan': {
+    // クラウン コンフォート風: 全長4.59・全幅1.695・全高1.525・ホイールベース2.68。
+    // 角ばったフォーマルセダン、長いトランク、直立したキャビン
+    parts: [
+      { pts: [[0.04, 0.28], [4.5, 0.28], [4.58, 0.42], [4.59, 0.66], [4.55, 0.84], [4.2, 0.92], [3.55, 0.96], [0.45, 0.98], [0.08, 0.94], [0.03, 0.7]], width: 1, color: BODY },
+      { pts: [[0.62, 0.97], [3.5, 0.95], [3.02, 1.44], [2.88, 1.48], [1.25, 1.48], [0.78, 1.18]], width: 0.86, color: GLASS },
+      { pts: [[1.22, 1.46], [2.9, 1.46], [2.86, 1.525], [1.28, 1.525]], width: 0.82, color: BODY },
+      { pts: [[0.02, 0.24], [4.56, 0.24], [4.57, 0.38], [0.02, 0.38]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.92, 3.6],
+    wheelR: 0.32,
+    lightY: 0.78,
+  },
+  matsuroku: {
+    // マツダ MAZDA6／アテンザ風: 全長4.865・全幅1.84・全高1.45・ホイールベース2.83。
+    // 丸みが命なので、輪郭の点を細かく打って滑らかな曲線にする（ベベル分割も多め）。
+    // 長いボンネット、短いリアデッキ、クーペ風に流れるルーフライン
+    parts: [
+      { pts: [[0.2, 0.28], [4.5, 0.28], [4.62, 0.3], [4.73, 0.35], [4.81, 0.43], [4.855, 0.53], [4.865, 0.63], [4.85, 0.72], [4.81, 0.8], [4.72, 0.86], [4.58, 0.905], [4.38, 0.94], [4.1, 0.965], [3.75, 0.985], [3.3, 1.0], [2.7, 1.01], [2.0, 1.015], [1.35, 1.01], [0.9, 1.005], [0.58, 0.99], [0.36, 0.965], [0.2, 0.92], [0.11, 0.85], [0.06, 0.74], [0.05, 0.62], [0.07, 0.5], [0.12, 0.39]], width: 1, color: BODY },
+      { pts: [[0.68, 0.97], [3.58, 0.94], [3.48, 1.02], [3.3, 1.12], [3.06, 1.23], [2.8, 1.315], [2.52, 1.375], [2.22, 1.405], [1.9, 1.415], [1.58, 1.41], [1.3, 1.39], [1.06, 1.345], [0.88, 1.27], [0.75, 1.16], [0.68, 1.05]], width: 0.84, color: GLASS },
+      { pts: [[1.12, 1.345], [1.34, 1.385], [1.62, 1.405], [1.92, 1.41], [2.22, 1.4], [2.48, 1.37], [2.62, 1.345], [2.44, 1.39], [2.18, 1.425], [1.9, 1.435], [1.6, 1.43], [1.32, 1.41], [1.16, 1.375]], width: 0.8, color: BODY },
+      { pts: [[0.14, 0.24], [4.56, 0.24], [4.64, 0.29], [4.64, 0.35], [4.56, 0.39], [0.16, 0.39], [0.1, 0.34], [0.1, 0.28]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.93, 3.76],
+    wheelR: 0.35,
+    lightY: 0.78,
   },
   kei: {
     parts: [
@@ -174,6 +213,63 @@ const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
     wheels: [0.85, 2.75],
     wheelR: 0.27,
     lightY: 0.88,
+  },
+  'kei-van': {
+    // スズキ エブリイ風: 全長3.395・全幅1.475・全高1.915・ホイールベース2.43。
+    // 箱型の1BOX、ほぼ垂直のフロントとリア、大きなフロントガラスと四角い窓
+    parts: [
+      { pts: [[0.02, 0.28], [3.3, 0.28], [3.38, 0.42], [3.395, 0.78], [3.38, 1.04], [3.3, 1.13], [0.28, 1.14], [0.05, 1.08], [0.02, 0.7]], width: 1, color: BODY },
+      { pts: [[0.13, 1.12], [3.27, 1.11], [3.13, 1.76], [2.99, 1.84], [0.25, 1.84], [0.14, 1.68]], width: 0.9, color: GLASS },
+      { pts: [[0.19, 1.82], [3.02, 1.82], [2.96, 1.915], [0.27, 1.915]], width: 0.88, color: BODY },
+      { pts: [[0.02, 0.24], [3.36, 0.24], [3.38, 0.38], [0.02, 0.38]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.48, 2.91],
+    wheelR: 0.27,
+    lightY: 0.92,
+  },
+  'kei-offroad': {
+    // スズキ ジムニー風: 全長3.395・全幅1.475・全高1.725・ホイールベース2.25。
+    // 角ばった箱型、短いオーバーハング、平らなボンネット、高い最低地上高、太いタイヤ
+    parts: [
+      { pts: [[0.04, 0.38], [3.28, 0.38], [3.37, 0.5], [3.38, 0.82], [3.34, 1.02], [3.22, 1.08], [2.35, 1.1], [0.25, 1.1], [0.06, 1.04], [0.03, 0.72]], width: 1, color: BODY },
+      { pts: [[0.14, 1.09], [2.32, 1.08], [2.02, 1.62], [1.94, 1.66], [0.24, 1.66], [0.15, 1.5]], width: 0.88, color: GLASS },
+      { pts: [[0.18, 1.64], [1.98, 1.64], [1.94, 1.725], [0.26, 1.725]], width: 0.86, color: BODY },
+      // 下回り（細めにしてホイールの外側を覆わない）
+      { pts: [[0.06, 0.3], [3.3, 0.3], [3.32, 0.44], [0.06, 0.44]], width: 0.82, color: DARK },
+    ],
+    wheels: [0.57, 2.82],
+    wheelR: 0.33,
+    lightY: 0.92,
+  },
+  'kei-special': {
+    // スズキ セルボ風: 全長3.395・全幅1.475・全高1.535・ホイールベース2.36。
+    // 丸みが命なので、輪郭の点を細かく打って滑らかな曲線にする（ベベル分割も多め）。
+    // 流れるルーフライン、短いボンネット、丸みのある5ドアハッチバック。
+    // 押し出しの角の丸み（bevel 0.06）ぶん、形は実寸より少し内側に描く
+    parts: [
+      { pts: [[0.16, 0.26], [3.02, 0.26], [3.14, 0.28], [3.24, 0.34], [3.315, 0.43], [3.35, 0.54], [3.355, 0.65], [3.33, 0.76], [3.27, 0.85], [3.15, 0.91], [2.97, 0.95], [2.72, 0.975], [2.38, 0.99], [1.9, 1.0], [1.3, 1.005], [0.85, 1.0], [0.55, 0.985], [0.34, 0.95], [0.2, 0.9], [0.11, 0.8], [0.06, 0.66], [0.055, 0.52], [0.08, 0.39], [0.12, 0.3]], width: 1, color: BODY },
+      { pts: [[0.38, 0.98], [2.72, 0.96], [2.62, 1.07], [2.44, 1.21], [2.2, 1.33], [1.95, 1.41], [1.68, 1.455], [1.4, 1.465], [1.12, 1.46], [0.86, 1.435], [0.64, 1.37], [0.48, 1.25], [0.4, 1.12]], width: 0.88, color: GLASS },
+      { pts: [[0.78, 1.41], [1.0, 1.455], [1.3, 1.47], [1.62, 1.465], [1.9, 1.43], [2.05, 1.39], [1.88, 1.45], [1.6, 1.495], [1.3, 1.505], [1.02, 1.495], [0.82, 1.46]], width: 0.84, color: BODY },
+      { pts: [[0.14, 0.22], [3.06, 0.22], [3.14, 0.27], [3.12, 0.34], [0.16, 0.34], [0.11, 0.28]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.535, 2.895],
+    wheelR: 0.29,
+    lightY: 0.78,
+  },
+  'kei-basic': {
+    // ダイハツ ミラ風: 全長3.395・全幅1.475・全高1.53・ホイールベース2.49。
+    // 丸みが命なので、輪郭の点を細かく打って滑らかな曲線にする（ベベル分割も多め）。
+    // 短いボンネット、丸みのある5ドアハッチバック、ほぼ垂直のリア。
+    // 押し出しの角の丸み（bevel 0.06）ぶん、形は実寸より少し内側に描く
+    parts: [
+      { pts: [[0.14, 0.26], [3.0, 0.26], [3.13, 0.28], [3.23, 0.34], [3.305, 0.43], [3.345, 0.54], [3.35, 0.65], [3.325, 0.75], [3.26, 0.84], [3.14, 0.9], [2.96, 0.94], [2.7, 0.965], [2.36, 0.98], [1.9, 0.99], [1.3, 0.995], [0.85, 0.99], [0.52, 0.975], [0.32, 0.94], [0.19, 0.88], [0.11, 0.78], [0.065, 0.64], [0.06, 0.5], [0.085, 0.38], [0.11, 0.3]], width: 1, color: BODY },
+      { pts: [[0.3, 0.98], [2.78, 0.96], [2.66, 1.06], [2.48, 1.19], [2.26, 1.31], [2.02, 1.39], [1.76, 1.435], [1.48, 1.455], [1.18, 1.455], [0.9, 1.44], [0.66, 1.4], [0.48, 1.31], [0.37, 1.18], [0.31, 1.07]], width: 0.88, color: GLASS },
+      { pts: [[0.68, 1.385], [0.92, 1.425], [1.24, 1.44], [1.56, 1.435], [1.84, 1.41], [1.98, 1.37], [1.82, 1.42], [1.54, 1.465], [1.24, 1.47], [0.96, 1.46], [0.74, 1.43]], width: 0.84, color: BODY },
+      { pts: [[0.13, 0.22], [3.05, 0.22], [3.13, 0.27], [3.11, 0.34], [0.15, 0.34], [0.1, 0.28]], width: 1.01, color: DARK },
+    ],
+    wheels: [0.44, 2.93],
+    wheelR: 0.285,
+    lightY: 0.74,
   },
   minivan: {
     parts: [
@@ -368,8 +464,8 @@ function cutCircle(poly: Pt[], cx: number, cy: number, R: number, y0: number, cc
 }
 
 /** タイヤハウスの内側（アーチの天井。切り抜いた穴の奥をふさぐ） */
-function archTub(cx: number, cy: number, r: number, halfWidth: number): THREE.BufferGeometry {
-  const SEG = 20
+function archTub(cx: number, cy: number, r: number, halfWidth: number, seg = 20): THREE.BufferGeometry {
+  const SEG = seg
   const pos: number[] = []
   const nor: number[] = []
   const idx: number[] = []
@@ -807,8 +903,16 @@ function createCar(name: ModelName): CarGeometry {
   const sport = name === 'sport-sedan' // スポーツセダン（クラウンRS風）
   const keiTruck = name === 'kei-truck' // 軽トラ（ハイゼットトラック風）
   const taxi = name === 'taxi' // タクシー（JPN TAXI風）
-  const bevel = round ? 0.09 : wagon ? 0.07 : sport ? 0.05 : keiTruck ? 0.03 : taxi ? 0.05 : 0.04
-  const rearShare = keiTruck ? 0 : taxi ? 0.55 : name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
+  const classic = name === 'classic-sedan' // クラシックセダン（クラウン コンフォート風）
+  const keiVan = name === 'kei-van' // 軽バン（エブリイ風）
+  const offroad = name === 'kei-offroad' // 軽オフロード（ジムニー風）
+  const matsu = name === 'matsuroku' // マツロク（MAZDA6／アテンザ風。丸み重視でハイポリゴン）
+  const special = name === 'kei-special' // 軽スペシャルカー（セルボ風。丸み重視でハイポリゴン）
+  const basic = name === 'kei-basic' // 軽ベーシックカー（ミラ風。丸み重視でハイポリゴン）
+  const bevel = round ? 0.09 : wagon ? 0.07 : matsu ? 0.065 : special || basic ? 0.06 : sport ? 0.05 : keiTruck || keiVan || offroad ? 0.03 : taxi ? 0.05 : classic ? 0.03 : 0.04
+  // 押し出しの角の丸みの分割数（マツロク・軽スペシャルカーは丸みが命なので多め）
+  const bevelSeg = matsu || special || basic ? 4 : undefined
+  const rearShare = keiTruck ? 0 : taxi ? 0.55 : classic || offroad ? 0.5 : name === 'minivan' || name.startsWith('kei') ? 0.58 : name === 'bus' || name === 'truck' ? 0 : 0.47
   /** 後ろのガラスの形と厚み（ワゴンのテールランプをこの面に沿わせる） */
   let rearGlassPts: Pt[] = []
   let rearGlassDepth = 0
@@ -829,7 +933,7 @@ function createCar(name: ModelName): CarGeometry {
       const depth = W * part.width - 0.08
       const rear = clipX(part.pts, split, true)
       const front = clipX(part.pts, split, false)
-      if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L, 0.16, bevel), GLASS))
+      if (rear.length >= 3) rearParts.push(colorize(extrude(rear, depth, L, matsu || special || basic ? 0.2 : 0.16, bevel, 1, bevelSeg), GLASS))
       if (rear.length >= 3) {
         rearGlassPts = rear
         rearGlassDepth = depth
@@ -838,7 +942,7 @@ function createCar(name: ModelName): CarGeometry {
         frontGlassPts = front
         frontGlassDepth = depth
       }
-      if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L, 0.16, bevel), GLASS))
+      if (front.length >= 3) glassParts.push(colorize(extrude(front, depth, L, matsu || special || basic ? 0.2 : 0.16, bevel, 1, bevelSeg), GLASS))
       // Bピラー（前と後ろのガラスの境目）
       const ys = part.pts.map(([, y]) => y)
       const pillar = new THREE.BoxGeometry(0.1, Math.max(...ys) - Math.min(...ys) - 0.04, depth + 0.02)
@@ -859,11 +963,11 @@ function createCar(name: ModelName): CarGeometry {
         ? cutArchesScaled(part.pts, p.wheels, p.wheelR, ARCH_SCALE(name), XS)
         : [part.pts]
     if (part.color !== GLASS) {
-      for (const pc of pieces) parts.push(colorize(extrude(pc, W * part.width - 0.08, L, taper, bevel), part.color))
+      for (const pc of pieces) parts.push(colorize(extrude(pc, W * part.width - 0.08, L, taper, bevel, 1, bevelSeg), part.color))
       continue
     }
     // ガラス（バス・トラックなど、前後に分けない車種）
-    glassParts.push(colorize(extrude(part.pts, W * part.width - 0.08, L, taper, bevel), part.color))
+    glassParts.push(colorize(extrude(part.pts, W * part.width - 0.08, L, taper, bevel, 1, bevelSeg), part.color))
     for (const [x, y] of part.pts) {
       beltY = Math.min(beltY, y)
       glassMinX = Math.min(glassMinX, x)
@@ -890,9 +994,9 @@ function createCar(name: ModelName): CarGeometry {
   for (const wx of p.wheels) {
     // タイヤハウスの天井と奥の壁（ホイールの後ろは暗く沈める）。半径は切り抜いたアーチと同じ
     const archR = p.wheelR * ARCH_SCALE(name)
-    parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, archR, W / 2 - 0.16), ARCH))
+    parts.push(colorize(archTub(wx - L / 2, p.wheelR + WHEEL_LIFT, archR, W / 2 - 0.16, matsu || special || basic ? 18 : 20), ARCH))
     for (const side of [-1, 1]) {
-      const wall = new THREE.CircleGeometry(archR, 28)
+      const wall = new THREE.CircleGeometry(archR, matsu || special || basic ? 24 : 28)
       if (side < 0) wall.rotateY(Math.PI)
       wall.translate(wx - L / 2, p.wheelR + WHEEL_LIFT, side * (W / 2 - 0.31))
       parts.push(colorize(wall, ARCH))
@@ -902,9 +1006,23 @@ function createCar(name: ModelName): CarGeometry {
     // ドアミラー（開いた状態）。窓の前の下の角の、ボディの横の面から外へ張り出す。
     // 鏡の箱は横（車の外側）に長く、前後に薄い。後ろ向きの面に暗い鏡を貼る
     const sideZ = W / 2 - 0.04 + bevel // ボディの横の面
-    const mx = glassMaxX - L / 2 - (keiTruck ? 0.14 : 0.3)
-    const my = beltY + (keiTruck ? 0.3 : 0.11)
+    const mx = glassMaxX - L / 2 - (keiTruck || keiVan ? 0.14 : 0.3)
+    const my = beltY + (keiTruck || keiVan ? 0.3 : 0.11)
     for (const side of [-1, 1]) {
+      if (classic) {
+        // フェンダーミラー: 前フェンダーの上から伸びるステー＋メッキの鏡
+        const stalk = new THREE.BoxGeometry(0.035, 0.2, 0.035)
+        stalk.rotateZ(-0.15)
+        stalk.translate(4.08 - L / 2, 0.98, side * (W / 2 - 0.1))
+        parts.push(colorize(stalk, DARK))
+        const mirror = new THREE.BoxGeometry(0.08, 0.11, 0.19)
+        mirror.translate(4.05 - L / 2, 1.1, side * (W / 2 - 0.02))
+        parts.push(colorize(mirror, CHROME))
+        const glass = new THREE.BoxGeometry(0.01, 0.09, 0.16)
+        glass.translate(4.05 - L / 2 - 0.045, 1.1, side * (W / 2 - 0.02))
+        parts.push(colorize(glass, GLASS))
+        continue
+      }
       if (taxi) {
         // フェンダーミラー: 前フェンダーの上から伸びるステー＋メッキの鏡
         const stalk = new THREE.BoxGeometry(0.035, 0.24, 0.035)
@@ -923,7 +1041,17 @@ function createCar(name: ModelName): CarGeometry {
       stalk.translate(mx + 0.02, my - 0.035, side * (sideZ + 0.01))
       parts.push(colorize(stalk, DARK))
       const out = side * (sideZ + 0.05 + 0.11) // 鏡の箱の真ん中
-      if (round) {
+      if (matsu || special || basic) {
+        // 丸みのあるドアミラー（球を潰した形、分割多め）
+        const mirror = new THREE.SphereGeometry(0.12, 18, 12)
+        mirror.scale(0.62, 0.66, 1.05)
+        mirror.translate(mx, my, out)
+        parts.push(colorize(mirror, basic ? DARK : BODY))
+        const glass = new THREE.SphereGeometry(0.1, 16, 12)
+        glass.scale(0.3, 0.58, 0.92)
+        glass.translate(mx - 0.055, my, out)
+        parts.push(colorize(glass, GLASS))
+      } else if (round) {
         const mirror = new THREE.SphereGeometry(0.11, 14, 10)
         mirror.scale(0.5, 0.68, 1.0)
         mirror.translate(mx, my, out)
@@ -936,7 +1064,7 @@ function createCar(name: ModelName): CarGeometry {
       } else {
         const mirror = new THREE.BoxGeometry(0.1, 0.15, 0.22)
         mirror.translate(mx, my, out)
-        parts.push(colorize(mirror, keiTruck ? DARK : BODY))
+        parts.push(colorize(mirror, keiTruck || keiVan || offroad ? DARK : BODY))
         const glass = new THREE.BoxGeometry(0.01, 0.12, 0.19)
         glass.translate(mx - 0.051, my, out)
         parts.push(colorize(glass, GLASS))
@@ -1080,6 +1208,234 @@ function createCar(name: ModelName): CarGeometry {
             parts.push(colorize(seamBar(a, b, 0.028, 0.012, out), GOLD))
           }
         })
+      } else if (matsu) {
+        const z = side * (sideZ + 0.004)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number, zz = z) => new THREE.Vector3(x - L / 2, y, zz)
+        // 曲線のモール・ラインはチューブで滑らかに描く
+        const tube = (pts: THREE.Vector3[], r: number, c: THREE.Color, seg = 16, rad = 5) => {
+          const curve = new THREE.CatmullRomCurve3(pts)
+          const g = new THREE.TubeGeometry(curve, seg, r, rad, false)
+          parts.push(colorize(g, c))
+        }
+        // 窓枠のメッキモール（下辺はベルトライン沿い、後ろで跳ね上がってルーフへ）
+        const gz = side * (W / 2 - 0.08)
+        tube([P(3.5, 0.99), P(2.9, 1.005), P(2.2, 1.02), P(1.5, 1.025), P(1.05, 1.07, gz), P(0.82, 1.19, gz), P(0.78, 1.31, gz)], 0.016, CHROME)
+        tube([P(3.42, 1.04, gz), P(3.05, 1.22, gz), P(2.66, 1.345, gz), P(2.25, 1.41, gz), P(1.85, 1.425, gz), P(1.45, 1.415, gz), P(1.12, 1.37, gz), P(0.9, 1.29, gz), P(0.79, 1.3, gz)], 0.014, CHROME)
+        // 滑らかなキャラクターライン（前フェンダーから後ろへ流れる曲線）
+        tube([P(4.15, 0.8), P(3.55, 0.85), P(2.8, 0.88), P(2.0, 0.9), P(1.25, 0.92), P(0.62, 0.95)], 0.012, DARK)
+        // 下側の流れるライン
+        tube([P(3.3, 0.44), P(2.6, 0.4), P(1.9, 0.4), P(1.35, 0.46)], 0.011, DARK)
+        // ドアの合わせ目（曲線で）
+        const seamCurve = (pts: [number, number][]) => tube(pts.map(([x, y]) => P(x, y)), 0.007, DARK, 10, 4)
+        seamCurve([[3.38, 0.46], [3.4, 0.72], [3.44, 0.96]])
+        seamCurve([[bPillarX + 0.03, 0.46], [bPillarX + 0.03, 0.72], [bPillarX + 0.03, 0.98]])
+        seamCurve([[bPillarX - 0.03, 0.46], [bPillarX - 0.03, 0.72], [bPillarX - 0.03, 0.98]])
+        seamCurve([[1.38, 0.52], [1.36, 0.75], [1.34, 0.98]])
+        seamCurve([[1.38, 0.46], [2.4, 0.43], [3.38, 0.46]])
+        // 丸いドアハンドル（カプセル）
+        for (const hx of [bPillarX + 0.24, bPillarX - 0.24]) {
+          const handle = new THREE.CapsuleGeometry(0.021, 0.15, 3, 8)
+          handle.rotateZ(Math.PI / 2)
+          handle.translate(hx - L / 2, 0.9, side * (sideZ + 0.012))
+          parts.push(colorize(handle, CHROME))
+        }
+        // サイドスカート（丸みのある細長い球を潰した形）
+        const skirt = new THREE.SphereGeometry(0.5, 16, 10)
+        skirt.scale(2.1, 0.16, 0.07)
+        skirt.translate(2.35 - L / 2, 0.24, side * (W / 2 - 0.05))
+        parts.push(colorize(skirt, DARK))
+      } else if (special) {
+        const z = side * (sideZ + 0.004)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number, zz = z) => new THREE.Vector3(x - L / 2, y, zz)
+        // 曲線のラインはチューブで滑らかに描く
+        const tube = (pts: THREE.Vector3[], r: number, c: THREE.Color, seg = 16, rad = 5) => {
+          const curve = new THREE.CatmullRomCurve3(pts)
+          const g = new THREE.TubeGeometry(curve, seg, r, rad, false)
+          parts.push(colorize(g, c))
+        }
+        // 後ろ上がりのキャラクターライン（前フェンダーからテールへ流れる曲線）
+        tube([P(3.02, 0.7), P(2.6, 0.74), P(2.1, 0.79), P(1.6, 0.84), P(1.1, 0.89), P(0.62, 0.93)], 0.012, DARK)
+        // 下側の流れるライン
+        tube([P(2.45, 0.44), P(1.95, 0.41), P(1.45, 0.41), P(1.02, 0.46)], 0.011, DARK)
+        // 窓枠の下辺（ベルトライン沿いの曲線）
+        const gz = side * (W / 2 - 0.08)
+        tube([P(2.66, 0.985), P(2.1, 1.005), P(1.5, 1.01), P(0.95, 1.0, gz), P(0.62, 0.99, gz)], 0.013, DARK)
+        // ドアの合わせ目（曲線で。前ドア・後ドア。下の端はタイヤハウスを避ける）
+        const seamCurve = (pts: [number, number][]) => tube(pts.map(([x, y]) => P(x, y)), 0.007, DARK, 10, 4)
+        seamCurve([[2.48, 0.44], [2.52, 0.7], [2.58, 0.96]])
+        seamCurve([[bPillarX + 0.03, 0.44], [bPillarX + 0.03, 0.7], [bPillarX + 0.03, 0.98]])
+        seamCurve([[bPillarX - 0.03, 0.44], [bPillarX - 0.03, 0.7], [bPillarX - 0.03, 0.98]])
+        seamCurve([[0.98, 0.5], [0.96, 0.74], [0.94, 0.97]])
+        seamCurve([[0.98, 0.44], [1.7, 0.42], [2.48, 0.44]])
+        // 丸いドアハンドル（カプセル）
+        for (const hx of [bPillarX + 0.2, bPillarX - 0.2]) {
+          const handle = new THREE.CapsuleGeometry(0.02, 0.13, 3, 8)
+          handle.rotateZ(Math.PI / 2)
+          handle.translate(hx - L / 2, 0.9, side * (sideZ + 0.012))
+          parts.push(colorize(handle, CHROME))
+        }
+        // サイドスカート（丸みのある細長い球を潰した形、ボディ色）
+        const skirt = new THREE.SphereGeometry(0.5, 16, 10)
+        skirt.scale(1.55, 0.15, 0.07)
+        skirt.translate(1.7 - L / 2, 0.24, side * (W / 2 - 0.05))
+        parts.push(colorize(skirt, BODY))
+        // Cピラー（後ろの小窓との境目、傾けて丸みのある柱に）
+        const cpillar = new THREE.CapsuleGeometry(0.045, 0.42, 3, 8)
+        cpillar.rotateZ(-0.38)
+        cpillar.scale(1, 1, 0.45)
+        cpillar.translate(0.72 - L / 2, 1.22, side * (W / 2 - 0.09))
+        parts.push(colorize(cpillar, DARK))
+        // サイドの丸い橙ウインカー
+        const ind = new THREE.SphereGeometry(0.03, 12, 8)
+        ind.scale(1.4, 0.8, 0.5)
+        ind.translate(2.56 - L / 2, 0.84, side * (sideZ + 0.004))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+      } else if (basic) {
+        const z = side * (sideZ + 0.004)
+        const P = (x: number, y: number, zz = z) => new THREE.Vector3(x - L / 2, y, zz)
+        // 曲線のラインはチューブで滑らかに描く
+        const tube = (pts: THREE.Vector3[], r: number, c: THREE.Color, seg = 16, rad = 5) => {
+          const curve = new THREE.CatmullRomCurve3(pts)
+          const g = new THREE.TubeGeometry(curve, seg, r, rad, false)
+          parts.push(colorize(g, c))
+        }
+        // 緩やかなキャラクターライン（前フェンダーからテールへ流れる曲線）
+        tube([P(2.98, 0.68), P(2.55, 0.71), P(2.05, 0.75), P(1.55, 0.79), P(1.05, 0.84), P(0.58, 0.88)], 0.011, DARK)
+        // 下側の流れるライン
+        tube([P(2.4, 0.43), P(1.9, 0.4), P(1.4, 0.4), P(0.98, 0.45)], 0.01, DARK)
+        // 窓枠の下辺（ベルトライン沿いの曲線）
+        const gz = side * (W / 2 - 0.08)
+        tube([P(2.7, 0.975), P(2.1, 0.995), P(1.5, 1.0), P(0.95, 0.99, gz), P(0.55, 0.975, gz)], 0.012, DARK)
+        // ドアの合わせ目（曲線で。前ドア・後ドア。下の端はタイヤハウスを避ける）
+        const seamCurve = (pts: [number, number][]) => tube(pts.map(([x, y]) => P(x, y)), 0.007, DARK, 10, 4)
+        seamCurve([[2.5, 0.44], [2.54, 0.68], [2.6, 0.94]])
+        seamCurve([[bPillarX + 0.03, 0.44], [bPillarX + 0.03, 0.68], [bPillarX + 0.03, 0.96]])
+        seamCurve([[bPillarX - 0.03, 0.44], [bPillarX - 0.03, 0.68], [bPillarX - 0.03, 0.96]])
+        seamCurve([[0.9, 0.5], [0.88, 0.72], [0.86, 0.95]])
+        seamCurve([[0.9, 0.44], [1.7, 0.42], [2.5, 0.44]])
+        // 丸いドアハンドル（カプセル、黒）
+        for (const hx of [bPillarX + 0.2, bPillarX - 0.2]) {
+          const handle = new THREE.CapsuleGeometry(0.02, 0.12, 3, 8)
+          handle.rotateZ(Math.PI / 2)
+          handle.translate(hx - L / 2, 0.88, side * (sideZ + 0.012))
+          parts.push(colorize(handle, DARK))
+        }
+        // Cピラー（後ろの窓との境目、傾けて丸みのある柱に）
+        const cpillar = new THREE.CapsuleGeometry(0.045, 0.4, 3, 8)
+        cpillar.rotateZ(-0.22)
+        cpillar.scale(1, 1, 0.45)
+        cpillar.translate(0.6 - L / 2, 1.2, side * (W / 2 - 0.09))
+        parts.push(colorize(cpillar, DARK))
+        // サイドの丸い橙ウインカー
+        const ind = new THREE.SphereGeometry(0.028, 12, 8)
+        ind.scale(1.4, 0.8, 0.5)
+        ind.translate(2.58 - L / 2, 0.8, side * (sideZ + 0.004))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+      } else if (classic) {
+        const z = side * (sideZ + 0.002)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number) => new THREE.Vector3(x - L / 2, y, z)
+        const seam = (pts: [number, number][]) => {
+          for (let i = 0; i + 1 < pts.length; i++) parts.push(colorize(seamBar(P(...pts[i]), P(...pts[i + 1]), 0.012, 0.006, out), DARK))
+        }
+        // まっすぐなキャラクターラインと下部のモール
+        const crease = new THREE.BoxGeometry(2.6, 0.02, 0.014)
+        crease.translate(2.25 - L / 2, 0.74, side * (sideZ + 0.004))
+        parts.push(colorize(crease, DARK))
+        const molding = new THREE.BoxGeometry(2.6, 0.045, 0.016)
+        molding.translate(2.25 - L / 2, 0.48, side * (sideZ + 0.004))
+        parts.push(colorize(molding, CHROME))
+        // ドアの合わせ目（前ドア・後ドア。下の端はタイヤハウスを避ける）
+        seam([[3.28, 0.42], [3.3, 0.94]])
+        seam([[bPillarX + 0.04, 0.42], [bPillarX + 0.04, 0.94]])
+        seam([[bPillarX - 0.04, 0.42], [bPillarX - 0.04, 0.94]])
+        seam([[1.3, 0.55], [1.3, 0.94]])
+        seam([[1.3, 0.42], [3.28, 0.42]])
+        // メッキドアハンドル
+        for (const hx of [bPillarX + 0.24, bPillarX - 0.24]) {
+          const handle = new THREE.BoxGeometry(0.2, 0.04, 0.02)
+          handle.translate(hx - L / 2, 0.86, side * (sideZ + 0.006))
+          parts.push(colorize(handle, CHROME))
+        }
+        // 太めのBピラー（横の面）
+        const bpillar = new THREE.BoxGeometry(0.13, 0.5, 0.03)
+        bpillar.translate(bPillarX - L / 2, 1.22, side * (W / 2 - 0.1))
+        parts.push(colorize(bpillar, DARK))
+      } else if (offroad) {
+        const z = side * (sideZ + 0.002)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number) => new THREE.Vector3(x - L / 2, y, z)
+        const seam = (pts: [number, number][]) => {
+          for (let i = 0; i + 1 < pts.length; i++) parts.push(colorize(seamBar(P(...pts[i]), P(...pts[i + 1]), 0.012, 0.006, out), DARK))
+        }
+        // まっすぐなキャラクターライン
+        const crease = new THREE.BoxGeometry(2.5, 0.022, 0.014)
+        crease.translate(1.72 - L / 2, 0.86, side * (sideZ + 0.004))
+        parts.push(colorize(crease, DARK))
+        // ドアの合わせ目（2ドア。下の端はタイヤハウスを避ける）
+        seam([[2.28, 0.62], [2.3, 1.07]])
+        seam([[1.18, 0.5], [1.18, 1.07]])
+        seam([[1.18, 0.5], [2.28, 0.5]])
+        // ドアハンドルとサイドの橙ウインカー
+        const handle = new THREE.BoxGeometry(0.17, 0.04, 0.02)
+        handle.translate(1.36 - L / 2, 0.98, side * (sideZ + 0.006))
+        parts.push(colorize(handle, DARK))
+        const ind = new THREE.CylinderGeometry(0.028, 0.028, 0.02, 14)
+        ind.rotateX(Math.PI / 2)
+        ind.translate(2.42 - L / 2, 0.86, side * (sideZ + 0.004))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+        // 太いB/Cピラー（四角い窓の境目）
+        const bpillar = new THREE.BoxGeometry(0.11, 0.56, 0.03)
+        bpillar.translate(bPillarX - L / 2, 1.37, side * (W / 2 - 0.08))
+        parts.push(colorize(bpillar, DARK))
+        const cpillar = new THREE.BoxGeometry(0.14, 0.56, 0.03)
+        cpillar.translate(0.24 - L / 2, 1.37, side * (W / 2 - 0.08))
+        parts.push(colorize(cpillar, DARK))
+        // 張り出したフェンダーアーチ（黒い樹脂の縁取り。ホイールの外側は覆わない）
+        for (const wx of p.wheels) {
+          const flare = new THREE.TorusGeometry(p.wheelR * 1.24 + 0.015, 0.04, 8, 22, Math.PI)
+          flare.translate(wx - L / 2, p.wheelR + WHEEL_LIFT, side * (W / 2 - 0.05))
+          parts.push(colorize(flare, DARK))
+          // 泥よけ（前後輪の後ろ）
+          const flap = new THREE.BoxGeometry(0.03, 0.3, 0.26)
+          flap.translate(wx - p.wheelR - 0.1 - L / 2, 0.26, side * (W / 2 - 0.17))
+          parts.push(colorize(flap, DARK))
+        }
+      } else if (keiVan) {
+        const z = side * (sideZ + 0.002)
+        const out = new THREE.Vector3(0, 0, side)
+        const P = (x: number, y: number) => new THREE.Vector3(x - L / 2, y, z)
+        const seam = (pts: [number, number][]) => {
+          for (let i = 0; i + 1 < pts.length; i++) parts.push(colorize(seamBar(P(...pts[i]), P(...pts[i + 1]), 0.012, 0.006, out), DARK))
+        }
+        // スライドドアのレール（後ろ寄りの横線）とサイドモール
+        const rail = new THREE.BoxGeometry(1.15, 0.03, 0.016)
+        rail.translate(0.78 - L / 2, 1.02, side * (sideZ + 0.004))
+        parts.push(colorize(rail, DARK))
+        const molding = new THREE.BoxGeometry(2.15, 0.055, 0.016)
+        molding.translate(1.72 - L / 2, 0.62, side * (sideZ + 0.004))
+        parts.push(colorize(molding, DARK))
+        // ドアの合わせ目（前ドア＋スライドドア。下の端はタイヤハウスを避ける）
+        seam([[3.08, 0.68], [3.12, 1.1]])
+        seam([[bPillarX + 0.04, 0.42], [bPillarX + 0.04, 1.1]])
+        seam([[bPillarX - 0.04, 0.42], [bPillarX - 0.04, 1.1]])
+        seam([[0.92, 0.68], [0.92, 1.1]])
+        seam([[0.92, 0.42], [2.5, 0.42]])
+        // 黒いドアハンドル（前ドア・スライドドア）
+        for (const hx of [bPillarX + 0.2, bPillarX - 0.2]) {
+          const handle = new THREE.BoxGeometry(0.17, 0.045, 0.02)
+          handle.translate(hx - L / 2, 1.0, side * (sideZ + 0.006))
+          parts.push(colorize(handle, DARK))
+        }
+        // 窓の柱（Bピラーと後ろの小窓との境目）
+        const bpillar = new THREE.BoxGeometry(0.09, 0.68, 0.03)
+        bpillar.translate(bPillarX - L / 2, 1.47, side * (W / 2 - 0.07))
+        parts.push(colorize(bpillar, DARK))
+        const cpillar = new THREE.BoxGeometry(0.08, 0.68, 0.03)
+        cpillar.translate(0.92 - L / 2, 1.47, side * (W / 2 - 0.07))
+        parts.push(colorize(cpillar, DARK))
       } else {
         const crease = new THREE.BoxGeometry(sport ? 2.0 : L * 0.72, 0.025, 0.014)
         crease.translate(0, beltY - 0.22, side * (sideZ + 0.004))
@@ -1365,6 +1721,426 @@ function createCar(name: ModelName): CarGeometry {
       rearEmblem.rotateZ(Math.PI / 2)
       rearEmblem.translate(-L / 2 - 0.015, 0.95, 0)
       parts.push(colorize(rearEmblem, new THREE.Color(0.08, 0.28, 1.1)))
+    } else if (matsu) {
+      // 大きな五角形メッシュグリル（角を丸めた形を押し出し、ベベル分割多め）
+      const grilleShape = new THREE.Shape()
+      grilleShape.moveTo(-0.42, 0.24)
+      grilleShape.quadraticCurveTo(0, 0.285, 0.42, 0.24)
+      grilleShape.quadraticCurveTo(0.55, 0.2, 0.53, 0.05)
+      grilleShape.quadraticCurveTo(0.5, -0.12, 0.34, -0.23)
+      grilleShape.quadraticCurveTo(0, -0.29, -0.34, -0.23)
+      grilleShape.quadraticCurveTo(-0.5, -0.12, -0.53, 0.05)
+      grilleShape.quadraticCurveTo(-0.55, 0.2, -0.42, 0.24)
+      const grille = new THREE.ExtrudeGeometry(grilleShape, {
+        depth: 0.05, bevelEnabled: true, bevelThickness: 0.028, bevelSize: 0.028, bevelSegments: 2, curveSegments: 8,
+      })
+      grille.rotateY(Math.PI / 2)
+      grille.translate(L / 2 + 0.005, 0.67, 0)
+      parts.push(colorize(grille, ARCH))
+      // メッシュの目（丸い粒を敷き詰める。エンブレムの場所は避ける）
+      const CELL = new THREE.Color(0.2, 0.21, 0.22)
+      for (let r = 0; r < 8; r++) {
+        const ry = 0.86 - r * 0.055
+        const half = 0.47 - Math.max(0, 0.66 - ry) * 0.55
+        for (let cz = -half; cz <= half; cz += 0.085) {
+          if (Math.abs(cz) < 0.1 && ry > 0.72) continue // エンブレム
+          const cell = new THREE.CylinderGeometry(0.02, 0.02, 0.015, 8)
+          cell.rotateZ(Math.PI / 2)
+          cell.translate(L / 2 + 0.082, ry, cz + (r % 2) * 0.042)
+          parts.push(colorize(cell, CELL))
+        }
+      }
+      // シグネチャーウイング（グリル上辺からヘッドライト下へ伸びるメッキの曲線）
+      for (const side of [-1, 1]) {
+        const pts = [
+          new THREE.Vector3(L / 2 + 0.075, 0.9, side * 0.3),
+          new THREE.Vector3(L / 2 + 0.07, 0.875, side * 0.55),
+          new THREE.Vector3(L / 2 + 0.01, 0.82, side * 0.76),
+          new THREE.Vector3(L / 2 - 0.14, 0.76, side * 0.9),
+          new THREE.Vector3(L / 2 - 0.38, 0.74, side * 0.94),
+        ]
+        const wing = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 20, 0.02, 7, false)
+        parts.push(colorize(wing, CHROME))
+        // フォグランプ消灯時の黒丸（丸いハウジング付き。点灯時は前のレンズが覆う）
+        const fogHouse = new THREE.SphereGeometry(0.09, 14, 10)
+        fogHouse.scale(0.45, 0.75, 1.25)
+        fogHouse.translate(L / 2 - 0.03, 0.37, side * (W / 2 - 0.3))
+        parts.push(colorize(fogHouse, ARCH))
+        const fogOff = new THREE.CylinderGeometry(0.042, 0.042, 0.04, 28)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.005, 0.37, side * (W / 2 - 0.3))
+        parts.push(colorize(fogOff, ARCH))
+      }
+      // 中央エンブレム（丸い輪＋内側の翼）
+      const emblem = new THREE.TorusGeometry(0.075, 0.017, 10, 28)
+      emblem.rotateY(Math.PI / 2)
+      emblem.translate(L / 2 + 0.095, 0.8, 0)
+      parts.push(colorize(emblem, CHROME))
+      const wingIn = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(L / 2 + 0.097, 0.845, -0.055),
+          new THREE.Vector3(L / 2 + 0.103, 0.79, 0),
+          new THREE.Vector3(L / 2 + 0.097, 0.845, 0.055),
+        ]),
+        16, 0.013, 8, false,
+      )
+      parts.push(colorize(wingIn, CHROME))
+      // 下部インテーク（丸みのある横長形状）
+      const intake = new THREE.SphereGeometry(0.5, 16, 10)
+      intake.scale(0.13, 0.14, 1.25)
+      intake.translate(L / 2 - 0.04, 0.3, 0)
+      parts.push(colorize(intake, ARCH))
+      // シャークフィンアンテナ（滑らかな円錐）
+      const fin = new THREE.ConeGeometry(0.05, 0.1, 20)
+      fin.scale(1.7, 1, 0.32)
+      fin.translate(1.28 - L / 2, 1.46, 0)
+      parts.push(colorize(fin, BODY))
+      // トランクリップ（丸みのある細長い形）とリアのメッキモール・エンブレム
+      const lip = new THREE.SphereGeometry(0.5, 16, 10)
+      lip.scale(0.34, 0.07, 1.45)
+      lip.translate(0.22 - L / 2, 1.0, 0)
+      parts.push(colorize(lip, BODY))
+      const rearMold = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-L / 2 + 0.01, 0.88, -0.62),
+          new THREE.Vector3(-L / 2 - 0.015, 0.9, -0.3),
+          new THREE.Vector3(-L / 2 - 0.02, 0.905, 0),
+          new THREE.Vector3(-L / 2 - 0.015, 0.9, 0.3),
+          new THREE.Vector3(-L / 2 + 0.01, 0.88, 0.62),
+        ]),
+        24, 0.016, 7, false,
+      )
+      parts.push(colorize(rearMold, CHROME))
+      const rearEmblem = new THREE.TorusGeometry(0.05, 0.013, 10, 24)
+      rearEmblem.rotateY(Math.PI / 2)
+      rearEmblem.translate(-L / 2 - 0.01, 0.97, 0)
+      parts.push(colorize(rearEmblem, CHROME))
+      // リアディフューザーとリフレクター（丸い形）
+      const diffuser = new THREE.SphereGeometry(0.5, 16, 10)
+      diffuser.scale(0.16, 0.34, 1.5)
+      diffuser.translate(-L / 2 + 0.06, 0.3, 0)
+      parts.push(colorize(diffuser, ARCH))
+      for (const side of [-1, 1]) {
+        const refl = new THREE.CapsuleGeometry(0.024, 0.12, 3, 8)
+        refl.rotateX(Math.PI / 2)
+        refl.translate(-L / 2 + 0.02, 0.44, side * (W / 2 - 0.24))
+        parts.push(colorize(refl, TAIL_SMOKE))
+      }
+      } else if (special) {
+      // 大きな台形グリル（角を丸めた形を押し出し、ベベル分割多め。上にメッキバー、中央エンブレム）
+      const grilleShape = new THREE.Shape()
+      grilleShape.moveTo(-0.34, 0.15)
+      grilleShape.quadraticCurveTo(0, 0.175, 0.34, 0.15)
+      grilleShape.quadraticCurveTo(0.42, 0.13, 0.4, 0.02)
+      grilleShape.quadraticCurveTo(0.38, -0.1, 0.28, -0.155)
+      grilleShape.quadraticCurveTo(0, -0.18, -0.28, -0.155)
+      grilleShape.quadraticCurveTo(-0.38, -0.1, -0.4, 0.02)
+      grilleShape.quadraticCurveTo(-0.42, 0.13, -0.34, 0.15)
+      const grille = new THREE.ExtrudeGeometry(grilleShape, {
+        depth: 0.04, bevelEnabled: true, bevelThickness: 0.022, bevelSize: 0.022, bevelSegments: 2, curveSegments: 8,
+      })
+      grille.rotateY(Math.PI / 2)
+      grille.translate(L / 2 - 0.02, 0.68, 0)
+      parts.push(colorize(grille, ARCH))
+      // グリルの目（丸い粒を敷き詰める。エンブレムの場所は避ける）
+      const CELL = new THREE.Color(0.2, 0.21, 0.22)
+      for (let r = 0; r < 4; r++) {
+        const ry = 0.79 - r * 0.075
+        const half = 0.34 - Math.max(0, 0.68 - ry) * 0.45
+        for (let cz = -half; cz <= half; cz += 0.075) {
+          if (Math.abs(cz) < 0.09 && ry > 0.7) continue // エンブレム
+          const cell = new THREE.CylinderGeometry(0.017, 0.017, 0.015, 8)
+          cell.rotateZ(Math.PI / 2)
+          cell.translate(L / 2 + 0.045, ry, cz + (r % 2) * 0.037)
+          parts.push(colorize(cell, CELL))
+        }
+      }
+      // グリル上のメッキバー（丸いカプセル）と中央エンブレム（丸い輪）
+      const chromeBar = new THREE.CapsuleGeometry(0.028, 0.72, 4, 10)
+      chromeBar.rotateX(Math.PI / 2)
+      chromeBar.translate(L / 2 + 0.01, 0.865, 0)
+      parts.push(colorize(chromeBar, CHROME))
+      const emblem = new THREE.TorusGeometry(0.045, 0.013, 10, 24)
+      emblem.rotateY(Math.PI / 2)
+      emblem.translate(L / 2 + 0.055, 0.76, 0)
+      parts.push(colorize(emblem, CHROME))
+      const emblemIn = new THREE.SphereGeometry(0.03, 14, 10)
+      emblemIn.scale(0.45, 1, 1)
+      emblemIn.translate(L / 2 + 0.052, 0.76, 0)
+      parts.push(colorize(emblemIn, CHROME))
+      // 下部インテーク（丸みのある横長形状）とフォグ消灯時の黒丸
+      const intake = new THREE.SphereGeometry(0.5, 16, 10)
+      intake.scale(0.12, 0.13, 1.05)
+      intake.translate(L / 2 - 0.03, 0.36, 0)
+      parts.push(colorize(intake, ARCH))
+      for (const side of [-1, 1]) {
+        const fogHouse = new THREE.SphereGeometry(0.085, 14, 10)
+        fogHouse.scale(0.45, 0.8, 1.15)
+        fogHouse.translate(L / 2 - 0.02, 0.34, side * (W / 2 - 0.22))
+        parts.push(colorize(fogHouse, ARCH))
+        const fogOff = new THREE.CylinderGeometry(0.045, 0.045, 0.04, 24)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.01, 0.34, side * (W / 2 - 0.22))
+        parts.push(colorize(fogOff, ARCH))
+        // ヘッドライト外側の丸い橙ウインカー（消灯時も橙のレンズが見える）
+        const ind = new THREE.SphereGeometry(0.045, 14, 10)
+        ind.scale(0.5, 0.85, 1.1)
+        ind.rotateY(side * 0.35)
+        ind.translate(L / 2 - 0.03, 0.74, side * (W / 2 - 0.09))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+      }
+      // ルーフスポイラー（丸みのある翼＋支え。ハイマウントはライト側で付ける）
+      const spoiler = new THREE.SphereGeometry(0.5, 18, 10)
+      spoiler.scale(0.42, 0.07, 1.25)
+      spoiler.rotateZ(0.12)
+      spoiler.translate(0.3 - L / 2, 1.52, 0)
+      parts.push(colorize(spoiler, BODY))
+      for (const side of [-1, 1]) {
+        const stay = new THREE.SphereGeometry(0.07, 12, 8)
+        stay.scale(1.4, 0.75, 0.6)
+        stay.translate(0.42 - L / 2, 1.475, side * 0.45)
+        parts.push(colorize(stay, BODY))
+      }
+      // 後ろの中央エンブレムとハッチハンドル、リアワイパー、アンテナ
+      const rearEmblem = new THREE.TorusGeometry(0.04, 0.012, 10, 24)
+      rearEmblem.rotateY(Math.PI / 2)
+      rearEmblem.translate(-L / 2 - 0.01, 0.94, 0)
+      parts.push(colorize(rearEmblem, CHROME))
+      const hatchHandle = new THREE.CapsuleGeometry(0.024, 0.14, 3, 8)
+      hatchHandle.rotateX(Math.PI / 2)
+      hatchHandle.translate(-L / 2 - 0.015, 0.83, 0)
+      parts.push(colorize(hatchHandle, DARK))
+      const rearWiper = new THREE.CapsuleGeometry(0.011, 0.4, 3, 6)
+      rearWiper.rotateZ(0.55)
+      rearWiper.translate(0.34 - L / 2, 1.14, -0.16)
+      parts.push(colorize(rearWiper, DARK))
+      const antenna = new THREE.CylinderGeometry(0.005, 0.009, 0.2, 8)
+      antenna.rotateZ(0.3)
+      antenna.translate(0.58 - L / 2, 1.58, 0.28)
+      parts.push(colorize(antenna, DARK))
+      // リアのリフレクター（丸い形）
+      for (const side of [-1, 1]) {
+        const refl = new THREE.CapsuleGeometry(0.022, 0.1, 3, 8)
+        refl.rotateX(Math.PI / 2)
+        refl.translate(-L / 2 + 0.01, 0.42, side * (W / 2 - 0.2))
+        parts.push(colorize(refl, TAIL_SMOKE))
+      }
+      } else if (basic) {
+      // 小さな横長グリル（角を丸めた形を押し出し、ベベル分割多め。中央エンブレム）
+      const grilleShape = new THREE.Shape()
+      grilleShape.moveTo(-0.3, 0.055)
+      grilleShape.quadraticCurveTo(0, 0.075, 0.3, 0.055)
+      grilleShape.quadraticCurveTo(0.38, 0.04, 0.36, -0.01)
+      grilleShape.quadraticCurveTo(0.3, -0.06, 0.2, -0.075)
+      grilleShape.quadraticCurveTo(0, -0.09, -0.2, -0.075)
+      grilleShape.quadraticCurveTo(-0.3, -0.06, -0.36, -0.01)
+      grilleShape.quadraticCurveTo(-0.38, 0.04, -0.3, 0.055)
+      const grille = new THREE.ExtrudeGeometry(grilleShape, {
+        depth: 0.035, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2, curveSegments: 8,
+      })
+      grille.rotateY(Math.PI / 2)
+      grille.translate(L / 2 - 0.02, 0.72, 0)
+      parts.push(colorize(grille, ARCH))
+      // グリルの横スリット（丸いカプセル）
+      for (const gy of [0.695, 0.735]) {
+        const slit = new THREE.CapsuleGeometry(0.011, 0.56, 3, 8)
+        slit.rotateX(Math.PI / 2)
+        slit.translate(L / 2 + 0.035, gy, 0)
+        parts.push(colorize(slit, new THREE.Color(0.22, 0.23, 0.24)))
+      }
+      // 中央エンブレム（丸い輪）
+      const emblem = new THREE.TorusGeometry(0.042, 0.012, 10, 24)
+      emblem.rotateY(Math.PI / 2)
+      emblem.translate(L / 2 + 0.045, 0.72, 0)
+      parts.push(colorize(emblem, CHROME))
+      const emblemIn = new THREE.SphereGeometry(0.027, 14, 10)
+      emblemIn.scale(0.45, 1, 1)
+      emblemIn.translate(L / 2 + 0.042, 0.72, 0)
+      parts.push(colorize(emblemIn, CHROME))
+      // 下部インテーク（丸みのある横長形状）と小さいフォグ消灯時の黒丸
+      const intake = new THREE.SphereGeometry(0.5, 16, 10)
+      intake.scale(0.12, 0.12, 1.0)
+      intake.translate(L / 2 - 0.03, 0.36, 0)
+      parts.push(colorize(intake, ARCH))
+      for (const side of [-1, 1]) {
+        const fogHouse = new THREE.SphereGeometry(0.075, 14, 10)
+        fogHouse.scale(0.45, 0.8, 1.1)
+        fogHouse.translate(L / 2 - 0.02, 0.35, side * (W / 2 - 0.24))
+        parts.push(colorize(fogHouse, ARCH))
+        const fogOff = new THREE.CylinderGeometry(0.036, 0.036, 0.04, 24)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.01, 0.35, side * (W / 2 - 0.24))
+        parts.push(colorize(fogOff, ARCH))
+        // ヘッドライト外側の丸い橙ウインカー（消灯時も橙のレンズが見える）
+        const ind = new THREE.SphereGeometry(0.04, 14, 10)
+        ind.scale(0.5, 0.85, 1.05)
+        ind.rotateY(side * 0.35)
+        ind.translate(L / 2 - 0.03, 0.72, side * (W / 2 - 0.1))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+      }
+      // 後ろの中央エンブレムとハッチハンドル、リアワイパー
+      const rearEmblem = new THREE.TorusGeometry(0.038, 0.011, 10, 24)
+      rearEmblem.rotateY(Math.PI / 2)
+      rearEmblem.translate(-L / 2 - 0.01, 0.96, 0)
+      parts.push(colorize(rearEmblem, CHROME))
+      const hatchHandle = new THREE.CapsuleGeometry(0.023, 0.13, 3, 8)
+      hatchHandle.rotateX(Math.PI / 2)
+      hatchHandle.translate(-L / 2 - 0.015, 0.84, 0)
+      parts.push(colorize(hatchHandle, DARK))
+      const rearWiper = new THREE.CapsuleGeometry(0.011, 0.38, 3, 6)
+      rearWiper.rotateZ(0.5)
+      rearWiper.translate(0.3 - L / 2, 1.12, -0.15)
+      parts.push(colorize(rearWiper, DARK))
+      } else if (offroad) {
+      // 黒い縦スリット5本のグリル（中央にエンブレム）と、黒い樹脂バンパー
+      const panel = new THREE.BoxGeometry(0.06, 0.3, 0.78)
+      panel.translate(L / 2 + 0.01, p.lightY, 0)
+      parts.push(colorize(panel, ARCH))
+      for (const gz of [-0.28, -0.14, 0, 0.14, 0.28]) {
+        const slit = new THREE.BoxGeometry(0.02, 0.2, 0.07)
+        slit.translate(L / 2 + 0.045, p.lightY, gz)
+        parts.push(colorize(slit, new THREE.Color(0.16, 0.16, 0.17)))
+      }
+      const emblem = new THREE.CylinderGeometry(0.055, 0.055, 0.03, 18)
+      emblem.rotateZ(Math.PI / 2)
+      emblem.translate(L / 2 + 0.055, p.lightY, 0)
+      parts.push(colorize(emblem, CHROME))
+      // 丸い橙ウインカー（消灯時も橙のレンズが見える）
+      for (const side of [-1, 1]) {
+        const ind = new THREE.CylinderGeometry(0.045, 0.045, 0.04, 18)
+        ind.rotateZ(Math.PI / 2)
+        ind.translate(L / 2 + 0.03, p.lightY + 0.03, side * (W / 2 - 0.09))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+        // フォグランプ消灯時の黒丸（点灯時は前のレンズが覆う）
+        const fogOff = new THREE.CylinderGeometry(0.055, 0.055, 0.04, 20)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.04, 0.5, side * (W / 2 - 0.24))
+        parts.push(colorize(fogOff, ARCH))
+      }
+      // 黒い樹脂の前後バンパー
+      const frontBumper = new THREE.BoxGeometry(0.12, 0.34, W * 0.98)
+      frontBumper.translate(L / 2 - 0.01, 0.48, 0)
+      parts.push(colorize(frontBumper, DARK))
+      const rearBumper = new THREE.BoxGeometry(0.12, 0.34, W * 0.98)
+      rearBumper.translate(-L / 2 + 0.02, 0.48, 0)
+      parts.push(colorize(rearBumper, DARK))
+      // 背面スペアタイヤ（黒カバー付き）
+      const spare = new THREE.CylinderGeometry(0.34, 0.34, 0.18, 28)
+      spare.rotateZ(Math.PI / 2)
+      spare.translate(-L / 2 - 0.08, 1.05, 0)
+      parts.push(colorize(spare, ARCH))
+      const cover = new THREE.CylinderGeometry(0.29, 0.29, 0.04, 28)
+      cover.rotateZ(Math.PI / 2)
+      cover.translate(-L / 2 - 0.18, 1.05, 0)
+      parts.push(colorize(cover, new THREE.Color(0.1, 0.1, 0.105)))
+      const spareHub = new THREE.CylinderGeometry(0.07, 0.07, 0.05, 16)
+      spareHub.rotateZ(Math.PI / 2)
+      spareHub.translate(-L / 2 - 0.19, 1.05, 0)
+      parts.push(colorize(spareHub, DARK))
+      // ワイパーと屋根後ろのアンテナ
+      for (const side of [-1, 1]) {
+        const wiper = new THREE.BoxGeometry(0.02, 0.42, 0.025)
+        wiper.rotateZ(-0.35)
+        wiper.translate(2.3 - L / 2, 1.24, side * 0.28)
+        parts.push(colorize(wiper, DARK))
+      }
+      const antenna = new THREE.CylinderGeometry(0.006, 0.01, 0.22, 6)
+      antenna.rotateZ(0.25)
+      antenna.translate(0.42 - L / 2, 1.82, 0.3)
+      parts.push(colorize(antenna, DARK))
+    } else if (keiVan) {
+      // 横スリットグリル（中央にエンブレム）と、下部の大きな格子グリル。フォグランプは付けない
+      const slitPanel = new THREE.BoxGeometry(0.05, 0.16, 0.72)
+      slitPanel.translate(L / 2 + 0.005, 1.0, 0)
+      parts.push(colorize(slitPanel, ARCH))
+      for (const gy of [0.96, 1.02]) {
+        const bar = new THREE.BoxGeometry(0.02, 0.024, 0.68)
+        bar.translate(L / 2 + 0.035, gy, 0)
+        parts.push(colorize(bar, CHROME))
+      }
+      const emblem = new THREE.CylinderGeometry(0.045, 0.045, 0.03, 18)
+      emblem.rotateZ(Math.PI / 2)
+      emblem.translate(L / 2 + 0.04, 1.1, 0)
+      parts.push(colorize(emblem, CHROME))
+      const panel = new THREE.BoxGeometry(0.05, 0.36, 0.86)
+      panel.translate(L / 2 - 0.005, 0.58, 0)
+      parts.push(colorize(panel, ARCH))
+      const BAR = new THREE.Color(0.62, 0.63, 0.65)
+      for (const gy of [0.47, 0.58, 0.69]) {
+        const bar = new THREE.BoxGeometry(0.02, 0.025, 0.82)
+        bar.translate(L / 2 + 0.025, gy, 0)
+        parts.push(colorize(bar, BAR))
+      }
+      for (let gz = -0.36; gz <= 0.37; gz += 0.12) {
+        const bar = new THREE.BoxGeometry(0.02, 0.33, 0.025)
+        bar.translate(L / 2 + 0.025, 0.58, gz)
+        parts.push(colorize(bar, BAR))
+      }
+      // ヘッドライト下部の橙ウインカー（消灯時も橙のレンズが見える）
+      for (const side of [-1, 1]) {
+        const ind = new THREE.BoxGeometry(0.04, 0.07, 0.26)
+        ind.translate(L / 2 + 0.03, 0.72, side * (W / 2 - 0.23))
+        parts.push(colorize(ind, new THREE.Color(0.85, 0.36, 0.02)))
+      }
+      // ワイパー（フロントガラスの下部）とリアワイパー
+      for (const side of [-1, 1]) {
+        const wiper = new THREE.BoxGeometry(0.02, 0.48, 0.025)
+        wiper.rotateZ(-0.4)
+        wiper.translate(3.24 - L / 2, 1.32, side * 0.3)
+        parts.push(colorize(wiper, DARK))
+      }
+      const rearWiper = new THREE.BoxGeometry(0.02, 0.44, 0.025)
+      rearWiper.rotateZ(0.5)
+      rearWiper.translate(0.1 - L / 2, 1.32, -0.18)
+      parts.push(colorize(rearWiper, DARK))
+      // リアゲートの合わせ目（左右の縦線と下の横線）
+      for (const side of [-1, 1]) {
+        const seamV = new THREE.BoxGeometry(0.015, 1.15, 0.012)
+        seamV.translate(-L / 2 - 0.002, 1.18, side * (W / 2 - 0.16))
+        parts.push(colorize(seamV, DARK))
+      }
+      const seamH = new THREE.BoxGeometry(0.015, 0.012, W - 0.32)
+      seamH.translate(-L / 2 - 0.002, 0.62, 0)
+      parts.push(colorize(seamH, DARK))
+    } else if (classic) {
+      // 横バーのメッキグリル（中央に王冠エンブレム）とグレーの前後バンパー
+      const panel = new THREE.BoxGeometry(0.05, 0.26, 0.8)
+      panel.translate(L / 2 + 0.005, 0.78, 0)
+      parts.push(colorize(panel, ARCH))
+      for (const gy of [0.69, 0.75, 0.81, 0.87]) {
+        const bar = new THREE.BoxGeometry(0.02, 0.026, 0.76)
+        bar.translate(L / 2 + 0.035, gy, 0)
+        parts.push(colorize(bar, CHROME))
+      }
+      const base = new THREE.BoxGeometry(0.03, 0.03, 0.11)
+      base.translate(L / 2 + 0.045, 0.755, 0)
+      parts.push(colorize(base, CHROME))
+      for (const dz of [-0.04, 0, 0.04]) {
+        const spike = new THREE.ConeGeometry(0.018, dz === 0 ? 0.075 : 0.055, 8)
+        spike.translate(L / 2 + 0.045, 0.8, dz)
+        parts.push(colorize(spike, CHROME))
+      }
+      const GRAY = new THREE.Color(0.32, 0.33, 0.34)
+      const frontBumper = new THREE.BoxGeometry(0.09, 0.24, W * 0.97)
+      frontBumper.translate(L / 2 - 0.02, 0.42, 0)
+      parts.push(colorize(frontBumper, GRAY))
+      const rearBumper = new THREE.BoxGeometry(0.1, 0.26, W * 0.97)
+      rearBumper.translate(-L / 2 + 0.03, 0.42, 0)
+      parts.push(colorize(rearBumper, GRAY))
+      // メッキのナンバー枠（ガーニッシュ）と暗い内側
+      const frame = new THREE.BoxGeometry(0.03, 0.32, 0.56)
+      frame.translate(-L / 2 - 0.005, 0.78, 0)
+      parts.push(colorize(frame, CHROME))
+      const inset = new THREE.BoxGeometry(0.035, 0.26, 0.48)
+      inset.translate(-L / 2 - 0.01, 0.78, 0)
+      parts.push(colorize(inset, ARCH))
+      // 黄色いフォグランプの消灯表示（点灯時は前のレンズが覆う）
+      for (const side of [-1, 1]) {
+        const fogOff = new THREE.CylinderGeometry(0.05, 0.05, 0.04, 18)
+        fogOff.rotateZ(Math.PI / 2)
+        fogOff.translate(L / 2 + 0.01, 0.4, side * (W / 2 - 0.28))
+        parts.push(colorize(fogOff, new THREE.Color(0.55, 0.38, 0.02)))
+      }
     } else if (round) {
       const grille = new THREE.CylinderGeometry(0.11, 0.11, 0.05, 20)
       grille.rotateZ(Math.PI / 2)
@@ -1376,12 +2152,34 @@ function createCar(name: ModelName): CarGeometry {
       grille.translate(L / 2 + 0.005, p.lightY - 0.08, 0)
       parts.push(colorize(grille, ARCH))
     }
-    if (!wagon && !sport && !keiTruck && !taxi) {
+    if (!wagon && !sport && !keiTruck && !keiVan && !offroad && !taxi && !classic && !matsu && !special && !basic) {
       const intake = new THREE.BoxGeometry(0.05, 0.13, W * 0.72)
       intake.translate(L / 2 + 0.005, 0.36, 0)
       parts.push(colorize(intake, ARCH))
     }
-    if (sport) {
+    if (matsu) {
+      // 左右マフラー（丸い出口、分割多め）
+      for (const side of [-1, 1]) {
+        const tip = new THREE.CylinderGeometry(0.045, 0.048, 0.18, 20)
+        tip.rotateZ(Math.PI / 2)
+        tip.translate(-L / 2 + 0.04, 0.27, side * 0.58)
+        parts.push(colorize(tip, HUB))
+        const hole = new THREE.CylinderGeometry(0.034, 0.034, 0.02, 20)
+        hole.rotateZ(Math.PI / 2)
+        hole.translate(-L / 2 - 0.045, 0.27, side * 0.58)
+        parts.push(colorize(hole, ARCH))
+      }
+    } else if (special) {
+      // 太いマフラー（丸い出口、分割多め）
+      const tip = new THREE.CylinderGeometry(0.055, 0.058, 0.2, 20)
+      tip.rotateZ(Math.PI / 2)
+      tip.translate(-L / 2 + 0.02, 0.24, 0.42)
+      parts.push(colorize(tip, HUB))
+      const hole = new THREE.CylinderGeometry(0.042, 0.042, 0.02, 20)
+      hole.rotateZ(Math.PI / 2)
+      hole.translate(-L / 2 - 0.075, 0.24, 0.42)
+      parts.push(colorize(hole, ARCH))
+    } else if (sport) {
       // 左右4本出しマフラー（片側2本）
       for (const side of [-1, 1]) {
         for (const dz of [0.52, 0.64]) {
@@ -1488,10 +2286,50 @@ function createCar(name: ModelName): CarGeometry {
       housing.rotateZ(f.angle)
       housing.translate(f.x - L / 2 + f.nx * 0.006, WAGON_HEAD.y + f.ny * 0.006, side * (W / 2 - (WAGON_HEAD.z1 + WAGON_HEAD.z2) / 2))
       parts.push(colorize(housing, ARCH))
+    } else if (offroad) {
+      // 大きな丸目のアッシー（不点灯時も黒い丸として読み取れる）
+      const housing = new THREE.CylinderGeometry(0.145, 0.145, 0.06, 24)
+      housing.rotateZ(Math.PI / 2)
+      housing.translate(L / 2 + 0.02, p.lightY, side * (W / 2 - 0.24))
+      parts.push(colorize(housing, ARCH))
+    } else if (keiVan) {
+      // 縦に長い四角いヘッドライトのアッシー（不点灯時も黒い面として読み取れる）
+      const housing = new THREE.BoxGeometry(0.06, 0.36, 0.3)
+      housing.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.23))
+      parts.push(colorize(housing, ARCH))
     } else if (keiTruck) {
       // 角ばった四角いヘッドライトのアッシー（不点灯時も黒い面として読み取れる）
       const housing = new THREE.BoxGeometry(0.06, 0.24, 0.34)
       housing.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.26))
+      parts.push(colorize(housing, ARCH))
+    } else if (matsu) {
+      // 細い吊り目ヘッドライトのアッシー（球を潰した丸い形。不点灯時も黒い面として読み取れる）
+      const housing = new THREE.SphereGeometry(0.3, 18, 12)
+      housing.scale(0.22, 0.3, 1.0)
+      housing.rotateY(side * 0.4)
+      housing.rotateZ(0.05)
+      housing.translate(L / 2 - 0.02, p.lightY, side * (W / 2 - 0.32))
+      parts.push(colorize(housing, ARCH))
+    } else if (special) {
+      // 涙目型ヘッドライトのアッシー（球を潰した丸い形。不点灯時も黒い面として読み取れる）
+      const housing = new THREE.SphereGeometry(0.24, 18, 12)
+      housing.scale(0.35, 0.75, 1.05)
+      housing.rotateY(side * 0.35)
+      housing.rotateZ(-0.12)
+      housing.translate(L / 2 - 0.04, p.lightY, side * (W / 2 - 0.26))
+      parts.push(colorize(housing, ARCH))
+    } else if (basic) {
+      // 涙目型ヘッドライトのアッシー（球を潰した丸い形。不点灯時も黒い面として読み取れる）
+      const housing = new THREE.SphereGeometry(0.22, 18, 12)
+      housing.scale(0.35, 0.72, 1.0)
+      housing.rotateY(side * 0.35)
+      housing.rotateZ(-0.1)
+      housing.translate(L / 2 - 0.04, p.lightY, side * (W / 2 - 0.26))
+      parts.push(colorize(housing, ARCH))
+    } else if (classic) {
+      // 四角い大きなヘッドライトのアッシー（不点灯時も黒い面として読み取れる）
+      const housing = new THREE.BoxGeometry(0.06, 0.2, 0.42)
+      housing.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.29))
       parts.push(colorize(housing, ARCH))
     } else if (taxi) {
       // 四角い大きなヘッドライトのアッシー（不点灯時も黒い面として読み取れる）
@@ -1539,11 +2377,68 @@ function createCar(name: ModelName): CarGeometry {
       // 横に長いスモーク調テールランプ＋赤いライン。後端はボディライン（-L/2）より内側
       box(0.05, 0.12, 0.56, -L / 2 + 0.03, 0.9, side * (W / 2 - 0.33), TAIL_SMOKE)
       box(0.055, 0.032, 0.52, -L / 2 + 0.028, 0.93, side * (W / 2 - 0.33), TAIL)
+    } else if (offroad) {
+      // 黒バンパーの横長テールランプ（後端はバンパーの面にそろえる）
+      box(0.05, 0.11, 0.28, -L / 2 - 0.015, 0.52, side * (W / 2 - 0.24), TAIL)
+    } else if (keiVan) {
+      // 縦長のテールランプ（下部左右。後端はボディライン内）
+      box(0.05, 0.34, 0.16, -L / 2 + 0.03, 0.66, side * (W / 2 - 0.14), TAIL)
     } else if (keiTruck) {
       // アオリ下の小さな四角いテールランプ（内側が赤、外側が橙のウインカー）。
       // 後ろの面を後ろのアオリの面（後ろの端から 0.02m）にそろえ、出っ張らないようにする
       box(0.05, 0.13, 0.2, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.3), TAIL)
       box(0.05, 0.13, 0.11, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.145), new THREE.Color(0.95, 0.42, 0.02))
+    } else if (matsu) {
+      // 横長のテールランプ（球を潰した丸い形＋丸いモチーフの輪）
+      const tail = new THREE.SphereGeometry(0.3, 18, 12)
+      tail.scale(0.2, 0.28, 1.05)
+      tail.rotateY(side * -0.32)
+      tail.translate(-L / 2 + 0.06, 0.86, side * (W / 2 - 0.34))
+      tail.deleteAttribute('uv')
+      skin(tail, TAIL_SMOKE)
+      const motif = new THREE.TorusGeometry(0.052, 0.014, 10, 24)
+      motif.rotateY(Math.PI / 2 + side * -0.32)
+      motif.translate(-L / 2 - 0.005, 0.86, side * (W / 2 - 0.42))
+      motif.deleteAttribute('uv')
+      skin(motif, TAIL)
+      const line = new THREE.CapsuleGeometry(0.013, 0.34, 3, 8)
+      line.rotateX(Math.PI / 2)
+      line.rotateY(side * -0.32)
+      line.translate(-L / 2 - 0.002, 0.9, side * (W / 2 - 0.32))
+      line.deleteAttribute('uv')
+      skin(line, TAIL)
+    } else if (special) {
+      // 三角形に近いテールランプ（球を潰した丸い形。白い部分はバックランプとして別に作る）
+      const tail = new THREE.SphereGeometry(0.22, 18, 12)
+      tail.scale(0.35, 0.85, 0.75)
+      tail.rotateY(side * -0.25)
+      tail.rotateZ(0.18)
+      tail.translate(-L / 2 + 0.05, 0.88, side * (W / 2 - 0.22))
+      tail.deleteAttribute('uv')
+      skin(tail, TAIL)
+      const line = new THREE.CapsuleGeometry(0.014, 0.16, 3, 8)
+      line.rotateX(Math.PI / 2)
+      line.rotateY(side * -0.25)
+      line.translate(-L / 2 - 0.015, 0.94, side * (W / 2 - 0.22))
+      line.deleteAttribute('uv')
+      skin(line, TAIL)
+    } else if (basic) {
+      // 縦に長いテールランプ（球を潰した丸い形。橙の丸いモチーフ付き。白はバックランプとして別に作る）
+      const tail = new THREE.SphereGeometry(0.2, 18, 12)
+      tail.scale(0.35, 1.35, 0.62)
+      tail.rotateY(side * -0.2)
+      tail.translate(-L / 2 + 0.05, 1.02, side * (W / 2 - 0.18))
+      tail.deleteAttribute('uv')
+      skin(tail, TAIL)
+      const amber = new THREE.SphereGeometry(0.052, 16, 12)
+      amber.scale(0.5, 1, 1)
+      amber.translate(-L / 2 - 0.01, 0.94, side * (W / 2 - 0.18))
+      amber.deleteAttribute('uv')
+      skin(amber, new THREE.Color(0.95, 0.42, 0.02))
+    } else if (classic) {
+      // 縦に長いテールランプ（上から橙・白・赤の3段。白はバックランプとして別に作る）
+      box(0.05, 0.12, 0.24, -L / 2 + 0.03, 1.0, side * (W / 2 - 0.17), new THREE.Color(0.95, 0.42, 0.02))
+      box(0.05, 0.18, 0.24, -L / 2 + 0.03, 0.74, side * (W / 2 - 0.17), TAIL)
     } else if (taxi) {
       // 縦長のテールランプ（リアガラス脇から下へ）。左右まとめて下で、ボディとガラスの面に沿わせて作る
     } else if (wagon) {
@@ -1556,7 +2451,7 @@ function createCar(name: ModelName): CarGeometry {
       box(0.06, big ? 0.3 : 0.12, big ? 0.2 : 0.42, -L / 2 - 0.03, big ? 0.9 : p.lightY + 0.08, side * (W / 2 - 0.28), TAIL)
     }
   }
-  if (!big && !round && !wagon && !sport && !keiTruck && !taxi) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
+  if (!big && !round && !wagon && !sport && !keiTruck && !keiVan && !offroad && !taxi && !classic && !matsu && !special && !basic) box(0.05, 0.045, W * 0.62, -L / 2 - 0.03, p.lightY + 0.08, 0, TAIL)
   if (taxi && rearGlassPts.length) {
     // 縦長のテールランプ: 後ろの角に、ボディの後ろの面（ベルトラインまで）とガラスの後ろの面（Dピラー脇）に沿わせて貼る。
     // 出っ張らず、真横からは見えない
@@ -1587,21 +2482,67 @@ function createCar(name: ModelName): CarGeometry {
     const top = p.parts.filter((pt) => pt.color !== GLASS && Math.min(...pt.pts.map(([x]) => x)) < 0.1).reduce((a, b) => (Math.max(...b.pts.map(([, y]) => y)) > Math.max(...a.pts.map(([, y]) => y)) ? b : a))
     const ty = Math.max(...top.pts.map(([, y]) => y))
     skin(rearSkin(top.pts, W * top.width - 0.08, L, 0, bevel, 0.005, { y0: ty - 0.16, y1: ty - 0.1, corner: false, width: 0.42, reach: 0 }), TAIL_SMOKE, 2)
+  } else if (matsu) {
+    // ハイマウントストップランプ（リアガラス上部内側、丸い形）。ブレーキのときだけ光る
+    const hm = new THREE.CapsuleGeometry(0.018, 0.3, 4, 10)
+    hm.rotateX(Math.PI / 2)
+    hm.translate(1.02 - L / 2, 1.36, 0)
+    hm.deleteAttribute('uv')
+    skin(hm, TAIL_SMOKE, 2)
+  } else if (special) {
+    // ハイマウントストップランプ（ルーフスポイラーの後ろの面。ブレーキのときだけ光る）
+    const hm = new THREE.CapsuleGeometry(0.02, 0.3, 4, 10)
+    hm.rotateX(Math.PI / 2)
+    hm.translate(0.13 - L / 2, 1.5, 0)
+    hm.deleteAttribute('uv')
+    skin(hm, TAIL_SMOKE, 2)
+  } else if (basic) {
+    // ハイマウントストップランプ（リアガラス上部、丸い形）。ブレーキのときだけ光る
+    const hm = new THREE.CapsuleGeometry(0.018, 0.28, 4, 10)
+    hm.rotateX(Math.PI / 2)
+    hm.translate(0.3 - L / 2, 1.43, 0)
+    hm.deleteAttribute('uv')
+    skin(hm, TAIL_SMOKE, 2)
   } else if (!wagon && rearGlassPts.length) {
     // ハイマウントストップランプ: リアガラスのいちばん上の真ん中（ガラスの面に沿わせる）。ブレーキのときだけ光る
     const ty = Math.max(...rearGlassPts.map(([, y]) => y))
     skin(rearSkin(rearGlassPts, rearGlassDepth, L, 0.16, bevel, 0.005, { y0: ty - 0.08, y1: ty - 0.035, corner: false, width: round ? 0.3 : 0.34, reach: 0 }), TAIL_SMOKE, 2)
   }
-  const plateY = big ? 0.75 : wagon ? 0.92 : sport ? 0.76 : keiTruck ? 0.52 : taxi ? 0.66 : 0.55
-  box(0.04, 0.17, 0.34, sport ? -L / 2 + 0.02 : -L / 2 - 0.04, plateY, 0, PLATE)
+  const plateY = big ? 0.75 : wagon ? 0.92 : sport ? 0.76 : keiTruck ? 0.52 : keiVan ? 0.66 : offroad ? 0.5 : taxi ? 0.66 : classic ? 0.78 : matsu ? 0.72 : special ? 0.42 : basic ? 0.45 : 0.55
+  box(0.04, 0.17, 0.34, sport || matsu ? -L / 2 + 0.02 : -L / 2 - 0.04, plateY, 0, PLATE)
   const lightsGeo = mergeGeometries(lights)!
   // バックランプ（テールランプの内側・少し下）
   lights.length = 0
   for (const side of [-1, 1]) {
-    if (taxi) {
+    if (matsu) {
+      const rev = new THREE.CapsuleGeometry(0.022, 0.1, 3, 8)
+      rev.rotateX(Math.PI / 2)
+      rev.rotateY(side * -0.32)
+      rev.translate(-L / 2 - 0.002, 0.8, side * (W / 2 - 0.3))
+      rev.deleteAttribute('uv')
+      skin(rev, REVERSE)
+    } else if (special) {
+      // テールランプの中の白い部分（バックのときだけ見える）
+      const rev = new THREE.CapsuleGeometry(0.028, 0.1, 3, 8)
+      rev.rotateX(Math.PI / 2)
+      rev.rotateY(side * -0.25)
+      rev.translate(-L / 2 - 0.01, 0.8, side * (W / 2 - 0.24))
+      rev.deleteAttribute('uv')
+      skin(rev, REVERSE)
+    } else if (basic) {
+      // テールランプ下部の白い丸いモチーフ（バックのときだけ見える）
+      const rev = new THREE.SphereGeometry(0.048, 16, 12)
+      rev.scale(0.5, 1, 1)
+      rev.translate(-L / 2 - 0.01, 0.8, side * (W / 2 - 0.18))
+      rev.deleteAttribute('uv')
+      skin(rev, REVERSE)
+    } else if (classic) box(0.05, 0.08, 0.24, -L / 2 + 0.03, 0.9, side * (W / 2 - 0.17), REVERSE)
+    else if (taxi) {
       // テールランプの下の方（同じ面に少し浮かせて重ねる。バックのときだけ見える）
       if (side > 0) skin(rearSkin(p.parts[0].pts, W * p.parts[0].width - 0.08, L, 0, bevel, 0.009, { y0: 0.86, y1: 0.98, corner: true, width: 0.17, reach: 0, rearOnly: true }), REVERSE)
-    } else if (keiTruck) box(0.05, 0.09, 0.12, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.46), REVERSE)
+    } else if (offroad) box(0.05, 0.07, 0.12, -L / 2 - 0.015, 0.52, side * (W / 2 - 0.44), REVERSE)
+    else if (keiVan) box(0.05, 0.1, 0.13, -L / 2 + 0.03, 0.66, side * (W / 2 - 0.3), REVERSE)
+    else if (keiTruck) box(0.05, 0.09, 0.12, KT_REAR - L / 2 + 0.025, 0.55, side * (W / 2 - 0.46), REVERSE)
     else if (sport) box(0.05, 0.06, 0.18, -L / 2 + 0.028, 0.845, side * (W / 2 - 0.5), REVERSE)
     else if (wagon) {
       // テールランプの下の方（同じ面の少し外側。バックのときだけ見える）
@@ -1628,10 +2569,63 @@ function createCar(name: ModelName): CarGeometry {
       proj.translate(L / 2 - 0.045, p.lightY - 0.025, side * (W / 2 - 0.42))
       proj.deleteAttribute('uv')
       lights.push(smokeAttr(colorize(proj, WHITE), false))
+    } else if (matsu) {
+      // 細いLEDライン（曲線チューブ）＋丸いプロジェクター
+      const pts = [
+        new THREE.Vector3(L / 2 + 0.045, p.lightY + 0.03, side * (W / 2 - 0.58)),
+        new THREE.Vector3(L / 2 + 0.03, p.lightY + 0.035, side * (W / 2 - 0.38)),
+        new THREE.Vector3(L / 2 - 0.05, p.lightY + 0.03, side * (W / 2 - 0.16)),
+        new THREE.Vector3(L / 2 - 0.18, p.lightY + 0.02, side * (W / 2 - 0.05)),
+      ]
+      const led = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 20, 0.016, 7, false)
+      led.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(led, WHITE), false))
+      const proj = new THREE.SphereGeometry(0.052, 16, 12)
+      proj.scale(0.55, 1, 1)
+      proj.translate(L / 2 + 0.035, p.lightY - 0.02, side * (W / 2 - 0.46))
+      proj.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(proj, WHITE), false))
+    } else if (special) {
+      // 涙目型のレンズ（球を潰した丸い形）＋丸いプロジェクター
+      const lens = new THREE.SphereGeometry(0.2, 18, 12)
+      lens.scale(0.3, 0.62, 0.9)
+      lens.rotateY(side * 0.35)
+      lens.rotateZ(-0.12)
+      lens.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.26))
+      lens.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(lens, WHITE), false))
+      const proj = new THREE.SphereGeometry(0.055, 16, 12)
+      proj.scale(0.55, 1, 1)
+      proj.translate(L / 2 + 0.05, p.lightY - 0.01, side * (W / 2 - 0.3))
+      proj.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(proj, WHITE), false))
+    } else if (basic) {
+      // 涙目型のレンズ（球を潰した丸い形）＋丸いプロジェクター
+      const lens = new THREE.SphereGeometry(0.185, 18, 12)
+      lens.scale(0.3, 0.6, 0.88)
+      lens.rotateY(side * 0.35)
+      lens.rotateZ(-0.1)
+      lens.translate(L / 2 + 0.005, p.lightY, side * (W / 2 - 0.26))
+      lens.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(lens, WHITE), false))
+      const proj = new THREE.SphereGeometry(0.05, 16, 12)
+      proj.scale(0.55, 1, 1)
+      proj.translate(L / 2 + 0.05, p.lightY - 0.01, side * (W / 2 - 0.3))
+      proj.deleteAttribute('uv')
+      lights.push(smokeAttr(colorize(proj, WHITE), false))
+    } else if (classic) {
+      // 四角いレンズ（アッシーの少し前）
+      box(0.05, 0.17, 0.38, L / 2 + 0.03, p.lightY, side * (W / 2 - 0.29), WHITE)
     } else if (taxi) {
       // プロジェクター＋横のライン（白く光る。色は装備側で白に固定）
       disc(0.075, L / 2 + 0.04, p.lightY, side * (W / 2 - 0.36), WHITE)
       box(0.05, 0.05, 0.16, L / 2 + 0.035, p.lightY + 0.02, side * (W / 2 - 0.18), WHITE)
+    } else if (offroad) {
+      // 大きな丸目レンズ（アッシーの少し前）
+      disc(0.125, L / 2 + 0.045, p.lightY, side * (W / 2 - 0.24), WHITE)
+    } else if (keiVan) {
+      // 縦に長い四角いレンズ（アッシーの少し前。下部の橙ウインカーはボディ側）
+      box(0.05, 0.3, 0.26, L / 2 + 0.03, p.lightY + 0.02, side * (W / 2 - 0.23), WHITE)
     } else if (keiTruck) {
       // 四角いレンズ（アッシーの少し前）
       box(0.05, 0.2, 0.3, L / 2 + 0.03, p.lightY, side * (W / 2 - 0.26), WHITE)
@@ -1653,10 +2647,15 @@ function createCar(name: ModelName): CarGeometry {
     }
   }
   const headsGeo = mergeGeometries(lights)!
-  // フォグランプ（バンパーの下の方）。タクシーはフォグランプなし（形そのものを作らない）
+  // フォグランプ（バンパーの下の方）。タクシーと軽バンはフォグランプなし（形そのものを作らない）
   lights.length = 0
-  for (const side of taxi ? [] : [-1, 1]) {
-    if (keiTruck) disc(0.04, L / 2 + 0.035, 0.42, side * (W / 2 - 0.16), WHITE)
+  for (const side of taxi || keiVan ? [] : [-1, 1]) {
+    if (special) disc(0.045, L / 2 + 0.04, 0.34, side * (W / 2 - 0.22), WHITE)
+    else if (basic) disc(0.036, L / 2 + 0.04, 0.35, side * (W / 2 - 0.24), WHITE)
+    else if (matsu) disc(0.042, L / 2 + 0.03, 0.37, side * (W / 2 - 0.3), WHITE)
+    else if (classic) disc(0.05, L / 2 + 0.035, 0.4, side * (W / 2 - 0.28), WHITE)
+    else if (offroad) disc(0.055, L / 2 + 0.06, 0.5, side * (W / 2 - 0.24), WHITE)
+    else if (keiTruck) disc(0.04, L / 2 + 0.035, 0.42, side * (W / 2 - 0.16), WHITE)
     else if (sport) disc(0.045, L / 2 + 0.03, 0.38, side * (W / 2 - 0.24), WHITE)
     else if (wagon) disc(0.055, L / 2 + 0.04, 0.42, side * (W / 2 - 0.14), WHITE)
     else if (round) disc(0.065, L / 2 + 0.075, 0.38, side * (W / 2 - 0.36), WHITE)
@@ -1673,10 +2672,10 @@ function createCar(name: ModelName): CarGeometry {
     width: W,
     reverse: reverseGeo,
     body,
-    wheel: buildWheel(p.wheelR, 0.26),
-    wheelWidth: 0.26,
+    wheel: buildWheel(p.wheelR, offroad ? 0.3 : 0.26),
+    wheelWidth: offroad ? 0.3 : 0.26,
     wheelCenters: p.wheels.flatMap((wx) =>
-      [-1, 1].map((side) => ({ x: (wx - L / 2) * XS, z: side * (W / 2 - 0.11) })),
+      [-1, 1].map((side) => ({ x: (wx - L / 2) * XS, z: side * (W / 2 - (offroad ? 0.15 : 0.11)) })),
     ),
     wheelRadius: p.wheelR,
     glass,
@@ -1684,10 +2683,10 @@ function createCar(name: ModelName): CarGeometry {
     lights: lightsGeo,
     heads: headsGeo,
     fog: fogGeo,
-    plateRear: { x: (sport ? -L / 2 - 0.01 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY },
-    plateFront: keiTruck
-      ? { x: L / 2 + 0.05, y: 0.5, z: 0.3 } // 軽トラはグリルの左寄り（車の右側）
-      : { x: (L / 2 + (round ? 0.12 : wagon ? 0.11 : sport ? 0.04 : 0.06)) * XS, y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : taxi ? 0.66 : 0.45 },
+    plateRear: { x: (sport || matsu ? -L / 2 - 0.01 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY },
+    plateFront: keiTruck || keiVan
+      ? { x: L / 2 + 0.05, y: keiVan ? 0.48 : 0.5, z: 0.32 } // 軽トラ・軽バンはグリルの左寄り（車の右側）
+      : { x: (L / 2 + (round ? 0.12 : wagon ? 0.11 : sport || matsu ? 0.04 : 0.06)) * XS, y: big ? 0.6 : wagon ? 0.47 : sport ? 0.48 : taxi ? 0.66 : matsu ? 0.36 : offroad ? 0.48 : special ? 0.4 : basic ? 0.42 : 0.45 },
     plateScale: 1,
     leans: false,
   }
@@ -1844,9 +2843,17 @@ export function paintFor(id: number): THREE.Color {
 /** タクシーの黒（MOB・駐車車両は確実にこの色。プレイヤーは設定のボディカラーどおり） */
 export const TAXI_BLACK = new THREE.Color('#111214')
 
-/** 車種を考えた MOB・駐車車両の塗装色（タクシーは確実に黒） */
+const KEI_VAN_WHITE = new THREE.Color('#f0f0ec')
+const KEI_VAN_SILVER = new THREE.Color('#a9adb2')
+
+/** 車種を考えた MOB・駐車車両の塗装色（タクシーは確実に黒、軽バンは白かシルバーだけ） */
 export function paintForType(id: number, type: string): THREE.Color {
-  return type === 'taxi' ? TAXI_BLACK : paintFor(id)
+  if (type === 'taxi') return TAXI_BLACK
+  if (type === 'kei-van') {
+    const h = Math.imul(id ^ 0x51ed27bb, 2654435761) >>> 0
+    return h % 2 === 0 ? KEI_VAN_WHITE : KEI_VAN_SILVER
+  }
+  return paintFor(id)
 }
 
 /** 景色の映り込みを使うマテリアル（ボディ・ガラス。映り込みの画像をまとめて差し替えるため） */
