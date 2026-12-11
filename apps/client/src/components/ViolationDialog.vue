@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 自己違反歴ダイアログ。プレイ画面を離れずに、違反履歴ページ（/violations）と
+ * 事故違反歴ダイアログ。プレイ画面を離れずに、違反履歴ページ（/violations）と
  * 同じ情報（累計・ランキング・履歴一覧）を見る。データは violations.ts の
  * violationStore（localStorage shutoko.violations.v1）をそのまま読む。
  */
@@ -28,9 +28,9 @@ function fmt(at: number): string {
 
 <template>
   <div class="backdrop" @click.self="$emit('close')">
-    <div class="dialog" role="dialog" aria-label="自己違反歴">
+    <div class="dialog" role="dialog" aria-label="事故違反歴">
       <header>
-        <h2>自己違反歴</h2>
+        <h2>事故違反歴</h2>
         <button type="button" class="close" aria-label="閉じる" @click="$emit('close')">✕</button>
       </header>
       <p class="lead">

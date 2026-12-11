@@ -13,6 +13,7 @@
  */
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
+import SevenSeg from './SevenSeg.vue'
 
 const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82 })
 let raf = 0
@@ -132,7 +133,7 @@ const gearDigit = computed(() => {
   const g = hud.gear.toUpperCase()
   return g.startsWith('D') ? g.slice(1) : ''
 })
-const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
+const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padStart(6, ' '))
 </script>
 
 <template>
@@ -205,11 +206,22 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
       <rect x="192" y="192" width="176" height="36" rx="3" class="lcd" />
       <text x="228" y="211" class="lcd-gear">{{ gearText }}</text>
       <line x1="262" y1="197" x2="262" y2="223" class="lcd-divider" />
-      <text x="356" y="213" class="lcd-odo">{{ odoText }}</text>
+      <!-- オドメーターは7セグメント（昼は白、点灯時はシアン地に濃い色） -->
+      <g transform="translate(281.75 203)">
+        <SevenSeg
+          :text="odoText"
+          :color="hud.lightsOn ? '#06303d' : '#ffffff'"
+          :off-color="hud.lightsOn ? 'rgba(6, 48, 61, 0.18)' : 'rgba(255, 255, 255, 0.16)'"
+          :digit-width="11"
+          :glow="!hud.lightsOn"
+        />
+      </g>
       <text x="356" y="200" class="lcd-km">km</text>
     </svg>
     <!-- ギア段数（実物にない表示なのでメーターの外側・中央下に小さく） -->
-    <div class="gear-digit" :class="{ show: gearDigit }">{{ gearDigit || '0' }}</div>
+    <div class="gear-digit" :class="{ show: gearDigit }">
+      <SevenSeg :text="gearDigit || ' '" color="#ffb35c" off-color="rgba(255, 179, 92, 0.18)" :digit-width="13" />
+    </div>
   </div>
 </template>
 
@@ -223,14 +235,9 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
 .gear-digit {
   width: fit-content;
   margin: 4px auto 0;
-  padding: 0 10px;
+  padding: 3px 10px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.72);
-  color: #ffb35c;
-  font-size: clamp(12px, 1.6vw, 22px);
-  font-weight: 700;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
   visibility: hidden;
 }
 .gear-digit.show {
@@ -282,7 +289,7 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
 }
 .tick-label {
   fill: #fff;
-  font-size: 19px;
+  font-size: 13.3px;
   font-weight: 700;
   font-style: italic;
   text-anchor: middle;
@@ -290,7 +297,7 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
   font-variant-numeric: tabular-nums;
 }
 .tick-label.small {
-  font-size: 13px;
+  font-size: 9.1px;
 }
 .tick-label.red {
   fill: #ff3b30;
@@ -367,14 +374,6 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
   stroke: #8f8aa3;
   stroke-width: 1.2;
 }
-.lcd-odo {
-  fill: #fff;
-  font-size: 24px;
-  font-weight: 600;
-  text-anchor: end;
-  dominant-baseline: central;
-  font-variant-numeric: tabular-nums;
-}
 .lcd-km {
   fill: #cfc9dd;
   font-size: 10px;
@@ -392,7 +391,6 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
 .fuel-label,
 .lcd,
 .lcd-gear,
-.lcd-odo,
 .lcd-km,
 .lcd-divider {
   transition:
@@ -445,8 +443,7 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000))
   fill: #19d3e6;
   filter: drop-shadow(0 0 9px rgba(25, 211, 230, 0.8));
 }
-.cluster.lit .lcd-gear,
-.cluster.lit .lcd-odo {
+.cluster.lit .lcd-gear {
   fill: #06303d;
 }
 .cluster.lit .lcd-km {

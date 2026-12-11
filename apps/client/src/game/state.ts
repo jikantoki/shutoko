@@ -129,6 +129,8 @@ export interface Settings {
   gaugeDesign: string
   /** アナログメーターの不透明度（0.15〜1。1 で従来どおり不透明） */
   gaugeOpacity: number
+  /** アナログメーターの大きさ倍率（画面比例サイズに掛ける。0.5/0.75/1/1.25） */
+  gaugeScale: number
   /** オフライン時の時刻（0〜24） */
   offlineHour: number
   /** オフライン時の1日の長さ（分）。0 で時刻を止める */
@@ -182,6 +184,7 @@ function load(): Settings {
     gaugeVisible: true,
     gaugeDesign: GAUGE_DESIGNS[0].id,
     gaugeOpacity: 1,
+    gaugeScale: 1,
     offlineHour: 17,
     offlineDayMinutes: 20,
     minimapRange: 400,
@@ -207,6 +210,9 @@ function load(): Settings {
           typeof saved.gaugeOpacity === 'number' && Number.isFinite(saved.gaugeOpacity)
             ? Math.min(1, Math.max(0.15, saved.gaugeOpacity))
             : base.gaugeOpacity,
+        gaugeScale: [0.5, 0.75, 1, 1.25].includes(saved.gaugeScale)
+          ? saved.gaugeScale
+          : base.gaugeScale,
         alwaysDay: saved.alwaysDay === true,
         alwaysClear: saved.alwaysClear === true,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,

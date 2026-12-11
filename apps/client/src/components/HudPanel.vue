@@ -10,7 +10,7 @@ import GaugeSport from './GaugeSport.vue'
 import ViolationDialog from './ViolationDialog.vue'
 import { violationFeed } from '../game/violations.ts'
 
-/** 自己違反歴ダイアログを開いているか */
+/** 事故違反歴ダイアログを開いているか */
 const showViolations = ref(false)
 
 /**
@@ -29,6 +29,16 @@ const gaugeDesignName = computed(
 )
 /** デザインが1種類だけのときは左右ボタンを無効にする */
 const gaugeSwitchable = GAUGE_DESIGNS.length > 1
+/** メーターの大きさ選択（画面比例サイズへの倍率。既定100%） */
+const GAUGE_SCALES = [0.5, 0.75, 1, 1.25]
+/**
+ * メーター幅: 画面比例サイズ（39.0625vw、縦は77vhで頭打ち）に倍率を掛ける。
+ * 125%でも左右ボタン込みで画面からはみ出さないよう 100vw-160px で頭打ちにする。
+ */
+const gaugeWidth = computed(
+  () =>
+    `min(calc(39.0625vw * ${settings.gaugeScale}), calc(77vh * ${settings.gaugeScale}), calc(100vw - 160px))`,
+)
 function cycleGauge(dir: 1 | -1): void {
   settings.gaugeDesign = cycleGaugeDesignId(settings.gaugeDesign, dir)
 }
@@ -39,7 +49,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 
 <template>
   <!--
-    左下は下から、従来表示パネル・自己違反歴ボタン・違反チャットの順に積む。
+    左下は下から、従来表示パネル・事故違反歴ボタン・違反チャットの順に積む。
     違反チャットは違反・事故のたびに1行増え、30秒で消える（violations.ts）。
   -->
   <div class="left-stack">
@@ -53,7 +63,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
         <span v-if="e.accident" class="violation-tag">事故</span>{{ e.text }}
       </div>
     </div>
-    <button type="button" class="violations-button" @click="showViolations = true">自己違反歴</button>
+    <button type="button" class="violations-button" @click="showViolations = true">事故違反歴</button>
     <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
     <div class="kmh">
@@ -91,6 +101,19 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
         />
         <span>{{ Math.round(settings.gaugeOpacity * 100) }}%</span>
       </label>
+      <span v-if="settings.gaugeVisible" class="gauge-size" role="group" aria-label="メーターのサイズ">
+        サイズ
+        <button
+          v-for="scale in GAUGE_SCALES"
+          :key="scale"
+          type="button"
+          :class="{ active: settings.gaugeScale === scale }"
+          :aria-pressed="settings.gaugeScale === scale"
+          @click="settings.gaugeScale = scale"
+        >
+          {{ Math.round(scale * 100) }}%
+        </button>
+      </span>
       <button
         type="button"
         class="gauge-toggle"
@@ -111,7 +134,11 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       >
         ◀
       </button>
-      <component :is="gaugeComponent" class="gauge-wrap" :style="{ opacity: settings.gaugeOpacity }" />
+      <component
+        :is="gaugeComponent"
+        class="gauge-wrap"
+        :style="{ opacity: settings.gaugeOpacity, width: gaugeWidth }"
+      />
       <button
         type="button"
         class="gauge-nav"
@@ -353,6 +380,36 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     width: 110px;
     accent-color: #ff7a1a;
     cursor: pointer;
+  }
+  .gauge-size {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: #e8ecf5;
+    background: rgba(8, 10, 18, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+    padding: 4px 8px 4px 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .gauge-size button {
+    font-size: 12px;
+    color: #c6cede;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 2px 8px;
+    cursor: pointer;
+  }
+  .gauge-size button:hover {
+    background: rgba(40, 48, 72, 0.75);
+  }
+  .gauge-size button.active {
+    color: #fff;
+    background: rgba(255, 122, 26, 0.85);
+    border-color: rgba(255, 255, 255, 0.35);
   }
   .gauge-row {
     display: flex;

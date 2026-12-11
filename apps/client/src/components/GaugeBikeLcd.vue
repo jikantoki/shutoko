@@ -15,6 +15,7 @@
  */
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
+import SevenSeg from './SevenSeg.vue'
 
 const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82 })
 let raf = 0
@@ -55,7 +56,19 @@ const segments = Array.from({ length: SEGMENTS }, (_, i) => {
 
 const gearText = computed(() => hud.gear.toUpperCase())
 const isNeutral = computed(() => gearText.value.startsWith('N'))
-const speedText = computed(() => String(Math.round(disp.speed)))
+/** ギアは文字（P/R/N/D）と段数数字に分ける。段数は7セグメントで出す */
+const gearLetter = computed(() => gearText.value.charAt(0))
+const gearDigit = computed(() => {
+  const m = gearText.value.match(/^[A-Z](\d)$/)
+  return m ? m[1] : ''
+})
+/** 速度は3桁の7セグメント（先行桁は消灯セグメントが薄く見える） */
+const speedText = computed(() => String(Math.round(disp.speed)).padStart(3, ' '))
+/** 液晶の表示色（昼は黒、点灯時は白）と消灯セグメントの色 */
+const lcdColor = computed(() => (hud.lightsOn ? '#ffffff' : '#14161a'))
+const lcdOffColor = computed(() =>
+  hud.lightsOn ? 'rgba(255, 255, 255, 0.16)' : 'rgba(20, 22, 26, 0.14)',
+)
 const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padStart(6, '0'))
 
 /** 燃料計: 右端の縦バー（8段）。下から残量分だけ点灯 */
@@ -127,10 +140,15 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
       <!-- 左: GEAR表示と大きなギア文字 -->
       <path d="M112 116 L196 116 L178 168 L112 168" class="frame-line" />
       <text x="154" y="112" class="gear-caption">GEAR</text>
-      <text x="146" y="146" class="gear-text">{{ gearText }}</text>
+      <text :x="gearDigit ? 128 : 146" y="146" class="gear-text">{{ gearLetter }}</text>
+      <g v-if="gearDigit" transform="translate(152 124)">
+        <SevenSeg :text="gearDigit" :color="lcdColor" :off-color="lcdOffColor" :digit-width="24" :glow="hud.lightsOn" />
+      </g>
 
       <!-- 中央右: デジタル速度（3桁でもギア表示・燃料バーに侵入しない大きさ） -->
-      <text x="350" y="148" class="speed-text">{{ speedText }}</text>
+      <g transform="translate(257.6 122.8)">
+        <SevenSeg :text="speedText" :color="lcdColor" :off-color="lcdOffColor" :digit-width="28" :glow="hud.lightsOn" />
+      </g>
       <text x="384" y="162" class="unit-label">km/h</text>
 
       <!-- 右端: 燃料計（F〜1/2〜E、バー表示） -->
@@ -150,9 +168,13 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
 
       <!-- 下部: オドメーターと時計 -->
       <line x1="112" y1="174" x2="448" y2="174" class="frame-line" />
-      <text x="252" y="191" class="odo-text">{{ odoText }}</text>
+      <g transform="translate(164.25 179.3)">
+        <SevenSeg :text="odoText" :color="lcdColor" :off-color="lcdOffColor" :digit-width="13" :glow="hud.lightsOn" />
+      </g>
       <text x="262" y="193" class="unit-label">km</text>
-      <text x="420" y="191" class="clock-text">{{ hud.clock }}</text>
+      <g transform="translate(355 179.3)">
+        <SevenSeg :text="hud.clock" :color="lcdColor" :off-color="lcdOffColor" :digit-width="13" :glow="hud.lightsOn" />
+      </g>
     </svg>
   </div>
 </template>
@@ -299,15 +321,6 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
   text-anchor: middle;
   dominant-baseline: central;
 }
-.speed-text {
-  fill: #14161a;
-  font-size: 58px;
-  font-weight: 800;
-  font-style: italic;
-  text-anchor: end;
-  dominant-baseline: central;
-  font-variant-numeric: tabular-nums;
-}
 .unit-label {
   fill: #14161a;
   font-size: 12px;
@@ -330,22 +343,6 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
 .fuel-label.low {
   fill: #d8282b;
 }
-.odo-text {
-  fill: #14161a;
-  font-size: 24px;
-  font-weight: 700;
-  text-anchor: end;
-  dominant-baseline: central;
-  font-variant-numeric: tabular-nums;
-}
-.clock-text {
-  fill: #14161a;
-  font-size: 24px;
-  font-weight: 700;
-  text-anchor: end;
-  dominant-baseline: central;
-  font-variant-numeric: tabular-nums;
-}
 
 /* ヘッドライト点灯時: 青いバックライト液晶に白い表示 */
 .cluster.lit .lcd {
@@ -354,11 +351,8 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
 .cluster.lit .tach-label,
 .cluster.lit .gear-caption,
 .cluster.lit .gear-text,
-.cluster.lit .speed-text,
 .cluster.lit .unit-label,
-.cluster.lit .fuel-label,
-.cluster.lit .odo-text,
-.cluster.lit .clock-text {
+.cluster.lit .fuel-label {
   fill: #fff;
   filter: drop-shadow(0 0 3px rgba(140, 210, 255, 0.8));
 }

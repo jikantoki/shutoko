@@ -3,7 +3,8 @@
  * 7セグメント表示（SVGポリゴン描画。フォントに依存しない）。
  * 光るセグメントはオレンジ、光らないセグメントは黒に限りなく近い
  * 暗いオレンジで、実物のLED表示らしい見た目。
- * 数字0〜9と、ギア表示用の D・R・N・空白に対応。
+ * 数字0〜9と、ギア表示用の D・R・N・空白、時計用のコロン、
+ * 小数点に対応。コロンと小数点は数字より細い幅で描く。
  */
 import { computed } from 'vue'
 
@@ -17,8 +18,10 @@ const props = withDefaults(
     offColor?: string
     /** 1桁の幅（SVG単位。全体の幅は桁数ぶん） */
     digitWidth?: number
+    /** 点灯セグメントを光らせるか（明るい液晶地に濃い色で出すときは false） */
+    glow?: boolean
   }>(),
-  { color: '#ff7a1a', offColor: '#1a0d00', digitWidth: 20 },
+  { color: '#ff7a1a', offColor: '#1a0d00', digitWidth: 20, glow: true },
 )
 
 /** セグメント配置: a=上 b=右上 c=右下 d=下 e=左下 f=左上 g=中央 */
@@ -52,14 +55,24 @@ const SHAPES: Record<string, string> = {
 }
 const ALL = 'abcdefg'
 const GAP = 3
+/** コロン・小数点の幅（数字の20より細い） */
+const PUNCT_WIDTH = 8
+const isPunct = (ch: string) => ch === ':' || ch === '.'
 
-const digits = computed(() =>
-  [...props.text.toUpperCase()].map((ch, i) => ({
-    x: i * (20 + GAP),
-    lit: SEGMENTS[ch] ?? '',
-  })),
-)
-const viewWidth = computed(() => Math.max(1, digits.value.length) * (20 + GAP) - GAP)
+const digits = computed(() => {
+  let x = 0
+  return [...props.text.toUpperCase()].map((ch) => {
+    const w = isPunct(ch) ? PUNCT_WIDTH : 20
+    const digit = { ch, x, lit: SEGMENTS[ch] ?? '' }
+    x += w + GAP
+    return digit
+  })
+})
+const viewWidth = computed(() => {
+  const chars = [...props.text.toUpperCase()]
+  if (!chars.length) return 20
+  return chars.reduce((sum, ch) => sum + (isPunct(ch) ? PUNCT_WIDTH : 20), 0) + GAP * (chars.length - 1)
+})
 const scale = computed(() => props.digitWidth / 20)
 </script>
 
@@ -74,12 +87,18 @@ const scale = computed(() => props.digitWidth / 20)
     :aria-label="text"
   >
     <g v-for="(digit, i) in digits" :key="i" :transform="`translate(${digit.x} 0)`">
+      <!-- コロン（上下2点）と小数点（下1点） -->
+      <template v-if="digit.ch === ':' || digit.ch === '.'">
+        <rect v-if="digit.ch === ':'" x="1.8" y="8" width="4.4" height="4.4" :fill="color" :class="['seg', 'on', { 'no-glow': !glow }]" />
+        <rect x="1.8" y="23.6" width="4.4" height="4.4" :fill="color" :class="['seg', 'on', { 'no-glow': !glow }]" />
+      </template>
       <polygon
+        v-else
         v-for="seg in ALL"
         :key="seg"
         :points="SHAPES[seg]"
         :fill="digit.lit.includes(seg) ? color : offColor"
-        :class="digit.lit.includes(seg) ? 'seg on' : 'seg off'"
+        :class="[digit.lit.includes(seg) ? 'seg on' : 'seg off', { 'no-glow': !glow }]"
       />
     </g>
   </svg>
@@ -92,6 +111,9 @@ const scale = computed(() => props.digitWidth / 20)
 .seg.on {
   opacity: 1;
   filter: drop-shadow(0 0 2.5px currentColor);
+}
+.seg.on.no-glow {
+  filter: none;
 }
 .seg.off {
   opacity: 1;

@@ -7,7 +7,9 @@
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
  *   交差点名           … 信号機の腕に掛ける（Signals.ts）
  *   青（交差点案内）   … 片道2車線以上の道路が交わる信号交差点の、各進入方向50m手前に
- *                       道路脇の単柱で掲げる。十字矢印で直進・左折・右折の行き先と
+ *                       道路脇の支柱から水平アーム2本で張り出す片持ち式で掲げる。
+ *                       板の下端は路面から4.5m以上（坂道でも下回らないよう余裕を持たせる）。
+ *                       十字矢印で直進・左折・右折の行き先と
  *                       路線番号シールド（国道はおにぎり型、都道・県道は六角形）を出す。
  *                       行き先は destination、なければ進む先の道路名や、その先の
  *                       名前付き信号交差点名から作る
@@ -27,6 +29,13 @@ const WALL_TOP = 1.0
 /** 緑看板の板の高さと、路面から板の中心までの高さ（板の下端は路面から約 5m） */
 const GREEN_H = 2.3
 const GREEN_Y = 5.0 + GREEN_H / 2
+/** 青看板の板の大きさ（旧 4.8×2.7m の75%。縦横比は維持） */
+const BLUE_W = 3.6
+const BLUE_H = 2.025
+/** 青看板の下端と路面の間隔。最低4.5mに、坂道や路面の凹凸分の余裕を足した値 */
+const BLUE_CLEARANCE = 4.6
+/** 路面から青看板の中心までの高さ */
+const BLUE_CENTER_Y = BLUE_CLEARANCE + BLUE_H / 2
 
 type Kind = 'green' | 'blue' | 'blueDest' | 'marking' | 'route'
 
@@ -379,9 +388,9 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   private buildBlueSigns(): void {
     const net = this.net
-    const W = 4.8
-    const H = 2.7
-    const CENTER_Y = 4.4 // 路面から板の中心まで（板の下端は路面から約3.1m）
+    const W = BLUE_W
+    const H = BLUE_H
+    const CENTER_Y = BLUE_CENTER_Y // 板の下端は路面から4.6m（最低4.5m以上）
     // 進入エッジ: 信号があり、片道2車線以上、ランプでない一般道
     const approaches = net.groundEdges.filter(
       (e) =>
@@ -449,7 +458,7 @@ export class GuideSigns {
     }
   }
 
-  /** 1つの進入方向分の青看板（交差点の50m手前、道路の左脇の単柱） */
+  /** 1つの進入方向分の青看板（交差点の50m手前、道路の左脇の支柱から片持ち） */
   private blueSpecFor(
     approach: Edge,
     heading: number,
@@ -514,9 +523,10 @@ export class GuideSigns {
     }
     const at = Math.max(0, cur.length - remain)
     if (walked + at < 25) return null
-    // 柱は道路の左脇、板は柱から道路の上へ張り出す
+    // 支柱は道路の左脇（板より道路外側）、板はアームで車道側へ張り出す。
+    // 板の左端は支柱の中心から0.25m車道側（支柱の太さの分だけ離す）
     const poleLateral = -(cur.width / 2 + 0.7)
-    const boardLateral = poleLateral + (W / 2 - 0.5)
+    const boardLateral = poleLateral + 0.25 + W / 2
     net.sample(cur, at, boardLateral, smp)
     const key =
       'b|' +
@@ -537,7 +547,7 @@ export class GuideSigns {
       h: H,
       panels: [],
       blue,
-      poleZ: -(W / 2 - 0.5),
+      poleZ: poleLateral - boardLateral,
       span: 0,
       key,
     }
@@ -937,14 +947,33 @@ export class GuideSigns {
         parts.push(diag)
       }
     } else if (s.kind === 'blue') {
-      // 道路脇の単柱（板は柱から道路の上へ張り出す）
-      const poleH = 4.4
-      const pole = new THREE.BoxGeometry(0.18, poleH, 0.18)
-      pole.translate(0.14, -poleH / 2 + s.h / 2 - 0.2, s.poleZ ?? 0)
+      // 片持ち式: 道路脇の太い支柱から水平アーム2本（上下）を板の裏へ伸ばして支える
+      // （実写の案内標識の柱。支柱は板の左端より道路外側、アームは板の裏側を横断する）
+      const poleZ = s.poleZ ?? 0
+      // 支柱: 路面より少し下から板の上端より少し上まで（坂道・歩道の高さ差で浮かないよう埋める）
+      const poleTop = s.h / 2 + 0.3
+      const poleBottom = -BLUE_CENTER_Y - 0.35
+      const pole = new THREE.CylinderGeometry(0.19, 0.22, poleTop - poleBottom, 12)
+      pole.translate(0.2, (poleTop + poleBottom) / 2, poleZ)
       parts.push(pole)
-      const arm = new THREE.BoxGeometry(0.12, 0.12, s.w - 0.6)
-      arm.translate(0.14, s.h / 2 - 0.25, 0)
-      parts.push(arm)
+      // 水平アーム2本と、支柱側の取付金具。アームは板の右端を少し越えて伸ばす
+      const armZ0 = poleZ - 0.25
+      const armZ1 = s.w / 2 + 0.12
+      for (const dy of [s.h * 0.34, -s.h * 0.34]) {
+        const arm = new THREE.CylinderGeometry(0.09, 0.09, armZ1 - armZ0, 10)
+        arm.rotateX(Math.PI / 2)
+        arm.translate(0.2, dy, (armZ0 + armZ1) / 2)
+        parts.push(arm)
+        const clamp = new THREE.BoxGeometry(0.36, 0.34, 0.42)
+        clamp.translate(0.2, dy, poleZ)
+        parts.push(clamp)
+      }
+      // 板の裏の縦補強材（アームと板をつなぐ）
+      for (const fz of [-0.36, 0, 0.36]) {
+        const rib = new THREE.BoxGeometry(0.1, s.h * 0.92, 0.1)
+        rib.translate(0.13, 0, fz * s.w)
+        parts.push(rib)
+      }
     } else if (s.kind === 'blueDest') {
       const pole = new THREE.BoxGeometry(0.14, 3.2 + s.h / 2, 0.14)
       pole.translate(0.12, -(3.2 + s.h / 2) / 2 + s.h / 2, 0)

@@ -11,7 +11,8 @@ let tripStartKm: number | null = null
  * （文字盤内にドラム式オドメーター上段とトリップ下段の小窓）、
  * 中央に大きなタコメーター（0〜12、x1000rpm、レッドラインから
  * 12まで太いレッドゾーン帯）、右に燃料計と水温計の複合計。
- * 針はオレンジ、文字盤は黒地に白い数字・目盛り。
+ * 針はオレンジ、文字盤は黒地に白い数字・目盛りで、各文字盤は
+ * 銀色の円形リングで囲む。
  * ヘッドライト点灯時は数字・目盛りが白く発光し、レッドゾーン帯は
  * ピンクに光る。ドラム窓も点灯時は白く光る。
  * トリップはこのデザインを最初に表示してからの走行距離（km、小数1桁）。
@@ -23,6 +24,7 @@ let tripStartKm: number | null = null
  */
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
+import SevenSeg from './SevenSeg.vue'
 
 const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82, temp: waterTemp })
 let raf = 0
@@ -146,6 +148,8 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 
       <!-- 左: スピードメーター -->
       <circle :cx="SPEED_C.x" :cy="SPEED_C.y" r="96" class="face" />
+      <circle :cx="SPEED_C.x" :cy="SPEED_C.y" r="96" class="rim" />
+      <circle :cx="SPEED_C.x" :cy="SPEED_C.y" r="90" class="rim-inner" />
       <g v-for="(t, i) in speedTicks" :key="`s${i}`">
         <line :x1="t.x1" :y1="t.y1" :x2="t.x2" :y2="t.y2" :class="t.label ? 'tick major' : 'tick'" />
         <text v-if="t.label" :x="t.lx" :y="t.ly" class="tick-label">{{ t.label }}</text>
@@ -153,22 +157,34 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
       <!-- ドラム式オドメーター（上段）とトリップ（下段） -->
       <g class="drum">
         <rect :x="SPEED_C.x - 42" :y="SPEED_C.y - 40" width="84" height="19" rx="2" class="drum-bg" />
-        <text
+        <g
           v-for="(dgt, i) in odoDigits"
           :key="`o${i}`"
-          :x="SPEED_C.x - 35 + i * 14"
-          :y="SPEED_C.y - 30"
-          class="drum-digit"
-        >{{ dgt }}</text>
+          :transform="`translate(${SPEED_C.x - 40 + i * 14} ${SPEED_C.y - 39.5})`"
+        >
+          <SevenSeg
+            :text="dgt"
+            :color="hud.lightsOn ? '#14161a' : '#f2f2f2'"
+            :off-color="hud.lightsOn ? 'rgba(20, 22, 26, 0.16)' : 'rgba(255, 255, 255, 0.16)'"
+            :digit-width="10"
+            :glow="!hud.lightsOn"
+          />
+        </g>
         <rect :x="SPEED_C.x - 30" :y="SPEED_C.y + 24" width="60" height="18" rx="2" class="drum-bg" />
         <rect :x="SPEED_C.x + 16" :y="SPEED_C.y + 24" width="14" height="18" class="drum-tenth" />
-        <text
+        <g
           v-for="(dgt, i) in tripDigits"
           :key="`tr${i}`"
-          :x="SPEED_C.x - 23 + i * 14"
-          :y="SPEED_C.y + 33"
-          :class="['drum-digit', { tenth: i === 3 }]"
-        >{{ dgt }}</text>
+          :transform="`translate(${SPEED_C.x - 27.5 + i * 14} ${SPEED_C.y + 24.9})`"
+        >
+          <SevenSeg
+            :text="dgt"
+            :color="i === 3 || hud.lightsOn ? '#14161a' : '#f2f2f2'"
+            :off-color="i === 3 || hud.lightsOn ? 'rgba(20, 22, 26, 0.16)' : 'rgba(255, 255, 255, 0.16)'"
+            :digit-width="9"
+            :glow="!hud.lightsOn && i !== 3"
+          />
+        </g>
       </g>
       <text :x="SPEED_C.x" :y="SPEED_C.y + 62" class="unit-label">Km/h</text>
       <g :transform="`rotate(${speedAngle} ${SPEED_C.x} ${SPEED_C.y})`">
@@ -181,6 +197,8 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 
       <!-- 中央: タコメーター -->
       <circle :cx="TACH_C.x" :cy="TACH_C.y" r="104" class="face" />
+      <circle :cx="TACH_C.x" :cy="TACH_C.y" r="104" class="rim" />
+      <circle :cx="TACH_C.x" :cy="TACH_C.y" r="98" class="rim-inner" />
       <path :d="redBand" class="red-band" />
       <g v-for="(t, i) in tachTicks" :key="`t${i}`">
         <line :x1="t.x1" :y1="t.y1" :x2="t.x2" :y2="t.y2" :class="t.label ? 'tick major' : 'tick'" />
@@ -206,6 +224,8 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 
       <!-- 右: 燃料計と水温計の複合計 -->
       <circle cx="475" cy="124" r="82" class="face" />
+      <circle cx="475" cy="124" r="82" class="rim" />
+      <circle cx="475" cy="124" r="76" class="rim-inner" />
       <line
         v-for="(t, i) in fuelTicks"
         :key="`f${i}`"
@@ -270,6 +290,17 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 .face {
   fill: #0a0a0c;
 }
+/* 文字盤を囲む円形の縁取り（銀色リング＋内側の細いリング） */
+.rim {
+  fill: none;
+  stroke: #c8ccd2;
+  stroke-width: 3;
+}
+.rim-inner {
+  fill: none;
+  stroke: #6d7278;
+  stroke-width: 1;
+}
 .tick {
   stroke: #cfd4da;
   stroke-width: 1.3;
@@ -320,17 +351,6 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 .drum-tenth {
   fill: #e8e8e8;
 }
-.drum-digit {
-  fill: #f2f2f2;
-  font-size: 15px;
-  font-weight: 700;
-  text-anchor: middle;
-  dominant-baseline: central;
-  font-variant-numeric: tabular-nums;
-}
-.drum-digit.tenth {
-  fill: #14161a;
-}
 .sub-label {
   fill: #fff;
   font-size: 15px;
@@ -371,18 +391,26 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 }
 
 /* ヘッドライト点灯時: 白い照明（数字・目盛りが白く発光、レッドゾーンはピンク） */
+.rim,
+.rim-inner,
 .tick,
 .tick-label,
 .unit-label,
 .sub-label,
 .needle,
 .red-band,
-.drum-bg,
-.drum-digit {
+.drum-bg {
   transition:
     stroke 0.35s,
     fill 0.35s,
     filter 0.35s;
+}
+.cluster.lit .rim {
+  stroke: #ffffff;
+  filter: drop-shadow(0 0 6px rgba(220, 235, 255, 0.9));
+}
+.cluster.lit .rim-inner {
+  stroke: #9db8d6;
 }
 .cluster.lit .tick {
   stroke: #eaf2ff;
@@ -414,8 +442,5 @@ const tempTicks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => {
 .cluster.lit .drum-bg {
   fill: #e8edf2;
   filter: drop-shadow(0 0 5px rgba(230, 240, 255, 0.8));
-}
-.cluster.lit .drum-digit {
-  fill: #14161a;
 }
 </style>
