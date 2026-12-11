@@ -9,9 +9,12 @@
  * 1枚に 512×64 の看板を64枚）を Canvas で作り、板を1つの形状にまとめる。
  * アトラスは近くのタイルだけ作り、遠ざかったら捨てる（全部作るとメモリを圧迫するため）。
  * 夜間は店看板と同じく emissive で光る。
+ * 入口付近の低い看板（高さ8m以下）で、店データに同名の店が30m以内にあるものは
+ * 店看板と重なるため出さない。屋上付近の高い看板は店先と併存してよい（2026-12-12）。
  */
 import * as THREE from 'three'
 import type { Terrain } from './Terrain.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 /** [x, z, 外向きx, 外向きz, 看板の幅, 看板中心の高さ（地面から）, 用途クラス, 名前] */
 type SignData = [number, number, number, number, number, number, number, string]
@@ -88,7 +91,7 @@ export class BuildingSigns {
    * アトラス生成は1回の呼び出しで最大4枚まで（読み込み直後の固まりを避ける。
    * Game.ts から0.5秒ごとに呼ばれるので、数秒で近くの分がそろう）。
    */
-  update(x: number, z: number, radius: number): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 4
     // 近い順に作る
@@ -98,7 +101,8 @@ export class BuildingSigns {
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
-        t.group.visible = true
+        // 生成・保持は全方向、描画だけ前方に絞る（振り向きで作り直さない）
+        t.group.visible = inFront(t.cx, t.cz, x, z, front, 250)
         for (const chunk of t.chunks) {
           if (!chunk.mesh && budget > 0) {
             this.buildChunk(t, chunk)
@@ -239,7 +243,37 @@ export class BuildingSigns {
       if (!r.ok) return null
       const data = (await r.json()) as { signs: SignData[] }
       if (!Array.isArray(data.signs) || data.signs.length === 0) return null
-      return new BuildingSigns(data.signs, terrain)
+      let signs = data.signs
+      try {
+        const sr = await fetch(url.replace(/buildings\/signs\.json$/, 'shops/shops.json'))
+        if (sr.ok) {
+          const sd = (await sr.json()) as { shops: { x: number; z: number; name: string }[] }
+          const grid = new Map<string, { x: number; z: number; name: string }[]>()
+          for (const shop of sd.shops) {
+            if (!shop.name) continue
+            const key = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
+            let list = grid.get(key)
+            if (!list) grid.set(key, (list = []))
+            list.push(shop)
+          }
+          signs = signs.filter((sign) => {
+            if (sign[5] > 8) return true
+            const gx = Math.floor(sign[0] / 30)
+            const gz = Math.floor(sign[1] / 30)
+            for (let a = -1; a <= 1; a++) {
+              for (let b = -1; b <= 1; b++) {
+                for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
+                  if (Math.hypot(shop.x - sign[0], shop.z - sign[1]) < 30 && shop.name === sign[7]) return false
+                }
+              }
+            }
+            return true
+          })
+        }
+      } catch {
+        // 店データが読めなければ建物名看板はそのまま出す
+      }
+      return new BuildingSigns(signs, terrain)
     } catch {
       return null
     }

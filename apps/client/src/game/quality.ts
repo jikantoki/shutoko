@@ -73,6 +73,12 @@ export interface QualityPreset {
   shadowRadius: number
   /** 生成テクスチャの解像度倍率 */
   textureScale: number
+  /** MOB（ほかの車）を描く半径（m）。1台約2万三角形あるため、低画質では短くする */
+  mobRadius: number
+  /** 店看板・施設看板・建物名看板・小物などを描く半径（m）。描画命令の主因のため低画質では短くする */
+  detailRadius: number
+  /** 前方優先表示（低画質のみ。後方・側方の遠いものを描かず、内部解像度に回す） */
+  frontOnly: boolean
 }
 
 const dpr = () => globalThis.devicePixelRatio ?? 1
@@ -80,19 +86,19 @@ const dpr = () => globalThis.devicePixelRatio ?? 1
 export const QUALITY: Record<QualityLevel, QualityPreset> = {
   low: {
     label: '低',
-    pixelRatio: 0.6,
+    pixelRatio: 0.85,
     dynamicResolution: true,
     targetFps: 30,
-    minResolutionScale: 0.7,
+    minResolutionScale: 0.85,
     bloom: false,
     ao: false,
     aoSamples: 8,
     aa: 'none',
     msaa: 0,
-    buildingRadius: 700,
+    buildingRadius: 500,
     lod2Radius: 0,
-    roadRadius: 900,
-    viewDistance: 1000,
+    roadRadius: 600,
+    viewDistance: 700,
     lightPools: false,
     antialias: false,
     shadows: false,
@@ -112,17 +118,24 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     envSize: 64,
     shadowRadius: 120,
     textureScale: 0.5,
+    mobRadius: 500,
+    detailRadius: 500,
+    frontOnly: true,
   },
   mid: {
     label: '中',
     pixelRatio: 1,
     dynamicResolution: true,
     targetFps: 30,
-    minResolutionScale: 0.6,
-    bloom: true,
+    // 下限を上げて、近くの青看板の文字が読めなくなるほど内部解像度を落とさない
+    // （ブルーム・FXAA を外した分で相殺する）
+    minResolutionScale: 0.75,
+    // 低・中ではぼやけさせる効果（ブルーム・FXAA・被写界深度・モーションブラー・色収差）は使わない。
+    // スマホで近くの青看板が読めなかったため（2026-12-12）
+    bloom: false,
     ao: false,
     aoSamples: 8,
-    aa: 'fxaa',
+    aa: 'none',
     msaa: 0,
     buildingRadius: 1200,
     lod2Radius: 400,
@@ -143,10 +156,13 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     propDensity: 0.35,
     treeDensity: 0.4,
     rainParticles: 1000,
-    postFx: 1,
+    postFx: 0,
     envSize: 128,
     shadowRadius: 200,
     textureScale: 1,
+    mobRadius: 700,
+    detailRadius: 900,
+    frontOnly: false,
   },
   high: {
     label: '高',
@@ -182,6 +198,9 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     envSize: 256,
     shadowRadius: 240,
     textureScale: 1,
+    mobRadius: 1100,
+    detailRadius: 1400,
+    frontOnly: false,
   },
   ultra: {
     label: '最高',
@@ -217,6 +236,9 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     envSize: 512,
     shadowRadius: 400,
     textureScale: 2,
+    mobRadius: 1500,
+    detailRadius: 2000,
+    frontOnly: false,
   },
 }
 
@@ -270,6 +292,9 @@ export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mi
     envSize: [64, 128, 256, 512].includes(o.envSize as number) ? (o.envSize as number) : base.envSize,
     shadowRadius: clamp(o.shadowRadius, 60, 600, base.shadowRadius),
     textureScale: clamp(o.textureScale, 0.5, 2, base.textureScale),
+    mobRadius: clamp(o.mobRadius, 150, 2000, base.mobRadius),
+    detailRadius: clamp(o.detailRadius, 200, 3000, base.detailRadius),
+    frontOnly: bool(o.frontOnly, base.frontOnly),
   }
 }
 

@@ -6,8 +6,8 @@ import { QUALITY, type QualityChoice, type QualityLevel } from '../game/quality.
 const emit = defineEmits<{ apply: [what: 'quality']; benchmark: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
 const DESCRIPTION: Record<QualityChoice, string> = {
-  low: 'スマホで30fps目安。建物は半径700mまで（すべて箱型）、光のにじみ・影なし、小物と街路樹は最小限、動的解像度あり。',
-  mid: 'オンボードで1080p30fps目安。建物は半径1.2kmまで、400m以内はLOD2、ブルーム＋FXAA、動的解像度あり。',
+  low: 'スマホで30fps目安。半径500m・前方優先表示（建物・ほかの車・店看板・小物）、光のにじみ・影・ぼやけ効果なし、小物と街路樹は最小限。表示範囲を絞った分、内部解像度は高め（×0.85、下限も×0.85）。',
+  mid: 'オンボードで1080p30fps目安。建物は半径1.2kmまで、400m以内はLOD2、ぼやけさせる効果（ブルーム・FXAA等）なし、動的解像度あり（下限75%）。',
   high: 'GTX 1080で1080p60fps目安。建物は半径2kmまで、800m以内はLOD2、影・環境遮蔽・色収差・SMAAあり、動的解像度あり。',
   ultra: '考えられる限りの最高画質。建物は半径3kmまで、1.3km以内はLOD2、4K影・MSAA＋SMAA・被写界深度・モーションブラー・小物と街路樹は最大密度。',
   custom: '各項目を個別に設定しています。プリセットを選ぶとその値に戻ります。',
@@ -152,6 +152,11 @@ function lastResultText(): string {
     <input v-model.number="c().lod2Radius" type="range" min="0" max="2500" step="100" @change="onCustom" />
     <label>道路の表示距離 {{ c().roadRadius }}m</label>
     <input v-model.number="c().roadRadius" type="range" min="500" max="4500" step="100" @change="onCustom" />
+    <label>ほかの車（MOB）の表示距離 {{ c().mobRadius }}m</label>
+    <input v-model.number="c().mobRadius" type="range" min="150" max="2000" step="50" @change="onCustom" />
+    <label class="check"><input v-model="c().frontOnly" type="checkbox" @change="onCustom" /> 前方優先表示（後方・側方の遠いものを描かない）</label>
+    <label>店看板・小物の表示距離 {{ c().detailRadius }}m</label>
+    <input v-model.number="c().detailRadius" type="range" min="200" max="3000" step="50" @change="onCustom" />
     <label>描画距離（霧） {{ c().viewDistance }}m</label>
     <input v-model.number="c().viewDistance" type="range" min="600" max="5000" step="100" @change="onCustom" />
 

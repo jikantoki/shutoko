@@ -1354,13 +1354,19 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 近くのものだけ作る
   // ---------------------------------------------------------------
-  update(x: number, z: number): void {
+  update(x: number, z: number, detailRadius = 900, front?: { x: number; z: number } | null): void {
+    // 低画質では表示距離を縮める（ただし青看板は案内として要るので75%まで）
+    const scale = Math.min(1, Math.max(0.75, detailRadius / 900))
     for (const s of this.specs) {
       const d = Math.hypot(s.x - x, s.z - z)
-      const near = NEAR[s.kind]
+      const near = NEAR[s.kind] * scale
       const l = this.live.get(s)
+      // 生成・保持は全方向（振り向きでテクスチャを作り直さない。破棄は1.3倍のヒステリシス）、
+      // 描画だけ前方に絞る
       if (!l && d < near) this.create(s)
       else if (l && d > near * 1.3) this.remove(l)
+      const live = this.live.get(s)
+      if (live) live.mesh.visible = !front || d < 180 || ((s.x - x) * front.x + (s.z - z) * front.z) / (d || 1) > -0.5
     }
   }
 
@@ -1642,11 +1648,13 @@ export class GuideSigns {
       }
       const tex = new THREE.CanvasTexture(c)
       tex.colorSpace = THREE.SRGBColorSpace
-      tex.anisotropy = 4
+      tex.anisotropy = 8
       this.textures.set(s.key, { tex, refs: 1 })
       return tex
     }
-    const pxPerM = s.kind === 'green' ? 120 : s.kind === 'route' ? 256 : 128
+    // 近くで文字が読めるよう、青・緑看板は192px/mで描く（旧128/120px/mでは
+    // 動的解像度で内部解像度が下がったスマホでぼやけて読めなかった）
+    const pxPerM = s.kind === 'route' ? 256 : 192
     const W = Math.min(2048, Math.round(s.w * pxPerM))
     const H = Math.round(s.h * pxPerM)
     const c = document.createElement('canvas')
@@ -1691,7 +1699,7 @@ export class GuideSigns {
     }
     const tex = new THREE.CanvasTexture(c)
     tex.colorSpace = THREE.SRGBColorSpace
-    tex.anisotropy = 4
+    tex.anisotropy = 8
     // 板ごとの、テクスチャ上の範囲（0〜1）。create() で板を分けて貼るのに使う
     tex.userData.rects = rects.map(
       (r): UvRect => ({ u0: r.x0 / W, u1: r.x1 / W, v0: 1 - r.y1 / H, v1: 1 - r.y0 / H }),

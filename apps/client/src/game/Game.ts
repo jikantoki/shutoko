@@ -143,7 +143,7 @@ const GradeShader = {
       vec3 col;
       if (fxLevel >= 2.0) {
         // 色収差（レンズの色ずれ。画面の端ほど強い）
-        vec2 ca = d * r2 * 0.005;
+        vec2 ca = d * r2 * 0.0025;
         col = vec3(
           texture2D(tDiffuse, vUv + ca).r,
           texture2D(tDiffuse, vUv).g,
@@ -157,7 +157,7 @@ const GradeShader = {
         vec3 acc = col;
         for (int i = 1; i <= 5; i++) {
           float f = float(i) / 5.0;
-          acc += texture2D(tDiffuse, vUv - d * speedBlur * 0.055 * f).rgb;
+          acc += texture2D(tDiffuse, vUv - d * speedBlur * 0.035 * f).rgb;
         }
         col = acc / 6.0;
       }
@@ -1391,7 +1391,7 @@ export class Game {
       // ピントは自車の少し先、遠景と手前だけがわずかにぼける程度に弱くかける
       // 運転に支障がないよう、500m 先まではぼかさない（ピントより手前は全くぼかさず、500m から先だけ
       // 遠いほど少しずつぼける。2000m あたりで一番強いぼけ）
-      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 500, aperture: 0.0000027, maxblur: 0.004 })
+      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 500, aperture: 0.0000027, maxblur: 0.0025 })
       const mb = (this.bokeh as unknown as { materialBokeh: THREE.ShaderMaterial }).materialBokeh
       // 空（半径9000mの球）は被写界深度でぼかさない。星や月がぼんやりした点にならないようにする
       mb.fragmentShader = mb.fragmentShader.replace(
@@ -1401,8 +1401,9 @@ export class Game {
       mb.needsUpdate = true
       this.composer.addPass(this.bokeh)
     }
-    // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.55, 0.35, 1.0)
+    // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る。
+    // 看板の文字までにじんで読めなくならないよう、閾値を上げて半径と強さを抑える（高・最高のみ）
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.45, 0.25, 1.05)
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.grade = new ShaderPass(GradeShader)
@@ -1794,7 +1795,7 @@ export class Game {
       // 拡大の倍率が大きいほど強めに戻すが、強すぎるとAAで消したジャギーが戻るので上限を抑える
       const up = Math.max(0, 1 - pr / out)
       // アンチエイリアスなし（低画質）は、強くするとギザギザが目立つので控えめに
-      this.sharpen.uniforms.sharpness.value = Math.min(this.quality.aa === 'none' ? 0.6 : 0.85, 0.3 + (this.fxaa || this.smaa ? 0.15 : 0) + up * 0.45)
+      this.sharpen.uniforms.sharpness.value = Math.min(this.quality.aa === 'none' ? 0.8 : 0.85, 0.3 + (this.fxaa || this.smaa ? 0.15 : 0) + up * 0.45)
     }
   }
 
@@ -1955,18 +1956,24 @@ export class Game {
       this.roads.update(cx, cz, this.quality.roadRadius)
       this.railway.update(cx, cz, this.quality.roadRadius)
       this.terrain?.update(cx, cz, this.quality.roadRadius)
-      this.buildings.update(cx, cz, this.quality.buildingRadius, this.quality.lod2Radius)
+      // 低画質は半径500m・前方優先（後方・側方の遠いものは描かない）。
+      // 近くは全方向出すので振り向いても足元は欠けない。ロジック側は従来どおり
+      const front = this.quality.frontOnly ? this.cameraForward() : null
+      this.buildings.update(cx, cz, this.quality.buildingRadius, this.quality.lod2Radius, front)
       this.buildingCollider.update(cx, cz)
-      this.guideSigns.update(cx, cz)
-      this.regSigns.update(cx, cz, Math.min(900, this.quality.roadRadius))
-      this.props.update(cx, cz, Math.min(1400, this.quality.roadRadius))
-      this.shops?.update(cx, cz, this.quality.roadRadius)
-      this.buildingSigns?.update(cx, cz, this.quality.roadRadius)
-      this.parking?.update(cx, cz, this.quality.roadRadius)
-      this.facilities?.update(cx, cz, this.quality.roadRadius)
-      this.autoFacilities?.update(cx, cz, this.quality.roadRadius)
+      // 店看板・施設看板・小物は描画命令の主因なので、画質ごとの detailRadius で切る
+      // （低画質で描画命令2499・10fpsになったため。道路・建物より短くてよい）
+      const detail = Math.min(this.quality.roadRadius, this.quality.detailRadius)
+      this.guideSigns.update(cx, cz, this.quality.detailRadius, front)
+      this.regSigns.update(cx, cz, Math.min(900, detail))
+      this.props.update(cx, cz, Math.min(1400, detail), front)
+      this.shops?.update(cx, cz, detail, front)
+      this.buildingSigns?.update(cx, cz, detail, front)
+      this.parking?.update(cx, cz, detail)
+      this.facilities?.update(cx, cz, detail, front)
+      this.autoFacilities?.update(cx, cz, detail, front)
     }
-    this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
+    this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
     this.remotes.update(dt, this.time)
     this.buildings.tick(this.time)
 
@@ -2174,6 +2181,13 @@ export class Game {
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
 
     this.updateHud()
+  }
+
+  /** カメラの前方（水平成分）。低画質の前方優先表示に使う */
+  private cameraForward(): { x: number; z: number } {
+    const d = this.camera.getWorldDirection(this.camDir)
+    const len = Math.hypot(d.x, d.z) || 1
+    return { x: d.x / len, z: d.z / len }
   }
 
   private updateCamera(dt: number): void {

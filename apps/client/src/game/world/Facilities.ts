@@ -8,6 +8,8 @@
  * buildings/building-names.json から取り込む（k=12〜15。同じ名前の近接重複は除く）。
  * ガソリンスタンド・自動車ディーラー・整備工場（k=16〜18）は
  * tools/osm/extract_auto.py の auto.json を同じ形式で読み込む。
+ * 店データに同名の店が30m以内にある施設（郵便局など店看板と重なるもの）は
+ * 出さない。二重表示になっていたため（2026-12-12）。
  *
  * 看板は道路側の縁に校名板・施設名板として立て、道路の方を向ける。
  * 絵は施設ごとに違うので、タイル（400m）ごとに近くの分だけ作り、
@@ -18,6 +20,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { facilitySignTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 interface Facility {
   x: number
@@ -85,7 +88,7 @@ export class Facilities {
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
-  update(x: number, z: number, radius: number): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 24
     const sorted = [...this.tiles].sort(
@@ -94,7 +97,7 @@ export class Facilities {
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
-        t.group.visible = true
+        t.group.visible = inFront(t.cx, t.cz, x, z, front, 250)
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
@@ -189,6 +192,38 @@ export class Facilities {
       }
     } catch {
       // なくても施設データの分は出す
+    }
+    // 店看板と同名で重なる施設看板は出さない（郵便局・クリニック等）
+    try {
+      const r = await fetch(url.replace(/facilities\/(facilities|auto)\.json$/, 'shops/shops.json'))
+      if (r.ok) {
+        const data = (await r.json()) as { shops: { x: number; z: number; name: string }[] }
+        const grid = new Map<string, { x: number; z: number; name: string }[]>()
+        for (const shop of data.shops) {
+          if (!shop.name) continue
+          const key = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
+          let list = grid.get(key)
+          if (!list) grid.set(key, (list = []))
+          list.push(shop)
+        }
+        const norm = (n: string) => n.replace(/[\s　]/g, '')
+        for (let i = facilities.length - 1; i >= 0; i--) {
+          const f = facilities[i]
+          const gx = Math.floor(f.x / 30)
+          const gz = Math.floor(f.z / 30)
+          let dup = false
+          for (let a = -1; a <= 1 && !dup; a++) {
+            for (let b = -1; b <= 1 && !dup; b++) {
+              for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
+                if (Math.hypot(shop.x - f.x, shop.z - f.z) < 30 && norm(shop.name) === norm(f.name)) dup = true
+              }
+            }
+          }
+          if (dup) facilities.splice(i, 1)
+        }
+      }
+    } catch {
+      // 店データが読めなければ施設看板はそのまま出す
     }
     if (!facilities.length) return null
     return new Facilities(facilities, net, terrain)

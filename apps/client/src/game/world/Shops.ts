@@ -19,6 +19,10 @@
  * 名前がない店と、業種名そのもの（「ラーメン」等）の店はプレートを出さず、
  * 業種名・一般名の看板だけになる。長い名前は文字を小さくし、それでも
  * 収まらなければ「…」で省略する。
+ * 同じ壁（2.5m以内・同じ向き）にチェーン専用／業種別のカスタム看板がある店と
+ * 重なる汎用看板（「飲食店」「お店」等）は出さない。同じ建物の複数テナントが
+ * 同じ壁面に割り当てられて看板が重なって見えたため（2026-12-12）。
+ * 同名・同チェーンの重複店も1つにまとめる。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
@@ -34,6 +38,7 @@ import {
   type ShopChain,
 } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 interface Shop {
   x: number
@@ -525,6 +530,8 @@ export class Shops {
   suppressedOnRoad = 0
   /** 実店舗名プレートを出す店の数 */
   namedShops = 0
+  /** カスタム看板と重なるため出さなかった汎用看板・重複店の数 */
+  suppressedOverlap = 0
   private tiles: ShopTile[] = []
 
   /**
@@ -532,7 +539,7 @@ export class Shops {
    * 実店舗名プレートのアトラスは近いタイルから1回に最大4枚まで作り、
    * 遠ざかったタイルの分は捨てる（BuildingSigns と同じ方式）。
    */
-  update(x: number, z: number, radius: number): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
     const sorted = [...this.tiles].sort(
@@ -540,9 +547,11 @@ export class Shops {
     )
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
-      t.group.visible = d < radius + TILE * 0.71
+      // 前方判定は描画スキップだけ。名前プレートの生成・保持は全方向で行い、
+      // 振り向くたびに作り直さない（破棄は nameView+300m のヒステリシス付き）
+      t.group.visible = d < radius + TILE * 0.71 && inFront(t.cx, t.cz, x, z, front, 250)
       const near = d - TILE * 0.71
-      if (t.group.visible) {
+      if (d < radius + TILE * 0.71) {
         // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
         for (const child of t.group.children) {
           const dist = child.userData.viewDist as number | undefined
@@ -751,6 +760,8 @@ export class Shops {
     type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
     const nameByTile = new Map<string, NamePlace[]>()
+    type Candidate = Place & { shop: Shop; chain: ShopChain | null }
+    const candidates: Candidate[] = []
     shops.forEach((shop, si) => {
       const f = fronts[si]
       const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
@@ -789,9 +800,52 @@ export class Shops {
         this.suppressedOnRoad++
         return
       }
+      const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
+      candidates.push({ shop, x, y, z, ox, oz, w, chain })
+    })
+
+    // 同じ壁に重なる看板の整理。チェーン専用／業種別（カスタム）看板の
+    // 2.5m以内・同じ向きにある汎用看板は出さない（看板幅が5m以上あるため
+    // 中心が2.5m以内だと必ず重なって、どちらも読めなくなる）。
+    // 同名・同チェーンの重複（同じ店の二重登録）も1つにまとめる。
+    const customGrid = new Map<string, Candidate[]>()
+    for (const c of candidates) {
+      if (!c.chain) continue
+      const key = `${Math.floor(c.x / 5)}_${Math.floor(c.z / 5)}`
+      let list = customGrid.get(key)
+      if (!list) customGrid.set(key, (list = []))
+      list.push(c)
+    }
+    const nearCustom = (c: Candidate): boolean => {
+      const gx = Math.floor(c.x / 5)
+      const gz = Math.floor(c.z / 5)
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const o of customGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+            if (o === c) continue
+            if (Math.hypot(o.x - c.x, o.z - c.z) < 2.5 && o.ox * c.ox + o.oz * c.oz > 0.9) return true
+          }
+        }
+      }
+      return false
+    }
+    const seenCustom = new Set<string>()
+    for (const c of candidates) {
+      const { shop, x, y, z, ox, oz, w, chain } = c
+      if (!chain && nearCustom(c)) {
+        this.suppressedOverlap++
+        continue
+      }
+      if (chain) {
+        const dupKey = `${chain}|${shop.name}|${Math.round(x / 2.5)}_${Math.round(z / 2.5)}`
+        if (seenCustom.has(dupKey)) {
+          this.suppressedOverlap++
+          continue
+        }
+        seenCustom.add(dupKey)
+      }
       const tx = Math.floor(x / TILE)
       const tz = Math.floor(z / TILE)
-      const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
       const key = `${tx}_${tz}_${chain ?? shop.k}`
       let entry = byTileKind.get(key)
       if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, chain, list: [] }))
@@ -805,7 +859,7 @@ export class Shops {
         names.push({ x, y, z, ox, oz, w, name })
         this.namedShops++
       }
-    })
+    }
 
     const signGeo = new THREE.PlaneGeometry(1, 1)
     const awningGeo = new THREE.BoxGeometry(1, 0.12, 1)

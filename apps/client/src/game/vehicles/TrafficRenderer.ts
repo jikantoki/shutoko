@@ -420,7 +420,7 @@ export class TrafficRenderer {
     }
   }
 
-  update(now: number, px: number, py: number, pz: number, radius: number): void {
+  update(now: number, px: number, py: number, pz: number, radius: number, front?: { x: number; z: number } | null): void {
     const dt = Math.min(Math.max(now - this.lastUpdate, 0), 0.1)
     this.lastUpdate = now
     if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
@@ -516,6 +516,9 @@ export class TrafficRenderer {
       const dx = smp.x - px, dz = smp.z - pz
       const d2 = dx * dx + dz * dz
       if (d2 > r2) continue
+      // 前方優先（低画質）: 後方・側方の遠い車は描かない。近く（90m）は全方向、
+      // 障害物（自動運転・当たり判定）も従来どおり集める
+      if (front && d2 > 90 * 90 && (dx * front.x + dz * front.z) / Math.sqrt(d2) <= -0.5) continue
 
       const type = snap.type[i]
       const tm = this.meshes[type]

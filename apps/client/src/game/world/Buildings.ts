@@ -11,6 +11,7 @@ import * as THREE from 'three'
 import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
 import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 export interface TileInfo {
   x: number
@@ -70,6 +71,7 @@ export class Buildings {
   private propSolarMat = new THREE.MeshStandardMaterial({ roughness: 0.28, metalness: 0.4 })
   /** 最後の update の位置（読み込み直後のタイルにも距離カリングを効かせるため） */
   private viewX = 0
+  private front: FrontDir | null = null
   private viewZ = 0
   private hasView = false
   buildingCount = 0
@@ -147,7 +149,7 @@ export class Buildings {
    *   {key}_h  LOD1（LOD2 がある建物を遠くから見るとき）
    *   {key}@2  LOD2（近くで見るとき）
    */
-  update(x: number, z: number, radius: number, lod2Radius: number): void {
+  update(x: number, z: number, radius: number, lod2Radius: number, front?: FrontDir | null): void {
     this.viewX = x
     this.viewZ = z
     this.hasView = true
@@ -163,11 +165,15 @@ export class Buildings {
         }
       }
     }
+    this.front = front ?? null
     const want = new Map<string, number>() // 層の名前 → 距離
     for (const t of this.index) {
       const d = Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) - half
-      if (d >= radius) continue
       const key = `${t.x}_${t.z}`
+      // 読み込み・保持は全方向（前方判定は描画スキップだけ。振り向くたびに
+      // 読み込み・破棄を繰り返さない）。破棄には+200mのヒステリシスを持たせる
+      const retained = this.loaded.has(key) || this.loaded.has(`${key}@2`) || this.loaded.has(`${key}_h`)
+      if (d >= radius + (retained ? 200 : 0)) continue
       want.set(key, d)
       if (t.lod2) {
         // 境目で行ったり来たりしないよう、今 LOD2 なら少し遠くまで LOD2 のまま
@@ -193,7 +199,14 @@ export class Buildings {
       this.unload(tile)
     }
     // 遠いタイルの屋上設備は消す（建物本体はそのまま。影も一緒に外れる）
-    for (const tile of this.loaded.values()) this.applyRooftopVisibility(tile)
+    for (const tile of this.loaded.values()) {
+      this.applyRooftopVisibility(tile)
+      // 前方優先（低画質）は描画スキップだけ。タイル自体はメモリに保持する
+      const visible = inFront(tile.cx, tile.cz, x, z, this.front, 300)
+      tile.mesh.visible = visible
+      if (tile.beacons) tile.beacons.visible = visible
+      if (!visible) for (const prop of tile.props) prop.visible = false
+    }
   }
 
   /** 屋上設備だけを距離で切り替える（判定はタイルの最近点） */
@@ -289,6 +302,11 @@ export class Buildings {
     }
     this.loaded.set(r.key, tile)
     this.applyRooftopVisibility(tile)
+    if (this.hasView && !inFront(tile.cx, tile.cz, this.viewX, this.viewZ, this.front, 300)) {
+      tile.mesh.visible = false
+      if (tile.beacons) tile.beacons.visible = false
+      for (const prop of tile.props) prop.visible = false
+    }
     this.countIn(r.key, r.count)
   }
 

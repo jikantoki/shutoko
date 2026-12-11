@@ -21,6 +21,7 @@ import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
 
 export interface PropsOptions {
@@ -366,6 +367,7 @@ export class Props {
   private lastX = 0
   private lastZ = 0
   private lastRadius = 0
+  private front: FrontDir | null = null
   private hasUpdated = false
   /** 時間切れで作り残したタイルがある（次の update で続きを作る） */
   private pendingBuild = false
@@ -757,7 +759,8 @@ export class Props {
   // ------------------------------------------------------------- 描画
 
   /** 近くのタイルだけ作って表示する。毎フレーム呼んでよい（移動が小さいときは何もしない） */
-  update(x: number, z: number, radius: number): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+    this.front = front ?? null
     if (this.disposed) return
     const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
@@ -826,7 +829,7 @@ export class Props {
   private applyVisibility(tile: Tile, x: number, z: number, r: number): void {
     if (!tile.group) return
     const d = Math.hypot(tile.cx - x, tile.cz - z)
-    tile.group.visible = d < r + TILE * 0.71
+    tile.group.visible = d < r + TILE * 0.71 && inFront(tile.cx, tile.cz, x, z, this.front, 250)
     if (!tile.group.visible) return
     const near = d - TILE * 0.71
     for (const child of tile.group.children) {
