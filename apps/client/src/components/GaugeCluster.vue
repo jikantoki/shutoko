@@ -4,7 +4,7 @@
  * サンプルに、黒い樹脂パネル・銀色の縁取りリング・赤い針・黒いハブ、
  * 左文字盤下部のオレンジ液晶窓（オドメーター）、中央上の扇形燃料計、
  * 中央のギアポジション縦並び表示（現在位置が緑に光る）を再現する。
- * 速度・回転数・ギア段数は7セグメント表示（オレンジ発光／消灯部は
+ * ギア段数はDの右に1桁の7セグメント表示（オレンジ発光／消灯部は
  * 黒に限りなく近い暗いオレンジ）。ヘッドライト点灯時はメーター照明として
  * 数字・目盛り・縁がオレンジに光り、針は赤く光る。
  * 表示領域に余裕があるときだけ HudPanel が出す。
@@ -14,7 +14,7 @@ import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
 import SevenSeg from './SevenSeg.vue'
 
-const disp = reactive({ speed: 0, rpm: 0, oil: 35, fuel: 0.82 })
+const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82 })
 let raf = 0
 let last = 0
 function tick(now: number): void {
@@ -24,14 +24,12 @@ function tick(now: number): void {
   const kSlow = 1 - Math.exp(-dt * 3)
   disp.speed += (hud.speedKmh - disp.speed) * kFast
   disp.rpm += (hud.rpm - disp.rpm) * kFast
-  disp.oil += (hud.oilTemp - disp.oil) * kSlow
   disp.fuel += (hud.fuel - disp.fuel) * kSlow
   raf = requestAnimationFrame(tick)
 }
 onMounted(() => {
   disp.speed = hud.speedKmh
   disp.rpm = hud.rpm
-  disp.oil = hud.oilTemp
   disp.fuel = hud.fuel
   raf = requestAnimationFrame(tick)
 })
@@ -119,16 +117,14 @@ const currentPos = computed(() => {
   return 'D'
 })
 
-/** 7セグメント表示用の文字列（桁を揃える） */
-const speedText = computed(() => String(Math.min(999, Math.round(disp.speed))).padStart(3, ' '))
-const rpmText = computed(() => String(Math.min(9999, Math.round(disp.rpm))).padStart(4, ' '))
-const gearText = computed(() => hud.gear.padEnd(2, ' '))
+/** ギア段数（Dの右に1桁の7セグメント。D以外は消灯） */
+const gearDigit = computed(() => {
+  const m = hud.gear.toUpperCase().match(/^D(\d)$/)
+  return m ? m[1] : ' '
+})
 /** オドメーターは6桁（km、整数部のみ。999999を超えたら一周） */
 const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padStart(6, '0'))
 
-/** 油温バーの割合（40〜140℃） */
-const oilFrac = computed(() => Math.max(0, Math.min(1, (disp.oil - 40) / 100)))
-const oilHot = computed(() => disp.oil >= 118)
 </script>
 
 <template>
@@ -154,9 +150,6 @@ const oilHot = computed(() => disp.oil >= 118)
         </g>
       </g>
       <text :x="SPEED_C.x" y="94" class="unit-label">km/h</text>
-      <g transform="translate(102.2 140)">
-        <SevenSeg :text="speedText" :digit-width="16" />
-      </g>
       <!-- オドメーター液晶窓（オレンジ地に濃い7セグ） -->
       <rect x="72" y="176" width="112" height="26" rx="3" class="lcd" />
       <g transform="translate(80.5 180.5)">
@@ -205,6 +198,11 @@ const oilHot = computed(() => disp.oil >= 118)
         </text>
       </g>
 
+      <!-- ギア段数（Dの右に1桁の7セグメント） -->
+      <g transform="translate(298 159)">
+        <SevenSeg :text="gearDigit" :digit-width="11" />
+      </g>
+
       <!-- タコメーター -->
       <circle :cx="TACH_C.x" :cy="TACH_C.y" r="100" class="face" />
       <circle :cx="TACH_C.x" :cy="TACH_C.y" r="100" class="rim" />
@@ -215,9 +213,6 @@ const oilHot = computed(() => disp.oil >= 118)
         <text v-if="t.label" :x="t.lx" :y="t.ly" :class="['tick-label', { red: t.red }]">{{ t.label }}</text>
       </g>
       <text :x="TACH_C.x" y="94" class="unit-label">x1000rpm</text>
-      <g transform="translate(403.1 150)">
-        <SevenSeg :text="rpmText" :digit-width="13" />
-      </g>
       <g :transform="`rotate(${tachAngle} ${TACH_C.x} ${TACH_C.y})`">
         <polygon
           :points="`${TACH_C.x - 2.6},${TACH_C.y + 14} ${TACH_C.x + 2.6},${TACH_C.y + 14} ${TACH_C.x + 0.9},${TACH_C.y - 82} ${TACH_C.x - 0.9},${TACH_C.y - 82}`"
@@ -227,20 +222,6 @@ const oilHot = computed(() => disp.oil >= 118)
       <circle :cx="TACH_C.x" :cy="TACH_C.y" r="13" class="hub" />
     </svg>
 
-    <!-- 中央下: ギア段数（7セグ）・ドライブモード・油温 -->
-    <div class="center-bottom">
-      <SevenSeg :text="gearText" :digit-width="18" />
-      <div class="mode" :class="hud.driveMode.toLowerCase()">{{ hud.driveMode }}</div>
-      <div class="oil">
-        <span class="oil-label">油温</span>
-        <div class="bar">
-          <div class="bar-fill" :class="{ hot: oilHot }" :style="{ width: `${oilFrac * 100}%` }"></div>
-          <div class="bar-mark" style="left: 50%"></div>
-          <div class="bar-mark warn" style="left: 80%"></div>
-        </div>
-        <span class="oil-value" :class="{ hot: oilHot }">{{ Math.round(disp.oil) }}℃</span>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -428,73 +409,4 @@ const oilHot = computed(() => disp.oil >= 118)
   filter: drop-shadow(0 0 6px rgba(255, 140, 26, 0.75));
 }
 
-.center-bottom {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  margin-top: 2px;
-}
-.mode {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid currentColor;
-}
-.mode.eco {
-  color: #4ade80;
-}
-.mode.normal {
-  color: #7fd1ff;
-}
-.mode.sport {
-  color: #ff5a4f;
-}
-.oil {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-}
-.oil-label {
-  color: #aab3c8;
-}
-.bar {
-  position: relative;
-  width: 110px;
-  height: 8px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-.bar-fill {
-  height: 100%;
-  border-radius: 4px;
-  background: linear-gradient(90deg, #3b82f6, #f59e0b);
-  transition: width 0.3s linear;
-}
-.bar-fill.hot {
-  background: #ff5a4f;
-}
-.bar-mark {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1.5px;
-  background: rgba(0, 0, 0, 0.65);
-}
-.bar-mark.warn {
-  background: rgba(255, 90, 79, 0.9);
-  width: 2.5px;
-}
-.oil-value {
-  color: #e8ecf5;
-  font-variant-numeric: tabular-nums;
-}
-.oil-value.hot {
-  color: #ffb35c;
-  font-weight: 700;
-}
 </style>

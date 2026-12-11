@@ -40,10 +40,7 @@ export const hud = reactive({
   speedMax: 260,
   /** ヘッドライトが点いているか（インジケーター用） */
   lightsOn: false,
-  /** ドライブモード（演出。踏み込みと回転から判定） */
-  driveMode: 'NORMAL' as 'ECO' | 'NORMAL' | 'SPORT',
-  /** 架空の油温（℃）と燃料（0〜1） */
-  oilTemp: 35,
+  /** 架空の燃料（0〜1） */
   fuel: 0.82,
   /** オドメーター（総走行距離 km） */
   odometerKm: 0,

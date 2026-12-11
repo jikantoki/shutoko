@@ -644,7 +644,7 @@ export class Game {
   private myHorn = new Horn(false)
   /** 自分の車のエンジン（疑似AT）とエンジン音 */
   private gearbox = new Gearbox(ENGINES.sedan)
-  /** 二眼メーターの演出（架空の油温・燃料・ドライブモード） */
+  /** 二眼メーターの演出（架空の燃料とオドメーター） */
   private gauges = new GaugeModel()
   private engineModel = ''
   private engineSound = new EngineSound()
@@ -1148,7 +1148,6 @@ export class Game {
     }
     this.gearbox.update(dt, this.player.speed, input.throttle)
     this.gauges.update(dt, {
-      rpmRatio: this.gearbox.rpm / this.gearbox.spec.redline,
       load: this.gearbox.load,
       speedKmh: Math.abs(this.player.speed) * 3.6,
     })
@@ -1454,8 +1453,6 @@ export class Game {
     // スピードメーターの上限は車種の最高段の上限を20km/h刻みに切り上げ
     hud.speedMax = Math.ceil(this.gearbox.spec.gears[this.gearbox.spec.gears.length - 1] / 20) * 20
     hud.lightsOn = this.player.lightsOn
-    hud.driveMode = this.gauges.driveMode
-    hud.oilTemp = Math.round(this.gauges.oilTemp)
     hud.fuel = this.gauges.fuel
     hud.odometerKm = this.gauges.odometerKm
     hud.wind = this.windTarget.speed < 0.5 ? 'なし' : `${windDirName(this.windTarget.dir)} ${this.windTarget.speed.toFixed(1)}m/s`
