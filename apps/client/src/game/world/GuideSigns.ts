@@ -6,8 +6,12 @@
  *                       行き先は OSM の destination、なければ分岐点の名前（○○出口・○○JCT）や
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
  *   交差点名           … 信号機の腕に掛ける（Signals.ts）
- *   青（交差点案内）   … 片道2車線以上の道路が交わる信号交差点の、各進入方向50m手前に
- *                       道路脇の支柱から水平アーム2本で張り出す片持ち式で掲げる。
+ *   青（交差点案内）   … 片道2車線以上の道路が交わる信号交差点の、各進入方向20m手前に
+ *                       歩道側の支柱から水平アーム2本で張り出す片持ち式で掲げる。
+ *                       2車線以上では車線が増えるごとに板を1.2倍ずつ大きくし（4車線以上は
+ *                       3車線分の1.44倍で頭打ち）、板の中心を道路のちょうど中央に置く
+ *                       （4車線以上は左から2車線目と3車線目の境界。街路樹に埋まらないよう
+ *                       アームを長くする）。
  *                       板の下端は路面から4.5m以上（坂道でも下回らないよう余裕を持たせる）。
  *                       十字矢印で直進・左折・右折の行き先と
  *                       路線番号シールド（国道はおにぎり型、都道・県道は六角形）を出す。
@@ -34,8 +38,8 @@ const BLUE_W = 3.6
 const BLUE_H = 2.025
 /** 青看板の下端と路面の間隔。最低4.5mに、坂道や路面の凹凸分の余裕を足した値 */
 const BLUE_CLEARANCE = 4.6
-/** 路面から青看板の中心までの高さ */
-const BLUE_CENTER_Y = BLUE_CLEARANCE + BLUE_H / 2
+/** 青看板を交差点の何m手前に置くか */
+const BLUE_DIST = 20
 
 type Kind = 'green' | 'blue' | 'blueDest' | 'marking' | 'route'
 
@@ -104,6 +108,10 @@ interface Spec {
   route?: RouteSign
   /** 青看板: 柱の位置（板の中心から。左がマイナス） */
   poleZ?: number
+  /** 青看板: 進入方向の片道車線数・交差点までの距離・板中心の横位置（道路中心から。左がマイナス） */
+  blueLanes?: number
+  blueDist?: number
+  blueLateral?: number
   /** 門型の柱の間隔（緑看板のみ） */
   span: number
   /** 緑看板: 左右の柱の位置（道路の中心から。右がプラス、NaN = その側は柱なし＝片持ち） */
@@ -388,9 +396,6 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   private buildBlueSigns(): void {
     const net = this.net
-    const W = BLUE_W
-    const H = BLUE_H
-    const CENTER_Y = BLUE_CENTER_Y // 板の下端は路面から4.6m（最低4.5m以上）
     // 進入エッジ: 信号があり、片道2車線以上、ランプでない一般道
     const approaches = net.groundEdges.filter(
       (e) =>
@@ -452,19 +457,16 @@ export class GuideSigns {
       if (!crossing) continue
       this.blueJunctions++
       for (const arm of arms) {
-        const spec = this.blueSpecFor(arm.edge, arm.heading, W, H, CENTER_Y, smp)
+        const spec = this.blueSpecFor(arm.edge, arm.heading, smp)
         if (spec) this.specs.push(spec)
       }
     }
   }
 
-  /** 1つの進入方向分の青看板（交差点の50m手前、道路の左脇の支柱から片持ち） */
+  /** 1つの進入方向分の青看板（交差点の20m手前、歩道側の支柱から片持ち） */
   private blueSpecFor(
     approach: Edge,
     heading: number,
-    W: number,
-    H: number,
-    centerY: number,
     smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
   ): Spec | null {
     const net = this.net
@@ -500,11 +502,11 @@ export class GuideSigns {
         blue.roadNational = isNational(approach.name, ref)
       }
     }
-    // 交差点の50m手前の位置（エッジが細切れなので prev を遡る。
-    // 手前の信号交差点を越える場合はその交差点の先に寄せ、25m未満しか
+    // 交差点の20m手前の位置（エッジが細切れなので prev を遡る。
+    // 手前の信号交差点を越える場合はその交差点の先に寄せ、10m未満しか
     // 取れない場合は置かない）
     let cur: Edge = approach
-    let remain = 50
+    let remain = BLUE_DIST
     let walked = 0
     while (remain > cur.length) {
       remain -= cur.length
@@ -522,11 +524,24 @@ export class GuideSigns {
       cur = prevs[0]
     }
     const at = Math.max(0, cur.length - remain)
-    if (walked + at < 25) return null
-    // 支柱は道路の左脇（板より道路外側）、板はアームで車道側へ張り出す。
-    // 板の左端は支柱の中心から0.25m車道側（支柱の太さの分だけ離す）
+    const dist = walked + (cur.length - at) // 交差点までの距離（手前の信号に寄せた場合は20m未満）
+    if (dist < BLUE_DIST / 2) return null
+    // 車線数で板の大きさと横位置を決める。
+    // 1車線: 基準サイズのまま、従来位置（板の左端が支柱中心から0.25m車道側）より2m道路中央へ寄せる
+    // 2車線: 1.2倍、3車線: 1.44倍で、板の中心を道路のちょうど中央（横位置0）に置く
+    // 4車線以上: 大きさは3車線分（1.44倍）で頭打ち。板の中心は左から数えて
+    //           2車線目と3車線目の境界に置く（対面通行は道路の左半分が進入側の車線、
+    //           一方通行は道路幅全体が進入側の車線として、車線幅を等分して求める）
+    // 支柱は歩道側（道路の左脇）に置いたまま、水平アームを長くして板を張り出す
+    const lanes = approach.simLanes
+    const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1
+    const W = BLUE_W * scale
+    const H = BLUE_H * scale
+    const centerY = BLUE_CLEARANCE + H / 2 // 板の下端は路面から4.6m（最低4.5m以上）
     const poleLateral = -(cur.width / 2 + 0.7)
-    const boardLateral = poleLateral + 0.25 + W / 2
+    const carriageway = approach.oneway ? approach.width : approach.width / 2
+    const laneBoundary = -approach.width / 2 + (carriageway / lanes) * 2
+    const boardLateral = lanes >= 4 ? laneBoundary : lanes >= 2 ? 0 : poleLateral + 0.25 + W / 2 + 2
     net.sample(cur, at, boardLateral, smp)
     const key =
       'b|' +
@@ -548,6 +563,9 @@ export class GuideSigns {
       panels: [],
       blue,
       poleZ: poleLateral - boardLateral,
+      blueLanes: lanes,
+      blueDist: dist,
+      blueLateral: boardLateral,
       span: 0,
       key,
     }
@@ -947,29 +965,46 @@ export class GuideSigns {
         parts.push(diag)
       }
     } else if (s.kind === 'blue') {
-      // 片持ち式: 道路脇の太い支柱から水平アーム2本（上下）を板の裏へ伸ばして支える
-      // （実写の案内標識の柱。支柱は板の左端より道路外側、アームは板の裏側を横断する）
+      // 片持ち式: 歩道側の太い支柱から水平アーム2本（上下）を板の裏へ伸ばして支える
+      // （実写の案内標識の柱。2車線以上では板が道路中央に来るのでアームが長くなり、
+      //   張り出しが長いほど支柱・アームを太くし、斜めの吊り材で支える）
       const poleZ = s.poleZ ?? 0
-      // 支柱: 路面より少し下から板の上端より少し上まで（坂道・歩道の高さ差で浮かないよう埋める）
+      const armZ0 = poleZ - 0.25
+      const armZ1 = s.w / 2 + 0.12
+      const armLen = armZ1 - armZ0
+      // 張り出しの長さで部材の太さを決める（基準サイズ・短いアームでは従来どおり）
+      const thick = Math.min(2.2, Math.max(1, armLen / 6))
+      // 支柱: 路面より少し下から板の上端より少し上まで（坂道・歩道の高さ差で浮かないよう埋める）。
+      // 板が大きい分だけ中心が高くなるので、下端は板の高さから逆算する（下端は路面から4.6m）
       const poleTop = s.h / 2 + 0.3
-      const poleBottom = -BLUE_CENTER_Y - 0.35
-      const pole = new THREE.CylinderGeometry(0.19, 0.22, poleTop - poleBottom, 12)
+      const poleBottom = -(BLUE_CLEARANCE + s.h / 2) - 0.35
+      const pole = new THREE.CylinderGeometry(0.19 * thick, 0.22 * thick, poleTop - poleBottom, 12)
       pole.translate(0.2, (poleTop + poleBottom) / 2, poleZ)
       parts.push(pole)
       // 水平アーム2本と、支柱側の取付金具。アームは板の右端を少し越えて伸ばす
-      const armZ0 = poleZ - 0.25
-      const armZ1 = s.w / 2 + 0.12
       for (const dy of [s.h * 0.34, -s.h * 0.34]) {
-        const arm = new THREE.CylinderGeometry(0.09, 0.09, armZ1 - armZ0, 10)
+        const arm = new THREE.CylinderGeometry(0.09 * thick, 0.09 * thick, armLen, 10)
         arm.rotateX(Math.PI / 2)
         arm.translate(0.2, dy, (armZ0 + armZ1) / 2)
         parts.push(arm)
-        const clamp = new THREE.BoxGeometry(0.36, 0.34, 0.42)
+        const clamp = new THREE.BoxGeometry(0.36 * thick, 0.34 * thick, 0.42 * thick)
         clamp.translate(0.2, dy, poleZ)
         parts.push(clamp)
       }
-      // 板の裏の縦補強材（アームと板をつなぐ）
-      for (const fz of [-0.36, 0, 0.36]) {
+      // 張り出しが長いときは、支柱の上部から上アームの先寄りへ斜めの吊り材を入れる
+      if (armLen > 6) {
+        const y0 = poleTop - 0.1
+        const y1 = s.h * 0.34
+        const z1 = armZ1 - 0.4
+        const len = Math.hypot(z1 - poleZ, y0 - y1)
+        const tie = new THREE.CylinderGeometry(0.05 * thick, 0.05 * thick, len, 8)
+        tie.rotateX(Math.PI / 2 - Math.atan2(y0 - y1, z1 - poleZ))
+        tie.translate(0.2, (y0 + y1) / 2, (poleZ + z1) / 2)
+        parts.push(tie)
+      }
+      // 板の裏の縦補強材（アームと板をつなぐ。板が広いほど本数を増やす）
+      const ribs = s.w > 5 ? [-0.42, -0.21, 0, 0.21, 0.42] : [-0.36, 0, 0.36]
+      for (const fz of ribs) {
         const rib = new THREE.BoxGeometry(0.1, s.h * 0.92, 0.1)
         rib.translate(0.13, 0, fz * s.w)
         parts.push(rib)

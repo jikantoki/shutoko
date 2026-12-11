@@ -1,0 +1,213 @@
+/**
+ * 雨で濡れた路面への車の映り込み（平面反射）。
+ *
+ * プレイヤーの足元の高さに水平な反射面（透明な板）を置き、カメラをその面で
+ * 鏡写しにした位置から「車だけ」を小さな画像に撮って、板に投影テクスチャとして
+ * 貼る。建物・看板・道路そのものは写さない（車の映り込みが主目的で、シーン全体を
+ * もう一度描くと重いため）。板はプレイヤーについて回り、端は距離でフェードする。
+ * 濡れ具合（wet 0〜1）で濃さを変えるので、雨が止んで路面が乾くにつれて消える。
+ *
+ * 路面は完全な平面ではない（坂・カーブ）ので、反射面はプレイヤーの足元の高さの
+ * 水平面で近似する。遠くや高さの違う道路では板が路面から浮く／沈む分だけ
+ * 映り込みがずれるが、距離フェードで目立たなくしている。
+ */
+import * as THREE from 'three'
+
+export class WetRoadReflection {
+  readonly root = new THREE.Group()
+  private target: THREE.WebGLRenderTarget
+  private virtualCamera = new THREE.PerspectiveCamera()
+  private material: THREE.ShaderMaterial
+  private mesh: THREE.Mesh
+  private textureMatrix = new THREE.Matrix4()
+  /** 投影テクスチャ行列のうち板の位置に依らない部分（板が動いても映り込みが世界に張り付くように） */
+  private baseMatrix = new THREE.Matrix4()
+  /** 反射面の広さ（m、四方） */
+  private extent: number
+  private tmpDir = new THREE.Vector3()
+  private tmpLook = new THREE.Vector3()
+  private tmpUp = new THREE.Vector3()
+
+  /**
+   * size: 反射画像の横の解像度（縦は半分）
+   * extent: 反射面の広さ（m）。大きいほど遠くの車まで映るが、画像が粗くなる
+   */
+  constructor(size: number, extent: number) {
+    this.extent = extent
+    this.target = new THREE.WebGLRenderTarget(size, Math.max(64, Math.floor(size / 2)), {
+      type: THREE.HalfFloatType,
+      generateMipmaps: false,
+      depthBuffer: true,
+      stencilBuffer: false,
+    })
+    this.material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        tReflect: { value: this.target.texture },
+        uTextureMatrix: { value: this.textureMatrix },
+        /** 映り込みの濃さ（濡れ具合×昼夜で決める） */
+        uStrength: { value: 0 },
+        uTime: { value: 0 },
+        uCenter: { value: new THREE.Vector3() },
+        uExtent: { value: extent },
+      },
+      vertexShader: /* glsl */ `
+        uniform mat4 uTextureMatrix;
+        varying vec4 vUv4;
+        varying vec3 vWorld;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorld = wp.xyz;
+          vUv4 = uTextureMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tReflect;
+        uniform float uStrength;
+        uniform float uTime;
+        uniform vec3 uCenter;
+        uniform float uExtent;
+        varying vec4 vUv4;
+        varying vec3 vWorld;
+        void main() {
+          if (uStrength <= 0.001) discard;
+          // 雨粒の波紋で少しだけ歪ませる（濡れた路面らしい揺らぎ）
+          vec2 ripple = vec2(
+            sin(vWorld.x * 2.1 + uTime * 2.3) + sin(vWorld.z * 1.7 - uTime * 1.9),
+            cos(vWorld.z * 2.3 + uTime * 2.0) + cos(vWorld.x * 1.5 + uTime * 1.6)
+          ) * 0.0016;
+          vec2 uv = vUv4.xy / max(vUv4.w, 1e-4) + ripple;
+          if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+          // 縦方向に少しにじませて、濡れた路面の伸びた映り込みらしくする
+          vec4 col = texture2D(tReflect, uv) * 0.4;
+          col += texture2D(tReflect, uv + vec2(0.0, 0.004)) * 0.2;
+          col += texture2D(tReflect, uv - vec2(0.0, 0.004)) * 0.2;
+          col += texture2D(tReflect, uv + vec2(0.0, 0.010)) * 0.1;
+          col += texture2D(tReflect, uv - vec2(0.0, 0.010)) * 0.1;
+          if (col.a <= 0.001) discard;
+          // 反射面の端と、カメラから遠い所はフェードする
+          float dCenter = length(vWorld.xz - uCenter.xz);
+          float fade = 1.0 - smoothstep(uExtent * 0.32, uExtent * 0.5, dCenter);
+          // 浅い角度で見るほど強く映る（フレネル）
+          vec3 viewDir = normalize(cameraPosition - vWorld);
+          float fresnel = pow(1.0 - max(viewDir.y, 0.0), 1.6);
+          float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel);
+          gl_FragColor = vec4(col.rgb, a);
+        }
+      `,
+    })
+    const geo = new THREE.PlaneGeometry(extent, extent)
+    geo.rotateX(-Math.PI / 2)
+    this.mesh = new THREE.Mesh(geo, this.material)
+    this.mesh.frustumCulled = false
+    // 路面（不透明）の後、ガラス等の透明物の前に描く
+    this.mesh.renderOrder = 1
+    this.root.add(this.mesh)
+    this.root.visible = false
+  }
+
+  /**
+   * 反射画像を撮り直して板の位置・濃さを更新する。
+   * keep: 写すもの（車のルート）。それ以外のシーン直下の物は一時的に隠す
+   * （ライトは残す）。wet: 路面の濡れ 0〜1、night: 夜 0〜1。
+   */
+  update(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    center: THREE.Vector3,
+    keep: THREE.Object3D[],
+    wet: number,
+    night: number,
+    time: number,
+  ): void {
+    const strength = wet * (0.34 + 0.3 * night)
+    this.material.uniforms.uStrength.value = strength
+    this.material.uniforms.uTime.value = time
+    this.root.visible = strength > 0.01
+    if (!this.root.visible) return
+
+    const planeY = center.y + 0.03
+    this.mesh.position.set(center.x, planeY, center.z)
+    this.mesh.updateMatrixWorld()
+    ;(this.material.uniforms.uCenter.value as THREE.Vector3).copy(center)
+
+    // カメラを反射面（水平面）で鏡写しにする
+    const vc = this.virtualCamera
+    vc.fov = camera.fov
+    vc.aspect = camera.aspect
+    vc.near = camera.near
+    vc.far = Math.min(camera.far, this.extent * 4)
+    vc.position.set(camera.position.x, 2 * planeY - camera.position.y, camera.position.z)
+    camera.getWorldDirection(this.tmpDir)
+    this.tmpLook.copy(camera.position).add(this.tmpDir)
+    this.tmpLook.y = 2 * planeY - this.tmpLook.y
+    this.tmpUp.set(0, -1, 0).applyQuaternion(camera.quaternion)
+    this.tmpUp.y = -this.tmpUp.y
+    vc.up.copy(this.tmpUp)
+    vc.lookAt(this.tmpLook)
+    vc.updateMatrixWorld()
+    vc.updateProjectionMatrix()
+
+    // 投影テクスチャ用の行列（板のローカル座標 → 反射画像の uv）
+    this.baseMatrix.set(
+      0.5, 0, 0, 0.5,
+      0, 0.5, 0, 0.5,
+      0, 0, 0.5, 0.5,
+      0, 0, 0, 1,
+    )
+    this.baseMatrix.multiply(vc.projectionMatrix)
+    this.baseMatrix.multiply(vc.matrixWorldInverse)
+    this.textureMatrix.copy(this.baseMatrix).multiply(this.mesh.matrixWorld)
+
+    // 車とライトだけを写す
+    const keepSet = new Set<THREE.Object3D>(keep)
+    const hidden: THREE.Object3D[] = []
+    for (const child of scene.children) {
+      if (child === this.root || keepSet.has(child)) continue
+      if ((child as THREE.Light).isLight) continue
+      if (child.visible) {
+        child.visible = false
+        hidden.push(child)
+      }
+    }
+    const prevTarget = renderer.getRenderTarget()
+    const prevShadowAuto = renderer.shadowMap.autoUpdate
+    const prevClearAlpha = renderer.getClearAlpha()
+    const prevClipping = renderer.clippingPlanes
+    renderer.shadowMap.autoUpdate = false
+    // 反射面より下にある物（下の道路の車など）は写さない
+    renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY)]
+    renderer.setRenderTarget(this.target)
+    renderer.setClearAlpha(0)
+    renderer.clear(true, true, false)
+    renderer.render(scene, vc)
+    renderer.clippingPlanes = prevClipping
+    renderer.setClearAlpha(prevClearAlpha)
+    renderer.shadowMap.autoUpdate = prevShadowAuto
+    renderer.setRenderTarget(prevTarget)
+    for (const o of hidden) o.visible = true
+  }
+
+  /** 濃さだけ更新する（反射画像を撮らないフレーム用） */
+  setStrength(wet: number, night: number, time: number, center: THREE.Vector3): void {
+    const strength = wet * (0.34 + 0.3 * night)
+    this.material.uniforms.uStrength.value = strength
+    this.material.uniforms.uTime.value = time
+    this.root.visible = strength > 0.01
+    if (this.root.visible) {
+      this.mesh.position.set(center.x, center.y + 0.03, center.z)
+      this.mesh.updateMatrixWorld()
+      this.textureMatrix.copy(this.baseMatrix).multiply(this.mesh.matrixWorld)
+      ;(this.material.uniforms.uCenter.value as THREE.Vector3).copy(center)
+    }
+  }
+
+  dispose(): void {
+    this.target.dispose()
+    this.material.dispose()
+    this.mesh.geometry.dispose()
+  }
+}

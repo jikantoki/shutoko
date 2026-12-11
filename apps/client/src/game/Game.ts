@@ -62,6 +62,7 @@ import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
+import { WetRoadReflection } from './world/WetRoadReflection.ts'
 import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
 import { plateCategoryFor } from './vehicles/plateAtlas.ts'
@@ -278,6 +279,8 @@ export class Game {
   private buildingCollider!: BuildingCollider
   /** 車のボディに映る景色 */
   private reflection: CarReflection | null = null
+  /** 雨で濡れた路面に車が映る反射（高・最高画質のみ） */
+  private wetReflection: WetRoadReflection | null = null
   private reflectPos = new THREE.Vector3()
   private buildings!: Buildings
   private env!: Environment
@@ -1045,6 +1048,17 @@ export class Game {
     if (this.quality.reflectionSize > 0) {
       this.reflection = new CarReflection(this.quality.reflectionSize, this.quality.reflectionFaces)
     }
+    // 雨の路面反射（低・中ではなし。高は512・170m四方、最高は1024・260m四方）
+    if (this.wetReflection) {
+      this.scene.remove(this.wetReflection.root)
+      this.wetReflection.dispose()
+      this.wetReflection = null
+    }
+    if (this.quality.wetReflectionSize > 0) {
+      const extent = this.quality.wetReflectionSize >= 1024 ? 260 : 170
+      this.wetReflection = new WetRoadReflection(this.quality.wetReflectionSize, extent)
+      this.scene.add(this.wetReflection.root)
+    }
   }
 
   // ---- ドラッグで視点を回す ----
@@ -1370,6 +1384,26 @@ export class Game {
       setBodyEnvMap(this.reflection.texture)
     }
 
+    // 雨で濡れた路面への車の映り込み（高・最高のみ。最高は毎フレーム、高は2フレームに1回撮る）。
+    // 濃さは路面の濡れ具合に連動するので、雨が止んで乾くにつれて消える
+    if (this.wetReflection) {
+      const interval = this.quality.wetReflectionSize >= 1024 ? 1 : 2
+      if (this.wetBlend > 0.01 && this.frameNo % interval === 0) {
+        this.wetReflection.update(
+          this.renderer,
+          this.scene,
+          this.camera,
+          p,
+          [this.player.object, this.traffic.root, this.remotes.root],
+          this.wetBlend,
+          sky.night,
+          this.time,
+        )
+      } else {
+        this.wetReflection.setStrength(this.wetBlend, sky.night, this.time, p)
+      }
+    }
+
     this.renderer.info.reset()
     updateListener(this.camera)
     const renderStart = performance.now()
@@ -1493,6 +1527,7 @@ export class Game {
     this.disposed = true
     cancelAnimationFrame(this.raf)
     this.reflection?.dispose()
+    this.wetReflection?.dispose()
     setBodyEnvMap(null)
     this.resizeObserver?.disconnect()
     this.input.dispose()

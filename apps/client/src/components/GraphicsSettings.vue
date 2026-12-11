@@ -99,6 +99,10 @@ function onCustom() {
       <option :value="1">毎フレーム</option><option :value="2">2</option><option :value="3">3</option><option :value="4">4</option><option :value="6">6</option><option :value="12">12</option>
     </select>
     <label class="check"><input v-model="c().reflectTraffic" type="checkbox" @change="onCustom" /> 反射にMOBも写す（重い）</label>
+    <label>雨の路面反射（濡れた路面に車が映る）</label>
+    <select v-model.number="c().wetReflectionSize" @change="onCustom">
+      <option :value="0">なし</option><option :value="256">256</option><option :value="512">512</option><option :value="1024">1024</option>
+    </select>
     <label>環境マップ解像度</label>
     <select v-model.number="c().envSize" @change="onCustom">
       <option :value="64">64</option><option :value="128">128</option><option :value="256">256</option><option :value="512">512</option>

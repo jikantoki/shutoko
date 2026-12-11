@@ -57,6 +57,8 @@ export interface QualityPreset {
   reflectionInterval: number
   /** 映り込みにほかの車（MOB）も写す */
   reflectTraffic: boolean
+  /** 雨で濡れた路面に車が映る反射画像の横の解像度（0 = なし。高・最高のみ） */
+  wetReflectionSize: number
   /** 小物（自販機・看板・コーン等）の配置密度 0〜1 */
   propDensity: number
   /** 街路樹・植え込みの配置密度 0〜1 */
@@ -102,6 +104,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     reflectionFaces: 0,
     reflectionInterval: 6,
     reflectTraffic: false,
+    wetReflectionSize: 0,
     propDensity: 0.05,
     treeDensity: 0.1,
     rainParticles: 0,
@@ -136,6 +139,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     reflectionFaces: 1,
     reflectionInterval: 4,
     reflectTraffic: false,
+    wetReflectionSize: 0,
     propDensity: 0.35,
     treeDensity: 0.4,
     rainParticles: 1000,
@@ -170,6 +174,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     reflectionFaces: 1,
     reflectionInterval: 3,
     reflectTraffic: false,
+    wetReflectionSize: 512,
     propDensity: 0.7,
     treeDensity: 0.7,
     rainParticles: 3000,
@@ -204,6 +209,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     reflectionFaces: 2,
     reflectionInterval: 2,
     reflectTraffic: false,
+    wetReflectionSize: 1024,
     propDensity: 1,
     treeDensity: 1,
     rainParticles: 9000,
@@ -254,6 +260,9 @@ export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mi
     reflectionFaces: Math.round(clamp(o.reflectionFaces, 0, 3, base.reflectionFaces)),
     reflectionInterval: Math.round(clamp(o.reflectionInterval, 1, 12, base.reflectionInterval)),
     reflectTraffic: bool(o.reflectTraffic, base.reflectTraffic),
+    wetReflectionSize: [0, 256, 512, 1024].includes(o.wetReflectionSize as number)
+      ? (o.wetReflectionSize as number)
+      : base.wetReflectionSize,
     propDensity: clamp(o.propDensity, 0, 1, base.propDensity),
     treeDensity: clamp(o.treeDensity, 0, 1, base.treeDensity),
     rainParticles: Math.round(clamp(o.rainParticles, 0, 12000, base.rainParticles)),
