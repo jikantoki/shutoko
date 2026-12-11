@@ -298,13 +298,19 @@ export class Railway {
       const p = at(d)
       const gy = this.terrain?.sample(p.x, p.z) ?? 0
       if (p.y - gy < 3.5) continue
-      // 道路の路面を貫く橋脚は描かない
-      if (this.occupancy?.inside(p.x, p.z, gy + 0.3, p.y - 1.2)) continue
+      // 下の道路にぶつかる橋脚は描かない。橋脚の footprint 全体と道路の路面の帯が重なるかで見る
+      // （下の路面は地面より少し下にあることが多いので、地面から1.5m下までを対象にする）
+      const rl = Math.hypot(p.rx, p.rz) || 1
+      const rx = p.rx / rl, rz = p.rz / rl
+      const fx = rz, fz = -rx // 線路の進む向き
+      if (this.occupancy?.overlaps(p.x, p.z, fx, fz, 0.7, rx, rz, (guideway ? 1.6 : 3.8) / 2, gy - 1.5, p.y - 0.3)) continue
       const tp = this.tileParts(p.x, p.z)
       const top = p.y - 1.2
-      // 橋脚（横に広い柱）と、その上の梁
+      // 橋脚（横に広い柱）と、その上の梁（梁は下の道路の車に当たりそうな高さの所では付けない）
       tp.pillars.add(p.x, (top + gy) / 2, p.z, p.rx, p.rz, guideway ? 1.6 : 3.8, top - gy, 1.4)
-      tp.pillars.add(p.x, top + 0.35, p.z, p.rx, p.rz, guideway ? 3.4 : 5.4, 0.7, 1.8)
+      const beamBlocked = this.occupancy?.overlaps(
+        p.x, p.z, fx, fz, 0.9, rx, rz, (guideway ? 3.4 : 5.4) / 2, top - 4.5, top + 0.7)
+      if (!beamBlocked) tp.pillars.add(p.x, top + 0.35, p.z, p.rx, p.rz, guideway ? 3.4 : 5.4, 0.7, 1.8)
     }
     if (electrified) {
       for (let d = POLE_SPACING / 2; d < total; d += POLE_SPACING) {

@@ -46,6 +46,7 @@ import {
   type ClientMessage,
   type GameTime,
   WindModel,
+  WeatherModel,
   type Ghost,
   type NetworkData,
   type PlayerState,
@@ -71,6 +72,9 @@ const timeMessage = () => JSON.stringify({ t: 'time', hour: clock.hour, rate: cl
 // ---- 風（気まぐれに吹く。全員に同じ風を配る。物理には使わない） ----
 const wind = new WindModel()
 const windMessage = () => JSON.stringify({ t: 'wind', ...wind.state } satisfies ServerMessage)
+// ---- 天気（気まぐれに変わる。全員に同じ天気を配る） ----
+const weather = new WeatherModel()
+const weatherMessage = () => JSON.stringify({ t: 'weather', ...weather.state } satisfies ServerMessage)
 const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
@@ -160,7 +164,7 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }))
+    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -232,6 +236,7 @@ wss.on('connection', (ws) => {
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
   sendRaw(ws, windMessage())
+  sendRaw(ws, weatherMessage())
   console.log(`接続: プレイヤー${c.id}（${clients.size}人）`)
 
   ws.on('message', (data, isBinary) => {
@@ -304,13 +309,16 @@ setInterval(() => {
   const tickStart = performance.now()
   clock.hour = (clock.hour + clock.rate * TICK) % 24
   wind.step(TICK)
-  // 時刻と風は1秒ごとに配る（あいだはクライアント側で進める・なめらかにする）
+  weather.step(TICK)
+  // 時刻と風と天気は1秒ごとに配る（あいだはクライアント側で進める・なめらかにする）
   if (++tickCount % 10 === 0) {
     const msg = timeMessage()
     const wmsg = windMessage()
+    const wemsg = weatherMessage()
     for (const c of clients.values()) {
       sendRaw(c.ws, msg)
       sendRaw(c.ws, wmsg)
+      sendRaw(c.ws, wemsg)
     }
   }
   const ghosts = [...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : []))
@@ -335,5 +343,6 @@ setInterval(() => {
 
 http.listen(PORT, () => {
   console.log(`サーバー起動: http://localhost:${PORT}`)
+  console.log(`天気 ${weather.state.weather}`)
   console.log(`ゲーム内の時刻 ${fmtHour(clock.hour)} / 1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}${ADMIN_TOKEN ? '' : '（ADMIN_TOKEN 未設定のため /admin/time は無効）'}`)
 })

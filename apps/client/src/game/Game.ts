@@ -24,6 +24,7 @@ import {
   type NetworkData,
   type PlayerState,
   type WindState,
+  type WeatherKind,
   windDirName,
   windVector,
 } from '@shutoko/shared'
@@ -237,7 +238,9 @@ export class Game {
   private bokeh: BokehPass | null = null
   /** 雨粒 */
   private weatherFx = new Weather()
-  /** 天候のなめらかな値（設定を変えても数秒かけて移る） */
+  /** サーバー（オフラインではブラウザ内）が決めた今の天気 */
+  private serverWeather: WeatherKind = 'clear'
+  /** 天候のなめらかな値（天気が変わっても数秒かけて移る） */
   private cloudBlend = 0
   private rainBlend = 0
   private wetBlend = 0
@@ -292,6 +295,10 @@ export class Game {
   private overSince = 0
   private resizeObserver: ResizeObserver | null = null
   private clock = new GameClock()
+  /** 空の見た目に使う時刻（「昼にする」設定の切り替えで急に変わらないよう、目標へ寄せていく。NaN = 初回） */
+  private displayHour = NaN
+  /** サーバーの時刻を一度でも受け取ったか（初回は見た目の時刻も即座に合わせる） */
+  private timeSynced = false
   private sky = createSkyState()
   private minimap!: Minimap
   private lastMinimap = 0
@@ -408,7 +415,7 @@ export class Game {
     )
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
     this.scene.add(this.weatherFx.root)
-    this.weatherFx.setCount(settings.weather === 'rain' ? this.quality.rainParticles : 0)
+    this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
     this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
@@ -919,6 +926,11 @@ export class Game {
     this.composer.addPass(this.sharpen)
   }
 
+  /** 自分の画面の天気（設定で晴れ固定なら晴れ。サーバーの天気そのものは変えない） */
+  private effectiveWeather(): WeatherKind {
+    return settings.alwaysClear ? 'clear' : this.serverWeather
+  }
+
   private connect(): void {
     this.conn?.close()
     const url = settings.serverUrl.trim()
@@ -935,9 +947,19 @@ export class Game {
       this.clock.hour = settings.offlineHour
       this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
     }
-    conn.onTime = (hour, rate) => this.clock.sync(hour, rate)
+    this.timeSynced = false
+    conn.onTime = (hour, rate) => {
+      this.clock.sync(hour, rate)
+      if (!this.timeSynced) {
+        this.timeSynced = true
+        this.displayHour = NaN
+      }
+    }
     conn.onWind = (w) => {
       this.windTarget = w
+    }
+    conn.onWeather = (w) => {
+      this.serverWeather = w
     }
     conn.onStatus = (status, myId) => {
       hud.mode = status
@@ -961,7 +983,7 @@ export class Game {
       this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
       this.env.setEnvSize(this.quality.envSize)
       setCarTextureScale(this.quality.textureScale)
-      this.weatherFx.setCount(settings.weather === 'rain' ? this.quality.rainParticles : 0)
+      this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
       this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
       const shadowType =
         this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
@@ -1183,8 +1205,8 @@ export class Game {
       this.conn.sendState(st)
     }
 
-    // 天候（設定を変えても数秒かけて移る。路面は雨が止んでもしばらく濡れている）
-    const weather = settings.weather
+    // 天候（サーバーが決めた天気。変わっても数秒かけて移る。路面は雨が止んでもしばらく濡れている）
+    const weather = this.effectiveWeather()
     const cloudTarget = weather === 'clear' ? 0 : weather === 'cloudy' ? 0.72 : 1
     const rainTarget = weather === 'rain' ? 1 : 0
     const blendK = 1 - Math.exp(-dt * 0.45)
@@ -1199,9 +1221,19 @@ export class Game {
     const inTunnel = this.player.hit?.edge.tunnel === true
     this.tunnelBlend += ((inTunnel ? 1 : 0) - this.tunnelBlend) * (1 - Math.exp(-dt * (inTunnel ? 1.6 : 0.9)))
 
-    // 時刻と明るさ
+    // 時刻と明るさ（サーバーの時計は裏で進め続け、「昼にする」設定のときだけ見た目の時刻を12時に寄せる。
+    // HUD の時計と時間帯の規制はサーバーの時刻のまま）
     this.clock.update(dt)
-    const sky = computeSky(this.clock.hour, this.sky, this.cloudBlend, this.rainBlend)
+    const targetHour = settings.alwaysDay ? 12 : this.clock.hour
+    if (Number.isNaN(this.displayHour)) this.displayHour = targetHour
+    else {
+      let dh = targetHour - this.displayHour
+      if (dh > 12) dh -= 24
+      if (dh < -12) dh += 24
+      const step = Math.max(-dt * 1.5, Math.min(dt * 1.5, dh))
+      this.displayHour = (((this.displayHour + step) % 24) + 24) % 24
+    }
+    const sky = computeSky(this.displayHour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night)
     setPlateNight(sky.night)
     this.traffic.setNight(sky.night)

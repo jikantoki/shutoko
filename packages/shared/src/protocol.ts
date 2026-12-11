@@ -4,6 +4,7 @@
  */
 import type { Plate } from './plate.ts'
 import type { WindState } from './wind.ts'
+import type { WeatherState } from './weather.ts'
 
 /** プレイヤーの位置・向き */
 export interface PlayerState {
@@ -220,6 +221,8 @@ export type ServerMessage =
   | ({ t: 'time' } & GameTime)
   /** 風（1秒ごと。wind.ts） */
   | ({ t: 'wind' } & WindState)
+  /** 天気（1秒ごと。weather.ts） */
+  | ({ t: 'weather' } & WeatherState)
 
 /** クラクションの種類。spiral=渦巻き（倍音豊かで厚い音）、flat=平型（安物。薄くチープな音） */
 export const HORN_TYPES = ['spiral', 'flat'] as const

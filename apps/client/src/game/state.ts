@@ -119,8 +119,10 @@ export interface Settings {
   offlineDayMinutes: number
   /** ミニマップの表示範囲（半径 m） */
   minimapRange: number
-  /** 天候 */
-  weather: 'clear' | 'cloudy' | 'rain'
+  /** サーバーの時間に関わらず昼にする（自分の画面だけ） */
+  alwaysDay: boolean
+  /** サーバーの天気に関わらず晴れにする（自分の画面だけ） */
+  alwaysClear: boolean
   /** クラクションの種類（渦巻き／平型） */
   hornType: HornType
   /** クラクションの重ね合わせの数（1〜3） */
@@ -164,7 +166,8 @@ function load(): Settings {
     offlineHour: 17,
     offlineDayMinutes: 20,
     minimapRange: 400,
-    weather: 'clear',
+    alwaysDay: false,
+    alwaysClear: false,
     hornType: 'spiral',
     hornCount: 2,
     hornFreqs: [400, 500, 600],
@@ -175,9 +178,12 @@ function load(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     if (saved) {
+      const { weather: _oldWeather, ...rest } = saved
       return {
         ...base,
-        ...saved,
+        ...rest,
+        alwaysDay: saved.alwaysDay === true,
+        alwaysClear: saved.alwaysClear === true,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),
         carOptions: {

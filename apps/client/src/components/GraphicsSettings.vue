@@ -128,13 +128,9 @@ function onCustom() {
     </select>
   </details>
 
-  <label>天候</label>
-  <select v-model="settings.weather">
-    <option value="clear">晴れ</option>
-    <option value="cloudy">曇り</option>
-    <option value="rain">雨</option>
-  </select>
-  <div class="note">雨では路面が濡れて映り込み、雨粒が降ります（低画質では雨粒なし）。</div>
+  <label class="check"><input v-model="settings.alwaysDay" type="checkbox" /> サーバーの時間に関わらず昼にする</label>
+  <label class="check"><input v-model="settings.alwaysClear" type="checkbox" /> サーバーの天気に関わらず晴れにする</label>
+  <div class="note">天気はサーバーが気まぐれに決めて時々変えます（オフラインではブラウザ内で決めます）。雨では路面が濡れて映り込み、雨粒が降ります（低画質では雨粒なし）。上の2つは自分の画面だけに効き、ほかのプレイヤーやサーバーの時間・天気には影響しません。</div>
 
   <label>ミニマップの表示範囲</label>
   <select v-model.number="settings.minimapRange">

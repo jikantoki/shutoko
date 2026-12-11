@@ -1289,26 +1289,22 @@ export class RoadBuilder {
       if (y - gy < 4) continue
       // 吊り橋の中央部のような高さ 40m を超える所（レインボーブリッジの海の上）には橋脚を立てない
       if (y - gy > 40) continue
-      // 他の道路の路面を貫く橋脚は描かない（橋脚の足元の四隅と中心で調べる。上下2層の橋の下の道路など）
+      // 下の道路にぶつかる橋脚は描かない。橋脚（排水管込み）の footprint 全体と、
+      // 他の道路の路面の帯が重なるかで見る（上下2層の橋の下の道路、高架の下の一般道など。
+      // 自分の道路は除く）。下の路面は地面より少し下にあることが多い（標高をならして決めるため）ので、
+      // 地面から1.5m下までを対象にする（それより下の路面は地形に埋まって見えない）。
+      // 上は自分の床版の少し下まで（隣の少し低い路面の床版を貫く場合も含む）
       const across = Math.min(e.width * 0.45, 3.5)
-      let blocked = false
-      for (const [a, b] of [[0, 0], [-1.1, -across / 2], [-1.1, across / 2], [1.1, -across / 2], [1.1, across / 2]]) {
-        const fx = (e.xs[i + 1] - e.xs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
-        const fz = (e.zs[i + 1] - e.zs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
-        if (this.layout.occupancy.inside(x + fx * a + rx[i] * b, z + fz * a + rz[i] * b, gy + 0.3, y - 1.2, e.id)) {
-          blocked = true
-          break
-        }
-      }
-      if (blocked) continue
-      const h = y - SLAB - gy
-      tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, across)
-      // 梁（横桁）: 床版を支える横長の梁。端が下の道路に当たる所では付けない
       const fx = (e.xs[i + 1] - e.xs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const fz = (e.zs[i + 1] - e.zs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+      if (this.layout.occupancy.overlaps(x, z, fx, fz, 1.32, rx[i], rz[i], across / 2, gy - 1.5, y - 0.3, e.id)) continue
+      const h = y - SLAB - gy
+      tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, across)
+      // 梁（横桁）: 床版を支える横長の梁。下の道路の上に出て車に当たりそうな高さ
+      // （梁の下端から4.5m以内に路面がある）所では付けない。十分に高ければ付ける
       const beamHalf = across / 2 + 1.2
-      const beamBlocked = [-beamHalf, beamHalf].some((b) =>
-        this.layout.occupancy.inside(x + rx[i] * b, z + rz[i] * b, gy + 0.3, y - 0.4, e.id))
+      const beamBlocked = this.layout.occupancy.overlaps(
+        x, z, fx, fz, 1.3, rx[i], rz[i], beamHalf, y - SLAB - 1.1 - 4.5, y - SLAB, e.id)
       if (!beamBlocked && h > 2.2) {
         tp.beams.add(x, y - SLAB - 0.55, z, yaw(i), 2.6, 1.1, across + 2.4)
       }

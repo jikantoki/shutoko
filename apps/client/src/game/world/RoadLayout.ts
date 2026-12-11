@@ -152,6 +152,84 @@ export class RoadOccupancy {
     }
     return false
   }
+
+  /**
+   * 長方形の footprint（中心 (x, z)、前方向 (fx, fz) に半分 ha、右方向 (rx, rz) に半分 hc）が、
+   * 高さ y0〜y1 の範囲で他の道路の路面（幅の帯）と重なるか。excludeId の道路（自分の道路）は除く。
+   * 橋脚のように面積のあるものが下の道路にぶつかるかの判定に使う（中心や四隅の点だけでは、
+   * 帯が footprint の辺の途中を通る場合を取りこぼす）。
+   * 路面の高さは区間の両端の範囲で見る（傾いた区間では少し多めに重なるとみなす）。
+   */
+  overlaps(
+    x: number, z: number,
+    fx: number, fz: number, ha: number,
+    rx: number, rz: number, hc: number,
+    y0: number, y1: number, excludeId = -1,
+  ): boolean {
+    const R = Math.hypot(ha, hc)
+    const seen = new Set<number>()
+    for (let cx = Math.floor((x - R) / CELL); cx <= Math.floor((x + R) / CELL); cx++) {
+      for (let cz = Math.floor((z - R) / CELL); cz <= Math.floor((z + R) / CELL); cz++) {
+        const list = this.cells.get((cx + 32768) * 65536 + (cz + 32768))
+        if (!list) continue
+        for (let k = 0; k < list.length; k += 2) {
+          const key = list[k] * 100000 + list[k + 1]
+          if (seen.has(key)) continue
+          seen.add(key)
+          const f = this.net.edges[list[k]]
+          if (f.id === excludeId) continue
+          const i = list[k + 1]
+          // 区間の両端を footprint の座標系（前 = u、右 = v）へ
+          const ax = f.xs[i] - x, az = f.zs[i] - z
+          const bx = f.xs[i + 1] - x, bz = f.zs[i + 1] - z
+          const au = ax * fx + az * fz, av = ax * rx + az * rz
+          const bu = bx * fx + bz * fz, bv = bx * rx + bz * rz
+          // 区間と長方形の距離（中に入っていれば 0）
+          let dist: number
+          if ((Math.abs(au) <= ha && Math.abs(av) <= hc) || (Math.abs(bu) <= ha && Math.abs(bv) <= hc)) {
+            dist = 0
+          } else {
+            dist = Math.min(
+              segSegDist(au, av, bu, bv, -ha, -hc, ha, -hc),
+              segSegDist(au, av, bu, bv, ha, -hc, ha, hc),
+              segSegDist(au, av, bu, bv, ha, hc, -ha, hc),
+              segSegDist(au, av, bu, bv, -ha, hc, -ha, -hc),
+            )
+          }
+          if (dist > f.width / 2) continue
+          const fy0 = Math.min(f.ys[i], f.ys[i + 1])
+          const fy1 = Math.max(f.ys[i], f.ys[i + 1])
+          if (fy1 >= y0 && fy0 <= y1) return true
+        }
+      }
+    }
+    return false
+  }
+}
+
+/** 点と区間の距離 */
+function ptSegDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const sx = bx - ax, sz = bz - az
+  const l2 = sx * sx + sz * sz
+  const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * sx + (pz - az) * sz) / l2)) : 0
+  return Math.hypot(px - (ax + sx * u), pz - (az + sz * u))
+}
+
+/** 区間どうしの距離（交われば 0） */
+function segSegDist(
+  ax: number, az: number, bx: number, bz: number,
+  cx: number, cz: number, dx: number, dz: number,
+): number {
+  const o = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) =>
+    Math.sign((qx - px) * (rz - pz) - (qz - pz) * (rx - px))
+  if (o(ax, az, bx, bz, cx, cz) * o(ax, az, bx, bz, dx, dz) < 0 &&
+      o(cx, cz, dx, dz, ax, az) * o(cx, cz, dx, dz, bx, bz) < 0) return 0
+  return Math.min(
+    ptSegDist(ax, az, cx, cz, dx, dz),
+    ptSegDist(bx, bz, cx, cz, dx, dz),
+    ptSegDist(cx, cz, ax, az, bx, bz),
+    ptSegDist(dx, dz, ax, az, bx, bz),
+  )
 }
 
 export class RoadLayout {
