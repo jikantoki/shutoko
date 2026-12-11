@@ -10,7 +10,6 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 <template>
   <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
-    <GaugeCluster class="gauge-wrap" />
     <div class="kmh">
       <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span><span class="rpm">{{ hud.rpm.toLocaleString() }} rpm</span>
     </div>
@@ -21,6 +20,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       <span class="viol">違反 {{ hud.violations }} 件<template v-if="hud.accidents"> / 事故 {{ hud.accidents }} 件</template></span>
     </div>
   </div>
+  <!-- 二眼メーターは画面中央下。左下の従来表示とは別に出す -->
+  <GaugeCluster class="gauge-wrap" />
   <div v-if="settings.showStats" class="stats">
     <div>{{ hud.fps }} fps（{{ hud.frameMs.toFixed(1) }}ms）</div>
     <div>CPU {{ hud.cpuMs.toFixed(1) }}ms / 描画 {{ hud.renderMs.toFixed(1) }}ms / 解像度 ×{{ hud.pixelRatio.toFixed(2) }}</div>
@@ -115,22 +116,26 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 .problem {
   color: #ffb35c;
 }
-/* 表示領域に余裕があるとき（パソコン等）は二眼メーターを出し、数値表示と置き換える */
+/*
+ * 表示領域に余裕があるとき（パソコン等）は二眼メーターを画面中央下に出す。
+ * 左下の従来表示（数値速度・ギア・rpm 等）はそのまま残す。
+ * 大きさは画面幅に比例させる（WQHD 2560px で約1000px、FHD で約750px、
+ * HD で約500px と、画面に占める割合が同じくらいになる）。
+ * 縦に余裕がない画面では高さ側でも頭打ちにしてはみ出させない。
+ * タッチボタンは左右下隅にあり、中央のメーターとは重ならない。
+ */
 .gauge-wrap {
   display: none;
 }
 @media (min-width: 900px) and (min-height: 600px) {
   .gauge-wrap {
     display: block;
-  }
-  .kmh {
-    display: none;
-  }
-  .speed {
-    min-width: 0;
-    box-sizing: border-box;
-    max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 32px);
+    position: absolute;
+    left: 50%;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: min(39.0625vw, 77vh, calc(100vw - 32px));
+    pointer-events: none;
   }
 }
 .stats {

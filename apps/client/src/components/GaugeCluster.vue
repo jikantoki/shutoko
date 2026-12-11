@@ -151,10 +151,10 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
         </g>
       </g>
       <text :x="SPEED_C.x" y="94" class="unit-label">km/h</text>
-      <!-- オドメーター液晶窓（オレンジ地に濃い7セグ） -->
-      <rect x="72" y="176" width="112" height="26" rx="3" class="lcd" />
-      <g transform="translate(80.5 180.5)">
-        <SevenSeg :text="odoText" color="#2a1503" off-color="#e07b1f" :digit-width="13" />
+      <!-- オドメーター液晶窓（オレンジ地に濃い7セグ。文字盤からはみ出さない小ささ） -->
+      <rect x="84" y="177" width="88" height="21" rx="3" class="lcd" />
+      <g transform="translate(94.25 178.5)">
+        <SevenSeg :text="odoText" color="#2a1503" off-color="#e07b1f" :digit-width="10" />
       </g>
       <g :transform="`rotate(${speedAngle} ${SPEED_C.x} ${SPEED_C.y})`">
         <polygon
@@ -233,8 +233,8 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
   border-radius: 18px;
   padding: 6px 8px 8px;
   box-sizing: border-box;
-  /* 画面からはみ出さない範囲で500px。狭い側の余裕が小さいときは縮む */
-  width: min(500px, calc(100vw - 64px));
+  /* 大きさは置く側（HudPanel）が画面比例で決める */
+  width: 100%;
 }
 .cluster-svg {
   display: block;
