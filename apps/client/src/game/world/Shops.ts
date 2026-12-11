@@ -5,8 +5,8 @@
  * （tools/plateau/shop-fronts.ts → shops/fronts.json）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
  * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
- * コンビニ等のチェーン（セブン-イレブン・ファミリーマート・ローソン・まいばすけっと・
- * ミニストップ）は店名で判定し、看板帯と日よけをチェーン別の外観に差し替える。
+ * 店舗数の多いトップ60チェーンは店名で判定し、看板帯と日よけをチェーン別の外観に
+ * 差し替える（判定テーブルは CHAIN_PATTERNS、デザインは textures.ts の CHAIN_DESIGNS）。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
@@ -35,19 +35,78 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
 
 /**
  * 店名からチェーンを判定する（表記ゆれ・「○○店」付きも拾う）。
- * セブン銀行はコンビニではないので、セブン-イレブン表記だけを対象にする。
- * ローソンストア100（緑）とナチュラルローソン（茶色）は通常ローソンと別デザインなので、
- * 通常ローソンより先に判定する。
+ * 判定順序が大事なもの: ローソンストア100・ナチュラルローソンは通常ローソンより先。
+ * セブン銀行はコンビニではないのでセブン-イレブン表記だけ。松屋は西松屋・松屋銀座・松屋酒店等を
+ * 除くため名前そのものだけ、ポニー・大黒屋は名前そのものだけ、ライフはライフ薬局等を除く前方一致。
  */
+const CHAIN_PATTERNS: [RegExp, ShopChain][] = [
+  [/セブン[-ー]?イレブン/, 'seven'],
+  [/ファミリーマート|familymart/i, 'family'],
+  [/ナチュラルローソン|naturallawson/i, 'natural-lawson'],
+  [/ローソンストア100|lawsonstore100|100円lawson/i, 'lawson100'],
+  [/ローソン|lawson/i, 'lawson'],
+  [/まいばすけっと/, 'maibasket'],
+  [/ミニストップ/, 'ministop'],
+  [/スターバックス|starbucks/i, 'starbucks'],
+  [/ドトール|doutor/i, 'doutor'],
+  [/^松屋$/, 'matsuya'],
+  [/マクドナルド|mcdonald/i, 'mcdonalds'],
+  [/タリーズ|tully/i, 'tullys'],
+  [/ソフトバンク|softbank/i, 'softbank'],
+  [/みずほ銀行/, 'mizuho'],
+  [/ドコモショップ|docomo/i, 'docomo'],
+  [/^ポニー$/, 'pony'],
+  [/すき家|sukiya/i, 'sukiya'],
+  [/^auショップ/i, 'au'],
+  [/吉野家/, 'yoshinoya'],
+  [/ベローチェ|veloce/i, 'veloce'],
+  [/マツモトキヨシ|matsumotokiyoshi/i, 'matsukiyo'],
+  [/サイゼリヤ|saizeriya/i, 'saizeriya'],
+  [/coco壱番屋/i, 'cocoichi'],
+  [/サンマルク|saintmarc/i, 'saintmarc'],
+  [/三菱UFJ銀行/i, 'mufg'],
+  [/モスバーガー|モスカフェ|mosburger/i, 'mos'],
+  [/日高屋/, 'hidakaya'],
+  [/ダイソー|daiso/i, 'daiso'],
+  [/富士そば/, 'fujisoba'],
+  [/エクセルシオール|excelsior/i, 'excelsior'],
+  [/newdays/i, 'newdays'],
+  [/トモズ|tomod/i, 'tomods'],
+  [/三井住友銀行/, 'smbc'],
+  [/ルノアール/, 'renoir'],
+  [/^ガスト(?!ロ)|レストランガスト/, 'gusto'],
+  [/マルエツプチ/, 'maruetsu'],
+  [/スギ薬局/, 'sugi'],
+  [/カフェ・?ド・?クリエ|cafedecrie/i, 'crie'],
+  [/ココカラ/, 'cocokara'],
+  [/pronto/i, 'pronto'],
+  [/ほっともっと/, 'hottomotto'],
+  [/ケンタッキー|kfc/i, 'kfc'],
+  [/りそな銀行|resona/i, 'resona'],
+  [/福太郎/, 'fukutaro'],
+  [/ユニクロ|uniqlo/i, 'uniqlo'],
+  [/ジョナサン/, 'jonathan'],
+  [/小諸そば/, 'komoro'],
+  [/デイリーヤマザキ/, 'daily-yamazaki'],
+  [/カクヤス/, 'kakuyasu'],
+  [/なか卯/, 'nakau'],
+  [/^牛角/, 'gyukaku'],
+  [/鳥貴族/, 'torikizoku'],
+  [/^ライフ(?!薬局)/, 'life'],
+  [/オリジン弁当|キッチンオリジン/, 'origin'],
+  [/成城石井/, 'seijo'],
+  [/デニーズ|denny/i, 'dennys'],
+  [/ドミノ|domino/i, 'dominos'],
+  [/フレッシュネス|freshness/i, 'freshness'],
+  [/大戸屋/, 'ootoya'],
+  [/^大黒屋;?$/, 'daikokuya'],
+]
+
 export function chainOf(name: string): ShopChain | null {
   const n = name.replace(/[\s　]/g, '')
-  if (/セブン[-ー]?イレブン/.test(n)) return 'seven'
-  if (n.includes('ファミリーマート') || /familymart/i.test(n)) return 'family'
-  if (n.includes('ナチュラルローソン') || /naturallawson/i.test(n)) return 'natural-lawson'
-  if (n.includes('ローソンストア100') || /lawsonstore100/i.test(n) || /100円lawson/i.test(n)) return 'lawson100'
-  if (n.includes('ローソン') || /lawson/i.test(n)) return 'lawson'
-  if (n.includes('まいばすけっと')) return 'maibasket'
-  if (n.includes('ミニストップ')) return 'ministop'
+  for (const [re, chain] of CHAIN_PATTERNS) {
+    if (re.test(n)) return chain
+  }
   return null
 }
 

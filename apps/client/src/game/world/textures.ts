@@ -1167,8 +1167,129 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
   return t
 }
 
-/** コンビニ等のチェーン別外観（実写を貼らず、帯と文字で手続き生成する） */
-export type ShopChain = 'seven' | 'family' | 'lawson' | 'lawson100' | 'natural-lawson' | 'maibasket' | 'ministop'
+/** チェーン別外観（実写を貼らず、帯と文字で手続き生成する。トップ60チェーン） */
+export type ShopChain =
+  | 'seven' | 'family' | 'lawson' | 'lawson100' | 'natural-lawson' | 'maibasket' | 'ministop'
+  | 'starbucks'
+  | 'doutor'
+  | 'matsuya'
+  | 'mcdonalds'
+  | 'tullys'
+  | 'softbank'
+  | 'mizuho'
+  | 'docomo'
+  | 'pony'
+  | 'sukiya'
+  | 'au'
+  | 'yoshinoya'
+  | 'veloce'
+  | 'matsukiyo'
+  | 'saizeriya'
+  | 'cocoichi'
+  | 'saintmarc'
+  | 'mufg'
+  | 'mos'
+  | 'hidakaya'
+  | 'daiso'
+  | 'fujisoba'
+  | 'excelsior'
+  | 'newdays'
+  | 'tomods'
+  | 'smbc'
+  | 'renoir'
+  | 'gusto'
+  | 'maruetsu'
+  | 'sugi'
+  | 'crie'
+  | 'cocokara'
+  | 'pronto'
+  | 'hottomotto'
+  | 'kfc'
+  | 'resona'
+  | 'fukutaro'
+  | 'uniqlo'
+  | 'jonathan'
+  | 'komoro'
+  | 'daily-yamazaki'
+  | 'kakuyasu'
+  | 'nakau'
+  | 'gyukaku'
+  | 'torikizoku'
+  | 'life'
+  | 'origin'
+  | 'seijo'
+  | 'dennys'
+  | 'dominos'
+  | 'freshness'
+  | 'ootoya'
+  | 'daikokuya'
+
+/**
+ * トップ60チェーンの看板デザイン（帯・文字・マークのテーブル。1024×192）
+ * bands: [色, y, 高さ] / texts: [文字, x, y, 大きさ, 色] / awning: 日よけの2色
+ */
+interface ChainDesign {
+  bg: string
+  bands: [string, number, number][]
+  texts: [string, number, number, number, string][]
+  awning: [string, string]
+  mark?: 'star' | 'equals' | 'arc' | 'cross' | 'domino'
+}
+const CHAIN_DESIGNS: Partial<Record<ShopChain, ChainDesign>> = {
+  starbucks: { bg: '#00704A', bands: [], texts: [["STARBUCKS", 580, 96, 76, "#ffffff"]], awning: ["#00704A", "#00573A"], mark: 'star' },
+  doutor: { bg: '#FFD400', bands: [["#E60012", 0, 18]], texts: [["DOUTOR", 512, 84, 92, "#1a1a1a"], ["ドトールコーヒー", 512, 156, 34, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  matsuya: { bg: '#FFC400', bands: [["#005BAC", 160, 32]], texts: [["松 屋", 512, 80, 110, "#E60012"]], awning: ["#FFC400", "#F2A900"] },
+  mcdonalds: { bg: '#DA291C', bands: [], texts: [["M", 150, 96, 150, "#FFC72C"], ["McDonald's", 600, 96, 80, "#ffffff"]], awning: ["#DA291C", "#B81F14"] },
+  tullys: { bg: '#1F3D2B', bands: [["#E87722", 158, 10]], texts: [["TULLY'S COFFEE", 512, 82, 72, "#F5EFE0"]], awning: ["#1F3D2B", "#16301F"] },
+  softbank: { bg: '#ffffff', bands: [["#C0C4CC", 168, 24]], texts: [["SoftBank", 560, 84, 84, "#1a1a1a"]], awning: ["#e8e8e4", "#d8d8d2"], mark: 'equals' },
+  mizuho: { bg: '#001E50', bands: [], texts: [["みずほ銀行", 590, 96, 80, "#ffffff"]], awning: ["#001E50", "#00163C"], mark: 'arc' },
+  docomo: { bg: '#ffffff', bands: [["#E60012", 0, 26], ["#E60012", 166, 26]], texts: [["docomo", 512, 96, 96, "#E60012"]], awning: ["#E60012", "#C40010"] },
+  pony: { bg: '#ffffff', bands: [["#005BAC", 0, 30], ["#005BAC", 162, 30]], texts: [["ポニー", 512, 96, 100, "#005BAC"]], awning: ["#005BAC", "#004A8F"] },
+  sukiya: { bg: '#E60012', bands: [["#FFD400", 150, 42]], texts: [["すき家", 512, 78, 112, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  au: { bg: '#EB5505', bands: [], texts: [["au", 430, 96, 140, "#ffffff"], ["ショップ", 640, 96, 56, "#ffffff"]], awning: ["#EB5505", "#D14A04"] },
+  yoshinoya: { bg: '#F39800', bands: [], texts: [["吉野家", 512, 96, 118, "#ffffff"]], awning: ["#F39800", "#DE8600"] },
+  veloce: { bg: '#3B2314', bands: [["#C9A227", 158, 8]], texts: [["CAFE VELOCE", 512, 82, 74, "#F5EFE0"]], awning: ["#3B2314", "#2C190E"] },
+  matsukiyo: { bg: '#FFD400', bands: [], texts: [["マツモトキヨシ", 590, 96, 82, "#005BAC"]], awning: ["#FFD400", "#F2C200"], mark: 'cross' },
+  saizeriya: { bg: '#007A3D', bands: [["#E60012", 0, 16], ["#ffffff", 176, 16]], texts: [["サイゼリヤ", 512, 96, 96, "#ffffff"]], awning: ["#007A3D", "#006331"] },
+  cocoichi: { bg: '#FFD400', bands: [["#1a1a1a", 164, 28]], texts: [["CoCo壱番屋", 512, 82, 96, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  saintmarc: { bg: '#5B2C14', bands: [["#E87722", 158, 10]], texts: [["SAINT MARC CAFE", 512, 82, 68, "#F5EFE0"]], awning: ["#5B2C14", "#46200E"] },
+  mufg: { bg: '#D7000F', bands: [], texts: [["三菱UFJ銀行", 512, 96, 88, "#ffffff"]], awning: ["#D7000F", "#B5000C"] },
+  mos: { bg: '#00693C', bands: [], texts: [["M", 150, 96, 130, "#E60012"], ["MOS BURGER", 600, 96, 80, "#ffffff"]], awning: ["#00693C", "#005230"] },
+  hidakaya: { bg: '#E60012', bands: [["#FFD400", 156, 36]], texts: [["日高屋", 512, 78, 112, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  daiso: { bg: '#E6007E', bands: [], texts: [["DAISO", 512, 96, 110, "#ffffff"]], awning: ["#E6007E", "#C4006B"] },
+  fujisoba: { bg: '#ffffff', bands: [["#003B8F", 0, 24], ["#E60012", 168, 24]], texts: [["富士そば", 512, 96, 104, "#003B8F"]], awning: ["#003B8F", "#002E70"] },
+  excelsior: { bg: '#1E3A2F', bands: [["#C9A227", 158, 8]], texts: [["EXCELSIOR CAFFE", 512, 82, 66, "#F5EFE0"]], awning: ["#1E3A2F", "#152A22"] },
+  newdays: { bg: '#ffffff', bands: [["#8DC63F", 150, 42]], texts: [["NewDays", 512, 72, 96, "#009A44"]], awning: ["#8DC63F", "#76AC34"] },
+  tomods: { bg: '#ffffff', bands: [["#005BAC", 0, 26], ["#005BAC", 166, 26]], texts: [["トモズ", 580, 96, 104, "#005BAC"]], awning: ["#005BAC", "#004A8F"], mark: 'cross' },
+  smbc: { bg: '#009B4D', bands: [], texts: [["三井住友銀行", 512, 96, 84, "#ffffff"]], awning: ["#009B4D", "#007F3F"] },
+  renoir: { bg: '#3B2314', bands: [["#C9A227", 158, 8]], texts: [["喫茶室ルノアール", 512, 82, 80, "#F5EFE0"]], awning: ["#3B2314", "#2C190E"] },
+  gusto: { bg: '#005BAC', bands: [["#FFD400", 156, 36]], texts: [["ガスト", 512, 78, 112, "#ffffff"]], awning: ["#005BAC", "#004A8F"] },
+  maruetsu: { bg: '#ffffff', bands: [["#E87722", 164, 28]], texts: [["マルエツ", 400, 82, 96, "#009A44"], ["プチ", 700, 82, 80, "#E87722"]], awning: ["#009A44", "#007F39"] },
+  sugi: { bg: '#ffffff', bands: [["#009A44", 0, 26], ["#009A44", 166, 26]], texts: [["スギ薬局", 580, 96, 100, "#009A44"]], awning: ["#009A44", "#007F39"], mark: 'cross' },
+  crie: { bg: '#6E1423', bands: [["#C9A227", 158, 8]], texts: [["CAFE de CRIE", 512, 82, 76, "#F5EFE0"]], awning: ["#6E1423", "#57101C"] },
+  cocokara: { bg: '#ffffff', bands: [["#E6007E", 164, 28]], texts: [["ココカラファイン", 512, 82, 80, "#E6007E"]], awning: ["#E6007E", "#C4006B"] },
+  pronto: { bg: '#1a1a1a', bands: [["#E60012", 164, 28]], texts: [["PRONTO", 512, 82, 100, "#ffffff"]], awning: ["#1a1a1a", "#333333"] },
+  hottomotto: { bg: '#E60012', bands: [["#FFD400", 156, 36]], texts: [["ほっともっと", 512, 78, 92, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  kfc: { bg: '#E4002B', bands: [["#ffffff", 0, 26], ["#ffffff", 166, 26]], texts: [["KFC", 512, 96, 120, "#ffffff"]], awning: ["#E4002B", "#C00024"] },
+  resona: { bg: '#009944', bands: [], texts: [["りそな銀行", 512, 96, 88, "#ffffff"]], awning: ["#009944", "#007F39"] },
+  fukutaro: { bg: '#ffffff', bands: [["#E60012", 164, 28]], texts: [["くすりの福太郎", 590, 82, 80, "#005BAC"]], awning: ["#005BAC", "#004A8F"], mark: 'cross' },
+  uniqlo: { bg: '#E60012', bands: [], texts: [["UNIQLO", 512, 96, 110, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  jonathan: { bg: '#8B1E3F', bands: [["#C9A227", 158, 10]], texts: [["ジョナサン", 512, 82, 96, "#F5EFE0"]], awning: ["#8B1E3F", "#711833"] },
+  komoro: { bg: '#ffffff', bands: [["#6E1423", 0, 24], ["#6E1423", 168, 24]], texts: [["小諸そば", 512, 96, 104, "#6E1423"]], awning: ["#6E1423", "#57101C"] },
+  "daily-yamazaki": { bg: '#ffffff', bands: [["#E60012", 0, 30], ["#005BAC", 162, 30]], texts: [["デイリーヤマザキ", 512, 96, 80, "#E60012"]], awning: ["#E60012", "#C40010"] },
+  kakuyasu: { bg: '#FFD400', bands: [["#1a1a1a", 164, 28]], texts: [["カクヤス", 512, 82, 104, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  nakau: { bg: '#FFC400', bands: [["#E60012", 156, 36]], texts: [["なか卯", 512, 78, 112, "#1a1a1a"]], awning: ["#FFC400", "#F2A900"] },
+  gyukaku: { bg: '#1a1a1a', bands: [["#E60012", 164, 28]], texts: [["牛角", 512, 82, 112, "#ffffff"]], awning: ["#1a1a1a", "#333333"] },
+  torikizoku: { bg: '#FFD400', bands: [["#E60012", 164, 28]], texts: [["鳥貴族", 512, 82, 112, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  life: { bg: '#ffffff', bands: [["#E87722", 164, 28]], texts: [["ライフ", 512, 82, 112, "#009A44"]], awning: ["#009A44", "#007F39"] },
+  origin: { bg: '#005BAC', bands: [["#FFD400", 156, 36]], texts: [["オリジン弁当", 512, 78, 88, "#ffffff"]], awning: ["#005BAC", "#004A8F"] },
+  seijo: { bg: '#1F3D2B', bands: [["#C9A227", 158, 8]], texts: [["成城石井", 512, 82, 96, "#F5EFE0"]], awning: ["#1F3D2B", "#16301F"] },
+  dennys: { bg: '#FFD400', bands: [["#E60012", 164, 28]], texts: [["Denny's", 512, 82, 100, "#E60012"]], awning: ["#FFD400", "#F2C200"] },
+  dominos: { bg: '#006491', bands: [], texts: [["Domino's", 600, 96, 96, "#ffffff"]], awning: ["#006491", "#005276"], mark: 'domino' },
+  freshness: { bg: '#5B2C14', bands: [["#8DC63F", 158, 10]], texts: [["FRESHNESS BURGER", 512, 82, 62, "#F5EFE0"]], awning: ["#5B2C14", "#46200E"] },
+  ootoya: { bg: '#ffffff', bands: [["#E87722", 164, 28]], texts: [["大戸屋", 512, 82, 112, "#1a1a1a"]], awning: ["#E87722", "#CC6519"] },
+  daikokuya: { bg: '#FFD400', bands: [["#1a1a1a", 164, 28]], texts: [["大黒屋", 512, 82, 112, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+}
 
 const chainSignCache = new Map<ShopChain, THREE.CanvasTexture>()
 const chainAwningCache = new Map<ShopChain, THREE.CanvasTexture>()
@@ -1188,6 +1309,52 @@ export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
   const band = (color: string, y: number, h: number, x0 = 0, x1 = W) => {
     ctx.fillStyle = color
     ctx.fillRect(x0, y, x1 - x0, h)
+  }
+  const design = CHAIN_DESIGNS[chain]
+  if (design) {
+    band(design.bg, 0, H)
+    for (const [color, y, h] of design.bands) band(color, y, h)
+    if (design.mark === 'star') {
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 6
+      ctx.beginPath()
+      ctx.arc(120, 96, 50, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      ctx.font = 'bold 48px sans-serif'
+      ctx.fillText('★', 120, 100)
+    } else if (design.mark === 'equals') {
+      ctx.fillStyle = '#9aa0a8'
+      ctx.fillRect(250, 58, 65, 18)
+      ctx.fillRect(250, 94, 65, 18)
+    } else if (design.mark === 'arc') {
+      ctx.strokeStyle = '#e60012'
+      ctx.lineWidth = 14
+      ctx.beginPath()
+      ctx.arc(240, 96, 53, Math.PI * 0.65, Math.PI * 1.9)
+      ctx.stroke()
+    } else if (design.mark === 'cross') {
+      ctx.fillStyle = '#e60012'
+      ctx.fillRect(86, 56, 30, 80)
+      ctx.fillRect(61, 81, 80, 30)
+    } else if (design.mark === 'domino') {
+      ctx.fillStyle = '#e31837'
+      ctx.fillRect(90, 46, 100, 100)
+      ctx.fillStyle = '#ffffff'
+      for (const [x, y] of [[127, 78], [157, 113]] as const) {
+        ctx.beginPath()
+        ctx.arc(x, y, 13, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+    for (const [text, x, y, size, color] of design.texts) {
+      ctx.fillStyle = color
+      ctx.font = `bold ${size}px sans-serif`
+      ctx.fillText(text, x, y)
+    }
+    t = finish(c, false)
+    chainSignCache.set(chain, t)
+    return t
   }
   if (chain === 'family') {
     // 白地、上に緑の太帯＋細線、下に青い細線、中央に青い文字
@@ -1287,7 +1454,7 @@ export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
 export function chainAwningTexture(chain: ShopChain): THREE.CanvasTexture {
   let t = chainAwningCache.get(chain)
   if (t) return t
-  const cols: Record<ShopChain, [string, string]> = {
+  const cols: Partial<Record<ShopChain, [string, string]>> = {
     seven: ['#e8e8e4', '#d8d8d2'],
     family: ['#009944', '#e8f2ec'],
     lawson: ['#0068b7', '#dbe7f5'],
@@ -1296,7 +1463,7 @@ export function chainAwningTexture(chain: ShopChain): THREE.CanvasTexture {
     maibasket: ['#00a08a', '#00907c'],
     ministop: ['#ffe600', '#f2d800'],
   }
-  const [a, b] = cols[chain]
+  const [a, b] = CHAIN_DESIGNS[chain]?.awning ?? cols[chain] ?? ['#888888', '#777777']
   const [c, ctx] = canvas(128, 128)
   for (let i = 0; i < 8; i++) {
     ctx.fillStyle = i % 2 ? a : b
