@@ -3,6 +3,7 @@
  *   /          ゲームの紹介（ブラウザ）。アプリでは /settings に転送
  *   /settings  ナンバー・グラフィック・接続などの設定
  *   /play      プレイ画面
+ *   /view      観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷）
  *   /stats     サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *   /violations 違反履歴とランキング
  */
@@ -23,6 +24,11 @@ export const router = createRouter({
       path: '/violations',
       component: () => import('./pages/ViolationsPage.vue'),
       meta: { title: '違反履歴 — Shutoko Drive' },
+    },
+    {
+      path: '/view',
+      component: () => import('./pages/ViewPage.vue'),
+      meta: { title: '観覧 — Shutoko Drive' },
     },
     {
       path: '/stats',

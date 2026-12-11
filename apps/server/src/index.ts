@@ -8,6 +8,7 @@
  *     /         ゲームの紹介ページ
  *     /settings 設定画面
  *     /play     プレイ画面
+ *     /view     観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷。プレイはしない）
  *     /stats    サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *     /stats.json その数値（JSON）
  *     /health   稼働確認（JSON）
@@ -45,6 +46,7 @@ import {
   sanitizePlate,
   visibleEdges,
   encodeSims,
+  encodeViewerMob,
   type ClientMessage,
   type GameTime,
   WindModel,
@@ -54,6 +56,7 @@ import {
   type PlayerState,
   type RemotePlayer,
   type ServerMessage,
+  type ViewerPlayer,
 } from '@shutoko/shared'
 
 const PORT = Number(process.env.PORT ?? 8787)
@@ -165,6 +168,13 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
 
 const stats = new ServerStats()
 
+/** 走っているプレイヤーの人数（観覧画面の接続は数えない） */
+function playerCount(): number {
+  let n = 0
+  for (const c of clients.values()) if (c.player) n++
+  return n
+}
+
 const http = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
@@ -173,13 +183,13 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
+    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
     res.end(
       JSON.stringify(
-        stats.snapshot({ players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }),
+        stats.snapshot({ players: playerCount(), vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }),
       ),
     )
     return
@@ -225,6 +235,8 @@ interface Client {
   visible: Uint8Array
   /** 渋滞情報のバイナリを受け取れるクライアントか（hello の印。古いクライアントには送らない） */
   congestion: boolean
+  /** 観覧画面（/view）か。プレイヤーとしては参加せず、間引いた全 MOB・全プレイヤーの位置だけ受け取る */
+  viewer: boolean
 }
 
 const clients = new Map<WebSocket, Client>()
@@ -242,7 +254,7 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 }
 
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -265,8 +277,17 @@ wss.on('connection', (ws) => {
     } catch {
       return
     }
-    if (msg.t === 'hello' || msg.t === 'plate') {
+    if (msg.t === 'view') {
+      // 観覧画面。プレイヤーとしては参加しない（既に走っている接続では無視）
+      if (!c.player && !c.viewer) {
+        c.viewer = true
+        c.congestion = true
+        sendRaw(ws, congestion.encode())
+        console.log(`観覧開始: 接続${c.id}`)
+      }
+    } else if (msg.t === 'hello' || msg.t === 'plate') {
       if (msg.t === 'hello') {
+        c.viewer = false
         c.congestion = msg.congestion === true
         // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
         if (c.congestion) sendRaw(ws, congestion.encode())
@@ -281,7 +302,7 @@ wss.on('connection', (ws) => {
         color: String(msg.color).slice(0, 16),
         opts: sanitizeCarOptions(msg.opts, msg.model),
       }
-    } else if (msg.t === 'push') {
+    } else if (msg.t === 'push' && c.player) {
       // プレイヤーの車にぶつかられた MOB を押し出す（1人あたり1秒に30回まで、大きすぎる値は丸める）
       const now = Date.now()
       if (now - c.pushWindow > 1000) {
@@ -333,6 +354,7 @@ setInterval(() => {
     const wemsg = weatherMessage()
     for (const c of clients.values()) {
       sendRaw(c.ws, msg)
+      if (c.viewer) continue
       sendRaw(c.ws, wmsg)
       sendRaw(c.ws, wemsg)
     }
@@ -351,8 +373,22 @@ setInterval(() => {
   }
   const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
   const playersMsg = JSON.stringify({ t: 'players', list: players } satisfies ServerMessage)
+  // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
+  // （符号化は観覧者がいるときだけ1回行い、全員で使い回す）
+  if (tickCount % 10 === 0) {
+    const viewers = [...clients.values()].filter((c) => c.viewer && c.ws.readyState === c.ws.OPEN)
+    if (viewers.length > 0) {
+      const mobBuf = encodeViewerMob(net, [sim, ground])
+      const viewPlayers: ViewerPlayer[] = players.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
+      const viewMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
+      for (const c of viewers) {
+        sendRaw(c.ws, mobBuf)
+        sendRaw(c.ws, viewMsg)
+      }
+    }
+  }
   for (const c of clients.values()) {
-    if (c.ws.readyState !== c.ws.OPEN) continue
+    if (c.viewer || c.ws.readyState !== c.ws.OPEN) continue
     const p = c.player
     if (p) visibleEdges(net, p.x, p.z, RADIUS, c.visible)
     sendRaw(c.ws, encodeSims([sim, ground], p ? c.visible : undefined))
@@ -360,7 +396,7 @@ setInterval(() => {
   }
   const tickMs = performance.now() - tickStart
   tickMsAvg = tickMsAvg === 0 ? tickMs : tickMsAvg * 0.95 + tickMs * 0.05
-  if (tickCount % 10 === 0) stats.sample(clients.size, tickMsAvg)
+  if (tickCount % 10 === 0) stats.sample(playerCount(), tickMsAvg)
 }, TICK * 1000)
 
 http.listen(PORT, () => {

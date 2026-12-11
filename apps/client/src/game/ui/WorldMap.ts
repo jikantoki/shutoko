@@ -21,6 +21,10 @@ export interface MapLive {
   others: OtherPlayer[]
   /** 渋滞区間（黄色＝混雑・赤＝渋滞） */
   congestion: CongestionSegment[]
+  /** 自分の矢印を描くか（観覧画面 /view では自分がいないので false。既定 true） */
+  showSelf?: boolean
+  /** MOB の点を描く最小の縮尺（既定 0.15。観覧画面では引いても見えるよう 0 にする） */
+  mobMinScale?: number
 }
 
 export interface MapView {
@@ -133,11 +137,13 @@ export class WorldMap {
     drawCongestion(ctx, this.net, live.congestion, (x, z) => [toX(x), toY(z)], k, dpr, view.cx, view.cz, viewR)
 
     // MOB
-    if (view.scale > 0.15) {
+    if (view.scale > (live.mobMinScale ?? 0.15)) {
       ctx.fillStyle = 'rgba(220, 228, 245, 0.85)'
       const d = Math.max(1.5, 2 * dpr * Math.min(1, view.scale))
       for (let i = 0; i < live.mobCount; i++) {
-        ctx.fillRect(toX(live.mob[i * 2]) - d / 2, toY(live.mob[i * 2 + 1]) - d / 2, d, d)
+        const x = toX(live.mob[i * 2]), y = toY(live.mob[i * 2 + 1])
+        if (x < -4 || y < -4 || x > w + 4 || y > h + 4) continue
+        ctx.fillRect(x - d / 2, y - d / 2, d, d)
       }
     }
 
@@ -182,7 +188,8 @@ export class WorldMap {
       ctx.stroke()
     }
 
-    // 自分（向きのある矢印）
+    // 自分（向きのある矢印。観覧画面では描かない）
+    if (live.showSelf !== false) {
     const px = toX(live.x), py = toY(live.z)
     const ang = Math.atan2(live.fz, live.fx) + Math.PI / 2
     ctx.save()
@@ -200,6 +207,7 @@ export class WorldMap {
     ctx.fill()
     ctx.stroke()
     ctx.restore()
+    }
 
     // 縮尺
     const nice = [50, 100, 200, 500, 1000, 2000, 5000]

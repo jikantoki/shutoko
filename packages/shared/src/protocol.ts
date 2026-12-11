@@ -191,8 +191,14 @@ export function sanitizeName(name: unknown): string {
   return s || 'ゲスト'
 }
 
-/** クライアント → サーバー（hello の congestion は渋滞情報のバイナリを受け取れる印。古いクライアントは省略し、サーバーは送らない） */
+/**
+ * クライアント → サーバー（hello の congestion は渋滞情報のバイナリを受け取れる印。古いクライアントは省略し、サーバーは送らない）。
+ * view は観覧画面（/view）の申し出。プレイヤーとしては参加せず、全 MOB の間引き位置（viewer.ts）・
+ * 全プレイヤーの位置・渋滞情報だけを1秒ごとに受け取る。古いサーバーは知らないメッセージとして無視する
+ * （その場合は従来どおり全車の交通スナップショットとプレイヤー一覧が届くので、観覧画面側で読み替える）。
+ */
 export type ClientMessage =
+  | { t: 'view' }
   | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
@@ -214,10 +220,25 @@ export function rateFromDayMinutes(dayMinutes: number): number {
   return dayMinutes > 0 ? 24 / (dayMinutes * 60) : 0
 }
 
+/** 観覧画面に出すプレイヤーの位置（ナンバー・装備は含めない軽い形） */
+export interface ViewerPlayer {
+  id: number
+  name: string
+  x: number
+  z: number
+  /** 向き（ラジアン。前方 = (cos h, -sin h)） */
+  h: number
+  /** 速度（m/s） */
+  v: number
+  color: string
+}
+
 /** サーバー → クライアント（JSON） */
 export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
+  /** 観覧画面向けの全プレイヤーの位置（1秒ごと。観覧を申し出たクライアントにだけ送る） */
+  | { t: 'viewPlayers'; list: ViewerPlayer[] }
   | ({ t: 'time' } & GameTime)
   /** 風（1秒ごと。wind.ts） */
   | ({ t: 'wind' } & WindState)
