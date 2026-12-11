@@ -8,13 +8,13 @@
  *   交差点名           … 信号機の腕に掛ける（Signals.ts）
  *   青（交差点案内）   … 片道2車線以上の道路が2方向以上交わる信号交差点
  *                       （交わる道は片道1車線の幹線や名前のある道でもよい）の、
- *                       各進入方向20m手前に
+ *                       各進入方向30m手前に
  *                       歩道側の支柱から水平アーム2本で張り出す片持ち式で掲げる。
  *                       2車線以上では車線が増えるごとに板を1.2倍ずつ大きくし（4車線以上は
  *                       3車線分の1.44倍で頭打ち）、板の中心を道路のちょうど中央に置く
  *                       （4車線以上は左から2車線目と3車線目の境界。街路樹に埋まらないよう
  *                       アームを長くする）。
- *                       板の下端は路面から4.5m以上（坂道でも下回らないよう余裕を持たせる）。
+ *                       板の下端は路面から5m以上（坂道でも下回らないよう余裕を持たせる）。
  *                       十字矢印で直進・左折・右折の行き先と
  *                       路線番号シールド（国道はおにぎり型、都道・県道は六角形）を出す。
  *                       行き先は destination、なければ進む先の道路名や、その先の
@@ -25,9 +25,17 @@
  *                       交差点を集めて決める）。
  *                       中央分離帯などで20m以内に交差点が分かれている場合は、
  *                       同じ進入方向の案内を手前側の交差点の看板1枚にまとめる
- *                       （奥側で曲がる方向の行き先も手前の看板に含める）
+ *                       （奥側で曲がる方向の行き先も手前の看板に含める）。
+ *                       青看板から更に300m手前まで信号が1つもない場合は、
+ *                       その300m手前に同じ内容＋下部に「この先300m」の
+ *                       予告青看板も出す（300m地点が道路の続きにない場合は出さない）。
+ *                       トンネル内（天井5.5m）では通常の大きさだと上半分が
+ *                       天井に埋まって見えないため、緑・青とも縦横同率に
+ *                       縮小した小型看板（板の高さ1.0m、下端は路面から4.4m、
+ *                       上端は天井の0.1m下）を天井から吊るす。レイアウトは
+ *                       通常版と同一なので情報は全部入る
  *   青（行き先）       … 一般道で destination の入っている分岐の道路名看板。
- *                       青看板と同じく交差点20m手前に車線数連動の大きさで
+ *                       青看板と同じく交差点30m手前に車線数連動の大きさで
  *                       片持ち式に掲げ、近接するものは1枚にまとめ、同じ進入
  *                       方向に青看板がある場合は重なるので出さない。
  *                       表示できる内容が何もない青看板も出さない
@@ -45,16 +53,25 @@ import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
-/** 緑看板の板の高さと、路面から板の中心までの高さ（板の下端は路面から約 5m） */
+/** 緑看板の板の高さと、路面から板の中心までの高さ（板の下端は路面から5.1m。青看板と同じく最低5mに坂道分の余裕を足した値） */
 const GREEN_H = 2.3
-const GREEN_Y = 5.0 + GREEN_H / 2
+const GREEN_CLEARANCE = 5.1
+const GREEN_Y = GREEN_CLEARANCE + GREEN_H / 2
 /** 青看板の板の大きさ（旧 4.8×2.7m の75%。縦横比は維持） */
 const BLUE_W = 3.6
 const BLUE_H = 2.025
-/** 青看板の下端と路面の間隔。最低4.5mに、坂道や路面の凹凸分の余裕を足した値 */
-const BLUE_CLEARANCE = 4.6
-/** 青看板を交差点の何m手前に置くか */
-const BLUE_DIST = 20
+/** 青看板の下端と路面の間隔。最低5mに、坂道や路面の凹凸分の余裕を足した値 */
+const BLUE_CLEARANCE = 5.1
+/** 青看板を交差点の何m手前に置くか（信号機と近すぎないよう30m） */
+const BLUE_DIST = 30
+/** 予告青看板を青看板の何m手前に置くか */
+const BLUE_ADVANCE_DIST = 300
+/** トンネルの天井高（RoadBuilder の TUNNEL_H と同じ）。通常の看板（下端5.1m＋高さ2m超）は
+ *  上半分が天井に埋まって見えないため、トンネル内では小型看板にする */
+const TUNNEL_CEILING = 5.5
+/** トンネル内小型看板の板の高さと下端（上端は天井の0.1m下、下端4.4mで車両の通行高さは確保） */
+const TUNNEL_SIGN_H = 1.0
+const TUNNEL_SIGN_BOTTOM = TUNNEL_CEILING - 0.1 - TUNNEL_SIGN_H
 
 type Kind = 'green' | 'blue' | 'blueDest' | 'marking' | 'route'
 
@@ -117,6 +134,8 @@ interface BlueSign {
   crossNameRight?: string
   roadRef?: string
   roadNational?: boolean
+  /** 予告青看板（下部に「この先300m」の帯を出す） */
+  advance300?: boolean
 }
 
 interface Spec {
@@ -143,6 +162,8 @@ interface Spec {
   /** 緑看板: 左右の柱の位置（道路の中心から。右がプラス、NaN = その側は柱なし＝片持ち） */
   spanL?: number
   spanR?: number
+  /** トンネル内の小型看板（天井から吊るす）／トンネル内で壁の内側へ寄せた路線番号標識 */
+  tunnel?: boolean
   key: string
 }
 
@@ -217,8 +238,10 @@ export class GuideSigns {
 
   /** 青看板（交差点案内）の枚数と対象交差点数 */
   get blueCount(): number {
-    return this.specs.filter((s) => s.kind === 'blue').length
+    return this.specs.filter((s) => s.kind === 'blue' && !s.blue?.advance300).length
   }
+  /** 予告青看板（この先300m）の枚数 */
+  blueAdvanceCount = 0
   blueJunctions = 0
   /** 表示できる内容がなく出さなかった青看板の数 */
   blueEmptySkipped = 0
@@ -233,6 +256,11 @@ export class GuideSigns {
   /** 青看板対象交差点の流出エッジ（通過直後の路線番号標識に使う） */
   private blueExitEdges: Edge[] = []
 
+  /** トンネル内の小型看板の枚数（緑・青＝予告含む・道路名）と、壁の内側へ寄せた路線番号標識の枚数 */
+  greenTunnelCount = 0
+  blueTunnelCount = 0
+  blueDestTunnelCount = 0
+  routeTunnelCount = 0
   /** 路線番号看板の枚数（国道・都道・首都高速の内訳） */
   readonly routeCounts = { national: 0, pref: 0, expressway: 0 }
   /** 青看板対象交差点を通過した直後（20m先）に立てた国道・都道標識の枚数と内訳 */
@@ -330,20 +358,26 @@ export class GuideSigns {
         net.sample(pos.edge, pos.at, 0, smp)
         const sp = this.spanAt(pos.edge, pos.at)
         // 看板は柱（壁）の内側に収める。対向車線や隣の道路の上にはみ出さない
-        const w = Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7)
+        const w0 = Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7)
+        // トンネル内は天井（5.5m）に収まる小型看板にする。縦横同率に縮小するので
+        // レイアウトは通常版と同一で、行き先・英語・矢印・距離パネルは全部入る
+        const tunnel = pos.edge.tunnel
+        const w = tunnel ? w0 * (TUNNEL_SIGN_H / GREEN_H) : w0
+        if (tunnel) this.greenTunnelCount++
         this.specs.push({
           kind: 'green',
           x: smp.x,
-          y: smp.y + GREEN_Y,
+          y: smp.y + (tunnel ? TUNNEL_SIGN_BOTTOM + TUNNEL_SIGN_H / 2 : GREEN_Y),
           z: smp.z,
           yaw: Math.atan2(-smp.dz, smp.dx),
           w,
-          h: GREEN_H,
+          h: tunnel ? TUNNEL_SIGN_H : GREEN_H,
           panels,
           span: pos.edge.width / 2 + 0.6,
           spanL: sp.l,
           spanR: sp.r,
-          key: `g|${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
+          tunnel: tunnel || undefined,
+          key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
         })
       }
       // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
@@ -410,7 +444,7 @@ export class GuideSigns {
 
   // ---------------------------------------------------------------
   // 道路名看板（行き先の入っている一般道の分岐。交差点名の板は信号機が掛ける）
-  // 青看板と同じルールで置く: 交差点の20m手前、車線数連動の大きさと横位置、
+  // 青看板と同じルールで置く: 交差点の30m手前、車線数連動の大きさと横位置、
   // 歩道側の支柱から片持ちアーム、裏側シルバー。近接した交差点・分離した
   // 車線で同じ行き先が重なる場合は1枚にまとめ、同じ進入方向に青看板が
   // 既にある場合は重なるので出さない（行き先は青看板側にも出る）
@@ -443,7 +477,8 @@ export class GuideSigns {
           blueDist: place.dist,
           blueLateral: place.boardLateral,
           span: 0,
-          key: `d|${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
+          tunnel: place.tunnel || undefined,
+          key: `d|${place.tunnel ? 't|' : ''}${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
         }
         // 同じ進入方向の青看板と重なる場合は出さない
         const overlapsBlue = this.specs.some(
@@ -467,6 +502,7 @@ export class GuideSigns {
         placed.push(spec)
         this.specs.push(spec)
         this.blueDestCount++
+        if (spec.tunnel) this.blueDestTunnelCount++
       }
     }
   }
@@ -603,13 +639,12 @@ export class GuideSigns {
         // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない。
         // 統合した場合は、どれか1つでも条件を満たせば出す
         if (!arm.approaches.some((e) => e.simLanes >= 2 || e.kind !== 'tertiary')) continue
-        const spec = this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes)
-        if (spec) this.specs.push(spec)
+        this.specs.push(...this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes))
       }
     }
   }
 
-  /** 1つの進入方向分の青看板（交差点の20m手前、歩道側の支柱から片持ち） */
+  /** 1つの進入方向分の青看板（交差点の30m手前、歩道側の支柱から片持ち）と、条件を満たせば予告青看板 */
   private blueSpecFor(
     approach: Edge,
     heading: number,
@@ -618,7 +653,7 @@ export class GuideSigns {
     merged: Edge[] = [approach],
     /** 板の大きさに使う車線数（統合した中での最大） */
     lanesOverride?: number,
-  ): Spec | null {
+  ): Spec[] {
     const net = this.net
     // 交差点から出ていく方向を直進・左折・右折に分ける。
     // 近接交差点を統合した場合は、奥側の交差点で曲がる方向も含める
@@ -641,7 +676,7 @@ export class GuideSigns {
     const straightEdge = pick((a) => Math.abs(a) < 0.7, 0)
     const leftEdge = pick((a) => a < -0.5, -Math.PI / 2)
     const rightEdge = pick((a) => a > 0.5, Math.PI / 2)
-    if (!straightEdge && !leftEdge && !rightEdge) return null
+    if (!straightEdge && !leftEdge && !rightEdge) return []
     const blue: BlueSign = {
       straight: straightEdge ? this.blueDestOf(straightEdge, true) : undefined,
       left: leftEdge ? this.blueDestOf(leftEdge, false) : undefined,
@@ -694,14 +729,14 @@ export class GuideSigns {
       blue.roadRef
     if (!hasContent) {
       this.blueEmptySkipped++
-      return null
+      return []
     }
     if (blue.crossNameLeft && blue.crossNameRight) {
       this.blueCrossNameCounts[blue.crossNameLeft === blue.crossNameRight ? 'same' : 'different']++
     } else if (blue.crossNameLeft || blue.crossNameRight) this.blueCrossNameCounts.oneSide++
     else this.blueCrossNameCounts.none++
     const place = this.bluePlacement(approach, lanesOverride, smp)
-    if (!place) return null
+    if (!place) return []
     const { W, H, poleLateral, boardLateral, lanes, dist } = place
     const key =
       'b|' +
@@ -717,7 +752,7 @@ export class GuideSigns {
             : [],
         )
         .join('|')
-    return {
+    const spec: Spec = {
       kind: 'blue',
       x: place.x,
       y: place.y,
@@ -732,14 +767,55 @@ export class GuideSigns {
       blueDist: dist,
       blueLateral: boardLateral,
       span: 0,
-      key,
+      tunnel: place.tunnel || undefined,
+      key: place.tunnel ? `${key}|t` : key,
     }
+    if (place.tunnel) this.blueTunnelCount++
+    const specs = [spec]
+    // 予告青看板: 青看板から更に300m手前まで信号が1つもなく、300m手前の
+    // 地点が同じ道路の続きにある場合だけ、同じ内容＋「この先300m」を出す。
+    // 距離標識風の場合は段の距離に0.3kmを足す
+    const advPlace = this.bluePlacement(approach, lanesOverride, smp, dist + BLUE_ADVANCE_DIST, true)
+    if (advPlace) {
+      const advBlue: BlueSign = {
+        ...blue,
+        advance300: true,
+        distance: blue.distance?.map((r) => ({
+          ...r,
+          km: r.km !== undefined ? r.km + BLUE_ADVANCE_DIST / 1000 : undefined,
+        })),
+      }
+      specs.push({
+        kind: 'blue',
+        x: advPlace.x,
+        y: advPlace.y,
+        z: advPlace.z,
+        yaw: advPlace.yaw,
+        w: advPlace.W,
+        h: advPlace.H,
+        panels: [],
+        blue: advBlue,
+        poleZ: advPlace.poleLateral - advPlace.boardLateral,
+        blueLanes: advPlace.lanes,
+        blueDist: advPlace.dist,
+        blueLateral: advPlace.boardLateral,
+        span: 0,
+        tunnel: advPlace.tunnel || undefined,
+        key: `${key}|adv300${advPlace.tunnel ? '|t' : ''}`,
+      })
+      this.blueAdvanceCount++
+      if (advPlace.tunnel) this.blueTunnelCount++
+    }
+    return specs
   }
 
   /**
-   * 青看板・道路名看板の共通の配置。交差点の20m手前（エッジが細切れなので
+   * 青看板・道路名看板の共通の配置。交差点の30m手前（エッジが細切れなので
    * prev を遡る。手前の信号交差点を越える場合はその交差点の先に寄せ、
-   * 10m未満しか取れない場合は置かない）に、車線数連動の大きさで置く。
+   * 15m未満しか取れない場合は置かない）に、車線数連動の大きさで置く。
+   * exact=true（予告青看板）は targetDist ちょうどの地点に置く場合だけ
+   * 成功とし、途中に信号交差点がある・道路の続きが途切れる・大きく
+   * 曲がる・細い道に変わる場合は置かない。
    * 1車線: 基準サイズのまま、板の左端が支柱中心から0.25m車道側の位置より
    * 2m道路中央へ寄せる。2車線: 1.2倍、3車線: 1.44倍で、板の中心を道路の
    * ちょうど中央に置く。4車線以上: 大きさは3車線分で頭打ち、板の中心は
@@ -749,6 +825,8 @@ export class GuideSigns {
     approach: Edge,
     lanesOverride: number | undefined,
     smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
+    targetDist: number = BLUE_DIST,
+    exact: boolean = false,
   ): {
     x: number
     y: number
@@ -760,34 +838,59 @@ export class GuideSigns {
     boardLateral: number
     lanes: number
     dist: number
+    /** 置く場所がトンネル内（小型看板にする） */
+    tunnel: boolean
   } | null {
     const net = this.net
     let cur: Edge = approach
-    let remain = BLUE_DIST
+    let remain = targetDist
     let walked = 0
     while (remain > cur.length) {
       remain -= cur.length
       walked += cur.length
-      const prevs = cur.prev
+      const candidates = cur.prev
         .map((id) => net.allEdges[id])
-        .filter((e) => e.kind !== 'motorway' && !e.link && e.signal < 0)
-        .sort(
-          (a, b) =>
-            Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(a))) -
-              Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(b))) ||
-            b.simLanes - a.simLanes,
-        )
-      if (!prevs.length) break
-      cur = prevs[0]
+        .filter((e) => e.kind !== 'motorway' && !e.link && (exact || e.signal < 0))
+      if (!candidates.length) {
+        if (exact) return null
+        break
+      }
+      // 続きの道路は、真っ直ぐで同じ名前・路線番号のものを優先する
+      const score = (e: Edge) =>
+        Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(e))) -
+        (exact && cur.name && e.name === cur.name ? 0.3 : 0) -
+        (exact && cur.ref && e.ref === cur.ref ? 0.3 : 0)
+      candidates.sort((a, b) => score(a) - score(b) || b.simLanes - a.simLanes)
+      const prev = candidates[0]
+      if (exact) {
+        // 途中に信号交差点がある、大きく曲がる、細い道に変わる場合は置かない
+        if (prev.signal >= 0) return null
+        if (Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(prev))) > 0.9) return null
+        if (!['trunk', 'primary', 'secondary', 'tertiary'].includes(prev.kind)) return null
+      }
+      cur = prev
     }
     const at = Math.max(0, cur.length - remain)
-    const dist = walked + (cur.length - at) // 交差点までの距離（手前の信号に寄せた場合は20m未満）
-    if (dist < BLUE_DIST / 2) return null
+    const dist = walked + (cur.length - at) // 交差点までの距離（手前の信号に寄せた場合は30m未満）
+    if (exact) {
+      if (Math.abs(dist - targetDist) > 0.01) return null
+      // 交差点のすぐ先（上流側の交差点の出口付近）に立つ場合は置かない
+      if (at < 5 && cur.prev.some((id) => net.allEdges[id].signal >= 0)) return null
+    } else if (dist < BLUE_DIST / 2) return null
     const lanes = lanesOverride ?? approach.simLanes
     const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1
-    const W = BLUE_W * scale
-    const H = BLUE_H * scale
-    const centerY = BLUE_CLEARANCE + H / 2 // 板の下端は路面から4.6m（最低4.5m以上）
+    let W = BLUE_W * scale
+    let H = BLUE_H * scale
+    // トンネル内は天井に収まる小型看板にする（縦横同率に縮小。支柱は壁の外に
+    // なってしまうため立てず、天井から吊るす。create 側で切り替える）
+    const tunnel = cur.tunnel
+    if (tunnel && H > TUNNEL_SIGN_H) {
+      W *= TUNNEL_SIGN_H / H
+      H = TUNNEL_SIGN_H
+    }
+    const centerY = tunnel
+      ? TUNNEL_SIGN_BOTTOM + H / 2 // 板の下端は路面から4.4m、上端は天井の0.1m下
+      : BLUE_CLEARANCE + H / 2 // 板の下端は路面から5.1m（最低5m以上）
     const poleLateral = -(cur.width / 2 + 0.7)
     const carriageway = approach.oneway ? approach.width : approach.width / 2
     const laneBoundary = -approach.width / 2 + (carriageway / lanes) * 2
@@ -804,6 +907,7 @@ export class GuideSigns {
       boardLateral,
       lanes,
       dist,
+      tunnel,
     }
   }
 
@@ -875,7 +979,7 @@ export class GuideSigns {
     const seen = new Set<string>()
     const visited = new Set<number>()
     let cur: Edge | undefined = exit
-    let dist = BLUE_DIST // 看板は交差点の20m手前
+    let dist = BLUE_DIST // 看板は交差点の30m手前
     for (let hop = 0; cur && hop < 80 && dist < 8000; hop++) {
       if (visited.has(cur.id)) break
       visited.add(cur.id)
@@ -977,7 +1081,9 @@ export class GuideSigns {
    * 道路沿いに一定間隔で路線番号看板を立てる。
    *   一般道（国道・都道）… 進む向きの左脇に約400mおき。重複区間（ref が「4;5」など）は
    *                          シールドを2枚まで重ねる。都道は路線名の補助標識を下に付ける
-   *   首都高速            … 左の壁の上に約500mおき（トンネル・ランプには立てない）
+   *   首都高速            … 左の壁の上に約500mおき（ランプには立てない）
+   *   トンネル内          … 左脇の位置のままだと壁の外側に出て見えなくなるため、
+   *                          看板一枚分（壁に埋まる分はさらに）内側へ寄せて立てる
    * 候補は100mごとに置き、同じ看板が同じ向きで間隔未満の距離にあれば捨てることで、
    * エッジが細切れでも間隔がそろう。青看板・緑看板の近く（40m以内）には立てない。
    */
@@ -1058,7 +1164,7 @@ export class GuideSigns {
       h: number,
       centerY: number,
       gap: number,
-      opts: { ignoreGuide?: boolean } = {},
+      opts: { ignoreGuide?: boolean; tunnel?: boolean } = {},
     ): boolean => {
       net.sample(e, s, lateral, smp)
       const key =
@@ -1079,6 +1185,7 @@ export class GuideSigns {
       const pk = `${Math.floor(smp.x / 50)},${Math.floor(smp.z / 50)}`
       ;(allPlaced.get(pk) ?? allPlaced.set(pk, []).get(pk)!).push({ x: smp.x, z: smp.z })
       this.routeCounts[route.shields[0].kind]++
+      if (opts.tunnel) this.routeTunnelCount++
       this.specs.push({
         kind: 'route',
         x: smp.x,
@@ -1090,6 +1197,7 @@ export class GuideSigns {
         panels: [],
         route,
         span: 0,
+        tunnel: opts.tunnel || undefined,
         key,
       })
       return true
@@ -1132,12 +1240,20 @@ export class GuideSigns {
         .map((t) => t.trim())
         .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
 
+    // 左脇の横位置。トンネル内ではそのままだと壁（路面端+0.15m）の外側に出て
+    // 見えなくなるため、看板一枚分内側へ寄せる。寄せても板の外側の縁が壁に
+    // 埋まる場合は、縁が壁の0.05m内側に収まるまでさらに寄せる
+    const sideLateral = (e: Edge, w: number, offset: number): number => {
+      const normal = -(e.width / 2 + offset)
+      if (!e.tunnel) return normal
+      return -Math.min(e.width / 2 + offset - w, e.width / 2 + 0.1 - w / 2)
+    }
+
     // 青看板が出る規模の交差点を通過した直後（20m先）の国道・都道標識。
     // 一定間隔の看板より先に置くことで、間隔チェックにより近くの
     // 一定間隔分が間引かれて重複しない（交差点直後の標識を優先する）。
-    // 青看板自体は交差点の20m手前にあるので、40m以内の回避は適用しない
+    // 青看板自体は交差点の30m手前にあるので、40m以内の回避は適用しない
     for (const exit of this.blueExitEdges) {
-      if (exit.tunnel) continue
       // 流出方向の先の路線番号と道路名を拾う。番号は原則その道路自体の
       // ものだけを使い、短い接続区間（30m以下）を挟む場合だけ真っ直ぐに
       // 近い方をたどって先の番号を見る（別の道路の番号を誤って出さない）
@@ -1183,12 +1299,12 @@ export class GuideSigns {
         if (!next) break
         placeEdge = next
       }
-      if (placeEdge.link || placeEdge.tunnel) continue
+      if (placeEdge.link) continue
       const s = Math.min(remain, Math.max(0, placeEdge.length - 2))
       const { route, w, h, centerY } = groundRouteSign(refs, roadName, true)
       // 同じ標識が同じ向きで80m以内にあれば重複として立てない
       // （近接する交差点が続く場合の二重設置を避ける）
-      if (tryPlace(placeEdge, s, -(placeEdge.width / 2 + 0.9), route, w, h, centerY, 80, { ignoreGuide: true })) {
+      if (tryPlace(placeEdge, s, sideLateral(placeEdge, w, 0.9), route, w, h, centerY, 80, { ignoreGuide: true, tunnel: placeEdge.tunnel })) {
         this.routePostJunctionCount++
         this.routePostCounts[route.shields[0].kind as 'national' | 'pref']++
       }
@@ -1197,20 +1313,20 @@ export class GuideSigns {
     // 一般道（国道・都道）
     const GROUND_GAP = 400
     for (const e of net.groundEdges) {
-      if (e.link || e.tunnel || e.length < 30) continue
+      if (e.link || e.length < 30) continue
       if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
       const refs = refsOf(e)
       if (!refs.length) continue
       const { route, w, h, centerY } = groundRouteSign(refs, e.name)
       for (let s = 25; s < e.length - 15; s += 50) {
-        tryPlace(e, s, -(e.width / 2 + 0.9), route, w, h, centerY, GROUND_GAP * 0.92)
+        tryPlace(e, s, sideLateral(e, w, 0.9), route, w, h, centerY, GROUND_GAP * 0.92, { tunnel: e.tunnel })
       }
     }
 
     // 首都高速
     const MW_GAP = 500
     for (const e of net.simEdges) {
-      if (e.link || e.tunnel || e.length < 30) continue
+      if (e.link || e.length < 30) continue
       const name = e.name || bestOf(nameOfRef, e.ref)
       let ref = e.ref || bestOf(refOfName, e.name)
       if (!ref) {
@@ -1226,10 +1342,11 @@ export class GuideSigns {
       const centerY = WALL_TOP + 0.75
       const route: RouteSign = {
         shields: [{ ref, kind: 'expressway', label: label || undefined }],
-        poleDrop: centerY - WALL_TOP,
+        // トンネル内は壁の上ではなく内側に寄せるため、柱は路面まで伸ばす
+        poleDrop: e.tunnel ? centerY : centerY - WALL_TOP,
       }
       for (let s = 40; s < e.length - 20; s += 50) {
-        tryPlace(e, s, -(e.width / 2 + 0.45), route, 1.15, h, centerY, MW_GAP * 0.92)
+        tryPlace(e, s, sideLateral(e, 1.15, 0.45), route, 1.15, h, centerY, MW_GAP * 0.92, { tunnel: e.tunnel })
       }
     }
   }
@@ -1350,7 +1467,35 @@ export class GuideSigns {
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
-    if (s.kind === 'green') {
+    if (s.tunnel && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest')) {
+      // トンネル内小型看板: 門型フレームや支柱は天井・壁に当たるため使わず、
+      // 板の裏の梁から天井へ吊り材を伸ばして吊るす（実写のトンネル内看板）
+      let bz = 0
+      if (s.kind === 'green') {
+        const l = s.spanL ?? -s.span
+        const r = s.spanR ?? s.span
+        const hasL = !Number.isNaN(l), hasR = !Number.isNaN(r)
+        bz = hasL && hasR ? (l + r) / 2 : hasL ? l + 0.35 + s.w / 2 : hasR ? r - 0.35 - s.w / 2 : 0
+        boardMesh.position.z = bz
+      }
+      // 天井は板の中心から0.6m上（下端4.4m＋板1.0m、上端は天井の0.1m下）
+      const ceilY = TUNNEL_CEILING - (TUNNEL_SIGN_BOTTOM + s.h / 2)
+      const beam = new THREE.BoxGeometry(0.14, 0.12, s.w * 0.84)
+      beam.translate(0.2, s.h / 2 + 0.02, bz)
+      parts.push(beam)
+      for (const fz of [-0.32, 0.32]) {
+        const hangerH = ceilY + 0.05 + s.h / 2
+        const hanger = new THREE.BoxGeometry(0.1, hangerH, 0.1)
+        hanger.translate(0.2, (ceilY + 0.05 - s.h / 2) / 2, bz + fz * s.w)
+        parts.push(hanger)
+      }
+      // 板の裏の縦補強材（吊り材と板をつなぐ）
+      for (const fz of [-0.32, 0, 0.32]) {
+        const rib = new THREE.BoxGeometry(0.08, s.h * 0.92, 0.08)
+        rib.translate(0.13, 0, bz + fz * s.w)
+        parts.push(rib)
+      }
+    } else if (s.kind === 'green') {
       // 門型フレーム: 柱は左右の壁（ガードレール）の上から立てる。上下の梁＋斜材（実写のベージュ色のトラス）
       // 壁のない側（分岐・合流で隣の道路とつながっている側）は柱を立てず、反対側からの片持ちにする
       const l = s.spanL ?? -s.span
@@ -1395,7 +1540,7 @@ export class GuideSigns {
       // 張り出しの長さで部材の太さを決める（基準サイズ・短いアームでは従来どおり）
       const thick = Math.min(2.2, Math.max(1, armLen / 6))
       // 支柱: 路面より少し下から板の上端より少し上まで（坂道・歩道の高さ差で浮かないよう埋める）。
-      // 板が大きい分だけ中心が高くなるので、下端は板の高さから逆算する（下端は路面から4.6m）
+      // 板が大きい分だけ中心が高くなるので、下端は板の高さから逆算する（下端は路面から5.1m）
       const poleTop = s.h / 2 + 0.3
       const poleBottom = -(BLUE_CLEARANCE + s.h / 2) - 0.35
       const pole = new THREE.CylinderGeometry(0.19 * thick, 0.22 * thick, poleTop - poleBottom, 12)
@@ -2128,8 +2273,13 @@ function drawDestText(
  *     （青地に白枠・白文字、両端が尖った形）に出す
  */
 function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: number): void {
+  // 予告青看板は下部に「この先300m」の帯を出す分、内容を上側に寄せる
+  const CH = blue.advance300 ? H * 0.84 : H
   if (blue.distance?.length) {
-    drawBlueDistance(ctx, blue, W, H)
+    ctx.fillStyle = BLUE
+    ctx.fillRect(0, 0, W, H)
+    drawBlueDistance(ctx, blue, W, CH)
+    if (blue.advance300) drawAdvanceBand(ctx, W, H)
     return
   }
   ctx.fillStyle = BLUE
@@ -2148,15 +2298,15 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     `${px}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif`
   const drawEn = (en: string, x: number, y: number, maxW: number): void => {
     if (!en) return
-    const px = H * 0.07
+    const px = CH * 0.07
     ctx.font = enFont(px)
     const w = ctx.measureText(en).width
     textAt(ctx, en, x, y, Math.min(1, maxW / Math.max(1, w)), 1)
   }
 
   // 十字矢印（文字の下に敷く。シールドと道路名帯はこの上に重ねる）
-  const yArrowH = H * 0.79 // 横矢印の中心
-  const shaftH = H * 0.064 // 横矢印の軸の太さ
+  const yArrowH = CH * 0.79 // 横矢印の中心
+  const shaftH = CH * 0.064 // 横矢印の軸の太さ
   const shaftW = W * 0.042 // 縦矢印の軸の太さ
   ctx.fillStyle = '#ffffff'
   if (blue.left || blue.right) {
@@ -2166,8 +2316,8 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     const head = (x: number, dir: 1 | -1) => {
       ctx.beginPath()
       ctx.moveTo(x, yArrowH)
-      ctx.lineTo(x - dir * W * 0.05, yArrowH - H * 0.085)
-      ctx.lineTo(x - dir * W * 0.05, yArrowH + H * 0.085)
+      ctx.lineTo(x - dir * W * 0.05, yArrowH - CH * 0.085)
+      ctx.lineTo(x - dir * W * 0.05, yArrowH + CH * 0.085)
       ctx.closePath()
       ctx.fill()
     }
@@ -2175,9 +2325,9 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     if (blue.right) head(W * 0.91, 1)
   }
   if (blue.straight) {
-    const yTip = H * 0.37
-    const yHeadBase = H * 0.475
-    const yBot = H * 0.865
+    const yTip = CH * 0.37
+    const yHeadBase = CH * 0.475
+    const yBot = CH * 0.865
     ctx.beginPath()
     ctx.moveTo(cx, yTip)
     ctx.lineTo(cx + W * 0.042, yHeadBase)
@@ -2192,28 +2342,28 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
 
   // 行き先（直進は上段中央、左折・右折は中段の左右）
   if (blue.straight?.text) {
-    drawDestText(ctx, blue.straight.text, cx, H * 0.14, W * 0.78, H * 0.145)
-    drawEn(blue.straight.en ?? '', cx, H * 0.255, W * 0.68)
+    drawDestText(ctx, blue.straight.text, cx, CH * 0.14, W * 0.78, CH * 0.145)
+    drawEn(blue.straight.en ?? '', cx, CH * 0.255, W * 0.68)
   }
   const xLeft = W * 0.25
   const xRight = W * 0.75
   if (blue.left?.text) {
-    drawDestText(ctx, blue.left.text, xLeft, H * 0.475, W * 0.34, H * 0.128)
-    drawEn(blue.left.en ?? '', xLeft, H * 0.57, W * 0.34)
+    drawDestText(ctx, blue.left.text, xLeft, CH * 0.475, W * 0.34, CH * 0.128)
+    drawEn(blue.left.en ?? '', xLeft, CH * 0.57, W * 0.34)
   }
   if (blue.right?.text) {
-    drawDestText(ctx, blue.right.text, xRight, H * 0.475, W * 0.34, H * 0.128)
-    drawEn(blue.right.en ?? '', xRight, H * 0.57, W * 0.34)
+    drawDestText(ctx, blue.right.text, xRight, CH * 0.475, W * 0.34, CH * 0.128)
+    drawEn(blue.right.en ?? '', xRight, CH * 0.57, W * 0.34)
   }
 
   // 路線番号シールド（矢印の上に重ねる）
-  const shieldSize = H * 0.19
+  const shieldSize = CH * 0.19
   if (blue.left?.ref) drawShield(ctx, blue.left.ref, !!blue.left.national, W * 0.26, yArrowH, shieldSize)
   if (blue.right?.ref) drawShield(ctx, blue.right.ref, !!blue.right.national, W * 0.74, yArrowH, shieldSize)
   const straightRef = blue.straight?.ref ?? blue.roadRef
   const straightNational = blue.straight?.ref ? !!blue.straight.national : !!blue.roadNational
   if (blue.straight && straightRef) {
-    drawShield(ctx, straightRef, straightNational, cx, H * 0.605, shieldSize * 0.92)
+    drawShield(ctx, straightRef, straightNational, cx, CH * 0.605, shieldSize * 0.92)
   }
 
   // 交差道路名の帯（横矢印の中央に重なる、両端が尖った横長帯）。
@@ -2221,19 +2371,19 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
   const crossLeft = blue.crossNameLeft
   const crossRight = blue.crossNameRight
   if ((crossLeft || crossRight) && (blue.left || blue.right)) {
-    const bandH = H * 0.13
+    const bandH = CH * 0.13
     const names = crossLeft && crossRight && crossLeft !== crossRight
       ? [crossLeft, crossRight]
       : [crossLeft || crossRight!]
-    let px = H * 0.088
+    let px = CH * 0.088
     const fit = () => {
       ctx.font = font(px)
       return names.reduce((a, n) => a + ctx.measureText(n).width, 0)
     }
     while (fit() > W * (names.length > 1 ? 0.4 : 0.22) && px > 10) px -= 2
     const tw = fit()
-    const bandW = tw + H * (names.length > 1 ? 0.2 : 0.13)
-    const tip = H * 0.045
+    const bandW = tw + CH * (names.length > 1 ? 0.2 : 0.13)
+    const tip = CH * 0.045
     ctx.beginPath()
     ctx.moveTo(cx - bandW / 2, yArrowH)
     ctx.lineTo(cx - bandW / 2 + tip, yArrowH - bandH / 2)
@@ -2245,7 +2395,7 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     ctx.fillStyle = BLUE
     ctx.fill()
     ctx.strokeStyle = '#ffffff'
-    ctx.lineWidth = Math.max(2.5, H * 0.012)
+    ctx.lineWidth = Math.max(2.5, CH * 0.012)
     ctx.stroke()
     ctx.fillStyle = '#ffffff'
     ctx.font = font(px)
@@ -2259,10 +2409,50 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
       ctx.stroke()
       const lw = ctx.measureText(names[0]).width
       const rw = ctx.measureText(names[1]).width
-      ctx.fillText(names[0], cx - lw / 2 - H * 0.035, yArrowH + px * 0.02)
-      ctx.fillText(names[1], cx + rw / 2 + H * 0.035, yArrowH + px * 0.02)
+      ctx.fillText(names[0], cx - lw / 2 - CH * 0.035, yArrowH + px * 0.02)
+      ctx.fillText(names[1], cx + rw / 2 + CH * 0.035, yArrowH + px * 0.02)
     }
   }
+  if (blue.advance300) drawAdvanceBand(ctx, W, H)
+}
+
+/**
+ * 予告青看板の下部の帯（実写サンプルの「この先300m」）。
+ * 白枠の横長帯を右寄りに置き、数字を大きく出す
+ */
+function drawAdvanceBand(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+  const bandH = H * 0.135
+  const x0 = W * 0.34
+  const x1 = W * 0.955
+  const y0 = H - H * 0.028 - bandH
+  ctx.fillStyle = BLUE
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = Math.max(2.5, H * 0.011)
+  ctx.beginPath()
+  ctx.roundRect(x0, y0, x1 - x0, bandH, H * 0.018)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = '#ffffff'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  const cy = y0 + bandH / 2
+  const parts: { text: string; px: number; en?: boolean }[] = [
+    { text: 'この先', px: H * 0.082 },
+    { text: '300', px: H * 0.128, en: true },
+    { text: 'm', px: H * 0.088, en: true },
+  ]
+  let total = 0
+  for (const part of parts) {
+    ctx.font = part.en ? fontEn(part.px) : font(part.px)
+    total += ctx.measureText(part.text).width
+  }
+  let x = (x0 + x1) / 2 - total / 2
+  for (const part of parts) {
+    ctx.font = part.en ? fontEn(part.px) : font(part.px)
+    ctx.fillText(part.text, x, cy + part.px * 0.03)
+    x += ctx.measureText(part.text).width
+  }
+  ctx.textAlign = 'center'
 }
 
 /**

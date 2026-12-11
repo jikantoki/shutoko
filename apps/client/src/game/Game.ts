@@ -46,7 +46,8 @@ import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { GaugeModel } from './gauges.ts'
-import { Input } from './input/Input.ts'
+import { Input, type InputState } from './input/Input.ts'
+import { Autopilot } from './autopilot.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
 import { BuildingSigns } from './world/BuildingSigns.ts'
@@ -60,7 +61,7 @@ import { Signals } from './world/Signals.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
-import { setBodyEnvMap, setCarTextureScale } from './vehicles/CarFactory.ts'
+import { setBodyEnvMap, setCarTextureScale, WHEELBASE } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
@@ -293,6 +294,11 @@ export class Game {
   private traffic!: TrafficRenderer
   private remotes = new RemotePlayers()
   private input = new Input()
+  /** 自動運転（地図で目的地を選んで開始。ブレーキで解除） */
+  private autopilot: Autopilot | null = null
+  private noticeUntil = 0
+  /** 自動運転の到着・解除後に、止まるまでブレーキを保持するか */
+  private autoBrakeHold = false
   private conn: Connection | null = null
   private timer = new THREE.Timer()
   private accum = 0
@@ -528,9 +534,14 @@ export class Game {
     })
     ui.findJump = (x, z) => this.findJump(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
+    this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
+    ui.startAutopilot = (t) => this.startAutopilot(t)
     this.applyCarDetail()
 
-    this.input.onReset = () => this.player.reset()
+    this.input.onReset = () => {
+      this.cancelAutopilot('自動運転を解除しました')
+      this.player.reset()
+    }
     this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
     this.input.onLights = () => this.player.toggleLights()
     this.input.onCamera = () => {
@@ -773,6 +784,7 @@ export class Game {
   private jumpTo(t: JumpTarget): void {
     const e = this.net.edges[t.edgeId]
     if (!e) return
+    this.cancelAutopilot('自動運転を解除しました')
     // 一方通行は一番左の車線、対面通行は左側（日本は左側通行）
     const lateral = e.oneway ? RoadNetwork.laneOffset(e, 0) : -e.width / 4
     this.player.placeOn(e, Math.min(Math.max(t.s, 1), e.length - 1), lateral)
@@ -783,6 +795,68 @@ export class Game {
       this.player.position.z - this.player.forwardZ * 8,
     )
     this.lastStream = -1
+  }
+
+  /** 画面上部に数秒だけお知らせを出す（自動運転の開始・解除・到着など） */
+  private showNotice(text: string): void {
+    hud.notice = text
+    this.noticeUntil = this.time + 4
+  }
+
+  /** 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない） */
+  private cancelAutopilot(reason: string): void {
+    if (!this.autopilot?.active) return
+    this.autopilot.cancel()
+    hud.autopilot = ''
+    this.showNotice(reason)
+  }
+
+  /**
+   * 地図で選んだ場所まで自動運転で行く。始められないときは理由を返す。
+   * 経路は一方通行・方向規制を守る向きのあるエッジのグラフで探す（autopilot.ts）。
+   */
+  private startAutopilot(t: JumpTarget): string | null {
+    if (!this.autopilot) return '自動運転の準備ができていません'
+    if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
+    // 今いる向きのあるエッジ（対面通行を逆向きに走っているときは逆向きのエッジ）
+    let start: { edge: Edge; s: number; lanePos: number } | null = null
+    const hit = this.player.hit
+    if (hit && hit.edge.sim) {
+      const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
+      if (along >= 0) {
+        start = { edge: hit.edge, s: hit.s, lanePos: RoadNetwork.lanePosOf(hit.edge, hit.lateral) }
+      } else if (!hit.edge.oneway && hit.edge.reverseId >= 0) {
+        const r = this.net.allEdges[hit.edge.reverseId]
+        start = { edge: r, s: r.length - hit.s, lanePos: RoadNetwork.lanePosOf(r, -hit.lateral) }
+      } else {
+        return '一方通行を逆向きに走っているため、自動運転を開始できません'
+      }
+    } else {
+      // 道路の外にいるときは、近くの道路で向きの合うものから始める
+      const near = this.findJump(this.player.position.x, this.player.position.z)
+      if (near && near.distance <= 40) {
+        const e = this.net.edges[near.edgeId]
+        if (e.sim) {
+          const smp = this.net.sample(e, near.s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
+          const along = this.player.forwardX * smp.dx + this.player.forwardZ * smp.dz
+          if (along >= 0) start = { edge: e, s: near.s, lanePos: 0 }
+          else if (!e.oneway && e.reverseId >= 0) {
+            const r = this.net.allEdges[e.reverseId]
+            start = { edge: r, s: r.length - near.s, lanePos: 0 }
+          }
+        }
+      }
+      if (!start) return '道路の上（またはすぐ近く）から自動運転を開始してください'
+    }
+    const plan = this.autopilot.plan(start, t, this.clock.hour)
+    if (!plan.ok) return plan.reason
+    this.autopilot.start(plan.route, start.lanePos)
+    this.autoBrakeHold = false
+    const km = plan.route.totalLength / 1000
+    this.showNotice(
+      `自動運転を開始しました（${t.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}・ブレーキで解除）`,
+    )
+    return null
   }
 
   /** 現在地と向きの保存先（再読み込みしても最後にいた場所から始めるため） */
@@ -807,7 +881,11 @@ export class Game {
     }
   }
 
-  /** 保存していた位置があればそこへ。なければ都心環状線の一番長い区間からスタート */
+  /**
+   * 保存していた位置があればそこへ。なければ東京駅〜皇居の行幸通り（東向き・4車線）の
+   * 一番左の車線からスタートする。以前は神田橋付近の首都高上だったが、
+   * MOB の邪魔になるため、広くて交通の邪魔になりにくい地上の道に変えた。
+   */
   private spawn(): void {
     try {
       const saved = JSON.parse(localStorage.getItem(Game.POS_KEY) ?? 'null')
@@ -830,12 +908,28 @@ export class Game {
     } catch {
       // 壊れた保存は無視して通常のスタート位置へ
     }
+    // 行幸通りの東向き（東京駅向き）で一番長い区間。見つからなければ内堀通り、それもなければ従来どおり首都高
+    const gyoko = this.net.edges
+      .filter((e) => {
+        if (!e.sim || !e.oneway || e.lanes < 3 || !e.name.includes('行幸通り')) return false
+        const m = e.pointCount - 1
+        return e.xs[m] > e.xs[0] // 東向き
+      })
+      .sort((a, b) => b.length - a.length)[0]
+    const uchibori = this.net.edges
+      .filter((e) => e.sim && e.oneway && e.lanes >= 3 && e.name.includes('内堀通り'))
+      .sort((a, b) => b.length - a.length)[0]
     const c1 = this.net.edges
       .filter((e) => e.sim && !e.link && e.name.includes('都心環状線'))
       .sort((a, b) => b.length - a.length)[0]
-    const e = c1 ?? this.net.simEdges[0] ?? this.net.edges[0]
-    this.player.placeOn(e, Math.min(40, e.length / 2), RoadNetwork.laneOffset(e, 0))
-    this.camPos.copy(this.player.position).add(new THREE.Vector3(-8, 3, 0))
+    const e = gyoko ?? uchibori ?? c1 ?? this.net.simEdges[0] ?? this.net.edges[0]
+    // 区間の真ん中あたり、一番左の車線に道路の向きで置く（交差点から離す）
+    this.player.placeOn(e, e.length * 0.45, RoadNetwork.laneOffset(e, 0))
+    this.camPos.set(
+      this.player.position.x - this.player.forwardX * 8,
+      this.player.position.y + 3,
+      this.player.position.z - this.player.forwardZ * 8,
+    )
   }
 
 
@@ -1170,7 +1264,49 @@ export class Game {
       this.renderer.shadowMap.needsUpdate = true
     }
     this.time += dt
-    const input = this.input.update()
+    const userInput = this.input.update()
+    let input: InputState = userInput
+    const simTime = this.traffic.simTime(this.time)
+    if (hud.notice && this.time > this.noticeUntil) hud.notice = ''
+    // 自動運転中は、ブレーキを押すと解除してそのまま手動に戻る
+    if (this.autopilot?.active) {
+      if (userInput.brake > 0.05) {
+        this.cancelAutopilot('自動運転を解除しました（ブレーキ操作）')
+      } else {
+        const res = this.autopilot.update(
+          dt,
+          {
+            x: this.player.position.x,
+            y: this.player.position.y,
+            z: this.player.position.z,
+            heading: this.player.heading,
+            speed: this.player.speed,
+          },
+          simTime,
+          this.clock.hour,
+          [...this.traffic.obstacles, ...this.remotes.obstacles()],
+          WHEELBASE[settings.carModel] ?? 2.7,
+        )
+        input = { ...res.input, horn: userInput.horn }
+        if (res.status === 'driving') {
+          const dist =
+            res.remaining < 1000 ? `${Math.round(res.remaining)}m` : `${(res.remaining / 1000).toFixed(1)}km`
+          const label = `自動運転中・目的地まで ${dist}（ブレーキで解除）`
+          if (hud.autopilot !== label) hud.autopilot = label
+        } else {
+          hud.autopilot = ''
+          this.showNotice(res.reason)
+          this.autoBrakeHold = true
+        }
+      }
+    } else if (this.autoBrakeHold) {
+      // 到着・解除のあと、止まるまでブレーキを保持する（坂道で転がらないように）
+      if (Math.abs(this.player.speed) > 0.25 && userInput.throttle === 0) {
+        input = { ...userInput, throttle: 0, brake: 0.8 }
+      } else {
+        this.autoBrakeHold = false
+      }
+    }
 
     // 物理は細かい一定の刻みで進める（速度が上がっても安定するように）
     this.accum += dt
@@ -1365,7 +1501,6 @@ export class Game {
         (this.sunScreen.z < 1 ? 1 : 0)
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
-    const simTime = this.traffic.simTime(this.time)
     this.signals.update(simTime, this.camera.position)
     this.checkSignals(simTime)
     this.checkBlocking(simTime)
@@ -1566,7 +1701,10 @@ export class Game {
     ui.mapLive = null
     ui.findJump = null
     ui.jumpTo = null
+    ui.startAutopilot = null
     hud.mapOpen = false
+    hud.autopilot = ''
+    hud.notice = ''
     this.conn?.close()
     this.weatherFx.dispose()
     this.props?.dispose()

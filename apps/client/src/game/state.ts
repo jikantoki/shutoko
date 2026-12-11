@@ -76,6 +76,10 @@ export const hud = reactive({
   problem: '',
   /** 全体地図のダイアログを開いているか */
   mapOpen: false,
+  /** 自動運転中の表示（目的地までの距離など）。自動運転していないときは空 */
+  autopilot: '',
+  /** 数秒だけ出すお知らせ（自動運転の開始・解除・到着など） */
+  notice: '',
   /** ゲーム内の時刻（例: 17:30） */
   clock: '--:--',
 })
@@ -91,6 +95,8 @@ export const ui = {
   findJump: null as ((x: number, z: number) => JumpTarget | null) | null,
   /** 候補の道路へ車を移す */
   jumpTo: null as ((t: JumpTarget) => void) | null,
+  /** 候補の道路まで自動運転で行く。始められないときは理由を返す（始められたら null） */
+  startAutopilot: null as ((t: JumpTarget) => string | null) | null,
 }
 
 /** ジャンプ先（地図でクリックした場所の近くの道路） */

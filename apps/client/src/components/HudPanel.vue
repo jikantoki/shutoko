@@ -78,6 +78,9 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     </div>
   </div>
   <ViolationDialog v-if="showViolations" @close="showViolations = false" />
+  <!-- 自動運転中の表示と、開始・解除・到着のお知らせ（画面上部中央） -->
+  <div v-if="hud.autopilot" class="autopilot" aria-live="polite">{{ hud.autopilot }}</div>
+  <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
   <!--
     二眼メーターは画面中央下。左下の従来表示とは別に出す。
     表示・非表示の切替ボタンはメーターの上（非表示時も残る）、
@@ -313,6 +316,40 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 }
 .problem {
   color: #ffb35c;
+}
+.autopilot {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(10, 40, 24, 0.72);
+  border: 1px solid rgba(110, 231, 168, 0.55);
+  color: #c9f5da;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 999px;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.notice {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(8, 10, 18, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #e8ecf5;
+  font-size: 15px;
+  font-weight: 700;
+  padding: 9px 16px;
+  border-radius: 10px;
+  pointer-events: none;
+  text-align: center;
+  max-width: calc(100vw - 32px);
 }
 /*
  * 表示領域に余裕があるとき（パソコン等）は二眼メーターを画面中央下に出す。

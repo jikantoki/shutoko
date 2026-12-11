@@ -228,6 +228,20 @@ export class RemotePlayers {
     return this.entries.size
   }
 
+  /** 自動運転の障害物判定用（MOB の Obstacle と同じ形） */
+  obstacles(): { x: number; y: number; z: number; dx: number; dz: number; len: number; width: number; v: number }[] {
+    return [...this.entries.values()].map((e) => ({
+      x: e.group.position.x,
+      y: e.group.position.y,
+      z: e.group.position.z,
+      dx: Math.cos(e.heading),
+      dz: -Math.sin(e.heading),
+      len: e.geo.length,
+      width: e.geo.width,
+      v: e.target.v ?? 0,
+    }))
+  }
+
   update(dt: number, now: number): void {
     for (const [id, e] of this.entries) {
       if (now - e.seen > 3) {

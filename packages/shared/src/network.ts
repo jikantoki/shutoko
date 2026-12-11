@@ -348,6 +348,16 @@ export function signalState(edge: Edge, time: number): 0 | 1 | 2 {
   return 2
 }
 
+/** 信号の色と、その色があと何秒続くか（自動運転が黄信号の手前で止まるか判断するのに使う） */
+export function signalPhase(edge: Edge, time: number): { state: 0 | 1 | 2; remain: number } {
+  if (edge.signal < 0) return { state: 0, remain: Infinity }
+  const t = (((time + edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
+  if (local < GREEN) return { state: 0, remain: GREEN - local }
+  if (local < GREEN + YELLOW) return { state: 1, remain: GREEN + YELLOW - local }
+  return { state: 2, remain: SIGNAL_CYCLE - local }
+}
+
 export class RoadNetwork {
   /** 道路（network.json のまま） */
   readonly edges: Edge[]

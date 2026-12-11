@@ -1,3 +1,10 @@
+/** トンネル内で側面標識を内側へ寄せる量。看板一枚分を基本に、板の外側の縁が
+ *  壁（路面端+0.15m）に埋まる場合は縁が壁の0.05m内側に収まるまで寄せる。
+ *  offset は通常時の路面端から標識中心までの距離 */
+function tunnelShift(size: number, offset: number): number {
+  return Math.max(size, offset - 0.1 + size / 2)
+}
+
 /**
  * 規制標識（道路の規制から自動で作る）。
  *
@@ -6,6 +13,9 @@
  *   一方通行・車両進入禁止（一方通行の出口側）・止まれ・指定方向外進行禁止（進める向きの矢印）
  *
  * 同じ標識は、同じ向きで一定の距離（最高速度 220m、駐車禁止 120m など）をあけて、進む向きの左側に立てる。
+ * トンネル内では左脇の位置のままだと壁の外側に出て見えなくなるため、看板一枚分
+ * （壁に埋まる分はさらに）内側へ寄せて立てる。首都高の最高速度も同様に寄せ、
+ * 柱は壁の上ではなく路面まで伸ばす。
  * 標識の絵は1枚の画像（アトラス）にまとめ、1km 四方ごとに InstancedMesh 2つ（標識・柱）で描く。
  */
 import * as THREE from 'three'
@@ -51,6 +61,8 @@ function timeText(t: [number, number]): string {
 export class RegSigns {
   readonly root = new THREE.Group()
   readonly counts: Record<string, number> = {}
+  /** トンネル内で壁の内側へ寄せた標識の数 */
+  tunnelCount = 0
   private tiles: Tile[] = []
   private keys = new Map<string, number>()
   private signs: SignInst[] = []
@@ -154,16 +166,23 @@ export class RegSigns {
       if (e.kind === 'motorway' || !e.oneway || e.length < 12 || (degree.get(e.to) ?? 0) < 3) continue
       const a = dir(e, true)
       if ((onewayFrom.get(e.to) ?? []).some((f) => Math.cos(dir(f, false) - a) > 0.8)) continue
-      net.sample(e, e.length - 4, e.width / 2 + 0.7, this.smp)
+      // トンネル内では壁の外側に出ないよう内側へ寄せる（右側に立つので符号は逆）
+      const shift = e.tunnel ? tunnelShift(0.62, 0.7) : 0
+      net.sample(e, e.length - 4, e.width / 2 + 0.7 - shift, this.smp)
       // 逆向きに来る車から見て左側・こちら向き
-      this.add('noentry', this.smp.x, this.smp.y, this.smp.z, -this.smp.dx, -this.smp.dz, 0.62, 25)
+      this.add('noentry', this.smp.x, this.smp.y, this.smp.z, -this.smp.dx, -this.smp.dz, 0.62, 25, undefined, 2.45, 1, e.tunnel)
     }
-    // 首都高の最高速度（左の壁の上）
+    // 首都高の最高速度（左の壁の上。トンネル内は看板一枚分内側へ寄せ、柱は路面まで伸ばす）
     for (const e of net.simEdges) {
       if (e.limitSrc === 0 || e.length < 30) continue
       for (let s = Math.min(30, e.length / 2); s < e.length; s += 400) {
-        net.sample(e, s, -(e.width / 2 + 0.25), this.smp)
-        this.add(`speed:${e.limit}`, this.smp.x, this.smp.y + 1.0, this.smp.z, this.smp.dx, this.smp.dz, 1.1, 650, undefined, 2.4)
+        const shift = e.tunnel ? tunnelShift(1.1, 0.25) : 0
+        net.sample(e, s, -(e.width / 2 + 0.25 - shift), this.smp)
+        if (e.tunnel) {
+          this.add(`speed:${e.limit}`, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, 1.1, 650, undefined, 3.4, 1, true)
+        } else {
+          this.add(`speed:${e.limit}`, this.smp.x, this.smp.y + 1.0, this.smp.z, this.smp.dx, this.smp.dz, 1.1, 650, undefined, 2.4)
+        }
       }
     }
   }
@@ -173,15 +192,16 @@ export class RegSigns {
     for (let s = first; s < e.length; s += gap) this.place(e, s, key, gap * 0.85, size, time, hFactor)
   }
 
-  /** 進む向きの左側（歩道の上）に立てる */
+  /** 進む向きの左側（歩道の上。トンネル内は壁の内側）に立てる */
   private place(e: Edge, s: number, key: string, gap: number, size: number, time?: [number, number], hFactor = 1): void {
-    this.net.sample(e, s, -(e.width / 2 + 0.7), this.smp)
-    this.add(key, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, size, gap, time, 2.45, hFactor)
+    const shift = e.tunnel ? tunnelShift(size, 0.7) : 0
+    this.net.sample(e, s, -(e.width / 2 + 0.7 - shift), this.smp)
+    this.add(key, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, size, gap, time, 2.45, hFactor, e.tunnel)
   }
 
   private add(
     key: string, x: number, y: number, z: number, fx: number, fz: number, size: number, gap: number,
-    time?: [number, number], height = 2.45, hFactor = 1,
+    time?: [number, number], height = 2.45, hFactor = 1, tunnel = false,
   ): void {
     // 同じ標識が、同じ向きで近くにあれば立てない
     const g = Math.max(20, gap)
@@ -217,6 +237,7 @@ export class RegSigns {
     this.poles.push({ x: x + fx * 0.06, y, z: z + fz * 0.06, h: top })
     const name = key.split(':')[0]
     this.counts[name] = (this.counts[name] ?? 0) + 1
+    if (tunnel) this.tunnelCount++
   }
 
   private sign(key: string, x: number, y: number, z: number, yaw: number, w: number, h: number): void {

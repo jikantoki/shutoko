@@ -559,7 +559,8 @@ export class TrafficRenderer {
         }
       }
 
-      if (d2 < 40 * 40 && Math.abs(smp.y - py) < 4) {
+      // 障害物は自動運転の前車追従にも使うので、少し遠く（90m）まで集める
+      if (d2 < 90 * 90 && Math.abs(smp.y - py) < 4) {
         let o = this.obstaclePool[this.obstacles.length]
         if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
         o.x = smp.x; o.y = smp.y; o.z = smp.z

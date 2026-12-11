@@ -1,0 +1,661 @@
+/**
+ * 自動運転。全体地図で選んだ目的地まで、交通規則を守って自車を運転する。
+ *
+ * - 経路探索: 向きのあるエッジ（net.allEdges の sim エッジ）のグラフを A* でたどる。
+ *   一方通行はエッジの向きそのもので守り、指定方向外進行禁止・右左折禁止
+ *   （Edge.turnBans）と転回禁止の U ターンは遷移から除く。
+ *   一般道と首都高の接続は、ランプ（link）を介したノード接続だけを許す
+ *   （next には一般道⇔首都高の接続が入っていないため）。
+ * - 制御: 経路上の少し先の点を狙う純追跡（pure pursuit）でハンドルを切り、
+ *   制限速度・カーブ・交差点の右左折・信号・一時停止・前車・目的地の
+ *   それぞれに「その地点で出してよい速度」を置き、快適な減速度で
+ *   間に合うよう手前から速度を落とす（速度プロファイル方式）。
+ *   MOB の TrafficSim と同じく、信号は停止線（junctions の stopEnd）で止まり、
+ *   黄信号は止まれる距離があるときだけ止まる。一時停止は一度止まってから進む。
+ * - 車線: 基本は一番左（路線バス等専用通行帯の時間帯はその隣）。
+ *   右折が近づいたら一番右へ寄る。車線変更はゆっくり行い、隣に車がいる間は待つ。
+ *
+ * ここは描画に依存しない（Three.js を使わない）ので、Node でそのまま
+ * シミュレーション検証できる。入力は InputState と同じ形で返す。
+ */
+import {
+  RoadNetwork,
+  createSample,
+  inTime,
+  signalPhase,
+  turnType,
+  type Edge,
+  type Sample,
+} from '@shutoko/shared'
+
+/** 前車・他車両（MOB の Obstacle と同じ形。id/type は使わない） */
+export interface AutoObstacle {
+  x: number
+  y: number
+  z: number
+  /** 向き（進行方向の単位ベクトル） */
+  dx: number
+  dz: number
+  len: number
+  width: number
+  /** 速度（m/s、進む向き） */
+  v: number
+}
+
+export interface AutoInput {
+  steer: number
+  throttle: number
+  brake: number
+  handbrake: boolean
+  horn: boolean
+  analog: boolean
+}
+
+export interface RouteLeg {
+  edge: Edge
+  /** このエッジで走る範囲（始点からの距離） */
+  sFrom: number
+  sTo: number
+}
+
+export interface PlannedRoute {
+  legs: RouteLeg[]
+  /** 経路の全長（m） */
+  totalLength: number
+  destName: string
+}
+
+export type PlanResult = { ok: true; route: PlannedRoute } | { ok: false; reason: string }
+
+export interface AutoState {
+  x: number
+  y: number
+  z: number
+  /** 向き。前方 = (cos h, -sin h) */
+  heading: number
+  /** 前向きの速度（m/s） */
+  speed: number
+}
+
+export interface AutoUpdate {
+  input: AutoInput
+  status: 'driving' | 'arrived' | 'failed'
+  /** arrived / failed の理由（画面表示用） */
+  reason: string
+  /** 目的地までの残り距離（m） */
+  remaining: number
+  /** 今の目標速度（m/s） */
+  targetSpeed: number
+}
+
+/** 速度プロファイルの減速度（快適に止まれる程度） */
+const PROFILE_DECEL = 2.2
+/** カーブで許す横加速度 */
+const LAT_ACCEL = 2.4
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+/** 制限速度から少し引いた巡航速度（m/s）。下り坂や制御の行き過ぎで超過しないため */
+function cruiseSpeed(e: Edge): number {
+  return Math.max(2.5, (e.limit - 2) / 3.6)
+}
+
+/** 経路探索のコスト（秒）。細い道は遠回り扱いにして幹線を優先する */
+function travelCost(e: Edge, from: number, to: number): number {
+  const len = Math.max(0, to - from)
+  const factor =
+    e.kind === 'service' ? 2.5 : e.kind === 'residential' ? 1.6 : e.kind === 'tertiary' ? 1.15 : 1
+  return (len / Math.max(3, e.limit / 3.6)) * factor
+}
+
+export class Autopilot {
+  active = false
+  remaining = 0
+  destName = ''
+  private route: PlannedRoute | null = null
+  private legIndex = 0
+  private legS = 0
+  /** 今の車線の位置（0 = 一番左。小数は車線変更中） */
+  private lanePos = 0
+  /** 一時停止で止まったレッグ（番号） */
+  private stoppedLegs = new Set<number>()
+  private offRouteTime = 0
+  private wrongWayTime = 0
+  private stallTime = 0
+  /** レッグごとの「そのレッグの終わりから目的地までの距離」 */
+  private suffix: number[] = []
+  /** 一般道⇔首都高の接続（ランプ経由）。エッジ番号 → 進める先 */
+  private crossAdj = new Map<number, number[]>()
+  private sample: Sample = createSample()
+
+  private net: RoadNetwork
+  /** エッジ終点の停止線までの距離（junctionsOf(net).stopEnd） */
+  private stopEnd: Float32Array
+
+  constructor(net: RoadNetwork, stopEnd: Float32Array) {
+    this.net = net
+    this.stopEnd = stopEnd
+    // next には一般道⇔首都高の接続が入っていないので、同じノードで
+    // つながるランプ（link）との接続だけを補う
+    const fromNode = new Map<number, Edge[]>()
+    for (const e of net.allEdges) {
+      if (!e.sim) continue
+      const l = fromNode.get(e.from)
+      if (l) l.push(e)
+      else fromNode.set(e.from, [e])
+    }
+    for (const e of net.allEdges) {
+      if (!e.sim) continue
+      for (const c of fromNode.get(e.to) ?? []) {
+        if ((e.kind === 'motorway') === (c.kind === 'motorway')) continue
+        if (!e.link && !c.link) continue
+        const l = this.crossAdj.get(e.id)
+        if (l) l.push(c.id)
+        else this.crossAdj.set(e.id, [c.id])
+      }
+    }
+  }
+
+  /**
+   * 経路を探索する。start は今いる向きのあるエッジとその上の位置、
+   * dest は地図で選んだ道路（net.edges の番号）とその上の位置。
+   */
+  plan(
+    start: { edge: Edge; s: number },
+    dest: { edgeId: number; s: number; name: string },
+    hour: number,
+  ): PlanResult {
+    const destEdge = this.net.edges[dest.edgeId]
+    if (!destEdge) return { ok: false, reason: '目的地の道路が見つかりません' }
+    // 目的地の向きのあるエッジ（対面通行は両方向から到達できればよい）
+    const destCands: { edge: Edge; s: number }[] = []
+    if (destEdge.sim) destCands.push({ edge: destEdge, s: clamp(dest.s, 0, destEdge.length) })
+    if (!destEdge.oneway && destEdge.reverseId >= 0) {
+      const r = this.net.allEdges[destEdge.reverseId]
+      destCands.push({ edge: r, s: clamp(r.length - dest.s, 0, r.length) })
+    }
+    if (destCands.length === 0) return { ok: false, reason: '目的地の道路には車で入れません' }
+    const destById = new Map(destCands.map((d) => [d.edge.id, d.s]))
+    const destPoint = this.net.sample(destEdge, clamp(dest.s, 0, destEdge.length), 0, createSample())
+
+    const startEdge = start.edge
+    const startS = clamp(start.s, 0, startEdge.length)
+    // 目的地が同じエッジの後ろにあるときは、一度回って戻ってくる必要がある
+    const loopRequired =
+      destById.has(startEdge.id) && (destById.get(startEdge.id) ?? 0) < startS - 3 &&
+      destCands.length === 1
+
+    const n = this.net.allEdges.length
+    const dist = new Float64Array(n).fill(Infinity)
+    const prev = new Int32Array(n).fill(-1)
+    // 二分ヒープ（f 値とエッジ番号）
+    const heapF: number[] = []
+    const heapE: number[] = []
+    const push = (f: number, e: number) => {
+      heapF.push(f)
+      heapE.push(e)
+      let i = heapF.length - 1
+      while (i > 0) {
+        const p = (i - 1) >> 1
+        if (heapF[p] <= heapF[i]) break
+        ;[heapF[p], heapF[i]] = [heapF[i], heapF[p]]
+        ;[heapE[p], heapE[i]] = [heapE[i], heapE[p]]
+        i = p
+      }
+    }
+    const pop = (): [number, number] => {
+      const f = heapF[0]
+      const e = heapE[0]
+      const lf = heapF.pop()!
+      const le = heapE.pop()!
+      if (heapF.length > 0) {
+        heapF[0] = lf
+        heapE[0] = le
+        let i = 0
+        for (;;) {
+          const l = i * 2 + 1
+          const r = l + 1
+          let m = i
+          if (l < heapF.length && heapF[l] < heapF[m]) m = l
+          if (r < heapF.length && heapF[r] < heapF[m]) m = r
+          if (m === i) break
+          ;[heapF[m], heapF[i]] = [heapF[i], heapF[m]]
+          ;[heapE[m], heapE[i]] = [heapE[i], heapE[m]]
+          i = m
+        }
+      }
+      return [f, e]
+    }
+    const heuristic = (e: Edge) => {
+      const m = e.pointCount - 1
+      return Math.hypot(e.xs[m] - destPoint.x, e.zs[m] - destPoint.z) / 23
+    }
+
+    dist[startEdge.id] = 0
+    push(heuristic(startEdge), startEdge.id)
+    let bestGoal = Infinity
+    let goalEdge = -1
+    let reentered = false
+    let expansions = 0
+    const closed = new Uint8Array(n)
+
+    while (heapF.length > 0) {
+      const [f, eid] = pop()
+      if (f > bestGoal) break
+      const e = this.net.allEdges[eid]
+      const g = dist[eid]
+      const isReentry = loopRequired && eid === startEdge.id && reentered && closed[eid] === 1
+      if (closed[eid] && !isReentry) continue
+      closed[eid] = 1
+      if (++expansions > 600000) break
+
+      // 目的地のエッジに着いたら、目的地の地点までの費用でゴール候補にする
+      const destS = destById.get(eid)
+      if (destS !== undefined && !(loopRequired && eid === startEdge.id && !reentered)) {
+        const entryS = eid === startEdge.id && !isReentry ? startS : 0
+        if (destS >= entryS - 1) {
+          const total = g + travelCost(e, entryS, Math.max(entryS, destS))
+          if (total < bestGoal) {
+            bestGoal = total
+            goalEdge = eid
+          }
+        }
+      }
+      if (isReentry) continue // 回って戻ってきた出発エッジからは先へ広げない
+
+      const entryS = eid === startEdge.id ? startS : 0
+      const base = g + travelCost(e, entryS, e.length)
+      // 信号・一時停止のある交差点は少し遠回り扱い（待ち時間の見込み）
+      const wait = e.signal >= 0 ? 5 : e.stopSign ? 3 : 0
+      const neighbors = this.crossAdj.has(eid) ? [...e.next, ...this.crossAdj.get(eid)!] : e.next
+      for (const cid of neighbors) {
+        const c = this.net.allEdges[cid]
+        if (!c.sim || c === e) continue
+        if (e.banned(cid, hour)) continue // 指定方向外進行禁止・右左折禁止
+        const turn = turnType(e, c)
+        if (turn === 'U' && e.noUturn) continue
+        const turnCost = turn === 'U' ? 20 : turn === 'R' ? 8 : turn === 'L' ? 4 : 0
+        const ng = base + wait + turnCost
+        if (loopRequired && cid === startEdge.id && !reentered) {
+          // 出発エッジへ回って戻る道を1回だけ許す
+          reentered = true
+          dist[cid] = ng
+          prev[cid] = eid
+          push(ng + heuristic(c), cid)
+          continue
+        }
+        if (ng < dist[cid] - 1e-9) {
+          dist[cid] = ng
+          prev[cid] = eid
+          push(ng + heuristic(c), cid)
+        }
+      }
+    }
+
+    if (goalEdge < 0) {
+      return { ok: false, reason: '目的地までの経路が見つかりません（到達できない場所かもしれません）' }
+    }
+    // 経路を復元する
+    const chain: Edge[] = []
+    for (let cur = goalEdge; cur >= 0; cur = prev[cur]) {
+      chain.push(this.net.allEdges[cur])
+      if (cur === startEdge.id && chain.length > 1 && !loopRequired) break
+      if (chain.length > 100000) break
+    }
+    chain.reverse()
+    const legs: RouteLeg[] = chain.map((edge, i) => ({
+      edge,
+      sFrom: i === 0 ? startS : 0,
+      sTo: i === chain.length - 1 ? Math.max(i === 0 ? startS : 0, destById.get(edge.id) ?? edge.length) : edge.length,
+    }))
+    // 長さゼロのレッグ（目的地がすぐそこ等）は除く。ただし全部消えたら到着済みとして1つ残す
+    const kept = legs.filter((l) => l.sTo - l.sFrom > 0.5)
+    const finalLegs = kept.length > 0 ? kept : legs.slice(0, 1)
+    const totalLength = finalLegs.reduce((a, l) => a + (l.sTo - l.sFrom), 0)
+    return { ok: true, route: { legs: finalLegs, totalLength, destName: dest.name } }
+  }
+
+  /** 経路に沿って運転を始める。lanePos は今の車線の位置（小数） */
+  start(route: PlannedRoute, lanePos: number): void {
+    this.route = route
+    this.destName = route.destName
+    this.legIndex = 0
+    this.legS = route.legs[0].sFrom
+    this.lanePos = clamp(lanePos, 0, Math.max(0, route.legs[0].edge.simLanes - 1))
+    this.stoppedLegs.clear()
+    this.offRouteTime = 0
+    this.wrongWayTime = 0
+    this.stallTime = 0
+    this.suffix = new Array(route.legs.length).fill(0)
+    for (let i = route.legs.length - 2; i >= 0; i--) {
+      const l = route.legs[i + 1]
+      this.suffix[i] = this.suffix[i + 1] + (l.sTo - l.sFrom)
+    }
+    this.remaining = route.totalLength
+    this.active = true
+  }
+
+  cancel(): void {
+    this.active = false
+    this.route = null
+  }
+
+  /** 経路上の dist m 先の点（車線 lanePos の中心） */
+  private pointAhead(dist: number, lanePos: number, out: Sample): Sample {
+    const route = this.route!
+    let d = dist
+    for (let i = this.legIndex; i < route.legs.length; i++) {
+      const leg = route.legs[i]
+      const from = i === this.legIndex ? Math.max(this.legS, leg.sFrom) : leg.sFrom
+      const avail = leg.sTo - from
+      if (d <= avail || i === route.legs.length - 1) {
+        const s = clamp(from + d, leg.sFrom, leg.sTo)
+        const lane = clamp(lanePos, 0, Math.max(0, leg.edge.simLanes - 1))
+        return this.net.sample(leg.edge, s, RoadNetwork.laneOffset(leg.edge, lane), out)
+      }
+      d -= avail
+    }
+    const last = route.legs[route.legs.length - 1]
+    return this.net.sample(last.edge, last.sTo, 0, out)
+  }
+
+  /** 点 (x, z) をエッジに投影する（s の範囲内） */
+  private project(e: Edge, x: number, z: number, sMin: number, sMax: number) {
+    let bestS = clamp(sMin, 0, e.length)
+    let bestD = Infinity
+    const i0 = e.segmentAt(clamp(sMin, 0, e.length))
+    const i1 = Math.min(e.pointCount - 2, e.segmentAt(clamp(sMax, 0, e.length)) + 1)
+    for (let i = i0; i <= i1; i++) {
+      const ax = e.xs[i], az = e.zs[i]
+      const sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const t = clamp(((x - ax) * sx + (z - az) * sz) / l2, 0, 1)
+      const px = ax + sx * t, pz = az + sz * t
+      const d = Math.hypot(x - px, z - pz)
+      if (d < bestD) {
+        bestD = d
+        bestS = e.cum[i] + Math.sqrt(l2) * t
+      }
+    }
+    return { s: bestS, dist: bestD }
+  }
+
+  /** 基本の車線（一番左。バス専用通行帯の時間帯はその隣） */
+  private defaultLane(e: Edge, hour: number): number {
+    if (e.busLane === 1 && e.simLanes > 1 && inTime(e.busTime, hour)) return 1
+    return 0
+  }
+
+  update(
+    dt: number,
+    st: AutoState,
+    simTime: number,
+    hour: number,
+    obstacles: AutoObstacle[],
+    wheelbase: number,
+  ): AutoUpdate {
+    const idle: AutoInput = { steer: 0, throttle: 0, brake: 0.7, handbrake: false, horn: false, analog: true }
+    if (!this.active || !this.route) {
+      return { input: idle, status: 'failed', reason: '', remaining: 0, targetSpeed: 0 }
+    }
+    const route = this.route
+    const v = st.speed
+
+    // ---- 経路上の現在位置を更新する ----
+    let leg = route.legs[this.legIndex]
+    let proj = this.project(leg.edge, st.x, st.z, this.legS - 20, this.legS + 60)
+    // 次のレッグの方が近ければ進める（交差点の中では次の道路に寄っている）
+    while (this.legIndex < route.legs.length - 1) {
+      const next = route.legs[this.legIndex + 1]
+      const np = this.project(next.edge, st.x, st.z, next.sFrom, next.sFrom + 60)
+      const legRemain = leg.sTo - proj.s
+      if (legRemain < 2 || (legRemain < 18 && np.dist < proj.dist - 1)) {
+        this.legIndex++
+        leg = next
+        proj = np
+        this.legS = np.s
+      } else break
+    }
+    this.legS = clamp(proj.s, leg.sFrom, leg.sTo)
+    const legRemain = leg.sTo - this.legS
+    this.remaining = Math.max(0, legRemain + this.suffix[this.legIndex])
+
+    // ---- 到着・逸脱の判定 ----
+    if (this.legIndex === route.legs.length - 1 && this.remaining < 4 && Math.abs(v) < 0.6) {
+      this.active = false
+      return {
+        input: idle, status: 'arrived',
+        reason: `目的地（${this.destName}）に到着しました。自動運転を終了します`,
+        remaining: this.remaining, targetSpeed: 0,
+      }
+    }
+    const offDist = proj.dist
+    if (offDist > Math.max(14, leg.edge.width)) this.offRouteTime += dt
+    else this.offRouteTime = 0
+    const here = this.net.sample(leg.edge, this.legS, 0, this.sample)
+    const fx = Math.cos(st.heading), fz = -Math.sin(st.heading)
+    const along = fx * here.dx + fz * here.dz
+    if (along < -0.5 && Math.abs(v) > 2) this.wrongWayTime += dt
+    else this.wrongWayTime = 0
+    if (this.offRouteTime > 2.5 || this.wrongWayTime > 2) {
+      this.active = false
+      return {
+        input: idle, status: 'failed',
+        reason: '経路から外れたため、自動運転を解除しました',
+        remaining: this.remaining, targetSpeed: 0,
+      }
+    }
+
+    // ---- 車線の目標（右折が近づいたら一番右へ） ----
+    let desiredLane = this.defaultLane(leg.edge, hour)
+    {
+      let d = legRemain
+      for (let i = this.legIndex; i < route.legs.length - 1 && d < 260; i++) {
+        const turn = turnType(route.legs[i].edge, route.legs[i + 1].edge)
+        if (turn === 'R' || turn === 'U') {
+          desiredLane = Math.max(0, leg.edge.simLanes - 1)
+          break
+        }
+        if (turn === 'L') break
+        d += route.legs[i + 1].sTo - route.legs[i + 1].sFrom
+      }
+    }
+    // 隣の車線に車がいる間は車線変更を待つ
+    if (Math.abs(desiredLane - this.lanePos) > 0.05) {
+      const dir = Math.sign(desiredLane - this.lanePos)
+      const rx = -fz, rz = fx // 右方向
+      let blocked = false
+      for (const o of obstacles) {
+        if (Math.abs(o.y - st.y) > 3) continue
+        const lon = (o.x - st.x) * fx + (o.z - st.z) * fz
+        const lat = (o.x - st.x) * rx + (o.z - st.z) * rz
+        if (lon > -9 && lon < 9 && lat * dir > 1.2 && lat * dir < 5.5) {
+          blocked = true
+          break
+        }
+      }
+      if (!blocked) {
+        const step = 0.22 * dt
+        this.lanePos += clamp(desiredLane - this.lanePos, -step, step)
+      }
+    }
+    this.lanePos = clamp(this.lanePos, 0, Math.max(0, leg.edge.simLanes - 1))
+
+    // ---- 速度プロファイル ----
+    let vTarget = cruiseSpeed(leg.edge)
+    const lookahead = clamp(70 + Math.abs(v) * 7, 90, 230)
+    const constrain = (dist: number, vAt: number) => {
+      if (dist < -1) return
+      const allow = Math.sqrt(vAt * vAt + 2 * PROFILE_DECEL * Math.max(0, dist))
+      if (allow < vTarget) vTarget = allow
+    }
+    // 止まるべき地点（信号・一時停止・目的地・止まっている前車）までの距離。
+    // 近づいたら直線的に速度を落として、停止線をクリープで越えないようにする
+    let stopDist = Infinity
+    const constrainStop = (dist: number) => {
+      constrain(dist, 0)
+      if (dist >= 0) stopDist = Math.min(stopDist, dist)
+    }
+    // 目的地で止まる
+    constrainStop(this.remaining - 1)
+    // レッグごとの制限速度・信号・一時停止・右左折
+    {
+      let d = legRemain
+      for (let i = this.legIndex; i < route.legs.length; i++) {
+        const l = route.legs[i]
+        const e = l.edge
+        // レッグの始点が先読み範囲の外なら、それより先は見ない
+        // （長いレッグの先の制限速度低下を見落とさないよう、終点ではなく始点で判定する）
+        if (d - (l.sTo - l.sFrom) > lookahead) break
+        if (i > this.legIndex) constrain(d - (l.sTo - l.sFrom), cruiseSpeed(e))
+        const isLast = i === route.legs.length - 1
+        if (!isLast && e.kind !== 'motorway') {
+          const toLine = d - (this.stopEnd[e.id] ?? 4)
+          if (e.signal >= 0 && toLine > -2) {
+            const sig = signalPhase(e, simTime)
+            if (sig.state === 2) {
+              constrainStop(toLine)
+            } else if (sig.state === 1) {
+              // 黄: 交差点を渡りきる前に赤になり、かつ止まれる距離があるなら止まる
+              const clearTime = (toLine + (this.stopEnd[e.id] ?? 4) + 8) / Math.max(v, 3)
+              if (clearTime > sig.remain + 0.3 && toLine > (v * v) / (2 * 4.2)) constrainStop(toLine)
+            } else {
+              // 青でも、着く頃には黄が終わっているなら手前で止まる準備をする
+              const arriveTime = toLine / Math.max(v, 3)
+              if (arriveTime > sig.remain + 2.2 && toLine > (v * v) / (2 * 3)) constrainStop(toLine)
+            }
+          } else if (e.stopSign && !this.stoppedLegs.has(i) && toLine > -2) {
+            constrainStop(toLine)
+            if (toLine < 8 && Math.abs(v) < 0.35) this.stoppedLegs.add(i)
+          }
+        }
+        if (!isLast) {
+          const turn = turnType(e, route.legs[i + 1].edge)
+          if (turn === 'L') constrain(d - 2, 4.5)
+          else if (turn === 'R') constrain(d - 2, 4.0)
+          else if (turn === 'U') constrain(d - 2, 2.5)
+          // 右折は対向車が来ている間、交差点の手前で待つ
+          if (turn === 'R' && i === this.legIndex && d < 32 && d > 1) {
+            for (const o of obstacles) {
+              if (Math.abs(o.y - st.y) > 3 || o.v < 1) continue
+              const lon = (o.x - st.x) * fx + (o.z - st.z) * fz
+              const lat = (o.x - st.x) * -fz + (o.z - st.z) * fx
+              const oncoming = o.dx * fx + o.dz * fz < -0.5
+              if (oncoming && lon > 2 && lon < 48 && lat > 1.2 && lat < 9) {
+                constrainStop(Math.max(0, d - 4))
+                break
+              }
+            }
+          }
+        }
+        d += i + 1 < route.legs.length ? route.legs[i + 1].sTo - route.legs[i + 1].sFrom : 0
+      }
+    }
+    // 一時停止を済ませた直後は、交差点を抜けるまでゆっくり
+    if (leg.edge.stopSign && this.stoppedLegs.has(this.legIndex) && legRemain > 0) {
+      vTarget = Math.min(vTarget, 5)
+    }
+    // カーブ（少し先までの向きの変化から）
+    {
+      const step = 10
+      let prevDir: [number, number] | null = null
+      const s = createSample()
+      for (let d = 0; d <= lookahead; d += step) {
+        this.pointAhead(d, this.lanePos, s)
+        if (prevDir) {
+          const cross = prevDir[0] * s.dz - prevDir[1] * s.dx
+          const dot = prevDir[0] * s.dx + prevDir[1] * s.dz
+          const kappa = Math.abs(Math.atan2(cross, dot)) / step
+          if (kappa > 0.004) constrain(d - step, Math.sqrt(LAT_ACCEL / kappa))
+        }
+        prevDir = [s.dx, s.dz]
+      }
+    }
+    // 前車・他車両（経路の廊下の中にいる車に追従・停止する）
+    {
+      const samples: { d: number; x: number; z: number; dx: number; dz: number }[] = []
+      const s = createSample()
+      for (let d = 0; d <= 90; d += 5) {
+        this.pointAhead(d, this.lanePos, s)
+        samples.push({ d, x: s.x, z: s.z, dx: s.dx, dz: s.dz })
+      }
+      for (const o of obstacles) {
+        if (Math.abs(o.y - st.y) > 3) continue
+        let best: (typeof samples)[number] | null = null
+        let bestD = Infinity
+        for (const p of samples) {
+          const dd = Math.hypot(o.x - p.x, o.z - p.z)
+          if (dd < bestD) {
+            bestD = dd
+            best = p
+          }
+        }
+        if (!best || bestD > 2.1) continue
+        const lon = (o.x - best.x) * best.dx + (o.z - best.z) * best.dz
+        const lat = (o.x - best.x) * -best.dz + (o.z - best.z) * best.dx
+        if (Math.abs(lat) > 2.0) continue
+        const gap = best.d + lon - o.len / 2 - 2.4
+        if (gap < -3) continue
+        const vObs = Math.max(0, (o.dx * best.dx + o.dz * best.dz) * o.v)
+        // 車間を保って追従する（止まっている車の手前では止まる）
+        constrain(Math.max(0, gap - 2.5), vObs)
+        if (vObs < 0.5 && gap - 2.5 >= 0) stopDist = Math.min(stopDist, gap - 2.5)
+        if (gap < 2 && v > vObs + 1) vTarget = Math.min(vTarget, vObs)
+      }
+    }
+    if (stopDist < 14) vTarget = Math.min(vTarget, Math.max(0, (stopDist - 1.2) * 0.4))
+    if (stopDist < 2.2) vTarget = 0
+    vTarget = Math.max(0, vTarget)
+
+    // 進めない状態が続いたら解除する（信号・前車で止まっている間は除く）
+    if (Math.abs(v) < 0.4 && vTarget > 2.5 && this.remaining > 5) this.stallTime += dt
+    else this.stallTime = 0
+    if (this.stallTime > 15) {
+      this.active = false
+      return {
+        input: idle, status: 'failed',
+        reason: '進めなくなったため、自動運転を解除しました',
+        remaining: this.remaining, targetSpeed: 0,
+      }
+    }
+
+    // ---- ハンドル（純追跡） ----
+    const ld = clamp(5 + Math.abs(v) * 0.75, 6, 30)
+    const target = this.pointAhead(Math.min(ld, Math.max(3, this.remaining)), this.lanePos, createSample())
+    const tx = target.x - st.x
+    const tz = target.z - st.z
+    const tLen = Math.hypot(tx, tz) || 1
+    const alpha = Math.atan2(fz * (tx / tLen) - fx * (tz / tLen), fx * (tx / tLen) + fz * (tz / tLen))
+    let steer: number
+    if (Math.abs(v) > 1.5) {
+      const yawRate = (2 * v * Math.sin(alpha)) / ld
+      const steerAngle = Math.atan((yawRate * wheelbase) / Math.max(Math.abs(v), 1))
+      const maxSteer = 0.6 / (1 + Math.abs(v) / 14)
+      steer = clamp(-steerAngle / maxSteer, -1, 1)
+    } else {
+      steer = clamp(-alpha * 1.2, -1, 1)
+    }
+
+    // ---- アクセル・ブレーキ ----
+    const err = vTarget - v
+    let throttle = 0
+    let brake = 0
+    if (err > 0.25) throttle = clamp(err * 0.22, 0, 0.75)
+    else if (err < -0.3) brake = clamp(-err * 0.22, 0, 1)
+    if (vTarget < 0.15 && Math.abs(v) < 0.6) brake = 0.65 // 停止保持（坂道で転がらない）
+    if (v < -0.2) {
+      // 後ろへ転がり始めたらアクセルで止める（後退はしない）
+      throttle = 0.5
+      brake = 0
+    }
+
+    return {
+      input: { steer, throttle, brake, handbrake: false, horn: false, analog: true },
+      status: 'driving',
+      reason: '',
+      remaining: this.remaining,
+      targetSpeed: vTarget,
+    }
+  }
+}

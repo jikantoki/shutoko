@@ -3,7 +3,7 @@
  * 全体地図のダイアログ。ミニマップのクリック（または M キー）で開く。
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
  * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか、
- * その場所をGoogleマップで開くかを選べる。
+ * そこまで自動運転で行くか、その場所をGoogleマップで開くかを選べる。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { hud, ui, type JumpTarget } from '../game/state.ts'
@@ -24,6 +24,8 @@ const jump = ref<JumpTarget | null>(null)
 const jumpMiss = ref(false)
 /** クリックした場所（ゲーム内座標。Googleマップで開くのに使う） */
 const picked = ref<{ x: number; z: number } | null>(null)
+/** 自動運転を始められなかった理由 */
+const autoError = ref('')
 
 function close() {
   hud.mapOpen = false
@@ -107,6 +109,7 @@ function pick(sx: number, sy: number) {
   picked.value = { x, z }
   jump.value = t
   jumpMiss.value = !t
+  autoError.value = ''
   view.marker = t ? { x: t.x, z: t.z } : null
   last = 0
 }
@@ -115,6 +118,7 @@ function cancelJump() {
   jump.value = null
   jumpMiss.value = false
   picked.value = null
+  autoError.value = ''
   view.marker = null
   last = 0
 }
@@ -128,6 +132,19 @@ function openGoogleMap() {
 
 function doJump() {
   if (jump.value && ui.jumpTo) ui.jumpTo(jump.value)
+  view.marker = null
+  jump.value = null
+  follow = true
+  close()
+}
+
+function doAutopilot() {
+  if (!jump.value || !ui.startAutopilot) return
+  const err = ui.startAutopilot(jump.value)
+  if (err) {
+    autoError.value = err
+    return
+  }
   view.marker = null
   jump.value = null
   follow = true
@@ -171,7 +188,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでジャンプ／Googleマップ</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでジャンプ／自動運転／Googleマップ</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -184,14 +201,16 @@ onBeforeUnmount(() => {
         @pointercancel="onUp"
       />
       <div v-if="jump" class="confirm card">
-        <div class="q">ここにジャンプしますか？</div>
+        <div class="q">ここへどうしますか？</div>
         <div class="where">
           {{ jump.name }}
           <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
         </div>
+        <div v-if="autoError" class="auto-error">{{ autoError }}</div>
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
+          <button class="btn" @click="doAutopilot">ここまで自動運転で行く</button>
           <button class="btn primary" @click="doJump">ジャンプする</button>
         </div>
       </div>
@@ -324,6 +343,11 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+}
+.auto-error {
+  color: #ffb35c;
+  font-size: 13px;
+  margin-bottom: 12px;
 }
 
 </style>
