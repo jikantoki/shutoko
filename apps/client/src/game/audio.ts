@@ -3,8 +3,12 @@
  *
  * 日本の乗用車のクラクションは、2つの音（約 415Hz と 495Hz）を重ねた「プー」という音。
  * 音の高さは設定で変えられる（300〜1200Hz の100Hz刻み、1〜3音の重ね合わせ）。
- * 種類は2つ。渦巻きホーンはノコギリ波＋オクターブ上の倍音で厚く、
- * 平型ホーン（安物）は矩形波＋非整数倍の金属的な倍音で薄くチープに鳴らす。
+ * 種類は2つ。渦巻きホーンはノコギリ波＋オクターブ上の倍音で厚く鳴らす。
+ * 平型ホーン（安物の円盤型）は、本物の鳴り方をまねて波形を作る（flatHornWave）:
+ *   電磁石で引かれた振動板が、1周期ごとに鉄心に「カチッ」と当たる。その衝撃で振動板とホーンの円盤が
+ *   高い音（約1.3k・2.4k・3.4k・5.2kHz）で短く鳴り、これが基音の周期で繰り返されて「ビーッ」という
+ *   ざらついた金属的な音になる。安物は当たり方が毎回少しずつ違う（周期と強さのゆらぎ、ときどき二度当たり）ので、
+ *   そのざらつきも入れる。振動板そのものの往復（基音と低い倍音）は弱めに混ぜる
  * ほかの車の音は、その車の場所から聞こえるように立体音響（PannerNode）で鳴らす。聞く位置はカメラ。
  *
  * ブラウザは、画面をクリック・タップするかキーを押すまで音を出させないので、
@@ -56,11 +60,96 @@ export function updateListener(camera: THREE.Camera): void {
   }
 }
 
+/**
+ * 平型ホーンの波形（1回分。ループして鳴らす）。f0 = 基音（Hz）。
+ * 1周期ごとに振動板が当たる衝撃で、いくつかの高い共振（減衰する正弦波）を鳴らし、
+ * 振動板の往復（少し角ばった三角波）を重ねて、最後に少しひずませる。
+ * ループのつなぎ目で音が切れないよう、はみ出した余韻は先頭に回して足す
+ */
+export function flatHornWave(sampleRate: number, f0: number, seconds = 1.2, seed = 1): Float32Array<ArrayBuffer> {
+  let r = seed >>> 0 || 1
+  const rand = () => {
+    r ^= r << 13
+    r ^= r >>> 17
+    r ^= r << 5
+    return (r >>> 0) / 4294967296
+  }
+  const n = Math.round(sampleRate * seconds)
+  const out = new Float32Array(n)
+  // 振動板とホーンの円盤の共振（Hz, 減衰の時定数 s, 強さ）
+  const modes: [number, number, number][] = [
+    [1300, 0.0032, 0.55],
+    [2400, 0.0026, 1.0],
+    [3400, 0.0016, 0.7],
+    [5200, 0.0009, 0.3],
+  ]
+  const ringLen = Math.round(sampleRate * 0.012)
+  const hit = (at: number, amp: number) => {
+    for (const [f, tau, a] of modes) {
+      // 当たるたびに共振の位相・周波数が少しずれる
+      const ff = f * (1 + (rand() - 0.5) * 0.02)
+      const ph = rand() * 0.3
+      for (let i = 0; i < ringLen; i++) {
+        const t = i / sampleRate
+        const v = amp * a * Math.exp(-t / tau) * Math.sin(2 * Math.PI * ff * t + ph)
+        out[(at + i) % n] += v
+      }
+    }
+  }
+  // 周期ごとの衝撃（ゆらぎつき）
+  const period = sampleRate / f0
+  let pos = 0
+  const marks: number[] = []
+  while (pos < n) {
+    const at = Math.round(pos)
+    marks.push(at)
+    const amp = 0.85 + rand() * 0.3
+    hit(at, amp)
+    // 安物のざらつき: ときどき半周期あとに弱く二度当たり
+    if (rand() < 0.18) hit(Math.round(pos + period * (0.45 + rand() * 0.1)), 0.25 + rand() * 0.15)
+    pos += period * (1 + (rand() - 0.5) * 0.012)
+  }
+  // 振動板の往復（衝撃の位置に合わせた、角ばった三角波）。基音と低い倍音を足す
+  for (let k = 0; k < marks.length; k++) {
+    const a = marks[k], b = k + 1 < marks.length ? marks[k + 1] : n
+    const len = b - a
+    for (let i = 0; i < len; i++) {
+      const u = i / len
+      // 0〜0.35 で一気に戻り、残りでゆっくり引かれる
+      const tri = u < 0.35 ? 1 - (u / 0.35) * 2 : -1 + ((u - 0.35) / 0.65) * 2
+      out[(a + i) % n] += 0.42 * Math.max(-0.8, Math.min(0.8, tri * 1.2))
+    }
+  }
+  // 直流を除き、少しひずませて大きさをそろえる
+  let mean = 0
+  for (let i = 0; i < n; i++) mean += out[i]
+  mean /= n
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.tanh((out[i] - mean) * 1.4)
+    peak = Math.max(peak, Math.abs(out[i]))
+  }
+  for (let i = 0; i < n; i++) out[i] /= peak || 1
+  return out
+}
+
+const flatBuffers = new Map<number, AudioBuffer>()
+function flatHornBuffer(c: AudioContext, f0: number): AudioBuffer {
+  let b = flatBuffers.get(f0)
+  if (!b) {
+    const data = flatHornWave(c.sampleRate, f0, 1.2, Math.round(f0 * 7919))
+    b = c.createBuffer(1, data.length, c.sampleRate)
+    b.copyToChannel(data, 0)
+    flatBuffers.set(f0, b)
+  }
+  return b
+}
+
 /** クラクション1つ分（鳴らしている間だけ音の部品を持つ） */
 export class Horn {
   private nodes: {
-    // base = 何音目の倍音か、ratio = 基音に対する倍率
-    oscs: { osc: OscillatorNode; base: number; ratio: number }[]
+    // base = 何音目の倍音か、ratio = 基音に対する倍率。平型は波形のループ（buf = 作ったときの基音）
+    oscs: { osc: OscillatorNode | AudioBufferSourceNode; base: number; ratio: number; buf?: number }[]
     gain: GainNode
     panner: PannerNode | null
   } | null = null
@@ -89,7 +178,10 @@ export class Horn {
     if (this.nodes && ctx) {
       if (sameShape) {
         const t = ctx.currentTime
-        for (const v of this.nodes.oscs) v.osc.frequency.setTargetAtTime(this.freqs[v.base] * v.ratio, t, 0.02)
+        for (const v of this.nodes.oscs) {
+          if (v.osc instanceof OscillatorNode) v.osc.frequency.setTargetAtTime(this.freqs[v.base] * v.ratio, t, 0.02)
+          else v.osc.playbackRate.setTargetAtTime(this.freqs[v.base] / (v.buf ?? this.freqs[v.base]), t, 0.02)
+        }
       } else {
         // 音の数や種類が変わったら作り直す（位置は呼び出し側が次フレームで合わせ直す）
         const p = this.nodes.panner
@@ -113,21 +205,21 @@ export class Horn {
     const gain = ctx.createGain()
     gain.gain.setValueAtTime(0, t)
     // 音の数が多いほど1音あたりを小さくして、全体の音量がそろうようにする。
-    // 平型は少し小さく・立ち上がりを速くして、安っぽい「ビー」という感じにする
-    const level = this.volume * Math.sqrt(2 / this.freqs.length) * (flat ? 0.82 : 1)
-    gain.gain.linearRampToValueAtTime(level, t + (flat ? 0.006 : 0.015))
-    // 渦巻き: 高い音を削ってこもった厚い音。平型: 低い音を削って薄く、高い倍音は残す
+    // 平型は高い音が強く耳につくので少し小さく、立ち上がりは速く（振動板がすぐ当たり始める）
+    const level = this.volume * Math.sqrt(2 / this.freqs.length) * (flat ? 0.62 : 1)
+    gain.gain.linearRampToValueAtTime(level, t + (flat ? 0.01 : 0.015))
+    // 渦巻き: 高い音を削ってこもった厚い音。平型: 波形に音色が入っているので、低すぎる音と高すぎる音だけ削る
     const tone = ctx.createBiquadFilter()
     if (flat) {
-      tone.type = 'highpass'
-      tone.frequency.value = 280
-      tone.Q.value = 0.7
+      tone.type = 'bandpass'
+      tone.frequency.value = 1500
+      tone.Q.value = 0.35
     } else {
       tone.type = 'lowpass'
       tone.frequency.value = 2400
       tone.Q.value = 0.8
     }
-    const oscs: { osc: OscillatorNode; base: number; ratio: number }[] = []
+    const oscs: { osc: OscillatorNode | AudioBufferSourceNode; base: number; ratio: number; buf?: number }[] = []
     const addOsc = (base: number, ratio: number, wave: OscillatorType, amp: number) => {
       const o = ctx!.createOscillator()
       o.type = wave
@@ -146,12 +238,22 @@ export class Horn {
       o.start(t)
       oscs.push({ osc: o, base, ratio })
     }
-    this.freqs.forEach((_, i) => {
+    this.freqs.forEach((f, i) => {
       if (flat) {
-        // 平型: 矩形波（奇数倍音だけの薄い音）＋非整数倍の金属的な倍音を少し
-        addOsc(i, 1, 'square', 0.55)
-        addOsc(i, 2.76, 'sine', 0.1)
-        addOsc(i, 5.4, 'sine', 0.035)
+        // 平型: 本物の鳴り方をまねた波形をループで鳴らす（音ごとにループの始まりをずらして重ならないように）
+        const src = ctx!.createBufferSource()
+        const buf = flatHornBuffer(ctx!, f)
+        src.buffer = buf
+        src.loop = true
+        // 鳴り始めは振動板の振れが小さく、少し高めに速く当たる
+        src.playbackRate.setValueAtTime(1.015, t)
+        src.playbackRate.linearRampToValueAtTime(1, t + 0.05)
+        const g = ctx!.createGain()
+        g.gain.value = 0.8
+        src.connect(g)
+        g.connect(tone)
+        src.start(t, (i * 0.37 + Math.random() * 0.5) % buf.duration)
+        oscs.push({ osc: src, base: i, ratio: 1, buf: f })
       } else {
         // 渦巻き: ノコギリ波（倍音豊か）＋オクターブ上を弱く重ねて厚くする
         addOsc(i, 1, 'sawtooth', 0.62)
