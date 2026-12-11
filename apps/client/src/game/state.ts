@@ -26,6 +26,14 @@ import {
 import { QUALITY, sanitizeQuality, type QualityChoice, type QualityPreset } from './quality.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp } from '../platform.ts'
+import {
+  generateLicenseNumber,
+  isDateString,
+  isLicenseNumber,
+  sanitizePrefecture,
+  toDateString,
+  type Prefecture,
+} from './profile.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
 export const hud = reactive({
@@ -167,6 +175,12 @@ export interface Settings {
   autopilotIgnoreSignals: boolean
   /** 自動運転で信号優先制御を使う（既定オン。近づいた信号をサーバーが青に寄せる） */
   autopilotSignalPriority: boolean
+  /** 初回プレイ日（YYYY-MM-DD）。プロフィールカードの交付日に当たる欄に表示する */
+  firstPlayDate: string
+  /** プロフィールカードの番号（16桁。生成したら変わらない） */
+  licenseNumber: string
+  /** プロフィールカードの公安委員会の都道府県（プレイヤーが選べる） */
+  prefecture: Prefecture
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -182,7 +196,22 @@ function defaultServerUrl(): string {
   return ''
 }
 
+/** 初回プレイ日の推定。保存済み設定がある既存プレイヤーは、違反履歴の最古の日付があればそれを使い、なければ今日にする */
+function estimateFirstPlayDate(): string {
+  try {
+    const saved = JSON.parse(localStorage.getItem('shutoko.violations.v1') ?? 'null')
+    const times = (Array.isArray(saved?.history) ? saved.history : [])
+      .map((e: { at?: unknown }) => e?.at)
+      .filter((at: unknown): at is number => typeof at === 'number' && at > 0)
+    if (times.length > 0) return toDateString(new Date(Math.min(...times)))
+  } catch {
+    // 壊れた保存は無視
+  }
+  return toDateString(new Date())
+}
+
 function load(): Settings {
+  const today = toDateString(new Date())
   const base: Settings = {
     quality: 'mid',
     customQuality: { ...QUALITY.mid },
@@ -214,14 +243,25 @@ function load(): Settings {
     autopilotIgnoreSpeedLimit: false,
     autopilotIgnoreSignals: false,
     autopilotSignalPriority: true,
+    firstPlayDate: today,
+    licenseNumber: generateLicenseNumber(today),
+    prefecture: '東京都',
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
     if (saved) {
       const { weather: _oldWeather, ...rest } = saved
+      // 初回プレイ日・番号・都道府県は後から足した項目。記録がなければ推定・生成して保存し直す
+      const firstPlayDate = isDateString(saved.firstPlayDate) ? saved.firstPlayDate : estimateFirstPlayDate()
+      const licenseNumber = isLicenseNumber(saved.licenseNumber, firstPlayDate)
+        ? saved.licenseNumber
+        : generateLicenseNumber(firstPlayDate)
       return {
         ...base,
         ...rest,
+        firstPlayDate,
+        licenseNumber,
+        prefecture: sanitizePrefecture(saved.prefecture),
         gaugeVisible: saved.gaugeVisible !== false,
         showShortcuts: saved.showShortcuts !== false,
         gaugeDesign: sanitizeGaugeDesignId(saved.gaugeDesign),
@@ -265,6 +305,13 @@ function load(): Settings {
 }
 
 export const settings = reactive<Settings>(load())
+
+// 初回プレイ日と番号は生成した時点で保存しておく（設定を何も変えずに閉じても次回変わらないように）
+try {
+  localStorage.setItem(KEY, JSON.stringify(settings))
+} catch {
+  // 保存できなくても遊べるようにする
+}
 
 watch(
   settings,

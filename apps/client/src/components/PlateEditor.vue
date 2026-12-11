@@ -7,6 +7,7 @@ import {
   CALIPER_COLORS,
   CAR_MODELS,
   fixedWheelMaterial,
+  randomPlateRegion,
   sanitizePlate,
   type FogLamp,
   type Headlight,
@@ -208,7 +209,11 @@ function save() {
       <input type="checkbox" v-model="settings.plate.illuminated" /> 字光式（文字が光る）
     </label>
     <label>地名</label>
-    <input v-model="settings.plate.region" maxlength="4" placeholder="品川" />
+    <div class="region-row">
+      <input v-model="settings.plate.region" maxlength="4" placeholder="品川" />
+      <button type="button" class="btn region-random" @click="settings.plate.region = randomPlateRegion()">ランダム</button>
+    </div>
+    <div class="note">ランダムは全国138の表示地名（ご当地ナンバー含む）から完全ランダムに選びます。</div>
     <label>分類番号</label>
     <input v-model="settings.plate.classNo" maxlength="3" placeholder="300" />
     <label>ひらがな</label>
@@ -224,6 +229,18 @@ function save() {
 </template>
 
 <style scoped>
+.region-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.region-row input {
+  flex: 1;
+  min-width: 0;
+}
+.region-random {
+  white-space: nowrap;
+}
 .aspect {
   display: flex;
   align-items: center;

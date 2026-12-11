@@ -24,6 +24,8 @@ import {
 import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
 import { sanitizeCarOptions, sanitizePlate } from '@shutoko/shared'
 
+/** still: プロフィールカードの顔写真用。回転もドラッグもなしで、明るい背景に静止画として出す */
+const props = defineProps<{ still?: boolean }>()
 const host = ref<HTMLDivElement>()
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
@@ -146,6 +148,7 @@ onMounted(() => {
 
   const dom = renderer.domElement
   dom.style.touchAction = 'pan-y'
+  if (props.still) yaw = -2.25 // 正面やや斜めの固定アングル
   const down = (x: number) => {
     dragging = true
     lastX = x
@@ -171,7 +174,7 @@ onMounted(() => {
     raf = requestAnimationFrame(loop)
     const dt = Math.min(0.05, (now - prev) / 1000)
     prev = now
-    if (!dragging && now - lastTouch > 2500) yaw += dt * 0.35
+    if (!props.still && !dragging && now - lastTouch > 2500) yaw += dt * 0.35
     if (carGroup) carGroup.rotation.y = yaw
     renderer!.render(scene!, camera!)
   }
@@ -185,6 +188,18 @@ onMounted(() => {
     dom.remove()
   })
 })
+
+/**
+ * 今の見た目を PNG の data URL で返す（プロフィールカードの画像化用）。
+ * preserveDrawingBuffer なしでも、描画直後に同期で読み取れば真っ黒にならない。
+ */
+function snapshot(): string | null {
+  if (!renderer || !scene || !camera || !carGroup) return null
+  carGroup.rotation.y = yaw
+  renderer.render(scene, camera)
+  return renderer.domElement.toDataURL('image/png')
+}
+defineExpose({ snapshot })
 
 // 車種・色・装備・ナンバーのどれが変わっても作り直す（軽いので毎回でよい）
 watch(
@@ -200,7 +215,7 @@ watch(
 </script>
 
 <template>
-  <div ref="host" class="car-preview" title="ドラッグで回せます" />
+  <div ref="host" class="car-preview" :class="{ still: props.still }" :title="props.still ? '' : 'ドラッグで回せます'" />
 </template>
 
 <style scoped>
@@ -217,5 +232,15 @@ watch(
 }
 .car-preview:active {
   cursor: grabbing;
+}
+/* プロフィールカードの顔写真用: 免許証の写真のような明るい水色背景で、枠いっぱいに表示 */
+.car-preview.still {
+  height: 100%;
+  min-height: 120px;
+  border-radius: 4px;
+  border: none;
+  background: linear-gradient(180deg, #cfe4f2, #a9c8de);
+  cursor: default;
+  pointer-events: none;
 }
 </style>

@@ -45,6 +45,7 @@ const SHOTS = [
         <span class="links">
           <a href="#features">特徴</a>
           <a href="#howto">遊び方</a>
+          <RouterLink to="/profile">プロフィール</RouterLink>
           <RouterLink to="/violations">違反・事故履歴</RouterLink>
           <RouterLink to="/view">観覧</RouterLink>
           <RouterLink to="/stats">サーバー状況</RouterLink>

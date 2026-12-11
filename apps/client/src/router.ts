@@ -6,6 +6,7 @@
  *   /view      観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷）
  *   /stats     サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *   /violations 違反履歴とランキング
+ *   /profile   運転免許証風のプロフィールカード
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isNativeApp } from './platform.ts'
@@ -34,6 +35,11 @@ export const router = createRouter({
       path: '/stats',
       component: () => import('./pages/StatsPage.vue'),
       meta: { title: 'サーバーの使用状況 — Shutoko Drive' },
+    },
+    {
+      path: '/profile',
+      component: () => import('./pages/ProfilePage.vue'),
+      meta: { title: 'プロフィール — Shutoko Drive' },
     },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
