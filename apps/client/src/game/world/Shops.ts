@@ -5,13 +5,15 @@
  * （tools/plateau/shop-fronts.ts → shops/fronts.json）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
  * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
+ * コンビニ等のチェーン（セブン-イレブン・ファミリーマート・ローソン・まいばすけっと・
+ * ミニストップ）は店名で判定し、看板帯と日よけをチェーン別の外観に差し替える。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  */
 import * as THREE from 'three'
 import type { RoadNetwork } from '@shutoko/shared'
-import { awningTexture, shopSignTexture } from './textures.ts'
+import { awningTexture, chainAwningTexture, chainSignTexture, shopSignTexture, type ShopChain } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 
 interface Shop {
@@ -30,6 +32,24 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
   { w: 6.5, awning: 0x0e7a8a },
   { w: 7, awning: 0x123a6e },
 ]
+
+/**
+ * 店名からチェーンを判定する（表記ゆれ・「○○店」付きも拾う）。
+ * セブン銀行はコンビニではないので、セブン-イレブン表記だけを対象にする。
+ * ローソンストア100（緑）とナチュラルローソン（茶色）は通常ローソンと別デザインなので、
+ * 通常ローソンより先に判定する。
+ */
+export function chainOf(name: string): ShopChain | null {
+  const n = name.replace(/[\s　]/g, '')
+  if (/セブン[-ー]?イレブン/.test(n)) return 'seven'
+  if (n.includes('ファミリーマート') || /familymart/i.test(n)) return 'family'
+  if (n.includes('ナチュラルローソン') || /naturallawson/i.test(n)) return 'natural-lawson'
+  if (n.includes('ローソンストア100') || /lawsonstore100/i.test(n) || /100円lawson/i.test(n)) return 'lawson100'
+  if (n.includes('ローソン') || /lawson/i.test(n)) return 'lawson'
+  if (n.includes('まいばすけっと')) return 'maibasket'
+  if (n.includes('ミニストップ')) return 'ministop'
+  return null
+}
 
 const TILE = 400
 
@@ -104,7 +124,7 @@ export class Shops {
 
     // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
     type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
-    const byTileKind = new Map<string, { tx: number; tz: number; k: number; list: Place[] }>()
+    const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
     shops.forEach((shop, si) => {
       const f = fronts[si]
       const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
@@ -129,9 +149,10 @@ export class Shops {
       const y = terrain?.sample(x, z) ?? 0
       const tx = Math.floor(x / TILE)
       const tz = Math.floor(z / TILE)
-      const key = `${tx}_${tz}_${shop.k}`
+      const chain = chainOf(shop.name)
+      const key = `${tx}_${tz}_${chain ?? shop.k}`
       let entry = byTileKind.get(key)
-      if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, list: [] }))
+      if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, chain, list: [] }))
       entry.list.push({ x, y, z, ox, oz, w })
     })
 
@@ -155,9 +176,9 @@ export class Shops {
     const scl = new THREE.Vector3()
     const tileGroups = new Map<string, THREE.Group>()
     // 看板・日よけのマテリアルは種類ごとに1つを共有する（タイルごとに作らない）
-    const signMats = new Map<number, THREE.MeshStandardMaterial>()
-    const awningMats = new Map<number, THREE.MeshStandardMaterial>()
-    for (const { tx, tz, k, list } of byTileKind.values()) {
+    const signMats = new Map<string, THREE.MeshStandardMaterial>()
+    const awningMats = new Map<string, THREE.MeshStandardMaterial>()
+    for (const { tx, tz, k, chain, list } of byTileKind.values()) {
       const tileKey = `${tx}_${tz}`
       let tileGroup = tileGroups.get(tileKey)
       if (!tileGroup) {
@@ -166,9 +187,10 @@ export class Shops {
         this.group.add(tileGroup)
         this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group: tileGroup })
       }
-      let signMat = signMats.get(k)
+      const matKey = chain ?? String(k)
+      let signMat = signMats.get(matKey)
       if (!signMat) {
-        const tex = shopSignTexture(k, '')
+        const tex = chain ? chainSignTexture(chain) : shopSignTexture(k, '')
         signMat = new THREE.MeshStandardMaterial({
           map: tex,
           roughness: 0.6,
@@ -177,12 +199,15 @@ export class Shops {
           emissiveIntensity: 0.35,
           side: THREE.DoubleSide,
         })
-        signMats.set(k, signMat)
+        signMats.set(matKey, signMat)
       }
-      let awningMat = awningMats.get(k)
+      let awningMat = awningMats.get(matKey)
       if (!awningMat) {
-        awningMat = new THREE.MeshStandardMaterial({ map: awningTexture(k), roughness: 0.85 })
-        awningMats.set(k, awningMat)
+        awningMat = new THREE.MeshStandardMaterial({
+          map: chain ? chainAwningTexture(chain) : awningTexture(k),
+          roughness: 0.85,
+        })
+        awningMats.set(matKey, awningMat)
       }
       const signs = new THREE.InstancedMesh(signGeo, signMat, list.length)
       const awnings = new THREE.InstancedMesh(awningGeo, awningMat, list.length)

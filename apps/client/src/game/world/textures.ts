@@ -1167,6 +1167,151 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
   return t
 }
 
+/** コンビニ等のチェーン別外観（実写を貼らず、帯と文字で手続き生成する） */
+export type ShopChain = 'seven' | 'family' | 'lawson' | 'lawson100' | 'natural-lawson' | 'maibasket' | 'ministop'
+
+const chainSignCache = new Map<ShopChain, THREE.CanvasTexture>()
+const chainAwningCache = new Map<ShopChain, THREE.CanvasTexture>()
+
+/**
+ * チェーンの看板帯。店先の幅は店ごとに違う（中央値5.5m・高さ1.15m）ので、
+ * ロゴは中央（セブンは左寄り）に置き、左右は帯を伸ばして幅の違いを吸収する。
+ */
+export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
+  let t = chainSignCache.get(chain)
+  if (t) return t
+  const W = 1024
+  const H = 192
+  const [c, ctx] = canvas(W, H)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const band = (color: string, y: number, h: number, x0 = 0, x1 = W) => {
+    ctx.fillStyle = color
+    ctx.fillRect(x0, y, x1 - x0, h)
+  }
+  if (chain === 'family') {
+    // 白地、上に緑の太帯＋細線、下に青い細線、中央に青い文字
+    band('#f7f7f5', 0, H)
+    band('#009944', 0, 40)
+    band('#009944', 52, 8)
+    band('#00a0e9', H - 18, 10)
+    ctx.fillStyle = '#009fe3'
+    ctx.font = 'bold 76px sans-serif'
+    ctx.fillText('FamilyMart', W / 2, 118)
+  } else if (chain === 'seven') {
+    // 白地に橙・緑・赤の3本ストライプ、左寄りの白抜きにロゴ
+    band('#f7f7f5', 0, H)
+    band('#f39800', 26, 34)
+    band('#009944', 79, 34)
+    band('#e60012', 132, 34)
+    band('#f7f7f5', 0, H, 170, 330)
+    ctx.fillStyle = '#f39800'
+    ctx.font = 'bold italic 104px sans-serif'
+    ctx.fillText('7', 250, 74)
+    ctx.fillStyle = '#e60012'
+    ctx.fillRect(238, 118, 24, 44)
+    ctx.fillStyle = '#009944'
+    ctx.font = 'bold 30px sans-serif'
+    ctx.fillText('ELEVEN', 250, 104)
+  } else if (chain === 'lawson') {
+    // 白地に青い太帯（左右）、中央に青い文字、下にピンクの細線
+    band('#f7f7f5', 0, H)
+    band('#0068b7', 58, 62, 0, 250)
+    band('#0068b7', 58, 62, W - 250, W)
+    band('#f2a7c3', H - 22, 8)
+    ctx.fillStyle = '#0068b7'
+    ctx.font = 'bold 84px sans-serif'
+    ctx.fillText('LAWSON', W / 2, 92)
+  } else if (chain === 'lawson100') {
+    // ローソンストア100: 白地に緑の太帯（左右）、緑の文字で100を大きく
+    band('#f7f7f5', 0, H)
+    band('#009944', 58, 62, 0, 110)
+    band('#009944', 58, 62, W - 110, W)
+    band('#f2a7c3', H - 22, 8)
+    ctx.fillStyle = '#009944'
+    ctx.font = 'bold 52px sans-serif'
+    const head = 'LAWSON STORE '
+    const headW = ctx.measureText(head).width
+    ctx.font = 'bold 96px sans-serif'
+    const numW = ctx.measureText('100').width
+    const x0 = W / 2 - (headW + numW) / 2
+    ctx.textAlign = 'left'
+    ctx.font = 'bold 52px sans-serif'
+    ctx.fillText(head, x0, 96)
+    ctx.font = 'bold 96px sans-serif'
+    ctx.fillText('100', x0 + headW, 92)
+    ctx.textAlign = 'center'
+  } else if (chain === 'natural-lawson') {
+    // ナチュラルローソン: 生成り地に茶色の帯と文字、落ち着いた色調
+    band('#f5efe2', 0, H)
+    band('#7a5230', 64, 50, 0, 190)
+    band('#7a5230', 64, 50, W - 190, W)
+    band('#c9a876', H - 24, 8)
+    ctx.fillStyle = '#6b4423'
+    ctx.font = 'bold 58px sans-serif'
+    ctx.fillText('NATURAL LAWSON', W / 2, 92)
+  } else if (chain === 'maibasket') {
+    // 赤い大きな文字、左右に緑・白・赤の小さな3色帯（日よけは緑）
+    band('#f4f4f2', 0, H)
+    for (const x0 of [40, W - 190]) {
+      band('#009944', 72, 14, x0, x0 + 150)
+      band('#ffffff', 86, 14, x0, x0 + 150)
+      band('#e60012', 100, 14, x0, x0 + 150)
+    }
+    ctx.fillStyle = '#e60012'
+    ctx.font = 'bold 96px sans-serif'
+    ctx.fillText('まいばすけっと', W / 2, 98)
+  } else {
+    // ミニストップ: 黄色地に青と赤の帯、中央に家の枠付きの青い文字
+    band('#ffe600', 0, H)
+    band('#0068b7', 34, 38)
+    band('#e60012', 122, 38)
+    band('#ffe600', 0, H, 292, W - 292)
+    ctx.strokeStyle = '#0068b7'
+    ctx.lineWidth = 9
+    ctx.beginPath()
+    ctx.moveTo(330, 78)
+    ctx.lineTo(W / 2, 22)
+    ctx.lineTo(W - 330, 78)
+    ctx.stroke()
+    ctx.fillStyle = '#0068b7'
+    ctx.font = 'bold 72px sans-serif'
+    ctx.fillText('MINI STOP', W / 2, 122)
+  }
+  t = finish(c, false)
+  chainSignCache.set(chain, t)
+  return t
+}
+
+/** チェーンの日よけ色（まいばすけっとは緑のオーニングが特徴） */
+export function chainAwningTexture(chain: ShopChain): THREE.CanvasTexture {
+  let t = chainAwningCache.get(chain)
+  if (t) return t
+  const cols: Record<ShopChain, [string, string]> = {
+    seven: ['#e8e8e4', '#d8d8d2'],
+    family: ['#009944', '#e8f2ec'],
+    lawson: ['#0068b7', '#dbe7f5'],
+    lawson100: ['#009944', '#e2f2e6'],
+    'natural-lawson': ['#7a5230', '#e8dcc4'],
+    maibasket: ['#00a08a', '#00907c'],
+    ministop: ['#ffe600', '#f2d800'],
+  }
+  const [a, b] = cols[chain]
+  const [c, ctx] = canvas(128, 128)
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = i % 2 ? a : b
+    ctx.fillRect((i * 128) / 8, 0, 128 / 8, 128)
+  }
+  const rnd = seededRng(`chain-awning${chain}`)
+  for (let i = 0; i < 500; i++) {
+    ctx.fillStyle = `rgba(60,56,48,${0.05 + rnd() * 0.1})`
+    ctx.fillRect(rnd() * 128, rnd() * 128, 1 + rnd() * 3, 1 + rnd() * 3)
+  }
+  t = finish(c)
+  chainAwningCache.set(chain, t)
+  return t
+}
+
 /**
  * 横断歩道の縞（横 u = 横の位置 ÷ 0.9m で1周期。u が整数の所を中心に 0.45m の白、間は透明）。
  * 縞が道路の中心から左右対称になるので、両側から描いても（道路の途中の横断歩道）つながる
