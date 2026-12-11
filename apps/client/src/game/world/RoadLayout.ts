@@ -474,6 +474,116 @@ export class RoadLayout {
         if (Number.isNaN(a) && Number.isNaN(b) && n > 2) arr[i] = NaN
       }
     }
+    // 壁の区間が、他の道路の車線を横切っている所は消す。
+    // 頂点だけの判定では、両端が相手の路面の外にあって区間の途中だけが車線を横切る壁を取りこぼす
+    // （例: 都心環状線外回り汐留付近で、掘割に架かる新尾張橋の欄干が本線と同じ高さで
+    //  全車線を横切り、通れなくなっていた。高さ推定が外れて上下が同じ高さになった立体交差や、
+    //  JCTで相手の車線に刺さる壁も同じ）。並んで走る道路の中央分離帯の壁は角度が小さいので残る
+    for (const arr of [L.wallL, L.wallR]) {
+      for (let i = 0; i + 1 < n; i++) {
+        if (Number.isNaN(arr[i]) || Number.isNaN(arr[i + 1])) continue
+        const ax = e.xs[i] + rx[i] * arr[i], az = e.zs[i] + rz[i] * arr[i]
+        const bx = e.xs[i + 1] + rx[i + 1] * arr[i + 1], bz = e.zs[i + 1] + rz[i + 1] * arr[i + 1]
+        if (!this.wallCrossesRoad(e, ax, az, e.ys[i], bx, bz, e.ys[i + 1])) continue
+        // 区間を消すにはどちらかの端を消すしかないので、隣の区間への影響が小さい方を消す
+        const killLeft = i === 0 || Number.isNaN(arr[i - 1]) ? 0 : 1
+        const killRight = i + 2 >= n || Number.isNaN(arr[i + 2]) ? 0 : 1
+        arr[killLeft <= killRight ? i : i + 1] = NaN
+      }
+    }
     return L
   }
+
+  /**
+   * 壁の区間 (ax, az)-(bx, bz) が、他の道路の車線（首都高は車線の範囲、一般道は路面の幅）を
+   * 大きい角度（25度以上）で横切っていて、高さも近い（2m以内 = 当たり判定が効く範囲）か。
+   */
+  private wallCrossesRoad(e: Edge, ax: number, az: number, ay: number, bx: number, bz: number, by: number): boolean {
+    let wx = bx - ax, wz = bz - az
+    const wl = Math.hypot(wx, wz)
+    if (wl < 0.5) return false
+    wx /= wl; wz /= wl
+    const seen = new Set<number>()
+    const x0 = Math.floor(Math.min(ax, bx) / CELL), x1 = Math.floor(Math.max(ax, bx) / CELL)
+    const z0 = Math.floor(Math.min(az, bz) / CELL), z1 = Math.floor(Math.max(az, bz) / CELL)
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const list = this.cells.get(this.key(cx, cz))
+        if (!list) continue
+        for (let k = 0; k < list.length; k += 2) {
+          const ei = list[k], j = list[k + 1]
+          const f = this.net.edges[ei]
+          if (f === e) continue
+          const seenKey = ei * 100000 + j
+          if (seen.has(seenKey)) continue
+          seen.add(seenKey)
+          // 高さが離れていれば横切っていても当たらない
+          const fy0 = Math.min(f.ys[j], f.ys[j + 1]), fy1 = Math.max(f.ys[j], f.ys[j + 1])
+          if (fy1 < Math.min(ay, by) - 2 || fy0 > Math.max(ay, by) + 2) continue
+          let dx = f.xs[j + 1] - f.xs[j], dz = f.zs[j + 1] - f.zs[j]
+          const dl = Math.hypot(dx, dz)
+          if (dl < 1e-6) continue
+          dx /= dl; dz /= dl
+          // 並んで走る道路（中央分離帯など）の壁は消さない
+          if (Math.abs(dx * wz - dz * wx) < 0.4226) continue // sin 25度
+          const lh = f.kind === 'motorway' ? laneHalf(f) : f.width / 2
+          const fx = -dz, fz = dx
+          const quad: [number, number][] = [
+            [f.xs[j] - fx * lh, f.zs[j] - fz * lh],
+            [f.xs[j] + fx * lh, f.zs[j] + fz * lh],
+            [f.xs[j + 1] + fx * lh, f.zs[j + 1] + fz * lh],
+            [f.xs[j + 1] - fx * lh, f.zs[j + 1] - fz * lh],
+          ]
+          // 壁の区間と車線の帯（四角形）が交わるか。交わる所の壁区間上の位置 t を求める
+          let t: number | null = null
+          if (inQuad(quad, ax, az)) t = 0
+          else if (inQuad(quad, bx, bz)) t = 1
+          else {
+            for (let m = 0; m < 4; m++) {
+              const [cx2, cz2] = quad[m]
+              const [dx2, dz2] = quad[(m + 1) % 4]
+              const hit = segSegParam(ax, az, bx, bz, cx2, cz2, dx2, dz2)
+              if (hit !== null) { t = hit; break }
+            }
+          }
+          if (t === null) continue
+          const px = ax + (bx - ax) * t, pz = az + (bz - az) * t
+          const wy = ay + (by - ay) * t
+          const u = Math.max(0, Math.min(1, ((px - f.xs[j]) * dx + (pz - f.zs[j]) * dz) / dl))
+          const ry = f.ys[j] + (f.ys[j + 1] - f.ys[j]) * u
+          if (Math.abs(wy - ry) <= 2) return true
+        }
+      }
+    }
+    return false
+  }
+}
+
+/** 点が四角形（頂点は周回順）の中にあるか */
+function inQuad(quad: [number, number][], x: number, z: number): boolean {
+  let sign = 0
+  for (let i = 0; i < 4; i++) {
+    const [ax, az] = quad[i]
+    const [bx, bz] = quad[(i + 1) % 4]
+    const c = (bx - ax) * (z - az) - (bz - az) * (x - ax)
+    if (Math.abs(c) < 1e-9) continue
+    const s = Math.sign(c)
+    if (sign !== 0 && s !== sign) return false
+    sign = s
+  }
+  return true
+}
+
+/** 区間どうしが交われば、1本目の区間上の位置（0〜1）を返す */
+function segSegParam(
+  ax: number, az: number, bx: number, bz: number,
+  cx: number, cz: number, dx: number, dz: number,
+): number | null {
+  const rx = bx - ax, rz = bz - az
+  const sx = dx - cx, sz = dz - cz
+  const den = rx * sz - rz * sx
+  if (Math.abs(den) < 1e-9) return null
+  const t = ((cx - ax) * sz - (cz - az) * sx) / den
+  const u = ((cx - ax) * rz - (cz - az) * rx) / den
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : null
 }

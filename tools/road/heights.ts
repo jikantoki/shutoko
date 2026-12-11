@@ -577,7 +577,10 @@ export function solveHeights(
           const lowerBelow =
             L.e.tunnel || infos[L.ei].layer < 0 || (L.e.kind === 'motorway' && infos[L.ei].rel.some((r) => r < -1.5))
           const raiseUpper = U.s && !U.e.tunnel && !(lowerBelow && U.e.kind !== 'motorway')
-          if (!raiseUpper && !(L.s && (L.e.tunnel || infos[L.ei].layer < 0))) continue
+          // 下を下げる側でも条件は残す。掘割の首都高（layer は 0 でも目安が地面より下）に
+          // 一般道の橋が架かる所で、ここで条件ごと捨てると上下が同じ高さになって壁で通れなくなる
+          // （都心環状線外回り汐留付近の新尾張橋がこれだった）
+          if (!raiseUpper && !(L.s && lowerBelow)) continue
           let gap = L.e.tunnel ? 7 : U.e.kind === 'motorway' && L.e.kind === 'motorway' ? 6.5 : 6
           if (L.e.tunnel) {
             // トンネルの出入口のすぐそばは浅くてよい（出入口から 60m で 7m の深さ）
