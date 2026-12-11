@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 音の設定（エンジン音の大きさと今の車のエンジン、風の音の大きさ、クラクションの種類・重ね合わせの数・各音の高さ。試聴つき） */
+/** 音の設定（エンジン音の大きさと今の車のエンジン、風の音・雨の音の大きさ、クラクションの種類・重ね合わせの数・各音の高さ。試聴つき） */
 import { settings } from '../game/state.ts'
 import { previewHorn } from '../game/audio.ts'
 import { computed } from 'vue'
@@ -30,6 +30,10 @@ function preview(): void {
   <label>風の音・風切り音の大きさ（{{ Math.round(settings.windVolume * 100) }}%。0 で消す）</label>
   <input v-model.number="settings.windVolume" type="range" min="0" max="1" step="0.05" />
   <div class="note">時速30km以下では風の音、それより速いと{{ CAR_LABEL }}の風切り音（{{ windProfile.name }}）が鳴ります。</div>
+
+  <label>雨の音の大きさ（{{ Math.round(settings.rainVolume * 100) }}%。0 で消す）</label>
+  <input v-model.number="settings.rainVolume" type="range" min="0" max="1" step="0.05" />
+  <div class="note">天気が雨のときに鳴ります（屋根やガラスに当たる雨粒、濡れた路面の跳ね上げは雨が止んでも路面が乾くまで）。</div>
 
   <label>クラクションの種類</label>
   <select v-model="settings.hornType">

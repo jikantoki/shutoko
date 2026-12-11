@@ -58,6 +58,9 @@ export const WIND_PROFILES: Record<CarModel, WindProfile> = {
   bike: { gain: 1.8, hiss: 1000, rumble: 1.6, buffet: 1, whistleHz: 0, whistle: 0, name: 'バイク（ヘルメットに当たる風）' },
 }
 
+/** 風切り音（時速30km以上）の大きさ。風の音（時速30km以下）はそのまま */
+const DRIVE_LEVEL = 0.3
+
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
@@ -148,7 +151,8 @@ export function createWindGraph(c: BaseAudioContext, dest: AudioNode) {
       // ---- 風切り音（走っているとき） ----
       const fast = smooth(25, 35, kmh)
       const vrel = Math.max(0, kmh + head * 3.6)
-      const drive = Math.min(2.2, Math.pow(vrel / 100, 2.2)) * fast * p.gain
+      // 走っているときの風切り音は控えめに（以前の30%の大きさ）
+      const drive = Math.min(2.2, Math.pow(vrel / 100, 2.2)) * fast * p.gain * DRIVE_LEVEL
       const crossK = Math.min(1, Math.abs(cross) / 10)
       // 低い「ゴー」
       const rumbleAmp = amb * 0.9 + drive * p.rumble * 0.55

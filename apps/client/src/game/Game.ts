@@ -38,6 +38,7 @@ import {
 import { recordAccident, recordViolation } from './violations.ts'
 import { EngineSound, Horn, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
+import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
@@ -599,6 +600,7 @@ export class Game {
   private windDir = 0
   private windGust = 0
   private windSound = new WindSound()
+  private rainSound = new RainSound()
   private mobHorn = new Horn(true, 0.42)
   private blockTime = 0
   private lastBlockCheck = 0
@@ -1058,6 +1060,8 @@ export class Game {
       const cross = wx * -fz + wz * fx
       this.windSound.update(this.player.speed * 3.6, this.windGust, head, cross, settings.carModel, settings.windVolume, dt)
       this.weatherFx.setWind(wx, wz)
+      // 雨の音（雨の降り方・路面の濡れは前のフレームの値。トンネルの中ではほぼ聞こえない）
+      this.rainSound.update(this.rainBlend, this.wetBlend, this.player.speed * 3.6, this.windGust, this.tunnelBlend, settings.carModel, settings.rainVolume)
     }
 
     const p = this.player.position
@@ -1349,6 +1353,7 @@ export class Game {
     this.mobHorn.stop()
     this.engineSound.stop()
     this.windSound.stop()
+    this.rainSound.stop()
     this.savePosition()
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)

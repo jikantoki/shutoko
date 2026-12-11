@@ -131,6 +131,8 @@ export interface Settings {
   engineVolume: number
   /** 風の音・風切り音の大きさ（0〜1。0 で消す） */
   windVolume: number
+  /** 雨の音の大きさ（0〜1。0 で消す） */
+  rainVolume: number
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -168,6 +170,7 @@ function load(): Settings {
     hornFreqs: [400, 500, 600],
     engineVolume: 0.6,
     windVolume: 0.6,
+    rainVolume: 0.6,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -192,6 +195,7 @@ function load(): Settings {
         })(),
         engineVolume:
           typeof saved.engineVolume === 'number' && saved.engineVolume >= 0 && saved.engineVolume <= 1 ? saved.engineVolume : base.engineVolume,
+        rainVolume: typeof saved.rainVolume === 'number' && saved.rainVolume >= 0 && saved.rainVolume <= 1 ? saved.rainVolume : base.rainVolume,
         windVolume: typeof saved.windVolume === 'number' && saved.windVolume >= 0 && saved.windVolume <= 1 ? saved.windVolume : base.windVolume,
       }
     }
