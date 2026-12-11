@@ -24,7 +24,8 @@
     "data:terrain": "python3 tools/terrain/extract_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/water/water.json",
     "data:stations": "python3 tools/osm/extract_stations.py apps/client/public/data/rail/stations.json",
     "data:landuse": "python3 tools/osm/extract_landuse.py apps/client/public/data/landuse/landuse.json",
-    "data:shops": "python3 tools/osm/extract_shops.py apps/client/public/data/shops/shops.json",
+    "data:shops": "python3 tools/osm/extract_shops.py apps/client/public/data/shops/shops.json && npm run data:shop-fronts",
+    "data:shop-fronts": "node tools/plateau/shop-fronts.ts apps/client/public/data/shops/shops.json apps/client/public/data/bldg apps/client/public/data/road/network.json apps/client/public/data/shops/fronts.json",
     "data:building-types": "python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json"
   },
   "engines": {

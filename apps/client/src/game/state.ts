@@ -33,6 +33,8 @@ export const hud = reactive({
   loadingProgress: 0,
   speedKmh: 0,
   gear: 'D',
+  /** エンジンの回転数（rpm） */
+  rpm: 0,
   limit: 0,
   roadName: '',
   overSpeed: false,
@@ -121,8 +123,10 @@ export interface Settings {
   hornType: HornType
   /** クラクションの重ね合わせの数（1〜3） */
   hornCount: number
-  /** クラクションの音の高さ（Hz。300〜1200 の100刻み。3つ分を持ち、hornCount の数だけ使う） */
+  /** クラクションの音の高さ（Hz。300〜1000 の50刻み。3つ分を持ち、hornCount の数だけ使う） */
   hornFreqs: number[]
+  /** エンジン音の大きさ（0〜1。0 で鳴らさない） */
+  engineVolume: number
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -158,6 +162,7 @@ function load(): Settings {
     hornType: 'spiral',
     hornCount: 2,
     hornFreqs: [400, 500, 600],
+    engineVolume: 0.6,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -180,6 +185,8 @@ function load(): Settings {
           const f = sanitizeHornFreqs(saved.hornFreqs) ?? []
           return [f[0] ?? 400, f[1] ?? 500, f[2] ?? 600]
         })(),
+        engineVolume:
+          typeof saved.engineVolume === 'number' && saved.engineVolume >= 0 && saved.engineVolume <= 1 ? saved.engineVolume : base.engineVolume,
       }
     }
   } catch {

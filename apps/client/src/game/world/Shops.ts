@@ -1,7 +1,9 @@
 /**
  * 店の場所に、店っぽい見た目（看板・日よけ・ガラスの店先）を置く。
  * 場所と種類は tools/osm/extract_shops.py が OpenStreetMap から作った shops.json。
- * 看板は一番近い道路の方を向き、道路に少し寄せて置く（建物の中に埋まらないように）。
+ * 店先は、建物の道路側の壁に沿わせて置く。壁の位置と向き・店先の幅はデータ作成時に PLATEAU の建物の足元から決めてある
+ * （tools/plateau/shop-fronts.ts → shops/fronts.json）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
+ * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
@@ -31,6 +33,9 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
 
 const TILE = 400
 
+/** 壁に沿わせた店先の位置（x, z）・外向き（ox, oz）・幅（tools/plateau/shop-fronts.ts） */
+type Front = [number, number, number, number, number]
+
 /**
  * 部品ごとの表示距離の上限（m）。update の radius より小さい方までしか出さない。
  * 入口の段差やガラスは遠くでは見分けがつかず、発光する看板だけ遠くまで残す。
@@ -57,7 +62,7 @@ export class Shops {
     }
   }
 
-  private constructor(shops: Shop[], net: RoadNetwork, terrain: Terrain | null) {
+  private constructor(shops: Shop[], fronts: (Front | null)[], net: RoadNetwork, terrain: Terrain | null) {
     // 道路の点を格子に入れて、一番近い道路の向きを探せるようにする
     const cell = 60
     const grid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
@@ -97,27 +102,38 @@ export class Shops {
       return best
     }
 
-    type Place = { x: number; y: number; z: number; yaw: number }
+    // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
+    type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; list: Place[] }>()
-    for (const shop of shops) {
-      const road = nearestRoad(shop.x, shop.z)
-      if (!road) continue
-      const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
-      if (dist > 70) continue
-      // 道路の方へ少し寄せる（店先が道路から見えるように）
-      const t = dist > 6 ? 0.45 : 0
-      const x = shop.x + (road.x - shop.x) * t
-      const z = shop.z + (road.z - shop.z) * t
-      // 看板の向き: 道路の方向と平行（店先は道路に面する）
-      const yaw = Math.atan2(-road.dz, road.dx)
+    shops.forEach((shop, si) => {
+      const f = fronts[si]
+      const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
+      let x: number, z: number, ox: number, oz: number, w: number
+      if (f) {
+        // 建物の道路側の壁（壁からわずかに外）
+        ;[x, z, ox, oz, w] = f
+        x += ox * 0.04
+        z += oz * 0.04
+      } else {
+        // 合う壁がない: 店の点で、一番近い道路の方を向ける
+        const road = nearestRoad(shop.x, shop.z)
+        if (!road) return
+        const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
+        if (dist > 70 || dist < 0.5) return
+        x = shop.x
+        z = shop.z
+        ox = (road.x - x) / dist
+        oz = (road.z - z) / dist
+        w = style.w
+      }
       const y = terrain?.sample(x, z) ?? 0
       const tx = Math.floor(x / TILE)
       const tz = Math.floor(z / TILE)
       const key = `${tx}_${tz}_${shop.k}`
       let entry = byTileKind.get(key)
       if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, list: [] }))
-      entry.list.push({ x, y, z, yaw })
-    }
+      entry.list.push({ x, y, z, ox, oz, w })
+    })
 
     const signGeo = new THREE.PlaneGeometry(1, 1)
     const awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
@@ -142,7 +158,6 @@ export class Shops {
     const signMats = new Map<number, THREE.MeshStandardMaterial>()
     const awningMats = new Map<number, THREE.MeshStandardMaterial>()
     for (const { tx, tz, k, list } of byTileKind.values()) {
-      const style = SHOP_STYLE[k] ?? SHOP_STYLE[3]
       const tileKey = `${tx}_${tz}`
       let tileGroup = tileGroups.get(tileKey)
       if (!tileGroup) {
@@ -175,38 +190,42 @@ export class Shops {
       // 袖看板（店先の端に立つ縦看板）と入口の段差
       const blades = new THREE.InstancedMesh(bladeGeo, signMat, list.length)
       const steps = new THREE.InstancedMesh(stepGeo, stepMat, list.length)
+      const ax = new THREE.Vector3(), ay = new THREE.Vector3(0, 1, 0), az = new THREE.Vector3()
+      const basis = new THREE.Matrix4()
+      const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.42)
+      const qTilt = new THREE.Quaternion()
       list.forEach((s, i) => {
-        // 看板（高さ3.1m、幅は種類ごと）
-        eul.set(0, -s.yaw + Math.PI / 2, 0)
-        q.setFromEuler(eul)
-        pos.set(s.x, s.y + 3.1, s.z)
-        scl.set(style.w, 1.15, 1)
+        // 向き: ローカル z = 壁の外向き（道路の方）、x = 壁に沿う向き
+        az.set(s.ox, 0, s.oz)
+        ax.set(s.oz, 0, -s.ox)
+        basis.makeBasis(ax, ay, az)
+        q.setFromRotationMatrix(basis)
+        const at = (out: number, up: number, along = 0) =>
+          pos.set(s.x + s.ox * out + ax.x * along, s.y + up, s.z + s.oz * out + ax.z * along)
+        // 看板（高さ3.1m、壁から 0.08m）
+        at(0.08, 3.1)
+        scl.set(s.w, 1.15, 1)
         m.compose(pos, q, scl)
         signs.setMatrixAt(i, m)
-        // 日よけ（看板の下、少し傾ける）
-        eul.set(0.42, -s.yaw + Math.PI / 2, 0, 'YXZ')
-        q.setFromEuler(eul)
-        pos.set(s.x, s.y + 2.45, s.z)
-        scl.set(style.w * 0.96, 1, 1.5)
-        m.compose(pos, q, scl)
+        // 日よけ（看板の下。壁から外へ 1.5m、先が下がるように傾ける）
+        qTilt.copy(q).multiply(tilt)
+        at(0.72, 2.3)
+        scl.set(s.w * 0.96, 1, 1.5)
+        m.compose(pos, qTilt, scl)
         awnings.setMatrixAt(i, m)
-        // ガラスの店先
-        eul.set(0, -s.yaw + Math.PI / 2, 0)
-        q.setFromEuler(eul)
-        pos.set(s.x, s.y + 1.15, s.z)
-        scl.set(style.w * 0.94, 2.3, 1)
+        // ガラスの店先（壁にほぼ密着）
+        at(0.03, 1.15)
+        scl.set(s.w * 0.94, 2.3, 1)
         m.compose(pos, q, scl)
         glasses.setMatrixAt(i, m)
-        // 袖看板（看板の幅方向の端。道路を走る車から見える）
-        const alongX = Math.sin(s.yaw)
-        const alongZ = -Math.cos(s.yaw)
-        pos.set(s.x + alongX * (style.w / 2 + 0.25), s.y + 3.3, s.z + alongZ * (style.w / 2 + 0.25))
-        scl.set(0.85, 1.7, 0.16)
+        // 袖看板（店先の端で、壁から直角に突き出す。道路を走る車から見える）
+        at(0.55, 3.3, s.w / 2 + 0.1)
+        scl.set(0.16, 1.7, 0.85)
         m.compose(pos, q, scl)
         blades.setMatrixAt(i, m)
-        // 入口の段差・マット
-        pos.set(s.x, s.y + 0.06, s.z)
-        scl.set(style.w * 0.7, 0.12, 1.1)
+        // 入口の段差・マット（壁の前）
+        at(0.55, 0.06)
+        scl.set(s.w * 0.7, 0.12, 1.1)
         m.compose(pos, q, scl)
         steps.setMatrixAt(i, m)
       })
@@ -231,7 +250,18 @@ export class Shops {
       const r = await fetch(url)
       if (!r.ok) return null
       const data = (await r.json()) as { shops: Shop[] }
-      return new Shops(data.shops, net, terrain)
+      // 壁に沿わせる位置（同じフォルダの fronts.json。なければ店の点に置く）
+      let fronts: (Front | null)[] = []
+      try {
+        const fr = await fetch(url.replace(/shops\.json$/, 'fronts.json'))
+        if (fr.ok) {
+          const fd = (await fr.json()) as { fronts: (Front | null)[] }
+          if (fd.fronts.length === data.shops.length) fronts = fd.fronts
+        }
+      } catch {
+        // なくても店は出す
+      }
+      return new Shops(data.shops, fronts, net, terrain)
     } catch {
       return null
     }

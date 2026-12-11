@@ -33,7 +33,8 @@ import {
   type LoadingStage,
 } from './loadingProgress.ts'
 import { recordAccident, recordViolation } from './violations.ts'
-import { Horn, updateListener } from './audio.ts'
+import { EngineSound, Horn, updateListener } from './audio.ts'
+import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
@@ -585,6 +586,10 @@ export class Game {
 
   // ---- 後ろの車を止めているとき、後ろの車がクラクションを鳴らす ----
   private myHorn = new Horn(false)
+  /** 自分の車のエンジン（疑似AT）とエンジン音 */
+  private gearbox = new Gearbox(ENGINES.sedan)
+  private engineModel = ''
+  private engineSound = new EngineSound()
   private mobHorn = new Horn(true, 0.42)
   private blockTime = 0
   private lastBlockCheck = 0
@@ -1016,6 +1021,15 @@ export class Game {
       if (input.horn) this.myHorn.start()
       else this.myHorn.stop()
     }
+    // エンジン（疑似ATの段と回転数）とエンジン音。車種が変わったらエンジンも替える
+    if (this.engineModel !== settings.carModel) {
+      this.engineModel = settings.carModel
+      const spec = ENGINES[settings.carModel] ?? ENGINES.sedan
+      this.gearbox = new Gearbox(spec)
+      this.engineSound.setSpec(spec)
+    }
+    this.gearbox.update(dt, this.player.speed, input.throttle)
+    this.engineSound.update(this.gearbox.rpm, input.throttle, this.gearbox.shiftDip, settings.engineVolume)
 
     const p = this.player.position
     // 現在地と向きを保存（1秒ごと。再読み込みでここから再開できる）
@@ -1283,7 +1297,9 @@ export class Game {
 
     const kmh = this.player.speed * 3.6
     hud.speedKmh = Math.round(Math.abs(kmh))
-    hud.gear = kmh < -1 ? 'R' : 'D'
+    // 段（バックは R、前進は D と段の数字）と回転数
+    hud.gear = kmh < -1 ? 'R' : `D${this.gearbox.gear}`
+    hud.rpm = Math.round(this.gearbox.rpm / 50) * 50
     const e = this.player.edge
     hud.limit = e ? e.limit : 0
     hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
@@ -1301,6 +1317,7 @@ export class Game {
   dispose(): void {
     this.myHorn.stop()
     this.mobHorn.stop()
+    this.engineSound.stop()
     this.savePosition()
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)

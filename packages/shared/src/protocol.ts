@@ -19,7 +19,7 @@ export interface PlayerState {
   brake?: boolean
   /** クラクションを鳴らしているか（鳴らしていなければ省略） */
   horn?: boolean
-  /** クラクションの音の高さ（Hz。300〜1200 の100刻み、1〜3つ。古いクライアントは省略） */
+  /** クラクションの音の高さ（Hz。300〜1000 の50刻み、1〜3つ。古いクライアントは省略） */
   hornFreqs?: number[]
   /** クラクションの種類（渦巻き／平型。古いクライアントは省略＝渦巻き扱い） */
   hornType?: HornType
@@ -226,11 +226,11 @@ export function sanitizeHornType(v: unknown): HornType | undefined {
   return v === 'flat' || v === 'spiral' ? v : undefined
 }
 
-/** クラクションの音の高さの既定値（約 415Hz と 495Hz の2音を100Hz刻みに丸めたもの） */
+/** クラクションの音の高さの既定値（約 415Hz と 495Hz の2音を丸めたもの） */
 export const DEFAULT_HORN_FREQS = [400, 500]
 
 /**
- * クラクションの周波数配列を正しい値にそろえる（300〜1200Hz、100Hz刻み、最大3つ）。
+ * クラクションの周波数配列を正しい値にそろえる（300〜1000Hz、50Hz刻み、最大3つ）。
  * 配列でない・使える値がない場合は undefined（省略扱い）。
  */
 export function sanitizeHornFreqs(v: unknown): number[] | undefined {
@@ -239,7 +239,7 @@ export function sanitizeHornFreqs(v: unknown): number[] | undefined {
   for (const raw of v) {
     const f = Number(raw)
     if (!Number.isFinite(f)) continue
-    out.push(Math.min(1200, Math.max(300, Math.round(f / 100) * 100)))
+    out.push(Math.min(1000, Math.max(300, Math.round(f / 50) * 50)))
     if (out.length >= 3) break
   }
   return out.length ? out : undefined
@@ -247,7 +247,7 @@ export function sanitizeHornFreqs(v: unknown): number[] | undefined {
 
 /**
  * MOB のクラクションの音（車の番号から決める。いつ見ても同じ車は同じ音）。
- * 400〜700Hz の100Hz刻みで、1つまたは2つ重ねる（2つのときは違う高さ）。
+ * 400〜700Hz の50Hz刻みで、1つまたは2つ重ねる（2つのときは違う高さ）。
  */
 export function mobHornFreqs(id: number): number[] {
   let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b) >>> 0
@@ -255,10 +255,10 @@ export function mobHornFreqs(id: number): number[] {
     h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0
     return (h % 10000) / 10000
   }
-  const first = 400 + Math.floor(r() * 4) * 100
+  const first = 400 + Math.floor(r() * 7) * 50
   if (r() < 0.45) return [first]
-  let second = 400 + Math.floor(r() * 4) * 100
-  if (second === first) second = first >= 700 ? first - 100 : first + 100
+  let second = 400 + Math.floor(r() * 7) * 50
+  if (second === first) second = first >= 700 ? first - 50 : first + 50
   return [Math.min(first, second), Math.max(first, second)]
 }
 
@@ -304,7 +304,7 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
       vehicleType === 'one-box' ||
       vehicleType === 'bike')
   if (!flat) return { type: 'spiral', freqs: mobHornFreqs(id) }
-  // 平型はシングルホーンのみ。音は400〜700Hzの100Hz刻みで車ごとに決まる
+  // 平型はシングルホーンのみ。音は400〜700Hzの50Hz刻みで車ごとに決まる
   const h = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
-  return { type: 'flat', freqs: [400 + (h % 4) * 100] }
+  return { type: 'flat', freqs: [400 + (h % 7) * 50] }
 }

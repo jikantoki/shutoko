@@ -1,9 +1,15 @@
 <script setup lang="ts">
-/** クラクションの音の設定（種類・重ね合わせの数・各音の高さ。試聴つき） */
+/** 音の設定（エンジン音の大きさと今の車のエンジン、クラクションの種類・重ね合わせの数・各音の高さ。試聴つき） */
 import { settings } from '../game/state.ts'
 import { previewHorn } from '../game/audio.ts'
+import { computed } from 'vue'
+import { ENGINES } from '../game/vehicles/engine.ts'
+import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
 
-const FREQS = [300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200]
+const engine = computed(() => ENGINES[settings.carModel] ?? ENGINES.sedan)
+const CAR_LABEL = computed(() => PLAYER_CARS[settings.carModel]?.label ?? '')
+
+const FREQS = Array.from({ length: 15 }, (_, i) => 300 + i * 50) // 300〜1000Hz の50Hz刻み
 const LABELS = ['1音目', '2音目', '3音目']
 
 function preview(): void {
@@ -12,6 +18,13 @@ function preview(): void {
 </script>
 
 <template>
+  <label>エンジン音の大きさ（{{ Math.round(settings.engineVolume * 100) }}%。0 で消す）</label>
+  <input v-model.number="settings.engineVolume" type="range" min="0" max="1" step="0.05" />
+  <div class="note">
+    {{ CAR_LABEL }}のエンジン: {{ engine.name }}（{{ engine.cyl }}気筒・{{ engine.redline.toLocaleString() }}回転まで）。
+    変速: {{ engine.gears.map((g, i) => `${i + 1}速 〜${g}km/h`).join('・') }}
+  </div>
+
   <label>クラクションの種類</label>
   <select v-model="settings.hornType">
     <option value="spiral">渦巻きホーン（厚い音）</option>

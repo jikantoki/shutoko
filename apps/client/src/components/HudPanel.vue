@@ -10,7 +10,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}</div>
     <div class="kmh">
-      <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span>
+      <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span><span class="rpm">{{ hud.rpm.toLocaleString() }} rpm</span>
     </div>
     <div class="limit-row">
       <span v-if="hud.limit" class="limit">{{ hud.limit }}</span>
@@ -64,6 +64,12 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 .unit {
   font-size: 14px;
   color: #aab3c8;
+}
+.rpm {
+  margin-left: 8px;
+  font-size: 12px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
 }
 .gear {
   margin-left: auto;
