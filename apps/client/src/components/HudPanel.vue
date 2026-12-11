@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 速度・制限速度・道路名・風・違反回数と、性能の数字（fps など）を表示する */
 import { hud, settings } from '../game/state.ts'
+import GaugeCluster from './GaugeCluster.vue'
 
 const modeLabel = { online: 'オンライン', offline: 'オフライン（1人）', connecting: '接続中…' }
 const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネット' }
@@ -9,6 +10,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 <template>
   <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
+    <GaugeCluster class="gauge-wrap" />
     <div class="kmh">
       <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span><span class="rpm">{{ hud.rpm.toLocaleString() }} rpm</span>
     </div>
@@ -112,6 +114,21 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 }
 .problem {
   color: #ffb35c;
+}
+/* 表示領域に余裕があるとき（パソコン等）は二眼メーターを出し、数値表示と置き換える */
+.gauge-wrap {
+  display: none;
+}
+@media (min-width: 900px) and (min-height: 600px) {
+  .gauge-wrap {
+    display: block;
+  }
+  .kmh {
+    display: none;
+  }
+  .speed {
+    min-width: 0;
+  }
 }
 .stats {
   position: absolute;

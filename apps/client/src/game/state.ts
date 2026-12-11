@@ -35,6 +35,18 @@ export const hud = reactive({
   gear: 'D',
   /** エンジンの回転数（rpm） */
   rpm: 0,
+  /** 二眼メーター用: タコメーターのレッドライン（rpm）とスピードメーターの上限（km/h） */
+  redline: 6800,
+  speedMax: 260,
+  /** ヘッドライトが点いているか（インジケーター用） */
+  lightsOn: false,
+  /** ドライブモード（演出。踏み込みと回転から判定） */
+  driveMode: 'NORMAL' as 'ECO' | 'NORMAL' | 'SPORT',
+  /** 架空の油温（℃）と燃料（0〜1） */
+  oilTemp: 35,
+  fuel: 0.82,
+  /** オドメーター（総走行距離 km） */
+  odometerKm: 0,
   /** 風（「南西 5.2m/s」など。弱いときは「なし」） */
   wind: '',
   limit: 0,

@@ -42,6 +42,7 @@ import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
+import { GaugeModel } from './gauges.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
@@ -643,6 +644,8 @@ export class Game {
   private myHorn = new Horn(false)
   /** 自分の車のエンジン（疑似AT）とエンジン音 */
   private gearbox = new Gearbox(ENGINES.sedan)
+  /** 二眼メーターの演出（架空の油温・燃料・ドライブモード） */
+  private gauges = new GaugeModel()
   private engineModel = ''
   private engineSound = new EngineSound()
   /** 風（サーバーから1秒ごとに届く。なめらかにして使う）と風の音 */
@@ -761,6 +764,8 @@ export class Game {
   }
 
   private savePosition = (): void => {
+    // オドメーターと燃料もページ離脱時に保存する
+    this.gauges.save()
     try {
       const p = this.player.position
       localStorage.setItem(
@@ -1142,6 +1147,11 @@ export class Game {
       this.engineSound.setSpec(spec)
     }
     this.gearbox.update(dt, this.player.speed, input.throttle)
+    this.gauges.update(dt, {
+      rpmRatio: this.gearbox.rpm / this.gearbox.spec.redline,
+      load: this.gearbox.load,
+      speedKmh: Math.abs(this.player.speed) * 3.6,
+    })
     this.engineSound.update(this.gearbox.rpm, this.gearbox.load, this.gearbox.shiftDip, settings.engineVolume)
     // 風: 1秒ごとの値をなめらかにつなぎ、向かい風・横風に分けて風の音へ。雨粒も風で流す（物理には使わない）
     {
@@ -1440,6 +1450,14 @@ export class Game {
     // 段（バックは R、前進は D と段の数字）と回転数
     hud.gear = kmh < -1 ? 'R' : `D${this.gearbox.gear}`
     hud.rpm = Math.round(this.gearbox.rpm / 50) * 50
+    hud.redline = this.gearbox.spec.redline
+    // スピードメーターの上限は車種の最高段の上限を20km/h刻みに切り上げ
+    hud.speedMax = Math.ceil(this.gearbox.spec.gears[this.gearbox.spec.gears.length - 1] / 20) * 20
+    hud.lightsOn = this.player.lightsOn
+    hud.driveMode = this.gauges.driveMode
+    hud.oilTemp = Math.round(this.gauges.oilTemp)
+    hud.fuel = this.gauges.fuel
+    hud.odometerKm = this.gauges.odometerKm
     hud.wind = this.windTarget.speed < 0.5 ? 'なし' : `${windDirName(this.windTarget.dir)} ${this.windTarget.speed.toFixed(1)}m/s`
     const e = this.player.edge
     hud.limit = e ? e.limit : 0
@@ -1462,6 +1480,7 @@ export class Game {
     this.windSound.stop()
     this.rainSound.stop()
     this.savePosition()
+    this.gauges.save()
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.disposed = true
