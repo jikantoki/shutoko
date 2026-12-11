@@ -20,6 +20,7 @@ import {
   sanitizePlate,
   signalState,
   VEHICLE_TYPES,
+  type CongestionSegment,
   type Edge,
   type NetworkData,
   type PlayerState,
@@ -71,6 +72,7 @@ import { LocalConnection, RemoteConnection, type Connection } from './net/Connec
 import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
 import { applySkyToBuildings } from './world/buildingMaterial.ts'
 import { Minimap } from './ui/Minimap.ts'
+import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
 
@@ -308,6 +310,8 @@ export class Game {
   private sky = createSkyState()
   private minimap!: Minimap
   private lastMinimap = 0
+  /** 渋滞区間（サーバー／Worker から2秒ごとに届く） */
+  private congestion: CongestionSegment[] = []
   private junctions!: JunctionLabels
   // ドラッグで回した視点（離して少しすると戻る）
   private camYaw = 0
@@ -410,6 +414,9 @@ export class Game {
 
     this.setLoading('environment', 0, '街並みを組み立て中…')
     await this.yieldToPaint()
+    // 外部アセット（GLB・PBR・スカイボックス）の先読み。登録簿が空なら何もしない。
+    // 失敗した要素は手続き生成にフォールバックする（assets/registry.ts 参照）
+    await preloadRegisteredAssets()
     const waterUrl = `${DATA}/water/water.json`
     this.env = new Environment(
       this.scene,
@@ -420,6 +427,12 @@ export class Game {
       this.quality.envSize,
     )
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
+    // スカイボックスが登録されていれば空を差し替える（昼夜・天気の空変化は止まる）
+    const skybox = cachedSkyboxTexture()
+    if (skybox) {
+      this.scene.background = skybox
+      this.env.sky.visible = false
+    }
     this.scene.add(this.weatherFx.root)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
     this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
@@ -507,6 +520,7 @@ export class Game {
       mob: this.traffic.positions,
       mobCount: this.traffic.visibleCount,
       others: this.remotes.positions,
+      congestion: this.congestion,
     })
     ui.findJump = (x, z) => this.findJump(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
@@ -955,6 +969,7 @@ export class Game {
       ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
       : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
+    conn.onCongestion = (segs) => (this.congestion = segs)
     conn.onPlayers = (list) => {
       this.remotes.setList(list, this.time)
       hud.players = list.length
@@ -1362,6 +1377,7 @@ export class Game {
         this.traffic.positions,
         this.traffic.visibleCount,
         this.remotes.positions,
+        this.congestion,
       )
     }
 

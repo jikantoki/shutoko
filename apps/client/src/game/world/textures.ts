@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three'
 import { LANE_WIDTH, sidewalkWidth, type Edge } from '@shutoko/shared'
+import { cachedPbrSet } from '../assets/loader.ts'
 
 /** テクスチャ1枚が道路の何m分か（長さ方向） */
 export const ROAD_TEX_LENGTH = 20
@@ -449,7 +450,10 @@ const roadRoughCache = new Map<string, THREE.CanvasTexture>()
  * 路面の粗さ（ラフネスマップ）。暗い所ほどツルツルで、街灯やテールランプが縦に伸びて映る。
  * タイヤの通る跡と、水たまり状のまだらを滑らかにして「半濡れ」の質感にする。
  */
-export function roadRoughnessTexture(e: Edge): THREE.CanvasTexture {
+export function roadRoughnessTexture(e: Edge): THREE.Texture {
+  // 外部PBR（texture/road-asphalt）が登録・読み込み済みなら粗さはそちらを使う
+  const extRough = cachedPbrSet('texture/road-asphalt')?.roughnessMap
+  if (extRough) return extRough
   const key = roadTextureKey(e)
   const cached = roadRoughCache.get(key)
   if (cached) return cached
@@ -504,7 +508,11 @@ export function roadRoughnessTexture(e: Edge): THREE.CanvasTexture {
 
 let asphaltNormal: THREE.CanvasTexture | null = null
 /** アスファルトの凹凸（法線マップ）。周期の合うノイズから作るので繰り返してもつなぎ目が出ない */
-export function asphaltNormalTexture(): THREE.CanvasTexture {
+export function asphaltNormalTexture(): THREE.Texture {
+  // 外部PBR（texture/road-asphalt）が登録・読み込み済みなら法線はそちらを使う
+  // （ベースカラーは車線標示を描くため手続きテクスチャのまま）
+  const extNormal = cachedPbrSet('texture/road-asphalt')?.normalMap
+  if (extNormal) return extNormal
   if (asphaltNormal) return asphaltNormal
   const S = 256
   const [c, ctx] = canvas(S, S)

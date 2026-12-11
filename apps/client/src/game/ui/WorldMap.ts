@@ -2,12 +2,13 @@
  * 全体地図（ダイアログで開く、北が上の地図）。ドラッグで移動、ホイール・ピンチで拡大縮小。
  * 道路網全体・MOB・ほかのプレイヤー・自分・IC/JCT 名を描く。
  */
-import type { RoadNetwork } from '@shutoko/shared'
+import type { CongestionSegment, RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
+import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MapLive {
@@ -18,6 +19,8 @@ export interface MapLive {
   mob: Float32Array
   mobCount: number
   others: OtherPlayer[]
+  /** 渋滞区間（黄色＝混雑・赤＝渋滞） */
+  congestion: CongestionSegment[]
 }
 
 export interface MapView {
@@ -38,8 +41,10 @@ export class WorldMap {
   private water: WaterLayer
   private landuse: LandUseLayer
   private rail: RailLayer
+  private net: RoadNetwork
 
   constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
+    this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl)
@@ -123,6 +128,9 @@ export class WorldMap {
       dpr,
       view.scale > 0.08,
     )
+
+    // 渋滞（黄色＝混雑・赤＝渋滞。引いて見ているときも線の太さの下限で見える）
+    drawCongestion(ctx, this.net, live.congestion, (x, z) => [toX(x), toY(z)], k, dpr, view.cx, view.cz, viewR)
 
     // MOB
     if (view.scale > 0.15) {

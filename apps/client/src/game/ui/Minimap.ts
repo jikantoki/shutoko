@@ -2,12 +2,13 @@
  * ミニマップ（進行方向が上）。Canvas 2D に、近くの道路・MOB・ほかのプレイヤー・JCT名を描く。
  * 毎フレームではなく 1秒に15回ほど描き直す。
  */
-import type { RoadNetwork } from '@shutoko/shared'
+import type { CongestionSegment, RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
+import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MinimapView {
@@ -35,8 +36,10 @@ export class Minimap {
   private water: WaterLayer
   private landuse: LandUseLayer
   private rail: RailLayer
+  private net: RoadNetwork
 
   constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
+    this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl)
@@ -56,6 +59,7 @@ export class Minimap {
     mob: Float32Array,
     mobCount: number,
     others: OtherPlayer[],
+    congestion: CongestionSegment[] = [],
   ): void {
     const dpr = Math.min(globalThis.devicePixelRatio ?? 1, 2)
     const cssW = canvas.clientWidth || 180
@@ -136,6 +140,9 @@ export class Minimap {
       dpr,
       R < 900,
     )
+
+    // ---- 渋滞（黄色＝混雑・赤＝渋滞） ----
+    drawCongestion(ctx, this.net, congestion, (x, z) => [toU(x, z), toV(x, z)], k, dpr, px, pz, reach)
 
     // ---- MOB（点） ----
     ctx.fillStyle = 'rgba(220, 228, 245, 0.85)'

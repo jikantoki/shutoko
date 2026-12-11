@@ -2,7 +2,7 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, CongestionTracker, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
@@ -17,6 +17,8 @@ let net: RoadNetwork | null = null
 let px = 0
 let pz = 0
 let vis: Uint8Array | null = null
+let congestion: CongestionTracker | null = null
+let tick = 0
 
 self.onmessage = async (ev: MessageEvent<InMsg>) => {
   const msg = ev.data
@@ -26,10 +28,18 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     sim = new TrafficSim(net, { count: msg.count })
     ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })
     vis = new Uint8Array(net.allEdges.length)
+    congestion = new CongestionTracker(net)
     setInterval(() => {
       if (!sim || !ground || !net || !vis) return
       sim.step(0.1)
       ground.step(0.1)
+      // 渋滞情報は1秒ごとに集計し、2秒ごとに送る（サーバーと同じ）
+      tick++
+      if (congestion && tick % 10 === 0) congestion.sample([sim, ground], 1)
+      if (congestion && tick % 20 === 0) {
+        const cbuf = congestion.encode()
+        ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
+      }
       visibleEdges(net, px, pz, 1500, vis)
       const buf = encodeSims([sim, ground], vis)
       ;(self as unknown as Worker).postMessage(buf, [buf])

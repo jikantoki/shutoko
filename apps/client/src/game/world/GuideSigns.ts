@@ -6,7 +6,9 @@
  *                       行き先は OSM の destination、なければ分岐点の名前（○○出口・○○JCT）や
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
  *   交差点名           … 信号機の腕に掛ける（Signals.ts）
- *   青（交差点案内）   … 片道2車線以上の道路が交わる信号交差点の、各進入方向20m手前に
+ *   青（交差点案内）   … 片道2車線以上の道路が2方向以上交わる信号交差点
+ *                       （交わる道は片道1車線の幹線や名前のある道でもよい）の、
+ *                       各進入方向20m手前に
  *                       歩道側の支柱から水平アーム2本で張り出す片持ち式で掲げる。
  *                       2車線以上では車線が増えるごとに板を1.2倍ずつ大きくし（4車線以上は
  *                       3車線分の1.44倍で頭打ち）、板の中心を道路のちょうど中央に置く
@@ -184,6 +186,8 @@ export class GuideSigns {
   private textures = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
   private frameMat = new THREE.MeshStandardMaterial({ color: 0xcfc8b8, roughness: 0.55, metalness: 0.35 })
+  /** 看板の裏側・側面（ただの金属板。シルバーで、夜間の発光は乗せない） */
+  private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private glow = 0.2
 
   constructor(
@@ -410,13 +414,15 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   private buildBlueSigns(): void {
     const net = this.net
-    // 進入エッジ: 信号があり、片道2車線以上、ランプでない一般道
+    // 進入エッジ: 信号があり、ランプでない一般道。
+    // 片道1車線でも、幹線（trunk〜secondary）や名前・路線番号のある道は
+    // 交差する道として数える（名前のない細い道との交差だけでは出さない）
     const approaches = net.groundEdges.filter(
       (e) =>
         e.signal >= 0 &&
-        e.simLanes >= 2 &&
         !e.link &&
-        (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary'),
+        (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary') &&
+        (e.simLanes >= 2 || e.kind !== 'tertiary' || e.name !== '' || e.ref !== ''),
     )
     // 進入エッジの終点は交差点ごとに分かれている（停止線の位置）ので、
     // 終点が45m以内のものを1つの交差点としてまとめる
@@ -458,19 +464,25 @@ export class GuideSigns {
         if (arms.some((a) => Math.abs(angleDiff(a.heading, heading)) < 0.42)) continue
         arms.push({ edge: e, heading })
       }
-      // 片道2車線以上の道路同士が交わる交差点だけ（腕が3つ以上で、
-      // ほぼ直交する腕の組がある。直進だけの信号や細い道との交差は出さない）
+      // 対象は、腕が3つ以上あって交わる腕の組（35°〜145°）があり、
+      // 片道2車線以上の腕が2つ以上ある交差点。交わる道が片道1車線の
+      // 幹線や名前のある道でも対象になる（直進だけの信号や、
+      // 名前のない細い道との交差は出さない）
       if (arms.length < 3) continue
+      if (arms.filter((a) => a.edge.simLanes >= 2).length < 2) continue
       let crossing = false
       for (let i = 0; i < arms.length && !crossing; i++) {
         for (let j = i + 1; j < arms.length; j++) {
           const d = Math.abs(angleDiff(arms[i].heading, arms[j].heading))
-          if (d > 0.87 && d < 2.27) crossing = true // 50°〜130°
+          if (d > 0.61 && d < 2.53) crossing = true // 35°〜145°
         }
       }
       if (!crossing) continue
       this.blueJunctions++
       for (const arm of arms) {
+        // 看板は片道2車線以上の進入方向と、片道1車線でも幹線
+        // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない
+        if (arm.edge.simLanes < 2 && arm.edge.kind === 'tertiary') continue
         const spec = this.blueSpecFor(arm.edge, arm.heading, smp)
         if (spec) this.specs.push(spec)
       }
@@ -997,7 +1009,7 @@ export class GuideSigns {
       alphaTest: s.kind === 'route' ? 0.5 : 0,
     })
     if (s.kind === 'route' && s.route) {
-      // 表はシールドの絵、裏は灰色の板、柱は板の後ろ
+      // 表はシールドの絵、裏はシルバーの金属板、柱は板の後ろ
       const boardMesh = new THREE.Group()
       const front = new THREE.Mesh(new THREE.PlaneGeometry(s.w, s.h), mat)
       front.rotation.y = -Math.PI / 2 // 来る車の方（-x）を向く
@@ -1012,7 +1024,7 @@ export class GuideSigns {
       const frame = mergeGeometries([back, pole], false)
       back.dispose()
       pole.dispose()
-      g.add(new THREE.Mesh(frame, this.poleMat))
+      g.add(new THREE.Mesh(frame, this.silverMat))
       g.position.set(s.x, s.y, s.z)
       g.rotation.set(0, s.yaw, 0)
       g.updateMatrixWorld()
@@ -1020,27 +1032,39 @@ export class GuideSigns {
       this.live.set(s, { spec: s, mesh: g })
       return
     }
-    // 看板（表に文字、ほかの面は灰色 = テクスチャの角の色）。
-    // 緑看板は実写どおり板を1枚ずつ分けて掛ける（白い距離パネルは少し背が低い）
+    // 看板（表は文字の絵、裏側と側面はシルバーの金属板）。
+    // 緑看板は実写どおり板を1枚ずつ分けて掛ける（白い距離パネルは少し背が低い）。
+    // 表は絵の平面、裏と側面はその後ろの金属の箱で作る（夜間の発光は表だけ）
     const boardMesh = new THREE.Group()
     const rects: UvRect[] = tex.userData.rects ?? [{ u0: 0, u1: 1, v0: 0, v1: 1 }]
-    const boards: THREE.BufferGeometry[] = []
+    const fronts: THREE.BufferGeometry[] = []
+    const backs: THREE.BufferGeometry[] = []
     for (const r of rects) {
-      const board = new THREE.BoxGeometry(0.12, (r.v1 - r.v0) * s.h, (r.u1 - r.u0) * s.w)
-      const uv = board.getAttribute('uv') as THREE.BufferAttribute
-      // BoxGeometry の面の順: +x, -x, +y, -y, +z, -z。-x（来る車の方）が表（u は右へ、v は上へ増える）
+      const bw = (r.u1 - r.u0) * s.w
+      const bh = (r.v1 - r.v0) * s.h
+      const cy = ((r.v0 + r.v1) / 2 - 0.5) * s.h
+      const cz = ((r.u0 + r.u1) / 2 - 0.5) * s.w
+      // 表（-x = 来る車の方を向く平面。u は右へ、v は上へ増える）
+      const front = new THREE.PlaneGeometry(bw, bh)
+      const uv = front.getAttribute('uv') as THREE.BufferAttribute
       for (let i = 0; i < uv.count; i++) {
-        const face = Math.floor(i / 4)
-        if (face !== 1) uv.setXY(i, 0.003, 0.003)
-        else uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
+        uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
       }
-      board.translate(0, ((r.v0 + r.v1) / 2 - 0.5) * s.h, ((r.u0 + r.u1) / 2 - 0.5) * s.w)
-      boards.push(board)
+      front.rotateY(-Math.PI / 2)
+      front.translate(-0.061, cy, cz)
+      fronts.push(front)
+      // 裏側と側面（厚み0.12mの金属板）
+      const back = new THREE.BoxGeometry(0.12, bh, bw)
+      back.translate(0, cy, cz)
+      backs.push(back)
     }
-    // 板はまとめて1つのメッシュにする（描画命令を減らす）
-    const merged = boards.length > 1 ? mergeGeometries(boards, false) : boards[0]
-    if (merged !== boards[0]) for (const b of boards) b.dispose()
-    boardMesh.add(new THREE.Mesh(merged, mat))
+    // 表・裏それぞれまとめて1つのメッシュにする（描画命令を減らす）
+    const mergedFront = fronts.length > 1 ? mergeGeometries(fronts, false) : fronts[0]
+    if (mergedFront !== fronts[0]) for (const b of fronts) b.dispose()
+    boardMesh.add(new THREE.Mesh(mergedFront, mat))
+    const mergedBack = backs.length > 1 ? mergeGeometries(backs, false) : backs[0]
+    if (mergedBack !== backs[0]) for (const b of backs) b.dispose()
+    boardMesh.add(new THREE.Mesh(mergedBack, this.silverMat))
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
@@ -1146,7 +1170,7 @@ export class GuideSigns {
     l.mesh.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose()
-        if (o.material !== this.poleMat && o.material !== this.frameMat) (o.material as THREE.Material).dispose()
+        if (o.material !== this.poleMat && o.material !== this.frameMat && o.material !== this.silverMat) (o.material as THREE.Material).dispose()
       }
     })
     const t = this.textures.get(l.spec.key)

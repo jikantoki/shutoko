@@ -188,6 +188,10 @@ onBeforeUnmount(() => {
           <button class="btn" @click="cancelJump">閉じる</button>
         </div>
       </div>
+      <div class="legend">
+        <span class="swatch yellow"></span>混雑
+        <span class="swatch red"></span>渋滞
+      </div>
       <div class="tools">
         <button class="btn" @click="zoom(1.5)">＋</button>
         <button class="btn" @click="zoom(1 / 1.5)">－</button>
@@ -235,6 +239,34 @@ onBeforeUnmount(() => {
   min-height: 0;
   touch-action: none;
   cursor: grab;
+}
+.legend {
+  position: absolute;
+  left: 12px;
+  bottom: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  color: var(--sub);
+  background: rgba(10, 14, 24, 0.75);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.legend .swatch {
+  display: inline-block;
+  width: 18px;
+  height: 4px;
+  border-radius: 2px;
+}
+.legend .yellow {
+  background: #ffc400;
+}
+.legend .red {
+  background: #ff2d20;
+  margin-left: 8px;
 }
 .tools {
   position: absolute;

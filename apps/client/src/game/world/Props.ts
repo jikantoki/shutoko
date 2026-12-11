@@ -21,6 +21,7 @@ import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
+import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -50,6 +51,19 @@ const K_POLE = 8 // 電柱
 const K_TREE = 9 // 街路樹
 const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
+
+/** 外部アセット登録キー（assets/registry.ts）。登録があれば手続き生成の代わりに使う */
+const PROP_ASSET_KEYS: Record<number, string> = {
+  [K_VENDING]: 'prop/vending',
+  [K_SIGN]: 'prop/sign',
+  [K_POLE_SIGN]: 'prop/pole-sign',
+  [K_CONE]: 'prop/cone',
+  [K_DRUM]: 'prop/drum',
+  [K_BUS]: 'prop/bus-stop',
+  [K_HYDRANT]: 'prop/hydrant',
+  [K_TRASH]: 'prop/trash',
+  [K_POLE]: 'prop/utility-pole',
+}
 
 const CAR_MODELS: ModelName[] = ['kei', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'sedan', 'sport-sedan', 'classic-sedan', 'matsuroku', 'compact-sport', 'eco-car', 'compact-car', 'minivan', 'luxury-minivan', 'one-box', 'taxi']
 
@@ -893,8 +907,20 @@ export class Props {
             ? this.hedgeGeos[variant]
             : this.geos[kind]
       const mat = isCar ? this.carMat : kind === K_TREE || kind === K_HEDGE ? this.leafMat : this.mat
+      // 外部アセットが登録・読み込み済みなら、手続き生成の代わりにそちらを置く
+      // （未登録・失敗時は null で従来どおり。assets/registry.ts 参照）
+      const external: ModelPart[] | null = isCar
+        ? null
+        : kind === K_TREE
+          ? cachedModelParts(`tree/${variant}`, 'tree/default')
+          : kind === K_HEDGE
+            ? cachedModelParts(`hedge/${variant}`, 'hedge/default')
+            : PROP_ASSET_KEYS[kind]
+              ? cachedModelParts(PROP_ASSET_KEYS[kind])
+              : null
       const mesh = new THREE.InstancedMesh(geo, mat, list.length)
       const tints = TINTS[kind]
+      const matrices: THREE.Matrix4[] = []
       list.forEach((i, n) => {
         // 車のジオメトリは +X が前、それ以外は +Z が正面。yaw の意味をそろえる
         eul.set(0, p.yaw[i], 0)
@@ -909,6 +935,7 @@ export class Props {
           scl.setScalar(p.scale[i])
         }
         m.compose(pos, q, scl)
+        if (external) matrices.push(m.clone())
         mesh.setMatrixAt(n, m)
         // 駐車車両のタクシーも黒で統一する
         if (isCar) mesh.setColorAt(n, paintForType(i * 31 + 7, CAR_MODELS[p.variant[i]]))
@@ -924,7 +951,16 @@ export class Props {
       mesh.receiveShadow = true
       mesh.computeBoundingSphere()
       mesh.userData.viewDist = VIEW_DIST[kind] ?? MAX_RADIUS
-      group.add(mesh)
+      if (external) {
+        // 外部モデルは部品ごとに InstancedMesh（色味の個体差は付けない）
+        mesh.dispose()
+        for (const partMesh of instancedMeshesForParts(external, matrices, { castShadow: mesh.castShadow })) {
+          partMesh.userData.viewDist = mesh.userData.viewDist
+          group.add(partMesh)
+        }
+      } else {
+        group.add(mesh)
+      }
     }
     // 電線（たるみをつけて3区間で描く）
     if (range.wireStart >= 0) {

@@ -1,0 +1,293 @@
+/**
+ * 外部アセットの共通ローダー（GLBモデル・PBRテクスチャ・デカール・スカイボックス）。
+ *
+ * 使い方の原則:
+ * - 起動時に preloadRegisteredAssets() を1回呼ぶ（Game.ts が道路・小物を
+ *   組み立てる前に呼ぶ）。登録簿が空なら何もせずすぐ返る
+ * - 各要素は cachedModelParts() / cachedPbrSet() / cachedSkyboxTexture() で
+ *   読み込み済みアセットを引き、null なら今までどおり手続き生成する。
+ *   同期のコンストラクタの中からでも使える形にしてある
+ * - 読み込みに失敗したアセットは console.warn を出して null 扱い
+ *   （ゲームは止めない。見た目が手続き生成に戻るだけ）
+ */
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import {
+  ASSET_REGISTRY,
+  modelEntry,
+  pbrEntry,
+  type ModelAssetEntry,
+  type ModelTransform,
+  type PbrAssetEntry,
+} from './registry.ts'
+
+/** public/ からの相対パスを実際のURLにする（サブパス配信でも壊れないよう BASE_URL を足す） */
+export function assetUrl(path: string): string {
+  return `${import.meta.env.BASE_URL}${path.replace(/^\//, '')}`
+}
+
+// ---------------------------------------------------------------
+// GLBモデル
+// ---------------------------------------------------------------
+
+/** InstancedMesh 化できる形に分解したモデル部品（ジオメトリは正規化済み） */
+export interface ModelPart {
+  geometry: THREE.BufferGeometry
+  material: THREE.Material
+}
+
+const modelCache = new Map<string, Promise<ModelPart[] | null>>()
+const modelReady = new Map<string, ModelPart[] | null>()
+
+/**
+ * モデルの向き・大きさ・原点を登録簿の指定どおりに正規化し、
+ * メッシュごとに（ワールド変換を焼き込んだ）ジオメトリとマテリアルの組へ分解する。
+ * 既存のインスタンシング（Props.ts のタイル単位 InstancedMesh、Signals.ts の
+ * 部品単位 InstancedMesh）にそのまま乗せられる形。
+ */
+export function normalizeModel(root: THREE.Object3D, transform: ModelTransform = {}): ModelPart[] {
+  const wrap = new THREE.Group()
+  wrap.add(root)
+  if (transform.rotateXDeg) wrap.rotation.x = THREE.MathUtils.degToRad(transform.rotateXDeg)
+  if (transform.rotateYDeg) wrap.rotation.y = THREE.MathUtils.degToRad(transform.rotateYDeg)
+  wrap.updateMatrixWorld(true)
+  let box = new THREE.Box3().setFromObject(wrap)
+  const size = box.getSize(new THREE.Vector3())
+  let scale = transform.scale ?? 1
+  if (transform.targetHeight && size.y > 0) scale = transform.targetHeight / size.y
+  wrap.scale.setScalar(scale)
+  wrap.updateMatrixWorld(true)
+  box = new THREE.Box3().setFromObject(wrap)
+  const center = box.getCenter(new THREE.Vector3())
+  const off = transform.offset ?? [0, 0, 0]
+  // 原点は底面中心（足元）へ。groundOrigin: false のときはモデルの原点のまま
+  const shift = new THREE.Vector3(
+    (transform.groundOrigin === false ? 0 : -center.x) + off[0],
+    (transform.groundOrigin === false ? 0 : -box.min.y) + off[1],
+    (transform.groundOrigin === false ? 0 : -center.z) + off[2],
+  )
+  const parts: ModelPart[] = []
+  wrap.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return
+    const geo = o.geometry.clone()
+    geo.applyMatrix4(o.matrixWorld)
+    geo.translate(shift.x, shift.y, shift.z)
+    geo.computeBoundingSphere()
+    const mats = Array.isArray(o.material) ? o.material : [o.material]
+    // マテリアルが複数あるメッシュはグループごとに分ける（InstancedMesh は1マテリアル前提）
+    if (mats.length > 1 && geo.groups.length > 1) {
+      for (const g of geo.groups) {
+        const sub = geo.clone()
+        sub.clearGroups()
+        sub.setDrawRange(g.start, g.count)
+        parts.push({ geometry: sub, material: mats[g.materialIndex ?? 0] })
+      }
+      geo.dispose()
+    } else {
+      parts.push({ geometry: geo, material: mats[0] })
+    }
+  })
+  return parts
+}
+
+/** 登録キーでGLBを読み込む（キャッシュあり）。未登録・失敗時は null */
+export function loadModelParts(key: string): Promise<ModelPart[] | null> {
+  const entry = modelEntry(key)
+  if (!entry) return Promise.resolve(null)
+  let hit = modelCache.get(key)
+  if (!hit) {
+    hit = loadModelEntry(entry)
+      .then((parts) => {
+        modelReady.set(key, parts)
+        return parts
+      })
+      .catch((err) => {
+        console.warn(`[assets] モデル ${key} (${entry.url}) の読み込みに失敗。手続き生成にフォールバックします`, err)
+        modelReady.set(key, null)
+        return null
+      })
+    modelCache.set(key, hit)
+  }
+  return hit
+}
+
+async function loadModelEntry(entry: ModelAssetEntry): Promise<ModelPart[]> {
+  const loader = new GLTFLoader()
+  const gltf = await loader.loadAsync(assetUrl(entry.url))
+  const parts = normalizeModel(gltf.scene, entry.transform)
+  if (parts.length === 0) throw new Error('メッシュが含まれていません')
+  return parts
+}
+
+/**
+ * 読み込み済みモデルの部品を同期で引く（preloadRegisteredAssets の後で使う）。
+ * 未登録・未読み込み・失敗時は null。その場合は手続き生成すること。
+ * fallbackKey を渡すと、キーが無いときにそちらも見る（例: tree/3 → tree/default）。
+ */
+export function cachedModelParts(key: string, fallbackKey?: string): ModelPart[] | null {
+  return modelReady.get(key) ?? (fallbackKey ? (modelReady.get(fallbackKey) ?? null) : null)
+}
+
+/** 部品ごとに InstancedMesh を作り、同じ行列を全てに適用する補助 */
+export function instancedMeshesForParts(
+  parts: ModelPart[],
+  matrices: THREE.Matrix4[],
+  opts: { castShadow?: boolean; receiveShadow?: boolean } = {},
+): THREE.InstancedMesh[] {
+  return parts.map((part) => {
+    const mesh = new THREE.InstancedMesh(part.geometry, part.material, matrices.length)
+    matrices.forEach((m, i) => mesh.setMatrixAt(i, m))
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.castShadow = opts.castShadow ?? false
+    mesh.receiveShadow = opts.receiveShadow ?? true
+    mesh.computeBoundingSphere()
+    return mesh
+  })
+}
+
+// ---------------------------------------------------------------
+// PBRテクスチャ
+// ---------------------------------------------------------------
+
+/** 読み込み済みPBR一式（無いマップは undefined） */
+export interface PbrSet {
+  map?: THREE.Texture
+  normalMap?: THREE.Texture
+  roughnessMap?: THREE.Texture
+  metalnessMap?: THREE.Texture
+  aoMap?: THREE.Texture
+  normalScale: number
+}
+
+const pbrCache = new Map<string, Promise<PbrSet | null>>()
+const pbrReady = new Map<string, PbrSet | null>()
+
+function loadTexture(url: string, srgb: boolean, repeat: [number, number]): Promise<THREE.Texture> {
+  return new THREE.TextureLoader().loadAsync(assetUrl(url)).then((tex) => {
+    // ベースカラーだけ sRGB。法線・粗さ・金属度・AO はリニアのまま
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+    tex.repeat.set(repeat[0], repeat[1])
+    tex.anisotropy = 8
+    return tex
+  })
+}
+
+/** 登録キーでPBR一式を読み込む（キャッシュあり）。未登録・失敗時は null */
+export function loadPbrSet(key: string): Promise<PbrSet | null> {
+  const entry = pbrEntry(key)
+  if (!entry) return Promise.resolve(null)
+  let hit = pbrCache.get(key)
+  if (!hit) {
+    hit = loadPbrEntry(entry)
+      .then((set) => {
+        pbrReady.set(key, set)
+        return set
+      })
+      .catch((err) => {
+        console.warn(`[assets] PBRテクスチャ ${key} の読み込みに失敗。手続き生成にフォールバックします`, err)
+        pbrReady.set(key, null)
+        return null
+      })
+    pbrCache.set(key, hit)
+  }
+  return hit
+}
+
+async function loadPbrEntry(entry: PbrAssetEntry): Promise<PbrSet> {
+  const repeat = entry.repeat ?? [1, 1]
+  const [map, normalMap, roughnessMap, metalnessMap, aoMap] = await Promise.all([
+    entry.maps.map ? loadTexture(entry.maps.map, true, repeat) : undefined,
+    entry.maps.normalMap ? loadTexture(entry.maps.normalMap, false, repeat) : undefined,
+    entry.maps.roughnessMap ? loadTexture(entry.maps.roughnessMap, false, repeat) : undefined,
+    entry.maps.metalnessMap ? loadTexture(entry.maps.metalnessMap, false, repeat) : undefined,
+    entry.maps.aoMap ? loadTexture(entry.maps.aoMap, false, repeat) : undefined,
+  ])
+  return { map, normalMap, roughnessMap, metalnessMap, aoMap, normalScale: entry.normalScale ?? 1 }
+}
+
+/** 読み込み済みPBR一式を同期で引く。未登録・失敗時は null */
+export function cachedPbrSet(key: string): PbrSet | null {
+  return pbrReady.get(key) ?? null
+}
+
+/** PBR一式を MeshStandardMaterial に適用する（あるマップだけ差し替える） */
+export function applyPbrToMaterial(mat: THREE.MeshStandardMaterial, set: PbrSet): void {
+  if (set.map) mat.map = set.map
+  if (set.normalMap) {
+    mat.normalMap = set.normalMap
+    mat.normalScale.setScalar(set.normalScale)
+  }
+  if (set.roughnessMap) mat.roughnessMap = set.roughnessMap
+  if (set.metalnessMap) mat.metalnessMap = set.metalnessMap
+  if (set.aoMap) mat.aoMap = set.aoMap
+  mat.needsUpdate = true
+}
+
+// ---------------------------------------------------------------
+// デカール・スカイボックス
+// ---------------------------------------------------------------
+
+const decalCache = new Map<string, Promise<THREE.Texture | null>>()
+
+/** デカール画像を読む（sRGB・透過想定）。未登録・失敗時は null */
+export function loadDecalTexture(key: string): Promise<THREE.Texture | null> {
+  const entry = ASSET_REGISTRY[key]
+  if (entry?.kind !== 'decal') return Promise.resolve(null)
+  let hit = decalCache.get(key)
+  if (!hit) {
+    hit = new THREE.TextureLoader()
+      .loadAsync(assetUrl(entry.url))
+      .then((tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.anisotropy = 8
+        return tex
+      })
+      .catch((err) => {
+        console.warn(`[assets] デカール ${key} (${entry.url}) の読み込みに失敗`, err)
+        return null
+      })
+    decalCache.set(key, hit)
+  }
+  return hit
+}
+
+let skyboxReady: THREE.Texture | null = null
+
+async function loadSkybox(): Promise<void> {
+  const entry = ASSET_REGISTRY['skybox/day']
+  if (entry?.kind !== 'skybox') return
+  try {
+    const tex = await new THREE.TextureLoader().loadAsync(assetUrl(entry.url))
+    tex.colorSpace = THREE.SRGBColorSpace
+    tex.mapping = THREE.EquirectangularReflectionMapping
+    skyboxReady = tex
+  } catch (err) {
+    console.warn(`[assets] スカイボックス (${entry.url}) の読み込みに失敗。手続き生成の空のままにします`, err)
+  }
+}
+
+/** 読み込み済みスカイボックス（skybox/day）。未登録・失敗時は null */
+export function cachedSkyboxTexture(): THREE.Texture | null {
+  return skyboxReady
+}
+
+// ---------------------------------------------------------------
+// 起動時の先読み
+// ---------------------------------------------------------------
+
+/**
+ * 登録簿にあるアセットを全部先読みする。Game.ts が道路・小物・信号を
+ * 組み立てる前に1回呼ぶ。登録が空なら何もせずすぐ返る（現状はこちら）。
+ * 個々のアセットが失敗しても全体は止めない（その要素だけ手続き生成）。
+ */
+export async function preloadRegisteredAssets(): Promise<void> {
+  const jobs: Promise<unknown>[] = []
+  for (const [key, entry] of Object.entries(ASSET_REGISTRY)) {
+    if (entry.kind === 'model') jobs.push(loadModelParts(key))
+    else if (entry.kind === 'pbr') jobs.push(loadPbrSet(key))
+    else if (entry.kind === 'skybox' && key === 'skybox/day') jobs.push(loadSkybox())
+    // デカールは貼る側が必要になったときに loadDecalTexture で読む
+  }
+  await Promise.all(jobs)
+}

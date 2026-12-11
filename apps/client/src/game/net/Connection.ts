@@ -6,11 +6,13 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, WindModel, WeatherModel, sanitizeWeatherKind, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
   onTraffic: (snap: TrafficSnapshot) => void
+  /** 渋滞区間（2秒ごと。古いサーバーでは呼ばれない） */
+  onCongestion: (segs: CongestionSegment[]) => void
   onPlayers: (list: RemotePlayer[]) => void
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
@@ -30,6 +32,7 @@ export interface Connection {
 export class RemoteConnection implements Connection {
   readonly mode = 'online' as const
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
+  onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
@@ -58,12 +61,14 @@ export class RemoteConnection implements Connection {
     ws.onopen = () => {
       this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true }),
       )
     }
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        this.onTraffic(decodeTraffic(ev.data))
+        // 先頭バイトで交通スナップショット（1）と渋滞情報（2）を見分ける
+        if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
+        else this.onTraffic(decodeTraffic(ev.data))
         return
       }
       const msg = JSON.parse(ev.data as string) as ServerMessage
@@ -115,6 +120,7 @@ export class RemoteConnection implements Connection {
 export class LocalConnection implements Connection {
   readonly mode = 'offline' as const
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
+  onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
@@ -127,7 +133,10 @@ export class LocalConnection implements Connection {
 
   constructor(networkUrl: string, count: number) {
     this.worker = new Worker(new URL('./simWorker.ts', import.meta.url), { type: 'module' })
-    this.worker.onmessage = (ev: MessageEvent<ArrayBuffer>) => this.onTraffic(decodeTraffic(ev.data))
+    this.worker.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+      if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
+      else this.onTraffic(decodeTraffic(ev.data))
+    }
     this.worker.postMessage({ type: 'init', networkUrl: new URL(networkUrl, location.href).href, count })
     queueMicrotask(() => {
       this.onStatus('offline')

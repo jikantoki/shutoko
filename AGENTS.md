@@ -7,3 +7,4 @@
 - データ生成スクリプトを足したら、README のフォルダ構成と「開発」の「データを作る」のコマンド一覧にも書いてください
 - 高さ（道路・鉄道・水面・地形）は実測ではなくタグ等からの推定です。推定の根拠を README に残してください
 - 見た目の調整は実写との比較が基準です。見つけた差分と直し方を README に残してください
+- 外部3Dアセット（GLB・PBRテクスチャ等）を追加するときは `apps/client/public/assets/README.md` の手順に従い、登録簿（`apps/client/src/game/assets/registry.ts`）とライセンス台帳（`apps/client/public/assets/LICENSES.md`）を必ず更新してください

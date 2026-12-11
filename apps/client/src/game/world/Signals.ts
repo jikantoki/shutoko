@@ -21,6 +21,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, junctionsOf, signalState, type Edge } from '@shutoko/shared'
 import { sidewalkWidth } from './textures.ts'
+import { cachedModelParts } from '../assets/loader.ts'
 
 /** 腕の高さ（路面から） */
 const ARM_Y = 5.4
@@ -79,7 +80,9 @@ export class Signals {
   private pedSigns: THREE.InstancedMesh
   private lamps: THREE.InstancedMesh
   private pedLamps: THREE.InstancedMesh
-  private names = new Map<Site, THREE.Mesh>()
+  private names = new Map<Site, THREE.Group>()
+  /** 交差点名の板の裏側・側面（シルバーの金属板。夜間の発光は表だけ） */
+  private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private nameTex = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
   private nameMat = new Map<string, THREE.MeshStandardMaterial>()
   private lastX = Infinity
@@ -168,10 +171,15 @@ export class Signals {
     const arm = new THREE.CylinderGeometry(0.065, 0.075, 1, 10)
     arm.rotateX(Math.PI / 2) // z の向きに長さ 1
     const armGeo = paint(arm, GRAY)
-    this.poles = new THREE.InstancedMesh(poleGeo, metal, CAPACITY)
+    // 外部アセットが登録・読み込み済みなら柱・灯器の形を差し替える
+    // （先頭パーツのみ。灯火の点灯は従来どおり別メッシュ。未登録時は手続き生成）
+    const extPole = cachedModelParts('signal/pole')?.[0]
+    const extHead = cachedModelParts('signal/head')?.[0]
+    const extPed = cachedModelParts('signal/ped-head')?.[0]
+    this.poles = new THREE.InstancedMesh(extPole?.geometry ?? poleGeo, extPole?.material ?? metal, CAPACITY)
     this.arms = new THREE.InstancedMesh(armGeo, metal, CAPACITY)
-    this.heads = new THREE.InstancedMesh(headGeometry(), headMat, CAPACITY)
-    this.peds = new THREE.InstancedMesh(pedGeometry(), headMat, CAPACITY)
+    this.heads = new THREE.InstancedMesh(extHead?.geometry ?? headGeometry(), extHead?.material ?? headMat, CAPACITY)
+    this.peds = new THREE.InstancedMesh(extPed?.geometry ?? pedGeometry(), extPed?.material ?? headMat, CAPACITY)
     const signTex = pedSignTexture()
     const pedSign = new THREE.PlaneGeometry(0.27, 0.52)
     this.pedSigns = new THREE.InstancedMesh(
@@ -277,18 +285,22 @@ export class Signals {
     for (const [s, mesh] of this.names) {
       if ((s.x - x) ** 2 + (s.z - z) ** 2 > (NAME_SHOW * 1.3) ** 2) {
         this.root.remove(mesh)
-        mesh.geometry.dispose()
+        mesh.traverse((o) => {
+          if (o instanceof THREE.Mesh) o.geometry.dispose()
+        })
         this.releaseName(s.name, s.en)
         this.names.delete(s)
       }
     }
     for (const s of this.active) {
       if (!s.name || this.names.has(s) || (s.x - x) ** 2 + (s.z - z) ** 2 > NAME_SHOW * NAME_SHOW) continue
-      const board = new THREE.BoxGeometry(0.05, s.signH, s.signW)
-      const uv = board.getAttribute('uv') as THREE.BufferAttribute
-      // BoxGeometry の面の順: +x, -x, +y, -y, +z, -z。-x（来る車の方）が表
-      for (let i = 0; i < uv.count; i++) if (Math.floor(i / 4) !== 1) uv.setXY(i, 0.002, 0.002)
-      const mesh = new THREE.Mesh(board, this.nameMaterial(s.name, s.en))
+      // 表は交差点名の絵（-x = 来る車の方）、裏側と側面はシルバーの金属板
+      const mesh = new THREE.Group()
+      const frontGeo = new THREE.PlaneGeometry(s.signW, s.signH)
+      frontGeo.rotateY(-Math.PI / 2)
+      frontGeo.translate(-0.026, 0, 0)
+      mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en)))
+      mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, s.signH, s.signW), this.silverMat))
       // 腕の前に掛ける（板の下の端が腕より少し下）
       const lat = s.poleLat + 0.35 + s.signW / 2
       const fx = s.rz, fz = -s.rx

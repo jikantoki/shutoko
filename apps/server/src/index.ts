@@ -34,6 +34,7 @@ import { ServerStats } from './stats.ts'
 import {
   RoadNetwork,
   TrafficSim,
+  CongestionTracker,
   rateFromDayMinutes,
   sanitizeModel,
   sanitizeCarOptions,
@@ -87,6 +88,8 @@ const net = new RoadNetwork(JSON.parse(readFileSync(networkFile, 'utf8')) as Net
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
 // 一般道の MOB（番号は 100万から）
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })
+// 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
+const congestion = new CongestionTracker(net)
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台`,
 )
@@ -164,7 +167,7 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather }))
+    res.end(JSON.stringify({ ok: true, players: clients.size, vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -214,6 +217,8 @@ interface Client {
   pushWindow: number
   pushCount: number
   visible: Uint8Array
+  /** 渋滞情報のバイナリを受け取れるクライアントか（hello の印。古いクライアントには送らない） */
+  congestion: boolean
 }
 
 const clients = new Map<WebSocket, Client>()
@@ -231,7 +236,7 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 }
 
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0 }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -255,6 +260,11 @@ wss.on('connection', (ws) => {
       return
     }
     if (msg.t === 'hello' || msg.t === 'plate') {
+      if (msg.t === 'hello') {
+        c.congestion = msg.congestion === true
+        // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
+        if (c.congestion) sendRaw(ws, congestion.encode())
+      }
       const base: PlayerState = c.player ?? { x: 0, y: 0, z: 0, h: 0, v: 0 }
       c.player = {
         ...base,
@@ -327,6 +337,12 @@ setInterval(() => {
   sim.step(TICK)
   ground.hour = clock.hour
   ground.step(TICK)
+  // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
+  if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)
+  if (tickCount % 20 === 0) {
+    const cbuf = congestion.encode()
+    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, cbuf)
+  }
   const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
   const playersMsg = JSON.stringify({ t: 'players', list: players } satisfies ServerMessage)
   for (const c of clients.values()) {

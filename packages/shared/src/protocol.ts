@@ -191,9 +191,9 @@ export function sanitizeName(name: unknown): string {
   return s || 'ゲスト'
 }
 
-/** クライアント → サーバー */
+/** クライアント → サーバー（hello の congestion は渋滞情報のバイナリを受け取れる印。古いクライアントは省略し、サーバーは送らない） */
 export type ClientMessage =
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
