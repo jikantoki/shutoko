@@ -22,10 +22,15 @@
  *                       直進のみの進入方向は十字矢印ではなく距離標識風にする
  *                       （左に上向き矢印とシールド、右に行き先＋距離を遠い順に
  *                       最大3段。行き先と距離は道路をたどって名前付き信号
- *                       交差点を集めて決める）
+ *                       交差点を集めて決める）。
+ *                       中央分離帯などで20m以内に交差点が分かれている場合は、
+ *                       同じ進入方向の案内を手前側の交差点の看板1枚にまとめる
+ *                       （奥側で曲がる方向の行き先も手前の看板に含める）
  *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
  *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
- *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る
+ *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る。
+ *                       青看板が出る規模の交差点では、通過した直後（10m先）にも
+ *                       流出方向の国道・都道標識を立てる
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
  */
@@ -210,9 +215,17 @@ export class GuideSigns {
     return this.specs.filter((s) => s.kind === 'blue').length
   }
   blueJunctions = 0
+  /** 20m以内の近接交差点で1枚にまとめた進入方向グループ数と、吸収した進入エッジ数 */
+  blueMergedGroups = 0
+  blueMergedApproaches = 0
+  /** 青看板対象交差点の流出エッジ（通過直後の路線番号標識に使う） */
+  private blueExitEdges: Edge[] = []
 
   /** 路線番号看板の枚数（国道・都道・首都高速の内訳） */
   readonly routeCounts = { national: 0, pref: 0, expressway: 0 }
+  /** 青看板対象交差点を通過した直後（10m先）に立てた国道・都道標識の枚数と内訳 */
+  routePostJunctionCount = 0
+  readonly routePostCounts = { national: 0, pref: 0 }
 
   // ---------------------------------------------------------------
   // 緑看板（首都高の分岐）
@@ -455,21 +468,61 @@ export class GuideSigns {
     })
 
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const blueExitIds = new Set<number>()
     for (const cluster of clusters.values()) {
       // 進入方向ごとにまとめる（中央分離帯のある道路は同じ方向に2本ある）。
-      // 方向が24度以内のものは同じ腕として、車線の多い方を代表にする
-      const arms: { edge: Edge; heading: number }[] = []
+      // 方向が24度以内のものは同じ腕の候補として集め、その中で終点が
+      // 進行方向に20m以内で連なるものは「近接した交差点」として1枚に統合する。
+      // 中央分離帯を挟んで交差点が分かれていると、手前側の看板が左折だけを
+      // 案内したり、右折案内の看板が分離帯の中に立ったりするため、
+      // 統合した看板は手前側（最も上流）の進入エッジに置き、奥側で曲がる
+      // 方向の行き先も含める。20mより離れた同方向の交差点は別々に扱う
+      interface Arm {
+        /** 看板を置く代表（最も手前側）の進入エッジ */
+        edge: Edge
+        heading: number
+        /** 統合した進入エッジ全部（行き先は全員分を集める） */
+        approaches: Edge[]
+        /** 統合した中での最大車線数（板の大きさと対象判定に使う） */
+        lanes: number
+      }
+      const byHeading: { heading: number; edges: Edge[] }[] = []
       for (const e of [...cluster].sort((a, b) => b.simLanes - a.simLanes || b.length - a.length)) {
         const heading = headingAtEnd(e)
-        if (arms.some((a) => Math.abs(angleDiff(a.heading, heading)) < 0.42)) continue
-        arms.push({ edge: e, heading })
+        const group = byHeading.find((g) => Math.abs(angleDiff(g.heading, heading)) < 0.42)
+        if (group) group.edges.push(e)
+        else byHeading.push({ heading, edges: [e] })
+      }
+      const arms: Arm[] = []
+      for (const group of byHeading) {
+        const hx = Math.cos(group.heading)
+        const hz = Math.sin(group.heading)
+        const proj = (e: Edge) => {
+          const n = e.pointCount - 1
+          return e.xs[n] * hx + e.zs[n] * hz
+        }
+        // 代表は従来どおり車線の多い方（対象判定と板の大きさの基準）。
+        // 代表の終点から進行方向に20m以内にある進入エッジを統合し、
+        // 看板はその中で最も手前側の進入エッジに置く。20mより離れた
+        // 同方向の進入エッジは従来どおり代表に吸収されて看板は増えない
+        const representative = group.edges[0]
+        const merged = group.edges
+          .filter((e) => Math.abs(proj(e) - proj(representative)) <= 20)
+          .sort((a, b) => proj(a) - proj(b))
+        const edge = merged[0]
+        arms.push({
+          edge,
+          heading: headingAtEnd(edge),
+          approaches: merged,
+          lanes: Math.max(...group.edges.map((e) => e.simLanes)),
+        })
       }
       // 対象は、腕が3つ以上あって交わる腕の組（35°〜145°）があり、
       // 片道2車線以上の腕が2つ以上ある交差点。交わる道が片道1車線の
       // 幹線や名前のある道でも対象になる（直進だけの信号や、
       // 名前のない細い道との交差は出さない）
       if (arms.length < 3) continue
-      if (arms.filter((a) => a.edge.simLanes >= 2).length < 2) continue
+      if (arms.filter((a) => a.lanes >= 2).length < 2) continue
       let crossing = false
       for (let i = 0; i < arms.length && !crossing; i++) {
         for (let j = i + 1; j < arms.length; j++) {
@@ -480,10 +533,28 @@ export class GuideSigns {
       if (!crossing) continue
       this.blueJunctions++
       for (const arm of arms) {
+        if (arm.approaches.length > 1) {
+          this.blueMergedGroups++
+          this.blueMergedApproaches += arm.approaches.length - 1
+        }
+        // 通過直後の路線番号標識のために、流出方向を全部集めておく
+        // （看板を出さない1車線 tertiary の進入方向からの流出も含める）
+        for (const approach of arm.approaches) {
+          for (const id of approach.next) {
+            const e = net.allEdges[id]
+            if (e.kind === 'motorway' || e.link) continue
+            if (Math.abs(angleDiff(arm.heading, headingAtStart(e))) > 2.6) continue // Uターン
+            if (!blueExitIds.has(e.id)) {
+              blueExitIds.add(e.id)
+              this.blueExitEdges.push(e)
+            }
+          }
+        }
         // 看板は片道2車線以上の進入方向と、片道1車線でも幹線
-        // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない
-        if (arm.edge.simLanes < 2 && arm.edge.kind === 'tertiary') continue
-        const spec = this.blueSpecFor(arm.edge, arm.heading, smp)
+        // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない。
+        // 統合した場合は、どれか1つでも条件を満たせば出す
+        if (!arm.approaches.some((e) => e.simLanes >= 2 || e.kind !== 'tertiary')) continue
+        const spec = this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes)
         if (spec) this.specs.push(spec)
       }
     }
@@ -494,16 +565,25 @@ export class GuideSigns {
     approach: Edge,
     heading: number,
     smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
+    /** 20m以内で統合した進入エッジ全部（行き先は全員分を集める） */
+    merged: Edge[] = [approach],
+    /** 板の大きさに使う車線数（統合した中での最大） */
+    lanesOverride?: number,
   ): Spec | null {
     const net = this.net
-    // 交差点から出ていく方向を直進・左折・右折に分ける
+    // 交差点から出ていく方向を直進・左折・右折に分ける。
+    // 近接交差点を統合した場合は、奥側の交差点で曲がる方向も含める
     const exits: { edge: Edge; angle: number }[] = []
-    for (const id of approach.next) {
-      const e = net.allEdges[id]
-      if (e.kind === 'motorway' || e.link) continue
-      const angle = angleDiff(heading, headingAtStart(e))
-      if (Math.abs(angle) > 2.6) continue // Uターン
-      exits.push({ edge: e, angle })
+    const seenExit = new Set<number>()
+    for (const from of merged) {
+      for (const id of from.next) {
+        const e = net.allEdges[id]
+        if (e.kind === 'motorway' || e.link || seenExit.has(e.id)) continue
+        const angle = angleDiff(heading, headingAtStart(e))
+        if (Math.abs(angle) > 2.6) continue // Uターン
+        seenExit.add(e.id)
+        exits.push({ edge: e, angle })
+      }
     }
     const pick = (test: (a: number) => boolean, target: number): Edge | undefined =>
       exits
@@ -564,7 +644,7 @@ export class GuideSigns {
     //           2車線目と3車線目の境界に置く（対面通行は道路の左半分が進入側の車線、
     //           一方通行は道路幅全体が進入側の車線として、車線幅を等分して求める）
     // 支柱は歩道側（道路の左脇）に置いたまま、水平アームを長くして板を張り出す
-    const lanes = approach.simLanes
+    const lanes = lanesOverride ?? approach.simLanes
     const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1
     const W = BLUE_W * scale
     const H = BLUE_H * scale
@@ -858,7 +938,8 @@ export class GuideSigns {
       h: number,
       centerY: number,
       gap: number,
-    ): void => {
+      opts: { ignoreGuide?: boolean } = {},
+    ): boolean => {
       net.sample(e, s, lateral, smp)
       const key =
         'r|' +
@@ -868,11 +949,11 @@ export class GuideSigns {
       // 同じ看板が同じ向きで gap 未満の距離にあれば立てない
       const list = placed.get(key) ?? []
       for (const p of list) {
-        if (p.fx * smp.dx + p.fz * smp.dz > 0.6 && Math.hypot(p.x - smp.x, p.z - smp.z) < gap) return
+        if (p.fx * smp.dx + p.fz * smp.dz > 0.6 && Math.hypot(p.x - smp.x, p.z - smp.z) < gap) return false
       }
       // 別の路線の看板と重なる場所（交差点の角など）にも立てない
-      if (nearPlaced(smp.x, smp.z)) return
-      if (nearGuide(smp.x, smp.z)) return
+      if (nearPlaced(smp.x, smp.z)) return false
+      if (!opts.ignoreGuide && nearGuide(smp.x, smp.z)) return false
       list.push({ x: smp.x, z: smp.z, fx: smp.dx, fz: smp.dz })
       placed.set(key, list)
       const pk = `${Math.floor(smp.x / 50)},${Math.floor(smp.z / 50)}`
@@ -891,27 +972,22 @@ export class GuideSigns {
         span: 0,
         key,
       })
+      return true
     }
 
-    // 一般道（国道・都道）
-    const GROUND_GAP = 400
-    for (const e of net.groundEdges) {
-      if (e.link || e.tunnel || e.length < 30) continue
-      if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
-      const refs = e.ref
-        .split(/[;,\s]/)
-        .map((t) => t.trim())
-        .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
-      if (!refs.length) continue
-      // 重複区間は国道を上に、最大2枚まで
+    // 一般道の路線番号看板の内容を作る（重複区間は国道を上に、最大2枚まで。
+    // 都道は路線名の補助標識を下に付ける。国道だけのときは付けない）
+    const groundRouteSign = (
+      refs: string[],
+      roadName: string,
+    ): { route: RouteSign; w: number; h: number; centerY: number } => {
       const shields: RouteShield[] = [...new Set(refs)]
-        .sort((a, b) => Number(isNational(e.name, b)) - Number(isNational(e.name, a)))
+        .sort((a, b) => Number(isNational(roadName, b)) - Number(isNational(roadName, a)))
         .slice(0, 2)
-        .map((ref) => ({ ref, kind: isNational(e.name, ref) ? 'national' : 'pref' }) as RouteShield)
-      // 都道の補助標識（路線名）。国道だけのときは付けない
+        .map((ref) => ({ ref, kind: isNational(roadName, ref) ? 'national' : 'pref' }) as RouteShield)
       let aux = ''
       if (shields.some((sh) => sh.kind === 'pref')) {
-        const name = cleanRoadName(e.name)
+        const name = cleanRoadName(roadName)
         if (name.length >= 2 && name.length <= 9 && !/[（(;]/.test(name)) aux = name
       }
       const shieldH = shields.length > 1 ? 1.9 : 1.0
@@ -919,9 +995,91 @@ export class GuideSigns {
       const h = shieldH + auxH
       const w = Math.max(1.05, aux ? Math.min(1.5, 0.3 * aux.length + 0.25) : 0)
       const bottom = 2.15 // 板の下端の路面からの高さ
-      const route: RouteSign = { shields, aux: aux || undefined, poleDrop: bottom + h / 2 }
+      return {
+        route: { shields, aux: aux || undefined, poleDrop: bottom + h / 2 },
+        w,
+        h,
+        centerY: bottom + h / 2,
+      }
+    }
+    const refsOf = (e: Edge): string[] =>
+      e.ref
+        .split(/[;,\s]/)
+        .map((t) => t.trim())
+        .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
+
+    // 青看板が出る規模の交差点を通過した直後（10m先）の国道・都道標識。
+    // 一定間隔の看板より先に置くことで、間隔チェックにより近くの
+    // 一定間隔分が間引かれて重複しない（交差点直後の標識を優先する）。
+    // 青看板自体は交差点の20m手前にあるので、40m以内の回避は適用しない
+    for (const exit of this.blueExitEdges) {
+      if (exit.tunnel) continue
+      // 流出方向の先の路線番号と道路名を拾う。番号は原則その道路自体の
+      // ものだけを使い、短い接続区間（30m以下）を挟む場合だけ真っ直ぐに
+      // 近い方をたどって先の番号を見る（別の道路の番号を誤って出さない）
+      let refs = refsOf(exit)
+      let roadName = exit.name
+      let cur: Edge = exit
+      let scanned = 0
+      const visited = new Set<number>([exit.id])
+      while ((!refs.length || !roadName) && exit.length <= 30 && scanned < 60) {
+        const heading = headingAtEnd(cur)
+        const next = cur.next
+          .map((id) => net.allEdges[id])
+          .filter((e) => e.kind !== 'motorway' && !e.link && !visited.has(e.id))
+          .sort(
+            (a, b) =>
+              Math.abs(angleDiff(heading, headingAtStart(a))) -
+              Math.abs(angleDiff(heading, headingAtStart(b))),
+          )[0]
+        if (!next || Math.abs(angleDiff(heading, headingAtStart(next))) > 1.2) break
+        visited.add(next.id)
+        scanned += cur.length
+        cur = next
+        if (!refs.length) refs = refsOf(cur)
+        if (!roadName) roadName = cur.name
+      }
+      if (!refs.length) continue
+      // 交差点から10m先の位置（流出エッジが短ければ次のエッジへ進む）
+      let placeEdge: Edge = exit
+      let remain = 10
+      const placeVisited = new Set<number>()
+      while (remain > placeEdge.length && !placeVisited.has(placeEdge.id)) {
+        placeVisited.add(placeEdge.id)
+        remain -= placeEdge.length
+        const heading = headingAtEnd(placeEdge)
+        const next = placeEdge.next
+          .map((id) => net.allEdges[id])
+          .filter((e) => e.kind !== 'motorway' && !e.link && !placeVisited.has(e.id))
+          .sort(
+            (a, b) =>
+              Math.abs(angleDiff(heading, headingAtStart(a))) -
+              Math.abs(angleDiff(heading, headingAtStart(b))),
+          )[0]
+        if (!next) break
+        placeEdge = next
+      }
+      if (placeEdge.link || placeEdge.tunnel) continue
+      const s = Math.min(remain, Math.max(0, placeEdge.length - 2))
+      const { route, w, h, centerY } = groundRouteSign(refs, roadName)
+      // 同じ標識が同じ向きで60m以内にあれば重複として立てない
+      // （近接する交差点が続く場合の二重設置を避ける）
+      if (tryPlace(placeEdge, s, -(placeEdge.width / 2 + 0.9), route, w, h, centerY, 60, { ignoreGuide: true })) {
+        this.routePostJunctionCount++
+        this.routePostCounts[route.shields[0].kind as 'national' | 'pref']++
+      }
+    }
+
+    // 一般道（国道・都道）
+    const GROUND_GAP = 400
+    for (const e of net.groundEdges) {
+      if (e.link || e.tunnel || e.length < 30) continue
+      if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
+      const refs = refsOf(e)
+      if (!refs.length) continue
+      const { route, w, h, centerY } = groundRouteSign(refs, e.name)
       for (let s = 25; s < e.length - 15; s += 50) {
-        tryPlace(e, s, -(e.width / 2 + 0.9), route, w, h, bottom + h / 2, GROUND_GAP * 0.92)
+        tryPlace(e, s, -(e.width / 2 + 0.9), route, w, h, centerY, GROUND_GAP * 0.92)
       }
     }
 
