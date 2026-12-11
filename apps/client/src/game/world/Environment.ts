@@ -10,6 +10,14 @@ import { LandUse } from './LandUse.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 
+/**
+ * 霧がかからない距離（m）。この距離までは霧（大気散乱）を全くかけず、運転に必要な 500m 先まではくっきり見えるようにする。
+ * three.js の霧の計算（fog_fragment）を、距離からこの分を引いてから計算するように差し替える（全部のマテリアルに効く）
+ */
+export const FOG_CLEAR = 450
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment
+  .replace('fogDensity * fogDensity * vFogDepth * vFogDepth', `fogDensity * fogDensity * max(vFogDepth - ${FOG_CLEAR.toFixed(1)}, 0.0) * max(vFogDepth - ${FOG_CLEAR.toFixed(1)}, 0.0)`)
+
 const skyVertex = /* glsl */ `
   varying vec3 vDir;
   void main() {
@@ -384,10 +392,11 @@ export class Environment {
     u.rain.value = sky.rain
     u.time.value = time
 
-    // 昼は遠くまで見える。夜・曇り・雨は霧で遠くを隠す（大気散乱）
+    // 昼は遠くまで見える。夜・曇り・雨は霧で遠くを隠す（大気散乱）。
+    // 霧は FOG_CLEAR より先にだけかかるので、描く最大距離で同じ濃さになるよう、その分だけ濃くする
     this.fog.color.copy(sky.fog)
     this.fog.density =
-      (1.73 / viewDistance) *
+      (1.73 / Math.max(200, viewDistance - FOG_CLEAR)) *
       (1 - 0.35 * sky.day) *
       (1 + 0.18 * sky.night) *
       (1 + 0.35 * sky.cloud + 0.85 * sky.rain)

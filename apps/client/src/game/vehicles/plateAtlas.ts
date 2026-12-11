@@ -200,14 +200,17 @@ export function plateIndexFor(id: number, type: string): number {
  */
 export function createAtlasPlateMaterial(): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ map: plateAtlas(), color: new THREE.Color(0.92, 0.92, 0.92) })
-  // 字光式は白い地ではなく緑の文字だけが光る（通常の緑文字はマスクの閾値以下でほぼ光らない）
-  addIlluminatedGlow(m)
+  // 字光式のマス（番号の範囲）だけ、文字が光り地が暗くなる（普通のナンバーには何もしない）
+  const litRanges = GROUPS.filter((g) => g.illuminated).map((g) => `(aPlate >= ${g.start}.0 && aPlate < ${g.start + g.count}.0)`)
+  addIlluminatedGlow(m, 'vPlateLit')
   const glowCompile = m.onBeforeCompile
   m.onBeforeCompile = (shader, renderer) => {
     glowCompile(shader, renderer)
-    shader.vertexShader = 'attribute float aPlate;\n' + shader.vertexShader.replace(
+    shader.fragmentShader = 'varying float vPlateLit;\n' + shader.fragmentShader
+    shader.vertexShader = 'attribute float aPlate;\nvarying float vPlateLit;\n' + shader.vertexShader.replace(
       '#include <uv_vertex>',
       `#include <uv_vertex>
+      vPlateLit = (${litRanges.join(' || ') || 'false'}) ? 1.0 : 0.0;
       float pc = mod(aPlate, ${ATLAS_COLS}.0);
       float pr = floor(aPlate / ${ATLAS_COLS}.0);
       vMapUv = vec2((pc + uv.x) / ${ATLAS_COLS}.0, 1.0 - (pr + 1.0 - uv.y) / ${ATLAS_ROWS}.0);`,

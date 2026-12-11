@@ -19,8 +19,8 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   c.height = 220
   const ctx = c.getContext('2d')!
   const illuminated = plate.kind === 'private' && plate.illuminated === true
-  // 字光式: 地は少し透けた白、文字は濃い緑で発光させる（薄い緑だと読めないため）
-  const { bg, fg } = illuminated ? { bg: '#eef6e9', fg: '#067a2e' } : COLORS[plate.kind]
+  // 字光式: 地は普通の白、文字は鮮やかな緑（光らせるのは 3D 側。文字の色だけを拾えるよう、普通の緑ナンバーより鮮やかにしてある）
+  const { bg, fg } = illuminated ? { bg: '#f3f3ec', fg: '#0a9a3c' } : COLORS[plate.kind]
 
   ctx.fillStyle = bg
   ctx.beginPath()
@@ -40,31 +40,22 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   }
 
   ctx.fillStyle = fg
-  if (illuminated) {
-    // 発光感: 明るい緑のグロー（shadow）を強く、文字は複数回重ね描きして濃くする
-    ctx.shadowColor = '#00e65a'
-    ctx.shadowBlur = 24
-  }
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
   const num = formatPlateNumber(plate.number)
-  // 字光式はグローと文字を重ね描きして、濃く光って見えるようにする
-  const passes = illuminated ? 3 : 1
-  for (let i = 0; i < passes; i++) {
-    // 上段：地名＋分類番号
-    ctx.font = `bold 50px ${FONT}`
-    ctx.fillText(`${plate.region} ${plate.classNo}`, 220, 50)
-    // 下段左：ひらがな
-    ctx.font = `bold 58px ${FONT}`
-    ctx.fillText(plate.kana, 52, 148)
-    // 下段：一連番号
-    ctx.font = `bold 118px ${FONT}`
-    ctx.save()
-    ctx.translate(250, 150)
-    ctx.scale(0.8, 1) // 横を少し詰めて本物っぽく
-    ctx.fillText(num, 0, 0)
-    ctx.restore()
-  }
+  // 上段：地名＋分類番号
+  ctx.font = `bold 50px ${FONT}`
+  ctx.fillText(`${plate.region} ${plate.classNo}`, 220, 50)
+  // 下段左：ひらがな
+  ctx.font = `bold 58px ${FONT}`
+  ctx.fillText(plate.kana, 52, 148)
+  // 下段：一連番号
+  ctx.font = `bold 118px ${FONT}`
+  ctx.save()
+  ctx.translate(250, 150)
+  ctx.scale(0.8, 1) // 横を少し詰めて本物っぽく
+  ctx.fillText(num, 0, 0)
+  ctx.restore()
   return c
 }
 
@@ -75,17 +66,32 @@ export function plateTexture(plate: Plate): THREE.CanvasTexture {
   return t
 }
 
+/** 字光式の光り具合（夜 1・昼 0。Game が毎フレーム setPlateNight で入れる。全部のナンバーで共有） */
+const plateGlow = { value: 0 }
+
+/** 夜の度合い（0〜1）に合わせて字光式の文字の光り具合を変える */
+export function setPlateNight(night: number): void {
+  plateGlow.value = Math.max(0, Math.min(1, (night - 0.15) / 0.5))
+}
+
 /**
- * 字光式の発光: 白い地は光らせず、緑の文字のピクセルだけを明るくする。
- * 緑が赤・青より十分強いピクセル（文字とそのグロー）だけをマスクで拾う。
+ * 字光式の発光: 文字だけが内側から黄緑に光る（地の白・ネジ・普通の緑ナンバーの文字は光らせない）。
+ * 字光式の文字は普通の緑ナンバーの文字より鮮やかな緑で描いてあるので、
+ * 「緑が赤・青よりかなり強い」ピクセルだけをマスクで拾える。夜は明るく（少しにじむ程度）、昼はほとんど光らない
  */
-export function addIlluminatedGlow(mat: THREE.MeshBasicMaterial, strength = 0.9): void {
+export function addIlluminatedGlow(mat: THREE.MeshBasicMaterial, litExpr = '1.0'): void {
   mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
+    shader.uniforms.plateGlow = plateGlow
+    shader.fragmentShader = 'uniform float plateGlow;\n' + shader.fragmentShader.replace(
       '#include <map_fragment>',
       `#include <map_fragment>
-      float glowMask = smoothstep(0.10, 0.42, diffuseColor.g - max(diffuseColor.r, diffuseColor.b));
-      diffuseColor.rgb += glowMask * ${strength.toFixed(2)} * vec3(0.05, 1.0, 0.30);`,
+      // plateLit = 字光式のナンバーか（1/0）。字光式の文字は内側から黄緑に光り、
+      // 地は光らない（夜はナンバー灯で照らした普通のナンバーより暗い灰色に見える）
+      float plateLit = ${litExpr};
+      float glowMask = plateLit * smoothstep(0.12, 0.22, diffuseColor.g - max(diffuseColor.r, diffuseColor.b));
+      vec3 litText = vec3(0.3, 1.1, 0.15);
+      diffuseColor.rgb *= 1.0 - plateLit * (1.0 - glowMask) * 0.8 * plateGlow;
+      diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, litText, 0.15 + 0.85 * plateGlow), glowMask);`,
     )
   }
 }
@@ -93,8 +99,8 @@ export function addIlluminatedGlow(mat: THREE.MeshBasicMaterial, strength = 0.9)
 /** プレートの板（車の前後に貼る）。少し光らせて夜でも読めるようにする */
 export function createPlateMesh(tex: THREE.Texture, illuminated = false): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(0.44, 0.22)
-  // 字光式でも地の白は通常の明るさのまま。光るのは文字だけ（addIlluminatedGlow）
-  const b = illuminated ? 1.0 : 0.9
+  // 字光式は光るのは文字だけで、夜は地が暗く見える（addIlluminatedGlow）
+  const b = 0.9
   const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(b, b, b) })
   if (illuminated) addIlluminatedGlow(mat)
   return new THREE.Mesh(geo, mat)

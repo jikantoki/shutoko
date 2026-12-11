@@ -150,6 +150,44 @@ function flatHornBuffer(c: AudioContext, f0: number): AudioBuffer {
   return b
 }
 
+/**
+ * クラクションのエコー（ビルに跳ね返る音）。全部のクラクションで1つを共有する。
+ * 0.11秒と0.23秒あとの2つのはね返りに、少しずつ弱くなる繰り返しを足し、高い音を削って遠くの壁っぽくする
+ */
+let hornEchoIn: GainNode | null = null
+function hornEcho(): GainNode | null {
+  if (!ctx || !master) return null
+  if (hornEchoIn) return hornEchoIn
+  const input = ctx.createGain()
+  input.gain.value = 1
+  const tone = ctx.createBiquadFilter()
+  tone.type = 'lowpass'
+  tone.frequency.value = 2200
+  tone.Q.value = 0.5
+  const wet = ctx.createGain()
+  wet.gain.value = 0.26
+  const d1 = ctx.createDelay(1)
+  d1.delayTime.value = 0.11
+  const d2 = ctx.createDelay(1)
+  d2.delayTime.value = 0.23
+  const g2 = ctx.createGain()
+  g2.gain.value = 0.6
+  const fb = ctx.createGain()
+  fb.gain.value = 0.3
+  input.connect(tone)
+  tone.connect(d1)
+  tone.connect(d2)
+  d1.connect(wet)
+  d2.connect(g2)
+  g2.connect(wet)
+  // 繰り返し（だんだん弱くなる）
+  d2.connect(fb)
+  fb.connect(d1)
+  wet.connect(master)
+  hornEchoIn = input
+  return input
+}
+
 /** クラクション1つ分（鳴らしている間だけ音の部品を持つ） */
 export class Horn {
   private nodes: {
@@ -279,6 +317,9 @@ export class Horn {
     } else {
       gain.connect(master)
     }
+    // 少しだけエコーをかける（鳴らしている場所から聞こえる音をそのまま送る）
+    const echo = hornEcho()
+    if (echo) (panner ?? gain).connect(echo)
     this.nodes = { oscs, gain, panner }
     this.move(x, y, z)
   }

@@ -38,6 +38,7 @@ import {
 import { recordAccident, recordViolation } from './violations.ts'
 import { EngineSound, Horn, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
+import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { Input } from './input/Input.ts'
@@ -893,7 +894,12 @@ export class Game {
     if (this.quality.postFx >= 3) {
       // 被写界深度（最高画質のみ。深度をもう一度描くので重い）。
       // ピントは自車の少し先、遠景と手前だけがわずかにぼける程度に弱くかける
-      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 12, aperture: 0.000045, maxblur: 0.0055 })
+      // 運転に支障がないよう、500m 先まではぼかさない（ピントより手前は全くぼかさず、500m から先だけ
+      // 遠いほど少しずつぼける。2000m あたりで一番強いぼけ）
+      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 500, aperture: 0.0000027, maxblur: 0.004 })
+      const mb = (this.bokeh as unknown as { materialBokeh: THREE.ShaderMaterial }).materialBokeh
+      mb.fragmentShader = mb.fragmentShader.replace('float factor = ( focus + viewZ );', 'float factor = min( 0.0, focus + viewZ );')
+      mb.needsUpdate = true
       this.composer.addPass(this.bokeh)
     }
     // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る
@@ -1197,6 +1203,7 @@ export class Game {
     this.clock.update(dt)
     const sky = computeSky(this.clock.hour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night)
+    setPlateNight(sky.night)
     this.traffic.setNight(sky.night)
     // トンネル内では昼でもヘッドライトが点く
     this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
@@ -1246,10 +1253,7 @@ export class Game {
     // 雨粒はカメラの周りに降らせる
     this.weatherFx.update(dt, this.camera.position, this.rainBlend, sky.night)
     if (this.bokeh) {
-      // ピント: チェイスは自車の少し先、ボンネット視点は前方
-      const focus = hud.camera === 'hood' ? 26 : hud.camera === 'far' ? 15 : 10
       const bu = this.bokeh.uniforms as Record<string, THREE.IUniform>
-      bu.focus.value += (focus - bu.focus.value) * Math.min(1, dt * 4)
       bu.aspect.value = this.camera.aspect
     }
     if (this.grade) {

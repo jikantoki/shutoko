@@ -79,7 +79,8 @@ export class Weather {
     this.root.visible = visible
     if (!visible || !this.positions || !this.drops || !this.lines) return
     // 昼は空に溶けて薄く、夜はヘッドライトや街灯で白く光る
-    this.material.opacity = rain * (0.16 + 0.3 * night)
+    // 主張しすぎないよう、以前の30%の濃さ（透明度70%）
+    this.material.opacity = rain * (0.16 + 0.3 * night) * 0.3
     this.material.color.setRGB(0.62 + 0.25 * night, 0.72 + 0.22 * night, 0.86 + 0.14 * night)
     const pos = this.positions
     const drops = this.drops
