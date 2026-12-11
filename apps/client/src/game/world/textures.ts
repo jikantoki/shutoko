@@ -898,17 +898,27 @@ export function groundTexture(): THREE.CanvasTexture {
 }
 
 let pool: THREE.CanvasTexture | null = null
-/** 街灯の下の光だまり（中心が明るい円） */
+/**
+ * 街灯の下の光だまり（なだらかに暗くなる楕円。真下だけ少し明るい）。
+ * 前後の光だまりと重ねて使うので、端まで広く、ゆっくり落ちる形にしてある（0.8(1-r²)^1.5 + 真下の明るさ）
+ */
 export function lightPoolTexture(): THREE.CanvasTexture {
   if (pool) return pool
-  const [c, ctx] = canvas(128, 128)
-  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
-  g.addColorStop(0, 'rgba(255,255,255,1)')
-  g.addColorStop(0.35, 'rgba(255,255,255,0.45)')
-  g.addColorStop(0.7, 'rgba(255,255,255,0.1)')
-  g.addColorStop(1, 'rgba(255,255,255,0)')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, 128, 128)
+  const S = 128
+  const [c, ctx] = canvas(S, S)
+  const img = ctx.createImageData(S, S)
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const dx = (x + 0.5) / (S / 2) - 1
+      const dy = (y + 0.5) / (S / 2) - 1
+      const r2 = dx * dx + dy * dy
+      const v = r2 >= 1 ? 0 : (0.8 * Math.pow(1 - r2, 1.5) + 0.35 * Math.exp(-r2 / 0.0625)) / 1.15
+      const k = (y * S + x) * 4
+      img.data[k] = img.data[k + 1] = img.data[k + 2] = 255
+      img.data[k + 3] = Math.round(Math.min(1, v) * 255)
+    }
+  }
+  ctx.putImageData(img, 0, 0)
   pool = finish(c, false)
   pool.colorSpace = THREE.NoColorSpace
   return pool

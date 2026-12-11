@@ -287,12 +287,13 @@ export class RoadBuilder {
     this.poolMat = new THREE.MeshBasicMaterial({
       map: lightPoolTexture(),
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.075,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
+      // 交差点の床・横断歩道（-7〜-9）より手前に（交差点の中も照らす）
+      polygonOffsetFactor: -10,
+      polygonOffsetUnits: -10,
     })
     // 掘割の部分だけ地面を消すための型（色は描かず、ステンシルに印を付ける）
     this.maskMat = new THREE.MeshBasicMaterial({
@@ -699,7 +700,7 @@ export class RoadBuilder {
     this.headMat.color.setScalar(0.12 + 0.88 * on)
     // 視線誘導標の反射板は夜にヘッドライトで光って見える
     this.delineatorMat.color.setScalar(0.5 + 0.85 * on)
-    this.poolMat.opacity = 0.32 * on
+    this.poolMat.opacity = 0.075 * on
     this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
   }
 
@@ -1304,6 +1305,8 @@ export class RoadBuilder {
       }
     }
 
+    const poolSmp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const poolDim = new THREE.Color()
     for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {
       const i = Math.min(e.segmentAt(s), e.pointCount - 2)
       const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
@@ -1352,9 +1355,22 @@ export class RoadBuilder {
           armYaw, arm + 0.25, 0.09, 0.09,
         )
         tp.heads.add(hx, baseY + poleH, hz, ry, minor ? 0.55 : 1.0, 0.16, minor ? 0.32 : 0.48, color)
-        const poolOff = Math.min(hw * 0.6, 4)
-        const poolSize = minor ? 11 : 18
-        tp.pools.add(px - rx[i] * (arm + poolOff) * side, y + 0.06, pz - rz[i] * (arm + poolOff) * side, ry, poolSize, 1, poolSize, color)
+        // 路面の光だまり: 街灯の真下と、次の街灯までの中間に置き、前後の光だまりが重なるようにして
+        // 街灯の間に暗いところが出ないようにする（真下が少し明るい程度）。道路の傾きに合わせて傾ける
+        const both = sides.length === 2
+        const poolLat = both ? hw * 0.45 : motorway ? hw * 0.3 : hw * 0.2
+        const across = both ? hw * 1.3 + 8 : hw * 2 + 7
+        for (const [ds, mul] of [[0, 1], [lampStep / 2, 0.75]] as const) {
+          const ss = s + ds
+          if (ss > e.length - 0.5) continue
+          this.net.sample(e, ss, side * poolLat, poolSmp)
+          // 両側に街灯がある道は左右の光だまりが道の真ん中で重なるので、1つずつは弱める
+          const c = poolDim.copy(color).multiplyScalar(mul * (both ? 0.62 : 1))
+          tp.pools.add(
+            poolSmp.x, poolSmp.y + 0.06, poolSmp.z, Math.atan2(-poolSmp.dz, poolSmp.dx),
+            lampStep * 0.95, 1, across, c, Math.atan(poolSmp.grade),
+          )
+        }
       }
     }
 

@@ -33,35 +33,39 @@ export interface EngineSpec {
   gears: number[]
   turbo?: boolean
   diesel?: boolean
+  /** 最終段で巡航しているときの回転数（rpm。既定 2000） */
+  cruise?: number
+  /** 吹き上がりの高い音の強さ（1 が標準。回るエンジンは強め、実用車・ディーゼルは弱め） */
+  high?: number
   /** 説明（README・設定画面用） */
   name: string
 }
 
-const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 800, redline: 7000, gears: [30, 60, 95, 140], name: '660cc 直列3気筒' }
+const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 60, 95, 140], name: '660cc 直列3気筒' }
 
 export const ENGINES: Record<CarModel, EngineSpec> = {
-  sedan: { cyl: 6, layout: 'inline', idle: 700, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
-  'sedan-round': { cyl: 6, layout: 'inline', idle: 700, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
-  'sport-sedan': { cyl: 6, layout: 'v', idle: 700, redline: 7000, gears: [50, 85, 120, 155, 190, 225, 255, 275], name: '3.5L V型6気筒・8速AT' },
-  'classic-sedan': { cyl: 6, layout: 'inline', idle: 650, redline: 6000, gears: [50, 95, 150, 200], name: '2.0L 直列6気筒・4速AT' },
-  matsuroku: { cyl: 4, layout: 'inline', idle: 700, redline: 6500, gears: [50, 90, 130, 175, 220, 270], name: '2.5L 直列4気筒・6速AT' },
-  'compact-sport': { cyl: 4, layout: 'inline', idle: 800, redline: 6500, gears: [45, 80, 115, 150, 185, 210], turbo: true, name: '1.4L 直列4気筒ターボ・6速AT' },
-  'eco-car': { cyl: 4, layout: 'inline', idle: 900, redline: 5200, gears: [40, 75, 115, 150, 180], name: '1.8L 直列4気筒・5速AT（疑似）' },
-  'compact-car': { cyl: 3, layout: 'inline', idle: 800, redline: 6000, gears: [35, 65, 100, 135, 170], name: '1.0L 直列3気筒・5速AT（疑似）' },
+  sedan: { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
+  'sedan-round': { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
+  'sport-sedan': { cyl: 6, layout: 'v', idle: 1000, redline: 7000, gears: [50, 85, 120, 155, 190, 225, 255, 275], high: 1.15, name: '3.5L V型6気筒・8速AT' },
+  'classic-sedan': { cyl: 6, layout: 'inline', idle: 1000, redline: 6000, gears: [50, 95, 150, 200], high: 0.8, name: '2.0L 直列6気筒・4速AT' },
+  matsuroku: { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [50, 90, 130, 175, 220, 270], high: 1.1, name: '2.5L 直列4気筒・6速AT' },
+  'compact-sport': { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [45, 80, 115, 150, 185, 210], turbo: true, high: 1.2, name: '1.4L 直列4気筒ターボ・6速AT' },
+  'eco-car': { cyl: 4, layout: 'inline', idle: 1000, redline: 5200, gears: [40, 75, 115, 150, 180], high: 0.65, name: '1.8L 直列4気筒・5速AT（疑似）' },
+  'compact-car': { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 135, 170], high: 0.85, name: '1.0L 直列3気筒・5速AT（疑似）' },
   kei: KEI,
   'kei-round': KEI,
   'kei-wagon': KEI,
-  'kei-truck': { cyl: 3, layout: 'inline', idle: 850, redline: 6500, gears: [25, 50, 85, 130], name: '660cc 直列3気筒・4速AT' },
-  'kei-van': { cyl: 3, layout: 'inline', idle: 850, redline: 6500, gears: [28, 55, 90, 140], name: '660cc 直列3気筒・4速AT' },
-  'kei-offroad': { cyl: 3, layout: 'inline', idle: 800, redline: 6500, gears: [28, 58, 95, 140], turbo: true, name: '660cc 直列3気筒ターボ・4速AT' },
-  'kei-special': { cyl: 3, layout: 'inline', idle: 800, redline: 7000, gears: [30, 62, 100, 150], turbo: true, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-truck': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [25, 50, 85, 130], high: 0.8, name: '660cc 直列3気筒・4速AT' },
+  'kei-van': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 55, 90, 140], high: 0.8, name: '660cc 直列3気筒・4速AT' },
+  'kei-offroad': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 58, 95, 140], turbo: true, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-special': { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 62, 100, 150], turbo: true, high: 1.15, name: '660cc 直列3気筒ターボ・4速AT' },
   'kei-basic': KEI,
-  minivan: { cyl: 4, layout: 'inline', idle: 700, redline: 6000, gears: [40, 70, 105, 140, 170, 190], name: '2.0L 直列4気筒・6速AT' },
-  'luxury-minivan': { cyl: 6, layout: 'v', idle: 650, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], name: '3.5L V型6気筒・8速AT' },
-  'one-box': { cyl: 4, layout: 'inline', idle: 750, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
-  taxi: { cyl: 4, layout: 'inline', idle: 800, redline: 5500, gears: [35, 65, 100, 140, 170], name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
-  coupe: { cyl: 8, layout: 'v8cross', idle: 750, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], name: '5.0L V型8気筒・8速AT' },
-  bike: { cyl: 4, layout: 'inline', idle: 1300, redline: 13000, gears: [70, 110, 150, 190, 235, 280], name: '1000cc 直列4気筒・6速（自動変速）' },
+  minivan: { cyl: 4, layout: 'inline', idle: 1000, redline: 6000, gears: [40, 70, 105, 140, 170, 190], high: 0.7, name: '2.0L 直列4気筒・6速AT' },
+  'luxury-minivan': { cyl: 6, layout: 'v', idle: 1000, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], high: 0.8, name: '3.5L V型6気筒・8速AT' },
+  'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
+  taxi: { cyl: 4, layout: 'inline', idle: 1000, redline: 5500, gears: [35, 65, 100, 140, 170], high: 0.65, name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
+  coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, name: '5.0L V型8気筒・8速AT' },
+  bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 13000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, name: '1000cc 直列4気筒・6速（自動変速）' },
 }
 
 /** 疑似ATの状態（車1台分） */
@@ -72,6 +76,12 @@ export class Gearbox {
   rpm: number
   /** 変速してからの時間（s） */
   sinceShift = 10
+  /** 最終段で巡航している度合い（0〜1。加速していないほど 1） */
+  cruise = 0
+  /** 音に使う踏み込み（0〜1。巡航中はアクセルを踏んでいても軽く踏んでいる扱いで静かにする） */
+  load = 0
+  private lastKmh = 0
+  private accel = 0
 
   constructor(public spec: EngineSpec) {
     this.rpm = spec.idle
@@ -95,6 +105,15 @@ export class Gearbox {
       this.sinceShift = 0
     }
     this.sinceShift += dt
+    // 加速の度合い（m/s²。なめらかにする）
+    const a = dt > 0 ? (kmh - this.lastKmh) / 3.6 / dt : 0
+    this.lastKmh = kmh
+    this.accel += (a - this.accel) * Math.min(1, dt * 2.5)
+    // 最終段で加速していない（巡航・惰性）ほど巡航扱い。踏んで加速している間は普通の回転数
+    const top = speed >= -0.3 && gear === g.length
+    const want = top ? Math.max(0, Math.min(1, 1 - (this.accel - 0.2) / 0.6)) : 0
+    this.cruise += (want - this.cruise) * Math.min(1, dt * 1.5)
+    this.load = Math.max(0, Math.min(1, throttle)) * (1 - 0.8 * this.cruise)
     // その段の回転数（速さに比例。上限の速さで redline）
     let target = (s.redline * kmh) / g[gear - 1]
     // 発進時: トルクコンバーターの滑りで、踏むと回転が先に上がる（1速の低い速さだけ）
@@ -102,6 +121,11 @@ export class Gearbox {
       const stall = s.idle + (s.redline * 0.42 - s.idle) * throttle
       const blend = Math.max(0, 1 - kmh / (g[0] * 0.7))
       target = Math.max(target, stall * blend + target * (1 - blend))
+    }
+    // 最終段の巡航: 2000回転くらいの静かな回転（ロックアップ・オーバードライブのつもり。速いほど少し高い）
+    if (this.cruise > 0) {
+      const cruiseRpm = (s.cruise ?? 2000) * (0.9 + 0.2 * Math.min(1, kmh / g[g.length - 1]))
+      target = target * (1 - this.cruise) + Math.min(target, cruiseRpm) * this.cruise
     }
     target = Math.min(s.redline, Math.max(s.idle, target))
     // 回転数は少し遅れて付いていく（変速で落ちるときは速く、踏んで上がるときは踏み込みに応じて）

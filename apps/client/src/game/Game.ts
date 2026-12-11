@@ -23,6 +23,9 @@ import {
   type Edge,
   type NetworkData,
   type PlayerState,
+  type WindState,
+  windDirName,
+  windVector,
 } from '@shutoko/shared'
 import { DynamicResolution, resolveQuality, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
@@ -34,6 +37,7 @@ import {
 } from './loadingProgress.ts'
 import { recordAccident, recordViolation } from './violations.ts'
 import { EngineSound, Horn, updateListener } from './audio.ts'
+import { WindSound } from './windSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
@@ -590,6 +594,11 @@ export class Game {
   private gearbox = new Gearbox(ENGINES.sedan)
   private engineModel = ''
   private engineSound = new EngineSound()
+  /** 風（サーバーから1秒ごとに届く。なめらかにして使う）と風の音 */
+  private windTarget: WindState = { dir: 0, speed: 0, gust: 0 }
+  private windDir = 0
+  private windGust = 0
+  private windSound = new WindSound()
   private mobHorn = new Horn(true, 0.42)
   private blockTime = 0
   private lastBlockCheck = 0
@@ -867,6 +876,9 @@ export class Game {
       this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
     }
     conn.onTime = (hour, rate) => this.clock.sync(hour, rate)
+    conn.onWind = (w) => {
+      this.windTarget = w
+    }
     conn.onStatus = (status, myId) => {
       hud.mode = status
       if (myId !== undefined) this.remotes.myId = myId
@@ -1029,7 +1041,24 @@ export class Game {
       this.engineSound.setSpec(spec)
     }
     this.gearbox.update(dt, this.player.speed, input.throttle)
-    this.engineSound.update(this.gearbox.rpm, input.throttle, this.gearbox.shiftDip, settings.engineVolume)
+    this.engineSound.update(this.gearbox.rpm, this.gearbox.load, this.gearbox.shiftDip, settings.engineVolume)
+    // 風: 1秒ごとの値をなめらかにつなぎ、向かい風・横風に分けて風の音へ。雨粒も風で流す（物理には使わない）
+    {
+      const w = this.windTarget
+      this.windGust += (w.gust - this.windGust) * Math.min(1, dt * 1.2)
+      let dd = w.dir - this.windDir
+      dd = ((dd + 540) % 360) - 180
+      this.windDir = (((this.windDir + dd * Math.min(1, dt * 0.8)) % 360) + 360) % 360
+      const wv = windVector(this.windDir)
+      const wx = wv.x * this.windGust
+      const wz = wv.z * this.windGust
+      const fx = Math.cos(this.player.heading)
+      const fz = -Math.sin(this.player.heading)
+      const head = -(wx * fx + wz * fz)
+      const cross = wx * -fz + wz * fx
+      this.windSound.update(this.player.speed * 3.6, this.windGust, head, cross, settings.carModel, settings.windVolume, dt)
+      this.weatherFx.setWind(wx, wz)
+    }
 
     const p = this.player.position
     // 現在地と向きを保存（1秒ごと。再読み込みでここから再開できる）
@@ -1300,6 +1329,7 @@ export class Game {
     // 段（バックは R、前進は D と段の数字）と回転数
     hud.gear = kmh < -1 ? 'R' : `D${this.gearbox.gear}`
     hud.rpm = Math.round(this.gearbox.rpm / 50) * 50
+    hud.wind = this.windTarget.speed < 0.5 ? 'なし' : `${windDirName(this.windTarget.dir)} ${this.windTarget.speed.toFixed(1)}m/s`
     const e = this.player.edge
     hud.limit = e ? e.limit : 0
     hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
@@ -1318,6 +1348,7 @@ export class Game {
     this.myHorn.stop()
     this.mobHorn.stop()
     this.engineSound.stop()
+    this.windSound.stop()
     this.savePosition()
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)

@@ -45,6 +45,7 @@ import {
   encodeSims,
   type ClientMessage,
   type GameTime,
+  WindModel,
   type Ghost,
   type NetworkData,
   type PlayerState,
@@ -67,6 +68,9 @@ const clock: GameTime = {
   rate: rateFromDayMinutes(Number(process.env.DAY_MINUTES ?? 20)),
 }
 const timeMessage = () => JSON.stringify({ t: 'time', hour: clock.hour, rate: clock.rate } satisfies ServerMessage)
+// ---- 風（気まぐれに吹く。全員に同じ風を配る。物理には使わない） ----
+const wind = new WindModel()
+const windMessage = () => JSON.stringify({ t: 'wind', ...wind.state } satisfies ServerMessage)
 const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
@@ -227,6 +231,7 @@ wss.on('connection', (ws) => {
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
+  sendRaw(ws, windMessage())
   console.log(`接続: プレイヤー${c.id}（${clients.size}人）`)
 
   ws.on('message', (data, isBinary) => {
@@ -298,10 +303,15 @@ stats.attach(http)
 setInterval(() => {
   const tickStart = performance.now()
   clock.hour = (clock.hour + clock.rate * TICK) % 24
-  // 時刻は1秒ごとに配る（あいだはクライアント側で進める）
+  wind.step(TICK)
+  // 時刻と風は1秒ごとに配る（あいだはクライアント側で進める・なめらかにする）
   if (++tickCount % 10 === 0) {
     const msg = timeMessage()
-    for (const c of clients.values()) sendRaw(c.ws, msg)
+    const wmsg = windMessage()
+    for (const c of clients.values()) {
+      sendRaw(c.ws, msg)
+      sendRaw(c.ws, wmsg)
+    }
   }
   const ghosts = [...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : []))
   sim.setGhosts(ghosts)

@@ -21,9 +21,9 @@ export class Weather {
   /** 雨粒の位置（箱の中の相対座標）と落下速度 */
   private drops: Float32Array | null = null
   private count = 0
-  /** 風（横流れ）。雨粒が斜めに落ちる */
-  private windX = 2.2
-  private windZ = 0.8
+  /** 風（横流れ。m/s）。雨粒が斜めに落ちる。サーバーの風（setWind）に合わせる */
+  private windX = 0
+  private windZ = 0
 
   constructor() {
     this.material = new THREE.LineBasicMaterial({
@@ -33,6 +33,12 @@ export class Weather {
       depthWrite: false,
     })
     this.root.frustumCulled = false
+  }
+
+  /** 風（風が吹いていく向き × 風速、m/s）。雨粒がこの速さで横に流れる */
+  setWind(x: number, z: number): void {
+    this.windX = x
+    this.windZ = z
   }
 
   /** 雨粒の数を画質に合わせる（0 = 描かない）。変わったときだけ作り直す */
@@ -75,10 +81,6 @@ export class Weather {
     // 昼は空に溶けて薄く、夜はヘッドライトや街灯で白く光る
     this.material.opacity = rain * (0.16 + 0.3 * night)
     this.material.color.setRGB(0.62 + 0.25 * night, 0.72 + 0.22 * night, 0.86 + 0.14 * night)
-    // 風はゆっくり向きと強さが変わる
-    const t = performance.now() / 1000
-    this.windX = 2.2 + Math.sin(t * 0.13) * 1.6
-    this.windZ = 0.8 + Math.cos(t * 0.09) * 1.2
     const pos = this.positions
     const drops = this.drops
     const tailX = this.windX * 0.028

@@ -37,6 +37,11 @@ if (typeof window !== 'undefined') {
   for (const ev of ['keydown', 'pointerdown', 'touchstart']) window.addEventListener(ev, unlock, { passive: true })
 }
 
+/** 音が鳴らせる状態なら AudioContext と出力先（ほかのファイルの音用） */
+export function audioOut(): { ctx: AudioContext; master: GainNode } | null {
+  return ctx && master && ctx.state === 'running' ? { ctx, master } : null
+}
+
 /** 聞く位置（カメラ）を合わせる（毎フレーム） */
 export function updateListener(camera: THREE.Camera): void {
   if (!ctx || ctx.state !== 'running') return
@@ -415,6 +420,59 @@ export function engineWave(sampleRate: number, cyl: number, layout: string, dies
   return out
 }
 
+/**
+ * エンジン音の高い成分（吹き上がりの「クォーン」という音）の元の波形。engineWave と同じ長さ・同じ並びの燃焼の周期で、
+ * 1回の燃焼ごとに鋭いパルス（燃焼の周期の倍音をたくさん含む）と、排気管・吸気の高い共鳴（2つ）を鳴らす。
+ * ゆらしを小さくしてあるので、倍音がそろった音程のある音になり、再生速度（＝回転数）に合わせて音程が上がる。
+ * highRes は 3000rpm のときの共鳴の高さ（Hz。気筒数・車種で変える）
+ */
+export function engineHighWave(sampleRate: number, cyl: number, layout: string, highRes: number, seed = 1): Float32Array<ArrayBuffer> {
+  let r = seed >>> 0 || 1
+  const rand = () => {
+    r ^= r << 13
+    r ^= r >>> 17
+    r ^= r << 5
+    return (r >>> 0) / 4294967296
+  }
+  const CYCLES = 24
+  const cycle = 120 / ENGINE_BASE_RPM
+  const n = Math.round(sampleRate * cycle * CYCLES)
+  const out = new Float32Array(n)
+  const v8bank = [0, 1, 0, 0, 1, 0, 1, 1]
+  const len = Math.round(sampleRate * 0.008)
+  const fA = highRes
+  const fB = highRes * 2.3
+  for (let c = 0; c < CYCLES; c++) {
+    for (let k = 0; k < cyl; k++) {
+      let t = (c + k / cyl) * cycle + (rand() - 0.5) * cycle * 0.001
+      let amp = 0.95 + rand() * 0.1
+      if (layout === 'v8cross' && v8bank[k] === 1) {
+        t += 0.0006
+        amp *= 0.8
+      } else if (layout === 'v' && k % 2 === 1) amp *= 0.92
+      const at = Math.round(t * sampleRate)
+      const phA = rand() * 0.6
+      for (let i = 0; i < len; i++) {
+        const tt = i / sampleRate
+        let v = Math.exp(-tt / 0.00015) * 0.8
+        v += Math.exp(-tt / 0.0022) * Math.sin(2 * Math.PI * fA * tt + phA)
+        v += Math.exp(-tt / 0.001) * Math.sin(2 * Math.PI * fB * tt) * 0.5
+        out[(at + i) % n] += amp * v
+      }
+    }
+  }
+  let mean = 0
+  for (let i = 0; i < n; i++) mean += out[i]
+  mean /= n
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.tanh((out[i] - mean) * 0.8)
+    peak = Math.max(peak, Math.abs(out[i]))
+  }
+  for (let i = 0; i < n; i++) out[i] /= peak || 1
+  return out
+}
+
 /** エンジン音に使う車の情報 */
 export interface EngineSoundSpec {
   cyl: number
@@ -422,29 +480,152 @@ export interface EngineSoundSpec {
   diesel?: boolean
   turbo?: boolean
   redline: number
+  /** 高い成分（吹き上がり）の強さ（1 が標準。バイクは強め、ディーゼルは弱め） */
+  high?: number
+}
+
+/** 高い成分の共鳴の高さ（3000rpm のとき。気筒が少ないほど・回るエンジンほど高い） */
+function highResOf(s: EngineSoundSpec): number {
+  if (s.redline >= 10000) return 1250
+  if (s.layout === 'v8cross') return 680
+  if (s.cyl === 3) return 1050
+  if (s.cyl === 6) return 820
+  return 920
+}
+
+/** エンジン音の音の部品をつなぐ（AudioContext でも OfflineAudioContext でも使える） */
+export function createEngineGraph(c: BaseAudioContext, dest: AudioNode, s: EngineSoundSpec, offset = 0) {
+  const seed = s.cyl * 131 + (s.diesel ? 7 : 0)
+  const makeSrc = (wave: Float32Array<ArrayBuffer>) => {
+    const buf = c.createBuffer(1, wave.length, c.sampleRate)
+    buf.copyToChannel(wave, 0)
+    const src = c.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    return src
+  }
+  // 低い成分（排気の「ボボボ」）
+  const src = makeSrc(engineWave(c.sampleRate, s.cyl, s.layout, !!s.diesel, seed))
+  // 高い成分（吹き上がりの「クォーン」）。低い成分と同じ長さなので、同じ位置から同じ速さで回せば燃焼の周期がそろう
+  const hiSrc = makeSrc(engineHighWave(c.sampleRate, s.cyl, s.layout, highResOf(s), seed + 1))
+  const out = c.createGain()
+  out.gain.value = 0
+  // 排気: マフラーのこもり（低い山）と、踏み込みで動く高域のカット
+  const low = c.createBiquadFilter()
+  low.type = 'peaking'
+  low.frequency.value = s.cyl >= 6 ? 150 : s.cyl === 3 ? 110 : 130
+  low.Q.value = 1.1
+  low.gain.value = 7
+  const exhaustLp = c.createBiquadFilter()
+  exhaustLp.type = 'lowpass'
+  exhaustLp.Q.value = 0.9
+  exhaustLp.frequency.value = 800
+  const hp = c.createBiquadFilter()
+  hp.type = 'highpass'
+  hp.frequency.value = 35
+  src.connect(hp)
+  hp.connect(low)
+  low.connect(exhaustLp)
+  exhaustLp.connect(out)
+  // 吸気・メカの音（中高域）
+  const bp = c.createBiquadFilter()
+  bp.type = 'bandpass'
+  bp.frequency.value = s.diesel ? 1800 : 1200
+  bp.Q.value = 0.8
+  const intake = c.createGain()
+  intake.gain.value = 0.1
+  hp.connect(bp)
+  bp.connect(intake)
+  intake.connect(out)
+  // 高い成分: 低い所を切り、2〜3kHz を少し持ち上げ、回転と踏み込みで上の方を開く
+  const hiHp = c.createBiquadFilter()
+  hiHp.type = 'highpass'
+  hiHp.frequency.value = 450
+  hiHp.Q.value = 0.7
+  const hiPeak = c.createBiquadFilter()
+  hiPeak.type = 'peaking'
+  hiPeak.frequency.value = 1900
+  hiPeak.Q.value = 0.8
+  hiPeak.gain.value = 4
+  const hiLp = c.createBiquadFilter()
+  hiLp.type = 'lowpass'
+  hiLp.Q.value = 0.7
+  hiLp.frequency.value = 2000
+  const hiGain = c.createGain()
+  hiGain.gain.value = 0
+  hiSrc.connect(hiHp)
+  hiHp.connect(hiPeak)
+  hiPeak.connect(hiLp)
+  hiLp.connect(hiGain)
+  hiGain.connect(out)
+  // ターボの音
+  let turbo: OscillatorNode | null = null
+  let turboGain: GainNode | null = null
+  if (s.turbo) {
+    turbo = c.createOscillator()
+    turbo.type = 'sine'
+    turbo.frequency.value = 3000
+    turboGain = c.createGain()
+    turboGain.gain.value = 0
+    turbo.connect(turboGain)
+    turboGain.connect(out)
+    turbo.start()
+  }
+  out.connect(dest)
+  const at = offset * (src.buffer!.duration)
+  src.start(0, at)
+  hiSrc.start(0, at)
+  const high = s.high ?? 1
+  return {
+    out,
+    /** rpm = 回転数、throttle = アクセル（0〜1）、dip = 変速ショック（0〜1）、volume = 音量、t = 時刻 */
+    set(rpm: number, throttle: number, dip: number, volume: number, t: number) {
+      const load = Math.max(0, Math.min(1, throttle))
+      const rev = Math.min(1, rpm / s.redline)
+      const rate = rpm / ENGINE_BASE_RPM
+      src.playbackRate.setTargetAtTime(rate, t, 0.02)
+      hiSrc.playbackRate.setTargetAtTime(rate, t, 0.02)
+      // 踏むほど大きく、回るほど少し大きく。変速の瞬間は小さく
+      const level = volume * (0.3 + 0.47 * load) * (0.55 + 0.45 * rev) * dip
+      out.gain.setTargetAtTime(level, t, 0.04)
+      // 踏むと排気の音が明るく（マフラーのこもりが抜ける）
+      exhaustLp.frequency.setTargetAtTime(500 + 2200 * load * (0.4 + 0.6 * rev), t, 0.05)
+      intake.gain.setTargetAtTime(0.08 + 0.5 * load * rev, t, 0.05)
+      // 吹き上がり: 回転が上がるほど急に強く（回転の1.6乗）、踏むとさらに強く。離しても高回転なら少し残る
+      const hi = high * Math.pow(rev, 1.6) * (0.25 + 0.75 * load) * 1.0
+      hiGain.gain.setTargetAtTime(hi, t, 0.05)
+      hiLp.frequency.setTargetAtTime(1500 + 7000 * rev * (0.35 + 0.65 * load), t, 0.05)
+      if (turbo && turboGain) {
+        const boost = Math.max(0, Math.min(1, (rpm - 2200) / 2500)) * load
+        turbo.frequency.setTargetAtTime(2400 + rpm * 0.55, t, 0.15)
+        turboGain.gain.setTargetAtTime(0.05 * boost, t, 0.25)
+      }
+    },
+    stop(t: number) {
+      out.gain.cancelScheduledValues(t)
+      out.gain.setTargetAtTime(0, t, 0.05)
+      src.stop(t + 0.3)
+      hiSrc.stop(t + 0.3)
+      turbo?.stop(t + 0.3)
+    },
+  }
 }
 
 /**
  * 自分の車のエンジン音（そのまま聞こえる。毎フレーム update で回転数・踏み込みを渡す）。
  * 波形のループの再生速度を回転数に比例させ（爆発の間隔が回転数に合う）、
  * マフラーのこもり（低い山）・吸気とメカの音（中高域）は回転数によらない固定のフィルターでかける。
+ * 高回転では吹き上がりの高い音（engineHighWave）を重ねる。
  * 踏み込むほど大きく明るく、離すと小さくこもる。ターボ車は高い「ヒューン」を足す
  */
 export class EngineSound {
-  private nodes: {
-    src: AudioBufferSourceNode
-    out: GainNode
-    exhaustLp: BiquadFilterNode
-    intake: GainNode
-    turbo: OscillatorNode | null
-    turboGain: GainNode | null
-  } | null = null
+  private graph: ReturnType<typeof createEngineGraph> | null = null
   private spec: EngineSoundSpec | null = null
   private key = ''
 
   /** 車種が変わったら作り直す */
   setSpec(spec: EngineSoundSpec): void {
-    const key = `${spec.cyl}_${spec.layout}_${spec.diesel ? 1 : 0}_${spec.turbo ? 1 : 0}`
+    const key = `${spec.cyl}_${spec.layout}_${spec.diesel ? 1 : 0}_${spec.turbo ? 1 : 0}_${spec.redline}_${spec.high ?? 1}`
     this.spec = spec
     if (key === this.key) return
     this.key = key
@@ -458,91 +639,15 @@ export class EngineSound {
       this.stop()
       return
     }
-    if (!this.nodes) this.build()
-    const n = this.nodes!
-    const t = ctx.currentTime
-    const s = this.spec
-    const load = Math.max(0, Math.min(1, throttle))
-    const rev = Math.min(1, rpm / s.redline)
-    n.src.playbackRate.setTargetAtTime(rpm / ENGINE_BASE_RPM, t, 0.02)
-    // 踏むほど大きく、回るほど少し大きく。変速の瞬間は小さく
-    const level = volume * (0.22 + 0.55 * load) * (0.55 + 0.45 * rev) * dip
-    n.out.gain.setTargetAtTime(level, t, 0.04)
-    // 踏むと排気の音が明るく（マフラーのこもりが抜ける）
-    n.exhaustLp.frequency.setTargetAtTime(500 + 2200 * load * (0.4 + 0.6 * rev), t, 0.05)
-    n.intake.gain.setTargetAtTime(0.08 + 0.5 * load * rev, t, 0.05)
-    if (n.turbo && n.turboGain) {
-      const boost = Math.max(0, Math.min(1, (rpm - 2200) / 2500)) * load
-      n.turbo.frequency.setTargetAtTime(2400 + rpm * 0.55, t, 0.15)
-      n.turboGain.gain.setTargetAtTime(0.05 * boost, t, 0.25)
-    }
-  }
-
-  private build(): void {
-    const c = ctx!
-    const s = this.spec!
-    const wave = engineWave(c.sampleRate, s.cyl, s.layout, !!s.diesel, s.cyl * 131 + (s.diesel ? 7 : 0))
-    const buf = c.createBuffer(1, wave.length, c.sampleRate)
-    buf.copyToChannel(wave, 0)
-    const src = c.createBufferSource()
-    src.buffer = buf
-    src.loop = true
-    const out = c.createGain()
-    out.gain.value = 0
-    // 排気: マフラーのこもり（低い山）と、踏み込みで動く高域のカット
-    const low = c.createBiquadFilter()
-    low.type = 'peaking'
-    low.frequency.value = s.cyl >= 6 ? 150 : s.cyl === 3 ? 110 : 130
-    low.Q.value = 1.1
-    low.gain.value = 7
-    const exhaustLp = c.createBiquadFilter()
-    exhaustLp.type = 'lowpass'
-    exhaustLp.Q.value = 0.9
-    exhaustLp.frequency.value = 800
-    const hp = c.createBiquadFilter()
-    hp.type = 'highpass'
-    hp.frequency.value = 35
-    src.connect(hp)
-    hp.connect(low)
-    low.connect(exhaustLp)
-    exhaustLp.connect(out)
-    // 吸気・メカの音（中高域）
-    const bp = c.createBiquadFilter()
-    bp.type = 'bandpass'
-    bp.frequency.value = s.diesel ? 1800 : 1200
-    bp.Q.value = 0.8
-    const intake = c.createGain()
-    intake.gain.value = 0.1
-    hp.connect(bp)
-    bp.connect(intake)
-    intake.connect(out)
-    // ターボの音
-    let turbo: OscillatorNode | null = null
-    let turboGain: GainNode | null = null
-    if (s.turbo) {
-      turbo = c.createOscillator()
-      turbo.type = 'sine'
-      turbo.frequency.value = 3000
-      turboGain = c.createGain()
-      turboGain.gain.value = 0
-      turbo.connect(turboGain)
-      turboGain.connect(out)
-      turbo.start()
-    }
-    out.connect(master!)
-    src.start(0, Math.random() * buf.duration)
-    this.nodes = { src, out, exhaustLp, intake, turbo, turboGain }
+    if (!this.graph) this.graph = createEngineGraph(ctx, master, this.spec, Math.random())
+    this.graph.set(rpm, throttle, dip, volume, ctx.currentTime)
   }
 
   stop(): void {
-    const n = this.nodes
-    if (!n || !ctx) return
-    this.nodes = null
-    const t = ctx.currentTime
-    n.out.gain.cancelScheduledValues(t)
-    n.out.gain.setTargetAtTime(0, t, 0.05)
-    n.src.stop(t + 0.3)
-    n.turbo?.stop(t + 0.3)
-    setTimeout(() => n.out.disconnect(), 500)
+    const g = this.graph
+    if (!g || !ctx) return
+    this.graph = null
+    g.stop(ctx.currentTime)
+    setTimeout(() => g.out.disconnect(), 500)
   }
 }

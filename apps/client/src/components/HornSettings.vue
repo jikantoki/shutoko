@@ -1,12 +1,14 @@
 <script setup lang="ts">
-/** 音の設定（エンジン音の大きさと今の車のエンジン、クラクションの種類・重ね合わせの数・各音の高さ。試聴つき） */
+/** 音の設定（エンジン音の大きさと今の車のエンジン、風の音の大きさ、クラクションの種類・重ね合わせの数・各音の高さ。試聴つき） */
 import { settings } from '../game/state.ts'
 import { previewHorn } from '../game/audio.ts'
 import { computed } from 'vue'
 import { ENGINES } from '../game/vehicles/engine.ts'
+import { WIND_PROFILES } from '../game/windSound.ts'
 import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
 
 const engine = computed(() => ENGINES[settings.carModel] ?? ENGINES.sedan)
+const windProfile = computed(() => WIND_PROFILES[settings.carModel] ?? WIND_PROFILES.sedan)
 const CAR_LABEL = computed(() => PLAYER_CARS[settings.carModel]?.label ?? '')
 
 const FREQS = Array.from({ length: 15 }, (_, i) => 300 + i * 50) // 300〜1000Hz の50Hz刻み
@@ -24,6 +26,10 @@ function preview(): void {
     {{ CAR_LABEL }}のエンジン: {{ engine.name }}（{{ engine.cyl }}気筒・{{ engine.redline.toLocaleString() }}回転まで）。
     変速: {{ engine.gears.map((g, i) => `${i + 1}速 〜${g}km/h`).join('・') }}
   </div>
+
+  <label>風の音・風切り音の大きさ（{{ Math.round(settings.windVolume * 100) }}%。0 で消す）</label>
+  <input v-model.number="settings.windVolume" type="range" min="0" max="1" step="0.05" />
+  <div class="note">時速30km以下では風の音、それより速いと{{ CAR_LABEL }}の風切り音（{{ windProfile.name }}）が鳴ります。</div>
 
   <label>クラクションの種類</label>
   <select v-model="settings.hornType">

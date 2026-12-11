@@ -3,6 +3,7 @@
  * 交通のバイナリ形式は traffic.ts の encode / decodeTraffic を参照。
  */
 import type { Plate } from './plate.ts'
+import type { WindState } from './wind.ts'
 
 /** プレイヤーの位置・向き */
 export interface PlayerState {
@@ -217,6 +218,8 @@ export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
   | ({ t: 'time' } & GameTime)
+  /** 風（1秒ごと。wind.ts） */
+  | ({ t: 'wind' } & WindState)
 
 /** クラクションの種類。spiral=渦巻き（倍音豊かで厚い音）、flat=平型（安物。薄くチープな音） */
 export const HORN_TYPES = ['spiral', 'flat'] as const
@@ -247,7 +250,7 @@ export function sanitizeHornFreqs(v: unknown): number[] | undefined {
 
 /**
  * MOB のクラクションの音（車の番号から決める。いつ見ても同じ車は同じ音）。
- * 400〜700Hz の50Hz刻みで、1つまたは2つ重ねる（2つのときは違う高さ）。
+ * 400〜700Hz の50Hz刻みで、必ず違う高さの2つを重ねる（ダブルホーン）。
  */
 export function mobHornFreqs(id: number): number[] {
   let h = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b) >>> 0
@@ -256,7 +259,6 @@ export function mobHornFreqs(id: number): number[] {
     return (h % 10000) / 10000
   }
   const first = 400 + Math.floor(r() * 7) * 50
-  if (r() < 0.45) return [first]
   let second = 400 + Math.floor(r() * 7) * 50
   if (second === first) second = first >= 700 ? first - 50 : first + 50
   return [Math.min(first, second), Math.max(first, second)]
@@ -270,7 +272,7 @@ export interface MobHorn {
 
 /**
  * MOB のクラクションの種類と音を車種（と5ナンバーかどうか）から決める。
- * - セダン系・クーペ・バス・トラック: ナンバー区分によらず確実に渦巻きホーン（400〜700Hzの1〜2音）
+ * - セダン系・クーペ・バス・トラック: ナンバー区分によらず確実に渦巻きホーンで確実にダブル（400〜700Hzの違う高さの2音）
  * - 軽自動車・ミニバン・バイク・それ以外の5ナンバーの車: 平型ホーンで確実にシングル（400〜700Hzの1音）
  * fiveNumber はナンバープレートの分類番号が5ナンバー（500番台）かどうか。
  * 音の高さは車の番号から決定的に決まる（同じ車はいつも同じ音）。

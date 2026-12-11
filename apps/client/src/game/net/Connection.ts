@@ -6,7 +6,7 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, WindModel, type WindState, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -15,6 +15,8 @@ export interface Connection {
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
+  /** 風（1秒ごと。オンラインはサーバーの風、オフラインはブラウザ内で動かす風） */
+  onWind: (w: WindState) => void
   sendState(s: PlayerState): void
   sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void
   setTrafficCount(n: number): void
@@ -29,6 +31,7 @@ export class RemoteConnection implements Connection {
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
+  onWind: (w: WindState) => void = () => {}
   private ws: WebSocket | null = null
   private closed = false
   private retry = 0
@@ -64,6 +67,7 @@ export class RemoteConnection implements Connection {
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
       else if (msg.t === 'players') this.onPlayers(msg.list)
       else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
+      else if (msg.t === 'wind') this.onWind({ dir: msg.dir, speed: msg.speed, gust: msg.gust })
     }
     ws.onclose = () => {
       if (this.closed) return
@@ -107,13 +111,24 @@ export class LocalConnection implements Connection {
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
+  onWind: (w: WindState) => void = () => {}
   private worker: Worker
+  private wind = new WindModel()
+  private windTimer: ReturnType<typeof setInterval>
 
   constructor(networkUrl: string, count: number) {
     this.worker = new Worker(new URL('./simWorker.ts', import.meta.url), { type: 'module' })
     this.worker.onmessage = (ev: MessageEvent<ArrayBuffer>) => this.onTraffic(decodeTraffic(ev.data))
     this.worker.postMessage({ type: 'init', networkUrl: new URL(networkUrl, location.href).href, count })
-    queueMicrotask(() => this.onStatus('offline'))
+    queueMicrotask(() => {
+      this.onStatus('offline')
+      this.onWind(this.wind.state)
+    })
+    // 1人用でもサーバーと同じ気まぐれな風を吹かせる
+    this.windTimer = setInterval(() => {
+      this.wind.step(1)
+      this.onWind(this.wind.state)
+    }, 1000)
   }
 
   sendState(s: PlayerState): void {
@@ -134,6 +149,7 @@ export class LocalConnection implements Connection {
   }
 
   close(): void {
+    clearInterval(this.windTimer)
     this.worker.terminate()
   }
 }
