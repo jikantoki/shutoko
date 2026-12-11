@@ -13,7 +13,7 @@ const forward = (w: What) => emit('apply', w)
 <template>
   <div class="panel">
     <h2>設定</h2>
-    <GraphicsSettings @apply="forward" />
+    <GraphicsSettings @apply="forward" @benchmark="emit('close')" />
     <h2 class="sub">クラクション</h2>
     <HornSettings />
     <h2 class="sub">サーバー</h2>

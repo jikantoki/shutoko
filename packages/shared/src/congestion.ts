@@ -64,6 +64,14 @@ interface SegmentState {
 export class CongestionTracker {
   private state = new Map<number, SegmentState>()
   private net: RoadNetwork
+  /** 集計用の作業領域（毎回作り直さない） */
+  private agg = new Map<number, { n: number; ratio: number }>()
+  private aggPool: { n: number; ratio: number }[] = []
+
+  /** 溜めた移動平均を捨てる（無人で交通が止まっていた明けに、古い渋滞表示を残さないため） */
+  reset(): void {
+    this.state.clear()
+  }
 
   constructor(net: RoadNetwork) {
     this.net = net
@@ -75,7 +83,8 @@ export class CongestionTracker {
    */
   sample(sims: TrafficSim[], dtSec = 1): void {
     const alpha = 1 - Math.exp(-dtSec / TAU_SEC)
-    const agg = new Map<number, { n: number; ratio: number }>()
+    const agg = this.agg
+    agg.clear()
     for (const sim of sims) {
       for (const v of sim.vehicles) {
         if (!v.active) continue
@@ -85,7 +94,12 @@ export class CongestionTracker {
         const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / e.length) * nb)))
         const key = v.edge * BIN_STRIDE + bin
         let a = agg.get(key)
-        if (!a) agg.set(key, (a = { n: 0, ratio: 0 }))
+        if (!a) {
+          a = this.aggPool.pop() ?? { n: 0, ratio: 0 }
+          a.n = 0
+          a.ratio = 0
+          agg.set(key, a)
+        }
         a.n++
         a.ratio += Math.min(1.5, v.v / (e.limit / 3.6))
       }
@@ -103,6 +117,7 @@ export class CongestionTracker {
       st.density += (density - st.density) * alpha
       st.count += (a.n - st.count) * alpha
     }
+    for (const a of agg.values()) this.aggPool.push(a)
     // 車のいない区間は「空いている」へ戻していく
     for (const [key, st] of this.state) {
       if (agg.has(key)) continue

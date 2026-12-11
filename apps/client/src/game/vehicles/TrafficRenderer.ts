@@ -89,10 +89,11 @@ interface PushOffset {
 /** サーバー・Worker が交通シミュレーションを1回進める時間（秒）。交通データの tick をこれで時刻にする */
 const SIM_TICK = 0.1
 /**
- * どれだけ前の時刻を描くか（秒）。データは 0.1 秒ごとに届くが、届く間隔が揺れても
- * 前後2回分のデータの間に収まるよう、1.5 回分遅らせる
+ * どれだけ前の時刻を描くか（秒）の下限。データの届く間隔（サーバーは 0.2 秒ごと＝5Hz、
+ * オフラインも同じ）に合わせて 1.5 回分遅らせ、間隔が揺れても前後2回分の間に収まるようにする
  */
-const DELAY = 0.15
+const DELAY_MIN = 0.15
+const DELAY_MAX = 0.35
 /** ためておく交通データの数 */
 const SNAP_BUFFER = 5
 /** 次のデータが遅れたとき、最新のデータから速度で先読みする最大の時間（秒） */
@@ -277,7 +278,15 @@ export class TrafficRenderer {
     }
   }
 
-  /** シミュレーションの今の時刻（信号の色を合わせるため。MOB と同じく DELAY 秒前の時刻） */
+  /** 描く時刻の遅れ（秒）。直近のデータ間隔から決める */
+  private delay(): number {
+    const n = this.snaps.length
+    if (n < 2) return DELAY_MIN
+    const interval = this.snaps[n - 1].t - this.snaps[n - 2].t
+    return Math.min(DELAY_MAX, Math.max(DELAY_MIN, interval * 1.5))
+  }
+
+  /** シミュレーションの今の時刻（信号の色を合わせるため。MOB と同じく少し前の時刻） */
   simTime(now: number): number {
     const last = this.snaps[this.snaps.length - 1]
     if (!last) return now
@@ -286,21 +295,21 @@ export class TrafficRenderer {
 
   /**
    * 描くシミュレーション時刻。実際の時刻の経過 × 進む速さで進め、
-   * 「今のシミュレーション時刻の見込み − DELAY」に少しずつ寄せる。後戻りはしない
+   * 「今のシミュレーション時刻の見込み − 遅れ」に少しずつ寄せる。後戻りはしない
    */
   private renderClock(): number {
     const newest = this.snaps[this.snaps.length - 1]
     if (!newest) return 0
     const wall = wallClock()
     if (Number.isNaN(this.renderT)) {
-      this.renderT = newest.t - DELAY
+      this.renderT = newest.t - this.delay()
       this.lastWall = wall
       return this.renderT
     }
     const dw = Math.min(Math.max(wall - this.lastWall, 0), 0.25)
     this.lastWall = wall
     if (dw > 0) {
-      const target = newest.t + Math.min(wall - newest.wall, 1) * this.rate - DELAY
+      const target = newest.t + Math.min(wall - newest.wall, 1) * this.rate - this.delay()
       let t = this.renderT + dw * this.rate + (target - this.renderT) * Math.min(1, dw * 2)
       // ためたデータより前まで遅れてしまった（タブを裏にしていた等）ら一気に追いつく
       if (t < this.snaps[0].t) t = Math.min(target, newest.t)

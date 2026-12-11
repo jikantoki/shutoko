@@ -31,7 +31,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { ServerStats } from './stats.ts'
+import { ServerStats, type TickBreakdown } from './stats.ts'
 import {
   RoadNetwork,
   decodeNetwork,
@@ -68,6 +68,10 @@ const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
 const GROUND_TRAFFIC = Number(process.env.GROUND_TRAFFIC ?? 9500)
 const TICK = 0.1
 const RADIUS = 1500
+/** MOB スナップショットの配信間隔（tick。2 = 5Hz。クライアントが補間する） */
+const MOB_SEND_EVERY = 2
+/** 符号化を使い回す範囲の格子（m）。同じ格子のプレイヤーは同じスナップショットを受け取る */
+const ENCODE_CELL_M = 250
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? ''
 
 // ---- ゲーム内の時計 ----
@@ -194,7 +198,16 @@ const http = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
     res.end(
       JSON.stringify(
-        stats.snapshot({ players: playerCount(), vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour) }),
+        stats.snapshot({
+          players: playerCount(),
+          vehicles: sim.activeCount + ground.activeCount,
+          time: fmtHour(clock.hour),
+          mobLod: {
+            near: sim.lodCounts.near + ground.lodCounts.near,
+            mid: sim.lodCounts.mid + ground.lodCounts.mid,
+            far: sim.lodCounts.far + ground.lodCounts.far,
+          },
+        }),
       ),
     )
     return
@@ -249,6 +262,8 @@ interface Client {
   /** 信号優先要求の連打防止の窓 */
   sigWindow: number
   sigCount: number
+  /** この tick に送る MOB スナップショット（符号化フェーズで入れる） */
+  mobBuf: ArrayBuffer | null
 }
 
 const clients = new Map<WebSocket, Client>()
@@ -273,7 +288,7 @@ function broadcastSignals(updates: SignalUpdate[]): void {
 }
 
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0 }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, mobBuf: null }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -392,16 +407,139 @@ wss.on('connection', (ws) => {
 })
 
 // ---- メインループ ----
+// 負荷削減の方針:
+// - プレイヤー・観覧者が誰もいない間は交通シミュレーション・渋滞集計・配信を止める
+//   （ゲーム内時刻・天気・風だけは進め続ける。誰か来たらその場から再開する）
+// - MOB はプレイヤーから遠いほど加速度の計算を間引く（traffic.ts の MOB_LOD_*）
+// - MOB スナップショットは 5Hz で配り、近いプレイヤー同士は符号化結果を使い回す
 let tickCount = 0
 let tickMsAvg = 0
+const breakdown: TickBreakdown = { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0, other: 0 }
+const zeroBreakdown: TickBreakdown = { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0, other: 0 }
+/** 無人になった時刻（ms。無人でなければ null） */
+let idleSince: number | null = null
+// 毎tickのアロケーションを避ける作業用
+const ghostsArr: Ghost[] = []
+const playersArr: RemotePlayer[] = []
+const focusArr: { x: number; z: number }[] = []
+const encodeCache = new Map<string, ArrayBuffer>()
+const visibleCache = new Map<string, Uint8Array>()
 stats.attach(http)
 setInterval(() => {
   const tickStart = performance.now()
+  // ゲーム内時刻・天気・風は無人でも進め続ける（時刻だけ止まっている違和感をなくすため）
   clock.hour = (clock.hour + clock.rate * TICK) % 24
   wind.step(TICK)
   weather.step(TICK)
+  tickCount++
+
+  let players = 0
+  let viewers = 0
+  for (const c of clients.values()) {
+    if (c.player) players++
+    else if (c.viewer) viewers++
+  }
+  const idle = players === 0 && viewers === 0
+  if (idle) {
+    // 無人: 交通・渋滞・配信は止める。接続直後（hello 前）の相手に時刻だけは1秒ごとに配る
+    if (idleSince === null) {
+      idleSince = Date.now()
+      console.log('無人になったので交通シミュレーションを止めます（時刻・天気・風は進み続けます）')
+    }
+    if (tickCount % 10 === 0) {
+      if (clients.size > 0) {
+        const msg = timeMessage()
+        for (const c of clients.values()) sendRaw(c.ws, msg)
+      }
+      stats.sample(0, performance.now() - tickStart, zeroBreakdown, true)
+    }
+    return
+  }
+  if (idleSince !== null) {
+    const idleSec = (Date.now() - idleSince) / 1000
+    idleSince = null
+    // 長く止まっていた明けは、古い渋滞表示が残らないよう集計を捨てて作り直す
+    if (idleSec > 30) congestion.reset()
+    console.log(`再開: ${idleSec.toFixed(0)}秒の無人から交通シミュレーションを再開します`)
+  }
+
+  const bd = { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0 }
+  let phaseStart = performance.now()
+
+  // プレイヤーの位置を更新頻度の基準点にする（観覧者だけのときは全車が遠方扱い）
+  focusArr.length = 0
+  ghostsArr.length = 0
+  playersArr.length = 0
+  for (const c of clients.values()) {
+    if (c.ghost) ghostsArr.push(c.ghost)
+    if (c.player) {
+      playersArr.push(c.player)
+      focusArr.push({ x: c.player.x, z: c.player.z })
+    }
+  }
+  sim.setFocus(focusArr)
+  ground.setFocus(focusArr)
+  sim.setGhosts(ghostsArr)
+  ground.setGhosts(ghostsArr)
+  sim.step(TICK)
+  bd.sim = performance.now() - phaseStart
+  phaseStart = performance.now()
+  ground.hour = clock.hour
+  // 信号ロックのタイムアウト・ハートビート切れを処理してから MOB を進める
+  const sigUpdates = signalPriority.tick(ground.time)
+  ground.step(TICK)
+  bd.ground = performance.now() - phaseStart
+  phaseStart = performance.now()
+
+  // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
+  let congestionBuf: ArrayBuffer | null = null
+  if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)
+  if (tickCount % 20 === 0) congestionBuf = congestion.encode()
+  bd.congestion = performance.now() - phaseStart
+  phaseStart = performance.now()
+
+  // ---- 符号化 ----
+  const playersMsg = players > 0 ? JSON.stringify({ t: 'players', list: playersArr } satisfies ServerMessage) : null
+  let viewerMobBuf: ArrayBuffer | null = null
+  let viewerPlayersMsg: string | null = null
+  if (viewers > 0 && tickCount % 10 === 0) {
+    // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
+    viewerMobBuf = encodeViewerMob(net, [sim, ground])
+    const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
+    viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
+  }
+  const sendMob = tickCount % MOB_SEND_EVERY === 0
+  if (sendMob && players > 0) {
+    // 近いプレイヤー同士は同じスナップショットを使い回す（格子の中心で可視判定し、
+    // 格子の対角の半分だけ半径を広げて、格子のどこにいても欠けないようにする）
+    encodeCache.clear()
+    const margin = Math.ceil((ENCODE_CELL_M / 2) * Math.SQRT2)
+    for (const c of clients.values()) {
+      c.mobBuf = null
+      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
+      const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
+      const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
+      const key = `${cellX},${cellZ}`
+      let buf = encodeCache.get(key)
+      if (!buf) {
+        let vis = visibleCache.get(key)
+        if (!vis) visibleCache.set(key, (vis = new Uint8Array(net.allEdges.length)))
+        visibleEdges(net, (cellX + 0.5) * ENCODE_CELL_M, (cellZ + 0.5) * ENCODE_CELL_M, RADIUS + margin, vis, 800 + margin)
+        buf = encodeSims([sim, ground], vis)
+        encodeCache.set(key, buf)
+      }
+      c.mobBuf = buf
+    }
+    // 使われなくなった格子の可視判定バッファが溜まりすぎないようにする
+    if (visibleCache.size > 256) visibleCache.clear()
+  }
+  bd.encode = performance.now() - phaseStart
+  phaseStart = performance.now()
+
+  // ---- 送信 ----
+  broadcastSignals(sigUpdates)
   // 時刻と風と天気は1秒ごとに配る（あいだはクライアント側で進める・なめらかにする）
-  if (++tickCount % 10 === 0) {
+  if (tickCount % 10 === 0) {
     const msg = timeMessage()
     const wmsg = windMessage()
     const wemsg = weatherMessage()
@@ -412,46 +550,33 @@ setInterval(() => {
       sendRaw(c.ws, wemsg)
     }
   }
-  const ghosts = [...clients.values()].flatMap((c) => (c.ghost ? [c.ghost] : []))
-  sim.setGhosts(ghosts)
-  ground.setGhosts(ghosts)
-  sim.step(TICK)
-  ground.hour = clock.hour
-  // 信号ロックのタイムアウト・ハートビート切れを処理してから MOB を進める
-  broadcastSignals(signalPriority.tick(ground.time))
-  ground.step(TICK)
-  // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
-  if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)
-  if (tickCount % 20 === 0) {
-    const cbuf = congestion.encode()
-    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, cbuf)
-  }
-  const players = [...clients.values()].flatMap((c) => (c.player ? [c.player] : []))
-  const playersMsg = JSON.stringify({ t: 'players', list: players } satisfies ServerMessage)
-  // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
-  // （符号化は観覧者がいるときだけ1回行い、全員で使い回す）
-  if (tickCount % 10 === 0) {
-    const viewers = [...clients.values()].filter((c) => c.viewer && c.ws.readyState === c.ws.OPEN)
-    if (viewers.length > 0) {
-      const mobBuf = encodeViewerMob(net, [sim, ground])
-      const viewPlayers: ViewerPlayer[] = players.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
-      const viewMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
-      for (const c of viewers) {
-        sendRaw(c.ws, mobBuf)
-        sendRaw(c.ws, viewMsg)
-      }
-    }
+  if (congestionBuf) {
+    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, congestionBuf)
   }
   for (const c of clients.values()) {
-    if (c.viewer || c.ws.readyState !== c.ws.OPEN) continue
-    const p = c.player
-    if (p) visibleEdges(net, p.x, p.z, RADIUS, c.visible)
-    sendRaw(c.ws, encodeSims([sim, ground], p ? c.visible : undefined))
-    sendRaw(c.ws, playersMsg)
+    if (c.ws.readyState !== c.ws.OPEN) continue
+    if (c.viewer) {
+      if (viewerMobBuf) sendRaw(c.ws, viewerMobBuf)
+      if (viewerPlayersMsg) sendRaw(c.ws, viewerPlayersMsg)
+      continue
+    }
+    if (!c.player) continue
+    if (sendMob && c.mobBuf) sendRaw(c.ws, c.mobBuf)
+    if (playersMsg) sendRaw(c.ws, playersMsg)
   }
+  bd.send = performance.now() - phaseStart
+
   const tickMs = performance.now() - tickStart
   tickMsAvg = tickMsAvg === 0 ? tickMs : tickMsAvg * 0.95 + tickMs * 0.05
-  if (tickCount % 10 === 0) stats.sample(playerCount(), tickMsAvg)
+  const other = Math.max(0, tickMs - bd.sim - bd.ground - bd.encode - bd.send - bd.congestion)
+  const ema = (prev: number, v: number) => (prev === 0 ? v : prev * 0.95 + v * 0.05)
+  breakdown.sim = ema(breakdown.sim, bd.sim)
+  breakdown.ground = ema(breakdown.ground, bd.ground)
+  breakdown.encode = ema(breakdown.encode, bd.encode)
+  breakdown.send = ema(breakdown.send, bd.send)
+  breakdown.congestion = ema(breakdown.congestion, bd.congestion)
+  breakdown.other = ema(breakdown.other, other)
+  if (tickCount % 10 === 0) stats.sample(players, tickMsAvg, breakdown, false)
 }, TICK * 1000)
 
 http.listen(PORT, () => {

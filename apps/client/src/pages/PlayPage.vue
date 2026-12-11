@@ -3,9 +3,9 @@
  * プレイ画面（/play）。3D の描画は Game クラスに任せ、ここではボタンや表示（HUD）だけを扱う。
  */
 import { markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { Game } from '../game/Game.ts'
-import { hud } from '../game/state.ts'
+import { benchmark, hud, ui } from '../game/state.ts'
 import HudPanel from '../components/HudPanel.vue'
 import PlateEditor from '../components/PlateEditor.vue'
 import SettingsPanel from '../components/SettingsPanel.vue'
@@ -14,6 +14,9 @@ import ShortcutKeys from '../components/ShortcutKeys.vue'
 import MiniMap from '../components/MiniMap.vue'
 import MapDialog from '../components/MapDialog.vue'
 import LandscapeGate from '../components/LandscapeGate.vue'
+import BenchmarkOverlay from '../components/BenchmarkOverlay.vue'
+
+const route = useRoute()
 
 const view = ref<HTMLDivElement>()
 const panel = ref<'none' | 'plate' | 'settings'>('none')
@@ -26,6 +29,17 @@ onMounted(async () => {
   // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
   game = markRaw(new Game(view.value!))
   await game.start()
+  // 設定画面の「ベンチマークで自動設定」から来たら、読み込み完了後にそのまま開始する
+  if (route.query.benchmark === '1' && ui.startBenchmark) {
+    const err = ui.startBenchmark()
+    if (err) {
+      benchmark.finished = true
+      benchmark.label = 'ベンチマークを開始できませんでした'
+      benchmark.message = err
+      benchmark.results = []
+      benchmark.adopted = null
+    }
+  }
 })
 
 onBeforeUnmount(() => {
@@ -61,6 +75,7 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
       </div>
     </div>
     <HudPanel />
+    <BenchmarkOverlay />
     <MiniMap />
     <div class="buttons">
       <RouterLink to="/settings" class="btn" title="設定画面へ（走行は終了します）">メニュー</RouterLink>

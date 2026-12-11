@@ -23,7 +23,8 @@ import {
   type HornType,
   type Plate,
 } from '@shutoko/shared'
-import { QUALITY, sanitizeQuality, type QualityChoice, type QualityPreset } from './quality.ts'
+import { QUALITY, sanitizeQuality, type QualityChoice, type QualityLevel, type QualityPreset } from './quality.ts'
+import type { BenchResult } from './benchmark.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp } from '../platform.ts'
 import {
@@ -105,7 +106,28 @@ export const ui = {
   jumpTo: null as ((t: JumpTarget) => void) | null,
   /** 候補の道路まで自動運転で行く。始められないときは理由を返す（始められたら null） */
   startAutopilot: null as ((t: JumpTarget) => string | null) | null,
+  /** グラフィックの自動設定ベンチマークを始める。始められないときは理由を返す */
+  startBenchmark: null as (() => string | null) | null,
+  /** ベンチマークを中断する（元の設定・位置に戻る） */
+  cancelBenchmark: null as (() => void) | null,
 }
+
+/** ベンチマークの進行・結果表示（プレイ画面のオーバーレイと設定画面が読む） */
+export const benchmark = reactive({
+  running: false,
+  /** 進捗表示の文言（例: 「高画質を計測中」） */
+  label: '',
+  /** 全体の進捗 0〜1 */
+  progress: 0,
+  /** 計測済みプリセットの結果 */
+  results: [] as BenchResult[],
+  /** 採用したプリセット（完了後） */
+  adopted: null as QualityLevel | null,
+  /** 結果表示を閉じられる状態か（完了・中断後） */
+  finished: false,
+  /** 完了・中断の説明 */
+  message: '',
+})
 
 /** ジャンプ先（地図でクリックした場所の近くの道路） */
 export interface JumpTarget {
@@ -181,6 +203,13 @@ export interface Settings {
   licenseNumber: string
   /** プロフィールカードの公安委員会の都道府県（プレイヤーが選べる） */
   prefecture: Prefecture
+  /** ベンチマークの前回結果（採用した画質は quality にも入る。手動変更はいつでも可能） */
+  benchmarkResult: {
+    level: QualityLevel
+    /** 実施日時（ISO文字列） */
+    at: string
+    results: BenchResult[]
+  } | null
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -208,6 +237,23 @@ function estimateFirstPlayDate(): string {
     // 壊れた保存は無視
   }
   return toDateString(new Date())
+}
+
+/** 保存済みベンチマーク結果の検証（壊れていたら null） */
+function sanitizeBenchmarkResult(v: unknown): Settings['benchmarkResult'] {
+  const o = v as { level?: unknown; at?: unknown; results?: unknown } | null
+  if (!o || typeof o !== 'object') return null
+  if (!['low', 'mid', 'high', 'ultra'].includes(o.level as string)) return null
+  if (typeof o.at !== 'string' || !Array.isArray(o.results)) return null
+  const results: BenchResult[] = []
+  for (const r of o.results as Record<string, unknown>[]) {
+    if (!r || !['low', 'mid', 'high', 'ultra'].includes(r.level as string)) return null
+    const num = (k: string) => (typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : NaN)
+    const [fps, low1Fps, p95Ms, scale, targetFps] = [num('fps'), num('low1Fps'), num('p95Ms'), num('scale'), num('targetFps')]
+    if ([fps, low1Fps, p95Ms, scale, targetFps].some(Number.isNaN)) return null
+    results.push({ level: r.level as QualityLevel, fps, low1Fps, p95Ms, scale, targetFps, pass: r.pass === true })
+  }
+  return { level: o.level as QualityLevel, at: o.at, results }
 }
 
 function load(): Settings {
@@ -246,6 +292,7 @@ function load(): Settings {
     firstPlayDate: today,
     licenseNumber: generateLicenseNumber(today),
     prefecture: '東京都',
+    benchmarkResult: null,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -286,6 +333,7 @@ function load(): Settings {
         },
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
         customQuality: sanitizeQuality(saved.customQuality, QUALITY.mid),
+        benchmarkResult: sanitizeBenchmarkResult(saved.benchmarkResult),
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,
         hornFreqs: (() => {

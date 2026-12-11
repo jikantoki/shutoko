@@ -11,6 +11,22 @@ import { cpus, freemem, loadavg, totalmem } from 'node:os'
 import type { Server as HttpServer } from 'node:http'
 import type { Socket } from 'node:net'
 
+/** tick 1回分の処理時間の内訳（ms。平均） */
+export interface TickBreakdown {
+  /** 首都高 MOB の更新 */
+  sim: number
+  /** 一般道 MOB の更新（信号優先制御の tick 含む） */
+  ground: number
+  /** 配信データの符号化（可視判定・MOB・観覧・プレイヤー一覧） */
+  encode: number
+  /** WebSocket への送信 */
+  send: number
+  /** 渋滞集計・符号化 */
+  congestion: number
+  /** その他（時計・風・天気・ゴースト設定等） */
+  other: number
+}
+
 export interface StatsSample {
   /** 時刻（epoch ms） */
   t: number
@@ -25,6 +41,10 @@ export interface StatsSample {
   clients: number
   /** シミュレーション1回（0.1秒ぶん）の処理時間（ms、平均） */
   tickMs: number
+  /** tick の内訳（ms、平均） */
+  tickBreakdown: TickBreakdown
+  /** 無人（プレイヤー・観覧者ゼロ）で交通シミュレーションを止めているか */
+  idle: boolean
 }
 
 const HISTORY_MAX = 180
@@ -74,7 +94,7 @@ export class ServerStats {
   }
 
   /** 1秒ごとに呼ぶ */
-  sample(clients: number, tickMs: number): void {
+  sample(clients: number, tickMs: number, breakdown?: TickBreakdown, idle = false): void {
     const now = Date.now()
     const elapsed = Math.max(now - this.lastAt, 1)
     const cpu = process.cpuUsage(this.lastCpu)
@@ -87,6 +107,17 @@ export class ServerStats {
       tx: Math.round(((tx - this.lastTx) / elapsed) * 1000),
       clients,
       tickMs: Math.round(tickMs * 100) / 100,
+      tickBreakdown: breakdown
+        ? {
+            sim: Math.round(breakdown.sim * 100) / 100,
+            ground: Math.round(breakdown.ground * 100) / 100,
+            encode: Math.round(breakdown.encode * 100) / 100,
+            send: Math.round(breakdown.send * 100) / 100,
+            congestion: Math.round(breakdown.congestion * 100) / 100,
+            other: Math.round(breakdown.other * 100) / 100,
+          }
+        : { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0, other: 0 },
+      idle,
     })
     if (this.history.length > HISTORY_MAX) this.history.shift()
     this.lastAt = now
@@ -95,7 +126,7 @@ export class ServerStats {
     this.lastTx = tx
   }
 
-  snapshot(extra: { players: number; vehicles: number; time: string }) {
+  snapshot(extra: { players: number; vehicles: number; time: string; mobLod?: { near: number; mid: number; far: number } }) {
     const mem = process.memoryUsage()
     const { rx, tx } = this.totals()
     const latest = this.history[this.history.length - 1]
@@ -131,6 +162,9 @@ export class ServerStats {
         connections: this.sockets.size,
       },
       tickMs: latest?.tickMs ?? 0,
+      tickBreakdown: latest?.tickBreakdown ?? { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0, other: 0 },
+      idle: latest?.idle ?? false,
+      mobLod: extra.mobLod ?? { near: 0, mid: 0, far: 0 },
       history: this.history,
     }
   }

@@ -3,7 +3,7 @@
  * 設定画面（/settings）。ナンバー・グラフィック・サーバー・オフラインの設定。
  * アプリ（Android・Windows）ではこの画面から始まる。
  */
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { hud } from '../game/state.ts'
 import { isNativeApp } from '../platform.ts'
 import PlateEditor from '../components/PlateEditor.vue'
@@ -18,6 +18,9 @@ import InstallButton from '../components/InstallButton.vue'
 const native = isNativeApp()
 // 設定画面ではゲームが動いていないので、変更は保存だけ（次に走るときに反映）
 const noop = () => {}
+const router = useRouter()
+// ベンチマークはプレイ画面で自動運転しながら測るので、そちらへ移って開始する
+const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' } })
 </script>
 
 <template>
@@ -55,7 +58,7 @@ const noop = () => {}
 
         <section class="card">
           <h2>グラフィック</h2>
-          <GraphicsSettings @apply="noop" />
+          <GraphicsSettings @apply="noop" @benchmark="goBenchmark" />
         </section>
 
         <section class="card">

@@ -1,7 +1,7 @@
 /**
  * 観覧画面（/view）用の MOB 位置配信。
  *
- * プレイ中のクライアントには半径内の車だけを 10回/秒 送るが、観覧画面では
+ * プレイ中のクライアントには半径内の車だけを 5回/秒 送るが、観覧画面では
  * 全 MOB を地図に出したい。かといって全車の交通スナップショット（1台20バイト）を
  * そのまま配ると 14,000台で約280KB/回になるため、観覧専用に間引く:
  *
@@ -40,11 +40,13 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
   for (const sim of sims) total += sim.vehicles.length
   const n = Math.min(total, 65535)
   const buf = new ArrayBuffer(HEADER + n * RECORD)
-  const dv = new DataView(buf)
-  dv.setUint8(0, MSG_VIEWER_MOB)
-  dv.setUint8(1, 1) // 版
-  dv.setUint16(2, n, true)
-  dv.setUint32(4, sims[0]?.tick ?? 0, true)
+  const u8 = new Uint8Array(buf)
+  const u16 = new Uint16Array(buf)
+  const u32 = new Uint32Array(buf)
+  u8[0] = MSG_VIEWER_MOB
+  u8[1] = 1 // 版
+  u16[1] = n
+  u32[1] = sims[0]?.tick ?? 0
   const smp = createSample()
   let o = HEADER
   let k = 0
@@ -53,12 +55,12 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
       if (k >= n) break
       const e = v.active ? net.allEdges[v.edge] : undefined
       if (!e) {
-        dv.setUint16(o, ABSENT, true)
-        dv.setUint16(o + 2, ABSENT, true)
+        u16[o >> 1] = ABSENT
+        u16[(o >> 1) + 1] = ABSENT
       } else {
         net.sample(e, v.s, RoadNetwork.laneOffset(e, Math.min(v.lanePos, e.simLanes - 1)), smp)
-        dv.setUint16(o, Math.min(ABSENT - 1, Math.max(0, Math.round(smp.x) + OFFSET)), true)
-        dv.setUint16(o + 2, Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z) + OFFSET)), true)
+        u16[o >> 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.x) + OFFSET))
+        u16[(o >> 1) + 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z) + OFFSET))
       }
       o += RECORD
       k++

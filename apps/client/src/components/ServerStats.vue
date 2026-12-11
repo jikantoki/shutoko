@@ -15,6 +15,8 @@ interface Sample {
   tx: number
   clients: number
   tickMs: number
+  tickBreakdown?: { sim: number; ground: number; encode: number; send: number; congestion: number; other: number }
+  idle?: boolean
 }
 
 interface Stats {
@@ -34,6 +36,9 @@ interface Stats {
     connections: number
   }
   tickMs: number
+  tickBreakdown?: { sim: number; ground: number; encode: number; send: number; congestion: number; other: number }
+  idle?: boolean
+  mobLod?: { near: number; mid: number; far: number }
   history: Sample[]
 }
 
@@ -156,7 +161,18 @@ function drawCharts() {
     <p class="note">
       稼働 {{ fmtUptime(stats.uptimeSec) }} ・ プレイヤー {{ stats.players }} 人 ・ MOB
       {{ stats.vehicles.toLocaleString() }} 台 ・ ゲーム内 {{ stats.time }} ・
-      シミュレーション処理 {{ stats.tickMs.toFixed(2) }} ms/回
+      シミュレーション処理 {{ stats.tickMs.toFixed(2) }} ms/回<template v-if="stats.idle">
+        ・ 無人のため交通シミュレーション停止中（時刻・天気・風のみ進行）</template
+      ><template v-else-if="stats.tickBreakdown">
+        <br />
+        内訳: 首都高MOB {{ stats.tickBreakdown.sim.toFixed(2) }} ・ 一般道MOB
+        {{ stats.tickBreakdown.ground.toFixed(2) }} ・ 符号化 {{ stats.tickBreakdown.encode.toFixed(2) }} ・ 送信
+        {{ stats.tickBreakdown.send.toFixed(2) }} ・ 渋滞集計 {{ stats.tickBreakdown.congestion.toFixed(2) }} ・ その他
+        {{ stats.tickBreakdown.other.toFixed(2) }} ms<template v-if="stats.mobLod">
+          ・ MOB更新 近 {{ stats.mobLod.near.toLocaleString() }} / 中
+          {{ stats.mobLod.mid.toLocaleString() }} / 遠 {{ stats.mobLod.far.toLocaleString() }} 台</template
+        ></template
+      >
     </p>
 
     <div class="grid">

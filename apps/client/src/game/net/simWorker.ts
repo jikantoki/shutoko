@@ -50,15 +50,21 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
         const cbuf = congestion.encode()
         ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
       }
-      visibleEdges(net, px, pz, 1500, vis)
-      const buf = encodeSims([sim, ground], vis)
-      ;(self as unknown as Worker).postMessage(buf, [buf])
+      // MOB スナップショットはサーバーと同じく 5Hz（クライアントが補間する）
+      if (tick % 2 === 0) {
+        visibleEdges(net, px, pz, 1500, vis)
+        const buf = encodeSims([sim, ground], vis)
+        ;(self as unknown as Worker).postMessage(buf, [buf])
+      }
     }, 100)
   } else if (msg.type === 'player') {
     px = msg.x
     pz = msg.z
     sim?.setGhosts(msg.ghost ? [msg.ghost] : [])
     ground?.setGhosts(msg.ghost ? [msg.ghost] : [])
+    // 遠い MOB の更新間引きの基準点はプレイヤーの位置（サーバーと同じ）
+    sim?.setFocus([{ x: px, z: pz }])
+    ground?.setFocus([{ x: px, z: pz }])
   } else if (msg.type === 'push') {
     // プレイヤーの車に押された MOB（一般道は番号が 1,000,000 から）
     ;(msg.id >= 1_000_000 ? ground : sim)?.push(msg.id, msg.dv, msg.ds)

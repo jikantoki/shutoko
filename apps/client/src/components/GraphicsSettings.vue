@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /** グラフィックの設定（画質プリセット／カスタム・天候・ミニマップ・性能表示） */
-import { settings } from '../game/state.ts'
+import { benchmark, settings, ui } from '../game/state.ts'
 import { QUALITY, type QualityChoice, type QualityLevel } from '../game/quality.ts'
 
-const emit = defineEmits<{ apply: [what: 'quality'] }>()
+const emit = defineEmits<{ apply: [what: 'quality']; benchmark: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
 const DESCRIPTION: Record<QualityChoice, string> = {
   low: 'スマホで30fps目安。建物は半径700mまで（すべて箱型）、光のにじみ・影なし、小物と街路樹は最小限、動的解像度あり。',
@@ -26,6 +26,31 @@ function onCustom() {
   settings.quality = 'custom'
   emit('apply', 'quality')
 }
+/**
+ * ベンチマーク開始。プレイ中ならその場で始め、設定画面なら親に任せて
+ * プレイ画面へ移ってから始める（計測はオフラインで完結する）。
+ */
+function onBenchmark() {
+  if (benchmark.running) return
+  if (ui.startBenchmark) {
+    const err = ui.startBenchmark()
+    if (err) {
+      benchmark.finished = true
+      benchmark.label = 'ベンチマークを開始できませんでした'
+      benchmark.message = err
+      benchmark.results = []
+      benchmark.adopted = null
+    }
+  }
+  emit('benchmark')
+}
+function lastResultText(): string {
+  const r = settings.benchmarkResult
+  if (!r) return ''
+  const mine = r.results.find((v) => v.level === r.level)
+  const date = r.at.slice(0, 10)
+  return `前回（${date}）: 「${QUALITY[r.level].label}」を採用${mine ? `（平均${mine.fps.toFixed(0)}fps）` : ''}。手動で変えることもできます。`
+}
 </script>
 
 <template>
@@ -35,6 +60,17 @@ function onCustom() {
     <option value="custom">カスタム</option>
   </select>
   <div class="note">{{ DESCRIPTION[settings.quality] }}</div>
+  <div class="bench-row">
+    <button class="btn" :disabled="benchmark.running" @click="onBenchmark">
+      {{ benchmark.running ? 'ベンチマーク実行中…' : 'ベンチマークで自動設定（約30秒）' }}
+    </button>
+  </div>
+  <div class="note">
+    首都高の決まった区間を自動運転しながら低・中・高・最高を試し、目標fps（低・中は30、高・最高は60）を
+    満たす一番上の画質を採用して保存します。計測はオフラインで行うので、サーバーや他のプレイヤー、
+    違反・事故の履歴には影響しません。
+  </div>
+  <div v-if="settings.benchmarkResult" class="note">{{ lastResultText() }}</div>
   <div class="note">下の項目を変えると自動で「カスタム」になります。テクスチャ解像度とアンチエイリアス（描画方式）は走り直したときに反映されます。</div>
 
   <details class="custom">
@@ -161,5 +197,8 @@ function onCustom() {
 .custom summary {
   cursor: pointer;
   padding: 6px 0;
+}
+.bench-row {
+  margin: 8px 0 4px;
 }
 </style>

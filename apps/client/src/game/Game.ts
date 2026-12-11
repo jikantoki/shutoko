@@ -31,8 +31,21 @@ import {
   windDirName,
   windVector,
 } from '@shutoko/shared'
-import { DynamicResolution, resolveQuality, type QualityPreset } from './quality.ts'
-import { hud, settings, ui, type JumpTarget } from './state.ts'
+import { DynamicResolution, QUALITY, resolveQuality, type QualityLevel, type QualityPreset } from './quality.ts'
+import {
+  BENCH_HOUR,
+  BENCH_LEVELS,
+  BENCH_MEASURE_SEC,
+  BENCH_SETTLE_SEC,
+  BENCH_START_SPEED,
+  BENCH_TRAFFIC,
+  BENCH_WARMUP_SEC,
+  chooseLevel,
+  makeResult,
+  pickBenchRoute,
+  type BenchResult,
+} from './benchmark.ts'
+import { benchmark, hud, settings, ui, type JumpTarget } from './state.ts'
 import {
   fetchNetworkWithProgress,
   monotonicProgress,
@@ -305,6 +318,20 @@ export class Game {
   /** 自動運転の到着・解除後に、止まるまでブレーキを保持するか */
   private autoBrakeHold = false
   private conn: Connection | null = null
+  /**
+   * グラフィック自動設定ベンチマークの実行状態（null = 実行していない）。
+   * 実行中はオフライン接続・昼・晴れ・セダン固定で、違反・事故の記録と信号優先要求を止める
+   */
+  private bench: {
+    phase: 'settle' | 'warmup' | 'measure'
+    levelIndex: number
+    phaseT: number
+    frames: number[]
+    results: BenchResult[]
+    /** オフラインWorkerから最初のMOB配信を受けたか */
+    trafficReady: boolean
+    saved: { x: number; y: number; z: number; h: number; camera: typeof hud.camera }
+  } | null = null
   private timer = new THREE.Timer()
   private accum = 0
   private time = 0
@@ -542,9 +569,12 @@ export class Game {
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
+    ui.startBenchmark = () => this.startBenchmark()
+    ui.cancelBenchmark = () => this.cancelBenchmark()
     this.applyCarDetail()
 
     this.input.onReset = () => {
+      if (this.bench) return
       this.cancelAutopilot('自動運転を解除しました')
       this.player.reset()
     }
@@ -680,6 +710,7 @@ export class Game {
   }
 
   private addAccident(im: Impact): void {
+    if (this.bench) return // ベンチマーク中は事故として記録しない
     const how =
       im.where === 'rear' ? '追突' : im.where === 'front' ? (this.player.speed < -0.3 ? '後退中の衝突' : '正面衝突') : '側面衝突'
     const kind = `交通事故（${how}）`
@@ -752,6 +783,7 @@ export class Game {
   }
 
   private addViolation(kind: string): void {
+    if (this.bench) return // ベンチマーク中は違反歴に記録しない
     hud.violations++
     recordViolation(kind, hud.roadName)
     hud.violationText = kind
@@ -791,6 +823,7 @@ export class Game {
 
   /** ジャンプ先の道路へ車を移す（止まった状態で、道路の向きに合わせて置く） */
   private jumpTo(t: JumpTarget): void {
+    if (this.bench) return
     const e = this.net.edges[t.edgeId]
     if (!e) return
     this.cancelAutopilot('自動運転を解除しました')
@@ -835,6 +868,7 @@ export class Game {
    * 「信号を無視する」オン・優先制御オフ・手動運転では要求しない。
    */
   private updateSignalPriority(): void {
+    if (this.bench) return // ベンチマーク中は信号優先要求を出さない
     const ns = this.autopilot?.active ? this.autopilot.nextSignal : null
     const want =
       ns !== null &&
@@ -866,6 +900,7 @@ export class Game {
    * 経路は一方通行・方向規制を守る向きのあるエッジのグラフで探す（autopilot.ts）。
    */
   private startAutopilot(t: JumpTarget): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
     if (!this.autopilot) return '自動運転の準備ができていません'
     if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
     // 今いる向きのあるエッジ（対面通行を逆向きに走っているときは逆向きのエッジ）
@@ -918,6 +953,7 @@ export class Game {
   }
 
   private savePosition = (): void => {
+    if (this.bench) return // ベンチマーク中の位置で再開位置を上書きしない
     // オドメーターと燃料もページ離脱時に保存する
     this.gauges.save()
     try {
@@ -1117,16 +1153,21 @@ export class Game {
 
   /** 自分の画面の天気（設定で晴れ固定なら晴れ。サーバーの天気そのものは変えない） */
   private effectiveWeather(): WeatherKind {
+    if (this.bench) return 'clear' // ベンチマークは晴れ固定
     return settings.alwaysClear ? 'clear' : this.serverWeather
   }
 
-  private connect(): void {
+  /** forceOffline はベンチマーク用（サーバーに接続せずブラウザ内シミュレーションで完結させる） */
+  private connect(forceOffline = false): void {
     this.conn?.close()
-    const url = settings.serverUrl.trim()
+    const url = forceOffline ? '' : settings.serverUrl.trim()
     const conn: Connection = url
       ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
-      : new LocalConnection(`${DATA}/road/network`, settings.offlineTraffic)
-    conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
+      : new LocalConnection(`${DATA}/road/network`, forceOffline ? BENCH_TRAFFIC : settings.offlineTraffic)
+    conn.onTraffic = (snap) => {
+      if (this.bench) this.bench.trafficReady = true
+      this.traffic.setSnapshot(snap, this.time)
+    }
     // つなぎ直したら実効信号は初期状態から（サーバーが今の状態を送り直す）
     this.signalControl = new SignalControl()
     if (this.autopilot) this.autopilot.signalControl = this.signalControl
@@ -1146,6 +1187,7 @@ export class Game {
     }
     this.timeSynced = false
     conn.onTime = (hour, rate) => {
+      if (this.bench) return // ベンチマーク中は昼12時固定
       this.clock.sync(hour, rate)
       if (!this.timeSynced) {
         this.timeSynced = true
@@ -1153,9 +1195,11 @@ export class Game {
       }
     }
     conn.onWind = (w) => {
+      if (this.bench) return // ベンチマーク中は風なし固定
       this.windTarget = w
     }
     conn.onWeather = (w) => {
+      if (this.bench) return // ベンチマーク中は晴れ固定
       this.serverWeather = w
     }
     conn.onStatus = (status, myId) => {
@@ -1167,7 +1211,7 @@ export class Game {
 
   /** 設定画面で変更されたときに呼ぶ */
   applySettings(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time'): void {
-    if (!this.player) return
+    if (!this.player || this.bench) return
     if (what === 'time') {
       // サーバーにつないでいるときはサーバーの時刻が優先
       if (this.conn?.mode === 'offline') {
@@ -1176,27 +1220,7 @@ export class Game {
       }
     } else if (what === 'quality') {
       this.quality = resolveQuality(settings.quality, settings.customQuality)
-      this.roads.setLightPools(this.quality.lightPools)
-      this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
-      this.env.setEnvSize(this.quality.envSize)
-      setCarTextureScale(this.quality.textureScale)
-      this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
-      this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
-      const shadowType =
-        this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
-      if (this.renderer.shadowMap.type !== shadowType) {
-        this.renderer.shadowMap.type = shadowType
-        this.scene.traverse((o) => {
-          const mesh = o as THREE.Mesh
-          const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
-          for (const m of mats) m.needsUpdate = true
-        })
-      }
-      this.dynRes.reset()
-      this.renderer.shadowMap.needsUpdate = true
-      this.applyCarDetail()
-      this.setupPostprocessing()
-      this.resize()
+      this.applyQualityEffects()
     } else if (what === 'server') {
       this.connect()
     } else if (what === 'plate') {
@@ -1210,6 +1234,198 @@ export class Game {
     } else if (what === 'traffic') {
       this.conn?.setTrafficCount(settings.offlineTraffic)
     }
+  }
+
+  /** this.quality の内容を描画へ反映する（設定変更とベンチマークのプリセット切替で共用） */
+  private applyQualityEffects(): void {
+    this.roads.setLightPools(this.quality.lightPools)
+    this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
+    this.env.setEnvSize(this.quality.envSize)
+    setCarTextureScale(this.quality.textureScale)
+    this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
+    this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
+    const shadowType =
+      this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+    if (this.renderer.shadowMap.type !== shadowType) {
+      this.renderer.shadowMap.type = shadowType
+      this.scene.traverse((o) => {
+        const mesh = o as THREE.Mesh
+        const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+        for (const m of mats) m.needsUpdate = true
+      })
+    }
+    this.dynRes.reset()
+    this.renderer.shadowMap.needsUpdate = true
+    this.applyCarDetail()
+    this.setupPostprocessing()
+    this.resize()
+  }
+
+  // ---- グラフィック自動設定ベンチマーク ----
+  // オフライン接続に切り替えて首都高C1の固定区間を自動運転し、低→中→高→最高を
+  // 順に試してフレーム時間を測り、目標fpsを満たす一番上のプリセットを採用して保存する。
+  // サーバーには接続しないので信号優先要求・違反歴・事故記録・他プレイヤーへの影響はない。
+  // 終了・中断したら元の位置・車種・カメラ・接続・設定に戻す（採用時は画質だけ変わる）。
+
+  private startBenchmark(): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
+    if (!this.player || !this.autopilot) return '準備ができていません'
+    const route = pickBenchRoute(this.net.edges)
+    if (!route) return 'ベンチマーク経路が見つかりませんでした'
+    const startEdge = this.net.edges[route.startEdgeId]
+    const plan = this.autopilot.plan(
+      { edge: startEdge, s: route.startS },
+      { edgeId: route.destEdgeId, s: route.destS, name: 'ベンチマーク終点' },
+      BENCH_HOUR,
+    )
+    if (!plan.ok) return `ベンチマーク経路を作れませんでした（${plan.reason}）`
+    // 実行中の自動運転・信号優先要求は取り下げる
+    this.releaseSignalPriority()
+    this.autopilot.cancel()
+    hud.autopilot = ''
+    hud.mapOpen = false
+    const saved = {
+      x: this.player.position.x,
+      y: this.player.position.y,
+      z: this.player.position.z,
+      h: this.player.heading,
+      camera: hud.camera,
+    }
+    this.jumpTo({ edgeId: route.startEdgeId, s: route.startS, x: 0, z: 0, name: 'ベンチマーク始点', distance: 0 })
+    this.autopilot.options = { ignoreSpeedLimit: false, ignoreSignals: false }
+    this.autopilot.start(plan.route, RoadNetwork.lanePosOf(startEdge, RoadNetwork.laneOffset(startEdge, 0)))
+    this.autoBrakeHold = false
+    // 固定条件: セダン・追従カメラ・昼12時・晴れ・風なし・開始速度50km/h
+    this.player.setModel('sedan')
+    hud.camera = 'chase'
+    this.player.vx = this.player.forwardX * BENCH_START_SPEED
+    this.player.vz = this.player.forwardZ * BENCH_START_SPEED
+    this.player.speed = BENCH_START_SPEED
+    this.bench = { phase: 'settle', levelIndex: 0, phaseT: 0, frames: [], results: [], trafficReady: false, saved }
+    benchmark.running = true
+    benchmark.finished = false
+    benchmark.adopted = null
+    benchmark.results = []
+    benchmark.message = ''
+    benchmark.label = '準備中（オフラインで計測します）'
+    benchmark.progress = 0
+    this.connect(true)
+    this.clock.hour = BENCH_HOUR
+    this.clock.rate = 0
+    this.displayHour = BENCH_HOUR
+    this.serverWeather = 'clear'
+    this.cloudBlend = 0
+    this.rainBlend = 0
+    this.wetBlend = 0
+    this.windTarget = { dir: 0, speed: 0, gust: 0 }
+    this.windGust = 0
+    this.showNotice('ベンチマークを開始しました（ブレーキまたはボタンで中断）')
+    return null
+  }
+
+  /** ベンチマークの進行（毎フレーム呼ぶ）。rawDt は実フレーム間隔（秒） */
+  private updateBenchmark(rawDt: number): void {
+    const b = this.bench
+    if (!b) return
+    // タブ切替等の大きな間隔でフェーズが飛ばないよう上限を付ける
+    b.phaseT += Math.min(rawDt, 0.25)
+    const perLevel = BENCH_WARMUP_SEC + BENCH_MEASURE_SEC
+    const total = BENCH_SETTLE_SEC + perLevel * BENCH_LEVELS.length
+    const done =
+      b.phase === 'settle'
+        ? Math.min(b.phaseT, BENCH_SETTLE_SEC)
+        : BENCH_SETTLE_SEC + b.levelIndex * perLevel + Math.min(b.phaseT, b.phase === 'warmup' ? BENCH_WARMUP_SEC : perLevel)
+    benchmark.progress = Math.min(1, done / total)
+    if (!this.autopilot?.active) {
+      this.endBenchmark(null, '自動運転が終了したためベンチマークを中断しました（元の設定に戻しました）')
+      return
+    }
+    if (b.phase === 'settle') {
+      // MOB配信が始まって読み込みが落ち着くまで待つ（Workerが応答しない場合は15秒で進む）
+      if ((b.trafficReady && b.phaseT >= BENCH_SETTLE_SEC) || b.phaseT >= 15) this.beginBenchLevel(0)
+    } else if (b.phase === 'warmup') {
+      if (b.phaseT >= BENCH_WARMUP_SEC) {
+        b.phase = 'measure'
+        b.phaseT = 0
+        b.frames = []
+      }
+    } else {
+      b.frames.push(rawDt * 1000)
+      if (b.phaseT >= BENCH_MEASURE_SEC) {
+        const level = BENCH_LEVELS[b.levelIndex]
+        const result = makeResult(level, b.frames, this.dynRes.scale)
+        b.results.push(result)
+        benchmark.results = [...b.results]
+        if (b.levelIndex + 1 < BENCH_LEVELS.length) {
+          this.beginBenchLevel(b.levelIndex + 1)
+        } else {
+          const adopted = chooseLevel(b.results)
+          settings.quality = adopted
+          settings.customQuality = { ...QUALITY[adopted] }
+          settings.benchmarkResult = { level: adopted, at: new Date().toISOString(), results: b.results }
+          this.endBenchmark(
+            adopted,
+            `「${QUALITY[adopted].label}」画質を採用して設定に保存しました（後から手動で変えられます）`,
+          )
+        }
+      }
+    }
+  }
+
+  private beginBenchLevel(index: number): void {
+    const b = this.bench
+    if (!b) return
+    const level: QualityLevel = BENCH_LEVELS[index]
+    b.levelIndex = index
+    b.phase = 'warmup'
+    b.phaseT = 0
+    b.frames = []
+    // 設定（settings）は書き換えず、描画だけプリセットに切り替える
+    this.quality = { ...QUALITY[level] }
+    this.applyQualityEffects()
+    benchmark.label = `「${QUALITY[level].label}」画質を計測中（${index + 1} / ${BENCH_LEVELS.length}）`
+  }
+
+  private cancelBenchmark(): void {
+    if (!this.bench) return
+    this.endBenchmark(null, 'ベンチマークを中断しました（元の設定に戻しました）')
+  }
+
+  /** ベンチマーク終了・中断の後片付け（元の位置・車種・カメラ・接続に戻す） */
+  private endBenchmark(adopted: QualityLevel | null, message: string): void {
+    const b = this.bench
+    if (!b) return
+    this.bench = null
+    this.releaseSignalPriority()
+    this.autopilot?.cancel()
+    hud.autopilot = ''
+    this.autoBrakeHold = false
+    hud.camera = b.saved.camera
+    // 画質は設定どおりに戻す（採用時は settings.quality が採用プリセットになっている）
+    this.quality = resolveQuality(settings.quality, settings.customQuality)
+    this.applyQualityEffects()
+    // 車種・ナンバー等を設定どおりに戻す
+    this.player.setModel(settings.carModel)
+    this.player.setPlate(settings.plate)
+    this.player.setColor(settings.carColor)
+    this.player.setOptions(sanitizeCarOptions(settings.carOptions, settings.carModel))
+    // 元の位置へ戻して、元の接続（オンライン／オフライン）につなぎ直す
+    this.player.placeAt(b.saved.x, b.saved.y, b.saved.z, b.saved.h)
+    this.camPos.set(
+      b.saved.x - this.player.forwardX * 8,
+      b.saved.y + 3,
+      b.saved.z - this.player.forwardZ * 8,
+    )
+    this.lastStream = -1
+    this.displayHour = NaN
+    this.connect()
+    benchmark.running = false
+    benchmark.finished = true
+    benchmark.adopted = adopted
+    benchmark.label = adopted ? 'ベンチマーク完了' : 'ベンチマーク中断'
+    benchmark.progress = adopted ? 1 : benchmark.progress
+    benchmark.message = message
+    this.showNotice(message)
   }
 
   /** 高画質のときだけ: ガラスの透過・MOB のナンバー。中・高: ボディに景色が映る */
@@ -1326,19 +1542,24 @@ export class Game {
     }
     this.time += dt
     const userInput = this.input.update()
+    if (this.bench) this.updateBenchmark(rawDt)
     let input: InputState = userInput
     const simTime = this.traffic.simTime(this.time)
     if (hud.notice && this.time > this.noticeUntil) hud.notice = ''
     // 自動運転中は、ブレーキを押すと解除してそのまま手動に戻る
     if (this.autopilot?.active) {
       if (userInput.brake > 0.05) {
-        this.cancelAutopilot('自動運転を解除しました（ブレーキ操作）')
+        if (this.bench) this.cancelBenchmark()
+        else this.cancelAutopilot('自動運転を解除しました（ブレーキ操作）')
       } else {
-        // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）
-        this.autopilot.options = {
-          ignoreSpeedLimit: settings.autopilotIgnoreSpeedLimit,
-          ignoreSignals: settings.autopilotIgnoreSignals,
-        }
+        // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）。
+        // ベンチマーク中は無視オプションなし固定（信号優先要求も出さない）
+        this.autopilot.options = this.bench
+          ? { ignoreSpeedLimit: false, ignoreSignals: false }
+          : {
+              ignoreSpeedLimit: settings.autopilotIgnoreSpeedLimit,
+              ignoreSignals: settings.autopilotIgnoreSignals,
+            }
         const res = this.autopilot.update(
           dt,
           {
@@ -1351,7 +1572,7 @@ export class Game {
           simTime,
           this.clock.hour,
           [...this.traffic.obstacles, ...this.remotes.obstacles()],
-          WHEELBASE[settings.carModel] ?? 2.7,
+          WHEELBASE[this.bench ? 'sedan' : settings.carModel] ?? 2.7,
         )
         input = { ...res.input, horn: userInput.horn }
         if (res.status === 'driving') this.updateSignalPriority()
@@ -1492,7 +1713,7 @@ export class Game {
     // 時刻と明るさ（サーバーの時計は裏で進め続け、「昼にする」設定のときだけ見た目の時刻を12時に寄せる。
     // HUD の時計と時間帯の規制はサーバーの時刻のまま）
     this.clock.update(dt)
-    const targetHour = settings.alwaysDay ? 12 : this.clock.hour
+    const targetHour = this.bench ? BENCH_HOUR : settings.alwaysDay ? 12 : this.clock.hour
     if (Number.isNaN(this.displayHour)) this.displayHour = targetHour
     else {
       let dh = targetHour - this.displayHour
@@ -1576,8 +1797,10 @@ export class Game {
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     this.signals.update(simTime, this.camera.position, this.signalControl)
-    this.checkSignals(simTime)
-    this.checkBlocking(simTime)
+    if (!this.bench) {
+      this.checkSignals(simTime)
+      this.checkBlocking(simTime)
+    }
     this.junctions.update(this.camera)
 
     // ミニマップ（1秒に15回）
@@ -1740,7 +1963,7 @@ export class Game {
     hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
     // 速度超過の検知（制限 +0km/h を超えたら警告、1回の超過を1件と数える）
     const over = !!e && Math.abs(kmh) > e.limit
-    if (over && !hud.overSpeed && now - this.overSince > 2) {
+    if (over && !hud.overSpeed && now - this.overSince > 2 && !this.bench) {
       hud.violations++
       recordViolation('速度超過', `${hud.roadName}（制限${e!.limit}km/h・${hud.speedKmh}km/h）`)
     }
@@ -1776,6 +1999,10 @@ export class Game {
     ui.findJump = null
     ui.jumpTo = null
     ui.startAutopilot = null
+    ui.startBenchmark = null
+    ui.cancelBenchmark = null
+    benchmark.running = false
+    benchmark.finished = false
     hud.mapOpen = false
     hud.autopilot = ''
     hud.notice = ''
