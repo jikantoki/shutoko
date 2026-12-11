@@ -19,36 +19,57 @@ export interface VehicleType {
   length: number
   width: number
   height: number
-  /** 希望速度の倍率（トラックは遅め） */
-  speedFactor: number
   /** 出現する割合 */
   weight: number
 }
 
 export const VEHICLE_TYPES: VehicleType[] = [
-  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, speedFactor: 1.0, weight: 16 },
-  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, speedFactor: 0.95, weight: 4 },
-  { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, speedFactor: 0.97, weight: 10 },
-  { name: 'truck', length: 7.6, width: 2.2, height: 3.2, speedFactor: 0.85, weight: 12 },
-  { name: 'bus', length: 10.5, width: 2.5, height: 3.1, speedFactor: 0.85, weight: 6 },
+  { name: 'sedan', length: 4.7, width: 1.8, height: 1.45, weight: 16 },
+  { name: 'kei', length: 3.4, width: 1.48, height: 1.75, weight: 4 },
+  { name: 'minivan', length: 4.8, width: 1.8, height: 1.85, weight: 10 },
+  { name: 'truck', length: 7.6, width: 2.2, height: 3.2, weight: 12 },
+  { name: 'bus', length: 10.5, width: 2.5, height: 3.1, weight: 6 },
   // 番号は通信で使うので、新しい車種は必ず最後に足す
-  { name: 'bike', length: 2.1, width: 0.8, height: 1.6, speedFactor: 1.05, weight: 6 },
-  { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, speedFactor: 0.94, weight: 9 },
-  { name: 'sport-sedan', length: 4.91, width: 1.8, height: 1.46, speedFactor: 1.03, weight: 6 },
-  { name: 'kei-truck', length: 3.395, width: 1.475, height: 1.78, speedFactor: 0.92, weight: 7 },
-  { name: 'taxi', length: 3.96, width: 1.695, height: 1.75, speedFactor: 0.98, weight: 8 },
-  { name: 'classic-sedan', length: 4.59, width: 1.695, height: 1.525, speedFactor: 0.98, weight: 5 },
-  { name: 'matsuroku', length: 4.865, width: 1.84, height: 1.45, speedFactor: 1.02, weight: 5 },
-  { name: 'kei-van', length: 3.395, width: 1.475, height: 1.915, speedFactor: 0.94, weight: 8 },
-  { name: 'kei-offroad', length: 3.395, width: 1.475, height: 1.725, speedFactor: 0.93, weight: 5 },
-  { name: 'kei-special', length: 3.395, width: 1.475, height: 1.535, speedFactor: 0.97, weight: 4 },
-  { name: 'kei-basic', length: 3.395, width: 1.475, height: 1.53, speedFactor: 0.95, weight: 4 },
-  { name: 'luxury-minivan', length: 4.995, width: 1.85, height: 1.935, speedFactor: 0.98, weight: 6 },
-  { name: 'one-box', length: 4.695, width: 1.695, height: 2.24, speedFactor: 0.96, weight: 10 },
-  { name: 'compact-sport', length: 3.89, width: 1.735, height: 1.5, speedFactor: 1.04, weight: 5 },
-  { name: 'eco-car', length: 4.48, width: 1.745, height: 1.49, speedFactor: 0.99, weight: 12 },
-  { name: 'compact-car', length: 3.79, width: 1.645, height: 1.745, speedFactor: 0.97, weight: 8 },
+  { name: 'bike', length: 2.1, width: 0.8, height: 1.6, weight: 6 },
+  { name: 'kei-wagon', length: 3.4, width: 1.48, height: 1.74, weight: 9 },
+  { name: 'sport-sedan', length: 4.91, width: 1.8, height: 1.46, weight: 6 },
+  { name: 'kei-truck', length: 3.395, width: 1.475, height: 1.78, weight: 7 },
+  { name: 'taxi', length: 3.96, width: 1.695, height: 1.75, weight: 8 },
+  { name: 'classic-sedan', length: 4.59, width: 1.695, height: 1.525, weight: 5 },
+  { name: 'matsuroku', length: 4.865, width: 1.84, height: 1.45, weight: 5 },
+  { name: 'kei-van', length: 3.395, width: 1.475, height: 1.915, weight: 8 },
+  { name: 'kei-offroad', length: 3.395, width: 1.475, height: 1.725, weight: 5 },
+  { name: 'kei-special', length: 3.395, width: 1.475, height: 1.535, weight: 4 },
+  { name: 'kei-basic', length: 3.395, width: 1.475, height: 1.53, weight: 4 },
+  { name: 'luxury-minivan', length: 4.995, width: 1.85, height: 1.935, weight: 6 },
+  { name: 'one-box', length: 4.695, width: 1.695, height: 2.24, weight: 10 },
+  { name: 'compact-sport', length: 3.89, width: 1.735, height: 1.5, weight: 5 },
+  { name: 'eco-car', length: 4.48, width: 1.745, height: 1.49, weight: 12 },
+  { name: 'compact-car', length: 3.79, width: 1.645, height: 1.745, weight: 8 },
 ]
+
+/**
+ * MOB の希望速度（制限速度に対する倍率）の分布。
+ * 30% が制限速度厳守、30% が10%超過、20% が20%超過、15% が30%超過、5% が50%超過。
+ * 車種による差は付けず、車ごとに生成時に1回だけ抽選して固定する。
+ */
+export const MOB_SPEED_DISTRIBUTION: ReadonlyArray<{ desire: number; share: number }> = [
+  { desire: 1.0, share: 0.3 },
+  { desire: 1.1, share: 0.3 },
+  { desire: 1.2, share: 0.2 },
+  { desire: 1.3, share: 0.15 },
+  { desire: 1.5, share: 0.05 },
+]
+
+/** 分布表から希望速度の倍率を1つ抽選する（r は 0 以上 1 未満） */
+export function pickMobDesire(r: number): number {
+  let acc = 0
+  for (const d of MOB_SPEED_DISTRIBUTION) {
+    acc += d.share
+    if (r < acc) return d.desire
+  }
+  return MOB_SPEED_DISTRIBUTION[MOB_SPEED_DISTRIBUTION.length - 1].desire
+}
 
 export interface Vehicle {
   id: number
@@ -190,8 +211,7 @@ export class TrafficSim {
   setCount(count: number): void {
     while (this.vehicles.length < count) {
       const type = this.typeTable[Math.floor(this.rng() * this.typeTable.length)]
-      const t = VEHICLE_TYPES[type]
-      const desire = Math.min(1.35, Math.max(0.85, (1.08 + (this.rng() - 0.5) * 0.3) * t.speedFactor))
+      const desire = pickMobDesire(this.rng())
       this.vehicles.push({
         id: this.nextId++, active: false, edge: 0, next: -1, lane: 0, lanePos: 0,
         s: 0, v: 0, type, desire, cooldown: this.rng() * 2, braking: false, a: 0,
@@ -343,9 +363,8 @@ export class TrafficSim {
   }
 
   private desiredSpeed(v: Vehicle, e: Edge): number {
-    // 一般道は飛ばしすぎない（制限速度の 1.1 倍まで）
-    const desire = this.mode === 'ground' ? Math.min(v.desire, 1.1) : v.desire
-    return (e.limit / 3.6) * desire * (this.slow.get(e.id) ?? 1)
+    // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布
+    return (e.limit / 3.6) * v.desire * (this.slow.get(e.id) ?? 1)
   }
 
   /** 前の車までの距離と速度差 */
