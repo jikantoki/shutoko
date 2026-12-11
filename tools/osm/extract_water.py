@@ -32,10 +32,14 @@ from shapely.strtree import STRtree
 
 # 取り出す範囲（南, 西, 北, 東）。道路の範囲（extract_osm.py の BBOX）より広めに取る。
 # 海や川が範囲の端で急に途切れないようにするため。
-BBOX = (35.595, 139.655, 35.755, 139.835)
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import divisions_for, fetch_elements  # noqa: E402
+BBOX = _area_bbox("context")
 
 # geo.ts と同じ原点・換算
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 
@@ -57,9 +61,8 @@ def proj(lon, lat):
 
 
 def fetch_overpass():
-    s, w, n, e = BBOX
-    bbox = f"({s},{w},{n},{e})"
-    query = f"""[out:json][timeout:180];
+    def query(bbox):
+        return f"""[out:json][timeout:180];
 (
   way["natural"="coastline"]{bbox};
   way["natural"="water"]{bbox};
@@ -70,14 +73,8 @@ def fetch_overpass():
 );
 out geom;
 """
-    req = urllib.request.Request(
-        "https://overpass-api.de/api/interpreter",
-        data=urllib.parse.urlencode({"data": query}).encode(),
-        headers={"User-Agent": "shutoko-water-extract/1.0 (github.com/jikantoki/shutoko)"},
-    )
-    with urllib.request.urlopen(req, timeout=240) as res:
-        return json.load(res)
-
+    rows, cols = divisions_for(BBOX)
+    return {"elements": fetch_elements(query, BBOX, "shutoko-water-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols)}
 
 def member_lines(members, role):
     """リレーションのメンバー（way）を線のリストにする"""

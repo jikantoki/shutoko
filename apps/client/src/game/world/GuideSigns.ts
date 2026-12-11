@@ -29,7 +29,7 @@
  *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
  *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
  *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る。
- *                       青看板が出る規模の交差点では、通過した直後（10m先）にも
+ *                       青看板が出る規模の交差点では、通過した直後（20m先）にも
  *                       流出方向の国道・都道標識を立てる
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
@@ -108,8 +108,9 @@ interface BlueSign {
   right?: BlueDest
   /** 直進のみのときの距離標識風の段（遠い順に最大3段） */
   distance?: BlueDistanceRow[]
-  /** 上段の帯に出す、走っている道路の名前（横浜上麻生道路など） */
-  roadName?: string
+  /** 横矢印中央の帯に出す、交差する道路の名前（左折先／右折先。同じなら両方同じ） */
+  crossNameLeft?: string
+  crossNameRight?: string
   roadRef?: string
   roadNational?: boolean
 }
@@ -215,6 +216,8 @@ export class GuideSigns {
     return this.specs.filter((s) => s.kind === 'blue').length
   }
   blueJunctions = 0
+  /** 青看板の交差道路名の内訳（左右同じ／左右で違う／片側だけ／なし） */
+  readonly blueCrossNameCounts = { same: 0, different: 0, oneSide: 0, none: 0 }
   /** 20m以内の近接交差点で1枚にまとめた進入方向グループ数と、吸収した進入エッジ数 */
   blueMergedGroups = 0
   blueMergedApproaches = 0
@@ -223,7 +226,7 @@ export class GuideSigns {
 
   /** 路線番号看板の枚数（国道・都道・首都高速の内訳） */
   readonly routeCounts = { national: 0, pref: 0, expressway: 0 }
-  /** 青看板対象交差点を通過した直後（10m先）に立てた国道・都道標識の枚数と内訳 */
+  /** 青看板対象交差点を通過した直後（20m先）に立てた国道・都道標識の枚数と内訳 */
   routePostJunctionCount = 0
   readonly routePostCounts = { national: 0, pref: 0 }
 
@@ -603,15 +606,41 @@ export class GuideSigns {
     if (straightEdge && !leftEdge && !rightEdge) {
       blue.distance = this.blueDistanceRows(straightEdge, approach, blue.straight)
     }
-    // 上段の帯: 走っている道路の名前（直進の行き先と同じなら出さない）
-    const roadName = cleanRoadName(approach.name)
-    if (roadName.length >= 3 && roadName !== blue.straight?.text) {
-      blue.roadName = roadName
-      const ref = numericRef(approach.ref)
-      if (ref) {
-        blue.roadRef = ref
-        blue.roadNational = isNational(approach.name, ref)
+    // 横矢印中央の帯: 交差する道路（左折先・右折先）の名前。
+    // 走っている道路の名前ではない。左右で名前が違う場合は帯を左右に分けて
+    // それぞれの名前を出す（実物の方向案内標識でも交差道路名は横矢印上に置く）
+    const approachName = cleanRoadName(approach.name)
+    const crossName = (exit?: Edge): string | undefined => {
+      if (!exit) return undefined
+      let cur: Edge | undefined = exit
+      let dist = 0
+      const visited = new Set<number>()
+      for (let hop = 0; cur && hop < 8 && dist < 400 && !visited.has(cur.id); hop++) {
+        visited.add(cur.id)
+        const name = cleanRoadName(cur.name)
+        if (name.length >= 3 && name !== approachName) return name
+        dist += cur.length
+        const heading = headingAtEnd(cur)
+        const next: Edge | undefined = cur.next
+          .map((id) => net.allEdges[id])
+          .filter((e) => e.kind !== 'motorway' && !e.link)
+          .sort((a, b) => Math.abs(angleDiff(heading, headingAtStart(a))) - Math.abs(angleDiff(heading, headingAtStart(b))))[0]
+        if (!next || Math.abs(angleDiff(heading, headingAtStart(next))) > 0.7) break
+        cur = next
       }
+      return undefined
+    }
+    blue.crossNameLeft = crossName(leftEdge)
+    blue.crossNameRight = crossName(rightEdge)
+    if (blue.crossNameLeft && blue.crossNameRight) {
+      this.blueCrossNameCounts[blue.crossNameLeft === blue.crossNameRight ? 'same' : 'different']++
+    } else if (blue.crossNameLeft || blue.crossNameRight) this.blueCrossNameCounts.oneSide++
+    else this.blueCrossNameCounts.none++
+    // 直進シールドの補完用に、走っている道路の番号だけは保持する
+    const ref = numericRef(approach.ref)
+    if (ref) {
+      blue.roadRef = ref
+      blue.roadNational = isNational(approach.name, ref)
     }
     // 交差点の20m手前の位置（エッジが細切れなので prev を遡る。
     // 手前の信号交差点を越える場合はその交差点の先に寄せ、10m未満しか
@@ -656,7 +685,7 @@ export class GuideSigns {
     net.sample(cur, at, boardLateral, smp)
     const key =
       'b|' +
-      [blue.roadName ?? '', blue.roadRef ?? '']
+      [blue.crossNameLeft ?? '', blue.crossNameRight ?? '', blue.roadRef ?? '']
         .concat(
           [blue.straight, blue.left, blue.right].map((d) =>
             d ? `${d.text}/${d.ref ?? ''}/${d.national ? 'n' : 'p'}` : '-',
@@ -980,6 +1009,7 @@ export class GuideSigns {
     const groundRouteSign = (
       refs: string[],
       roadName: string,
+      postJunction = false,
     ): { route: RouteSign; w: number; h: number; centerY: number } => {
       const shields: RouteShield[] = [...new Set(refs)]
         .sort((a, b) => Number(isNational(roadName, b)) - Number(isNational(roadName, a)))
@@ -990,16 +1020,19 @@ export class GuideSigns {
         const name = cleanRoadName(roadName)
         if (name.length >= 2 && name.length <= 9 && !/[（(;]/.test(name)) aux = name
       }
-      const shieldH = shields.length > 1 ? 1.9 : 1.0
-      const auxH = aux ? 0.42 : 0
+      // 交差点直後は規制標識（転回禁止など、0.6m四方・中心高2.45m）と
+      // 同じ大きさにする。一定間隔分は従来どおり少し大きめ
+      const scale = postJunction ? 0.6 : 1
+      const shieldH = (shields.length > 1 ? 1.9 : 1.0) * scale
+      const auxH = aux ? 0.42 * scale : 0
       const h = shieldH + auxH
-      const w = Math.max(1.05, aux ? Math.min(1.5, 0.3 * aux.length + 0.25) : 0)
-      const bottom = 2.15 // 板の下端の路面からの高さ
+      const w = Math.max(1.05, aux ? Math.min(1.5, 0.3 * aux.length + 0.25) : 0) * scale
+      const centerY = postJunction ? 2.45 - auxH / 2 : 2.15 + h / 2
       return {
-        route: { shields, aux: aux || undefined, poleDrop: bottom + h / 2 },
+        route: { shields, aux: aux || undefined, poleDrop: centerY },
         w,
         h,
-        centerY: bottom + h / 2,
+        centerY,
       }
     }
     const refsOf = (e: Edge): string[] =>
@@ -1008,7 +1041,7 @@ export class GuideSigns {
         .map((t) => t.trim())
         .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
 
-    // 青看板が出る規模の交差点を通過した直後（10m先）の国道・都道標識。
+    // 青看板が出る規模の交差点を通過した直後（20m先）の国道・都道標識。
     // 一定間隔の看板より先に置くことで、間隔チェックにより近くの
     // 一定間隔分が間引かれて重複しない（交差点直後の標識を優先する）。
     // 青看板自体は交差点の20m手前にあるので、40m以内の回避は適用しない
@@ -1040,9 +1073,9 @@ export class GuideSigns {
         if (!roadName) roadName = cur.name
       }
       if (!refs.length) continue
-      // 交差点から10m先の位置（流出エッジが短ければ次のエッジへ進む）
+      // 交差点から20m先の位置（横断歩道のすぐ脇に入らないよう10mからずらした）（流出エッジが短ければ次のエッジへ進む）
       let placeEdge: Edge = exit
-      let remain = 10
+      let remain = 20
       const placeVisited = new Set<number>()
       while (remain > placeEdge.length && !placeVisited.has(placeEdge.id)) {
         placeVisited.add(placeEdge.id)
@@ -1061,10 +1094,10 @@ export class GuideSigns {
       }
       if (placeEdge.link || placeEdge.tunnel) continue
       const s = Math.min(remain, Math.max(0, placeEdge.length - 2))
-      const { route, w, h, centerY } = groundRouteSign(refs, roadName)
-      // 同じ標識が同じ向きで60m以内にあれば重複として立てない
+      const { route, w, h, centerY } = groundRouteSign(refs, roadName, true)
+      // 同じ標識が同じ向きで80m以内にあれば重複として立てない
       // （近接する交差点が続く場合の二重設置を避ける）
-      if (tryPlace(placeEdge, s, -(placeEdge.width / 2 + 0.9), route, w, h, centerY, 60, { ignoreGuide: true })) {
+      if (tryPlace(placeEdge, s, -(placeEdge.width / 2 + 0.9), route, w, h, centerY, 80, { ignoreGuide: true })) {
         this.routePostJunctionCount++
         this.routePostCounts[route.shields[0].kind as 'national' | 'pref']++
       }
@@ -2004,7 +2037,7 @@ function drawDestText(
  *     左右は下段で横に伸びる）
  *   - 路線番号シールドは矢印の上に重なる（左右は横矢印の上、
  *     直進は縦矢印の途中）
- *   - 走っている道路の名前は、横矢印の中央に重なる横長帯
+ *   - 交差する道路の名前は、横矢印の中央に重なる横長帯
  *     （青地に白枠・白文字、両端が尖った形）に出す
  */
 function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: number): void {
@@ -2096,17 +2129,23 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     drawShield(ctx, straightRef, straightNational, cx, H * 0.605, shieldSize * 0.92)
   }
 
-  // 道路名の帯（横矢印の中央に重なる、両端が尖った横長帯）
-  if (blue.roadName && (blue.left || blue.right)) {
+  // 交差道路名の帯（横矢印の中央に重なる、両端が尖った横長帯）。
+  // 左折先と右折先で名前が違う場合は、帯を中央で分けて左右にそれぞれ出す
+  const crossLeft = blue.crossNameLeft
+  const crossRight = blue.crossNameRight
+  if ((crossLeft || crossRight) && (blue.left || blue.right)) {
     const bandH = H * 0.13
+    const names = crossLeft && crossRight && crossLeft !== crossRight
+      ? [crossLeft, crossRight]
+      : [crossLeft || crossRight!]
     let px = H * 0.088
-    ctx.font = font(px)
-    while (ctx.measureText(blue.roadName).width > W * 0.22 && px > 10) {
-      px -= 2
+    const fit = () => {
       ctx.font = font(px)
+      return names.reduce((a, n) => a + ctx.measureText(n).width, 0)
     }
-    const tw = ctx.measureText(blue.roadName).width
-    const bandW = tw + H * 0.13
+    while (fit() > W * (names.length > 1 ? 0.4 : 0.22) && px > 10) px -= 2
+    const tw = fit()
+    const bandW = tw + H * (names.length > 1 ? 0.2 : 0.13)
     const tip = H * 0.045
     ctx.beginPath()
     ctx.moveTo(cx - bandW / 2, yArrowH)
@@ -2123,7 +2162,19 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     ctx.stroke()
     ctx.fillStyle = '#ffffff'
     ctx.font = font(px)
-    ctx.fillText(blue.roadName, cx, yArrowH + px * 0.02)
+    if (names.length === 1) {
+      ctx.fillText(names[0], cx, yArrowH + px * 0.02)
+    } else {
+      // 中央に区切り線を入れ、左半分に左折先、右半分に右折先の名前
+      ctx.beginPath()
+      ctx.moveTo(cx, yArrowH - bandH / 2)
+      ctx.lineTo(cx, yArrowH + bandH / 2)
+      ctx.stroke()
+      const lw = ctx.measureText(names[0]).width
+      const rw = ctx.measureText(names[1]).width
+      ctx.fillText(names[0], cx - lw / 2 - H * 0.035, yArrowH + px * 0.02)
+      ctx.fillText(names[1], cx + rw / 2 + H * 0.035, yArrowH + px * 0.02)
+    }
   }
 }
 

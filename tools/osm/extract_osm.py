@@ -17,7 +17,11 @@ import time
 import osmium
 
 # 取り出す範囲（南, 西, 北, 東）。C1 都心環状線の周辺。
-BBOX = (35.625, 139.715, 35.715, 139.805)
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+BBOX = _area_bbox("road")
 
 # 取り出す道路の種類（車が走れる道はすべて）
 HIGHWAYS = {

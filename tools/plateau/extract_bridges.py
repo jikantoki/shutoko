@@ -32,7 +32,10 @@ import zipfile
 
 import numpy as np
 
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON  # noqa: E402
 M_PER_DEG_LAT = 110950.0
 M_PER_DEG_LON = 111320.0 * math.cos(math.radians(ORIGIN_LAT))
 CELL = 2.0

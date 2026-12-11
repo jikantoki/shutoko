@@ -81,6 +81,8 @@ export interface TurnData {
 export interface NetworkData {
   version: 1
   origin: { lat: number; lon: number }
+  /** 生成範囲のプロファイル名（tools/area.json。旧データにはない） */
+  area?: string
   edges: EdgeData[]
   points: PointData[]
   turns?: TurnData[]

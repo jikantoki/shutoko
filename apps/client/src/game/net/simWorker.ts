@@ -2,7 +2,7 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, CongestionTracker, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, CongestionTracker, decodeNetwork, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
@@ -23,7 +23,10 @@ let tick = 0
 self.onmessage = async (ev: MessageEvent<InMsg>) => {
   const msg = ev.data
   if (msg.type === 'init') {
-    const data = (await (await fetch(msg.networkUrl)).json()) as NetworkData
+    const binRes = await fetch(`${msg.networkUrl}.bin`)
+    const data = binRes.ok
+      ? decodeNetwork(await binRes.arrayBuffer())
+      : ((await (await fetch(`${msg.networkUrl}.json`)).json()) as NetworkData)
     net = new RoadNetwork(data)
     sim = new TrafficSim(net, { count: msg.count })
     ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })

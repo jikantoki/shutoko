@@ -1,5 +1,5 @@
 /**
- * OSMから取り出した道路（GeoJSON）を、ゲーム用の道路ネットワーク（network.json）に変換する。
+ * OSMから取り出した道路（GeoJSON）を、ゲーム用の道路ネットワーク（network.bin）に変換する。
  *
  * 使い方:
  *   node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road [work/jartic/regs_c1.csv]
@@ -16,10 +16,12 @@
  *   6. 分岐・合流で、ランプが本線に重ならないように横へずらす（本線の隣の車線から分かれていく形にする）
  *   7. 高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差。tools/road/heights.ts）
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ORIGIN, lonLatToLocal } from '../../packages/shared/src/geo.ts'
 import type { EdgeData, NetworkData, PointData, RoadKind, TurnData } from '../../packages/shared/src/network.ts'
+import { encodeNetwork } from '../../packages/shared/src/networkCodec.ts'
+import { AREA_PROFILE_NAME } from '../area.ts'
 import { applyJartic } from './jartic.ts'
 import { loadDecks, loadGround, solveHeights, type HeightInfo } from './heights.ts'
 
@@ -503,6 +505,7 @@ if (jarticCsv && existsSync(jarticCsv)) {
 const data: NetworkData = {
   version: 1,
   origin: { lat: ORIGIN.lat, lon: ORIGIN.lon },
+  area: AREA_PROFILE_NAME,
   edges,
   points,
   ...(turns ? { turns } : {}),
@@ -510,8 +513,10 @@ const data: NetworkData = {
   ...(terrainMark ? { terrain: terrainMark } : {}),
 }
 mkdirSync(outDir, { recursive: true })
-const outFile = join(outDir, 'network.json')
-writeFileSync(outFile, JSON.stringify(data))
+const outFile = join(outDir, 'network.bin')
+writeFileSync(outFile, encodeNetwork(data))
+// 古い network.json が残ると読み込み側が古い範囲を掴む事故になるので消す
+rmSync(join(outDir, 'network.json'), { force: true })
 
 const sim = edges.filter((e) => e.oneway && e.kind === 'motorway')
 const simLen = sim.reduce((a, e) => {

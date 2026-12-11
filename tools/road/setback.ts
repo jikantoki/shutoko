@@ -1,7 +1,7 @@
 /**
  * 一般道の「車道の端から建物（か、隣の道路）までのすき間」を測る。
  *
- *   node tools/road/setback.ts <network.json> <建物タイルのフォルダ data/bldg> <出力 setback.bin>
+ *   node tools/road/setback.ts <network.bin> <建物タイルのフォルダ data/bldg> <出力 setback.bin>
  *
  * 歩道のある一般道を約10mおきに区切り、それぞれの真ん中で、車道の端から左右へ真横に線を伸ばして、
  * 最初に当たる建物の足元（PLATEAU の LOD1 の多角形。LOD2 の建物も足元は LOD1 のタイルに入っている）か、ほかの一般道の歩道の外側までの距離を測る。
@@ -18,12 +18,13 @@
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { RoadNetwork, type Edge, type NetworkData } from '../../packages/shared/src/network.ts'
+import { RoadNetwork, type Edge } from '../../packages/shared/src/network.ts'
+import { readNetworkFile } from '../network-file.ts'
 import { sidewalkWidth } from '../../packages/shared/src/junctions.ts'
 
 const [netPath, bldgDir, outPath] = process.argv.slice(2)
 if (!netPath || !bldgDir || !outPath) {
-  console.error('使い方: node tools/road/setback.ts <network.json> <data/bldg> <setback.bin>')
+  console.error('使い方: node tools/road/setback.ts <network.bin> <data/bldg> <setback.bin>')
   process.exit(1)
 }
 
@@ -35,7 +36,7 @@ const OPEN = 255
 const CELL = 25
 
 const t0 = Date.now()
-const net = new RoadNetwork(JSON.parse(readFileSync(netPath, 'utf8')) as NetworkData)
+const net = new RoadNetwork(readNetworkFile(netPath))
 console.log(`道路 ${net.edges.length} 本 (${((Date.now() - t0) / 1000).toFixed(1)} 秒)`)
 
 // ---- 建物の足元の辺（格子に入れる） ----

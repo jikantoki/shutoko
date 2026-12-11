@@ -8,7 +8,7 @@
  */
 export type QualityLevel = 'low' | 'mid' | 'high' | 'ultra'
 export type QualityChoice = QualityLevel | 'custom'
-export type AaMode = 'none' | 'fxaa' | 'msaa'
+export type AaMode = 'none' | 'fxaa' | 'smaa' | 'msaa' | 'msaa-smaa'
 
 export interface QualityPreset {
   label: string
@@ -26,7 +26,7 @@ export interface QualityPreset {
   ao: boolean
   /** GTAO のサンプル数 */
   aoSamples: number
-  /** アンチエイリアス方式。fxaa は安い、msaa は綺麗だが帯域を食う */
+  /** アンチエイリアス方式。fxaa は安い、smaa は輪郭が綺麗、msaa は綺麗だが帯域を食う。msaa-smaa は併用 */
   aa: AaMode
   /** aa='msaa' のときのサンプル数 */
   msaa: number
@@ -157,7 +157,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     bloom: true,
     ao: true,
     aoSamples: 8,
-    aa: 'fxaa',
+    aa: 'smaa',
     msaa: 0,
     buildingRadius: 2000,
     lod2Radius: 800,
@@ -192,7 +192,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     bloom: true,
     ao: true,
     aoSamples: 16,
-    aa: 'msaa',
+    aa: 'msaa-smaa',
     msaa: 4,
     buildingRadius: 3000,
     lod2Radius: 1300,
@@ -229,7 +229,7 @@ const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean'
 /** 保存されたカスタム設定を安全な範囲に直す（壊れた値・古い形式でも動くように） */
 export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mid): QualityPreset {
   const o = (input && typeof input === 'object' ? input : {}) as Partial<QualityPreset>
-  const aa: AaMode = o.aa === 'fxaa' || o.aa === 'msaa' || o.aa === 'none' ? o.aa : base.aa
+  const aa: AaMode = ['none','fxaa','smaa','msaa','msaa-smaa'].includes(o.aa as string) ? (o.aa as AaMode) : base.aa
   return {
     label: 'カスタム',
     pixelRatio: clamp(o.pixelRatio, 0.4, 2, base.pixelRatio),

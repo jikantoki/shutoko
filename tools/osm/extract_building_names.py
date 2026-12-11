@@ -27,8 +27,11 @@ import time
 import urllib.parse
 import urllib.request
 
-BBOX = (35.595, 139.655, 35.755, 139.835)
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 

@@ -33,6 +33,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats } from './stats.ts'
 import {
   RoadNetwork,
+  decodeNetwork,
   TrafficSim,
   CongestionTracker,
   rateFromDayMinutes,
@@ -79,12 +80,17 @@ const weatherMessage = () => JSON.stringify({ t: 'weather', ...weather.state } s
 const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
-const networkFile = join(DATA_DIR, 'road', 'network.json')
+const networkBin = join(DATA_DIR, 'road', 'network.bin')
+const networkFile = existsSync(networkBin) ? networkBin : join(DATA_DIR, 'road', 'network.json')
 if (!existsSync(networkFile)) {
   console.error(`道路データがありません: ${networkFile}\n先に npm run data を実行してください。`)
   process.exit(1)
 }
-const net = new RoadNetwork(JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData)
+const net = new RoadNetwork(
+  networkFile.endsWith('.bin')
+    ? decodeNetwork((() => { const b = readFileSync(networkFile); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })())
+    : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData),
+)
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
 // 一般道の MOB（番号は 100万から）
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })

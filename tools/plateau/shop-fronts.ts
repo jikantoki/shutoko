@@ -1,7 +1,7 @@
 /**
  * 店の店先（看板・日よけ・ガラス）を、建物の道路側の壁に沿わせる位置と向きを決める。
  *
- *   node tools/plateau/shop-fronts.ts <shops.json> <建物タイルのフォルダ data/bldg> <network.json> <出力 fronts.json>
+ *   node tools/plateau/shop-fronts.ts <shops.json> <建物タイルのフォルダ data/bldg> <network.bin> <出力 fronts.json>
  *
  * 店の場所（OSM の点）は建物の中や前の空き地にあるだけなので、そのままだと店先が建物から浮いたり道路に出たりする。
  * 店ごとに次のように決める:
@@ -15,11 +15,12 @@
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { RoadNetwork, type NetworkData } from '../../packages/shared/src/network.ts'
+import { RoadNetwork } from '../../packages/shared/src/network.ts'
+import { readNetworkFile } from '../network-file.ts'
 
 const [shopsPath, bldgDir, netPath, outPath] = process.argv.slice(2)
 if (!shopsPath || !bldgDir || !netPath || !outPath) {
-  console.error('使い方: node tools/plateau/shop-fronts.ts <shops.json> <data/bldg> <network.json> <fronts.json>')
+  console.error('使い方: node tools/plateau/shop-fronts.ts <shops.json> <data/bldg> <network.bin> <fronts.json>')
   process.exit(1)
 }
 
@@ -76,7 +77,7 @@ for (const f of readdirSync(bldgDir)) {
 console.log(`建物 ${polys.length} 棟 (${((Date.now() - t0) / 1000).toFixed(1)} 秒)`)
 
 // ---- 一般道の区間 ----
-const net = new RoadNetwork(JSON.parse(readFileSync(netPath, 'utf8')) as NetworkData)
+const net = new RoadNetwork(readNetworkFile(netPath))
 const rsegs: number[] = [] // ax, az, bx, bz
 const rgrid = new Map<number, number[]>()
 for (const e of net.edges) {

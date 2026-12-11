@@ -3,7 +3,7 @@
  *
  * 段階ごとに [開始, 終了] の区間（全体に対する割合）を割り当て、
  * 段階内の進み具合（0〜1）を全体の進捗に直す。配分は実態に寄せてある:
- * 道路データ（network.json、約12MB）の取得が一番重いので全体の半分を占める。
+ * 道路データ（network.bin）の取得が一番重いので全体の半分を占める。
  */
 export const LOADING_STAGES = {
   /** 準備（レンダラー作成など） */
@@ -107,4 +107,54 @@ export async function fetchJsonWithProgress<T>(
   onParsing?.()
   const text = new TextDecoder().decode(buf)
   return { ok: true, status: res.status, data: JSON.parse(text) as T }
+}
+
+/**
+ * 道路データを取得する。network.bin を優先し、なければ network.json
+ * （移行前のデータ）にフォールバックする。baseUrl は拡張子なし。
+ */
+export async function fetchNetworkWithProgress<T>(
+  baseUrl: string,
+  decode: (buf: ArrayBuffer) => T,
+  onRatio: (ratio: number) => void,
+  onParsing?: () => void,
+): Promise<FetchJsonResult<T>> {
+  const bin = await fetchBytesWithProgress(`${baseUrl}.bin`, onRatio)
+  if (bin.ok && bin.data) {
+    onParsing?.()
+    return { ok: true, status: bin.status, data: decode(bin.data) }
+  }
+  return fetchJsonWithProgress<T>(`${baseUrl}.json`, onRatio, onParsing)
+}
+
+async function fetchBytesWithProgress(
+  url: string,
+  onRatio: (ratio: number) => void,
+): Promise<FetchJsonResult<ArrayBuffer>> {
+  const res = await fetch(url)
+  if (!res.ok) return { ok: false, status: res.status, data: null }
+  const reader = res.body?.getReader()
+  if (!reader) {
+    onRatio(0.99)
+    return { ok: true, status: res.status, data: await res.arrayBuffer() }
+  }
+  const lengthHeader = res.headers.get('content-length')
+  const contentLength = lengthHeader ? Number(lengthHeader) : null
+  const contentEncoding = res.headers.get('content-encoding')
+  const chunks: Uint8Array[] = []
+  let received = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      chunks.push(value)
+      received += value.byteLength
+      onRatio(byteRatio(received, contentLength, contentEncoding))
+    }
+  }
+  onRatio(1)
+  const buf = new Uint8Array(received)
+  let offset = 0
+  for (const chunk of chunks) { buf.set(chunk, offset); offset += chunk.byteLength }
+  return { ok: true, status: res.status, data: buf.buffer }
 }

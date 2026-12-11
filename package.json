@@ -16,7 +16,7 @@
     "data:water": "python tools/osm/extract_water.py apps/client/public/data/water/water.json",
     "data:jartic": "python tools/jartic/extract_jartic.py work/typeD_tokyo.zip work/jartic/regs_c1.csv",
     "data:road": "node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road work/jartic/regs_c1.csv --terrain apps/client/public/data/terrain/heightmap.json --decks work/plateau/bridge_decks.bin",
-    "data:setback": "node tools/road/setback.ts apps/client/public/data/road/network.json apps/client/public/data/bldg apps/client/public/data/road/setback.bin",
+    "data:setback": "node tools/road/setback.ts apps/client/public/data/road/network.bin apps/client/public/data/bldg apps/client/public/data/road/setback.bin",
     "data:bridges": "python3 tools/plateau/extract_bridges.py work/13100_tokyo23-ku_2022_citygml_1_2_op.zip work/plateau/bridge_decks.bin",
     "data:bldg": "node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data --landuse apps/client/public/data/landuse/landuse.json --shops apps/client/public/data/shops/shops.json --osm-buildings apps/client/public/data/buildings/osm-buildings.json",
     "data": "npm run data:road && npm run data:bldg && npm run data:setback",
@@ -25,10 +25,11 @@
     "data:stations": "python3 tools/osm/extract_stations.py apps/client/public/data/rail/stations.json",
     "data:landuse": "python3 tools/osm/extract_landuse.py apps/client/public/data/landuse/landuse.json",
     "data:shops": "python3 tools/osm/extract_shops.py apps/client/public/data/shops/shops.json && npm run data:shop-fronts",
-    "data:shop-fronts": "node tools/plateau/shop-fronts.ts apps/client/public/data/shops/shops.json apps/client/public/data/bldg apps/client/public/data/road/network.json apps/client/public/data/shops/fronts.json",
+    "data:shop-fronts": "node tools/plateau/shop-fronts.ts apps/client/public/data/shops/shops.json apps/client/public/data/bldg apps/client/public/data/road/network.bin apps/client/public/data/shops/fronts.json",
     "data:building-types": "python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json",
     "data:building-names": "python3 tools/osm/extract_building_names.py apps/client/public/data/buildings/building-names.json && npm run data:building-signs",
-    "data:building-signs": "node tools/plateau/building-signs.ts apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/road/network.json apps/client/public/data/shops/shops.json apps/client/public/data/buildings/signs.json"
+    "data:building-signs": "node tools/plateau/building-signs.ts apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/road/network.bin apps/client/public/data/shops/shops.json apps/client/public/data/buildings/signs.json",
+    "data:network-convert": "node tools/road/convert-network.ts"
   },
   "engines": {
     "node": ">=22.18"

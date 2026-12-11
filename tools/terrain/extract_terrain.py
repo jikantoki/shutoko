@@ -38,14 +38,17 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 # 取り出す範囲（南, 西, 北, 東）。水面・鉄道と同じ範囲
-BBOX = (35.595, 139.655, 35.755, 139.835)
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+BBOX = _area_bbox("context")
 # グリッド間隔（m）
 SPACING = 20.0
 # 標高タイルのズームレベル（DEM5A は最大15）
 ZOOM = 15
 
 # geo.ts と同じ原点・換算
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 

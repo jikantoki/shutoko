@@ -8,8 +8,8 @@ const levels = Object.keys(QUALITY) as QualityLevel[]
 const DESCRIPTION: Record<QualityChoice, string> = {
   low: 'スマホで30fps目安。建物は半径700mまで（すべて箱型）、光のにじみ・影なし、小物と街路樹は最小限、動的解像度あり。',
   mid: 'オンボードで1080p30fps目安。建物は半径1.2kmまで、400m以内はLOD2、ブルーム＋FXAA、動的解像度あり。',
-  high: 'GTX 1080で1080p60fps目安。建物は半径2kmまで、800m以内はLOD2、影・環境遮蔽・色収差あり、動的解像度あり。',
-  ultra: '考えられる限りの最高画質。建物は半径3kmまで、1.3km以内はLOD2、4K影・MSAA・被写界深度・モーションブラー・小物と街路樹は最大密度。',
+  high: 'GTX 1080で1080p60fps目安。建物は半径2kmまで、800m以内はLOD2、影・環境遮蔽・色収差・SMAAあり、動的解像度あり。',
+  ultra: '考えられる限りの最高画質。建物は半径3kmまで、1.3km以内はLOD2、4K影・MSAA＋SMAA・被写界深度・モーションブラー・小物と街路樹は最大密度。',
   custom: '各項目を個別に設定しています。プリセットを選ぶとその値に戻ります。',
 }
 const RANGES = [250, 400, 800, 1600]
@@ -67,7 +67,9 @@ function onCustom() {
     <select v-model="c().aa" @change="onCustom">
       <option value="none">なし</option>
       <option value="fxaa">FXAA（軽い）</option>
+      <option value="smaa">SMAA（輪郭が綺麗）</option>
       <option value="msaa">MSAA（綺麗・重い）</option>
+      <option value="msaa-smaa">MSAA＋SMAA（最強・重い）</option>
     </select>
     <label>MSAAサンプル数</label>
     <select v-model.number="c().msaa" @change="onCustom">

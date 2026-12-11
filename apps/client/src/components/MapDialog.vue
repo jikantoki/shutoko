@@ -2,10 +2,12 @@
 /**
  * 全体地図のダイアログ。ミニマップのクリック（または M キー）で開く。
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
- * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか聞く。
+ * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか、
+ * その場所をGoogleマップで開くかを選べる。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { hud, ui, type JumpTarget } from '../game/state.ts'
+import { localToLonLat } from '@shutoko/shared'
 import type { MapView } from '../game/ui/WorldMap.ts'
 
 const canvas = ref<HTMLCanvasElement>()
@@ -20,6 +22,8 @@ let downAt: { x: number; y: number; moved: number; multi: boolean } | null = nul
 /** ジャンプするか聞いている道路 */
 const jump = ref<JumpTarget | null>(null)
 const jumpMiss = ref(false)
+/** クリックした場所（ゲーム内座標。Googleマップで開くのに使う） */
+const picked = ref<{ x: number; z: number } | null>(null)
 
 function close() {
   hud.mapOpen = false
@@ -100,6 +104,7 @@ function pick(sx: number, sy: number) {
   const x = view.cx + (sx - r.left - r.width / 2) / view.scale
   const z = view.cz + (sy - r.top - r.height / 2) / view.scale
   const t = ui.findJump(x, z)
+  picked.value = { x, z }
   jump.value = t
   jumpMiss.value = !t
   view.marker = t ? { x: t.x, z: t.z } : null
@@ -109,8 +114,16 @@ function pick(sx: number, sy: number) {
 function cancelJump() {
   jump.value = null
   jumpMiss.value = false
+  picked.value = null
   view.marker = null
   last = 0
+}
+
+function openGoogleMap() {
+  if (!picked.value) return
+  const [lon, lat] = localToLonLat(picked.value.x, picked.value.z)
+  window.open(`https://www.google.com/maps/search/?api=1&query=${lat},${lon}`, '_blank', 'noopener')
+  cancelJump()
 }
 
 function doJump() {
@@ -158,7 +171,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでその場所へジャンプ</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでジャンプ／Googleマップ</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -178,14 +191,16 @@ onBeforeUnmount(() => {
         </div>
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
+          <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
           <button class="btn primary" @click="doJump">ジャンプする</button>
         </div>
       </div>
       <div v-else-if="jumpMiss" class="confirm card">
         <div class="q">近くに道路がありません</div>
-        <div class="where sub">道路の近く（300m以内）をクリックしてください</div>
+        <div class="where sub">ジャンプするには道路の近く（300m以内）をクリックしてください</div>
         <div class="row">
-          <button class="btn" @click="cancelJump">閉じる</button>
+          <button class="btn" @click="cancelJump">やめる</button>
+          <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
         </div>
       </div>
       <div class="legend">
@@ -306,6 +321,7 @@ onBeforeUnmount(() => {
 }
 .confirm .row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
 }

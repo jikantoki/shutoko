@@ -10,9 +10,11 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
+  decodeNetwork,
   junctionsOf,
   mobHorn,
   rateFromDayMinutes,
@@ -32,7 +34,7 @@ import {
 import { DynamicResolution, resolveQuality, type QualityPreset } from './quality.ts'
 import { hud, settings, ui, type JumpTarget } from './state.ts'
 import {
-  fetchJsonWithProgress,
+  fetchNetworkWithProgress,
   monotonicProgress,
   stageProgress,
   type LoadingStage,
@@ -233,6 +235,7 @@ export class Game {
   private bloom: UnrealBloomPass | null = null
   private grade: ShaderPass | null = null
   private fxaa: ShaderPass | null = null
+  private smaa: SMAAPass | null = null
   /** 拡大＋輪郭くっきり（最後のパス） */
   private sharpen: ShaderPass | null = null
   /** 動的解像度（fps を見て解像度倍率を調整） */
@@ -385,8 +388,9 @@ export class Game {
 
     this.setLoading('prepare', 1)
     this.setLoading('networkFetch', 0, '道路データを読み込み中…')
-    const res = await fetchJsonWithProgress<NetworkData>(
-      `${DATA}/road/network.json`,
+    const res = await fetchNetworkWithProgress(
+      `${DATA}/road/network`,
+      decodeNetwork,
       (ratio) => this.setLoading('networkFetch', ratio),
       () => this.setLoading('networkParse', 0, '道路データを解析中…'),
     )
@@ -876,6 +880,7 @@ export class Game {
     this.bloom = null
     this.grade = null
     this.fxaa = null
+    this.smaa = null
     this.bokeh = null
     this.sharpen = null
     // postFx 0（低画質）は効果なし。内部の解像度で描いて、拡大＋輪郭くっきりだけかける
@@ -894,7 +899,7 @@ export class Game {
       // undefined を渡すと three.js が落ちるので、使うときだけ指定する
       ...(depthTexture ? { depthTexture } : {}),
       // ポストプロセスを通すと通常のアンチエイリアスが効かないので、ここで効かせる
-      samples: this.quality.aa === 'msaa' ? this.quality.msaa : 0,
+      samples: this.quality.aa === 'msaa' || this.quality.aa === 'msaa-smaa' ? this.quality.msaa : 0,
     })
     this.composer = new EffectComposer(this.renderer, target)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
@@ -947,10 +952,15 @@ export class Game {
     this.grade = new ShaderPass(GradeShader)
     this.grade.uniforms.fxLevel.value = this.quality.postFx
     this.composer.addPass(this.grade)
-    // FXAA は MSAA より帯域が安い。最後に1パスでかける
+    // ポストAAは最後に1パスでかける。SMAAはFXAAより輪郭のジャギーが
+    // 残りにくく、動的解像度で内部解像度が下がったときも効く（高・最高）。
+    // 最高はMSAA（ジオメトリの縁）とSMAA（テクスチャ・看板文字の縁）を併用
     if (this.quality.aa === 'fxaa') {
       this.fxaa = new ShaderPass(FXAAShader)
       this.composer.addPass(this.fxaa)
+    } else if (this.quality.aa === 'smaa' || this.quality.aa === 'msaa-smaa') {
+      this.smaa = new SMAAPass()
+      this.composer.addPass(this.smaa)
     }
     // 最後に画面の本来の解像度へ拡大しながら輪郭をくっきりさせる（FXAA・内部解像度の低さによるぼやけを戻す）
     this.sharpen = new ShaderPass(SharpenShader)
@@ -967,7 +977,7 @@ export class Game {
     const url = settings.serverUrl.trim()
     const conn: Connection = url
       ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
-      : new LocalConnection(`${DATA}/road/network.json`, settings.offlineTraffic)
+      : new LocalConnection(`${DATA}/road/network`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
     conn.onCongestion = (segs) => (this.congestion = segs)
     conn.onPlayers = (list) => {
@@ -1138,10 +1148,10 @@ export class Game {
     }
     if (this.sharpen) {
       this.sharpen.uniforms.texel.value.set(1 / Math.round(w * pr), 1 / Math.round(h * pr))
-      // 拡大の倍率が大きいほど・FXAA をかけているほど強めに戻す
+      // 拡大の倍率が大きいほど強めに戻すが、強すぎるとAAで消したジャギーが戻るので上限を抑える
       const up = Math.max(0, 1 - pr / out)
       // アンチエイリアスなし（低画質）は、強くするとギザギザが目立つので控えめに
-      this.sharpen.uniforms.sharpness.value = Math.min(this.quality.aa === 'none' ? 0.6 : 1, 0.35 + (this.fxaa ? 0.2 : 0) + up * 0.8)
+      this.sharpen.uniforms.sharpness.value = Math.min(this.quality.aa === 'none' ? 0.6 : 0.85, 0.3 + (this.fxaa || this.smaa ? 0.15 : 0) + up * 0.45)
     }
   }
 

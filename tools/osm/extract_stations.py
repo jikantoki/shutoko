@@ -11,8 +11,12 @@ import sys
 import urllib.parse
 import urllib.request
 
-BBOX = (35.595, 139.655, 35.755, 139.835)
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import divisions_for, fetch_elements  # noqa: E402
+BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 
@@ -21,24 +25,23 @@ def proj(lon, lat):
     return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
 
 
-def main():
-    out = sys.argv[1]
-    s, w, n, e = BBOX
-    query = f"""
+def fetch_overpass():
+    def query(bbox):
+        return f"""
 [out:json][timeout:120];
 (
-  node["railway"~"^(station|halt)$"]["station"!="subway"]({s},{w},{n},{e});
-  way["railway"~"^(station|halt)$"]["station"!="subway"]({s},{w},{n},{e});
+  node["railway"~"^(station|halt)$"]["station"!="subway"]{bbox};
+  way["railway"~"^(station|halt)$"]["station"!="subway"]{bbox};
 );
 out center tags;
 """
-    req = urllib.request.Request(
-        "https://overpass-api.de/api/interpreter",
-        data=urllib.parse.urlencode({"data": query}).encode(),
-        headers={"User-Agent": "shutoko-game/1.0"},
-    )
-    with urllib.request.urlopen(req, timeout=180) as res:
-        data = json.load(res)
+    rows, cols = divisions_for(BBOX)
+    return {"elements": fetch_elements(query, BBOX, "shutoko-game/1.0", rows, cols)}
+
+
+def main():
+    out = sys.argv[1]
+    data = fetch_overpass()
     stations = []
     seen = set()
     for el in data["elements"]:

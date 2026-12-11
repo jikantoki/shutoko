@@ -20,8 +20,12 @@ import time
 import urllib.parse
 import urllib.request
 
-BBOX = (35.595, 139.655, 35.755, 139.835)
-ORIGIN_LAT, ORIGIN_LON = 35.6795, 139.7625
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import divisions_for, fetch_elements  # noqa: E402
+BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 MIN_AREA = 250
@@ -58,9 +62,8 @@ def proj(lon, lat):
 
 
 def fetch_overpass():
-    s, w, n, e = BBOX
-    bbox = f"({s},{w},{n},{e})"
-    query = f"""[out:json][timeout:180];
+    def query(bbox):
+        return f"""[out:json][timeout:180];
 (
   way["landuse"]{bbox};
   relation["landuse"]{bbox};
@@ -72,20 +75,8 @@ def fetch_overpass():
   relation["amenity"~"^(school|hospital|university|college|kindergarten|grave_yard)$"]{bbox};
 );
 out geom;"""
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(
-                "https://overpass-api.de/api/interpreter",
-                data=urllib.parse.urlencode({"data": query}).encode(),
-                headers={"User-Agent": "shutoko-landuse-extract/1.0"},
-            )
-            with urllib.request.urlopen(req, timeout=240) as res:
-                return json.load(res)
-        except Exception as err:
-            print(f"Overpass 失敗（{attempt + 1}回目）: {err}", file=sys.stderr)
-            time.sleep(10 * (attempt + 1))
-    raise SystemExit("Overpass API から取得できませんでした")
-
+    rows, cols = divisions_for(BBOX)
+    return {"elements": fetch_elements(query, BBOX, "shutoko-landuse-extract/1.0", rows, cols)}
 
 def category_of(tags):
     for key in ("landuse", "leisure", "natural", "amenity"):

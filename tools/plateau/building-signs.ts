@@ -2,7 +2,7 @@
  * 名前付き建物（building-names.json）の看板を付ける壁と高さを決める。
  *
  *   node tools/plateau/building-signs.ts <building-names.json> <建物タイルのフォルダ data/bldg>
- *     <network.json> <shops.json> <出力 signs.json>
+ *     <network.bin> <shops.json> <出力 signs.json>
  *
  * 店先（shop-fronts.ts）と同じ考え方で、名前の点を含む建物（なければ 20m 以内で
  * 一番近い建物）の足元の辺のうち、外向きが一番近い一般道の方を向いている辺を選ぶ。
@@ -23,12 +23,13 @@
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { RoadNetwork, type NetworkData } from '../../packages/shared/src/network.ts'
+import { RoadNetwork } from '../../packages/shared/src/network.ts'
+import { readNetworkFile } from '../network-file.ts'
 
 const [namesPath, bldgDir, netPath, shopsPath, outPath] = process.argv.slice(2)
 if (!namesPath || !bldgDir || !netPath || !shopsPath || !outPath) {
   console.error(
-    '使い方: node tools/plateau/building-signs.ts <building-names.json> <data/bldg> <network.json> <shops.json> <signs.json>',
+    '使い方: node tools/plateau/building-signs.ts <building-names.json> <data/bldg> <network.bin> <shops.json> <signs.json>',
   )
   process.exit(1)
 }
@@ -88,7 +89,7 @@ for (const f of readdirSync(bldgDir)) {
 console.log(`建物 ${polys.length} 棟 (${((Date.now() - t0) / 1000).toFixed(1)} 秒)`)
 
 // ---- 一般道の区間 ----
-const net = new RoadNetwork(JSON.parse(readFileSync(netPath, 'utf8')) as NetworkData)
+const net = new RoadNetwork(readNetworkFile(netPath))
 const rsegs: number[] = []
 const rgrid = new Map<number, number[]>()
 for (const e of net.edges) {

@@ -18,7 +18,11 @@ import sys
 import zipfile
 
 # 取り出す範囲（南, 西, 北, 東）。tools/osm/extract_osm.py と同じにする
-BBOX = (35.600, 139.660, 35.750, 139.805)
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+BBOX = _area_bbox("road")
 
 
 def inside(row, ix):
