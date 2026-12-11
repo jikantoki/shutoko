@@ -581,6 +581,197 @@ export class RoadNetwork {
         e.signalOffset = offset
       }
     }
+    // 大きな交差点（中央分離帯・分離した車線）では、OSM の信号の点が
+    // 進入路の停止線の位置（交差点のノードから 20m 前後手前）に置かれていて、
+    // ノードから 14m 以内に入らないため信号が付かない進入方向がある
+    // （例: 万世橋交差点の中央通り南行き・靖国通り東西行き）。
+    // 信号の点が進入エッジの終端 35m 以内の線上（4m 以内）に乗っている
+    // 場合も信号ありとし、位相は近く（終点 50m 以内）の既存の信号に合わせる。
+    // 近くに既存の信号がない場合は、同じ交差点の進入方向同士でまとめて
+    // 一番車線の多い向きを基準に位相を決める
+    {
+      const angle = (e: Edge) => {
+        const m = e.pointCount - 1
+        return Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      }
+      /** 点からエッジの終点側（手前 len m）までの距離と、投影位置の終点からの距離 */
+      const distTailSig = (e: Edge, x: number, z: number, len: number): { dist: number; fromEnd: number } => {
+        let best = Infinity
+        let bestFromEnd = Infinity
+        const start = e.segmentAt(Math.max(0, e.length - len))
+        for (let i = start; i < e.pointCount - 1; i++) {
+          const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+          const l2 = sx * sx + sz * sz
+          if (l2 < 1e-6) continue
+          const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+          const d = Math.hypot(x - ax - sx * t, z - az - sz * t)
+          if (d < best) {
+            best = d
+            bestFromEnd = e.length - (e.cum[i] + Math.hypot(sx, sz) * t)
+          }
+        }
+        return { dist: best, fromEnd: bestFromEnd }
+      }
+      // 信号の点から、終点が 40m 以内にある未割当のエッジを引いて調べる
+      const endGridSig = new Map<number, Edge[]>()
+      for (const e of out) {
+        if (e.signal >= 0) continue
+        const n = e.pointCount - 1
+        const k = key(e.xs[n], e.zs[n])
+        let l = endGridSig.get(k)
+        if (!l) endGridSig.set(k, (l = []))
+        l.push(e)
+      }
+      const extraSet = new Set<Edge>()
+      for (const p of this.points) {
+        if (p.kind !== 'traffic_signals') continue
+        for (let dx = -2; dx <= 2; dx++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            for (const e of endGridSig.get(key(p.x + dx * CELL, p.z + dz * CELL)) ?? []) {
+              if (extraSet.has(e)) continue
+              const n = e.pointCount - 1
+              if (Math.hypot(e.xs[n] - p.x, e.zs[n] - p.z) > 40) continue
+              const info = distTailSig(e, p.x, p.z, 35)
+              if (info.dist <= 4 && info.fromEnd <= 35) extraSet.add(e)
+            }
+          }
+        }
+      }
+      const extra = [...extraSet]
+      // 既存の信号付きエッジの終点を引けるようにする
+      const sigEndGrid = new Map<number, Edge[]>()
+      for (const e of out) {
+        if (e.signal < 0) continue
+        const n = e.pointCount - 1
+        const k = key(e.xs[n], e.zs[n])
+        let l = sigEndGrid.get(k)
+        if (!l) sigEndGrid.set(k, (l = []))
+        l.push(e)
+      }
+      const sigEndsNear = (x: number, z: number, r: number): Edge[] => {
+        const res: Edge[] = []
+        const span = Math.ceil(r / CELL)
+        for (let dx = -span; dx <= span; dx++) {
+          for (let dz = -span; dz <= span; dz++) {
+            for (const e of sigEndGrid.get(key(x + dx * CELL, z + dz * CELL)) ?? []) {
+              const n = e.pointCount - 1
+              if (Math.hypot(e.xs[n] - x, e.zs[n] - z) < r) res.push(e)
+            }
+          }
+        }
+        return res
+      }
+      const rest: Edge[] = []
+      for (const e of extra) {
+        const n = e.pointCount - 1
+        const nearSig = sigEndsNear(e.xs[n], e.zs[n], 50)
+        if (!nearSig.length) {
+          rest.push(e)
+          continue
+        }
+        const ref = nearSig.reduce((a, b) => (b.lanes > a.lanes ? b : a))
+        e.signal = Math.abs(Math.cos(angle(e) - angle(ref))) > 0.7 ? ref.signal : 1 - ref.signal
+        e.signalOffset = ref.signalOffset
+      }
+      // 近くに既存の信号がないものは、終点が 50m 以内のもの同士を
+      // 1つの交差点としてまとめて位相を決める
+      const parent = rest.map((_, i) => i)
+      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const restGrid = new Map<number, number[]>()
+      rest.forEach((e, i) => {
+        const n = e.pointCount - 1
+        const cx = Math.floor(e.xs[n] / CELL)
+        const cz = Math.floor(e.zs[n] / CELL)
+        for (let dx = -3; dx <= 3; dx++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            for (const j of restGrid.get(key((cx + dx) * CELL, (cz + dz) * CELL)) ?? []) {
+              const o = rest[j]
+              const m = o.pointCount - 1
+              if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < 50) parent[find(i)] = find(j)
+            }
+          }
+        }
+        const k = key(e.xs[n], e.zs[n])
+        ;(restGrid.get(k) ?? restGrid.set(k, []).get(k)!).push(i)
+      })
+      const groups = new Map<number, Edge[]>()
+      rest.forEach((e, i) => {
+        const r = find(i)
+        ;(groups.get(r) ?? groups.set(r, []).get(r)!).push(e)
+      })
+      for (const group of groups.values()) {
+        const ref = group.reduce((a, b) => (b.lanes > a.lanes ? b : a))
+        const ra = angle(ref)
+        const n = ref.pointCount - 1
+        const seed = (Math.round(ref.xs[n]) * 73856093) ^ (Math.round(ref.zs[n]) * 19349663)
+        const offset = ((Math.imul(seed | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
+        for (const e of group) {
+          e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
+          e.signalOffset = offset
+        }
+      }
+    }
+    // 同じ交差点の信号は位相と周期のずれを統一する。大きな交差点は
+    // ノードが複数に分かれていて、ノードごとに周期のずれを決めると
+    // 同じ交差点・同じ方向の信号機が別々の色を表示してしまうため、
+    // 信号付き進入エッジの終点が 45m 以内のものを1つの交差点として
+    // まとめ、一番車線の多い進入方向を基準に位相を決め直す
+    {
+      const angle = (e: Edge) => {
+        const m = e.pointCount - 1
+        return Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      }
+      const sig = out.filter((e) => e.signal >= 0)
+      const parent = sig.map((_, i) => i)
+      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const sigGrid = new Map<number, number[]>()
+      sig.forEach((e, i) => {
+        const n = e.pointCount - 1
+        const cx = Math.floor(e.xs[n] / CELL)
+        const cz = Math.floor(e.zs[n] / CELL)
+        for (let dx = -3; dx <= 3; dx++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            for (const j of sigGrid.get(key((cx + dx) * CELL, (cz + dz) * CELL)) ?? []) {
+              const o = sig[j]
+              const m = o.pointCount - 1
+              if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < 45) parent[find(i)] = find(j)
+            }
+          }
+        }
+        const k = key(e.xs[n], e.zs[n])
+        ;(sigGrid.get(k) ?? sigGrid.set(k, []).get(k)!).push(i)
+      })
+      const groups = new Map<number, Edge[]>()
+      sig.forEach((e, i) => {
+        const r = find(i)
+        ;(groups.get(r) ?? groups.set(r, []).get(r)!).push(e)
+      })
+      for (const group of groups.values()) {
+        if (group.length < 2) continue
+        const ref = group.reduce((a, b) => (b.lanes > a.lanes ? b : a))
+        const ra = angle(ref)
+        const offset = ref.signalOffset
+        // 斜めの交差点で位相の境界（基準から45°）を跨いでも、同じ方向
+        // （24°以内）の信号が別々の色にならないよう、方向ごとにまとめて
+        // 位相を決める
+        const byHeading: { heading: number; edges: Edge[] }[] = []
+        for (const e of [...group].sort((a, b) => b.lanes - a.lanes)) {
+          const h = angle(e)
+          const g = byHeading.find(
+            (g) => Math.abs(Math.atan2(Math.sin(g.heading - h), Math.cos(g.heading - h))) < 0.42,
+          )
+          if (g) g.edges.push(e)
+          else byHeading.push({ heading: h, edges: [e] })
+        }
+        for (const g of byHeading) {
+          const phase = Math.abs(Math.cos(g.heading - ra)) > 0.7 ? 0 : 1
+          for (const e of g.edges) {
+            e.signal = phase
+            e.signalOffset = offset
+          }
+        }
+      }
+    }
     // 一時停止: 点の近くで終わるエッジのうち、点が一番近く（終点の手前 30m の中）にあるもの
     const endGrid = new Map<number, Edge[]>()
     for (const e of out) {

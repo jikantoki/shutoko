@@ -26,7 +26,11 @@
  *                       中央分離帯などで20m以内に交差点が分かれている場合は、
  *                       同じ進入方向の案内を手前側の交差点の看板1枚にまとめる
  *                       （奥側で曲がる方向の行き先も手前の看板に含める）
- *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
+ *   青（行き先）       … 一般道で destination の入っている分岐の道路名看板。
+ *                       青看板と同じく交差点20m手前に車線数連動の大きさで
+ *                       片持ち式に掲げ、近接するものは1枚にまとめ、同じ進入
+ *                       方向に青看板がある場合は重なるので出さない。
+ *                       表示できる内容が何もない青看板も出さない
  *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
  *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る。
  *                       青看板が出る規模の交差点では、通過した直後（20m先）にも
@@ -149,7 +153,7 @@ interface Live {
 
 const GREEN = '#0a6b3a'
 const BLUE = '#0a62ad'
-const NEAR = { green: 900, blue: 320, blueDest: 400, marking: 700, route: 300 }
+const NEAR = { green: 900, blue: 320, blueDest: 320, marking: 700, route: 300 }
 
 /** 「首都高速都心環状線」→「都心環状線」 */
 function shortRoute(name: string): string {
@@ -202,8 +206,8 @@ export class GuideSigns {
     private layout?: RoadLayout,
   ) {
     this.buildGreen()
-    this.buildBlue()
     this.buildBlueSigns()
+    this.buildBlueDest()
     this.buildRouteSigns()
   }
 
@@ -216,6 +220,11 @@ export class GuideSigns {
     return this.specs.filter((s) => s.kind === 'blue').length
   }
   blueJunctions = 0
+  /** 表示できる内容がなく出さなかった青看板の数 */
+  blueEmptySkipped = 0
+  /** 道路名看板（行き先）の枚数と、青看板と重なるため出さなかった数 */
+  blueDestCount = 0
+  blueDestSkippedOverlap = 0
   /** 青看板の交差道路名の内訳（左右同じ／左右で違う／片側だけ／なし） */
   readonly blueCrossNameCounts = { same: 0, different: 0, oneSide: 0, none: 0 }
   /** 20m以内の近接交差点で1枚にまとめた進入方向グループ数と、吸収した進入エッジ数 */
@@ -400,28 +409,65 @@ export class GuideSigns {
   }
 
   // ---------------------------------------------------------------
-  // 青看板（交差点名・行き先）
+  // 道路名看板（行き先の入っている一般道の分岐。交差点名の板は信号機が掛ける）
+  // 青看板と同じルールで置く: 交差点の20m手前、車線数連動の大きさと横位置、
+  // 歩道側の支柱から片持ちアーム、裏側シルバー。近接した交差点・分離した
+  // 車線で同じ行き先が重なる場合は1枚にまとめ、同じ進入方向に青看板が
+  // 既にある場合は重なるので出さない（行き先は青看板側にも出る）
   // ---------------------------------------------------------------
-  private buildBlue(): void {
+  private buildBlueDest(): void {
     const net = this.net
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    // 交差点名の板は信号機（Signals）が腕に掛ける
-    // 行き先の入っている一般道の分岐（ランプなど）
+    const placed: Spec[] = []
     for (const e of net.edges) {
-      if (!e.dest || e.kind === 'motorway' || e.length < 20) continue
-      net.sample(e, Math.min(12, e.length / 3), e.width / 2 + 0.8, smp)
-      this.specs.push({
-        kind: 'blueDest',
-        x: smp.x,
-        y: smp.y + 3.2,
-        z: smp.z,
-        yaw: Math.atan2(-smp.dz, smp.dx),
-        w: 2.6,
-        h: 1.1,
-        panels: [{ arrow: 'up', text: e.dest }],
-        span: 0,
-        key: `d|${e.dest}`,
-      })
+      const text = e.dest.trim()
+      if (!text || e.kind === 'motorway' || e.length < 20) continue
+      for (const pid of e.prev) {
+        const approach = net.allEdges[pid]
+        if (approach.kind === 'motorway') continue
+        const angle = angleDiff(headingAtEnd(approach), headingAtStart(e))
+        if (Math.abs(angle) > 2.6) continue // Uターン
+        const place = this.bluePlacement(approach, undefined, smp)
+        if (!place) continue
+        const spec: Spec = {
+          kind: 'blueDest',
+          x: place.x,
+          y: place.y,
+          z: place.z,
+          yaw: place.yaw,
+          w: place.W,
+          h: place.H,
+          panels: [{ arrow: angle < -0.5 ? 'left' : angle > 0.5 ? 'right' : 'up', text }],
+          poleZ: place.poleLateral - place.boardLateral,
+          blueLanes: place.lanes,
+          blueDist: place.dist,
+          blueLateral: place.boardLateral,
+          span: 0,
+          key: `d|${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
+        }
+        // 同じ進入方向の青看板と重なる場合は出さない
+        const overlapsBlue = this.specs.some(
+          (s) =>
+            s.kind === 'blue' &&
+            Math.hypot(s.x - spec.x, s.z - spec.z) < 35 &&
+            Math.abs(angleDiff(s.yaw, spec.yaw)) < 0.5,
+        )
+        if (overlapsBlue) {
+          this.blueDestSkippedOverlap++
+          continue
+        }
+        // 近接交差点・分離車線で同じ行き先が重なる場合は1枚にまとめる
+        const dup = placed.some(
+          (s) =>
+            s.panels[0].text === text &&
+            Math.hypot(s.x - spec.x, s.z - spec.z) < 45 &&
+            Math.abs(angleDiff(s.yaw, spec.yaw)) < 0.5,
+        )
+        if (dup) continue
+        placed.push(spec)
+        this.specs.push(spec)
+        this.blueDestCount++
+      }
     }
   }
 
@@ -632,19 +678,90 @@ export class GuideSigns {
     }
     blue.crossNameLeft = crossName(leftEdge)
     blue.crossNameRight = crossName(rightEdge)
-    if (blue.crossNameLeft && blue.crossNameRight) {
-      this.blueCrossNameCounts[blue.crossNameLeft === blue.crossNameRight ? 'same' : 'different']++
-    } else if (blue.crossNameLeft || blue.crossNameRight) this.blueCrossNameCounts.oneSide++
-    else this.blueCrossNameCounts.none++
     // 直進シールドの補完用に、走っている道路の番号だけは保持する
     const ref = numericRef(approach.ref)
     if (ref) {
       blue.roadRef = ref
       blue.roadNational = isNational(approach.name, ref)
     }
-    // 交差点の20m手前の位置（エッジが細切れなので prev を遡る。
-    // 手前の信号交差点を越える場合はその交差点の先に寄せ、10m未満しか
-    // 取れない場合は置かない）
+    // 行き先・道路名・シールドなど表示できる内容が何もない看板は出さない
+    // （矢印だけの看板になるため。直進のみで距離標識の行き先も取れなかったものを含む）
+    const hasContent =
+      [blue.straight, blue.left, blue.right].some((d) => d && (d.text || d.ref)) ||
+      (blue.distance?.some((r) => r.text) ?? false) ||
+      blue.crossNameLeft ||
+      blue.crossNameRight ||
+      blue.roadRef
+    if (!hasContent) {
+      this.blueEmptySkipped++
+      return null
+    }
+    if (blue.crossNameLeft && blue.crossNameRight) {
+      this.blueCrossNameCounts[blue.crossNameLeft === blue.crossNameRight ? 'same' : 'different']++
+    } else if (blue.crossNameLeft || blue.crossNameRight) this.blueCrossNameCounts.oneSide++
+    else this.blueCrossNameCounts.none++
+    const place = this.bluePlacement(approach, lanesOverride, smp)
+    if (!place) return null
+    const { W, H, poleLateral, boardLateral, lanes, dist } = place
+    const key =
+      'b|' +
+      [blue.crossNameLeft ?? '', blue.crossNameRight ?? '', blue.roadRef ?? '']
+        .concat(
+          [blue.straight, blue.left, blue.right].map((d) =>
+            d ? `${d.text}/${d.ref ?? ''}/${d.national ? 'n' : 'p'}` : '-',
+          ),
+        )
+        .concat(
+          blue.distance
+            ? ['dist:' + blue.distance.map((r) => `${r.text}/${r.km?.toFixed(2) ?? ''}`).join(',')]
+            : [],
+        )
+        .join('|')
+    return {
+      kind: 'blue',
+      x: place.x,
+      y: place.y,
+      z: place.z,
+      yaw: place.yaw,
+      w: W,
+      h: H,
+      panels: [],
+      blue,
+      poleZ: poleLateral - boardLateral,
+      blueLanes: lanes,
+      blueDist: dist,
+      blueLateral: boardLateral,
+      span: 0,
+      key,
+    }
+  }
+
+  /**
+   * 青看板・道路名看板の共通の配置。交差点の20m手前（エッジが細切れなので
+   * prev を遡る。手前の信号交差点を越える場合はその交差点の先に寄せ、
+   * 10m未満しか取れない場合は置かない）に、車線数連動の大きさで置く。
+   * 1車線: 基準サイズのまま、板の左端が支柱中心から0.25m車道側の位置より
+   * 2m道路中央へ寄せる。2車線: 1.2倍、3車線: 1.44倍で、板の中心を道路の
+   * ちょうど中央に置く。4車線以上: 大きさは3車線分で頭打ち、板の中心は
+   * 左から数えて2車線目と3車線目の境界。支柱は歩道側（道路の左脇）
+   */
+  private bluePlacement(
+    approach: Edge,
+    lanesOverride: number | undefined,
+    smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
+  ): {
+    x: number
+    y: number
+    z: number
+    yaw: number
+    W: number
+    H: number
+    poleLateral: number
+    boardLateral: number
+    lanes: number
+    dist: number
+  } | null {
+    const net = this.net
     let cur: Edge = approach
     let remain = BLUE_DIST
     let walked = 0
@@ -666,13 +783,6 @@ export class GuideSigns {
     const at = Math.max(0, cur.length - remain)
     const dist = walked + (cur.length - at) // 交差点までの距離（手前の信号に寄せた場合は20m未満）
     if (dist < BLUE_DIST / 2) return null
-    // 車線数で板の大きさと横位置を決める。
-    // 1車線: 基準サイズのまま、従来位置（板の左端が支柱中心から0.25m車道側）より2m道路中央へ寄せる
-    // 2車線: 1.2倍、3車線: 1.44倍で、板の中心を道路のちょうど中央（横位置0）に置く
-    // 4車線以上: 大きさは3車線分（1.44倍）で頭打ち。板の中心は左から数えて
-    //           2車線目と3車線目の境界に置く（対面通行は道路の左半分が進入側の車線、
-    //           一方通行は道路幅全体が進入側の車線として、車線幅を等分して求める）
-    // 支柱は歩道側（道路の左脇）に置いたまま、水平アームを長くして板を張り出す
     const lanes = lanesOverride ?? approach.simLanes
     const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1
     const W = BLUE_W * scale
@@ -683,36 +793,17 @@ export class GuideSigns {
     const laneBoundary = -approach.width / 2 + (carriageway / lanes) * 2
     const boardLateral = lanes >= 4 ? laneBoundary : lanes >= 2 ? 0 : poleLateral + 0.25 + W / 2 + 2
     net.sample(cur, at, boardLateral, smp)
-    const key =
-      'b|' +
-      [blue.crossNameLeft ?? '', blue.crossNameRight ?? '', blue.roadRef ?? '']
-        .concat(
-          [blue.straight, blue.left, blue.right].map((d) =>
-            d ? `${d.text}/${d.ref ?? ''}/${d.national ? 'n' : 'p'}` : '-',
-          ),
-        )
-        .concat(
-          blue.distance
-            ? ['dist:' + blue.distance.map((r) => `${r.text}/${r.km?.toFixed(2) ?? ''}`).join(',')]
-            : [],
-        )
-        .join('|')
     return {
-      kind: 'blue',
       x: smp.x,
       y: smp.y + centerY,
       z: smp.z,
       yaw: Math.atan2(-smp.dz, smp.dx),
-      w: W,
-      h: H,
-      panels: [],
-      blue,
-      poleZ: poleLateral - boardLateral,
-      blueLanes: lanes,
-      blueDist: dist,
-      blueLateral: boardLateral,
-      span: 0,
-      key,
+      W,
+      H,
+      poleLateral,
+      boardLateral,
+      lanes,
+      dist,
     }
   }
 
@@ -1293,7 +1384,7 @@ export class GuideSigns {
         diag.translate(0.35, 0, z)
         parts.push(diag)
       }
-    } else if (s.kind === 'blue') {
+    } else if (s.kind === 'blue' || s.kind === 'blueDest') {
       // 片持ち式: 歩道側の太い支柱から水平アーム2本（上下）を板の裏へ伸ばして支える
       // （実写の案内標識の柱。2車線以上では板が道路中央に来るのでアームが長くなり、
       //   張り出しが長いほど支柱・アームを太くし、斜めの吊り材で支える）
@@ -1338,10 +1429,6 @@ export class GuideSigns {
         rib.translate(0.13, 0, fz * s.w)
         parts.push(rib)
       }
-    } else if (s.kind === 'blueDest') {
-      const pole = new THREE.BoxGeometry(0.14, 3.2 + s.h / 2, 0.14)
-      pole.translate(0.12, -(3.2 + s.h / 2) / 2 + s.h / 2, 0)
-      parts.push(pole)
     }
     // 柱・梁・斜材もまとめて1つのメッシュにする
     if (parts.length) {
@@ -1451,7 +1538,7 @@ export class GuideSigns {
         ctx.font = font(px)
       }
       if (s.kind === 'blueDest') {
-        drawArrow(ctx, H * 0.35, H * 0.5, H * 0.4, 'up')
+        drawArrow(ctx, H * 0.35, H * 0.5, H * 0.4, p.arrow)
         ctx.fillText(p.text, W / 2 + H * 0.2, H * 0.5)
       } else {
         ctx.fillText(p.text, W / 2, H * 0.52)

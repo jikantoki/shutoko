@@ -3,6 +3,10 @@
  * 場所と種類は tools/osm/extract_shops.py が OpenStreetMap から作った shops.json。
  * 店先は、建物の道路側の壁に沿わせて置く。壁の位置と向き・店先の幅はデータ作成時に PLATEAU の建物の足元から決めてある
  * （tools/plateau/shop-fronts.ts → shops/fronts.json）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
+ * 線路下の店など、店先の壁面が車道に大きく食い込む配置（壁面が車道の
+ * 内側に 1m 以上入る、または中心が 0.5m 以上入り日よけの先端が 2.2m 以上
+ * 入るもの）は、道路をふさいで見えるため描画しない。高架・橋の道路は
+ * 平面で重なっても地面の店をふさがないので判定から外す。
  * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
  * 店舗数の多いトップ60チェーンは店名で判定し、看板帯と日よけをチェーン別の外観に
@@ -124,6 +128,8 @@ const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, step: 220 }
 
 export class Shops {
   readonly group = new THREE.Group()
+  /** 道路と被るため描画しなかった店の数 */
+  suppressedOnRoad = 0
   private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
 
   /** 近くのタイルだけ表示する（呼ばなければ全部表示。Game.ts から毎フレーム呼ぶ想定） */
@@ -181,6 +187,58 @@ export class Shops {
       return best
     }
 
+    // 道路と被る店先を描画しないための、車道区間の格子（高架・橋・トンネルは除く）。
+    // 区間を 8m ごとに刻んで格子に入れ、点の近くの区間だけ調べる
+    type Seg = { ax: number; az: number; bx: number; bz: number; hw: number; y: number }
+    const segCell = 20
+    const segGrid = new Map<string, Seg[]>()
+    for (const e of net.edges) {
+      if (e.kind === 'motorway' || e.tunnel || e.bridge) continue
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const seg: Seg = {
+          ax: e.xs[i],
+          az: e.zs[i],
+          bx: e.xs[i + 1],
+          bz: e.zs[i + 1],
+          hw: e.width / 2,
+          y: (e.ys[i] + e.ys[i + 1]) / 2,
+        }
+        const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az)
+        const steps = Math.max(1, Math.ceil(len / 8))
+        let lastKey = ''
+        for (let s = 0; s <= steps; s++) {
+          const x = seg.ax + ((seg.bx - seg.ax) * s) / steps
+          const z = seg.az + ((seg.bz - seg.az) * s) / steps
+          const k = `${Math.floor(x / segCell)}_${Math.floor(z / segCell)}`
+          if (k === lastKey) continue
+          lastKey = k
+          let list = segGrid.get(k)
+          if (!list) segGrid.set(k, (list = []))
+          list.push(seg)
+        }
+      }
+    }
+    /** 点が車道の縁からどれだけ外にあるか（負なら車道の内側にその分入っている） */
+    const roadClearance = (x: number, y: number, z: number): number => {
+      let best = Infinity
+      const gx = Math.floor(x / segCell)
+      const gz = Math.floor(z / segCell)
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const s of segGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+            if (Math.abs(s.y - y) > 2.5) continue
+            const vx = s.bx - s.ax
+            const vz = s.bz - s.az
+            const l2 = vx * vx + vz * vz
+            const t = l2 ? Math.max(0, Math.min(1, ((x - s.ax) * vx + (z - s.az) * vz) / l2)) : 0
+            const d = Math.hypot(x - (s.ax + vx * t), z - (s.az + vz * t)) - s.hw
+            if (d < best) best = d
+          }
+        }
+      }
+      return best
+    }
+
     // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
     type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
@@ -206,6 +264,22 @@ export class Shops {
         w = style.w
       }
       const y = terrain?.sample(x, z) ?? 0
+      // 道路と被る店先は描画しない（線路下の店などが車道をふさぐ形になるため）。
+      // 壁面（中心と左右）が車道に 1m 以上食い込むものと、中心が 0.5m 以上
+      // 食い込み日よけの先端（壁から 1.6m）が 2.2m 以上入るものを除く。
+      // 歩道の狭い正常な店（壁面が車道の縁付近）まで消えないよう余裕を持たせる
+      const txv = -oz
+      const tzv = ox
+      let baseMin = Infinity
+      for (const s of [-0.35, 0, 0.35]) {
+        baseMin = Math.min(baseMin, roadClearance(x + txv * w * s, y, z + tzv * w * s))
+      }
+      const centerClear = roadClearance(x, y, z)
+      const tipClear = roadClearance(x + ox * 1.6, y, z + oz * 1.6)
+      if (baseMin < -1 || (centerClear < -0.5 && tipClear < -2.2)) {
+        this.suppressedOnRoad++
+        return
+      }
       const tx = Math.floor(x / TILE)
       const tz = Math.floor(z / TILE)
       const chain = chainOf(shop.name)
