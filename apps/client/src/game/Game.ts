@@ -551,6 +551,8 @@ export class Game {
     this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
     this.input.onLights = () => this.player.toggleLights()
     this.input.onShortcuts = () => (settings.showShortcuts = !settings.showShortcuts)
+    // メーターの表示/非表示はボタン（HudPanel）と同じ settings.gaugeVisible を切り替える
+    this.input.onGauge = () => (settings.gaugeVisible = !settings.gaugeVisible)
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]

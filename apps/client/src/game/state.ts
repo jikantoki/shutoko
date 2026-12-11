@@ -131,7 +131,7 @@ export interface Settings {
   showStats: boolean
   /** プレイ画面右下のショートカットキー一覧を表示するか（タッチ端末では出ない。K キーで切替） */
   showShortcuts: boolean
-  /** アナログメーター（二眼メーター）を表示するか */
+  /** アナログメーター（二眼メーター）を表示するか（ボタンと G キーで切替） */
   gaugeVisible: boolean
   /** アナログメーターのデザイン（gaugeDesigns.ts の id） */
   gaugeDesign: string

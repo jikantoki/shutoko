@@ -4,6 +4,8 @@
  * タッチボタン（TouchControls）が出る端末では出さない。判定は TouchControls と同じ式で、
  * タッチ対応PCのように両方ある環境でもタッチボタン側に合わせて隠す。
  * 表示・非表示は K キーで切り替え、設定に保存される（settings.showShortcuts）。
+ * 非表示の間も、K キーで戻せることが分かるよう「K ショートカットキーを表示します」の
+ * 1行だけは同じ位置・同じ見た目で残す。
  * 載せているキーは game/input/Input.ts と MapDialog.vue のキー処理と対応させること。
  */
 import { settings } from '../game/state.ts'
@@ -23,6 +25,7 @@ const ROWS: [string, string][] = [
   ['Enter / Esc', '地図でジャンプ確定／取消'],
   ['R', '道路に戻る'],
   ['K', 'この一覧の表示／非表示'],
+  ['G', 'メーターの表示／非表示'],
 ]
 </script>
 
@@ -31,6 +34,12 @@ const ROWS: [string, string][] = [
     <div v-for="r in ROWS" :key="r[0]" class="row">
       <kbd>{{ r[0] }}</kbd>
       <span>{{ r[1] }}</span>
+    </div>
+  </div>
+  <div v-else-if="!isTouch" class="shortcuts" aria-label="ショートカットキー一覧の表示方法">
+    <div class="row">
+      <kbd>K</kbd>
+      <span>ショートカットキーを表示します</span>
     </div>
   </div>
 </template>
