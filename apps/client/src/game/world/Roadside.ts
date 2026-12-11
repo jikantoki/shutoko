@@ -195,7 +195,9 @@ export function medianProfile(net: RoadNetwork, e: Edge, side: number): MedianPr
     for (let i = 0; i < n; i++) {
       const v = raw.bytes[at + i]
       if (v === OPEN) continue
-      half[i] = Math.min(8, (v / 10 + sidewalkWidth(e)) / 2)
+      // 半分の幅は最大 4m まで。すき間の測定が向かいの道路を取りこぼすと
+      // 実際より大きく出て、植え込みが向かいの車線まで張り出すため
+      half[i] = Math.min(4, (v / 10 + sidewalkWidth(e)) / 2)
       if (half[i] >= 0.3) any = true
     }
     // 交差点の口の近くは分離帯を切る（横断歩道・右折の車が通るため。切った所は舗装）

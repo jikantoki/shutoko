@@ -192,11 +192,15 @@ export class RoadBuilder {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   })
-  // 植樹帯（低い植え込みの緑と土）
+  // 植樹帯（低い植え込みの緑と土）。幅の推定が外れて向かいの車道にはみ出した分は、
+  // 路面のステンシル型（下記）で切り取る
   private plantingMat = new THREE.MeshStandardMaterial({
     map: plantingTexture(),
     roughness: 0.95,
     side: THREE.DoubleSide,
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
   })
   private crosswalkMat = new THREE.MeshStandardMaterial({
     map: crosswalkTexture(),
@@ -295,7 +299,10 @@ export class RoadBuilder {
       polygonOffsetFactor: -10,
       polygonOffsetUnits: -10,
     })
-    // 掘割の部分だけ地面を消すための型（色は描かず、ステンシルに印を付ける）
+    // 路面の形に地面・土地利用・水面を消すための型（色は描かず、ステンシルに印を付ける）。
+    // 路面の高さは地形の標高をならして決めるため、場所によっては地形や土地利用の面の方が
+    // 路面より高くなり、道路が緑地に埋まって見える。地面に近い道路はすべて型を作り、
+    // その範囲の地面側を描かないことで、路面が常に見えるようにする（掘割も同じ仕組み）
     this.maskMat = new THREE.MeshBasicMaterial({
       colorWrite: false,
       depthWrite: false,
@@ -684,7 +691,8 @@ export class RoadBuilder {
         continue
       }
       for (const c of t.group.children) {
-        if (c.name !== 'surface' && c.name !== 'walls' && c.name !== 'farSurface') hide(c)
+        // 型（mask）も残す。隠すと映り込みの中で地面・土地利用が路面に被る
+        if (c.name !== 'surface' && c.name !== 'walls' && c.name !== 'farSurface' && c.name !== 'mask') hide(c)
       }
     }
   }
@@ -750,10 +758,21 @@ export class RoadBuilder {
           if (cr < 0) g.tri(c, idx[i], idx[(i + 1) % n])
           else g.tri(c, idx[(i + 1) % n], idx[i])
         }
+        // 交差点の床も地面・土地利用に埋まらないよう、同じ形の型を作る
+        if (cy - this.groundY(cx, cz) < 1.5) {
+          const mc = tp.mask.vertex(cx, cy + 0.02, cz, 0, 1, 0, 0, 0)
+          const midx: number[] = []
+          for (let i = 0; i < n; i++) midx.push(tp.mask.vertex(j.ring[i * 3], j.ring[i * 3 + 1] + 0.02, j.ring[i * 3 + 2], 0, 1, 0, 0, 0))
+          for (let i = 0; i < n; i++) {
+            if (cr < 0) tp.mask.tri(mc, midx[i], midx[(i + 1) % n])
+            else tp.mask.tri(mc, midx[(i + 1) % n], midx[i])
+          }
+        }
         // 歩道の角（コンクリート）
         for (let k = 0; k + 11 < j.corners.length; k += 12) {
           const p = (o: number) => ({ x: j.corners[k + o], y: j.corners[k + o + 1] + 0.025, z: j.corners[k + o + 2] })
           quad(tp.junctionWalk, [p(0), p(3), p(6), p(9)])
+          quad(tp.mask, [p(0), p(3), p(6), p(9)])
         }
       }
       // ---- 横断歩道・停止線 ----
@@ -951,6 +970,11 @@ export class RoadBuilder {
     const g = surf.geo
     let prevL = -1, prevR = -1
     let prevHidden = true
+    // 地面・土地利用を消す型（路面と同じ形）。高架・橋・トンネルでは作らない
+    // （橋の下の地面や、トンネルの上の地面まで消してしまわないため）
+    const mask = tp.mask
+    let prevMaskL = -1, prevMaskR = -1
+    let prevMaskOn = false
     // 特に急なカーブは赤いカラー舗装（前後30mで約22度以上）
     const sharpAt = (i: number): boolean => {
       if (!motorway || e.tunnel) return false
@@ -991,6 +1015,32 @@ export class RoadBuilder {
       prevL = L
       prevR = R
       prevHidden = hidden
+      // 型は、路面が地面から 1.5m より高くない所だけ作る（それより高い所は
+      // 地面が路面に被ることはほぼなく、型を作ると高架の下の地面に穴があく。
+      // 土地利用の面は輪郭の頂点の高さで補間されるため、地面より高く出ることがあり、
+      // 実データでは 1.5m で土地利用に埋まる道路点の 99% 以上を拾える）。
+      // 地面の高さは中心と両端で見て、一番高い所と比べる
+      const lx = e.xs[i] + rx[i] * cl, lz = e.zs[i] + rz[i] * cl
+      const rxp = e.xs[i] + rx[i] * cr, rzp = e.zs[i] + rz[i] * cr
+      const groundMax = Math.max(
+        this.groundY(e.xs[i], e.zs[i]),
+        this.groundY(lx, lz),
+        this.groundY(rxp, rzp),
+      )
+      const maskOn = !e.tunnel && !e.bridge && e.ys[i] - groundMax < 1.5
+      if (maskOn || prevMaskOn) {
+        const mL = mask.vertex(lx, y, lz, 0, 1, 0, 0, 0)
+        const mR = mask.vertex(rxp, y, rzp, 0, 1, 0, 0, 0)
+        if (prevMaskL >= 0) {
+          mask.tri(prevMaskL, prevMaskR, mL)
+          mask.tri(prevMaskR, mR, mL)
+        }
+        prevMaskL = mL
+        prevMaskR = mR
+      } else {
+        prevMaskL = prevMaskR = -1
+      }
+      prevMaskOn = maskOn
       const sharp = !hidden && sharpAt(i)
       if (sharp || prevSharp) {
         const rg = tp.redPave
