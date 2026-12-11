@@ -129,7 +129,8 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
 
 <template>
   <div class="cluster" :class="{ lit: hud.lightsOn }">
-    <svg viewBox="0 0 560 238" class="panel" role="img" aria-label="二眼メーター">
+    <!-- class名は全体共通CSSの .panel（浮いた設定パネル用）と衝突させない -->
+    <svg viewBox="0 0 560 238" class="cluster-svg" role="img" aria-label="二眼メーター">
       <rect x="1" y="1" width="558" height="236" rx="26" class="panel-bg" />
 
       <!-- スピードメーター -->
@@ -231,9 +232,11 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
   background: #000;
   border-radius: 18px;
   padding: 6px 8px 8px;
-  width: 500px;
+  box-sizing: border-box;
+  /* 画面からはみ出さない範囲で500px。狭い側の余裕が小さいときは縮む */
+  width: min(500px, calc(100vw - 64px));
 }
-.panel {
+.cluster-svg {
   display: block;
   width: 100%;
   height: auto;

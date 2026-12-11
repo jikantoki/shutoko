@@ -128,6 +128,9 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   }
   .speed {
     min-width: 0;
+    box-sizing: border-box;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
   }
 }
 .stats {
