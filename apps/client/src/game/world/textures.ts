@@ -3,7 +3,7 @@
  * （アスファルト、車線、コンクリート、街灯の光だまり）
  */
 import * as THREE from 'three'
-import { LANE_WIDTH, type Edge } from '@shutoko/shared'
+import { LANE_WIDTH, sidewalkWidth, type Edge } from '@shutoko/shared'
 
 /** テクスチャ1枚が道路の何m分か（長さ方向） */
 export const ROAD_TEX_LENGTH = 20
@@ -84,17 +84,8 @@ function laneWidth(e: Edge): number {
  * 首都高・橋・トンネル・施設内の道には歩道を付けない。
  * 幹線は縁石つきの立体歩道も別に作る（RoadBuilder の curb）。
  */
-export function sidewalkWidth(e: Edge): number {
-  if (e.kind === 'motorway' || e.kind === 'service' || e.bridge || e.tunnel) return 0
-  switch (e.kind) {
-    case 'trunk': return 2.4
-    case 'primary': return 2.2
-    case 'secondary': return 1.9
-    case 'tertiary': return 1.4
-    case 'residential': return e.width >= 7 ? 0.8 : 0
-    default: return 0
-  }
-}
+// 歩道の幅は交差点の形（@shutoko/shared の junctions.ts）でも使うので、共通のものを使う
+export { sidewalkWidth }
 
 /** 道路の種類ごとのテクスチャのキー */
 export function roadTextureKey(e: Edge): string {
@@ -1163,5 +1154,74 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
   ctx.fillText(label, 292, 54, 400)
   t = finish(c, false)
   shopSignCache.set(key, t)
+  return t
+}
+
+/**
+ * 横断歩道の縞（横 u = 横の位置 ÷ 0.9m で1周期。u が整数の所を中心に 0.45m の白、間は透明）。
+ * 縞が道路の中心から左右対称になるので、両側から描いても（道路の途中の横断歩道）つながる
+ */
+let crosswalkTex: THREE.CanvasTexture | null = null
+export function crosswalkTexture(): THREE.CanvasTexture {
+  if (crosswalkTex) return crosswalkTex
+  const c = document.createElement('canvas')
+  c.width = 64
+  c.height = 64
+  const ctx = c.getContext('2d')!
+  ctx.clearRect(0, 0, 64, 64)
+  // 白い縞（少しかすれ）
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const f = x / 64
+      if (f > 0.25 && f < 0.75) continue
+      const wear = Math.random() < 0.06 ? 0.35 : 1
+      ctx.fillStyle = `rgba(255,255,255,${wear})`
+      ctx.fillRect(x, y, 1, 1)
+    }
+  }
+  const t = new THREE.CanvasTexture(c)
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 4
+  crosswalkTex = t
+  return t
+}
+
+/**
+ * 植樹帯の上面（低い植え込みの緑。ところどころ土が見える）。u = 道路の向き（2m で1周）、v = 横（1.5m で1周）
+ */
+let plantingTex: THREE.CanvasTexture | null = null
+export function plantingTexture(): THREE.CanvasTexture {
+  if (plantingTex) return plantingTex
+  const c = document.createElement('canvas')
+  c.width = 128
+  c.height = 96
+  const ctx = c.getContext('2d')!
+  // 土
+  ctx.fillStyle = '#4a3b2a'
+  ctx.fillRect(0, 0, 128, 96)
+  // 植え込み（丸い葉のかたまりを重ねる）
+  const greens = ['#2f5a24', '#376a2a', '#41772f', '#2a4f20', '#4b8236']
+  for (let i = 0; i < 520; i++) {
+    const x = Math.random() * 128
+    const y = 6 + Math.random() * 84
+    const r = 3 + Math.random() * 6
+    ctx.fillStyle = greens[Math.floor(Math.random() * greens.length)]
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fill()
+    // 上下の端の続き（繰り返したときにつながるように）
+    if (x < r) { ctx.beginPath(); ctx.arc(x + 128, y, r, 0, Math.PI * 2); ctx.fill() }
+    if (x > 128 - r) { ctx.beginPath(); ctx.arc(x - 128, y, r, 0, Math.PI * 2); ctx.fill() }
+  }
+  // 縁石側の土の帯
+  ctx.fillStyle = 'rgba(74,59,42,0.85)'
+  ctx.fillRect(0, 0, 128, 5)
+  ctx.fillRect(0, 91, 128, 5)
+  const t = new THREE.CanvasTexture(c)
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 4
+  plantingTex = t
   return t
 }

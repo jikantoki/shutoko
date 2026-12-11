@@ -16,10 +16,11 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import type { Edge, RoadNetwork } from '@shutoko/shared'
+import { isMedianSide, junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
+import { sideAt, sideProfile } from './Roadside.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -332,6 +333,8 @@ export class Props {
   readonly group = new THREE.Group()
 
   private net: RoadNetwork
+  /** 交差点の形（道路沿いの物を交差点の中に置かないため） */
+  private junctions: JunctionData | null = null
   private terrain: Terrain | null
   private propDensity: number
   private treeDensity: number
@@ -383,6 +386,8 @@ export class Props {
   // ------------------------------------------------------------- 配置計画
 
   private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0): void {
+    // 交差点の床と横断歩道の上には何も置かない（道路がぶつかる所には歩道も電柱もない）
+    if (this.junctions?.contains(x, z, 0.6)) return
     const p = this.place
     p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
     p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
@@ -402,23 +407,41 @@ export class Props {
 
   private planRoadside(): void {
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const J = junctionsOf(this.net)
+    this.junctions = J
     for (const e of this.net.edges) {
       if (e.kind === 'motorway' || e.tunnel || e.bridge || e.length < 18) continue
+      // 交差点の中に丸ごと入っている道路（床として描く）には置かない
+      if (J.trimStart[e.id] + J.trimEnd[e.id] >= e.length - 1) continue
+      // 上下線が分かれた道路の中央分離帯の側には置かない（反対側に置く。両側とも分離帯なら置かない = 0）
+      const pickSide = (side: number) => (isMedianSide(J, e, side) ? (isMedianSide(J, e, -side) ? 0 : -side) : side)
       const hw = e.width / 2
       const walk = this.walkWidth(e)
       const major = e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary'
       const margin = Math.min(9, e.length * 0.22)
-      // 歩道側に置くときの横位置と高さ（幹線は立体歩道の上）
-      const sideLat = (side: number, extra: number) =>
-        side * (hw + (walk > 0 ? Math.min(walk - 0.45, 0.7 + extra) : 0.75 + extra))
+      // 歩道の形（広い歩道・植樹帯がある側は Roadside.ts の幅。植樹帯の外側の歩道に置く）
+      const rs = { plant: 0, walk: 0 }
+      const custom = [sideProfile(this.net, e, -1), sideProfile(this.net, e, 1)]
+      // 歩道側に置くときの横位置（s の所の歩道の、車道寄り）
+      const sideLat = (side: number, extra: number, s: number) => {
+        if (!custom[side < 0 ? 0 : 1]) return side * (hw + (walk > 0 ? Math.min(walk - 0.45, 0.7 + extra) : 0.75 + extra))
+        sideAt(this.net, e, side, s, rs)
+        return side * (hw + Math.max(rs.plant, 0.15) + Math.min(rs.walk - 0.45, 0.7 + extra))
+      }
+      // 高さ（幹線の歩道と、広い歩道は立体なので 0.15m 上）
+      let raised = major && walk > 0
       const baseY = (x: number, z: number, roadY: number) => {
-        let y = roadY + (major && walk > 0 ? 0.15 : 0)
+        const up = raised ? 0.15 : 0
+        let y = roadY + up
         if (this.terrain) {
           const gy = this.terrain.sample(x, z)
           // 擁壁や盛土で大きくずれる所では路面の高さに寄せる（浮き・埋まり防止）
-          y = Math.min(Math.max(gy + (major && walk > 0 ? 0.15 : 0), roadY - 0.6), roadY + 1.0)
+          y = Math.min(Math.max(gy + up, roadY - 0.6), roadY + 1.0)
         }
         return y
+      }
+      const setSide = (side: number) => {
+        raised = (major && walk > 0) || !!custom[side < 0 ? 0 : 1]
       }
       const faceRoadYaw = (side: number, dx: number, dz: number) => {
         // 右方向 = (-dz, dx)。正面(+Z)を道路中心へ向ける
@@ -433,9 +456,11 @@ export class Props {
       for (let s = margin + hash01(e.id, 1, 0) * propStep; s < e.length - margin; s += propStep) {
         const slot = Math.round(s / propStep)
         if (hash01(e.id, 2, slot) > propRate) continue
-        const side = hash01(e.id, 3, slot) < 0.5 ? -1 : 1
+        const side = pickSide(hash01(e.id, 3, slot) < 0.5 ? -1 : 1)
+        if (!side) continue
         const pick = hash01(e.id, 4, slot)
         const threshold = hash01(e.id, 5, slot)
+        setSide(side)
         this.net.sample(e, s, 0, smp)
         const yawFace = faceRoadYaw(side, smp.dx, smp.dz)
         const yawAlong = Math.atan2(-smp.dz, smp.dx)
@@ -444,11 +469,11 @@ export class Props {
           this.add(kind, smp.x, baseY(smp.x, smp.z, smp.y), smp.z, yaw, scale, threshold, variant)
         }
         if (pick < 0.2) {
-          placeAt(K_VENDING, sideLat(side, hash01(e.id, 6, slot) * 0.5), yawFace, 0.95 + hash01(e.id, 7, slot) * 0.12)
+          placeAt(K_VENDING, sideLat(side, hash01(e.id, 6, slot) * 0.5, s), yawFace, 0.95 + hash01(e.id, 7, slot) * 0.12)
         } else if (pick < 0.38) {
-          placeAt(K_SIGN, sideLat(side, 0.1), yawFace + (hash01(e.id, 6, slot) - 0.5) * 0.5)
+          placeAt(K_SIGN, sideLat(side, 0.1, s), yawFace + (hash01(e.id, 6, slot) - 0.5) * 0.5)
         } else if (pick < 0.48) {
-          placeAt(K_POLE_SIGN, sideLat(side, 0.55), yawAlong + Math.PI / 2)
+          placeAt(K_POLE_SIGN, sideLat(side, 0.55, s), yawAlong + Math.PI / 2)
         } else if (pick < 0.6) {
           // コーンは車道の端に2〜4個並ぶ（工事・駐車場の入口風）
           const n = 2 + Math.floor(hash01(e.id, 6, slot) * 3)
@@ -458,11 +483,11 @@ export class Props {
         } else if (pick < 0.66) {
           placeAt(K_DRUM, side * Math.max(hw - 0.5, 0.8), yawAlong)
         } else if (pick < 0.76 && e.kind !== 'residential' && e.kind !== 'service') {
-          placeAt(K_BUS, sideLat(side, 0.35), yawFace)
+          placeAt(K_BUS, sideLat(side, 0.35, s), yawFace)
         } else if (pick < 0.87) {
-          placeAt(K_HYDRANT, sideLat(side, -0.25), yawFace)
+          placeAt(K_HYDRANT, sideLat(side, -0.25, s), yawFace)
         } else {
-          placeAt(K_TRASH, sideLat(side, 0.15), yawFace)
+          placeAt(K_TRASH, sideLat(side, 0.15, s), yawFace)
         }
       }
 
@@ -473,9 +498,17 @@ export class Props {
         for (let s = margin + hash01(e.id, 11, 0) * treeStep; s < e.length - margin; s += treeStep) {
           const slot = Math.round(s / treeStep)
           if (hash01(e.id, 12, slot) > treeRate) continue
-          const side = hash01(e.id, 13, slot) < 0.5 ? -1 : 1
+          const side = pickSide(hash01(e.id, 13, slot) < 0.5 ? -1 : 1)
+          if (!side) continue
           const threshold = hash01(e.id, 14, slot)
-          const lat = side * (hw + (walk > 0 ? Math.max(walk - 0.75, 0.65) : 0.95))
+          setSide(side)
+          let lat = side * (hw + (walk > 0 ? Math.max(walk - 0.75, 0.65) : 0.95))
+          if (custom[side < 0 ? 0 : 1]) {
+            sideAt(this.net, e, side, s, rs)
+            // 植樹帯のある所は下の「植樹帯の並木」が植えるので、ここでは植えない
+            if (rs.plant > 0) continue
+            lat = side * (hw + 0.15 + Math.max(rs.walk - 0.75, 0.65))
+          }
           this.net.sample(e, s, lat, smp)
           const y = baseY(smp.x, smp.z, smp.y)
           if (hash01(e.id, 15, slot) < 0.22) {
@@ -491,16 +524,40 @@ export class Props {
         }
       }
 
+      // ---- 植樹帯の並木（植樹帯の真ん中に 9m おき。間に植え込み） ----
+      for (const side of [-1, 1]) {
+        if (!custom[side < 0 ? 0 : 1]) continue
+        setSide(side)
+        for (let s = margin + 4; s < e.length - margin - 4; s += 9) {
+          sideAt(this.net, e, side, s, rs)
+          if (rs.plant < 0.9) continue
+          const slot = Math.round(s / 9)
+          const threshold = hash01(e.id, 41, slot) * 0.8
+          this.net.sample(e, s, side * (hw + rs.plant / 2 + 0.07), smp)
+          const y = baseY(smp.x, smp.z, smp.y) + 0.02
+          const variant = pickTreeSpecies(hash01(e.id, 42, Math.floor(s / 140)))
+          this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 43, slot) * Math.PI * 2, 0.85 + hash01(e.id, 44, slot) * 0.35, threshold, variant)
+        }
+      }
+
       // ---- 電柱と電線（生活道路・区道・都道。片側に並ぶ） ----
       if (e.kind === 'residential' || e.kind === 'tertiary' || e.kind === 'secondary') {
         const poleStep = 38
-        const side = hash01(e.id, 21, 0) < 0.5 ? -1 : 1
-        const lat = side * (hw + (walk > 0 ? walk - 0.3 : 0.85))
+        const side = pickSide(hash01(e.id, 21, 0) < 0.5 ? -1 : 1)
+        setSide(side)
         const poleAt = (slot: number) => {
+          if (!side) return null // 両側とも中央分離帯
           const s = margin + slot * poleStep
           if (s > e.length - margin) return null
           if (hash01(e.id, 22, slot) > 0.68) return null
+          // 歩道の外側寄り（広い歩道・植樹帯のある所はその幅で）
+          let lat = side * (hw + (walk > 0 ? walk - 0.3 : 0.85))
+          if (custom[side < 0 ? 0 : 1]) {
+            sideAt(this.net, e, side, s, rs)
+            lat = side * (hw + Math.max(rs.plant, 0.15) + rs.walk - 0.3)
+          }
           this.net.sample(e, s, lat, smp)
+          if (J.contains(smp.x, smp.z, 0.6)) return null
           return {
             x: smp.x, z: smp.z,
             y: baseY(smp.x, smp.z, smp.y),
@@ -547,7 +604,8 @@ export class Props {
         for (let s = margin + 4 + hash01(e.id, 31, 0) * carStep; s < e.length - margin - 4; s += carStep) {
           const slot = Math.round(s / carStep)
           if (hash01(e.id, 32, slot) > carRate) continue
-          const side = hash01(e.id, 33, slot) < 0.5 ? -1 : 1
+          const side = pickSide(hash01(e.id, 33, slot) < 0.5 ? -1 : 1)
+          if (!side) continue
           const lat = side * Math.max(hw - 0.98, 0.9)
           this.net.sample(e, s, lat, smp)
           // 左側通行: 左側（side=-1）はエッジの向き、右側は逆向きに停まる

@@ -19,7 +19,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, signalState, type Edge } from '@shutoko/shared'
+import { RoadNetwork, junctionsOf, signalState, type Edge } from '@shutoko/shared'
 import { sidewalkWidth } from './textures.ts'
 
 /** 腕の高さ（路面から） */
@@ -124,8 +124,8 @@ export class Signals {
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     for (const e of net.groundEdges) {
       if (e.signal < 0 || e.length <= 8) continue
-      // 停止線のあたり（交差点の 3m 手前）の道路の中心
-      net.sample(e, Math.max(0, e.length - 3), 0, smp)
+      // 停止線のあたり（横断歩道の手前の停止線。交差点の床の外の歩道に柱が立つように）の道路の中心
+      net.sample(e, Math.max(0, e.length - Math.max(3, junctionsOf(net).stopEnd[e.id] - 0.6)), 0, smp)
       const n = e.pointCount - 1
       const nm = nameNear(e.xs[n], e.zs[n])
       const name = nm?.name ?? ''

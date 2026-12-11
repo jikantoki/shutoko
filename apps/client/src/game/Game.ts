@@ -13,6 +13,7 @@ import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
 import {
   RoadNetwork,
+  junctionsOf,
   mobHorn,
   rateFromDayMinutes,
   sanitizeCarOptions,
@@ -43,6 +44,7 @@ import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
+import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
 import { setBodyEnvMap, setCarTextureScale } from './vehicles/CarFactory.ts'
@@ -340,6 +342,8 @@ export class Game {
     // データ作成時に標高込みで高さを決めてある（data.terrain がある）ときは足さない
     if (this.terrain && !data.terrain) applyTerrainToNetwork(this.net, this.terrain)
     this.index = new RoadIndex(this.net)
+    // 道路と建物のすき間（広い歩道・植樹帯を決める。なければ標準の歩道のまま）
+    await loadRoadside(this.net, `${DATA}/road/setback.bin`)
     this.setLoading('networkBuild', 1)
 
     this.setLoading('environment', 0, '街並みを組み立て中…')
@@ -469,7 +473,7 @@ export class Game {
   /**
    * 信号無視・一時不停止の検知。
    * 一般道のエッジの終点（交差点）を前向きに通り抜けたときに、その瞬間の信号が赤なら信号無視、
-   * 一時停止の交差点で停止線の手前 15m の間に一度も止まらなかった（時速5km以上のまま）なら一時不停止。
+   * 一時停止の交差点で停止線の手前 11m（から交差点まで）の間に一度も止まらなかった（時速5km以上のまま）なら一時不停止。
    */
   private checkSignals(simTime: number): void {
     const hit = this.player.hit
@@ -509,7 +513,9 @@ export class Game {
       const same = prev && prev.edge === edge
       const remain = edge.length - s
       const minV = same ? prev.minV : Infinity
-      this.lastGround = { edge, s, minV: remain < 15 ? Math.min(minV, Math.abs(this.player.speed)) : minV }
+      // 停止線（交差点の手前。横断歩道の手前）から 11m 手前までの間の最低速度
+      const line = junctionsOf(this.net).stopEnd[edge.id] ?? 4
+      this.lastGround = { edge, s, minV: remain < line + 11 ? Math.min(minV, Math.abs(this.player.speed)) : minV }
     } else {
       this.lastGround = null
     }

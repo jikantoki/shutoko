@@ -150,14 +150,17 @@ function inside(f: Footprint, x: number, z: number): boolean {
 /** BLD1（足元の形と高さ）を読む */
 function parse(buf: ArrayBuffer): Footprint[] {
   const dv = new DataView(buf)
-  if (buf.byteLength < 8 || String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== 'BLD1') return []
+  // LOD1 の足元（BLU1 = 用途クラスつきの今の形式、BLD1 = 旧形式）
+  const magic = buf.byteLength >= 8 ? String.fromCharCode(...new Uint8Array(buf, 0, 4)) : ''
+  if (magic !== 'BLD1' && magic !== 'BLU1') return []
+  const headLen = magic === 'BLU1' ? 6 : 4
   const count = dv.getUint32(4, true)
   const out: Footprint[] = []
   let o = 8
   for (let b = 0; b < count; b++) {
     const n = dv.getUint16(o, true)
     const height = dv.getUint16(o + 2, true) / 10
-    o += 4
+    o += headLen
     const xs = new Float32Array(n), zs = new Float32Array(n)
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (let i = 0; i < n; i++) {

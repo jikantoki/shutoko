@@ -12,6 +12,7 @@
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
+import { DEFAULT_STOP_LINE, junctionsOf } from './junctions.ts'
 
 export interface VehicleType {
   name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car'
@@ -131,11 +132,11 @@ function makeRng(seed: number): () => number {
 }
 
 const laneKey = (edge: number, lane: number) => edge * 8 + lane
-/** 停止線（交差点の手前 m） */
-const STOP_LINE = 4
 
 export class TrafficSim {
   readonly net: RoadNetwork
+  /** エッジ（allEdges の番号）の終点の停止線までの距離（一般道だけ。首都高は使わない） */
+  private stopLine: Float32Array
   readonly vehicles: Vehicle[] = []
   time = 0
   tick = 0
@@ -162,6 +163,7 @@ export class TrafficSim {
     this.nextId = opts.idBase ?? 1
     this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : 0))
     this.pool = this.mode === 'ground' ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind)) : net.simEdges
+    this.stopLine = this.mode === 'ground' ? junctionsOf(net).stopEnd : new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE)
     if (this.mode === 'ground') {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
@@ -354,7 +356,8 @@ export class TrafficSim {
     v.held = false
     if (this.mode === 'ground') {
       const remain = e.length - v.s
-      const toLine = remain - STOP_LINE
+      // 停止線（交差点の手前。横断歩道の手前に引いた線。junctions.ts で決める）
+      const toLine = remain - this.stopLine[e.id]
       if (toLine > -1 && toLine < 80) {
         let hold = false
         if (e.signal >= 0) {
