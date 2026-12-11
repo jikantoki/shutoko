@@ -16,7 +16,11 @@
  *                       十字矢印で直進・左折・右折の行き先と
  *                       路線番号シールド（国道はおにぎり型、都道・県道は六角形）を出す。
  *                       行き先は destination、なければ進む先の道路名や、その先の
- *                       名前付き信号交差点名から作る
+ *                       名前付き信号交差点名から作る。
+ *                       直進のみの進入方向は十字矢印ではなく距離標識風にする
+ *                       （左に上向き矢印とシールド、右に行き先＋距離を遠い順に
+ *                       最大3段。行き先と距離は道路をたどって名前付き信号
+ *                       交差点を集めて決める）
  *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
  *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
  *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る
@@ -83,10 +87,20 @@ interface BlueDest {
   national?: boolean
 }
 
+/** 距離標識風の青看板（直進のみ）の1段分 */
+interface BlueDistanceRow {
+  text: string
+  en?: string
+  /** 看板からの距離（km。分からなければ省略） */
+  km?: number
+}
+
 interface BlueSign {
   straight?: BlueDest
   left?: BlueDest
   right?: BlueDest
+  /** 直進のみのときの距離標識風の段（遠い順に最大3段） */
+  distance?: BlueDistanceRow[]
   /** 上段の帯に出す、走っている道路の名前（横浜上麻生道路など） */
   roadName?: string
   roadRef?: string
@@ -492,6 +506,11 @@ export class GuideSigns {
       left: leftEdge ? this.blueDestOf(leftEdge, false) : undefined,
       right: rightEdge ? this.blueDestOf(rightEdge, false) : undefined,
     }
+    // 直進のみの看板は、十字矢印ではなく距離標識風（左に上向き矢印と
+    // シールド、右に行き先＋距離を複数段）にする
+    if (straightEdge && !leftEdge && !rightEdge) {
+      blue.distance = this.blueDistanceRows(straightEdge, approach, blue.straight)
+    }
     // 上段の帯: 走っている道路の名前（直進の行き先と同じなら出さない）
     const roadName = cleanRoadName(approach.name)
     if (roadName.length >= 3 && roadName !== blue.straight?.text) {
@@ -550,6 +569,11 @@ export class GuideSigns {
           [blue.straight, blue.left, blue.right].map((d) =>
             d ? `${d.text}/${d.ref ?? ''}/${d.national ? 'n' : 'p'}` : '-',
           ),
+        )
+        .concat(
+          blue.distance
+            ? ['dist:' + blue.distance.map((r) => `${r.text}/${r.km?.toFixed(2) ?? ''}`).join(',')]
+            : [],
         )
         .join('|')
     return {
@@ -625,23 +649,113 @@ export class GuideSigns {
     }
   }
 
-  private namedSignals: { x: number; z: number; name: string }[] | null = null
-  private namedSignalNear(x: number, z: number, r: number): string {
+  /**
+   * 直進のみの青看板に出す、距離標識風の行き先（遠い順に最大3段）。
+   * 道路を直進方向にたどり、途中の名前付き信号交差点を距離とともに集めて、
+   * 近い・中くらい・遠い、の間隔が空くように選ぶ。集まらなければ
+   * 直進の行き先1段だけにする。
+   */
+  private blueDistanceRows(exit: Edge, approach: Edge, straight?: BlueDest): BlueDistanceRow[] {
+    const net = this.net
+    const name = exit.name || approach.name
+    const ref = numericRef(exit.ref) || numericRef(approach.ref)
+    const candidates: { text: string; en?: string; dist: number }[] = []
+    const seen = new Set<string>()
+    const visited = new Set<number>()
+    let cur: Edge | undefined = exit
+    let dist = BLUE_DIST // 看板は交差点の20m手前
+    for (let hop = 0; cur && hop < 80 && dist < 8000; hop++) {
+      if (visited.has(cur.id)) break
+      visited.add(cur.id)
+      dist += cur.length
+      const n = cur.pointCount - 1
+      const sig = this.namedSignalInfoNear(cur.xs[n], cur.zs[n], 30)
+      if (
+        sig &&
+        dist >= 250 &&
+        sig.name.length >= 2 &&
+        sig.name.length <= 8 &&
+        !seen.has(sig.name)
+      ) {
+        seen.add(sig.name)
+        candidates.push({ text: sig.name, en: sig.en, dist })
+      }
+      const heading = headingAtEnd(cur)
+      const nexts: Edge[] = cur.next
+        .map((id) => net.allEdges[id])
+        .filter((e) => e.kind !== 'motorway' && !e.link && !visited.has(e.id))
+        .sort((a, b) => {
+          const score = (e: Edge) =>
+            Math.abs(angleDiff(heading, headingAtStart(e))) -
+            (name && e.name === name ? 0.5 : 0) -
+            (ref && numericRef(e.ref) === ref ? 0.5 : 0)
+          return score(a) - score(b)
+        })
+      const next = nexts[0]
+      if (!next || Math.abs(angleDiff(heading, headingAtStart(next))) > 1.2) break
+      cur = next
+    }
+    // 近い・中くらい・遠いの目安距離に近いものを、間隔を空けて選ぶ
+    const picked: typeof candidates = []
+    for (const target of [500, 1500, 3500]) {
+      const pool = candidates.filter(
+        (c) => !picked.includes(c) && picked.every((p) => Math.abs(p.dist - c.dist) >= 500),
+      )
+      if (!pool.length) break
+      pool.sort(
+        (a, b) =>
+          Math.abs(Math.log(a.dist / target)) +
+            Math.max(0, [...a.text].length - 5) * 0.08 -
+            (Math.abs(Math.log(b.dist / target)) + Math.max(0, [...b.text].length - 5) * 0.08),
+      )
+      picked.push(pool[0])
+    }
+    // 3段に満たなければ、間隔の空いた残りの候補で補う（遠い方から）
+    for (const c of [...candidates].sort((a, b) => b.dist - a.dist)) {
+      if (picked.length >= 3) break
+      if (picked.includes(c)) continue
+      if (picked.every((p) => Math.abs(p.dist - c.dist) >= 350)) picked.push(c)
+    }
+    if (!picked.length) {
+      // 名前付き交差点が集まらなければ、直進の行き先（なければ道路名）を1段だけ出す
+      const text = straight?.text || cleanRoadName(name)
+      return text ? [{ text, en: straight?.en || englishOf(text) || undefined }] : []
+    }
+    // 実写の距離標識は遠い行き先が上、近い行き先が下
+    return picked
+      .sort((a, b) => b.dist - a.dist)
+      .map((c) => ({
+        text: c.text,
+        en: c.en || englishOf(c.text) || undefined,
+        km: c.dist / 1000,
+      }))
+  }
+
+  private namedSignals: { x: number; z: number; name: string; en?: string }[] | null = null
+  private namedSignalInfoNear(
+    x: number,
+    z: number,
+    r: number,
+  ): { name: string; en?: string } | null {
     if (!this.namedSignals) {
       this.namedSignals = this.net.points
         .filter((p) => p.kind === 'traffic_signals' && p.name)
-        .map((p) => ({ x: p.x, z: p.z, name: p.name! }))
+        .map((p) => ({ x: p.x, z: p.z, name: p.name!, en: p.en }))
     }
-    let best = ''
+    let best: { name: string; en?: string } | null = null
     let bd = r
     for (const p of this.namedSignals) {
       const d = Math.hypot(p.x - x, p.z - z)
       if (d < bd) {
         bd = d
-        best = p.name
+        best = { name: p.name, en: p.en }
       }
     }
     return best
+  }
+
+  private namedSignalNear(x: number, z: number, r: number): string {
+    return this.namedSignalInfoNear(x, z, r)?.name ?? ''
   }
 
   // ---------------------------------------------------------------
@@ -1712,6 +1826,10 @@ function drawDestText(
  *     （青地に白枠・白文字、両端が尖った形）に出す
  */
 function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: number): void {
+  if (blue.distance?.length) {
+    drawBlueDistance(ctx, blue, W, H)
+    return
+  }
   ctx.fillStyle = BLUE
   ctx.fillRect(0, 0, W, H)
   // 白い細枠線
@@ -1825,4 +1943,90 @@ function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: n
     ctx.font = font(px)
     ctx.fillText(blue.roadName, cx, yArrowH + px * 0.02)
   }
+}
+
+/**
+ * 直進のみの青看板（距離標識風）。実写サンプル（稚内318Km／紋別101Km／
+ * 常呂24Km）に寄せたレイアウト:
+ *   - 左側に上向きの太い矢印、その途中に路線番号シールド
+ *   - 右側に行き先地名＋距離（Km）＋英語を、遠い順に最大3段
+ *   - 地名は字間を空け、距離は右寄せで「Km」を小さく添える
+ */
+function drawBlueDistance(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: number): void {
+  const rows = blue.distance!
+  ctx.fillStyle = BLUE
+  ctx.fillRect(0, 0, W, H)
+  const ins = H * 0.022
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = Math.max(2, H * 0.008)
+  ctx.strokeRect(ins, ins, W - ins * 2, H - ins * 2)
+  ctx.fillStyle = '#ffffff'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  // 左側の上向き矢印（シールドはその途中に重ねる）
+  const ax = W * 0.145
+  const shaftW = W * 0.045
+  const yTip = H * 0.09
+  const yHeadBase = H * 0.27
+  const yBot = H * 0.91
+  ctx.beginPath()
+  ctx.moveTo(ax, yTip)
+  ctx.lineTo(ax + W * 0.062, yHeadBase)
+  ctx.lineTo(ax + shaftW / 2, yHeadBase)
+  ctx.lineTo(ax + shaftW / 2, yBot)
+  ctx.lineTo(ax - shaftW / 2, yBot)
+  ctx.lineTo(ax - shaftW / 2, yHeadBase)
+  ctx.lineTo(ax - W * 0.062, yHeadBase)
+  ctx.closePath()
+  ctx.fill()
+  const ref = blue.straight?.ref ?? blue.roadRef
+  const national = blue.straight?.ref ? !!blue.straight.national : !!blue.roadNational
+  if (ref) drawShield(ctx, ref, national, ax, H * 0.56, H * 0.27)
+
+  // 右側の行き先（遠い順）。1段のときは中央に大きく出す
+  const x0 = W * 0.27
+  const x1 = W * 0.955
+  // 1〜2段のときは段の高さを抑えて中央に寄せる（英語が離れすぎないように）
+  const rowH = Math.min((H * 0.88) / Math.max(rows.length, 1), H * 0.34)
+  const yTop = (H - rowH * rows.length) / 2
+  rows.forEach((row, i) => {
+    const cy = yTop + rowH * (i + 0.5)
+    const hasEn = !!row.en
+    const nameY = hasEn ? cy - rowH * 0.17 : cy
+    const px = Math.min(H * 0.175, rowH * (hasEn ? 0.5 : 0.62))
+    // 距離（右寄せ。「318Km」のように Km は小さく）
+    let distW = 0
+    if (row.km !== undefined) {
+      const num = row.km < 10 ? row.km.toFixed(1) : String(Math.round(row.km))
+      ctx.font = fontEn(px)
+      const numW = ctx.measureText(num).width
+      ctx.font = fontEn(px * 0.62)
+      const kmW = ctx.measureText('Km').width
+      distW = numW + kmW + px * 0.08
+      ctx.textAlign = 'right'
+      ctx.font = fontEn(px * 0.62)
+      ctx.fillText('Km', x1, nameY + px * 0.14)
+      ctx.font = fontEn(px)
+      ctx.fillText(num, x1 - kmW - px * 0.08, nameY)
+      ctx.textAlign = 'center'
+    }
+    // 地名（距離の手前までの幅に、字間を空けて）
+    const nameMaxW = x1 - distW - px * 0.35 - x0
+    drawDestText(ctx, row.text, x0 + nameMaxW / 2, nameY, nameMaxW, px)
+    // 英語（地名の下に小さく、左寄せ）
+    if (row.en) {
+      const enPx = Math.min(H * 0.085, rowH * 0.3)
+      ctx.font = `${enPx}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif`
+      const w = ctx.measureText(row.en).width
+      const avail = x1 - x0
+      ctx.textAlign = 'left'
+      ctx.save()
+      ctx.translate(x0 + px * 0.05, cy + rowH * 0.27)
+      ctx.scale(Math.min(1, avail / Math.max(1, w)), 1)
+      ctx.fillText(row.en, 0, 0)
+      ctx.restore()
+      ctx.textAlign = 'center'
+    }
+  })
 }
