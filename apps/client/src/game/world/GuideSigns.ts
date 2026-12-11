@@ -6,7 +6,14 @@
  *                       行き先は OSM の destination、なければ分岐点の名前（○○出口・○○JCT）や
  *                       分岐の先の路線名（湾岸線など）から自動で作る。矢印は分岐する側に向ける
  *   交差点名           … 信号機の腕に掛ける（Signals.ts）
+ *   青（交差点案内）   … 片道2車線以上の道路が交わる信号交差点の、各進入方向50m手前に
+ *                       道路脇の単柱で掲げる。十字矢印で直進・左折・右折の行き先と
+ *                       路線番号シールド（国道はおにぎり型、都道・県道は六角形）を出す。
+ *                       行き先は destination、なければ進む先の道路名や、その先の
+ *                       名前付き信号交差点名から作る
  *   青（行き先）       … 一般道で destination の入っている分岐（ランプなど）の入口
+ *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
+ *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
  */
@@ -21,7 +28,25 @@ const WALL_TOP = 1.0
 const GREEN_H = 2.3
 const GREEN_Y = 5.0 + GREEN_H / 2
 
-type Kind = 'green' | 'blue' | 'blueDest' | 'marking'
+type Kind = 'green' | 'blue' | 'blueDest' | 'marking' | 'route'
+
+/** 路線番号看板のシールド1枚分 */
+interface RouteShield {
+  /** 路線番号（15、317、C1、B など） */
+  ref: string
+  kind: 'national' | 'pref' | 'expressway'
+  /** 首都高速の路線名2文字（都環、湾岸など） */
+  label?: string
+}
+
+/** 路線番号看板（重複区間はシールドを2枚まで重ねる） */
+interface RouteSign {
+  shields: RouteShield[]
+  /** 都道の補助標識に出す路線名（山手通りなど） */
+  aux?: string
+  /** 板の中心から柱の下端までの高さ */
+  poleDrop: number
+}
 
 interface Panel {
   arrow: 'up' | 'left' | 'right'
@@ -35,6 +60,26 @@ interface Panel {
   note?: boolean
 }
 
+/** 青看板の1方向分の行き先（text が空なら矢印だけ） */
+interface BlueDest {
+  text: string
+  en?: string
+  /** 路線番号（シールドで描く） */
+  ref?: string
+  /** 国道ならおにぎり型、都道・県道なら六角形 */
+  national?: boolean
+}
+
+interface BlueSign {
+  straight?: BlueDest
+  left?: BlueDest
+  right?: BlueDest
+  /** 上段の帯に出す、走っている道路の名前（横浜上麻生道路など） */
+  roadName?: string
+  roadRef?: string
+  roadNational?: boolean
+}
+
 interface Spec {
   kind: Kind
   x: number
@@ -44,6 +89,12 @@ interface Spec {
   w: number
   h: number
   panels: Panel[]
+  /** 青看板（交差点案内）の内容 */
+  blue?: BlueSign
+  /** 路線番号看板の内容 */
+  route?: RouteSign
+  /** 青看板: 柱の位置（板の中心から。左がマイナス） */
+  poleZ?: number
   /** 門型の柱の間隔（緑看板のみ） */
   span: number
   /** 緑看板: 左右の柱の位置（道路の中心から。右がプラス、NaN = その側は柱なし＝片持ち） */
@@ -58,8 +109,8 @@ interface Live {
 }
 
 const GREEN = '#0a6b3a'
-const BLUE = '#1d4fa8'
-const NEAR = { green: 900, blue: 320, blueDest: 400, marking: 700 }
+const BLUE = '#0a62ad'
+const NEAR = { green: 900, blue: 320, blueDest: 400, marking: 700, route: 300 }
 
 /** 「首都高速都心環状線」→「都心環状線」 */
 function shortRoute(name: string): string {
@@ -111,11 +162,22 @@ export class GuideSigns {
   ) {
     this.buildGreen()
     this.buildBlue()
+    this.buildBlueSigns()
+    this.buildRouteSigns()
   }
 
   get count(): number {
     return this.specs.length
   }
+
+  /** 青看板（交差点案内）の枚数と対象交差点数 */
+  get blueCount(): number {
+    return this.specs.filter((s) => s.kind === 'blue').length
+  }
+  blueJunctions = 0
+
+  /** 路線番号看板の枚数（国道・都道・首都高速の内訳） */
+  readonly routeCounts = { national: 0, pref: 0, expressway: 0 }
 
   // ---------------------------------------------------------------
   // 緑看板（首都高の分岐）
@@ -313,6 +375,430 @@ export class GuideSigns {
   }
 
   // ---------------------------------------------------------------
+  // 青看板（片道2車線以上の道路が交わる信号交差点の案内標識）
+  // ---------------------------------------------------------------
+  private buildBlueSigns(): void {
+    const net = this.net
+    const W = 4.8
+    const H = 2.7
+    const CENTER_Y = 4.4 // 路面から板の中心まで（板の下端は路面から約3.1m）
+    // 進入エッジ: 信号があり、片道2車線以上、ランプでない一般道
+    const approaches = net.groundEdges.filter(
+      (e) =>
+        e.signal >= 0 &&
+        e.simLanes >= 2 &&
+        !e.link &&
+        (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary'),
+    )
+    // 進入エッジの終点は交差点ごとに分かれている（停止線の位置）ので、
+    // 終点が45m以内のものを1つの交差点としてまとめる
+    const parent = approaches.map((_, i) => i)
+    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+    const CELL = 45
+    const grid = new Map<string, number[]>()
+    approaches.forEach((e, i) => {
+      const n = e.pointCount - 1
+      const cx = Math.floor(e.xs[n] / CELL)
+      const cz = Math.floor(e.zs[n] / CELL)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const j of grid.get(`${cx + dx},${cz + dz}`) ?? []) {
+            const o = approaches[j]
+            const m = o.pointCount - 1
+            if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < CELL) {
+              parent[find(i)] = find(j)
+            }
+          }
+        }
+      }
+      const k = `${cx},${cz}`
+      ;(grid.get(k) ?? grid.set(k, []).get(k)!).push(i)
+    })
+    const clusters = new Map<number, Edge[]>()
+    approaches.forEach((e, i) => {
+      const r = find(i)
+      ;(clusters.get(r) ?? clusters.set(r, []).get(r)!).push(e)
+    })
+
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    for (const cluster of clusters.values()) {
+      // 進入方向ごとにまとめる（中央分離帯のある道路は同じ方向に2本ある）。
+      // 方向が24度以内のものは同じ腕として、車線の多い方を代表にする
+      const arms: { edge: Edge; heading: number }[] = []
+      for (const e of [...cluster].sort((a, b) => b.simLanes - a.simLanes || b.length - a.length)) {
+        const heading = headingAtEnd(e)
+        if (arms.some((a) => Math.abs(angleDiff(a.heading, heading)) < 0.42)) continue
+        arms.push({ edge: e, heading })
+      }
+      // 片道2車線以上の道路同士が交わる交差点だけ（腕が3つ以上で、
+      // ほぼ直交する腕の組がある。直進だけの信号や細い道との交差は出さない）
+      if (arms.length < 3) continue
+      let crossing = false
+      for (let i = 0; i < arms.length && !crossing; i++) {
+        for (let j = i + 1; j < arms.length; j++) {
+          const d = Math.abs(angleDiff(arms[i].heading, arms[j].heading))
+          if (d > 0.87 && d < 2.27) crossing = true // 50°〜130°
+        }
+      }
+      if (!crossing) continue
+      this.blueJunctions++
+      for (const arm of arms) {
+        const spec = this.blueSpecFor(arm.edge, arm.heading, W, H, CENTER_Y, smp)
+        if (spec) this.specs.push(spec)
+      }
+    }
+  }
+
+  /** 1つの進入方向分の青看板（交差点の50m手前、道路の左脇の単柱） */
+  private blueSpecFor(
+    approach: Edge,
+    heading: number,
+    W: number,
+    H: number,
+    centerY: number,
+    smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
+  ): Spec | null {
+    const net = this.net
+    // 交差点から出ていく方向を直進・左折・右折に分ける
+    const exits: { edge: Edge; angle: number }[] = []
+    for (const id of approach.next) {
+      const e = net.allEdges[id]
+      if (e.kind === 'motorway' || e.link) continue
+      const angle = angleDiff(heading, headingAtStart(e))
+      if (Math.abs(angle) > 2.6) continue // Uターン
+      exits.push({ edge: e, angle })
+    }
+    const pick = (test: (a: number) => boolean, target: number): Edge | undefined =>
+      exits
+        .filter((x) => test(x.angle))
+        .sort((a, b) => Math.abs(a.angle - target) - Math.abs(b.angle - target))[0]?.edge
+    const straightEdge = pick((a) => Math.abs(a) < 0.7, 0)
+    const leftEdge = pick((a) => a < -0.5, -Math.PI / 2)
+    const rightEdge = pick((a) => a > 0.5, Math.PI / 2)
+    if (!straightEdge && !leftEdge && !rightEdge) return null
+    const blue: BlueSign = {
+      straight: straightEdge ? this.blueDestOf(straightEdge, true) : undefined,
+      left: leftEdge ? this.blueDestOf(leftEdge, false) : undefined,
+      right: rightEdge ? this.blueDestOf(rightEdge, false) : undefined,
+    }
+    // 上段の帯: 走っている道路の名前（直進の行き先と同じなら出さない）
+    const roadName = cleanRoadName(approach.name)
+    if (roadName.length >= 3 && roadName !== blue.straight?.text) {
+      blue.roadName = roadName
+      const ref = numericRef(approach.ref)
+      if (ref) {
+        blue.roadRef = ref
+        blue.roadNational = isNational(approach.name, ref)
+      }
+    }
+    // 交差点の50m手前の位置（エッジが細切れなので prev を遡る。
+    // 手前の信号交差点を越える場合はその交差点の先に寄せ、25m未満しか
+    // 取れない場合は置かない）
+    let cur: Edge = approach
+    let remain = 50
+    let walked = 0
+    while (remain > cur.length) {
+      remain -= cur.length
+      walked += cur.length
+      const prevs = cur.prev
+        .map((id) => net.allEdges[id])
+        .filter((e) => e.kind !== 'motorway' && !e.link && e.signal < 0)
+        .sort(
+          (a, b) =>
+            Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(a))) -
+              Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(b))) ||
+            b.simLanes - a.simLanes,
+        )
+      if (!prevs.length) break
+      cur = prevs[0]
+    }
+    const at = Math.max(0, cur.length - remain)
+    if (walked + at < 25) return null
+    // 柱は道路の左脇、板は柱から道路の上へ張り出す
+    const poleLateral = -(cur.width / 2 + 0.7)
+    const boardLateral = poleLateral + (W / 2 - 0.5)
+    net.sample(cur, at, boardLateral, smp)
+    const key =
+      'b|' +
+      [blue.roadName ?? '', blue.roadRef ?? '']
+        .concat(
+          [blue.straight, blue.left, blue.right].map((d) =>
+            d ? `${d.text}/${d.ref ?? ''}/${d.national ? 'n' : 'p'}` : '-',
+          ),
+        )
+        .join('|')
+    return {
+      kind: 'blue',
+      x: smp.x,
+      y: smp.y + centerY,
+      z: smp.z,
+      yaw: Math.atan2(-smp.dz, smp.dx),
+      w: W,
+      h: H,
+      panels: [],
+      blue,
+      poleZ: -(W / 2 - 0.5),
+      span: 0,
+      key,
+    }
+  }
+
+  /**
+   * 進む先の行き先を作る。destination があればそれ、直進はその先の
+   * 名前付き信号交差点名、なければ道路名。路線番号は進む先から拾う。
+   * どれも取れなければ text は空（矢印だけ出す）
+   */
+  private blueDestOf(exit: Edge, straight: boolean): BlueDest {
+    const net = this.net
+    let name = ''
+    let ref = ''
+    let national = false
+    let signalName = ''
+    let cur: Edge | undefined = exit
+    let dist = 0
+    const maxDist = straight ? 1200 : 600
+    for (let hop = 0; cur && hop < 12 && dist < maxDist; hop++) {
+      if (!name && cur.name) name = cur.name
+      if (!ref) {
+        ref = numericRef(cur.ref)
+        if (ref) national = isNational(cur.name || name, ref)
+      }
+      dist += cur.length
+      // その先の名前付き信号交差点（直進の行き先地名に使う）
+      if (straight && !signalName && dist > 150) {
+        const n = cur.pointCount - 1
+        signalName = this.namedSignalNear(cur.xs[n], cur.zs[n], 30)
+      }
+      if (name && ref && (!straight || signalName)) break
+      // 次はなるべく真っ直ぐで、同じ名前・番号の道路をたどる
+      const heading = headingAtEnd(cur)
+      const nexts: Edge[] = cur.next
+        .map((id) => net.allEdges[id])
+        .filter((e) => e.kind !== 'motorway' && !e.link)
+        .sort((a, b) => {
+          const score = (e: Edge) =>
+            Math.abs(angleDiff(heading, headingAtStart(e))) -
+            (name && e.name === name ? 0.5 : 0) -
+            (ref && numericRef(e.ref) === ref ? 0.5 : 0)
+          return score(a) - score(b)
+        })
+      const next = nexts[0]
+      if (!next || Math.abs(angleDiff(heading, headingAtStart(next))) > 1.2) break
+      cur = next
+    }
+    const destTag = exit.dest.split(/[;|]/)[0]?.trim() ?? ''
+    let text = destTag || (straight ? signalName : '') || cleanRoadName(name)
+    if (text.length > 9) text = text.slice(0, 9)
+    return {
+      text,
+      en: text ? englishOf(text) || undefined : undefined,
+      ref: ref || undefined,
+      national: ref ? national : undefined,
+    }
+  }
+
+  private namedSignals: { x: number; z: number; name: string }[] | null = null
+  private namedSignalNear(x: number, z: number, r: number): string {
+    if (!this.namedSignals) {
+      this.namedSignals = this.net.points
+        .filter((p) => p.kind === 'traffic_signals' && p.name)
+        .map((p) => ({ x: p.x, z: p.z, name: p.name! }))
+    }
+    let best = ''
+    let bd = r
+    for (const p of this.namedSignals) {
+      const d = Math.hypot(p.x - x, p.z - z)
+      if (d < bd) {
+        bd = d
+        best = p.name
+      }
+    }
+    return best
+  }
+
+  // ---------------------------------------------------------------
+  // 路線番号看板（国道・都道・首都高速）
+  // ---------------------------------------------------------------
+  /**
+   * 道路沿いに一定間隔で路線番号看板を立てる。
+   *   一般道（国道・都道）… 進む向きの左脇に約400mおき。重複区間（ref が「4;5」など）は
+   *                          シールドを2枚まで重ねる。都道は路線名の補助標識を下に付ける
+   *   首都高速            … 左の壁の上に約500mおき（トンネル・ランプには立てない）
+   * 候補は100mごとに置き、同じ看板が同じ向きで間隔未満の距離にあれば捨てることで、
+   * エッジが細切れでも間隔がそろう。青看板・緑看板の近く（40m以内）には立てない。
+   */
+  private buildRouteSigns(): void {
+    const net = this.net
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    // 番号や名前が欠けたエッジのために、路線名⇔番号の対応をデータ全体から作る
+    // （例: ref のない「首都高速都心環状線」→ C1、name のない ref=C1 → 都心環状線）
+    const refOfName = new Map<string, Map<string, number>>()
+    const nameOfRef = new Map<string, Map<string, number>>()
+    const tally = (m: Map<string, Map<string, number>>, k: string, v: string, len: number) => {
+      if (!k || !v) return
+      const inner = m.get(k) ?? m.set(k, new Map()).get(k)!
+      inner.set(v, (inner.get(v) ?? 0) + len)
+    }
+    for (const e of net.edges) {
+      if (e.kind !== 'motorway' || e.link) continue
+      tally(refOfName, e.name, e.ref, e.length)
+      tally(nameOfRef, e.ref, e.name, e.length)
+    }
+    const bestOf = (m: Map<string, Map<string, number>>, k: string): string => {
+      let best = ''
+      let bl = 0
+      for (const [v, len] of m.get(k) ?? []) {
+        if (len > bl) {
+          bl = len
+          best = v
+        }
+      }
+      return best
+    }
+
+    // 置いた看板の場所（同じ看板・同じ向きの間隔チェックと、看板同士の重なり回避）
+    const placed = new Map<string, { x: number; z: number; fx: number; fz: number }[]>()
+    const allPlaced = new Map<string, { x: number; z: number }[]>()
+    const nearPlaced = (x: number, z: number): boolean => {
+      const cx = Math.floor(x / 50)
+      const cz = Math.floor(z / 50)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const p of allPlaced.get(`${cx + dx},${cz + dz}`) ?? []) {
+            if (Math.hypot(p.x - x, p.z - z) < 12) return true
+          }
+        }
+      }
+      return false
+    }
+    const CELL = 400
+    const cellKey = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
+    // 既存の青看板・緑看板の近くには立てない
+    const guidePts = this.specs
+      .filter((s) => s.kind === 'blue' || s.kind === 'green' || s.kind === 'blueDest')
+      .map((s) => ({ x: s.x, z: s.z }))
+    const guideGrid = new Map<string, { x: number; z: number }[]>()
+    for (const p of guidePts) {
+      const k = cellKey(p.x, p.z)
+      ;(guideGrid.get(k) ?? guideGrid.set(k, []).get(k)!).push(p)
+    }
+    const nearGuide = (x: number, z: number): boolean => {
+      const cx = Math.floor(x / CELL)
+      const cz = Math.floor(z / CELL)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const p of guideGrid.get(`${cx + dx},${cz + dz}`) ?? []) {
+            if (Math.hypot(p.x - x, p.z - z) < 40) return true
+          }
+        }
+      }
+      return false
+    }
+
+    const tryPlace = (
+      e: Edge,
+      s: number,
+      lateral: number,
+      route: RouteSign,
+      w: number,
+      h: number,
+      centerY: number,
+      gap: number,
+    ): void => {
+      net.sample(e, s, lateral, smp)
+      const key =
+        'r|' +
+        route.shields.map((sh) => `${sh.kind}:${sh.ref}:${sh.label ?? ''}`).join('+') +
+        '|' +
+        (route.aux ?? '')
+      // 同じ看板が同じ向きで gap 未満の距離にあれば立てない
+      const list = placed.get(key) ?? []
+      for (const p of list) {
+        if (p.fx * smp.dx + p.fz * smp.dz > 0.6 && Math.hypot(p.x - smp.x, p.z - smp.z) < gap) return
+      }
+      // 別の路線の看板と重なる場所（交差点の角など）にも立てない
+      if (nearPlaced(smp.x, smp.z)) return
+      if (nearGuide(smp.x, smp.z)) return
+      list.push({ x: smp.x, z: smp.z, fx: smp.dx, fz: smp.dz })
+      placed.set(key, list)
+      const pk = `${Math.floor(smp.x / 50)},${Math.floor(smp.z / 50)}`
+      ;(allPlaced.get(pk) ?? allPlaced.set(pk, []).get(pk)!).push({ x: smp.x, z: smp.z })
+      this.routeCounts[route.shields[0].kind]++
+      this.specs.push({
+        kind: 'route',
+        x: smp.x,
+        y: smp.y + centerY,
+        z: smp.z,
+        yaw: Math.atan2(-smp.dz, smp.dx),
+        w,
+        h,
+        panels: [],
+        route,
+        span: 0,
+        key,
+      })
+    }
+
+    // 一般道（国道・都道）
+    const GROUND_GAP = 400
+    for (const e of net.groundEdges) {
+      if (e.link || e.tunnel || e.length < 30) continue
+      if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
+      const refs = e.ref
+        .split(/[;,\s]/)
+        .map((t) => t.trim())
+        .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
+      if (!refs.length) continue
+      // 重複区間は国道を上に、最大2枚まで
+      const shields: RouteShield[] = [...new Set(refs)]
+        .sort((a, b) => Number(isNational(e.name, b)) - Number(isNational(e.name, a)))
+        .slice(0, 2)
+        .map((ref) => ({ ref, kind: isNational(e.name, ref) ? 'national' : 'pref' }) as RouteShield)
+      // 都道の補助標識（路線名）。国道だけのときは付けない
+      let aux = ''
+      if (shields.some((sh) => sh.kind === 'pref')) {
+        const name = cleanRoadName(e.name)
+        if (name.length >= 2 && name.length <= 9 && !/[（(;]/.test(name)) aux = name
+      }
+      const shieldH = shields.length > 1 ? 1.9 : 1.0
+      const auxH = aux ? 0.42 : 0
+      const h = shieldH + auxH
+      const w = Math.max(1.05, aux ? Math.min(1.5, 0.3 * aux.length + 0.25) : 0)
+      const bottom = 2.15 // 板の下端の路面からの高さ
+      const route: RouteSign = { shields, aux: aux || undefined, poleDrop: bottom + h / 2 }
+      for (let s = 25; s < e.length - 15; s += 50) {
+        tryPlace(e, s, -(e.width / 2 + 0.9), route, w, h, bottom + h / 2, GROUND_GAP * 0.92)
+      }
+    }
+
+    // 首都高速
+    const MW_GAP = 500
+    for (const e of net.simEdges) {
+      if (e.link || e.tunnel || e.length < 30) continue
+      const name = e.name || bestOf(nameOfRef, e.ref)
+      let ref = e.ref || bestOf(refOfName, e.name)
+      if (!ref) {
+        const m = name.match(/(\d+)号/)
+        if (m) ref = m[1]
+      }
+      if (!ref || !/^[A-Z]?\d{0,2}$/.test(ref)) continue
+      const label = expresswayLabel(name)
+      // 名前と番号が食い違う短い区間（都心環状線なのに ref=3 など）は名前側に合わせる
+      if (label === '都環') ref = 'C1'
+      if (label === '中央') ref = 'C2'
+      const h = 1.3
+      const centerY = WALL_TOP + 0.75
+      const route: RouteSign = {
+        shields: [{ ref, kind: 'expressway', label: label || undefined }],
+        poleDrop: centerY - WALL_TOP,
+      }
+      for (let s = 40; s < e.length - 20; s += 50) {
+        tryPlace(e, s, -(e.width / 2 + 0.45), route, 1.15, h, centerY, MW_GAP * 0.92)
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------
   // 近くのものだけ作る
   // ---------------------------------------------------------------
   update(x: number, z: number): void {
@@ -365,7 +851,33 @@ export class GuideSigns {
       emissive: 0xffffff,
       emissiveIntensity: this.glow,
       roughness: 0.6,
+      // 路線番号看板はシールドの形に切り抜く（四隅は透明）
+      alphaTest: s.kind === 'route' ? 0.5 : 0,
     })
+    if (s.kind === 'route' && s.route) {
+      // 表はシールドの絵、裏は灰色の板、柱は板の後ろ
+      const boardMesh = new THREE.Group()
+      const front = new THREE.Mesh(new THREE.PlaneGeometry(s.w, s.h), mat)
+      front.rotation.y = -Math.PI / 2 // 来る車の方（-x）を向く
+      boardMesh.add(front)
+      g.add(boardMesh)
+      const back = new THREE.PlaneGeometry(s.w, s.h)
+      back.rotateY(Math.PI / 2)
+      back.translate(0.04, 0, 0)
+      const poleH = s.h / 2 + s.route.poleDrop
+      const pole = new THREE.BoxGeometry(0.09, poleH, 0.09)
+      pole.translate(0.09, s.h / 2 - poleH / 2, 0)
+      const frame = mergeGeometries([back, pole], false)
+      back.dispose()
+      pole.dispose()
+      g.add(new THREE.Mesh(frame, this.poleMat))
+      g.position.set(s.x, s.y, s.z)
+      g.rotation.set(0, s.yaw, 0)
+      g.updateMatrixWorld()
+      this.root.add(g)
+      this.live.set(s, { spec: s, mesh: g })
+      return
+    }
     // 看板（表に文字、ほかの面は灰色 = テクスチャの角の色）。
     // 緑看板は実写どおり板を1枚ずつ分けて掛ける（白い距離パネルは少し背が低い）
     const boardMesh = new THREE.Group()
@@ -424,6 +936,15 @@ export class GuideSigns {
         diag.translate(0.35, 0, z)
         parts.push(diag)
       }
+    } else if (s.kind === 'blue') {
+      // 道路脇の単柱（板は柱から道路の上へ張り出す）
+      const poleH = 4.4
+      const pole = new THREE.BoxGeometry(0.18, poleH, 0.18)
+      pole.translate(0.14, -poleH / 2 + s.h / 2 - 0.2, s.poleZ ?? 0)
+      parts.push(pole)
+      const arm = new THREE.BoxGeometry(0.12, 0.12, s.w - 0.6)
+      arm.translate(0.14, s.h / 2 - 0.25, 0)
+      parts.push(arm)
     } else if (s.kind === 'blueDest') {
       const pole = new THREE.BoxGeometry(0.14, 3.2 + s.h / 2, 0.14)
       pole.translate(0.12, -(3.2 + s.h / 2) / 2 + s.h / 2, 0)
@@ -500,21 +1021,27 @@ export class GuideSigns {
       this.textures.set(s.key, { tex, refs: 1 })
       return tex
     }
-    const pxPerM = s.kind === 'green' ? 120 : 128
+    const pxPerM = s.kind === 'green' ? 120 : s.kind === 'route' ? 256 : 128
     const W = Math.min(2048, Math.round(s.w * pxPerM))
     const H = Math.round(s.h * pxPerM)
     const c = document.createElement('canvas')
     c.width = W
     c.height = H
     const ctx = c.getContext('2d')!
-    // いちばん外（箱のほかの面が使う色）
-    ctx.fillStyle = '#5b6068'
-    ctx.fillRect(0, 0, W, H)
+    if (s.kind !== 'route') {
+      // いちばん外（箱のほかの面が使う色）。路線番号看板は四隅を透明にする
+      ctx.fillStyle = '#5b6068'
+      ctx.fillRect(0, 0, W, H)
+    }
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'center'
     let rects: PanelRect[] = [{ x0: 0, x1: W, y0: 0, y1: H }]
     if (s.kind === 'green') {
       rects = drawGreen(ctx, s.panels, W, H)
+    } else if (s.kind === 'route' && s.route) {
+      drawRouteSign(ctx, s.route, W, H)
+    } else if (s.kind === 'blue' && s.blue) {
+      drawBlue(ctx, s.blue, W, H)
     } else {
       const b = Math.max(3, H * 0.05)
       ctx.fillStyle = '#ffffff'
@@ -785,4 +1312,453 @@ function drawDownArrow(
   ctx.closePath()
   ctx.fill()
   ctx.restore()
+}
+
+/** エッジ終点での進行方向（ラジアン。終点の15m手前から終点へ） */
+function headingAtEnd(e: Edge): number {
+  const n = e.pointCount - 1
+  const i = Math.min(e.segmentAt(Math.max(0, e.length - 15)), n - 1)
+  return Math.atan2(e.zs[n] - e.zs[i], e.xs[n] - e.xs[i])
+}
+
+/** エッジ始点での進行方向（ラジアン。始点から15m先へ） */
+function headingAtStart(e: Edge): number {
+  const i = Math.min(e.segmentAt(Math.min(15, e.length)) + 1, e.pointCount - 1)
+  return Math.atan2(e.zs[i] - e.zs[0], e.xs[i] - e.xs[0])
+}
+
+/** 角度の差（-π〜π。正が右折方向） */
+function angleDiff(from: number, to: number): number {
+  let d = to - from
+  while (d > Math.PI) d -= Math.PI * 2
+  while (d < -Math.PI) d += Math.PI * 2
+  return d
+}
+
+/** 路線番号として使える数字だけを取り出す（"15"、"420" など） */
+function numericRef(ref: string): string {
+  const m = ref.split(/[;,\s]/).map((t) => t.trim()).find((t) => /^\d{1,3}$/.test(t))
+  return m ?? ''
+}
+
+/** 対象範囲内の国道の番号（それ以外は都道・県道として六角形シールド） */
+const NATIONAL_REFS = new Set(['1', '4', '6', '14', '15', '17', '20', '122', '130', '246', '254', '357'])
+function isNational(name: string, ref: string): boolean {
+  if (/国道/.test(name)) return true
+  if (/(都道|県道)/.test(name)) return false
+  return NATIONAL_REFS.has(ref)
+}
+
+/**
+ * 首都高速の路線名から、盾型シールドの上の2文字を作る。
+ * 「首都高速都心環状線」→「都環」、「首都高速中央環状線」→「中央」、
+ * 「首都高速6号向島線」→「向島」、「首都高速湾岸線」→「湾岸」
+ */
+function expresswayLabel(name: string): string {
+  const base = shortRoute(name)
+    .replace(/^\d+号/, '')
+    .split('・')[0]
+    .replace(/線$/, '')
+  if (base === '都心環状') return '都環'
+  if (base === '小松川') return '小松川'
+  return [...base].slice(0, 2).join('')
+}
+
+/** 道路名を行き先表示用に整える（「国道15号」だけの名前はシールドに任せて空に） */
+function cleanRoadName(name: string): string {
+  const cleaned = name
+    .replace(/^(国道|都道|県道|市道|区道)\d+号(線)?/, '')
+    .replace(/^(国道|都道|県道)/, '')
+    .trim()
+  return cleaned.length >= 2 ? cleaned : ''
+}
+
+/**
+ * 路線番号シールド（国道はおにぎり型、都道・県道は六角形）。
+ * 青看板の上では実写どおり、青地に白い輪郭線と白い数字で描く
+ * （矢印の上に重ねても輪郭で読み分けられる）。
+ */
+function drawShield(
+  ctx: CanvasRenderingContext2D,
+  ref: string,
+  national: boolean,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.beginPath()
+  if (national) {
+    // おにぎり型（国道標識）: 上辺が緩やかに膨らみ、左右が丸みを
+    // 持って下の丸い頂点へ収束する形。中身は数字だけ
+    const s = size
+    ctx.moveTo(0, -s * 0.5)
+    ctx.bezierCurveTo(s * 0.3, -s * 0.52, s * 0.52, -s * 0.44, s * 0.565, -s * 0.22)
+    ctx.bezierCurveTo(s * 0.585, -s * 0.02, s * 0.46, s * 0.28, s * 0.24, s * 0.46)
+    ctx.bezierCurveTo(s * 0.13, s * 0.55, s * 0.06, s * 0.58, 0, s * 0.58)
+    ctx.bezierCurveTo(-s * 0.06, s * 0.58, -s * 0.13, s * 0.55, -s * 0.24, s * 0.46)
+    ctx.bezierCurveTo(-s * 0.46, s * 0.28, -s * 0.585, -s * 0.02, -s * 0.565, -s * 0.22)
+    ctx.bezierCurveTo(-s * 0.52, -s * 0.44, -s * 0.3, -s * 0.52, 0, -s * 0.5)
+  } else {
+    // 六角形（上下が平ら、左右が張る）
+    const w = size * 0.62
+    const h = size * 0.5
+    ctx.moveTo(-w * 0.52, -h)
+    ctx.lineTo(w * 0.52, -h)
+    ctx.lineTo(w, 0)
+    ctx.lineTo(w * 0.52, h)
+    ctx.lineTo(-w * 0.52, h)
+    ctx.lineTo(-w, 0)
+  }
+  ctx.closePath()
+  ctx.fillStyle = BLUE
+  ctx.fill()
+  ctx.strokeStyle = '#ffffff'
+  // おにぎりは実物の国道標識のように白い縁取りを太めにする
+  ctx.lineWidth = Math.max(2.5, size * (national ? 0.075 : 0.055))
+  ctx.stroke()
+  ctx.fillStyle = '#ffffff'
+  // おにぎりは下が細る分、数字を少し小さくして縁取りに触れないようにする
+  const digitScale = national
+    ? ref.length >= 3
+      ? 0.44
+      : ref.length === 2
+        ? 0.58
+        : 0.66
+    : ref.length >= 3
+      ? 0.52
+      : 0.64
+  ctx.font = fontEn(size * digitScale)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  // おにぎりは下が細るので、数字は少し上寄りが視覚的な中心になる
+  ctx.fillText(ref, 0, size * (national ? -0.03 : 0.03))
+  ctx.restore()
+}
+
+/** 字間を空けて2文字を書く（「国 道」「都 環」）。ctx.font は先に設定しておく */
+function spaced2(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, gap: number): void {
+  const chars = [...text]
+  if (chars.length !== 2) {
+    ctx.fillText(text, x, y)
+    return
+  }
+  const w0 = ctx.measureText(chars[0]).width
+  const w1 = ctx.measureText(chars[1]).width
+  ctx.fillText(chars[0], x - gap / 2 - w0 / 2, y)
+  ctx.fillText(chars[1], x + gap / 2 + w1 / 2, y)
+}
+
+/** おにぎり型の輪郭（中心 x,y、大きさ size）。drawShield と同じ形 */
+function onigiriPath(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+  const s = size
+  ctx.beginPath()
+  ctx.moveTo(x, y - s * 0.5)
+  ctx.bezierCurveTo(x + s * 0.3, y - s * 0.52, x + s * 0.52, y - s * 0.44, x + s * 0.565, y - s * 0.22)
+  ctx.bezierCurveTo(x + s * 0.585, y - s * 0.02, x + s * 0.46, y + s * 0.28, x + s * 0.24, y + s * 0.46)
+  ctx.bezierCurveTo(x + s * 0.13, y + s * 0.55, x + s * 0.06, y + s * 0.58, x, y + s * 0.58)
+  ctx.bezierCurveTo(x - s * 0.06, y + s * 0.58, x - s * 0.13, y + s * 0.55, x - s * 0.24, y + s * 0.46)
+  ctx.bezierCurveTo(x - s * 0.46, y + s * 0.28, x - s * 0.585, y - s * 0.02, x - s * 0.565, y - s * 0.22)
+  ctx.bezierCurveTo(x - s * 0.52, y - s * 0.44, x - s * 0.3, y - s * 0.52, x, y - s * 0.5)
+  ctx.closePath()
+}
+
+/** 六角形の輪郭（中心 x,y、大きさ size）。drawShield と同じ形 */
+function hexagonPath(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+  const w = size * 0.62
+  const h = size * 0.5
+  ctx.beginPath()
+  ctx.moveTo(x - w * 0.52, y - h)
+  ctx.lineTo(x + w * 0.52, y - h)
+  ctx.lineTo(x + w, y)
+  ctx.lineTo(x + w * 0.52, y + h)
+  ctx.lineTo(x - w * 0.52, y + h)
+  ctx.lineTo(x - w, y)
+  ctx.closePath()
+}
+
+/** 首都高速の盾型の輪郭（中心 x,y、幅 w・高さ h。上辺は平らで角が丸く、下は丸く尖る） */
+function expresswayPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const hw = w / 2
+  const hh = h / 2
+  const r = w * 0.14
+  ctx.beginPath()
+  ctx.moveTo(x - hw + r, y - hh)
+  ctx.lineTo(x + hw - r, y - hh)
+  ctx.quadraticCurveTo(x + hw, y - hh, x + hw, y - hh + r)
+  ctx.bezierCurveTo(x + hw, y + hh * 0.25, x + hw * 0.62, y + hh * 0.82, x, y + hh)
+  ctx.bezierCurveTo(x - hw * 0.62, y + hh * 0.82, x - hw, y + hh * 0.25, x - hw, y - hh + r)
+  ctx.quadraticCurveTo(x - hw, y - hh, x - hw + r, y - hh)
+  ctx.closePath()
+}
+
+/**
+ * 路線番号看板（単独で立つ標識）。実写サンプルに寄せた描画:
+ *   国道     … おにぎり型、青地に太い白縁取り、上に「国 道」、中央に大きな数字、下に「ROUTE」
+ *   都道     … 六角形、青地に白縁取り、上に「都 道」、中央に数字、下に「東 京」。
+ *              下に路線名の補助標識（クリーム色の横長板に紺文字）
+ *   首都高速 … 緑の盾型に白縁取り、上に路線名2文字（都環など）、下に大きく路線記号（C1など）
+ * 重複区間はシールドを縦に2枚重ねる。四隅は透明（alphaTest で切り抜く）。
+ */
+function drawRouteSign(ctx: CanvasRenderingContext2D, route: RouteSign, W: number, H: number): void {
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const cx = W / 2
+  const auxH = route.aux ? H * (0.42 / (route.shields.length > 1 ? 2.32 : 1.42)) : 0
+  const shieldAreaH = H - auxH
+  const eachH = shieldAreaH / route.shields.length
+  route.shields.forEach((sh, i) => {
+    const cy = eachH * (i + 0.5)
+    if (sh.kind === 'expressway') {
+      const w = Math.min(W * 0.94, eachH * 0.88)
+      const h = eachH * 0.96
+      expresswayPath(ctx, cx, cy, w, h)
+      ctx.fillStyle = '#007a33'
+      ctx.fill()
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = h * 0.045
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      if (sh.label) {
+        ctx.font = font(h * ([...sh.label].length >= 3 ? 0.2 : 0.26))
+        spaced2(ctx, sh.label, cx, cy - h * 0.27, h * 0.22)
+      }
+      const px = h * (sh.ref.length >= 2 ? 0.44 : 0.5)
+      ctx.font = fontEn(px)
+      const tw = ctx.measureText(sh.ref).width
+      textAt(ctx, sh.ref, cx, cy + h * (sh.label ? 0.17 : 0), Math.min(1, (w * 0.78) / Math.max(1, tw)), 1)
+      return
+    }
+    const size = Math.min(eachH * 0.94, W * 0.76)
+    if (sh.kind === 'national') onigiriPath(ctx, cx, cy - size * 0.04, size)
+    else hexagonPath(ctx, cx, cy, size)
+    ctx.fillStyle = '#0a5fc0'
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = size * 0.055
+    ctx.stroke()
+    ctx.fillStyle = '#ffffff'
+    ctx.font = font(size * 0.17)
+    spaced2(ctx, sh.kind === 'national' ? '国道' : '都道', cx, cy - size * 0.31, size * 0.3)
+    const px = size * (sh.ref.length >= 3 ? 0.38 : sh.ref.length === 2 ? 0.46 : 0.52)
+    ctx.font = fontEn(px)
+    const tw = ctx.measureText(sh.ref).width
+    textAt(ctx, sh.ref, cx, cy + size * 0.02, Math.min(1, (size * 0.92) / Math.max(1, tw)), 1)
+    if (sh.kind === 'national') {
+      ctx.font = fontEn(size * 0.105)
+      // 「ROUTE」は字間を空ける（下が細るので小さめに）
+      const word = 'ROUTE'
+      const widths = [...word].map((c) => ctx.measureText(c).width)
+      const gap = size * 0.03
+      const total = widths.reduce((a, v) => a + v, 0) + gap * (word.length - 1)
+      let x = cx - total / 2
+      ctx.textAlign = 'left'
+      ;[...word].forEach((c, j) => {
+        ctx.fillText(c, x, cy + size * 0.30)
+        x += widths[j] + gap
+      })
+      ctx.textAlign = 'center'
+    } else {
+      ctx.font = font(size * 0.16)
+      spaced2(ctx, '東京', cx, cy + size * 0.33, size * 0.3)
+    }
+  })
+  if (route.aux) {
+    // 路線名の補助標識（クリーム色の横長板に紺文字、細い枠）
+    const y0 = shieldAreaH + auxH * 0.08
+    const hh = auxH * 0.84
+    const x0 = W * 0.03
+    const ww = W * 0.94
+    ctx.fillStyle = '#f2e3b8'
+    ctx.fillRect(x0, y0, ww, hh)
+    ctx.strokeStyle = '#3a3f46'
+    ctx.lineWidth = Math.max(2, hh * 0.045)
+    ctx.strokeRect(x0, y0, ww, hh)
+    ctx.fillStyle = '#1c2f6e'
+    let px = hh * 0.62
+    ctx.font = font(px)
+    while (ctx.measureText(route.aux).width > ww * 0.9 && px > 10) {
+      px -= 2
+      ctx.font = font(px)
+    }
+    ctx.fillText(route.aux, cx, y0 + hh / 2 + px * 0.02)
+  }
+}
+
+/**
+ * 青看板の行き先文字。実写のように字間を空けて配置する
+ * （「札 幌」「丸子橋 勝田橋」）。短い地名ほど字間を広げ、
+ * 入りきらなければ字間→文字の順に詰める。
+ */
+function drawDestText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxW: number,
+  px0: number,
+): number {
+  const chars = [...text]
+  let px = px0
+  for (;;) {
+    ctx.font = font(px)
+    const widths = chars.map((c) => ctx.measureText(c).width)
+    const natural = widths.reduce((a, w) => a + w, 0)
+    // 字間: 2文字は広く、3〜4文字は中くらい、5文字以上は少しだけ
+    const gapRatio = chars.length <= 2 ? 0.55 : chars.length <= 4 ? 0.28 : 0.1
+    let gap = px * gapRatio
+    const total = natural + gap * (chars.length - 1)
+    if (total > maxW && natural <= maxW) {
+      gap = chars.length > 1 ? (maxW - natural) / (chars.length - 1) : 0
+    } else if (natural > maxW) {
+      if (px > 12) {
+        px -= 2
+        continue
+      }
+      gap = 0
+    }
+    const scaleX = Math.min(1, maxW / Math.max(1, natural + gap * (chars.length - 1)))
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(scaleX, 1)
+    let cx = -(natural + gap * (chars.length - 1)) / 2
+    ctx.textAlign = 'left'
+    chars.forEach((c, i) => {
+      ctx.fillText(c, cx, 0)
+      cx += widths[i] + gap
+    })
+    ctx.restore()
+    ctx.textAlign = 'center'
+    return px
+  }
+}
+
+/**
+ * 青看板（一般道路の案内標識）。実写サンプル
+ * （函館駅／函館山279／札幌5、丸子橋・勝田橋45／市ヶ尾12／東神奈川12）に
+ * 寄せたレイアウト:
+ *   - 濃い青地に白い細枠線。直進地名は上段中央に大きく、英語はその下に小さく
+ *   - 左折地名は左中段、右折地名は右中段、それぞれ英語を下に
+ *   - 太い白い十字矢印が板の下半分を占める（直進は中央で上向きに大きく、
+ *     左右は下段で横に伸びる）
+ *   - 路線番号シールドは矢印の上に重なる（左右は横矢印の上、
+ *     直進は縦矢印の途中）
+ *   - 走っている道路の名前は、横矢印の中央に重なる横長帯
+ *     （青地に白枠・白文字、両端が尖った形）に出す
+ */
+function drawBlue(ctx: CanvasRenderingContext2D, blue: BlueSign, W: number, H: number): void {
+  ctx.fillStyle = BLUE
+  ctx.fillRect(0, 0, W, H)
+  // 白い細枠線
+  const ins = H * 0.022
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = Math.max(2, H * 0.008)
+  ctx.strokeRect(ins, ins, W - ins * 2, H - ins * 2)
+  ctx.fillStyle = '#ffffff'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const cx = W / 2
+
+  const enFont = (px: number) =>
+    `${px}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif`
+  const drawEn = (en: string, x: number, y: number, maxW: number): void => {
+    if (!en) return
+    const px = H * 0.07
+    ctx.font = enFont(px)
+    const w = ctx.measureText(en).width
+    textAt(ctx, en, x, y, Math.min(1, maxW / Math.max(1, w)), 1)
+  }
+
+  // 十字矢印（文字の下に敷く。シールドと道路名帯はこの上に重ねる）
+  const yArrowH = H * 0.79 // 横矢印の中心
+  const shaftH = H * 0.064 // 横矢印の軸の太さ
+  const shaftW = W * 0.042 // 縦矢印の軸の太さ
+  ctx.fillStyle = '#ffffff'
+  if (blue.left || blue.right) {
+    const x0 = blue.left ? W * 0.105 : cx - shaftW / 2
+    const x1 = blue.right ? W * 0.895 : cx + shaftW / 2
+    ctx.fillRect(x0, yArrowH - shaftH / 2, x1 - x0, shaftH)
+    const head = (x: number, dir: 1 | -1) => {
+      ctx.beginPath()
+      ctx.moveTo(x, yArrowH)
+      ctx.lineTo(x - dir * W * 0.05, yArrowH - H * 0.085)
+      ctx.lineTo(x - dir * W * 0.05, yArrowH + H * 0.085)
+      ctx.closePath()
+      ctx.fill()
+    }
+    if (blue.left) head(W * 0.09, -1)
+    if (blue.right) head(W * 0.91, 1)
+  }
+  if (blue.straight) {
+    const yTip = H * 0.37
+    const yHeadBase = H * 0.475
+    const yBot = H * 0.865
+    ctx.beginPath()
+    ctx.moveTo(cx, yTip)
+    ctx.lineTo(cx + W * 0.042, yHeadBase)
+    ctx.lineTo(cx + shaftW / 2, yHeadBase)
+    ctx.lineTo(cx + shaftW / 2, yBot)
+    ctx.lineTo(cx - shaftW / 2, yBot)
+    ctx.lineTo(cx - shaftW / 2, yHeadBase)
+    ctx.lineTo(cx - W * 0.042, yHeadBase)
+    ctx.closePath()
+    ctx.fill()
+  }
+
+  // 行き先（直進は上段中央、左折・右折は中段の左右）
+  if (blue.straight?.text) {
+    drawDestText(ctx, blue.straight.text, cx, H * 0.14, W * 0.78, H * 0.145)
+    drawEn(blue.straight.en ?? '', cx, H * 0.255, W * 0.68)
+  }
+  const xLeft = W * 0.25
+  const xRight = W * 0.75
+  if (blue.left?.text) {
+    drawDestText(ctx, blue.left.text, xLeft, H * 0.475, W * 0.34, H * 0.128)
+    drawEn(blue.left.en ?? '', xLeft, H * 0.57, W * 0.34)
+  }
+  if (blue.right?.text) {
+    drawDestText(ctx, blue.right.text, xRight, H * 0.475, W * 0.34, H * 0.128)
+    drawEn(blue.right.en ?? '', xRight, H * 0.57, W * 0.34)
+  }
+
+  // 路線番号シールド（矢印の上に重ねる）
+  const shieldSize = H * 0.19
+  if (blue.left?.ref) drawShield(ctx, blue.left.ref, !!blue.left.national, W * 0.26, yArrowH, shieldSize)
+  if (blue.right?.ref) drawShield(ctx, blue.right.ref, !!blue.right.national, W * 0.74, yArrowH, shieldSize)
+  const straightRef = blue.straight?.ref ?? blue.roadRef
+  const straightNational = blue.straight?.ref ? !!blue.straight.national : !!blue.roadNational
+  if (blue.straight && straightRef) {
+    drawShield(ctx, straightRef, straightNational, cx, H * 0.605, shieldSize * 0.92)
+  }
+
+  // 道路名の帯（横矢印の中央に重なる、両端が尖った横長帯）
+  if (blue.roadName && (blue.left || blue.right)) {
+    const bandH = H * 0.13
+    let px = H * 0.088
+    ctx.font = font(px)
+    while (ctx.measureText(blue.roadName).width > W * 0.22 && px > 10) {
+      px -= 2
+      ctx.font = font(px)
+    }
+    const tw = ctx.measureText(blue.roadName).width
+    const bandW = tw + H * 0.13
+    const tip = H * 0.045
+    ctx.beginPath()
+    ctx.moveTo(cx - bandW / 2, yArrowH)
+    ctx.lineTo(cx - bandW / 2 + tip, yArrowH - bandH / 2)
+    ctx.lineTo(cx + bandW / 2 - tip, yArrowH - bandH / 2)
+    ctx.lineTo(cx + bandW / 2, yArrowH)
+    ctx.lineTo(cx + bandW / 2 - tip, yArrowH + bandH / 2)
+    ctx.lineTo(cx - bandW / 2 + tip, yArrowH + bandH / 2)
+    ctx.closePath()
+    ctx.fillStyle = BLUE
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = Math.max(2.5, H * 0.012)
+    ctx.stroke()
+    ctx.fillStyle = '#ffffff'
+    ctx.font = font(px)
+    ctx.fillText(blue.roadName, cx, yArrowH + px * 0.02)
+  }
 }

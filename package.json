@@ -26,7 +26,9 @@
     "data:landuse": "python3 tools/osm/extract_landuse.py apps/client/public/data/landuse/landuse.json",
     "data:shops": "python3 tools/osm/extract_shops.py apps/client/public/data/shops/shops.json && npm run data:shop-fronts",
     "data:shop-fronts": "node tools/plateau/shop-fronts.ts apps/client/public/data/shops/shops.json apps/client/public/data/bldg apps/client/public/data/road/network.json apps/client/public/data/shops/fronts.json",
-    "data:building-types": "python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json"
+    "data:building-types": "python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json",
+    "data:building-names": "python3 tools/osm/extract_building_names.py apps/client/public/data/buildings/building-names.json && npm run data:building-signs",
+    "data:building-signs": "node tools/plateau/building-signs.ts apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/road/network.json apps/client/public/data/shops/shops.json apps/client/public/data/buildings/signs.json"
   },
   "engines": {
     "node": ">=22.18"

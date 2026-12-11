@@ -46,6 +46,7 @@ import { GaugeModel } from './gauges.ts'
 import { Input } from './input/Input.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
+import { BuildingSigns } from './world/BuildingSigns.ts'
 import { Props } from './world/Props.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
@@ -262,6 +263,7 @@ export class Game {
   private roads!: RoadBuilder
   private props!: Props
   private shops: Shops | null = null
+  private buildingSigns: BuildingSigns | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
@@ -426,6 +428,13 @@ export class Game {
       if (shops) {
         this.shops = shops
         this.scene.add(shops.group)
+      }
+    })
+    // 名前付き建物の看板（読み込みを待たずに始める）
+    void BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain).then((signs) => {
+      if (signs) {
+        this.buildingSigns = signs
+        this.scene.add(signs.group)
       }
     })
     this.setLoading('environment', 1)
@@ -1190,6 +1199,7 @@ export class Game {
       this.regSigns.update(p.x, p.z, Math.min(900, this.quality.roadRadius))
       this.props.update(p.x, p.z, Math.min(1400, this.quality.roadRadius))
       this.shops?.update(p.x, p.z, this.quality.roadRadius)
+      this.buildingSigns?.update(p.x, p.z, this.quality.roadRadius)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)

@@ -24,6 +24,7 @@ import {
   type Plate,
 } from '@shutoko/shared'
 import { QUALITY, sanitizeQuality, type QualityChoice, type QualityPreset } from './quality.ts'
+import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp } from '../platform.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
@@ -122,6 +123,12 @@ export interface Settings {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
   carOptions: CarOptions
   showStats: boolean
+  /** アナログメーター（二眼メーター）を表示するか */
+  gaugeVisible: boolean
+  /** アナログメーターのデザイン（gaugeDesigns.ts の id） */
+  gaugeDesign: string
+  /** アナログメーターの不透明度（0.15〜1。1 で従来どおり不透明） */
+  gaugeOpacity: number
   /** オフライン時の時刻（0〜24） */
   offlineHour: number
   /** オフライン時の1日の長さ（分）。0 で時刻を止める */
@@ -172,6 +179,9 @@ function load(): Settings {
     // ブレーキキャリパーの色は初めて起動したときにランダムに決める
     carOptions: { ...DEFAULT_CAR_OPTIONS, caliper: randomCaliperColor() },
     showStats: true,
+    gaugeVisible: true,
+    gaugeDesign: GAUGE_DESIGNS[0].id,
+    gaugeOpacity: 1,
     offlineHour: 17,
     offlineDayMinutes: 20,
     minimapRange: 400,
@@ -191,6 +201,12 @@ function load(): Settings {
       return {
         ...base,
         ...rest,
+        gaugeVisible: saved.gaugeVisible !== false,
+        gaugeDesign: sanitizeGaugeDesignId(saved.gaugeDesign),
+        gaugeOpacity:
+          typeof saved.gaugeOpacity === 'number' && Number.isFinite(saved.gaugeOpacity)
+            ? Math.min(1, Math.max(0.15, saved.gaugeOpacity))
+            : base.gaugeOpacity,
         alwaysDay: saved.alwaysDay === true,
         alwaysClear: saved.alwaysClear === true,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,

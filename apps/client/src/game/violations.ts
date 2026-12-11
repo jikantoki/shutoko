@@ -43,6 +43,29 @@ function load(): ViolationStore {
 
 export const violationStore = reactive<ViolationStore>(load())
 
+/** チャット風表示の1行（違反・事故が起きたときに左下へ出し、30秒で消える） */
+export interface ViolationFeedEntry {
+  id: number
+  text: string
+  accident: boolean
+}
+
+export const violationFeed = reactive<ViolationFeedEntry[]>([])
+let feedSeq = 0
+const FEED_MAX = 8
+const FEED_MS = 30_000
+
+function pushFeed(kind: string, road: string, accident: boolean): void {
+  const id = ++feedSeq
+  const text = road ? `${kind}（${road}）` : kind
+  violationFeed.push({ id, text, accident })
+  if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
+  setTimeout(() => {
+    const i = violationFeed.findIndex((e) => e.id === id)
+    if (i >= 0) violationFeed.splice(i, 1)
+  }, FEED_MS)
+}
+
 function save(): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(violationStore))
@@ -57,6 +80,7 @@ export function recordViolation(kind: string, road = ''): void {
   violationStore.history.unshift({ kind, at: Date.now(), road })
   trim()
   save()
+  pushFeed(kind, road, false)
 }
 
 /** 交通事故（車どうしの衝突）を1件記録する。kind は「交通事故（追突）」など */
@@ -66,6 +90,7 @@ export function recordAccident(kind: string, road = ''): void {
   violationStore.history.unshift({ kind, at: Date.now(), road, accident: true })
   trim()
   save()
+  pushFeed(kind, road, true)
 }
 
 function trim(): void {

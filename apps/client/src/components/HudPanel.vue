@@ -1,14 +1,60 @@
 <script setup lang="ts">
 /** 速度・制限速度・道路名・風・違反回数と、性能の数字（fps など）を表示する */
+import { computed, ref, type Component } from 'vue'
 import { hud, settings } from '../game/state.ts'
+import { GAUGE_DESIGNS, cycleGaugeDesignId } from '../game/gaugeDesigns.ts'
 import GaugeCluster from './GaugeCluster.vue'
+import GaugeTriple from './GaugeTriple.vue'
+import GaugeBikeLcd from './GaugeBikeLcd.vue'
+import GaugeSport from './GaugeSport.vue'
+import ViolationDialog from './ViolationDialog.vue'
+import { violationFeed } from '../game/violations.ts'
+
+/** 自己違反歴ダイアログを開いているか */
+const showViolations = ref(false)
+
+/**
+ * メーターデザインの id → コンポーネント。
+ * 新しいデザインを足すときは gaugeDesigns.ts の一覧とここに1件ずつ追加する。
+ */
+const GAUGE_COMPONENTS: Record<string, Component> = {
+  kei: GaugeCluster,
+  triple: GaugeTriple,
+  'bike-lcd': GaugeBikeLcd,
+  sport: GaugeSport,
+}
+const gaugeComponent = computed(() => GAUGE_COMPONENTS[settings.gaugeDesign] ?? GaugeCluster)
+const gaugeDesignName = computed(
+  () => GAUGE_DESIGNS.find((d) => d.id === settings.gaugeDesign)?.name ?? GAUGE_DESIGNS[0].name,
+)
+/** デザインが1種類だけのときは左右ボタンを無効にする */
+const gaugeSwitchable = GAUGE_DESIGNS.length > 1
+function cycleGauge(dir: 1 | -1): void {
+  settings.gaugeDesign = cycleGaugeDesignId(settings.gaugeDesign, dir)
+}
 
 const modeLabel = { online: 'オンライン', offline: 'オフライン（1人）', connecting: '接続中…' }
 const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネット' }
 </script>
 
 <template>
-  <div class="speed" :class="{ over: hud.overSpeed }">
+  <!--
+    左下は下から、従来表示パネル・自己違反歴ボタン・違反チャットの順に積む。
+    違反チャットは違反・事故のたびに1行増え、30秒で消える（violations.ts）。
+  -->
+  <div class="left-stack">
+    <div v-if="violationFeed.length" class="violation-feed" aria-live="polite">
+      <div
+        v-for="e in violationFeed"
+        :key="e.id"
+        class="violation-line"
+        :class="{ accident: e.accident }"
+      >
+        <span v-if="e.accident" class="violation-tag">事故</span>{{ e.text }}
+      </div>
+    </div>
+    <button type="button" class="violations-button" @click="showViolations = true">自己違反歴</button>
+    <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
     <div class="kmh">
       <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span><span class="rpm">{{ hud.rpm.toLocaleString() }} rpm</span>
@@ -19,9 +65,65 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       <span v-else-if="hud.violationText" class="warn">{{ hud.violationText }}</span>
       <span class="viol">違反 {{ hud.violations }} 件<template v-if="hud.accidents"> / 事故 {{ hud.accidents }} 件</template></span>
     </div>
+    </div>
   </div>
-  <!-- 二眼メーターは画面中央下。左下の従来表示とは別に出す -->
-  <GaugeCluster class="gauge-wrap" />
+  <ViolationDialog v-if="showViolations" @close="showViolations = false" />
+  <!--
+    二眼メーターは画面中央下。左下の従来表示とは別に出す。
+    表示・非表示の切替ボタンはメーターの上（非表示時も残る）、
+    デザイン切替の左右ボタンはメーターの左右に置く。
+    透明度スライダーは表示・非表示ボタンの隣に置き、調整結果がその場で見えるようにする
+    （メーター非表示時はスライダーも隠し、表示ボタンだけ残す）。
+    表示領域に余裕がない画面ではボタンごと出さない。
+  -->
+  <div class="gauge-area">
+    <div class="gauge-bar">
+      <span v-if="settings.gaugeVisible && gaugeSwitchable" class="gauge-name">{{ gaugeDesignName }}</span>
+      <label v-if="settings.gaugeVisible" class="gauge-opacity">
+        透明度
+        <input
+          v-model.number="settings.gaugeOpacity"
+          type="range"
+          min="0.15"
+          max="1"
+          step="0.05"
+          aria-label="メーターの透明度"
+        />
+        <span>{{ Math.round(settings.gaugeOpacity * 100) }}%</span>
+      </label>
+      <button
+        type="button"
+        class="gauge-toggle"
+        :aria-pressed="settings.gaugeVisible"
+        @click="settings.gaugeVisible = !settings.gaugeVisible"
+      >
+        {{ settings.gaugeVisible ? 'メーターを隠す' : 'メーターを表示' }}
+      </button>
+    </div>
+    <div v-if="settings.gaugeVisible" class="gauge-row">
+      <button
+        type="button"
+        class="gauge-nav"
+        :disabled="!gaugeSwitchable"
+        :title="gaugeSwitchable ? '前のメーター' : 'メーターは1種類だけです'"
+        aria-label="前のメーター"
+        @click="cycleGauge(-1)"
+      >
+        ◀
+      </button>
+      <component :is="gaugeComponent" class="gauge-wrap" :style="{ opacity: settings.gaugeOpacity }" />
+      <button
+        type="button"
+        class="gauge-nav"
+        :disabled="!gaugeSwitchable"
+        :title="gaugeSwitchable ? '次のメーター' : 'メーターは1種類だけです'"
+        aria-label="次のメーター"
+        @click="cycleGauge(1)"
+      >
+        ▶
+      </button>
+    </div>
+  </div>
   <div v-if="settings.showStats" class="stats">
     <div>{{ hud.fps }} fps（{{ hud.frameMs.toFixed(1) }}ms）</div>
     <div>CPU {{ hud.cpuMs.toFixed(1) }}ms / 描画 {{ hud.renderMs.toFixed(1) }}ms / 解像度 ×{{ hud.pixelRatio.toFixed(2) }}</div>
@@ -34,10 +136,79 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 </template>
 
 <style scoped>
-.speed {
+.left-stack {
   position: absolute;
   left: max(16px, env(safe-area-inset-left));
   bottom: max(16px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(520px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.violation-feed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.violation-line {
+  background: rgba(8, 10, 18, 0.62);
+  color: #ffd9a8;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  padding: 5px 10px;
+  border-radius: 4px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  animation: violation-line-life 30s linear forwards;
+}
+.violation-line.accident {
+  color: #ffb3a8;
+}
+.violation-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #d8342c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+/* 30秒保持して、最後にフェードアウトする（削除は violations.ts のタイマー） */
+@keyframes violation-line-life {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  2% {
+    opacity: 1;
+    transform: none;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.violations-button {
+  pointer-events: auto;
+  font-size: 12px;
+  color: #e8ecf5;
+  background: rgba(8, 10, 18, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+.violations-button:hover {
+  background: rgba(40, 48, 72, 0.75);
+}
+.speed {
   background: rgba(8, 10, 18, 0.55);
   border-radius: 12px;
   padding: 10px 16px;
@@ -124,18 +295,92 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
  * 縦に余裕がない画面では高さ側でも頭打ちにしてはみ出させない。
  * タッチボタンは左右下隅にあり、中央のメーターとは重ならない。
  */
-.gauge-wrap {
+.gauge-area {
   display: none;
 }
 @media (min-width: 900px) and (min-height: 600px) {
-  .gauge-wrap {
-    display: block;
+  .gauge-area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
     position: absolute;
     left: 50%;
     bottom: max(16px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    width: min(39.0625vw, 77vh, calc(100vw - 32px));
     pointer-events: none;
+  }
+  .gauge-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-end;
+  }
+  .gauge-name {
+    font-size: 12px;
+    color: #aab3c8;
+    background: rgba(8, 10, 18, 0.55);
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+  .gauge-toggle {
+    pointer-events: auto;
+    font-size: 12px;
+    color: #e8ecf5;
+    background: rgba(8, 10, 18, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+    padding: 5px 12px;
+    cursor: pointer;
+  }
+  .gauge-toggle:hover {
+    background: rgba(40, 48, 72, 0.75);
+  }
+  .gauge-opacity {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: #e8ecf5;
+    background: rgba(8, 10, 18, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .gauge-opacity input {
+    width: 110px;
+    accent-color: #ff7a1a;
+    cursor: pointer;
+  }
+  .gauge-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .gauge-wrap {
+    width: min(39.0625vw, 77vh, calc(100vw - 160px));
+    pointer-events: none;
+  }
+  .gauge-nav {
+    pointer-events: auto;
+    flex: none;
+    width: 44px;
+    height: 64px;
+    font-size: 18px;
+    color: #e8ecf5;
+    background: rgba(8, 10, 18, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 12px;
+    cursor: pointer;
+  }
+  .gauge-nav:hover:not(:disabled) {
+    background: rgba(40, 48, 72, 0.75);
+  }
+  .gauge-nav:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
 }
 .stats {
