@@ -48,6 +48,8 @@ interface TypeMeshes {
   geo: CarGeometry
   body: THREE.InstancedMesh
   wheels: THREE.InstancedMesh
+  /** 後輪（リアドラムの車種は奥の面がドラム） */
+  rearWheels: THREE.InstancedMesh
   glass: THREE.InstancedMesh
   /** 後ろのガラス（スモークの車は暗く） */
   rearGlass: THREE.InstancedMesh
@@ -60,6 +62,7 @@ interface TypeMeshes {
   fogCount: number
   /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
   wheelCount: number
+  rearWheelCount: number
   /** 今フレームの車の広がり（boundingSphere 用） */
   minX: number
   maxX: number
@@ -183,12 +186,13 @@ export class TrafficRenderer {
       bodyGeo.setAttribute('instanceCaliper', caliper)
       const body = new THREE.InstancedMesh(bodyGeo, bodyMat, CAPACITY)
       const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, CAPACITY * geo.wheelCenters.length)
+      const rearWheels = new THREE.InstancedMesh(geo.rearWheel, wheelMat, CAPACITY * geo.wheelCenters.length)
       const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
       const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
       const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, CAPACITY)
       const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
-      for (const m of [body, wheels, glass, lights, rearGlass, heads, fog]) {
+      for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
         // 更新する（車種ごとに視錐台・影カメラで切れる）
@@ -197,19 +201,21 @@ export class TrafficRenderer {
       }
       body.setColorAt(0, new THREE.Color())
       wheels.setColorAt(0, new THREE.Color())
+      rearWheels.setColorAt(0, new THREE.Color())
       lights.setColorAt(0, new THREE.Color())
       rearGlass.setColorAt(0, new THREE.Color())
       heads.setColorAt(0, new THREE.Color())
       fog.setColorAt(0, new THREE.Color())
-      body.count = wheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
+      body.count = wheels.count = rearWheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
       body.castShadow = true
       glass.renderOrder = 2
       rearGlass.renderOrder = 2
-      this.root.add(body, wheels, glass, rearGlass, lights, heads, fog)
+      this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog)
       this.meshes.push({
         geo,
         body,
         wheels,
+        rearWheels,
         glass,
         rearGlass,
         lights,
@@ -218,6 +224,7 @@ export class TrafficRenderer {
         count: 0,
         fogCount: 0,
         wheelCount: 0,
+        rearWheelCount: 0,
         minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0,
         rearPlate: new THREE.Matrix4()
           .makeTranslation(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
@@ -255,7 +262,7 @@ export class TrafficRenderer {
   /** 低画質ではホイールの描画とタイヤの回転を省略する */
   setWheelsEnabled(on: boolean): void {
     this.wheelsEnabled = on
-    for (const m of this.meshes) m.wheels.material = on ? this.wheelMat : createSimpleWheelMaterial()
+    for (const m of this.meshes) m.wheels.material = m.rearWheels.material = on ? this.wheelMat : createSimpleWheelMaterial()
   }
 
   /** 夜はライトを明るく、昼は控えめに */
@@ -376,7 +383,7 @@ export class TrafficRenderer {
     this.lastUpdate = now
     if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
     for (const m of this.meshes) {
-      m.count = m.fogCount = m.wheelCount = 0
+      m.count = m.fogCount = m.wheelCount = m.rearWheelCount = 0
       m.minX = m.minY = m.minZ = Infinity
       m.maxX = m.maxY = m.maxZ = -Infinity
     }
@@ -514,12 +521,16 @@ export class TrafficRenderer {
         // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
         const wheelTint =
           opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
+        const frontX = Math.max(...tm.geo.wheelCenters.map((c) => c.x))
         for (const c of tm.geo.wheelCenters) {
-          const idx = tm.wheelCount++
+          // 後輪は rearWheels（リアドラムの車種は奥の面がドラム）
+          const rear = c.x < frontX - 0.1
+          const mesh = rear ? tm.rearWheels : tm.wheels
+          const idx = rear ? tm.rearWheelCount++ : tm.wheelCount++
           this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
           this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
-          tm.wheels.setMatrixAt(idx, this.wm)
-          tm.wheels.setColorAt(idx, wheelTint)
+          mesh.setMatrixAt(idx, this.wm)
+          mesh.setColorAt(idx, wheelTint)
         }
       }
       tm.rearGlass.setMatrixAt(k, this.m)
@@ -581,10 +592,12 @@ export class TrafficRenderer {
     for (const m of this.meshes) {
       m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
       m.wheels.count = m.wheelCount
+      m.rearWheels.count = m.rearWheelCount
       m.fog.count = m.fogCount
       // 台数0の部品は描画命令ごと省く。ヘッドライト・フォグは昼も消す
       m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.count > 0
       m.wheels.visible = m.wheelCount > 0
+      m.rearWheels.visible = m.rearWheelCount > 0
       m.heads.visible = this.lightsOn && m.count > 0
       m.fog.visible = this.lightsOn && m.fogCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
@@ -593,13 +606,13 @@ export class TrafficRenderer {
         const cy = (m.minY + m.maxY) / 2 + 1
         const cz = (m.minZ + m.maxZ) / 2
         const radius = Math.hypot(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ) / 2 + 8
-        for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+        for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
           im.boundingSphere?.center.set(cx, cy, cz)
           if (im.boundingSphere) im.boundingSphere.radius = radius
         }
       }
       ;(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute).needsUpdate = true
-      for (const im of [m.body, m.wheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+      for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
         im.instanceMatrix.needsUpdate = true
         if (im.instanceColor) im.instanceColor.needsUpdate = true
       }

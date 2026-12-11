@@ -13,7 +13,7 @@ import {
   type WheelColor,
   type WheelMaterial,
 } from '@shutoko/shared'
-import { PLAYER_CARS } from '../game/vehicles/CarFactory.ts'
+import { PLAYER_CARS, REAR_DRUM_MODELS } from '../game/vehicles/CarFactory.ts'
 import CarPreview from './CarPreview.vue'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
@@ -193,7 +193,7 @@ function save() {
         <input v-model="settings.carOptions.caliper" type="color" />
       </label>
     </div>
-    <div v-if="settings.carOptions.wheelMaterial !== 'steel'" class="note">ホイールのすき間から見えるブレーキの部品です。</div>
+    <div v-if="settings.carOptions.wheelMaterial !== 'steel'" class="note">ホイールのすき間から見えるブレーキの部品です。<span v-if="REAR_DRUM_MODELS.has(settings.carModel)">この車種はリアがドラムブレーキなので、キャリパーはフロントだけに付きます。</span></div>
 
     <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />

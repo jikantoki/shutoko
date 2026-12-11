@@ -728,8 +728,12 @@ export interface CarGeometry {
   reverse: THREE.BufferGeometry
   /** ボディ・車内（不透明） */
   body: THREE.BufferGeometry
-  /** タイヤとホイール1輪分（中心が原点。回転させるため1輪ずつ置く） */
+  /** タイヤとホイール1輪分（中心が原点。回転させるため1輪ずつ置く。前輪用。奥の面はブレーキディスク） */
   wheel: THREE.BufferGeometry
+  /** 後輪用（リアドラムの車種は奥の面がドラム、それ以外は前輪と同じディスク） */
+  rearWheel: THREE.BufferGeometry
+  /** リアブレーキがドラム式（リアにキャリパーがなく、奥の面はドラム） */
+  rearDrum: boolean
   /** 各タイヤの中心位置（x = 前後、z = 左右） */
   wheelCenters: { x: number; z: number }[]
   /** タイヤの半径（回転速度の計算用） */
@@ -906,6 +910,14 @@ export function buildCarModel(name: ModelName): CarGeometry {
  * 色の赤がマイナスのときはキャリパーを描かない（鉄チンホイールの車）
  */
 export const CALIPER_MARK = new THREE.Color(0.123, 0.456, 0.789)
+/**
+ * リアブレーキがドラム式の車種（軽系全車種・コンパクトカー・タクシー）。
+ * リアにキャリパーを付けず、後輪の奥の面はディスクではなくドラムを描く。フロントは通常どおり
+ */
+export const REAR_DRUM_MODELS: ReadonlySet<ModelName> = new Set<ModelName>([
+  'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic',
+  'compact-car', 'taxi',
+])
 /** ホイールの面からブレーキディスクの面までの奥行き（タイヤの幅に対する割合）。キャリパーはこの間に置く */
 const WHEEL_RECESS = 0.27
 
@@ -926,7 +938,10 @@ function caliperGeometry(g: CarGeometry): THREE.BufferGeometry {
   const a0 = ac - 0.47
   const a1 = ac + 0.47
   const list: THREE.BufferGeometry[] = []
+  const frontX = Math.max(...g.wheelCenters.map((c) => c.x))
   for (const c of g.wheelCenters) {
+    // リアドラムの車種は後輪にキャリパーを付けない（前輪だけ）
+    if (g.rearDrum && c.x < frontX - 0.1) continue
     const side = c.z >= 0 ? 1 : -1 // バイク（z = 0）は右側だけ
     const shape = new THREE.Shape()
     shape.absarc(0, 0, r2, a0, a1, false)
@@ -3877,6 +3892,8 @@ function createCar(name: ModelName): CarGeometry {
     reverse: reverseGeo,
     body,
     wheel: buildWheel(p.wheelR, offroad ? 0.3 : 0.26),
+    rearWheel: buildWheel(p.wheelR, offroad ? 0.3 : 0.26, REAR_DRUM_MODELS.has(name)),
+    rearDrum: REAR_DRUM_MODELS.has(name),
     wheelWidth: offroad ? 0.3 : 0.26,
     wheelCenters: p.wheels.flatMap((wx) =>
       [-1, 1].map((side) => ({ x: (wx - L / 2) * XS, z: side * (W / 2 - (offroad ? 0.15 : 0.11)) })),
@@ -4003,6 +4020,8 @@ function createBike(): CarGeometry {
     reverse: emptyGeometry(),
     body,
     wheel: buildWheel(R, 0.13),
+    rearWheel: buildWheel(R, 0.13),
+    rearDrum: false,
     wheelWidth: 0.13,
     wheelCenters: [{ x: X(0.36), z: 0 }, { x: X(1.78), z: 0 }],
     wheelRadius: R,
@@ -4304,10 +4323,11 @@ export function createLightsMaterial(): THREE.MeshBasicMaterial {
 
 /**
  * タイヤとホイールのテクスチャ（横から見た絵）。扁平率でホイールの大きさが変わり、素材（鉄チン/アルミ）とアルミの色で描き分ける。
- * 横に2枚並べる:
- * - 左半分 = ホイールの面（タイヤ・リム・スポーク）。スポークのすき間（鉄チンは穴）は透明で、奥が見える
- * - 右半分 = 奥の面（ブレーキディスクと、リムの中の暗がり）。ホイールの面より少し奥に置く
- * すき間から、奥のディスクと、その手前に置いたブレーキキャリパー（ボディの一部。回らない）が見える
+ * 横に3枚並べる:
+ * - 左 = ホイールの面（タイヤ・リム・スポーク）。スポークのすき間（鉄チンは穴）は透明で、奥が見える
+ * - 中 = 奥の面（ブレーキディスクと、リムの中の暗がり）。ホイールの面より少し奥に置く
+ * - 右 = 奥の面のドラム版（リアドラムの車種の後輪用。キャリパーは付かない）
+ * すき間から、奥のディスク（ドラム）と、その手前に置いたブレーキキャリパー（ボディの一部。回らない）が見える
  */
 const wheelTexCache = new Map<string, THREE.CanvasTexture>()
 /** 生成テクスチャの解像度倍率（画質プリセットの textureScale。Game が設定する） */
@@ -4327,7 +4347,7 @@ export function wheelTexture(
   const cached = wheelTexCache.get(key)
   if (cached) return cached
   const c = document.createElement('canvas')
-  c.width = S * 2
+  c.width = S * 3
   c.height = S
   const ctx = c.getContext('2d')!
   ctx.scale(S / 512, S / 512)
@@ -4459,7 +4479,7 @@ export function wheelTexture(
   }
   circle(Math.max(4, rimR * 0.055), '#17181a')
 
-  // 右半分: 奥の面（リムの中の暗がりと、ブレーキディスク）
+  // 中: 奥の面（リムの中の暗がりと、ブレーキディスク）
   ctx.save()
   ctx.translate(512, 0)
   const shadow = ctx.createRadialGradient(cx, cy, rimR * 0.5, cx, cy, R)
@@ -4488,6 +4508,30 @@ export function wheelTexture(
   circle(rimR * 0.4, '#45474c')
   ring(rimR * 0.4, 2, '#2a2b2e')
   circle(rimR * 0.2, '#26272a')
+  ctx.restore()
+
+  // 右: 奥の面のドラム版（リアドラムの車種の後輪。ディスクより小さい暗い円盤のカバー）
+  ctx.save()
+  ctx.translate(1024, 0)
+  const drumShadow = ctx.createRadialGradient(cx, cy, rimR * 0.5, cx, cy, R)
+  drumShadow.addColorStop(0, '#141518')
+  drumShadow.addColorStop(1, '#060607')
+  ctx.fillStyle = drumShadow
+  ctx.fillRect(0, 0, 512, 512)
+  const drum = ctx.createRadialGradient(cx - rimR * 0.18, cy - rimR * 0.22, rimR * 0.08, cx, cy, rimR * 0.64)
+  drum.addColorStop(0, '#4b4e54')
+  drum.addColorStop(0.8, '#33363b')
+  drum.addColorStop(1, '#26282c')
+  ctx.fillStyle = drum
+  ctx.beginPath()
+  ctx.arc(cx, cy, rimR * 0.64, 0, Math.PI * 2)
+  ctx.fill()
+  ring(rimR * 0.64, 3, '#1c1e21')
+  ring(rimR * 0.56, 2, 'rgba(12,13,15,0.55)')
+  ring(rimR * 0.44, 1.5, 'rgba(190,194,200,0.16)')
+  // ドラムの真ん中（ハブ）
+  circle(rimR * 0.2, '#26272a')
+  ring(rimR * 0.2, 2, '#17181a')
   ctx.restore()
 
   const t = new THREE.CanvasTexture(c)
@@ -4527,7 +4571,7 @@ export function createWheelMaterial(
  * 横の面は64分割の円盤で、テクスチャの絵がそのまま出る。接地面は帯でつなぐ。
  * 置く側で z 軸まわりに回すとタイヤが転がる。
  */
-function buildWheel(radius: number, width: number): THREE.BufferGeometry {
+function buildWheel(radius: number, width: number, rearDrum = false): THREE.BufferGeometry {
   const SEG = 64
   const pos: number[] = []
   const nor: number[] = []
@@ -4541,10 +4585,10 @@ function buildWheel(radius: number, width: number): THREE.BufferGeometry {
     col.push(c, c, c)
     return pos.length / 3 - 1
   }
-  // 両側の円盤: ホイールの面（テクスチャの左半分。スポークのすき間は透明）と、
-  // その少し奥の面（右半分。ブレーキディスクと暗がり）。奥の面とホイールの面の間にキャリパーが入る
+  // 両側の円盤: ホイールの面（テクスチャの左。スポークのすき間は透明）と、
+  // その少し奥の面（中=ブレーキディスク、右=ドラム。暗がり込み）。奥の面とホイールの面の間にキャリパーが入る
   const recess = width * WHEEL_RECESS
-  for (const [half, u0, c] of [[width / 2, 0.25, 1], [width / 2 - recess, 0.75, 1]] as const) {
+  for (const [half, u0, c] of [[width / 2, 1 / 6, 1], [width / 2 - recess, rearDrum ? 5 / 6 : 1 / 2, 1]] as const) {
     for (const side of [1, -1]) {
       const z = side * half
       const center = push(0, 0, z, 0, 0, side, u0, 0.5, c)
@@ -4553,7 +4597,7 @@ function buildWheel(radius: number, width: number): THREE.BufferGeometry {
         const a = (i / SEG) * Math.PI * 2
         const px = Math.cos(a)
         const py = Math.sin(a)
-        ringIdx.push(push(px * radius, py * radius, z, 0, 0, side, u0 + px * 0.25, 0.5 + py * 0.5, c))
+        ringIdx.push(push(px * radius, py * radius, z, 0, 0, side, u0 + px / 6, 0.5 + py * 0.5, c))
       }
       for (let i = 0; i < SEG; i++) {
         if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])
@@ -4568,9 +4612,9 @@ function buildWheel(radius: number, width: number): THREE.BufferGeometry {
     const px = Math.cos(a)
     const py = Math.sin(a)
     band.push([
-      // 接地面はテクスチャのタイヤの部分の色（左半分の、タイヤの側面のあたり）
-      push(px * radius, py * radius, -width / 2, px, py, 0, 0.48, 0.5, 0.5),
-      push(px * radius, py * radius, width / 2, px, py, 0, 0.48, 0.5, 0.5),
+      // 接地面はテクスチャのタイヤの部分の色（左の絵の、タイヤの側面のあたり）
+      push(px * radius, py * radius, -width / 2, px, py, 0, 0.32, 0.5, 0.5),
+      push(px * radius, py * radius, width / 2, px, py, 0, 0.32, 0.5, 0.5),
     ])
   }
   for (let i = 0; i < SEG; i++) {
@@ -4592,8 +4636,10 @@ export function wheelCenterY(geo: CarGeometry): number {
 
 /** タイヤ全輪分のメッシュを作る（各輪の中心に置く。rotation.z で転がる） */
 export function createWheelMeshes(geo: CarGeometry, material: THREE.Material): THREE.Mesh[] {
+  const frontX = Math.max(...geo.wheelCenters.map((c) => c.x))
   return geo.wheelCenters.map((c) => {
-    const mesh = new THREE.Mesh(geo.wheel, material)
+    // 後輪は rearWheel（リアドラムの車種は奥の面がドラム）
+    const mesh = new THREE.Mesh(c.x < frontX - 0.1 ? geo.rearWheel : geo.wheel, material)
     mesh.position.set(c.x, wheelCenterY(geo), c.z)
     return mesh
   })
