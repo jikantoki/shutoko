@@ -117,7 +117,7 @@ const GradeShader = {
       vec3 col;
       if (fxLevel >= 2.0) {
         // 色収差（レンズの色ずれ。画面の端ほど強い）
-        vec2 ca = d * r2 * 0.012;
+        vec2 ca = d * r2 * 0.005;
         col = vec3(
           texture2D(tDiffuse, vUv + ca).r,
           texture2D(tDiffuse, vUv).g,
@@ -168,6 +168,46 @@ const GradeShader = {
     }
   `,
 }
+/**
+ * 拡大＋輪郭くっきり（最後のパス）。内部の解像度（動的解像度込み）で描いた絵を、画面の本来の解像度へ
+ * 拡大しながら、AMD の CAS（Contrast Adaptive Sharpening）と同じ考え方でぼやけを戻す。
+ * 周り4点との明るさの差に応じてかけ具合を変えるので、輪郭にギラつき（白い縁）が出にくい。テクスチャ5回読むだけで軽い
+ */
+const SharpenShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    /** 内部の解像度の1画素の大きさ（uv） */
+    texel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
+    /** くっきりさ 0〜1 */
+    sharpness: { value: 0.5 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texel;
+    uniform float sharpness;
+    varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb;
+      vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb;
+      vec3 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb;
+      vec3 w = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb;
+      vec3 mn = min(c, min(min(n, s), min(e, w)));
+      vec3 mx = max(c, max(max(n, s), max(e, w)));
+      vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+      vec3 wt = amp * (-1.0 / mix(8.0, 5.0, sharpness));
+      vec3 col = (c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+  `,
+}
 const PHYSICS_STEP = 1 / 120
 /** 自分の車の長さの半分（MOB に伝える「車の先頭」の位置） */
 const HALF_LEN = 2.35
@@ -186,6 +226,8 @@ export class Game {
   private bloom: UnrealBloomPass | null = null
   private grade: ShaderPass | null = null
   private fxaa: ShaderPass | null = null
+  /** 拡大＋輪郭くっきり（最後のパス） */
+  private sharpen: ShaderPass | null = null
   /** 動的解像度（fps を見て解像度倍率を調整） */
   private dynRes = new DynamicResolution()
   private frameNo = 0
@@ -796,8 +838,9 @@ export class Game {
     this.grade = null
     this.fxaa = null
     this.bokeh = null
-    // postFx 0（低画質）はポストプロセスなしで直接描く
-    if (this.quality.postFx < 1 || !this.quality.bloom) return
+    this.sharpen = null
+    // postFx 0（低画質）は効果なし。内部の解像度で描いて、拡大＋輪郭くっきりだけかける
+    const light = this.quality.postFx < 1 || !this.quality.bloom
     const size = this.renderer.getSize(new THREE.Vector2())
     // 環境遮蔽（GTAO）は、本番の描画の深度をそのまま使う（シーンをもう一度描かずに済む）
     let depthTexture: THREE.DepthTexture | undefined
@@ -816,6 +859,12 @@ export class Game {
     })
     this.composer = new EffectComposer(this.renderer, target)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
+    if (light) {
+      this.composer.addPass(new OutputPass())
+      this.sharpen = new ShaderPass(SharpenShader)
+      this.composer.addPass(this.sharpen)
+      return
+    }
     if (this.quality.ao) {
       // 接地感（タイヤと路面、壁と地面の境目の暗がり）
       // 法線は深度から求める（法線を描くためにシーン全体をもう一度描くと、描画命令が倍になって重い）
@@ -859,6 +908,9 @@ export class Game {
       this.fxaa = new ShaderPass(FXAAShader)
       this.composer.addPass(this.fxaa)
     }
+    // 最後に画面の本来の解像度へ拡大しながら輪郭をくっきりさせる（FXAA・内部解像度の低さによるぼやけを戻す）
+    this.sharpen = new ShaderPass(SharpenShader)
+    this.composer.addPass(this.sharpen)
   }
 
   private connect(): void {
@@ -983,12 +1035,24 @@ export class Game {
     return this.quality.pixelRatio * this.dynRes.scale
   }
 
+  /**
+   * 画面に出す解像度の倍率（キャンバスの解像度）。3D は内部の解像度（effectivePixelRatio）で描き、
+   * 最後のパスでこの解像度へ拡大する（ブラウザに引き伸ばさせるとぼやけるため）。
+   * 拡大のパスは軽いが、低画質はスマホの高解像度の画面で重くならないよう 1.5 倍まで
+   */
+  private outputPixelRatio(): number {
+    const dpr = globalThis.devicePixelRatio || 1
+    const cap = this.quality.postFx < 1 || !this.quality.bloom ? 1.5 : 2
+    return Math.max(this.effectivePixelRatio(), Math.min(dpr, cap))
+  }
+
   private resize(): void {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
     const pr = this.effectivePixelRatio()
+    const out = this.outputPixelRatio()
     hud.pixelRatio = pr
-    this.renderer.setPixelRatio(pr)
+    this.renderer.setPixelRatio(out)
     this.renderer.setSize(w, h, false)
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
@@ -1000,6 +1064,13 @@ export class Game {
     }
     if (this.fxaa) {
       this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr))
+    }
+    if (this.sharpen) {
+      this.sharpen.uniforms.texel.value.set(1 / Math.round(w * pr), 1 / Math.round(h * pr))
+      // 拡大の倍率が大きいほど・FXAA をかけているほど強めに戻す
+      const up = Math.max(0, 1 - pr / out)
+      // アンチエイリアスなし（低画質）は、強くするとギザギザが目立つので控えめに
+      this.sharpen.uniforms.sharpness.value = Math.min(this.quality.aa === 'none' ? 0.6 : 1, 0.35 + (this.fxaa ? 0.2 : 0) + up * 0.8)
     }
   }
 
