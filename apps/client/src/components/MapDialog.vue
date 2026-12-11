@@ -152,6 +152,31 @@ function doAutopilot() {
   close()
 }
 
+// ほかのプレイヤーの一覧（追従・視点の対象選び。1秒ごとに更新）
+const players = ref<{ id: number; name: string; dist: number }[]>([])
+const playerError = ref('')
+let playerTimer: ReturnType<typeof setInterval> | null = null
+function refreshPlayers() {
+  players.value = (ui.otherPlayers?.() ?? []).sort((a, b) => a.dist - b.dist)
+}
+function doFollow(id: number) {
+  const err = ui.followPlayer?.(id)
+  if (err) {
+    playerError.value = err
+    return
+  }
+  close()
+}
+function doSpectate(id: number) {
+  const err = ui.spectatePlayer?.(id)
+  if (err) {
+    playerError.value = err
+    return
+  }
+  close()
+}
+const distLabel = (d: number) => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`)
+
 function onKey(e: KeyboardEvent) {
   if (jump.value || jumpMiss.value) {
     if (e.code === 'Escape') cancelJump()
@@ -175,10 +200,13 @@ function frame(t: number) {
 }
 
 onMounted(() => {
+  refreshPlayers()
+  playerTimer = setInterval(refreshPlayers, 1000)
   raf = requestAnimationFrame(frame)
   window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
+  if (playerTimer) clearInterval(playerTimer)
   cancelAnimationFrame(raf)
   window.removeEventListener('keydown', onKey)
 })
@@ -225,6 +253,16 @@ onBeforeUnmount(() => {
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
+        </div>
+      </div>
+      <div v-if="players.length > 0" class="players card">
+        <div class="players-title">ほかのプレイヤー</div>
+        <div v-if="playerError" class="auto-error">{{ playerError }}</div>
+        <div v-for="pl in players" :key="pl.id" class="player-row">
+          <span class="player-name">{{ pl.name }}</span>
+          <span class="sub">{{ distLabel(pl.dist) }}</span>
+          <button class="btn" @click="doFollow(pl.id)">追従する</button>
+          <button class="btn" @click="doSpectate(pl.id)">視点で見る</button>
         </div>
       </div>
       <div class="legend">
@@ -366,4 +404,29 @@ onBeforeUnmount(() => {
   margin-bottom: 12px;
 }
 
+.players {
+  position: absolute;
+  left: 12px;
+  top: 56px;
+  max-height: calc(100% - 120px);
+  overflow-y: auto;
+  min-width: 240px;
+}
+.players-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.player-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.player-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>

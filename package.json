@@ -29,7 +29,10 @@
     "data:building-types": "python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json",
     "data:building-names": "python3 tools/osm/extract_building_names.py apps/client/public/data/buildings/building-names.json && npm run data:building-signs",
     "data:building-signs": "node tools/plateau/building-signs.ts apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/road/network.bin apps/client/public/data/shops/shops.json apps/client/public/data/buildings/signs.json",
-    "data:network-convert": "node tools/road/convert-network.ts"
+    "data:network-convert": "node tools/road/convert-network.ts",
+    "data:parking": "python3 tools/osm/extract_parking.py apps/client/public/data/parking/parking.json",
+    "data:facilities": "python3 tools/osm/extract_facilities.py apps/client/public/data/facilities/facilities.json",
+    "data:auto": "python3 tools/osm/extract_auto.py apps/client/public/data/facilities/auto.json"
   },
   "engines": {
     "node": ">=22.18"

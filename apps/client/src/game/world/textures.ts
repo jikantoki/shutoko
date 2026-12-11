@@ -1131,6 +1131,57 @@ export function landuseTexture(k: number, variant: number): THREE.CanvasTexture 
   return t
 }
 
+/**
+ * 看板の文字を幅に収める。まず文字を小さくし、それでも収まらなければ
+ * 末尾を「…」で省略する（fillText の maxWidth で横に潰すより読みやすい）。
+ * ctx.font を決めた状態で、描く文字列を返す。
+ */
+export function fitSignText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  baseSize: number,
+  minSize: number,
+): string {
+  let size = baseSize
+  ctx.font = `bold ${size}px sans-serif`
+  while (size > minSize && ctx.measureText(text).width > maxW) {
+    size -= 2
+    ctx.font = `bold ${size}px sans-serif`
+  }
+  if (ctx.measureText(text).width <= maxW) return text
+  let s = text
+  while (s.length > 1 && ctx.measureText(`${s}…`).width > maxW) s = s.slice(0, -1)
+  return `${s}…`
+}
+
+/**
+ * 実店舗名・施設名のプレートをアトラスの1コマに描く。
+ * 店・駐車場の看板は種類ごとに共有テクスチャでインスタンス化しているため、
+ * 名前は看板の下部（駐車場は看板の下）に重ねる別プレートとして、
+ * タイル単位のアトラスで近くの分だけ遅延生成する（Shops.ts / Parking.ts）。
+ */
+export function drawSignNamePlate(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  name: string,
+  bg = '#14181f',
+  fg = '#f2f4f6',
+): void {
+  ctx.fillStyle = bg
+  ctx.fillRect(cx, cy, w, h)
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'
+  ctx.fillRect(cx, cy, w, Math.max(2, h * 0.06))
+  ctx.fillStyle = fg
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const text = fitSignText(ctx, name, w - 16, Math.floor(h * 0.62), Math.floor(h * 0.4))
+  ctx.fillText(text, cx + w / 2, cy + h / 2 + 1)
+}
+
 /** 店の看板テクスチャ（カテゴリごと。店名を入れる） */
 const shopSignCache = new Map<string, THREE.CanvasTexture>()
 export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
@@ -1168,14 +1219,13 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
   ctx.textBaseline = 'middle'
   ctx.fillText(label.slice(0, 1), 52, 54)
   ctx.fillStyle = fg
-  ctx.font = 'bold 54px sans-serif'
-  ctx.fillText(label, 292, 54, 400)
+  ctx.fillText(fitSignText(ctx, label, 400, 54, 28), 292, 54)
   t = finish(c, false)
   shopSignCache.set(key, t)
   return t
 }
 
-/** チェーン別外観（実写を貼らず、帯と文字で手続き生成する。トップ60チェーン） */
+/** チェーン別外観（実写を貼らず、帯と文字で手続き生成する。トップ60チェーン＋秋葉原の6チェーン） */
 export type ShopChain =
   | 'seven' | 'family' | 'lawson' | 'lawson100' | 'natural-lawson' | 'maibasket' | 'ministop'
   | 'starbucks'
@@ -1231,9 +1281,65 @@ export type ShopChain =
   | 'freshness'
   | 'ootoya'
   | 'daikokuya'
+  | 'janpara'
+  | 'iosys'
+  | 'dospara'
+  | 'sofmap'
+  | 'akibao'
+  | 'moses-kebab'
+  // スーパー系チェーン
+  | 'aeon' | 'york-mart' | 'york-foods' | 'ricos'
+  // 業種別の大体の看板（チェーン判定に当たらなかった店に、店名キーワードや大分類で付ける）
+  | 'genre-ramen' | 'genre-sushi' | 'genre-soba' | 'genre-yakiniku' | 'genre-yakitori'
+  | 'genre-izakaya' | 'genre-italian' | 'genre-chinese' | 'genre-curry' | 'genre-korean'
+  | 'genre-asian' | 'genre-tonkatsu' | 'genre-tempura' | 'genre-unagi' | 'genre-okonomiyaki'
+  | 'genre-nabe' | 'genre-burger' | 'genre-cafe' | 'genre-bakery' | 'genre-cake'
+  | 'genre-wagashi' | 'genre-bento' | 'genre-bar' | 'genre-pharmacy' | 'genre-salon'
+  | 'genre-clinic' | 'genre-book' | 'genre-flower' | 'genre-liquor' | 'genre-meat'
+  | 'genre-fish' | 'genre-greengrocer' | 'genre-karaoke' | 'genre-post' | 'genre-bank'
+  | 'genre-supermarket' | 'genre-convenience'
+  // ドラッグストア・銀行の追加チェーン
+  | 'welcia' | 'sundrug' | 'tsuruha' | 'seims' | 'daikoku-drug' | 'yucho'
+  // 業種別看板の追加分（件数が少なすぎる区分は作らない）
+  | 'genre-cleaning' | 'genre-electronics' | 'genre-clothing' | 'genre-furniture'
+  | 'genre-stationery' | 'genre-toy' | 'genre-cycle' | 'genre-glasses' | 'genre-jewelry'
+  | 'genre-car-service' | 'genre-massage' | 'genre-photo' | 'genre-funeral' | 'genre-shoe'
+  | 'genre-pet'
+  // 追加チェーン（今回の5チェーン＋件数順の拡大＋ドミナント出店型）
+  | 'yakiniku-like' | 'ramen-jiro' | 'marugame' | 'hanamaru' | 'kagetsu' | 'yudetaro'
+  | 'cando' | 'subway' | 'yayoiken' | 'burger-king' | 'maruetsu-full' | 'muji'
+  | 'kohikan' | 'tenya' | 'donki' | 'papas' | 'tsutaya' | 'baskin'
+  | 'ueshima' | 'bookoff' | 'white-kyubin' | 'katsuya' | 'summit' | 'uomin'
+  | 'chiyoda-sushi' | 'aoyama-flower' | 'hanamasa' | 'mister-donut' | 'qb-house' | 'ikinari'
+  | 'isomaru' | 'cycle-spot' | 'bamiyan' | 'okashi-machioka' | 'abc-mart' | 'ok-store'
+  | 'aoyama-cloth' | 'megane-super' | 'gindaco' | 'hanko21' | 'tokyu-store' | 'komeda'
+  | 'seria' | 'royal-host' | 'gyoza-ohsho' | 'sushizanmai' | 'nihon-chozai' | 'pizza-hut'
+  | 'mekiki-ginji' | 'ringer-hut' | 'tenkaippin' | 'sushiro' | 'ymobile' | 'teketeke'
+  | 'gyomu-super' | 'on-yasai' | 'kushikatsu-tanaka' | 'kaldi' | 'bic-camera' | 'pepper-lunch'
+  | 'hinoya' | 'hoshino' | 'accea' | 'aoki' | 'hakuyosha' | 'cozy-corner'
+  | 'tengu-sakaba' | 'osaka-ohsho' | 'three-f' | 'ganso-sushi' | 'olympic' | 'ippudo'
+  | 'kirahoshi' | 'kura-sushi' | 'saboten' | 'yoro-no-taki' | 'donmaru' | 'seiyu'
+  | 'negishi' | 'piago' | 'ichiran' | 'hanano-mai' | 'fukushin' | 'disk-union'
+  | 'torafugu-tei' | 'smbc-trust' | 'acom' | 'gogo-curry' | 'higashi-nippon-bank' | 'jojoen'
+  | 'palette-plaza' | 'yamazaki-shop' | 'ikkakuya' | 'peacock' | 'ozeki' | 'first-kitchen'
+  | 'uogashi' | 'hub' | 'thali-ya' | 'kisoji' | 'gyushige' | 'blue-bottle'
+  | 'yamaya' | 'taishoken' | 'reraku' | 'gu' | 'yodobashi' | 'comodi-iida'
+  | 'lotteria' | 'toritetsu' | 'shoya' | 'poplar' | 'kin-no-kura' | 'domadoma'
+  | 'shirokiya' | 'zara' | 'qol' | 'his' | 'shimamura' | 'tsukada'
+  | 'wara-wara' | 'geo' | 'moyan' | 'nitori' | 'megane-store' | 'shinpachi'
+  | 'cocos' | 'yanaka-coffee' | 'seijo-drug' | 'maruzen' | 'fujiya' | 'mine-drug'
+  | 'yamada-denki' | 'jtb' | 'gucci' | 'rakuten-mobile' | 'hello-storage' | 'ikkenme'
+  | 'second-street' | 'otakaraya' | 'naruto-taiyaki' | 'yamauchi-nojo' | 'hakata-gekijo' | 'midori-no-madoguchi'
+  | 'matsu-no-ya' | 'sekai-no-yamachan' | 'becks' | 'kaburaya' | 'bunkado' | 'segafredo'
+  | 'akafudado' | 'big-a' | 'kutsu-senka' | 'sakura-suisan' | 'surugaya' | 'santoku'
+  | 'bio-c-bon' | 'chinmanya' | 'kyotaru' | 'kaitori-daikichi' | 'hands' | 'tsujita'
+  | 'pony-cleaning' | 'uokin' | 'iori-an' | 'k-books' | '3coins' | 'goemon'
+  | 'liberty-akiba' | 'animate-cafe' | 'animate' | 'pc-comfull' | 'card-labo' | 'tsukumo'
+  | 'maidreamin' | 'kutsu-daiwa' | 'funawa' | 'takarajima24' | 'lashinbang' | 'mandarake'
+  | 'gamers'
 
 /**
- * トップ60チェーンの看板デザイン（帯・文字・マークのテーブル。1024×192）
+ * チェーンの看板デザイン（帯・文字・マークのテーブル。1024×192）
  * bands: [色, y, 高さ] / texts: [文字, x, y, 大きさ, 色] / awning: 日よけの2色
  */
 interface ChainDesign {
@@ -1242,6 +1348,10 @@ interface ChainDesign {
   texts: [string, number, number, number, string][]
   awning: [string, string]
   mark?: 'star' | 'equals' | 'arc' | 'cross' | 'domino'
+  /** 縦割りストライプ [色の並び, y, 高さ]（イタリアン・韓国料理の国旗色など） */
+  cols?: [string[], number, number]
+  /** 暖簾 [色, y, 高さ]（下部に隙間のある布パネルを並べる） */
+  noren?: [string, number, number]
 }
 const CHAIN_DESIGNS: Partial<Record<ShopChain, ChainDesign>> = {
   starbucks: { bg: '#00704A', bands: [], texts: [["STARBUCKS", 580, 96, 76, "#ffffff"]], awning: ["#00704A", "#00573A"], mark: 'star' },
@@ -1297,6 +1407,280 @@ const CHAIN_DESIGNS: Partial<Record<ShopChain, ChainDesign>> = {
   freshness: { bg: '#5B2C14', bands: [["#8DC63F", 158, 10]], texts: [["FRESHNESS BURGER", 512, 82, 62, "#F5EFE0"]], awning: ["#5B2C14", "#46200E"] },
   ootoya: { bg: '#ffffff', bands: [["#E87722", 164, 28]], texts: [["大戸屋", 512, 82, 112, "#1a1a1a"]], awning: ["#E87722", "#CC6519"] },
   daikokuya: { bg: '#FFD400', bands: [["#1a1a1a", 164, 28]], texts: [["大黒屋", 512, 82, 112, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  // 秋葉原の6チェーン（実物の看板の色・ロゴの雰囲気に寄せた手続き生成）
+  janpara: { bg: '#005BAC', bands: [["#ffffff", 158, 10]], texts: [["じゃんぱら", 512, 70, 100, "#ffffff"], ["JANPARA", 512, 142, 38, "#BFE0F5"]], awning: ["#005BAC", "#004A8F"] },
+  iosys: { bg: '#1a1a1a', bands: [["#E87722", 164, 28]], texts: [["イオシス", 320, 82, 88, "#E87722"], ["けっこう安い。", 740, 86, 48, "#ffffff"]], awning: ["#1a1a1a", "#333333"] },
+  dospara: { bg: '#0068B7', bands: [["#7FC4E8", 150, 14]], texts: [["ドスパラ", 512, 70, 104, "#ffffff"], ["DOSPARA", 512, 142, 38, "#D6EEFA"]], awning: ["#0068B7", "#005276"] },
+  sofmap: { bg: '#ffffff', bands: [["#00479D", 0, 30], ["#E60012", 162, 30]], texts: [["ソフマップ", 512, 82, 100, "#00479D"]], awning: ["#00479D", "#003A7F"] },
+  akibao: { bg: '#FFE600', bands: [["#E60012", 156, 36]], texts: [["あきばお〜", 512, 78, 104, "#1a1a1a"]], awning: ["#FFE600", "#F2D800"] },
+  "moses-kebab": { bg: '#A31621', bands: [["#1F7A3A", 156, 36]], texts: [["モーゼスさんのケバブ", 512, 72, 76, "#FFD400"], ["MOSES KEBAB", 512, 134, 38, "#ffffff"]], awning: ["#A31621", "#84121B"] },
+  // スーパー系チェーン（実物の看板の色の雰囲気に寄せた手続き生成）
+  aeon: { bg: '#ffffff', bands: [["#E6007E", 164, 28]], texts: [["AEON", 400, 82, 100, "#E6007E"], ["イオン", 730, 86, 64, "#E6007E"]], awning: ["#E6007E", "#C4006B"] },
+  "york-mart": { bg: '#ffffff', bands: [["#E60012", 164, 28]], texts: [["ヨークマート", 512, 82, 84, "#009A44"]], awning: ["#009A44", "#007F39"] },
+  "york-foods": { bg: '#007A33', bands: [["#FFD400", 164, 14]], texts: [["ヨークフーズ", 512, 82, 88, "#ffffff"]], awning: ["#007A33", "#00612A"] },
+  ricos: { bg: '#E60012', bands: [["#ffffff", 164, 14]], texts: [["リコス", 512, 82, 110, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  // 業種別の大体の看板（業種名を大きく出し、実店舗名は下部の名前プレートで出す。
+  // 暖簾・国旗色などで判別できるようにする）
+  "genre-ramen": { bg: '#FFF6E8', bands: [], texts: [["ラーメン", 512, 56, 84, "#C8102E"]], awning: ["#C8102E", "#FFF6E8"], noren: ["#C8102E", 112, 80] },
+  "genre-sushi": { bg: '#14264C', bands: [], texts: [["寿司", 512, 56, 92, "#ffffff"]], awning: ["#14264C", "#1E3A6E"], noren: ["#1E3A6E", 112, 80] },
+  "genre-soba": { bg: '#F4EFE4', bands: [["#4A3520", 164, 28]], texts: [["そば・うどん", 512, 82, 80, "#4A3520"]], awning: ["#4A3520", "#F4EFE4"] },
+  "genre-yakiniku": { bg: '#1a1a1a', bands: [["#E60012", 164, 28]], texts: [["焼肉", 512, 82, 120, "#E60012"]], awning: ["#1a1a1a", "#E60012"] },
+  "genre-yakitori": { bg: '#3B2314', bands: [["#E87722", 164, 14]], texts: [["焼鳥", 512, 82, 110, "#FFD400"]], awning: ["#3B2314", "#2C190E"] },
+  "genre-izakaya": { bg: '#7A0E14', bands: [], texts: [["居酒屋", 512, 56, 96, "#ffffff"]], awning: ["#A31621", "#84121B"], noren: ["#A31621", 112, 80] },
+  "genre-italian": { bg: '#FFFDF5', bands: [], texts: [["イタリアン", 512, 112, 84, "#333333"]], awning: ["#009246", "#F5F5F0"], cols: [["#009246", "#ffffff", "#CE2B37"], 0, 36] },
+  "genre-chinese": { bg: '#C8102E', bands: [["#FFD400", 164, 14]], texts: [["中華", 512, 82, 120, "#FFD400"]], awning: ["#C8102E", "#FFD400"] },
+  "genre-curry": { bg: '#E87722', bands: [["#7A3B12", 164, 28]], texts: [["カレー", 512, 82, 110, "#ffffff"]], awning: ["#E87722", "#CC6519"] },
+  "genre-korean": { bg: '#ffffff', bands: [], texts: [["韓国料理", 512, 112, 88, "#1a1a1a"]], awning: ["#CD2E3A", "#0047A0"], cols: [["#CD2E3A", "#ffffff", "#0047A0"], 0, 32] },
+  "genre-asian": { bg: '#007A6E', bands: [["#FFD400", 164, 14]], texts: [["アジアン", 512, 82, 96, "#ffffff"]], awning: ["#007A6E", "#00665C"] },
+  "genre-tonkatsu": { bg: '#FFF6E8', bands: [["#7A3B12", 164, 28]], texts: [["とんかつ", 512, 82, 96, "#7A3B12"]], awning: ["#7A3B12", "#FFF6E8"] },
+  "genre-tempura": { bg: '#ffffff', bands: [["#C8102E", 164, 14]], texts: [["天ぷら", 512, 82, 104, "#C8102E"]], awning: ["#C8102E", "#ffffff"] },
+  "genre-unagi": { bg: '#2E2A26', bands: [["#C9A227", 164, 10]], texts: [["うなぎ", 512, 82, 104, "#F5EFE0"]], awning: ["#2E2A26", "#211E1A"] },
+  "genre-okonomiyaki": { bg: '#FFD400', bands: [["#C8102E", 164, 28]], texts: [["お好み焼", 512, 82, 96, "#1a1a1a"]], awning: ["#FFD400", "#F2C200"] },
+  "genre-nabe": { bg: '#8B1E3F', bands: [["#FFD400", 164, 10]], texts: [["しゃぶしゃぶ", 512, 82, 84, "#ffffff"]], awning: ["#8B1E3F", "#711833"] },
+  "genre-burger": { bg: '#F39800', bands: [["#C8102E", 164, 28]], texts: [["バーガー", 512, 82, 100, "#ffffff"]], awning: ["#F39800", "#D98200"] },
+  "genre-cafe": { bg: '#3B2314', bands: [["#C9A227", 164, 10]], texts: [["カフェ", 512, 82, 104, "#F5EFE0"]], awning: ["#3B2314", "#2C190E"] },
+  "genre-bakery": { bg: '#F7E7C3', bands: [["#8B5A2B", 164, 14]], texts: [["パン屋", 512, 82, 104, "#8B5A2B"]], awning: ["#F7E7C3", "#8B5A2B"] },
+  "genre-cake": { bg: '#FCE4EC', bands: [["#C2185B", 164, 14]], texts: [["ケーキ", 512, 82, 104, "#C2185B"]], awning: ["#FCE4EC", "#F8BBD0"] },
+  "genre-wagashi": { bg: '#EDE6DA', bands: [["#7A9A4D", 164, 14]], texts: [["和菓子", 512, 82, 104, "#5D4037"]], awning: ["#EDE6DA", "#7A9A4D"] },
+  "genre-bento": { bg: '#009A44', bands: [["#FFD400", 164, 14]], texts: [["弁当", 512, 82, 120, "#ffffff"]], awning: ["#009A44", "#007F39"] },
+  "genre-bar": { bg: '#14141F', bands: [["#C9A227", 164, 10]], texts: [["BAR", 512, 82, 110, "#C9A227"]], awning: ["#14141F", "#23233A"] },
+  "genre-pharmacy": { bg: '#ffffff', bands: [["#0E7A8A", 164, 28]], texts: [["薬局", 580, 82, 110, "#0E7A8A"]], awning: ["#0E7A8A", "#0A6472"], mark: 'cross' },
+  "genre-salon": { bg: '#2B2B3A', bands: [["#E6007E", 164, 10]], texts: [["美容室", 512, 82, 100, "#F5EFE0"]], awning: ["#2B2B3A", "#1E1E2A"] },
+  "genre-clinic": { bg: '#ffffff', bands: [["#009944", 164, 14]], texts: [["クリニック", 600, 82, 84, "#009944"]], awning: ["#009944", "#007F39"], mark: 'cross' },
+  "genre-book": { bg: '#274156', bands: [["#C9A227", 164, 10]], texts: [["書店", 512, 82, 110, "#F5EFE0"]], awning: ["#274156", "#1C3142"] },
+  "genre-flower": { bg: '#FCE4EC', bands: [["#009A44", 164, 28]], texts: [["花屋", 512, 82, 110, "#C2185B"]], awning: ["#FCE4EC", "#009A44"] },
+  "genre-liquor": { bg: '#1F3D2B', bands: [["#C9A227", 164, 10]], texts: [["酒屋", 512, 82, 110, "#F5EFE0"]], awning: ["#1F3D2B", "#16301F"] },
+  "genre-meat": { bg: '#ffffff', bands: [["#C8102E", 164, 28]], texts: [["精肉店", 512, 82, 100, "#C8102E"]], awning: ["#C8102E", "#ffffff"] },
+  "genre-fish": { bg: '#0B4F7A', bands: [["#7FC4E8", 164, 14]], texts: [["鮮魚", 512, 82, 110, "#ffffff"]], awning: ["#0B4F7A", "#083D5E"] },
+  "genre-greengrocer": { bg: '#009A44', bands: [["#FFD400", 164, 14]], texts: [["八百屋", 512, 82, 104, "#ffffff"]], awning: ["#009A44", "#007F39"] },
+  "genre-karaoke": { bg: '#6A1B9A', bands: [["#E6007E", 164, 14]], texts: [["カラオケ", 512, 82, 100, "#ffffff"]], awning: ["#6A1B9A", "#57157F"] },
+  "genre-post": { bg: '#E60012', bands: [], texts: [["〒", 300, 96, 130, "#ffffff"], ["郵便局", 630, 96, 100, "#ffffff"]], awning: ["#E60012", "#C40010"] },
+  "genre-bank": { bg: '#123A6E', bands: [["#9EC4EA", 164, 10]], texts: [["銀行", 512, 82, 120, "#ffffff"]], awning: ["#123A6E", "#0D2C54"] },
+  "genre-supermarket": { bg: '#1D4E9E', bands: [["#F2C200", 164, 28]], texts: [["スーパー", 512, 82, 104, "#ffffff"]], awning: ["#1D4E9E", "#173E7E"] },
+  "genre-convenience": { bg: '#ffffff', bands: [["#1A7A4A", 0, 30], ["#E86A10", 162, 30]], texts: [["コンビニ", 512, 96, 100, "#1A7A4A"]], awning: ["#1A7A4A", "#ffffff"] },
+  // ドラッグストア・銀行の追加チェーン（色は実物の雰囲気）
+  welcia: { bg: '#ffffff', bands: [["#009A44", 164, 28]], texts: [["ウエルシア", 580, 82, 88, "#009A44"]], awning: ["#009A44", "#007F39"], mark: 'cross' },
+  sundrug: { bg: '#FFD400', bands: [["#E60012", 164, 28]], texts: [["サンドラッグ", 580, 82, 84, "#E60012"]], awning: ["#FFD400", "#F2C200"], mark: 'cross' },
+  tsuruha: { bg: '#ffffff', bands: [["#005BAC", 164, 28]], texts: [["ツルハドラッグ", 580, 82, 76, "#005BAC"]], awning: ["#005BAC", "#004A8F"], mark: 'cross' },
+  seims: { bg: '#ffffff', bands: [["#E87722", 164, 28]], texts: [["セイムス", 580, 82, 96, "#E87722"]], awning: ["#E87722", "#CC6519"], mark: 'cross' },
+  "daikoku-drug": { bg: '#E60012', bands: [["#FFD400", 164, 14]], texts: [["ダイコクドラッグ", 580, 82, 72, "#ffffff"]], awning: ["#E60012", "#C40010"], mark: 'cross' },
+  yucho: { bg: '#ffffff', bands: [["#009944", 164, 28]], texts: [["ゆうちょ銀行", 512, 82, 88, "#009944"]], awning: ["#009944", "#007F39"] },
+  // 業種別看板の追加分
+  "genre-cleaning": { bg: '#E3F2FD', bands: [["#29ABE2", 164, 28]], texts: [["クリーニング", 512, 82, 84, "#0B4F7A"]], awning: ["#29ABE2", "#E3F2FD"] },
+  "genre-electronics": { bg: '#1A1A2E', bands: [["#29ABE2", 164, 14]], texts: [["電気店", 512, 82, 104, "#7FC4E8"]], awning: ["#1A1A2E", "#23233A"] },
+  "genre-clothing": { bg: '#FCE4EC', bands: [["#AD1457", 164, 14]], texts: [["洋服", 512, 82, 110, "#AD1457"]], awning: ["#FCE4EC", "#F8BBD0"] },
+  "genre-furniture": { bg: '#EFEBE9', bands: [["#6D4C41", 164, 28]], texts: [["家具", 512, 82, 110, "#6D4C41"]], awning: ["#6D4C41", "#EFEBE9"] },
+  "genre-stationery": { bg: '#FFF8E1', bands: [["#E87722", 164, 14]], texts: [["文具", 512, 82, 110, "#7A3B12"]], awning: ["#FFF8E1", "#E87722"] },
+  "genre-toy": { bg: '#FFD400', bands: [["#E6007E", 164, 28]], texts: [["おもちゃ", 512, 82, 100, "#1a1a1a"]], awning: ["#FFD400", "#E6007E"] },
+  "genre-cycle": { bg: '#E8F5E9', bands: [["#2E7A3A", 164, 28]], texts: [["自転車・スポーツ", 512, 82, 72, "#2E7A3A"]], awning: ["#2E7A3A", "#E8F5E9"] },
+  "genre-glasses": { bg: '#ffffff', bands: [["#14264C", 164, 14]], texts: [["メガネ", 512, 82, 104, "#14264C"]], awning: ["#14264C", "#ffffff"] },
+  "genre-jewelry": { bg: '#1F1B2E', bands: [["#C9A227", 164, 10]], texts: [["宝石・時計", 512, 82, 88, "#C9A227"]], awning: ["#1F1B2E", "#2C2642"] },
+  "genre-car-service": { bg: '#263238', bands: [["#E87722", 164, 14]], texts: [["自動車・整備", 512, 82, 84, "#ffffff"]], awning: ["#263238", "#37474F"] },
+  "genre-massage": { bg: '#E0F2F1', bands: [["#00897B", 164, 14]], texts: [["整体・マッサージ", 512, 82, 68, "#00695C"]], awning: ["#00897B", "#E0F2F1"] },
+  "genre-photo": { bg: '#212121', bands: [["#F2C200", 164, 10]], texts: [["写真館", 512, 82, 104, "#F5EFE0"]], awning: ["#212121", "#333333"] },
+  "genre-funeral": { bg: '#ECEFF1', bands: [["#455A64", 164, 28]], texts: [["葬儀", 512, 82, 110, "#37474F"]], awning: ["#455A64", "#ECEFF1"] },
+  "genre-shoe": { bg: '#FFF3E0', bands: [["#8B5A2B", 164, 28]], texts: [["靴", 512, 82, 120, "#8B5A2B"]], awning: ["#8B5A2B", "#FFF3E0"] },
+  "genre-pet": { bg: '#FFF8E7', bands: [["#E87722", 164, 28]], texts: [["ペット", 512, 82, 104, "#7A3B12"]], awning: ["#E87722", "#FFF8E7"] },
+}
+
+
+/**
+ * 追加チェーンの看板デザイン（[地色, 文字色, ロゴ文字, 帯色, マーク?]）。
+ * 件数順の拡大分とドミナント出店型は、実物の色・雰囲気に寄せた帯＋ロゴ文字で
+ * 手続き生成する。実店舗名は下部の名前プレートで出す。
+ */
+const EXTRA_CHAIN_DESIGNS: Partial<Record<ShopChain, [string, string, string, string, ('cross')?]>> = {
+  'yakiniku-like': ['#1a1a1a', '#ffffff', '焼肉ライク', '#E60012'],
+  'ramen-jiro': ['#FFD400', '#1a1a1a', 'ラーメン二郎', '#1a1a1a'],
+  'marugame': ['#ffffff', '#1a1a1a', '丸亀製麺', '#C8102E'],
+  'hanamaru': ['#E87722', '#ffffff', 'はなまるうどん', '#ffffff'],
+  'kagetsu': ['#1a1a1a', '#FFD400', 'らあめん花月嵐', '#E60012'],
+  'yudetaro': ['#ffffff', '#C8102E', 'ゆで太郎', '#14264C'],
+  'cando': ['#E6007E', '#ffffff', 'Can★Do', '#ffffff'],
+  'subway': ['#007A3D', '#FFD400', 'SUBWAY', '#FFD400'],
+  'yayoiken': ['#ffffff', '#7A3B12', 'やよい軒', '#C8102E'],
+  'burger-king': ['#F5EBDC', '#502314', 'BURGER KING', '#D62300'],
+  'maruetsu-full': ['#ffffff', '#009A44', 'マルエツ', '#E87722'],
+  'muji': ['#7F0019', '#ffffff', '無印良品', '#ffffff'],
+  'kohikan': ['#3B2314', '#F5EFE0', '珈琲館', '#C9A227'],
+  'tenya': ['#C8102E', '#ffffff', 'てんや', '#FFD400'],
+  'donki': ['#FFD400', '#1a1a1a', 'ドン・キホーテ', '#E60012'],
+  'papas': ['#ffffff', '#E6007E', 'ぱぱす', '#E6007E', 'cross'],
+  'tsutaya': ['#003B8F', '#ffffff', 'TSUTAYA', '#FFD400'],
+  'baskin': ['#FCE4EC', '#E6007E', 'サーティワン', '#005BAC'],
+  'ueshima': ['#1F3D2B', '#F5EFE0', '上島珈琲店', '#C9A227'],
+  'bookoff': ['#FFD400', '#005BAC', 'BOOKOFF', '#005BAC'],
+  'white-kyubin': ['#ffffff', '#005BAC', 'ホワイト急便', '#7FC4E8'],
+  'katsuya': ['#C8102E', '#ffffff', 'かつや', '#FFD400'],
+  'summit': ['#009A44', '#ffffff', 'サミット', '#FFD400'],
+  'uomin': ['#14264C', '#ffffff', '魚民', '#C8102E'],
+  'chiyoda-sushi': ['#14264C', '#ffffff', 'ちよだ鮨', '#C9A227'],
+  'aoyama-flower': ['#ffffff', '#2E7A3A', '青山フラワーマーケット', '#F8BBD0'],
+  'hanamasa': ['#C8102E', '#ffffff', '肉のハナマサ', '#FFD400'],
+  'mister-donut': ['#ffffff', '#E60012', 'ミスタードーナツ', '#E60012'],
+  'qb-house': ['#1a1a1a', '#ffffff', 'QB HOUSE', '#E60012'],
+  'ikinari': ['#C8102E', '#ffffff', 'いきなり！ステーキ', '#FFD400'],
+  'isomaru': ['#14264C', '#ffffff', '磯丸水産', '#E87722'],
+  'cycle-spot': ['#ffffff', '#009A44', 'サイクルスポット', '#009A44'],
+  'bamiyan': ['#C8102E', '#FFD400', 'バーミヤン', '#FFD400'],
+  'okashi-machioka': ['#FFD400', '#E60012', 'おかしのまちおか', '#E60012'],
+  'abc-mart': ['#1a1a1a', '#ffffff', 'ABC-MART', '#E60012'],
+  'ok-store': ['#ffffff', '#E60012', 'オーケーストア', '#009A44'],
+  'aoyama-cloth': ['#14264C', '#ffffff', '洋服の青山', '#C9A227'],
+  'megane-super': ['#ffffff', '#C8102E', 'メガネスーパー', '#C8102E'],
+  'gindaco': ['#C8102E', '#ffffff', '築地銀だこ', '#FFD400'],
+  'hanko21': ['#ffffff', '#C8102E', 'はんこ屋さん21', '#C8102E'],
+  'tokyu-store': ['#ffffff', '#E60012', '東急ストア', '#009A44'],
+  'komeda': ['#ffffff', '#7A3B12', 'コメダ珈琲店', '#C8102E'],
+  'seria': ['#ffffff', '#009A44', 'Seria', '#009A44'],
+  'royal-host': ['#14264C', '#ffffff', 'ロイヤルホスト', '#C9A227'],
+  'gyoza-ohsho': ['#C8102E', '#ffffff', '餃子の王将', '#FFD400'],
+  'sushizanmai': ['#14264C', '#ffffff', 'すしざんまい', '#C8102E'],
+  'nihon-chozai': ['#ffffff', '#009A44', '日本調剤', '#009A44', 'cross'],
+  'pizza-hut': ['#C8102E', '#ffffff', 'Pizza Hut', '#ffffff'],
+  'mekiki-ginji': ['#14264C', '#ffffff', '目利きの銀次', '#7FC4E8'],
+  'ringer-hut': ['#ffffff', '#E87722', 'リンガーハット', '#009A44'],
+  'tenkaippin': ['#1a1a1a', '#ffffff', '天下一品', '#C8102E'],
+  'sushiro': ['#C8102E', '#ffffff', 'スシロー', '#FFD400'],
+  'ymobile': ['#E60012', '#ffffff', 'Y!mobile', '#ffffff'],
+  'teketeke': ['#FFD400', '#1a1a1a', 'てけてけ', '#E60012'],
+  'gyomu-super': ['#009A44', '#ffffff', '業務スーパー', '#FFD400'],
+  'on-yasai': ['#8B1E3F', '#ffffff', 'しゃぶしゃぶ温野菜', '#FFD400'],
+  'kushikatsu-tanaka': ['#FFD400', '#1a1a1a', '串カツ田中', '#C8102E'],
+  'kaldi': ['#1F3D2B', '#F5EFE0', 'KALDI', '#C9A227'],
+  'bic-camera': ['#E60012', '#ffffff', 'ビックカメラ', '#FFD400'],
+  'pepper-lunch': ['#C8102E', '#ffffff', 'Pepper Lunch', '#FFD400'],
+  'hinoya': ['#C8102E', '#ffffff', '日乃屋カレー', '#FFD400'],
+  'hoshino': ['#3B2314', '#F5EFE0', '星乃珈琲店', '#C9A227'],
+  'accea': ['#ffffff', '#E87722', 'アクセア', '#E87722'],
+  'aoki': ['#14264C', '#ffffff', 'AOKI', '#C9A227'],
+  'hakuyosha': ['#ffffff', '#005BAC', '白洋舎', '#7FC4E8'],
+  'cozy-corner': ['#ffffff', '#C8102E', '銀座コージーコーナー', '#C8102E'],
+  'tengu-sakaba': ['#C8102E', '#ffffff', 'テング酒場', '#FFD400'],
+  'osaka-ohsho': ['#FFD400', '#C8102E', '大阪王将', '#C8102E'],
+  'three-f': ['#ffffff', '#009A44', 'スリーエフ', '#E87722'],
+  'ganso-sushi': ['#14264C', '#ffffff', '元祖寿司', '#C8102E'],
+  'olympic': ['#ffffff', '#005BAC', 'オリンピック', '#E60012'],
+  'ippudo': ['#C8102E', '#ffffff', '一風堂', '#1a1a1a'],
+  'kirahoshi': ['#ffffff', '#005BAC', 'きらぼし銀行', '#7FC4E8'],
+  'kura-sushi': ['#ffffff', '#C8102E', 'くら寿司', '#C8102E'],
+  'saboten': ['#1F3D2B', '#ffffff', 'さぼてん', '#C9A227'],
+  'yoro-no-taki': ['#14264C', '#ffffff', '養老乃瀧', '#C9A227'],
+  'donmaru': ['#14264C', '#ffffff', '丼丸', '#7FC4E8'],
+  'seiyu': ['#ffffff', '#005BAC', '西友', '#E60012'],
+  'negishi': ['#1F3D2B', '#ffffff', 'ねぎし', '#C9A227'],
+  'piago': ['#ffffff', '#E60012', 'ピアゴ', '#009A44'],
+  'ichiran': ['#1a1a1a', '#ffffff', '一蘭', '#C8102E'],
+  'hanano-mai': ['#8B1E3F', '#ffffff', 'はなの舞', '#FFD400'],
+  'fukushin': ['#FFD400', '#C8102E', '福しん', '#C8102E'],
+  'disk-union': ['#1a1a1a', '#ffffff', 'disk union', '#FFD400'],
+  'torafugu-tei': ['#14264C', '#ffffff', 'とらふぐ亭', '#C9A227'],
+  'smbc-trust': ['#ffffff', '#009B4D', '三井住友信託銀行', '#009B4D'],
+  'acom': ['#005BAC', '#ffffff', 'アコム', '#FFD400'],
+  'gogo-curry': ['#FFD400', '#1a1a1a', 'ゴーゴーカレー', '#C8102E'],
+  'higashi-nippon-bank': ['#ffffff', '#005BAC', '東日本銀行', '#7FC4E8'],
+  'jojoen': ['#1a1a1a', '#C9A227', '叙々苑', '#C9A227'],
+  'palette-plaza': ['#ffffff', '#E6007E', 'パレットプラザ', '#E6007E'],
+  'yamazaki-shop': ['#ffffff', '#C8102E', 'ヤマザキショップ', '#C8102E'],
+  'ikkakuya': ['#C8102E', '#ffffff', '壱角家', '#FFD400'],
+  'peacock': ['#ffffff', '#009A44', 'ピーコックストア', '#009A44'],
+  'ozeki': ['#ffffff', '#C8102E', 'オオゼキ', '#C8102E'],
+  'first-kitchen': ['#ffffff', '#C8102E', 'ファーストキッチン', '#FFD400'],
+  'uogashi': ['#14264C', '#ffffff', '魚がし日本一', '#7FC4E8'],
+  'hub': ['#1F3D2B', '#ffffff', 'HUB', '#C8102E'],
+  'thali-ya': ['#E87722', '#ffffff', 'ターリー屋', '#7A3B12'],
+  'kisoji': ['#1F3D2B', '#F5EFE0', '木曽路', '#C9A227'],
+  'gyushige': ['#1a1a1a', '#ffffff', '牛繁', '#C8102E'],
+  'blue-bottle': ['#ffffff', '#29ABE2', 'Blue Bottle Coffee', '#29ABE2'],
+  'yamaya': ['#ffffff', '#C8102E', 'やまや', '#C8102E'],
+  'taishoken': ['#ffffff', '#C8102E', '大勝軒', '#14264C'],
+  'reraku': ['#ffffff', '#009A44', 'Re.Ra.Ku', '#009A44'],
+  'gu': ['#14264C', '#ffffff', 'GU', '#ffffff'],
+  'yodobashi': ['#ffffff', '#E60012', 'ヨドバシカメラ', '#1a1a1a'],
+  'comodi-iida': ['#ffffff', '#009A44', 'コモディイイダ', '#E87722'],
+  'lotteria': ['#C8102E', '#ffffff', 'ロッテリア', '#FFD400'],
+  'toritetsu': ['#3B2314', '#FFD400', 'とり鉄', '#E87722'],
+  'shoya': ['#14264C', '#ffffff', '庄や', '#C8102E'],
+  'poplar': ['#ffffff', '#009A44', 'ポプラ', '#E87722'],
+  'kin-no-kura': ['#1a1a1a', '#FFD400', '金の蔵', '#FFD400'],
+  'domadoma': ['#3B2314', '#ffffff', '土間土間', '#E87722'],
+  'shirokiya': ['#8B1E3F', '#ffffff', '白木屋', '#FFD400'],
+  'zara': ['#ffffff', '#1a1a1a', 'ZARA', '#1a1a1a'],
+  'qol': ['#ffffff', '#009A44', 'クオール', '#009A44', 'cross'],
+  'his': ['#005BAC', '#ffffff', 'HIS', '#FFD400'],
+  'shimamura': ['#ffffff', '#C8102E', 'しまむら', '#C8102E'],
+  'tsukada': ['#1F3D2B', '#ffffff', '塚田農場', '#E87722'],
+  'wara-wara': ['#FFD400', '#C8102E', '笑笑', '#C8102E'],
+  'geo': ['#FFD400', '#1a1a1a', 'ゲオ', '#1a1a1a'],
+  'moyan': ['#1F3D2B', '#ffffff', 'もうやんカレー', '#E87722'],
+  'nitori': ['#ffffff', '#009A44', 'ニトリ', '#009A44'],
+  'megane-store': ['#ffffff', '#005BAC', 'メガネストアー', '#005BAC'],
+  'shinpachi': ['#ffffff', '#7A3B12', 'しんぱち食堂', '#C8102E'],
+  'cocos': ['#ffffff', '#C8102E', 'COCO\'S', '#FFD400'],
+  'yanaka-coffee': ['#3B2314', '#F5EFE0', 'やなか珈琲店', '#C9A227'],
+  'seijo-drug': ['#ffffff', '#009A44', 'セイジョー', '#009A44', 'cross'],
+  'maruzen': ['#14264C', '#ffffff', '丸善', '#C9A227'],
+  'fujiya': ['#ffffff', '#C8102E', '不二家', '#C8102E'],
+  'mine-drug': ['#ffffff', '#005BAC', 'ミネドラッグ', '#E60012', 'cross'],
+  'yamada-denki': ['#ffffff', '#005BAC', 'ヤマダデンキ', '#E60012'],
+  'jtb': ['#C8102E', '#ffffff', 'JTB', '#ffffff'],
+  'gucci': ['#1a1a1a', '#F5EFE0', 'GUCCI', '#C9A227'],
+  'rakuten-mobile': ['#E60012', '#ffffff', '楽天モバイル', '#ffffff'],
+  'hello-storage': ['#ffffff', '#E87722', 'ハローストレージ', '#E87722'],
+  'ikkenme': ['#C8102E', '#ffffff', '一軒め酒場', '#FFD400'],
+  'second-street': ['#ffffff', '#005BAC', 'セカンドストリート', '#FFD400'],
+  'otakaraya': ['#FFD400', '#1a1a1a', 'おたからや', '#C8102E'],
+  'naruto-taiyaki': ['#8B1E3F', '#ffffff', '鳴門鯛焼本舗', '#FFD400'],
+  'yamauchi-nojo': ['#1F3D2B', '#ffffff', '山内農場', '#E87722'],
+  'hakata-gekijo': ['#C8102E', '#ffffff', '博多劇場', '#FFD400'],
+  'midori-no-madoguchi': ['#ffffff', '#009A44', 'みどりの窓口', '#009A44'],
+  'matsu-no-ya': ['#FFC400', '#1a1a1a', '松のや', '#005BAC'],
+  'sekai-no-yamachan': ['#FFD400', '#1a1a1a', '世界の山ちゃん', '#C8102E'],
+  'becks': ['#1F3D2B', '#ffffff', 'BECK\'S COFFEE', '#E87722'],
+  'kaburaya': ['#C8102E', '#ffffff', 'かぶら屋', '#FFD400'],
+  'bunkado': ['#ffffff', '#009A44', '文化堂', '#E87722'],
+  'segafredo': ['#1a1a1a', '#ffffff', 'Segafredo', '#C8102E'],
+  'akafudado': ['#C8102E', '#ffffff', '赤札堂', '#FFD400'],
+  'big-a': ['#ffffff', '#E60012', 'Big-A', '#005BAC'],
+  'kutsu-senka': ['#ffffff', '#7A3B12', '靴専科', '#7A3B12'],
+  'sakura-suisan': ['#14264C', '#ffffff', 'さくら水産', '#E87722'],
+  'surugaya': ['#ffffff', '#C8102E', '駿河屋', '#C8102E'],
+  'santoku': ['#ffffff', '#009A44', '三徳', '#009A44'],
+  'bio-c-bon': ['#ffffff', '#2E7A3A', 'Bio c\' Bon', '#2E7A3A'],
+  'chinmanya': ['#C8102E', '#FFD400', '陳麻家', '#FFD400'],
+  'kyotaru': ['#14264C', '#ffffff', '京樽', '#C8102E'],
+  'kaitori-daikichi': ['#FFD400', '#C8102E', '買取大吉', '#C8102E'],
+  'hands': ['#ffffff', '#009A44', 'ハンズ', '#009A44'],
+  'tsujita': ['#1a1a1a', '#ffffff', 'つじ田', '#C9A227'],
+  'pony-cleaning': ['#ffffff', '#005BAC', 'ポニークリーニング', '#7FC4E8'],
+  'uokin': ['#14264C', '#ffffff', '魚金', '#7FC4E8'],
+  'iori-an': ['#ffffff', '#7A3B12', 'いろり庵きらく', '#009A44'],
+  'k-books': ['#ffffff', '#E6007E', 'K-BOOKS', '#E6007E'],
+  '3coins': ['#ffffff', '#1a1a1a', '3COINS', '#E6007E'],
+  'goemon': ['#1F3D2B', '#F5EFE0', '洋麺屋五右衛門', '#C9A227'],
+  'liberty-akiba': ['#1a1a1a', '#FFD400', 'リバティー', '#FFD400'],
+  'animate-cafe': ['#ffffff', '#005BAC', 'アニメイトカフェ', '#7FC4E8'],
+  'animate': ['#ffffff', '#005BAC', 'アニメイト', '#E60012'],
+  'pc-comfull': ['#ffffff', '#005BAC', 'PCコンフル', '#E87722'],
+  'card-labo': ['#1a1a1a', '#ffffff', 'カードラボ', '#E60012'],
+  'tsukumo': ['#ffffff', '#E60012', 'ツクモ', '#1a1a1a'],
+  'maidreamin': ['#FCE4EC', '#E6007E', 'めいどりーみん', '#E6007E'],
+  'kutsu-daiwa': ['#ffffff', '#C8102E', '靴のダイワ', '#C8102E'],
+  'funawa': ['#ffffff', '#8B1E3F', '舟和', '#C9A227'],
+  'takarajima24': ['#FFD400', '#C8102E', '宝島24', '#C8102E'],
+  'lashinbang': ['#ffffff', '#E87722', 'らしんばん', '#E87722'],
+  'mandarake': ['#1a1a1a', '#ffffff', 'まんだらけ', '#C8102E'],
+  'gamers': ['#ffffff', '#009A44', 'ゲーマーズ', '#009A44'],
+}
+for (const [id, [bg, fg, label, accent, mark]] of Object.entries(EXTRA_CHAIN_DESIGNS)) {
+  const size = label.length <= 4 ? 118 : label.length <= 6 ? 100 : label.length <= 8 ? 84 : label.length <= 10 ? 70 : 58
+  CHAIN_DESIGNS[id as ShopChain] = {
+    bg,
+    bands: [[accent, 164, 28]],
+    texts: [[label, mark ? 590 : 512, 80, size, fg]],
+    awning: [bg, accent],
+    ...(mark ? { mark } : {}),
+  }
 }
 
 const chainSignCache = new Map<ShopChain, THREE.CanvasTexture>()
@@ -1322,6 +1706,15 @@ export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
   if (design) {
     band(design.bg, 0, H)
     for (const [color, y, h] of design.bands) band(color, y, h)
+    if (design.cols) {
+      const [colors, y, h] = design.cols
+      colors.forEach((color, i) => band(color, y, h, (W / colors.length) * i, (W / colors.length) * (i + 1)))
+    }
+    if (design.noren) {
+      const [color, y, h] = design.noren
+      ctx.fillStyle = color
+      for (let x = 0; x < W; x += 128) ctx.fillRect(x + 5, y, 118, h)
+    }
     if (design.mark === 'star') {
       ctx.strokeStyle = '#ffffff'
       ctx.lineWidth = 6
@@ -1554,4 +1947,260 @@ export function plantingTexture(): THREE.CanvasTexture {
   t.anisotropy = 4
   plantingTex = t
   return t
+}
+
+/** コインパーキングの会社判定（名前・operator / brand から） */
+export type ParkingCompany = 'times' | 'repark' | 'npc' | 'paraca' | 'akippa' | 'generic'
+export function parkingCompanyOf(name: string, op: string): ParkingCompany {
+  const s = `${name} ${op}`.toLowerCase()
+  if (/タイムズ|times/.test(s)) return 'times'
+  if (/リパーク|repark/.test(s)) return 'repark'
+  if (/npc|エヌピーシー/.test(s)) return 'npc'
+  if (/パラカ|paraca/.test(s)) return 'paraca'
+  if (/アキッパ|akippa/.test(s)) return 'akippa'
+  return 'generic'
+}
+
+const PARKING_DESIGNS: Record<ParkingCompany, { bg: string; fg: string; label: string; sub: string }> = {
+  times: { bg: '#FFD400', fg: '#1a1a1a', label: 'Times', sub: 'タイムズ' },
+  repark: { bg: '#009A44', fg: '#ffffff', label: 'Repark', sub: '三井のリパーク' },
+  npc: { bg: '#005BAC', fg: '#ffffff', label: 'NPC24H', sub: 'NPCパーキング' },
+  paraca: { bg: '#E60012', fg: '#ffffff', label: 'PARACA', sub: 'パラカ' },
+  akippa: { bg: '#E87722', fg: '#ffffff', label: 'akippa', sub: 'アキッパ' },
+  generic: { bg: '#0B4F9E', fg: '#ffffff', label: 'P', sub: '駐車場' },
+}
+const parkingSignCache = new Map<ParkingCompany, THREE.CanvasTexture>()
+
+/** 駐車場の実名プレートの色（会社看板と揃える） */
+export function parkingPlateColors(company: ParkingCompany): { bg: string; fg: string } {
+  const d = PARKING_DESIGNS[company]
+  return { bg: d.bg, fg: d.fg }
+}
+
+/** 駐車場の看板（会社ごとのコーポレートカラー＋会社名＋Pマーク。512×384） */
+export function parkingSignTexture(company: ParkingCompany): THREE.CanvasTexture {
+  let t = parkingSignCache.get(company)
+  if (t) return t
+  const d = PARKING_DESIGNS[company]
+  const [c, ctx] = canvas(512, 384)
+  ctx.fillStyle = d.bg
+  ctx.fillRect(0, 0, 512, 384)
+  ctx.strokeStyle = d.fg
+  ctx.lineWidth = 10
+  ctx.strokeRect(14, 14, 484, 356)
+  ctx.fillStyle = d.fg
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = 'bold 190px sans-serif'
+  ctx.fillText('P', 256, 140)
+  ctx.font = `bold ${company === 'generic' ? 72 : 62}px sans-serif`
+  ctx.fillText(company === 'generic' ? d.sub : d.label, 256, 292, 460)
+  if (company !== 'generic') {
+    ctx.font = 'bold 40px sans-serif'
+    ctx.fillText(d.sub, 256, 346, 460)
+  }
+  t = finish(c, false)
+  parkingSignCache.set(company, t)
+  return t
+}
+
+/**
+ * 施設（学校・大学・幼稚園・図書館・郵便局・警察・役所・消防・病院）の
+ * 校名・施設名看板（1024×256）。k は extract_facilities.py のカテゴリ。
+ * 名前ごとに絵が違うのでキャッシュは呼び出し側（タイル単位で作って捨てる）。
+ */
+export function facilitySignTexture(k: number, name: string): THREE.CanvasTexture {
+  const [c, ctx] = canvas(1024, 256)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const band = (color: string, y: number, h: number, x0 = 0, x1 = 1024) => {
+    ctx.fillStyle = color
+    ctx.fillRect(x0, y, x1 - x0, h)
+  }
+  const cross = (color: string, cx: number, cy: number, r: number) => {
+    ctx.fillStyle = color
+    ctx.fillRect(cx - r * 0.32, cy - r, r * 0.64, r * 2)
+    ctx.fillRect(cx - r, cy - r * 0.32, r * 2, r * 0.64)
+  }
+  const label = name || ['学校', '大学', '幼稚園', '専門学校', '図書館', '郵便局', '警察署', '交番', '役所', '消防署', '病院', 'クリニック', 'ホテル', '神社', '寺', '教会', 'ガソリンスタンド', '自動車販売', '整備工場'][k] || '施設'
+  let fg = '#1a1a1a'
+  let tx = 560
+  let maxW = 800
+  if (k === 0) {
+    // 学校: 白地に紺の校名、下に緑の帯、左に校章風の丸
+    band('#f7f5ee', 0, 256)
+    band('#2E7A3A', 216, 40)
+    ctx.strokeStyle = '#14264C'
+    ctx.lineWidth = 8
+    ctx.beginPath()
+    ctx.arc(118, 108, 62, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.fillStyle = '#14264C'
+    ctx.font = 'bold 64px sans-serif'
+    ctx.fillText('校', 118, 112)
+    fg = '#14264C'
+  } else if (k === 1) {
+    // 大学: 紺地に白・金の文字
+    band('#14264C', 0, 256)
+    band('#C9A227', 216, 12)
+    ctx.strokeStyle = '#C9A227'
+    ctx.lineWidth = 8
+    ctx.beginPath()
+    ctx.arc(118, 108, 62, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.fillStyle = '#C9A227'
+    ctx.font = 'bold 64px sans-serif'
+    ctx.fillText('大', 118, 112)
+    fg = '#ffffff'
+  } else if (k === 2) {
+    // 幼稚園・保育園: クリーム地に虹色の帯
+    band('#FFF8E7', 0, 256)
+    const rainbow = ['#E60012', '#E87722', '#FFD400', '#009A44', '#005BAC', '#6A1B9A']
+    rainbow.forEach((color, i) => band(color, 0, 34, (1024 / 6) * i, (1024 / 6) * (i + 1)))
+    band('#FFD400', 222, 34)
+    fg = '#5D4037'
+    tx = 512
+    maxW = 960
+  } else if (k === 3) {
+    band('#0E6E6E', 0, 256)
+    band('#FFD400', 216, 12)
+    fg = '#ffffff'
+    tx = 512
+    maxW = 960
+  } else if (k === 4) {
+    // 図書館: クリーム地に茶の文字、左に本のマーク
+    band('#F4EFE4', 0, 256)
+    band('#6B4A2B', 216, 40)
+    ctx.fillStyle = '#6B4A2B'
+    ctx.beginPath()
+    ctx.moveTo(118, 52)
+    ctx.quadraticCurveTo(70, 34, 44, 48)
+    ctx.lineTo(44, 164)
+    ctx.quadraticCurveTo(70, 150, 118, 168)
+    ctx.quadraticCurveTo(166, 150, 192, 164)
+    ctx.lineTo(192, 48)
+    ctx.quadraticCurveTo(166, 34, 118, 52)
+    ctx.fill()
+    ctx.strokeStyle = '#F4EFE4'
+    ctx.lineWidth = 6
+    ctx.beginPath()
+    ctx.moveTo(118, 52)
+    ctx.lineTo(118, 168)
+    ctx.stroke()
+    fg = '#4A3520'
+  } else if (k === 5) {
+    // 郵便局: 赤地に〒
+    band('#E60012', 0, 256)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 170px sans-serif'
+    ctx.fillText('〒', 130, 132)
+    fg = '#ffffff'
+  } else if (k === 6) {
+    // 警察署: 紺地に金の徽章風の丸
+    band('#0F2340', 0, 256)
+    band('#C9A227', 216, 12)
+    ctx.strokeStyle = '#C9A227'
+    ctx.lineWidth = 8
+    ctx.beginPath()
+    ctx.arc(118, 108, 62, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.fillStyle = '#C9A227'
+    ctx.font = 'bold 72px sans-serif'
+    ctx.fillText('★', 118, 112)
+    fg = '#ffffff'
+  } else if (k === 7) {
+    // 交番・派出所: 白地に青
+    band('#ffffff', 0, 256)
+    band('#005BAC', 0, 40)
+    band('#005BAC', 216, 40)
+    fg = '#005BAC'
+    tx = 512
+    maxW = 960
+  } else if (k === 8) {
+    // 役所: 白地にグレーの庁舎らしい看板
+    band('#F2F2F0', 0, 256)
+    band('#44506A', 216, 40)
+    fg = '#2B3444'
+    tx = 512
+    maxW = 960
+  } else if (k === 9) {
+    // 消防署: 赤地に白
+    band('#C8102E', 0, 256)
+    band('#FFD400', 216, 12)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 96px sans-serif'
+    ctx.fillText('消', 118, 112)
+    fg = '#ffffff'
+  } else if (k === 10) {
+    // 病院: 白地に赤十字
+    band('#ffffff', 0, 256)
+    band('#C8102E', 216, 20)
+    cross('#C8102E', 118, 108, 58)
+    fg = '#1a1a1a'
+  } else if (k === 12) {
+    // ホテル: 紺地に金の文字
+    band('#1A2340', 0, 256)
+    band('#C9A227', 216, 12)
+    ctx.fillStyle = '#C9A227'
+    ctx.font = 'bold 80px sans-serif'
+    ctx.fillText('H', 118, 112)
+    fg = '#F5EFE0'
+  } else if (k === 13) {
+    // 神社: 白地に朱の鳥居風マーク
+    band('#F7F3EA', 0, 256)
+    band('#C73E2C', 216, 20)
+    ctx.fillStyle = '#C73E2C'
+    ctx.fillRect(48, 44, 140, 16)
+    ctx.fillRect(62, 84, 112, 12)
+    ctx.fillRect(70, 44, 16, 128)
+    ctx.fillRect(150, 44, 16, 128)
+    fg = '#3A2E28'
+  } else if (k === 14) {
+    // 寺: 生成り地に墨の文字
+    band('#EDE6DA', 0, 256)
+    band('#4A4238', 216, 20)
+    ctx.fillStyle = '#4A4238'
+    ctx.font = 'bold 84px sans-serif'
+    ctx.fillText('卍', 118, 112)
+    fg = '#2E2A26'
+  } else if (k === 15) {
+    // 教会: 白地に青の十字
+    band('#ffffff', 0, 256)
+    band('#005BAC', 216, 20)
+    cross('#005BAC', 118, 104, 56)
+    fg = '#14264C'
+  } else if (k === 16) {
+    // ガソリンスタンド: 赤地に白
+    band('#C8102E', 0, 256)
+    band('#ffffff', 216, 16)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 84px sans-serif'
+    ctx.fillText('給油', 118, 112)
+    fg = '#ffffff'
+  } else if (k === 17) {
+    // 自動車ディーラー: 青地に白
+    band('#0B3D91', 0, 256)
+    band('#7FC4E8', 216, 12)
+    fg = '#ffffff'
+    tx = 512
+    maxW = 960
+  } else if (k === 18) {
+    // 整備工場: グレー地に橙
+    band('#37474F', 0, 256)
+    band('#E87722', 216, 16)
+    fg = '#ffffff'
+    tx = 512
+    maxW = 960
+  } else {
+    // 診療所・クリニック: 白地に緑の十字
+    band('#ffffff', 0, 256)
+    band('#009944', 216, 20)
+    cross('#009944', 118, 108, 58)
+    fg = '#1a1a1a'
+  }
+  ctx.fillStyle = fg
+  // 実施設名を出す。長い名前は文字を小さくし、それでも収まらなければ「…」で省略する
+  const size = label.length <= 8 ? 104 : label.length <= 12 ? 84 : label.length <= 16 ? 68 : 56
+  ctx.fillText(fitSignText(ctx, label, maxW, size, 40), tx, k === 2 ? 140 : 116)
+  return finish(c, false)
 }

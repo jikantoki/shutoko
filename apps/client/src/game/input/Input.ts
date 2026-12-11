@@ -2,8 +2,8 @@
  * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
  *
  * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
- *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、マウスのドラッグで視点を回す
- * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、Y 道路に戻る
+ *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、F パッシング（押している間）、Q/E ウィンカー左/右、X ハザード、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、マウスのドラッグで視点を回す
+ * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、X パッシング、LB/RB ウィンカー左/右、Y 道路に戻る
  */
 export interface InputState {
   /** -1（左）〜 1（右） */
@@ -13,6 +13,10 @@ export interface InputState {
   handbrake: boolean
   /** クラクション（押している間） */
   horn: boolean
+  /** パッシング（押している間ヘッドライトを強く点灯） */
+  flash: boolean
+  /** ウィンカー（-1 = 左、1 = 右、0 = なし。手動は Q/E のトグルを Game が持ち、自動運転は autopilot が入れる） */
+  indicator: -1 | 0 | 1
   /** アナログ入力（スティック・ハンコン）か */
   analog: boolean
 }
@@ -26,7 +30,7 @@ export const touchInput = {
 }
 
 export class Input {
-  readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, analog: false }
+  readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
   private keys = new Set<string>()
   onReset: () => void = () => {}
   onCamera: () => void = () => {}
@@ -34,6 +38,9 @@ export class Input {
   onLights: () => void = () => {}
   onShortcuts: () => void = () => {}
   onGauge: () => void = () => {}
+  /** ウィンカー（-1 = 左、1 = 右。同じ方向をもう一度で消すのは受け手側） */
+  onIndicator: (dir: -1 | 1) => void = () => {}
+  onHazard: () => void = () => {}
   private prevPadButtons: boolean[] = []
 
   constructor() {
@@ -50,6 +57,9 @@ export class Input {
     if (e.code === 'KeyL' && !this.keys.has(e.code)) this.onLights()
     if (e.code === 'KeyK' && !this.keys.has(e.code)) this.onShortcuts()
     if (e.code === 'KeyG' && !this.keys.has(e.code)) this.onGauge()
+    if (e.code === 'KeyQ' && !this.keys.has(e.code)) this.onIndicator(-1)
+    if (e.code === 'KeyE' && !this.keys.has(e.code)) this.onIndicator(1)
+    if (e.code === 'KeyX' && !this.keys.has(e.code)) this.onHazard()
     this.keys.add(e.code)
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault()
   }
@@ -71,6 +81,7 @@ export class Input {
     s.brake = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake ? 1 : 0
     s.handbrake = k.has('Space')
     s.horn = k.has('KeyH')
+    s.flash = k.has('KeyF')
     s.analog = false
 
     // ゲームパッド・ハンドルコントローラー（標準マッピング）
@@ -88,6 +99,13 @@ export class Input {
       if (lt > 0.05) s.brake = lt
       if (pad.buttons[0]?.pressed) s.handbrake = true
       if (pad.buttons[1]?.pressed) s.horn = true
+      if (pad.buttons[2]?.pressed) s.flash = true
+      const lb = !!pad.buttons[4]?.pressed
+      const rb = !!pad.buttons[5]?.pressed
+      if (lb && !this.prevPadButtons[4]) this.onIndicator(-1)
+      if (rb && !this.prevPadButtons[5]) this.onIndicator(1)
+      this.prevPadButtons[4] = lb
+      this.prevPadButtons[5] = rb
       const y = !!pad.buttons[3]?.pressed
       const back = !!pad.buttons[8]?.pressed
       if (y && !this.prevPadButtons[3]) this.onReset()

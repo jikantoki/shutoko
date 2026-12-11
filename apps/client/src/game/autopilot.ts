@@ -55,6 +55,10 @@ export interface AutoInput {
   brake: number
   handbrake: boolean
   horn: boolean
+  /** パッシング（自動運転では使わない。手動入力と形をそろえる） */
+  flash: boolean
+  /** ウィンカー（-1 = 左、1 = 右、0 = なし） */
+  indicator: -1 | 0 | 1
   analog: boolean
 }
 
@@ -143,6 +147,12 @@ export class Autopilot {
   /** 一時停止で止まったレッグ（番号） */
   private stoppedLegs = new Set<number>()
   private offRouteTime = 0
+  /** 車線変更の予告（ウィンカーを出して3秒待ってから移る） */
+  private laneWaitDir = 0
+  private laneWaitT = 0
+  /** 曲がり終わるまでのウィンカー保持 */
+  private turnHoldT = 0
+  private turnHoldDir: -1 | 0 | 1 = 0
   private wrongWayTime = 0
   private stallTime = 0
   /** レッグごとの「そのレッグの終わりから目的地までの距離」 */
@@ -419,7 +429,7 @@ export class Autopilot {
     obstacles: AutoObstacle[],
     wheelbase: number,
   ): AutoUpdate {
-    const idle: AutoInput = { steer: 0, throttle: 0, brake: 0.7, handbrake: false, horn: false, analog: true }
+    const idle: AutoInput = { steer: 0, throttle: 0, brake: 0.7, handbrake: false, horn: false, flash: false, indicator: 0, analog: true }
     if (!this.active || !this.route) {
       return { input: idle, status: 'failed', reason: '', remaining: 0, targetSpeed: 0 }
     }
@@ -428,6 +438,7 @@ export class Autopilot {
 
     // ---- 経路上の現在位置を更新する ----
     let leg = route.legs[this.legIndex]
+    const legBefore = this.legIndex
     let proj = this.project(leg.edge, st.x, st.z, this.legS - 20, this.legS + 60)
     // 次のレッグの方が近ければ進める（交差点の中では次の道路に寄っている）
     while (this.legIndex < route.legs.length - 1) {
@@ -440,6 +451,12 @@ export class Autopilot {
         proj = np
         this.legS = np.s
       } else break
+    }
+    if (this.legIndex > legBefore) {
+      // 交差点を曲がった直後は、曲がり終わるまでウィンカーを保持する
+      const turn = turnType(route.legs[legBefore].edge, route.legs[legBefore + 1].edge)
+      if (turn === 'L') { this.turnHoldDir = -1; this.turnHoldT = 1.5 }
+      else if (turn === 'R' || turn === 'U') { this.turnHoldDir = 1; this.turnHoldT = 1.5 }
     }
     this.legS = clamp(proj.s, leg.sFrom, leg.sTo)
     const legRemain = leg.sTo - this.legS
@@ -485,9 +502,16 @@ export class Autopilot {
         d += route.legs[i + 1].sTo - route.legs[i + 1].sFrom
       }
     }
-    // 隣の車線に車がいる間は車線変更を待つ
+    // 車線変更はウィンカーを3秒出してから始める。隣の車線に車がいる間も待つ
+    let indicator: -1 | 0 | 1 = 0
     if (Math.abs(desiredLane - this.lanePos) > 0.05) {
       const dir = Math.sign(desiredLane - this.lanePos)
+      indicator = dir as -1 | 1
+      if (this.laneWaitDir !== dir) {
+        this.laneWaitDir = dir
+        this.laneWaitT = 3
+      }
+      if (this.laneWaitT > 0) this.laneWaitT -= dt
       const rx = -fz, rz = fx // 右方向
       let blocked = false
       for (const o of obstacles) {
@@ -499,9 +523,27 @@ export class Autopilot {
           break
         }
       }
-      if (!blocked) {
+      if (!blocked && this.laneWaitT <= 0) {
         const step = 0.22 * dt
         this.lanePos += clamp(desiredLane - this.lanePos, -step, step)
+      }
+    } else {
+      this.laneWaitDir = 0
+      this.laneWaitT = 0
+    }
+    // 右左折のウィンカー（曲がる3秒前から曲がり終わるまで。車線変更より優先）
+    if (this.turnHoldT > 0) {
+      this.turnHoldT -= dt
+      indicator = this.turnHoldDir
+    } else {
+      let d = legRemain
+      for (let i = this.legIndex; i < route.legs.length - 1 && d < 400; i++) {
+        const turn = turnType(route.legs[i].edge, route.legs[i + 1].edge)
+        if (turn === 'L' || turn === 'R' || turn === 'U') {
+          if (d <= Math.max(15, Math.abs(v) * 3)) indicator = turn === 'L' ? -1 : 1
+          break
+        }
+        d += route.legs[i + 1].sTo - route.legs[i + 1].sFrom
       }
     }
     this.lanePos = clamp(this.lanePos, 0, Math.max(0, leg.edge.simLanes - 1))
@@ -704,7 +746,7 @@ export class Autopilot {
     }
 
     return {
-      input: { steer, throttle, brake, handbrake: false, horn: false, analog: true },
+      input: { steer, throttle, brake, handbrake: false, horn: false, flash: false, indicator, analog: true },
       status: 'driving',
       reason: '',
       remaining: this.remaining,

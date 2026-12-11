@@ -9,6 +9,10 @@ OpenStreetMap から店の場所を取り出して shops.json を作るスクリ
 カテゴリ（k）:
   0 コンビニ 1 スーパー・百貨店 2 飲食（レストラン・カフェ・居酒屋など）
   3 小売（その他） 4 薬局・ドラッグストア 5 銀行・郵便局
+業種看板の精度を上げるため、shop / amenity の値（t）と cuisine タグ（c）も
+保存する（ある場合だけ）。現行の shops.json には入っていないので、効かせるには
+再生成が必要。再生成すると店の並びが変わるため、fronts.json（店先の壁位置、
+shops.json と同じ順番）も合わせて作り直すこと。
 座標はゲーム内座標（x = 東、z = 南、メートル）。変換式は geo.ts と同じ。
 """
 import argparse
@@ -141,7 +145,13 @@ def main():
         if "lat" not in center or "lon" not in center:
             continue
         x, z = proj(center["lon"], center["lat"])
-        shops.append({"x": round(x, 1), "z": round(z, 1), "k": k, "name": (tags.get("name") or "")[:24]})
+        shop = {"x": round(x, 1), "z": round(z, 1), "k": k, "name": (tags.get("name") or "")[:24]}
+        kind = tags.get("shop") or tags.get("amenity")
+        if kind:
+            shop["t"] = kind
+        if tags.get("cuisine"):
+            shop["c"] = tags["cuisine"][:40]
+        shops.append(shop)
         counts[k] = counts.get(k, 0) + 1
     with open(args.output, "w") as f:
         json.dump({"shops": shops}, f, ensure_ascii=False, separators=(",", ":"))

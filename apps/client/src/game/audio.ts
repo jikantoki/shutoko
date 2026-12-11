@@ -1,5 +1,5 @@
 /**
- * 効果音（クラクション）。Web Audio で音を作る（音声ファイルは使わない）。
+ * 効果音（クラクション・バック中の警告音・エンジン音）。Web Audio で音を作る（音声ファイルは使わない）。
  *
  * 日本の乗用車のクラクションは、2つの音（約 415Hz と 495Hz）を重ねた「プー」という音。
  * 音の高さは設定で変えられる（300〜1000Hz の50Hz刻み、1〜3音の重ね合わせ）。
@@ -366,6 +366,121 @@ export class Horn {
       }
       at += len
     })
+  }
+}
+
+/**
+ * バック中の警告音（「ピー、ピー」という断続音）。
+ * 実物のバックブザーは約1kHzの純音に近い音を、鳴らす・休むを繰り返す。
+ * このゲームには R ギアの状態がなく、止まった状態からブレーキを踏むと後退するので、
+ * 呼び出し側が「実際に後退しているか」で鳴らす・止めるを切り替える。
+ * 音量はクラクション（0.32）より控えめ。positional ならその車の場所から聞こえる（ほかのプレイヤー）。
+ * update を毎フレーム呼ぶ前提で、少し先までの「ピー」を予約しておく。
+ */
+export class ReverseBeeper {
+  private nodes: {
+    osc: OscillatorNode
+    harm: OscillatorNode
+    gate: GainNode
+    vol: GainNode
+    panner: PannerNode | null
+  } | null = null
+  /** 次の「ピー」を鳴らし始める時刻（AudioContext の時刻） */
+  private nextOn = 0
+
+  constructor(private positional: boolean) {}
+
+  get playing(): boolean {
+    return this.nodes !== null
+  }
+
+  /**
+   * active = 後退しているか。volume = 設定の音量（0〜1。0 で鳴らさない）。
+   * x/y/z は車の位置（positional のときだけ使う）
+   */
+  update(active: boolean, volume: number, x = 0, y = 0, z = 0): void {
+    if (!active || volume <= 0) {
+      this.stop()
+      return
+    }
+    if (!ctx || !master || ctx.state !== 'running') return
+    const t = ctx.currentTime
+    if (!this.nodes) {
+      const osc = ctx.createOscillator()
+      osc.type = 'sine'
+      osc.frequency.value = 1050
+      // 少しだけ倍音を足して、純音だけの頼りなさをなくす（耳につくほどは足さない）
+      const harm = ctx.createOscillator()
+      harm.type = 'sine'
+      harm.frequency.value = 2100
+      const harmGain = ctx.createGain()
+      harmGain.gain.value = 0.18
+      const gate = ctx.createGain()
+      gate.gain.value = 0
+      const vol = ctx.createGain()
+      vol.gain.value = 0.16 * volume
+      osc.connect(gate)
+      harm.connect(harmGain)
+      harmGain.connect(gate)
+      gate.connect(vol)
+      let panner: PannerNode | null = null
+      if (this.positional) {
+        panner = ctx.createPanner()
+        panner.panningModel = 'equalpower'
+        panner.distanceModel = 'inverse'
+        panner.refDistance = 5
+        panner.rolloffFactor = 1.2
+        panner.maxDistance = 250
+        vol.connect(panner)
+        panner.connect(master)
+      } else {
+        vol.connect(master)
+      }
+      osc.start(t)
+      harm.start(t)
+      this.nodes = { osc, harm, gate, vol, panner }
+      this.nextOn = t + 0.02
+    }
+    const n = this.nodes
+    n.vol.gain.setTargetAtTime(0.16 * volume, t, 0.03)
+    if (n.panner) {
+      if (n.panner.positionX) {
+        n.panner.positionX.setValueAtTime(x, t)
+        n.panner.positionY.setValueAtTime(y + 0.8, t)
+        n.panner.positionZ.setValueAtTime(z, t)
+      } else {
+        n.panner.setPosition(x, y + 0.8, z)
+      }
+    }
+    // 0.35秒鳴らして0.35秒休む「ピー、ピー」を、少し先まで予約する
+    if (this.nextOn < t) this.nextOn = t + 0.02
+    while (this.nextOn < t + 0.25) {
+      const on = this.nextOn
+      const off = on + 0.35
+      const g = n.gate.gain
+      g.setValueAtTime(0, on)
+      g.linearRampToValueAtTime(1, on + 0.012)
+      g.setValueAtTime(1, off - 0.012)
+      g.linearRampToValueAtTime(0, off)
+      this.nextOn = on + 0.7
+    }
+  }
+
+  stop(): void {
+    const n = this.nodes
+    if (!n || !ctx) return
+    this.nodes = null
+    const t = ctx.currentTime
+    // 予約済みの「ピー」も含めてすぐ止める（後退をやめたら鳴り続けない）
+    n.gate.gain.cancelScheduledValues(t)
+    n.gate.gain.setValueAtTime(n.gate.gain.value, t)
+    n.gate.gain.linearRampToValueAtTime(0, t + 0.03)
+    n.osc.stop(t + 0.06)
+    n.harm.stop(t + 0.06)
+    setTimeout(() => {
+      n.vol.disconnect()
+      n.panner?.disconnect()
+    }, 200)
   }
 }
 

@@ -56,26 +56,29 @@ function buildCar(): THREE.Group {
   if (opts.fog !== 'off') fogMat.color.copy(FOG_COLORS[opts.fog])
   const fog = new THREE.Mesh(geo.fog, fogMat)
   fog.visible = opts.fog !== 'off'
-  g.add(
+  // 車体側はまとめて車高分だけ上下させる（タイヤは地面に残す）
+  const bodyGroup = new THREE.Group()
+  bodyGroup.position.y = opts.rideHeightMm / 1000
+  bodyGroup.add(
     body,
-    ...createWheelMeshes(geo, createWheelMaterial(opts)),
     new THREE.Mesh(geo.glass, glassMat),
     new THREE.Mesh(geo.rearGlass, rearGlassMat),
     new THREE.Mesh(geo.lights, createLightsMaterial()),
     new THREE.Mesh(geo.heads, headsMat),
     fog,
   )
+  g.add(bodyGroup, ...createWheelMeshes(geo, createWheelMaterial(opts)))
   const tex = plateTexture(sanitizePlate(settings.plate))
   const rear = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
   rear.position.set(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
   rear.rotation.y = -Math.PI / 2
   rear.scale.setScalar(geo.plateScale)
-  g.add(rear)
+  bodyGroup.add(rear)
   if (geo.plateFront) {
     const front = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
     front.position.set(geo.plateFront.x, geo.plateFront.y, geo.plateFront.z ?? 0)
     front.rotation.y = Math.PI / 2
-    g.add(front)
+    bodyGroup.add(front)
   }
   g.userData.length = geo.length
   return g

@@ -61,6 +61,20 @@ export function randomPlateRegion(): string {
 // 自家用で使われるひらがな（お・し・へ・ん は除く）
 const PLATE_KANA = 'あいうえかきくけこさすせそたちつてとなにぬねのはひふほまみむめもやゆよらりるれろわ'
 
+/**
+ * MOB が事業用ナンバー（普通車・2輪は緑、軽は黒）になる割合（車種ごと）。
+ * ナンバーの見た目（クライアントの plateAtlas）と、ローダウンの対象外判定（protocol の mobCarOptions）で共通に使う
+ */
+export function mobCommercialRate(type: string): number {
+  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-van' ? 0.85 : type === 'one-box' ? 0.6 : type === 'kei-truck' ? 0.5 : 0.1
+}
+
+/** MOB のナンバーが事業用（緑・黒）か。車の番号から決めるので、同じ車はいつも同じ */
+export function mobPlateIsCommercial(id: number, type: string): boolean {
+  const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
+  return (h2 % 1000) / 1000 < mobCommercialRate(type)
+}
+
 /** ランダムなナンバープレート（初回アクセス時の割り振り用） */
 export function randomPlate(): Plate {
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]

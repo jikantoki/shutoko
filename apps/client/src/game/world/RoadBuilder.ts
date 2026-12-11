@@ -1168,12 +1168,29 @@ export class RoadBuilder {
     const cut = !tunnel && minAbove < -2
     const elevated = maxAbove > 2.5
 
-    // ---- 掘割：地面に穴をあける型 ----
-    if (cut) {
+    // ---- 掘割・浅いトンネル：地面に穴をあける型＋法面 ----
+    // トンネルは従来、上の地面まで消さないよう型を作らなかった。そのため
+    // 出入口の斜面や浅い区間（地面が路面と天井の間にある所）では、地形の面が
+    // トンネルの開口部を横切って道路に被っていた。地面がトンネルの箱に
+    // 食い込む深さ（路面より上・天井+1mより下）の所だけ、道路脇6mまで
+    // 型で地面・土地利用・水面を消し、消した脇はコンクリートの法面で塞ぐ
+    // （穴が空いて見えないように。深いトンネルの上の地面は従来どおり残る）。
+    // 掘割（トンネルでないのに地面より2m以上低い区間）も同じく6mまで広げる。
+    if (cut || tunnel) {
       const m = tp.mask
+      const wall = tp.walls
       let pL = -1, pR = -1
+      let pApron: number[] = []
+      let prevOn = false
       for (let i = a; i <= b; i++) {
-        const w = hw * scale[i] + 0.6
+        const depth = this.groundY(e.xs[i], e.zs[i]) - e.ys[i]
+        const on = tunnel ? depth > -0.5 && depth < TUNNEL_H + 1 : depth > 0.5
+        if (!on && !prevOn) {
+          pL = pR = -1
+          pApron = []
+          continue
+        }
+        const w = hw * scale[i] + 6
         const my = this.groundY(e.xs[i], e.zs[i]) + 0.01
         const L = m.vertex(e.xs[i] - rx[i] * w, my, e.zs[i] - rz[i] * w, 0, 1, 0, 0, 0)
         const R = m.vertex(e.xs[i] + rx[i] * w, my, e.zs[i] + rz[i] * w, 0, 1, 0, 0, 0)
@@ -1183,6 +1200,32 @@ export class RoadBuilder {
         }
         pL = L
         pR = R
+        // 法面：壁の上端（トンネルは天井、掘割は路面脇）から6m外の地面まで
+        const apron: number[] = []
+        for (const side of [-1, 1]) {
+          // 相手の路面に入る側（壁を作らない側）は法面も作らない
+          if (lay && Number.isNaN(side < 0 ? lay.wallL[i] : lay.wallR[i])) {
+            apron.push(-1, -1)
+            continue
+          }
+          const innerLat = (hw * scale[i] + WALL_GAP) * side
+          const outerLat = w * side
+          const ox = e.xs[i] + rx[i] * outerLat
+          const oz = e.zs[i] + rz[i] * outerLat
+          const innerY = tunnel ? e.ys[i] + TUNNEL_H : e.ys[i] + 0.1
+          const outerY = this.groundY(ox, oz) + 0.02
+          const u = e.cum[i] / 4
+          apron.push(
+            wall.vertex(e.xs[i] + rx[i] * innerLat, innerY, e.zs[i] + rz[i] * innerLat, 0, 1, 0, u, 0),
+            wall.vertex(ox, outerY, oz, 0, 1, 0, u, 1.5),
+          )
+        }
+        if (pApron.length === 4) {
+          if (pApron[0] >= 0 && apron[0] >= 0) wall.quad(pApron[0], apron[0], pApron[1], apron[1])
+          if (pApron[2] >= 0 && apron[2] >= 0) wall.quad(pApron[2], pApron[3], apron[2], apron[3])
+        }
+        pApron = apron
+        prevOn = on
       }
     }
 

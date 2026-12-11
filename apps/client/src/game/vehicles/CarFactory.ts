@@ -750,6 +750,10 @@ export interface CarGeometry {
   heads: THREE.BufferGeometry
   /** フォグランプ（付いている車だけ描く。形は白） */
   fog: THREE.BufferGeometry
+  /** ウィンカー・ハザード（左側の前後。橙色。点滅は描く側で表示・非表示を切り替える） */
+  indicatorsL: THREE.BufferGeometry
+  /** ウィンカー・ハザード（右側の前後） */
+  indicatorsR: THREE.BufferGeometry
   /** ナンバープレートの位置（車の中心から。x = 前後、y = 高さ、z = 左右のずれ。省略は中央） */
   plateRear: { x: number; y: number; z?: number }
   /** 前のナンバー（バイクは無し） */
@@ -773,6 +777,14 @@ export const FOG_COLORS: Record<Exclude<FogLamp, 'off'>, THREE.Color> = {
   yellow: new THREE.Color(2.2, 1.45, 0.22),
   white: new THREE.Color(2.0, 2.0, 2.15),
 }
+/** ウィンカーの橙色（明るさ込み。点滅の明暗は描く側の材質・インスタンス色で付ける） */
+export const INDICATOR_COLOR = new THREE.Color(2.3, 1.05, 0.08)
+
+/** ウィンカー・ハザードの点滅（周期0.8秒、点灯0.45秒。offset で車ごとにずらす） */
+export function indicatorLit(time: number, offset = 0): boolean {
+  return ((time + offset) % 0.8 + 0.8) % 0.8 < 0.45
+}
+
 /** リアガラススモークの暗さ（ガラスの色にかける） */
 export const SMOKE_TINT = new THREE.Color(0.22, 0.22, 0.24)
 
@@ -1120,6 +1132,8 @@ function createCar(name: ModelName): CarGeometry {
       parts.push(colorize(wall, ARCH))
     }
   }
+  // ドアミラーの位置（ウィンカーの小さいランプを付けるため。フェンダーミラー車種とバス・トラックは付けない）
+  let doorMirror: { x: number; y: number; z: number } | null = null
   if (name !== 'bus' && name !== 'truck') {
     // ドアミラー（開いた状態）。窓の前の下の角の、ボディの横の面から外へ張り出す。
     // 鏡の箱は横（車の外側）に長く、前後に薄い。後ろ向きの面に暗い鏡を貼る
@@ -1155,6 +1169,7 @@ function createCar(name: ModelName): CarGeometry {
         parts.push(colorize(glass, GLASS))
         continue
       }
+      doorMirror = { x: mx, y: my, z: sideZ + 0.16 }
       const stalk = new THREE.BoxGeometry(0.1, 0.05, 0.14)
       stalk.translate(mx + 0.02, my - 0.035, side * (sideZ + 0.01))
       parts.push(colorize(stalk, DARK))
@@ -3881,9 +3896,37 @@ function createCar(name: ModelName): CarGeometry {
     else box(0.05, 0.08, 0.17, L / 2 + 0.025, big ? 0.55 : 0.36, side * (W / 2 - 0.36), WHITE)
   }
   const fogGeo = lights.length ? mergeGeometries(lights)! : emptyGeometry()
+  // ウィンカー（前後の四隅。左 = -z、右 = +z。形は全車種共通の小さい橙の箱）
+  const indicatorGeo = (side: number) => {
+    const parts: THREE.BufferGeometry[] = []
+    for (const [x, y] of [
+      [L / 2 + 0.035, p.lightY],
+      [-L / 2 - 0.02, p.lightY + 0.06],
+    ] as const) {
+      const b = new THREE.BoxGeometry(0.06, 0.09, 0.17)
+      b.translate(x, y, side * (W / 2 - 0.13))
+      b.deleteAttribute('uv')
+      parts.push(smokeAttr(colorize(b, INDICATOR_COLOR), false))
+    }
+    // ドアミラーの小さいウィンカー（外側の面と前面。フェンダーミラーのクラシックセダン・タクシーと
+    // ドアミラーのないバス・トラックには付けない。ハザードでも一緒に点滅する）
+    if (doorMirror) {
+      const outer = new THREE.BoxGeometry(0.12, 0.035, 0.015)
+      outer.translate(doorMirror.x, doorMirror.y, side * (doorMirror.z + 0.115))
+      outer.deleteAttribute('uv')
+      parts.push(smokeAttr(colorize(outer, INDICATOR_COLOR), false))
+      const front = new THREE.BoxGeometry(0.015, 0.035, 0.16)
+      front.translate(doorMirror.x + 0.06, doorMirror.y, side * doorMirror.z)
+      front.deleteAttribute('uv')
+      parts.push(smokeAttr(colorize(front, INDICATOR_COLOR), false))
+    }
+    return mergeGeometries(parts)!
+  }
+  const indicatorsL = indicatorGeo(-1)
+  const indicatorsR = indicatorGeo(1)
   if (XS !== 1) {
     // 前後だけ縮める（タクシー）。タイヤの形は縮めない
-    for (const g of [reverseGeo, body, glass, rearGlass, lightsGeo, headsGeo, fogGeo]) g.scale(XS, 1, 1)
+    for (const g of [reverseGeo, body, glass, rearGlass, lightsGeo, headsGeo, fogGeo, indicatorsL, indicatorsR]) g.scale(XS, 1, 1)
   }
   return {
     name,
@@ -3904,6 +3947,8 @@ function createCar(name: ModelName): CarGeometry {
     lights: lightsGeo,
     heads: headsGeo,
     fog: fogGeo,
+    indicatorsL,
+    indicatorsR,
     plateRear: { x: (sport || matsu ? -L / 2 - 0.01 : luxury || oneBox ? -L / 2 - 0.04 : compact ? -L / 2 - 0.08 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY, z: compactCar ? 0.22 : undefined },
     plateFront: keiTruck || keiVan
       ? { x: L / 2 + 0.05, y: keiVan ? 0.48 : 0.5, z: 0.32 } // 軽トラ・軽バンはグリルの左寄り（車の右側）
@@ -4013,6 +4058,21 @@ function createBike(): CarGeometry {
   const lightsGeo = mergeGeometries(lights)!
   lights.length = 0
   lamp(0.06, 0.12, 0.2, 1.95, 0.92, WHITE)
+  const headsGeo = mergeGeometries(lights)!
+  // ウィンカー（前後の左右。左 = -z、右 = +z）
+  const bikeIndicator = (side: number) => {
+    const parts: THREE.BufferGeometry[] = []
+    for (const [x, y, z] of [
+      [1.92, 0.92, side * 0.17],
+      [0.1, 0.84, side * 0.15],
+    ] as const) {
+      const b = new THREE.BoxGeometry(0.05, 0.06, 0.07)
+      b.translate(X(x), y, z)
+      b.deleteAttribute('uv')
+      parts.push(smokeAttr(colorize(b, INDICATOR_COLOR), false))
+    }
+    return mergeGeometries(parts)!
+  }
   return {
     name: 'bike',
     length: L,
@@ -4028,8 +4088,10 @@ function createBike(): CarGeometry {
     glass,
     rearGlass: emptyGeometry(),
     lights: lightsGeo,
-    heads: mergeGeometries(lights)!,
+    heads: headsGeo,
     fog: emptyGeometry(),
+    indicatorsL: bikeIndicator(-1),
+    indicatorsR: bikeIndicator(1),
     plateRear: { x: X(0.05), y: 0.6 },
     plateFront: null,
     plateScale: 0.6,

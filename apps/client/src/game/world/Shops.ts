@@ -9,15 +9,30 @@
  * 平面で重なっても地面の店をふさがないので判定から外す。
  * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
- * 店舗数の多いトップ60チェーンは店名で判定し、看板帯と日よけをチェーン別の外観に
- * 差し替える（判定テーブルは CHAIN_PATTERNS、デザインは textures.ts の CHAIN_DESIGNS）。
+ * 店舗数の多いトップ60チェーンと秋葉原の6チェーン（じゃんぱら・イオシス・ドスパラ・
+ * ソフマップ・あきばお〜・モーゼスさんのケバブ）は店名で判定し、看板帯と日よけを
+ * チェーン別の外観に差し替える（判定テーブルは CHAIN_PATTERNS、デザインは textures.ts の CHAIN_DESIGNS）。
+ * 実店舗名は、看板帯の下部に重ねる名前プレートで出す。名前ごとに絵が違うため
+ * 看板帯そのものは種類ごとの共有テクスチャのままにし、名前プレートだけ
+ * タイル（400m）ごとのアトラスで近くの分だけ作って遠ざかったら捨てる
+ * （BuildingSigns と同じ方式。名前が読める距離までしか作らない）。
+ * 名前がない店と、業種名そのもの（「ラーメン」等）の店はプレートを出さず、
+ * 業種名・一般名の看板だけになる。長い名前は文字を小さくし、それでも
+ * 収まらなければ「…」で省略する。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  */
 import * as THREE from 'three'
 import type { RoadNetwork } from '@shutoko/shared'
-import { awningTexture, chainAwningTexture, chainSignTexture, shopSignTexture, type ShopChain } from './textures.ts'
+import {
+  awningTexture,
+  chainAwningTexture,
+  chainSignTexture,
+  drawSignNamePlate,
+  shopSignTexture,
+  type ShopChain,
+} from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 
 interface Shop {
@@ -25,6 +40,9 @@ interface Shop {
   z: number
   k: number
   name: string
+  /** shop / amenity タグの値と cuisine タグ（再生成後のデータにだけ入る） */
+  t?: string
+  c?: string
 }
 
 /** 種類ごとの店先の幅（m）と日よけの色 */
@@ -104,13 +122,341 @@ const CHAIN_PATTERNS: [RegExp, ShopChain][] = [
   [/フレッシュネス|freshness/i, 'freshness'],
   [/大戸屋/, 'ootoya'],
   [/^大黒屋;?$/, 'daikokuya'],
+  // 秋葉原の6チェーン。似た名前の別店舗を拾わないよう、すべて名前の先頭から判定する
+  // （モーゼスさんのケバブは他のケバブ店と区別するためフルネームの先頭一致）
+  [/^じゃんぱら/, 'janpara'],
+  [/^イオシス/, 'iosys'],
+  [/^ドスパラ/, 'dospara'],
+  [/^ソフマップ/, 'sofmap'],
+  [/^あきばお[〜ー~]/, 'akibao'],
+  [/^モーゼスさんのケバブ/, 'moses-kebab'],
+  // スーパー系チェーン。イオンはライオン薬局・銀座ライオン・ムーセイオン等を
+  // 拾わないよう名前の先頭から判定し、イオシス（先に判定済み）とも分ける。
+  // リコスは「スーパーマーケット リコス」表記があるので先頭一致にしない
+  [/^イオン(?!シス)(?!.*郵便局)/, 'aeon'],
+  [/^ヨークマート/, 'york-mart'],
+  [/^ヨークフーズ/, 'york-foods'],
+  [/リコス/, 'ricos'],
+  // ドラッグストア・銀行の追加チェーン（件数の多いものだけ）
+  [/ウエルシア/, 'welcia'],
+  [/サンドラッグ/, 'sundrug'],
+  [/ツルハ/, 'tsuruha'],
+  [/セイムス/, 'seims'],
+  [/ダイコクドラッグ/, 'daikoku-drug'],
+  [/ゆうちょ銀行/, 'yucho'],
+  // 追加チェーン（今回の5チェーン＋件数順の拡大＋ドミナント出店型。
+  // 一般名詞・信用金庫・曖昧な名前は除外し、似た名前の別店舗を拾わないよう先頭一致を基本にする）
+  [/^焼肉ライク/, 'yakiniku-like'],
+  [/^ラーメン二郎/, 'ramen-jiro'],
+  [/^丸亀製麺/, 'marugame'],
+  [/^はなまるうどん/, 'hanamaru'],
+  [/^(らあめん花月|ラーメン花月)/, 'kagetsu'],
+  [/^ゆで太郎/, 'yudetaro'],
+  [/^キャンドゥ/, 'cando'],
+  [/^サブウェイ/, 'subway'],
+  [/^やよい軒/, 'yayoiken'],
+  [/^バーガーキング/, 'burger-king'],
+  [/^マルエツ(?!プチ)/, 'maruetsu-full'],
+  [/^無印良品/, 'muji'],
+  [/^珈琲館/, 'kohikan'],
+  [/^てんや/, 'tenya'],
+  [/^ドン・キホーテ/, 'donki'],
+  [/^(どらっぐ|ドラッグ)? ?ぱぱす/, 'papas'],
+  [/^TSUTAYA/, 'tsutaya'],
+  [/^サーティワン/, 'baskin'],
+  [/^上島珈琲店/, 'ueshima'],
+  [/^ブックオフ/, 'bookoff'],
+  [/^ホワイト急便/, 'white-kyubin'],
+  [/^かつや/, 'katsuya'],
+  [/^サミット/, 'summit'],
+  [/^魚民/, 'uomin'],
+  [/^ちよだ鮨/, 'chiyoda-sushi'],
+  [/^青山フラワーマーケット/, 'aoyama-flower'],
+  [/^肉のハナマサ/, 'hanamasa'],
+  [/^ミスタードーナツ/, 'mister-donut'],
+  [/^QBハウス/, 'qb-house'],
+  [/^いきなり！?ステーキ/, 'ikinari'],
+  [/^磯丸水産/, 'isomaru'],
+  [/^サイクルスポット/, 'cycle-spot'],
+  [/^バーミヤン/, 'bamiyan'],
+  [/^おかしのまちおか/, 'okashi-machioka'],
+  [/^ABC(マート|[- ]?[Mm][Aa][Rr][Tt])/, 'abc-mart'],
+  [/^オーケーストア/, 'ok-store'],
+  [/^洋服の青山/, 'aoyama-cloth'],
+  [/^メガネスーパー/, 'megane-super'],
+  [/^築地銀だこ/, 'gindaco'],
+  [/^はんこ屋さん21/, 'hanko21'],
+  [/^東急ストア/, 'tokyu-store'],
+  [/^コメダ珈琲店/, 'komeda'],
+  [/^セリア/, 'seria'],
+  [/^ロイヤルホスト/, 'royal-host'],
+  [/^餃子の王将/, 'gyoza-ohsho'],
+  [/^すしざんまい/, 'sushizanmai'],
+  [/^日本調剤/, 'nihon-chozai'],
+  [/^ピザハット/, 'pizza-hut'],
+  [/^目利きの銀次/, 'mekiki-ginji'],
+  [/^リンガーハット/, 'ringer-hut'],
+  [/^天下一品/, 'tenkaippin'],
+  [/^スシロー/, 'sushiro'],
+  [/^ワイモバイル/, 'ymobile'],
+  [/^てけてけ/, 'teketeke'],
+  [/^業務スーパー/, 'gyomu-super'],
+  [/^(しゃぶしゃぶ)?温野菜/, 'on-yasai'],
+  [/^串カツ田中/, 'kushikatsu-tanaka'],
+  [/^カルディ/, 'kaldi'],
+  [/^ビックカメラ/, 'bic-camera'],
+  [/^Pepper Lunch/, 'pepper-lunch'],
+  [/^日乃屋カレー/, 'hinoya'],
+  [/^星乃珈琲店/, 'hoshino'],
+  [/^アクセア/, 'accea'],
+  [/^AOKI/, 'aoki'],
+  [/^白洋舎/, 'hakuyosha'],
+  [/^銀座コージーコーナー/, 'cozy-corner'],
+  [/^テング酒場/, 'tengu-sakaba'],
+  [/^大阪王将/, 'osaka-ohsho'],
+  [/^スリーエフ/, 'three-f'],
+  [/^元祖寿司/, 'ganso-sushi'],
+  [/^オリンピック/, 'olympic'],
+  [/^一風堂/, 'ippudo'],
+  [/^きらぼし銀行/, 'kirahoshi'],
+  [/^くら寿司/, 'kura-sushi'],
+  [/^さぼてん/, 'saboten'],
+  [/^養老乃瀧/, 'yoro-no-taki'],
+  [/^丼丸/, 'donmaru'],
+  [/^西友/, 'seiyu'],
+  [/^ねぎし/, 'negishi'],
+  [/^(mini ?)?ピアゴ/, 'piago'],
+  [/^一蘭/, 'ichiran'],
+  [/^はなの舞/, 'hanano-mai'],
+  [/^福しん/, 'fukushin'],
+  [/^ディスクユニオン/, 'disk-union'],
+  [/^とらふぐ亭/, 'torafugu-tei'],
+  [/^三井住友信託銀行/, 'smbc-trust'],
+  [/^アコム/, 'acom'],
+  [/^ゴーゴーカレー/, 'gogo-curry'],
+  [/^東日本銀行/, 'higashi-nippon-bank'],
+  [/^叙々苑/, 'jojoen'],
+  [/^パレットプラザ/, 'palette-plaza'],
+  [/^ヤマザキショップ/, 'yamazaki-shop'],
+  [/^壱角家/, 'ikkakuya'],
+  [/^ピーコックストア/, 'peacock'],
+  [/^オオゼキ/, 'ozeki'],
+  [/^ファーストキッチン/, 'first-kitchen'],
+  [/^魚がし日本一/, 'uogashi'],
+  [/^(BRITISH PUB )?HUB/, 'hub'],
+  [/^ターリー屋/, 'thali-ya'],
+  [/^木曽路/, 'kisoji'],
+  [/^牛繁/, 'gyushige'],
+  [/^Blue Bottle Coffee/, 'blue-bottle'],
+  [/^やまや/, 'yamaya'],
+  [/^大勝軒/, 'taishoken'],
+  [/^Re\.Ra\.Ku/, 'reraku'],
+  [/^GU$/, 'gu'],
+  [/^ヨドバシカメラ/, 'yodobashi'],
+  [/^コモディイイダ/, 'comodi-iida'],
+  [/^ロッテリア/, 'lotteria'],
+  [/^とり鉄/, 'toritetsu'],
+  [/^庄や/, 'shoya'],
+  [/^ポプラ/, 'poplar'],
+  [/^金の蔵/, 'kin-no-kura'],
+  [/^土間土間/, 'domadoma'],
+  [/^白木屋/, 'shirokiya'],
+  [/^Zara/, 'zara'],
+  [/^クオール/, 'qol'],
+  [/^エイチ・アイ・エス/, 'his'],
+  [/^しまむら/, 'shimamura'],
+  [/^塚田農場/, 'tsukada'],
+  [/^笑笑/, 'wara-wara'],
+  [/^ゲオ/, 'geo'],
+  [/^もうやんカレー/, 'moyan'],
+  [/^ニトリ/, 'nitori'],
+  [/^メガネストアー/, 'megane-store'],
+  [/^しんぱち食堂/, 'shinpachi'],
+  [/^ココス/, 'cocos'],
+  [/^やなか珈琲店/, 'yanaka-coffee'],
+  [/^セイジョー/, 'seijo-drug'],
+  [/^丸善/, 'maruzen'],
+  [/^不二家/, 'fujiya'],
+  [/^ミネドラッグ/, 'mine-drug'],
+  [/^ヤマダデンキ/, 'yamada-denki'],
+  [/^JTB/, 'jtb'],
+  [/^Gucci/, 'gucci'],
+  [/^楽天モバイル/, 'rakuten-mobile'],
+  [/^ハローストレージ/, 'hello-storage'],
+  [/^一軒め酒場/, 'ikkenme'],
+  [/^セカンドストリート/, 'second-street'],
+  [/^おたからや/, 'otakaraya'],
+  [/^鳴門鯛焼本舗/, 'naruto-taiyaki'],
+  [/^山内農場/, 'yamauchi-nojo'],
+  [/^博多劇場/, 'hakata-gekijo'],
+  [/^みどりの窓口/, 'midori-no-madoguchi'],
+  [/^松のや/, 'matsu-no-ya'],
+  [/^世界の山ちゃん/, 'sekai-no-yamachan'],
+  [/^BECK'S COFFEE/, 'becks'],
+  [/^かぶら屋/, 'kaburaya'],
+  [/^文化堂/, 'bunkado'],
+  [/^Segafredo/, 'segafredo'],
+  [/^赤札堂/, 'akafudado'],
+  [/^Big-A/, 'big-a'],
+  [/^靴専科/, 'kutsu-senka'],
+  [/^さくら水産/, 'sakura-suisan'],
+  [/^駿河屋/, 'surugaya'],
+  [/^(三徳|Santoku)/, 'santoku'],
+  [/^Bio C/, 'bio-c-bon'],
+  [/^陳麻家/, 'chinmanya'],
+  [/^京樽/, 'kyotaru'],
+  [/^買取大吉/, 'kaitori-daikichi'],
+  [/^ハンズ/, 'hands'],
+  [/^つじ田/, 'tsujita'],
+  [/^(ポニークリーニング|クリーニングポニー)/, 'pony-cleaning'],
+  [/^魚金/, 'uokin'],
+  [/^いろり庵きらく/, 'iori-an'],
+  [/^K-[Bb][Oo][Oo][Kk][Ss]/, 'k-books'],
+  [/^3COINS/, '3coins'],
+  [/^(洋麺屋 ?)?五右衛門/, 'goemon'],
+  [/^リバティー/, 'liberty-akiba'],
+  [/^アニメイトカフェ/, 'animate-cafe'],
+  [/^アニメイト(?!カフェ)/, 'animate'],
+  [/^PCコンフル/, 'pc-comfull'],
+  [/^カードラボ/, 'card-labo'],
+  [/^ツクモ/, 'tsukumo'],
+  [/^めいどりーみん/, 'maidreamin'],
+  [/^靴のダイワ/, 'kutsu-daiwa'],
+  [/^舟和/, 'funawa'],
+  [/^宝島24/, 'takarajima24'],
+  [/^らしんばん/, 'lashinbang'],
+  [/^まんだらけ/, 'mandarake'],
+  [/^ゲーマーズ/, 'gamers'],
 ]
 
-export function chainOf(name: string): ShopChain | null {
+/**
+ * 業種別の大体の看板（チェーン判定に当たらなかった店だけ）。
+ * 現行データには cuisine 等のタグが保存されていないため、店名のキーワードと
+ * 大分類 k で判定する。誤判定を避けるため、大分類が合わないものは除く
+ * （例: 「寿司」を含む小売店、「パン」を含むジャパン）。
+ * 判定順序が大事なもの: 中華そばはそば・中華より先にラーメン、
+ * 居酒屋は酒屋より先、洋麺屋は麺屋に含めない、浪花屋は花屋に含めない。
+ * 第3要素は対象の大分類（省略時は全部）。
+ */
+const GENRE_PATTERNS: [RegExp, ShopChain, number[]?][] = [
+  [/ラーメン|らーめん|拉麺|つけ麺|中華そば|(?<!洋)麺屋/, 'genre-ramen', [2, 3]],
+  [/寿司|鮨|すし|寿し/, 'genre-sushi', [2, 3]],
+  [/そば|蕎麦|うどん/, 'genre-soba', [2]],
+  [/焼肉|焼き肉|ホルモン/, 'genre-yakiniku', [2, 3]],
+  [/焼鳥|焼き鳥|やきとり|串焼|もつ焼/, 'genre-yakitori', [2]],
+  [/居酒屋|酒場|ダイニングバー|バル$/, 'genre-izakaya', [2, 3]],
+  [/イタリア|ピッツ|ピザ|パスタ|トラットリア|リストランテ|オステリア/, 'genre-italian', [2, 3]],
+  [/中華|餃子|四川|中国料理|台湾料理|香港|上海|北京/, 'genre-chinese', [2]],
+  [/カレー|curry|インド料理|ネパール/i, 'genre-curry', [2]],
+  [/韓国|コリアン/, 'genre-korean', [2, 3]],
+  [/タイ料理|ベトナム|アジアン|エスニック|ケバブ/, 'genre-asian', [2]],
+  [/とんかつ|トンカツ|かつ丼|カツ丼/, 'genre-tonkatsu', [2, 3]],
+  [/天ぷら|天麩羅|天丼/, 'genre-tempura', [2]],
+  [/うなぎ|鰻/, 'genre-unagi', [2]],
+  [/お好み焼|もんじゃ|たこ焼/, 'genre-okonomiyaki', [2]],
+  [/しゃぶ|すき焼き|もつ鍋|モツ鍋|火鍋/, 'genre-nabe', [2]],
+  [/バーガー|burger|ハンバーグ/i, 'genre-burger', [2]],
+  [/カフェ|cafe|喫茶|珈琲|コーヒー/i, 'genre-cafe', [2, 3]],
+  [/パン屋|焼きたてパン|ベーカリー|bakery|ブーランジェリー|パン工房|パン店/i, 'genre-bakery', [1, 2, 3]],
+  [/ケーキ|パティスリー|洋菓子/, 'genre-cake', [2, 3]],
+  [/和菓子|甘味処|たい焼き|団子|大福|どら焼/, 'genre-wagashi', [2, 3]],
+  [/弁当|おにぎり/, 'genre-bento', [2, 3]],
+  [/バー$|bar$|スナック|パブ|pub$/i, 'genre-bar', [2, 3]],
+  [/薬局|ドラッグ|くすり|薬店/, 'genre-pharmacy', [3, 4]],
+  [/美容室|美容院|ヘアサロン|理容|バーバー/, 'genre-salon', [3]],
+  [/クリニック|医院|歯科|眼科|内科|外科|整骨院|接骨院|鍼灸/, 'genre-clinic', [3, 4]],
+  [/書店|本屋|ブック|book/i, 'genre-book', [2, 3]],
+  [/(?<!浪)花屋|フラワー|生花|花店/, 'genre-flower', [2, 3, 4]],
+  [/酒店|酒販|リカー|ワインショップ|(?<!居)酒屋/, 'genre-liquor', [2, 3]],
+  [/精肉|肉屋/, 'genre-meat', [2, 3]],
+  [/鮮魚|魚屋|魚店/, 'genre-fish', [2, 3]],
+  [/八百屋|青果/, 'genre-greengrocer', [2, 3]],
+  [/カラオケ/, 'genre-karaoke', [2, 3]],
+  [/郵便局/, 'genre-post', [3, 5]],
+  [/銀行|信用金庫/, 'genre-bank', [3, 5]],
+  // 業種別看板の追加分。順序: クリーニングは洋服より先、電気店は写真館より先
+  [/クリーニング|コインランドリー|ランドリー|laundry/i, 'genre-cleaning', [2, 3]],
+  [/電気(店|商会|$)|電器|家電|カメラ|パソコン/, 'genre-electronics', [3]],
+  [/洋服|服屋|ファッション|アパレル|衣料|ブティック|洋品|呉服|着物/, 'genre-clothing', [3]],
+  [/家具|インテリア|ホームセンター/, 'genre-furniture', [3]],
+  [/文具|文房具|画材/, 'genre-stationery', [3]],
+  [/玩具|おもちゃ|ホビー|模型/, 'genre-toy', [3]],
+  [/自転車|サイクル|ゴルフ|釣具|スポーツ用品/, 'genre-cycle', [3]],
+  [/メガネ|眼鏡|コンタクトレンズ|補聴器/, 'genre-glasses', [3]],
+  [/宝石|ジュエリー|時計店|貴金属|質屋|買取/, 'genre-jewelry', [2, 3]],
+  [/自動車|タイヤ|モータース|整備工場|カー用品/, 'genre-car-service', [3]],
+  [/マッサージ|整体|エステ|ネイル|リラクゼーション/, 'genre-massage', [3]],
+  [/写真|フォト|スタジオ/, 'genre-photo', [3]],
+  [/葬儀|葬祭|仏壇/, 'genre-funeral', [3]],
+  [/靴|シューズ/, 'genre-shoe', [2, 3]],
+  [/(?<!トヨ)ペット|動物病院/, 'genre-pet', [3]],
+]
+
+/** 大分類だけで業種が決まるもの（名前で判定できなかった店の受け皿） */
+const GENRE_BY_KIND: Record<number, ShopChain> = {
+  0: 'genre-convenience',
+  1: 'genre-supermarket',
+  4: 'genre-pharmacy',
+  5: 'genre-bank',
+}
+
+
+/**
+ * shop / amenity / cuisine タグからの業種判定（extract_shops.py の再生成後に効く。
+ * 現行データにはタグが保存されていないため、今は店名キーワード判定が主）。
+ */
+const GENRE_TAG_PATTERNS: [RegExp, ShopChain][] = [
+  [/ramen|noodle/, 'genre-ramen'],
+  [/sushi/, 'genre-sushi'],
+  [/soba|udon/, 'genre-soba'],
+  [/yakiniku|bbq|korean_barbecue/, 'genre-yakiniku'],
+  [/yakitori/, 'genre-yakitori'],
+  [/izakaya/, 'genre-izakaya'],
+  [/italian|pizza|pasta/, 'genre-italian'],
+  [/chinese|dumpling|dim_sum/, 'genre-chinese'],
+  [/curry|indian|nepalese/, 'genre-curry'],
+  [/korean/, 'genre-korean'],
+  [/thai|vietnamese|asian|kebab|turkish/, 'genre-asian'],
+  [/tonkatsu/, 'genre-tonkatsu'],
+  [/tempura/, 'genre-tempura'],
+  [/unagi|eel/, 'genre-unagi'],
+  [/okonomiyaki|takoyaki/, 'genre-okonomiyaki'],
+  [/shabu|hot_pot|sukiyaki/, 'genre-nabe'],
+  [/burger/, 'genre-burger'],
+  [/^cafe$|coffee/, 'genre-cafe'],
+  [/^bakery$|pastry/, 'genre-bakery'],
+  [/cake|confectionery/, 'genre-cake'],
+  [/^bar$|^pub$/, 'genre-bar'],
+  [/pharmacy|chemist|drugstore/, 'genre-pharmacy'],
+  [/hairdresser|beauty/, 'genre-salon'],
+  [/clinic|dentist|doctors/, 'genre-clinic'],
+  [/^books$/, 'genre-book'],
+  [/florist/, 'genre-flower'],
+  [/alcohol|wine|beverages/, 'genre-liquor'],
+  [/butcher/, 'genre-meat'],
+  [/seafood/, 'genre-fish'],
+  [/greengrocer/, 'genre-greengrocer'],
+  [/karaoke/, 'genre-karaoke'],
+]
+
+export function chainOf(name: string, k?: number, tags?: string): ShopChain | null {
   const n = name.replace(/[\s　]/g, '')
   for (const [re, chain] of CHAIN_PATTERNS) {
     if (re.test(n)) return chain
   }
+  // チェーン専用看板がない店は業種の大体の看板にする（タグがあればそちら優先）
+  if (tags) {
+    for (const part of tags.split(/[;\s]+/)) {
+      for (const [re, genre] of GENRE_TAG_PATTERNS) {
+        if (re.test(part)) return genre
+      }
+    }
+  }
+  for (const [re, genre, kinds] of GENRE_PATTERNS) {
+    if (kinds && k !== undefined && !kinds.includes(k)) continue
+    if (re.test(n)) return genre
+  }
+  if (k !== undefined && GENRE_BY_KIND[k]) return GENRE_BY_KIND[k]
   return null
 }
 
@@ -126,25 +472,187 @@ type Front = [number, number, number, number, number]
  */
 const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, step: 220 }
 
+/**
+ * 実店舗名プレートのアトラス（1コマ320×40を6列×24行＝144枚で1枚）。
+ * 名前が読める距離（450m）までしか作らず、遠ざかったら捨てるので、
+ * 名前ごとにテクスチャが増えてメモリを圧迫することはない。
+ */
+const NAME_VIEW_DIST = 450
+const NAME_CELL_W = 320
+const NAME_CELL_H = 40
+const NAME_COLS = 6
+const NAME_ROWS = 24
+const NAME_PER_ATLAS = NAME_COLS * NAME_ROWS
+
+/** 名前が業種名・一般名そのものの店は、看板の業種名と重なるためプレートを出さない */
+const GENERIC_NAMES = new Set([
+  'ラーメン', 'らーめん', '寿司', '鮨', 'すし', 'そば', 'うどん', '焼肉', '焼鳥', '居酒屋',
+  'イタリアン', '中華', 'カレー', '韓国料理', 'アジアン', 'とんかつ', '天ぷら', 'うなぎ',
+  'お好み焼', 'しゃぶしゃぶ', 'バーガー', 'カフェ', '喫茶店', 'パン屋', 'ケーキ', '和菓子',
+  '弁当', 'バー', '薬局', 'ドラッグストア', '美容室', '美容院', 'クリニック', '医院',
+  '書店', '本屋', '花屋', '酒屋', '精肉店', '鮮魚', '八百屋', 'カラオケ', '郵便局', '銀行',
+  'スーパー', 'コンビニ', 'クリーニング', '電気店', '洋服', '家具', '文具', 'おもちゃ',
+  'メガネ', '写真館', '葬儀', '靴', 'ペット', 'お店', '飲食店',
+])
+
+interface NamePlace {
+  x: number
+  y: number
+  z: number
+  ox: number
+  oz: number
+  w: number
+  name: string
+}
+
+interface NameChunk {
+  places: NamePlace[]
+  mesh: THREE.Mesh | null
+  texture: THREE.CanvasTexture | null
+  material: THREE.MeshStandardMaterial | null
+}
+
+interface ShopTile {
+  cx: number
+  cz: number
+  group: THREE.Group
+  chunks: NameChunk[]
+}
+
 export class Shops {
   readonly group = new THREE.Group()
   /** 道路と被るため描画しなかった店の数 */
   suppressedOnRoad = 0
-  private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+  /** 実店舗名プレートを出す店の数 */
+  namedShops = 0
+  private tiles: ShopTile[] = []
 
-  /** 近くのタイルだけ表示する（呼ばなければ全部表示。Game.ts から毎フレーム呼ぶ想定） */
+  /**
+   * 近くのタイルだけ表示する（Game.ts から0.5秒ごとに呼ばれる）。
+   * 実店舗名プレートのアトラスは近いタイルから1回に最大4枚まで作り、
+   * 遠ざかったタイルの分は捨てる（BuildingSigns と同じ方式）。
+   */
   update(x: number, z: number, radius: number): void {
-    for (const t of this.tiles) {
+    const nameView = Math.min(radius, NAME_VIEW_DIST)
+    let budget = 4
+    const sorted = [...this.tiles].sort(
+      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
+    )
+    for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       t.group.visible = d < radius + TILE * 0.71
-      if (!t.group.visible) continue
-      // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
       const near = d - TILE * 0.71
-      for (const child of t.group.children) {
-        const dist = child.userData.viewDist as number | undefined
-        child.visible = dist === undefined || near < Math.min(radius, dist)
+      if (t.group.visible) {
+        // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
+        for (const child of t.group.children) {
+          const dist = child.userData.viewDist as number | undefined
+          child.visible = dist === undefined || near < Math.min(radius, dist)
+        }
+        if (near < nameView) {
+          for (const chunk of t.chunks) {
+            if (!chunk.mesh && budget > 0) {
+              this.buildNameChunk(t, chunk)
+              budget--
+            }
+          }
+        }
+      }
+      if (near > nameView + 300) {
+        for (const chunk of t.chunks) this.disposeNameChunk(t, chunk)
       }
     }
+  }
+
+  /** 実店舗名プレートのアトラス1枚と、その板をまとめた形状を作る */
+  private buildNameChunk(tile: ShopTile, chunk: NameChunk): void {
+    const canvas = document.createElement('canvas')
+    canvas.width = NAME_CELL_W * NAME_COLS
+    canvas.height = NAME_CELL_H * NAME_ROWS
+    const ctx = canvas.getContext('2d')!
+    chunk.places.forEach((p, i) => {
+      const cx = (i % NAME_COLS) * NAME_CELL_W
+      const cy = Math.floor(i / NAME_COLS) * NAME_CELL_H
+      drawSignNamePlate(ctx, cx, cy, NAME_CELL_W, NAME_CELL_H, p.name)
+    })
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.anisotropy = 4
+    const material = new THREE.MeshStandardMaterial({
+      map: texture,
+      roughness: 0.6,
+      emissive: 0xffffff,
+      emissiveMap: texture,
+      emissiveIntensity: 0.35,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    })
+    const n = chunk.places.length
+    const pos = new Float32Array(n * 4 * 3)
+    const uv = new Float32Array(n * 4 * 2)
+    const idx = new Uint32Array(n * 6)
+    chunk.places.forEach((p, i) => {
+      // 看板帯（中心3.1m・高さ1.15m）の下部に重ねるプレート
+      const w = p.w * 0.98
+      const h = 0.34
+      const px = p.x + p.ox * 0.11
+      const pz = p.z + p.oz * 0.11
+      const cy = p.y + 2.72
+      const ax = p.oz
+      const az = -p.ox
+      const corners: [number, number][] = [
+        [-w / 2, -h / 2],
+        [w / 2, -h / 2],
+        [w / 2, h / 2],
+        [-w / 2, h / 2],
+      ]
+      corners.forEach(([along, up], j) => {
+        const o = (i * 4 + j) * 3
+        pos[o] = px + ax * along
+        pos[o + 1] = cy + up
+        pos[o + 2] = pz + az * along
+      })
+      const col = i % NAME_COLS
+      const row = Math.floor(i / NAME_COLS)
+      const u0 = col / NAME_COLS
+      const u1 = (col + 1) / NAME_COLS
+      const v1 = 1 - row / NAME_ROWS
+      const v0 = 1 - (row + 1) / NAME_ROWS
+      const uvs: [number, number][] = [
+        [u0, v0],
+        [u1, v0],
+        [u1, v1],
+        [u0, v1],
+      ]
+      uvs.forEach(([u, v], j) => {
+        uv[(i * 4 + j) * 2] = u
+        uv[(i * 4 + j) * 2 + 1] = v
+      })
+      const b = i * 4
+      idx.set([b, b + 1, b + 2, b, b + 2, b + 3], i * 6)
+    })
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    geo.setIndex(new THREE.BufferAttribute(idx, 1))
+    geo.computeBoundingSphere()
+    const mesh = new THREE.Mesh(geo, material)
+    mesh.userData.viewDist = NAME_VIEW_DIST
+    tile.group.add(mesh)
+    chunk.mesh = mesh
+    chunk.texture = texture
+    chunk.material = material
+  }
+
+  private disposeNameChunk(tile: ShopTile, chunk: NameChunk): void {
+    if (!chunk.mesh) return
+    tile.group.remove(chunk.mesh)
+    chunk.mesh.geometry.dispose()
+    chunk.texture?.dispose()
+    chunk.material?.dispose()
+    chunk.mesh = null
+    chunk.texture = null
+    chunk.material = null
   }
 
   private constructor(shops: Shop[], fronts: (Front | null)[], net: RoadNetwork, terrain: Terrain | null) {
@@ -242,6 +750,7 @@ export class Shops {
     // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
     type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
+    const nameByTile = new Map<string, NamePlace[]>()
     shops.forEach((shop, si) => {
       const f = fronts[si]
       const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
@@ -282,11 +791,20 @@ export class Shops {
       }
       const tx = Math.floor(x / TILE)
       const tz = Math.floor(z / TILE)
-      const chain = chainOf(shop.name)
+      const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
       const key = `${tx}_${tz}_${chain ?? shop.k}`
       let entry = byTileKind.get(key)
       if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, chain, list: [] }))
       entry.list.push({ x, y, z, ox, oz, w })
+      // 実店舗名プレート（名前があり、業種名そのものでない店だけ）
+      const name = (shop.name ?? '').trim()
+      if (name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, ''))) {
+        const tileKey = `${tx}_${tz}`
+        let names = nameByTile.get(tileKey)
+        if (!names) nameByTile.set(tileKey, (names = []))
+        names.push({ x, y, z, ox, oz, w, name })
+        this.namedShops++
+      }
     })
 
     const signGeo = new THREE.PlaneGeometry(1, 1)
@@ -307,19 +825,21 @@ export class Shops {
     const eul = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
-    const tileGroups = new Map<string, THREE.Group>()
+    const tileRecs = new Map<string, ShopTile>()
     // 看板・日よけのマテリアルは種類ごとに1つを共有する（タイルごとに作らない）
     const signMats = new Map<string, THREE.MeshStandardMaterial>()
     const awningMats = new Map<string, THREE.MeshStandardMaterial>()
     for (const { tx, tz, k, chain, list } of byTileKind.values()) {
       const tileKey = `${tx}_${tz}`
-      let tileGroup = tileGroups.get(tileKey)
-      if (!tileGroup) {
-        tileGroup = new THREE.Group()
-        tileGroups.set(tileKey, tileGroup)
-        this.group.add(tileGroup)
-        this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group: tileGroup })
+      let tile = tileRecs.get(tileKey)
+      if (!tile) {
+        const group = new THREE.Group()
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, chunks: [] }
+        tileRecs.set(tileKey, tile)
+        this.group.add(group)
+        this.tiles.push(tile)
       }
+      const tileGroup = tile.group
       const matKey = chain ?? String(k)
       let signMat = signMats.get(matKey)
       if (!signMat) {
@@ -399,6 +919,14 @@ export class Shops {
         mesh.computeBoundingSphere()
         mesh.userData.viewDist = dist
         tileGroup.add(mesh)
+      }
+    }
+    // 実店舗名プレートのチャンクをタイルに付ける（絵は近づいたときに作る）
+    for (const [tileKey, names] of nameByTile) {
+      const tile = tileRecs.get(tileKey)
+      if (!tile) continue
+      for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
+        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null })
       }
     }
   }

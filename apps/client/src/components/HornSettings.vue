@@ -35,6 +35,10 @@ function preview(): void {
   <input v-model.number="settings.rainVolume" type="range" min="0" max="1" step="0.05" />
   <div class="note">天気が雨のときに鳴ります（屋根やガラスに当たる雨粒、濡れた路面の跳ね上げは雨が止んでも路面が乾くまで）。</div>
 
+  <label>バック中の警告音の大きさ（{{ Math.round(settings.reverseVolume * 100) }}%。0 で消す）</label>
+  <input v-model.number="settings.reverseVolume" type="range" min="0" max="1" step="0.05" />
+  <div class="note">後退している間「ピー、ピー」と鳴ります。ほかのプレイヤーがバックしているときの音もこの大きさで、その車の場所から聞こえます。</div>
+
   <label>クラクションの種類</label>
   <select v-model="settings.hornType">
     <option value="spiral">渦巻きホーン（厚い音）</option>

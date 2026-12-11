@@ -146,6 +146,13 @@ function save() {
       </div>
     </div>
     <div class="opt-row">
+      <span class="opt-name">車高</span>
+      <div class="aspect">
+        <input v-model.number="settings.carOptions.rideHeightMm" type="range" min="-50" max="50" step="5" />
+        <span class="aspect-val ride-val">{{ settings.carOptions.rideHeightMm > 0 ? '+' : '' }}{{ settings.carOptions.rideHeightMm }}mm</span>
+      </div>
+    </div>
+    <div class="opt-row">
       <span class="opt-name">ホイール素材</span>
       <div class="seg">
         <button
@@ -171,7 +178,7 @@ function save() {
         </button>
       </div>
     </div>
-    <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。</div>
+    <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。車高は±50mmまで5mm刻みで上下でき、マイナスがローダウンです（タイヤはそのままで車体が上下します）。</div>
     <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
     <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
     <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
@@ -255,6 +262,9 @@ function save() {
   min-width: 2em;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+.ride-val {
+  min-width: 4.2em;
 }
 .preview {
   width: 100%;

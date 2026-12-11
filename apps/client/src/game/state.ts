@@ -37,6 +37,39 @@ import {
 } from './profile.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 
+/**
+ * 初回プレイヤー名の候補（ユニークな名前＋ナンバーの4桁で初期名にする）。
+ * 東京・首都高・夜のドライブにちなんだ言葉を集めた。
+ */
+export const INITIAL_PLAYER_NAMES = [
+  '夜の首都高', '湾岸の風', '環状線の星', 'レインボーブリッジ', '大黒パーキング', '辰巳の月', '箱崎ジャンクション', '有明の灯り',
+  '芝浦ふ頭', '台場の夜景', '銀座のネオン', '丸の内の静寂', '神田橋の影', '江戸橋の霧', '汐留の光', '浜崎橋の風',
+  'レインボー大橋', '羽田の滑走路', '大井ふ頭', '平和島の朝', '昭和島の夕', '東雲の空', '豊洲の水面', '晴海の波',
+  '月島の路地', '勝どきの橋', '築地の朝市', '新橋の灯', '虎ノ門の坂', '赤坂の夜', '六本木ヒルズ', '麻布の丘',
+  '白金の森', '目黒川の桜', '恵比寿の坂', '代官山の風', '中目黒の川', '池尻の橋', '三軒茶屋の月', '下北沢の路地',
+  '渋谷スクランブル', '原宿の森', '表参道の欅', '青山の灯り', '外苑の銀杏', '信濃町の坂', '四谷の土手', '市ヶ谷の堀',
+  '飯田橋の橋', '神楽坂の石畳', '早稲田の杜', '高田馬場の星', '目白の庭', '池袋の灯', '大塚の薔薇', '巣鴨の地蔵',
+  '駒込の桜', '田端の坂', '日暮里の夕', '上野の山', '御徒町の灯', '秋葉原の光', '神田の川', '日本橋の麒麟',
+  '京橋の明かり', '八重洲の風', '有楽町の星', '日比谷の森', '霞が関の朝', '永田町の丘', '半蔵門の堀', '九段の坂',
+  '竹橋の水面', '大手町の灯', '神保町の本', '御茶ノ水の橋', '湯島の梅', '本郷の坂', '根津の路地', '千駄木の夕',
+  '浅草の雷門', '蔵前の橋', '両国の川', '錦糸町の灯', '亀戸の藤', '平井の川面', '小岩の風', '新小岩の星',
+  '葛西の海風', '西葛西の月', '船堀の塔', '一之江の朝', '瑞江の夕', '篠崎の川', '金町の灯', '亀有の路地',
+  '北千住の橋', '南千住の風', '三ノ輪の夕', '入谷の朝顔', '鶯谷の坂', '根岸の里', '谷中の猫', '西日暮里の空',
+  '王子飛鳥山', '赤羽の川面', '板橋の宿', '大山の商店街', '成増の丘', '練馬の畑', '石神井の池', '大泉の森',
+  '吉祥寺の池', '三鷹の森', '武蔵境の星', '国分寺の崖', '立川の空', '八王子の山', '町田の丘', '多摩の川',
+  '調布の飛行場', '府中の森', '小金井の桜', '小平の畑', '東村山の夕', '清瀬の森', '東久留米の川', '西東京の空',
+  '夜明けの環状', '真夜中の湾岸', '朝焼けの首都高', '夕凪のレインボー', '星空のジャンクション', '月明かりの本線', '霧の浜崎橋', '雨上がりの銀座',
+  '風の吹く大黒', '潮の香る有明', '光の粒の台場', '静かな辰巳', '眠らない箱崎', '走り屋の影', '流星のドライバー', '彗星のステアリング',
+  '蒼い夜の旅人', '銀色の車線', 'オレンジの街灯', '青い案内標識', '緑の緑看板', '白い車線の夢', '赤いテールランプ', '黄色いフォグランプ',
+]
+
+/** 初期名を作る（候補から1つ＋ナンバープレートの一連番号を4桁にそろえたもの） */
+function initialPlayerName(plateNumber: string): string {
+  const base = INITIAL_PLAYER_NAMES[Math.floor(Math.random() * INITIAL_PLAYER_NAMES.length)]
+  const digits = plateNumber.replace(/\D/g, '').padStart(4, '0').slice(-4)
+  return `${base}${digits}`
+}
+
 export const hud = reactive({
   loading: '準備中…',
   /** 初回読み込みの進捗（0〜1）。-1 のときはバーを出さない（エラー表示など） */
@@ -87,6 +120,8 @@ export const hud = reactive({
   mapOpen: false,
   /** 自動運転中の表示（目的地までの距離など）。自動運転していないときは空 */
   autopilot: '',
+  /** 他プレイヤー視点中の表示（空なら通常視点） */
+  spectate: '',
   /** 数秒だけ出すお知らせ（自動運転の開始・解除・到着など） */
   notice: '',
   /** ゲーム内の時刻（例: 17:30） */
@@ -106,6 +141,14 @@ export const ui = {
   jumpTo: null as ((t: JumpTarget) => void) | null,
   /** 候補の道路まで自動運転で行く。始められないときは理由を返す（始められたら null） */
   startAutopilot: null as ((t: JumpTarget) => string | null) | null,
+  /** ほかのプレイヤーの一覧（地図の追従・視点の対象選び用） */
+  otherPlayers: null as (() => { id: number; name: string; dist: number }[]) | null,
+  /** 対象プレイヤーを自動追従する。始められないときは理由を返す */
+  followPlayer: null as ((id: number) => string | null) | null,
+  /** 対象プレイヤーの視点で見る。始められないときは理由を返す */
+  spectatePlayer: null as ((id: number) => string | null) | null,
+  /** 他プレイヤー視点をやめて通常視点に戻る */
+  stopSpectate: null as (() => void) | null,
   /** グラフィックの自動設定ベンチマークを始める。始められないときは理由を返す */
   startBenchmark: null as (() => string | null) | null,
   /** ベンチマークを中断する（元の設定・位置に戻る） */
@@ -191,6 +234,8 @@ export interface Settings {
   windVolume: number
   /** 雨の音の大きさ（0〜1。0 で消す） */
   rainVolume: number
+  /** バック中の警告音（ピー、ピー）の大きさ（0〜1。0 で消す。ほかのプレイヤーの分も含む） */
+  reverseVolume: number
   /** 自動運転で速度制限を無視する（既定オフ。無視して走れば速度超過として記録される） */
   autopilotIgnoreSpeedLimit: boolean
   /** 自動運転で信号を無視する（既定オフ。無視して走れば信号無視として記録される） */
@@ -258,14 +303,15 @@ function sanitizeBenchmarkResult(v: unknown): Settings['benchmarkResult'] {
 
 function load(): Settings {
   const today = toDateString(new Date())
+  const initialPlate = randomPlate()
   const base: Settings = {
     quality: 'mid',
     customQuality: { ...QUALITY.mid },
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
-    playerName: `ドライバー${Math.floor(1000 + Math.random() * 9000)}`,
+    playerName: initialPlayerName(initialPlate.number),
     carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
-    plate: randomPlate(), // 初回はランダムに割り振る（保存済み設定があればそちらを使う）
+    plate: initialPlate, // 初回はランダムに割り振る（保存済み設定があればそちらを使う。初期名の4桁もこの番号）
     carColor: '#c8102e',
     // ブレーキキャリパーの色は初めて起動したときにランダムに決める
     carOptions: { ...DEFAULT_CAR_OPTIONS, caliper: randomCaliperColor() },
@@ -286,6 +332,7 @@ function load(): Settings {
     engineVolume: 0.6,
     windVolume: 0.6,
     rainVolume: 0.6,
+    reverseVolume: 0.6,
     autopilotIgnoreSpeedLimit: false,
     autopilotIgnoreSignals: false,
     autopilotSignalPriority: true,
@@ -344,6 +391,8 @@ function load(): Settings {
           typeof saved.engineVolume === 'number' && saved.engineVolume >= 0 && saved.engineVolume <= 1 ? saved.engineVolume : base.engineVolume,
         rainVolume: typeof saved.rainVolume === 'number' && saved.rainVolume >= 0 && saved.rainVolume <= 1 ? saved.rainVolume : base.rainVolume,
         windVolume: typeof saved.windVolume === 'number' && saved.windVolume >= 0 && saved.windVolume <= 1 ? saved.windVolume : base.windVolume,
+        reverseVolume:
+          typeof saved.reverseVolume === 'number' && saved.reverseVolume >= 0 && saved.reverseVolume <= 1 ? saved.reverseVolume : base.reverseVolume,
       }
     }
   } catch {

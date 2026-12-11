@@ -11,6 +11,7 @@
  * seed = 建物の高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス(0〜11)。外壁パターンを選ぶのに使う。
  */
 import { ShapeUtils, Vector2 } from 'three'
+import { insideLandmarkHide } from './landmarkRegistry.ts'
 
 export interface BuildingRequest {
   key: string
@@ -104,7 +105,23 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   if (!hasUsage) for (let i = 0; i < vc; i++) seed[i] &= 0xfff0
   o += vc * 2
   if (o % 4) o += 4 - (o % 4)
-  const index = new Uint32Array(buffer.slice(o, o + ic * 4))
+  let index = new Uint32Array(buffer.slice(o, o + ic * 4))
+  // ランドマーク登録簿の hide 楕円内にある三角形は描かない
+  // （東京タワー・都庁など、型別生成器で作り直す建物と二重にしないため）
+  {
+    const kept: number[] = []
+    for (let t = 0; t + 2 < index.length; t += 3) {
+      let cx = 0
+      let cz = 0
+      for (let k = 0; k < 3; k++) {
+        const vi = index[t + k] * 3
+        cx += position[vi] * 0.02 + originX
+        cz += position[vi + 2] * 0.02 + originZ
+      }
+      if (!insideLandmarkHide(cx / 3, cz / 3)) kept.push(index[t], index[t + 1], index[t + 2])
+    }
+    if (kept.length !== index.length) index = new Uint32Array(kept)
+  }
   o += ic * 4
   const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
   return { key, count, position, normal: new Int16Array(0), seed, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
@@ -172,6 +189,8 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       cx += x
       cz += z
     }
+    // ランドマーク登録簿の hide 楕円内にある建物は描かない（型別生成器で作り直す）
+    if (insideLandmarkHide(cx / n, cz / n)) continue
     const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3

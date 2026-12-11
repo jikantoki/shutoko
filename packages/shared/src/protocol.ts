@@ -2,7 +2,7 @@
  * サーバーとクライアントのやり取り（プレイヤー情報はJSON、交通はバイナリ）。
  * 交通のバイナリ形式は traffic.ts の encode / decodeTraffic を参照。
  */
-import type { Plate } from './plate.ts'
+import { mobPlateIsCommercial, type Plate } from './plate.ts'
 import type { WindState } from './wind.ts'
 import type { WeatherState } from './weather.ts'
 import type { SignalUpdate } from './signals.ts'
@@ -22,6 +22,12 @@ export interface PlayerState {
   brake?: boolean
   /** クラクションを鳴らしているか（鳴らしていなければ省略） */
   horn?: boolean
+  /** パッシング中か（押している間。していなければ省略。古いクライアントは省略） */
+  flash?: boolean
+  /** ハザード点灯中か（していなければ省略。古いクライアントは省略） */
+  hazard?: boolean
+  /** ウィンカー（-1 = 左、1 = 右。なし・ハザード中は省略。古いクライアントは省略） */
+  indicator?: -1 | 1
   /** クラクションの音の高さ（Hz。300〜1000 の50刻み、1〜3つ。古いクライアントは省略） */
   hornFreqs?: number[]
   /** クラクションの種類（渦巻き／平型。古いクライアントは省略＝渦巻き扱い） */
@@ -66,6 +72,8 @@ export interface CarOptions {
   wheelColor: WheelColor
   /** ブレーキキャリパーの色（'#rrggbb'） */
   caliper: string
+  /** 車高の上下（mm。-50〜+50、5刻み。マイナスがローダウン。タイヤはそのままで車体側が上下する） */
+  rideHeightMm: number
 }
 
 /** ブレーキキャリパーの色の候補（設定画面の色見本と、プレイヤーの初期のランダムな色） */
@@ -95,6 +103,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
   wheelMaterial: 'aluminum',
   wheelColor: 'silver',
   caliper: MOB_CALIPER_GRAY,
+  rideHeightMm: 0,
 }
 /**
  * 車種で決まっているホイールの素材（null = 自由に選べる）。
@@ -110,6 +119,7 @@ export function fixedWheelMaterial(model: string | undefined): WheelMaterial | n
 export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
   const v = (o ?? {}) as Partial<CarOptions>
   const aspect = Number(v.wheelAspect)
+  const ride = Number(v.rideHeightMm)
   const fixed = fixedWheelMaterial(model)
   // タクシーはフォグランプなし・ヘッドライトは白で固定。軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけ（黄色は出ない）
   const taxi = model === 'taxi'
@@ -128,13 +138,16 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
       ? (v.wheelColor as WheelColor)
       : 'silver',
     caliper: isHexColor(v.caliper) ? v.caliper.toLowerCase() : DEFAULT_CAR_OPTIONS.caliper,
+    // 車高（古いクライアントは省略＝0）。±50mm、5mm刻みにそろえる
+    rideHeightMm: Number.isFinite(ride) ? Math.min(50, Math.max(-50, Math.round(ride / 5) * 5)) : 0,
   }
 }
 
 /**
  * MOB の装備（車の番号から決める。いつ見ても同じ車は同じ装備）。
  * ホイールは、バス・トラックは鉄チン、セダン・バイクはアルミ（シルバー6割・黒4割）、
- * それ以外（軽・ミニバン）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ。ブレーキキャリパーは灰色か黒が半々
+ * それ以外（軽・ミニバン）は鉄チン・アルミシルバー・アルミ黒が 1/3 ずつ。ブレーキキャリパーは灰色か黒が半々。
+ * 車高は、事業用ナンバー（緑・黒）以外の車が10%の確率で50mmローダウンする
  */
 export function mobCarOptions(id: number, type?: string): CarOptions {
   let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
@@ -165,12 +178,19 @@ export function mobCarOptions(id: number, type?: string): CarOptions {
   // タクシーはフォグランプなし・白のヘッドライトで確実に出す
   // キャリパーは灰色か黒（半々）
   const caliper = r() < 0.5 ? MOB_CALIPER_GRAY : MOB_CALIPER_BLACK
-  if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor, caliper }
+  // 車高: 事業用ナンバー（緑・黒）以外の車は10%が50mmローダウン。
+  // ほかの装備の抽選がずれないよう、r() ではなく車の番号からの別のハッシュで決める
+  let rideHash = Math.imul(id ^ 0x9e3779b9, 0x85ebca6b) >>> 0
+  rideHash ^= rideHash >>> 13
+  rideHash = Math.imul(rideHash, 0xc2b2ae35) >>> 0
+  rideHash ^= rideHash >>> 16
+  const rideHeightMm = type !== undefined && !mobPlateIsCommercial(id, type) && rideHash % 1000 < 100 ? -50 : 0
+  if (type === 'taxi') return { smoke, fog: 'off', head: 'white', wheelAspect, wheelMaterial, wheelColor, caliper, rideHeightMm }
   // 軽バンはフォグランプなし、ヘッドライトはハロゲン70%・白30%（黄色は出ない）
-  if (type === 'kei-van') return { smoke, fog: 'off', head: r() < 0.7 ? 'halogen' : 'white', wheelAspect, wheelMaterial, wheelColor, caliper }
+  if (type === 'kei-van') return { smoke, fog: 'off', head: r() < 0.7 ? 'halogen' : 'white', wheelAspect, wheelMaterial, wheelColor, caliper, rideHeightMm }
   // 軽オフロードは太いタイヤ（厚いサイドウォール）で出す
-  if (type === 'kei-offroad') return { smoke, fog, head, wheelAspect: r() < 0.5 ? 60 : 65, wheelMaterial, wheelColor, caliper }
-  return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor, caliper }
+  if (type === 'kei-offroad') return { smoke, fog, head, wheelAspect: r() < 0.5 ? 60 : 65, wheelMaterial, wheelColor, caliper, rideHeightMm }
+  return { smoke, fog, head, wheelAspect, wheelMaterial, wheelColor, caliper, rideHeightMm }
 }
 
 export interface RemotePlayer extends PlayerState {

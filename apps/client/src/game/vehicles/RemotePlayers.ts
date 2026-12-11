@@ -16,13 +16,15 @@ import {
   FOG_COLORS,
   HEAD_COLORS,
   leanAngle,
+  indicatorLit,
   setGlassSmoke,
   setGlassTransparent,
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
-import { Horn } from '../audio.ts'
+import { Horn, ReverseBeeper } from '../audio.ts'
+import { settings } from '../state.ts'
 
 /** 地図に出すほかのプレイヤー */
 export interface OtherPlayer {
@@ -36,7 +38,12 @@ export interface OtherPlayer {
 interface Entry {
   /** クラクション（その車の場所から聞こえる。鳴らしている間だけ音を作る） */
   horn?: Horn
+  /** バック中の警告音（その車の場所から聞こえる。後退している間だけ音を作る） */
+  reverseBeeper?: ReverseBeeper
+  reverseBeeping?: boolean
   group: THREE.Group
+  /** 車体側（ボディ・ガラス・ライト・ナンバー）のまとまり。車高調整はここを上下させる（タイヤは地面に残す） */
+  bodyGroup: THREE.Group
   mat: THREE.MeshPhysicalMaterial
   body: THREE.Mesh
   wheels: THREE.Mesh[]
@@ -63,6 +70,8 @@ interface Entry {
   headsMat: THREE.MeshBasicMaterial
   fog: THREE.Mesh
   fogMat: THREE.MeshBasicMaterial
+  indicatorsL: THREE.Mesh
+  indicatorsR: THREE.Mesh
   optsKey: string
 }
 
@@ -102,12 +111,13 @@ export class RemotePlayers {
     const o = sanitizeCarOptions(e.target.opts, e.target.model)
     // 本人の L キー切り替えを優先。届いていない（古いクライアント）場合は時刻で自動判定
     const on = e.target.lights ?? this.level > 0.45 + 0.55 * 0.3
-    e.heads.visible = on
+    // パッシング中は昼でもヘッドライトを表示して強く光らせる
+    e.heads.visible = on || e.target.flash === true
     e.fog.visible = on && o.fog !== 'off'
     // テールは点灯時だけ。ブレーキとバックは昼間でも明るく光る
     e.lightsMat.color.setScalar(e.target.brake ? 1.7 : on ? this.level : 0.1)
     e.reverseMat.color.setScalar(1)
-    e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(this.level)
+    e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(e.target.flash ? 2.4 : this.level)
     if (o.fog !== 'off') e.fogMat.color.copy(FOG_COLORS[o.fog]).multiplyScalar(this.level)
   }
 
@@ -138,13 +148,19 @@ export class RemotePlayers {
         const heads = new THREE.Mesh(geo.heads, headsMat)
         const fogMat = createLightsMaterial()
         const fog = new THREE.Mesh(geo.fog, fogMat)
-        group.add(body, ...wheels, glass, rearGlass, lights, heads, fog, reverse)
+        const indMat = createLightsMaterial()
+        const indicatorsL = new THREE.Mesh(geo.indicatorsL, indMat)
+        const indicatorsR = new THREE.Mesh(geo.indicatorsR, indMat)
+        indicatorsL.visible = indicatorsR.visible = false
+        const bodyGroup = new THREE.Group()
+        bodyGroup.add(body, glass, rearGlass, lights, heads, fog, reverse, indicatorsL, indicatorsR)
+        group.add(bodyGroup, ...wheels)
         group.position.set(p.x, p.y, p.z)
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
-          group, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
-          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, optsKey: '',
+          group, bodyGroup, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
+          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, optsKey: '',
         }
         this.entries.set(p.id, e)
       }
@@ -164,6 +180,8 @@ export class RemotePlayers {
         e.rearGlass.geometry = e.geo.rearGlass
         e.heads.geometry = e.geo.heads
         e.fog.geometry = e.geo.fog
+        e.indicatorsL.geometry = e.geo.indicatorsL
+        e.indicatorsR.geometry = e.geo.indicatorsR
         e.plateKey = ''
       }
       e.reverse.visible = p.v < -0.3
@@ -175,6 +193,8 @@ export class RemotePlayers {
         e.optsKey = optsKey
         setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts, p.model).smoke)
         const o = sanitizeCarOptions(p.opts, p.model)
+        // 車高（タイヤは地面に残し、車体側だけ上下させる）
+        e.bodyGroup.position.y = o.rideHeightMm / 1000
         setCaliperColor(e.mat, o.caliper, o.wheelMaterial)
         for (const w of e.wheels)
           w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial()
@@ -185,7 +205,7 @@ export class RemotePlayers {
       const key = JSON.stringify(p.plate)
       if (key !== e.plateKey) {
         e.plateKey = key
-        for (const m of e.plates) e.group.remove(m)
+        for (const m of e.plates) e.bodyGroup.remove(m)
         const tex = plateTexture(p.plate)
         const r = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
         r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, e.geo.plateRear.z ?? 0)
@@ -198,7 +218,7 @@ export class RemotePlayers {
           f.rotation.y = Math.PI / 2
           e.plates.push(f)
         }
-        e.group.add(...e.plates)
+        e.bodyGroup.add(...e.plates)
       }
       // 車の上の名前
       if (p.name !== e.name) {
@@ -228,6 +248,35 @@ export class RemotePlayers {
     return this.entries.size
   }
 
+  /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用） */
+  list(): { id: number; name: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
+    return [...this.entries.entries()].map(([id, e]) => ({
+      id,
+      name: e.name,
+      x: e.group.position.x,
+      y: e.group.position.y,
+      z: e.group.position.z,
+      heading: e.heading,
+      v: e.target.v ?? 0,
+      horn: e.target.horn === true,
+      flash: e.target.flash === true,
+    }))
+  }
+
+  /** 1台分の今の位置（いなければ null。切断後3秒で entries から消える） */
+  get(id: number): { name: string; x: number; y: number; z: number; heading: number; v: number } | null {
+    const e = this.entries.get(id)
+    if (!e) return null
+    return {
+      name: e.name,
+      x: e.group.position.x,
+      y: e.group.position.y,
+      z: e.group.position.z,
+      heading: e.heading,
+      v: e.target.v ?? 0,
+    }
+  }
+
   /** 自動運転の障害物判定用（MOB の Obstacle と同じ形） */
   obstacles(): { x: number; y: number; z: number; dx: number; dz: number; len: number; width: number; v: number }[] {
     return [...this.entries.values()].map((e) => ({
@@ -246,6 +295,7 @@ export class RemotePlayers {
     for (const [id, e] of this.entries) {
       if (now - e.seen > 3) {
         e.horn?.stop()
+        e.reverseBeeper?.stop()
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
         disposeBodyMaterial(e.mat)
@@ -282,6 +332,20 @@ export class RemotePlayers {
         if (!e.horn.playing) e.horn.start(gp.x, gp.y, gp.z)
         else e.horn.move(gp.x, gp.y, gp.z)
       } else if (e.horn?.playing) e.horn.stop()
+      // バック中の警告音。速度 v は既に同期されているので、専用の通信は足さず後退速度から判定する
+      // （バックランプと同じ -0.3m/s で鳴らし始め、-0.1m/s で止める）
+      e.reverseBeeping = e.reverseBeeping ? (t.v ?? 0) < -0.1 : (t.v ?? 0) < -0.3
+      if (e.reverseBeeping && settings.reverseVolume > 0) {
+        e.reverseBeeper ??= new ReverseBeeper(true)
+        e.reverseBeeper.update(true, settings.reverseVolume, gp.x, gp.y, gp.z)
+      } else {
+        e.reverseBeeper?.update(false, settings.reverseVolume)
+      }
+      // ウィンカー・ハザード（同期された状態を点滅させる）
+      const ind = t.hazard ? 2 : (t.indicator ?? 0)
+      const lit = ind !== 0 && indicatorLit(now, (id % 10) * 0.07)
+      e.indicatorsL.visible = lit && (ind === -1 || ind === 2)
+      e.indicatorsR.visible = lit && (ind === 1 || ind === 2)
     }
   }
 }

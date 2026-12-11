@@ -22,6 +22,7 @@ import {
   setCaliperColor,
   createGlassMaterial,
   leanAngle,
+  indicatorLit,
   createLightsMaterial,
   createWheelMaterial,
   createSimpleWheelMaterial,
@@ -106,6 +107,8 @@ export class PlayerCar {
   groundHeight: ((x: number, z: number) => number) | null = null
   private bodyMat: THREE.MeshPhysicalMaterial
   private lightsMat: THREE.MeshBasicMaterial
+  /** 車体側（ボディ・ガラス・ライト・ナンバー）のまとまり。車高調整はここを上下させる（タイヤは地面に残す） */
+  private bodyGroup = new THREE.Group()
   private body: THREE.Mesh
   private wheels: THREE.Mesh[] = []
   private wheelAngle = 0
@@ -131,6 +134,9 @@ export class PlayerCar {
   private headsMat: THREE.MeshBasicMaterial
   private fog: THREE.Mesh
   private fogMat: THREE.MeshBasicMaterial
+  /** ウィンカー・ハザード（左・右。前後とドアミラー） */
+  private indicatorsL: THREE.Mesh
+  private indicatorsR: THREE.Mesh
   private opts: CarOptions
   private geo: CarGeometry
 
@@ -167,14 +173,19 @@ export class PlayerCar {
     this.heads = new THREE.Mesh(this.geo.heads, this.headsMat)
     this.fogMat = createLightsMaterial()
     this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
-    this.object.add(this.body, ...this.wheels, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp)
+    const indMat = createLightsMaterial()
+    this.indicatorsL = new THREE.Mesh(this.geo.indicatorsL, indMat)
+    this.indicatorsR = new THREE.Mesh(this.geo.indicatorsR, indMat)
+    this.indicatorsL.visible = this.indicatorsR.visible = false
+    this.bodyGroup.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp, this.indicatorsL, this.indicatorsR)
+    this.object.add(this.bodyGroup, ...this.wheels)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 横に広く、手前を強く照らす配光（日本のロービームらしく）
     const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
     // 光の出どころは車体の前の面より少し前（車体の中に置くと、グリルの隙間などの部品をすぐ近くから照らして白く光ってしまう）
     head.position.set(this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14), this.geo.leans ? 1.0 : 0.8, 0)
     head.target.position.set(24, -1.1, 0)
-    this.object.add(head, head.target)
+    this.bodyGroup.add(head, head.target)
     this.headlight = head
     this.setPlate(plate)
     this.setOptions(opts)
@@ -198,6 +209,8 @@ export class PlayerCar {
     this.rearGlass.geometry = this.geo.rearGlass
     this.heads.geometry = this.geo.heads
     this.fog.geometry = this.geo.fog
+    this.indicatorsL.geometry = this.geo.indicatorsL
+    this.indicatorsR.geometry = this.geo.indicatorsR
     this.headlight.position.x = this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14)
     this.headlight.position.y = this.geo.leans ? 1.0 : 0.8
     this.roll = 0
@@ -210,6 +223,28 @@ export class PlayerCar {
    */
   private night = 0
   private lightsOverride: boolean | null = null
+  /** パッシング中（押している間、昼でもヘッドライトを強く点灯） */
+  private flashing = false
+
+  setFlash(on: boolean): void {
+    if (on === this.flashing) return
+    this.flashing = on
+    this.applyLights()
+  }
+
+  get flashOn(): boolean {
+    return this.flashing
+  }
+
+  /**
+   * ウィンカー・ハザードの表示（state: -1 = 左、1 = 右、2 = ハザード、0 = なし）。
+   * 点滅の位相は時刻で決めるので、毎フレーム呼ぶ
+   */
+  setIndicator(state: number, time: number): void {
+    const lit = state !== 0 && indicatorLit(time)
+    this.indicatorsL.visible = lit && (state === -1 || state === 2)
+    this.indicatorsR.visible = lit && (state === 1 || state === 2)
+  }
 
   /** 今ライトが点いているか（ほかのプレイヤーへ同期するため公開） */
   get lightsOn(): boolean {
@@ -230,10 +265,14 @@ export class PlayerCar {
 
   private applyLights(): void {
     const on = this.lightsOn
-    this.heads.visible = on
+    this.heads.visible = on || this.flashing
     this.fog.visible = on && this.opts.fog !== 'off'
-    // 路面を照らす光（昼間に手動で付けたときも少し照らす）
-    this.headlight.intensity = on ? 75 * Math.max(this.night, 0.25) : 0
+    // 路面を照らす光（昼間に手動で付けたときも少し照らす。パッシング中は強く）
+    this.headlight.intensity = this.flashing
+      ? 140 * Math.max(this.night, 0.35)
+      : on
+        ? 75 * Math.max(this.night, 0.25)
+        : 0
     this.updateLampColors()
   }
 
@@ -248,6 +287,8 @@ export class PlayerCar {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）を変える */
   setOptions(opts: CarOptions): void {
     this.opts = opts
+    // 車高（タイヤは地面に残し、車体側だけ上下させる。タイヤが埋まる・浮くことはない）
+    this.bodyGroup.position.y = opts.rideHeightMm / 1000
     for (const w of this.wheels) w.material = this.wheelsEnabled ? createWheelMaterial(opts) : createSimpleWheelMaterial()
     setGlassSmoke(this.rearGlassMat, opts.smoke)
     setCaliperColor(this.bodyMat, opts.caliper, opts.wheelMaterial)
@@ -259,7 +300,10 @@ export class PlayerCar {
   }
 
   private updateLampColors(): void {
-    this.headsMat.color.copy(HEAD_COLORS[this.opts.head]).multiplyScalar(this.lightLevel)
+    // パッシング中は昼でも分かるよう、通常点灯よりずっと明るくする
+    this.headsMat.color
+      .copy(HEAD_COLORS[this.opts.head])
+      .multiplyScalar(this.flashing ? 2.4 : this.lightLevel)
     if (this.opts.fog !== 'off') this.fogMat.color.copy(FOG_COLORS[this.opts.fog]).multiplyScalar(this.lightLevel)
   }
 
@@ -279,7 +323,7 @@ export class PlayerCar {
   setPlate(plate: Plate): void {
     this.plate = plate
     for (const p of this.plates) {
-      this.object.remove(p)
+      this.bodyGroup.remove(p)
       ;(p.material as THREE.MeshBasicMaterial).map?.dispose()
     }
     const tex = plateTexture(plate)
@@ -295,7 +339,7 @@ export class PlayerCar {
       front.rotation.y = Math.PI / 2
       this.plates.push(front)
     }
-    this.object.add(...this.plates)
+    this.bodyGroup.add(...this.plates)
   }
 
   /** 道路のエッジ上に置く */

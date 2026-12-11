@@ -22,6 +22,7 @@
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
+ *   ADMIN_PASSWORD 管理画面（/admin）のパスワード。未設定なら仮の既定値 'admin'（将来は MySQL のアカウント管理へ移行する）
  *
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
@@ -29,6 +30,7 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { gzipSync } from 'node:zlib'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
@@ -53,6 +55,7 @@ import {
   type GameTime,
   WindModel,
   WeatherModel,
+  sanitizeWeatherKind,
   type Ghost,
   type NetworkData,
   type PlayerState,
@@ -108,6 +111,16 @@ const signalPriority = new SignalPriority(net)
 ground.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
 const congestion = new CongestionTracker(net)
+// ---- 管理画面（/admin）の仮実装 ----
+// 将来は MySQL でアカウント情報を管理する予定で、それまでの仮のパスワード認証。
+// 環境変数 ADMIN_PASSWORD があればそちらを優先し、なければ既定値 'admin'。
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin'
+/** 管理画面から切り替えられる設定（再起動で既定に戻る。永続化はしない） */
+const adminSettings = { signalPriority: true, idleSaver: true }
+/** ログイン済みセッション（トークン → 有効期限 ms）。サーバー再起動で全て切れる */
+const adminSessions = new Map<string, number>()
+/** ログイン試行の記録（IP → 失敗時刻の列。総当たり対策） */
+const adminLoginFails = new Map<string, number[]>()
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台`,
 )
@@ -214,6 +227,9 @@ const http = createServer((req, res) => {
   } else if (path === '/admin/time') {
     adminTime(url, res)
     return
+  } else if (path.startsWith('/admin/api/')) {
+    void adminApi(req, res, path)
+    return
   } else {
     if (sendFile(req, res, join(STATIC_DIR, path === '/' ? 'index.html' : path))) return
     if (sendFile(req, res, join(STATIC_DIR, 'index.html'))) return
@@ -239,6 +255,175 @@ function adminTime(url: URL, res: import('node:http').ServerResponse): void {
   console.log(`時刻を変更: ${fmtHour(clock.hour)}（1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}）`)
   res.writeHead(200)
   res.end(JSON.stringify({ ok: true, time: fmtHour(clock.hour), dayMinutes: clock.rate > 0 ? 24 / clock.rate / 60 : 0 }))
+}
+
+
+// ---- 管理画面 API（/admin/api/*）----
+// 仮実装: パスワード1つでログインし、HttpOnly Cookie のセッションを発行する。
+// 将来 MySQL でアカウント管理するようになったら、ここの照合とセッションを差し替える。
+const ADMIN_SESSION_MS = 12 * 60 * 60 * 1000
+
+function adminJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
+  res.end(JSON.stringify(body))
+}
+
+function adminSessionToken(req: IncomingMessage): string | null {
+  const cookie = String(req.headers.cookie ?? '')
+  for (const part of cookie.split(';')) {
+    const [k, ...rest] = part.trim().split('=')
+    if (k === 'admin_session') return rest.join('=')
+  }
+  return null
+}
+
+function adminAuthed(req: IncomingMessage): boolean {
+  const token = adminSessionToken(req)
+  if (!token) return false
+  const exp = adminSessions.get(token)
+  if (!exp || exp < Date.now()) {
+    adminSessions.delete(token)
+    return false
+  }
+  return true
+}
+
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolveBody) => {
+    let data = ''
+    req.on('data', (chunk: Buffer) => {
+      data += chunk
+      if (data.length > 16384) req.destroy()
+    })
+    req.on('end', () => {
+      try {
+        const parsed: unknown = JSON.parse(data || '{}')
+        resolveBody(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {})
+      } catch {
+        resolveBody({})
+      }
+    })
+    req.on('error', () => resolveBody({}))
+  })
+}
+
+function adminState() {
+  return {
+    ok: true,
+    settings: {
+      expressCount: sim.targetCount,
+      groundCount: ground.targetCount,
+      hour: clock.hour,
+      time: fmtHour(clock.hour),
+      dayMinutes: clock.rate > 0 ? 24 / clock.rate / 60 : 0,
+      weather: weather.state.weather,
+      weatherFixed: weather.fixedKind,
+      signalPriority: adminSettings.signalPriority,
+      idleSaver: adminSettings.idleSaver,
+    },
+    players: [...clients.values()]
+      .filter((c) => c.player || c.viewer)
+      .map((c) => ({
+        id: c.id,
+        name: c.player?.name ?? '(観覧)',
+        viewer: c.viewer && !c.player,
+        auto: c.auto,
+        speedKmh: c.player ? Math.round(Math.abs(c.player.v) * 3.6) : 0,
+      })),
+  }
+}
+
+async function adminApi(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+  const method = req.method ?? 'GET'
+  if (path === '/admin/api/login' && method === 'POST') {
+    const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0].trim()
+    const now = Date.now()
+    const fails = (adminLoginFails.get(ip) ?? []).filter((ts) => now - ts < 5 * 60 * 1000)
+    if (fails.length >= 10) {
+      adminJson(res, 429, { ok: false, error: '試行回数が多すぎます。5分ほど待ってください' })
+      return
+    }
+    const body = await readJsonBody(req)
+    const given = typeof body.password === 'string' ? body.password : ''
+    // 長さの違いで情報が漏れないよう、ハッシュ同士で比べる
+    const a = createHash('sha256').update(given).digest()
+    const b = createHash('sha256').update(ADMIN_PASSWORD).digest()
+    if (!timingSafeEqual(a, b)) {
+      fails.push(now)
+      adminLoginFails.set(ip, fails)
+      adminJson(res, 401, { ok: false, error: 'パスワードが違います' })
+      return
+    }
+    adminLoginFails.delete(ip)
+    const token = randomBytes(32).toString('hex')
+    adminSessions.set(token, now + ADMIN_SESSION_MS)
+    const secure = String(req.headers['x-forwarded-proto'] ?? '').includes('https') ? '; Secure' : ''
+    adminJson(res, 200, adminState(), {
+      'Set-Cookie': `admin_session=${token}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${secure}`,
+    })
+    console.log('管理画面にログインしました')
+    return
+  }
+  if (!adminAuthed(req)) {
+    adminJson(res, 401, { ok: false, error: 'ログインが必要です' })
+    return
+  }
+  if (path === '/admin/api/state' && method === 'GET') {
+    adminJson(res, 200, adminState())
+    return
+  }
+  if (path === '/admin/api/logout' && method === 'POST') {
+    const token = adminSessionToken(req)
+    if (token) adminSessions.delete(token)
+    adminJson(res, 200, { ok: true }, { 'Set-Cookie': 'admin_session=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0' })
+    return
+  }
+  if (path === '/admin/api/settings' && method === 'POST') {
+    const body = await readJsonBody(req)
+    const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+    const express = num(body.expressCount)
+    if (express !== null) sim.setCount(Math.round(Math.min(20000, Math.max(0, express))))
+    const groundCount = num(body.groundCount)
+    if (groundCount !== null) ground.setCount(Math.round(Math.min(30000, Math.max(0, groundCount))))
+    const hour = num(body.hour)
+    if (hour !== null) clock.hour = ((hour % 24) + 24) % 24
+    const day = num(body.dayMinutes)
+    if (day !== null) clock.rate = rateFromDayMinutes(Math.min(1440, Math.max(0, day)))
+    if (body.weatherFixed === null) weather.setFixed(null)
+    else {
+      const kind = sanitizeWeatherKind(body.weatherFixed)
+      if (kind) weather.setFixed(kind)
+    }
+    if (typeof body.signalPriority === 'boolean') adminSettings.signalPriority = body.signalPriority
+    if (typeof body.idleSaver === 'boolean') adminSettings.idleSaver = body.idleSaver
+    // 時刻・天気はすぐ全員へ配る（通常は1秒ごとの配信でも届く）
+    const tmsg = timeMessage()
+    const wmsg = weatherMessage()
+    for (const c of clients.values()) {
+      sendRaw(c.ws, tmsg)
+      if (!c.viewer) sendRaw(c.ws, wmsg)
+    }
+    console.log(
+      `管理画面で設定変更: MOB 首都高 ${sim.targetCount} 台・一般道 ${ground.targetCount} 台 / 時刻 ${fmtHour(clock.hour)} / 天気 ${weather.state.weather}${weather.fixedKind ? '（固定）' : ''} / 信号優先 ${adminSettings.signalPriority ? 'ON' : 'OFF'} / 無人時サボり ${adminSettings.idleSaver ? 'ON' : 'OFF'}`,
+    )
+    adminJson(res, 200, adminState())
+    return
+  }
+  if (path === '/admin/api/kick' && method === 'POST') {
+    const body = await readJsonBody(req)
+    const id = typeof body.id === 'number' ? body.id : -1
+    for (const c of clients.values()) {
+      if (c.id === id) {
+        c.ws.close(4001, 'kicked by admin')
+        console.log(`管理画面からプレイヤー${id}を切断しました`)
+        adminJson(res, 200, { ok: true })
+        return
+      }
+    }
+    adminJson(res, 404, { ok: false, error: 'その接続は見つかりません' })
+    return
+  }
+  adminJson(res, 404, { ok: false, error: 'not found' })
 }
 
 // ---- WebSocket ----
@@ -376,7 +561,7 @@ wss.on('connection', (ws) => {
       const fx = Math.cos(c.player.h)
       const fz = -Math.sin(c.player.h)
       if (euclid > 40 && (fx * dx + fz * dz) / euclid < -0.2) return
-      broadcastSignals(signalPriority.request(c.id, { edge: msg.edge, dist: msg.dist, eta: msg.eta }, ground.time))
+      if (adminSettings.signalPriority) broadcastSignals(signalPriority.request(c.id, { edge: msg.edge, dist: msg.dist, eta: msg.eta }, ground.time))
     } else if (msg.t === 'sigRel' && c.player) {
       broadcastSignals(signalPriority.release(c.id, ground.time, 'passed'))
     } else if (msg.t === 'state' && c.player) {
@@ -388,6 +573,9 @@ wss.on('connection', (ws) => {
         lights: typeof s.lights === 'boolean' ? s.lights : undefined,
         brake: typeof s.brake === 'boolean' ? s.brake : undefined,
         horn: s.horn === true ? true : undefined,
+        flash: s.flash === true ? true : undefined,
+        hazard: s.hazard === true ? true : undefined,
+        indicator: s.indicator === -1 || s.indicator === 1 ? s.indicator : undefined,
         hornFreqs: sanitizeHornFreqs(s.hornFreqs),
         hornType: sanitizeHornType(s.hornType),
       })
@@ -439,7 +627,7 @@ setInterval(() => {
     if (c.player) players++
     else if (c.viewer) viewers++
   }
-  const idle = players === 0 && viewers === 0
+  const idle = adminSettings.idleSaver && players === 0 && viewers === 0
   if (idle) {
     // 無人: 交通・渋滞・配信は止める。接続直後（hello 前）の相手に時刻だけは1秒ごとに配る
     if (idleSince === null) {

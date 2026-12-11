@@ -7,6 +7,7 @@
  *   /stats     サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *   /violations 違反履歴とランキング
  *   /profile   運転免許証風のプロフィールカード
+ *   /admin     サーバー管理者向け設定（ナビには出さない）
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isNativeApp } from './platform.ts'
@@ -40,6 +41,11 @@ export const router = createRouter({
       path: '/profile',
       component: () => import('./pages/ProfilePage.vue'),
       meta: { title: 'プロフィール — Shutoko Drive' },
+    },
+    {
+      path: '/admin',
+      component: () => import('./pages/AdminPage.vue'),
+      meta: { title: 'サーバー管理 — Shutoko Drive' },
     },
     { path: '/:rest(.*)*', redirect: '/' },
   ],

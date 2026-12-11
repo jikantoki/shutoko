@@ -102,6 +102,20 @@ export interface Vehicle {
   stopped?: boolean
   /** 信号でもないのに止まったままの時間（一般道で動けなくなった車を片付ける） */
   stuck?: number
+  /** 駐車中のプレイヤー（ゴースト）を右から避けている最中（通過したら左車線へ戻る） */
+  avoiding?: boolean
+  /** 駐車中のプレイヤーとみなすか（ゴーストだけ。止まったまま数秒たったもの） */
+  parked?: boolean
+  /** ウィンカー・ハザード（0 = なし、1 = 左、2 = 右、3 = ハザード。配信にも入れる） */
+  indicator?: number
+  /** 車線変更の予告中（ウィンカーを出してから3秒後に移る。-1 = なし） */
+  pendingLane?: number
+  pendingT?: number
+  /** 前に車がいないのに止まったままの時間（ハザード判定） */
+  stoppedT?: number
+  /** 交差点を曲がった直後のウィンカー保持 */
+  turnHoldT?: number
+  turnHoldDir?: number
   /** 遠方間引きの区分（1 = 毎tick計算、5 = 2Hz、10 = 1Hz。表示・計測用） */
   lod?: number
 }
@@ -209,6 +223,8 @@ export class TrafficSim {
   private chooseWeights = new Float64Array(16)
   private typeTable: number[] = []
   private ghosts: Vehicle[] = []
+  /** ゴーストが止まったままの記録（キー = エッジ×車線。駐車中かどうかの判定用） */
+  private ghostStill = new Map<number, { s: number; since: number }>()
   readonly mode: 'motorway' | 'ground'
   /** ゲーム内の時刻（時間帯つきの規制に使う。サーバーが毎回入れる） */
   hour = 12
@@ -242,6 +258,11 @@ export class TrafficSim {
     })
     this.setCount(opts.count)
     this.scatter()
+  }
+
+  /** 目標台数（増やした直後はスポーン待ちの分だけ activeCount より多い） */
+  get targetCount(): number {
+    return this.vehicles.length
   }
 
   get activeCount(): number {
@@ -279,9 +300,13 @@ export class TrafficSim {
     else this.slow.set(edgeId, factor)
   }
 
-  /** プレイヤーの車の位置を伝える（MOB はプレイヤーの後ろで止まり、追い越す） */
+  /**
+   * プレイヤーの車の位置を伝える（MOB はプレイヤーの後ろで止まる。
+   * 2車線以上の道の一番左の車線に駐車している場合は、右から避けて通行を試みる）
+   */
   setGhosts(list: Ghost[]): void {
     let gi = 0
+    const stillKeys = new Set<number>()
     for (const g of list) {
       const e = this.net.allEdges[g.edge]
       if (!e || !e.sim || !Number.isFinite(g.s)) continue
@@ -306,10 +331,31 @@ export class TrafficSim {
         gv.lanePos = lane
         gv.s = g.s
         gv.v = Math.max(0, g.v)
+        // 駐車中かどうか: 止まったまま数秒たったら駐車とみなす。
+        // ただし赤・黄信号や一時停止の手前で止まっているのは信号待ちなので駐車にしない
+        const key = laneKey(e.id, lane)
+        stillKeys.add(key)
+        let still = this.ghostStill.get(key)
+        if (gv.v > 0.5 || !still || Math.abs(still.s - g.s) > 2) {
+          still = { s: g.s, since: this.time }
+          this.ghostStill.set(key, still)
+        }
+        let waiting = false
+        if (this.mode === 'ground') {
+          const toLine = e.length - g.s - this.stopLine[e.id]
+          if (toLine > -2 && toLine < 45) {
+            if (e.signal >= 0) {
+              const st = this.signalControl ? this.signalControl.state(e, this.time) : signalState(e, this.time)
+              waiting = st !== 0
+            } else if (e.stopSign) waiting = true
+          }
+        }
+        gv.parked = !waiting && this.time - still.since > 2.5
         gi++
       }
     }
     this.ghosts.length = gi
+    for (const key of this.ghostStill.keys()) if (!stillKeys.has(key)) this.ghostStill.delete(key)
   }
 
   /**
@@ -540,6 +586,22 @@ export class TrafficSim {
     this.nbBehind = list[lo - 1]
   }
 
+  /**
+   * 隣の車線へ移れるか（前後の車との間隔と、後ろの車に急ブレーキを踏ませないか）。
+   * 移れる場合は移った先の前車までの距離、移れない場合は -1。前後の車は nbAhead / nbBehind に残る
+   */
+  private laneChangeGap(v: Vehicle, e: Edge, nl: number): number {
+    this.neighbors(this.lanesMap.get(laneKey(e.id, nl)), v.s)
+    const ahead = this.nbAhead
+    const behind = this.nbBehind
+    const gapAhead = ahead ? ahead.s - VEHICLE_TYPES[ahead.type].length - v.s : NO_GAP
+    const gapBehind = behind ? v.s - VEHICLE_TYPES[v.type].length - behind.s : NO_GAP
+    if (gapAhead < 5 + v.v * 0.4) return -1
+    if (gapBehind < 4 + (behind ? behind.v * 0.8 : 0)) return -1
+    if (behind && idm(behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3.5) return -1
+    return gapAhead
+  }
+
   private spawn(v: Vehicle): boolean {
     let e = this.entries[Math.floor(this.rng() * this.entries.length)]
     let s0 = 0
@@ -567,6 +629,10 @@ export class TrafficSim {
     v.s = s0
     v.stopped = false
     v.held = false
+    v.pendingLane = -1
+    v.indicator = 0
+    v.stoppedT = 0
+    v.avoiding = false
     v.v = this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
     v.next = this.chooseNext(e)
     v.active = true
@@ -644,8 +710,100 @@ export class TrafficSim {
         v.cooldown -= dt * (v.lod ?? 1)
         let a = idm(v.v, this.desiredSpeed(v, e), gap, dv)
 
-        // 2) 車線変更（簡易MOBIL）
-        if (v.cooldown <= 0 && e.simLanes > 1 && e.length - v.s > 60) {
+        // 2) ウィンカーと車線変更。車線変更は決めてから3秒間ウィンカーを出してから移る
+        //    （アクション3秒前から完了まで。移る直前に安全を再確認し、危なければ待つ）
+        const stepT = dt * (v.lod ?? 1)
+        let indicator = 0
+        if (v.pendingLane !== undefined && v.pendingLane >= 0 && v.pendingLane !== v.lane) {
+          indicator = v.pendingLane > v.lane ? 2 : 1
+          v.pendingT = (v.pendingT ?? 0) - stepT
+          if (e.length - v.s < 25) {
+            // 交差点の直前では車線変更をやめる
+            v.pendingLane = -1
+            indicator = 0
+          } else if (v.pendingT <= 0) {
+            const gapAhead = this.laneChangeGap(v, e, v.pendingLane)
+            const ahead = this.nbAhead
+            // 左へ戻る場合は、左の前方に駐車中のプレイヤーがいないことも確認する
+            const parkedAhead =
+              v.pendingLane < v.lane &&
+              ahead?.ghost &&
+              ahead.parked &&
+              ahead.s - VEHICLE_TYPES[ahead.type].length - v.s < 60
+            if (gapAhead >= 0 && !parkedAhead && (v.pendingLane > v.lane || gapAhead > 12)) {
+              v.lane = v.pendingLane
+              v.pendingLane = -1
+              v.cooldown = 3 + this.rng() * 2
+              a = idm(v.v, this.desiredSpeed(v, e), gapAhead, ahead ? v.v - ahead.v : 0)
+            } else if (v.pendingT < -6) {
+              // 6秒待っても入れなければ諦める（その間は従来どおり止まる／走る）
+              v.pendingLane = -1
+              v.cooldown = 2
+              indicator = 0
+            }
+          }
+        } else {
+          v.pendingLane = -1
+        }
+        const laneChangePending = v.pendingLane !== undefined && v.pendingLane >= 0
+
+        // 2a) 駐車中のプレイヤーを右から避ける（2車線以上の道の一番左の車線に駐車している場合だけ。
+        //     1車線の道や左端以外の車線で止まっている場合は避けず、従来どおり後ろで止まる→クラクション）
+        const aheadVeh = list[i + 1]
+        // 駐車中のプレイヤーが交差点の先（次のエッジ）の一番左にいる場合も対象にする
+        let parkedGap = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s - VEHICLE_TYPES[aheadVeh.type].length - v.s : -1
+        let parkedS = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s : -1
+        if (parkedGap < 0 && !aheadVeh && v.next >= 0) {
+          const ne = edges[v.next]
+          if (ne.simLanes >= 2) {
+            const first = this.lanesMap.get(laneKey(ne.id, 0))?.[0]
+            if (first?.ghost && first.parked) {
+              parkedGap = e.length - v.s + first.s - VEHICLE_TYPES[first.type].length
+              parkedS = e.length + first.s
+            }
+          }
+        }
+        if (
+          v.lane === 0 &&
+          e.simLanes >= 2 &&
+          parkedGap >= 0 &&
+          parkedGap < Math.max(95, v.v * 6) &&
+          e.length - v.s > 30 &&
+          !laneChangePending
+        ) {
+          // 右車線が駐車車両の先まで詰まっている場合は、入っても進めないので避けにいかない
+          const rightList = this.lanesMap.get(laneKey(e.id, 1)) ?? []
+          const rightBlocked = rightList.some((o) => o.s > v.s - 5 && o.s < parkedS + 15 && o.v < 2)
+          const gapAhead = rightBlocked ? -1 : this.laneChangeGap(v, e, 1)
+          if (gapAhead >= 0) {
+            // 右ウィンカーを3秒出してから移る（pending の処理で実行される）
+            v.pendingLane = 1
+            v.pendingT = 3
+            v.avoiding = true
+            indicator = 2
+          } else if (v.cooldown > 0.4) {
+            // 右車線が詰まっていて避けられない間は、短い間隔で入り直せるか試し続ける
+            // （無理に突っ込まず、その間は従来どおり後ろで止まる）
+            v.cooldown = 0.4
+          }
+        } else if (v.avoiding && v.lane > 0 && v.cooldown <= 0 && e.length - v.s > 40 && !laneChangePending) {
+          // 2b) 駐車車両を通過したら左車線へ戻る（左が十分空いていて、駐車中のプレイヤーが
+          //     まだ左の前方にいない場合だけ）
+          const gapAhead = this.laneChangeGap(v, e, v.lane - 1)
+          const leftAhead = this.nbAhead
+          const parkedAhead =
+            leftAhead?.ghost && leftAhead.parked && leftAhead.s - VEHICLE_TYPES[leftAhead.type].length - v.s < 60
+          if (gapAhead > 25 && !parkedAhead) {
+            // 左ウィンカーを3秒出してから戻る
+            v.pendingLane = v.lane - 1
+            v.pendingT = 3
+            indicator = 1
+          }
+        }
+        if (v.lane === 0 && !(v.pendingLane !== undefined && v.pendingLane > 0)) v.avoiding = false
+
+        // 2c) 車線変更（簡易MOBIL）
+        if (v.cooldown <= 0 && e.simLanes > 1 && e.length - v.s > 60 && !laneChangePending) {
           v.cooldown = 0.6 + this.rng() * 0.6
           const v0 = this.desiredSpeed(v, e)
           let best = 0
@@ -671,11 +829,40 @@ export class TrafficSim {
             }
           }
           if (bestLane >= 0) {
-            v.lane = bestLane
-            v.cooldown = 3 + this.rng() * 3
-            a = bestAcc
+            // ウィンカーを3秒出してから移る（bestAcc は移った後の加速の目安として使わない）
+            void bestAcc
+            v.pendingLane = bestLane
+            v.pendingT = 3
+            if (bestLane > v.lane && parkedGap >= 0) v.avoiding = true
+            indicator = bestLane > v.lane ? 2 : 1
           }
         }
+        // 右左折のウィンカー（曲がる3秒前から、曲がり終わるまで）
+        if (v.turnHoldT !== undefined && v.turnHoldT > 0) {
+          v.turnHoldT -= stepT
+          if (!indicator) indicator = v.turnHoldDir ?? 0
+        }
+        if (!indicator && v.next >= 0) {
+          const remain = e.length - v.s
+          if (remain < Math.max(25, v.v * 3.5)) {
+            const ne = edges[v.next]
+            const m = e.pointCount - 1
+            const a0 = Math.atan2(-(e.zs[m] - e.zs[m - 1]), e.xs[m] - e.xs[m - 1])
+            const a1 = Math.atan2(-(ne.zs[1] - ne.zs[0]), ne.xs[1] - ne.xs[0])
+            let diff = a1 - a0
+            diff = Math.atan2(Math.sin(diff), Math.cos(diff))
+            if (diff > 0.42) indicator = 1
+            else if (diff < -0.42) indicator = 2
+          }
+        }
+        // 車線変更中（見た目の車線位置が移っている間）も出し続ける
+        if (!indicator && Math.abs(v.lane - v.lanePos) > 0.05) indicator = v.lane > v.lanePos ? 2 : 1
+        // ハザード: 信号待ちでも前車の列でもないのに止まったままの車（動けない・駐車状態）。
+        // 信号待ちと渋滞の列では出さない
+        if (v.v < 0.3 && !v.held && gap > 15) v.stoppedT = (v.stoppedT ?? 0) + stepT
+        else v.stoppedT = 0
+        if ((v.stoppedT ?? 0) > 5) indicator = 3
+        v.indicator = indicator
         v.a = a
       }
     }
@@ -732,6 +919,12 @@ export class TrafficSim {
           break
         }
         v.s -= e.length
+        // 曲がり終わるまでウィンカーを保持する
+        if (v.indicator === 1 || v.indicator === 2) {
+          v.turnHoldDir = v.indicator
+          v.turnHoldT = 1.2
+        }
+        v.pendingLane = -1
         e = edges[v.next]
         v.edge = e.id
         v.lane = Math.min(v.lane, e.simLanes - 1)
@@ -779,7 +972,8 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
       f32[w + 3] = v.s
       u16[(o >> 1) + 8] = Math.min(65535, Math.round(v.v * 100))
       u8[o + 18] = Math.min(255, Math.round(v.lanePos * 32))
-      u8[o + 19] = v.type | (v.braking ? 0x80 : 0)
+      // 種類は下位5bit、ウィンカー・ハザードは bit5-6、ブレーキは bit7（通信量は増えない）
+      u8[o + 19] = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
       o += SNAPSHOT_RECORD
       k++
     }
@@ -812,6 +1006,8 @@ export interface TrafficSnapshot {
   lanePos: Float32Array
   type: Uint8Array
   braking: Uint8Array
+  /** ウィンカー・ハザード（0 = なし、1 = 左、2 = 右、3 = ハザード） */
+  indicator: Uint8Array
 }
 
 export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
@@ -829,6 +1025,7 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
     lanePos: new Float32Array(n),
     type: new Uint8Array(n),
     braking: new Uint8Array(n),
+    indicator: new Uint8Array(n),
   }
   let o = SNAPSHOT_HEADER
   const v1 = dv.getUint8(1) === 1
@@ -850,7 +1047,8 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
     snap.v[i] = dv.getUint16(p + 4, true) / 100
     snap.lanePos[i] = dv.getUint8(p + 6) / 32
     const t = dv.getUint8(p + 7)
-    snap.type[i] = t & 0x7f
+    snap.type[i] = t & 0x1f
+    snap.indicator[i] = (t >> 5) & 3
     snap.braking[i] = t >> 7
     o += v1 ? SNAPSHOT_RECORD_V1 : SNAPSHOT_RECORD
   }

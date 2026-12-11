@@ -28,6 +28,7 @@ import {
   FOG_COLORS,
   HEAD_COLORS,
   leanAngle,
+  indicatorLit,
   paintForType,
   SMOKE_TINT,
   setGlassTransparent,
@@ -58,6 +59,9 @@ interface TypeMeshes {
   heads: THREE.InstancedMesh
   /** フォグランプ（付いている車だけ） */
   fog: THREE.InstancedMesh
+  /** ウィンカー・ハザード（左・右。前後とドアミラー。点滅の消灯時は潰して出さない） */
+  indicatorsL: THREE.InstancedMesh
+  indicatorsR: THREE.InstancedMesh
   count: number
   fogCount: number
   /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
@@ -139,6 +143,10 @@ export class TrafficRenderer {
   /** バイクの傾きを求めるための、少し先の位置 */
   private sample2 = createSample()
   private m = new THREE.Matrix4()
+  /** 車体側の行列（車高の分だけ車の上向きにずらしたもの。タイヤは m のまま地面に残す） */
+  private bm = new THREE.Matrix4()
+  private bp = new THREE.Vector3()
+  private up = new THREE.Vector3()
   private wm = new THREE.Matrix4()
   private tm2 = new THREE.Matrix4()
   private rm = new THREE.Matrix4()
@@ -167,6 +175,10 @@ export class TrafficRenderer {
    * 押した後に届いた交通データで、その車が予想より ds の半分以上前に出ていたら（＝サーバーが押した）消す
    */
   private pushes = new Map<number, PushOffset>()
+  /** パッシング中の MOB（車の番号 → 開始時刻と [点灯秒, 消灯秒, ...] のパターン。クラクションと同時） */
+  private flashes = new Map<number, { start: number; pattern: number[] }>()
+  private zeroMat = new THREE.Matrix4().makeScale(0, 0, 0)
+  private flashColor = new THREE.Color()
 
   constructor(private net: RoadNetwork) {
     const bodyMat = createBodyMaterial()
@@ -193,7 +205,9 @@ export class TrafficRenderer {
       const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
       const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, CAPACITY)
       const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
-      for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog]) {
+      const indicatorsL = new THREE.InstancedMesh(geo.indicatorsL, this.lightsMat, CAPACITY)
+      const indicatorsR = new THREE.InstancedMesh(geo.indicatorsR, this.lightsMat, CAPACITY)
+      for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog, indicatorsL, indicatorsR]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
         // 更新する（車種ごとに視錐台・影カメラで切れる）
@@ -207,11 +221,11 @@ export class TrafficRenderer {
       rearGlass.setColorAt(0, new THREE.Color())
       heads.setColorAt(0, new THREE.Color())
       fog.setColorAt(0, new THREE.Color())
-      body.count = wheels.count = rearWheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = 0
+      body.count = wheels.count = rearWheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = indicatorsL.count = indicatorsR.count = 0
       body.castShadow = true
       glass.renderOrder = 2
       rearGlass.renderOrder = 2
-      this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog)
+      this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR)
       this.meshes.push({
         geo,
         body,
@@ -222,6 +236,8 @@ export class TrafficRenderer {
         lights,
         heads,
         fog,
+        indicatorsL,
+        indicatorsR,
         count: 0,
         fogCount: 0,
         wheelCount: 0,
@@ -341,7 +357,7 @@ export class TrafficRenderer {
    * 指定のエッジ・車線の、s0〜s1（エッジ始点からの距離。マイナスは手前のエッジ）にいる MOB のうち、s1 にいちばん近い車。
    * 自分の車の後ろで待っている車（クラクション）や、前に車がいるかを調べるのに使う
    */
-  findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number; type: number } | null {
+  findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number; type: number; s: number } | null {
     const snap = this.snap
     if (!snap) return null
     let best = -1
@@ -360,7 +376,24 @@ export class TrafficRenderer {
     if (best < 0) return null
     const e = this.net.allEdges[snap.edge[best]]
     const smp = this.net.sample(e, snap.s[best], RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1)), this.sample)
-    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best], type: snap.type[best] }
+    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best], type: snap.type[best], s: bestS }
+  }
+
+  /** MOB にパッシングさせる（pattern はクラクションと同じ [点灯秒, 消灯秒, ...]。now は Game の時刻） */
+  flash(id: number, pattern: number[], now: number): void {
+    this.flashes.set(id, { start: now, pattern })
+  }
+
+  private isFlashing(id: number, now: number): boolean {
+    const f = this.flashes.get(id)
+    if (!f) return false
+    let t = now - f.start
+    for (let i = 0; i < f.pattern.length; i++) {
+      if (t < f.pattern[i]) return i % 2 === 0
+      t -= f.pattern[i]
+    }
+    this.flashes.delete(id)
+    return false
   }
 
   setSnapshot(snap: TrafficSnapshot, _now: number): void {
@@ -495,6 +528,12 @@ export class TrafficRenderer {
       this.q.setFromEuler(this.e)
       this.p.set(smp.x, smp.y + 0.03, smp.z)
       this.m.compose(this.p, this.q, this.one)
+      // 装備（車の番号から決まる）
+      const opts = mobCarOptions(snap.id[i], vt.name)
+      // 車体側の行列（車高の分だけ車の上向きにずらす。ローダウン車は車体だけ下がり、タイヤは地面に残る）
+      this.up.set(0, 1, 0).applyQuaternion(this.q)
+      this.bp.copy(this.p).addScaledVector(this.up, opts.rideHeightMm / 1000)
+      this.bm.compose(this.bp, this.q, this.one)
       const k = tm.count++
       if (smp.x < tm.minX) tm.minX = smp.x
       if (smp.x > tm.maxX) tm.maxX = smp.x
@@ -502,15 +541,13 @@ export class TrafficRenderer {
       if (smp.y > tm.maxY) tm.maxY = smp.y
       if (smp.z < tm.minZ) tm.minZ = smp.z
       if (smp.z > tm.maxZ) tm.maxZ = smp.z
-      tm.body.setMatrixAt(k, this.m)
-      tm.glass.setMatrixAt(k, this.m)
-      tm.lights.setMatrixAt(k, this.m)
+      tm.body.setMatrixAt(k, this.bm)
+      tm.glass.setMatrixAt(k, this.bm)
+      tm.lights.setMatrixAt(k, this.bm)
       // タクシーは確実に黒色ボディで出現する
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
       tm.body.setColorAt(k, paint)
       tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
-      // 装備（車の番号から決まる）
-      const opts = mobCarOptions(snap.id[i], vt.name)
       // ブレーキキャリパー（灰色か黒。鉄チンホイールの車は付けない＝赤をマイナスにして描かない）
       const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
       const calAttr = tm.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute
@@ -542,13 +579,24 @@ export class TrafficRenderer {
           mesh.setColorAt(idx, wheelTint)
         }
       }
-      tm.rearGlass.setMatrixAt(k, this.m)
+      tm.rearGlass.setMatrixAt(k, this.bm)
       tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
-      tm.heads.setMatrixAt(k, this.m)
-      tm.heads.setColorAt(k, HEAD_COLORS[opts.head])
+      // ヘッドライトは夜だけ表示。パッシング中は昼でも表示して強く光らせる
+      // （昼に表示する場合は、パッシングしていない車の分を潰して出さない）
+      const flashing = this.flashes.size > 0 && this.isFlashing(snap.id[i], now)
+      tm.heads.setMatrixAt(k, this.lightsOn || flashing ? this.bm : this.zeroMat)
+      tm.heads.setColorAt(
+        k,
+        flashing ? this.flashColor.copy(HEAD_COLORS[opts.head]).multiplyScalar(2.4) : HEAD_COLORS[opts.head],
+      )
+      // ウィンカー・ハザード（点滅。車ごとに位相をずらす）
+      const ind = snap.indicator[i]
+      const lit = ind !== 0 && indicatorLit(now, (snap.id[i] % 10) * 0.07)
+      tm.indicatorsL.setMatrixAt(k, lit && (ind === 1 || ind === 3) ? this.bm : this.zeroMat)
+      tm.indicatorsR.setMatrixAt(k, lit && (ind === 2 || ind === 3) ? this.bm : this.zeroMat)
       if (opts.fog !== 'off') {
         const f = tm.fogCount++
-        tm.fog.setMatrixAt(f, this.m)
+        tm.fog.setMatrixAt(f, this.bm)
         tm.fog.setColorAt(f, FOG_COLORS[opts.fog])
       }
       if (used < this.positions.length / 2) {
@@ -561,7 +609,7 @@ export class TrafficRenderer {
       if (this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
         for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
-          this.pm.multiplyMatrices(this.m, local)
+          this.pm.multiplyMatrices(this.bm, local)
           this.plates.setMatrixAt(plates, this.pm)
           this.plateIndex.setX(plates, idx)
           plates++
@@ -600,15 +648,15 @@ export class TrafficRenderer {
 
   private finish(plates: number): void {
     for (const m of this.meshes) {
-      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.count
+      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.indicatorsL.count = m.indicatorsR.count = m.count
       m.wheels.count = m.wheelCount
       m.rearWheels.count = m.rearWheelCount
       m.fog.count = m.fogCount
       // 台数0の部品は描画命令ごと省く。ヘッドライト・フォグは昼も消す
-      m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.count > 0
+      m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.indicatorsL.visible = m.indicatorsR.visible = m.count > 0
       m.wheels.visible = m.wheelCount > 0
       m.rearWheels.visible = m.rearWheelCount > 0
-      m.heads.visible = this.lightsOn && m.count > 0
+      m.heads.visible = (this.lightsOn || this.flashes.size > 0) && m.count > 0
       m.fog.visible = this.lightsOn && m.fogCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
       if (m.count > 0) {
@@ -616,13 +664,13 @@ export class TrafficRenderer {
         const cy = (m.minY + m.maxY) / 2 + 1
         const cz = (m.minZ + m.maxZ) / 2
         const radius = Math.hypot(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ) / 2 + 8
-        for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+        for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog, m.indicatorsL, m.indicatorsR]) {
           im.boundingSphere?.center.set(cx, cy, cz)
           if (im.boundingSphere) im.boundingSphere.radius = radius
         }
       }
       ;(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute).needsUpdate = true
-      for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog]) {
+      for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog, m.indicatorsL, m.indicatorsR]) {
         im.instanceMatrix.needsUpdate = true
         if (im.instanceColor) im.instanceColor.needsUpdate = true
       }

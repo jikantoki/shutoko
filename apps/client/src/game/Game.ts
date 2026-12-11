@@ -53,7 +53,7 @@ import {
   type LoadingStage,
 } from './loadingProgress.ts'
 import { recordAccident, recordViolation } from './violations.ts'
-import { EngineSound, Horn, updateListener } from './audio.ts'
+import { EngineSound, Horn, ReverseBeeper, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
@@ -64,6 +64,9 @@ import { Autopilot } from './autopilot.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
 import { BuildingSigns } from './world/BuildingSigns.ts'
+import { Parking } from './world/Parking.ts'
+import { Facilities } from './world/Facilities.ts'
+import { Landmarks } from './world/Landmarks.ts'
 import { Props } from './world/Props.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
@@ -284,6 +287,10 @@ export class Game {
   private props!: Props
   private shops: Shops | null = null
   private buildingSigns: BuildingSigns | null = null
+  private parking: Parking | null = null
+  private facilities: Facilities | null = null
+  private autoFacilities: Facilities | null = null
+  private landmarks: Landmarks | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
@@ -309,6 +316,10 @@ export class Game {
   private input = new Input()
   /** 自動運転（地図で目的地を選んで開始。ブレーキで解除） */
   private autopilot: Autopilot | null = null
+  /** 他プレイヤーへの自動追従（対象と、最後に経路を引いた目的地・時刻） */
+  private follow: { id: number; name: string; destX: number; destZ: number; plannedAt: number; lastX: number; lastZ: number } | null = null
+  /** 他プレイヤー視点（視点だけ移り、自分の車はその場に残る） */
+  private spectate: { id: number; name: string } | null = null
   /** 信号優先制御の実効色（サーバー／Worker からの更新を写す） */
   private signalControl = new SignalControl()
   /** 優先要求中の進入エッジ（-1 = なし）と、最後に要求を送った時刻 */
@@ -488,6 +499,27 @@ export class Game {
         this.scene.add(shops.group)
       }
     })
+    // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
+    void Parking.load(`${DATA}/parking/parking.json`, this.net, this.terrain).then((parking) => {
+      if (parking) {
+        this.parking = parking
+        this.scene.add(parking.group)
+      }
+    })
+    // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
+    void Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain).then((facilities) => {
+      if (facilities) {
+        this.facilities = facilities
+        this.scene.add(facilities.group)
+      }
+    })
+    // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
+    void Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false).then((auto) => {
+      if (auto) {
+        this.autoFacilities = auto
+        this.scene.add(auto.group)
+      }
+    })
     // 名前付き建物の看板（読み込みを待たずに始める）
     void BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain).then((signs) => {
       if (signs) {
@@ -522,6 +554,9 @@ export class Game {
     this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)
     await this.buildings.init()
     this.scene.add(this.buildings.root)
+    // ランドマーク（登録簿＋型別生成器。PLATEAU の建物と二重にならないよう hide 楕円内は描かない）
+    this.landmarks = new Landmarks(this.terrain)
+    this.scene.add(this.landmarks.group)
     this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
     this.setLoading('buildings', 1)
     this.setLoading('finishing', 0, '仕上げ中…')
@@ -569,6 +604,15 @@ export class Game {
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
+    ui.otherPlayers = () =>
+      this.remotes.list().map((r) => ({
+        id: r.id,
+        name: r.name,
+        dist: Math.hypot(r.x - this.player.position.x, r.z - this.player.position.z),
+      }))
+    ui.followPlayer = (id) => this.startFollow(id)
+    ui.spectatePlayer = (id) => this.startSpectate(id)
+    ui.stopSpectate = () => this.stopSpectate('通常視点に戻りました')
     ui.startBenchmark = () => this.startBenchmark()
     ui.cancelBenchmark = () => this.cancelBenchmark()
     this.applyCarDetail()
@@ -583,6 +627,10 @@ export class Game {
     this.input.onShortcuts = () => (settings.showShortcuts = !settings.showShortcuts)
     // メーターの表示/非表示はボタン（HudPanel）と同じ settings.gaugeVisible を切り替える
     this.input.onGauge = () => (settings.gaugeVisible = !settings.gaugeVisible)
+    this.input.onIndicator = (dir) => {
+      this.manualIndicator = this.manualIndicator === dir ? 0 : dir
+    }
+    this.input.onHazard = () => (this.hazardOn = !this.hazardOn)
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
@@ -723,6 +771,9 @@ export class Game {
 
   // ---- 後ろの車を止めているとき、後ろの車がクラクションを鳴らす ----
   private myHorn = new Horn(false)
+  /** バック中の警告音（ピー、ピー）。実際に後退している間だけ鳴らす */
+  private myReverseBeeper = new ReverseBeeper(false)
+  private reverseBeeping = false
   /** 自分の車のエンジン（疑似AT）とエンジン音 */
   private gearbox = new Gearbox(ENGINES.sedan)
   /** 二眼メーターの演出（架空の燃料とオドメーター） */
@@ -736,9 +787,23 @@ export class Game {
   private windSound = new WindSound()
   private rainSound = new RainSound()
   private mobHorn = new Horn(true, 0.42)
+  /** 手動ウィンカー（Q/E でトグル。自動運転中は自動運転のウィンカーを優先） */
+  private manualIndicator: -1 | 0 | 1 = 0
+  /** ハザード（X でトグル） */
+  private hazardOn = false
   private blockTime = 0
   private lastBlockCheck = 0
   private nextHonk = 0
+  /**
+   * 駐車違反の計測。後ろの車（MOB／他プレイヤー）がクラクション＋パッシングしたら猶予10秒を数え始め、
+   * その間に発進しなければ駐車違反を記録する。同じ駐車では1回だけ（発進するまで数え直さず、
+   * 記録から60秒は次の計測も始めない）
+   */
+  private parkingWarnedAt = -1
+  private parkingWarnX = 0
+  private parkingWarnZ = 0
+  private parkingRecorded = false
+  private lastParkingViolation = -1e9
 
   /**
    * 自分の車のせいで後ろの MOB が進めない（自分は止まっていて、前は赤信号でも一時停止でもなく、前に車もいないのに、
@@ -748,6 +813,7 @@ export class Game {
     const step = this.time - this.lastBlockCheck
     if (step < 0.25) return
     this.lastBlockCheck = this.time
+    this.checkParkingViolation(simTime)
     const f = this.blockedFollower(simTime)
     this.blockTime = f ? this.blockTime + Math.min(step, 0.5) : 0
     if (!f || this.blockTime < 10 || this.time < this.nextHonk) return
@@ -757,8 +823,122 @@ export class Game {
     const typeName = VEHICLE_TYPES[f.type]?.name ?? 'sedan'
     const horn = mobHorn(f.id, typeName, plateCategoryFor(f.id, typeName) === 'small')
     this.mobHorn.setSound(horn.freqs, horn.type)
-    this.mobHorn.beep(patterns[Math.floor(Math.random() * patterns.length)], f.x, f.y, f.z)
+    const pattern = patterns[Math.floor(Math.random() * patterns.length)]
+    this.mobHorn.beep(pattern, f.x, f.y, f.z)
+    // クラクションと同時にパッシングもする（同じパターンでヘッドライトを点滅）
+    this.traffic.flash(f.id, pattern, this.time)
     this.nextHonk = this.time + 3.5 + Math.random() * 3
+    // 後ろの MOB からクラクション＋パッシングを受けた → 駐車違反の猶予（10秒）を数え始める
+    this.noteParkingWarning()
+  }
+
+  /**
+   * 駐車違反の計測。
+   * 後ろの車がクラクション＋パッシングしたら猶予10秒を数え始め、その間に発進しなければ
+   * 「駐車違反」を記録する。対象は後ろの MOB と他プレイヤーの両方。
+   * - 発進とみなす動き: 速度2m/s（時速7.2km）以上になるか、警告を受けた場所から6m以上離れる
+   * - 駐車扱いの条件はクラクション判定と同じ（信号待ち・一時停止・前に車がいる渋滞は対象外。
+   *   2車線以上の一番左で右車線が空いていて避けて通れる場合も対象外）
+   * - 自動運転中・追従中は車がシステムの管理下にあるので対象外（警告の計測も取り消す）。
+   *   他プレイヤー視点で自車を置いたままの場合は、実際に道をふさいでいるので対象にする
+   * - 同じ駐車では1回だけ記録し、発進するまで数え直さない。記録から60秒は次の計測も始めない
+   */
+  private noteParkingWarning(): void {
+    if (this.bench || this.autopilot?.active) return
+    if (this.parkingWarnedAt >= 0 || this.parkingRecorded) return
+    if (this.time - this.lastParkingViolation < 60) return
+    this.parkingWarnedAt = this.time
+    this.parkingWarnX = this.player.position.x
+    this.parkingWarnZ = this.player.position.z
+  }
+
+  /** 発進したか（速度2m/s以上、または警告を受けた場所から6m以上離れた） */
+  private parkingDeparted(): boolean {
+    if (Math.abs(this.player.speed) >= 2) return true
+    if (this.parkingWarnedAt < 0 && !this.parkingRecorded) return false
+    return Math.hypot(this.player.position.x - this.parkingWarnX, this.player.position.z - this.parkingWarnZ) >= 6
+  }
+
+  private checkParkingViolation(simTime: number): void {
+    // 発進したら駐車の状態を解く（次に止めて警告を受けたら、また計測できる）
+    if (this.parkingDeparted()) {
+      this.parkingWarnedAt = -1
+      this.parkingRecorded = false
+      return
+    }
+    // 自動運転・追従を始めたら計測を取り消す（止まっているのはシステムの判断）
+    if (this.autopilot?.active) {
+      this.parkingWarnedAt = -1
+      return
+    }
+    // 他プレイヤーが後ろでクラクション＋パッシングしている場合も警告として数える
+    if (this.parkingWarnedAt < 0 && !this.parkingRecorded && this.remoteHonkingBehind() && this.isBlockingTraffic(simTime)) {
+      this.noteParkingWarning()
+    }
+    if (this.parkingWarnedAt < 0 || this.time - this.parkingWarnedAt < 10) return
+    // 猶予が過ぎた。まだ道をふさいでいる場合だけ記録する
+    // （信号が赤に変わった・前に車が来た等で止まっている理由ができた場合は数えない）
+    this.parkingWarnedAt = -1
+    if (!this.isBlockingTraffic(simTime)) return
+    this.parkingRecorded = true
+    this.lastParkingViolation = this.time
+    this.addViolation('駐車違反')
+  }
+
+  /** 後ろの同じ車線あたりで、クラクションとパッシングを同時に出している他プレイヤーがいるか */
+  private remoteHonkingBehind(): boolean {
+    const fx = this.player.forwardX
+    const fz = this.player.forwardZ
+    const p = this.player.position
+    for (const r of this.remotes.list()) {
+      if (!r.horn || !r.flash) continue
+      const dx = r.x - p.x
+      const dz = r.z - p.z
+      if (Math.abs(r.y - p.y) > 3) continue
+      const behind = -(dx * fx + dz * fz) // 後ろ方向の距離
+      const lateral = Math.abs(dx * -fz + dz * fx)
+      if (behind < 2 || behind > 25 || lateral > 2.2) continue
+      // 向きがだいたい同じ（同じ向きの車線で後ろにいる）
+      if (Math.cos(r.heading) * fx + -Math.sin(r.heading) * fz < 0.7) continue
+      return true
+    }
+    return false
+  }
+
+  /**
+   * 自分の車が道をふさいで止まっているか（駐車違反の判定用。後ろの車の有無は見ない）。
+   * 信号待ち・一時停止・前に車がいる場合は対象外。2車線以上の一番左で右車線が空いている場合も、
+   * 後ろの車は避けて通れるので対象外（MOB のクラクション判定と同じ考え方）
+   */
+  private isBlockingTraffic(simTime: number): boolean {
+    if (Math.abs(this.player.speed) > 1) return false
+    const lane = this.laneState()
+    if (!lane) return false
+    const { edge, s } = lane
+    const ln = Math.round(Math.max(0, Math.min(edge.simLanes - 1, lane.l)))
+    const remain = edge.length - s
+    if (edge.signal >= 0 && remain < 30 && this.signalControl.state(edge, simTime) !== 0) return false
+    if (edge.stopSign && remain < 8) return false
+    if (this.traffic.findInLane(edge, ln, s, s + 16)) return false
+    if (remain < 16) {
+      for (const id of edge.next) {
+        const ne = this.net.allEdges[id]
+        if (this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return false
+      }
+    }
+    // 前に他プレイヤーがいる渋滞も対象外
+    const fx = this.player.forwardX
+    const fz = this.player.forwardZ
+    const p = this.player.position
+    for (const r of this.remotes.list()) {
+      const dx = r.x - p.x
+      const dz = r.z - p.z
+      const ahead = dx * fx + dz * fz
+      const lateral = Math.abs(dx * -fz + dz * fx)
+      if (ahead > 2 && ahead < 18 && lateral < 2.2 && Math.abs(r.y - p.y) < 3) return false
+    }
+    if (edge.simLanes >= 2 && ln === 0 && !this.traffic.findInLane(edge, 1, s - 24, s + 10)) return false
+    return true
   }
 
   private blockedFollower(simTime: number): { id: number; x: number; y: number; z: number; type: number } | null {
@@ -779,7 +959,12 @@ export class Game {
       }
     }
     const f = this.traffic.findInLane(edge, ln, s - HALF_LEN * 2 - 15, s - HALF_LEN * 2 + 1.5)
-    return f && f.v < 0.5 ? f : null
+    if (!f || f.v >= 0.5) return null
+    // 2車線以上の一番左に駐車していて右車線が空いているなら、MOB は右から避けて通るはずなので
+    // クラクションは鳴らさない。右車線が詰まっていて避けられない場合と、1車線・左端以外の
+    // 車線で止まっている場合は従来どおり鳴らす
+    if (edge.simLanes >= 2 && ln === 0 && !this.traffic.findInLane(edge, 1, f.s - 16, f.s + 14)) return null
+    return f
   }
 
   private addViolation(kind: string): void {
@@ -847,11 +1032,96 @@ export class Game {
 
   /** 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない） */
   private cancelAutopilot(reason: string): void {
-    if (!this.autopilot?.active) return
+    const wasFollow = this.follow !== null
+    this.follow = null
+    if (!this.autopilot?.active && !wasFollow) return
     this.releaseSignalPriority()
-    this.autopilot.cancel()
+    this.autopilot?.cancel()
     hud.autopilot = ''
     this.showNotice(reason)
+  }
+
+  /** 他プレイヤーを自動追従する（自動運転でその車の後ろを追い続ける） */
+  private startFollow(id: number): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
+    const target = this.remotes.get(id)
+    if (!target) return 'そのプレイヤーは見つかりません（切断したかもしれません）'
+    this.stopSpectate('')
+    const dest = this.findJump(target.x, target.z)
+    if (!dest) return '対象の近くの道路が見つかりません'
+    const err = this.startAutopilot({ ...dest, name: target.name }, true)
+    if (err) return err
+    this.follow = { id, name: target.name, destX: target.x, destZ: target.z, plannedAt: this.time, lastX: target.x, lastZ: target.z }
+    this.showNotice(`${target.name} への追従を開始しました（ブレーキで解除）`)
+    return null
+  }
+
+  /** 他プレイヤー視点で見る（自分の車はその場に残り、視点だけ移る） */
+  private startSpectate(id: number): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
+    const target = this.remotes.get(id)
+    if (!target) return 'そのプレイヤーは見つかりません（切断したかもしれません）'
+    this.spectate = { id, name: target.name }
+    hud.spectate = `${target.name} の視点で見ています（自分の車はその場に残ります）`
+    // 視点を対象の後ろへ一気に移す
+    this.camPos.set(target.x - Math.cos(target.heading) * 6.2, target.y + 2.1, target.z + Math.sin(target.heading) * 6.2)
+    this.showNotice(`${target.name} の視点に切り替えました`)
+    return null
+  }
+
+  private stopSpectate(reason: string): void {
+    if (!this.spectate) return
+    this.spectate = null
+    hud.spectate = ''
+    if (reason) this.showNotice(reason)
+  }
+
+  /**
+   * 追従・視点の対象を見張る（毎フレーム）。
+   * 切断したら安全に解除して表示し、対象がジャンプ等で遠くへ移ったら経路を引き直す。
+   */
+  private updateFollowSpectate(): void {
+    if (this.spectate && !this.remotes.get(this.spectate.id)) {
+      const name = this.spectate.name
+      this.stopSpectate('')
+      this.showNotice(`${name} が切断したため、通常視点に戻りました`)
+    }
+    const f = this.follow
+    if (!f) return
+    const target = this.remotes.get(f.id)
+    if (!target) {
+      this.cancelAutopilot(`${f.name} が切断したため、追従を解除しました`)
+      this.autoBrakeHold = true
+      return
+    }
+    const jumped = Math.hypot(target.x - f.lastX, target.z - f.lastZ) > 300
+    f.lastX = target.x
+    f.lastZ = target.z
+    const destMoved = Math.hypot(target.x - f.destX, target.z - f.destZ)
+    const dist = Math.hypot(target.x - this.player.position.x, target.z - this.player.position.z)
+    // 対象が動いた・ジャンプした・到着して止まっている間に離れたら、経路を引き直す
+    const needReplan =
+      jumped ||
+      (this.time - f.plannedAt > 5 && destMoved > 60) ||
+      (!this.autopilot?.active && dist > 30 && this.time - f.plannedAt > 3)
+    if (needReplan) {
+      const dest = this.findJump(target.x, target.z)
+      if (dest) {
+        const err = this.startAutopilot({ ...dest, name: f.name }, true)
+        if (!err) {
+          f.destX = target.x
+          f.destZ = target.z
+          f.plannedAt = this.time
+          if (jumped) this.showNotice(`${f.name} が移動したため、追従の経路を引き直しました`)
+        } else {
+          f.plannedAt = this.time // 失敗したら少し待って再試行する
+        }
+      } else {
+        f.plannedAt = this.time
+      }
+    }
+    const label = `追従中: ${f.name} まで ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}（ブレーキで解除）`
+    if (hud.autopilot !== label) hud.autopilot = label
   }
 
   /** 信号優先の要求を取り下げる（通過・解除・設定オフ） */
@@ -899,7 +1169,7 @@ export class Game {
    * 地図で選んだ場所まで自動運転で行く。始められないときは理由を返す。
    * 経路は一方通行・方向規制を守る向きのあるエッジのグラフで探す（autopilot.ts）。
    */
-  private startAutopilot(t: JumpTarget): string | null {
+  private startAutopilot(t: JumpTarget, quiet = false): string | null {
     if (this.bench) return 'ベンチマーク実行中です'
     if (!this.autopilot) return '自動運転の準備ができていません'
     if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
@@ -938,9 +1208,11 @@ export class Game {
     this.autopilot.start(plan.route, start.lanePos)
     this.autoBrakeHold = false
     const km = plan.route.totalLength / 1000
-    this.showNotice(
-      `自動運転を開始しました（${t.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}・ブレーキで解除）`,
-    )
+    if (!quiet) {
+      this.showNotice(
+        `自動運転を開始しました（${t.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}・ブレーキで解除）`,
+      )
+    }
     return null
   }
 
@@ -1546,11 +1818,16 @@ export class Game {
     let input: InputState = userInput
     const simTime = this.traffic.simTime(this.time)
     if (hud.notice && this.time > this.noticeUntil) hud.notice = ''
+    this.updateFollowSpectate()
+    // 他プレイヤー視点中は自分の車をその場に残す（運転入力は通さず、動いていたら止める）
+    if (this.spectate && !this.autopilot?.active) {
+      input = { ...userInput, throttle: 0, steer: 0, brake: Math.abs(this.player.speed) > 0.25 ? 0.8 : 0 }
+    }
     // 自動運転中は、ブレーキを押すと解除してそのまま手動に戻る
     if (this.autopilot?.active) {
       if (userInput.brake > 0.05) {
         if (this.bench) this.cancelBenchmark()
-        else this.cancelAutopilot('自動運転を解除しました（ブレーキ操作）')
+        else this.cancelAutopilot(this.follow ? '追従を解除しました（ブレーキ操作）' : '自動運転を解除しました（ブレーキ操作）')
       } else {
         // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）。
         // ベンチマーク中は無視オプションなし固定（信号優先要求も出さない）
@@ -1574,7 +1851,7 @@ export class Game {
           [...this.traffic.obstacles, ...this.remotes.obstacles()],
           WHEELBASE[this.bench ? 'sedan' : settings.carModel] ?? 2.7,
         )
-        input = { ...res.input, horn: userInput.horn }
+        input = { ...res.input, horn: userInput.horn, flash: userInput.flash }
         if (res.status === 'driving') this.updateSignalPriority()
         else this.releaseSignalPriority()
         if (res.status === 'driving') {
@@ -1587,6 +1864,9 @@ export class Game {
           ].filter(Boolean)
           const label = `自動運転中・目的地まで ${dist}（${[...flags, 'ブレーキで解除'].join('・')}）`
           if (hud.autopilot !== label) hud.autopilot = label
+        } else if (this.follow) {
+          // 追従中は到着・失敗で終わりにせず、対象が動いたら updateFollowSpectate が引き直す
+          this.autoBrakeHold = true
         } else {
           hud.autopilot = ''
           this.showNotice(res.reason)
@@ -1617,6 +1897,15 @@ export class Game {
       if (input.horn) this.myHorn.start()
       else this.myHorn.stop()
     }
+    // パッシング（F キー／ゲームパッド X を押している間）
+    this.player.setFlash(input.flash)
+    // ウィンカー・ハザード（自動運転中は自動運転の指示、ハザードは手動トグルが優先）
+    const indicator = this.autopilot?.active ? input.indicator : this.manualIndicator
+    this.player.setIndicator(this.hazardOn ? 2 : indicator, this.time)
+    // バック中の警告音。このゲームには R ギアの状態がないので、実際に後退している間だけ鳴らす
+    // （バックランプと同じ -0.3m/s で鳴らし始め、止まりかけの境目で鳴ったり止んだりしないよう -0.1m/s で止める）
+    this.reverseBeeping = this.reverseBeeping ? this.player.speed < -0.1 : this.player.speed < -0.3
+    this.myReverseBeeper.update(this.reverseBeeping, settings.reverseVolume)
     // エンジン（疑似ATの段と回転数）とエンジン音。車種が変わったらエンジンも替える
     if (this.engineModel !== settings.carModel) {
       this.engineModel = settings.carModel
@@ -1659,16 +1948,23 @@ export class Game {
     // 周りの読み込み（0.5秒ごと）
     if (this.time - this.lastStream > 0.5) {
       this.lastStream = this.time
-      this.roads.update(p.x, p.z, this.quality.roadRadius)
-      this.railway.update(p.x, p.z, this.quality.roadRadius)
-      this.terrain?.update(p.x, p.z, this.quality.roadRadius)
-      this.buildings.update(p.x, p.z, this.quality.buildingRadius, this.quality.lod2Radius)
-      this.buildingCollider.update(p.x, p.z)
-      this.guideSigns.update(p.x, p.z)
-      this.regSigns.update(p.x, p.z, Math.min(900, this.quality.roadRadius))
-      this.props.update(p.x, p.z, Math.min(1400, this.quality.roadRadius))
-      this.shops?.update(p.x, p.z, this.quality.roadRadius)
-      this.buildingSigns?.update(p.x, p.z, this.quality.roadRadius)
+      // 他プレイヤー視点中は、見ている先の周りを読み込む
+      const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
+      const cx = sp ? sp.x : p.x
+      const cz = sp ? sp.z : p.z
+      this.roads.update(cx, cz, this.quality.roadRadius)
+      this.railway.update(cx, cz, this.quality.roadRadius)
+      this.terrain?.update(cx, cz, this.quality.roadRadius)
+      this.buildings.update(cx, cz, this.quality.buildingRadius, this.quality.lod2Radius)
+      this.buildingCollider.update(cx, cz)
+      this.guideSigns.update(cx, cz)
+      this.regSigns.update(cx, cz, Math.min(900, this.quality.roadRadius))
+      this.props.update(cx, cz, Math.min(1400, this.quality.roadRadius))
+      this.shops?.update(cx, cz, this.quality.roadRadius)
+      this.buildingSigns?.update(cx, cz, this.quality.roadRadius)
+      this.parking?.update(cx, cz, this.quality.roadRadius)
+      this.facilities?.update(cx, cz, this.quality.roadRadius)
+      this.autoFacilities?.update(cx, cz, this.quality.roadRadius)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, 1500))
     this.remotes.update(dt, this.time)
@@ -1683,6 +1979,9 @@ export class Game {
         auto: this.autopilot?.active === true,
       }
       if (input.horn) st.horn = true
+      if (input.flash) st.flash = true
+      if (this.hazardOn) st.hazard = true
+      else if (indicator !== 0) st.indicator = indicator
       st.hornFreqs = hornFreqs
       st.hornType = settings.hornType
       const lane = this.laneState()
@@ -1732,6 +2031,7 @@ export class Game {
     this.guideSigns.setNight(sky.night)
     this.regSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
+    this.landmarks?.setNight(sky.night)
     if (this.cloudBlend > 0.03) {
       // 曇り・雨の昼はビルの窓明かりが増える
       const u = this.buildings.material.uniforms
@@ -1877,10 +2177,12 @@ export class Game {
   }
 
   private updateCamera(dt: number): void {
-    const p = this.player.position
-    const fx = this.player.forwardX
-    const fz = this.player.forwardZ
-    const speed = Math.abs(this.player.speed)
+    // 他プレイヤー視点: 対象の車の後方から見る（ドラッグで回せるのは通常視点と同じ）
+    const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
+    const p = sp ? { x: sp.x, y: sp.y, z: sp.z } : this.player.position
+    const fx = sp ? Math.cos(sp.heading) : this.player.forwardX
+    const fz = sp ? -Math.sin(sp.heading) : this.player.forwardZ
+    const speed = sp ? Math.abs(sp.v) : Math.abs(this.player.speed)
     const mode = hud.camera
     // ドラッグをやめて 1.5秒たったら、視点を少しずつ後ろに戻す
     const dragging = this.dragId !== -1
@@ -1893,7 +2195,7 @@ export class Game {
     // 回した後の「前」方向
     const lx = fx * cy - fz * sy
     const lz = fx * sy + fz * cy
-    if (mode === 'hood') {
+    if (mode === 'hood' && !sp) {
       this.camera.position.set(p.x + fx * 1.7, p.y + 1.15, p.z + fz * 1.7)
       this.camLook.set(this.camera.position.x + lx * 30, p.y + 1.0 - this.camPitch * 25, this.camera.position.z + lz * 30)
       this.camPos.copy(this.camera.position)
@@ -1901,6 +2203,8 @@ export class Game {
       const dist = mode === 'far' ? 11 : 6.2
       const height = (mode === 'far' ? 4 : 2.1) + this.camPitch * dist
       const want = new THREE.Vector3(p.x - lx * dist, p.y + height, p.z - lz * dist)
+      // 対象がジャンプ等で遠くへ移ったら、視点も一気に移す
+      if (sp && this.camPos.distanceTo(want) > 120) this.camPos.copy(want)
       // 少し遅れて追いかける（ドラッグ中はすぐに）
       this.camPos.lerp(want, dragging ? 1 : 1 - Math.exp(-dt * 6))
       // トンネルの天井・高架の床をすり抜けないよう、車より極端に高く／低くしない
@@ -1974,6 +2278,7 @@ export class Game {
 
   dispose(): void {
     this.myHorn.stop()
+    this.myReverseBeeper.stop()
     this.mobHorn.stop()
     this.engineSound.stop()
     this.windSound.stop()
@@ -1999,6 +2304,11 @@ export class Game {
     ui.findJump = null
     ui.jumpTo = null
     ui.startAutopilot = null
+    ui.otherPlayers = null
+    ui.followPlayer = null
+    ui.spectatePlayer = null
+    ui.stopSpectate = null
+    hud.spectate = ''
     ui.startBenchmark = null
     ui.cancelBenchmark = null
     benchmark.running = false

@@ -30,6 +30,8 @@ const NEXT_WEIGHTS: Record<WeatherKind, [number, number, number]> = {
 
 export class WeatherModel {
   private kind: WeatherKind
+  /** 管理画面で固定された天気（null = 気まぐれに変わる通常運転） */
+  private fixed: WeatherKind | null = null
   /** 次の変わり目までの残り時間（s） */
   private left: number
   private r: () => number
@@ -55,7 +57,18 @@ export class WeatherModel {
   }
 
   /** dt 秒進める */
+  /** 天気を固定する（null で通常の気まぐれに戻す）。管理画面用 */
+  setFixed(kind: WeatherKind | null): void {
+    this.fixed = kind
+    if (kind) this.kind = kind
+    else this.left = this.period()
+  }
+  get fixedKind(): WeatherKind | null {
+    return this.fixed
+  }
+
   step(dt: number): void {
+    if (this.fixed) return
     this.left -= dt
     while (this.left <= 0) {
       const w = NEXT_WEIGHTS[this.kind]

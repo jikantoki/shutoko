@@ -14,7 +14,7 @@
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
  */
 import * as THREE from 'three'
-import type { Plate, PlateKind } from '@shutoko/shared'
+import { mobCommercialRate, mobPlateIsCommercial, type Plate, type PlateKind } from '@shutoko/shared'
 import { addIlluminatedGlow, drawPlate } from './plateTexture.ts'
 
 export const ATLAS_COLS = 8
@@ -22,10 +22,8 @@ export const ATLAS_ROWS = 16
 const CELL_W = 256
 const CELL_H = 128
 
-/** 事業用ナンバーになる割合（車種ごと） */
-export function commercialRate(type: string): number {
-  return type === 'taxi' ? 1 : type === 'truck' || type === 'bus' ? 0.9 : type === 'kei-van' ? 0.85 : type === 'one-box' ? 0.6 : type === 'kei-truck' ? 0.5 : 0.1
-}
+/** 事業用ナンバーになる割合（車種ごと。判定そのものは shared の mobPlateIsCommercial と共通） */
+export const commercialRate = mobCommercialRate
 
 /** 字光式になる割合（普通車の自家用の中での割合。MOB 全体では約3%） */
 export const ILLUMINATED_RATE = 0.049
@@ -186,7 +184,7 @@ export function plateCategoryFor(id: number, type: string): Category {
 export function plateIndexFor(id: number, type: string): number {
   const h = Math.imul(id ^ 0x5bd1e995, 2654435761) >>> 0
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
-  const biz = (h2 % 1000) / 1000 < commercialRate(type)
+  const biz = mobPlateIsCommercial(id, type)
   const cat = plateCategoryFor(id, type)
   const illuminated =
     !biz && (cat === 'large' || cat === 'small') && ((h2 >>> 20) % 1000) / 1000 < ILLUMINATED_RATE

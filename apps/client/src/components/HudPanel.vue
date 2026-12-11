@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 速度・制限速度・道路名・風・違反回数と、性能の数字（fps など）を表示する */
 import { computed, ref, type Component } from 'vue'
-import { hud, settings } from '../game/state.ts'
+import { hud, settings, ui } from '../game/state.ts'
 import { GAUGE_DESIGNS, cycleGaugeDesignId } from '../game/gaugeDesigns.ts'
 import GaugeCluster from './GaugeCluster.vue'
 import GaugeTriple from './GaugeTriple.vue'
@@ -81,6 +81,10 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   <!-- 自動運転中の表示と、開始・解除・到着のお知らせ（画面上部中央） -->
   <div v-if="hud.autopilot" class="autopilot" aria-live="polite">{{ hud.autopilot }}</div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
+  <div v-if="hud.spectate" class="spectate" aria-live="polite">
+    <span>{{ hud.spectate }}</span>
+    <button type="button" @click="ui.stopSpectate?.()">通常視点に戻る</button>
+  </div>
   <!--
     二眼メーターは画面中央下。左下の従来表示とは別に出す。
     表示・非表示の切替ボタンはメーターの上（非表示時も残る）、
@@ -334,6 +338,33 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   max-width: calc(100vw - 32px);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.spectate {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(20, 24, 60, 0.78);
+  border: 1px solid rgba(140, 160, 255, 0.55);
+  color: #dbe2ff;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 7px 8px 7px 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+}
+.spectate button {
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  cursor: pointer;
 }
 .notice {
   position: absolute;

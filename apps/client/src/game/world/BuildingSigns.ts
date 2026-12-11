@@ -216,7 +216,7 @@ export class BuildingSigns {
     ctx.fillStyle = '#f2f4f6'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    // 名前の長さに合わせて文字を縮める（コマからはみ出さない）
+    // 名前の長さに合わせて文字を縮め、それでも収まらなければ「…」で省略する
     let size = 40
     ctx.font = `bold ${size}px ${FONT}`
     const maxW = CELL_W - 56
@@ -225,7 +225,12 @@ export class BuildingSigns {
       size = Math.max(18, Math.floor((size * maxW) / measured))
       ctx.font = `bold ${size}px ${FONT}`
     }
-    ctx.fillText(name, cx + CELL_W / 2 + 7, cy + CELL_H / 2 + 2, maxW)
+    let label = name
+    if (ctx.measureText(label).width > maxW) {
+      while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) label = label.slice(0, -1)
+      label = `${label}…`
+    }
+    ctx.fillText(label, cx + CELL_W / 2 + 7, cy + CELL_H / 2 + 2)
   }
 
   static async load(url: string, terrain: Terrain | null): Promise<BuildingSigns | null> {
