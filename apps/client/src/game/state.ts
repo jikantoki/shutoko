@@ -159,6 +159,10 @@ export interface Settings {
   windVolume: number
   /** 雨の音の大きさ（0〜1。0 で消す） */
   rainVolume: number
+  /** 自動運転で速度制限を無視する（既定オフ。無視して走れば速度超過として記録される） */
+  autopilotIgnoreSpeedLimit: boolean
+  /** 自動運転で信号を無視する（既定オフ。無視して走れば信号無視として記録される） */
+  autopilotIgnoreSignals: boolean
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -202,6 +206,8 @@ function load(): Settings {
     engineVolume: 0.6,
     windVolume: 0.6,
     rainVolume: 0.6,
+    autopilotIgnoreSpeedLimit: false,
+    autopilotIgnoreSignals: false,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -220,6 +226,8 @@ function load(): Settings {
           ? saved.gaugeScale
           : base.gaugeScale,
         alwaysDay: saved.alwaysDay === true,
+        autopilotIgnoreSpeedLimit: saved.autopilotIgnoreSpeedLimit === true,
+        autopilotIgnoreSignals: saved.autopilotIgnoreSignals === true,
         alwaysClear: saved.alwaysClear === true,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),

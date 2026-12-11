@@ -1,0 +1,39 @@
+<script setup lang="ts">
+/**
+ * 自動運転のオプション。設定画面（/settings）のカードと、
+ * 全体地図で目的地を選んだときのポップアップの両方で使う。
+ * 変更は settings 経由でこの端末に保存され、自動運転中もそのまま効く。
+ */
+import { settings } from '../game/state.ts'
+</script>
+
+<template>
+  <label class="check">
+    <input v-model="settings.autopilotIgnoreSpeedLimit" type="checkbox" />
+    速度制限を無視する
+  </label>
+  <label class="check">
+    <input v-model="settings.autopilotIgnoreSignals" type="checkbox" />
+    信号を無視する
+  </label>
+  <div class="note">
+    どちらも自動運転のときだけ効きます。速度制限を無視してもカーブ・右左折・前の車への追従では速度を落とし、信号を無視しても一時停止と右折時の対向車待ちは守ります。無視して走った分は、速度超過・信号無視として通常どおり違反に記録されます。
+  </div>
+</template>
+
+<style scoped>
+.check {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+.check input {
+  width: auto !important;
+}
+.note {
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 6px;
+}
+</style>

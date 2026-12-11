@@ -1273,6 +1273,11 @@ export class Game {
       if (userInput.brake > 0.05) {
         this.cancelAutopilot('自動運転を解除しました（ブレーキ操作）')
       } else {
+        // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）
+        this.autopilot.options = {
+          ignoreSpeedLimit: settings.autopilotIgnoreSpeedLimit,
+          ignoreSignals: settings.autopilotIgnoreSignals,
+        }
         const res = this.autopilot.update(
           dt,
           {
@@ -1291,7 +1296,11 @@ export class Game {
         if (res.status === 'driving') {
           const dist =
             res.remaining < 1000 ? `${Math.round(res.remaining)}m` : `${(res.remaining / 1000).toFixed(1)}km`
-          const label = `自動運転中・目的地まで ${dist}（ブレーキで解除）`
+          const flags = [
+            settings.autopilotIgnoreSpeedLimit ? '速度制限無視' : '',
+            settings.autopilotIgnoreSignals ? '信号無視' : '',
+          ].filter(Boolean)
+          const label = `自動運転中・目的地まで ${dist}（${[...flags, 'ブレーキで解除'].join('・')}）`
           if (hud.autopilot !== label) hud.autopilot = label
         } else {
           hud.autopilot = ''

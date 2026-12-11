@@ -9,6 +9,7 @@ import { isNativeApp } from '../platform.ts'
 import PlateEditor from '../components/PlateEditor.vue'
 import GraphicsSettings from '../components/GraphicsSettings.vue'
 import HornSettings from '../components/HornSettings.vue'
+import AutopilotSettings from '../components/AutopilotSettings.vue'
 import ServerSettings from '../components/ServerSettings.vue'
 import OfflineSettings from '../components/OfflineSettings.vue'
 import ControlsTable from '../components/ControlsTable.vue'
@@ -44,6 +45,11 @@ const noop = () => {}
         <section class="card">
           <h2>クラクション</h2>
           <HornSettings />
+        </section>
+
+        <section class="card">
+          <h2>自動運転</h2>
+          <AutopilotSettings />
         </section>
 
         <section class="card">

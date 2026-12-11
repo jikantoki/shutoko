@@ -2,8 +2,12 @@
  * 車種ごとのエンジンと、疑似AT（自動変速）の回転数の計算。エンジン音（audio.ts の EngineSound）に使う。
  *
  * 変速は「何km/h から何km/h までが何速か」を車種ごとに決めた表で行う（gears = 各段の上限の速さ）。
- *   - n 速の範囲は gears[n-2] 〜 gears[n-1] km/h（1速は 0 から）。速さが上限を超えたら1段上げ、
- *     1つ下の段の上限より 4km/h 下がったら1段下げる（行ったり来たりしないよう少し幅を持たせる）
+ *   - アクセルの踏み込みと加速の度合いから「狙う回転数」を決め、その回転数に一番近い段を選ぶ。
+ *     巡行（踏み込みが小さい・加速していない）では狙う回転数が低くなり、早めにシフトアップして
+ *     低回転で巡行する。踏み込んで加速すると狙う回転数が上がり、高回転まで引っ張る／キックダウンする
+ *   - 段の上下動（ハンチング）を防ぐため、変速後しばらくは次の変速をしない保持時間と、
+ *     狙う回転数への近さに差が小さいときは今の段を保つヒステリシスを入れる。
+ *     ただし今の段の上限の速さを超えたら（redline に達したら）即座に1段上げる
  *   - その段の回転数は速さに比例し、上限の速さでちょうど redline（何回転まで回すか）になる
  *     → 変速すると回転数がストンと落ちる（実際のATと同じ）
  *   - 止まっていてアクセルを踏んでいるときは、トルクコンバーターの滑りぶん回転数が上がる（1速の低い所）
@@ -76,12 +80,14 @@ export class Gearbox {
   rpm: number
   /** 変速してからの時間（s） */
   sinceShift = 10
-  /** 最終段で巡航している度合い（0〜1。加速していないほど 1） */
+  /** 巡航している度合い（0〜1。踏み込みが小さく加速していないほど 1） */
   cruise = 0
   /** 音に使う踏み込み（0〜1。巡航中はアクセルを踏んでいても軽く踏んでいる扱いで静かにする） */
   load = 0
   private lastKmh = 0
   private accel = 0
+  /** 変速の狙う回転数を決める踏み込みの度合い（0〜1。踏むと速く上がり、緩めるとゆっくり下がる） */
+  private demand = 0
 
   constructor(public spec: EngineSpec) {
     this.rpm = spec.idle
@@ -94,24 +100,67 @@ export class Gearbox {
     const s = this.spec
     const kmh = Math.abs(speed) * 3.6
     const g = s.gears
+    const pedal = Math.max(0, Math.min(1, throttle))
+    // 加速の度合い（m/s²。なめらかにする）
+    const a = dt > 0 ? (kmh - this.lastKmh) / 3.6 / dt : 0
+    this.lastKmh = kmh
+    this.accel += (a - this.accel) * Math.min(1, dt * 2.5)
+    // 踏み込みの度合い。定速巡行ではアクセルを踏み続けていても（キー操作など）巡行扱いに
+    // なるよう、加速していないときは上限を低くする。踏み込むと速く上がり（キックダウン用）、
+    // 緩めたときはゆっくり下がる（すぐシフトアップしてハンチングしないため）
+    let demandTarget = pedal
+    if (kmh > 10) {
+      const cap = this.accel >= 1 ? 1 : this.accel >= 0.5 ? 0.8 : this.accel >= 0.25 ? 0.45 : 0.12
+      demandTarget = Math.min(pedal, cap)
+    }
+    const demandRate = demandTarget > this.demand ? (pedal >= 0.8 ? 6 : 1.2) : 0.8
+    this.demand += (demandTarget - this.demand) * Math.min(1, dt * demandRate)
     // 段の選び方（バックは1速の表を使う）
     let gear = speed < -0.3 ? 1 : this.gear
     if (speed >= -0.3) {
-      while (gear < g.length && kmh > g[gear - 1]) gear++
-      while (gear > 1 && kmh < g[gear - 2] - 4) gear--
+      // 狙う回転数: 巡行では低回転（アイドリングの少し上）、踏み込むほど redline 近くまで
+      const floorRpm = Math.max(s.idle * 1.3, s.redline * 0.2, (s.cruise ?? 0) * 0.65)
+      const targetRpm = floorRpm + (s.redline * 0.88 - floorRpm) * Math.pow(this.demand, 1.3)
+      const rpmAt = (i: number) => (s.redline * kmh) / g[i - 1]
+      // 狙う回転数に一番近い段（redline を超える段と、回転が低すぎる段は選ばない）
+      let desired = 1
+      let best = Infinity
+      for (let i = 1; i <= g.length; i++) {
+        const r = rpmAt(i)
+        if (i < g.length && r > s.redline * 0.97) continue
+        if (i > 1 && r < floorRpm * 0.9) continue
+        const diff = Math.abs(r - targetRpm)
+        if (diff < best) {
+          best = diff
+          desired = i
+        }
+      }
+      if (kmh > g[gear - 1] && gear < g.length) {
+        // 今の段の上限を超えた（redline 到達）ら保持時間によらず即シフトアップ
+        gear++
+      } else if (desired > gear) {
+        // シフトアップは1段ずつ、変速後 0.9 秒は次の変速をしない。
+        // 全開で減速中（登坂など）は上げない（上げてすぐ下げるハンチング防止）
+        const benefit = Math.abs(rpmAt(gear) - targetRpm) - Math.abs(rpmAt(desired) - targetRpm)
+        if (this.sinceShift >= 0.9 && benefit > s.redline * 0.01 && !(pedal > 0.85 && this.accel < -0.3)) gear++
+      } else if (desired < gear) {
+        // シフトダウン（キックダウン）。狙う回転数への近さに十分な差があるときだけ下げ、
+        // 全開時は2段飛ばしも許して保持時間を短くする
+        const benefit = Math.abs(rpmAt(gear) - targetRpm) - Math.abs(rpmAt(desired) - targetRpm)
+        const hold = pedal >= 0.8 ? 0.3 : 1.2
+        if (this.sinceShift >= hold && (benefit > s.redline * 0.1 || rpmAt(gear) < floorRpm)) {
+          gear -= pedal >= 0.85 && desired <= gear - 2 ? 2 : 1
+        }
+      }
     }
     if (gear !== this.gear) {
       this.gear = gear
       this.sinceShift = 0
     }
     this.sinceShift += dt
-    // 加速の度合い（m/s²。なめらかにする）
-    const a = dt > 0 ? (kmh - this.lastKmh) / 3.6 / dt : 0
-    this.lastKmh = kmh
-    this.accel += (a - this.accel) * Math.min(1, dt * 2.5)
-    // 最終段で加速していない（巡航・惰性）ほど巡航扱い。踏んで加速している間は普通の回転数
+    // 踏み込みが小さく加速していない（巡航・惰性）ほど巡航扱い。踏んで加速している間は普通の回転数
     const top = speed >= -0.3 && gear === g.length
-    const want = top ? Math.max(0, Math.min(1, 1 - (this.accel - 0.2) / 0.6)) : 0
+    const want = kmh > 15 ? Math.max(0, Math.min(1, 1 - (this.demand - 0.15) / 0.35)) : 0
     this.cruise += (want - this.cruise) * Math.min(1, dt * 1.5)
     this.load = Math.max(0, Math.min(1, throttle)) * (1 - 0.8 * this.cruise)
     // その段の回転数（速さに比例。上限の速さで redline）
@@ -122,8 +171,9 @@ export class Gearbox {
       const blend = Math.max(0, 1 - kmh / (g[0] * 0.7))
       target = Math.max(target, stall * blend + target * (1 - blend))
     }
-    // 最終段の巡航: 2000回転くらいの静かな回転（ロックアップ・オーバードライブのつもり。速いほど少し高い）
-    if (this.cruise > 0) {
+    // 最終段の巡航: 2000回転くらいの静かな回転（ロックアップ・オーバードライブのつもり。速いほど少し高い）。
+    // 最終段以外は段を上げて回転を下げるのが本筋なので、この上書きは最終段だけ
+    if (top && this.cruise > 0) {
       const cruiseRpm = (s.cruise ?? 2000) * (0.9 + 0.2 * Math.min(1, kmh / g[g.length - 1]))
       target = target * (1 - this.cruise) + Math.min(target, cruiseRpm) * this.cruise
     }

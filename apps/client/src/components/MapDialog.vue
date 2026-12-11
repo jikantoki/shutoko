@@ -9,6 +9,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { hud, ui, type JumpTarget } from '../game/state.ts'
 import { localToLonLat } from '@shutoko/shared'
 import type { MapView } from '../game/ui/WorldMap.ts'
+import AutopilotSettings from './AutopilotSettings.vue'
 
 const canvas = ref<HTMLCanvasElement>()
 const view: MapView = { cx: 0, cz: 0, scale: 0.25 }
@@ -207,6 +208,10 @@ onBeforeUnmount(() => {
           <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
         </div>
         <div v-if="autoError" class="auto-error">{{ autoError }}</div>
+        <div class="auto-options">
+          <div class="auto-options-title">自動運転のオプション</div>
+          <AutopilotSettings />
+        </div>
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
@@ -319,7 +324,8 @@ onBeforeUnmount(() => {
   bottom: 16px;
   transform: translateX(-50%);
   min-width: 280px;
-  max-width: calc(100% - 120px);
+  width: 440px;
+  max-width: calc(100% - 32px);
   padding: 14px 16px;
   background: rgba(14, 18, 30, 0.96);
   border: 1px solid var(--line);
@@ -343,6 +349,16 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+}
+.auto-options {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-bottom: 12px;
+}
+.auto-options-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 4px;
 }
 .auto-error {
   color: #ffb35c;

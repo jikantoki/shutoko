@@ -12,6 +12,11 @@
  *   間に合うよう手前から速度を落とす（速度プロファイル方式）。
  *   MOB の TrafficSim と同じく、信号は停止線（junctions の stopEnd）で止まり、
  *   黄信号は止まれる距離があるときだけ止まる。一時停止は一度止まってから進む。
+ * - オプション（options）: 「速度制限を無視する」は制限速度による頭打ちだけを
+ *   外し、カーブ・右左折・前車追従・目的地での停止は維持する（高速域でも
+ *   間に合うよう先読み距離を伸ばす）。「信号を無視する」は信号による停止
+ *   だけをやめ、一時停止・右折時の対向車への譲り・前車追従は維持する。
+ *   どちらも既定はオフで、違反判定は通常どおり（無視して走れば記録される）。
  * - 車線: 基本は一番左（路線バス等専用通行帯の時間帯はその隣）。
  *   右折が近づいたら一番右へ寄る。車線変更はゆっくり行い、隣に車がいる間は待つ。
  *
@@ -67,6 +72,14 @@ export interface PlannedRoute {
 
 export type PlanResult = { ok: true; route: PlannedRoute } | { ok: false; reason: string }
 
+/** 自動運転のオプション。どちらも既定はオフ（制限速度・信号を守る） */
+export interface AutopilotOptions {
+  /** 制限速度による頭打ちを外す（車両性能・カーブ減速・前車追従は維持） */
+  ignoreSpeedLimit: boolean
+  /** 信号による停止をしない（一時停止・右折時の対向車待ち・前車追従は維持） */
+  ignoreSignals: boolean
+}
+
 export interface AutoState {
   x: number
   y: number
@@ -92,6 +105,8 @@ export interface AutoUpdate {
 const PROFILE_DECEL = 2.2
 /** カーブで許す横加速度 */
 const LAT_ACCEL = 2.4
+/** 速度制限を無視するときの目標速度の上限（m/s）。実質は車両性能が頭打ちになる値 */
+const NO_LIMIT_SPEED = 80
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
@@ -110,6 +125,8 @@ function travelCost(e: Edge, from: number, to: number): number {
 
 export class Autopilot {
   active = false
+  /** 設定画面・地図ポップアップのオプション。ゲーム側が毎フレーム設定から写す */
+  options: AutopilotOptions = { ignoreSpeedLimit: false, ignoreSignals: false }
   remaining = 0
   destName = ''
   private route: PlannedRoute | null = null
@@ -483,8 +500,12 @@ export class Autopilot {
     this.lanePos = clamp(this.lanePos, 0, Math.max(0, leg.edge.simLanes - 1))
 
     // ---- 速度プロファイル ----
-    let vTarget = cruiseSpeed(leg.edge)
-    const lookahead = clamp(70 + Math.abs(v) * 7, 90, 230)
+    const ignoreLimit = this.options.ignoreSpeedLimit
+    let vTarget = ignoreLimit ? NO_LIMIT_SPEED : cruiseSpeed(leg.edge)
+    // 制限を無視して速く走るときは、カーブ・交差点の手前で間に合うよう先読みを伸ばす
+    const lookahead = ignoreLimit
+      ? clamp(120 + Math.abs(v) * 14, 230, 900)
+      : clamp(70 + Math.abs(v) * 7, 90, 230)
     const constrain = (dist: number, vAt: number) => {
       if (dist < -1) return
       const allow = Math.sqrt(vAt * vAt + 2 * PROFILE_DECEL * Math.max(0, dist))
@@ -508,11 +529,12 @@ export class Autopilot {
         // レッグの始点が先読み範囲の外なら、それより先は見ない
         // （長いレッグの先の制限速度低下を見落とさないよう、終点ではなく始点で判定する）
         if (d - (l.sTo - l.sFrom) > lookahead) break
-        if (i > this.legIndex) constrain(d - (l.sTo - l.sFrom), cruiseSpeed(e))
+        if (i > this.legIndex && !ignoreLimit) constrain(d - (l.sTo - l.sFrom), cruiseSpeed(e))
         const isLast = i === route.legs.length - 1
         if (!isLast && e.kind !== 'motorway') {
           const toLine = d - (this.stopEnd[e.id] ?? 4)
-          if (e.signal >= 0 && toLine > -2) {
+          // 信号を無視するときは信号で止まらない。一時停止は信号と別に維持する
+          if (e.signal >= 0 && !this.options.ignoreSignals && toLine > -2) {
             const sig = signalPhase(e, simTime)
             if (sig.state === 2) {
               constrainStop(toLine)
@@ -576,7 +598,9 @@ export class Autopilot {
     {
       const samples: { d: number; x: number; z: number; dx: number; dz: number }[] = []
       const s = createSample()
-      for (let d = 0; d <= 90; d += 5) {
+      // 速く走るときは前車を遠くから見て、車間を保てるよう手前から落とす
+      const corridor = ignoreLimit ? clamp(90 + Math.abs(v) * 3, 90, 260) : 90
+      for (let d = 0; d <= corridor; d += 5) {
         this.pointAhead(d, this.lanePos, s)
         samples.push({ d, x: s.x, z: s.z, dx: s.dx, dz: s.dz })
       }
