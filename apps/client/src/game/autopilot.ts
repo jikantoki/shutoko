@@ -27,6 +27,7 @@ import {
   RoadNetwork,
   createSample,
   inTime,
+  SIGNAL_YELLOW,
   signalPhase,
   type SignalControl,
   turnType,
@@ -573,7 +574,7 @@ export class Autopilot {
             } else {
               // 青でも、着く頃には黄が終わっているなら手前で止まる準備をする
               const arriveTime = toLine / Math.max(v, 3)
-              if (arriveTime > sig.remain + 2.2 && toLine > (v * v) / (2 * 3)) constrainStop(toLine)
+              if (arriveTime > sig.remain + SIGNAL_YELLOW - 0.8 && toLine > (v * v) / (2 * 3)) constrainStop(toLine)
             }
           } else if (e.stopSign && !this.stoppedLegs.has(i) && toLine > -2) {
             constrainStop(toLine)

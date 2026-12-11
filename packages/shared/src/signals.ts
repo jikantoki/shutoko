@@ -11,16 +11,19 @@
  * サーバー側の同じ SignalControl を見るので、色の食い違いは起きない。
  *
  * 遷移の約束:
- * - 交差側は最低青時間（MIN_GREEN）を守り、黄 3 秒 → 全赤 1.5 秒を経て赤になる。
+ * - 交差側は最低青時間（MIN_GREEN）を守り、黄 4 秒（東京都の基本）→ 全赤 1.5 秒を経て赤になる。
  *   突然赤にはしない。優先側も黄・全赤を経てから青になる。
- * - 歩行者用信号は車が赤の間に青になり、車が青になる 5.5 秒前から
- *   青点滅 4 秒 → 赤 1.5 秒（クリアランス）を経る。優先制御で現示を
+ * - 歩行者用信号は車が赤の間に青になり、車が青になる 6.5 秒前から
+ *   青点滅 5 秒（0.5秒で点灯・消灯を切り替え、1秒で1チカ）→ 赤 1.5 秒（クリアランス）を経る。優先制御で現示を
  *   短縮するときも、この点滅＋クリアランスが確保できる時刻まで
  *   優先側の青開始を遅らせる。復帰時も同様に、交差側の青開始まで
- *   黄 3 秒＋全赤 2.5 秒＝5.5 秒を確保する。
+ *   黄 4 秒＋全赤 2.5 秒＝6.5 秒を確保する。
  * - ロックは交差点ごとに1人だけ（先着）。後から来た自動運転車は通常どおり
  *   赤で待つ。ロックには最大保持時間と、要求の更新が途絶えたときの
- *   解放があり、永久に固定されない。通過後は交差側が青から始まるよう
+ *   解放があり、永久に固定されない。通過判定の直後に青が終わって交差側が
+ *   動き出す競合を防ぐため、通過後も4秒間は優先側の青とロックを保持し
+ *   （後着も取得できない）、その後に復帰遷移へ進む。保持は最大保持時間と
+ *   優先青の上限を超えて延ばさない。通過後は交差側が青から始まるよう
  *   位相をずらして通常周期に復帰し、そのまま新しい位相で継続する。
  */
 import {
@@ -42,7 +45,9 @@ export const SIGNAL_YELLOW_TIME = SIGNAL_YELLOW
 /** 優先側へ切り替えるときの全赤（秒） */
 export const SIGNAL_ALL_RED = 1.5
 /** 歩行者青の点滅時間（秒） */
-export const PED_BLINK_TIME = 4
+export const PED_BLINK_TIME = 5
+/** 歩行者青点滅の切り替え間隔（秒。点灯0.5秒・消灯0.5秒で1秒に1チカ） */
+export const PED_BLINK_INTERVAL = 0.5
 /** 歩行者赤になってから車が青になるまでのクリアランス（秒） */
 export const PED_CLEAR_TIME = 1.5
 /** 歩行者の点滅開始から車の青までの合計（秒） */
@@ -51,6 +56,8 @@ export const PED_LEAD_TIME = PED_BLINK_TIME + PED_CLEAR_TIME
 export const SIGNAL_LOCK_MAX = 50
 /** 優先青そのものの上限（秒）。交差側が永久に待たされないため */
 export const SIGNAL_PRIORITY_GREEN_MAX = 40
+/** 通過後、優先側の青とロックを保持する時間（秒）。通過直後の競合防止 */
+export const SIGNAL_PASS_HOLD = 4
 /** 要求の更新がこの秒数途絶えたらロックを解放する（解除・切断・経路変更の検出） */
 export const SIGNAL_LOCK_HEARTBEAT = 4
 
@@ -135,8 +142,15 @@ export class SignalControl {
         }
         const after = segs[segs.length - 1].t1
         const normal = signalPhaseShifted(edge, after, this.shiftOf(edge.signalGroup))
+        // 復帰遷移（黄→全赤で終わる区間）の先は、位相を合わせた通常周期で
+        // この向きの青がそのまま始まる。その場合は下限を足さず正確な残りを返す
+        // （足すと歩行者点滅が始まらない）
+        const last = segs[segs.length - 1]
+        if (last.c[0] === 2 && last.c[1] === 2 && normal.state === 0) {
+          return { state, remain: Math.max(0, after - time) }
+        }
         const toGreen = normal.state === 0 ? 0 : normal.state === 1 ? normal.remain + SIGNAL_CYCLE - SIGNAL_GREEN - SIGNAL_YELLOW : normal.remain
-        // 優先青の区間が終わっても、復帰遷移（黄＋全赤＝歩行者点滅込みで5.5秒）を
+        // 優先青の区間が終わっても、復帰遷移（黄＋全赤＝歩行者点滅込みで6.5秒）を
         // 挟むまでは青にならない。歩行者点滅が早く始まって延長で戻らないよう、
         // 青までの見積もりはその分を下限にする
         return { state, remain: Math.max(0, after - time + toGreen, after + PED_LEAD_TIME - time) }
@@ -164,14 +178,18 @@ export class SignalControl {
 
   /**
    * 歩行者用信号の表示。車が赤の間が歩行者青で、車が青になる
-   * PED_LEAD_TIME 秒前から青点滅（0.5秒周期）→ 赤になる。
+   * PED_LEAD_TIME 秒前から青点滅（0.5秒で切り替え、1秒で1チカ）→ 赤になる。
    * 戻り値: 'walk'（青）/ 'blink'（青点滅中、消えている瞬間は 'off'）/ 'stop'（赤）
    */
   pedState(edge: Edge, time: number): 'walk' | 'blink' | 'off' | 'stop' {
     const ph = this.phase(edge, time)
     if (ph.state !== 2) return 'stop'
     if (ph.remain > PED_LEAD_TIME) return 'walk'
-    if (ph.remain > PED_CLEAR_TIME) return time % 1 < 0.5 ? 'blink' : 'off'
+    if (ph.remain > PED_CLEAR_TIME) {
+      // 点滅開始からの経過で切り替える（開始直後は点灯、0.5秒ごとに点灯・消灯）
+      const elapsed = PED_LEAD_TIME - ph.remain
+      return Math.floor(elapsed / PED_BLINK_INTERVAL) % 2 === 0 ? 'blink' : 'off'
+    }
     return 'stop'
   }
 
@@ -200,6 +218,8 @@ interface Lock {
   /** 復帰遷移に入ったか（入ったらロックは遷移完了まで保持し、新規要求は待たせる） */
   returning: boolean
   returnEnd: number
+  /** 通過後の保持が終わる時刻（0 = 保持中ではない） */
+  holdUntil: number
 }
 
 /** 優先要求（クライアント → サーバー）。dist は停止線までの距離（m）、eta は到着予測（秒） */
@@ -257,33 +277,68 @@ export class SignalPriority {
     if (!Number.isFinite(req.dist) || !Number.isFinite(req.eta)) return []
     if (req.dist < -30 || req.dist > 220 || req.eta < 0 || req.eta > 60) return []
     const group = edge.signalGroup
+    const updates: SignalUpdate[] = []
     let held = this.locks.get(group)
+    if (held && held.holdUntil > 0 && now >= held.holdUntil && !held.returning) {
+      updates.push(...this.releaseGroup(group, now, 'passed'))
+      held = this.locks.get(group)
+    }
     if (held?.returning && now >= held.returnEnd) {
       this.locks.delete(group)
       if (this.byOwner.get(held.owner) === group) this.byOwner.delete(held.owner)
       held = undefined
     }
     if (held) {
-      if (held.owner !== owner || held.returning) return []
+      if (held.owner !== owner || held.returning || held.holdUntil > 0) return updates
       held.lastRefresh = now
       held.edgeId = edge.id
-      return this.maybeExtend(held, req, now)
+      return [...updates, ...this.maybeExtend(held, req, now)]
     }
-    if ((this.cooldown.get(`${owner}:${group}`) ?? 0) > now) return []
-    // 別の交差点を保持したまま次の交差点へ来た場合は、前のロックを解放してから取る
-    const updates: SignalUpdate[] = []
+    if ((this.cooldown.get(`${owner}:${group}`) ?? 0) > now) return updates
+    // 別の交差点を保持したまま次の交差点へ来た場合は、前のロックを解放してから取る。
+    // 前の交差点が通過後の保持中なら、その保持はそのまま残して所有者対応だけ外す
     const prevGroup = this.byOwner.get(owner)
     if (prevGroup !== undefined && prevGroup !== group) {
-      updates.push(...this.releaseGroup(prevGroup, now, 'passed'))
+      const prev = this.locks.get(prevGroup)
+      if (prev && prev.holdUntil > now && !prev.returning) this.byOwner.delete(owner)
+      else updates.push(...this.releaseGroup(prevGroup, now, 'passed'))
     }
     updates.push(this.grant(owner, edge, req, now))
     return updates
   }
 
-  /** 通過・解除・切断などによる解放。保持していなければ何もしない */
+  /**
+   * 通過・解除・切断などによる解放。保持していなければ何もしない。
+   * 優先側が青の状態での通過（passed）では、競合防止のため
+   * SIGNAL_PASS_HOLD 秒間は青とロックを保持してから復帰遷移へ進む。
+   * 保持はロック最大保持時間と優先青の上限を超えない。
+   */
   release(owner: number, now: number, reason: 'passed' | 'cancel' = 'passed'): SignalUpdate[] {
     const group = this.byOwner.get(owner)
     if (group === undefined) return []
+    const lock = this.locks.get(group)
+    if (!lock || lock.returning) return []
+    if (lock.holdUntil > 0) return [] // 通過後の保持中。解放は保持終了時の tick で行う
+    if (reason === 'passed') {
+      const edge = this.net.allEdges[lock.edgeId]
+      const cur = this.control.phase(edge, now)
+      if (cur.state === 0) {
+        const cap = Math.min(lock.grantedAt + SIGNAL_LOCK_MAX, lock.greenAt + SIGNAL_PRIORITY_GREEN_MAX)
+        const holdUntil = Math.min(now + SIGNAL_PASS_HOLD, cap)
+        if (holdUntil > now) {
+          lock.holdUntil = holdUntil
+          lock.lastRefresh = now
+          lock.greenEnd = holdUntil
+          const segs = this.control.segmentsOf(group).map((sg) => ({ ...sg, c: [sg.c[0], sg.c[1]] as [SignalColor, SignalColor] }))
+          const last = segs[segs.length - 1]
+          if (last && last.c[lock.phase] === 0) {
+            last.t1 = holdUntil
+            this.control.apply({ g: group, shift: this.control.shiftOf(group), segs })
+          }
+          return [this.updateFor(group)]
+        }
+      }
+    }
     return this.releaseGroup(group, now, reason)
   }
 
@@ -296,6 +351,10 @@ export class SignalPriority {
           this.locks.delete(lock.group)
           if (this.byOwner.get(lock.owner) === lock.group) this.byOwner.delete(lock.owner)
         }
+        continue
+      }
+      if (lock.holdUntil > 0) {
+        if (now >= lock.holdUntil) updates.push(...this.releaseGroup(lock.group, now, 'passed'))
         continue
       }
       if (now - lock.grantedAt > SIGNAL_LOCK_MAX) {
@@ -369,6 +428,7 @@ export class SignalPriority {
       greenEnd,
       returning: false,
       returnEnd: 0,
+      holdUntil: 0,
     }
     this.locks.set(group, lock)
     this.byOwner.set(owner, group)
@@ -378,7 +438,7 @@ export class SignalPriority {
 
   /** 優先青の終了が近いのにまだ通過していない場合は、青を延長する（上限まで） */
   private maybeExtend(lock: Lock, req: SignalPriorityRequest, now: number): SignalUpdate[] {
-    if (lock.returning) return []
+    if (lock.returning || lock.holdUntil > 0) return []
     // 歩行者点滅が始まる前に延長を決める（点滅が始まってから戻さない）
     if (lock.greenEnd - now > PED_LEAD_TIME + 2) return []
     if (req.dist < -5) return [] // 通過済み。解放はクライアントの release かハートビート切れで
@@ -395,8 +455,8 @@ export class SignalPriority {
 
   /**
    * ロックを解放し、通常周期へ戻す遷移スケジュールを作る。
-   * 優先青の途中なら 黄3秒 → 全赤2.5秒（歩行者点滅＋クリアランス込みで
-   * 交差側の青まで5.5秒）→ 交差側が青から始まる位相で通常周期へ。
+   * 優先青の途中なら 黄4秒 → 全赤2.5秒（歩行者点滅＋クリアランス込みで
+   * 交差側の青まで6.5秒）→ 交差側が青から始まる位相で通常周期へ。
    * 遷移が始まる前（交差側がまだ青）のキャンセルは、スケジュールを消すだけ。
    */
   private releaseGroup(group: number, now: number, _reason: 'passed' | 'cancel'): SignalUpdate[] {

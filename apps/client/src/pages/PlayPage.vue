@@ -10,6 +10,7 @@ import HudPanel from '../components/HudPanel.vue'
 import PlateEditor from '../components/PlateEditor.vue'
 import SettingsPanel from '../components/SettingsPanel.vue'
 import TouchControls from '../components/TouchControls.vue'
+import ShortcutKeys from '../components/ShortcutKeys.vue'
 import MiniMap from '../components/MiniMap.vue'
 import MapDialog from '../components/MapDialog.vue'
 import LandscapeGate from '../components/LandscapeGate.vue'
@@ -69,6 +70,7 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
     <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
     <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
     <TouchControls />
+    <ShortcutKeys />
     <MapDialog v-if="hud.mapOpen" />
     <!-- スマホではフルスクリーンの横向きに固定（縦向きのときは案内を出す） -->
     <LandscapeGate />

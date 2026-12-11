@@ -550,6 +550,7 @@ export class Game {
     }
     this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
     this.input.onLights = () => this.player.toggleLights()
+    this.input.onShortcuts = () => (settings.showShortcuts = !settings.showShortcuts)
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
@@ -1082,7 +1083,11 @@ export class Game {
       // 遠いほど少しずつぼける。2000m あたりで一番強いぼけ）
       this.bokeh = new BokehPass(this.scene, this.camera, { focus: 500, aperture: 0.0000027, maxblur: 0.004 })
       const mb = (this.bokeh as unknown as { materialBokeh: THREE.ShaderMaterial }).materialBokeh
-      mb.fragmentShader = mb.fragmentShader.replace('float factor = ( focus + viewZ );', 'float factor = min( 0.0, focus + viewZ );')
+      // 空（半径9000mの球）は被写界深度でぼかさない。星や月がぼんやりした点にならないようにする
+      mb.fragmentShader = mb.fragmentShader.replace(
+        'float factor = ( focus + viewZ );',
+        'float factor = viewZ < -6000.0 ? 0.0 : min( 0.0, focus + viewZ );',
+      )
       mb.needsUpdate = true
       this.composer.addPass(this.bokeh)
     }

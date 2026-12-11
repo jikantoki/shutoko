@@ -86,11 +86,22 @@ const skyFragment = /* glsl */ `
     float moonDisc = smoothstep(0.9993, 0.9997, m);
     col += vec3(0.75, 0.82, 1.0) * moonDisc * 1.6 * moon;
     col += vec3(0.35, 0.42, 0.65) * pow(m, 90.0) * 0.22 * moon;
-    // 星（雲があると隠れる。明るさにばらつき）
-    float starHash = hash(floor(d * 300.0));
-    float star = step(0.9975, starHash) * smoothstep(0.15, 0.5, y);
-    float twinkle = 0.75 + 0.25 * sin(time * 2.0 + starHash * 80.0);
-    col += vec3(0.85, 0.9, 1.0) * star * 0.7 * stars * twinkle;
+    // 星（雲があると隠れる）。セル全体を光らせると大きなぼんやりした点になるので、
+    // セル内のランダムな位置に、画面のピクセル幅に合わせた半径の小さな点として描く。
+    // 解像度や動的解像度が変わっても直径はおよそ1ピクセル前後に保たれ、ぼやけない
+    vec3 starP = d * 300.0;
+    vec3 starCell = floor(starP);
+    float starHash = hash(starCell);
+    vec3 starCenter = starCell + 0.5 + (vec3(
+      hash(starCell + 11.1), hash(starCell + 27.7), hash(starCell + 43.3)) - 0.5) * 0.5;
+    float starPx = length(fwidth(starP));
+    float starR = clamp(starPx * 0.45, 0.06, 0.22);
+    float starDist = length(starP - starCenter);
+    float starCore = 1.0 - smoothstep(starR * 0.25, starR, starDist);
+    float starBright = 0.35 + 0.6 * clamp((starHash - 0.9975) / 0.0025, 0.0, 1.0);
+    float star = step(0.9975, starHash) * starCore * smoothstep(0.15, 0.5, y);
+    float twinkle = 0.85 + 0.15 * sin(time * 2.0 + starHash * 80.0);
+    col += vec3(0.85, 0.9, 1.0) * star * starBright * stars * twinkle;
 
     // ---- 雲 ----
     // 空を平面に投影してノイズを引く（地平線近くは遠くの雲として潰れる）

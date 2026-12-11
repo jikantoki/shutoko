@@ -335,10 +335,11 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
   return a < 0 ? 'L' : 'R'
 }
 
-/** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青 */
+/** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青。内訳は青26・黄4（東京都の基本）・赤34で、
+ * 交差側の青が始まるまでの全赤は2秒 */
 export const SIGNAL_CYCLE = 64
 export const SIGNAL_GREEN = 26
-export const SIGNAL_YELLOW = 3
+export const SIGNAL_YELLOW = 4
 const GREEN = SIGNAL_GREEN
 const YELLOW = SIGNAL_YELLOW
 

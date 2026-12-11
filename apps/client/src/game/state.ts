@@ -129,6 +129,8 @@ export interface Settings {
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
   carOptions: CarOptions
   showStats: boolean
+  /** プレイ画面右下のショートカットキー一覧を表示するか（タッチ端末では出ない。K キーで切替） */
+  showShortcuts: boolean
   /** アナログメーター（二眼メーター）を表示するか */
   gaugeVisible: boolean
   /** アナログメーターのデザイン（gaugeDesigns.ts の id） */
@@ -193,6 +195,7 @@ function load(): Settings {
     // ブレーキキャリパーの色は初めて起動したときにランダムに決める
     carOptions: { ...DEFAULT_CAR_OPTIONS, caliper: randomCaliperColor() },
     showStats: true,
+    showShortcuts: true,
     gaugeVisible: true,
     gaugeDesign: GAUGE_DESIGNS[0].id,
     gaugeOpacity: 1,
@@ -220,6 +223,7 @@ function load(): Settings {
         ...base,
         ...rest,
         gaugeVisible: saved.gaugeVisible !== false,
+        showShortcuts: saved.showShortcuts !== false,
         gaugeDesign: sanitizeGaugeDesignId(saved.gaugeDesign),
         gaugeOpacity:
           typeof saved.gaugeOpacity === 'number' && Number.isFinite(saved.gaugeOpacity)
