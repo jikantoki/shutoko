@@ -6,7 +6,7 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type SignalUpdate, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -14,6 +14,8 @@ export interface Connection {
   /** 渋滞区間（2秒ごと。古いサーバーでは呼ばれない） */
   onCongestion: (segs: CongestionSegment[]) => void
   onPlayers: (list: RemotePlayer[]) => void
+  /** 信号優先制御で変化した交差点の実効信号 */
+  onSignals: (list: SignalUpdate[]) => void
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
@@ -26,6 +28,10 @@ export interface Connection {
   setTrafficCount(n: number): void
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
   sendPush(id: number, dv: number, ds: number): void
+  /** 自動運転の信号優先要求（進入エッジ・停止線までの距離m・到着予測秒） */
+  sendSignalRequest(edge: number, dist: number, eta: number): void
+  /** 信号優先の解放（通過・解除） */
+  sendSignalRelease(): void
   close(): void
 }
 
@@ -34,6 +40,7 @@ export class RemoteConnection implements Connection {
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onSignals: (list: SignalUpdate[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
@@ -61,7 +68,7 @@ export class RemoteConnection implements Connection {
     ws.onopen = () => {
       this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true }),
       )
     }
     ws.onmessage = (ev) => {
@@ -74,6 +81,7 @@ export class RemoteConnection implements Connection {
       const msg = JSON.parse(ev.data as string) as ServerMessage
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
       else if (msg.t === 'players') this.onPlayers(msg.list)
+      else if (msg.t === 'signals') this.onSignals(msg.list)
       else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
       else if (msg.t === 'wind') this.onWind({ dir: msg.dir, speed: msg.speed, gust: msg.gust })
       else if (msg.t === 'weather') {
@@ -111,6 +119,14 @@ export class RemoteConnection implements Connection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'push', id, dv, ds }))
   }
 
+  sendSignalRequest(edge: number, dist: number, eta: number): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'sigReq', edge, dist, eta }))
+  }
+
+  sendSignalRelease(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'sigRel' }))
+  }
+
   close(): void {
     this.closed = true
     this.ws?.close()
@@ -122,6 +138,7 @@ export class LocalConnection implements Connection {
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onSignals: (list: SignalUpdate[]) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
@@ -133,7 +150,11 @@ export class LocalConnection implements Connection {
 
   constructor(networkUrl: string, count: number) {
     this.worker = new Worker(new URL('./simWorker.ts', import.meta.url), { type: 'module' })
-    this.worker.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+    this.worker.onmessage = (ev: MessageEvent<ArrayBuffer | { type: 'signals'; list: SignalUpdate[] }>) => {
+      if (!(ev.data instanceof ArrayBuffer)) {
+        if (ev.data.type === 'signals') this.onSignals(ev.data.list)
+        return
+      }
       if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
       else this.onTraffic(decodeTraffic(ev.data))
     }
@@ -167,6 +188,14 @@ export class LocalConnection implements Connection {
 
   sendPush(id: number, dv: number, ds: number): void {
     this.worker.postMessage({ type: 'push', id, dv, ds })
+  }
+
+  sendSignalRequest(edge: number, dist: number, eta: number): void {
+    this.worker.postMessage({ type: 'sigReq', edge, dist, eta })
+  }
+
+  sendSignalRelease(): void {
+    this.worker.postMessage({ type: 'sigRel' })
   }
 
   close(): void {

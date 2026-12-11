@@ -2,13 +2,15 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, CongestionTracker, decodeNetwork, encodeSims, visibleEdges, type Ghost, type NetworkData } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSims, visibleEdges, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
   | { type: 'player'; x: number; z: number; ghost: Ghost | null }
   | { type: 'count'; count: number }
   | { type: 'push'; id: number; dv: number; ds: number }
+  | { type: 'sigReq'; edge: number; dist: number; eta: number }
+  | { type: 'sigRel' }
 
 let sim: TrafficSim | null = null
 /** 一般道の MOB（首都高の台数の 0.8 倍） */
@@ -18,6 +20,8 @@ let px = 0
 let pz = 0
 let vis: Uint8Array | null = null
 let congestion: CongestionTracker | null = null
+/** 信号優先制御（オフラインでもサーバーと同じ制御を Worker 内で動かす） */
+let signalPriority: SignalPriority | null = null
 let tick = 0
 
 self.onmessage = async (ev: MessageEvent<InMsg>) => {
@@ -30,11 +34,14 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     net = new RoadNetwork(data)
     sim = new TrafficSim(net, { count: msg.count })
     ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })
+    signalPriority = new SignalPriority(net)
+    ground.signalControl = signalPriority.control
     vis = new Uint8Array(net.allEdges.length)
     congestion = new CongestionTracker(net)
     setInterval(() => {
       if (!sim || !ground || !net || !vis) return
       sim.step(0.1)
+      if (signalPriority) sendSignals(signalPriority.tick(ground.time))
       ground.step(0.1)
       // 渋滞情報は1秒ごとに集計し、2秒ごとに送る（サーバーと同じ）
       tick++
@@ -55,8 +62,24 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
   } else if (msg.type === 'push') {
     // プレイヤーの車に押された MOB（一般道は番号が 1,000,000 から）
     ;(msg.id >= 1_000_000 ? ground : sim)?.push(msg.id, msg.dv, msg.ds)
+  } else if (msg.type === 'sigReq' && net && ground && signalPriority) {
+    // サーバーと同じく、実際にその交差点へ近づいている場合だけ受け付ける
+    const edge = net.allEdges[msg.edge]
+    if (edge && edge.signal >= 0) {
+      const n = edge.pointCount - 1
+      const euclid = Math.hypot(edge.xs[n] - px, edge.zs[n] - pz)
+      if (euclid <= 240 && msg.dist >= euclid - 170 && msg.dist <= euclid + 130) {
+        sendSignals(signalPriority.request(0, { edge: msg.edge, dist: msg.dist, eta: msg.eta }, ground.time))
+      }
+    }
+  } else if (msg.type === 'sigRel' && ground && signalPriority) {
+    sendSignals(signalPriority.release(0, ground.time, 'passed'))
   } else if (msg.type === 'count' && sim) {
     sim.setCount(msg.count)
     ground?.setCount(Math.round(msg.count * 0.8))
   }
+}
+
+function sendSignals(list: SignalUpdate[]): void {
+  if (list.length) (self as unknown as Worker).postMessage({ type: 'signals', list })
 }

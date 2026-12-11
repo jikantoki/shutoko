@@ -12,6 +12,7 @@
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
+import type { SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, junctionsOf } from './junctions.ts'
 
 export interface VehicleType {
@@ -172,6 +173,8 @@ export class TrafficSim {
   readonly mode: 'motorway' | 'ground'
   /** ゲーム内の時刻（時間帯つきの規制に使う。サーバーが毎回入れる） */
   hour = 12
+  /** 信号優先制御の実効色（サーバー／オフラインWorkerが入れる。なければ通常周期） */
+  signalControl: SignalControl | null = null
   /** 走るエッジ */
   private pool: Edge[]
   /** 一般道: 長さの累積（どこからでも出てくる） */
@@ -380,7 +383,7 @@ export class TrafficSim {
       if (toLine > -1 && toLine < 80) {
         let hold = false
         if (e.signal >= 0) {
-          const st = signalState(e, this.time)
+          const st = this.signalControl ? this.signalControl.state(e, this.time) : signalState(e, this.time)
           hold = st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5))
         } else if (e.stopSign && !v.stopped) {
           hold = true

@@ -20,7 +20,7 @@ import {
   rateFromDayMinutes,
   sanitizeCarOptions,
   sanitizePlate,
-  signalState,
+  SignalControl,
   VEHICLE_TYPES,
   type CongestionSegment,
   type Edge,
@@ -296,6 +296,11 @@ export class Game {
   private input = new Input()
   /** 自動運転（地図で目的地を選んで開始。ブレーキで解除） */
   private autopilot: Autopilot | null = null
+  /** 信号優先制御の実効色（サーバー／Worker からの更新を写す） */
+  private signalControl = new SignalControl()
+  /** 優先要求中の進入エッジ（-1 = なし）と、最後に要求を送った時刻 */
+  private sigReqEdge = -1
+  private lastSigReq = 0
   private noticeUntil = 0
   /** 自動運転の到着・解除後に、止まるまでブレーキを保持するか */
   private autoBrakeHold = false
@@ -535,6 +540,7 @@ export class Game {
     ui.findJump = (x, z) => this.findJump(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
+    this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
     this.applyCarDetail()
 
@@ -602,7 +608,7 @@ export class Game {
       // 前のエッジの終点を通り抜けた（終点の近くから、つながっている先へ）
       const passedEnd = prev.edge.length - prev.s < 12 && (!edge || prev.edge.next.includes(edge.id))
       if (passedEnd && Math.abs(this.player.speed) > 1) {
-        if (prev.edge.signal >= 0 && signalState(prev.edge, simTime) === 2) this.addViolation('信号無視')
+        if (prev.edge.signal >= 0 && this.signalControl.state(prev.edge, simTime) === 2) this.addViolation('信号無視')
         else if (prev.edge.stopSign && prev.minV > 1.4) this.addViolation('一時不停止')
         else if (edge && prev.edge.banned(edge.id, this.clock.hour)) this.addViolation('指定方向外進行禁止')
       }
@@ -729,7 +735,7 @@ export class Game {
     const ln = Math.round(Math.max(0, Math.min(edge.simLanes - 1, lane.l)))
     const remain = edge.length - s
     // 前が赤・黄信号、一時停止の手前、前に車がいる → 止まっているのは自分のせいではない
-    if (edge.signal >= 0 && remain < 30 && signalState(edge, simTime) !== 0) return null
+    if (edge.signal >= 0 && remain < 30 && this.signalControl.state(edge, simTime) !== 0) return null
     if (edge.stopSign && remain < 8) return null
     if (this.traffic.findInLane(edge, ln, s, s + 16)) return null
     if (remain < 16) {
@@ -806,9 +812,50 @@ export class Game {
   /** 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない） */
   private cancelAutopilot(reason: string): void {
     if (!this.autopilot?.active) return
+    this.releaseSignalPriority()
     this.autopilot.cancel()
     hud.autopilot = ''
     this.showNotice(reason)
+  }
+
+  /** 信号優先の要求を取り下げる（通過・解除・設定オフ） */
+  private releaseSignalPriority(): void {
+    if (this.sigReqEdge < 0) return
+    this.sigReqEdge = -1
+    this.conn?.sendSignalRelease()
+  }
+
+  /**
+   * 自動運転中、次の信号が近づいたら優先要求を送る（1秒ごとに更新）。
+   * 到着予測が16秒以内、または停止線まで55m以内（列で止まっている場合）で要求し、
+   * 通過して次の信号に移ったら前の要求を解放する。
+   * 「信号を無視する」オン・優先制御オフ・手動運転では要求しない。
+   */
+  private updateSignalPriority(): void {
+    const ns = this.autopilot?.active ? this.autopilot.nextSignal : null
+    const want =
+      ns !== null &&
+      settings.autopilotSignalPriority &&
+      !settings.autopilotIgnoreSignals &&
+      ns.dist <= 190 &&
+      // 一度要求したら、通過するまで更新し続ける（列で遅れて ETA が伸びても切らさない）
+      (ns.eta <= 16 || ns.dist <= 55 || this.sigReqEdge === ns.edge.id)
+    if (!want) {
+      // 通過した・遠ざかった・設定が変わった場合は解放する
+      if (this.sigReqEdge >= 0 && (!ns || ns.edge.id !== this.sigReqEdge || ns.dist > 190 || !settings.autopilotSignalPriority || settings.autopilotIgnoreSignals)) {
+        this.releaseSignalPriority()
+      }
+      return
+    }
+    if (this.sigReqEdge !== ns.edge.id) {
+      this.releaseSignalPriority()
+      this.sigReqEdge = ns.edge.id
+      this.lastSigReq = 0
+    }
+    if (this.time - this.lastSigReq >= 0.9) {
+      this.lastSigReq = this.time
+      this.conn?.sendSignalRequest(ns.edge.id, ns.dist, ns.eta)
+    }
   }
 
   /**
@@ -1073,6 +1120,13 @@ export class Game {
       ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
       : new LocalConnection(`${DATA}/road/network`, settings.offlineTraffic)
     conn.onTraffic = (snap) => this.traffic.setSnapshot(snap, this.time)
+    // つなぎ直したら実効信号は初期状態から（サーバーが今の状態を送り直す）
+    this.signalControl = new SignalControl()
+    if (this.autopilot) this.autopilot.signalControl = this.signalControl
+    this.sigReqEdge = -1
+    conn.onSignals = (list) => {
+      for (const u of list) this.signalControl.apply(u)
+    }
     conn.onCongestion = (segs) => (this.congestion = segs)
     conn.onPlayers = (list) => {
       this.remotes.setList(list, this.time)
@@ -1293,12 +1347,15 @@ export class Game {
           WHEELBASE[settings.carModel] ?? 2.7,
         )
         input = { ...res.input, horn: userInput.horn }
+        if (res.status === 'driving') this.updateSignalPriority()
+        else this.releaseSignalPriority()
         if (res.status === 'driving') {
           const dist =
             res.remaining < 1000 ? `${Math.round(res.remaining)}m` : `${(res.remaining / 1000).toFixed(1)}km`
           const flags = [
             settings.autopilotIgnoreSpeedLimit ? '速度制限無視' : '',
             settings.autopilotIgnoreSignals ? '信号無視' : '',
+            this.sigReqEdge >= 0 ? '信号優先中' : '',
           ].filter(Boolean)
           const label = `自動運転中・目的地まで ${dist}（${[...flags, 'ブレーキで解除'].join('・')}）`
           if (hud.autopilot !== label) hud.autopilot = label
@@ -1395,6 +1452,7 @@ export class Game {
       const st: PlayerState = {
         x: p.x, y: p.y, z: p.z, h: this.player.heading, v: this.player.speed,
         lights: this.player.lightsOn, brake: this.player.braking,
+        auto: this.autopilot?.active === true,
       }
       if (input.horn) st.horn = true
       st.hornFreqs = hornFreqs
@@ -1510,7 +1568,7 @@ export class Game {
         (this.sunScreen.z < 1 ? 1 : 0)
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
-    this.signals.update(simTime, this.camera.position)
+    this.signals.update(simTime, this.camera.position, this.signalControl)
     this.checkSignals(simTime)
     this.checkBlocking(simTime)
     this.junctions.update(this.camera)

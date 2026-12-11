@@ -136,6 +136,8 @@ export class Edge {
   signal = -1
   /** 信号の周期のずれ（秒） */
   signalOffset = 0
+  /** 信号のある交差点のグループID（同じ交差点の進入エッジで共通。代表エッジの番号。信号なしは -1） */
+  signalGroup = -1
   /** 終点で一時停止 */
   stopSign = false
   /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
@@ -335,8 +337,10 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
 
 /** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青 */
 export const SIGNAL_CYCLE = 64
-const GREEN = 26
-const YELLOW = 3
+export const SIGNAL_GREEN = 26
+export const SIGNAL_YELLOW = 3
+const GREEN = SIGNAL_GREEN
+const YELLOW = SIGNAL_YELLOW
 
 /** 信号の色（0 = 青、1 = 黄、2 = 赤） */
 export function signalState(edge: Edge, time: number): 0 | 1 | 2 {
@@ -352,6 +356,16 @@ export function signalState(edge: Edge, time: number): 0 | 1 | 2 {
 export function signalPhase(edge: Edge, time: number): { state: 0 | 1 | 2; remain: number } {
   if (edge.signal < 0) return { state: 0, remain: Infinity }
   const t = (((time + edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
+  if (local < GREEN) return { state: 0, remain: GREEN - local }
+  if (local < GREEN + YELLOW) return { state: 1, remain: GREEN + YELLOW - local }
+  return { state: 2, remain: SIGNAL_CYCLE - local }
+}
+
+/** 周期のずれを shift 秒ずらしたときの信号の色と残り時間（信号優先制御で位相をずらした交差点用） */
+export function signalPhaseShifted(edge: Edge, time: number, shift: number): { state: 0 | 1 | 2; remain: number } {
+  if (edge.signal < 0) return { state: 0, remain: Infinity }
+  const t = (((time + edge.signalOffset + shift) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
   const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
   if (local < GREEN) return { state: 0, remain: GREEN - local }
   if (local < GREEN + YELLOW) return { state: 1, remain: GREEN + YELLOW - local }
@@ -899,6 +913,40 @@ export class RoadNetwork {
       applied++
     }
     this.turnRulesApplied = applied
+    // 信号のある交差点のグループID。位相統一と同じく、信号付き進入エッジの
+    // 終点が 45m 以内のものを1つの交差点とみなし、最小のエッジ番号をIDにする。
+    // サーバーとクライアントで同じデータから決まるので、優先制御の対象を
+    // このIDでやり取りできる（単独の信号も自分自身をIDにする）
+    {
+      const sig = out.filter((e) => e.signal >= 0)
+      const parent = sig.map((_, i) => i)
+      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const gGrid = new Map<number, number[]>()
+      sig.forEach((e, i) => {
+        const n = e.pointCount - 1
+        const cx = Math.floor(e.xs[n] / CELL)
+        const cz = Math.floor(e.zs[n] / CELL)
+        for (let dx = -3; dx <= 3; dx++) {
+          for (let dz = -3; dz <= 3; dz++) {
+            for (const j of gGrid.get(key((cx + dx) * CELL, (cz + dz) * CELL)) ?? []) {
+              const o = sig[j]
+              const m = o.pointCount - 1
+              if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < 45) parent[find(i)] = find(j)
+            }
+          }
+        }
+        const k = key(e.xs[n], e.zs[n])
+        ;(gGrid.get(k) ?? gGrid.set(k, []).get(k)!).push(i)
+      })
+      const minId = new Map<number, number>()
+      sig.forEach((e, i) => {
+        const r = find(i)
+        minId.set(r, Math.min(minId.get(r) ?? Infinity, e.id))
+      })
+      sig.forEach((e, i) => {
+        e.signalGroup = minId.get(find(i))!
+      })
+    }
     return out
   }
 

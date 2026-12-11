@@ -163,6 +163,8 @@ export interface Settings {
   autopilotIgnoreSpeedLimit: boolean
   /** 自動運転で信号を無視する（既定オフ。無視して走れば信号無視として記録される） */
   autopilotIgnoreSignals: boolean
+  /** 自動運転で信号優先制御を使う（既定オン。近づいた信号をサーバーが青に寄せる） */
+  autopilotSignalPriority: boolean
 }
 
 const KEY = 'shutoko.settings.v1'
@@ -208,6 +210,7 @@ function load(): Settings {
     rainVolume: 0.6,
     autopilotIgnoreSpeedLimit: false,
     autopilotIgnoreSignals: false,
+    autopilotSignalPriority: true,
   }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
@@ -228,6 +231,7 @@ function load(): Settings {
         alwaysDay: saved.alwaysDay === true,
         autopilotIgnoreSpeedLimit: saved.autopilotIgnoreSpeedLimit === true,
         autopilotIgnoreSignals: saved.autopilotIgnoreSignals === true,
+        autopilotSignalPriority: saved.autopilotSignalPriority !== false,
         alwaysClear: saved.alwaysClear === true,
         carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
         plate: sanitizePlate(saved.plate ?? base.plate),

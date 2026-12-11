@@ -28,6 +28,7 @@ import {
   createSample,
   inTime,
   signalPhase,
+  type SignalControl,
   turnType,
   type Edge,
   type Sample,
@@ -127,6 +128,10 @@ export class Autopilot {
   active = false
   /** 設定画面・地図ポップアップのオプション。ゲーム側が毎フレーム設定から写す */
   options: AutopilotOptions = { ignoreSpeedLimit: false, ignoreSignals: false }
+  /** 信号優先制御の実効色（ゲーム側が入れる。なければ通常周期で判断する） */
+  signalControl: SignalControl | null = null
+  /** 経路上で次に来る信号（停止線までの距離と到着予測。信号優先要求に使う） */
+  nextSignal: { edge: Edge; dist: number; eta: number } | null = null
   remaining = 0
   destName = ''
   private route: PlannedRoute | null = null
@@ -355,6 +360,7 @@ export class Autopilot {
   cancel(): void {
     this.active = false
     this.route = null
+    this.nextSignal = null
   }
 
   /** 経路上の dist m 先の点（車線 lanePos の中心） */
@@ -499,6 +505,28 @@ export class Autopilot {
     }
     this.lanePos = clamp(this.lanePos, 0, Math.max(0, leg.edge.simLanes - 1))
 
+    // ---- 次の信号（信号優先制御の要求用に、停止線までの距離と到着予測を出す） ----
+    this.nextSignal = null
+    {
+      let d = legRemain
+      for (let i = this.legIndex; i < route.legs.length && d < 300; i++) {
+        const l = route.legs[i]
+        const e = l.edge
+        const isLast = i === route.legs.length - 1
+        if (!isLast && e.kind !== 'motorway' && e.signal >= 0) {
+          const toLine = d - (this.stopEnd[e.id] ?? 4)
+          if (toLine > -2) {
+            // 到着予測: 今の速度と巡航速度の間。止まっていても列が動き出す前提で見積もる
+            const cruise = cruiseSpeed(e)
+            const pace = clamp(Math.max(Math.abs(v), cruise * 0.6), 3, Math.max(cruise, 3))
+            this.nextSignal = { edge: e, dist: toLine, eta: Math.max(0, toLine) / pace }
+            break
+          }
+        }
+        d += i + 1 < route.legs.length ? route.legs[i + 1].sTo - route.legs[i + 1].sFrom : 0
+      }
+    }
+
     // ---- 速度プロファイル ----
     const ignoreLimit = this.options.ignoreSpeedLimit
     let vTarget = ignoreLimit ? NO_LIMIT_SPEED : cruiseSpeed(leg.edge)
@@ -535,7 +563,7 @@ export class Autopilot {
           const toLine = d - (this.stopEnd[e.id] ?? 4)
           // 信号を無視するときは信号で止まらない。一時停止は信号と別に維持する
           if (e.signal >= 0 && !this.options.ignoreSignals && toLine > -2) {
-            const sig = signalPhase(e, simTime)
+            const sig = this.signalControl ? this.signalControl.phase(e, simTime) : signalPhase(e, simTime)
             if (sig.state === 2) {
               constrainStop(toLine)
             } else if (sig.state === 1) {

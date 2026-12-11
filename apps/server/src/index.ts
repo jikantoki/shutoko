@@ -37,6 +37,8 @@ import {
   decodeNetwork,
   TrafficSim,
   CongestionTracker,
+  SignalPriority,
+  type SignalUpdate,
   rateFromDayMinutes,
   sanitizeModel,
   sanitizeCarOptions,
@@ -97,6 +99,9 @@ const net = new RoadNetwork(
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
 // 一般道の MOB（番号は 100万から）
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })
+// 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
+const signalPriority = new SignalPriority(net)
+ground.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
 const congestion = new CongestionTracker(net)
 console.log(
@@ -237,6 +242,13 @@ interface Client {
   congestion: boolean
   /** 観覧画面（/view）か。プレイヤーとしては参加せず、間引いた全 MOB・全プレイヤーの位置だけ受け取る */
   viewer: boolean
+  /** 信号優先制御の実効信号を受け取れるクライアントか（hello の印） */
+  signals: boolean
+  /** 自動運転中か（state の auto。信号優先要求の検証用） */
+  auto: boolean
+  /** 信号優先要求の連打防止の窓 */
+  sigWindow: number
+  sigCount: number
 }
 
 const clients = new Map<WebSocket, Client>()
@@ -253,8 +265,15 @@ function send(ws: WebSocket, msg: ServerMessage): void {
   sendRaw(ws, JSON.stringify(msg))
 }
 
+/** 信号優先制御で変化した交差点の分だけ、対応クライアント全員へ配る */
+function broadcastSignals(updates: SignalUpdate[]): void {
+  if (!updates.length) return
+  const msg = JSON.stringify({ t: 'signals', list: updates } satisfies ServerMessage)
+  for (const c of clients.values()) if (c.signals && !c.viewer) sendRaw(c.ws, msg)
+}
+
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0 }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -289,6 +308,12 @@ wss.on('connection', (ws) => {
       if (msg.t === 'hello') {
         c.viewer = false
         c.congestion = msg.congestion === true
+        c.signals = msg.signals === true
+        // 途中参加でも優先制御中の交差点の色が合うよう、今の状態を送る
+        if (c.signals) {
+          const snap = signalPriority.control.snapshot(ground.time)
+          if (snap.length) send(ws, { t: 'signals', list: snap })
+        }
         // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
         if (c.congestion) sendRaw(ws, congestion.encode())
       }
@@ -314,6 +339,31 @@ wss.on('connection', (ws) => {
       const dv = Math.max(-15, Math.min(15, msg.dv))
       const ds = Math.max(-3, Math.min(3, msg.ds))
       ;(msg.id >= 1_000_000 ? ground : sim).push(msg.id, dv, ds)
+    } else if (msg.t === 'sigReq' && c.player) {
+      // 自動運転の信号優先要求。自動運転中で、実際にその交差点へ近づいている
+      // プレイヤーだけ受け付ける（連打・遠隔からの信号固定を防ぐ）
+      const nowMs = Date.now()
+      if (nowMs - c.sigWindow > 1000) {
+        c.sigWindow = nowMs
+        c.sigCount = 0
+      }
+      if (++c.sigCount > 5 || !c.auto) return
+      const edge = net.allEdges[msg.edge]
+      if (!edge || edge.signal < 0 || edge.signalGroup < 0) return
+      const n = edge.pointCount - 1
+      const dx = edge.xs[n] - c.player.x
+      const dz = edge.zs[n] - c.player.z
+      const euclid = Math.hypot(dx, dz)
+      if (euclid > 240) return
+      // 申告した停止線までの距離が実位置と大きく食い違う要求は捨てる
+      if (!Number.isFinite(msg.dist) || msg.dist < euclid - 170 || msg.dist > euclid + 130) return
+      // 交差点から離れる向きに走っている（通過済み等）場合は、停止線のすぐ近くでない限り受け付けない
+      const fx = Math.cos(c.player.h)
+      const fz = -Math.sin(c.player.h)
+      if (euclid > 40 && (fx * dx + fz * dz) / euclid < -0.2) return
+      broadcastSignals(signalPriority.request(c.id, { edge: msg.edge, dist: msg.dist, eta: msg.eta }, ground.time))
+    } else if (msg.t === 'sigRel' && c.player) {
+      broadcastSignals(signalPriority.release(c.id, ground.time, 'passed'))
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
       if (![s.x, s.y, s.z, s.h, s.v].every(Number.isFinite)) return
@@ -326,6 +376,7 @@ wss.on('connection', (ws) => {
         hornFreqs: sanitizeHornFreqs(s.hornFreqs),
         hornType: sanitizeHornType(s.hornType),
       })
+      c.auto = s.auto === true
       c.ghost =
         Number.isInteger(s.e) && Number.isFinite(s.s) && Number.isFinite(s.l)
           ? { edge: s.e!, s: s.s!, lanePos: s.l!, v: s.v }
@@ -334,6 +385,8 @@ wss.on('connection', (ws) => {
   })
   ws.on('close', () => {
     clients.delete(ws)
+    // 切断したら保持中の信号ロックを解放する
+    broadcastSignals(signalPriority.release(c.id, ground.time, 'cancel'))
     console.log(`切断: プレイヤー${c.id}（${clients.size}人）`)
   })
 })
@@ -364,6 +417,8 @@ setInterval(() => {
   ground.setGhosts(ghosts)
   sim.step(TICK)
   ground.hour = clock.hour
+  // 信号ロックのタイムアウト・ハートビート切れを処理してから MOB を進める
+  broadcastSignals(signalPriority.tick(ground.time))
   ground.step(TICK)
   // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
   if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)

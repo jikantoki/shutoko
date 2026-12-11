@@ -10,7 +10,8 @@
  *              運転席から見て左から 青・黄・赤。点いている灯だけ明るく、ほかは黒く沈む
  *   交差点名 … 名前のある交差点では、柱と灯器の間の腕に白い板（紺色の文字、下に英語表記）
  *   歩行者用 … 柱の 2.5m あたりに、道路を渡る人に向けた縦型の灯器（上が赤・下が青の人の形の灯）と、
- *              その下に白い「歩行者 自転車 専用」の板。車の信号が赤のときだけ青になる
+ *              その下に白い「歩行者 自転車 専用」の板。車の信号が赤の間が青で、
+ *              車が青になる5.5秒前から青点滅4秒→赤1.5秒を経る（歩行者のクリアランス）
  *
  * 数が多い（1万5千か所ほど）ので、カメラの近く（500m）のものだけを、部品ごとのインスタンスでまとめて描く。
  * カメラが 25m 動くたびに、近くのものを選び直す。交差点名の板（文字の画像が1枚ずつ違う）は 250m 以内だけ作る。
@@ -19,7 +20,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, junctionsOf, signalState, type Edge } from '@shutoko/shared'
+import { RoadNetwork, SignalControl, junctionsOf, type Edge } from '@shutoko/shared'
 import { sidewalkWidth } from './textures.ts'
 import { cachedModelParts } from '../assets/loader.ts'
 
@@ -85,6 +86,8 @@ export class Signals {
   private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private nameTex = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
   private nameMat = new Map<string, THREE.MeshStandardMaterial>()
+  /** 実効信号（優先制御の写し。ゲーム側が渡さなければ通常周期） */
+  private defaultControl = new SignalControl()
   private lastX = Infinity
   private lastZ = Infinity
   private last = -1
@@ -94,7 +97,7 @@ export class Signals {
   private p = new THREE.Vector3()
   private one = new THREE.Vector3(1, 1, 1)
   private sc = new THREE.Vector3()
-  private colors = [new THREE.Color(0.1, 2.3, 1.7), new THREE.Color(2.8, 1.7, 0.1), new THREE.Color(3.0, 0.15, 0.1)]
+  private colors = [new THREE.Color(0.1, 2.3, 1.7), new THREE.Color(3.4, 2.0, 0.05), new THREE.Color(3.0, 0.15, 0.1)]
   private pedColors = [new THREE.Color(0.15, 2.3, 1.6), new THREE.Color(3.0, 0.2, 0.12)]
 
   constructor(net: RoadNetwork) {
@@ -188,7 +191,7 @@ export class Signals {
       CAPACITY,
     )
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
-    const lamp = new THREE.CircleGeometry(HEAD.r * 0.97, 20)
+    const lamp = new THREE.CircleGeometry(HEAD.r, 20)
     lamp.rotateY(-Math.PI / 2) // 表が -x
     this.lamps = new THREE.InstancedMesh(lamp, lampMat, CAPACITY)
     const pedLamp = new THREE.PlaneGeometry(0.22, 0.22) // 表が +z
@@ -335,28 +338,34 @@ export class Signals {
     this.nameMat.delete(key)
   }
 
-  /** 信号の色を、シミュレーションの時刻に合わせる（0.25秒に1回で十分）。camera の近くのものだけ描く */
-  update(simTime: number, camera?: THREE.Vector3): void {
+  /**
+   * 信号の色を、シミュレーションの時刻に合わせる。歩行者青の点滅（0.5秒周期）と
+   * 黄への切り替わりが遅れないよう、0.1秒ごとに更新する。camera の近くのものだけ描く
+   */
+  update(simTime: number, camera?: THREE.Vector3, control?: SignalControl): void {
+    const ctl = control ?? this.defaultControl
     if (camera && Math.hypot(camera.x - this.lastX, camera.z - this.lastZ) > MOVE) {
       this.lastX = camera.x
       this.lastZ = camera.z
       this.refresh(camera.x, camera.z)
     }
-    if (Math.abs(simTime - this.last) < 0.25) return
+    if (Math.abs(simTime - this.last) < 0.1) return
     this.last = simTime
     const sc = this.sc.set(1, 1, 1)
     for (let i = 0; i < this.active.length; i++) {
       const s = this.active[i]
-      const st = signalState(s.edge, simTime)
+      const st = ctl.state(s.edge, simTime)
       // 運転席から見て左から 青・黄・赤
       this.put(this.lamps, i, s, -HEAD.d / 2 - 0.004, ARM_Y, s.headLat + (st - 1) * HEAD.gap, sc)
       this.lamps.setColorAt(i, this.colors[st])
-      // 歩行者用: 車が赤のときだけ青（下の灯）、ほかは赤（上の灯）。近いものだけ詰めてある
+      // 歩行者用: 車が赤の間が青（下の灯）で、車が青になる前に青点滅→赤（上の灯）。
+      // 点滅の消えている瞬間は下の灯を暗くする。近いものだけ詰めてある
       const pi = this.pedIndex[i]
       if (pi >= 0) {
-        const walk = st === 2
-        this.put(this.pedLamps, pi, s, BACK, PED_Y + (walk ? -0.17 : 0.17), s.poleLat + 0.24 + 0.095, sc)
-        this.pedLamps.setColorAt(pi, this.pedColors[walk ? 0 : 1])
+        const ped = ctl.pedState(s.edge, simTime)
+        const lower = ped !== 'stop'
+        this.put(this.pedLamps, pi, s, BACK, PED_Y + (lower ? -0.17 : 0.17), s.poleLat + 0.24 + 0.095, sc)
+        this.pedLamps.setColorAt(pi, ped === 'off' ? DARK : this.pedColors[lower ? 0 : 1])
       }
     }
     this.lamps.instanceMatrix.needsUpdate = true

@@ -16,8 +16,12 @@ import { settings } from '../game/state.ts'
     <input v-model="settings.autopilotIgnoreSignals" type="checkbox" />
     信号を無視する
   </label>
+  <label class="check">
+    <input v-model="settings.autopilotSignalPriority" type="checkbox" />
+    信号優先制御（近づいた信号を青に寄せる）
+  </label>
   <div class="note">
-    どちらも自動運転のときだけ効きます。速度制限を無視してもカーブ・右左折・前の車への追従では速度を落とし、信号を無視しても一時停止と右折時の対向車待ちは守ります。無視して走った分は、速度超過・信号無視として通常どおり違反に記録されます。
+    いずれも自動運転のときだけ効きます。信号優先制御は、近づいた交差点の信号を黄・全赤を挟んで青に寄せるもので、ほかのプレイヤーやMOBにも同じ色が見えます（「信号を無視する」がオンの間は働きません）。速度制限を無視してもカーブ・右左折・前の車への追従では速度を落とし、信号を無視しても一時停止と右折時の対向車待ちは守ります。無視して走った分は、速度超過・信号無視として通常どおり違反に記録されます。
   </div>
 </template>
 

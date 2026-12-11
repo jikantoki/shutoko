@@ -1,0 +1,457 @@
+/**
+ * 信号優先制御（自動運転車が近づいたら、サーバー側で位相をずらして青にする）。
+ *
+ * 通常の信号は network.ts の signalState が時刻から計算する固定周期だが、
+ * 優先制御中の交差点だけは、サーバーが決めた「現示スケジュール」
+ * （区間ごとの両方向の色）と、終了後に通常周期へ戻るときの位相のずれ
+ * （shift）で上書きする。サーバーは SignalPriority でロックと遷移を管理し、
+ * 変化した交差点の分だけ SignalUpdate を全クライアントへ配る。
+ * クライアントは SignalControl にそれを写し、信号機の表示・自動運転の
+ * 停止判断・違反判定はすべてこの実効色を見る。MOB（TrafficSim）も
+ * サーバー側の同じ SignalControl を見るので、色の食い違いは起きない。
+ *
+ * 遷移の約束:
+ * - 交差側は最低青時間（MIN_GREEN）を守り、黄 3 秒 → 全赤 1.5 秒を経て赤になる。
+ *   突然赤にはしない。優先側も黄・全赤を経てから青になる。
+ * - 歩行者用信号は車が赤の間に青になり、車が青になる 5.5 秒前から
+ *   青点滅 4 秒 → 赤 1.5 秒（クリアランス）を経る。優先制御で現示を
+ *   短縮するときも、この点滅＋クリアランスが確保できる時刻まで
+ *   優先側の青開始を遅らせる。復帰時も同様に、交差側の青開始まで
+ *   黄 3 秒＋全赤 2.5 秒＝5.5 秒を確保する。
+ * - ロックは交差点ごとに1人だけ（先着）。後から来た自動運転車は通常どおり
+ *   赤で待つ。ロックには最大保持時間と、要求の更新が途絶えたときの
+ *   解放があり、永久に固定されない。通過後は交差側が青から始まるよう
+ *   位相をずらして通常周期に復帰し、そのまま新しい位相で継続する。
+ */
+import {
+  SIGNAL_CYCLE,
+  SIGNAL_GREEN,
+  SIGNAL_YELLOW,
+  signalPhaseShifted,
+  type Edge,
+  type RoadNetwork,
+} from './network.ts'
+
+/** 信号の色（0 = 青、1 = 黄、2 = 赤） */
+export type SignalColor = 0 | 1 | 2
+
+/** 交差側の最低青時間（秒）。これより短く青を切らない */
+export const SIGNAL_MIN_GREEN = 8
+/** 黄の時間（秒。通常周期と同じ） */
+export const SIGNAL_YELLOW_TIME = SIGNAL_YELLOW
+/** 優先側へ切り替えるときの全赤（秒） */
+export const SIGNAL_ALL_RED = 1.5
+/** 歩行者青の点滅時間（秒） */
+export const PED_BLINK_TIME = 4
+/** 歩行者赤になってから車が青になるまでのクリアランス（秒） */
+export const PED_CLEAR_TIME = 1.5
+/** 歩行者の点滅開始から車の青までの合計（秒） */
+export const PED_LEAD_TIME = PED_BLINK_TIME + PED_CLEAR_TIME
+/** 優先青の最大延長を含む、ロックの最大保持時間（秒） */
+export const SIGNAL_LOCK_MAX = 50
+/** 優先青そのものの上限（秒）。交差側が永久に待たされないため */
+export const SIGNAL_PRIORITY_GREEN_MAX = 40
+/** 要求の更新がこの秒数途絶えたらロックを解放する（解除・切断・経路変更の検出） */
+export const SIGNAL_LOCK_HEARTBEAT = 4
+
+/** 現示スケジュールの1区間。c[現示] = その現示の色 */
+export interface SignalSegment {
+  t0: number
+  t1: number
+  c: [SignalColor, SignalColor]
+}
+
+/** 交差点1つ分の実効信号の更新（サーバー → 全クライアント。変化した分だけ送る） */
+export interface SignalUpdate {
+  /** 交差点グループID（Edge.signalGroup） */
+  g: number
+  /** 通常周期へ戻るときの位相のずれ（秒） */
+  shift: number
+  /** これからの現示スケジュール（空なら通常周期のみ） */
+  segs: SignalSegment[]
+}
+
+/**
+ * 実効信号の写し。サーバー側では SignalPriority が書き込み、
+ * クライアント側では受信した SignalUpdate を apply する。
+ */
+export class SignalControl {
+  private shifts = new Map<number, number>()
+  private segs = new Map<number, SignalSegment[]>()
+
+  apply(u: SignalUpdate): void {
+    if (u.shift === 0) this.shifts.delete(u.g)
+    else this.shifts.set(u.g, u.shift)
+    if (u.segs.length === 0) this.segs.delete(u.g)
+    else this.segs.set(u.g, u.segs.map((s) => ({ t0: s.t0, t1: s.t1, c: [s.c[0], s.c[1]] })))
+  }
+
+  /** 今の状態を更新として取り出す（途中参加したクライアントへの初期配信用） */
+  snapshot(now: number): SignalUpdate[] {
+    const out: SignalUpdate[] = []
+    const groups = new Set([...this.shifts.keys(), ...this.segs.keys()])
+    for (const g of groups) {
+      const segs = (this.segs.get(g) ?? []).filter((s) => s.t1 > now)
+      const shift = this.shifts.get(g) ?? 0
+      if (shift !== 0 || segs.length) out.push({ g, shift, segs })
+    }
+    return out
+  }
+
+  shiftOf(group: number): number {
+    return this.shifts.get(group) ?? 0
+  }
+
+  segmentsOf(group: number): SignalSegment[] {
+    return this.segs.get(group) ?? []
+  }
+
+  /**
+   * エッジ終点の実効信号。remain は「今の色があと何秒続くか」ではなく、
+   * 赤のときは青になるまでの秒数（歩行者点滅の判定に使う）、
+   * 青・黄のときはその色の残り秒数。
+   */
+  phase(edge: Edge, time: number): { state: SignalColor; remain: number } {
+    if (edge.signal < 0) return { state: 0, remain: Infinity }
+    const p = edge.signal as 0 | 1
+    const segs = edge.signalGroup >= 0 ? this.segs.get(edge.signalGroup) : undefined
+    if (segs && segs.length) {
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i]
+        if (time < s.t0) break
+        if (time >= s.t1) continue
+        const state = s.c[p]
+        if (state !== 2) {
+          // 同じ色の区間が続く分まで残りに含める
+          let end = s.t1
+          for (let j = i + 1; j < segs.length && segs[j].t0 <= end + 1e-6 && segs[j].c[p] === state; j++) {
+            end = segs[j].t1
+          }
+          return { state, remain: Math.max(0, end - time) }
+        }
+        // 赤: 次に青になる時刻を探す（区間の先は通常周期）
+        for (let j = i; j < segs.length; j++) {
+          if (segs[j].c[p] === 0) return { state, remain: Math.max(0, segs[j].t0 - time) }
+        }
+        const after = segs[segs.length - 1].t1
+        const normal = signalPhaseShifted(edge, after, this.shiftOf(edge.signalGroup))
+        const toGreen = normal.state === 0 ? 0 : normal.state === 1 ? normal.remain + SIGNAL_CYCLE - SIGNAL_GREEN - SIGNAL_YELLOW : normal.remain
+        // 優先青の区間が終わっても、復帰遷移（黄＋全赤＝歩行者点滅込みで5.5秒）を
+        // 挟むまでは青にならない。歩行者点滅が早く始まって延長で戻らないよう、
+        // 青までの見積もりはその分を下限にする
+        return { state, remain: Math.max(0, after - time + toGreen, after + PED_LEAD_TIME - time) }
+      }
+      // 区間が未来にある場合は、その開始で色が変わる分だけ残りを切り詰める
+      const next = segs.find((s) => s.t0 > time)
+      const normal = signalPhaseShifted(edge, time, this.shiftOf(edge.signalGroup))
+      if (next && normal.state !== 2) {
+        return { state: normal.state, remain: Math.min(normal.remain, next.t0 - time) }
+      }
+      if (next && normal.state === 2) {
+        // 通常周期の青と、スケジュールの青の早い方
+        let best = time + normal.remain
+        for (const s of segs) if (s.c[p] === 0) best = Math.min(best, s.t0)
+        return { state: 2, remain: Math.max(0, best - time) }
+      }
+      return normal
+    }
+    return signalPhaseShifted(edge, time, this.shiftOf(edge.signalGroup))
+  }
+
+  state(edge: Edge, time: number): SignalColor {
+    return this.phase(edge, time).state
+  }
+
+  /**
+   * 歩行者用信号の表示。車が赤の間が歩行者青で、車が青になる
+   * PED_LEAD_TIME 秒前から青点滅（0.5秒周期）→ 赤になる。
+   * 戻り値: 'walk'（青）/ 'blink'（青点滅中、消えている瞬間は 'off'）/ 'stop'（赤）
+   */
+  pedState(edge: Edge, time: number): 'walk' | 'blink' | 'off' | 'stop' {
+    const ph = this.phase(edge, time)
+    if (ph.state !== 2) return 'stop'
+    if (ph.remain > PED_LEAD_TIME) return 'walk'
+    if (ph.remain > PED_CLEAR_TIME) return time % 1 < 0.5 ? 'blink' : 'off'
+    return 'stop'
+  }
+
+  /** 過ぎた区間を捨てる（メモリが増え続けないように） */
+  prune(now: number): void {
+    for (const [g, segs] of this.segs) {
+      const kept = segs.filter((s) => s.t1 > now)
+      if (kept.length === 0) this.segs.delete(g)
+      else if (kept.length !== segs.length) this.segs.set(g, kept)
+    }
+  }
+}
+
+interface Lock {
+  group: number
+  owner: number
+  edgeId: number
+  /** 優先する現示（0 / 1） */
+  phase: 0 | 1
+  grantedAt: number
+  lastRefresh: number
+  /** 優先青が始まる時刻（既に青なら grantedAt 以前） */
+  greenAt: number
+  /** 優先青の終了予定（スケジュールの最終区間の終わり） */
+  greenEnd: number
+  /** 復帰遷移に入ったか（入ったらロックは遷移完了まで保持し、新規要求は待たせる） */
+  returning: boolean
+  returnEnd: number
+}
+
+/** 優先要求（クライアント → サーバー）。dist は停止線までの距離（m）、eta は到着予測（秒） */
+export interface SignalPriorityRequest {
+  edge: number
+  dist: number
+  eta: number
+}
+
+/**
+ * サーバー側の優先制御。ロックの取得・遷移スケジュールの生成・解放を管理し、
+ * 変化のたびに SignalUpdate を返す（呼び出し側が全クライアントへ配る）。
+ */
+export class SignalPriority {
+  readonly control = new SignalControl()
+  private locks = new Map<number, Lock>()
+  /** プレイヤーごとの保持中グループ */
+  private byOwner = new Map<number, number>()
+  /** タイムアウト解放後の再取得禁止（キー: owner:group → 解禁時刻） */
+  private cooldown = new Map<string, number>()
+
+  private net: RoadNetwork
+
+  constructor(net: RoadNetwork) {
+    this.net = net
+  }
+
+  /** ロック中の交差点数（検証・監視用） */
+  get lockCount(): number {
+    return this.locks.size
+  }
+
+  lockOf(group: number): { owner: number; phase: 0 | 1; returning: boolean } | null {
+    const l = this.locks.get(group)
+    return l ? { owner: l.owner, phase: l.phase, returning: l.returning } : null
+  }
+
+  private updateFor(group: number): SignalUpdate {
+    return {
+      g: group,
+      shift: this.control.shiftOf(group),
+      segs: this.control.segmentsOf(group).map((s) => ({ t0: s.t0, t1: s.t1, c: [s.c[0], s.c[1]] as [SignalColor, SignalColor] })),
+    }
+  }
+
+  /**
+   * 優先要求を受ける。既に自分が保持していれば更新（ハートビート＋延長判定）、
+   * 他人が保持していれば何もしない（後着は通常どおり待つ）。
+   * 妥当性（位置・自動運転中か）の検証は呼び出し側（サーバー）で行う前提だが、
+   * エッジが信号付きで距離・ETA が現実的な範囲かはここでも確認する。
+   */
+  request(owner: number, req: SignalPriorityRequest, now: number): SignalUpdate[] {
+    const edge = this.net.allEdges[req.edge]
+    if (!edge || edge.signal < 0 || edge.signalGroup < 0) return []
+    if (!Number.isFinite(req.dist) || !Number.isFinite(req.eta)) return []
+    if (req.dist < -30 || req.dist > 220 || req.eta < 0 || req.eta > 60) return []
+    const group = edge.signalGroup
+    let held = this.locks.get(group)
+    if (held?.returning && now >= held.returnEnd) {
+      this.locks.delete(group)
+      if (this.byOwner.get(held.owner) === group) this.byOwner.delete(held.owner)
+      held = undefined
+    }
+    if (held) {
+      if (held.owner !== owner || held.returning) return []
+      held.lastRefresh = now
+      held.edgeId = edge.id
+      return this.maybeExtend(held, req, now)
+    }
+    if ((this.cooldown.get(`${owner}:${group}`) ?? 0) > now) return []
+    // 別の交差点を保持したまま次の交差点へ来た場合は、前のロックを解放してから取る
+    const updates: SignalUpdate[] = []
+    const prevGroup = this.byOwner.get(owner)
+    if (prevGroup !== undefined && prevGroup !== group) {
+      updates.push(...this.releaseGroup(prevGroup, now, 'passed'))
+    }
+    updates.push(this.grant(owner, edge, req, now))
+    return updates
+  }
+
+  /** 通過・解除・切断などによる解放。保持していなければ何もしない */
+  release(owner: number, now: number, reason: 'passed' | 'cancel' = 'passed'): SignalUpdate[] {
+    const group = this.byOwner.get(owner)
+    if (group === undefined) return []
+    return this.releaseGroup(group, now, reason)
+  }
+
+  /** 定期処理: ハートビート切れ・最大保持時間の解放、青の延長判定 */
+  tick(now: number): SignalUpdate[] {
+    const updates: SignalUpdate[] = []
+    for (const lock of [...this.locks.values()]) {
+      if (lock.returning) {
+        if (now >= lock.returnEnd) {
+          this.locks.delete(lock.group)
+          if (this.byOwner.get(lock.owner) === lock.group) this.byOwner.delete(lock.owner)
+        }
+        continue
+      }
+      if (now - lock.grantedAt > SIGNAL_LOCK_MAX) {
+        this.cooldown.set(`${lock.owner}:${lock.group}`, now + 15)
+        updates.push(...this.releaseGroup(lock.group, now, 'cancel'))
+      } else if (now - lock.lastRefresh > SIGNAL_LOCK_HEARTBEAT) {
+        updates.push(...this.releaseGroup(lock.group, now, 'cancel'))
+      }
+    }
+    this.control.prune(now)
+    for (const [k, until] of this.cooldown) if (until <= now) this.cooldown.delete(k)
+    return updates
+  }
+
+  private grant(owner: number, edge: Edge, req: SignalPriorityRequest, now: number): SignalUpdate {
+    const group = edge.signalGroup
+    const p = edge.signal as 0 | 1
+    const q = (1 - p) as 0 | 1
+    const shift = this.control.shiftOf(group)
+    // 現在の実効色（通常周期。ロックがない交差点に区間は残っていない想定）
+    const phP = signalPhaseShifted(edge, now, shift)
+    const crossEdge = this.net.allEdges.find((e) => e.signalGroup === group && e.signal === q) ?? edge
+    const phQ = signalPhaseShifted(crossEdge, now, shift)
+    const segs: SignalSegment[] = []
+    const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {
+      if (t1 <= t0 + 1e-6) return
+      const c: [SignalColor, SignalColor] = p === 0 ? [cp, cq] : [cq, cp]
+      segs.push({ t0, t1, c })
+    }
+    let greenAt: number
+    if (phP.state === 0) {
+      // 既に優先側が青。そのまま保持（延長）する
+      greenAt = now - (SIGNAL_GREEN - phP.remain)
+      const hold = Math.min(SIGNAL_PRIORITY_GREEN_MAX, Math.max(10, req.eta + 8))
+      seg(now, now + hold, 0, 2)
+    } else {
+      // 歩行者点滅＋クリアランスを確保できる最早の青開始
+      const pedEarliest = phP.remain > PED_LEAD_TIME ? now + PED_LEAD_TIME : now + phP.remain
+      // 交差側の黄開始の最早時刻（最低青時間を守る）
+      let yellowAt: number
+      if (phQ.state === 0) {
+        const elapsed = SIGNAL_GREEN - phQ.remain
+        yellowAt = now + Math.max(0, SIGNAL_MIN_GREEN - elapsed)
+      } else if (phQ.state === 1) {
+        yellowAt = now - (SIGNAL_YELLOW - phQ.remain) // 既に黄
+      } else {
+        yellowAt = now // 交差側も赤（優先側が黄の終わり際など）
+      }
+      // 到着予測に合わせて黄開始を遅らせる（交差側を早く止めすぎない）。
+      // ただし歩行者クリアランスと最低青は必ず守る
+      const aimGreen = now + Math.max(0, req.eta - 2)
+      greenAt = Math.max(aimGreen, pedEarliest, yellowAt + SIGNAL_YELLOW_TIME + SIGNAL_ALL_RED)
+      if (phQ.state === 1) greenAt = Math.max(greenAt, now + phQ.remain + SIGNAL_ALL_RED)
+      if (phP.state === 1) greenAt = Math.max(greenAt, now + phP.remain + SIGNAL_ALL_RED)
+      yellowAt = greenAt - SIGNAL_YELLOW_TIME - SIGNAL_ALL_RED
+      if (yellowAt > now) seg(now, yellowAt, phP.state, phQ.state)
+      seg(Math.max(now, yellowAt), greenAt - SIGNAL_ALL_RED, 2, 1)
+      seg(greenAt - SIGNAL_ALL_RED, greenAt, 2, 2)
+      const hold = Math.min(SIGNAL_PRIORITY_GREEN_MAX, Math.max(10, req.eta - (greenAt - now) + 8))
+      seg(greenAt, greenAt + hold, 0, 2)
+    }
+    const greenEnd = segs[segs.length - 1].t1
+    const lock: Lock = {
+      group,
+      owner,
+      edgeId: edge.id,
+      phase: p,
+      grantedAt: now,
+      lastRefresh: now,
+      greenAt,
+      greenEnd,
+      returning: false,
+      returnEnd: 0,
+    }
+    this.locks.set(group, lock)
+    this.byOwner.set(owner, group)
+    this.control.apply({ g: group, shift, segs })
+    return this.updateFor(group)
+  }
+
+  /** 優先青の終了が近いのにまだ通過していない場合は、青を延長する（上限まで） */
+  private maybeExtend(lock: Lock, req: SignalPriorityRequest, now: number): SignalUpdate[] {
+    if (lock.returning) return []
+    // 歩行者点滅が始まる前に延長を決める（点滅が始まってから戻さない）
+    if (lock.greenEnd - now > PED_LEAD_TIME + 2) return []
+    if (req.dist < -5) return [] // 通過済み。解放はクライアントの release かハートビート切れで
+    const cap = Math.min(lock.greenAt + SIGNAL_PRIORITY_GREEN_MAX, lock.grantedAt + SIGNAL_LOCK_MAX)
+    const want = Math.min(cap, now + Math.max(10, req.eta + 8))
+    if (want <= lock.greenEnd + 0.5) return []
+    const segs = this.control.segmentsOf(lock.group).map((s) => ({ ...s, c: [s.c[0], s.c[1]] as [SignalColor, SignalColor] }))
+    if (!segs.length) return []
+    segs[segs.length - 1].t1 = want
+    lock.greenEnd = want
+    this.control.apply({ g: lock.group, shift: this.control.shiftOf(lock.group), segs })
+    return [this.updateFor(lock.group)]
+  }
+
+  /**
+   * ロックを解放し、通常周期へ戻す遷移スケジュールを作る。
+   * 優先青の途中なら 黄3秒 → 全赤2.5秒（歩行者点滅＋クリアランス込みで
+   * 交差側の青まで5.5秒）→ 交差側が青から始まる位相で通常周期へ。
+   * 遷移が始まる前（交差側がまだ青）のキャンセルは、スケジュールを消すだけ。
+   */
+  private releaseGroup(group: number, now: number, _reason: 'passed' | 'cancel'): SignalUpdate[] {
+    const lock = this.locks.get(group)
+    if (!lock || lock.returning) return []
+    const p = lock.phase
+    const q = (1 - p) as 0 | 1
+    const edge = this.net.allEdges[lock.edgeId]
+    const cur = this.control.phase(edge, now)
+    const segs: SignalSegment[] = []
+    const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {
+      if (t1 <= t0 + 1e-6) return
+      const c: [SignalColor, SignalColor] = p === 0 ? [cp, cq] : [cq, cp]
+      segs.push({ t0, t1, c })
+    }
+    let shift = this.control.shiftOf(group)
+    let returnEnd = now
+    if (cur.state === 0 || now >= lock.greenAt) {
+      // 優先側が青（または青開始時刻を過ぎている）: 黄 → 全赤 → 交差側の青
+      const yellowEnd = now + SIGNAL_YELLOW_TIME
+      returnEnd = yellowEnd + (PED_LEAD_TIME - SIGNAL_YELLOW_TIME)
+      seg(now, yellowEnd, 1, 2)
+      seg(yellowEnd, returnEnd, 2, 2)
+      // 復帰時刻に交差側（q）の青が始まるよう位相をずらす
+      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    } else if (cur.state === 1) {
+      // 優先側が黄の途中（交差側は赤）: 黄を終えて全赤を挟み、交差側の青で復帰する
+      const yellowEnd = now + cur.remain
+      returnEnd = yellowEnd + (PED_LEAD_TIME - cur.remain)
+      seg(now, yellowEnd, 1, 2)
+      seg(yellowEnd, returnEnd, 2, 2)
+      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    } else if (now < lock.greenAt - SIGNAL_ALL_RED - SIGNAL_YELLOW_TIME) {
+      // 交差側の黄が始まる前: 何も変えずに通常周期へ戻す
+      segs.length = 0
+      returnEnd = now
+    } else {
+      // 交差側の黄・全赤の途中: 遷移を最後まで進めてから交差側の青で復帰する
+      const remainYellow = Math.max(0, lock.greenAt - SIGNAL_ALL_RED - now)
+      const yellowEnd = now + remainYellow
+      returnEnd = Math.max(lock.greenAt, yellowEnd + PED_LEAD_TIME - remainYellow)
+      if (remainYellow > 0) seg(now, yellowEnd, 2, 1)
+      seg(yellowEnd, returnEnd, 2, 2)
+      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    }
+    lock.returning = true
+    lock.returnEnd = returnEnd
+    this.control.apply({ g: group, shift, segs })
+    if (returnEnd <= now) {
+      this.locks.delete(group)
+      if (this.byOwner.get(lock.owner) === group) this.byOwner.delete(lock.owner)
+    }
+    return [this.updateFor(group)]
+  }
+}

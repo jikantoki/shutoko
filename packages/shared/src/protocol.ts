@@ -5,6 +5,7 @@
 import type { Plate } from './plate.ts'
 import type { WindState } from './wind.ts'
 import type { WeatherState } from './weather.ts'
+import type { SignalUpdate } from './signals.ts'
 
 /** プレイヤーの位置・向き */
 export interface PlayerState {
@@ -29,6 +30,8 @@ export interface PlayerState {
   e?: number
   s?: number
   l?: number
+  /** 自動運転中か（信号優先制御の要求をサーバーが検証するため。古いクライアントは省略） */
+  auto?: boolean
 }
 
 /** プレイヤーが選べる車種 */
@@ -199,11 +202,15 @@ export function sanitizeName(name: unknown): string {
  */
 export type ClientMessage =
   | { t: 'view' }
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
   | { t: 'push'; id: number; dv: number; ds: number }
+  /** 自動運転の信号優先要求（進入エッジ・停止線までの距離m・到着予測秒。1秒ごとに更新して送る） */
+  | { t: 'sigReq'; edge: number; dist: number; eta: number }
+  /** 信号優先の解放（通過・自動運転解除・設定オフ） */
+  | { t: 'sigRel' }
 
 /**
  * ゲーム内の時刻
@@ -244,6 +251,8 @@ export type ServerMessage =
   | ({ t: 'wind' } & WindState)
   /** 天気（1秒ごと。weather.ts） */
   | ({ t: 'weather' } & WeatherState)
+  /** 信号優先制御で変化した交差点の実効信号（変化した分だけ。hello で signals を申し出たクライアントにだけ送る） */
+  | { t: 'signals'; list: SignalUpdate[] }
 
 /** クラクションの種類。spiral=渦巻き（倍音豊かで厚い音）、flat=平型（安物。薄くチープな音） */
 export const HORN_TYPES = ['spiral', 'flat'] as const
