@@ -1,0 +1,59 @@
+# オンラインアカウント（準備構造。本実装はまだ）
+#
+# 通常の `docker compose up -d --build` ではこのファイル自体を読み込まないため、
+# MySQL のパスワード環境変数がなくてもゲームサーバーだけ起動できる。
+# （profile だけでは不十分で、Compose は無効な profile のサービス分も
+#   環境変数展開を行うため、必須チェックがあると通常起動まで止まってしまう）
+#
+# アカウント側を試すときだけ、.env を用意して明示的に重ねて起動する:
+#   cp .env.example .env   # パスワードを実値に書き換える（.env は git 管理外）
+#   docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
+# 疎通確認: curl http://localhost:8788/health
+#
+# このファイルを読み込んだ場合は MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD が必須で、
+# 未設定なら空パスワードで起動せず、設定を促すエラーで止まる。
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: shutoko-mysql
+    restart: unless-stopped
+    profiles: ["account"]
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-shutoko}"
+      MYSQL_USER: "${MYSQL_USER:-shutoko}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD を .env に設定してください}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # スキーマ草案は初回起動時（データボリュームが空のとき）だけ実行される
+      - ./apps/account/database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # MySQL のポートはホストへ公開しない（account サービスからのみ接続）
+
+  account:
+    build:
+      context: .
+      dockerfile: docker/account/Dockerfile
+    image: shutoko-account
+    container_name: shutoko-account
+    restart: unless-stopped
+    profiles: ["account"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${ACCOUNT_PORT:-8788}:80"
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: "${MYSQL_DATABASE:-shutoko}"
+      DB_USER: "${MYSQL_USER:-shutoko}"
+      DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
+
+volumes:
+  mysql-data:

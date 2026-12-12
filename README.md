@@ -947,11 +947,11 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 | `account`（準備） | PHP 8.3 + Apache（`apps/account/`、composer 管理） | アカウント API（将来: 登録・ログイン・データ同期・ランキング） |
 | `mysql`（準備） | MySQL 8.4 | アカウントとプレイヤーデータの保存。ポートはホストへ公開せず、`account` からのみ接続 |
 
-起動は Compose の profile で分けているため、通常の `docker compose up` では今までどおりゲームサーバーだけが起動します。アカウント側を試すときだけ:
+アカウント側は `docker-compose.account.yml` に分けてあり、通常の `docker compose up -d --build` ではそのファイルを読み込まないため、MySQL のパスワード環境変数がなくても今までどおりゲームサーバーだけが起動します（Compose は無効な profile のサービス分も環境変数展開を行うため、profile だけで分ける形だと必須チェックが通常起動まで止めてしまうためです）。アカウント側を試すときだけ、`.env` を用意して明示的に重ねて起動します。この場合は `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` が必須で、未設定なら空パスワードで起動せず、設定を促すエラーで止まります:
 
 ```bash
 cp .env.example .env        # MYSQL_PASSWORD 等を実値に書き換える（.env は git 管理外）
-docker compose --profile account up -d --build
+docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
 curl http://localhost:8788/health   # {"ok":true,"service":"account",...,"db":"ok"} になれば疎通OK
 ```
 

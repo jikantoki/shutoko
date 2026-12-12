@@ -2,7 +2,7 @@
 --
 -- 本実装はまだ行っていない。アカウントに紐付ける想定データの整理を兼ねた草案で、
 -- 実装時に見直す。MySQL コンテナの初回起動時に docker-entrypoint-initdb.d 経由で
--- 実行される想定（docker-compose.yml の mysql サービス、profile: account）。
+-- 実行される想定（docker-compose.account.yml の mysql サービス、profile: account）。
 --
 -- 現在これらのデータは端末の localStorage に保存されている:
 --   コイン残高・完了件数・クエスト進捗・配達履歴 … shutoko.delivery.v1
