@@ -23,7 +23,15 @@ import {
   type HornType,
   type Plate,
 } from '@shutoko/shared'
-import { QUALITY, sanitizeQuality, type QualityChoice, type QualityLevel, type QualityPreset } from './quality.ts'
+import {
+  QUALITY,
+  sanitizeQuality,
+  sanitizeRenderScale,
+  type QualityChoice,
+  type QualityLevel,
+  type QualityPreset,
+  type RenderScale,
+} from './quality.ts'
 import type { BenchResult } from './benchmark.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp } from '../platform.ts'
@@ -226,6 +234,12 @@ export interface Settings {
   quality: QualityChoice
   /** カスタム画質の各項目（プリセット選択時はその値が入る） */
   customQuality: QualityPreset
+  /**
+   * レンダリング解像度（0.5 / 0.75 / 1 / 1.5 / 2）。画質プリセットとは独立で、
+   * 3D描画だけを表示解像度のこの割合で描いて拡大表示する（UIは表示解像度のまま）。
+   * 動的解像度はこの上限の範囲内でさらに下げる。既定1（従来どおり）
+   */
+  renderScale: RenderScale
   /** 例: ws://192.168.1.10:8787 。空ならオフライン（1人用） */
   serverUrl: string
   /** オフライン時の MOB 台数 */
@@ -296,6 +310,8 @@ export interface Settings {
     level: QualityLevel
     /** 実施日時（ISO文字列） */
     at: string
+    /** 計測時のレンダリング解像度（旧データにはない。その場合は100%で測ったもの） */
+    renderScale?: RenderScale
     results: BenchResult[]
   } | null
 }
@@ -329,7 +345,7 @@ function estimateFirstPlayDate(): string {
 
 /** 保存済みベンチマーク結果の検証（壊れていたら null） */
 function sanitizeBenchmarkResult(v: unknown): Settings['benchmarkResult'] {
-  const o = v as { level?: unknown; at?: unknown; results?: unknown } | null
+  const o = v as { level?: unknown; at?: unknown; renderScale?: unknown; results?: unknown } | null
   if (!o || typeof o !== 'object') return null
   if (!['low', 'mid', 'high', 'ultra'].includes(o.level as string)) return null
   if (typeof o.at !== 'string' || !Array.isArray(o.results)) return null
@@ -341,7 +357,7 @@ function sanitizeBenchmarkResult(v: unknown): Settings['benchmarkResult'] {
     if ([fps, low1Fps, p95Ms, scale, targetFps].some(Number.isNaN)) return null
     results.push({ level: r.level as QualityLevel, fps, low1Fps, p95Ms, scale, targetFps, pass: r.pass === true })
   }
-  return { level: o.level as QualityLevel, at: o.at, results }
+  return { level: o.level as QualityLevel, at: o.at, renderScale: sanitizeRenderScale(o.renderScale), results }
 }
 
 function load(): Settings {
@@ -350,6 +366,7 @@ function load(): Settings {
   const base: Settings = {
     quality: 'mid',
     customQuality: { ...QUALITY.mid },
+    renderScale: 1,
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
     playerName: initialPlayerName(initialPlate.number),
@@ -435,6 +452,7 @@ function load(): Settings {
         },
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
         customQuality: sanitizeQuality(saved.customQuality, QUALITY.mid),
+        renderScale: sanitizeRenderScale(saved.renderScale),
         benchmarkResult: sanitizeBenchmarkResult(saved.benchmarkResult),
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,

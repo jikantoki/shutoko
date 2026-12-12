@@ -8,6 +8,28 @@
  */
 export type QualityLevel = 'low' | 'mid' | 'high' | 'ultra'
 export type QualityChoice = QualityLevel | 'custom'
+/**
+ * レンダリング解像度（3D描画の内部解像度の倍率）。画質プリセットとは独立した設定で、
+ * WQHD・4K等の高解像度環境で表示解像度のまま描く負荷を下げるために使う。
+ * 内部解像度 = 画質の解像度倍率 × レンダリング解像度 × 動的解像度。
+ * HUD・メーター等のUIは表示解像度のまま。既定は100%（従来どおり）。
+ */
+export type RenderScale = 0.5 | 0.75 | 1 | 1.5 | 2
+export const RENDER_SCALES: RenderScale[] = [0.5, 0.75, 1, 1.5, 2]
+export function sanitizeRenderScale(v: unknown): RenderScale {
+  return v === 0.5 || v === 0.75 || v === 1.5 || v === 2 ? v : 1
+}
+/** 内部解像度（3D描画のピクセル数）。表示サイズ×解像度倍率×レンダリング解像度×動的解像度 */
+export function internalResolution(
+  width: number,
+  height: number,
+  pixelRatio: number,
+  renderScale: RenderScale,
+  dynamicScale = 1,
+): { width: number; height: number } {
+  const scale = pixelRatio * renderScale * dynamicScale
+  return { width: Math.round(width * scale), height: Math.round(height * scale) }
+}
 export type AaMode = 'none' | 'fxaa' | 'smaa' | 'msaa' | 'msaa-smaa'
 
 export interface QualityPreset {

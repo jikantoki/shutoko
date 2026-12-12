@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** グラフィックの設定（画質プリセット／カスタム・天候・ミニマップ・性能表示） */
 import { benchmark, settings, ui } from '../game/state.ts'
-import { QUALITY, type QualityChoice, type QualityLevel } from '../game/quality.ts'
+import { QUALITY, RENDER_SCALES, type QualityChoice, type QualityLevel } from '../game/quality.ts'
 
 const emit = defineEmits<{ apply: [what: 'quality']; benchmark: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
@@ -24,6 +24,10 @@ function onPreset(e: Event) {
 /** カスタム項目を変えたら「カスタム」扱いにして即時反映する */
 function onCustom() {
   settings.quality = 'custom'
+  emit('apply', 'quality')
+}
+/** レンダリング解像度は画質プリセットとは独立（変えてもカスタム扱いにしない） */
+function onRenderScale() {
   emit('apply', 'quality')
 }
 /**
@@ -49,7 +53,8 @@ function lastResultText(): string {
   if (!r) return ''
   const mine = r.results.find((v) => v.level === r.level)
   const date = r.at.slice(0, 10)
-  return `前回（${date}）: 「${QUALITY[r.level].label}」を採用${mine ? `（平均${mine.fps.toFixed(0)}fps）` : ''}。手動で変えることもできます。`
+  const scale = r.renderScale && r.renderScale !== 1 ? `・レンダリング解像度${Math.round(r.renderScale * 100)}%で計測` : ''
+  return `前回（${date}）: 「${QUALITY[r.level].label}」を採用${mine ? `（平均${mine.fps.toFixed(0)}fps）` : ''}${scale}。手動で変えることもできます。`
 }
 </script>
 
@@ -60,6 +65,18 @@ function lastResultText(): string {
     <option value="custom">カスタム</option>
   </select>
   <div class="note">{{ DESCRIPTION[settings.quality] }}</div>
+  <label>レンダリング解像度</label>
+  <select v-model.number="settings.renderScale" @change="onRenderScale">
+    <option v-for="s in RENDER_SCALES" :key="s" :value="s">
+      {{ Math.round(s * 100) }}%{{ s === 1 ? '（標準）' : s > 1 ? '（スーパーサンプリング・負荷大）' : '' }}
+    </option>
+  </select>
+  <div class="note">
+    3D描画だけを表示解像度のこの割合で描いて拡大（150%以上は縮小）表示します。WQHD（2560×1440）で50%なら
+    内部は1280×720で、負荷はピクセル数で約1/4になります。HUDやメーターなどのUIは表示解像度のまま鮮明です。
+    動的解像度はこの上限の範囲内でさらに下げます。150%・200%は検証用のスーパーサンプリングで、
+    ピクセル数が2.25倍・4倍になり負荷が大きく上がります。画質プリセットとは独立で、変えてもカスタム扱いにはなりません。
+  </div>
   <div class="bench-row">
     <button class="btn" :disabled="benchmark.running" @click="onBenchmark">
       {{ benchmark.running ? 'ベンチマーク実行中…' : 'ベンチマークで自動設定（最大約30秒）' }}
@@ -67,8 +84,8 @@ function lastResultText(): string {
   </div>
   <div class="note">
     首都高の決まった区間を自動運転しながら低・中・高・最高を試し、目標fps（低・中は30、高・最高は60）を
-    満たす一番上の画質を採用して保存します。計測はオフラインで行うので、サーバーや他のプレイヤー、
-    違反・事故の履歴には影響しません。
+    満たす一番上の画質を採用して保存します。計測は現在のレンダリング解像度のまま行い、採用するのは画質だけです。
+    計測はオフラインで行うので、サーバーや他のプレイヤー、違反・事故の履歴には影響しません。
   </div>
   <div v-if="settings.benchmarkResult" class="note">{{ lastResultText() }}</div>
   <div class="note">下の項目を変えると自動で「カスタム」になります。テクスチャ解像度とアンチエイリアス（描画方式）は走り直したときに反映されます。</div>

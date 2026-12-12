@@ -2599,7 +2599,14 @@ export class Game {
           const adopted = chooseLevel(b.results)
           settings.quality = adopted
           settings.customQuality = { ...QUALITY[adopted] }
-          settings.benchmarkResult = { level: adopted, at: new Date().toISOString(), results: b.results }
+          // ベンチマークは現在のレンダリング解像度のまま測る（実際のプレイ条件に合わせる）。
+          // 採用するのは画質プリセットだけで、レンダリング解像度は変えない
+          settings.benchmarkResult = {
+            level: adopted,
+            at: new Date().toISOString(),
+            renderScale: settings.renderScale,
+            results: b.results,
+          }
           const cutNote = result.pass
             ? ''
             : adopted === level
@@ -2724,9 +2731,15 @@ export class Game {
     if (e.pointerId === this.dragId) this.dragId = -1
   }
 
-  /** 動的解像度を掛けた実際の解像度倍率 */
+  /**
+   * 実際に3Dを描く内部解像度の倍率。
+   * 画質の解像度倍率 × レンダリング解像度（設定 50/75/100/150/200%）× 動的解像度。
+   * レンダリング解像度が上限になり、動的解像度はその範囲内で fps に合わせて下げる
+   * （動的解像度オフ時はレンダリング解像度どおりの固定スケール）。
+   * 150/200% はスーパーサンプリングで、最後のパスで表示解像度へ縮小する。
+   */
   private effectivePixelRatio(): number {
-    return this.quality.pixelRatio * this.dynRes.scale
+    return this.quality.pixelRatio * settings.renderScale * this.dynRes.scale
   }
 
   /**
