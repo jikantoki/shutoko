@@ -154,6 +154,53 @@ export class RoadOccupancy {
   }
 
   /**
+   * 点 (x, z) の真上を通る他の道路のうち、一番低い路面の高さ（なければ Infinity）。
+   * トンネルの箱（壁・天井）が上の道路に食い込まないよう、天井の高さの上限を決めるのに使う。
+   *
+   * 対象は、トンネルの路面 yBase から見て「箱の上端 5.5m より下に路面がある」道路だけ。
+   * - 地上・高架の道路は、路面が yBase の少し下（-1m）までなら対象にする。並んで走る
+   *   地上車線と同じ高さの浅いトンネルでは、天井が地上車線の上に 5.5m の箱として
+   *   出てしまうため（新橋付近の昭和通りなど）。それより下を横切る道路は
+   *   トンネルが跨ぐ形（天井が橋の床版になる）なので対象にしない
+   * - 相手もトンネルの場合は、相手が上にある（積層）ときだけ対象にする。同レベルの
+   *   対向ボアどうしは天井が同じ高さで並ぶだけなので対象にしない
+   *   （三宅坂JCTの千代田トンネルのような積層区間では、下の天井が上の車線に
+   *   食い込むため対象になる）
+   * - 自分の道路と、前後につながるだけの道路（トンネルの出入口の先の地上区間）は除く
+   * 点が相手の路面の帯（幅の半分＋0.4m の余裕）の中にあるかで見る。
+   */
+  lowestOverhead(x: number, z: number, yBase: number, self: Edge | null): number {
+    const list = this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
+    if (!list) return Infinity
+    let best = Infinity
+    for (let k = 0; k < list.length; k += 2) {
+      const f = this.net.edges[list[k]]
+      if (f === self) continue
+      if (self && (f.from === self.to || f.to === self.from)) continue
+      const i = list[k + 1]
+      const y0 = f.ys[i], y1 = f.ys[i + 1]
+      // 区間の高さの範囲が対象範囲（yBase-1 〜 yBase+5.62）と重ならなければ飛ばす
+      if (Math.max(y0, y1) <= yBase - 1 || Math.min(y0, y1) > yBase + 5.62) continue
+      const ax = f.xs[i], az = f.zs[i]
+      const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const u = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+      const px = ax + sx * u, pz = az + sz * u
+      const lim = f.width / 2 + 0.4
+      const ddx = x - px, ddz = z - pz
+      if (ddx * ddx + ddz * ddz > lim * lim) continue
+      const fy = y0 + (y1 - y0) * u
+      const dh = fy - yBase
+      if (dh > 5.62) continue
+      if (f.tunnel ? dh <= 0.35 : dh <= -1) continue
+      if (fy < best) best = fy
+      if (best <= yBase - 0.9) break // これ以上低くても上限の扱いは変わらない
+    }
+    return best
+  }
+
+  /**
    * 長方形の footprint（中心 (x, z)、前方向 (fx, fz) に半分 ha、右方向 (rx, rz) に半分 hc）が、
    * 高さ y0〜y1 の範囲で他の道路の路面（幅の帯）と重なるか。excludeId の道路（自分の道路）は除く。
    * 橋脚のように面積のあるものが下の道路にぶつかるかの判定に使う（中心や四隅の点だけでは、

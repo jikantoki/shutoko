@@ -40,6 +40,8 @@ const PIECE_LEN = 150
 const SLAB = 1.3 // 高架の床版の厚さ
 const PARAPET = 1.0 // 壁の高さ
 const TUNNEL_H = 5.5
+/** 他の道路に合わせて天井を下げるとき、これより低くなる所は天井を作らず開口にする */
+const TUNNEL_MIN_CEIL = 2.3
 /** 点線の帯の幅と、点線のくり返しの長さ（m）。textures.ts の laneDashTexture と合わせる */
 const DASH_STRIP = 0.7
 /** 決定的な 0〜1 の乱数（遮音壁の区間・マンホールの有無など、毎回同じ配置にする） */
@@ -1147,6 +1149,189 @@ export class RoadBuilder {
     }
   }
 
+  /**
+   * トンネルの箱（壁・天井・法面）を、他の道路に食い込まない形で作る。
+   *
+   * トンネルの高さは推定で、浅い所（新橋付近の昭和通りなど）では路面が地上車線と
+   * ほぼ同じ高さにあり、5.5m の箱がそのまま地上の道路の上に立ってしまう。
+   * 交差する道路が天井より低い所でも、壁と天井がその道路を横切って出る。
+   *
+   * そこで、区間を約4m・横方向を約2.5m に分割し、分割点ごとに「真上を通る
+   * 他の道路の路面」を上限面として引く（RoadOccupancy.lowestOverhead）。
+   * - 上限が 5.5m 以上 … 従来どおりの天井
+   * - 上限が 2.3〜5.5m … 天井を上限の少し下まで下げた形（上の道路の下に収まる）
+   * - 上限が 2.3m 未満 … 天井を作らず開口にし、壁も上限までで止める
+   *   （高さの推定が食い違っていて、両方を通す形が作れない所。地上の道路を優先する）
+   * 上限は前後でなめらかにする（勾配0.7以下）ので、天井は交差道路の手前から
+   * 緩やかに下がって戻る形になる。壁の位置と当たり判定は RoadLayout のまま
+   * （壁の高さだけを変える）なので、三宅坂JCTの壁の整理とは競合しない。
+   * 法面は、天井が下がっていない所で、他の道路を横切らない範囲までだけ出す。
+   * 分割はトンネル区間だけ（全長約92km）で、タイル生成時にそのタイル分だけ計算する。
+   */
+  private buildTunnelStructure(
+    e: Edge, a: number, b: number, hw: number,
+    rx: Float32Array, rz: Float32Array, scale: Float32Array,
+    lay: EdgeLayout | undefined, tp: TileParts,
+  ): void {
+    const wall = tp.walls
+    // ---- 分割点（ステーション）を作る ----
+    interface St {
+      x: number; y: number; z: number; cum: number
+      rx: number; rz: number; scale: number
+      clipL: number; clipR: number; wallL: number; wallR: number
+    }
+    const sts: St[] = []
+    const lerp = (u: number, p: number, q: number) => p + (q - p) * u
+    for (let i = a; i < b; i++) {
+      const segLen = e.cum[i + 1] - e.cum[i]
+      const steps = Math.max(1, Math.ceil(segLen / 4))
+      for (let s = i === a ? 0 : 1; s <= steps; s++) {
+        const u = s / steps
+        const wAt = (arr: Float32Array | undefined, dflt: number) => {
+          if (!arr) return dflt
+          const p = arr[i], q = arr[i + 1]
+          return Number.isNaN(p) || Number.isNaN(q) ? NaN : lerp(u, p, q)
+        }
+        const sc = lerp(u, scale[i], scale[i + 1])
+        sts.push({
+          x: lerp(u, e.xs[i], e.xs[i + 1]),
+          y: lerp(u, e.ys[i], e.ys[i + 1]),
+          z: lerp(u, e.zs[i], e.zs[i + 1]),
+          cum: lerp(u, e.cum[i], e.cum[i + 1]),
+          rx: lerp(u, rx[i], rx[i + 1]),
+          rz: lerp(u, rz[i], rz[i + 1]),
+          scale: sc,
+          clipL: lay ? lerp(u, lay.clipL[i], lay.clipL[i + 1]) : -hw * sc,
+          clipR: lay ? lerp(u, lay.clipR[i], lay.clipR[i + 1]) : hw * sc,
+          wallL: wAt(lay?.wallL, -(hw * sc + WALL_GAP)),
+          wallR: wAt(lay?.wallR, hw * sc + WALL_GAP),
+        })
+      }
+    }
+    if (sts.length < 2) return
+    const capAt = (st: St, lat: number): number => {
+      const overhead = this.layout.occupancy.lowestOverhead(st.x + st.rx * lat, st.z + st.rz * lat, st.y, e)
+      return overhead === Infinity ? TUNNEL_H : Math.min(TUNNEL_H, overhead - st.y - 0.12)
+    }
+    // 天井の横分割（境界の位置はステーションごとに clip 範囲へ割り付ける）
+    const strips = Math.max(2, Math.min(6, Math.ceil(e.width / 2.5)))
+    const ceilLat = (st: St, k: number): number => {
+      const w = hw * st.scale + WALL_GAP
+      const l = Math.max(-w, st.clipL - WALL_GAP)
+      const r = Math.min(w, st.clipR + WALL_GAP)
+      return l + ((r - l) * k) / strips
+    }
+    // 上限の高さ（天井の境界ごと・壁ごと）を引いて、前後でなめらかにする
+    const smooth = (caps: number[]) => {
+      for (let i = 1; i < caps.length; i++) {
+        caps[i] = Math.min(caps[i], caps[i - 1] + 0.7 * Math.max(sts[i].cum - sts[i - 1].cum, 0.01))
+      }
+      for (let i = caps.length - 2; i >= 0; i--) {
+        caps[i] = Math.min(caps[i], caps[i + 1] + 0.7 * Math.max(sts[i + 1].cum - sts[i].cum, 0.01))
+      }
+    }
+    const ceilCaps: number[][] = []
+    for (let k = 0; k <= strips; k++) {
+      const caps = sts.map((st) => capAt(st, ceilLat(st, k)))
+      smooth(caps)
+      ceilCaps.push(caps)
+    }
+    const wallCaps: Record<number, number[]> = {}
+    for (const side of [-1, 1]) {
+      const caps = sts.map((st) => {
+        const t = side < 0 ? st.wallL : st.wallR
+        return Number.isNaN(t) ? TUNNEL_H : capAt(st, t)
+      })
+      smooth(caps)
+      wallCaps[side] = caps
+    }
+
+    // ---- 天井 ----
+    for (let i = 0; i + 1 < sts.length; i++) {
+      const A = sts[i], B = sts[i + 1]
+      for (let k = 0; k < strips; k++) {
+        const corners = [ceilCaps[k][i], ceilCaps[k][i + 1], ceilCaps[k + 1][i], ceilCaps[k + 1][i + 1]]
+        // 四隅の外を交差道路が通る場合に備え、真ん中でも上限を見る
+        const midLat = (ceilLat(A, k) + ceilLat(A, k + 1)) / 2
+        const mid: St = {
+          ...A,
+          x: (A.x + B.x) / 2, y: (A.y + B.y) / 2, z: (A.z + B.z) / 2,
+          rx: (A.rx + B.rx) / 2, rz: (A.rz + B.rz) / 2,
+        }
+        const centerCap = capAt(mid, midLat)
+        const lowest = Math.min(...corners, centerCap)
+        if (lowest < TUNNEL_MIN_CEIL) continue // 開口にする
+        const h = corners.map((c) => Math.min(c, Math.max(centerCap, TUNNEL_MIN_CEIL)))
+        const pt = (st: St, kk: number, hh: number) => {
+          const lat = ceilLat(st, kk)
+          return wall.vertex(
+            st.x + st.rx * lat, st.y + hh, st.z + st.rz * lat,
+            0, -1, 0, (lat - ceilLat(st, 0)) / 4, st.cum / 4,
+          )
+        }
+        wall.quad(pt(A, k, h[0]), pt(B, k, h[1]), pt(A, k + 1, h[2]), pt(B, k + 1, h[3]))
+      }
+    }
+
+    // ---- 壁と法面 ----
+    for (const side of [-1, 1]) {
+      let pb = -1, pt2 = -1
+      let pApronIn = -1, pApronOut = -1
+      for (let i = 0; i < sts.length; i++) {
+        const st = sts[i]
+        const t = side < 0 ? st.wallL : st.wallR
+        if (Number.isNaN(t)) {
+          pb = pt2 = pApronIn = pApronOut = -1
+          continue
+        }
+        const x = st.x + st.rx * t
+        const z = st.z + st.rz * t
+        const gy = this.groundY(x, z)
+        const cap = wallCaps[side][i]
+        const top = st.y + Math.max(0.12, Math.min(TUNNEL_H, cap))
+        const bottom = st.y - gy > 1.5 ? st.y - SLAB : st.y - 0.3
+        const u = st.cum / 4
+        const Bv = wall.vertex(x, bottom, z, st.rx * side, 0, st.rz * side, u, bottom / 4)
+        const Tv = wall.vertex(x, top, z, st.rx * side, 0, st.rz * side, u, top / 4)
+        if (pb >= 0) wall.quad(pb, Bv, pt2, Tv)
+        pb = Bv
+        pt2 = Tv
+        // 法面: 天井が下がっていない所だけ。外側へ伸ばす途中で他の道路に当たる所は
+        // その手前で止める（法面が地上車線を横切って出ないように）
+        const depth = this.groundY(st.x, st.z) - st.y
+        let apronIn = -1, apronOut = -1
+        if (cap >= TUNNEL_H - 0.05 && depth > -0.5 && depth < TUNNEL_H + 1) {
+          const innerLat = (hw * st.scale + WALL_GAP) * side
+          const fullOuterLat = (hw * st.scale + 6) * side
+          const fullOuterY = this.groundY(st.x + st.rx * fullOuterLat, st.z + st.rz * fullOuterLat) + 0.02
+          const innerY = st.y + TUNNEL_H
+          let outerLat = fullOuterLat
+          for (let d = 0.75; d <= 6; d += 0.75) {
+            const lat = innerLat + side * d
+            const apronY = innerY + ((fullOuterY - innerY) * d) / 6
+            const overhead = this.layout.occupancy.lowestOverhead(st.x + st.rx * lat, st.z + st.rz * lat, st.y, e)
+            if (overhead !== Infinity && overhead < apronY + 0.2) {
+              outerLat = innerLat + side * Math.max(0, d - 0.75)
+              break
+            }
+          }
+          if (Math.abs(outerLat - innerLat) >= 1) {
+            const frac = Math.abs(outerLat - innerLat) / 6
+            const outerY = innerY + (fullOuterY - innerY) * frac
+            apronIn = wall.vertex(st.x + st.rx * innerLat, innerY, st.z + st.rz * innerLat, 0, 1, 0, u, 0)
+            apronOut = wall.vertex(st.x + st.rx * outerLat, outerY, st.z + st.rz * outerLat, 0, 1, 0, u, 1.5 * frac)
+          }
+        }
+        if (pApronIn >= 0 && apronIn >= 0) {
+          if (side < 0) wall.quad(pApronIn, apronIn, pApronOut, apronOut)
+          else wall.quad(pApronIn, pApronOut, apronIn, apronOut)
+        }
+        pApronIn = apronIn
+        pApronOut = apronOut
+      }
+    }
+  }
+
   private buildPiece(
     e: Edge, a: number, b: number, hw: number,
     rx: Float32Array, rz: Float32Array, scale: Float32Array, motorway: boolean,
@@ -1397,6 +1582,12 @@ export class RoadBuilder {
         // 法面：壁の上端（トンネルは天井、掘割は路面脇）から6m外の地面まで
         const apron: number[] = []
         for (const side of [-1, 1]) {
+          // トンネルの法面は buildTunnelStructure で作る（天井を下げた所や、
+          // 他の道路を横切る所では作らない・短くするため）
+          if (tunnel) {
+            apron.push(-1, -1)
+            continue
+          }
           // 相手の路面に入る側（壁を作らない側）は法面も作らない
           if (lay && Number.isNaN(side < 0 ? lay.wallL[i] : lay.wallR[i])) {
             apron.push(-1, -1)
@@ -1424,7 +1615,8 @@ export class RoadBuilder {
     }
 
     // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル・橋） ----
-    if (motorway || tunnel || e.bridge) {
+    if (tunnel) this.buildTunnelStructure(e, a, b, hw, rx, rz, scale, lay, tp)
+    if (!tunnel && (motorway || e.bridge)) {
       const wall = tp.walls
       for (const side of [-1, 1]) {
         let pb = -1, pt = -1
@@ -1599,10 +1791,15 @@ export class RoadBuilder {
       const ry = yaw(i)
       const k = Math.round(s / lampStep)
       if (tunnel) {
-        // トンネル：両側の天井近くにオレンジの照明が並ぶ
+        // トンネル：両側の天井近くにオレンジの照明が並ぶ。天井を他の道路に合わせて
+        // 下げた所では照明も下げ、開口にした所（上限が低い所）では付けない
         for (const side of [-1, 1]) {
           const w = hw - 0.4
-          tp.tunnelHeads.add(cx + rx[i] * w * side, y + TUNNEL_H - 0.3, cz + rz[i] * w * side, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
+          const px = cx + rx[i] * w * side, pz = cz + rz[i] * w * side
+          const overhead = this.layout.occupancy.lowestOverhead(px, pz, y, e)
+          const cap = overhead === Infinity ? TUNNEL_H : Math.min(TUNNEL_H, overhead - y - 0.12)
+          if (cap < TUNNEL_MIN_CEIL + 0.3) continue
+          tp.tunnelHeads.add(px, y + Math.min(TUNNEL_H - 0.3, cap - 0.25), pz, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
         }
         if (k % 2 === 0) tp.tunnelPools.add(cx, y + 0.06, cz, ry, e.width * 1.1, 1, 9, LAMP_SODIUM)
         continue
