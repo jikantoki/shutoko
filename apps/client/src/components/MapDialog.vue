@@ -3,7 +3,9 @@
  * 全体地図のダイアログ。ミニマップのクリック（または M キー）で開く。
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
  * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか、
- * そこまで自動運転で行くか、その場所をGoogleマップで開くかを選べる。
+ * そこまで自動運転で行くか、そこまでナビ案内するか、
+ * その場所をGoogleマップで開くかを選べる。
+ * 目的地を設定中は、地図画面から目的地のクリアもできる。
  * 最初のポップアップは場所名とボタンだけの短いものにし、ジャンプ／自動運転の
  * ボタンを押してから、項目ごとの注意事項（料金・高速出入りの精算、自動運転の
  * オプションと速度・違反の扱い）をスクロール可能な確認ダイアログで出して、
@@ -149,6 +151,30 @@ function doJump() {
   close()
 }
 
+function doNavigation() {
+  if (!jump.value || !ui.startNavigation) return
+  const err = ui.startNavigation(jump.value)
+  if (err) {
+    autoError.value = err
+    return
+  }
+  view.marker = null
+  jump.value = null
+  confirmMode.value = null
+  follow = true
+  close()
+}
+
+/** 設定中の目的地（1秒ごとに更新して表示・クリアに使う） */
+const navDest = ref<{ name: string; remaining: number; autopilot: boolean } | null>(null)
+function refreshNavDest() {
+  navDest.value = ui.navigationDest?.() ?? null
+}
+function clearNavDest() {
+  ui.clearNavigation?.()
+  refreshNavDest()
+}
+
 function doAutopilot() {
   if (!jump.value || !ui.startAutopilot) return
   const err = ui.startAutopilot(jump.value)
@@ -169,6 +195,7 @@ const playerError = ref('')
 let playerTimer: ReturnType<typeof setInterval> | null = null
 function refreshPlayers() {
   players.value = (ui.otherPlayers?.() ?? []).sort((a, b) => a.dist - b.dist)
+  refreshNavDest()
 }
 function doFollow(id: number) {
   const err = ui.followPlayer?.(id)
@@ -234,7 +261,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックでジャンプ／自動運転／Googleマップ</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックで案内／ジャンプ／自動運転／Googleマップ</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -252,12 +279,14 @@ onBeforeUnmount(() => {
           {{ jump.name }}
           <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
         </div>
-        <div v-if="delivery.active" class="auto-error">配達受注中はジャンプできません</div>
+        <div v-if="delivery.active" class="auto-error">案件受注中はジャンプできません（キャンセルすれば使えます）</div>
+        <div v-if="autoError" class="auto-error">{{ autoError }}</div>
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
           <button class="btn" @click="openGoogleMap">Googleマップで開く</button>
+          <button class="btn" @click="doNavigation">ここまで案内</button>
           <button class="btn" @click="confirmMode = 'autopilot'">自動運転で行く</button>
-          <button class="btn primary" :disabled="!!delivery.active" @click="confirmMode = 'jump'">ジャンプする（200コイン）</button>
+          <button class="btn primary" :disabled="!!delivery.active" :title="delivery.active ? '案件受注中はジャンプできません' : ''" @click="confirmMode = 'jump'">ジャンプする（200コイン）{{ delivery.active ? '（受注中は不可）' : '' }}</button>
         </div>
       </div>
       <div v-else-if="jump && confirmMode === 'jump'" class="confirm card">
@@ -267,7 +296,11 @@ onBeforeUnmount(() => {
             {{ jump.name }}
             <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
           </div>
-          <div class="jump-fee">ジャンプは200コインかかります（残高不足でもマイナスになります）。高速乗車中に下道へジャンプすると、そこで降りたことにして高速料金（乗車地点からの直線距離1kmあたり100コイン）を精算します。下道から高速へジャンプすると、そこから入場したことになります。</div>
+          <ul class="jump-fee">
+            <li>料金は200コイン（残高不足でもマイナスになる）</li>
+            <li>高速→下道: 降りたことにして高速料金を精算（直線1kmあたり100コイン）</li>
+            <li>下道→高速: そこから入場したことになる</li>
+          </ul>
         </div>
         <div class="row">
           <button class="btn" @click="confirmMode = null">戻る</button>
@@ -300,6 +333,14 @@ onBeforeUnmount(() => {
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
         </div>
       </div>
+      <div v-if="navDest && !jump && !jumpMiss" class="nav-dest card">
+        <div class="players-title">目的地{{ navDest.autopilot ? '（自動運転中）' : '' }}</div>
+        <div class="player-row">
+          <span class="player-name">{{ navDest.name }}</span>
+          <span class="sub">残り {{ distLabel(navDest.remaining) }}</span>
+          <button class="btn" @click="clearNavDest">目的地をクリア</button>
+        </div>
+      </div>
       <div v-if="players.length > 0 && !jump && !jumpMiss" class="players card">
         <div class="players-title">ほかのプレイヤー</div>
         <div v-if="playerError" class="auto-error">{{ playerError }}</div>
@@ -313,6 +354,7 @@ onBeforeUnmount(() => {
       <div class="legend">
         <span class="swatch yellow"></span>混雑
         <span class="swatch red"></span>渋滞
+        <span class="swatch route"></span>案内コース
         <template v-if="delivery.active || delivery.offer">
           <span class="pin pickup">集</span>集荷
           <span class="pin dropoff">配</span>配達
@@ -405,6 +447,7 @@ onBeforeUnmount(() => {
   font-weight: 800;
   margin-left: 8px;
 }
+.legend .route { background: #2f7bff; margin-left: 8px; }
 .legend .pin.pickup { background: #e07b1f; }
 .legend .pin.dropoff { background: #1f9d55; }
 .tools {
@@ -448,6 +491,11 @@ onBeforeUnmount(() => {
   color: var(--sub);
   font-size: 12px;
 }
+.confirm .btn:disabled {
+  opacity: 0.45;
+  filter: grayscale(0.8);
+  cursor: not-allowed;
+}
 .confirm .row {
   display: flex;
   flex-wrap: wrap;
@@ -480,7 +528,8 @@ onBeforeUnmount(() => {
 }
 .jump-fee {
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
+  padding-left: 28px;
   color: #ffd88a;
   background: rgba(255, 180, 60, 0.1);
   border: 1px solid rgba(255, 180, 60, 0.35);
@@ -489,6 +538,13 @@ onBeforeUnmount(() => {
   margin: 8px 0;
 }
 
+.nav-dest {
+  position: absolute;
+  left: 12px;
+  bottom: 84px;
+  min-width: 240px;
+  max-width: calc(100% - 24px);
+}
 .players {
   position: absolute;
   left: 12px;

@@ -67,6 +67,8 @@ export class Minimap {
       kind?: 'delivery' | 'taxi'
     } | null = null,
     eventPin: { x: number; z: number; radius: number } | null = null,
+    /** ナビ案内のコース（残りの点列 [x, z] の繰り返し） */
+    routePts: Float32Array | null = null,
   ): void {
     const dpr = Math.min(globalThis.devicePixelRatio ?? 1, 2)
     const cssW = canvas.clientWidth || 180
@@ -199,6 +201,27 @@ export class Minimap {
       ctx.strokeText(l.name, u, v)
       ctx.fillStyle = '#ffd88a'
       ctx.fillText(l.name, u, v)
+    }
+
+    // ---- ナビ案内のコース（青い線。範囲内だけ描く） ----
+    if (routePts && routePts.length >= 4) {
+      ctx.strokeStyle = 'rgba(47, 123, 255, 0.9)'
+      ctx.lineWidth = 4 * dpr
+      ctx.beginPath()
+      let started = false
+      for (let i = 0; i < routePts.length; i += 2) {
+        const u = toU(routePts[i], routePts[i + 1])
+        const v = toV(routePts[i], routePts[i + 1])
+        if (Math.hypot(u - half, v - half) > half + 20 * dpr) {
+          started = false
+          continue
+        }
+        if (!started) {
+          ctx.moveTo(u, v)
+          started = true
+        } else ctx.lineTo(u, v)
+      }
+      ctx.stroke()
     }
 
     // ---- 配達の集荷・配達地点（範囲の外は縁に寄せて方向だけ示す） ----

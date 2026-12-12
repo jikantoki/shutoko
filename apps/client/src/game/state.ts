@@ -121,6 +121,12 @@ export const hud = reactive({
   mapOpen: false,
   /** 自動運転中の表示（目的地までの距離など）。自動運転していないときは空 */
   autopilot: '',
+  /** ナビ案内の矢印（← → ↑ ↩）。案内していないときは空 */
+  navArrow: '',
+  /** ナビ案内の文言（例: 「300m先 右折」） */
+  navText: '',
+  /** ナビ案内の補足（曲がった先の道路名・残り距離など） */
+  navSub: '',
   /** 他プレイヤー視点中の表示（空なら通常視点） */
   spectate: '',
   /** 数秒だけ出すお知らせ（自動運転の開始・解除・到着など） */
@@ -146,6 +152,12 @@ export const ui = {
   jumpTo: null as ((t: JumpTarget) => void) | null,
   /** 候補の道路まで自動運転で行く。始められないときは理由を返す（始められたら null） */
   startAutopilot: null as ((t: JumpTarget) => string | null) | null,
+  /** 候補の道路までナビ案内する（手動運転）。始められないときは理由を返す（始められたら null） */
+  startNavigation: null as ((t: JumpTarget) => string | null) | null,
+  /** 設定中の目的地（地図画面の表示・クリア用）。なければ null */
+  navigationDest: null as (() => { name: string; remaining: number; autopilot: boolean } | null) | null,
+  /** 目的地・案内をクリアする */
+  clearNavigation: null as (() => void) | null,
   /** ほかのプレイヤーの一覧（地図の追従・視点の対象選び用） */
   otherPlayers: null as (() => { id: number; name: string; dist: number }[]) | null,
   /** 対象プレイヤーを自動追従する。始められないときは理由を返す */

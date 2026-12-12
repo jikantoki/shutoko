@@ -35,6 +35,8 @@ export interface MapLive {
   } | null
   /** サーバー抜き打ちイベントの地点（半径つき） */
   event?: { x: number; z: number; radius: number } | null
+  /** ナビ案内のコース（残りの点列 [x, z] の繰り返し）と目的地 */
+  route?: { pts: Float32Array; dest: { x: number; z: number } } | null
 }
 
 export interface MapView {
@@ -233,6 +235,34 @@ export class WorldMap {
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText('★', ex, ey)
+    }
+
+    // ナビ案内のコース（青い線＋目的地ピン）
+    if (live.route && live.route.pts.length >= 4) {
+      ctx.strokeStyle = 'rgba(47, 123, 255, 0.9)'
+      ctx.lineWidth = 4 * dpr
+      ctx.beginPath()
+      for (let i = 0; i < live.route.pts.length; i += 2) {
+        const x = toX(live.route.pts[i]), y = toY(live.route.pts[i + 1])
+        if (i === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+      const mx = toX(live.route.dest.x), my = toY(live.route.dest.z)
+      ctx.strokeStyle = '#ffffff'
+      ctx.fillStyle = '#2f7bff'
+      ctx.lineWidth = 2 * dpr
+      ctx.beginPath()
+      ctx.arc(mx, my - 16 * dpr, 8 * dpr, Math.PI * 0.15, Math.PI * 0.85, true)
+      ctx.lineTo(mx, my)
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      ctx.font = `bold ${10 * dpr}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('目', mx, my - 16 * dpr)
     }
 
     // ジャンプ先の候補（クリックした場所の近くの道路）

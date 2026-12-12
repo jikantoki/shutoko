@@ -135,6 +135,12 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   <DeliveryPanel />
   <!-- 自動運転中の表示と、開始・解除・到着のお知らせ（画面上部中央） -->
   <div v-if="hud.autopilot" class="autopilot" aria-live="polite">{{ hud.autopilot }}</div>
+  <!-- ナビ案内（次の曲がり角）。自動運転中の表示があるときはその下に出す -->
+  <div v-if="hud.navText" class="nav-guide" :class="{ below: !!hud.autopilot }" aria-live="polite">
+    <span class="nav-arrow">{{ hud.navArrow }}</span>
+    <span class="nav-main">{{ hud.navText }}</span>
+    <span v-if="hud.navSub" class="nav-sub">{{ hud.navSub }}</span>
+  </div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
   <!-- 高速道路への出入りなど、画面中央に大きく出すお知らせ -->
   <div v-if="hud.centerNotice" class="center-notice" aria-live="polite">
@@ -456,6 +462,43 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.nav-guide {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  background: rgba(8, 24, 56, 0.78);
+  border: 1px solid rgba(47, 123, 255, 0.65);
+  color: #dbe9ff;
+  padding: 7px 16px;
+  border-radius: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+}
+.nav-guide.below {
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+}
+.nav-arrow {
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1;
+  color: #6aa8ff;
+}
+.nav-main {
+  font-size: 18px;
+  font-weight: 800;
+}
+.nav-sub {
+  font-size: 13px;
+  color: #a9c4ee;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .spectate {
   position: absolute;
   top: calc(max(12px, env(safe-area-inset-top)) + 48px);
@@ -708,13 +751,60 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     padding: 5px 11px;
     max-width: calc(100vw - 400px);
   }
+  .nav-guide {
+    top: max(8px, env(safe-area-inset-top));
+    padding: 5px 11px;
+    gap: 7px;
+    max-width: calc(100vw - 400px);
+  }
+  .nav-guide.below { top: calc(max(8px, env(safe-area-inset-top)) + 42px); }
+  .nav-arrow { font-size: 20px; }
+  .nav-main { font-size: 14px; }
+  .nav-sub { font-size: 11.5px; }
   .notice {
     top: calc(max(8px, env(safe-area-inset-top)) + 42px);
     font-size: 13px;
     padding: 7px 12px;
     max-width: min(440px, calc(100vw - 380px));
   }
-  .spectate {
+  .nav-guide {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  background: rgba(8, 24, 56, 0.78);
+  border: 1px solid rgba(47, 123, 255, 0.65);
+  color: #dbe9ff;
+  padding: 7px 16px;
+  border-radius: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+}
+.nav-guide.below {
+  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+}
+.nav-arrow {
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1;
+  color: #6aa8ff;
+}
+.nav-main {
+  font-size: 18px;
+  font-weight: 800;
+}
+.nav-sub {
+  font-size: 13px;
+  color: #a9c4ee;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spectate {
     top: calc(max(8px, env(safe-area-inset-top)) + 42px);
     font-size: 12.5px;
     max-width: calc(100vw - 380px);

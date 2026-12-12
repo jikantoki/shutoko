@@ -57,7 +57,7 @@ import {
 import { pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
-import { EventBeacon } from './world/EventBeacon.ts'
+import { EventBeacon, PlaceBeacon } from './world/EventBeacon.ts'
 import {
   adjustCoins,
   baseCoinsFor,
@@ -98,7 +98,9 @@ import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
-import { Autopilot } from './autopilot.ts'
+import { Autopilot, type PlannedRoute } from './autopilot.ts'
+import { RouteTracker, maneuverLabel } from './navigation.ts'
+import { RouteCourse } from './world/RouteCourse.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
 import { BuildingSigns } from './world/BuildingSigns.ts'
@@ -363,6 +365,18 @@ export class Game {
   private input = new Input()
   /** 自動運転（地図で目的地を選んで開始。ブレーキで解除） */
   private autopilot: Autopilot | null = null
+  /** ナビ案内（目的地・経路の追跡・コース表示。手動案内と自動運転中の両方で使う） */
+  private nav: {
+    dest: JumpTarget
+    tracker: RouteTracker
+    /** 自動運転に紐づく案内か（ブレーキ解除で手動案内に切り替わる） */
+    autopilot: boolean
+    /** 経路から外れている時間と、最後に再検索した時刻 */
+    offTime: number
+    replannedAt: number
+  } | null = null
+  private routeCourse = new RouteCourse()
+  private navHudAt = 0
   /** 他プレイヤーへの自動追従（対象と、最後に経路を引いた目的地・時刻） */
   private follow: { id: number; name: string; destX: number; destZ: number; plannedAt: number; lastX: number; lastZ: number } | null = null
   /** 他プレイヤー視点（視点だけ移り、自分の車はその場に残る） */
@@ -429,6 +443,9 @@ export class Game {
   private minimap!: Minimap
   /** 抜き打ちイベントのピンクのビーコン（光の柱＋半径100mの円） */
   private eventBeacon = new EventBeacon()
+  /** 配達／タクシーの集荷・配送先ビーコン（完了判定の半径25mの円＋光の柱） */
+  private pickupBeacon = new PlaceBeacon(25, 150)
+  private dropoffBeacon = new PlaceBeacon(25, 150)
   private lastMinimap = 0
   /** 渋滞区間（サーバー／Worker から2秒ごとに届く） */
   private congestion: CongestionSegment[] = []
@@ -560,6 +577,9 @@ export class Game {
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     this.scene.add(this.eventBeacon.group)
+    this.scene.add(this.routeCourse.group)
+    this.scene.add(this.pickupBeacon.group)
+    this.scene.add(this.dropoffBeacon.group)
     ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     // 店・施設・看板・駐車場は初回表示に必須ではないので、アイドル時に読み始める
     // （道路・地形・建物の読み込みと帯域を取り合わない。都区内全域化でも初回を軽く保つ）
@@ -699,12 +719,25 @@ export class Game {
       event: serverEvent.current
         ? { x: serverEvent.current.x, z: serverEvent.current.z, radius: serverEvent.current.radius }
         : null,
+      route: this.nav
+        ? { pts: this.nav.tracker.remainingXz(), dest: { x: this.nav.dest.x, z: this.nav.dest.z } }
+        : null,
     })
     ui.findJump = (x, z) => this.findJump(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
+    ui.startNavigation = (t) => this.startNavigation(t)
+    ui.navigationDest = () =>
+      this.nav
+        ? {
+            name: this.nav.dest.name,
+            remaining: Math.max(0, this.nav.tracker.route.totalLength - this.nav.tracker.progress),
+            autopilot: this.nav.autopilot,
+          }
+        : null
+    ui.clearNavigation = () => this.clearNavigation('目的地をクリアしました（案内を終了します）')
     ui.otherPlayers = () =>
       this.remotes.list().map((r) => ({
         id: r.id,
@@ -1623,14 +1656,22 @@ export class Game {
     setHighwayTollEstimate(Math.hypot(p.x - this.highwayEntry.x, p.z - this.highwayEntry.z))
   }
 
-  /** 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない） */
-  private cancelAutopilot(reason: string): void {
+  /**
+   * 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない）。
+   * keepNav のときは目的地・案内を残して手動案内に切り替える（ブレーキ解除時）。
+   * それ以外（ジャンプ・道路に戻る・追従相手の切断）は案内も終了する。
+   */
+  private cancelAutopilot(reason: string, keepNav = false): void {
     const wasFollow = this.follow !== null
     this.follow = null
     if (!this.autopilot?.active && !wasFollow) return
     this.releaseSignalPriority()
     this.autopilot?.cancel()
     hud.autopilot = ''
+    if (this.nav?.autopilot) {
+      if (keepNav) this.nav.autopilot = false
+      else this.clearNavigation()
+    }
     this.showNotice(reason)
   }
 
@@ -1759,13 +1800,14 @@ export class Game {
   }
 
   /**
-   * 地図で選んだ場所まで自動運転で行く。始められないときは理由を返す。
-   * 経路は一方通行・方向規制を守る向きのあるエッジのグラフで探す（autopilot.ts）。
+   * 現在位置から目的地までの経路を、自動運転と同じルール
+   * （一方通行・方向規制・右左折禁止を守る向きのあるエッジのグラフ）で探す。
+   * 自動運転の開始とナビ案内の開始・再検索で共通に使う。
    */
-  private startAutopilot(t: JumpTarget, quiet = false): string | null {
-    if (this.bench) return 'ベンチマーク実行中です'
-    if (!this.autopilot) return '自動運転の準備ができていません'
-    if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
+  private planRoute(
+    t: JumpTarget,
+  ): { ok: true; route: PlannedRoute; lanePos: number } | { ok: false; reason: string } {
+    if (!this.autopilot) return { ok: false, reason: '経路探索の準備ができていません' }
     // 今いる向きのあるエッジ（対面通行を逆向きに走っているときは逆向きのエッジ）
     let start: { edge: Edge; s: number; lanePos: number } | null = null
     const hit = this.player.hit
@@ -1777,7 +1819,7 @@ export class Game {
         const r = this.net.allEdges[hit.edge.reverseId]
         start = { edge: r, s: r.length - hit.s, lanePos: RoadNetwork.lanePosOf(r, -hit.lateral) }
       } else {
-        return '一方通行を逆向きに走っているため、自動運転を開始できません'
+        return { ok: false, reason: '一方通行を逆向きに走っているため、経路を引けません' }
       }
     } else {
       // 道路の外にいるときは、近くの道路で向きの合うものから始める
@@ -1794,12 +1836,120 @@ export class Game {
           }
         }
       }
-      if (!start) return '道路の上（またはすぐ近く）から自動運転を開始してください'
+      if (!start) return { ok: false, reason: '道路の上（またはすぐ近く）から案内を開始してください' }
     }
     const plan = this.autopilot.plan(start, t, this.clock.hour)
+    if (!plan.ok) return { ok: false, reason: plan.reason }
+    return { ok: true, route: plan.route, lanePos: start.lanePos }
+  }
+
+  /** ナビ案内を始める（コース表示と次の曲がり角の案内。autopilot は自動運転に紐づくか） */
+  private setNavigation(dest: JumpTarget, route: PlannedRoute, autopilot: boolean): void {
+    const tracker = new RouteTracker(this.net, route)
+    this.nav = { dest, tracker, autopilot, offTime: 0, replannedAt: this.time }
+    this.routeCourse.setRoute(tracker.points)
+    this.navHudAt = 0
+  }
+
+  /** 目的地・案内をクリアする */
+  private clearNavigation(reason = ''): void {
+    if (!this.nav) return
+    this.nav = null
+    this.routeCourse.clear()
+    hud.navArrow = ''
+    hud.navText = ''
+    hud.navSub = ''
+    if (reason) this.showNotice(reason)
+  }
+
+  /**
+   * 地図で選んだ場所までナビ案内する（手動運転）。
+   * 始められないときは理由を返す。自動運転中だった場合は自動運転を解除して
+   * 手動案内に切り替える。
+   */
+  private startNavigation(t: JumpTarget): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
+    if (this.player.speed < -0.5) return '後退中は案内を開始できません。一度止まってください'
+    const plan = this.planRoute(t)
     if (!plan.ok) return plan.reason
-    this.autopilot.start(plan.route, start.lanePos)
+    if (this.autopilot?.active || this.follow) {
+      this.follow = null
+      this.releaseSignalPriority()
+      this.autopilot?.cancel()
+      hud.autopilot = ''
+    }
+    this.setNavigation(t, plan.route, false)
+    const km = plan.route.totalLength / 1000
+    this.showNotice(
+      `案内を開始しました（${t.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}・地図から目的地をクリアできます）`,
+    )
+    return null
+  }
+
+  /**
+   * ナビ案内の進捗・次の曲がり角表示・コース表示を更新する（毎フレーム）。
+   * 経路から大きく外れたまま3秒たったら、現在位置から目的地まで再検索する
+   * （自動運転中は自動運転側が経路を守るので再検索しない）。
+   * 目的地に着いたら案内を終了する（自動運転中は到着表示を自動運転側に任せる）。
+   */
+  private updateNavigation(dt: number): void {
+    if (!this.nav) return
+    const p = this.player.position
+    const upd = this.nav.tracker.update(p.x, p.z)
+    this.routeCourse.update(upd.progress)
+    if (upd.arrived && !this.autopilot?.active) {
+      this.clearNavigation(`目的地（${this.nav.dest.name}）に到着しました。案内を終了します`)
+      return
+    }
+    // 経路から外れたら再検索（手動案内のみ。失敗したら少し待って再試行する）
+    if (!this.nav.autopilot && upd.offDist > 35 && !upd.arrived) {
+      this.nav.offTime += dt
+      if (this.nav.offTime > 3 && this.time - this.nav.replannedAt > 5) {
+        this.nav.replannedAt = this.time
+        const plan = this.planRoute(this.nav.dest)
+        if (plan.ok) {
+          const dest = this.nav.dest
+          this.setNavigation(dest, plan.route, false)
+          this.showNotice('経路から外れたため、案内を引き直しました')
+          return
+        }
+      }
+    } else {
+      this.nav.offTime = 0
+    }
+    // HUD の案内表示は4回/秒だけ写す
+    if (this.time - this.navHudAt < 0.25) return
+    this.navHudAt = this.time
+    const remain =
+      upd.remaining < 1000 ? `${Math.round(upd.remaining)}m` : `${(upd.remaining / 1000).toFixed(1)}km`
+    if (upd.next) {
+      const label = maneuverLabel(upd.next)
+      hud.navArrow = label.arrow
+      hud.navText = label.text
+      hud.navSub = [upd.next.roadName ? `${upd.next.roadName}へ` : '', `残り ${remain}`]
+        .filter(Boolean)
+        .join(' ・ ')
+    } else {
+      hud.navArrow = '↑'
+      hud.navText = `目的地まで ${remain}`
+      hud.navSub = this.nav.dest.name
+    }
+    if (upd.offDist > 35 && !this.nav.autopilot) hud.navSub = '経路から外れています'
+  }
+
+  /**
+   * 地図で選んだ場所まで自動運転で行く。始められないときは理由を返す。
+   * 自動運転中も同じ経路でコースと次の曲がり角を表示する。
+   */
+  private startAutopilot(t: JumpTarget, quiet = false): string | null {
+    if (this.bench) return 'ベンチマーク実行中です'
+    if (!this.autopilot) return '自動運転の準備ができていません'
+    if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
+    const plan = this.planRoute(t)
+    if (!plan.ok) return plan.reason
+    this.autopilot.start(plan.route, plan.lanePos)
     this.autoBrakeHold = false
+    this.setNavigation(t, plan.route, true)
     const km = plan.route.totalLength / 1000
     if (!quiet) {
       this.showNotice(
@@ -2470,7 +2620,7 @@ export class Game {
     if (this.autopilot?.active) {
       if (userInput.brake > 0.05) {
         if (this.bench) this.cancelBenchmark()
-        else this.cancelAutopilot(this.follow ? '追従を解除しました（ブレーキ操作）' : '自動運転を解除しました（ブレーキ操作）')
+        else this.cancelAutopilot(this.follow ? '追従を解除しました（ブレーキ操作）' : '自動運転を解除しました（ブレーキ操作）・案内は続けます', !this.follow)
       } else {
         // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）。
         // ベンチマーク中は無視オプションなし固定（信号優先要求も出さない）
@@ -2512,6 +2662,9 @@ export class Game {
           this.autoBrakeHold = true
         } else {
           hud.autopilot = ''
+          // 到着したら案内も終了。経路から外れて解除されたら手動案内に切り替えて再検索に任せる
+          if (res.status === 'arrived') this.clearNavigation()
+          else if (this.nav?.autopilot) this.nav.autopilot = false
           this.showNotice(res.reason)
           this.autoBrakeHold = true
         }
@@ -2788,7 +2941,7 @@ export class Game {
     if (serverEvent.current) {
       serverEvent.remainSec = Math.max(0, serverEvent.remainSec - dt)
       serverEvent.distM = Math.hypot(serverEvent.current.x - p.x, serverEvent.current.z - p.z)
-      this.eventBeacon.show(
+      this.eventBeacon.showEvent(
         serverEvent.current.x,
         serverEvent.current.y,
         serverEvent.current.z,
@@ -2797,6 +2950,23 @@ export class Game {
       this.eventBeacon.update(this.time)
     } else {
       this.eventBeacon.hide()
+    }
+    this.updateNavigation(dt)
+    // 配達／タクシーの集荷・配送先ビーコン（地図ピンの色に合わせ、向かっている方を目立たせる。
+    // 提示中は両方とも控えめに出して、受注判断の目安にする）
+    {
+      const job = delivery.active ?? delivery.offer
+      if (job) {
+        const phase = delivery.active ? delivery.active.phase : null
+        const pickupColor = job.kind === 'taxi' ? 0xb8860b : 0xe07b1f
+        this.pickupBeacon.show(job.pickup.x, job.pickup.y, job.pickup.z, pickupColor, phase === 'pickup' ? 1 : phase === 'dropoff' ? 0.22 : 0.4)
+        this.dropoffBeacon.show(job.dropoff.x, job.dropoff.y, job.dropoff.z, 0x1f9d55, phase === 'dropoff' ? 1 : phase === 'pickup' ? 0.22 : 0.4)
+        this.pickupBeacon.update(this.time)
+        this.dropoffBeacon.update(this.time)
+      } else {
+        this.pickupBeacon.hide()
+        this.dropoffBeacon.hide()
+      }
     }
     this.updateHighway()
     this.junctions.update(this.camera)
@@ -2826,6 +2996,7 @@ export class Game {
         serverEvent.current
           ? { x: serverEvent.current.x, z: serverEvent.current.z, radius: serverEvent.current.radius }
           : null,
+        this.nav ? this.nav.tracker.remainingXz() : null,
       )
     }
 
@@ -3021,6 +3192,9 @@ export class Game {
     ui.findJump = null
     ui.jumpTo = null
     ui.startAutopilot = null
+    ui.startNavigation = null
+    ui.navigationDest = null
+    ui.clearNavigation = null
     ui.otherPlayers = null
     ui.followPlayer = null
     ui.spectatePlayer = null
@@ -3035,6 +3209,9 @@ export class Game {
     benchmark.finished = false
     hud.mapOpen = false
     hud.autopilot = ''
+    hud.navArrow = ''
+    hud.navText = ''
+    hud.navSub = ''
     hud.notice = ''
     this.conn?.close()
     this.weatherFx.dispose()
