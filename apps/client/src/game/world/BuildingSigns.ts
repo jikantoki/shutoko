@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir } from './frontFilter.ts'
 
 /** [x, z, 外向きx, 外向きz, 看板の幅, 看板中心の高さ（地面から）, 用途クラス, 名前] */
 type SignData = [number, number, number, number, number, number, number, string]
@@ -103,7 +103,7 @@ export class BuildingSigns {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
         // 生成・保持は全方向、描画だけ前方に絞る（振り向きで作り直さない）
-        t.group.visible = inFront(t.cx, t.cz, x, z, front, 250)
+        t.group.visible = inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
         for (const chunk of t.chunks) {
           if (!chunk.mesh && budget > 0) {
             this.buildChunk(t, chunk)

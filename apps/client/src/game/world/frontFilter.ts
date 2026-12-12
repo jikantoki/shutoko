@@ -26,3 +26,49 @@ export function inFront(
   // cos が -0.5 より大きい = 前方±120度以内
   return (dx * front.x + dz * front.z) / d > -0.5
 }
+
+/**
+ * タイル（中心 cx,cz・一辺 2*half の正方形）向けの前方判定。
+ *
+ * 中心だけで判定すると、1kmタイルの道路のようにタイルが大きい場合、
+ * 自分が乗っているタイルでも中心が450m以上離れて後方・側方にあると
+ * タイルごと消えてしまい、足元と目の前の路面が急に見えなくなる
+ * （春日通り沿いで実際に発生）。矩形の最も近い点と四隅で判定し、
+ * タイルの一部でも近く・前方にあれば描く。
+ */
+export function inFrontRect(
+  cx: number,
+  cz: number,
+  half: number,
+  x: number,
+  z: number,
+  front: FrontDir | null | undefined,
+  nearAll = 180,
+): boolean {
+  if (!front) return true
+  // 矩形への最短距離（中に入っていれば0）。近くにあれば全方向出す
+  const qx = Math.max(cx - half, Math.min(cx + half, x))
+  const qz = Math.max(cz - half, Math.min(cz + half, z))
+  if (Math.hypot(qx - x, qz - z) < nearAll) return true
+  // 角度の範囲は四隅で決まる。どれか1つでも前方±120度以内なら描く
+  for (const [px, pz] of [
+    [cx - half, cz - half],
+    [cx + half, cz - half],
+    [cx - half, cz + half],
+    [cx + half, cz + half],
+    [qx, qz],
+  ] as const) {
+    const dx = px - x
+    const dz = pz - z
+    const d = Math.hypot(dx, dz)
+    if (d > 0 && (dx * front.x + dz * front.z) / d > -0.5) return true
+  }
+  return false
+}
+
+/** 点からタイル矩形（中心 cx,cz・一辺 2*half）までの最短距離。中なら0 */
+export function rectDistance(cx: number, cz: number, half: number, x: number, z: number): number {
+  const dx = Math.max(Math.abs(x - cx) - half, 0)
+  const dz = Math.max(Math.abs(z - cz) - half, 0)
+  return Math.hypot(dx, dz)
+}

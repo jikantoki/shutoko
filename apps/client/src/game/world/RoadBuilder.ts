@@ -22,7 +22,7 @@ import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
   asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -487,10 +487,15 @@ export class RoadBuilder {
     this.parts.clear()
     this.sink = null
     this.buildingKey = key
-    for (const e of this.tileEdges.get(key) ?? []) this.buildEdge(e)
-    this.buildJunctions(this.tileJunctions.get(key) ?? [])
-    this.buildingKey = null
-    this.sink = null
+    try {
+      for (const e of this.tileEdges.get(key) ?? []) this.buildEdge(e)
+      this.buildJunctions(this.tileJunctions.get(key) ?? [])
+    } finally {
+      // 生成中に例外が出ても buildingKey を残さない。残ると以後のタイルの
+      // パーツが全部 sink へ捨てられ、道路が二度と出なくなる
+      this.buildingKey = null
+      this.sink = null
+    }
     const p = this.parts.get(key)
     this.parts.clear()
     if (!p) {
@@ -810,9 +815,12 @@ export class RoadBuilder {
     for (const t of this.tiles) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       // 影を落とす範囲（高・最高で最大400m）は前方判定から外す
-      t.group.visible = d < r && inFront(t.cx, t.cz, x, z, front, 450)
+      t.group.visible = d < r && inFrontRect(t.cx, t.cz, ROAD_TILE / 2, x, z, front, 450)
       if (!t.group.visible) continue
-      const lod = d > FAR_R ? 2 : d > detailR ? 1 : 0
+      // LODはタイル中心ではなく矩形までの距離で決める。中心基準だと、
+      // 隣のタイルの路面が目の前にあっても中心が遠いだけで細部・標示が消える
+      const rd = rectDistance(t.cx, t.cz, ROAD_TILE / 2, x, z)
+      const lod = rd > FAR_R ? 2 : rd > detailR ? 1 : 0
       if (lod === t.lod) continue
       t.lod = lod
       for (const c of t.group.children) {

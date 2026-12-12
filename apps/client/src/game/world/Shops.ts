@@ -40,7 +40,7 @@ import {
   type ShopChain,
 } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir } from './frontFilter.ts'
 
 interface Shop {
   x: number
@@ -555,7 +555,7 @@ export class Shops {
       const d = Math.hypot(t.cx - x, t.cz - z)
       // 前方判定は描画スキップだけ。名前プレートの生成・保持は全方向で行い、
       // 振り向くたびに作り直さない（破棄は nameView+300m のヒステリシス付き）
-      t.group.visible = d < radius + TILE * 0.71 && inFront(t.cx, t.cz, x, z, front, 250)
+      t.group.visible = d < radius + TILE * 0.71 && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
       const near = d - TILE * 0.71
       if (d < radius + TILE * 0.71) {
         // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）

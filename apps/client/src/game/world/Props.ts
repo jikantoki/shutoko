@@ -22,7 +22,7 @@ import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
 
 export interface PropsOptions {
@@ -838,7 +838,7 @@ export class Props {
   private applyVisibility(tile: Tile, x: number, z: number, r: number): void {
     if (!tile.group) return
     const d = Math.hypot(tile.cx - x, tile.cz - z)
-    tile.group.visible = d < r + TILE * 0.71 && inFront(tile.cx, tile.cz, x, z, this.front, 250)
+    tile.group.visible = d < r + TILE * 0.71 && inFrontRect(tile.cx, tile.cz, TILE / 2, x, z, this.front, 250)
     if (!tile.group.visible) return
     const near = d - TILE * 0.71
     for (const child of tile.group.children) {

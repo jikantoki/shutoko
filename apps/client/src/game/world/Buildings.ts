@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
 import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir } from './frontFilter.ts'
 
 export interface TileInfo {
   x: number
@@ -219,7 +219,7 @@ export class Buildings {
     for (const tile of this.loaded.values()) {
       this.applyRooftopVisibility(tile)
       // 前方優先（低画質）は描画スキップだけ。タイル自体はメモリに保持する
-      const visible = inFront(tile.cx, tile.cz, x, z, this.front, lod2Radius > 0 ? 450 : 300)
+      const visible = inFrontRect(tile.cx, tile.cz, this.tileSize / 2, x, z, this.front, lod2Radius > 0 ? 450 : 300)
       tile.mesh.visible = visible
       if (tile.beacons) tile.beacons.visible = visible
       if (!visible) for (const prop of tile.props) prop.visible = false
@@ -319,7 +319,7 @@ export class Buildings {
     }
     this.loaded.set(r.key, tile)
     this.applyRooftopVisibility(tile)
-    if (this.hasView && !inFront(tile.cx, tile.cz, this.viewX, this.viewZ, this.front, 300)) {
+    if (this.hasView && !inFrontRect(tile.cx, tile.cz, this.tileSize / 2, this.viewX, this.viewZ, this.front, 300)) {
       tile.mesh.visible = false
       if (tile.beacons) tile.beacons.visible = false
       for (const prop of tile.props) prop.visible = false

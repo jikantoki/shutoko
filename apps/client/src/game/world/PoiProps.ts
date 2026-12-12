@@ -15,7 +15,7 @@ import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir } from './frontFilter.ts'
 
 const TILE = 500
 const VIEW_DIST = 700
@@ -123,7 +123,7 @@ export class PoiProps {
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
-        t.group.visible = inFront(t.cx, t.cz, x, z, front, 250)
+        t.group.visible = inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
