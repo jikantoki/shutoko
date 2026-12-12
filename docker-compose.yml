@@ -9,6 +9,9 @@ services:
     environment:
       # アカウントAPI（PHP）への中継先。ブラウザは同一オリジンの /account-api を叩く
       ACCOUNT_API_URL: "http://account:80"
+      # アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。
+      # account サービスと同じ値を .env に設定する。未設定だと付与できない）
+      ACCOUNT_INTERNAL_KEY: "${ACCOUNT_INTERNAL_KEY:-}"
       # MOB の台数（増やすほど渋滞しやすい）
       TRAFFIC_COUNT: "4500"
       GROUND_TRAFFIC: "9500"

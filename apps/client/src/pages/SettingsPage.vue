@@ -36,7 +36,7 @@ const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' }
 
     <main>
       <h1>設定</h1>
-      <p class="lead">ここで決めた内容はこの端末に保存され、次に走るときに使われます。</p>
+      <p class="lead">名前・ナンバー・車種などはアカウントに保存され、別の端末でも使えます。画質・音量など端末固有の設定はこの端末に保存されます。</p>
       <div v-if="hud.violations > 0 || hud.accidents > 0" class="lead small">今回の走行の違反：{{ hud.violations }} 件・交通事故：{{ hud.accidents }} 件</div>
       <p class="lead small"><RouterLink to="/account">オンラインアカウント（ログインしてデータを同期）</RouterLink></p>
       <p class="lead small"><RouterLink to="/profile">運転免許証風のプロフィールカードを見る</RouterLink></p>

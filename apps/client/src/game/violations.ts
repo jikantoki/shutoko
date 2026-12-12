@@ -1,7 +1,8 @@
 /**
- * 違反履歴（端末に保存。再読み込みしても消えない）。
+ * 違反履歴（サーバーDBが正。ここは表示用キャッシュで localStorage には保存しない）。
  * 種類ごとの累計（ランキング用）と、直近の履歴（日時・場所）を持つ。
  * 車どうしの衝突（交通事故）も同じ履歴に入れ、accident で見分ける（ランキングも事故は事故の種類ごとに並ぶ）。
+ * 記録は account.ts が登録する送信フックでサーバーへ1件ずつ送る（追加のみ・削除不可）。
  */
 import { reactive } from 'vue'
 
@@ -22,26 +23,15 @@ interface ViolationStore {
   accidentKinds: string[]
 }
 
-const KEY = 'shutoko.violations.v1'
 const HISTORY_MAX = 500
 
-function load(): ViolationStore {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
-    if (saved && typeof saved === 'object') {
-      return {
-        counts: saved.counts && typeof saved.counts === 'object' ? saved.counts : {},
-        history: Array.isArray(saved.history) ? saved.history.slice(0, HISTORY_MAX) : [],
-        accidentKinds: Array.isArray(saved.accidentKinds) ? saved.accidentKinds : [],
-      }
-    }
-  } catch {
-    // 壊れた保存は無視
-  }
-  return { counts: {}, history: [], accidentKinds: [] }
-}
+export const violationStore = reactive<ViolationStore>({ counts: {}, history: [], accidentKinds: [] })
 
-export const violationStore = reactive<ViolationStore>(load())
+/** サーバーへの記録フック（account.ts が登録する。循環importを避けるため） */
+let recorder: ((kind: string, road: string, accident: boolean) => void) | null = null
+export function setViolationRecorder(fn: typeof recorder): void {
+  recorder = fn
+}
 
 /** チャット風表示の1行（違反・事故やコイン消費のときに左下へ出し、30秒で消える） */
 export interface ViolationFeedEntry {
@@ -89,20 +79,12 @@ export function pushFeedChat(name: string, text: string): void {
   }, FEED_MS)
 }
 
-function save(): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(violationStore))
-  } catch {
-    // 保存できなくても遊べるようにする
-  }
-}
-
 /** 違反を1件記録する */
 export function recordViolation(kind: string, road = ''): void {
   violationStore.counts[kind] = (violationStore.counts[kind] ?? 0) + 1
   violationStore.history.unshift({ kind, at: Date.now(), road })
   trim()
-  save()
+  recorder?.(kind, road, false)
   pushFeed(kind, road, false)
 }
 
@@ -112,7 +94,7 @@ export function recordAccident(kind: string, road = ''): void {
   if (!violationStore.accidentKinds.includes(kind)) violationStore.accidentKinds.push(kind)
   violationStore.history.unshift({ kind, at: Date.now(), road, accident: true })
   trim()
-  save()
+  recorder?.(kind, road, true)
   pushFeed(kind, road, true)
 }
 
@@ -120,14 +102,6 @@ function trim(): void {
   if (violationStore.history.length > HISTORY_MAX) {
     violationStore.history.length = HISTORY_MAX
   }
-}
-
-/** 履歴をすべて消す */
-export function clearViolations(): void {
-  violationStore.counts = {}
-  violationStore.history = []
-  violationStore.accidentKinds = []
-  save()
 }
 
 /** 違反の累計（事故は含まない） */

@@ -15,7 +15,8 @@ import {
   type WheelMaterial,
 } from '@shutoko/shared'
 import { PLAYER_CARS, REAR_DRUM_MODELS } from '../game/vehicles/CarFactory.ts'
-import { CAR_PRICE, delivery, trySpendCoins } from '../game/delivery.ts'
+import { CAR_PRICE, delivery } from '../game/delivery.ts'
+import { purchaseCarServer } from '../game/account.ts'
 import type { CarModel } from '@shutoko/shared'
 import CarPreview from './CarPreview.vue'
 
@@ -56,16 +57,25 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 const previewModel = ref<CarModel>(settings.carModel)
 const previewOwned = computed(() => settings.ownedCars.includes(previewModel.value))
 const buyMessage = ref('')
-function buyCar() {
+const buying = ref(false)
+async function buyCar() {
   buyMessage.value = ''
-  if (previewOwned.value) return
-  if (!trySpendCoins(CAR_PRICE)) {
+  if (previewOwned.value || buying.value) return
+  if (delivery.coins < CAR_PRICE) {
     buyMessage.value = `コインが足りません（${CAR_PRICE.toLocaleString()}コイン必要・残高 ${delivery.coins.toLocaleString()} コイン）。配達やタクシー仕事で稼ぎましょう。`
     return
   }
-  settings.ownedCars = [...settings.ownedCars, previewModel.value]
-  settings.carModel = previewModel.value
-  buyMessage.value = `${PLAYER_CARS[previewModel.value].label}を購入しました（-${CAR_PRICE.toLocaleString()}コイン・残高 ${delivery.coins.toLocaleString()} コイン）`
+  buying.value = true
+  try {
+    // 購入はサーバー側で残高・所有を判定して確定する
+    await purchaseCarServer(previewModel.value)
+    settings.carModel = previewModel.value
+    buyMessage.value = `${PLAYER_CARS[previewModel.value].label}を購入しました（-${CAR_PRICE.toLocaleString()}コイン・残高 ${delivery.coins.toLocaleString()} コイン）`
+  } catch (e) {
+    buyMessage.value = e instanceof Error ? e.message : '購入に失敗しました'
+  } finally {
+    buying.value = false
+  }
 }
 const preview = ref<HTMLCanvasElement>()
 
@@ -263,7 +273,7 @@ function save() {
       <button class="btn" @click="emit('close')">閉じる</button>
       <button class="btn primary" @click="save">反映する</button>
     </div>
-    <div v-else class="note">入力した内容はこの端末に保存され、次に走るときに使われます。</div>
+    <div v-else class="note">入力した内容はアカウントに自動保存され、次に走るときに使われます。</div>
   </div>
 </template>
 

@@ -31,7 +31,9 @@
  *   受注できず、基本報酬が配達の3倍（ボーナス・自動運転70%も同じ計算）
  * - クエスト: 配達とタクシーの成功を合算して5回成功するごとに5000コイン追加付与する。
  *   進捗（0〜4）は保存し、画面に「あと何回か」を表示する
- * - コイン残高と配達履歴は端末に保存する
+ * - コイン残高・完了数・クエスト進捗・配達履歴はサーバー（DB）が正で、
+ *   ここは表示用のキャッシュ。localStorage には保存しない
+ *   （書き換えても実績を偽装できないように。増減は account.ts の取引APIを通す）
  */
 import { reactive } from 'vue'
 
@@ -108,18 +110,8 @@ export interface DeliveryHistoryEntry extends DeliveryResult {
   dropoffName: string
 }
 
-interface DeliveryStore {
-  coins: number
-  completed: number
-  /** クエスト進捗（配達＋タクシー合算の成功回数 mod 5） */
-  questProgress: number
-  totalEarned: number
-  history: DeliveryHistoryEntry[]
-}
-
-const KEY = 'shutoko.delivery.v1'
 const HISTORY_MAX = 100
-/** 新規アカウント（保存がない場合）の初期コイン */
+/** 新規アカウントの初期コイン（サーバー側 player_state の初期値と同じ） */
 export const INITIAL_COINS = 1000
 /** 高速料金: 入った地点から降りた地点までの直線距離 1km あたりのコイン */
 export const HIGHWAY_TOLL_PER_KM = 100
@@ -148,37 +140,14 @@ export const LEGAL_BONUS_STEP_PERCENT = 5
 /** タイムアタックモードのボーナス上限（率。2 = +200%） */
 export const TIME_BONUS_MAX_RATE = 2
 
-function load(): DeliveryStore {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
-    if (saved && typeof saved === 'object') {
-      return {
-        coins: Number.isFinite(saved.coins) ? Math.floor(saved.coins) : 0,
-        completed: Number.isFinite(saved.completed) ? Math.max(0, Math.floor(saved.completed)) : 0,
-        // 進捗が保存されていない既存プレイヤーは、完了件数から進捗を引き継ぐ（遡って付与はしない）
-        questProgress: Number.isFinite(saved.questProgress)
-          ? Math.max(0, Math.min(QUEST_GOAL - 1, Math.floor(saved.questProgress)))
-          : (Number.isFinite(saved.completed) ? Math.max(0, Math.floor(saved.completed)) : 0) % QUEST_GOAL,
-        totalEarned: Number.isFinite(saved.totalEarned) ? Math.max(0, Math.floor(saved.totalEarned)) : 0,
-        history: Array.isArray(saved.history) ? saved.history.slice(0, HISTORY_MAX) : [],
-      }
-    }
-  } catch {
-    // 壊れた保存は無視
-  }
-  return { coins: INITIAL_COINS, completed: 0, questProgress: 0, totalEarned: 0, history: [] }
-}
-
-const store = load()
-
 /** 画面（Vue）とゲーム本体で共有する配達の状態 */
 export const delivery = reactive({
-  coins: store.coins,
-  completed: store.completed,
+  coins: INITIAL_COINS,
+  completed: 0,
   /** クエスト進捗（0〜4。5回成功で5000コイン追加付与） */
-  questProgress: store.questProgress,
-  totalEarned: store.totalEarned,
-  history: store.history as DeliveryHistoryEntry[],
+  questProgress: 0,
+  totalEarned: 0,
+  history: [] as DeliveryHistoryEntry[],
   /** 提示中の依頼（受注・見送り・期限切れで消える） */
   offer: null as DeliveryOffer | null,
   /** 依頼が消えるまでの残り（秒） */
@@ -197,34 +166,27 @@ export const delivery = reactive({
   highwayTollKm: 0,
 })
 
-function save(): void {
-  try {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify({
-        coins: delivery.coins,
-        completed: delivery.completed,
-        questProgress: delivery.questProgress,
-        totalEarned: delivery.totalEarned,
-        history: delivery.history,
-      }),
-    )
-  } catch {
-    // 保存できなくても遊べるようにする
-  }
-}
-
-/** 完了した仕事（配達／タクシー）を記録してコインを加算する。5回成功ごとにクエストの5000コインも付ける */
-export function recordDelivery(result: DeliveryResult, pickupName: string, dropoffName: string): void {
-  delivery.questProgress++
-  result.questBonusCoins = delivery.questProgress >= QUEST_GOAL ? QUEST_BONUS : 0
-  if (result.questBonusCoins > 0) delivery.questProgress = 0
-  delivery.coins += result.totalCoins + result.questBonusCoins
-  delivery.completed++
+/**
+ * サーバーが確定した仕事の結果を画面へ反映する（報酬・クエスト・残高は
+ * サーバー計算の絶対値。クライアントでは計算しない）。
+ */
+export function recordDelivery(
+  result: DeliveryResult,
+  pickupName: string,
+  dropoffName: string,
+  server: { coins: number; questProgress: number; completed: number },
+): void {
+  delivery.coins = server.coins
+  delivery.questProgress = server.questProgress
+  delivery.completed = server.completed
   delivery.totalEarned += result.totalCoins + result.questBonusCoins
   delivery.history.unshift({ ...result, at: Date.now(), pickupName, dropoffName })
   if (delivery.history.length > HISTORY_MAX) delivery.history.length = HISTORY_MAX
-  save()
+}
+
+/** サーバーが返した絶対残高で上書きする（取引APIの応答） */
+export function setCoins(balance: number): void {
+  if (Number.isFinite(balance)) delivery.coins = Math.floor(balance)
 }
 
 /**
@@ -259,13 +221,12 @@ export function setHighwayTollEstimate(straightM: number | null): void {
   delivery.highwayTollKm = Math.round(straightM / 100) / 10
 }
 
-/** コインを加算して保存する（運転で溜まる分など）。累計獲得にも数える。加算した数を返す */
+/** コインを楽観的に加算する（運転コイン等。直後にサーバーの絶対残高で上書きされる） */
 export function earnCoins(amount: number): number {
   const n = Math.max(0, Math.round(amount))
   if (n <= 0) return 0
   delivery.coins += n
   delivery.totalEarned += n
-  save()
   return n
 }
 
@@ -274,7 +235,6 @@ export function chargeCoins(amount: number): number {
   const n = Math.max(0, Math.round(amount))
   if (n <= 0) return 0
   delivery.coins -= n
-  save()
   return n
 }
 
@@ -283,16 +243,14 @@ export function trySpendCoins(amount: number): boolean {
   const n = Math.max(0, Math.round(amount))
   if (delivery.coins < n) return false
   delivery.coins -= n
-  save()
   return true
 }
 
-/** 管理画面からのコイン増減を残高に反映して保存する。反映後の残高を返す */
+/** 管理画面・イベントのコイン増減（サーバーで確定済み）を残高に反映する。反映後の残高を返す */
 export function adjustCoins(delta: number): number {
   const n = Math.round(delta)
   if (!Number.isFinite(n) || n === 0) return delivery.coins
   delivery.coins += n
-  save()
   return delivery.coins
 }
 

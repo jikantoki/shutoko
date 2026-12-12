@@ -18,8 +18,18 @@ declare(strict_types=1);
  *   POST /auth/password/reset   {userId, mailAddress, code, newPassword}
  *   POST /auth/logout     Authorization: Bearer <token>
  *   GET  /me              Authorization: Bearer <token>
- *   GET  /me/state        同期スナップショットの取得
- *   PUT  /me/state        {state, version} 同期スナップショットの保存
+ *   GET  /me/state        サーバー側を正とする現在状態（設定・実績・進捗）
+ *   PUT  /me/state        旧形式。設定だけ取り込み、実績は無視する
+ *   PUT  /me/settings     {settings} 設定（名前・ナンバー・車・装備等）だけ更新
+ *   POST /me/coins/charge {kind, distanceM?, idempotencyKey} 料金（額はサーバー決定）
+ *   POST /me/coins/driving {idempotencyKey} 運転コイン（1分に1回まで）
+ *   POST /me/cars/purchase {model} 車両購入（残高・所有はサーバー判定）
+ *   POST /me/violations   {kind, place, accident} 違反・事故の記録（追加のみ）
+ *   POST /me/progress     {odometerKm, fuel, position} 走行距離・燃料・位置
+ *   POST /me/jobs/offer   依頼の登録（基本報酬はサーバー計算）
+ *   POST /me/jobs/{id}/accept|pickup|complete|cancel  受注・集荷・完了・取消
+ *   POST /internal/coins/adjust {userId, delta, reason, idempotencyKey}
+ *                         ゲームサーバー専用（X-Internal-Key 必須）
  *   GET  /users/{userId}  公開プロフィール（ログイン不要。無効・不存在は 404）
  *   GET  /admin/users     有効アカウント一覧（role=admin のみ。?includeDisabled=1 で無効も）
  *   POST /admin/users/{userId}/status  {disabled} 無効化・有効化（role=admin のみ）
@@ -35,6 +45,7 @@ if (is_file($autoload)) {
     // composer install 前でも動くよう、src/ を直接読む
     require dirname(__DIR__) . '/src/Database.php';
     require dirname(__DIR__) . '/src/Mailer.php';
+    require dirname(__DIR__) . '/src/EconomyTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
 }
 
@@ -47,7 +58,7 @@ use Shutoko\Account\Database;
 // ACCOUNT_CORS_ORIGIN（既定 *）でよい。絞りたい場合は環境変数で指定する。
 $origin = getenv('ACCOUNT_CORS_ORIGIN') ?: '*';
 header('Access-Control-Allow-Origin: ' . $origin);
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Internal-Key');
 header('Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS');
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
@@ -76,7 +87,17 @@ function jsonBody(): array
 
 function bearerToken(): string
 {
-    $header = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    // Apache の設定によっては Authorization が $_SERVER に入らないため、
+    // REDIRECT_ 付きや getallheaders() も見る（入らないと同期が全部 401 になる）
+    $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if ($header === '' && function_exists('getallheaders')) {
+        foreach (getallheaders() ?: [] as $name => $value) {
+            if (strcasecmp($name, 'Authorization') === 0) {
+                $header = $value;
+                break;
+            }
+        }
+    }
     return preg_match('/^Bearer\s+(.+)$/i', $header, $m) ? trim($m[1]) : '';
 }
 
@@ -181,6 +202,25 @@ try {
         return;
     }
 
+    // ゲームサーバー専用（抜き打ちイベント報酬・管理画面のコイン増減）。
+    // 共有秘密が未設定なら付与できない（クライアントからは呼べない）
+    if ($method === 'POST' && $path === '/internal/coins/adjust') {
+        $expected = Database::config('ACCOUNT_INTERNAL_KEY', 'Account_Internal_Key');
+        $given = $_SERVER['HTTP_X_INTERNAL_KEY'] ?? '';
+        if ($expected === '' || !hash_equals($expected, $given)) {
+            throw new ApiException(403, '内部APIのキーが無効です');
+        }
+        $body = jsonBody();
+        $result = $service->internalAdjust(
+            (string) ($body['userId'] ?? ''),
+            (int) ($body['delta'] ?? 0),
+            (string) ($body['reason'] ?? 'internal'),
+            (string) ($body['idempotencyKey'] ?? ''),
+        );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
     // 公開プロフィール（/user/{userId} ページ用。ログイン不要）
     if ($method === 'GET' && preg_match('#^/users/([A-Za-z0-9_.-]{3,64})$#', $path, $m)) {
         $profile = $service->publicProfile(urldecode($m[1]));
@@ -220,6 +260,72 @@ try {
             throw new ApiException(400, 'state が必要です');
         }
         $result = $service->putState($secretId, $state, (int) ($body['version'] ?? 0));
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
+    if ($method === 'PUT' && $path === '/me/settings') {
+        $body = jsonBody();
+        $settings = $body['settings'] ?? null;
+        if (!is_array($settings)) {
+            throw new ApiException(400, 'settings が必要です');
+        }
+        respond(200, ['ok' => true] + $service->putSettings($secretId, $settings));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/coins/charge') {
+        $body = jsonBody();
+        $result = $service->chargeCoins(
+            $secretId,
+            (string) ($body['kind'] ?? ''),
+            (float) ($body['distanceM'] ?? 0),
+            (string) ($body['idempotencyKey'] ?? ''),
+        );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/coins/driving') {
+        $body = jsonBody();
+        respond(200, ['ok' => true] + $service->drivingCoin($secretId, (string) ($body['idempotencyKey'] ?? '')));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/cars/purchase') {
+        $body = jsonBody();
+        respond(200, ['ok' => true] + $service->purchaseCar($secretId, (string) ($body['model'] ?? '')));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/violations') {
+        $body = jsonBody();
+        $result = $service->recordViolation(
+            $secretId,
+            (string) ($body['kind'] ?? ''),
+            (string) ($body['place'] ?? ''),
+            !empty($body['accident']),
+        );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/progress') {
+        respond(200, ['ok' => true] + $service->putProgress($secretId, jsonBody()));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/jobs/offer') {
+        respond(200, ['ok' => true] + $service->createJobOffer($secretId, jsonBody()));
+        return;
+    }
+    if ($method === 'POST' && preg_match('#^/me/jobs/(\d+)/(accept|pickup|complete|cancel)$#', $path, $m)) {
+        $jobId = (int) $m[1];
+        $body = jsonBody();
+        $result = match ($m[2]) {
+            'accept' => $service->acceptJob(
+                $secretId, $jobId, (string) ($body['mode'] ?? ''),
+                (int) ($body['targetSec'] ?? 0),
+                (float) ($body['playerX'] ?? 0), (float) ($body['playerZ'] ?? 0),
+            ),
+            'pickup' => $service->pickupJob($secretId, $jobId),
+            'complete' => $service->completeJob($secretId, $jobId, !empty($body['autoUsed'])),
+            default => $service->cancelJob($secretId, $jobId),
+        };
         respond(200, ['ok' => true] + $result);
         return;
     }

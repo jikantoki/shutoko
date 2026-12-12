@@ -34,7 +34,7 @@ function fmt(at: number): string {
         <button type="button" class="close" aria-label="閉じる" @click="$emit('close')">✕</button>
       </header>
       <p class="lead">
-        この端末に保存されています。違反 <strong>{{ violations }} 件</strong>・交通事故
+        アカウントに保存されています。違反 <strong>{{ violations }} 件</strong>・交通事故
         <strong class="acc-total">{{ accidents }} 件</strong>。
       </p>
       <h3>よくやる違反・事故ランキング</h3>

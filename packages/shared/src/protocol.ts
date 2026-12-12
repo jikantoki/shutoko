@@ -234,19 +234,19 @@ export function sanitizeChatText(text: unknown): string {
 
 /**
  * クライアント → サーバー（hello の congestion は渋滞情報のバイナリを受け取れる印。古いクライアントは省略し、サーバーは送らない）。
+ * hello の token はアカウントのアクセストークン。サーバーがアカウントAPIで検証し、
+ * ログインしていない接続はプレイヤーとして参加できない（観覧 view は未ログイン可）。
  * view は観覧画面（/view）の申し出。プレイヤーとしては参加せず、全 MOB の間引き位置（viewer.ts）・
  * 全プレイヤーの位置・渋滞情報だけを1秒ごとに受け取る。古いサーバーは知らないメッセージとして無視する
  * （その場合は従来どおり全車の交通スナップショットとプレイヤー一覧が届くので、観覧画面側で読み替える）。
  */
 export type ClientMessage =
   | { t: 'view' }
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean; token?: string }
   /** 地図ジャンプをした（抜き打ちイベント開催中は対象外になる。古いサーバーは無視する） */
   | { t: 'jumped' }
   /** 全プレイヤー向けテキストチャット（本文だけ送り、送信者名はサーバーが付ける。古いサーバーは無視する） */
   | { t: 'chat'; text: string }
-  /** 自分のコイン残高（管理画面の表示用。残高自体は端末保存で、サーバーは表示のためだけに預かる） */
-  | { t: 'coins'; coins: number }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
@@ -306,8 +306,8 @@ export type ServerMessage =
   | { t: 'players'; list: RemotePlayer[] }
   /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る） */
   | { t: 'chat'; id: number; name: string; text: string }
-  /** コイン増減（管理画面・イベント報酬。対象プレイヤー本人にだけ送る。クライアントが残高に反映して保存する） */
-  | { t: 'coinAdjust'; delta: number; reason?: 'admin' | 'event' }
+  /** コイン増減（管理画面・イベント報酬。DBへ反映済みで、balance は取引後の絶対残高） */
+  | { t: 'coinAdjust'; delta: number; balance?: number; reason?: 'admin' | 'event' }
   /** 抜き打ちイベントの開催・途中参加時の通知（hello で event を申し出たクライアントだけ。achieved/jumped は本人分） */
   | { t: 'event'; event: ServerEvent; achieved?: boolean; jumped?: boolean }
   /** 抜き打ちイベントの終了（達成者数つき） */

@@ -2,7 +2,7 @@
 /** 違反履歴ページ（/violations）。よくやる違反・事故のランキングと履歴一覧。事故（車どうしの衝突）は赤い印で見分ける */
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { clearViolations, isAccident, totalAccidents, totalViolations, violationStore } from '../game/violations.ts'
+import { isAccident, totalAccidents, totalViolations, violationStore } from '../game/violations.ts'
 
 const ranking = computed(() =>
   Object.entries(violationStore.counts)
@@ -20,9 +20,6 @@ function fmt(at: number): string {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function clearAll() {
-  if (confirm('違反・事故の履歴をすべて消しますか？')) clearViolations()
-}
 </script>
 
 <template>
@@ -41,7 +38,7 @@ function clearAll() {
     <main>
       <h1>違反・事故履歴</h1>
       <p class="lead">
-        この端末に保存されています（再読み込みしても消えません）。違反
+        アカウントに保存されています（端末を変えても引き継がれ、消すことはできません）。違反
         <strong>{{ violations }} 件</strong>・交通事故 <strong class="acc-total">{{ accidents }} 件</strong>。
       </p>
 
@@ -71,7 +68,6 @@ function clearAll() {
             <span v-if="h.road" class="road">{{ h.road }}</span>
           </li>
         </ul>
-        <button v-if="total > 0" class="btn danger" @click="clearAll">履歴をすべて消す</button>
       </section>
     </main>
   </div>

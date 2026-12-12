@@ -268,6 +268,8 @@ export interface Settings {
   licenseNumber: string
   /** プロフィールカードの公安委員会の都道府県（プレイヤーが選べる） */
   prefecture: Prefecture
+  /** コインのチュートリアルを閉じたか（アカウントに保存し、端末を変えても再表示しない） */
+  tutorialDone: boolean
   /** ベンチマークの前回結果（採用した画質は quality にも入る。手動変更はいつでも可能） */
   benchmarkResult: {
     level: QualityLevel
@@ -361,6 +363,7 @@ function load(): Settings {
     firstPlayDate: today,
     licenseNumber: generateLicenseNumber(today),
     prefecture: '東京都',
+    tutorialDone: false,
     benchmarkResult: null,
   }
   try {
@@ -400,6 +403,7 @@ function load(): Settings {
         autopilotIgnoreSignals: saved.autopilotIgnoreSignals === true,
         autopilotSignalPriority: saved.autopilotSignalPriority !== false,
         deliveryEnabled: saved.deliveryEnabled !== false,
+        tutorialDone: saved.tutorialDone === true,
         alwaysClear: saved.alwaysClear === true,
         carModel: ownedCars.includes(savedModel) ? savedModel : 'kei',
         plate: sanitizePlate(saved.plate ?? base.plate),

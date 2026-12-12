@@ -8,11 +8,12 @@
  *   /violations 違反履歴とランキング
  *   /profile   運転免許証風のプロフィールカード
  *   /admin     サーバー管理者向け設定（ナビには出さない）
- *   /account   オンラインアカウント（登録・ログイン・データ同期）
+ *   /account   オンラインアカウント（登録・ログイン必須。データは自動同期）
  *   /user/{userId} 公開プロフィール（表示IDで引く）
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isNativeApp } from './platform.ts'
+import { account, restoreAccount } from './game/account.ts'
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -64,9 +65,19 @@ export const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
 })
 
-router.beforeEach((to) => {
+// ログイン必須の画面。トップ・観覧・サーバー状況・公開プロフィール・管理画面は
+// 未ログインでも見られる（管理画面は仮パスワード／管理者アカウントで別途守る）
+const LOGIN_REQUIRED = ['/play', '/settings', '/profile', '/violations']
+
+router.beforeEach(async (to) => {
   // Android・Windows のアプリでは、紹介ページの代わりに設定画面から始める
   if (to.path === '/' && isNativeApp()) return '/settings'
+  if (LOGIN_REQUIRED.includes(to.path)) {
+    await restoreAccount()
+    if (!account.loggedIn) {
+      return { path: '/account', query: { redirect: to.fullPath } }
+    }
+  }
   return true
 })
 

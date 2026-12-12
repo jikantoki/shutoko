@@ -10,23 +10,18 @@
  * - コイン残高は常時表示する。マイナスのときは赤字・点滅＋アラート
  * - 配送の受注がオフのときは、その旨の案内を半透明で出す（コイン表示とは重ねない）
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { settings, ui } from '../game/state.ts'
 import { delivery, legalBonusRate, QUEST_BONUS, QUEST_GOAL } from '../game/delivery.ts'
 import { serverEvent } from '../game/event.ts'
 
 /** コインのチュートリアル（初回だけ出す。閉じたら二度と出さない） */
-const TUTORIAL_KEY = 'shutoko.coinTutorial.v1'
-const showTutorial = ref(localStorage.getItem(TUTORIAL_KEY) !== 'done')
+const showTutorial = computed(() => !settings.tutorialDone)
 /** チュートリアルの段階（0: 稼ぐ / 1: 使う・減る / 2: イベント） */
 const tutorialStep = ref(0)
 function closeTutorial(): void {
-  showTutorial.value = false
-  try {
-    localStorage.setItem(TUTORIAL_KEY, 'done')
-  } catch {
-    // 保存できなくても閉じられるようにする
-  }
+  // アカウントに保存され、別の端末でも再表示されない
+  settings.tutorialDone = true
 }
 
 const km = (m: number) => (m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`)

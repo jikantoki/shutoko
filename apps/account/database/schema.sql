@@ -7,10 +7,18 @@
 -- shutoko では使わないため入れず、代わりにプレイヤーデータ用テーブルを足した。
 -- パスワードとアクセストークンはハッシュ化して保存する（平文は持たない）。
 --
+-- このファイルは常に最新のDB構造を表す（SQL側の構成を変えたら必ずここも更新する）。
+-- 新規構築はこのファイルだけで完結する。
+--
 -- MySQL コンテナの初回起動時に docker-entrypoint-initdb.d 経由で実行される
 -- （docker-compose.account.yml の mysql サービス、profile: account）。
--- 既存ボリュームがある場合は実行されないため、作り直すときは
--- ボリュームを消してから起動し直すこと。
+-- 既存ボリュームがある場合は実行されない。その場合はアカウントAPIが
+-- 起動時に不足テーブル・列を自動で足す（EconomyTrait::ensureEconomySchema）。
+-- 手で追随させる場合の ALTER 手順は README「アカウントDBの移行」に書いてある。
+--
+-- 実績（コイン・購入済み車種・配達完了数・クエスト進捗・違反歴）は
+-- サーバー側の列と台帳（coin_ledger）が正で、クライアント申告の
+-- スナップショットでは更新しない（localStorage 書き換えでの偽装防止）。
 
 CREATE TABLE IF NOT EXISTS user_list (
   secretId VARCHAR(64) NOT NULL COMMENT '内部処理用ID',
@@ -83,26 +91,37 @@ CREATE TABLE IF NOT EXISTS auth_attempt_list (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- プレイヤーの現在状態（1ユーザー1行。ランキング集計の元にもなる）
--- stateJson はクライアントの同期用スナップショット全体
--- （設定・配達・違反歴・免許証など）。集計に使う値は列にも抜き出す。
+-- coins / questProgress / jobsCompleted / totalEarned はサーバー側の取引
+-- （料金・購入・仕事報酬・運転コイン・イベント／管理者調整）でのみ変わる。
+-- ownedCars / stateJson は旧形式（スナップショット同期）の名残で、
+-- 移行元の読み取り専用。新規の書き込みはしない
+-- （所有車種は owned_cars、設定は player_settings が正）。
 CREATE TABLE IF NOT EXISTS player_state (
   secretId VARCHAR(64) NOT NULL,
   coins BIGINT NOT NULL DEFAULT 1000,
-  ownedCars JSON NULL COMMENT '購入済み車種の配列',
+  ownedCars JSON NULL COMMENT '旧形式の購入済み車種（移行元として読むだけ。正は owned_cars）',
   carModel VARCHAR(32) NULL,
   questProgress TINYINT UNSIGNED NOT NULL DEFAULT 0,
   jobsCompleted INT UNSIGNED NOT NULL DEFAULT 0,
   totalEarned BIGINT NOT NULL DEFAULT 0,
   licenseNumber VARCHAR(16) NULL,
   firstPlayedOn DATE NULL,
-  stateJson MEDIUMTEXT NULL COMMENT '同期用スナップショット全体（JSON）',
-  stateVersion BIGINT NOT NULL DEFAULT 0 COMMENT '同期の版（楽観ロック用）',
+  stateJson MEDIUMTEXT NULL COMMENT '旧形式の同期スナップショット（移行元として読むだけ）',
+  stateVersion BIGINT NOT NULL DEFAULT 0 COMMENT '設定更新の版',
+  odometerKm DECIMAL(12,3) NOT NULL DEFAULT 0 COMMENT '累計走行距離（単調増加のみ）',
+  fuelLevel DOUBLE NOT NULL DEFAULT 0.82 COMMENT '燃料 0.05〜1',
+  posX DOUBLE NULL COMMENT '最後にいた位置（次回スポーン用）',
+  posY DOUBLE NULL,
+  posZ DOUBLE NULL,
+  posHeading DOUBLE NULL,
+  lastDrivingCoinAt INT NOT NULL DEFAULT 0 COMMENT '運転コインの最終付与unixtime（1分に1回まで）',
+  lastProgressAt INT NOT NULL DEFAULT 0 COMMENT '走行距離・位置の最終更新unixtime',
   updatedAt INT NOT NULL DEFAULT 0,
   PRIMARY KEY (secretId),
   CONSTRAINT fk_player_state_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 違反歴（直近500件を同期のたびに置き換える）
+-- 違反歴（発生のたびに1件追加するだけ。削除・書き換えのAPIは無い）
 CREATE TABLE IF NOT EXISTS violations (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   secretId VARCHAR(64) NOT NULL,
@@ -124,10 +143,110 @@ CREATE TABLE IF NOT EXISTS job_history (
   pickupName VARCHAR(255) NOT NULL DEFAULT '',
   dropoffName VARCHAR(255) NOT NULL DEFAULT '',
   routeKm DECIMAL(8,2) NOT NULL DEFAULT 0,
-  coins INT NOT NULL DEFAULT 0,
+  coins INT NOT NULL DEFAULT 0 COMMENT '報酬合計（クエストボーナスを除く）',
   questBonusCoins INT NOT NULL DEFAULT 0,
+  baseCoins INT NOT NULL DEFAULT 0 COMMENT '基本報酬（サーバー計算）',
+  bonusCoins INT NOT NULL DEFAULT 0,
+  bonusRate DOUBLE NOT NULL DEFAULT 0 COMMENT 'ボーナス率（法定遵守は最大3.0）',
+  autoUsed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '自動運転使用（報酬70%）',
+  elapsedSec INT NOT NULL DEFAULT 0 COMMENT '受注から完了までの秒（サーバー時刻）',
+  violations INT NOT NULL DEFAULT 0 COMMENT '受注〜完了の違反件数（サーバー記録から集計）',
+  accidents INT NOT NULL DEFAULT 0,
   completedAt BIGINT NOT NULL COMMENT 'epoch ms',
   PRIMARY KEY (id),
   KEY idx_job_history_user_time (secretId, completedAt),
   CONSTRAINT fk_job_history_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- プレイヤー設定（名前・ナンバー・色・装備・ホーン等を列に正規化）。
+-- 端末固有の設定（画質・音量・メーター表示等）はブラウザ保存のままで、ここには無い。
+CREATE TABLE IF NOT EXISTS player_settings (
+  secretId VARCHAR(64) NOT NULL,
+  playerName VARCHAR(64) NOT NULL DEFAULT '',
+  plateKind VARCHAR(16) NOT NULL DEFAULT 'private' COMMENT 'private / commercial / kei / keiCommercial',
+  plateRegion VARCHAR(16) NOT NULL DEFAULT '品川',
+  plateClassNo VARCHAR(8) NOT NULL DEFAULT '300',
+  plateKana VARCHAR(4) NOT NULL DEFAULT 'さ',
+  plateNumber VARCHAR(8) NOT NULL DEFAULT '1',
+  plateIlluminated TINYINT(1) NOT NULL DEFAULT 0 COMMENT '字光式ナンバー',
+  carColor VARCHAR(16) NULL COMMENT '#rrggbb。NULL は車種既定色',
+  optSmoke TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'スモークガラス',
+  optFog VARCHAR(16) NOT NULL DEFAULT 'off' COMMENT 'off / yellow / white',
+  optHead VARCHAR(16) NOT NULL DEFAULT 'white' COMMENT 'white / halogen / yellow',
+  optWheelAspect INT NOT NULL DEFAULT 55 COMMENT 'タイヤ扁平率',
+  optWheelMaterial VARCHAR(16) NOT NULL DEFAULT 'aluminum' COMMENT 'steel / aluminum',
+  optWheelColor VARCHAR(16) NOT NULL DEFAULT 'silver' COMMENT 'silver / black',
+  optCaliper VARCHAR(16) NOT NULL DEFAULT '#6b6e73' COMMENT 'ブレーキキャリパー色',
+  optRideHeightMm INT NOT NULL DEFAULT 0 COMMENT '車高調整 -50〜50mm',
+  hornType VARCHAR(16) NOT NULL DEFAULT 'spiral' COMMENT 'spiral / flat',
+  hornCount INT NOT NULL DEFAULT 2 COMMENT 'ホーン音数 1〜3',
+  hornFreq1 INT NOT NULL DEFAULT 400,
+  hornFreq2 INT NOT NULL DEFAULT 500,
+  hornFreq3 INT NOT NULL DEFAULT 600,
+  deliveryEnabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '配達依頼の受注オン/オフ',
+  prefecture VARCHAR(16) NOT NULL DEFAULT '東京都' COMMENT '免許証の公安委員会表示用',
+  tutorialDone TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'コインのチュートリアル完了',
+  updatedAt INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (secretId),
+  CONSTRAINT fk_player_settings_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 購入済み車種（1車種1行。軽自動車8車種は初期解放として行が無くても所有扱い）
+CREATE TABLE IF NOT EXISTS owned_cars (
+  secretId VARCHAR(64) NOT NULL,
+  model VARCHAR(32) NOT NULL,
+  acquiredAt INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (secretId, model),
+  CONSTRAINT fk_owned_cars_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- コイン台帳（全ての増減を冪等キーつきで記録。二重課金・二重付与を防ぐ）
+CREATE TABLE IF NOT EXISTS coin_ledger (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  secretId VARCHAR(64) NOT NULL,
+  idempotencyKey VARCHAR(128) NOT NULL COMMENT '再送しても1回だけ計上するためのキー',
+  delta BIGINT NOT NULL COMMENT '増減額（マイナスは料金・購入）',
+  reason VARCHAR(64) NOT NULL COMMENT 'charge:horn / purchase:taxi / job:delivery / driving / event / admin 等',
+  balanceAfter BIGINT NOT NULL COMMENT '取引後の残高',
+  createdAt INT NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_ledger_key (secretId, idempotencyKey),
+  KEY idx_ledger_user_time (secretId, createdAt),
+  CONSTRAINT fk_coin_ledger_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 仕事（配達・タクシー）の進行管理。提示→受注→集荷→完了の状態遷移と
+-- 報酬計算をサーバー側で行い、完了時に job_history と coin_ledger へ残す。
+CREATE TABLE IF NOT EXISTS jobs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  secretId VARCHAR(64) NOT NULL,
+  kind VARCHAR(16) NOT NULL COMMENT 'delivery / taxi',
+  status VARCHAR(16) NOT NULL DEFAULT 'offered' COMMENT 'offered / accepted / picked / completed / cancelled / expired',
+  mode VARCHAR(16) NULL COMMENT 'legal（法定遵守）/ time（タイムアタック）',
+  pickupName VARCHAR(255) NOT NULL DEFAULT '',
+  dropoffName VARCHAR(255) NOT NULL DEFAULT '',
+  pickupX DOUBLE NOT NULL DEFAULT 0,
+  pickupZ DOUBLE NOT NULL DEFAULT 0,
+  dropoffX DOUBLE NOT NULL DEFAULT 0,
+  dropoffZ DOUBLE NOT NULL DEFAULT 0,
+  routeM INT NOT NULL DEFAULT 0 COMMENT '集荷→配達の経路距離m',
+  baseCoins INT NOT NULL DEFAULT 0 COMMENT '基本報酬（経路距離からサーバー計算。タクシーは3倍）',
+  estSec INT NOT NULL DEFAULT 0 COMMENT '法定遵守ペースの見込み秒',
+  targetSec INT NOT NULL DEFAULT 0 COMMENT '現在地→集荷→配達の見込み秒（タイムアタック判定用）',
+  pickupDistM INT NOT NULL DEFAULT 0 COMMENT '受注地点→集荷地点の直線距離m（早すぎる集荷の判定用）',
+  offeredAt INT NOT NULL DEFAULT 0,
+  expiresAt INT NOT NULL DEFAULT 0 COMMENT '提示の期限（発行から70秒）',
+  acceptedAt INT NULL,
+  pickedUpAt INT NULL,
+  completedAt INT NULL,
+  bonusRate DOUBLE NOT NULL DEFAULT 0,
+  bonusCoins INT NOT NULL DEFAULT 0,
+  totalCoins INT NOT NULL DEFAULT 0,
+  questBonusCoins INT NOT NULL DEFAULT 0,
+  violations INT NOT NULL DEFAULT 0,
+  accidents INT NOT NULL DEFAULT 0,
+  autoUsed TINYINT(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  KEY idx_jobs_user_status (secretId, status),
+  CONSTRAINT fk_jobs_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

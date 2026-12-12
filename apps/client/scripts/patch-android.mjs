@@ -1,11 +1,12 @@
 /**
- * Android（Capacitor）アプリを「横向き固定＋フルスクリーン」にするためのパッチ。
+ * Android（Capacitor）アプリを「向き固定なし＋フルスクリーン」にするためのパッチ。
  *
  * android/ フォルダは `npx cap add android` で生成されるものでリポジトリには入っていないため、
  * `npm run android:sync` の最後にこのスクリプトで生成物へ以下を当てる（何度実行しても同じ結果になる）。
  *
- * 1. AndroidManifest.xml の MainActivity に android:screenOrientation="sensorLandscape"
- *    （左右どちらの横向きでもよい固定）
+ * 1. AndroidManifest.xml の MainActivity の向き固定を外す
+ *    （android:screenOrientation="unspecified"。トップ・ログイン・設定は縦画面、
+ *     プレイだけ LandscapeGate が横向きを促すため、アプリ全体では固定しない）
  * 2. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
  *    （端からスワイプすると一時的に出る没入モード）
  *
@@ -25,27 +26,27 @@ if (!existsSync(manifestPath)) {
   process.exit(0)
 }
 
-// ---- 1. AndroidManifest.xml: 横向き固定 ----
+// ---- 1. AndroidManifest.xml: 向き固定を外す ----
 {
   const before = readFileSync(manifestPath, 'utf8')
   // MainActivity の <activity ...> タグ（複数行にまたがることがある）を探す
   const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/s
   const m = before.match(activityRe)
   if (!m) {
-    console.warn('[patch-android] AndroidManifest.xml に .MainActivity が見つかりません。横向き固定は手作業で入れてください')
+    console.warn('[patch-android] AndroidManifest.xml に .MainActivity が見つかりません。向き固定の解除は手作業で入れてください')
   } else {
     let tag = m[0]
     if (/android:screenOrientation="[^"]*"/.test(tag)) {
-      tag = tag.replace(/android:screenOrientation="[^"]*"/, 'android:screenOrientation="sensorLandscape"')
+      tag = tag.replace(/android:screenOrientation="[^"]*"/, 'android:screenOrientation="unspecified"')
     } else {
-      tag = tag.replace(/<activity\b/, '<activity\n            android:screenOrientation="sensorLandscape"')
+      // 向き指定が無ければ既定（unspecified）でよいので足さない
     }
     const after = before.replace(m[0], tag)
     if (after !== before) {
       writeFileSync(manifestPath, after)
-      console.log('[patch-android] AndroidManifest.xml: MainActivity を横向き固定（sensorLandscape）にしました')
+      console.log('[patch-android] AndroidManifest.xml: MainActivity の向き固定を外しました（unspecified）')
     } else {
-      console.log('[patch-android] AndroidManifest.xml: すでに横向き固定です')
+      console.log('[patch-android] AndroidManifest.xml: 向きは固定されていません')
     }
   }
 }
@@ -85,7 +86,7 @@ import android.view.WindowInsetsController;
 
 import com.getcapacitor.BridgeActivity;
 
-// 横向き固定は AndroidManifest.xml 側。ここではステータスバーと
+// 画面向きは固定しない（プレイだけ横向きを促す）。ここではステータスバーと
 // ナビゲーションバーを隠してフルスクリーンにする（端からスワイプで一時表示）。
 // apps/client/scripts/patch-android.mjs が生成した内容。
 public class MainActivity extends BridgeActivity {

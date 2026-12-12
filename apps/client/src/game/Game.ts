@@ -62,27 +62,40 @@ import {
   baseCoinsFor,
   chargeCoins,
   CHAT_FEE,
-  chargeHighwayToll,
   delivery,
   DRIVING_COIN_INTERVAL_SEC,
   DRIVING_COIN_MIN_SPEED_KMH,
   earnCoins,
+  highwayTollFor,
   HORN_FEE,
   JUMP_FEE,
   recordDelivery,
-  rewardFor,
+  setCoins,
   TAXI_FACTOR,
   setHighwayTollEstimate,
   type DeliveryMode,
   type DeliveryOffer,
   type DeliveryPoint,
+  type DeliveryResult,
 } from './delivery.ts'
+import {
+  acceptJobServer,
+  accountProgress,
+  accountToken,
+  cancelJobServer,
+  chargeServer,
+  completeJobServer,
+  createJobOfferServer,
+  drivingCoinServer,
+  pickupJobServer,
+  sendProgress,
+} from './account.ts'
 import { EngineSound, Horn, ReverseBeeper, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
-import { GaugeModel } from './gauges.ts'
+import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
 import { Autopilot } from './autopilot.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
@@ -360,6 +373,8 @@ export class Game {
   private deliveryOfferExpiresAt = 0
   private deliveryCandidates: Edge[] | null = null
   private deliverySeq = 0
+  /** 仕事API（提示登録・受注・集荷・完了）の通信中か */
+  private jobBusy = false
   private deliveryUiAt = 0
   /** 受注中の経過・停止・自動運転距離（表示へは4回/秒だけ写す） */
   private deliveryElapsed = 0
@@ -368,8 +383,6 @@ export class Game {
   /** 自動運転の到着・解除後に、止まるまでブレーキを保持するか */
   private autoBrakeHold = false
   private conn: Connection | null = null
-  /** サーバーへ最後に申告したコイン残高（管理画面の表示用。変わったら送り直す） */
-  private reportedCoins: number | null = null
   /**
    * グラフィック自動設定ベンチマークの実行状態（null = 実行していない）。
    * 実行中はオフライン接続・昼・晴れ・セダン固定で、違反・事故の記録と信号優先要求を止める
@@ -642,6 +655,8 @@ export class Game {
     this.setupHeadlight()
     this.player.buildings = this.buildingCollider
     this.spawn()
+    // オドメーター・燃料の定期保存は現在位置と一緒にサーバーへ送る
+    setGaugeSaver(() => this.savePosition())
 
     ui.mapLive = () => ({
       x: this.player.position.x,
@@ -1188,9 +1203,16 @@ export class Game {
         if (plan.ok) toPickupSec = this.routeEstSec(plan.route.legs)
       }
     }
-    delivery.offer = null
-    delivery.result = null
-    this.deliveryElapsed = 0
+    if (this.jobBusy) return
+    this.jobBusy = true
+    const targetSec = toPickupSec + offer.estSec
+    const playerX = this.player.position.x
+    const playerZ = this.player.position.z
+    void acceptJobServer(offer.id, mode, Math.round(targetSec), playerX, playerZ)
+      .then(() => {
+        delivery.offer = null
+        delivery.result = null
+        this.deliveryElapsed = 0
     this.deliveryStop = 0
     this.deliveryAutoM = 0
     delivery.active = {
@@ -1206,11 +1228,19 @@ export class Game {
       distM: Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z),
       stopSec: 0,
     }
-    this.showNotice(`配達を受注しました（${mode === 'legal' ? '法定遵守' : 'タイムアタック'}・集荷地点へ向かってください）`)
+        this.showNotice(`配達を受注しました（${mode === 'legal' ? '法定遵守' : 'タイムアタック'}・集荷地点へ向かってください）`)
+      })
+      .catch((e: unknown) => {
+        this.showNotice(e instanceof Error ? e.message : '受注に失敗しました')
+      })
+      .finally(() => {
+        this.jobBusy = false
+      })
   }
 
   private declineDelivery(): void {
     if (!delivery.offer) return
+    cancelJobServer(delivery.offer.id)
     delivery.offer = null
     this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
   }
@@ -1218,6 +1248,7 @@ export class Game {
   private cancelDelivery(): void {
     if (!delivery.active) return
     const kind = delivery.active.kind
+    cancelJobServer(delivery.active.id)
     delivery.active = null
     this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
     this.showNotice(kind === 'taxi' ? 'タクシー仕事をキャンセルしました（フリーモードに戻ります）' : '配達をキャンセルしました（フリーモードに戻ります）')
@@ -1239,16 +1270,44 @@ export class Game {
       this.time >= this.nextDeliveryOfferAt
     ) {
       const offer = this.makeDeliveryOffer()
-      if (offer) {
-        delivery.offer = offer
-        delivery.result = null
-        this.deliveryOfferExpiresAt = this.time + 60
-        this.showNotice(offer.kind === 'taxi' ? 'タクシー仕事の依頼が届きました（報酬3倍・安全運転のみ）' : '配達の依頼が届きました')
-      } else {
+      if (offer && !this.jobBusy) {
+        // 依頼はサーバーへ登録してから提示する（基本報酬はサーバー計算が正）
+        this.jobBusy = true
+        void createJobOfferServer({
+          kind: offer.kind,
+          pickupName: offer.pickup.name,
+          dropoffName: offer.dropoff.name,
+          pickupX: offer.pickup.x,
+          pickupZ: offer.pickup.z,
+          dropoffX: offer.dropoff.x,
+          dropoffZ: offer.dropoff.z,
+          routeM: Math.round(offer.routeM),
+          estSec: Math.round(offer.estSec),
+        })
+          .then(({ jobId, baseCoins }) => {
+            offer.id = jobId
+            offer.baseCoins = baseCoins
+            if (!delivery.active && settings.deliveryEnabled) {
+              delivery.offer = offer
+              delivery.result = null
+              this.deliveryOfferExpiresAt = this.time + 60
+              this.showNotice(offer.kind === 'taxi' ? 'タクシー仕事の依頼が届きました（報酬3倍・安全運転のみ）' : '配達の依頼が届きました')
+            } else {
+              cancelJobServer(jobId)
+            }
+          })
+          .catch(() => {
+            this.nextDeliveryOfferAt = this.time + 15
+          })
+          .finally(() => {
+            this.jobBusy = false
+          })
+      } else if (!offer) {
         this.nextDeliveryOfferAt = this.time + 15
       }
     }
     if (delivery.offer && this.time > this.deliveryOfferExpiresAt) {
+      cancelJobServer(delivery.offer.id)
       delivery.offer = null
       this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
     }
@@ -1281,22 +1340,48 @@ export class Game {
     if (this.deliveryStop < 2) return
     this.deliveryStop = 0
     a.stopSec = 0
+    if (this.jobBusy) return
     if (a.phase === 'pickup') {
-      a.phase = 'dropoff'
-      a.distM = Math.hypot(a.dropoff.x - this.player.position.x, a.dropoff.z - this.player.position.z)
-      this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ向かってください' : '集荷完了。配達地点へ向かってください')
+      this.jobBusy = true
+      void pickupJobServer(a.id)
+        .then(() => {
+          a.phase = 'dropoff'
+          a.distM = Math.hypot(a.dropoff.x - this.player.position.x, a.dropoff.z - this.player.position.z)
+          this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ向かってください' : '集荷完了。配達地点へ向かってください')
+        })
+        .catch((e: unknown) => {
+          this.showNotice(e instanceof Error ? e.message : '集荷の記録に失敗しました。もう一度止まってください')
+        })
+        .finally(() => {
+          this.jobBusy = false
+        })
       return
     }
-    const result = rewardFor(a, a.mode, a.violations, a.accidents, this.deliveryElapsed, a.targetSec, a.autoUsed)
-    recordDelivery(result, a.pickup.name, a.dropoff.name)
-    delivery.result = result
-    delivery.active = null
-    this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
-    this.showNotice(
-      result.questBonusCoins > 0
-        ? `クエスト達成！ 5回成功で +${result.questBonusCoins.toLocaleString()} コイン（合計 ${(result.totalCoins + result.questBonusCoins).toLocaleString()} コイン獲得）`
-        : `${a.kind === 'taxi' ? 'タクシー仕事' : '配達'}完了！ ${result.totalCoins.toLocaleString()} コイン獲得`,
-    )
+    // 報酬・クエスト・完了数はサーバーが計算して確定する（クライアント申告は使わない）
+    this.jobBusy = true
+    void completeJobServer(a.id, a.autoUsed)
+      .then((data) => {
+        const result = data as unknown as DeliveryResult
+        recordDelivery(result, a.pickup.name, a.dropoff.name, {
+          coins: Number(data.coins ?? delivery.coins),
+          questProgress: Number(data.questProgress ?? delivery.questProgress),
+          completed: Number(data.completed ?? delivery.completed),
+        })
+        delivery.result = result
+        delivery.active = null
+        this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+        this.showNotice(
+          result.questBonusCoins > 0
+            ? `クエスト達成！ 5回成功で +${result.questBonusCoins.toLocaleString()} コイン（合計 ${(result.totalCoins + result.questBonusCoins).toLocaleString()} コイン獲得）`
+            : `${a.kind === 'taxi' ? 'タクシー仕事' : '配達'}完了！ ${result.totalCoins.toLocaleString()} コイン獲得`,
+        )
+      })
+      .catch((e: unknown) => {
+        this.showNotice(e instanceof Error ? e.message : '配達完了の記録に失敗しました。もう一度止まってください')
+      })
+      .finally(() => {
+        this.jobBusy = false
+      })
   }
 
   /**
@@ -1354,6 +1439,7 @@ export class Game {
       this.highwayEntry = null
     } else {
       chargeCoins(JUMP_FEE)
+      chargeServer('jump', JUMP_FEE)
       // 抜き打ちイベント開催中のジャンプは対象外（サーバーへ申告し、表示も対象外にする）
       this.conn?.sendJumped()
       if (serverEvent.current && !serverEvent.achieved) {
@@ -1365,7 +1451,9 @@ export class Game {
       if (wasOnHighway && !nowOnHighway) {
         // 高速→下道: ここで降りたことにして精算する
         const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
-        const toll = chargeHighwayToll(straightM)
+        const toll = highwayTollFor(straightM)
+        chargeCoins(toll)
+        chargeServer('highway', toll, straightM)
         this.onHighway = false
         this.highwayEntry = null
         this.showCenterNotice(
@@ -1416,6 +1504,7 @@ export class Game {
     if (!this.conn || this.conn.mode !== 'online' || hud.mode !== 'online') return 'オフラインではチャットを送信できません'
     if (!this.conn.sendChat(text)) return 'サーバーに接続できていないため送信できませんでした'
     chargeCoins(CHAT_FEE)
+    chargeServer('chat', CHAT_FEE)
     pushFeedNotice(`チャット送信のため${CHAT_FEE}コイン消費`)
     startChatCooldown()
     return null
@@ -1478,7 +1567,9 @@ export class Game {
       return
     }
     const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
-    const toll = chargeHighwayToll(straightM)
+    const toll = highwayTollFor(straightM)
+    chargeCoins(toll)
+    chargeServer('highway', toll, straightM)
     this.showCenterNotice(
       '高速道路を降りました',
       toll > 0 ? `高速料金 -${toll.toLocaleString()} コイン（入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km）` : '',
@@ -1684,8 +1775,6 @@ export class Game {
     return null
   }
 
-  /** 現在地と向きの保存先（再読み込みしても最後にいた場所から始めるため） */
-  private static readonly POS_KEY = 'shutoko.position.v1'
   private lastPosSave = 0
 
   private onVisibility = (): void => {
@@ -1694,17 +1783,13 @@ export class Game {
 
   private savePosition = (): void => {
     if (this.bench) return // ベンチマーク中の位置で再開位置を上書きしない
-    // オドメーターと燃料もページ離脱時に保存する
-    this.gauges.save()
-    try {
-      const p = this.player.position
-      localStorage.setItem(
-        Game.POS_KEY,
-        JSON.stringify({ x: p.x, y: p.y, z: p.z, h: this.player.heading }),
-      )
-    } catch {
-      // 保存できなくても遊べるようにする
-    }
+    // 現在位置・オドメーター・燃料はサーバーDBへ保存する（localStorage には保存しない）
+    const p = this.player.position
+    sendProgress({
+      odometerKm: this.gauges.odometerKm,
+      fuel: this.gauges.fuel,
+      position: { x: p.x, y: p.y, z: p.z, h: this.player.heading },
+    })
   }
 
   /**
@@ -1713,26 +1798,24 @@ export class Game {
    * MOB の邪魔になるため、広くて交通の邪魔になりにくい地上の道に変えた。
    */
   private spawn(): void {
-    try {
-      const saved = JSON.parse(localStorage.getItem(Game.POS_KEY) ?? 'null')
-      if (
-        saved &&
-        [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
-        Math.abs(saved.x) < 20000 &&
-        Math.abs(saved.z) < 20000 &&
-        saved.y > -10 &&
-        saved.y < 200
-      ) {
-        this.player.placeAt(saved.x, saved.y, saved.z, saved.h)
-        this.camPos.set(
-          saved.x - this.player.forwardX * 8,
-          saved.y + 3,
-          saved.z - this.player.forwardZ * 8,
-        )
-        return
-      }
-    } catch {
-      // 壊れた保存は無視して通常のスタート位置へ
+    // サーバーに保存されていた最後の位置から再開する
+    this.gauges.setInitial(accountProgress.fuel, accountProgress.odometerKm)
+    const saved = accountProgress.position
+    if (
+      saved &&
+      [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
+      Math.abs(saved.x) < 20000 &&
+      Math.abs(saved.z) < 20000 &&
+      saved.y > -10 &&
+      saved.y < 200
+    ) {
+      this.player.placeAt(saved.x, saved.y, saved.z, saved.h)
+      this.camPos.set(
+        saved.x - this.player.forwardX * 8,
+        saved.y + 3,
+        saved.z - this.player.forwardZ * 8,
+      )
+      return
     }
     // 行幸通りの東向き（東京駅向き）で一番長い区間。見つからなければ内堀通り、それもなければ従来どおり首都高
     const gyoko = this.net.edges
@@ -1895,7 +1978,7 @@ export class Game {
     this.conn?.close()
     const url = forceOffline ? '' : settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
+      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken())
       : new LocalConnection(`${DATA}/road/network`, forceOffline ? BENCH_TRAFFIC : settings.offlineTraffic)
     conn.onTraffic = (snap) => {
       if (this.bench) this.bench.trafficReady = true
@@ -1910,8 +1993,9 @@ export class Game {
     }
     conn.onCongestion = (segs) => (this.congestion = segs)
     conn.onChat = (name, text) => pushFeedChat(name, text)
-    conn.onCoinAdjust = (delta, reason) => {
-      const balance = adjustCoins(delta)
+    conn.onCoinAdjust = (delta, balanceAfter, reason) => {
+      // DBへ反映済みの絶対残高で上書きする（古いサーバーでは増減分だけ反映）
+      const balance = balanceAfter !== undefined ? (setCoins(balanceAfter), balanceAfter) : adjustCoins(delta)
       const sign = delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()
       if (reason === 'event') {
         serverEvent.achieved = true
@@ -1920,7 +2004,6 @@ export class Game {
       } else {
         pushFeedNotice(`管理者によりコインが${delta > 0 ? '増え' : '減り'}ました（${sign}コイン・残高 ${balance.toLocaleString()} コイン）`)
       }
-      this.reportedCoins = null // 反映後の残高を申告し直す
     }
     conn.onEvent = (event, achieved, jumped) => {
       const isNew = serverEvent.current?.id !== event.id
@@ -1943,7 +2026,6 @@ export class Game {
       }
       clearServerEvent()
     }
-    this.reportedCoins = null
     conn.onPlayers = (list) => {
       this.remotes.setList(list, this.time)
       hud.players = list.length
@@ -2337,11 +2419,6 @@ export class Game {
     this.time += dt
     const userInput = this.input.update()
     updateChatCooldown()
-    // コイン残高をサーバーへ申告する（管理画面の表示用。変わったときだけ）
-    if (this.conn && this.reportedCoins !== delivery.coins) {
-      this.conn.sendCoins(delivery.coins)
-      this.reportedCoins = delivery.coins
-    }
     if (this.bench) this.updateBenchmark(rawDt)
     let input: InputState = userInput
     const simTime = this.traffic.simTime(this.time)
@@ -2433,6 +2510,7 @@ export class Game {
       while (this.drivingCoinSec >= DRIVING_COIN_INTERVAL_SEC) {
         this.drivingCoinSec -= DRIVING_COIN_INTERVAL_SEC
         earnCoins(1)
+        drivingCoinServer()
       }
     }
     // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）。
@@ -2443,6 +2521,7 @@ export class Game {
     this.myHorn.setSound(hornFreqs, settings.hornType)
     if (input.horn && !this.hornWasPressed) {
       chargeCoins(HORN_FEE)
+      chargeServer('horn', HORN_FEE)
       pushFeedNotice(`ホーン使用のため${HORN_FEE}コイン消費`)
     }
     this.hornWasPressed = input.horn
@@ -2493,8 +2572,8 @@ export class Game {
     }
 
     const p = this.player.position
-    // 現在地と向きを保存（1秒ごと。再読み込みでここから再開できる）
-    if (this.time - this.lastPosSave > 1) {
+    // 現在地・オドメーター・燃料をサーバーへ保存（10秒ごと。再読み込みでここから再開できる）
+    if (this.time - this.lastPosSave > 10) {
       this.lastPosSave = this.time
       this.savePosition()
     }
@@ -2886,7 +2965,7 @@ export class Game {
     this.windSound.stop()
     this.rainSound.stop()
     this.savePosition()
-    this.gauges.save()
+    setGaugeSaver(null)
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.disposed = true

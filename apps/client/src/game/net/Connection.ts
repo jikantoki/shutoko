@@ -19,7 +19,7 @@ export interface Connection {
   /** 全プレイヤー向けテキストチャットが届いたとき */
   onChat: (name: string, text: string) => void
   /** 管理画面・イベント報酬でコイン増減が届いたとき */
-  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void
+  onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void
   /** サーバー抜き打ちイベントの開催・途中参加の通知 */
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void
   /** サーバー抜き打ちイベントの終了 */
@@ -42,8 +42,6 @@ export interface Connection {
   sendSignalRelease(): void
   /** 全プレイヤー向けテキストチャットを送る。送れたら true（オフライン・未接続は false） */
   sendChat(text: string): boolean
-  /** 自分のコイン残高を申告する（管理画面の表示用） */
-  sendCoins(coins: number): void
   /** 地図ジャンプをしたことを知らせる（イベント対象外の判定用） */
   sendJumped(): void
   close(): void
@@ -56,7 +54,7 @@ export class RemoteConnection implements Connection {
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
   onChat: (name: string, text: string) => void = () => {}
-  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void = () => {}
+  onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
@@ -74,6 +72,7 @@ export class RemoteConnection implements Connection {
     private plate: Plate,
     private color: string,
     private opts: CarOptions,
+    private token = '',
   ) {
     this.open()
   }
@@ -86,7 +85,7 @@ export class RemoteConnection implements Connection {
     ws.onopen = () => {
       this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, token: this.token }),
       )
     }
     ws.onmessage = (ev) => {
@@ -101,7 +100,7 @@ export class RemoteConnection implements Connection {
       else if (msg.t === 'players') this.onPlayers(msg.list)
       else if (msg.t === 'signals') this.onSignals(msg.list)
       else if (msg.t === 'chat') this.onChat(msg.name, msg.text)
-      else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.reason)
+      else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.balance, msg.reason)
       else if (msg.t === 'event') this.onEvent(msg.event, msg.achieved === true, msg.jumped === true)
       else if (msg.t === 'eventEnd') this.onEventEnd(msg.id, msg.reward, msg.achievedCount)
       else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
@@ -155,10 +154,6 @@ export class RemoteConnection implements Connection {
     return true
   }
 
-  sendCoins(coins: number): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'coins', coins }))
-  }
-
   sendJumped(): void {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'jumped' }))
   }
@@ -176,7 +171,7 @@ export class LocalConnection implements Connection {
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
   onChat: (name: string, text: string) => void = () => {}
-  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void = () => {}
+  onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
@@ -241,10 +236,6 @@ export class LocalConnection implements Connection {
   sendChat(): boolean {
     // 1人用なので送る相手はいない
     return false
-  }
-
-  sendCoins(): void {
-    // 1人用なので申告先はない
   }
 
   sendJumped(): void {

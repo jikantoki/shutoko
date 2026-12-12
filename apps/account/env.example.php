@@ -20,6 +20,11 @@ define('Admin_Register_Key', '管理者登録用の秘密キー（半角英数�
 define('Admin_Register_Max', 1); // 登録可能な管理者アカウントの最大数
 define('Admin_Allowed_Email', ''); // 特定のメールアドレスのみ許可する場合は指定（空欄ならキー検証のみ）
 
+// ゲームサーバーからの内部付与キー（イベント報酬・管理画面のコイン増減を
+// DBへ直接反映する。ゲームサーバー側の ACCOUNT_INTERNAL_KEY と同じ値にする。
+// 未設定だとそれらの付与ができない）
+define('Account_Internal_Key', '');
+
 // アクセストークン（セッション）の有効期間（日）
 define('Account_Token_Days', 30);
 

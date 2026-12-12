@@ -24,6 +24,9 @@
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
  *   ADMIN_PASSWORD 管理画面（/admin）のパスワード。未設定なら仮の既定値 'admin'（将来は MySQL のアカウント管理へ移行する）
  *   ACCOUNT_API_URL アカウントAPI（PHP）の中継先。既定 http://127.0.0.1:8788、Docker では http://account:80
+ *   ACCOUNT_INTERNAL_KEY アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。
+ *                        未設定だと付与できない。プレイ参加にはアカウントのログインが必須で、
+ *                        hello のトークンをアカウントAPIで検証する。観覧（view）は未ログイン可）
  *
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
@@ -71,6 +74,36 @@ import {
 
 const PORT = Number(process.env.PORT ?? 8787)
 const ACCOUNT_API_URL = process.env.ACCOUNT_API_URL ?? 'http://127.0.0.1:8788'
+const ACCOUNT_INTERNAL_KEY = process.env.ACCOUNT_INTERNAL_KEY ?? ''
+
+/** アカウントAPIを叩く（トークン検証・内部付与用） */
+async function accountApi(path: string, init: RequestInit = {}): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(`${ACCOUNT_API_URL.replace(/\/$/, '')}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    })
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    return res.ok && data?.ok === true ? data : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * コイン増減をアカウントDBへ直接反映する（イベント報酬・管理画面調整）。
+ * クライアント申告の残高は信用しない。成功したら取引後の絶対残高を返す。
+ */
+async function internalCoinAdjust(userId: string, delta: number, reason: string, key: string): Promise<number | null> {
+  if (!ACCOUNT_INTERNAL_KEY) return null
+  const data = await accountApi('/internal/coins/adjust', {
+    method: 'POST',
+    headers: { 'X-Internal-Key': ACCOUNT_INTERNAL_KEY },
+    body: JSON.stringify({ userId, delta, reason, idempotencyKey: key }),
+  })
+  return typeof data?.coins === 'number' ? data.coins : null
+}
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
@@ -427,7 +460,7 @@ function adminState() {
         viewer: c.viewer && !c.player,
         auto: c.auto,
         speedKmh: c.player ? Math.round(Math.abs(c.player.v) * 3.6) : 0,
-        // コイン残高（クライアントの申告。未申告・古いクライアントは null）
+        // コイン残高（ログイン時にアカウントDBから取得し、増減のたびに更新）
         coins: c.player ? c.coins : null,
       })),
   }
@@ -510,7 +543,7 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     return
   }
   if (path === '/admin/api/coins' && method === 'POST') {
-    // 参加中プレイヤーのコイン増減。残高はクライアント保存なので、本人へ通知して反映させる
+    // 参加中プレイヤーのコイン増減。アカウントDBへ直接反映し、本人へは表示用に通知する
     const body = await readJsonBody(req)
     const id = typeof body.id === 'number' ? body.id : -1
     const delta = typeof body.delta === 'number' && Number.isFinite(body.delta) ? Math.round(body.delta) : 0
@@ -519,9 +552,14 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
       return
     }
     for (const c of clients.values()) {
-      if (c.id === id && c.player) {
-        send(c.ws, { t: 'coinAdjust', delta })
-        if (c.coins !== null) c.coins += delta
+      if (c.id === id && c.player && c.userId) {
+        const balance = await internalCoinAdjust(c.userId, delta, 'admin', `admin:${Date.now()}:${id}`)
+        if (balance === null) {
+          adminJson(res, 502, { ok: false, error: 'アカウントDBへ反映できませんでした（ACCOUNT_INTERNAL_KEY の設定を確認してください）' })
+          return
+        }
+        c.coins = balance
+        send(c.ws, { t: 'coinAdjust', delta, balance })
         console.log(`管理画面からプレイヤー${id}（${c.player.name}）のコインを${delta > 0 ? '+' : ''}${delta}しました`)
         adminJson(res, 200, adminState())
         return
@@ -596,8 +634,10 @@ interface Client {
   chat: boolean
   /** 最後にチャットを送った時刻（ms。60秒クールダウンのサーバー側制限） */
   lastChatAt: number
-  /** コイン残高（クライアントの申告。管理画面の表示用。未申告は null） */
+  /** コイン残高（アカウントDBの値。管理画面の表示用） */
   coins: number | null
+  /** ログイン済みアカウントの表示ID（hello のトークン検証で確定。未ログインは null） */
+  userId: string | null
   /** 抜き打ちイベント通知を受け取れるクライアントか（hello の印） */
   event: boolean
   /** 最後に state を受けた時刻（ms。位置の跳び＝ジャンプ検知用） */
@@ -710,15 +750,56 @@ function updateServerEvent(): void {
     if (activeEvent.achieved.has(c.id) || activeEvent.jumped.has(c.id)) continue
     if (Math.hypot(c.player.x - activeEvent.x, c.player.z - activeEvent.z) <= activeEvent.radius) {
       activeEvent.achieved.add(c.id)
-      send(c.ws, { t: 'coinAdjust', delta: activeEvent.reward, reason: 'event' })
-      if (c.coins !== null) c.coins += activeEvent.reward
-      console.log(`抜き打ちイベント達成: プレイヤー${c.id}（${c.player.name}）+${activeEvent.reward}コイン`)
+      const ev = activeEvent
+      const userId = c.userId
+      if (!userId) continue
+      // 報酬はアカウントDBへ直接付与し、本人へは表示用に通知する
+      void internalCoinAdjust(userId, ev.reward, 'event', `event:${ev.id}:${userId}`).then((balance) => {
+        if (balance === null) {
+          console.error(`抜き打ちイベント報酬を付与できませんでした（プレイヤー${c.id}。ACCOUNT_INTERNAL_KEY を確認）`)
+          return
+        }
+        c.coins = balance
+        send(c.ws, { t: 'coinAdjust', delta: ev.reward, balance, reason: 'event' })
+        console.log(`抜き打ちイベント達成: プレイヤー${c.id}（${c.player?.name}）+${ev.reward}コイン`)
+      })
     }
   }
 }
 
+/** ログイン検証済みの接続をプレイヤーとして参加させる（hello / plate 共通） */
+function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate' }>): void {
+  const ws = c.ws
+  if (msg.t === 'hello') {
+    c.viewer = false
+    c.congestion = msg.congestion === true
+    c.signals = msg.signals === true
+    c.chat = msg.chat === true
+    c.event = msg.event === true
+    // イベント開催中の途中参加にも場所と残り時間を送る
+    if (c.event && activeEvent) send(ws, eventMessageFor(c))
+    // 途中参加でも優先制御中の交差点の色が合うよう、今の状態を送る
+    if (c.signals) {
+      const snap = signalPriority.control.snapshot(ground.time)
+      if (snap.length) send(ws, { t: 'signals', list: snap })
+    }
+    // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
+    if (c.congestion) sendRaw(ws, congestion.encode())
+  }
+  const base: PlayerState = c.player ?? { x: 0, y: 0, z: 0, h: 0, v: 0 }
+  c.player = {
+    ...base,
+    id: c.id,
+    name: sanitizeName(msg.name),
+    model: sanitizeModel(msg.model),
+    plate: sanitizePlate(msg.plate),
+    color: String(msg.color).slice(0, 16),
+    opts: sanitizeCarOptions(msg.opts, msg.model),
+  }
+}
+
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, event: false, lastStateAt: 0, mobBuf: null }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -752,32 +833,29 @@ wss.on('connection', (ws) => {
         console.log(`観覧開始: 接続${c.id}`)
       }
     } else if (msg.t === 'hello' || msg.t === 'plate') {
+      if (msg.t === 'plate' && !c.userId) return // 未ログインの接続はプレイヤーになれない
       if (msg.t === 'hello') {
-        c.viewer = false
-        c.congestion = msg.congestion === true
-        c.signals = msg.signals === true
-        c.chat = msg.chat === true
-        c.event = msg.event === true
-        // イベント開催中の途中参加にも場所と残り時間を送る
-        if (c.event && activeEvent) send(ws, eventMessageFor(c))
-        // 途中参加でも優先制御中の交差点の色が合うよう、今の状態を送る
-        if (c.signals) {
-          const snap = signalPriority.control.snapshot(ground.time)
-          if (snap.length) send(ws, { t: 'signals', list: snap })
-        }
-        // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
-        if (c.congestion) sendRaw(ws, congestion.encode())
+        // プレイにはログイン必須。トークンをアカウントAPIで検証してから参加させる
+        const token = typeof msg.token === 'string' ? msg.token : ''
+        void (async () => {
+          const me = token
+            ? await accountApi('/me', { headers: { Authorization: `Bearer ${token}` } })
+            : null
+          const user = me?.user as { userId?: unknown } | undefined
+          if (!user || typeof user.userId !== 'string') {
+            console.log(`未ログイン接続を拒否: 接続${c.id}`)
+            ws.close(4003, 'login required')
+            return
+          }
+          c.userId = user.userId
+          const state = await accountApi('/me/state', { headers: { Authorization: `Bearer ${token}` } })
+          const coins = (state?.state as { delivery?: { coins?: unknown } } | undefined)?.delivery?.coins
+          if (typeof coins === 'number') c.coins = coins
+          joinPlayer(c, msg)
+        })()
+        return
       }
-      const base: PlayerState = c.player ?? { x: 0, y: 0, z: 0, h: 0, v: 0 }
-      c.player = {
-        ...base,
-        id: c.id,
-        name: sanitizeName(msg.name),
-        model: sanitizeModel(msg.model),
-        plate: sanitizePlate(msg.plate),
-        color: String(msg.color).slice(0, 16),
-        opts: sanitizeCarOptions(msg.opts, msg.model),
-      }
+      joinPlayer(c, msg)
     } else if (msg.t === 'chat' && c.player && !c.viewer) {
       // 全プレイヤー向けテキストチャット。送信者名はサーバー側の名前を使い、
       // 文字数・空文・60秒クールダウンをサーバーでも制限する（内容のフィルタは最小限）
@@ -790,9 +868,6 @@ wss.on('connection', (ws) => {
     } else if (msg.t === 'jumped' && c.player) {
       // 地図ジャンプの申告。イベント開催中は対象外にする
       if (activeEvent) activeEvent.jumped.add(c.id)
-    } else if (msg.t === 'coins' && c.player) {
-      // コイン残高の申告（管理画面の表示用だけに預かる）
-      if (Number.isFinite(msg.coins)) c.coins = Math.max(-1_000_000_000, Math.min(1_000_000_000, Math.round(msg.coins)))
     } else if (msg.t === 'push' && c.player) {
       // プレイヤーの車にぶつかられた MOB を押し出す（1人あたり1秒に30回まで、大きすぎる値は丸める）
       const now = Date.now()

@@ -67,6 +67,7 @@ const SHOTS = [
           <RouterLink to="/settings" class="btn big ghost">ナンバー・画質の設定</RouterLink>
           <InstallButton />
         </div>
+        <p class="status">プレイにはアカウント登録・ログインが必要です（コインや違反歴はアカウントに保存され、別の端末でも続きから遊べます）。観覧はログインなしで見られます。</p>
         <p v-if="server" class="status">
           <span class="dot" />サーバー稼働中 ・ {{ server.players }} 人が走行中 ・ MOB {{ server.vehicles.toLocaleString() }} 台
           <template v-if="server.time"> ・ ゲーム内 {{ server.time }}</template>
@@ -98,6 +99,7 @@ const SHOTS = [
     <section id="howto" class="section">
       <h2>遊び方</h2>
       <ol class="steps">
+        <li><strong>アカウント登録・ログイン</strong>　プレイにはログインが必要です。コイン・購入済み車種・違反歴はアカウントに保存されます。</li>
         <li><strong>設定でナンバーを決める</strong>　地名・ひらがな・番号、車の色を選びます。</li>
         <li><strong>「今すぐ走る」</strong>　都心環状線の上からスタート。右上のミニマップで現在地がわかります。</li>
         <li><strong>流れに乗って走る</strong>　速度違反は一般道で制限速度+30km/h以上、高速道路で+40km/h以上のときだけ数えられます（赤切符のみ取り締まるイメージなので、流れに乗る程度の超過は違反になりません）。自動運転も制限速度+15km/h程度で流れに乗って走ります。</li>

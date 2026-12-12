@@ -13,7 +13,9 @@ use RuntimeException;
  * テーブル構成はテンプレート（nuxt4-capacitor-template-2026）の database.sql を
  * ベースにした user_list / user_secret_list / user_mail_list /
  * user_profile_list / user_accesstoken_list（内部ID secretId と表示ID userId を
- * 分ける形）で、プレイヤーデータは player_state / violations / job_history に持つ。
+ * 分ける形）で、プレイヤーデータは player_state / player_settings / owned_cars / coin_ledger /
+ * jobs / job_history / violations に正規化して持ち、実績はサーバー側を正とする
+ * （EconomyTrait。クライアント申告のスナップショットでは実績を更新しない）。
  *
  * テンプレートとの違い（意図的なもの）:
  * - テンプレートは管理者専用だったが、shutoko は一般プレイヤーが登録できる形にする。
@@ -27,6 +29,8 @@ use RuntimeException;
  */
 final class AccountService
 {
+    use EconomyTrait;
+
     /** ログイン失敗がこの回数に達したら一時ロックする */
     private const MAX_LOGIN_FAILURES = 10;
     private const LOCK_SECONDS = 300;
@@ -34,8 +38,6 @@ final class AccountService
     private const OTP_TTL_SECONDS = 600;
     private const OTP_MAX_ATTEMPTS = 5;
     private const OTP_RESEND_SECONDS = 60;
-    /** 同期スナップショットの上限（バイト） */
-    private const STATE_MAX_BYTES = 512 * 1024;
 
     public function __construct(private PDO $pdo)
     {
@@ -527,93 +529,26 @@ final class AccountService
 
     // ---------- プレイヤーデータ同期 ----------
 
-    /** @return array{state:mixed, version:int, updatedAt:int} */
+    /**
+     * サーバー側を正とする現在状態（設定・実績・進捗）。
+     * 実績は DB の列と台帳から組み立て、クライアント申告値は使わない。
+     */
     public function getState(string $secretId): array
     {
-        $stmt = $this->pdo->prepare('SELECT stateJson, stateVersion, updatedAt FROM player_state WHERE secretId = ?');
-        $stmt->execute([$secretId]);
-        $row = $stmt->fetch();
-        if (!$row || $row['stateJson'] === null) {
-            return ['state' => null, 'version' => 0, 'updatedAt' => 0];
-        }
-        return [
-            'state' => json_decode((string) $row['stateJson'], true),
-            'version' => (int) $row['stateVersion'],
-            'updatedAt' => (int) $row['updatedAt'],
-        ];
+        return $this->authoritativeState($secretId);
     }
 
     /**
-     * 同期スナップショットを保存する。集計用の列（コイン・購入済み車種・
-     * クエスト進捗など）も抜き出し、違反歴・仕事履歴は表へ置き換える。
-     * version が合わない場合は 409（別端末で更新されていた）。
+     * 旧形式の同期（PUT /me/state）。設定部分だけを取り込み、
+     * 実績（コイン・所有車種・完了数・クエスト・違反歴）は無視する。
+     * localStorage を書き換えて送っても実績は変わらない。
      *
      * @param array<string,mixed> $state
-     * @return array{version:int, updatedAt:int}
      */
     public function putState(string $secretId, array $state, int $baseVersion): array
     {
-        $json = json_encode($state, JSON_UNESCAPED_UNICODE);
-        if ($json === false || strlen($json) > self::STATE_MAX_BYTES) {
-            throw new ApiException(413, '同期データが大きすぎます');
-        }
-        $delivery = is_array($state['delivery'] ?? null) ? $state['delivery'] : [];
         $settings = is_array($state['settings'] ?? null) ? $state['settings'] : [];
-        $now = time();
-
-        $this->pdo->beginTransaction();
-        try {
-            $stmt = $this->pdo->prepare(
-                'UPDATE player_state SET coins = ?, ownedCars = ?, carModel = ?, questProgress = ?,
-                        jobsCompleted = ?, totalEarned = ?, licenseNumber = ?, firstPlayedOn = ?,
-                        stateJson = ?, stateVersion = stateVersion + 1, updatedAt = ?
-                 WHERE secretId = ? AND stateVersion = ?'
-            );
-            $stmt->execute([
-                (int) ($delivery['coins'] ?? 1000),
-                isset($settings['ownedCars']) ? json_encode($settings['ownedCars']) : null,
-                isset($settings['carModel']) ? mb_substr((string) $settings['carModel'], 0, 32) : null,
-                max(0, min(4, (int) ($delivery['questProgress'] ?? 0))),
-                max(0, (int) ($delivery['completed'] ?? 0)),
-                max(0, (int) ($delivery['totalEarned'] ?? 0)),
-                isset($settings['licenseNumber']) ? mb_substr((string) $settings['licenseNumber'], 0, 16) : null,
-                isset($settings['firstPlayDate']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $settings['firstPlayDate'])
-                    ? $settings['firstPlayDate'] : null,
-                $json,
-                $now,
-                $secretId,
-                $baseVersion,
-            ]);
-            if ($stmt->rowCount() === 0) {
-                // 行がない（初回）か、版が合わない（競合）かを見分ける
-                $check = $this->pdo->prepare('SELECT stateVersion FROM player_state WHERE secretId = ?');
-                $check->execute([$secretId]);
-                if ($check->fetch()) {
-                    $this->pdo->rollBack();
-                    throw new ApiException(409, '別の端末で更新されています。再読み込みしてください');
-                }
-                $this->pdo->prepare('INSERT INTO player_state (secretId, stateJson, stateVersion, updatedAt) VALUES (?, ?, 1, ?)')
-                    ->execute([$secretId, $json, $now]);
-            }
-
-            if (isset($settings['playerName'])) {
-                $this->pdo->prepare('UPDATE user_profile_list SET name = ? WHERE secretId = ?')
-                    ->execute([mb_substr((string) $settings['playerName'], 0, 64), $secretId]);
-            }
-            $this->replaceViolations($secretId, is_array($state['violations']['history'] ?? null) ? $state['violations']['history'] : []);
-            $this->replaceJobs($secretId, is_array($delivery['history'] ?? null) ? $delivery['history'] : []);
-            $this->pdo->commit();
-        } catch (\Throwable $e) {
-            if ($this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
-            }
-            throw $e;
-        }
-
-        $stmt = $this->pdo->prepare('SELECT stateVersion, updatedAt FROM player_state WHERE secretId = ?');
-        $stmt->execute([$secretId]);
-        $row = $stmt->fetch();
-        return ['version' => (int) $row['stateVersion'], 'updatedAt' => (int) $row['updatedAt']];
+        return $this->putSettings($secretId, $settings);
     }
 
     // ---------- 公開プロフィール・管理者向け一覧 ----------
@@ -632,36 +567,38 @@ final class AccountService
         if ($row === null || ($row['status'] ?? '') === 'disabled') {
             return null;
         }
-        $settings = $this->syncedSettings($row['stateJson'] ?? null);
-        $plate = is_array($settings['plate'] ?? null) ? $settings['plate'] : [];
-        $carColor = (string) ($settings['carColor'] ?? '');
-        $ownedCars = json_decode((string) ($row['ownedCars'] ?? '[]'), true);
+        $state = $this->authoritativeState((string) $row['secretId'])['state'];
+        $settings = $state['settings'];
+        $counts = $state['violations']['counts'];
+        $accidentKinds = $state['violations']['accidentKinds'];
+        $accidents = 0;
+        $violations = 0;
+        foreach ($counts as $kind => $n) {
+            if (in_array($kind, $accidentKinds, true)) {
+                $accidents += $n;
+            } else {
+                $violations += $n;
+            }
+        }
         return [
             'userId' => $row['userId'],
-            'playerName' => $row['playerName'] ?? '',
+            'playerName' => $settings['playerName'] !== '' ? $settings['playerName'] : ($row['playerName'] ?? ''),
             'createdAt' => (int) $row['createdAt'],
-            'coins' => (int) ($row['coins'] ?? 1000),
-            'jobsCompleted' => (int) ($row['jobsCompleted'] ?? 0),
-            'totalEarned' => (int) ($row['totalEarned'] ?? 0),
-            'questProgress' => (int) ($row['questProgress'] ?? 0),
-            'violations' => (int) $row['violationCount'],
-            'accidents' => (int) $row['accidentCount'],
-            'carModel' => $row['carModel'] ?? ($settings['carModel'] ?? null),
-            'carColor' => preg_match('/^#[0-9a-fA-F]{6}$/', $carColor) ? $carColor : null,
-            // 装備は見た目だけの項目。クライアント側で sanitizeCarOptions を通す
-            'carOptions' => is_array($settings['carOptions'] ?? null) ? $settings['carOptions'] : null,
-            'ownedCars' => is_array($ownedCars) ? array_values(array_filter($ownedCars, 'is_string')) : [],
-            'plate' => [
-                'kind' => (string) ($plate['kind'] ?? 'private'),
-                'region' => mb_substr((string) ($plate['region'] ?? ''), 0, 16),
-                'classNo' => mb_substr((string) ($plate['classNo'] ?? ''), 0, 8),
-                'kana' => mb_substr((string) ($plate['kana'] ?? ''), 0, 4),
-                'number' => mb_substr((string) ($plate['number'] ?? ''), 0, 8),
-                'illuminated' => !empty($plate['illuminated']),
-            ],
-            'licenseNumber' => $row['licenseNumber'] ?? ($settings['licenseNumber'] ?? null),
-            'firstPlayedOn' => $row['firstPlayedOn'] ?? ($settings['firstPlayDate'] ?? null),
-            'prefecture' => isset($settings['prefecture']) ? mb_substr((string) $settings['prefecture'], 0, 16) : null,
+            'coins' => $state['delivery']['coins'],
+            'jobsCompleted' => $state['delivery']['completed'],
+            'totalEarned' => $state['delivery']['totalEarned'],
+            'questProgress' => $state['delivery']['questProgress'],
+            'violations' => $violations,
+            'accidents' => $accidents,
+            'carModel' => $settings['carModel'],
+            'carColor' => $settings['carColor'],
+            'carOptions' => $settings['carOptions'],
+            'ownedCars' => $settings['ownedCars'],
+            'plate' => $settings['plate'],
+            'licenseNumber' => $settings['licenseNumber'],
+            'firstPlayedOn' => $settings['firstPlayDate'],
+            'prefecture' => $settings['prefecture'],
+            'odometerKm' => $state['progress']['odometerKm'],
         ];
     }
 
@@ -740,7 +677,7 @@ final class AccountService
     private function userRowByUserId(string $userId): ?array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT u.userId, u.createdAt, u.status, p.name AS playerName,
+            'SELECT u.secretId, u.userId, u.createdAt, u.status, p.name AS playerName,
                     ps.coins, ps.ownedCars, ps.carModel, ps.questProgress,
                     ps.jobsCompleted, ps.totalEarned, ps.licenseNumber,
                     ps.firstPlayedOn, ps.stateJson,
@@ -770,52 +707,6 @@ final class AccountService
         return is_array($state) && is_array($state['settings'] ?? null) ? $state['settings'] : [];
     }
 
-    /** @param array<int,mixed> $history */
-    private function replaceViolations(string $secretId, array $history): void
-    {
-        $this->pdo->prepare('DELETE FROM violations WHERE secretId = ?')->execute([$secretId]);
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO violations (secretId, kind, place, accident, occurredAt) VALUES (?, ?, ?, ?, ?)'
-        );
-        foreach (array_slice($history, 0, 500) as $entry) {
-            if (!is_array($entry) || !isset($entry['kind'], $entry['at'])) {
-                continue;
-            }
-            $stmt->execute([
-                $secretId,
-                mb_substr((string) $entry['kind'], 0, 64),
-                mb_substr((string) ($entry['road'] ?? ''), 0, 255),
-                !empty($entry['accident']) ? 1 : 0,
-                (int) $entry['at'],
-            ]);
-        }
-    }
-
-    /** @param array<int,mixed> $history */
-    private function replaceJobs(string $secretId, array $history): void
-    {
-        $this->pdo->prepare('DELETE FROM job_history WHERE secretId = ?')->execute([$secretId]);
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO job_history (secretId, kind, mode, pickupName, dropoffName, routeKm, coins, questBonusCoins, completedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        foreach (array_slice($history, 0, 100) as $entry) {
-            if (!is_array($entry) || !isset($entry['at'])) {
-                continue;
-            }
-            $stmt->execute([
-                $secretId,
-                mb_substr((string) ($entry['kind'] ?? 'delivery'), 0, 16),
-                mb_substr((string) ($entry['mode'] ?? 'legal'), 0, 16),
-                mb_substr((string) ($entry['pickupName'] ?? ''), 0, 255),
-                mb_substr((string) ($entry['dropoffName'] ?? ''), 0, 255),
-                (float) ($entry['routeKm'] ?? 0),
-                (int) ($entry['totalCoins'] ?? 0),
-                (int) ($entry['questBonusCoins'] ?? 0),
-                (int) $entry['at'],
-            ]);
-        }
-    }
 }
 
 /** HTTP ステータスつきのエラー（入口で JSON に変換する） */

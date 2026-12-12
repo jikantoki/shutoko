@@ -19,7 +19,7 @@ import {
   licenseRank,
   sanitizePrefecture,
 } from '../game/profile.ts'
-import CarPreview from '../components/CarPreview.vue'
+import LicenseCard from '../components/LicenseCard.vue'
 
 const route = useRoute()
 const profile = ref<PublicProfile | null>(null)
@@ -32,10 +32,6 @@ const carLabel = computed(() => PLAYER_CARS[model.value].label)
 const plate = computed(() =>
   sanitizePlate({ ...profile.value?.plate, kind: profile.value?.plate.kind as never }),
 )
-const plateText = computed(() => {
-  const p = plate.value
-  return p.region ? `${p.region} ${p.classNo} ${p.kana} ${p.number}` : '—'
-})
 const carOptions = computed(() => sanitizeCarOptions(profile.value?.carOptions ?? undefined, model.value))
 const rank = computed(() =>
   profile.value ? licenseRank(profile.value.violations + profile.value.accidents) : null,
@@ -43,9 +39,6 @@ const rank = computed(() =>
 const kind = computed(() => licenseKind(model.value))
 const condition = computed(() => licenseCondition(model.value))
 const commission = computed(() => commissionName(sanitizePrefecture(profile.value?.prefecture)))
-const numberGrouped = computed(() =>
-  profile.value?.licenseNumber ? profile.value.licenseNumber.replace(/(\d{4})(?=\d)/g, '$1 ') : '—',
-)
 const firstPlay = computed(() =>
   profile.value && isDateString(profile.value.firstPlayedOn)
     ? formatDateJa(profile.value.firstPlayedOn)
@@ -110,34 +103,23 @@ watch(() => route.params.userId, load)
         <h1>{{ profile.playerName || profile.userId }}</h1>
         <p class="sub">表示ID: {{ profile.userId }} ／ 登録日: {{ registered }}</p>
 
-        <section class="license" :class="{ gold: rank?.band === 'gold' }">
-          <div class="license-head">
-            <span>運転免許証</span>
-            <span class="rank">{{ rank?.label }}・{{ rank?.band === 'gold' ? '金帯' : '青帯' }}</span>
-          </div>
-          <div class="license-body">
-            <div class="photo">
-              <CarPreview
-                still
-                :model="model"
-                :color="profile.carColor ?? undefined"
-                :plate="plate"
-                :options="carOptions"
-              />
-              <p class="car-label">{{ carLabel }}</p>
-            </div>
-            <dl>
-              <div><dt>氏名</dt><dd>{{ profile.playerName || '—' }}</dd></div>
-              <div><dt>住所</dt><dd>東京都バーチャル区デジタルヶ丘1-1-1</dd></div>
-              <div><dt>ナンバー</dt><dd>{{ plateText }}</dd></div>
-              <div><dt>交付（初回プレイ）</dt><dd>{{ firstPlay }}</dd></div>
-              <div><dt>有効期限</dt><dd>サービス終了まで有効</dd></div>
-              <div><dt>種類・条件</dt><dd>{{ kind }}（{{ condition }}）</dd></div>
-              <div><dt>番号</dt><dd class="mono">{{ numberGrouped }}</dd></div>
-              <div><dt>発行</dt><dd>{{ commission }}</dd></div>
-            </dl>
-          </div>
-        </section>
+        <LicenseCard
+          class="license-card"
+          :player-name="profile.playerName || profile.userId"
+          :car-label="carLabel"
+          :model="model"
+          :color="profile.carColor ?? undefined"
+          :plate="plate"
+          :options="carOptions"
+          :first-play="firstPlay"
+          :license-number="profile.licenseNumber"
+          :rank="rank!"
+          :kind="kind"
+          :condition="condition"
+          :commission="commission"
+          :violations="profile.violations"
+          :accidents="profile.accidents"
+        />
 
         <section class="stats">
           <div class="stat"><span>所持コイン</span><strong>{{ profile.coins.toLocaleString() }}</strong></div>
@@ -193,68 +175,8 @@ h2 {
 .card {
   margin-top: 16px;
 }
-.license {
+.license-card {
   margin-top: 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.04);
-}
-.license-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 16px;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-  background: linear-gradient(90deg, rgba(70, 110, 190, 0.55), rgba(70, 110, 190, 0.25));
-}
-.license.gold .license-head {
-  background: linear-gradient(90deg, rgba(212, 160, 32, 0.65), rgba(212, 160, 32, 0.3));
-}
-.license-head .rank {
-  letter-spacing: normal;
-  font-size: 13px;
-  font-weight: 600;
-}
-.license-body {
-  display: grid;
-  grid-template-columns: minmax(200px, 300px) 1fr;
-  gap: 16px;
-  padding: 16px;
-}
-@media (max-width: 620px) {
-  .license-body {
-    grid-template-columns: 1fr;
-  }
-}
-.car-label {
-  margin: 8px 0 0;
-  text-align: center;
-  font-size: 14px;
-  color: var(--sub);
-}
-dl {
-  margin: 0;
-  display: grid;
-  gap: 8px;
-  align-content: start;
-}
-dl div {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  gap: 10px;
-  font-size: 14px;
-}
-dt {
-  color: var(--sub);
-}
-dd {
-  margin: 0;
-}
-.mono {
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
 }
 .stats {
   display: grid;

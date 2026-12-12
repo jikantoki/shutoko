@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
  * オンラインアカウント（/account）。
- * ログインしなくても遊べる。ログインするとコイン・購入済み車種・違反歴・
- * 免許証・配達履歴・クエスト進捗・名前/ナンバー/車種などがサーバーと同期され、
- * 別の端末でも続きから遊べる。
+ * プレイには登録・ログインが必須。コイン・購入済み車種・違反歴・免許証・
+ * 配達履歴・クエスト進捗・名前/ナンバー/車種などはサーバーと自動同期され、
+ * 別の端末でも続きから遊べる（実績はサーバー側が正で、端末側の書き換えでは変わらない）。
  */
 import { onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   account,
   accountApiBase,
@@ -22,6 +22,15 @@ import {
 import { delivery } from '../game/delivery.ts'
 import { settings } from '../game/state.ts'
 
+const route = useRoute()
+const router = useRouter()
+/** ログイン後に戻る画面（プレイ画面などから来た場合） */
+function afterAuth(): void {
+  const redirect = route.query.redirect
+  if (typeof redirect === 'string' && redirect.startsWith('/')) {
+    void router.replace(redirect)
+  }
+}
 const mode = ref<'login' | 'register' | 'reset'>('login')
 const userId = ref('')
 const password = ref('')
@@ -115,6 +124,7 @@ async function submit(): Promise<void> {
       })
       password.value = ''
       adminKey.value = ''
+      afterAuth()
     } else if (loginStep.value === 'credentials') {
       // 第1段階: パスワードが合うと登録メールへ6桁コードが送られる
       const step = await loginAccount(userId.value, password.value)
@@ -133,6 +143,7 @@ async function submit(): Promise<void> {
     } else {
       // 第2段階: 6桁コードが合って初めてログイン完了
       await verifyLoginCode(userId.value, password.value, code.value)
+      afterAuth()
       password.value = ''
       code.value = ''
       loginStep.value = 'credentials'
@@ -181,7 +192,7 @@ async function logout(): Promise<void> {
     <main>
       <h1>オンラインアカウント</h1>
       <p class="lead">
-        ログインしなくても今までどおり遊べます。ログインすると、コイン残高・購入済み車種・違反歴・
+        プレイにはアカウント登録・ログインが必要です。コイン残高・購入済み車種・違反歴・
         免許証・配達履歴・クエスト進捗・プレイヤー名やナンバーがサーバーに保存され、
         別の端末でも続きから遊べます。
       </p>

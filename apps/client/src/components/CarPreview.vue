@@ -44,6 +44,7 @@ let carGroup: THREE.Group | null = null
 let envTex: THREE.Texture | null = null
 let raf = 0
 let yaw = -2.25
+let carLength = 4
 let dragging = false
 let lastX = 0
 let lastTouch = 0
@@ -116,8 +117,21 @@ function refresh() {
   }
   carGroup = buildCar()
   scene.add(carGroup)
-  const len = carGroup.userData.length as number
-  camera.position.set(0, len * 0.42, len * 1.25)
+  carLength = carGroup.userData.length as number
+  fitCamera()
+}
+
+/**
+ * 車全体が枠に収まるようカメラ距離を決める。免許証の写真欄は縦長（3:4）で
+ * 横方向の画角が狭くなるため、固定距離だと車が枠外にはみ出して
+ * 何も映っていないように見える。縦横比から必要な距離を逆算する。
+ */
+function fitCamera(): void {
+  if (!camera) return
+  const vHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+  const hHalf = vHalf * Math.max(0.2, camera.aspect)
+  const dist = Math.max(carLength * 1.18, (carLength * 0.62) / hHalf, 1.35 / vHalf)
+  camera.position.set(0, dist * 0.34, dist * 0.94)
   camera.lookAt(0, 0.55, 0)
 }
 
@@ -157,6 +171,7 @@ onMounted(() => {
     renderer!.setSize(w, h)
     camera!.aspect = w / h
     camera!.updateProjectionMatrix()
+    fitCamera()
   }
   resize()
   const ro = new ResizeObserver(resize)

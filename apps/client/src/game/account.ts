@@ -1,24 +1,25 @@
 /**
  * オンラインアカウント（PHP + MySQL、apps/account/）との連携。
  *
- * - ログインしなくても従来どおり localStorage で遊べる（初見のハードルを上げない）。
- *   ログインすると、コイン残高・購入済み車種・違反歴・免許証・配達履歴・
- *   クエスト進捗・プレイヤー名/ナンバー/車種などの設定をサーバーと同期する
- * - 同期の単位はスナップショット全体（settings の一部 + delivery + violations）。
- *   ログイン時にサーバー側にデータがあればそちらを端末へ反映し、なければ
- *   端末側をアップロードする（初回移行）。以後は変更を検知して定期的に送る
+ * - プレイにはアカウント登録・ログインが必須（未ログインでは /play に入れない）。
+ *   トップページ・観覧（/view）・公開プロフィールは未ログインでも見られる
+ * - 実績（コイン残高・購入済み車種・配達完了数・クエスト進捗・違反歴）は
+ *   サーバーDBが正。localStorage / Cookie を書き換えても偽装できないよう、
+ *   クライアント申告のスナップショットは送らず、増減はすべて取引API
+ *   （料金・車両購入・仕事・違反記録）を通し、サーバーが返した絶対値で上書きする
+ * - 設定（プレイヤー名・ナンバー・車種・色・装備・ホーン等）は変更のたびに
+ *   即時同期する。画質・音量・メーター表示など端末固有の設定は同期しない
+ * - オドメーター・燃料・最後の位置もサーバーDBに保存する
  * - 認証はアクセストークン（Bearer）。トークンはこの端末に保存する。
  *   サーバー側は SHA-256 ハッシュで保存され、有効期限つき
  * - API の場所は既定で同一オリジンの /account-api（ゲームサーバーが
- *   アカウントAPIへ中継する）。https の本番から平文 HTTP の 8788 番へ
- *   直接つなぐと TLS 不一致・ポート未公開で必ず失敗するため、直接はつながない。
- *   変える場合は localStorage shutoko.accountApiUrl か
+ *   アカウントAPIへ中継する）。変える場合は localStorage shutoko.accountApiUrl か
  *   ビルド時の VITE_ACCOUNT_API_URL で指定する
  */
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { settings } from './state.ts'
-import { delivery } from './delivery.ts'
-import { violationStore } from './violations.ts'
+import { delivery, setCoins } from './delivery.ts'
+import { setViolationRecorder, violationStore } from './violations.ts'
 
 const TOKEN_KEY = 'shutoko.accountToken.v1'
 const API_KEY = 'shutoko.accountApiUrl'
@@ -47,9 +48,22 @@ try {
 } catch {
   token = ''
 }
-let stateVersion = 0
-let lastSentHash = ''
+let lastSettingsHash = ''
 let syncTimer: ReturnType<typeof setInterval> | null = null
+let settingsTimer: ReturnType<typeof setTimeout> | null = null
+
+/** サーバーに保存されている走行進捗（オドメーター・燃料・最後の位置） */
+export const accountProgress = reactive({
+  odometerKm: 0,
+  fuel: 0.82,
+  position: null as { x: number; y: number; z: number; h: number } | null,
+  loaded: false,
+})
+
+/** ゲームサーバー接続時に本人確認へ使うトークン（未ログインなら空） */
+export function accountToken(): string {
+  return account.loggedIn ? token : ''
+}
 
 export function accountApiBase(): string {
   try {
@@ -99,11 +113,10 @@ async function api(path: string, init: RequestInit = {}): Promise<Record<string,
   return data
 }
 
-/** 同期する設定項目（画質など端末固有のものは同期しない） */
+/** 同期する設定項目（画質など端末固有のものは同期しない。ownedCars はサーバーが正で送らない） */
 const SYNCED_SETTINGS = [
   'playerName',
   'carModel',
-  'ownedCars',
   'plate',
   'carColor',
   'carOptions',
@@ -114,37 +127,27 @@ const SYNCED_SETTINGS = [
   'firstPlayDate',
   'licenseNumber',
   'prefecture',
+  'tutorialDone',
 ] as const
 
-function collectState(): Record<string, unknown> {
+function collectSettings(): Record<string, unknown> {
   const synced: Record<string, unknown> = {}
   for (const key of SYNCED_SETTINGS) synced[key] = settings[key]
-  return {
-    settings: synced,
-    delivery: {
-      coins: delivery.coins,
-      completed: delivery.completed,
-      questProgress: delivery.questProgress,
-      totalEarned: delivery.totalEarned,
-      history: delivery.history,
-    },
-    violations: {
-      counts: violationStore.counts,
-      history: violationStore.history,
-      accidentKinds: violationStore.accidentKinds,
-    },
-  }
+  return synced
 }
 
-function applyState(state: Record<string, unknown>): void {
-  const synced = (state.settings ?? {}) as Record<string, unknown>
-  for (const key of SYNCED_SETTINGS) {
-    if (key in synced) {
-      ;(settings as unknown as Record<string, unknown>)[key] = synced[key]
+function applyState(state: Record<string, unknown>, applySettings = true): void {
+  if (applySettings) {
+    const synced = (state.settings ?? {}) as Record<string, unknown>
+    for (const key of [...SYNCED_SETTINGS, 'ownedCars'] as const) {
+      if (key in synced && synced[key] !== null) {
+        ;(settings as unknown as Record<string, unknown>)[key] = synced[key]
+      }
     }
+    lastSettingsHash = JSON.stringify(collectSettings())
   }
   const d = (state.delivery ?? {}) as Record<string, unknown>
-  if (typeof d.coins === 'number') delivery.coins = Math.floor(d.coins)
+  if (typeof d.coins === 'number') delivery.coins = Math.floor(d.coins) + pendingCoinDelta
   if (typeof d.completed === 'number') delivery.completed = Math.max(0, Math.floor(d.completed))
   if (typeof d.questProgress === 'number') delivery.questProgress = Math.max(0, Math.min(4, Math.floor(d.questProgress)))
   if (typeof d.totalEarned === 'number') delivery.totalEarned = Math.max(0, Math.floor(d.totalEarned))
@@ -153,49 +156,267 @@ function applyState(state: Record<string, unknown>): void {
   if (v.counts && typeof v.counts === 'object') violationStore.counts = v.counts as Record<string, number>
   if (Array.isArray(v.history)) violationStore.history = v.history as typeof violationStore.history
   if (Array.isArray(v.accidentKinds)) violationStore.accidentKinds = v.accidentKinds as string[]
-  lastSentHash = JSON.stringify(collectState())
+  const pr = (state.progress ?? {}) as Record<string, unknown>
+  if (typeof pr.odometerKm === 'number') accountProgress.odometerKm = pr.odometerKm
+  if (typeof pr.fuel === 'number') accountProgress.fuel = pr.fuel
+  if (pr.position && typeof pr.position === 'object') {
+    accountProgress.position = pr.position as typeof accountProgress.position
+  }
+  accountProgress.loaded = true
 }
 
-/** 端末側の現在状態をサーバーへ送る（変わっていなければ送らない） */
-export async function pushState(force = false): Promise<void> {
+/** 設定をサーバーへ即時同期する（実績は送らない。サーバー側でも無視される） */
+export async function pushSettings(force = false): Promise<void> {
   if (!account.loggedIn) return
-  const state = collectState()
-  const hash = JSON.stringify(state)
-  if (!force && hash === lastSentHash) return
+  const synced = collectSettings()
+  const hash = JSON.stringify(synced)
+  if (!force && hash === lastSettingsHash) return
   account.syncStatus = '同期中…'
   try {
-    const data = await api('/me/state', {
+    const data = await api('/me/settings', {
       method: 'PUT',
-      body: JSON.stringify({ state, version: stateVersion }),
+      body: JSON.stringify({ settings: synced }),
     })
-    stateVersion = Number(data.version ?? stateVersion)
-    lastSentHash = hash
+    if (data.state && typeof data.state === 'object') {
+      // 免許証番号などサーバー確定値を取り込む（編集中の値を巻き戻さないよう設定は除く）
+      applyState(data.state as Record<string, unknown>, false)
+      const serverSettings = (data.state as Record<string, unknown>).settings as Record<string, unknown>
+      if (typeof serverSettings?.licenseNumber === 'string') settings.licenseNumber = serverSettings.licenseNumber
+      if (typeof serverSettings?.firstPlayDate === 'string') settings.firstPlayDate = serverSettings.firstPlayDate
+      if (Array.isArray(serverSettings?.ownedCars)) {
+        settings.ownedCars = serverSettings.ownedCars as typeof settings.ownedCars
+      }
+    }
+    lastSettingsHash = JSON.stringify(collectSettings())
     account.syncStatus = '同期済み'
   } catch (e) {
     account.syncStatus = e instanceof Error ? e.message : '同期に失敗しました'
   }
 }
 
-/** ログイン直後の同期。サーバーにデータがあれば反映、なければ端末側を送る */
+/** 設定変更のたびに少し待ってから同期する（連続変更をまとめる） */
+export function pushSettingsSoon(): void {
+  if (!account.loggedIn) return
+  if (settingsTimer) clearTimeout(settingsTimer)
+  settingsTimer = setTimeout(() => void pushSettings(), 800)
+}
+
+watch(settings, () => pushSettingsSoon(), { deep: true })
+
+/** 旧形式の互換（設定だけ送る） */
+export async function pushState(force = false): Promise<void> {
+  await pushSettings(force)
+}
+
+/**
+ * ログイン直後の同期。サーバーの状態を正として反映する。
+ * サーバーにまだ設定が無い（登録直後）場合は、身元・見た目の設定だけを
+ * 端末から取り込む。実績（コイン・購入済み車種・完了数・違反歴）は
+ * 偽装防止のため端末の localStorage からは取り込まない。
+ */
 async function initialSync(): Promise<void> {
   const data = await api('/me/state')
-  stateVersion = Number(data.version ?? 0)
-  if (data.state && typeof data.state === 'object') {
-    applyState(data.state as Record<string, unknown>)
-    account.syncStatus = '同期済み（サーバーのデータを反映）'
+  const state = data.state as Record<string, unknown>
+  const serverSettings = (state?.settings ?? {}) as Record<string, unknown>
+  if (!serverSettings.playerName || Number(data.settingsUpdatedAt ?? 0) === 0) {
+    // 旧チュートリアル完了フラグも身元設定として取り込む
+    try {
+      if (localStorage.getItem('shutoko.coinTutorial.v1') === 'done') settings.tutorialDone = true
+    } catch {
+      // 読めなくても進める
+    }
+    const local = collectSettings()
+    // 所有していない車種はサーバーで弾かれるため、軽自動車に寄せて送る
+    const owned = Array.isArray(serverSettings.ownedCars) ? serverSettings.ownedCars : []
+    if (!owned.includes(local.carModel as string)) local.carModel = 'kei'
+    const res = await api('/me/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: local }),
+    })
+    applyState(res.state as Record<string, unknown>)
   } else {
-    await pushState(true)
+    applyState(state)
+  }
+  account.syncStatus = '同期済み'
+  void flushPendingOps()
+}
+
+/** サーバーの最新状態を取り直す（管理者増減・イベント付与・別端末の変更の反映） */
+export async function pullState(): Promise<void> {
+  if (!account.loggedIn) return
+  try {
+    const data = await api('/me/state')
+    const settingsDirty = JSON.stringify(collectSettings()) !== lastSettingsHash
+    applyState(data.state as Record<string, unknown>, !settingsDirty)
+    account.syncStatus = '同期済み'
+  } catch (e) {
+    account.syncStatus = e instanceof Error ? e.message : '同期に失敗しました'
   }
 }
 
 function startAutoSync(): void {
   if (syncTimer) return
   syncTimer = setInterval(() => {
-    void pushState()
+    void pushSettings()
+    void pullState()
+    void flushPendingOps()
   }, 30_000)
   window.addEventListener('beforeunload', () => {
-    void pushState()
+    void pushSettings()
   })
+}
+
+// ---------- 取引API（実績の増減はすべてここを通す） ----------
+
+interface PendingOp {
+  path: string
+  body: Record<string, unknown>
+  userId?: string
+}
+const PENDING_KEY = 'shutoko.pendingOps.v1'
+let pendingOps: PendingOp[] = []
+try {
+  const saved = JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]')
+  if (Array.isArray(saved)) pendingOps = saved.filter((o) => o && typeof o.path === 'string')
+} catch {
+  pendingOps = []
+}
+/** 送信待ちの楽観的なコイン増減（サーバー残高に足して表示する） */
+let pendingCoinDelta = pendingOps.reduce((a, o) => a + Number(o.body.__delta ?? 0), 0)
+let flushing = false
+
+function savePendingOps(): void {
+  try {
+    localStorage.setItem(PENDING_KEY, JSON.stringify(pendingOps.slice(-100)))
+  } catch {
+    // 保存できなくてもこのセッションでは再送する
+  }
+}
+
+function newKey(prefix: string): string {
+  return `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 通信失敗した取引を冪等キーつきで再送する（サーバー側で二重計上されない） */
+export async function flushPendingOps(): Promise<void> {
+  if (!account.loggedIn || flushing || pendingOps.length === 0) return
+  flushing = true
+  try {
+    while (pendingOps.length > 0) {
+      const op = pendingOps[0]
+      // 別アカウントの送信待ちは送らない（取り違え防止）
+      if (op.userId && op.userId !== account.user?.userId) {
+        pendingOps.shift()
+        pendingCoinDelta -= Number(op.body.__delta ?? 0)
+        savePendingOps()
+        continue
+      }
+      const data = await api(op.path, { method: 'POST', body: JSON.stringify(op.body) })
+      pendingOps.shift()
+      savePendingOps()
+      if (typeof data.coins === 'number') {
+        pendingCoinDelta -= Number(op.body.__delta ?? 0)
+        setCoins(Number(data.coins) + pendingCoinDelta)
+      }
+    }
+  } catch {
+    // 次回の定期同期で再送する
+  } finally {
+    flushing = false
+  }
+}
+
+function queueOp(path: string, body: Record<string, unknown>, optimisticDelta = 0): void {
+  pendingCoinDelta += optimisticDelta
+  pendingOps.push({ path, body: { ...body, __delta: optimisticDelta }, userId: account.user?.userId })
+  savePendingOps()
+  void flushPendingOps()
+}
+
+/** 料金の徴収（ホーン・チャット・ジャンプ・高速料金。額はサーバーが決める） */
+export function chargeServer(kind: 'horn' | 'chat' | 'jump' | 'highway', amount: number, distanceM = 0): void {
+  queueOp('/me/coins/charge', { kind, distanceM, idempotencyKey: newKey(`charge-${kind}`) }, -amount)
+}
+
+/** 運転コイン（サーバー時刻で1分に1回まで） */
+export function drivingCoinServer(): void {
+  queueOp('/me/coins/driving', { idempotencyKey: newKey('driving') }, 1)
+}
+
+/** 車両購入（残高・所有はサーバー判定。失敗したら理由を投げる） */
+export async function purchaseCarServer(model: string): Promise<void> {
+  const data = await api('/me/cars/purchase', { method: 'POST', body: JSON.stringify({ model }) })
+  if (typeof data.coins === 'number') setCoins(Number(data.coins) + pendingCoinDelta)
+  if (Array.isArray(data.ownedCars)) settings.ownedCars = data.ownedCars as typeof settings.ownedCars
+}
+
+/** オドメーター・燃料・現在位置をサーバーへ保存する */
+export function sendProgress(input: {
+  odometerKm: number
+  fuel: number
+  position: { x: number; y: number; z: number; h: number } | null
+}): void {
+  if (!account.loggedIn) return
+  accountProgress.odometerKm = input.odometerKm
+  accountProgress.fuel = input.fuel
+  if (input.position) accountProgress.position = input.position
+  void api('/me/progress', { method: 'POST', body: JSON.stringify(input) }).catch(() => {
+    // 次回の定期保存で送り直す（位置・距離は最新値だけが意味を持つ）
+  })
+}
+
+// 違反・事故は発生のたびにサーバーへ1件ずつ記録する（追加のみ）
+setViolationRecorder((kind, road, accident) => {
+  queueOp('/me/violations', { kind, place: road, accident })
+})
+
+// ---------- 仕事（配達・タクシー）API ----------
+
+export interface JobOfferInput {
+  kind: string
+  pickupName: string
+  dropoffName: string
+  pickupX: number
+  pickupZ: number
+  dropoffX: number
+  dropoffZ: number
+  routeM: number
+  estSec: number
+}
+
+export async function createJobOfferServer(input: JobOfferInput): Promise<{ jobId: number; baseCoins: number }> {
+  const data = await api('/me/jobs/offer', { method: 'POST', body: JSON.stringify(input) })
+  return { jobId: Number(data.jobId), baseCoins: Number(data.baseCoins) }
+}
+
+export async function acceptJobServer(
+  jobId: number,
+  mode: string,
+  targetSec: number,
+  playerX: number,
+  playerZ: number,
+): Promise<void> {
+  await api(`/me/jobs/${jobId}/accept`, {
+    method: 'POST',
+    body: JSON.stringify({ mode, targetSec, playerX, playerZ }),
+  })
+}
+
+export async function pickupJobServer(jobId: number): Promise<void> {
+  await api(`/me/jobs/${jobId}/pickup`, { method: 'POST', body: '{}' })
+}
+
+export async function completeJobServer(jobId: number, autoUsed: boolean): Promise<Record<string, unknown>> {
+  const data = await api(`/me/jobs/${jobId}/complete`, {
+    method: 'POST',
+    body: JSON.stringify({ autoUsed }),
+  })
+  if (typeof data.coins === 'number') setCoins(Number(data.coins) + pendingCoinDelta)
+  return data
+}
+
+export function cancelJobServer(jobId: number): void {
+  queueOp(`/me/jobs/${jobId}/cancel`, {})
 }
 
 async function afterLogin(newToken: string, user: AccountUser): Promise<void> {
@@ -303,14 +524,13 @@ export async function resetPassword(
 
 export async function logoutAccount(): Promise<void> {
   try {
-    await pushState(true)
+    await pushSettings(true)
     await api('/auth/logout', { method: 'POST' })
   } catch {
     // サーバーに届かなくても端末側のトークンは消す
   }
   token = ''
-  stateVersion = 0
-  lastSentHash = ''
+  lastSettingsHash = ''
   account.loggedIn = false
   account.user = null
   account.syncStatus = ''
@@ -347,6 +567,7 @@ export interface PublicProfile {
   licenseNumber: string | null
   firstPlayedOn: string | null
   prefecture: string | null
+  odometerKm: number
 }
 
 /** 公開プロフィールを取得する。存在しない・無効化されたユーザーは null */
@@ -390,8 +611,15 @@ export async function setAccountDisabled(userId: string, disabled: boolean): Pro
   })
 }
 
-/** 起動時に保存済みトークンがあればログイン状態を復元する */
-export async function restoreAccount(): Promise<void> {
+let restorePromise: Promise<void> | null = null
+
+/** 起動時に保存済みトークンがあればログイン状態を復元する（何度呼んでも1回だけ） */
+export function restoreAccount(): Promise<void> {
+  restorePromise ??= doRestoreAccount()
+  return restorePromise
+}
+
+async function doRestoreAccount(): Promise<void> {
   if (!token) return
   try {
     const data = await api('/me')
@@ -400,7 +628,7 @@ export async function restoreAccount(): Promise<void> {
     await initialSync()
     startAutoSync()
   } catch (e) {
-    // トークン失効・サーバー未起動のどちらでも、未ログインとして遊べる
+    // トークン失効・サーバー未起動のどちらでも未ログイン扱い（プレイには再ログインが必要）
     account.loggedIn = false
     account.user = null
     account.unavailable = e instanceof Error ? e.message : 'アカウントサーバーに接続できません'

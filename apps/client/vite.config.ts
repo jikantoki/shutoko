@@ -18,12 +18,13 @@ export default defineConfig({
         short_name: 'Shutoko',
         description: '夜の首都高を走る3Dドライブゲーム',
         lang: 'ja',
-        start_url: '/settings',
+        start_url: '/',
         scope: '/',
-        // スマホではフルスクリーンの横向きで固定する（fullscreen 非対応環境は standalone に落ちる）
-        display: 'fullscreen',
-        display_override: ['fullscreen', 'standalone'],
-        orientation: 'landscape',
+        // 向きは固定しない。トップ・ログイン・設定・プロフィールは縦画面の方が
+        // 使いやすく、横向きを促すのはプレイページだけ（LandscapeGate が
+        // フルスクリーン＋横向き固定を試み、離れるときに解除する）
+        display: 'standalone',
+        orientation: 'any',
         background_color: '#05070f',
         theme_color: '#05070f',
         icons: [

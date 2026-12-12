@@ -1,7 +1,8 @@
 /**
  * 二眼メーターの演出用モデル（架空の燃料）。
  * 実在の車両データではなく、走行状態からそれらしく動かすだけ。
- * 燃料とオドメーター（総走行距離）は端末に保存して次回も続きから。
+ * 燃料とオドメーター（総走行距離）はサーバーDB（player_state）に保存して次回も続きから。
+ * localStorage には保存しない（オドメーターの巻き戻し・水増し防止のためサーバー側で検証する）。
  * 燃料は空になっても走れなくはならず、残りわずか（5%）で減り止まる。
  */
 
@@ -12,7 +13,6 @@ export interface GaugeInput {
   speedKmh: number
 }
 
-const FUEL_KEY = 'shutoko.gauges.v1'
 /** 燃料の下限（ここで減り止まる。走れなくはならない） */
 export const FUEL_MIN = 0.05
 
@@ -23,10 +23,15 @@ export class GaugeModel {
   odometerKm: number
   private saveTimer = 0
 
-  constructor() {
-    const saved = loadSaved()
-    this.fuel = saved.fuel
-    this.odometerKm = saved.odometerKm
+  constructor(initial?: { fuel: number; odometerKm: number }) {
+    this.fuel = initial?.fuel ?? 0.82
+    this.odometerKm = initial?.odometerKm ?? 0
+  }
+
+  /** サーバーから取得した値で初期化する（ログイン直後・ゲーム開始時） */
+  setInitial(fuel: number, odometerKm: number): void {
+    if (Number.isFinite(fuel)) this.fuel = Math.max(FUEL_MIN, Math.min(1, fuel))
+    if (Number.isFinite(odometerKm)) this.odometerKm = Math.max(this.odometerKm, odometerKm)
   }
 
   update(dt: number, input: GaugeInput): void {
@@ -44,7 +49,7 @@ export class GaugeModel {
     // dtが大きく跳ねた分は数えないよう1秒で頭打ちにする
     this.odometerKm += (speed * Math.min(dt, 1)) / 3600
 
-    // 燃料とオドメーターは10秒ごとに保存（次回も続きから）
+    // 燃料とオドメーターは10秒ごとにサーバーへ保存（次回も続きから）
     this.saveTimer += dt
     if (this.saveTimer >= 10) {
       this.saveTimer = 0
@@ -53,11 +58,7 @@ export class GaugeModel {
   }
 
   save(): void {
-    try {
-      localStorage.setItem(FUEL_KEY, JSON.stringify({ fuel: this.fuel, odometerKm: this.odometerKm }))
-    } catch {
-      // 保存できなくても遊べるようにする
-    }
+    saver?.(this.fuel, this.odometerKm)
   }
 }
 
@@ -65,15 +66,9 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v))
 }
 
-function loadSaved(): { fuel: number; odometerKm: number } {
-  let fuel = 0.82
-  let odometerKm = 0
-  try {
-    const saved = JSON.parse(localStorage.getItem(FUEL_KEY) ?? 'null')
-    if (saved && typeof saved.fuel === 'number' && saved.fuel >= FUEL_MIN && saved.fuel <= 1) fuel = saved.fuel
-    if (saved && typeof saved.odometerKm === 'number' && saved.odometerKm >= 0) odometerKm = saved.odometerKm
-  } catch {
-    // 読めなければ初期値から
-  }
-  return { fuel, odometerKm }
+type GaugeSaver = (fuel: number, odometerKm: number) => void
+let saver: GaugeSaver | null = null
+/** サーバーへの保存フック（Game.ts が現在位置と一緒に送る） */
+export function setGaugeSaver(fn: GaugeSaver | null): void {
+  saver = fn
 }
