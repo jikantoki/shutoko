@@ -52,6 +52,12 @@ export interface DeliveryPoint {
   s: number
   /** 表示用の道路名 */
   name: string
+  /**
+   * 表示用の住所（「東京都○○区○○町」。address.ts の最寄り地名点で引くため
+   * 町境付近では隣の町名になることがあり、表示は「付近」前提）。
+   * 住所データの読み込み前・引けない場合は空文字で、後から埋まることがある
+   */
+  address?: string
 }
 
 export interface DeliveryOffer {

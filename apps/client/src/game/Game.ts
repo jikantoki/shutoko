@@ -57,7 +57,7 @@ import {
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
-import { lookupAddress, preloadAddress } from './address.ts'
+import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
 import { EventBeacon, PlaceBeacon } from './world/EventBeacon.ts'
 import {
   adjustCoins,
@@ -602,7 +602,7 @@ export class Game {
       else setTimeout(fn, 500)
     }
     deferLoad(() => {
-    // 住所引き（抜き打ちイベントの場所表示用。約92KB。初回イベント通知に間に合うよう先読み）
+    // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB。初回通知に間に合うよう先読み）
     preloadAddress(`${DATA}/extras/address.json`)
     void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
       if (shops) {
@@ -1265,6 +1265,23 @@ export class Game {
     return sec
   }
 
+  /**
+   * 依頼の集荷・配達地点（タクシーは乗客・目的地）の住所を埋める。
+   * 住所データはアイドル時に先読み済みのことが多いのでまず同期で引き、
+   * まだ読み込めていなければ完了を待って後から埋める（依頼カード・受注中カードが
+   * そのまま再描画される。引けなければ道路名だけの従来表示）。
+   */
+  private fillDeliveryAddresses(offer: DeliveryOffer): void {
+    for (const point of [offer.pickup, offer.dropoff]) {
+      point.address = lookupAddressSync(point.x, point.z)?.text ?? ''
+      if (!point.address) {
+        void lookupAddress(point.x, point.z).then((addr) => {
+          if (addr) point.address = addr.text
+        })
+      }
+    }
+  }
+
   private makeDeliveryOffer(): DeliveryOffer | null {
     if (!this.autopilot) return null
     const p = this.player.position
@@ -1285,7 +1302,7 @@ export class Game {
       // タクシー車種のときは半分がタクシー仕事（法定遵守のみ・基本報酬3倍）になる。
       // タクシー以外ではタクシー仕事は出ない（受注できないため）
       const kind = settings.carModel === 'taxi' && Math.random() < 0.5 ? 'taxi' : 'delivery'
-      return {
+      const offer: DeliveryOffer = {
         id: ++this.deliverySeq,
         kind,
         pickup,
@@ -1294,6 +1311,8 @@ export class Game {
         baseCoins: baseCoinsFor(routeM) * (kind === 'taxi' ? TAXI_FACTOR : 1),
         estSec: this.routeEstSec(plan.route.legs),
       }
+      this.fillDeliveryAddresses(offer)
+      return offer
     }
     return null
   }

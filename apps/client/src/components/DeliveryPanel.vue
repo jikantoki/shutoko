@@ -5,7 +5,8 @@
  * 詳しい説明は必要なタイミングで出す:
  * - 初回チュートリアルは3段階（稼ぐ／使う・減る／イベント）に分けて少しずつ案内する。
  *   依頼・受注中・イベントのカードが出ている間はチュートリアルを隠して重ねない
- * - 依頼カードは受注判断に必要な情報だけ（報酬・モード・自動運転70%・クエスト進捗）
+ * - 依頼カードは受注判断に必要な情報だけ（集荷・配達地点の道路名と住所・報酬・モード・自動運転70%・クエスト進捗）。
+ *   受注中カードは今向かう地点の道路名と住所だけ出す（タクシーも同じ）
  * - イベントカードは開催中だけ、高速料金の概算は高速乗車中だけ出す
  * - コイン残高は常時表示する。マイナスのときは赤字・点滅＋アラート
  * - 配送の受注がオフのときは、その旨の案内を半透明で出す（コイン表示とは重ねない）
@@ -114,9 +115,21 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <div class="title">{{ delivery.offer.kind === 'taxi' ? '🚕 タクシー仕事の依頼（報酬3倍）' : '📦 配達の依頼' }} <span class="remain">残り{{ Math.ceil(delivery.offerRemainSec) }}秒</span></div>
       <div class="countdown"><div class="countdown-bar" :style="{ width: `${Math.max(0, Math.min(100, (delivery.offerRemainSec / 60) * 100))}%` }" /></div>
       <div class="route">
-        <span class="tag pickup">{{ delivery.offer.kind === 'taxi' ? '客' : '集' }}</span>{{ delivery.offer.pickup.name }}
-        <span class="arrow">→</span>
-        <span class="tag dropoff">{{ delivery.offer.kind === 'taxi' ? '目' : '配' }}</span>{{ delivery.offer.dropoff.name }}
+        <div class="route-point">
+          <span class="tag pickup">{{ delivery.offer.kind === 'taxi' ? '客' : '集' }}</span>
+          <span class="route-text">
+            <span class="route-name">{{ delivery.offer.pickup.name }}</span>
+            <span v-if="delivery.offer.pickup.address" class="point-address">📍 {{ delivery.offer.pickup.address }} 付近</span>
+          </span>
+        </div>
+        <div class="route-arrow" aria-hidden="true">↓</div>
+        <div class="route-point">
+          <span class="tag dropoff">{{ delivery.offer.kind === 'taxi' ? '目' : '配' }}</span>
+          <span class="route-text">
+            <span class="route-name">{{ delivery.offer.dropoff.name }}</span>
+            <span v-if="delivery.offer.dropoff.address" class="point-address">📍 {{ delivery.offer.dropoff.address }} 付近</span>
+          </span>
+        </div>
       </div>
       <div class="sub">
         経路 {{ (delivery.offer.routeM / 1000).toFixed(1) }}km・基本報酬
@@ -152,11 +165,23 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         <span class="mode">{{ delivery.active.mode === 'legal' ? '法定遵守' : 'タイムアタック' }}</span>
       </div>
       <div class="route">
-        <span class="tag" :class="delivery.active.phase">
-          {{ delivery.active.kind === 'taxi' ? (delivery.active.phase === 'pickup' ? '客' : '目') : delivery.active.phase === 'pickup' ? '集' : '配' }}
-        </span>
-        {{ delivery.active.phase === 'pickup' ? delivery.active.pickup.name : delivery.active.dropoff.name }}
-        <span class="dist">{{ km(delivery.active.distM) }}</span>
+        <div class="route-point">
+          <span class="tag" :class="delivery.active.phase">
+            {{ delivery.active.kind === 'taxi' ? (delivery.active.phase === 'pickup' ? '客' : '目') : delivery.active.phase === 'pickup' ? '集' : '配' }}
+          </span>
+          <span class="route-text">
+            <span class="route-name">
+              {{ delivery.active.phase === 'pickup' ? delivery.active.pickup.name : delivery.active.dropoff.name }}
+              <span class="dist">{{ km(delivery.active.distM) }}</span>
+            </span>
+            <span
+              v-if="delivery.active.phase === 'pickup' ? delivery.active.pickup.address : delivery.active.dropoff.address"
+              class="point-address"
+            >
+              📍 {{ delivery.active.phase === 'pickup' ? delivery.active.pickup.address : delivery.active.dropoff.address }} 付近
+            </span>
+          </span>
+        </div>
       </div>
       <div class="sub">
         経過 {{ mmss(delivery.active.elapsedSec) }}
@@ -279,7 +304,8 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   .quest-hint { font-size: 11px; white-space: nowrap; }
   .card { padding: 9px 11px; border-radius: 10px; }
   .title { font-size: 14px; margin-bottom: 4px; }
-  .route { font-size: 13px; line-height: 1.45; }
+  .route { font-size: 13px; line-height: 1.4; }
+  .point-address { font-size: 11.5px; }
   .sub { font-size: 12px; line-height: 1.45; }
   /* 依頼カードの長い注記はスマホでは出さない（報酬・ボーナスの要点は本文と
      チュートリアル/設定/説明ページにある）。受注判断のボタンを見える位置に残す */
@@ -434,10 +460,37 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 }
 .route {
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.45;
   margin-bottom: 4px;
 }
+.route-point {
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  min-width: 0;
+}
+.route-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.route-name {
+  overflow-wrap: anywhere;
+}
+/* 集荷・配達地点（タクシーは乗客・目的地）の住所。道路名の下に小さく添える */
+.point-address {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #9fb4d8;
+  overflow-wrap: anywhere;
+}
+.route-arrow {
+  margin-left: 6px;
+  line-height: 1.1;
+  color: #aab3c8;
+}
 .tag {
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: 20px;
@@ -451,7 +504,6 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 }
 .tag.pickup { background: #e07b1f; }
 .tag.dropoff { background: #1f9d55; }
-.arrow { margin: 0 4px; color: #aab3c8; }
 .dist { margin-left: 8px; font-weight: 800; color: #ffd88a; }
 .sub {
   font-size: 13px;
