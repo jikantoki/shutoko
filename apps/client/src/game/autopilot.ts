@@ -609,7 +609,7 @@ export class Autopilot {
       this.active = false
       return {
         input: idle, status: 'arrived',
-        reason: `目的地（${this.destName}）に到着しました。自動運転を終了します`,
+        reason: `目的地（${this.destName}）に到着しました`,
         remaining: this.remaining, targetSpeed: 0,
       }
     }
@@ -625,7 +625,7 @@ export class Autopilot {
       this.active = false
       return {
         input: idle, status: 'failed',
-        reason: '経路から外れたため、自動運転を解除しました',
+        reason: '経路から外れたため、手動運転に戻ります（案内は続けます）',
         remaining: this.remaining, targetSpeed: 0,
       }
     }
@@ -1068,7 +1068,7 @@ export class Autopilot {
       this.active = false
       return {
         input: idle, status: 'failed',
-        reason: '進めなくなったため、自動運転を解除しました',
+        reason: '進めなくなったため、手動運転に戻ります（案内は続けます）',
         remaining: this.remaining, targetSpeed: 0,
       }
     }

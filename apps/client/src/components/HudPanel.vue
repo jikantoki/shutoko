@@ -143,6 +143,15 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <span v-if="hud.navSub" class="nav-sub">{{ hud.navSub }}</span>
   </div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
+  <!--
+    自動運転の解除・終了の画面。自動運転中／ナビ案内（最上段）と
+    お知らせ（その下）のさらに下に固定で出すので、どれとも重ならない。
+    位置を固定するのは、お知らせが消えたときに跳ね上がらないため
+  -->
+  <div v-if="hud.autopilotEnd" class="autopilot-end" role="alert" aria-live="assertive">
+    <div class="autopilot-end-main">{{ hud.autopilotEnd }}</div>
+    <div v-if="hud.autopilotEndSub" class="autopilot-end-sub">{{ hud.autopilotEndSub }}</div>
+  </div>
   <!-- 高速道路への出入りなど、画面中央に大きく出すお知らせ -->
   <div v-if="hud.centerNotice" class="center-notice" aria-live="polite">
     <div class="center-notice-main">{{ hud.centerNotice }}</div>
@@ -579,6 +588,40 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   text-align: center;
   max-width: calc(100vw - 32px);
 }
+/* 自動運転の解除・終了（自動運転中・ナビ案内とお知らせの下、画面中央のお知らせより上） */
+.autopilot-end {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 104px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(46, 16, 10, 0.85);
+  border: 2px solid rgba(255, 150, 80, 0.8);
+  color: #ffe9d6;
+  padding: 12px 26px;
+  border-radius: 14px;
+  pointer-events: none;
+  text-align: center;
+  max-width: min(560px, calc(100vw - 32px));
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
+  animation: autopilot-end-in 0.25s ease-out;
+}
+@keyframes autopilot-end-in {
+  from { opacity: 0; transform: translate(-50%, -8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.autopilot-end-main {
+  font-size: clamp(20px, 3.6vw, 30px);
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+  white-space: nowrap;
+}
+.autopilot-end-sub {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffc79a;
+}
 /*
  * 表示領域に余裕があるとき（パソコン等）は二眼メーターを画面中央下に出す。
  * 左下の従来表示（数値速度・ギア・rpm 等）はそのまま残す。
@@ -776,6 +819,13 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     padding: 7px 12px;
     max-width: min(440px, calc(100vw - 380px));
   }
+  .autopilot-end {
+    top: calc(max(8px, env(safe-area-inset-top)) + 92px);
+    padding: 8px 16px;
+    max-width: min(440px, calc(100vw - 32px));
+  }
+  .autopilot-end-main { font-size: clamp(17px, 4vw, 22px); }
+  .autopilot-end-sub { font-size: 12px; }
   .nav-guide {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));

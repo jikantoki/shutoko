@@ -398,6 +398,7 @@ export class Game {
   private lastSigReq = 0
   private noticeUntil = 0
   private centerNoticeUntil = 0
+  private autopilotEndUntil = 0
   /** 高速道路にいるか（null = 未判定。スポーン・ジャンプ直後は判定し直す） */
   private onHighway: boolean | null = null
   /** 高速道路に入った地点（料金の直線距離の起点。入った所が分からなければ null） */
@@ -787,7 +788,7 @@ export class Game {
 
     this.input.onReset = () => {
       if (this.bench) return
-      this.cancelAutopilot('自動運転を解除しました')
+      this.cancelAutopilot('道路に戻したため、手動運転に戻ります')
       this.player.reset()
     }
     this.input.onMap = () => (hud.mapOpen = !hud.mapOpen)
@@ -1528,7 +1529,7 @@ export class Game {
     if (!e) return
     const wasOnHighway = this.onHighway ?? this.player.hit?.edge.kind === 'motorway'
     const entry = this.highwayEntry ?? { x: this.player.position.x, z: this.player.position.z }
-    this.cancelAutopilot('自動運転を解除しました')
+    this.cancelAutopilot('ジャンプしたため、手動運転に戻ります')
     // 一方通行は一番左の車線、対面通行は左側（日本は左側通行）
     const lateral = e.oneway ? RoadNetwork.laneOffset(e, 0) : -e.width / 4
     this.player.placeOn(e, Math.min(Math.max(t.s, 1), e.length - 1), lateral)
@@ -1588,6 +1589,17 @@ export class Game {
   private showNotice(text: string): void {
     hud.notice = text
     this.noticeUntil = this.time + 4
+  }
+
+  /**
+   * 自動運転の解除・終了を知らせる画面を出す（見出し＋理由、5秒）。
+   * 上部のお知らせ・ナビ案内とは別の場所（その下）に固定で出すので、
+   * ほかのお知らせと重ならず、後から来たお知らせに上書きもされない。
+   */
+  private showAutopilotEnd(title: string, sub: string): void {
+    hud.autopilotEnd = title
+    hud.autopilotEndSub = sub
+    this.autopilotEndUntil = this.time + 5
   }
 
   /**
@@ -1692,11 +1704,12 @@ export class Game {
   }
 
   /**
-   * 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない）。
+   * 自動運転を解除する（解除した旨の画面を理由つきで出す。自動運転中でなければ何もしない）。
    * keepNav のときは目的地・案内を残して手動案内に切り替える（ブレーキ解除時）。
    * それ以外（ジャンプ・道路に戻る・追従相手の切断）は案内も終了する。
+   * title は追従の解除など見出しを変えたいときだけ指定する。
    */
-  private cancelAutopilot(reason: string, keepNav = false): void {
+  private cancelAutopilot(reason: string, keepNav = false, title = '自動運転を解除しました'): void {
     const wasFollow = this.follow !== null
     this.follow = null
     if (!this.autopilot?.active && !wasFollow) return
@@ -1707,7 +1720,7 @@ export class Game {
       if (keepNav) this.nav.autopilot = false
       else this.clearNavigation()
     }
-    this.showNotice(reason)
+    this.showAutopilotEnd(title, reason)
   }
 
   /** 他プレイヤーを自動追従する（自動運転でその車の後ろを追い続ける） */
@@ -1763,7 +1776,7 @@ export class Game {
     if (!f) return
     const target = this.remotes.get(f.id)
     if (!target) {
-      this.cancelAutopilot(`${playerLabel(f.name, f.userId)} が切断したため、追従を解除しました`)
+      this.cancelAutopilot(`${playerLabel(f.name, f.userId)} が切断したため、手動運転に戻ります`, false, '追従を解除しました')
       this.autoBrakeHold = true
       return
     }
@@ -1912,10 +1925,15 @@ export class Game {
     const plan = this.planRoute(t)
     if (!plan.ok) return plan.reason
     if (this.autopilot?.active || this.follow) {
+      const wasFollow = this.follow !== null
       this.follow = null
       this.releaseSignalPriority()
       this.autopilot?.cancel()
       hud.autopilot = ''
+      this.showAutopilotEnd(
+        wasFollow ? '追従を解除しました' : '自動運転を解除しました',
+        '手動案内に切り替えました',
+      )
     }
     this.setNavigation(t, plan.route, false)
     const km = plan.route.totalLength / 1000
@@ -1987,6 +2005,8 @@ export class Game {
     const plan = this.planRoute(t)
     if (!plan.ok) return plan.reason
     this.autopilot.start(plan.route, plan.lanePos)
+    hud.autopilotEnd = ''
+    hud.autopilotEndSub = ''
     this.autoBrakeHold = false
     this.setNavigation(t, plan.route, true)
     const km = plan.route.totalLength / 1000
@@ -2664,6 +2684,10 @@ export class Game {
     let input: InputState = userInput
     const simTime = this.traffic.simTime(this.time)
     if (hud.notice && this.time > this.noticeUntil) hud.notice = ''
+    if (hud.autopilotEnd && this.time > this.autopilotEndUntil) {
+      hud.autopilotEnd = ''
+      hud.autopilotEndSub = ''
+    }
     if (hud.centerNotice && this.time > this.centerNoticeUntil) {
       hud.centerNotice = ''
       hud.centerNoticeSub = ''
@@ -2678,7 +2702,8 @@ export class Game {
     if (this.autopilot?.active) {
       if (userInput.brake > 0.05) {
         if (this.bench) this.cancelBenchmark()
-        else this.cancelAutopilot(this.follow ? '追従を解除しました（ブレーキ操作）' : '自動運転を解除しました（ブレーキ操作）・案内は続けます', !this.follow)
+        else if (this.follow) this.cancelAutopilot('ブレーキ操作のため、手動運転に戻ります', false, '追従を解除しました')
+        else this.cancelAutopilot('ブレーキ操作のため、手動運転に戻ります（案内は続けます）', true)
       } else {
         // オプションは設定から毎フレーム写す（地図ポップアップ等で変えたらそのまま効く）。
         // ベンチマーク中は無視オプションなし固定（信号優先要求も出さない）
@@ -2725,7 +2750,10 @@ export class Game {
           // 到着したら案内も終了。経路から外れて解除されたら手動案内に切り替えて再検索に任せる
           if (res.status === 'arrived') this.clearNavigation()
           else if (this.nav?.autopilot) this.nav.autopilot = false
-          this.showNotice(res.reason)
+          this.showAutopilotEnd(
+            res.status === 'arrived' ? '自動運転を終了しました' : '自動運転を解除しました',
+            res.reason,
+          )
           this.autoBrakeHold = true
         }
       }
