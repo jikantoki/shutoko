@@ -753,6 +753,7 @@ tools/
   osm/extract_parking.py OSM の amenity=parking から駐車場（parking/parking.json）を作る
   osm/extract_facilities.py OSM の amenity/leisure/tourism/historic/office/craft 等から施設名看板用データ（facilities/facilities.json）を作る
   osm/extract_poi.py    OSM から小物 POI（ポスト・ベンチ・自販機・バス停など。facilities/poi.json）を作る
+  osm/extract_extras.py OSM から未取り込み候補14カテゴリ（送電鉄塔・橋名・踏切・バス路線・地下鉄・地名・スポーツ面・店施設属性・駐車場属性・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。extras/*.json）を作る
   plateau/large-facilities.ts 大型施設（ドンキ・イオン・ヨーカドー等）の建物全体外装の対象棟（facilities/large.json）を決める
   osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る
   osm/extract_building_types.py OSM の building タグから建物の種類（osm-buildings.json）を作る
@@ -870,8 +871,16 @@ npm run data:building-types
 # OSM の building＋name タグから建物名を取得し、続けて看板の配置（buildings/signs.json）も決める
 # （Overpass API から取得。混んでいると時間がかかる。配置だけやり直すなら npm run data:building-signs）
 npm run data:building-names
+
+# 未取り込み候補14カテゴリをまとめて取得する → apps/client/public/data/extras/*.json
+# （送電鉄塔・橋名/トンネル名・踏切/ホーム・バス停/バス路線・地下鉄・地名・スポーツ面・
+#   店施設属性・駐車場属性/区画・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。
+#   Overpass API から取得。2026-12-13 実測で約17分・合計188,961件・約40MB。
+#   一部だけなら python3 tools/osm/extract_extras.py apps/client/public/data/extras --only power,bus）
+npm run data:extras
 ```
 
+- `extras/*.json`（`npm run data:extras`）は、2026-12-13 の棚卸しで挙がった未取り込み候補14カテゴリの取得済みデータです。内訳は送電鉄塔等704件、橋名・トンネル名6,211件（bridge:name 668・tunnel:name 84・名前付き橋/トンネル区間5,459）、踏切・ホーム6,131件（踏切657・ホーム5,474。public_transport=platform を含む）、バス停・バス路線5,374件（バス停4,659・路線715）、地下鉄1,785件（線1,118・駅599・路線68）、地名1,960件、スポーツ面2,610件、店・施設属性41,727件（opening_hours / brand / operator / name:en / wikidata のいずれかを持つ shop/amenity 等。中心点のみ）、駐車場属性・区画4,251件、自転車・歩行者網17,717件（steps 8,493・cyclewayタグ3,749・pedestrian 2,689・sidewalkタグ2,443・cycleway 343。footway 全件は重いため含めない）、barrier 9,066件、小さい取りこぼし30,954件（住所19,824・入口3,504・消火栓/消火器等・無名の神社仏閣/公園/史跡/オフィス等・広告物・ヘリポート・路上盤・監視カメラ等。中心点のみ）、建物属性13,858件（building:part 11,175・色/屋根形状/素材2,683）、道路属性46,613件（surface 46,257・turn:lanes 356）です。形式はカテゴリごとに `{"items": [{"id", "t"（n/w/r）, "k"（種別）, "x", "z"（代表点）, "pts"（線・面の外形、1.5m簡略化）?, "lines"（relation の構成線）?, "stops"（路線の停留所点列）?, "tags"（描画・検索に使う分だけ）}]}` で、件数は `extras/index.json` にまとめています。**描画側は未実装で、クライアントはまだ読みません**（データだけ先に用意し、将来の描画・検索・MOB に使う前提。読み込まないため初期読み込み量には影響しません）
 - 地形の標高（heightmap.json）がないまま道路を作ったときは、道路の高さは「地面からの高さ」のまま出力され、ゲームが読み込み時に地形を足します（以前の方式）
 - 橋の床版のデータ（bridge_decks.bin）がないときは、OSM のタグからの推定と立体交差の条件だけで高さを決めます
 
