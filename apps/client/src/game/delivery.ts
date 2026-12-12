@@ -5,9 +5,9 @@
  *   集荷・配達地点は停車できる下道に置くが、移動経路は高速道路を使ってもよく、
  *   配達距離に上限はない（地図の範囲内ならどこでも）
  * - 基本報酬は経路距離（集荷→配達の経路探索の長さ）1km あたり 1000 コイン
- * - 受注時に法定遵守モード / タイムアタックモードを選ぶ。基準を満たすと
- *   基本報酬に最大 +200% のボーナスが上乗せされる。法定遵守は +200% から
- *   法律違反1回ごとに 5% ずつ下がり、0% で止まる（基本報酬は必ず出す）
+ * - 受注時に法定遵守モード / タイムアタックモードを選ぶ。法定遵守は最大 +300%
+ *   （+300% から法律違反1回ごとに 5% ずつ下がり、0% で止まる。基本報酬は必ず出す）、
+ *   タイムアタックは最大 +200% のボーナスが基本報酬に上乗せされる
  * - 自動運転を一定距離以上使うと、ボーナス込みの合計が 70% になる
  * - キャンセルにペナルティはない。受注中は地図ジャンプが使えない（Game.ts / MapDialog）
  * - 高速道路を降りると、入った地点からの直線距離 1km あたり 100 コインの
@@ -90,7 +90,7 @@ export interface DeliveryResult {
   mode: DeliveryMode
   routeKm: number
   baseCoins: number
-  /** ボーナス率（0〜2。1 = +100%） */
+  /** ボーナス率（0〜3。1 = +100%。法定遵守の上限は3、タイムアタックは2） */
   bonusRate: number
   bonusCoins: number
   autoUsed: boolean
@@ -141,6 +141,12 @@ export const TAXI_FACTOR = 3
 export const QUEST_GOAL = 5
 /** クエスト達成の追加付与コイン */
 export const QUEST_BONUS = 5000
+/** 法定遵守モードのボーナス上限（率。3 = +300%）。法定遵守走行は難しいためタイムアタックより高くする */
+export const LEGAL_BONUS_MAX_RATE = 3
+/** 法定遵守モードで法律違反1回ごとに下がるボーナス（%ポイント。事故は2件分） */
+export const LEGAL_BONUS_STEP_PERCENT = 5
+/** タイムアタックモードのボーナス上限（率。2 = +200%） */
+export const TIME_BONUS_MAX_RATE = 2
 
 function load(): DeliveryStore {
   try {
@@ -296,23 +302,26 @@ export function baseCoinsFor(routeM: number): number {
 }
 
 /**
- * 法定遵守モードのボーナス率（0〜2）。+200% から法律違反1回ごとに 5% ずつ下がり、
+ * 法定遵守モードのボーナス率（0〜3）。+300% から法律違反1回ごとに 5% ずつ下がり、
  * 0% で止まる（事故は2件分として -10%）。基本報酬はボーナスと無関係に必ず出す。
+ * 上限を +200% から +300% に上げても、違反1回ごとの -5% は据え置き
+ * （法定遵守走行が難しい分、減り方まで厳しくしない）。
  */
 export function legalBonusRate(violations: number, accidents: number): number {
-  return Math.max(0, 200 - 5 * (violations + accidents * 2)) / 100
+  const maxPercent = LEGAL_BONUS_MAX_RATE * 100
+  return Math.max(0, maxPercent - LEGAL_BONUS_STEP_PERCENT * (violations + accidents * 2)) / 100
 }
 
 /**
- * ボーナス率（0〜2）。
- * - 法定遵守: legalBonusRate（+200% から違反1回ごとに -5%、下限 0%）
+ * ボーナス率（法定遵守 0〜3、タイムアタック 0〜2）。
+ * - 法定遵守: legalBonusRate（+300% から違反1回ごとに -5%、下限 0%）
  * - タイムアタック: 見込み時間（法定遵守ペース）の 55% 以内 +200%、70% +150%、85% +100%、100% +50%
  */
 export function bonusRateFor(mode: DeliveryMode, violations: number, accidents: number, elapsedSec: number, targetSec: number): number {
   if (mode === 'legal') return legalBonusRate(violations, accidents)
   if (targetSec <= 0) return 0
   const ratio = elapsedSec / targetSec
-  return ratio <= 0.55 ? 2 : ratio <= 0.7 ? 1.5 : ratio <= 0.85 ? 1 : ratio <= 1 ? 0.5 : 0
+  return ratio <= 0.55 ? TIME_BONUS_MAX_RATE : ratio <= 0.7 ? 1.5 : ratio <= 0.85 ? 1 : ratio <= 1 ? 0.5 : 0
 }
 
 /** 自動運転使用時の倍率（ボーナス込みの合計にかける） */

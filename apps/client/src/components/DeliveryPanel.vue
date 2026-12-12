@@ -72,26 +72,34 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <div class="title">🪙 {{ ['コインの稼ぎ方', 'コインの使い道と減り方', '抜き打ちイベント'][tutorialStep] }}
         <span class="remain">{{ tutorialStep + 1 }} / 3</span>
       </div>
-      <div v-if="tutorialStep === 0" class="sub">
-        約1分ごとに届く<strong>配達</strong>の依頼を受注して完了すると、経路1kmあたり1000コインもらえます。
-        法定遵守はボーナス+200%から違反1回ごとに-5%（速度違反は一般道で制限+30km/h以上、高速で+40km/h以上のときだけ）、
-        タイムアタックは速いほど最大+200%。自動運転を使うと合計70%です。
-        タクシー車種では<strong>タクシー仕事</strong>も届き、安全運転モードのみ受注可で報酬は配達の3倍。
-        配達とタクシーを合算して<strong>5回成功ごとにクエスト達成で+5000コイン</strong>（進捗は残高の下に表示）。
-        また、<strong>運転中は1分で1コイン</strong>溜まります（時速20kmを超えて走っている間だけ。停車中・時速20km以下は数えず、自動運転中は付与されません）。
-      </div>
-      <div v-else-if="tutorialStep === 1" class="sub">
-        使い道は<strong>車両購入</strong>です。軽自動車は最初から解放されていて、それ以外の車種は「車・ナンバー」画面で
-        1000コインで購入できます（未購入でも3Dプレビューで見られます）。
-        減るのは、高速料金（降りたときに直線1kmあたり100コイン）、地図ジャンプ1回200コイン、
-        ホーン1回1コイン、チャット（「/」キー）1回5コインです。
-      </div>
-      <div v-else class="sub">
-        サーバーでは<strong>30分に1回、抜き打ちイベント</strong>が開催されます。
-        「今から10分でこの場所に来たら○○コイン付与！」と通知され、指定地点の半径100mに
-        制限時間内に一瞬でも入れば1000〜5000コインがもらえます。
-        場所は地図と、道路上のピンクの光るビーコンで分かります。期間中にジャンプすると対象外です。
-      </div>
+      <!-- 長文だと読むのが疲れるため、短い箇条書きで1項目1行にする -->
+      <ul v-if="tutorialStep === 0" class="sub points">
+        <li><strong>配達</strong>: 約1分ごとに依頼。完了で経路1kmあたり<strong>1000コイン</strong></li>
+        <li><strong>法定遵守</strong>: ボーナス<strong>最大+300%</strong>。違反1回ごとに-5%（基本報酬は必ずもらえる）</li>
+        <li class="indent">速度違反は一般道で制限+30km/h以上、高速で+40km/h以上のときだけ</li>
+        <li><strong>タイムアタック</strong>: 速いほどボーナス<strong>最大+200%</strong></li>
+        <li><strong>自動運転</strong>を使うと報酬は合計70%</li>
+        <li><strong>タクシー仕事</strong>: タクシー車種のみ／安全運転モードのみ／報酬は配達の<strong>3倍</strong></li>
+        <li><strong>クエスト</strong>: 配達＋タクシー<strong>5回成功ごとに+5000コイン</strong></li>
+        <li><strong>運転中</strong>: <strong>1分で1コイン</strong>（時速20km超の手動運転のみ）</li>
+      </ul>
+      <ul v-else-if="tutorialStep === 1" class="sub points">
+        <li><strong>使い道</strong>: 車両購入</li>
+        <li><strong>軽自動車</strong>: 最初から解放</li>
+        <li><strong>その他の車種</strong>: 「車・ナンバー」で<strong>1000コイン</strong>（未購入でも3Dプレビュー可）</li>
+        <li><strong>減るもの</strong>:</li>
+        <li class="indent">高速料金: 降りたとき直線1kmあたり100コイン</li>
+        <li class="indent">地図ジャンプ: 1回200コイン</li>
+        <li class="indent">ホーン: 1回1コイン</li>
+        <li class="indent">チャット（「/」キー）: 1回5コイン</li>
+      </ul>
+      <ul v-else class="sub points">
+        <li><strong>30分に1回</strong>、抜き打ちイベント開催</li>
+        <li>通知後<strong>10分以内</strong>に指定地点の<strong>半径100m</strong>へ入る（一瞬でもOK）</li>
+        <li><strong>報酬</strong>: 1000〜5000コイン</li>
+        <li><strong>場所</strong>: 地図＋道路上のピンクの光るビーコン</li>
+        <li>期間中に<strong>ジャンプすると対象外</strong></li>
+      </ul>
       <div class="row">
         <button v-if="tutorialStep < 2" type="button" class="btn primary" @click="tutorialStep++">次へ</button>
         <button v-else type="button" class="btn primary" @click="closeTutorial">わかった</button>
@@ -116,18 +124,28 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <div class="sub">
         経路 {{ (delivery.offer.routeM / 1000).toFixed(1) }}km・基本報酬
         <strong>{{ delivery.offer.baseCoins.toLocaleString() }} コイン</strong>
-        （基準クリアで最大+200%＝最大{{ (delivery.offer.baseCoins * 3).toLocaleString() }}コイン）
+        （法定遵守で最大+300%＝最大{{ (delivery.offer.baseCoins * 4).toLocaleString() }}コイン）
       </div>
       <div class="row">
         <button type="button" class="btn primary" @click="ui.acceptDelivery?.('legal')">{{ delivery.offer.kind === 'taxi' ? '安全運転で受注' : '法定遵守で受注' }} <kbd>Y</kbd></button>
         <button v-if="delivery.offer.kind !== 'taxi'" type="button" class="btn primary time" @click="ui.acceptDelivery?.('time')">タイムアタックで受注 <kbd>U</kbd></button>
         <button type="button" class="btn decline" @click="ui.declineDelivery?.()">拒否 <kbd>N</kbd></button>
       </div>
-      <div class="note">
-        <template v-if="delivery.offer.kind === 'taxi'">タクシー仕事は安全運転（法定遵守）モードでしか受注できず、基本報酬は配達の3倍です。ボーナス+200%から違反1回ごとに-5%（基本報酬は必ずもらえます）。</template>
-        <template v-else>法定遵守: ボーナス+200%から違反1回ごとに-5%（基本報酬は必ずもらえます）。タイムアタック: 見込み時間より速いほどボーナス。</template>
-        高速道路の使用可（降りると入った地点からの直線距離1kmあたり100コインの高速料金）。自動運転を使うと合計70%。受注中はジャンプできません。成功するとクエスト進捗（{{ delivery.questProgress }}/{{ QUEST_GOAL }}）が1つ進みます。
-      </div>
+      <ul class="note points">
+        <template v-if="delivery.offer.kind === 'taxi'">
+          <li>安全運転（法定遵守）モードのみ受注可</li>
+          <li>基本報酬は配達の3倍</li>
+          <li>ボーナス+300%から違反1回ごとに-5%（基本報酬は必ずもらえる）</li>
+        </template>
+        <template v-else>
+          <li>法定遵守: ボーナス+300%から違反1回ごとに-5%（基本報酬は必ずもらえる）</li>
+          <li>タイムアタック: 見込み時間より速いほどボーナス（最大+200%）</li>
+        </template>
+        <li>高速道路の使用可（降りると直線1kmあたり100コインの高速料金）</li>
+        <li>自動運転を使うと合計70%</li>
+        <li>受注中はジャンプ不可</li>
+        <li>成功でクエスト進捗（{{ delivery.questProgress }}/{{ QUEST_GOAL }}）が1つ進む</li>
+      </ul>
     </div>
 
     <!-- 受注中 -->
@@ -445,6 +463,24 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   font-variant-numeric: tabular-nums;
 }
 .sub.stop { color: #7ee2a8; font-weight: 700; }
+/* 箇条書き（チュートリアル・依頼カードの注記）。長文を避けて1項目1行で読めるようにする */
+ul.points {
+  margin: 0;
+  padding-left: 1.15em;
+  list-style: disc;
+}
+ul.points li {
+  margin: 2px 0;
+}
+ul.points li.indent {
+  margin-left: 1em;
+  list-style: circle;
+  font-size: 0.92em;
+  color: #9aa5bd;
+}
+ul.note.points {
+  margin-top: 8px;
+}
 .warn { color: #ffb35c; }
 .note {
   font-size: 11px;

@@ -5,6 +5,7 @@
 import { markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Game } from '../game/Game.ts'
+import { startScreenWakeLock, stopScreenWakeLock } from '../game/wakeLock.ts'
 import { benchmark, hud, ui } from '../game/state.ts'
 import HudPanel from '../components/HudPanel.vue'
 import PlateEditor from '../components/PlateEditor.vue'
@@ -24,6 +25,8 @@ let game: Game | null = null
 
 onMounted(async () => {
   document.documentElement.classList.add('playing')
+  // プレイ中は無操作でも画面がオフにならないようにする（非対応ブラウザでは何もしない）
+  startScreenWakeLock()
   hud.loading = '準備中…'
   hud.loadingProgress = 0
   // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
@@ -43,6 +46,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopScreenWakeLock()
   document.documentElement.classList.remove('playing')
   game?.dispose()
   game = null
