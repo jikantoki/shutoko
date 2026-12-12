@@ -14,7 +14,10 @@
     "minor_line": 11,
     "plant": 6,
     "silo": 1
-   }
+   },
+   "files": [
+    "power.json"
+   ]
   },
   "bridge_tunnel": {
    "count": 6211,
@@ -23,21 +26,31 @@
     "tunnel_named": 2631,
     "bridge_name": 668,
     "tunnel_name": 84
-   }
+   },
+   "files": [
+    "bridge_tunnel.json"
+   ]
   },
   "rail_crossing": {
    "count": 6131,
    "kinds": {
     "platform": 5474,
     "level_crossing": 657
-   }
+   },
+   "files": [
+    "rail_crossing.json"
+   ]
   },
   "bus": {
    "count": 5374,
    "kinds": {
     "bus_stop": 4659,
     "bus_route": 715
-   }
+   },
+   "files": [
+    "bus-01.json",
+    "bus-02.json"
+   ]
   },
   "subway": {
    "count": 1785,
@@ -45,7 +58,10 @@
     "subway_line": 1118,
     "subway_station": 599,
     "subway_route": 68
-   }
+   },
+   "files": [
+    "subway.json"
+   ]
   },
   "place": {
    "count": 1960,
@@ -53,7 +69,10 @@
     "neighbourhood": 1625,
     "quarter": 330,
     "city_block": 5
-   }
+   },
+   "files": [
+    "place.json"
+   ]
   },
   "sports": {
    "count": 2610,
@@ -61,7 +80,10 @@
     "pitch": 1565,
     "playground": 591,
     "swimming_pool": 454
-   }
+   },
+   "files": [
+    "sports.json"
+   ]
   },
   "attributes": {
    "count": 41727,
@@ -459,14 +481,26 @@
     "private_school": 1,
     "神輿太鼓": 1,
     "dairy": 1
-   }
+   },
+   "files": [
+    "attributes-01.json",
+    "attributes-02.json",
+    "attributes-03.json",
+    "attributes-04.json",
+    "attributes-05.json",
+    "attributes-06.json",
+    "attributes-07.json"
+   ]
   },
   "parking_extra": {
    "count": 4251,
    "kinds": {
     "parking_attr": 3104,
     "parking_space": 1147
-   }
+   },
+   "files": [
+    "parking_extra.json"
+   ]
   },
   "cycle_ped": {
    "count": 17717,
@@ -476,7 +510,12 @@
     "pedestrian": 2689,
     "sidewalk_tag": 2443,
     "cycleway": 343
-   }
+   },
+   "files": [
+    "cycle_ped-01.json",
+    "cycle_ped-02.json",
+    "cycle_ped-03.json"
+   ]
   },
   "barrier": {
    "count": 9066,
@@ -488,7 +527,10 @@
     "guard_rail": 945,
     "wall": 841,
     "retaining_wall": 510
-   }
+   },
+   "files": [
+    "barrier.json"
+   ]
   },
   "misc": {
    "count": 30954,
@@ -553,21 +595,39 @@
     "emergency_heliign": 1,
     "advertising_showcase": 1,
     "emergency_toilets": 1
-   }
+   },
+   "files": [
+    "misc-01.json",
+    "misc-02.json",
+    "misc-03.json",
+    "misc-04.json"
+   ]
   },
   "building_attrs": {
    "count": 13858,
    "kinds": {
     "building_part": 11175,
     "building_attr": 2683
-   }
+   },
+   "files": [
+    "building_attrs-01.json",
+    "building_attrs-02.json"
+   ]
   },
   "road_attrs": {
    "count": 46613,
    "kinds": {
     "surface": 46257,
     "turn_lanes": 356
-   }
+   },
+   "files": [
+    "road_attrs-01.json",
+    "road_attrs-02.json",
+    "road_attrs-03.json",
+    "road_attrs-04.json",
+    "road_attrs-05.json",
+    "road_attrs-06.json"
+   ]
   }
  }
 }

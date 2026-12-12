@@ -43,6 +43,8 @@ apps/client/public/data/extras/*.json を作るスクリプト（標準ライブ
   stops は路線 relation の停留所の点列。tags は将来の描画・検索に
   使う分だけ残す（全タグは入れない）。
   あわせて extras/index.json にカテゴリごとの件数を書く。
+  1.6MB を超えるカテゴリは {カテゴリ}-01.json, -02.json, ... に分割し、
+  index.json の files に一覧を書く（大きい JSON は push が 413 になるため）。
 
 描画側は未実装（データだけ先に用意する）。クライアントは読まないため、
 データが増えてもゲームの読み込み・描画には影響しない。
@@ -64,6 +66,8 @@ M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 SIMPLIFY = 1.5
 ROUTE_SIMPLIFY = 5.0
+# 1ファイルの上限目安。大きすぎると Muse 経由の push が 413 になるため分割する
+MAX_FILE_BYTES = 1_600_000
 
 # 将来の描画・検索に使うタグだけ残す
 KEEP_TAGS = {
@@ -428,6 +432,33 @@ def convert(el, kind):
     return item
 
 
+def write_category(out_dir, key, items):
+    """カテゴリの items を書き、書いたファイル名一覧を返す（大きければ分割）。"""
+    chunks, current, size = [], [], 0
+    for item in items:
+        n = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+        if current and size + n > MAX_FILE_BYTES:
+            chunks.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += n
+    chunks.append(current)
+    names = []
+    if len(chunks) == 1:
+        names = [f"{key}.json"]
+    else:
+        names = [f"{key}-{i + 1:02d}.json" for i in range(len(chunks))]
+        stale = out_dir / f"{key}.json"
+        if stale.exists():
+            stale.unlink()
+    for name, chunk in zip(names, chunks):
+        (out_dir / name).write_text(
+            json.dumps({"items": chunk}, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+    return names
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output", help="出力フォルダ（extras/）")
@@ -472,14 +503,12 @@ def main():
             if item:
                 items.append(item)
                 kinds[kind] += 1
-        path = out_dir / f"{key}.json"
-        path.write_text(
-            json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        summary[key] = {"count": len(items), "kinds": dict(kinds.most_common())}
+        names = write_category(out_dir, key, items)
+        summary[key] = {"count": len(items), "kinds": dict(kinds.most_common()),
+                        "files": names}
         log(f"{key}: {len(items)} 件 {dict(kinds.most_common(8))}")
-        wrote(path, f"{key} {len(items)} 件")
+        for name in names:
+            wrote(out_dir / name, f"{key} {len(items)} 件")
 
     # index.json は既存分と合わせて全部のカテゴリを載せる（--only 実行でも欠けない）
     index_path = out_dir / "index.json"
