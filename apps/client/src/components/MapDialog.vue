@@ -4,6 +4,10 @@
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
  * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか、
  * そこまで自動運転で行くか、その場所をGoogleマップで開くかを選べる。
+ * 最初のポップアップは場所名とボタンだけの短いものにし、ジャンプ／自動運転の
+ * ボタンを押してから、項目ごとの注意事項（料金・高速出入りの精算、自動運転の
+ * オプションと速度・違反の扱い）をスクロール可能な確認ダイアログで出して、
+ * 実施するかどうか選べるようにする（スマホでも全部表示できるようにするため）
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { hud, ui, type JumpTarget } from '../game/state.ts'
@@ -28,6 +32,8 @@ const jumpMiss = ref(false)
 const picked = ref<{ x: number; z: number } | null>(null)
 /** 自動運転を始められなかった理由 */
 const autoError = ref('')
+/** 注意事項の確認ダイアログ（null = 最初の短いポップアップ） */
+const confirmMode = ref<'jump' | 'autopilot' | null>(null)
 
 function close() {
   hud.mapOpen = false
@@ -112,6 +118,7 @@ function pick(sx: number, sy: number) {
   jump.value = t
   jumpMiss.value = !t
   autoError.value = ''
+  confirmMode.value = null
   view.marker = t ? { x: t.x, z: t.z } : null
   last = 0
 }
@@ -121,6 +128,7 @@ function cancelJump() {
   jumpMiss.value = false
   picked.value = null
   autoError.value = ''
+  confirmMode.value = null
   view.marker = null
   last = 0
 }
@@ -136,6 +144,7 @@ function doJump() {
   if (jump.value && ui.jumpTo) ui.jumpTo(jump.value)
   view.marker = null
   jump.value = null
+  confirmMode.value = null
   follow = true
   close()
 }
@@ -149,6 +158,7 @@ function doAutopilot() {
   }
   view.marker = null
   jump.value = null
+  confirmMode.value = null
   follow = true
   close()
 }
@@ -180,8 +190,14 @@ const distLabel = (d: number) => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000)
 
 function onKey(e: KeyboardEvent) {
   if (jump.value || jumpMiss.value) {
-    if (e.code === 'Escape') cancelJump()
-    else if (e.code === 'Enter' && jump.value && !delivery.active) doJump()
+    if (e.code === 'Escape') {
+      if (confirmMode.value) confirmMode.value = null
+      else cancelJump()
+    } else if (e.code === 'Enter' && jump.value && !delivery.active) {
+      // Enter はまずジャンプの注意事項を開き、確認ダイアログでもう一度押すと実施する
+      if (confirmMode.value === 'jump') doJump()
+      else if (!confirmMode.value) confirmMode.value = 'jump'
+    }
     return
   }
   if (e.code === 'Escape' || e.code === 'KeyM') close()
@@ -230,24 +246,50 @@ onBeforeUnmount(() => {
         @pointerup="onUp"
         @pointercancel="onUp"
       />
-      <div v-if="jump" class="confirm card">
+      <div v-if="jump && !confirmMode" class="confirm card">
         <div class="q">ここへどうしますか？</div>
         <div class="where">
           {{ jump.name }}
           <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
         </div>
-        <div v-if="autoError" class="auto-error">{{ autoError }}</div>
-        <div v-if="delivery.active" class="auto-error">配達受注中はジャンプできません（配達をキャンセルすると使えます）</div>
-        <div v-else class="jump-fee">ジャンプは200コインかかります（残高不足でもマイナスになります）。高速乗車中に下道へジャンプすると、そこで降りたことにして高速料金（乗車地点からの直線距離1kmあたり100コイン）を精算します。下道から高速へジャンプすると、そこから入場したことになります。</div>
-        <div class="auto-options">
-          <div class="auto-options-title">自動運転のオプション</div>
-          <AutopilotSettings />
-        </div>
+        <div v-if="delivery.active" class="auto-error">配達受注中はジャンプできません</div>
         <div class="row">
           <button class="btn" @click="cancelJump">やめる</button>
-          <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
-          <button class="btn" @click="doAutopilot">ここまで自動運転で行く</button>
+          <button class="btn" @click="openGoogleMap">Googleマップで開く</button>
+          <button class="btn" @click="confirmMode = 'autopilot'">自動運転で行く</button>
+          <button class="btn primary" :disabled="!!delivery.active" @click="confirmMode = 'jump'">ジャンプする（200コイン）</button>
+        </div>
+      </div>
+      <div v-else-if="jump && confirmMode === 'jump'" class="confirm card">
+        <div class="q">ジャンプしますか？</div>
+        <div class="confirm-body">
+          <div class="where">
+            {{ jump.name }}
+            <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
+          </div>
+          <div class="jump-fee">ジャンプは200コインかかります（残高不足でもマイナスになります）。高速乗車中に下道へジャンプすると、そこで降りたことにして高速料金（乗車地点からの直線距離1kmあたり100コイン）を精算します。下道から高速へジャンプすると、そこから入場したことになります。</div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="confirmMode = null">戻る</button>
           <button class="btn primary" :disabled="!!delivery.active" @click="doJump">ジャンプする（200コイン）</button>
+        </div>
+      </div>
+      <div v-else-if="jump && confirmMode === 'autopilot'" class="confirm card">
+        <div class="q">ここまで自動運転で行きますか？</div>
+        <div class="confirm-body">
+          <div class="where">
+            {{ jump.name }}
+            <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
+          </div>
+          <div v-if="autoError" class="auto-error">{{ autoError }}</div>
+          <div class="auto-options">
+            <div class="auto-options-title">自動運転のオプション</div>
+            <AutopilotSettings />
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="confirmMode = null">戻る</button>
+          <button class="btn primary" @click="doAutopilot">自動運転を開始する</button>
         </div>
       </div>
       <div v-else-if="jumpMiss" class="confirm card">
@@ -258,7 +300,7 @@ onBeforeUnmount(() => {
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
         </div>
       </div>
-      <div v-if="players.length > 0" class="players card">
+      <div v-if="players.length > 0 && !jump && !jumpMiss" class="players card">
         <div class="players-title">ほかのプレイヤー</div>
         <div v-if="playerError" class="auto-error">{{ playerError }}</div>
         <div v-for="pl in players" :key="pl.id" class="player-row">
@@ -384,6 +426,10 @@ onBeforeUnmount(() => {
   min-width: 280px;
   width: 440px;
   max-width: calc(100% - 32px);
+  /* スマホの縦・横画面でも収まるよう高さを制限し、中身はスクロールさせる */
+  max-height: min(560px, calc(100% - 76px));
+  display: flex;
+  flex-direction: column;
   padding: 14px 16px;
   background: rgba(14, 18, 30, 0.96);
   border: 1px solid var(--line);
@@ -407,6 +453,15 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
+  flex: none;
+}
+.confirm-body {
+  overflow-y: auto;
+  min-height: 0;
+  margin-bottom: 12px;
+}
+.confirm-body .where {
+  margin-bottom: 8px;
 }
 .auto-options {
   border-top: 1px solid var(--line);

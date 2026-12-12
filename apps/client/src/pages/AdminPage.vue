@@ -71,7 +71,7 @@ const includeDisabled = ref(false)
 const form = ref({
   expressCount: 4500,
   groundCount: 9500,
-  bicycleCount: 1500,
+  bicycleCount: 7500,
   hour: 17,
   dayMinutes: 20,
   weatherFixed: 'auto',
@@ -87,7 +87,7 @@ function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; eve
   form.value = {
     expressCount: data.settings.expressCount,
     groundCount: data.settings.groundCount,
-    bicycleCount: data.settings.bicycleCount ?? 1500,
+    bicycleCount: data.settings.bicycleCount ?? 7500,
     hour: Math.round(data.settings.hour * 10) / 10,
     dayMinutes: Math.round(data.settings.dayMinutes),
     weatherFixed: data.settings.weatherFixed ?? 'auto',

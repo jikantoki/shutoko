@@ -21,6 +21,7 @@ import {
   sanitizeCarOptions,
   sanitizeChatText,
   sanitizePlate,
+  SIGNAL_PASS_GRACE_M,
   SignalControl,
   VEHICLE_TYPES,
   type CongestionSegment,
@@ -342,6 +343,11 @@ export class Game {
   private regSigns!: RegSigns
   /** 信号無視・一時不停止の検知用（今いる一般道のエッジと、停止線の手前の最低速度） */
   private lastGround: { edge: Edge; minV: number; s: number } | null = null
+  /**
+   * 青信号を通過したあとの猶予が終わるオドメーター（m）。
+   * この範囲内にある信号は信号無視に数えない（交差点内で止まらないための扱いと揃える）
+   */
+  private signalGraceUntilOdoM = -Infinity
   /** 建物の当たり判定 */
   private buildingCollider!: BuildingCollider
   /** 車のボディに映る景色 */
@@ -801,7 +807,17 @@ export class Game {
       // 前のエッジの終点を通り抜けた（終点の近くから、つながっている先へ）
       const passedEnd = prev.edge.length - prev.s < 12 && (!edge || prev.edge.next.includes(edge.id))
       if (passedEnd && Math.abs(this.player.speed) > 1) {
-        if (prev.edge.signal >= 0 && this.signalControl.state(prev.edge, simTime) === 2) this.addViolation('信号無視')
+        const odoM = this.gauges.odometerKm * 1000
+        if (prev.edge.signal >= 0 && this.signalControl.state(prev.edge, simTime) !== 2) {
+          // 青信号（止まれずに入った黄も）を通過した。そこから10m以内の信号は無視してよい。
+          // 今の位置は前のエッジ終点から s だけ先なので、その分を引いて数える
+          this.signalGraceUntilOdoM = odoM - s + SIGNAL_PASS_GRACE_M
+        } else if (
+          prev.edge.signal >= 0 &&
+          this.signalControl.state(prev.edge, simTime) === 2 &&
+          // 停止線（終点の stopEnd 手前）が猶予の範囲内なら信号無視に数えない
+          odoM - (junctionsOf(this.net).stopEnd[prev.edge.id] ?? 4) > this.signalGraceUntilOdoM + 0.01
+        ) this.addViolation('信号無視')
         else if (prev.edge.stopSign && prev.minV > 1.4) this.addViolation('一時不停止')
         else if (edge && prev.edge.banned(edge.id, this.clock.hour)) this.addViolation('指定方向外進行禁止')
       }

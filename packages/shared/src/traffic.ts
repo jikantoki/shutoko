@@ -15,7 +15,7 @@
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
-import type { SignalControl } from './signals.ts'
+import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, junctionsOf } from './junctions.ts'
 
 export interface VehicleType {
@@ -138,6 +138,10 @@ export interface Vehicle {
   pendingT?: number
   /** 前に車がいないのに止まったままの時間（ハザード判定） */
   stoppedT?: number
+  /** 累計走行距離（m。信号通過の猶予の判定に使う） */
+  odo?: number
+  /** 青信号を通過した地点から SIGNAL_PASS_GRACE_M 先の odo。この範囲内の信号は無視する */
+  signalGraceUntil?: number
   /** 交差点を曲がった直後のウィンカー保持 */
   turnHoldT?: number
   turnHoldDir?: number
@@ -440,6 +444,8 @@ export class TrafficSim {
       v.s = this.rng() * e.length
       v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
       v.next = this.chooseNext(e)
+      v.odo = 0
+      v.signalGraceUntil = undefined
       v.active = true
     }
     // 重なっている車は一旦しまう（あとで入口から出てくる）
@@ -579,6 +585,19 @@ export class TrafficSim {
     return (e.limit / 3.6) * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
   }
 
+  /** 今の信号の色（信号優先制御があれば実効色） */
+  private signalColor(e: Edge): number {
+    return this.signalControl ? this.signalControl.state(e, this.time) : signalState(e, this.time)
+  }
+
+  /**
+   * 青信号を通過した直後で、停止線が猶予距離（SIGNAL_PASS_GRACE_M）以内にある信号か。
+   * 中央分離帯のある道路の右折で、交差点に入った先の信号で交差点内に止まらないため
+   */
+  private signalInGrace(v: Vehicle, toLine: number): boolean {
+    return v.signalGraceUntil !== undefined && (v.odo ?? 0) + toLine <= v.signalGraceUntil + 0.01
+  }
+
   /** 前の車までの距離と速度差（結果は leaderGap / leaderDv に入る） */
   private leader(v: Vehicle, list: Vehicle[], idx: number, e: Edge): void {
     let gap = NO_GAP
@@ -592,8 +611,8 @@ export class TrafficSim {
       if (toLine > -1 && toLine < 80) {
         let hold = false
         if (e.signal >= 0) {
-          const st = this.signalControl ? this.signalControl.state(e, this.time) : signalState(e, this.time)
-          hold = st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5))
+          const st = this.signalColor(e)
+          hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5)))
         } else if (e.stopSign && !v.stopped) {
           hold = true
           if (toLine < 3 && v.v < 0.4) v.stopped = true
@@ -712,6 +731,8 @@ export class TrafficSim {
     v.s = s0
     v.stopped = false
     v.held = false
+    v.odo = 0
+    v.signalGraceUntil = undefined
     v.pendingLane = -1
     v.indicator = 0
     v.stoppedT = 0
@@ -991,11 +1012,12 @@ export class TrafficSim {
           if (toLine > 0 && toLine < v.v * dt + 0.5) {
             let hold = false
             if (e.signal >= 0) {
-              const st = this.signalControl ? this.signalControl.state(e, this.time) : signalState(e, this.time)
-              hold = st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5))
+              const st = this.signalColor(e)
+              hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5)))
             } else if (e.stopSign && !v.stopped) hold = true
             if (hold) {
               v.s += toLine
+              v.odo = (v.odo ?? 0) + toLine
               v.v = 0
               v.held = true
               continue
@@ -1004,6 +1026,7 @@ export class TrafficSim {
         }
       }
       v.s += v.v * dt
+      v.odo = (v.odo ?? 0) + v.v * dt
       // 見た目の車線位置を少しずつ寄せる
       const d = v.lane - v.lanePos
       const step = 0.8 * dt
@@ -1016,6 +1039,12 @@ export class TrafficSim {
           break
         }
         v.s -= e.length
+        // 青信号（止まれずに入った黄も）を通過したら、そこから10m以内の信号は無視する。
+        // odo にはエッジ終点からの行き過ぎ分（v.s）も入っているので、その分を引いて数える。
+        // 赤で通過した場合は猶予を付けない（既存の猶予はそのまま残す）
+        if (e.signal >= 0 && this.signalColor(e) !== 2) {
+          v.signalGraceUntil = (v.odo ?? 0) - v.s + SIGNAL_PASS_GRACE_M
+        }
         // 曲がり終わるまでウィンカーを保持する
         if (v.indicator === 1 || v.indicator === 2) {
           v.turnHoldDir = v.indicator

@@ -15,7 +15,7 @@ type InMsg =
 let sim: TrafficSim | null = null
 /** 一般道の MOB（首都高の台数の 0.8 倍） */
 let ground: TrafficSim | null = null
-/** 自転車 MOB（首都高の台数の 1/3。既定1500台なら500台） */
+/** 自転車 MOB（首都高の台数の 5/3 倍。既定1500台なら2500台。サーバー既定7500台の1/3に当たる） */
 let bicycle: TrafficSim | null = null
 let net: RoadNetwork | null = null
 let px = 0
@@ -36,7 +36,7 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     net = new RoadNetwork(data)
     sim = new TrafficSim(net, { count: msg.count })
     ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })
-    bicycle = new TrafficSim(net, { count: Math.round(msg.count / 3), mode: 'bicycle', idBase: 2_000_000 })
+    bicycle = new TrafficSim(net, { count: Math.round((msg.count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
     signalPriority = new SignalPriority(net)
     ground.signalControl = signalPriority.control
     bicycle.signalControl = signalPriority.control
@@ -90,7 +90,7 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
   } else if (msg.type === 'count' && sim) {
     sim.setCount(msg.count)
     ground?.setCount(Math.round(msg.count * 0.8))
-    bicycle?.setCount(Math.round(msg.count / 3))
+    bicycle?.setCount(Math.round((msg.count * 5) / 3))
   }
 }
 

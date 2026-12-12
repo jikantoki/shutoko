@@ -19,7 +19,7 @@
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500）
  *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500）
- *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 1500。一般道の左端を時速15〜30kmで走る）
+ *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500。一般道の左端を時速15〜30kmで走る）
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
@@ -109,7 +109,7 @@ const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
 const GROUND_TRAFFIC = Number(process.env.GROUND_TRAFFIC ?? 9500)
-const BICYCLE_TRAFFIC = Number(process.env.BICYCLE_TRAFFIC ?? 1500)
+const BICYCLE_TRAFFIC = Number(process.env.BICYCLE_TRAFFIC ?? 7500)
 const TICK = 0.1
 const RADIUS = 1500
 /** MOB スナップショットの配信間隔（tick。2 = 5Hz。クライアントが補間する） */

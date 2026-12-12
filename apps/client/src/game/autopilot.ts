@@ -33,6 +33,7 @@ import {
   createSample,
   isBicycleType,
   inTime,
+  SIGNAL_PASS_GRACE_M,
   SIGNAL_YELLOW,
   signalPhase,
   type SignalControl,
@@ -164,6 +165,12 @@ export class Autopilot {
   private turnHoldDir: -1 | 0 | 1 = 0
   private wrongWayTime = 0
   private stallTime = 0
+  /**
+   * 青信号を通過したあとの猶予（残り距離がこの値以上＝通過地点から
+   * SIGNAL_PASS_GRACE_M 以内の間は、次の信号で止まらない）。
+   * 中央分離帯のある道路の右折で交差点内に止まらないため
+   */
+  private signalGraceUntilRemaining = -Infinity
   /** レッグごとの「そのレッグの終わりから目的地までの距離」 */
   private suffix: number[] = []
   /** 一般道⇔首都高の接続（ランプ経由）。エッジ番号 → 進める先 */
@@ -365,6 +372,7 @@ export class Autopilot {
     this.legS = route.legs[0].sFrom
     this.lanePos = clamp(lanePos, 0, Math.max(0, route.legs[0].edge.simLanes - 1))
     this.stoppedLegs.clear()
+    this.signalGraceUntilRemaining = -Infinity
     this.offRouteTime = 0
     this.wrongWayTime = 0
     this.stallTime = 0
@@ -430,6 +438,16 @@ export class Autopilot {
     return 0
   }
 
+  /**
+   * 青信号を通過した直後（または通過する見込み）で、停止線が猶予距離以内にある信号か。
+   * prevGreenToLine は経路上で手前にある青・黄信号の停止線までの距離（なければ null）。
+   * 中央分離帯のある道路の右折で、交差点に入った先の信号で交差点内に止まらないため
+   */
+  private signalInGrace(toLine: number, prevGreenToLine: number | null): boolean {
+    if (Number.isFinite(this.signalGraceUntilRemaining) && toLine <= this.remaining - this.signalGraceUntilRemaining + 0.01) return true
+    return prevGreenToLine !== null && toLine - prevGreenToLine <= SIGNAL_PASS_GRACE_M
+  }
+
   update(
     dt: number,
     st: AutoState,
@@ -462,6 +480,19 @@ export class Autopilot {
       } else break
     }
     if (this.legIndex > legBefore) {
+      // 青信号（止まれずに入った黄も）のレッグを通過したら、そこから10m以内の信号は無視する。
+      // レッグの切り替わりは交差点の少し手前で起きることがあるが、猶予の起点として十分近い
+      for (let i = legBefore; i < this.legIndex; i++) {
+        const pe = route.legs[i].edge
+        if (pe.signal >= 0 && pe.kind !== 'motorway') {
+          const st = this.signalControl ? this.signalControl.phase(pe, simTime).state : signalPhase(pe, simTime).state
+          if (st !== 2) {
+            // 猶予の終わりは「通過地点の残り距離 − 10m」。残り距離がこれ以上の間が猶予内。
+            // 連続する青信号では新しい通過地点の方が猶予の終わりが先になるので上書きでよい
+            this.signalGraceUntilRemaining = this.suffix[i] - SIGNAL_PASS_GRACE_M
+          }
+        }
+      }
       // 交差点を曲がった直後は、曲がり終わるまでウィンカーを保持する
       const turn = turnType(route.legs[legBefore].edge, route.legs[legBefore + 1].edge)
       if (turn === 'L') { this.turnHoldDir = -1; this.turnHoldT = 1.5 }
@@ -561,19 +592,23 @@ export class Autopilot {
     this.nextSignal = null
     {
       let d = legRemain
+      let prevGreenToLine: number | null = null
       for (let i = this.legIndex; i < route.legs.length && d < 300; i++) {
         const l = route.legs[i]
         const e = l.edge
         const isLast = i === route.legs.length - 1
         if (!isLast && e.kind !== 'motorway' && e.signal >= 0) {
           const toLine = d - (this.stopEnd[e.id] ?? 4)
-          if (toLine > -2) {
+          const st = this.signalControl ? this.signalControl.phase(e, simTime).state : signalPhase(e, simTime).state
+          // 青信号通過後10m以内の信号は止まる対象ではないので、優先要求の対象にもしない
+          if (toLine > -2 && !this.signalInGrace(toLine, prevGreenToLine)) {
             // 到着予測: 今の速度と巡航速度の間。止まっていても列が動き出す前提で見積もる
             const cruise = cruiseSpeed(e)
             const pace = clamp(Math.max(Math.abs(v), cruise * 0.6), 3, Math.max(cruise, 3))
             this.nextSignal = { edge: e, dist: toLine, eta: Math.max(0, toLine) / pace }
             break
           }
+          if (st !== 2 && toLine > -12) prevGreenToLine = toLine
         }
         d += i + 1 < route.legs.length ? route.legs[i + 1].sTo - route.legs[i + 1].sFrom : 0
       }
@@ -603,6 +638,7 @@ export class Autopilot {
     // レッグごとの制限速度・信号・一時停止・右左折
     {
       let d = legRemain
+      let prevGreenToLine: number | null = null
       for (let i = this.legIndex; i < route.legs.length; i++) {
         const l = route.legs[i]
         const e = l.edge
@@ -613,8 +649,9 @@ export class Autopilot {
         const isLast = i === route.legs.length - 1
         if (!isLast && e.kind !== 'motorway') {
           const toLine = d - (this.stopEnd[e.id] ?? 4)
-          // 信号を無視するときは信号で止まらない。一時停止は信号と別に維持する
-          if (e.signal >= 0 && !this.options.ignoreSignals && toLine > -2) {
+          // 信号を無視するときは信号で止まらない。一時停止は信号と別に維持する。
+          // 青信号通過後10m以内の信号でも止まらない（交差点内で信号待ちにならないため）
+          if (e.signal >= 0 && !this.options.ignoreSignals && toLine > -2 && !this.signalInGrace(toLine, prevGreenToLine)) {
             const sig = this.signalControl ? this.signalControl.phase(e, simTime) : signalPhase(e, simTime)
             if (sig.state === 2) {
               constrainStop(toLine)
@@ -630,6 +667,10 @@ export class Autopilot {
           } else if (e.stopSign && !this.stoppedLegs.has(i) && toLine > -2) {
             constrainStop(toLine)
             if (toLine < 8 && Math.abs(v) < 0.35) this.stoppedLegs.add(i)
+          }
+          if (e.signal >= 0 && toLine > -12) {
+            const st = this.signalControl ? this.signalControl.phase(e, simTime).state : signalPhase(e, simTime).state
+            if (st !== 2) prevGreenToLine = toLine
           }
         }
         if (!isLast) {
