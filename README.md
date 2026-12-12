@@ -151,7 +151,7 @@
 | `/profile` | 運転免許証風のプロフィールカード |
 | `/admin` | サーバー管理者向け設定（仮実装。一般プレイヤー向けのナビには出さず、URL を直接開く） |
 
-- **管理画面（`/admin`、仮実装）**: パスワードを入力すると管理者画面に入れます。認証はサーバー側で照合し、成功すると HttpOnly Cookie のセッション（12時間、サーバー再起動で切れる）を発行します。設定変更・切断・コイン増減の API（`/admin/api/*`）は認証済みの場合だけ受け付け、ログイン失敗は同じ IP で5分間に10回までで一時的に止めます。パスワードは環境変数 `ADMIN_PASSWORD` があればそちらを優先し、なければ仮の既定値 `admin` です。**将来は MySQL でアカウント情報を管理する予定**で、それまでの仮の物です（照合とセッションは apps/server/src/index.ts の adminApi まわりを差し替える形にしてあります。アカウント側の準備構造は下記「オンラインアカウント（準備）」）。この画面はゲームサーバーと同じアドレスで開いてください（Cookie の都合）
+- **管理画面（`/admin`、仮実装）**: パスワードを入力すると管理者画面に入れます。認証はサーバー側で照合し、成功すると HttpOnly Cookie のセッション（12時間、サーバー再起動で切れる）を発行します。設定変更・切断・コイン増減の API（`/admin/api/*`）は認証済みの場合だけ受け付け、ログイン失敗は同じ IP で5分間に10回までで一時的に止めます。パスワードは環境変数 `ADMIN_PASSWORD` があればそちらを優先し、なければ仮の既定値 `admin` です。**将来は MySQL でアカウント情報を管理する予定**で、それまでの仮の物です（照合とセッションは apps/server/src/index.ts の adminApi まわりを差し替える形にしてあります。アカウント側は下記「オンラインアカウント」）。この画面はゲームサーバーと同じアドレスで開いてください（Cookie の都合）
   - 変えられる項目: 首都高・一般道の MOB 台数、ゲーム内の時刻と1日の長さ（0で時刻停止）、天気の固定（晴れ・曇り・雨／気まぐれに戻す）、自動運転の信号優先制御のオン・オフ、無人時サボりのオン・オフ、接続中プレイヤー・観覧者の一覧（名前・手動／自動運転／観覧・速度・コイン残高）と切断、抜き打ちイベントの手動開催・停止（開催中の場所・報酬・残り時間・達成者数・ジャンプ対象外人数と、次回開催までの目安も表示）、参加中プレイヤーのコイン増減（金額を入れて「増やす／減らす」。残高は各端末の localStorage 保存のため、表示はクライアントの申告で、増減は本人へ WebSocket で通知してクライアントが残高に反映・保存します。反映時はプレイヤー側の左下に「管理者によりコインが増えました／減りました（±○コイン・残高○コイン）」と出ます。古いクライアントでは残高表示が「不明」になり増減も反映されません）
   - 変更はすべて**再起動なしでその場で反映**されます（MOB 台数を増やした分はスポーン待ちから順に現れます。時刻・天気はすぐ全員へ配ります）。**永続化はしません**。サーバーを再起動すると環境変数（TRAFFIC_COUNT・GROUND_TRAFFIC・START_HOUR・DAY_MINUTES 等）の既定に戻ります
 
@@ -703,7 +703,7 @@ JARTIC（日本道路交通情報センター）の交通規制情報（警視�
 ```
 packages/shared/   サーバーとクライアントで共用（道路網・交通シミュレーション・通信形式・ナンバー・一般道の交差点の形 junctions.ts・風 wind.ts・天気 weather.ts・渋滞集計 congestion.ts・観覧用 MOB 配信 viewer.ts）
 apps/server/       ゲームサーバー（Node.js + WebSocket）。Docker で動かす
-apps/account/      オンラインアカウント API（PHP + MySQL + composer）。準備構造のみで本実装はまだ（下記）
+apps/account/      オンラインアカウント API（PHP + MySQL + composer。登録・ログイン・データ同期。下記）
 docker/account/    アカウント API の Dockerfile（PHP + Apache）
 apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Capacitor）/ Windows（Electron）
   src/game/          3D 部分（Vue からは Game クラスだけを使う）
@@ -765,7 +765,7 @@ work/              元データ・一時ファイル置き場（git には入れ
 
 - Node.js **22.18 以上**（`.ts` のツールやサーバーをそのまま実行するため）
 - Python 3 と pyosmium（`pip install osmium`）… OSM の取り出しのときだけ。水面を作るときは shapely（`pip install shapely`）も要る
-- Docker（サーバーを動かすとき。オンラインアカウント準備の MySQL + PHP も Docker で動かすため、ホストに PHP / MySQL / composer は不要）
+- Docker（サーバーを動かすとき。オンラインアカウントの MySQL + PHP も Docker で動かすため、ホストに PHP / MySQL / composer は不要）
 - Android Studio（Android 版をビルドするとき）
 
 ### データを作る
@@ -935,49 +935,136 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 
 サーバーの CPU・メモリ・ネットワーク帯域は `/stats` の画面で見られます（1秒ごとに更新、直近3分のグラフ付き）。観覧画面 `/view` の下部にも同じ表示が出ます。数値だけ欲しいときは `/stats.json` です。
 
-#### オンラインアカウント（準備）
+#### オンラインアカウント
 
-オンラインアカウントは **MySQL + PHP + composer** で実装する前提で、準備構造だけを用意しています（登録・ログイン・データ同期の本実装はまだです。現在コイン残高などは端末の localStorage 保存のままです）。
+オンラインアカウントは **MySQL + PHP + composer** で実装しています。ベースは
+[jikantoki/nuxt4-capacitor-template-2026](https://github.com/jikantoki/nuxt4-capacitor-template-2026)
+の `database.sql` / `env.example.php` / `php/` の構成で、内部ID `secretId` と
+表示ID `userId` を分けるテーブル構成（`user_list` / `user_secret_list` /
+`user_mail_list` / `user_profile_list` / `user_accesstoken_list`）と、
+`env.php` に設定を置く形、管理者登録キー＋上限による管理者登録制限を取り入れています。
+テンプレートにあった友達・位置情報・プッシュ通知・API管理のテーブルは使わないため入れず、
+代わりにプレイヤーデータ用テーブル（`player_state` / `violations` / `job_history`）を足しました。
 
-構成は既存のゲームサーバー（Node.js + WebSocket、MOB・チャット・抜き打ちイベント等）とは別サービスに分けます:
+テンプレートとの違い（意図的なもの）:
+
+- テンプレートは管理者専用でしたが、shutoko は一般プレイヤーが登録できる形にしました。
+  ログインの6桁メールコードはテンプレートどおりで、**登録にメール認証は無く、
+  ログインはパスワード入力後に登録メールへ6桁コード（`XXX-XXX` 形式）を送り、
+  入力が合って初めてログイン完了**します。そのため登録時にメールアドレス必須です。
+  テンプレートに無かったコードの有効期限（10分）・入力失敗上限（5回で無効化）・
+  再送間隔（60秒）は足しました。コードは `user_secret_list.otp` にハッシュ保存し、
+  1回のみ有効で、ログイン成功時は検知お知らせメールも送ります（テンプレート同様）
+- SQL はすべてプリペアドステートメント（テンプレートの文字列連結方式は
+  SQLインジェクションの危険があるため使っていません）
+- パスワードは `password_hash()`、アクセストークンは SHA-256 ハッシュで保存し、
+  有効期限（既定30日）とログアウトによる失効があります。ログイン失敗は
+  IP＋ログインIDで数えて10回で5分ロックします
+
+構成は既存のゲームサーバー（Node.js + WebSocket、MOB・チャット・抜き打ちイベント等）とは別サービスです:
 
 | サービス | 中身 | 役割 |
 |---|---|---|
 | `shutoko`（既存） | Node.js + WebSocket | ゲーム本体のリアルタイム通信 |
-| `account`（準備） | PHP 8.3 + Apache（`apps/account/`、composer 管理） | アカウント API（将来: 登録・ログイン・データ同期・ランキング） |
-| `mysql`（準備） | MySQL 8.4 | アカウントとプレイヤーデータの保存。ポートはホストへ公開せず、`account` からのみ接続 |
+| `account` | PHP 8.3 + Apache（`apps/account/`、composer 管理。PHPMailer でメール送信） | アカウント API（登録・6桁コードログイン・データ同期・公開プロフィール・管理者向け一覧） |
+| `mysql` | MySQL 8.4 | アカウントとプレイヤーデータの保存。ポートはホストへ公開せず、`account` からのみ接続 |
 
-アカウント側は `docker-compose.account.yml` に分けてあり、通常の `docker compose up -d --build` ではそのファイルを読み込まないため、MySQL のパスワード環境変数がなくても今までどおりゲームサーバーだけが起動します（Compose は無効な profile のサービス分も環境変数展開を行うため、profile だけで分ける形だと必須チェックが通常起動まで止めてしまうためです）。アカウント側を試すときだけ、`.env` を用意して明示的に重ねて起動します。この場合は `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` が必須で、未設定なら空パスワードで起動せず、設定を促すエラーで止まります:
+アカウント側は `docker-compose.account.yml` に分けてあり、通常の `docker compose up -d --build` ではそのファイルを読み込まないため、MySQL のパスワード環境変数がなくても今までどおりゲームサーバーだけが起動します（Compose は無効な profile のサービス分も環境変数展開を行うため、profile だけで分ける形だと必須チェックが通常起動まで止めてしまうためです）。アカウント側を使うときだけ、`.env` を用意して明示的に重ねて起動します。この場合は `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` が必須で、未設定なら空パスワードで起動せず、設定を促すエラーで止まります:
 
 ```bash
 cp .env.example .env        # MYSQL_PASSWORD 等を実値に書き換える（.env は git 管理外）
 docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
-curl http://localhost:8788/health   # {"ok":true,"service":"account",...,"db":"ok"} になれば疎通OK
+curl http://localhost:8788/health   # {"ok":true,"service":"account","db":"ok"} になれば疎通OK
 ```
 
-- 秘密情報（MySQL のパスワード等）は実値をリポジトリに書かず、`.env`（`.env.example` が雛形）から環境変数で渡します。PHP 側は `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` を読みます（`apps/account/src/Database.php`）
-- スキーマ草案は `apps/account/database/schema.sql` で、MySQL の初回起動時にだけ実行されます（データボリューム `mysql-data` が空のとき）。作り直すときはボリュームを消してから起動し直してください
-- 現時点で API は `/health` の疎通確認だけで、他は 501 を返します。composer の依存はまだ無く（PHP 標準 + PDO のみ）、`vendor/` はイメージ内で作ってリポジトリには入れません
+- 秘密情報（MySQL のパスワード等）は実値をリポジトリに書かず、`.env`（`.env.example` が雛形）から環境変数で渡します。PHP 側は `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` を読み、環境変数がない場合は `apps/account/env.php`（`env.example.php` の形、git 管理外）の `MySQL_Host` 等の定数を読みます（`apps/account/src/Database.php`）
+- スキーマは `apps/account/database/schema.sql` で、MySQL の初回起動時にだけ実行されます（データボリューム `mysql-data` が空のとき）。作り直すときはボリュームを消してから起動し直してください。既にボリュームがある環境で列が増えた場合は、手で `ALTER TABLE user_list ADD COLUMN lastLoginAt INT NULL; ALTER TABLE user_secret_list ADD COLUMN otpExpiresAt INT NULL, ADD COLUMN otpAttempts INT NOT NULL DEFAULT 0, ADD COLUMN otpSentAt INT NULL, ADD COLUMN resetOtp TEXT NULL, ADD COLUMN resetOtpExpiresAt INT NULL, ADD COLUMN resetOtpAttempts INT NOT NULL DEFAULT 0, ADD COLUMN resetOtpSentAt INT NULL;` を実行してください
+- composer の依存は PHPMailer（`phpmailer/phpmailer`、テンプレートと同じ）のみで、`vendor/` はイメージ内で作ってリポジトリには入れません
+- メール送信（ログイン用6桁コード）は SMTP 設定が必要です。環境変数 `SMTP_HOST` / `SMTP_PORT`（既定587、465は暗黙TLS）/ `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_ADDRESS` / `SMTP_FROM_NAME`、または `env.php` の定数 `SMTP_Server` / `SMTP_Port` / `SMTP_Username` / `SMTP_Password` / `SMTP_Mailaddress` / `SMTP_Name`（テンプレートと同じ名前）で受け取ります。実値は `.env` / `env.php`（どちらも git 管理外）に書き、リポジトリには書きません。**SMTP 未設定の場合はコードを送れずログインできません**（黙ってログへ出すと本番で漏れるため）。開発時にコードをサーバーログ（`docker compose logs account`）で確認したい場合だけ、明示的に `ACCOUNT_MAIL_MODE=log` を設定してください（本番では使わないこと）
+- 管理者アカウントは、`.env` の `ADMIN_REGISTER_KEY` を設定したうえで、登録時に同じキーを送ったアカウントだけ `role=admin` になります（上限は `ADMIN_REGISTER_MAX`、既定1。`ADMIN_ALLOWED_EMAIL` でメールアドレスも絞れます）。キーが空なら管理者登録はできません
 
-アカウントに紐付ける想定のデータ（現在はすべて端末保存。スキーマ草案に対応表があります）:
+用意が必要な設定項目（実値はユーザー側で `.env` / `env.php` に書く。雛形は `.env.example` と `apps/account/env.example.php`）:
 
-| データ | 現在の保存先 | 想定テーブル |
+| 項目（環境変数 / env.php 定数） | 用途 | 必須 |
 |---|---|---|
-| コイン残高・完了件数・累計獲得 | `shutoko.delivery.v1` | `player_state` |
-| 購入済み車種（ownedCars）・車種・色・ナンバー・装備 | settings | `player_state` |
-| クエスト進捗（0〜4） | `shutoko.delivery.v1` | `player_state` |
-| 配達・タクシー仕事の履歴（直近100件） | `shutoko.delivery.v1` | `job_history` |
-| 違反歴（直近500件） | violations | `violations` |
-| 免許証カード（番号・初回プレイ日・公安委員会） | profile | `player_state` |
-| プレイヤー名 | settings | `users.display_name` |
+| `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` | MySQL のパスワード（Compose 用） | アカウント側起動時に必須 |
+| `SMTP_HOST` / `SMTP_Server` | SMTP サーバー | ログインに必須 |
+| `SMTP_PORT` / `SMTP_Port` | SMTP ポート（既定587。465は暗黙TLS） | 任意 |
+| `SMTP_USERNAME` / `SMTP_Username` | SMTP ユーザー名 | ログインに必須 |
+| `SMTP_PASSWORD` / `SMTP_Password` | SMTP パスワード | ログインに必須 |
+| `SMTP_FROM_ADDRESS` / `SMTP_Mailaddress` | 送信元メールアドレス | ログインに必須 |
+| `SMTP_FROM_NAME` / `SMTP_Name` | 差出名（既定 Shutoko Drive） | 任意 |
+| `ADMIN_REGISTER_KEY` / `Admin_Register_Key` | 管理者アカウント登録キー | 管理者を作る場合のみ |
+| `ADMIN_REGISTER_MAX` / `Admin_Register_Max` | 管理者数の上限（既定1） | 任意 |
+| `ADMIN_ALLOWED_EMAIL` / `Admin_Allowed_Email` | 管理者登録を許可するメールアドレス | 任意 |
+| `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
+| `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
 
-本実装時の方針（未決定事項を含む）:
+API（`apps/account/public/index.php`）:
 
-- パスワードは `password_hash()` で保存し、平文は持たない。ログイン方式（セッション Cookie / トークン）とログインID（メール等）は実装時に決める
-- 初回ログイン時に端末側（localStorage）のデータをアカウントへ移行するか、競合したらどちらを優先するかは実装時に決める
-- 管理画面（`/admin`）の仮パスワード認証は、アカウントの管理者フラグ（`users.is_admin`）へ置き換える想定。ゲームサーバー側の照合（adminApi まわり）を差し替える
-- **ランキング（配達・クエスト・コイン等の順位）はオンラインアカウント実装後にやる**（端末保存のままでは改ざん・集計ができないため）。集計元は `player_state` と `job_history` の想定
-- コインの増減（配達報酬・車両購入・イベント付与等）をサーバー側で検証するかは、アカウント実装時に合わせて決める（現在はクライアント申告）
+| メソッド・パス | 内容 |
+|---|---|
+| `GET /health` | 疎通確認 |
+| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `adminKey` 任意）。メール認証は無く、そのままトークンを返す |
+| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`） |
+| `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す |
+| `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
+| `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
+| `POST /auth/password/reset` | パスワード再設定の実行（コード有効期限10分・試行5回・再送60秒。成功で既存トークンは全失効） |
+| `POST /auth/logout` | トークンを失効させる |
+| `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` 含む） |
+| `GET /me/state` | 同期スナップショットの取得 |
+| `PUT /me/state` | 同期スナップショットの保存（版が合わないと 409） |
+| `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
+| `GET /admin/users` | 有効アカウント一覧（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
+| `POST /admin/users/{userId}/status` | アカウントの無効化・有効化（`role=admin` のみ。自分自身と管理者は無効化不可） |
+
+クライアント側（`/account` ページ、`apps/client/src/game/account.ts`）:
+
+- **ログインしなくても従来どおり localStorage で遊べます**（初見のハードルを上げないため）
+- パスワード再設定も `/account` の「パスワード再設定」タブからできます。表示IDと
+  登録メールアドレスを入れると6桁コードが送られ（一致しない場合は送られませんが
+  画面表示は同じです）、コードと新しいパスワードで変更します
+- ログイン画面（`/account`）は2段階です。ID・パスワードを入れると登録メールへ6桁コードが
+  送られ、コード入力画面（送信先は伏せ字表示、再送は60秒あけて可能）で合って初めて
+  ログイン完了します。メール未登録の既存アカウントは、ログイン時にメール登録画面が出ます
+- ログインすると、コイン残高・購入済み車種・違反歴・免許証（番号・初回プレイ日・公安委員会）・
+  配達/タクシー履歴・クエスト進捗・プレイヤー名/ナンバー/車種/色/装備などの設定を同期します
+  （画質など端末固有の設定は同期しません）
+- 初回ログイン時は、サーバー側にデータがあればそちらを端末へ反映し、なければ端末側を
+  アップロードして移行します。以後は変更を検知して30秒ごとに送ります（版管理つきで、
+  別端末で更新されていたら 409 で止まり、上書きしません）
+- API の場所は既定で「同じホストの8788番ポート」です。逆プロキシ等で変える場合は
+  ビルド時の `VITE_ACCOUNT_API_URL` か、端末の localStorage `shutoko.accountApiUrl` で指定します
+- 同期のたびに、集計用の列（コイン・購入済み車種・クエスト進捗・完了件数・累計獲得・
+  免許証番号など）と `violations` / `job_history` の表も更新します
+
+管理画面（`/admin`）の仮パスワード認証との関係と、アカウント一覧・公開プロフィール:
+
+- ゲームサーバーの管理画面自体はまだ仮パスワード認証のままです（アカウントのトークンを
+  ゲームサーバー側で検証する連携を入れるまでは置き換えられません。仮パスワードは
+  `ADMIN_PASSWORD` 環境変数で強い値にしておいてください）
+- **有効アカウント一覧**は管理画面（`/admin`）の下部にあります。アカウントデータは
+  MySQL 側にあるため、一覧取得はアカウントAPIの `GET /admin/users` で行い、
+  **`role=admin` のオンラインアカウントでログインしている場合だけ**表示されます
+  （仮パスワードだけでは見られません）。表示は表示ID・プレイヤー名・role・登録日・
+  最終ログイン・コイン残高・配達完了数・違反/事故件数・状態で、表示IDから
+  公開プロフィールへリンクします。既定は有効アカウントのみで、チェックで無効も表示できます
+- **無効化・有効化**も一覧からできます（自分自身と管理者アカウントは無効化不可）。
+  無効化するとログインできなくなり、既存トークンも失効し、有効アカウント一覧と
+  公開プロフィールからも外れます（`user_list.status = 'disabled'`）
+- **公開プロフィール `/user/{userId}`** は表示IDで引く誰でも見られるページです。
+  プレイヤー名・車種/色/装備・ナンバー・免許証風カード（番号・初回プレイ日・公安委員会・
+  優良/一般）・コイン残高・配達完了数・累計獲得・違反/事故件数・クエスト進捗・所有車両・
+  登録日を出します。メールアドレス・内部ID（`secretId`）・トークンは出しません。
+  存在しないユーザーと無効化されたアカウントは、どちらも「見つかりません」になります
+  （無効化されていること自体を漏らさないため）。リンクは管理画面の一覧と
+  アカウントページ（自分のプロフィール）にあります
+
+- **ランキング（配達・クエスト・コイン等の順位）はオンラインアカウント実装後にやる**
+  （今回は土台までで、ランキング自体は未実装）。集計元は `player_state` と `job_history` です
+- コインの増減は現在もクライアント申告の同期です。サーバー側で報酬・購入を検証する
+  形にするかは、ランキング実装時に合わせて決めます
 
 ### Android 版（Capacitor）
 

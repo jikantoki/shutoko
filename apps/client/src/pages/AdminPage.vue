@@ -7,6 +7,13 @@
  * 将来 MySQL でアカウント管理するようになったら、ログインまわりを差し替える。
  */
 import { onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import {
+  account,
+  fetchAdminAccounts,
+  setAccountDisabled,
+  type AdminAccountUser,
+} from '../game/account.ts'
 
 interface AdminSettings {
   expressCount: number
@@ -52,6 +59,11 @@ const eventInfo = ref<AdminEvent | null>(null)
 const nextEventInSec = ref<number | null>(null)
 /** プレイヤーごとのコイン増減額の入力（id → 金額） */
 const coinAmounts = ref<Record<number, number>>({})
+/** オンラインアカウント一覧（アカウントAPI側。role=admin のアカウントでログイン中のみ取得できる） */
+const accounts = ref<AdminAccountUser[]>([])
+const accountsLoaded = ref(false)
+const accountsError = ref('')
+const includeDisabled = ref(false)
 
 // 編集用（適用ボタンでまとめて送る）
 const form = ref({
@@ -204,6 +216,47 @@ async function kick(p: AdminPlayer) {
 
 const weatherLabel = (w: string) => (w === 'clear' ? '晴れ' : w === 'cloudy' ? '曇り' : w === 'rain' ? '雨' : w)
 
+const fmtDate = (sec: number | null) =>
+  sec === null ? '—' : new Date(sec * 1000).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
+
+/**
+ * 有効アカウント一覧はアカウントAPI（PHP + MySQL）側にあるため、
+ * ゲームサーバーの仮パスワードではなく、role=admin のオンラインアカウントで
+ * ログインしている場合だけ取得できる。
+ */
+async function loadAccounts() {
+  accountsError.value = ''
+  try {
+    accounts.value = await fetchAdminAccounts(includeDisabled.value)
+    accountsLoaded.value = true
+  } catch (e) {
+    accountsError.value = e instanceof Error ? e.message : 'アカウント一覧を取得できませんでした'
+  }
+}
+
+async function toggleDisabled(u: AdminAccountUser) {
+  const action = u.disabled ? '有効化' : '無効化'
+  if (
+    !window.confirm(
+      `${u.playerName || u.userId}（${u.userId}）を${action}しますか？` +
+        (u.disabled ? '' : ' 無効化するとログインできなくなり、公開プロフィールも見えなくなります。'),
+    )
+  )
+    return
+  busy.value = true
+  notice.value = ''
+  accountsError.value = ''
+  try {
+    await setAccountDisabled(u.userId, !u.disabled)
+    notice.value = `${u.userId} を${action}しました`
+    await loadAccounts()
+  } catch (e) {
+    accountsError.value = e instanceof Error ? e.message : `${action}できませんでした`
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(async () => {
   // セッションが残っていればそのまま入る
   const data = await api('/admin/api/state').catch(() => null)
@@ -211,6 +264,8 @@ onMounted(async () => {
     authed.value = true
     applyState(data as never)
   }
+  // 管理者アカウントでログイン済みなら、アカウント一覧も先に読んでおく
+  if (account.loggedIn && account.user?.isAdmin) void loadAccounts()
 })
 </script>
 
@@ -319,6 +374,68 @@ onMounted(async () => {
             </tbody>
           </table>
           <p class="hint">コイン残高は各プレイヤーの端末に保存されているため、表示はクライアントの申告です。増減は接続中のプレイヤー本人へ通知され、その場で残高に反映・保存されます（古いクライアントでは反映されません）。</p>
+        </section>
+
+        <section class="card">
+          <h2>オンラインアカウント（有効アカウント一覧）</h2>
+          <p v-if="!account.loggedIn" class="hint">
+            アカウント一覧はアカウントAPI（MySQL）側にあるため、この画面の仮パスワードだけでは見られません。
+            <RouterLink to="/account">オンラインアカウント</RouterLink>で管理者アカウント（role=admin）にログインしてから開いてください。
+          </p>
+          <p v-else-if="!account.user?.isAdmin" class="hint">
+            ログイン中のアカウント（{{ account.user?.userId }}）は管理者ではないため、一覧は見られません。
+          </p>
+          <template v-else>
+            <div class="bar">
+              <label class="check">
+                <input v-model="includeDisabled" type="checkbox" @change="loadAccounts" />
+                無効化されたアカウントも表示する
+              </label>
+              <span class="spacer" />
+              <button type="button" :disabled="busy" @click="loadAccounts">再読み込み</button>
+            </div>
+            <p v-if="accountsError" class="error">{{ accountsError }}</p>
+            <p v-else-if="!accountsLoaded" class="hint">読み込み中…</p>
+            <p v-else-if="accounts.length === 0" class="hint">有効なアカウントはありません。</p>
+            <div v-else class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>表示ID</th><th>プレイヤー名</th><th>role</th><th>登録日</th><th>最終ログイン</th>
+                    <th>コイン</th><th>配達完了</th><th>違反/事故</th><th>状態</th><th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="u in accounts" :key="u.userId" :class="{ disabled: u.disabled }">
+                    <td><RouterLink :to="`/user/${u.userId}`">{{ u.userId }}</RouterLink></td>
+                    <td>{{ u.playerName || '—' }}</td>
+                    <td>{{ u.role }}</td>
+                    <td>{{ fmtDate(u.createdAt) }}</td>
+                    <td>{{ fmtDate(u.lastLoginAt) }}</td>
+                    <td>{{ u.coins === null ? '—' : u.coins.toLocaleString() }}</td>
+                    <td>{{ u.jobsCompleted.toLocaleString() }}</td>
+                    <td>{{ u.violations }} / {{ u.accidents }}</td>
+                    <td>{{ u.disabled ? '無効' : '有効' }}</td>
+                    <td>
+                      <button
+                        v-if="u.role !== 'admin'"
+                        type="button"
+                        :class="{ danger: !u.disabled }"
+                        :disabled="busy"
+                        @click="toggleDisabled(u)"
+                      >
+                        {{ u.disabled ? '有効化' : '無効化' }}
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="hint">
+              既定では有効アカウントのみ表示します。無効化するとログインできなくなり、既存のログインも失効し、
+              公開プロフィール（/user/表示ID）も見えなくなります。管理者アカウントは無効化できません。
+            </p>
+          </template>
         </section>
       </template>
     </main>
@@ -437,10 +554,17 @@ button.danger {
   font-size: 13px;
   margin: 0;
 }
+.table-wrap {
+  overflow-x: auto;
+}
+tr.disabled {
+  opacity: 0.55;
+}
 table {
   border-collapse: collapse;
   width: 100%;
   font-size: 14px;
+  white-space: nowrap;
 }
 th,
 td {

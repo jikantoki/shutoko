@@ -22,10 +22,20 @@ import {
   type CarGeometry,
 } from '../game/vehicles/CarFactory.ts'
 import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
-import { sanitizeCarOptions, sanitizePlate, type CarModel } from '@shutoko/shared'
+import { sanitizeCarOptions, sanitizePlate, type CarModel, type CarOptions, type Plate } from '@shutoko/shared'
 
-/** still: プロフィールカードの顔写真用。回転もドラッグもなしで、明るい背景に静止画として出す */
-const props = defineProps<{ still?: boolean; model?: CarModel }>()
+/**
+ * still: プロフィールカードの顔写真用。回転もドラッグもなしで、明るい背景に静止画として出す。
+ * model / color / plate / options 指定時はその値で描く（未購入車種のプレビューと
+ * /user/{userId} の公開プロフィールで他人の車を出す用。未指定なら自分の設定）
+ */
+const props = defineProps<{
+  still?: boolean
+  model?: CarModel
+  color?: string
+  plate?: Plate
+  options?: CarOptions
+}>()
 const host = ref<HTMLDivElement>()
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
@@ -42,10 +52,10 @@ function buildCar(): THREE.Group {
   // model 指定時は未購入車種のプレビュー（乗っている車種は変えない）
   const model = props.model ?? settings.carModel
   const geo: CarGeometry = buildCarModel(model)
-  const opts = sanitizeCarOptions(settings.carOptions, model) // タクシーはフォグなし・白ヘッドライト固定
+  const opts = sanitizeCarOptions(props.options ?? settings.carOptions, model) // タクシーはフォグなし・白ヘッドライト固定
   const g = new THREE.Group()
   const bodyMat = createBodyMaterial(true)
-  bodyMat.color.set(settings.carColor)
+  bodyMat.color.set(props.color ?? settings.carColor)
   setCaliperColor(bodyMat, opts.caliper, opts.wheelMaterial)
   const body = new THREE.Mesh(geo.body, bodyMat)
   body.castShadow = true
@@ -70,14 +80,15 @@ function buildCar(): THREE.Group {
     fog,
   )
   g.add(bodyGroup, ...createWheelMeshes(geo, createWheelMaterial(opts)))
-  const tex = plateTexture(sanitizePlate(settings.plate))
-  const rear = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
+  const plate = sanitizePlate(props.plate ?? settings.plate)
+  const tex = plateTexture(plate)
+  const rear = createPlateMesh(tex, plate.illuminated === true)
   rear.position.set(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
   rear.rotation.y = -Math.PI / 2
   rear.scale.setScalar(geo.plateScale)
   bodyGroup.add(rear)
   if (geo.plateFront) {
-    const front = createPlateMesh(tex, sanitizePlate(settings.plate).illuminated === true)
+    const front = createPlateMesh(tex, plate.illuminated === true)
     front.position.set(geo.plateFront.x, geo.plateFront.y, geo.plateFront.z ?? 0)
     front.rotation.y = Math.PI / 2
     bodyGroup.add(front)
@@ -210,6 +221,9 @@ defineExpose({ snapshot })
 watch(
   () => [
     props.model,
+    props.color,
+    props.plate ? { ...props.plate } : null,
+    props.options ? { ...props.options } : null,
     settings.carModel,
     settings.carColor,
     { ...settings.carOptions },

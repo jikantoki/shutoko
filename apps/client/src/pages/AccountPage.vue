@@ -1,0 +1,384 @@
+<script setup lang="ts">
+/**
+ * オンラインアカウント（/account）。
+ * ログインしなくても遊べる。ログインするとコイン・購入済み車種・違反歴・
+ * 免許証・配達履歴・クエスト進捗・名前/ナンバー/車種などがサーバーと同期され、
+ * 別の端末でも続きから遊べる。
+ */
+import { onBeforeUnmount, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import {
+  account,
+  accountApiBase,
+  loginAccount,
+  logoutAccount,
+  pushState,
+  registerAccount,
+  registerMailForLogin,
+  requestPasswordReset,
+  resetPassword,
+  verifyLoginCode,
+} from '../game/account.ts'
+import { delivery } from '../game/delivery.ts'
+import { settings } from '../game/state.ts'
+
+const mode = ref<'login' | 'register' | 'reset'>('login')
+const userId = ref('')
+const password = ref('')
+const mailAddress = ref('')
+const adminKey = ref('')
+const busy = ref(false)
+const error = ref('')
+/** ログインの段階: credentials=ID/パスワード、mail=メール未登録の既存アカウント、otp=6桁コード入力 */
+const loginStep = ref<'credentials' | 'mail' | 'otp'>('credentials')
+const code = ref('')
+const newPassword = ref('')
+const notice = ref('')
+/** パスワード再設定の段階: request=コード送信、confirm=コード＋新パスワード入力 */
+const resetStep = ref<'request' | 'confirm'>('request')
+const mailHint = ref<string | null>(null)
+/** コード再送までの残り秒数 */
+const resendIn = ref(0)
+let resendTimer: ReturnType<typeof setInterval> | null = null
+
+function startResendCountdown(sec: number): void {
+  resendIn.value = sec
+  if (resendTimer) clearInterval(resendTimer)
+  resendTimer = setInterval(() => {
+    resendIn.value = Math.max(0, resendIn.value - 1)
+    if (resendIn.value === 0 && resendTimer) clearInterval(resendTimer)
+  }, 1000)
+}
+onBeforeUnmount(() => {
+  if (resendTimer) clearInterval(resendTimer)
+})
+
+function backToCredentials(): void {
+  loginStep.value = 'credentials'
+  code.value = ''
+  error.value = ''
+}
+
+async function submit(): Promise<void> {
+  error.value = ''
+  busy.value = true
+  try {
+    if (mode.value === 'reset') {
+      if (resetStep.value === 'request') {
+        await requestPasswordReset(userId.value, mailAddress.value)
+        resetStep.value = 'confirm'
+        notice.value = '表示IDとメールアドレスが一致していれば、確認コードを送りました（10分間・1回のみ有効）。'
+      } else {
+        await resetPassword(userId.value, mailAddress.value, code.value, newPassword.value)
+        mode.value = 'login'
+        resetStep.value = 'request'
+        loginStep.value = 'credentials'
+        code.value = ''
+        newPassword.value = ''
+        password.value = ''
+        notice.value = 'パスワードを変更しました。新しいパスワードでログインしてください。'
+      }
+    } else if (mode.value === 'register') {
+      await registerAccount({
+        userId: userId.value,
+        password: password.value,
+        mailAddress: mailAddress.value,
+        adminKey: adminKey.value || undefined,
+      })
+      password.value = ''
+      adminKey.value = ''
+    } else if (loginStep.value === 'credentials') {
+      // 第1段階: パスワードが合うと登録メールへ6桁コードが送られる
+      const step = await loginAccount(userId.value, password.value)
+      if (step.needsMailAddress) {
+        loginStep.value = 'mail'
+      } else {
+        mailHint.value = step.mailHint
+        loginStep.value = 'otp'
+        startResendCountdown(step.resendAfterSec)
+      }
+    } else if (loginStep.value === 'mail') {
+      const step = await registerMailForLogin(userId.value, password.value, mailAddress.value)
+      mailHint.value = step.mailHint
+      loginStep.value = 'otp'
+      startResendCountdown(step.resendAfterSec)
+    } else {
+      // 第2段階: 6桁コードが合って初めてログイン完了
+      await verifyLoginCode(userId.value, password.value, code.value)
+      password.value = ''
+      code.value = ''
+      loginStep.value = 'credentials'
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '失敗しました'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resendCode(): Promise<void> {
+  error.value = ''
+  busy.value = true
+  try {
+    const step = await loginAccount(userId.value, password.value)
+    mailHint.value = step.mailHint
+    startResendCountdown(step.resendAfterSec)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'コードを再送できませんでした'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function logout(): Promise<void> {
+  busy.value = true
+  try {
+    await logoutAccount()
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="account-page">
+    <header class="bar">
+      <RouterLink to="/" class="logo">
+        <img src="/icons/icon-192.png" alt="" width="28" height="28" />
+        <span>Shutoko Drive</span>
+      </RouterLink>
+      <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
+    </header>
+
+    <main>
+      <h1>オンラインアカウント</h1>
+      <p class="lead">
+        ログインしなくても今までどおり遊べます。ログインすると、コイン残高・購入済み車種・違反歴・
+        免許証・配達履歴・クエスト進捗・プレイヤー名やナンバーがサーバーに保存され、
+        別の端末でも続きから遊べます。
+      </p>
+
+      <section v-if="account.loggedIn && account.user" class="card">
+        <h2>ログイン中</h2>
+        <p>
+          ログインID: <strong>{{ account.user.userId }}</strong>
+          <span v-if="account.user.isAdmin" class="admin-badge">管理者</span>
+        </p>
+        <p>プレイヤー名: {{ settings.playerName }} ／ 所持コイン: {{ delivery.coins.toLocaleString() }} コイン</p>
+        <p v-if="account.syncStatus" class="sub">{{ account.syncStatus }}</p>
+        <div class="actions">
+          <RouterLink class="btn" :to="`/user/${account.user.userId}`">公開プロフィールを見る</RouterLink>
+          <button class="btn" :disabled="busy" @click="pushState(true)">今すぐ同期</button>
+          <button class="btn" :disabled="busy" @click="logout">ログアウト</button>
+        </div>
+        <p class="sub">
+          公開プロフィール（/user/{{ account.user.userId }}）では、プレイヤー名・車・ナンバー・
+          コイン・配達完了数・違反/事故件数などが誰でも見られます。メールアドレスは出ません。
+        </p>
+      </section>
+
+      <section v-else class="card">
+        <div class="tabs">
+          <button :class="{ active: mode === 'login' }" @click="mode = 'login'">ログイン</button>
+          <button :class="{ active: mode === 'register' }" @click="mode = 'register'">新規登録</button>
+          <button :class="{ active: mode === 'reset' }" @click="mode = 'reset'; resetStep = 'request'">パスワード再設定</button>
+        </div>
+        <form @submit.prevent="submit">
+          <template v-if="mode === 'reset'">
+            <label>
+              ログインID
+              <input v-model="userId" autocomplete="username" required />
+            </label>
+            <label>
+              登録メールアドレス
+              <input v-model="mailAddress" type="email" autocomplete="email" required />
+            </label>
+            <template v-if="resetStep === 'confirm'">
+              <label>
+                確認コード（6桁）
+                <input v-model="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 -]{6,7}" maxlength="7" placeholder="123-456" required />
+              </label>
+              <label>
+                新しいパスワード（8文字以上）
+                <input v-model="newPassword" type="password" autocomplete="new-password" required />
+              </label>
+            </template>
+          </template>
+
+          <template v-else-if="mode === 'register' || loginStep === 'credentials'">
+            <label>
+              ログインID（半角英数字と _ . - の3〜64文字）
+              <input v-model="userId" autocomplete="username" required />
+            </label>
+            <label>
+              パスワード（8文字以上）
+              <input v-model="password" type="password" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" required />
+            </label>
+            <label v-if="mode === 'register'">
+              メールアドレス（必須。ログイン時に6桁コードを送ります）
+              <input v-model="mailAddress" type="email" autocomplete="email" required />
+            </label>
+            <label v-if="mode === 'register'">
+              管理者登録キー（管理者アカウントを作る場合のみ）
+              <input v-model="adminKey" type="password" autocomplete="off" />
+            </label>
+          </template>
+
+          <template v-else-if="loginStep === 'mail'">
+            <p class="sub">
+              このアカウントにはメールアドレスが登録されていません。
+              ログイン用の確認コードを送るため、メールアドレスを登録してください。
+            </p>
+            <label>
+              メールアドレス
+              <input v-model="mailAddress" type="email" autocomplete="email" required />
+            </label>
+          </template>
+
+          <template v-else>
+            <p class="sub">
+              {{ mailHint ?? '登録メールアドレス' }} へ6桁の確認コードを送りました。
+              メールに届いたコードを入力してください（10分間・1回のみ有効）。
+            </p>
+            <label>
+              確認コード（6桁）
+              <input
+                v-model="code"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                pattern="[0-9 -]{6,7}"
+                maxlength="7"
+                placeholder="123-456"
+                required
+              />
+            </label>
+          </template>
+
+          <p v-if="notice" class="sub">{{ notice }}</p>
+          <p v-if="error" class="error">{{ error }}</p>
+          <p v-if="account.unavailable && loginStep === 'credentials'" class="sub">前回の接続: {{ account.unavailable }}</p>
+          <button class="btn primary" type="submit" :disabled="busy">
+            {{
+              mode === 'reset'
+                ? resetStep === 'request'
+                  ? '確認コードを送る'
+                  : 'パスワードを変更する'
+                : mode === 'register'
+                  ? '登録してログイン'
+                : loginStep === 'credentials'
+                  ? '確認コードを送る'
+                  : loginStep === 'mail'
+                    ? 'メールを登録してコードを送る'
+                    : 'ログイン'
+            }}
+          </button>
+          <div v-if="mode === 'login' && loginStep !== 'credentials'" class="actions">
+            <button
+              v-if="loginStep === 'otp'"
+              class="btn"
+              type="button"
+              :disabled="busy || resendIn > 0"
+              @click="resendCode"
+            >
+              {{ resendIn > 0 ? `コードを再送（あと${resendIn}秒）` : 'コードを再送' }}
+            </button>
+            <button class="btn" type="button" :disabled="busy" @click="backToCredentials">戻る</button>
+          </div>
+        </form>
+        <p class="sub">
+          登録にメール認証はありませんが、ログイン時はパスワード入力後に登録メールへ
+          6桁コードが送られ、入力が合って初めてログインできます。
+          登録すると、この端末のデータ（コイン・車種・違反歴など）がアカウントへ移行されます。
+          既にアカウントにデータがある場合は、ログイン時にサーバー側のデータがこの端末へ反映されます。
+        </p>
+      </section>
+
+      <p class="sub">アカウントAPI: {{ accountApiBase() }}</p>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.account-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.logo {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+}
+.lead {
+  color: var(--sub);
+  line-height: 1.7;
+}
+.card {
+  margin-top: 16px;
+}
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tabs button {
+  background: transparent;
+  color: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.tabs button.active {
+  color: var(--text);
+  border-color: var(--accent);
+}
+form {
+  display: grid;
+  gap: 12px;
+}
+label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--sub);
+}
+input {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 10px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.error {
+  color: #ff7a7a;
+}
+.sub {
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.admin-badge {
+  background: var(--accent);
+  color: #1a0e02;
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  margin-left: 8px;
+}
+</style>

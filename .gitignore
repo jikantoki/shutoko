@@ -14,3 +14,6 @@ Thumbs.db
 # オンラインアカウント（MySQL + PHP）: 秘密情報と composer 生成物
 .env
 apps/account/vendor/
+
+# オンラインアカウントの env.php（実値）
+apps/account/env.php

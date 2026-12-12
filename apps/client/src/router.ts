@@ -8,6 +8,8 @@
  *   /violations 違反履歴とランキング
  *   /profile   運転免許証風のプロフィールカード
  *   /admin     サーバー管理者向け設定（ナビには出さない）
+ *   /account   オンラインアカウント（登録・ログイン・データ同期）
+ *   /user/{userId} 公開プロフィール（表示IDで引く）
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isNativeApp } from './platform.ts'
@@ -41,6 +43,16 @@ export const router = createRouter({
       path: '/profile',
       component: () => import('./pages/ProfilePage.vue'),
       meta: { title: 'プロフィール — Shutoko Drive' },
+    },
+    {
+      path: '/account',
+      component: () => import('./pages/AccountPage.vue'),
+      meta: { title: 'オンラインアカウント — Shutoko Drive' },
+    },
+    {
+      path: '/user/:userId',
+      component: () => import('./pages/UserProfilePage.vue'),
+      meta: { title: 'ユーザープロフィール — Shutoko Drive' },
     },
     {
       path: '/admin',

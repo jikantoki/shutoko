@@ -1,11 +1,11 @@
-# オンラインアカウント（準備構造。本実装はまだ）
+# オンラインアカウント（MySQL + PHP）
 #
 # 通常の `docker compose up -d --build` ではこのファイル自体を読み込まないため、
 # MySQL のパスワード環境変数がなくてもゲームサーバーだけ起動できる。
 # （profile だけでは不十分で、Compose は無効な profile のサービス分も
 #   環境変数展開を行うため、必須チェックがあると通常起動まで止まってしまう）
 #
-# アカウント側を試すときだけ、.env を用意して明示的に重ねて起動する:
+# アカウント側を使うときだけ、.env を用意して明示的に重ねて起動する:
 #   cp .env.example .env   # パスワードを実値に書き換える（.env は git 管理外）
 #   docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
 # 疎通確認: curl http://localhost:8788/health
@@ -54,6 +54,19 @@ services:
       DB_NAME: "${MYSQL_DATABASE:-shutoko}"
       DB_USER: "${MYSQL_USER:-shutoko}"
       DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
+      # 管理者アカウント登録キー（任意。設定した場合のみ、登録時に adminKey が
+      # 一致したアカウントが role=admin になる。実値は .env に書く）
+      ADMIN_REGISTER_KEY: "${ADMIN_REGISTER_KEY:-}"
+      ADMIN_REGISTER_MAX: "${ADMIN_REGISTER_MAX:-1}"
+      ADMIN_ALLOWED_EMAIL: "${ADMIN_ALLOWED_EMAIL:-}"
+      # メール送信（ログイン用6桁コード。実値は .env に書く）
+      ACCOUNT_MAIL_MODE: "${ACCOUNT_MAIL_MODE:-}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
+      SMTP_FROM_NAME: "${SMTP_FROM_NAME:-Shutoko Drive}"
 
 volumes:
   mysql-data:
