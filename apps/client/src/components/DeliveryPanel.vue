@@ -47,7 +47,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <span class="toll-dist">（入場から直線 {{ delivery.highwayTollKm.toFixed(1) }}km）</span>
     </div>
     <div v-if="delivery.coins < 0" class="coin-alert" role="alert">配達してコインを稼ごう</div>
-    <div v-else class="coin-hint">配達・タクシーで稼ぐ／車は1000コインで購入</div>
+    <div v-else class="coin-hint">運転1分で1コイン／配達・タクシーで稼ぐ／車は1000コインで購入</div>
     <!-- クエスト進捗（配達＋タクシー合算で5回成功ごとに5000コイン） -->
     <div class="quest-hint" title="クエスト: 配達とタクシーの成功を合算して5回成功するごとに5000コイン追加付与">
       🎯 クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}<span class="quest-detail">（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）</span>
@@ -78,6 +78,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         タイムアタックは速いほど最大+200%。自動運転を使うと合計70%です。
         タクシー車種では<strong>タクシー仕事</strong>も届き、安全運転モードのみ受注可で報酬は配達の3倍。
         配達とタクシーを合算して<strong>5回成功ごとにクエスト達成で+5000コイン</strong>（進捗は残高の下に表示）。
+        また、<strong>運転中は1分で1コイン</strong>溜まります（時速20kmを超えて走っている間だけ。停車中・時速20km以下は数えず、自動運転中は付与されません）。
       </div>
       <div v-else-if="tutorialStep === 1" class="sub">
         使い道は<strong>車両購入</strong>です。軽自動車は最初から解放されていて、それ以外の車種は「車・ナンバー」画面で

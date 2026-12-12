@@ -64,6 +64,9 @@ import {
   CHAT_FEE,
   chargeHighwayToll,
   delivery,
+  DRIVING_COIN_INTERVAL_SEC,
+  DRIVING_COIN_MIN_SPEED_KMH,
+  earnCoins,
   HORN_FEE,
   JUMP_FEE,
   recordDelivery,
@@ -855,6 +858,8 @@ export class Game {
    * （押しっぱなしでは1回分だけ。離して押し直すごとに1コイン）。
    */
   private hornWasPressed = false
+  /** 運転でコインが溜まるまでの走行時間の蓄積（秒。時速20km超の間だけ増える） */
+  private drivingCoinSec = 0
   /** バック中の警告音（ピー、ピー）。実際に後退している間だけ鳴らす */
   private myReverseBeeper = new ReverseBeeper(false)
   private reverseBeeping = false
@@ -2417,6 +2422,19 @@ export class Game {
     }
     // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
     this.handleImpacts()
+    // 運転中は1分で1コイン溜まる。時速20kmを超えて走っている間だけカウントし、
+    // 停車中・時速20km以下は数えない（蓄積は保持し、再び走り出したら続きから）。
+    // 自動運転中（追従含む）は付与されない。ベンチマーク中（計測用の走行）と他プレイヤー視点中
+    // （自分の車は止まったまま）は対象外。毎分のチャット通知は煩いので出さず、
+    // コイン残高の表示だけが増える。dt は上限0.1秒に丸めてあるため、
+    // タブを離れている間にまとめて溜まることもない
+    if (!this.bench && !this.spectate && !this.autopilot?.active && !this.follow && Math.abs(this.player.speed) * 3.6 > DRIVING_COIN_MIN_SPEED_KMH) {
+      this.drivingCoinSec += dt
+      while (this.drivingCoinSec >= DRIVING_COIN_INTERVAL_SEC) {
+        this.drivingCoinSec -= DRIVING_COIN_INTERVAL_SEC
+        earnCoins(1)
+      }
+    }
     // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）。
     // 1回押すごとに1コイン引く（押しっぱなしでは1回分だけ。離して押し直すごとに1コイン。
     // コイン不足でもマイナスにしてよい高速料金と同じ扱い）。

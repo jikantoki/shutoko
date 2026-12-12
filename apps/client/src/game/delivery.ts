@@ -19,6 +19,9 @@
  * - クラクションは1回押すごとに1コインかかる（押しっぱなしでは1回分だけ。
  *   離して押し直すごとに1コイン。残高はマイナスになってよい）
  * - 全プレイヤー向けテキストチャットは1回5コインで、送信後は60秒送れない
+ * - 運転中は1分で1コイン溜まる（時速20kmを超えて走っている間だけカウントし、
+ *   停車中・時速20km以下は数えない。自動運転中（追従含む）は付与されない。ベンチマーク中と
+ *   他プレイヤー視点中は対象外。毎分の通知は出さず、残高だけが増える）
  * - 管理画面からコインを増減されることがある（サーバー経由で通知され、
  *   クライアントが残高に反映して保存する。残高はサーバーへ表示用に申告する）
  * - 新規アカウント（保存がない場合）の初期コインは 1000。既存の残高は変えない
@@ -126,6 +129,10 @@ export const JUMP_FEE = 200
 export const HORN_FEE = 1
 /** 全プレイヤー向けテキストチャット1回分の料金（コイン）。不足でもマイナスにしてよい（高速料金と同じ扱い） */
 export const CHAT_FEE = 5
+/** 運転でコインが溜まる間隔（秒）。この時間走るごとに1コイン */
+export const DRIVING_COIN_INTERVAL_SEC = 60
+/** 運転コインが溜まる最低速度（km/h）。これを超えて走っている間だけカウントする（停車中・以下は除く） */
+export const DRIVING_COIN_MIN_SPEED_KMH = 20
 /** 車両購入の値段（軽自動車以外は1車種この額。残高不足では買えない） */
 export const CAR_PRICE = 1000
 /** タクシー仕事の基本報酬の倍率（配達の3倍） */
@@ -244,6 +251,16 @@ export function setHighwayTollEstimate(straightM: number | null): void {
   }
   delivery.highwayTollCoins = highwayTollFor(straightM)
   delivery.highwayTollKm = Math.round(straightM / 100) / 10
+}
+
+/** コインを加算して保存する（運転で溜まる分など）。累計獲得にも数える。加算した数を返す */
+export function earnCoins(amount: number): number {
+  const n = Math.max(0, Math.round(amount))
+  if (n <= 0) return 0
+  delivery.coins += n
+  delivery.totalEarned += n
+  save()
+  return n
 }
 
 /** コインを引く（高速料金・ジャンプ料金・クラクション料金。残高はマイナスになってよい）。引いた数を返す */
