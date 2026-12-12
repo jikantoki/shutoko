@@ -287,6 +287,11 @@ const MOB_LABEL: Record<string, string> = {
 }
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
+/** 他プレイヤーの表示名（お知らせ等の平文では名前の後に表示IDを @xxxxx と添える） */
+function playerLabel(name: string, userId?: string): string {
+  return userId ? `${name} @${userId}` : name
+}
+
 export class Game {
   private renderer!: THREE.WebGLRenderer
   private scene = new THREE.Scene()
@@ -381,9 +386,9 @@ export class Game {
   private routeCourse = new RouteCourse()
   private navHudAt = 0
   /** 他プレイヤーへの自動追従（対象と、最後に経路を引いた目的地・時刻） */
-  private follow: { id: number; name: string; destX: number; destZ: number; plannedAt: number; lastX: number; lastZ: number } | null = null
+  private follow: { id: number; name: string; userId?: string; destX: number; destZ: number; plannedAt: number; lastX: number; lastZ: number } | null = null
   /** 他プレイヤー視点（視点だけ移り、自分の車はその場に残る） */
-  private spectate: { id: number; name: string } | null = null
+  private spectate: { id: number; name: string; userId?: string } | null = null
   /** 信号優先制御の実効色（サーバー／Worker からの更新を写す） */
   private signalControl = new SignalControl()
   /** 優先要求中の進入エッジ（-1 = なし）と、最後に要求を送った時刻 */
@@ -760,6 +765,7 @@ export class Game {
       this.remotes.list().map((r) => ({
         id: r.id,
         name: r.name,
+        userId: r.userId,
         dist: Math.hypot(r.x - this.player.position.x, r.z - this.player.position.z),
       }))
     ui.followPlayer = (id) => this.startFollow(id)
@@ -1544,7 +1550,8 @@ export class Game {
         this.highwayEntry = null
         this.showCenterNotice(
           '高速道路を降りました',
-          `高速料金 -${toll.toLocaleString()} コイン（直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km）・ジャンプ料金 -${JUMP_FEE} コイン`,
+          `通行料金: ${toll.toLocaleString()}コイン`,
+          `直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km・ジャンプ料金: ${JUMP_FEE}コイン`,
         )
       } else if (!wasOnHighway && nowOnHighway) {
         // 下道→高速: ここから入場したことにする
@@ -1650,7 +1657,8 @@ export class Game {
     this.highwayEntry = null
     this.refreshHighwayTollEstimate()
     if (!entry) {
-      this.showCenterNotice('高速道路を降りました')
+      // 高速上で再開して入場地点が分からない回は精算しない（0コインと明示する）
+      this.showCenterNotice('高速道路を降りました', '通行料金: 0コイン', '入場地点が分からないため精算なし')
       return
     }
     const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
@@ -1659,7 +1667,8 @@ export class Game {
     chargeServer('highway', toll, straightM)
     this.showCenterNotice(
       '高速道路を降りました',
-      toll > 0 ? `高速料金 -${toll.toLocaleString()} コイン（入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km）` : '',
+      `通行料金: ${toll.toLocaleString()}コイン`,
+      `入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km`,
     )
   }
 
@@ -1705,8 +1714,8 @@ export class Game {
     if (!dest) return '対象の近くの道路が見つかりません'
     const err = this.startAutopilot({ ...dest, name: target.name }, true)
     if (err) return err
-    this.follow = { id, name: target.name, destX: target.x, destZ: target.z, plannedAt: this.time, lastX: target.x, lastZ: target.z }
-    this.showNotice(`${target.name} への追従を開始しました（ブレーキで解除）`)
+    this.follow = { id, name: target.name, userId: target.userId, destX: target.x, destZ: target.z, plannedAt: this.time, lastX: target.x, lastZ: target.z }
+    this.showNotice(`${playerLabel(target.name, target.userId)} への追従を開始しました（ブレーキで解除）`)
     return null
   }
 
@@ -1715,11 +1724,13 @@ export class Game {
     if (this.bench) return 'ベンチマーク実行中です'
     const target = this.remotes.get(id)
     if (!target) return 'そのプレイヤーは見つかりません（切断したかもしれません）'
-    this.spectate = { id, name: target.name }
+    this.spectate = { id, name: target.name, userId: target.userId }
     hud.spectate = `${target.name} の視点で見ています（自分の車はその場に残ります）`
+    hud.spectateName = target.name
+    hud.spectateUserId = target.userId ?? ''
     // 視点を対象の後ろへ一気に移す
     this.camPos.set(target.x - Math.cos(target.heading) * 6.2, target.y + 2.1, target.z + Math.sin(target.heading) * 6.2)
-    this.showNotice(`${target.name} の視点に切り替えました`)
+    this.showNotice(`${playerLabel(target.name, target.userId)} の視点に切り替えました`)
     return null
   }
 
@@ -1727,6 +1738,8 @@ export class Game {
     if (!this.spectate) return
     this.spectate = null
     hud.spectate = ''
+    hud.spectateName = ''
+    hud.spectateUserId = ''
     if (reason) this.showNotice(reason)
   }
 
@@ -1736,15 +1749,15 @@ export class Game {
    */
   private updateFollowSpectate(): void {
     if (this.spectate && !this.remotes.get(this.spectate.id)) {
-      const name = this.spectate.name
+      const label = playerLabel(this.spectate.name, this.spectate.userId)
       this.stopSpectate('')
-      this.showNotice(`${name} が切断したため、通常視点に戻りました`)
+      this.showNotice(`${label} が切断したため、通常視点に戻りました`)
     }
     const f = this.follow
     if (!f) return
     const target = this.remotes.get(f.id)
     if (!target) {
-      this.cancelAutopilot(`${f.name} が切断したため、追従を解除しました`)
+      this.cancelAutopilot(`${playerLabel(f.name, f.userId)} が切断したため、追従を解除しました`)
       this.autoBrakeHold = true
       return
     }
@@ -1766,7 +1779,7 @@ export class Game {
           f.destX = target.x
           f.destZ = target.z
           f.plannedAt = this.time
-          if (jumped) this.showNotice(`${f.name} が移動したため、追従の経路を引き直しました`)
+          if (jumped) this.showNotice(`${playerLabel(f.name, f.userId)} が移動したため、追従の経路を引き直しました`)
         } else {
           f.plannedAt = this.time // 失敗したら少し待って再試行する
         }
@@ -1774,7 +1787,7 @@ export class Game {
         f.plannedAt = this.time
       }
     }
-    const label = `追従中: ${f.name} まで ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}（ブレーキで解除）`
+    const label = `追従中: ${playerLabel(f.name, f.userId)} まで ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}（ブレーキで解除）`
     if (hud.autopilot !== label) hud.autopilot = label
   }
 
@@ -2196,7 +2209,7 @@ export class Game {
       for (const u of list) this.signalControl.apply(u)
     }
     conn.onCongestion = (segs) => (this.congestion = segs)
-    conn.onChat = (name, text) => pushFeedChat(name, text)
+    conn.onChat = (name, userId, text) => pushFeedChat(name, userId, text)
     conn.onCoinAdjust = (delta, balanceAfter, reason) => {
       // DBへ反映済みの絶対残高で上書きする（古いサーバーでは増減分だけ反映）
       const balance = balanceAfter !== undefined ? (setCoins(balanceAfter), balanceAfter) : adjustCoins(delta)
@@ -2669,6 +2682,8 @@ export class Game {
               ignoreSpeedLimit: settings.autopilotIgnoreSpeedLimit,
               ignoreSignals: settings.autopilotIgnoreSignals,
             }
+        // 追従相手そのものを追い越したり、ベンチマークの条件が変わったりしないよう切る
+        this.autopilot.allowOvertake = !this.bench && !this.follow
         const res = this.autopilot.update(
           dt,
           {
@@ -3243,6 +3258,8 @@ export class Game {
     ui.spectatePlayer = null
     ui.stopSpectate = null
     hud.spectate = ''
+    hud.spectateName = ''
+    hud.spectateUserId = ''
     ui.acceptDelivery = null
     ui.declineDelivery = null
     ui.cancelDelivery = null

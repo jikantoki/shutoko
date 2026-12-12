@@ -9,6 +9,7 @@ import GaugeBikeLcd from './GaugeBikeLcd.vue'
 import GaugeSport from './GaugeSport.vue'
 import ViolationDialog from './ViolationDialog.vue'
 import DeliveryPanel from './DeliveryPanel.vue'
+import PlayerName from './PlayerName.vue'
 import { violationFeed } from '../game/violations.ts'
 import { chat } from '../game/chat.ts'
 import { CHAT_FEE } from '../game/delivery.ts'
@@ -95,7 +96,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
         class="violation-line"
         :class="{ accident: e.accident, chat: e.chat }"
       >
-        <span v-if="e.accident" class="violation-tag">事故</span><span v-if="e.chat" class="chat-name">{{ e.name }}</span>{{ e.text }}
+        <span v-if="e.accident" class="violation-tag">事故</span><span v-if="e.chat" class="chat-name"><PlayerName :name="e.name ?? ''" :user-id="e.userId" /></span>{{ e.text }}
       </div>
     </div>
     <div v-if="chat.open" class="chat-box">
@@ -149,7 +150,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <div v-if="hud.centerNoticeSub2" class="center-notice-sub2">{{ hud.centerNoticeSub2 }}</div>
   </div>
   <div v-if="hud.spectate" class="spectate" aria-live="polite">
-    <span>{{ hud.spectate }}</span>
+    <span><PlayerName :name="hud.spectateName" :user-id="hud.spectateUserId" /> の視点で見ています（自分の車はその場に残ります）</span>
     <button type="button" @click="ui.stopSpectate?.()">通常視点に戻る</button>
   </div>
   <!--

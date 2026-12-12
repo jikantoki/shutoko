@@ -202,10 +202,25 @@ export interface RemotePlayer extends PlayerState {
   model: CarModel
   /** プレイヤー名（車の上に表示） */
   name: string
+  /**
+   * 表示ID（アカウントの userId。名前の付近に「@xxxxx」と薄く小さく表示する）。
+   * サーバーがトークン検証で確定した値だけを入れる（クライアント申告は使わない）。
+   * メールアドレスや内部ID（secretId）は含めない。古いサーバーからは届かない。
+   */
+  userId?: string
   plate: Plate
   color: string
   /** 装備（古いクライアントからは届かないことがある） */
   opts?: CarOptions
+}
+
+/**
+ * 表示ID（userId）として表示してよい形か確かめる。
+ * アカウント登録の規則（英数字と _ . - で3〜64文字）と同じ形だけを通し、
+ * それ以外（メールアドレス形式・制御文字・長すぎる値など）は undefined にして表示しない。
+ */
+export function sanitizeUserId(userId: unknown): string | undefined {
+  return typeof userId === 'string' && /^[A-Za-z0-9_.-]{3,64}$/.test(userId) ? userId : undefined
 }
 
 /** プレイヤー名を整える（長さ・空白・制御文字） */
@@ -278,6 +293,8 @@ export function rateFromDayMinutes(dayMinutes: number): number {
 export interface ViewerPlayer {
   id: number
   name: string
+  /** 表示ID（名前の付近に「@xxxxx」と表示。古いサーバーからは届かない） */
+  userId?: string
   x: number
   z: number
   /** 向き（ラジアン。前方 = (cos h, -sin h)） */
@@ -308,7 +325,7 @@ export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
   /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る） */
-  | { t: 'chat'; id: number; name: string; text: string }
+  | { t: 'chat'; id: number; name: string; userId?: string; text: string }
   /** コイン増減（管理画面・イベント報酬。DBへ反映済みで、balance は取引後の絶対残高） */
   | { t: 'coinAdjust'; delta: number; balance?: number; reason?: 'admin' | 'event' }
   /** 抜き打ちイベントの開催・途中参加時の通知（hello で event を申し出たクライアントだけ。achieved/jumped は本人分） */

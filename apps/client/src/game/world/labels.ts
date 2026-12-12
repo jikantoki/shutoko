@@ -28,12 +28,24 @@ export const SIGN_STYLE: LabelStyle = { bg: '#0d6b3f', fg: '#ffffff', border: '#
 
 const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
 
-export function makeLabel(text: string, style: LabelStyle): THREE.Sprite {
+/**
+ * 看板を作る。subText（プレイヤーの表示ID「@xxxxx」など）を渡すと、
+ * 本体の文字の下に小さく薄い2行目として描く（本体の文字の大きさは変えない）。
+ */
+export function makeLabel(text: string, style: LabelStyle, subText?: string): THREE.Sprite {
   const measure = document.createElement('canvas').getContext('2d')!
   measure.font = `bold ${style.fontSize}px ${FONT}`
   const pad = style.fontSize * 0.6
-  const w = Math.ceil(measure.measureText(text).width + pad * 2)
-  const h = Math.ceil(style.fontSize * 1.6)
+  const textW = measure.measureText(text).width
+  const subFont = Math.round(style.fontSize * 0.58)
+  let subW = 0
+  if (subText) {
+    measure.font = `${subFont}px ${FONT}`
+    subW = measure.measureText(subText).width
+  }
+  const w = Math.ceil(Math.max(textW, subW) + pad * 2)
+  // 2行目の分だけ背を高くする（1行のときは従来どおり fontSize * 1.6）
+  const h = Math.ceil(style.fontSize * 1.6 + (subText ? subFont * 1.25 : 0))
   const canvas = document.createElement('canvas')
   canvas.width = w
   canvas.height = h
@@ -54,7 +66,15 @@ export function makeLabel(text: string, style: LabelStyle): THREE.Sprite {
   ctx.font = `bold ${style.fontSize}px ${FONT}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText(text, w / 2, h / 2 + style.fontSize * 0.04)
+  const mainY = subText ? style.fontSize * 0.84 : h / 2 + style.fontSize * 0.04
+  ctx.fillText(text, w / 2, mainY)
+  if (subText) {
+    // 表示IDは名前より小さく・薄く（太字にしない）
+    ctx.globalAlpha = 0.62
+    ctx.font = `${subFont}px ${FONT}`
+    ctx.fillText(subText, w / 2, mainY + style.fontSize * 0.72 + subFont * 0.5)
+    ctx.globalAlpha = 1
+  }
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.colorSpace = THREE.SRGBColorSpace
@@ -69,7 +89,8 @@ export function makeLabel(text: string, style: LabelStyle): THREE.Sprite {
     fog: false,
   })
   const sprite = new THREE.Sprite(mat)
-  const sh = fixed ? style.screenSize! : style.height
+  // 2行目がある分だけ背を高くし、本体の文字の見かけの大きさを1行のときとそろえる
+  const sh = (fixed ? style.screenSize! : style.height) * (h / (style.fontSize * 1.6))
   sprite.scale.set((sh * w) / h, sh, 1)
   sprite.renderOrder = 20
   return sprite

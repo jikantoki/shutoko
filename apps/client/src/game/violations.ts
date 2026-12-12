@@ -54,6 +54,8 @@ export interface ViolationFeedEntry {
   chat?: boolean
   /** チャットの送信者名 */
   name?: string
+  /** チャットの送信者の表示ID（名前の付近に @xxxxx と薄く小さく出す） */
+  userId?: string
 }
 
 export const violationFeed = reactive<ViolationFeedEntry[]>([])
@@ -81,9 +83,9 @@ export function pushFeedNotice(text: string): void {
 }
 
 /** 全プレイヤー向けチャットを、違反チャットと同じ場所に送信者名つきで1行出す */
-export function pushFeedChat(name: string, text: string): void {
+export function pushFeedChat(name: string, userId: string | undefined, text: string): void {
   const id = ++feedSeq
-  violationFeed.push({ id, text, accident: false, chat: true, name })
+  violationFeed.push({ id, text, accident: false, chat: true, name, userId })
   if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
   setTimeout(() => {
     const i = violationFeed.findIndex((e) => e.id === id)

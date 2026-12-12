@@ -204,11 +204,12 @@ function setPlayers(list: ViewerPlayer[]) {
     const shown = shownPlayers.get(p.id)
     if (shown) {
       shown.name = p.name
+      shown.userId = p.userId
       shown.tx = p.x
       shown.tz = p.z
       shown.theading = p.h
     } else {
-      shownPlayers.set(p.id, { id: p.id, name: p.name, x: p.x, z: p.z, heading: p.h, tx: p.x, tz: p.z, theading: p.h })
+      shownPlayers.set(p.id, { id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, heading: p.h, tx: p.x, tz: p.z, theading: p.h })
     }
   }
   for (const id of [...shownPlayers.keys()]) if (!seen.has(id)) shownPlayers.delete(id)
@@ -273,7 +274,7 @@ function connect() {
     else if (msg.t === 'viewPlayers') setPlayers(msg.list)
     else if (msg.t === 'players') {
       // 古いサーバー: プレイヤー一覧をそのまま使う
-      setPlayers(msg.list.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color })))
+      setPlayers(msg.list.map((p) => ({ id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color })))
     } else if (msg.t === 'time') {
       const hh = Math.floor(msg.hour)
       const mm = Math.floor((msg.hour % 1) * 60)

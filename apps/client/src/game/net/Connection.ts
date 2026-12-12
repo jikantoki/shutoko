@@ -6,7 +6,7 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type ServerEvent, type SignalUpdate, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -17,7 +17,7 @@ export interface Connection {
   /** 信号優先制御で変化した交差点の実効信号 */
   onSignals: (list: SignalUpdate[]) => void
   /** 全プレイヤー向けテキストチャットが届いたとき */
-  onChat: (name: string, text: string) => void
+  onChat: (name: string, userId: string | undefined, text: string) => void
   /** 管理画面・イベント報酬でコイン増減が届いたとき */
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void
   /** サーバー抜き打ちイベントの開催・途中参加の通知 */
@@ -53,7 +53,7 @@ export class RemoteConnection implements Connection {
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
-  onChat: (name: string, text: string) => void = () => {}
+  onChat: (name: string, userId: string | undefined, text: string) => void = () => {}
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
@@ -99,7 +99,7 @@ export class RemoteConnection implements Connection {
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
       else if (msg.t === 'players') this.onPlayers(msg.list)
       else if (msg.t === 'signals') this.onSignals(msg.list)
-      else if (msg.t === 'chat') this.onChat(msg.name, msg.text)
+      else if (msg.t === 'chat') this.onChat(msg.name, sanitizeUserId(msg.userId), msg.text)
       else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.balance, msg.reason)
       else if (msg.t === 'event') this.onEvent(msg.event, msg.achieved === true, msg.jumped === true)
       else if (msg.t === 'eventEnd') this.onEventEnd(msg.id, msg.reward, msg.achievedCount)
@@ -170,7 +170,7 @@ export class LocalConnection implements Connection {
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
-  onChat: (name: string, text: string) => void = () => {}
+  onChat: (name: string, userId: string | undefined, text: string) => void = () => {}
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}

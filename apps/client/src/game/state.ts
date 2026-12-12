@@ -129,6 +129,9 @@ export const hud = reactive({
   navSub: '',
   /** 他プレイヤー視点中の表示（空なら通常視点） */
   spectate: '',
+  /** 他プレイヤー視点中の相手の名前と表示ID（名前の付近に @xxxxx と薄く小さく出す） */
+  spectateName: '',
+  spectateUserId: '',
   /** 数秒だけ出すお知らせ（自動運転の開始・解除・到着など） */
   notice: '',
   /** 画面中央に大きく出すお知らせ（高速道路への出入りなど） */
@@ -161,7 +164,7 @@ export const ui = {
   /** 目的地・案内をクリアする */
   clearNavigation: null as (() => void) | null,
   /** ほかのプレイヤーの一覧（地図の追従・視点の対象選び用） */
-  otherPlayers: null as (() => { id: number; name: string; dist: number }[]) | null,
+  otherPlayers: null as (() => { id: number; name: string; userId?: string; dist: number }[]) | null,
   /** 対象プレイヤーを自動追従する。始められないときは理由を返す */
   followPlayer: null as ((id: number) => string | null) | null,
   /** 対象プレイヤーの視点で見る。始められないときは理由を返す */

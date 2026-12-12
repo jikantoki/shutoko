@@ -17,6 +17,7 @@ import { hud, ui, type JumpTarget } from '../game/state.ts'
 import { localToLonLat } from '@shutoko/shared'
 import type { MapView } from '../game/ui/WorldMap.ts'
 import AutopilotSettings from './AutopilotSettings.vue'
+import PlayerName from './PlayerName.vue'
 import { delivery } from '../game/delivery.ts'
 import { serverEvent } from '../game/event.ts'
 
@@ -192,7 +193,7 @@ function doAutopilot() {
 }
 
 // ほかのプレイヤーの一覧（追従・視点の対象選び。1秒ごとに更新）
-const players = ref<{ id: number; name: string; dist: number }[]>([])
+const players = ref<{ id: number; name: string; userId?: string; dist: number }[]>([])
 const playerError = ref('')
 let playerTimer: ReturnType<typeof setInterval> | null = null
 function refreshPlayers() {
@@ -355,7 +356,7 @@ onBeforeUnmount(() => {
         <div class="players-title">ほかのプレイヤー</div>
         <div v-if="playerError" class="auto-error">{{ playerError }}</div>
         <div v-for="pl in players" :key="pl.id" class="player-row">
-          <span class="player-name">{{ pl.name }}</span>
+          <span class="player-name"><PlayerName :name="pl.name" :user-id="pl.userId" /></span>
           <span class="sub">{{ distLabel(pl.dist) }}</span>
           <button class="btn" @click="doFollow(pl.id)">追従する</button>
           <button class="btn" @click="doSpectate(pl.id)">視点で見る</button>

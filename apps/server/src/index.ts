@@ -56,6 +56,7 @@ import {
   sanitizeHornFreqs,
   sanitizeHornType,
   sanitizePlate,
+  sanitizeUserId,
   visibleEdges,
   encodeSims,
   encodeViewerMob,
@@ -464,6 +465,8 @@ function adminState() {
       .map((c) => ({
         id: c.id,
         name: c.player?.name ?? '(観覧)',
+        // 表示ID（名前の付近に @xxxxx と出す。観覧・未ログインは null）
+        userId: c.player ? (sanitizeUserId(c.userId) ?? null) : null,
         viewer: c.viewer && !c.player,
         auto: c.auto,
         speedKmh: c.player ? Math.round(Math.abs(c.player.v) * 3.6) : 0,
@@ -800,6 +803,8 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     ...base,
     id: c.id,
     name: sanitizeName(msg.name),
+    // 表示IDはトークン検証で確定した c.userId だけを使う（申告値は受け取らない）
+    userId: sanitizeUserId(c.userId),
     model: sanitizeModel(msg.model),
     plate: sanitizePlate(msg.plate),
     color: String(msg.color).slice(0, 16),
@@ -872,7 +877,7 @@ wss.on('connection', (ws) => {
       const now = Date.now()
       if (!text || now - c.lastChatAt < CHAT_COOLDOWN_SEC * 1000) return
       c.lastChatAt = now
-      const out = JSON.stringify({ t: 'chat', id: c.id, name: c.player.name, text } satisfies ServerMessage)
+      const out = JSON.stringify({ t: 'chat', id: c.id, name: c.player.name, userId: c.player.userId, text } satisfies ServerMessage)
       for (const o of clients.values()) if (o.player && !o.viewer && o.chat) sendRaw(o.ws, out)
     } else if (msg.t === 'jumped' && c.player) {
       // 地図ジャンプの申告。イベント開催中は対象外にする
@@ -1061,7 +1066,7 @@ setInterval(() => {
   if (viewers > 0 && tickCount % 10 === 0) {
     // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
     viewerMobBuf = encodeViewerMob(net, [sim, ground, bicycle])
-    const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
+    const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
     viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
   }
   const sendMob = tickCount % MOB_SEND_EVERY === 0

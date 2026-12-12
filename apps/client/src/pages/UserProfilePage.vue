@@ -20,6 +20,7 @@ import {
   sanitizePrefecture,
 } from '../game/profile.ts'
 import LicenseCard from '../components/LicenseCard.vue'
+import PlayerName from '../components/PlayerName.vue'
 
 const route = useRoute()
 const profile = ref<PublicProfile | null>(null)
@@ -100,8 +101,8 @@ watch(() => route.params.userId, load)
       </section>
 
       <template v-else-if="profile">
-        <h1>{{ profile.playerName || profile.userId }}</h1>
-        <p class="sub">表示ID: {{ profile.userId }} ／ 登録日: {{ registered }}</p>
+        <h1><PlayerName :name="profile.playerName || profile.userId" :user-id="profile.playerName ? profile.userId : null" /></h1>
+        <p class="sub">登録日: {{ registered }}</p>
 
         <LicenseCard
           class="license-card"

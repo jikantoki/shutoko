@@ -24,6 +24,10 @@
  *   どちらも既定はオフで、違反判定は通常どおり（無視して走れば記録される）。
  * - 車線: 基本は一番左（路線バス等専用通行帯の時間帯はその隣）。
  *   右折が近づいたら一番右へ寄る。車線変更はゆっくり行い、隣に車がいる間は待つ。
+ * - 追い越し: 2車線以上の道で巡航速度より遅い前車に追いついたら、右隣の
+ *   車線の前後が空いているか・対向車線でないか・交差点や右左折が近くないかを
+ *   確認してから右へ移って追い越し、抜いたら元の車線へ戻る（左からの追い越しは
+ *   しない）。右隣が詰まっている・前が信号待ちの列などのときは試行せず追従する。
  *
  * ここは描画に依存しない（Three.js を使わない）ので、Node でそのまま
  * シミュレーション検証できる。入力は InputState と同じ形で返す。
@@ -142,10 +146,26 @@ function travelCost(e: Edge, from: number, to: number): number {
   return (len / Math.max(3, e.limit / 3.6)) * factor
 }
 
+/** 自車の近くにいる他車両（経路の今のレッグへの投影で求めた位置） */
+interface NearVehicle {
+  /** 自車中心からの前後距離（m、前がプラス） */
+  lon: number
+  /** 車線の位置（小数。0 = 一番左。対向車線は simLanes 以上になる） */
+  lane: number
+  /** 進行方向の速度（m/s） */
+  v: number
+  len: number
+  bicycle: boolean
+  /** 対向向きか */
+  oncoming: boolean
+}
+
 export class Autopilot {
   active = false
   /** 設定画面・地図ポップアップのオプション。ゲーム側が毎フレーム設定から写す */
   options: AutopilotOptions = { ignoreSpeedLimit: false, ignoreSignals: false }
+  /** 遅い前車の追い越しをするか（他プレイヤー追従・ベンチマーク中はゲーム側が切る） */
+  allowOvertake = true
   /** 信号優先制御の実効色（ゲーム側が入れる。なければ通常周期で判断する） */
   signalControl: SignalControl | null = null
   /** 経路上で次に来る信号（停止線までの距離と到着予測。信号優先要求に使う） */
@@ -163,6 +183,27 @@ export class Autopilot {
   /** 車線変更の予告（ウィンカーを出して3秒待ってから移る） */
   private laneWaitDir = 0
   private laneWaitT = 0
+  /**
+   * 追い越しの状態。out = 右隣へ移る途中、pass = 右隣を走って抜いている途中、
+   * back = 元の車線へ戻る途中。from が元の車線、to が右隣の車線
+   */
+  private overtake: {
+    from: number
+    to: number
+    phase: 'out' | 'pass' | 'back'
+    /** その段階に入ってからの時間（秒） */
+    t: number
+    /** 抜く相手が横〜後ろに来たか（戻り始める条件） */
+    sawAlongside: boolean
+    /** 戻れる状態が続いている時間（秒） */
+    clearT: number
+  } | null = null
+  /** 追い越しを終えた・諦めた直後の再試行までの待ち（秒。車線の往復を防ぐ） */
+  private overtakeCooldown = 0
+  /** 追い越し条件が続いている時間（秒。一瞬の減速に反応しないため） */
+  private overtakeCandidateT = 0
+  /** 追い越しが長引いたときに落とす速度の上限（m/s。相手の横から離れるため） */
+  private overtakeSpeedCap = Infinity
   /** 曲がり終わるまでのウィンカー保持 */
   private turnHoldT = 0
   private turnHoldDir: -1 | 0 | 1 = 0
@@ -381,6 +422,10 @@ export class Autopilot {
     this.offRouteTime = 0
     this.wrongWayTime = 0
     this.stallTime = 0
+    this.overtake = null
+    this.overtakeCooldown = 0
+    this.overtakeCandidateT = 0
+    this.overtakeSpeedCap = Infinity
     this.pedal.reset()
     this.suffix = new Array(route.legs.length).fill(0)
     for (let i = route.legs.length - 2; i >= 0; i--) {
@@ -395,6 +440,9 @@ export class Autopilot {
     this.active = false
     this.route = null
     this.nextSignal = null
+    this.overtake = null
+    this.overtakeCandidateT = 0
+    this.overtakeSpeedCap = Infinity
   }
 
   /** 経路上の dist m 先の点（車線 lanePos の中心） */
@@ -442,6 +490,54 @@ export class Autopilot {
   private defaultLane(e: Edge, hour: number): number {
     if (e.busLane === 1 && e.simLanes > 1 && inTime(e.busTime, hour)) return 1
     return 0
+  }
+
+  /**
+   * 近くの他車両を、今のレッグの道路への投影で「前後距離と車線」に直す。
+   * 追い越しの判断用。交差する道路の車（向きがほぼ直角）と道路の外の車は除く。
+   * 対向車は oncoming 付きで残す（移る先の車線に対向車がいないかの確認用）
+   */
+  private nearVehicles(edge: Edge, st: AutoState, obstacles: AutoObstacle[]): NearVehicle[] {
+    const out: NearVehicle[] = []
+    const smp = createSample()
+    for (const o of obstacles) {
+      if (Math.abs(o.y - st.y) > 3.5) continue
+      if (Math.hypot(o.x - st.x, o.z - st.z) > 100) continue
+      const proj = this.project(edge, o.x, o.z, this.legS - 40, this.legS + 100)
+      if (proj.dist > edge.width / 2 + 2.5) continue
+      this.net.sample(edge, proj.s, 0, smp)
+      const dot = o.dx * smp.dx + o.dz * smp.dz
+      if (Math.abs(dot) < 0.5) continue
+      // 右方向は (-dz, dx)。laneOffset と同じ向き
+      const lat = (o.x - smp.x) * -smp.dz + (o.z - smp.z) * smp.dx
+      out.push({
+        lon: proj.s - this.legS,
+        lane: RoadNetwork.lanePosOf(edge, lat),
+        v: Math.max(0, o.v * dot),
+        len: o.len,
+        bicycle: o.type !== undefined && isBicycleType(o.type),
+        oncoming: dot < 0,
+      })
+    }
+    return out
+  }
+
+  /**
+   * 車線 lane へ移ってもよいか（前後の車との間隔）。
+   * 前は速度差で詰まる分、後ろは後続が速い分だけ余分に空いていることを求める
+   */
+  private laneClear(near: NearVehicle[], lane: number, v: number): boolean {
+    for (const n of near) {
+      if (n.oncoming || Math.abs(n.lane - lane) > 0.45) continue
+      if (n.lon >= 0) {
+        const gap = n.lon - n.len / 2 - 2.4
+        if (gap < 7 + Math.max(0, v - n.v) * 1.5) return false
+      } else {
+        const clearance = -2.4 - (n.lon + n.len / 2)
+        if (clearance < 7 + Math.max(0, n.v - v) * 2) return false
+      }
+    }
+    return true
   }
 
   /**
@@ -546,6 +642,207 @@ export class Autopilot {
         }
         if (turn === 'L') break
         d += route.legs[i + 1].sTo - route.legs[i + 1].sFrom
+      }
+    }
+    // ---- 追い越し（遅い前車を右隣の車線から抜いて、元の車線へ戻る） ----
+    // 車線の目標を上書きする形で、ウィンカー3秒＋ゆっくり移る既存の車線変更に乗せる。
+    // 左からの追い越しはしない。右折で一番右へ寄る必要がある間もそちらを優先する
+    this.overtakeSpeedCap = Infinity
+    if (this.overtakeCooldown > 0) this.overtakeCooldown -= dt
+    {
+      const baseDesired = desiredLane
+      const near =
+        leg.edge.simLanes >= 2 || this.overtake ? this.nearVehicles(leg.edge, st, obstacles) : []
+      const ot = this.overtake
+      if (ot) {
+        ot.t += dt
+        // 前提が崩れたら追い越しをやめ、通常の車線目標（基本は左・右折は右）に戻す
+        if (
+          !this.allowOvertake ||
+          leg.edge.simLanes <= ot.to ||
+          leg.edge.link ||
+          this.remaining < 60 ||
+          (baseDesired !== ot.from && baseDesired !== ot.to) ||
+          baseDesired === ot.to
+        ) {
+          this.overtake = null
+          this.overtakeCooldown = 4
+        } else if (ot.phase === 'out') {
+          desiredLane = ot.to
+          // 止まっている前車の横を、移り切る前にすり抜けないよう接近速度を抑える
+          // （車線の目標位置に対して実車の横移動が遅れるため）
+          if (this.lanePos < ot.from + 0.85) {
+            const leadFrom = near
+              .filter(
+                (n) =>
+                  !n.oncoming && Math.abs(n.lane - ot.from) <= 0.45 && n.lon - n.len / 2 - 2.4 > -1,
+              )
+              .sort((a, b) => a.lon - b.lon)[0]
+            if (leadFrom && leadFrom.v < 3) {
+              const gap = leadFrom.lon - leadFrom.len / 2 - 2.4
+              if (gap < 30) this.overtakeSpeedCap = leadFrom.v + clamp(gap * 0.3, 0.7, 4)
+            }
+          }
+          if (Math.abs(this.lanePos - ot.to) < 0.06) {
+            ot.phase = 'pass'
+            ot.t = 0
+            ot.sawAlongside = false
+            ot.clearT = 0
+          } else if (
+            ot.t > 12 ||
+            (!this.laneClear(near, ot.to, v) && this.lanePos < ot.from + 0.35)
+          ) {
+            // 移り始める前に右隣が詰まったら諦めて元の車線で追従する
+            // （3分の1以上移っていたら、そのまま移り切る方が安全）
+            this.overtake = null
+            this.overtakeCooldown = 4
+            desiredLane = baseDesired
+          }
+        } else if (ot.phase === 'pass') {
+          desiredLane = ot.to
+          const fromCars = near.filter((n) => !n.oncoming && Math.abs(n.lane - ot.from) <= 0.45)
+          if (fromCars.some((n) => n.lon < 2 && n.lon > -25)) ot.sawAlongside = true
+          const clear = this.laneClear(near, ot.from, v)
+          // 抜く相手が横〜後ろに来て元の車線が空いた／相手がいなくなった／
+          // 相手が速くなって離れていった、のどれかで戻り始める
+          const gone = !fromCars.some((n) => n.lon > -25 && n.lon < 45)
+          const pulledAway = fromCars.every((n) => n.lon - n.len / 2 - 2.4 > 45 || n.lon < -25)
+          if ((ot.sawAlongside && clear) || (gone && ot.t > 1.5) || pulledAway) ot.clearT += dt
+          else ot.clearT = 0
+          if (ot.clearT > 0.8) {
+            ot.phase = 'back'
+            ot.t = 0
+          } else if (ot.t > 30) {
+            // 長引いたら、元の車線が空いていれば抜かずに戻り、相手の横に
+            // 張り付いている場合は少し落として後ろへ離れてから戻る
+            if (clear) {
+              ot.phase = 'back'
+              ot.t = 0
+            } else {
+              const alongside = fromCars
+                .filter((n) => Math.abs(n.lon) < 15)
+                .sort((a, b) => Math.abs(a.lon) - Math.abs(b.lon))[0]
+              if (alongside) this.overtakeSpeedCap = Math.max(2, alongside.v - 1.5)
+            }
+          }
+        } else {
+          // back: 元の車線の前後が空くまでは右隣に留まり、空いたら戻る
+          if (Math.abs(this.lanePos - ot.from) < 0.06) {
+            this.overtake = null
+            this.overtakeCooldown = 5
+            desiredLane = baseDesired
+          } else if (ot.t > 20 && this.lanePos > ot.from + 0.65) {
+            // 戻れないまま長引いたら、いったん抜く段階に戻して空きを待つ
+            ot.phase = 'pass'
+            ot.t = 20
+            ot.sawAlongside = true
+            ot.clearT = 0
+            desiredLane = ot.to
+          } else {
+            desiredLane =
+              this.laneClear(near, ot.from, v) || this.lanePos < ot.from + 0.65 ? ot.from : ot.to
+          }
+        }
+      } else if (
+        this.allowOvertake &&
+        this.overtakeCooldown <= 0 &&
+        leg.edge.simLanes >= 2 &&
+        !leg.edge.link &&
+        leg.edge.kind !== 'service' &&
+        leg.edge.kind !== 'residential' &&
+        this.remaining > 160 &&
+        legRemain > 40 &&
+        Math.abs(this.lanePos - Math.round(this.lanePos)) < 0.08 &&
+        baseDesired === Math.round(this.lanePos)
+      ) {
+        const from = Math.round(this.lanePos)
+        const to = from + 1
+        const cruise = cruiseSpeed(leg.edge) + (this.options.ignoreSpeedLimit ? 6 : 0)
+        // 自車線で一番近い前車（自転車は左端を走るので対象にしない）
+        const lead = near
+          .filter(
+            (n) =>
+              !n.oncoming && !n.bicycle && Math.abs(n.lane - from) <= 0.45 && n.lon - n.len / 2 - 2.4 > -1,
+          )
+          .sort((a, b) => a.lon - b.lon)[0]
+        const leadGap = lead ? lead.lon - lead.len / 2 - 2.4 : Infinity
+        // 右隣の前車が同じくらい遅ければ、移っても進めないので試行しない
+        const targetFront = near
+          .filter((n) => !n.oncoming && Math.abs(n.lane - to) <= 0.45 && n.lon > 0)
+          .sort((a, b) => a.lon - b.lon)[0]
+        const targetFrontGap = targetFront ? targetFront.lon - targetFront.len / 2 - 2.4 : Infinity
+        const benefit =
+          !targetFront ||
+          targetFrontGap > 65 ||
+          targetFront.v >= cruise - 2.2 ||
+          (targetFront.v > (lead?.v ?? 0) + 3 && targetFrontGap > 35)
+        // 移る先に対向車がいないこと（対面通行で右隣が対向車線になる場合は
+        // simLanes の範囲外になるため to の判定で既に除かれているが、念のため見る）
+        const oncomingBlock = near.some(
+          (n) => n.oncoming && Math.abs(n.lane - to) <= 0.45 && n.lon > -15 && n.lon < 40,
+        )
+        // この先しばらく直進で、車線数が減らず、ランプに入らないこと
+        let routeClear = to < leg.edge.simLanes
+        {
+          let d = legRemain
+          for (let i = this.legIndex; routeClear && i < route.legs.length - 1 && d < 180; i++) {
+            if (turnType(route.legs[i].edge, route.legs[i + 1].edge) !== 'S') routeClear = false
+            else if (route.legs[i + 1].edge.simLanes <= to || route.legs[i + 1].edge.link)
+              routeClear = false
+            d += route.legs[i + 1].sTo - route.legs[i + 1].sFrom
+          }
+        }
+        // 信号待ちの列を抜きに行かない（赤・黄の停止線が近い間は試行しない。
+        // 前車が止まっている場合は列の尾の可能性があるので、遠くても試行しない）
+        let signalClear = true
+        if (!this.options.ignoreSignals) {
+          let d = legRemain
+          for (let i = this.legIndex; i < route.legs.length && d < 180; i++) {
+            const e = route.legs[i].edge
+            if (i < route.legs.length - 1 && e.kind !== 'motorway') {
+              const toLine = d - (this.stopEnd[e.id] ?? 4)
+              if (e.signal >= 0 && toLine > -2 && (toLine < 70 || ((lead?.v ?? 99) < 2.5 && toLine < 160))) {
+                const sig = this.signalControl
+                  ? this.signalControl.phase(e, simTime)
+                  : signalPhase(e, simTime)
+                if (sig.state !== 0) signalClear = false
+              }
+              if (e.stopSign && toLine > -2 && toLine < 120 && (lead?.v ?? 99) < 2.5)
+                signalClear = false
+            }
+            d += i + 1 < route.legs.length ? route.legs[i + 1].sTo - route.legs[i + 1].sFrom : 0
+          }
+        }
+        // 急なカーブでは試行しない
+        const dirNow = this.pointAhead(0, this.lanePos, createSample())
+        const dirFar = this.pointAhead(70, this.lanePos, createSample())
+        const curveClear = dirNow.dx * dirFar.dx + dirNow.dz * dirFar.dz > 0.9
+        const trigger =
+          lead !== undefined &&
+          lead.v < cruise - 2.2 &&
+          leadGap < clamp(22 + v * 2, 26, 65) &&
+          (v > lead.v + 1 || v < cruise - 2.2 || lead.v < 0.5) &&
+          (v > 3 || lead.v < 0.5)
+        if (
+          trigger &&
+          benefit &&
+          !oncomingBlock &&
+          routeClear &&
+          signalClear &&
+          curveClear &&
+          this.laneClear(near, to, v)
+        ) {
+          this.overtakeCandidateT += dt
+          if (this.overtakeCandidateT > 1) {
+            this.overtake = { from, to, phase: 'out', t: 0, sawAlongside: false, clearT: 0 }
+            this.overtakeCandidateT = 0
+            desiredLane = to
+          }
+        } else {
+          this.overtakeCandidateT = 0
+        }
+      } else {
+        this.overtakeCandidateT = 0
       }
     }
     // 車線変更はウィンカーを3秒出してから始める。隣の車線に車がいる間も待つ
@@ -760,6 +1057,8 @@ export class Autopilot {
     }
     if (stopDist < 14) vTarget = Math.min(vTarget, Math.max(0, (stopDist - 1.2) * 0.4))
     if (stopDist < 2.2) vTarget = 0
+    // 追い越しが長引いて相手の横から離れるときの速度上限
+    if (this.overtakeSpeedCap < vTarget) vTarget = this.overtakeSpeedCap
     vTarget = Math.max(0, vTarget)
 
     // 進めない状態が続いたら解除する（信号・前車で止まっている間は除く）

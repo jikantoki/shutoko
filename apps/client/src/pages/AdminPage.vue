@@ -14,6 +14,7 @@ import {
   setAccountDisabled,
   type AdminAccountUser,
 } from '../game/account.ts'
+import PlayerName from '../components/PlayerName.vue'
 
 interface AdminSettings {
   expressCount: number
@@ -42,6 +43,8 @@ interface AdminEvent {
 interface AdminPlayer {
   id: number
   name: string
+  /** 表示ID（名前の付近に @xxxxx と薄く小さく出す。観覧・古いサーバーは null） */
+  userId?: string | null
   viewer: boolean
   auto: boolean
   speedKmh: number
@@ -173,7 +176,7 @@ async function adjustCoins(p: AdminPlayer, sign: 1 | -1) {
     return
   }
   const delta = amount * sign
-  if (!window.confirm(`${p.name}（#${p.id}）のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しますか？`)) return
+  if (!window.confirm(`${playerLabel(p)}（#${p.id}）のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しますか？`)) return
   busy.value = true
   notice.value = ''
   error.value = ''
@@ -184,7 +187,7 @@ async function adjustCoins(p: AdminPlayer, sign: 1 | -1) {
       return
     }
     applyState(data as never)
-    notice.value = `${p.name} のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しました`
+    notice.value = `${playerLabel(p)} のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しました`
   } catch {
     error.value = 'サーバーに接続できませんでした'
   } finally {
@@ -214,10 +217,13 @@ async function eventAction(action: 'start' | 'stop') {
 }
 
 async function kick(p: AdminPlayer) {
-  if (!window.confirm(`${p.name}（#${p.id}）を切断しますか？`)) return
+  if (!window.confirm(`${playerLabel(p)}（#${p.id}）を切断しますか？`)) return
   await api('/admin/api/kick', { id: p.id })
   await refresh()
 }
+
+/** 平文（確認ダイアログ等）での表示名。名前の後に表示IDを添える */
+const playerLabel = (p: AdminPlayer) => (p.userId ? `${p.name} @${p.userId}` : p.name)
 
 const weatherLabel = (w: string) => (w === 'clear' ? '晴れ' : w === 'cloudy' ? '曇り' : w === 'rain' ? '雨' : w)
 
@@ -367,7 +373,7 @@ onMounted(async () => {
             <tbody>
               <tr v-for="p in players" :key="p.id">
                 <td>{{ p.id }}</td>
-                <td>{{ p.name }}</td>
+                <td><PlayerName :name="p.name" :user-id="p.userId" /></td>
                 <td>{{ p.viewer ? '観覧' : p.auto ? '自動運転' : '手動' }}</td>
                 <td>{{ p.viewer ? '—' : `${p.speedKmh} km/h` }}</td>
                 <td>{{ p.viewer ? '—' : p.coins === null ? '不明' : p.coins.toLocaleString() }}</td>

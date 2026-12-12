@@ -2,7 +2,7 @@
  * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
-import { sanitizeCarOptions, type RemotePlayer } from '@shutoko/shared'
+import { sanitizeCarOptions, sanitizeUserId, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
@@ -31,6 +31,8 @@ export interface OtherPlayer {
   x: number
   z: number
   name: string
+  /** 表示ID（名前の付近に「@xxxxx」と薄く小さく出す。古いサーバーでは undefined） */
+  userId?: string
   /** 向き（前方 = (cos h, -sin h)） */
   heading: number
 }
@@ -58,6 +60,8 @@ interface Entry {
   plateKey: string
   label: THREE.Sprite | null
   name: string
+  /** 表示ID（検証済みの形だけ。なければ undefined） */
+  userId?: string
   target: RemotePlayer
   seen: number
   /** 向き（傾きと分けて持つ） */
@@ -220,14 +224,18 @@ export class RemotePlayers {
         }
         e.bodyGroup.add(...e.plates)
       }
-      // 車の上の名前
-      if (p.name !== e.name) {
+      // 車の上の名前（付近に表示IDを「@xxxxx」と小さく薄く出す）
+      const userId = sanitizeUserId(p.userId)
+      if (p.name !== e.name || userId !== e.userId) {
         e.name = p.name
+        e.userId = userId
         if (e.label) {
           e.group.remove(e.label)
           disposeLabel(e.label)
         }
-        e.label = makeLabel(p.name, NAME_STYLE)
+        // 長い表示IDで板が横に伸びすぎないよう、車の上では24文字で切る（全文は一覧・チャットで見える）
+        const sub = userId ? `@${userId.length > 24 ? `${userId.slice(0, 23)}…` : userId}` : undefined
+        e.label = makeLabel(p.name, NAME_STYLE, sub)
         e.label.position.set(0, 2.4, 0)
         e.group.add(e.label)
       }
@@ -240,6 +248,7 @@ export class RemotePlayers {
       x: e.group.position.x,
       z: e.group.position.z,
       name: e.name,
+      userId: e.userId,
       heading: e.heading,
     }))
   }
@@ -249,10 +258,11 @@ export class RemotePlayers {
   }
 
   /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用） */
-  list(): { id: number; name: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
+  list(): { id: number; name: string; userId?: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
     return [...this.entries.entries()].map(([id, e]) => ({
       id,
       name: e.name,
+      userId: e.userId,
       x: e.group.position.x,
       y: e.group.position.y,
       z: e.group.position.z,
@@ -264,11 +274,12 @@ export class RemotePlayers {
   }
 
   /** 1台分の今の位置（いなければ null。切断後3秒で entries から消える） */
-  get(id: number): { name: string; x: number; y: number; z: number; heading: number; v: number } | null {
+  get(id: number): { name: string; userId?: string; x: number; y: number; z: number; heading: number; v: number } | null {
     const e = this.entries.get(id)
     if (!e) return null
     return {
       name: e.name,
+      userId: e.userId,
       x: e.group.position.x,
       y: e.group.position.y,
       z: e.group.position.z,
