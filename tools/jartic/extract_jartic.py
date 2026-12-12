@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from progress import log, wrote  # noqa: E402
+from progress import log, source_file, wrote  # noqa: E402
 BBOX = _area_bbox("road")
 
 
@@ -55,6 +55,7 @@ def main():
         raise SystemExit("使い方: python3 tools/jartic/extract_jartic.py <typeD_tokyo.zip> <出力.csv>")
     src, dst = sys.argv[1], sys.argv[2]
     log(f"JARTIC 交通規制を取り出します: {src} → {dst}")
+    source_file(src, "JARTIC 交通規制情報の zip。外部URLからは取得しません")
     os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
     reader = csv.reader(open_source(src))
     head = next(reader)

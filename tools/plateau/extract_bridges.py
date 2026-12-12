@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON  # noqa: E402
-from progress import log, wrote  # noqa: E402
+from progress import log, source_file, wrote  # noqa: E402
 M_PER_DEG_LAT = 110950.0
 M_PER_DEG_LON = 111320.0 * math.cos(math.radians(ORIGIN_LAT))
 CELL = 2.0
@@ -61,6 +61,7 @@ def main():
         sys.exit(1)
     src, out = sys.argv[1], sys.argv[2]
     log(f"橋の床版の高さを取り出します: {src} → {out}")
+    source_file(src, "PLATEAU CityGML の zip。外部URLからは取得しません")
     cells = {}
     files = polys = used = 0
     for name, text in gml_sources(src):

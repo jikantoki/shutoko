@@ -43,12 +43,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from progress import log, wrote  # noqa: E402
+from progress import log, source_url, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 # グリッド間隔（m）
 SPACING = 20.0
 # 標高タイルのズームレベル（DEM5A は最大15）
 ZOOM = 15
+# 標高タイルの取得元URL（{z}/{x}/{y} はズーム・タイル座標）
+TILE_URL = "https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{z}/{x}/{y}.png"
 
 # geo.ts と同じ原点・換算
 M_PER_DEG_LAT = 110_950
@@ -77,13 +79,14 @@ def fetch_tile(tx, ty):
         with open(cache, "rb") as f:
             data = f.read()
     else:
-        url = f"https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{ZOOM}/{tx}/{ty}.png"
+        url = TILE_URL.format(z=ZOOM, x=tx, y=ty)
         req = urllib.request.Request(url, headers={"User-Agent": "shutoko-terrain-extract/1.0 (github.com/jikantoki/shutoko)"})
         try:
             with urllib.request.urlopen(req, timeout=60) as res:
                 data = res.read()
         except Exception as e:
             log(f"  標高タイル {tx}/{ty} が取れませんでした（{e}）。値なしとして扱います")
+            source_url(url, "このタイルをブラウザで開いてダウンロードできるか試せます")
             return None
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         with open(cache, "wb") as f:
@@ -101,6 +104,8 @@ def sample_dem(lons, lats):
     tx1, ty1 = int(np.floor(fx.max())), int(np.floor(fy.max()))
     total_tiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1)
     log(f"国土地理院の標高タイル {total_tiles} 枚を取得します")
+    source_url(TILE_URL.format(z=ZOOM, x="{x}", y="{y}"), "タイルURLの形。{x}/{y} はタイル座標")
+    source_url(TILE_URL.format(z=ZOOM, x=tx0, y=ty0), "最初の1枚の例。ブラウザで開くとPNGが返るか試せます")
     tiles = {}
     done_tiles = 0
     for ty in range(ty0, ty1 + 1):
