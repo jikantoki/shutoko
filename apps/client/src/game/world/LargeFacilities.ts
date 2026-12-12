@@ -21,6 +21,8 @@ interface LargeBuilding {
   chain: string
   name: string
   h: number
+  /** 外装シェルの高さ（高層タワー下層の商業部分だけ覆う場合。省略時は h） */
+  shellH?: number
   /** 足元ポリゴン [x, z, x, z, ...] */
   poly: number[]
 }
@@ -118,7 +120,8 @@ export class LargeFacilities {
     cx /= n
     cz /= n
     const baseY = (terrain?.sample(cx, cz) ?? 0) - 0.5
-    const topY = baseY + 0.5 + b.h
+    const shellH = Math.min(b.h, b.shellH ?? b.h)
+    const topY = baseY + 0.5 + shellH
     // 向き（符号付き面積）から外向き法線を決める
     let area2 = 0
     for (let i = 0; i < n; i++) {
@@ -171,8 +174,11 @@ export class LargeFacilities {
         const u1 = (perim + len) / WALL_TEX_W
         const v1 = (topY - baseY) / WALL_TEX_H
         uv.push(u0, 0, u1, 0, u1, v1, u0, v1)
-        if (sign > 0) idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
-        else idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+        // x=東・z=南の座標系では、足元ポリゴンの符号付き面積が正のとき
+        // 三角形の巻き方向を逆にしないと法線が建物内側を向き、壁シェルが
+        // 外側から見えなくなる（看板だけ出て元のオフィスビルが見える不具合）。
+        if (sign > 0) idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+        else idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
         perim += len
       }
       const geo = new THREE.BufferGeometry()
@@ -213,6 +219,12 @@ export class LargeFacilities {
       }
     }
     // ---- 看板（一番長い辺2つまで。壁面上部、低層なら屋上） ----
+    // 汎用・複数系列の建物は1系列の看板を出すと嘘になるため、壁面だけを
+    // 大型商業施設らしくし、名前は既存の店看板・建物名看板に任せる。
+    if (b.chain.startsWith('generic-')) {
+      group.visible = false
+      return group
+    }
     const edges = out
       .map(([x1, z1], i) => {
         const [x2, z2] = out[(i + 1) % n]
@@ -233,7 +245,7 @@ export class LargeFacilities {
         nx = -nx
         nz = -nz
       }
-      const onRoof = b.h < h + 4
+      const onRoof = shellH < h + 4
       const y = onRoof ? topY + h / 2 + 0.3 : topY - h / 2 - 0.6
       const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.signMat(b.chain))
       board.position.set(mx + nx * 0.35, y, mz + nz * 0.35)

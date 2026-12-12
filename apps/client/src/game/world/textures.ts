@@ -2347,77 +2347,176 @@ export function facilitySignTexture(k: number, name: string): THREE.CanvasTextur
  * 建物サイズに合わせて繰り返し（切り貼り）で貼る。実在ロゴの画像素材は使わず、
  * ブランドカラーと文字で再現する。対象建物は tools/plateau/large-facilities.ts が
  * 店名パターン＋PLATEAU 建物ポリゴンの対応付けで決める（large.json）。
- * [壁地色, 看板地色, 看板文字色, アクセント色, 看板文字, 屋根色]
+ * [壁地色, 看板地色, 看板文字色, アクセント色, 看板文字, 屋根色, 壁面の業態]
  */
 export interface LargeFacilityDesign {
   wall: THREE.CanvasTexture
   sign: THREE.CanvasTexture
   roof: number
 }
-const LARGE_DESIGNS: Record<string, [string, string, string, string, string, number]> = {
-  donki: ['#1a1a1a', '#1a1a1a', '#FFD400', '#E60012', 'ドン・キホーテ', 0x2a2a2a],
-  aeon: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'AEON', 0xd8d8d4],
-  yokado: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'イトーヨーカドー', 0xd8d8d4],
-  lalaport: ['#E8EEF4', '#ffffff', '#0B4F7A', '#29ABE2', 'ららぽーと', 0xc8d2dc],
-  lalaterrace: ['#F4EFE4', '#ffffff', '#6B4A2B', '#C9A227', 'ららテラス', 0xd8cfbc],
-  ario: ['#F2F2F0', '#ffffff', '#E60012', '#005BAC', 'アリオ', 0xd8d8d4],
-  sevenpark: ['#F2F2F0', '#ffffff', '#009944', '#E87722', 'セブンパーク', 0xd8d8d4],
-  costco: ['#EDE6DA', '#ffffff', '#C8102E', '#005BAC', 'COSTCO', 0xcfc4ae],
-  ikea: ['#0058A3', '#0058A3', '#FFDB00', '#FFDB00', 'IKEA', 0x004a87],
-  nitori: ['#F2F2F0', '#009A8C', '#ffffff', '#009A8C', 'ニトリ', 0xd8d8d4],
-  yodobashi: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'ヨドバシカメラ', 0xd8d8d4],
-  bic: ['#0B3D91', '#0B3D91', '#ffffff', '#E60012', 'ビックカメラ', 0x0a3278],
-  yamada: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', 'ヤマダデンキ', 0xd8d8d4],
-  edion: ['#F2F2F0', '#005BAC', '#ffffff', '#29ABE2', 'エディオン', 0xd8d8d4],
-  ks: ['#F2F2F0', '#E87722', '#ffffff', '#E87722', 'ケーズデンキ', 0xd8d8d4],
-  nojima: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'ノジマ', 0xd8d8d4],
-  cainz: ['#F2F2F0', '#009944', '#ffffff', '#009944', 'カインズ', 0xd8d8d4],
-  kohnan: ['#F2F2F0', '#009944', '#ffffff', '#FFD400', 'コーナン', 0xd8d8d4],
-  vivahome: ['#F2F2F0', '#0B4F7A', '#ffffff', '#E87722', 'ビバホーム', 0xd8d8d4],
-  shimachu: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', '島忠', 0xd8d8d4],
-  dcm: ['#F2F2F0', '#E87722', '#ffffff', '#009944', 'DCM', 0xd8d8d4],
-  takashimaya: ['#F7F3EA', '#ffffff', '#8B1A1A', '#C8102E', '高島屋', 0xd8cfbc],
-  mitsukoshi: ['#F7F3EA', '#ffffff', '#1a1a1a', '#C8102E', '三越', 0xd8cfbc],
-  daimaru: ['#F2F2F0', '#ffffff', '#0E6E3A', '#0E6E3A', '大丸', 0xd8d8d4],
-  matsuzakaya: ['#F7F3EA', '#ffffff', '#4A3520', '#C9A227', '松坂屋', 0xd8cfbc],
-  seibu: ['#E8EEF4', '#0B3D91', '#ffffff', '#29ABE2', '西武', 0xc8d2dc],
-  tobu: ['#E8EEF4', '#005BAC', '#ffffff', '#7FC4E8', '東武', 0xc8d2dc],
-  keio: ['#F2F2F0', '#ffffff', '#C2185B', '#005BAC', '京王', 0xd8d8d4],
-  odakyu: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '小田急', 0xd8d8d4],
-  marui: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'マルイ', 0xd8d8d4],
-  lumine: ['#ECEFF1', '#14141F', '#ffffff', '#C9A227', 'LUMINE', 0xc8ccd0],
-  atre: ['#F4EFE4', '#ffffff', '#6B4A2B', '#6B4A2B', 'アトレ', 0xd8cfbc],
-  parco: ['#F2F2F0', '#14141F', '#ffffff', '#14141F', 'PARCO', 0xd8d8d4],
+type LargeFacade = 'donki' | 'mall' | 'warehouse' | 'electronics' | 'department' | 'glass' | 'entertainment'
+const LARGE_DESIGNS: Record<string, [string, string, string, string, string, number, LargeFacade]> = {
+  donki: ['#1a1a1a', '#1a1a1a', '#FFD400', '#E60012', 'ドン・キホーテ', 0x2a2a2a, 'donki'],
+  aeon: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'AEON', 0xd8d8d4, 'mall'],
+  yokado: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'イトーヨーカドー', 0xd8d8d4, 'mall'],
+  lalaport: ['#E8EEF4', '#ffffff', '#0B4F7A', '#29ABE2', 'ららぽーと', 0xc8d2dc, 'mall'],
+  lalaterrace: ['#F4EFE4', '#ffffff', '#6B4A2B', '#C9A227', 'ららテラス', 0xd8cfbc, 'mall'],
+  ario: ['#F2F2F0', '#ffffff', '#E60012', '#005BAC', 'アリオ', 0xd8d8d4, 'mall'],
+  sevenpark: ['#F2F2F0', '#ffffff', '#009944', '#E87722', 'セブンパーク', 0xd8d8d4, 'mall'],
+  costco: ['#EDE6DA', '#ffffff', '#C8102E', '#005BAC', 'COSTCO', 0xcfc4ae, 'warehouse'],
+  ikea: ['#0058A3', '#0058A3', '#FFDB00', '#FFDB00', 'IKEA', 0x004a87, 'warehouse'],
+  nitori: ['#F2F2F0', '#009A8C', '#ffffff', '#009A8C', 'ニトリ', 0xd8d8d4, 'warehouse'],
+  yodobashi: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'ヨドバシカメラ', 0xd8d8d4, 'electronics'],
+  bic: ['#0B3D91', '#0B3D91', '#ffffff', '#E60012', 'ビックカメラ', 0x0a3278, 'electronics'],
+  yamada: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', 'ヤマダデンキ', 0xd8d8d4, 'electronics'],
+  edion: ['#F2F2F0', '#005BAC', '#ffffff', '#29ABE2', 'エディオン', 0xd8d8d4, 'electronics'],
+  ks: ['#F2F2F0', '#E87722', '#ffffff', '#E87722', 'ケーズデンキ', 0xd8d8d4, 'electronics'],
+  nojima: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'ノジマ', 0xd8d8d4, 'electronics'],
+  cainz: ['#F2F2F0', '#009944', '#ffffff', '#009944', 'カインズ', 0xd8d8d4, 'warehouse'],
+  kohnan: ['#F2F2F0', '#009944', '#ffffff', '#FFD400', 'コーナン', 0xd8d8d4, 'warehouse'],
+  vivahome: ['#F2F2F0', '#0B4F7A', '#ffffff', '#E87722', 'ビバホーム', 0xd8d8d4, 'warehouse'],
+  shimachu: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', '島忠', 0xd8d8d4, 'warehouse'],
+  dcm: ['#F2F2F0', '#E87722', '#ffffff', '#009944', 'DCM', 0xd8d8d4, 'warehouse'],
+  takashimaya: ['#F7F3EA', '#ffffff', '#8B1A1A', '#C8102E', '高島屋', 0xd8cfbc, 'department'],
+  mitsukoshi: ['#F7F3EA', '#ffffff', '#1a1a1a', '#C8102E', '三越', 0xd8cfbc, 'department'],
+  daimaru: ['#F2F2F0', '#ffffff', '#0E6E3A', '#0E6E3A', '大丸', 0xd8d8d4, 'department'],
+  matsuzakaya: ['#F7F3EA', '#ffffff', '#4A3520', '#C9A227', '松坂屋', 0xd8cfbc, 'department'],
+  seibu: ['#E8EEF4', '#0B3D91', '#ffffff', '#29ABE2', '西武', 0xc8d2dc, 'department'],
+  tobu: ['#E8EEF4', '#005BAC', '#ffffff', '#7FC4E8', '東武', 0xc8d2dc, 'department'],
+  keio: ['#F2F2F0', '#ffffff', '#C2185B', '#005BAC', '京王', 0xd8d8d4, 'department'],
+  odakyu: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '小田急', 0xd8d8d4, 'department'],
+  marui: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'マルイ', 0xd8d8d4, 'mall'],
+  lumine: ['#ECEFF1', '#14141F', '#ffffff', '#C9A227', 'LUMINE', 0xc8ccd0, 'mall'],
+  atre: ['#F4EFE4', '#ffffff', '#6B4A2B', '#6B4A2B', 'アトレ', 0xd8cfbc, 'mall'],
+  parco: ['#F2F2F0', '#14141F', '#ffffff', '#14141F', 'PARCO', 0xd8d8d4, 'mall'],
+  // 系列が特定できない大型商業施設・複数系列の駅ビル等。看板は出さず壁面だけ使う。
+  'generic-mall': ['#DFE5EA', '#ffffff', '#334155', '#2563EB', '', 0xcbd5e1, 'mall'],
+  'generic-department': ['#E8E0D0', '#ffffff', '#4A3520', '#7C2D12', '', 0xd8cfbc, 'department'],
+  'generic-glass': ['#263746', '#ffffff', '#334155', '#22D3EE', '', 0x1e293b, 'glass'],
+  'generic-panel': ['#E5E7EB', '#ffffff', '#334155', '#EA580C', '', 0xd1d5db, 'electronics'],
+  'generic-entertainment': ['#2B2135', '#ffffff', '#ffffff', '#EC4899', '', 0x1f1729, 'entertainment'],
 }
 const largeDesignCache = new Map<string, LargeFacilityDesign>()
 export function largeFacilityDesign(chain: string): LargeFacilityDesign {
   const hit = largeDesignCache.get(chain)
   if (hit) return hit
-  const [wallBg, signBg, signFg, accent, label, roof] =
-    LARGE_DESIGNS[chain] ?? ['#F2F2F0', '#ffffff', '#333a44', '#44506a', chain, 0xd8d8d4]
+  const [wallBg, signBg, signFg, accent, label, roof, facade] =
+    LARGE_DESIGNS[chain] ?? ['#F2F2F0', '#ffffff', '#333a44', '#44506a', chain, 0xd8d8d4, 'mall' as LargeFacade]
   // 壁: 24m×15m 分を1枚に描き、建物サイズに合わせて繰り返す。
-  // 下部は入口・ガラス面、上部は窓の列とアクセント帯。遠くから系列色が分かる。
+  // 下部は入口・ガラス面、上部は業態別のパネル・ガラス帯。遠くから系列色が分かる。
   const [wc, wctx] = canvas(512, 320)
   wctx.fillStyle = wallBg
   wctx.fillRect(0, 0, 512, 320)
-  wctx.fillStyle = accent
-  wctx.fillRect(0, 0, 512, 26)
-  wctx.fillRect(0, 292, 512, 10)
-  // 窓の列（3段）
-  for (let row = 0; row < 3; row++) {
-    const y = 52 + row * 62
-    for (let col = 0; col < 8; col++) {
-      wctx.fillStyle = 'rgba(24,36,52,0.82)'
-      wctx.fillRect(18 + col * 62, y, 44, 38)
-      wctx.fillStyle = 'rgba(160,200,230,0.35)'
-      wctx.fillRect(18 + col * 62, y, 44, 10)
+  const darkWall = ['#1a1a1a', '#0B3D91', '#0058A3', '#263746', '#2B2135'].includes(wallBg)
+  const winCol = darkWall ? 'rgba(170,215,245,0.78)' : 'rgba(24,36,52,0.82)'
+  const seamCol = darkWall ? 'rgba(255,255,255,0.20)' : 'rgba(40,50,65,0.18)'
+  const band = (y: number, h: number, col: string) => {
+    wctx.fillStyle = col
+    wctx.fillRect(0, y, 512, h)
+  }
+  const seams = (step: number) => {
+    wctx.fillStyle = seamCol
+    for (let x = 0; x < 512; x += step) wctx.fillRect(x, 0, 2, 320)
+  }
+  // 業態ごとに窓の量とパネルの割り付けを変える。大型商業施設はオフィスのような
+  // 小窓の格子ではなく、無窓のパネル・横長のガラス帯・大きな色面が主体になる。
+  if (facade === 'donki') {
+    band(0, 34, '#FFD400')
+    band(34, 10, '#E60012')
+    seams(64)
+    // 黄色い斜めストライプとポスター風の色面（文字は入れない）
+    wctx.fillStyle = '#FFD400'
+    for (let x = -64; x < 512; x += 128) {
+      wctx.beginPath()
+      wctx.moveTo(x, 238)
+      wctx.lineTo(x + 42, 238)
+      wctx.lineTo(x + 82, 196)
+      wctx.lineTo(x + 40, 196)
+      wctx.closePath()
+      wctx.fill()
+    }
+    const posters = ['#E60012', '#ffffff', '#FFD400', '#2563EB']
+    for (let i = 0; i < 4; i++) {
+      wctx.fillStyle = posters[i]
+      wctx.fillRect(24 + i * 128, 72, 84, 104)
+      wctx.fillStyle = i === 1 ? '#E60012' : 'rgba(255,255,255,0.85)'
+      wctx.fillRect(36 + i * 128, 90, 60, 12)
+      wctx.fillRect(36 + i * 128, 116, 44, 8)
+      wctx.fillRect(36 + i * 128, 132, 52, 8)
+    }
+  } else if (facade === 'electronics') {
+    band(0, 30, accent)
+    band(30, 8, darkWall ? '#ffffff' : accent)
+    seams(64)
+    // 家電量販店らしい無窓パネル＋横長の細い窓。大きな色面で遠くから系列が分かる。
+    for (const y of [82, 158]) {
+      wctx.fillStyle = winCol
+      for (let x = 24; x < 512; x += 128) wctx.fillRect(x, y, 88, 20)
+      wctx.fillStyle = 'rgba(190,220,245,0.45)'
+      for (let x = 24; x < 512; x += 128) wctx.fillRect(x, y, 88, 6)
+    }
+    band(218, 18, accent)
+  } else if (facade === 'department') {
+    band(0, 22, accent)
+    seams(86)
+    for (const y of [58, 142]) {
+      wctx.fillStyle = seamCol
+      wctx.fillRect(0, y + 58, 512, 3)
+      wctx.fillStyle = winCol
+      for (let x = 34; x < 512; x += 128) wctx.fillRect(x, y, 46, 54)
+      wctx.fillStyle = 'rgba(190,220,245,0.4)'
+      for (let x = 34; x < 512; x += 128) wctx.fillRect(x, y, 46, 12)
+    }
+    band(226, 12, accent)
+  } else if (facade === 'warehouse') {
+    band(0, 26, accent)
+    // 縦リブの金属パネル。窓は上部にまばらにだけ付ける。
+    wctx.fillStyle = seamCol
+    for (let x = 0; x < 512; x += 32) wctx.fillRect(x, 26, 3, 222)
+    wctx.fillStyle = winCol
+    for (let x = 42; x < 512; x += 128) wctx.fillRect(x, 62, 52, 24)
+    band(196, 16, accent)
+  } else if (facade === 'glass') {
+    // 全面ガラスの商業ビル。大きなガラス面と縦フィンでオフィスの小窓格子と分ける。
+    wctx.fillStyle = 'rgba(125,190,230,0.34)'
+    wctx.fillRect(0, 18, 512, 230)
+    wctx.fillStyle = accent
+    for (let x = 0; x < 512; x += 64) wctx.fillRect(x, 0, 5, 248)
+    band(0, 14, accent)
+    band(118, 5, 'rgba(255,255,255,0.35)')
+    band(232, 8, accent)
+  } else if (facade === 'entertainment') {
+    band(0, 18, accent)
+    const cols = ['#EC4899', '#FACC15', '#22D3EE', '#A78BFA']
+    for (let i = 0; i < 4; i++) {
+      wctx.fillStyle = cols[i]
+      wctx.fillRect(28 + i * 128, 52, 18, 168)
+      wctx.fillStyle = 'rgba(255,255,255,0.16)'
+      wctx.fillRect(58 + i * 128, 66, 58, 82)
+      wctx.fillStyle = winCol
+      wctx.fillRect(58 + i * 128, 166, 58, 28)
+    }
+    band(232, 10, '#FACC15')
+  } else {
+    // mall: 階ごとの横帯と連続ガラス。窓は横長にまとめ、パネル目地は粗くする。
+    band(0, 26, accent)
+    seams(128)
+    for (const y of [58, 132]) {
+      wctx.fillStyle = winCol
+      wctx.fillRect(0, y, 512, 42)
+      wctx.fillStyle = 'rgba(190,220,245,0.45)'
+      wctx.fillRect(0, y, 512, 12)
+      wctx.fillStyle = seamCol
+      for (let x = 0; x < 512; x += 64) wctx.fillRect(x, y, 3, 42)
+      band(y + 52, 10, accent)
     }
   }
   // 1階のガラス面と入口
   wctx.fillStyle = 'rgba(18,28,42,0.92)'
-  wctx.fillRect(0, 248, 512, 44)
+  wctx.fillRect(0, 248, 512, 72)
   wctx.fillStyle = 'rgba(190,220,245,0.5)'
-  for (let col = 0; col < 8; col++) wctx.fillRect(10 + col * 64, 252, 52, 36)
+  for (let col = 0; col < 8; col++) wctx.fillRect(10 + col * 64, 256, 52, 52)
+  band(248, 6, accent)
   const wall = finish(wc, true)
   // 看板: 屋上・壁面上部に置く大きな文字看板
   const [sc, sctx] = canvas(1024, 192)
