@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from progress import log, wrote  # noqa: E402
+from progress import log, source_file, wrote  # noqa: E402
 BBOX = _area_bbox("road")
 
 # 取り出す道路の種類（車が走れる道はすべて）
@@ -63,6 +63,7 @@ def main():
     src, dst = sys.argv[1], sys.argv[2]
     t0 = time.time()
     log(f"OSM から道路を取り出します: {src} → {dst}（範囲 {BBOX}）")
+    source_file(src, "Geofabrik の関東 .osm.pbf。外部URLからは取得しません")
     features = []
     fp = (osmium.FileProcessor(src)
           .with_locations()

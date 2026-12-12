@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from overpass import ENDPOINTS, log_failure  # noqa: E402
+from overpass import ENDPOINTS, log_browser_test_url, log_failure, log_sources  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -62,6 +62,7 @@ def fetch_area(s, w, n, e, depth=0, what=""):
         f'[out:json][timeout:120];'
         f'(way["building"]["name"]{bbox};node["building"]["name"]{bbox};);out center;'
     )
+    log_sources("建物名", query)
     for attempt in range(6):
         try:
             endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
@@ -81,6 +82,7 @@ def fetch_area(s, w, n, e, depth=0, what=""):
             if wait:
                 time.sleep(wait)
     if depth >= 3:
+        log_browser_test_url("建物名", query)
         raise SystemExit("建物名: Overpass API から取得できませんでした（6回試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
     log(f"建物名{what}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")
     elements = []

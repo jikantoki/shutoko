@@ -17,6 +17,11 @@ OpenStreetMap データを返す（OSM Wiki の Public Overpass API instances
 境目の要素がわずかに新旧混ざる場合がある。ゲーム用データ生成では
 問題にならない差なので、失敗したら待たずに次のエンドポイントへ
 すぐ切り替え、3つ全てで失敗したときだけ待ってから再試行する。
+
+取得元は開始時にエンドポイントのURLをそのまま表示する。実際の取得は
+クエリをPOSTするが、同じクエリは ?data= 付きGETでも開けるため、
+ブラウザでダウンロードできるか試せるGET URL（最初のクエリの例と、
+最終的に失敗したクエリ）も表示する。
 """
 import json
 import os
@@ -27,7 +32,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
-from progress import log
+from progress import log, source_url
 
 ENDPOINTS = (
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -38,6 +43,47 @@ ENDPOINTS = (
 
 def endpoint_host(endpoint):
     return urlparse(endpoint).netloc
+
+
+def browser_test_url(query, endpoint=None):
+    """同じクエリをブラウザで開いて試せるGET URL。
+
+    実際の取得はクエリをPOSTするが、Overpass は ?data= 付きGETでも
+    同じJSONを返すため、ブラウザに貼ればダウンロードできるか試せる。
+    """
+    return f"{endpoint or ENDPOINTS[0]}?data={urllib.parse.quote(query)}"
+
+
+_sources_logged = False
+
+
+def log_sources(label, sample_query=None):
+    """取得元エンドポイントのURLを表示する（1プロセスで1回だけ）。
+
+    店・建物名・建物種類のように独自ループで取得するスクリプトからも
+    最初のクエリで呼ぶ。sample_query があれば、ブラウザで試せる
+    GET URLの例も出す。
+    """
+    global _sources_logged
+    if _sources_logged:
+        return
+    _sources_logged = True
+    log(f"{label}: 取得元は Overpass API（クエリをPOST。失敗時は次のURLへ切り替え）")
+    for endpoint in ENDPOINTS:
+        source_url(endpoint)
+    if sample_query:
+        source_url(
+            browser_test_url(sample_query),
+            "最初のクエリの例。ブラウザで開くとJSONが返るか試せます",
+        )
+
+
+def log_browser_test_url(label, query):
+    """最終的に失敗したクエリを、ブラウザで試せるGET URLで表示する。"""
+    source_url(
+        browser_test_url(query),
+        f"{label}: このクエリをブラウザで開いてダウンロードできるか試せます",
+    )
 
 
 def retry_wait(attempt, base_wait=5):
@@ -91,6 +137,7 @@ def _fetch_cell(query_builder, cell, user_agent, depth, label):
             if wait:
                 time.sleep(wait)
     if depth >= 3:
+        log_browser_test_url(label, query)
         raise SystemExit(
             f"{label}: Overpass API から取得できませんでした"
             f"（区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f})、{attempts}回試行＋細分化3段）。"
@@ -142,6 +189,8 @@ def fetch_elements(query_builder, bbox, user_agent, rows=4, cols=4, workers=2, l
         f"{label}: エンドポイントは {' → '.join(endpoint_host(e) for e in ENDPOINTS)} の順に試し、"
         "失敗したら待たずに次へ切り替えます（全滅時のみ待機）"
     )
+    cs, cw, cn, ce = cells[0]
+    log_sources(label, query_builder(f"({cs},{cw},{cn},{ce})"))
     results = [None] * len(cells)
     done = 0
     total = 0

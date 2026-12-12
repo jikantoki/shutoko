@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from overpass import ENDPOINTS, log_failure  # noqa: E402
+from overpass import ENDPOINTS, log_browser_test_url, log_failure, log_sources  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -67,6 +67,7 @@ def category_of(tags):
 
 
 def fetch_query(query, what=""):
+    log_sources("店", query)
     for attempt in range(6):
         endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
         try:
@@ -83,6 +84,7 @@ def fetch_query(query, what=""):
             wait = log_failure(f"店{what}", attempt, 6, endpoint, err, base_wait=10)
             if wait:
                 time.sleep(wait)
+    log_browser_test_url("店", query)
     return None
 
 

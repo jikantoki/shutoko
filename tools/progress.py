@@ -49,3 +49,17 @@ def wrote(path, count_text: str = "") -> None:
     """生成ファイルと件数・サイズを1行で出す。"""
     suffix = f"（{count_text}、{size_text(path)}）" if count_text else f"（{size_text(path)}）"
     log(f"書き出しました: {path}{suffix}")
+
+
+def source_url(url: str, note: str = "") -> None:
+    """取得元URLを、ブラウザへそのままコピーできる形で1行で出す。"""
+    suffix = f"（{note}）" if note else ""
+    log(f"取得元URL{suffix}:")
+    print(f"  {url}", file=sys.stderr, flush=True)
+
+
+def source_file(path, note: str = "") -> None:
+    """取得元がローカルファイルの場合に、そのパスを1行で出す。"""
+    suffix = f"（{note}）" if note else ""
+    log(f"取得元ファイル{suffix}:")
+    print(f"  {path}", file=sys.stderr, flush=True)
