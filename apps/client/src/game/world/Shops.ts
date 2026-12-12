@@ -25,6 +25,12 @@
  * 同名・同チェーンの重複店も1つにまとめる。
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
+ * 営業時間（extras/opening-hours.json。openingHours.ts）で店の明かりを点け消しする。
+ * 営業中は看板・袖看板・名前プレートが発光しガラスの店先が暖色に光り、
+ * 閉店中は発光がほぼ消える（看板自体は消えず、無点灯の看板として見える）。
+ * 営業時間が不明な店は住宅以外として10:00-20:00を既定にする。
+ * インスタンスごとの明暗は aLit 属性でシェーダーの emissive に掛け、
+ * 時刻が5分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  *   6 ゲームセンター / 7 パチンコ・スロット（leisure / amenity=gambling から）
  */
@@ -41,6 +47,46 @@ import {
 } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import {
+  DEFAULT_NON_RESIDENTIAL,
+  OpeningHoursIndex,
+  isOpenAt,
+  realWeekday,
+  type OpeningSchedule,
+} from './openingHours.ts'
+
+/** 閉店中の発光の残り（0だと真っ黒に潰れるため僅かに残す） */
+const CLOSED_LIT = 0.04
+
+/**
+ * インスタンス（名前プレートは頂点）ごとの aLit 属性で emissive を絞る。
+ * 営業時間で看板の明かりだけを消すためで、拡散色（昼の看板の色）は変えない。
+ */
+function applyLitPatch(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aLit;\nvarying float vLit;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLit;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
+      )
+  }
+  mat.customProgramCacheKey = () => 'shop-lit'
+}
+
+/** 時刻（時）から5分刻みの区切り番号。曜日は現実の今日 */
+function litBucketOf(hour: number): number {
+  return realWeekday() * 288 + Math.floor((((hour % 24) + 24) % 24) * 12)
+}
+
+function litFactor(schedule: OpeningSchedule, bucket: number): number {
+  const weekday = Math.floor(bucket / 288)
+  const minutes = (bucket % 288) * 5
+  return isOpenAt(schedule, weekday, minutes) ? 1 : CLOSED_LIT
+}
 
 interface Shop {
   x: number
@@ -514,6 +560,7 @@ interface NamePlace {
   oz: number
   w: number
   name: string
+  schedule: OpeningSchedule
 }
 
 interface NameChunk {
@@ -521,6 +568,9 @@ interface NameChunk {
   mesh: THREE.Mesh | null
   texture: THREE.CanvasTexture | null
   material: THREE.MeshStandardMaterial | null
+  /** 頂点ごとの aLit（プレート1枚に4頂点） */
+  litAttr: THREE.BufferAttribute | null
+  litBucket: number
 }
 
 interface ShopTile {
@@ -528,6 +578,9 @@ interface ShopTile {
   cz: number
   group: THREE.Group
   chunks: NameChunk[]
+  /** 種類ごとのインスタンス群（看板・袖看板・ガラスの aLit と店ごとの営業時間） */
+  litGroups: { attrs: THREE.InstancedBufferAttribute[]; schedules: OpeningSchedule[] }[]
+  litBucket: number
 }
 
 export class Shops {
@@ -539,13 +592,47 @@ export class Shops {
   /** カスタム看板と重なるため出さなかった汎用看板・重複店の数 */
   suppressedOverlap = 0
   private tiles: ShopTile[] = []
+  private glassMat: THREE.MeshStandardMaterial | null = null
+  private litBucket = -1
+
+  /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
+  setNight(night: number): void {
+    if (this.glassMat) this.glassMat.emissiveIntensity = 0.06 + 0.5 * night
+  }
+
+  /** 営業時間の区切りが変わったタイルの aLit を書き換える */
+  private applyLit(tile: ShopTile, bucket: number): void {
+    tile.litBucket = bucket
+    for (const group of tile.litGroups) {
+      group.schedules.forEach((schedule, i) => {
+        const v = litFactor(schedule, bucket)
+        for (const attr of group.attrs) attr.setX(i, v)
+      })
+      for (const attr of group.attrs) attr.needsUpdate = true
+    }
+    for (const chunk of tile.chunks) {
+      if (chunk.litAttr) this.applyChunkLit(chunk, bucket)
+    }
+  }
+
+  private applyChunkLit(chunk: NameChunk, bucket: number): void {
+    chunk.litBucket = bucket
+    if (!chunk.litAttr) return
+    chunk.places.forEach((p, i) => {
+      const v = litFactor(p.schedule, bucket)
+      for (let j = 0; j < 4; j++) chunk.litAttr!.setX(i * 4 + j, v)
+    })
+    chunk.litAttr.needsUpdate = true
+  }
 
   /**
    * 近くのタイルだけ表示する（Game.ts から0.5秒ごとに呼ばれる）。
    * 実店舗名プレートのアトラスは近いタイルから1回に最大4枚まで作り、
    * 遠ざかったタイルの分は捨てる（BuildingSigns と同じ方式）。
    */
-  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
+    const bucket = litBucketOf(hour)
+    this.litBucket = bucket
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
     const sorted = [...this.tiles].sort(
@@ -558,6 +645,8 @@ export class Shops {
       t.group.visible = d < radius + TILE * 0.71 && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
       const near = d - TILE * 0.71
       if (d < radius + TILE * 0.71) {
+        // 営業時間の区切りが変わっていたら、近くのタイルだけ明かりを書き換える
+        if (t.litBucket !== bucket) this.applyLit(t, bucket)
         // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
         for (const child of t.group.children) {
           const dist = child.userData.viewDist as number | undefined
@@ -607,6 +696,7 @@ export class Shops {
       polygonOffset: true,
       polygonOffsetFactor: -1,
     })
+    applyLitPatch(material)
     const n = chunk.places.length
     const pos = new Float32Array(n * 4 * 3)
     const uv = new Float32Array(n * 4 * 2)
@@ -654,6 +744,9 @@ export class Shops {
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    const litAttr = new THREE.BufferAttribute(new Float32Array(n * 4).fill(1), 1)
+    geo.setAttribute('aLit', litAttr)
+    chunk.litAttr = litAttr
     geo.setIndex(new THREE.BufferAttribute(idx, 1))
     geo.computeBoundingSphere()
     const mesh = new THREE.Mesh(geo, material)
@@ -662,6 +755,7 @@ export class Shops {
     chunk.mesh = mesh
     chunk.texture = texture
     chunk.material = material
+    if (this.litBucket >= 0) this.applyChunkLit(chunk, this.litBucket)
   }
 
   private disposeNameChunk(tile: ShopTile, chunk: NameChunk): void {
@@ -673,9 +767,11 @@ export class Shops {
     chunk.mesh = null
     chunk.texture = null
     chunk.material = null
+    chunk.litAttr = null
+    chunk.litBucket = -1
   }
 
-  private constructor(shops: Shop[], fronts: (Front | null)[], net: RoadNetwork, terrain: Terrain | null) {
+  private constructor(shops: Shop[], fronts: (Front | null)[], net: RoadNetwork, terrain: Terrain | null, hours: OpeningHoursIndex | null) {
     // 道路の点を格子に入れて、一番近い道路の向きを探せるようにする
     const cell = 60
     const grid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
@@ -768,7 +864,7 @@ export class Shops {
     }
 
     // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
-    type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number }
+    type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
     const nameByTile = new Map<string, NamePlace[]>()
     type Candidate = Place & { shop: Shop; chain: ShopChain | null }
@@ -812,7 +908,9 @@ export class Shops {
         return
       }
       const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
-      candidates.push({ shop, x, y, z, ox, oz, w, chain })
+      // 営業時間（不明なら住宅以外の既定10:00-20:00）
+      const schedule = hours?.scheduleFor(shop.x, shop.z, shop.name) ?? DEFAULT_NON_RESIDENTIAL
+      candidates.push({ shop, x, y, z, ox, oz, w, chain, schedule })
     })
 
     // 同じ壁に重なる看板の整理。チェーン専用／業種別（カスタム）看板の
@@ -842,7 +940,7 @@ export class Shops {
     }
     const seenCustom = new Set<string>()
     for (const c of candidates) {
-      const { shop, x, y, z, ox, oz, w, chain } = c
+      const { shop, x, y, z, ox, oz, w, chain, schedule } = c
       if (!chain && nearCustom(c)) {
         this.suppressedOverlap++
         continue
@@ -860,14 +958,14 @@ export class Shops {
       const key = `${tx}_${tz}_${chain ?? shop.k}`
       let entry = byTileKind.get(key)
       if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, chain, list: [] }))
-      entry.list.push({ x, y, z, ox, oz, w })
+      entry.list.push({ x, y, z, ox, oz, w, schedule })
       // 実店舗名プレート（名前があり、業種名そのものでない店だけ）
       const name = (shop.name ?? '').trim()
       if (name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, ''))) {
         const tileKey = `${tx}_${tz}`
         let names = nameByTile.get(tileKey)
         if (!names) nameByTile.set(tileKey, (names = []))
-        names.push({ x, y, z, ox, oz, w, name })
+        names.push({ x, y, z, ox, oz, w, name, schedule })
         this.namedShops++
       }
     }
@@ -884,7 +982,12 @@ export class Shops {
       metalness: 0.4,
       envMapIntensity: 1.2,
       side: THREE.DoubleSide,
+      // 店内の明かり（暖色）。夜の強さは setNight、閉店中は aLit で消える
+      emissive: 0xffc98a,
+      emissiveIntensity: 0.3,
     })
+    applyLitPatch(glassMat)
+    this.glassMat = glassMat
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const eul = new THREE.Euler()
@@ -899,7 +1002,7 @@ export class Shops {
       let tile = tileRecs.get(tileKey)
       if (!tile) {
         const group = new THREE.Group()
-        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, chunks: [] }
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, chunks: [], litGroups: [], litBucket: -1 }
         tileRecs.set(tileKey, tile)
         this.group.add(group)
         this.tiles.push(tile)
@@ -917,6 +1020,7 @@ export class Shops {
           emissiveIntensity: 0.35,
           side: THREE.DoubleSide,
         })
+        applyLitPatch(signMat)
         signMats.set(matKey, signMat)
       }
       let awningMat = awningMats.get(matKey)
@@ -927,11 +1031,26 @@ export class Shops {
         })
         awningMats.set(matKey, awningMat)
       }
-      const signs = new THREE.InstancedMesh(signGeo, signMat, list.length)
+      // 看板・袖看板・ガラスはインスタンスごとの aLit（営業時間の明暗）を持つため
+      // 形状を複製する（日よけ・段差は共有のまま）
+      const litGeo = (base: THREE.BufferGeometry) => {
+        const geo = base.clone()
+        const attr = new THREE.InstancedBufferAttribute(new Float32Array(list.length).fill(1), 1)
+        geo.setAttribute('aLit', attr)
+        return { geo, attr }
+      }
+      const signLit = litGeo(signGeo)
+      const glassLit = litGeo(glassGeo)
+      const bladeLit = litGeo(bladeGeo)
+      tile.litGroups.push({
+        attrs: [signLit.attr, bladeLit.attr, glassLit.attr],
+        schedules: list.map((s) => s.schedule),
+      })
+      const signs = new THREE.InstancedMesh(signLit.geo, signMat, list.length)
       const awnings = new THREE.InstancedMesh(awningGeo, awningMat, list.length)
-      const glasses = new THREE.InstancedMesh(glassGeo, glassMat, list.length)
+      const glasses = new THREE.InstancedMesh(glassLit.geo, glassMat, list.length)
       // 袖看板（店先の端に立つ縦看板）と入口の段差
-      const blades = new THREE.InstancedMesh(bladeGeo, signMat, list.length)
+      const blades = new THREE.InstancedMesh(bladeLit.geo, signMat, list.length)
       const steps = new THREE.InstancedMesh(stepGeo, stepMat, list.length)
       const ax = new THREE.Vector3(), ay = new THREE.Vector3(0, 1, 0), az = new THREE.Vector3()
       const basis = new THREE.Matrix4()
@@ -991,7 +1110,7 @@ export class Shops {
       const tile = tileRecs.get(tileKey)
       if (!tile) continue
       for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
-        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null })
+        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null, litAttr: null, litBucket: -1 })
       }
     }
   }
@@ -1010,7 +1129,11 @@ export class Shops {
       } catch {
         // なくても店は出す
       }
-      return new Shops(data.shops, fronts, net, terrain)
+      // 営業時間（extras/opening-hours.json。読めなければ全店が既定の営業時間）
+      const hours = await OpeningHoursIndex.load(
+        url.replace(/shops\/shops\.json$/, 'extras/opening-hours.json'),
+      )
+      return new Shops(data.shops, fronts, net, terrain, hours)
     } catch {
       return null
     }

@@ -37,7 +37,8 @@
     "data:large": "node tools/run-data.mjs --label data:large --out apps/client/public/data/facilities/large.json -- node tools/plateau/large-facilities.ts apps/client/public/data/shops/shops.json apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/facilities/large.json",
     "data:terrain-bin": "node tools/run-data.mjs --label data:terrain-bin --out apps/client/public/data/terrain/heightmap.bin -- python3 tools/terrain/convert_heightmap.py",
     "data:tile-points": "node tools/run-data.mjs --label data:tile-points --out-dir apps/client/public/data/shops/tiles --out-dir apps/client/public/data/facilities/tiles --out-dir apps/client/public/data/buildings/tiles -- python3 tools/osm/tile_points.py apps/client/public/data/shops/shops.json apps/client/public/data/facilities/facilities.json apps/client/public/data/buildings/signs.json apps/client/public/data/buildings/building-names.json",
-    "data:extras": "node tools/run-data.mjs --label data:extras --out-dir apps/client/public/data/extras -- python3 tools/osm/extract_extras.py apps/client/public/data/extras"
+    "data:extras": "node tools/run-data.mjs --label data:extras --out-dir apps/client/public/data/extras -- python3 tools/osm/extract_extras.py apps/client/public/data/extras",
+    "data:opening-hours": "node tools/run-data.mjs --label data:opening-hours --out apps/client/public/data/extras/opening-hours.json -- python3 tools/osm/extract_opening_hours.py apps/client/public/data/extras"
   },
   "engines": {
     "node": ">=22.18"

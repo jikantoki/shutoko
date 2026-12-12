@@ -2794,11 +2794,13 @@ export class Game {
       this.guideSigns.update(cx, cz, this.quality.detailRadius, front)
       this.regSigns.update(cx, cz, Math.min(900, detail))
       this.props.update(cx, cz, Math.min(1400, detail), front)
-      this.shops?.update(cx, cz, detail, front)
+      // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
+      const litHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
+      this.shops?.update(cx, cz, detail, front, litHour)
       this.buildingSigns?.update(cx, cz, detail, front)
       this.parking?.update(cx, cz, detail)
-      this.facilities?.update(cx, cz, detail, front)
-      this.autoFacilities?.update(cx, cz, detail, front)
+      this.facilities?.update(cx, cz, detail, front, litHour)
+      this.autoFacilities?.update(cx, cz, detail, front, litHour)
       this.poiProps?.update(cx, cz, detail, front)
       this.largeFacilities?.update(cx, cz, detail, front)
     }
@@ -2867,6 +2869,7 @@ export class Game {
     this.guideSigns.setNight(sky.night)
     this.regSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
+    this.shops?.setNight(sky.night)
     this.landmarks?.setNight(sky.night)
     if (this.cloudBlend > 0.03) {
       // 曇り・雨の昼はビルの窓明かりが増える

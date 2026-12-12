@@ -28,6 +28,13 @@
  * 窓明かりの色温度と階ごとの点灯の偏りもシェーダー内で生成する。
  * 角は面の端の位置が分からないため、シルエット際のフレネルで面取りらしく見せる。
  * 夜はランダムに窓の明かりを点け、遠くでは窓が細かくなりすぎてチラつくので平均の色に溶かす。
+ * 窓明かりと1階店舗の明かりは営業時間で点け消しする（2026-12-13）。
+ * 建物ごとの営業時間は持たないため、用途クラスで既定を使う:
+ * 住宅・共同住宅は8:00-23:00、宿泊は24時間、それ以外（業務・店舗・教育・不明等）は
+ * 10:00-20:00。時間外も残業・警備・夜更かしの残り明かりとして点灯率を
+ * 住宅18%・住宅以外10%まで落とすだけにし、真っ暗にはしない。
+ * 1階店舗の店内・看板帯は住宅以外と同じ10:00-20:00で、時間外は発光がほぼ消える。
+ * 店看板そのものは実営業時間（openingHours.ts）で個別に点け消しする。
  * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
  * 低画質（LITE定義）ではインテリア・汚れ・素材感・屋上の細部を計算自体から外し、窓格子と点灯だけにする。
  * 視点が動くと窓の向こうに立体感が出る。1階は店舗・看板帯・シャッターを描き分ける。
@@ -81,6 +88,7 @@ const fragmentShader = /* glsl */ `
   uniform vec3 hemiGround;
   uniform float litRatio;
   uniform float windowGlow;
+  uniform float hour;
   uniform float day;
   uniform vec3 skyColor;
   varying vec3 vWorld;
@@ -174,6 +182,13 @@ const fragmentShader = /* glsl */ `
     float bh = floor(vHeight + 0.5);                 // 建物の高さ（m）
     float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数
     int usage = int(vUsage + 0.5);
+  // 営業時間の活動度（開店30分前から点き始め、閉店後30分で消える）
+  float actHome = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(23.0, 23.5, hour));
+  float actWork = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(20.0, 20.5, hour));
+  float act = usage == 5 ? 1.0 : (usage == 1 || usage == 2) ? actHome : actWork;
+  float litScale = mix(usage == 1 || usage == 2 ? 0.18 : 0.10, 1.0, act);
+  // 1階店舗の発光（看板帯・袖看板・入口）は住宅以外の既定10:00-20:00
+  float shopLit = mix(0.04, 1.0, actWork);
     int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage);
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
@@ -344,7 +359,7 @@ const fragmentShader = /* glsl */ `
       vec2 f = fract(cell);
       float inWin = step(win.x, f.x) * step(f.x, win.y) * step(win.z, f.y) * step(f.y, win.w);
       // 点灯パターン: 建物全体の稼働率 × 階ごとの偏り（オフィスは階単位で明暗が分かれる）
-      float density = litRatio * mix(0.4, 1.35, hash(vec3(sd * 7.0, 5.0, 9.0)));
+      float density = litRatio * litScale * mix(0.4, 1.35, hash(vec3(sd * 7.0, 5.0, 9.0)));
       if (homeLike < 0.5) density *= 0.3 + 1.25 * hash(vec3(id.y, sd * 47.0, 2.0));
       else density *= 0.75 + 0.5 * hash(vec3(id.y, sd * 47.0, 2.0));
       if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
@@ -389,11 +404,11 @@ const fragmentShader = /* glsl */ `
           float uf = fract(vUv.x / unitW);
           float uH2 = hash(vec3(unit, sd * 11.0, 3.0));
           float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
-          vec3 interior = vec3(1.0, 0.85, 0.62) * (0.3 + 0.25 * day + 0.6 * windowGlow);
+          vec3 interior = vec3(1.0, 0.85, 0.62) * (0.3 + 0.25 * day + 0.6 * windowGlow) * mix(0.3, 1.0, actWork);
           w = mix(w, interior, shopWin);
           inW = max(inW, shopWin);
           float signBand = step(3.32, vUv.y) * step(vUv.y, 4.08) * step(0.04, uf) * step(uf, 0.96);
-          w = mix(w, signPalette(uH2) * (0.32 * day + 0.18 + 1.15 * windowGlow), signBand);
+          w = mix(w, signPalette(uH2) * (0.32 * day + 0.18 + 1.15 * windowGlow * shopLit), signBand);
           inW = max(inW, signBand);
         }
         col = mix(avg, mix(wall, w, inW), fade);
@@ -592,7 +607,8 @@ const fragmentShader = /* glsl */ `
             // ガラスの斜めの映り込み
             float refl = smoothstep(0.75, 1.0, fract(uf * 1.4 + vUv.y * 0.22)) * day;
             interior += skyColor * refl * 0.16;
-            gw = interior;
+            // 閉店中は店内が暗くなる（昼の映り込みだけ残る）
+            gw = interior * mix(0.3, 1.0, actWork);
           }
           w = gw;
           inWin = shopType == 0
@@ -627,7 +643,7 @@ const fragmentShader = /* glsl */ `
             // 看板の縁取りと下部の照明ライン
             float signEdge = max(step(vUv.y, 3.38), step(4.02, vUv.y));
             signFace = mix(signFace, signCol * 0.55, signEdge);
-            w = mix(w, signFace * (0.32 * day + 0.18 + 1.15 * windowGlow), signBand);
+            w = mix(w, signFace * (0.32 * day + 0.18 + 1.15 * windowGlow * shopLit), signBand);
             inWin = max(inWin, signBand);
           }
           // 袖看板（壁に張り付いた縦長の看板。文字が縦に並ぶ）
@@ -642,7 +658,7 @@ const fragmentShader = /* glsl */ `
             float lum2 = dot(vsCol, vec3(0.35, 0.5, 0.15));
             vec3 vs = mix(vsCol, lum2 > 0.45 ? vec3(0.1) : vec3(0.96), stroke2 * step(0.15, gh2)
               * step(0.15, lp2.x) * step(lp2.x, 0.85) * step(0.12, lp2.y) * step(lp2.y, 0.88));
-            w = mix(w, vs * (0.3 * day + 0.18 + 1.2 * windowGlow), vertSign);
+            w = mix(w, vs * (0.3 * day + 0.18 + 1.2 * windowGlow * shopLit), vertSign);
             inWin = max(inWin, vertSign);
           }
           // 入口（両開きガラス戸＋欄間。シャッターとロビーは中央、店は脇）
@@ -650,7 +666,7 @@ const fragmentShader = /* glsl */ `
           float door = step(doorX - 0.07, uf) * step(uf, doorX + 0.07) * step(0.05, vUv.y) * step(vUv.y, 2.55);
           if (door > 0.5) {
             vec3 doorCol = vec3(0.03, 0.04, 0.05) + skyColor * 0.1 * day
-              + vec3(1.0, 0.85, 0.6) * 0.22 * windowGlow * (shopType == 0 ? 0.0 : 1.0);
+              + vec3(1.0, 0.85, 0.6) * 0.22 * windowGlow * shopLit * (shopType == 0 ? 0.0 : 1.0);
             float doorFrame = max(1.0 - smoothstep(0.0, 0.012, abs(uf - doorX)),
                                   step(2.3, vUv.y));
             doorCol = mix(doorCol, vec3(0.45, 0.47, 0.49) * (0.15 + 0.7 * day), doorFrame * 0.8);
@@ -721,6 +737,7 @@ export function applySkyToBuildings(mat: THREE.ShaderMaterial, sky: SkyState): v
   // 夜は3割ほどの窓に明かり、昼はまばらで暗め
   u.litRatio.value = 0.1 + 0.22 * sky.night
   u.windowGlow.value = 0.25 + 0.75 * sky.night
+  u.hour.value = sky.hour
   u.day.value = sky.day
   u.skyColor.value.copy(sky.horizon)
 }
@@ -739,6 +756,7 @@ export function createBuildingMaterial(
         hemiGround: { value: new THREE.Color(0.12, 0.09, 0.06) },
         litRatio: { value: 0.32 },
         windowGlow: { value: 1 },
+        hour: { value: 17 },
         day: { value: 0 },
         skyColor: { value: new THREE.Color(0.5, 0.6, 0.75) },
       },

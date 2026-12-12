@@ -16,6 +16,10 @@
  * 看板は道路側の縁に校名板・施設名板として立て、道路の方を向ける。
  * 絵は施設ごとに違うので、タイル（400m）ごとに近くの分だけ作り、
  * 遠ざかったら捨てる（BuildingSigns と同じ方式）。
+ *
+ * 営業時間（extras/opening-hours.json。openingHours.ts）で看板の発光を点け消しする。
+ * 不明な施設は住宅以外として10:00-20:00が既定。ホテル・警察・消防・病院・
+ * 公衆トイレは24時間、地下鉄入口は5:00-24:00とする。
  */
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
@@ -24,6 +28,26 @@ import { facilitySignTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import {
+  ALWAYS_OPEN,
+  DEFAULT_NON_RESIDENTIAL,
+  OpeningHoursIndex,
+  isOpenAt,
+  parseOpeningHours,
+  realWeekday,
+  type OpeningSchedule,
+} from './openingHours.ts'
+
+/** 営業時間が不明でも24時間明かりが点くカテゴリ（警察・交番・消防・病院・ホテル・公衆トイレ） */
+const ALWAYS_LIT_K = new Set([6, 7, 9, 10, 12, 19, 24])
+/** 地下鉄入口は始発から終電まで */
+const SUBWAY_HOURS = parseOpeningHours('05:00-24:00') ?? ALWAYS_OPEN
+
+function defaultSchedule(k: number): OpeningSchedule {
+  if (ALWAYS_LIT_K.has(k)) return ALWAYS_OPEN
+  if (k === 33) return SUBWAY_HOURS
+  return DEFAULT_NON_RESIDENTIAL
+}
 
 interface Facility {
   x: number
@@ -56,6 +80,7 @@ interface Placed {
   oz: number
   k: number
   name: string
+  schedule: OpeningSchedule
 }
 
 interface Tile {
@@ -66,16 +91,19 @@ interface Tile {
   built: boolean
   /** 看板メッシュ（items と同じ並び。カテゴリ別表示距離で出し入れする） */
   boards: THREE.Mesh[]
+  /** 営業時間の明暗を適用した5分刻みの区切り番号 */
+  litBucket: number
 }
 
 export class Facilities {
   readonly group = new THREE.Group()
   private tiles: Tile[] = []
+  private litBucket = -1
   private boardGeo = new THREE.BoxGeometry(3.6, 0.9, 0.1)
   private postGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 8)
   private postMat = new THREE.MeshStandardMaterial({ color: 0x6a6f76, roughness: 0.6, metalness: 0.5 })
 
-  private constructor(facilities: Facility[], net: RoadNetwork, terrain: Terrain | null) {
+  private constructor(facilities: Facility[], net: RoadNetwork, terrain: Terrain | null, hours: OpeningHoursIndex | null) {
     const roads = new NearestRoadIndex(net)
     const byTile = new Map<string, { tx: number; tz: number; items: Placed[] }>()
     for (const f of facilities) {
@@ -93,18 +121,36 @@ export class Facilities {
       const key = `${tx}_${tz}`
       let entry = byTile.get(key)
       if (!entry) byTile.set(key, (entry = { tx, tz, items: [] }))
-      entry.items.push({ x, y, z, ox, oz, k: f.k, name: f.name })
+      entry.items.push({
+        x, y, z, ox, oz, k: f.k, name: f.name,
+        schedule: hours?.scheduleFor(f.x, f.z, f.name) ?? defaultSchedule(f.k),
+      })
     }
     for (const { tx, tz, items } of byTile.values()) {
       const group = new THREE.Group()
       group.visible = false
       this.group.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false, boards: [] })
+      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false, boards: [], litBucket: -1 })
     }
   }
 
+  /** 営業時間の区切りが変わったタイルの看板発光を書き換える */
+  private applyLit(tile: Tile, bucket: number): void {
+    tile.litBucket = bucket
+    const weekday = Math.floor(bucket / 288)
+    const minutes = (bucket % 288) * 5
+    tile.items.forEach((item, i) => {
+      const board = tile.boards[i]
+      if (!board) return
+      const mat = board.material as THREE.MeshStandardMaterial
+      mat.emissiveIntensity = isOpenAt(item.schedule, weekday, minutes) ? 0.3 : 0.015
+    })
+  }
+
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
-  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+  update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
+    const bucket = realWeekday() * 288 + Math.floor((((hour % 24) + 24) % 24) * 12)
+    this.litBucket = bucket
     const view = Math.min(radius, VIEW_DIST)
     // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
     // テクスチャ生成のスパイクを防ぐ（近い順に作るので見た目の遅れは小さい）
@@ -120,6 +166,7 @@ export class Facilities {
           this.buildTile(t)
           budget--
         }
+        if (t.built && t.litBucket !== bucket) this.applyLit(t, bucket)
         if (t.built && t.group.visible) {
           t.items.forEach((item, i) => {
             const limit = Math.min(view, CAT_VIEW_DIST[item.k] ?? VIEW_DIST)
@@ -169,10 +216,12 @@ export class Facilities {
     posts.instanceMatrix.needsUpdate = true
     posts.computeBoundingSphere()
     tile.group.add(posts)
+    if (this.litBucket >= 0) this.applyLit(tile, this.litBucket)
   }
 
   private disposeTile(tile: Tile): void {
     tile.built = false
+    tile.litBucket = -1
     tile.boards = []
     for (const child of [...tile.group.children]) {
       tile.group.remove(child)
@@ -279,6 +328,10 @@ export class Facilities {
       // 店データが読めなければ施設看板はそのまま出す
     }
     if (!facilities.length) return null
-    return new Facilities(facilities, net, terrain)
+    // 営業時間（extras/opening-hours.json。読めなければカテゴリごとの既定）
+    const hours = await OpeningHoursIndex.load(
+      url.replace(/facilities\/(facilities|auto)\.json$/, 'extras/opening-hours.json'),
+    )
+    return new Facilities(facilities, net, terrain, hours)
   }
 }
