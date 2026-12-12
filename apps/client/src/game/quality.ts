@@ -77,8 +77,10 @@ export interface QualityPreset {
   mobRadius: number
   /** 店看板・施設看板・建物名看板・小物などを描く半径（m）。描画命令の主因のため低画質では短くする */
   detailRadius: number
-  /** 前方優先表示（低画質のみ。後方・側方の遠いものを描かず、内部解像度に回す） */
+  /** 前方優先表示（後方・側方の遠いものを描かない。近くは全方向。描画距離自体は変えない） */
   frontOnly: boolean
+  /** 軽量シェーダー（低画質のみ。インテリアマッピング・影・反射・環境マップ・雲ノイズ等の計算自体をしない） */
+  lite: boolean
 }
 
 const dpr = () => globalThis.devicePixelRatio ?? 1
@@ -121,6 +123,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     mobRadius: 500,
     detailRadius: 500,
     frontOnly: true,
+    lite: true,
   },
   mid: {
     label: '中',
@@ -163,6 +166,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     mobRadius: 700,
     detailRadius: 900,
     frontOnly: false,
+    lite: false,
   },
   high: {
     label: '高',
@@ -200,7 +204,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     textureScale: 1,
     mobRadius: 1100,
     detailRadius: 1400,
-    frontOnly: false,
+    frontOnly: true,
+    lite: false,
   },
   ultra: {
     label: '最高',
@@ -238,7 +243,8 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     textureScale: 2,
     mobRadius: 1500,
     detailRadius: 2000,
-    frontOnly: false,
+    frontOnly: true,
+    lite: false,
   },
 }
 
@@ -295,6 +301,7 @@ export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mi
     mobRadius: clamp(o.mobRadius, 150, 2000, base.mobRadius),
     detailRadius: clamp(o.detailRadius, 200, 3000, base.detailRadius),
     frontOnly: bool(o.frontOnly, base.frontOnly),
+    lite: bool(o.lite, base.lite),
   }
 }
 

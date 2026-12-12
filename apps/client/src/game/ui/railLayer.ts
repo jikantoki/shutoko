@@ -2,6 +2,8 @@
  * 地図（ミニマップ・全体地図）に鉄道の線路と駅を描くための層。
  * rail.json の線路を Path2D にしておき、stations.json の駅を点と名前で描く。
  */
+import { loadJsonCached } from '../world/dataCache.ts'
+
 interface Station {
   name: string
   x: number
@@ -13,9 +15,9 @@ export class RailLayer {
   private stations: Station[] = []
 
   constructor(railUrl: string, stationsUrl: string) {
-    void fetch(railUrl)
-      .then((r) => r.json())
-      .then((data: { segments: { f: number; pts: number[] }[] }) => {
+    void loadJsonCached<{ segments: { f: number; pts: number[] }[] }>(railUrl)
+      .then((data) => {
+        if (!data) return
         const path = new Path2D()
         for (const seg of data.segments) {
           if (seg.f & 16) continue // 側線・基地内は描かない
@@ -27,10 +29,9 @@ export class RailLayer {
         this.path = path
       })
       .catch(() => {})
-    void fetch(stationsUrl)
-      .then((r) => r.json())
-      .then((data: { stations: Station[] }) => {
-        this.stations = data.stations
+    void loadJsonCached<{ stations: Station[] }>(stationsUrl)
+      .then((data) => {
+        if (data) this.stations = data.stations
       })
       .catch(() => {})
   }

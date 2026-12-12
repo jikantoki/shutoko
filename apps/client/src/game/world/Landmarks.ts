@@ -7,10 +7,12 @@
 import * as THREE from 'three'
 import { LANDMARKS_LOCAL, type LandmarkLocal } from './landmarkRegistry.ts'
 import type { Terrain } from './Terrain.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 export class Landmarks {
   readonly group = new THREE.Group()
   private nightMats: { mat: THREE.MeshStandardMaterial; base: number; night: number }[] = []
+  private items: { g: THREE.Group; x: number; z: number }[] = []
 
   constructor(terrain: Terrain | null) {
     for (const lm of LANDMARKS_LOCAL) {
@@ -20,6 +22,15 @@ export class Landmarks {
       if (lm.rotation) g.rotation.y = (-lm.rotation * Math.PI) / 180
       this.build(lm, g)
       this.group.add(g)
+      this.items.push({ g, x: lm.x, z: lm.z })
+    }
+  }
+
+  /** 距離と前方判定で表示を切り替える（全件の視錐台判定を毎フレームやらないため） */
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+    for (const it of this.items) {
+      const d = Math.hypot(it.x - x, it.z - z)
+      it.g.visible = d < radius && inFront(it.x, it.z, x, z, front, 450)
     }
   }
 

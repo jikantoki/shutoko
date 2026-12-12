@@ -72,6 +72,8 @@ export class Buildings {
   /** 最後の update の位置（読み込み直後のタイルにも距離カリングを効かせるため） */
   private viewX = 0
   private front: FrontDir | null = null
+  /** 低画質の軽量表示（屋上設備を描かない） */
+  private lite = false
   private viewZ = 0
   private hasView = false
   buildingCount = 0
@@ -109,6 +111,21 @@ export class Buildings {
     } catch (e) {
       this.problem = '建物データが読み込めません'
       console.warn('[建物] 建物データ（data/bldg/index.json）が読み込めませんでした。npm run data:bldg で作成してください。', e)
+    }
+  }
+
+  /** 低画質の軽量シェーダーに切り替える（インテリア等の計算を外し、屋上設備も描かない） */
+  setLite(on: boolean): void {
+    if (this.lite === on) return
+    this.lite = on
+    if (on) this.material.defines = { LITE: 1 }
+    else delete this.material.defines.LITE
+    // 低画質はLOD2を使わないので表だけ描く
+    this.material.side = on ? THREE.FrontSide : THREE.DoubleSide
+    this.material.needsUpdate = true
+    for (const tile of this.loaded.values()) {
+      if (on) for (const prop of tile.props) prop.visible = false
+      else this.applyRooftopVisibility(tile)
     }
   }
 
@@ -202,7 +219,7 @@ export class Buildings {
     for (const tile of this.loaded.values()) {
       this.applyRooftopVisibility(tile)
       // 前方優先（低画質）は描画スキップだけ。タイル自体はメモリに保持する
-      const visible = inFront(tile.cx, tile.cz, x, z, this.front, 300)
+      const visible = inFront(tile.cx, tile.cz, x, z, this.front, lod2Radius > 0 ? 450 : 300)
       tile.mesh.visible = visible
       if (tile.beacons) tile.beacons.visible = visible
       if (!visible) for (const prop of tile.props) prop.visible = false
@@ -213,7 +230,7 @@ export class Buildings {
   private applyRooftopVisibility(tile: LoadedTile): void {
     if (!this.hasView || tile.props.length === 0) return
     const d = Math.hypot(tile.cx - this.viewX, tile.cz - this.viewZ) - this.tileSize * 0.71
-    const visible = d < ROOFTOP_VIEW_DIST
+    const visible = !this.lite && d < ROOFTOP_VIEW_DIST
     for (const prop of tile.props) prop.visible = visible
   }
 

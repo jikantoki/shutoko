@@ -60,6 +60,13 @@ export class Minimap {
     mobCount: number,
     others: OtherPlayer[],
     congestion: CongestionSegment[] = [],
+    deliveryPins: {
+      pickup: { x: number; z: number }
+      dropoff: { x: number; z: number }
+      phase: 'pickup' | 'dropoff'
+      kind?: 'delivery' | 'taxi'
+    } | null = null,
+    eventPin: { x: number; z: number; radius: number } | null = null,
   ): void {
     const dpr = Math.min(globalThis.devicePixelRatio ?? 1, 2)
     const cssW = canvas.clientWidth || 180
@@ -192,6 +199,61 @@ export class Minimap {
       ctx.strokeText(l.name, u, v)
       ctx.fillStyle = '#ffd88a'
       ctx.fillText(l.name, u, v)
+    }
+
+    // ---- 配達の集荷・配達地点（範囲の外は縁に寄せて方向だけ示す） ----
+    if (deliveryPins) {
+      const pin = (pt: { x: number; z: number }, label: string, color: string, active: boolean) => {
+        let u = toU(pt.x, pt.z) - half, v = toV(pt.x, pt.z) - half
+        const d = Math.hypot(u, v)
+        const edgeR2 = half - 16 * dpr
+        if (d > edgeR2) {
+          u = (u / d) * edgeR2
+          v = (v / d) * edgeR2
+        }
+        const r = (active ? 11 : 9) * dpr
+        ctx.fillStyle = color
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 1.5 * dpr
+        ctx.beginPath()
+        ctx.arc(u + half, v + half, r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.font = `bold ${r * 1.05}px system-ui, sans-serif`
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(label, u + half, v + half)
+      }
+      const taxi = deliveryPins.kind === 'taxi'
+      pin(deliveryPins.pickup, taxi ? '客' : '集', taxi ? '#b8860b' : '#e07b1f', deliveryPins.phase === 'pickup')
+      pin(deliveryPins.dropoff, taxi ? '目' : '配', '#1f9d55', deliveryPins.phase === 'dropoff')
+    }
+
+    // ---- サーバー抜き打ちイベント（範囲の外は縁に寄せて方向だけ示す） ----
+    if (eventPin) {
+      let u = toU(eventPin.x, eventPin.z) - half, v = toV(eventPin.x, eventPin.z) - half
+      const d = Math.hypot(u, v)
+      const edgeR3 = half - 16 * dpr
+      const inside = d <= edgeR3
+      if (!inside) {
+        u = (u / d) * edgeR3
+        v = (v / d) * edgeR3
+      }
+      if (inside) {
+        ctx.fillStyle = 'rgba(255, 79, 184, 0.20)'
+        ctx.strokeStyle = 'rgba(255, 79, 184, 0.95)'
+        ctx.lineWidth = 1.5 * dpr
+        ctx.beginPath()
+        ctx.arc(u + half, v + half, Math.max(10 * dpr, eventPin.radius * k), 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+      ctx.fillStyle = '#ff4fb8'
+      ctx.font = `bold ${15 * dpr}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('★', u + half, v + half)
     }
 
     // ---- 自分（中心の矢印） ----

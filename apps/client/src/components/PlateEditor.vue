@@ -15,6 +15,8 @@ import {
   type WheelMaterial,
 } from '@shutoko/shared'
 import { PLAYER_CARS, REAR_DRUM_MODELS } from '../game/vehicles/CarFactory.ts'
+import { CAR_PRICE, delivery, trySpendCoins } from '../game/delivery.ts'
+import type { CarModel } from '@shutoko/shared'
 import CarPreview from './CarPreview.vue'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
@@ -50,6 +52,21 @@ watch(
 )
 const WHEEL_COLOR_LABELS: [WheelColor, string][] = [['silver', 'シルバー'], ['black', 'ブラック']]
 const emit = defineEmits<{ apply: []; close: [] }>()
+/** プレビュー中の車種（未購入でも3Dプレビューで見られる。乗るには購入が要る） */
+const previewModel = ref<CarModel>(settings.carModel)
+const previewOwned = computed(() => settings.ownedCars.includes(previewModel.value))
+const buyMessage = ref('')
+function buyCar() {
+  buyMessage.value = ''
+  if (previewOwned.value) return
+  if (!trySpendCoins(CAR_PRICE)) {
+    buyMessage.value = `コインが足りません（${CAR_PRICE.toLocaleString()}コイン必要・残高 ${delivery.coins.toLocaleString()} コイン）。配達やタクシー仕事で稼ぎましょう。`
+    return
+  }
+  settings.ownedCars = [...settings.ownedCars, previewModel.value]
+  settings.carModel = previewModel.value
+  buyMessage.value = `${PLAYER_CARS[previewModel.value].label}を購入しました（-${CAR_PRICE.toLocaleString()}コイン・残高 ${delivery.coins.toLocaleString()} コイン）`
+}
 const preview = ref<HTMLCanvasElement>()
 
 function redraw() {
@@ -70,22 +87,37 @@ function save() {
     <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
     <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
 
-    <label>プレビュー（ドラッグで回せます）</label>
-    <CarPreview />
+    <label>プレビュー（ドラッグで回せます。未購入の車種も見られます）</label>
+    <CarPreview :model="previewModel" />
 
-    <label>車種</label>
+    <label>車種（軽自動車は最初から解放、それ以外は{{ CAR_PRICE.toLocaleString() }}コインで購入）</label>
+    <div class="coin-balance">所持コイン: <strong :class="{ negative: delivery.coins < 0 }">{{ delivery.coins.toLocaleString() }}</strong> コイン</div>
     <div class="models">
       <button
         v-for="m in CAR_MODELS"
         :key="m"
         class="model"
-        :class="{ on: settings.carModel === m, wide: PLAYER_CARS[m].label.length > 8 }"
-        @click="settings.carModel = m"
+        :class="{ on: previewModel === m, riding: settings.carModel === m, locked: !settings.ownedCars.includes(m), wide: PLAYER_CARS[m].label.length > 8 }"
+        @click="previewModel = m; buyMessage = ''"
       >
         {{ PLAYER_CARS[m].label }}
+        <span v-if="settings.carModel === m" class="model-tag">乗車中</span>
+        <span v-else-if="!settings.ownedCars.includes(m)" class="model-tag price">🔒 {{ CAR_PRICE.toLocaleString() }}</span>
       </button>
     </div>
-    <div class="note">{{ PLAYER_CARS[settings.carModel].note }}</div>
+    <div class="note">{{ PLAYER_CARS[previewModel].note }}</div>
+    <div class="buy-row">
+      <button v-if="previewOwned && settings.carModel !== previewModel" type="button" class="btn primary" @click="settings.carModel = previewModel">
+        {{ PLAYER_CARS[previewModel].label }}に乗る
+      </button>
+      <button v-else-if="!previewOwned" type="button" class="btn primary" :disabled="delivery.coins < CAR_PRICE" @click="buyCar">
+        {{ CAR_PRICE.toLocaleString() }}コインで購入して乗る
+      </button>
+      <span v-if="!previewOwned && delivery.coins < CAR_PRICE" class="buy-warn">
+        コインが足りません（あと{{ (CAR_PRICE - delivery.coins).toLocaleString() }}コイン。配達やタクシー仕事で稼ぎましょう）
+      </span>
+    </div>
+    <div v-if="buyMessage" class="note buy-message">{{ buyMessage }}</div>
 
     <label>ボディカラー</label>
     <div class="swatches">
@@ -291,6 +323,40 @@ function save() {
   white-space: normal;
   word-break: auto-phrase;
   overflow-wrap: anywhere;
+}
+.model-tag {
+  display: block;
+  font-size: 10px;
+  color: #ffd88a;
+  margin-top: 2px;
+}
+.model.locked {
+  opacity: 0.75;
+}
+.model.riding {
+  border-color: rgba(110, 231, 168, 0.7);
+}
+.coin-balance {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.coin-balance .negative {
+  color: #ff3b30;
+  font-weight: 900;
+}
+.buy-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.buy-warn {
+  font-size: 12px;
+  color: #ffb35c;
+}
+.buy-message {
+  color: #7ee2a8;
 }
 /* 長い車種名は2列ぶんの幅を使う */
 .model.wide {

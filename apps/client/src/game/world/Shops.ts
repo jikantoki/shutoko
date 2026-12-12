@@ -28,6 +28,7 @@
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
   awningTexture,
@@ -555,7 +556,12 @@ export class Shops {
         // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
         for (const child of t.group.children) {
           const dist = child.userData.viewDist as number | undefined
-          child.visible = dist === undefined || near < Math.min(radius, dist)
+          // 低画質（radius 500m）では袖看板・日よけ・ガラス・段差を近くだけにし、
+          // 種類×タイルの描画命令を減らす（看板帯自体は500mまで残す）
+          const limit = dist === undefined ? undefined
+            : radius <= 500 ? Math.min(radius, dist * 0.45)
+            : Math.min(radius, dist)
+          child.visible = limit === undefined || near < limit
         }
         if (near < nameView) {
           for (const chunk of t.chunks) {
@@ -987,15 +993,13 @@ export class Shops {
 
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<Shops | null> {
     try {
-      const r = await fetch(url)
-      if (!r.ok) return null
-      const data = (await r.json()) as { shops: Shop[] }
+      const data = await loadJsonCached<{ shops: Shop[] }>(url)
+      if (!data) return null
       // 壁に沿わせる位置（同じフォルダの fronts.json。なければ店の点に置く）
       let fronts: (Front | null)[] = []
       try {
-        const fr = await fetch(url.replace(/shops\.json$/, 'fronts.json'))
-        if (fr.ok) {
-          const fd = (await fr.json()) as { fronts: (Front | null)[] }
+        const fd = await loadJsonCached<{ fronts: (Front | null)[] }>(url.replace(/shops\.json$/, 'fronts.json'))
+        if (fd) {
           if (fd.fronts.length === data.shops.length) fronts = fd.fronts
         }
       } catch {

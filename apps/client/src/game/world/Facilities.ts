@@ -16,6 +16,7 @@
  * 遠ざかったら捨てる（BuildingSigns と同じ方式）。
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import { facilitySignTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
@@ -162,9 +163,8 @@ export class Facilities {
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null, includeBuildings = true): Promise<Facilities | null> {
     const facilities: Facility[] = []
     try {
-      const r = await fetch(url)
-      if (r.ok) {
-        const data = (await r.json()) as { facilities: Facility[] }
+      const data = await loadJsonCached<{ facilities: Facility[] }>(url)
+      if (data) {
         facilities.push(...(data.facilities ?? []))
       }
     } catch {
@@ -172,9 +172,9 @@ export class Facilities {
     }
     // ホテル・神社・寺・教会は建物名データから（用途5=宿泊、名前で神社/寺/教会）
     if (includeBuildings) try {
-      const r = await fetch(url.replace(/facilities\/facilities\.json$/, 'buildings/building-names.json'))
-      if (r.ok) {
-        const data = (await r.json()) as { buildings: [number, number, number, string][] }
+      const data = await loadJsonCached<{ buildings: [number, number, number, string][] }>(
+        url.replace(/facilities\/facilities\.json$/, 'buildings/building-names.json'))
+      if (data) {
         const seen = new Set<string>()
         for (const [x, z, type, name] of data.buildings) {
           let k: number | null = null
@@ -195,9 +195,9 @@ export class Facilities {
     }
     // 店看板と同名で重なる施設看板は出さない（郵便局・クリニック等）
     try {
-      const r = await fetch(url.replace(/facilities\/(facilities|auto)\.json$/, 'shops/shops.json'))
-      if (r.ok) {
-        const data = (await r.json()) as { shops: { x: number; z: number; name: string }[] }
+      const data = await loadJsonCached<{ shops: { x: number; z: number; name: string }[] }>(
+        url.replace(/facilities\/(facilities|auto)\.json$/, 'shops/shops.json'))
+      if (data) {
         const grid = new Map<string, { x: number; z: number; name: string }[]>()
         for (const shop of data.shops) {
           if (!shop.name) continue

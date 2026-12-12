@@ -149,6 +149,7 @@ const KIND_ROWS: string[][] = [
       <h1>プロフィール</h1>
       <p class="lead">運転免許証風のプロフィールカードです。この端末に保存されています。</p>
 
+      <div class="license-wrap">
       <div class="license" role="img" :aria-label="`${settings.playerName} のプロフィールカード`">
         <div class="row name-row">
           <span class="label">氏名</span>
@@ -206,6 +207,7 @@ const KIND_ROWS: string[][] = [
             </div>
           </div>
         </div>
+      </div>
       </div>
 
       <div class="actions">
@@ -294,29 +296,43 @@ main {
   font-size: 15px;
 }
 
-/* 運転免許証風カード */
+/* 運転免許証風カード
+   どの画面でも実物の免許証（約85.6×54mm）とダウンロード画像（1200×757px）に
+   合わせた縦横比 1200:757（約1.586:1）を保つ。カード幅をコンテナとして
+   文字・余白・枠をすべて cqw（カード幅の1%）で比例させるので、
+   小さい画面ではカード全体がそのまま縮小され、文字が潰れたり
+   折り返して縦に伸びたりしない。基準はカード幅720px時の見た目。 */
+.license-wrap {
+  container-type: inline-size;
+}
 .license {
   --ink: #1c2430;
   --line-c: #8a94a6;
+  aspect-ratio: 1200 / 757;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: linear-gradient(160deg, #fdfdf8, #f3f1e4);
   color: var(--ink);
   border: 1px solid #c9c4ae;
-  border-radius: 18px;
-  padding: 14px 16px;
+  border-radius: 2.5cqw;
+  padding: 1.94cqw 2.22cqw;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   font-family: 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  line-height: 1.25;
 }
 .row,
 .field {
   display: flex;
   align-items: center;
-  gap: 12px;
-  border: 1px solid var(--line-c);
-  border-radius: 8px;
-  padding: 4px 10px;
+  gap: 1.67cqw;
+  border: max(1px, 0.14cqw) solid var(--line-c);
+  border-radius: 1.11cqw;
+  padding: 0.56cqw 1.39cqw;
+  min-width: 0;
 }
 .label {
-  font-size: 12px;
+  font-size: 1.67cqw;
   letter-spacing: 0.2em;
   white-space: nowrap;
 }
@@ -329,41 +345,51 @@ main {
   justify-content: space-between;
 }
 .name {
-  font-size: clamp(20px, 4.5vw, 30px);
+  font-size: 4.17cqw;
   letter-spacing: 0.35em;
   font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .car-kind {
-  font-size: clamp(13px, 2.6vw, 17px);
+  font-size: 2.36cqw;
   white-space: nowrap;
 }
 .car-kind small {
-  font-size: 11px;
-  margin-right: 6px;
+  font-size: 1.53cqw;
+  margin-right: 0.83cqw;
   letter-spacing: 0.2em;
 }
 .body {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  gap: 14px;
-  margin-top: 10px;
+  gap: 1.94cqw;
+  margin-top: 1.39cqw;
 }
 .fields {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 0.83cqw;
 }
 .field .value {
-  font-size: clamp(15px, 3.2vw, 21px);
+  font-size: 2.92cqw;
   letter-spacing: 0.08em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .band {
-  font-size: clamp(17px, 3.8vw, 26px);
+  font-size: 3.61cqw;
   font-weight: 700;
   letter-spacing: 0.06em;
-  padding: 2px 10px;
-  border-radius: 4px;
+  padding: 0.28cqw 1.39cqw;
+  border-radius: 0.56cqw;
+  white-space: nowrap;
 }
 .band.gold {
   background: linear-gradient(90deg, #c9a86a, #e3cf9e);
@@ -374,56 +400,62 @@ main {
 .middle {
   display: flex;
   align-items: center;
-  gap: 18px;
-  padding: 2px 6px;
+  gap: 2.5cqw;
+  padding: 0.28cqw 0.83cqw;
+  min-width: 0;
 }
 .rank-stamp {
-  border: 2.5px solid var(--ink);
-  border-radius: 8px;
-  padding: 2px 8px;
-  font-size: clamp(15px, 3vw, 20px);
+  border: max(1.5px, 0.35cqw) solid var(--ink);
+  border-radius: 1.11cqw;
+  padding: 0.28cqw 1.11cqw;
+  font-size: 2.78cqw;
   font-weight: 700;
   letter-spacing: 0.2em;
+  white-space: nowrap;
 }
 .big {
-  font-size: clamp(24px, 6vw, 44px);
+  font-size: 6.11cqw;
   font-weight: 700;
   letter-spacing: 0.18em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .number .value {
-  font-size: clamp(16px, 3.6vw, 25px);
+  font-size: 3.47cqw;
   letter-spacing: 0.12em;
   font-variant-numeric: tabular-nums;
 }
 .bottom {
   display: flex;
-  gap: 12px;
+  gap: 1.67cqw;
   align-items: stretch;
+  min-width: 0;
 }
 .history {
-  font-size: clamp(11px, 2.4vw, 14px);
+  font-size: 1.94cqw;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 2px;
+  gap: 0.28cqw;
+  white-space: nowrap;
 }
 .history .label {
   display: inline-block;
   width: 3.2em;
-  border: 1px solid var(--line-c);
-  border-radius: 4px;
+  border: max(1px, 0.14cqw) solid var(--line-c);
+  border-radius: 0.56cqw;
   text-align: center;
-  margin-right: 6px;
-  padding: 1px 0;
+  margin-right: 0.83cqw;
+  padding: 0.14cqw 0;
 }
 .kinds {
   border-collapse: collapse;
-  font-size: clamp(10px, 2.2vw, 13px);
+  font-size: 1.81cqw;
 }
 .kinds td {
-  border: 1px solid var(--line-c);
-  padding: 2px 4px;
+  border: max(1px, 0.14cqw) solid var(--line-c);
+  padding: 0.28cqw 0.56cqw;
   text-align: center;
   color: #9aa3b2;
   white-space: nowrap;
@@ -435,15 +467,15 @@ main {
 }
 .photo-side {
   width: 27%;
-  min-width: 120px;
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 0.83cqw;
 }
 .photo-row {
   display: flex;
-  gap: 6px;
+  gap: 0.83cqw;
   width: 100%;
   align-items: stretch;
 }
@@ -451,37 +483,28 @@ main {
   flex: 1;
   min-width: 0;
   aspect-ratio: 3 / 4;
-  border-radius: 4px;
+  border-radius: 0.56cqw;
   overflow: hidden;
 }
 .side-title {
   writing-mode: vertical-rl;
-  font-size: clamp(15px, 3vw, 21px);
+  font-size: 2.92cqw;
   letter-spacing: 0.45em;
   color: #1d5fa8;
   font-weight: 700;
+  white-space: nowrap;
 }
 .commission {
   display: flex;
   flex-direction: column;
   align-items: center;
   color: #b03a2e;
-  font-size: clamp(11px, 2.4vw, 15px);
+  font-size: 2.08cqw;
   letter-spacing: 0.1em;
   text-align: center;
+  white-space: nowrap;
 }
 .circles {
   letter-spacing: 0.3em;
-}
-@media (max-width: 560px) {
-  .body {
-    gap: 8px;
-  }
-  .photo-side {
-    min-width: 96px;
-  }
-  .bottom {
-    flex-direction: column;
-  }
 }
 </style>

@@ -6,7 +6,7 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type SignalUpdate, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type ServerEvent, type SignalUpdate, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -16,6 +16,14 @@ export interface Connection {
   onPlayers: (list: RemotePlayer[]) => void
   /** 信号優先制御で変化した交差点の実効信号 */
   onSignals: (list: SignalUpdate[]) => void
+  /** 全プレイヤー向けテキストチャットが届いたとき */
+  onChat: (name: string, text: string) => void
+  /** 管理画面・イベント報酬でコイン増減が届いたとき */
+  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void
+  /** サーバー抜き打ちイベントの開催・途中参加の通知 */
+  onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void
+  /** サーバー抜き打ちイベントの終了 */
+  onEventEnd: (id: number, reward: number, achievedCount: number) => void
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
@@ -32,6 +40,12 @@ export interface Connection {
   sendSignalRequest(edge: number, dist: number, eta: number): void
   /** 信号優先の解放（通過・解除） */
   sendSignalRelease(): void
+  /** 全プレイヤー向けテキストチャットを送る。送れたら true（オフライン・未接続は false） */
+  sendChat(text: string): boolean
+  /** 自分のコイン残高を申告する（管理画面の表示用） */
+  sendCoins(coins: number): void
+  /** 地図ジャンプをしたことを知らせる（イベント対象外の判定用） */
+  sendJumped(): void
   close(): void
 }
 
@@ -41,6 +55,10 @@ export class RemoteConnection implements Connection {
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
+  onChat: (name: string, text: string) => void = () => {}
+  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void = () => {}
+  onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
+  onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
@@ -68,7 +86,7 @@ export class RemoteConnection implements Connection {
     ws.onopen = () => {
       this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true }),
       )
     }
     ws.onmessage = (ev) => {
@@ -82,6 +100,10 @@ export class RemoteConnection implements Connection {
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
       else if (msg.t === 'players') this.onPlayers(msg.list)
       else if (msg.t === 'signals') this.onSignals(msg.list)
+      else if (msg.t === 'chat') this.onChat(msg.name, msg.text)
+      else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.reason)
+      else if (msg.t === 'event') this.onEvent(msg.event, msg.achieved === true, msg.jumped === true)
+      else if (msg.t === 'eventEnd') this.onEventEnd(msg.id, msg.reward, msg.achievedCount)
       else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
       else if (msg.t === 'wind') this.onWind({ dir: msg.dir, speed: msg.speed, gust: msg.gust })
       else if (msg.t === 'weather') {
@@ -127,6 +149,20 @@ export class RemoteConnection implements Connection {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'sigRel' }))
   }
 
+  sendChat(text: string): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false
+    this.ws.send(JSON.stringify({ t: 'chat', text }))
+    return true
+  }
+
+  sendCoins(coins: number): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'coins', coins }))
+  }
+
+  sendJumped(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'jumped' }))
+  }
+
   close(): void {
     this.closed = true
     this.ws?.close()
@@ -139,6 +175,10 @@ export class LocalConnection implements Connection {
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
   onPlayers: (list: RemotePlayer[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
+  onChat: (name: string, text: string) => void = () => {}
+  onCoinAdjust: (delta: number, reason?: 'admin' | 'event') => void = () => {}
+  onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
+  onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
   onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
@@ -196,6 +236,19 @@ export class LocalConnection implements Connection {
 
   sendSignalRelease(): void {
     this.worker.postMessage({ type: 'sigRel' })
+  }
+
+  sendChat(): boolean {
+    // 1人用なので送る相手はいない
+    return false
+  }
+
+  sendCoins(): void {
+    // 1人用なので申告先はない
+  }
+
+  sendJumped(): void {
+    // 1人用ではイベントは開催されない
   }
 
   close(): void {

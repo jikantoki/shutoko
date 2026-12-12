@@ -22,10 +22,10 @@ import {
   type CarGeometry,
 } from '../game/vehicles/CarFactory.ts'
 import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
-import { sanitizeCarOptions, sanitizePlate } from '@shutoko/shared'
+import { sanitizeCarOptions, sanitizePlate, type CarModel } from '@shutoko/shared'
 
 /** still: プロフィールカードの顔写真用。回転もドラッグもなしで、明るい背景に静止画として出す */
-const props = defineProps<{ still?: boolean }>()
+const props = defineProps<{ still?: boolean; model?: CarModel }>()
 const host = ref<HTMLDivElement>()
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
@@ -39,8 +39,10 @@ let lastX = 0
 let lastTouch = 0
 
 function buildCar(): THREE.Group {
-  const geo: CarGeometry = buildCarModel(settings.carModel)
-  const opts = sanitizeCarOptions(settings.carOptions, settings.carModel) // タクシーはフォグなし・白ヘッドライト固定
+  // model 指定時は未購入車種のプレビュー（乗っている車種は変えない）
+  const model = props.model ?? settings.carModel
+  const geo: CarGeometry = buildCarModel(model)
+  const opts = sanitizeCarOptions(settings.carOptions, model) // タクシーはフォグなし・白ヘッドライト固定
   const g = new THREE.Group()
   const bodyMat = createBodyMaterial(true)
   bodyMat.color.set(settings.carColor)
@@ -207,6 +209,7 @@ defineExpose({ snapshot })
 // 車種・色・装備・ナンバーのどれが変わっても作り直す（軽いので毎回でよい）
 watch(
   () => [
+    props.model,
     settings.carModel,
     settings.carColor,
     { ...settings.carOptions },

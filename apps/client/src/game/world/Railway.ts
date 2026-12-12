@@ -5,6 +5,7 @@
  * 道路と同じく 1km タイルごとにまとめ、近くのタイルだけ表示する。
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import { GeoBuffer } from './geoBuffer.ts'
 import { concreteTexture, railTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
@@ -118,9 +119,8 @@ export class Railway {
 
   private async load(url: string): Promise<void> {
     try {
-      const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = (await res.json()) as RailData
+      const data = await loadJsonCached<RailData>(url)
+      if (!data) throw new Error('rail.json がありません')
       for (const seg of data.segments) this.buildSegment(seg)
       this.finishTiles()
     } catch (e) {

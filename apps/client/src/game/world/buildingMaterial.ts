@@ -29,6 +29,7 @@
  * 角は面の端の位置が分からないため、シルエット際のフレネルで面取りらしく見せる。
  * 夜はランダムに窓の明かりを点け、遠くでは窓が細かくなりすぎてチラつくので平均の色に溶かす。
  * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
+ * 低画質（LITE定義）ではインテリア・汚れ・素材感・屋上の細部を計算自体から外し、窓格子と点灯だけにする。
  * 視点が動くと窓の向こうに立体感が出る。1階は店舗・看板帯・シャッターを描き分ける。
  */
 import * as THREE from 'three'
@@ -265,6 +266,7 @@ const fragmentShader = /* glsl */ `
     vec3 col = wall;
 
     if (n.y < 0.55) {
+      #ifndef LITE
       // ---- 外壁の素材感（タイル・石・金属・コンクリート・レンガ・波板） ----
       if (texFade > 0.01) {
         if (style == 5 || style == 7) {
@@ -334,6 +336,7 @@ const fragmentShader = /* glsl */ `
       float splashTop = 0.45 + 0.75 * vnoise(vec2(vUv.x * 0.8, sd * 20.0), 3.0);
       float splash = 1.0 - smoothstep(0.12, splashTop, vUv.y);
       wall = mix(wall, wall * vec3(0.55, 0.5, 0.44), splash * 0.55);
+      #endif
       col = wall;
 
       vec2 cell = vec2(vUv.x / bayW, vUv.y / floorH);
@@ -375,6 +378,26 @@ const fragmentShader = /* glsl */ `
       col = avg;
 
       if (fade > 0.02) {
+        #ifdef LITE
+        // 軽量版: インテリアマッピング・カーテン・バルコニー・店内の細部は描かず、
+        // 窓の格子と点灯、1階の店明かりと看板帯の色だけにする
+        vec3 w = mix(glass, wc, lit);
+        float inW = inWin;
+        if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
+          float unitW = 5.0 + 2.5 * v1;
+          float unit = floor(vUv.x / unitW);
+          float uf = fract(vUv.x / unitW);
+          float uH2 = hash(vec3(unit, sd * 11.0, 3.0));
+          float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
+          vec3 interior = vec3(1.0, 0.85, 0.62) * (0.3 + 0.25 * day + 0.6 * windowGlow);
+          w = mix(w, interior, shopWin);
+          inW = max(inW, shopWin);
+          float signBand = step(3.32, vUv.y) * step(vUv.y, 4.08) * step(0.04, uf) * step(uf, 0.96);
+          w = mix(w, signPalette(uH2) * (0.32 * day + 0.18 + 1.15 * windowGlow), signBand);
+          inW = max(inW, signBand);
+        }
+        col = mix(avg, mix(wall, w, inW), fade);
+        #else
         // インテリアマッピング: 明かりの窓の向こうに部屋の奥行きを描く
         vec2 roomUv = vec2((f.x - win.x) / max(win.y - win.x, 0.01), (f.y - win.z) / max(win.w - win.z, 0.01));
         vec3 tan3 = normalize(vTangent - n * dot(vTangent, n) + vec3(1e-4, 0.0, 0.0));
@@ -663,10 +686,12 @@ const fragmentShader = /* glsl */ `
         // 角の面取り疑似表現: シルエット際で空の光を拾って角が丸く見えるようにする
         pattern += skyColor * pow(fres, 1.6) * (0.035 + 0.09 * day) * (1.0 - inWin * 0.55);
         col = mix(avg, pattern, fade);
+        #endif
       }
     } else {
       // 屋上: 防水シートの継ぎ目、雨水の溜まった暗いまだら、砂利の粒
       col = wallCol * (style == 2 || style == 10 ? 0.6 : 0.75) * light;
+      #ifndef LITE
       vec2 rp = vWorld.xz;
       float seamR = max(
         (1.0 - smoothstep(0.0, 0.06, abs(fract(rp.x / 4.5) - 0.5) - 0.47)),
@@ -676,6 +701,7 @@ const fragmentShader = /* glsl */ `
       col *= 0.82 + 0.3 * pond;
       col = mix(col, col * vec3(0.7, 0.78, 0.9), smoothstep(0.68, 0.85, pond) * 0.35 * day);
       col *= 0.94 + 0.12 * hash(vec3(floor(rp * 5.0), sd * 23.0)) * texFade;
+      #endif
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -701,6 +727,7 @@ export function applySkyToBuildings(mat: THREE.ShaderMaterial, sky: SkyState): v
 
 export function createBuildingMaterial(
   terrainUniforms?: Record<string, THREE.IUniform>,
+  lite = false,
 ): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([
@@ -719,8 +746,10 @@ export function createBuildingMaterial(
     vertexShader,
     fragmentShader,
     fog: true,
-    // LOD2 の面は向きがそろっていないことがあるので、両面を描く
-    side: THREE.DoubleSide,
+    defines: lite ? { LITE: 1 } : {},
+    // LOD2 の面は向きがそろっていないことがあるので、両面を描く。
+    // 低画質はLOD2を使わないので表だけ描いて裏面の描画を省く
+    side: lite ? THREE.FrontSide : THREE.DoubleSide,
   })
   Object.assign(mat.uniforms, terrainUniforms ?? dummyTerrainUniforms())
   return mat

@@ -19,6 +19,7 @@ import {
   mobHorn,
   rateFromDayMinutes,
   sanitizeCarOptions,
+  sanitizeChatText,
   sanitizePlate,
   SignalControl,
   VEHICLE_TYPES,
@@ -52,7 +53,27 @@ import {
   stageProgress,
   type LoadingStage,
 } from './loadingProgress.ts'
-import { recordAccident, recordViolation } from './violations.ts'
+import { pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
+import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
+import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
+import { EventBeacon } from './world/EventBeacon.ts'
+import {
+  adjustCoins,
+  baseCoinsFor,
+  chargeCoins,
+  CHAT_FEE,
+  chargeHighwayToll,
+  delivery,
+  HORN_FEE,
+  JUMP_FEE,
+  recordDelivery,
+  rewardFor,
+  TAXI_FACTOR,
+  setHighwayTollEstimate,
+  type DeliveryMode,
+  type DeliveryOffer,
+  type DeliveryPoint,
+} from './delivery.ts'
 import { EngineSound, Horn, ReverseBeeper, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
@@ -77,7 +98,7 @@ import { Signals } from './world/Signals.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
-import { setBodyEnvMap, setCarTextureScale, WHEELBASE } from './vehicles/CarFactory.ts'
+import { setBodyEnvMap, setCarTextureScale, setReflectiveLite, WHEELBASE } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
@@ -326,9 +347,26 @@ export class Game {
   private sigReqEdge = -1
   private lastSigReq = 0
   private noticeUntil = 0
+  private centerNoticeUntil = 0
+  /** 高速道路にいるか（null = 未判定。スポーン・ジャンプ直後は判定し直す） */
+  private onHighway: boolean | null = null
+  /** 高速道路に入った地点（料金の直線距離の起点。入った所が分からなければ null） */
+  private highwayEntry: { x: number; z: number } | null = null
+  /** 配達: 次の依頼が発生する時刻と、提示中の依頼の期限、候補エッジ */
+  private nextDeliveryOfferAt = 30
+  private deliveryOfferExpiresAt = 0
+  private deliveryCandidates: Edge[] | null = null
+  private deliverySeq = 0
+  private deliveryUiAt = 0
+  /** 受注中の経過・停止・自動運転距離（表示へは4回/秒だけ写す） */
+  private deliveryElapsed = 0
+  private deliveryStop = 0
+  private deliveryAutoM = 0
   /** 自動運転の到着・解除後に、止まるまでブレーキを保持するか */
   private autoBrakeHold = false
   private conn: Connection | null = null
+  /** サーバーへ最後に申告したコイン残高（管理画面の表示用。変わったら送り直す） */
+  private reportedCoins: number | null = null
   /**
    * グラフィック自動設定ベンチマークの実行状態（null = 実行していない）。
    * 実行中はオフライン接続・昼・晴れ・セダン固定で、違反・事故の記録と信号優先要求を止める
@@ -350,6 +388,8 @@ export class Game {
   private stats = { frames: 0, last: 0 }
   private lastSend = 0
   private lastStream = -10
+  /** 前方優先表示の判定に使ったカメラの向き（大きく回ったら表示を更新し直す） */
+  private lastFrontYaw = 0
   private camPos = new THREE.Vector3()
   private camLook = new THREE.Vector3()
   private overSince = 0
@@ -361,6 +401,8 @@ export class Game {
   private timeSynced = false
   private sky = createSkyState()
   private minimap!: Minimap
+  /** 抜き打ちイベントのピンクのビーコン（光の柱＋半径100mの円） */
+  private eventBeacon = new EventBeacon()
   private lastMinimap = 0
   /** 渋滞区間（サーバー／Worker から2秒ごとに届く） */
   private congestion: CongestionSegment[] = []
@@ -491,8 +533,16 @@ export class Game {
     this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
+    this.scene.add(this.eventBeacon.group)
     ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
-    // 店の看板・店先（読み込みを待たずに始める）
+    // 店・施設・看板・駐車場は初回表示に必須ではないので、アイドル時に読み始める
+    // （道路・地形・建物の読み込みと帯域を取り合わない。都区内全域化でも初回を軽く保つ）
+    const deferLoad = (fn: () => void) => {
+      const ric = (window as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback
+      if (ric) ric(fn, { timeout: 3000 })
+      else setTimeout(fn, 500)
+    }
+    deferLoad(() => {
     void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
       if (shops) {
         this.shops = shops
@@ -526,6 +576,7 @@ export class Game {
         this.buildingSigns = signs
         this.scene.add(signs.group)
       }
+    })
     })
     this.setLoading('environment', 1)
     this.setLoading('roads', 0, '道路を組み立て中…')
@@ -598,6 +649,14 @@ export class Game {
       mobCount: this.traffic.visibleCount,
       others: this.remotes.positions,
       congestion: this.congestion,
+      delivery: delivery.active
+        ? { pickup: delivery.active.pickup, dropoff: delivery.active.dropoff, phase: delivery.active.phase, kind: delivery.active.kind }
+        : delivery.offer
+          ? { pickup: delivery.offer.pickup, dropoff: delivery.offer.dropoff, phase: 'pickup' as const, kind: delivery.offer.kind }
+          : null,
+      event: serverEvent.current
+        ? { x: serverEvent.current.x, z: serverEvent.current.z, radius: serverEvent.current.radius }
+        : null,
     })
     ui.findJump = (x, z) => this.findJump(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
@@ -613,9 +672,13 @@ export class Game {
     ui.followPlayer = (id) => this.startFollow(id)
     ui.spectatePlayer = (id) => this.startSpectate(id)
     ui.stopSpectate = () => this.stopSpectate('通常視点に戻りました')
+    ui.acceptDelivery = (mode) => this.acceptDelivery(mode)
+    ui.declineDelivery = () => this.declineDelivery()
+    ui.cancelDelivery = () => this.cancelDelivery()
+    ui.sendChat = (text) => this.sendChat(text)
     ui.startBenchmark = () => this.startBenchmark()
     ui.cancelBenchmark = () => this.cancelBenchmark()
-    this.applyCarDetail()
+    this.applyQualityEffects()
 
     this.input.onReset = () => {
       if (this.bench) return
@@ -631,6 +694,20 @@ export class Game {
       this.manualIndicator = this.manualIndicator === dir ? 0 : dir
     }
     this.input.onHazard = () => (this.hazardOn = !this.hazardOn)
+    // 配達依頼への回答（Y = 法定遵守で受注、U = タイムアタックで受注、N = 拒否）
+    this.input.onDelivery = (action) => {
+      if (!delivery.offer || delivery.active) return
+      if (action === 'decline') this.declineDelivery()
+      else if (delivery.offer.kind === 'taxi' && action === 'time') {
+        this.showNotice('タクシー仕事は安全運転（法定遵守 Y キー）でしか受注できません')
+      } else this.acceptDelivery(action)
+    }
+    // 全プレイヤー向けチャット（/ キーで入力欄を開く。入力中は運転入力を通さない）
+    this.input.onChat = () => {
+      if (this.bench || hud.mapOpen) return
+      this.input.clearKeys()
+      chat.open = true
+    }
     this.input.onCamera = () => {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
@@ -641,7 +718,6 @@ export class Game {
     document.addEventListener('visibilitychange', this.onVisibility)
     this.setLoading('finishing', 0.6)
     await this.yieldToPaint()
-    this.setupPostprocessing()
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(this.container)
     this.resize()
@@ -764,6 +840,7 @@ export class Game {
     const kind = `交通事故（${how}）`
     const other = MOB_LABEL[VEHICLE_TYPES[im.type]?.name ?? ''] ?? '車'
     hud.accidents++
+    if (delivery.active) delivery.active.accidents++
     recordAccident(kind, `${hud.roadName}（相手: ${other}・時速${Math.round(im.speed * 3.6)}km）`)
     hud.violationText = kind
     this.violationUntil = this.time + 3
@@ -771,6 +848,13 @@ export class Game {
 
   // ---- 後ろの車を止めているとき、後ろの車がクラクションを鳴らす ----
   private myHorn = new Horn(false)
+  /**
+   * 前フレームにクラクションを押していたか。1回押すごとに1コイン引くための立ち上がり判定。
+   * 音が鳴っているか（myHorn.playing）で判定すると、音声がまだ有効でないときに
+   * 毎フレーム「押し始め」になってしまうため、入力そのもので見る
+   * （押しっぱなしでは1回分だけ。離して押し直すごとに1コイン）。
+   */
+  private hornWasPressed = false
   /** バック中の警告音（ピー、ピー）。実際に後退している間だけ鳴らす */
   private myReverseBeeper = new ReverseBeeper(false)
   private reverseBeeping = false
@@ -970,6 +1054,7 @@ export class Game {
   private addViolation(kind: string): void {
     if (this.bench) return // ベンチマーク中は違反歴に記録しない
     hud.violations++
+    if (delivery.active) delivery.active.violations++
     recordViolation(kind, hud.roadName)
     hud.violationText = kind
     this.violationUntil = this.time + 3
@@ -978,6 +1063,236 @@ export class Game {
   private violationUntil = 0
   /** 逆走を数えた一方通行のエッジ（同じ道路で何度も数えないため） */
   private wrongWayEdge = -1
+
+  // ---- 配達 ----
+  // 約1分（45〜75秒）ごとに、集荷地点→配達地点の依頼が発生する。
+  // 集荷・配達地点は停車できる下道に置くが、移動経路は高速道路を使ってもよい。
+  // 集荷は現在地から直線400m〜3km（近くの依頼を受ける形）、配達地点は地図の範囲内なら
+  // どこでもよく、配達距離に上限はない（経路1km未満の近すぎる依頼だけ出さない）。
+  // 基本報酬は経路距離1kmあたり1000コイン。受注時に法定遵守／タイムアタックを選び、
+  // ボーナスは最大+200%（法定遵守は違反1回ごとに-5%、基本報酬は必ず出す）。
+  // 自動運転を50m以上使うと合計70%。
+  // 完了判定は目的地25m以内で2秒停止。キャンセルにペナルティはなく、受注中はジャンプ不可。
+  // 設定で配送の受注をオフにすると依頼は発生しない（提示中は取り下げ、受注中はそのまま続けられる）。
+
+  private deliveryInterval(): number {
+    return 45 + Math.random() * 30
+  }
+
+  /** 集荷・配達地点の候補（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
+  private deliveryCandidateEdges(): Edge[] {
+    if (!this.deliveryCandidates) {
+      this.deliveryCandidates = this.net.edges.filter(
+        (e) =>
+          e.sim &&
+          e.kind !== 'motorway' &&
+          e.kind !== 'service' &&
+          !e.link &&
+          !e.tunnel &&
+          e.length >= 60,
+      )
+    }
+    return this.deliveryCandidates
+  }
+
+  private randomDeliveryPoint(nearX: number, nearZ: number, minDist: number, maxDist: number): DeliveryPoint | null {
+    const cands = this.deliveryCandidateEdges()
+    for (let i = 0; i < 80; i++) {
+      const e = cands[Math.floor(Math.random() * cands.length)]
+      const s = 25 + Math.random() * Math.max(1, e.length - 50)
+      const smp = this.net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
+      const d = Math.hypot(smp.x - nearX, smp.z - nearZ)
+      if (d < minDist || d > maxDist) continue
+      return {
+        x: smp.x,
+        y: smp.y,
+        z: smp.z,
+        edgeId: e.id,
+        s,
+        name: e.name || e.ref || '一般道',
+      }
+    }
+    return null
+  }
+
+  /** 経路の法定遵守ペースの見込み時間（秒）。制限速度の8割＋信号・一時停止の待ち */
+  private routeEstSec(legs: { edge: Edge; sFrom: number; sTo: number }[]): number {
+    let sec = 0
+    for (const leg of legs) {
+      const v = Math.max(3, (leg.edge.limit / 3.6) * 0.8)
+      sec += Math.max(0, leg.sTo - leg.sFrom) / v
+      if (leg.edge.signal >= 0) sec += 6
+      else if (leg.edge.stopSign) sec += 3
+    }
+    return sec
+  }
+
+  private makeDeliveryOffer(): DeliveryOffer | null {
+    if (!this.autopilot) return null
+    const p = this.player.position
+    for (let i = 0; i < 24; i++) {
+      const pickup = this.randomDeliveryPoint(p.x, p.z, 400, 3000)
+      if (!pickup) continue
+      const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, Infinity)
+      if (!dropoff) continue
+      const pickupEdge = this.net.edges[pickup.edgeId]
+      const plan = this.autopilot.plan(
+        { edge: pickupEdge, s: pickup.s },
+        { edgeId: dropoff.edgeId, s: dropoff.s, name: dropoff.name },
+        this.clock.hour,
+      )
+      if (!plan.ok) continue
+      const routeM = plan.route.totalLength
+      if (routeM < 1000) continue
+      // タクシー車種のときは半分がタクシー仕事（法定遵守のみ・基本報酬3倍）になる。
+      // タクシー以外ではタクシー仕事は出ない（受注できないため）
+      const kind = settings.carModel === 'taxi' && Math.random() < 0.5 ? 'taxi' : 'delivery'
+      return {
+        id: ++this.deliverySeq,
+        kind,
+        pickup,
+        dropoff,
+        routeM,
+        baseCoins: baseCoinsFor(routeM) * (kind === 'taxi' ? TAXI_FACTOR : 1),
+        estSec: this.routeEstSec(plan.route.legs),
+      }
+    }
+    return null
+  }
+
+  private acceptDelivery(mode: DeliveryMode): void {
+    const offer = delivery.offer
+    if (!offer || delivery.active || this.bench) return
+    if (offer.kind === 'taxi' && (mode !== 'legal' || settings.carModel !== 'taxi')) {
+      this.showNotice('タクシー仕事はタクシー車種で安全運転（法定遵守）でしか受注できません')
+      return
+    }
+    // 現在地→集荷の見込み時間（タイムアタックの基準に含める。経路が引けなければ直線距離で見積もる）
+    let toPickupSec = (Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z) * 1.35) / 7
+    const hit = this.player.hit
+    if (this.autopilot && hit && hit.edge.sim) {
+      const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
+      const start =
+        along >= 0
+          ? { edge: hit.edge, s: hit.s }
+          : !hit.edge.oneway && hit.edge.reverseId >= 0
+            ? { edge: this.net.allEdges[hit.edge.reverseId], s: this.net.allEdges[hit.edge.reverseId].length - hit.s }
+            : null
+      if (start) {
+        const plan = this.autopilot.plan(start, { edgeId: offer.pickup.edgeId, s: offer.pickup.s, name: offer.pickup.name }, this.clock.hour)
+        if (plan.ok) toPickupSec = this.routeEstSec(plan.route.legs)
+      }
+    }
+    delivery.offer = null
+    delivery.result = null
+    this.deliveryElapsed = 0
+    this.deliveryStop = 0
+    this.deliveryAutoM = 0
+    delivery.active = {
+      ...offer,
+      mode,
+      phase: 'pickup',
+      elapsedSec: 0,
+      targetSec: toPickupSec + offer.estSec,
+      violations: 0,
+      accidents: 0,
+      autoM: 0,
+      autoUsed: false,
+      distM: Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z),
+      stopSec: 0,
+    }
+    this.showNotice(`配達を受注しました（${mode === 'legal' ? '法定遵守' : 'タイムアタック'}・集荷地点へ向かってください）`)
+  }
+
+  private declineDelivery(): void {
+    if (!delivery.offer) return
+    delivery.offer = null
+    this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+  }
+
+  private cancelDelivery(): void {
+    if (!delivery.active) return
+    const kind = delivery.active.kind
+    delivery.active = null
+    this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+    this.showNotice(kind === 'taxi' ? 'タクシー仕事をキャンセルしました（フリーモードに戻ります）' : '配達をキャンセルしました（フリーモードに戻ります）')
+  }
+
+  private updateDelivery(dt: number): void {
+    // 設定でオフにしたら提示中の依頼を取り下げる（受注中はそのまま続けられる）
+    if (!settings.deliveryEnabled && delivery.offer) {
+      delivery.offer = null
+      this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+    }
+    // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない）
+    if (
+      settings.deliveryEnabled &&
+      !delivery.offer &&
+      !delivery.active &&
+      !this.bench &&
+      !this.spectate &&
+      this.time >= this.nextDeliveryOfferAt
+    ) {
+      const offer = this.makeDeliveryOffer()
+      if (offer) {
+        delivery.offer = offer
+        delivery.result = null
+        this.deliveryOfferExpiresAt = this.time + 60
+        this.showNotice(offer.kind === 'taxi' ? 'タクシー仕事の依頼が届きました（報酬3倍・安全運転のみ）' : '配達の依頼が届きました')
+      } else {
+        this.nextDeliveryOfferAt = this.time + 15
+      }
+    }
+    if (delivery.offer && this.time > this.deliveryOfferExpiresAt) {
+      delivery.offer = null
+      this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+    }
+
+    const a = delivery.active
+    // 表示の更新は4回/秒（reactive の書き換えで毎フレーム再描画しない）
+    const uiTick = this.time - this.deliveryUiAt >= 0.25
+    if (uiTick) {
+      this.deliveryUiAt = this.time
+      if (delivery.offer) delivery.offerRemainSec = Math.max(0, this.deliveryOfferExpiresAt - this.time)
+    }
+    if (!a) return
+
+    this.deliveryElapsed += dt
+    if (this.autopilot?.active) {
+      this.deliveryAutoM += Math.abs(this.player.speed) * dt
+      if (this.deliveryAutoM > 50 && !a.autoUsed) a.autoUsed = true
+    }
+    const target = a.phase === 'pickup' ? a.pickup : a.dropoff
+    const dist = Math.hypot(target.x - this.player.position.x, target.z - this.player.position.z)
+    if (uiTick) {
+      a.distM = dist
+      a.elapsedSec = this.deliveryElapsed
+      a.autoM = this.deliveryAutoM
+      a.stopSec = this.deliveryStop
+    }
+    // 完了判定: 目的地25m以内（高さも近い）で2秒止まる
+    const arrived = dist <= 25 && Math.abs(target.y - this.player.position.y) <= 6 && Math.abs(this.player.speed) < 1
+    this.deliveryStop = arrived ? this.deliveryStop + dt : 0
+    if (this.deliveryStop < 2) return
+    this.deliveryStop = 0
+    a.stopSec = 0
+    if (a.phase === 'pickup') {
+      a.phase = 'dropoff'
+      a.distM = Math.hypot(a.dropoff.x - this.player.position.x, a.dropoff.z - this.player.position.z)
+      this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ向かってください' : '集荷完了。配達地点へ向かってください')
+      return
+    }
+    const result = rewardFor(a, a.mode, a.violations, a.accidents, this.deliveryElapsed, a.targetSec, a.autoUsed)
+    recordDelivery(result, a.pickup.name, a.dropoff.name)
+    delivery.result = result
+    delivery.active = null
+    this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
+    this.showNotice(
+      result.questBonusCoins > 0
+        ? `クエスト達成！ 5回成功で +${result.questBonusCoins.toLocaleString()} コイン（合計 ${(result.totalCoins + result.questBonusCoins).toLocaleString()} コイン獲得）`
+        : `${a.kind === 'taxi' ? 'タクシー仕事' : '配達'}完了！ ${result.totalCoins.toLocaleString()} コイン獲得`,
+    )
+  }
 
   /**
    * 地図でクリックした (x, z) の近くにある道路を探す（半径 300m 以内で一番近いもの）。
@@ -1006,15 +1321,68 @@ export class Game {
     return best
   }
 
-  /** ジャンプ先の道路へ車を移す（止まった状態で、道路の向きに合わせて置く） */
-  private jumpTo(t: JumpTarget): void {
+  /**
+   * ジャンプ先の道路へ車を移す（止まった状態で、道路の向きに合わせて置く）。
+   * ジャンプは1回 JUMP_FEE コイン（不足でもマイナスにしてよい。高速料金と同じ扱い）。
+   * 高速乗車中に下道へジャンプしたら、そこで降りたことにして乗車地点からの
+   * 直線距離で高速料金を精算する。下道から高速へジャンプしたら、そこから
+   * 入場したこととして乗車地点を記録する。高速→高速・下道→下道は出入り扱いなし
+   * （高速→高速は乗車地点を引き継ぐ）。free はベンチマーク開始時の内部移動用で、
+   * 料金も表示もなしに判定だけリセットする。
+   */
+  private jumpTo(t: JumpTarget, free = false): void {
     if (this.bench) return
+    if (delivery.active) {
+      this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
+      return
+    }
     const e = this.net.edges[t.edgeId]
     if (!e) return
+    const wasOnHighway = this.onHighway ?? this.player.hit?.edge.kind === 'motorway'
+    const entry = this.highwayEntry ?? { x: this.player.position.x, z: this.player.position.z }
     this.cancelAutopilot('自動運転を解除しました')
     // 一方通行は一番左の車線、対面通行は左側（日本は左側通行）
     const lateral = e.oneway ? RoadNetwork.laneOffset(e, 0) : -e.width / 4
     this.player.placeOn(e, Math.min(Math.max(t.s, 1), e.length - 1), lateral)
+    if (free) {
+      this.onHighway = null
+      this.highwayEntry = null
+    } else {
+      chargeCoins(JUMP_FEE)
+      // 抜き打ちイベント開催中のジャンプは対象外（サーバーへ申告し、表示も対象外にする）
+      this.conn?.sendJumped()
+      if (serverEvent.current && !serverEvent.achieved) {
+        serverEvent.jumped = true
+        this.showNotice('ジャンプしたため、開催中の抜き打ちイベントは対象外になりました')
+      }
+      const nowOnHighway = e.kind === 'motorway'
+      const p = this.player.position
+      if (wasOnHighway && !nowOnHighway) {
+        // 高速→下道: ここで降りたことにして精算する
+        const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
+        const toll = chargeHighwayToll(straightM)
+        this.onHighway = false
+        this.highwayEntry = null
+        this.showCenterNotice(
+          '高速道路を降りました',
+          `高速料金 -${toll.toLocaleString()} コイン（直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km）・ジャンプ料金 -${JUMP_FEE} コイン`,
+        )
+      } else if (!wasOnHighway && nowOnHighway) {
+        // 下道→高速: ここから入場したことにする
+        this.onHighway = true
+        this.highwayEntry = { x: p.x, z: p.z }
+        this.showCenterNotice(
+          '高速道路に入りました',
+          `ジャンプ料金 -${JUMP_FEE} コイン・降りると直線距離1kmあたり100コインの高速料金がかかります`,
+        )
+      } else {
+        // 高速→高速は乗車地点を引き継ぎ、下道→下道はそのまま
+        this.onHighway = nowOnHighway
+        if (!nowOnHighway) this.highwayEntry = null
+        this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
+      }
+    }
+    this.refreshHighwayTollEstimate()
     // カメラもすぐ車の後ろへ（遠くから飛んでこないように）
     this.camPos.set(
       this.player.position.x - this.player.forwardX * 8,
@@ -1028,6 +1396,101 @@ export class Game {
   private showNotice(text: string): void {
     hud.notice = text
     this.noticeUntil = this.time + 4
+  }
+
+  /**
+   * 全プレイヤー向けテキストチャットを送信する（1回 CHAT_FEE コイン、送信後は60秒送れない）。
+   * 送れなかったら理由を返す（送れたら null）。自分の表示はサーバーからの配信で出す。
+   * オフライン・未接続・クールダウン中・空文は課金しない。
+   */
+  private sendChat(raw: string): string | null {
+    const text = sanitizeChatText(raw)
+    if (!text) return 'メッセージを入力してください'
+    updateChatCooldown()
+    if (chat.cooldownRemainSec > 0) return `チャットはあと${chat.cooldownRemainSec}秒送れません（1回${CHAT_FEE}コイン・60秒クールダウン）`
+    if (!this.conn || this.conn.mode !== 'online' || hud.mode !== 'online') return 'オフラインではチャットを送信できません'
+    if (!this.conn.sendChat(text)) return 'サーバーに接続できていないため送信できませんでした'
+    chargeCoins(CHAT_FEE)
+    pushFeedNotice(`チャット送信のため${CHAT_FEE}コイン消費`)
+    startChatCooldown()
+    return null
+  }
+
+  /** 画面中央に大きくお知らせを出す（高速道路への出入りなど） */
+  private showCenterNotice(text: string, sub = ''): void {
+    hud.centerNotice = text
+    hud.centerNoticeSub = sub
+    this.centerNoticeUntil = this.time + 3.5
+  }
+
+  /**
+   * 高速道路への出入りの検知と高速料金。
+   * 今いる道路（player.hit）の種別が motorway かどうかで判定する。道路の判定が
+   * 取れない間（路外など）は直前の状態を保つ。入った地点を覚えておき、降りたときに
+   * 入った地点からの直線距離1kmあたり100コインを引く（残高はマイナスになってよい）。
+   * スポーン直後の最初の判定では表示も料金もなし（高速上に再開した場合は
+   * 入った地点が分からないので、その回の料金は引かない）。
+   * ベンチマーク・他プレイヤー視点中は判定しない。
+   * 乗車中は、入場地点から現在地までの直線距離で計算した料金の概算を
+   * コイン残高の近くにリアルタイム表示する（精算と同じ計算。降りたら消す）。
+   */
+  private updateHighway(): void {
+    if (this.bench || this.spectate) {
+      this.onHighway = null
+      this.highwayEntry = null
+      this.refreshHighwayTollEstimate()
+      return
+    }
+    const hit = this.player.hit
+    if (!hit) {
+      this.refreshHighwayTollEstimate()
+      return
+    }
+    const on = hit.edge.kind === 'motorway'
+    if (this.onHighway === null) {
+      this.onHighway = on
+      this.highwayEntry = null
+      this.refreshHighwayTollEstimate()
+      return
+    }
+    if (on === this.onHighway) {
+      this.refreshHighwayTollEstimate()
+      return
+    }
+    this.onHighway = on
+    const p = this.player.position
+    if (on) {
+      this.highwayEntry = { x: p.x, z: p.z }
+      this.refreshHighwayTollEstimate()
+      this.showCenterNotice('高速道路に入りました', '降りると、入った地点からの直線距離1kmあたり100コインの高速料金がかかります')
+      return
+    }
+    const entry = this.highwayEntry
+    this.highwayEntry = null
+    this.refreshHighwayTollEstimate()
+    if (!entry) {
+      this.showCenterNotice('高速道路を降りました')
+      return
+    }
+    const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
+    const toll = chargeHighwayToll(straightM)
+    this.showCenterNotice(
+      '高速道路を降りました',
+      toll > 0 ? `高速料金 -${toll.toLocaleString()} コイン（入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km）` : '',
+    )
+  }
+
+  /**
+   * 高速料金の概算表示を現在地で更新する。高速乗車中で入場地点が分かるときだけ
+   * 入場地点から現在地までの直線距離を渡し、それ以外は消す。
+   */
+  private refreshHighwayTollEstimate(): void {
+    if (!this.onHighway || !this.highwayEntry) {
+      setHighwayTollEstimate(null)
+      return
+    }
+    const p = this.player.position
+    setHighwayTollEstimate(Math.hypot(p.x - this.highwayEntry.x, p.z - this.highwayEntry.z))
   }
 
   /** 自動運転を解除する（解除した旨を表示する。自動運転中でなければ何もしない） */
@@ -1293,17 +1756,8 @@ export class Game {
 
   /** 路面マテリアルを集める（雨の日に粗さを下げて濡れた路面にするため） */
   private collectRoadMaterials(): void {
-    const found = new Set<THREE.MeshStandardMaterial>()
-    this.roads.root.traverse((o) => {
-      const mesh = o as THREE.Mesh
-      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
-      for (const m of mats) {
-        const std = m as THREE.MeshStandardMaterial
-        // 路面は粗さマップ（半濡れアスファルト）を持つ
-        if (std.isMeshStandardMaterial && std.roughnessMap) found.add(std)
-      }
-    })
-    this.roadMats = [...found]
+    // 路面タイルは遅延生成されるので、種類が増えたら取り直す
+    this.roadMats = this.roads.surfaceMaterials()
   }
 
   /**
@@ -1345,7 +1799,8 @@ export class Game {
       depthTexture.format = THREE.DepthStencilFormat
     }
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
-      type: THREE.HalfFloatType,
+      // 低画質はHDRの効果がないので8bitで描く（HalfFloatは帯域を倍食う）
+      type: this.quality.lite ? THREE.UnsignedByteType : THREE.HalfFloatType,
       stencilBuffer: true,
       depthBuffer: true,
       // undefined を渡すと three.js が落ちるので、使うときだけ指定する
@@ -1449,6 +1904,41 @@ export class Game {
       for (const u of list) this.signalControl.apply(u)
     }
     conn.onCongestion = (segs) => (this.congestion = segs)
+    conn.onChat = (name, text) => pushFeedChat(name, text)
+    conn.onCoinAdjust = (delta, reason) => {
+      const balance = adjustCoins(delta)
+      const sign = delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()
+      if (reason === 'event') {
+        serverEvent.achieved = true
+        this.showCenterNotice('抜き打ちイベント達成！', `+${delta.toLocaleString()} コイン（残高 ${balance.toLocaleString()} コイン）`)
+        pushFeedNotice(`抜き打ちイベント達成のため${delta.toLocaleString()}コイン付与`)
+      } else {
+        pushFeedNotice(`管理者によりコインが${delta > 0 ? '増え' : '減り'}ました（${sign}コイン・残高 ${balance.toLocaleString()} コイン）`)
+      }
+      this.reportedCoins = null // 反映後の残高を申告し直す
+    }
+    conn.onEvent = (event, achieved, jumped) => {
+      const isNew = serverEvent.current?.id !== event.id
+      setServerEvent(event, achieved, jumped)
+      if (isNew && !achieved) {
+        this.showCenterNotice(
+          `今から10分でこの場所に来たら${event.reward.toLocaleString()}コイン付与！`,
+          `${event.name} 付近・半径${event.radius}m（地図に表示。期間中にジャンプすると対象外）`,
+        )
+        pushFeedNotice(`抜き打ちイベント開催: ${event.name} 付近に10分以内に来たら${event.reward.toLocaleString()}コイン`)
+      }
+    }
+    conn.onEventEnd = (_id, reward, achievedCount) => {
+      if (serverEvent.current) {
+        pushFeedNotice(
+          serverEvent.achieved
+            ? `抜き打ちイベント終了（達成済み・${reward.toLocaleString()}コイン付与）`
+            : `抜き打ちイベント終了（達成${achievedCount}人）`,
+        )
+      }
+      clearServerEvent()
+    }
+    this.reportedCoins = null
     conn.onPlayers = (list) => {
       this.remotes.setList(list, this.time)
       hud.players = list.length
@@ -1511,6 +2001,24 @@ export class Game {
 
   /** this.quality の内容を描画へ反映する（設定変更とベンチマークのプリセット切替で共用） */
   private applyQualityEffects(): void {
+    // 低画質の軽量表示: インテリア・影・反射・環境マップの計算自体をしない。
+    // 影は shadowMap ごと切り（生成もサンプリングもなし）、補助ヘッドライトも消して
+    // 全マテリアルのライト計算を1灯分減らす（主灯は夜の視認性のため残す）
+    const lite = this.quality.lite
+    this.env.setLite(lite)
+    this.buildings.setLite(lite)
+    this.roads.setLite(lite)
+    setReflectiveLite(lite)
+    if (this.headFill) this.headFill.visible = !lite
+    const shadowEnabled = this.quality.shadows
+    if (this.renderer.shadowMap.enabled !== shadowEnabled) {
+      this.renderer.shadowMap.enabled = shadowEnabled
+      this.scene.traverse((o) => {
+        const mesh = o as THREE.Mesh
+        const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+        for (const m of mats) m.needsUpdate = true
+      })
+    }
     this.roads.setLightPools(this.quality.lightPools)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
     this.env.setEnvSize(this.quality.envSize)
@@ -1541,6 +2049,7 @@ export class Game {
   // 終了・中断したら元の位置・車種・カメラ・接続・設定に戻す（採用時は画質だけ変わる）。
 
   private startBenchmark(): string | null {
+    if (delivery.active) return '配達受注中はベンチマークを開始できません（配達をキャンセルしてください）'
     if (this.bench) return 'ベンチマーク実行中です'
     if (!this.player || !this.autopilot) return '準備ができていません'
     const route = pickBenchRoute(this.net.edges)
@@ -1564,7 +2073,7 @@ export class Game {
       h: this.player.heading,
       camera: hud.camera,
     }
-    this.jumpTo({ edgeId: route.startEdgeId, s: route.startS, x: 0, z: 0, name: 'ベンチマーク始点', distance: 0 })
+    this.jumpTo({ edgeId: route.startEdgeId, s: route.startS, x: 0, z: 0, name: 'ベンチマーク始点', distance: 0 }, true)
     this.autopilot.options = { ignoreSpeedLimit: false, ignoreSignals: false }
     this.autopilot.start(plan.route, RoadNetwork.lanePosOf(startEdge, RoadNetwork.laneOffset(startEdge, 0)))
     this.autoBrakeHold = false
@@ -1767,7 +2276,7 @@ export class Game {
    */
   private outputPixelRatio(): number {
     const dpr = globalThis.devicePixelRatio || 1
-    const cap = this.quality.postFx < 1 || !this.quality.bloom ? 1.5 : 2
+    const cap = this.quality.lite ? 1.25 : this.quality.postFx < 1 || !this.quality.bloom ? 1.5 : 2
     return Math.max(this.effectivePixelRatio(), Math.min(dpr, cap))
   }
 
@@ -1815,10 +2324,20 @@ export class Game {
     }
     this.time += dt
     const userInput = this.input.update()
+    updateChatCooldown()
+    // コイン残高をサーバーへ申告する（管理画面の表示用。変わったときだけ）
+    if (this.conn && this.reportedCoins !== delivery.coins) {
+      this.conn.sendCoins(delivery.coins)
+      this.reportedCoins = delivery.coins
+    }
     if (this.bench) this.updateBenchmark(rawDt)
     let input: InputState = userInput
     const simTime = this.traffic.simTime(this.time)
     if (hud.notice && this.time > this.noticeUntil) hud.notice = ''
+    if (hud.centerNotice && this.time > this.centerNoticeUntil) {
+      hud.centerNotice = ''
+      hud.centerNoticeSub = ''
+    }
     this.updateFollowSpectate()
     // 他プレイヤー視点中は自分の車をその場に残す（運転入力は通さず、動いていたら止める）
     if (this.spectate && !this.autopilot?.active) {
@@ -1891,9 +2410,17 @@ export class Game {
     }
     // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
     this.handleImpacts()
-    // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）
+    // クラクション（自分の車は H キーを押している間。音は設定の重ね合わせ）。
+    // 1回押すごとに1コイン引く（押しっぱなしでは1回分だけ。離して押し直すごとに1コイン。
+    // コイン不足でもマイナスにしてよい高速料金と同じ扱い）。
+    // 設定画面の試聴はここを通らないので無料
     const hornFreqs = settings.hornFreqs.slice(0, settings.hornCount)
     this.myHorn.setSound(hornFreqs, settings.hornType)
+    if (input.horn && !this.hornWasPressed) {
+      chargeCoins(HORN_FEE)
+      pushFeedNotice(`ホーン使用のため${HORN_FEE}コイン消費`)
+    }
+    this.hornWasPressed = input.horn
     if (input.horn !== this.myHorn.playing) {
       if (input.horn) this.myHorn.start()
       else this.myHorn.stop()
@@ -1946,19 +2473,27 @@ export class Game {
       this.lastPosSave = this.time
       this.savePosition()
     }
-    // 周りの読み込み（0.5秒ごと）
-    if (this.time - this.lastStream > 0.5) {
+    // 周りの読み込み（0.5秒ごと。前方優先表示で視点を大きく回したら即座に更新し、
+    // 振り向いた先が欠けて見えないようにする）
+    const frontNow = this.quality.frontOnly ? this.cameraForward() : null
+    const frontYaw = frontNow ? Math.atan2(frontNow.x, frontNow.z) : 0
+    const yawTurned = frontNow !== null &&
+      Math.abs(Math.atan2(Math.sin(frontYaw - this.lastFrontYaw), Math.cos(frontYaw - this.lastFrontYaw))) > 0.3
+    if (this.time - this.lastStream > 0.5 || yawTurned) {
       this.lastStream = this.time
+      this.lastFrontYaw = frontYaw
       // 他プレイヤー視点中は、見ている先の周りを読み込む
       const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
       const cx = sp ? sp.x : p.x
       const cz = sp ? sp.z : p.z
-      this.roads.update(cx, cz, this.quality.roadRadius)
+      // 前方優先表示（低・高・最高。描画距離は変えず、後方・側方の遠いものだけ描かない。
+      // 近くは全方向出すので振り向いても足元は欠けない。ロジック側は従来どおり）
+      const front = frontNow
+      this.roads.update(cx, cz, this.quality.roadRadius, front)
+      this.collectRoadMaterials()
       this.railway.update(cx, cz, this.quality.roadRadius)
       this.terrain?.update(cx, cz, this.quality.roadRadius)
-      // 低画質は半径500m・前方優先（後方・側方の遠いものは描かない）。
-      // 近くは全方向出すので振り向いても足元は欠けない。ロジック側は従来どおり
-      const front = this.quality.frontOnly ? this.cameraForward() : null
+      this.landmarks?.update(cx, cz, this.quality.viewDistance, front)
       this.buildings.update(cx, cz, this.quality.buildingRadius, this.quality.lod2Radius, front)
       this.buildingCollider.update(cx, cz)
       // 店看板・施設看板・小物は描画命令の主因なので、画質ごとの detailRadius で切る
@@ -2049,8 +2584,9 @@ export class Game {
     if (this.roadMats.length > 0) {
       const wet = this.wetBlend
       for (const m of this.roadMats) {
-        m.roughness = 1 - 0.58 * wet
-        m.envMapIntensity = 0.85 + 1.25 * wet
+        // 低画質は濡れた路面の反射計算をしない
+        m.roughness = this.quality.lite ? 1 : 1 - 0.58 * wet
+        m.envMapIntensity = this.quality.lite ? 0 : 0.85 + 1.25 * wet
         const c = 1 - 0.22 * wet
         m.color.setRGB(c, c, c * 1.02)
       }
@@ -2108,6 +2644,21 @@ export class Game {
       this.checkSignals(simTime)
       this.checkBlocking(simTime)
     }
+    this.updateDelivery(dt)
+    if (serverEvent.current) {
+      serverEvent.remainSec = Math.max(0, serverEvent.remainSec - dt)
+      serverEvent.distM = Math.hypot(serverEvent.current.x - p.x, serverEvent.current.z - p.z)
+      this.eventBeacon.show(
+        serverEvent.current.x,
+        serverEvent.current.y,
+        serverEvent.current.z,
+        serverEvent.achieved ? 'achieved' : serverEvent.jumped ? 'jumped' : 'active',
+      )
+      this.eventBeacon.update(this.time)
+    } else {
+      this.eventBeacon.hide()
+    }
+    this.updateHighway()
     this.junctions.update(this.camera)
 
     // ミニマップ（1秒に15回）
@@ -2127,6 +2678,14 @@ export class Game {
         this.traffic.visibleCount,
         this.remotes.positions,
         this.congestion,
+        delivery.active
+          ? { pickup: delivery.active.pickup, dropoff: delivery.active.dropoff, phase: delivery.active.phase, kind: delivery.active.kind }
+          : delivery.offer
+            ? { pickup: delivery.offer.pickup, dropoff: delivery.offer.dropoff, phase: 'pickup' as const, kind: delivery.offer.kind }
+            : null,
+        serverEvent.current
+          ? { x: serverEvent.current.x, z: serverEvent.current.z, radius: serverEvent.current.radius }
+          : null,
       )
     }
 
@@ -2279,10 +2838,14 @@ export class Game {
     const e = this.player.edge
     hud.limit = e ? e.limit : 0
     hud.roadName = e ? e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道') : '道路外'
-    // 速度超過の検知（制限 +0km/h を超えたら警告、1回の超過を1件と数える）
-    const over = !!e && Math.abs(kmh) > e.limit
+    // 速度違反の検知（赤切符のみ取り締まるイメージで、一般道は制限+30km/h以上、
+    // 高速道路は制限+40km/h以上で速度違反。1回の超過を1件と数える。
+    // 違反歴・法定遵守モードのボーナス減額もこの判定に連動する）
+    const overMargin = e?.kind === 'motorway' ? 40 : 30
+    const over = !!e && Math.abs(kmh) >= e.limit + overMargin
     if (over && !hud.overSpeed && now - this.overSince > 2 && !this.bench) {
       hud.violations++
+      if (delivery.active) delivery.active.violations++
       recordViolation('速度超過', `${hud.roadName}（制限${e!.limit}km/h・${hud.speedKmh}km/h）`)
     }
     if (!over && hud.overSpeed) this.overSince = now
@@ -2323,6 +2886,9 @@ export class Game {
     ui.spectatePlayer = null
     ui.stopSpectate = null
     hud.spectate = ''
+    ui.acceptDelivery = null
+    ui.declineDelivery = null
+    ui.cancelDelivery = null
     ui.startBenchmark = null
     ui.cancelBenchmark = null
     benchmark.running = false

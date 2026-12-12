@@ -225,6 +225,14 @@ export class Signals {
     im.setMatrixAt(i, this.m)
   }
 
+  /** 確保した2500個分ではなく、実際に詰めた分だけGPUへ送る（全量だと毎回約1MBになる） */
+  private upload(attr: THREE.BufferAttribute, count: number): void {
+    if (count <= 0) return
+    attr.clearUpdateRanges()
+    attr.addUpdateRange(0, count * attr.itemSize)
+    attr.needsUpdate = true
+  }
+
   /** カメラの近くの信号を選び直して、柱・腕・灯器を置き直す */
   private refresh(x: number, z: number): void {
     this.active.length = 0
@@ -270,11 +278,11 @@ export class Signals {
     }
     for (const im of [this.poles, this.arms, this.heads]) {
       im.count = k
-      im.instanceMatrix.needsUpdate = true
+      this.upload(im.instanceMatrix, k)
     }
     for (const im of [this.peds, this.pedSigns]) {
       im.count = pedK
-      im.instanceMatrix.needsUpdate = true
+      this.upload(im.instanceMatrix, pedK)
     }
     this.lamps.count = k
     this.pedLamps.count = pedK
@@ -368,10 +376,10 @@ export class Signals {
         this.pedLamps.setColorAt(pi, ped === 'off' ? DARK : this.pedColors[lower ? 0 : 1])
       }
     }
-    this.lamps.instanceMatrix.needsUpdate = true
-    this.pedLamps.instanceMatrix.needsUpdate = true
-    if (this.lamps.instanceColor) this.lamps.instanceColor.needsUpdate = true
-    if (this.pedLamps.instanceColor) this.pedLamps.instanceColor.needsUpdate = true
+    this.upload(this.lamps.instanceMatrix, this.lamps.count)
+    this.upload(this.pedLamps.instanceMatrix, this.pedLamps.count)
+    if (this.lamps.instanceColor) this.upload(this.lamps.instanceColor, this.lamps.count)
+    if (this.pedLamps.instanceColor) this.upload(this.pedLamps.instanceColor, this.pedLamps.count)
   }
 }
 

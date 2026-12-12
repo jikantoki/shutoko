@@ -4143,6 +4143,8 @@ export function paintForType(id: number, type: string): THREE.Color {
 
 /** 景色の映り込みを使うマテリアル（ボディ・ガラス。映り込みの画像をまとめて差し替えるため） */
 const reflectiveMaterials = new Set<THREE.MeshStandardMaterial>()
+/** 低画質の軽量表示中か（後から作るマテリアルにも効かせる） */
+let reflectiveLite = false
 let bodyEnvMap: THREE.Texture | null = null
 
 /**
@@ -4301,6 +4303,11 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
   if (!standalone) {
     m.envMap = bodyEnvMap
     reflectiveMaterials.add(m)
+    if (reflectiveLite) {
+      m.clearcoat = 0
+      m.iridescence = 0
+      m.envMapIntensity = 0
+    }
   }
   return m
 }
@@ -4309,6 +4316,23 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
 export function disposeBodyMaterial(m: THREE.Material): void {
   reflectiveMaterials.delete(m as THREE.MeshStandardMaterial)
   m.dispose()
+}
+
+/**
+ * 低画質の軽量表示。クリア層・虹彩・環境マップ反射の計算を外す
+ * （clearcoat/iridescence を0にするとシェーダーからその計算自体が消える）。
+ */
+export function setReflectiveLite(on: boolean): void {
+  reflectiveLite = on
+  for (const m of reflectiveMaterials) {
+    const phys = m as THREE.MeshPhysicalMaterial
+    if (phys.isMeshPhysicalMaterial) {
+      phys.clearcoat = on ? 0 : 1
+      phys.iridescence = on ? 0 : 0.18
+    }
+    m.envMapIntensity = on ? 0 : (phys.isMeshPhysicalMaterial ? 1.25 : 2.3)
+    m.needsUpdate = true
+  }
 }
 
 /** 全部の車のボディとガラスに映す景色を差し替える（null = 空の明るさだけ） */
@@ -4332,6 +4356,7 @@ export function createGlassMaterial(transparent: boolean, standalone = false): T
   if (!standalone) {
     m.envMap = bodyEnvMap
     reflectiveMaterials.add(m)
+    if (reflectiveLite) m.envMapIntensity = 0
   }
   return m
 }

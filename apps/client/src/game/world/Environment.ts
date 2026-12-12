@@ -86,6 +86,7 @@ const skyFragment = /* glsl */ `
     float moonDisc = smoothstep(0.9993, 0.9997, m);
     col += vec3(0.75, 0.82, 1.0) * moonDisc * 1.6 * moon;
     col += vec3(0.35, 0.42, 0.65) * pow(m, 90.0) * 0.22 * moon;
+    #ifndef LITE
     // 星（雲があると隠れる）。セル全体を光らせると大きなぼんやりした点になるので、
     // セル内のランダムな位置に、画面のピクセル幅に合わせた半径の小さな点として描く。
     // 解像度や動的解像度が変わっても直径はおよそ1ピクセル前後に保たれ、ぼやけない
@@ -131,6 +132,10 @@ const skyFragment = /* glsl */ `
         col = mix(col, cloudCol, cloudA * mix(0.75, 0.97, cloudCover));
       }
     }
+    #else
+    // 軽量版: 星と雲のノイズは計算せず、曇りは空全体を灰色に寄せるだけ
+    col = mix(col, vec3(0.32, 0.34, 0.38) * (0.15 + 0.85 * day), cloudCover * 0.55 * smoothstep(0.0, 0.25, y));
+    #endif
     if (d.y < 0.0) col = horizon * 0.9 + vec3(0.16, 0.07, 0.03) * cityGlow;
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
@@ -151,6 +156,8 @@ export class Environment {
   private envNight: THREE.Texture
   private envDay: THREE.Texture
   private envSize: number
+  /** 低画質の軽量表示（環境マップ反射なし・空のノイズなし） */
+  private lite = false
   private shadowRadius = 200
   private groundMat: THREE.MeshStandardMaterial
 
@@ -281,6 +288,24 @@ export class Environment {
     const texel = (radius * 2) / Math.max(mapSize, 1)
     this.light.shadow.normalBias = Math.min(1.4, Math.max(0.15, texel * 1.6))
     this.light.shadow.bias = -0.0002 - texel * 0.0004
+  }
+
+  /**
+   * 低画質の軽量表示。環境マップ（反射・IBL）を外して標準マテリアルの
+   * 反射計算自体をなくし、空の雲・星のノイズも計算しない。
+   * 影は Game 側で shadowMap ごと切る。
+   */
+  setLite(on: boolean): void {
+    if (this.lite === on) return
+    this.lite = on
+    if (on) {
+      this.skyMat.defines = { LITE: 1 }
+      this.scene.environment = null
+    } else {
+      delete this.skyMat.defines.LITE
+      this.scene.environment = this.envNight
+    }
+    this.skyMat.needsUpdate = true
   }
 
   /** 環境マップの解像度を画質に合わせる（変わったときだけ作り直す） */
@@ -424,11 +449,11 @@ export class Environment {
 
     this.water?.update(time, sky)
 
-    // 雨で地面が濡れると暗く、空を映して光る
-    this.groundMat.roughness = 1 - 0.55 * sky.rain
-    this.groundMat.envMapIntensity = 0.4 + 1.1 * sky.rain
+    // 雨で地面が濡れると暗く、空を映して光る（低画質は反射しない）
+    this.groundMat.roughness = this.lite ? 1 : 1 - 0.55 * sky.rain
+    this.groundMat.envMapIntensity = this.lite ? 0 : 0.4 + 1.1 * sky.rain
 
-    const env = sky.night > 0.5 ? this.envNight : this.envDay
+    const env = this.lite ? null : sky.night > 0.5 ? this.envNight : this.envDay
     if (this.scene.environment !== env) this.scene.environment = env
     // 曇り・雨は映り込みが弱く、濡れた面では逆に強く出る
     this.scene.environmentIntensity = (0.5 + 0.3 * sky.day) * (1 - 0.3 * sky.cloud) + 0.18 * sky.rain

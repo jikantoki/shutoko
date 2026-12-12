@@ -36,6 +36,7 @@ import {
   type Prefecture,
 } from './profile.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
+import type { DeliveryMode } from './delivery.ts'
 
 /**
  * 初回プレイヤー名の候補（ユニークな名前＋ナンバーの4桁で初期名にする）。
@@ -124,6 +125,10 @@ export const hud = reactive({
   spectate: '',
   /** 数秒だけ出すお知らせ（自動運転の開始・解除・到着など） */
   notice: '',
+  /** 画面中央に大きく出すお知らせ（高速道路への出入りなど） */
+  centerNotice: '',
+  /** 中央お知らせの補足行（高速料金の金額など） */
+  centerNoticeSub: '',
   /** ゲーム内の時刻（例: 17:30） */
   clock: '--:--',
 })
@@ -153,6 +158,14 @@ export const ui = {
   startBenchmark: null as (() => string | null) | null,
   /** ベンチマークを中断する（元の設定・位置に戻る） */
   cancelBenchmark: null as (() => void) | null,
+  /** 提示中の配達依頼を受注する（モード選択つき） */
+  acceptDelivery: null as ((mode: DeliveryMode) => void) | null,
+  /** 提示中の配達依頼を見送る */
+  declineDelivery: null as (() => void) | null,
+  /** 受注中の配達をキャンセルする（ペナルティなし） */
+  cancelDelivery: null as (() => void) | null,
+  /** 全プレイヤー向けチャットを送信する。送れなかったら理由を返す（送れたら null） */
+  sendChat: null as ((text: string) => string | null) | null,
 }
 
 /** ベンチマークの進行・結果表示（プレイ画面のオーバーレイと設定画面が読む） */
@@ -185,6 +198,9 @@ export interface JumpTarget {
   distance: number
 }
 
+/** 最初から解放されている軽自動車（軽系全車種）。それ以外は1000コインで購入して解放する */
+export const KEI_MODELS: CarModel[] = CAR_MODELS.filter((m) => m.startsWith('kei')) as CarModel[]
+
 export interface Settings {
   quality: QualityChoice
   /** カスタム画質の各項目（プリセット選択時はその値が入る） */
@@ -195,8 +211,10 @@ export interface Settings {
   offlineTraffic: number
   /** プレイヤー名（ほかのプレイヤーの画面で、車の上に表示される） */
   playerName: string
-  /** 車種（初回はランダム） */
+  /** 車種（初回は軽自動車。軽以外は購入して解放する） */
   carModel: CarModel
+  /** 購入済み・解放済みの車種（軽自動車は最初から解放。既存プレイヤーは使っていた車種も解放済みにする） */
+  ownedCars: CarModel[]
   plate: Plate
   carColor: string
   /** 装備（リアガラススモーク・フォグランプ・ヘッドライトの色） */
@@ -236,12 +254,14 @@ export interface Settings {
   rainVolume: number
   /** バック中の警告音（ピー、ピー）の大きさ（0〜1。0 で消す。ほかのプレイヤーの分も含む） */
   reverseVolume: number
-  /** 自動運転で速度制限を無視する（既定オフ。無視して走れば速度超過として記録される） */
+  /** 自動運転で速度制限を無視する（既定オフ。通常は制限+15km/h程度で巡航し、無視して一般道+30km/h・高速+40km/h以上出せば速度超過として記録される） */
   autopilotIgnoreSpeedLimit: boolean
   /** 自動運転で信号を無視する（既定オフ。無視して走れば信号無視として記録される） */
   autopilotIgnoreSignals: boolean
   /** 自動運転で信号優先制御を使う（既定オン。近づいた信号をサーバーが青に寄せる） */
   autopilotSignalPriority: boolean
+  /** 配達の依頼を受け付ける（既定オン。オフにすると依頼が発生しない） */
+  deliveryEnabled: boolean
   /** 初回プレイ日（YYYY-MM-DD）。プロフィールカードの交付日に当たる欄に表示する */
   firstPlayDate: string
   /** プロフィールカードの番号（16桁。生成したら変わらない） */
@@ -310,7 +330,8 @@ function load(): Settings {
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
     playerName: initialPlayerName(initialPlate.number),
-    carModel: CAR_MODELS[Math.floor(Math.random() * CAR_MODELS.length)],
+    carModel: 'kei',
+    ownedCars: [...KEI_MODELS],
     plate: initialPlate, // 初回はランダムに割り振る（保存済み設定があればそちらを使う。初期名の4桁もこの番号）
     carColor: '#c8102e',
     // ブレーキキャリパーの色は初めて起動したときにランダムに決める
@@ -336,6 +357,7 @@ function load(): Settings {
     autopilotIgnoreSpeedLimit: false,
     autopilotIgnoreSignals: false,
     autopilotSignalPriority: true,
+    deliveryEnabled: true,
     firstPlayDate: today,
     licenseNumber: generateLicenseNumber(today),
     prefecture: '東京都',
@@ -350,9 +372,16 @@ function load(): Settings {
       const licenseNumber = isLicenseNumber(saved.licenseNumber, firstPlayDate)
         ? saved.licenseNumber
         : generateLicenseNumber(firstPlayDate)
+      const savedModel = saved.carModel ? sanitizeModel(saved.carModel) : base.carModel
+      // 購入済み車種は後から足した項目。記録がなければ既存プレイヤーとして、
+      // 軽自動車に加えて今使っている車種も解放済みにする（使えなくならないように）
+      const ownedCars: CarModel[] = Array.isArray(saved.ownedCars)
+        ? [...new Set([...KEI_MODELS, ...saved.ownedCars.filter((m: unknown): m is CarModel => (CAR_MODELS as readonly string[]).includes(String(m)))])]
+        : [...new Set([...KEI_MODELS, savedModel])]
       return {
         ...base,
         ...rest,
+        ownedCars,
         firstPlayDate,
         licenseNumber,
         prefecture: sanitizePrefecture(saved.prefecture),
@@ -370,8 +399,9 @@ function load(): Settings {
         autopilotIgnoreSpeedLimit: saved.autopilotIgnoreSpeedLimit === true,
         autopilotIgnoreSignals: saved.autopilotIgnoreSignals === true,
         autopilotSignalPriority: saved.autopilotSignalPriority !== false,
+        deliveryEnabled: saved.deliveryEnabled !== false,
         alwaysClear: saved.alwaysClear === true,
-        carModel: saved.carModel ? sanitizeModel(saved.carModel) : base.carModel,
+        carModel: ownedCars.includes(savedModel) ? savedModel : 'kei',
         plate: sanitizePlate(saved.plate ?? base.plate),
         carOptions: {
           ...sanitizeCarOptions(saved.carOptions),

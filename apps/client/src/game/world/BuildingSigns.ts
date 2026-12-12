@@ -13,6 +13,7 @@
  * 店看板と重なるため出さない。屋上付近の高い看板は店先と併存してよい（2026-12-12）。
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir } from './frontFilter.ts'
 
@@ -239,15 +240,14 @@ export class BuildingSigns {
 
   static async load(url: string, terrain: Terrain | null): Promise<BuildingSigns | null> {
     try {
-      const r = await fetch(url)
-      if (!r.ok) return null
-      const data = (await r.json()) as { signs: SignData[] }
+      const data = await loadJsonCached<{ signs: SignData[] }>(url)
+      if (!data) return null
       if (!Array.isArray(data.signs) || data.signs.length === 0) return null
       let signs = data.signs
       try {
-        const sr = await fetch(url.replace(/buildings\/signs\.json$/, 'shops/shops.json'))
-        if (sr.ok) {
-          const sd = (await sr.json()) as { shops: { x: number; z: number; name: string }[] }
+        const sd = await loadJsonCached<{ shops: { x: number; z: number; name: string }[] }>(
+          url.replace(/buildings\/signs\.json$/, 'shops/shops.json'))
+        if (sd) {
           const grid = new Map<string, { x: number; z: number; name: string }[]>()
           for (const shop of sd.shops) {
             if (!shop.name) continue

@@ -43,11 +43,15 @@ function load(): ViolationStore {
 
 export const violationStore = reactive<ViolationStore>(load())
 
-/** チャット風表示の1行（違反・事故が起きたときに左下へ出し、30秒で消える） */
+/** チャット風表示の1行（違反・事故やコイン消費のときに左下へ出し、30秒で消える） */
 export interface ViolationFeedEntry {
   id: number
   text: string
   accident: boolean
+  /** 全プレイヤー向けチャットの行か（送信者名つきで色を変える） */
+  chat?: boolean
+  /** チャットの送信者名 */
+  name?: string
 }
 
 export const violationFeed = reactive<ViolationFeedEntry[]>([])
@@ -59,6 +63,25 @@ function pushFeed(kind: string, road: string, accident: boolean): void {
   const id = ++feedSeq
   const text = road ? `${kind}（${road}）` : kind
   violationFeed.push({ id, text, accident })
+  if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
+  setTimeout(() => {
+    const i = violationFeed.findIndex((e) => e.id === id)
+    if (i >= 0) violationFeed.splice(i, 1)
+  }, FEED_MS)
+}
+
+/**
+ * 違反・事故ではないお知らせ（コイン消費など）を、違反チャットと同じ場所に1行出す。
+ * 違反履歴・累計には記録しない。
+ */
+export function pushFeedNotice(text: string): void {
+  pushFeed(text, '', false)
+}
+
+/** 全プレイヤー向けチャットを、違反チャットと同じ場所に送信者名つきで1行出す */
+export function pushFeedChat(name: string, text: string): void {
+  const id = ++feedSeq
+  violationFeed.push({ id, text, accident: false, chat: true, name })
   if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
   setTimeout(() => {
     const i = violationFeed.findIndex((e) => e.id === id)

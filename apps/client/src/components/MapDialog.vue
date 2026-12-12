@@ -10,6 +10,7 @@ import { hud, ui, type JumpTarget } from '../game/state.ts'
 import { localToLonLat } from '@shutoko/shared'
 import type { MapView } from '../game/ui/WorldMap.ts'
 import AutopilotSettings from './AutopilotSettings.vue'
+import { delivery } from '../game/delivery.ts'
 
 const canvas = ref<HTMLCanvasElement>()
 const view: MapView = { cx: 0, cz: 0, scale: 0.25 }
@@ -180,7 +181,7 @@ const distLabel = (d: number) => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000)
 function onKey(e: KeyboardEvent) {
   if (jump.value || jumpMiss.value) {
     if (e.code === 'Escape') cancelJump()
-    else if (e.code === 'Enter' && jump.value) doJump()
+    else if (e.code === 'Enter' && jump.value && !delivery.active) doJump()
     return
   }
   if (e.code === 'Escape' || e.code === 'KeyM') close()
@@ -236,6 +237,8 @@ onBeforeUnmount(() => {
           <span v-if="jump.distance > 15" class="sub">（クリックした場所から約{{ Math.round(jump.distance) }}m）</span>
         </div>
         <div v-if="autoError" class="auto-error">{{ autoError }}</div>
+        <div v-if="delivery.active" class="auto-error">配達受注中はジャンプできません（配達をキャンセルすると使えます）</div>
+        <div v-else class="jump-fee">ジャンプは200コインかかります（残高不足でもマイナスになります）。高速乗車中に下道へジャンプすると、そこで降りたことにして高速料金（乗車地点からの直線距離1kmあたり100コイン）を精算します。下道から高速へジャンプすると、そこから入場したことになります。</div>
         <div class="auto-options">
           <div class="auto-options-title">自動運転のオプション</div>
           <AutopilotSettings />
@@ -244,7 +247,7 @@ onBeforeUnmount(() => {
           <button class="btn" @click="cancelJump">やめる</button>
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
           <button class="btn" @click="doAutopilot">ここまで自動運転で行く</button>
-          <button class="btn primary" @click="doJump">ジャンプする</button>
+          <button class="btn primary" :disabled="!!delivery.active" @click="doJump">ジャンプする（200コイン）</button>
         </div>
       </div>
       <div v-else-if="jumpMiss" class="confirm card">
@@ -268,6 +271,10 @@ onBeforeUnmount(() => {
       <div class="legend">
         <span class="swatch yellow"></span>混雑
         <span class="swatch red"></span>渋滞
+        <template v-if="delivery.active || delivery.offer">
+          <span class="pin pickup">集</span>集荷
+          <span class="pin dropoff">配</span>配達
+        </template>
       </div>
       <div class="tools">
         <button class="btn" @click="zoom(1.5)">＋</button>
@@ -345,6 +352,19 @@ onBeforeUnmount(() => {
   background: #ff2d20;
   margin-left: 8px;
 }
+.legend .pin {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  margin-left: 8px;
+}
+.legend .pin.pickup { background: #e07b1f; }
+.legend .pin.dropoff { background: #1f9d55; }
 .tools {
   position: absolute;
   right: 12px;
@@ -402,6 +422,16 @@ onBeforeUnmount(() => {
   color: #ffb35c;
   font-size: 13px;
   margin-bottom: 12px;
+}
+.jump-fee {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #ffd88a;
+  background: rgba(255, 180, 60, 0.1);
+  border: 1px solid rgba(255, 180, 60, 0.35);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 8px 0;
 }
 
 .players {

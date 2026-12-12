@@ -16,3 +16,52 @@ services:
       DAY_MINUTES: "20"
       # 時刻を変える管理用URL（/admin/time）の合言葉。空なら無効
       ADMIN_TOKEN: ""
+
+  # ---- オンラインアカウント（準備構造。本実装はまだ） ----
+  # 通常の `docker compose up` では起動しない。使うときだけ:
+  #   cp .env.example .env   # パスワードを実値に書き換える（.env は git 管理外）
+  #   docker compose --profile account up -d --build
+  # 疎通確認: curl http://localhost:8788/health
+  mysql:
+    image: mysql:8.4
+    container_name: shutoko-mysql
+    restart: unless-stopped
+    profiles: ["account"]
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-shutoko}"
+      MYSQL_USER: "${MYSQL_USER:-shutoko}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD を .env に設定してください}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # スキーマ草案は初回起動時（データボリュームが空のとき）だけ実行される
+      - ./apps/account/database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # MySQL のポートはホストへ公開しない（account サービスからのみ接続）
+
+  account:
+    build:
+      context: .
+      dockerfile: docker/account/Dockerfile
+    image: shutoko-account
+    container_name: shutoko-account
+    restart: unless-stopped
+    profiles: ["account"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${ACCOUNT_PORT:-8788}:80"
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: "${MYSQL_DATABASE:-shutoko}"
+      DB_USER: "${MYSQL_USER:-shutoko}"
+      DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
+
+volumes:
+  mysql-data:

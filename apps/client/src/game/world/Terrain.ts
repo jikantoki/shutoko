@@ -54,13 +54,26 @@ export class Terrain {
 
   static async load(baseUrl: string): Promise<Terrain | null> {
     try {
-      const res = await fetch(`${baseUrl}/heightmap.json`)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const meta = (await res.json()) as HeightmapMeta
-      const bin = atob(meta.data)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      const cm = new Int16Array(bytes.buffer)
+      // heightmap.bin（1行目がメタJSON、続けてint16の標高）があればそちらを読む。
+      // base64入りJSONより約4割小さく、解析も速い（npm run data:terrain-bin で作る）
+      let meta: HeightmapMeta
+      let cm: Int16Array
+      const binRes = await fetch(`${baseUrl}/heightmap.bin`).catch(() => null)
+      if (binRes?.ok) {
+        const buf = await binRes.arrayBuffer()
+        const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096))
+        const nl = head.indexOf(10)
+        meta = JSON.parse(new TextDecoder().decode(head.subarray(0, nl))) as HeightmapMeta
+        cm = new Int16Array(buf, nl + 1)
+      } else {
+        const res = await fetch(`${baseUrl}/heightmap.json`)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        meta = (await res.json()) as HeightmapMeta
+        const bin = atob(meta.data)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        cm = new Int16Array(bytes.buffer)
+      }
       const n = meta.cols * meta.rows
       const surface = new Float32Array(n)
       const ground = new Float32Array(n)

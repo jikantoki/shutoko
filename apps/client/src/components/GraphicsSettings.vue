@@ -155,6 +155,7 @@ function lastResultText(): string {
     <label>ほかの車（MOB）の表示距離 {{ c().mobRadius }}m</label>
     <input v-model.number="c().mobRadius" type="range" min="150" max="2000" step="50" @change="onCustom" />
     <label class="check"><input v-model="c().frontOnly" type="checkbox" @change="onCustom" /> 前方優先表示（後方・側方の遠いものを描かない）</label>
+    <label class="check"><input v-model="c().lite" type="checkbox" @change="onCustom" /> 軽量シェーダー（インテリア・影・反射・環境マップの計算をしない）</label>
     <label>店看板・小物の表示距離 {{ c().detailRadius }}m</label>
     <input v-model.number="c().detailRadius" type="range" min="200" max="3000" step="50" @change="onCustom" />
     <label>描画距離（霧） {{ c().viewDistance }}m</label>

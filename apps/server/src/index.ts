@@ -45,6 +45,8 @@ import {
   sanitizeModel,
   sanitizeCarOptions,
   sanitizeName,
+  sanitizeChatText,
+  CHAT_COOLDOWN_SEC,
   sanitizeHornFreqs,
   sanitizeHornType,
   sanitizePlate,
@@ -60,6 +62,7 @@ import {
   type NetworkData,
   type PlayerState,
   type RemotePlayer,
+  type ServerEvent,
   type ServerMessage,
   type ViewerPlayer,
 } from '@shutoko/shared'
@@ -117,6 +120,26 @@ const congestion = new CongestionTracker(net)
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin'
 /** 管理画面から切り替えられる設定（再起動で既定に戻る。永続化はしない） */
 const adminSettings = { signalPriority: true, idleSaver: true }
+// ---- サーバー抜き打ちイベント ----
+// 30分に1回、ランダムな下道の場所（半径100m）を10分間対象にし、期間内に一瞬でも
+// 入ったプレイヤーへ報酬（1000〜5000コイン、500刻み）を付与する。
+// 期間中に地図ジャンプをしたプレイヤーは対象外（クライアント申告＋位置の跳び検知）。
+// 最初の開催は起動後10〜30分のランダムな時点（抜き打ち感のため）。
+const EVENT_INTERVAL_MS = 30 * 60 * 1000
+const EVENT_DURATION_MS = 10 * 60 * 1000
+const EVENT_RADIUS_M = 100
+interface ActiveEvent extends Omit<ServerEvent, 'remainSec'> {
+  endsAt: number
+  achieved: Set<number>
+  jumped: Set<number>
+}
+let activeEvent: ActiveEvent | null = null
+let nextEventAt = Date.now() + (10 + Math.random() * 20) * 60 * 1000
+let eventSeq = 0
+/** イベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く） */
+const eventCandidates = net.edges.filter(
+  (e) => e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60 && e.next.length > 0,
+)
 /** ログイン済みセッション（トークン → 有効期限 ms）。サーバー再起動で全て切れる */
 const adminSessions = new Map<string, number>()
 /** ログイン試行の記録（IP → 失敗時刻の列。総当たり対策） */
@@ -321,6 +344,20 @@ function adminState() {
       signalPriority: adminSettings.signalPriority,
       idleSaver: adminSettings.idleSaver,
     },
+    event: activeEvent
+      ? {
+          id: activeEvent.id,
+          name: activeEvent.name,
+          x: Math.round(activeEvent.x),
+          z: Math.round(activeEvent.z),
+          radius: activeEvent.radius,
+          reward: activeEvent.reward,
+          remainSec: Math.max(0, Math.round((activeEvent.endsAt - Date.now()) / 1000)),
+          achievedCount: activeEvent.achieved.size,
+          jumpedCount: activeEvent.jumped.size,
+        }
+      : null,
+    nextEventInSec: activeEvent ? null : Math.max(0, Math.round((nextEventAt - Date.now()) / 1000)),
     players: [...clients.values()]
       .filter((c) => c.player || c.viewer)
       .map((c) => ({
@@ -329,6 +366,8 @@ function adminState() {
         viewer: c.viewer && !c.player,
         auto: c.auto,
         speedKmh: c.player ? Math.round(Math.abs(c.player.v) * 3.6) : 0,
+        // コイン残高（クライアントの申告。未申告・古いクライアントは null）
+        coins: c.player ? c.coins : null,
       })),
   }
 }
@@ -409,6 +448,51 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     adminJson(res, 200, adminState())
     return
   }
+  if (path === '/admin/api/coins' && method === 'POST') {
+    // 参加中プレイヤーのコイン増減。残高はクライアント保存なので、本人へ通知して反映させる
+    const body = await readJsonBody(req)
+    const id = typeof body.id === 'number' ? body.id : -1
+    const delta = typeof body.delta === 'number' && Number.isFinite(body.delta) ? Math.round(body.delta) : 0
+    if (delta === 0 || Math.abs(delta) > 10_000_000) {
+      adminJson(res, 400, { ok: false, error: '増減額は0以外の整数で指定してください（±1000万コインまで）' })
+      return
+    }
+    for (const c of clients.values()) {
+      if (c.id === id && c.player) {
+        send(c.ws, { t: 'coinAdjust', delta })
+        if (c.coins !== null) c.coins += delta
+        console.log(`管理画面からプレイヤー${id}（${c.player.name}）のコインを${delta > 0 ? '+' : ''}${delta}しました`)
+        adminJson(res, 200, adminState())
+        return
+      }
+    }
+    adminJson(res, 404, { ok: false, error: 'そのプレイヤーは接続していません' })
+    return
+  }
+  if (path === '/admin/api/event' && method === 'POST') {
+    // 抜き打ちイベントの手動開催・停止
+    const body = await readJsonBody(req)
+    if (body.action === 'start') {
+      if (activeEvent) {
+        adminJson(res, 400, { ok: false, error: 'イベントは既に開催中です' })
+        return
+      }
+      startServerEvent()
+      adminJson(res, 200, adminState())
+      return
+    }
+    if (body.action === 'stop') {
+      if (!activeEvent) {
+        adminJson(res, 400, { ok: false, error: '開催中のイベントはありません' })
+        return
+      }
+      endServerEvent()
+      adminJson(res, 200, adminState())
+      return
+    }
+    adminJson(res, 400, { ok: false, error: 'action は start / stop で指定してください' })
+    return
+  }
   if (path === '/admin/api/kick' && method === 'POST') {
     const body = await readJsonBody(req)
     const id = typeof body.id === 'number' ? body.id : -1
@@ -447,6 +531,16 @@ interface Client {
   /** 信号優先要求の連打防止の窓 */
   sigWindow: number
   sigCount: number
+  /** 全プレイヤー向けチャットを受け取れるクライアントか（hello の印） */
+  chat: boolean
+  /** 最後にチャットを送った時刻（ms。60秒クールダウンのサーバー側制限） */
+  lastChatAt: number
+  /** コイン残高（クライアントの申告。管理画面の表示用。未申告は null） */
+  coins: number | null
+  /** 抜き打ちイベント通知を受け取れるクライアントか（hello の印） */
+  event: boolean
+  /** 最後に state を受けた時刻（ms。位置の跳び＝ジャンプ検知用） */
+  lastStateAt: number
   /** この tick に送る MOB スナップショット（符号化フェーズで入れる） */
   mobBuf: ArrayBuffer | null
 }
@@ -472,8 +566,98 @@ function broadcastSignals(updates: SignalUpdate[]): void {
   for (const c of clients.values()) if (c.signals && !c.viewer) sendRaw(c.ws, msg)
 }
 
+/** イベント通知のメッセージ（本人分の達成・対象外フラグつき） */
+function eventMessageFor(c: Client): ServerMessage {
+  const ev = activeEvent!
+  return {
+    t: 'event',
+    event: {
+      id: ev.id,
+      x: ev.x,
+      y: ev.y,
+      z: ev.z,
+      name: ev.name,
+      radius: ev.radius,
+      reward: ev.reward,
+      remainSec: Math.max(0, Math.round((ev.endsAt - Date.now()) / 1000)),
+    },
+    achieved: ev.achieved.has(c.id),
+    jumped: ev.jumped.has(c.id),
+  }
+}
+
+/** 抜き打ちイベントを開始する（場所は到達できる下道からランダム、報酬は1000〜5000の500刻み） */
+function startServerEvent(): void {
+  if (activeEvent || eventCandidates.length === 0) return
+  const e = eventCandidates[Math.floor(Math.random() * eventCandidates.length)]
+  const s = 25 + Math.random() * Math.max(1, e.length - 50)
+  const smp = net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
+  activeEvent = {
+    id: ++eventSeq,
+    x: smp.x,
+    y: smp.y,
+    z: smp.z,
+    name: e.name || e.ref || '一般道',
+    radius: EVENT_RADIUS_M,
+    reward: 1000 + 500 * Math.floor(Math.random() * 9),
+    endsAt: Date.now() + EVENT_DURATION_MS,
+    achieved: new Set(),
+    jumped: new Set(),
+  }
+  nextEventAt = Date.now() + EVENT_INTERVAL_MS
+  // 参加者と観覧画面（/view）の両方へ知らせる
+  for (const c of clients.values()) if ((c.player && c.event) || c.viewer) send(c.ws, eventMessageFor(c))
+  console.log(`抜き打ちイベント開始: ${activeEvent.name} 付近（半径${EVENT_RADIUS_M}m）報酬${activeEvent.reward}コイン・10分間`)
+}
+
+/** 抜き打ちイベントを終了する（達成者には入った時点で付与済み） */
+function endServerEvent(): void {
+  if (!activeEvent) return
+  const ev = activeEvent
+  activeEvent = null
+  const msg = JSON.stringify({ t: 'eventEnd', id: ev.id, reward: ev.reward, achievedCount: ev.achieved.size } satisfies ServerMessage)
+  for (const c of clients.values()) if ((c.player && c.event) || c.viewer) sendRaw(c.ws, msg)
+  console.log(`抜き打ちイベント終了: 達成${ev.achieved.size}人`)
+}
+
+/**
+ * イベントの進行（開催時刻・達成判定・終了）。無人でも時刻だけは進めるため、
+ * メインループの無人サボりより前に毎tick呼ぶ。達成判定は1秒ごとで十分
+ * （半径100mに一瞬でも入ればよいので、通常の走行では取りこぼさない）。
+ */
+let lastEventCheckAt = 0
+function updateServerEvent(): void {
+  const now = Date.now()
+  if (!activeEvent) {
+    if (now < nextEventAt) return
+    // 誰もいない間は開催せず、参加者が来てから1分以内に始める
+    if (playerCount() === 0) {
+      nextEventAt = now + 60 * 1000
+      return
+    }
+    startServerEvent()
+    return
+  }
+  if (now >= activeEvent.endsAt) {
+    endServerEvent()
+    return
+  }
+  if (now - lastEventCheckAt < 1000) return
+  lastEventCheckAt = now
+  for (const c of clients.values()) {
+    if (!c.player || c.viewer || !c.event) continue
+    if (activeEvent.achieved.has(c.id) || activeEvent.jumped.has(c.id)) continue
+    if (Math.hypot(c.player.x - activeEvent.x, c.player.z - activeEvent.z) <= activeEvent.radius) {
+      activeEvent.achieved.add(c.id)
+      send(c.ws, { t: 'coinAdjust', delta: activeEvent.reward, reason: 'event' })
+      if (c.coins !== null) c.coins += activeEvent.reward
+      console.log(`抜き打ちイベント達成: プレイヤー${c.id}（${c.player.name}）+${activeEvent.reward}コイン`)
+    }
+  }
+}
+
 wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, mobBuf: null }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, event: false, lastStateAt: 0, mobBuf: null }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -502,6 +686,8 @@ wss.on('connection', (ws) => {
         c.viewer = true
         c.congestion = true
         sendRaw(ws, congestion.encode())
+        // 開催中なら観覧画面にもイベント地点（半径100m）を表示させる
+        if (activeEvent) send(ws, eventMessageFor(c))
         console.log(`観覧開始: 接続${c.id}`)
       }
     } else if (msg.t === 'hello' || msg.t === 'plate') {
@@ -509,6 +695,10 @@ wss.on('connection', (ws) => {
         c.viewer = false
         c.congestion = msg.congestion === true
         c.signals = msg.signals === true
+        c.chat = msg.chat === true
+        c.event = msg.event === true
+        // イベント開催中の途中参加にも場所と残り時間を送る
+        if (c.event && activeEvent) send(ws, eventMessageFor(c))
         // 途中参加でも優先制御中の交差点の色が合うよう、今の状態を送る
         if (c.signals) {
           const snap = signalPriority.control.snapshot(ground.time)
@@ -527,6 +717,21 @@ wss.on('connection', (ws) => {
         color: String(msg.color).slice(0, 16),
         opts: sanitizeCarOptions(msg.opts, msg.model),
       }
+    } else if (msg.t === 'chat' && c.player && !c.viewer) {
+      // 全プレイヤー向けテキストチャット。送信者名はサーバー側の名前を使い、
+      // 文字数・空文・60秒クールダウンをサーバーでも制限する（内容のフィルタは最小限）
+      const text = sanitizeChatText(msg.text)
+      const now = Date.now()
+      if (!text || now - c.lastChatAt < CHAT_COOLDOWN_SEC * 1000) return
+      c.lastChatAt = now
+      const out = JSON.stringify({ t: 'chat', id: c.id, name: c.player.name, text } satisfies ServerMessage)
+      for (const o of clients.values()) if (o.player && !o.viewer && o.chat) sendRaw(o.ws, out)
+    } else if (msg.t === 'jumped' && c.player) {
+      // 地図ジャンプの申告。イベント開催中は対象外にする
+      if (activeEvent) activeEvent.jumped.add(c.id)
+    } else if (msg.t === 'coins' && c.player) {
+      // コイン残高の申告（管理画面の表示用だけに預かる）
+      if (Number.isFinite(msg.coins)) c.coins = Math.max(-1_000_000_000, Math.min(1_000_000_000, Math.round(msg.coins)))
     } else if (msg.t === 'push' && c.player) {
       // プレイヤーの車にぶつかられた MOB を押し出す（1人あたり1秒に30回まで、大きすぎる値は丸める）
       const now = Date.now()
@@ -567,6 +772,18 @@ wss.on('connection', (ws) => {
     } else if (msg.t === 'state' && c.player) {
       const s = msg.s
       if (![s.x, s.y, s.z, s.h, s.v].every(Number.isFinite)) return
+      // 位置が大きく跳んだらジャンプとみなす（申告がなくてもイベント対象外にする。
+      // 接続直後・長い間隔が空いた後は判定しない）
+      const nowMs = Date.now()
+      if (
+        activeEvent &&
+        c.lastStateAt > 0 &&
+        nowMs - c.lastStateAt < 2000 &&
+        Math.hypot(s.x - c.player.x, s.z - c.player.z) > 250
+      ) {
+        activeEvent.jumped.add(c.id)
+      }
+      c.lastStateAt = nowMs
       Object.assign(c.player, {
         x: s.x, y: s.y, z: s.z, h: s.h, v: s.v,
         // 古いクライアントは省略するので、その場合は未定義のまま（受け手が時刻で自動判定）
@@ -617,6 +834,7 @@ setInterval(() => {
   const tickStart = performance.now()
   // ゲーム内時刻・天気・風は無人でも進め続ける（時刻だけ止まっている違和感をなくすため）
   clock.hour = (clock.hour + clock.rate * TICK) % 24
+  updateServerEvent()
   wind.step(TICK)
   weather.step(TICK)
   tickCount++

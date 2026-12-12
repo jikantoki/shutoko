@@ -214,6 +214,24 @@ export function sanitizeName(name: unknown): string {
   return s || 'ゲスト'
 }
 
+/** 全プレイヤー向けテキストチャットの最大文字数 */
+export const CHAT_MAX_LENGTH = 80
+/** チャットの送信間隔（秒。サーバー側でも同じ間隔で制限する） */
+export const CHAT_COOLDOWN_SEC = 60
+
+/**
+ * チャット本文を整える（制御文字の除去・空白の圧縮・長さ制限）。
+ * 空になったら空文字を返す（送らない）。内容のフィルタは最小限で、
+ * 禁止語の判定はしない（送信間隔と文字数で荒らしを抑える）。
+ */
+export function sanitizeChatText(text: unknown): string {
+  return String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_MAX_LENGTH)
+}
+
 /**
  * クライアント → サーバー（hello の congestion は渋滞情報のバイナリを受け取れる印。古いクライアントは省略し、サーバーは送らない）。
  * view は観覧画面（/view）の申し出。プレイヤーとしては参加せず、全 MOB の間引き位置（viewer.ts）・
@@ -222,7 +240,13 @@ export function sanitizeName(name: unknown): string {
  */
 export type ClientMessage =
   | { t: 'view' }
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean }
+  /** 地図ジャンプをした（抜き打ちイベント開催中は対象外になる。古いサーバーは無視する） */
+  | { t: 'jumped' }
+  /** 全プレイヤー向けテキストチャット（本文だけ送り、送信者名はサーバーが付ける。古いサーバーは無視する） */
+  | { t: 'chat'; text: string }
+  /** 自分のコイン残高（管理画面の表示用。残高自体は端末保存で、サーバーは表示のためだけに預かる） */
+  | { t: 'coins'; coins: number }
   | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
   | { t: 'state'; s: PlayerState }
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
@@ -260,10 +284,34 @@ export interface ViewerPlayer {
   color: string
 }
 
+/** サーバー抜き打ちイベント（30分に1回、10分以内に半径100mへ入れば報酬。期間中のジャンプは対象外） */
+export interface ServerEvent {
+  id: number
+  x: number
+  /** 道路面の高さ（3Dビーコンの設置用） */
+  y: number
+  z: number
+  /** 場所の表示名（道路名など） */
+  name: string
+  radius: number
+  /** 報酬コイン（1000〜5000、500刻み） */
+  reward: number
+  /** 終了までの残り秒（送信時点） */
+  remainSec: number
+}
+
 /** サーバー → クライアント（JSON） */
 export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
+  /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る） */
+  | { t: 'chat'; id: number; name: string; text: string }
+  /** コイン増減（管理画面・イベント報酬。対象プレイヤー本人にだけ送る。クライアントが残高に反映して保存する） */
+  | { t: 'coinAdjust'; delta: number; reason?: 'admin' | 'event' }
+  /** 抜き打ちイベントの開催・途中参加時の通知（hello で event を申し出たクライアントだけ。achieved/jumped は本人分） */
+  | { t: 'event'; event: ServerEvent; achieved?: boolean; jumped?: boolean }
+  /** 抜き打ちイベントの終了（達成者数つき） */
+  | { t: 'eventEnd'; id: number; reward: number; achievedCount: number }
   /** 観覧画面向けの全プレイヤーの位置（1秒ごと。観覧を申し出たクライアントにだけ送る） */
   | { t: 'viewPlayers'; list: ViewerPlayer[] }
   | ({ t: 'time' } & GameTime)

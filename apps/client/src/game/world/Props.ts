@@ -15,6 +15,7 @@
  * setDensity() で作り直せば低画質でも軽く、高画質では全部出る。
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { isMedianSide, junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
@@ -638,9 +639,8 @@ export class Props {
   /** 店先の小物（shops.json が読めたら追加して作り直す） */
   private async loadShops(url: string): Promise<void> {
     try {
-      const r = await fetch(url)
-      if (!r.ok || this.disposed) return
-      const data = (await r.json()) as { shops: { x: number; z: number; k: number; name: string }[] }
+      const data = await loadJsonCached<{ shops: { x: number; z: number; k: number; name: string }[] }>(url)
+      if (!data || this.disposed) return
       if (this.disposed) return
       // 一番近い道路を探すための格子（Shops.ts と同じやり方）
       const cell = 60

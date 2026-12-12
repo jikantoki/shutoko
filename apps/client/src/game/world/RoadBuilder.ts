@@ -22,6 +22,7 @@ import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
   asphaltNormalTexture, chevronTexture, crosswalkTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -153,6 +154,14 @@ export class RoadBuilder {
   readonly tiles: RoadTile[] = []
   readonly root = new THREE.Group()
   private parts = new Map<string, TileParts>()
+  /** タイルごとのエッジ・交差点（遅延生成用。ジオメトリは近づいたタイルだけ作る） */
+  private tileEdges = new Map<string, Edge[]>()
+  private tileJunctions = new Map<string, ReturnType<typeof junctionsOf>['junctions']>()
+  private built = new Map<string, RoadTile>()
+  /** いま作っているタイル。ほかのタイル向けのパーツは捨てる（そのタイルを作るときに作り直す） */
+  private buildingKey: string | null = null
+  private sink: TileParts | null = null
+  private primed = false
 
   // 共有するマテリアル
   private wallMat: THREE.MeshStandardMaterial
@@ -164,6 +173,8 @@ export class RoadBuilder {
   private tunnelHeadMat: THREE.MeshBasicMaterial
   private tunnelPoolMat: THREE.MeshBasicMaterial
   private lightPoolsEnabled: boolean
+  /** 低画質の軽量表示（路面の法線・粗さマップなし、細部は近くだけ） */
+  private lite = false
   private maskMat: THREE.MeshBasicMaterial
   private zebraMat: THREE.MeshStandardMaterial
   /** 本線の実線を隠して、点線を描く帯 */
@@ -333,14 +344,25 @@ export class RoadBuilder {
       polygonOffsetUnits: -6,
     })
     this.layout = new RoadLayout(net)
-    this.build()
+    this.indexTiles()
   }
 
   private tileParts(x: number, z: number): TileParts {
     const key = `${Math.floor(x / ROAD_TILE)}_${Math.floor(z / ROAD_TILE)}`
+    if (this.buildingKey !== null && key !== this.buildingKey) {
+      this.sink ??= this.makeParts()
+      return this.sink
+    }
     let t = this.parts.get(key)
     if (!t) {
-      t = {
+      t = this.makeParts()
+      this.parts.set(key, t)
+    }
+    return t
+  }
+
+  private makeParts(): TileParts {
+    return {
         surfaces: new Map(),
         walls: new GeoBuffer(),
         rails: new GeoBuffer(),
@@ -370,11 +392,8 @@ export class RoadBuilder {
         arms: new InstanceList(),
         manholes: new InstanceList(),
         grates: new InstanceList(),
-        delineators: new InstanceList(),
-      }
-      this.parts.set(key, t)
+      delineators: new InstanceList(),
     }
-    return t
   }
 
   private surfaceMaterial(e: Edge): THREE.MeshStandardMaterial {
@@ -399,15 +418,80 @@ export class RoadBuilder {
         polygonOffsetFactor: order,
         polygonOffsetUnits: order,
       })
+      if (this.lite) {
+        m.userData.roughnessMap = m.roughnessMap
+        m.userData.normalMap = m.normalMap
+        m.roughnessMap = null
+        m.normalMap = null
+        m.envMapIntensity = 0
+      }
       this.surfaceMats.set(key, m)
     }
     return m
   }
 
-  private build(): void {
-    for (const e of this.net.edges) this.buildEdge(e)
-    this.buildJunctions()
-    for (const [key, p] of this.parts) {
+  /** 路面マテリアル一覧（濡れた路面の表現用。タイル生成で増える） */
+  surfaceMaterials(): THREE.MeshStandardMaterial[] {
+    return [...this.surfaceMats.values()]
+  }
+
+  /** エッジと交差点をタイルに割り振るだけ（ジオメトリは作らない） */
+  private indexTiles(): void {
+    const M = 80 // 壁・歩道・街灯が中心線から離れる分
+    for (const e of this.net.edges) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (let i = 0; i < e.xs.length; i++) {
+        if (e.xs[i] < minX) minX = e.xs[i]
+        if (e.xs[i] > maxX) maxX = e.xs[i]
+        if (e.zs[i] < minZ) minZ = e.zs[i]
+        if (e.zs[i] > maxZ) maxZ = e.zs[i]
+      }
+      for (let tx = Math.floor((minX - M) / ROAD_TILE); tx <= Math.floor((maxX + M) / ROAD_TILE); tx++) {
+        for (let tz = Math.floor((minZ - M) / ROAD_TILE); tz <= Math.floor((maxZ + M) / ROAD_TILE); tz++) {
+          const key = `${tx}_${tz}`
+          const list = this.tileEdges.get(key)
+          if (list) list.push(e)
+          else this.tileEdges.set(key, [e])
+        }
+      }
+    }
+    for (const j of junctionsOf(this.net).junctions) {
+      // 横断歩道・停止線が隣のタイルにはみ出すことがあるので、境界近くは両方に入れる
+      // （自分のタイル以外のパーツは捨てられるので二重にはならない）
+      for (let tx = Math.floor((j.x - M) / ROAD_TILE); tx <= Math.floor((j.x + M) / ROAD_TILE); tx++) {
+        for (let tz = Math.floor((j.z - M) / ROAD_TILE); tz <= Math.floor((j.z + M) / ROAD_TILE); tz++) {
+          const key = `${tx}_${tz}`
+          const list = this.tileJunctions.get(key)
+          if (list) list.push(j)
+          else this.tileJunctions.set(key, [j])
+          if (!this.tileEdges.has(key)) this.tileEdges.set(key, [])
+        }
+      }
+    }
+  }
+
+  /** タイル1つ分のジオメトリを作る */
+  private buildTile(key: string): void {
+    this.parts.clear()
+    this.sink = null
+    this.buildingKey = key
+    for (const e of this.tileEdges.get(key) ?? []) this.buildEdge(e)
+    this.buildJunctions(this.tileJunctions.get(key) ?? [])
+    this.buildingKey = null
+    this.sink = null
+    const p = this.parts.get(key)
+    this.parts.clear()
+    if (!p) {
+      const [tx, tz] = key.split('_').map(Number)
+      const group = new THREE.Group()
+      group.name = `road_${key}`
+      this.root.add(group)
+      const tile = { key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group, lod: -1 }
+      this.tiles.push(tile)
+      this.built.set(key, tile)
+      return
+    }
+    {
       const [tx, tz] = key.split('_').map(Number)
       const group = new THREE.Group()
       group.name = `road_${key}`
@@ -611,7 +695,7 @@ export class RoadBuilder {
       for (const [list, dir] of [[p.chevronL, -1], [p.chevronR, 1]] as const) {
         const m = list.toMesh(
           this.boxGeo,
-          new THREE.MeshStandardMaterial({ map: chevronTexture(dir), roughness: 0.5, emissive: 0xffffff, emissiveMap: chevronTexture(dir), emissiveIntensity: 0.25 }),
+          Object.assign(new THREE.MeshStandardMaterial({ map: chevronTexture(dir), roughness: 0.5, emissive: 0xffffff, emissiveMap: chevronTexture(dir), emissiveIntensity: 0.25 }), { userData: { owned: true } }),
         )
         if (m) {
           m.name = 'detail'
@@ -632,19 +716,84 @@ export class RoadBuilder {
         }
       }
       this.root.add(group)
-      this.tiles.push({ key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group, lod: -1 })
+      const tile = { key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group, lod: -1 }
+      this.tiles.push(tile)
+      this.built.set(key, tile)
     }
-    this.parts.clear()
   }
 
-  /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く */
-  update(x: number, z: number, radius: number): void {
+  /** 遠ざかったタイルのジオメトリを破棄する（共有ジオメトリ・マテリアルは残す） */
+  private disposeTile(tile: RoadTile): void {
+    const shared = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo])
+    tile.group.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (mesh.geometry && !shared.has(mesh.geometry)) mesh.geometry.dispose()
+      ;(o as THREE.InstancedMesh).dispose?.()
+      const mat = mesh.material as THREE.Material | undefined
+      if (mat?.userData.owned) mat.dispose()
+    })
+    this.root.remove(tile.group)
+    this.built.delete(tile.key)
+    const i = this.tiles.indexOf(tile)
+    if (i >= 0) this.tiles.splice(i, 1)
+  }
+
+  /**
+   * 低画質の軽量表示。路面の法線マップ・粗さマップ（反射の計算）を外し、
+   * 細部（ゼブラ・点線・光だまり等）はタイル中心350m以内だけにする。
+   */
+  setLite(on: boolean): void {
+    if (this.lite === on) return
+    this.lite = on
+    for (const m of this.surfaceMats.values()) {
+      if (on) {
+        m.userData.roughnessMap = m.roughnessMap
+        m.userData.normalMap = m.normalMap
+        m.roughnessMap = null
+        m.normalMap = null
+        m.envMapIntensity = 0
+      } else {
+        m.roughnessMap = m.userData.roughnessMap ?? null
+        m.normalMap = m.userData.normalMap ?? null
+        m.envMapIntensity = 0.85
+      }
+      m.needsUpdate = true
+    }
+    for (const t of this.tiles) t.lod = -1
+  }
+
+  /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く。前方優先時は後方の遠いタイルを描かない */
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const r = radius + ROAD_TILE * 0.71
+    const detailR = this.lite ? 350 : DETAIL_R
+    // 近づいたタイルだけジオメトリを作る（初回とジャンプ直後は周りをまとめて作り、
+    // 通常の移動では近い順に少しずつ作ってフレーム落ちを避ける）
+    const want: { key: string; d: number }[] = []
+    for (const key of this.tileEdges.keys()) {
+      if (this.built.has(key)) continue
+      const [tx, tz] = key.split('_').map(Number)
+      const d = Math.hypot((tx + 0.5) * ROAD_TILE - x, (tz + 0.5) * ROAD_TILE - z)
+      if (d < r) want.push({ key, d })
+    }
+    want.sort((a, b) => a.d - b.d)
+    const budget = !this.primed || (want.length > 0 && want[0].d < 600) ? want.length : 2
+    for (let i = 0; i < Math.min(budget, want.length); i++) this.buildTile(want[i].key)
+    this.primed = true
+    // 遠ざかったタイルは破棄する（表示範囲+1.5km。戻ってきたら作り直す）
+    let disposed = 0
+    for (const t of [...this.tiles]) {
+      if (disposed >= 4) break
+      if (Math.hypot(t.cx - x, t.cz - z) > r + 1500) {
+        this.disposeTile(t)
+        disposed++
+      }
+    }
     for (const t of this.tiles) {
       const d = Math.hypot(t.cx - x, t.cz - z)
-      t.group.visible = d < r
+      // 影を落とす範囲（高・最高で最大400m）は前方判定から外す
+      t.group.visible = d < r && inFront(t.cx, t.cz, x, z, front, 450)
       if (!t.group.visible) continue
-      const lod = d > FAR_R ? 2 : d > DETAIL_R ? 1 : 0
+      const lod = d > FAR_R ? 2 : d > detailR ? 1 : 0
       if (lod === t.lod) continue
       t.lod = lod
       for (const c of t.group.children) {
@@ -724,8 +873,7 @@ export class RoadBuilder {
    * 隣り合う腕の歩道の端を歩道のコンクリートでつなぐ。各入口には横断歩道と、その手前に停止線
    * （入ってくる側の車線だけ）を描く。横断歩道から停止線までは路面の白線を舗装で隠す。
    */
-  private buildJunctions(): void {
-    const J = junctionsOf(this.net)
+  private buildJunctions(junctions: ReturnType<typeof junctionsOf>['junctions']): void {
     const quad = (g: GeoBuffer, ps: { x: number; y: number; z: number }[], uv?: number[][]) => {
       const idx = ps.map((p, i) => g.vertex(p.x, p.y, p.z, 0, 1, 0, uv ? uv[i][0] : 0, uv ? uv[i][1] : 0))
       // 上から見て表になる向きにそろえる
@@ -738,7 +886,7 @@ export class RoadBuilder {
         g.tri(idx[0], idx[3], idx[2])
       }
     }
-    for (const j of J.junctions) {
+    for (const j of junctions) {
       const tp = this.tileParts(j.x, j.z)
       // ---- 交差点の床（凸多角形を中心から扇形に） ----
       if (!j.midblock && j.ring.length >= 9) {

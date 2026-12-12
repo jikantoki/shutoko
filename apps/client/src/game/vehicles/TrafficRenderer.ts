@@ -672,15 +672,30 @@ export class TrafficRenderer {
           if (im.boundingSphere) im.boundingSphere.radius = radius
         }
       }
-      ;(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute).needsUpdate = true
+      // バッファは車種ごとに2500台分（ホイールは10000輪分）確保してある。
+      // needsUpdate だけだと毎フレーム全量（全車種で約66MB）がGPUへ送られて
+      // スマホでは描画時間が支配的になるため、実際に詰めた分だけ部分更新する
+      const upload = (attr: THREE.BufferAttribute, count: number) => {
+        if (count <= 0) return
+        attr.clearUpdateRanges()
+        attr.addUpdateRange(0, count * attr.itemSize)
+        attr.needsUpdate = true
+      }
+      upload(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute, m.count)
       for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog, m.indicatorsL, m.indicatorsR]) {
-        im.instanceMatrix.needsUpdate = true
-        if (im.instanceColor) im.instanceColor.needsUpdate = true
+        upload(im.instanceMatrix, im.count)
+        if (im.instanceColor) upload(im.instanceColor, im.count)
       }
     }
     this.plates.count = plates
     this.plates.visible = this.highDetail && plates > 0
-    this.plates.instanceMatrix.needsUpdate = true
-    this.plateIndex.needsUpdate = true
+    if (plates > 0) {
+      this.plates.instanceMatrix.clearUpdateRanges()
+      this.plates.instanceMatrix.addUpdateRange(0, plates * 16)
+      this.plates.instanceMatrix.needsUpdate = true
+      this.plateIndex.clearUpdateRanges()
+      this.plateIndex.addUpdateRange(0, plates)
+      this.plateIndex.needsUpdate = true
+    }
   }
 }

@@ -10,3 +10,7 @@ apps/client/release/
 *.log
 .DS_Store
 Thumbs.db
+
+# オンラインアカウント（MySQL + PHP）: 秘密情報と composer 生成物
+.env
+apps/account/vendor/

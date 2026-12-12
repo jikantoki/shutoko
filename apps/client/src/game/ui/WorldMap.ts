@@ -25,6 +25,16 @@ export interface MapLive {
   showSelf?: boolean
   /** MOB の点を描く最小の縮尺（既定 0.15。観覧画面では引いても見えるよう 0 にする） */
   mobMinScale?: number
+  /** 配達の集荷・配達地点（受注中のみ） */
+  delivery?: {
+    pickup: { x: number; z: number }
+    dropoff: { x: number; z: number }
+    phase: 'pickup' | 'dropoff'
+    /** タクシー仕事はピンが「客」「目」になる */
+    kind?: 'delivery' | 'taxi'
+  } | null
+  /** サーバー抜き打ちイベントの地点（半径つき） */
+  event?: { x: number; z: number; radius: number } | null
 }
 
 export interface MapView {
@@ -173,6 +183,57 @@ export class WorldMap {
       // 北が上の地図: 前方 (cos h, -sin h) → 画面では右 = +x、上 = -z
       (h) => Math.atan2(Math.cos(h), Math.sin(h)),
     )
+
+    // 配達の集荷・配達地点（受注中のみ。集荷=橙「集」、配達=緑「配」。今向かう先を大きく）
+    if (live.delivery) {
+      const a = live.delivery.pickup, b = live.delivery.dropoff
+      ctx.strokeStyle = 'rgba(255, 180, 60, 0.75)'
+      ctx.lineWidth = 2 * dpr
+      ctx.setLineDash([6 * dpr, 5 * dpr])
+      ctx.beginPath()
+      ctx.moveTo(toX(a.x), toY(a.z))
+      ctx.lineTo(toX(b.x), toY(b.z))
+      ctx.stroke()
+      ctx.setLineDash([])
+      const pin = (pt: { x: number; z: number }, label: string, color: string, active: boolean) => {
+        const mx = toX(pt.x), my = toY(pt.z)
+        const r = (active ? 13 : 10) * dpr
+        ctx.fillStyle = color
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2 * dpr
+        ctx.beginPath()
+        ctx.arc(mx, my - r - 4 * dpr, r, Math.PI * 0.15, Math.PI * 0.85, true)
+        ctx.lineTo(mx, my)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.font = `bold ${r * 1.05}px system-ui, sans-serif`
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(label, mx, my - r - 4 * dpr)
+      }
+      const taxi = live.delivery.kind === 'taxi'
+      pin(a, taxi ? '客' : '集', taxi ? '#b8860b' : '#e07b1f', live.delivery.phase === 'pickup')
+      pin(b, taxi ? '目' : '配', '#1f9d55', live.delivery.phase === 'dropoff')
+    }
+
+    // サーバー抜き打ちイベント（半径の円＋金のピン）
+    if (live.event) {
+      const ex = toX(live.event.x), ey = toY(live.event.z)
+      ctx.fillStyle = 'rgba(255, 79, 184, 0.20)'
+      ctx.strokeStyle = 'rgba(255, 79, 184, 0.95)'
+      ctx.lineWidth = 2 * dpr
+      ctx.beginPath()
+      ctx.arc(ex, ey, Math.max(10 * dpr, live.event.radius * k), 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#ff4fb8'
+      ctx.font = `bold ${15 * dpr}px system-ui, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('★', ex, ey)
+    }
 
     // ジャンプ先の候補（クリックした場所の近くの道路）
     if (view.marker) {

@@ -20,6 +20,7 @@ import {
   MSG_CONGESTION,
   MSG_VIEWER_MOB,
   type CongestionSegment,
+  type ServerEvent,
   type ServerMessage,
   type ViewerMobSnapshot,
   type ViewerPlayer,
@@ -44,6 +45,8 @@ const view: MapView = { cx: 0, cz: 0, scale: 0.05 }
 let fitted = false
 
 let congestion: CongestionSegment[] = []
+/** 開催中の抜き打ちイベント（半径100mをピンクで強調表示） */
+const eventInfo = ref<ServerEvent | null>(null)
 /** MOB の前回・今回のスナップショット（スロット順は固定なので、そのまま補間できる） */
 let mobPrev: ViewerMobSnapshot | null = null
 let mobCurr: ViewerMobSnapshot | null = null
@@ -187,6 +190,9 @@ function frame(t: number) {
     mobCount: buildMobDraw(performance.now()),
     others,
     congestion,
+    event: eventInfo.value
+      ? { x: eventInfo.value.x, z: eventInfo.value.z, radius: eventInfo.value.radius }
+      : null,
   })
 }
 
@@ -262,7 +268,9 @@ function connect() {
       return
     }
     const msg = JSON.parse(ev.data as string) as ServerMessage
-    if (msg.t === 'viewPlayers') setPlayers(msg.list)
+    if (msg.t === 'event') eventInfo.value = msg.event
+    else if (msg.t === 'eventEnd') eventInfo.value = null
+    else if (msg.t === 'viewPlayers') setPlayers(msg.list)
     else if (msg.t === 'players') {
       // 古いサーバー: プレイヤー一覧をそのまま使う
       setPlayers(msg.list.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color })))
@@ -341,6 +349,9 @@ onBeforeUnmount(() => {
           <span class="dot player"></span>プレイヤー
           <span class="swatch yellow"></span>混雑
           <span class="swatch red"></span>渋滞
+          <template v-if="eventInfo">
+            <span class="dot event"></span>抜き打ちイベント（{{ eventInfo.name }} 付近・半径{{ eventInfo.radius }}m・{{ eventInfo.reward.toLocaleString() }}コイン）
+          </template>
         </div>
         <div class="tools">
           <button class="btn" @click="zoom(1.5)">＋</button>
@@ -450,6 +461,11 @@ h1 {
 }
 .legend .red {
   background: #ff2d20;
+}
+.legend .dot.event {
+  background: #ff4fb8;
+  margin-left: 8px;
+  box-shadow: 0 0 0 3px rgba(255, 79, 184, 0.35);
 }
 .tools {
   position: absolute;

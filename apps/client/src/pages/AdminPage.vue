@@ -2,7 +2,7 @@
 /**
  * サーバー管理者向け設定画面（/admin）。仮実装。
  * パスワード認証（サーバー側で照合し HttpOnly Cookie のセッションを発行）で入り、
- * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替えと、接続中プレイヤーの確認・切断ができる。
+ * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替え、抜き打ちイベントの手動開催・停止と、接続中プレイヤーの確認・切断・コイン増減ができる。
  * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
  * 将来 MySQL でアカウント管理するようになったら、ログインまわりを差し替える。
  */
@@ -19,12 +19,25 @@ interface AdminSettings {
   signalPriority: boolean
   idleSaver: boolean
 }
+interface AdminEvent {
+  id: number
+  name: string
+  x: number
+  z: number
+  radius: number
+  reward: number
+  remainSec: number
+  achievedCount: number
+  jumpedCount: number
+}
 interface AdminPlayer {
   id: number
   name: string
   viewer: boolean
   auto: boolean
   speedKmh: number
+  /** コイン残高（クライアントの申告。未申告・古いクライアントは null） */
+  coins: number | null
 }
 
 const authed = ref(false)
@@ -34,6 +47,11 @@ const notice = ref('')
 const busy = ref(false)
 const settings = ref<AdminSettings | null>(null)
 const players = ref<AdminPlayer[]>([])
+/** 開催中の抜き打ちイベント（なければ null）と次回までの秒数 */
+const eventInfo = ref<AdminEvent | null>(null)
+const nextEventInSec = ref<number | null>(null)
+/** プレイヤーごとのコイン増減額の入力（id → 金額） */
+const coinAmounts = ref<Record<number, number>>({})
 
 // 編集用（適用ボタンでまとめて送る）
 const form = ref({
@@ -46,9 +64,11 @@ const form = ref({
   idleSaver: true,
 })
 
-function applyState(data: { settings: AdminSettings; players: AdminPlayer[] }) {
+function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; event?: AdminEvent | null; nextEventInSec?: number | null }) {
   settings.value = data.settings
   players.value = data.players
+  eventInfo.value = data.event ?? null
+  nextEventInSec.value = data.nextEventInSec ?? null
   form.value = {
     expressCount: data.settings.expressCount,
     groundCount: data.settings.groundCount,
@@ -122,6 +142,53 @@ async function save() {
     }
     applyState(data as never)
     notice.value = '適用しました（再起動なしで反映されます。サーバー再起動で既定に戻ります）'
+  } catch {
+    error.value = 'サーバーに接続できませんでした'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function adjustCoins(p: AdminPlayer, sign: 1 | -1) {
+  const amount = Math.abs(Math.round(Number(coinAmounts.value[p.id]) || 0))
+  if (!amount) {
+    error.value = 'コインの増減額を入力してください'
+    return
+  }
+  const delta = amount * sign
+  if (!window.confirm(`${p.name}（#${p.id}）のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しますか？`)) return
+  busy.value = true
+  notice.value = ''
+  error.value = ''
+  try {
+    const data = await api('/admin/api/coins', { id: p.id, delta })
+    if (!data.ok) {
+      error.value = String(data.error ?? 'コインを変更できませんでした')
+      return
+    }
+    applyState(data as never)
+    notice.value = `${p.name} のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しました`
+  } catch {
+    error.value = 'サーバーに接続できませんでした'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function eventAction(action: 'start' | 'stop') {
+  if (action === 'start' && !window.confirm('抜き打ちイベントを今すぐ開催しますか？（ランダムな下道・半径100m・10分間・報酬1000〜5000コイン）')) return
+  if (action === 'stop' && !window.confirm('開催中の抜き打ちイベントを終了しますか？（達成済みの付与はそのままです）')) return
+  busy.value = true
+  notice.value = ''
+  error.value = ''
+  try {
+    const data = await api('/admin/api/event', { action })
+    if (!data.ok) {
+      error.value = String(data.error ?? 'イベントを操作できませんでした')
+      return
+    }
+    applyState(data as never)
+    notice.value = action === 'start' ? '抜き打ちイベントを開催しました' : '抜き打ちイベントを終了しました'
   } catch {
     error.value = 'サーバーに接続できませんでした'
   } finally {
@@ -212,11 +279,26 @@ onMounted(async () => {
         </section>
 
         <section class="card">
+          <h2>抜き打ちイベント</h2>
+          <p v-if="eventInfo" class="hint">
+            開催中: {{ eventInfo.name }} 付近（半径{{ eventInfo.radius }}m）・報酬{{ eventInfo.reward.toLocaleString() }}コイン・
+            残り約{{ Math.floor(eventInfo.remainSec / 60) }}分{{ eventInfo.remainSec % 60 }}秒・達成{{ eventInfo.achievedCount }}人・ジャンプ対象外{{ eventInfo.jumpedCount }}人
+          </p>
+          <p v-else class="hint">
+            開催中ではありません。30分に1回、自動で開催されます<template v-if="nextEventInSec !== null">（次回まで約{{ Math.ceil(nextEventInSec / 60) }}分）</template>。
+            場所は到達できる下道からランダム、10分以内に半径100mへ入れば1000〜5000コイン（500刻み）、期間中のジャンプは対象外です。
+          </p>
+          <button v-if="!eventInfo" type="button" :disabled="busy" @click="eventAction('start')">今すぐ開催する</button>
+          <button v-else type="button" :disabled="busy" @click="eventAction('stop')">今すぐ終了する</button>
+          <button type="button" :disabled="busy" @click="refresh">状態を更新</button>
+        </section>
+
+        <section class="card">
           <h2>接続中（{{ players.length }}）</h2>
           <p v-if="players.length === 0" class="hint">誰も接続していません。</p>
           <table v-else>
             <thead>
-              <tr><th>#</th><th>名前</th><th>状態</th><th>速度</th><th></th></tr>
+              <tr><th>#</th><th>名前</th><th>状態</th><th>速度</th><th>コイン</th><th>増減</th><th></th></tr>
             </thead>
             <tbody>
               <tr v-for="p in players" :key="p.id">
@@ -224,10 +306,19 @@ onMounted(async () => {
                 <td>{{ p.name }}</td>
                 <td>{{ p.viewer ? '観覧' : p.auto ? '自動運転' : '手動' }}</td>
                 <td>{{ p.viewer ? '—' : `${p.speedKmh} km/h` }}</td>
+                <td>{{ p.viewer ? '—' : p.coins === null ? '不明' : p.coins.toLocaleString() }}</td>
+                <td>
+                  <span v-if="!p.viewer" class="coin-adjust">
+                    <input v-model.number="coinAmounts[p.id]" type="number" min="1" step="100" placeholder="金額" :aria-label="`${p.name} のコイン増減額`" />
+                    <button type="button" :disabled="busy" @click="adjustCoins(p, 1)">増やす</button>
+                    <button type="button" :disabled="busy" @click="adjustCoins(p, -1)">減らす</button>
+                  </span>
+                </td>
                 <td><button type="button" class="danger" @click="kick(p)">切断</button></td>
               </tr>
             </tbody>
           </table>
+          <p class="hint">コイン残高は各プレイヤーの端末に保存されているため、表示はクライアントの申告です。増減は接続中のプレイヤー本人へ通知され、その場で残高に反映・保存されます（古いクライアントでは反映されません）。</p>
         </section>
       </template>
     </main>
@@ -239,7 +330,7 @@ onMounted(async () => {
   min-height: 100vh;
 }
 main {
-  max-width: 720px;
+  max-width: 920px;
   margin: 0 auto;
   padding: max(24px, env(safe-area-inset-top)) clamp(16px, 4vw, 32px) 64px;
 }
@@ -301,6 +392,24 @@ button:disabled {
 }
 button.danger {
   padding: 4px 12px;
+}
+.coin-adjust {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.coin-adjust input {
+  width: 110px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+}
+.coin-adjust button {
+  padding: 5px 10px;
+  white-space: nowrap;
 }
 .bar {
   display: flex;

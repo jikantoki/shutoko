@@ -1,0 +1,1 @@
+{"autoload":{"psr-4":{"Shutoko\\Account\\":"src/"}},"config":{"optimize-autoloader":true},"description":"オンラインアカウント API（PHP + MySQL）。本実装はまだで、準備構造のみ","name":"shutoko/account","require":{"ext-json":"*","ext-pdo_mysql":"*","php":">=8.2"},"type":"project"}

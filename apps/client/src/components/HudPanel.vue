@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 速度・制限速度・道路名・風・違反回数と、性能の数字（fps など）を表示する */
-import { computed, ref, type Component } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { hud, settings, ui } from '../game/state.ts'
 import { GAUGE_DESIGNS, cycleGaugeDesignId } from '../game/gaugeDesigns.ts'
 import GaugeCluster from './GaugeCluster.vue'
@@ -8,7 +8,41 @@ import GaugeTriple from './GaugeTriple.vue'
 import GaugeBikeLcd from './GaugeBikeLcd.vue'
 import GaugeSport from './GaugeSport.vue'
 import ViolationDialog from './ViolationDialog.vue'
+import DeliveryPanel from './DeliveryPanel.vue'
 import { violationFeed } from '../game/violations.ts'
+import { chat } from '../game/chat.ts'
+import { CHAT_FEE } from '../game/delivery.ts'
+import { CHAT_MAX_LENGTH } from '@shutoko/shared'
+
+/** 全プレイヤー向けチャットの入力欄（/ キーで開く。Enter 送信・Esc キャンセル） */
+const chatText = ref('')
+const chatError = ref('')
+const chatInput = ref<HTMLInputElement | null>(null)
+watch(
+  () => chat.open,
+  async (open) => {
+    if (!open) return
+    chatError.value = ''
+    await nextTick()
+    chatInput.value?.focus()
+  },
+)
+function closeChat(): void {
+  chat.open = false
+  chatText.value = ''
+  chatError.value = ''
+  chatInput.value?.blur()
+}
+function submitChat(e: KeyboardEvent): void {
+  // 日本語入力の変換確定 Enter では送信しない
+  if (e.isComposing || e.keyCode === 229) return
+  const err = ui.sendChat?.(chatText.value) ?? 'チャットを送信できませんでした'
+  if (err) {
+    chatError.value = err
+    return
+  }
+  closeChat()
+}
 
 /** 事故違反歴ダイアログを開いているか */
 const showViolations = ref(false)
@@ -50,7 +84,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 <template>
   <!--
     左下は下から、従来表示パネル・事故違反歴ボタン・違反チャットの順に積む。
-    違反チャットは違反・事故のたびに1行増え、30秒で消える（violations.ts）。
+    違反チャットは違反・事故やコイン消費（ホーン1回1コイン）のたびに1行増え、30秒で消える（violations.ts）。
+    全プレイヤー向けチャットも同じ場所に送信者名つきで出る（/ キーで入力、1回5コイン・60秒クールダウン）。
   -->
   <div class="left-stack">
     <div v-if="violationFeed.length" class="violation-feed" aria-live="polite">
@@ -58,11 +93,30 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
         v-for="e in violationFeed"
         :key="e.id"
         class="violation-line"
-        :class="{ accident: e.accident }"
+        :class="{ accident: e.accident, chat: e.chat }"
       >
-        <span v-if="e.accident" class="violation-tag">事故</span>{{ e.text }}
+        <span v-if="e.accident" class="violation-tag">事故</span><span v-if="e.chat" class="chat-name">{{ e.name }}</span>{{ e.text }}
       </div>
     </div>
+    <div v-if="chat.open" class="chat-box">
+      <input
+        ref="chatInput"
+        v-model="chatText"
+        type="text"
+        :maxlength="CHAT_MAX_LENGTH"
+        :placeholder="`全プレイヤーへ送信（${CHAT_FEE}コイン・Enterで送信・Escでキャンセル）`"
+        aria-label="チャットメッセージ"
+        @keydown.enter.prevent="submitChat"
+        @keydown.esc.prevent="closeChat"
+      />
+      <div class="chat-note">
+        <span v-if="chatError" class="chat-error">{{ chatError }}</span>
+        <span v-else-if="chat.cooldownRemainSec > 0">チャットはあと{{ chat.cooldownRemainSec }}秒送れません（1回{{ CHAT_FEE }}コイン・60秒クールダウン）</span>
+        <span v-else>1回{{ CHAT_FEE }}コイン・送信後は60秒送れません（最大{{ CHAT_MAX_LENGTH }}文字）</span>
+        <span class="chat-count">{{ chatText.length }}/{{ CHAT_MAX_LENGTH }}</span>
+      </div>
+    </div>
+    <div v-else-if="chat.cooldownRemainSec > 0" class="chat-cooldown">チャット送信まであと{{ chat.cooldownRemainSec }}秒</div>
     <button type="button" class="violations-button" @click="showViolations = true">事故違反歴</button>
     <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
@@ -78,9 +132,15 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     </div>
   </div>
   <ViolationDialog v-if="showViolations" @close="showViolations = false" />
+  <DeliveryPanel />
   <!-- 自動運転中の表示と、開始・解除・到着のお知らせ（画面上部中央） -->
   <div v-if="hud.autopilot" class="autopilot" aria-live="polite">{{ hud.autopilot }}</div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
+  <!-- 高速道路への出入りなど、画面中央に大きく出すお知らせ -->
+  <div v-if="hud.centerNotice" class="center-notice" aria-live="polite">
+    <div class="center-notice-main">{{ hud.centerNotice }}</div>
+    <div v-if="hud.centerNoticeSub" class="center-notice-sub">{{ hud.centerNoticeSub }}</div>
+  </div>
   <div v-if="hud.spectate" class="spectate" aria-live="polite">
     <span>{{ hud.spectate }}</span>
     <button type="button" @click="ui.stopSpectate?.()">通常視点に戻る</button>
@@ -200,6 +260,63 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 }
 .violation-line.accident {
   color: #ffb3a8;
+}
+.violation-line.chat {
+  color: #e8f4ff;
+  font-weight: 600;
+  max-width: min(520px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.chat-name {
+  color: #8fd0ff;
+  font-weight: 800;
+  margin-right: 6px;
+}
+.chat-box {
+  pointer-events: auto;
+  width: min(460px, calc(100vw - 32px));
+  background: rgba(8, 10, 18, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 8px;
+  padding: 8px;
+}
+.chat-box input {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 15px;
+  padding: 8px 10px;
+  outline: none;
+}
+.chat-box input:focus {
+  border-color: #8fd0ff;
+}
+.chat-note {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  color: rgba(232, 236, 244, 0.85);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.chat-error {
+  color: #ffb3a8;
+  font-weight: 700;
+}
+.chat-count {
+  flex: none;
+  opacity: 0.75;
+}
+.chat-cooldown {
+  background: rgba(8, 10, 18, 0.5);
+  color: rgba(232, 236, 244, 0.85);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
 }
 .violation-tag {
   display: inline-block;
@@ -365,6 +482,34 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   padding: 4px 12px;
   font-size: 13px;
   cursor: pointer;
+}
+.center-notice {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(8, 10, 18, 0.72);
+  border: 1px solid rgba(255, 200, 80, 0.55);
+  color: #e8ecf5;
+  padding: 16px 28px;
+  border-radius: 14px;
+  pointer-events: none;
+  text-align: center;
+  max-width: calc(100vw - 32px);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.5);
+}
+.center-notice-main {
+  font-size: clamp(22px, 4vw, 34px);
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+}
+.center-notice-sub {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffd88a;
+  font-variant-numeric: tabular-nums;
 }
 .notice {
   position: absolute;

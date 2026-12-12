@@ -12,7 +12,12 @@
  *   間に合うよう手前から速度を落とす（速度プロファイル方式）。
  *   MOB の TrafficSim と同じく、信号は停止線（junctions の stopEnd）で止まり、
  *   黄信号は止まれる距離があるときだけ止まる。一時停止は一度止まってから進む。
- * - オプション（options）: 「速度制限を無視する」は制限速度による頭打ちだけを
+ * - 巡航速度は制限速度+15km/h程度（流れに乗る速度。速度違反の基準は
+ *   一般道+30km/h・高速+40km/h以上なので、通常の自動運転で違反にはならない。
+ *   住宅街は+10km/h、施設内の道は制限どおりに抑える）。
+ *   カーブ・右左折・信号・一時停止・前車追従・目的地での停止は従来どおり
+ *   安全側に速度を落とす。
+ * - オプション（options）: 「速度制限を無視する」は巡航速度の頭打ち自体を
  *   外し、カーブ・右左折・前車追従・目的地での停止は維持する（高速域でも
  *   間に合うよう先読み距離を伸ばす）。「信号を無視する」は信号による停止
  *   だけをやめ、一時停止・右折時の対向車への譲り・前車追従は維持する。
@@ -78,9 +83,9 @@ export interface PlannedRoute {
 
 export type PlanResult = { ok: true; route: PlannedRoute } | { ok: false; reason: string }
 
-/** 自動運転のオプション。どちらも既定はオフ（制限速度・信号を守る） */
+/** 自動運転のオプション。どちらも既定はオフ（巡航は制限+15km/h程度・信号を守る） */
 export interface AutopilotOptions {
-  /** 制限速度による頭打ちを外す（車両性能・カーブ減速・前車追従は維持） */
+  /** 巡航速度（制限+15km/h程度）の頭打ちを外す（車両性能・カーブ減速・前車追従は維持） */
   ignoreSpeedLimit: boolean
   /** 信号による停止をしない（一時停止・右折時の対向車待ち・前車追従は維持） */
   ignoreSignals: boolean
@@ -116,9 +121,10 @@ const NO_LIMIT_SPEED = 80
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
-/** 制限速度から少し引いた巡航速度（m/s）。下り坂や制御の行き過ぎで超過しないため */
+/** 巡航速度（m/s）。制限速度+15km/h程度で流れに乗る（住宅街は+10、施設内の道は制限どおり） */
 function cruiseSpeed(e: Edge): number {
-  return Math.max(2.5, (e.limit - 2) / 3.6)
+  const over = e.kind === 'service' ? 0 : e.kind === 'residential' ? 10 : 15
+  return Math.max(2.5, (e.limit + over) / 3.6)
 }
 
 /** 経路探索のコスト（秒）。細い道は遠回り扱いにして幹線を優先する */

@@ -14,6 +14,7 @@
  * （立体・地下・屋上駐車場はデータ生成側で除いてある）。
  */
 import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
   drawSignNamePlate,
@@ -413,9 +414,8 @@ export class Parking {
 
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<Parking | null> {
     try {
-      const r = await fetch(url)
-      if (!r.ok) return null
-      const data = (await r.json()) as { lots: Lot[] }
+      const data = await loadJsonCached<{ lots: Lot[] }>(url)
+      if (!data) return null
       if (!data.lots?.length) return null
       return new Parking(data.lots, net, terrain)
     } catch {
