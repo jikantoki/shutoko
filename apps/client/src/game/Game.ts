@@ -381,9 +381,11 @@ export class Game {
     tracker: RouteTracker
     /** 自動運転に紐づく案内か（ブレーキ解除で手動案内に切り替わる） */
     autopilot: boolean
-    /** 経路から外れている時間と、最後に再検索した時刻 */
+    /** 経路から外れている時間と、最後に再検索を試みた時刻 */
     offTime: number
     replannedAt: number
+    /** 再検索に失敗した理由（成功・経路復帰で消える。HUD に出す） */
+    replanError: string
   } | null = null
   private routeCourse = new RouteCourse()
   private navHudAt = 0
@@ -1858,6 +1860,7 @@ export class Game {
    */
   private planRoute(
     t: JumpTarget,
+    reroute = false,
   ): { ok: true; route: PlannedRoute; lanePos: number } | { ok: false; reason: string } {
     if (!this.autopilot) return { ok: false, reason: '経路探索の準備ができていません' }
     // 今いる向きのあるエッジ（対面通行を逆向きに走っているときは逆向きのエッジ）
@@ -1870,13 +1873,19 @@ export class Game {
       } else if (!hit.edge.oneway && hit.edge.reverseId >= 0) {
         const r = this.net.allEdges[hit.edge.reverseId]
         start = { edge: r, s: r.length - hit.s, lanePos: RoadNetwork.lanePosOf(r, -hit.lateral) }
+      } else if (reroute) {
+        // コースアウト後の再検索では、一方通行を逆向きに走っていても
+        // その道路の正しい向きで経路を引く（コースは向き直す方向に出る）。
+        // ここで失敗し続けると案内が古い経路のまま残ってしまうため
+        start = { edge: hit.edge, s: hit.s, lanePos: RoadNetwork.lanePosOf(hit.edge, hit.lateral) }
       } else {
         return { ok: false, reason: '一方通行を逆向きに走っているため、経路を引けません' }
       }
     } else {
-      // 道路の外にいるときは、近くの道路で向きの合うものから始める
+      // 道路の外にいるときは、近くの道路で向きの合うものから始める。
+      // 再検索時は駐車場や路地へ入り込んでいても引けるよう、許容距離を広げる
       const near = this.findJump(this.player.position.x, this.player.position.z)
-      if (near && near.distance <= 40) {
+      if (near && near.distance <= (reroute ? 120 : 40)) {
         const e = this.net.edges[near.edgeId]
         if (e.sim) {
           const smp = this.net.sample(e, near.s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
@@ -1885,6 +1894,8 @@ export class Game {
           else if (!e.oneway && e.reverseId >= 0) {
             const r = this.net.allEdges[e.reverseId]
             start = { edge: r, s: r.length - near.s, lanePos: 0 }
+          } else if (reroute) {
+            start = { edge: e, s: near.s, lanePos: 0 }
           }
         }
       }
@@ -1895,10 +1906,27 @@ export class Game {
     return { ok: true, route: plan.route, lanePos: start.lanePos }
   }
 
-  /** ナビ案内を始める（コース表示と次の曲がり角の案内。autopilot は自動運転に紐づくか） */
-  private setNavigation(dest: JumpTarget, route: PlannedRoute, autopilot: boolean): void {
+  /**
+   * ナビ案内を始める（コース表示と次の曲がり角の案内。autopilot は自動運転に紐づくか）。
+   * fresh（新規開始）のときは、開始直後にコースアウトしてもすぐ再検索できるよう
+   * 最終再検索時刻を過去に置く。再検索で引き直した直後は、経路に乗るまで
+   * 少し待ってから次の再検索をする（引き直しの繰り返しを防ぐ）。
+   */
+  private setNavigation(
+    dest: JumpTarget,
+    route: PlannedRoute,
+    autopilot: boolean,
+    fresh = false,
+  ): void {
     const tracker = new RouteTracker(this.net, route)
-    this.nav = { dest, tracker, autopilot, offTime: 0, replannedAt: this.time }
+    this.nav = {
+      dest,
+      tracker,
+      autopilot,
+      offTime: 0,
+      replannedAt: fresh ? this.time - 10 : this.time,
+      replanError: '',
+    }
     this.routeCourse.setRoute(tracker.points)
     this.navHudAt = 0
   }
@@ -1935,7 +1963,7 @@ export class Game {
         '手動案内に切り替えました',
       )
     }
-    this.setNavigation(t, plan.route, false)
+    this.setNavigation(t, plan.route, false, true)
     const km = plan.route.totalLength / 1000
     this.showNotice(
       `案内を開始しました（${t.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}・地図から目的地をクリアできます）`,
@@ -1945,37 +1973,72 @@ export class Game {
 
   /**
    * ナビ案内の進捗・次の曲がり角表示・コース表示を更新する（毎フレーム）。
-   * 経路から大きく外れたまま3秒たったら、現在位置から目的地まで再検索する
-   * （自動運転中は自動運転側が経路を守るので再検索しない）。
+   * コースアウトしたら現在位置から目的地まで自動で再計算して引き直す
+   * （自動運転中は自動運転側が経路を守るので再検索しない。解除されたら
+   * 手動案内としてここで引き直す）。
+   * コースアウトの判定は横ずれだけでは足りない:
+   * - 大きく外れた（35m超・投影できるレッグが無い）: 1.5秒続いたら再計算
+   * - 平行路・曲がり損ねた先の道路にいる（経路のレッグでない道路で
+   *   横ずれ14m超）: 35m以内でも外れているので2.5秒続いたら再計算
+   * - 経路と逆向きに走っている（Uターン・逆走。横ずれは小さい）:
+   *   2.5秒続いたら再計算
    * 目的地に着いたら案内を終了する（自動運転中は到着表示を自動運転側に任せる）。
    */
   private updateNavigation(dt: number): void {
     if (!this.nav) return
     const p = this.player.position
-    const upd = this.nav.tracker.update(p.x, p.z)
+    const upd = this.nav.tracker.update(p.x, p.z, {
+      dx: this.player.forwardX,
+      dz: this.player.forwardZ,
+      speed: this.player.speed,
+    })
     this.routeCourse.update(upd.progress)
     if (upd.arrived && !this.autopilot?.active) {
       this.clearNavigation(`目的地（${this.nav.dest.name}）に到着しました。案内を終了します`)
       return
     }
-    // 経路から外れたら再検索（手動案内のみ。失敗したら少し待って再試行する）
-    if (!this.nav.autopilot && upd.offDist > 35 && !upd.arrived) {
+    const manual = !this.nav.autopilot || !this.autopilot?.active
+    const hitEdge = this.player.hit?.edge
+    const onRouteEdge = hitEdge ? this.nav.tracker.isOnRouteEdge(hitEdge.id) : false
+    const farOff = upd.offDist > 35
+    const offRoute =
+      manual &&
+      !upd.arrived &&
+      (farOff ||
+        upd.wrongWay ||
+        // 平行路判定は走っているときだけ（広い交差点をゆっくり横切る間や
+        // 停車中の横ずれで誤って引き直さないため）
+        (!onRouteEdge && upd.offDist > 14 && Math.abs(this.player.speed) > 2.5))
+    if (offRoute) {
       this.nav.offTime += dt
-      if (this.nav.offTime > 3 && this.time - this.nav.replannedAt > 5) {
+      const need = farOff ? 1.5 : 2.5
+      if (this.nav.offTime > need && this.time - this.nav.replannedAt > 4) {
         this.nav.replannedAt = this.time
-        const plan = this.planRoute(this.nav.dest)
+        this.nav.offTime = 0
+        hud.navSub = '経路から外れたため、経路を再計算中…'
+        const dest = this.nav.dest
+        const plan = this.planRoute(dest, true)
         if (plan.ok) {
-          const dest = this.nav.dest
           this.setNavigation(dest, plan.route, false)
-          this.showNotice('経路から外れたため、案内を引き直しました')
+          const km = plan.route.totalLength / 1000
+          this.showNotice(
+            `経路から外れたため、現在位置から案内を引き直しました（${dest.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}）`,
+          )
           return
         }
+        // 失敗したら理由を案内表示に出し、少し待って自動で再試行する
+        if (!this.nav.replanError) {
+          this.showNotice(`経路を再計算できませんでした（${plan.reason}）。再試行します`)
+        }
+        this.nav.replanError = plan.reason
+        this.navHudAt = 0
       }
     } else {
       this.nav.offTime = 0
+      if (manual && !upd.wrongWay && upd.offDist <= 14) this.nav.replanError = ''
     }
-    // HUD の案内表示は4回/秒だけ写す
-    if (this.time - this.navHudAt < 0.25) return
+    // HUD の案内表示は4回/秒だけ写す（コースアウト・再計算失敗の表示は即時）
+    if (this.time - this.navHudAt < 0.25 && !offRoute && !this.nav.replanError) return
     this.navHudAt = this.time
     const remain =
       upd.remaining < 1000 ? `${Math.round(upd.remaining)}m` : `${(upd.remaining / 1000).toFixed(1)}km`
@@ -1991,7 +2054,13 @@ export class Game {
       hud.navText = `目的地まで ${remain}`
       hud.navSub = this.nav.dest.name
     }
-    if (upd.offDist > 35 && !this.nav.autopilot) hud.navSub = '経路から外れています'
+    if (manual && this.nav.replanError) {
+      hud.navSub = `経路を再計算できません（${this.nav.replanError}）。再試行します`
+    } else if (offRoute) {
+      hud.navSub = upd.wrongWay
+        ? '経路と逆向きに走っています。再計算します…'
+        : '経路から外れています。再計算します…'
+    }
   }
 
   /**
@@ -2008,7 +2077,7 @@ export class Game {
     hud.autopilotEnd = ''
     hud.autopilotEndSub = ''
     this.autoBrakeHold = false
-    this.setNavigation(t, plan.route, true)
+    this.setNavigation(t, plan.route, true, true)
     const km = plan.route.totalLength / 1000
     if (!quiet) {
       this.showNotice(

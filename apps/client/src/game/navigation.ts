@@ -9,8 +9,10 @@
  *   首都高の出入口・分岐（本線⇔ランプの切り替わり）を拾う。
  *   交差点が複数の短いエッジに分かれている場合は、30m以内の同じ向きの
  *   曲がりを1つにまとめる（案内が何度も出ないように）。
- * - 進捗は経路上の投影で測る。経路から大きく外れたら offDist が大きくなる
- *   ので、呼び出し側（Game）が再検索するかどうか決める。
+ * - 進捗は経路上の投影で測る。コースアウトは横ずれ（offDist）・
+ *   経路区間でない道路にいるか（isOnRouteEdge）・逆向き走行（wrongWay）で
+ *   検出し、呼び出し側（Game）が現在位置から再計算する。近道や後戻りで
+ *   経路へ戻った場合は全区間から復帰先を探して進捗を合わせる。
  *
  * 描画に依存しない（Three.js を使わない）ので、Node でそのまま検証できる。
  */
@@ -34,8 +36,15 @@ export interface NavUpdate {
   progress: number
   /** 目的地までの残り距離（m） */
   remaining: number
-  /** 経路からの横ずれ（m） */
+  /**
+   * 経路からの横ずれ（m）。経路へ投影できる場所が近くに無い
+   * （大きく後戻りした・経路から離れた）ときは Infinity。
+   * 以前は投影候補が消えると前回の小さい値が残り、コースアウトを
+   * 検出できなかった。
+   */
   offDist: number
+  /** 経路の進行方向と逆向きに走っているか（Uターン・逆走の検出用） */
+  wrongWay: boolean
   /** 次の曲がり角（なければ null = 目的地まで直進） */
   next: (Maneuver & { dist: number }) | null
   /** 目的地に着いたか（残りが短く、経路の近くにいる） */
@@ -151,6 +160,9 @@ export class RouteTracker {
   /** レッグごとの始点の経路距離 */
   private legStart: number[] = []
   private legIndex = 0
+  /** 全レッグ再探索を最後に行った位置（外れている間、毎フレーム全探索しないため） */
+  private lastGlobalX = -Infinity
+  private lastGlobalZ = -Infinity
   progress = 0
   offDist = 0
 
@@ -187,12 +199,35 @@ export class RouteTracker {
     return { s: bestS, dist: bestD }
   }
 
-  /** 現在位置で進捗を更新する */
-  update(x: number, z: number): NavUpdate {
+  /**
+   * 今いる道路（向きのあるエッジ）が経路の近く（今のレッグ前後）の
+   * レッグかどうか。平行路や曲がり損ねた先の道路にいるかの判定に使う。
+   * 逆向きエッジ（対面通行の反対車線）は経路のレッグとはみなさない。
+   */
+  isOnRouteEdge(edgeId: number): boolean {
+    const legs = this.route.legs
+    const from = Math.max(0, this.legIndex - 1)
+    const to = Math.min(legs.length - 1, this.legIndex + 6)
+    for (let i = from; i <= to; i++) {
+      if (legs[i].edge.id === edgeId) return true
+    }
+    return false
+  }
+
+  /**
+   * 現在位置で進捗を更新する。
+   * heading は車の前向き（単位ベクトル）と前進速度（m/s、後退は負）。
+   * 渡すと経路と逆向きに走っているか（wrongWay）も判定する。
+   */
+  update(
+    x: number,
+    z: number,
+    heading?: { dx: number; dz: number; speed: number },
+  ): NavUpdate {
     const legs = this.route.legs
     // 今のレッグの少し前から数レッグ先まで投影し、一番近いものを採用する。
     // 後戻りは少しだけ許す（交差点で膨らんだとき等）が、大きく巻き戻らない
-    let best: { leg: number; progress: number; dist: number } | null = null
+    let best: { leg: number; progress: number; dist: number; s: number } | null = null
     const from = Math.max(0, this.legIndex - 1)
     const to = Math.min(legs.length - 1, this.legIndex + 6)
     for (let i = from; i <= to; i++) {
@@ -201,13 +236,50 @@ export class RouteTracker {
       const progress = this.legStart[i] + (p.s - leg.sFrom)
       if (progress < this.progress - 40) continue
       if (!best || p.dist < best.dist - 1 || (p.dist < best.dist + 1 && progress > best.progress)) {
-        best = { leg: i, progress, dist: p.dist }
+        best = { leg: i, progress, dist: p.dist, s: p.s }
       }
     }
-    if (best) {
+    if (
+      (!best || best.dist > 35) &&
+      Math.hypot(x - this.lastGlobalX, z - this.lastGlobalZ) > 10
+    ) {
+      this.lastGlobalX = x
+      this.lastGlobalZ = z
+      // 近くのレッグに投影できない／大きく外れているときは、全レッグから
+      // 経路へ戻れる場所を探す（近道で先のレッグへ合流した、大きく
+      // 後戻りして前のレッグへ戻った等）。十分近いときだけ採用し、
+      // そうでなければ「経路から外れている」として offDist を無限大にする
+      // （前回の小さい値を残すとコースアウトを検出できない）。
+      let rejoin: { leg: number; progress: number; dist: number; s: number } | null = null
+      for (let i = 0; i < legs.length; i++) {
+        // 近くのレッグも含める（大きく後戻りしたとき、戻った先は
+        // 今のレッグ上だが進捗の後戻り制限で通常の投影から外れている）
+        const leg = legs[i]
+        const p = this.project(leg.edge, x, z, leg.sFrom, leg.sTo)
+        if (p.dist > 12) continue
+        const progress = this.legStart[i] + (p.s - leg.sFrom)
+        if (!rejoin || p.dist < rejoin.dist) rejoin = { leg: i, progress, dist: p.dist, s: p.s }
+      }
+      if (rejoin && (!best || rejoin.dist < best.dist)) best = rejoin
+    }
+    let wrongWay = false
+    if (best && best.dist <= 35) {
       this.legIndex = best.leg
       this.progress = Math.min(best.progress, this.route.totalLength)
       this.offDist = best.dist
+      if (heading && heading.speed > 3) {
+        // 経路上の投影点での進行方向と車の前向きを比べる。
+        // 対面通行で逆向きに走ると横ずれは小さいままなので、向きで拾う
+        const e = legs[best.leg].edge
+        const i = Math.min(e.segmentAt(Math.min(best.s, e.length)), e.pointCount - 2)
+        const sx = e.xs[i + 1] - e.xs[i], sz = e.zs[i + 1] - e.zs[i]
+        const l = Math.hypot(sx, sz)
+        if (l > 1e-6 && (heading.dx * sx + heading.dz * sz) / l < -0.5) wrongWay = true
+      }
+    } else {
+      // 投影できるレッグが無い／大きく外れている。進捗は据え置き、
+      // 横ずれは無限大として呼び出し側の再検索判定に確実に引っ掛ける
+      this.offDist = best ? best.dist : Infinity
     }
     const remaining = Math.max(0, this.route.totalLength - this.progress)
     // 次の曲がり角（8m以内に迫ったものは通過したものとして次を出す）
@@ -222,6 +294,7 @@ export class RouteTracker {
       progress: this.progress,
       remaining,
       offDist: this.offDist,
+      wrongWay,
       next,
       arrived: remaining < 25 && this.offDist < 40,
     }
