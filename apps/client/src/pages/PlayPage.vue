@@ -155,4 +155,14 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   color: rgba(255, 255, 255, 0.45);
   pointer-events: none;
 }
+/* スマホ横画面: 上部ボタンを詰め、クレジットはアクセルボタンと重なるため隠す */
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .buttons {
+    top: max(8px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+  .buttons .btn { font-size: 13px; padding: 7px 11px; }
+  .credit { display: none; }
+}
 </style>

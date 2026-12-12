@@ -665,4 +665,62 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   pointer-events: none;
   font-variant-numeric: tabular-nums;
 }
+
+/*
+ * スマホ横画面（幅が700pxを超えても高さが小さいタッチ端末）:
+ * 左下の速度表示を詰めてハンドルボタンと重ねず、性能表示も小さくする。
+ * 中央下は配達/チュートリアルカード、右側はミニマップ・コイン・
+ * アクセル/ブレーキに割り当て済み（DeliveryPanel.vue / TouchControls.vue）。
+ */
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .left-stack {
+    left: max(8px, env(safe-area-inset-left));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    gap: 5px;
+    max-width: min(320px, calc(100vw - 16px));
+  }
+  .speed { min-width: 0; width: 176px; box-sizing: border-box; padding: 6px 10px; border-radius: 10px; }
+  .road { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wind { font-size: 11px; margin-left: 6px; }
+  .num { font-size: 32px; }
+  .unit { font-size: 12px; }
+  .gear { font-size: 15px; }
+  .rpm { font-size: 11px; margin-left: 5px; }
+  .limit { width: 27px; height: 27px; border-width: 3px; font-size: 12px; }
+  .limit-row { font-size: 11.5px; gap: 7px; }
+  .violations-button { font-size: 11px; padding: 4px 10px; }
+  .violation-feed { max-width: min(300px, 44vw); }
+  .violation-line { font-size: 12px; padding: 4px 8px; overflow-wrap: anywhere; }
+  .chat-box { width: clamp(260px, calc(100vw - 380px), 420px); }
+  .chat-box input { font-size: 14px; padding: 7px 9px; }
+  .chat-note { font-size: 11px; }
+  .stats {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    font-size: 10.5px;
+    line-height: 1.45;
+    padding: 5px 8px;
+    max-width: 44vw;
+  }
+  .autopilot {
+    top: max(8px, env(safe-area-inset-top));
+    font-size: 12px;
+    padding: 5px 11px;
+    max-width: calc(100vw - 400px);
+  }
+  .notice {
+    top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    font-size: 13px;
+    padding: 7px 12px;
+    max-width: min(440px, calc(100vw - 380px));
+  }
+  .spectate {
+    top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    font-size: 12.5px;
+    max-width: calc(100vw - 380px);
+  }
+  .center-notice { padding: 11px 18px; max-width: min(460px, calc(100vw - 32px)); }
+  .center-notice-main { font-size: clamp(18px, 4vw, 26px); }
+  .center-notice-sub { font-size: 12.5px; }
+}
 </style>

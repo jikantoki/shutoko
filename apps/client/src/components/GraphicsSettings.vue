@@ -62,7 +62,7 @@ function lastResultText(): string {
   <div class="note">{{ DESCRIPTION[settings.quality] }}</div>
   <div class="bench-row">
     <button class="btn" :disabled="benchmark.running" @click="onBenchmark">
-      {{ benchmark.running ? 'ベンチマーク実行中…' : 'ベンチマークで自動設定（約30秒）' }}
+      {{ benchmark.running ? 'ベンチマーク実行中…' : 'ベンチマークで自動設定（最大約30秒）' }}
     </button>
   </div>
   <div class="note">

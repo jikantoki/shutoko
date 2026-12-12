@@ -120,4 +120,20 @@ function close() {
   justify-content: flex-end;
   margin-top: 10px;
 }
+
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .bench {
+    top: max(8px, env(safe-area-inset-top));
+    width: min(400px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 10px 12px;
+  }
+  .title { font-size: 14px; }
+  .label, .message { font-size: 12px; }
+  .results { font-size: 12px; }
+  .results th, .results td { padding: 3px 4px; }
+  .note { font-size: 11px; }
+}
 </style>

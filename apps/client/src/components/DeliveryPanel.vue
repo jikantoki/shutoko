@@ -35,6 +35,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 
 <template>
   <div class="delivery-stack">
+   <div class="coin-stack">
     <!-- コイン残高（常時表示。マイナスのときは赤字・点滅・太字＋アラート） -->
     <div class="coin" :class="{ negative: delivery.coins < 0 }" title="所持コイン">
       <span class="coin-icon" aria-hidden="true">●</span>
@@ -49,8 +50,10 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
     <div v-else class="coin-hint">配達・タクシーで稼ぐ／車は1000コインで購入</div>
     <!-- クエスト進捗（配達＋タクシー合算で5回成功ごとに5000コイン） -->
     <div class="quest-hint" title="クエスト: 配達とタクシーの成功を合算して5回成功するごとに5000コイン追加付与">
-      🎯 クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）
+      🎯 クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}<span class="quest-detail">（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）</span>
     </div>
+   </div>
+   <div class="card-stack">
 
     <!-- サーバー抜き打ちイベント（30分に1回・10分以内に半径100mへ入れば報酬） -->
     <div v-if="serverEvent.current" class="card event">
@@ -170,10 +173,20 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         <button type="button" class="btn" @click="delivery.result = null">閉じる</button>
       </div>
     </div>
+   </div>
   </div>
 </template>
 
 <style scoped>
+/*
+ * PC: ミニマップの下にコイン残高・クエスト・カードを縦に積む。
+ * スマホ横画面は幅が700pxを超えることが多いため、幅だけでなく
+ * 「タッチ端末かつ高さが小さい」ことでもスマホ用配置に切り替える。
+ * スマホでは右側をミニマップ・コイン・アクセル/ブレーキ専用にし、
+ * 依頼/チュートリアル等のカードは左右のタッチボタンの間の中央下へ出す。
+ * カード幅はタッチボタン帯（左右各172px想定）を避ける幅に制限するので、
+ * ボタンに被らず、ボタンも押せる。常時の案内文は隠し、クエストは短縮表示。
+ */
 .delivery-stack {
   position: absolute;
   top: calc(max(12px, env(safe-area-inset-top)) + 250px);
@@ -182,29 +195,87 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  max-width: min(320px, calc(100vw - 24px));
+  width: min(320px, calc(100vw - 24px));
   pointer-events: none;
 }
-@media (max-width: 700px) {
+.coin-stack,
+.card-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.coin-stack > *,
+.card-stack > * {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
   .delivery-stack {
-    top: calc(max(12px, env(safe-area-inset-top)) + 200px);
-    max-width: min(300px, calc(100vw - 24px));
+    display: contents;
+  }
+  .coin-stack {
+    position: absolute;
+    /* 上部ボタン(約38px) + ミニマップ112px の下 */
+    top: calc(max(8px, env(safe-area-inset-top)) + 158px);
+    right: max(8px, env(safe-area-inset-right));
+    width: 188px;
+    gap: 4px;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .card-stack {
+    position: absolute;
+    left: 50%;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: clamp(260px, calc(100vw - 360px), 440px);
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    align-items: stretch;
     gap: 6px;
+    pointer-events: none;
+    z-index: 6;
+    scrollbar-width: none;
   }
-  /* スマホでは常時の小さな案内を出さず、残高とクエスト進捗だけにする
-     （詳しい説明はチュートリアル・依頼カード・設定画面にある） */
-  .coin-hint {
-    display: none;
+  .card-stack::-webkit-scrollbar { display: none; }
+  /* 依頼・受注中・結果を先に、イベントは後ろに回してボタンが埋もれないようにする */
+  .card-stack > .card { flex: none; order: 1; }
+  .card-stack > .card.event { order: 2; }
+  .card-stack > .off-hint { order: 1; text-align: center; }
+  /* 常時の小さな案内は隠す（詳しい説明はチュートリアル・依頼カード・設定画面にある） */
+  .coin-hint { display: none; }
+  .quest-detail { display: none; }
+  .toll-dist { display: none; }
+  .coin { font-size: 13px; padding: 4px 10px; }
+  .toll-estimate {
+    font-size: 11px;
+    padding: 4px 9px;
+    white-space: normal;
+    text-align: right;
   }
-  .card {
-    padding: 10px 12px;
-  }
-  .title {
-    font-size: 14px;
-  }
-  .sub {
-    font-size: 12px;
-  }
+  .coin-alert { font-size: 12px; padding: 4px 9px; }
+  .quest-hint { font-size: 11px; white-space: nowrap; }
+  .card { padding: 9px 11px; border-radius: 10px; }
+  .title { font-size: 14px; margin-bottom: 4px; }
+  .route { font-size: 13px; line-height: 1.45; }
+  .sub { font-size: 12px; line-height: 1.45; }
+  /* 依頼カードの長い注記はスマホでは出さない（報酬・ボーナスの要点は本文と
+     チュートリアル/設定/説明ページにある）。受注判断のボタンを見える位置に残す */
+  .card.offer .note,
+  .card.active .note { display: none; }
+  .note { font-size: 10.5px; margin-top: 5px; }
+  .row { gap: 6px; margin-top: 7px; }
+  .row .btn { font-size: 12.5px; padding: 7px 10px; }
+  /* キーボードのないスマホではショートカット表記を出さない */
+  .row .btn kbd { display: none; }
+  .total { font-size: 19px; }
+  .off-hint { font-size: 11.5px; padding: 6px 10px; }
 }
 .coin {
   background: rgba(8, 10, 18, 0.55);

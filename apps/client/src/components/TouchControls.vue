@@ -59,4 +59,18 @@ function set(key: Key, on: boolean) {
   height: 120px;
   border-radius: 20px;
 }
+
+/* スマホ横画面: ボタンを少し小さくし、左右の帯を各172pxに収める。
+   中央下の配達/チュートリアルカードと、左下の速度表示に被らない配置にする */
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .touch {
+    padding: 0 max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .touch button { width: 72px; height: 72px; font-size: 20px; }
+  .left, .right { gap: 12px; }
+  /* 左下の速度表示(約140px)の上にハンドルボタンを置く */
+  .left { margin-bottom: 148px; }
+  .touch .brake, .touch .accel { font-size: 13px; }
+  .touch .accel { height: 104px; }
+}
 </style>

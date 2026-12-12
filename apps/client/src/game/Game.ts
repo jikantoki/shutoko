@@ -2138,16 +2138,23 @@ export class Game {
         const result = makeResult(level, b.frames, this.dynRes.scale)
         b.results.push(result)
         benchmark.results = [...b.results]
-        if (b.levelIndex + 1 < BENCH_LEVELS.length) {
+        // 軽い順に試すので、目標未達が出た時点でそれより重い画質も満たせない。
+        // 残りを測らず打ち切り、目標を満たした最後の画質（最低でも未達なら「低」）で確定する
+        if (result.pass && b.levelIndex + 1 < BENCH_LEVELS.length) {
           this.beginBenchLevel(b.levelIndex + 1)
         } else {
           const adopted = chooseLevel(b.results)
           settings.quality = adopted
           settings.customQuality = { ...QUALITY[adopted] }
           settings.benchmarkResult = { level: adopted, at: new Date().toISOString(), results: b.results }
+          const cutNote = result.pass
+            ? ''
+            : adopted === level
+              ? `「${QUALITY[level].label}」でも目標未達のため計測を打ち切り、`
+              : `「${QUALITY[level].label}」が目標未達のため計測を打ち切り、`
           this.endBenchmark(
             adopted,
-            `「${QUALITY[adopted].label}」画質を採用して設定に保存しました（後から手動で変えられます）`,
+            `${cutNote}「${QUALITY[adopted].label}」画質を採用して設定に保存しました（後から手動で変えられます）`,
           )
         }
       }

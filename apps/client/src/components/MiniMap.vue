@@ -31,10 +31,14 @@ function open() {
   border-radius: 50%;
   cursor: pointer;
 }
-@media (max-width: 700px) {
+/* スマホ横画面は幅が700pxを超えることが多いので、高さとタッチでも判定する。
+   上部ボタンとコイン表示の間に収まる112pxにする */
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
   .minimap {
-    width: 140px;
-    height: 140px;
+    top: calc(max(8px, env(safe-area-inset-top)) + 46px);
+    right: max(8px, env(safe-area-inset-right));
+    width: 112px;
+    height: 112px;
   }
 }
 </style>
