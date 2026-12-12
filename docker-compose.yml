@@ -7,6 +7,8 @@ services:
     ports:
       - "8787:8787"
     environment:
+      # アカウントAPI（PHP）への中継先。ブラウザは同一オリジンの /account-api を叩く
+      ACCOUNT_API_URL: "http://account:80"
       # MOB の台数（増やすほど渋滞しやすい）
       TRAFFIC_COUNT: "4500"
       GROUND_TRAFFIC: "9500"

@@ -8,7 +8,8 @@
 # アカウント側を使うときだけ、.env を用意して明示的に重ねて起動する:
 #   cp .env.example .env   # パスワードを実値に書き換える（.env は git 管理外）
 #   docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
-# 疎通確認: curl http://localhost:8788/health
+# 疎通確認: curl http://localhost:8788/health（ホスト内のみ公開。ブラウザからは
+# ゲームサーバー経由の /account-api を使うので、8788 を外部公開する必要はない）
 #
 # このファイルを読み込んだ場合は MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD が必須で、
 # 未設定なら空パスワードで起動せず、設定を促すエラーで止まる。
@@ -47,7 +48,7 @@ services:
       mysql:
         condition: service_healthy
     ports:
-      - "${ACCOUNT_PORT:-8788}:80"
+      - "127.0.0.1:${ACCOUNT_PORT:-8788}:80"
     environment:
       DB_HOST: mysql
       DB_PORT: "3306"

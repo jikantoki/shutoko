@@ -1,5 +1,5 @@
 # オンラインアカウント API（PHP + Apache + composer）
-# 本実装はまだで、準備構造（/health の疎通確認のみ）。
+# 登録・ログイン・同期・公開プロフィールを提供する。
 # ゲームサーバー（Node.js + WebSocket、リポジトリ直下の Dockerfile）とは別サービス。
 
 # ---- 1. composer で依存を入れる ----
@@ -14,7 +14,10 @@ FROM php:8.3-apache
 RUN docker-php-ext-install pdo_mysql \
     && a2enmod rewrite \
     && sed -i 's|DocumentRoot /var/www/html|DocumentRoot /var/www/html/public|' /etc/apache2/sites-available/000-default.conf \
-    && sed -i 's|<Directory /var/www/>|<Directory /var/www/html/public/>|' /etc/apache2/apache2.conf
+    && sed -i 's|<Directory /var/www/>|<Directory /var/www/html/public/>|' /etc/apache2/apache2.conf \
+    && printf '%s\n' '<Directory /var/www/html/public>' '    AllowOverride None' '    FallbackResource /index.php' '    Require all granted' '</Directory>' >> /etc/apache2/apache2.conf
+# FallbackResource: /auth/register 等の実ファイルが無いパスを index.php へ回す
+# （これが無いと Apache が 404 の HTML を返し、API が全滅する）
 WORKDIR /var/www/html
 COPY apps/account/ ./
 COPY --from=vendor /app/vendor ./vendor

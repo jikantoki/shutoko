@@ -59,8 +59,36 @@ function backToCredentials(): void {
   error.value = ''
 }
 
+function validate(): string {
+  if (!/^[A-Za-z0-9_.-]{3,64}$/.test(userId.value.trim())) {
+    return 'ログインIDは半角英数字と _ . - の3〜64文字にしてください'
+  }
+  const needsPassword = mode.value === 'register' || loginStep.value !== 'otp'
+  if (mode.value !== 'reset' && needsPassword && password.value.length < 8) {
+    return 'パスワードは8文字以上にしてください'
+  }
+  const needsMail = mode.value === 'register' || mode.value === 'reset' || loginStep.value === 'mail'
+  if (needsMail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailAddress.value.trim())) {
+    return 'メールアドレスの形式が正しくありません'
+  }
+  const needsCode = (mode.value === 'login' && loginStep.value === 'otp') || (mode.value === 'reset' && resetStep.value === 'confirm')
+  if (needsCode && code.value.replace(/[^0-9]/g, '').length !== 6) {
+    return '確認コードは6桁で入力してください'
+  }
+  if (mode.value === 'reset' && resetStep.value === 'confirm' && newPassword.value.length < 8) {
+    return '新しいパスワードは8文字以上にしてください'
+  }
+  return ''
+}
+
 async function submit(): Promise<void> {
   error.value = ''
+  notice.value = ''
+  const problem = validate()
+  if (problem) {
+    error.value = problem
+    return
+  }
   busy.value = true
   try {
     if (mode.value === 'reset') {
@@ -183,7 +211,7 @@ async function logout(): Promise<void> {
           <button :class="{ active: mode === 'register' }" @click="mode = 'register'">新規登録</button>
           <button :class="{ active: mode === 'reset' }" @click="mode = 'reset'; resetStep = 'request'">パスワード再設定</button>
         </div>
-        <form @submit.prevent="submit">
+        <form novalidate @submit.prevent="submit">
           <template v-if="mode === 'reset'">
             <label>
               ログインID
@@ -255,10 +283,13 @@ async function logout(): Promise<void> {
           </template>
 
           <p v-if="notice" class="sub">{{ notice }}</p>
-          <p v-if="error" class="error">{{ error }}</p>
+          <p v-if="error" class="error" role="alert">{{ error }}</p>
           <p v-if="account.unavailable && loginStep === 'credentials'" class="sub">前回の接続: {{ account.unavailable }}</p>
-          <button class="btn primary" type="submit" :disabled="busy">
+          <button class="btn primary" type="submit" :disabled="busy" :aria-busy="busy">
             {{
+              busy
+                ? '通信中…'
+                :
               mode === 'reset'
                 ? resetStep === 'request'
                   ? '確認コードを送る'

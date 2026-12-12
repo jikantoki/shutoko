@@ -82,6 +82,10 @@ function bearerToken(): string
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = rtrim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/', '/') ?: '/';
+// ゲームサーバー経由では接頭辞は外れるが、外部の逆プロキシがそのまま渡した場合にも備える
+if ($path === '/account-api' || str_starts_with($path, '/account-api/')) {
+    $path = substr($path, strlen('/account-api')) ?: '/';
+}
 
 try {
     if ($path === '/health' || $path === '/') {

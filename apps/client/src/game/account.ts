@@ -9,8 +9,10 @@
  *   端末側をアップロードする（初回移行）。以後は変更を検知して定期的に送る
  * - 認証はアクセストークン（Bearer）。トークンはこの端末に保存する。
  *   サーバー側は SHA-256 ハッシュで保存され、有効期限つき
- * - API の場所は既定で「同じホストの 8788 番ポート」（docker-compose.account.yml）。
- *   逆プロキシ等で変える場合は localStorage shutoko.accountApiUrl か
+ * - API の場所は既定で同一オリジンの /account-api（ゲームサーバーが
+ *   アカウントAPIへ中継する）。https の本番から平文 HTTP の 8788 番へ
+ *   直接つなぐと TLS 不一致・ポート未公開で必ず失敗するため、直接はつながない。
+ *   変える場合は localStorage shutoko.accountApiUrl か
  *   ビルド時の VITE_ACCOUNT_API_URL で指定する
  */
 import { reactive } from 'vue'
@@ -59,21 +61,38 @@ export function accountApiBase(): string {
   const fromEnv = (import.meta.env.VITE_ACCOUNT_API_URL as string | undefined) ?? ''
   if (fromEnv) return fromEnv.replace(/\/$/, '')
   if (location.protocol === 'http:' || location.protocol === 'https:') {
-    return `${location.protocol}//${location.hostname}:8788`
+    return '/account-api'
   }
-  return 'http://localhost:8788'
+  // Electron / Capacitor 等、同一オリジンにゲームサーバーが無い環境
+  return 'https://shutoko.enoki.xyz/account-api'
 }
 
+const API_TIMEOUT_MS = 15_000
+
 async function api(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
-  const res = await fetch(`${accountApiBase()}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.headers ?? {}),
-    },
-  })
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  const base = accountApiBase()
+  let res: Response
+  try {
+    res = await fetch(`${base}${path}`, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch (e) {
+    // 届かない・タイムアウト等。無反応に見えないよう、理由を必ず言葉にする
+    if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      throw new Error(`アカウントサーバーから応答がありません（${base}）。アカウント側が起動しているか確認してください`)
+    }
+    throw new Error(`アカウントサーバーに接続できません（${base}）。アカウント側が起動しているか確認してください`)
+  }
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+  if (!data) {
+    throw new Error(`アカウントサーバーが想定外の応答を返しました（HTTP ${res.status}、${base}${path}）`)
+  }
   if (!res.ok || data.ok !== true) {
     throw new Error(typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${res.status})`)
   }
@@ -332,13 +351,13 @@ export interface PublicProfile {
 
 /** 公開プロフィールを取得する。存在しない・無効化されたユーザーは null */
 export async function fetchPublicProfile(userId: string): Promise<PublicProfile | null> {
-  const res = await fetch(`${accountApiBase()}/users/${encodeURIComponent(userId)}`)
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  if (res.status === 404) return null
-  if (!res.ok || data.ok !== true) {
-    throw new Error(typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${res.status})`)
+  try {
+    const data = await api(`/users/${encodeURIComponent(userId)}`)
+    return data.profile as PublicProfile
+  } catch (e) {
+    if (e instanceof Error && e.message === 'ユーザーが見つかりません') return null
+    throw e
   }
-  return data.profile as PublicProfile
 }
 
 /** 管理画面のアカウント一覧の1行 */

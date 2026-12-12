@@ -23,12 +23,14 @@
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
  *   ADMIN_PASSWORD 管理画面（/admin）のパスワード。未設定なら仮の既定値 'admin'（将来は MySQL のアカウント管理へ移行する）
+ *   ACCOUNT_API_URL アカウントAPI（PHP）の中継先。既定 http://127.0.0.1:8788、Docker では http://account:80
  *
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { gzipSync } from 'node:zlib'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
@@ -68,6 +70,7 @@ import {
 } from '@shutoko/shared'
 
 const PORT = Number(process.env.PORT ?? 8787)
+const ACCOUNT_API_URL = process.env.ACCOUNT_API_URL ?? 'http://127.0.0.1:8788'
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
@@ -220,6 +223,61 @@ function playerCount(): number {
   return n
 }
 
+
+/**
+ * アカウントAPI（PHP + MySQL、別コンテナ）への中継。
+ * ブラウザは同一オリジンの /account-api/* だけを叩き、ここから
+ * ACCOUNT_API_URL へ転送する。https の本番ページから平文 HTTP の
+ * 8788 番ポートへ直接 fetch すると TLS 不一致・ポート未公開で失敗し、
+ * ボタンが無反応に見えるため、この経路を正とする。
+ * アカウント側が起動していない場合は、理由つきの JSON を必ず返す。
+ */
+function accountApiProxy(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const fail = (status: number, error: string) => {
+    if (res.headersSent) { res.destroy(); return }
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify({ ok: false, error }))
+  }
+  let target: URL
+  try {
+    target = new URL(ACCOUNT_API_URL)
+  } catch {
+    fail(502, 'アカウントAPIの中継先（ACCOUNT_API_URL）が不正です')
+    return
+  }
+  const upstreamPath = (url.pathname.slice('/account-api'.length) || '/') + url.search
+  const headers = { ...req.headers, host: target.host }
+  delete headers.connection
+  const doRequest = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const upstream = doRequest(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      path: upstreamPath,
+      method: req.method ?? 'GET',
+      headers,
+      timeout: 15_000,
+    },
+    (up) => {
+      const outHeaders = { ...up.headers }
+      delete outHeaders.connection
+      delete outHeaders['transfer-encoding']
+      res.writeHead(up.statusCode ?? 502, outHeaders)
+      up.pipe(res)
+    },
+  )
+  upstream.on('timeout', () => {
+    upstream.destroy()
+    fail(504, 'アカウントサーバーから応答がありません。アカウント側（MySQL + PHP）が起動しているか確認してください')
+  })
+  upstream.on('error', (e) => {
+    console.error(`アカウントAPIへ中継できません (${ACCOUNT_API_URL}): ${e.message}`)
+    fail(502, 'アカウントサーバーに接続できません。アカウント側（MySQL + PHP）が起動しているか確認してください')
+  })
+  req.pipe(upstream)
+}
+
 const http = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
@@ -249,6 +307,9 @@ const http = createServer((req, res) => {
     return
   } else if (path === '/admin/time') {
     adminTime(url, res)
+    return
+  } else if (path === '/account-api' || path.startsWith('/account-api/')) {
+    accountApiProxy(req, res, url)
     return
   } else if (path.startsWith('/admin/api/')) {
     void adminApi(req, res, path)

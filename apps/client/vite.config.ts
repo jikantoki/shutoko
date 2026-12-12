@@ -75,7 +75,7 @@ export default defineConfig({
         // 道路・建物データは数が多いので、最初に全部は保存せず、読み込んだものから保存していく
         globIgnores: ['data/**'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/admin/, /^\/health/, /^\/data\//],
+        navigateFallbackDenylist: [/^\/admin/, /^\/health/, /^\/data\//, /^\/account-api\//],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         runtimeCaching: [
           {
@@ -93,6 +93,13 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
+    // 開発時も本番と同じ /account-api 経路にする（アカウントAPIは 8788 で起動しておく）
+    proxy: {
+      '/account-api': {
+        target: 'http://localhost:8788',
+        rewrite: (path) => path.replace(/^\/account-api/, ''),
+      },
+    },
   },
   build: {
     target: 'es2022',

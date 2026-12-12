@@ -972,10 +972,22 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 アカウント側は `docker-compose.account.yml` に分けてあり、通常の `docker compose up -d --build` ではそのファイルを読み込まないため、MySQL のパスワード環境変数がなくても今までどおりゲームサーバーだけが起動します（Compose は無効な profile のサービス分も環境変数展開を行うため、profile だけで分ける形だと必須チェックが通常起動まで止めてしまうためです）。アカウント側を使うときだけ、`.env` を用意して明示的に重ねて起動します。この場合は `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` が必須で、未設定なら空パスワードで起動せず、設定を促すエラーで止まります:
 
 ```bash
-cp .env.example .env        # MYSQL_PASSWORD 等を実値に書き換える（.env は git 管理外）
+cp .env.example .env        # MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD / SMTP_* を実値に書き換える（.env は git 管理外）
 docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
 curl http://localhost:8788/health   # {"ok":true,"service":"account","db":"ok"} になれば疎通OK
+curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが実際に叩く経路の確認
 ```
+
+**本番（https）での経路**: ブラウザは同一オリジンの `/account-api/*` だけを叩き、
+ゲームサーバー（Node.js）が `ACCOUNT_API_URL`（Docker では `http://account:80`、
+既定は `http://127.0.0.1:8788`）へ中継します。以前の既定だった
+「同じホストの8788番ポートへ直接 fetch」は、https ページから平文 HTTP の
+8788 番へつなぐ形になり TLS 不一致・ポート未公開で必ず失敗して
+「登録ボタンを押しても無反応」に見えたため廃止しました。アカウント側の
+8788 番はホスト内（127.0.0.1）だけに公開し、外部へ開ける必要はありません。
+アカウント側が起動していない場合は中継が理由つきの JSON（502/504）を返し、
+画面にもエラーが表示されます。デプロイ時はゲームサーバー側も再ビルド・再起動が
+必要です（中継とクライアントの経路変更を含むため）。
 
 - 秘密情報（MySQL のパスワード等）は実値をリポジトリに書かず、`.env`（`.env.example` が雛形）から環境変数で渡します。PHP 側は `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` を読み、環境変数がない場合は `apps/account/env.php`（`env.example.php` の形、git 管理外）の `MySQL_Host` 等の定数を読みます（`apps/account/src/Database.php`）
 - スキーマは `apps/account/database/schema.sql` で、MySQL の初回起動時にだけ実行されます（データボリューム `mysql-data` が空のとき）。作り直すときはボリュームを消してから起動し直してください。既にボリュームがある環境で列が増えた場合は、手で `ALTER TABLE user_list ADD COLUMN lastLoginAt INT NULL; ALTER TABLE user_secret_list ADD COLUMN otpExpiresAt INT NULL, ADD COLUMN otpAttempts INT NOT NULL DEFAULT 0, ADD COLUMN otpSentAt INT NULL, ADD COLUMN resetOtp TEXT NULL, ADD COLUMN resetOtpExpiresAt INT NULL, ADD COLUMN resetOtpAttempts INT NOT NULL DEFAULT 0, ADD COLUMN resetOtpSentAt INT NULL;` を実行してください
@@ -1034,8 +1046,12 @@ API（`apps/account/public/index.php`）:
 - 初回ログイン時は、サーバー側にデータがあればそちらを端末へ反映し、なければ端末側を
   アップロードして移行します。以後は変更を検知して30秒ごとに送ります（版管理つきで、
   別端末で更新されていたら 409 で止まり、上書きしません）
-- API の場所は既定で「同じホストの8788番ポート」です。逆プロキシ等で変える場合は
-  ビルド時の `VITE_ACCOUNT_API_URL` か、端末の localStorage `shutoko.accountApiUrl` で指定します
+- API の場所は既定で同一オリジンの `/account-api` です（ゲームサーバーが
+  アカウントAPIへ中継。開発時の Vite も同じ経路を 8788 番へ中継します）。
+  変える場合はビルド時の `VITE_ACCOUNT_API_URL` か、端末の localStorage
+  `shutoko.accountApiUrl` で指定します。通信は15秒でタイムアウトし、
+  接続できない・応答が想定外・入力が不正な場合は理由を画面に表示します
+  （ボタンは通信中表示になります）
 - 同期のたびに、集計用の列（コイン・購入済み車種・クエスト進捗・完了件数・累計獲得・
   免許証番号など）と `violations` / `job_history` の表も更新します
 
