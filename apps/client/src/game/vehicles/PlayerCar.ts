@@ -412,8 +412,8 @@ export class PlayerCar {
     // ブレーキを離したら後退ロック解除（アナログ入力は小さい値を離したとみなす）
     if (input.brake <= 0.05) this.reverseLock = false
     if (input.brake > 0.05) {
-      if (vf > 0.15 || this.reverseLock) {
-        // 前進中（または前進から止まった保持中）: 減速して0km/hで止まり、そのままでは後退しない
+      if (vf > 0.15 || this.reverseLock || input.noReverse) {
+        // 前進中（または前進から止まった保持中・自動運転）: 減速して0km/hで止まり、そのままでは後退しない
         if (vf > 0.15) this.reverseLock = true
         if (vf > 0) acc -= input.brake * 11
         this.braking = true
@@ -428,7 +428,7 @@ export class PlayerCar {
     acc -= GRAVITY * Math.sin(this.pitch)
     vf += acc * dt
     // 前進からブレーキで止まった保持中は、坂道でも後ろへ転がらず0km/hで保持する
-    if (this.reverseLock && input.brake > 0.05 && vf < 0) vf = 0
+    if ((this.reverseLock || input.noReverse) && input.brake > 0.05 && vf < 0) vf = 0
     if (input.throttle === 0 && input.brake === 0 && Math.abs(vf) < 0.3) vf = 0
     if (input.handbrake) vf *= Math.exp(-0.6 * dt)
 

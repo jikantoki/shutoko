@@ -41,6 +41,7 @@ import {
   type Edge,
   type Sample,
 } from '@shutoko/shared'
+import { PedalControl } from './pedalControl.ts'
 
 /** 前車・他車両（MOB の Obstacle と同じ形。type は自転車の判定にだけ使う） */
 export interface AutoObstacle {
@@ -69,6 +70,8 @@ export interface AutoInput {
   /** ウィンカー（-1 = 左、1 = 右、0 = なし） */
   indicator: -1 | 0 | 1
   analog: boolean
+  /** ブレーキで後退しない（自動運転は後退しないため常に入れる） */
+  noReverse: boolean
 }
 
 export interface RouteLeg {
@@ -165,6 +168,8 @@ export class Autopilot {
   private turnHoldDir: -1 | 0 | 1 = 0
   private wrongWayTime = 0
   private stallTime = 0
+  /** アクセル・ブレーキ制御（ブレフラ・停車中の後退を抑制する状態つき制御） */
+  private pedal = new PedalControl()
   /**
    * 青信号を通過したあとの猶予（残り距離がこの値以上＝通過地点から
    * SIGNAL_PASS_GRACE_M 以内の間は、次の信号で止まらない）。
@@ -376,6 +381,7 @@ export class Autopilot {
     this.offRouteTime = 0
     this.wrongWayTime = 0
     this.stallTime = 0
+    this.pedal.reset()
     this.suffix = new Array(route.legs.length).fill(0)
     for (let i = route.legs.length - 2; i >= 0; i--) {
       const l = route.legs[i + 1]
@@ -456,7 +462,7 @@ export class Autopilot {
     obstacles: AutoObstacle[],
     wheelbase: number,
   ): AutoUpdate {
-    const idle: AutoInput = { steer: 0, throttle: 0, brake: 0.7, handbrake: false, horn: false, flash: false, indicator: 0, analog: true }
+    const idle: AutoInput = { steer: 0, throttle: 0, brake: 0.7, handbrake: false, horn: false, flash: false, indicator: 0, analog: true, noReverse: true }
     if (!this.active || !this.route) {
       return { input: idle, status: 'failed', reason: '', remaining: 0, targetSpeed: 0 }
     }
@@ -786,20 +792,12 @@ export class Autopilot {
     }
 
     // ---- アクセル・ブレーキ ----
-    const err = vTarget - v
-    let throttle = 0
-    let brake = 0
-    if (err > 0.25) throttle = clamp(err * 0.22, 0, 0.75)
-    else if (err < -0.3) brake = clamp(-err * 0.22, 0, 1)
-    if (vTarget < 0.15 && Math.abs(v) < 0.6) brake = 0.65 // 停止保持（坂道で転がらない）
-    if (v < -0.2) {
-      // 後ろへ転がり始めたらアクセルで止める（後退はしない）
-      throttle = 0.5
-      brake = 0
-    }
+    // 状態つき制御（目標速度の平滑化・ヒステリシス・変化率制限）で、
+    // ブレーキランプの小刻みな点滅と停車中の後退を抑える（pedalControl.ts）
+    const { throttle, brake } = this.pedal.update(dt, v, vTarget)
 
     return {
-      input: { steer, throttle, brake, handbrake: false, horn: false, flash: false, indicator, analog: true },
+      input: { steer, throttle, brake, handbrake: false, horn: false, flash: false, indicator, analog: true, noReverse: true },
       status: 'driving',
       reason: '',
       remaining: this.remaining,

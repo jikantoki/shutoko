@@ -21,6 +21,8 @@ export interface InputState {
   indicator: -1 | 0 | 1
   /** アナログ入力（スティック・ハンコン）か */
   analog: boolean
+  /** ブレーキで後退しない（自動運転用。手動入力では未設定） */
+  noReverse?: boolean
 }
 
 /** 画面のタッチボタン（Vue のコンポーネントが書き込む） */
