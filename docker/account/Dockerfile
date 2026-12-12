@@ -5,8 +5,10 @@
 # ---- 1. composer で依存を入れる ----
 FROM composer:2 AS vendor
 WORKDIR /app
-COPY apps/account/composer.json ./
-# 依存が増えたら composer.lock もコピーして install する
+COPY apps/account/composer.json apps/account/composer.lock* ./
+# composer.lock があればそれで固定して install する（無ければ composer.json から解決）。
+# PHPMailer は 7.4.0 未満がセキュリティアドバイザリ該当のため ^7.4 を指定している
+# （^6.8 では 7.0 未満しか入らず、composer の advisories block で止まる）。
 RUN composer install --no-dev --no-interaction --no-progress --ignore-platform-req=ext-pdo_mysql
 
 # ---- 2. 実行用（PHP + Apache、DocumentRoot は public/） ----
