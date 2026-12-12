@@ -1,5 +1,5 @@
 /**
- * 効果音（クラクション・バック中の警告音・エンジン音）。Web Audio で音を作る（音声ファイルは使わない）。
+ * 効果音（クラクション・バック中の警告音・エンジン音・MOBとの衝突音）。Web Audio で音を作る（音声ファイルは使わない）。
  *
  * 日本の乗用車のクラクションは、2つの音（約 415Hz と 495Hz）を重ねた「プー」という音。
  * 音の高さは設定で変えられる（300〜1000Hz の50Hz刻み、1〜3音の重ね合わせ）。
@@ -495,6 +495,139 @@ export function previewHorn(freqs: number[], type: HornType = 'spiral'): void {
   }
   if (ctx.state === 'running') play()
   else void ctx.resume().then(play).catch(() => {})
+}
+
+// ---------------------------------------------------------------
+// MOBとの衝突音（クラッシュ音）
+// ---------------------------------------------------------------
+
+/**
+ * 衝突音の波形（1回分）。intensity = ぶつかった強さ（0〜1）、light = 自転車・バイク相手の軽い音。
+ * 実物の衝突音は、車体の潰れる低い衝撃（数十Hzの減衰振動）に、板金や部品が壊れる
+ * 短い雑音のバースト（バリバリ）と金属の共振が重なったもの。強くぶつかるほど
+ * 低い衝撃が大きく長くなり、破砕のバーストと共振が増えて、ガラスの割れる高い音も混ざる。
+ * 弱い接触は短い「コツン」だけになる。毎回少し違う音になるよう乱数で散らす
+ */
+export function crashWave(sampleRate: number, intensity: number, light = false, seed = 1): Float32Array<ArrayBuffer> {
+  let r = seed >>> 0 || 1
+  const rand = () => {
+    r ^= r << 13
+    r ^= r >>> 17
+    r ^= r << 5
+    return (r >>> 0) / 4294967296
+  }
+  const i = Math.max(0, Math.min(1, intensity))
+  const seconds = light ? 0.3 + 0.4 * i : 0.4 + 0.8 * i
+  const n = Math.round(sampleRate * seconds)
+  const out = new Float32Array(n)
+  // 減衰振動を足す（衝突の瞬間に作るので、サンプルごとに sin/exp を呼ばず漸化式で回す）
+  const ring = (at: number, f: number, tau: number, amp: number, ph = 0) => {
+    const len = Math.min(n - at, Math.round(sampleRate * tau * 4.5))
+    if (len <= 0) return
+    const a = Math.exp(-1 / (tau * sampleRate))
+    const w = (2 * Math.PI * f) / sampleRate
+    const cw = a * Math.cos(w), sw = a * Math.sin(w)
+    let re = Math.cos(ph), im = Math.sin(ph)
+    for (let k = 0; k < len; k++) {
+      out[at + k] += amp * im
+      const nre = re * cw - im * sw
+      im = re * sw + im * cw
+      re = nre
+    }
+  }
+  // 車体の潰れる低い衝撃（強いほど低く長く。自転車相手は弱く高め）
+  const f0 = light ? 130 - 40 * i : 88 - 34 * i
+  const tau0 = (light ? 0.03 : 0.055) + 0.13 * i
+  const amp0 = light ? 0.45 : 1
+  ring(0, f0, tau0, amp0)
+  ring(0, f0 * 2.02, tau0 * 0.7, amp0 * 0.35, 0.4)
+  // 板金・部品の破砕（短い雑音のバースト。前半に集中し、強いほど数と広がりが増える）
+  const bursts = Math.round((light ? 4 : 7) + (light ? 18 : 42) * i)
+  const spread = 0.025 + 0.3 * i
+  const decay = Math.exp(-1 / (0.004 * sampleRate))
+  for (let b = 0; b < bursts; b++) {
+    const at = Math.round(-Math.log(1 - rand() * 0.96) * spread * sampleRate)
+    const len = Math.min(n - at, Math.round(sampleRate * (0.003 + rand() * 0.014)))
+    if (len <= 0) continue
+    let amp = (0.25 + rand() * 0.75) * (light ? 0.5 : 0.8) * Math.exp(-at / sampleRate / (spread * 2.2))
+    let prev = 0
+    for (let k = 0; k < len; k++) {
+      // 差分で低い成分を削って「バリッ」とした質感にする
+      const white = rand() * 2 - 1
+      out[at + k] += amp * (white - prev * 0.72)
+      prev = white
+      amp *= decay
+    }
+  }
+  // 金属の共振（部品・パネルの鳴り。強いほど本数が増える）
+  const modes = 3 + Math.round(7 * i)
+  const logLo = Math.log(light ? 900 : 600)
+  for (let m = 0; m < modes; m++) {
+    const f = Math.exp(logLo + rand() * (Math.log(3600) - logLo))
+    ring(Math.round(rand() * 0.03 * sampleRate), f, 0.02 + rand() * 0.07, (0.1 + rand() * 0.3) * (light ? 0.7 : 1), rand() * 6.28)
+  }
+  // ガラスの割れる音（強い衝突だけ。高い短い響きを少し遅れて散らす）
+  if (!light && i > 0.5) {
+    const shards = Math.round(6 + 16 * (i - 0.5) * 2)
+    for (let s = 0; s < shards; s++) {
+      ring(
+        Math.round((0.02 + rand() * 0.28 * i) * sampleRate),
+        3800 + rand() * 3400,
+        0.008 + rand() * 0.022,
+        0.05 + rand() * 0.13,
+      )
+    }
+  }
+  // 直流を除き、少しひずませて（tanh の近似）大きさをそろえる
+  let mean = 0
+  for (let k = 0; k < n; k++) mean += out[k]
+  mean /= n
+  let peak = 0
+  for (let k = 0; k < n; k++) {
+    const x = (out[k] - mean) * 1.25
+    out[k] = x / (1 + Math.abs(x))
+    const av = Math.abs(out[k])
+    if (av > peak) peak = av
+  }
+  const inv = 1 / (peak || 1)
+  for (let k = 0; k < n; k++) out[k] *= inv
+  return out
+}
+
+/**
+ * MOBにぶつかったときの音を鳴らす。speed = 近づく速さ（m/s）、light = 自転車・バイク相手。
+ * 音量・長さ・音色は強さで変える: 時速約3kmの接触は小さな「コツン」、
+ * 時速50km級の衝突は大きく長い「ドン＋バリバリ＋ガラス」になる。
+ * 自分の車の衝突なので立体音響にはせず、そのまま聞こえる形にする（クラクションと同じ）。
+ * 専用の音量設定は足さず固定（自分のクラクションと同じ扱い）
+ */
+export function playCrash(speed: number, light = false): void {
+  if (!ctx || !master || ctx.state !== 'running') return
+  // 近づく速さを対数で強さに直す（0.8m/s で 0、15m/s で 1）
+  const i = Math.max(0, Math.min(1, Math.log(Math.max(speed, 0.8) / 0.8) / Math.log(15 / 0.8)))
+  const data = crashWave(ctx.sampleRate, i, light, (Math.random() * 0xffffffff) >>> 0)
+  const buf = ctx.createBuffer(1, data.length, ctx.sampleRate)
+  buf.copyToChannel(data, 0)
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  // 弱い接触はこもった音、強い衝突ほど高い成分まで出す
+  const tone = ctx.createBiquadFilter()
+  tone.type = 'lowpass'
+  tone.frequency.value = 900 + 5200 * i
+  tone.Q.value = 0.5
+  const gain = ctx.createGain()
+  gain.gain.value = (light ? 0.55 : 1) * (0.1 + 0.75 * Math.pow(i, 1.2))
+  src.connect(tone)
+  tone.connect(gain)
+  gain.connect(master)
+  // 街で跳ね返る分も少し足す（クラクションと共有のエコー）
+  const echo = hornEcho()
+  if (echo) gain.connect(echo)
+  src.onended = () => {
+    gain.disconnect()
+    tone.disconnect()
+  }
+  src.start()
 }
 
 // ---------------------------------------------------------------

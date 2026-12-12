@@ -92,7 +92,7 @@ import {
   pickupJobServer,
   sendProgress,
 } from './account.ts'
-import { EngineSound, Horn, ReverseBeeper, updateListener } from './audio.ts'
+import { EngineSound, Horn, playCrash, ReverseBeeper, updateListener } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
@@ -927,9 +927,26 @@ export class Game {
   private pushAcc = new Map<number, { dv: number; ds: number }>()
   private lastPush = 0
   private accidentAt = new Map<number, number>()
+  /** 最後に衝突音を鳴らした時刻と、そのときの近づく速さ（連打防止用） */
+  private lastCrashAt = -1e9
+  private lastCrashSpeed = 0
 
   private handleImpacts(): void {
     const list = this.player.impacts
+    // 衝突音は、この刻みでいちばん強くぶつかった分だけ鳴らす（多重衝突で重ねない）。
+    // 押し続けている間も記録は来続けるので、0.3秒以内の再鳴動は前回より十分強いときだけ。
+    // 時速約3km未満の接触（駐車の押し合いなど）は鳴らさず、ベンチマーク中も鳴らさない
+    let hardest: Impact | null = null
+    for (const im of list) if (!hardest || im.speed > hardest.speed) hardest = im
+    if (
+      hardest && !this.bench && hardest.speed >= 0.8 &&
+      (this.time - this.lastCrashAt > 0.3 || hardest.speed > this.lastCrashSpeed * 1.6)
+    ) {
+      this.lastCrashAt = this.time
+      this.lastCrashSpeed = hardest.speed
+      const name = VEHICLE_TYPES[hardest.type]?.name ?? ''
+      playCrash(hardest.speed, name === 'mamachari' || name === 'sport-bicycle' || name === 'bike')
+    }
     for (const im of list) {
       const a = this.pushAcc.get(im.id) ?? { dv: 0, ds: 0 }
       a.dv += im.dv

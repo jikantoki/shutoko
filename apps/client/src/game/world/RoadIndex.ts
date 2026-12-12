@@ -4,7 +4,7 @@
  *
  * 高架の上と下の一般道のように道路が重なる場所では、今の車の高さに一番近い路面を選ぶ。
  */
-import type { Edge, RoadNetwork } from '@shutoko/shared'
+import { junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 
 const CELL = 32
 
@@ -23,6 +23,8 @@ export interface RoadHit {
 
 export class RoadIndex {
   private cells = new Map<number, number[]>()
+  /** 交差点の形（最初に必要になったときに取る。RoadBuilder が先に計算済みのことが多い） */
+  private junctionData: JunctionData | null = null
 
   constructor(private net: RoadNetwork) {
     net.edges.forEach((e, ei) => {
@@ -46,6 +48,16 @@ export class RoadIndex {
 
   edge(id: number): Edge {
     return this.net.edges[id]
+  }
+
+  /**
+   * 点 (x, z, y) が交差点の床（白線のない舗装の範囲）の中か。高さも見るので、
+   * 地上の交差点の上を通る高架・首都高の上では false になる。
+   * プレイヤーの壁の当たり判定を交差点内だけ無効にするのに使う
+   */
+  inJunctionFloor(x: number, z: number, y: number): boolean {
+    this.junctionData ??= junctionsOf(this.net)
+    return this.junctionData.containsJunctionAt(x, z, y)
   }
 
   /** (x, z) の升目にある区間（エッジ番号, 区間番号 の並び） */

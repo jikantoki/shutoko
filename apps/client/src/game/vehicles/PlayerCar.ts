@@ -7,7 +7,10 @@
  * - 横滑りは少しずつ収まる。サイドブレーキ中は滑りやすい（ドリフト）
  * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
  * - 壁（ガードレール）との当たり判定は、車体の四隅と側面の中央で見る（車体がはみ出さない）。
- *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる
+ *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる。
+ *   ただし交差点の床（白線のない舗装の範囲）の中では壁判定を付けない。道路の帯は
+ *   交差点の口で切って描くため、床の中に残る壁（橋の欄干の延長など）は見えず、
+ *   何もないのにぶつかる「見えない壁」になるため。交差点の外は従来どおり
  */
 import * as THREE from 'three'
 import { VEHICLE_TYPES, type CarModel, type CarOptions, type Edge, type Plate } from '@shutoko/shared'
@@ -489,6 +492,15 @@ export class PlayerCar {
       this.position.x = nx
       this.position.z = nz
       this.followGround(hit.y, dt)
+    } else if (this.index.inJunctionFloor(nx, nz, y)) {
+      // 交差点の床の中は、道路の帯の外でも舗装の上として走れる。
+      // 高架・橋の上の交差点でも下の地面へ落ちず、床の高さのまま進む
+      // （床の外へ出れば、道路の上か地面の上として通常の扱いに戻る）
+      this.edge = null
+      this.hit = null
+      this.position.x = nx
+      this.position.z = nz
+      this.followGround(y, dt)
     } else if (y > 1.2 || y < -1.2) {
       // 高架・トンネル・掘割の外 = 壁。道路の向きに沿った速度だけ残して跳ね返す
       const [dx, dz] = this.lastRoadDir
@@ -557,6 +569,14 @@ export class PlayerCar {
    * 壁（ガードレール・高架の側壁・トンネルの壁）との当たり判定。
    * 車体の四隅と側面の中央が壁を越えていたら、越えた分だけ押し戻し、壁に向かう速度を消す。
    * 「車の中心が壁のどちら側にあるか」を基準にするので、外から壁に近づいても止まる。
+   *
+   * 交差点の床（白線のない舗装の範囲）の中にある角には判定を付けない。道路の帯は
+   * 交差点の口で切って描く（RoadBuilder の trimEdge）ため、床の中まで伸びた壁の
+   * 当たり判定だけが残ると、見えない壁にぶつかる。建物の判定も同じ理由で付けない
+   * （床の縁が建物の足元に少し重なる所で、何もないのに止まるのを防ぐ）。
+   * 床の外にある角は従来どおりなので、交差点を出た先の欄干・建物には当たる。
+   * 高さも見る判定（inJunctionFloor）なので、地上の交差点の上を通る高架・
+   * 首都高の上では壁判定は消えない。
    */
   private collideWalls(): void {
     const p = this.position
@@ -570,6 +590,8 @@ export class PlayerCar {
       for (const [a, b] of [[hl, -hw], [hl, hw], [0, -hw], [0, hw], [-hl, -hw], [-hl, hw]] as const) {
         const cx = p.x + fx * a + rx * b
         const cz = p.z + fz * a + rz * b
+        // 交差点の床の中の角は壁・建物の判定なし（見えない壁にぶつからないように）
+        if (net.inJunctionFloor(cx, cz, p.y)) continue
         const list = net.segmentsAt(cx, cz) ?? EMPTY
         let best = 0, bx = 0, bz = 0
         for (let k = 0; k < list.length; k += 2) {

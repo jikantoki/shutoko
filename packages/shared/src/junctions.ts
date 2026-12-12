@@ -97,6 +97,13 @@ export interface JunctionData {
    */
   containsJunction(x: number, z: number, pad?: number): boolean
   /**
+   * 点が交差点の床の中か（高さも見る。床の高さの範囲 ±1.5m 以内だけ）。
+   * プレイヤーの壁の当たり判定を交差点内だけ無効にするのに使う。
+   * 平面だけで見ると、地上の交差点の上を通る高架・首都高の上でも
+   * 壁判定が消えてしまうため、高さで区別する
+   */
+  containsJunctionAt(x: number, z: number, y: number, pad?: number): boolean
+  /**
    * 上下線が分かれた道路の、中央分離帯の側（net.edges の番号ごと。1 = エッジの向きの左、2 = 右、3 = 両方）。
    * その側には歩道・縁石・街路樹・電柱などを置かない
    */
@@ -571,16 +578,24 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   const CELL = 40
   const grid = new Map<number, number[]>()
   const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
-  // 判定に使う多角形: 床と、横断歩道の範囲（floor = 交差点の床そのものか）
-  const polys: { p: number[]; floor: boolean }[] = []
+  // 判定に使う多角形: 床と、横断歩道の範囲（floor = 交差点の床そのものか。
+  // y0〜y1 は床の高さの範囲で、高さつき判定 containsJunctionAt に使う）
+  const polys: { p: number[]; floor: boolean; y0: number; y1: number }[] = []
   for (const j of junctions) {
-    if (j.ring.length >= 9) polys.push({ p: j.ring.filter((_, i) => i % 3 !== 1), floor: !j.midblock })
+    if (j.ring.length >= 9) {
+      let y0 = Infinity, y1 = -Infinity
+      for (let i = 1; i < j.ring.length; i += 3) {
+        y0 = Math.min(y0, j.ring[i])
+        y1 = Math.max(y1, j.ring[i])
+      }
+      polys.push({ p: j.ring.filter((_, i) => i % 3 !== 1), floor: !j.midblock, y0, y1 })
+    }
     for (const a of j.arms) {
       if (a.cw1 <= a.cw0) continue
       const w = a.hw + a.walk
       const p0 = offsetAt(a.edge, a.atStart, a.cw0, -w), p1 = offsetAt(a.edge, a.atStart, a.cw1, -w)
       const p2 = offsetAt(a.edge, a.atStart, a.cw1, w), p3 = offsetAt(a.edge, a.atStart, a.cw0, w)
-      polys.push({ p: [p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z], floor: false })
+      polys.push({ p: [p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z], floor: false, y0: j.y, y1: j.y })
     }
   }
   polys.forEach(({ p }, pi) => {
@@ -619,8 +634,16 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     }
     return false
   }
+  const containsJunctionAt = (x: number, z: number, y: number, pad = 0) => {
+    for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
+      const poly = polys[pi]
+      if (!poly.floor || y < poly.y0 - 1.5 || y > poly.y1 + 1.5) continue
+      if (inPoly(poly.p, x, z, pad)) return true
+    }
+    return false
+  }
 
-  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, median: findMedians(net) }
+  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median: findMedians(net) }
 }
 
 /**

@@ -2354,7 +2354,17 @@ export interface LargeFacilityDesign {
   sign: THREE.CanvasTexture
   roof: number
 }
-type LargeFacade = 'donki' | 'mall' | 'warehouse' | 'electronics' | 'department' | 'glass' | 'entertainment'
+type LargeFacade =
+  | 'donki'
+  | 'mall'
+  | 'warehouse'
+  | 'electronics'
+  | 'department'
+  | 'glass'
+  | 'entertainment'
+  | 'arcade'
+  | 'pachinko'
+  | 'izakaya'
 const LARGE_DESIGNS: Record<string, [string, string, string, string, string, number, LargeFacade]> = {
   donki: ['#1a1a1a', '#1a1a1a', '#FFD400', '#E60012', 'ドン・キホーテ', 0x2a2a2a, 'donki'],
   aeon: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'AEON', 0xd8d8d4, 'mall'],
@@ -2389,6 +2399,19 @@ const LARGE_DESIGNS: Record<string, [string, string, string, string, string, num
   lumine: ['#ECEFF1', '#14141F', '#ffffff', '#C9A227', 'LUMINE', 0xc8ccd0, 'mall'],
   atre: ['#F4EFE4', '#ffffff', '#6B4A2B', '#6B4A2B', 'アトレ', 0xd8cfbc, 'mall'],
   parco: ['#F2F2F0', '#14141F', '#ffffff', '#14141F', 'PARCO', 0xd8d8d4, 'mall'],
+  // ゲームセンター系。窓の少ない壁にネオン風の縦帯とポスター風色面を付け、
+  // 壁地色・アクセント・看板の組み合わせで系列ごとに分ける。
+  taito: ['#0E2A5C', '#ffffff', '#0B4EA2', '#E60012', 'タイトーステーション', 0x0a1f42, 'arcade'],
+  gigo: ['#171717', '#171717', '#FF7A00', '#FF7A00', 'GiGO', 0x111111, 'arcade'],
+  round1: ['#F2F2F0', '#D7000F', '#ffffff', '#005BAC', 'ラウンドワン', 0xd8d8d4, 'arcade'],
+  adores: ['#2A1238', '#2A1238', '#FF4FC3', '#FF4FC3', 'アドアーズ', 0x1d0c28, 'arcade'],
+  namco: ['#FFF3D6', '#ffffff', '#E60012', '#FFC400', 'namco', 0xe8dcc0, 'arcade'],
+  leisureland: ['#063B3B', '#063B3B', '#2FE0C0', '#FFD400', 'レジャーランド', 0x042828, 'arcade'],
+  // パチンコ・飲み屋カテゴリ（系列ではなく業態。配色2種を名前ハッシュで分ける）
+  pachinko: ['#B8001F', '#FFD400', '#B8001F', '#FFD400', 'パチンコ・スロット', 0x8f0018, 'pachinko'],
+  'pachinko-2': ['#0B2A6B', '#ffffff', '#D7000F', '#FFD400', 'パチンコ・スロット', 0x081f4f, 'pachinko'],
+  izakaya: ['#2B1A12', '#FFF6E0', '#B8001F', '#E60012', '居酒屋・バー', 0x1d110b, 'izakaya'],
+  'izakaya-2': ['#16264C', '#16264C', '#FFD98A', '#E60012', '居酒屋・バー', 0x101b38, 'izakaya'],
   // 系列が特定できない大型商業施設・複数系列の駅ビル等。看板は出さず壁面だけ使う。
   'generic-mall': ['#DFE5EA', '#ffffff', '#334155', '#2563EB', '', 0xcbd5e1, 'mall'],
   'generic-department': ['#E8E0D0', '#ffffff', '#4A3520', '#7C2D12', '', 0xd8cfbc, 'department'],
@@ -2407,7 +2430,21 @@ export function largeFacilityDesign(chain: string): LargeFacilityDesign {
   const [wc, wctx] = canvas(512, 320)
   wctx.fillStyle = wallBg
   wctx.fillRect(0, 0, 512, 320)
-  const darkWall = ['#1a1a1a', '#0B3D91', '#0058A3', '#263746', '#2B2135'].includes(wallBg)
+  const darkWall = [
+    '#1a1a1a',
+    '#0B3D91',
+    '#0058A3',
+    '#263746',
+    '#2B2135',
+    '#0E2A5C',
+    '#171717',
+    '#2A1238',
+    '#063B3B',
+    '#B8001F',
+    '#0B2A6B',
+    '#2B1A12',
+    '#16264C',
+  ].includes(wallBg)
   const winCol = darkWall ? 'rgba(170,215,245,0.78)' : 'rgba(24,36,52,0.82)'
   const seamCol = darkWall ? 'rgba(255,255,255,0.20)' : 'rgba(40,50,65,0.18)'
   const band = (y: number, h: number, col: string) => {
@@ -2485,6 +2522,116 @@ export function largeFacilityDesign(chain: string): LargeFacilityDesign {
     band(0, 14, accent)
     band(118, 5, 'rgba(255,255,255,0.35)')
     band(232, 8, accent)
+  } else if (facade === 'arcade') {
+    // ゲームセンター: 窓はほぼ無く、ネオン風の縦帯・横帯とポスター風の色面が
+    // 壁面を占める。色は系列のアクセントと看板文字色で作り分ける。
+    band(0, 16, accent)
+    band(16, 6, signFg)
+    seams(64)
+    for (let i = 0; i < 4; i++) {
+      const x = i * 128
+      // ネオン縦帯
+      wctx.fillStyle = accent
+      wctx.fillRect(x + 10, 34, 10, 196)
+      wctx.fillStyle = signFg
+      wctx.fillRect(x + 24, 34, 4, 196)
+      // ポスター風の色面（文字は入れない）
+      wctx.fillStyle = darkWall ? 'rgba(255,255,255,0.14)' : 'rgba(24,36,52,0.10)'
+      wctx.fillRect(x + 44, 48, 68, 104)
+      wctx.fillStyle = accent
+      wctx.fillRect(x + 54, 62, 48, 34)
+      wctx.fillStyle = signFg
+      wctx.fillRect(x + 54, 108, 34, 9)
+      wctx.fillRect(x + 54, 126, 44, 9)
+      // 小さなスリット窓
+      wctx.fillStyle = winCol
+      wctx.fillRect(x + 44, 178, 68, 22)
+      wctx.fillStyle = 'rgba(190,220,245,0.45)'
+      wctx.fillRect(x + 44, 178, 68, 6)
+    }
+    band(232, 10, accent)
+  } else if (facade === 'pachinko') {
+    // パチンコ屋: 放射状の光線・大きな玉の円・電飾風の帯で派手にする。窓は無い。
+    band(0, 20, accent)
+    band(20, 8, signFg)
+    // 下部中央から広がる光線（横方向に繰り返しても継ぎ目が目立たないよう周期128）
+    for (let i = 0; i < 4; i++) {
+      const cx = i * 128 + 64
+      for (let r = 0; r < 7; r++) {
+        const a = Math.PI * (0.08 + r * 0.14)
+        wctx.fillStyle = r % 2 ? 'rgba(255,255,255,0.20)' : 'rgba(255,212,0,0.30)'
+        wctx.beginPath()
+        wctx.moveTo(cx, 248)
+        wctx.lineTo(cx + Math.cos(a) * 190, 248 - Math.sin(a) * 190)
+        wctx.lineTo(cx + Math.cos(a + 0.07) * 190, 248 - Math.sin(a + 0.07) * 190)
+        wctx.closePath()
+        wctx.fill()
+      }
+      // 玉の円
+      for (const [dx, dy, rad] of [
+        [-34, 92, 26],
+        [30, 70, 18],
+        [38, 140, 30],
+        [-28, 168, 16],
+      ] as const) {
+        wctx.fillStyle = '#ffffff'
+        wctx.beginPath()
+        wctx.arc(cx + dx, dy, rad, 0, Math.PI * 2)
+        wctx.fill()
+        wctx.fillStyle = accent
+        wctx.beginPath()
+        wctx.arc(cx + dx, dy, rad * 0.62, 0, Math.PI * 2)
+        wctx.fill()
+        wctx.fillStyle = 'rgba(255,255,255,0.85)'
+        wctx.beginPath()
+        wctx.arc(cx + dx - rad * 0.3, dy - rad * 0.3, rad * 0.22, 0, Math.PI * 2)
+        wctx.fill()
+      }
+    }
+    band(224, 12, accent)
+    band(236, 6, signFg)
+  } else if (facade === 'izakaya') {
+    // 飲み屋: のれん風の上帯・赤提灯の列・暖色に光る窓で派手にする。
+    seams(64)
+    // のれん（縦に割れた布＋白丸）
+    for (let x = 0; x < 512; x += 64) {
+      wctx.fillStyle = accent
+      wctx.fillRect(x + 2, 0, 60, 52)
+      wctx.fillStyle = 'rgba(255,255,255,0.92)'
+      wctx.beginPath()
+      wctx.arc(x + 32, 26, 13, 0, Math.PI * 2)
+      wctx.fill()
+    }
+    band(52, 6, signFg)
+    // 赤提灯の列
+    for (let x = 32; x < 512; x += 64) {
+      wctx.fillStyle = 'rgba(255,190,90,0.35)'
+      wctx.beginPath()
+      wctx.arc(x, 92, 30, 0, Math.PI * 2)
+      wctx.fill()
+      wctx.fillStyle = '#E60012'
+      wctx.beginPath()
+      wctx.ellipse(x, 92, 19, 25, 0, 0, Math.PI * 2)
+      wctx.fill()
+      wctx.fillStyle = 'rgba(255,255,255,0.9)'
+      wctx.fillRect(x - 7, 80, 14, 5)
+      wctx.fillRect(x - 7, 92, 14, 5)
+      wctx.fillRect(x - 7, 104, 14, 5)
+      wctx.fillStyle = '#1a1a1a'
+      wctx.fillRect(x - 8, 64, 16, 6)
+      wctx.fillRect(x - 8, 114, 16, 6)
+    }
+    // 暖色の窓（格子）
+    for (const y of [142, 196]) {
+      for (let x = 16; x < 512; x += 64) {
+        wctx.fillStyle = 'rgba(255,196,96,0.92)'
+        wctx.fillRect(x, y, 42, 38)
+        wctx.fillStyle = 'rgba(60,32,16,0.85)'
+        wctx.fillRect(x + 20, y, 3, 38)
+        wctx.fillRect(x, y + 18, 42, 3)
+      }
+    }
+    band(238, 8, accent)
   } else if (facade === 'entertainment') {
     band(0, 18, accent)
     const cols = ['#EC4899', '#FACC15', '#22D3EE', '#A78BFA']

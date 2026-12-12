@@ -3,7 +3,13 @@
  * 建物全体外装の対象を決める。
  *
  *   node tools/plateau/large-facilities.ts <shops.json> <building-names.json> \
- *     <建物タイルのフォルダ data/bldg> <出力 large.json>
+ *     <建物タイルのフォルダ data/bldg> <出力 large.json> [facilities.json]
+ *
+ * facilities.json は任意。ラウンドワンのように店データではなく施設データにしか
+ * 無いゲームセンター系列だけを拾うために使う（他系列の判定には使わない）。
+ * パチンコ（店データ k=7）と飲み屋（居酒屋・バー等の名前判定）は系列ではなく
+ * カテゴリとして扱い、系列主張のある建物には当てない（モール内の居酒屋で
+ * モールの外装を潰さないため）。カテゴリ同士ではパチンコを優先する。
  *
  * 店データ（shops.json）と建物名データの名前を系列パターンで判定し、
  * その点を含む（なければ20m以内で一番近い）PLATEAU 建物の足元ポリゴンに
@@ -23,9 +29,11 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const [shopsPath, namesPath, bldgDir, outPath] = process.argv.slice(2)
+const [shopsPath, namesPath, bldgDir, outPath, facilitiesPath] = process.argv.slice(2)
 if (!shopsPath || !namesPath || !bldgDir || !outPath) {
-  console.error('使い方: node tools/plateau/large-facilities.ts <shops.json> <building-names.json> <data/bldg> <出力>')
+  console.error(
+    '使い方: node tools/plateau/large-facilities.ts <shops.json> <building-names.json> <data/bldg> <出力> [facilities.json]',
+  )
   process.exit(1)
 }
 
@@ -75,7 +83,22 @@ const CHAINS: [string, RegExp][] = [
   ['laqua', /^ラクーア/],
   ['laforet', /^ラフォーレ原宿/],
   ['shibuya109', /^Shibuya 109$/],
+  // ゲームセンター系（コラボカフェ・たい焼き等の派生店や別物は末尾条件で除く）
+  ['taito', /^タイトーF?ステーション/],
+  ['gigo', /^(gigo|ギーゴ)($|[\s　0-9０-９号館店])/i],
+  ['round1', /^(ラウンドワン|ROUND1)($|[\s　ス店])/i],
+  ['adores', /^アドアーズ($|[\s　店])/],
+  ['namco', /^ナムコ($|[\s　店])/],
+  ['leisureland', /^(東京)?レジャーランド/],
 ]
+/** 施設データからも拾う系列（店データに無いものがあるため） */
+const FACILITY_CHAINS = new Set(['taito', 'gigo', 'round1', 'adores', 'namco', 'leisureland'])
+/** 飲み屋（居酒屋・バー等）の名前判定。バーガー・バーミヤン等の別物は除く */
+const IZAKAYA_NAME =
+  /(居酒屋|酒場|バル|ビアホール|ダイニングバー|スナック|パブ|焼鳥|やきとり|串焼|もつ焼|ホルモン|(^|[\s　])BAR($|[\s　])|バー$|バー[\s　])/i
+const IZAKAYA_EXCLUDE = /(バーガー|バーミヤン|バーラト|ドラッグ|ガリバー|ユニバーサル|バーゲン|スナック菓子|お菓子)/
+/** カテゴリ外装（パチンコ・飲み屋）の高さ上限。これを超える棟はテナント入居とみなす */
+const CATEGORY_MAX_H = { pachinko: 40, izakaya: 25 } as const
 const MIN_AREA = 120
 /** これを超える高さはタワー下層の商業部分だけを覆う */
 const TALL_HEIGHT = 80
@@ -177,10 +200,25 @@ function match(x: number, z: number): number {
 }
 
 // 候補点（店＋建物名）
-interface Cand { x: number; z: number; name: string; k?: number; fromBuildingName?: boolean }
+interface Cand {
+  x: number
+  z: number
+  name: string
+  k?: number
+  fromBuildingName?: boolean
+  fromFacility?: boolean
+}
 const cands: Cand[] = []
 const shops = (JSON.parse(readFileSync(shopsPath, 'utf8')) as { shops: Cand[] }).shops
 cands.push(...shops)
+if (facilitiesPath) {
+  try {
+    const facs = (JSON.parse(readFileSync(facilitiesPath, 'utf8')) as { facilities: Cand[] }).facilities
+    for (const f of facs) cands.push({ ...f, fromFacility: true })
+  } catch {
+    console.log('施設データなし（ゲームセンター系列は店・建物名データのみで判定）')
+  }
+}
 try {
   const names = (JSON.parse(readFileSync(namesPath, 'utf8')) as {
     buildings: [number, number, number, string][]
@@ -192,6 +230,8 @@ try {
 
 // 建物ごとに主張する系列を集める
 const claims = new Map<number, Map<string, string>>() // poly index -> chain -> name
+/** カテゴリ主張（パチンコ・飲み屋）。系列主張がある建物には当てない */
+const categoryClaims = new Map<number, Map<string, string>>()
 const genericNames = new Map<number, { name: string; priority: number }>()
 const GENERIC_NAME =
   /(ショッピング|モール|MALL|百貨店|デパート|アウトレット|プラザ|スクエア|ガーデン|テラス|ヒルズ|コレド|COREDO|キラリナ|エキュート|グランスタ|ラフォーレ|Shibuya 109|ROX|サンシャイン|ダイバーシティ|ラクーア|GINZA SIX|松屋|阪急|東急プラザ|マルイ|パルコ|PARCO|アトレ|ルミネ)/i
@@ -203,13 +243,27 @@ for (const c of cands) {
   const name = (c.name || '').trim()
   if (!name) continue
   const hit = CHAINS.find(([, re]) => re.test(name))
+  // 施設データはゲームセンター系列だけに使う（バンダイナムコの事務所等を拾わない）
+  if (c.fromFacility && !(hit && FACILITY_CHAINS.has(hit[0]))) continue
   const isGenericShop = c.k === 1 // スーパー・百貨店・モール・卸売
   const isGenericName = c.fromBuildingName === true && GENERIC_NAME.test(name) && !GENERIC_EXCLUDE.test(name)
-  if (!hit && !isGenericShop && !isGenericName) continue
+  // カテゴリ主張: パチンコ（k=7）・飲み屋（飲食 k=2 の名前判定）
+  const category =
+    c.k === 7
+      ? 'pachinko'
+      : c.k === 2 && IZAKAYA_NAME.test(name) && !IZAKAYA_EXCLUDE.test(name)
+        ? 'izakaya'
+        : null
+  if (!hit && !category && !isGenericShop && !isGenericName) continue
   const pi = match(c.x, c.z)
   if (pi < 0) continue
   const poly = polys[pi]
-  if (hit) {
+  if (category && !hit) {
+    if (poly.area < MIN_AREA || poly.h > CATEGORY_MAX_H[category]) continue
+    let m = categoryClaims.get(pi)
+    if (!m) categoryClaims.set(pi, (m = new Map()))
+    if (!m.has(category)) m.set(category, name)
+  } else if (hit) {
     // 研修センター・本社ビルや住宅名の「ルミネ○○」等、店舗でないものは系列主張にしない
     if (/研修|本社/.test(name)) continue
     if (hit[0] === 'lumine' && (poly.usage === 1 || poly.usage === 2)) continue
@@ -303,13 +357,28 @@ for (const [pi, m] of claims) {
   const [[chain, name]] = [...m.entries()]
   addBuilding(pi, chain, name)
 }
-for (const [pi, g] of genericNames) {
+let categoryCount = 0
+for (const [pi, m] of categoryClaims) {
+  // 系列主張（複数系列の汎用化含む）がある建物にはカテゴリ外装を当てない
   if (claims.has(pi)) continue
+  // パチンコと飲み屋が同居する場合はパチンコを優先する
+  const category = m.has('pachinko') ? 'pachinko' : 'izakaya'
+  const name = m.get(category)!
+  // 同じ見た目ばかりにならないよう名前のハッシュで2種の配色に分ける
+  let hash = 0
+  for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)!) >>> 0
+  categoryCount++
+  addBuilding(pi, hash % 2 ? `${category}-2` : category, name)
+}
+for (const [pi, g] of genericNames) {
+  if (claims.has(pi) || categoryClaims.has(pi)) continue
   generic++
   addBuilding(pi, genericChain(g.name), g.name)
 }
 buildings.sort((a, b) => a.chain.localeCompare(b.chain) || a.name.localeCompare(b.name))
 writeFileSync(outPath, JSON.stringify({ buildings }))
-console.log(`系列候補点の対応付け ${matched} 件、面積${MIN_AREA}m²未満で除外 ${small} 件、複数系列を汎用化 ${mixed} 棟、系列不明の汎用大型商業施設 ${generic} 棟、高層タワーの下層だけ覆う ${tallCapped} 棟`)
+console.log(
+  `系列候補点の対応付け ${matched} 件、面積${MIN_AREA}m²未満で除外 ${small} 件、複数系列を汎用化 ${mixed} 棟、パチンコ・飲み屋カテゴリ ${categoryCount} 棟、系列不明の汎用大型商業施設 ${generic} 棟、高層タワーの下層だけ覆う ${tallCapped} 棟`,
+)
 for (const [chain, n] of [...byChain.entries()].sort()) console.log(`  ${chain}: ${n} 棟`)
 console.log(`合計 ${buildings.length} 棟 → ${outPath}`)
