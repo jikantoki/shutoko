@@ -111,6 +111,7 @@ import { PoiProps } from './world/PoiProps.ts'
 import { BusStops } from './world/BusStops.ts'
 import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
+import { TollBooths } from './world/TollBooths.ts'
 import { Props } from './world/Props.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
@@ -342,6 +343,7 @@ export class Game {
   private poiProps: PoiProps | null = null
   private busStops: BusStops | null = null
   private largeFacilities: LargeFacilities | null = null
+  private tollBooths: TollBooths | null = null
   private landmarks: Landmarks | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
@@ -691,6 +693,10 @@ export class Game {
     // ランドマーク（登録簿＋型別生成器。PLATEAU の建物と二重にならないよう hide 楕円内は描かない）
     this.landmarks = new Landmarks(this.terrain)
     this.scene.add(this.landmarks.group)
+    // 料金所（キャノピー・ブース・バー。車線は空洞。被っていた PLATEAU 建物は
+    // buildingGeometry が料金所ゾーン判定で描かない）
+    this.tollBooths = new TollBooths(this.net)
+    this.scene.add(this.tollBooths.group)
     this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
     this.setLoading('buildings', 1)
     this.setLoading('finishing', 0, '仕上げ中…')
@@ -2860,6 +2866,28 @@ export class Game {
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
     this.remotes.update(dt, this.time)
+    // 料金所のETCバー開閉（自車・他プレイヤー・近くのMOBが近づくと開く。
+    // 判定は到着までの時間基準なので時速200kmでも間に合う。TollBooths.ts 参照）
+    if (this.tollBooths) {
+      const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
+      this.tollBooths.update(dt, sp ? sp.x : p.x, sp ? sp.z : p.z, [
+        {
+          x: p.x, y: p.y, z: p.z,
+          vx: this.player.forwardX * this.player.speed,
+          vz: this.player.forwardZ * this.player.speed,
+          halfLen: 2.2,
+        },
+        ...this.remotes.list().map((r) => ({
+          x: r.x, y: r.y, z: r.z,
+          vx: Math.cos(r.heading) * r.v,
+          vz: -Math.sin(r.heading) * r.v,
+          halfLen: 2.2,
+        })),
+        ...this.traffic.obstacles.map((o) => ({
+          x: o.x, y: o.y, z: o.z, vx: o.dx * o.v, vz: o.dz * o.v, halfLen: o.len / 2,
+        })),
+      ])
+    }
     this.buildings.tick(this.time)
 
     // 位置をサーバー（または Worker）に送る（10回/秒）

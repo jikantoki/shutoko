@@ -12,6 +12,7 @@
  */
 import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
+import { insideTollBoothZone } from './tollBoothsData.ts'
 
 export interface BuildingRequest {
   key: string
@@ -107,7 +108,9 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   if (o % 4) o += 4 - (o % 4)
   let index = new Uint32Array(buffer.slice(o, o + ic * 4))
   // ランドマーク登録簿の hide 楕円内にある三角形は描かない
-  // （東京タワー・都庁など、型別生成器で作り直す建物と二重にしないため）
+  // （東京タワー・都庁など、型別生成器で作り直す建物と二重にしないため）。
+  // 料金所ゾーン内の三角形も描かない（PLATEAU が料金所キャノピーを建物として
+  // 拾って車線に被る分。料金所の見た目は TollBooths.ts が専用に作る）
   {
     const kept: number[] = []
     for (let t = 0; t + 2 < index.length; t += 3) {
@@ -118,7 +121,12 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
         cx += position[vi] * 0.02 + originX
         cz += position[vi + 2] * 0.02 + originZ
       }
-      if (!insideLandmarkHide(cx / 3, cz / 3)) kept.push(index[t], index[t + 1], index[t + 2])
+      // 料金所ゾーンでも高さ22m超の三角形は残す（隣の高いビルの壁に穴を開けないため。
+      // キャノピー由来の建物は実測で高さ18.6m以下）
+      const cy = (position[index[t] * 3 + 1] + position[index[t + 1] * 3 + 1] + position[index[t + 2] * 3 + 1]) * 0.02 / 3
+      if (!insideLandmarkHide(cx / 3, cz / 3) && !(cy <= 22 && insideTollBoothZone(cx / 3, cz / 3))) {
+        kept.push(index[t], index[t + 1], index[t + 2])
+      }
     }
     if (kept.length !== index.length) index = new Uint32Array(kept)
   }
@@ -191,6 +199,11 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     }
     // ランドマーク登録簿の hide 楕円内にある建物は描かない（型別生成器で作り直す）
     if (insideLandmarkHide(cx / n, cz / n)) continue
+    // 料金所ゾーンに足元が重なる建物は描かない（PLATEAU が料金所キャノピーを
+    // 建物として拾って車線に被る分。実測では高さ6.5〜18.6m・17棟。高架下の低い
+    // 建物と、推定配置がずれて隣にかかった高いビルを消さないよう、
+    // 高さ4m超22m以下のものだけを対象にする）
+    if (baseH > 4 && baseH <= 22 && (insideTollBoothZone(cx / n, cz / n) || xs.some((x, i) => insideTollBoothZone(x, zs[i])))) continue
     const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3

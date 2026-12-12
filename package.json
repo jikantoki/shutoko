@@ -39,7 +39,8 @@
     "data:tile-points": "node tools/run-data.mjs --label data:tile-points --out-dir apps/client/public/data/shops/tiles --out-dir apps/client/public/data/facilities/tiles --out-dir apps/client/public/data/buildings/tiles -- python3 tools/osm/tile_points.py apps/client/public/data/shops/shops.json apps/client/public/data/facilities/facilities.json apps/client/public/data/buildings/signs.json apps/client/public/data/buildings/building-names.json",
     "data:extras": "node tools/run-data.mjs --label data:extras --out-dir apps/client/public/data/extras -- python3 tools/osm/extract_extras.py apps/client/public/data/extras",
     "data:opening-hours": "node tools/run-data.mjs --label data:opening-hours --out apps/client/public/data/extras/opening-hours.json -- python3 tools/osm/extract_opening_hours.py apps/client/public/data/extras",
-    "data:address": "node tools/run-data.mjs --label data:address --out apps/client/public/data/extras/address.json -- python3 tools/osm/extract_address.py apps/client/public/data/extras"
+    "data:address": "node tools/run-data.mjs --label data:address --out apps/client/public/data/extras/address.json -- python3 tools/osm/extract_address.py apps/client/public/data/extras",
+    "data:toll": "node tools/run-data.mjs --label data:toll --out apps/client/src/game/world/tollBoothsData.ts --out apps/client/public/data/extras/toll.json -- python3 tools/osm/extract_toll.py"
   },
   "engines": {
     "node": ">=22.18"

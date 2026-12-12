@@ -446,9 +446,15 @@ export class RoadLayout {
           const f = nb.f
           if (this.sequential(e, f)) continue
           const c = r0x * nb.fx + r0z * nb.fz
-          if (c < -0.6 && f.oneway && f.kind === 'motorway' && e.oneway) continue // 逆向きは上で処理済み
+          const opposite = c < -0.6 && f.oneway && f.kind === 'motorway' && e.oneway
           if (!this.within(nb)) continue
-          if (Math.abs(nb.lat) < f.width / 2 - 0.3) {
+          // 逆向き（上下線）の壁は上で中央分離帯として置くが、相手の車線の中に
+          // 入ってしまう所では作らない。千代田トンネル（三宅坂JCT付近）のように
+          // 上下線が積み重なって平面では中心線が数mしか離れていない区間では、
+          // 高さ推定の差が小さいと中央の壁が両方向の車線の中に立ち、壁が
+          // 出たり消えたりする境目で車線を斜めに横切って通れなくなっていた
+          const limit = opposite ? laneHalf(f) : f.width / 2 - 0.3
+          if (Math.abs(nb.lat) < limit) {
             if (side < 0) suppressL = true
             else suppressR = true
           }
@@ -472,6 +478,21 @@ export class RoadLayout {
         const a = i > 0 ? arr[i - 1] : NaN
         const b = i < n - 1 ? arr[i + 1] : NaN
         if (Number.isNaN(a) && Number.isNaN(b) && n > 2) arr[i] = NaN
+      }
+    }
+    // 1点だけ内側へ飛び出した壁（上下線の重なりが1頂点だけ判定に入った所など）は消す。
+    // 残すと前後の頂点との区間が車線を斜めに横切る壁になる
+    for (const arr of [L.wallL, L.wallR]) {
+      for (let i = 0; i < n; i++) {
+        if (Number.isNaN(arr[i])) continue
+        const a = i > 0 ? arr[i - 1] : NaN
+        const b = i < n - 1 ? arr[i + 1] : NaN
+        const spike =
+          (!Number.isNaN(a) && !Number.isNaN(b) &&
+            Math.abs(arr[i] - a) > 1.5 && Math.abs(arr[i] - b) > 1.5 && Math.abs(a - b) < 1) ||
+          (Number.isNaN(a) && !Number.isNaN(b) && Math.abs(arr[i] - b) > 2.5 && Math.abs(arr[i]) < Math.abs(b)) ||
+          (Number.isNaN(b) && !Number.isNaN(a) && Math.abs(arr[i] - a) > 2.5 && Math.abs(arr[i]) < Math.abs(a))
+        if (spike) arr[i] = NaN
       }
     }
     // 壁の区間が、他の道路の車線を横切っている所は消す。

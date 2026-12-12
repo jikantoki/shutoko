@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""
+OpenStreetMap の料金所（barrier=toll_booth / highway=toll_gantry）を取り出し、
+道路ネットワークと照合して料金所の場所・向き・幅を決めるスクリプト
+（標準ライブラリのみ）。
+
+背景: 高速道路入口では PLATEAU が料金所のキャノピーを建物として拾っており、
+車が通る場所に建物が被って見える。料金所の場所と向きが分かれば、
+専用の見た目（屋根・ブース・バー、車線部分は空洞）に置き換え、
+被っている建物は描かないようにできる。
+
+やり方:
+  1. Overpass で barrier=toll_booth / highway=toll_gantry を取得する
+     （駅の改札も barrier=toll_booth で入っているので、そのままでは使えない）
+  2. 道路ネットワーク（network.json）の motorway エッジから 5m 以内にある
+     ノードだけを本物の料金所として採用する（実測: 114件中49件。
+     改札・一般道脇・道路範囲外はこれで落ちる）
+  3. 近いノード（30m以内・向きが近い）は1箇所にまとめる
+     （レーンごとにノードが分かれている本線料金所・汐留入口など）
+  4. ノードのない入口ランプ（一般道→motorway link の遷移）には、
+     ランプ開始から約45m先に推定で置く（est=true。首都高は入口課金なので
+     出口には置かない）。実位置とは数十mずれることがあるが、
+     建物の被りを消す範囲も同じ場所に置くため、被り自体は解消する
+
+出力:
+  - apps/client/src/game/world/tollBoothsData.ts
+    静的データ。建物の除外判定（buildingGeometry、Worker 内）でも使うため
+    JSON ではなく TS に焼く。高さ y は地形の足し方で変わるので入れず、
+    実行時に道路ネットワークから取る
+  - apps/client/public/data/extras/toll.json（extras 形式の控え）
+
+使い方:
+  python3 tools/osm/extract_toll.py
+  python3 tools/osm/extract_toll.py --input overpass.json   # 取得済みJSONを使う
+"""
+import argparse
+import json
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+NETWORK_JSON = ROOT / "apps/client/public/data/road/network.json"
+OUT_TS = ROOT / "apps/client/src/game/world/tollBoothsData.ts"
+OUT_JSON = ROOT / "apps/client/public/data/extras/toll.json"
+BBOX = _area_bbox("context")
+M_PER_DEG_LAT = 110_950
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
+
+# motorway エッジからこの距離以内のノードだけ料金所とみなす（改札等の除外）
+MATCH_DIST = 5.0
+# この距離以内で向きが近いノードは同じ料金所にまとめる
+CLUSTER_DIST = 30.0
+# 推定配置: 入口ランプ開始からこの距離先に置く
+EST_DIST = 45.0
+# 入口の近く（直線距離）に実ノードの料金所があれば推定配置しない
+EST_SKIP_DIST = 150.0
+
+
+def proj(lon, lat):
+    return ((lon - ORIGIN_LON) * M_PER_DEG_LON, (ORIGIN_LAT - lat) * M_PER_DEG_LAT)
+
+
+class MotorwayIndex:
+    """motorway エッジのセグメント索引（最近傍と向き・高さを引く）"""
+
+    CELL = 100
+
+    def __init__(self, edges):
+        self.grid = defaultdict(list)
+        for e in edges:
+            if e["kind"] != "motorway":
+                continue
+            pts = e["pts"]
+            for i in range(0, len(pts) - 3, 3):
+                x0, z0, x1, z1 = pts[i], pts[i + 2], pts[i + 3], pts[i + 5]
+                for gx in range(int(min(x0, x1) // self.CELL) - 1, int(max(x0, x1) // self.CELL) + 2):
+                    for gz in range(int(min(z0, z1) // self.CELL) - 1, int(max(z0, z1) // self.CELL) + 2):
+                        self.grid[(gx, gz)].append((e, i))
+
+    def nearest(self, x, z):
+        """(距離, エッジ, 投影点x, 投影点z, 高さy, 進行方向dx, dz) か None"""
+        best = None
+        for e, i in self.grid.get((int(x // self.CELL), int(z // self.CELL)), []):
+            pts = e["pts"]
+            x0, y0, z0, x1, y1, z1 = pts[i], pts[i + 1], pts[i + 2], pts[i + 3], pts[i + 4], pts[i + 5]
+            dx, dz = x1 - x0, z1 - z0
+            len2 = dx * dx + dz * dz
+            t = 0 if len2 == 0 else max(0.0, min(1.0, ((x - x0) * dx + (z - z0) * dz) / len2))
+            px, pz = x0 + dx * t, z0 + dz * t
+            d = math.hypot(x - px, z - pz)
+            if best is None or d < best[0]:
+                ln = math.hypot(dx, dz) or 1
+                best = (d, e, px, pz, y0 + (y1 - y0) * t, dx / ln, dz / ln)
+        return best
+
+
+def edge_length(e):
+    pts = e["pts"]
+    return sum(
+        math.hypot(pts[i + 3] - pts[i], pts[i + 5] - pts[i + 2])
+        for i in range(0, len(pts) - 3, 3)
+    )
+
+
+def point_along(edges_by_id, start, dist):
+    """start エッジの始点から進行方向に dist m 先の点。
+    link エッジの間だけ辿り、本線に入る手前で止める。
+    戻り値: (x, z, dx, dz, エッジ) か None（辿れなかった場合）"""
+    e = start
+    rest = dist
+    seen = set()
+    while e is not None and e["id"] not in seen:
+        seen.add(e["id"])
+        pts = e["pts"]
+        for i in range(0, len(pts) - 3, 3):
+            x0, z0, x1, z1 = pts[i], pts[i + 2], pts[i + 3], pts[i + 5]
+            seg = math.hypot(x1 - x0, z1 - z0)
+            if seg >= rest:
+                t = rest / seg if seg else 0
+                ln = seg or 1
+                return (x0 + (x1 - x0) * t, z0 + (z1 - z0) * t,
+                        (x1 - x0) / ln, (z1 - z0) / ln, e)
+            rest -= seg
+        # 次の link エッジへ（分岐したら一番太い方）
+        nxt = [edges_by_id[i] for i in e.get("next", []) if i in edges_by_id]
+        nxt = [n for n in nxt if n["kind"] == "motorway" and n["link"]]
+        e = max(nxt, key=lambda n: n["width"]) if nxt else None
+    return None
+
+
+def fetch_toll_nodes():
+    def query(bbox):
+        return (
+            "[out:json][timeout:180];\n(\n"
+            f'  nwr["barrier"="toll_booth"]({bbox});\n'
+            f'  nwr["highway"="toll_gantry"]({bbox});\n'
+            ");\nout geom;"
+        )
+
+    rows, cols = divisions_for(BBOX)
+    return fetch_elements(query, BBOX, "shutoko-toll-extract/1.0",
+                          rows, cols, label="料金所")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--input", help="取得済み Overpass JSON（省略時は取得する）")
+    ap.add_argument("--network", default=str(NETWORK_JSON),
+                    help="道路ネットワーク network.json のパス")
+    args = ap.parse_args()
+
+    net_path = Path(args.network)
+    if not net_path.exists():
+        raise SystemExit(
+            f"{net_path} がありません。料金所の照合には network.json が必要です"
+            "（network.bin だけの環境では、変換前の network.json を用意してください）"
+        )
+    net = json.loads(net_path.read_text(encoding="utf-8"))
+    edges = net["edges"]
+    edges_by_id = {e["id"]: e for e in edges}
+    index = MotorwayIndex(edges)
+
+    if args.input:
+        elements = json.loads(Path(args.input).read_text(encoding="utf-8"))["elements"]
+    else:
+        elements = fetch_toll_nodes()
+    log(f"取得 {len(elements)} 件（改札等を含む）")
+
+    # 1. motorway 上のノードだけ採用
+    matched = []
+    for el in elements:
+        if el["type"] != "node" or "lat" not in el:
+            continue
+        x, z = proj(el["lon"], el["lat"])
+        nb = index.nearest(x, z)
+        if not nb or nb[0] >= MATCH_DIST:
+            continue
+        _d, e, px, pz, _y, dx, dz = nb
+        matched.append({
+            "x": px, "z": pz, "dx": dx, "dz": dz,
+            "width": e["width"], "lanes": e["lanes"],
+            "name": (el.get("tags") or {}).get("name") or "",
+            "edge_name": e.get("name") or "",
+            "link": bool(e["link"]),
+        })
+    log(f"motorway 上 {MATCH_DIST:.0f}m 以内: {len(matched)} 件")
+
+    # 2. 近いノードを1箇所にまとめる
+    booths = []
+    for m in matched:
+        hit = None
+        for b in booths:
+            if math.hypot(b["x"] - m["x"], b["z"] - m["z"]) < CLUSTER_DIST and \
+                    b["dx"] * m["dx"] + b["dz"] * m["dz"] > 0.7:
+                hit = b
+                break
+        if hit is None:
+            booths.append({**m, "count": 1, "est": False})
+        else:
+            n = hit["count"]
+            hit["x"] = (hit["x"] * n + m["x"]) / (n + 1)
+            hit["z"] = (hit["z"] * n + m["z"]) / (n + 1)
+            hit["width"] = max(hit["width"], m["width"])
+            hit["lanes"] = max(hit["lanes"], m["lanes"])
+            hit["name"] = hit["name"] or m["name"]
+            hit["count"] = n + 1
+    log(f"まとめた後: {len(booths)} 箇所")
+
+    # 3. ノードのない入口ランプに推定配置
+    by_to = defaultdict(list)
+    for e in edges:
+        by_to[e["to"]].append(e)
+    est = 0
+    for e in edges:
+        if e["kind"] != "motorway" or not e["link"]:
+            continue
+        if not any(i["kind"] != "motorway" for i in by_to[e["from"]]):
+            continue  # 一般道から入る入口ランプだけ
+        p = point_along(edges_by_id, e, EST_DIST)
+        if p is None:
+            continue
+        x, z, dx, dz, at = p
+        if any(math.hypot(b["x"] - x, b["z"] - z) < EST_SKIP_DIST for b in booths):
+            continue
+        booths.append({
+            "x": x, "z": z, "dx": dx, "dz": dz,
+            "width": at["width"], "lanes": at["lanes"],
+            "name": "", "edge_name": e.get("name") or at.get("name") or "",
+            "link": True, "count": 0, "est": True,
+        })
+        est += 1
+    log(f"推定配置: {est} 箇所（合計 {len(booths)} 箇所）")
+
+    booths.sort(key=lambda b: (round(b["z"]), round(b["x"])))
+
+    # ---- TS 出力 ----
+    lines = [
+        "/**",
+        " * 料金所の場所・向き・幅（tools/osm/extract_toll.py が生成。手で編集しない）。",
+        " *",
+        " * OSM の barrier=toll_booth / highway=toll_gantry のうち、道路ネットワークの",
+        " * motorway エッジから5m以内にあるものだけを採用し、近いノードは1箇所に",
+        " * まとめたもの。est=true はノードのない入口ランプへの推定配置",
+        " * （ランプ開始から約45m先。実位置とは数十mずれることがある）。",
+        " * 高さ y は地形の足し方で変わるため入れていない。実行時に道路ネットワーク",
+        " * から取る（TollBooths.ts）。建物の除外判定（buildingGeometry）もこの表を使う。",
+        " */",
+        "export interface TollBoothSpot {",
+        "  x: number",
+        "  z: number",
+        "  /** 進行方向の単位ベクトル */",
+        "  dx: number",
+        "  dz: number",
+        "  /** 道路の幅（路肩込み、m） */",
+        "  width: number",
+        "  lanes: number",
+        "  /** 料金所名（OSM の name。なければ空） */",
+        "  name: string",
+        "  /** 入口ランプ名など（看板の補助表示用。なければ空） */",
+        "  edgeName: string",
+        "  /** 推定配置か */",
+        "  est: boolean",
+        "}",
+        "",
+        f"export const TOLL_BOOTHS: TollBoothSpot[] = [",
+    ]
+    for b in booths:
+        name = json.dumps(b["name"], ensure_ascii=False)
+        edge_name = json.dumps(b["edge_name"], ensure_ascii=False)
+        lines.append(
+            f"  {{ x: {b['x']:.1f}, z: {b['z']:.1f}, dx: {b['dx']:.3f}, dz: {b['dz']:.3f}, "
+            f"width: {b['width']}, lanes: {b['lanes']}, name: {name}, edgeName: {edge_name}, "
+            f"est: {str(b['est']).lower()} }},"
+        )
+    lines.append("]")
+    lines.append("")
+    lines += [
+        "/**",
+        " * 料金所ゾーン（回転矩形）の中か。PLATEAU が料金所キャノピーを建物として",
+        " * 拾って車線に被る分を、buildingGeometry がこの判定で描かないようにする。",
+        " * 半幅は道路幅の半分＋2.5m、半奥行きは10m（キャノピーの奥行き15mより狭く、",
+        " * 周辺の正当な建物を消しすぎない範囲）。",
+        " */",
+        "export function insideTollBoothZone(x: number, z: number): boolean {",
+        "  for (const b of TOLL_BOOTHS) {",
+        "    const rx = x - b.x",
+        "    const rz = z - b.z",
+        "    if (rx * rx + rz * rz > 900) continue // 30m より遠ければ対象外",
+        "    const along = rx * b.dx + rz * b.dz",
+        "    if (along < -10 || along > 10) continue",
+        "    const side = -rx * b.dz + rz * b.dx",
+        "    if (Math.abs(side) < b.width / 2 + 2.5) return true",
+        "  }",
+        "  return false",
+        "}",
+        "",
+    ]
+    OUT_TS.write_text("\n".join(lines), encoding="utf-8")
+    wrote(OUT_TS)
+
+    # ---- extras JSON 出力 ----
+    items = []
+    for i, b in enumerate(booths):
+        tags = {}
+        if b["name"]:
+            tags["name"] = b["name"]
+        if b["edge_name"]:
+            tags["edge_name"] = b["edge_name"]
+        items.append({
+            "id": i, "t": "n", "k": "toll_booth",
+            "x": round(b["x"], 1), "z": round(b["z"], 1),
+            "tags": tags,
+            "dx": round(b["dx"], 3), "dz": round(b["dz"], 3),
+            "width": b["width"], "lanes": b["lanes"], "est": b["est"],
+        })
+    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    OUT_JSON.write_text(
+        json.dumps({"items": items}, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    wrote(OUT_JSON)
+    named = sum(1 for b in booths if b["name"])
+    log(f"完了: {len(booths)} 箇所（名前あり {named}、推定 {est}）")
+
+
+if __name__ == "__main__":
+    main()
