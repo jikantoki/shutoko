@@ -72,6 +72,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         <li><strong>配達</strong>: 約1分ごとに依頼。完了で経路1kmあたり<strong>1000コイン</strong></li>
         <li><strong>法定遵守</strong>: ボーナス<strong>最大+300%</strong>。違反1回ごとに-5%（基本報酬は必ずもらえる）</li>
         <li class="indent">速度違反は一般道で制限+30km/h以上、高速で+40km/h以上のときだけ</li>
+        <li class="indent">一時停止は時速10km以下まで落とせば違反にならない</li>
         <li><strong>タイムアタック</strong>: 速いほどボーナス<strong>最大+200%</strong></li>
         <li><strong>自動運転</strong>を使うと報酬は合計70%</li>
         <li><strong>タクシー仕事</strong>: タクシー車種のみ／安全運転モードのみ／報酬は配達の<strong>3倍</strong></li>

@@ -54,7 +54,7 @@ import {
   stageProgress,
   type LoadingStage,
 } from './loadingProgress.ts'
-import { pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
+import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { EventBeacon, PlaceBeacon } from './world/EventBeacon.ts'
@@ -809,7 +809,8 @@ export class Game {
   /**
    * 信号無視・一時不停止の検知。
    * 一般道のエッジの終点（交差点）を前向きに通り抜けたときに、その瞬間の信号が赤なら信号無視、
-   * 一時停止の交差点で停止線の手前 11m（から交差点まで）の間に一度も止まらなかった（時速5km以上のまま）なら一時不停止。
+   * 一時停止の交差点で、停止線の手前 11m（から交差点まで）の間の最低速度が時速10kmを超えていたら一時不停止。
+   * 時速10km以下まで落として通過した場合は、判定の難しさから違反歴に含めない。
    */
   private checkSignals(simTime: number): void {
     const hit = this.player.hit
@@ -851,7 +852,7 @@ export class Game {
           // 停止線（終点の stopEnd 手前）が猶予の範囲内なら信号無視に数えない
           odoM - (junctionsOf(this.net).stopEnd[prev.edge.id] ?? 4) > this.signalGraceUntilOdoM + 0.01
         ) this.addViolation('信号無視')
-        else if (prev.edge.stopSign && prev.minV > 1.4) this.addViolation('一時不停止')
+        else if (prev.edge.stopSign && isStopSignViolation(prev.minV)) this.addViolation('一時不停止')
         else if (edge && prev.edge.banned(edge.id, this.clock.hour)) this.addViolation('指定方向外進行禁止')
       }
     }

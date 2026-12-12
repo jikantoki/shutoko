@@ -25,6 +25,18 @@ interface ViolationStore {
 
 const HISTORY_MAX = 500
 
+/**
+ * 一時不停止として数える最低速度（km/h）。
+ * 一時停止は停止位置やクリープの判定が難しいため、停止線手前で時速10km以下まで
+ * 落としていれば、完全には止まらなくても違反歴・法定遵守ボーナス減額に含めない。
+ */
+export const STOP_SIGN_VIOLATION_MIN_KMH = 10
+
+/** 停止線手前の区間での最低速度（m/s）が一時不停止に当たるか（時速10kmちょうどは含めない） */
+export function isStopSignViolation(minSpeedMps: number): boolean {
+  return minSpeedMps * 3.6 > STOP_SIGN_VIOLATION_MIN_KMH + 1e-9
+}
+
 export const violationStore = reactive<ViolationStore>({ counts: {}, history: [], accidentKinds: [] })
 
 /** サーバーへの記録フック（account.ts が登録する。循環importを避けるため） */

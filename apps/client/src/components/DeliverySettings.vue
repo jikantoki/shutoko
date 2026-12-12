@@ -16,7 +16,7 @@ import { delivery } from '../game/delivery.ts'
   <ul class="note points">
     <li>約1分ごとに配達の依頼が届く（法定遵守 Y／タイムアタック U／拒否 N キーでも選べる）</li>
     <li><strong>基本報酬</strong>: 経路1kmあたり1000コイン（必ずもらえる）</li>
-    <li><strong>法定遵守</strong>: ボーナス最大+300%。違反1回ごとに-5%</li>
+    <li><strong>法定遵守</strong>: ボーナス最大+300%。違反1回ごとに-5%（一時停止は時速10km以下まで落とせば違反にならない）</li>
     <li><strong>タイムアタック</strong>: 見込み時間より速いほどボーナス（最大+200%）</li>
     <li><strong>自動運転</strong>を使うと報酬は合計70%</li>
     <li><strong>タクシー仕事</strong>: タクシー車種のみ／安全運転モードのみ／基本報酬は配達の3倍</li>
