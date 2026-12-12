@@ -310,7 +310,7 @@ export class Signals {
       const frontGeo = new THREE.PlaneGeometry(s.signW, s.signH)
       frontGeo.rotateY(-Math.PI / 2)
       frontGeo.translate(-0.026, 0, 0)
-      mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en)))
+      mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en, s.signW, s.signH)))
       mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, s.signH, s.signW), this.silverMat))
       // 腕の前に掛ける（板の下の端が腕より少し下）
       const lat = s.poleLat + 0.35 + s.signW / 2
@@ -322,14 +322,14 @@ export class Signals {
     }
   }
 
-  private nameMaterial(name: string, en: string): THREE.MeshStandardMaterial {
+  private nameMaterial(name: string, en: string, signW: number, signH: number): THREE.MeshStandardMaterial {
     const key = `${name}|${en}`
     const hit = this.nameTex.get(key)
     if (hit) {
       hit.refs++
       return this.nameMat.get(key)!
     }
-    const tex = nameTexture(name, en)
+    const tex = nameTexture(name, en, signW, signH)
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 })
     this.nameTex.set(key, { tex, refs: 1 })
     this.nameMat.set(key, mat)
@@ -449,10 +449,19 @@ function pedGeometry(): THREE.BufferGeometry {
 const FONT = (px: number) => `bold ${px}px "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif`
 const FONT_EN = (px: number) => `bold ${px}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif`
 
-/** 交差点名の板（白地に紺の文字、下に英語表記） */
-function nameTexture(name: string, en: string): THREE.CanvasTexture {
-  const W = 512
-  const H = en ? 128 : 100
+/**
+ * 交差点名の板（白地に紺の文字、下に英語表記）。
+ *
+ * キャンバスは板の縦横比どおりに作る。以前は名前の長さによらず 512×128 固定で、
+ * 板の幅（文字数で 1.05〜3.0m）との比率がずれるため、短い名前ほど横に潰れて
+ * 縦長・ギチギチに見えていた（「芝大門」など）。
+ * 日本語は実物の板のように均等割り付けにする: 文字数に余裕があれば板いっぱいに
+ * 字間を空けて並べ（「芝　大　門」）、入りきらない長い名前は従来どおり横に詰める。
+ * 字間は1文字分まで（2文字の名前が離れすぎないように）。
+ */
+function nameTexture(name: string, en: string, signW: number, signH: number): THREE.CanvasTexture {
+  const H = en ? 160 : 128
+  const W = Math.round((H * signW) / signH)
   const c = document.createElement('canvas')
   c.width = W
   c.height = H
@@ -462,34 +471,54 @@ function nameTexture(name: string, en: string): THREE.CanvasTexture {
   ctx.fillStyle = '#f4f6f6'
   ctx.fillRect(3, 3, W - 6, H - 6)
   ctx.strokeStyle = NAVY
-  ctx.lineWidth = 2
-  ctx.strokeRect(9, 9, W - 18, H - 18)
+  ctx.lineWidth = Math.max(2, H * 0.016)
+  const inset = H * 0.07
+  ctx.strokeRect(inset, inset, W - inset * 2, H - inset * 2)
   ctx.fillStyle = NAVY
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  const fit = (text: string, px: number, maxW: number, f: (p: number) => string) => {
-    ctx.font = f(px)
-    const w = ctx.measureText(text).width
-    return w > maxW ? maxW / w : 1
-  }
+  const pad = H * 0.17 // 枠から文字までの余白（左右）
+  const avail = W - pad * 2
   const jy = en ? H * 0.4 : H * 0.53
-  const jpx = en ? 58 : 62
-  const sx = fit(name, jpx, W - 50, FONT)
-  ctx.save()
-  ctx.translate(W / 2, jy)
-  ctx.scale(sx, 1)
+  const jpx = en ? H * 0.453 : H * 0.62
   ctx.font = FONT(jpx)
-  ctx.fillText(name, 0, 0)
-  ctx.restore()
-  if (en) {
-    const epx = 26
-    const ex = fit(en, epx, W - 60, FONT_EN)
+  const chars = [...name]
+  const natural = ctx.measureText(name).width
+  if (natural > avail) {
+    // 長い名前は従来どおり横に詰めて収める
     ctx.save()
-    ctx.translate(W / 2, H * 0.78)
-    ctx.scale(ex, 1)
-    ctx.font = FONT_EN(epx)
-    ctx.fillText(en, 0, 0)
+    ctx.translate(W / 2, jy)
+    ctx.scale(avail / natural, 1)
+    ctx.fillText(name, 0, 0)
     ctx.restore()
+  } else {
+    // 均等割り付け: 1文字ごとの枠を板いっぱいに広げ、枠の中央に置く
+    const cell = Math.min(avail / chars.length, jpx * 2)
+    const x0 = (W - cell * chars.length) / 2
+    chars.forEach((ch, i) => ctx.fillText(ch, x0 + cell * (i + 0.5), jy))
+  }
+  if (en) {
+    const epx = H * 0.203
+    ctx.font = FONT_EN(epx)
+    const ew = ctx.measureText(en).width
+    if (ew > avail) {
+      ctx.save()
+      ctx.translate(W / 2, H * 0.78)
+      ctx.scale(avail / ew, 1)
+      ctx.fillText(en, 0, 0)
+      ctx.restore()
+    } else {
+      // 英語も少しだけ字間を空けて、日本語の幅に寄せる（空けすぎない）
+      const eChars = [...en]
+      const gap = eChars.length > 1 ? Math.min((avail - ew) / (eChars.length - 1), epx * 0.22) : 0
+      let x = (W - (ew + gap * (eChars.length - 1))) / 2
+      ctx.textAlign = 'left'
+      for (const ch of eChars) {
+        ctx.fillText(ch, x, H * 0.78)
+        x += ctx.measureText(ch).width + gap
+      }
+      ctx.textAlign = 'center'
+    }
   }
   const tex = new THREE.CanvasTexture(c)
   tex.colorSpace = THREE.SRGBColorSpace
