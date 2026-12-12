@@ -27,15 +27,17 @@ function chevronTexture(): THREE.Texture {
   // 帯の地色（半透明の青）
   ctx.fillStyle = 'rgba(47, 123, 255, 0.45)'
   ctx.fillRect(0, 0, 64, 64)
-  // 進行方向（v が増える向き = canvas の下）を示す白いシェブロン
+  // 進行方向を示す白いシェブロン。リボンの v は進行方向に増えるが、
+  // CanvasTexture は既定で flipY されるため canvas の上が v の大きい側になる。
+  // 頂点は canvas の上側に置く（下側に置くと進行方向と逆向きに見える）
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
   ctx.lineWidth = 9
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.beginPath()
-  ctx.moveTo(12, 20)
-  ctx.lineTo(32, 42)
-  ctx.lineTo(52, 20)
+  ctx.moveTo(12, 44)
+  ctx.lineTo(32, 22)
+  ctx.lineTo(52, 44)
   ctx.stroke()
   const tex = new THREE.CanvasTexture(c)
   tex.wrapS = THREE.ClampToEdgeWrapping
