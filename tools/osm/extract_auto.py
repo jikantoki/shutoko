@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -54,7 +55,7 @@ def fetch_overpass():
 );
 out center;"""
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-auto-extract/1.0", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-auto-extract/1.0", rows, cols, label="ガソリンスタンド等")}
 
 
 def main():
@@ -62,6 +63,7 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--input", nargs="*")
     args = ap.parse_args()
+    log(f"ガソリンスタンド・ディーラー・整備工場データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
     if args.input:
         elements = []
         for path in args.input:
@@ -104,7 +106,7 @@ def main():
     counts = Counter(f["k"] for f in facilities)
     for k, label in LABELS.items():
         print(f"{label}: {counts[k]} 件", file=sys.stderr)
-    print(f"合計 {len(facilities)} 件、{out} ({out.stat().st_size / 1024:.0f} KB)", file=sys.stderr)
+    wrote(out, f"合計 {len(facilities)} 件")
 
 
 if __name__ == "__main__":

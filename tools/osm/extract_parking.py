@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -46,7 +47,7 @@ def fetch_overpass():
 );
 out geom;"""
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-parking-extract/1.0", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-parking-extract/1.0", rows, cols, label="駐車場")}
 
 
 def simplify(pts, tol):
@@ -102,7 +103,9 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--input")
     args = ap.parse_args()
+    log(f"駐車場データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
     data = json.load(open(args.input)) if args.input else fetch_overpass()
+    log(f"取得 {len(data.get('elements', []))} 件を変換します")
     lots = []
     skipped = Counter()
     for el in data.get("elements", []):
@@ -147,7 +150,7 @@ def main():
     ops = Counter(lot["op"] or lot["name"] for lot in lots)
     for label, n in ops.most_common(20):
         print(f"  {label or '(名前なし)'}: {n}", file=sys.stderr)
-    print(f"{out} ({out.stat().st_size / 1024:.0f} KB)", file=sys.stderr)
+    wrote(out, f"駐車場 {len(lots)} 件")
 
 
 if __name__ == "__main__":

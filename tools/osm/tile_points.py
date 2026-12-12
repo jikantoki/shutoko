@@ -19,6 +19,9 @@ import math
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from progress import log, wrote  # noqa: E402
+
 TILE = 1000
 KEYS = {'shops': 'shops', 'facilities': 'facilities', 'signs': 'signs', 'buildings': 'buildings'}
 
@@ -27,7 +30,7 @@ def split(path: Path) -> None:
     data = json.loads(path.read_text(encoding='utf-8'))
     key = next((k for k in KEYS if k in data), None)
     if key is None:
-        print(f'{path}: 対応形式ではありません')
+        log(f'{path}: 対応形式ではないため飛ばします')
         return
     items = data[key]
     fronts = None
@@ -52,9 +55,13 @@ def split(path: Path) -> None:
         (out / f'{tkey}.json').write_text(json.dumps(tile, ensure_ascii=False), encoding='utf-8')
         manifest['tiles'][tkey] = len(tile[key])
     (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
-    print(f'{path}: {len(items)}件 -> {len(tiles)}タイル ({out})')
+    log(f'{path}: {len(items)}件 → {len(tiles)}タイル（{out}）')
 
 
 if __name__ == '__main__':
-    for arg in sys.argv[1:]:
+    if len(sys.argv) < 2:
+        raise SystemExit('使い方: python3 tools/osm/tile_points.py <shops.json> [facilities.json ...]')
+    log(f'点データを1kmタイルに分割します（{len(sys.argv) - 1} ファイル）')
+    for index, arg in enumerate(sys.argv[1:], 1):
+        log(f'{index}/{len(sys.argv) - 1} ファイル目: {arg}')
         split(Path(arg))

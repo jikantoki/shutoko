@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -76,7 +77,7 @@ def fetch_overpass():
 );
 out geom;"""
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-landuse-extract/1.0", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-landuse-extract/1.0", rows, cols, label="土地利用")}
 
 def category_of(tags):
     for key in ("landuse", "leisure", "natural", "amenity"):
@@ -135,6 +136,7 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--input")
     args = ap.parse_args()
+    log(f"土地利用データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
     data = json.load(open(args.input)) if args.input else fetch_overpass()
     polygons = []
     counts = {}
@@ -160,7 +162,7 @@ def main():
     out = {"polygons": polygons}
     with open(args.output, "w") as f:
         json.dump(out, f, separators=(",", ":"))
-    print(f"{len(polygons)} 面を書き出しました: {args.output}")
+    wrote(args.output, f"{len(polygons)} 面")
     print("カテゴリ別:", dict(sorted(counts.items())))
 
 

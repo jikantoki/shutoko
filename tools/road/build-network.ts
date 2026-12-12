@@ -46,7 +46,9 @@ if (!src || !outDir) {
   process.exit(1)
 }
 
+console.log(`道路ネットワークを作ります: ${src} → ${outDir}`)
 const geo = JSON.parse(readFileSync(src, 'utf8')) as { features: Feature[] }
+console.log(`入力 ${geo.features.length} 件を読み込みました。交差点で区切って高さを決めます`)
 const ways = geo.features.filter((f) => f.geometry.type === 'LineString')
 const pointFeatures = geo.features.filter((f) => f.geometry.type === 'Point')
 

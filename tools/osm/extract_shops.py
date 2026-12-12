@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -64,12 +65,15 @@ def category_of(tags):
     return None
 
 
-def fetch_query(query):
+ENDPOINTS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+             "https://overpass-api.de/api/interpreter",
+             "https://overpass.private.coffee/api/interpreter"]
+
+
+def fetch_query(query, what=""):
     for attempt in range(6):
+        endpoint = ENDPOINTS[attempt % 3]
         try:
-            endpoint = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-                        "https://overpass-api.de/api/interpreter",
-                        "https://overpass.private.coffee/api/interpreter"][attempt % 3]
             req = urllib.request.Request(
                 endpoint,
                 data=urllib.parse.urlencode({"data": query}).encode(),
@@ -80,12 +84,17 @@ def fetch_query(query):
             time.sleep(2)
             return data.get("elements", [])
         except Exception as err:
-            print(f"Overpass 失敗（{attempt + 1}回目）: {err}", file=sys.stderr)
-            time.sleep(10 * (attempt + 1))
+            host = endpoint.split("/")[2]
+            if attempt + 1 < 6:
+                wait = 10 * (attempt + 1)
+                log(f"店{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}。{wait}秒待って再試行します")
+                time.sleep(wait)
+            else:
+                log(f"店{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}")
     return None
 
 
-def fetch_area(s, w, n, e, depth=0):
+def fetch_area(s, w, n, e, depth=0, what=""):
     bbox = f"({s},{w},{n},{e})"
     # shop と amenity を分けると軽い（まとめたクエリは失敗しやすい）
     queries = [
@@ -104,22 +113,23 @@ def fetch_area(s, w, n, e, depth=0):
     ]
     elements = []
     for query in queries:
-        els = fetch_query(query)
+        els = fetch_query(query, what)
         if els is None:
             break
         elements += els
     else:
-        print(f"区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(elements)} 件", file=sys.stderr)
+        if depth:
+            log(f"店{what}: 細分化した区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(elements)} 件")
         return elements
     if depth >= 3:
-        raise SystemExit("Overpass API から取得できませんでした")
-    print("区画を4分割して再取得します", file=sys.stderr)
+        raise SystemExit("店: Overpass API から取得できませんでした（6回試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
+    log(f"店{what}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")
     elements = []
     for i in range(2):
         for j in range(2):
             elements += fetch_area(
                 s + (n - s) * i / 2, w + (e - w) * j / 2,
-                s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1,
+                s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1, what,
             )
     return elements
 
@@ -127,12 +137,15 @@ def fetch_area(s, w, n, e, depth=0):
 def fetch_overpass():
     lat0, lon0, lat1, lon1 = BBOX
     elements = []
+    log("店: Overpass 取得開始（4×4=16区画、区画ごとに shop / leisure / amenity の3クエリ）")
     for i in range(4):
         for j in range(4):
             elements += fetch_area(
                 lat0 + (lat1 - lat0) * i / 4, lon0 + (lon1 - lon0) * j / 4,
                 lat0 + (lat1 - lat0) * (i + 1) / 4, lon0 + (lon1 - lon0) * (j + 1) / 4,
+                what=f" {i * 4 + j + 1}/16区画",
             )
+            log(f"店: {i * 4 + j + 1}/16区画完了（累計 {len(elements)} 件）")
     return {"elements": elements}
 
 
@@ -141,6 +154,7 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--input")
     args = ap.parse_args()
+    log(f"店データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
     data = json.load(open(args.input)) if args.input else fetch_overpass()
     shops = []
     seen = set()
@@ -168,7 +182,7 @@ def main():
         counts[k] = counts.get(k, 0) + 1
     with open(args.output, "w") as f:
         json.dump({"shops": shops}, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"{len(shops)} 件を書き出しました: {args.output}")
+    wrote(args.output, f"店 {len(shops)} 件")
     print("カテゴリ別:", dict(sorted(counts.items())))
 
 

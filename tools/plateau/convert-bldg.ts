@@ -395,11 +395,17 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
 // ---- 1. ファイルごとに変換してキャッシュ ----
 const t0 = Date.now()
 const files = readdirSync(srcDir).filter((f) => f.endsWith('.gml')).sort()
+console.log(`建物タイルを作ります: ${srcDir} の CityGML ${files.length} ファイル → ${outRoot}`)
 let skipped = 0
-for (const f of files) {
+let cached = 0
+for (const [index, f] of files.entries()) {
   const src = join(srcDir, f)
   const cache = join(cacheDir, `${basename(f, '.gml')}.${CACHE_VERSION}.bin`)
-  if (existsSync(cache) && statSync(cache).mtimeMs >= statSync(src).mtimeMs) continue
+  if (existsSync(cache) && statSync(cache).mtimeMs >= statSync(src).mtimeMs) {
+    cached++
+    if (cached % 50 === 0) console.log(`変換済みキャッシュ ${cached} ファイル（${index + 1}/${files.length} ファイル目まで確認）`)
+    continue
+  }
   if ((Date.now() - t0) / 1000 > maxSeconds) {
     skipped++
     continue
@@ -407,7 +413,7 @@ for (const f of files) {
   const list = parseFile(src)
   writeFileSync(cache, encodeCache(list))
   const l2 = list.filter((b) => b.idx.length > 0).length
-  console.log(`${f}: ${list.length} 棟（うち LOD2 ${l2} 棟、用途あり ${list.filter((b) => b.usage > 0).length} 棟）`)
+  console.log(`${index + 1}/${files.length} ファイル目 ${f}: ${list.length} 棟（うち LOD2 ${l2} 棟、用途あり ${list.filter((b) => b.usage > 0).length} 棟）`)
 }
 if (skipped > 0) {
   console.log(`時間切れ: 残り ${skipped} ファイル。もう一度実行すると続きから変換します。`)

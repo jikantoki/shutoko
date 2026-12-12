@@ -30,6 +30,7 @@ const CELL = 50
 const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
 
 const t0 = Date.now()
+console.log(`店先の壁位置を決めます: ${shopsPath} → ${outPath}`)
 const shops = (JSON.parse(readFileSync(shopsPath, 'utf8')) as { shops: { x: number; z: number; k: number }[] }).shops
 
 // ---- 建物の足元 ----

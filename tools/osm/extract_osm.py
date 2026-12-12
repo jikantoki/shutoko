@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("road")
 
 # 取り出す道路の種類（車が走れる道はすべて）
@@ -57,13 +58,20 @@ def in_bbox(lat, lon):
 
 
 def main():
+    if len(sys.argv) < 3:
+        raise SystemExit("使い方: python3 tools/osm/extract_osm.py <関東.osm.pbf> <出力.geojson>（npm run data:osm では引数を渡せないため、直接実行してください）")
     src, dst = sys.argv[1], sys.argv[2]
     t0 = time.time()
+    log(f"OSM から道路を取り出します: {src} → {dst}（範囲 {BBOX}）")
     features = []
     fp = (osmium.FileProcessor(src)
           .with_locations()
           .with_filter(osmium.filter.KeyFilter("highway")))
+    scanned = 0
     for obj in fp:
+        scanned += 1
+        if scanned % 500_000 == 0:
+            log(f"道路の取り出し中: {scanned:,} 件走査、範囲内 {len(features):,} 件")
         if obj.is_node():
             kind = obj.tags.get("highway")
             if kind not in POINT_KINDS or not obj.location.valid():
@@ -123,7 +131,7 @@ def main():
     with open(dst, "w", encoding="utf-8") as f:
         json.dump({"type": "FeatureCollection", "bbox": BBOX, "features": features}, f, ensure_ascii=False)
     lines = sum(1 for f in features if f["geometry"]["type"] == "LineString")
-    print(f"道路 {lines} 本 / 点 {len(features) - lines} 個 / {time.time() - t0:.0f}秒")
+    wrote(dst, f"道路 {lines} 本、点 {len(features) - lines} 個、走査 {scanned:,} 件")
 
 
 if __name__ == "__main__":

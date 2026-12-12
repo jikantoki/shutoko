@@ -41,6 +41,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -174,13 +175,14 @@ def fetch_overpass():
         by_key.setdefault(key, []).append(v)
     rows, cols = divisions_for(BBOX)
     elements = []
-    for key, values in by_key.items():
+    log(f"施設データ: キー {len(by_key)} 種類を順に取得します（{', '.join(by_key)}）")
+    for index, (key, values) in enumerate(by_key.items(), 1):
         def query(bbox, key=key, values=values):
             parts = "".join(
                 f'{t}["{key}"="{v}"]{bbox};' for v in values for t in ("node", "way", "relation")
             )
             return f"[out:json][timeout:180];({parts});out center;"
-        elements += fetch_elements(query, BBOX, "shutoko-facilities-extract/1.0", rows, cols)
+        elements += fetch_elements(query, BBOX, "shutoko-facilities-extract/1.0", rows, cols, label=f"施設 {index}/{len(by_key)} {key}")
     return {"elements": elements}
 
 
@@ -189,6 +191,7 @@ def main():
     ap.add_argument("output")
     ap.add_argument("--input", nargs="*", help="Overpass JSON（複数可。elements を結合する）")
     args = ap.parse_args()
+    log(f"施設名看板データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
     if args.input:
         elements = []
         for path in args.input:
@@ -242,7 +245,7 @@ def main():
     for k, label in enumerate(LABELS):
         if counts[k]:
             print(f"{k} {label}: {counts[k]} 件（名前あり {named[k]}）", file=sys.stderr)
-    print(f"合計 {len(facilities)} 件、{out} ({out.stat().st_size / 1024:.0f} KB)", file=sys.stderr)
+    wrote(out, f"合計 {len(facilities)} 件")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ building-names.json を作るスクリプト（標準ライブラリのみ、Ove
 重複しないよう、OSM の id で重複を除く。
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import math
 import sys
@@ -31,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -54,7 +55,7 @@ def proj(lon, lat):
     return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
 
 
-def fetch_area(s, w, n, e, depth=0):
+def fetch_area(s, w, n, e, depth=0, what=""):
     bbox = f"({s},{w},{n},{e})"
     query = (
         f'[out:json][timeout:120];'
@@ -73,19 +74,25 @@ def fetch_area(s, w, n, e, depth=0):
             with urllib.request.urlopen(req, timeout=180) as res:
                 data = json.load(res)
             els = data.get("elements", [])
-            print(f"区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(els)} 件", file=sys.stderr)
+            log(f"建物名{what}: " + ("細分化した区画 " if depth else "区画 ") + f"({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(els)} 件")
             time.sleep(2)
             return els
         except Exception as err:
-            print(f"Overpass 失敗（{attempt + 1}回目）: {err}", file=sys.stderr)
-            time.sleep(5 * (attempt + 1))
+            host = endpoint.split("/")[2]
+            if attempt + 1 < 6:
+                wait = 5 * (attempt + 1)
+                log(f"建物名{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}。{wait}秒待って再試行します")
+                time.sleep(wait)
+            else:
+                log(f"建物名{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}")
     if depth >= 3:
-        raise SystemExit("Overpass API から取得できませんでした")
+        raise SystemExit("建物名: Overpass API から取得できませんでした（6回試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
+    log(f"建物名{what}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")
     elements = []
     for i in range(2):
         for j in range(2):
             elements += fetch_area(s + (n - s) * i / 2, w + (e - w) * j / 2,
-                                   s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1)
+                                   s + (n - s) * (i + 1) / 2, w + (e - w) * (j + 1) / 2, depth + 1, what)
     return elements
 
 
@@ -93,6 +100,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output")
     args = ap.parse_args()
+    log(f"建物名データを作ります → {args.output}（Overpass から取得、8×8=64区画、並行4）")
     lat0, lon0, lat1, lon1 = BBOX
     elements = []
     # 区画は細かく分ける（大きい区画は Overpass がタイムアウトしやすい）。
@@ -102,9 +110,18 @@ def main():
          lat0 + (lat1 - lat0) * (i + 1) / 8, lon0 + (lon1 - lon0) * (j + 1) / 8)
         for i in range(8) for j in range(8)
     ]
+    results = [None] * len(cells)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for els in pool.map(lambda c: fetch_area(*c), cells):
-            elements += els
+        futures = {
+            pool.submit(fetch_area, *cell, what=f" {index + 1}/{len(cells)}区画"): index
+            for index, cell in enumerate(cells)
+        }
+        done = 0
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+            done += 1
+            log(f"建物名: {done}/{len(cells)}区画完了（累計 {sum(len(r) for r in results if r)} 件）")
+    elements = [el for els in results for el in els]
     buildings = []
     seen = set()
     counts = {}
@@ -126,7 +143,7 @@ def main():
         counts[k] = counts.get(k, 0) + 1
     with open(args.output, "w") as f:
         json.dump({"buildings": buildings}, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"{len(buildings)} 件を書き出しました: {args.output}")
+    wrote(args.output, f"名前付き建物 {len(buildings)} 件")
     print("用途別:", dict(sorted(counts.items())))
 
 

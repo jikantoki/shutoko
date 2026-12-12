@@ -36,6 +36,7 @@ const OPEN = 255
 const CELL = 25
 
 const t0 = Date.now()
+console.log(`道路と建物のすき間を測ります: ${netPath} + ${bldgDir} → ${outPath}`)
 const net = new RoadNetwork(readNetworkFile(netPath))
 console.log(`道路 ${net.edges.length} 本 (${((Date.now() - t0) / 1000).toFixed(1)} 秒)`)
 

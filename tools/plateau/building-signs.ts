@@ -37,6 +37,7 @@ if (!namesPath || !bldgDir || !netPath || !shopsPath || !outPath) {
 const CELL = 50
 const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
 const t0 = Date.now()
+console.log(`建物名看板の配置を決めます: ${namesPath} → ${outPath}`)
 
 type Named = [number, number, number, string]
 const named = (JSON.parse(readFileSync(namesPath, 'utf8')) as { buildings: Named[] }).buildings

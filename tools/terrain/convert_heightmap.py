@@ -11,10 +11,14 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from progress import log, wrote  # noqa: E402
+
 src = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('apps/client/public/data/terrain/heightmap.json')
 dst = Path(sys.argv[2]) if len(sys.argv) > 2 else src.with_suffix('.bin')
+log(f'地形データをバイナリに変換します: {src} → {dst}')
 meta = json.loads(src.read_text(encoding='utf-8'))
 payload = base64.b64decode(meta.pop('data'))
 head = json.dumps(meta, ensure_ascii=False).encode('utf-8') + b'\n'
 dst.write_bytes(head + payload)
-print(f'{src} ({src.stat().st_size} bytes) -> {dst} ({dst.stat().st_size} bytes)')
+wrote(dst, f'変換前 {src.stat().st_size:,} bytes')

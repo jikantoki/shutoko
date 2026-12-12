@@ -24,6 +24,8 @@ if (!shopsPath || !namesPath || !bldgDir || !outPath) {
   process.exit(1)
 }
 
+console.log(`大型施設の対象棟を決めます: ${shopsPath} + ${namesPath} → ${outPath}`)
+
 /** 系列判定パターン（店名・建物名の先頭寄りで判定し、別物を拾わない） */
 const CHAINS: [string, RegExp][] = [
   ['donki', /^(MEGA)?ドン[・･]?キホーテ/],

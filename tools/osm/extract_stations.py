@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -36,11 +37,14 @@ def fetch_overpass():
 out center tags;
 """
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-game/1.0", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-game/1.0", rows, cols, label="駅")}
 
 
 def main():
+    if len(sys.argv) < 2:
+        raise SystemExit("使い方: python3 tools/osm/extract_stations.py <出力 stations.json>")
     out = sys.argv[1]
+    log(f"駅データを作ります → {out}（Overpass から取得）")
     data = fetch_overpass()
     stations = []
     seen = set()
@@ -62,7 +66,7 @@ def main():
     stations.sort(key=lambda s: s["name"])
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"stations": stations}, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"{len(stations)} stations -> {out}")
+    wrote(out, f"駅 {len(stations)} 件")
 
 
 if __name__ == "__main__":

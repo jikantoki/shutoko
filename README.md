@@ -728,7 +728,9 @@ apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Ca
 tools/
   area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域。road と context の2層）
   area.py / area.ts      area.json を Python / TypeScript から読む（SHUTOKO_AREA で切り替え）
-  overpass.py            Overpass API の区画分割取得（リトライ・4分割再試行・IDで重複排除）
+  overpass.py            Overpass API の区画分割取得（リトライ・4分割再試行・IDで重複排除。区画の n/m・リトライ・件数を表示）
+  progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
+  run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
@@ -781,6 +783,14 @@ work/              元データ・一時ファイル置き場（git には入れ
 ### データを作る
 
 `work/` に元データを置いてから実行します。
+
+`npm run data:*` は共通ラッパー（`tools/run-data.mjs`）経由で実行され、コンソールに必ず状況が出ます。
+
+- 開始時にコマンドと生成先、実行中は30秒ごとに経過時間、完了時は所要時間と生成ファイルのサイズ、失敗時は理由と終了コードを表示します。出力が空のまま終わることはありません
+- Overpass 取得は区画の完了数（n/m区画）・累計件数、失敗時は「何回目／どのエンドポイント／何秒待って再試行するか」、4分割して再取得するときも表示します（`tools/overpass.py` と店・建物名・建物種類の各スクリプト）。施設・小物POIはキーごとの取得も n/m で表示します
+- スクリプトが成功扱いで終わっても生成ファイルが作られていない／更新されていない場合は、ラッパーが失敗として終了コード1にします
+- Python は実際に動くインタプリタを探して使います。Windows では `python3` が Microsoft Store のエイリアス（何もせず終了する）になっていることがあり、そのまま使うと「出力なし・成功扱い」で終わってしまうため、実行前にバージョンを確認して `py -3` → `python` → `python3` の順で使えるものを選び、使った Python のパスとバージョンを表示します。明示したいときは環境変数 `SHUTOKO_PYTHON` に `python.exe` のパスを設定してください
+- 日本語の表示は Windows の cmd（cp932）でも落ちないよう、出せない文字は置き換えて表示します（`tools/progress.py`）
 
 | 置くもの | 置き場所 |
 |---|---|

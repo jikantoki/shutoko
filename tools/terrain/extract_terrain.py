@@ -30,6 +30,7 @@ import json
 import math
 import os
 import statistics
+import sys
 import tempfile
 import time
 import urllib.request
@@ -42,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 # グリッド間隔（m）
 SPACING = 20.0
@@ -81,7 +83,7 @@ def fetch_tile(tx, ty):
             with urllib.request.urlopen(req, timeout=60) as res:
                 data = res.read()
         except Exception as e:
-            print(f"  タイル {tx}/{ty} が取れませんでした（{e}）。値なしとして扱います")
+            log(f"  標高タイル {tx}/{ty} が取れませんでした（{e}）。値なしとして扱います")
             return None
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         with open(cache, "wb") as f:
@@ -97,11 +99,16 @@ def sample_dem(lons, lats):
     fx, fy = tile_xy(lons, lats)
     tx0, ty0 = int(np.floor(fx.min())), int(np.floor(fy.min()))
     tx1, ty1 = int(np.floor(fx.max())), int(np.floor(fy.max()))
-    print(f"標高タイル {(tx1 - tx0 + 1) * (ty1 - ty0 + 1)} 枚を取得中…")
+    total_tiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1)
+    log(f"国土地理院の標高タイル {total_tiles} 枚を取得します")
     tiles = {}
+    done_tiles = 0
     for ty in range(ty0, ty1 + 1):
         for tx in range(tx0, tx1 + 1):
             tiles[(tx, ty)] = fetch_tile(tx, ty)
+            done_tiles += 1
+            if done_tiles % 20 == 0 or done_tiles == total_tiles:
+                log(f"標高タイル {done_tiles}/{total_tiles} 枚完了")
     # 1枚の大きな配列に貼る
     big = np.full(((ty1 - ty0 + 1) * 256, (tx1 - tx0 + 1) * 256), np.nan)
     for (tx, ty), elev in tiles.items():
@@ -135,6 +142,7 @@ def main():
     ap.add_argument("water", help="水面データ（water.json。水面の高さを書き足す）")
     args = ap.parse_args()
     t0 = time.time()
+    log(f"地形の標高グリッドを作ります → {args.dst}（水面 {args.water} に高さを書き足します）")
 
     s, w, n, e = BBOX
     x0, z_south = proj(w, s)
@@ -222,10 +230,8 @@ def main():
     os.makedirs(os.path.dirname(args.dst) or ".", exist_ok=True)
     with open(args.dst, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
-    print(
-        f"標高グリッド {cols}×{rows}（間隔{SPACING:.0f}m、標高 {ground.min():.1f}〜{ground.max():.1f}m）を"
-        f" {args.dst} に保存（{time.time() - t0:.0f}秒）"
-    )
+    wrote(args.dst, f"標高グリッド {cols}×{rows}、間隔{SPACING:.0f}m、標高 {ground.min():.1f}〜{ground.max():.1f}m")
+    wrote(args.water, f"水面 {len(water['polygons'])} 面に高さを書き足し")
 
 
 if __name__ == "__main__":

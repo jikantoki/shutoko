@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 
 # geo.ts と同じ原点・換算
@@ -70,7 +71,7 @@ def fetch_overpass():
 out geom;
 """
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-rail-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-rail-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols, label="鉄道")}
 
 def target_height(tags):
     """タグから線路の高さ（地面=0）を推定する"""
@@ -277,12 +278,12 @@ def main():
     ap.add_argument("--terrain", help="標高グリッド（heightmap.json）。地形の標高を足す")
     args = ap.parse_args()
     t0 = time.time()
+    log(f"鉄道データを作ります → {args.dst}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
 
     if args.input:
         with open(args.input, encoding="utf-8") as f:
             data = json.load(f)
     else:
-        print("Overpass API から取得中…")
         data = fetch_overpass()
 
     s, w, n, e = BBOX
@@ -318,10 +319,7 @@ def main():
 
     total_km = sum(seg["length"] for seg in segs) / 1000
     elevated_km = sum(seg["length"] for seg in segs if seg["target"] >= 7) / 1000
-    print(
-        f"線路 {len(segs)} 区間（合計 {total_km:.0f}km・うち高架 {elevated_km:.0f}km）を"
-        f" {args.dst} に保存（{time.time() - t0:.0f}秒）"
-    )
+    wrote(args.dst, f"線路 {len(segs)} 区間、合計 {total_km:.0f}km、うち高架 {elevated_km:.0f}km")
 
 
 

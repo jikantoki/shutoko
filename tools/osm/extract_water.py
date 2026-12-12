@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
+from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 
 # geo.ts と同じ原点・換算
@@ -74,7 +75,7 @@ def fetch_overpass():
 out geom;
 """
     rows, cols = divisions_for(BBOX)
-    return {"elements": fetch_elements(query, BBOX, "shutoko-water-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols)}
+    return {"elements": fetch_elements(query, BBOX, "shutoko-water-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols, label="水面")}
 
 def member_lines(members, role):
     """リレーションのメンバー（way）を線のリストにする"""
@@ -214,12 +215,12 @@ def main():
     ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
     args = ap.parse_args()
     t0 = time.time()
+    log(f"水面データを作ります → {args.dst}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
 
     if args.input:
         with open(args.input, encoding="utf-8") as f:
             data = json.load(f)
     else:
-        print("Overpass API から取得中…")
         data = fetch_overpass()
 
     coast, polys, lines = collect(data["elements"])
@@ -257,10 +258,7 @@ def main():
 
     verts = sum(len(p["outer"]) // 2 + sum(len(h) // 2 for h in p["holes"]) for p in out["polygons"])
     area = sum(p.area for p in parts) / 1e6
-    print(
-        f"水面 {len(parts)} 面（頂点 {verts}・面積 {area:.1f}km²）を {args.dst} に保存"
-        f"（{time.time() - t0:.0f}秒）"
-    )
+    wrote(args.dst, f"水面 {len(parts)} 面、頂点 {verts}、面積 {area:.1f}km2")
 
 
 if __name__ == "__main__":
