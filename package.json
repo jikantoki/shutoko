@@ -33,6 +33,8 @@
     "data:parking": "python3 tools/osm/extract_parking.py apps/client/public/data/parking/parking.json",
     "data:facilities": "python3 tools/osm/extract_facilities.py apps/client/public/data/facilities/facilities.json",
     "data:auto": "python3 tools/osm/extract_auto.py apps/client/public/data/facilities/auto.json",
+    "data:poi": "python3 tools/osm/extract_poi.py apps/client/public/data/facilities/poi.json",
+    "data:large": "node tools/plateau/large-facilities.ts apps/client/public/data/shops/shops.json apps/client/public/data/buildings/building-names.json apps/client/public/data/bldg apps/client/public/data/facilities/large.json",
     "data:terrain-bin": "python3 tools/terrain/convert_heightmap.py",
     "data:tile-points": "python3 tools/osm/tile_points.py apps/client/public/data/shops/shops.json apps/client/public/data/facilities/facilities.json apps/client/public/data/buildings/signs.json apps/client/public/data/buildings/building-names.json"
   },

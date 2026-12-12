@@ -60,9 +60,21 @@ out center;"""
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output")
-    ap.add_argument("--input")
+    ap.add_argument("--input", nargs="*")
     args = ap.parse_args()
-    data = json.load(open(args.input)) if args.input else fetch_overpass()
+    if args.input:
+        elements = []
+        for path in args.input:
+            d = json.load(open(path))
+            if isinstance(d, dict) and "elements" in d:
+                elements += d["elements"]
+            elif isinstance(d, dict):
+                for v in d.values():
+                    if isinstance(v, list):
+                        elements += v
+        data = {"elements": elements}
+    else:
+        data = fetch_overpass()
     facilities = []
     seen = set()
     for el in data.get("elements", []):

@@ -26,6 +26,7 @@
  * タイル単位の距離カリングに加え、部品ごとに表示距離を分け（段差は近く、
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
+ *   6 ゲームセンター / 7 パチンコ・スロット（leisure / amenity=gambling から）
  */
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
@@ -59,6 +60,8 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
   { w: 5.5, awning: 0x44506a },
   { w: 6.5, awning: 0x0e7a8a },
   { w: 7, awning: 0x123a6e },
+  { w: 10, awning: 0x14264c }, // ゲームセンター: 紺
+  { w: 12, awning: 0xc8102e }, // パチンコ: 赤
 ]
 
 /**
@@ -404,6 +407,8 @@ const GENRE_BY_KIND: Record<number, ShopChain> = {
   1: 'genre-supermarket',
   4: 'genre-pharmacy',
   5: 'genre-bank',
+  6: 'genre-game',
+  7: 'genre-pachinko',
 }
 
 

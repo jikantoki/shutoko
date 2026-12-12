@@ -1197,6 +1197,8 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
     ['#f4f1ea', '#333a44', '#c8102e'], // 小売: 白地
     ['#0e7a8a', '#ffffff', '#7fd4de'], // 薬局: 青緑
     ['#123a6e', '#ffffff', '#9ec4ea'], // 銀行・郵便
+    ['#14264c', '#7fc4e8', '#e6007e'], // ゲームセンター: 紺地に水色とピンク
+    ['#c8102e', '#ffffff', '#ffd400'], // パチンコ: 赤地に白と黄
   ]
   const [bg, fg, accent] = styles[k] ?? styles[3]
   ctx.fillStyle = bg
@@ -1208,7 +1210,7 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
     ctx.fillRect(0, 0, 512, 18)
   }
   // 左端のロゴマーク（丸に店名の頭文字。名前がなくても店らしく見える）
-  const label = name || ['コンビニ', 'スーパー', '飲食店', 'お店', '薬局', '銀行'][k] || 'お店'
+  const label = name || ['コンビニ', 'スーパー', '飲食店', 'お店', '薬局', '銀行', 'ゲームセンター', 'パチンコ'][k] || 'お店'
   ctx.fillStyle = accent
   ctx.beginPath()
   ctx.arc(52, 52, 34, 0, Math.PI * 2)
@@ -1304,7 +1306,7 @@ export type ShopChain =
   | 'genre-cleaning' | 'genre-electronics' | 'genre-clothing' | 'genre-furniture'
   | 'genre-stationery' | 'genre-toy' | 'genre-cycle' | 'genre-glasses' | 'genre-jewelry'
   | 'genre-car-service' | 'genre-massage' | 'genre-photo' | 'genre-funeral' | 'genre-shoe'
-  | 'genre-pet'
+  | 'genre-pet' | 'genre-game' | 'genre-pachinko'
   // 追加チェーン（今回の5チェーン＋件数順の拡大＋ドミナント出店型）
   | 'yakiniku-like' | 'ramen-jiro' | 'marugame' | 'hanamaru' | 'kagetsu' | 'yudetaro'
   | 'cando' | 'subway' | 'yayoiken' | 'burger-king' | 'maruetsu-full' | 'muji'
@@ -1481,6 +1483,9 @@ const CHAIN_DESIGNS: Partial<Record<ShopChain, ChainDesign>> = {
   "genre-funeral": { bg: '#ECEFF1', bands: [["#455A64", 164, 28]], texts: [["葬儀", 512, 82, 110, "#37474F"]], awning: ["#455A64", "#ECEFF1"] },
   "genre-shoe": { bg: '#FFF3E0', bands: [["#8B5A2B", 164, 28]], texts: [["靴", 512, 82, 120, "#8B5A2B"]], awning: ["#8B5A2B", "#FFF3E0"] },
   "genre-pet": { bg: '#FFF8E7', bands: [["#E87722", 164, 28]], texts: [["ペット", 512, 82, 104, "#7A3B12"]], awning: ["#E87722", "#FFF8E7"] },
+  // ゲームセンター: 紺地に水色・ピンクのネオン風。パチンコ: 赤地に黄帯（実物は派手な電飾看板が多い）
+  "genre-game": { bg: '#14264C', bands: [["#E6007E", 164, 14], ["#29ABE2", 0, 10]], texts: [["GAME", 512, 82, 110, "#7FC4E8"]], awning: ["#14264C", "#1E3A6E"] },
+  "genre-pachinko": { bg: '#C8102E', bands: [["#FFD400", 164, 28], ["#FFD400", 0, 12]], texts: [["パチンコ・スロット", 512, 84, 76, "#ffffff"]], awning: ["#C8102E", "#A30D25"] },
 }
 
 
@@ -2005,12 +2010,20 @@ export function parkingSignTexture(company: ParkingCompany): THREE.CanvasTexture
 }
 
 /**
- * 施設（学校・大学・幼稚園・図書館・郵便局・警察・役所・消防・病院）の
- * 校名・施設名看板（1024×256）。k は extract_facilities.py のカテゴリ。
- * 名前ごとに絵が違うのでキャッシュは呼び出し側（タイル単位で作って捨てる）。
+ * 施設（学校・大学・幼稚園・図書館・郵便局・警察・役所・消防・病院・銭湯・
+ * 映画館・公園・神社仏閣など）の校名・施設名看板。k は extract_facilities.py
+ * のカテゴリ。512×128 で描く（1024×256 の頃よりメモリ1/4。看板は3.6m幅で
+ * 読める距離が限られるため）。無名施設（公衆トイレ等）は同じ絵を大量に
+ * 使うので、k＋名前でキャッシュして共有する（呼び出し側は dispose しない）。
  */
+const facilitySignCache = new Map<string, THREE.CanvasTexture>()
 export function facilitySignTexture(k: number, name: string): THREE.CanvasTexture {
-  const [c, ctx] = canvas(1024, 256)
+  const cacheKey = `${k}_${name}`
+  const hit = facilitySignCache.get(cacheKey)
+  if (hit) return hit
+  if (facilitySignCache.size > 600) facilitySignCache.clear()
+  const [c, ctx] = canvas(512, 128)
+  ctx.scale(0.5, 0.5)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const band = (color: string, y: number, h: number, x0 = 0, x1 = 1024) => {
@@ -2022,7 +2035,7 @@ export function facilitySignTexture(k: number, name: string): THREE.CanvasTextur
     ctx.fillRect(cx - r * 0.32, cy - r, r * 0.64, r * 2)
     ctx.fillRect(cx - r, cy - r * 0.32, r * 2, r * 0.64)
   }
-  const label = name || ['学校', '大学', '幼稚園', '専門学校', '図書館', '郵便局', '警察署', '交番', '役所', '消防署', '病院', 'クリニック', 'ホテル', '神社', '寺', '教会', 'ガソリンスタンド', '自動車販売', '整備工場'][k] || '施設'
+  const label = name || ['学校', '大学', '幼稚園', '専門学校', '図書館', '郵便局', '警察署', '交番', '役所', '消防署', '病院', 'クリニック', 'ホテル', '神社', '寺', '教会', 'ガソリンスタンド', '自動車販売', '整備工場', '公衆トイレ', '銭湯', 'カラオケ', '映画館', '劇場', '美術館・博物館', 'ホテル', '神社・寺・教会', 'スポーツ施設', 'ボウリング', '公園', '墓地', '地域施設', '動物病院', '歯科', '地下鉄入口', 'ターミナル', '観光施設', '史跡', '公共施設', '市場', 'ナイトクラブ', '施設', '葬祭', 'レジャー', 'レンタカー', '事業所', '工房', '塔・工場'][k] || '施設'
   let fg = '#1a1a1a'
   let tx = 560
   let maxW = 800
@@ -2191,6 +2204,50 @@ export function facilitySignTexture(k: number, name: string): THREE.CanvasTextur
     fg = '#ffffff'
     tx = 512
     maxW = 960
+  } else if (k >= 19) {
+    // 追加カテゴリ（19〜44）: 地色・文字色・帯色・左マーク文字のテーブルで描く
+    const table: Record<number, [string, string, string, string]> = {
+      19: ['#005BAC', '#ffffff', '#7FC4E8', 'WC'], // 公衆トイレ
+      20: ['#0B4F7A', '#ffffff', '#E60012', '湯'], // 銭湯・サウナ
+      21: ['#6A1B9A', '#ffffff', '#E6007E', '♪'], // カラオケ
+      22: ['#14141F', '#F5EFE0', '#C9A227', '映'], // 映画館
+      23: ['#4A1F2E', '#F5EFE0', '#C9A227', '劇'], // 劇場・ホール
+      24: ['#F4EFE4', '#4A3520', '#6B4A2B', '博'], // 美術館・博物館
+      25: ['#1A2340', '#F5EFE0', '#C9A227', 'H'], // ホテル・宿泊
+      26: ['#F7F3EA', '#3A2E28', '#C73E2C', '社'], // 神社・寺・教会
+      27: ['#0E6E3A', '#ffffff', '#FFD400', '体'], // スポーツ施設
+      28: ['#14264C', '#ffffff', '#E6007E', 'B'], // ボウリング
+      29: ['#2E7A3A', '#ffffff', '#A8D8A8', '公'], // 公園
+      30: ['#ECEFF1', '#37474F', '#78909C', '墓'], // 墓地
+      31: ['#FFF3E0', '#5D4037', '#E87722', '地'], // 地域・福祉
+      32: ['#E0F2F1', '#00695C', '#00897B', '犬'], // 動物病院
+      33: ['#ffffff', '#0B4F7A', '#29ABE2', '歯'], // 歯科
+      34: ['#14264C', '#ffffff', '#E60012', 'M'], // 地下鉄入口
+      35: ['#123A6E', '#ffffff', '#9EC4EA', '発'], // ターミナル
+      36: ['#E87722', '#ffffff', '#FFD400', '観'], // 観光施設
+      37: ['#EDE6DA', '#4A3520', '#8B5A2B', '史'], // 史跡
+      38: ['#F2F2F0', '#2B3444', '#44506A', '公'], // 公共施設
+      39: ['#C8102E', '#ffffff', '#FFD400', '市'], // 市場
+      40: ['#14141F', '#E6007E', '#6A1B9A', '夜'], // ナイトクラブ
+      41: ['#263238', '#ECEFF1', '#29ABE2', '研'], // 研究・会議・スタジオ
+      42: ['#ECEFF1', '#37474F', '#455A64', '葬'], // 葬祭
+      43: ['#E6007E', '#ffffff', '#FFD400', '遊'], // レジャー
+      44: ['#0B3D91', '#ffffff', '#7FC4E8', '車'], // レンタカー・カーシェア
+      45: ['#ECEFF1', '#37474F', '#44506A', '事'], // オフィス・事業所
+      46: ['#FFF3E0', '#7A3B12', '#E87722', '工'], // 工房・職人
+      47: ['#E8EEF4', '#2B3444', '#78909C', '塔'], // 塔・工場等
+    }
+    const [bg, fg2, accent, mark] = table[k] ?? ['#F2F2F0', '#2B3444', '#44506A', '施']
+    band(bg, 0, 256)
+    band(accent, 216, 20)
+    ctx.fillStyle = accent
+    ctx.beginPath()
+    ctx.arc(118, 108, 58, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = bg === '#ffffff' || bg === '#F4EFE4' || bg === '#F7F3EA' || bg === '#ECEFF1' || bg === '#FFF3E0' || bg === '#E0F2F1' || bg === '#EDE6DA' || bg === '#F2F2F0' ? '#ffffff' : bg
+    ctx.font = `bold ${mark.length > 1 ? 52 : 72}px sans-serif`
+    ctx.fillText(mark, 118, 112)
+    fg = fg2
   } else {
     // 診療所・クリニック: 白地に緑の十字
     band('#ffffff', 0, 256)
@@ -2202,5 +2259,102 @@ export function facilitySignTexture(k: number, name: string): THREE.CanvasTextur
   // 実施設名を出す。長い名前は文字を小さくし、それでも収まらなければ「…」で省略する
   const size = label.length <= 8 ? 104 : label.length <= 12 ? 84 : label.length <= 16 ? 68 : 56
   ctx.fillText(fitSignText(ctx, label, maxW, size, 40), tx, k === 2 ? 140 : 116)
-  return finish(c, false)
+  const tex = finish(c, false)
+  facilitySignCache.set(cacheKey, tex)
+  return tex
+}
+
+/**
+ * 大型施設（ドン・キホーテ・イオン・イトーヨーカドー等の大型チェーン）の
+ * 建物全体の外装。系列ごとに壁テクスチャ1枚＋看板テクスチャ1枚を共有し、
+ * 建物サイズに合わせて繰り返し（切り貼り）で貼る。実在ロゴの画像素材は使わず、
+ * ブランドカラーと文字で再現する。対象建物は tools/plateau/large-facilities.ts が
+ * 店名パターン＋PLATEAU 建物ポリゴンの対応付けで決める（large.json）。
+ * [壁地色, 看板地色, 看板文字色, アクセント色, 看板文字, 屋根色]
+ */
+export interface LargeFacilityDesign {
+  wall: THREE.CanvasTexture
+  sign: THREE.CanvasTexture
+  roof: number
+}
+const LARGE_DESIGNS: Record<string, [string, string, string, string, string, number]> = {
+  donki: ['#1a1a1a', '#1a1a1a', '#FFD400', '#E60012', 'ドン・キホーテ', 0x2a2a2a],
+  aeon: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'AEON', 0xd8d8d4],
+  yokado: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'イトーヨーカドー', 0xd8d8d4],
+  lalaport: ['#E8EEF4', '#ffffff', '#0B4F7A', '#29ABE2', 'ららぽーと', 0xc8d2dc],
+  lalaterrace: ['#F4EFE4', '#ffffff', '#6B4A2B', '#C9A227', 'ららテラス', 0xd8cfbc],
+  ario: ['#F2F2F0', '#ffffff', '#E60012', '#005BAC', 'アリオ', 0xd8d8d4],
+  sevenpark: ['#F2F2F0', '#ffffff', '#009944', '#E87722', 'セブンパーク', 0xd8d8d4],
+  costco: ['#EDE6DA', '#ffffff', '#C8102E', '#005BAC', 'COSTCO', 0xcfc4ae],
+  ikea: ['#0058A3', '#0058A3', '#FFDB00', '#FFDB00', 'IKEA', 0x004a87],
+  nitori: ['#F2F2F0', '#009A8C', '#ffffff', '#009A8C', 'ニトリ', 0xd8d8d4],
+  yodobashi: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'ヨドバシカメラ', 0xd8d8d4],
+  bic: ['#0B3D91', '#0B3D91', '#ffffff', '#E60012', 'ビックカメラ', 0x0a3278],
+  yamada: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', 'ヤマダデンキ', 0xd8d8d4],
+  edion: ['#F2F2F0', '#005BAC', '#ffffff', '#29ABE2', 'エディオン', 0xd8d8d4],
+  ks: ['#F2F2F0', '#E87722', '#ffffff', '#E87722', 'ケーズデンキ', 0xd8d8d4],
+  nojima: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'ノジマ', 0xd8d8d4],
+  cainz: ['#F2F2F0', '#009944', '#ffffff', '#009944', 'カインズ', 0xd8d8d4],
+  kohnan: ['#F2F2F0', '#009944', '#ffffff', '#FFD400', 'コーナン', 0xd8d8d4],
+  vivahome: ['#F2F2F0', '#0B4F7A', '#ffffff', '#E87722', 'ビバホーム', 0xd8d8d4],
+  shimachu: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', '島忠', 0xd8d8d4],
+  dcm: ['#F2F2F0', '#E87722', '#ffffff', '#009944', 'DCM', 0xd8d8d4],
+  takashimaya: ['#F7F3EA', '#ffffff', '#8B1A1A', '#C8102E', '高島屋', 0xd8cfbc],
+  mitsukoshi: ['#F7F3EA', '#ffffff', '#1a1a1a', '#C8102E', '三越', 0xd8cfbc],
+  daimaru: ['#F2F2F0', '#ffffff', '#0E6E3A', '#0E6E3A', '大丸', 0xd8d8d4],
+  matsuzakaya: ['#F7F3EA', '#ffffff', '#4A3520', '#C9A227', '松坂屋', 0xd8cfbc],
+  seibu: ['#E8EEF4', '#0B3D91', '#ffffff', '#29ABE2', '西武', 0xc8d2dc],
+  tobu: ['#E8EEF4', '#005BAC', '#ffffff', '#7FC4E8', '東武', 0xc8d2dc],
+  keio: ['#F2F2F0', '#ffffff', '#C2185B', '#005BAC', '京王', 0xd8d8d4],
+  odakyu: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '小田急', 0xd8d8d4],
+  marui: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'マルイ', 0xd8d8d4],
+  lumine: ['#ECEFF1', '#14141F', '#ffffff', '#C9A227', 'LUMINE', 0xc8ccd0],
+  atre: ['#F4EFE4', '#ffffff', '#6B4A2B', '#6B4A2B', 'アトレ', 0xd8cfbc],
+  parco: ['#F2F2F0', '#14141F', '#ffffff', '#14141F', 'PARCO', 0xd8d8d4],
+}
+const largeDesignCache = new Map<string, LargeFacilityDesign>()
+export function largeFacilityDesign(chain: string): LargeFacilityDesign {
+  const hit = largeDesignCache.get(chain)
+  if (hit) return hit
+  const [wallBg, signBg, signFg, accent, label, roof] =
+    LARGE_DESIGNS[chain] ?? ['#F2F2F0', '#ffffff', '#333a44', '#44506a', chain, 0xd8d8d4]
+  // 壁: 24m×15m 分を1枚に描き、建物サイズに合わせて繰り返す。
+  // 下部は入口・ガラス面、上部は窓の列とアクセント帯。遠くから系列色が分かる。
+  const [wc, wctx] = canvas(512, 320)
+  wctx.fillStyle = wallBg
+  wctx.fillRect(0, 0, 512, 320)
+  wctx.fillStyle = accent
+  wctx.fillRect(0, 0, 512, 26)
+  wctx.fillRect(0, 292, 512, 10)
+  // 窓の列（3段）
+  for (let row = 0; row < 3; row++) {
+    const y = 52 + row * 62
+    for (let col = 0; col < 8; col++) {
+      wctx.fillStyle = 'rgba(24,36,52,0.82)'
+      wctx.fillRect(18 + col * 62, y, 44, 38)
+      wctx.fillStyle = 'rgba(160,200,230,0.35)'
+      wctx.fillRect(18 + col * 62, y, 44, 10)
+    }
+  }
+  // 1階のガラス面と入口
+  wctx.fillStyle = 'rgba(18,28,42,0.92)'
+  wctx.fillRect(0, 248, 512, 44)
+  wctx.fillStyle = 'rgba(190,220,245,0.5)'
+  for (let col = 0; col < 8; col++) wctx.fillRect(10 + col * 64, 252, 52, 36)
+  const wall = finish(wc, true)
+  // 看板: 屋上・壁面上部に置く大きな文字看板
+  const [sc, sctx] = canvas(1024, 192)
+  sctx.fillStyle = signBg
+  sctx.fillRect(0, 0, 1024, 192)
+  sctx.fillStyle = accent
+  sctx.fillRect(0, 168, 1024, 24)
+  sctx.fillRect(0, 0, 1024, 10)
+  sctx.fillStyle = signFg
+  sctx.textAlign = 'center'
+  sctx.textBaseline = 'middle'
+  sctx.fillText(fitSignText(sctx, label, 940, 118, 56), 512, 92)
+  const sign = finish(sc, false)
+  const design = { wall, sign, roof }
+  largeDesignCache.set(chain, design)
+  return design
 }

@@ -25,7 +25,7 @@ if (!shopsPath || !bldgDir || !netPath || !outPath) {
 }
 
 /** 種類ごとの店先の幅（apps/client/src/game/world/Shops.ts の SHOP_STYLE と同じ） */
-const SHOP_W = [8, 14, 5.5, 5.5, 6.5, 7]
+const SHOP_W = [8, 14, 5.5, 5.5, 6.5, 7, 10, 12]
 const CELL = 50
 const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
 

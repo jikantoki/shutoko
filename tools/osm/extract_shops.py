@@ -9,6 +9,8 @@ OpenStreetMap から店の場所を取り出して shops.json を作るスクリ
 カテゴリ（k）:
   0 コンビニ 1 スーパー・百貨店 2 飲食（レストラン・カフェ・居酒屋など）
   3 小売（その他） 4 薬局・ドラッグストア 5 銀行・郵便局
+  6 ゲームセンター（leisure=amusement_arcade）
+  7 パチンコ・スロット（leisure=adult_gaming_centre / amenity=gambling。宝くじ売り場は除く）
 業種看板の精度を上げるため、shop / amenity の値（t）と cuisine タグ（c）も
 保存する（ある場合だけ）。現行の shops.json には入っていないので、効かせるには
 再生成が必要。再生成すると店の並びが変わるため、fronts.json（店先の壁位置、
@@ -51,6 +53,12 @@ def category_of(tags):
         return 4
     if amenity in ("bank", "post_office"):
         return 5
+    if tags.get("leisure") == "amusement_arcade":
+        return 6
+    if tags.get("leisure") == "adult_gaming_centre":
+        return 7
+    if amenity == "gambling" and tags.get("gambling") != "lottery" and "宝くじ" not in tags.get("name", ""):
+        return 7
     if shop:
         return 3
     return None
@@ -84,8 +92,13 @@ def fetch_area(s, w, n, e, depth=0):
         f'[out:json][timeout:120];(node["shop"]{bbox};way["shop"]{bbox};);out center;',
         # 正規表現クエリを受け付けないミラーがあるので、値を並べる
         '[out:json][timeout:120];(' + ''.join(
+            f'{t}["leisure"="{a}"]{bbox};'
+            for a in ('amusement_arcade', 'adult_gaming_centre')
+            for t in ('node', 'way', 'relation')
+        ) + ');out center;',
+        '[out:json][timeout:120];(' + ''.join(
             f'{t}["amenity"="{a}"]{bbox};'
-            for a in ('restaurant', 'cafe', 'fast_food', 'bar', 'pub', 'bank', 'post_office', 'pharmacy')
+            for a in ('restaurant', 'cafe', 'fast_food', 'bar', 'pub', 'bank', 'post_office', 'pharmacy', 'gambling')
             for t in ('node', 'way')
         ) + ');out center;',
     ]
@@ -146,7 +159,7 @@ def main():
             continue
         x, z = proj(center["lon"], center["lat"])
         shop = {"x": round(x, 1), "z": round(z, 1), "k": k, "name": (tags.get("name") or "")[:24]}
-        kind = tags.get("shop") or tags.get("amenity")
+        kind = tags.get("shop") or tags.get("amenity") or tags.get("leisure")
         if kind:
             shop["t"] = kind
         if tags.get("cuisine"):

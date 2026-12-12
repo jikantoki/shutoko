@@ -103,6 +103,8 @@ import { Shops } from './world/Shops.ts'
 import { BuildingSigns } from './world/BuildingSigns.ts'
 import { Parking } from './world/Parking.ts'
 import { Facilities } from './world/Facilities.ts'
+import { PoiProps } from './world/PoiProps.ts'
+import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
 import { Props } from './world/Props.ts'
 import { setTextureScale } from './world/textures.ts'
@@ -327,6 +329,8 @@ export class Game {
   private parking: Parking | null = null
   private facilities: Facilities | null = null
   private autoFacilities: Facilities | null = null
+  private poiProps: PoiProps | null = null
+  private largeFacilities: LargeFacilities | null = null
   private landmarks: Landmarks | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
@@ -584,6 +588,20 @@ export class Game {
       if (auto) {
         this.autoFacilities = auto
         this.scene.add(auto.group)
+      }
+    })
+    // OSM の小物 POI（ポスト・ベンチ・自販機・バス停などの実位置。データがなければ何も出ない）
+    void PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain).then((poi) => {
+      if (poi) {
+        this.poiProps = poi
+        this.scene.add(poi.group)
+      }
+    })
+    // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
+    void LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain).then((large) => {
+      if (large) {
+        this.largeFacilities = large
+        this.scene.add(large.group)
       }
     })
     // 名前付き建物の看板（読み込みを待たずに始める）
@@ -2611,6 +2629,8 @@ export class Game {
       this.parking?.update(cx, cz, detail)
       this.facilities?.update(cx, cz, detail, front)
       this.autoFacilities?.update(cx, cz, detail, front)
+      this.poiProps?.update(cx, cz, detail, front)
+      this.largeFacilities?.update(cx, cz, detail, front)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
     this.remotes.update(dt, this.time)

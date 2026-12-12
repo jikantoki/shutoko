@@ -1,0 +1,264 @@
+/**
+ * 大型施設（ドン・キホーテ・イオン・イトーヨーカドー等の大型チェーン）の
+ * 建物全体の外装。対象建物は tools/plateau/large-facilities.ts が店名パターンと
+ * PLATEAU 建物ポリゴンの対応付けで決め、facilities/large.json に焼き込む
+ * （系列ID・名前・足元ポリゴン・高さ）。
+ *
+ * 描画は建物の足元ポリゴンを少し外側へ膨らませた壁シェルで、系列ごとに共有する
+ * 壁テクスチャ1枚を建物サイズに合わせて繰り返し貼る（切り貼り）。看板は
+ * 一番長い辺2つまでの壁面上部（低層なら屋上）に、系列共有の看板テクスチャで置く。
+ * 建物ごとの個別テクスチャは作らないので、対象が100棟規模でもテクスチャは
+ * 系列数×2枚で済む。表示は距離で出し入れする（遠くからでも看板が見えるよう
+ * 1500m まで）。
+ */
+import * as THREE from 'three'
+import { loadJsonCached } from './dataCache.ts'
+import { largeFacilityDesign } from './textures.ts'
+import type { Terrain } from './Terrain.ts'
+import { inFront, type FrontDir } from './frontFilter.ts'
+
+interface LargeBuilding {
+  chain: string
+  name: string
+  h: number
+  /** 足元ポリゴン [x, z, x, z, ...] */
+  poly: number[]
+}
+
+const VIEW_DIST = 1500
+/** 壁テクスチャ1枚が何m分か（横24m×縦15m。textures.ts の描画と合わせる） */
+const WALL_TEX_W = 24
+const WALL_TEX_H = 15
+
+interface Placed {
+  group: THREE.Group
+  cx: number
+  cz: number
+}
+
+export class LargeFacilities {
+  readonly group = new THREE.Group()
+  private placed: Placed[] = []
+  private wallMats = new Map<string, THREE.MeshStandardMaterial>()
+  private signMats = new Map<string, THREE.MeshStandardMaterial>()
+  private roofMats = new Map<string, THREE.MeshStandardMaterial>()
+
+  private constructor(buildings: LargeBuilding[], terrain: Terrain | null) {
+    for (const b of buildings) {
+      const group = this.buildOne(b, terrain)
+      if (!group) continue
+      let cx = 0
+      let cz = 0
+      const n = b.poly.length / 2
+      for (let i = 0; i < n; i++) {
+        cx += b.poly[i * 2]
+        cz += b.poly[i * 2 + 1]
+      }
+      this.group.add(group)
+      this.placed.push({ group, cx: cx / n, cz: cz / n })
+    }
+  }
+
+  private wallMat(chain: string): THREE.MeshStandardMaterial {
+    let mat = this.wallMats.get(chain)
+    if (!mat) {
+      const design = largeFacilityDesign(chain)
+      mat = new THREE.MeshStandardMaterial({
+        map: design.wall,
+        roughness: 0.85,
+        emissive: 0xffffff,
+        emissiveMap: design.wall,
+        emissiveIntensity: 0.18,
+      })
+      this.wallMats.set(chain, mat)
+    }
+    return mat
+  }
+
+  private signMat(chain: string): THREE.MeshStandardMaterial {
+    let mat = this.signMats.get(chain)
+    if (!mat) {
+      const design = largeFacilityDesign(chain)
+      mat = new THREE.MeshStandardMaterial({
+        map: design.sign,
+        roughness: 0.6,
+        emissive: 0xffffff,
+        emissiveMap: design.sign,
+        emissiveIntensity: 0.45,
+        side: THREE.DoubleSide,
+      })
+      this.signMats.set(chain, mat)
+    }
+    return mat
+  }
+
+  private roofMat(chain: string): THREE.MeshStandardMaterial {
+    let mat = this.roofMats.get(chain)
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: largeFacilityDesign(chain).roof,
+        roughness: 0.95,
+      })
+      this.roofMats.set(chain, mat)
+    }
+    return mat
+  }
+
+  private buildOne(b: LargeBuilding, terrain: Terrain | null): THREE.Group | null {
+    const n = b.poly.length / 2
+    if (n < 3 || b.h < 3) return null
+    const pts: [number, number][] = []
+    for (let i = 0; i < n; i++) pts.push([b.poly[i * 2], b.poly[i * 2 + 1]])
+    let cx = 0
+    let cz = 0
+    for (const [x, z] of pts) {
+      cx += x
+      cz += z
+    }
+    cx /= n
+    cz /= n
+    const baseY = (terrain?.sample(cx, cz) ?? 0) - 0.5
+    const topY = baseY + 0.5 + b.h
+    // 向き（符号付き面積）から外向き法線を決める
+    let area2 = 0
+    for (let i = 0; i < n; i++) {
+      const [x1, z1] = pts[i]
+      const [x2, z2] = pts[(i + 1) % n]
+      area2 += x1 * z2 - x2 * z1
+    }
+    const sign = area2 >= 0 ? 1 : -1
+    // 頂点を外側へ少し膨らませる（元の建物壁と重なってチラつかないように。
+    // 隣り合う辺の外向き法線の平均方向へ 0.22m）
+    const out: [number, number][] = pts.map(([x, z], i) => {
+      const [px, pz] = pts[(i + n - 1) % n]
+      const [qx, qz] = pts[(i + 1) % n]
+      const e1x = x - px
+      const e1z = z - pz
+      const e2x = qx - x
+      const e2z = qz - z
+      const l1 = Math.hypot(e1x, e1z) || 1
+      const l2 = Math.hypot(e2x, e2z) || 1
+      // 辺の外向き法線（sign で向きをそろえる）
+      let nx = (sign * e1z) / l1 + (sign * e2z) / l2
+      let nz = (-sign * e1x) / l1 + (-sign * e2x) / l2
+      const nl = Math.hypot(nx, nz)
+      if (nl < 0.2) {
+        nx = x - cx
+        nz = z - cz
+        const cl = Math.hypot(nx, nz) || 1
+        nx /= cl
+        nz /= cl
+      } else {
+        nx /= nl
+        nz /= nl
+      }
+      return [x + nx * 0.22, z + nz * 0.22]
+    })
+    const group = new THREE.Group()
+    // ---- 壁シェル ----
+    {
+      const pos: number[] = []
+      const uv: number[] = []
+      const idx: number[] = []
+      let perim = 0
+      for (let i = 0; i < n; i++) {
+        const [x1, z1] = out[i]
+        const [x2, z2] = out[(i + 1) % n]
+        const len = Math.hypot(x2 - x1, z2 - z1)
+        const base = pos.length / 3
+        pos.push(x1, baseY, z1, x2, baseY, z2, x2, topY, z2, x1, topY, z1)
+        const u0 = perim / WALL_TEX_W
+        const u1 = (perim + len) / WALL_TEX_W
+        const v1 = (topY - baseY) / WALL_TEX_H
+        uv.push(u0, 0, u1, 0, u1, v1, u0, v1)
+        if (sign > 0) idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+        else idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+        perim += len
+      }
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+      geo.setIndex(idx)
+      geo.computeVertexNormals()
+      geo.computeBoundingSphere()
+      group.add(new THREE.Mesh(geo, this.wallMat(b.chain)))
+    }
+    // ---- 屋根 ----
+    {
+      const shape = out.map(([x, z]) => new THREE.Vector2(x, z))
+      let faces: number[][] = []
+      try {
+        faces = THREE.ShapeUtils.triangulateShape(shape, [])
+      } catch {
+        faces = []
+      }
+      if (faces.length) {
+        const pos: number[] = []
+        const idx: number[] = []
+        for (const [x, z] of out) pos.push(x, topY, z)
+        for (const f of faces) {
+          const [ax, az] = out[f[0]]
+          const [bx, bz] = out[f[1]]
+          const [cx2, cz2] = out[f[2]]
+          const cross = (bx - ax) * (cz2 - az) - (bz - az) * (cx2 - ax)
+          if (cross > 0) idx.push(f[0], f[2], f[1])
+          else idx.push(f[0], f[1], f[2])
+        }
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+        geo.setIndex(idx)
+        geo.computeVertexNormals()
+        geo.computeBoundingSphere()
+        group.add(new THREE.Mesh(geo, this.roofMat(b.chain)))
+      }
+    }
+    // ---- 看板（一番長い辺2つまで。壁面上部、低層なら屋上） ----
+    const edges = out
+      .map(([x1, z1], i) => {
+        const [x2, z2] = out[(i + 1) % n]
+        return { x1, z1, x2, z2, len: Math.hypot(x2 - x1, z2 - z1) }
+      })
+      .filter((e) => e.len >= 12)
+      .sort((a, b2) => b2.len - a.len)
+      .slice(0, 2)
+    for (const e of edges) {
+      const w = Math.min(e.len * 0.72, 34)
+      const h = Math.max(1.8, Math.min(5, w / 6))
+      const mx = (e.x1 + e.x2) / 2
+      const mz = (e.z1 + e.z2) / 2
+      // 外向き法線
+      let nx = (sign * (e.z2 - e.z1)) / e.len
+      let nz = (-sign * (e.x2 - e.x1)) / e.len
+      if ((mx - cx) * nx + (mz - cz) * nz < 0) {
+        nx = -nx
+        nz = -nz
+      }
+      const onRoof = b.h < h + 4
+      const y = onRoof ? topY + h / 2 + 0.3 : topY - h / 2 - 0.6
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.signMat(b.chain))
+      board.position.set(mx + nx * 0.35, y, mz + nz * 0.35)
+      board.rotation.y = Math.atan2(nx, nz)
+      group.add(board)
+    }
+    group.visible = false
+    return group
+  }
+
+  update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+    const view = Math.min(Math.max(radius, 900), VIEW_DIST)
+    for (const p of this.placed) {
+      const d = Math.hypot(p.cx - x, p.cz - z)
+      p.group.visible = d < view && inFront(p.cx, p.cz, x, z, front, 350)
+    }
+  }
+
+  static async load(url: string, terrain: Terrain | null): Promise<LargeFacilities | null> {
+    try {
+      const data = await loadJsonCached<{ buildings: LargeBuilding[] }>(url)
+      if (!data?.buildings?.length) return null
+      return new LargeFacilities(data.buildings, terrain)
+    } catch {
+      return null
+    }
+  }
+}

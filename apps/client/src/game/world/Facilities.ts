@@ -1,7 +1,9 @@
 /**
- * 学校・大学・幼稚園・図書館・郵便局・警察署/交番・役所・消防署・病院/診療所の
- * 施設名看板。データは tools/osm/extract_facilities.py が OpenStreetMap の
- * amenity から作る facilities/facilities.json（施設単位の名前と場所）。
+ * 学校・郵便局・警察・病院・銭湯・映画館・公園・神社仏閣などの施設名看板。
+ * データは tools/osm/extract_facilities.py が OpenStreetMap の amenity / leisure /
+ * tourism / historic 等から作る facilities/facilities.json（施設単位の名前と場所。
+ * カテゴリ k の一覧は同スクリプト）。OSM で取れるものはできるだけ取り込む方針で、
+ * 件数が膨大な案内板（tourism=information）や無名の公園等は抽出側で絞る。
  * 建物名データは校舎ごとの名前で用途も教育系で一括りのため、こちらを使う。
  *
  * ホテル（建物用途=宿泊）と神社・寺・教会（建物名から判定）は、既存の
@@ -26,14 +28,25 @@ import { inFront, type FrontDir } from './frontFilter.ts'
 interface Facility {
   x: number
   z: number
-  /** 0 学校 1 大学 2 幼稚園・保育園 3 専門学校等 4 図書館 5 郵便局
-   *  6 警察署 7 交番・派出所 8 役所 9 消防署 10 病院 11 診療所・クリニック */
+  /** カテゴリ（tools/osm/extract_facilities.py の LABELS と同じ並び。
+   *  12〜15 は建物名由来、16〜18 は auto.json、19〜44 は OSM 追加分） */
   k: number
   name: string
 }
 
 const TILE = 400
 const VIEW_DIST = 900
+/**
+ * カテゴリごとの表示距離の上限（m）。件数が多い・小さい施設（オフィス・工房・
+ * 公衆トイレ・地下鉄入口・史跡等）は近くでだけ出し、密集地（秋葉原の半径500mに
+ * 施設409件）で看板の描画命令が膨らむのを防ぐ。学校・病院・警察等の主要施設は
+ * 従来どおり900mまで。
+ */
+const CAT_VIEW_DIST: Record<number, number> = {
+  11: 500, 19: 350, 20: 600, 21: 600, 25: 700, 26: 500, 29: 500, 30: 500,
+  31: 500, 32: 500, 33: 400, 34: 450, 36: 600, 37: 400, 40: 600, 41: 400,
+  43: 600, 44: 500, 45: 350, 46: 350, 47: 600,
+}
 
 interface Placed {
   x: number
@@ -51,6 +64,8 @@ interface Tile {
   group: THREE.Group
   items: Placed[]
   built: boolean
+  /** 看板メッシュ（items と同じ並び。カテゴリ別表示距離で出し入れする） */
+  boards: THREE.Mesh[]
 }
 
 export class Facilities {
@@ -84,14 +99,16 @@ export class Facilities {
       const group = new THREE.Group()
       group.visible = false
       this.group.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false })
+      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false, boards: [] })
     }
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
-    let budget = 24
+    // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
+    // テクスチャ生成のスパイクを防ぐ（近い順に作るので見た目の遅れは小さい）
+    let budget = 6
     const sorted = [...this.tiles].sort(
       (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
     )
@@ -102,6 +119,12 @@ export class Facilities {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+        }
+        if (t.built && t.group.visible) {
+          t.items.forEach((item, i) => {
+            const limit = Math.min(view, CAT_VIEW_DIST[item.k] ?? VIEW_DIST)
+            t.boards[i].visible = Math.hypot(item.x - x, item.z - z) < limit
+          })
         }
       } else {
         t.group.visible = false
@@ -131,6 +154,7 @@ export class Facilities {
       board.position.set(item.x, item.y + 1.55, item.z)
       board.rotation.y = Math.atan2(item.ox, item.oz)
       tile.group.add(board)
+      tile.boards[i] = board
       // 支柱2本（板の左右）
       const ax = item.oz
       const az = -item.ox
@@ -149,12 +173,13 @@ export class Facilities {
 
   private disposeTile(tile: Tile): void {
     tile.built = false
+    tile.boards = []
     for (const child of [...tile.group.children]) {
       tile.group.remove(child)
       const mesh = child as THREE.Mesh
       const mat = mesh.material as THREE.MeshStandardMaterial
       if (mat && mat !== this.postMat) {
-        mat.map?.dispose()
+        // テクスチャは facilitySignTexture の共有キャッシュなので dispose しない
         mat.dispose()
       }
     }
@@ -192,6 +217,34 @@ export class Facilities {
       }
     } catch {
       // なくても施設データの分は出す
+    }
+    // 同名・近接の施設看板は1つに（建物名由来のホテル/神社と OSM の
+    // tourism=hotel / amenity=place_of_worship が同じ施設を指す場合など。
+    // カテゴリが違っても同名で50m以内なら同じ施設とみなす）
+    {
+      const grid = new Map<string, Facility[]>()
+      const norm = (n: string) => n.replace(/[\s　]/g, '')
+      for (let i = facilities.length - 1; i >= 0; i--) {
+        const f = facilities[i]
+        if (!f.name) continue
+        const gx = Math.floor(f.x / 50)
+        const gz = Math.floor(f.z / 50)
+        let dup = false
+        for (let a = -1; a <= 1 && !dup; a++) {
+          for (let b = -1; b <= 1 && !dup; b++) {
+            for (const o of grid.get(`${gx + a}_${gz + b}`) ?? []) {
+              if (Math.hypot(o.x - f.x, o.z - f.z) < 50 && norm(o.name) === norm(f.name)) dup = true
+            }
+          }
+        }
+        if (dup) facilities.splice(i, 1)
+        else {
+          const key = `${gx}_${gz}`
+          let list = grid.get(key)
+          if (!list) grid.set(key, (list = []))
+          list.push(f)
+        }
+      }
     }
     // 店看板と同名で重なる施設看板は出さない（郵便局・クリニック等）
     try {
