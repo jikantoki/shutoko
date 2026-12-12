@@ -7,6 +7,7 @@ import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
+import SiteFooter from '../components/SiteFooter.vue'
 
 const server = ref<{ players: number; vehicles: number; time?: string } | null>(null)
 
@@ -52,6 +53,7 @@ const SHOTS = [
           <RouterLink to="/view">観覧</RouterLink>
           <RouterLink to="/stats">サーバー状況</RouterLink>
           <RouterLink to="/settings">設定</RouterLink>
+          <RouterLink to="/info">運営情報</RouterLink>
         </span>
       </nav>
 
@@ -160,11 +162,7 @@ const SHOTS = [
       </div>
     </section>
 
-    <footer>
-      建物: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">PLATEAU</a>（国土交通省） /
-      道路・信号: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<br />
-      制作: <a href="https://enoki.xyz" target="_blank" rel="noopener">エノキ電気 ENOKI ELECTRONICS</a>
-    </footer>
+    <SiteFooter />
   </div>
 </template>
 
@@ -386,15 +384,6 @@ ul.points li.indent {
 }
 .controls {
   margin-top: 8px;
-}
-footer {
-  margin-top: 56px;
-  text-align: center;
-  color: var(--sub);
-  font-size: 12px;
-  line-height: 1.8;
-  padding: 28px 16px max(28px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
 }
 @media (max-width: 600px) {
   .links a:not(:last-child) {

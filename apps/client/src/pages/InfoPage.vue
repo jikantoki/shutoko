@@ -1,0 +1,101 @@
+<script setup lang="ts">
+/**
+ * 運営情報（/info）。運営者・寄付のお願い・利用規約／プライバシーポリシーへのリンク。
+ * 未ログインでも見られる。
+ */
+import { RouterLink } from 'vue-router'
+import SiteFooter from '../components/SiteFooter.vue'
+</script>
+
+<template>
+  <div class="info-page">
+    <header class="bar">
+      <RouterLink to="/" class="logo">
+        <img src="/icons/icon-192.png" alt="" width="28" height="28" />
+        <span>Shutoko Drive</span>
+      </RouterLink>
+      <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
+    </header>
+
+    <main>
+      <h1>運営情報</h1>
+
+      <section class="card">
+        <h2>運営</h2>
+        <p>
+          エノキ電気 / ENOKI ELECTRONICS<br />
+          <a href="https://enoki.xyz" target="_blank" rel="noopener">https://enoki.xyz</a>
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>寄付のお願い</h2>
+        <p>エノキ電気は寄付によってプロジェクトを維持しています。皆様からの寄付をお待ちしております。</p>
+        <p>
+          Twitter（<a href="https://twitter.com/jikantoki" target="_blank" rel="noopener">@jikantoki</a>）のDMもしくは
+          <a href="mailto:info@enoki.xyz">info@enoki.xyz</a> 宛にAmazonギフトカードまたはPayPayを送って頂けますと大変励みになります
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>利用規約・プライバシーポリシー</h2>
+        <ul class="links">
+          <li><a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a></li>
+          <li><a href="https://enoki.xyz/privacy" target="_blank" rel="noopener">プライバシーポリシー</a></li>
+        </ul>
+      </section>
+    </main>
+
+    <SiteFooter />
+  </div>
+</template>
+
+<style scoped>
+.info-page {
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 500px at 80% -10%, rgba(240, 162, 58, 0.12), transparent 60%),
+    radial-gradient(900px 500px at 0% 0%, rgba(80, 110, 220, 0.12), transparent 60%),
+    var(--bg);
+}
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: max(14px, env(safe-area-inset-top)) 16px 14px;
+}
+.logo {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+}
+main {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 8px 16px 8px;
+  display: grid;
+  gap: 16px;
+}
+h1 {
+  margin: 8px 0 0;
+  font-size: 28px;
+}
+.card h2 {
+  margin-top: 0;
+  font-size: 19px;
+}
+.card p {
+  line-height: 1.8;
+  color: #d4dae8;
+}
+.links {
+  margin: 0;
+  padding-left: 1.25em;
+  line-height: 2;
+}
+</style>

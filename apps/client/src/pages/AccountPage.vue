@@ -21,6 +21,7 @@ import {
 } from '../game/account.ts'
 import { delivery } from '../game/delivery.ts'
 import { settings } from '../game/state.ts'
+import SiteFooter from '../components/SiteFooter.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -293,6 +294,10 @@ async function logout(): Promise<void> {
             </label>
           </template>
 
+          <p v-if="mode === 'register'" class="sub">
+            登録することで、<a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a>と
+            <a href="https://enoki.xyz/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>に同意したものとみなします。
+          </p>
           <p v-if="notice" class="sub">{{ notice }}</p>
           <p v-if="error" class="error" role="alert">{{ error }}</p>
           <p v-if="account.unavailable && loginStep === 'credentials'" class="sub">前回の接続: {{ account.unavailable }}</p>
@@ -337,6 +342,8 @@ async function logout(): Promise<void> {
 
       <p class="sub">アカウントAPI: {{ accountApiBase() }}</p>
     </main>
+
+    <SiteFooter />
   </div>
 </template>
 

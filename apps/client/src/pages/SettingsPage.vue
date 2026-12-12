@@ -15,6 +15,7 @@ import ServerSettings from '../components/ServerSettings.vue'
 import OfflineSettings from '../components/OfflineSettings.vue'
 import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
+import SiteFooter from '../components/SiteFooter.vue'
 
 const native = isNativeApp()
 // 設定画面ではゲームが動いていないので、変更は保存だけ（次に走るときに反映）
@@ -90,11 +91,7 @@ const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' }
       </div>
     </main>
 
-    <footer>
-      建物: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">PLATEAU</a>（国土交通省） /
-      道路・信号: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<br />
-      制作: <a href="https://enoki.xyz" target="_blank" rel="noopener">エノキ電気 ENOKI ELECTRONICS</a>
-    </footer>
+    <SiteFooter />
   </div>
 </template>
 
@@ -166,13 +163,5 @@ h1 {
   font-size: 18px;
   padding: 14px 40px;
   border-radius: 12px;
-}
-footer {
-  text-align: center;
-  color: var(--sub);
-  font-size: 12px;
-  line-height: 1.8;
-  padding: 24px 16px max(24px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
 }
 </style>
