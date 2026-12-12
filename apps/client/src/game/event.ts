@@ -18,6 +18,8 @@ export const serverEvent = reactive({
   achieved: false,
   /** 期間中にジャンプして対象外になったか */
   jumped: false,
+  /** イベント地点の住所（例: 東京都千代田区丸の内一丁目。引けなければ空） */
+  address: '',
 })
 
 /** イベント通知を受けたとき（開催・途中参加） */
@@ -26,6 +28,7 @@ export function setServerEvent(event: ServerEvent, achieved = false, jumped = fa
   serverEvent.remainSec = event.remainSec
   serverEvent.achieved = achieved
   serverEvent.jumped = jumped
+  serverEvent.address = ''
 }
 
 export function clearServerEvent(): void {
@@ -33,4 +36,5 @@ export function clearServerEvent(): void {
   serverEvent.remainSec = 0
   serverEvent.achieved = false
   serverEvent.jumped = false
+  serverEvent.address = ''
 }

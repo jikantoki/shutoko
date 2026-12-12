@@ -53,6 +53,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
     <!-- サーバー抜き打ちイベント（30分に1回・10分以内に半径100mへ入れば報酬） -->
     <div v-if="serverEvent.current" class="card event">
       <div class="title">★ 抜き打ちイベント <span class="remain">残り{{ mmss(serverEvent.remainSec) }}</span></div>
+      <div v-if="serverEvent.address" class="sub address">📍 {{ serverEvent.address }} 付近</div>
       <div class="sub">
         <strong>{{ serverEvent.current.name }}</strong> 付近（半径{{ serverEvent.current.radius }}m）で
         <strong>{{ serverEvent.current.reward.toLocaleString() }} コイン</strong>・

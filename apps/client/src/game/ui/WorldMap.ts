@@ -8,6 +8,7 @@ import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
+import { SubwayLayer } from './subwayLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
@@ -57,14 +58,16 @@ export class WorldMap {
   private water: WaterLayer
   private landuse: LandUseLayer
   private rail: RailLayer
+  private subway: SubwayLayer
   private net: RoadNetwork
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '') {
     this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl)
     this.rail = new RailLayer(railUrl, stationsUrl)
+    this.subway = new SubwayLayer(subwayUrl)
     this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
@@ -143,6 +146,17 @@ export class WorldMap {
       k,
       dpr,
       view.scale > 0.08,
+    )
+
+    // 地下鉄の路線と駅（拡大したときだけ。引いていると地上の情報と混ざって読めない）
+    this.subway.draw(
+      ctx,
+      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
+      (x, z) => [toX(x), toY(z)],
+      k,
+      dpr,
+      view.scale > 0.12,
+      view.scale > 0.3,
     )
 
     // 渋滞（黄色＝混雑・赤＝渋滞。引いて見ているときも線の太さの下限で見える）

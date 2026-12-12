@@ -146,6 +146,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   <div v-if="hud.centerNotice" class="center-notice" aria-live="polite">
     <div class="center-notice-main">{{ hud.centerNotice }}</div>
     <div v-if="hud.centerNoticeSub" class="center-notice-sub">{{ hud.centerNoticeSub }}</div>
+    <div v-if="hud.centerNoticeSub2" class="center-notice-sub2">{{ hud.centerNoticeSub2 }}</div>
   </div>
   <div v-if="hud.spectate" class="spectate" aria-live="polite">
     <span>{{ hud.spectate }}</span>
@@ -552,6 +553,13 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-size: 14px;
   font-weight: 700;
   color: #ffd88a;
+  font-variant-numeric: tabular-nums;
+}
+.center-notice-sub2 {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(232, 236, 245, 0.8);
   font-variant-numeric: tabular-nums;
 }
 .notice {

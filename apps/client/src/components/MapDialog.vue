@@ -2,9 +2,10 @@
 /**
  * 全体地図のダイアログ。ミニマップのクリック（または M キー）で開く。
  * ドラッグで移動、ホイール・ピンチ・＋－ボタンで拡大縮小、「現在地」で自分の位置に戻る。
- * 地図の上をクリック（タップ）すると、近くの道路へジャンプするか、
- * そこまで自動運転で行くか、そこまでナビ案内するか、
+ * 地図の上をクリック（タップ）すると、そこまで自動運転で行くか、
+ * そこまでナビ案内するか、近くの道路へジャンプするか、
  * その場所をGoogleマップで開くかを選べる。
+ * 選択肢は自動運転を一番目立たせ、案内を次点、ジャンプは控えめにする。
  * 目的地を設定中は、地図画面から目的地のクリアもできる。
  * 最初のポップアップは場所名とボタンだけの短いものにし、ジャンプ／自動運転の
  * ボタンを押してから、項目ごとの注意事項（料金・高速出入りの精算、自動運転の
@@ -17,6 +18,7 @@ import { localToLonLat } from '@shutoko/shared'
 import type { MapView } from '../game/ui/WorldMap.ts'
 import AutopilotSettings from './AutopilotSettings.vue'
 import { delivery } from '../game/delivery.ts'
+import { serverEvent } from '../game/event.ts'
 
 const canvas = ref<HTMLCanvasElement>()
 const view: MapView = { cx: 0, cz: 0, scale: 0.25 }
@@ -261,7 +263,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックで案内／ジャンプ／自動運転／Googleマップ</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックで自動運転／案内／ジャンプ／Googleマップ</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -281,12 +283,17 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="delivery.active" class="auto-error">案件受注中はジャンプできません（キャンセルすれば使えます）</div>
         <div v-if="autoError" class="auto-error">{{ autoError }}</div>
-        <div class="row">
-          <button class="btn" @click="cancelJump">やめる</button>
-          <button class="btn" @click="openGoogleMap">Googleマップで開く</button>
-          <button class="btn" @click="doNavigation">ここまで案内</button>
-          <button class="btn" @click="confirmMode = 'autopilot'">自動運転で行く</button>
-          <button class="btn primary" :disabled="!!delivery.active" :title="delivery.active ? '案件受注中はジャンプできません' : ''" @click="confirmMode = 'jump'">ジャンプする（200コイン）{{ delivery.active ? '（受注中は不可）' : '' }}</button>
+        <!-- 優先順位は自動運転 ＞ 案内 ＞ ジャンプ。自動運転を全幅の強調色で一番目立たせ、ジャンプは控えめにする -->
+        <div class="actions">
+          <button class="btn primary btn-autopilot" @click="confirmMode = 'autopilot'">自動運転で行く</button>
+          <div class="row secondary-row">
+            <button class="btn btn-navigation" @click="doNavigation">ここまで案内</button>
+            <button class="btn btn-jump" :disabled="!!delivery.active" :title="delivery.active ? '案件受注中はジャンプできません' : ''" @click="confirmMode = 'jump'">ジャンプする（200コイン）{{ delivery.active ? '（受注中は不可）' : '' }}</button>
+          </div>
+          <div class="row tertiary-row">
+            <button class="btn btn-subtle" @click="cancelJump">やめる</button>
+            <button class="btn btn-subtle" @click="openGoogleMap">Googleマップで開く</button>
+          </div>
         </div>
       </div>
       <div v-else-if="jump && confirmMode === 'jump'" class="confirm card">
@@ -301,6 +308,9 @@ onBeforeUnmount(() => {
             <li>高速→下道: 降りたことにして高速料金を精算（直線1kmあたり100コイン）</li>
             <li>下道→高速: そこから入場したことになる</li>
           </ul>
+          <div v-if="serverEvent.current && !serverEvent.achieved && !serverEvent.jumped" class="jump-event-warning">
+            ⚠ ゲリライベント開催中：ジャンプするとイベント報酬（{{ serverEvent.current.reward.toLocaleString() }}コイン）が無効になります
+          </div>
         </div>
         <div class="row">
           <button class="btn" @click="confirmMode = null">戻る</button>
@@ -503,6 +513,51 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   flex: none;
 }
+/* 最初のポップアップの選択肢の優先順位: 自動運転 ＞ 案内 ＞ ジャンプ ＞ その他 */
+.confirm .actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+}
+.confirm .btn-autopilot {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 800;
+  box-shadow: 0 4px 18px rgba(240, 162, 58, 0.35);
+}
+.confirm .secondary-row {
+  justify-content: stretch;
+}
+.confirm .secondary-row .btn {
+  /* 狭い画面では縦に折り返して、ラベルがはみ出さないようにする */
+  flex: 1 1 150px;
+  padding: 7px 10px;
+}
+.confirm .btn-navigation {
+  border-color: rgba(47, 123, 255, 0.65);
+  background: rgba(47, 123, 255, 0.16);
+  color: #bcd6ff;
+  font-weight: 700;
+}
+.confirm .btn-jump {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: var(--sub);
+  font-size: 13px;
+}
+.confirm .tertiary-row {
+  justify-content: space-between;
+}
+.confirm .btn-subtle {
+  padding: 5px 10px;
+  border-color: rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: var(--sub);
+  font-size: 13px;
+}
 .confirm-body {
   overflow-y: auto;
   min-height: 0;
@@ -525,6 +580,17 @@ onBeforeUnmount(() => {
   color: #ffb35c;
   font-size: 13px;
   margin-bottom: 12px;
+}
+.jump-event-warning {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.55;
+  color: #ff5a5a;
+  background: rgba(255, 45, 32, 0.12);
+  border: 1px solid rgba(255, 45, 32, 0.45);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 8px 0;
 }
 .jump-fee {
   font-size: 12px;

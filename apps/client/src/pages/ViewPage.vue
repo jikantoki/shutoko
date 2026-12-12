@@ -302,6 +302,7 @@ onMounted(async () => {
     `${DATA}/rail/rail.json`,
     `${DATA}/rail/stations.json`,
     `${DATA}/landuse/landuse.json`,
+    `${DATA}/extras/subway.json`,
   )
   fitted = false
   connect()

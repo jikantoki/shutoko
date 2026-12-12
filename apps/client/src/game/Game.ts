@@ -57,6 +57,7 @@ import {
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
+import { lookupAddress, preloadAddress } from './address.ts'
 import { EventBeacon, PlaceBeacon } from './world/EventBeacon.ts'
 import {
   adjustCoins,
@@ -107,6 +108,7 @@ import { BuildingSigns } from './world/BuildingSigns.ts'
 import { Parking } from './world/Parking.ts'
 import { Facilities } from './world/Facilities.ts'
 import { PoiProps } from './world/PoiProps.ts'
+import { BusStops } from './world/BusStops.ts'
 import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
 import { Props } from './world/Props.ts'
@@ -333,6 +335,7 @@ export class Game {
   private facilities: Facilities | null = null
   private autoFacilities: Facilities | null = null
   private poiProps: PoiProps | null = null
+  private busStops: BusStops | null = null
   private largeFacilities: LargeFacilities | null = null
   private landmarks: Landmarks | null = null
   private railway!: Railway
@@ -573,14 +576,14 @@ export class Game {
     }
     this.scene.add(this.weatherFx.root)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
-    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
+    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     this.scene.add(this.eventBeacon.group)
     this.scene.add(this.routeCourse.group)
     this.scene.add(this.pickupBeacon.group)
     this.scene.add(this.dropoffBeacon.group)
-    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`)
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`)
     // 店・施設・看板・駐車場は初回表示に必須ではないので、アイドル時に読み始める
     // （道路・地形・建物の読み込みと帯域を取り合わない。都区内全域化でも初回を軽く保つ）
     const deferLoad = (fn: () => void) => {
@@ -589,6 +592,8 @@ export class Game {
       else setTimeout(fn, 500)
     }
     deferLoad(() => {
+    // 住所引き（抜き打ちイベントの場所表示用。約92KB。初回イベント通知に間に合うよう先読み）
+    preloadAddress(`${DATA}/extras/address.json`)
     void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
       if (shops) {
         this.shops = shops
@@ -616,12 +621,25 @@ export class Game {
         this.scene.add(auto.group)
       }
     })
-    // OSM の小物 POI（ポスト・ベンチ・自販機・バス停などの実位置。データがなければ何も出ない）
-    void PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain).then((poi) => {
-      if (poi) {
-        this.poiProps = poi
-        this.scene.add(poi.group)
+    // バス停のポール＋名前入り看板（extras のバス停4,659件。データがなければ何も出ない）
+    // 小物 POI のバス停（名前なしの緑の箱）と二重にならないよう、こちらが読めたら
+    // PoiProps 側のバス停 k=19 は出さない。読めなかった場合だけ従来表示に残す
+    void BusStops.load(
+      [`${DATA}/extras/bus-01.json`, `${DATA}/extras/bus-02.json`],
+      this.net,
+      this.terrain,
+    ).then((bus) => {
+      if (bus) {
+        this.busStops = bus
+        this.scene.add(bus.group)
       }
+      // OSM の小物 POI（ポスト・ベンチ・自販機などの実位置。データがなければ何も出ない）
+      void PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain, bus ? [19] : []).then((poi) => {
+        if (poi) {
+          this.poiProps = poi
+          this.scene.add(poi.group)
+        }
+      })
     })
     // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
     void LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain).then((large) => {
@@ -1578,10 +1596,11 @@ export class Game {
     return null
   }
 
-  /** 画面中央に大きくお知らせを出す（高速道路への出入りなど） */
-  private showCenterNotice(text: string, sub = ''): void {
+  /** 画面中央に大きくお知らせを出す（高速道路への出入りなど。sub2 は注記の2行目） */
+  private showCenterNotice(text: string, sub = '', sub2 = ''): void {
     hud.centerNotice = text
     hud.centerNoticeSub = sub
+    hud.centerNoticeSub2 = sub2
     this.centerNoticeUntil = this.time + 3.5
   }
 
@@ -2193,13 +2212,31 @@ export class Game {
     conn.onEvent = (event, achieved, jumped) => {
       const isNew = serverEvent.current?.id !== event.id
       setServerEvent(event, achieved, jumped)
-      if (isNew && !achieved) {
-        this.showCenterNotice(
-          `今から10分でこの場所に来たら${event.reward.toLocaleString()}コイン付与！`,
-          `${event.name} 付近・半径${event.radius}m（地図に表示。期間中にジャンプすると対象外）`,
-        )
-        pushFeedNotice(`抜き打ちイベント開催: ${event.name} 付近に10分以内に来たら${event.reward.toLocaleString()}コイン`)
-      }
+      // 住所（東京都○○区○○町）を引いてイベントカードと中央お知らせに出す。
+      // 先読み済みなら即時、未読み込みでも小さいファイルなので短く待つ。
+      // 引けなければ従来どおり道路名だけ出す
+      void (async () => {
+        const addrPromise = lookupAddress(event.x, event.z)
+        // 中央お知らせは1秒まで待ち、遅れた分はイベントカードだけ後から埋める
+        void addrPromise.then((a) => {
+          if (a && serverEvent.current?.id === event.id) serverEvent.address = a.text
+        })
+        const addr = await Promise.race([
+          addrPromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
+        ])
+        if (serverEvent.current?.id !== event.id) return // 終了・次のイベントに替わっていたら出さない
+        if (isNew && !achieved) {
+          this.showCenterNotice(
+            `今から10分でこの場所に来たら${event.reward.toLocaleString()}コイン付与！`,
+            addr ? `${addr.text} 付近（${event.name}）` : `${event.name} 付近`,
+            `半径${event.radius}m・地図に表示（期間中にジャンプすると対象外）`,
+          )
+          pushFeedNotice(
+            `抜き打ちイベント開催: ${addr ? `${addr.text}（${event.name}）` : event.name} 付近に10分以内に来たら${event.reward.toLocaleString()}コイン`,
+          )
+        }
+      })()
     }
     conn.onEventEnd = (_id, reward, achievedCount) => {
       if (serverEvent.current) {
@@ -2611,6 +2648,7 @@ export class Game {
     if (hud.centerNotice && this.time > this.centerNoticeUntil) {
       hud.centerNotice = ''
       hud.centerNoticeSub = ''
+      hud.centerNoticeSub2 = ''
     }
     this.updateFollowSpectate()
     // 他プレイヤー視点中は自分の車をその場に残す（運転入力は通さず、動いていたら止める）
@@ -2802,6 +2840,7 @@ export class Game {
       this.facilities?.update(cx, cz, detail, front, litHour)
       this.autoFacilities?.update(cx, cz, detail, front, litHour)
       this.poiProps?.update(cx, cz, detail, front)
+      this.busStops?.update(cx, cz, detail, front)
       this.largeFacilities?.update(cx, cz, detail, front)
     }
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)

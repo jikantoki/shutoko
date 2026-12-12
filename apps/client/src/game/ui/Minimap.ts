@@ -8,6 +8,7 @@ import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
+import { SubwayLayer } from './subwayLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
@@ -36,14 +37,16 @@ export class Minimap {
   private water: WaterLayer
   private landuse: LandUseLayer
   private rail: RailLayer
+  private subway: SubwayLayer
   private net: RoadNetwork
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '') {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '') {
     this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl)
     this.rail = new RailLayer(railUrl, stationsUrl)
+    this.subway = new SubwayLayer(subwayUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
     for (const p of net.points) {
@@ -148,6 +151,17 @@ export class Minimap {
       k,
       dpr,
       R < 900,
+    )
+
+    // ---- 地下鉄の路線と駅（表示範囲が狭い＝拡大しているときだけ） ----
+    this.subway.draw(
+      ctx,
+      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
+      (x, z) => [toU(x, z), toV(x, z)],
+      k,
+      dpr,
+      R < 1000,
+      R < 550,
     )
 
     // ---- 渋滞（黄色＝混雑・赤＝渋滞） ----

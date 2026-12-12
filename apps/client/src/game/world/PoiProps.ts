@@ -173,6 +173,8 @@ export class PoiProps {
     url: string,
     net: RoadNetwork,
     terrain: Terrain | null,
+    /** 出さない種類（バス停 k=19 は BusStops のポール＋名前入り看板に置き換えるため） */
+    excludeKinds: number[] = [],
   ): Promise<PoiProps | null> {
     try {
       const data = await loadJsonCached<{ poi: [number, number, number][] }>(url)
@@ -180,7 +182,7 @@ export class PoiProps {
       const roads = new NearestRoadIndex(net)
       const items: Item[] = []
       for (const [x, z, k] of data.poi) {
-        if (k < 0 || k >= STYLES.length) continue
+        if (k < 0 || k >= STYLES.length || excludeKinds.includes(k)) continue
         const road = roads.query(x, z)
         // 道路の方を向ける。道路が遠いもの（公園の中など）は北向き
         const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - x, road.z - z) : 0
