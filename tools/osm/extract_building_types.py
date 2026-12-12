@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import ENDPOINTS, log_failure  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -51,9 +52,7 @@ def fetch_area(s, w, n, e, depth=0, what=""):
     query = f'[out:json][timeout:120];(way["building"]{bbox};);out center;'
     for attempt in range(6):
         try:
-            endpoint = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-                        "https://overpass-api.de/api/interpreter",
-                        "https://overpass.private.coffee/api/interpreter"][attempt % 3]
+            endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
             req = urllib.request.Request(
                 endpoint,
                 data=urllib.parse.urlencode({"data": query}).encode(),
@@ -66,13 +65,9 @@ def fetch_area(s, w, n, e, depth=0, what=""):
             time.sleep(2)
             return els
         except Exception as err:
-            host = endpoint.split("/")[2]
-            if attempt + 1 < 6:
-                wait = 10 * (attempt + 1)
-                log(f"建物種類{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}。{wait}秒待って再試行します")
+            wait = log_failure(f"建物種類{what}", attempt, 6, endpoint, err, base_wait=10)
+            if wait:
                 time.sleep(wait)
-            else:
-                log(f"建物種類{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}")
     if depth >= 3:
         raise SystemExit("建物種類: Overpass API から取得できませんでした（6回試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
     log(f"建物種類{what}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")

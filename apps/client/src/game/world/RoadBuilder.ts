@@ -21,7 +21,7 @@ import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
-  asphaltNormalTexture, chevronTexture, crosswalkTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
+  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFront, type FrontDir } from './frontFilter.ts'
 
 export const ROAD_TILE = 1000
@@ -123,6 +123,8 @@ interface TileParts {
   crosswalk: GeoBuffer
   /** 植樹帯の土と植え込み */
   planting: GeoBuffer
+  /** 自転車通行帯（植樹帯のある道路の車道左端1mの青い路面標示） */
+  bikeLane: GeoBuffer
   /** 幹線道路の縁石と立体歩道 */
   curb: GeoBuffer
   /** 首都高の遮音壁パネル */
@@ -212,6 +214,15 @@ export class RoadBuilder {
     stencilWrite: true,
     stencilRef: 1,
     stencilFunc: THREE.NotEqualStencilFunc,
+  })
+  // 自転車通行帯（青い路面標示。路面より手前に描く）
+  private bikeLaneMat = new THREE.MeshStandardMaterial({
+    map: bikeLaneTexture(),
+    roughness: 0.9,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -5,
   })
   private crosswalkMat = new THREE.MeshStandardMaterial({
     map: crosswalkTexture(),
@@ -385,6 +396,7 @@ export class RoadBuilder {
         junctionTactile: new GeoBuffer(),
         crosswalk: new GeoBuffer(),
         planting: new GeoBuffer(),
+        bikeLane: new GeoBuffer(),
         curb: new GeoBuffer(),
         barrier: new GeoBuffer(),
         beams: new InstanceList(),
@@ -595,6 +607,13 @@ export class RoadBuilder {
       const plantGeo = p.planting.toGeometry()
       if (plantGeo) {
         const m = new THREE.Mesh(plantGeo, this.plantingMat)
+        m.name = 'surface'
+        m.receiveShadow = true
+        group.add(m)
+      }
+      const bikeGeo = p.bikeLane.toGeometry()
+      if (bikeGeo) {
+        const m = new THREE.Mesh(bikeGeo, this.bikeLaneMat)
         m.name = 'surface'
         m.receiveShadow = true
         group.add(m)
@@ -1005,6 +1024,10 @@ export class RoadBuilder {
   /**
    * 片側の広い歩道と植樹帯（Roadside.ts で幅を決める）。路面の絵の歩道の代わりに、立体で作る:
    *   車道の端の縁石 → 植樹帯（土と植え込み。木は Props が植える）→ 歩道（タイル）→ 外側の側面（地面まで）
+   * 植樹帯が出ている区間では、植樹帯と車道の間（車道の左端1m）に青い自転車通行帯も描く。
+   * 自転車 MOB はその真ん中（左端から0.5m）を走る。植樹帯は交差点の口から10m手前で
+   * 消えるので、自転車通行帯も交差点内には表示されない。一方通行の右側には描かない
+   * （自転車は左端を走るため。対面通行は両側ともその向きの左端になる）
    */
   private buildRoadside(e: Edge, side: number, s0: number, s1: number, median = false): void {
     const STEP = 2.5
@@ -1037,10 +1060,22 @@ export class RoadBuilder {
       const [fx1, fz1] = pt(inner)
       const [px1, pz1] = pt(plantOuter)
       const [ox, oz] = pt(outer)
+      // 自転車通行帯の内側（車道寄り）と外側（縁石寄り）の頂点
+      const bikeEligible = !median && (side < 0 || !e.oneway)
+      const [bx0, bz0] = pt(hw - 1)
+      const [bx1, bz1] = pt(hw)
+      const bikeU = (side < 0 ? s : -s) / 12 // 進行方向にピクトグラムが向くように
+      const bike = bikeEligible
+        ? [
+            tp.bikeLane.vertex(bx0, yRoad + 0.035, bz0, 0, 1, 0, bikeU, 1),
+            tp.bikeLane.vertex(bx1, yRoad + 0.035, bz1, 0, 1, 0, bikeU, 0),
+          ]
+        : null
       const curb = tp.curb
       const pl = tp.planting
       return {
         plant: w.plant,
+        bike,
         v: [
           // 縁石の面（車道側）
           curb.vertex(fx0, yRoad + 0.02, fz0, -rx, 0, -rz, u, 0),
@@ -1093,6 +1128,9 @@ export class RoadBuilder {
         const a = prev.v, b = cur.v
         tp.curb.quad(a[0], b[0], a[1], b[1])
         if (prev.plant > 0.15 || cur.plant > 0.15) tp.planting.quad(a[2], b[2], a[3], b[3])
+        // 自転車通行帯は植樹帯が両端とも出ている区間だけ（交差点内・植樹帯の切れ目には描かない）
+        if (prev.bike && cur.bike && prev.plant > 0.15 && cur.plant > 0.15)
+          tp.bikeLane.quad(prev.bike[0], cur.bike[0], prev.bike[1], cur.bike[1])
         tp.curb.quad(a[4], b[4], a[5], b[5])
         tp.curb.quad(a[6], b[6], a[7], b[7])
       }

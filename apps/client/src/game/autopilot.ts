@@ -31,6 +31,7 @@
 import {
   RoadNetwork,
   createSample,
+  isBicycleType,
   inTime,
   SIGNAL_YELLOW,
   signalPhase,
@@ -40,7 +41,7 @@ import {
   type Sample,
 } from '@shutoko/shared'
 
-/** 前車・他車両（MOB の Obstacle と同じ形。id/type は使わない） */
+/** 前車・他車両（MOB の Obstacle と同じ形。type は自転車の判定にだけ使う） */
 export interface AutoObstacle {
   x: number
   y: number
@@ -52,6 +53,8 @@ export interface AutoObstacle {
   width: number
   /** 速度（m/s、進む向き） */
   v: number
+  /** MOB の車種番号（VEHICLE_TYPES の番号。他プレイヤーは省略） */
+  type?: number
 }
 
 export interface AutoInput {
@@ -696,6 +699,9 @@ export class Autopilot {
         const lon = (o.x - best.x) * best.dx + (o.z - best.z) * best.dz
         const lat = (o.x - best.x) * -best.dz + (o.z - best.z) * best.dx
         if (Math.abs(lat) > 2.0) continue
+        // 左端を走る自転車は、横に1m以上離れていれば追従せず右を追い越す
+        // （狭い道で自転車が車線の真ん中寄りにいる場合は従来どおり追従する）
+        if (o.type !== undefined && isBicycleType(o.type) && Math.abs(lat) > 1.0) continue
         const gap = best.d + lon - o.len / 2 - 2.4
         if (gap < -3) continue
         const vObs = Math.max(0, (o.dx * best.dx + o.dz * best.dz) * o.v)

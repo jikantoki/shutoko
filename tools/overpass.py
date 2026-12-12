@@ -5,9 +5,18 @@
 (type, id) で重複を除いてから返す。out geom / out center の要素は
 区画外の部分も含めて返るので、分割しても形は欠けない。
 
-進捗は区画の完了数（n/m）・リトライ（何回目／どのエンドポイント／
-何秒待つか）・取得件数をその都度出す（tools/progress.py）。
-混雑時は1区画に数分かかることがあるため、無言で待たせない。
+進捗は区画の完了数（n/m）・リトライ（何回目／どのエンドポイントで
+失敗し、次にどのエンドポイントを試すか）・取得件数をその都度出す
+（tools/progress.py）。混雑時は1区画に数分かかることがあるため、
+無言で待たせない。
+
+エンドポイントは3つとも全世界カバーの公開インスタンスで、同じ
+OpenStreetMap データを返す（OSM Wiki の Public Overpass API instances
+参照）。ただし各インスタンスの更新の遅れは数分〜数時間単位で
+ずれることがあるため、区画ごとに別エンドポイントから取ると、
+境目の要素がわずかに新旧混ざる場合がある。ゲーム用データ生成では
+問題にならない差なので、失敗したら待たずに次のエンドポイントへ
+すぐ切り替え、3つ全てで失敗したときだけ待ってから再試行する。
 """
 import json
 import os
@@ -25,6 +34,37 @@ ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 )
+
+
+def endpoint_host(endpoint):
+    return urlparse(endpoint).netloc
+
+
+def retry_wait(attempt, base_wait=5):
+    """attempt 回目（0始まり）の試行が失敗したあとの待ち秒数。
+
+    次がまだ試していないエンドポイントなら0（待たずに切り替える）。
+    全エンドポイントで1周失敗したときだけ base_wait 秒待つ。
+    2周目も全滅したら base_wait の2倍、というように増える。
+    """
+    if (attempt + 1) % len(ENDPOINTS):
+        return 0
+    return base_wait * ((attempt + 1) // len(ENDPOINTS))
+
+
+def log_failure(prefix, attempt, attempts, endpoint, err, base_wait=5):
+    """失敗を表示し、次に試すまでの待ち秒数を返す（店・建物名等の共通表示）。"""
+    head = f"{prefix}: Overpass 失敗（{attempt + 1}/{attempts}回目、{endpoint_host(endpoint)}）: {err}"
+    if attempt + 1 >= attempts:
+        log(head)
+        return 0
+    wait = retry_wait(attempt, base_wait)
+    next_host = endpoint_host(ENDPOINTS[(attempt + 1) % len(ENDPOINTS)])
+    if wait:
+        log(f"{head}。全エンドポイントで失敗したため、{wait}秒待って{next_host}から再試行します")
+    else:
+        log(f"{head}。待たずに{next_host}を試します")
+    return wait
 
 
 def _fetch_cell(query_builder, cell, user_agent, depth, label):
@@ -47,18 +87,9 @@ def _fetch_cell(query_builder, cell, user_agent, depth, label):
             time.sleep(1)
             return elements
         except Exception as err:
-            if attempt + 1 < attempts:
-                wait = 5 * (attempt + 1)
-                log(
-                    f"{indent}{label}: Overpass 失敗（{attempt + 1}/{attempts}回目、"
-                    f"{urlparse(endpoint).netloc}）: {err}。{wait}秒待って再試行します"
-                )
+            wait = log_failure(f"{indent}{label}", attempt, attempts, endpoint, err)
+            if wait:
                 time.sleep(wait)
-            else:
-                log(
-                    f"{indent}{label}: Overpass 失敗（{attempt + 1}/{attempts}回目、"
-                    f"{urlparse(endpoint).netloc}）: {err}"
-                )
     if depth >= 3:
         raise SystemExit(
             f"{label}: Overpass API から取得できませんでした"
@@ -106,6 +137,10 @@ def fetch_elements(query_builder, bbox, user_agent, rows=4, cols=4, workers=2, l
     log(
         f"{label}: Overpass 取得開始（{rows}×{cols}={len(cells)}区画、並行{min(workers, len(cells))}、"
         f"1区画あたり最大{attempts}回試行、失敗時は4分割）"
+    )
+    log(
+        f"{label}: エンドポイントは {' → '.join(endpoint_host(e) for e in ENDPOINTS)} の順に試し、"
+        "失敗したら待たずに次へ切り替えます（全滅時のみ待機）"
     )
     results = [None] * len(cells)
     done = 0

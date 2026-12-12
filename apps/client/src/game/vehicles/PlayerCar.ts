@@ -69,7 +69,7 @@ const PLAYER_MASS: Record<string, number> = {
   sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, 'kei-round': 850, 'kei-wagon': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, taxi: 1500, coupe: 1350, bike: 240,
 }
 export const MOB_MASS: Record<string, number> = {
-  sedan: 1450, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, taxi: 1500,
+  sedan: 1450, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, taxi: 1500, mamachari: 90, 'sport-bicycle': 80,
 }
 /** はね返りの強さ（0 = くっつく、1 = 完全にはね返る） */
 const RESTITUTION = 0.15

@@ -86,6 +86,8 @@ export class CongestionTracker {
     const agg = this.agg
     agg.clear()
     for (const sim of sims) {
+      // 自転車は制限速度より遅いのが普通なので、渋滞判定には入れない
+      if (sim.mode === 'bicycle') continue
       for (const v of sim.vehicles) {
         if (!v.active) continue
         const e = this.net.allEdges[v.edge]

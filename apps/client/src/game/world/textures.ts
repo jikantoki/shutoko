@@ -1916,6 +1916,83 @@ export function crosswalkTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * 自転車通行帯（青い路面標示）。u = 進行方向（12m で1周、自転車のピクトグラムと矢印が1つ）、
+ * v = 横（0 = 縁石側、1 = 車道側）。両端に白い区画線を引く。
+ * ピクトグラムは進行方向（+u）を向いた自転車の横姿で、頭は車道側（v の大きい側）に寄せる
+ */
+let bikeLaneTex: THREE.CanvasTexture | null = null
+export function bikeLaneTexture(): THREE.CanvasTexture {
+  if (bikeLaneTex) return bikeLaneTex
+  const c = document.createElement('canvas')
+  c.width = 512
+  c.height = 64
+  const ctx = c.getContext('2d')!
+  // 青いカラー舗装（少しむらとかすれ）
+  ctx.fillStyle = '#1d5fa8'
+  ctx.fillRect(0, 0, 512, 64)
+  for (let i = 0; i < 2600; i++) {
+    const x = Math.random() * 512
+    const y = Math.random() * 64
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,20,50,0.10)'
+    ctx.fillRect(x, y, 2, 1)
+  }
+  // 両端の白い区画線（v=0 の縁石側は canvas の下、v=1 の車道側は上）
+  ctx.fillStyle = 'rgba(240,240,235,0.92)'
+  ctx.fillRect(0, 0, 512, 4)
+  ctx.fillRect(0, 60, 512, 4)
+  // 自転車のピクトグラム（白）。車輪は進行方向に前後、頭は車道側（上）
+  ctx.strokeStyle = 'rgba(245,245,240,0.95)'
+  ctx.fillStyle = 'rgba(245,245,240,0.95)'
+  ctx.lineWidth = 5
+  ctx.lineCap = 'round'
+  const wheel = (x: number) => {
+    ctx.beginPath()
+    ctx.arc(x, 44, 13, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  wheel(150)
+  wheel(228)
+  const line = (x0: number, y0: number, x1: number, y1: number) => {
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.lineTo(x1, y1)
+    ctx.stroke()
+  }
+  line(150, 44, 182, 44) // チェーンステー
+  line(182, 44, 172, 24) // シートチューブ
+  line(172, 24, 150, 44) // シートステー
+  line(182, 44, 218, 26) // ダウンチューブ
+  line(172, 24, 216, 24) // トップチューブ
+  line(216, 24, 228, 44) // フォーク
+  line(216, 24, 212, 16) // ハンドル
+  // ライダー（頭・胴・腕・脚）
+  ctx.beginPath()
+  ctx.arc(196, 10, 6, 0, Math.PI * 2)
+  ctx.fill()
+  line(194, 16, 178, 26)
+  line(192, 18, 212, 17)
+  line(178, 26, 190, 36)
+  line(190, 36, 182, 46)
+  // 進行方向の矢印（ピクトグラムの先）
+  ctx.beginPath()
+  ctx.moveTo(300, 26)
+  ctx.lineTo(356, 26)
+  ctx.lineTo(356, 14)
+  ctx.lineTo(398, 32)
+  ctx.lineTo(356, 50)
+  ctx.lineTo(356, 38)
+  ctx.lineTo(300, 38)
+  ctx.closePath()
+  ctx.fill()
+  const t = new THREE.CanvasTexture(c)
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 8
+  bikeLaneTex = t
+  return t
+}
+
+/**
  * 植樹帯の上面（低い植え込みの緑。ところどころ土が見える）。u = 道路の向き（2m で1周）、v = 横（1.5m で1周）
  */
 let plantingTex: THREE.CanvasTexture | null = null

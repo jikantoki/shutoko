@@ -6,7 +6,7 @@
  * そのまま配ると 14,000台で約280KB/回になるため、観覧専用に間引く:
  *
  * - 座標だけを 1m 刻みに丸めて 1台4バイト（x・z の u16、原点は -32768m）
- * - 1秒に1回だけ送る（14,000台で約56KB/秒）。あいだはクライアントが補間する
+ * - 1秒に1回だけ送る（自転車込み15,500台で約62KB/秒）。あいだはクライアントが補間する
  * - 車の並び（スロット）はシミュレーションの配列順のまま固定し、
  *   動いていない車は 0xFFFF で表す。受け手はスロットごとに前回と補間できる
  *
@@ -14,7 +14,7 @@
  * プレイ中のクライアントの通信量は増えない。
  */
 import { createSample, RoadNetwork } from './network.ts'
-import type { TrafficSim } from './traffic.ts'
+import { isBicycleType, type TrafficSim } from './traffic.ts'
 
 /** バイナリの先頭バイト（交通スナップショットは 1、渋滞情報は 2） */
 export const MSG_VIEWER_MOB = 3
@@ -25,7 +25,7 @@ const OFFSET = 32768
 const ABSENT = 0xffff
 
 export interface ViewerMobSnapshot {
-  /** スロット数（首都高＋一般道の MOB の枠の合計） */
+  /** スロット数（首都高＋一般道＋自転車の MOB の枠の合計） */
   count: number
   /** 座標（x, z の並び。count 台分。いない車は active が 0） */
   positions: Float32Array
@@ -58,7 +58,11 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
         u16[o >> 1] = ABSENT
         u16[(o >> 1) + 1] = ABSENT
       } else {
-        net.sample(e, v.s, RoadNetwork.laneOffset(e, Math.min(v.lanePos, e.simLanes - 1)), smp)
+        // 自転車は車線0の中心ではなく道路の左端（描画と同じ位置）
+        const lat = isBicycleType(v.type)
+          ? -Math.max(e.width / 2 - 0.5, 0.3)
+          : RoadNetwork.laneOffset(e, Math.min(v.lanePos, e.simLanes - 1))
+        net.sample(e, v.s, lat, smp)
         u16[o >> 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.x) + OFFSET))
         u16[(o >> 1) + 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z) + OFFSET))
       }

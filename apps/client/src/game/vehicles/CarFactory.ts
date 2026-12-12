@@ -5,7 +5,8 @@
  * ライト類は別のジオメトリにして、光らせる（ブルームで光がにじむ）。
  *
  * 形を変えたいときは、PROFILES の数字（x = 後ろから前への位置、y = 高さ、単位 m）をいじる。
- * バイクだけは形が違うので createBike で箱と円柱を組み合わせて作る（ライダー付き）。
+ * バイクと自転車（ママチャリ・スポーツ自転車）だけは形が違うので、
+ * createBike / createBicycle で円柱・カプセル・球・トーラスを組み合わせて作る（ライダー付き）。
  *
  * 座標: x = 前、y = 上、z = 右。原点は車の中心の真下（地面）。
  */
@@ -78,6 +79,8 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   bus: { length: 10.5, width: 2.5 },
   coupe: { length: 4.5, width: 1.82 },
   bike: { length: 2.1, width: 0.8 },
+  mamachari: { length: 1.85, width: 0.6 },
+  'sport-bicycle': { length: 1.75, width: 0.45 },
 }
 
 /** プレイヤーが選べる車種の表示名と性能 */
@@ -109,7 +112,7 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
 export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, 'classic-sedan': 2.68, matsuroku: 2.83, 'compact-sport': 2.45, 'eco-car': 2.7, 'compact-car': 2.48, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, 'kei-van': 2.43, 'kei-offroad': 2.25, 'kei-special': 2.36, 'kei-basic': 2.49, minivan: 2.85, 'luxury-minivan': 3.0, 'one-box': 2.57, taxi: 2.475, coupe: 2.6, bike: 1.45 }
 
-const PROFILES: Record<Exclude<ModelName, 'bike'>, Profile> = {
+const PROFILES: Record<Exclude<ModelName, 'bike' | 'mamachari' | 'sport-bicycle'>, Profile> = {
   sedan: {
     parts: [
       { pts: [[0.05, 0.3], [4.62, 0.3], [4.7, 0.48], [4.68, 0.7], [4.45, 0.86], [3.7, 0.96], [0.4, 0.98], [0.05, 0.88], [0, 0.6]], width: 1, color: BODY },
@@ -911,7 +914,8 @@ export function buildCarModel(name: ModelName): CarGeometry {
   const cached = geometryCache.get(name)
   if (cached) return cached
   const g = createCar(name)
-  g.body = mergeGeometries([g.body, caliperGeometry(g)])!
+  // 自転車にはブレーキキャリパーを付けない
+  if (name !== 'mamachari' && name !== 'sport-bicycle') g.body = mergeGeometries([g.body, caliperGeometry(g)])!
   geometryCache.set(name, g)
   return g
 }
@@ -1005,6 +1009,8 @@ function cutArchesScaled(pts: Pt[], wheels: number[], wheelR: number, archScale:
 
 function createCar(name: ModelName): CarGeometry {
   if (name === 'bike') return createBike()
+  if (name === 'mamachari') return createBicycle(false)
+  if (name === 'sport-bicycle') return createBicycle(true)
   const p = PROFILES[name]
   /** 前後の縮め方（タクシーだけ 0.9） */
   const XS = name === 'taxi' ? TAXI_X_SCALE : 1
@@ -3973,6 +3979,281 @@ function emptyGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * 自転車の車輪1輪（中心が原点、車軸は z 方向。回転させるため1輪ずつ置く）。
+ * タイヤとリムはトーラス、スポークは細い棒16本。車のホイールと同じマテリアルで描くため
+ * UV はタイヤの暗い部分の1点に固定し、色は頂点色で付ける（スポークの銀色も頂点色）
+ */
+function buildBicycleWheel(R: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = []
+  const add = (g: THREE.BufferGeometry, c: THREE.Color) => {
+    const n = g.attributes.position.count
+    const uv = new Float32Array(n * 2)
+    for (let i = 0; i < n; i++) uv.set([0.32, 0.5], i * 2)
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    parts.push(colorize(g, c))
+  }
+  add(new THREE.TorusGeometry(R - 0.028, 0.028, 10, 40), new THREE.Color(0.045, 0.045, 0.05))
+  add(new THREE.TorusGeometry(R - 0.058, 0.011, 8, 36), new THREE.Color(0.62, 0.64, 0.66))
+  const spokeLen = R - 0.07
+  for (let i = 0; i < 16; i++) {
+    const spoke = new THREE.BoxGeometry(spokeLen, 0.004, 0.004)
+    spoke.translate(spokeLen / 2 + 0.015, 0, i % 2 === 0 ? 0.012 : -0.012)
+    spoke.rotateZ((i / 16) * Math.PI * 2)
+    add(spoke, new THREE.Color(0.55, 0.57, 0.59))
+  }
+  const hub = new THREE.CylinderGeometry(0.026, 0.026, 0.075, 12)
+  hub.rotateX(Math.PI / 2)
+  add(hub, new THREE.Color(0.5, 0.52, 0.54))
+  return mergeGeometries(parts)!
+}
+
+/**
+ * 自転車（ライダー付き）。sport = false はママチャリ（前かご・後ろの荷台・泥よけ・
+ * ステップスルーの曲がったダウンチューブ、ライダーは上体を起こして乗る）、
+ * true はスポーツ自転車（ダイヤモンドフレーム・ドロップハンドル、ライダーは前傾で
+ * ヘルメット着用）。フレームとヘルメット・帽子は塗装色（BODY = インスタンスの色で
+ * ランダムに変わる）、服は暗い色にして塗装色に染まる影響を小さくしている
+ * （バイクのライダーと同じ考え方）。
+ *
+ * 三角形数は1台あたり数千程度に抑える。車両の恒久ルールは「ハイポリゴン＋丸みで
+ * 2万程度」だが、自転車 MOB は台数が多く細いチューブ主体のため、分割を増やしても
+ * 見た目の改善が小さく頂点処理だけが増える。丸みはカプセル・球・トーラス・
+ * 円柱の丸いパーツで確保する。
+ * 横から見た形を、後ろの端 = 0、前の端 = 全長 の位置で書いている。
+ */
+function createBicycle(sport: boolean): CarGeometry {
+  const name = sport ? 'sport-bicycle' : 'mamachari'
+  const L = DIMS[name].length
+  const X = (x: number) => x - L / 2
+  const parts: THREE.BufferGeometry[] = []
+  const add = (g: THREE.BufferGeometry, c: THREE.Color, list = parts) => {
+    g.deleteAttribute('uv')
+    list.push(colorize(g, c))
+  }
+  const SKIN = new THREE.Color(0.52, 0.36, 0.27)
+  const COAT = new THREE.Color(0.09, 0.1, 0.15)
+  const JERSEY = new THREE.Color(0.05, 0.11, 0.12)
+  const SLACKS = new THREE.Color(0.15, 0.15, 0.17)
+  const BLACK = new THREE.Color(0.05, 0.05, 0.055)
+  const BASKET = new THREE.Color(0.16, 0.16, 0.17)
+  /** 2点を結ぶ丸い棒（フレームのチューブ・スポーク以外の細部） */
+  const tube = (
+    ax: number, ay: number, az: number, bx: number, by: number, bz: number,
+    r: number, c: THREE.Color, seg = 10,
+  ) => {
+    const a = new THREE.Vector3(X(ax), ay, az)
+    const b = new THREE.Vector3(X(bx), by, bz)
+    const dir = new THREE.Vector3().subVectors(b, a)
+    const len = dir.length()
+    const g = new THREE.CylinderGeometry(r, r, len, seg)
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()))
+    g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+    add(g, c)
+  }
+  /** 2点を結ぶカプセル（ライダーの腕・脚・胴） */
+  const limb = (
+    ax: number, ay: number, az: number, bx: number, by: number, bz: number,
+    r: number, c: THREE.Color,
+  ) => {
+    const a = new THREE.Vector3(X(ax), ay, az)
+    const b = new THREE.Vector3(X(bx), by, bz)
+    const dir = new THREE.Vector3().subVectors(b, a)
+    const len = Math.max(dir.length() - r, 0.02)
+    const g = new THREE.CapsuleGeometry(r, len, 6, 12)
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()))
+    g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+    add(g, c)
+  }
+  const ball = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color) => {
+    const g = new THREE.SphereGeometry(1, 18, 12)
+    g.scale(rx, ry, rz)
+    g.translate(X(x), y, z)
+    add(g, c)
+  }
+  const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, rotZ = 0) => {
+    const b = new THREE.BoxGeometry(sx, sy, sz)
+    if (rotZ) b.rotateZ(rotZ)
+    b.translate(X(x), y, z)
+    add(b, c)
+  }
+
+  const R = sport ? 0.35 : 0.34
+  const rear = sport ? 0.34 : 0.35
+  const front = sport ? 1.42 : 1.5
+  const bb: [number, number] = sport ? [0.76, 0.3] : [0.8, 0.32]
+  const seatTop: [number, number] = sport ? [0.6, 0.94] : [0.63, 0.9]
+  const headTop: [number, number] = sport ? [1.32, 0.96] : [1.4, 0.98]
+  const headBot: [number, number] = sport ? [1.36, 0.84] : [1.44, 0.86]
+
+  // ---- フレーム ----
+  tube(bb[0], bb[1], 0, seatTop[0], seatTop[1], 0, 0.025, BODY) // シートチューブ
+  tube(headBot[0], headBot[1], 0, headTop[0], headTop[1], 0, 0.028, BODY) // ヘッドチューブ
+  for (const side of [-1, 1]) {
+    tube(rear, R, side * 0.045, bb[0], bb[1], side * 0.03, 0.014, BODY, 8) // チェーンステー
+    tube(rear, R, side * 0.04, seatTop[0], seatTop[1] - 0.04, side * 0.02, 0.013, BODY, 8) // シートステー
+    tube(front, R, side * 0.04, headBot[0], headBot[1], side * 0.025, 0.016, BODY, 8) // フロントフォーク
+  }
+  if (sport) {
+    tube(seatTop[0], seatTop[1], 0, headTop[0], headTop[1], 0, 0.026, BODY) // トップチューブ
+    tube(bb[0], bb[1], 0, headBot[0], headBot[1], 0, 0.032, BODY) // ダウンチューブ
+    // ボトル（ダウンチューブの上）
+    limb(0.98, 0.52, 0, 1.1, 0.64, 0, 0.037, BODY)
+    tube(1.1, 0.64, 0, 1.13, 0.68, 0, 0.02, BLACK, 8)
+  } else {
+    // ステップスルー: 低く曲がったダウンチューブ2本
+    const curve: [number, number][] = [[1.43, 0.9], [1.24, 0.64], [1.02, 0.44], [bb[0], bb[1]]]
+    const curve2: [number, number][] = [[1.41, 0.97], [1.2, 0.74], [0.98, 0.54], [bb[0] + 0.02, bb[1] + 0.04]]
+    for (const pts of [curve, curve2])
+      for (let i = 0; i < pts.length - 1; i++)
+        tube(pts[i][0], pts[i][1], 0, pts[i + 1][0], pts[i + 1][1], 0, 0.024, BODY)
+    // 泥よけ（前後輪の上。塗装色）
+    for (const wx of [rear, front]) {
+      const guard = new THREE.TorusGeometry(R + 0.035, 0.016, 8, 24, 2.3)
+      guard.rotateZ(Math.PI / 2 - 1.15)
+      guard.scale(1, 1, 2.2)
+      guard.translate(X(wx), R, 0)
+      add(guard, BODY)
+    }
+    // チェーンカバー（右側）
+    ball(0.57, 0.34, 0.055, 0.29, 0.1, 0.016, METAL)
+    // 後ろの荷台
+    box(0.44, 0.018, 0.27, 0.34, 0.74, 0, BASKET)
+    for (const side of [-1, 1]) {
+      tube(0.16, 0.74, side * 0.11, rear, R, side * 0.05, 0.01, METAL, 6)
+      tube(0.52, 0.74, side * 0.11, seatTop[0], seatTop[1] - 0.1, side * 0.03, 0.01, METAL, 6)
+    }
+    // 前かご（底・前後左右の板と、前面の縦の格子）
+    box(0.3, 0.02, 0.34, 1.62, 0.66, 0, BASKET)
+    box(0.02, 0.27, 0.34, 1.78, 0.79, 0, BASKET)
+    box(0.02, 0.27, 0.34, 1.47, 0.79, 0, BASKET)
+    for (const side of [-1, 1]) box(0.3, 0.27, 0.02, 1.62, 0.79, side * 0.17, BASKET)
+    for (let i = -2; i <= 2; i++) box(0.012, 0.27, 0.018, 1.795, 0.79, i * 0.07, METAL)
+    box(0.34, 0.02, 0.38, 1.62, 0.93, 0, METAL) // かごの縁
+    tube(1.5, 0.7, 0, headBot[0], headBot[1], 0, 0.012, METAL, 6)
+  }
+  // シートポストとサドル
+  tube(seatTop[0], seatTop[1], 0, seatTop[0] - 0.03, seatTop[1] + 0.08, 0, 0.016, METAL, 8)
+  if (sport) ball(0.56, 1.03, 0, 0.14, 0.032, 0.055, BLACK)
+  else ball(0.57, 1.0, 0, 0.13, 0.04, 0.095, new THREE.Color(0.12, 0.08, 0.06))
+  // ハンドル
+  if (sport) {
+    tube(headTop[0], headTop[1], 0, 1.38, 1.0, 0, 0.018, BLACK, 8) // ステム
+    tube(1.38, 1.0, -0.2, 1.38, 1.0, 0.2, 0.016, BLACK, 8)
+    for (const side of [-1, 1]) {
+      // ドロップ（前へ出て下へ巻く）
+      tube(1.38, 1.0, side * 0.2, 1.47, 0.96, side * 0.2, 0.016, BLACK, 8)
+      tube(1.47, 0.96, side * 0.2, 1.47, 0.85, side * 0.2, 0.016, BLACK, 8)
+      tube(1.47, 0.85, side * 0.2, 1.39, 0.82, side * 0.2, 0.016, BLACK, 8)
+    }
+  } else {
+    tube(headTop[0], headTop[1], 0, 1.36, 1.08, 0, 0.018, METAL, 8) // ステム
+    for (const side of [-1, 1]) {
+      tube(1.36, 1.08, 0, 1.34, 1.09, side * 0.16, 0.014, METAL, 8)
+      tube(1.34, 1.09, side * 0.16, 1.27, 1.08, side * 0.27, 0.02, BLACK, 8) // グリップ
+    }
+    ball(1.38, 1.11, 0.08, 0.025, 0.018, 0.025, METAL) // ベル
+  }
+  // クランクとペダル（左右で前後逆）
+  const ring = new THREE.CylinderGeometry(0.085, 0.085, 0.018, 20)
+  ring.rotateX(Math.PI / 2)
+  ring.translate(X(bb[0]), bb[1], 0.045)
+  add(ring, ENGINE)
+  const pedalR: [number, number, number] = sport ? [0.88, 0.2, 0.14] : [0.92, 0.24, 0.15]
+  const pedalL: [number, number, number] = sport ? [0.64, 0.42, -0.14] : [0.68, 0.44, -0.15]
+  tube(bb[0], bb[1], 0.06, pedalR[0], pedalR[1], pedalR[2], 0.014, METAL, 6)
+  tube(bb[0], bb[1], -0.06, pedalL[0], pedalL[1], pedalL[2], 0.014, METAL, 6)
+  box(0.16, 0.025, 0.09, pedalR[0], pedalR[1] - 0.02, pedalR[2], BLACK)
+  box(0.16, 0.025, 0.09, pedalL[0], pedalL[1] - 0.02, pedalL[2], BLACK)
+
+  // ---- ライダー ----
+  if (sport) {
+    limb(0.6, 1.06, 0, 1.02, 1.3, 0, 0.14, JERSEY) // 胴（前傾）
+    ball(0.6, 1.06, 0, 0.15, 0.13, 0.15, BLACK) // 腰（レーパン）
+    ball(1.02, 1.3, 0, 0.12, 0.1, 0.19, JERSEY) // 肩
+    ball(1.2, 1.42, 0, 0.1, 0.105, 0.095, SKIN) // 頭
+    ball(1.17, 1.48, 0, 0.15, 0.085, 0.11, BODY) // ヘルメット（フレームと同じ色）
+    box(0.05, 0.045, 0.16, 1.29, 1.43, 0, BLACK) // サングラス
+    for (const side of [-1, 1]) {
+      limb(1.0, 1.28, side * 0.18, 1.22, 1.06, side * 0.21, 0.05, JERSEY) // 上腕
+      limb(1.22, 1.06, side * 0.21, 1.45, 0.95, side * 0.2, 0.042, SKIN) // 前腕
+      ball(1.46, 0.95, side * 0.2, 0.045, 0.04, 0.045, SKIN) // 手
+    }
+    limb(0.6, 1.02, 0.1, 0.9, 0.72, 0.14, 0.075, BLACK)
+    limb(0.9, 0.72, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.05, SKIN)
+    limb(0.6, 1.02, -0.1, 0.84, 0.78, -0.14, 0.075, BLACK)
+    limb(0.84, 0.78, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.05, SKIN)
+    box(0.2, 0.05, 0.08, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK)
+    box(0.2, 0.05, 0.08, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK)
+  } else {
+    limb(0.62, 1.04, 0, 0.8, 1.42, 0, 0.145, COAT) // 胴（上体を起こす）
+    ball(0.62, 1.03, 0, 0.16, 0.13, 0.15, COAT) // 腰
+    const skirt = new THREE.CylinderGeometry(0.15, 0.22, 0.3, 16)
+    skirt.scale(1, 1, 0.85)
+    skirt.translate(X(0.63), 0.92, 0)
+    add(skirt, COAT) // コートの裾
+    ball(0.8, 1.42, 0, 0.12, 0.1, 0.19, COAT) // 肩
+    ball(0.86, 1.6, 0, 0.105, 0.11, 0.1, SKIN) // 頭
+    ball(0.84, 1.67, 0, 0.115, 0.07, 0.115, BODY) // 帽子（フレームと同じ色）
+    box(0.1, 0.015, 0.13, 0.96, 1.65, 0, BODY) // 帽子のつば
+    for (const side of [-1, 1]) {
+      limb(0.8, 1.4, side * 0.19, 1.05, 1.19, side * 0.26, 0.052, COAT)
+      limb(1.05, 1.19, side * 0.26, 1.28, 1.09, side * 0.27, 0.045, COAT)
+      ball(1.29, 1.08, side * 0.27, 0.042, 0.038, 0.042, SKIN)
+    }
+    limb(0.62, 1.0, 0.1, 0.88, 0.68, 0.14, 0.07, SLACKS)
+    limb(0.88, 0.68, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.052, SLACKS)
+    limb(0.62, 1.0, -0.1, 0.83, 0.75, -0.14, 0.07, SLACKS)
+    limb(0.83, 0.75, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.052, SLACKS)
+    box(0.2, 0.05, 0.085, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK)
+    box(0.2, 0.05, 0.085, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK)
+  }
+  const body = mergeGeometries(parts)!
+
+  // ---- ライト（前は夜だけ heads で光り、後ろは赤い反射板） ----
+  const lights: THREE.BufferGeometry[] = []
+  const lamp = (sx: number, sy: number, sz: number, x: number, y: number, c: THREE.Color, list: THREE.BufferGeometry[]) => {
+    const b = new THREE.BoxGeometry(sx, sy, sz)
+    b.translate(X(x), y, 0)
+    b.deleteAttribute('uv')
+    list.push(colorize(b, c))
+  }
+  lamp(0.03, 0.06, 0.09, sport ? 0.42 : 0.11, sport ? 0.92 : 0.74, TAIL, lights)
+  const lightsGeo = mergeGeometries(lights)!
+  const heads: THREE.BufferGeometry[] = []
+  lamp(0.05, 0.07, 0.09, sport ? 1.42 : 1.52, sport ? 0.9 : 0.82, WHITE, heads)
+  const headsGeo = mergeGeometries(heads)!
+
+  const wheel = buildBicycleWheel(R)
+  return {
+    name,
+    length: L,
+    width: DIMS[name].width,
+    reverse: emptyGeometry(),
+    body,
+    wheel,
+    rearWheel: wheel,
+    rearDrum: false,
+    wheelWidth: 0.06,
+    wheelCenters: [
+      { x: X(rear), z: 0 },
+      { x: X(front), z: 0 },
+    ],
+    wheelRadius: R,
+    glass: emptyGeometry(),
+    rearGlass: emptyGeometry(),
+    lights: lightsGeo,
+    heads: headsGeo,
+    fog: emptyGeometry(),
+    indicatorsL: emptyGeometry(),
+    indicatorsR: emptyGeometry(),
+    plateRear: { x: X(0.05), y: 0.6 },
+    plateFront: null,
+    plateScale: 0.6,
+    leans: true,
+  }
+}
+
+/**
  * バイク（ライダー付き）。全長 2.1m。
  * 横から見た形を、後ろの端 = 0、前の端 = 2.1 の位置で書いている。
  */
@@ -4132,7 +4413,18 @@ const KEI_VAN_WHITE = new THREE.Color('#f0f0ec')
 const KEI_VAN_SILVER = new THREE.Color('#a9adb2')
 
 /** 車種を考えた MOB・駐車車両の塗装色（タクシーは確実に黒、軽バンは白かシルバーだけ） */
+/** 自転車のフレーム色（車より鮮やかな色が多い。番号から決めるので同じ自転車はいつも同じ色） */
+const BICYCLE_PAINT: Record<string, THREE.Color[]> = {
+  mamachari: ['#c0c4c8', '#23262a', '#e8e6df', '#a52a32', '#2c4f8f', '#3d6b4f', '#d98ca6', '#e3d3ae', '#6b4a35', '#5d4a7a', '#7fb3c8', '#8a8f96'].map((h) => new THREE.Color(h)),
+  'sport-bicycle': ['#c8102e', '#1f5fbf', '#16181c', '#f0f0ec', '#1e7a46', '#e8590c', '#f2b705', '#0e7c86', '#b03060', '#3a3f8f'].map((h) => new THREE.Color(h)),
+}
+
 export function paintForType(id: number, type: string): THREE.Color {
+  const bicyclePaint = BICYCLE_PAINT[type]
+  if (bicyclePaint) {
+    const h = Math.imul(id ^ 0x27d4eb2f, 2654435761) >>> 0
+    return bicyclePaint[h % bicyclePaint.length]
+  }
   if (type === 'taxi') return TAXI_BLACK
   if (type === 'kei-van') {
     const h = Math.imul(id ^ 0x51ed27bb, 2654435761) >>> 0

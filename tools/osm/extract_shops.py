@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from overpass import ENDPOINTS, log_failure  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -65,14 +66,9 @@ def category_of(tags):
     return None
 
 
-ENDPOINTS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-             "https://overpass-api.de/api/interpreter",
-             "https://overpass.private.coffee/api/interpreter"]
-
-
 def fetch_query(query, what=""):
     for attempt in range(6):
-        endpoint = ENDPOINTS[attempt % 3]
+        endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
         try:
             req = urllib.request.Request(
                 endpoint,
@@ -84,13 +80,9 @@ def fetch_query(query, what=""):
             time.sleep(2)
             return data.get("elements", [])
         except Exception as err:
-            host = endpoint.split("/")[2]
-            if attempt + 1 < 6:
-                wait = 10 * (attempt + 1)
-                log(f"店{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}。{wait}秒待って再試行します")
+            wait = log_failure(f"店{what}", attempt, 6, endpoint, err, base_wait=10)
+            if wait:
                 time.sleep(wait)
-            else:
-                log(f"店{what}: Overpass 失敗（{attempt + 1}/6回目、{host}）: {err}")
     return None
 
 

@@ -460,6 +460,13 @@ export class Props {
       const setSide = (side: number) => {
         raised = (major && walk > 0) || !!custom[side < 0 ? 0 : 1]
       }
+      // 自転車通行帯（植樹帯のある区間の車道左端1m）が出ている所か。
+      // その上に駐車車両・コーン・ドラムを置くと自転車 MOB が突っ込んで見えるため置かない
+      const bikeLaneAt = (side: number, s: number) => {
+        if (!custom[side < 0 ? 0 : 1] || (side > 0 && e.oneway)) return false
+        sideAt(this.net, e, side, s, rs)
+        return rs.plant > 0.15
+      }
       const faceRoadYaw = (side: number, dx: number, dz: number) => {
         // 右方向 = (-dz, dx)。正面(+Z)を道路中心へ向ける
         const fx = side * dz
@@ -492,12 +499,14 @@ export class Props {
         } else if (pick < 0.48) {
           placeAt(K_POLE_SIGN, sideLat(side, 0.55, s), yawAlong + Math.PI / 2)
         } else if (pick < 0.6) {
+          if (bikeLaneAt(side, s)) continue
           // コーンは車道の端に2〜4個並ぶ（工事・駐車場の入口風）
           const n = 2 + Math.floor(hash01(e.id, 6, slot) * 3)
           for (let i = 0; i < n; i++) {
             placeAt(K_CONE, side * Math.max(hw - 0.45, 0.8), yawAlong, 1, (i - (n - 1) / 2) * 2.6)
           }
         } else if (pick < 0.66) {
+          if (bikeLaneAt(side, s)) continue
           placeAt(K_DRUM, side * Math.max(hw - 0.5, 0.8), yawAlong)
         } else if (pick < 0.76 && e.kind !== 'residential' && e.kind !== 'service') {
           placeAt(K_BUS, sideLat(side, 0.35, s), yawFace)
@@ -622,7 +631,7 @@ export class Props {
           const slot = Math.round(s / carStep)
           if (hash01(e.id, 32, slot) > carRate) continue
           const side = pickSide(hash01(e.id, 33, slot) < 0.5 ? -1 : 1)
-          if (!side) continue
+          if (!side || bikeLaneAt(side, s)) continue
           const lat = side * Math.max(hw - 0.98, 0.9)
           this.net.sample(e, s, lat, smp)
           // 左側通行: 左側（side=-1）はエッジの向き、右側は逆向きに停まる

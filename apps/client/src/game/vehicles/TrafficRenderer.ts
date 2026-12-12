@@ -16,7 +16,7 @@
  * ホイールは遠くでは見分けがつかないので WHEEL_DISTANCE 以内だけ詰める。
  */
 import * as THREE from 'three'
-import { RoadNetwork, VEHICLE_TYPES, createSample, mobCarOptions, MOB_CALIPER_GRAY, MOB_CALIPER_BLACK, type Edge, type TrafficSnapshot } from '@shutoko/shared'
+import { RoadNetwork, VEHICLE_TYPES, createSample, isBicycleType, junctionsOf, mobCarOptions, MOB_CALIPER_GRAY, MOB_CALIPER_BLACK, type Edge, type TrafficSnapshot } from '@shutoko/shared'
 import {
   buildCar,
   createBodyMaterial,
@@ -118,7 +118,7 @@ interface BufferedSnap {
 
 export class TrafficRenderer {
   readonly root = new THREE.Group()
-  /** プレイヤーとの当たり判定用（近くの車だけ） */
+  /** プレイヤーとの当たり判定用（近くの車だけ。自転車は交差点内にいる間だけ入る） */
   readonly obstacles: Obstacle[] = []
   visibleCount = 0
   /** ミニマップ用の位置（x, z の並び。visibleCount 台分） */
@@ -355,7 +355,9 @@ export class TrafficRenderer {
 
   /**
    * 指定のエッジ・車線の、s0〜s1（エッジ始点からの距離。マイナスは手前のエッジ）にいる MOB のうち、s1 にいちばん近い車。
-   * 自分の車の後ろで待っている車（クラクション）や、前に車がいるかを調べるのに使う
+   * 自分の車の後ろで待っている車（クラクション）や、前に車がいるかを調べるのに使う。
+   * 自転車は対象にしない（後ろで待っていても車のクラクションは鳴らさず、
+   * 左端の自転車が前にいても駐車違反の免除理由にはしない）
    */
   findInLane(edge: Edge, lane: number, s0: number, s1: number): { id: number; x: number; y: number; z: number; v: number; type: number; s: number } | null {
     const snap = this.snap
@@ -364,6 +366,7 @@ export class TrafficRenderer {
     let bestS = -Infinity
     const prev = s0 < 0 ? edge.prev : []
     for (let i = 0; i < snap.count; i++) {
+      if (isBicycleType(snap.type[i])) continue
       if (Math.abs(snap.lanePos[i] - lane) > 0.6) continue
       let s: number
       if (snap.edge[i] === edge.id) s = snap.s[i]
@@ -512,7 +515,13 @@ export class TrafficRenderer {
         }
       }
       const lanePos = Math.min(lanePosRaw, edge.simLanes - 1)
-      const smp = this.net.sample(edge, s, RoadNetwork.laneOffset(edge, lanePos), this.sample)
+      // 自転車は車線0の中心ではなく、道路の左端から0.5mの位置を走る
+      // （植樹帯のある道路では、車道左端1mの青い自転車通行帯の真ん中になる）
+      const bicycle = isBicycleType(snap.type[i])
+      const lateral = bicycle
+        ? -Math.max(edge.width / 2 - 0.5, 0.3)
+        : RoadNetwork.laneOffset(edge, lanePos)
+      const smp = this.net.sample(edge, s, lateral, this.sample)
       const dx = smp.x - px, dz = smp.z - pz
       const d2 = dx * dx + dz * dz
       if (d2 > r2) continue
@@ -554,7 +563,7 @@ export class TrafficRenderer {
       // ブレーキキャリパー（灰色か黒。鉄チンホイールの車は付けない＝赤をマイナスにして描かない）
       const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
       const calAttr = tm.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute
-      if (opts.wheelMaterial === 'steel') calAttr.setXYZ(k, -1, 0, 0)
+      if (bicycle || opts.wheelMaterial === 'steel') calAttr.setXYZ(k, -1, 0, 0)
       else calAttr.setXYZ(k, cal.r, cal.g, cal.b)
       // ホイールは近い車だけ詰める（遠くではタイヤは数ピクセル以下で、
       // ホイールアーチの暗さで十分に見える）
@@ -608,8 +617,8 @@ export class TrafficRenderer {
       }
       used++
 
-      // 近くの車にだけナンバーを付ける（前後2枚）
-      if (this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
+      // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない）
+      if (!bicycle && this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
         for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
           this.pm.multiplyMatrices(this.bm, local)
@@ -619,8 +628,20 @@ export class TrafficRenderer {
         }
       }
 
-      // 障害物は自動運転の前車追従にも使うので、少し遠く（90m）まで集める
-      if (d2 < 90 * 90 && Math.abs(smp.y - py) < 4) {
+      // 障害物は自動運転の前車追従にも使うので、少し遠く（90m）まで集める。
+      // 自転車は交差点内（交差点の床の範囲）にいる間だけ当たり判定を付け、
+      // 交差点の外ではすり抜ける（左端を走る自転車に進路を塞がれないため。
+      // 事故の記録と押す処理も障害物への衝突から起きるので、交差点外では起きず、
+      // 交差点内では車の MOB と同じ扱いになる）
+      const inJunction =
+        !bicycle ||
+        (d2 < 90 * 90 &&
+          junctionsOf(this.net).containsJunction(
+            smp.x - (smp.dx * vt.length) / 2,
+            smp.z - (smp.dz * vt.length) / 2,
+            vt.length / 2,
+          ))
+      if (inJunction && d2 < 90 * 90 && Math.abs(smp.y - py) < 4) {
         let o = this.obstaclePool[this.obstacles.length]
         if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
         o.x = smp.x; o.y = smp.y; o.z = smp.z

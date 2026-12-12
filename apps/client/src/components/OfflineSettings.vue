@@ -16,7 +16,7 @@ const hourLabel = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${St
     step="100"
     @change="emit('apply', 'traffic')"
   />
-  <div class="note">台数を増やすと、JCT の合流で渋滞が起きやすくなります。</div>
+  <div class="note">台数を増やすと、JCT の合流で渋滞が起きやすくなります。一般道の MOB はこの台数の0.8倍、自転車 MOB は1/3の台数で連動します。</div>
 
   <label>時刻：{{ hourLabel(settings.offlineHour) }}</label>
   <input

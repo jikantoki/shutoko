@@ -18,6 +18,8 @@ import {
 interface AdminSettings {
   expressCount: number
   groundCount: number
+  /** 自転車 MOB の台数（古いサーバーでは省略） */
+  bicycleCount?: number
   hour: number
   time: string
   dayMinutes: number
@@ -69,6 +71,7 @@ const includeDisabled = ref(false)
 const form = ref({
   expressCount: 4500,
   groundCount: 9500,
+  bicycleCount: 1500,
   hour: 17,
   dayMinutes: 20,
   weatherFixed: 'auto',
@@ -84,6 +87,7 @@ function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; eve
   form.value = {
     expressCount: data.settings.expressCount,
     groundCount: data.settings.groundCount,
+    bicycleCount: data.settings.bicycleCount ?? 1500,
     hour: Math.round(data.settings.hour * 10) / 10,
     dayMinutes: Math.round(data.settings.dayMinutes),
     weatherFixed: data.settings.weatherFixed ?? 'auto',
@@ -142,6 +146,7 @@ async function save() {
     const data = await api('/admin/api/settings', {
       expressCount: form.value.expressCount,
       groundCount: form.value.groundCount,
+      bicycleCount: form.value.bicycleCount,
       hour: form.value.hour,
       dayMinutes: form.value.dayMinutes,
       weatherFixed: form.value.weatherFixed === 'auto' ? null : form.value.weatherFixed,
@@ -285,7 +290,7 @@ onMounted(async () => {
         <div class="bar">
           <span v-if="settings">
             現在: {{ settings.time }} / {{ weatherLabel(settings.weather) }}{{ settings.weatherFixed ? '（固定）' : '' }} /
-            MOB 首都高 {{ settings.expressCount }} 台・一般道 {{ settings.groundCount }} 台
+            MOB 首都高 {{ settings.expressCount }} 台・一般道 {{ settings.groundCount }} 台・自転車 {{ settings.bicycleCount ?? 0 }} 台
           </span>
           <span class="spacer" />
           <button type="button" @click="refresh">再読み込み</button>
@@ -301,6 +306,10 @@ onMounted(async () => {
           <label>
             一般道の MOB 台数
             <input v-model.number="form.groundCount" type="number" min="0" max="30000" step="100" />
+          </label>
+          <label>
+            自転車 MOB の台数
+            <input v-model.number="form.bicycleCount" type="number" min="0" max="10000" step="100" />
           </label>
           <label>
             ゲーム内の時刻（0〜24）

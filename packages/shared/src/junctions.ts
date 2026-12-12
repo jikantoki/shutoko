@@ -92,6 +92,11 @@ export interface JunctionData {
   /** 点が交差点の床（と横断歩道）の中か（pad だけ広げて判定） */
   contains(x: number, z: number, pad?: number): boolean
   /**
+   * 点が交差点の床の中か（横断歩道と、道路途中の横断歩道は含まない。pad だけ広げて判定）。
+   * 自転車 MOB の当たり判定を交差点内だけ有効にするのに使う
+   */
+  containsJunction(x: number, z: number, pad?: number): boolean
+  /**
    * 上下線が分かれた道路の、中央分離帯の側（net.edges の番号ごと。1 = エッジの向きの左、2 = 右、3 = 両方）。
    * その側には歩道・縁石・街路樹・電柱などを置かない
    */
@@ -566,19 +571,19 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   const CELL = 40
   const grid = new Map<number, number[]>()
   const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
-  // 判定に使う多角形: 床と、横断歩道の範囲
-  const polys: number[][] = []
+  // 判定に使う多角形: 床と、横断歩道の範囲（floor = 交差点の床そのものか）
+  const polys: { p: number[]; floor: boolean }[] = []
   for (const j of junctions) {
-    if (j.ring.length >= 9) polys.push(j.ring.filter((_, i) => i % 3 !== 1))
+    if (j.ring.length >= 9) polys.push({ p: j.ring.filter((_, i) => i % 3 !== 1), floor: !j.midblock })
     for (const a of j.arms) {
       if (a.cw1 <= a.cw0) continue
       const w = a.hw + a.walk
       const p0 = offsetAt(a.edge, a.atStart, a.cw0, -w), p1 = offsetAt(a.edge, a.atStart, a.cw1, -w)
       const p2 = offsetAt(a.edge, a.atStart, a.cw1, w), p3 = offsetAt(a.edge, a.atStart, a.cw0, w)
-      polys.push([p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z])
+      polys.push({ p: [p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z], floor: false })
     }
   }
-  polys.forEach((p, pi) => {
+  polys.forEach(({ p }, pi) => {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
     for (let i = 0; i < p.length; i += 2) {
       x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i])
@@ -604,12 +609,18 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   }
   const contains = (x: number, z: number, pad = 0) => {
     for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      if (inPoly(polys[pi], x, z, pad)) return true
+      if (inPoly(polys[pi].p, x, z, pad)) return true
+    }
+    return false
+  }
+  const containsJunction = (x: number, z: number, pad = 0) => {
+    for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
+      if (polys[pi].floor && inPoly(polys[pi].p, x, z, pad)) return true
     }
     return false
   }
 
-  return { junctions, trimStart, trimEnd, stopEnd, contains, median: findMedians(net) }
+  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, median: findMedians(net) }
 }
 
 /**

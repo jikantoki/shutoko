@@ -150,6 +150,9 @@ export function sanitizeCarOptions(o: unknown, model?: string): CarOptions {
  * 車高は、事業用ナンバー（緑・黒）以外の車が10%の確率で50mmローダウンする
  */
 export function mobCarOptions(id: number, type?: string): CarOptions {
+  // 自転車には車の装備（フォグ・スモーク・ローダウン等）は付けない
+  if (type === 'mamachari' || type === 'sport-bicycle')
+    return { smoke: false, fog: 'off', head: 'white', wheelAspect: 55, wheelMaterial: 'aluminum', wheelColor: 'silver', caliper: MOB_CALIPER_GRAY, rideHeightMm: 0 }
   let h = Math.imul(id ^ 0x5bd1e995, 0x27d4eb2d) >>> 0
   const r = () => {
     h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0

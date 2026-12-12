@@ -7,7 +7,10 @@
  * - 合流・車線減少では、合流点に近い車を先に行かせる（ファスナー合流）→ ここで自然に渋滞が起きる
  *
  * 一般道（mode: 'ground'）では、交差点でランダムに曲がり、赤信号と一時停止で止まる。
- * 首都高と一般道は別々の TrafficSim で動かし、送るときに encodeSims で1つにまとめる。
+ * 自転車（mode: 'bicycle'）も別々の TrafficSim で動かす。車のシミュレーションとは
+ * 前車追従の対象を共有しないので、車は自転車の後ろで止まらず左端の自転車の右を
+ * 追い越せて、自転車が車の進路を塞いで渋滞やデッドロックを起こすことはない。
+ * 首都高・一般道・自転車は別々の TrafficSim で動かし、送るときに encodeSims で1つにまとめる。
  *
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
@@ -16,7 +19,7 @@ import type { SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, junctionsOf } from './junctions.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car' | 'mamachari' | 'sport-bicycle'
   length: number
   width: number
   height: number
@@ -47,7 +50,27 @@ export const VEHICLE_TYPES: VehicleType[] = [
   { name: 'compact-sport', length: 3.89, width: 1.735, height: 1.5, weight: 5 },
   { name: 'eco-car', length: 4.48, width: 1.745, height: 1.49, weight: 12 },
   { name: 'compact-car', length: 3.79, width: 1.645, height: 1.745, weight: 8 },
+  // 自転車（21・22番）。車のシミュレーションでは出ないよう weight は 0 で、
+  // mode: 'bicycle' の TrafficSim がママチャリ65%・スポーツ自転車35%で出す。
+  // 種類は配信バイトの下位5bit（0〜31）に収まるので配信形式は変えない。
+  // 古いクライアントは知らない車種番号を描画時に読み飛ばすため、自転車が見えないだけで壊れない
+  { name: 'mamachari', length: 1.85, width: 0.6, height: 1.7, weight: 0 },
+  { name: 'sport-bicycle', length: 1.75, width: 0.45, height: 1.5, weight: 0 },
 ]
+
+/** 自転車の車種番号か（描画側で左端の位置・ナンバーなし等の判定に使う） */
+export function isBicycleType(type: number): boolean {
+  const name = VEHICLE_TYPES[type]?.name
+  return name === 'mamachari' || name === 'sport-bicycle'
+}
+
+/**
+ * 自転車が走れるエッジか。首都高・橋・トンネル・ランプ（link）は通行もスポーンもしない。
+ * 経路選択（chooseNext）でもこの判定を通らない先へは進まない
+ */
+export function bicycleAllowed(e: Edge): boolean {
+  return e.kind !== 'motorway' && e.kind !== 'service' && !e.bridge && !e.tunnel && !e.link
+}
 
 /**
  * MOB の希望速度（制限速度に対する倍率）の分布。
@@ -89,6 +112,8 @@ export interface Vehicle {
   type: number
   /** 制限速度に対する希望速度の倍率 */
   desire: number
+  /** 自転車の巡航速度（m/s。生成時にママチャリ時速15〜22km・スポーツ時速22〜30kmで抽選して固定） */
+  cruise?: number
   /** 次に車線変更を考えるまでの時間 */
   cooldown: number
   braking: boolean
@@ -149,8 +174,8 @@ export interface TrafficOptions {
   /** 走らせる台数 */
   count: number
   seed?: number
-  /** motorway = 首都高（既定）、ground = 一般道 */
-  mode?: 'motorway' | 'ground'
+  /** motorway = 首都高（既定）、ground = 一般道、bicycle = 自転車（一般道の左端） */
+  mode?: 'motorway' | 'ground' | 'bicycle'
   /** 車の番号の始まり（首都高と一般道で番号が重ならないように） */
   idBase?: number
 }
@@ -202,6 +227,9 @@ export class TrafficSim {
   private nextId = 1
   private readonly idBase: number
   private lanesMap = new Map<number, Vehicle[]>()
+  /** 車線リストをこの回で登録済みかの印（キー → buildLanes の回数） */
+  private laneStamp = new Map<number, number>()
+  private lanesRound = 0
   private approach = new Map<number, Vehicle[]>()
   /** 前回の buildLanes / buildApproach で使ったリスト（全キーを毎回消さないため） */
   private lanesUsed: Vehicle[][] = []
@@ -225,7 +253,7 @@ export class TrafficSim {
   private ghosts: Vehicle[] = []
   /** ゴーストが止まったままの記録（キー = エッジ×車線。駐車中かどうかの判定用） */
   private ghostStill = new Map<number, { s: number; since: number }>()
-  readonly mode: 'motorway' | 'ground'
+  readonly mode: 'motorway' | 'ground' | 'bicycle'
   /** ゲーム内の時刻（時間帯つきの規制に使う。サーバーが毎回入れる） */
   hour = 12
   /** 信号優先制御の実効色（サーバー／オフラインWorkerが入れる。なければ通常周期） */
@@ -241,13 +269,22 @@ export class TrafficSim {
     this.mode = opts.mode ?? 'motorway'
     this.nextId = opts.idBase ?? 1
     this.idBase = this.nextId
-    this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : 0))
-    this.pool = this.mode === 'ground' ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind)) : net.simEdges
-    this.stopLine = this.mode === 'ground' ? junctionsOf(net).stopEnd : new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE)
-    if (this.mode === 'ground') {
+    this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : this.mode === 'bicycle' ? 4242 : 0))
+    this.pool =
+      this.mode === 'bicycle'
+        ? // 自転車は幹線（国道・都道・区道の幹線）のうち、橋・トンネル・ランプでない所から出る。
+          // 交差点では生活道路へ曲がることもある（chooseNext）が、スポーンは幹線だけ
+          net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind) && bicycleAllowed(e))
+        : this.mode === 'ground'
+          ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind))
+          : net.simEdges
+    this.stopLine =
+      this.mode === 'motorway' ? new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE) : junctionsOf(net).stopEnd
+    if (this.mode !== 'motorway') {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
-      for (const e of this.pool) this.poolWeights.push((this.poolTotal += e.length * e.simLanes))
+      for (const e of this.pool)
+        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes)))
     } else {
       // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
       this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
@@ -274,6 +311,17 @@ export class TrafficSim {
   /** 台数を変える */
   setCount(count: number): void {
     while (this.vehicles.length < count) {
+      if (this.mode === 'bicycle') {
+        // ママチャリ65%（巡航 時速15〜22km）・スポーツ自転車35%（時速22〜30km）
+        const sport = this.rng() < 0.35
+        const type = VEHICLE_TYPES.findIndex((t) => t.name === (sport ? 'sport-bicycle' : 'mamachari'))
+        const cruise = (sport ? 22 + this.rng() * 8 : 15 + this.rng() * 7) / 3.6
+        this.vehicles.push({
+          id: this.nextId++, active: false, edge: 0, next: -1, lane: 0, lanePos: 0,
+          s: 0, v: 0, type, desire: 1, cruise, cooldown: this.rng() * 2, braking: false, a: 0,
+        })
+        continue
+      }
       const type = this.typeTable[Math.floor(this.rng() * this.typeTable.length)]
       const desire = pickMobDesire(this.rng())
       this.vehicles.push({
@@ -341,7 +389,7 @@ export class TrafficSim {
           this.ghostStill.set(key, still)
         }
         let waiting = false
-        if (this.mode === 'ground') {
+        if (this.mode !== 'motorway') {
           const toLine = e.length - g.s - this.stopLine[e.id]
           if (toLine > -2 && toLine < 45) {
             if (e.signal >= 0) {
@@ -365,7 +413,8 @@ export class TrafficSim {
   push(id: number, dv: number, ds: number): boolean {
     for (const v of this.vehicles) {
       if (v.id !== id || !v.active) continue
-      v.v = Math.max(0, Math.min(v.v + dv, 45))
+      // 自転車は押されても時速30kmを超えない（巡航速度の上限に合わせる）
+      v.v = Math.max(0, Math.min(v.v + dv, this.mode === 'bicycle' ? 30 / 3.6 : 45))
       v.s = Math.max(0, v.s + ds)
       v.stuck = 0
       return true
@@ -378,17 +427,18 @@ export class TrafficSim {
     const edges = this.pool
     if (edges.length === 0) return
     let total = 0
-    const weights = edges.map((e) => (total += e.length * e.simLanes))
+    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes)))
     for (const v of this.vehicles) {
       const r = this.rng() * total
       let i = 0
       while (weights[i] < r) i++
       const e = edges[i]
       v.edge = e.id
-      v.lane = Math.floor(this.rng() * e.simLanes)
+      // 自転車は必ず一番左（lane 0。描画側で道路の左端から0.5mの位置に置く）
+      v.lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)
       v.lanePos = v.lane
       v.s = this.rng() * e.length
-      v.v = this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
+      v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
       v.next = this.chooseNext(e)
       v.active = true
     }
@@ -405,6 +455,32 @@ export class TrafficSim {
   private chooseNext(e: Edge): number {
     const n = e.next
     if (n.length === 0) return -1
+    if (this.mode === 'bicycle') {
+      // 自転車は首都高・橋・トンネル・ランプ・施設内の道へは進まない。
+      // 進める先がなければ出口で消えて、別の場所から出し直す
+      const ok = n.filter((id) => bicycleAllowed(this.net.allEdges[id]))
+      if (ok.length === 0) return -1
+      if (ok.length === 1) return ok[0]
+      const m = e.pointCount - 1
+      const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      let total = 0
+      if (this.chooseWeights.length < ok.length) this.chooseWeights = new Float64Array(ok.length)
+      const w = this.chooseWeights
+      for (let i = 0; i < ok.length; i++) {
+        const id = ok[i]
+        const c = this.net.allEdges[id]
+        if (e.banned(id, this.hour)) { w[i] = total; continue }
+        const a1 = Math.atan2(c.zs[1] - c.zs[0], c.xs[1] - c.xs[0])
+        const straight = Math.cos(a1 - a0) > 0.85
+        // 幹線を主に走り、生活道路へはときどき曲がる（ママチャリらしい寄り道）
+        const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.25
+        w[i] = total += (straight ? 5 : 1) * kindW
+      }
+      if (total <= 0) return -1
+      const r = this.rng() * total
+      for (let i = 0; i < ok.length; i++) if (w[i] >= r && (i === 0 ? w[i] > 0 : w[i] > w[i - 1])) return ok[i]
+      return -1
+    }
     if (n.length === 1) return n[0]
     if (this.mode === 'ground') {
       // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない。
@@ -439,24 +515,29 @@ export class TrafficSim {
   }
 
   private buildLanes(): void {
-    // 前回使ったリストだけ空にする（Map には過去の全キーが残るので、全部回ると無駄が大きい）
+    // 前回使ったリストだけ空にする（Map には過去の全キーが残るので、全部回ると無駄が大きい）。
+    // スポーンは buildLanes の後で車線リストへ直接入れるため、空でないリストが
+    // lanesUsed に入っていないことがある。そのまま使うとその車線の加速度が
+    // 二度と計算されなくなるので、この回で初めて触るリストは必ず空にして登録する
     for (const list of this.lanesUsed) list.length = 0
     this.lanesUsed.length = 0
+    const round = ++this.lanesRound
+    const listFor = (edge: number, lane: number): Vehicle[] => {
+      const k = laneKey(edge, lane)
+      let list = this.lanesMap.get(k)
+      if (!list) this.lanesMap.set(k, (list = []))
+      if (this.laneStamp.get(k) !== round) {
+        this.laneStamp.set(k, round)
+        list.length = 0
+        this.lanesUsed.push(list)
+      }
+      return list
+    }
     for (const v of this.vehicles) {
       if (!v.active) continue
-      const k = laneKey(v.edge, v.lane)
-      let list = this.lanesMap.get(k)
-      if (!list) this.lanesMap.set(k, (list = []))
-      if (list.length === 0) this.lanesUsed.push(list)
-      list.push(v)
+      listFor(v.edge, v.lane).push(v)
     }
-    for (const g of this.ghosts) {
-      const k = laneKey(g.edge, g.lane)
-      let list = this.lanesMap.get(k)
-      if (!list) this.lanesMap.set(k, (list = []))
-      if (list.length === 0) this.lanesUsed.push(list)
-      list.push(g)
-    }
+    for (const g of this.ghosts) listFor(g.edge, g.lane).push(g)
     for (const list of this.lanesUsed) {
       // 前回とほぼ同じ並びなので、崩れているリストだけ並び替える
       for (let i = 1; i < list.length; i++) {
@@ -492,6 +573,8 @@ export class TrafficSim {
   }
 
   private desiredSpeed(v: Vehicle, e: Edge): number {
+    // 自転車は制限速度によらず、生成時に抽選した巡航速度（時速15〜30km）で走る
+    if (this.mode === 'bicycle') return v.cruise ?? 5
     // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布
     return (e.limit / 3.6) * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
   }
@@ -502,7 +585,7 @@ export class TrafficSim {
     let dv = 0
     // 一般道: 赤信号・黄信号（止まれるとき）・一時停止は、停止線に止まっている車があるとみなす
     v.held = false
-    if (this.mode === 'ground') {
+    if (this.mode !== 'motorway') {
       const remain = e.length - v.s
       // 停止線（交差点の手前。横断歩道の手前に引いた線。junctions.ts で決める）
       const toLine = remain - this.stopLine[e.id]
@@ -605,7 +688,7 @@ export class TrafficSim {
   private spawn(v: Vehicle): boolean {
     let e = this.entries[Math.floor(this.rng() * this.entries.length)]
     let s0 = 0
-    if (this.mode === 'ground') {
+    if (this.mode !== 'motorway') {
       const r = this.rng() * this.poolTotal
       let lo = 0, hi = this.poolWeights.length - 1
       while (lo < hi) {
@@ -616,7 +699,7 @@ export class TrafficSim {
       e = this.pool[lo]
       s0 = this.rng() * e.length * 0.5
     }
-    const lane = Math.floor(this.rng() * e.simLanes)
+    const lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)
     const list = this.lanesMap.get(laneKey(e.id, lane))
     if (list) {
       for (const o of list) {
@@ -633,9 +716,10 @@ export class TrafficSim {
     v.indicator = 0
     v.stoppedT = 0
     v.avoiding = false
-    v.v = this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
+    v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) * 0.8 : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
     v.next = this.chooseNext(e)
     v.active = true
+    v.a = 0
     v.cooldown = 2
     if (list) {
       list.push(v)
@@ -709,6 +793,17 @@ export class TrafficSim {
         const dv = this.leaderDv
         v.cooldown -= dt * (v.lod ?? 1)
         let a = idm(v.v, this.desiredSpeed(v, e), gap, dv)
+        if (this.mode === 'bicycle') {
+          // 自転車は車線変更もウィンカーもハザードもしない（常に左端）。
+          // 前の自転車・赤信号・一時停止・プレイヤーの車には IDM で止まる。
+          // 加速はママチャリ 0.7m/s²・スポーツ 1.1m/s² までに抑える（車の 1.5 より緩やか）
+          const accelCap = VEHICLE_TYPES[v.type].name === 'sport-bicycle' ? 1.1 : 0.7
+          if (a > accelCap) a = accelCap
+          v.indicator = 0
+          v.pendingLane = -1
+          v.a = a
+          continue
+        }
 
         // 2) ウィンカーと車線変更。車線変更は決めてから3秒間ウィンカーを出してから移る
         //    （アクション3秒前から完了まで。移る直前に安全を再確認し、危なければ待つ）
@@ -874,13 +969,15 @@ export class TrafficSim {
       const a = Math.max(-MAX_DECEL, v.a)
       v.braking = a < -1.2
       v.v = Math.max(0, v.v + a * dt)
+      // 自転車は押されても時速30kmを超えない
+      if (this.mode === 'bicycle' && v.v > 30 / 3.6) v.v = 30 / 3.6
       if (!this.due[i] && a > 0 && !this.slow.size) {
-        // 間引き中は希望速度を超えて加速し続けないようにする
-        const v0 = (edges[v.edge].limit / 3.6) * v.desire
+        // 間引き中は希望速度を超えて加速し続けないようにする（自転車は巡航速度が上限）
+        const v0 = this.desiredSpeed(v, edges[v.edge])
         if (v.v > v0) v.v = Math.max(v0, v.v - IDM_B * dt)
       }
       // 一般道で、交差点の譲り合いなどで動けなくなった車は、しばらくしたら別の場所から出し直す
-      if (this.mode === 'ground') {
+      if (this.mode !== 'motorway') {
         v.stuck = !v.held && v.v < 0.3 ? (v.stuck ?? 0) + dt : 0
         if (v.stuck > 40) {
           v.active = false
@@ -972,7 +1069,8 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
       f32[w + 3] = v.s
       u16[(o >> 1) + 8] = Math.min(65535, Math.round(v.v * 100))
       u8[o + 18] = Math.min(255, Math.round(v.lanePos * 32))
-      // 種類は下位5bit、ウィンカー・ハザードは bit5-6、ブレーキは bit7（通信量は増えない）
+      // 種類は下位5bit（自転車は21・22番）、ウィンカー・ハザードは bit5-6、ブレーキは bit7（通信量は増えない）。
+      // 自転車の車線は常に0で、左端の横位置は描画側が車種から決める（配信形式は従来どおり）
       u8[o + 19] = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
       o += SNAPSHOT_RECORD
       k++

@@ -19,6 +19,7 @@
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500）
  *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500）
+ *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 1500。一般道の左端を時速15〜30kmで走る）
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
@@ -108,6 +109,7 @@ const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
 const GROUND_TRAFFIC = Number(process.env.GROUND_TRAFFIC ?? 9500)
+const BICYCLE_TRAFFIC = Number(process.env.BICYCLE_TRAFFIC ?? 1500)
 const TICK = 0.1
 const RADIUS = 1500
 /** MOB スナップショットの配信間隔（tick。2 = 5Hz。クライアントが補間する） */
@@ -145,9 +147,13 @@ const net = new RoadNetwork(
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
 // 一般道の MOB（番号は 100万から）
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })
+// 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
+// 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
+const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
 // 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
 const signalPriority = new SignalPriority(net)
 ground.signalControl = signalPriority.control
+bicycle.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
 const congestion = new CongestionTracker(net)
 // ---- 管理画面（/admin）の仮実装 ----
@@ -181,7 +187,7 @@ const adminSessions = new Map<string, number>()
 /** ログイン試行の記録（IP → 失敗時刻の列。総当たり対策） */
 const adminLoginFails = new Map<string, number[]>()
 console.log(
-  `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台`,
+  `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
 )
 
 // ---- HTTP（静的ファイル配信） ----
@@ -319,7 +325,7 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
+    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -327,12 +333,12 @@ const http = createServer((req, res) => {
       JSON.stringify(
         stats.snapshot({
           players: playerCount(),
-          vehicles: sim.activeCount + ground.activeCount,
+          vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount,
           time: fmtHour(clock.hour),
           mobLod: {
-            near: sim.lodCounts.near + ground.lodCounts.near,
-            mid: sim.lodCounts.mid + ground.lodCounts.mid,
-            far: sim.lodCounts.far + ground.lodCounts.far,
+            near: sim.lodCounts.near + ground.lodCounts.near + bicycle.lodCounts.near,
+            mid: sim.lodCounts.mid + ground.lodCounts.mid + bicycle.lodCounts.mid,
+            far: sim.lodCounts.far + ground.lodCounts.far + bicycle.lodCounts.far,
           },
         }),
       ),
@@ -430,6 +436,7 @@ function adminState() {
     settings: {
       expressCount: sim.targetCount,
       groundCount: ground.targetCount,
+      bicycleCount: bicycle.targetCount,
       hour: clock.hour,
       time: fmtHour(clock.hour),
       dayMinutes: clock.rate > 0 ? 24 / clock.rate / 60 : 0,
@@ -518,6 +525,8 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     if (express !== null) sim.setCount(Math.round(Math.min(20000, Math.max(0, express))))
     const groundCount = num(body.groundCount)
     if (groundCount !== null) ground.setCount(Math.round(Math.min(30000, Math.max(0, groundCount))))
+    const bicycleCount = num(body.bicycleCount)
+    if (bicycleCount !== null) bicycle.setCount(Math.round(Math.min(10000, Math.max(0, bicycleCount))))
     const hour = num(body.hour)
     if (hour !== null) clock.hour = ((hour % 24) + 24) % 24
     const day = num(body.dayMinutes)
@@ -537,7 +546,7 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
       if (!c.viewer) sendRaw(c.ws, wmsg)
     }
     console.log(
-      `管理画面で設定変更: MOB 首都高 ${sim.targetCount} 台・一般道 ${ground.targetCount} 台 / 時刻 ${fmtHour(clock.hour)} / 天気 ${weather.state.weather}${weather.fixedKind ? '（固定）' : ''} / 信号優先 ${adminSettings.signalPriority ? 'ON' : 'OFF'} / 無人時サボり ${adminSettings.idleSaver ? 'ON' : 'OFF'}`,
+      `管理画面で設定変更: MOB 首都高 ${sim.targetCount} 台・一般道 ${ground.targetCount} 台・自転車 ${bicycle.targetCount} 台 / 時刻 ${fmtHour(clock.hour)} / 天気 ${weather.state.weather}${weather.fixedKind ? '（固定）' : ''} / 信号優先 ${adminSettings.signalPriority ? 'ON' : 'OFF'} / 無人時サボり ${adminSettings.idleSaver ? 'ON' : 'OFF'}`,
     )
     adminJson(res, 200, adminState())
     return
@@ -801,7 +810,7 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
 wss.on('connection', (ws) => {
   const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null }
   clients.set(ws, c)
-  send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length })
+  send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length + bicycle.vehicles.length })
   sendRaw(ws, timeMessage())
   sendRaw(ws, windMessage())
   sendRaw(ws, weatherMessage())
@@ -879,7 +888,7 @@ wss.on('connection', (ws) => {
       if (![msg.id, msg.dv, msg.ds].every(Number.isFinite)) return
       const dv = Math.max(-15, Math.min(15, msg.dv))
       const ds = Math.max(-3, Math.min(3, msg.ds))
-      ;(msg.id >= 1_000_000 ? ground : sim).push(msg.id, dv, ds)
+      ;(msg.id >= 2_000_000 ? bicycle : msg.id >= 1_000_000 ? ground : sim).push(msg.id, dv, ds)
     } else if (msg.t === 'sigReq' && c.player) {
       // 自動運転の信号優先要求。自動運転中で、実際にその交差点へ近づいている
       // プレイヤーだけ受け付ける（連打・遠隔からの信号固定を防ぐ）
@@ -1021,20 +1030,25 @@ setInterval(() => {
   }
   sim.setFocus(focusArr)
   ground.setFocus(focusArr)
+  bicycle.setFocus(focusArr)
   sim.setGhosts(ghostsArr)
   ground.setGhosts(ghostsArr)
+  bicycle.setGhosts(ghostsArr)
   sim.step(TICK)
   bd.sim = performance.now() - phaseStart
   phaseStart = performance.now()
   ground.hour = clock.hour
+  bicycle.hour = clock.hour
   // 信号ロックのタイムアウト・ハートビート切れを処理してから MOB を進める
   const sigUpdates = signalPriority.tick(ground.time)
   ground.step(TICK)
+  bicycle.step(TICK)
   bd.ground = performance.now() - phaseStart
   phaseStart = performance.now()
 
   // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
   let congestionBuf: ArrayBuffer | null = null
+  // 渋滞集計は車だけ（自転車は遅いのが普通なので入れない）
   if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)
   if (tickCount % 20 === 0) congestionBuf = congestion.encode()
   bd.congestion = performance.now() - phaseStart
@@ -1046,7 +1060,7 @@ setInterval(() => {
   let viewerPlayersMsg: string | null = null
   if (viewers > 0 && tickCount % 10 === 0) {
     // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
-    viewerMobBuf = encodeViewerMob(net, [sim, ground])
+    viewerMobBuf = encodeViewerMob(net, [sim, ground, bicycle])
     const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
     viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
   }
@@ -1067,7 +1081,7 @@ setInterval(() => {
         let vis = visibleCache.get(key)
         if (!vis) visibleCache.set(key, (vis = new Uint8Array(net.allEdges.length)))
         visibleEdges(net, (cellX + 0.5) * ENCODE_CELL_M, (cellZ + 0.5) * ENCODE_CELL_M, RADIUS + margin, vis, 800 + margin)
-        buf = encodeSims([sim, ground], vis)
+        buf = encodeSims([sim, ground, bicycle], vis)
         encodeCache.set(key, buf)
       }
       c.mobBuf = buf
