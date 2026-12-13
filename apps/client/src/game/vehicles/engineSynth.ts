@@ -54,6 +54,10 @@ export interface ExhaustSpec {
   dual: boolean
   /** ブローダウンの幅（クランク角。度） */
   pulseDeg: number
+  /** ピストンが残りのガスを押し出すなだらかな山の大きさ（ブローダウンの山に対して） */
+  push: number
+  /** 爆発ごとのばらつきの大きさ（1 が標準。大きいほど高い倍音が崩れて雑音っぽくなる） */
+  jitter: number
   /** 乱流のザラつき */
   rasp: number
   /** 吸気音・メカの音の大きさ */
@@ -68,6 +72,31 @@ export interface ExhaustSpec {
    * 2回転周期の成分（0.5次・1.5次など）が出る。これが「ドゥルルル」「ドロドロ」の正体の一つ
    */
   imbalance: number
+  /**
+   * 車体を伝わる低い音（車内で聞こえる「ブーン」「ドゥルル」）の大きさ。爆発のたびにクランク軸を叩く力（ガスのトルク）と、
+   * ピストンの往復で揺れる力（直列3気筒は1次の偶力、4気筒は2次の力が釣り合わずに残る）がエンジンマウントから
+   * 車体に伝わり、低い音（200Hz 以下）として聞こえる
+   */
+  body: number
+  /** 往復する部品の揺れ（3気筒の1次・4気筒の2次）の強さ（body の中での割合。1 が標準） */
+  shake: number
+  /** 中間パイプの損失（0〜1。大きいほど管の中の響き（定在波）が弱く、音の山と谷がなだらかになる） */
+  lossy: number
+  /** ターボのタービンが排気の山をならす強さ（0〜1。大きいほどこもる） */
+  turbineSmooth: number
+  /**
+   * 排気音のこもり（Hz）。車内で聞くと、排気の音は車体・窓を通って高い音ほど弱くなる（1次のローパス）。
+   * 0 ならこもらせない。muffleHf はこもらせた音に、こもらせる前の音を混ぜる割合（高い音の残り具合）
+   */
+  muffle: number
+  muffleHf: number
+  /**
+   * 出口の音の聞こえ方（0〜1）。1 = 車の外で聞く排気音（出ていく流れの変化＝微分。高い音ほど強い）。
+   * 0 に近いほど流れそのもの（低い音が強い）で、車内で聞く「こもった」排気音に近い
+   */
+  radiate: number
+  /** 聞こえる音の高い方の上限（Hz。車内で聞く音ほど低い。窓・車体で高い音が減る） */
+  tone: number
   /** 全体の大きさ（同じ踏み込みで比べた音の大きさ。1 が標準） */
   level: number
 }
@@ -172,6 +201,36 @@ class Reso {
   }
 }
 
+/** 2次のローパス（車体を伝わる音・聞こえ方の上限用） */
+class Lowpass {
+  private b0: number
+  private b1: number
+  private a1: number
+  private a2: number
+  private x1 = 0
+  private x2 = 0
+  private y1 = 0
+  private y2 = 0
+  constructor(fs: number, f: number, q = 0.707) {
+    const w = (2 * Math.PI * Math.min(f, fs * 0.45)) / fs
+    const alpha = Math.sin(w) / (2 * q)
+    const cw = Math.cos(w)
+    const a0 = 1 + alpha
+    this.b0 = (1 - cw) / 2 / a0
+    this.b1 = (1 - cw) / a0
+    this.a1 = (-2 * cw) / a0
+    this.a2 = (1 - alpha) / a0
+  }
+  tick(x: number): number {
+    const y = this.b0 * x + this.b1 * this.x1 + this.b0 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2
+    this.x2 = this.x1
+    this.x1 = x
+    this.y2 = this.y1
+    this.y1 = y
+    return y
+  }
+}
+
 /** バンク1つ分の排気系（気筒の排気管 → 集合部 → 中間パイプ …） */
 interface Bank {
   runners: Pipe[]
@@ -194,7 +253,9 @@ class Muffler {
   private lastFlow = 0
   /** 出口から外へ出る音 */
   out = 0
+  private radiate: number
   constructor(fs: number, c: number, s: ExhaustSpec, pipeArea: number) {
+    this.radiate = s.radiate
     const len = (m: number) => Math.max(2, Math.round((m / c) * fs))
     // 部屋の中は吸音材で高い音がよく減る
     this.chamber = new Pipe(len(s.muffler), s.mufflerRatio, 0.12 + (1 - s.absorb) * 0.5, 0.985 - s.absorb * 0.04)
@@ -228,7 +289,8 @@ class Muffler {
     this.tail.push(intoTail, reflected)
     // 外で聞こえる音 = 出ていく空気の流れ（行き − 帰り）の変化（微分）
     const flow = arriving - reflected
-    this.out = flow - this.lastFlow
+    // radiate = 1: 外で聞く音（流れの変化＝微分。高い音ほど強い）。0 に近いほど流れそのもの（低い音が強い、車内で聞く感じ）
+    this.out = (flow - this.lastFlow) * this.radiate + flow * (1 - this.radiate) * 0.06
     this.lastFlow = flow
     return backToPipe
   }
@@ -282,8 +344,26 @@ export class EngineSynth {
   private hp = 0
   private hpX = 0
   private lpOut = 0
+  private hum1 = 0
+  private muffleLp = 0
+  private muffleK: number
+  private hum2 = 0
+  // 車体を伝わる音
+  private torque = new Float32Array(16)
+  private bodyLp1: Lowpass
+  private bodyLp2: Lowpass
+  private boom: Reso
+  /** 往復する部品の揺れの次数と強さ（[次数, 強さ]） */
+  private shake: [number, number][]
+  private toneLp: Lowpass
   private norm = 1
   private compress = false
+  /** コンプレッサーの効き（大きさの指数。0 = 効かない、-0.76 なら差を約1/4に） */
+  private compExp = 0
+  /** 大きさの判定用の信号（100Hz 以下を除く） */
+  private sc = 0
+  private scHp = 0
+  private scX = 0
   private env = 0.0144
   private cg = 1
   private atk: number
@@ -330,7 +410,7 @@ export class EngineSynth {
       // 左右のバンクの管は長さが違う（V6 の Y 字は片側が長く、V8 のデュアルも左右で取り回しが違う）。
       // 左右が同じだと、バンクごとの不規則な爆発の並びが合計で打ち消し合って V8 らしい「ドロドロ」が消える
       const asym = 1 + b * (spec.dual ? 0.18 : 0.35)
-      const pipe = new Pipe(len(spec.pipe * (nb === 2 && !spec.dual ? 0.35 : 1) * asym), pipeArea, 0.5, 0.975)
+      const pipe = new Pipe(len(spec.pipe * (nb === 2 && !spec.dual ? 0.35 : 1) * asym), pipeArea, 0.5, 0.975 - spec.lossy * 0.15)
       this.banks.push({
         runners,
         cyls,
@@ -344,7 +424,7 @@ export class EngineSynth {
     if (nb === 2 && !spec.dual) {
       // V6: 左右の集合部からの管を Y 字でまとめて1本に
       const area = 2
-      this.ymerge = { pipe: new Pipe(len(spec.pipe), area, 0.5, 0.975), areas: [this.banks[0].pipe.area, this.banks[1].pipe.area, area], ins: [0, 0, 0], outs: [0, 0, 0] }
+      this.ymerge = { pipe: new Pipe(len(spec.pipe), area, 0.5, 0.975 - spec.lossy * 0.15), areas: [this.banks[0].pipe.area, this.banks[1].pipe.area, area], ins: [0, 0, 0], outs: [0, 0, 0] }
       this.mufflers.push(new Muffler(sampleRate, c, spec, area))
     } else {
       for (const b of this.banks) this.mufflers.push(new Muffler(sampleRate, c, spec, b.pipe.area))
@@ -354,18 +434,33 @@ export class EngineSynth {
     // エンジンブロックの響き（数か所）とバルブの音
     this.block = [new Reso(sampleRate, 1150, 9), new Reso(sampleRate, 1900, 10), new Reso(sampleRate, 3100, 12)]
     this.valve = new Reso(sampleRate, 5200, 14)
+    this.bodyLp1 = new Lowpass(sampleRate, 180, 0.8)
+    this.bodyLp2 = new Lowpass(sampleRate, 220, 0.6)
+    this.boom = new Reso(sampleRate, 55, 1.6)
+    this.toneLp = new Lowpass(sampleRate, spec.tone, 0.6)
+    this.muffleK = 1 - Math.exp((-2 * Math.PI * Math.max(1, spec.muffle)) / sampleRate)
+    // 直列3気筒: 1次の偶力（クランクの回転と同じ周期の揺れ）が残る。2次も少し。
+    // 4気筒（直列）: 2次の力（回転の2倍の周期）が残る。V6: 1次の偶力が少し。直6・V8（クロスプレーン）は釣り合う
+    this.shake =
+      spec.cyl === 3 ? [[1, 1], [2, 0.3]] : spec.cyl === 4 ? [[2, 1]] : spec.layout === 'v' ? [[1, 0.25]] : []
     this.atk = 1 / (0.04 * sampleRate)
     this.rel = 1 / (0.35 * sampleRate)
     if (calibrate) {
       // 音の大きさをそろえる: 全開で回転の低い所・中ほど・高い所の音の大きさを、同じ形の別の計算で測り、
       // その平均が同じ大きさになるようにする（測った後の管の中の響きを残さないよう別のものを使う）
       const cal = new EngineSynth(sampleRate, spec, seed, false)
-      const rms = (cal.measure(spec.redline * 0.35, 1, 0.1) + cal.measure(spec.redline * 0.6, 1, 0.1) + cal.measure(spec.redline * 0.85, 1, 0.1)) / 3
+      const rms = (cal.measure(spec.redline * 0.35, 1, 0.07) + cal.measure(spec.redline * 0.6, 1, 0.07) + cal.measure(spec.redline * 0.85, 1, 0.07)) / 3
       this.norm = rms > 1e-9 ? 0.12 / rms : 1
+      // アイドリング（踏み込みなし）の大きさも測り、コンプレッサーの効き方を決める。全開との差がそのままだと
+      // 外で聞く排気音では 40dB 近く（アイドリングがほとんど聞こえない）、車内寄りの音では差が小さい。
+      // どちらでも、仕上がりのアイドリングが全開より約14dB小さくなるようにする（差が14dB未満ならそのまま）
+      const idleRms = cal.measure(spec.idle, 0, 0.12) * this.norm
+      const rangeDb = 20 * Math.log10(0.12 / Math.max(1e-9, idleRms))
+      this.compExp = rangeDb > 14 ? Math.max(-0.85, 14 / rangeDb - 1) : 0
       this.compress = true
       // アイドリングくらいの大きさから始める
-      this.env = 0.004 * 0.004
-      this.cg = Math.pow(0.004 / 0.12, -0.76)
+      this.env = idleRms * idleRms
+      this.cg = Math.min(60, Math.max(0.6, Math.pow(Math.max(1e-9, idleRms) / 0.12, this.compExp)))
     }
   }
 
@@ -383,20 +478,22 @@ export class EngineSynth {
     return (this.rand() + this.rand() + this.rand() - 1.5) * 1.15
   }
 
+  /** 大きさを測る（判定用の信号＝100Hz 以下を除いた音の RMS） */
   private measure(rpm: number, load: number, seconds: number): number {
     const n = Math.round(this.fs * seconds)
-    const buf = new Float32Array(256)
+    const buf = new Float32Array(1)
     let e = 0
     let cnt = 0
-    for (let done = 0; done < n; done += buf.length) {
+    for (let k = 0; k < n; k++) {
       this.render(buf, { rpm, load }, { rpm, load })
-      if (done > n / 3) {
-        for (let i = 0; i < buf.length; i++) e += buf[i] * buf[i]
-        cnt += buf.length
+      if (k > n / 3) {
+        e += this.sc * this.sc
+        cnt++
       }
     }
     return Math.sqrt(e / Math.max(1, cnt))
   }
+
 
   /** 1ブロック分の音を作る（from → to へ回転数と踏み込みを直線で動かす） */
   render(out: Float32Array, from: EngineInput, to: EngineInput): void {
@@ -429,6 +526,8 @@ export class EngineSynth {
         if (crossed(prev, this.crank, evo)) this.onExhaust(ci, load, rev)
         if (crossed(prev, this.crank, ivo)) this.pulses.push({ cyl: ci, age: 0, amp: (0.15 + 0.85 * load) * (0.6 + 0.6 * rev), kind: 1 })
         if (crossed(prev, this.crank, this.fire[ci].deg)) {
+          // 爆発でクランク軸を叩く力（ガスのトルク）。気筒ごとのずれも乗る
+          this.torque[ci] = (0.3 + 0.7 * load) * this.cylGain[ci] * (0.9 + 0.2 * this.rand()) + 1e-6
           // 爆発の衝撃（メカの響き）。ディーゼルは急に燃えるので強い
           const k = s.diesel ? 3.2 : 1
           this.mechIn += k * (0.25 + 0.75 * load) * (0.85 + 0.3 * this.rand())
@@ -447,7 +546,7 @@ export class EngineSynth {
           let v = 0
           if (u > 0 && u < 1) v += (1 - Math.exp(-u / 0.05)) * Math.exp(-u / 0.3) * (1 - u)
           const w = (p.age - pulseDeg * 0.4) / 180
-          if (w > 0 && w < 1) v += 0.22 * Math.sin(Math.PI * w)
+          if (w > 0 && w < 1) v += s.push * Math.sin(Math.PI * w)
           const noise = (this.rand() * 2 - 1) * s.rasp * (0.3 + 0.9 * rev) * Math.min(1, v * 3)
           this.inject[p.cyl] += p.amp * (v + noise * 0.35)
           if (p.age > pulseDeg * 0.4 + 180) this.pulses.splice(k, 1)
@@ -516,6 +615,10 @@ export class EngineSynth {
       mech += this.valve.tick(this.valveIn * (this.rand() - 0.5)) * 0.6
       this.mechIn = 0
       this.valveIn = 0
+      // エンジン全体のざわめき（ピストン・チェーン・補機の細かい雑音。回転と踏み込みで大きくなる、600〜2500Hz）
+      this.hum1 += ((this.rand() * 2 - 1) - this.hum1) * 0.25
+      this.hum2 += (this.hum1 - this.hum2) * 0.25
+      mech += (this.hum1 - this.hum2) * rev * (0.3 + 0.7 * load) * 0.6
       mech *= s.mech * 0.05
       // ---- ターボの音 ----
       let turbo = 0
@@ -526,20 +629,50 @@ export class EngineSynth {
         if (this.turboPhase > 2 * Math.PI) this.turboPhase -= 2 * Math.PI
         turbo = Math.sin(this.turboPhase) * 0.012 * this.turboSpool + (this.rand() - 0.5) * 0.004 * this.turboSpool
       }
-      // ---- 仕上げ（低すぎる音を切り、少しだけ高域を丸めて、なめらかに頭打ち） ----
-      const x = exhaust * 0.9 + intake + mech + turbo
+      // ---- 車体を伝わる低い音 ----
+      let body = 0
+      if (s.body > 0) {
+        // ガスのトルク: 爆発から約70°（クランク角）かけて押す山
+        let tq = 0
+        for (let ci = 0; ci < ncyl; ci++) {
+          const a = this.torque[ci]
+          if (a <= 0) continue
+          let ang = this.crank - this.fire[ci].deg
+          if (ang < 0) ang += 720
+          if (ang < 70) tq += a * Math.sin((Math.PI * ang) / 70)
+          else this.torque[ci] = 0
+        }
+        // 往復する部品の揺れ（回転数の2乗に比例）
+        const th = (this.crank / 360) * 2 * Math.PI
+        const r2 = rev * rev
+        let sh = 0
+        for (const [o, a] of this.shake) sh += a * Math.sin(o * th + 0.7 * o)
+        const v = this.bodyLp2.tick(this.bodyLp1.tick(tq * 0.6 + sh * r2 * 0.8 * s.shake))
+        // アイドリング・低負荷では弱く（爆発の力が小さく、マウントが揺れを吸う）、踏んで回すほど強く伝わる
+        body = (v + this.boom.tick(v) * 0.15) * s.body * 0.12 * (0.15 + 0.85 * load) * (0.3 + 0.7 * rev)
+      }
+      // ---- 仕上げ（低すぎる音を切り、聞こえ方の上限で高い音を丸めて、なめらかに頭打ち） ----
+      if (s.muffle > 0) {
+        this.muffleLp += (exhaust - this.muffleLp) * this.muffleK
+        exhaust = this.muffleLp + exhaust * s.muffleHf
+      }
+      const x = this.toneLp.tick(exhaust * 0.9 + intake + mech + turbo) + body
       this.hp = 0.997 * (this.hp + x - this.hpX)
       this.hpX = x
       this.lpOut += (this.hp - this.lpOut) * 0.62
       let y = this.lpOut * this.norm * s.level
       // 音の大きさの幅を縮める（コンプレッサー）。実際のエンジンはアイドリングと全開の高回転で 40dB 近く違い
       // （回転数の 3〜5 乗で大きくなる）、そのままだとアイドリングや巡航がほとんど聞こえないため、
-      // 車内で聞こえる感じに近づけるよう、変化の幅を 1/4 程度にする（速く上がり、ゆっくり下がる）
+      // 車内で聞こえる感じに近づけるよう、仕上がりのアイドリングが全開より約14dB小さくなる程度に幅を縮める（速く上がり、ゆっくり下がる）
+      // 大きさの判定用（低すぎて耳にはあまり聞こえない 100Hz 以下を除いた音で測る）
+      this.scHp = 0.987 * (this.scHp + y - this.scX)
+      this.scX = y
+      this.sc = this.scHp
       if (this.compress) {
-        const pw = y * y
+        const pw = this.sc * this.sc
         this.env += (pw - this.env) * (pw > this.env ? this.atk : this.rel)
         const lvl = Math.sqrt(this.env) + 1e-6
-        const g = Math.min(60, Math.max(0.6, Math.pow(lvl / 0.12, -0.76)))
+        const g = Math.min(60, Math.max(0.6, Math.pow(lvl / 0.12, this.compExp)))
         this.cg += (g - this.cg) * (g < this.cg ? this.atk : this.rel)
         y *= this.cg
       }
@@ -550,8 +683,8 @@ export class EngineSynth {
   /** ターボ: タービンが排気の山をならす（高い音がこもる）。ターボでなければそのまま */
   private turbine(k: number, v: number): number {
     if (!this.s.turbo) return v
-    this.turboLp[k] += (v - this.turboLp[k]) * 0.18
-    return this.turboLp[k] * 0.8
+    this.turboLp[k] += (v - this.turboLp[k]) * (1 - 0.85 * this.s.turbineSmooth)
+    return this.turboLp[k] * (1 - 0.25 * this.s.turbineSmooth)
   }
 
   /** 排気バルブが開いた: ブローダウンの山を作る */
@@ -561,7 +694,7 @@ export class EngineSynth {
     // アイドリング（スロットル全閉）でも、シリンダーには大気圧の3割ほどの空気が入って燃える
     let amp = (0.3 + 0.7 * load) * (0.75 + 0.5 * rev)
     // 燃焼のばらつき（アイドリング・低負荷ほど大きい）
-    amp *= 1 + this.gauss() * (0.05 + 0.1 * (1 - rev) * (1 - load))
+    amp *= 1 + this.gauss() * (0.05 + 0.1 * (1 - rev) * (1 - load)) * s.jitter
     // レブリミッター: 上限回転で全開なら、1回おきに燃料をカット（「ババババ」）
     if (this.rpmNow >= s.redline * 0.985 && load > 0.5) {
       this.limiterCut ^= 1
@@ -580,7 +713,7 @@ export class EngineSynth {
     const close = Math.max(0, 1 - this.bankSince[bank] / 180)
     amp *= 1 - 0.55 * close * (0.4 + 0.6 * load)
     this.bankSince[bank] = 0
-    this.pulses.push({ cyl: ci, age: -this.cylOffset[ci] - this.gauss() * 1.2, amp, kind: 0 })
+    this.pulses.push({ cyl: ci, age: -this.cylOffset[ci] - this.gauss() * 1.2 * s.jitter, amp, kind: 0 })
   }
 }
 

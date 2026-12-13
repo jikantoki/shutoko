@@ -927,6 +927,7 @@ export class EngineSound {
   private graph: ReturnType<typeof createEngineGraph> | null = null
   private node: AudioWorkletNode | null = null
   private out: GainNode | null = null
+  private limiter: DynamicsCompressorNode | null = null
   private spec: EngineSpec | null = null
   private key = ''
   /** none = まだ決めていない、loading = 物理モデルを読み込み中、worklet = 物理モデル、legacy = 従来の音 */
@@ -973,7 +974,15 @@ export class EngineSound {
         this.out = ctx.createGain()
         this.out.gain.value = 0
         this.node.connect(this.out)
-        this.out.connect(master)
+        // 走行中は大きめ（200%）にするので、音割れしないよう最後に頭を抑える（リミッター）
+        this.limiter = ctx.createDynamicsCompressor()
+        this.limiter.threshold.value = -6
+        this.limiter.knee.value = 4
+        this.limiter.ratio.value = 20
+        this.limiter.attack.value = 0.003
+        this.limiter.release.value = 0.15
+        this.out.connect(this.limiter)
+        this.limiter.connect(master)
       } catch {
         this.node = null
         this.mode = 'legacy'
@@ -997,14 +1006,17 @@ export class EngineSound {
     }
     const n = this.node
     const o = this.out
+    const l = this.limiter
     if (n && o) {
       this.node = null
       this.out = null
+      this.limiter = null
       o.gain.cancelScheduledValues(ctx.currentTime)
       o.gain.setTargetAtTime(0, ctx.currentTime, 0.05)
       setTimeout(() => {
         n.disconnect()
         o.disconnect()
+        l?.disconnect()
       }, 400)
     }
   }

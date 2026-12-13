@@ -1073,6 +1073,8 @@ export class Game {
   private gauges = new GaugeModel()
   private engineModel = ''
   private engineSound = new EngineSound()
+  /** エンジン音の大きさの倍率（アイドリング 0.7・走行中 2.0） */
+  private engineMix = 0.7
   /** 風（サーバーから1秒ごとに届く。なめらかにして使う）と風の音 */
   private windTarget: WindState = { dir: 0, speed: 0, gust: 0 }
   private windDir = 0
@@ -2955,6 +2957,10 @@ export class Game {
       }
     }
 
+    // 空ぶかし（V キー・タッチの空ぶかしボタンを押している間。自動運転・他プレイヤー視点中は無効）:
+    // ギアを N に入れたことにして、車にはアクセルを伝えない（ブレーキ・ハンドルはそのまま効く）
+    const revving = !!userInput.rev && !this.autopilot?.active && !this.spectate
+    if (revving) input = { ...input, throttle: 0 }
     // 物理は細かい一定の刻みで進める（速度が上がっても安定するように）
     this.accum += dt
     while (this.accum >= PHYSICS_STEP) {
@@ -3009,12 +3015,19 @@ export class Game {
       this.gearbox = new Gearbox(spec)
       this.engineSound.setSpec(spec)
     }
-    this.gearbox.update(dt, this.player.speed, input.throttle)
+    this.gearbox.update(dt, this.player.speed, input.throttle, revving)
     this.gauges.update(dt, {
       load: this.gearbox.load,
       speedKmh: Math.abs(this.player.speed) * 3.6,
     })
-    this.engineSound.update(this.gearbox.rpm, this.gearbox.load, this.gearbox.shiftDip, settings.engineVolume)
+    // エンジン音の大きさ: 止まっているとき（アイドリング）は 70%、走っているとき・空ぶかし中は 200%
+    // （時速0〜10kmでなめらかに切り替え。空ぶかしは N に入っている間 200%）
+    {
+      const kmh = Math.abs(this.player.speed) * 3.6
+      const want = this.gearbox.neutral ? 2.0 : 0.7 + (2.0 - 0.7) * Math.min(1, kmh / 10)
+      this.engineMix += (want - this.engineMix) * Math.min(1, dt * 3)
+    }
+    this.engineSound.update(this.gearbox.rpm, this.gearbox.load, this.gearbox.shiftDip, settings.engineVolume * this.engineMix)
     // 風: 1秒ごとの値をなめらかにつなぎ、向かい風・横風に分けて風の音へ。雨粒も風で流す（物理には使わない）
     {
       const w = this.windTarget
@@ -3440,7 +3453,7 @@ export class Game {
     const kmh = this.player.speed * 3.6
     hud.speedKmh = Math.round(Math.abs(kmh))
     // 段（バックは R、前進は D と段の数字）と回転数
-    hud.gear = kmh < -1 ? 'R' : `D${this.gearbox.gear}`
+    hud.gear = this.gearbox.neutral ? 'N' : kmh < -1 ? 'R' : `D${this.gearbox.gear}`
     hud.rpm = Math.round(this.gearbox.rpm / 50) * 50
     hud.redline = this.gearbox.spec.redline
     // スピードメーターの上限は車種の最高段の上限を20km/h刻みに切り上げ

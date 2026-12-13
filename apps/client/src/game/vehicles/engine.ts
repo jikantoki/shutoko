@@ -38,7 +38,7 @@ export interface EngineSpec {
   gears: number[]
   turbo?: boolean
   diesel?: boolean
-  /** 最終段で巡航しているときの回転数（rpm。既定 2000） */
+  /** 巡航で狙う回転数の目安（rpm。変速の選び方の下限に使う。回転数そのものを上書きはしない） */
   cruise?: number
   /** 吹き上がりの高い音の強さ（1 が標準。回るエンジンは強め、実用車・ディーゼルは弱め） */
   high?: number
@@ -48,7 +48,43 @@ export interface EngineSpec {
   name: string
 }
 
-const KEI_SOUND: Partial<ExhaustSpec> = { runner: 0.32, pipe: 1.6, muffler: 0.32, mufflerRatio: 7, absorb: 0.45, tail: 0.35, rasp: 0.7, airbox: 210, level: 0.85 }
+/**
+ * バイクの音は、カワサキ Ninja ZX-25R（250cc 直列4気筒、最高約16,000回転）のフル加速の車載録音（ユーザー提供）を
+ * リファレンスに、約10,500→15,600回転の全開区間のオーダーと 1/3 オクターブの形が近くなるよう合わせた値
+ * （README の「バイクのエンジン音のリファレンス合わせ」）
+ */
+
+/**
+ * 軽（660cc 直列3気筒）の音。スズキ セルボT（ターボ）の0-100km/h 全開加速の車内録音をリファレンスに、
+ * 1速全開（約2,600→6,600回転）のオーダー（回転の何倍の音か）と 1/3 オクターブの周波数の形が近くなるよう合わせた値
+ * （README の「軽のエンジン音のリファレンス合わせ」）。車内で聞く音なので、排気は流れそのもの寄り（radiate 0.1）で
+ * 256Hz からこもらせ、車体を伝わる3気筒の1次の揺れ（ドゥルル）を少し足す
+ */
+const KEI_SOUND: Partial<ExhaustSpec> = {
+  runner: 0.25,
+  runnerSpread: 0.26,
+  pipe: 1.29,
+  muffler: 0.43,
+  mufflerRatio: 2.74,
+  absorb: 0.6,
+  tail: 0.2,
+  lossy: 0.91,
+  pulseDeg: 126,
+  push: 0.16,
+  rasp: 1.2,
+  imbalance: 0.15,
+  body: 0.15,
+  shake: 0.3,
+  mech: 0.3,
+  intake: 0.1,
+  turbineSmooth: 0.21,
+  radiate: 0.1,
+  muffle: 256,
+  muffleHf: 0.33,
+  tone: 2653,
+  airbox: 210,
+  level: 0.85,
+}
 
 const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 60, 95, 140], sound: KEI_SOUND, name: '660cc 直列3気筒' }
 
@@ -64,17 +100,17 @@ export const ENGINES: Record<CarModel, EngineSpec> = {
   kei: KEI,
   'kei-round': KEI,
   'kei-wagon': KEI,
-  'kei-truck': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [25, 50, 85, 130], high: 0.8, sound: { ...KEI_SOUND, absorb: 0.4, mech: 1.4 }, name: '660cc 直列3気筒・4速AT' },
-  'kei-van': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 55, 90, 140], high: 0.8, sound: { ...KEI_SOUND, absorb: 0.4, mech: 1.4 }, name: '660cc 直列3気筒・4速AT' },
-  'kei-offroad': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 58, 95, 140], turbo: true, sound: { ...KEI_SOUND, mufflerRatio: 8, rasp: 0.6 }, name: '660cc 直列3気筒ターボ・4速AT' },
-  'kei-special': { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 62, 100, 150], turbo: true, high: 1.15, sound: { ...KEI_SOUND, mufflerRatio: 6, absorb: 0.4, pops: 0.3, level: 0.95 }, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-truck': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [25, 50, 85, 130], high: 0.8, sound: { ...KEI_SOUND, mech: 0.6, body: 0.2 }, name: '660cc 直列3気筒・4速AT' },
+  'kei-van': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 55, 90, 140], high: 0.8, sound: { ...KEI_SOUND, mech: 0.6, body: 0.2 }, name: '660cc 直列3気筒・4速AT' },
+  'kei-offroad': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 58, 95, 140], turbo: true, sound: { ...KEI_SOUND }, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-special': { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 62, 100, 150], turbo: true, high: 1.15, sound: { ...KEI_SOUND, pops: 0.3, level: 0.95 }, name: '660cc 直列3気筒ターボ・4速AT' },
   'kei-basic': KEI,
   minivan: { cyl: 4, layout: 'inline', idle: 1000, redline: 6000, gears: [40, 70, 105, 140, 170, 190], high: 0.7, sound: { mufflerRatio: 12, absorb: 0.65, level: 0.85 }, name: '2.0L 直列4気筒・6速AT' },
   'luxury-minivan': { cyl: 6, layout: 'v', idle: 1000, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], high: 0.8, sound: { mufflerRatio: 14, absorb: 0.75, level: 0.8 }, name: '3.5L V型6気筒・8速AT' },
   'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, sound: { runner: 0.4, pipe: 2.6, mufflerRatio: 10, absorb: 0.5, pulseDeg: 90, mech: 2.2, rasp: 0.4, level: 1 }, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
   taxi: { cyl: 4, layout: 'inline', idle: 1000, redline: 5500, gears: [35, 65, 100, 140, 170], high: 0.65, sound: { mufflerRatio: 11, absorb: 0.6, level: 0.85 }, name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
   coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, sound: { runner: 0.6, runnerSpread: 0.12, pipe: 1.9, dual: true, muffler: 0.45, mufflerRatio: 6, absorb: 0.35, tail: 0.55, rasp: 0.6, pops: 0.7, airbox: 110, level: 1.3 }, name: '5.0L V型8気筒・8速AT' },
-  bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 13000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { runner: 0.55, runnerSpread: 0.03, pipe: 0.5, muffler: 0.3, mufflerRatio: 5, absorb: 0.35, tail: 0.2, rasp: 0.75, intake: 1.6, mech: 1.6, airbox: 230, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
+  bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 16000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { mufflerRatio: 1.5, absorb: 0.22, rasp: 0.76, tone: 8899, pipe: 0.62, runner: 0.65, muffler: 0.47, tail: 0.15, pulseDeg: 95, runnerSpread: 0.18, lossy: 0.15, mech: 1.32, intake: 0.42, radiate: 1.0, muffle: 3610, muffleHf: 0.86, push: 0.34, imbalance: 0.07, airbox: 163, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
 }
 
 /** 排気系の形と音の性格（既定値に車種ごとの sound を重ねる） */
@@ -95,12 +131,22 @@ export function exhaustSpecOf(e: EngineSpec): ExhaustSpec {
     tail: 0.5,
     dual: false,
     pulseDeg: 110,
+    push: 0.22,
+    jitter: 1,
     rasp: 0.5,
     intake: 1,
     mech: 1,
     airbox: 160,
     pops: 0,
     imbalance: e.layout === 'v8cross' ? 0.1 : e.diesel ? 0.08 : e.cyl === 3 ? 0.08 : 0.05,
+    body: 0.12,
+    shake: 1,
+    lossy: 0.2,
+    turbineSmooth: 0.6,
+    radiate: 1,
+    muffle: 0,
+    muffleHf: 0.3,
+    tone: 9000,
     level: 1,
     ...e.sound,
   }
@@ -114,10 +160,13 @@ export class Gearbox {
   rpm: number
   /** 変速してからの時間（s） */
   sinceShift = 10
-  /** 巡航している度合い（0〜1。踏み込みが小さく加速していないほど 1） */
-  cruise = 0
-  /** 音に使う踏み込み（0〜1。巡航中はアクセルを踏んでいても軽く踏んでいる扱いで静かにする） */
+  /** 踏み込み（0〜1。アクセルそのまま。音と燃費の計算に使う） */
   load = 0
+  /**
+   * N（ニュートラル）に入っているか。空ぶかし（rev）を押している間と、離してから回転がアイドリング近くまで
+   * 落ちるまで（その間にアクセルを踏んだら D に戻る）。N の間は車に力を伝えず、回転だけが上下する
+   */
+  neutral = false
   private lastKmh = 0
   private accel = 0
   /** 変速の狙う回転数を決める踏み込みの度合い（0〜1。踏むと速く上がり、緩めるとゆっくり下がる） */
@@ -130,11 +179,23 @@ export class Gearbox {
   /**
    * speed = 速さ（m/s。バックは負）、throttle = アクセル（0〜1）。回転数と段を進める
    */
-  update(dt: number, speed: number, throttle: number): void {
+  update(dt: number, speed: number, throttle: number, rev = false): void {
     const s = this.spec
     const kmh = Math.abs(speed) * 3.6
     const g = s.gears
     const pedal = Math.max(0, Math.min(1, throttle))
+    // 空ぶかし: N に入れて回転だけ上げる。押している間は上限まで一気に吹け上がり（上限ではレブリミッター）、
+    // 離すとエンジンの摩擦でアイドリングまで落ちる
+    if (rev) this.neutral = true
+    else if (this.neutral && (pedal > 0.05 || this.rpm < s.idle * 1.2)) this.neutral = false
+    if (this.neutral) {
+      if (rev) this.rpm = Math.min(s.redline, this.rpm + s.redline * 1.5 * dt)
+      else this.rpm = Math.max(s.idle, this.rpm - ((this.rpm - s.idle) * 2.2 + 300) * dt)
+      this.load = rev ? 1 : 0
+      this.lastKmh = kmh
+      this.sinceShift += dt
+      return
+    }
     // 加速の度合い（m/s²。なめらかにする）
     const a = dt > 0 ? (kmh - this.lastKmh) / 3.6 / dt : 0
     this.lastKmh = kmh
@@ -192,24 +253,15 @@ export class Gearbox {
       this.sinceShift = 0
     }
     this.sinceShift += dt
-    // 踏み込みが小さく加速していない（巡航・惰性）ほど巡航扱い。踏んで加速している間は普通の回転数
-    const top = speed >= -0.3 && gear === g.length
-    const want = kmh > 15 ? Math.max(0, Math.min(1, 1 - (this.demand - 0.15) / 0.35)) : 0
-    this.cruise += (want - this.cruise) * Math.min(1, dt * 1.5)
-    this.load = Math.max(0, Math.min(1, throttle)) * (1 - 0.8 * this.cruise)
-    // その段の回転数（速さに比例。上限の速さで redline）
+    // 音は回転数（＝段と速さ）と踏み込みだけで決める（巡航だからといって音や回転数を作り替えない）
+    this.load = Math.max(0, Math.min(1, throttle))
+    // その段の回転数（速さに比例。上限の速さで redline）。最高速でもそのまま（勝手に回転数を落とさない）
     let target = (s.redline * kmh) / g[gear - 1]
     // 発進時: トルクコンバーターの滑りで、踏むと回転が先に上がる（1速の低い速さだけ）
     if (gear === 1) {
       const stall = s.idle + (s.redline * 0.42 - s.idle) * throttle
       const blend = Math.max(0, 1 - kmh / (g[0] * 0.7))
       target = Math.max(target, stall * blend + target * (1 - blend))
-    }
-    // 最終段の巡航: 2000回転くらいの静かな回転（ロックアップ・オーバードライブのつもり。速いほど少し高い）。
-    // 最終段以外は段を上げて回転を下げるのが本筋なので、この上書きは最終段だけ
-    if (top && this.cruise > 0) {
-      const cruiseRpm = (s.cruise ?? 2000) * (0.9 + 0.2 * Math.min(1, kmh / g[g.length - 1]))
-      target = target * (1 - this.cruise) + Math.min(target, cruiseRpm) * this.cruise
     }
     target = Math.min(s.redline, Math.max(s.idle, target))
     // 回転数は少し遅れて付いていく（変速で落ちるときは速く、踏んで上がるときは踏み込みに応じて）

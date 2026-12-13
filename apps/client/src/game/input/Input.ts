@@ -2,7 +2,7 @@
  * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
  *
  * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
- *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、F パッシング（押している間）、Q/E ウィンカー左/右、X ハザード、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、Y 配達を法定遵守で受注、U 配達をタイムアタックで受注、N 配達を拒否（いずれも依頼提示中のみ）、/ 全プレイヤー向けチャットの入力を開く（Enter 送信・Esc キャンセル。入力中は運転入力を通さない）、マウスのドラッグで視点を回す
+ *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、F パッシング（押している間）、Q/E ウィンカー左/右、X ハザード、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、Y 配達を法定遵守で受注、U 配達をタイムアタックで受注、N 配達を拒否（いずれも依頼提示中のみ）、V 空ぶかし（押している間。ギアを N に入れて回転だけ上げる）、/ 全プレイヤー向けチャットの入力を開く（Enter 送信・Esc キャンセル。入力中は運転入力を通さない）、マウスのドラッグで視点を回す
  * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、X パッシング、LB/RB ウィンカー左/右、Y 道路に戻る
  */
 import { chat } from '../chat.ts'
@@ -23,6 +23,8 @@ export interface InputState {
   analog: boolean
   /** ブレーキで後退しない（自動運転用。手動入力では未設定） */
   noReverse?: boolean
+  /** 空ぶかし（押している間。ギアを N に入れて、車は進めずにエンジンの回転だけ上げる） */
+  rev?: boolean
 }
 
 /** 画面のタッチボタン（Vue のコンポーネントが書き込む） */
@@ -31,6 +33,7 @@ export const touchInput = {
   right: false,
   accel: false,
   brake: false,
+  rev: false,
 }
 
 export class Input {
@@ -106,6 +109,7 @@ export class Input {
     s.handbrake = k.has('Space')
     s.horn = k.has('KeyH')
     s.flash = k.has('KeyF')
+    s.rev = k.has('KeyV') || touchInput.rev
     s.analog = false
     // チャット入力中は運転入力を通さない（タッチ・ゲームパッドも含む）
     if (chat.open) return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
