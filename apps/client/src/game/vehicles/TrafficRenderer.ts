@@ -37,7 +37,24 @@ import {
 import { createAtlasPlateMaterial, plateIndexFor } from './plateAtlas.ts'
 import type { Obstacle } from './PlayerCar.ts'
 
-const CAPACITY = 2500
+/**
+ * 車種ごとのインスタンス容量の合計の目安。
+ * 以前は全23車種に一律2500台分（ホイールは各1万輪分）を確保していて、
+ * インスタンス行列・色だけで約66MBを読み込みの仕上げ段階で一気に確保していた。
+ * iPhone 11 ではこのピークでタブが落ちたため、出現比率（weight）で配分し、
+ * 合計でも数MBに収める。表示半径（最大でも1.5km）内の台数は通常これより
+ * ずっと少なく、あふれた分は描画を省くだけでシミュレーションには影響しない。
+ */
+const TOTAL_CAPACITY = 3200
+/** 自転車は台数が多い（既定7500台）ので車とは別に確保する */
+const BICYCLE_CAPACITY = 400
+/** 車種ごとの容量（weight 比で配分し、最低でもこれだけ確保する） */
+function capacityFor(type: number): number {
+  const t = VEHICLE_TYPES[type]
+  if (isBicycleType(type)) return BICYCLE_CAPACITY
+  const totalWeight = VEHICLE_TYPES.reduce((a, v) => a + v.weight, 0)
+  return Math.max(80, Math.round((TOTAL_CAPACITY * t.weight) / totalWeight))
+}
 /** ナンバーを付ける距離（これより遠いと読めないので省く） */
 const PLATE_DISTANCE = 70
 const PLATE_CAPACITY = 600
@@ -47,6 +64,8 @@ const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new
 
 interface TypeMeshes {
   geo: CarGeometry
+  /** この車種のインスタンス容量 */
+  capacity: number
   body: THREE.InstancedMesh
   wheels: THREE.InstancedMesh
   /** 後輪（リアドラムの車種は奥の面がドラム） */
@@ -122,7 +141,7 @@ export class TrafficRenderer {
   readonly obstacles: Obstacle[] = []
   visibleCount = 0
   /** ミニマップ用の位置（x, z の並び。visibleCount 台分） */
-  readonly positions = new Float32Array(CAPACITY * 2 * 5)
+  readonly positions = new Float32Array((TOTAL_CAPACITY + BICYCLE_CAPACITY * 2) * 2)
   private meshes: TypeMeshes[] = []
   private lightsMat: THREE.MeshBasicMaterial
   private glassMat: THREE.MeshStandardMaterial
@@ -190,23 +209,26 @@ export class TrafficRenderer {
     const plateRot = (y: number) => new THREE.Matrix4().makeRotationY(y)
     VEHICLE_TYPES.forEach((_, i) => {
       const geo = buildCar(i)
+      const capacity = capacityFor(i)
+      // 前輪・後輪はそれぞれ全輪の半分だけ使う（容量も半分でよい）
+      const wheelCapacity = capacity * Math.max(1, Math.ceil(geo.wheelCenters.length / 2))
       // ボディの形は共有のまま、インスタンスごとのキャリパーの色を足した入れ物を作る（ほかの車と形のデータは同じ）
       const bodyGeo = new THREE.BufferGeometry()
       for (const [k, a] of Object.entries(geo.body.attributes)) bodyGeo.setAttribute(k, a)
       if (geo.body.index) bodyGeo.setIndex(geo.body.index)
-      const caliper = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 3), 3)
+      const caliper = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
       caliper.setUsage(THREE.DynamicDrawUsage)
       bodyGeo.setAttribute('instanceCaliper', caliper)
-      const body = new THREE.InstancedMesh(bodyGeo, bodyMat, CAPACITY)
-      const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, CAPACITY * geo.wheelCenters.length)
-      const rearWheels = new THREE.InstancedMesh(geo.rearWheel, wheelMat, CAPACITY * geo.wheelCenters.length)
-      const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, CAPACITY)
-      const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, CAPACITY)
-      const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, CAPACITY)
-      const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, CAPACITY)
-      const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, CAPACITY)
-      const indicatorsL = new THREE.InstancedMesh(geo.indicatorsL, this.lightsMat, CAPACITY)
-      const indicatorsR = new THREE.InstancedMesh(geo.indicatorsR, this.lightsMat, CAPACITY)
+      const body = new THREE.InstancedMesh(bodyGeo, bodyMat, capacity)
+      const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, wheelCapacity)
+      const rearWheels = new THREE.InstancedMesh(geo.rearWheel, wheelMat, wheelCapacity)
+      const glass = new THREE.InstancedMesh(geo.glass, this.glassMat, capacity)
+      const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, capacity)
+      const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, capacity)
+      const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, capacity)
+      const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, capacity)
+      const indicatorsL = new THREE.InstancedMesh(geo.indicatorsL, this.lightsMat, capacity)
+      const indicatorsR = new THREE.InstancedMesh(geo.indicatorsR, this.lightsMat, capacity)
       for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog, indicatorsL, indicatorsR]) {
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
@@ -228,6 +250,7 @@ export class TrafficRenderer {
       this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR)
       this.meshes.push({
         geo,
+        capacity,
         body,
         wheels,
         rearWheels,
@@ -531,7 +554,7 @@ export class TrafficRenderer {
 
       const type = snap.type[i]
       const tm = this.meshes[type]
-      if (!tm || tm.count >= CAPACITY) continue
+      if (!tm || tm.count >= tm.capacity) continue
       const yaw = Math.atan2(-smp.dz, smp.dx)
       const vt = VEHICLE_TYPES[type]
       let lean = 0
@@ -693,8 +716,8 @@ export class TrafficRenderer {
           if (im.boundingSphere) im.boundingSphere.radius = radius
         }
       }
-      // バッファは車種ごとに2500台分（ホイールは10000輪分）確保してある。
-      // needsUpdate だけだと毎フレーム全量（全車種で約66MB）がGPUへ送られて
+      // バッファは車種ごとの容量分確保してある。
+      // needsUpdate だけだと毎フレーム全量がGPUへ送られて
       // スマホでは描画時間が支配的になるため、実際に詰めた分だけ部分更新する
       const upload = (attr: THREE.BufferAttribute, count: number) => {
         if (count <= 0) return

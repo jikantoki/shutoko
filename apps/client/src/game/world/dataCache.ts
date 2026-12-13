@@ -16,3 +16,16 @@ export function loadJsonCached<T>(url: string): Promise<T | null> {
   }
   return p as Promise<T | null>
 }
+
+/**
+ * 解析済みJSONをキャッシュから外す。店・施設・看板などの遅延読み込みが
+ * 一通り終わったら呼ぶ（ジオメトリ化済みのデータを持ち続けないため。
+ * 再び必要になれば取得し直す）。
+ */
+export function releaseJsonCache(urls?: string[]): void {
+  if (!urls) {
+    cache.clear()
+    return
+  }
+  for (const u of urls) cache.delete(u)
+}

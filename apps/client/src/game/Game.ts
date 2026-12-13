@@ -139,6 +139,8 @@ import { Minimap } from './ui/Minimap.ts'
 import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
+import { releaseJsonCache } from './world/dataCache.ts'
+import { isIPhone } from '../platform.ts'
 
 const DATA = `${import.meta.env.BASE_URL}data`
 
@@ -473,6 +475,10 @@ export class Game {
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
+  /** 省メモリ起動（iPhone、または前回読み込みが途中で落ちた場合）。画質を「低」に固定して始める */
+  private memorySaver = false
+  /** 初回表示に必須でない読み込み（店・施設・看板等）。表示開始後に1つずつ実行する */
+  private deferredTasks: (() => Promise<void>)[] = []
 
   constructor(private container: HTMLElement) {}
 
@@ -480,6 +486,16 @@ export class Game {
   private setLoading(stage: LoadingStage, ratio: number, label?: string): void {
     if (label) hud.loading = label
     hud.loadingProgress = monotonicProgress(hud.loadingProgress, stageProgress(stage, ratio))
+    // どこまで読めたかを残す。タブがメモリ不足で落ちたら次回これを見て
+    // 省メモリ（低画質）で起動し直す。正常に走り始めたら消す
+    try {
+      localStorage.setItem(
+        'shutoko.loadingCheckpoint',
+        JSON.stringify({ stage, percent: Math.round(hud.loadingProgress * 100), label: hud.loading }),
+      )
+    } catch {
+      // 保存できなくても読み込みは続ける
+    }
   }
 
   /** 同期処理の合間に描画を挟み、プログレスバーが止まって見えないようにする */
@@ -499,8 +515,29 @@ export class Game {
 
   async start(): Promise<void> {
     hud.loadingProgress = 0
+    hud.loadingDetail = ''
+    // 前回の読み込みが途中で終わっていたら（メモリ不足でタブが落ちた等）、
+    // 今回は省メモリで起動する。iPhone はタブのメモリ上限が厳しいため
+    // 最初から省メモリにする（97%「仕上げ中」で落ちる報告への対策。
+    // 設定の画質自体は変えず、プレイ中の設定変更では上げられる）
+    let prevCheckpoint = ''
+    try {
+      const raw = localStorage.getItem('shutoko.loadingCheckpoint')
+      if (raw) {
+        const cp = JSON.parse(raw) as { percent?: number; label?: string }
+        prevCheckpoint = `${cp.percent ?? '?'}%「${cp.label ?? ''}」`
+      }
+    } catch {
+      // 読めなければ通常起動
+    }
+    this.memorySaver = isIPhone() || prevCheckpoint !== ''
     this.setLoading('prepare', 0, '準備中…')
-    this.quality = resolveQuality(settings.quality, settings.customQuality)
+    this.quality = this.memorySaver ? { ...QUALITY.low } : resolveQuality(settings.quality, settings.customQuality)
+    if (this.memorySaver) {
+      hud.loadingDetail = prevCheckpoint
+        ? `前回は読み込み${prevCheckpoint}で終了したため、省メモリ（低画質）で起動しています`
+        : 'iPhone 向けに省メモリ（低画質）で起動しています。画質は設定で上げられます'
+    }
     this.renderer = new THREE.WebGLRenderer({
       antialias: this.quality.antialias,
       powerPreference: 'high-performance',
@@ -594,78 +631,81 @@ export class Game {
     this.scene.add(this.pickupBeacon.group)
     this.scene.add(this.dropoffBeacon.group)
     ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`)
-    // 店・施設・看板・駐車場は初回表示に必須ではないので、アイドル時に読み始める
-    // （道路・地形・建物の読み込みと帯域を取り合わない。都区内全域化でも初回を軽く保つ）
-    const deferLoad = (fn: () => void) => {
-      const ric = (window as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback
-      if (ric) ric(fn, { timeout: 3000 })
-      else setTimeout(fn, 500)
-    }
-    deferLoad(() => {
-    // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB。初回通知に間に合うよう先読み）
-    preloadAddress(`${DATA}/extras/address.json`)
-    void Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain).then((shops) => {
-      if (shops) {
-        this.shops = shops
-        this.scene.add(shops.group)
-      }
-    })
-    // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
-    void Parking.load(`${DATA}/parking/parking.json`, this.net, this.terrain).then((parking) => {
-      if (parking) {
-        this.parking = parking
-        this.scene.add(parking.group)
-      }
-    })
-    // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
-    void Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain).then((facilities) => {
-      if (facilities) {
-        this.facilities = facilities
-        this.scene.add(facilities.group)
-      }
-    })
-    // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
-    void Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false).then((auto) => {
-      if (auto) {
-        this.autoFacilities = auto
-        this.scene.add(auto.group)
-      }
-    })
-    // バス停のポール＋名前入り看板（extras のバス停4,659件。データがなければ何も出ない）
-    // 小物 POI のバス停（名前なしの緑の箱）と二重にならないよう、こちらが読めたら
-    // PoiProps 側のバス停 k=19 は出さない。読めなかった場合だけ従来表示に残す
-    void BusStops.load(
-      [`${DATA}/extras/bus-01.json`, `${DATA}/extras/bus-02.json`],
-      this.net,
-      this.terrain,
-    ).then((bus) => {
-      if (bus) {
-        this.busStops = bus
-        this.scene.add(bus.group)
-      }
-      // OSM の小物 POI（ポスト・ベンチ・自販機などの実位置。データがなければ何も出ない）
-      void PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain, bus ? [19] : []).then((poi) => {
-        if (poi) {
+    // 店・施設・看板・駐車場は初回表示に必須ではないので、プレイ画面が出た後に
+    // 1つずつ読み込む。以前はアイドル時に全部同時に読み始めていて、仕上げ・
+    // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
+    // 読み込み97%付近のメモリピークの一因になっていた
+    this.deferredTasks = [
+      async () => {
+        // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB）
+        preloadAddress(`${DATA}/extras/address.json`)
+      },
+      async () => {
+        const shops = await Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain)
+        if (shops && !this.disposed) {
+          this.shops = shops
+          this.scene.add(shops.group)
+        }
+      },
+      async () => {
+        // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
+        const parking = await Parking.load(`${DATA}/parking/parking.json`, this.net, this.terrain)
+        if (parking && !this.disposed) {
+          this.parking = parking
+          this.scene.add(parking.group)
+        }
+      },
+      async () => {
+        // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
+        const facilities = await Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain)
+        if (facilities && !this.disposed) {
+          this.facilities = facilities
+          this.scene.add(facilities.group)
+        }
+      },
+      async () => {
+        // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
+        const auto = await Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false)
+        if (auto && !this.disposed) {
+          this.autoFacilities = auto
+          this.scene.add(auto.group)
+        }
+      },
+      async () => {
+        // バス停のポール＋名前入り看板。小物 POI のバス停（名前なしの緑の箱）と
+        // 二重にならないよう、こちらが読めたら PoiProps 側のバス停 k=19 は出さない
+        const bus = await BusStops.load(
+          [`${DATA}/extras/bus-01.json`, `${DATA}/extras/bus-02.json`],
+          this.net,
+          this.terrain,
+        )
+        if (bus && !this.disposed) {
+          this.busStops = bus
+          this.scene.add(bus.group)
+        }
+        const poi = await PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain, bus ? [19] : [])
+        if (poi && !this.disposed) {
           this.poiProps = poi
           this.scene.add(poi.group)
         }
-      })
-    })
-    // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
-    void LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain).then((large) => {
-      if (large) {
-        this.largeFacilities = large
-        this.scene.add(large.group)
-      }
-    })
-    // 名前付き建物の看板（読み込みを待たずに始める）
-    void BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain).then((signs) => {
-      if (signs) {
-        this.buildingSigns = signs
-        this.scene.add(signs.group)
-      }
-    })
-    })
+      },
+      async () => {
+        // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
+        const large = await LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain)
+        if (large && !this.disposed) {
+          this.largeFacilities = large
+          this.scene.add(large.group)
+        }
+      },
+      async () => {
+        // 名前付き建物の看板
+        const signs = await BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain)
+        if (signs && !this.disposed) {
+          this.buildingSigns = signs
+          this.scene.add(signs.group)
+        }
+      },
+    ]
     this.setLoading('environment', 1)
     this.setLoading('roads', 0, '道路を組み立て中…')
     await this.yieldToPaint()
@@ -834,9 +874,40 @@ export class Game {
     hud.loadingProgress = 1
     await this.yieldToPaint()
     hud.loading = ''
+    hud.loadingDetail = ''
     // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
     ;(globalThis as { __game?: Game }).__game = this
     this.loop()
+    // 初回描画が落ち着いてから、必須でない読み込みを1つずつ進める。
+    // 数秒走れたら読み込み完了としてチェックポイントを消す
+    setTimeout(() => {
+      try {
+        localStorage.removeItem('shutoko.loadingCheckpoint')
+      } catch {
+        // 消せなくても次回省メモリになるだけ
+      }
+    }, 5000)
+    void this.runDeferredTasks()
+  }
+
+  /** 必須でない読み込みを、表示開始後に1つずつ（間隔を空けて）実行する */
+  private async runDeferredTasks(): Promise<void> {
+    // 初回描画（シェーダーコンパイル・テクスチャ転送）のピークと重ねない
+    await new Promise((r) => setTimeout(r, 1500))
+    for (const task of this.deferredTasks) {
+      if (this.disposed) return
+      try {
+        await task()
+      } catch (e) {
+        console.warn('[読み込み] 遅延読み込みに失敗しました（表示なしで続けます）', e)
+      }
+      // 次の取得・解析の前に描画とGCの機会を挟む
+      await this.yieldToPaint()
+      await new Promise((r) => setTimeout(r, 120))
+    }
+    this.deferredTasks = []
+    // ジオメトリ化が済んだ解析済みJSONは持ち続けない
+    releaseJsonCache()
   }
 
   /**

@@ -34,7 +34,7 @@ import {
 } from './quality.ts'
 import type { BenchResult } from './benchmark.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
-import { isNativeApp } from '../platform.ts'
+import { isNativeApp, isTouchDevice } from '../platform.ts'
 import {
   generateLicenseNumber,
   isDateString,
@@ -83,6 +83,8 @@ export const hud = reactive({
   loading: '準備中…',
   /** 初回読み込みの進捗（0〜1）。-1 のときはバーを出さない（エラー表示など） */
   loadingProgress: 0,
+  /** 読み込み中の補足（省メモリで起動している理由・失敗理由など）。空なら出さない */
+  loadingDetail: '',
   speedKmh: 0,
   gear: 'D',
   /** エンジンの回転数（rpm） */
@@ -240,6 +242,8 @@ export interface Settings {
    * 動的解像度はこの上限の範囲内でさらに下げる。既定1（従来どおり）
    */
   renderScale: RenderScale
+  /** スマホ・タブレットでプレイ開始時にフルスクリーン＋横向き固定を試みる（既定オン） */
+  fullscreenOnPlay: boolean
   /** 例: ws://192.168.1.10:8787 。空ならオフライン（1人用） */
   serverUrl: string
   /** オフライン時の MOB 台数 */
@@ -364,9 +368,12 @@ function load(): Settings {
   const today = toDateString(new Date())
   const initialPlate = randomPlate()
   const base: Settings = {
-    quality: 'mid',
-    customQuality: { ...QUALITY.mid },
+    // スマホ・タブレットはメモリと描画負荷の都合で「低」から始める
+    // （iPhone 11 では「中」の読み込みピークでタブが落ちた。ベンチマークや手動で上げられる）
+    quality: isTouchDevice() ? 'low' : 'mid',
+    customQuality: { ...(isTouchDevice() ? QUALITY.low : QUALITY.mid) },
     renderScale: 1,
+    fullscreenOnPlay: true,
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
     playerName: initialPlayerName(initialPlate.number),
@@ -453,6 +460,7 @@ function load(): Settings {
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
         customQuality: sanitizeQuality(saved.customQuality, QUALITY.mid),
         renderScale: sanitizeRenderScale(saved.renderScale),
+        fullscreenOnPlay: saved.fullscreenOnPlay !== false,
         benchmarkResult: sanitizeBenchmarkResult(saved.benchmarkResult),
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,
         hornCount: [1, 2, 3].includes(saved.hornCount) ? saved.hornCount : base.hornCount,

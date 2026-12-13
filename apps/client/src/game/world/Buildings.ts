@@ -60,7 +60,6 @@ export class Buildings {
   private loaded = new Map<string, LoadedTile>()
   /** 形状づくりを待っているタイル（いつ頼んだか） */
   private pending = new Map<string, number>()
-  private buffers = new Map<string, ArrayBuffer>()
   private worker: Worker | null = null
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
   private propGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
@@ -136,10 +135,11 @@ export class Buildings {
     this.problem = 'Worker が使えないため簡易モード'
     this.worker?.terminate()
     this.worker = null
-    // 待っていたタイルは、メインの処理で作り直す
+    // 待っていたタイルは取り直してメインの処理で作り直す
+    // （失敗に備えたコピーを保持するとタイル分メモリが倍になるため保持しない）
     for (const key of [...this.pending.keys()]) {
-      const buf = this.buffers.get(key)
-      if (buf) this.buildOnMain(key, buf)
+      this.pending.delete(key)
+      void this.load(key)
     }
   }
 
@@ -176,7 +176,7 @@ export class Buildings {
     // Worker から返事がないまま時間が過ぎたら、Worker は使えないとみなす
     if (this.worker) {
       for (const t of this.pending.values()) {
-        if (now - t > WORKER_TIMEOUT && this.buffers.size > 0) {
+        if (now - t > WORKER_TIMEOUT) {
           this.disableWorker(`Worker から ${WORKER_TIMEOUT / 1000} 秒間返事がありません`)
           break
         }
@@ -250,8 +250,6 @@ export class Buildings {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const buffer = await res.arrayBuffer()
       if (this.worker) {
-        // Worker が失敗したときに作り直せるよう、コピーを残しておく
-        this.buffers.set(key, buffer.slice(0))
         this.pending.set(key, performance.now())
         this.worker.postMessage({ key, buffer }, [buffer])
       } else {
@@ -278,7 +276,6 @@ export class Buildings {
 
   private onBuilt(r: BuildingResult): void {
     this.pending.delete(r.key)
-    this.buffers.delete(r.key)
     if (this.loaded.has(r.key)) return
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(r.position, 3))

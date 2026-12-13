@@ -104,6 +104,7 @@ export async function fetchJsonWithProgress<T>(
     buf.set(chunk, offset)
     offset += chunk.byteLength
   }
+  chunks.length = 0 // 解析の前に受信分を解放し、ピークを下げる
   onParsing?.()
   const text = new TextDecoder().decode(buf)
   return { ok: true, status: res.status, data: JSON.parse(text) as T }
@@ -156,5 +157,6 @@ async function fetchBytesWithProgress(
   const buf = new Uint8Array(received)
   let offset = 0
   for (const chunk of chunks) { buf.set(chunk, offset); offset += chunk.byteLength }
+  chunks.length = 0 // デコードの前に受信分を解放し、ピークを下げる
   return { ok: true, status: res.status, data: buf.buffer }
 }

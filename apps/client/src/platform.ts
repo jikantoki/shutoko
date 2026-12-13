@@ -22,3 +22,24 @@ export function isNativeApp(): boolean {
 export function isStandalonePwa(): boolean {
   return matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true
 }
+
+/** 主な入力がタッチの端末か（タッチ対応のノートPCは除く） */
+export function isTouchDevice(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    !isElectron() &&
+    (matchMedia('(pointer: coarse)').matches ||
+      (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches))
+  )
+}
+
+/** iPhone / iPod か（iPad は要素フルスクリーン対応・メモリも多いので分ける） */
+export function isIPhone(): boolean {
+  return /iPhone|iPod/.test(navigator.userAgent)
+}
+
+/** iOS / iPadOS の Safari 系か（iPad は Macintosh を名乗るのでタッチ点数で見る） */
+export function isIOS(): boolean {
+  return isIPhone() || /iPad/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}

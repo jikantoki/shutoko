@@ -10,9 +10,16 @@
  * - API が使えない環境（iOS Safari など）では、縦向きの間だけ
  *   「横向きにしてください」の案内を出して横向きを促す
  * - デスクトップ（マウス操作）と Electron では何もしない
+ * - 設定「スマホでフルスクリーン＋横向きで開く」がオフなら自動では切り替えない
+ *   （画面下のボタンからは手動で切り替えられる）
+ * - iPhone Safari は要素フルスクリーン非対応（iPad は対応）。その場合は
+ *   ホーム画面に追加して開く案内を出す（PWA は display: standalone で
+ *   アドレスバーのない表示になる）。プレイ画面自体は 100dvh＋セーフエリアで
+ *   アドレスバーに被らないようにしてある（PlayPage.vue）
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { isElectron } from '../platform.ts'
+import { isElectron, isIPhone, isStandalonePwa } from '../platform.ts'
+import { settings } from '../game/state.ts'
 
 /** 主な入力がタッチの端末か（タッチ対応のノートPCは除く） */
 const isTouch =
@@ -22,6 +29,12 @@ const isTouch =
     (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches))
 
 const portrait = ref(false)
+/** フルスクリーン（または PWA のスタンドアロン）表示か */
+const fullscreen = ref(false)
+/** 案内バナーを閉じたか（このプレイ中だけ） */
+const bannerDismissed = ref(false)
+/** 要素フルスクリーンに対応しているか（iPhone Safari は非対応） */
+const canFullscreen = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen
 let portraitQuery: MediaQueryList | null = null
 let busy = false
 /** 自分でフルスクリーンに入ったか（画面を離れるときに戻すため） */
@@ -29,6 +42,13 @@ let enteredFullscreen = false
 
 function updatePortrait() {
   portrait.value = portraitQuery?.matches ?? false
+}
+
+function updateFullscreen() {
+  fullscreen.value =
+    document.fullscreenElement != null ||
+    matchMedia('(display-mode: fullscreen)').matches ||
+    isStandalonePwa()
 }
 
 /** フルスクリーン化と横向き固定を試みる（失敗しても案内表示に任せる） */
@@ -66,9 +86,17 @@ async function enforce() {
 }
 
 function onPointerDown(e: PointerEvent) {
+  // 設定でオフなら自動では切り替えない（バナーのボタンからは手動でできる）
+  if (!settings.fullscreenOnPlay) return
   // メニュー等のリンクを押したときは、離脱を邪魔しない
   if ((e.target as Element | null)?.closest?.('a')) return
   void enforce()
+}
+
+/** バナーのボタン: ユーザージェスチャの中でフルスクリーン化する */
+function onBannerTap() {
+  if (canFullscreen) void enforce()
+  else bannerDismissed.value = true
 }
 
 onMounted(() => {
@@ -77,14 +105,19 @@ onMounted(() => {
   updatePortrait()
   portraitQuery.addEventListener('change', updatePortrait)
   window.addEventListener('pointerdown', onPointerDown)
+  document.addEventListener('fullscreenchange', updateFullscreen)
+  updateFullscreen()
+  // 案内はしばらくしたら自動で引っ込める（タッチボタンの邪魔をしないため）
+  setTimeout(() => (bannerDismissed.value = true), 15000)
   // インストール済み PWA など、操作なしでも固定できる環境では先に試しておく
-  void enforce()
+  if (settings.fullscreenOnPlay) void enforce()
 })
 
 onBeforeUnmount(() => {
   if (!isTouch) return
   portraitQuery?.removeEventListener('change', updatePortrait)
   window.removeEventListener('pointerdown', onPointerDown)
+  document.removeEventListener('fullscreenchange', updateFullscreen)
   try {
     const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void }
     orientation?.unlock?.()
@@ -98,6 +131,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- フルスクリーンでない間だけ出す案内。タップがユーザージェスチャになるので
+       その場でフルスクリーン化できる（読み込み中でも押せる） -->
+  <div v-if="isTouch && !portrait && !fullscreen && !bannerDismissed" class="fs-banner">
+    <button v-if="canFullscreen" class="fs-btn" @click="onBannerTap">
+      タップしてフルスクリーン（横向き）で開く
+    </button>
+    <template v-else>
+      <span class="fs-note">
+        {{ isIPhone() ? 'iPhone では、共有ボタンから「ホーム画面に追加」して開くとアドレスバーのないフルスクリーン表示になります' : 'ホーム画面に追加して開くとフルスクリーン表示になります' }}
+      </span>
+      <button class="fs-close" aria-label="案内を閉じる" @click="bannerDismissed = true">×</button>
+    </template>
+    <button v-if="canFullscreen" class="fs-close" aria-label="案内を閉じる" @click="bannerDismissed = true">×</button>
+  </div>
   <div v-if="isTouch && portrait" class="rotate-gate" role="alert" aria-live="polite">
     <div class="rotate-inner">
       <svg class="rotate-icon" viewBox="0 0 64 64" aria-hidden="true">
@@ -112,6 +159,46 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.fs-banner {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(10px, env(safe-area-inset-bottom));
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(92vw, 560px);
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(5, 7, 15, 0.82);
+  color: #e8ecf4;
+  font-size: 13px;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+.fs-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 14px;
+  background: #2e9e5b;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fs-note { text-align: left; }
+.fs-close {
+  border: 0;
+  background: transparent;
+  color: #9aa4ba;
+  font-size: 18px;
+  line-height: 1;
+  padding: 4px 6px;
+  cursor: pointer;
+  flex: none;
+}
 .rotate-gate {
   position: fixed;
   inset: 0;

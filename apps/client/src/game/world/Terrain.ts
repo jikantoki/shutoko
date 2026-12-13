@@ -35,7 +35,10 @@ const TILE = 1000
 
 export class Terrain {
   readonly root = new THREE.Group()
-  private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+  /** タイルの定義（中心とグリッド範囲）。メッシュは近づいた分だけ作る */
+  private tileDefs: { cx: number; cz: number; ix0: number; iz0: number; ix1: number; iz1: number }[] = []
+  private built = new Map<number, THREE.Mesh>()
+  private material: THREE.MeshStandardMaterial | null = null
   /** 地面の標高（m） */
   private ground: Float32Array
   /** 地形メッシュ用の標高（水域の中は水底） */
@@ -49,7 +52,7 @@ export class Terrain {
   ) {
     this.surface = surface
     this.ground = ground
-    this.buildMesh()
+    this.prepareTiles()
   }
 
   static async load(baseUrl: string): Promise<Terrain | null> {
@@ -131,13 +134,43 @@ export class Terrain {
     }
   }
 
-  /** 近くのタイルだけ表示する */
+  /**
+   * 近くのタイルだけメッシュを作って表示し、遠いものは捨てる。
+   * 以前は全域分のメッシュを読み込み時に全部作っていた（現行範囲で約40MB、
+   * 都区内全域では約165MBの頂点データ）ため、iPhone のタブメモリ上限に
+   * 触れる主因の一つだった。標高グリッド自体（sample 用）は保持する。
+   */
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71
-    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+    // 破棄にはヒステリシスを持たせ、境界で作り直しを繰り返さない
+    const dropR = r + TILE
+    let budget = 4 // 1回の update で作る上限（初回は足元から近い順）
+    const want: { i: number; d: number }[] = []
+    for (let i = 0; i < this.tileDefs.length; i++) {
+      const t = this.tileDefs[i]
+      const d = Math.hypot(t.cx - x, t.cz - z)
+      const mesh = this.built.get(i)
+      if (mesh) {
+        if (d >= dropR) {
+          this.root.remove(mesh)
+          mesh.geometry.dispose()
+          this.built.delete(i)
+        } else {
+          mesh.visible = d < r
+        }
+      } else if (d < r) {
+        want.push({ i, d })
+      }
+    }
+    want.sort((a, b) => a.d - b.d)
+    for (const { i } of want) {
+      if (budget-- <= 0) break
+      this.buildTile(i)
+    }
   }
 
-  private buildMesh(): void {
+  /** タイル定義と共有マテリアルだけ用意する（メッシュは update で作る） */
+  private prepareTiles(): void {
     const { originX, originZ, spacing, cols, rows } = this.meta
     const material = new THREE.MeshStandardMaterial({
       map: groundTexture(),
@@ -148,6 +181,7 @@ export class Terrain {
       stencilRef: 1,
       stencilFunc: THREE.NotEqualStencilFunc,
     })
+    this.material = material
     const cellsPerTile = Math.round(TILE / spacing)
     for (let tz = 0; tz * cellsPerTile < rows - 1; tz++) {
       for (let tx = 0; tx * cellsPerTile < cols - 1; tx++) {
@@ -155,53 +189,59 @@ export class Terrain {
         const iz0 = tz * cellsPerTile
         const ix1 = Math.min(ix0 + cellsPerTile, cols - 1)
         const iz1 = Math.min(iz0 + cellsPerTile, rows - 1)
-        const w = ix1 - ix0 + 1
-        const h = iz1 - iz0 + 1
-        const pos = new Float32Array(w * h * 3)
-        const uv = new Float32Array(w * h * 2)
-        for (let j = 0; j < h; j++) {
-          for (let i = 0; i < w; i++) {
-            const gx = ix0 + i
-            const gz = iz0 + j
-            const x = originX + gx * spacing
-            const z = originZ + gz * spacing
-            const v = j * w + i
-            pos[v * 3] = x
-            pos[v * 3 + 1] = this.surface[gz * cols + gx] - 0.02
-            pos[v * 3 + 2] = z
-            uv[v * 2] = x / 6
-            uv[v * 2 + 1] = z / 6
-          }
-        }
-        const idx: number[] = []
-        for (let j = 0; j < h - 1; j++) {
-          for (let i = 0; i < w - 1; i++) {
-            const a = j * w + i
-            const b = a + 1
-            const c = a + w
-            const d = c + 1
-            idx.push(a, c, b, b, c, d)
-          }
-        }
-        const geo = new THREE.BufferGeometry()
-        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-        geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
-        geo.setIndex(idx)
-        geo.computeVertexNormals()
-        geo.computeBoundingSphere()
-        const mesh = new THREE.Mesh(geo, material)
-        mesh.renderOrder = -5
-        mesh.receiveShadow = true
-        const group = new THREE.Group()
-        group.add(mesh)
-        this.root.add(group)
-        this.tiles.push({
+        this.tileDefs.push({
           cx: originX + ((ix0 + ix1) / 2) * spacing,
           cz: originZ + ((iz0 + iz1) / 2) * spacing,
-          group,
+          ix0, iz0, ix1, iz1,
         })
       }
     }
+  }
+
+  private buildTile(i: number): void {
+    const { originX, originZ, spacing, cols } = this.meta
+    const { ix0, iz0, ix1, iz1 } = this.tileDefs[i]
+    const w = ix1 - ix0 + 1
+    const h = iz1 - iz0 + 1
+    const pos = new Float32Array(w * h * 3)
+    const uv = new Float32Array(w * h * 2)
+    for (let j = 0; j < h; j++) {
+      for (let k = 0; k < w; k++) {
+        const gx = ix0 + k
+        const gz = iz0 + j
+        const x = originX + gx * spacing
+        const z = originZ + gz * spacing
+        const v = j * w + k
+        pos[v * 3] = x
+        pos[v * 3 + 1] = this.surface[gz * cols + gx] - 0.02
+        pos[v * 3 + 2] = z
+        uv[v * 2] = x / 6
+        uv[v * 2 + 1] = z / 6
+      }
+    }
+    const idx = new Uint32Array((w - 1) * (h - 1) * 6)
+    let n = 0
+    for (let j = 0; j < h - 1; j++) {
+      for (let k = 0; k < w - 1; k++) {
+        const a = j * w + k
+        const b = a + 1
+        const c = a + w
+        const d = c + 1
+        idx[n++] = a; idx[n++] = c; idx[n++] = b
+        idx[n++] = b; idx[n++] = c; idx[n++] = d
+      }
+    }
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    geo.setIndex(new THREE.BufferAttribute(idx, 1))
+    geo.computeVertexNormals()
+    geo.computeBoundingSphere()
+    const mesh = new THREE.Mesh(geo, this.material!)
+    mesh.renderOrder = -5
+    mesh.receiveShadow = true
+    this.root.add(mesh)
+    this.built.set(i, mesh)
   }
 }
 

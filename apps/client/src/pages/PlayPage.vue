@@ -21,6 +21,20 @@ const route = useRoute()
 
 const view = ref<HTMLDivElement>()
 const panel = ref<'none' | 'plate' | 'settings'>('none')
+const loadFailed = ref(false)
+
+/** 省メモリ（低画質）で読み直す。チェックポイントを残すと次回起動が省メモリになる */
+function reloadLowQuality() {
+  try {
+    localStorage.setItem(
+      'shutoko.loadingCheckpoint',
+      JSON.stringify({ stage: 'manual', percent: Math.round(Math.max(0, hud.loadingProgress) * 100), label: '手動で省メモリ再読み込み' }),
+    )
+  } catch {
+    // 保存できなくても再読み込みはする
+  }
+  location.reload()
+}
 let game: Game | null = null
 
 onMounted(async () => {
@@ -31,7 +45,17 @@ onMounted(async () => {
   hud.loadingProgress = 0
   // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
   game = markRaw(new Game(view.value!))
-  await game.start()
+  try {
+    await game.start()
+  } catch (e) {
+    // 無反応・無表示で止めない。理由と、低画質で読み直す手段を出す
+    console.error('[読み込み] 失敗しました', e)
+    hud.loading = '読み込みに失敗しました'
+    hud.loadingProgress = -1
+    hud.loadingDetail = `理由: ${e instanceof Error ? e.message : String(e)}。下のボタンで省メモリ（低画質）で読み直せます`
+    loadFailed.value = true
+    return
+  }
   // 設定画面の「ベンチマークで自動設定」から来たら、読み込み完了後にそのまま開始する
   if (route.query.benchmark === '1' && ui.startBenchmark) {
     const err = ui.startBenchmark()
@@ -76,6 +100,10 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
           </div>
           <div class="loading-percent">{{ Math.round(hud.loadingProgress * 100) }}%</div>
         </template>
+        <div v-if="hud.loadingDetail" class="loading-detail">{{ hud.loadingDetail }}</div>
+        <button v-if="loadFailed" class="btn loading-retry" @click="reloadLowQuality">
+          省メモリ（低画質）で読み直す
+        </button>
       </div>
     </div>
     <HudPanel />
@@ -101,6 +129,8 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
 .play {
   position: fixed;
   inset: 0;
+  /* iPhone Safari のアドレスバーで高さが変わっても被らないよう dvh を使う */
+  height: 100dvh;
   user-select: none;
   -webkit-user-select: none;
   overflow: hidden;
@@ -138,6 +168,14 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   border-radius: 999px;
   background: linear-gradient(90deg, #2e9e5b, #7ee2a8);
   transition: width 0.15s ease-out;
+}
+.loading-detail {
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgba(232, 236, 244, 0.75);
+}
+.loading-retry {
+  justify-self: center;
 }
 .loading-percent {
   font-size: 15px;
