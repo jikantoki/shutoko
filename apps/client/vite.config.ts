@@ -84,6 +84,12 @@ export default defineConfig({
             handler: 'StaleWhileRevalidate',
             options: { cacheName: 'shutoko-data', expiration: { maxEntries: 2000 } },
           },
+          {
+            // 外部アセット（街路樹の GLB など）。一度読んだらオフラインでも使えるよう保存する
+            urlPattern: ({ url }) => url.pathname.startsWith('/assets/models/') || url.pathname.startsWith('/assets/textures/'),
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'shutoko-assets', expiration: { maxEntries: 200 } },
+          },
         ],
       },
     }),

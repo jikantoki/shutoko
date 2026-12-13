@@ -34,6 +34,49 @@ export function assetUrl(path: string): string {
 export interface ModelPart {
   geometry: THREE.BufferGeometry
   material: THREE.Material
+  /**
+   * 詳細度（LOD）の段。0 = 一番細かい。メッシュ名の末尾 `_LOD1` / `_LOD2` から決まる
+   * （名前に無ければ 0）。LOD を持つモデルは、置く側が距離で段を選ぶ（Props.ts の街路樹）
+   */
+  lod: number
+}
+
+/** メッシュ名から LOD の段を読む（末尾 _LOD<n>。無ければ 0） */
+function lodOf(name: string): number {
+  const m = /_LOD(\d+)$/.exec(name)
+  return m ? Number(m[1]) : 0
+}
+
+/** 部品の中で一番粗い LOD の段 */
+export function maxLodOf(parts: ModelPart[]): number {
+  return parts.reduce((a, p) => Math.max(a, p.lod), 0)
+}
+
+/**
+ * 葉（カード状の透過ポリゴン）用のマテリアル調整。
+ * 両面描画の裏側で法線が反転して樹冠がまだらに黒くなるのを防ぐため、
+ * 裏面でも法線を反転しない（法線は樹冠の外向きに焼いてある前提。
+ * tools/assets/build-tree-glb.mjs 参照）。環境光の映り込みも控えめにする。
+ */
+function tuneFoliageMaterial(mat: THREE.Material): void {
+  if (!(mat instanceof THREE.MeshStandardMaterial) || mat.userData.foliageTuned) return
+  mat.userData.foliageTuned = true
+  if (mat.alphaTest > 0) {
+    mat.envMapIntensity = 0.35
+    mat.side = THREE.DoubleSide
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_begin>',
+        THREE.ShaderChunk.normal_fragment_begin.replace(
+          'float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;',
+          'float faceDirection = 1.0;',
+        ),
+      )
+    }
+    mat.customProgramCacheKey = () => 'foliage'
+  } else {
+    mat.envMapIntensity = 0.5
+  }
 }
 
 const modelCache = new Map<string, Promise<ModelPart[] | null>>()
@@ -51,13 +94,21 @@ export function normalizeModel(root: THREE.Object3D, transform: ModelTransform =
   if (transform.rotateXDeg) wrap.rotation.x = THREE.MathUtils.degToRad(transform.rotateXDeg)
   if (transform.rotateYDeg) wrap.rotation.y = THREE.MathUtils.degToRad(transform.rotateYDeg)
   wrap.updateMatrixWorld(true)
-  let box = new THREE.Box3().setFromObject(wrap)
+  // 大きさ・足元は一番細かい段（LOD0）だけで測る（粗い段は葉を大きくしてあり、はみ出すため）
+  const lod0Box = () => {
+    const b = new THREE.Box3()
+    wrap.traverse((o) => {
+      if (o instanceof THREE.Mesh && lodOf(o.name) === 0) b.expandByObject(o)
+    })
+    return b.isEmpty() ? new THREE.Box3().setFromObject(wrap) : b
+  }
+  let box = lod0Box()
   const size = box.getSize(new THREE.Vector3())
   let scale = transform.scale ?? 1
   if (transform.targetHeight && size.y > 0) scale = transform.targetHeight / size.y
   wrap.scale.setScalar(scale)
   wrap.updateMatrixWorld(true)
-  box = new THREE.Box3().setFromObject(wrap)
+  box = lod0Box()
   const center = box.getCenter(new THREE.Vector3())
   const off = transform.offset ?? [0, 0, 0]
   // 原点は底面中心（足元）へ。groundOrigin: false のときはモデルの原点のまま
@@ -74,17 +125,19 @@ export function normalizeModel(root: THREE.Object3D, transform: ModelTransform =
     geo.translate(shift.x, shift.y, shift.z)
     geo.computeBoundingSphere()
     const mats = Array.isArray(o.material) ? o.material : [o.material]
+    const lod = lodOf(o.name)
+    if (transform.foliage) mats.forEach(tuneFoliageMaterial)
     // マテリアルが複数あるメッシュはグループごとに分ける（InstancedMesh は1マテリアル前提）
     if (mats.length > 1 && geo.groups.length > 1) {
       for (const g of geo.groups) {
         const sub = geo.clone()
         sub.clearGroups()
         sub.setDrawRange(g.start, g.count)
-        parts.push({ geometry: sub, material: mats[g.materialIndex ?? 0] })
+        parts.push({ geometry: sub, material: mats[g.materialIndex ?? 0], lod })
       }
       geo.dispose()
     } else {
-      parts.push({ geometry: geo, material: mats[0] })
+      parts.push({ geometry: geo, material: mats[0], lod })
     }
   })
   return parts
@@ -111,10 +164,28 @@ export function loadModelParts(key: string): Promise<ModelPart[] | null> {
   return hit
 }
 
+/** 同じ GLB を複数の登録で使うとき（街路樹の樹種ごと）に1回だけ読むためのキャッシュ */
+const gltfCache = new Map<string, Promise<THREE.Group>>()
+
 async function loadModelEntry(entry: ModelAssetEntry): Promise<ModelPart[]> {
-  const loader = new GLTFLoader()
-  const gltf = await loader.loadAsync(assetUrl(entry.url))
-  const parts = normalizeModel(gltf.scene, entry.transform)
+  let scene = gltfCache.get(entry.url)
+  if (!scene) {
+    scene = new GLTFLoader().loadAsync(assetUrl(entry.url)).then((g) => g.scene)
+    gltfCache.set(entry.url, scene)
+  }
+  const src = await scene
+  // nodePrefix があれば、その名前で始まるメッシュだけを抜き出す（ジオメトリ・マテリアルは共有のまま）
+  const root = new THREE.Group()
+  src.updateMatrixWorld(true)
+  src.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return
+    if (entry.nodePrefix && !o.name.startsWith(entry.nodePrefix)) return
+    const m = new THREE.Mesh(o.geometry, o.material)
+    m.name = o.name
+    o.matrixWorld.decompose(m.position, m.quaternion, m.scale)
+    root.add(m)
+  })
+  const parts = normalizeModel(root, entry.transform)
   if (parts.length === 0) throw new Error('メッシュが含まれていません')
   return parts
 }
@@ -130,7 +201,7 @@ export function cachedModelParts(key: string, fallbackKey?: string): ModelPart[]
 
 /** 部品ごとに InstancedMesh を作り、同じ行列を全てに適用する補助 */
 export function instancedMeshesForParts(
-  parts: ModelPart[],
+  parts: Pick<ModelPart, 'geometry' | 'material'>[],
   matrices: THREE.Matrix4[],
   opts: { castShadow?: boolean; receiveShadow?: boolean } = {},
 ): THREE.InstancedMesh[] {

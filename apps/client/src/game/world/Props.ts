@@ -20,10 +20,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { isMedianSide, junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
-import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies } from './Trees.ts'
+import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
+import { TreeBatch } from './TreeBatch.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -343,6 +344,10 @@ interface Tile {
   cx: number
   cz: number
   group: THREE.Group | null
+  /** TreeBatch に置いた木のハンドル（外部モデルの街路樹のとき） */
+  trees: number[]
+  /** 木を表示中か（変わったときだけ TreeBatch に伝える） */
+  treesVisible: boolean
 }
 
 export class Props {
@@ -375,6 +380,10 @@ export class Props {
 
   private geos: THREE.BufferGeometry[] = []
   private treeGeos: THREE.BufferGeometry[] = []
+  /** 外部モデルの街路樹（登録・読み込み済みなら全タイルまとめて描く。無ければ null で手続き生成） */
+  private treeBatch: TreeBatch | null = null
+  /** buildTile が置いた木のハンドルの受け渡し用 */
+  private builtTrees: number[] = []
   private hedgeGeos: THREE.BufferGeometry[] = []
   private carGeos: THREE.BufferGeometry[] = []
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
@@ -393,6 +402,11 @@ export class Props {
       hydrantGeo(), trashGeo(), poleGeo(),
     ]
     this.treeGeos = buildTreeGeometries()
+    this.treeBatch = TreeBatch.tryCreate(
+      TREE_SPECIES.map((_, v) => cachedModelParts(`tree/${v}`, 'tree/default')),
+      true,
+    )
+    if (this.treeBatch) this.group.add(this.treeBatch.object)
     this.hedgeGeos = buildHedgeGeometries()
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
     this.planRoadside()
@@ -772,6 +786,8 @@ export class Props {
     this.front = front ?? null
     if (this.disposed) return
     const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
+    // 外部モデルの木の詳細度を距離で振り分け直す（移動が小さいときは中で何もしない）
+    this.treeBatch?.relod(x, z)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
     if (this.hasUpdated && !this.pendingBuild && moved < 60 && Math.abs(r - this.lastRadius) < 1) {
       // 表示の切り替えだけ（タイルの中心との距離と種類ごとの表示距離）
@@ -809,7 +825,8 @@ export class Props {
           this.pendingBuild = true
           break
         }
-        tile = { key: w.key, cx: w.cx, cz: w.cz, group: this.buildTile(tileKey(w.tx, w.tz)) }
+        this.builtTrees = []
+        tile = { key: w.key, cx: w.cx, cz: w.cz, group: this.buildTile(tileKey(w.tx, w.tz)), trees: this.builtTrees, treesVisible: true }
         this.tiles.set(w.key, tile)
         if (tile.group) this.group.add(tile.group)
       }
@@ -818,10 +835,7 @@ export class Props {
     for (const [key, tile] of this.tiles) {
       const d = Math.hypot(tile.cx - x, tile.cz - z)
       if (d > r * 1.3 + TILE) {
-        if (tile.group) {
-          this.group.remove(tile.group)
-          disposeTile(tile.group)
-        }
+        this.disposeTileObjects(tile)
         this.tiles.delete(key)
       } else {
         this.applyVisibility(tile, x, z, r)
@@ -839,12 +853,29 @@ export class Props {
     if (!tile.group) return
     const d = Math.hypot(tile.cx - x, tile.cz - z)
     tile.group.visible = d < r + TILE * 0.71 && inFrontRect(tile.cx, tile.cz, TILE / 2, x, z, this.front, 250)
-    if (!tile.group.visible) return
     const near = d - TILE * 0.71
+    if (tile.trees.length && this.treeBatch) {
+      const vis = tile.group.visible && near < Math.min(r, VIEW_DIST[K_TREE] ?? MAX_RADIUS)
+      if (vis !== tile.treesVisible) {
+        tile.treesVisible = vis
+        for (const h of tile.trees) this.treeBatch.setVisible(h, vis)
+      }
+    }
+    if (!tile.group.visible) return
     for (const child of tile.group.children) {
       const dist = child.userData.viewDist as number | undefined
       child.visible = dist === undefined || near < Math.min(r, dist)
     }
+  }
+
+  /** タイルのメッシュと、TreeBatch に置いた木を片付ける */
+  private disposeTileObjects(tile: Tile): void {
+    if (tile.group) {
+      this.group.remove(tile.group)
+      disposeTile(tile.group)
+    }
+    if (this.treeBatch) for (const h of tile.trees) this.treeBatch.remove(h)
+    tile.trees = []
   }
 
   /** 密度を変える（画質変更時）。作ってあるタイルは作り直す */
@@ -861,6 +892,7 @@ export class Props {
   dispose(): void {
     this.disposed = true
     this.clearTiles()
+    this.treeBatch?.dispose()
     for (const g of [...this.geos, ...this.treeGeos, ...this.hedgeGeos, ...this.carGeos]) g.dispose()
     this.mat.dispose()
     this.leafMat.dispose()
@@ -870,12 +902,7 @@ export class Props {
   }
 
   private clearTiles(): void {
-    for (const tile of this.tiles.values()) {
-      if (tile.group) {
-        this.group.remove(tile.group)
-        disposeTile(tile.group)
-      }
-    }
+    for (const tile of this.tiles.values()) this.disposeTileObjects(tile)
     this.tiles.clear()
     // 次の update で必ず作り直す
     this.lastRadius = -1
@@ -918,6 +945,22 @@ export class Props {
           : kind === K_HEDGE
             ? this.hedgeGeos[variant]
             : this.geos[kind]
+      if (kind === K_TREE && this.treeBatch) {
+        // 外部モデルの街路樹は全タイル共通の TreeBatch に置く（タイルのメッシュは作らない）
+        const tints = TINTS[kind]
+        for (const i of list) {
+          eul.set(0, p.yaw[i], 0)
+          q.setFromEuler(eul)
+          pos.set(p.x[i], p.y[i], p.z[i])
+          const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
+          const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
+          scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+          m.compose(pos, q, scl)
+          const tint = tints ? tints[Math.floor(hash01(i, 51, kind) * tints.length)] : null
+          this.builtTrees.push(this.treeBatch.add(variant, m, tint, p.x[i], p.z[i]))
+        }
+        continue
+      }
       const mat = isCar ? this.carMat : kind === K_TREE || kind === K_HEDGE ? this.leafMat : this.mat
       // 外部アセットが登録・読み込み済みなら、手続き生成の代わりにそちらを置く
       // （未登録・失敗時は null で従来どおり。assets/registry.ts 参照）
@@ -1001,7 +1044,8 @@ export class Props {
         group.add(lines)
       }
     }
-    return group.children.length ? group : null
+    // 木だけのタイルでも、表示の切り替えのためにグループは残す
+    return group.children.length || this.builtTrees.length ? group : null
   }
 }
 

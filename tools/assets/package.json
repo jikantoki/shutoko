@@ -1,0 +1,11 @@
+{
+  "name": "shutoko-asset-tools",
+  "private": true,
+  "description": "外部3Dアセットの加工スクリプト用の依存（npm --prefix tools/assets install で入れる。ゲーム本体のビルドには不要）",
+  "type": "module",
+  "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "sharp": "^0.35.6"
+  }
+}

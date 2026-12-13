@@ -13,7 +13,8 @@
  *
  *   'tree/0': {
  *     kind: 'model',
- *     url: 'assets/models/tree/keyaki.glb',
+ *     url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'keyaki_',
  *     license: 'CC0',
  *     source: 'https://3d.freegameui.net/ （取得日 2026-12-13）',
  *     transform: { targetHeight: 7 }, // 高さ7mに合わせて拡大縮小。原点は足元に寄せる
@@ -48,6 +49,11 @@ export interface ModelTransform {
    * 車両のように原点が車体中心にあるべきモデルでは false にして offset で合わせる。
    */
   groundOrigin?: boolean
+  /**
+   * 樹木など、透過の葉カードを持つモデル。葉のマテリアルを両面・裏面でも法線を反転しない
+   * 設定にする（loader.ts の tuneFoliageMaterial）。
+   */
+  foliage?: boolean
 }
 
 interface AssetEntryBase {
@@ -64,6 +70,12 @@ export interface ModelAssetEntry extends AssetEntryBase {
   kind: 'model'
   /** public/ からの相対パス（先頭の / は付けない。BASE_URL は loader が足す） */
   url: string
+  /**
+   * 1つの GLB に複数の要素が入っているとき、この名前で始まるメッシュだけを使う
+   * （例: 街路樹の street-trees.glb は 'keyaki_' 'icho_' …）。同じ GLB は1回だけ読み、
+   * マテリアルも共有する
+   */
+  nodePrefix?: string
   transform?: ModelTransform
 }
 
@@ -104,10 +116,74 @@ export type AssetEntry = ModelAssetEntry | PbrAssetEntry | DecalAssetEntry | Sky
 
 /**
  * 登録簿本体。キーは「要素カテゴリ/名前」（ASSET_SLOTS 参照）。
- * 現在は外部アセット未導入のため空で、全要素が手続き生成のまま。
+ * 現在登録済みなのは街路樹7樹種だけで、ほかの要素は手続き生成のまま。
  */
 export const ASSET_REGISTRY: Record<string, AssetEntry> = {
-  // ここに登録する（書き方はファイル冒頭の例と public/assets/README.md）
+  // 街路樹（Free Game 3D Assets・CC0）。7樹種を tools/assets/build-tree-glb.mjs で1つの GLB に
+  // まとめてある（葉はアトラス1枚・樹皮は共有テクスチャ＋頂点色。npm run assets:trees で再生成）
+  'tree/0': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'keyaki_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-broadleaf-kit の TLI（シナノキ）（取得日 2026-12-14）',
+    note: 'ケヤキの代わり。LOD0〜2つき',
+    transform: { targetHeight: 8.5, foliage: true },
+  },
+  'tree/1': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'icho_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-seasonal-kit の TGI（黄葉のイチョウ。葉の色相を緑へ +55°）（取得日 2026-12-14）',
+    note: 'イチョウの代わり。LOD0〜2つき',
+    transform: { targetHeight: 9, foliage: true },
+  },
+  'tree/2': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'sakura_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-cherry-kit の CSY（ソメイヨシノの樹形。葉は broadleaf-kit のブナの葉に差し替えて葉桜）（取得日 2026-12-14）',
+    note: 'サクラの代わり。LOD0〜2つき',
+    transform: { targetHeight: 6.5, foliage: true },
+  },
+  'tree/3': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'kusunoki_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-mediterranean-broadleaf-kit の THO（トキワガシ）（取得日 2026-12-14）',
+    note: 'クスノキの代わり。LOD0〜2つき',
+    transform: { targetHeight: 7.5, foliage: true },
+  },
+  'tree/4': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'platanus_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-broadleaf-kit の TBE（ブナ）（取得日 2026-12-14）',
+    note: 'プラタナスの代わり。LOD0〜2つき',
+    transform: { targetHeight: 9, foliage: true },
+  },
+  'tree/5': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'matsu_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ nature-tree-japan-conifer-kit の JKR（クロマツ）（取得日 2026-12-14）',
+    note: 'マツの代わり。LOD0〜2つき',
+    transform: { targetHeight: 6.5, foliage: true },
+  },
+  'tree/6': {
+    kind: 'model',
+    url: 'assets/models/tree/street-trees.glb',
+    nodePrefix: 'hanamizuki_',
+    license: 'CC0',
+    source: 'https://3d.freegameui.net/ town-street-tree-kit の TDW（ハナミズキ。LOD は元モデル付属）（取得日 2026-12-14）',
+    note: 'ハナミズキの代わり。LOD0〜2つき',
+    transform: { targetHeight: 5.2, foliage: true },
+  },
 }
 
 /** 要素の接続点の棚卸し。新しい要素を差し替え可能にしたら、ここにも1行足す */
@@ -128,9 +204,9 @@ export const ASSET_SLOTS: AssetSlot[] = [
   {
     key: 'tree/<0-6>（tree/default で全樹種共通）',
     element: '街路樹（樹種は Trees.ts の TREE_SPECIES の順）',
-    hook: 'Props.ts buildTile（cachedModelParts）',
+    hook: 'Props.ts のコンストラクタ（全樹種が LOD つきでそろえば world/TreeBatch.ts の BatchedMesh でまとめて描き、距離で LOD を切り替える。そうでなければ buildTile の cachedModelParts）',
     fallback: 'Trees.ts の手続き生成ジオメトリ',
-    convention: '原点=足元、+Y=上。個体ごとに回転・スケールのばらつきが付く',
+    convention: '原点=足元、+Y=上。個体ごとに回転・スケールのばらつきと、葉の色味の差が付く。現在は7樹種とも登録済み',
   },
   {
     key: 'hedge/<0-2>（hedge/default で共通）',

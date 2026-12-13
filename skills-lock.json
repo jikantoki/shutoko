@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "find-game-3d-assets": {
+      "commit": "df8a62ae44ce708cb7a7058952f2ada54397167e",
+      "computedHash": "46efdae4f7310ac33bfd236d20fccae310bc78427ecfbc85d5c53ac0f7502a0c",
+      "skillPath": "game-3d-assets/skills/find-game-3d-assets/SKILL.md",
+      "source": "Yu-Rin-Chi2/free-game-3dassets-plugin",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
