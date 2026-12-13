@@ -15,6 +15,8 @@
  * 最初の操作で AudioContext を作る（それまでの音は鳴らさない）。
  */
 import type * as THREE from 'three'
+import engineWorkletUrl from './vehicles/engineWorklet.ts?worker&url'
+import { exhaustSpecOf, type EngineSpec } from './vehicles/engine.ts'
 import type { HornType } from '@shutoko/shared'
 
 let ctx: AudioContext | null = null
@@ -900,43 +902,110 @@ export function createEngineGraph(c: BaseAudioContext, dest: AudioNode, s: Engin
   }
 }
 
+/** エンジン音の物理モデル（AudioWorklet）を読み込んだか。読めない環境（http の LAN 接続など、安全な接続でない所）は従来の音 */
+let engineWorklet: Promise<boolean> | null = null
+function loadEngineWorklet(c: AudioContext): Promise<boolean> {
+  if (!engineWorklet) {
+    engineWorklet =
+      c.audioWorklet && globalThis.isSecureContext !== false
+        ? c.audioWorklet.addModule(engineWorkletUrl).then(
+            () => true,
+            () => false,
+          )
+        : Promise.resolve(false)
+  }
+  return engineWorklet
+}
+
 /**
  * 自分の車のエンジン音（そのまま聞こえる。毎フレーム update で回転数・踏み込みを渡す）。
- * 波形のループの再生速度を回転数に比例させ（爆発の間隔が回転数に合う）、
- * マフラーのこもり（低い山）・吸気とメカの音（中高域）は回転数によらない固定のフィルターでかける。
- * 高回転では吹き上がりの高い音（engineHighWave）を重ねる。
- * 踏み込むほど大きく明るく、離すと小さくこもる。ターボ車は高い「ヒューン」を足す
+ * 基本は物理モデル（vehicles/engineSynth.ts を AudioWorklet で動かす）で、爆発の圧力の山を排気管・マフラーの中で
+ * 行き来させて音を作る。AudioWorklet が使えない環境では、従来の作り方（波形のループの再生速度を回転数に比例させ、
+ * 固定のフィルターで音色を付ける createEngineGraph）で鳴らす
  */
 export class EngineSound {
   private graph: ReturnType<typeof createEngineGraph> | null = null
-  private spec: EngineSoundSpec | null = null
+  private node: AudioWorkletNode | null = null
+  private out: GainNode | null = null
+  private spec: EngineSpec | null = null
   private key = ''
+  /** none = まだ決めていない、loading = 物理モデルを読み込み中、worklet = 物理モデル、legacy = 従来の音 */
+  private mode: 'none' | 'loading' | 'worklet' | 'legacy' = 'none'
 
   /** 車種が変わったら作り直す */
-  setSpec(spec: EngineSoundSpec): void {
-    const key = `${spec.cyl}_${spec.layout}_${spec.diesel ? 1 : 0}_${spec.turbo ? 1 : 0}_${spec.redline}_${spec.high ?? 1}`
+  setSpec(spec: EngineSpec): void {
+    const key = JSON.stringify(exhaustSpecOf(spec)) + (spec.high ?? 1)
     this.spec = spec
     if (key === this.key) return
     this.key = key
     this.stop()
   }
 
-  /** rpm = 回転数、throttle = アクセル（0〜1）、dip = 変速ショック（0〜1）、volume = 音量（0 で止める） */
-  update(rpm: number, throttle: number, dip: number, volume: number): void {
+  /** rpm = 回転数、load = 踏み込み（0〜1）、dip = 変速ショック（0〜1）、volume = 音量（0 で止める） */
+  update(rpm: number, load: number, dip: number, volume: number): void {
     if (!ctx || !master || ctx.state !== 'running' || !this.spec) return
     if (volume <= 0) {
       this.stop()
       return
     }
-    if (!this.graph) this.graph = createEngineGraph(ctx, master, this.spec, Math.random())
-    this.graph.set(rpm, throttle, dip, volume, ctx.currentTime)
+    if (this.mode === 'none') {
+      this.mode = 'loading'
+      void loadEngineWorklet(ctx).then((ok) => {
+        this.mode = ok ? 'worklet' : 'legacy'
+      })
+    }
+    if (this.mode === 'loading') return
+    const t = ctx.currentTime
+    if (this.mode === 'legacy') {
+      if (!this.graph) this.graph = createEngineGraph(ctx, master, this.spec, Math.random())
+      this.graph.set(rpm, load, dip, volume, t)
+      return
+    }
+    if (!this.node) {
+      try {
+        const spec = exhaustSpecOf(this.spec)
+        this.node = new AudioWorkletNode(ctx, 'engine-synth', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+          processorOptions: { spec, seed: Math.floor(Math.random() * 1e9) },
+        })
+        this.out = ctx.createGain()
+        this.out.gain.value = 0
+        this.node.connect(this.out)
+        this.out.connect(master)
+      } catch {
+        this.node = null
+        this.mode = 'legacy'
+        return
+      }
+    }
+    const p = this.node.parameters
+    p.get('rpm')?.setTargetAtTime(rpm, t, 0.02)
+    p.get('load')?.setTargetAtTime(Math.max(0, Math.min(1, load)), t, 0.03)
+    // 変速の瞬間は一瞬小さく（力が抜ける）。物理モデルの音は踏み込みで大きさが変わるので、ここは音量だけ
+    this.out?.gain.setTargetAtTime(volume * dip * 2.6, t, 0.04)
   }
 
   stop(): void {
+    if (!ctx) return
     const g = this.graph
-    if (!g || !ctx) return
-    this.graph = null
-    g.stop(ctx.currentTime)
-    setTimeout(() => g.out.disconnect(), 500)
+    if (g) {
+      this.graph = null
+      g.stop(ctx.currentTime)
+      setTimeout(() => g.out.disconnect(), 500)
+    }
+    const n = this.node
+    const o = this.out
+    if (n && o) {
+      this.node = null
+      this.out = null
+      o.gain.cancelScheduledValues(ctx.currentTime)
+      o.gain.setTargetAtTime(0, ctx.currentTime, 0.05)
+      setTimeout(() => {
+        n.disconnect()
+        o.disconnect()
+      }, 400)
+    }
   }
 }

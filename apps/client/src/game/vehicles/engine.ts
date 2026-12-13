@@ -23,6 +23,7 @@
  *   ターボ … 回転と踏み込みに応じて高い「ヒューン」という音が乗る
  */
 import type { CarModel } from '@shutoko/shared'
+import type { ExhaustSpec } from './engineSynth.ts'
 
 export interface EngineSpec {
   /** 気筒数 */
@@ -41,35 +42,68 @@ export interface EngineSpec {
   cruise?: number
   /** 吹き上がりの高い音の強さ（1 が標準。回るエンジンは強め、実用車・ディーゼルは弱め） */
   high?: number
+  /** 排気系の形と音の性格（engineSynth.ts。省略した所は気筒数などから決める既定値） */
+  sound?: Partial<ExhaustSpec>
   /** 説明（README・設定画面用） */
   name: string
 }
 
-const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 60, 95, 140], name: '660cc 直列3気筒' }
+const KEI_SOUND: Partial<ExhaustSpec> = { runner: 0.32, pipe: 1.6, muffler: 0.32, mufflerRatio: 7, absorb: 0.45, tail: 0.35, rasp: 0.7, airbox: 210, level: 0.85 }
+
+const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 60, 95, 140], sound: KEI_SOUND, name: '660cc 直列3気筒' }
 
 export const ENGINES: Record<CarModel, EngineSpec> = {
-  sedan: { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
-  'sedan-round': { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], name: '3.0L 直列6気筒・6速AT' },
-  'sport-sedan': { cyl: 6, layout: 'v', idle: 1000, redline: 7000, gears: [50, 85, 120, 155, 190, 225, 255, 275], high: 1.15, name: '3.5L V型6気筒・8速AT' },
-  'classic-sedan': { cyl: 6, layout: 'inline', idle: 1000, redline: 6000, gears: [50, 95, 150, 200], high: 0.8, name: '2.0L 直列6気筒・4速AT' },
-  matsuroku: { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [50, 90, 130, 175, 220, 270], high: 1.1, name: '2.5L 直列4気筒・6速AT' },
-  'compact-sport': { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [45, 80, 115, 150, 185, 210], turbo: true, high: 1.2, name: '1.4L 直列4気筒ターボ・6速AT' },
-  'eco-car': { cyl: 4, layout: 'inline', idle: 1000, redline: 5200, gears: [40, 75, 115, 150, 180], high: 0.65, name: '1.8L 直列4気筒・5速AT（疑似）' },
-  'compact-car': { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 135, 170], high: 0.85, name: '1.0L 直列3気筒・5速AT（疑似）' },
+  sedan: { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], sound: { runner: 0.55, runnerSpread: 0.02, pipe: 2.4, muffler: 0.55, mufflerRatio: 12, absorb: 0.65, tail: 0.6, rasp: 0.35, airbox: 140, level: 0.9 }, name: '3.0L 直列6気筒・6速AT' },
+  'sedan-round': { cyl: 6, layout: 'inline', idle: 1000, redline: 6800, gears: [55, 95, 135, 180, 225, 260], sound: { runner: 0.55, runnerSpread: 0.02, pipe: 2.4, muffler: 0.55, mufflerRatio: 12, absorb: 0.65, tail: 0.6, rasp: 0.35, airbox: 140, level: 0.9 }, name: '3.0L 直列6気筒・6速AT' },
+  'sport-sedan': { cyl: 6, layout: 'v', idle: 1000, redline: 7000, gears: [50, 85, 120, 155, 190, 225, 255, 275], high: 1.15, sound: { runner: 0.5, runnerSpread: 0.05, pipe: 2.2, mufflerRatio: 9, absorb: 0.5, rasp: 0.5, pops: 0.4, level: 1.05 }, name: '3.5L V型6気筒・8速AT' },
+  'classic-sedan': { cyl: 6, layout: 'inline', idle: 1000, redline: 6000, gears: [50, 95, 150, 200], high: 0.8, sound: { runner: 0.55, pipe: 2.3, mufflerRatio: 11, absorb: 0.55, rasp: 0.45, mech: 1.3, level: 0.9 }, name: '2.0L 直列6気筒・4速AT' },
+  matsuroku: { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [50, 90, 130, 175, 220, 270], high: 1.1, sound: { runner: 0.5, mufflerRatio: 10, absorb: 0.55, level: 0.95 }, name: '2.5L 直列4気筒・6速AT' },
+  'compact-sport': { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [45, 80, 115, 150, 185, 210], turbo: true, high: 1.2, sound: { runner: 0.42, mufflerRatio: 7, absorb: 0.4, rasp: 0.6, pops: 0.6, level: 1.1 }, name: '1.4L 直列4気筒ターボ・6速AT' },
+  'eco-car': { cyl: 4, layout: 'inline', idle: 1000, redline: 5200, gears: [40, 75, 115, 150, 180], high: 0.65, sound: { mufflerRatio: 14, absorb: 0.75, level: 0.75 }, name: '1.8L 直列4気筒・5速AT（疑似）' },
+  'compact-car': { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 135, 170], high: 0.85, sound: { runner: 0.38, pipe: 2.0, mufflerRatio: 9, absorb: 0.55, rasp: 0.6, airbox: 190, level: 0.85 }, name: '1.0L 直列3気筒・5速AT（疑似）' },
   kei: KEI,
   'kei-round': KEI,
   'kei-wagon': KEI,
-  'kei-truck': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [25, 50, 85, 130], high: 0.8, name: '660cc 直列3気筒・4速AT' },
-  'kei-van': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 55, 90, 140], high: 0.8, name: '660cc 直列3気筒・4速AT' },
-  'kei-offroad': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 58, 95, 140], turbo: true, name: '660cc 直列3気筒ターボ・4速AT' },
-  'kei-special': { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 62, 100, 150], turbo: true, high: 1.15, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-truck': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [25, 50, 85, 130], high: 0.8, sound: { ...KEI_SOUND, absorb: 0.4, mech: 1.4 }, name: '660cc 直列3気筒・4速AT' },
+  'kei-van': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 55, 90, 140], high: 0.8, sound: { ...KEI_SOUND, absorb: 0.4, mech: 1.4 }, name: '660cc 直列3気筒・4速AT' },
+  'kei-offroad': { cyl: 3, layout: 'inline', idle: 1000, redline: 6500, gears: [28, 58, 95, 140], turbo: true, sound: { ...KEI_SOUND, mufflerRatio: 8, rasp: 0.6 }, name: '660cc 直列3気筒ターボ・4速AT' },
+  'kei-special': { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 62, 100, 150], turbo: true, high: 1.15, sound: { ...KEI_SOUND, mufflerRatio: 6, absorb: 0.4, pops: 0.3, level: 0.95 }, name: '660cc 直列3気筒ターボ・4速AT' },
   'kei-basic': KEI,
-  minivan: { cyl: 4, layout: 'inline', idle: 1000, redline: 6000, gears: [40, 70, 105, 140, 170, 190], high: 0.7, name: '2.0L 直列4気筒・6速AT' },
-  'luxury-minivan': { cyl: 6, layout: 'v', idle: 1000, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], high: 0.8, name: '3.5L V型6気筒・8速AT' },
-  'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
-  taxi: { cyl: 4, layout: 'inline', idle: 1000, redline: 5500, gears: [35, 65, 100, 140, 170], high: 0.65, name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
-  coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, name: '5.0L V型8気筒・8速AT' },
-  bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 13000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, name: '1000cc 直列4気筒・6速（自動変速）' },
+  minivan: { cyl: 4, layout: 'inline', idle: 1000, redline: 6000, gears: [40, 70, 105, 140, 170, 190], high: 0.7, sound: { mufflerRatio: 12, absorb: 0.65, level: 0.85 }, name: '2.0L 直列4気筒・6速AT' },
+  'luxury-minivan': { cyl: 6, layout: 'v', idle: 1000, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], high: 0.8, sound: { mufflerRatio: 14, absorb: 0.75, level: 0.8 }, name: '3.5L V型6気筒・8速AT' },
+  'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, sound: { runner: 0.4, pipe: 2.6, mufflerRatio: 10, absorb: 0.5, pulseDeg: 90, mech: 2.2, rasp: 0.4, level: 1 }, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
+  taxi: { cyl: 4, layout: 'inline', idle: 1000, redline: 5500, gears: [35, 65, 100, 140, 170], high: 0.65, sound: { mufflerRatio: 11, absorb: 0.6, level: 0.85 }, name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
+  coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, sound: { runner: 0.6, runnerSpread: 0.12, pipe: 1.9, dual: true, muffler: 0.45, mufflerRatio: 6, absorb: 0.35, tail: 0.55, rasp: 0.6, pops: 0.7, airbox: 110, level: 1.3 }, name: '5.0L V型8気筒・8速AT' },
+  bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 13000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { runner: 0.55, runnerSpread: 0.03, pipe: 0.5, muffler: 0.3, mufflerRatio: 5, absorb: 0.35, tail: 0.2, rasp: 0.75, intake: 1.6, mech: 1.6, airbox: 230, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
+}
+
+/** 排気系の形と音の性格（既定値に車種ごとの sound を重ねる） */
+export function exhaustSpecOf(e: EngineSpec): ExhaustSpec {
+  return {
+    cyl: e.cyl,
+    layout: e.layout,
+    diesel: !!e.diesel,
+    turbo: !!e.turbo,
+    idle: e.idle,
+    redline: e.redline,
+    runner: 0.45,
+    runnerSpread: 0.04,
+    pipe: 2.0,
+    muffler: 0.45,
+    mufflerRatio: 9,
+    absorb: 0.5,
+    tail: 0.5,
+    dual: false,
+    pulseDeg: 110,
+    rasp: 0.5,
+    intake: 1,
+    mech: 1,
+    airbox: 160,
+    pops: 0,
+    imbalance: e.layout === 'v8cross' ? 0.1 : e.diesel ? 0.08 : e.cyl === 3 ? 0.08 : 0.05,
+    level: 1,
+    ...e.sound,
+  }
 }
 
 /** 疑似ATの状態（車1台分） */
