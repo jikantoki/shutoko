@@ -71,6 +71,8 @@ const ROWS: [string, string][] = [
   line-height: 1.45;
   pointer-events: none;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  /* 配達の依頼・イベントなどの表示（HUD）より下に出す */
+  z-index: 0;
 }
 .row {
   display: flex;

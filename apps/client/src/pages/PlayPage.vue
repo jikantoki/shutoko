@@ -106,6 +106,8 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
         </button>
       </div>
     </div>
+    <!-- ショートカットキー一覧は配達・タクシーの依頼やイベントの表示より優先度が低いので、HUD より先に置いて下のレイヤーにする -->
+    <ShortcutKeys />
     <HudPanel />
     <BenchmarkOverlay />
     <MiniMap />
@@ -117,7 +119,6 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
     <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
     <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
     <TouchControls />
-    <ShortcutKeys />
     <MapDialog v-if="hud.mapOpen" />
     <!-- スマホではフルスクリーンの横向きに固定（縦向きのときは案内を出す） -->
     <LandscapeGate />
