@@ -86,6 +86,36 @@ const KEI_SOUND: Partial<ExhaustSpec> = {
   level: 0.85,
 }
 
+/**
+ * コンパクトカー・タクシーの音。トヨタ シエンタ（現行・ガソリン 1.5L 直列3気筒 M15A、CVT）の0-100km/h フル加速の
+ * 車内録音（ユーザー提供）をリファレンスに、約2,300→6,400回転の全開区間のオーダーと 1/3 オクターブの形を合わせた値
+ * （README の「コンパクトカー・タクシーのエンジン音のリファレンス合わせ」）
+ */
+const COMPACT_SOUND: Partial<ExhaustSpec> = {
+  mufflerRatio: 3.48,
+  absorb: 0.39,
+  imbalance: 0.13,
+  rasp: 1.24,
+  tone: 3000,
+  pipe: 1.49,
+  runner: 0.35,
+  muffler: 0.55,
+  tail: 0.16,
+  pulseDeg: 150,
+  runnerSpread: 0.3,
+  lossy: 0.84,
+  mech: 0.21,
+  intake: 0.1,
+  muffle: 722,
+  muffleHf: 0.23,
+  push: 0.16,
+  radiate: 0.0,
+  airbox: 196,
+  body: 0.08,
+  shake: 0.3,
+  level: 0.9,
+}
+
 const KEI: EngineSpec = { cyl: 3, layout: 'inline', idle: 1000, redline: 7000, gears: [30, 60, 95, 140], sound: KEI_SOUND, name: '660cc 直列3気筒' }
 
 export const ENGINES: Record<CarModel, EngineSpec> = {
@@ -96,7 +126,7 @@ export const ENGINES: Record<CarModel, EngineSpec> = {
   matsuroku: { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [50, 90, 130, 175, 220, 270], high: 1.1, sound: { runner: 0.5, mufflerRatio: 10, absorb: 0.55, level: 0.95 }, name: '2.5L 直列4気筒・6速AT' },
   'compact-sport': { cyl: 4, layout: 'inline', idle: 1000, redline: 6500, gears: [45, 80, 115, 150, 185, 210], turbo: true, high: 1.2, sound: { runner: 0.42, mufflerRatio: 7, absorb: 0.4, rasp: 0.6, pops: 0.6, level: 1.1 }, name: '1.4L 直列4気筒ターボ・6速AT' },
   'eco-car': { cyl: 4, layout: 'inline', idle: 1000, redline: 5200, gears: [40, 75, 115, 150, 180], high: 0.65, sound: { mufflerRatio: 14, absorb: 0.75, level: 0.75 }, name: '1.8L 直列4気筒・5速AT（疑似）' },
-  'compact-car': { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 135, 170], high: 0.85, sound: { runner: 0.38, pipe: 2.0, mufflerRatio: 9, absorb: 0.55, rasp: 0.6, airbox: 190, level: 0.85 }, name: '1.0L 直列3気筒・5速AT（疑似）' },
+  'compact-car': { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 135, 170], high: 0.85, sound: COMPACT_SOUND, name: '1.0L 直列3気筒・5速AT（疑似）' },
   kei: KEI,
   'kei-round': KEI,
   'kei-wagon': KEI,
@@ -108,7 +138,7 @@ export const ENGINES: Record<CarModel, EngineSpec> = {
   minivan: { cyl: 4, layout: 'inline', idle: 1000, redline: 6000, gears: [40, 70, 105, 140, 170, 190], high: 0.7, sound: { mufflerRatio: 12, absorb: 0.65, level: 0.85 }, name: '2.0L 直列4気筒・6速AT' },
   'luxury-minivan': { cyl: 6, layout: 'v', idle: 1000, redline: 6600, gears: [40, 65, 95, 120, 145, 170, 190, 200], high: 0.8, sound: { mufflerRatio: 14, absorb: 0.75, level: 0.8 }, name: '3.5L V型6気筒・8速AT' },
   'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, sound: { runner: 0.4, pipe: 2.6, mufflerRatio: 10, absorb: 0.5, pulseDeg: 90, mech: 2.2, rasp: 0.4, level: 1 }, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
-  taxi: { cyl: 4, layout: 'inline', idle: 1000, redline: 5500, gears: [35, 65, 100, 140, 170], high: 0.65, sound: { mufflerRatio: 11, absorb: 0.6, level: 0.85 }, name: '1.5L 直列4気筒（LPG）・5速AT（疑似）' },
+  taxi: { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 140, 170], high: 0.65, sound: COMPACT_SOUND, name: '1.5L 直列3気筒・5速AT（疑似）' },
   coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, sound: { runner: 0.6, runnerSpread: 0.12, pipe: 1.9, dual: true, muffler: 0.45, mufflerRatio: 6, absorb: 0.35, tail: 0.55, rasp: 0.6, pops: 0.7, airbox: 110, level: 1.3 }, name: '5.0L V型8気筒・8速AT' },
   bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 16000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { mufflerRatio: 1.5, absorb: 0.22, rasp: 0.76, tone: 8899, pipe: 0.62, runner: 0.65, muffler: 0.47, tail: 0.15, pulseDeg: 95, runnerSpread: 0.18, lossy: 0.15, mech: 1.32, intake: 0.42, radiate: 1.0, muffle: 3610, muffleHf: 0.86, push: 0.34, imbalance: 0.07, airbox: 163, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
 }
