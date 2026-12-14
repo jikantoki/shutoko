@@ -62,7 +62,7 @@ tools/
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
-  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコンと、Android 用の元画像 apps/client/assets/）
+  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png）
   assets/build-tree-glb.mjs Free Game 3D Assets の樹木キットから街路樹の GLB（street-trees.glb。7樹種・LOD0〜2・葉アトラス）を作る（npm run assets:trees）
   assets/package.json      上の加工スクリプト用の依存（@gltf-transform・sharp。ゲーム本体のビルドには不要）
 work/              元データ・一時ファイル置き場（git には入れない）
@@ -656,6 +656,12 @@ productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは 
 # リポジトリのルートで（初回だけ）
 npm install
 
+# アプリアイコン（apps/client/build/icon.png、1024x1024）を生成する。
+# PWA・Android と同じ図形（夜空＋オレンジの環状線＋テールランプ）で、
+# electron:build の前に1回実行しておく（デザインを変えたときも再実行。
+# Pillow が無ければ先に pip install pillow）
+python tools/icons/make_icons.py apps/client/public/icons
+
 # ルートの転送スクリプト（実体は apps/client/package.json 側）なので、
 # リポジトリのルートからそのまま実行できます
 npm run electron:dev     # 開発（先に別ターミナルで npm run dev:client を起動しておく。
@@ -669,6 +675,16 @@ npm run electron:build   # vite build → electron-builder --win --x64
   リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
 - インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
   `electron/` が入ります。クライアントのソースやデータを変えたら作り直してください
+- アプリアイコンは `apps/client/build/icon.png`（1024x1024、角丸・透明背景）を
+  `apps/client/package.json` の `build.win.icon` と `build.nsis.installerIcon` /
+  `uninstallerIcon` / `installerHeaderIcon` で指定しています。electron-builder が
+  各サイズの `.ico` へ変換して、実行ファイル・インストーラー・アンインストーラーに
+  埋め込みます。タスクバー等のウィンドウアイコンは `electron/main.cjs` が
+  `build/icon.png`（製品版ではパッケージ内の `dist/icons/icon-512.png`）を指定します。
+  `build/icon.png` が無いと「default Electron icon is used」と出て既定の
+  Electron アイコンになるので、上の `make_icons.py` を先に実行してください。
+  生成した PNG 自体は、生成したマシンからコミットしておくと次回から生成を
+  省略できます（図形の正本は `tools/icons/make_icons.py`。Android の元画像と同じ方式）
 - Electron のバージョンは `apps/client/package.json` の devDependencies と
   `build.electronVersion` の両方で固定版（現在 45.6.1）にしています。
   electron-builder はプラットフォーム別バイナリを落とすため `^45.6.0` のような

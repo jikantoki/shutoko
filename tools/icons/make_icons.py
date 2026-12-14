@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-アプリのアイコン（PWA・ファビコン用と Android アプリ用）を作るスクリプト。
+アプリのアイコン（PWA・ファビコン用と Android / Windows アプリ用）を作るスクリプト。
 画像ソフトは使わず、図形だけで描く。
 
 使い方:
@@ -14,6 +14,14 @@ splash.png / splash-dark.png は 2732x2732）。Android のランチャーアイ
 スプラッシュは、その元画像から `npx capacitor-assets generate --android`
 （apps/client で実行）で生成する。手順は docs/development.md の
 「Android 版（Capacitor）」参照。
+
+同じく Windows 版（Electron）用のアイコンを apps/client/build/icon.png
+（1024x1024、角丸・透明背景）へ作る。electron-builder が
+apps/client/package.json の build.win.icon / build.nsis.*Icon でこれを読み、
+実行ファイル・インストーラー・タスクバーのアイコンに変換する（.ico 化は
+electron-builder が自動で行う）。無いと既定の Electron アイコンになるため、
+electron:build の前にこのスクリプトを実行しておくこと。手順は
+docs/development.md の「Windows 版（Electron）」参照。
 
 デザイン: 夜空の色の背景に、オレンジの環状線（C1）と白い車線、中央に赤いテールランプ
 """
@@ -117,6 +125,20 @@ def make_capacitor_assets(assets_dir: str) -> None:
     print("次に apps/client で `npx capacitor-assets generate --android` を実行してください")
 
 
+def make_electron_icon(client_dir: str) -> None:
+    """Windows 版（Electron）用のアイコン（apps/client/build/icon.png）を作る。
+
+    electron-builder の buildResources 既定フォルダ build/ に置く。
+    角丸・透明背景の通常版を 1024x1024 で出す（electron-builder が
+    必要な各サイズの .ico へ変換する。512x512 以上が推奨）。
+    """
+    build_dir = os.path.join(client_dir, "build")
+    os.makedirs(build_dir, exist_ok=True)
+    draw(False).save(os.path.join(build_dir, "icon.png"))
+    print(f"Windows（Electron）用のアイコンを作りました → {os.path.join(build_dir, 'icon.png')}")
+    print("次にリポジトリのルートで `npm run electron:build` を実行してください")
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "apps/client/public/icons"
     os.makedirs(out, exist_ok=True)
@@ -129,10 +151,12 @@ def main():
     maskable.resize((180, 180), Image.LANCZOS).convert("RGB").save(os.path.join(out, "apple-touch-icon.png"))
     print(f"アイコンを作りました → {out}")
 
-    # apps/client/public/icons へ出したときは、Android 用の元画像も作る
+    # apps/client/public/icons へ出したときは、Android 用の元画像と
+    # Windows（Electron）用のアイコンも作る
     client_dir = os.path.normpath(os.path.join(out, "..", ".."))
     if os.path.exists(os.path.join(client_dir, "capacitor.config.ts")):
         make_capacitor_assets(os.path.join(client_dir, "assets"))
+        make_electron_icon(client_dir)
 
 
 if __name__ == "__main__":

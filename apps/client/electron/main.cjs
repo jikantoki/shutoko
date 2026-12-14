@@ -16,6 +16,20 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ])
 
+function windowIcon() {
+  // タスクバー等のウィンドウアイコン。製品版の実行ファイル自体のアイコンは
+  // electron-builder が build/icon.png（tools/icons/make_icons.py で生成）から
+  // 埋め込むが、開発時や未パッケージ実行ではここで指定しないと既定の
+  // Electron アイコンになる。製品版のパッケージには build/ が入らないため、
+  // dist/ にコピーされた PWA アイコンも候補にする
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(DIST, 'icons', 'icon-512.png'),
+    path.join(__dirname, '..', 'public', 'icons', 'icon-512.png'),
+  ]
+  return candidates.find((p) => fs.existsSync(p))
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1600,
@@ -23,6 +37,7 @@ function createWindow() {
     backgroundColor: '#05070f',
     autoHideMenuBar: true,
     title: 'Shutoko Drive',
+    icon: windowIcon(),
   })
   const devUrl = process.env.ELECTRON_DEV_URL
   if (devUrl) win.loadURL(devUrl)
