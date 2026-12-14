@@ -545,12 +545,43 @@ Authorization ヘッダーが Apache で `$_SERVER` に入らない環境向け�
 
 ### Android 版（Capacitor）
 
+スマホアプリ版は、Web 版と同じクライアント（`apps/client`）を Capacitor で
+Android アプリに包んだものです。設定は `apps/client/capacitor.config.ts`
+（appId `xyz.enoki.shutoko`、アプリ名 `Shutoko Drive`、`webDir: 'dist'`。
+自宅サーバーへ `ws://`（暗号化なし）でつなぐため `androidScheme: 'http'` と
+`cleartext: true` を有効にしています）。
+
+前提:
+
+- Node.js 22.18 以上と、リポジトリのルートでの `npm install`（済んでいれば不要）
+- Android Studio（Android SDK と JDK は Android Studio 同梱のものを使う。
+  初回起動時に SDK のダウンロードが走ります）
+
+手順:
+
 ```bash
+# リポジトリのルートで（初回だけ）
+npm install
+
 cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
-npm run android:sync    # ビルドして Android プロジェクトにコピー
-npm run android:open    # Android Studio で開いてビルド・実行
+npm run android:sync    # vite build → cap sync android → scripts/patch-android.mjs
+npm run android:open    # Android Studio で android/ を開く
 ```
+
+- `npm run android:sync` は Web ビルド（`apps/client/dist/`。道路・建物等の
+  `public/data/` も含む）を Android プロジェクトへコピーし、最後に自動パッチを当てます。
+  クライアントのソースやデータを変えたら、毎回これを実行してからアプリをビルドし直してください
+- 実機・実機確認用 APK は Android Studio の Run（▶）でビルド・インストールします。
+  デバッグ APK の生成物は `apps/client/android/app/build/outputs/apk/debug/app-debug.apk`
+- ストア提出用の署名付き AAB は Android Studio の
+  Build → Generate Signed App Bundle / APK から作ります。署名鍵（keystore）は
+  リポジトリに入っていないので、手元で用意して保管してください
+  （生成物の `android/` 自体も `.gitignore` 対象でリポジトリに入っていません。
+  別のマシンでは `npx cap add android` からやり直しになります）
+- バージョンを上げるときは `apps/client/android/app/build.gradle` の
+  `versionCode` / `versionName` を上げます（`android/` は生成物なので、
+  作り直した場合は上げ直しが必要です）
 
 アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れます（空欄ならオフライン）。
 
@@ -563,9 +594,40 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 
 ### Windows 版（Electron）
 
+Windows 版は、Web 版と同じクライアント（`apps/client`）を Electron で包んだものです。
+起動ファイルは `apps/client/electron/main.cjs` で、製品版は `dist/` の中身を
+`app://game/` として配信して開きます（`file://` だと fetch や Web Worker が
+使えないため独自スキームを使います）。インストーラーの設定は
+`apps/client/package.json` の `build`（appId `xyz.enoki.shutoko`、
+productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは NSIS）です。
+
+前提:
+
+- Node.js 22.18 以上と、リポジトリのルートでの `npm install`（済んでいれば不要）
+- インストーラー作成（`electron:build`）は Windows 上で実行します
+  （`electron-builder --win --x64`）
+
+手順:
+
 ```bash
+# リポジトリのルートで（初回だけ）
+npm install
+
 cd apps/client
-npm run electron:dev     # 開発（先に npm run dev を起動しておく）
-npm run electron:build   # apps/client/release/ にインストーラーができる
+npm run electron:dev     # 開発（先に別ターミナルで npm run dev を起動しておく。
+                         #   http://localhost:5173 を Electron で開く）
+npm run electron:build   # vite build → electron-builder --win --x64
 ```
+
+- `npm run electron:build` の生成物は `apps/client/release/` の
+  NSIS インストーラー（`Shutoko Drive Setup <バージョン>.exe`）です。
+  バージョンは `apps/client/package.json` の `version` が使われるので、
+  リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
+- インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
+  `electron/` が入ります。クライアントのソースやデータを変えたら作り直してください
+- コード署名の設定はリポジトリに入っていないため、配布時は Windows の
+  SmartScreen 警告が出ることがあります。署名する場合は electron-builder の
+  設定と証明書を別途用意してください
+- アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れると
+  オンライン、空欄ならオフラインで遊べます（Android 版と同じ）
 

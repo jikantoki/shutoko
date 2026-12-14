@@ -19,8 +19,38 @@
 - [docs/roads-traffic.md](docs/roads-traffic.md) — 道路と交通（高さの推定・交差点・MOB・信号・交通規制・標識）
 - [docs/graphics.md](docs/graphics.md) — 昼と夜・天候・画質、性能の確認
 - [docs/development.md](docs/development.md) — 開発（フォルダ構成・外部アセット・データを作る・動かし方・Docker・Android・Windows）
+- [ビルド方法（ブラウザ版・スマホアプリ版・Windows版）](#ビルド方法ブラウザ版スマホアプリ版windows版)（この README 内。要点のみ、詳細は docs/development.md）
 - [わかっている制限（デモ段階）](#わかっている制限デモ段階)（この README 内）
 - [データの出典](#データの出典)（この README 内）
+
+## ビルド方法（ブラウザ版・スマホアプリ版・Windows版）
+
+前提は Node.js 22.18 以上。最初にリポジトリのルートで `npm install` しておきます
+（ワークスペース構成なので、クライアント・サーバー・共有パッケージの依存がまとめて入ります）。
+3形態とも同じクライアント（`apps/client`）をビルドしたもので、道路・建物等のデータ
+（`apps/client/public/data/`）もビルド成果物に含まれます。詳細・前提・生成物の場所は
+[docs/development.md](docs/development.md) の「Android 版（Capacitor）」「Windows 版（Electron）」へ。
+
+```bash
+# ブラウザ版（Web）: apps/client/dist/ ができる。静的配信するか Docker で動かす
+npm run build
+
+# スマホアプリ版（Android / Capacitor）: 要 Android Studio
+cd apps/client
+npx cap add android     # 最初の1回だけ（android/ フォルダができる）
+npm run android:sync    # Webビルドして Android プロジェクトへコピー＋自動パッチ
+npm run android:open    # Android Studio で開いてビルド・実行・署名付きAAB作成
+
+# Windows版（Electron）: apps/client/release/ に NSIS インストーラー（.exe）ができる
+# （apps/client にいる状態で。ルートからなら cd apps/client してから）
+npm run electron:build
+```
+
+- スマホアプリ版・Windows版は、アプリの設定画面でサーバー
+  （例: `ws://自宅サーバーのIP:8787`）を入れるとオンライン、空欄ならオフラインで遊べます
+- `android/` と `apps/client/release/` は生成物でリポジトリに入っていません
+  （`.gitignore` 済み）。署名鍵もリポジトリには無いので、ストア提出用の署名は
+  Android Studio 側で用意してください
 
 ## 開発の約束（人間・AI 共通）
 

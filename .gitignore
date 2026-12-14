@@ -5,6 +5,8 @@ work/
 node_modules/
 dist/
 apps/client/release/
+# Capacitor が生成する Android プロジェクト（npx cap add android で作り直せる）
+apps/client/android/
 
 # ログ・OS
 *.log
