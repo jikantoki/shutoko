@@ -18,7 +18,8 @@
  * 5. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
  *    （端からスワイプすると一時的に出る没入モード）
  *
- * MainActivity.java が生成直後の空の形でない（手で書き換えている）場合は上書きせず、
+ * MainActivity.java が生成直後の形（空のクラス、または Capacitor 9 のテンプレートの
+ * EdgeToEdge.enable(this) だけの onCreate）でない（手で書き換えている）場合は上書きせず、
  * 警告だけ出して終わる。その場合は README の「Android 版」の手順で手作業で入れること。
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -158,11 +159,19 @@ if (!mainActivityPath) {
   console.warn('[patch-android] MainActivity.java が見つかりません。フルスクリーン化は手作業で入れてください')
 } else {
   const before = readFileSync(mainActivityPath, 'utf8')
+  // 生成直後の形だけを置き換える。Capacitor 9 のテンプレートは空のクラスではなく
+  // onCreate で EdgeToEdge.enable(this) を呼ぶ形なので、それも生成直後として認める
+  // （空のクラスだけを見ていた頃は、生成直後でも「手作業で書き換えられている」と誤判定していた）。
+  // それ以外のコード（フィールド・メソッド・文）が入っていれば手作業とみなして上書きしない。
+  const generatedRe =
+    /^\s*package\s+[\w.]+;\s*(?:import\s+[\w.*]+;\s*)*public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*(?:@Override\s+(?:protected|public)\s+void\s+onCreate\s*\(\s*Bundle\s+(\w+)\s*\)\s*\{\s*super\.onCreate\(\1\);\s*(EdgeToEdge\.enable\(this\);)?\s*\}\s*)?\}\s*$/
+  const generated = before.match(generatedRe)
   if (before.includes('hideSystemBars')) {
     console.log('[patch-android] MainActivity.java: すでにフルスクリーン対応です')
-  } else if (/public class MainActivity extends BridgeActivity \{\s*\}/.test(before)) {
-    // 生成直後の空の MainActivity だけを置き換える（package 行はそのまま使う）
+  } else if (generated) {
+    // package 行はそのまま使う。テンプレートに EdgeToEdge があった場合は消さずに残す
     const pkg = before.match(/^package\s+[\w.]+;/m)?.[0] ?? ''
+    const edgeToEdge = Boolean(generated[2])
     const after = `${pkg}
 
 import android.os.Build;
@@ -170,7 +179,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-
+${edgeToEdge ? '\nimport androidx.activity.EdgeToEdge;\n' : ''}
 import com.getcapacitor.BridgeActivity;
 
 // 画面向きは固定しない（プレイだけ横向きを促す）。ここではステータスバーと
@@ -180,7 +189,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+        super.onCreate(savedInstanceState);${edgeToEdge ? '\n        EdgeToEdge.enable(this);' : ''}
         hideSystemBars();
     }
 
