@@ -11,8 +11,10 @@
  *    （INTERNET / ACCESS_NETWORK_STATE / WAKE_LOCK。理由は docs/development.md の
  *     「Android 版（Capacitor）」。通知・位置情報など使わない権限は入れない）と、
  *    自宅サーバーへの ws:// 接続のための usesCleartextTraffic="true"
- * 3. compileSdk / targetSdk を 36（Android 16）に固定する
- *    （android/variables.gradle と、数値が直書きされている場合の app/build.gradle）
+ * 3. compileSdk を 37、targetSdk を 36（Android 16）に固定する
+ *    （android/variables.gradle と、数値が直書きされている場合の app/build.gradle。
+ *     Capacitor 9.1.1 の androidx.core 1.19.1 が compileSdk 37 以上を要求するため
+ *     compileSdk だけ 37 にし、実行時の挙動を決める targetSdk は 36 のままにする）
  * 4. app/build.gradle の applicationId を xyz.enoki.shutoko に固定する
  *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする）
  * 5. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
@@ -103,23 +105,32 @@ if (!existsSync(manifestPath)) {
   }
 }
 
-// ---- 3・4. SDK 36 と applicationId の固定 ----
+// ---- 3・4. compileSdk 37 / targetSdk 36 と applicationId の固定 ----
 {
   const APP_ID = 'xyz.enoki.shutoko' // 正本は capacitor.config.ts の appId
-  const SDK = 36 // Android 16
+  // Capacitor 9.1.1 同梱の androidx.core:core / core-ktx 1.19.1 は
+  // compileSdk 37 以上でコンパイルすることを要求する（AAR metadata チェック）。
+  // compileSdk は使えるAPIの上限で、targetSdk（実行時の挙動の対象）とは別に上げられるため、
+  // compileSdk だけ 37 にし、targetSdk は 36（Android 16）のままにする。
+  const COMPILE_SDK = 37
+  const TARGET_SDK = 36 // Android 16
 
   // variables.gradle: Capacitor テンプレートの compileSdkVersion / targetSdkVersion
   const variablesPath = join(clientDir, 'android', 'variables.gradle')
   if (existsSync(variablesPath)) {
     const before = readFileSync(variablesPath, 'utf8')
     const after = before
-      .replace(/(compileSdkVersion\s*=\s*)\d+/, `$1${SDK}`)
-      .replace(/(targetSdkVersion\s*=\s*)\d+/, `$1${SDK}`)
+      .replace(/(compileSdkVersion\s*=\s*)\d+(?:\.\d+)?/, `$1${COMPILE_SDK}`)
+      .replace(/(targetSdkVersion\s*=\s*)\d+(?:\.\d+)?/, `$1${TARGET_SDK}`)
     if (after !== before) {
       writeFileSync(variablesPath, after)
-      console.log(`[patch-android] variables.gradle: compileSdk / targetSdk を ${SDK} にしました`)
+      console.log(
+        `[patch-android] variables.gradle: compileSdk を ${COMPILE_SDK}、targetSdk を ${TARGET_SDK} にしました`,
+      )
     } else {
-      console.log(`[patch-android] variables.gradle: compileSdk / targetSdk は ${SDK} です`)
+      console.log(
+        `[patch-android] variables.gradle: compileSdk は ${COMPILE_SDK}、targetSdk は ${TARGET_SDK} です`,
+      )
     }
   } else {
     console.warn('[patch-android] android/variables.gradle が見つかりません。SDK の固定は手作業で入れてください')
@@ -130,15 +141,30 @@ if (!existsSync(manifestPath)) {
   const buildGradlePath = join(clientDir, 'android', 'app', 'build.gradle')
   if (existsSync(buildGradlePath)) {
     const before = readFileSync(buildGradlePath, 'utf8')
-    const after = before
+    let after = before
       .replace(/(applicationId\s+)"[^"]*"/, `$1"${APP_ID}"`)
-      .replace(/(compileSdk(?:Version)?\s+)\d+/, `$1${SDK}`)
-      .replace(/(targetSdk(?:Version)?\s+)\d+/, `$1${SDK}`)
+      .replace(/(compileSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${COMPILE_SDK}`)
+      .replace(/(targetSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${TARGET_SDK}`)
+    // Capacitor 9 のテンプレートは app/build.gradle に targetSdk の行が無く、
+    // そのままだと targetSdk が compileSdk（37）扱いになってしまうため、
+    // 無い場合は defaultConfig の minSdkVersion の次に参照を足して 36 に固定する
+    if (!/targetSdk(?:Version)?\s/.test(after)) {
+      after = after.replace(
+        /(\n(\s*)minSdk(?:Version)?\s+[^\n]*)/,
+        `$1\n$2targetSdkVersion rootProject.ext.targetSdkVersion`,
+      )
+    }
     if (after !== before) {
       writeFileSync(buildGradlePath, after)
-      console.log(`[patch-android] app/build.gradle: applicationId=${APP_ID}、SDK ${SDK} に固定しました`)
+      console.log(
+        `[patch-android] app/build.gradle: applicationId=${APP_ID}、` +
+          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK} に固定しました`,
+      )
     } else {
-      console.log(`[patch-android] app/build.gradle: applicationId=${APP_ID}、SDK ${SDK} です`)
+      console.log(
+        `[patch-android] app/build.gradle: applicationId=${APP_ID}、` +
+          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK} です`,
+      )
     }
   } else {
     console.warn('[patch-android] android/app/build.gradle が見つかりません。applicationId と SDK の固定は手作業で入れてください')

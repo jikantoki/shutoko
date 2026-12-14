@@ -555,9 +555,13 @@ Android アプリに包んだものです。設定は `apps/client/capacitor.con
 
 - Node.js 22.18 以上と、リポジトリのルートでの `npm install`（済んでいれば不要）
 - Android Studio（Android SDK と JDK は Android Studio 同梱のものを使う。
-  初回起動時に SDK のダウンロードが走ります）。compileSdk / targetSdk は
-  **36（Android 16）**に固定しているので、Android Studio の SDK Manager で
-  Android 16（API 36）の SDK Platform を入れておいてください
+  初回起動時に SDK のダウンロードが走ります）。compileSdk は **37**、
+  targetSdk は **36（Android 16）**に固定しているので、Android Studio の
+  SDK Manager で API 37 の SDK Platform を入れておいてください
+  （compileSdk を 37 にするのは、Capacitor 9.1.1 の androidx.core 1.19.1 が
+  compileSdk 37 以上を要求するためです。compileSdk は使える API の上限で、
+  実行時の挙動を決める targetSdk とは別に上げられるので、targetSdk は
+  36 のままにしています）
 - アイコンの元画像を作り直すときだけ Python と Pillow（`pip install pillow`）
 
 手順:
@@ -619,7 +623,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 
 - `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
 - `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）
-- `android/variables.gradle` の `compileSdkVersion` / `targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません）
+- `android/variables.gradle` の `compileSdkVersion` を **37**、`targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません。compileSdk だけ 37 なのは、Capacitor 9.1.1 の androidx.core:core / core-ktx 1.19.1 が compileSdk 37 以上を要求し、36 だと AAR metadata チェックでビルドが止まるためです。targetSdk は実行時の挙動の対象なので 36 のままです。Capacitor 9 のテンプレートは `app/build.gradle` に targetSdk の行が無く、そのままだと compileSdk 扱いになるため、無い場合は `defaultConfig` に `targetSdkVersion rootProject.ext.targetSdkVersion` を足します。ビルドには Android Studio の SDK Manager で API 37 の SDK Platform が必要です）
 - `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます
 
