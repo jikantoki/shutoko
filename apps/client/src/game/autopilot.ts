@@ -221,6 +221,16 @@ export class Autopilot {
   private suffix: number[] = []
   /** 一般道⇔首都高の接続（ランプ経由）。エッジ番号 → 進める先 */
   private crossAdj = new Map<number, number[]>()
+  /**
+   * 経路探索の作業配列（全エッジ分）。探索のたびに確保・初期化すると
+   * 全域化後の約83万エッジで約10MBの確保になるため使い回し、
+   * 触ったエッジだけ元に戻す。分割実行（planSteps）中に別の探索が
+   * 割り込んだ場合は、そちらは自前の配列を確保して競合を避ける。
+   */
+  private planDist: Float64Array | null = null
+  private planPrev: Int32Array | null = null
+  private planClosed: Uint8Array | null = null
+  private planBusy = false
   private sample: Sample = createSample()
 
   private net: RoadNetwork
@@ -260,6 +270,25 @@ export class Autopilot {
     dest: { edgeId: number; s: number; name: string },
     hour: number,
   ): PlanResult {
+    const gen = this.planSteps(start, dest, hour)
+    let r = gen.next()
+    while (!r.done) r = gen.next()
+    return r.value
+  }
+
+  /**
+   * 経路探索を分割実行できる形（ジェネレータ）。
+   * 全域化後は配達先が遠いと探索だけで0.5〜2秒かかることがあり、
+   * そのまま実行すると画面が固まる。呼び出し側が1フレームあたりの
+   * 時間予算を決めて next() を進めれば、固まらずに同じ経路が得られる。
+   * 途中でやめる場合は return() を呼ぶこと（作業配列を元に戻すため。
+   * 呼ばなくても、次回以降の探索が自前配列に切り替わるだけで壊れない）。
+   */
+  *planSteps(
+    start: { edge: Edge; s: number },
+    dest: { edgeId: number; s: number; name: string },
+    hour: number,
+  ): Generator<void, PlanResult, void> {
     const destEdge = this.net.edges[dest.edgeId]
     if (!destEdge) return { ok: false, reason: '目的地の道路が見つかりません' }
     // 目的地の向きのあるエッジ（対面通行は両方向から到達できればよい）
@@ -281,8 +310,24 @@ export class Autopilot {
       destCands.length === 1
 
     const n = this.net.allEdges.length
-    const dist = new Float64Array(n).fill(Infinity)
-    const prev = new Int32Array(n).fill(-1)
+    // 作業配列は使い回す（分割実行中に割り込んだ探索だけ自前で確保する）。
+    // 使い回す場合は触ったエッジを記録し、終わりに元へ戻す
+    const shared = !this.planBusy
+    if (shared) {
+      this.planBusy = true
+      if (!this.planDist || this.planDist.length !== n) {
+        this.planDist = new Float64Array(n).fill(Infinity)
+        this.planPrev = new Int32Array(n).fill(-1)
+        this.planClosed = new Uint8Array(n)
+      }
+    }
+    const dist = shared ? this.planDist! : new Float64Array(n).fill(Infinity)
+    const prev = shared ? this.planPrev! : new Int32Array(n).fill(-1)
+    const closed = shared ? this.planClosed! : new Uint8Array(n)
+    const touched: number[] = []
+    const touch = (id: number) => {
+      if (shared && dist[id] === Infinity) touched.push(id)
+    }
     // 二分ヒープ（f 値とエッジ番号）
     const heapF: number[] = []
     const heapE: number[] = []
@@ -326,16 +371,22 @@ export class Autopilot {
       return Math.hypot(e.xs[m] - destPoint.x, e.zs[m] - destPoint.z) / 23
     }
 
+    try {
+    touch(startEdge.id)
     dist[startEdge.id] = 0
     push(heuristic(startEdge), startEdge.id)
     let bestGoal = Infinity
     let goalEdge = -1
     let reentered = false
     let expansions = 0
-    const closed = new Uint8Array(n)
 
+    let pops = 0
     while (heapF.length > 0) {
       const [f, eid] = pop()
+      // 分割実行用に一定回数ごとに呼び出し側へ戻す（plan() はそのまま回し切る）。
+      // 展開数ではなく pop 数で数える（閉じたエッジの再popが大量に続くと
+      // 展開数が増えず、1回の next() が長くなるため）
+      if (++pops % 512 === 0) yield
       if (f > bestGoal) break
       const e = this.net.allEdges[eid]
       const g = dist[eid]
@@ -380,6 +431,7 @@ export class Autopilot {
           continue
         }
         if (ng < dist[cid] - 1e-9) {
+          touch(cid)
           dist[cid] = ng
           prev[cid] = eid
           push(ng + heuristic(c), cid)
@@ -408,6 +460,16 @@ export class Autopilot {
     const finalLegs = kept.length > 0 ? kept : legs.slice(0, 1)
     const totalLength = finalLegs.reduce((a, l) => a + (l.sTo - l.sFrom), 0)
     return { ok: true, route: { legs: finalLegs, totalLength, destName: dest.name } }
+    } finally {
+      if (shared) {
+        for (const id of touched) {
+          dist[id] = Infinity
+          prev[id] = -1
+          closed[id] = 0
+        }
+        this.planBusy = false
+      }
+    }
   }
 
   /** 経路に沿って運転を始める。lanePos は今の車線の位置（小数） */

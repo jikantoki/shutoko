@@ -423,6 +423,16 @@ export class Game {
   private deliveryOfferExpiresAt = 0
   private deliveryCandidates: Edge[] | null = null
   private deliverySeq = 0
+  /**
+   * 依頼生成・受注時の経路探索を分割実行するジェネレータ。
+   * 配達先が遠いと探索だけで0.5〜2秒かかり、そのまま実行すると
+   * 依頼ダイアログが出る瞬間に画面が固まるため、1フレームあたり
+   * 数msずつ進めて固まらないようにする（updateDelivery で駆動）
+   */
+  private pendingOfferGen: Generator<void, { offer: DeliveryOffer; route: PlannedRoute } | null, void> | null = null
+  private pendingAcceptGen: Generator<void, void, void> | null = null
+  /** 提示中・受注中の案件の集荷→配達経路（集荷完了時にナビへそのまま使う） */
+  private jobRoute: PlannedRoute | null = null
   /** 仕事API（提示登録・受注・集荷・完了）の通信中か */
   private jobBusy = false
   private deliveryUiAt = 0
@@ -1401,7 +1411,16 @@ export class Game {
     }
   }
 
-  private makeDeliveryOffer(): DeliveryOffer | null {
+  /**
+   * 依頼を1件作る（分割実行。経路探索は planSteps を yield* で進める）。
+   * 集荷→配達の経路も一緒に返し、集荷完了時のナビ自動セットに使う
+   * （探索し直すとまた固まるため）。
+   */
+  private *makeDeliveryOfferSteps(): Generator<
+    void,
+    { offer: DeliveryOffer; route: PlannedRoute } | null,
+    void
+  > {
     if (!this.autopilot) return null
     const p = this.player.position
     for (let i = 0; i < 24; i++) {
@@ -1410,7 +1429,7 @@ export class Game {
       const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, Infinity)
       if (!dropoff) continue
       const pickupEdge = this.net.edges[pickup.edgeId]
-      const plan = this.autopilot.plan(
+      const plan = yield* this.autopilot.planSteps(
         { edge: pickupEdge, s: pickup.s },
         { edgeId: dropoff.edgeId, s: dropoff.s, name: dropoff.name },
         this.clock.hour,
@@ -1431,36 +1450,90 @@ export class Game {
         estSec: this.routeEstSec(plan.route.legs),
       }
       this.fillDeliveryAddresses(offer)
-      return offer
+      return { offer, route: plan.route }
     }
     return null
   }
 
+  /** 案件の地点をナビの目的地の形にする */
+  private jobDest(point: DeliveryPoint, label: string): JumpTarget {
+    return {
+      edgeId: point.edgeId,
+      s: point.s,
+      x: point.x,
+      z: point.z,
+      name: `${label}（${point.name}）`,
+      distance: 0,
+    }
+  }
+
+  /**
+   * 案件の地点へナビ案内を自動でセットする（受注時＝集荷地点、
+   * 集荷完了時＝配達地点）。経路は探索済みのものを渡すので固まらない。
+   * 自動運転中なら自動運転の行き先も案件の地点へ切り替え、
+   * 他プレイヤー追従中は追従をやめて手動案内にする。
+   * 手動で目的地を変えた場合は上書きしない（次の自動セットは
+   * 集荷完了のタイミングだけ）。
+   */
+  private setJobNavigation(dest: JumpTarget, route: PlannedRoute, lanePos?: number): void {
+    if (this.autopilot?.active) {
+      const hit = this.player.hit
+      const pos = lanePos ?? (hit ? RoadNetwork.lanePosOf(route.legs[0].edge, hit.lateral) : 0)
+      this.autopilot.start(route, pos)
+      this.setNavigation(dest, route, true, true)
+      return
+    }
+    if (this.follow) {
+      this.follow = null
+      this.releaseSignalPriority()
+      this.showAutopilotEnd('追従を解除しました', '案件の目的地へ案内します')
+    }
+    this.setNavigation(dest, route, false, true)
+  }
+
+  /** ナビの目的地が案件の地点なら案内を終了する（キャンセル・完了時） */
+  private clearJobNavigation(): void {
+    const job = delivery.active ?? delivery.offer
+    if (!this.nav || !job) return
+    const dest = this.nav.dest
+    const isJobPoint = [job.pickup, job.dropoff].some(
+      (pt) => pt.edgeId === dest.edgeId && Math.abs(pt.s - dest.s) < 1,
+    )
+    if (isJobPoint) this.clearNavigation()
+  }
+
   private acceptDelivery(mode: DeliveryMode): void {
     const offer = delivery.offer
-    if (!offer || delivery.active || this.bench) return
+    if (!offer || delivery.active || this.bench || this.pendingAcceptGen || this.jobBusy) return
     if (offer.kind === 'taxi' && (mode !== 'legal' || settings.carModel !== 'taxi')) {
       this.showNotice('タクシー仕事はタクシー車種で安全運転（法定遵守）でしか受注できません')
       return
     }
+    // 現在地→集荷の経路探索は分割実行する（受注クリックで固まらないため）。
+    // 探索した経路は見込み時間と、受注後のナビ自動セットの両方に使う
+    this.jobBusy = true
+    this.pendingAcceptGen = this.acceptDeliverySteps(mode, offer)
+    this.showNotice('受注処理中…')
+  }
+
+  private *acceptDeliverySteps(mode: DeliveryMode, offer: DeliveryOffer): Generator<void, void, void> {
+    const dest = this.jobDest(offer.pickup, offer.kind === 'taxi' ? '乗客地点' : '集荷地点')
     // 現在地→集荷の見込み時間（タイムアタックの基準に含める。経路が引けなければ直線距離で見積もる）
-    let toPickupSec = (Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z) * 1.35) / 7
-    const hit = this.player.hit
-    if (this.autopilot && hit && hit.edge.sim) {
-      const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
-      const start =
-        along >= 0
-          ? { edge: hit.edge, s: hit.s }
-          : !hit.edge.oneway && hit.edge.reverseId >= 0
-            ? { edge: this.net.allEdges[hit.edge.reverseId], s: this.net.allEdges[hit.edge.reverseId].length - hit.s }
-            : null
-      if (start) {
-        const plan = this.autopilot.plan(start, { edgeId: offer.pickup.edgeId, s: offer.pickup.s, name: offer.pickup.name }, this.clock.hour)
-        if (plan.ok) toPickupSec = this.routeEstSec(plan.route.legs)
+    let toPickupSec =
+      (Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z) * 1.35) / 7
+    let navRoute: PlannedRoute | null = null
+    let navLanePos = 0
+    let navError = ''
+    if (this.autopilot) {
+      const plan = yield* this.planRouteSteps(dest, true)
+      if (plan.ok) {
+        toPickupSec = this.routeEstSec(plan.route.legs)
+        navRoute = plan.route
+        navLanePos = plan.lanePos
+      } else {
+        navError = plan.reason
       }
     }
-    if (this.jobBusy) return
-    this.jobBusy = true
     const targetSec = toPickupSec + offer.estSec
     const playerX = this.player.position.x
     const playerZ = this.player.position.z
@@ -1469,22 +1542,30 @@ export class Game {
         delivery.offer = null
         delivery.result = null
         this.deliveryElapsed = 0
-    this.deliveryStop = 0
-    this.deliveryAutoM = 0
-    delivery.active = {
-      ...offer,
-      mode,
-      phase: 'pickup',
-      elapsedSec: 0,
-      targetSec: toPickupSec + offer.estSec,
-      violations: 0,
-      accidents: 0,
-      autoM: 0,
-      autoUsed: false,
-      distM: Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z),
-      stopSec: 0,
-    }
-        this.showNotice(`配達を受注しました（${mode === 'legal' ? '法定遵守' : 'タイムアタック'}・集荷地点へ向かってください）`)
+        this.deliveryStop = 0
+        this.deliveryAutoM = 0
+        delivery.active = {
+          ...offer,
+          mode,
+          phase: 'pickup',
+          elapsedSec: 0,
+          targetSec,
+          violations: 0,
+          accidents: 0,
+          autoM: 0,
+          autoUsed: false,
+          distM: Math.hypot(offer.pickup.x - this.player.position.x, offer.pickup.z - this.player.position.z),
+          stopSec: 0,
+        }
+        // 集荷地点へのナビを自動でセットする
+        if (navRoute) this.setJobNavigation(dest, navRoute, navLanePos)
+        const label = offer.kind === 'taxi' ? 'タクシー仕事' : '配達'
+        const toward = offer.kind === 'taxi' ? '乗客の所' : '集荷地点'
+        this.showNotice(
+          navRoute
+            ? `${label}を受注しました（${mode === 'legal' ? '法定遵守' : 'タイムアタック'}・${toward}へ案内します）`
+            : `${label}を受注しました（${toward}へ向かってください。ナビはセットできませんでした: ${navError}）`,
+        )
       })
       .catch((e: unknown) => {
         this.showNotice(e instanceof Error ? e.message : '受注に失敗しました')
@@ -1495,9 +1576,10 @@ export class Game {
   }
 
   private declineDelivery(): void {
-    if (!delivery.offer) return
+    if (!delivery.offer || this.pendingAcceptGen || this.jobBusy) return
     cancelJobServer(delivery.offer.id)
     delivery.offer = null
+    this.jobRoute = null
     this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
   }
 
@@ -1505,66 +1587,109 @@ export class Game {
     if (!delivery.active) return
     const kind = delivery.active.kind
     cancelJobServer(delivery.active.id)
+    this.clearJobNavigation()
     delivery.active = null
+    this.jobRoute = null
     this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
     this.showNotice(kind === 'taxi' ? 'タクシー仕事をキャンセルしました（フリーモードに戻ります）' : '配達をキャンセルしました（フリーモードに戻ります）')
   }
 
+  /**
+   * 分割実行中の経路探索を、1フレームあたりの時間予算内で進める。
+   * 終わったら結果を返し、途中なら null（次フレームに続ける）。
+   * 予算は描画を圧迫しない範囲で、依頼表示までの遅れも短くする値。
+   */
+  private advanceGen<T>(gen: Generator<void, T, void>): { done: true; value: T } | { done: false } {
+    const budgetMs = 6
+    const started = performance.now()
+    for (;;) {
+      const r = gen.next()
+      if (r.done) return { done: true, value: r.value }
+      if (performance.now() - started >= budgetMs) return { done: false }
+    }
+  }
+
   private updateDelivery(dt: number): void {
     // 設定でオフにしたら提示中の依頼を取り下げる（受注中はそのまま続けられる）
-    if (!settings.deliveryEnabled && delivery.offer) {
+    if (!settings.deliveryEnabled && delivery.offer && !this.pendingAcceptGen) {
+      cancelJobServer(delivery.offer.id)
       delivery.offer = null
+      this.jobRoute = null
       this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
     }
-    // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない）
+    // 受注時の経路探索（分割実行）を進める
+    if (this.pendingAcceptGen) {
+      const r = this.advanceGen(this.pendingAcceptGen)
+      if (r.done) this.pendingAcceptGen = null
+    }
+    // 依頼生成（経路探索）の分割実行を進める。生成中に出せない状態になったら中止する
+    if (this.pendingOfferGen) {
+      if (!settings.deliveryEnabled || delivery.active || this.bench || this.spectate) {
+        this.pendingOfferGen.return(null)
+        this.pendingOfferGen = null
+      } else {
+        const r = this.advanceGen(this.pendingOfferGen)
+        if (r.done) {
+          this.pendingOfferGen = null
+          const made = r.value
+          if (made && !this.jobBusy) {
+            const { offer, route } = made
+            // 依頼はサーバーへ登録してから提示する（基本報酬はサーバー計算が正）
+            this.jobBusy = true
+            void createJobOfferServer({
+              kind: offer.kind,
+              pickupName: offer.pickup.name,
+              dropoffName: offer.dropoff.name,
+              pickupX: offer.pickup.x,
+              pickupZ: offer.pickup.z,
+              dropoffX: offer.dropoff.x,
+              dropoffZ: offer.dropoff.z,
+              routeM: Math.round(offer.routeM),
+              estSec: Math.round(offer.estSec),
+            })
+              .then(({ jobId, baseCoins }) => {
+                offer.id = jobId
+                offer.baseCoins = baseCoins
+                if (!delivery.active && settings.deliveryEnabled) {
+                  delivery.offer = offer
+                  delivery.result = null
+                  this.jobRoute = route
+                  this.deliveryOfferExpiresAt = this.time + 60
+                  this.showNotice(offer.kind === 'taxi' ? 'タクシー仕事の依頼が届きました（報酬3倍・安全運転のみ）' : '配達の依頼が届きました')
+                } else {
+                  cancelJobServer(jobId)
+                }
+              })
+              .catch(() => {
+                this.nextDeliveryOfferAt = this.time + 15
+              })
+              .finally(() => {
+                this.jobBusy = false
+              })
+          } else if (!made) {
+            this.nextDeliveryOfferAt = this.time + 15
+          }
+        }
+      }
+    }
+    // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない。
+    // 生成は経路探索を含むため分割実行し、終わったフレームで提示する）
     if (
       settings.deliveryEnabled &&
       !delivery.offer &&
       !delivery.active &&
+      !this.pendingOfferGen &&
+      !this.jobBusy &&
       !this.bench &&
       !this.spectate &&
       this.time >= this.nextDeliveryOfferAt
     ) {
-      const offer = this.makeDeliveryOffer()
-      if (offer && !this.jobBusy) {
-        // 依頼はサーバーへ登録してから提示する（基本報酬はサーバー計算が正）
-        this.jobBusy = true
-        void createJobOfferServer({
-          kind: offer.kind,
-          pickupName: offer.pickup.name,
-          dropoffName: offer.dropoff.name,
-          pickupX: offer.pickup.x,
-          pickupZ: offer.pickup.z,
-          dropoffX: offer.dropoff.x,
-          dropoffZ: offer.dropoff.z,
-          routeM: Math.round(offer.routeM),
-          estSec: Math.round(offer.estSec),
-        })
-          .then(({ jobId, baseCoins }) => {
-            offer.id = jobId
-            offer.baseCoins = baseCoins
-            if (!delivery.active && settings.deliveryEnabled) {
-              delivery.offer = offer
-              delivery.result = null
-              this.deliveryOfferExpiresAt = this.time + 60
-              this.showNotice(offer.kind === 'taxi' ? 'タクシー仕事の依頼が届きました（報酬3倍・安全運転のみ）' : '配達の依頼が届きました')
-            } else {
-              cancelJobServer(jobId)
-            }
-          })
-          .catch(() => {
-            this.nextDeliveryOfferAt = this.time + 15
-          })
-          .finally(() => {
-            this.jobBusy = false
-          })
-      } else if (!offer) {
-        this.nextDeliveryOfferAt = this.time + 15
-      }
+      this.pendingOfferGen = this.makeDeliveryOfferSteps()
     }
-    if (delivery.offer && this.time > this.deliveryOfferExpiresAt) {
+    if (delivery.offer && !this.pendingAcceptGen && this.time > this.deliveryOfferExpiresAt) {
       cancelJobServer(delivery.offer.id)
       delivery.offer = null
+      this.jobRoute = null
       this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
     }
 
@@ -1603,7 +1728,17 @@ export class Game {
         .then(() => {
           a.phase = 'dropoff'
           a.distM = Math.hypot(a.dropoff.x - this.player.position.x, a.dropoff.z - this.player.position.z)
-          this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ向かってください' : '集荷完了。配達地点へ向かってください')
+          // 配達地点（目的地）へのナビを自動でセットする。
+          // 経路は依頼生成時に探索済みの集荷→配達経路をそのまま使う
+          if (this.jobRoute) {
+            this.setJobNavigation(
+              this.jobDest(a.dropoff, a.kind === 'taxi' ? '目的地' : '配達地点'),
+              this.jobRoute,
+            )
+            this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ案内します' : '集荷完了。配達地点へ案内します')
+          } else {
+            this.showNotice(a.kind === 'taxi' ? '乗客を乗せました。目的地へ向かってください' : '集荷完了。配達地点へ向かってください')
+          }
         })
         .catch((e: unknown) => {
           this.showNotice(e instanceof Error ? e.message : '集荷の記録に失敗しました。もう一度止まってください')
@@ -1624,7 +1759,9 @@ export class Game {
           completed: Number(data.completed ?? delivery.completed),
         })
         delivery.result = result
+        this.clearJobNavigation()
         delivery.active = null
+        this.jobRoute = null
         this.nextDeliveryOfferAt = this.time + this.deliveryInterval()
         this.showNotice(
           result.questBonusCoins > 0
@@ -2017,6 +2154,21 @@ export class Game {
     t: JumpTarget,
     reroute = false,
   ): { ok: true; route: PlannedRoute; lanePos: number } | { ok: false; reason: string } {
+    const gen = this.planRouteSteps(t, reroute)
+    let r = gen.next()
+    while (!r.done) r = gen.next()
+    return r.value
+  }
+
+  /** planRoute の分割実行版（案件受注時の探索で固まらないため） */
+  private *planRouteSteps(
+    t: JumpTarget,
+    reroute = false,
+  ): Generator<
+    void,
+    { ok: true; route: PlannedRoute; lanePos: number } | { ok: false; reason: string },
+    void
+  > {
     if (!this.autopilot) return { ok: false, reason: '経路探索の準備ができていません' }
     // 今いる向きのあるエッジ（対面通行を逆向きに走っているときは逆向きのエッジ）
     let start: { edge: Edge; s: number; lanePos: number } | null = null
@@ -2056,7 +2208,7 @@ export class Game {
       }
       if (!start) return { ok: false, reason: '道路の上（またはすぐ近く）から案内を開始してください' }
     }
-    const plan = this.autopilot.plan(start, t, this.clock.hour)
+    const plan = yield* this.autopilot.planSteps(start, t, this.clock.hour)
     if (!plan.ok) return { ok: false, reason: plan.reason }
     return { ok: true, route: plan.route, lanePos: start.lanePos }
   }
