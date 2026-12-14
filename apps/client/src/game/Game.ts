@@ -498,6 +498,11 @@ export class Game {
   private disposed = false
   /** 省メモリ起動（iPhone、または前回読み込みが途中で落ちた場合）。画質を「低」に固定して始める */
   private memorySaver = false
+  /** 読み込み段階の所要時間計測（真っ黒・固まりの切り分け用にコンソールへ出す） */
+  private loadingStage: LoadingStage | null = null
+  private loadingStageAt = 0
+  /** 実際に描画まで終わったフレーム数（初回描画の確認用） */
+  private renderedFrames = 0
   /** 初回表示に必須でない読み込み（店・施設・看板等）。表示開始後に1つずつ実行する */
   private deferredTasks: (() => Promise<void>)[] = []
 
@@ -517,6 +522,14 @@ export class Game {
 
   /** 読み込み進捗を進める（単調増加）。label を渡すと作業名も変える */
   private setLoading(stage: LoadingStage, ratio: number, label?: string): void {
+    if (this.loadingStage !== stage) {
+      const now = performance.now()
+      if (this.loadingStage) {
+        console.info(`[読み込み] ${this.loadingStage}: ${Math.round(now - this.loadingStageAt)}ms`)
+      }
+      this.loadingStage = stage
+      this.loadingStageAt = now
+    }
     if (label) hud.loading = label
     hud.loadingProgress = monotonicProgress(hud.loadingProgress, stageProgress(stage, ratio))
     // どこまで読めたかを残す。タブがメモリ不足で落ちたら次回これを見て
@@ -778,6 +791,7 @@ export class Game {
     })
     this.scene.add(this.props.group)
     this.collectRoadMaterials()
+    await this.yieldToPaint()
     this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
     this.scene.add(this.railway.root)
 
@@ -794,6 +808,7 @@ export class Game {
     // buildingGeometry が料金所ゾーン判定で描かない）
     this.tollBooths = new TollBooths(this.net)
     this.scene.add(this.tollBooths.group)
+    await this.yieldToPaint()
     this.buildingCollider = new BuildingCollider(`${DATA}/bldg`, () => this.buildings.index, this.buildings.tileSizeM)
     this.setLoading('buildings', 1)
     this.setLoading('finishing', 0, '仕上げ中…')
@@ -807,6 +822,7 @@ export class Game {
     const exitsData = await loadJsonCached<{ exits: ExitInfo[] }>(`${DATA}/extras/exits.json`)
     this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
     this.scene.add(this.guideSigns.root)
+    await this.yieldToPaint()
     this.regSigns = new RegSigns(this.net)
     this.scene.add(this.regSigns.root)
 
@@ -926,14 +942,34 @@ export class Game {
     this.resizeObserver.observe(this.container)
     this.resize()
     this.connect()
+    // 初回描画（シェーダーコンパイル・テクスチャ転送）が終わるまで読み込み表示を残す。
+    // 以前は描画前に表示を消していたため、初回起動（キャッシュが冷えている）で
+    // 真っ黒な画面だけが見えることがあった（Electron 初回で報告。2回目は
+    // シェーダーキャッシュが効いて出るため、省メモリ起動にはなっていなかった）
+    this.setLoading('finishing', 0.85, '初回描画の準備中…')
+    await this.yieldToPaint()
+    this.updateCamera(1)
+    await this.compileShaders(30000)
+    if (this.disposed) return
+    // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
+    ;(globalThis as { __game?: Game }).__game = this
+    this.loop()
+    const shown = await this.waitForFirstFrames(3, 20000)
+    if (this.disposed) return
+    if (!shown) {
+      // 真っ黒のまま無表示で止めない。理由と省メモリ再読み込み手段を出す
+      // （チェックポイントも残るので、次回は省メモリで起動し理由も表示される）
+      throw new Error('初回描画が20秒たっても始まりませんでした（GPU のシェーダーコンパイル等で止まっている可能性があります）')
+    }
     // 100% を見せてから消す
     hud.loadingProgress = 1
     await this.yieldToPaint()
     hud.loading = ''
     hud.loadingDetail = ''
-    // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
-    ;(globalThis as { __game?: Game }).__game = this
-    this.loop()
+    if (this.loadingStage) {
+      console.info(`[読み込み] ${this.loadingStage}: ${Math.round(performance.now() - this.loadingStageAt)}ms`)
+      this.loadingStage = null
+    }
     // 初回描画が落ち着いてから、必須でない読み込みを1つずつ進める。
     // 数秒走れたら読み込み完了としてチェックポイントを消す
     setTimeout(() => {
@@ -944,6 +980,39 @@ export class Game {
       }
     }, 5000)
     void this.runDeferredTasks()
+  }
+
+  /**
+   * シェーダーの事前コンパイル。初回起動（GPU のシェーダーキャッシュが冷えている、
+   * 特に Electron の初回）では初回描画でまとめてコンパイルが走り、読み込み表示を
+   * 先に消すと真っ黒なキャンバスだけが見える。読み込み表示を出したまま先に済ませる。
+   * 終わらなくても描画側で進むので、タイムアウトで打ち切る
+   */
+  private async compileShaders(timeoutMs: number): Promise<void> {
+    const started = performance.now()
+    try {
+      const done = this.renderer.compileAsync(this.scene, this.camera)
+      const timedOut = await Promise.race([
+        done.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), timeoutMs)),
+      ])
+      console.info(
+        `[読み込み] シェーダー事前コンパイル: ${Math.round(performance.now() - started)}ms${timedOut ? '（タイムアウト、描画しながら続けます）' : ''}`,
+      )
+    } catch (e) {
+      console.warn('[読み込み] シェーダー事前コンパイルに失敗しました（描画しながら続けます）', e)
+    }
+  }
+
+  /** 実際に描画が終わったフレームが count 枚たまるまで待つ（タイムアウト付き） */
+  private async waitForFirstFrames(count: number, timeoutMs: number): Promise<boolean> {
+    const target = this.renderedFrames + count
+    const deadline = performance.now() + timeoutMs
+    while (this.renderedFrames < target && !this.disposed) {
+      if (performance.now() > deadline) return false
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return !this.disposed
   }
 
   /** 必須でない読み込みを、表示開始後に1つずつ（間隔を空けて）実行する */
@@ -3575,6 +3644,7 @@ export class Game {
     const renderStart = performance.now()
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
+    this.renderedFrames++
     const nowMs = performance.now()
     const k = 0.05
     this.perf.cpu += (renderStart - frameStart - this.perf.cpu) * k

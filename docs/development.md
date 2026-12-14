@@ -781,4 +781,11 @@ npm run electron:build   # vite build → electron-builder --win --x64
   設定と証明書を別途用意してください
 - アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れると
   オンライン、空欄ならオフラインで遊べます（Android 版と同じ）
+- `app://` スキームは `secure: true` の特権スキームとして登録します
+  （モジュール Worker・AudioWorklet 等のセキュアコンテキスト前提の API を
+  初回から使えるようにするため）。`/data/`・`/assets/`・拡張子のある
+  ファイルが無い場合は `index.html` を 200 で返さず 404 にします
+  （欠落が HTML として読み込まれて失敗が見えなくなるため。`/play` 等の
+  ページだけ `index.html` を返します）。真っ黒・読み込み失敗の切り分け用に
+  F12 / Ctrl+Shift+I で開発者ツールを開けます（メニューバーは隠しています）
 

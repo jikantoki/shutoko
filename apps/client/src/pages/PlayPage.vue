@@ -22,6 +22,9 @@ const route = useRoute()
 const view = ref<HTMLDivElement>()
 const panel = ref<'none' | 'plate' | 'settings'>('none')
 const loadFailed = ref(false)
+/** 読み込みが一定時間進まないとき（無表示で固まって見えないよう理由と再読み込み手段を出す） */
+const loadStalled = ref(false)
+let stallTimer: ReturnType<typeof setInterval> | null = null
 
 /** 省メモリ（低画質）で読み直す。チェックポイントを残すと次回起動が省メモリになる */
 function reloadLowQuality() {
@@ -43,6 +46,27 @@ onMounted(async () => {
   startScreenWakeLock()
   hud.loading = '準備中…'
   hud.loadingProgress = 0
+  // 進捗・作業名が45秒変わらなければ、止まっている理由と
+  // 省メモリ（低画質）で読み直す手段を出す（真っ黒・無反応で止めない）
+  let lastProgressKey = ''
+  let lastProgressAt = Date.now()
+  stallTimer = setInterval(() => {
+    if (!hud.loading || hud.loadingProgress < 0) return
+    const key = `${hud.loading}|${hud.loadingProgress}`
+    if (key !== lastProgressKey) {
+      lastProgressKey = key
+      lastProgressAt = Date.now()
+      loadStalled.value = false
+      return
+    }
+    if (!loadStalled.value && Date.now() - lastProgressAt > 45000) {
+      loadStalled.value = true
+      if (!hud.loadingDetail) {
+        hud.loadingDetail = '読み込みが進んでいないようです。下のボタンで省メモリ（低画質）で読み直せます'
+      }
+      console.warn('[読み込み] 45秒進捗がありません:', hud.loading, hud.loadingProgress)
+    }
+  }, 1000)
   // Game は Vue に監視させない（markRaw）。中身を監視すると重くなるため
   game = markRaw(new Game(view.value!))
   try {
@@ -70,6 +94,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (stallTimer) clearInterval(stallTimer)
+  stallTimer = null
   stopScreenWakeLock()
   document.documentElement.classList.remove('playing')
   game?.dispose()
@@ -101,7 +127,7 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
           <div class="loading-percent">{{ Math.round(hud.loadingProgress * 100) }}%</div>
         </template>
         <div v-if="hud.loadingDetail" class="loading-detail">{{ hud.loadingDetail }}</div>
-        <button v-if="loadFailed" class="btn loading-retry" @click="reloadLowQuality">
+        <button v-if="loadFailed || loadStalled" class="btn loading-retry" @click="reloadLowQuality">
           省メモリ（低画質）で読み直す
         </button>
       </div>

@@ -13,7 +13,7 @@ const fs = require('node:fs')
 const DIST = path.join(__dirname, '..', 'dist')
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'app', privileges: { standard: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ])
 
 function windowIcon() {
@@ -39,6 +39,14 @@ function createWindow() {
     title: 'Shutoko Drive',
     icon: windowIcon(),
   })
+  // 真っ黒・読み込み失敗の切り分け用に F12 / Ctrl+Shift+I で開発者ツールを開けるようにする
+  // （メニューバーは隠しているため、既定のショートカットが効かない）
+  win.webContents.on('before-input-event', (_event, input) => {
+    if (input.type !== 'keyDown') return
+    const devToolsKey =
+      input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')
+    if (devToolsKey) win.webContents.toggleDevTools()
+  })
   const devUrl = process.env.ELECTRON_DEV_URL
   if (devUrl) win.loadURL(devUrl)
   else win.loadURL('app://game/index.html')
@@ -51,8 +59,15 @@ app.whenReady().then(() => {
     if (p === '/' || p === '') p = '/index.html'
     let file = path.normalize(path.join(DIST, p))
     if (!file.startsWith(DIST)) return new Response('forbidden', { status: 403 })
-    // /settings や /play のようなページは index.html を返す（画面の切り替えは Vue が行う）
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html')
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      // データ・素材・拡張子のあるファイルの欠落は 404 にする。index.html を
+      // 200 で返すと、欠落が HTML として読み込まれて失敗が見えなくなる
+      if (p.startsWith('/data/') || p.startsWith('/assets/') || /\.[a-z0-9]+$/i.test(p)) {
+        return new Response('not found', { status: 404 })
+      }
+      // /settings や /play のようなページは index.html を返す（画面の切り替えは Vue が行う）
+      file = path.join(DIST, 'index.html')
+    }
     return net.fetch(pathToFileURL(file).toString())
   })
   createWindow()
