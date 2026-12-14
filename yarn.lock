@@ -1363,6 +1363,7 @@
   resolved "file:apps/client"
   dependencies:
     "@capacitor/android" "^9.1.0"
+    "@capacitor/app" "^9.0.2"
     "@capacitor/core" "^9.1.0"
     "@capacitor/screen-orientation" "^9.0.2"
 
