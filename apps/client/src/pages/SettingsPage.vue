@@ -1,11 +1,10 @@
 <script setup lang="ts">
 /**
  * 設定画面（/settings）。ナンバー・グラフィック・サーバー・オフラインの設定。
- * アプリ（Android・Windows）ではこの画面から始まる。
+ * トップ画面（開始画面）のメニューから入る。
  */
 import { RouterLink, useRouter } from 'vue-router'
 import { hud } from '../game/state.ts'
-import { isNativeApp } from '../platform.ts'
 import PlateEditor from '../components/PlateEditor.vue'
 import GraphicsSettings from '../components/GraphicsSettings.vue'
 import HornSettings from '../components/HornSettings.vue'
@@ -17,7 +16,6 @@ import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 
-const native = isNativeApp()
 // 設定画面ではゲームが動いていないので、変更は保存だけ（次に走るときに反映）
 const noop = () => {}
 const router = useRouter()
@@ -28,10 +26,10 @@ const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' }
 <template>
   <div class="settings-page">
     <header class="bar">
-      <component :is="native ? 'span' : RouterLink" to="/" class="logo">
+      <RouterLink to="/" class="logo" title="トップ画面へ">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
         <span>Shutoko Drive</span>
-      </component>
+      </RouterLink>
       <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
     </header>
 

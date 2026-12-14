@@ -1,6 +1,6 @@
 /**
  * 画面の切り替え
- *   /          ゲームの紹介（ブラウザ）。アプリでは /settings に転送
+ *   /          トップ画面・プレイ前の開始画面（ブラウザ／スマホアプリ／Windows で出し分け）
  *   /settings  ナンバー・グラフィック・接続などの設定
  *   /play      プレイ画面
  *   /view      観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷）
@@ -14,7 +14,6 @@
  *   /credits   クレジット（データ・素材の出典。データ・素材の出典）
  */
 import { createRouter, createWebHistory } from 'vue-router'
-import { isNativeApp } from './platform.ts'
 import { account, restoreAccount } from './game/account.ts'
 
 export const router = createRouter({
@@ -82,8 +81,7 @@ export const router = createRouter({
 const LOGIN_REQUIRED = ['/play', '/settings', '/profile', '/violations']
 
 router.beforeEach(async (to) => {
-  // Android・Windows のアプリでは、紹介ページの代わりに設定画面から始める
-  if (to.path === '/' && isNativeApp()) return '/settings'
+  // トップ（/）は全形態共通の開始画面。形態ごとの見た目は HomePage 側で出し分ける
   if (LOGIN_REQUIRED.includes(to.path)) {
     await restoreAccount()
     if (!account.loggedIn) {

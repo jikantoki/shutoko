@@ -36,7 +36,7 @@ import {
 } from './quality.ts'
 import type { BenchResult } from './benchmark.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
-import { isNativeApp, isTouchDevice } from '../platform.ts'
+import { isNativeApp, isSmartphone, isTouchDevice } from '../platform.ts'
 import {
   generateLicenseNumber,
   isDateString,
@@ -370,10 +370,12 @@ function load(): Settings {
   const today = toDateString(new Date())
   const initialPlate = randomPlate()
   const base: Settings = {
-    // スマホ・タブレットはメモリと描画負荷の都合で「低」から始める
-    // （iPhone 11 では「中」の読み込みピークでタブが落ちた。ベンチマークや手動で上げられる）
-    quality: isTouchDevice() ? 'low' : 'mid',
-    customQuality: { ...(isTouchDevice() ? QUALITY.low : QUALITY.mid) },
+    // スマホは初期設定を自動で「低」にする（スマホアプリ版・スマホブラウザとも）。
+    // タブレット等のタッチ端末もメモリと描画負荷の都合で「低」から始める
+    // （iPhone 11 では「中」の読み込みピークでタブが落ちた。ベンチマークや手動で上げられる）。
+    // これは保存済み設定が無い初回だけの既定で、保存済みの画質は下でそのまま使う
+    quality: isSmartphone() || isTouchDevice() ? 'low' : 'mid',
+    customQuality: { ...(isSmartphone() || isTouchDevice() ? QUALITY.low : QUALITY.mid) },
     renderScale: 1,
     fullscreenOnPlay: true,
     serverUrl: defaultServerUrl(),
@@ -461,8 +463,10 @@ function load(): Settings {
           // キャリパーの色がまだ保存されていない（追加前の設定）ならランダムに決める
           caliper: isHexColor(saved.carOptions?.caliper) ? saved.carOptions.caliper.toLowerCase() : base.carOptions.caliper,
         },
+        // 保存済みの画質は上書きしない（スマホでも手動・ベンチマークで上げた設定を保つ）。
+        // 保存が無い・壊れている項目だけ初回既定（スマホは「低」）に寄せる
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
-        customQuality: sanitizeQuality(saved.customQuality, QUALITY.mid),
+        customQuality: sanitizeQuality(saved.customQuality, base.customQuality),
         renderScale: sanitizeRenderScale(saved.renderScale),
         fullscreenOnPlay: saved.fullscreenOnPlay !== false,
         benchmarkResult: sanitizeBenchmarkResult(saved.benchmarkResult),
