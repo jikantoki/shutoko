@@ -49,7 +49,7 @@ npm run android:open    # Android Studio で開いてビルド・実行・署名
 
 # Windows版（Electron）: apps/client/release/ に NSIS インストーラー（.exe）ができる
 python tools/icons/make_icons.py apps/client/public/icons
-                        # アプリアイコン生成（apps/client/build/icon.png。初回と
+                        # アプリアイコン生成（apps/client/build/icon.png / icon.ico。初回と
                         #   デザイン変更時。無いと既定の Electron アイコンになる）
 npm run electron:build  # リポジトリのルートで実行
 ```
