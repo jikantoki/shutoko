@@ -117,6 +117,7 @@ const HINTS: Record<typeof kind, string[]> = {
         <span class="logo"><img src="/icons/icon-192.png" alt="" width="30" height="30" />Shutoko Drive</span>
         <span class="badge">{{ PLATFORM_LABEL }}</span>
         <span v-if="isBrowser" class="links">
+          <RouterLink to="/about">紹介</RouterLink>
           <a href="#features">特徴</a>
           <a href="#howto">遊び方</a>
           <a href="#coins">配達とコイン</a>

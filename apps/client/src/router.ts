@@ -10,6 +10,7 @@
  *   /admin     サーバー管理者向け設定（ナビには出さない）
  *   /account   オンラインアカウント（登録・ログイン必須。データは自動同期）
  *   /user/{userId} 公開プロフィール（表示IDで引く）
+ *   /about     紹介ページ（Google Play 掲載素材に合わせた紹介用ホームページ）
  *   /info      運営情報（運営者・寄付のお願い・利用規約／プライバシーポリシーへのリンク）
  *   /credits   クレジット（データ・素材の出典。データ・素材の出典）
  */
@@ -55,6 +56,11 @@ export const router = createRouter({
       path: '/user/:userId',
       component: () => import('./pages/UserProfilePage.vue'),
       meta: { title: 'ユーザープロフィール — Shutoko Drive' },
+    },
+    {
+      path: '/about',
+      component: () => import('./pages/IntroPage.vue'),
+      meta: { title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介' },
     },
     {
       path: '/info',
