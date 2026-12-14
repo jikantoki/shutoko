@@ -18,13 +18,20 @@
  * 4. app/build.gradle の applicationId を xyz.enoki.shutoko に固定する
  *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする）
  * 5. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
- *    （端からスワイプすると一時的に出る没入モード）
+ *    （端からスワイプすると一時的に出る没入モード）と、WebView の
+ *    オートフィル有効化（ログイン情報の入力候補）
+ * 6. App Links とログイン情報共有のための紐付け
+ *    （MainActivity の intent-filter autoVerify で https://shutoko.enoki.xyz を
+ *     アプリで開けるようにし、asset_statements でサイト側の
+ *     /.well-known/assetlinks.json を参照する。サイト側ファイルの正本は
+ *     apps/client/public/.well-known/assetlinks.json で、署名証明書の
+ *     SHA-256 フィンガープリントを入れてデプロイする必要がある）
  *
  * MainActivity.java が生成直後の形（空のクラス、または Capacitor 9 のテンプレートの
  * EdgeToEdge.enable(this) だけの onCreate）でない（手で書き換えている）場合は上書きせず、
  * 警告だけ出して終わる。その場合は README の「Android 版」の手順で手作業で入れること。
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -199,7 +206,33 @@ if (!mainActivityPath) {
     /^\s*package\s+[\w.]+;\s*(?:import\s+[\w.*]+;\s*)*public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*(?:@Override\s+(?:protected|public)\s+void\s+onCreate\s*\(\s*Bundle\s+(\w+)\s*\)\s*\{\s*super\.onCreate\(\1\);\s*(EdgeToEdge\.enable\(this\);)?\s*\}\s*)?\}\s*$/
   const generated = before.match(generatedRe)
   if (before.includes('hideSystemBars')) {
-    console.log('[patch-android] MainActivity.java: すでにフルスクリーン対応です')
+    if (before.includes('enableAutofill')) {
+      console.log('[patch-android] MainActivity.java: すでにフルスクリーン＋オートフィル対応です')
+    } else {
+      // 旧パッチ適用済みの形。onCreate の hideSystemBars(); の次に呼び出しを足し、
+      // hideSystemBars メソッドの前に enableAutofill メソッドを足す
+      const after = before
+        .replace(
+          /(\n(\s*)hideSystemBars\(\);)/,
+          `$1\n$2enableAutofill();`,
+        )
+        .replace(
+          /(\n\s*private void hideSystemBars\(\))/,
+          `\n    // ログイン画面で保存済みログイン情報（shutoko.enoki.xyz）の入力候補を出す
+    private void enableAutofill() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getBridge().getWebView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        }
+    }
+$1`,
+        )
+      if (after !== before && after.includes('enableAutofill();')) {
+        writeFileSync(mainActivityPath, after)
+        console.log('[patch-android] MainActivity.java: オートフィル有効化を追加しました')
+      } else {
+        console.warn('[patch-android] MainActivity.java へオートフィル有効化を足せませんでした。手作業で入れてください')
+      }
+    }
   } else if (generated) {
     // package 行はそのまま使う。テンプレートに EdgeToEdge があった場合は消さずに残す
     const pkg = before.match(/^package\s+[\w.]+;/m)?.[0] ?? ''
@@ -223,6 +256,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);${edgeToEdge ? '\n        EdgeToEdge.enable(this);' : ''}
         hideSystemBars();
+        enableAutofill();
     }
 
     @Override
@@ -230,6 +264,13 @@ public class MainActivity extends BridgeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             hideSystemBars();
+        }
+    }
+
+    // ログイン画面で保存済みログイン情報（shutoko.enoki.xyz）の入力候補を出す
+    private void enableAutofill() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getBridge().getWebView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
         }
     }
 
@@ -262,3 +303,82 @@ public class MainActivity extends BridgeActivity {
     )
   }
 }
+
+// ---- 6. App Links（https://shutoko.enoki.xyz をアプリで開く）とログイン情報共有 ----
+{
+  const HOST = 'shutoko.enoki.xyz'
+  let after = readFileSync(manifestPath, 'utf8')
+  const before = after
+
+  // MainActivity の intent-filter（autoVerify）。Android がサイト側の
+  // /.well-known/assetlinks.json を検証し、合えばリンクを直接アプリで開く
+  if (!after.includes(`android:host="${HOST}"`)) {
+    const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/s
+    const m = after.match(activityRe)
+    const closeAt = m ? after.indexOf('</activity>', m.index) : -1
+    if (!m || closeAt < 0) {
+      console.warn('[patch-android] AndroidManifest.xml に .MainActivity が見つかりません。App Links の intent-filter は手作業で入れてください')
+    } else {
+      const intentFilter = `<intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${HOST}" />
+            </intent-filter>
+        `
+      after = after.slice(0, closeAt) + intentFilter + after.slice(closeAt)
+      console.log(`[patch-android] AndroidManifest.xml: App Links（https://${HOST}）の intent-filter を追加しました`)
+    }
+  }
+
+  // ログイン情報共有（Digital Asset Links）の参照。実体は strings.xml の
+  // asset_statements で、サイト側 assetlinks.json の場所を指す
+  if (!after.includes('android:name="asset_statements"')) {
+    if (after.includes('</application>')) {
+      after = after.replace(
+        /<\/application>/,
+        '<meta-data android:name="asset_statements" android:resource="@string/asset_statements" />\n    </application>',
+      )
+      console.log('[patch-android] AndroidManifest.xml: asset_statements の meta-data を追加しました')
+    } else {
+      console.warn('[patch-android] AndroidManifest.xml に </application> が見つかりません。asset_statements は手作業で入れてください')
+    }
+  }
+  if (after !== before) writeFileSync(manifestPath, after)
+
+  // strings.xml の asset_statements（サイト側 assetlinks.json への参照）
+  const valuesDir = join(mainDir, 'res', 'values')
+  const stringsPath = join(valuesDir, 'strings.xml')
+  const statement =
+    '    <string name="asset_statements" translatable="false">' +
+    `[{\\"include\\": \\"https://${HOST}/.well-known/assetlinks.json\\"}]</string>\n`
+  if (!existsSync(stringsPath)) {
+    mkdirSync(valuesDir, { recursive: true })
+    writeFileSync(
+      stringsPath,
+      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${statement}</resources>\n`,
+    )
+    console.log('[patch-android] strings.xml を作り、asset_statements を定義しました')
+  } else {
+    const stringsBefore = readFileSync(stringsPath, 'utf8')
+    let stringsAfter
+    if (/<string name="asset_statements"[^>]*>[\s\S]*?<\/string>/.test(stringsBefore)) {
+      stringsAfter = stringsBefore.replace(
+        /[ \t]*<string name="asset_statements"[^>]*>[\s\S]*?<\/string>\n?/,
+        statement,
+      )
+    } else if (stringsBefore.includes('</resources>')) {
+      stringsAfter = stringsBefore.replace(/<\/resources>/, `${statement}</resources>`)
+    } else {
+      stringsAfter = stringsBefore
+      console.warn('[patch-android] strings.xml に </resources> が見つかりません。asset_statements は手作業で入れてください')
+    }
+    if (stringsAfter !== stringsBefore) {
+      writeFileSync(stringsPath, stringsAfter)
+      console.log('[patch-android] strings.xml: asset_statements を定義しました')
+    } else if (stringsAfter.includes('asset_statements')) {
+      console.log('[patch-android] App Links と asset_statements は定義済みです')
+    }
+  }
+}
+

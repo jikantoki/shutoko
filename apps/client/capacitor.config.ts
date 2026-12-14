@@ -8,8 +8,18 @@ const config: CapacitorConfig = {
   appName: 'Shutoko Drive',
   webDir: 'dist',
   server: {
-    // 自宅サーバーに ws://（暗号化なし）でつなぐため、アプリ側も http で動かす
-    androidScheme: 'http',
+    // ログイン情報のオートフィルと App Links のため、アプリ内のオリジンを
+    // 本番サイトと同じ https://shutoko.enoki.xyz にする（既定の
+    // http://localhost だと、ブラウザで保存した shutoko.enoki.xyz の
+    // ログイン情報が候補に出ない）。中身は従来どおりアプリ同梱の dist/ を
+    // ローカル配信するので、サイトへ取りに行くわけではない。
+    // 注意: オリジンが変わるため、旧版（http://localhost）で保存した
+    // localStorage（ログイン状態・端末設定）は引き継がれない。
+    // アカウントAPIは同名ホストへの fetch がローカル配信に吸われないよう、
+    // game/account.ts が CapacitorHttp（ネイティブHTTP）で呼ぶ。
+    hostname: 'shutoko.enoki.xyz',
+    androidScheme: 'https',
+    // 自宅サーバーに ws://（暗号化なし）でつなぐため cleartext も許可する
     cleartext: true,
   },
 }

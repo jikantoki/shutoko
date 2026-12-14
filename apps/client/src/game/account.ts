@@ -17,6 +17,7 @@
  *   ビルド時の VITE_ACCOUNT_API_URL で指定する
  */
 import { reactive, watch } from 'vue'
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { settings } from './state.ts'
 import { delivery, setCoins } from './delivery.ts'
 import { setViolationRecorder, violationStore } from './violations.ts'
@@ -68,16 +69,28 @@ export function accountToken(): string {
 export function accountApiBase(): string {
   try {
     const saved = localStorage.getItem(API_KEY)
-    if (saved) return saved.replace(/\/$/, '')
+    if (saved) {
+      const trimmed = saved.replace(/\/$/, '')
+      // スマホアプリでは相対パスはローカル配信に吸われるため絶対URLにする
+      return Capacitor.isNativePlatform() && trimmed.startsWith('/')
+        ? `https://shutoko.enoki.xyz${trimmed}`
+        : trimmed
+    }
   } catch {
     // 保存が読めなくても既定で進める
   }
   const fromEnv = (import.meta.env.VITE_ACCOUNT_API_URL as string | undefined) ?? ''
   if (fromEnv) return fromEnv.replace(/\/$/, '')
+  if (Capacitor.isNativePlatform()) {
+    // スマホアプリはオリジンが https://shutoko.enoki.xyz でも中身は同梱ファイルの
+    // ローカル配信なので、相対パス /account-api は実サーバーへ届かない。
+    // 絶対URLにして、下の api() が CapacitorHttp（ネイティブHTTP）で呼ぶ
+    return 'https://shutoko.enoki.xyz/account-api'
+  }
   if (location.protocol === 'http:' || location.protocol === 'https:') {
     return '/account-api'
   }
-  // Electron / Capacitor 等、同一オリジンにゲームサーバーが無い環境
+  // Electron 等、同一オリジンにゲームサーバーが無い環境
   return 'https://shutoko.enoki.xyz/account-api'
 }
 
@@ -85,30 +98,55 @@ const API_TIMEOUT_MS = 15_000
 
 async function api(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
   const base = accountApiBase()
-  let res: Response
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...((init.headers as Record<string, string> | undefined) ?? {}),
+  }
+  let status: number
+  let data: Record<string, unknown> | null
   try {
-    res = await fetch(`${base}${path}`, {
-      ...init,
-      signal: init.signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(init.headers ?? {}),
-      },
-    })
+    if (Capacitor.isNativePlatform()) {
+      // スマホアプリでは fetch だと同名ホストのローカル配信に吸われて実サーバーへ
+      // 届かないため、ネイティブHTTPで呼ぶ（CORSも受けない）
+      const res = await CapacitorHttp.request({
+        url: `${base}${path}`,
+        method: init.method ?? 'GET',
+        headers,
+        data: typeof init.body === 'string' ? init.body : undefined,
+        connectTimeout: API_TIMEOUT_MS,
+        readTimeout: API_TIMEOUT_MS,
+        responseType: 'json',
+      })
+      status = res.status
+      data =
+        typeof res.data === 'string'
+          ? (JSON.parse(res.data) as Record<string, unknown>)
+          : (res.data as Record<string, unknown> | null)
+    } else {
+      const res = await fetch(`${base}${path}`, {
+        ...init,
+        signal: init.signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
+        headers,
+      })
+      status = res.status
+      data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    }
   } catch (e) {
     // 届かない・タイムアウト等。無反応に見えないよう、理由を必ず言葉にする
     if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
       throw new Error(`アカウントサーバーから応答がありません（${base}）。アカウント側が起動しているか確認してください`)
     }
+    if (e instanceof SyntaxError) {
+      throw new Error(`アカウントサーバーが想定外の応答を返しました（${base}${path}）`)
+    }
     throw new Error(`アカウントサーバーに接続できません（${base}）。アカウント側が起動しているか確認してください`)
   }
-  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
-  if (!data) {
-    throw new Error(`アカウントサーバーが想定外の応答を返しました（HTTP ${res.status}、${base}${path}）`)
+  if (!data || typeof data !== 'object') {
+    throw new Error(`アカウントサーバーが想定外の応答を返しました（HTTP ${status}、${base}${path}）`)
   }
-  if (!res.ok || data.ok !== true) {
-    throw new Error(typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${res.status})`)
+  if (status < 200 || status >= 300 || data.ok !== true) {
+    throw new Error(typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${status})`)
   }
   return data
 }
