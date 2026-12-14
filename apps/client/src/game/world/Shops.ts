@@ -36,6 +36,7 @@
  */
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
+import { TextureLayers, type LayerRef } from './textureLayers.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
   awningTexture,
@@ -620,8 +621,20 @@ export class Shops {
    * 更新・走査してそれだけで数十msかかっていた。メッシュは近づいたタイルだけ作り（1回の更新で
    * BUILD_BUDGET タイルまで）、遠ざかったら捨てる。表示しないタイルはシーンから外す
    */
-  private signMats = new Map<string, THREE.MeshStandardMaterial>()
-  private awningMats = new Map<string, THREE.MeshStandardMaterial>()
+  /** 看板（袖看板も同じ絵）の絵をまとめたテクスチャ配列。1つに64種類まで */
+  private signLayers = new TextureLayers(1024, 192, 64, {
+    params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.35, side: THREE.DoubleSide },
+    emissiveFromMap: true,
+    lit: true,
+    key: 'shop-sign',
+  })
+  /** 日よけの絵のテクスチャ配列 */
+  private awningLayers = new TextureLayers(128, 128, 256, {
+    params: { roughness: 0.85 },
+    emissiveFromMap: false,
+    lit: false,
+    key: 'shop-awning',
+  })
   private signGeo = new THREE.PlaneGeometry(1, 1)
   private awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
   private glassGeo = new THREE.PlaneGeometry(1, 1)
@@ -1053,117 +1066,129 @@ export class Shops {
     }
   }
 
-  /** タイルの看板・日よけ・ガラス・袖看板・段差のメッシュを作る（近づいたときだけ） */
+  /**
+   * タイルの看板・日よけ・ガラス・袖看板・段差のメッシュを作る（近づいたときだけ）。
+   * 看板・日よけの絵は種類ごとにテクスチャ配列の層に入れてあるので（textureLayers.ts）、
+   * 種類ごとではなく「タイル×テクスチャ配列」ごとに1つの InstancedMesh で描く
+   */
   private buildTile(tile: ShopTile): void {
-    const signMats = this.signMats
-    const awningMats = this.awningMats
-    const signGeo = this.signGeo, awningGeo = this.awningGeo, glassGeo = this.glassGeo
-    const bladeGeo = this.bladeGeo, stepGeo = this.stepGeo, stepMat = this.stepMat
-    const glassMat = this.glassMat!
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
+    const ax = new THREE.Vector3(), ay = new THREE.Vector3(0, 1, 0), az = new THREE.Vector3()
+    const basis = new THREE.Matrix4()
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.42)
+    const qTilt = new THREE.Quaternion()
+    // 店ごとに、看板と日よけの層を決める（無ければ絵を作って層に足す）
+    type Item = { s: Place; sign: LayerRef; awn: LayerRef }
+    const items: Item[] = []
     for (const { k, chain, list } of tile.kinds) {
-      const tileGroup = tile.group
-      const matKey = chain ?? String(k)
-      let signMat = signMats.get(matKey)
-      if (!signMat) {
-        const tex = chain ? chainSignTexture(chain) : shopSignTexture(k, '')
-        signMat = new THREE.MeshStandardMaterial({
-          map: tex,
-          roughness: 0.6,
-          emissive: 0xffffff,
-          emissiveMap: tex,
-          emissiveIntensity: 0.35,
-          side: THREE.DoubleSide,
-        })
-        applyLitPatch(signMat)
-        signMats.set(matKey, signMat)
+      const key = chain ?? String(k)
+      const sign = this.signLayers.get(key, () => (chain ? chainSignTexture(chain) : shopSignTexture(k, '')))
+      const awn = this.awningLayers.get(key, () => (chain ? chainAwningTexture(chain) : awningTexture(k)))
+      for (const s of list) items.push({ s, sign, awn })
+    }
+    const byChunk = <T,>(key: (it: Item) => number): Map<number, Item[]> => {
+      const out = new Map<number, Item[]>()
+      for (const it of items) {
+        const c = key(it)
+        let l = out.get(c)
+        if (!l) out.set(c, (l = []))
+        l.push(it)
       }
-      let awningMat = awningMats.get(matKey)
-      if (!awningMat) {
-        awningMat = new THREE.MeshStandardMaterial({
-          map: chain ? chainAwningTexture(chain) : awningTexture(k),
-          roughness: 0.85,
-        })
-        awningMats.set(matKey, awningMat)
+      return out
+    }
+    /** 形状を複製して、インスタンスごとの層番号（と営業時間の明るさ）を付ける */
+    const instGeo = (base: THREE.BufferGeometry, list: Item[], layer: ((it: Item) => number) | null, lit: boolean) => {
+      const geo = base.clone()
+      if (layer) geo.setAttribute('aLayer', new THREE.InstancedBufferAttribute(Float32Array.from(list, layer), 1))
+      let litAttr: THREE.InstancedBufferAttribute | null = null
+      if (lit) {
+        litAttr = new THREE.InstancedBufferAttribute(new Float32Array(list.length).fill(1), 1)
+        geo.setAttribute('aLit', litAttr)
       }
-      // 看板・袖看板・ガラスはインスタンスごとの aLit（営業時間の明暗）を持つため
-      // 形状を複製する（日よけ・段差は共有のまま）
-      const litGeo = (base: THREE.BufferGeometry) => {
-        const geo = base.clone()
-        const attr = new THREE.InstancedBufferAttribute(new Float32Array(list.length).fill(1), 1)
-        geo.setAttribute('aLit', attr)
-        return { geo, attr }
-      }
-      const signLit = litGeo(signGeo)
-      const glassLit = litGeo(glassGeo)
-      const bladeLit = litGeo(bladeGeo)
-      tile.litGroups.push({
-        attrs: [signLit.attr, bladeLit.attr, glassLit.attr],
-        schedules: list.map((s) => s.schedule),
-      })
-      const signs = new THREE.InstancedMesh(signLit.geo, signMat, list.length)
-      const awnings = new THREE.InstancedMesh(awningGeo, awningMat, list.length)
-      const glasses = new THREE.InstancedMesh(glassLit.geo, glassMat, list.length)
-      // 袖看板（店先の端に立つ縦看板）と入口の段差
-      const blades = new THREE.InstancedMesh(bladeLit.geo, signMat, list.length)
-      const steps = new THREE.InstancedMesh(stepGeo, stepMat, list.length)
-      const ax = new THREE.Vector3(), ay = new THREE.Vector3(0, 1, 0), az = new THREE.Vector3()
-      const basis = new THREE.Matrix4()
-      const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.42)
-      const qTilt = new THREE.Quaternion()
-      list.forEach((s, i) => {
-        // 向き: ローカル z = 壁の外向き（道路の方）、x = 壁に沿う向き
-        az.set(s.ox, 0, s.oz)
-        ax.set(s.oz, 0, -s.ox)
-        basis.makeBasis(ax, ay, az)
-        q.setFromRotationMatrix(basis)
-        const at = (out: number, up: number, along = 0) =>
-          pos.set(s.x + s.ox * out + ax.x * along, s.y + up, s.z + s.oz * out + ax.z * along)
+      return { geo, litAttr }
+    }
+    const orient = (s: Place) => {
+      // 向き: ローカル z = 壁の外向き（道路の方）、x = 壁に沿う向き
+      az.set(s.ox, 0, s.oz)
+      ax.set(s.oz, 0, -s.ox)
+      basis.makeBasis(ax, ay, az)
+      q.setFromRotationMatrix(basis)
+    }
+    const at = (s: Place, out: number, up: number, along = 0) =>
+      pos.set(s.x + s.ox * out + ax.x * along, s.y + up, s.z + s.oz * out + ax.z * along)
+    const add = (mesh: THREE.InstancedMesh, dist: number) => {
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingSphere()
+      mesh.userData.viewDist = dist
+      // 動かない物なので毎フレームの行列計算を省く（位置は原点のまま、各店はインスタンス行列）
+      mesh.matrixAutoUpdate = false
+      tile.group.add(mesh)
+    }
+    // 看板と袖看板（同じ絵。テクスチャ配列ごと）
+    for (const [chunk, list] of byChunk((it) => it.sign.chunk)) {
+      const mat = this.signLayers.material(chunk)
+      const sg = instGeo(this.signGeo, list, (it) => it.sign.layer, true)
+      const bg = instGeo(this.bladeGeo, list, (it) => it.sign.layer, true)
+      const signs = new THREE.InstancedMesh(sg.geo, mat, list.length)
+      const blades = new THREE.InstancedMesh(bg.geo, mat, list.length)
+      list.forEach((it, i) => {
+        const s = it.s
+        orient(s)
         // 看板（高さ3.1m、壁から 0.08m）
-        at(0.08, 3.1)
+        at(s, 0.08, 3.1)
         scl.set(s.w, 1.15, 1)
         m.compose(pos, q, scl)
         signs.setMatrixAt(i, m)
-        // 日よけ（看板の下。壁から外へ 1.5m、先が下がるように傾ける）
-        qTilt.copy(q).multiply(tilt)
-        at(0.72, 2.3)
-        scl.set(s.w * 0.96, 1, 1.5)
-        m.compose(pos, qTilt, scl)
-        awnings.setMatrixAt(i, m)
-        // ガラスの店先（壁にほぼ密着）
-        at(0.03, 1.15)
-        scl.set(s.w * 0.94, 2.3, 1)
-        m.compose(pos, q, scl)
-        glasses.setMatrixAt(i, m)
         // 袖看板（店先の端で、壁から直角に突き出す。道路を走る車から見える）
-        at(0.55, 3.3, s.w / 2 + 0.1)
+        at(s, 0.55, 3.3, s.w / 2 + 0.1)
         scl.set(0.16, 1.7, 0.85)
         m.compose(pos, q, scl)
         blades.setMatrixAt(i, m)
-        // 入口の段差・マット（壁の前）
-        at(0.55, 0.06)
-        scl.set(s.w * 0.7, 0.12, 1.1)
-        m.compose(pos, q, scl)
-        steps.setMatrixAt(i, m)
       })
-      const parts: [THREE.InstancedMesh, number][] = [
-        [signs, VIEW_DIST.sign],
-        [awnings, VIEW_DIST.awning],
-        [glasses, VIEW_DIST.glass],
-        [blades, VIEW_DIST.blade],
-        [steps, VIEW_DIST.step],
-      ]
-      for (const [mesh, dist] of parts) {
-        mesh.instanceMatrix.needsUpdate = true
-        mesh.computeBoundingSphere()
-        mesh.userData.viewDist = dist
-        // 動かない物なので毎フレームの行列計算を省く（位置は原点のまま、各店はインスタンス行列）
-        mesh.matrixAutoUpdate = false
-        tileGroup.add(mesh)
-      }
+      tile.litGroups.push({ attrs: [sg.litAttr!, bg.litAttr!], schedules: list.map((it) => it.s.schedule) })
+      add(signs, VIEW_DIST.sign)
+      add(blades, VIEW_DIST.blade)
+    }
+    // 日よけ（看板の下。壁から外へ 1.5m、先が下がるように傾ける）
+    for (const [chunk, list] of byChunk((it) => it.awn.chunk)) {
+      const ag = instGeo(this.awningGeo, list, (it) => it.awn.layer, false)
+      const awnings = new THREE.InstancedMesh(ag.geo, this.awningLayers.material(chunk), list.length)
+      list.forEach((it, i) => {
+        const s = it.s
+        orient(s)
+        qTilt.copy(q).multiply(tilt)
+        at(s, 0.72, 2.3)
+        scl.set(s.w * 0.96, 1, 1.5)
+        m.compose(pos, qTilt, scl)
+        awnings.setMatrixAt(i, m)
+      })
+      add(awnings, VIEW_DIST.awning)
+    }
+    // ガラスの店先と入口の段差（種類によらず同じ見た目なのでタイルに1つずつ）
+    const gg = instGeo(this.glassGeo, items, null, true)
+    const glasses = new THREE.InstancedMesh(gg.geo, this.glassMat!, items.length)
+    const steps = new THREE.InstancedMesh(this.stepGeo, this.stepMat, items.length)
+    items.forEach((it, i) => {
+      const s = it.s
+      orient(s)
+      // ガラスの店先（壁にほぼ密着）
+      at(s, 0.03, 1.15)
+      scl.set(s.w * 0.94, 2.3, 1)
+      m.compose(pos, q, scl)
+      glasses.setMatrixAt(i, m)
+      // 入口の段差・マット（壁の前）
+      at(s, 0.55, 0.06)
+      scl.set(s.w * 0.7, 0.12, 1.1)
+      m.compose(pos, q, scl)
+      steps.setMatrixAt(i, m)
+    })
+    tile.litGroups.push({ attrs: [gg.litAttr!], schedules: items.map((it) => it.s.schedule) })
+    if (items.length) {
+      add(glasses, VIEW_DIST.glass)
+      add(steps, VIEW_DIST.step)
     }
     tile.built = true
     // 明かりは次の update で今の時間帯に合わせて書き直す
@@ -1177,8 +1202,8 @@ export class Shops {
       const mesh = child as THREE.InstancedMesh
       if (!mesh.isInstancedMesh) continue
       tile.group.remove(mesh)
-      // aLit 付きで複製した形状だけ捨てる（日よけ・段差は共有の形状）
-      if (mesh.geometry !== this.awningGeo && mesh.geometry !== this.stepGeo) mesh.geometry.dispose()
+      // 層番号・aLit 付きで複製した形状だけ捨てる（段差は共有の形状）
+      if (mesh.geometry !== this.stepGeo) mesh.geometry.dispose()
       mesh.dispose()
     }
     tile.litGroups.length = 0

@@ -35,6 +35,8 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createAtlasPlateMaterial, plateIndexFor } from './plateAtlas.ts'
+import { clusterSimplify } from './lodGeometry.ts'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Obstacle } from './PlayerCar.ts'
 
 /**
@@ -60,6 +62,38 @@ const PLATE_DISTANCE = 70
 const PLATE_CAPACITY = 600
 /** ホイールを詰める距離（m）。これより遠い車はボディ・ガラス・ライトだけ */
 const WHEEL_DISTANCE = 400
+/**
+ * これより遠い MOB は簡略モデル（LOD）でまとめて描く（m）。
+ * Assetto Corsa の LOD・The Crew 2 の距離別モデルと同じ考え方で、遠くの車は三角形を約1/8に減らし、
+ * 全車種を BatchedMesh 2つ（車体・灯火）に入れて描画命令を2回（影を入れて3回）にする。
+ * ナンバー・当たり判定は 90m 以内しか使わないので影響しない
+ */
+const FAR_LOD_M = 110
+const FAR_CAPACITY = 3600
+/** 簡略モデルを作るときに頂点をまとめる格子（m）。110m 先では約2px */
+const FAR_CELL = 0.12
+const FAR_WHEEL_COLOR = new THREE.Color(0.06, 0.06, 0.065)
+
+/** 形状を位置・法線・色だけの番号なし形状にする（色が無ければ color で塗る） */
+function plainGeometry(src: THREE.BufferGeometry, color?: THREE.Color, withNormal = true): THREE.BufferGeometry {
+  const g = src.index ? src.toNonIndexed() : src
+  const out = new THREE.BufferGeometry()
+  out.setAttribute('position', g.attributes.position.clone())
+  if (withNormal) {
+    if (!g.attributes.normal) g.computeVertexNormals()
+    out.setAttribute('normal', g.attributes.normal.clone())
+  }
+  const n = g.attributes.position.count
+  if (g.attributes.color && !color) out.setAttribute('color', g.attributes.color.clone())
+  else {
+    const c = color ?? new THREE.Color(1, 1, 1)
+    const arr = new Float32Array(n * 3)
+    for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b }
+    out.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+  }
+  return out
+}
+
 const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new THREE.Color('#b8bcc2'), new THREE.Color('#3a5a8c')]
 
 interface TypeMeshes {
@@ -187,6 +221,21 @@ export class TrafficRenderer {
   private brakeOff = new THREE.Color(1, 1, 1)
   private tailOff = new THREE.Color(0.1, 0.1, 0.1)
   private lightsOn = true
+  /** 遠くの車の簡略モデル（車体＋ガラス＋タイヤ）と灯火。全車種を1つずつの BatchedMesh で描く */
+  private farBody: THREE.BatchedMesh | null = null
+  private farLights: THREE.BatchedMesh | null = null
+  /** 車種 → BatchedMesh の形状番号（-1 = 簡略モデルなし） */
+  private farBodyGeo: number[] = []
+  private farLightGeo: number[] = []
+  /** 使い回すインスタンス番号と、今入れている形状番号 */
+  private farBodyIds: number[] = []
+  private farBodyIdGeo: number[] = []
+  private farLightIds: number[] = []
+  private farLightIdGeo: number[] = []
+  private farUsed = 0
+  private farLightUsed = 0
+  private farShown = 0
+  private farLightShown = 0
   private white = new THREE.Color(1, 1, 1)
   private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
   private caliperGray = new THREE.Color(MOB_CALIPER_GRAY)
@@ -294,6 +343,100 @@ export class TrafficRenderer {
     this.plates.count = 0
     this.plates.visible = false
     this.root.add(this.plates)
+    try {
+      this.buildFarLod()
+    } catch (e) {
+      // 作れなかったら従来どおり全部を詳細モデルで描く
+      console.warn('[MOB] 遠くの車の簡略モデルを作れませんでした', e)
+      this.farBody = this.farLights = null
+    }
+  }
+
+  /** 車種ごとの簡略モデルを作り、全車種まとめた BatchedMesh を用意する */
+  private buildFarLod(): void {
+    const bodies: (THREE.BufferGeometry | null)[] = []
+    const lights: (THREE.BufferGeometry | null)[] = []
+    let bodyVerts = 0, bodyIdx = 0, lightVerts = 0, lightIdx = 0
+    this.meshes.forEach((tm, i) => {
+      const geo = tm.geo
+      const parts: THREE.BufferGeometry[] = []
+      for (const g of [geo.body, geo.glass, geo.rearGlass]) {
+        if (g && g.attributes.position.count > 0) parts.push(plainGeometry(g))
+      }
+      // タイヤ（前輪・後輪の形を各輪の位置に焼き込む。遠くでは回転は見えない）
+      for (const c of geo.wheelCenters) {
+        const rear = c.x < tm.frontWheelX - 0.1
+        const w = plainGeometry((rear ? geo.rearWheel : geo.wheel) ?? geo.wheel, FAR_WHEEL_COLOR)
+        w.translate(c.x, wheelCenterY(geo), c.z)
+        parts.push(w)
+      }
+      const merged = parts.length ? mergeGeometries(parts, false) : null
+      const cell = isBicycleType(i) ? FAR_CELL * 0.4 : FAR_CELL
+      const body = merged ? clusterSimplify(merged, cell) : null
+      bodies.push(body)
+      if (body) { bodyVerts += body.attributes.position.count; bodyIdx += body.index!.count }
+      const lparts: THREE.BufferGeometry[] = []
+      for (const g of [geo.lights, geo.heads]) {
+        if (g && g.attributes.position.count > 0) lparts.push(plainGeometry(g, undefined, false))
+      }
+      const lm = lparts.length ? mergeGeometries(lparts, false) : null
+      const light = lm ? clusterSimplify(lm, 0.05) : null
+      lights.push(light && light.index!.count > 0 ? light : null)
+      if (light && light.index!.count > 0) { lightVerts += light.attributes.position.count; lightIdx += light.index!.count }
+    })
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.25, envMapIntensity: 0.8 })
+    this.farBody = new THREE.BatchedMesh(FAR_CAPACITY, bodyVerts, bodyIdx, bodyMat)
+    this.farBody.castShadow = true
+    this.farBody.receiveShadow = true
+    this.farBody.sortObjects = false
+    this.farBody.frustumCulled = false
+    this.farBodyGeo = bodies.map((g) => (g ? this.farBody!.addGeometry(g) : -1))
+    // 灯火（テール・ブレーキ・ヘッドライト）。色はインスタンスごと（ブレーキ・夜）
+    this.farLights = new THREE.BatchedMesh(FAR_CAPACITY, Math.max(1, lightVerts), Math.max(3, lightIdx), new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }))
+    this.farLights.sortObjects = false
+    this.farLights.frustumCulled = false
+    this.farLightGeo = lights.map((g) => (g ? this.farLights!.addGeometry(g) : -1))
+    for (const g of [...bodies, ...lights]) g?.dispose()
+    this.farBody.visible = this.farLights.visible = false
+    this.root.add(this.farBody, this.farLights)
+  }
+
+  /** 遠くの車を1台、簡略モデルに入れる */
+  private putFar(type: number, matrix: THREE.Matrix4, paint: THREE.Color, braking: boolean): void {
+    const fb = this.farBody!
+    const gid = this.farBodyGeo[type]
+    if (gid >= 0 && this.farUsed < FAR_CAPACITY) {
+      const k = this.farUsed++
+      let id = this.farBodyIds[k]
+      if (id === undefined) {
+        id = fb.addInstance(gid)
+        this.farBodyIds[k] = id
+        this.farBodyIdGeo[k] = gid
+      } else if (this.farBodyIdGeo[k] !== gid) {
+        fb.setGeometryIdAt(id, gid)
+        this.farBodyIdGeo[k] = gid
+      }
+      fb.setMatrixAt(id, matrix)
+      fb.setColorAt(id, paint)
+      if (k >= this.farShown) fb.setVisibleAt(id, true)
+    }
+    const fl = this.farLights!
+    const lid = this.farLightGeo[type]
+    if (lid >= 0 && this.farLightUsed < FAR_CAPACITY) {
+      const k = this.farLightUsed++
+      let id = this.farLightIds[k]
+      if (id === undefined) {
+        id = fl.addInstance(lid)
+        this.farLightIds[k] = id
+        this.farLightIdGeo[k] = lid
+      } else if (this.farLightIdGeo[k] !== lid) {
+        fl.setGeometryIdAt(id, lid)
+        this.farLightIdGeo[k] = lid
+      }
+      fl.setMatrixAt(id, matrix)
+      fl.setColorAt(id, braking ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
+      if (k >= this.farLightShown) fl.setVisibleAt(id, true)
+    }
   }
 
   /** 高画質（ガラスの透過・ナンバー）にするか */
@@ -462,6 +605,8 @@ export class TrafficRenderer {
       m.maxX = m.maxY = m.maxZ = -Infinity
     }
     this.obstacles.length = 0
+    this.farUsed = 0
+    this.farLightUsed = 0
     let plates = 0
     const newest = this.snaps[this.snaps.length - 1]
     if (!newest) {
@@ -569,6 +714,17 @@ export class TrafficRenderer {
       this.q.setFromEuler(this.e)
       this.p.set(smp.x, smp.y + 0.03, smp.z)
       this.m.compose(this.p, this.q, this.one)
+      // 遠くの車は簡略モデルでまとめて描く（パッシング中の車は光を見せるため詳細のまま）
+      if (this.farBody && d2 > FAR_LOD_M * FAR_LOD_M && !(this.flashes.size > 0 && this.isFlashing(snap.id[i], now))) {
+        const farPaint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
+        this.putFar(type, this.m, farPaint, snap.braking[i] === 1)
+        if (used < this.positions.length / 2) {
+          this.positions[used * 2] = smp.x
+          this.positions[used * 2 + 1] = smp.z
+        }
+        used++
+        continue
+      }
       // 装備（車の番号から決まる）
       // 車の番号から決まるので覚えておく（毎フレーム車ごとにオブジェクトを作らない）
       let opts = this.optsCache.get(snap.id[i])
@@ -702,6 +858,14 @@ export class TrafficRenderer {
   }
 
   private finish(plates: number): void {
+    if (this.farBody && this.farLights) {
+      for (let k = this.farUsed; k < this.farShown; k++) this.farBody.setVisibleAt(this.farBodyIds[k], false)
+      for (let k = this.farLightUsed; k < this.farLightShown; k++) this.farLights.setVisibleAt(this.farLightIds[k], false)
+      this.farShown = this.farUsed
+      this.farLightShown = this.farLightUsed
+      this.farBody.visible = this.farUsed > 0
+      this.farLights.visible = this.farLightUsed > 0
+    }
     for (const m of this.meshes) {
       m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.indicatorsL.count = m.indicatorsR.count = m.count
       m.wheels.count = m.wheelCount
