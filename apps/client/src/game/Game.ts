@@ -491,7 +491,19 @@ export class Game {
   /** 初回表示に必須でない読み込み（店・施設・看板等）。表示開始後に1つずつ実行する */
   private deferredTasks: (() => Promise<void>)[] = []
 
-  constructor(private container: HTMLElement) {}
+  constructor(private container: HTMLElement) {
+    // 性能調査用: localStorage の shutoko.debug が '1' のときだけ、開発者ツールから
+    // window.__shutoko でゲームの中身（シーン・各部品）を見られるようにする（通常は何もしない）
+    try {
+      if (localStorage.getItem('shutoko.debug') === '1') {
+        const w = window as unknown as { __shutoko?: unknown; __THREE?: unknown }
+        w.__shutoko = this
+        w.__THREE = THREE
+      }
+    } catch {
+      // localStorage が使えない環境では何もしない
+    }
+  }
 
   /** 読み込み進捗を進める（単調増加）。label を渡すと作業名も変える */
   private setLoading(stage: LoadingStage, ratio: number, label?: string): void {

@@ -7,6 +7,7 @@
  * - 建物はシェーダーで標高ぶん持ち上げる（heightTexture を使う）
  */
 import * as THREE from 'three'
+import { releaseAfterUpload } from './gpuOnly.ts'
 import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 
@@ -254,6 +255,8 @@ export class Terrain {
     geo.setIndex(new THREE.BufferAttribute(idx, 1))
     geo.computeVertexNormals()
     geo.computeBoundingSphere()
+    // 地形タイルの頂点も GPU に送ったら捨てる（標高の問い合わせは sample() のグリッドで答える）
+    releaseAfterUpload(geo)
     const mesh = new THREE.Mesh(geo, this.material!)
     mesh.renderOrder = -5
     mesh.receiveShadow = true

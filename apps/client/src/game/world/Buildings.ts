@@ -8,6 +8,7 @@
  *   どちらもブラウザのコンソールに理由を出す
  */
 import * as THREE from 'three'
+import { releaseAfterUpload } from './gpuOnly.ts'
 import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
 import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
@@ -283,6 +284,8 @@ export class Buildings {
     g.setAttribute('seed', new THREE.BufferAttribute(r.seed, 1))
     g.setIndex(new THREE.BufferAttribute(r.index, 1))
     g.computeBoundingSphere()
+    // 建物の頂点は作った後に書き換えも読みもしないので、GPU に送ったら JS 側の配列を捨てる
+    releaseAfterUpload(g)
     const mesh = new THREE.Mesh(g, this.fallbackMaterial ?? this.material)
     // LOD2 は位置が 2cm 単位の整数なので、倍率と原点で m に戻す
     mesh.scale.setScalar(r.scale)

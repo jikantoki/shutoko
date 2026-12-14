@@ -13,6 +13,7 @@
  * 相手の路面に入る壁は作らない・本線とランプの線の間にゼブラ（導流帯）を描く）。
  */
 import * as THREE from 'three'
+import { releaseAfterUpload } from './gpuOnly.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, isMedianSide, junctionsOf, type Edge, type JunctionArm } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
@@ -830,6 +831,14 @@ export class RoadBuilder {
           group.add(pools)
         }
       }
+      // タイルの路面・標示・縁石などの形状は作った後に変えないので、GPU に送ったら JS 側の配列を捨てる
+      // （共有の形状と、インスタンス行列を持つ InstancedMesh はそのまま）
+      const sharedGeos = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo])
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh
+        if (!mesh.isMesh || (o as THREE.InstancedMesh).isInstancedMesh || !mesh.geometry || sharedGeos.has(mesh.geometry)) return
+        releaseAfterUpload(mesh.geometry)
+      })
       this.root.add(group)
       const tile = { key, cx: (tx + 0.5) * ROAD_TILE, cz: (tz + 0.5) * ROAD_TILE, group, lod: -1 }
       this.tiles.push(tile)
