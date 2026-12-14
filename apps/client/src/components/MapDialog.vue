@@ -389,16 +389,30 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
 }
+/* 地図も設定・車種ダイアログと同じ大きさ。
+   パソコンは画面の80%（80dvw×80dvh）、スマホは全画面 */
 .dialog {
   position: relative;
-  width: min(1100px, calc(100% - 24px));
-  height: min(760px, calc(100% - 24px));
+  width: 80vw;
+  width: 80dvw;
+  height: 80vh;
+  height: 80dvh;
   background: #0a0e18;
   border: 1px solid var(--line);
   border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .dialog {
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
 }
 .head {
   display: flex;

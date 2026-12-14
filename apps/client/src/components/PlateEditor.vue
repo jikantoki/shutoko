@@ -7,10 +7,14 @@ import {
   CALIPER_COLORS,
   CAR_MODELS,
   fixedWheelMaterial,
+  isKeiModel,
+  plateKindForModel,
+  plateUse,
   randomPlateRegion,
   sanitizePlate,
   type FogLamp,
   type Headlight,
+  type PlateUse,
   type WheelColor,
   type WheelMaterial,
 } from '@shutoko/shared'
@@ -79,11 +83,26 @@ async function buyCar() {
 }
 const preview = ref<HTMLCanvasElement>()
 
+/** ナンバーの用途（自家用／事業用）。実際の色は車種から自動で決まる */
+const plateUseSelection = computed<PlateUse>({
+  get: () => plateUse(settings.plate.kind),
+  set: (use) => {
+    settings.plate.kind = plateKindForModel(use, settings.carModel)
+    if (settings.plate.kind !== 'private') settings.plate.illuminated = false
+  },
+})
+/** 今の車種・用途で付く色の説明 */
+const plateColorNote = computed(() =>
+  isKeiModel(settings.carModel)
+    ? '軽自動車なので、自家用は黄色・事業用は黒になります。'
+    : 'この車種は、自家用は白・事業用は緑になります。',
+)
+
 function redraw() {
-  if (preview.value) drawPlate(sanitizePlate(settings.plate), preview.value)
+  if (preview.value) drawPlate(sanitizePlate(settings.plate, settings.carModel), preview.value)
 }
 onMounted(redraw)
-watch(() => ({ ...settings.plate }), redraw)
+watch(() => ({ ...settings.plate, model: settings.carModel }), redraw)
 
 function save() {
   emit('apply')
@@ -248,12 +267,11 @@ function save() {
     <label>ナンバープレート</label>
     <canvas ref="preview" class="preview" />
     <label>種類</label>
-    <select v-model="settings.plate.kind">
-      <option value="private">自家用（白）</option>
-      <option value="commercial">事業用（緑）</option>
-      <option value="kei">軽自動車（黄）</option>
-      <option value="keiCommercial">軽・事業用（黒）</option>
+    <select v-model="plateUseSelection">
+      <option value="private">自家用</option>
+      <option value="commercial">事業用</option>
     </select>
+    <div class="note">色は車種で自動で決まります。{{ plateColorNote }}</div>
     <label v-if="settings.plate.kind === 'private'" class="check">
       <input type="checkbox" v-model="settings.plate.illuminated" /> 字光式（文字が光る）
     </label>
@@ -309,7 +327,8 @@ function save() {
   min-width: 4.2em;
 }
 .preview {
-  width: 100%;
+  /* ダイアログが広くなってもナンバーのプレビューだけ巨大にならないようにする */
+  width: min(100%, 520px);
   aspect-ratio: 2 / 1;
   border-radius: 6px;
 }

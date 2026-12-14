@@ -8,6 +8,28 @@ export type PlateKind =
   | 'kei' // 軽自動車 自家用（黄地に黒文字）
   | 'keiCommercial' // 軽自動車 事業用（黒地に黄文字）
 
+/** プレイヤーが選ぶのは用途（自家用／事業用）だけ。実際の色は車種から自動で決まる */
+export type PlateUse = 'private' | 'commercial'
+
+/** 軽自動車の車種か（プレイヤー車種・MOB車種とも 'kei' / 'kei-*'） */
+export function isKeiModel(model: string): boolean {
+  return model === 'kei' || model.startsWith('kei-')
+}
+
+/** 保存済みの kind から用途を取り出す（旧データの4種類も自家用／事業用に読み替える） */
+export function plateUse(kind: PlateKind): PlateUse {
+  return kind === 'commercial' || kind === 'keiCommercial' ? 'commercial' : 'private'
+}
+
+/**
+ * 用途と車種から実際のナンバーの種類（色）を決める。
+ * 軽自動車は自家用=黄・事業用=黒、それ以外（普通車・バイク等）は自家用=白・事業用=緑
+ */
+export function plateKindForModel(use: PlateUse, model: string): PlateKind {
+  if (isKeiModel(model)) return use === 'commercial' ? 'keiCommercial' : 'kei'
+  return use
+}
+
 export interface Plate {
   kind: PlateKind
   /** 地名（例: 品川） */
@@ -75,14 +97,13 @@ export function mobPlateIsCommercial(id: number, type: string): boolean {
   return (h2 % 1000) / 1000 < mobCommercialRate(type)
 }
 
-/** ランダムなナンバープレート（初回アクセス時の割り振り用） */
+/** ランダムなナンバープレート（初回アクセス時の割り振り用。初回車種は軽自動車なので黄色） */
 export function randomPlate(): Plate {
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]
-  const kei = Math.random() < 0.3
   return {
-    kind: kei ? 'kei' : 'private',
+    kind: 'kei',
     region: pick(PLATE_REGIONS),
-    classNo: kei ? pick(['580', '581', '582', '583', '584', '585']) : pick(['300', '301', '302', '303', '304', '305', '500', '501', '502', '503', '504', '505']),
+    classNo: pick(['580', '581', '582', '583', '584', '585']),
     kana: PLATE_KANA[Math.floor(Math.random() * PLATE_KANA.length)],
     number: String(1 + Math.floor(Math.random() * 9999)),
   }
@@ -96,11 +117,16 @@ export const DEFAULT_PLATE: Plate = {
   number: '1234',
 }
 
-/** 入力をプレートとして使える形に整える（長すぎる文字などを切る） */
-export function sanitizePlate(p: Partial<Plate>): Plate {
+/**
+ * 入力をプレートとして使える形に整える（長すぎる文字などを切る）。
+ * model を渡すと、保存済み kind の用途（自家用／事業用）を保ったまま
+ * 色を車種に合わせて決め直す（旧データで軽自動車に白ナンバー等が付いていても直る）
+ */
+export function sanitizePlate(p: Partial<Plate>, model?: string): Plate {
   const kinds: PlateKind[] = ['private', 'commercial', 'kei', 'keiCommercial']
   const digits = String(p.number ?? '').replace(/[^0-9]/g, '').slice(0, 4)
-  const kind = kinds.includes(p.kind as PlateKind) ? (p.kind as PlateKind) : 'private'
+  const saved = kinds.includes(p.kind as PlateKind) ? (p.kind as PlateKind) : 'private'
+  const kind = model ? plateKindForModel(plateUse(saved), model) : saved
   return {
     kind,
     illuminated: kind === 'private' && p.illuminated === true,

@@ -31,7 +31,7 @@ const error = ref('')
 const model = computed(() => sanitizeModel(profile.value?.carModel ?? 'kei'))
 const carLabel = computed(() => PLAYER_CARS[model.value].label)
 const plate = computed(() =>
-  sanitizePlate({ ...profile.value?.plate, kind: profile.value?.plate.kind as never }),
+  sanitizePlate({ ...profile.value?.plate, kind: profile.value?.plate.kind as never }, model.value),
 )
 const carOptions = computed(() => sanitizeCarOptions(profile.value?.carOptions ?? undefined, model.value))
 const rank = computed(() =>

@@ -800,7 +800,7 @@ export class Game {
     this.regSigns = new RegSigns(this.net)
     this.scene.add(this.regSigns.root)
 
-    settings.plate = sanitizePlate(settings.plate)
+    settings.plate = sanitizePlate(settings.plate, settings.carModel)
     this.player = new PlayerCar(
       this.index,
       this.roads.layout,
@@ -2559,7 +2559,7 @@ export class Game {
     } else if (what === 'server') {
       this.connect()
     } else if (what === 'plate') {
-      settings.plate = sanitizePlate(settings.plate)
+      settings.plate = sanitizePlate(settings.plate, settings.carModel)
       this.player.setModel(settings.carModel)
       this.player.setPlate(settings.plate)
       this.player.setColor(settings.carColor)

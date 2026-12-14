@@ -16,6 +16,8 @@ import {
   randomCaliperColor,
   sanitizeHornFreqs,
   sanitizeHornType,
+  plateKindForModel,
+  plateUse,
   sanitizeModel,
   sanitizePlate,
   type CarModel,
@@ -426,6 +428,7 @@ function load(): Settings {
       const ownedCars: CarModel[] = Array.isArray(saved.ownedCars)
         ? [...new Set([...KEI_MODELS, ...saved.ownedCars.filter((m: unknown): m is CarModel => (CAR_MODELS as readonly string[]).includes(String(m)))])]
         : [...new Set([...KEI_MODELS, savedModel])]
+      const carModel = ownedCars.includes(savedModel) ? savedModel : 'kei'
       return {
         ...base,
         ...rest,
@@ -450,8 +453,9 @@ function load(): Settings {
         deliveryEnabled: saved.deliveryEnabled !== false,
         tutorialDone: saved.tutorialDone === true,
         alwaysClear: saved.alwaysClear === true,
-        carModel: ownedCars.includes(savedModel) ? savedModel : 'kei',
-        plate: sanitizePlate(saved.plate ?? base.plate),
+        carModel,
+        // ナンバーの色は用途（自家用／事業用）と車種から決め直す（旧データの色選択を移行）
+        plate: sanitizePlate(saved.plate ?? base.plate, carModel),
         carOptions: {
           ...sanitizeCarOptions(saved.carOptions),
           // キャリパーの色がまだ保存されていない（追加前の設定）ならランダムに決める
@@ -483,6 +487,18 @@ function load(): Settings {
 }
 
 export const settings = reactive<Settings>(load())
+
+// ナンバーの色は用途（自家用／事業用）と車種から自動で決める。
+// 車種変更・アカウント同期で車種やナンバーが差し替わっても色が合うようにする
+watch(
+  () => [settings.carModel, settings.plate.kind] as const,
+  ([model, kind]) => {
+    const next = plateKindForModel(plateUse(kind), model)
+    if (next !== kind) settings.plate.kind = next
+    // 字光式は普通車の自家用（白）だけ
+    if (next !== 'private' && settings.plate.illuminated) settings.plate.illuminated = false
+  },
+)
 
 // 初回プレイ日と番号は生成した時点で保存しておく（設定を何も変えずに閉じても次回変わらないように）
 try {

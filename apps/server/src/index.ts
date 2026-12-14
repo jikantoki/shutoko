@@ -848,7 +848,7 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     // 表示IDはトークン検証で確定した c.userId だけを使う（申告値は受け取らない）
     userId: sanitizeUserId(c.userId),
     model: sanitizeModel(msg.model),
-    plate: sanitizePlate(msg.plate),
+    plate: sanitizePlate(msg.plate, sanitizeModel(msg.model)),
     color: String(msg.color).slice(0, 16),
     opts: sanitizeCarOptions(msg.opts, msg.model),
   }

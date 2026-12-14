@@ -78,14 +78,37 @@ select {
   padding: 16px;
   box-sizing: border-box;
 }
+/* プレイ画面右上の「車・ナンバー」「設定」は中央のダイアログ。
+   パソコンは画面の80%（80dvw×80dvh）、スマホは全画面 */
 .panel {
   position: absolute;
-  top: 60px;
-  right: 12px;
-  width: min(360px, calc(100% - 24px));
-  max-height: calc(100% - 80px);
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 80vw;
+  width: 80dvw;
+  height: 80vh;
+  height: 80dvh;
   overflow: auto;
   z-index: 10;
+}
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .panel {
+    left: 0;
+    top: 0;
+    transform: none;
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+    padding:
+      max(16px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
 }
 .panel h2,
 .card h2 {

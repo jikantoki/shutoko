@@ -81,7 +81,7 @@ function buildCar(): THREE.Group {
     fog,
   )
   g.add(bodyGroup, ...createWheelMeshes(geo, createWheelMaterial(opts)))
-  const plate = sanitizePlate(props.plate ?? settings.plate)
+  const plate = sanitizePlate(props.plate ?? settings.plate, model)
   const tex = plateTexture(plate)
   const rear = createPlateMesh(tex, plate.illuminated === true)
   rear.position.set(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
