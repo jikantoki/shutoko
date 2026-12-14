@@ -60,16 +60,29 @@ export class Terrain {
     try {
       // heightmap.bin（1行目がメタJSON、続けてint16の標高）があればそちらを読む。
       // base64入りJSONより約4割小さく、解析も速い（npm run data:terrain-bin で作る）
-      let meta: HeightmapMeta
-      let cm: Int16Array
+      let meta!: HeightmapMeta
+      let cm!: Int16Array
       const binRes = await fetch(`${baseUrl}/heightmap.bin`).catch(() => null)
+      let binOk = false
       if (binRes?.ok) {
-        const buf = await binRes.arrayBuffer()
-        const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096))
-        const nl = head.indexOf(10)
-        meta = JSON.parse(new TextDecoder().decode(head.subarray(0, nl))) as HeightmapMeta
-        cm = new Int16Array(buf, nl + 1)
-      } else {
+        try {
+          const buf = await binRes.arrayBuffer()
+          const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096))
+          const nl = head.indexOf(10)
+          if (nl < 0) throw new Error('heightmap.bin にメタJSONの行がありません')
+          meta = JSON.parse(new TextDecoder().decode(head.subarray(0, nl))) as HeightmapMeta
+          // メタJSONの長さ次第で int16 の開始位置が奇数バイトになる。
+          // そのまま Int16Array(buf, nl + 1) を作ると例外になり、地形全体が
+          // 読めなくなって建物・看板等が標高0に置かれ、道路だけ標高ぶん浮く
+          // （都区内全域化の heightmap.bin はヘッダ189バイトで実際に起きた）。
+          // slice でコピーして先頭から読むことでアライメントを吸収する
+          cm = new Int16Array(buf.slice(nl + 1))
+          binOk = true
+        } catch (e) {
+          console.warn('[地形] heightmap.bin が読めなかったため heightmap.json に切り替えます。', e)
+        }
+      }
+      if (!binOk) {
         const res = await fetch(`${baseUrl}/heightmap.json`)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         meta = (await res.json()) as HeightmapMeta
