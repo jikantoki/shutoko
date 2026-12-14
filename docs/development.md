@@ -672,13 +672,15 @@ shutoko.enoki.xyz のログイン情報（ログインID＋パスワード）が
   URL を受け取り、Web 版と同じパスとして開く（`apps/client/src/deepLinks.ts`。
   `/data/`・`/account-api/`・`/.well-known/` 等ページでないパスは開きません）
 
-**署名証明書の SHA-256 フィンガープリントの登録（必須・手作業）**:
-`assetlinks.json` の `sha256_cert_fingerprints` はプレースホルダ
-（`REPLACE_WITH_DEBUG_SHA256_FINGERPRINT` 等）になっているので、
-実際にアプリを署名する証明書の値に置き換えてコミットし、クライアントを
-デプロイしてください。使わない側のプレースホルダは行ごと消してください
+**署名証明書の SHA-256 フィンガープリントの登録**:
+`assetlinks.json` の `sha256_cert_fingerprints` には、開発機の
+デバッグ用 keystore（`~/.android/debug.keystore`、Android Studio の Run で
+入れるアプリ）の SHA-256 を登録済みです。リリース用 keystore や
+Google Play のアプリ署名鍵で署名したアプリでも効かせる場合は、その証明書の
+SHA-256 を配列に追加してコミットし、クライアントをデプロイしてください
 （不正な値が残ると検証に失敗します）。デバッグ用とリリース用は別物なので、
-両方使う場合は両方を配列に入れます。
+両方使う場合は両方を配列に入れます。別のマシンでデバッグビルドを入れる場合は、
+そのマシンのデバッグ用 SHA-256 も追加が必要です。
 
 ```powershell
 # デバッグ用（Android Studio の Run で入れるアプリ。パスワードは android）
@@ -687,6 +689,11 @@ keytool -list -v -keystore $env:USERPROFILE\.android\debug.keystore -alias andro
 keytool -list -v -keystore <自分のkeystore> -alias <エイリアス>
 ```
 
+`keytool` が見つからない場合は、Android Studio 同梱の JDK
+（例: `C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe`。
+インストール先のフォルダ名が `Android Studio1` 等になっていることもあります）
+のものをフルパスで実行してください。
+
 出力の「SHA256:」の値（コロン区切りの16進数）をそのまま入れます。
 Google Play で配布する場合は、Play Console の
 「テストとリリース → アプリの完全性 → アプリ署名鍵証明書」の SHA-256 も
@@ -694,7 +701,7 @@ Google Play で配布する場合は、Play Console の
 
 反映と確認の順序:
 
-1. `assetlinks.json` にフィンガープリントを入れてコミットし、クライアントをデプロイする
+1. `assetlinks.json` に必要なフィンガープリントが入っていることを確認し（デバッグ用は登録済み）、クライアントをデプロイする
 2. `curl https://shutoko.enoki.xyz/.well-known/assetlinks.json` が
    HTTP 200・`Content-Type: application/json` で返ることを確認する
    （リダイレクトがあると検証に失敗します）

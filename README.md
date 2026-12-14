@@ -57,9 +57,10 @@ npm run electron:build  # リポジトリのルートで実行
 - スマホアプリ版・Windows版は、アプリの設定画面でサーバー
   （例: `ws://自宅サーバーのIP:8787`）を入れるとオンライン、空欄ならオフラインで遊べます
 - スマホアプリ版は App Links（`https://shutoko.enoki.xyz/...` を開くとアプリが開く）と
-  ログイン情報のオートフィルに対応しています。効かせるには
-  `apps/client/public/.well-known/assetlinks.json` のフィンガープリントを
-  署名証明書の実値に置き換えてデプロイする必要があります
+  ログイン情報のオートフィルに対応しています。
+  `apps/client/public/.well-known/assetlinks.json` には開発機のデバッグ用
+  署名証明書のフィンガープリントを登録済みで、クライアントのデプロイで公開されます。
+  リリース署名・Play 署名のアプリでも効かせる場合は、その SHA-256 を追加してください
   （手順は docs/development.md の「App Links とログイン情報のオートフィル」）
 - `android/` と `apps/client/release/` は生成物でリポジトリに入っていません
   （`.gitignore` 済み）。署名鍵もリポジトリには無いので、ストア提出用の署名は
