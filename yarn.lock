@@ -1359,6 +1359,7 @@
   dependencies:
     "@capacitor/android" "^9.1.0"
     "@capacitor/core" "^9.1.0"
+    "@capacitor/screen-orientation" "^9.0.2"
 
 "@shutoko/server@file:D:\\Shutoko\\apps\\server":
   version "0.1.0"
