@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",
-    "@capacitor/core": "^9.1.0"
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/screen-orientation": "^9.0.2"
   },
   "devDependencies": {
     "@capacitor/assets": "^4.0.0",

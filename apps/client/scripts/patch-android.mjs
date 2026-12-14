@@ -53,9 +53,15 @@ if (!existsSync(manifestPath)) {
     const after = before.replace(m[0], tag)
     if (after !== before) {
       writeFileSync(manifestPath, after)
-      console.log('[patch-android] AndroidManifest.xml: MainActivity の向き固定を外しました（unspecified）')
+      console.log(
+        '[patch-android] AndroidManifest.xml: MainActivity の向き固定を外しました' +
+          '（unspecified。仕様どおりで、プレイ中だけ LandscapeGate が横向きに固定します）',
+      )
     } else {
-      console.log('[patch-android] AndroidManifest.xml: 向きは固定されていません')
+      console.log(
+        '[patch-android] AndroidManifest.xml: 向き固定なし（仕様どおり。' +
+          'トップ・ログイン・設定は縦画面、プレイ中だけ LandscapeGate が横向きに固定します）',
+      )
     }
   }
 }

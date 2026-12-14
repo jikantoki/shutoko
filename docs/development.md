@@ -615,7 +615,7 @@ npm run android:sync    # 生成後に同期し直してからアプリをビル
 
 アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れます（空欄ならオフライン）。
 
-Android アプリは向きを固定しません（トップ・ログイン・設定は縦画面、プレイだけ横向きを促します）。`android/` フォルダは生成物でリポジトリに入っていないため、アプリID・SDK・権限などの設定の正本は `capacitor.config.ts` とパッチスクリプトに置き、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果。`android/` をリポジトリに入れる方式にしないのは、生成物の差分でリポジトリが膨らむのと、Capacitor の更新でテンプレートが変わるたびに手作業の追随が要るためです）。
+Android アプリは向きを固定しません（トップ・ログイン・設定は縦画面、プレイだけ横向きに固定します。WebView 内では Web 側の `screen.orientation.lock` が効かないため、プレイ中だけ公式プラグイン `@capacitor/screen-orientation` で横向きに固定し、プレイを離れると解除します。実装は `LandscapeGate.vue`。大画面＝タブレット等では Android 16 以降この固定が無効になる場合があり、そのときは縦向き案内表示に任せます。`android:sync` のログ「向き固定なし」は仕様どおりという意味です）。`android/` フォルダは生成物でリポジトリに入っていないため、アプリID・SDK・権限などの設定の正本は `capacitor.config.ts` とパッチスクリプトに置き、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果。`android/` をリポジトリに入れる方式にしないのは、生成物の差分でリポジトリが膨らむのと、Capacitor の更新でテンプレートが変わるたびに手作業の追随が要るためです）。
 
 - `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
 - `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）

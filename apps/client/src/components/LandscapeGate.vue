@@ -7,6 +7,12 @@
  * - PWA マニフェストでは向きを固定しない（トップ・ログイン・設定・プロフィールは
  *   縦画面でも使えるようにするため）。横向き固定はこのプレイページだけ行い、
  *   ページを離れるときに解除して縦画面へ戻れるようにする
+ * - Android アプリ（Capacitor）では WebView 内の Fullscreen API /
+ *   screen.orientation.lock が効かないため、公式プラグイン
+ *   @capacitor/screen-orientation で横向き固定し、離れるときに解除する
+ *   （アプリ全体の向きは AndroidManifest で固定しない。トップ・ログイン・
+ *   設定は縦画面のまま使える。フルスクリーンは MainActivity の没入モードが
+ *   担うので、案内バナーは出さない）
  * - API が使えない環境（iOS Safari など）では、縦向きの間だけ
  *   「横向きにしてください」の案内を出して横向きを促す
  * - デスクトップ（マウス操作）と Electron では何もしない
@@ -18,7 +24,8 @@
  *   アドレスバーに被らないようにしてある（PlayPage.vue）
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { isElectron, isIPhone, isStandalonePwa } from '../platform.ts'
+import { ScreenOrientation } from '@capacitor/screen-orientation'
+import { isCapacitor, isElectron, isIPhone, isStandalonePwa } from '../platform.ts'
 import { settings } from '../game/state.ts'
 
 /** 主な入力がタッチの端末か（タッチ対応のノートPCは除く） */
@@ -46,6 +53,8 @@ function updatePortrait() {
 
 function updateFullscreen() {
   fullscreen.value =
+    // Android アプリは MainActivity の没入モードで常時フルスクリーン
+    isCapacitor() ||
     document.fullscreenElement != null ||
     matchMedia('(display-mode: fullscreen)').matches ||
     isStandalonePwa()
@@ -56,6 +65,15 @@ async function enforce() {
   if (!isTouch || busy) return
   busy = true
   try {
+    if (isCapacitor()) {
+      // WebView 内では Web 側の向き固定が効かないため、ネイティブ側で固定する。
+      // 大画面（タブレット等）では Android 16 以降この固定が無効になる場合があり、
+      // そのときは縦向き案内（rotate-gate）に任せる
+      if (!screen.orientation?.type.startsWith('landscape')) {
+        await ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {})
+      }
+      return
+    }
     const alreadyFullscreen =
       document.fullscreenElement != null || matchMedia('(display-mode: fullscreen)').matches
     // すでに横向きフルスクリーンなら、タップのたびに固定し直さない
@@ -118,6 +136,10 @@ onBeforeUnmount(() => {
   portraitQuery?.removeEventListener('change', updatePortrait)
   window.removeEventListener('pointerdown', onPointerDown)
   document.removeEventListener('fullscreenchange', updateFullscreen)
+  if (isCapacitor()) {
+    // トップ・設定等で縦画面へ戻れるよう、プレイを離れたら固定を解除する
+    void ScreenOrientation.unlock().catch(() => {})
+  }
   try {
     const orientation = screen.orientation as ScreenOrientation & { unlock?: () => void }
     orientation?.unlock?.()
