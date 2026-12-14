@@ -12,6 +12,11 @@ const fs = require('node:fs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 
+// secure: true が無いと app://game/ は安全な接続（セキュアコンテキスト）と
+// 見なされず、AudioWorklet が使えない。エンジン音は物理モデル
+// （vehicles/engineWorklet.ts）を読めず、従来の波形ループの音に落ちてしまう
+// （Web 版・スマホアプリ版と音が変わる）。中身は同梱 dist/ の配信だけなので
+// https と同じ扱いにしてよい
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ])

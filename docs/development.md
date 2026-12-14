@@ -722,7 +722,13 @@ Google Play で配布する場合は、Play Console の
 Windows 版は、Web 版と同じクライアント（`apps/client`）を Electron で包んだものです。
 起動ファイルは `apps/client/electron/main.cjs` で、製品版は `dist/` の中身を
 `app://game/` として配信して開きます（`file://` だと fetch や Web Worker が
-使えないため独自スキームを使います）。インストーラーの設定は
+使えないため独自スキームを使います）。このスキームには `secure: true` を
+付けています。付けないと安全な接続（セキュアコンテキスト）と見なされず
+AudioWorklet が使えなくなり、エンジン音が物理モデル
+（`vehicles/engineWorklet.ts`）ではなく従来の波形ループの音に落ちます
+（2026-12-15 に「Electron 版だけエンジン音が古い」と報告され判明。
+中身は同梱 `dist/` の配信だけなので https と同じ扱いにしています）。
+インストーラーの設定は
 `apps/client/package.json` の `build`（appId `xyz.enoki.shutoko`、
 productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは NSIS）です。
 

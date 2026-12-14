@@ -902,17 +902,30 @@ export function createEngineGraph(c: BaseAudioContext, dest: AudioNode, s: Engin
   }
 }
 
-/** エンジン音の物理モデル（AudioWorklet）を読み込んだか。読めない環境（http の LAN 接続など、安全な接続でない所）は従来の音 */
+/**
+ * エンジン音の物理モデル（AudioWorklet）を読み込んだか。読めない環境
+ * （http の LAN 接続など、安全な接続でない所）は従来の音になる。
+ * 黙って古い音に落ちると気づけないので、落ちた理由はコンソールに出す
+ * （Electron の app:// は secure: true を付け忘れるとここに落ちる）
+ */
 let engineWorklet: Promise<boolean> | null = null
 function loadEngineWorklet(c: AudioContext): Promise<boolean> {
   if (!engineWorklet) {
-    engineWorklet =
-      c.audioWorklet && globalThis.isSecureContext !== false
-        ? c.audioWorklet.addModule(engineWorkletUrl).then(
-            () => true,
-            () => false,
-          )
-        : Promise.resolve(false)
+    if (!c.audioWorklet || globalThis.isSecureContext === false) {
+      console.warn(
+        '[エンジン音] AudioWorklet が使えないため従来の音で鳴らします' +
+          `（isSecureContext=${globalThis.isSecureContext}、audioWorklet=${c.audioWorklet ? 'あり' : 'なし'}）`,
+      )
+      engineWorklet = Promise.resolve(false)
+    } else {
+      engineWorklet = c.audioWorklet.addModule(engineWorkletUrl).then(
+        () => true,
+        (e) => {
+          console.warn('[エンジン音] 物理モデルの読み込みに失敗したため従来の音で鳴らします', e)
+          return false
+        },
+      )
+    }
   }
   return engineWorklet
 }
