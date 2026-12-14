@@ -507,7 +507,13 @@ export function roadRoughnessTexture(e: Edge): THREE.Texture {
 }
 
 let asphaltNormal: THREE.CanvasTexture | null = null
-/** アスファルトの凹凸（法線マップ）。周期の合うノイズから作るので繰り返してもつなぎ目が出ない */
+/**
+ * アスファルトの凹凸（法線マップ）。周期の合う格子ノイズ（値ノイズの重ね合わせ）から作るので、
+ * 繰り返してもつなぎ目が出ない。
+ * 以前は斜めの正弦波6本を重ねていたため、昼に日光が路面で光ると規則正しい斜めの格子模様
+ * （クロスハッチ）がはっきり見えていた（2026-12-15 修正）。粒の細かい不規則なノイズにして、
+ * どの向きにも縞が出ないようにする
+ */
 export function asphaltNormalTexture(): THREE.Texture {
   // 外部PBR（texture/road-asphalt）が登録・読み込み済みなら法線はそちらを使う
   // （ベースカラーは車線標示を描くため手続きテクスチャのまま）
@@ -517,19 +523,36 @@ export function asphaltNormalTexture(): THREE.Texture {
   const S = 256
   const [c, ctx] = canvas(S, S)
   const img = ctx.createImageData(S, S)
-  const waves: [number, number, number, number][] = [
-    [7, 5, 1.0, 0.4], [13, -9, 0.7, 2.1], [23, 17, 0.5, 4.4],
-    [-37, 29, 0.34, 1.2], [53, -41, 0.22, 5.6], [89, 67, 0.13, 3.3],
-  ]
-  const height = (u: number, v: number) =>
-    waves.reduce((sum, [fx, fy, amp, phase]) => sum + amp * Math.sin(2 * Math.PI * (fx * u + fy * v) + phase), 0)
-  const eps = 1 / S
+  const rnd = seededRng('asphalt_normal')
+  // [格子の数, 強さ]。大きなうねりは日光で水面のように光るので入れず、骨材の粒くらいの細かさだけ
+  const octaves: [number, number][] = [[32, 0.25], [64, 0.5], [128, 0.6], [256, 0.5]]
+  const height = new Float32Array(S * S)
+  for (const [n, amp] of octaves) {
+    const lattice = new Float32Array(n * n)
+    for (let i = 0; i < n * n; i++) lattice[i] = rnd() * 2 - 1
+    const cell = S / n
+    for (let y = 0; y < S; y++) {
+      const fy = y / cell
+      const y0 = Math.floor(fy)
+      const ty = fy - y0
+      const sy = ty * ty * (3 - 2 * ty)
+      const y1 = (y0 + 1) % n
+      for (let x = 0; x < S; x++) {
+        const fx = x / cell
+        const x0 = Math.floor(fx)
+        const tx = fx - x0
+        const sx = tx * tx * (3 - 2 * tx)
+        const x1 = (x0 + 1) % n
+        const a = lattice[y0 * n + x0] + (lattice[y0 * n + x1] - lattice[y0 * n + x0]) * sx
+        const b = lattice[y1 * n + x0] + (lattice[y1 * n + x1] - lattice[y1 * n + x0]) * sx
+        height[y * S + x] += amp * (a + (b - a) * sy)
+      }
+    }
+  }
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
-      const u = x / S
-      const v = y / S
-      const dx = (height(u + eps, v) - height(u - eps, v)) * 0.55
-      const dy = (height(u, v + eps) - height(u, v - eps)) * 0.55
+      const dx = height[y * S + ((x + 1) % S)] - height[y * S + ((x - 1 + S) % S)]
+      const dy = height[((y + 1) % S) * S + x] - height[((y - 1 + S) % S) * S + x]
       const inv = 1 / Math.hypot(dx, dy, 1)
       const i = (y * S + x) * 4
       img.data[i] = ((-dx * inv) * 0.5 + 0.5) * 255

@@ -472,7 +472,8 @@ export class RoadBuilder {
         roughnessMap: roadRoughnessTexture(e),
         roughness: 1.0,
         normalMap: asphaltNormalTexture(),
-        normalScale: new THREE.Vector2(0.16, 0.16),
+        // 凹凸は弱めに（強いと昼の日光で路面全体がギラギラ光る。2026-12-15 に 0.16 → 0.08）
+        normalScale: new THREE.Vector2(0.08, 0.08),
         envMapIntensity: 0.85,
         metalness: 0.0,
         polygonOffset: true,
