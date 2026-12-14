@@ -91,6 +91,10 @@ const fragmentShader = /* glsl */ `
   uniform float hour;
   uniform float day;
   uniform vec3 skyColor;
+  // 街のにぎやかさ（Bustle.ts。0〜1、40m 格子を線形補間）
+  uniform sampler2D bustleMap;
+  uniform vec2 bustleOrigin;
+  uniform vec2 bustleSize;
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec3 vTangent;
@@ -133,6 +137,32 @@ const fragmentShader = /* glsl */ `
 
   float rectMask(vec2 p, vec4 r) {
     return step(r.x, p.x) * step(p.x, r.y) * step(r.z, p.y) * step(p.y, r.w);
+  }
+
+  // 文字っぽい模様（升目 lp は 0〜1。横棒・縦棒・斜めの画を乱数 gh で組み合わせる）
+  float glyphMask(vec2 lp, float gh) {
+    float inside = step(0.1, lp.x) * step(lp.x, 0.9) * step(0.06, lp.y) * step(lp.y, 0.94);
+    float st = 0.0;
+    st = max(st, step(0.74, lp.y) * step(lp.y, 0.9) * step(0.45, fract(gh * 3.7)));
+    st = max(st, step(0.44, lp.y) * step(lp.y, 0.58) * step(0.4, fract(gh * 7.3)));
+    st = max(st, step(0.1, lp.y) * step(lp.y, 0.26) * step(0.5, fract(gh * 11.9)));
+    st = max(st, step(0.12, lp.x) * step(lp.x, 0.28) * step(0.45, fract(gh * 5.1)));
+    st = max(st, step(0.72, lp.x) * step(lp.x, 0.88) * step(0.5, fract(gh * 13.7)));
+    st = max(st, step(0.44, lp.x) * step(lp.x, 0.56) * step(0.55, fract(gh * 19.1)));
+    st = max(st, (1.0 - smoothstep(0.06, 0.12, abs(lp.x - lp.y))) * step(0.7, fract(gh * 17.3)));
+    return inside * st * step(0.12, gh);
+  }
+
+  // 広告・看板の地色（派手め。signPalette より彩度の高い色を多めに）
+  vec3 adPalette(float h) {
+    if (h < 0.14) return vec3(0.95, 0.18, 0.42);
+    if (h < 0.28) return vec3(0.15, 0.55, 0.98);
+    if (h < 0.4) return vec3(0.98, 0.84, 0.18);
+    if (h < 0.52) return vec3(0.55, 0.25, 0.85);
+    if (h < 0.64) return vec3(0.1, 0.78, 0.72);
+    if (h < 0.76) return vec3(0.98, 0.45, 0.12);
+    if (h < 0.88) return vec3(0.08, 0.08, 0.1);
+    return vec3(0.96, 0.95, 0.93);
   }
 
   vec3 signPalette(float h) {
@@ -190,6 +220,15 @@ const fragmentShader = /* glsl */ `
   // 1階店舗の発光（看板帯・袖看板・入口）は住宅以外の既定10:00-20:00
   float shopLit = mix(0.04, 1.0, actWork);
     int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage);
+    // ---- 街のにぎやかさ（秋葉原・新宿などの繁華街ほど 1）。住宅・倉庫・低い建物は控えめ ----
+    float busy = texture2D(bustleMap, (vWorld.xz - bustleOrigin) / bustleSize).r;
+    busy *= (usage == 1 || usage == 2 || usage == 9 || usage == 10) ? 0.2 : 1.0;
+    busy *= smoothstep(6.0, 9.0, bh) * (1.0 - smoothstep(80.0, 120.0, bh));
+    // 繁華街の中低層ビルは、雑居ビル・金属パネル（色付きの外装材）が多くなる
+    float rBusy = hash(vec3(sd * 41.0, 4.0, 7.0));
+    if (busy > 0.25 && rBusy < busy * 0.7 && usage != 1 && usage != 2 && bh < 70.0) {
+      style = rBusy < busy * 0.4 ? 4 : 9;
+    }
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
     vec3 viewDir = normalize(cameraPosition - vWorld);
@@ -272,6 +311,16 @@ const fragmentShader = /* glsl */ `
       wallCol = mix(vec3(0.46, 0.24, 0.16), vec3(0.5, 0.32, 0.2), v2);
       homeLike = usage == 3 ? 0.25 : 1.0;
       shops = usage == 3 ? 1.0 : 0.0;
+    }
+
+    // 繁華街の外装: 青・白・赤・黒などはっきりした色の外装材（実写の秋葉原の青いビルなど）
+    if (busy > 0.25 && (style == 4 || style == 9) && hash(vec3(sd * 53.0, 1.0, 1.0)) < busy * 0.8) {
+      float hc = hash(vec3(sd * 71.0, 2.0, 5.0));
+      wallCol = hc < 0.3 ? vec3(0.1, 0.22, 0.55)
+        : (hc < 0.52 ? vec3(0.6, 0.61, 0.6)
+        : (hc < 0.64 ? vec3(0.48, 0.1, 0.1)
+        : (hc < 0.78 ? vec3(0.09, 0.09, 0.1)
+        : (hc < 0.9 ? vec3(0.62, 0.54, 0.38) : vec3(0.2, 0.45, 0.42)))));
     }
 
     // 太陽（月）の光＋空からの光
@@ -704,6 +753,117 @@ const fragmentShader = /* glsl */ `
         col = mix(avg, pattern, fade);
         #endif
       }
+
+      // ---- 繁華街の看板（にぎやかさ busy に比例して増える。窓の細部より遠くまで見える） ----
+      if (busy > 0.04 && bh > 7.0) {
+        float signFade = 1.0 - smoothstep(0.06, 0.45, max(fwUv.x, fwUv.y));
+        // 夜の店の明かり（遅くまで営業する店が多いので 10〜24時）
+        float actLate = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(23.6, 23.95, hour)) + (1.0 - smoothstep(0.0, 0.5, hour)) * 0.6;
+        float glow = 0.3 * day + 0.16 + 1.25 * windowGlow * mix(0.05, 1.0, actLate);
+        vec3 over = col;
+        float overA = 0.0;
+        float fl = floor(vUv.y / floorH);
+
+        // (1) 上の階のテナントの窓文字: 階ごとにテナントが入り、窓に社名・店名の大きな文字
+        //     （色付きのフィルムに白抜き文字、または暗いガラスに白・黄の文字）
+        float tenantH = hash(vec3(fl, sd * 7.7, 13.0));
+        if (fl >= 1.0 && vUv.y < bh - 1.2 && tenantH < busy * 0.55) {
+          vec2 fc = fract(vec2(vUv.x / bayW, vUv.y / floorH));
+          float inW = step(win.x, fc.x) * step(fc.x, win.y) * step(win.z, fc.y) * step(fc.y, win.w);
+          if (inW > 0.5) {
+            vec3 tc = adPalette(hash(vec3(fl, sd * 3.3, 2.0)));
+            float film = step(0.4, fract(tenantH * 13.1));
+            float winH = (win.w - win.z) * floorH;
+            float charW = winH * 0.5;
+            float ly = (fc.y - win.z) / max(win.w - win.z, 0.01);
+            float gx = floor(vUv.x / charW);
+            vec2 lp = vec2(fract(vUv.x / charW), (ly - 0.26) / 0.48);
+            float gh = hash(vec3(gx, fl, sd * 17.0));
+            float txt = glyphMask(lp, gh) * step(0.0, lp.y) * step(lp.y, 1.0);
+            vec3 txtCol = film > 0.5 ? vec3(0.97, 0.96, 0.93) : (fract(tenantH * 5.3) < 0.5 ? vec3(0.98, 0.86, 0.2) : vec3(0.97, 0.96, 0.93));
+            vec3 base = film > 0.5 ? tc : col;
+            vec3 face = mix(base, txtCol, txt);
+            float a = film > 0.5 ? 1.0 : txt;
+            over = mix(over, face * (film > 0.5 || txt > 0.5 ? glow : 1.0), a * signFade);
+            overA = max(overA, a);
+          }
+        }
+
+        // (2) 縦長の壁看板（各階の店の看板を縦に積んだもの。2階から上へ数階分）
+        float period = 7.0 + 7.0 * hash(vec3(sd * 29.0, 3.0, 3.0));
+        float colId = floor((vUv.x + sd * 53.0) / period);
+        float lx = fract((vUv.x + sd * 53.0) / period) * period;
+        float colH = hash(vec3(colId, sd * 9.0, 5.0));
+        float sw = 0.95 + 0.55 * fract(colH * 7.3);
+        float y0 = 4.3;
+        float nF = 2.0 + floor(fract(colH * 3.9) * 6.0);
+        float y1 = min(bh - 0.8, y0 + nF * floorH);
+        if (colH < busy * 0.7 && lx < sw && vUv.y > y0 && vUv.y < y1) {
+          float pi = floor((vUv.y - y0) / floorH);
+          float py = fract((vUv.y - y0) / floorH);
+          vec3 pc = adPalette(hash(vec3(pi, colId, sd * 21.0)));
+          float lum = dot(pc, vec3(0.35, 0.5, 0.15));
+          vec3 tcol = lum > 0.5 ? vec3(0.08) : vec3(0.97, 0.96, 0.93);
+          // 1枚に縦2〜3文字
+          float nC = 2.0 + step(0.5, fract(colH * pi * 1.7 + 0.3));
+          float cy = (py - 0.08) / 0.84 * nC;
+          vec2 lp = vec2(lx / sw, fract(cy));
+          float gh = hash(vec3(floor(cy), pi + colId * 7.0, sd * 13.0));
+          float txt = glyphMask(lp, gh) * step(0.0, cy) * step(cy, nC);
+          vec3 face = mix(pc, tcol, txt);
+          // 枠と、板の間のすき間
+          float edge = max(max(step(lx, 0.05), step(sw - 0.05, lx)), max(step(py, 0.03), step(0.97, py)));
+          face = mix(face, vec3(0.2, 0.2, 0.22), edge);
+          over = mix(over, face * glow * (edge > 0.5 ? 0.5 : 1.0), signFade * 0.98 + (1.0 - signFade) * 0.6);
+          overA = 1.0;
+        }
+
+        // (3) 壁一面の大型広告（ビル数階分。実在の作品・ロゴは使わず、色面と人物っぽい形と題字の架空の絵柄）
+        if (bh > 14.0 && busy > 0.45) {
+          float aU = floor((vUv.x + sd * 131.0) / 22.0);
+          float ah = hash(vec3(aU, sd * 61.0, 7.0));
+          if (ah < (busy - 0.42) * 1.1) {
+            float ax = fract((vUv.x + sd * 131.0) / 22.0) * 22.0;
+            float aw = 9.0 + 9.0 * fract(ah * 17.3);
+            float ay0 = max(5.0, floorH * 2.0);
+            float ay1 = min(bh - 1.2, ay0 + 9.0 + 12.0 * fract(ah * 9.1));
+            if (ax > 1.5 && ax < 1.5 + aw && vUv.y > ay0 && vUv.y < ay1) {
+              vec2 ap = vec2((ax - 1.5) / aw, (vUv.y - ay0) / (ay1 - ay0));
+              vec3 c1 = adPalette(fract(ah * 31.7));
+              vec3 c2 = adPalette(fract(ah * 47.3));
+              vec3 adCol = mix(c1, c2, smoothstep(0.1, 0.95, ap.y + 0.25 * sin(ap.x * 3.0 + ah * 9.0)));
+              // 光の筋・水玉の飾り
+              adCol += vec3(0.25) * (1.0 - smoothstep(0.0, 0.03, abs(fract(ap.x * 3.0 + ap.y * 1.5 + ah) - 0.5) - 0.44));
+              // 人物っぽい形（頭と肩・髪のシルエット）
+              float px = 0.3 + 0.4 * fract(ah * 5.9);
+              vec2 hp = (ap - vec2(px, 0.62)) * vec2((ay1 - ay0) / aw, 1.0);
+              float head = 1.0 - smoothstep(0.13, 0.145, length(hp * vec2(1.0, 0.85)));
+              float hair = 1.0 - smoothstep(0.17, 0.185, length((hp - vec2(0.0, 0.03)) * vec2(0.9, 0.8)));
+              float body = (1.0 - smoothstep(0.26, 0.28, length((ap - vec2(px, 0.2)) * vec2((ay1 - ay0) / aw * 0.9, 1.6)))) * step(ap.y, 0.42);
+              vec3 hairCol = adPalette(fract(ah * 71.1)) * 0.6;
+              vec3 skin = vec3(0.98, 0.86, 0.76);
+              adCol = mix(adCol, hairCol, max(hair, body) * 0.95);
+              adCol = mix(adCol, skin, head);
+              // 目（2つの暗い点）
+              float eyes = (1.0 - smoothstep(0.012, 0.02, length(hp - vec2(-0.045, 0.0)))) + (1.0 - smoothstep(0.012, 0.02, length(hp - vec2(0.045, 0.0))));
+              adCol = mix(adCol, vec3(0.1, 0.15, 0.35), eyes * head);
+              // 題字の帯（下部）
+              float band = step(0.04, ap.y) * step(ap.y, 0.2);
+              float gx = floor(ap.x * aw / 1.4);
+              vec2 lp = vec2(fract(ap.x * aw / 1.4), (ap.y - 0.05) / 0.14);
+              float txt = glyphMask(lp, hash(vec3(gx, aU, sd * 3.0))) * band * step(0.08, ap.x) * step(ap.x, 0.92);
+              adCol = mix(adCol, vec3(0.06, 0.06, 0.08), band * 0.85);
+              adCol = mix(adCol, vec3(0.98, 0.95, 0.4), txt);
+              // 白い縁
+              float frameA = max(max(step(ap.x, 0.012), step(0.988, ap.x)), max(step(ap.y, 0.012), step(0.988, ap.y)));
+              adCol = mix(adCol, vec3(0.92), frameA);
+              over = mix(over, adCol * glow, max(signFade, 0.7));
+              overA = 1.0;
+            }
+          }
+        }
+        col = mix(col, over, min(overA, 1.0));
+      }
     } else {
       // 屋上: 防水シートの継ぎ目、雨水の溜まった暗いまだら、砂利の粒
       col = wallCol * (style == 2 || style == 10 ? 0.6 : 0.75) * light;
@@ -759,6 +919,10 @@ export function createBuildingMaterial(
         hour: { value: 17 },
         day: { value: 0 },
         skyColor: { value: new THREE.Color(0.5, 0.6, 0.75) },
+        // にぎやかさ（setBuildingBustle で差し替える。既定はどこでも 0）
+        bustleMap: { value: emptyBustle() },
+        bustleOrigin: { value: new THREE.Vector2(0, 0) },
+        bustleSize: { value: new THREE.Vector2(1, 1) },
       },
     ]),
     vertexShader,
@@ -771,6 +935,29 @@ export function createBuildingMaterial(
   })
   Object.assign(mat.uniforms, terrainUniforms ?? dummyTerrainUniforms())
   return mat
+}
+
+let emptyBustleTex: THREE.DataTexture | null = null
+function emptyBustle(): THREE.DataTexture {
+  if (!emptyBustleTex) {
+    emptyBustleTex = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat)
+    emptyBustleTex.needsUpdate = true
+  }
+  return emptyBustleTex
+}
+
+/** 街のにぎやかさ（Bustle.ts の格子）を建物シェーダーに渡す */
+export function setBuildingBustle(
+  mat: THREE.ShaderMaterial,
+  tex: THREE.Texture,
+  originX: number,
+  originZ: number,
+  sizeX: number,
+  sizeZ: number,
+): void {
+  mat.uniforms.bustleMap.value = tex
+  mat.uniforms.bustleOrigin.value.set(originX, originZ)
+  mat.uniforms.bustleSize.value.set(sizeX, sizeZ)
 }
 
 /** 地形データがないとき用（どこでも標高0） */

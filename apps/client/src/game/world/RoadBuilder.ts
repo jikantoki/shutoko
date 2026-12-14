@@ -21,7 +21,7 @@ import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
-  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
+  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 
 export const ROAD_TILE = 1000
@@ -39,6 +39,11 @@ const REFLECT_R = 700
 const PIECE_LEN = 150
 const SLAB = 1.3 // 高架の床版の厚さ
 const PARAPET = 1.0 // 壁の高さ
+/** 壁で仕切られていない中央分離帯の縁石の高さ（RoadLayout の medianL/medianR の側） */
+const MEDIAN_CURB = 0.3
+/** その区間の外側の壁: パネル壁の上端（壁の上から）と、金網フェンスの上端 */
+const OUTER_PANEL_TOP = 1.25
+const OUTER_FENCE_TOP = 3.0
 const TUNNEL_H = 5.5
 /** 他の道路に合わせて天井を下げるとき、これより低くなる所は天井を作らず開口にする */
 const TUNNEL_MIN_CEIL = 2.3
@@ -143,6 +148,13 @@ interface TileParts {
   grates: InstanceList
   /** 首都高の視線誘導標（壁の上の反射板つきポスト） */
   delineators: InstanceList
+  /** 中央分離帯の白いガードレール（ビーム）と支柱 */
+  guard: GeoBuffer
+  guardPosts: InstanceList
+  /** 中央分離帯の区間の外側の壁: 縦リブの金属パネルと、その上の金網フェンス・支柱 */
+  panelWall: GeoBuffer
+  fence: GeoBuffer
+  fencePosts: InstanceList
 }
 
 export interface RoadTile {
@@ -252,6 +264,22 @@ export class RoadBuilder {
     roughness: 0.55,
     metalness: 0.25,
     envMapIntensity: 0.7,
+    side: THREE.DoubleSide,
+  })
+  /** 中央分離帯のガードレール（白い塗装鋼板） */
+  private guardMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ec, roughness: 0.38, metalness: 0.35, envMapIntensity: 0.8, side: THREE.DoubleSide })
+  private panelWallMat = new THREE.MeshStandardMaterial({
+    map: panelWallTexture(),
+    roughness: 0.5,
+    metalness: 0.4,
+    envMapIntensity: 0.7,
+    side: THREE.DoubleSide,
+  })
+  private fenceMat = new THREE.MeshStandardMaterial({
+    map: fenceTexture(),
+    alphaTest: 0.4,
+    roughness: 0.45,
+    metalness: 0.6,
     side: THREE.DoubleSide,
   })
   private pierMat = new THREE.MeshStandardMaterial({
@@ -407,6 +435,11 @@ export class RoadBuilder {
         manholes: new InstanceList(),
         grates: new InstanceList(),
       delineators: new InstanceList(),
+      guard: new GeoBuffer(),
+      guardPosts: new InstanceList(),
+      panelWall: new GeoBuffer(),
+      fence: new GeoBuffer(),
+      fencePosts: new InstanceList(),
     }
   }
 
@@ -701,6 +734,38 @@ export class RoadBuilder {
       if (delineators) {
         delineators.name = 'detail'
         group.add(delineators)
+      }
+      const guardGeo = p.guard.toGeometry()
+      if (guardGeo) {
+        const m = new THREE.Mesh(guardGeo, this.guardMat)
+        m.name = 'walls'
+        m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
+      const guardPosts = p.guardPosts.toMesh(this.boxGeo, this.guardMat)
+      if (guardPosts) {
+        guardPosts.name = 'detail'
+        guardPosts.castShadow = true
+        group.add(guardPosts)
+      }
+      const panelGeo = p.panelWall.toGeometry()
+      if (panelGeo) {
+        const m = new THREE.Mesh(panelGeo, this.panelWallMat)
+        m.name = 'barrier'
+        m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
+      const fenceGeo = p.fence.toGeometry()
+      if (fenceGeo) {
+        const m = new THREE.Mesh(fenceGeo, this.fenceMat)
+        m.name = 'barrier'
+        m.castShadow = true
+        group.add(m)
+      }
+      const fencePosts = p.fencePosts.toMesh(this.boxGeo, this.poleMat)
+      if (fencePosts) {
+        fencePosts.name = 'detail'
+        group.add(fencePosts)
       }
       const poles = p.poles.toMesh(this.poleGeo, this.poleMat)
       if (poles) {
@@ -1622,20 +1687,29 @@ export class RoadBuilder {
         let pb = -1, pt = -1
         let pCapL = -1, pCapR = -1, pRailB = -1, pRailT = -1
         let pBarB = -1, pBarT = -1, lastBarS = -Infinity
+        // 中央分離帯（壁で仕切られていない上下線の間）のガードレール・上面、外側のパネル壁・フェンス
+        let pGa0 = -1, pGa1 = -1, pGb0 = -1, pGb1 = -1, pMa = -1, pMb = -1, lastPostS = -Infinity
+        let pPw0 = -1, pPw1 = -1, pFe0 = -1, pFe1 = -1, lastFenceS = -Infinity
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
           // 壁の位置（相手の路面に入る部分は作らない）
           const t = lay ? (side < 0 ? lay.wallL[i] : lay.wallR[i]) : (hw * scale[i] + WALL_GAP) * side
           if (Number.isNaN(t)) {
             pb = pt = pCapL = pCapR = pRailB = pRailT = pBarB = pBarT = -1
+            pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = pPw0 = pPw1 = pFe0 = pFe1 = -1
             lastBarS = -Infinity
             continue
           }
           const x = e.xs[i] + rx[i] * t
           const z = e.zs[i] + rz[i] * t
           const gy = this.groundY(x, z)
+          // この側が壁で仕切られていない中央分離帯か / 反対側が分離帯（＝この側はその区間の外壁）か
+          const med = lay && !tunnel ? (side < 0 ? lay.medianL[i] : lay.medianR[i]) : NaN
+          const isMed = !Number.isNaN(med)
+          const outerOfMed = !isMed && !!lay && !tunnel && !Number.isNaN(side < 0 ? lay.medianR[i] : lay.medianL[i])
           let top = y + PARAPET
           if (tunnel) top = y + TUNNEL_H
+          else if (isMed) top = y + MEDIAN_CURB
           else if (y - gy < -2) top = Math.max(y + PARAPET, gy + 0.8)
           const bottom = y - gy > 1.5 ? y - SLAB : y - 0.3
           const u = e.cum[i] / 4
@@ -1644,8 +1718,63 @@ export class RoadBuilder {
           if (pb >= 0) wall.quad(pb, B, pt, T)
           pb = B
           pt = T
+          if (isMed) {
+            // 分離帯: 壁は低い縁石だけ。笠木・レール・遮音壁は付けない
+            pCapL = pCapR = pRailB = pRailT = pBarB = pBarT = -1
+            pPw0 = pPw1 = pFe0 = pFe1 = -1
+            lastBarS = -Infinity
+            // ガードレール・分離帯の上面は、上下線のうち ID の小さい方だけが作る（2重にしない）
+            const peer = side < 0 ? lay!.medianPeerL[i] : lay!.medianPeerR[i]
+            if (e.id < peer) {
+              const u = e.cum[i] / 4
+              const mx = e.xs[i] + rx[i] * med, mz = e.zs[i] + rz[i] * med
+              // 分離帯の上面（自分の縁石から相手の縁石まで）
+              const far = 2 * med - t
+              const ma = wall.vertex(x, top, z, 0, 1, 0, u, 0)
+              const mb = wall.vertex(e.xs[i] + rx[i] * far, top, e.zs[i] + rz[i] * far, 0, 1, 0, u, Math.abs(far - t) / 4)
+              if (pMa >= 0) wall.quad(pMa, ma, pMb, mb)
+              pMa = ma
+              pMb = mb
+              // 白いガードレールのビーム（両面。中心から ±0.09m、路面から 0.5〜0.85m）
+              const g = tp.guard
+              const gb = y + 0.5, gt = y + 0.85
+              const ax = mx - rx[i] * 0.09, az = mz - rz[i] * 0.09
+              const bx = mx + rx[i] * 0.09, bz = mz + rz[i] * 0.09
+              const a0 = g.vertex(ax, gb, az, -rx[i], 0, -rz[i], u, 0)
+              const a1 = g.vertex(ax, gt, az, -rx[i], 0, -rz[i], u, 1)
+              const b0 = g.vertex(bx, gb, bz, rx[i], 0, rz[i], u, 0)
+              const b1 = g.vertex(bx, gt, bz, rx[i], 0, rz[i], u, 1)
+              if (pGa0 >= 0) {
+                g.quad(pGa0, a0, pGa1, a1)
+                g.quad(pGb0, b0, pGb1, b1)
+              }
+              pGa0 = a0; pGa1 = a1; pGb0 = b0; pGb1 = b1
+              // 支柱（2m おき。白い角柱を縁石の上に）
+              if (i < e.pointCount - 1) {
+                const segLen = e.cum[i + 1] - e.cum[i]
+                const dx = (e.xs[i + 1] - e.xs[i]) / (segLen || 1), dz = (e.zs[i + 1] - e.zs[i]) / (segLen || 1)
+                const gyaw = Math.atan2(-dz, dx)
+                let ps = Math.max(Math.ceil(e.cum[i] / 2) * 2, lastPostS + 2)
+                for (; ps < e.cum[i + 1] && i + 1 <= b; ps += 2) {
+                  const k = (ps - e.cum[i]) / (segLen || 1)
+                  const medK = med + ((side < 0 ? lay!.medianL[i + 1] : lay!.medianR[i + 1]) - med) * k
+                  if (Number.isNaN(medK)) break
+                  const rxk = rx[i] + (rx[i + 1] - rx[i]) * k, rzk = rz[i] + (rz[i + 1] - rz[i]) * k
+                  const px = e.xs[i] + dx * (ps - e.cum[i]) + rxk * medK
+                  const pz = e.zs[i] + dz * (ps - e.cum[i]) + rzk * medK
+                  const py = y + (e.ys[i + 1] - y) * k
+                  tp.guardPosts.add(px, py + MEDIAN_CURB + 0.33, pz, gyaw, 0.12, 0.66, 0.1)
+                  lastPostS = ps
+                }
+              }
+            } else {
+              pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = -1
+            }
+          } else {
+            pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = -1
+          }
           // 壁の笠木（上面）と金属レール（実写の首都高らしい明るい縁取り）
-          if (!tunnel) {
+          if (!tunnel && !isMed) {
             const rail = tp.rails
             const capY = top + 0.02
             const cl = rail.vertex(x - rx[i] * side * 0.2, capY, z - rz[i] * side * 0.2, 0, 1, 0, u, 0)
@@ -1655,6 +1784,29 @@ export class RoadBuilder {
             pCapR = cr
             const rx2 = x + rx[i] * side * 0.06
             const rz2 = z + rz[i] * side * 0.06
+            if (outerOfMed) {
+              // 分離帯のある区間の外壁: 壁の上に縦リブの金属パネル、その上に金網フェンス（実写の首都高）
+              pRailB = pRailT = pBarB = pBarT = -1
+              lastBarS = -Infinity
+              const pw0 = tp.panelWall.vertex(rx2, top + 0.02, rz2, -rx[i] * side, 0, -rz[i] * side, u, 1)
+              const pw1 = tp.panelWall.vertex(rx2, top + OUTER_PANEL_TOP, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
+              if (pPw0 >= 0) tp.panelWall.quad(pPw0, pw0, pPw1, pw1)
+              const uf = e.cum[i] / 3
+              const fe0 = tp.fence.vertex(rx2, top + OUTER_PANEL_TOP, rz2, -rx[i] * side, 0, -rz[i] * side, uf, 1)
+              const fe1 = tp.fence.vertex(rx2, top + OUTER_FENCE_TOP, rz2, -rx[i] * side, 0, -rz[i] * side, uf, 0)
+              if (pFe0 >= 0) tp.fence.quad(pFe0, fe0, pFe1, fe1)
+              pFe0 = fe0
+              pPw0 = pw0
+              pPw1 = pw1
+              pFe1 = fe1
+              // フェンスの支柱（3m おき）
+              if (e.cum[i] - lastFenceS >= 3) {
+                tp.fencePosts.add(rx2, top + OUTER_FENCE_TOP / 2, rz2, 0, 0.07, OUTER_FENCE_TOP, 0.07)
+                lastFenceS = e.cum[i]
+              }
+              continue
+            }
+            pPw0 = pPw1 = pFe0 = pFe1 = -1
             const rb = rail.vertex(rx2, top + 0.3, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
             const rt = rail.vertex(rx2, top + 0.44, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0.14)
             if (pRailB >= 0) rail.quad(pRailB, rb, pRailT, rt)
@@ -1771,6 +1923,8 @@ export class RoadBuilder {
         const side = Math.round(s / 24) % 2 === 0 ? -1 : 1
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
         if (Number.isNaN(wall)) continue
+        // 中央分離帯の側は低い縁石なので、壁の上の視線誘導標は付けない
+        if (!Number.isNaN(side > 0 ? lay.medianR[i] : lay.medianL[i])) continue
         this.net.sample(e, s, wall - side * 0.14, smp)
         const orange = hash01(e.id, 73, Math.round(s / 24)) < 0.5
         tp.delineators.add(
@@ -1808,6 +1962,9 @@ export class RoadBuilder {
       if (e.kind === 'service') continue
       // 地上・高架：首都高は左側、広い一般道は両側、細い道は左右交互に街灯
       const sides = motorway ? [-1] : e.width >= 17 ? [-1, 1] : [k % 2 === 0 ? -1 : 1]
+      // 壁で仕切られていない中央分離帯のある区間は、街灯を分離帯の中央に立てる（下の別ループ）。
+      // 外側の街灯は柱を立てず、路面の光だまりだけ残す
+      const medianLamps = motorway && !!lay && (!Number.isNaN(lay.medianL[i]) || !Number.isNaN(lay.medianR[i]))
       for (const side of sides) {
         // 中央分離帯の側は分離帯の中（歩道はない）
         let w = isMedianSide(junctionsOf(this.net), e, side) ? hw + 0.6 : hw + (walk > 0 ? walk - 0.35 : 0.2)
@@ -1824,17 +1981,19 @@ export class RoadBuilder {
         const baseY = motorway ? y + PARAPET : y + (walk > 0 ? 0.15 : 0)
         const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
         const color = motorway ? LAMP_WARM : hash01(e.id, 81, k) < 0.18 ? LAMP_SODIUM : LAMP_WHITE
-        tp.poles.add(px, baseY + poleH / 2, pz, ry, 1, poleH, 1)
-        // アームと灯具は道路の内側に張り出す
-        const arm = minor ? 0.7 : 1.9
-        const hx = px - rx[i] * arm * side
-        const hz = pz - rz[i] * arm * side
-        const armYaw = Math.atan2(-side * rz[i], side * rx[i])
-        tp.arms.add(
-          px - (rx[i] * arm * side) / 2, baseY + poleH - 0.06, pz - (rz[i] * arm * side) / 2,
-          armYaw, arm + 0.25, 0.09, 0.09,
-        )
-        tp.heads.add(hx, baseY + poleH, hz, ry, minor ? 0.55 : 1.0, 0.16, minor ? 0.32 : 0.48, color)
+        if (!medianLamps) {
+          tp.poles.add(px, baseY + poleH / 2, pz, ry, 1, poleH, 1)
+          // アームと灯具は道路の内側に張り出す
+          const arm = minor ? 0.7 : 1.9
+          const hx = px - rx[i] * arm * side
+          const hz = pz - rz[i] * arm * side
+          const armYaw = Math.atan2(-side * rz[i], side * rx[i])
+          tp.arms.add(
+            px - (rx[i] * arm * side) / 2, baseY + poleH - 0.06, pz - (rz[i] * arm * side) / 2,
+            armYaw, arm + 0.25, 0.09, 0.09,
+          )
+          tp.heads.add(hx, baseY + poleH, hz, ry, minor ? 0.55 : 1.0, 0.16, minor ? 0.32 : 0.48, color)
+        }
         // 路面の光だまり: 街灯の真下と、次の街灯までの中間に置き、前後の光だまりが重なるようにして
         // 街灯の間に暗いところが出ないようにする（真下が少し明るい程度）。道路の傾きに合わせて傾ける
         const both = sides.length === 2
@@ -1850,6 +2009,37 @@ export class RoadBuilder {
             poolSmp.x, poolSmp.y + 0.06, poolSmp.z, Math.atan2(-poolSmp.dz, poolSmp.dx),
             lampStep * 0.95, 1, across, c, Math.atan(poolSmp.grade),
           )
+        }
+      }
+    }
+
+    // ---- 壁で仕切られていない中央分離帯の街灯（実写の首都高: 分離帯の中央に細い柱、両側へ短い腕と灯具） ----
+    // 上下線のうち ID の小さい方だけが立てる（2重にしない）
+    if (motorway && !tunnel && lay) {
+      const step = 40
+      for (let s = Math.ceil(startS / step) * step; s < endS; s += step) {
+        const i = Math.min(e.segmentAt(s), e.pointCount - 2)
+        for (const side of [-1, 1]) {
+          const med = side < 0 ? lay.medianL : lay.medianR
+          const peer = side < 0 ? lay.medianPeerL : lay.medianPeerR
+          if (Number.isNaN(med[i]) || Number.isNaN(med[i + 1]) || !(e.id < peer[i])) continue
+          const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
+          const m = med[i] + (med[i + 1] - med[i]) * t
+          const rxi = rx[i], rzi = rz[i]
+          const px = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t + rxi * m
+          const pz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t + rzi * m
+          const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+          const baseY = y + MEDIAN_CURB
+          const poleH = 9.5
+          const ry = yaw(i)
+          tp.poles.add(px, baseY + poleH / 2, pz, ry, 1.15, poleH, 1.15)
+          // 両側の車線へ腕を出し、それぞれに灯具
+          for (const dir of [-1, 1]) {
+            const arm = 1.5
+            const armYaw = Math.atan2(-dir * rzi, dir * rxi)
+            tp.arms.add(px + (rxi * arm * dir) / 2, baseY + poleH - 0.06, pz + (rzi * arm * dir) / 2, armYaw, arm + 0.2, 0.08, 0.08)
+            tp.heads.add(px + rxi * arm * dir, baseY + poleH, pz + rzi * arm * dir, ry, 0.9, 0.15, 0.42, LAMP_WARM)
+          }
         }
       }
     }
@@ -1870,6 +2060,7 @@ export class RoadBuilder {
         const i = Math.min(e.segmentAt(s), e.pointCount - 2)
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
         if (Number.isNaN(wall)) continue
+        if (!Number.isNaN(side > 0 ? lay.medianR[i] : lay.medianL[i])) continue
         const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
         const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
         const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t

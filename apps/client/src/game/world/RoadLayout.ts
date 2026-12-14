@@ -46,7 +46,22 @@ export interface EdgeLayout {
   zebra1: Float32Array
   /** 本線の外側の線を点線にする位置（NaN = なし） */
   dash: Float32Array
+  /**
+   * 壁で仕切られていない中央分離帯（逆向きの首都高が、路面の端どうし 3.5m 以内で
+   * 同じ高さに並ぶ側）。値は分離帯の中心の横位置（NaN = その側は分離帯ではない）。
+   * RoadBuilder はこの側の壁を低いコンクリートの縁石＋白いガードレールにし、
+   * 分離帯の中央に街灯を立て、反対側（外側）の壁をパネル壁＋金網フェンスにする。
+   * 当たり判定の壁の位置（wallL/wallR）は変えない
+   */
+  medianL: Float32Array
+  medianR: Float32Array
+  /** 分離帯の相手（逆向きの道路）の ID（NaN = なし）。ガードレール・街灯を2重に置かないため */
+  medianPeerL: Float32Array
+  medianPeerR: Float32Array
 }
+
+/** 壁で仕切られていない中央分離帯とみなす、上下線の路面の端どうしの最大のすき間（m） */
+export const OPEN_MEDIAN_GAP = 3.5
 
 /** 壁がある道路か（首都高・トンネル・一般道の橋。橋の欄干も壁として描き、当たり判定を付ける） */
 export const hasWalls = (e: Edge): boolean => e.kind === 'motorway' || e.tunnel || e.bridge
@@ -421,6 +436,10 @@ export class RoadLayout {
       zebra0: new Float32Array(n).fill(NaN),
       zebra1: new Float32Array(n).fill(NaN),
       dash: new Float32Array(n).fill(NaN),
+      medianL: new Float32Array(n).fill(NaN),
+      medianR: new Float32Array(n).fill(NaN),
+      medianPeerL: new Float32Array(n).fill(NaN),
+      medianPeerR: new Float32Array(n).fill(NaN),
     }
     const lw = laneHalf(e)
     const prio = priority(e)
@@ -473,6 +492,17 @@ export class RoadLayout {
           // 逆向き（上下線が隣り合う）: 重なっていたら、間で分けて壁を立てる
           const tf = -nb.lat / c
           const hf = hwf * sc
+          // 壁で仕切られていない中央分離帯（路面の端どうしが近く、同じ高さで並ぶ。トンネルは除く）
+          const gap = Math.abs(tf) - w - hf
+          if (gap < OPEN_MEDIAN_GAP && !e.tunnel && !f.tunnel && Math.abs(nb.y - y) < 0.8 && this.within(nb)) {
+            const sgn = tf > 0 ? 1 : -1
+            const mid = (sgn * w + (tf - sgn * hf)) / 2
+            const arr = sgn > 0 ? L.medianR : L.medianL
+            if (Number.isNaN(arr[i]) || Math.abs(mid) < Math.abs(arr[i])) {
+              arr[i] = mid
+              ;(sgn > 0 ? L.medianPeerR : L.medianPeerL)[i] = f.id
+            }
+          }
           if (Math.abs(tf) >= w + hf) continue
           const b = (tf * w) / (w + hf)
           if (tf > 0) {
@@ -557,6 +587,26 @@ export class RoadLayout {
         const killLeft = i === 0 || Number.isNaN(arr[i - 1]) ? 0 : 1
         const killRight = i + 2 >= n || Number.isNaN(arr[i + 2]) ? 0 : 1
         arr[killLeft <= killRight ? i : i + 1] = NaN
+      }
+    }
+    // 中央分離帯は壁のある所だけ。1〜2頂点だけの短い区間（すれ違う一瞬）は従来の壁のまま
+    for (const [med, peer, wall] of [[L.medianL, L.medianPeerL, L.wallL], [L.medianR, L.medianPeerR, L.wallR]] as const) {
+      for (let k = 0; k < n; k++) if (Number.isNaN(wall[k])) med[k] = NaN
+      let a = 0
+      while (a < n) {
+        if (Number.isNaN(med[a])) {
+          a++
+          continue
+        }
+        let b = a
+        while (b + 1 < n && !Number.isNaN(med[b + 1])) b++
+        if (b - a < 2 && e.cum[b] - e.cum[a] < 30) {
+          for (let k = a; k <= b; k++) {
+            med[k] = NaN
+            peer[k] = NaN
+          }
+        }
+        a = b + 1
       }
     }
     return L

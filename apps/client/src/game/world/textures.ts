@@ -808,6 +808,84 @@ export function barrierTexture(): THREE.CanvasTexture {
   return barrier
 }
 
+let panelWall: THREE.CanvasTexture | null = null
+/**
+ * 首都高の外側の壁のパネル（上下線が壁で仕切られていない区間の外壁。実写の縦リブの金属パネル）。
+ * 横 = 4m 繰り返し（パネル2枚）、縦 = パネルの高さ全体。下の方ほど排ガスで汚れる
+ */
+export function panelWallTexture(): THREE.CanvasTexture {
+  if (panelWall) return panelWall
+  const W = Math.round(512 * TS())
+  const H = Math.round(192 * TS())
+  const [c, ctx] = canvas(W, H)
+  const rnd = seededRng('panelWall')
+  ctx.fillStyle = '#b9bdbd'
+  ctx.fillRect(0, 0, W, H)
+  // 縦のリブ（明暗の帯を細かく繰り返す）
+  const ribs = 40
+  for (let i = 0; i < ribs; i++) {
+    const x = (i * W) / ribs
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'
+    ctx.fillRect(x, 0, (W / ribs) * 0.35, H)
+    ctx.fillStyle = 'rgba(60,64,66,0.16)'
+    ctx.fillRect(x + (W / ribs) * 0.62, 0, (W / ribs) * 0.18, H)
+  }
+  // パネルの継ぎ目（2m ごと）と上下の枠
+  for (let i = 0; i <= 2; i++) {
+    const x = (i * W) / 2
+    ctx.fillStyle = 'rgba(70,74,76,0.85)'
+    ctx.fillRect(x - 3 * TS(), 0, 6 * TS(), H)
+  }
+  for (const fy of [0, 1]) {
+    ctx.fillStyle = 'rgba(96,100,102,0.9)'
+    ctx.fillRect(0, fy * H - 5 * TS(), W, 10 * TS())
+  }
+  // 汚れ（下ほど濃い）と細かいむら
+  const dirt = ctx.createLinearGradient(0, H * 0.45, 0, H)
+  dirt.addColorStop(0, 'rgba(70,70,64,0)')
+  dirt.addColorStop(1, 'rgba(62,62,56,0.45)')
+  ctx.fillStyle = dirt
+  ctx.fillRect(0, H * 0.45, W, H * 0.55)
+  for (let i = 0; i < 1400 * TS(); i++) {
+    const v = 120 + rnd() * 60
+    ctx.fillStyle = `rgba(${v},${v},${v * 0.97},${0.08 + rnd() * 0.15})`
+    ctx.fillRect(rnd() * W, rnd() * H, (1 + rnd() * 3) * TS(), (1 + rnd() * 6) * TS())
+  }
+  panelWall = finish(c)
+  return panelWall
+}
+
+let fence: THREE.CanvasTexture | null = null
+/**
+ * 金網フェンス（菱形の網）。透過で、網の線だけが描かれる（alphaTest で抜く）。
+ * 横 = 3m 繰り返し（支柱1本分）、縦 = フェンスの高さ全体（上下に枠のパイプ）
+ */
+export function fenceTexture(): THREE.CanvasTexture {
+  if (fence) return fence
+  const W = Math.round(512 * TS())
+  const H = Math.round(256 * TS())
+  const [c, ctx] = canvas(W, H)
+  ctx.clearRect(0, 0, W, H)
+  ctx.strokeStyle = 'rgba(150,156,158,1)'
+  ctx.lineWidth = Math.max(1.6, 2.2 * TS())
+  const cell = W / 36
+  ctx.beginPath()
+  for (let x = -H; x < W + H; x += cell) {
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x + H, H)
+    ctx.moveTo(x, 0)
+    ctx.lineTo(x - H, H)
+  }
+  ctx.stroke()
+  // 上下の枠パイプと、繰り返しの端の支柱
+  ctx.fillStyle = 'rgba(128,134,136,1)'
+  ctx.fillRect(0, 0, W, 7 * TS())
+  ctx.fillRect(0, H - 7 * TS(), W, 7 * TS())
+  ctx.fillRect(0, 0, 8 * TS(), H)
+  fence = finish(c)
+  return fence
+}
+
 let sidewalk: THREE.CanvasTexture | null = null
 /**
  * 立体歩道の上面（RoadBuilder の curb）。横 = 2m 繰り返し、縦 = 歩道の幅全体。

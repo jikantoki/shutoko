@@ -40,6 +40,7 @@
     "data:extras": "node tools/run-data.mjs --label data:extras --out-dir apps/client/public/data/extras -- python3 tools/osm/extract_extras.py apps/client/public/data/extras",
     "data:opening-hours": "node tools/run-data.mjs --label data:opening-hours --out apps/client/public/data/extras/opening-hours.json -- python3 tools/osm/extract_opening_hours.py apps/client/public/data/extras",
     "data:address": "node tools/run-data.mjs --label data:address --out apps/client/public/data/extras/address.json -- python3 tools/osm/extract_address.py apps/client/public/data/extras",
+    "data:exits": "node tools/run-data.mjs --label data:exits --out apps/client/public/data/extras/exits.json -- python3 tools/osm/extract_exits.py apps/client/public/data/extras/exits.json",
     "data:toll": "node tools/run-data.mjs --label data:toll --out apps/client/src/game/world/tollBoothsData.ts --out apps/client/public/data/extras/toll.json -- python3 tools/osm/extract_toll.py",
     "assets:trees": "npm --prefix tools/assets install --no-audit --no-fund && npx -y freegame3d@1 download model/town-street-tree-kit model/nature-tree-seasonal-kit model/nature-tree-cherry-kit model/nature-tree-broadleaf-kit model/nature-tree-japan-conifer-kit model/nature-tree-mediterranean-broadleaf-kit --out work/assets/freegame3d && node tools/assets/build-tree-glb.mjs work/assets/freegame3d apps/client/public/assets/models/tree/street-trees.glb"
   },

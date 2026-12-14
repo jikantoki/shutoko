@@ -103,6 +103,37 @@ interface Panel {
   en?: string
   /** 白地の案内パネル（JCT名＋距離） */
   note?: boolean
+  /**
+   * 首都高のIC出口看板（実写の「飯田橋 / Iidabashi / 出口 502 / EXIT / 400m」と分岐の矢印）。
+   * side = 出口の側（左出口・右出口）、num = 出口番号、dist = 分岐までの距離（分岐の地点では無し）
+   */
+  exit?: { side: 'left' | 'right'; num?: string; dist?: string }
+  /** 出口看板の隣の本線側の板に「次は Next」を付ける（text は次の JCT 名） */
+  next?: boolean
+}
+
+/** 出口番号データ（data/extras/exits.json。tools/osm/extract_exits.py が作る） */
+export interface ExitInfo {
+  x: number
+  z: number
+  name?: string
+  en?: string
+  ref?: string
+}
+
+/** OSM の英語名を看板向けに整える（末尾の Exit・Entrance を外し、語頭を大文字に。「Higashi ikebukuro」→「Higashi Ikebukuro」） */
+function signEnglish(en: string | undefined): string | undefined {
+  if (!en) return undefined
+  const t = en
+    .replace(/\s*(Exit|Entrance|Ramp|Interchange)$/i, '')
+    .replace(/(^|[\s-])([a-z])/g, (_m, a: string, b: string) => a + b.toUpperCase())
+    .trim()
+  return t || undefined
+}
+
+/** 出入口・JCT の名前から「出口」「出入口」「ジャンクション」などを外した地名 */
+function junctionBase(name: string): string {
+  return name.replace(/(出入口|出口|入口|ジャンクション|JCT)$/, '').trim()
 }
 
 /** 青看板の1方向分の行き先（text が空なら矢印だけ） */
@@ -225,6 +256,8 @@ export class GuideSigns {
     private net: RoadNetwork,
     /** 道路の重なりの整理結果（壁の位置）。看板の柱を壁の上に立てるのに使う */
     private layout?: RoadLayout,
+    /** 出口番号・英語名（data/extras/exits.json。無ければ出口番号の枠を出さない） */
+    private exits: ExitInfo[] = [],
   ) {
     this.buildGreen()
     this.buildBlueSigns()
@@ -255,6 +288,9 @@ export class GuideSigns {
   blueMergedApproaches = 0
   /** 青看板対象交差点の流出エッジ（通過直後の路線番号標識に使う） */
   private blueExitEdges: Edge[] = []
+
+  /** IC出口看板（実写の首都高の出口案内）を出した分岐の数と、出口番号が分かった数・左右の内訳 */
+  readonly exitSignCounts = { junctions: 0, numbered: 0, left: 0, right: 0, nextJct: 0 }
 
   /** トンネル内の小型看板の枚数（緑・青＝予告含む・道路名）と、壁の内側へ寄せた路線番号標識の枚数 */
   greenTunnelCount = 0
@@ -317,10 +353,45 @@ export class GuideSigns {
         const ref = !e.link ? (num ? num[1] : e.ref || undefined) : undefined
         return { arrow, text, sub, ref, en: englishOf(text) || undefined }
       }
-      const basePanels = [panelFor(left, 'left'), panelFor(right, 'right')]
+      let basePanels = [panelFor(left, 'left'), panelFor(right, 'right')]
       const jshort = jname
         ? jname.replace(/ジャンクション$/, ' JCT').replace(/出入口$/, '').replace(/出口$/, '')
         : ''
+      // IC の出口（片方が一般道へ降りるランプ、もう片方が本線）は、実写の出口看板にする。
+      // JCT（首都高どうしの分岐）は従来の看板のまま
+      const exitEdge = [left, right].find((e) => e.link && this.leadsToGround(e))
+      const mainEdge = exitEdge === left ? right : left
+      let icExit = !!exitEdge && !mainEdge.link && !/ジャンクション|JCT|PA$|ＰＡ$|パーキング/.test(jname)
+      let exitInfo: { side: 'left' | 'right'; num?: string; name: string; en?: string } | null = null
+      // 出口の名前（分岐点に名前が無ければ、ランプの少し先＝100m の出入口の点からも探す）
+      const exitLookup = (edge: Edge) => {
+        let info = this.exitInfoAt(nx, nz, jname)
+        if (!info?.name && !jname) {
+          const rs = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+          net.sample(edge, Math.min(100, edge.length), 0, rs)
+          info = this.exitInfoAt(rs.x, rs.z, '', 400) ?? info
+        }
+        const name = junctionBase(jname) || (info?.name ? junctionBase(info.name) : '') || edge.dest.split(/[;|]/)[0] || ''
+        return { info, name }
+      }
+      // PA（パーキングエリア）の入口は出口ではないので従来の看板のまま
+      if (icExit && exitEdge && /PA$|ＰＡ$|パーキング/.test(exitLookup(exitEdge).name)) icExit = false
+      if (icExit && exitEdge) {
+        const side = exitEdge === left ? 'left' : 'right'
+        const { info, name } = exitLookup(exitEdge)
+        exitInfo = { side, num: info?.ref && /^\d+$/.test(info.ref) ? info.ref : undefined, name, en: name ? signEnglish(info?.en) || englishOf(name) || undefined : undefined }
+        // 本線側の板: 次の JCT（「次は Next 竹橋JCT」）。見つからなければ本線の行き先
+        const nextJ = this.nextJunction(mainEdge, outOf)
+        const mainPanel: Panel = nextJ
+          ? { arrow: 'up', text: nextJ.name, en: nextJ.en, ref: mainEdge.ref || main.ref || undefined, next: true }
+          : { ...panelFor(mainEdge, side === 'left' ? 'right' : 'left'), arrow: 'up' }
+        const exitPanel: Panel = { arrow: side, text: name, en: exitInfo.en, exit: { side, num: exitInfo.num } }
+        basePanels = side === 'left' ? [exitPanel, mainPanel] : [mainPanel, exitPanel]
+        this.exitSignCounts.junctions++
+        this.exitSignCounts[side]++
+        if (exitInfo.num) this.exitSignCounts.numbered++
+        if (nextJ) this.exitSignCounts.nextJct++
+      }
       // 分岐から dist m 手前の位置。前の分岐より手前になる場合は null（配置しない）
       const walkBack = (dist: number): { edge: Edge; at: number } | null => {
         let cur: Edge | undefined = main
@@ -345,8 +416,12 @@ export class GuideSigns {
       for (const dist of [1000, 500, 200, 0]) {
         const pos = walkBack(dist)
         if (!pos) continue
-        const panels = basePanels.map((p) => ({ ...p }))
-        if (jshort || dist > 0) {
+        const panels: Panel[] = basePanels.map((p) => ({ ...p, exit: p.exit ? { ...p.exit } : undefined }))
+        if (icExit) {
+          // 出口看板は距離を板の中に書く（1km・500m・200m。分岐の地点では無し）。白い距離パネルは出さない
+          const ep = panels.find((p) => p.exit)!
+          ep.exit!.dist = dist >= 1000 ? `${dist / 1000}km` : dist > 0 ? `${dist}m` : undefined
+        } else if (jshort || dist > 0) {
           panels.splice(1, 0, {
             arrow: 'up',
             text: jshort || `${dist}m`,
@@ -377,7 +452,7 @@ export class GuideSigns {
           spanL: sp.l,
           spanR: sp.r,
           tunnel: tunnel || undefined,
-          key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '')).join('|')}`,
+          key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '') + (p.exit ? `x${p.exit.side}${p.exit.num ?? ''}${p.exit.dist ?? ''}` : '') + (p.next ? 'n' : '')).join('|')}`,
         })
       }
       // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
@@ -425,6 +500,89 @@ export class GuideSigns {
     const ir = Number.isNaN(r) ? Math.min(hw, lay.clipR[k] / sc) : r
     if (Number.isNaN(l) && Number.isNaN(r)) return { l: -hw, r: hw, inner: ir - il }
     return { l, r, inner: ir - il }
+  }
+
+  /**
+   * ランプが一般道へ降りるか（IC の出口）。ランプをたどって首都高の本線に合流すれば JCT。
+   * 3km 先までに一般道（motorway 以外）へつながれば出口とみなす
+   */
+  private leadsToGround(e: Edge): boolean {
+    // 首都高の道路の next には首都高の道路しか入っていないので、終点から出る一般道は節点で引く
+    if (!this.edgesFrom) {
+      this.edgesFrom = new Map()
+      for (const x of this.net.edges) (this.edgesFrom.get(x.from) ?? this.edgesFrom.set(x.from, []).get(x.from)!).push(x)
+    }
+    const seen = new Set<number>()
+    const stack: { edge: Edge; len: number }[] = [{ edge: e, len: 0 }]
+    while (stack.length) {
+      const { edge, len } = stack.pop()!
+      if (seen.has(edge.id) || len > 3000) continue
+      seen.add(edge.id)
+      const nexts = [...edge.next.map((n) => this.net.edges[n]).filter(Boolean), ...(this.edgesFrom.get(edge.to) ?? [])]
+      // ランプがそこで終わる（一般道へ降りた先がデータに無い）のも出口
+      if (nexts.length === 0) return true
+      for (const nx of nexts) {
+        if (nx.kind !== 'motorway') return true
+        if (!nx.link) continue // 本線に合流 = JCT 側
+        stack.push({ edge: nx, len: len + edge.length })
+      }
+    }
+    return false
+  }
+  private edgesFrom: Map<number, Edge[]> | null = null
+
+  /** 分岐点の近く（250m 以内）の出口番号データ。名前が同じものを優先 */
+  private exitInfoAt(x: number, z: number, jname: string, range = 250): ExitInfo | undefined {
+    const base = junctionBase(jname)
+    let best: ExitInfo | undefined
+    let bestD = range
+    for (const r of this.exits) {
+      const d = Math.hypot(r.x - x, r.z - z) + (base && r.name && junctionBase(r.name) !== base ? 200 : 0) + (r.ref ? 0 : 50)
+      if (d < bestD) {
+        bestD = d
+        best = r
+      }
+    }
+    return best
+  }
+
+  /**
+   * 本線をたどって、次の JCT（首都高どうしの分岐）を探す（20km 先まで）。
+   * 名前は「竹橋JCT」、英語は exits.json の英語名から「Junction」を外したもの
+   */
+  private nextJunction(from: Edge, outOf: Map<number, Edge[]>): { name: string; en?: string } | null {
+    const points = this.net.points.filter((p) => p.kind === 'motorway_junction' && p.name)
+    let cur: Edge | undefined = from
+    let len = 0
+    const seen = new Set<number>()
+    while (cur && len < 20000 && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      len += cur.length
+      const n = cur.pointCount - 1
+      const x = cur.xs[n], z = cur.zs[n]
+      const outs: Edge[] = outOf.get(cur.to) ?? []
+      if (outs.length >= 2) {
+        let jname = ''
+        let best = 80
+        for (const p of points) {
+          const d = Math.hypot(p.x - x, p.z - z)
+          if (d < best) {
+            best = d
+            jname = p.name!
+          }
+        }
+        if (/ジャンクション|JCT/.test(jname)) {
+          const base = junctionBase(jname)
+          const info = this.exitInfoAt(x, z, jname)
+          const en = (info?.en ?? '').replace(/\s*(Junction|junction|JCT)$/, '').trim() || EN[base] || undefined
+          return { name: `${base}JCT`, en }
+        }
+      }
+      const name: string = cur.name
+      const ahead: Edge[] = outs.filter((e) => !e.link)
+      cur = ahead.find((e) => !!name && e.name === name) ?? ahead[0]
+    }
+    return null
   }
 
   /** 分岐の先の行き先（出口の名前、または合流する路線の名前） */
@@ -1803,6 +1961,7 @@ function drawRouteBadge(ctx: CanvasRenderingContext2D, ref: string, x: number, y
  * 文字は板の幅を超えない（長体 → 縮小の順に、必ず収める）
  */
 function drawGreen(ctx: CanvasRenderingContext2D, panels: Panel[], W: number, H: number): PanelRect[] {
+  if (panels.some((p) => p.exit)) return drawExitGantry(ctx, panels, W, H)
   const M = 4 // 外周（箱のほかの面の色を残す）
   const gap = H * 0.08
   const pad = H * 0.12
@@ -1915,6 +2074,198 @@ function drawGreen(ctx: CanvasRenderingContext2D, panels: Panel[], W: number, H:
     x += pw + gap
   }
   return rects
+}
+
+/**
+ * IC出口のある門型看板（実写の首都高・飯田橋出口の手前に寄せたレイアウト）。
+ * 板は縦横比を保ったまま（引き伸ばさない）、出口側の端から並べる:
+ *   左出口 … [出口看板][本線の板]（出口看板が左の車線の上）
+ *   右出口 … [本線の板][出口看板]（出口看板が右の車線の上）
+ * 余った幅は板を置かない（門型の梁だけが見える）
+ */
+function drawExitGantry(ctx: CanvasRenderingContext2D, panels: Panel[], W: number, H: number): PanelRect[] {
+  const M = 4
+  const gap = H * 0.1
+  const hh = H - M * 2
+  const nat = panels.map((p) => (p.exit ? 1.4 : 1.3) * hh)
+  const total = nat.reduce((a, b) => a + b, 0) + gap * (panels.length - 1)
+  const k = Math.min(1, (W - M * 2) / total)
+  const widths = nat.map((n) => n * k)
+  const rightSide = panels[panels.length - 1].exit?.side === 'right'
+  // 出口側の端から並べる
+  let x = rightSide ? W - M - (widths.reduce((a, b) => a + b, 0) + gap * k * (panels.length - 1)) : M
+  const rects: PanelRect[] = []
+  panels.forEach((p, i) => {
+    const pw = widths[i]
+    const y0 = M
+    rects.push({ x0: x, x1: x + pw, y0, y1: y0 + hh })
+    // 板と内側の白い縁取り
+    const ins = H * 0.035
+    ctx.fillStyle = GREEN
+    ctx.beginPath()
+    ctx.roundRect(x, y0, pw, hh, H * 0.03)
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = Math.max(3, H * 0.014)
+    ctx.beginPath()
+    ctx.roundRect(x + ins, y0 + ins, pw - ins * 2, hh - ins * 2, H * 0.04)
+    ctx.stroke()
+    if (p.exit) drawExitPanel(ctx, p, x, y0, pw, hh)
+    else drawMainPanel(ctx, p, x, y0, pw, hh)
+    x += pw + gap * k
+  })
+  return rects
+}
+
+/**
+ * 出口看板の中身。左の列に 地名（大）/ 英語 / 「出口 502」の白枠 / EXIT、
+ * 右の列に分岐の矢印（手前の看板は本線の縦線から斜めに分かれる矢印、分岐の地点では斜めの矢印だけ）と距離。
+ * 右出口は左右を入れ替える（矢印は右上、文字の列は左のまま）
+ */
+function drawExitPanel(ctx: CanvasRenderingContext2D, p: Panel, x: number, y0: number, pw: number, hh: number): void {
+  const ex = p.exit!
+  const right = ex.side === 'right'
+  // 文字の列と矢印の列（左出口は矢印が右、右出口も実写どおり矢印は右の列）
+  // 左出口は分岐の矢じりが左上へ伸びるので、文字の列を少し狭くする
+  const colW = pw * (right ? 0.58 : 0.54)
+  const tx = x + pw * 0.05 + colW / 2
+  const ax = x + pw * (right ? 0.7 : 0.86)
+  ctx.fillStyle = '#ffffff'
+  ctx.strokeStyle = '#ffffff'
+  // 地名（分からない出口は地名なしで「出口」の枠だけ）
+  let w = 0
+  let f = { sx: 1, sy: 1 }
+  if (p.text) {
+    ctx.font = font(hh * 0.27)
+    w = ctx.measureText(p.text).width
+    f = fitScale(w, colW)
+    textAt(ctx, p.text, tx, y0 + hh * 0.21, f.sx, f.sy)
+  }
+  // 英語
+  if (p.en) {
+    ctx.font = fontEn(hh * 0.15)
+    w = ctx.measureText(p.en).width
+    f = fitScale(w, colW)
+    textAt(ctx, p.en, tx, y0 + hh * 0.42, f.sx, f.sy)
+  }
+  // 出口番号（白い枠の中に「出口 502」）と EXIT
+  const boxY = y0 + hh * 0.62
+  if (ex.num) {
+    ctx.font = font(hh * 0.13)
+    const label = '出口'
+    const lw = ctx.measureText(label).width
+    ctx.font = fontEn(hh * 0.15)
+    const nw = ctx.measureText(ex.num).width
+    const space = hh * 0.05
+    const bw = Math.min(colW, lw + space + nw + hh * 0.1)
+    const bh = hh * 0.18
+    ctx.lineWidth = Math.max(2, hh * 0.016)
+    ctx.beginPath()
+    ctx.roundRect(tx - bw / 2, boxY - bh / 2, bw, bh, hh * 0.02)
+    ctx.stroke()
+    const kk = Math.min(1, (bw - hh * 0.08) / (lw + space + nw))
+    const left0 = tx - ((lw + space + nw) * kk) / 2
+    ctx.font = font(hh * 0.13)
+    textAt(ctx, label, left0 + (lw * kk) / 2, boxY + hh * 0.005, kk, 1)
+    ctx.font = fontEn(hh * 0.15)
+    textAt(ctx, ex.num, left0 + (lw + space) * kk + (nw * kk) / 2, boxY + hh * 0.01, kk, 1)
+  } else {
+    ctx.font = font(hh * 0.14)
+    textAt(ctx, '出口', tx, boxY, 1, 1)
+  }
+  ctx.font = fontEn(hh * 0.12)
+  textAt(ctx, 'EXIT', tx, y0 + hh * 0.83, 1, 1)
+  // 矢印
+  const dir = right ? 1 : -1
+  if (ex.dist) {
+    // 本線（縦の細い線）と、そこから斜め上に分かれる出口の矢印
+    const lw = hh * 0.045
+    ctx.lineCap = 'butt'
+    ctx.lineWidth = lw
+    ctx.beginPath()
+    ctx.moveTo(ax, y0 + hh * 0.72)
+    ctx.lineTo(ax, y0 + hh * 0.2)
+    ctx.stroke()
+    const bx = ax, by = y0 + hh * 0.56
+    const len = hh * 0.3
+    const tipX = bx + dir * len * Math.SQRT1_2
+    const tipY = by - len * Math.SQRT1_2
+    ctx.lineWidth = lw * 1.25
+    ctx.beginPath()
+    ctx.moveTo(bx, by)
+    ctx.lineTo(tipX - dir * hh * 0.05, tipY + hh * 0.05)
+    ctx.stroke()
+    // 矢じり
+    const hs = hh * 0.13
+    ctx.beginPath()
+    ctx.moveTo(tipX + dir * hs * 0.15, tipY - hs * 0.15)
+    ctx.lineTo(tipX - dir * hs * 0.95, tipY - hs * 0.15)
+    ctx.lineTo(tipX + dir * hs * 0.15, tipY + hs * 0.95)
+    ctx.closePath()
+    ctx.fill()
+    // 距離
+    // 距離（板の右下。右端の縁取りに掛からないよう、列の中心を内側に寄せて幅を詰める）
+    ctx.font = fontEn(hh * 0.15)
+    w = ctx.measureText(ex.dist).width
+    const dx = x + pw * 0.79
+    f = fitScale(w, (x + pw - hh * 0.08 - dx) * 2)
+    textAt(ctx, ex.dist, dx, y0 + hh * 0.84, f.sx, f.sy)
+  } else {
+    // 分岐の地点: 斜め上の矢印だけ（大きめ。板からはみ出さない大きさ）
+    drawArrow(ctx, x + pw * (right ? 0.76 : 0.78), y0 + hh * 0.5, hh * 0.5, ex.side)
+  }
+}
+
+/**
+ * 出口看板の隣の本線側の板。上に小さく「次は Next」、真ん中に次の JCT 名（大）と英語、
+ * 右の列に上向きの矢印と路線番号の丸（実写の「次は Next 竹橋JCT ⑤ ↑」）。
+ * 次の JCT が見つからないときは「次は Next」なしで本線の行き先を同じ形で出す
+ */
+function drawMainPanel(ctx: CanvasRenderingContext2D, p: Panel, x: number, y0: number, pw: number, hh: number): void {
+  const colW = pw * 0.58
+  const tx = x + pw * 0.06 + colW / 2
+  const ax = x + pw * 0.8
+  ctx.fillStyle = '#ffffff'
+  if (p.next) {
+    ctx.font = font(hh * 0.1)
+    const jw = ctx.measureText('次は').width
+    ctx.font = fontEn(hh * 0.1)
+    const ew = ctx.measureText('Next').width
+    const hx = x + pw * 0.09
+    ctx.textAlign = 'left'
+    ctx.font = font(hh * 0.1)
+    ctx.fillText('次は', hx, y0 + hh * 0.15)
+    ctx.font = fontEn(hh * 0.1)
+    ctx.fillText('Next', hx + jw + hh * 0.05, y0 + hh * 0.15)
+    ctx.textAlign = 'center'
+    void ew
+  }
+  // 名前（「竹橋JCT」の JCT は英字のフォント）
+  const m = p.text.match(/^(.*?)(JCT|IC)?$/)
+  const ja = m?.[1] ?? p.text
+  const suffix = m?.[2] ?? ''
+  const jaPx = hh * 0.27
+  ctx.font = font(jaPx)
+  const jw = ctx.measureText(ja).width
+  ctx.font = fontEn(jaPx * 0.92)
+  const sw = suffix ? ctx.measureText(suffix).width : 0
+  const { sx, sy } = fitScale(jw + sw, colW)
+  const ny = y0 + hh * (p.next ? 0.45 : 0.36)
+  const startX = tx - ((jw + sw) * sx) / 2
+  ctx.font = font(jaPx)
+  textAt(ctx, ja, startX + (jw * sx) / 2, ny, sx, sy)
+  if (suffix) {
+    ctx.font = fontEn(jaPx * 0.92)
+    textAt(ctx, suffix, startX + jw * sx + (sw * sx) / 2, ny + jaPx * 0.03, sx, sy)
+  }
+  if (p.en) {
+    ctx.font = fontEn(hh * 0.14)
+    const f = fitScale(ctx.measureText(p.en).width, colW)
+    textAt(ctx, p.en, tx, y0 + hh * (p.next ? 0.7 : 0.6), f.sx, f.sy)
+  }
+  // 上向き矢印と路線番号
+  drawArrow(ctx, ax, y0 + hh * (p.ref ? 0.36 : 0.5), hh * (p.ref ? 0.48 : 0.6), 'up')
+  if (p.ref) drawRouteBadge(ctx, p.ref, ax, y0 + hh * 0.77, hh * 0.1)
 }
 
 /** 白い矢印（上・左上・右上） */

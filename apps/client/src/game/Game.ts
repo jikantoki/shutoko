@@ -120,7 +120,7 @@ import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
 import { loadRoadside } from './world/Roadside.ts'
-import { GuideSigns } from './world/GuideSigns.ts'
+import { GuideSigns, type ExitInfo } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
 import { setBodyEnvMap, setCarTextureScale, setReflectiveLite, WHEELBASE } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
@@ -134,12 +134,13 @@ import { plateCategoryFor } from './vehicles/plateAtlas.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
 import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
 import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
-import { applySkyToBuildings } from './world/buildingMaterial.ts'
+import { applySkyToBuildings, setBuildingBustle } from './world/buildingMaterial.ts'
+import { bustleTexture, loadBustle } from './world/Bustle.ts'
 import { Minimap } from './ui/Minimap.ts'
 import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
-import { releaseJsonCache } from './world/dataCache.ts'
+import { loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
 import { isIPhone } from '../platform.ts'
 
 const DATA = `${import.meta.env.BASE_URL}data`
@@ -646,6 +647,18 @@ export class Game {
           this.shops = shops
           this.scene.add(shops.group)
         }
+        // 街のにぎやかさ（店の密度と種類から。繁華街のビルほど看板・広告・派手な外装が増える）
+        const bustle = await loadBustle(`${DATA}/shops/shops.json`)
+        if (bustle && this.buildings && !this.disposed) {
+          setBuildingBustle(
+            this.buildings.material,
+            bustleTexture(bustle),
+            bustle.originX,
+            bustle.originZ,
+            bustle.w * bustle.cell,
+            bustle.h * bustle.cell,
+          )
+        }
       },
       async () => {
         // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
@@ -749,7 +762,9 @@ export class Game {
     this.scene.add(this.traffic.root, this.remotes.root)
     this.signals = new Signals(this.net)
     this.scene.add(this.signals.root)
-    this.guideSigns = new GuideSigns(this.net, this.roads.layout)
+    // 出口番号・英語名（首都高の出口看板の「出口 502」「Iidabashi」。13KB ほど。無ければ番号の枠なし）
+    const exitsData = await loadJsonCached<{ exits: ExitInfo[] }>(`${DATA}/extras/exits.json`)
+    this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
     this.scene.add(this.guideSigns.root)
     this.regSigns = new RegSigns(this.net)
     this.scene.add(this.regSigns.root)
