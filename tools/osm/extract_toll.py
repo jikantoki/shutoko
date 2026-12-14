@@ -12,7 +12,7 @@ OpenStreetMap の料金所（barrier=toll_booth / highway=toll_gantry）を取�
 やり方:
   1. Overpass で barrier=toll_booth / highway=toll_gantry を取得する
      （駅の改札も barrier=toll_booth で入っているので、そのままでは使えない）
-  2. 道路ネットワーク（network.json）の motorway エッジから 5m 以内にある
+  2. 道路ネットワーク（network.bin。なければ network.json）の motorway エッジから 5m 以内にある
      ノードだけを本物の料金所として採用する（実測: 114件中49件。
      改札・一般道脇・道路範囲外はこれで落ちる）
   3. 近いノード（30m以内・向きが近い）は1箇所にまとめる
@@ -36,6 +36,7 @@ OpenStreetMap の料金所（barrier=toll_booth / highway=toll_gantry）を取�
 import argparse
 import json
 import math
+import struct
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -46,6 +47,7 @@ from overpass import divisions_for, fetch_elements  # noqa: E402
 from progress import log, wrote  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+NETWORK_BIN = ROOT / "apps/client/public/data/road/network.bin"
 NETWORK_JSON = ROOT / "apps/client/public/data/road/network.json"
 OUT_TS = ROOT / "apps/client/src/game/world/tollBoothsData.ts"
 OUT_JSON = ROOT / "apps/client/public/data/extras/toll.json"
@@ -65,6 +67,46 @@ EST_SKIP_DIST = 150.0
 
 def proj(lon, lat):
     return ((lon - ORIGIN_LON) * M_PER_DEG_LON, (ORIGIN_LAT - lat) * M_PER_DEG_LAT)
+
+
+# network.bin のエッジ種別（packages/shared/src/networkCodec.ts の KINDS と同じ順）
+KINDS = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "service"]
+# エッジ1件の固定部: id, from, to, pts長, lanes, width, limit, kind, flags,
+# ls, np, bus, nu, npt[2], bust[2], name, ref, dest, next長（すべてリトルエンディアン）
+_EDGE_HEAD = struct.Struct("<IQQIBfHBBBBBBHHHHIIIH")
+
+
+def load_network_edges(path):
+    """道路ネットワークのエッジ一覧を読む。network.bin（SHNT形式）を直接読み、
+    従来の network.json も読める。照合に要る項目だけを dict にする
+    （id / from / to / pts / lanes / width / kind / link / name / next）。"""
+    data = path.read_bytes()
+    if data[:4] != b"SHNT":
+        return json.loads(data.decode("utf-8"))["edges"]
+    version, header_len = struct.unpack_from("<HI", data, 4)
+    if version != 1:
+        raise SystemExit(f"{path} の版 {version} は未対応です（networkCodec.ts の VERSION 参照）")
+    header = json.loads(data[10:10 + header_len].decode("utf-8"))
+    strings = header["strings"]
+    edges = []
+    o = 10 + header_len
+    for _ in range(header["edges"]):
+        (eid, frm, to, pts_len, lanes, width, _limit, kind, flags,
+         _ls, _np, _bus, _nu, _npt0, _npt1, _bust0, _bust1,
+         name_id, _ref_id, _dest_id, next_len) = _EDGE_HEAD.unpack_from(data, o)
+        o += _EDGE_HEAD.size
+        nxt = struct.unpack_from(f"<{next_len}I", data, o) if next_len else ()
+        o += 4 * next_len
+        pts = struct.unpack_from(f"<{pts_len}f", data, o)
+        o += 4 * pts_len
+        edges.append({
+            "id": eid, "from": frm, "to": to, "pts": pts,
+            "lanes": lanes, "width": round(width, 3),
+            "kind": KINDS[kind], "link": bool(flags & 1),
+            "name": strings[name_id] if name_id else "",
+            "next": nxt,
+        })
+    return edges
 
 
 class MotorwayIndex:
@@ -139,8 +181,8 @@ def fetch_toll_nodes():
     def query(bbox):
         return (
             "[out:json][timeout:180];\n(\n"
-            f'  nwr["barrier"="toll_booth"]({bbox});\n'
-            f'  nwr["highway"="toll_gantry"]({bbox});\n'
+            f'  nwr["barrier"="toll_booth"]{bbox};\n'
+            f'  nwr["highway"="toll_gantry"]{bbox};\n'
             ");\nout geom;"
         )
 
@@ -152,18 +194,22 @@ def fetch_toll_nodes():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", help="取得済み Overpass JSON（省略時は取得する）")
-    ap.add_argument("--network", default=str(NETWORK_JSON),
-                    help="道路ネットワーク network.json のパス")
+    ap.add_argument("--network", default=None,
+                    help="道路ネットワークのパス（省略時は network.bin、"
+                         "なければ network.json）")
     args = ap.parse_args()
 
-    net_path = Path(args.network)
+    if args.network:
+        net_path = Path(args.network)
+    else:
+        net_path = NETWORK_BIN if NETWORK_BIN.exists() else NETWORK_JSON
     if not net_path.exists():
         raise SystemExit(
-            f"{net_path} がありません。料金所の照合には network.json が必要です"
-            "（network.bin だけの環境では、変換前の network.json を用意してください）"
+            f"{net_path} がありません。料金所の照合には道路ネットワークが必要です"
+            "（先に npm run data:road で network.bin を作ってください）"
         )
-    net = json.loads(net_path.read_text(encoding="utf-8"))
-    edges = net["edges"]
+    edges = load_network_edges(net_path)
+    log(f"道路ネットワーク: {net_path.name}（エッジ {len(edges)} 本）")
     edges_by_id = {e["id"]: e for e in edges}
     index = MotorwayIndex(edges)
 
@@ -276,7 +322,7 @@ def main():
         edge_name = json.dumps(b["edge_name"], ensure_ascii=False)
         lines.append(
             f"  {{ x: {b['x']:.1f}, z: {b['z']:.1f}, dx: {b['dx']:.3f}, dz: {b['dz']:.3f}, "
-            f"width: {b['width']}, lanes: {b['lanes']}, name: {name}, edgeName: {edge_name}, "
+            f"width: {b['width']:g}, lanes: {b['lanes']}, name: {name}, edgeName: {edge_name}, "
             f"est: {str(b['est']).lower()} }},"
         )
     lines.append("]")

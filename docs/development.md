@@ -194,9 +194,9 @@ npm run data:exits
 #   tools/assets/ にだけ入る。キットの取得にネット接続が要る。約1分）
 npm run assets:trees
 
-# OSM の料金所ノードを道路ネットワーク（network.json）と照合して料金所の表を作る
+# OSM の料金所ノードを道路ネットワーク（network.bin。なければ network.json）と照合して料金所の表を作る
 # → apps/client/src/game/world/tollBoothsData.ts と extras/toll.json
-# （道路ネットワークを作り直したら続けて実行。network.json が必要）
+# （道路ネットワークを作り直したら続けて実行）
 npm run data:toll
 ```
 
