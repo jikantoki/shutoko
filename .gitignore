@@ -19,3 +19,6 @@ apps/account/vendor/
 
 # オンラインアカウントの env.php（実値）
 apps/account/env.php
+
+# Android Keystore（署名用）: 秘密情報
+*.keystore
