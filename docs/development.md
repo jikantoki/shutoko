@@ -565,7 +565,9 @@ npm install
 
 cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
-npm run android:sync    # vite build → cap sync android → scripts/patch-android.mjs
+cd ../..
+npm run android:sync    # ルートの転送スクリプト（実体は apps/client 側。
+                        #   vite build → cap sync android → scripts/patch-android.mjs）
 npm run android:open    # Android Studio で android/ を開く
 ```
 
@@ -613,8 +615,9 @@ productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは 
 # リポジトリのルートで（初回だけ）
 npm install
 
-cd apps/client
-npm run electron:dev     # 開発（先に別ターミナルで npm run dev を起動しておく。
+# ルートの転送スクリプト（実体は apps/client/package.json 側）なので、
+# リポジトリのルートからそのまま実行できます
+npm run electron:dev     # 開発（先に別ターミナルで npm run dev:client を起動しておく。
                          #   http://localhost:5173 を Electron で開く）
 npm run electron:build   # vite build → electron-builder --win --x64
 ```
@@ -625,6 +628,11 @@ npm run electron:build   # vite build → electron-builder --win --x64
   リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
 - インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
   `electron/` が入ります。クライアントのソースやデータを変えたら作り直してください
+- Electron のバージョンは `apps/client/package.json` の devDependencies と
+  `build.electronVersion` の両方で固定版（現在 45.6.1）にしています。
+  electron-builder はプラットフォーム別バイナリを落とすため `^45.6.0` のような
+  範囲指定だと「Electron version ... is a range, not a fixed version」で失敗します。
+  上げるときは両方と `package-lock.json` を一緒に更新してください
 - コード署名の設定はリポジトリに入っていないため、配布時は Windows の
   SmartScreen 警告が出ることがあります。署名する場合は electron-builder の
   設定と証明書を別途用意してください

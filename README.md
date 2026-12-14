@@ -36,14 +36,16 @@
 npm run build
 
 # スマホアプリ版（Android / Capacitor）: 要 Android Studio
+# （android:sync / android:open / electron:* はルートから実行できる転送スクリプト。
+#   実体は apps/client/package.json 側にある）
 cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
+cd ../..
 npm run android:sync    # Webビルドして Android プロジェクトへコピー＋自動パッチ
 npm run android:open    # Android Studio で開いてビルド・実行・署名付きAAB作成
 
 # Windows版（Electron）: apps/client/release/ に NSIS インストーラー（.exe）ができる
-# （apps/client にいる状態で。ルートからなら cd apps/client してから）
-npm run electron:build
+npm run electron:build  # リポジトリのルートで実行
 ```
 
 - スマホアプリ版・Windows版は、アプリの設定画面でサーバー
