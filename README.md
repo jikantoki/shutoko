@@ -52,6 +52,11 @@ python tools/icons/make_icons.py apps/client/public/icons
                         # アプリアイコン生成（apps/client/build/icon.png / icon.ico。初回と
                         #   デザイン変更時。無いと既定の Electron アイコンになる）
 npm run electron:build  # リポジトリのルートで実行
+
+# 成果物を GitHub Releases へ上げる（要 gh CLI + gh auth login）
+npm run release         # Setup.exe / app-release.apk / app-release.aab を探して一発で上げる
+                        #   （タグは apps/client/package.json の version から v<version>。
+                        #     既存リリースがあれば資産を上書き。-- --dry-run で確認だけ）
 ```
 
 - スマホアプリ版・Windows版は、アプリの設定画面でサーバー
@@ -63,8 +68,11 @@ npm run electron:build  # リポジトリのルートで実行
   リリース署名・Play 署名のアプリでも効かせる場合は、その SHA-256 を追加してください
   （手順は docs/development.md の「App Links とログイン情報のオートフィル」）
 - `android/` と `apps/client/release/` は生成物でリポジトリに入っていません
-  （`.gitignore` 済み）。署名鍵もリポジトリには無いので、ストア提出用の署名は
-  Android Studio 側で用意してください
+  （`.gitignore` 済み。`*.apk` / `*.aab` / `*Setup*.exe` も同様）。成果物は
+  100MBを超えて通常の push では上げられないため、配布は GitHub Releases へ
+  `npm run release` で上げてください（詳細は docs/development.md の
+  「成果物を GitHub Releases へ上げる」）。署名鍵もリポジトリには無いので、
+  ストア提出用の署名は Android Studio 側で用意してください
 
 ## 開発の約束（人間・AI 共通）
 

@@ -16,6 +16,7 @@
     "android:assets": "npm -w apps/client run android:assets",
     "electron:dev": "npm -w apps/client run electron:dev",
     "electron:build": "npm -w apps/client run electron:build",
+    "release": "node tools/release.mjs",
     "typecheck": "npm -w apps/client run typecheck && npm -w apps/server run typecheck",
     "data:osm": "node tools/run-data.mjs --label data:osm --out work/osm/c1_area.geojson -- python3 tools/osm/extract_osm.py",
     "data:water": "node tools/run-data.mjs --label data:water --out apps/client/public/data/water/water.json -- python3 tools/osm/extract_water.py apps/client/public/data/water/water.json",

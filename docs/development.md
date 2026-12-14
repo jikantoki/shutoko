@@ -63,6 +63,7 @@ tools/
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png / icon.ico）
+  release.mjs            実行ファイル成果物を GitHub Releases へ上げる（npm run release。下記「成果物を GitHub Releases へ上げる」）
   assets/build-tree-glb.mjs Free Game 3D Assets の樹木キットから街路樹の GLB（street-trees.glb。7樹種・LOD0〜2・葉アトラス）を作る（npm run assets:trees）
   assets/package.json      上の加工スクリプト用の依存（@gltf-transform・sharp。ゲーム本体のビルドには不要）
 work/              元データ・一時ファイル置き場（git には入れない）
@@ -795,3 +796,59 @@ npm run electron:build   # vite build → electron-builder --win --x64
   ページだけ `index.html` を返します）。真っ黒・読み込み失敗の切り分け用に
   F12 / Ctrl+Shift+I で開発者ツールを開けます（メニューバーは隠しています）
 
+
+### 成果物を GitHub Releases へ上げる
+
+Windows インストーラー（`Shutoko Drive Setup <バージョン>.exe`、約250MB）と
+Android の `app-release.apk` / `app-release.aab`（各約190MB）は、GitHub の
+ファイルサイズ制限（100MB）を超えるため通常の `git push` では上げられません
+（2026-12-15 に実際に弾かれました）。リポジトリには入れず
+（`.gitignore` で `apps/client/release/`、`apps/client/android/`、`*.apk`、
+`*.aab`、`*Setup*.exe` を除外済み）、GitHub Releases の添付ファイルとして
+配布します。1ファイル2GBまで上げられます。
+
+前提:
+
+- GitHub CLI（`gh`、https://cli.github.com/）が入っていて
+  `gh auth login` 済みであること
+- 成果物がビルド済みであること
+  - Windows: `npm run electron:build` → `apps/client/release/Shutoko Drive Setup <バージョン>.exe`
+  - Android APK: `apps/client/android/app/build/outputs/apk/release/app-release.apk`
+  - Android AAB: `apps/client/android/app/build/outputs/bundle/release/app-release.aab`
+    （APK/AAB は Android Studio の Build → Generate Signed App Bundle / APK で作ります。
+    リポジトリ直下や `apps/client/` 直下に置いてあっても拾います）
+
+使い方（リポジトリのルートで）:
+
+```powershell
+npm run release              # 成果物を探して GitHub Releases へ上げる
+npm run release -- --dry-run # 探すだけ（何が上がるか確認。アップロードしない）
+npm run release -- --draft   # 新規作成時に下書きにする
+```
+
+- タグは `apps/client/package.json` の `version` から `v<バージョン>`
+  （例: `v0.1.0`）を作ります。変えたい場合は
+  `npm run release -- --tag=v0.2.0` のように指定できます
+- 同じタグのリリースが既にあれば資産を上書き（`gh release upload --clobber`）、
+  無ければ新規作成します。リリースノートは成果物一覧つきで自動生成します
+- 見つからない成果物は警告して、あるものだけ上げます。全部無ければエラーで止まります
+- 手元の HEAD が `origin/main` と違う場合は警告します。タグはリモート側の
+  コミットに付くため、ソースの変更は先に push しておくのがおすすめです
+- 実体は `tools/release.mjs` です。対象リポジトリは `origin` の URL から
+  決めます（取れなければ `jikantoki/shutoko`）
+
+間違えて成果物をコミットして push が弾かれた場合の片付け
+（成果物ファイル自体は消えません）:
+
+```powershell
+cd D:\Shutoko
+git rm --cached -r --ignore-unmatch apps/client/release apps/client/android/app/build/outputs
+git rm --cached --ignore-unmatch app-release.apk app-release.aab "Shutoko Drive Setup 0.1.0.exe"
+git status --short   # 成果物が untracked / ignored 側に出ていないか確認
+```
+
+そのうえで `.gitignore` の変更と一緒にコミットし直して push してください。
+既にコミット済みの巨大ファイルは、上の `git rm --cached` を含む新しい
+コミットを作るだけでは履歴から消えず push が弾かれ続けます。その場合は
+成果物を含むコミット自体を作り直す（例: `git reset --soft origin/main` で
+変更をステージに戻し、成果物を外してからコミットし直す）必要があります。
