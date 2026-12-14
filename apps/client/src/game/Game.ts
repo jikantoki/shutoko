@@ -105,6 +105,7 @@ import { RouteCourse } from './world/RouteCourse.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
 import { Shops } from './world/Shops.ts'
 import { BuildingSigns } from './world/BuildingSigns.ts'
+import { RooftopBillboards } from './world/RooftopBillboards.ts'
 import { Parking } from './world/Parking.ts'
 import { Facilities } from './world/Facilities.ts'
 import { PoiProps } from './world/PoiProps.ts'
@@ -340,6 +341,8 @@ export class Game {
   private props!: Props
   private shops: Shops | null = null
   private buildingSigns: BuildingSigns | null = null
+  /** 繁華街のビルの屋上の広告塔（buildings/billboards.json） */
+  private rooftopBillboards: RooftopBillboards | null = null
   private parking: Parking | null = null
   private facilities: Facilities | null = null
   private autoFacilities: Facilities | null = null
@@ -716,6 +719,14 @@ export class Game {
         if (signs && !this.disposed) {
           this.buildingSigns = signs
           this.scene.add(signs.group)
+        }
+      },
+      async () => {
+        // 繁華街のビルの屋上の広告塔（データがなければ何も出ない）
+        const boards = await RooftopBillboards.load(`${DATA}/buildings/billboards.json`, this.terrain)
+        if (boards && !this.disposed) {
+          this.rooftopBillboards = boards
+          this.scene.add(boards.group)
         }
       },
     ]
@@ -3102,6 +3113,7 @@ export class Game {
       const litHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
       this.shops?.update(cx, cz, detail, front, litHour)
       this.buildingSigns?.update(cx, cz, detail, front)
+      this.rooftopBillboards?.update(cx, cz, detail, front)
       this.parking?.update(cx, cz, detail)
       this.facilities?.update(cx, cz, detail, front, litHour)
       this.autoFacilities?.update(cx, cz, detail, front, litHour)
@@ -3198,6 +3210,7 @@ export class Game {
     applySkyToBuildings(this.buildings.material, sky)
     this.shops?.setNight(sky.night)
     this.landmarks?.setNight(sky.night)
+    this.rooftopBillboards?.setNight(sky.night)
     if (this.cloudBlend > 0.03) {
       // 曇り・雨の昼はビルの窓明かりが増える
       const u = this.buildings.material.uniforms
