@@ -23,13 +23,16 @@ OpenStreetMap データを返す（OSM Wiki の Public Overpass API instances
 ブラウザでダウンロードできるか試せるGET URL（最初のクエリの例と、
 最終的に失敗したクエリ）も表示する。
 """
+import hashlib
 import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from urllib.parse import urlparse
 
 from progress import log, source_url
@@ -39,6 +42,26 @@ ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 )
+
+
+class OverpassUnavailable(RuntimeError):
+    """429 等で今はどのエンドポイントにも投げられない状態。
+
+    区画を細分化しても解決せず、かえってリクエストを増やすだけなので、
+    呼び出し側は取得を打ち切って時間をおいて再実行する。成功済みの
+    区画はキャッシュに残るため、再実行では続きから取得できる。
+    """
+
+
+# 429 を返したエンドポイントは、Retry-After（無ければ既定10分）の間使わない。
+_cooldown_until = {}
+_cooldown_lock = threading.Lock()
+# リクエスト開始間隔の下限（秒）。並行取得でも全体でこの間隔を空ける。
+_last_request_at = 0.0
+_request_lock = threading.Lock()
+# クエリごとに開始エンドポイントを回し、特定の1台に集中させない。
+_query_counter = 0
+_query_counter_lock = threading.Lock()
 
 
 def endpoint_host(endpoint):
@@ -105,22 +128,128 @@ def log_failure(prefix, attempt, attempts, endpoint, err, base_wait=5):
         log(head)
         return 0
     wait = retry_wait(attempt, base_wait)
-    next_host = endpoint_host(ENDPOINTS[(attempt + 1) % len(ENDPOINTS)])
     if wait:
-        log(f"{head}。全エンドポイントで失敗したため、{wait}秒待って{next_host}から再試行します")
+        log(f"{head}。全エンドポイントで失敗したため、{wait}秒待って再試行します")
     else:
-        log(f"{head}。待たずに{next_host}を試します")
+        log(f"{head}。待たずに次のエンドポイントを試します")
     return wait
 
 
-def _fetch_cell(query_builder, cell, user_agent, depth, label):
-    s, w, n, e = cell
-    query = query_builder(f"({s},{w},{n},{e})")
-    attempts = int(os.environ.get("SHUTOKO_OVERPASS_ATTEMPTS", "6"))
-    indent = "  " * depth
+
+def _cache_dir():
+    if os.environ.get("SHUTOKO_OVERPASS_CACHE", "").lower() in ("0", "off", "no"):
+        return None
+    custom = os.environ.get("SHUTOKO_OVERPASS_CACHE_DIR")
+    if custom:
+        return Path(custom)
+    return Path(__file__).resolve().parent.parent / "work" / "overpass-cache"
+
+
+def _cache_path(query):
+    directory = _cache_dir()
+    if directory is None:
+        return None
+    digest = hashlib.sha256(query.encode("utf-8")).hexdigest()
+    return directory / f"{digest}.json"
+
+
+def _read_cache(query):
+    path = _cache_path(query)
+    if path is None or not path.exists():
+        return None
+    ttl_hours = float(os.environ.get("SHUTOKO_OVERPASS_CACHE_TTL_HOURS", "168"))
+    if ttl_hours > 0 and time.time() - path.stat().st_mtime > ttl_hours * 3600:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        elements = data.get("elements")
+        return elements if isinstance(elements, list) else None
+    except Exception:
+        return None
+
+
+def _write_cache(query, endpoint, elements):
+    path = _cache_path(query)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "endpoint": endpoint,
+                    "query_sha256": hashlib.sha256(query.encode("utf-8")).hexdigest(),
+                    "elements": elements,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception as err:  # キャッシュ失敗で取得自体は失敗させない
+        log(f"Overpass キャッシュを書けませんでした（取得は続行）: {err}")
+
+
+def _retry_after_seconds(err):
+    headers = getattr(err, "headers", None) or getattr(err, "hdrs", None)
+    value = headers.get("Retry-After") if headers else None
+    try:
+        return max(60, min(int(value), 3600))
+    except (TypeError, ValueError):
+        return int(os.environ.get("SHUTOKO_OVERPASS_429_COOLDOWN", "600"))
+
+
+def _available_endpoint(start):
+    now = time.time()
+    with _cooldown_lock:
+        for offset in range(len(ENDPOINTS)):
+            endpoint = ENDPOINTS[(start + offset) % len(ENDPOINTS)]
+            if _cooldown_until.get(endpoint, 0) <= now:
+                return endpoint
+        waits = [max(0, _cooldown_until.get(e, 0) - now) for e in ENDPOINTS]
+    raise OverpassUnavailable(
+        "全エンドポイントが429のクールダウン中です"
+        f"（最短でも約{int(min(waits) + 59) // 60}分）。"
+        "成功済み区画はキャッシュ済みなので、時間をおいて再実行してください"
+    )
+
+
+def _pace_request():
+    global _last_request_at
+    interval = float(os.environ.get("SHUTOKO_OVERPASS_MIN_INTERVAL", "1.0"))
+    if interval <= 0:
+        return
+    with _request_lock:
+        wait = _last_request_at + interval - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _last_request_at = time.time()
+
+
+def fetch_query(query, user_agent, label="Overpass", attempts=None, base_wait=5):
+    """1クエリを取得する。成功済みクエリはキャッシュから返す。
+
+    429 を返したエンドポイントはクールダウンに入れて使わず、残りの
+    エンドポイントで試す。全てクールダウン中なら OverpassUnavailable。
+    429 以外の失敗で試行を使い切ったら None（呼び出し側が細分化する）。
+    """
+    cached = _read_cache(query)
+    if cached is not None:
+        return cached
+    if attempts is None:
+        attempts = int(os.environ.get("SHUTOKO_OVERPASS_ATTEMPTS", "6"))
+    saw_non_rate_limit = False
+    global _query_counter
+    with _query_counter_lock:
+        start = _query_counter
+        _query_counter += 1
     for attempt in range(attempts):
-        endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
+        endpoint = _available_endpoint(start + attempt)
         try:
+            _pace_request()
             req = urllib.request.Request(
                 endpoint,
                 data=urllib.parse.urlencode({"data": query}).encode(),
@@ -128,19 +257,50 @@ def _fetch_cell(query_builder, cell, user_agent, depth, label):
             )
             with urllib.request.urlopen(req, timeout=180) as res:
                 elements = json.load(res).get("elements", [])
-            if depth:
-                log(f"{indent}{label}: 細分化した区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(elements)} 件")
-            time.sleep(1)
+            _write_cache(query, endpoint, elements)
             return elements
-        except Exception as err:
-            wait = log_failure(f"{indent}{label}", attempt, attempts, endpoint, err)
+        except urllib.error.HTTPError as err:
+            if err.code == 429:
+                cooldown = _retry_after_seconds(err)
+                with _cooldown_lock:
+                    _cooldown_until[endpoint] = time.time() + cooldown
+                log(
+                    f"{label}: Overpass 429（{endpoint_host(endpoint)}）。"
+                    f"このエンドポイントは{cooldown}秒使わず、他を試します"
+                )
+                continue
+            saw_non_rate_limit = True
+            wait = log_failure(label, attempt, attempts, endpoint, err, base_wait=base_wait)
             if wait:
                 time.sleep(wait)
+        except Exception as err:
+            saw_non_rate_limit = True
+            wait = log_failure(label, attempt, attempts, endpoint, err, base_wait=base_wait)
+            if wait:
+                time.sleep(wait)
+    if not saw_non_rate_limit:
+        raise OverpassUnavailable(
+            f"{label}: 全試行が429でした。成功済み区画はキャッシュ済みなので、"
+            "時間をおいて再実行してください"
+        )
+    log_browser_test_url(label, query)
+    return None
+
+
+def _fetch_cell(query_builder, cell, user_agent, depth, label):
+    s, w, n, e = cell
+    query = query_builder(f"({s},{w},{n},{e})")
+    indent = "  " * depth
+    elements = fetch_query(query, user_agent, label=f"{indent}{label}")
+    if elements is not None:
+        if depth:
+            log(f"{indent}{label}: 細分化した区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(elements)} 件")
+        return elements
     if depth >= 3:
         log_browser_test_url(label, query)
         raise SystemExit(
             f"{label}: Overpass API から取得できませんでした"
-            f"（区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f})、{attempts}回試行＋細分化3段）。"
+            f"（区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f})、試行＋細分化3段）。"
             "混雑している可能性があるので、時間をおいて再実行してください"
         )
     log(f"{indent}{label}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")
@@ -181,6 +341,7 @@ def fetch_elements(query_builder, bbox, user_agent, rows=4, cols=4, workers=2, l
         for j in range(cols)
     ]
     attempts = int(os.environ.get("SHUTOKO_OVERPASS_ATTEMPTS", "6"))
+    workers = max(1, int(os.environ.get("SHUTOKO_OVERPASS_WORKERS", workers)))
     log(
         f"{label}: Overpass 取得開始（{rows}×{cols}={len(cells)}区画、並行{min(workers, len(cells))}、"
         f"1区画あたり最大{attempts}回試行、失敗時は4分割）"

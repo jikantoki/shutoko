@@ -74,10 +74,11 @@ export class Signals {
   private active: Site[] = []
   /** active の各サイトが歩行者用インスタンスの何番目か（-1 = 遠いので詰めていない） */
   private pedIndex: number[] = []
-  private poles: THREE.InstancedMesh
+  /** 柱・灯器は外部モデルの部品数だけ InstancedMesh を持つ（手続き生成時は1つ） */
+  private poles: THREE.InstancedMesh[]
   private arms: THREE.InstancedMesh
-  private heads: THREE.InstancedMesh
-  private peds: THREE.InstancedMesh
+  private heads: THREE.InstancedMesh[]
+  private peds: THREE.InstancedMesh[]
   private pedSigns: THREE.InstancedMesh
   private lamps: THREE.InstancedMesh
   private pedLamps: THREE.InstancedMesh
@@ -175,14 +176,17 @@ export class Signals {
     arm.rotateX(Math.PI / 2) // z の向きに長さ 1
     const armGeo = paint(arm, GRAY)
     // 外部アセットが登録・読み込み済みなら柱・灯器の形を差し替える
-    // （先頭パーツのみ。灯火の点灯は従来どおり別メッシュ。未登録時は手続き生成）
-    const extPole = cachedModelParts('signal/pole')?.[0]
-    const extHead = cachedModelParts('signal/head')?.[0]
-    const extPed = cachedModelParts('signal/ped-head')?.[0]
-    this.poles = new THREE.InstancedMesh(extPole?.geometry ?? poleGeo, extPole?.material ?? metal, CAPACITY)
+    // （モデルの全部品を部品ごとに InstancedMesh 化する。灯火の点灯は従来どおり
+    // 別メッシュなので、灯器モデルには点灯面を含めないこと。未登録時は手続き生成）
+    const partMeshes = (key: string, geo: THREE.BufferGeometry, mat: THREE.Material): THREE.InstancedMesh[] => {
+      const parts = cachedModelParts(key)
+      if (!parts?.length) return [new THREE.InstancedMesh(geo, mat, CAPACITY)]
+      return parts.map((part) => new THREE.InstancedMesh(part.geometry, part.material, CAPACITY))
+    }
+    this.poles = partMeshes('signal/pole', poleGeo, metal)
     this.arms = new THREE.InstancedMesh(armGeo, metal, CAPACITY)
-    this.heads = new THREE.InstancedMesh(extHead?.geometry ?? headGeometry(), extHead?.material ?? headMat, CAPACITY)
-    this.peds = new THREE.InstancedMesh(extPed?.geometry ?? pedGeometry(), extPed?.material ?? headMat, CAPACITY)
+    this.heads = partMeshes('signal/head', headGeometry(), headMat)
+    this.peds = partMeshes('signal/ped-head', pedGeometry(), headMat)
     const signTex = pedSignTexture()
     const pedSign = new THREE.PlaneGeometry(0.27, 0.52)
     this.pedSigns = new THREE.InstancedMesh(
@@ -196,16 +200,16 @@ export class Signals {
     this.lamps = new THREE.InstancedMesh(lamp, lampMat, CAPACITY)
     const pedLamp = new THREE.PlaneGeometry(0.22, 0.22) // 表が +z
     this.pedLamps = new THREE.InstancedMesh(pedLamp, lampMat, CAPACITY)
-    for (const im of [this.poles, this.arms, this.heads, this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, ...this.heads, ...this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
       im.count = 0
       // 中身は選び直しのたびに入れ替わるので、refresh で boundingSphere を
       // 表示範囲に合わせて更新する（視錐台・影カメラの両方で切れる）
       im.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
       this.root.add(im)
     }
-    this.poles.castShadow = true
+    for (const im of this.poles) im.castShadow = true
     // 腕は細い管で影は1テクセル以下になるので落とさない（柱と灯器の影は残す）
-    this.heads.castShadow = true
+    for (const im of this.heads) im.castShadow = true
     // 色の配列を最初に作っておく
     this.lamps.setColorAt(0, this.colors[0])
     this.pedLamps.setColorAt(0, this.pedColors[0])
@@ -258,15 +262,15 @@ export class Signals {
     if (this.active.length) { gx /= this.active.length; gy /= this.active.length; gz /= this.active.length }
     let range = 0
     for (const s of this.active) {
-      this.put(this.poles, k, s, BACK, -0.15, s.poleLat)
+      for (const im of this.poles) this.put(im, k, s, BACK, -0.15, s.poleLat)
       const armEnd = s.headLat + HEAD.w / 2 - 0.1
       const len = armEnd - s.poleLat
       this.sc.set(1, 1, len)
       this.put(this.arms, k, s, BACK, ARM_Y, s.poleLat + len / 2, this.sc)
-      this.put(this.heads, k, s, 0, ARM_Y, s.headLat)
+      for (const im of this.heads) this.put(im, k, s, 0, ARM_Y, s.headLat)
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
       if ((s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
-        this.put(this.peds, pedK, s, BACK, PED_Y, s.poleLat + 0.24)
+        for (const im of this.peds) this.put(im, pedK, s, BACK, PED_Y, s.poleLat + 0.24)
         this.put(this.pedSigns, pedK, s, BACK, PED_Y - 0.72, s.poleLat + 0.15)
         this.pedIndex.push(pedK)
         pedK++
@@ -276,17 +280,17 @@ export class Signals {
       range = Math.max(range, Math.hypot(s.x - gx, s.y - gy, s.z - gz))
       k++
     }
-    for (const im of [this.poles, this.arms, this.heads]) {
+    for (const im of [...this.poles, this.arms, ...this.heads]) {
       im.count = k
       this.upload(im.instanceMatrix, k)
     }
-    for (const im of [this.peds, this.pedSigns]) {
+    for (const im of [...this.peds, this.pedSigns]) {
       im.count = pedK
       this.upload(im.instanceMatrix, pedK)
     }
     this.lamps.count = k
     this.pedLamps.count = pedK
-    for (const im of [this.poles, this.arms, this.heads, this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, ...this.heads, ...this.peds, this.pedSigns, this.lamps, this.pedLamps]) {
       im.boundingSphere?.center.set(gx, gy + POLE_H / 2, gz)
       if (im.boundingSphere) im.boundingSphere.radius = range + 20
     }

@@ -162,7 +162,7 @@ const congestion = new CongestionTracker(net)
 // 環境変数 ADMIN_PASSWORD があればそちらを優先し、なければ既定値 'admin'。
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin'
 /** 管理画面から切り替えられる設定（再起動で既定に戻る。永続化はしない） */
-const adminSettings = { signalPriority: true, idleSaver: true }
+const adminSettings = { signalPriority: true, idleSaver: true, farMobSaver: true }
 // ---- サーバー抜き打ちイベント ----
 // 30分に1回、ランダムな下道の場所（半径100m）を10分間対象にし、期間内に一瞬でも
 // 入ったプレイヤーへ報酬（1000〜5000コイン、500刻み）を付与する。
@@ -445,6 +445,7 @@ function adminState() {
       weatherFixed: weather.fixedKind,
       signalPriority: adminSettings.signalPriority,
       idleSaver: adminSettings.idleSaver,
+      farMobSaver: adminSettings.farMobSaver,
     },
     event: activeEvent
       ? {
@@ -541,6 +542,10 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     }
     if (typeof body.signalPriority === 'boolean') adminSettings.signalPriority = body.signalPriority
     if (typeof body.idleSaver === 'boolean') adminSettings.idleSaver = body.idleSaver
+    if (typeof body.farMobSaver === 'boolean') {
+      adminSettings.farMobSaver = body.farMobSaver
+      sim.farSaver = ground.farSaver = bicycle.farSaver = body.farMobSaver
+    }
     // 時刻・天気はすぐ全員へ配る（通常は1秒ごとの配信でも届く）
     const tmsg = timeMessage()
     const wmsg = weatherMessage()
@@ -549,7 +554,7 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
       if (!c.viewer) sendRaw(c.ws, wmsg)
     }
     console.log(
-      `管理画面で設定変更: MOB 首都高 ${sim.targetCount} 台・一般道 ${ground.targetCount} 台・自転車 ${bicycle.targetCount} 台 / 時刻 ${fmtHour(clock.hour)} / 天気 ${weather.state.weather}${weather.fixedKind ? '（固定）' : ''} / 信号優先 ${adminSettings.signalPriority ? 'ON' : 'OFF'} / 無人時サボり ${adminSettings.idleSaver ? 'ON' : 'OFF'}`,
+      `管理画面で設定変更: MOB 首都高 ${sim.targetCount} 台・一般道 ${ground.targetCount} 台・自転車 ${bicycle.targetCount} 台 / 時刻 ${fmtHour(clock.hour)} / 天気 ${weather.state.weather}${weather.fixedKind ? '（固定）' : ''} / 信号優先 ${adminSettings.signalPriority ? 'ON' : 'OFF'} / 無人時サボり ${adminSettings.idleSaver ? 'ON' : 'OFF'} / 遠方MOB簡略化 ${adminSettings.farMobSaver ? 'ON' : 'OFF'}`,
     )
     adminJson(res, 200, adminState())
     return
@@ -965,7 +970,8 @@ wss.on('connection', (ws) => {
 // 負荷削減の方針:
 // - プレイヤー・観覧者が誰もいない間は交通シミュレーション・渋滞集計・配信を止める
 //   （ゲーム内時刻・天気・風だけは進め続ける。誰か来たらその場から再開する）
-// - MOB はプレイヤーから遠いほど加速度の計算を間引く（traffic.ts の MOB_LOD_*）
+// - MOB はプレイヤーから遠いほど計算を間引く。遠方（4500m超）は加速度も位置も1秒ごとに
+//   まとめて進める簡略更新（traffic.ts の MOB_LOD_*。管理画面で切れる）
 // - MOB スナップショットは 5Hz で配り、近いプレイヤー同士は符号化結果を使い回す
 let tickCount = 0
 let tickMsAvg = 0

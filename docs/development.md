@@ -1,0 +1,571 @@
+# 開発
+
+（README.md から分割した詳細文書。目次と開発の約束は README.md 参照）
+
+## 開発
+
+### フォルダ構成
+
+```
+packages/shared/   サーバーとクライアントで共用（道路網・交通シミュレーション・通信形式・ナンバー・一般道の交差点の形 junctions.ts・風 wind.ts・天気 weather.ts・渋滞集計 congestion.ts・観覧用 MOB 配信 viewer.ts）
+apps/server/       ゲームサーバー（Node.js + WebSocket）。Docker で動かす
+apps/account/      オンラインアカウント API（PHP + MySQL + composer。登録・ログイン・データ同期。下記）
+docker/account/    アカウント API の Dockerfile（PHP + Apache）
+apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Capacitor）/ Windows（Electron）
+  src/game/          3D 部分（Vue からは Game クラスだけを使う）
+    world/             道路・建物・空・信号（外部モデルの街路樹をまとめて描く TreeBatch.ts、街のにぎやかさの格子 Bustle.ts（計算だけは three に依存しない bustleGrid.ts に分け、データ生成ツールと共有）、屋上の広告塔 RooftopBillboards.ts を含む）
+    vehicles/          プレイヤーの車・MOB・ナンバー・エンジン（疑似AT の変速表と気筒数・排気系 engine.ts、エンジン音の物理モデル engineSynth.ts と AudioWorklet engineWorklet.ts）
+    net/               サーバー接続・オフライン用シミュレーション
+    assets/            外部アセットの登録簿 registry.ts と共通ローダー loader.ts（GLB・PBR・デカール・スカイボックス。未登録要素は手続き生成にフォールバック）
+    audio.ts           効果音（クラクション・バック中の警告音・エンジン音・MOBとの衝突音。Web Audio で音を作る）
+    windSound.ts       風の音・車種ごとの風切り音
+    rainSound.ts       雨の音（雨粒・跳ね上げ）
+    violations.ts      違反・交通事故の履歴（端末に保存）
+  src/components/    画面の部品（HUD・ナンバー編集・設定）
+  public/assets/     外部アセット置き場（models/・textures/・decals/・skybox/。手順書 README.md とライセンス台帳 LICENSES.md 付き。現在は街路樹 models/tree/street-trees.glb だけ導入済み）
+tools/
+  area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域。road と context の2層）
+  area.py / area.ts      area.json を Python / TypeScript から読む（SHUTOKO_AREA で切り替え）
+  overpass.py            Overpass API の区画分割取得（3エンドポイントを失敗時に即切り替え・4分割再試行・IDで重複排除。区画の n/m・リトライ先・件数を表示）
+  progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
+  run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
+  network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
+  osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
+  osm/extract_water.py   OSM から海・川の水面（water.json）を作る
+  osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
+  osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
+  osm/extract_landuse.py OSM から土地利用（landuse.json）を作る
+  osm/extract_shops.py  OSM から店の場所（shops.json）を作る
+  osm/extract_parking.py OSM の amenity=parking から駐車場（parking/parking.json）を作る
+  osm/extract_facilities.py OSM の amenity/leisure/tourism/historic/office/craft 等から施設名看板用データ（facilities/facilities.json）を作る
+  osm/extract_poi.py    OSM から小物 POI（ポスト・ベンチ・自販機・バス停など。facilities/poi.json）を作る
+  osm/extract_extras.py OSM から未取り込み候補14カテゴリ（送電鉄塔・橋名・踏切・バス路線・地下鉄・地名・スポーツ面・店施設属性・駐車場属性・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。extras/*.json）を作る
+  osm/extract_address.py extras/place.json の地名点に近傍住所点の区名を焼き込んだ住所引き用データ（extras/address.json）を作る
+  osm/extract_exits.py OSM の高速道路の出入口・JCT から出口番号・英語名（extras/exits.json）を作る（首都高の出口看板用）
+  osm/extract_toll.py OSM の料金所ノードを道路ネットワークと照合し、料金所の場所・向き・幅の表（tollBoothsData.ts と extras/toll.json）を作る
+  plateau/large-facilities.ts 大型施設（ドンキ・イオン・ヨーカドー等）の建物全体外装の対象棟（facilities/large.json）を決める
+  osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る
+  osm/extract_building_types.py OSM の building タグから建物の種類（osm-buildings.json）を作る
+  osm/extract_building_names.py OSM の building＋name タグから建物名（buildings/building-names.json）を作る
+  osm/tile_points.py    点データ（店・施設・看板・建物名）を1kmタイル＋manifestに分割する（全域化の遅延読み込み用）
+  jartic/extract_jartic.py JARTIC の交通規制情報から範囲内の分を取り出す
+  terrain/extract_terrain.py 国土地理院DEMから標高グリッド（heightmap）を作る
+  terrain/convert_heightmap.py heightmap.json を heightmap.bin に変換する（再生成なしの移行用）
+  terrain/apply_terrain.py   道路ネットワークに標高を焼き込む（通常は不要。build-network.ts の --terrain が同じことをする）
+  road/build-network.ts  道路ネットワーク（network.bin）を作る
+  road/convert-network.ts 既存の network.json を network.bin に変換する（再生成なしの移行用）
+  road/heights.ts        道路の高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差。build-network.ts から使う）
+  road/jartic.ts         JARTIC の交通規制を道路に当てはめる（build-network.ts から使う）
+  road/setback.ts        一般道の車道の端から建物（か隣の道路）までのすき間を測る（setback.bin。広い歩道・植樹帯・中央分離帯の幅に使う）
+  plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
+  plateau/shop-fronts.ts  店の店先を置く建物の壁（位置・外向き・幅）を決める（shops/fronts.json）
+  plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
+  plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
+  plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
+  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン）
+  assets/build-tree-glb.mjs Free Game 3D Assets の樹木キットから街路樹の GLB（street-trees.glb。7樹種・LOD0〜2・葉アトラス）を作る（npm run assets:trees）
+  assets/package.json      上の加工スクリプト用の依存（@gltf-transform・sharp。ゲーム本体のビルドには不要）
+work/              元データ・一時ファイル置き場（git には入れない）
+```
+
+### 外部アセット（GLB・PBRテクスチャ等）
+
+CC0等の外部アセットでグラフィックを強くするための仕組みです。現在差し替え済みなのは**街路樹だけ**で（Free Game 3D Assets の樹木モデル。上の「道路沿いの物」参照）、ほかの要素は手続き生成のままです。
+
+- 置き場は `apps/client/public/assets/`（`models/`・`textures/`・`decals/`・`skybox/`）。既存の `public/data/` とは別系統です
+- 「どの要素にどのアセットを使うか」は `apps/client/src/game/assets/registry.ts` の登録簿1か所で宣言します。要素ごとの接続点（街路樹・小物・信号・道路テクスチャ・スカイボックス等）と、未登録時のフォールバックは同ファイルの `ASSET_SLOTS` に棚卸ししてあります
+- 読み込みは `apps/client/src/game/assets/loader.ts` の共通ローダー（GLTFLoader＋キャッシュ、スケール・向き・原点の正規化、InstancedMesh化の補助、PBRの色空間とタイル繰り返し）。起動時に先読みし、失敗した要素は手続き生成に戻ります
+- 配線済み（登録すれば差し替わる）のは街路樹・植え込み・小物・信号の柱と灯器（全部品）・街灯・道路アスファルトの法線と粗さ・地面／歩道／コンクリートのPBR一式・スカイボックスです（このうち登録済みは街路樹。1つの GLB に複数の要素を入れて登録ごとに `nodePrefix` で抜き出せ、メッシュ名の末尾 `_LOD1`・`_LOD2` は詳細度の段として読まれます）。建物ファサード・車両・デカールは置き場と登録キーだけ用意してあり、差し替えには各要素側の切り出し作業が要ります。素材の出典は `/credits` と `apps/client/public/assets/LICENSES.md` に記録します
+- 追加手順（置き場所、登録の書き方、スケール・向きの合わせ方、ライセンス記録、性能の目安）は `apps/client/public/assets/README.md` に、ライセンス台帳は同 `LICENSES.md` にあります。Free Game 3D Assets の素材には生成AIで作られたものが含まれるため、このゲームをストア等で公開・販売するときは、各ストアの規約に従って生成AIの使用を申告してください。アセットのバイナリファイルは Muse 経由ではpushできないため、Windows側の作業コピーで git に入れてください
+
+### 必要なもの
+
+- Node.js **22.18 以上**（`.ts` のツールやサーバーをそのまま実行するため）
+- Python 3 と pyosmium（`pip install osmium`）… OSM の取り出しのときだけ。水面を作るときは shapely（`pip install shapely`）も要る
+- Docker（サーバーを動かすとき。オンラインアカウントの MySQL + PHP も Docker で動かすため、ホストに PHP / MySQL / composer は不要）
+- Android Studio（Android 版をビルドするとき）
+
+### データを作る
+
+`work/` に元データを置いてから実行します。
+
+`npm run data:*` は共通ラッパー（`tools/run-data.mjs`）経由で実行され、コンソールに必ず状況が出ます。
+
+- 開始時にコマンドと生成先、実行中は30秒ごとに経過時間、完了時は所要時間と生成ファイルのサイズ、失敗時は理由と終了コードを表示します。出力が空のまま終わることはありません
+- Overpass 取得は区画の完了数（n/m区画）・累計件数、失敗時は「何回目／どのエンドポイントで失敗し、次にどのエンドポイントを試すか」、4分割して再取得するときも表示します（`tools/overpass.py` と店・建物名・建物種類の各スクリプト）。施設・小物POIはキーごとの取得も n/m で表示します
+- Overpass のエンドポイントは `maps.mail.ru` → `overpass-api.de` → `overpass.private.coffee` の3つで、いずれも全世界カバーの公開インスタンスのため取得できる OpenStreetMap データは同じです（各インスタンスの更新の遅れが数分〜数時間ずれることはありますが、ゲーム用データ生成では問題にならない差です）。そのため失敗時は待たずに次のエンドポイントへすぐ切り替え、3つ全てで失敗したときだけ5秒（店・建物種類は10秒）待ってから再試行します
+- Overpass 取得の負荷対策（2026-12-13、23区全域化で追加）: クエリごとに開始エンドポイントを回して3台に分散し、リクエスト開始間隔は全体で1秒以上空けます（`SHUTOKO_OVERPASS_MIN_INTERVAL` 秒で変更可）。並行数は既定2で `SHUTOKO_OVERPASS_WORKERS` で変更できます。429（rate limit）を返したエンドポイントは `Retry-After`（無ければ10分、`SHUTOKO_OVERPASS_429_COOLDOWN` 秒で変更可）の間使わず、残りのエンドポイントで試します。全てクールダウン中なら区画を細分化せず取得を打ち切るので、時間をおいて再実行してください。成功したクエリは `work/overpass-cache/` にキャッシュされ（既定7日、`SHUTOKO_OVERPASS_CACHE_TTL_HOURS` で変更、`SHUTOKO_OVERPASS_CACHE=0` で無効）、再実行では成功済み区画を再取得しません。店・建物種類は範囲の広さから区画数を決めるようになり（23区で8×9区画）、建物名も同じく最大で8×9区画・並行2が既定です
+- スクリプトが成功扱いで終わっても生成ファイルが作られていない／更新されていない場合は、ラッパーが失敗として終了コード1にします
+- Python は実際に動くインタプリタを探して使います。Windows では `python3` が Microsoft Store のエイリアス（何もせず終了する）になっていることがあり、そのまま使うと「出力なし・成功扱い」で終わってしまうため、実行前にバージョンを確認して `py -3` → `python` → `python3` の順で使えるものを選び、使った Python のパスとバージョンを表示します。明示したいときは環境変数 `SHUTOKO_PYTHON` に `python.exe` のパスを設定してください
+- 日本語の表示は Windows の cmd（cp932）でも落ちないよう、出せない文字は置き換えて表示します（`tools/progress.py`）
+- 取得元が明確な場合は、開始時に取得元URLをそのままコピーできる形（URLだけの行）で表示します。Overpass は3エンドポイントのURLと、ブラウザで開いてJSONが返るか試せる `?data=` 付きGET URL（最初のクエリの例。実際の取得はクエリをPOSTし、最終的に失敗したクエリはそのGET URLも表示します）。国土地理院の標高タイルはURLの形（`https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{z}/{x}/{y}.png`）と最初の1枚の例を表示し、取れなかったタイルはそのURLを表示します。取得元がローカルファイル（Geofabrik の関東 `.osm.pbf`、PLATEAU CityGML の zip、JARTIC の zip、`--input` で渡すJSON等）の場合は、そのパスを表示します（外部URLからは取得しません）
+
+| 置くもの | 置き場所 |
+|---|---|
+| PLATEAU 東京都23区 CityGML の `udx/bldg/*.gml`（使う範囲だけ） | `work/plateau/bldg/` |
+| PLATEAU 東京都23区 CityGML の zip（`13100_tokyo23-ku_2022_citygml_1_2_op.zip`。橋梁モデル `udx/brid` をそのまま読む。なくても作れる） | `work/` |
+| Geofabrik の関東 `.osm.pbf` | `work/` |
+| JARTIC 交通規制情報（拡張版標準フォーマット）の東京都分 `typeD_tokyo.zip`（なくても作れる） | `work/` |
+
+```bash
+npm install
+
+# OSM から道路を取り出す（ファイル名は手元のものに合わせる）
+python tools/osm/extract_osm.py work/kanto-261207.osm.pbf work/osm/c1_area.geojson
+
+# JARTIC の交通規制から、範囲内の分だけ取り出す（zip のまま読める）
+npm run data:jartic
+
+# 海・川の水面を作る（Overpass API から取得するので元データは要らない）
+npm run data:water
+
+# 地形の標高を作る（水面が先に要る）
+npm run data:terrain
+
+# PLATEAU の橋梁モデルから、橋の床版の高さを取り出す → work/plateau/bridge_decks.bin（約10秒）
+npm run data:bridges
+
+# 道路ネットワークと建物タイルを作る → apps/client/public/data/
+# （道路の高さは、地形の標高と橋の床版の高さを使ってここで決める。先に data:terrain と data:bridges を実行しておく）
+# 最後に道路と建物のすき間（road/setback.bin）も測る（npm run data:setback だけでもやり直せる。約5秒）
+npm run data
+
+# 鉄道の線路を作る（同じく Overpass API から取得）
+npm run data:rail
+
+# 駅の場所と名前を作る（地図表示用。同じく Overpass API から取得）
+npm run data:stations
+
+# 土地利用（公園・農地・工業地帯などの色分け）を作る
+npm run data:landuse
+
+# 店の場所（看板・店先の表示用）を作る
+# 続けて店先を沿わせる建物の壁（shops/fronts.json）も決める（建物タイルと道路が先に必要。npm run data:shop-fronts だけでもやり直せる）
+npm run data:shops
+
+# コインパーキング（地面・白線・会社看板）を作る
+npm run data:parking
+
+# 施設名看板用データ（学校・郵便局・警察・病院・銭湯・映画館・公園・神社仏閣・オフィス等）を作る
+npm run data:facilities
+
+# ガソリンスタンド・自動車ディーラー・整備工場を作る
+npm run data:auto
+
+# 小物 POI（ポスト・ベンチ・自販機・バス停などの実位置）を作る
+npm run data:poi
+
+# 大型施設の建物全体外装の対象棟を決める（店・建物名データと建物タイルが先に必要）
+npm run data:large
+
+# 繁華街のビルの屋上に置く広告塔の配置を決める → apps/client/public/data/buildings/billboards.json
+# （店・建物タイル・道路ネットワーク・large.json が先に必要。約12秒。2026-12-14 実行で1,320基・約74KB）
+npm run data:billboards
+
+# OSM の building タグから建物の種類を作る（建物の用途推定用）
+npm run data:building-types
+
+# OSM の building＋name タグから建物名を取得し、続けて看板の配置（buildings/signs.json）も決める
+# （Overpass API から取得。混んでいると時間がかかる。配置だけやり直すなら npm run data:building-signs）
+npm run data:building-names
+
+# 未取り込み候補14カテゴリをまとめて取得する → apps/client/public/data/extras/*.json
+# （送電鉄塔・橋名/トンネル名・踏切/ホーム・バス停/バス路線・地下鉄・地名・スポーツ面・
+#   店施設属性・駐車場属性/区画・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。
+#   Overpass API から取得。2026-12-13 実測で約17分・合計188,961件・約40MB。
+#   一部だけなら python3 tools/osm/extract_extras.py apps/client/public/data/extras --only power,bus）
+npm run data:extras
+
+# extras/attributes-*.json から opening_hours だけを切り出す → extras/opening-hours.json
+# （営業時間で店の明かりを点け消しする用。data:extras で attributes を作り直したら続けて実行）
+npm run data:opening-hours
+
+# extras/place.json の地名点に近傍住所点（misc）の区名を焼き込む → extras/address.json
+# （座標→住所「東京都○○区○○町」引き用。data:extras で place / misc を作り直したら続けて実行）
+npm run data:address
+
+# 首都高の出入口・JCT の出口番号と英語名を取得する → apps/client/public/data/extras/exits.json
+# （Overpass API から取得。出口看板の「出口 502」「Iidabashi」用。約20秒）
+npm run data:exits
+
+# 街路樹の GLB を作る → apps/client/public/assets/models/tree/street-trees.glb
+# （Free Game 3D Assets から樹木キット6つを work/assets/freegame3d/ に取得し、
+#   7樹種を抜き出して LOD0〜2・葉アトラスつきの1ファイルにする。加工用の依存は
+#   tools/assets/ にだけ入る。キットの取得にネット接続が要る。約1分）
+npm run assets:trees
+
+# OSM の料金所ノードを道路ネットワーク（network.json）と照合して料金所の表を作る
+# → apps/client/src/game/world/tollBoothsData.ts と extras/toll.json
+# （道路ネットワークを作り直したら続けて実行。network.json が必要）
+npm run data:toll
+```
+
+- `extras/*.json`（`npm run data:extras`）は、2026-12-13 の棚卸しで挙がった未取り込み候補14カテゴリの取得済みデータです。内訳は送電鉄塔等704件、橋名・トンネル名6,211件（bridge:name 668・tunnel:name 84・名前付き橋/トンネル区間5,459）、踏切・ホーム6,131件（踏切657・ホーム5,474。public_transport=platform を含む）、バス停・バス路線5,374件（バス停4,659・路線715）、地下鉄1,785件（線1,118・駅599・路線68）、地名1,960件、スポーツ面2,610件、店・施設属性41,727件（opening_hours / brand / operator / name:en / wikidata のいずれかを持つ shop/amenity 等。中心点のみ）、駐車場属性・区画4,251件、自転車・歩行者網17,717件（steps 8,493・cyclewayタグ3,749・pedestrian 2,689・sidewalkタグ2,443・cycleway 343。footway 全件は重いため含めない）、barrier 9,066件、小さい取りこぼし30,954件（住所19,824・入口3,504・消火栓/消火器等・無名の神社仏閣/公園/史跡/オフィス等・広告物・ヘリポート・路上盤・監視カメラ等。中心点のみ）、建物属性13,858件（building:part 11,175・色/屋根形状/素材2,683）、道路属性46,613件（surface 46,257・turn:lanes 356）です。形式はカテゴリごとに `{"items": [{"id", "t"（n/w/r）, "k"（種別）, "x", "z"（代表点）, "pts"（線・面の外形、1.5m簡略化）?, "lines"（relation の構成線）?, "stops"（路線の停留所点列）?, "tags"（描画・検索に使う分だけ）}]}` で、件数とファイル一覧は `extras/index.json` にまとめています。1.6MBを超えるカテゴリは `{カテゴリ}-01.json` 等に分割します（大きいJSONはpushが413になるため。橋名・トンネル名だけは分割前にpush済みのため単一ファイルのままです）。**描画側は地下鉄（地図の拡大表示）とバス停（ポール＋名前入り看板）と、attributes の opening_hours を切り出した opening-hours.json による店・施設の明かりの点け消しと、地名・住所点から作った address.json による抜き打ちイベントと配達／タクシー依頼の住所表示だけ実装済みで、残りは未実装です**（残りはデータだけ先に用意し、将来の描画・検索・MOB に使う前提。読まない分は初期読み込み量に影響しません）
+- 地形の標高（heightmap.json）がないまま道路を作ったときは、道路の高さは「地面からの高さ」のまま出力され、ゲームが読み込み時に地形を足します（以前の方式）
+- 橋の床版のデータ（bridge_decks.bin）がないときは、OSM のタグからの推定と立体交差の条件だけで高さを決めます
+
+#### 取り出す範囲
+
+範囲の定義は `tools/area.json` の1か所に集約しています（Python は `tools/area.py`、TypeScript は `tools/area.ts` が読みます）。プロファイルは2つで、既定は現在の範囲です。
+
+| プロファイル | road（道路・JARTIC） | context（水面・地形・鉄道・駅・土地利用・店・建物種類・建物名・駐車場・施設） |
+|---|---|---|
+| `current`（既定） | 北緯35.600〜35.750・東経139.660〜139.805（池袋〜自由が丘、東は両国・豊洲まで） | 北緯35.595〜35.755・東経139.655〜139.835（端で地面や水面が切れて見えないよう道路より少し広い） |
+| `tokyo23`（23区全域・準備用） | 北緯35.53〜35.82・東経139.56〜139.92 | 北緯35.525〜35.825・東経139.555〜139.95（現在の余白を付けた値） |
+
+- 以前は `extract_osm.py` の範囲だけがC1周辺（北緯35.625〜35.715・東経139.715〜139.805）のままで、実データより狭く、再実行すると道路範囲が縮んでしまう不一致がありました。共通化で解消済みです（現在の範囲で再生成すれば従来データと同等になります）
+- 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです
+- 土地利用・鉄道・水面・駅の Overpass 取得は、店・建物種類・建物名と同じ区画分割方式です（`tools/overpass.py`。現在の範囲で4×4区画、23区で8×8程度に自動で増え、失敗した区画は4分割して再試行し、区画の境目をまたぐ要素はIDで重複を除きます）
+- 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります
+- 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）
+- 変換結果は `bldg/`（LOD1、約 42MB）と `bldg2/`（LOD2、約 104MB）に出ます。途中結果は `work/plateau/cache/` に残るので、時間切れで止まっても続きから変換できます（`--max-seconds 秒` で時間制限）
+
+#### 道路データの形式（network.bin）
+
+道路ネットワークは `network.bin`（数値配列と文字列辞書を詰めたバイナリ。形式は `packages/shared/src/networkCodec.ts`）で出力します。現在の範囲で約14.9MB（従来の network.json 約37.9MB。gzip後も約6.6MB対約7.4MB）、23区全域でも約37〜45MBの見込みで、JSONのままでは90〜115MBとGitHubの100MB制限に当たる問題を避けられます。座標は float32（読み込み側でも Float32Array に入る精度で、最大誤差0.0005m）です。
+
+- クライアント・サーバー・生成ツールは `network.bin` を優先し、なければ従来の `network.json` を読みます（移行期間用。新しいクライアント＋古いデータ、古いサーバー＋新しいデータの組み合わせでは、古い側が network.json を要求するため、移行時はクライアント・サーバー・データを揃えて更新してください）
+- 再生成なしで移行する場合は `npm run data:network-convert` で既存の network.json から network.bin を作れます（network.json は消さないので、確認できたら git から外してください）。`npm run data:road` で作り直した場合は network.bin を出力し、古い network.json は自動で消します
+- バイナリファイルは Muse 経由ではpushできないため、network.bin の git 投入はWindows側の作業コピーで行ってください
+
+#### 遅延読み込み（全域化に向けた準備）
+
+データ合計は現在約200MB（建物タイル約147MBを含む）で、23区全域では450〜600MB規模の見込みです。初回に全部は読まず、次の形にしています。
+
+- **建物**はタイル（500m）単位の遅延読み込み・破棄（従来どおり）。LOD2も同じ
+- **道路ジオメトリ**は1kmタイル単位の遅延生成・破棄です。起動時はエッジと交差点をタイルに割り振るだけで、ジオメトリは近づいたタイルだけ作ります（初回とジャンプ直後は周りをまとめて、通常移動では近い順に1回の更新で2タイルまで）。表示範囲+1.5kmより遠ざかったタイルはジオメトリを破棄し、戻ってきたら作り直します。壁の当たり判定・案内看板が使う道路レイアウト（RoadLayout）は全域分を最初に作ります（物理と看板配置に必要なため）
+- **道路ネットワーク**自体は全域分を最初に読みます。経路探索・自動運転・全体地図・MOB表示・当たり判定が全域を必要とするためで、タイル分割して近傍だけにするとこれらが壊れます。代わりに network.bin（現在約14.9MB、23区で約37〜45MB見込み）で量を抑えます。サーバーも全域分を持ちます（MOBシミュレーションに必要）
+- **店・施設・建物名看板・駐車場**は初回表示に必須ではないため、アイドル時（requestIdleCallback、最長3秒待ち）に読み始めます。同じJSONを複数の仕組みが読む分（shops.json は4か所、rail.json は3か所）は共有キャッシュ（world/dataCache.ts）で取得と解析を1回だけにしています
+- **地形**は heightmap.bin（メタJSON1行＋int16標高。現在約2.9MB、JSONの約3.9MBから約25%減）があれば優先して読みます。`npm run data:terrain-bin` で既存JSONから変換できます（binのgit投入はWindows側）
+- **点データのタイル分割**は `npm run data:tile-points` で shops / facilities / signs / building-names を1kmタイル＋manifest.json に分割できます（元のJSONは残ります）。クライアント側のタイル単位読み込みへの切り替えは、全域データが来てから各仕組み（店看板・施設看板・建物名看板）に増分追加の口を付けて行う前提で、分割形式だけ先に用意しています
+- 土地利用・水面・鉄道は現在1.3MB・0.17MB・1.3MBで、地図（全体表示）でも使うため全読み込みのままです。23区でも各4MB前後の見込みです
+
+初回読み込み量の目安（現在）: 必須分は network（bin移行後14.9MB／移行前37.9MB）＋地形3.9MB（binで2.9MB）＋setback0.6MB＋水面・土地利用・鉄道約2.7MB＋建物インデックスと近傍タイルで、bin移行後は約22MB＋近傍建物タイルです。店・施設・看板まわり約6.3MBはアイドル時に回ります。23区全域では必須分が約60〜70MB（network.bin 37〜45MB＋地形bin約9MB＋その他約8MB＋近傍建物タイル）、アイドル分が約19MBの見込みです。
+
+#### 都区内全域（23区）化の手順
+
+準備（範囲の共通化・分割取得・network.bin）は済んでいます。2026-12-13 22:13（JST）に全域化を開始し、Muse側作業ツリーで地形（標高タイル1,258枚・グリッド1786×1665・heightmap.json 15.13MB／bin 11.34MB）と道路ネットワーク（関東PBFから道路207,356本・点43,980個を取り出し、エッジ464,279本・高速道路2,411本／延長734.2km・network.bin 48.38MB）を生成しました。ただしこの道路生成は JARTIC 交通規制と PLATEAU 橋梁床版なし（警告つきで生成）のため、最終版は Windows側で両方を入れて作り直してください。
+
+**都区内全域の情報を取得するには20時間くらいかかります**（2026-12-13 22:13 開始 → 2026-12-14 18:24 完了の実績。Overpass の混雑による 502/504 の失敗・細分化・再試行込みで、429 は出ませんでした。取得プロセスの途中終了とキャッシュからの再開も含みます）。内訳は次のとおりです（件数は23区全域分）:
+
+- 地形・道路: 地形生成約21分（水面反映の再実行含む）、道路ネットワークは関東PBFからの抽出・変換
+- Overpass系（72区画分割・3エンドポイント分散・成功クエリのキャッシュあり）: 駅441件、水面1,445面、鉄道8,084区間、土地利用37,839面、駐車場34,076件、auto（ガソリンスタンド等）1,947件、小物POI55,119件、施設59,718件、店81,074件、建物種類847,012件、建物名42,267件、extras14カテゴリ合計400,185件、営業時間18,853件、住所（地名）5,271件。特に店（成功した回だけで約108分）・建物種類（約59分）・施設（約54分）・extras（1カテゴリ9〜24分）が支配的で、混雑時は同じカテゴリを何度も再試行することになります
+- 建物（PLATEAU全gml）はこの環境に元データがないため未実施で、上記20時間には含まれません。生成物は未pushです
+
+残りの手順は次のとおりです。
+
+1. Windows側 `D:\Shutoko` で PLATEAU 23区 zip から `udx/bldg/*.gml` を全件（推定600〜700ファイル）`work/plateau/bldg/` に展開する。関東PBF・JARTIC zip・PLATEAU zip 本体（橋梁用）も `work/` にあることを確認する
+2. `$env:SHUTOKO_AREA='tokyo23'` を設定し、通常の生成手順をすべて実行する（水面 → 地形 → 橋 → 道路・建物・setback → 鉄道・駅・土地利用 → 店・店先 → 建物種類 → 建物名・看板）。Overpass取得と建物変換が支配的で、合計数時間規模を見込む
+3. 生成物一式をWindows側から git に入れる（network.bin を含むバイナリは Muse 経由でpushできない）。データ合計は450〜600MB規模になるため、リポジトリ容量（cloneの重さ）も確認する
+
+注意点:
+
+- 建物変換（convert-bldg.ts）は全建物をメモリに保持する作りのため、160〜200万棟ではNodeのヒープ不足になる可能性が高いです。`node --max-old-space-size=8192 tools/plateau/convert-bldg.ts ...` のように上限を上げるか、タイル単位の逐次書き出しへの改修が要ります
+- 道路の高さソルバー（heights.ts）は網全体で反復するため、エッジが約3倍になると計算時間も数倍〜十数倍になる可能性があります
+- 座標変換は原点（東京駅付近）からの正距円筒の簡易式で、23区の端（原点から最大約16km）では数十m規模の歪みが出ます。平面直角座標系へ変える場合は全データ再生成とセットになるため、まず歪みの実害（建物と道路のずれ）を評価してから判断してください
+- MOBは密度を保つなら一般道9,500台→2.5万台前後、首都高もC2や放射線の全線分が増えます。tick処理は台数比例で増えるため、CPU最適化・遠方LOD（GPU化見送りの経緯参照）とセットで考える必要があります。首都高全線化では緑看板・分岐案内・経路選択が全線で正しく動くかの確認も要ります
+- クライアントの描画負荷はタイル遅延読み込みと表示距離カリングでほぼ変わりません。道路ジオメトリは遅延生成・破棄に変更済みで、初期読み込みで重いのは network.bin の取得・解析（23区で約37〜45MB）と、道路レイアウト・小物配置・案内看板・規制標識の全域分の計画計算です。計画計算が数秒規模になったら、タイル単位の計画への切り替えを検討してください
+
+### 開発中に動かす
+
+```bash
+npm run dev:client      # http://localhost:5173 （オフライン・1人で遊べる）
+npm run dev:server      # ゲームサーバー（ws://localhost:8787）
+```
+
+設定画面の「サーバー」に `ws://localhost:8787` を入れるとオンラインになります。
+
+### 自宅サーバー（Docker）で動かす
+
+データを作ったあとで:
+
+```bash
+docker compose up -d --build
+```
+
+ブラウザで `http://サーバーのIP:8787` を開くと、そのまま遊べます（自動でそのサーバーに接続）。
+
+`docker-compose.yml` の環境変数で、サーバーの動きを変えられます。
+
+| 変数 | 内容 | 既定 |
+|---|---|---|
+| `TRAFFIC_COUNT` | 首都高の MOB の台数（増やすほど渋滞しやすい） | 4500 |
+| `GROUND_TRAFFIC` | 一般道の MOB の台数 | 9500 |
+| `BICYCLE_TRAFFIC` | 自転車 MOB の台数（一般道の左端を時速15〜30kmで走る） | 7500 |
+| `START_HOUR` | 起動したときのゲーム内の時刻（0〜24） | 17 |
+| `DAY_MINUTES` | ゲーム内の1日が現実の何分か（0 で時刻を止める） | 20 |
+| `ADMIN_TOKEN` | 時刻を変える管理用URLの合言葉（空なら管理用URLは無効） | 空 |
+
+#### 遊んでいる途中で時刻を変える
+
+`ADMIN_TOKEN` を設定しておくと、サーバーを止めずに時刻を変えられます。つないでいる全員にすぐ反映されます。
+
+```bash
+# 12時にする
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&hour=12"
+# 22時にして、時間を止める
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&hour=22&day=0"
+# 1日を60分にする（時刻はそのまま）
+curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
+```
+
+今の時刻と天気は `/health` でも確認できます（天気は `weather` の `clear` / `cloudy` / `rain`）。
+
+サーバーの CPU・メモリ・ネットワーク帯域は `/stats` の画面で見られます（1秒ごとに更新、直近3分のグラフ付き）。観覧画面 `/view` の下部にも同じ表示が出ます。数値だけ欲しいときは `/stats.json` です。
+
+#### オンラインアカウント
+
+オンラインアカウントは **MySQL + PHP + composer** で実装しています。ベースは
+[jikantoki/nuxt4-capacitor-template-2026](https://github.com/jikantoki/nuxt4-capacitor-template-2026)
+の `database.sql` / `env.example.php` / `php/` の構成で、内部ID `secretId` と
+表示ID `userId` を分けるテーブル構成（`user_list` / `user_secret_list` /
+`user_mail_list` / `user_profile_list` / `user_accesstoken_list`）と、
+`env.php` に設定を置く形、管理者登録キー＋上限による管理者登録制限を取り入れています。
+テンプレートにあった友達・位置情報・プッシュ通知・API管理のテーブルは使わないため入れず、
+代わりにプレイヤーデータ用テーブル（`player_state` / `player_settings` / `owned_cars` / `coin_ledger` / `jobs` / `job_history` / `violations`）を足しました。
+
+テンプレートとの違い（意図的なもの）:
+
+- テンプレートは管理者専用でしたが、shutoko は一般プレイヤーが登録できる形にしました。
+  ログインの6桁メールコードはテンプレートどおりで、**登録にメール認証は無く、
+  ログインはパスワード入力後に登録メールへ6桁コード（`XXX-XXX` 形式）を送り、
+  入力が合って初めてログイン完了**します。そのため登録時にメールアドレス必須です。
+  テンプレートに無かったコードの有効期限（10分）・入力失敗上限（5回で無効化）・
+  再送間隔（60秒）は足しました。コードは `user_secret_list.otp` にハッシュ保存し、
+  1回のみ有効で、ログイン成功時は検知お知らせメールも送ります（テンプレート同様）
+- SQL はすべてプリペアドステートメント（テンプレートの文字列連結方式は
+  SQLインジェクションの危険があるため使っていません）
+- パスワードは `password_hash()`、アクセストークンは SHA-256 ハッシュで保存し、
+  有効期限（既定30日）とログアウトによる失効があります。ログイン失敗は
+  IP＋ログインIDで数えて10回で5分ロックします
+
+構成は既存のゲームサーバー（Node.js + WebSocket、MOB・チャット・抜き打ちイベント等）とは別サービスです:
+
+| サービス | 中身 | 役割 |
+|---|---|---|
+| `shutoko`（既存） | Node.js + WebSocket | ゲーム本体のリアルタイム通信 |
+| `account` | PHP 8.3 + Apache（`apps/account/`、composer 管理。PHPMailer でメール送信） | アカウント API（登録・6桁コードログイン・設定同期・実績の取引・公開プロフィール・管理者向け一覧） |
+| `mysql` | MySQL 8.4 | アカウントとプレイヤーデータの保存。ポートはホストへ公開せず、`account` からのみ接続 |
+
+アカウント側は `docker-compose.account.yml` に分けてあり、通常の `docker compose up -d --build` ではそのファイルを読み込まないため、MySQL のパスワード環境変数がなくても今までどおりゲームサーバーだけが起動します（Compose は無効な profile のサービス分も環境変数展開を行うため、profile だけで分ける形だと必須チェックが通常起動まで止めてしまうためです）。アカウント側を使うときだけ、`.env` を用意して明示的に重ねて起動します。この場合は `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` が必須で、未設定なら空パスワードで起動せず、設定を促すエラーで止まります:
+
+```bash
+cp .env.example .env        # MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD / SMTP_* を実値に書き換える（.env は git 管理外）
+docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
+curl http://localhost:8788/health   # {"ok":true,"service":"account","db":"ok"} になれば疎通OK
+curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが実際に叩く経路の確認
+```
+
+**本番（https）での経路**: ブラウザは同一オリジンの `/account-api/*` だけを叩き、
+ゲームサーバー（Node.js）が `ACCOUNT_API_URL`（Docker では `http://account:80`、
+既定は `http://127.0.0.1:8788`）へ中継します。以前の既定だった
+「同じホストの8788番ポートへ直接 fetch」は、https ページから平文 HTTP の
+8788 番へつなぐ形になり TLS 不一致・ポート未公開で必ず失敗して
+「登録ボタンを押しても無反応」に見えたため廃止しました。アカウント側の
+8788 番はホスト内（127.0.0.1）だけに公開し、外部へ開ける必要はありません。
+アカウント側が起動していない場合は中継が理由つきの JSON（502/504）を返し、
+画面にもエラーが表示されます。デプロイ時はゲームサーバー側も再ビルド・再起動が
+必要です（中継とクライアントの経路変更を含むため）。
+
+- 秘密情報（MySQL のパスワード等）は実値をリポジトリに書かず、`.env`（`.env.example` が雛形）から環境変数で渡します。PHP 側は `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` を読み、環境変数がない場合は `apps/account/env.php`（`env.example.php` の形、git 管理外）の `MySQL_Host` 等の定数を読みます（`apps/account/src/Database.php`）
+- スキーマは `apps/account/database/schema.sql` で、**常に最新のDB構造**を表します（SQL側の構成を変えたら必ずこのファイルも更新し、新規構築はこのファイルだけで完結させます）。MySQL の初回起動時にだけ実行されます（データボリューム `mysql-data` が空のとき）。既存ボリュームでは実行されないため、アカウントAPIが不足テーブル・列を自動で足します（`EconomyTrait::ensureEconomySchema`）。手で追随させる手順は下記「アカウントDBの移行」に書いてあります
+- composer の依存は PHPMailer（`phpmailer/phpmailer`）のみで、`vendor/` はイメージ内で作ってリポジトリには入れません。PHPMailer は 7.4.0 未満がセキュリティアドバイザリ（ヘッダーインジェクション等8件、2026-12-04公表）に該当し、テンプレートの `^6.8` 指定では 7.0 未満しか入らないため composer の advisories block でインストールが止まります。そのため `^7.4`（修正版 7.4.0 以降）を指定しています。アドバイザリを無視する設定では誤魔化しません。`composer.lock` がある場合は Docker ビルドでそれを使って固定します（再現性のため、生成したらリポジトリに入れてください。生成は `apps/account/` で `composer install`（または `composer update phpmailer/phpmailer`）を実行し、できた `composer.lock` をコミットします。lock が無い間はビルド時に `composer.json` から解決します）
+- メール送信（ログイン用6桁コード）は SMTP 設定が必要です。環境変数 `SMTP_HOST` / `SMTP_PORT`（既定587、465は暗黙TLS）/ `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_ADDRESS` / `SMTP_FROM_NAME`、または `env.php` の定数 `SMTP_Server` / `SMTP_Port` / `SMTP_Username` / `SMTP_Password` / `SMTP_Mailaddress` / `SMTP_Name`（テンプレートと同じ名前）で受け取ります。実値は `.env` / `env.php`（どちらも git 管理外）に書き、リポジトリには書きません。**SMTP 未設定の場合はコードを送れずログインできません**（黙ってログへ出すと本番で漏れるため）。開発時にコードをサーバーログ（`docker compose logs account`）で確認したい場合だけ、明示的に `ACCOUNT_MAIL_MODE=log` を設定してください（本番では使わないこと）
+- 管理者アカウントは、`.env` の `ADMIN_REGISTER_KEY` を設定したうえで、登録時に同じキーを送ったアカウントだけ `role=admin` になります（上限は `ADMIN_REGISTER_MAX`、既定1。`ADMIN_ALLOWED_EMAIL` でメールアドレスも絞れます）。キーが空なら管理者登録はできません
+
+用意が必要な設定項目（実値はユーザー側で `.env` / `env.php` に書く。雛形は `.env.example` と `apps/account/env.example.php`）:
+
+| 項目（環境変数 / env.php 定数） | 用途 | 必須 |
+|---|---|---|
+| `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` | MySQL のパスワード（Compose 用） | アカウント側起動時に必須 |
+| `SMTP_HOST` / `SMTP_Server` | SMTP サーバー | ログインに必須 |
+| `SMTP_PORT` / `SMTP_Port` | SMTP ポート（既定587。465は暗黙TLS） | 任意 |
+| `SMTP_USERNAME` / `SMTP_Username` | SMTP ユーザー名 | ログインに必須 |
+| `SMTP_PASSWORD` / `SMTP_Password` | SMTP パスワード | ログインに必須 |
+| `SMTP_FROM_ADDRESS` / `SMTP_Mailaddress` | 送信元メールアドレス | ログインに必須 |
+| `SMTP_FROM_NAME` / `SMTP_Name` | 差出名（既定 Shutoko Drive） | 任意 |
+| `ADMIN_REGISTER_KEY` / `Admin_Register_Key` | 管理者アカウント登録キー | 管理者を作る場合のみ |
+| `ADMIN_REGISTER_MAX` / `Admin_Register_Max` | 管理者数の上限（既定1） | 任意 |
+| `ADMIN_ALLOWED_EMAIL` / `Admin_Allowed_Email` | 管理者登録を許可するメールアドレス | 任意 |
+| `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
+| `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
+| `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
+
+API（`apps/account/public/index.php`）:
+
+| メソッド・パス | 内容 |
+|---|---|
+| `GET /health` | 疎通確認 |
+| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `adminKey` 任意）。メール認証は無く、そのままトークンを返す |
+| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`） |
+| `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す |
+| `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
+| `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
+| `POST /auth/password/reset` | パスワード再設定の実行（コード有効期限10分・試行5回・再送60秒。成功で既存トークンは全失効） |
+| `POST /auth/logout` | トークンを失効させる |
+| `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` 含む） |
+| `GET /me/state` | サーバー側を正とする現在状態（設定・実績・進捗）の取得 |
+| `PUT /me/state` | 旧形式。設定だけ取り込み、実績は無視する |
+| `PUT /me/settings` | 設定（名前・ナンバー・車種・色・装備・ホーン等）だけ更新 |
+| `POST /me/coins/charge` | 料金（ホーン・チャット・ジャンプ・高速。額はサーバー決定、冪等キーつき） |
+| `POST /me/coins/driving` | 運転コイン（サーバー時刻で1分に1回まで） |
+| `POST /me/cars/purchase` | 車両購入（残高・所有はサーバー判定） |
+| `POST /me/violations` | 違反・事故の記録（追加のみ。削除APIは無い） |
+| `POST /me/progress` | オドメーター・燃料・現在位置（オドメーターは単調増加と増加上限を検証） |
+| `POST /me/jobs/offer` | 依頼の登録（基本報酬は経路距離からサーバー計算） |
+| `POST /me/jobs/{id}/accept`・`pickup`・`complete`・`cancel` | 受注・集荷・完了・取消（報酬・クエスト・完了数はサーバー確定） |
+| `POST /internal/coins/adjust` | ゲームサーバー専用（`X-Internal-Key` 必須。イベント報酬・管理画面増減） |
+| `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
+| `GET /admin/users` | 有効アカウント一覧（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
+| `POST /admin/users/{userId}/status` | アカウントの無効化・有効化（`role=admin` のみ。自分自身と管理者は無効化不可） |
+
+クライアント側（`/account` ページ、`apps/client/src/game/account.ts`）:
+
+- **プレイにはアカウント登録・ログインが必須**です。未ログインで `/play`・`/settings`・
+  `/profile`・`/violations` を開くと `/account?redirect=...` へ送られ、ログイン後に元の画面へ戻ります。
+  トップページ・観覧（`/view`）・サーバー状況（`/stats`）・公開プロフィールは未ログインでも見られます。
+  ゲームサーバーへの WebSocket 参加も、hello のトークンをアカウントAPIで検証してから許可します
+  （観覧接続は未ログイン可。オフライン交通モードでもプレイ画面自体はログイン必須です）
+- パスワード再設定も `/account` の「パスワード再設定」タブからできます。表示IDと
+  登録メールアドレスを入れると6桁コードが送られ（一致しない場合は送られませんが
+  画面表示は同じです）、コードと新しいパスワードで変更します
+- ログイン画面（`/account`）は2段階です。ID・パスワードを入れると登録メールへ6桁コードが
+  送られ、コード入力画面（送信先は伏せ字表示、再送は60秒あけて可能）で合って初めて
+  ログイン完了します。メール未登録の既存アカウントは、ログイン時にメール登録画面が出ます
+- データは自動的にサーバーと同期されます。設定（プレイヤー名・ナンバー・車種・色・装備・
+  ホーン・配達受注・公安委員会・チュートリアル完了）は変更のたびに即時（約0.8秒の
+  デバウンス）送り、30秒ごとの定期取得で管理者増減・イベント付与・別端末の変更も取り込みます。
+  画質・音量・メーター表示・サーバーURLなど端末固有の設定はブラウザ保存のままです
+- **実績（コイン残高・購入済み車種・配達完了数・クエスト進捗・違反歴）はサーバーDBが正**で、
+  localStorage や Cookie を書き換えても偽装できません。クライアント申告のスナップショットは
+  送らず（旧 `PUT /me/state` でも実績は無視されます）、増減はすべて取引APIを通します:
+  料金はサーバー側の定数（高速料金だけ直線距離から計算し上限つき）、車両購入は残高と所有を
+  サーバー判定、仕事は提示→受注→集荷→完了の状態遷移と経過時間・違反件数をサーバー記録から
+  数えて報酬を確定、運転コインはサーバー時刻で1分に1回まで、違反歴は追加のみで削除できません。
+  全ての増減は `coin_ledger` に冪等キーつきで記録され、通信失敗時の再送でも二重計上されません。
+  抜き打ちイベント報酬と管理画面の増減は、ゲームサーバーから内部APIでDBへ直接反映します
+  （`ACCOUNT_INTERNAL_KEY` が必要。クライアント申告残高の `coins` メッセージは廃止しました）
+- 限界も明記します。違反・事故の検出自体はクライアント側のため、改造クライアントが違反を
+  申告しないことまでは防げません（法定遵守ボーナスはサーバーに記録された違反で数えます）。
+  仕事の集荷・配達地点と経路距離はクライアントが道路データから作るため、サーバーは
+  直線距離との整合・上限・発行間隔・最低所要時間で検証しますが、経路そのものの再計算はしません。
+  運転コインも実際に運転していたかは完全検証できず、実時間1分に1コインへ制限する形です
+- 既存データの移行: 既にサーバーへ同期済みのアカウントは、DBの列・履歴表にある値を
+  そのまま引き継ぎます（過去に申告スナップショットで入った値が偽装だったかは遡って判定できません。
+  旧スナップショットの設定・所有車種・免許証・履歴は初回アクセス時に列へ移行します）。
+  サーバーに実績がなく端末の localStorage だけに実績がある場合は、偽装防止のため
+  コイン・購入済み車種・完了数・クエスト・違反歴は取り込まず、初期コイン1000・軽自動車のみ解放・
+  完了数0から開始します。プレイヤー名・ナンバー・車色・装備・免許証番号・初回プレイ日・
+  都道府県など身元・見た目の設定は初回ログイン時に取り込み、免許証番号と初回プレイ日は
+  以後サーバー側で固定します（未登録の場合はサーバーが発行します）
+- オドメーター・燃料・最後の位置・チュートリアル完了もDBに保存します
+  （localStorage の `shutoko.delivery.v1` / `shutoko.violations.v1` / `shutoko.gauges.v1` /
+  `shutoko.position.v1` / `shutoko.coinTutorial.v1` への保存は廃止しました。
+  ブラウザに残るのはアクセストークン、端末固有の設定、送信待ち取引の再送キューだけです）
+- API の場所は既定で同一オリジンの `/account-api` です（ゲームサーバーが
+  アカウントAPIへ中継。開発時の Vite も同じ経路を 8788 番へ中継します）。
+  変える場合はビルド時の `VITE_ACCOUNT_API_URL` か、端末の localStorage
+  `shutoko.accountApiUrl` で指定します。通信は15秒でタイムアウトし、
+  接続できない・応答が想定外・入力が不正な場合は理由を画面に表示します
+  （ボタンは通信中表示になります）
+- 実績と設定はJSONスナップショットの丸ごと保存ではなく、テーブル・列に正規化して持ちます:
+  `player_state`（コイン・クエスト・完了数・累計獲得・免許証・オドメーター・燃料・位置）、
+  `player_settings`（名前・ナンバー・色・装備・ホーン・配達受注・都道府県・チュートリアル）、
+  `owned_cars`（購入済み車種）、`coin_ledger`（コイン台帳）、`jobs`（仕事の進行）、
+  `job_history`（仕事履歴）、`violations`（違反歴）。旧 `stateJson` / `ownedCars` 列は
+  移行元の読み取り専用で、新規の書き込みはしません
+
+管理画面（`/admin`）の仮パスワード認証との関係と、アカウント一覧・公開プロフィール:
+
+- ゲームサーバーの管理画面自体はまだ仮パスワード認証のままです（アカウントのトークンを
+  ゲームサーバー側で検証する連携を入れるまでは置き換えられません。仮パスワードは
+  `ADMIN_PASSWORD` 環境変数で強い値にしておいてください）
+- **有効アカウント一覧**は管理画面（`/admin`）の下部にあります。アカウントデータは
+  MySQL 側にあるため、一覧取得はアカウントAPIの `GET /admin/users` で行い、
+  **`role=admin` のオンラインアカウントでログインしている場合だけ**表示されます
+  （仮パスワードだけでは見られません）。表示は表示ID・プレイヤー名・role・登録日・
+  最終ログイン・コイン残高・配達完了数・違反/事故件数・状態で、表示IDから
+  公開プロフィールへリンクします。既定は有効アカウントのみで、チェックで無効も表示できます
+- **無効化・有効化**も一覧からできます（自分自身と管理者アカウントは無効化不可）。
+  無効化するとログインできなくなり、既存トークンも失効し、有効アカウント一覧と
+  公開プロフィールからも外れます（`user_list.status = 'disabled'`）
+- **公開プロフィール `/user/{userId}`** は表示IDで引く誰でも見られるページです。
+  プレイヤー名・車種/色/装備・ナンバー・免許証風カード（番号・初回プレイ日・公安委員会・
+  優良/一般）・コイン残高・配達完了数・累計獲得・違反/事故件数・クエスト進捗・所有車両・
+  登録日を出します。メールアドレス・内部ID（`secretId`）・トークンは出しません。
+  存在しないユーザーと無効化されたアカウントは、どちらも「見つかりません」になります
+  （無効化されていること自体を漏らさないため）。リンクは管理画面の一覧と
+  アカウントページ（自分のプロフィール）にあります
+
+- **ランキング（配達・クエスト・コイン等の順位）はオンラインアカウント実装後にやる**
+  （今回は土台までで、ランキング自体は未実装）。集計元は `player_state` と `job_history` です
+- コインの増減はサーバー側の取引で検証・記録する形になりました（上記）。
+  ランキングはその台帳と集計列を元に実装できます
+
+#### アカウントDBの移行
+
+新規構築は `apps/account/database/schema.sql` だけで完結します。既存ボリュームがある環境では
+schema.sql が再実行されませんが、アカウントAPIが不足テーブル・列を自動で足すため、
+通常はデプロイ（再ビルド・再起動）と `.env` への `ACCOUNT_INTERNAL_KEY` 追加だけで追随できます。
+手で追随させる場合は、schema.sql の新しいテーブル（`player_settings` / `owned_cars` /
+`coin_ledger` / `jobs`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
+（既にある列はエラーになるため、その列だけ飛ばしてください）:
+
+```sql
+ALTER TABLE player_state
+  ADD COLUMN odometerKm DECIMAL(12,3) NOT NULL DEFAULT 0,
+  ADD COLUMN fuelLevel DOUBLE NOT NULL DEFAULT 0.82,
+  ADD COLUMN posX DOUBLE NULL, ADD COLUMN posY DOUBLE NULL,
+  ADD COLUMN posZ DOUBLE NULL, ADD COLUMN posHeading DOUBLE NULL,
+  ADD COLUMN lastDrivingCoinAt INT NOT NULL DEFAULT 0,
+  ADD COLUMN lastProgressAt INT NOT NULL DEFAULT 0;
+ALTER TABLE job_history
+  ADD COLUMN baseCoins INT NOT NULL DEFAULT 0,
+  ADD COLUMN bonusCoins INT NOT NULL DEFAULT 0,
+  ADD COLUMN bonusRate DOUBLE NOT NULL DEFAULT 0,
+  ADD COLUMN autoUsed TINYINT(1) NOT NULL DEFAULT 0,
+  ADD COLUMN elapsedSec INT NOT NULL DEFAULT 0,
+  ADD COLUMN violations INT NOT NULL DEFAULT 0,
+  ADD COLUMN accidents INT NOT NULL DEFAULT 0;
+-- さらに古い環境（ログイン試行まわりの列が無い場合）
+ALTER TABLE user_list ADD COLUMN lastLoginAt INT NULL;
+ALTER TABLE user_secret_list
+  ADD COLUMN otpExpiresAt INT NULL, ADD COLUMN otpAttempts INT NOT NULL DEFAULT 0,
+  ADD COLUMN otpSentAt INT NULL, ADD COLUMN resetOtp TEXT NULL,
+  ADD COLUMN resetOtpExpiresAt INT NULL, ADD COLUMN resetOtpAttempts INT NOT NULL DEFAULT 0,
+  ADD COLUMN resetOtpSentAt INT NULL;
+```
+
+公開プロフィールの免許証表示も直しました。`/profile` と `/user/{userId}` で共通の
+`LicenseCard.vue`（1200:757固定・カード幅比例）を使い、車プレビューは縦長枠でも
+車全体が収まるよう画角からカメラ距離を決めます。免許証番号・初回プレイ日は
+サーバー側で発行・固定して公開APIが返すため、登録直後で未同期でも「－」になりません
+（以前は初期同期が届いていないと番号・交付日・ナンバーが既定値のまま出ていました。
+Authorization ヘッダーが Apache で `$_SERVER` に入らない環境向けのフォールバックも入れました）。
+
+### Android 版（Capacitor）
+
+```bash
+cd apps/client
+npx cap add android     # 最初の1回だけ（android/ フォルダができる）
+npm run android:sync    # ビルドして Android プロジェクトにコピー
+npm run android:open    # Android Studio で開いてビルド・実行
+```
+
+アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れます（空欄ならオフライン）。
+
+Android アプリは向きを固定しません（トップ・ログイン・設定は縦画面、プレイだけ横向きを促します）。`android/` フォルダは生成物でリポジトリに入っていないため、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果）。
+
+- `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
+- `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）
+
+`MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は上記2点を手作業で入れてください。
+
+### Windows 版（Electron）
+
+```bash
+cd apps/client
+npm run electron:dev     # 開発（先に npm run dev を起動しておく）
+npm run electron:build   # apps/client/release/ にインストーラーができる
+```
+

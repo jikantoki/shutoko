@@ -590,6 +590,10 @@ export class Game {
     const data = res.data
     if (this.disposed) return
     this.setLoading('networkParse', 1)
+    // 外部アセット（GLB・PBR・スカイボックス）の先読み。地形・道路・小物が
+    // 組み立て時に登録済みアセットを引くため、それより前に済ませる。
+    // 登録簿が空なら何もしない。失敗した要素は手続き生成にフォールバックする
+    await preloadRegisteredAssets()
     this.setLoading('terrain', 0, '地形を読み込み中…')
     this.terrain = await Terrain.load(`${DATA}/terrain`)
     this.setLoading('terrain', 1)
@@ -606,9 +610,6 @@ export class Game {
 
     this.setLoading('environment', 0, '街並みを組み立て中…')
     await this.yieldToPaint()
-    // 外部アセット（GLB・PBR・スカイボックス）の先読み。登録簿が空なら何もしない。
-    // 失敗した要素は手続き生成にフォールバックする（assets/registry.ts 参照）
-    await preloadRegisteredAssets()
     const waterUrl = `${DATA}/water/water.json`
     this.env = new Environment(
       this.scene,

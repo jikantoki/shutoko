@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
+import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import { Water } from './Water.ts'
 import { LandUse } from './LandUse.ts'
 import type { Terrain } from './Terrain.ts'
@@ -225,7 +226,8 @@ export class Environment {
     } else {
       // 地形データがないときは平らな地面（掘割の部分はステンシルで穴があく）
       const gt = groundTexture()
-      gt.repeat.set(30000 / 6, 30000 / 6)
+      // 外部PBRの繰り返しは登録簿の repeat が正なので、手続き生成のときだけ合わせる
+      if (gt instanceof THREE.CanvasTexture) gt.repeat.set(30000 / 6, 30000 / 6)
       this.groundMat = new THREE.MeshStandardMaterial({
         map: gt,
         color: 0x9a9ca2,
@@ -234,6 +236,8 @@ export class Environment {
         stencilRef: 1,
         stencilFunc: THREE.NotEqualStencilFunc,
       })
+      const groundPbr = cachedPbrSet('texture/ground')
+      if (groundPbr) applyPbrToMaterial(this.groundMat, groundPbr)
       this.ground = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), this.groundMat)
       this.ground.rotation.x = -Math.PI / 2
       this.ground.position.y = -0.02

@@ -8,6 +8,7 @@ import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import { GeoBuffer } from './geoBuffer.ts'
 import { concreteTexture, railTexture } from './textures.ts'
+import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import type { Terrain } from './Terrain.ts'
 import type { RoadOccupancy } from './RoadLayout.ts'
 
@@ -102,6 +103,8 @@ export class Railway {
       roughness: 0.95,
       side: THREE.DoubleSide,
     })
+    const concretePbr = cachedPbrSet('texture/concrete')
+    if (concretePbr) applyPbrToMaterial(this.concreteMat, concretePbr)
     this.poleMat = new THREE.MeshStandardMaterial({ color: 0x4c5058, roughness: 0.6, metalness: 0.4 })
     // 掘割の部分だけ地面を消すための型（道路の掘割と同じ仕組み）
     this.maskMat = new THREE.MeshBasicMaterial({

@@ -8,6 +8,7 @@
  */
 import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
+import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 
 interface HeightmapMeta {
   originX: number
@@ -181,6 +182,9 @@ export class Terrain {
       stencilRef: 1,
       stencilFunc: THREE.NotEqualStencilFunc,
     })
+    // 外部PBR（texture/ground）があれば法線・粗さ等も差し替える
+    const groundPbr = cachedPbrSet('texture/ground')
+    if (groundPbr) applyPbrToMaterial(material, groundPbr)
     this.material = material
     const cellsPerTile = Math.round(TILE / spacing)
     for (let tz = 0; tz * cellsPerTile < rows - 1; tz++) {

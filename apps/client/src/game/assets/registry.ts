@@ -225,16 +225,16 @@ export const ASSET_SLOTS: AssetSlot[] = [
   {
     key: 'signal/pole, signal/head, signal/ped-head',
     element: '信号機の柱・車両用灯器・歩行者用灯器（灯火の点灯は従来どおり別メッシュ）',
-    hook: 'Signals.ts コンストラクタ（cachedModelParts の先頭パーツ）',
+    hook: 'Signals.ts コンストラクタ（全部品を部品ごとに InstancedMesh 化。灯火は別メッシュなので灯器モデルに点灯面を含めない）',
     fallback: 'Signals.ts の手続き生成ジオメトリ',
-    convention: '原点=足元（灯器は中心）、灯器の表=-X（来る車の方）、+Y=上',
+    convention: '柱は原点=足元。灯器は原点=中心・表=-X（来る車の方）で、transform に groundOrigin: false を書く（既定の足元寄せだと中心がずれる）。歩行者用は表=+Z で同じく groundOrigin: false。+Y=上',
   },
   {
     key: 'streetlight',
     element: '街灯（柱・アーム・灯具）',
-    hook: '未配線。RoadBuilder.ts のタイルジオメトリ生成に街灯が焼き込まれているため、差し替え時は街灯だけ別 InstancedMesh に切り出す作業が先に要る',
+    hook: 'RoadBuilder.ts（タイルごとに部品別 InstancedMesh。柱・アーム・灯具をまとめて差し替え、光だまりは従来どおり別に描く）',
     fallback: 'RoadBuilder.ts の手続き生成（光だまりは textures.ts の lightPoolTexture）',
-    convention: '原点=足元、アームは +X 方向へ張り出す想定',
+    convention: '原点=柱の足元、アームは +X 方向へ張り出す（道路の内側を向くよう回される）。transform に groundOrigin: false を書く（既定の底面中心寄せだと柱が原点からずれる）。高さは場所ごと（生活道路5.5m・一般道8.5m・首都高7.5m）に一様スケールで合わせる。灯具の発光はモデル側のマテリアル任せで、昼夜の点灯切替はしない',
   },
   {
     key: 'texture/road-asphalt',
@@ -253,9 +253,9 @@ export const ASSET_SLOTS: AssetSlot[] = [
   {
     key: 'texture/ground, texture/sidewalk, texture/concrete',
     element: '地面・歩道・コンクリート',
-    hook: '未配線（world/textures.ts の groundTexture / sidewalkTexture / concreteTexture が入口。road-asphalt と同じ方式で cachedPbrSet を見るよう足す）',
+    hook: 'world/textures.ts groundTexture / sidewalkTexture / concreteTexture（ベースカラー）＋ Terrain.ts / Environment.ts / RoadBuilder.ts / Railway.ts のマテリアルへ applyPbrToMaterial（法線・粗さ等）',
     fallback: 'Canvas 生成テクスチャ',
-    convention: '継ぎ目なくタイルできること',
+    convention: '継ぎ目なくタイルできること。地面はUVが6m周期なので repeat はその倍率で考える。歩道は差し替えると手続き生成の点字ブロック・縁石の帯も消える',
   },
   {
     key: 'vehicle/<車種名>',

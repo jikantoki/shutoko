@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from overpass import ENDPOINTS, log_browser_test_url, log_failure, log_sources  # noqa: E402
+from overpass import OverpassUnavailable, divisions_for, fetch_query, log_browser_test_url, log_sources  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -51,27 +51,16 @@ def fetch_area(s, w, n, e, depth=0, what=""):
     bbox = f"({s},{w},{n},{e})"
     query = f'[out:json][timeout:120];(way["building"]{bbox};);out center;'
     log_sources("建物種類", query)
-    for attempt in range(6):
-        try:
-            endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
-            req = urllib.request.Request(
-                endpoint,
-                data=urllib.parse.urlencode({"data": query}).encode(),
-                headers={"User-Agent": "shutoko-buildings-extract/1.0"},
-            )
-            with urllib.request.urlopen(req, timeout=180) as res:
-                data = json.load(res)
-            els = data.get("elements", [])
-            log(f"建物種類{what}: " + ("細分化した区画 " if depth else "区画 ") + f"({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(els)} 件")
-            time.sleep(2)
-            return els
-        except Exception as err:
-            wait = log_failure(f"建物種類{what}", attempt, 6, endpoint, err, base_wait=10)
-            if wait:
-                time.sleep(wait)
+    try:
+        els = fetch_query(query, "shutoko-buildings-extract/1.0", label=f"建物種類{what}", base_wait=10)
+    except OverpassUnavailable as err:
+        raise SystemExit(str(err)) from err
+    if els is not None:
+        log(f"建物種類{what}: " + ("細分化した区画 " if depth else "区画 ") + f"({s:.3f},{w:.3f})-({n:.3f},{e:.3f}): {len(els)} 件")
+        return els
     if depth >= 3:
         log_browser_test_url("建物種類", query)
-        raise SystemExit("建物種類: Overpass API から取得できませんでした（6回試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
+        raise SystemExit("建物種類: Overpass API から取得できませんでした（試行＋細分化3段）。混雑している可能性があるので、時間をおいて再実行してください")
     log(f"建物種類{what}: 区画 ({s:.3f},{w:.3f})-({n:.3f},{e:.3f}) を4分割して再取得します")
     elements = []
     for i in range(2):
@@ -85,15 +74,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output")
     args = ap.parse_args()
-    log(f"建物種類データを作ります → {args.output}（Overpass から取得、4×4=16区画）")
+    rows, cols = divisions_for(BBOX)
+    rows, cols = max(4, rows), max(4, cols)
+    log(f"建物種類データを作ります → {args.output}（Overpass から取得、{rows}×{cols}={rows * cols}区画）")
     lat0, lon0, lat1, lon1 = BBOX
     elements = []
-    for i in range(4):
-        for j in range(4):
-            elements += fetch_area(lat0 + (lat1 - lat0) * i / 4, lon0 + (lon1 - lon0) * j / 4,
-                                   lat0 + (lat1 - lat0) * (i + 1) / 4, lon0 + (lon1 - lon0) * (j + 1) / 4,
-                                   what=f" {i * 4 + j + 1}/16区画")
-            log(f"建物種類: {i * 4 + j + 1}/16区画完了（累計 {len(elements)} 件）")
+    for i in range(rows):
+        for j in range(cols):
+            elements += fetch_area(lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
+                                   lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols,
+                                   what=f" {i * cols + j + 1}/{rows * cols}区画")
+            log(f"建物種類: {i * cols + j + 1}/{rows * cols}区画完了（累計 {len(elements)} 件）")
     buildings = []
     seen = set()
     counts = {}

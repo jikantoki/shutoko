@@ -627,7 +627,10 @@ let concrete: THREE.CanvasTexture | null = null
  * コンクリート（高架の側面・壁）。1枚 = 4m × 4m。
  * 型枠の継ぎ目（1m ごと）・セパレーターの穴・雨だれ・補修の色むらまで描く。
  */
-export function concreteTexture(): THREE.CanvasTexture {
+export function concreteTexture(): THREE.Texture {
+  // 外部PBR（texture/concrete）が登録・読み込み済みならベースカラーはそちら
+  const ext = cachedPbrSet('texture/concrete')?.map
+  if (ext) return ext
   if (concrete) return concrete
   const S = Math.round(256 * TS())
   const [c, ctx] = canvas(S, S)
@@ -891,7 +894,11 @@ let sidewalk: THREE.CanvasTexture | null = null
  * 立体歩道の上面（RoadBuilder の curb）。横 = 2m 繰り返し、縦 = 歩道の幅全体。
  * v=0 側（canvas の下）が車道側で、縁石と点字ブロックがそちらにある。
  */
-export function sidewalkTexture(): THREE.CanvasTexture {
+export function sidewalkTexture(): THREE.Texture {
+  // 外部PBR（texture/sidewalk）が登録・読み込み済みならベースカラーはそちら。
+  // 注意: 手続き生成の点字ブロック・縁石の帯も一緒に消える（registry.ts 参照）
+  const ext = cachedPbrSet('texture/sidewalk')?.map
+  if (ext) return ext
   if (sidewalk) return sidewalk
   const W = Math.round(256 * TS())
   const H = Math.round(256 * TS())
@@ -975,7 +982,10 @@ export function awningTexture(k: number): THREE.CanvasTexture {
 }
 
 let ground: THREE.CanvasTexture | null = null
-export function groundTexture(): THREE.CanvasTexture {
+export function groundTexture(): THREE.Texture {
+  // 外部PBR（texture/ground）が登録・読み込み済みならベースカラーはそちら
+  const ext = cachedPbrSet('texture/ground')?.map
+  if (ext) return ext
   if (ground) return ground
   const [c, ctx] = canvas(256, 256)
   noise(ctx, 256, 256, 92, 22, 8000)

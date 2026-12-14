@@ -23,6 +23,7 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
   asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
+import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -111,6 +112,8 @@ interface TileParts {
   pillars: InstanceList
   poles: InstanceList
   heads: InstanceList
+  /** 外部街灯モデル（streetlight 登録時だけ使う。柱・アーム・灯具の代わり） */
+  lampModels: InstanceList
   pools: InstanceList
   tunnelHeads: InstanceList
   tunnelPools: InstanceList
@@ -323,14 +326,23 @@ export class RoadBuilder {
   private poolGeo: THREE.PlaneGeometry
 
   private terrain: Terrain | null
+  /** 外部街灯モデル（未登録なら null で手続き生成の柱・アーム・灯具） */
+  private streetlightParts: ModelPart[] | null = null
+  private streetlightHeight = 0
 
   constructor(
     private net: RoadNetwork,
     opts: { lightPools: boolean; terrain?: Terrain | null },
   ) {
     this.terrain = opts.terrain ?? null
+    this.streetlightParts = cachedModelParts('streetlight')
+    if (this.streetlightParts) this.streetlightHeight = modelPartsHeight(this.streetlightParts)
     const concrete = concreteTexture()
     this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0xe3ddd0, roughness: 0.92, envMapIntensity: 0.5, side: THREE.DoubleSide })
+    const concretePbr = cachedPbrSet('texture/concrete')
+    if (concretePbr) applyPbrToMaterial(this.wallMat, concretePbr)
+    const sidewalkPbr = cachedPbrSet('texture/sidewalk')
+    if (sidewalkPbr) applyPbrToMaterial(this.curbMat, sidewalkPbr)
     this.poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.55, metalness: 0.5 })
     this.railMat = new THREE.MeshStandardMaterial({
       color: 0xb9bec6,
@@ -414,6 +426,7 @@ export class RoadBuilder {
         pillars: new InstanceList(),
         poles: new InstanceList(),
         heads: new InstanceList(),
+        lampModels: new InstanceList(),
         pools: new InstanceList(),
         tunnelHeads: new InstanceList(),
         tunnelPools: new InstanceList(),
@@ -783,6 +796,17 @@ export class RoadBuilder {
         heads.name = 'lamp'
         group.add(heads)
       }
+      // 外部街灯モデル（部品ごとに InstancedMesh。光だまりは従来どおり別に描く）
+      if (this.streetlightParts && p.lampModels.count > 0) {
+        for (const part of this.streetlightParts) {
+          const m = p.lampModels.toMesh(part.geometry, part.material)
+          if (m) {
+            m.castShadow = true
+            m.name = 'lamp'
+            group.add(m)
+          }
+        }
+      }
       for (const [list, dir] of [[p.chevronL, -1], [p.chevronR, 1]] as const) {
         const m = list.toMesh(
           this.boxGeo,
@@ -818,7 +842,7 @@ export class RoadBuilder {
     const shared = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo])
     tile.group.traverse((o) => {
       const mesh = o as THREE.Mesh
-      if (mesh.geometry && !shared.has(mesh.geometry)) mesh.geometry.dispose()
+      if (mesh.geometry && !shared.has(mesh.geometry) && !mesh.geometry.userData.sharedAsset) mesh.geometry.dispose()
       ;(o as THREE.InstancedMesh).dispose?.()
       const mat = mesh.material as THREE.Material | undefined
       if (mat?.userData.owned) mat.dispose()
@@ -1982,17 +2006,26 @@ export class RoadBuilder {
         const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
         const color = motorway ? LAMP_WARM : hash01(e.id, 81, k) < 0.18 ? LAMP_SODIUM : LAMP_WHITE
         if (!medianLamps) {
-          tp.poles.add(px, baseY + poleH / 2, pz, ry, 1, poleH, 1)
-          // アームと灯具は道路の内側に張り出す
-          const arm = minor ? 0.7 : 1.9
-          const hx = px - rx[i] * arm * side
-          const hz = pz - rz[i] * arm * side
-          const armYaw = Math.atan2(-side * rz[i], side * rx[i])
-          tp.arms.add(
-            px - (rx[i] * arm * side) / 2, baseY + poleH - 0.06, pz - (rz[i] * arm * side) / 2,
-            armYaw, arm + 0.25, 0.09, 0.09,
-          )
-          tp.heads.add(hx, baseY + poleH, hz, ry, minor ? 0.55 : 1.0, 0.16, minor ? 0.32 : 0.48, color)
+          if (this.streetlightParts && this.streetlightHeight > 0) {
+            // 外部街灯モデル: 原点=柱の足元、アームは +X へ張り出す約束（registry.ts）。
+            // アームが道路の内側を向くよう回し、高さは場所ごとの poleH に合わせる。
+            // 中央分離帯の街灯（下の別ループ）は両側に腕を出す形のため手続き生成のまま
+            const lampYaw = Math.atan2(side * rz[i], -side * rx[i])
+            const sc = poleH / this.streetlightHeight
+            tp.lampModels.add(px, baseY, pz, lampYaw, sc, sc, sc)
+          } else {
+            tp.poles.add(px, baseY + poleH / 2, pz, ry, 1, poleH, 1)
+            // アームと灯具は道路の内側に張り出す
+            const arm = minor ? 0.7 : 1.9
+            const hx = px - rx[i] * arm * side
+            const hz = pz - rz[i] * arm * side
+            const armYaw = Math.atan2(-side * rz[i], side * rx[i])
+            tp.arms.add(
+              px - (rx[i] * arm * side) / 2, baseY + poleH - 0.06, pz - (rz[i] * arm * side) / 2,
+              armYaw, arm + 0.25, 0.09, 0.09,
+            )
+            tp.heads.add(hx, baseY + poleH, hz, ry, minor ? 0.55 : 1.0, 0.16, minor ? 0.32 : 0.48, color)
+          }
         }
         // 路面の光だまり: 街灯の真下と、次の街灯までの中間に置き、前後の光だまりが重なるようにして
         // 街灯の間に暗いところが出ないようにする（真下が少し明るい程度）。道路の傾きに合わせて傾ける

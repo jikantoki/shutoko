@@ -289,8 +289,10 @@ export class GuideSigns {
   /** 青看板対象交差点の流出エッジ（通過直後の路線番号標識に使う） */
   private blueExitEdges: Edge[] = []
 
-  /** IC出口看板（実写の首都高の出口案内）を出した分岐の数と、出口番号が分かった数・左右の内訳 */
-  readonly exitSignCounts = { junctions: 0, numbered: 0, left: 0, right: 0, nextJct: 0 }
+  /** IC出口看板（実写の首都高の出口案内）を出した分岐の数と、出口番号が分かった数・左右の内訳。
+   *  nextJct は「次は」板を出す分岐（分岐地点の看板だけに並ぶ）、
+   *  advanceNextRemoved は距離表示のある予告看板（1km・500m・200m手前）から外した「次は」板の枚数 */
+  readonly exitSignCounts = { junctions: 0, numbered: 0, left: 0, right: 0, nextJct: 0, advanceNextRemoved: 0 }
 
   /** トンネル内の小型看板の枚数（緑・青＝予告含む・道路名）と、壁の内側へ寄せた路線番号標識の枚数 */
   greenTunnelCount = 0
@@ -380,7 +382,9 @@ export class GuideSigns {
         const side = exitEdge === left ? 'left' : 'right'
         const { info, name } = exitLookup(exitEdge)
         exitInfo = { side, num: info?.ref && /^\d+$/.test(info.ref) ? info.ref : undefined, name, en: name ? signEnglish(info?.en) || englishOf(name) || undefined : undefined }
-        // 本線側の板: 次の JCT（「次は Next 竹橋JCT」）。見つからなければ本線の行き先
+        // 本線側の板: 次の JCT（「次は Next 竹橋JCT」）。見つからなければ本線の行き先。
+        // 「次は」板が出口看板と並ぶのは、距離表示のない分岐地点（0m）の看板だけ。
+        // 距離表示のある予告看板（1km・500m・200m手前）では下の配置ループで外す
         const nextJ = this.nextJunction(mainEdge, outOf)
         const mainPanel: Panel = nextJ
           ? { arrow: 'up', text: nextJ.name, en: nextJ.en, ref: mainEdge.ref || main.ref || undefined, next: true }
@@ -416,11 +420,18 @@ export class GuideSigns {
       for (const dist of [1000, 500, 200, 0]) {
         const pos = walkBack(dist)
         if (!pos) continue
-        const panels: Panel[] = basePanels.map((p) => ({ ...p, exit: p.exit ? { ...p.exit } : undefined }))
+        let panels: Panel[] = basePanels.map((p) => ({ ...p, exit: p.exit ? { ...p.exit } : undefined }))
         if (icExit) {
           // 出口看板は距離を板の中に書く（1km・500m・200m。分岐の地点では無し）。白い距離パネルは出さない
           const ep = panels.find((p) => p.exit)!
           ep.exit!.dist = dist >= 1000 ? `${dist / 1000}km` : dist > 0 ? `${dist}m` : undefined
+          // 距離表示（「○○m先」）のある予告看板では「次は」板を並べない。
+          // 「次は」が出口看板と並ぶのは距離表示のない分岐地点（0m）の看板だけ。
+          // 次の JCT が見つからず本線の行き先を出している板（next なし）はそのまま残す
+          if (dist > 0 && panels.some((p) => p.next)) {
+            panels = panels.filter((p) => !p.next)
+            this.exitSignCounts.advanceNextRemoved++
+          }
         } else if (jshort || dist > 0) {
           panels.splice(1, 0, {
             arrow: 'up',

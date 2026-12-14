@@ -15,6 +15,7 @@ import { RouterLink } from 'vue-router'
     <p>エノキ電気は寄付によってプロジェクトを維持しています。皆様からの寄付をお待ちしております。</p>
     <nav class="links" aria-label="運営情報と規約">
       <RouterLink to="/info">運営情報</RouterLink>
+      <RouterLink to="/credits">クレジット</RouterLink>
       <a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a>
       <a href="https://enoki.xyz/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>
     </nav>

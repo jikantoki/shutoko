@@ -38,6 +38,13 @@ import SiteFooter from '../components/SiteFooter.vue'
       </section>
 
       <section class="card">
+        <h2>クレジット</h2>
+        <p>
+          データと素材の出典は<RouterLink to="/credits">クレジットページ</RouterLink>にまとめています。
+        </p>
+      </section>
+
+      <section class="card">
         <h2>利用規約・プライバシーポリシー</h2>
         <ul class="links">
           <li><a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a></li>

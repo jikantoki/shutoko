@@ -124,6 +124,9 @@ export function normalizeModel(root: THREE.Object3D, transform: ModelTransform =
     geo.applyMatrix4(o.matrixWorld)
     geo.translate(shift.x, shift.y, shift.z)
     geo.computeBoundingSphere()
+    geo.computeBoundingBox()
+    // タイル破棄時に共有ジオメトリを dispose しないための印（RoadBuilder 等が見る）
+    geo.userData.sharedAsset = true
     const mats = Array.isArray(o.material) ? o.material : [o.material]
     const lod = lodOf(o.name)
     if (transform.foliage) mats.forEach(tuneFoliageMaterial)
@@ -200,6 +203,20 @@ export function cachedModelParts(key: string, fallbackKey?: string): ModelPart[]
 }
 
 /** 部品ごとに InstancedMesh を作り、同じ行列を全てに適用する補助 */
+/** 正規化後のモデルの高さ（m）。街灯のように置き場所ごとに高さを変える要素が使う */
+export function modelPartsHeight(parts: ModelPart[]): number {
+  let min = Infinity
+  let max = -Infinity
+  for (const part of parts) {
+    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox()
+    const bb = part.geometry.boundingBox
+    if (!bb) continue
+    min = Math.min(min, bb.min.y)
+    max = Math.max(max, bb.max.y)
+  }
+  return max > min ? max - min : 0
+}
+
 export function instancedMeshesForParts(
   parts: Pick<ModelPart, 'geometry' | 'material'>[],
   matrices: THREE.Matrix4[],
@@ -355,6 +372,9 @@ export function cachedSkyboxTexture(): THREE.Texture | null {
 export async function preloadRegisteredAssets(): Promise<void> {
   const jobs: Promise<unknown>[] = []
   for (const [key, entry] of Object.entries(ASSET_REGISTRY)) {
+    if (!entry.license || !entry.source) {
+      console.warn(`[assets] ${key} は license / source が未記入です。LICENSES.md と合わせて記録してください`)
+    }
     if (entry.kind === 'model') jobs.push(loadModelParts(key))
     else if (entry.kind === 'pbr') jobs.push(loadPbrSet(key))
     else if (entry.kind === 'skybox' && key === 'skybox/day') jobs.push(loadSkybox())

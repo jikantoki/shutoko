@@ -28,6 +28,8 @@ interface AdminSettings {
   weatherFixed: string | null
   signalPriority: boolean
   idleSaver: boolean
+  /** 遠方MOBの簡略化（古いサーバーでは省略） */
+  farMobSaver?: boolean
 }
 interface AdminEvent {
   id: number
@@ -80,6 +82,7 @@ const form = ref({
   weatherFixed: 'auto',
   signalPriority: true,
   idleSaver: true,
+  farMobSaver: true,
 })
 
 function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; event?: AdminEvent | null; nextEventInSec?: number | null }) {
@@ -96,6 +99,7 @@ function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; eve
     weatherFixed: data.settings.weatherFixed ?? 'auto',
     signalPriority: data.settings.signalPriority,
     idleSaver: data.settings.idleSaver,
+    farMobSaver: data.settings.farMobSaver ?? true,
   }
 }
 
@@ -155,6 +159,7 @@ async function save() {
       weatherFixed: form.value.weatherFixed === 'auto' ? null : form.value.weatherFixed,
       signalPriority: form.value.signalPriority,
       idleSaver: form.value.idleSaver,
+      farMobSaver: form.value.farMobSaver,
     })
     if (!data.ok) {
       error.value = String(data.error ?? '保存できませんでした')
@@ -341,6 +346,10 @@ onMounted(async () => {
           <label class="check">
             <input v-model="form.idleSaver" type="checkbox" />
             無人時のサボり（誰もいない間は交通シミュレーションを止める）
+          </label>
+          <label class="check">
+            <input v-model="form.farMobSaver" type="checkbox" />
+            遠方MOBの簡略化（どのプレイヤーからも4500mより遠いMOBは1秒ごとにまとめて進める）
           </label>
           <button type="button" :disabled="busy" @click="save">適用する</button>
           <p v-if="notice" class="notice">{{ notice }}</p>

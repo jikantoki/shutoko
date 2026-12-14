@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
-from overpass import ENDPOINTS, log_browser_test_url, log_failure, log_sources  # noqa: E402
+from overpass import OverpassUnavailable, divisions_for, fetch_query as overpass_fetch_query, log_sources  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
@@ -68,24 +68,10 @@ def category_of(tags):
 
 def fetch_query(query, what=""):
     log_sources("店", query)
-    for attempt in range(6):
-        endpoint = ENDPOINTS[attempt % len(ENDPOINTS)]
-        try:
-            req = urllib.request.Request(
-                endpoint,
-                data=urllib.parse.urlencode({"data": query}).encode(),
-                headers={"User-Agent": "shutoko-shops-extract/1.0"},
-            )
-            with urllib.request.urlopen(req, timeout=180) as res:
-                data = json.load(res)
-            time.sleep(2)
-            return data.get("elements", [])
-        except Exception as err:
-            wait = log_failure(f"店{what}", attempt, 6, endpoint, err, base_wait=10)
-            if wait:
-                time.sleep(wait)
-    log_browser_test_url("店", query)
-    return None
+    try:
+        return overpass_fetch_query(query, "shutoko-shops-extract/1.0", label=f"店{what}", base_wait=10)
+    except OverpassUnavailable as err:
+        raise SystemExit(str(err)) from err
 
 
 def fetch_area(s, w, n, e, depth=0, what=""):
@@ -131,15 +117,17 @@ def fetch_area(s, w, n, e, depth=0, what=""):
 def fetch_overpass():
     lat0, lon0, lat1, lon1 = BBOX
     elements = []
-    log("店: Overpass 取得開始（4×4=16区画、区画ごとに shop / leisure / amenity の3クエリ）")
-    for i in range(4):
-        for j in range(4):
+    rows, cols = divisions_for(BBOX)
+    rows, cols = max(4, rows), max(4, cols)
+    log(f"店: Overpass 取得開始（{rows}×{cols}={rows * cols}区画、区画ごとに shop / leisure / amenity の3クエリ）")
+    for i in range(rows):
+        for j in range(cols):
             elements += fetch_area(
-                lat0 + (lat1 - lat0) * i / 4, lon0 + (lon1 - lon0) * j / 4,
-                lat0 + (lat1 - lat0) * (i + 1) / 4, lon0 + (lon1 - lon0) * (j + 1) / 4,
-                what=f" {i * 4 + j + 1}/16区画",
+                lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
+                lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols,
+                what=f" {i * cols + j + 1}/{rows * cols}区画",
             )
-            log(f"店: {i * 4 + j + 1}/16区画完了（累計 {len(elements)} 件）")
+            log(f"店: {i * cols + j + 1}/{rows * cols}区画完了（累計 {len(elements)} 件）")
     return {"elements": elements}
 
 
