@@ -22,6 +22,7 @@
  * 公衆トイレは24時間、地下鉄入口は5:00-24:00とする。
  */
 import * as THREE from 'three'
+import { TextureLayers } from './textureLayers.ts'
 import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import { facilitySignTexture } from './textures.ts'
@@ -59,6 +60,8 @@ interface Facility {
 }
 
 const TILE = 400
+/** 表示距離の外の看板を隠すための大きさ0の行列 */
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0)
 const VIEW_DIST = 900
 /**
  * カテゴリごとの表示距離の上限（m）。件数が多い・小さい施設（オフィス・工房・
@@ -89,8 +92,15 @@ interface Tile {
   group: THREE.Group
   items: Placed[]
   built: boolean
-  /** 看板メッシュ（items と同じ並び。カテゴリ別表示距離で出し入れする） */
-  boards: THREE.Mesh[]
+  /** 看板（テクスチャ配列ごとの InstancedMesh）と、items ごとの入れ先 */
+  boardMeshes: THREE.InstancedMesh[]
+  /** items[i] の看板がどのメッシュの何番目か */
+  boardSlot: { mesh: number; index: number }[]
+  /** items[i] の看板の行列（表示距離の外では大きさ0にして隠す） */
+  boardMatrix: THREE.Matrix4[]
+  boardShown: boolean[]
+  /** 借りている絵の層のキー */
+  layerKeys: string[]
   /** 営業時間の明暗を適用した5分刻みの区切り番号 */
   litBucket: number
 }
@@ -102,6 +112,13 @@ export class Facilities {
   private boardGeo = new THREE.BoxGeometry(3.6, 0.9, 0.1)
   private postGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 8)
   private postMat = new THREE.MeshStandardMaterial({ color: 0x6a6f76, roughness: 0.6, metalness: 0.5 })
+  /** 施設名の看板の絵（512×128）をまとめたテクスチャ配列。1つに64枚、使わなくなった層は使い回す */
+  private layers = new TextureLayers(512, 128, 64, {
+    params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.3 },
+    emissiveFromMap: true,
+    lit: true,
+    key: 'facility-sign',
+  })
 
   private constructor(facilities: Facility[], net: RoadNetwork, terrain: Terrain | null, hours: OpeningHoursIndex | null) {
     const roads = new NearestRoadIndex(net)
@@ -130,7 +147,10 @@ export class Facilities {
       const group = new THREE.Group()
       group.visible = false
       this.group.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false, boards: [], litBucket: -1 })
+      this.tiles.push({
+        cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false,
+        boardMeshes: [], boardSlot: [], boardMatrix: [], boardShown: [], layerKeys: [], litBucket: -1,
+      })
     }
   }
 
@@ -140,11 +160,13 @@ export class Facilities {
     const weekday = Math.floor(bucket / 288)
     const minutes = (bucket % 288) * 5
     tile.items.forEach((item, i) => {
-      const board = tile.boards[i]
-      if (!board) return
-      const mat = board.material as THREE.MeshStandardMaterial
-      mat.emissiveIntensity = isOpenAt(item.schedule, weekday, minutes) ? 0.3 : 0.015
+      const slot = tile.boardSlot[i]
+      if (!slot) return
+      const attr = tile.boardMeshes[slot.mesh].geometry.getAttribute('aLit') as THREE.InstancedBufferAttribute
+      // 閉店中は発光をほぼ消す（以前のマテリアルごとの 0.3 → 0.015 と同じ比率）
+      attr.setX(slot.index, isOpenAt(item.schedule, weekday, minutes) ? 1 : 0.05)
     })
+    for (const mesh of tile.boardMeshes) (mesh.geometry.getAttribute('aLit') as THREE.InstancedBufferAttribute).needsUpdate = true
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
@@ -166,10 +188,19 @@ export class Facilities {
         }
         if (t.built && t.litBucket !== bucket) this.applyLit(t, bucket)
         if (t.built && t.group.visible) {
+          // カテゴリ別の表示距離。インスタンスなので、外れた看板は行列を大きさ0にして隠す
+          const changed = new Set<THREE.InstancedMesh>()
           t.items.forEach((item, i) => {
             const limit = Math.min(view, CAT_VIEW_DIST[item.k] ?? VIEW_DIST)
-            t.boards[i].visible = Math.hypot(item.x - x, item.z - z) < limit
+            const show = Math.hypot(item.x - x, item.z - z) < limit
+            if (show === t.boardShown[i]) return
+            t.boardShown[i] = show
+            const slot = t.boardSlot[i]
+            const mesh = t.boardMeshes[slot.mesh]
+            mesh.setMatrixAt(slot.index, show ? t.boardMatrix[i] : ZERO_MATRIX)
+            changed.add(mesh)
           })
+          for (const mesh of changed) mesh.instanceMatrix.needsUpdate = true
         }
       } else {
         showTile(this.group, t.group, false)
@@ -178,28 +209,55 @@ export class Facilities {
     }
   }
 
+  /**
+   * タイルの施設看板を作る。看板の絵は施設名ごとに違うので、テクスチャ配列（textureLayers.ts）の層に
+   * 入れて InstancedMesh で描く（以前は看板1枚ごとにマテリアルと描画命令が1つずつで、繁華街では
+   * 施設看板だけで140回近い描画命令になっていた）。層は施設名ごとに借りて、タイルを捨てたら返す
+   */
   private buildTile(tile: Tile): void {
     tile.built = true
     const posts = new THREE.InstancedMesh(this.postGeo, this.postMat, tile.items.length * 2)
     const m = new THREE.Matrix4()
-    const q = new THREE.Quaternion()
     const identity = new THREE.Quaternion()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3(1, 1, 1)
-    tile.items.forEach((item, i) => {
-      const tex = facilitySignTexture(item.k, item.name)
-      const mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: 0.6,
-        emissive: 0xffffff,
-        emissiveMap: tex,
-        emissiveIntensity: 0.3,
+    const refs = tile.items.map((item) => {
+      const key = `${item.k}_${item.name}`
+      tile.layerKeys.push(key)
+      return this.layers.acquire(key, () => facilitySignTexture(item.k, item.name))
+    })
+    // テクスチャ配列ごとに分ける
+    const byChunk = new Map<number, number[]>()
+    refs.forEach((r, i) => {
+      let l = byChunk.get(r.chunk)
+      if (!l) byChunk.set(r.chunk, (l = []))
+      l.push(i)
+    })
+    for (const [chunk, list] of byChunk) {
+      const geo = this.boardGeo.clone()
+      geo.setAttribute('aLayer', new THREE.InstancedBufferAttribute(Float32Array.from(list, (i) => refs[i].layer), 1))
+      geo.setAttribute('aLit', new THREE.InstancedBufferAttribute(new Float32Array(list.length).fill(1), 1))
+      const mesh = new THREE.InstancedMesh(geo, this.layers.material(chunk), list.length)
+      const meshIndex = tile.boardMeshes.length
+      list.forEach((i, n) => {
+        const item = tile.items[i]
+        const mat = new THREE.Matrix4().compose(
+          pos.set(item.x, item.y + 1.55, item.z),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(item.ox, item.oz)),
+          scl,
+        )
+        tile.boardMatrix[i] = mat
+        tile.boardShown[i] = true
+        tile.boardSlot[i] = { mesh: meshIndex, index: n }
+        mesh.setMatrixAt(n, mat)
       })
-      const board = new THREE.Mesh(this.boardGeo, mat)
-      board.position.set(item.x, item.y + 1.55, item.z)
-      board.rotation.y = Math.atan2(item.ox, item.oz)
-      tile.group.add(board)
-      tile.boards[i] = board
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingSphere()
+      mesh.matrixAutoUpdate = false
+      tile.boardMeshes.push(mesh)
+      tile.group.add(mesh)
+    }
+    tile.items.forEach((item, i) => {
       // 支柱2本（板の左右）
       const ax = item.oz
       const az = -item.ox
@@ -209,10 +267,10 @@ export class Facilities {
         m.compose(pos, identity, scl)
         posts.setMatrixAt(i * 2 + j, m)
       }
-      void q
     })
     posts.instanceMatrix.needsUpdate = true
     posts.computeBoundingSphere()
+    posts.matrixAutoUpdate = false
     tile.group.add(posts)
     if (this.litBucket >= 0) this.applyLit(tile, this.litBucket)
   }
@@ -220,15 +278,17 @@ export class Facilities {
   private disposeTile(tile: Tile): void {
     tile.built = false
     tile.litBucket = -1
-    tile.boards = []
+    for (const key of tile.layerKeys) this.layers.release(key)
+    tile.layerKeys = []
+    tile.boardMeshes = []
+    tile.boardSlot = []
+    tile.boardMatrix = []
+    tile.boardShown = []
     for (const child of [...tile.group.children]) {
       tile.group.remove(child)
-      const mesh = child as THREE.Mesh
-      const mat = mesh.material as THREE.MeshStandardMaterial
-      if (mat && mat !== this.postMat) {
-        // テクスチャは facilitySignTexture の共有キャッシュなので dispose しない
-        mat.dispose()
-      }
+      const mesh = child as THREE.InstancedMesh
+      if (mesh.geometry !== this.postGeo) mesh.geometry.dispose()
+      mesh.dispose?.()
     }
   }
 

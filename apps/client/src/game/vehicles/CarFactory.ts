@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import {
   DEFAULT_CAR_OPTIONS,
   VEHICLE_TYPES,
@@ -4254,8 +4255,12 @@ function createBicycle(sport: boolean): CarGeometry {
 }
 
 /**
- * バイク（ライダー付き）。全長 2.1m。
- * 横から見た形を、後ろの端 = 0、前の端 = 2.1 の位置で書いている。
+ * バイク（ライダー付き）。400cc〜750cc のスーパースポーツ（フルカウル・セパレートハンドル・
+ * 倒立フォーク・片持ち風のスイングアーム・サイドマフラー）を手本にしたハイポリゴンのモデル。
+ * 全長 2.1m・軸距 1.42m・シート高 0.83m・ハンドル高さ 1.0m 前後（実車の CBR600RR・YZF-R6・
+ * ZX-6R・Ninja 400 あたりの寸法）。ライダーはタンクに伏せた前傾姿勢。
+ * 横から見た位置は、後ろの端 = 0、前の端 = 2.1 で書いている（X で中心からの位置に直す）。
+ * カウルは断面（スーパー楕円）を前後に並べて滑らかにつないだ「ロフト」で作る。
  */
 function createBike(): CarGeometry {
   const L = DIMS.bike.length
@@ -4263,96 +4268,325 @@ function createBike(): CarGeometry {
   const parts: THREE.BufferGeometry[] = []
   const glassParts: THREE.BufferGeometry[] = []
   const add = (g: THREE.BufferGeometry, c: THREE.Color, list = parts) => {
-    g.deleteAttribute('uv')
+    if (g.attributes.uv) g.deleteAttribute('uv')
+    if (!g.attributes.normal) g.computeVertexNormals()
     list.push(colorize(g, c))
   }
-  const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, rotZ = 0) => {
-    const b = new THREE.BoxGeometry(sx, sy, sz)
-    if (rotZ) b.rotateZ(rotZ)
-    b.translate(X(x), y, z)
-    add(b, c)
+  const CARBON = new THREE.Color(0.035, 0.035, 0.04)
+  // 倒立フォークのアウターチューブ（金属判定の色以外は樹脂として 0.55 倍に沈むので明るめに置く）
+  const GOLD = new THREE.Color(1, 0.78, 0.3)
+  // 銀の部品はボディのシェーダーが金属として映り込みを付ける色（METAL）にする
+  const SILVER = METAL
+  const RED_SUIT = new THREE.Color(0.5, 0.04, 0.04)
+
+  /** 断面（スーパー楕円）の並び。x の順に並べる */
+  type Station = {
+    x: number
+    /** 上端・下端の高さ */
+    top: number
+    bot: number
+    /** 半幅 */
+    hw: number
+    /** 角の丸さ（2 = 楕円、大きいほど四角に近い） */
+    p?: number
   }
-  /** 2点（後ろからの位置, 高さ）を結ぶ角棒（腕・脚・フォーク） */
-  const limb = (ax: number, ay: number, bx: number, by: number, thick: number, z: number, c: THREE.Color) => {
-    const len = Math.hypot(bx - ax, by - ay)
-    const b = new THREE.BoxGeometry(len + thick * 0.6, thick, thick)
-    b.rotateZ(Math.atan2(by - ay, bx - ax))
-    b.translate(X((ax + bx) / 2), (ay + by) / 2, z)
-    add(b, c)
+  /**
+   * 断面を前後に並べて滑らかにつないだ形（ロフト）。間は Catmull-Rom で補間し、
+   * 両端はふたをする。sub = 区間ごとの分割数、seg = 断面の周の分割数
+   */
+  const loft = (st: Station[], seg = 40, sub = 6, z0 = 0): THREE.BufferGeometry => {
+    const keys = ['x', 'top', 'bot', 'hw', 'p'] as const
+    const val = (s: Station, k: (typeof keys)[number]) => (k === 'p' ? (s.p ?? 2.4) : s[k])
+    const rows: Station[] = []
+    for (let i = 0; i < st.length - 1; i++) {
+      const p0 = st[Math.max(0, i - 1)], p1 = st[i], p2 = st[i + 1], p3 = st[Math.min(st.length - 1, i + 2)]
+      for (let j = 0; j < sub; j++) {
+        const t = j / sub, t2 = t * t, t3 = t2 * t
+        const r = {} as Record<(typeof keys)[number], number>
+        for (const k of keys) {
+          const a = val(p0, k), b = val(p1, k), c = val(p2, k), d = val(p3, k)
+          r[k] = 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3)
+        }
+        rows.push({ x: r.x, top: r.top, bot: Math.min(r.bot, r.top - 0.005), hw: Math.max(0.004, r.hw), p: Math.max(2, r.p) })
+      }
+    }
+    rows.push(st[st.length - 1])
+    const pos: number[] = []
+    const idx: number[] = []
+    for (const r of rows) {
+      const yc = (r.top + r.bot) / 2, hh = (r.top - r.bot) / 2, e = 2 / (r.p ?? 2.4)
+      for (let k = 0; k < seg; k++) {
+        const a = (k / seg) * Math.PI * 2
+        const c = Math.cos(a), s = Math.sin(a)
+        pos.push(X(r.x), yc + hh * Math.sign(s) * Math.abs(s) ** e, z0 + r.hw * Math.sign(c) * Math.abs(c) ** e)
+      }
+    }
+    for (let i = 0; i < rows.length - 1; i++) {
+      for (let k = 0; k < seg; k++) {
+        const a = i * seg + k, b = i * seg + ((k + 1) % seg), c = a + seg, d = b + seg
+        idx.push(a, c, b, b, c, d)
+      }
+    }
+    // 両端のふた
+    for (const [ri, flip] of [[0, true], [rows.length - 1, false]] as const) {
+      const r = rows[ri]
+      const ci = pos.length / 3
+      pos.push(X(r.x), (r.top + r.bot) / 2, z0)
+      for (let k = 0; k < seg; k++) {
+        const a = ri * seg + k, b = ri * seg + ((k + 1) % seg)
+        if (flip) idx.push(ci, a, b)
+        else idx.push(ci, b, a)
+      }
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+    g.setIndex(idx)
+    g.computeVertexNormals()
+    return g
+  }
+  /** 2点を結ぶ丸棒（カプセル）。a・b は [後ろからの x, 高さ, 横] */
+  const rod = (a: [number, number, number], b: [number, number, number], r: number, c: THREE.Color, capsule = true, radial = 16) => {
+    const va = new THREE.Vector3(X(a[0]), a[1], a[2])
+    const vb = new THREE.Vector3(X(b[0]), b[1], b[2])
+    const len = va.distanceTo(vb)
+    const g = capsule ? new THREE.CapsuleGeometry(r, Math.max(0.001, len), 4, radial) : new THREE.CylinderGeometry(r, r, len, radial, 1)
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), vb.clone().sub(va).normalize()))
+    g.translate((va.x + vb.x) / 2, (va.y + vb.y) / 2, (va.z + vb.z) / 2)
+    add(g, c)
+  }
+  /** 楕円体（半径 rx・ry・rz、x・y・z は後ろからの位置） */
+  const blob = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color, list = parts, w = 14, h = 10) => {
+    const g = new THREE.SphereGeometry(1, w, h)
+    g.scale(rx, ry, rz)
+    g.translate(X(x), y, z)
+    add(g, c, list)
+  }
+  /** 角の丸い箱 */
+  const rbox = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, r = 0.03) => {
+    const g = new RoundedBoxGeometry(sx, sy, sz, 2, r)
+    g.translate(X(x), y, z)
+    add(g, c)
   }
 
-  // ---- タイヤ ----
+  // ---- タイヤ（buildWheel で別に作る。前 120/70・後 180/55 の幅の違い） ----
   const R = 0.31
-  // タイヤは buildWheel で別に作る（テクスチャ描画・回転する）
-  // ---- 車体 ----
-  for (const side of [-1, 1]) limb(1.78, R, 1.58, 1.02, 0.06, side * 0.09, METAL) // フロントフォーク
-  limb(0.36, R, 0.95, 0.42, 0.08, 0, ENGINE) // スイングアーム
-  box(0.55, 0.36, 0.34, 1.1, 0.5, 0, ENGINE) // エンジン
-  const muffler = new THREE.CylinderGeometry(0.055, 0.065, 0.62, 8)
-  muffler.rotateZ(Math.PI / 2 - 0.15)
-  muffler.translate(X(0.42), 0.42, 0.17)
-  add(muffler, METAL)
-  // タンク＋フロントカウル（塗装色）
+  const REAR = 0.36
+  const FRONT = 1.78
+  const AY = R + WHEEL_LIFT // 車軸の高さ
+
+  // ---- フルカウル（車体色）: 鼻先からサイドカウルまで。下の縁は前から後ろへほぼまっすぐ下がる ----
   add(
-    extrude(
-      [[0.78, 0.66], [1.5, 0.66], [1.74, 0.72], [1.94, 0.9], [1.86, 1.1], [1.66, 1.12], [1.45, 0.99], [1.1, 0.99], [0.82, 0.92]],
-      0.32,
-      L,
-    ),
+    loft([
+      { x: 1.0, top: 0.88, bot: 0.56, hw: 0.16, p: 3 },
+      { x: 1.15, top: 0.92, bot: 0.43, hw: 0.19, p: 3.2 },
+      { x: 1.32, top: 0.95, bot: 0.41, hw: 0.205, p: 3.2 },
+      { x: 1.46, top: 0.98, bot: 0.47, hw: 0.2, p: 3 },
+      { x: 1.56, top: 1.0, bot: 0.68, hw: 0.18, p: 2.7 },
+      { x: 1.7, top: 1.0, bot: 0.76, hw: 0.15, p: 2.5 },
+      { x: 1.84, top: 0.97, bot: 0.79, hw: 0.115, p: 2.3 },
+      { x: 1.95, top: 0.93, bot: 0.81, hw: 0.075, p: 2.1 },
+      { x: 2.03, top: 0.885, bot: 0.84, hw: 0.025, p: 2 },
+    ], 40, 6),
     BODY,
   )
-  // テールカウル
-  add(extrude([[0.12, 0.8], [0.78, 0.74], [0.82, 0.9], [0.5, 0.97], [0.18, 0.93]], 0.22, L), BODY)
-  box(0.56, 0.08, 0.28, 0.56, 0.96, 0, DARK) // シート
-  box(0.05, 0.05, 0.64, 1.56, 1.1, 0, DARK) // ハンドル
-  // スクリーン（ガラス）
-  add(extrude([[1.64, 1.1], [1.86, 1.1], [1.72, 1.34], [1.62, 1.3]], 0.28, L), GLASS, glassParts)
+  // アンダーカウル（エンジンの下を包む舟形。黒）
+  add(
+    loft([
+      { x: 0.98, top: 0.52, bot: 0.4, hw: 0.08, p: 2.6 },
+      { x: 1.1, top: 0.5, bot: 0.3, hw: 0.12, p: 2.8 },
+      { x: 1.3, top: 0.5, bot: 0.31, hw: 0.13, p: 2.8 },
+      { x: 1.44, top: 0.52, bot: 0.4, hw: 0.11, p: 2.6 },
+    ], 28, 5),
+    CARBON,
+  )
+  // カウルの下側のラジエーター・エンジン（サイドカウルの開口から見える黒い部分）
+  rbox(0.42, 0.26, 0.3, 1.18, 0.52, 0, ENGINE, 0.05)
+  rbox(0.08, 0.3, 0.34, 1.42, 0.7, 0, CARBON, 0.03) // ラジエーター
+  // ---- 燃料タンク（車体色。ライダーの胸の下でふくらむ） ----
+  add(
+    loft([
+      { x: 0.92, top: 0.9, bot: 0.8, hw: 0.13, p: 2.2 },
+      { x: 1.04, top: 1.02, bot: 0.8, hw: 0.17, p: 2.3 },
+      { x: 1.2, top: 1.09, bot: 0.82, hw: 0.19, p: 2.4 },
+      { x: 1.36, top: 1.08, bot: 0.84, hw: 0.18, p: 2.4 },
+      { x: 1.5, top: 1.02, bot: 0.86, hw: 0.14, p: 2.2 },
+      { x: 1.56, top: 0.97, bot: 0.88, hw: 0.1, p: 2 },
+    ], 32, 5),
+    BODY,
+  )
+  // ---- シート（黒）とシングルシートカウル風のテール（車体色。後ろへ跳ね上がる） ----
+  add(
+    loft([
+      { x: 0.55, top: 0.87, bot: 0.8, hw: 0.08, p: 2.4 },
+      { x: 0.66, top: 0.86, bot: 0.78, hw: 0.12, p: 2.6 },
+      { x: 0.82, top: 0.84, bot: 0.76, hw: 0.14, p: 2.8 },
+      { x: 0.96, top: 0.85, bot: 0.78, hw: 0.13, p: 2.6 },
+    ], 32, 6),
+    DARK,
+  )
+  add(
+    loft([
+      { x: 0.03, top: 0.99, bot: 0.93, hw: 0.03, p: 2 },
+      { x: 0.15, top: 0.98, bot: 0.88, hw: 0.065, p: 2.2 },
+      { x: 0.35, top: 0.95, bot: 0.82, hw: 0.09, p: 2.4 },
+      { x: 0.55, top: 0.9, bot: 0.78, hw: 0.11, p: 2.5 },
+      { x: 0.75, top: 0.86, bot: 0.76, hw: 0.115, p: 2.4 },
+    ], 32, 6),
+    BODY,
+  )
+  // ---- スクリーン（スモークのガラス）。カウルの上端から立ち上がる曲面 ----
+  add(
+    loft([
+      { x: 1.58, top: 1.11, bot: 1.0, hw: 0.1, p: 2.2 },
+      { x: 1.66, top: 1.1, bot: 1.0, hw: 0.12, p: 2.4 },
+      { x: 1.76, top: 1.06, bot: 0.99, hw: 0.125, p: 2.4 },
+      { x: 1.86, top: 0.99, bot: 0.96, hw: 0.1, p: 2.2 },
+    ], 32, 6),
+    GLASS,
+    glassParts,
+  )
+  // ---- ミラー（カウルから生える） ----
+  for (const s of [-1, 1]) {
+    rod([1.72, 1.0, s * 0.15], [1.7, 1.06, s * 0.22], 0.008, CARBON, false, 8)
+    blob(1.69, 1.07, s * 0.245, 0.03, 0.028, 0.055, CARBON, parts, 16, 10)
+  }
+  // ---- フロントまわり: 倒立フォーク（金色のアウター＋銀のインナー）・フロントフェンダー・クリップオン ----
+  const rake = 0.42 // キャスター角（約24度。上ほど後ろ）
+  const forkTop = (h: number): [number, number] => [FRONT - Math.sin(rake) * h, AY + Math.cos(rake) * h]
+  for (const s of [-1, 1]) {
+    const z = s * 0.1
+    const [mx, my] = forkTop(0.26)
+    const [tx, ty] = forkTop(0.72)
+    rod([FRONT, AY, z], [mx, my, z], 0.022, SILVER, false, 16)
+    rod([mx, my, z], [tx, ty, z], 0.03, GOLD, false, 20)
+    // セパレートハンドル（トップブリッジの下から横へ・やや下向き）
+    rod([tx - 0.02, ty - 0.03, s * 0.12], [tx - 0.1, ty - 0.07, s * 0.33], 0.014, CARBON)
+    blob(tx - 0.11, ty - 0.075, s * 0.35, 0.02, 0.02, 0.05, DARK, parts, 12, 8) // グリップの端
+    // ブレーキキャリパー（ラジアルマウント。ディスクの後ろ上）
+    rbox(0.07, 0.11, 0.035, FRONT - 0.13, AY + 0.1, s * 0.085, GOLD, 0.012)
+  }
+  const [bx, by] = forkTop(0.72)
+  rbox(0.1, 0.03, 0.26, bx, by + 0.01, 0, SILVER, 0.012) // トップブリッジ
+  // フロントフェンダー（タイヤの上の細い弧）
+  {
+    // 円柱の向きを横（z）にしたとき、角度 π が真上になる。真上を中心に約110度の弧
+    const g = new THREE.CylinderGeometry(R + 0.035, R + 0.035, 0.12, 32, 1, true, 0.69 * Math.PI, 0.62 * Math.PI)
+    g.rotateX(Math.PI / 2)
+    g.rotateZ(-0.12)
+    g.translate(X(FRONT), AY, 0)
+    add(g, BODY)
+  }
+  // ---- リア: スイングアーム（銀）・チェーン側・リアサス・リアフェンダー（ナンバー台） ----
+  const pivot: [number, number] = [1.0, 0.5]
+  for (const s of [-1, 1]) {
+    add(
+      loft([
+        { x: REAR - 0.03, top: AY + 0.04, bot: AY - 0.04, hw: 0.018, p: 3 },
+        { x: (REAR + pivot[0]) / 2, top: (AY + pivot[1]) / 2 + 0.07, bot: (AY + pivot[1]) / 2 - 0.05, hw: 0.025, p: 3 },
+        { x: pivot[0], top: pivot[1] + 0.06, bot: pivot[1] - 0.05, hw: 0.025, p: 3 },
+      ], 16, 6, s * 0.115),
+      SILVER,
+    )
+  }
+  rod([0.82, 0.48, 0], [0.98, 0.82, 0], 0.035, new THREE.Color(0.75, 0.12, 0.05)) // リアサス（赤いスプリング）
+  rod([0.08, 0.86, 0], [0.04, 0.6, 0], 0.025, CARBON) // ナンバー台のステー
+  // ---- マフラー（右側に跳ね上げたショートマフラー。エキパイはカウルの下から） ----
+  rod([1.5, 0.42, 0.08], [1.05, 0.3, 0.14], 0.03, SILVER, true, 16)
+  rod([1.05, 0.3, 0.14], [0.78, 0.42, 0.17], 0.034, SILVER, true, 16)
+  {
+    const g = new THREE.CylinderGeometry(0.06, 0.07, 0.36, 28, 1)
+    g.rotateZ(Math.PI / 2 - 0.42)
+    g.translate(X(0.58), 0.52, 0.17)
+    add(g, new THREE.Color(0.2, 0.2, 0.22))
+    blob(0.42, 0.59, 0.17, 0.02, 0.05, 0.05, CARBON, parts, 16, 10) // 出口
+  }
+  // ---- ステップ（足を乗せる棒） ----
+  for (const s of [-1, 1]) rod([0.74, 0.48, s * 0.15], [0.74, 0.48, s * 0.23], 0.012, SILVER, true, 10)
 
-  // ---- ライダー（前かがみ） ----
-  const torso = new THREE.BoxGeometry(0.34, 0.56, 0.38)
-  torso.rotateZ(-0.75)
-  torso.translate(X(0.9), 1.27, 0)
-  add(torso, JACKET)
-  const helmet = new THREE.SphereGeometry(0.155, 12, 8)
-  helmet.translate(X(1.18), 1.56, 0)
-  add(helmet, BODY) // ヘルメットは車体と同じ色
-  box(0.08, 0.09, 0.22, 1.31, 1.55, 0, GLASS) // シールド
-  for (const side of [-1, 1]) {
-    limb(1.02, 1.44, 1.56, 1.1, 0.1, side * 0.22, JACKET) // 腕
-    limb(0.66, 1.0, 1.08, 0.86, 0.15, side * 0.17, PANTS) // ふともも
-    limb(1.08, 0.86, 0.86, 0.46, 0.12, side * 0.2, PANTS) // すね
-    box(0.22, 0.08, 0.1, 0.9, 0.44, side * 0.2, DARK) // ブーツ
+  // ---- ライダー（タンクに伏せたレース姿勢。革つなぎとフルフェイスのヘルメット） ----
+  const SUIT = JACKET
+  // 胴（腰からタンクの上の肩まで）
+  add(
+    loft([
+      { x: 0.66, top: 1.02, bot: 0.84, hw: 0.15, p: 2.2 },
+      { x: 0.8, top: 1.16, bot: 0.9, hw: 0.17, p: 2.2 },
+      { x: 0.98, top: 1.26, bot: 1.0, hw: 0.19, p: 2.3 },
+      { x: 1.14, top: 1.3, bot: 1.09, hw: 0.2, p: 2.3 },
+      { x: 1.24, top: 1.28, bot: 1.13, hw: 0.17, p: 2.2 },
+    ], 32, 6),
+    SUIT,
+  )
+  // 背中のこぶ（つなぎのエアロハンプ）
+  blob(0.84, 1.18, 0, 0.12, 0.05, 0.08, RED_SUIT, parts, 20, 12)
+  // ヘルメット（車体色）とシールド（ガラス）
+  blob(1.33, 1.3, 0, 0.15, 0.135, 0.13, BODY, parts, 24, 16)
+  blob(1.41, 1.29, 0, 0.08, 0.06, 0.105, GLASS, glassParts, 24, 14)
+  blob(1.27, 1.21, 0, 0.07, 0.04, 0.09, SUIT, parts, 16, 10) // 首
+  for (const s of [-1, 1]) {
+    // 腕（肩→肘→グリップ）
+    const [tx, ty] = forkTop(0.72)
+    const grip: [number, number, number] = [tx - 0.1, ty - 0.07, s * 0.31]
+    const shoulder: [number, number, number] = [1.18, 1.24, s * 0.19]
+    const elbow: [number, number, number] = [1.3, 1.08, s * 0.25]
+    rod(shoulder, elbow, 0.05, SUIT)
+    rod(elbow, grip, 0.042, SUIT)
+    blob(grip[0], grip[1] + 0.01, grip[2], 0.045, 0.035, 0.04, CARBON, parts, 14, 10) // グローブ
+    // 脚（腰→膝はタンクの横→足首はステップの上）
+    const hip: [number, number, number] = [0.76, 0.93, s * 0.13]
+    const knee: [number, number, number] = [1.1, 0.8, s * 0.24]
+    const ankle: [number, number, number] = [0.78, 0.53, s * 0.2]
+    rod(hip, knee, 0.075, SUIT)
+    rod(knee, ankle, 0.055, SUIT)
+    blob(knee[0] + 0.02, knee[1], knee[2] + s * 0.03, 0.06, 0.05, 0.03, CARBON, parts, 14, 10) // ニースライダー
+    // ブーツ（つま先が前）
+    add(
+      loft([
+        { x: ankle[0] - 0.05, top: ankle[1] + 0.06, bot: ankle[1] - 0.06, hw: 0.045, p: 2.4 },
+        { x: ankle[0] + 0.06, top: ankle[1] + 0.02, bot: ankle[1] - 0.07, hw: 0.045, p: 2.6 },
+        { x: ankle[0] + 0.15, top: ankle[1] - 0.02, bot: ankle[1] - 0.07, hw: 0.035, p: 2.2 },
+      ], 16, 4, ankle[2]),
+      DARK,
+    )
   }
   const body = mergeGeometries(parts)!
   const glass = mergeGeometries(glassParts)!
 
   // ---- ライト ----
   const lights: THREE.BufferGeometry[] = []
-  const lamp = (sx: number, sy: number, sz: number, x: number, y: number, c: THREE.Color) => {
-    const b = new THREE.BoxGeometry(sx, sy, sz)
-    b.translate(X(x), y, 0)
-    b.deleteAttribute('uv')
-    lights.push(colorize(b, c))
+  const lampBlob = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color, list: THREE.BufferGeometry[]) => {
+    const g = new THREE.SphereGeometry(1, 20, 12)
+    g.scale(rx, ry, rz)
+    g.translate(X(x), y, z)
+    g.deleteAttribute('uv')
+    list.push(colorize(g, c))
   }
-  lamp(0.05, 0.07, 0.18, 0.1, 0.84, TAIL)
-  lamp(0.03, 0.15, 0.23, 0.07, 0.6, PLATE) // ナンバーの台
+  // テール（シートカウルの後端に細い LED の帯）とナンバー灯
+  lampBlob(0.05, 0.93, 0, 0.02, 0.025, 0.06, TAIL, lights)
+  {
+    const b = new THREE.BoxGeometry(0.03, 0.15, 0.23)
+    b.translate(X(0.03), 0.6, 0)
+    b.deleteAttribute('uv')
+    lights.push(colorize(b, PLATE)) // ナンバーの台
+  }
   const lightsGeo = mergeGeometries(lights)!
-  lights.length = 0
-  lamp(0.06, 0.12, 0.2, 1.95, 0.92, WHITE)
-  const headsGeo = mergeGeometries(lights)!
-  // ウィンカー（前後の左右。左 = -z、右 = +z）
+  // ヘッドライト（鼻先の左右に細い2灯）
+  const heads: THREE.BufferGeometry[] = []
+  for (const s of [-1, 1]) lampBlob(1.95, 0.87, s * 0.06, 0.05, 0.022, 0.035, WHITE, heads)
+  const headsGeo = mergeGeometries(heads)!
+  // ウィンカー（前はミラーの下、後ろはテールの左右。左 = -z、右 = +z）
   const bikeIndicator = (side: number) => {
-    const parts: THREE.BufferGeometry[] = []
+    const list: THREE.BufferGeometry[] = []
     for (const [x, y, z] of [
-      [1.92, 0.92, side * 0.17],
-      [0.1, 0.84, side * 0.15],
+      [1.86, 0.92, side * 0.13],
+      [0.1, 0.82, side * 0.12],
     ] as const) {
-      const b = new THREE.BoxGeometry(0.05, 0.06, 0.07)
-      b.translate(X(x), y, z)
-      b.deleteAttribute('uv')
-      parts.push(smokeAttr(colorize(b, INDICATOR_COLOR), false))
+      const g = new THREE.SphereGeometry(1, 14, 8)
+      g.scale(0.035, 0.02, 0.025)
+      g.translate(X(x), y, z)
+      g.deleteAttribute('uv')
+      list.push(smokeAttr(colorize(g, INDICATOR_COLOR), false))
     }
-    return mergeGeometries(parts)!
+    return mergeGeometries(list)!
   }
   return {
     name: 'bike',
@@ -4360,11 +4594,11 @@ function createBike(): CarGeometry {
     width: 0.7,
     reverse: emptyGeometry(),
     body,
-    wheel: buildWheel(R, 0.13),
-    rearWheel: buildWheel(R, 0.13),
+    wheel: buildWheel(R, 0.12),
+    rearWheel: buildWheel(R, 0.18),
     rearDrum: false,
-    wheelWidth: 0.13,
-    wheelCenters: [{ x: X(0.36), z: 0 }, { x: X(1.78), z: 0 }],
+    wheelWidth: 0.12,
+    wheelCenters: [{ x: X(REAR), z: 0 }, { x: X(FRONT), z: 0 }],
     wheelRadius: R,
     glass,
     rearGlass: emptyGeometry(),
@@ -4373,7 +4607,7 @@ function createBike(): CarGeometry {
     fog: emptyGeometry(),
     indicatorsL: bikeIndicator(-1),
     indicatorsR: bikeIndicator(1),
-    plateRear: { x: X(0.05), y: 0.6 },
+    plateRear: { x: X(0.01), y: 0.6 },
     plateFront: null,
     plateScale: 0.6,
     leans: true,

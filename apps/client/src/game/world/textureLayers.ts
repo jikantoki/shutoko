@@ -15,6 +15,8 @@ import * as THREE from 'three'
 export interface LayerRef {
   chunk: number
   layer: number
+  /** acquire で借りている数（get で作った層は 0 のまま捨てない） */
+  refs: number
 }
 
 interface Chunk {
@@ -49,6 +51,8 @@ function placeholderTexture(): THREE.DataTexture {
 export class TextureLayers {
   private chunks: Chunk[] = []
   private index = new Map<string, LayerRef>()
+  /** release で空いた層（再利用する） */
+  private free: { chunk: number; layer: number }[] = []
   private scratch: HTMLCanvasElement | null = null
   private readonly layerBytes: number
 
@@ -61,17 +65,43 @@ export class TextureLayers {
     this.layerBytes = width * height * 4
   }
 
-  /** 種類 key の絵の層（無ければ make で作った絵を新しい層に写す） */
+  /** 種類 key の絵の層（無ければ make で作った絵を新しい層に写す）。種類が限られる物用で、捨てない */
   get(key: string, make: () => THREE.Texture): LayerRef {
-    let ref = this.index.get(key)
+    const ref = this.index.get(key)
     if (ref) return ref
-    let chunk = this.chunks[this.chunks.length - 1]
-    if (!chunk || chunk.used >= this.chunkSize) chunk = this.addChunk()
-    const layer = chunk.used++
-    chunk.pending.set(layer, this.pixelsOf(make()))
-    chunk.tex.addLayerUpdate(layer)
+    return this.create(key, make)
+  }
+
+  /**
+   * 名前ごとに絵が違う物（施設名の看板など）用。使う間 acquire し、要らなくなったら release する。
+   * 誰も使わなくなった層は空きとして次の絵に使い回す（長く走っても層が増え続けない）
+   */
+  acquire(key: string, make: () => THREE.Texture): LayerRef {
+    const ref = this.index.get(key) ?? this.create(key, make)
+    ref.refs++
+    return ref
+  }
+
+  release(key: string): void {
+    const ref = this.index.get(key)
+    if (!ref || ref.refs <= 0) return
+    if (--ref.refs > 0) return
+    this.index.delete(key)
+    this.free.push({ chunk: ref.chunk, layer: ref.layer })
+  }
+
+  private create(key: string, make: () => THREE.Texture): LayerRef {
+    let slot = this.free.pop()
+    if (!slot) {
+      let chunk = this.chunks[this.chunks.length - 1]
+      if (!chunk || chunk.used >= this.chunkSize) chunk = this.addChunk()
+      slot = { chunk: this.chunks.length - 1, layer: chunk.used++ }
+    }
+    const chunk = this.chunks[slot.chunk]
+    chunk.pending.set(slot.layer, this.pixelsOf(make()))
+    chunk.tex.addLayerUpdate(slot.layer)
     chunk.tex.needsUpdate = true
-    ref = { chunk: this.chunks.length - 1, layer }
+    const ref: LayerRef = { chunk: slot.chunk, layer: slot.layer, refs: 0 }
     this.index.set(key, ref)
     return ref
   }
