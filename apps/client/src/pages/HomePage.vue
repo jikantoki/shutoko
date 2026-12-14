@@ -305,7 +305,19 @@ const HINTS: Record<typeof kind, string[]> = {
     linear-gradient(0deg, var(--bg) 0%, rgba(5, 7, 15, 0) 35%),
     url('/images/hero.webp') 70% center / cover no-repeat;
 }
+/* 上部ナビの可読性: 背景画像の明るい窓に白文字が埋もれないよう、上端に暗い帯を重ねる
+   （右上は横グラデーションが薄く、ビルの窓明かりと文字が同化していた） */
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 120px;
+  background: linear-gradient(180deg, rgba(5, 7, 15, 0.78) 0%, rgba(5, 7, 15, 0.45) 55%, rgba(5, 7, 15, 0) 100%);
+  pointer-events: none;
+}
 .nav {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -321,6 +333,7 @@ const HINTS: Record<typeof kind, string[]> = {
   gap: 10px;
   font-weight: 800;
   letter-spacing: 0.03em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
 }
 .logo img {
   border-radius: 7px;
@@ -339,14 +352,22 @@ const HINTS: Record<typeof kind, string[]> = {
   gap: 20px;
   margin-left: auto;
   font-size: 14px;
+  /* 背景の明るさに左右されず読めるよう、半透明のピル背景＋ぼかしを敷く */
+  background: rgba(5, 7, 15, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 9px 18px;
+  backdrop-filter: blur(8px);
 }
 .links a {
-  color: var(--text);
+  color: #fff;
   text-decoration: none;
-  opacity: 0.8;
+  font-weight: 600;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
 }
 .links a:hover {
-  opacity: 1;
+  color: var(--accent);
 }
 .hero-body {
   flex: 1;
@@ -574,6 +595,15 @@ h1 {
   }
   .links a:not(:last-child) {
     display: none;
+  }
+}
+/* 狭い縦画面: ロゴ＋バッジ＋ナビが1行に収まらないのでバッジを隠す */
+@media (max-width: 560px) {
+  .badge {
+    display: none;
+  }
+  .links {
+    padding: 8px 14px;
   }
 }
 /* スマホ横画面（高さが低い）: タイトルを詰めてメニューを収める */
