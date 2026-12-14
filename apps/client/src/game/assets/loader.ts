@@ -143,7 +143,45 @@ export function normalizeModel(root: THREE.Object3D, transform: ModelTransform =
       parts.push({ geometry: geo, material: mats[0], lod })
     }
   })
+  alignLodCenters(parts)
   return parts
+}
+
+/**
+ * 粗い段（LOD1・LOD2）の水平位置を LOD0 にそろえる。
+ * 元モデルによっては LOD が横に並べて置いてあり（ハナミズキは LOD1 が 4m、LOD2 が 8m 横にずれていた）、
+ * そのまま使うと遠くの木だけ横に飛んで車道の上に出ていた
+ */
+function alignLodCenters(parts: ModelPart[]): void {
+  const boxOf = (lod: number): THREE.Box3 => {
+    const b = new THREE.Box3()
+    for (const p of parts) {
+      if (p.lod !== lod) continue
+      p.geometry.computeBoundingBox()
+      if (p.geometry.boundingBox) b.union(p.geometry.boundingBox)
+    }
+    return b
+  }
+  const base = boxOf(0)
+  if (base.isEmpty()) return
+  const c0 = base.getCenter(new THREE.Vector3())
+  const done = new Set<THREE.BufferGeometry>()
+  for (let lod = 1; lod <= maxLodOf(parts); lod++) {
+    const b = boxOf(lod)
+    if (b.isEmpty()) continue
+    const c = b.getCenter(new THREE.Vector3())
+    const dx = c0.x - c.x
+    const dz = c0.z - c.z
+    // 葉の付き方の違い程度（50cm 未満）のずれはそのまま
+    if (Math.hypot(dx, dz) < 0.5) continue
+    for (const p of parts) {
+      if (p.lod !== lod || done.has(p.geometry)) continue
+      done.add(p.geometry)
+      p.geometry.translate(dx, 0, dz)
+      p.geometry.computeBoundingSphere()
+      p.geometry.computeBoundingBox()
+    }
+  }
 }
 
 /** 登録キーでGLBを読み込む（キャッシュあり）。未登録・失敗時は null */

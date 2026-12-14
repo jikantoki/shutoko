@@ -16,7 +16,7 @@
  */
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
-import { DEFAULT_STOP_LINE, junctionsOf } from './junctions.ts'
+import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
 
 export interface VehicleType {
   name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car' | 'mamachari' | 'sport-bicycle'
@@ -233,6 +233,56 @@ function makeRng(seed: number): () => number {
 const laneKey = (edge: number, lane: number) => edge * 8 + lane
 /** 車線リスト（buildLanes の回数と、並び替え確認が要る回数をリスト自体に覚えさせる） */
 type LaneList = Vehicle[] & { round?: number; sortRound?: number }
+
+/**
+ * エッジの中心・半径・長さ・種類を型付き配列に写したもの（道路網ごとに1回だけ作る）。
+ * 23区全域ではエッジが80万本あり、毎tick車ごとに Edge オブジェクトを引くと
+ * ヒープ上に散らばったオブジェクトと箱入りの小数を読みに行くキャッシュミスが主コストになる。
+ * 遠方間引きの距離判定・停止線の判定・配信範囲の判定はこの配列だけで済ませる
+ */
+interface EdgeGeomCache {
+  cx: Float32Array
+  cz: Float32Array
+  radius: Float32Array
+  length: Float64Array
+  motorway: Uint8Array
+}
+const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
+
+export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
+  let g = edgeGeomCache.get(net)
+  if (!g) {
+    const n = net.allEdges.length
+    g = {
+      cx: new Float32Array(n), cz: new Float32Array(n), radius: new Float32Array(n),
+      length: new Float64Array(n), motorway: new Uint8Array(n),
+    }
+    for (const e of net.allEdges) {
+      g.cx[e.id] = e.cx
+      g.cz[e.id] = e.cz
+      g.radius[e.id] = e.radius
+      g.length[e.id] = e.length
+      g.motorway[e.id] = e.kind === 'motorway' ? 1 : 0
+    }
+    edgeGeomCache.set(net, g)
+  }
+  return g
+}
+
+/**
+ * 車のオブジェクトを作る。省略可能なフィールドも含めて全部を同じ順番で初期化する。
+ * 途中でフィールドを足すと V8 の隠しクラスが車ごとにばらけ、step の中のプロパティ参照が
+ * メガモーフィック（遅い辞書引き）になる。全車を同じ形に揃えるだけで step が大きく速くなる
+ */
+function makeVehicle(id: number, type: number, desire: number, cruise: number | undefined, cooldown: number, ghost: boolean): Vehicle {
+  return {
+    id, active: ghost, edge: 0, next: -1, lane: 0, lanePos: 0, s: 0, v: 0, type, desire, cruise, cooldown,
+    braking: false, a: 0, ghost, held: false, stopped: false, stuck: 0, avoiding: false, parked: false,
+    indicator: 0, pendingLane: -1, pendingT: 0, stoppedT: 0, odo: 0, signalGraceUntil: undefined,
+    turnHoldT: 0, turnHoldDir: 0, lod: undefined, coarseT: 0, coarseGap: undefined, coarseLeaderV: 0,
+    laneList: undefined, laneListKey: -1,
+  }
+}
 /** 車線内の並び替え（毎回クロージャを作らない） */
 const byS = (a: Vehicle, b: Vehicle) => a.s - b.s
 
@@ -312,7 +362,7 @@ export class TrafficSim {
           ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind))
           : net.simEdges
     this.stopLine =
-      this.mode === 'motorway' ? new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE) : junctionsOf(net).stopEnd
+      this.mode === 'motorway' ? new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE) : stopLinesOf(net)
     if (this.mode !== 'motorway') {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
@@ -349,18 +399,12 @@ export class TrafficSim {
         const sport = this.rng() < 0.35
         const type = VEHICLE_TYPES.findIndex((t) => t.name === (sport ? 'sport-bicycle' : 'mamachari'))
         const cruise = (sport ? 22 + this.rng() * 8 : 15 + this.rng() * 7) / 3.6
-        this.vehicles.push({
-          id: this.nextId++, active: false, edge: 0, next: -1, lane: 0, lanePos: 0,
-          s: 0, v: 0, type, desire: 1, cruise, cooldown: this.rng() * 2, braking: false, a: 0,
-        })
+        this.vehicles.push(makeVehicle(this.nextId++, type, 1, cruise, this.rng() * 2, false))
         continue
       }
       const type = this.typeTable[Math.floor(this.rng() * this.typeTable.length)]
       const desire = pickMobDesire(this.rng())
-      this.vehicles.push({
-        id: this.nextId++, active: false, edge: 0, next: -1, lane: 0, lanePos: 0,
-        s: 0, v: 0, type, desire, cooldown: this.rng() * 2, braking: false, a: 0,
-      })
+      this.vehicles.push(makeVehicle(this.nextId++, type, desire, undefined, this.rng() * 2, false))
     }
     if (this.vehicles.length > count) this.vehicles.length = count
     if (this.due.length < this.vehicles.length) {
@@ -405,10 +449,7 @@ export class TrafficSim {
         const lane = li === 0 ? laneA : laneB
         let gv = this.ghosts[gi]
         if (!gv) {
-          gv = {
-            id: 0, active: true, edge: e.id, next: -1, lane, lanePos: lane, s: g.s, v: 0,
-            type: 0, desire: 1, cooldown: 1e9, braking: false, a: 0, ghost: true,
-          }
+          gv = makeVehicle(0, 0, 1, undefined, 1e9, true)
           this.ghosts.push(gv)
         }
         gv.edge = e.id
@@ -804,7 +845,7 @@ export class TrafficSim {
     v.coarseT = 0
     v.coarseGap = undefined
     v.laneList = undefined
-    v.laneListKey = undefined
+    v.laneListKey = -1
     v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) * 0.8 : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
     v.next = this.chooseNext(e)
     v.active = true
@@ -850,6 +891,8 @@ export class TrafficSim {
     this.dueList.length = 0
     for (const i of this.moveList) this.moveFlag[i] = 0
     this.moveList.length = 0
+    const geom = edgeGeom(this.net)
+    const gcx = geom.cx, gcz = geom.cz, grad = geom.radius
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i]
       if (!v.active) {
@@ -861,13 +904,14 @@ export class TrafficSim {
       let k = v.lod ?? 1
       if (!focus) k = 1
       else if (forceTier || v.lod === undefined || (this.tick + i) % 5 === 0) {
-        const e = edges[v.edge]
-        const nearR = MOB_LOD_NEAR_M + e.radius
-        const midR = MOB_LOD_MID_M + e.radius
+        const ei = v.edge
+        const nearR = MOB_LOD_NEAR_M + grad[ei]
+        const midR = MOB_LOD_MID_M + grad[ei]
+        const ecx = gcx[ei], ecz = gcz[ei]
         k = farTicks
         for (const f of focus) {
-          const dx = e.cx - f.x
-          const dz = e.cz - f.z
+          const dx = ecx - f.x
+          const dz = ecz - f.z
           const d2 = dx * dx + dz * dz
           if (d2 <= nearR * nearR) {
             k = 1
@@ -1172,10 +1216,11 @@ export class TrafficSim {
         }
         if (this.mode !== 'motorway' && (!this.due[i] || bulk)) {
           // 間引き・一括更新中でも赤信号・一時停止の停止線は越えない。
-          // 一括更新では分割した先の時刻の色を見るので、途中で青になれば進み出せる
-          const e = edges[v.edge]
-          const toLine = e.length - v.s - this.stopLine[e.id]
+          // 一括更新では分割した先の時刻の色を見るので、途中で青になれば進み出せる。
+          // 停止線から遠い大半の車は型付き配列だけで判定し、Edge オブジェクトは引かない
+          const toLine = geom.length[v.edge] - v.s - this.stopLine[v.edge]
           if (toLine > -0.5 && toLine < v.v * h + 0.5) {
+            const e = edges[v.edge]
             let hold = false
             if (e.signal >= 0) {
               const st = this.signalColor(e, this.time + sub * h)
@@ -1217,8 +1262,9 @@ export class TrafficSim {
         const step = 0.8 * h
         v.lanePos += Math.abs(d) < step ? d : Math.sign(d) * step
 
-        let e = edges[v.edge]
-        while (v.s > e.length) {
+        // エッジの終わりを越えたときだけ Edge オブジェクトを引く（大半の車は越えない）
+        let e = v.s > geom.length[v.edge] ? edges[v.edge] : null
+        while (e && v.s > e.length) {
           if (v.next < 0) {
             v.active = false
             break
@@ -1292,6 +1338,63 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
       k++
     }
   }
+  return buf
+}
+
+/**
+ * encodeSims(sims, visibleEdges(net, x, z, radius, …, groundRadius)) と同じ結果を、
+ * 全エッジ（80万本）を回さずに車（2万台）ごとの判定だけで作る。
+ * 可視判定用にエッジ本数ぶんの配列を持つ必要もない（サーバーは格子ごとに約0.8MBを最大256個保持していた）
+ */
+const nearScratch: { v: Vehicle[]; n: number } = { v: [], n: 0 }
+export function encodeSimsNear(
+  net: RoadNetwork,
+  sims: TrafficSim[],
+  x: number,
+  z: number,
+  radius: number,
+  groundRadius = 800,
+): ArrayBuffer {
+  const { cx, cz, radius: er, motorway } = edgeGeom(net)
+  const list = nearScratch.v
+  let n = 0
+  for (const sim of sims) {
+    for (const v of sim.vehicles) {
+      if (!v.active) continue
+      const i = v.edge
+      const r = (motorway[i] ? radius : groundRadius) + er[i]
+      const dx = cx[i] - x
+      if (dx > r || dx < -r) continue
+      const dz = cz[i] - z
+      if (dx * dx + dz * dz >= r * r) continue
+      if (n < 65535) list[n++] = v
+    }
+  }
+  const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
+  const u8 = new Uint8Array(buf)
+  const u16 = new Uint16Array(buf)
+  const u32 = new Uint32Array(buf)
+  const f32 = new Float32Array(buf)
+  u8[0] = MSG_TRAFFIC
+  u8[1] = SNAPSHOT_VERSION
+  u16[1] = n
+  u32[1] = sims[0]?.tick ?? 0
+  f32[2] = sims[0]?.time ?? 0
+  let o = SNAPSHOT_HEADER
+  for (let k = 0; k < n; k++) {
+    const v = list[k]
+    const w = o >> 2
+    u32[w] = v.id
+    u32[w + 1] = v.edge
+    u32[w + 2] = v.next < 0 ? 0xffffffff : v.next
+    f32[w + 3] = v.s
+    u16[(o >> 1) + 8] = Math.min(65535, Math.round(v.v * 100))
+    u8[o + 18] = Math.min(255, Math.round(v.lanePos * 32))
+    u8[o + 19] = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
+    o += SNAPSHOT_RECORD
+  }
+  // 参照を残さない（止まった車を GC から守らないため）
+  for (let k = 0; k < n; k++) list[k] = undefined as unknown as Vehicle
   return buf
 }
 
@@ -1372,17 +1475,10 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
 /**
  * 指定位置から半径 radius に入るエッジに 1 を立てる。
  * 一般道は車が多いので、groundRadius（既定 800m）までにして送る量を減らす。
- * エッジは20万本あるので、中心・半径・種類を型付き配列に写してから回す
+ * エッジは80万本あるので、中心・半径・種類を型付き配列に写してから回す
  * （オブジェクトのプロパティ参照と Math.hypot を避ける）。
+ * 配信用には全エッジを回さない encodeSimsNear の方が軽い。
  */
-interface EdgeGeomCache {
-  cx: Float32Array
-  cz: Float32Array
-  radius: Float32Array
-  motorway: Uint8Array
-}
-const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
-
 export function visibleEdges(
   net: RoadNetwork,
   x: number,
@@ -1392,19 +1488,7 @@ export function visibleEdges(
   groundRadius = 800,
 ): Uint8Array {
   const vis = out ?? new Uint8Array(net.allEdges.length)
-  let g = edgeGeomCache.get(net)
-  if (!g) {
-    const n = net.allEdges.length
-    g = { cx: new Float32Array(n), cz: new Float32Array(n), radius: new Float32Array(n), motorway: new Uint8Array(n) }
-    for (const e of net.allEdges) {
-      g.cx[e.id] = e.cx
-      g.cz[e.id] = e.cz
-      g.radius[e.id] = e.radius
-      g.motorway[e.id] = e.kind === 'motorway' ? 1 : 0
-    }
-    edgeGeomCache.set(net, g)
-  }
-  const { cx, cz, radius: er, motorway } = g
+  const { cx, cz, radius: er, motorway } = edgeGeom(net)
   for (let i = 0; i < cx.length; i++) {
     const r = (motorway[i] ? radius : groundRadius) + er[i]
     const dx = cx[i] - x

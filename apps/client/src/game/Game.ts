@@ -99,7 +99,7 @@ import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
-import { Autopilot, type PlannedRoute } from './autopilot.ts'
+import { Autopilot, type AutoObstacle, type PlannedRoute } from './autopilot.ts'
 import { RouteTracker, maneuverLabel } from './navigation.ts'
 import { RouteCourse } from './world/RouteCourse.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
@@ -112,7 +112,7 @@ import { PoiProps } from './world/PoiProps.ts'
 import { BusStops } from './world/BusStops.ts'
 import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
-import { TollBooths } from './world/TollBooths.ts'
+import { TollBooths, type TollVehicle } from './world/TollBooths.ts'
 import { Props } from './world/Props.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
@@ -350,6 +350,13 @@ export class Game {
   private busStops: BusStops | null = null
   private largeFacilities: LargeFacilities | null = null
   private tollBooths: TollBooths | null = null
+  /** 料金所に渡す車の一覧（毎フレーム配列とオブジェクトを作らないよう使い回す） */
+  private tollVehicles: TollVehicle[] = []
+  /** 車体の映り込みに写さない物の一覧（使い回す） */
+  private reflectHide: (THREE.Object3D | null)[] = []
+  private tollVehiclePool: TollVehicle[] = []
+  /** 自動運転に渡す障害物の一覧（使い回す） */
+  private autoObstacles: AutoObstacle[] = []
   private landmarks: Landmarks | null = null
   private railway!: Railway
   private terrain: Terrain | null = null
@@ -2944,7 +2951,7 @@ export class Game {
           },
           simTime,
           this.clock.hour,
-          [...this.traffic.obstacles, ...this.remotes.obstacles()],
+          this.collectAutopilotObstacles(),
           WHEELBASE[this.bench ? 'sedan' : settings.carModel] ?? 2.7,
         )
         input = { ...res.input, horn: userInput.horn, flash: userInput.flash }
@@ -3128,23 +3135,20 @@ export class Game {
     // 判定は到着までの時間基準なので時速200kmでも間に合う。TollBooths.ts 参照）
     if (this.tollBooths) {
       const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
-      this.tollBooths.update(dt, sp ? sp.x : p.x, sp ? sp.z : p.z, [
-        {
-          x: p.x, y: p.y, z: p.z,
-          vx: this.player.forwardX * this.player.speed,
-          vz: this.player.forwardZ * this.player.speed,
-          halfLen: 2.2,
-        },
-        ...this.remotes.list().map((r) => ({
-          x: r.x, y: r.y, z: r.z,
-          vx: Math.cos(r.heading) * r.v,
-          vz: -Math.sin(r.heading) * r.v,
-          halfLen: 2.2,
-        })),
-        ...this.traffic.obstacles.map((o) => ({
-          x: o.x, y: o.y, z: o.z, vx: o.dx * o.v, vz: o.dz * o.v, halfLen: o.len / 2,
-        })),
-      ])
+      // 毎フレーム数百個のオブジェクトを作り捨てないよう、入れ物を使い回す
+      const list = this.tollVehicles
+      const pool = this.tollVehiclePool
+      list.length = 0
+      const put = (x: number, y: number, z: number, vx: number, vz: number, halfLen: number) => {
+        let o = pool[list.length]
+        if (!o) pool.push((o = { x: 0, y: 0, z: 0, vx: 0, vz: 0, halfLen: 0 }))
+        o.x = x; o.y = y; o.z = z; o.vx = vx; o.vz = vz; o.halfLen = halfLen
+        list.push(o)
+      }
+      put(p.x, p.y, p.z, this.player.forwardX * this.player.speed, this.player.forwardZ * this.player.speed, 2.2)
+      for (const r of this.remotes.list()) put(r.x, r.y, r.z, Math.cos(r.heading) * r.v, -Math.sin(r.heading) * r.v, 2.2)
+      for (const o of this.traffic.obstacles) put(o.x, o.y, o.z, o.dx * o.v, o.dz * o.v, o.len / 2)
+      this.tollBooths.update(dt, sp ? sp.x : p.x, sp ? sp.z : p.z, list)
     }
     this.buildings.tick(this.time)
 
@@ -3351,15 +3355,33 @@ export class Game {
     if (this.reflection && this.frameNo % Math.max(1, this.quality.reflectionInterval) === 0) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
       this.roads.setReflectionView(true, p.x, p.z)
-      this.reflection.update(this.renderer, this.scene, this.reflectPos, [
+      // 小物・店先・看板・駐車場・料金所・雨粒なども写さない（以前は写していて、映り込み1方向ごとに
+      // シーンをほぼ丸ごと描き直すことになり、その回のフレームだけ大きく重くなっていた。
+      // 映り込みの画像は64〜256pxと小さく、これらは数ピクセル以下で見分けられない）
+      const hide = this.reflectHide
+      hide.length = 0
+      hide.push(
         this.player.object,
         this.junctions.root,
         this.guideSigns.root,
         this.regSigns.root,
         this.signals.root,
         this.railway.root,
+        this.props.group,
+        this.tollBooths?.group ?? null,
+        this.shops?.group ?? null,
+        this.parking?.group ?? null,
+        this.facilities?.group ?? null,
+        this.autoFacilities?.group ?? null,
+        this.poiProps?.group ?? null,
+        this.busStops?.group ?? null,
+        this.buildingSigns?.group ?? null,
+        this.rooftopBillboards?.group ?? null,
+        this.weatherFx.root,
+        this.remotes.root,
         ...(this.quality.reflectTraffic ? [] : [this.traffic.root]),
-      ])
+      )
+      this.reflection.update(this.renderer, this.scene, this.reflectPos, hide.filter((o): o is THREE.Object3D => o !== null))
       this.roads.setReflectionView(false)
       setBodyEnvMap(this.reflection.texture)
     }
@@ -3456,6 +3478,15 @@ export class Game {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3)
       this.camera.updateProjectionMatrix()
     }
+  }
+
+  /** 自動運転に渡す障害物（MOB＋他プレイヤー）。配列は使い回す */
+  private collectAutopilotObstacles(): AutoObstacle[] {
+    const out = this.autoObstacles
+    out.length = 0
+    for (const o of this.traffic.obstacles) out.push(o)
+    for (const o of this.remotes.obstacles()) out.push(o)
+    return out
   }
 
   private updateHud(): void {

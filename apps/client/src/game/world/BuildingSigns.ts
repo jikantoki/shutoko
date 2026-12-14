@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
 /** [x, z, 外向きx, 外向きz, 看板の幅, 看板中心の高さ（地面から）, 用途クラス, 名前] */
 type SignData = [number, number, number, number, number, number, number, string]
@@ -96,14 +96,12 @@ export class BuildingSigns {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 4
     // 近い順に作る
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
         // 生成・保持は全方向、描画だけ前方に絞る（振り向きで作り直さない）
-        t.group.visible = inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
+        showTile(this.group, t.group, inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250))
         for (const chunk of t.chunks) {
           if (!chunk.mesh && budget > 0) {
             this.buildChunk(t, chunk)
@@ -111,7 +109,7 @@ export class BuildingSigns {
           }
         }
       } else {
-        t.group.visible = false
+        showTile(this.group, t.group, false)
         if (d > view + 600) {
           for (const chunk of t.chunks) this.disposeChunk(t, chunk)
         }

@@ -14,6 +14,7 @@
  * （立体・地下・屋上駐車場はデータ生成側で除いてある）。
  */
 import * as THREE from 'three'
+import { showTile, sortByDistance } from './frontFilter.ts'
 import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
@@ -76,12 +77,10 @@ export class Parking {
   update(x: number, z: number, radius: number): void {
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
-      t.group.visible = d < radius + TILE * 0.71
+      showTile(this.group, t.group, d < radius + TILE * 0.71)
       const near = d - TILE * 0.71
       if (t.group.visible) {
         for (const child of t.group.children) {

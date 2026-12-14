@@ -333,10 +333,34 @@ interface Placements {
   threshold: number[]
   kind: number[]
   variant: number[]
+  /**
+   * 街路樹の樹冠が広がってよい半径（m。幹から車道の縁まで）。これを超えないよう横幅を絞る。
+   * 街路樹以外は Infinity
+   */
+  clear: number[]
 }
 
 function emptyPlacements(): Placements {
-  return { x: [], y: [], z: [], yaw: [], scale: [], threshold: [], kind: [], variant: [] }
+  return { x: [], y: [], z: [], yaw: [], scale: [], threshold: [], kind: [], variant: [], clear: [] }
+}
+
+/**
+ * 樹冠を絞ってよい下限（元の幅に対する割合）。これより細くしないと車道に出てしまう所には植えない
+ * （棒のような木になるため。歩道の狭い道・歩道のない道には街路樹は無いのが普通）
+ */
+const MIN_CROWN_FACTOR = 0.45
+
+/** 形状（複数可）の、原点を通る縦軸から一番遠い頂点までの水平距離（樹冠の半径） */
+function crownRadiusOf(geos: THREE.BufferGeometry[]): number {
+  let r = 0
+  for (const g of geos) {
+    const pos = g.attributes.position
+    if (!pos) continue
+    const start = g.drawRange.start
+    const end = Math.min(pos.count, g.index ? pos.count : start + (Number.isFinite(g.drawRange.count) ? g.drawRange.count : pos.count))
+    for (let i = g.index ? 0 : start; i < end; i++) r = Math.max(r, Math.hypot(pos.getX(i), pos.getZ(i)))
+  }
+  return r
 }
 
 interface Tile {
@@ -380,6 +404,8 @@ export class Props {
 
   private geos: THREE.BufferGeometry[] = []
   private treeGeos: THREE.BufferGeometry[] = []
+  /** 樹種ごとの樹冠の半径（m。拡大前） */
+  private crownRadius: number[] = []
   /** 外部モデルの街路樹（登録・読み込み済みなら全タイルまとめて描く。無ければ null で手続き生成） */
   private treeBatch: TreeBatch | null = null
   /** buildTile が置いた木のハンドルの受け渡し用 */
@@ -407,6 +433,12 @@ export class Props {
       true,
     )
     if (this.treeBatch) this.group.add(this.treeBatch.object)
+    // 樹種ごとの樹冠の半径（外部モデルは LOD0・LOD1 の大きい方、手続き生成はその形状から）
+    this.crownRadius = TREE_SPECIES.map((_, v) => {
+      const parts = cachedModelParts(`tree/${v}`, 'tree/default')
+      if (parts) return crownRadiusOf(parts.filter((pt) => pt.lod <= 1).map((pt) => pt.geometry))
+      return crownRadiusOf([this.treeGeos[v]])
+    })
     this.hedgeGeos = buildHedgeGeometries()
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
     this.planRoadside()
@@ -416,12 +448,23 @@ export class Props {
 
   // ------------------------------------------------------------- 配置計画
 
-  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0): void {
+  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity): void {
     // 交差点の床と横断歩道の上には何も置かない（道路がぶつかる所には歩道も電柱もない）
     if (this.junctions?.contains(x, z, 0.6)) return
     const p = this.place
     p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
     p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
+    p.clear.push(clear)
+  }
+
+  /**
+   * 街路樹を置く。幹から車道の縁までの距離 clear に樹冠が収まるよう、置くときに横幅を絞る。
+   * 絞りすぎて棒のようになる所（MIN_CROWN_FACTOR 未満）には植えない
+   */
+  private addTree(x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant: number, clear: number): void {
+    const r = this.crownRadius[variant] ?? 3
+    if (r > 0 && clear / r < MIN_CROWN_FACTOR) return
+    this.add(K_TREE, x, y, z, yaw, scale, threshold, variant, clear)
   }
 
   /** 歩道の幅の目安（textures.ts の sidewalkWidth と合わせる） */
@@ -559,7 +602,8 @@ export class Props {
             // 両側も同じ樹種にして、区間が変わると樹種も変わる
             const segment = Math.floor(s / 140)
             const variant = pickTreeSpecies(hash01(e.id, 19, segment))
-            this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold, variant)
+            // 樹冠は幹から車道の縁（|lat| - 車道の半幅）までに収める
+            this.addTree(smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold, variant, Math.abs(lat) - hw)
           }
         }
       }
@@ -576,7 +620,8 @@ export class Props {
           this.net.sample(e, s, side * (hw + rs.plant / 2 + 0.07), smp)
           const y = baseY(smp.x, smp.z, smp.y) + 0.02
           const variant = pickTreeSpecies(hash01(e.id, 42, Math.floor(s / 140)))
-          this.add(K_TREE, smp.x, y, smp.z, hash01(e.id, 43, slot) * Math.PI * 2, 0.85 + hash01(e.id, 44, slot) * 0.35, threshold, variant)
+          // 植樹帯の真ん中から車道の縁まで（植樹帯の幅の半分）に樹冠を収める
+          this.addTree(smp.x, y, smp.z, hash01(e.id, 43, slot) * Math.PI * 2, 0.85 + hash01(e.id, 44, slot) * 0.35, threshold, variant, rs.plant / 2 + 0.07)
         }
       }
 
@@ -912,6 +957,25 @@ export class Props {
     return kind === K_TREE || kind === K_HEDGE ? this.treeDensity : this.propDensity
   }
 
+  /**
+   * 街路樹の横の拡大率（x・z）。個体差を付けたうえで、樹冠の半径が clear を超えないよう絞る
+   * （向きはばらばらなので x・z とも同じ上限）。結果は out の x・z に入る
+   */
+  private treeWidth(i: number, kind: number, variant: number, out: THREE.Vector3): void {
+    const p = this.place
+    let wx = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
+    let wz = wx * (0.9 + hash01(i, 63, kind) * 0.2)
+    const r = this.crownRadius[variant] ?? 0
+    const clear = p.clear[i]
+    if (r > 0 && Number.isFinite(clear)) {
+      const cap = Math.max(0, clear) / r
+      wx = Math.min(wx, cap)
+      wz = Math.min(wz, cap)
+    }
+    out.x = wx
+    out.z = wz
+  }
+
   private buildTile(key: number): THREE.Group | null {
     const range = this.tileRanges.get(key)
     if (!range) return null
@@ -952,9 +1016,9 @@ export class Props {
           eul.set(0, p.yaw[i], 0)
           q.setFromEuler(eul)
           pos.set(p.x[i], p.y[i], p.z[i])
-          const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
           const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
-          scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+          this.treeWidth(i, kind, variant, scl)
+          scl.y = h
           m.compose(pos, q, scl)
           const tint = tints ? tints[Math.floor(hash01(i, 51, kind) * tints.length)] : null
           this.builtTrees.push(this.treeBatch.add(variant, m, tint, p.x[i], p.z[i]))
@@ -983,9 +1047,14 @@ export class Props {
         pos.set(p.x[i], p.y[i], p.z[i])
         if (kind === K_TREE || kind === K_HEDGE) {
           // 個体ごとに高さと幅のばらつきを付ける（同じ樹種でも並びが単調にならない）
-          const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
           const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
-          scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+          if (kind === K_TREE) {
+            this.treeWidth(i, kind, variant, scl)
+            scl.y = h
+          } else {
+            const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
+            scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+          }
         } else {
           scl.setScalar(p.scale[i])
         }

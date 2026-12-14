@@ -19,6 +19,7 @@ function tunnelShift(size: number, offset: number): number {
  * 標識の絵は1枚の画像（アトラス）にまとめ、1km 四方ごとに InstancedMesh 2つ（標識・柱）で描く。
  */
 import * as THREE from 'three'
+import { showTile } from './frontFilter.ts'
 import { RoadNetwork, turnType, type Edge } from '@shutoko/shared'
 
 const COLS = 16
@@ -326,7 +327,7 @@ export class RegSigns {
   /** 近くのタイルだけ表示する */
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71
-    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+    for (const t of this.tiles) showTile(this.root, t.group, Math.hypot(t.cx - x, t.cz - z) < r)
   }
 
   setNight(night: number): void {

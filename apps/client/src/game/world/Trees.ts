@@ -22,14 +22,20 @@ export interface TreeSpecies {
   weight: number
 }
 
+/**
+ * 樹種。並び（番号）は GLB・登録簿（tree/0〜6）と対応しているので変えないこと。
+ * 樹冠の広い木（ケヤキ・サクラ・クスノキ・プラタナス・マツ）は歩道から車道の上へ枝が張り出すため
+ * 植えない（重み 0。2026-12-14）。樹冠の細いイチョウとハナミズキだけを使い、さらに Props.ts で
+ * 幹から車道の縁までの距離に樹冠が収まるよう横幅を絞る
+ */
 export const TREE_SPECIES: TreeSpecies[] = [
-  { name: 'ケヤキ風', weight: 0.22 },
-  { name: 'イチョウ風', weight: 0.18 },
-  { name: 'サクラ風', weight: 0.14 },
-  { name: 'クスノキ風', weight: 0.16 },
-  { name: 'プラタナス風', weight: 0.12 },
-  { name: 'マツ風', weight: 0.06 },
-  { name: 'ハナミズキ風', weight: 0.12 },
+  { name: 'ケヤキ風', weight: 0 },
+  { name: 'イチョウ風', weight: 0.6 },
+  { name: 'サクラ風', weight: 0 },
+  { name: 'クスノキ風', weight: 0 },
+  { name: 'プラタナス風', weight: 0 },
+  { name: 'マツ風', weight: 0 },
+  { name: 'ハナミズキ風', weight: 0.4 },
 ]
 
 export const HEDGE_KINDS = ['刈り込み', '丸い低木', '花つき低木'] as const

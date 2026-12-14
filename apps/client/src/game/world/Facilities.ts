@@ -27,7 +27,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import { facilitySignTexture } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
-import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 import {
   ALWAYS_OPEN,
   DEFAULT_NON_RESIDENTIAL,
@@ -155,13 +155,11 @@ export class Facilities {
     // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
     // テクスチャ生成のスパイクを防ぐ（近い順に作るので見た目の遅れは小さい）
     let budget = 6
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
-        t.group.visible = inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
+        showTile(this.group, t.group, inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250))
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
@@ -174,7 +172,7 @@ export class Facilities {
           })
         }
       } else {
-        t.group.visible = false
+        showTile(this.group, t.group, false)
         if (t.built && d > view + 600) this.disposeTile(t)
       }
     }

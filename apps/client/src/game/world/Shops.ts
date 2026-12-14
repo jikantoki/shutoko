@@ -46,7 +46,7 @@ import {
   type ShopChain,
 } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir, sortByDistance } from './frontFilter.ts'
 import {
   DEFAULT_NON_RESIDENTIAL,
   OpeningHoursIndex,
@@ -518,6 +518,10 @@ export function chainOf(name: string, k?: number, tags?: string): ShopChain | nu
 }
 
 const TILE = 400
+/** 1回の update で新しくメッシュを作るタイルの数（初回は範囲内を全部作る） */
+const BUILD_BUDGET = 3
+/** 範囲から出たタイルのメッシュを捨てるまでの余裕（m） */
+const DISPOSE_MARGIN = 600
 
 /** 壁に沿わせた店先の位置（x, z）・外向き（ox, oz）・幅（tools/plateau/shop-fronts.ts） */
 type Front = [number, number, number, number, number]
@@ -573,10 +577,25 @@ interface NameChunk {
   litBucket: number
 }
 
+/** 店先の1件（壁の位置・外向き・幅・営業時間） */
+type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule }
+/** タイルの中の、看板の種類（チェーン・業種）ごとの店の並び。メッシュは近づいたときに作る */
+interface KindList {
+  k: number
+  chain: ShopChain | null
+  list: Place[]
+}
+
 interface ShopTile {
   cx: number
   cz: number
   group: THREE.Group
+  /** 種類ごとの店（メッシュを作る元データ。軽い） */
+  kinds: KindList[]
+  /** メッシュを作ってあるか */
+  built: boolean
+  /** 描画シーンにつないでいるか（遠いタイルは外して、毎フレームの行列更新・走査から外す） */
+  attached: boolean
   chunks: NameChunk[]
   /** 種類ごとのインスタンス群（看板・袖看板・ガラスの aLit と店ごとの営業時間） */
   litGroups: { attrs: THREE.InstancedBufferAttribute[]; schedules: OpeningSchedule[] }[]
@@ -594,6 +613,21 @@ export class Shops {
   private tiles: ShopTile[] = []
   private glassMat: THREE.MeshStandardMaterial | null = null
   private litBucket = -1
+  private hasUpdated = false
+  /**
+   * 23区全域では店が4万件・タイル×種類が数万組あり、全部のメッシュを起動時に作ると
+   * InstancedMesh が約20万個（JSのメモリ約0.8GB）になり、three.js が毎フレーム全部の行列を
+   * 更新・走査してそれだけで数十msかかっていた。メッシュは近づいたタイルだけ作り（1回の更新で
+   * BUILD_BUDGET タイルまで）、遠ざかったら捨てる。表示しないタイルはシーンから外す
+   */
+  private signMats = new Map<string, THREE.MeshStandardMaterial>()
+  private awningMats = new Map<string, THREE.MeshStandardMaterial>()
+  private signGeo = new THREE.PlaneGeometry(1, 1)
+  private awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
+  private glassGeo = new THREE.PlaneGeometry(1, 1)
+  private bladeGeo = new THREE.BoxGeometry(1, 1, 1)
+  private stepGeo = new THREE.BoxGeometry(1, 1, 1)
+  private stepMat = new THREE.MeshStandardMaterial({ color: 0x6a675f, roughness: 0.95 })
 
   /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
   setNight(night: number): void {
@@ -635,16 +669,30 @@ export class Shops {
     this.litBucket = bucket
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
+    let buildBudget = this.hasUpdated ? BUILD_BUDGET : Infinity
+    this.hasUpdated = true
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
+      const inRange = d < radius + TILE * 0.71
+      // 範囲に入ったタイルはメッシュを作る（近い順・1回の更新で BUILD_BUDGET まで。初回は全部）
+      if (inRange && !t.built && buildBudget > 0) {
+        this.buildTile(t)
+        buildBudget--
+      } else if (!inRange && t.built && d > radius + TILE * 0.71 + DISPOSE_MARGIN) {
+        // 十分遠ざかったら捨てる（行き来で作り直さないよう余裕を持たせる）
+        this.disposeTile(t)
+      }
       // 前方判定は描画スキップだけ。名前プレートの生成・保持は全方向で行い、
       // 振り向くたびに作り直さない（破棄は nameView+300m のヒステリシス付き）
-      t.group.visible = d < radius + TILE * 0.71 && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
+      const show = t.built && inRange && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
+      if (show !== t.attached) {
+        if (show) this.group.add(t.group)
+        else this.group.remove(t.group)
+        t.attached = show
+      }
       const near = d - TILE * 0.71
-      if (d < radius + TILE * 0.71) {
+      if (inRange && t.built) {
         // 営業時間の区切りが変わっていたら、近くのタイルだけ明かりを書き換える
         if (t.litBucket !== bucket) this.applyLit(t, bucket)
         // 部品ごとはタイルの最近点で判定する（手前側の店が表示距離内なら消えない）
@@ -864,7 +912,6 @@ export class Shops {
     }
 
     // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
-    type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule }
     const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
     const nameByTile = new Map<string, NamePlace[]>()
     type Candidate = Place & { shop: Shop; chain: ShopChain | null }
@@ -970,12 +1017,6 @@ export class Shops {
       }
     }
 
-    const signGeo = new THREE.PlaneGeometry(1, 1)
-    const awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
-    const glassGeo = new THREE.PlaneGeometry(1, 1)
-    const bladeGeo = new THREE.BoxGeometry(1, 1, 1)
-    const stepGeo = new THREE.BoxGeometry(1, 1, 1)
-    const stepMat = new THREE.MeshStandardMaterial({ color: 0x6a675f, roughness: 0.95 })
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x2a3d4a,
       roughness: 0.15,
@@ -988,25 +1029,42 @@ export class Shops {
     })
     applyLitPatch(glassMat)
     this.glassMat = glassMat
-    const m = new THREE.Matrix4()
-    const q = new THREE.Quaternion()
-    const eul = new THREE.Euler()
-    const pos = new THREE.Vector3()
-    const scl = new THREE.Vector3()
     const tileRecs = new Map<string, ShopTile>()
-    // 看板・日よけのマテリアルは種類ごとに1つを共有する（タイルごとに作らない）
-    const signMats = new Map<string, THREE.MeshStandardMaterial>()
-    const awningMats = new Map<string, THREE.MeshStandardMaterial>()
+    // メッシュは作らず、タイルごとに種類別の店の並びだけ持つ（update で近づいたら buildTile）
     for (const { tx, tz, k, chain, list } of byTileKind.values()) {
       const tileKey = `${tx}_${tz}`
       let tile = tileRecs.get(tileKey)
       if (!tile) {
         const group = new THREE.Group()
-        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, chunks: [], litGroups: [], litBucket: -1 }
+        group.matrixAutoUpdate = false
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, kinds: [], built: false, attached: false, chunks: [], litGroups: [], litBucket: -1 }
         tileRecs.set(tileKey, tile)
-        this.group.add(group)
         this.tiles.push(tile)
       }
+      tile.kinds.push({ k, chain, list })
+    }
+    // 実店舗名プレートのチャンクをタイルに付ける（絵は近づいたときに作る）
+    for (const [tileKey, names] of nameByTile) {
+      const tile = tileRecs.get(tileKey)
+      if (!tile) continue
+      for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
+        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null, litAttr: null, litBucket: -1 })
+      }
+    }
+  }
+
+  /** タイルの看板・日よけ・ガラス・袖看板・段差のメッシュを作る（近づいたときだけ） */
+  private buildTile(tile: ShopTile): void {
+    const signMats = this.signMats
+    const awningMats = this.awningMats
+    const signGeo = this.signGeo, awningGeo = this.awningGeo, glassGeo = this.glassGeo
+    const bladeGeo = this.bladeGeo, stepGeo = this.stepGeo, stepMat = this.stepMat
+    const glassMat = this.glassMat!
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const pos = new THREE.Vector3()
+    const scl = new THREE.Vector3()
+    for (const { k, chain, list } of tile.kinds) {
       const tileGroup = tile.group
       const matKey = chain ?? String(k)
       let signMat = signMats.get(matKey)
@@ -1102,17 +1160,29 @@ export class Shops {
         mesh.instanceMatrix.needsUpdate = true
         mesh.computeBoundingSphere()
         mesh.userData.viewDist = dist
+        // 動かない物なので毎フレームの行列計算を省く（位置は原点のまま、各店はインスタンス行列）
+        mesh.matrixAutoUpdate = false
         tileGroup.add(mesh)
       }
     }
-    // 実店舗名プレートのチャンクをタイルに付ける（絵は近づいたときに作る）
-    for (const [tileKey, names] of nameByTile) {
-      const tile = tileRecs.get(tileKey)
-      if (!tile) continue
-      for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
-        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null, litAttr: null, litBucket: -1 })
-      }
+    tile.built = true
+    // 明かりは次の update で今の時間帯に合わせて書き直す
+    tile.litBucket = -1
+  }
+
+  /** タイルのメッシュを捨てる（共有の形状・マテリアルは残す） */
+  private disposeTile(tile: ShopTile): void {
+    for (const chunk of tile.chunks) this.disposeNameChunk(tile, chunk)
+    for (const child of [...tile.group.children]) {
+      const mesh = child as THREE.InstancedMesh
+      if (!mesh.isInstancedMesh) continue
+      tile.group.remove(mesh)
+      // aLit 付きで複製した形状だけ捨てる（日よけ・段差は共有の形状）
+      if (mesh.geometry !== this.awningGeo && mesh.geometry !== this.stepGeo) mesh.geometry.dispose()
+      mesh.dispose()
     }
+    tile.litGroups.length = 0
+    tile.built = false
   }
 
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<Shops | null> {

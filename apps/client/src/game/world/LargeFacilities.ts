@@ -15,7 +15,7 @@ import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import { largeFacilityDesign } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFront, type FrontDir } from './frontFilter.ts'
+import { inFront, type FrontDir, showTile } from './frontFilter.ts'
 
 interface LargeBuilding {
   chain: string
@@ -260,7 +260,7 @@ export class LargeFacilities {
     const view = Math.min(Math.max(radius, 900), VIEW_DIST)
     for (const p of this.placed) {
       const d = Math.hypot(p.cx - x, p.cz - z)
-      p.group.visible = d < view && inFront(p.cx, p.cz, x, z, front, 350)
+      showTile(this.group, p.group, d < view && inFront(p.cx, p.cz, x, z, front, 350))
     }
   }
 

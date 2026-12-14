@@ -5,6 +5,7 @@
  * 道路と同じく 1km タイルごとにまとめ、近くのタイルだけ表示する。
  */
 import * as THREE from 'three'
+import { showTile } from './frontFilter.ts'
 import { loadJsonCached } from './dataCache.ts'
 import { GeoBuffer } from './geoBuffer.ts'
 import { concreteTexture, railTexture } from './textures.ts'
@@ -134,7 +135,7 @@ export class Railway {
   /** 近くのタイルだけ表示する */
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71
-    for (const t of this.tiles) t.group.visible = Math.hypot(t.cx - x, t.cz - z) < r
+    for (const t of this.tiles) showTile(this.root, t.group, Math.hypot(t.cx - x, t.cz - z) < r)
   }
 
   private tileParts(x: number, z: number): TileParts {

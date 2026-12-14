@@ -72,3 +72,39 @@ export function rectDistance(cx: number, cz: number, half: number, x: number, z:
   const dz = Math.max(Math.abs(z - cz) - half, 0)
   return Math.hypot(dx, dz)
 }
+
+/**
+ * タイルの表示・非表示を切り替え、非表示のタイルは親から外す。
+ * three.js は visible=false の物も毎フレーム行列を計算し直す（updateMatrixWorld は子を全部たどる）ので、
+ * 23区全域で数万個のタイル・メッシュをぶら下げたままだと、見えない物の行列計算だけで毎フレーム数十msかかる。
+ * 外しておけば、見える範囲のタイルの分しか計算しない
+ */
+export function showTile(parent: { add(o: any): unknown; remove(o: any): unknown }, group: { visible: boolean; parent: unknown }, visible: boolean): void {
+  group.visible = visible
+  if (visible) {
+    if (group.parent !== parent) parent.add(group)
+  } else if (group.parent === parent) parent.remove(group)
+}
+
+const sortKeys: number[] = []
+const sortIdx: number[] = []
+/**
+ * タイルを (x, z) から近い順に並べた新しい配列を返す。
+ * 比較のたびに Math.hypot を2回呼ぶ並べ替えは、23区全域の数千タイルでは0.5秒ごとに数msかかるため、
+ * 距離を1回だけ求めてから並べる
+ */
+export function sortByDistance<T extends { cx: number; cz: number }>(tiles: readonly T[], x: number, z: number): T[] {
+  const n = tiles.length
+  sortKeys.length = n
+  sortIdx.length = n
+  for (let i = 0; i < n; i++) {
+    const dx = tiles[i].cx - x
+    const dz = tiles[i].cz - z
+    sortKeys[i] = dx * dx + dz * dz
+    sortIdx[i] = i
+  }
+  sortIdx.sort((a, b) => sortKeys[a] - sortKeys[b])
+  const out = new Array<T>(n)
+  for (let i = 0; i < n; i++) out[i] = tiles[sortIdx[i]]
+  return out
+}

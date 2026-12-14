@@ -96,6 +96,29 @@ export interface NetworkData {
 /** 1車線の幅（m） */
 export const LANE_WIDTH = 3.5
 
+/**
+ * エッジの折れ線（xs・ys・zs・cum）の置き場。
+ * 23区全域ではエッジが80万本（逆向き含む）あり、エッジごとに小さな Float32Array を4本ずつ
+ * new すると、1本あたり約220バイトの管理領域（ArrayBuffer とその管理オブジェクト）が付いて
+ * 中身（平均16バイト）の10倍以上になる（サーバーのヒープ約1.5GBの大半がこれだった）。
+ * 大きなかたまりを確保して subarray で切り出すと、管理領域は約100バイトになり、
+ * ArrayBuffer も共有されるのでメモリが大きく減り、GC も軽くなる。使う側からは今までどおりの Float32Array
+ */
+const POOL_CHUNK = 1 << 20
+let poolBuf = new Float32Array(0)
+let poolUsed = 0
+function allocF32(n: number): Float32Array {
+  if (poolUsed + n > poolBuf.length) {
+    poolBuf = new Float32Array(Math.max(POOL_CHUNK, n))
+    poolUsed = 0
+  }
+  const a = poolBuf.subarray(poolUsed, poolUsed + n)
+  poolUsed += n
+  return a
+}
+/** 方向規制のないエッジで共有する空の配列（エッジごとに [] を持たない。足すときは新しい配列に置き換える） */
+const NO_TURN_BANS: { to: number; t?: [number, number] }[] = []
+
 export class Edge {
   readonly id: number
   readonly from: number
@@ -141,7 +164,7 @@ export class Edge {
   /** 終点で一時停止 */
   stopSign = false
   /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
-  turnBans: { to: number; t?: [number, number] }[] = []
+  turnBans: { to: number; t?: [number, number] }[] = NO_TURN_BANS
   /** 駐車禁止（1）・駐停車禁止（2） */
   readonly noParking: number
   readonly noParkingTime: [number, number] | undefined
@@ -184,7 +207,7 @@ export class Edge {
     // カーブがカクカクしないよう、Catmull-Rom 曲線で点を密にする（元の点は通る）
     const raw = d.pts
     const rn = raw.length / 3
-    const pts: number[] = []
+    let pts: number[] = []
     if (rn >= 3 && d.kind === 'motorway') {
       const P = (i: number, c: number) => raw[Math.min(rn - 1, Math.max(0, i)) * 3 + c]
       for (let i = 0; i < rn - 1; i++) {
@@ -205,13 +228,13 @@ export class Edge {
       }
       pts.push(raw[(rn - 1) * 3], raw[(rn - 1) * 3 + 1], raw[(rn - 1) * 3 + 2])
     } else {
-      pts.push(...raw)
+      pts = raw
     }
     const n = pts.length / 3
-    this.xs = new Float32Array(n)
-    this.ys = new Float32Array(n)
-    this.zs = new Float32Array(n)
-    this.cum = new Float32Array(n)
+    this.xs = allocF32(n)
+    this.ys = allocF32(n)
+    this.zs = allocF32(n)
+    this.cum = allocF32(n)
     let len = 0
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (let i = 0; i < n; i++) {
@@ -396,6 +419,15 @@ export class RoadNetwork {
     this.simEdges = this.edges.filter((e) => e.sim)
     this.allEdges = [...this.edges]
     this.groundEdges = this.buildGround(data)
+    // つながり（next・prev）を必要な長さちょうどの配列に詰め直す。push で伸ばした配列は
+    // 余分な容量を持ったままで、80万本ぶんだと next・prev だけで約300MBになっていた。
+    // 空の配列は1つを共有する（作り終えた後で push する所はない）
+    const EMPTY: number[] = []
+    for (const e of this.allEdges) {
+      const w = e as unknown as { next: number[]; prev: number[] }
+      w.next = e.next.length ? e.next.slice() : EMPTY
+      w.prev = e.prev.length ? e.prev.slice() : EMPTY
+    }
   }
 
   /**
@@ -910,6 +942,7 @@ export class RoadNetwork {
         for (const id of from.next) if (tr.ban.includes(turnType(from, all[id]))) banned.push(id)
       }
       if (banned.length === 0 || banned.length >= from.next.length) continue
+      if (from.turnBans === NO_TURN_BANS) from.turnBans = []
       for (const id of banned) from.turnBans.push(tr.t ? { to: id, t: tr.t } : { to: id })
       applied++
     }

@@ -44,6 +44,8 @@ export class RoadIndex {
         }
       }
     })
+    // push で伸ばした配列は余分な容量を抱えているので、ちょうどの長さに詰め直す（23区全域で数十MB減る）
+    for (const [k, list] of this.cells) this.cells.set(k, list.slice())
   }
 
   edge(id: number): Edge {

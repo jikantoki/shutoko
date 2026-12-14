@@ -64,6 +64,8 @@ const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new
 
 interface TypeMeshes {
   geo: CarGeometry
+  /** 前輪の中心の x（前輪・後輪の振り分け用。毎フレーム求めない） */
+  frontWheelX: number
   /** この車種のインスタンス容量 */
   capacity: number
   body: THREE.InstancedMesh
@@ -172,6 +174,8 @@ export class TrafficRenderer {
   private pm = new THREE.Matrix4()
   /** MOB ごとのタイヤの回転角（車の番号 → 角度） */
   private wheelAngles = new Map<number, number>()
+  /** 車の番号 → 装備（mobCarOptions の結果。番号で決まるので使い回す） */
+  private optsCache = new Map<number, ReturnType<typeof mobCarOptions>>()
   private wheelsEnabled = true
   private wheelMat: THREE.Material
   private lastUpdate = 0
@@ -266,6 +270,7 @@ export class TrafficRenderer {
         wheelCount: 0,
         rearWheelCount: 0,
         minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0,
+        frontWheelX: Math.max(...geo.wheelCenters.map((c) => c.x)),
         rearPlate: new THREE.Matrix4()
           .makeTranslation(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
           .multiply(plateRot(-Math.PI / 2))
@@ -450,6 +455,7 @@ export class TrafficRenderer {
     const dt = Math.min(Math.max(now - this.lastUpdate, 0), 0.1)
     this.lastUpdate = now
     if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
+    if (this.optsCache.size > 20000) this.optsCache.clear()
     for (const m of this.meshes) {
       m.count = m.fogCount = m.wheelCount = m.rearWheelCount = 0
       m.minX = m.minY = m.minZ = Infinity
@@ -564,7 +570,9 @@ export class TrafficRenderer {
       this.p.set(smp.x, smp.y + 0.03, smp.z)
       this.m.compose(this.p, this.q, this.one)
       // 装備（車の番号から決まる）
-      const opts = mobCarOptions(snap.id[i], vt.name)
+      // 車の番号から決まるので覚えておく（毎フレーム車ごとにオブジェクトを作らない）
+      let opts = this.optsCache.get(snap.id[i])
+      if (!opts) this.optsCache.set(snap.id[i], (opts = mobCarOptions(snap.id[i], vt.name)))
       // 車体側の行列（車高の分だけ車の上向きにずらす。ローダウン車は車体だけ下がり、タイヤは地面に残る）
       this.up.set(0, 1, 0).applyQuaternion(this.q)
       this.bp.copy(this.p).addScaledVector(this.up, opts.rideHeightMm / 1000)
@@ -602,7 +610,7 @@ export class TrafficRenderer {
         // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
         const wheelTint =
           opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
-        const frontX = Math.max(...tm.geo.wheelCenters.map((c) => c.x))
+        const frontX = tm.frontWheelX
         for (const c of tm.geo.wheelCenters) {
           // 後輪は rearWheels（リアドラムの車種は奥の面がドラム）
           const rear = c.x < frontX - 0.1

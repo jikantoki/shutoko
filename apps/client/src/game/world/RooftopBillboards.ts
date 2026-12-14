@@ -18,7 +18,7 @@
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
 /** [x, z, 外向きx, 外向きz, 幅, 面の高さ, 屋上の高さ, 屋上から面の下端まで, 奥行き, 乱数(0〜999)] */
 type BillboardData = [number, number, number, number, number, number, number, number, number, number]
@@ -119,9 +119,7 @@ export class RooftopBillboards {
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 600), VIEW_DIST)
     let budget = 2
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
@@ -130,9 +128,9 @@ export class RooftopBillboards {
           budget--
         }
         // 作るのは全方向、描画だけ前方に絞る（振り向きで作り直さない）
-        t.group.visible = t.built && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 300)
+        showTile(this.group, t.group, t.built && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 300))
       } else {
-        t.group.visible = false
+        showTile(this.group, t.group, false)
         if (d > view + 600) this.disposeTile(t)
       }
     }

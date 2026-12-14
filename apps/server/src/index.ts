@@ -17,6 +17,7 @@
  *   PORT           待ち受けポート（既定 8787）
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
+ *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
  *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500）
  *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500）
  *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500。一般道の左端を時速15〜30kmで走る）
@@ -32,7 +33,8 @@
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
  */
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { gzipSync } from 'node:zlib'
@@ -57,8 +59,7 @@ import {
   sanitizeHornType,
   sanitizePlate,
   sanitizeUserId,
-  visibleEdges,
-  encodeSims,
+  encodeSimsNear,
   encodeViewerMob,
   type ClientMessage,
   type GameTime,
@@ -209,24 +210,55 @@ const MIME: Record<string, string> = {
 
 /** 圧縮すると小さくなるファイル（地図・建物のデータなど） */
 const COMPRESSIBLE = new Set(['.bin', '.json', '.js', '.css', '.html', '.svg', '.webmanifest'])
-/** 圧縮済みデータの置き場（ファイル名 → 更新時刻と中身）。合計 300MB まで */
+/**
+ * 圧縮済みデータの置き場。
+ * 以前はメモリに 300MB まで溜めていたが、23区全域のデータ（建物だけで 200MB 超）では
+ * 常に上限まで埋まってサーバーのメモリを圧迫していた。圧縮結果は一時フォルダ（GZ_CACHE_DIR）の
+ * ファイルに書いておき、そこからストリームで送る。メモリには最近使った小さいものだけ 48MB まで置く
+ */
+const GZ_CACHE_DIR = process.env.GZ_CACHE_DIR ?? join(tmpdir(), 'shutoko-gz')
+let gzDiskOk = true
+try {
+  mkdirSync(GZ_CACHE_DIR, { recursive: true })
+} catch {
+  gzDiskOk = false
+}
+const GZ_MEM_MAX = 48e6
 const gzCache = new Map<string, { mtime: number; data: Buffer }>()
 let gzCacheBytes = 0
 
-function gzipped(file: string, mtime: number): Buffer {
+/** 圧縮済みの中身（メモリにあれば Buffer）か、ディスク上の圧縮済みファイルのパスと大きさ */
+function gzipped(file: string, mtime: number): { data: Buffer } | { path: string; size: number } {
   const hit = gzCache.get(file)
-  if (hit && hit.mtime === mtime) return hit.data
-  const data = gzipSync(readFileSync(file), { level: 6 })
-  if (hit) gzCacheBytes -= hit.data.length
-  gzCache.set(file, { mtime, data })
-  gzCacheBytes += data.length
-  // 多すぎたら古いものから捨てる
-  for (const [k, v] of gzCache) {
-    if (gzCacheBytes <= 300e6) break
-    gzCache.delete(k)
-    gzCacheBytes -= v.data.length
+  if (hit && hit.mtime === mtime) {
+    // 最近使ったものを後ろへ（古いものから捨てるため）
+    gzCache.delete(file)
+    gzCache.set(file, hit)
+    return { data: hit.data }
   }
-  return data
+  const diskPath = join(GZ_CACHE_DIR, createHash('sha1').update(file).digest('hex') + '-' + Math.floor(mtime) + '.gz')
+  if (gzDiskOk && existsSync(diskPath)) return { path: diskPath, size: statSync(diskPath).size }
+  const data = gzipSync(readFileSync(file), { level: 6 })
+  if (gzDiskOk) {
+    try {
+      writeFileSync(diskPath, data)
+    } catch {
+      gzDiskOk = false
+    }
+  }
+  // 小さいもの（index.html・JSON 等）だけメモリにも置く
+  if (data.length < 4e6) {
+    if (hit) gzCacheBytes -= hit.data.length
+    gzCache.delete(file)
+    gzCache.set(file, { mtime, data })
+    gzCacheBytes += data.length
+    for (const [k, v] of gzCache) {
+      if (gzCacheBytes <= GZ_MEM_MAX) break
+      gzCache.delete(k)
+      gzCacheBytes -= v.data.length
+    }
+  }
+  return { data }
 }
 
 function sendFile(req: IncomingMessage, res: ServerResponse, file: string): boolean {
@@ -244,9 +276,14 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
   // 建物データ（LOD2）は圧縮すると 1/3 くらいになるので、対応しているブラウザには圧縮して送る
   const gz = COMPRESSIBLE.has(extname(file)) && st.size > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
   if (gz) {
-    const data = gzipped(file, st.mtimeMs)
-    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(data.length) })
-    res.end(data)
+    const z = gzipped(file, st.mtimeMs)
+    if ('data' in z) {
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(z.data.length) })
+      res.end(z.data)
+    } else {
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(z.size) })
+      createReadStream(z.path).pipe(res)
+    }
     return true
   }
   res.writeHead(200, headers)
@@ -983,8 +1020,8 @@ let idleSince: number | null = null
 const ghostsArr: Ghost[] = []
 const playersArr: RemotePlayer[] = []
 const focusArr: { x: number; z: number }[] = []
-const encodeCache = new Map<string, ArrayBuffer>()
-const visibleCache = new Map<string, Uint8Array>()
+const mobSims = [sim, ground, bicycle]
+const encodeCache = new Map<number, ArrayBuffer>()
 stats.attach(http)
 setInterval(() => {
   const tickStart = performance.now()
@@ -1086,19 +1123,16 @@ setInterval(() => {
       if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
       const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
-      const key = `${cellX},${cellZ}`
+      // 格子の番号を1つの数にする（文字列キーを毎回作らない）
+      const key = (cellX + 32768) * 65536 + (cellZ + 32768)
       let buf = encodeCache.get(key)
       if (!buf) {
-        let vis = visibleCache.get(key)
-        if (!vis) visibleCache.set(key, (vis = new Uint8Array(net.allEdges.length)))
-        visibleEdges(net, (cellX + 0.5) * ENCODE_CELL_M, (cellZ + 0.5) * ENCODE_CELL_M, RADIUS + margin, vis, 800 + margin)
-        buf = encodeSims([sim, ground, bicycle], vis)
+        // 全エッジの可視判定配列を作らず、車ごとに格子中心からの距離で判定する（結果は同じ）
+        buf = encodeSimsNear(net, mobSims, (cellX + 0.5) * ENCODE_CELL_M, (cellZ + 0.5) * ENCODE_CELL_M, RADIUS + margin, 800 + margin)
         encodeCache.set(key, buf)
       }
       c.mobBuf = buf
     }
-    // 使われなくなった格子の可視判定バッファが溜まりすぎないようにする
-    if (visibleCache.size > 256) visibleCache.clear()
   }
   bd.encode = performance.now() - phaseStart
   phaseStart = performance.now()

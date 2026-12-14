@@ -2,7 +2,7 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSims, visibleEdges, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSimsNear, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
@@ -20,7 +20,7 @@ let bicycle: TrafficSim | null = null
 let net: RoadNetwork | null = null
 let px = 0
 let pz = 0
-let vis: Uint8Array | null = null
+
 let congestion: CongestionTracker | null = null
 /** 信号優先制御（オフラインでもサーバーと同じ制御を Worker 内で動かす） */
 let signalPriority: SignalPriority | null = null
@@ -40,10 +40,9 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     signalPriority = new SignalPriority(net)
     ground.signalControl = signalPriority.control
     bicycle.signalControl = signalPriority.control
-    vis = new Uint8Array(net.allEdges.length)
     congestion = new CongestionTracker(net)
     setInterval(() => {
-      if (!sim || !ground || !bicycle || !net || !vis) return
+      if (!sim || !ground || !bicycle || !net) return
       sim.step(0.1)
       if (signalPriority) sendSignals(signalPriority.tick(ground.time))
       ground.step(0.1)
@@ -57,8 +56,8 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
       }
       // MOB スナップショットはサーバーと同じく 5Hz（クライアントが補間する）
       if (tick % 2 === 0) {
-        visibleEdges(net, px, pz, 1500, vis)
-        const buf = encodeSims([sim, ground, bicycle], vis)
+        // 全エッジ（80万本）の可視判定を作らず、車ごとに距離で判定する（結果は同じ）
+        const buf = encodeSimsNear(net, [sim, ground, bicycle], px, pz, 1500)
         ;(self as unknown as Worker).postMessage(buf, [buf])
       }
     }, 100)

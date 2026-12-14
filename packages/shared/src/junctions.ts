@@ -195,6 +195,22 @@ export function junctionsOf(net: RoadNetwork): JunctionData {
   return d
 }
 
+const stopCache = new WeakMap<RoadNetwork, Float32Array>()
+
+/**
+ * エッジ終点の停止線までの距離（junctionsOf(net).stopEnd と同じ値）だけがほしいとき用。
+ * 交差点の形（床・腕・角・当たり判定の索引）は描画にしか使わず、23区全域では数百MBになるため、
+ * 交通シミュレーション（サーバー・オフラインの Worker）では停止線の配列だけを残して残りは捨てる。
+ * 既に junctionsOf で計算済みならそれを使う
+ */
+export function stopLinesOf(net: RoadNetwork): Float32Array {
+  const d = cache.get(net)
+  if (d) return d.stopEnd
+  let s = stopCache.get(net)
+  if (!s) stopCache.set(net, (s = computeJunctions(net).stopEnd))
+  return s
+}
+
 function computeJunctions(net: RoadNetwork): JunctionData {
   const edges = net.edges
   // ---- 点ごとの腕 ----
@@ -574,7 +590,15 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     else if (arm) stopEnd[e.id] = Math.max(DEFAULT_STOP_LINE, arm.mouth + 0.5)
   }
 
-  // ---- 中かどうかの判定用の格子 ----
+  // 判定用の格子は別の関数で作る。ここで作るとクロージャが computeJunctions のスコープ全体
+  // （点ごとの腕・束・作業用の Map など、23区全域で数百MB）を抱えたまま残り続けるため
+  const { contains, containsJunction, containsJunctionAt } = buildContainment(junctions)
+
+  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median: findMedians(net) }
+}
+
+/** 点が交差点の床・横断歩道の中かの判定（格子で引く）。computeJunctions の作業用データを抱えないよう独立させる */
+function buildContainment(junctions: Junction[]): Pick<JunctionData, 'contains' | 'containsJunction' | 'containsJunctionAt'> {
   const CELL = 40
   const grid = new Map<number, number[]>()
   const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
@@ -643,7 +667,7 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     return false
   }
 
-  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median: findMedians(net) }
+  return { contains, containsJunction, containsJunctionAt }
 }
 
 /**

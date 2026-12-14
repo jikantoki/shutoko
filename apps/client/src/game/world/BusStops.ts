@@ -19,7 +19,7 @@ import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
-import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
 const TILE = 400
 const VIEW_DIST = 700
@@ -103,19 +103,17 @@ export class BusStops {
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 6
-    const sorted = [...this.tiles].sort(
-      (a, b) => Math.hypot(a.cx - x, a.cz - z) - Math.hypot(b.cx - x, b.cz - z),
-    )
+    const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
-        t.group.visible = inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250)
+        showTile(this.group, t.group, inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250))
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
         }
       } else {
-        t.group.visible = false
+        showTile(this.group, t.group, false)
         if (t.built && d > view + 500) this.disposeTile(t)
       }
     }
