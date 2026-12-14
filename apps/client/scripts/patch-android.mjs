@@ -7,7 +7,15 @@
  * 1. AndroidManifest.xml の MainActivity の向き固定を外す
  *    （android:screenOrientation="unspecified"。トップ・ログイン・設定は縦画面、
  *     プレイだけ LandscapeGate が横向きを促すため、アプリ全体では固定しない）
- * 2. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
+ * 2. AndroidManifest.xml に必要な権限だけを定義する
+ *    （INTERNET / ACCESS_NETWORK_STATE / WAKE_LOCK。理由は docs/development.md の
+ *     「Android 版（Capacitor）」。通知・位置情報など使わない権限は入れない）と、
+ *    自宅サーバーへの ws:// 接続のための usesCleartextTraffic="true"
+ * 3. compileSdk / targetSdk を 36（Android 16）に固定する
+ *    （android/variables.gradle と、数値が直書きされている場合の app/build.gradle）
+ * 4. app/build.gradle の applicationId を xyz.enoki.shutoko に固定する
+ *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする）
+ * 5. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
  *    （端からスワイプすると一時的に出る没入モード）
  *
  * MainActivity.java が生成直後の空の形でない（手で書き換えている）場合は上書きせず、
@@ -51,7 +59,86 @@ if (!existsSync(manifestPath)) {
   }
 }
 
-// ---- 2. MainActivity.java: フルスクリーン（没入モード） ----
+// ---- 2. AndroidManifest.xml: 必要な権限と cleartext ----
+{
+  // ゲームの実機能から必要なものだけ。通知・位置情報・カメラ等は使わないので入れない
+  const permissions = [
+    'android.permission.INTERNET', // ゲームサーバー（WebSocket）とアカウントAPIへの接続
+    'android.permission.ACCESS_NETWORK_STATE', // オンライン／オフラインの判定
+    'android.permission.WAKE_LOCK', // プレイ中に画面を消さない（Screen Wake Lock）
+  ]
+  let after = readFileSync(manifestPath, 'utf8')
+  const before = after
+  for (const name of permissions) {
+    if (!after.includes(`android:name="${name}"`)) {
+      const tag = `    <uses-permission android:name="${name}" />\n`
+      // </manifest> の直前に入れる（生成直後の形でも手で足した形でも同じ場所に寄る）
+      after = after.replace(/<\/manifest>/, `${tag}</manifest>`)
+      console.log(`[patch-android] AndroidManifest.xml: 権限 ${name} を追加しました`)
+    }
+  }
+  // 自宅サーバーへ ws://（暗号化なし）でつなぐため cleartext を許可する
+  // （capacitor.config.ts の server.cleartext: true と対。理由は docs 参照）
+  const appRe = /<application\b[^>]*>/s
+  const app = after.match(appRe)
+  if (!app) {
+    console.warn('[patch-android] AndroidManifest.xml に <application> が見つかりません。usesCleartextTraffic は手作業で入れてください')
+  } else if (/android:usesCleartextTraffic="[^"]*"/.test(app[0])) {
+    after = after.replace(app[0], app[0].replace(/android:usesCleartextTraffic="[^"]*"/, 'android:usesCleartextTraffic="true"'))
+  } else {
+    after = after.replace(app[0], app[0].replace(/<application\b/, '<application\n        android:usesCleartextTraffic="true"'))
+  }
+  if (after !== before) {
+    writeFileSync(manifestPath, after)
+    console.log('[patch-android] AndroidManifest.xml: 権限と usesCleartextTraffic="true" を定義しました')
+  } else {
+    console.log('[patch-android] AndroidManifest.xml: 権限と cleartext は定義済みです')
+  }
+}
+
+// ---- 3・4. SDK 36 と applicationId の固定 ----
+{
+  const APP_ID = 'xyz.enoki.shutoko' // 正本は capacitor.config.ts の appId
+  const SDK = 36 // Android 16
+
+  // variables.gradle: Capacitor テンプレートの compileSdkVersion / targetSdkVersion
+  const variablesPath = join(clientDir, 'android', 'variables.gradle')
+  if (existsSync(variablesPath)) {
+    const before = readFileSync(variablesPath, 'utf8')
+    const after = before
+      .replace(/(compileSdkVersion\s*=\s*)\d+/, `$1${SDK}`)
+      .replace(/(targetSdkVersion\s*=\s*)\d+/, `$1${SDK}`)
+    if (after !== before) {
+      writeFileSync(variablesPath, after)
+      console.log(`[patch-android] variables.gradle: compileSdk / targetSdk を ${SDK} にしました`)
+    } else {
+      console.log(`[patch-android] variables.gradle: compileSdk / targetSdk は ${SDK} です`)
+    }
+  } else {
+    console.warn('[patch-android] android/variables.gradle が見つかりません。SDK の固定は手作業で入れてください')
+  }
+
+  // app/build.gradle: applicationId の固定と、SDK が数値で直書きされている場合の固定
+  // （rootProject.ext.compileSdkVersion 等の参照は variables.gradle 側で効くので触らない）
+  const buildGradlePath = join(clientDir, 'android', 'app', 'build.gradle')
+  if (existsSync(buildGradlePath)) {
+    const before = readFileSync(buildGradlePath, 'utf8')
+    const after = before
+      .replace(/(applicationId\s+)"[^"]*"/, `$1"${APP_ID}"`)
+      .replace(/(compileSdk(?:Version)?\s+)\d+/, `$1${SDK}`)
+      .replace(/(targetSdk(?:Version)?\s+)\d+/, `$1${SDK}`)
+    if (after !== before) {
+      writeFileSync(buildGradlePath, after)
+      console.log(`[patch-android] app/build.gradle: applicationId=${APP_ID}、SDK ${SDK} に固定しました`)
+    } else {
+      console.log(`[patch-android] app/build.gradle: applicationId=${APP_ID}、SDK ${SDK} です`)
+    }
+  } else {
+    console.warn('[patch-android] android/app/build.gradle が見つかりません。applicationId と SDK の固定は手作業で入れてください')
+  }
+}
+
+// ---- 5. MainActivity.java: フルスクリーン（没入モード） ----
 function findMainActivity(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)

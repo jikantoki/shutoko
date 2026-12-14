@@ -42,6 +42,9 @@ cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
 cd ../..
 npm run android:sync    # Webビルドして Android プロジェクトへコピー＋自動パッチ
+                        #   （アプリID xyz.enoki.shutoko、SDK 36、必要な権限はここで当たる）
+npm run android:assets  # アイコン・スプラッシュ生成（元画像は apps/client/assets/。
+                        #   作り直しは python tools/icons/make_icons.py apps/client/public/icons）
 npm run android:open    # Android Studio で開いてビルド・実行・署名付きAAB作成
 
 # Windows版（Electron）: apps/client/release/ に NSIS インストーラー（.exe）ができる

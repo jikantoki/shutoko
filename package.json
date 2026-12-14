@@ -13,6 +13,7 @@
     "build": "npm -w apps/client run build:web",
     "android:sync": "npm -w apps/client run android:sync",
     "android:open": "npm -w apps/client run android:open",
+    "android:assets": "npm -w apps/client run android:assets",
     "electron:dev": "npm -w apps/client run electron:dev",
     "electron:build": "npm -w apps/client run electron:build",
     "typecheck": "npm -w apps/client run typecheck && npm -w apps/server run typecheck",

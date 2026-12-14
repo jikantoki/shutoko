@@ -62,7 +62,7 @@ tools/
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
-  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン）
+  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコンと、Android 用の元画像 apps/client/assets/）
   assets/build-tree-glb.mjs Free Game 3D Assets の樹木キットから街路樹の GLB（street-trees.glb。7樹種・LOD0〜2・葉アトラス）を作る（npm run assets:trees）
   assets/package.json      上の加工スクリプト用の依存（@gltf-transform・sharp。ゲーム本体のビルドには不要）
 work/              元データ・一時ファイル置き場（git には入れない）
@@ -555,7 +555,10 @@ Android アプリに包んだものです。設定は `apps/client/capacitor.con
 
 - Node.js 22.18 以上と、リポジトリのルートでの `npm install`（済んでいれば不要）
 - Android Studio（Android SDK と JDK は Android Studio 同梱のものを使う。
-  初回起動時に SDK のダウンロードが走ります）
+  初回起動時に SDK のダウンロードが走ります）。compileSdk / targetSdk は
+  **36（Android 16）**に固定しているので、Android Studio の SDK Manager で
+  Android 16（API 36）の SDK Platform を入れておいてください
+- アイコンの元画像を作り直すときだけ Python と Pillow（`pip install pillow`）
 
 手順:
 
@@ -570,6 +573,31 @@ npm run android:sync    # ルートの転送スクリプト（実体は apps/cli
                         #   vite build → cap sync android → scripts/patch-android.mjs）
 npm run android:open    # Android Studio で android/ を開く
 ```
+
+アプリアイコンとスプラッシュ（`android/` を作り直したときと、デザインを変えたとき）:
+
+```bash
+# 元画像（apps/client/assets/ の icon.png 等 1024x1024、splash.png 等 2732x2732）を
+# PWA アイコンと同じ図形から作る。リポジトリのルートで実行
+python tools/icons/make_icons.py apps/client/public/icons
+
+# 元画像から Android のランチャーアイコン・スプラッシュを生成する
+# （@capacitor/assets は devDependencies に入っている。apps/client で実行するのが正本で、
+#   ルートからは npm run android:assets でも同じ）
+cd apps/client
+npx capacitor-assets generate --android
+cd ../..
+npm run android:sync    # 生成後に同期し直してからアプリをビルドする
+```
+
+- 元画像は `apps/client/assets/`（`icon.png` / `icon-foreground.png` /
+  `icon-background.png` / `splash.png` / `splash-dark.png`）。前景・背景を分けた
+  アダプティブアイコンも生成されます。生成物は `android/app/src/main/res/` の
+  `mipmap-*` / `drawable-*` で、`android/` ごと `.gitignore` 対象です。
+  `cap sync` ではアイコンは上書きされませんが、`android/` を作り直したら
+  上の生成をやり直してください
+- 元画像の PNG 自体は、生成したマシンからコミットしておくと次回から
+  `make_icons.py` の実行を省略できます（図形の正本は `tools/icons/make_icons.py`）
 
 - `npm run android:sync` は Web ビルド（`apps/client/dist/`。道路・建物等の
   `public/data/` も含む）を Android プロジェクトへコピーし、最後に自動パッチを当てます。
@@ -587,12 +615,25 @@ npm run android:open    # Android Studio で android/ を開く
 
 アプリの設定画面で、サーバーに `ws://自宅サーバーのIP:8787` を入れます（空欄ならオフライン）。
 
-Android アプリは向きを固定しません（トップ・ログイン・設定は縦画面、プレイだけ横向きを促します）。`android/` フォルダは生成物でリポジトリに入っていないため、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果）。
+Android アプリは向きを固定しません（トップ・ログイン・設定は縦画面、プレイだけ横向きを促します）。`android/` フォルダは生成物でリポジトリに入っていないため、アプリID・SDK・権限などの設定の正本は `capacitor.config.ts` とパッチスクリプトに置き、`npm run android:sync` の最後に `apps/client/scripts/patch-android.mjs` が生成物へ自動でパッチを当てます（何度実行しても同じ結果。`android/` をリポジトリに入れる方式にしないのは、生成物の差分でリポジトリが膨らむのと、Capacitor の更新でテンプレートが変わるたびに手作業の追随が要るためです）。
 
 - `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
+- `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）
+- `android/variables.gradle` の `compileSdkVersion` / `targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません）
+- `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）
 
-`MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は上記2点を手作業で入れてください。
+権限はゲームの実機能から必要なものだけに絞っています（いずれも通常権限で、実行時の許可ダイアログは出ません）:
+
+| 権限 | 理由 |
+|---|---|
+| `android.permission.INTERNET` | ゲームサーバー（WebSocket）とオンラインアカウントAPIへの接続 |
+| `android.permission.ACCESS_NETWORK_STATE` | オンライン／オフラインの判定 |
+| `android.permission.WAKE_LOCK` | プレイ中に画面を消さない（Screen Wake Lock） |
+
+通知（`POST_NOTIFICATIONS`）・位置情報・カメラ・マイク・ストレージ等は使っていないので入れていません。機能を足して必要になったら、`patch-android.mjs` の権限リストとこの表を一緒に更新してください。
+
+`MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は没入モードを手作業で入れてください。
 
 ### Windows 版（Electron）
 
