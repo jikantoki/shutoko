@@ -62,7 +62,7 @@ tools/
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
-  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png）
+  icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png / icon.ico）
   assets/build-tree-glb.mjs Free Game 3D Assets の樹木キットから街路樹の GLB（street-trees.glb。7樹種・LOD0〜2・葉アトラス）を作る（npm run assets:trees）
   assets/package.json      上の加工スクリプト用の依存（@gltf-transform・sharp。ゲーム本体のビルドには不要）
 work/              元データ・一時ファイル置き場（git には入れない）
@@ -548,8 +548,15 @@ Authorization ヘッダーが Apache で `$_SERVER` に入らない環境向け�
 スマホアプリ版は、Web 版と同じクライアント（`apps/client`）を Capacitor で
 Android アプリに包んだものです。設定は `apps/client/capacitor.config.ts`
 （appId `xyz.enoki.shutoko`、アプリ名 `Shutoko Drive`、`webDir: 'dist'`。
-自宅サーバーへ `ws://`（暗号化なし）でつなぐため `androidScheme: 'http'` と
-`cleartext: true` を有効にしています）。
+ログイン情報のオートフィルと App Links のため、アプリ内のオリジンは
+本番サイトと同じ `https://shutoko.enoki.xyz` にしています
+（`server.hostname: 'shutoko.enoki.xyz'`、`server.androidScheme: 'https'`。
+中身は同梱の `dist/` をローカル配信するもので、サイトへ取りに行くわけでは
+ありません）。自宅サーバーへ `ws://`（暗号化なし）でつなぐため
+`cleartext: true` も有効にしています。オリジンが旧版（`http://localhost`）から
+変わるため、旧版で保存したログイン状態・端末設定（localStorage）は
+引き継がれません。アカウントAPIは同名ホストへの fetch がローカル配信に
+吸われないよう、`game/account.ts` が CapacitorHttp（ネイティブHTTP）で呼びます）。
 
 前提:
 
@@ -625,7 +632,8 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）
 - `android/variables.gradle` の `compileSdkVersion` を **37**、`targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません。compileSdk だけ 37 なのは、Capacitor 9.1.1 の androidx.core:core / core-ktx 1.19.1 が compileSdk 37 以上を要求し、36 だと AAR metadata チェックでビルドが止まるためです。targetSdk は実行時の挙動の対象なので 36 のままです。Capacitor 9 のテンプレートは `app/build.gradle` に targetSdk の行が無く、そのままだと compileSdk 扱いになるため、無い場合は `defaultConfig` に `targetSdkVersion rootProject.ext.targetSdkVersion` を足します。ビルドには Android Studio の SDK Manager で API 37 の SDK Platform が必要です）
 - `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）
-- `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます
+- `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
+- App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
 
 権限はゲームの実機能から必要なものだけに絞っています（いずれも通常権限で、実行時の許可ダイアログは出ません）:
 
@@ -638,6 +646,69 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 通知（`POST_NOTIFICATIONS`）・位置情報・カメラ・マイク・ストレージ等は使っていないので入れていません。機能を足して必要になったら、`patch-android.mjs` の権限リストとこの表を一緒に更新してください。
 
 `MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は没入モードを手作業で入れてください。
+
+#### App Links とログイン情報のオートフィル
+
+`https://shutoko.enoki.xyz/...` のリンクをスマホで開くとアプリが開き
+（Android App Links）、ログイン画面ではブラウザで保存した
+shutoko.enoki.xyz のログイン情報（ログインID＋パスワード）が
+オートフィルの候補に出るようにしています。仕組みは次の組み合わせです。
+
+- アプリ内のオリジンを `https://shutoko.enoki.xyz` にする
+  （`capacitor.config.ts` の `server.hostname` / `server.androidScheme`。
+  既定の `http://localhost` だと保存済みログイン情報のドメインと合わず候補に出ません）
+- ログイン画面の入力欄に `autocomplete`（`username` / `current-password` /
+  `new-password` / `email` / 6桁コードは `one-time-code`）と `name` を付ける
+  （`AccountPage.vue`）
+- `AndroidManifest.xml` の intent-filter（autoVerify）と
+  `asset_statements`（`patch-android.mjs` が自動で入れます）
+- サイト側の Digital Asset Links ファイル
+  `https://shutoko.enoki.xyz/.well-known/assetlinks.json`
+  （正本は `apps/client/public/.well-known/assetlinks.json`。Vite のビルドで
+  `dist/.well-known/assetlinks.json` になり、通常のクライアントデプロイで
+  そのまま公開されます。`handle_all_urls` が App Links、
+  `get_login_creds` がログイン情報共有の宣言です）
+- リンクで開かれたら `@capacitor/app` の `appUrlOpen` / `getLaunchUrl` で
+  URL を受け取り、Web 版と同じパスとして開く（`apps/client/src/deepLinks.ts`。
+  `/data/`・`/account-api/`・`/.well-known/` 等ページでないパスは開きません）
+
+**署名証明書の SHA-256 フィンガープリントの登録（必須・手作業）**:
+`assetlinks.json` の `sha256_cert_fingerprints` はプレースホルダ
+（`REPLACE_WITH_DEBUG_SHA256_FINGERPRINT` 等）になっているので、
+実際にアプリを署名する証明書の値に置き換えてコミットし、クライアントを
+デプロイしてください。使わない側のプレースホルダは行ごと消してください
+（不正な値が残ると検証に失敗します）。デバッグ用とリリース用は別物なので、
+両方使う場合は両方を配列に入れます。
+
+```powershell
+# デバッグ用（Android Studio の Run で入れるアプリ。パスワードは android）
+keytool -list -v -keystore $env:USERPROFILE\.android\debug.keystore -alias androiddebugkey -storepass android -keypass android
+# リリース用（自分の keystore とエイリアスに置き換える）
+keytool -list -v -keystore <自分のkeystore> -alias <エイリアス>
+```
+
+出力の「SHA256:」の値（コロン区切りの16進数）をそのまま入れます。
+Google Play で配布する場合は、Play Console の
+「テストとリリース → アプリの完全性 → アプリ署名鍵証明書」の SHA-256 も
+必要です（アップロード鍵とは別物です）。
+
+反映と確認の順序:
+
+1. `assetlinks.json` にフィンガープリントを入れてコミットし、クライアントをデプロイする
+2. `curl https://shutoko.enoki.xyz/.well-known/assetlinks.json` が
+   HTTP 200・`Content-Type: application/json` で返ることを確認する
+   （リダイレクトがあると検証に失敗します）
+3. `npm install` → `npm run android:sync` → アプリを再ビルドして実機へ入れ直す
+   （App Links の検証はインストール時に行われます）
+4. `adb shell pm get-app-links xyz.enoki.shutoko` で
+   `shutoko.enoki.xyz` が `verified` になっていることを確認する
+5. ブラウザや他アプリから `https://shutoko.enoki.xyz/play` 等を開いて
+   アプリが開くこと、ログイン画面で保存済みログイン情報の候補が出ることを確認する
+
+注意: Google パスワードマネージャーとのログイン情報共有は、配布形態や
+端末側のオートフィル設定によって候補の出方が変わります。候補が出ない場合は、
+端末の「設定 → パスワードとアカウント」でオートフィルサービスが有効か、
+ブラウザ側で shutoko.enoki.xyz のログイン情報が保存されているかを確認してください。
 
 ### Windows 版（Electron）
 
@@ -660,7 +731,7 @@ productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは 
 # リポジトリのルートで（初回だけ）
 npm install
 
-# アプリアイコン（apps/client/build/icon.png、1024x1024）を生成する。
+# アプリアイコン（apps/client/build/icon.png 1024x1024 と icon.ico）を生成する。
 # PWA・Android と同じ図形（夜空＋オレンジの環状線＋テールランプ）で、
 # electron:build の前に1回実行しておく（デザインを変えたときも再実行。
 # Pillow が無ければ先に pip install pillow）
@@ -679,15 +750,19 @@ npm run electron:build   # vite build → electron-builder --win --x64
   リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
 - インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
   `electron/` が入ります。クライアントのソースやデータを変えたら作り直してください
-- アプリアイコンは `apps/client/build/icon.png`（1024x1024、角丸・透明背景）を
-  `apps/client/package.json` の `build.win.icon` と `build.nsis.installerIcon` /
-  `uninstallerIcon` / `installerHeaderIcon` で指定しています。electron-builder が
-  各サイズの `.ico` へ変換して、実行ファイル・インストーラー・アンインストーラーに
-  埋め込みます。タスクバー等のウィンドウアイコンは `electron/main.cjs` が
+- アプリアイコンは `apps/client/build/icon.png`（1024x1024、角丸・透明背景）と
+  `apps/client/build/icon.ico`（16〜256px の複数サイズ入り）を
+  `apps/client/package.json` で指定しています。`build.win.icon` は `icon.png`
+  （electron-builder が実行ファイル用に `.ico` へ変換する）、
+  `build.nsis.installerIcon` / `uninstallerIcon` / `installerHeaderIcon` は
+  `icon.ico` です。NSIS（makensis）は PNG を受け付けず、PNG を渡すと
+  「Error while loading icon ... invalid icon file」でインストーラー作成が
+  失敗するため、NSIS 用は最初から `.ico` で用意します（`make_icons.py` が
+  両方生成します）。タスクバー等のウィンドウアイコンは `electron/main.cjs` が
   `build/icon.png`（製品版ではパッケージ内の `dist/icons/icon-512.png`）を指定します。
   `build/icon.png` が無いと「default Electron icon is used」と出て既定の
   Electron アイコンになるので、上の `make_icons.py` を先に実行してください。
-  生成した PNG 自体は、生成したマシンからコミットしておくと次回から生成を
+  生成した PNG / ICO 自体は、生成したマシンからコミットしておくと次回から生成を
   省略できます（図形の正本は `tools/icons/make_icons.py`。Android の元画像と同じ方式）
 - Electron のバージョンは `apps/client/package.json` の devDependencies と
   `build.electronVersion` の両方で固定版（現在 45.6.1）にしています。

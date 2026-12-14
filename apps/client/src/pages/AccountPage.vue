@@ -223,24 +223,24 @@ async function logout(): Promise<void> {
           <button :class="{ active: mode === 'register' }" @click="mode = 'register'">新規登録</button>
           <button :class="{ active: mode === 'reset' }" @click="mode = 'reset'; resetStep = 'request'">パスワード再設定</button>
         </div>
-        <form novalidate @submit.prevent="submit">
+        <form name="account" method="post" novalidate @submit.prevent="submit">
           <template v-if="mode === 'reset'">
             <label>
               ログインID
-              <input v-model="userId" autocomplete="username" required />
+              <input v-model="userId" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
             <label>
               登録メールアドレス
-              <input v-model="mailAddress" type="email" autocomplete="email" required />
+              <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
             <template v-if="resetStep === 'confirm'">
               <label>
                 確認コード（6桁）
-                <input v-model="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 -]{6,7}" maxlength="7" placeholder="123-456" required />
+                <input v-model="code" name="one-time-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 -]{6,7}" maxlength="7" placeholder="123-456" required />
               </label>
               <label>
                 新しいパスワード（8文字以上）
-                <input v-model="newPassword" type="password" autocomplete="new-password" required />
+                <input v-model="newPassword" name="new-password" type="password" autocomplete="new-password" required />
               </label>
             </template>
           </template>
@@ -248,15 +248,15 @@ async function logout(): Promise<void> {
           <template v-else-if="mode === 'register' || loginStep === 'credentials'">
             <label>
               ログインID（半角英数字と _ . - の3〜64文字）
-              <input v-model="userId" autocomplete="username" required />
+              <input v-model="userId" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
             <label>
               パスワード（8文字以上）
-              <input v-model="password" type="password" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" required />
+              <input v-model="password" name="password" type="password" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" required />
             </label>
             <label v-if="mode === 'register'">
               メールアドレス（必須。ログイン時に6桁コードを送ります）
-              <input v-model="mailAddress" type="email" autocomplete="email" required />
+              <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
             <label v-if="mode === 'register'">
               管理者登録キー（管理者アカウントを作る場合のみ）
@@ -271,7 +271,7 @@ async function logout(): Promise<void> {
             </p>
             <label>
               メールアドレス
-              <input v-model="mailAddress" type="email" autocomplete="email" required />
+              <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
           </template>
 
@@ -285,6 +285,7 @@ async function logout(): Promise<void> {
               <input
                 v-model="code"
                 inputmode="numeric"
+                name="one-time-code"
                 autocomplete="one-time-code"
                 pattern="[0-9 -]{6,7}"
                 maxlength="7"

@@ -76,7 +76,7 @@ export default defineConfig({
         // 道路・建物データは数が多いので、最初に全部は保存せず、読み込んだものから保存していく
         globIgnores: ['data/**'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/admin/, /^\/health/, /^\/data\//, /^\/account-api\//],
+        navigateFallbackDenylist: [/^\/admin/, /^\/health/, /^\/data\//, /^\/account-api\//, /^\/\.well-known\//],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         runtimeCaching: [
           {

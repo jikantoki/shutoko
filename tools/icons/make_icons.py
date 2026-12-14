@@ -16,12 +16,13 @@ splash.png / splash-dark.png は 2732x2732）。Android のランチャーアイ
 「Android 版（Capacitor）」参照。
 
 同じく Windows 版（Electron）用のアイコンを apps/client/build/icon.png
-（1024x1024、角丸・透明背景）へ作る。electron-builder が
-apps/client/package.json の build.win.icon / build.nsis.*Icon でこれを読み、
-実行ファイル・インストーラー・タスクバーのアイコンに変換する（.ico 化は
-electron-builder が自動で行う）。無いと既定の Electron アイコンになるため、
-electron:build の前にこのスクリプトを実行しておくこと。手順は
-docs/development.md の「Windows 版（Electron）」参照。
+（1024x1024、角丸・透明背景）と icon.ico（16〜256px の複数サイズ入り）へ作る。
+apps/client/package.json の build.win.icon は icon.png（electron-builder が
+実行ファイル用に .ico へ変換する）、build.nsis.*Icon は icon.ico を読む。
+NSIS（makensis）は PNG を受け付けず「invalid icon file」で失敗するため、
+インストーラー用は最初から .ico で用意する。無いと既定の Electron
+アイコンになるため、electron:build の前にこのスクリプトを実行しておくこと。
+手順は docs/development.md の「Windows 版（Electron）」参照。
 
 デザイン: 夜空の色の背景に、オレンジの環状線（C1）と白い車線、中央に赤いテールランプ
 """
@@ -126,16 +127,24 @@ def make_capacitor_assets(assets_dir: str) -> None:
 
 
 def make_electron_icon(client_dir: str) -> None:
-    """Windows 版（Electron）用のアイコン（apps/client/build/icon.png）を作る。
+    """Windows 版（Electron）用のアイコン（build/icon.png と build/icon.ico）を作る。
 
     electron-builder の buildResources 既定フォルダ build/ に置く。
-    角丸・透明背景の通常版を 1024x1024 で出す（electron-builder が
-    必要な各サイズの .ico へ変換する。512x512 以上が推奨）。
+    角丸・透明背景の通常版を 1024x1024 の PNG で出し（build.win.icon 用。
+    electron-builder が実行ファイル用に .ico へ変換する。512x512 以上が推奨）、
+    あわせて複数サイズ入りの .ico も出す（build.nsis.*Icon 用。NSIS は
+    PNG を受け付けず「invalid icon file」で失敗するため）。
     """
     build_dir = os.path.join(client_dir, "build")
     os.makedirs(build_dir, exist_ok=True)
-    draw(False).save(os.path.join(build_dir, "icon.png"))
-    print(f"Windows（Electron）用のアイコンを作りました → {os.path.join(build_dir, 'icon.png')}")
+    icon = draw(False)
+    icon.save(os.path.join(build_dir, "icon.png"))
+    icon.save(
+        os.path.join(build_dir, "icon.ico"),
+        format="ICO",
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+    )
+    print(f"Windows（Electron）用のアイコンを作りました → {os.path.join(build_dir, 'icon.png')} / icon.ico")
     print("次にリポジトリのルートで `npm run electron:build` を実行してください")
 
 
