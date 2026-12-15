@@ -37,7 +37,12 @@ function closeChat(): void {
 function submitChat(e: KeyboardEvent): void {
   // 日本語入力の変換確定 Enter では送信しない
   if (e.isComposing || e.keyCode === 229) return
-  const err = ui.sendChat?.(chatText.value) ?? 'チャットを送信できませんでした'
+  // sendChat は成功時に null を返すので、?? で受けると成功まで失敗扱いになる
+  if (!ui.sendChat) {
+    chatError.value = 'チャットを送信できませんでした'
+    return
+  }
+  const err = ui.sendChat(chatText.value)
   if (err) {
     chatError.value = err
     return
