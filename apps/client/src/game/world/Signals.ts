@@ -13,6 +13,9 @@
  *              その下に白い「歩行者 自転車 専用」の板。車の信号が赤の間が青で、
  *              車が青になる6.5秒前から青点滅5秒（0.5秒で切り替え）→赤1.5秒を経る（歩行者のクリアランス）
  *
+ * 柱は交差点の床・車道の上・中央分離帯の中には立てず、立てられる所まで手前にずらす（placePole）。
+ * 交差点の内側の信号（Edge.innerSignal）は信号そのものが無いので、信号機も立たない。
+ *
  * 数が多い（1万5千か所ほど）ので、カメラの近く（500m）のものだけを、部品ごとのインスタンスでまとめて描く。
  * カメラが 25m 動くたびに、近くのものを選び直す。交差点名の板（文字の画像が1枚ずつ違う）は 250m 以内だけ作る。
  * 歩行者用（小さい）は 220m 以内だけ詰める。各インスタンスは選び直しのたびに
@@ -20,7 +23,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, SignalControl, junctionsOf, type Edge } from '@shutoko/shared'
+import { RoadNetwork, SignalControl, junctionsOf, roadsideBlock, type Edge } from '@shutoko/shared'
 import { sidewalkWidth } from './textures.ts'
 import { cachedModelParts } from '../assets/loader.ts'
 
@@ -42,6 +45,8 @@ const NAME_SHOW = 250
 /** 歩行者用（灯器・板・灯）を詰める距離。これより遠くでは数ピクセル以下 */
 const PED_SHOW = 220
 const MOVE = 25
+/** 柱を立てられる所を、停止線から手前へ探す距離（m） */
+const POLE_SEARCH = 40
 
 const GRAY = new THREE.Color(0.66, 0.68, 0.69)
 const DARK = new THREE.Color(0.035, 0.037, 0.04)
@@ -132,7 +137,10 @@ export class Signals {
     for (const e of net.groundEdges) {
       if (e.signal < 0 || e.length <= 8) continue
       // 停止線のあたり（横断歩道の手前の停止線。交差点の床の外の歩道に柱が立つように）の道路の中心
-      net.sample(e, Math.max(0, e.length - Math.max(3, junctionsOf(net).stopEnd[e.id] - 0.6)), 0, smp)
+      const at = placePole(net, e, Math.max(0, e.length - Math.max(3, junctionsOf(net).stopEnd[e.id] - 0.6)))
+      if (!at) continue
+      const road = at.edge
+      net.sample(road, at.s, 0, smp)
       const n = e.pointCount - 1
       const nm = nameNear(e.xs[n], e.zs[n])
       const name = nm?.name ?? ''
@@ -140,9 +148,9 @@ export class Signals {
       const signW = name ? Math.min(3.0, 0.75 + name.length * 0.3) : 0
       const signH = name ? (en ? 0.56 : 0.44) : 0
       // 柱は左側の歩道（歩道がなければ道路の端のすぐ外）
-      const poleLat = -(e.width / 2 + Math.max(0.45, sidewalkWidth(e) * 0.55))
+      const poleLat = poleLateral(road)
       // 灯器は左の車線の上。柱から 3m 以上、交差点名の板と重ならない所まで離す
-      let headLat = Math.max(RoadNetwork.laneOffset(e, 0), poleLat + 3.0)
+      let headLat = Math.max(RoadNetwork.laneOffset(road, 0), poleLat + 3.0)
       if (name) headLat = Math.max(headLat, poleLat + 0.35 + signW + 0.15 + HEAD.w / 2)
       const site: Site = {
         edge: e,
@@ -384,6 +392,50 @@ export class Signals {
     this.upload(this.pedLamps.instanceMatrix, this.pedLamps.count)
     if (this.lamps.instanceColor) this.upload(this.lamps.instanceColor, this.lamps.count)
     if (this.pedLamps.instanceColor) this.upload(this.pedLamps.instanceColor, this.pedLamps.count)
+  }
+}
+
+/** 柱の横位置（左側の歩道の中ほど。歩道がなければ車道の端のすぐ外） */
+function poleLateral(e: Edge): number {
+  return -(e.width / 2 + Math.max(0.45, sidewalkWidth(e) * 0.55))
+}
+
+/**
+ * 柱を立てる道路と位置。停止線のあたり（s）から手前へ、交差点の床・横断歩道・車道の上・
+ * 中央分離帯の中でない所を探す。道路が短くて見つからなければ、まっすぐ手前の道路へさかのぼる。
+ * 手前の道路に同じ交差点の信号機があるときは、それが兼ねるので立てない（null）
+ */
+function placePole(net: RoadNetwork, e: Edge, s: number): { edge: Edge; s: number } | null {
+  const J = junctionsOf(net)
+  const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+  let cur = e
+  let walked = 0
+  for (;;) {
+    // 橋・トンネルは上下に重なる道路を平面では区別できないので、従来どおりの位置に立てる
+    if (cur.bridge || cur.tunnel) return { edge: cur, s }
+    const lat = poleLateral(cur)
+    for (; s >= 0 && walked <= POLE_SEARCH; s -= 1, walked += 1) {
+      net.sample(cur, s, lat, smp)
+      if (!J.contains(smp.x, smp.z, 0.3) && !roadsideBlock(net, smp.x, smp.z)) return { edge: cur, s }
+    }
+    if (walked > POLE_SEARCH) return null
+    const dx = cur.xs[1] - cur.xs[0], dz = cur.zs[1] - cur.zs[0]
+    const l = Math.hypot(dx, dz) || 1
+    let best: Edge | null = null
+    let bestCos = 0.7
+    for (const id of cur.prev) {
+      const p = net.allEdges[id]
+      const n = p.pointCount - 1
+      const px = p.xs[n] - p.xs[n - 1], pz = p.zs[n] - p.zs[n - 1]
+      const cos = (px * dx + pz * dz) / (l * (Math.hypot(px, pz) || 1))
+      if (cos > bestCos) {
+        bestCos = cos
+        best = p
+      }
+    }
+    if (!best || best.signalGroup === e.signalGroup) return null
+    cur = best
+    s = cur.length
   }
 }
 

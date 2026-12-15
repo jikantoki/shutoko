@@ -11,8 +11,14 @@
  * 場所は緯度経度で登録する（ゲーム内座標への変換は geo.ts と同じ式）。
  * hide は中心からの楕円半径（m）。省略すると PLATEAU 側はそのまま残る
  * （レインボーブリッジのように道路の上に付属物だけ足す場合）。
+ *
+ * 座標は概ねでよい。実際に置く場所・向き・形は、tools/plateau/landmark-fit.ts が
+ * 建物の足元と道路に合わせて決めた landmarkFit.ts を使う（道路にはみ出さないように）。
+ * 行を足したり変えたりしたら `npm run data:landmarks` で作り直すこと
+ * （載っていない名前は、登録した座標と hide のまま置かれる）。
  */
 import { lonLatToLocal } from '@shutoko/shared'
+import { LANDMARK_FIT, LARGE_FIT, type LandmarkFit } from './landmarkFit.ts'
 
 export type LandmarkType =
   | 'tower' // 鉄骨格子の塔（東京タワー）
@@ -373,11 +379,19 @@ export interface LandmarkLocal extends Landmark {
   z: number
   x2?: number
   z2?: number
+  /** 建物の足元と道路に合わせた結果（landmarkFit.ts。なければ登録どおり） */
+  fit?: LandmarkFit
 }
 
-export const LANDMARKS_LOCAL: LandmarkLocal[] = LANDMARKS.map((lm) => {
-  const [x, z] = lonLatToLocal(lm.lon, lm.lat)
-  const out: LandmarkLocal = { ...lm, x, z }
+// 合わせた結果が null のもの（場所が不明・道路をまたぐ建物など）は出さず、PLATEAU の建物を残す
+export const LANDMARKS_LOCAL: LandmarkLocal[] = LANDMARKS.filter((lm) => LANDMARK_FIT[lm.name] !== null).map((lm) => {
+  const fit = LANDMARK_FIT[lm.name] ?? undefined
+  const [x, z] = fit ? [fit.x, fit.z] : lonLatToLocal(lm.lon, lm.lat)
+  const out: LandmarkLocal = { ...lm, x, z, fit }
+  if (fit) {
+    out.rotation = fit.rotation ?? 0
+    if (fit.height) out.height = fit.height
+  }
   if (lm.bridge) {
     const [x2, z2] = lonLatToLocal(lm.bridge.lon2, lm.bridge.lat2)
     out.x2 = x2
@@ -386,19 +400,66 @@ export const LANDMARKS_LOCAL: LandmarkLocal[] = LANDMARKS.map((lm) => {
   return out
 })
 
-/** PLATEAU の建物を隠す楕円（buildingGeometry.ts が使う） */
-export const LANDMARK_HIDE = LANDMARKS_LOCAL.filter((lm) => lm.hide).map((lm) => ({
-  x: lm.x,
-  z: lm.z,
-  rx: lm.hide![0],
-  rz: lm.hide![1],
-}))
+/** 隠す範囲。poly があれば多角形、なければ楕円（landmarkFit.ts に載っていないもの） */
+interface HideShape {
+  x0: number
+  x1: number
+  z0: number
+  z1: number
+  poly?: number[]
+  ellipse?: { x: number; z: number; rx: number; rz: number }
+}
 
+/** 多角形の縁からこの距離までは中とみなす（LOD2 の壁の三角形は足元の縁の真上にあるため） */
+const HIDE_PAD = 0.7
+
+const HIDES: HideShape[] = []
+for (const lm of LANDMARKS_LOCAL) {
+  if (lm.fit) {
+    const polys = lm.fit.hide ?? (lm.fit.poly ? [lm.fit.poly.map((v, i) => v + (i % 2 ? lm.z : lm.x))] : [])
+    for (const poly of polys) addHidePoly(poly)
+  } else if (lm.hide) {
+    const [rx, rz] = lm.hide
+    HIDES.push({ x0: lm.x - rx, x1: lm.x + rx, z0: lm.z - rz, z1: lm.z + rz, ellipse: { x: lm.x, z: lm.z, rx, rz } })
+  }
+}
+// 道路側を切った大型施設は、元の建物を隠して切った形の外装だけにする（LargeFacilities.ts）
+for (const l of LARGE_FIT) if (l.poly && l.hide) addHidePoly(l.hide)
+
+function addHidePoly(poly: number[]): void {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+  for (let i = 0; i < poly.length; i += 2) {
+    x0 = Math.min(x0, poly[i])
+    x1 = Math.max(x1, poly[i])
+    z0 = Math.min(z0, poly[i + 1])
+    z1 = Math.max(z1, poly[i + 1])
+  }
+  HIDES.push({ x0: x0 - HIDE_PAD, x1: x1 + HIDE_PAD, z0: z0 - HIDE_PAD, z1: z1 + HIDE_PAD, poly })
+}
+
+function insidePoly(x: number, z: number, p: number[]): boolean {
+  let c = false
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+    const ax = p[j], az = p[j + 1], bx = p[i], bz = p[i + 1]
+    if (bz > z !== az > z && x < ((ax - bx) * (z - bz)) / (az - bz) + bx) c = !c
+    const vx = bx - ax, vz = bz - az
+    const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1)))
+    if (Math.hypot(x - ax - vx * t, z - az - vz * t) < HIDE_PAD) return true
+  }
+  return c
+}
+
+/** PLATEAU の建物（LOD1 は建物の中心、LOD2 は三角形の中心）を隠す所か（buildingGeometry.ts が使う） */
 export function insideLandmarkHide(x: number, z: number): boolean {
-  for (const h of LANDMARK_HIDE) {
-    const dx = (x - h.x) / h.rx
-    const dz = (z - h.z) / h.rz
-    if (dx * dx + dz * dz < 1) return true
+  for (const h of HIDES) {
+    if (x < h.x0 || x > h.x1 || z < h.z0 || z > h.z1) continue
+    if (h.poly) {
+      if (insidePoly(x, z, h.poly)) return true
+    } else if (h.ellipse) {
+      const dx = (x - h.ellipse.x) / h.ellipse.rx
+      const dz = (z - h.ellipse.z) / h.ellipse.rz
+      if (dx * dx + dz * dz < 1) return true
+    }
   }
   return false
 }

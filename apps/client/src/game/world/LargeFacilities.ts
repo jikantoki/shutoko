@@ -10,10 +10,14 @@
  * 建物ごとの個別テクスチャは作らないので、対象が100棟規模でもテクスチャは
  * 系列数×2枚で済む。表示は距離で出し入れする（遠くからでも看板が見えるよう
  * 1500m まで）。
+ *
+ * 車道に 1m より深くかかる建物は、道路側を切った形（landmarkFit.ts の LARGE_FIT）で覆い、
+ * 元の建物は隠す。切りきれない（道路をまたぐ）建物には外装を付けない。
  */
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import { largeFacilityDesign } from './textures.ts'
+import { LARGE_FIT } from './landmarkFit.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir, showTile } from './frontFilter.ts'
 
@@ -46,7 +50,10 @@ export class LargeFacilities {
   private roofMats = new Map<string, THREE.MeshStandardMaterial>()
 
   private constructor(buildings: LargeBuilding[], terrain: Terrain | null) {
-    for (const b of buildings) {
+    for (const src of buildings) {
+      const fit = LARGE_FIT.find((f) => Math.abs(f.x - src.poly[0]) < 0.05 && Math.abs(f.z - src.poly[1]) < 0.05)
+      if (fit && !fit.poly) continue
+      const b = fit?.poly ? { ...src, poly: fit.poly } : src
       const group = this.buildOne(b, terrain)
       if (!group) continue
       let cx = 0

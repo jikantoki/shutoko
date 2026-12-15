@@ -44,6 +44,7 @@ tools/
   osm/extract_exits.py OSM の高速道路の出入口・JCT から出口番号・英語名（extras/exits.json）を作る（首都高の出口看板用）
   osm/extract_toll.py OSM の料金所ノードを道路ネットワークと照合し、料金所の場所・向き・幅の表（tollBoothsData.ts と extras/toll.json）を作る
   plateau/large-facilities.ts 大型施設（ドンキ・イオン・ヨーカドー等）の建物全体外装の対象棟（facilities/large.json）を決める
+  plateau/landmark-fit.ts ランドマーク（landmarkRegistry.ts）と大型施設の外装を、建物の足元と道路に合わせた表（landmarkFit.ts）を作る
   osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る
   osm/extract_building_types.py OSM の building タグから建物の種類（osm-buildings.json）を作る
   osm/extract_building_names.py OSM の building＋name タグから建物名（buildings/building-names.json）を作る
@@ -158,6 +159,10 @@ npm run data:poi
 
 # 大型施設の建物全体外装の対象棟を決める（店・建物名データと建物タイルが先に必要）
 npm run data:large
+
+# ランドマークと大型施設の外装を、建物の足元と道路に合わせる → apps/client/src/game/world/landmarkFit.ts
+# （landmarkRegistry.ts・道路ネットワーク・建物タイル・large.json を変えたら実行する。約1分）
+npm run data:landmarks
 
 # 繁華街のビルの屋上に置く広告塔の配置を決める → apps/client/public/data/buildings/billboards.json
 # （店・建物タイル・道路ネットワーク・large.json が先に必要。約12秒。2026-12-14 実行で1,320基・約74KB）
@@ -433,6 +438,7 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `ACCESS_LOG` | アクセス統計（`/analysis`）の記録。`0` で止める（ゲームサーバー側） | 任意（既定オン） |
 | `ACCESS_GEOIP_CSV` | 地域判定用のローカルGeoIP CSVのパス（`開始IP,終了IP,国,都道府県／州,市区町村`、IPv4範囲。外部サービスへIPは送らない） | 任意 |
 | `ACCESS_RETENTION_DAYS` | アクセス統計の保持日数 | 任意（既定400日） |
+| `ADMIN_PASSWORD` | 管理画面（`/admin`・`/analysis`）のパスワード。未設定だと仮の `admin` になり、チャット履歴のIPアドレスを伏せる | 公開サーバーでは必須 |
 | `TRUST_PROXY` | `1` で `X-Forwarded-For` 等の逆プロキシ用ヘッダを常に信用する（Cloudflare等の外部逆プロキシ経由の場合。既定は接続元がローカルのときだけ信用） | 任意 |
 
 API（`apps/account/public/index.php`）:
@@ -461,6 +467,8 @@ API（`apps/account/public/index.php`）:
 | `POST /internal/coins/adjust` | ゲームサーバー専用（`X-Internal-Key` 必須。イベント報酬・管理画面増減） |
 | `POST /internal/access/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の記録。接続ごとにIP・地域・開始／生存確認／終了を `access_sessions` へ保管） |
 | `POST /internal/access/summary` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の集計。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
+| `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。`chat_messages` へ保管し、30日で消す） |
+| `POST /internal/chat/list` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の取得。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
 | `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
 | `GET /admin/users` | 有効アカウント一覧（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
 | `POST /admin/users/{userId}/status` | アカウントの無効化・有効化（`role=admin` のみ。自分自身と管理者は無効化不可） |

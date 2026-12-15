@@ -161,6 +161,11 @@ export class Edge {
   signalOffset = 0
   /** 信号のある交差点のグループID（同じ交差点の進入エッジで共通。代表エッジの番号。信号なしは -1） */
   signalGroup = -1
+  /**
+   * 終点の信号が交差点の「内側」にある（中央分離帯を渡る区間や、まとめて1つの交差点になる短いつなぎ）。
+   * 入口の信号だけで制御するので、このエッジの signal は -1 になっている（markInnerSignals が決める）
+   */
+  innerSignal = false
   /** 終点で一時停止 */
   stopSign = false
   /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
@@ -367,6 +372,26 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
 /** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青。内訳は青26・黄4（東京都の基本）・赤34で、
  * 交差側の青が始まるまでの全赤は2秒 */
 export const SIGNAL_CYCLE = 64
+/** 中央分離帯を渡る区間とみなす長さの上限（m。分離帯 25m ＋ 上下線の車道の半分ずつ） */
+const INNER_CROSS_MAX = 45
+/** 1つの交差点の中の短いつなぎとみなす長さの上限（m。junctions.ts の JUNCTION_MERGE と同じ） */
+const INNER_LINK_MAX = 20
+/** 信号を外した区間がまっすぐ続いてよい長さの上限（m） */
+const INNER_RUN_MAX = 60
+/** 中央分離帯とみなす、上下線の車道の端どうしのすき間の上限（m） */
+export const MEDIAN_GAP_MAX = 25
+
+/**
+ * 2本の一方通行が、上下線の分かれた1本の道路か（gap = 車道の端どうしのすき間）。
+ * 向きの確認は呼び出し側で行う。隣の街区の一方通行どうし（銀座など）と区別するため、
+ * 種類が同じで、名前か路線番号も同じものだけを認める（どちらも無名なら、すき間が 12m 以内のとき）
+ */
+export function isDividedPair(a: Edge, b: Edge, gap: number): boolean {
+  if (gap > MEDIAN_GAP_MAX || a.kind !== b.kind) return false
+  if (a.name && b.name) return a.name === b.name || (a.ref !== '' && a.ref === b.ref)
+  if (a.ref && b.ref) return a.ref === b.ref
+  return gap <= 12
+}
 export const SIGNAL_GREEN = 26
 export const SIGNAL_YELLOW = 4
 const GREEN = SIGNAL_GREEN
@@ -987,7 +1012,95 @@ export class RoadNetwork {
         e.signalGroup = minId.get(find(i))!
       })
     }
+    this.markInnerSignals(out)
     return out
+  }
+
+  /**
+   * 交差点の内側にある信号を外す（signal = -1、innerSignal = true）。
+   *
+   * 中央分離帯のある道路では交差点が上下線で2〜4個の点に分かれ、その間の短い区間の終点にも
+   * 信号が付く。実際の交差点には無い信号で、右折車が分離帯の所で赤信号を待ったり、
+   * 分離帯の中に信号機の柱が立ったりする原因になる。実際と同じく「入口の信号を青で通ったら抜け切る」
+   * 形にするため、次のどちらかの区間で、入ってくる道路がすべて信号で制御されているものは信号なしにする。
+   *   - 中央分離帯を渡る区間: 両端が、上下線が分かれた道路（isDividedPair）のそれぞれの車道
+   *   - 短いつなぎ: 両端とも交差点（道路が3本以上）で INNER_LINK_MAX 以内
+   * 入口に信号のない道路が1本でもあれば、止める所がなくなるので外さない
+   */
+  private markInnerSignals(out: Edge[]): void {
+    const cand = new Set<Edge>()
+    const short = out.filter((e) => e.signal >= 0 && !e.link && e.length <= INNER_CROSS_MAX)
+    const nodes = new Set<number>()
+    for (const e of short) nodes.add(e.from).add(e.to)
+    /** 点につながる一般道（施設内の道を除く。対面通行は1本と数える） */
+    const touch = new Map<number, Edge[]>()
+    for (const e of this.edges) {
+      if (e.kind === 'motorway' || e.kind === 'service') continue
+      for (const n of [e.from, e.to]) {
+        if (!nodes.has(n)) continue
+        let l = touch.get(n)
+        if (!l) touch.set(n, (l = []))
+        l.push(e)
+      }
+    }
+    /** 点 n での一方通行の向き（単位ベクトル） */
+    const dirAt = (e: Edge, n: number): [number, number] => {
+      const i = e.from === n ? 0 : e.pointCount - 2
+      const dx = e.xs[i + 1] - e.xs[i], dz = e.zs[i + 1] - e.zs[i]
+      const l = Math.hypot(dx, dz) || 1
+      return [dx / l, dz / l]
+    }
+    const crossesMedian = (e: Edge): boolean => {
+      const n = e.pointCount - 1
+      const vx = e.xs[n] - e.xs[0], vz = e.zs[n] - e.zs[0]
+      const l = Math.hypot(vx, vz) || 1
+      for (const a of touch.get(e.from) ?? []) {
+        if (!a.oneway || a.link) continue
+        const [ax, az] = dirAt(a, e.from)
+        // 渡る道路とは 30° 以上の角度で交わり、渡る先は a の右側（左側通行なので分離帯は右）
+        if ((-az * vx + ax * vz) / l < 0.5) continue
+        for (const b of touch.get(e.to) ?? []) {
+          if (!b.oneway || b.link || b === a) continue
+          const [bx, bz] = dirAt(b, e.to)
+          if (ax * bx + az * bz > -0.85) continue
+          if (isDividedPair(a, b, l - a.width / 2 - b.width / 2)) return true
+        }
+      }
+      return false
+    }
+    for (const e of short) {
+      const link =
+        e.length <= INNER_LINK_MAX && (touch.get(e.from)?.length ?? 0) >= 3 && (touch.get(e.to)?.length ?? 0) >= 3
+      if (link || crossesMedian(e)) cand.add(e)
+    }
+    // 入ってくる道路に信号のないものがあれば残す（内側から外したあとの区間は、その手前の信号で制御済み）
+    for (const e of [...cand]) {
+      const gated = e.prev.length > 0 && e.prev.every((id) => {
+        const p = this.allEdges[id]
+        return p.kind === 'service' || p.signal >= 0
+      })
+      if (!gated) cand.delete(e)
+    }
+    // 短いつなぎがまっすぐ続く所（小さい交差点が並ぶ道）で、信号が延々と消えないようにする
+    for (const e of [...cand]) {
+      let run = e.length
+      let cur: Edge | undefined = e
+      while (cur && run <= INNER_RUN_MAX) {
+        const [dx, dz] = dirAt(cur, cur.from)
+        cur = cur.prev.map((id) => this.allEdges[id]).find((p) => {
+          if (!cand.has(p)) return false
+          const [px, pz] = dirAt(p, p.to)
+          return px * dx + pz * dz > 0.7
+        })
+        if (cur) run += cur.length
+      }
+      if (run > INNER_RUN_MAX) cand.delete(e)
+    }
+    for (const e of cand) {
+      e.signal = -1
+      e.signalGroup = -1
+      e.innerSignal = true
+    }
   }
 
   /**

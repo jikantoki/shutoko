@@ -21,6 +21,9 @@ services:
       DAY_MINUTES: "20"
       # 時刻を変える管理用URL（/admin/time）の合言葉。空なら無効
       ADMIN_TOKEN: ""
+      # 管理画面（/admin・/analysis）のパスワード。.env に設定する。
+      # 未設定だと仮の 'admin' になり、チャット履歴のIPアドレスは伏せて表示する
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
 
 # オンラインアカウント（MySQL + PHP、準備構造）は docker-compose.account.yml に分離。
 # 通常起動では読み込まないため、MySQL のパスワード環境変数は不要。

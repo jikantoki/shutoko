@@ -11,7 +11,8 @@
  *     /view     観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷。プレイはしない）
  *     /stats    サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *     /analysis アクセス統計（過去1ヶ月のアクセス数・接続地域・平均プレイ時間・
- *               時間帯とリアルタイム接続数。管理画面のパスワード認証が必要）
+ *               時間帯とリアルタイム接続数、過去30日のチャット履歴。
+ *               管理画面のパスワード認証が必要）
  *     /stats.json その数値（JSON）
  *     /health   稼働確認（JSON）
  *
@@ -31,7 +32,7 @@
  *   ACCOUNT_INTERNAL_KEY アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。
  *                        未設定だと付与できない。プレイ参加にはアカウントのログインが必須で、
  *                        hello のトークンをアカウントAPIで検証する。観覧（view）は未ログイン可。
- *                        アクセス統計の記録・集計にも同じキーを使う）
+ *                        アクセス統計とチャット履歴の記録・取得にも同じキーを使う）
  *   ACCESS_LOG     アクセス統計の記録（既定オン。0 で止める）
  *   ACCESS_GEOIP_CSV 地域判定用のローカルGeoIP CSV（開始IP,終了IP,国,都道府県／州,市区町村。
  *                        外部サービスへIPは送らない。未設定なら逆プロキシのヘッダだけ使う）
@@ -52,7 +53,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
-import { AccessLogger } from './access.ts'
+import { AccessLogger, clientIp } from './access.ts'
+import { ChatLogger } from './chatLog.ts'
 import {
   RoadNetwork,
   decodeNetwork,
@@ -91,6 +93,8 @@ const ACCOUNT_API_URL = process.env.ACCOUNT_API_URL ?? 'http://127.0.0.1:8788'
 const ACCOUNT_INTERNAL_KEY = process.env.ACCOUNT_INTERNAL_KEY ?? ''
 /** アクセス統計（/analysis）の記録。接続ごとにIP・地域・開始／終了をDBへ保管する */
 const accessLog = new AccessLogger(ACCOUNT_API_URL, ACCOUNT_INTERNAL_KEY)
+/** チャット履歴（/analysis で見る）の記録。30日間DBへ保管する */
+const chatLog = new ChatLogger(ACCOUNT_API_URL, ACCOUNT_INTERNAL_KEY)
 
 /** アカウントAPIを叩く（トークン検証・内部付与用） */
 async function accountApi(path: string, init: RequestInit = {}): Promise<Record<string, unknown> | null> {
@@ -175,6 +179,8 @@ const congestion = new CongestionTracker(net)
 // 将来は MySQL でアカウント情報を管理する予定で、それまでの仮のパスワード認証。
 // 環境変数 ADMIN_PASSWORD があればそちらを優先し、なければ既定値 'admin'。
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin'
+/** 仮の既定パスワードのままか（誰でも入れるので、チャット履歴のIPアドレスを伏せる） */
+const ADMIN_PASSWORD_IS_DEFAULT = ADMIN_PASSWORD === 'admin'
 /** 管理画面から切り替えられる設定（再起動で既定に戻る。永続化はしない） */
 const adminSettings = { signalPriority: true, idleSaver: true, farMobSaver: true }
 // ---- サーバー抜き打ちイベント ----
@@ -702,6 +708,35 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     })
     return
   }
+  if (path === '/admin/api/chat' && method === 'GET') {
+    // 過去30日のチャット履歴（新しい順。続きは beforeAt / beforeId）
+    const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+    const limit = Number(params.get('limit') ?? 100)
+    const beforeAt = Number(params.get('beforeAt') || NaN)
+    const history = await chatLog.history({
+      limit: Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.round(limit))) : 100,
+      beforeAt: Number.isFinite(beforeAt) ? beforeAt : null,
+      beforeId: (params.get('beforeId') ?? '').slice(0, 64),
+      query: (params.get('q') ?? '').slice(0, 100),
+    })
+    if (!history) {
+      adminJson(res, 200, {
+        ok: false,
+        error:
+          chatLog.problem ??
+          'アカウントAPIからチャット履歴を取得できませんでした（アカウント側（MySQL + PHP）が起動・更新されているか確認してください）',
+      })
+      return
+    }
+    adminJson(res, 200, {
+      ok: true,
+      ...history,
+      messages: ADMIN_PASSWORD_IS_DEFAULT ? history.messages.map((m) => ({ ...m, ip: '' })) : history.messages,
+      ipHidden: ADMIN_PASSWORD_IS_DEFAULT,
+      recording: chatLog.status(),
+    })
+    return
+  }
   if (path === '/admin/api/state' && method === 'GET') {
     adminJson(res, 200, adminState())
     return
@@ -841,6 +876,8 @@ interface Client {
   chat: boolean
   /** 最後にチャットを送った時刻（ms。60秒クールダウンのサーバー側制限） */
   lastChatAt: number
+  /** 接続元IPアドレス（チャット履歴に残す） */
+  ip: string
   /** コイン残高（アカウントDBの値。管理画面の表示用） */
   coins: number | null
   /** ログイン済みアカウントの表示ID（hello のトークン検証で確定。未ログインは null） */
@@ -1016,7 +1053,7 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
 }
 
 wss.on('connection', (ws, req) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length + bicycle.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -1083,6 +1120,7 @@ wss.on('connection', (ws, req) => {
       c.lastChatAt = now
       const out = JSON.stringify({ t: 'chat', id: c.id, name: c.player.name, userId: c.player.userId, text } satisfies ServerMessage)
       for (const o of clients.values()) if (o.player && !o.viewer && o.chat) sendRaw(o.ws, out)
+      chatLog.record({ userId: c.player.userId ?? '', userName: c.player.name, text, ip: c.ip, sentAt: now })
     } else if (msg.t === 'jumped' && c.player) {
       // 地図ジャンプの申告。イベント開催中は対象外にする
       if (activeEvent) activeEvent.jumped.add(c.id)

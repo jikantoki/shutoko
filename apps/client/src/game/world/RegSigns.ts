@@ -20,7 +20,7 @@ function tunnelShift(size: number, offset: number): number {
  */
 import * as THREE from 'three'
 import { showTile } from './frontFilter.ts'
-import { RoadNetwork, turnType, type Edge } from '@shutoko/shared'
+import { RoadNetwork, junctionsOf, roadsideBlock, turnType, type Edge } from '@shutoko/shared'
 
 const COLS = 16
 const CELL = 128
@@ -169,7 +169,9 @@ export class RegSigns {
       if ((onewayFrom.get(e.to) ?? []).some((f) => Math.cos(dir(f, false) - a) > 0.8)) continue
       // トンネル内では壁の外側に出ないよう内側へ寄せる（右側に立つので符号は逆）
       const shift = e.tunnel ? tunnelShift(0.62, 0.7) : 0
-      net.sample(e, e.length - 4, e.width / 2 + 0.7 - shift, this.smp)
+      // 右側が中央分離帯や交差点の中になる所は、反対側の歩道に立てる（そこも駄目なら立てない）
+      const lat = e.width / 2 + 0.7 - shift
+      if (!this.findClear(e, e.length - 4, lat) && !this.findClear(e, e.length - 4, -lat)) continue
       // 逆向きに来る車から見て左側・こちら向き
       this.add('noentry', this.smp.x, this.smp.y, this.smp.z, -this.smp.dx, -this.smp.dz, 0.62, 25, undefined, 2.45, 1, e.tunnel)
     }
@@ -193,10 +195,28 @@ export class RegSigns {
     for (let s = first; s < e.length; s += gap) this.place(e, s, key, gap * 0.85, size, time, hFactor)
   }
 
-  /** 進む向きの左側（歩道の上。トンネル内は壁の内側）に立てる */
+  /** smp の位置に立ててよいか（交差点の床・横断歩道・車道の上・中央分離帯の中は不可。橋とトンネルは平面で判定できないので見ない） */
+  private clear(e: Edge): boolean {
+    if (e.bridge || e.tunnel) return true
+    return !junctionsOf(this.net).contains(this.smp.x, this.smp.z) && !roadsideBlock(this.net, this.smp.x, this.smp.z)
+  }
+
+  /** 距離 s・横位置 lat から前後 15m の範囲で、立ててよい一番近い所を smp に入れる（なければ false） */
+  private findClear(e: Edge, s: number, lat: number): boolean {
+    for (let d = 0; d <= 15; d += 1.5) {
+      for (const at of d ? [s - d, s + d] : [s]) {
+        if (at < 0 || at > e.length) continue
+        this.net.sample(e, at, lat, this.smp)
+        if (this.clear(e)) return true
+      }
+    }
+    return false
+  }
+
+  /** 進む向きの左側（歩道の上。トンネル内は壁の内側）に立てる。前後 15m に立てられる所がなければ立てない */
   private place(e: Edge, s: number, key: string, gap: number, size: number, time?: [number, number], hFactor = 1): void {
     const shift = e.tunnel ? tunnelShift(size, 0.7) : 0
-    this.net.sample(e, s, -(e.width / 2 + 0.7 - shift), this.smp)
+    if (!this.findClear(e, s, -(e.width / 2 + 0.7 - shift))) return
     this.add(key, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, size, gap, time, 2.45, hFactor, e.tunnel)
   }
 

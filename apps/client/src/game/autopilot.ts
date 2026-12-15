@@ -688,14 +688,14 @@ export class Autopilot {
       } else break
     }
     if (this.legIndex > legBefore) {
-      // 青信号（止まれずに入った黄も）のレッグを通過したら、そこから10m以内の信号は無視する。
+      // 青信号（止まれずに入った黄も）のレッグを通過したら、そこから SIGNAL_PASS_GRACE_M 以内の信号は無視する。
       // レッグの切り替わりは交差点の少し手前で起きることがあるが、猶予の起点として十分近い
       for (let i = legBefore; i < this.legIndex; i++) {
         const pe = route.legs[i].edge
         if (pe.signal >= 0 && pe.kind !== 'motorway') {
           const st = this.signalControl ? this.signalControl.phase(pe, simTime).state : signalPhase(pe, simTime).state
           if (st !== 2) {
-            // 猶予の終わりは「通過地点の残り距離 − 10m」。残り距離がこれ以上の間が猶予内。
+            // 猶予の終わりは「通過地点の残り距離 − SIGNAL_PASS_GRACE_M」。残り距離がこれ以上の間が猶予内。
             // 連続する青信号では新しい通過地点の方が猶予の終わりが先になるので上書きでよい
             this.signalGraceUntilRemaining = this.suffix[i] - SIGNAL_PASS_GRACE_M
           }

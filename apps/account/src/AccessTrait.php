@@ -155,6 +155,8 @@ trait AccessTrait
         $keepDays = max(31, min(3650, $retentionDays));
         $this->pdo->prepare('DELETE FROM access_sessions WHERE startedAt < ? LIMIT 5000')
             ->execute([$now - $keepDays * 86400_000]);
+        // 誰も発言しない間もチャット履歴の保持期間（30日）を守る
+        $this->purgeChat($now);
         return ['recorded' => $recorded];
     }
 

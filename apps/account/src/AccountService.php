@@ -31,6 +31,7 @@ final class AccountService
 {
     use EconomyTrait;
     use AccessTrait;
+    use ChatTrait;
 
     /** ログイン失敗がこの回数に達したら一時ロックする */
     private const MAX_LOGIN_FAILURES = 10;

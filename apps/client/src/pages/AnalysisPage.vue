@@ -2,13 +2,15 @@
 /**
  * アクセス統計画面（/analysis）。管理者向け。
  * 過去1ヶ月のアクセス数・上位の接続地域・平均プレイ時間・よくプレイされる
- * 時間帯と、リアルタイム接続数を表示する。
+ * 時間帯と、リアルタイム接続数、過去30日のチャット履歴を表示する。
  * 認証は管理画面（/admin）と同じ仮パスワードで、APIは /admin/api/analysis
- * （Cookie の Path が /admin のため）。IPアドレスの生データは表示しない。
+ * （Cookie の Path が /admin のため）。アクセス統計ではIPアドレスの生データを表示しない
+ * （チャット履歴だけは発言ごとに表示する）。
  * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
+import ChatHistory from '../components/ChatHistory.vue'
 
 interface Daily {
   date: string
@@ -368,6 +370,8 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
             </p>
           </section>
         </template>
+
+        <ChatHistory />
       </template>
     </main>
   </div>

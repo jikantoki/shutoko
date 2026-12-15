@@ -17,7 +17,7 @@
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { isMedianSide, junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
+import { isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
@@ -451,6 +451,10 @@ export class Props {
   private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity): void {
     // 交差点の床と横断歩道の上には何も置かない（道路がぶつかる所には歩道も電柱もない）
     if (this.junctions?.contains(x, z, 0.6)) return
+    // 中央分離帯（交差点の中のその延長も）と、ほかの道路の車道の上にも置かない。
+    // コーン・ドラム・駐車車両は自分の道路の車道の端に置く物なので、車道の上かは見ない
+    const block = roadsideBlock(this.net, x, z)
+    if (block === 'median' || (block === 'road' && kind !== K_CONE && kind !== K_DRUM && kind !== K_CAR)) return
     const p = this.place
     p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
     p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
@@ -642,7 +646,8 @@ export class Props {
             lat = side * (hw + Math.max(rs.plant, 0.15) + rs.walk - 0.3)
           }
           this.net.sample(e, s, lat, smp)
-          if (J.contains(smp.x, smp.z, 0.6)) return null
+          // 立てられない所は電線もつながない（add と同じ判定）
+          if (J.contains(smp.x, smp.z, 0.6) || roadsideBlock(this.net, smp.x, smp.z)) return null
           return {
             x: smp.x, z: smp.z,
             y: baseY(smp.x, smp.z, smp.y),

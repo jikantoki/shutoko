@@ -36,6 +36,11 @@ declare(strict_types=1);
  *   POST /internal/access/summary {days?}
  *                         アクセス統計の集計（ゲームサーバー専用。/analysis が
  *                         管理画面の認証を通して中継する。公開APIは無い）
+ *   POST /internal/chat/batch {messages}
+ *                         チャット履歴の記録（ゲームサーバー専用。30日で消す）
+ *   POST /internal/chat/list {limit?, beforeAt?, beforeId?, query?}
+ *                         チャット履歴の取得（ゲームサーバー専用。/analysis が
+ *                         管理画面の認証を通して中継する。公開APIは無い）
  *   GET  /users/{userId}  公開プロフィール（ログイン不要。無効・不存在は 404）
  *   GET  /admin/users     有効アカウント一覧（role=admin のみ。?includeDisabled=1 で無効も）
  *   POST /admin/users/{userId}/status  {disabled} 無効化・有効化（role=admin のみ）
@@ -53,6 +58,7 @@ if (is_file($autoload)) {
     require dirname(__DIR__) . '/src/Mailer.php';
     require dirname(__DIR__) . '/src/EconomyTrait.php';
     require dirname(__DIR__) . '/src/AccessTrait.php';
+    require dirname(__DIR__) . '/src/ChatTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
 }
 
@@ -242,6 +248,28 @@ try {
             $result = $service->recordAccess($records, (int) ($body['retentionDays'] ?? 400));
         } else {
             $result = $service->accessSummary((int) ($body['days'] ?? 30));
+        }
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
+    // チャット履歴（ゲームサーバー専用。記録も取得も内部キー必須で、公開APIからは出さない）
+    if ($method === 'POST' && ($path === '/internal/chat/batch' || $path === '/internal/chat/list')) {
+        $expected = Database::config('ACCOUNT_INTERNAL_KEY', 'Account_Internal_Key');
+        $given = $_SERVER['HTTP_X_INTERNAL_KEY'] ?? '';
+        if ($expected === '' || !hash_equals($expected, $given)) {
+            throw new ApiException(403, '内部APIのキーが無効です');
+        }
+        $body = jsonBody();
+        if ($path === '/internal/chat/batch') {
+            $result = $service->recordChat(is_array($body['messages'] ?? null) ? $body['messages'] : []);
+        } else {
+            $result = $service->chatHistory(
+                (int) ($body['limit'] ?? 100),
+                is_numeric($body['beforeAt'] ?? null) ? (int) $body['beforeAt'] : null,
+                is_string($body['beforeId'] ?? null) ? $body['beforeId'] : '',
+                is_string($body['query'] ?? null) ? $body['query'] : '',
+            );
         }
         respond(200, ['ok' => true] + $result);
         return;

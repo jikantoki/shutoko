@@ -48,7 +48,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, type Edge } from '@shutoko/shared'
+import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/shared'
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
@@ -686,7 +686,7 @@ export class GuideSigns {
     // 交差する道として数える（名前のない細い道との交差だけでは出さない）
     const approaches = net.groundEdges.filter(
       (e) =>
-        e.signal >= 0 &&
+        (e.signal >= 0 || e.innerSignal) &&
         !e.link &&
         (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary') &&
         (e.simLanes >= 2 || e.kind !== 'tertiary' || e.name !== '' || e.ref !== ''),
@@ -759,7 +759,8 @@ export class GuideSigns {
         // 代表の終点から進行方向に20m以内にある進入エッジを統合し、
         // 看板はその中で最も手前側の進入エッジに置く。20mより離れた
         // 同方向の進入エッジは従来どおり代表に吸収されて看板は増えない
-        const representative = group.edges[0]
+        // 交差点の内側の区間（中央分離帯を渡る所）は、看板が分離帯の中に立つので代表にしない
+        const representative = group.edges.find((e) => !e.innerSignal) ?? group.edges[0]
         const merged = group.edges
           .filter((e) => Math.abs(proj(e) - proj(representative)) <= 20)
           .sort((a, b) => proj(a) - proj(b))
@@ -1019,7 +1020,7 @@ export class GuideSigns {
       walked += cur.length
       const candidates = cur.prev
         .map((id) => net.allEdges[id])
-        .filter((e) => e.kind !== 'motorway' && !e.link && (exact || e.signal < 0))
+        .filter((e) => e.kind !== 'motorway' && !e.link && (exact || (e.signal < 0 && !e.innerSignal)))
       if (!candidates.length) {
         if (exact) return null
         break
@@ -1033,18 +1034,28 @@ export class GuideSigns {
       const prev = candidates[0]
       if (exact) {
         // 途中に信号交差点がある、大きく曲がる、細い道に変わる場合は置かない
-        if (prev.signal >= 0) return null
+        if (prev.signal >= 0 || prev.innerSignal) return null
         if (Math.abs(angleDiff(headingAtStart(cur), headingAtEnd(prev))) > 0.9) return null
         if (!['trunk', 'primary', 'secondary', 'tertiary'].includes(prev.kind)) return null
       }
       cur = prev
     }
-    const at = Math.max(0, cur.length - remain)
+    let at = Math.max(0, cur.length - remain)
+    // 支柱が交差点の中・ほかの道路の車道の上・中央分離帯の中に立つ所は、立てられる所まで 20m まで手前へ下げる
+    // （予告看板は位置が決まっているので動かさない。橋・トンネルは平面で判定できないので見ない）
+    if (!exact && !cur.bridge && !cur.tunnel) {
+      for (let back = 0; back <= 20 && back <= at; back += 2) {
+        net.sample(cur, at - back, -(cur.width / 2 + 0.7), smp)
+        if (junctionsOf(net).contains(smp.x, smp.z) || roadsideBlock(net, smp.x, smp.z)) continue
+        at -= back
+        break
+      }
+    }
     const dist = walked + (cur.length - at) // 交差点までの距離（手前の信号に寄せた場合は30m未満）
     if (exact) {
       if (Math.abs(dist - targetDist) > 0.01) return null
       // 交差点のすぐ先（上流側の交差点の出口付近）に立つ場合は置かない
-      if (at < 5 && cur.prev.some((id) => net.allEdges[id].signal >= 0)) return null
+      if (at < 5 && cur.prev.some((id) => net.allEdges[id].signal >= 0 || net.allEdges[id].innerSignal)) return null
     } else if (dist < BLUE_DIST / 2) return null
     const lanes = lanesOverride ?? approach.simLanes
     const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1

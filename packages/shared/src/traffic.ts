@@ -1279,7 +1279,7 @@ export class TrafficSim {
             break
           }
           v.s -= e.length
-          // 青信号（止まれずに入った黄も）を通過したら、そこから10m以内の信号は無視する。
+          // 青信号（止まれずに入った黄も）を通過したら、そこから SIGNAL_PASS_GRACE_M 以内の信号は無視する。
           // odo にはエッジ終点からの行き過ぎ分（v.s）も入っているので、その分を引いて数える。
           // 赤で通過した場合は猶予を付けない（既存の猶予はそのまま残す）
           if (e.signal >= 0 && this.signalColor(e, this.time + sub * h) !== 2) {

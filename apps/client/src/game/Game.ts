@@ -1094,7 +1094,7 @@ export class Game {
       if (passedEnd && Math.abs(this.player.speed) > 1) {
         const odoM = this.gauges.odometerKm * 1000
         if (prev.edge.signal >= 0 && this.signalControl.state(prev.edge, simTime) !== 2) {
-          // 青信号（止まれずに入った黄も）を通過した。そこから10m以内の信号は無視してよい。
+          // 青信号（止まれずに入った黄も）を通過した。そこから SIGNAL_PASS_GRACE_M 以内の信号は無視してよい。
           // 今の位置は前のエッジ終点から s だけ先なので、その分を引いて数える
           this.signalGraceUntilOdoM = odoM - s + SIGNAL_PASS_GRACE_M
         } else if (

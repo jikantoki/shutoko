@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, isMedianSide, junctionsOf, type Edge, type JunctionArm } from '@shutoko/shared'
+import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionArm } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
@@ -43,6 +43,8 @@ const SLAB = 1.3 // 高架の床版の厚さ
 const PARAPET = 1.0 // 壁の高さ
 /** 壁で仕切られていない中央分離帯の縁石の高さ（RoadLayout の medianL/medianR の側） */
 const MEDIAN_CURB = 0.3
+/** 交差点の口からこの距離までは一般道の中央分離帯を切ってある（Roadside.ts の medianProfile と同じ。m） */
+const MEDIAN_OPENING = 9
 /** その区間の外側の壁: パネル壁の上端（壁の上から）と、金網フェンスの上端 */
 const OUTER_PANEL_TOP = 1.25
 const OUTER_FENCE_TOP = 3.0
@@ -2001,7 +2003,8 @@ export class RoadBuilder {
       const medianLamps = motorway && !!lay && (!Number.isNaN(lay.medianL[i]) || !Number.isNaN(lay.medianR[i]))
       for (const side of sides) {
         // 中央分離帯の側は分離帯の中（歩道はない）
-        let w = isMedianSide(junctionsOf(this.net), e, side) ? hw + 0.6 : hw + (walk > 0 ? walk - 0.35 : 0.2)
+        const medianSide = isMedianSide(junctionsOf(this.net), e, side)
+        let w = medianSide ? hw + 0.6 : hw + (walk > 0 ? walk - 0.35 : 0.2)
         if (lay && motorway) {
           // 壁の上に立てる。壁がない（重なっている）ところには立てない
           const t = lay.wallL[i]
@@ -2012,10 +2015,16 @@ export class RoadBuilder {
         const pz = cz + rz[i] * w * side
         // 他の道路の路面に刺さる街灯は描かない
         if (this.layout.occupancy.inside(px, pz, y - 1, y + 8, e.id)) continue
+        // 交差点の中と、交差点の近くの中央分離帯（植え込みを切って右折車が通る所）には柱を立てない。
+        // 分離帯を渡る道路の脇も分離帯の中なので立てない。路面の光だまりは残す
+        const noPole =
+          !motorway && !e.bridge &&
+          (junctionsOf(this.net).contains(px, pz, 0.3) ||
+            (medianSide ? Math.min(s - e.cum[0], e.cum[e.pointCount - 1] - s) < MEDIAN_OPENING : roadsideBlock(this.net, px, pz) === 'median'))
         const baseY = motorway ? y + PARAPET : y + (walk > 0 ? 0.15 : 0)
         const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
         const color = motorway ? LAMP_WARM : hash01(e.id, 81, k) < 0.18 ? LAMP_SODIUM : LAMP_WHITE
-        if (!medianLamps) {
+        if (!medianLamps && !noPole) {
           if (this.streetlightParts && this.streetlightHeight > 0) {
             // 外部街灯モデル: 原点=柱の足元、アームは +X へ張り出す約束（registry.ts）。
             // アームが道路の内側を向くよう回し、高さは場所ごとの poleH に合わせる。

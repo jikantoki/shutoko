@@ -279,3 +279,18 @@ CREATE TABLE IF NOT EXISTS access_sessions (
   KEY idx_access_kind_started (kind, startedAt),
   KEY idx_access_ip (ip)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 全プレイヤー向けチャットの履歴（/analysis 用。ゲームサーバーが内部APIで記録する）
+-- 1発言1行。閲覧は管理画面認証を通した /analysis のみで、公開APIは無い。
+-- 保持期間（30日）を過ぎた行は、記録・閲覧・アクセス統計の記録のついでに消す。
+CREATE TABLE IF NOT EXISTS chat_messages (
+  randId VARCHAR(64) NOT NULL COMMENT '発言ごとのランダムID（UUID。再送の重複防止も兼ねる）',
+  userId VARCHAR(64) NOT NULL DEFAULT '' COMMENT '送信者の表示ID',
+  userName VARCHAR(64) NOT NULL DEFAULT '' COMMENT '送信したときのプレイヤー名',
+  message VARCHAR(255) NOT NULL COMMENT '本文',
+  ip VARCHAR(45) NOT NULL DEFAULT '' COMMENT '送信元IPアドレス（IPv4/IPv6）',
+  sentAt BIGINT NOT NULL COMMENT '送信日時 epoch ms',
+  PRIMARY KEY (randId),
+  KEY idx_chat_sent (sentAt, randId),
+  KEY idx_chat_user_sent (userId, sentAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

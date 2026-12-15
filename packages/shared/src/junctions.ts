@@ -26,7 +26,7 @@
  *
  * MOB の停止位置（停止線）もここで決めるので、サーバーとクライアントの両方で同じ結果になる。
  */
-import type { Edge, RoadKind, RoadNetwork } from './network.ts'
+import { MEDIAN_GAP_MAX, isDividedPair, type Edge, type RoadKind, type RoadNetwork } from './network.ts'
 
 /** 交差点どうしをまとめる距離（m） */
 export const JUNCTION_MERGE = 20
@@ -247,7 +247,8 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     }
   }
   for (const e of net.allEdges) {
-    if (e.signal >= 0) {
+    // 内側の信号（innerSignal）は MOB には無いが、信号のある交差点の一部なので横断歩道は従来どおり引く
+    if (e.signal >= 0 || e.innerSignal) {
       const n = nodes.get(e.to)
       if (n) n.signal = true
     }
@@ -421,7 +422,9 @@ function computeJunctions(net: RoadNetwork): JunctionData {
       // 信号なし: 一時停止のある入口か、ほかの入口より格下の道路だけ停止線
       const stopSign = a.atStart ? e.reverseId >= 0 && net.allEdges[e.reverseId].stopSign : e.stopSign
       const otherMax = Math.max(-1, ...prios.filter((_, i) => ext.filter(marked)[i] !== a))
-      const wantStop = ok && (signal || stopSign || priority(e) < otherMax)
+      // 交差点の内側（中央分離帯を渡る区間など）では止まらないので、停止線も引かない
+      const inner = a.atStart ? e.reverseId >= 0 && net.allEdges[e.reverseId].innerSignal : e.innerSignal
+      const wantStop = ok && !inner && (signal || stopSign || priority(e) < otherMax)
       const cw = wantCross ? crossLen(e) : 0
       // 向こうの端も交差点なら、半分までしか使えない
       const otherEnd = nodes.get(a.atStart ? e.to : e.from)
@@ -668,6 +671,102 @@ function buildContainment(junctions: Junction[]): Pick<JunctionData, 'contains' 
   }
 
   return { contains, containsJunction, containsJunctionAt }
+}
+
+/** 一般道の車道の区間を格子で引くための索引（区間は「エッジ番号・点の番号」の組） */
+interface RoadSegIndex {
+  x0: number
+  z0: number
+  w: number
+  h: number
+  start: Int32Array
+  edge: Int32Array
+  seg: Int32Array
+}
+const ROAD_CELL = 40
+const roadSegs = new WeakMap<RoadNetwork, RoadSegIndex>()
+
+function roadSegIndex(net: RoadNetwork): RoadSegIndex {
+  const hit = roadSegs.get(net)
+  if (hit) return hit
+  const list = net.edges.filter((e) => e.kind !== 'motorway' && e.kind !== 'service' && !e.tunnel && !e.bridge && e.pointCount >= 2)
+  // 分離帯の判定では、車道の端から MEDIAN_GAP_MAX 離れた所まで引けるように広げて登録する
+  const padOf = (e: Edge) => e.width / 2 + (e.oneway ? MEDIAN_GAP_MAX : 0)
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+  for (const e of list) {
+    const p = e.radius + padOf(e)
+    minX = Math.min(minX, e.cx - p); maxX = Math.max(maxX, e.cx + p)
+    minZ = Math.min(minZ, e.cz - p); maxZ = Math.max(maxZ, e.cz + p)
+  }
+  if (!list.length) minX = maxX = minZ = maxZ = 0
+  const x0 = Math.floor(minX / ROAD_CELL) - 1, z0 = Math.floor(minZ / ROAD_CELL) - 1
+  const w = Math.floor(maxX / ROAD_CELL) - x0 + 2, h = Math.floor(maxZ / ROAD_CELL) - z0 + 2
+  const each = (fn: (cell: number, e: Edge, i: number) => void) => {
+    for (const e of list) {
+      const p = padOf(e)
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const ax = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - p) / ROAD_CELL) - x0
+        const bx = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + p) / ROAD_CELL) - x0
+        const az = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - p) / ROAD_CELL) - z0
+        const bz = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + p) / ROAD_CELL) - z0
+        for (let gx = ax; gx <= bx; gx++) for (let gz = az; gz <= bz; gz++) fn(gx * h + gz, e, i)
+      }
+    }
+  }
+  const start = new Int32Array(w * h + 1)
+  each((c) => start[c + 1]++)
+  for (let i = 0; i < w * h; i++) start[i + 1] += start[i]
+  const fill = start.slice(0, w * h)
+  const edge = new Int32Array(start[w * h]), seg = new Int32Array(start[w * h])
+  each((c, e, i) => {
+    const k = fill[c]++
+    edge[k] = e.id
+    seg[k] = i
+  })
+  const index = { x0, z0, w, h, start, edge, seg }
+  roadSegs.set(net, index)
+  return index
+}
+
+/**
+ * 地上の点が、道路沿いの物（信号機の柱・電柱・標識・自販機など）を立ててはいけない所か。
+ *   'road'   … 一般道の車道の上（縁から 0.3m 以内の誤差は許す）
+ *   'median' … 上下線の分かれた道路の、上下線の車道の間（中央分離帯と、交差点の中のその延長）
+ *
+ * 道路ごとの「分離帯の側」（isMedianSide）だけでは、分離帯を渡る短い道路の脇や、
+ * 交差する道路から分離帯の中へはみ出した物を防げないため、置く点そのものを形で調べる。
+ * 左側通行なので、逆向きの一方通行2本の両方の右側にある点を分離帯とみなす。
+ * 高さは見ないので、橋・トンネルの上の物には使わないこと。
+ * 索引は最初に呼んだときに作る（交通シミュレーションだけのサーバーでは作られない）
+ */
+export function roadsideBlock(net: RoadNetwork, x: number, z: number): 'road' | 'median' | null {
+  const ix = roadSegIndex(net)
+  const gx = Math.floor(x / ROAD_CELL) - ix.x0, gz = Math.floor(z / ROAD_CELL) - ix.z0
+  if (gx < 0 || gz < 0 || gx >= ix.w || gz >= ix.h) return null
+  const c = gx * ix.h + gz
+  let rights: { e: Edge; ux: number; uz: number; gap: number }[] | null = null
+  for (let k = ix.start[c]; k < ix.start[c + 1]; k++) {
+    const e = net.edges[ix.edge[k]], i = ix.seg[k]
+    const ax = e.xs[i], az = e.zs[i]
+    const vx = e.xs[i + 1] - ax, vz = e.zs[i + 1] - az
+    const l = Math.hypot(vx, vz)
+    if (l < 1e-3) continue
+    const ux = vx / l, uz = vz / l
+    const along = (x - ax) * ux + (z - az) * uz
+    if (along < -1 || along > l + 1) continue
+    const lat = (z - az) * ux - (x - ax) * uz // 右がプラス
+    if (Math.abs(lat) < e.width / 2 - 0.3) return 'road'
+    const gap = lat - e.width / 2
+    if (e.oneway && !e.link && lat > 0 && gap <= MEDIAN_GAP_MAX) (rights ??= []).push({ e, ux, uz, gap })
+  }
+  if (!rights || rights.length < 2) return null
+  for (let i = 0; i < rights.length; i++) {
+    for (let j = i + 1; j < rights.length; j++) {
+      const a = rights[i], b = rights[j]
+      if (a.ux * b.ux + a.uz * b.uz < -0.85 && isDividedPair(a.e, b.e, a.gap + b.gap)) return 'median'
+    }
+  }
+  return null
 }
 
 /**

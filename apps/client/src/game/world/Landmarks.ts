@@ -1,8 +1,8 @@
 /**
  * ランドマークの型別生成器。登録簿（landmarkRegistry.ts）に1行足すだけで
  * 新しいランドマークを追加できる。形は手続き生成で、PLATEAU の実形状と
- * 二重にならないよう、登録簿の hide 楕円内の建物は buildingGeometry.ts が
- * 描かない。夜間照明は setNight で emissive を上げる。
+ * 二重にならないよう、隠す範囲（登録簿の insideLandmarkHide）の建物は buildingGeometry.ts が
+ * 描かない。置く場所・向き・足元の形は landmarkFit.ts（道路にはみ出さないよう合わせた結果）に従う。夜間照明は setNight で emissive を上げる。
  */
 import * as THREE from 'three'
 import { LANDMARKS_LOCAL, type LandmarkLocal } from './landmarkRegistry.ts'
@@ -20,6 +20,9 @@ export class Landmarks {
       const y = terrain?.sample(lm.x, lm.z) ?? 0
       g.position.set(lm.x, y, lm.z)
       if (lm.rotation) g.rotation.y = (-lm.rotation * Math.PI) / 180
+      // 道路の間に収めるための倍率（神社は高さも、ほかは広さだけ）
+      const scale = lm.fit?.scale ?? 1
+      if (scale !== 1) g.scale.set(scale, lm.type === 'shrine' ? scale : 1, scale)
       this.build(lm, g)
       this.group.add(g)
       this.items.push({ g, x: lm.x, z: lm.z })
@@ -392,9 +395,12 @@ export class Landmarks {
   }
   /** 汎用ランドマーク: 本体＋屋上帯＋名前の看板（駅舎・ビル・美術館・大学等） */
   private buildGeneric(lm: LandmarkLocal, g: THREE.Group): void {
+    if (lm.fit?.poly) {
+      this.buildFootprint(lm, g, lm.fit.poly)
+      return
+    }
     const H = lm.height ?? 40
-    const w = (lm.hide?.[0] ?? 45) * 1.15
-    const d = (lm.hide?.[1] ?? 40) * 1.15
+    const [w, d] = lm.fit?.size ?? [(lm.hide?.[0] ?? 45) * 1.15, (lm.hide?.[1] ?? 40) * 1.15]
     const body = this.mat(lm.color ?? '#b8bcc2', { roughness: 0.85 }, 0.3)
     const dark = this.mat('#454b54', { roughness: 0.7 }, 0.2)
     this.box(g, body, w, H, d, 0, H / 2, 0)
@@ -403,6 +409,94 @@ export class Landmarks {
     // 屋上帯
     this.box(g, dark, w * 0.7, Math.max(3, H * 0.06), d * 0.7, 0, H + Math.max(1.5, H * 0.03), 0)
     // 名前の看板（前後）
+    const signMat = this.signMaterial(lm.name)
+    const signW = Math.min(w * 0.92, Math.max(24, lm.name.length * 5))
+    for (const side of [1, -1]) {
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(signW, signW * 80 / 512), signMat)
+      sign.position.set(0, H - signW * 40 / 512 - 1, side * (d / 2 + 0.3))
+      if (side < 0) sign.rotation.y = Math.PI
+      g.add(sign)
+    }
+  }
+
+  /** 実際の足元の形（x, z の並び）を立ち上げた本体＋窓の横ライン＋屋上帯＋名前の看板（長い辺2つ） */
+  private buildFootprint(lm: LandmarkLocal, g: THREE.Group, poly: number[]): void {
+    const H = lm.height ?? 40
+    const body = this.mat(lm.color ?? '#b8bcc2', { roughness: 0.85 }, 0.3)
+    const dark = this.mat('#454b54', { roughness: 0.7 }, 0.2)
+    const n = poly.length / 2
+    let area2 = 0
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n
+      area2 += poly[i * 2] * poly[j * 2 + 1] - poly[j * 2] * poly[i * 2 + 1]
+    }
+    const turn = area2 >= 0 ? 1 : -1
+    const edges = Array.from({ length: n }, (_, i) => {
+      const j = (i + 1) % n
+      const ax = poly[i * 2], az = poly[i * 2 + 1], bx = poly[j * 2], bz = poly[j * 2 + 1]
+      const len = Math.hypot(bx - ax, bz - az) || 1
+      // 外向きの法線
+      return { ax, az, bx, bz, len, nx: (turn * (bz - az)) / len, nz: (-turn * (bx - ax)) / len }
+    })
+    /** 足元の縁に沿った帯（out だけ外へ出す） */
+    const band = (mat: THREE.Material, y0: number, y1: number, out: number, k = 1) => {
+      const pos: number[] = []
+      const nor: number[] = []
+      const idx: number[] = []
+      for (const e of edges) {
+        const b = pos.length / 3
+        const ox = e.nx * out, oz = e.nz * out
+        pos.push(e.ax * k + ox, y0, e.az * k + oz, e.bx * k + ox, y0, e.bz * k + oz, e.bx * k + ox, y1, e.bz * k + oz, e.ax * k + ox, y1, e.az * k + oz)
+        for (let v = 0; v < 4; v++) nor.push(e.nx, 0, e.nz)
+        if (turn > 0) idx.push(b, b + 2, b + 1, b, b + 3, b + 2)
+        else idx.push(b, b + 1, b + 2, b, b + 2, b + 3)
+      }
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+      geo.setIndex(idx)
+      g.add(new THREE.Mesh(geo, mat))
+    }
+    const contour = Array.from({ length: n }, (_, i) => new THREE.Vector2(poly[i * 2], poly[i * 2 + 1]))
+    const faces = THREE.ShapeUtils.triangulateShape(contour, [])
+    const roof = (mat: THREE.Material, y: number, k = 1) => {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(contour.flatMap((p) => [p.x * k, y, p.y * k]), 3))
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(contour.flatMap(() => [0, 1, 0]), 3))
+      // 上から見て表になる向きにそろえる
+      geo.setIndex(faces.flatMap(([a, b, c]) => {
+        const p = contour[a], q = contour[b], r = contour[c]
+        return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) > 0 ? [a, c, b] : [a, b, c]
+      }))
+      g.add(new THREE.Mesh(geo, mat))
+    }
+    /** 高さ y0〜y1 の1棟（k は足元に対する倍率） */
+    const block = (y0: number, y1: number, k: number) => {
+      band(body, y0, y1, 0, k)
+      for (let y = y0 + 9; y < y1 - 4; y += 9) band(dark, y - 0.7, y + 0.7, 0.2, k)
+      const top = Math.max(3, (y1 - y0) * 0.06)
+      roof(body, y1, k)
+      band(dark, y1, y1 + top, 0, k * 0.7)
+      roof(dark, y1 + top, k * 0.7)
+    }
+    // 地形の傾きで足元が浮かないよう、少し地面に埋める
+    block(-1.5, H, 1)
+    const towerH = lm.fit?.towerHeight
+    if (towerH && towerH > H) block(H, towerH, 0.6)
+    // 名前の看板（長い辺2つの上部）
+    const signMat = this.signMaterial(lm.name)
+    for (const e of [...edges].sort((a, b) => b.len - a.len).slice(0, 2)) {
+      const signW = Math.min(e.len * 0.92, Math.max(24, lm.name.length * 5), (H - 1) * 512 / 80)
+      if (signW < 4) continue
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(signW, signW * 80 / 512), signMat)
+      sign.position.set((e.ax + e.bx) / 2 + e.nx * 0.35, H - signW * 40 / 512 - 0.5, (e.az + e.bz) / 2 + e.nz * 0.35)
+      sign.rotation.y = Math.atan2(e.nx, e.nz)
+      g.add(sign)
+    }
+  }
+
+  /** 名前の看板の絵 */
+  private signMaterial(name: string): THREE.MeshBasicMaterial {
     const canvas = document.createElement('canvas')
     canvas.width = 512
     canvas.height = 80
@@ -414,29 +508,21 @@ export class Landmarks {
     ctx.textBaseline = 'middle'
     let size = 44
     ctx.font = `bold ${size}px sans-serif`
-    while (size > 16 && ctx.measureText(lm.name).width > 480) {
+    while (size > 16 && ctx.measureText(name).width > 480) {
       size -= 2
       ctx.font = `bold ${size}px sans-serif`
     }
-    ctx.fillText(lm.name, 256, 42)
+    ctx.fillText(name, 256, 42)
     const tex = new THREE.CanvasTexture(canvas)
     tex.colorSpace = THREE.SRGBColorSpace
     tex.anisotropy = 4
-    const signMat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
-    const signW = Math.min(w * 0.92, Math.max(24, lm.name.length * 5))
-    for (const side of [1, -1]) {
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(signW, signW * 80 / 512), signMat)
-      sign.position.set(0, H - signW * 40 / 512 - 1, side * (d / 2 + 0.3))
-      if (side < 0) sign.rotation.y = Math.PI
-      g.add(sign)
-    }
+    return new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })
   }
 
   /** 競技場: 楕円のすり鉢＋屋根リング＋フィールド */
   private buildStadium(lm: LandmarkLocal, g: THREE.Group): void {
     const H = lm.height ?? 35
-    const rx = lm.hide?.[0] ?? 110
-    const rz = lm.hide?.[1] ?? 90
+    const [rx, rz] = lm.fit?.size ?? lm.hide ?? [110, 90]
     const wall = this.mat(lm.color ?? '#e8ecf2', { roughness: 0.8 }, 0.4)
     const bowl = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.92, H, 40, 1, true), wall)
     bowl.scale.set(rx, 1, rz)
