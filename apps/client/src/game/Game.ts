@@ -3298,7 +3298,7 @@ export class Game {
       }
     }
 
-    // 空ぶかし（V キー・タッチの空ぶかしボタンを押している間。自動運転・他プレイヤー視点中は無効）:
+    // 空ぶかし（V キーを押している間。自動運転・他プレイヤー視点中は無効）:
     // ギアを N に入れたことにして、車にはアクセルを伝えない（ブレーキ・ハンドルはそのまま効く）
     const revving = !!userInput.rev && !this.autopilot?.active && !this.spectate
     if (revving) input = { ...input, throttle: 0 }

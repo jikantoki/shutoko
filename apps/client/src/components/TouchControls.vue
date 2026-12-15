@@ -16,7 +16,6 @@ function set(key: Key, on: boolean) {
       <button @pointerdown.prevent="set('right', true)" @pointerup="set('right', false)" @pointerleave="set('right', false)">▶</button>
     </div>
     <div class="right">
-      <button class="rev" @pointerdown.prevent="set('rev', true)" @pointerup="set('rev', false)" @pointerleave="set('rev', false)">空ぶかし</button>
       <button class="brake" @pointerdown.prevent="set('brake', true)" @pointerup="set('brake', false)" @pointerleave="set('brake', false)">ブレーキ</button>
       <button class="accel" @pointerdown.prevent="set('accel', true)" @pointerup="set('accel', false)" @pointerleave="set('accel', false)">アクセル</button>
     </div>
@@ -55,12 +54,6 @@ function set(key: Key, on: boolean) {
 .touch .brake,
 .touch .accel {
   font-size: 14px;
-}
-.touch .rev {
-  width: 64px;
-  height: 64px;
-  font-size: 12px;
-  align-self: flex-start;
 }
 .touch .accel {
   height: 120px;

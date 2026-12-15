@@ -214,12 +214,12 @@ export class Gearbox {
     const kmh = Math.abs(speed) * 3.6
     const g = s.gears
     const pedal = Math.max(0, Math.min(1, throttle))
-    // 空ぶかし: N に入れて回転だけ上げる。押している間は上限まで一気に吹け上がり（上限ではレブリミッター）、
+    // 空ぶかし: N に入れて回転だけ上げる。押している間は上限まで吹け上がり（上限ではレブリミッター）、
     // 離すとエンジンの摩擦でアイドリングまで落ちる
     if (rev) this.neutral = true
     else if (this.neutral && (pedal > 0.05 || this.rpm < s.idle * 1.2)) this.neutral = false
     if (this.neutral) {
-      if (rev) this.rpm = Math.min(s.redline, this.rpm + s.redline * 1.5 * dt)
+      if (rev) this.rpm = Math.min(s.redline, this.rpm + s.redline * 0.75 * dt)
       else this.rpm = Math.max(s.idle, this.rpm - ((this.rpm - s.idle) * 2.2 + 300) * dt)
       this.load = rev ? 1 : 0
       this.lastKmh = kmh
