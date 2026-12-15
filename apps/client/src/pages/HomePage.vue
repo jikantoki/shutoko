@@ -12,6 +12,7 @@ import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import { account, restoreAccount } from '../game/account.ts'
+import { checkAdminAccess } from '../game/adminSession.ts'
 import { formatPlateText } from '@shutoko/shared'
 import { settings } from '../game/state.ts'
 import { isSmartphone, isTouchDevice, platformKind } from '../platform.ts'
@@ -40,6 +41,8 @@ const QUALITY_LABEL: Record<string, string> = {
 const router = useRouter()
 const server = ref<{ players: number; vehicles: number; time?: string } | null>(null)
 const accountChecked = ref(false)
+/** 管理画面（/admin・/analysis）に入れるアカウントか。入れる場合だけ導線を出す */
+const canAdmin = ref(false)
 
 const plateText = computed(() => formatPlateText(settings.plate, settings.carModel))
 
@@ -62,6 +65,14 @@ onMounted(async () => {
     // 理由はアカウント画面で出す
   }
   accountChecked.value = true
+  // 管理画面はゲームサーバーと同じアドレスで開く前提（Cookie の都合）のため、
+  // 導線はブラウザ版だけに出す。判定は ADMIN_USERS（サーバー確認）で、
+  // アカウント側の role=admin とは別。確認できるまでは出さない
+  if (isBrowser && account.loggedIn) {
+    void checkAdminAccess().then((ok) => {
+      canAdmin.value = ok
+    })
+  }
   if (!isBrowser) return
   // このページを配信しているサーバーの様子（開発サーバーでは出ない）
   try {
@@ -113,7 +124,7 @@ const HINTS: Record<typeof kind, string[]> = {
   <div class="home" :class="[`kind-${kind}`, { touch, smartphone }]">
     <!-- ===== 開始画面（全形態共通の骨格、見た目と案内を形態で変える） ===== -->
     <header class="hero">
-      <nav class="nav">
+      <nav class="nav" :class="{ 'has-admin': canAdmin }">
         <span class="logo"><img src="/icons/icon-192.png" alt="" width="30" height="30" />Shutoko Drive</span>
         <span class="badge">{{ PLATFORM_LABEL }}</span>
         <span v-if="isBrowser" class="links">
@@ -123,6 +134,10 @@ const HINTS: Record<typeof kind, string[]> = {
           <a href="#coins">配達とコイン</a>
           <RouterLink to="/view">観覧</RouterLink>
           <RouterLink to="/stats">サーバー状況</RouterLink>
+          <template v-if="canAdmin">
+            <RouterLink to="/admin">管理画面</RouterLink>
+            <RouterLink to="/analysis">アクセス統計</RouterLink>
+          </template>
           <RouterLink to="/info">運営情報</RouterLink>
         </span>
       </nav>
@@ -190,6 +205,14 @@ const HINTS: Record<typeof kind, string[]> = {
             <RouterLink to="/info" class="menu-item">
               <strong>運営情報</strong><span>運営者・寄付・規約へのリンク</span>
             </RouterLink>
+            <template v-if="canAdmin">
+              <RouterLink to="/admin" class="menu-item">
+                <strong>管理画面</strong><span>サーバー管理・設定（管理者のみ）</span>
+              </RouterLink>
+              <RouterLink to="/analysis" class="menu-item">
+                <strong>アクセス統計</strong><span>アナリティクス（管理者のみ）</span>
+              </RouterLink>
+            </template>
           </nav>
 
           <div v-if="isBrowser" class="install">
@@ -596,6 +619,17 @@ h1 {
   }
   .links a:not(:last-child) {
     display: none;
+  }
+}
+/* 管理者導線（管理画面・アクセス統計）が増えた分、中幅ではバッジを隠してリンクを詰める */
+@media (max-width: 1150px) {
+  .nav.has-admin .badge {
+    display: none;
+  }
+  .nav.has-admin .links {
+    gap: 12px;
+    font-size: 13px;
+    padding: 8px 14px;
   }
 }
 /* 狭い縦画面: ロゴ＋バッジ＋ナビが1行に収まらないのでバッジを隠す */

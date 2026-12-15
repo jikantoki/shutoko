@@ -557,8 +557,8 @@ function adminTime(url: URL, res: import('node:http').ServerResponse): void {
 
 
 // ---- 管理画面 API（/admin/api/*）----
-// 仮実装: パスワード1つでログインし、HttpOnly Cookie のセッションを発行する。
-// 将来 MySQL でアカウント管理するようになったら、ここの照合とセッションを差し替える。
+// ログイン中のオンラインアカウントが ADMIN_USERS に載っていれば、
+// HttpOnly Cookie のセッションを発行する（verifyAdminToken・adminApi）。
 const ADMIN_SESSION_MS = 12 * 60 * 60 * 1000
 
 function adminJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -686,6 +686,15 @@ function adminState() {
 
 async function adminApi(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   const method = req.method ?? 'GET'
+  if (path === '/admin/api/check' && method === 'POST') {
+    // トップページで管理画面への導線を出すかどうかの確認用。
+    // セッションは発行も破棄もせず、自分のアカウントが ADMIN_USERS に
+    // 載っているかどうかだけを返す（理由や他人の情報は出さない）
+    const body = await readJsonBody(req)
+    const result = await verifyAdminToken(typeof body.token === 'string' ? body.token : '')
+    adminJson(res, 200, { ok: true, admin: 'userId' in result })
+    return
+  }
   if (path === '/admin/api/login' && method === 'POST') {
     // オンラインアカウントのトークンを確かめ、ADMIN_USERS にいれば Cookie のセッションを発行する
     const body = await readJsonBody(req)

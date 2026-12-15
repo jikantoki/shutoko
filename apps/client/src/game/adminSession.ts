@@ -11,6 +11,32 @@ import { account, accountToken, restoreAccount } from './account.ts'
 
 type Json = { ok: boolean; [k: string]: unknown }
 
+/**
+ * 今ログインしているアカウントが管理画面（/admin・/analysis）に入れるか
+ * （ADMIN_USERS に載っているか）をサーバーへ確認する。トップページで
+ * 管理画面への導線を出すかどうかの判定用で、セッションは発行しない。
+ * アカウント側の role=admin（isAdmin）とは別の判定なので、そちらでは代用しない。
+ * 未ログイン・接続失敗・アプリ版など同一アドレスでない場合は false（導線を出さない）。
+ */
+export async function checkAdminAccess(): Promise<boolean> {
+  if (!account.loggedIn || !account.user) return false
+  const userId = account.user.userId
+  try {
+    const res = await fetch('/admin/api/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: accountToken() }),
+      credentials: 'same-origin',
+    })
+    if (!res.ok) return false
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; admin?: boolean } | null
+    // 確認中にアカウントが切り替わっていたら、前の人の結果では出さない
+    return data?.ok === true && data.admin === true && account.loggedIn && account.user?.userId === userId
+  } catch {
+    return false
+  }
+}
+
 export function useAdminSession() {
   const authed = ref(false)
   /** 最初の確認中か（ログイン案内を一瞬出さないため） */

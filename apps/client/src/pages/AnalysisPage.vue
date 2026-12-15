@@ -6,7 +6,8 @@
  * 入れるのは管理画面（/admin）と同じ ADMIN_USERS のアカウントだけで、APIは /admin/api/analysis
  * （Cookie の Path が /admin のため）。アクセス統計ではIPアドレスの生データを表示しない
  * （チャット履歴だけは発言ごとに表示する）。
- * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
+ * 一般プレイヤー向けのナビには出さず、ADMIN_USERS のアカウントでログイン中だけ
+ * トップページに導線を出す。画面上部からトップページへ戻れる。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -142,7 +143,10 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
 <template>
   <div class="analysis">
     <main>
-      <h1>アクセス統計</h1>
+      <div class="page-head">
+        <h1>アクセス統計</h1>
+        <RouterLink to="/" class="back-link">トップへ戻る</RouterLink>
+      </div>
 
       <AdminLogin v-if="!authed" :checking="checking" :busy="busy" :error="error" @enter="login" />
 
@@ -355,6 +359,31 @@ main {
 h1 {
   font-size: clamp(24px, 4vw, 34px);
   margin: 0 0 16px;
+}
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.page-head h1 {
+  margin: 0;
+}
+.back-link {
+  display: inline-block;
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.back-link:hover {
+  border-color: rgba(255, 255, 255, 0.35);
 }
 h2 {
   font-size: 18px;
