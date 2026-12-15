@@ -503,6 +503,11 @@ export class Game {
   private loadingStageAt = 0
   /** 実際に描画まで終わったフレーム数（初回描画の確認用） */
   private renderedFrames = 0
+  /** 直近に適用した解像度（同じ値での再適用＝キャンバスのクリアを避ける） */
+  private lastResizeKey = ''
+  /** プレイ中の解像度変更回数（黒いチラ付きの切り分け用にコンソールへ出す） */
+  private resizeCount = 0
+  private lastLongFrameLogAt = 0
   /** 初回表示に必須でない読み込み（店・施設・看板等）。表示開始後に1つずつ実行する */
   private deferredTasks: (() => Promise<void>)[] = []
 
@@ -589,6 +594,9 @@ export class Game {
       powerPreference: 'high-performance',
       stencil: true,
     })
+    // クリア色は真っ黒ではなく夜空寄りの色にする。解像度変更等で
+    // クリア済みのキャンバスが一瞬見えても、真っ黒なチラ付きにならない
+    this.renderer.setClearColor(0x0a1020, 1)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.0
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -608,6 +616,15 @@ export class Game {
       console.error('[シェーダー] コンパイルに失敗しました:', log)
       if (gl.getShaderSource(fs)?.includes('pickStyle')) this.buildings?.useFallbackMaterial(log)
     }
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault()
+      console.error('[画面] WebGLコンテキストが失われました（GPUドライバのリセット等）。復帰を待ちます')
+    })
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      console.info('[画面] WebGLコンテキストが復帰しました')
+      this.lastResizeKey = ''
+      this.resize(true)
+    })
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.touchAction = 'none'
@@ -2834,7 +2851,7 @@ export class Game {
     this.renderer.shadowMap.needsUpdate = true
     this.applyCarDetail()
     this.setupPostprocessing()
-    this.resize()
+    this.resize(true)
   }
 
   // ---- グラフィック自動設定ベンチマーク ----
@@ -3095,11 +3112,24 @@ export class Game {
     return Math.max(this.effectivePixelRatio(), Math.min(dpr, cap))
   }
 
-  private resize(): void {
+  private resize(force = false): void {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
     const pr = this.effectivePixelRatio()
     const out = this.outputPixelRatio()
+    // 同じ大きさ・倍率での setSize は、three.js がキャンバスの描画バッファを
+    // 作り直してクリアしてしまう（黒いチラ付きの原因）。値が変わったときだけ適用する。
+    // ResizeObserver は大きさが変わらなくても発火することがあるため、ここで止める
+    const key = `${w}x${h}@${pr.toFixed(3)}/${out.toFixed(3)}`
+    if (!force && key === this.lastResizeKey) return
+    const changed = key !== this.lastResizeKey
+    this.lastResizeKey = key
+    if (changed && this.renderedFrames > 10) {
+      this.resizeCount++
+      console.info(
+        `[画面] 解像度変更 ${this.resizeCount}回目: ${w}x${h} 内部倍率${pr.toFixed(2)} 出力倍率${out.toFixed(2)}（動的解像度${this.dynRes.scale.toFixed(2)}）`,
+      )
+    }
     hud.pixelRatio = pr
     this.renderer.setPixelRatio(out)
     this.renderer.setSize(w, h, false)
@@ -3652,6 +3682,14 @@ export class Game {
     this.perf.cpu += (renderStart - frameStart - this.perf.cpu) * k
     this.perf.render += (nowMs - renderStart - this.perf.render) * k
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
+    // 黒いチラ付きの切り分け用：長いフレーム（タイル生成・シェーダーコンパイル・
+    // テクスチャ転送・解像度変更の再確保等）があったら、間隔を空けて理由の候補を出す
+    if (rawDt * 1000 > 120 && this.renderedFrames > 10 && nowMs - this.lastLongFrameLogAt > 5000) {
+      this.lastLongFrameLogAt = nowMs
+      console.info(
+        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms / 描画 ${Math.round(nowMs - renderStart)}ms、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
+      )
+    }
 
     this.updateHud()
   }

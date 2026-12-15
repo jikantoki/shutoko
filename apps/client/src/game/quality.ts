@@ -367,14 +367,17 @@ export class DynamicResolution {
     const targetMs = 1000 / preset.targetFps
     const min = preset.minResolutionScale
     let next = this.scale
-    if (this.emaMs > targetMs * 1.12 && this.scale > min) {
-      next = Math.max(min, this.scale - 0.08)
-    } else if (this.emaMs < targetMs * 0.78 && this.scale < 1) {
-      next = Math.min(1, this.scale + 0.04)
+    // 解像度を変えるたびにキャンバスと描画先（ポストプロセスのバッファ一式）が
+    // 再確保され、そのフレームが重くなって画面が黒くチラ付くことがある。
+    // 境界付近で上下に振れないよう、しきい値の幅を広く取り、変更間隔も長くする
+    if (this.emaMs > targetMs * 1.2 && this.scale > min) {
+      next = Math.max(min, this.scale - 0.05)
+    } else if (this.emaMs < targetMs * 0.65 && this.scale < 1) {
+      next = Math.min(1, this.scale + 0.025)
     }
     if (next !== this.scale) {
       this.scale = next
-      this.cooldown = 20 // 20フレーム待ってから次を判断する
+      this.cooldown = 90 // 90フレーム待ってから次を判断する（再確保の頻度を下げる）
       return true
     }
     return false
