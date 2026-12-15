@@ -45,7 +45,10 @@ export function setViolationRecorder(fn: typeof recorder): void {
   recorder = fn
 }
 
-/** チャット風表示の1行（違反・事故やコイン消費のときに左下へ出し、30秒で消える） */
+/**
+ * チャット風表示の1行（違反・事故やコイン消費のときに左下へ出す）。
+ * 違反・事故・お知らせは30秒、全プレイヤー向けチャットは60秒表示する。
+ */
 export interface ViolationFeedEntry {
   id: number
   text: string
@@ -60,18 +63,41 @@ export interface ViolationFeedEntry {
 
 export const violationFeed = reactive<ViolationFeedEntry[]>([])
 let feedSeq = 0
+/** 左下フィードの通常の上限行数（チャットだけで超える場合は下記 trimFeed 参照） */
 const FEED_MAX = 8
+/** 違反・事故・お知らせの表示時間 */
 const FEED_MS = 30_000
+/** 全プレイヤー向けチャットの表示時間（この間は必ず消えない） */
+const CHAT_FEED_MS = 60_000
+
+/**
+ * 上限を超えた分を古い順に間引く。ただしチャット行は間引かない。
+ * 短時間に事故・違反が連発しても、チャットが押し出されて
+ * 60秒経つ前に消えることがないようにするため。
+ * チャットだけで上限を超えた場合は、消すより行数を増やす方を優先する
+ * （各プレイヤー60秒クールダウンのため、通常は上限内に収まる）。
+ */
+function trimFeed(): void {
+  while (violationFeed.length > FEED_MAX) {
+    const i = violationFeed.findIndex((e) => !e.chat)
+    if (i < 0) break
+    violationFeed.splice(i, 1)
+  }
+}
+
+function scheduleFeedRemoval(id: number, ms: number): void {
+  setTimeout(() => {
+    const i = violationFeed.findIndex((e) => e.id === id)
+    if (i >= 0) violationFeed.splice(i, 1)
+  }, ms)
+}
 
 function pushFeed(kind: string, road: string, accident: boolean): void {
   const id = ++feedSeq
   const text = road ? `${kind}（${road}）` : kind
   violationFeed.push({ id, text, accident })
-  if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
-  setTimeout(() => {
-    const i = violationFeed.findIndex((e) => e.id === id)
-    if (i >= 0) violationFeed.splice(i, 1)
-  }, FEED_MS)
+  trimFeed()
+  scheduleFeedRemoval(id, FEED_MS)
 }
 
 /**
@@ -82,15 +108,15 @@ export function pushFeedNotice(text: string): void {
   pushFeed(text, '', false)
 }
 
-/** 全プレイヤー向けチャットを、違反チャットと同じ場所に送信者名つきで1行出す */
+/**
+ * 全プレイヤー向けチャットを、違反チャットと同じ場所に送信者名つきで1行出す。
+ * 60秒間は必ず表示し続け、事故・違反の連発でも押し出されない（trimFeed 参照）。
+ */
 export function pushFeedChat(name: string, userId: string | undefined, text: string): void {
   const id = ++feedSeq
   violationFeed.push({ id, text, accident: false, chat: true, name, userId })
-  if (violationFeed.length > FEED_MAX) violationFeed.splice(0, violationFeed.length - FEED_MAX)
-  setTimeout(() => {
-    const i = violationFeed.findIndex((e) => e.id === id)
-    if (i >= 0) violationFeed.splice(i, 1)
-  }, FEED_MS)
+  trimFeed()
+  scheduleFeedRemoval(id, CHAT_FEED_MS)
 }
 
 /** 違反を1件記録する */

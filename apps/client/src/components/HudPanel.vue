@@ -92,6 +92,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     左下は下から、従来表示パネル・事故違反歴ボタン・違反チャットの順に積む。
     違反チャットは違反・事故やコイン消費（ホーン1回1コイン）のたびに1行増え、30秒で消える（violations.ts）。
     全プレイヤー向けチャットも同じ場所に送信者名つきで出る（/ キーで入力、1回5コイン・60秒クールダウン）。
+    チャットは60秒間必ず消えず、事故・違反が連発しても押し出されない（間引くのはチャット以外の行だけ）。
   -->
   <div class="left-stack">
     <div v-if="violationFeed.length" class="violation-feed" aria-live="polite">
@@ -288,6 +289,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-weight: 600;
   max-width: min(520px, calc(100vw - 32px));
   overflow-wrap: anywhere;
+  /* チャットは60秒保持（削除タイマーも violations.ts で60秒） */
+  animation: chat-line-life 60s linear forwards;
 }
 .chat-name {
   color: #8fd0ff;
@@ -350,6 +353,23 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-size: 11px;
   font-weight: 800;
   vertical-align: 1px;
+}
+/* チャットは60秒の直前まで不透明のまま保持し、最後だけフェードアウトする */
+@keyframes chat-line-life {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  1% {
+    opacity: 1;
+    transform: none;
+  }
+  98% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 /* 30秒保持して、最後にフェードアウトする（削除は violations.ts のタイマー） */
 @keyframes violation-line-life {
