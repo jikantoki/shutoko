@@ -401,6 +401,8 @@ export class Props {
   private hasUpdated = false
   /** 時間切れで作り残したタイルがある（次の update で続きを作る） */
   private pendingBuild = false
+  private pendingWorkCount = 0
+  private shopsLoading = false
 
   private geos: THREE.BufferGeometry[] = []
   private treeGeos: THREE.BufferGeometry[] = []
@@ -443,7 +445,10 @@ export class Props {
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
     this.planRoadside()
     this.reindex()
-    if (opts.shopsUrl) void this.loadShops(opts.shopsUrl)
+    if (opts.shopsUrl) {
+      this.shopsLoading = true
+      void this.loadShops(opts.shopsUrl).finally(() => (this.shopsLoading = false))
+    }
   }
 
   // ------------------------------------------------------------- 配置計画
@@ -831,6 +836,11 @@ export class Props {
 
   // ------------------------------------------------------------- 描画
 
+  /** 最終処理ダイアログ用: 店先小物の読み込み中か、未生成タイルが残っているか */
+  get pendingWork(): number {
+    return this.pendingWorkCount + (this.shopsLoading ? 1 : 0)
+  }
+
   /** 近くのタイルだけ作って表示する。毎フレーム呼んでよい（移動が小さいときは何もしない） */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     this.front = front ?? null
@@ -840,6 +850,7 @@ export class Props {
     this.treeBatch?.relod(x, z)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
     if (this.hasUpdated && !this.pendingBuild && moved < 60 && Math.abs(r - this.lastRadius) < 1) {
+      this.pendingWorkCount = 0
       // 表示の切り替えだけ（タイルの中心との距離と種類ごとの表示距離）
       for (const t of this.tiles.values()) this.applyVisibility(t, x, z, r)
       this.lastX = x
@@ -868,11 +879,13 @@ export class Props {
     wanted.sort((a, b) => a.d - b.d)
     const deadline = performance.now() + 6
     this.pendingBuild = false
+    this.pendingWorkCount = 0
     for (const w of wanted) {
       let tile = this.tiles.get(w.key)
       if (!tile) {
         if (performance.now() > deadline && this.tiles.size > 0) {
           this.pendingBuild = true
+          this.pendingWorkCount = wanted.filter((v) => !this.tiles.has(v.key)).length
           break
         }
         this.builtTrees = []

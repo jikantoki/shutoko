@@ -615,6 +615,7 @@ export class Shops {
   private glassMat: THREE.MeshStandardMaterial | null = null
   private litBucket = -1
   private hasUpdated = false
+  private pendingWorkCount = 0
   /**
    * 23区全域では店が4万件・タイル×種類が数万組あり、全部のメッシュを起動時に作ると
    * InstancedMesh が約20万個（JSのメモリ約0.8GB）になり、three.js が毎フレーム全部の行列を
@@ -677,6 +678,11 @@ export class Shops {
    * 実店舗名プレートのアトラスは近いタイルから1回に最大4枚まで作り、
    * 遠ざかったタイルの分は捨てる（BuildingSigns と同じ方式）。
    */
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
     const bucket = litBucketOf(hour)
     this.litBucket = bucket
@@ -685,6 +691,7 @@ export class Shops {
     const sorted = sortByDistance(this.tiles, x, z)
     let buildBudget = this.hasUpdated ? BUILD_BUDGET : Infinity
     this.hasUpdated = true
+    this.pendingWorkCount = 0
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       const inRange = d < radius + TILE * 0.71
@@ -692,6 +699,8 @@ export class Shops {
       if (inRange && !t.built && buildBudget > 0) {
         this.buildTile(t)
         buildBudget--
+      } else if (inRange && !t.built) {
+        this.pendingWorkCount++
       } else if (!inRange && t.built && d > radius + TILE * 0.71 + DISPOSE_MARGIN) {
         // 十分遠ざかったら捨てる（行き来で作り直さないよう余裕を持たせる）
         this.disposeTile(t)
@@ -723,6 +732,8 @@ export class Shops {
             if (!chunk.mesh && budget > 0) {
               this.buildNameChunk(t, chunk)
               budget--
+            } else if (!chunk.mesh) {
+              this.pendingWorkCount++
             }
           }
         }

@@ -88,6 +88,7 @@ interface TileParts {
 export class Railway {
   readonly root = new THREE.Group()
   private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+  private loading = true
   private parts = new Map<string, TileParts>()
   private ballastMats = new Map<number, THREE.MeshStandardMaterial>()
   private concreteMat: THREE.MeshStandardMaterial
@@ -129,7 +130,14 @@ export class Railway {
       this.finishTiles()
     } catch (e) {
       console.warn('[鉄道] 線路データ（data/rail/rail.json）が読み込めませんでした。npm run data:rail で作成してください。', e)
+    } finally {
+      this.loading = false
     }
+  }
+
+  /** 最終処理ダイアログ用: 線路データの読み込み・組み立て中か */
+  get pendingWork(): number {
+    return this.loading ? 1 : 0
   }
 
   /** 近くのタイルだけ表示する */

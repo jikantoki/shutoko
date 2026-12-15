@@ -184,6 +184,7 @@ export class RoadBuilder {
   private buildingKey: string | null = null
   private sink: TileParts | null = null
   private primed = false
+  private pendingWorkCount = 0
 
   // 共有するマテリアル
   private wallMat: THREE.MeshStandardMaterial
@@ -889,6 +890,11 @@ export class RoadBuilder {
     for (const t of this.tiles) t.lod = -1
   }
 
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く。前方優先時は後方の遠いタイルを描かない */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const r = radius + ROAD_TILE * 0.71
@@ -905,6 +911,7 @@ export class RoadBuilder {
     want.sort((a, b) => a.d - b.d)
     const budget = !this.primed || (want.length > 0 && want[0].d < 600) ? want.length : 2
     for (let i = 0; i < Math.min(budget, want.length); i++) this.buildTile(want[i].key)
+    this.pendingWorkCount = want.length - Math.min(budget, want.length)
     this.primed = true
     // 遠ざかったタイルは破棄する（表示範囲+1.5km。戻ってきたら作り直す）
     let disposed = 0

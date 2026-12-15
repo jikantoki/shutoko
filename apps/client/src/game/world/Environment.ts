@@ -154,6 +154,7 @@ export class Environment {
   private skyMat: THREE.ShaderMaterial
   /** 海・川の水面（読み込みが終わるまでは null） */
   private water: Water | null = null
+  private pendingLoads = 0
   private envNight: THREE.Texture
   private envDay: THREE.Texture
   private envSize: number
@@ -249,15 +250,21 @@ export class Environment {
     // 海・川の水面（地面の上に重ねる。読み込みを待たずにゲームを始める）
     // 土地利用（公園・農地など）の色分け面
     if (landuseUrl) {
-      void LandUse.load(landuseUrl, terrain).then((landuse) => {
-        if (landuse) scene.add(landuse.group)
-      })
+      this.pendingLoads++
+      void LandUse.load(landuseUrl, terrain)
+        .then((landuse) => {
+          if (landuse) scene.add(landuse.group)
+        })
+        .finally(() => this.pendingLoads--)
     }
-    void Water.load(waterUrl).then((water) => {
-      if (!water) return
-      this.water = water
-      scene.add(water.mesh)
-    })
+    this.pendingLoads++
+    void Water.load(waterUrl)
+      .then((water) => {
+        if (!water) return
+        this.water = water
+        scene.add(water.mesh)
+      })
+      .finally(() => this.pendingLoads--)
 
     // 車の塗装に映り込む環境マップ（夜の街・昼の空）
     this.envNight = this.makeEnvMap(false, envSize)
@@ -271,6 +278,11 @@ export class Environment {
    * 影を出すかと、その範囲・解像度（画質プリセットの shadowRadius / shadowMapSize）。
    * 範囲を広げるほど1テクセルが粗くなるので、にじみ防止のオフセットも合わせる。
    */
+  /** 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数 */
+  get pendingWork(): number {
+    return this.pendingLoads
+  }
+
   setShadows(on: boolean, mapSize: number, radius = this.shadowRadius): void {
     this.light.castShadow = on
     this.shadowRadius = radius

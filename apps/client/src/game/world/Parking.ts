@@ -73,10 +73,17 @@ interface ParkingTile {
 export class Parking {
   readonly group = new THREE.Group()
   private tiles: ParkingTile[] = []
+  private pendingWorkCount = 0
+
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
 
   update(x: number, z: number, radius: number): void {
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
+    this.pendingWorkCount = 0
     const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
@@ -92,6 +99,8 @@ export class Parking {
             if (!chunk.mesh && budget > 0) {
               this.buildNameChunk(t, chunk)
               budget--
+            } else if (!chunk.mesh) {
+              this.pendingWorkCount++
             }
           }
         }

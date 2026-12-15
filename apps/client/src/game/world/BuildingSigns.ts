@@ -62,6 +62,7 @@ interface Tile {
 export class BuildingSigns {
   readonly group = new THREE.Group()
   private tiles: Tile[] = []
+  private pendingWorkCount = 0
   private terrain: Terrain | null
 
   private constructor(signs: SignData[], terrain: Terrain | null) {
@@ -92,9 +93,15 @@ export class BuildingSigns {
    * アトラス生成は1回の呼び出しで最大4枚まで（読み込み直後の固まりを避ける。
    * Game.ts から0.5秒ごとに呼ばれるので、数秒で近くの分がそろう）。
    */
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 4
+    this.pendingWorkCount = 0
     // 近い順に作る
     const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
@@ -106,6 +113,8 @@ export class BuildingSigns {
           if (!chunk.mesh && budget > 0) {
             this.buildChunk(t, chunk)
             budget--
+          } else if (!chunk.mesh) {
+            this.pendingWorkCount++
           }
         }
       } else {

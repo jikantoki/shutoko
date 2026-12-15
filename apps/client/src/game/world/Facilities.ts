@@ -109,6 +109,7 @@ export class Facilities {
   readonly group = new THREE.Group()
   private tiles: Tile[] = []
   private litBucket = -1
+  private pendingWorkCount = 0
   private boardGeo = new THREE.BoxGeometry(3.6, 0.9, 0.1)
   private postGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 8)
   private postMat = new THREE.MeshStandardMaterial({ color: 0x6a6f76, roughness: 0.6, metalness: 0.5 })
@@ -170,6 +171,11 @@ export class Facilities {
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
     const bucket = realWeekday() * 288 + Math.floor((((hour % 24) + 24) % 24) * 12)
     this.litBucket = bucket
@@ -177,6 +183,7 @@ export class Facilities {
     // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
     // テクスチャ生成のスパイクを防ぐ（近い順に作るので見た目の遅れは小さい）
     let budget = 6
+    this.pendingWorkCount = 0
     const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
@@ -185,6 +192,8 @@ export class Facilities {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+        } else if (!t.built) {
+          this.pendingWorkCount++
         }
         if (t.built && t.litBucket !== bucket) this.applyLit(t, bucket)
         if (t.built && t.group.visible) {

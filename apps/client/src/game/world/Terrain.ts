@@ -40,6 +40,7 @@ export class Terrain {
   /** タイルの定義（中心とグリッド範囲）。メッシュは近づいた分だけ作る */
   private tileDefs: { cx: number; cz: number; ix0: number; iz0: number; ix1: number; iz1: number }[] = []
   private built = new Map<number, THREE.Mesh>()
+  private pendingWorkCount = 0
   private material: THREE.MeshStandardMaterial | null = null
   /** 地面の標高（m） */
   private ground: Float32Array
@@ -155,6 +156,11 @@ export class Terrain {
    * 都区内全域では約165MBの頂点データ）ため、iPhone のタブメモリ上限に
    * 触れる主因の一つだった。標高グリッド自体（sample 用）は保持する。
    */
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71
     // 破棄にはヒステリシスを持たせ、境界で作り直しを繰り返さない
@@ -178,10 +184,13 @@ export class Terrain {
       }
     }
     want.sort((a, b) => a.d - b.d)
+    let builtNow = 0
     for (const { i } of want) {
       if (budget-- <= 0) break
       this.buildTile(i)
+      builtNow++
     }
+    this.pendingWorkCount = want.length - builtNow
   }
 
   /** タイル定義と共有マテリアルだけ用意する（メッシュは update で作る） */

@@ -55,6 +55,7 @@ import {
   type LoadingStage,
 } from './loadingProgress.ts'
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
+import { FinalLoadingTracker } from './finalLoading.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
@@ -512,7 +513,11 @@ export class Game {
   private resizeCount = 0
   private lastLongFrameLogAt = 0
   /** 初回表示に必須でない読み込み（店・施設・看板等）。表示開始後に1つずつ実行する */
-  private deferredTasks: (() => Promise<void>)[] = []
+  private deferredTasks: { label: string; run: () => Promise<void> }[] = []
+  /** プレイ画面が出たあとの最終処理（遅延読み込み＋周囲タイル生成）の完了判定 */
+  private finalLoading: FinalLoadingTracker | null = null
+  private deferredTotal = 0
+  private deferredDone = 0
 
   constructor(private container: HTMLElement) {
     // 性能調査用: localStorage の shutoko.debug が '1' のときだけ、開発者ツールから
@@ -570,6 +575,9 @@ export class Game {
   async start(): Promise<void> {
     hud.loadingProgress = 0
     hud.loadingDetail = ''
+    hud.finalLoading = false
+    hud.finalLoadingProgress = 0
+    hud.finalLoadingDetail = ''
     // 前回の読み込みが途中で終わっていたら（メモリ不足でタブが落ちた等）、
     // 今回は省メモリで起動する。iPhone はタブのメモリ上限が厳しいため
     // 最初から省メモリにする（97%「仕上げ中」で落ちる報告への対策。
@@ -703,11 +711,11 @@ export class Game {
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
     // 読み込み97%付近のメモリピークの一因になっていた
     this.deferredTasks = [
-      async () => {
+      { label: '住所データを読み込み中…', run: async () => {
         // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB）
-        preloadAddress(`${DATA}/extras/address.json`)
-      },
-      async () => {
+        await preloadAddress(`${DATA}/extras/address.json`)
+      } },
+      { label: '店の看板を読み込み中…', run: async () => {
         const shops = await Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain)
         if (shops && !this.disposed) {
           this.shops = shops
@@ -725,32 +733,32 @@ export class Game {
             bustle.h * bustle.cell,
           )
         }
-      },
-      async () => {
+      } },
+      { label: '駐車場を読み込み中…', run: async () => {
         // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
         const parking = await Parking.load(`${DATA}/parking/parking.json`, this.net, this.terrain)
         if (parking && !this.disposed) {
           this.parking = parking
           this.scene.add(parking.group)
         }
-      },
-      async () => {
+      } },
+      { label: '施設の看板を読み込み中…', run: async () => {
         // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
         const facilities = await Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain)
         if (facilities && !this.disposed) {
           this.facilities = facilities
           this.scene.add(facilities.group)
         }
-      },
-      async () => {
+      } },
+      { label: 'ガソリンスタンド等を読み込み中…', run: async () => {
         // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
         const auto = await Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false)
         if (auto && !this.disposed) {
           this.autoFacilities = auto
           this.scene.add(auto.group)
         }
-      },
-      async () => {
+      } },
+      { label: 'バス停・小物を読み込み中…', run: async () => {
         // バス停のポール＋名前入り看板。小物 POI のバス停（名前なしの緑の箱）と
         // 二重にならないよう、こちらが読めたら PoiProps 側のバス停 k=19 は出さない
         const bus = await BusStops.load(
@@ -767,31 +775,31 @@ export class Game {
           this.poiProps = poi
           this.scene.add(poi.group)
         }
-      },
-      async () => {
+      } },
+      { label: '大型施設の外装を読み込み中…', run: async () => {
         // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
         const large = await LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain)
         if (large && !this.disposed) {
           this.largeFacilities = large
           this.scene.add(large.group)
         }
-      },
-      async () => {
+      } },
+      { label: '建物名の看板を読み込み中…', run: async () => {
         // 名前付き建物の看板
         const signs = await BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain)
         if (signs && !this.disposed) {
           this.buildingSigns = signs
           this.scene.add(signs.group)
         }
-      },
-      async () => {
+      } },
+      { label: '屋上の広告塔を読み込み中…', run: async () => {
         // 繁華街のビルの屋上の広告塔（データがなければ何も出ない）
         const boards = await RooftopBillboards.load(`${DATA}/buildings/billboards.json`, this.terrain)
         if (boards && !this.disposed) {
           this.rooftopBillboards = boards
           this.scene.add(boards.group)
         }
-      },
+      } },
     ]
     this.setLoading('environment', 1)
     this.setLoading('roads', 0, '道路を組み立て中…')
@@ -988,6 +996,14 @@ export class Game {
     await this.yieldToPaint()
     hud.loading = ''
     hud.loadingDetail = ''
+    // プレイ画面は出たが、遅延読み込みと周囲タイルの生成がまだ続いて重い。
+    // 完璧に終わる（残作業0＋重いフレームが1.5秒出ない）まで最終処理ダイアログを出す
+    this.deferredTotal = this.deferredTasks.length
+    this.deferredDone = 0
+    this.finalLoading = new FinalLoadingTracker(performance.now())
+    hud.finalLoading = true
+    hud.finalLoadingProgress = 0
+    hud.finalLoadingDetail = '周りの街並みを仕上げています…'
     if (this.loadingStage) {
       console.info(`[読み込み] ${this.loadingStage}: ${Math.round(performance.now() - this.loadingStageAt)}ms`)
       this.loadingStage = null
@@ -1043,18 +1059,68 @@ export class Game {
     await new Promise((r) => setTimeout(r, 1500))
     for (const task of this.deferredTasks) {
       if (this.disposed) return
+      hud.finalLoadingDetail = task.label
       try {
-        await task()
+        await task.run()
       } catch (e) {
         console.warn('[読み込み] 遅延読み込みに失敗しました（表示なしで続けます）', e)
       }
+      this.deferredDone++
       // 次の取得・解析の前に描画とGCの機会を挟む
       await this.yieldToPaint()
       await new Promise((r) => setTimeout(r, 120))
     }
     this.deferredTasks = []
+    hud.finalLoadingDetail = '周りの街並みを仕上げています…'
     // ジオメトリ化が済んだ解析済みJSONは持ち続けない
     releaseJsonCache()
+  }
+
+  /**
+   * 最終処理の残作業件数。遅延読み込みの未完了分と、周囲タイルの
+   * 未生成・未取得分（道路・地形・建物・小物・店・施設・看板等）の合計。
+   * 移動に伴う通常のストリーミングは、開始地点まわりが落ち着いた時点で
+   * ダイアログを消すため、ここでは初期分の完了判定にだけ使う。
+   */
+  private finalLoadingWorkRemaining(): number {
+    let work = Math.max(0, this.deferredTotal - this.deferredDone)
+    work += this.roads.pendingWork
+    work += this.terrain?.pendingWork ?? 0
+    work += this.buildings.pendingWork
+    work += this.props.pendingWork
+    work += this.env.pendingWork
+    work += this.railway.pendingWork
+    work += this.shops?.pendingWork ?? 0
+    work += this.parking?.pendingWork ?? 0
+    work += this.facilities?.pendingWork ?? 0
+    work += this.autoFacilities?.pendingWork ?? 0
+    work += this.poiProps?.pendingWork ?? 0
+    work += this.busStops?.pendingWork ?? 0
+    work += this.buildingSigns?.pendingWork ?? 0
+    work += this.rooftopBillboards?.pendingWork ?? 0
+    return work
+  }
+
+  /** 最終処理ダイアログの進捗と完了を毎フレーム判定する */
+  private updateFinalLoading(nowMs: number, frameMs: number): void {
+    const tracker = this.finalLoading
+    if (!tracker) return
+    const work = this.finalLoadingWorkRemaining()
+    const done = tracker.update(nowMs, frameMs, work)
+    const deferredRatio = this.deferredTotal > 0 ? this.deferredDone / this.deferredTotal : 1
+    // 遅延読み込みが主（85%）、残作業0で95%、安定確認1.5秒で100%
+    const progress = deferredRatio * 0.85 + (work === 0 ? 0.1 + tracker.stableRatio(nowMs) * 0.05 : 0)
+    hud.finalLoadingProgress = Math.max(hud.finalLoadingProgress, Math.min(1, progress))
+    if (!done) return
+    this.finalLoading = null
+    hud.finalLoading = false
+    hud.finalLoadingProgress = 1
+    hud.finalLoadingDetail = ''
+    console.info(
+      tracker.timedOut
+        ? `[読み込み] 最終処理は60秒で打ち切りました（残作業${work}件。読み込み自体は裏で続けます）`
+        : '[読み込み] 最終処理が完了しました',
+    )
   }
 
   /**
@@ -3745,6 +3811,7 @@ export class Game {
     this.perf.cpu += (renderStart - frameStart - this.perf.cpu) * k
     this.perf.render += (nowMs - renderStart - this.perf.render) * k
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
+    this.updateFinalLoading(nowMs, rawDt * 1000)
     // 黒いチラ付きの切り分け用：長いフレーム（タイル生成・シェーダーコンパイル・
     // テクスチャ転送・解像度変更の再確保等）があったら、間隔を空けて理由の候補を出す
     if (rawDt * 1000 > 120 && this.renderedFrames > 10 && nowMs - this.lastLongFrameLogAt > 5000) {
@@ -3995,6 +4062,9 @@ export class Game {
     benchmark.running = false
     benchmark.finished = false
     hud.mapOpen = false
+    hud.finalLoading = false
+    hud.finalLoadingDetail = ''
+    this.finalLoading = null
     hud.autopilot = ''
     hud.navArrow = ''
     hud.navText = ''

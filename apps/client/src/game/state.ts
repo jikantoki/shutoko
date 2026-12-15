@@ -87,6 +87,12 @@ export const hud = reactive({
   loadingProgress: 0,
   /** 読み込み中の補足（省メモリで起動している理由・失敗理由など）。空なら出さない */
   loadingDetail: '',
+  /** プレイ画面が出たあとの最終処理（遅延読み込み・周囲タイル生成）中か */
+  finalLoading: false,
+  /** 最終処理の進捗（0〜1）。遅延読み込みの完了割合が主で、最後は安定確認で進む */
+  finalLoadingProgress: 0,
+  /** 最終処理中の作業名（例: 店・施設の看板を読み込み中…） */
+  finalLoadingDetail: '',
   speedKmh: 0,
   gear: 'D',
   /** エンジンの回転数（rpm） */

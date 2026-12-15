@@ -75,6 +75,7 @@ function bandColor(operator: string): string {
 export class BusStops {
   readonly group = new THREE.Group()
   private tiles: Tile[] = []
+  private pendingWorkCount = 0
   private poleGeo = new THREE.CylinderGeometry(0.035, 0.035, 2.7, 8).translate(0, 1.35, 0)
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a929c, roughness: 0.5, metalness: 0.6 })
   private roofGeo = new THREE.BoxGeometry(3.2, 0.08, 1.4)
@@ -100,9 +101,15 @@ export class BusStops {
     }
   }
 
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 6
+    this.pendingWorkCount = 0
     const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
@@ -111,6 +118,8 @@ export class BusStops {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+        } else if (!t.built) {
+          this.pendingWorkCount++
         }
       } else {
         showTile(this.group, t.group, false)

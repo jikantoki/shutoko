@@ -61,6 +61,7 @@ export class Buildings {
   private loaded = new Map<string, LoadedTile>()
   /** 形状づくりを待っているタイル（いつ頼んだか） */
   private pending = new Map<string, number>()
+  private pendingWorkCount = 0
   private worker: Worker | null = null
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
   private propGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
@@ -201,6 +202,7 @@ export class Buildings {
     }
     // 近い順に読み込む
     const order = [...want.entries()].sort((a, b) => a[1] - b[1])
+    this.pendingWorkCount = order.filter(([id]) => !this.loaded.has(id)).length
     for (const [id] of order) {
       if (this.loaded.has(id) || this.pending.has(id)) continue
       if (this.pending.size >= 3) break
@@ -242,6 +244,11 @@ export class Buildings {
 
   get loadedCount(): number {
     return this.loaded.size
+  }
+
+  /** 最終処理ダイアログ用: 直近の update で欲しかったのにまだ表示できていない層の数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
   }
 
   private async load(key: string): Promise<void> {

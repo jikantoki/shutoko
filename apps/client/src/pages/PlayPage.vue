@@ -46,6 +46,9 @@ onMounted(async () => {
   startScreenWakeLock()
   hud.loading = '準備中…'
   hud.loadingProgress = 0
+  hud.finalLoading = false
+  hud.finalLoadingProgress = 0
+  hud.finalLoadingDetail = ''
   // 進捗・作業名が45秒変わらなければ、止まっている理由と
   // 省メモリ（低画質）で読み直す手段を出す（真っ黒・無反応で止めない）
   let lastProgressKey = ''
@@ -132,6 +135,23 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
         </button>
       </div>
     </div>
+    <!-- プレイ画面が出たあとの最終処理（遅延読み込み・周囲タイル生成）中だけ出す。
+         操作は塞がない（pointer-events: none）ので、重い間も画面と運転はそのまま見える -->
+    <div v-if="hud.finalLoading && !hud.loading" class="final-loading" role="status" aria-live="polite">
+      <div class="final-loading-title">ローディング最終処理中</div>
+      <div class="final-loading-detail">{{ hud.finalLoadingDetail }}</div>
+      <div
+        class="loading-bar final-loading-bar"
+        role="progressbar"
+        aria-label="ローディング最終処理の進捗"
+        :aria-valuenow="Math.round(hud.finalLoadingProgress * 100)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div class="loading-fill" :style="{ width: `${Math.round(hud.finalLoadingProgress * 100)}%` }" />
+      </div>
+      <div class="final-loading-percent">{{ Math.round(hud.finalLoadingProgress * 100) }}%</div>
+    </div>
     <!-- ショートカットキー一覧は配達・タクシーの依頼やイベントの表示より優先度が低いので、HUD より先に置いて下のレイヤーにする -->
     <ShortcutKeys />
     <HudPanel />
@@ -209,6 +229,44 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   color: rgba(232, 236, 244, 0.75);
   font-variant-numeric: tabular-nums;
 }
+.final-loading {
+  position: absolute;
+  left: 50%;
+  top: max(64px, calc(env(safe-area-inset-top) + 56px));
+  transform: translateX(-50%);
+  width: min(360px, calc(100vw - 32px));
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 14px;
+  background: rgba(5, 8, 18, 0.78);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  color: #e8ecf4;
+  text-align: center;
+  pointer-events: none;
+  z-index: 9;
+}
+.final-loading-title {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.final-loading-detail {
+  min-height: 1.4em;
+  font-size: 13px;
+  line-height: 1.4;
+  color: rgba(232, 236, 244, 0.78);
+}
+.final-loading-bar {
+  height: 8px;
+}
+.final-loading-percent {
+  font-size: 13px;
+  color: rgba(232, 236, 244, 0.75);
+  font-variant-numeric: tabular-nums;
+}
 .buttons {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
@@ -233,5 +291,13 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   }
   .buttons .btn { font-size: 13px; padding: 7px 11px; }
   .credit { display: none; }
+  .final-loading {
+    top: max(48px, calc(env(safe-area-inset-top) + 42px));
+    width: min(320px, calc(100vw - 24px));
+    gap: 5px;
+    padding: 10px 14px 8px;
+  }
+  .final-loading-title { font-size: 15px; }
+  .final-loading-detail { font-size: 12px; }
 }
 </style>

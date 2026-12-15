@@ -155,13 +155,15 @@ let indexReady: AddressIndex | null = null
  * 住所データを読み始める（アイドル時の先読み用）。
  * 初回イベント通知と配達／タクシー依頼に間に合うよう、ゲーム開始後のアイドル時に呼ぶ。
  */
-export function preloadAddress(url: string): void {
-  if (indexPromise) return
-  indexPromise = loadJsonCached<AddressData>(url).then((data) => {
-    const rows = normalize(data)
-    indexReady = rows.length ? new AddressIndex(rows) : null
-    return indexReady
-  })
+export function preloadAddress(url: string): Promise<void> {
+  if (!indexPromise) {
+    indexPromise = loadJsonCached<AddressData>(url).then((data) => {
+      const rows = normalize(data)
+      indexReady = rows.length ? new AddressIndex(rows) : null
+      return indexReady
+    })
+  }
+  return indexPromise.then(() => undefined)
 }
 
 /** 読み込み済みなら即座に引く（未読み込み・データなしは null） */

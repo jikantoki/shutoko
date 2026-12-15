@@ -46,6 +46,7 @@ interface Tile {
 export class RooftopBillboards {
   readonly group = new THREE.Group()
   private tiles: Tile[] = []
+  private pendingWorkCount = 0
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private steelMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.45 })
   private lampMat = new THREE.MeshStandardMaterial({
@@ -116,9 +117,15 @@ export class RooftopBillboards {
    * 近くのタイルだけ形を作って表示し、遠ざかったタイルは捨てる。
    * 形づくりは1回の呼び出しで最大2タイルまで（Game.ts から0.5秒ごとに呼ばれる）。
    */
+/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  get pendingWork(): number {
+    return this.pendingWorkCount
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 600), VIEW_DIST)
     let budget = 2
+    this.pendingWorkCount = 0
     const sorted = sortByDistance(this.tiles, x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
@@ -126,6 +133,8 @@ export class RooftopBillboards {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+        } else if (!t.built) {
+          this.pendingWorkCount++
         }
         // 作るのは全方向、描画だけ前方に絞る（振り向きで作り直さない）
         showTile(this.group, t.group, t.built && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 300))
