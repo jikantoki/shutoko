@@ -1445,17 +1445,28 @@ export class Game {
   /** 集荷・配達地点の候補（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
   private deliveryCandidateEdges(): Edge[] {
     if (!this.deliveryCandidates) {
-      this.deliveryCandidates = this.net.edges.filter(
-        (e) =>
-          e.sim &&
-          e.kind !== 'motorway' &&
-          e.kind !== 'service' &&
-          !e.link &&
-          !e.tunnel &&
-          e.length >= 60,
-      )
+      this.deliveryCandidates = this.net.edges.filter((e) => this.isDeliveryCandidate(e))
     }
     return this.deliveryCandidates
+  }
+
+  private isDeliveryCandidate(e: Edge): boolean {
+    return e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60
+  }
+
+  /**
+   * 候補一覧を分割して作る（初回だけ。全エッジ約46万本の走査を一度にやると
+   * 数十ms止まるため、依頼生成の分割実行の中で少しずつ進める）
+   */
+  private *ensureDeliveryCandidatesSteps(): Generator<void, void, void> {
+    if (this.deliveryCandidates) return
+    const cands: Edge[] = []
+    const edges = this.net.edges
+    for (let i = 0; i < edges.length; i++) {
+      if (this.isDeliveryCandidate(edges[i])) cands.push(edges[i])
+      if (i % 20000 === 19999) yield
+    }
+    this.deliveryCandidates = cands
   }
 
   private randomDeliveryPoint(nearX: number, nearZ: number, minDist: number, maxDist: number): DeliveryPoint | null {
@@ -1518,6 +1529,7 @@ export class Game {
     void
   > {
     if (!this.autopilot) return null
+    yield* this.ensureDeliveryCandidatesSteps()
     const p = this.player.position
     for (let i = 0; i < 24; i++) {
       const pickup = this.randomDeliveryPoint(p.x, p.z, 400, 3000)
@@ -1693,10 +1705,15 @@ export class Game {
   /**
    * 分割実行中の経路探索を、1フレームあたりの時間予算内で進める。
    * 終わったら結果を返し、途中なら null（次フレームに続ける）。
-   * 予算は描画を圧迫しない範囲で、依頼表示までの遅れも短くする値。
+   * 予算は描画を圧迫しない範囲に抑える（依頼生成は裏側の処理なので
+   * 2.5ms、受注はクリックへの応答なので少し多めの4ms）。
+   * 以前は6msで、生成中（数十〜百フレーム）の間ずっとフレーム時間が
+   * 伸びて依頼画面が出る頃にフレーム落ちとして見えていた。
    */
-  private advanceGen<T>(gen: Generator<void, T, void>): { done: true; value: T } | { done: false } {
-    const budgetMs = 6
+  private advanceGen<T>(
+    gen: Generator<void, T, void>,
+    budgetMs = 2.5,
+  ): { done: true; value: T } | { done: false } {
     const started = performance.now()
     for (;;) {
       const r = gen.next()
@@ -1715,7 +1732,7 @@ export class Game {
     }
     // 受注時の経路探索（分割実行）を進める
     if (this.pendingAcceptGen) {
-      const r = this.advanceGen(this.pendingAcceptGen)
+      const r = this.advanceGen(this.pendingAcceptGen, 4)
       if (r.done) this.pendingAcceptGen = null
     }
     // 依頼生成（経路探索）の分割実行を進める。生成中に出せない状態になったら中止する
@@ -1769,7 +1786,9 @@ export class Game {
       }
     }
     // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない。
-    // 生成は経路探索を含むため分割実行し、終わったフレームで提示する）
+    // 生成は経路探索を含むため分割実行し、終わったフレームで提示する。
+    // 1フレームの予算を小さくした分だけ生成に数秒かかることがあるため、
+    // 予定時刻の少し前から生成を始めて表示が遅れないようにする）
     if (
       settings.deliveryEnabled &&
       !delivery.offer &&
@@ -1778,7 +1797,7 @@ export class Game {
       !this.jobBusy &&
       !this.bench &&
       !this.spectate &&
-      this.time >= this.nextDeliveryOfferAt
+      this.time >= this.nextDeliveryOfferAt - 3
     ) {
       this.pendingOfferGen = this.makeDeliveryOfferSteps()
     }

@@ -352,10 +352,16 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
   // to の 20m 先までの向き
   const k = Math.min(to.segmentAt(Math.min(20, to.length)) + 1, to.pointCount - 1)
   const tx = to.xs[k] - to.xs[0], tz = to.zs[k] - to.zs[0]
-  const a = Math.atan2(fx * tz - fz * tx, fx * tx + fz * tz) // 右回りがプラス（z が南向きのため）
-  if (Math.abs(a) < 0.6) return 'S'
-  if (Math.abs(a) > 2.6) return 'U'
-  return a < 0 ? 'L' : 'R'
+  // 角度そのものは要らないので atan2 を使わず cos で判定する
+  // （経路探索で隣接エッジごとに呼ばれるため。|角度| < 0.6 ⇔ cos > cos(0.6)、
+  // |角度| > 2.6 ⇔ cos < cos(2.6)。左右は外積の符号で決まる）
+  const fl = Math.sqrt(fx * fx + fz * fz)
+  const tl = Math.sqrt(tx * tx + tz * tz)
+  if (fl === 0 || tl === 0) return 'S'
+  const cos = (fx * tx + fz * tz) / (fl * tl)
+  if (cos > 0.8253356149096782) return 'S' // cos(0.6)
+  if (cos < -0.8568887533685471) return 'U' // cos(2.6)
+  return fx * tz - fz * tx < 0 ? 'L' : 'R'
 }
 
 /** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青。内訳は青26・黄4（東京都の基本）・赤34で、

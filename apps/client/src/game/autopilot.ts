@@ -138,12 +138,15 @@ function cruiseSpeed(e: Edge): number {
   return Math.max(2.5, (e.limit + over) / 3.6)
 }
 
-/** 経路探索のコスト（秒）。細い道は遠回り扱いにして幹線を優先する */
-function travelCost(e: Edge, from: number, to: number): number {
-  const len = Math.max(0, to - from)
+/**
+ * 経路探索のコスト（秒/m）。細い道は遠回り扱いにして幹線を優先する。
+ * エッジごとに決まる値なので、探索側でキャッシュして使い回す
+ * （展開のたびに kind の文字列比較を繰り返さないため）
+ */
+function travelCostPerM(e: Edge): number {
   const factor =
     e.kind === 'service' ? 2.5 : e.kind === 'residential' ? 1.6 : e.kind === 'tertiary' ? 1.15 : 1
-  return (len / Math.max(3, e.limit / 3.6)) * factor
+  return factor / Math.max(3, e.limit / 3.6)
 }
 
 /** 自車の近くにいる他車両（経路の今のレッグへの投影で求めた位置） */
@@ -223,13 +226,20 @@ export class Autopilot {
   private crossAdj = new Map<number, number[]>()
   /**
    * 経路探索の作業配列（全エッジ分）。探索のたびに確保・初期化すると
-   * 全域化後の約83万エッジで約10MBの確保になるため使い回し、
-   * 触ったエッジだけ元に戻す。分割実行（planSteps）中に別の探索が
-   * 割り込んだ場合は、そちらは自前の配列を確保して競合を避ける。
+   * 全域化後の約83万エッジで約10MBの確保になるため使い回す。
+   * 有効範囲は世代印（planStamp）で管理する: 値が世代番号なら到達済み、
+   * -世代番号なら展開済みで、dist/prev は印が合うときだけ読む。
+   * これで探索前後の初期化・復元（触ったエッジ数に比例する一括処理と
+   * その記録用配列の確保）がなくなり、分割実行の1回分が長くならない。
+   * 分割実行（planSteps）中に別の探索が割り込んだ場合は、そちらは
+   * 自前の配列を確保して競合を避ける。
    */
   private planDist: Float64Array | null = null
   private planPrev: Int32Array | null = null
-  private planClosed: Uint8Array | null = null
+  private planStamp: Int32Array | null = null
+  private planGen = 0
+  /** エッジごとの走行費用（秒/m、travelCostPerM のキャッシュ。0 = 未計算） */
+  private planCostPerM: Float32Array | null = null
   private planBusy = false
   private sample: Sample = createSample()
 
@@ -281,8 +291,9 @@ export class Autopilot {
    * 全域化後は配達先が遠いと探索だけで0.5〜2秒かかることがあり、
    * そのまま実行すると画面が固まる。呼び出し側が1フレームあたりの
    * 時間予算を決めて next() を進めれば、固まらずに同じ経路が得られる。
-   * 途中でやめる場合は return() を呼ぶこと（作業配列を元に戻すため。
-   * 呼ばなくても、次回以降の探索が自前配列に切り替わるだけで壊れない）。
+   * 途中でやめる場合は return() を呼ぶこと（作業配列の使用中フラグを
+   * 下ろすため。呼ばなくても、次回以降の探索が自前配列に切り替わる
+   * だけで壊れない）。
    */
   *planSteps(
     start: { edge: Edge; s: number },
@@ -311,69 +322,78 @@ export class Autopilot {
 
     const n = this.net.allEdges.length
     // 作業配列は使い回す（分割実行中に割り込んだ探索だけ自前で確保する）。
-    // 使い回す場合は触ったエッジを記録し、終わりに元へ戻す
+    // 世代印で有効範囲を管理するので、初期化・復元の一括処理はない
     const shared = !this.planBusy
     if (shared) {
       this.planBusy = true
       if (!this.planDist || this.planDist.length !== n) {
-        this.planDist = new Float64Array(n).fill(Infinity)
-        this.planPrev = new Int32Array(n).fill(-1)
-        this.planClosed = new Uint8Array(n)
+        this.planDist = new Float64Array(n)
+        this.planPrev = new Int32Array(n)
+        this.planStamp = new Int32Array(n)
+        this.planCostPerM = new Float32Array(n)
+        this.planGen = 0
+      }
+      if (++this.planGen >= 0x7fffffff) {
+        this.planStamp!.fill(0)
+        this.planGen = 1
       }
     }
-    const dist = shared ? this.planDist! : new Float64Array(n).fill(Infinity)
-    const prev = shared ? this.planPrev! : new Int32Array(n).fill(-1)
-    const closed = shared ? this.planClosed! : new Uint8Array(n)
-    const touched: number[] = []
-    const touch = (id: number) => {
-      if (shared && dist[id] === Infinity) touched.push(id)
+    const dist = shared ? this.planDist! : new Float64Array(n)
+    const prev = shared ? this.planPrev! : new Int32Array(n)
+    const stamp = shared ? this.planStamp! : new Int32Array(n)
+    const gen = shared ? this.planGen : 1
+    // 走行費用（秒/m）のキャッシュは探索間で共有してよい（同じ値しか入らない）
+    if (!this.planCostPerM || this.planCostPerM.length !== n) this.planCostPerM = new Float32Array(n)
+    const costPerMCache = this.planCostPerM
+    const costPerM = (e: Edge): number => {
+      let v = costPerMCache[e.id]
+      if (v === 0) {
+        v = travelCostPerM(e)
+        costPerMCache[e.id] = v
+      }
+      return v
     }
-    // 二分ヒープ（f 値とエッジ番号）
-    const heapF: number[] = []
-    const heapE: number[] = []
+    // 二分ヒープ（f 値とエッジ番号）。型付き配列で持ち、入れ替えで
+    // 一時配列を作らない（通常の配列＋分割代入だと探索中に大量の
+    // 割り当てが発生し、GCで数十ms止まることがあった）
+    let heapF = new Float64Array(1024)
+    let heapE = new Int32Array(1024)
+    let heapN = 0
     const push = (f: number, e: number) => {
-      heapF.push(f)
-      heapE.push(e)
-      let i = heapF.length - 1
+      if (heapN === heapF.length) {
+        const nf = new Float64Array(heapF.length * 2)
+        nf.set(heapF)
+        heapF = nf
+        const ne = new Int32Array(heapE.length * 2)
+        ne.set(heapE)
+        heapE = ne
+      }
+      let i = heapN++
+      heapF[i] = f
+      heapE[i] = e
       while (i > 0) {
         const p = (i - 1) >> 1
         if (heapF[p] <= heapF[i]) break
-        ;[heapF[p], heapF[i]] = [heapF[i], heapF[p]]
-        ;[heapE[p], heapE[i]] = [heapE[i], heapE[p]]
+        const tf = heapF[p]
+        heapF[p] = heapF[i]
+        heapF[i] = tf
+        const te = heapE[p]
+        heapE[p] = heapE[i]
+        heapE[i] = te
         i = p
       }
     }
-    const pop = (): [number, number] => {
-      const f = heapF[0]
-      const e = heapE[0]
-      const lf = heapF.pop()!
-      const le = heapE.pop()!
-      if (heapF.length > 0) {
-        heapF[0] = lf
-        heapE[0] = le
-        let i = 0
-        for (;;) {
-          const l = i * 2 + 1
-          const r = l + 1
-          let m = i
-          if (l < heapF.length && heapF[l] < heapF[m]) m = l
-          if (r < heapF.length && heapF[r] < heapF[m]) m = r
-          if (m === i) break
-          ;[heapF[m], heapF[i]] = [heapF[i], heapF[m]]
-          ;[heapE[m], heapE[i]] = [heapE[i], heapE[m]]
-          i = m
-        }
-      }
-      return [f, e]
-    }
     const heuristic = (e: Edge) => {
       const m = e.pointCount - 1
-      return Math.hypot(e.xs[m] - destPoint.x, e.zs[m] - destPoint.z) / 23
+      const dx = e.xs[m] - destPoint.x
+      const dz = e.zs[m] - destPoint.z
+      return Math.sqrt(dx * dx + dz * dz) / 23
     }
 
     try {
-    touch(startEdge.id)
+    stamp[startEdge.id] = gen
     dist[startEdge.id] = 0
+    prev[startEdge.id] = -1
     push(heuristic(startEdge), startEdge.id)
     let bestGoal = Infinity
     let goalEdge = -1
@@ -381,18 +401,41 @@ export class Autopilot {
     let expansions = 0
 
     let pops = 0
-    while (heapF.length > 0) {
-      const [f, eid] = pop()
+    while (heapN > 0) {
+      const f = heapF[0]
+      const eid = heapE[0]
+      heapN--
+      if (heapN > 0) {
+        heapF[0] = heapF[heapN]
+        heapE[0] = heapE[heapN]
+        let i = 0
+        for (;;) {
+          const l = i * 2 + 1
+          const r = l + 1
+          let m = i
+          if (l < heapN && heapF[l] < heapF[m]) m = l
+          if (r < heapN && heapF[r] < heapF[m]) m = r
+          if (m === i) break
+          const tf = heapF[m]
+          heapF[m] = heapF[i]
+          heapF[i] = tf
+          const te = heapE[m]
+          heapE[m] = heapE[i]
+          heapE[i] = te
+          i = m
+        }
+      }
       // 分割実行用に一定回数ごとに呼び出し側へ戻す（plan() はそのまま回し切る）。
       // 展開数ではなく pop 数で数える（閉じたエッジの再popが大量に続くと
-      // 展開数が増えず、1回の next() が長くなるため）
-      if (++pops % 512 === 0) yield
+      // 展開数が増えず、1回の next() が長くなるため）。間隔は小さくして
+      // 呼び出し側の時間予算を細かく守れるようにする
+      if (++pops % 128 === 0) yield
       if (f > bestGoal) break
       const e = this.net.allEdges[eid]
       const g = dist[eid]
-      const isReentry = loopRequired && eid === startEdge.id && reentered && closed[eid] === 1
-      if (closed[eid] && !isReentry) continue
-      closed[eid] = 1
+      const isReentry = loopRequired && eid === startEdge.id && reentered && stamp[eid] === -gen
+      if (stamp[eid] === -gen && !isReentry) continue
+      stamp[eid] = -gen
       if (++expansions > 600000) break
 
       // 目的地のエッジに着いたら、目的地の地点までの費用でゴール候補にする
@@ -400,7 +443,7 @@ export class Autopilot {
       if (destS !== undefined && !(loopRequired && eid === startEdge.id && !reentered)) {
         const entryS = eid === startEdge.id && !isReentry ? startS : 0
         if (destS >= entryS - 1) {
-          const total = g + travelCost(e, entryS, Math.max(entryS, destS))
+          const total = g + Math.max(0, Math.max(entryS, destS) - entryS) * costPerM(e)
           if (total < bestGoal) {
             bestGoal = total
             goalEdge = eid
@@ -410,11 +453,15 @@ export class Autopilot {
       if (isReentry) continue // 回って戻ってきた出発エッジからは先へ広げない
 
       const entryS = eid === startEdge.id ? startS : 0
-      const base = g + travelCost(e, entryS, e.length)
+      const base = g + Math.max(0, e.length - entryS) * costPerM(e)
       // 信号・一時停止のある交差点は少し遠回り扱い（待ち時間の見込み）
       const wait = e.signal >= 0 ? 5 : e.stopSign ? 3 : 0
-      const neighbors = this.crossAdj.has(eid) ? [...e.next, ...this.crossAdj.get(eid)!] : e.next
-      for (const cid of neighbors) {
+      // 一般道⇔首都高の接続（crossAdj）も含めて進める先を全部見る。
+      // 配列を結合して作ると展開ごとに割り当てが発生するので、そのまま2つ回す
+      const cross = this.crossAdj.get(eid)
+      const nextCount = e.next.length + (cross ? cross.length : 0)
+      for (let ni = 0; ni < nextCount; ni++) {
+        const cid = ni < e.next.length ? e.next[ni] : cross![ni - e.next.length]
         const c = this.net.allEdges[cid]
         if (!c.sim || c === e) continue
         if (e.banned(cid, hour)) continue // 指定方向外進行禁止・右左折禁止
@@ -430,8 +477,10 @@ export class Autopilot {
           push(ng + heuristic(c), cid)
           continue
         }
-        if (ng < dist[cid] - 1e-9) {
-          touch(cid)
+        const st = stamp[cid]
+        const cur = st === gen || st === -gen ? dist[cid] : Infinity
+        if (ng < cur - 1e-9) {
+          if (st !== -gen) stamp[cid] = gen
           dist[cid] = ng
           prev[cid] = eid
           push(ng + heuristic(c), cid)
@@ -462,11 +511,6 @@ export class Autopilot {
     return { ok: true, route: { legs: finalLegs, totalLength, destName: dest.name } }
     } finally {
       if (shared) {
-        for (const id of touched) {
-          dist[id] = Infinity
-          prev[id] = -1
-          closed[id] = 0
-        }
         this.planBusy = false
       }
     }
