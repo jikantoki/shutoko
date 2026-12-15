@@ -3645,8 +3645,9 @@ export class Game {
     if (weather === 'rain') this.weatherFx.setCount(this.quality.rainParticles)
     else if (this.rainBlend < 0.02) this.weatherFx.setCount(0)
 
-    // トンネルの明暗順応（今いる道路がトンネルかどうか）
-    const inTunnel = this.player.hit?.edge.tunnel === true
+    // トンネルの明暗順応（今いる道路がトンネルかどうか。出入口の天井のない掘割は外とみなす）
+    const on = this.player.hit
+    const inTunnel = on?.edge.tunnel === true && !this.roads?.layout.underpass.openAt(on.edge, on.s)
     this.tunnelBlend += ((inTunnel ? 1 : 0) - this.tunnelBlend) * (1 - Math.exp(-dt * (inTunnel ? 1.6 : 0.9)))
 
     // 時刻と明るさ（サーバーの時計は裏で進め続け、「昼にする」設定のときだけ見た目の時刻を12時に寄せる。

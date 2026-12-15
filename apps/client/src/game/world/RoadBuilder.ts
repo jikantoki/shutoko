@@ -19,6 +19,7 @@ import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type 
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
+import type { Beside } from './Underpass.ts'
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
@@ -48,11 +49,14 @@ const MEDIAN_OPENING = 9
 /** その区間の外側の壁: パネル壁の上端（壁の上から）と、金網フェンスの上端 */
 const OUTER_PANEL_TOP = 1.25
 const OUTER_FENCE_TOP = 3.0
-const TUNNEL_H = 5.5
-/** 他の道路に合わせて天井を下げるとき、これより低くなる所は天井を作らず開口にする */
-const TUNNEL_MIN_CEIL = 2.3
+/** 上下線のトンネルの間に壁がない所で、床と天井を隣へ広げる幅（m） */
+const TWIN_GAP = 0.8
+/** 掘割・擁壁の、地表から上に出る手すりの高さ（m） */
+const CUT_PARAPET = 0.8
 /** 点線の帯の幅と、点線のくり返しの長さ（m）。textures.ts の laneDashTexture と合わせる */
 const DASH_STRIP = 0.7
+/** 出入口のランプの路面を、つながる一般道の路面からどれだけ下に沈めるか（m） */
+const RAMP_SINK = 0.05
 /** 決定的な 0〜1 の乱数（遮音壁の区間・マンホールの有無など、毎回同じ配置にする） */
 function hash01(a: number, b: number, c: number): number {
   let h = Math.imul(a ^ 0x9e3779b9, 2654435761) ^ Math.imul(b + 0x85ebca6b, 1597334677) ^ Math.imul(c + 0xc2b2ae35, 3266489917)
@@ -400,7 +404,7 @@ export class RoadBuilder {
       polygonOffsetFactor: -6,
       polygonOffsetUnits: -6,
     })
-    this.layout = new RoadLayout(net)
+    this.layout = new RoadLayout(net, (x, z) => this.groundY(x, z))
     this.indexTiles()
   }
 
@@ -1119,9 +1123,49 @@ export class RoadBuilder {
     const J = junctionsOf(this.net)
     const e = trimEdge(edge, J.trimStart[edge.id], J.trimEnd[edge.id])
     if (!e) return
+    this.buildEdgeSurface(edge, e)
+    const under = this.layout.get(edge)
+    if (edge.tunnel && under) this.buildTunnelStructure(edge, under)
+    else if (under && this.layout.isApproach(edge)) this.buildRetainingWalls(edge, under)
+    // 広い歩道・植樹帯（道路と建物のすき間が広い所）と、隣の車道との間の島
+    for (const side of [-1, 1]) {
+      if (this.solidSide(edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1])
+      // 中央分離帯（縁石と植え込み。真ん中まで）
+      else if (medianProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1], true)
+    }
+  }
+
+  /**
+   * 歩道を立体で作る側か（路面の絵の歩道は描かない）。広い歩道・植樹帯がある側のほか、
+   * 標準の歩道の幅の中に隣の車道・掘割・ランプが入ってくる側（幅を場所ごとに変えるため）
+   */
+  private solidSide(e: Edge, side: number): boolean {
+    if (sideProfile(this.net, e, side)) return true
+    if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary' && e.kind !== 'tertiary') return false
+    const walk = sidewalkWidth(e)
+    if (walk <= 0 || isMedianSide(junctionsOf(this.net), e, side)) return false
+    const key = e.id * 2 + (side < 0 ? 0 : 1)
+    let v = this.solid.get(key)
+    if (v === undefined) {
+      const J = junctionsOf(this.net)
+      const s1 = e.length - J.trimEnd[e.id]
+      v = this.layout.isApproach(e)
+      const out: Beside = { d: 0, level: false }
+      for (let s = J.trimStart[e.id]; !v && s <= s1; s += 3) {
+        this.layout.underpass.beside(e, side, s, walk * 2, out)
+        v = out.d <= (out.level ? walk * 2 : walk + 0.35)
+      }
+      this.solid.set(key, v)
+    }
+    return v
+  }
+  private solid = new Map<number, boolean>()
+
+  private buildEdgeSurface(edge: Edge, trimmed: Edge): void {
+    const built = this.refine(edge, trimmed)
+    const { e, lay } = built
     const n = e.pointCount
     const hw = e.width / 2
-    const lay = this.layout.get(e)
     const { rx, rz, scale } = lay ?? edgeNormals(e)
     const motorway = e.kind === 'motorway'
     let start = 0
@@ -1131,13 +1175,72 @@ export class RoadBuilder {
       this.buildPiece(e, start, end, hw, rx, rz, scale, motorway, lay)
       start = end
     }
-    // 広い歩道・植樹帯（道路と建物のすき間が広い所）
-    for (const side of [-1, 1]) {
-      if (sideProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1])
-      // 中央分離帯（縁石と植え込み。真ん中まで）
-      else if (medianProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1], true)
-    }
   }
+
+  /**
+   * 形を細かく決める必要のある道路を、短い区切りに分け直す。
+   * - 首都高のランプで、一般道の車道に入っている所（出入口のつなぎ目）: 路面を一般道の路面の少し下に沈める。
+   *   一般道の路面と白線が上に描かれ、ランプは車道の端から先だけが見える。壁も車道の中には作らない
+   * - アンダーパスの出入口の坂: 地面を消す型を地形に沿わせるため
+   */
+  private refine(edge: Edge, trimmed: Edge): { e: Edge; lay: EdgeLayout | undefined } {
+    const lay = this.layout.get(edge)
+    const same = { e: trimmed, lay }
+    const ramp = edge.kind === 'motorway' && edge.link && !edge.tunnel
+    if (!lay || (!ramp && !this.layout.isApproach(edge))) return same
+    const s0 = trimmed.cum[0], s1 = trimmed.cum[trimmed.pointCount - 1]
+    /** 同じ高さの一般道の路面（なければ null） */
+    const road = (x: number, z: number, y: number, pad: number, dy: number): number | null => {
+      let best: number | null = null
+      this.layout.occupancy.each(x, z, pad, (f, _s, fy) => {
+        if (f.kind === 'motorway' || f.kind === 'service' || f.tunnel || Math.abs(fy - y) > dy) return
+        if (best === null || fy < best) best = fy
+      })
+      return best
+    }
+    if (ramp) {
+      let touches = false
+      for (let s = s0; s <= s1 && !touches; s += 4) {
+        const c = crossAt(edge, lay, s)
+        for (const lat of [c.clipL, 0, c.clipR]) if (road(c.x + c.rx * lat, c.z + c.rz * lat, c.y, 0.3, 0.6) !== null) touches = true
+      }
+      if (!touches) return same
+    }
+    // 元の頂点は残し、間を 2m（ランプ）・5m（坂）以下に分ける
+    const ss: number[] = []
+    for (let i = 0; i + 1 < trimmed.pointCount; i++) {
+      const a = trimmed.cum[i], b = trimmed.cum[i + 1]
+      const k = Math.max(1, Math.ceil((b - a) / (ramp ? 2 : 5)))
+      for (let j = 0; j < k; j++) ss.push(a + ((b - a) * j) / k)
+    }
+    ss.push(s1)
+    const cs = ss.map((s) => crossAt(edge, lay, s))
+    const e = Object.create(edge) as Edge
+    const col = (f: (c: Cross) => number) => Float32Array.from(cs, f)
+    Object.defineProperties(e, {
+      xs: { value: col((c) => c.x) }, ys: { value: col((c) => c.y) }, zs: { value: col((c) => c.z) },
+      cum: { value: Float32Array.from(ss) },
+    })
+    const out = {} as EdgeLayout
+    for (const k of Object.keys(lay) as (keyof EdgeLayout)[]) out[k] = Float32Array.from(ss, (s) => lerpAt(edge, lay[k], s))
+    if (ramp) {
+      const sinkL = new Float32Array(cs.length).fill(NaN), sinkR = sinkL.slice()
+      cs.forEach((c, i) => {
+        const yl = road(c.x + c.rx * c.clipL, c.z + c.rz * c.clipL, c.y, 0, 0.45)
+        const yr = road(c.x + c.rx * c.clipR, c.z + c.rz * c.clipR, c.y, 0, 0.45)
+        if (yl !== null) sinkL[i] = yl - RAMP_SINK
+        if (yr !== null) sinkR[i] = yr - RAMP_SINK
+        for (const [arr] of [[out.wallL], [out.wallR]]) {
+          const t = arr[i]
+          if (!Number.isNaN(t) && road(c.x + c.rx * t, c.z + c.rz * t, c.y, 0.3, 0.6) !== null) arr[i] = NaN
+        }
+      })
+      this.sinks.set(e, { l: sinkL, r: sinkR })
+    }
+    return { e, lay: out }
+  }
+  /** 一般道の路面の下に沈めるランプの、左右の端の高さ（NaN = 沈めない） */
+  private sinks = new WeakMap<Edge, { l: Float32Array; r: Float32Array }>()
 
   /**
    * 片側の広い歩道と植樹帯（Roadside.ts で幅を決める）。路面の絵の歩道の代わりに、立体で作る:
@@ -1152,15 +1255,39 @@ export class RoadBuilder {
     const hw = e.width / 2
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const w = { plant: 0, walk: 0 }
+    const near: Beside = { d: Infinity, level: false }
+    // 隣の車道・掘割・ランプまでのすき間に収める（Underpass.ts）。同じ高さの車道との間は半分ずつ受け持つ
+    const room = (s: number, max: number): number => {
+      this.layout.underpass.beside(e, side, s, max, near)
+      return near.level ? near.d / 2 : near.d - 0.35
+    }
+    const medianWidth = (s: number, full: boolean): number => {
+      const half = medianAt(this.net, e, side, s, full)
+      if (half <= 0) return 0
+      const r = room(s, 16)
+      return r === Infinity ? half : Math.min(8, r)
+    }
+    // 上から見て表になる向きで張る（左右で向きが逆になる。裏返しだと真っ黒に見える）
+    const face = (g: GeoBuffer, a0: number, b0: number, a1: number, b1: number) => {
+      if (side > 0) g.quad(a0, a1, b0, b1)
+      else g.quad(a0, b0, a1, b1)
+    }
     // 距離 s の断面の頂点をタイル tp に作る
     const section = (s: number, tp: TileParts) => {
       if (median) {
         // 分離帯: 縁石の内側を真ん中まで植え込みにする（歩道なし）。幅 0 の所（交差点の近く）は作らない
-        const half = medianAt(this.net, e, side, s)
+        const half = medianWidth(s, false)
         w.plant = half >= 0.3 ? half : 0
         w.walk = 0
       } else {
         sideAt(this.net, e, side, s, w)
+        const want = w.plant + w.walk
+        const r = room(s, want * 2)
+        if (r < want) {
+          w.plant = 0
+          w.walk = r
+        }
+        if (w.walk < 0.4) w.walk = w.plant = 0
       }
       this.net.sample(e, s, 0, smp)
       const yRoad = smp.y
@@ -1191,8 +1318,11 @@ export class RoadBuilder {
         : null
       const curb = tp.curb
       const pl = tp.planting
+      // 隣の車道との間の狭い島には点字ブロックを描かない（歩道の絵の、点字ブロックより外の部分を使う）
+      const v0 = w.walk < 1.6 || near.level ? 0.45 : 0.07
       return {
         plant: w.plant,
+        none: !median && w.walk <= 0,
         bike,
         v: [
           // 縁石の面（車道側）
@@ -1202,7 +1332,7 @@ export class RoadBuilder {
           pl.vertex(fx1, top + 0.02, fz1, 0, 1, 0, u, 0),
           pl.vertex(px1, top + 0.02, pz1, 0, 1, 0, u, Math.max(w.plant, 0.15) / 1.5),
           // 歩道の上面
-          curb.vertex(px1, top, pz1, 0, 1, 0, u, 0.07),
+          curb.vertex(px1, top, pz1, 0, 1, 0, u, v0),
           curb.vertex(ox, top, oz, 0, 1, 0, u, 1),
           // 外側の側面（地面まで）
           curb.vertex(ox, top, oz, rx, 0, rz, u, 0),
@@ -1229,27 +1359,27 @@ export class RoadBuilder {
       // 分離帯の切れ目（交差点の近く）は植え込みを作らず、分離帯の幅を舗装で埋める
       if (median && (cur.plant <= 0 || (prev && prev.plant <= 0))) {
         if (prev) {
-          const hA = medianAt(this.net, e, side, prevS, true), hB = medianAt(this.net, e, side, s, true)
+          const hA = medianWidth(prevS, true), hB = medianWidth(s, true)
           if (hA > 0.3 && hB > 0.3) {
             const pts = [[prevS, hw - 0.05], [prevS, hw + hA], [s, hw - 0.05], [s, hw + hB]].map(([ss, lat]) => {
               this.net.sample(e, ss, side * lat, smp)
               return tp!.junction.vertex(smp.x, smp.y + 0.021, smp.z, 0, 1, 0, 0, 0)
             })
-            tp.junction.quad(pts[0], pts[2], pts[1], pts[3])
+            face(tp.junction, pts[0], pts[2], pts[1], pts[3])
           }
         }
         prev = cur
         prevS = s
         continue
       }
-      if (prev) {
+      if (prev && !prev.none && !cur.none) {
         const a = prev.v, b = cur.v
         tp.curb.quad(a[0], b[0], a[1], b[1])
-        if (prev.plant > 0.15 || cur.plant > 0.15) tp.planting.quad(a[2], b[2], a[3], b[3])
+        if (prev.plant > 0.15 || cur.plant > 0.15) face(tp.planting, a[2], b[2], a[3], b[3])
         // 自転車通行帯は植樹帯が両端とも出ている区間だけ（交差点内・植樹帯の切れ目には描かない）
         if (prev.bike && cur.bike && prev.plant > 0.15 && cur.plant > 0.15)
-          tp.bikeLane.quad(prev.bike[0], cur.bike[0], prev.bike[1], cur.bike[1])
-        tp.curb.quad(a[4], b[4], a[5], b[5])
+          face(tp.bikeLane, prev.bike[0], cur.bike[0], prev.bike[1], cur.bike[1])
+        face(tp.curb, a[4], b[4], a[5], b[5])
         tp.curb.quad(a[6], b[6], a[7], b[7])
       }
       prev = cur
@@ -1258,184 +1388,157 @@ export class RoadBuilder {
   }
 
   /**
-   * トンネルの箱（壁・天井・法面）を、他の道路に食い込まない形で作る。
+   * トンネルの箱（壁・天井・坑口）。
    *
-   * トンネルの高さは推定で、浅い所（新橋付近の昭和通りなど）では路面が地上車線と
-   * ほぼ同じ高さにあり、5.5m の箱がそのまま地上の道路の上に立ってしまう。
-   * 交差する道路が天井より低い所でも、壁と天井がその道路を横切って出る。
-   *
-   * そこで、区間を約4m・横方向を約2.5m に分割し、分割点ごとに「真上を通る
-   * 他の道路の路面」を上限面として引く（RoadOccupancy.lowestOverhead）。
-   * - 上限が 5.5m 以上 … 従来どおりの天井
-   * - 上限が 2.3〜5.5m … 天井を上限の少し下まで下げた形（上の道路の下に収まる）
-   * - 上限が 2.3m 未満 … 天井を作らず開口にし、壁も上限までで止める
-   *   （高さの推定が食い違っていて、両方を通す形が作れない所。地上の道路を優先する）
-   * 上限は前後でなめらかにする（勾配0.7以下）ので、天井は交差道路の手前から
-   * 緩やかに下がって戻る形になる。壁の位置と当たり判定は RoadLayout のまま
-   * （壁の高さだけを変える）なので、三宅坂JCTの壁の整理とは競合しない。
-   * 法面は、天井が下がっていない所で、他の道路を横切らない範囲までだけ出す。
-   * 分割はトンネル区間だけ（全長約92km）で、タイル生成時にそのタイル分だけ計算する。
+   * 東京の地下道は、地上の車道のすぐ脇や真下の浅い所を通る。天井の高さと、天井を作らない
+   * 区間は Underpass.tunnel が1本の道路を通して決める（横方向には分けない。分けると、
+   * 脇の道路が少しかぶっただけで天井が欠けてギザギザになる）。
+   * - 出入口から続く浅い区間 … 空の見える掘割。壁を地表の少し上まで立てて、道路の手すりにする
+   * - それより深い所 … 地面（と上を横切る道路）の下に収まる高さの天井
+   * - 境目 … 天井から地表までをふさぐ壁（坑口）
+   * 外側の法面は作らない。隣の道路までの間がほとんどなく、必ず車道に重なるため。
+   * 地面・土地利用を消す型も、開いた区間の壁の内側だけにする（外まで消すと黒い穴になる）。
+   * 壁の位置と当たり判定は RoadLayout のまま（高さだけを決める）
    */
-  private buildTunnelStructure(
-    e: Edge, a: number, b: number, hw: number,
-    rx: Float32Array, rz: Float32Array, scale: Float32Array,
-    lay: EdgeLayout | undefined, tp: TileParts,
-  ): void {
-    const wall = tp.walls
-    // ---- 分割点（ステーション）を作る ----
+  private buildTunnelStructure(e: Edge, lay: EdgeLayout): void {
+    const prof = this.layout.underpass.tunnel(e)
+    const n = prof.s.length
     interface St {
-      x: number; y: number; z: number; cum: number
-      rx: number; rz: number; scale: number
-      clipL: number; clipR: number; wallL: number; wallR: number
+      s: number; x: number; y: number; z: number; rx: number; rz: number
+      /** 路面の端（天井の範囲）と壁の横位置 */
+      l: number; r: number; wallL: number; wallR: number
     }
     const sts: St[] = []
-    const lerp = (u: number, p: number, q: number) => p + (q - p) * u
-    for (let i = a; i < b; i++) {
-      const segLen = e.cum[i + 1] - e.cum[i]
-      const steps = Math.max(1, Math.ceil(segLen / 4))
-      for (let s = i === a ? 0 : 1; s <= steps; s++) {
-        const u = s / steps
-        const wAt = (arr: Float32Array | undefined, dflt: number) => {
-          if (!arr) return dflt
-          const p = arr[i], q = arr[i + 1]
-          return Number.isNaN(p) || Number.isNaN(q) ? NaN : lerp(u, p, q)
-        }
-        const sc = lerp(u, scale[i], scale[i + 1])
-        sts.push({
-          x: lerp(u, e.xs[i], e.xs[i + 1]),
-          y: lerp(u, e.ys[i], e.ys[i + 1]),
-          z: lerp(u, e.zs[i], e.zs[i + 1]),
-          cum: lerp(u, e.cum[i], e.cum[i + 1]),
-          rx: lerp(u, rx[i], rx[i + 1]),
-          rz: lerp(u, rz[i], rz[i + 1]),
-          scale: sc,
-          clipL: lay ? lerp(u, lay.clipL[i], lay.clipL[i + 1]) : -hw * sc,
-          clipR: lay ? lerp(u, lay.clipR[i], lay.clipR[i + 1]) : hw * sc,
-          wallL: wAt(lay?.wallL, -(hw * sc + WALL_GAP)),
-          wallR: wAt(lay?.wallR, hw * sc + WALL_GAP),
-        })
-      }
-    }
-    if (sts.length < 2) return
-    const capAt = (st: St, lat: number): number => {
-      const overhead = this.layout.occupancy.lowestOverhead(st.x + st.rx * lat, st.z + st.rz * lat, st.y, e)
-      return overhead === Infinity ? TUNNEL_H : Math.min(TUNNEL_H, overhead - st.y - 0.12)
-    }
-    // 天井の横分割（境界の位置はステーションごとに clip 範囲へ割り付ける）
-    const strips = Math.max(2, Math.min(6, Math.ceil(e.width / 2.5)))
-    const ceilLat = (st: St, k: number): number => {
-      const w = hw * st.scale + WALL_GAP
-      const l = Math.max(-w, st.clipL - WALL_GAP)
-      const r = Math.min(w, st.clipR + WALL_GAP)
-      return l + ((r - l) * k) / strips
-    }
-    // 上限の高さ（天井の境界ごと・壁ごと）を引いて、前後でなめらかにする
-    const smooth = (caps: number[]) => {
-      for (let i = 1; i < caps.length; i++) {
-        caps[i] = Math.min(caps[i], caps[i - 1] + 0.7 * Math.max(sts[i].cum - sts[i - 1].cum, 0.01))
-      }
-      for (let i = caps.length - 2; i >= 0; i--) {
-        caps[i] = Math.min(caps[i], caps[i + 1] + 0.7 * Math.max(sts[i + 1].cum - sts[i].cum, 0.01))
-      }
-    }
-    const ceilCaps: number[][] = []
-    for (let k = 0; k <= strips; k++) {
-      const caps = sts.map((st) => capAt(st, ceilLat(st, k)))
-      smooth(caps)
-      ceilCaps.push(caps)
-    }
-    const wallCaps: Record<number, number[]> = {}
-    for (const side of [-1, 1]) {
-      const caps = sts.map((st) => {
-        const t = side < 0 ? st.wallL : st.wallR
-        return Number.isNaN(t) ? TUNNEL_H : capAt(st, t)
+    for (let k = 0; k < n; k++) {
+      const c = crossAt(e, lay, prof.s[k])
+      sts.push({
+        s: prof.s[k], x: c.x, y: c.y, z: c.z, rx: c.rx, rz: c.rz,
+        // 隣のトンネルとつながっていて壁のない側は、天井と床を少し広げて2本の間のすき間をふさぐ
+        l: c.clipL - (Number.isNaN(c.wallL) ? TWIN_GAP : WALL_GAP), r: c.clipR + (Number.isNaN(c.wallR) ? TWIN_GAP : WALL_GAP), wallL: c.wallL, wallR: c.wallR,
       })
-      smooth(caps)
-      wallCaps[side] = caps
     }
-
-    // ---- 天井 ----
-    for (let i = 0; i + 1 < sts.length; i++) {
-      const A = sts[i], B = sts[i + 1]
-      for (let k = 0; k < strips; k++) {
-        const corners = [ceilCaps[k][i], ceilCaps[k][i + 1], ceilCaps[k + 1][i], ceilCaps[k + 1][i + 1]]
-        // 四隅の外を交差道路が通る場合に備え、真ん中でも上限を見る
-        const midLat = (ceilLat(A, k) + ceilLat(A, k + 1)) / 2
-        const mid: St = {
-          ...A,
-          x: (A.x + B.x) / 2, y: (A.y + B.y) / 2, z: (A.z + B.z) / 2,
-          rx: (A.rx + B.rx) / 2, rz: (A.rz + B.rz) / 2,
-        }
-        const centerCap = capAt(mid, midLat)
-        const lowest = Math.min(...corners, centerCap)
-        if (lowest < TUNNEL_MIN_CEIL) continue // 開口にする
-        const h = corners.map((c) => Math.min(c, Math.max(centerCap, TUNNEL_MIN_CEIL)))
-        const pt = (st: St, kk: number, hh: number) => {
-          const lat = ceilLat(st, kk)
-          return wall.vertex(
-            st.x + st.rx * lat, st.y + hh, st.z + st.rz * lat,
-            0, -1, 0, (lat - ceilLat(st, 0)) / 4, st.cum / 4,
-          )
-        }
-        wall.quad(pt(A, k, h[0]), pt(B, k, h[1]), pt(A, k + 1, h[2]), pt(B, k + 1, h[3]))
+    const surface = (st: St, lat: number) =>
+      this.layout.underpass.surfaceY(st.x + st.rx * lat, st.z + st.rz * lat, st.y, e)
+    let tp: TileParts | null = null
+    let chunk = -Infinity
+    for (let k = 0; k + 1 < n; k++) {
+      const A = sts[k], B = sts[k + 1]
+      if (!tp || A.s - chunk > PIECE_LEN) {
+        const m = sts[Math.min(n - 1, k + Math.round(PIECE_LEN / 8))]
+        tp = this.tileParts(m.x, m.z)
+        chunk = A.s
       }
-    }
-
-    // ---- 壁と法面 ----
-    for (const side of [-1, 1]) {
-      let pb = -1, pt2 = -1
-      let pApronIn = -1, pApronOut = -1
-      for (let i = 0; i < sts.length; i++) {
-        const st = sts[i]
-        const t = side < 0 ? st.wallL : st.wallR
-        if (Number.isNaN(t)) {
-          pb = pt2 = pApronIn = pApronOut = -1
+      const wall = tp.walls
+      // 区間は、両端のどちらかが開いていれば開口にする
+      const open = prof.open[k] === 1 || prof.open[k + 1] === 1
+      const prevOpen = k > 0 && (prof.open[k - 1] === 1 || prof.open[k] === 1)
+      // ---- 天井 ----
+      if (!open) {
+        const pt = (st: St, lat: number, h: number) =>
+          wall.vertex(st.x + st.rx * lat, st.y + h, st.z + st.rz * lat, 0, -1, 0, (lat - st.l) / 4, st.s / 4)
+        wall.quad(pt(A, A.l, prof.ceil[k]), pt(B, B.l, prof.ceil[k + 1]), pt(A, A.r, prof.ceil[k]), pt(B, B.r, prof.ceil[k + 1]))
+      }
+      // ---- 坑口（天井から地表の手すりの高さまで） ----
+      if (k > 0 && open !== prevOpen) {
+        const top = Math.max(surface(A, A.l), surface(A, A.r), surface(A, 0)) + CUT_PARAPET
+        const low = A.y + prof.ceil[k]
+        if (top > low + 0.1) {
+          // 坑口の面は開いている側を向く
+          const dir = open ? 1 : -1
+          const nx = A.rz * dir, nz = -A.rx * dir
+          const v = [[A.l, low], [A.r, low], [A.l, top], [A.r, top]].map(([lat, y]) =>
+            wall.vertex(A.x + A.rx * lat, y, A.z + A.rz * lat, nx, 0, nz, lat / 4, y / 4))
+          wall.quad(v[0], v[1], v[2], v[3])
+        }
+      }
+      // ---- 壁 ----
+      for (const side of [-1, 1]) {
+        const tA = side < 0 ? A.wallL : A.wallR, tB = side < 0 ? B.wallL : B.wallR
+        if (Number.isNaN(tA) || Number.isNaN(tB)) {
+          const f = (st: St, o: number) => {
+            const lat = (side < 0 ? st.l : st.r) - side * o
+            return wall.vertex(st.x + st.rx * lat, st.y - 0.04, st.z + st.rz * lat, 0, 1, 0, o / 4, st.s / 4)
+          }
+          const [a0, a1, b0, b1] = [f(A, 0), f(A, TWIN_GAP + 0.2), f(B, 0), f(B, TWIN_GAP + 0.2)]
+          if (side < 0) wall.quad(a0, a1, b0, b1)
+          else wall.quad(a1, a0, b1, b0)
           continue
         }
-        const x = st.x + st.rx * t
-        const z = st.z + st.rz * t
-        const gy = this.groundY(x, z)
-        const cap = wallCaps[side][i]
-        const top = st.y + Math.max(0.12, Math.min(TUNNEL_H, cap))
-        const bottom = st.y - gy > 1.5 ? st.y - SLAB : st.y - 0.3
-        const u = st.cum / 4
-        const Bv = wall.vertex(x, bottom, z, st.rx * side, 0, st.rz * side, u, bottom / 4)
-        const Tv = wall.vertex(x, top, z, st.rx * side, 0, st.rz * side, u, top / 4)
-        if (pb >= 0) wall.quad(pb, Bv, pt2, Tv)
-        pb = Bv
-        pt2 = Tv
-        // 法面: 天井が下がっていない所だけ。外側へ伸ばす途中で他の道路に当たる所は
-        // その手前で止める（法面が地上車線を横切って出ないように）
-        const depth = this.groundY(st.x, st.z) - st.y
-        let apronIn = -1, apronOut = -1
-        if (cap >= TUNNEL_H - 0.05 && depth > -0.5 && depth < TUNNEL_H + 1) {
-          const innerLat = (hw * st.scale + WALL_GAP) * side
-          const fullOuterLat = (hw * st.scale + 6) * side
-          const fullOuterY = this.groundY(st.x + st.rx * fullOuterLat, st.z + st.rz * fullOuterLat) + 0.02
-          const innerY = st.y + TUNNEL_H
-          let outerLat = fullOuterLat
-          for (let d = 0.75; d <= 6; d += 0.75) {
-            const lat = innerLat + side * d
-            const apronY = innerY + ((fullOuterY - innerY) * d) / 6
-            const overhead = this.layout.occupancy.lowestOverhead(st.x + st.rx * lat, st.z + st.rz * lat, st.y, e)
-            if (overhead !== Infinity && overhead < apronY + 0.2) {
-              outerLat = innerLat + side * Math.max(0, d - 0.75)
-              break
-            }
-          }
-          if (Math.abs(outerLat - innerLat) >= 1) {
-            const frac = Math.abs(outerLat - innerLat) / 6
-            const outerY = innerY + (fullOuterY - innerY) * frac
-            apronIn = wall.vertex(st.x + st.rx * innerLat, innerY, st.z + st.rz * innerLat, 0, 1, 0, u, 0)
-            apronOut = wall.vertex(st.x + st.rx * outerLat, outerY, st.z + st.rz * outerLat, 0, 1, 0, u, 1.5 * frac)
+        const col = (st: St, t: number, h: number) => {
+          const x = st.x + st.rx * t, z = st.z + st.rz * t
+          const bottom = st.y - this.groundY(x, z) > 1.5 ? st.y - SLAB : st.y - 0.3
+          const top = open ? Math.max(st.y + PARAPET, surface(st, t + side * 0.6) + CUT_PARAPET) : st.y + h
+          return {
+            x, z, top,
+            b: wall.vertex(x, bottom, z, st.rx * -side, 0, st.rz * -side, st.s / 4, bottom / 4),
+            t: wall.vertex(x, top, z, st.rx * -side, 0, st.rz * -side, st.s / 4, top / 4),
           }
         }
-        if (pApronIn >= 0 && apronIn >= 0) {
-          if (side < 0) wall.quad(pApronIn, apronIn, pApronOut, apronOut)
-          else wall.quad(pApronIn, pApronOut, apronIn, apronOut)
+        const a = col(A, tA, prof.ceil[k]), b = col(B, tB, prof.ceil[k + 1])
+        wall.quad(a.b, b.b, a.t, b.t)
+        if (open) this.wallCap(tp, a.x, a.top, a.z, A, b.x, b.top, b.z, B)
+      }
+      // ---- 地面を消す型（開いた区間の壁の内側と、地面が箱に食い込む所） ----
+      const bites = [A, B].some((st, j) => {
+        const d = this.groundY(st.x, st.z) - st.y
+        return d > -0.5 && d < prof.ceil[k + j]
+      })
+      if (open || bites) {
+        const m = tp.mask
+        const row = (st: St) => [st.l, 0, st.r].map((lat) => {
+          const x = st.x + st.rx * lat, z = st.z + st.rz * lat
+          // 浅い所は路面の高さで消す（地面の高さに張ると、斜めから見たとき路面の外まで消えてすき間になる）
+          const gy = this.groundY(x, z)
+          return m.vertex(x, gy - st.y > 0.5 ? gy + 0.01 : st.y + 0.02, z, 0, 1, 0, 0, 0)
+        })
+        const p = row(A), q = row(B)
+        for (let j = 0; j < 2; j++) m.quad(p[j], p[j + 1], q[j], q[j + 1])
+      }
+    }
+  }
+
+  /** 擁壁・掘割の壁の笠木（上面。幅 0.3m） */
+  private wallCap(
+    tp: TileParts, ax: number, ay: number, az: number, A: { rx: number; rz: number; s: number },
+    bx: number, by: number, bz: number, B: { rx: number; rz: number; s: number },
+  ): void {
+    const rail = tp.rails
+    const p = (x: number, y: number, z: number, st: { rx: number; rz: number; s: number }, o: number) =>
+      rail.vertex(x + st.rx * o, y + 0.02, z + st.rz * o, 0, 1, 0, st.s / 4, o < 0 ? 0 : 0.3)
+    rail.quad(p(ax, ay, az, A, -0.15), p(ax, ay, az, A, 0.15), p(bx, by, bz, B, -0.15), p(bx, by, bz, B, 0.15))
+  }
+
+  /** アンダーパスの出入口の坂の擁壁（脇の地表の少し上まで。地表の高さに追いつくと縁石くらいまで下がる） */
+  private buildRetainingWalls(e: Edge, lay: EdgeLayout): void {
+    const n = Math.max(2, Math.ceil(e.length / 4) + 1)
+    let tp: TileParts | null = null
+    type Col = { x: number; z: number; top: number; b: number; t: number; st: { rx: number; rz: number; s: number } }
+    for (const side of [-1, 1]) {
+      let prev: Col | null = null
+      for (let k = 0; k < n; k++) {
+        const s = (e.length * k) / (n - 1)
+        const c = crossAt(e, lay, s)
+        const t = side < 0 ? c.wallL : c.wallR
+        tp ??= this.tileParts(c.x, c.z)
+        if (Number.isNaN(t)) {
+          prev = null
+          continue
         }
-        pApronIn = apronIn
-        pApronOut = apronOut
+        const x = c.x + c.rx * t, z = c.z + c.rz * t
+        const out = t + side * 0.6
+        const rise = this.layout.underpass.surfaceY(c.x + c.rx * out, c.z + c.rz * out, c.y, e) - c.y
+        const top = c.y + Math.max(0, rise) + CUT_PARAPET * Math.max(0.2, Math.min(1, rise / 0.6))
+        const cur: Col = {
+          x, z, top,
+          b: tp.walls.vertex(x, c.y - 0.3, z, -c.rx * side, 0, -c.rz * side, s / 4, (c.y - 0.3) / 4),
+          t: tp.walls.vertex(x, top, z, -c.rx * side, 0, -c.rz * side, s / 4, top / 4),
+          st: { rx: c.rx, rz: c.rz, s },
+        }
+        if (prev) {
+          tp.walls.quad(prev.b, cur.b, prev.t, cur.t)
+          this.wallCap(tp, prev.x, prev.top, prev.z, prev.st, cur.x, cur.top, cur.z, cur.st)
+        }
+        prev = cur
       }
     }
   }
@@ -1462,9 +1565,11 @@ export class RoadBuilder {
     const mask = tp.mask
     let prevMaskL = -1, prevMaskR = -1
     let prevMaskOn = false
+    const sink = this.sinks.get(e)
     // 特に急なカーブは赤いカラー舗装（前後30mで約22度以上）
     const sharpAt = (i: number): boolean => {
-      if (!motorway || e.tunnel) return false
+      // 一般道とのつなぎ目のランプは、車道の外へ寄せたぶんで曲がって見えるだけなので赤くしない
+      if (!motorway || e.tunnel || sink) return false
       const s = e.cum[i]
       if (s < 18 || s > e.length - 18) return false
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
@@ -1483,8 +1588,9 @@ export class RoadBuilder {
     const walk = sidewalkWidth(e)
     const J = junctionsOf(this.net)
     // 広い歩道・植樹帯を立体で作る側（buildRoadside）も、路面の絵の歩道は描かない
-    const walkL = isMedianSide(J, e, -1) || sideProfile(this.net, e, -1) ? 0 : walk
-    const walkR = isMedianSide(J, e, 1) || sideProfile(this.net, e, 1) ? 0 : walk
+    const walkL = isMedianSide(J, e, -1) || this.solidSide(e, -1) ? 0 : walk
+    const walkR = isMedianSide(J, e, 1) || this.solidSide(e, 1) ? 0 : walk
+    const approach = this.layout.isApproach(e)
     for (let i = a; i <= b; i++) {
       const w = (lay ? lay.halfWidth[i] : hw) * scale[i]
       const cl = (lay ? lay.clipL[i] : -w) - (lay ? 0 : walkL * scale[i])
@@ -1492,9 +1598,12 @@ export class RoadBuilder {
       const hidden = cr - cl < 0.02
       const v = e.cum[i] / ROAD_TEX_LENGTH
       const y = e.ys[i] + yOff
-      const tw = w + (lay ? 0 : walk * scale[i])
-      const L = g.vertex(e.xs[i] + rx[i] * cl, y, e.zs[i] + rz[i] * cl, 0, 1, 0, (cl + tw) / (2 * tw), v)
-      const R = g.vertex(e.xs[i] + rx[i] * cr, y, e.zs[i] + rz[i] * cr, 0, 1, 0, (cr + tw) / (2 * tw), v)
+      // 路面の絵には歩道も入っているので、歩道を描かない坂でも絵の幅は歩道込みで合わせる
+      const tw = w + (lay && !approach ? 0 : walk * scale[i])
+      const yl = sink && !Number.isNaN(sink.l[i]) ? sink.l[i] : y
+      const yr = sink && !Number.isNaN(sink.r[i]) ? sink.r[i] : y
+      const L = g.vertex(e.xs[i] + rx[i] * cl, yl, e.zs[i] + rz[i] * cl, 0, 1, 0, (cl + tw) / (2 * tw), v)
+      const R = g.vertex(e.xs[i] + rx[i] * cr, yr, e.zs[i] + rz[i] * cr, 0, 1, 0, (cr + tw) / (2 * tw), v)
       if (prevL >= 0 && !(hidden && prevHidden)) {
         g.tri(prevL, prevR, L)
         g.tri(prevR, R, L)
@@ -1516,8 +1625,8 @@ export class RoadBuilder {
       )
       const maskOn = !e.tunnel && !e.bridge && e.ys[i] - groundMax < 1.5
       if (maskOn || prevMaskOn) {
-        const mL = mask.vertex(lx, y, lz, 0, 1, 0, 0, 0)
-        const mR = mask.vertex(rxp, y, rzp, 0, 1, 0, 0, 0)
+        const mL = mask.vertex(lx, yl, lz, 0, 1, 0, 0, 0)
+        const mR = mask.vertex(rxp, yr, rzp, 0, 1, 0, 0, 0)
         if (prevMaskL >= 0) {
           mask.tri(prevMaskL, prevMaskR, mL)
           mask.tri(prevMaskR, mR, mL)
@@ -1528,7 +1637,7 @@ export class RoadBuilder {
         prevMaskL = prevMaskR = -1
       }
       prevMaskOn = maskOn
-      const sharp = !hidden && sharpAt(i)
+      const sharp = !hidden && !(sink && !(Number.isNaN(sink.l[i]) && Number.isNaN(sink.r[i]))) && sharpAt(i)
       if (sharp || prevSharp) {
         const rg = tp.redPave
         const RL = rg.vertex(e.xs[i] + rx[i] * cl, y + 0.015, e.zs[i] + rz[i] * cl, 0, 1, 0, 0, v)
@@ -1549,7 +1658,7 @@ export class RoadBuilder {
     if (walk > 0 && (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary')) {
       const curb = tp.curb
       for (const side of [-1, 1]) {
-        if (isMedianSide(J, e, side) || sideProfile(this.net, e, side)) continue
+        if (isMedianSide(J, e, side) || this.solidSide(e, side)) continue
         let pFb = -1, pFt = -1, pTi = -1, pTo = -1
         for (let i = a; i <= b; i++) {
           const w = hw * scale[i]
@@ -1564,7 +1673,9 @@ export class RoadBuilder {
           const to = at(side * (w + walk), y + 0.15, 0, 1, 0, 1)
           if (pFb >= 0) {
             curb.quad(pFb, fb, pFt, ft)
-            curb.quad(pTi, ti, pTo, to)
+            // 上から見て表になる向き（左右で逆。裏返しだと暗く見える）
+            if (side > 0) curb.quad(pTi, pTo, ti, to)
+            else curb.quad(pTi, ti, pTo, to)
           }
           pFb = fb; pFt = ft; pTi = ti; pTo = to
         }
@@ -1655,30 +1766,21 @@ export class RoadBuilder {
     const cut = !tunnel && minAbove < -2
     const elevated = maxAbove > 2.5
 
-    // ---- 掘割・浅いトンネル：地面に穴をあける型＋法面 ----
-    // トンネルは従来、上の地面まで消さないよう型を作らなかった。そのため
-    // 出入口の斜面や浅い区間（地面が路面と天井の間にある所）では、地形の面が
-    // トンネルの開口部を横切って道路に被っていた。地面がトンネルの箱に
-    // 食い込む深さ（路面より上・天井+1mより下）の所だけ、道路脇6mまで
-    // 型で地面・土地利用・水面を消し、消した脇はコンクリートの法面で塞ぐ
-    // （穴が空いて見えないように。深いトンネルの上の地面は従来どおり残る）。
-    // 掘割（トンネルでないのに地面より2m以上低い区間）も同じく6mまで広げる。
-    if (cut || tunnel) {
+    // ---- 掘割：地面に穴をあける型 ----
+    // 路面より上にある地面・土地利用・水面を、壁の内側だけ消す。壁の外まで消すと、
+    // すぐ脇に別の道路がある所で黒い穴になる（トンネルの開いた区間は buildTunnelStructure で作る）
+    if (cut || approach) {
       const m = tp.mask
-      const wall = tp.walls
       let pL = -1, pR = -1
-      let pApron: number[] = []
       let prevOn = false
       for (let i = a; i <= b; i++) {
-        const depth = this.groundY(e.xs[i], e.zs[i]) - e.ys[i]
-        const on = tunnel ? depth > -0.5 && depth < TUNNEL_H + 1 : depth > 0.5
+        const on = this.groundY(e.xs[i], e.zs[i]) - e.ys[i] > 0.5
         if (!on && !prevOn) {
           pL = pR = -1
-          pApron = []
           continue
         }
-        const w = hw * scale[i] + 6
-        const my = this.groundY(e.xs[i], e.zs[i]) + 0.01
+        const w = hw * scale[i] + WALL_GAP
+        const my = Math.max(e.ys[i] + yOff, this.groundY(e.xs[i], e.zs[i]) + 0.01)
         const L = m.vertex(e.xs[i] - rx[i] * w, my, e.zs[i] - rz[i] * w, 0, 1, 0, 0, 0)
         const R = m.vertex(e.xs[i] + rx[i] * w, my, e.zs[i] + rz[i] * w, 0, 1, 0, 0, 0)
         if (pL >= 0) {
@@ -1687,43 +1789,11 @@ export class RoadBuilder {
         }
         pL = L
         pR = R
-        // 法面：壁の上端（トンネルは天井、掘割は路面脇）から6m外の地面まで
-        const apron: number[] = []
-        for (const side of [-1, 1]) {
-          // トンネルの法面は buildTunnelStructure で作る（天井を下げた所や、
-          // 他の道路を横切る所では作らない・短くするため）
-          if (tunnel) {
-            apron.push(-1, -1)
-            continue
-          }
-          // 相手の路面に入る側（壁を作らない側）は法面も作らない
-          if (lay && Number.isNaN(side < 0 ? lay.wallL[i] : lay.wallR[i])) {
-            apron.push(-1, -1)
-            continue
-          }
-          const innerLat = (hw * scale[i] + WALL_GAP) * side
-          const outerLat = w * side
-          const ox = e.xs[i] + rx[i] * outerLat
-          const oz = e.zs[i] + rz[i] * outerLat
-          const innerY = tunnel ? e.ys[i] + TUNNEL_H : e.ys[i] + 0.1
-          const outerY = this.groundY(ox, oz) + 0.02
-          const u = e.cum[i] / 4
-          apron.push(
-            wall.vertex(e.xs[i] + rx[i] * innerLat, innerY, e.zs[i] + rz[i] * innerLat, 0, 1, 0, u, 0),
-            wall.vertex(ox, outerY, oz, 0, 1, 0, u, 1.5),
-          )
-        }
-        if (pApron.length === 4) {
-          if (pApron[0] >= 0 && apron[0] >= 0) wall.quad(pApron[0], apron[0], pApron[1], apron[1])
-          if (pApron[2] >= 0 && apron[2] >= 0) wall.quad(pApron[2], pApron[3], apron[2], apron[3])
-        }
-        pApron = apron
         prevOn = on
       }
     }
 
     // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル・橋） ----
-    if (tunnel) this.buildTunnelStructure(e, a, b, hw, rx, rz, scale, lay, tp)
     if (!tunnel && (motorway || e.bridge)) {
       const wall = tp.walls
       for (const side of [-1, 1]) {
@@ -1751,8 +1821,7 @@ export class RoadBuilder {
           const isMed = !Number.isNaN(med)
           const outerOfMed = !isMed && !!lay && !tunnel && !Number.isNaN(side < 0 ? lay.medianR[i] : lay.medianL[i])
           let top = y + PARAPET
-          if (tunnel) top = y + TUNNEL_H
-          else if (isMed) top = y + MEDIAN_CURB
+          if (isMed) top = y + MEDIAN_CURB
           else if (y - gy < -2) top = Math.max(y + PARAPET, gy + 0.8)
           const bottom = y - gy > 1.5 ? y - SLAB : y - 0.3
           const u = e.cum[i] / 4
@@ -1878,14 +1947,14 @@ export class RoadBuilder {
           }
         }
       }
-      // 高架の床版の裏・トンネルの天井
-      if (elevated || tunnel) {
+      // 高架の床版の裏
+      if (elevated) {
         let pL = -1, pR = -1
         for (let i = a; i <= b; i++) {
           const w = (lay ? lay.halfWidth[i] : hw) * scale[i] + WALL_GAP
           const l = lay ? Math.max(-w, lay.clipL[i] - WALL_GAP) : -w
           const r = lay ? Math.min(w, lay.clipR[i] + WALL_GAP) : w
-          const y = tunnel ? e.ys[i] + TUNNEL_H : e.ys[i] - SLAB
+          const y = e.ys[i] - SLAB
           const L = wall.vertex(e.xs[i] + rx[i] * l, y, e.zs[i] + rz[i] * l, 0, -1, 0, 0, e.cum[i] / 4)
           const R = wall.vertex(e.xs[i] + rx[i] * r, y, e.zs[i] + rz[i] * r, 0, -1, 0, (r - l) / 4, e.cum[i] / 4)
           if (pL >= 0) wall.quad(pL, L, pR, R)
@@ -1990,13 +2059,14 @@ export class RoadBuilder {
       if (tunnel) {
         // トンネル：両側の天井近くにオレンジの照明が並ぶ。天井を他の道路に合わせて
         // 下げた所では照明も下げ、開口にした所（上限が低い所）では付けない
+        const prof = this.layout.underpass.tunnel(e)
+        const q = Math.round((s / e.length) * (prof.s.length - 1))
+        const ceilH = prof.ceil[q]
+        if (prof.open[q] || prof.open[Math.max(0, q - 1)] || prof.open[Math.min(prof.s.length - 1, q + 1)]) continue
         for (const side of [-1, 1]) {
           const w = hw - 0.4
           const px = cx + rx[i] * w * side, pz = cz + rz[i] * w * side
-          const overhead = this.layout.occupancy.lowestOverhead(px, pz, y, e)
-          const cap = overhead === Infinity ? TUNNEL_H : Math.min(TUNNEL_H, overhead - y - 0.12)
-          if (cap < TUNNEL_MIN_CEIL + 0.3) continue
-          tp.tunnelHeads.add(px, y + Math.min(TUNNEL_H - 0.3, cap - 0.25), pz, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
+          tp.tunnelHeads.add(px, y + ceilH - 0.25, pz, ry, 1.4, 0.15, 0.25, LAMP_SODIUM)
         }
         if (k % 2 === 0) tp.tunnelPools.add(cx, y + 0.06, cz, ry, e.width * 1.1, 1, 9, LAMP_SODIUM)
         continue
@@ -2022,6 +2092,8 @@ export class RoadBuilder {
         const pz = cz + rz[i] * w * side
         // 他の道路の路面に刺さる街灯は描かない
         if (this.layout.occupancy.inside(px, pz, y - 1, y + 8, e.id)) continue
+        // トンネルの開いた区間（掘割）の中に柱を立てない
+        if (!motorway && this.layout.underpass.blocked(px, pz, y, e)) continue
         // 交差点の中と、交差点の近くの中央分離帯（植え込みを切って右折車が通る所）には柱を立てない。
         // 分離帯を渡る道路の脇も分離帯の中なので立てない。路面の光だまりは残す
         const noPole =
@@ -2130,6 +2202,29 @@ export class RoadBuilder {
         list.add(cx + rx[i] * off, y + PARAPET + 0.3, cz + rz[i] * off, yaw(i) + side * (Math.PI / 2), 0.08, 0.75, 2.0)
       }
     }
+  }
+}
+
+/** 道路の距離 s での断面（中心・右方向・路面の範囲・壁の位置） */
+interface Cross {
+  x: number; y: number; z: number; rx: number; rz: number
+  clipL: number; clipR: number; wallL: number; wallR: number
+}
+
+/** 頂点ごとの値を距離 s で補間する（どちらかの端が NaN なら NaN） */
+function lerpAt(e: Edge, arr: Float32Array, s: number): number {
+  const i = Math.min(e.segmentAt(s), e.pointCount - 2)
+  const u = Math.max(0, Math.min(1, (s - e.cum[i]) / (e.cum[i + 1] - e.cum[i] || 1)))
+  if (u < 1e-4) return arr[i]
+  if (u > 1 - 1e-4) return arr[i + 1]
+  return arr[i] + (arr[i + 1] - arr[i]) * u
+}
+
+function crossAt(e: Edge, lay: EdgeLayout, s: number): Cross {
+  const at = (arr: Float32Array) => lerpAt(e, arr, s)
+  return {
+    x: at(e.xs), y: at(e.ys), z: at(e.zs), rx: at(lay.rx), rz: at(lay.rz),
+    clipL: at(lay.clipL), clipR: at(lay.clipR), wallL: at(lay.wallL), wallR: at(lay.wallR),
   }
 }
 

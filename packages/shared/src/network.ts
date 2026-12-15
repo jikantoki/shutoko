@@ -259,6 +259,27 @@ export class Edge {
     this.sim = this.oneway && this.kind === 'motorway'
   }
 
+  /** 折れ線の点を、間が step 以下になるまで足す（形は変えない。shiftLateral でなめらかにずらすため） */
+  subdivide(step: number): void {
+    const xs: number[] = [], ys: number[] = [], zs: number[] = [], cum: number[] = []
+    for (let i = 0; i < this.pointCount; i++) {
+      const j = Math.min(i + 1, this.pointCount - 1)
+      const n = Math.max(1, Math.ceil((this.cum[j] - this.cum[i]) / step))
+      for (let k = 0; k < n; k++) {
+        const u = k / n
+        xs.push(this.xs[i] + (this.xs[j] - this.xs[i]) * u)
+        ys.push(this.ys[i] + (this.ys[j] - this.ys[i]) * u)
+        zs.push(this.zs[i] + (this.zs[j] - this.zs[i]) * u)
+        cum.push(this.cum[i] + (this.cum[j] - this.cum[i]) * u)
+      }
+    }
+    const self = this as unknown as { xs: Float32Array; ys: Float32Array; zs: Float32Array; cum: Float32Array }
+    self.xs = Float32Array.from(xs)
+    self.ys = Float32Array.from(ys)
+    self.zs = Float32Array.from(zs)
+    self.cum = Float32Array.from(cum)
+  }
+
   /**
    * 中心線を横にずらす（JCT・IC や車線数の変わる所で、前後の道路と路面の端・車線の位置をそろえるため）。
    * off(s) は始点からの距離 s での右方向のずれ（m、左はマイナス）
@@ -447,6 +468,7 @@ export class RoadNetwork {
       for (const n of e.next) this.edges[n].prev.push(e.id)
     }
     this.alignJunctions()
+    this.alignRamps()
     this.simEdges = this.edges.filter((e) => e.sim)
     this.allEdges = [...this.edges]
     this.groundEdges = this.buildGround(data)
@@ -581,6 +603,201 @@ export class RoadNetwork {
       // 両端をずらすときは、真ん中で 0 に戻す
       const L = Math.min(110, e.length * (s0 && s1 ? 0.45 : 0.85))
       e.shiftLateral((s) => s0 * smooth(1 - s / L) + s1 * smooth(1 - (e.length - s) / L))
+    }
+  }
+
+  /**
+   * 首都高の出入口のランプを、一般道の車道の外へ寄せる。
+   *
+   * OSM のランプは一般道の「中心線」の点から始まる（終わる）。そのまま幅を付けて勾配も付けると、
+   * ランプが一般道の車線の上に重なったまま高くなり（低くなり）、坂と壁が車道の真ん中に飛び出す。
+   * 実際の出入口は一番外側の車線から分かれるので、一般道との高さの差が RAMP_LEVEL を超える所では
+   * 車道に重ならないように、中心線を横にずらす（重なりがなければ何もしない）。
+   *
+   *   - つなぎ目から RAMP_REACH まで、1本道でつながるランプをまとめて扱う（途中でずれが途切れないように）
+   *   - 左右のどちらへ寄せるかは、両方試して重なりの残りが少ない方（同じならずれの小さい方）
+   *   - つなぎ目でのずれは、ランプが一般道の端の車線に収まる所まで。前後は RAMP_SLOPE の傾きでなめらかに戻す
+   *   - ずらした先でほかの首都高の道路に食い込むぶんも重なりに数える（寄せてかえって悪くなるなら動かさない）
+   *   - 一般道の上を高架で並んで走る区間（高さの差が RAMP_CLEAR 以上）は重なりとみなさない
+   * 車（MOB）も当たり判定もずらした中心線を使うので、見た目と食い違わない
+   */
+  private alignRamps(): void {
+    const RAMP_REACH = 132, STEP = 4, MAX_SHIFT = 7, RAMP_LEVEL = 0.25, RAMP_CLEAR = 4, RAMP_SLOPE = 0.16, CELL = 40
+    const mwIn = new Map<number, Edge[]>(), mwOut = new Map<number, Edge[]>()
+    const push = <K>(m: Map<K, Edge[]>, k: K, e: Edge) => {
+      const l = m.get(k)
+      if (l) l.push(e)
+      else m.set(k, [e])
+    }
+    for (const e of this.edges) {
+      if (e.kind !== 'motorway' || !e.oneway || e.pointCount < 2) continue
+      push(mwOut, e.from, e)
+      push(mwIn, e.to, e)
+    }
+    /** つなぎ目のノード → そこにつながる一般道の一番広い幅 */
+    const joint = new Map<number, number>()
+    for (const e of this.edges) {
+      if (e.kind === 'motorway') continue
+      for (const k of [e.from, e.to]) if (mwIn.has(k) || mwOut.has(k)) joint.set(k, Math.max(joint.get(k) ?? 0, e.width))
+    }
+    // つなぎ目からたどったランプの列（fwd = つなぎ目から走り出す向き = 入口）
+    interface Chain { node: number; fwd: boolean; edges: Edge[]; len: number; closed: boolean }
+    const chains: Chain[] = []
+    const used = new Set<Edge>()
+    for (const node of joint.keys()) {
+      for (const fwd of [true, false]) {
+        for (const first of (fwd ? mwOut : mwIn).get(node) ?? []) {
+          if (used.has(first)) continue
+          const c: Chain = { node, fwd, edges: [], len: 0, closed: false }
+          let e: Edge | null = first
+          while (e) {
+            if (used.has(e)) {
+              c.closed = true
+              break
+            }
+            used.add(e)
+            c.edges.push(e)
+            c.len += e.length
+            if (c.len >= RAMP_REACH * 1.6) break
+            const k: number = fwd ? e.to : e.from
+            const on: Edge[] = (fwd ? mwOut : mwIn).get(k) ?? [], back: Edge[] = (fwd ? mwIn : mwOut).get(k) ?? []
+            if (joint.has(k) || on.length !== 1 || back.length !== 1) {
+              c.closed = true
+              break
+            }
+            e = on[0]
+          }
+          if (c.edges.length) chains.push(c)
+        }
+      }
+    }
+    if (!chains.length) return
+    // ランプの近くの一般道だけを升目に入れる
+    const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
+    const cells = new Map<number, Edge[] | null>()
+    for (const c of chains) {
+      for (const e of c.edges) {
+        for (let i = 0; i < e.pointCount; i++) {
+          const j = Math.min(i + 1, e.pointCount - 1)
+          const n = Math.max(1, Math.ceil(Math.hypot(e.xs[j] - e.xs[i], e.zs[j] - e.zs[i]) / CELL))
+          for (let k = 0; k <= n; k++) {
+            const gx = Math.floor((e.xs[i] + ((e.xs[j] - e.xs[i]) * k) / n) / CELL)
+            const gz = Math.floor((e.zs[i] + ((e.zs[j] - e.zs[i]) * k) / n) / CELL)
+            for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) cells.set(key(gx + a, gz + b), null)
+          }
+        }
+      }
+    }
+    for (const e of this.edges) {
+      if (e.kind === 'service' || (e.tunnel && e.kind !== 'motorway')) continue
+      const h = e.width / 2
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - h) / CELL), x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + h) / CELL)
+        const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - h) / CELL), z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + h) / CELL)
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gz = z0; gz <= z1; gz++) {
+            const k = key(gx, gz)
+            const l = cells.get(k)
+            if (l === undefined) continue
+            if (!l) cells.set(k, [e])
+            else if (l[l.length - 1] !== e) l.push(e)
+          }
+        }
+      }
+    }
+    /** 高さ y の点が、高さの違う一般道の車道（mw = ランプにつながっていない首都高の道路）に入っているか */
+    const blocked = (x: number, z: number, y: number, mw: Set<number> | null): boolean => {
+      const l = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)))
+      if (!l) return false
+      for (const e of l) {
+        if ((e.kind === 'motorway') !== (mw !== null)) continue
+        if (mw && (mw.has(e.from) || mw.has(e.to))) continue
+        // 首都高どうしは、壁の整理（RoadLayout）で片付く 1m までの重なりは数えない
+        const h = e.width / 2 - (mw ? 1 : 0.2)
+        for (let i = 0; i < e.pointCount - 1; i++) {
+          const ax = e.xs[i], az = e.zs[i]
+          const vx = e.xs[i + 1] - ax, vz = e.zs[i + 1] - az
+          const u = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1)))
+          const dx = x - ax - vx * u, dz = z - az - vz * u
+          if (dx * dx + dz * dz > h * h) continue
+          const dy = Math.abs(y - e.ys[i] - (e.ys[i + 1] - e.ys[i]) * u)
+          if ((mw || dy > RAMP_LEVEL) && dy < RAMP_CLEAR) return true
+        }
+      }
+      return false
+    }
+    const smp: Sample = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    for (const c of chains) {
+      const reach = Math.min(RAMP_REACH, c.len)
+      // つなぎ目からの距離 d の点
+      const at = (d: number): Edge => {
+        let e = c.edges[0], rest = d
+        for (e of c.edges) {
+          if (rest <= e.length) break
+          rest -= e.length
+        }
+        this.sample(e, c.fwd ? Math.min(rest, e.length) : Math.max(0, e.length - rest), 0, smp)
+        return e
+      }
+      const st: { d: number; x: number; y: number; z: number; rx: number; rz: number; h: number }[] = []
+      for (let d = 0; d <= reach; d += STEP) {
+        const e = at(d)
+        st.push({ d, x: smp.x, y: smp.y, z: smp.z, rx: -smp.dz, rz: smp.dx, h: e.width / 2 + 0.3 })
+      }
+      const own = new Set(c.edges.flatMap((e) => [e.from, e.to]))
+      const hit = (p: (typeof st)[number], o: number, mw = false): boolean => {
+        for (const k of [-1, 0, 1]) {
+          const lat = o + k * p.h
+          if (blocked(p.x + p.rx * lat, p.z + p.rz * lat, p.y, mw ? own : null)) return true
+        }
+        return false
+      }
+      let before = st.filter((p) => hit(p, 0)).length
+      if (before < 2) continue
+      before += st.filter((p) => hit(p, 0, true)).length / 2
+      const cap0 = Math.max(0, ((joint.get(c.node) ?? 0) - c.edges[0].width) / 2)
+      let best: { left: number; cost: number; off: number[] } | null = null
+      for (const side of [-1, 1]) {
+        const need = st.map((p) => {
+          if (!hit(p, 0)) return 0
+          for (let o = 0.5; o <= MAX_SHIFT; o += 0.5) if (!hit(p, side * o)) return o
+          return 0
+        })
+        const off = st.map((p) => {
+          let o = 0
+          // ±6m は最大のままにして、あとの平均でも足りるようにする
+          for (let j = 0; j < st.length; j++) o = Math.max(o, need[j] - RAMP_SLOPE * Math.max(0, Math.abs(p.d - st[j].d) - 6))
+          o = Math.min(o, cap0 + p.d * 0.25)
+          // 分岐・合流で終わる列は、そこで 0 に戻す
+          if (c.closed) o = Math.min(o, Math.max(0, (c.len - p.d) * 0.25))
+          return o * side
+        }).map((_, i, a) => {
+          // 折れ目を丸める（前後 8m の平均。端は近い側だけで平均し、つなぎ目の値を保つ）
+          const r = Math.min(2, i, a.length - 1 - i)
+          let sum = 0
+          for (let j = i - r; j <= i + r; j++) sum += a[j]
+          return sum / (2 * r + 1)
+        })
+        const left = st.filter((p, i) => hit(p, off[i])).length + st.filter((p, i) => hit(p, off[i], true)).length / 2
+        const cost = Math.max(...off.map(Math.abs))
+        if (!best || left < best.left || (left === best.left && cost < best.cost)) best = { left, cost, off }
+      }
+      if (!best || best.left > before - 2) continue
+      const { off } = best
+      const shift = (d: number): number => {
+        const last = off.length - 1
+        const f = Math.max(0, d) / STEP
+        if (f >= last) return off[last] * Math.max(0, 1 - ((d - last * STEP) * RAMP_SLOPE) / Math.max(0.01, Math.abs(off[last])))
+        const i = Math.floor(f)
+        return off[i] + (off[i + 1] - off[i]) * (f - i)
+      }
+      let d0 = 0
+      for (const e of c.edges) {
+        const len = e.length, base = d0
+        e.subdivide(STEP)
+        e.shiftLateral((s) => shift(base + (c.fwd ? s : len - s)))
+        d0 += len
+      }
     }
   }
 

@@ -1767,21 +1767,13 @@ export class GuideSigns {
       if (frame !== parts[0]) for (const p of parts) p.dispose()
       g.add(new THREE.Mesh(frame, s.kind === 'green' ? this.frameMat : this.poleMat))
     }
-    // トンネル内小型看板は、天井を他の道路に合わせて下げた所（RoadBuilder の
-    // buildTunnelStructure）では板も同じだけ下げる（板が上の道路に出ないように。
+    // トンネル内小型看板は、天井が低い所（Underpass.tunnel）では板も同じだけ下げる（板が上の道路に出ないように。
     // 下端は路面から2.6mより下にはしない）
     let drop = 0
     if (s.tunnel && this.layout && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest')) {
       const roadY = s.y - (TUNNEL_SIGN_BOTTOM + s.h / 2)
-      let overhead = Infinity
-      for (const f of [-0.4, 0, 0.4]) {
-        const px = s.x + Math.sin(s.yaw) * f * s.w
-        const pz = s.z + Math.cos(s.yaw) * f * s.w
-        overhead = Math.min(overhead, this.layout.occupancy.lowestOverhead(px, pz, roadY, null))
-      }
-      if (overhead !== Infinity) {
-        drop = Math.min(TUNNEL_SIGN_BOTTOM - 2.6, Math.max(0, roadY + TUNNEL_CEILING - 0.12 - overhead))
-      }
+      const ceil = this.layout.underpass.ceilingOver(s.x, s.z, roadY)
+      if (ceil !== null) drop = Math.min(TUNNEL_SIGN_BOTTOM - 2.6, Math.max(0, TUNNEL_CEILING - ceil))
     }
     g.position.set(s.x, s.y - drop, s.z)
     g.rotation.set(0, s.yaw, 0)

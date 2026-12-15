@@ -17,6 +17,7 @@
  * 「壁が見えているのに通り抜けられる」「何もないのにぶつかる」がなくなる。
  */
 import type { Edge, RoadNetwork } from '@shutoko/shared'
+import { Underpass } from './Underpass.ts'
 
 const CELL = 40
 /** 壁は路面の端から少し外 */
@@ -142,6 +143,25 @@ export class RoadOccupancy {
         }
       }
     })
+  }
+
+  /** 点 (x, z) が車道（幅の半分＋pad）に入っている道路ごとに、その位置 s と路面の高さを渡す */
+  each(x: number, z: number, pad: number, cb: (f: Edge, s: number, y: number) => void): void {
+    const list = this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
+    if (!list) return
+    for (let k = 0; k < list.length; k += 2) {
+      const f = this.net.edges[list[k]]
+      const i = list[k + 1]
+      const ax = f.xs[i], az = f.zs[i]
+      const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const u = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+      const dx = x - ax - sx * u, dz = z - az - sz * u
+      const lim = f.width / 2 + pad
+      if (dx * dx + dz * dz > lim * lim) continue
+      cb(f, f.cum[i] + (f.cum[i + 1] - f.cum[i]) * u, f.ys[i] + (f.ys[i + 1] - f.ys[i]) * u)
+    }
   }
 
   /**
@@ -297,13 +317,18 @@ function segSegDist(
 export class RoadLayout {
   /** 他の道路の路面との重なり判定 */
   readonly occupancy: RoadOccupancy
+  /** 並んだ道路とのすき間・トンネルの開口の判定 */
+  readonly underpass: Underpass
+  /** アンダーパスの出入口の坂（一般道。両側に擁壁を立てる） */
+  private approaches = new Set<number>()
   private layouts = new Map<number, EdgeLayout>()
   /** ノード → そこへ入る道路 */
   private inOf = new Map<number, Edge[]>()
   private cells = new Map<number, number[]>()
 
-  constructor(private net: RoadNetwork) {
+  constructor(private net: RoadNetwork, groundY: (x: number, z: number) => number = () => 0) {
     this.occupancy = new RoadOccupancy(net)
+    this.underpass = new Underpass(net, this.occupancy, groundY)
     // 全道路の区間を升目に登録（相手を探すため）
     net.edges.forEach((e, ei) => {
       const pad = e.width / 2 + 1
@@ -327,7 +352,32 @@ export class RoadLayout {
       if (list) list.push(e)
       else this.inOf.set(e.to, [e])
     }
-    for (const e of net.edges) if (hasWalls(e)) this.layouts.set(e.id, this.compute(e))
+    for (const e of net.edges) {
+      if (hasWalls(e)) this.layouts.set(e.id, this.compute(e))
+      else if (this.underpass.isApproach(e)) {
+        const lay = this.compute(e)
+        this.keepRetaining(e, lay)
+        this.approaches.add(e.id)
+        this.layouts.set(e.id, lay)
+      }
+    }
+  }
+
+  /** アンダーパスの出入口の坂か */
+  isApproach(e: Edge): boolean {
+    return this.approaches.has(e.id)
+  }
+
+  /** 出入口の坂の壁（擁壁）は、脇の地表が路面より高い所だけ残す（となりの頂点まで。壁は地表の高さへ下がっていく） */
+  private keepRetaining(e: Edge, lay: EdgeLayout): void {
+    for (const [wall, side] of [[lay.wallL, -1], [lay.wallR, 1]] as const) {
+      const low = Array.from(wall, (t, i) => {
+        if (Number.isNaN(t)) return false
+        const lat = t + side * 0.6
+        return this.underpass.surfaceY(e.xs[i] + lay.rx[i] * lat, e.zs[i] + lay.rz[i] * lat, e.ys[i], e) - e.ys[i] > 0.35
+      })
+      for (let i = 0; i < wall.length; i++) if (!low[i] && !low[i - 1] && !low[i + 1]) wall[i] = NaN
+    }
   }
 
   /** 壁のある道路の整理結果（壁のない道路は undefined） */
@@ -522,6 +572,8 @@ export class RoadLayout {
         for (const nb of this.nearby(px, pz, y, e)) {
           const f = nb.f
           if (this.sequential(e, f)) continue
+          // アンダーパスの脇の、0.5m 以上高い所を通る側道は、間に擁壁が要る
+          if (e.kind !== 'motorway' && !e.bridge && !f.tunnel && nb.y - y > 0.5) continue
           const c = r0x * nb.fx + r0z * nb.fz
           const opposite = c < -0.6 && f.oneway && f.kind === 'motorway' && e.oneway
           if (!this.within(nb)) continue
