@@ -83,11 +83,12 @@ const FEATURES = [
   { title: 'どこでも走れる', text: 'ブラウザ・スマホアプリ・Windows に対応。アカウントでコインや車種が同期される。' },
 ]
 
+// /about（紹介ページ）と同じ最新の掲載素材（public/images/intro/）を使う
 const SHOTS = [
-  { src: '/images/night.webp', caption: '夜の都心環状線。窓明かりと街灯' },
-  { src: '/images/sunset.webp', caption: '夕暮れ。空の色が刻々と変わる' },
-  { src: '/images/day.webp', caption: '昼。太陽の光と影' },
-  { src: '/images/aerial.webp', caption: '上から見た高架と交差点' },
+  { src: '/images/intro/01_night_expressway.webp', caption: '夜の都市高速を、どこまでも。本物の地図データで再現した東京の道' },
+  { src: '/images/intro/04_sunset_skytree.webp', caption: '夕暮れのスカイツリー。朝・昼・夕方・夜と時間が流れる' },
+  { src: '/images/intro/06_day_expressway.webp', caption: '街を流れる、たくさんの車。信号・合流・渋滞まで再現した交通' },
+  { src: '/images/intro/05_rainbow_bridge.webp', caption: 'レインボーブリッジを渡って。湾岸エリアまで走れる' },
 ]
 
 /** 形態ごとの短い案内（長文にせず箇条書き） */
@@ -303,7 +304,7 @@ const HINTS: Record<typeof kind, string[]> = {
   background:
     linear-gradient(90deg, rgba(5, 7, 15, 0.94) 0%, rgba(5, 7, 15, 0.62) 55%, rgba(5, 7, 15, 0.2) 100%),
     linear-gradient(0deg, var(--bg) 0%, rgba(5, 7, 15, 0) 35%),
-    url('/images/hero.webp') 70% center / cover no-repeat;
+    url('/images/intro/feature.webp') 72% center / cover no-repeat;
 }
 /* 上部ナビの可読性: 背景画像の明るい窓に白文字が埋もれないよう、上端に暗い帯を重ねる
    （右上は横グラデーションが薄く、ビルの窓明かりと文字が同化していた） */
@@ -530,7 +531,7 @@ h1 {
   background:
     linear-gradient(90deg, rgba(5, 7, 15, 0.9) 0%, rgba(5, 7, 15, 0.45) 70%, rgba(5, 7, 15, 0.25) 100%),
     linear-gradient(0deg, rgba(5, 7, 15, 0.85) 0%, rgba(5, 7, 15, 0) 45%),
-    url('/images/hero.webp') 72% center / cover no-repeat;
+    url('/images/intro/feature.webp') 68% center / cover no-repeat;
 }
 .kind-mobile-app .hero-body {
   padding-bottom: max(24px, env(safe-area-inset-bottom));
@@ -557,7 +558,7 @@ h1 {
 .kind-windows-app .hero {
   background:
     linear-gradient(90deg, rgba(5, 7, 15, 0.96) 0%, rgba(5, 7, 15, 0.72) 48%, rgba(5, 7, 15, 0.25) 100%),
-    url('/images/night.webp') 78% center / cover no-repeat;
+    url('/images/intro/feature.webp') 72% center / cover no-repeat;
 }
 .kind-windows-app .menu {
   border-radius: 10px;
