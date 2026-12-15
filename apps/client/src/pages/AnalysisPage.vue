@@ -1,0 +1,575 @@
+<script setup lang="ts">
+/**
+ * アクセス統計画面（/analysis）。管理者向け。
+ * 過去1ヶ月のアクセス数・上位の接続地域・平均プレイ時間・よくプレイされる
+ * 時間帯と、リアルタイム接続数を表示する。
+ * 認証は管理画面（/admin）と同じ仮パスワードで、APIは /admin/api/analysis
+ * （Cookie の Path が /admin のため）。IPアドレスの生データは表示しない。
+ * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
+ */
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+
+interface Daily {
+  date: string
+  pageAccesses: number
+  connections: number
+  playSessions: number
+  uniqueIps: number
+}
+interface Hourly {
+  hour: number
+  accesses: number
+  playSessions: number
+  playMinutes: number
+}
+interface Region {
+  country: string
+  region: string
+  city: string
+  sessions: number
+  uniqueIps: number
+}
+interface AnalysisData {
+  ok: boolean
+  realtime: { players: number; viewers: number; pending: number; connections: number }
+  recording: {
+    enabled: boolean
+    problem: string | null
+    queued: number
+    sent: number
+    dropped: number
+    failedBatches: number
+    lastSentAt: number | null
+    geoipRanges: number
+  }
+  summary: {
+    days: number
+    totals: {
+      pageAccesses: number
+      connections: number
+      playSessions: number
+      viewSessions: number
+      uniqueIps: number
+      uniqueUsers: number
+    }
+    daily: Daily[]
+    hourly: Hourly[]
+    regions: Region[]
+    regionSources: { source: string; sessions: number }[]
+    pages: { path: string; accesses: number }[]
+    play: { completedSessions: number; averageSec: number; medianSec: number; totalSec: number }
+  } | null
+  summaryError: string | null
+}
+
+const authed = ref(false)
+const password = ref('')
+const error = ref('')
+const busy = ref(false)
+const data = ref<AnalysisData | null>(null)
+const updatedAt = ref<Date | null>(null)
+let timer: ReturnType<typeof setInterval> | null = null
+
+async function api(path: string, body?: unknown): Promise<{ ok: boolean; [k: string]: unknown }> {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  })
+  const json = (await res.json().catch(() => ({}))) as { ok: boolean; [k: string]: unknown }
+  if (res.status === 401 && path !== '/admin/api/login') authed.value = false
+  return json
+}
+
+async function refresh() {
+  try {
+    const json = await api('/admin/api/analysis?days=30')
+    if (json.ok) {
+      authed.value = true
+      data.value = json as unknown as AnalysisData
+      updatedAt.value = new Date()
+      error.value = ''
+    }
+  } catch {
+    error.value = 'サーバーに接続できませんでした（この画面はゲームサーバーと同じアドレスで開いてください）'
+  }
+}
+
+async function login() {
+  busy.value = true
+  error.value = ''
+  try {
+    const json = await api('/admin/api/login', { password: password.value })
+    if (!json.ok) {
+      error.value = String(json.error ?? 'ログインできませんでした')
+      return
+    }
+    password.value = ''
+    authed.value = true
+    await refresh()
+  } catch {
+    error.value = 'サーバーに接続できませんでした（この画面はゲームサーバーと同じアドレスで開いてください）'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function logout() {
+  await api('/admin/api/logout', {}).catch(() => null)
+  authed.value = false
+  data.value = null
+}
+
+onMounted(async () => {
+  await refresh()
+  // リアルタイム接続数を追うため5秒ごとに更新する
+  timer = setInterval(() => {
+    if (authed.value) void refresh()
+  }, 5000)
+})
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
+
+const summary = computed(() => data.value?.summary ?? null)
+const dailyMax = computed(() =>
+  Math.max(1, ...(summary.value?.daily.map((d) => d.pageAccesses + d.connections) ?? [1])),
+)
+const hourlyMax = computed(() =>
+  Math.max(1, ...(summary.value?.hourly.map((h) => h.playMinutes) ?? [1])),
+)
+const regionMax = computed(() => Math.max(1, ...(summary.value?.regions.map((r) => r.sessions) ?? [1])))
+const peakHour = computed(() => {
+  const hourly = summary.value?.hourly ?? []
+  let best: Hourly | null = null
+  for (const h of hourly) if (!best || h.playMinutes > best.playMinutes) best = h
+  return best && best.playMinutes > 0 ? best : null
+})
+
+const fmtDuration = (sec: number) => {
+  if (sec < 60) return `${sec}秒`
+  if (sec < 3600) return `${Math.floor(sec / 60)}分${sec % 60 ? `${sec % 60}秒` : ''}`
+  return `${Math.floor(sec / 3600)}時間${Math.floor((sec % 3600) / 60)}分`
+}
+const regionLabel = (r: Region) =>
+  [r.country, r.region, r.city].filter(Boolean).join(' / ') || '不明'
+const sourceLabel = (s: string) =>
+  s === 'proxy-header'
+    ? '逆プロキシのヘッダ'
+    : s === 'geoip-csv'
+      ? 'ローカルGeoIP CSV'
+      : s === 'private'
+        ? 'ローカル（プライベートIP）'
+        : '不明'
+const shortDate = (date: string) => date.slice(5).replace('-', '/')
+</script>
+
+<template>
+  <div class="analysis">
+    <main>
+      <h1>アクセス統計</h1>
+
+      <form v-if="!authed" class="card login" @submit.prevent="login">
+        <p>管理者パスワードを入力してください（管理画面と同じです）。</p>
+        <input v-model="password" type="password" autocomplete="current-password" placeholder="パスワード" />
+        <button type="submit" :disabled="busy || !password">入る</button>
+        <p v-if="error" class="error">{{ error }}</p>
+      </form>
+
+      <template v-else-if="data">
+        <div class="bar">
+          <span class="hint">
+            過去30日（日本時間）・5秒ごとに自動更新<template v-if="updatedAt">
+              ・最終更新 {{ updatedAt.toLocaleTimeString('ja-JP') }}</template
+            >
+          </span>
+          <span class="spacer" />
+          <RouterLink to="/admin">サーバー管理</RouterLink>
+          <button type="button" @click="refresh">再読み込み</button>
+          <button type="button" @click="logout">ログアウト</button>
+        </div>
+
+        <section class="cards">
+          <div class="stat">
+            <span class="label">リアルタイム接続</span>
+            <strong>{{ data.realtime.connections.toLocaleString() }}</strong>
+            <span class="hint">
+              プレイ中 {{ data.realtime.players }} 人・観覧 {{ data.realtime.viewers }} 人・接続直後
+              {{ data.realtime.pending }} 人
+            </span>
+          </div>
+          <template v-if="summary">
+            <div class="stat">
+              <span class="label">過去30日のアクセス</span>
+              <strong>{{ summary.totals.pageAccesses.toLocaleString() }}</strong>
+              <span class="hint">ページ表示の回数</span>
+            </div>
+            <div class="stat">
+              <span class="label">過去30日の接続</span>
+              <strong>{{ summary.totals.connections.toLocaleString() }}</strong>
+              <span class="hint">
+                プレイ {{ summary.totals.playSessions.toLocaleString() }} 回・観覧
+                {{ summary.totals.viewSessions.toLocaleString() }} 回
+              </span>
+            </div>
+            <div class="stat">
+              <span class="label">ユニークIP / ユーザー</span>
+              <strong>
+                {{ summary.totals.uniqueIps.toLocaleString() }} /
+                {{ summary.totals.uniqueUsers.toLocaleString() }}
+              </strong>
+              <span class="hint">過去30日に現れた数</span>
+            </div>
+            <div class="stat">
+              <span class="label">平均プレイ時間</span>
+              <strong>{{ fmtDuration(summary.play.averageSec) }}</strong>
+              <span class="hint">
+                終了済み {{ summary.play.completedSessions.toLocaleString() }} 回・中央値
+                {{ fmtDuration(summary.play.medianSec) }}・合計 {{ fmtDuration(summary.play.totalSec) }}
+              </span>
+            </div>
+            <div class="stat">
+              <span class="label">よくプレイされる時間帯</span>
+              <strong v-if="peakHour">{{ peakHour.hour }}時台</strong>
+              <strong v-else>—</strong>
+              <span class="hint" v-if="peakHour">
+                過去30日で {{ Math.round(peakHour.playMinutes).toLocaleString() }} 分プレイ
+              </span>
+              <span class="hint" v-else>まだ記録がありません</span>
+            </div>
+          </template>
+        </section>
+
+        <p v-if="data.summaryError" class="card error-card">
+          過去30日の集計を表示できません: {{ data.summaryError }}<br />
+          <span class="hint">
+            記録状態: 送信済み {{ data.recording.sent.toLocaleString() }} 件・送信待ち
+            {{ data.recording.queued.toLocaleString() }} 件・破棄
+            {{ data.recording.dropped.toLocaleString() }} 件・GeoIP範囲
+            {{ data.recording.geoipRanges.toLocaleString() }} 件
+          </span>
+        </p>
+
+        <template v-if="summary">
+          <section class="card">
+            <h2>日別アクセス（過去30日）</h2>
+            <div class="daily-chart" role="img" aria-label="日別アクセス数のグラフ">
+              <div
+                v-for="d in summary.daily"
+                :key="d.date"
+                class="day"
+                :title="`${d.date} ページ ${d.pageAccesses}・接続 ${d.connections}・プレイ ${d.playSessions}・ユニークIP ${d.uniqueIps}`"
+              >
+                <div class="day-bars">
+                  <div
+                    class="bar-page"
+                    :style="{ height: `${(d.pageAccesses / dailyMax) * 100}%` }"
+                  />
+                  <div
+                    class="bar-conn"
+                    :style="{ height: `${(d.connections / dailyMax) * 100}%` }"
+                  />
+                </div>
+                <span class="day-label">{{ shortDate(d.date) }}</span>
+              </div>
+            </div>
+            <p class="hint">青＝ページ表示、橙＝接続（プレイ・観覧）。棒に触れると内訳が出ます。</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>日付</th><th>ページ表示</th><th>接続</th><th>プレイ</th><th>ユニークIP</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="d in [...summary.daily].reverse()" :key="d.date">
+                    <td>{{ d.date }}</td>
+                    <td>{{ d.pageAccesses.toLocaleString() }}</td>
+                    <td>{{ d.connections.toLocaleString() }}</td>
+                    <td>{{ d.playSessions.toLocaleString() }}</td>
+                    <td>{{ d.uniqueIps.toLocaleString() }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>時間帯（日本時間）</h2>
+            <div class="hourly-chart" role="img" aria-label="時間帯別プレイ時間のグラフ">
+              <div
+                v-for="h in summary.hourly"
+                :key="h.hour"
+                class="hour"
+                :title="`${h.hour}時台 プレイ ${Math.round(h.playMinutes)}分・開始 ${h.playSessions}回・アクセス ${h.accesses}`"
+              >
+                <div class="hour-bar-wrap">
+                  <div
+                    class="hour-bar"
+                    :class="{ peak: peakHour?.hour === h.hour }"
+                    :style="{ height: `${(h.playMinutes / hourlyMax) * 100}%` }"
+                  />
+                </div>
+                <span class="hour-label">{{ h.hour }}</span>
+              </div>
+            </div>
+            <p class="hint">
+              棒＝過去30日のプレイ時間の合計（時間帯を跨いだ分も配分）。濃い棒が最もプレイされる時間帯です。
+            </p>
+          </section>
+
+          <section class="card">
+            <h2>上位の接続地域（過去30日）</h2>
+            <p v-if="summary.regions.length === 0" class="hint">まだ接続の記録がありません。</p>
+            <table v-else>
+              <thead>
+                <tr><th>地域</th><th>接続</th><th>ユニークIP</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in summary.regions" :key="i">
+                  <td>{{ regionLabel(r) }}</td>
+                  <td>{{ r.sessions.toLocaleString() }}</td>
+                  <td>{{ r.uniqueIps.toLocaleString() }}</td>
+                  <td class="region-bar-cell">
+                    <div class="region-bar" :style="{ width: `${(r.sessions / regionMax) * 100}%` }" />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="hint">
+              地域の判定方法:
+              <template v-for="(s, i) in summary.regionSources" :key="s.source">
+                {{ i ? '・' : '' }}{{ sourceLabel(s.source) }} {{ s.sessions.toLocaleString() }} 件
+              </template>
+              。外部サービスへIPアドレスは送っていません（逆プロキシのヘッダか、サーバー内のGeoIP
+              CSVだけで判定します）。「不明」が多い場合は、逆プロキシの地域ヘッダかGeoIP CSVの設定が必要です。
+            </p>
+          </section>
+
+          <section class="card">
+            <h2>ページ別アクセス（過去30日）</h2>
+            <p v-if="summary.pages.length === 0" class="hint">まだページ表示の記録がありません。</p>
+            <table v-else>
+              <thead>
+                <tr><th>ページ</th><th>表示回数</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="p in summary.pages" :key="p.path">
+                  <td>{{ p.path }}</td>
+                  <td>{{ p.accesses.toLocaleString() }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="hint">
+              数え方: アクセス数は既知の画面のページ表示（静的ファイル・道路データ・管理画面・この画面は除く）、
+              接続数はWebSocket接続の回数です。接続ごとにIPアドレス・地域・開始／終了時刻をDBに保管し、
+              保持期間（既定400日）を過ぎた分は消します。平均プレイ時間は終了済みセッションの平均で、
+              異常切断は最後の生存確認（1分ごと）で閉じます。
+            </p>
+          </section>
+        </template>
+      </template>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.analysis {
+  min-height: 100vh;
+}
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: max(24px, env(safe-area-inset-top)) clamp(16px, 4vw, 32px) 64px;
+}
+h1 {
+  font-size: clamp(24px, 4vw, 34px);
+  margin: 0 0 16px;
+}
+h2 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+.card {
+  background: var(--panel, rgba(127, 127, 127, 0.12));
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 12px;
+  padding: 18px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login input {
+  max-width: 320px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+}
+button {
+  align-self: flex-start;
+  padding: 9px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+.spacer {
+  flex: 1;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.stat {
+  background: var(--panel, rgba(127, 127, 127, 0.12));
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stat .label {
+  font-size: 13px;
+  opacity: 0.75;
+}
+.stat strong {
+  font-size: 30px;
+  line-height: 1.1;
+}
+.error {
+  color: #e5484d;
+  margin: 0;
+  font-size: 14px;
+}
+.error-card {
+  color: #e5484d;
+  font-size: 14px;
+}
+.hint {
+  opacity: 0.7;
+  font-size: 13px;
+  margin: 0;
+}
+.daily-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 180px;
+}
+.day {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+.day-bars {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1px;
+}
+.bar-page,
+.bar-conn {
+  width: 45%;
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+}
+.bar-page {
+  background: #4c8dff;
+}
+.bar-conn {
+  background: #f2994a;
+}
+.day-label {
+  font-size: 9px;
+  opacity: 0.65;
+  writing-mode: vertical-rl;
+  height: 34px;
+}
+.hourly-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 160px;
+}
+.hour {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+.hour-bar-wrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.hour-bar {
+  width: 100%;
+  min-height: 1px;
+  border-radius: 3px 3px 0 0;
+  background: rgba(76, 141, 255, 0.55);
+}
+.hour-bar.peak {
+  background: #f2994a;
+}
+.hour-label {
+  font-size: 10px;
+  opacity: 0.65;
+}
+.table-wrap {
+  overflow-x: auto;
+  max-height: 320px;
+  overflow-y: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  white-space: nowrap;
+}
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+}
+.region-bar-cell {
+  width: 35%;
+}
+.region-bar {
+  height: 10px;
+  min-width: 2px;
+  border-radius: 3px;
+  background: #4c8dff;
+}
+</style>

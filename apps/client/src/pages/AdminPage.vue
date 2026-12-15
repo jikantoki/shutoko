@@ -304,6 +304,7 @@ onMounted(async () => {
             MOB 首都高 {{ settings.expressCount }} 台・一般道 {{ settings.groundCount }} 台・自転車 {{ settings.bicycleCount ?? 0 }} 台
           </span>
           <span class="spacer" />
+          <RouterLink to="/analysis">アクセス統計</RouterLink>
           <button type="button" @click="refresh">再読み込み</button>
           <button type="button" @click="logout">ログアウト</button>
         </div>

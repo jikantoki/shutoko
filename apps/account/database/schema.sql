@@ -250,3 +250,32 @@ CREATE TABLE IF NOT EXISTS jobs (
   KEY idx_jobs_user_status (secretId, status),
   CONSTRAINT fk_jobs_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- アクセス統計（/analysis 用。ゲームサーバーが接続のたびに内部APIで記録する）
+-- ページ表示（kind=page）と WebSocket 接続（connection → player / viewer）を
+-- 1接続1行で持ち、IPアドレス・地域・開始／プレイ開始／最終生存確認／終了時刻を残す。
+-- 地域はゲームサーバー側で逆プロキシのヘッダかローカルGeoIP CSVから決める
+-- （外部サービスへIPは送らない）。閲覧は管理画面認証を通した /analysis のみで、
+-- 公開APIは無い。保持期間（既定400日）を過ぎた行は記録・集計のついでに消す。
+-- 異常切断で endedAt が無い行は lastSeenAt を終了時刻として扱う。
+CREATE TABLE IF NOT EXISTS access_sessions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  sessionKey VARCHAR(64) NOT NULL COMMENT 'ゲームサーバーが発行する接続ごとのキー',
+  kind VARCHAR(16) NOT NULL DEFAULT 'connection' COMMENT 'page / connection / player / viewer',
+  ip VARCHAR(45) NOT NULL DEFAULT '' COMMENT '接続元IPアドレス（IPv4/IPv6）',
+  country VARCHAR(64) NOT NULL DEFAULT '' COMMENT '国（地域判定の結果。不明は空）',
+  region VARCHAR(128) NOT NULL DEFAULT '' COMMENT '都道府県／州（不明は空）',
+  city VARCHAR(128) NOT NULL DEFAULT '' COMMENT '市区町村（不明は空）',
+  regionSource VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'proxy-header / geoip-csv / private / unknown',
+  userId VARCHAR(64) NULL COMMENT 'ログイン済みプレイヤーの表示ID（観覧・ページ表示は NULL）',
+  path VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'ページ表示のパス（kind=page のみ）',
+  startedAt BIGINT NOT NULL COMMENT '接続・表示開始 epoch ms',
+  playStartedAt BIGINT NULL COMMENT 'プレイ参加 epoch ms（kind=player のみ）',
+  lastSeenAt BIGINT NOT NULL COMMENT '最後の生存確認 epoch ms',
+  endedAt BIGINT NULL COMMENT '切断 epoch ms（未終了・異常切断は NULL）',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_access_session (sessionKey),
+  KEY idx_access_started (startedAt),
+  KEY idx_access_kind_started (kind, startedAt),
+  KEY idx_access_ip (ip)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

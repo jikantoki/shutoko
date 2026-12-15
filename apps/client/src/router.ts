@@ -8,6 +8,7 @@
  *   /violations 違反履歴とランキング
  *   /profile   運転免許証風のプロフィールカード
  *   /admin     サーバー管理者向け設定（ナビには出さない）
+ *   /analysis  アクセス統計（管理者向け。過去1ヶ月のアクセス数・接続地域・平均プレイ時間・時間帯）
  *   /account   オンラインアカウント（登録・ログイン必須。データは自動同期）
  *   /user/{userId} 公開プロフィール（表示IDで引く）
  *   /about     紹介ページ（Google Play 掲載素材に合わせた紹介用ホームページ）
@@ -76,6 +77,11 @@ export const router = createRouter({
       path: '/admin',
       component: () => import('./pages/AdminPage.vue'),
       meta: { title: 'サーバー管理 — Shutoko Drive' },
+    },
+    {
+      path: '/analysis',
+      component: () => import('./pages/AnalysisPage.vue'),
+      meta: { title: 'アクセス統計 — Shutoko Drive' },
     },
     { path: '/:rest(.*)*', redirect: '/' },
   ],

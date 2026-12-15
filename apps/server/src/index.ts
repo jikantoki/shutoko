@@ -10,6 +10,8 @@
  *     /play     プレイ画面
  *     /view     観覧画面（地図・全 MOB・全プレイヤーの位置とサーバー負荷。プレイはしない）
  *     /stats    サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
+ *     /analysis アクセス統計（過去1ヶ月のアクセス数・接続地域・平均プレイ時間・
+ *               時間帯とリアルタイム接続数。管理画面のパスワード認証が必要）
  *     /stats.json その数値（JSON）
  *     /health   稼働確認（JSON）
  *
@@ -28,7 +30,15 @@
  *   ACCOUNT_API_URL アカウントAPI（PHP）の中継先。既定 http://127.0.0.1:8788、Docker では http://account:80
  *   ACCOUNT_INTERNAL_KEY アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。
  *                        未設定だと付与できない。プレイ参加にはアカウントのログインが必須で、
- *                        hello のトークンをアカウントAPIで検証する。観覧（view）は未ログイン可）
+ *                        hello のトークンをアカウントAPIで検証する。観覧（view）は未ログイン可。
+ *                        アクセス統計の記録・集計にも同じキーを使う）
+ *   ACCESS_LOG     アクセス統計の記録（既定オン。0 で止める）
+ *   ACCESS_GEOIP_CSV 地域判定用のローカルGeoIP CSV（開始IP,終了IP,国,都道府県／州,市区町村。
+ *                        外部サービスへIPは送らない。未設定なら逆プロキシのヘッダだけ使う）
+ *   ACCESS_RETENTION_DAYS アクセス統計の保持日数（既定400日）
+ *   TRUST_PROXY    1 のとき X-Forwarded-For 等の逆プロキシ用ヘッダを常に信用する
+ *                        （Cloudflare等の外部逆プロキシ経由の場合。既定は接続元が
+ *                        ローカルのときだけ信用する）
  *
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
@@ -42,6 +52,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
+import { AccessLogger } from './access.ts'
 import {
   RoadNetwork,
   decodeNetwork,
@@ -78,6 +89,8 @@ import {
 const PORT = Number(process.env.PORT ?? 8787)
 const ACCOUNT_API_URL = process.env.ACCOUNT_API_URL ?? 'http://127.0.0.1:8788'
 const ACCOUNT_INTERNAL_KEY = process.env.ACCOUNT_INTERNAL_KEY ?? ''
+/** アクセス統計（/analysis）の記録。接続ごとにIP・地域・開始／終了をDBへ保管する */
+const accessLog = new AccessLogger(ACCOUNT_API_URL, ACCOUNT_INTERNAL_KEY)
 
 /** アカウントAPIを叩く（トークン検証・内部付与用） */
 async function accountApi(path: string, init: RequestInit = {}): Promise<Record<string, unknown> | null> {
@@ -383,6 +396,12 @@ function sendIndex(req: IncomingMessage, res: ServerResponse, path: string): boo
   return true
 }
 
+/** アクセス統計でページ表示として数える画面（/admin・/analysis 自体は除く） */
+const PAGE_ROUTES = new Set([
+  '/', '/about', '/view', '/play', '/settings', '/profile', '/violations',
+  '/account', '/info', '/credits', '/stats',
+])
+
 const stats = new ServerStats()
 
 /** 走っているプレイヤーの人数（観覧画面の接続は数えない） */
@@ -486,12 +505,21 @@ const http = createServer((req, res) => {
   } else {
     // トップ・紹介・観覧はページごとのメタタグ・OGPに書き換えた index.html を返す
     const pagePath = path.length > 1 ? path.replace(/\/+$/, '') : path
+    // アクセス統計: 既知の画面のページ表示だけを数える（静的ファイル・データ・
+    // 管理画面・統計画面自体は数えない）
+    const recordPage = () => {
+      if (req.method === 'GET' && PAGE_ROUTES.has(pagePath)) accessLog.page(req, pagePath)
+    }
     if (PAGE_META[pagePath]) {
-      if (sendIndex(req, res, pagePath)) return
+      if (sendIndex(req, res, pagePath)) {
+        recordPage()
+        return
+      }
     } else if (sendFile(req, res, join(STATIC_DIR, path))) {
       return
     } else if (sendIndex(req, res, pagePath)) {
       // SPA のほかの画面（/play 等）はトップ用のメタタグのまま返す
+      recordPage()
       return
     }
   }
@@ -649,6 +677,31 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     adminJson(res, 401, { ok: false, error: 'ログインが必要です' })
     return
   }
+  if (path === '/admin/api/analysis' && method === 'GET') {
+    // アクセス統計（/analysis）。リアルタイム接続数はこのサーバーの現在値、
+    // 過去1ヶ月の集計はアカウントDB（access_sessions）から取る。
+    // IPアドレスを含む生データは出さず、集計だけを返す
+    const daysParam = Number(new URL(req.url ?? '/', 'http://localhost').searchParams.get('days') ?? 30)
+    const days = Number.isFinite(daysParam) ? Math.max(1, Math.min(366, Math.round(daysParam))) : 30
+    const summary = await accessLog.summary(days)
+    let viewers = 0
+    let pending = 0
+    for (const c of clients.values()) {
+      if (c.viewer && !c.player) viewers++
+      else if (!c.player) pending++
+    }
+    adminJson(res, 200, {
+      ok: true,
+      realtime: { players: playerCount(), viewers, pending, connections: clients.size },
+      recording: accessLog.status(),
+      summary,
+      summaryError: summary
+        ? null
+        : accessLog.status().problem ??
+          'アカウントAPIから集計を取得できませんでした（アカウント側（MySQL + PHP）が起動しているか確認してください）',
+    })
+    return
+  }
   if (path === '/admin/api/state' && method === 'GET') {
     adminJson(res, 200, adminState())
     return
@@ -798,6 +851,10 @@ interface Client {
   lastStateAt: number
   /** この tick に送る MOB スナップショット（符号化フェーズで入れる） */
   mobBuf: ArrayBuffer | null
+  /** アクセス統計のセッションキー（DBの access_sessions と対応） */
+  accessKey: string
+  /** アクセス統計に player 移行を記録済みか */
+  accessPlayerRecorded: boolean
 }
 
 const clients = new Map<WebSocket, Client>()
@@ -940,6 +997,10 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
     if (c.congestion) sendRaw(ws, congestion.encode())
   }
+  if (!c.accessPlayerRecorded) {
+    c.accessPlayerRecorded = true
+    accessLog.update(c.accessKey, 'player', c.userId)
+  }
   const base: PlayerState = c.player ?? { x: 0, y: 0, z: 0, h: 0, v: 0 }
   c.player = {
     ...base,
@@ -954,8 +1015,8 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
   }
 }
 
-wss.on('connection', (ws) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null }
+wss.on('connection', (ws, req) => {
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length + bicycle.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -982,6 +1043,7 @@ wss.on('connection', (ws) => {
       // 観覧画面。プレイヤーとしては参加しない（既に走っている接続では無視）
       if (!c.player && !c.viewer) {
         c.viewer = true
+        accessLog.update(c.accessKey, 'viewer')
         c.congestion = true
         sendRaw(ws, congestion.encode())
         // 開催中なら観覧画面にもイベント地点（半径100m）を表示させる
@@ -1097,11 +1159,18 @@ wss.on('connection', (ws) => {
   })
   ws.on('close', () => {
     clients.delete(ws)
+    accessLog.end(c.accessKey)
     // 切断したら保持中の信号ロックを解放する
     broadcastSignals(signalPriority.release(c.id, ground.time, 'cancel'))
     console.log(`切断: プレイヤー${c.id}（${clients.size}人）`)
   })
 })
+
+// アクセス統計の生存確認（1分ごと）。異常切断・サーバー停止で終了記録が
+// 残らなかったセッションは、最後の生存確認時刻でプレイ時間を閉じる
+setInterval(() => {
+  if (clients.size) accessLog.heartbeat([...clients.values()].map((c) => c.accessKey))
+}, 60_000).unref?.()
 
 // ---- メインループ ----
 // 負荷削減の方針:

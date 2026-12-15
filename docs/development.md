@@ -314,6 +314,8 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 
 サーバーの CPU・メモリ・ネットワーク帯域は `/stats` の画面で見られます（1秒ごとに更新、直近3分のグラフ付き）。観覧画面 `/view` の下部にも同じ表示が出ます。数値だけ欲しいときは `/stats.json` です。
 
+アクセス数・接続地域・平均プレイ時間・時間帯は `/analysis` の画面で見られます（管理画面と同じパスワード認証。リアルタイム接続数は5秒ごとに更新、過去30日の集計はアカウント用 MySQL の `access_sessions` から取ります）。記録には `ACCOUNT_INTERNAL_KEY` が必要で、地域判定は逆プロキシのヘッダかローカルGeoIP CSV（`ACCESS_GEOIP_CSV`）だけで行い、外部サービスへIPアドレスは送りません。詳細は docs/pages-controls.md の「アクセス統計」を見てください。
+
 #### オンラインアカウント
 
 オンラインアカウントは **MySQL + PHP + composer** で実装しています。ベースは
@@ -391,6 +393,10 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
 | `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
 | `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
+| `ACCESS_LOG` | アクセス統計（`/analysis`）の記録。`0` で止める（ゲームサーバー側） | 任意（既定オン） |
+| `ACCESS_GEOIP_CSV` | 地域判定用のローカルGeoIP CSVのパス（`開始IP,終了IP,国,都道府県／州,市区町村`、IPv4範囲。外部サービスへIPは送らない） | 任意 |
+| `ACCESS_RETENTION_DAYS` | アクセス統計の保持日数 | 任意（既定400日） |
+| `TRUST_PROXY` | `1` で `X-Forwarded-For` 等の逆プロキシ用ヘッダを常に信用する（Cloudflare等の外部逆プロキシ経由の場合。既定は接続元がローカルのときだけ信用） | 任意 |
 
 API（`apps/account/public/index.php`）:
 
@@ -416,6 +422,8 @@ API（`apps/account/public/index.php`）:
 | `POST /me/jobs/offer` | 依頼の登録（基本報酬は経路距離からサーバー計算） |
 | `POST /me/jobs/{id}/accept`・`pickup`・`complete`・`cancel` | 受注・集荷・完了・取消（報酬・クエスト・完了数はサーバー確定） |
 | `POST /internal/coins/adjust` | ゲームサーバー専用（`X-Internal-Key` 必須。イベント報酬・管理画面増減） |
+| `POST /internal/access/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の記録。接続ごとにIP・地域・開始／生存確認／終了を `access_sessions` へ保管） |
+| `POST /internal/access/summary` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の集計。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
 | `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
 | `GET /admin/users` | 有効アカウント一覧（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
 | `POST /admin/users/{userId}/status` | アカウントの無効化・有効化（`role=admin` のみ。自分自身と管理者は無効化不可） |
@@ -509,7 +517,7 @@ API（`apps/account/public/index.php`）:
 schema.sql が再実行されませんが、アカウントAPIが不足テーブル・列を自動で足すため、
 通常はデプロイ（再ビルド・再起動）と `.env` への `ACCOUNT_INTERNAL_KEY` 追加だけで追随できます。
 手で追随させる場合は、schema.sql の新しいテーブル（`player_settings` / `owned_cars` /
-`coin_ledger` / `jobs`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
+`coin_ledger` / `jobs` / `access_sessions`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
 （既にある列はエラーになるため、その列だけ飛ばしてください）:
 
 ```sql

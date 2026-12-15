@@ -30,6 +30,12 @@ declare(strict_types=1);
  *   POST /me/jobs/{id}/accept|pickup|complete|cancel  受注・集荷・完了・取消
  *   POST /internal/coins/adjust {userId, delta, reason, idempotencyKey}
  *                         ゲームサーバー専用（X-Internal-Key 必須）
+ *   POST /internal/access/batch {records, retentionDays?}
+ *                         アクセス統計の記録（ゲームサーバー専用。接続ごとにIP・地域・
+ *                         開始／生存確認／終了を access_sessions へ保管）
+ *   POST /internal/access/summary {days?}
+ *                         アクセス統計の集計（ゲームサーバー専用。/analysis が
+ *                         管理画面の認証を通して中継する。公開APIは無い）
  *   GET  /users/{userId}  公開プロフィール（ログイン不要。無効・不存在は 404）
  *   GET  /admin/users     有効アカウント一覧（role=admin のみ。?includeDisabled=1 で無効も）
  *   POST /admin/users/{userId}/status  {disabled} 無効化・有効化（role=admin のみ）
@@ -46,6 +52,7 @@ if (is_file($autoload)) {
     require dirname(__DIR__) . '/src/Database.php';
     require dirname(__DIR__) . '/src/Mailer.php';
     require dirname(__DIR__) . '/src/EconomyTrait.php';
+    require dirname(__DIR__) . '/src/AccessTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
 }
 
@@ -217,6 +224,25 @@ try {
             (string) ($body['reason'] ?? 'internal'),
             (string) ($body['idempotencyKey'] ?? ''),
         );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
+    // アクセス統計（ゲームサーバー専用）。記録も集計も内部キー必須で、
+    // IPアドレスを含む生データ・集計を公開APIからは出さない
+    if ($method === 'POST' && ($path === '/internal/access/batch' || $path === '/internal/access/summary')) {
+        $expected = Database::config('ACCOUNT_INTERNAL_KEY', 'Account_Internal_Key');
+        $given = $_SERVER['HTTP_X_INTERNAL_KEY'] ?? '';
+        if ($expected === '' || !hash_equals($expected, $given)) {
+            throw new ApiException(403, '内部APIのキーが無効です');
+        }
+        $body = jsonBody();
+        if ($path === '/internal/access/batch') {
+            $records = is_array($body['records'] ?? null) ? $body['records'] : [];
+            $result = $service->recordAccess($records, (int) ($body['retentionDays'] ?? 400));
+        } else {
+            $result = $service->accessSummary((int) ($body['days'] ?? 30));
+        }
         respond(200, ['ok' => true] + $result);
         return;
     }
