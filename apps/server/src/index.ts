@@ -291,6 +291,98 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
   return true
 }
 
+/**
+ * ページごとのメタタグ・OGP（トップ /・紹介 /about・観覧 /view）。
+ * SPA の index.html はトップ用の内容が書いてあるので、/about・/view へ
+ * 直接アクセスしたとき（SNS のクローラーは JS を実行しない）は、配信時に
+ * ここで title・description・og:*・twitter:*・canonical を書き換えて返す。
+ * ドメインは https://shutoko.enoki.xyz 前提で、og:url・og:image は絶対URL。
+ * 画像は apps/client/public/images/ogp/ の 1200×630 JPEG
+ * （元画像: top=images/hero.webp、about=store/google-play/feature-graphic.png、
+ *   view=images/aerial.webp。WebP は一部のSNSが読めないため JPEG にしている）。
+ * 文面を変えるときは index.html（トップ）とクライアントの router.ts も合わせること。
+ */
+const SITE_ORIGIN = 'https://shutoko.enoki.xyz'
+interface PageMeta { title: string; description: string; image: string; imageAlt: string }
+const PAGE_META: Record<string, PageMeta> = {
+  '/': {
+    title: 'Shutoko Drive | 夜の首都高を走る3Dドライブゲーム',
+    description:
+      '夜の首都高を走る3Dドライブゲーム。PLATEAUの街並み、渋滞するMOB、自由に書き換えられるナンバープレート。ブラウザ・Android・Windowsで遊べます。',
+    image: `${SITE_ORIGIN}/images/ogp/top.jpg`,
+    imageAlt: '夜の首都高を走る赤い車と、窓明かりのビル群',
+  },
+  '/about': {
+    title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介',
+    description:
+      '東京の街を、自由に走れ。本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。配達やタクシーの仕事でコインを稼げる3Dオープンワールド・ドライブゲームです。',
+    image: `${SITE_ORIGIN}/images/ogp/about.jpg`,
+    imageAlt: '夜の東京タワーへ向かって赤いスポーツカーが走る、東京の街を再現したドライブゲームの画面',
+  },
+  '/view': {
+    title: '観覧 — Shutoko Drive | 東京の交通をリアルタイムで見る',
+    description:
+      'Shutoko Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
+    image: `${SITE_ORIGIN}/images/ogp/view.jpg`,
+    imageAlt: '上空から見た東京の街並みと、窓明かりのビル群の中を走る都市高速',
+  },
+}
+
+const escapeAttr = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+
+/** index.html のメタタグをページごとの内容へ書き換える */
+function applyPageMeta(html: string, path: string, meta: PageMeta): string {
+  const url = SITE_ORIGIN + (path === '/' ? '/' : path)
+  const set = (attr: string, key: string, value: string) => {
+    const re = new RegExp(`(<meta ${attr}="${key}" content=")[^"]*(")`)
+    html = html.replace(re, `$1${escapeAttr(value)}$2`)
+  }
+  html = html.replace(/<title>[^<]*<\/title>/, `<title>${escapeAttr(meta.title)}</title>`)
+  set('name', 'description', meta.description)
+  set('property', 'og:title', meta.title)
+  set('property', 'og:description', meta.description)
+  set('property', 'og:url', url)
+  set('property', 'og:image', meta.image)
+  set('property', 'og:image:alt', meta.imageAlt)
+  set('name', 'twitter:title', meta.title)
+  set('name', 'twitter:description', meta.description)
+  set('name', 'twitter:image', meta.image)
+  set('name', 'twitter:image:alt', meta.imageAlt)
+  html = html.replace(/(<link rel="canonical" href=")[^"]*(")/, `$1${escapeAttr(url)}$2`)
+  return html
+}
+
+/** 書き換え済み index.html のキャッシュ（元ファイルの更新時刻が変わったら作り直す） */
+const indexCache = new Map<string, { mtime: number; body: Buffer; gz: Buffer }>()
+
+/** SPA の入口（index.html）を、ページごとのメタタグに書き換えて返す */
+function sendIndex(req: IncomingMessage, res: ServerResponse, path: string): boolean {
+  const file = join(STATIC_DIR, 'index.html')
+  if (!existsSync(file)) return false
+  const meta = PAGE_META[path] ?? PAGE_META['/']
+  const mtime = statSync(file).mtimeMs
+  let hit = indexCache.get(path)
+  if (!hit || hit.mtime !== mtime) {
+    const body = Buffer.from(applyPageMeta(readFileSync(file, 'utf8'), PAGE_META[path] ? path : '/', meta), 'utf8')
+    hit = { mtime, body, gz: gzipSync(body, { level: 6 }) }
+    indexCache.set(path, hit)
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'no-cache',
+    Vary: 'Accept-Encoding',
+  }
+  if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(hit.gz.length) })
+    res.end(hit.gz)
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': String(hit.body.length) })
+    res.end(hit.body)
+  }
+  return true
+}
+
 const stats = new ServerStats()
 
 /** 走っているプレイヤーの人数（観覧画面の接続は数えない） */
@@ -392,8 +484,16 @@ const http = createServer((req, res) => {
     void adminApi(req, res, path)
     return
   } else {
-    if (sendFile(req, res, join(STATIC_DIR, path === '/' ? 'index.html' : path))) return
-    if (sendFile(req, res, join(STATIC_DIR, 'index.html'))) return
+    // トップ・紹介・観覧はページごとのメタタグ・OGPに書き換えた index.html を返す
+    const pagePath = path.length > 1 ? path.replace(/\/+$/, '') : path
+    if (PAGE_META[pagePath]) {
+      if (sendIndex(req, res, pagePath)) return
+    } else if (sendFile(req, res, join(STATIC_DIR, path))) {
+      return
+    } else if (sendIndex(req, res, pagePath)) {
+      // SPA のほかの画面（/play 等）はトップ用のメタタグのまま返す
+      return
+    }
   }
   res.writeHead(404)
   res.end('not found')

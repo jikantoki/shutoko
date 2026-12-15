@@ -97,6 +97,58 @@ router.beforeEach(async (to) => {
   return true
 })
 
+/**
+ * トップ・紹介・観覧のメタタグ・OGP。
+ * SNS のクローラー向けにはゲームサーバーが配信時に書き換える
+ * （apps/server/src/index.ts の PAGE_META）が、アプリ内で画面を移ったときも
+ * description・og:* が前の画面のままにならないよう、ここでも追随させる。
+ * 文面・画像はサーバー側と index.html に合わせること。
+ */
+const PAGE_META: Record<string, { title: string; description: string; image: string; imageAlt: string }> = {
+  '/': {
+    title: 'Shutoko Drive | 夜の首都高を走る3Dドライブゲーム',
+    description:
+      '夜の首都高を走る3Dドライブゲーム。PLATEAUの街並み、渋滞するMOB、自由に書き換えられるナンバープレート。ブラウザ・Android・Windowsで遊べます。',
+    image: 'https://shutoko.enoki.xyz/images/ogp/top.jpg',
+    imageAlt: '夜の首都高を走る赤い車と、窓明かりのビル群',
+  },
+  '/about': {
+    title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介',
+    description:
+      '東京の街を、自由に走れ。本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。配達やタクシーの仕事でコインを稼げる3Dオープンワールド・ドライブゲームです。',
+    image: 'https://shutoko.enoki.xyz/images/ogp/about.jpg',
+    imageAlt: '夜の東京タワーへ向かって赤いスポーツカーが走る、東京の街を再現したドライブゲームの画面',
+  },
+  '/view': {
+    title: '観覧 — Shutoko Drive | 東京の交通をリアルタイムで見る',
+    description:
+      'Shutoko Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
+    image: 'https://shutoko.enoki.xyz/images/ogp/view.jpg',
+    imageAlt: '上空から見た東京の街並みと、窓明かりのビル群の中を走る都市高速',
+  },
+}
+
+function applyPageMeta(path: string): void {
+  const meta = PAGE_META[path]
+  if (!meta) return
+  const url = 'https://shutoko.enoki.xyz' + (path === '/' ? '/' : path)
+  const set = (selector: string, value: string) => {
+    document.querySelector(selector)?.setAttribute('content', value)
+  }
+  set('meta[name="description"]', meta.description)
+  set('meta[property="og:title"]', meta.title)
+  set('meta[property="og:description"]', meta.description)
+  set('meta[property="og:url"]', url)
+  set('meta[property="og:image"]', meta.image)
+  set('meta[property="og:image:alt"]', meta.imageAlt)
+  set('meta[name="twitter:title"]', meta.title)
+  set('meta[name="twitter:description"]', meta.description)
+  set('meta[name="twitter:image"]', meta.image)
+  set('meta[name="twitter:image:alt"]', meta.imageAlt)
+  document.querySelector('link[rel="canonical"]')?.setAttribute('href', url)
+}
+
 router.afterEach((to) => {
   if (typeof to.meta.title === 'string') document.title = to.meta.title
+  applyPageMeta(to.path)
 })
