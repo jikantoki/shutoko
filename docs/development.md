@@ -867,7 +867,13 @@ Android の `app-release.apk` / `app-release.aab`（各約190MB）は、GitHub �
 前提:
 
 - GitHub CLI（`gh`、https://cli.github.com/）が入っていて
-  `gh auth login` 済みであること
+  `gh auth login` 済みであること。Windows で winget
+  （`winget install --id GitHub.cli -e`）で入れた直後は、開いている
+  PowerShell の PATH に `gh` が無く見つからないことがあります
+  （2026-12-15 に実際に発生）。その場合もスクリプトが既知の
+  インストール先（`C:\Program Files\GitHub CLI\gh.exe` 等）を探して
+  フルパスで使うので、そのまま実行できます。PowerShell を開き直せば
+  PATH も反映されます
 - 成果物がビルド済みであること
   - Windows: `npm run electron:build` → `apps/client/release/Shutoko Drive Setup <バージョン>.exe`
   - Android APK: `apps/client/android/app/build/outputs/apk/release/app-release.apk`
@@ -878,9 +884,12 @@ Android の `app-release.apk` / `app-release.aab`（各約190MB）は、GitHub �
 使い方（リポジトリのルートで）:
 
 ```powershell
-npm run release              # 成果物を探して GitHub Releases へ上げる
-npm run release -- --dry-run # 探すだけ（何が上がるか確認。アップロードしない）
+cd D:\Shutoko
+npm run release -- --dry-run # まず探すだけ（何が上がるか確認。アップロードしない）
+npm run release              # 成果物を探して GitHub Releases へ上げる（実行前に1回確認あり）
+npm run release -- --yes     # 確認プロンプトを省略する
 npm run release -- --draft   # 新規作成時に下書きにする
+npm run release -- --help    # 使い方を表示する
 ```
 
 - タグは `apps/client/package.json` の `version` から `v<バージョン>`
@@ -889,6 +898,12 @@ npm run release -- --draft   # 新規作成時に下書きにする
 - 同じタグのリリースが既にあれば資産を上書き（`gh release upload --clobber`）、
   無ければ新規作成します。リリースノートは成果物一覧つきで自動生成します
 - 見つからない成果物は警告して、あるものだけ上げます。全部無ければエラーで止まります
+- 見つかった成果物はサイズと更新日時を表示します。クライアント／共有コードの
+  最終コミットより古いファイルは、最新ソースを取り込む前にビルドした古い成果物の可能性がある
+  ため警告します（バージョン違いの Setup.exe が複数ある場合は一番新しいものを
+  拾います）
+- アップロード直前に、対話端末では1回確認します（既存リリースの資産上書きは
+  取り消せないため）。`--yes` で省略できます
 - 手元の HEAD が `origin/main` と違う場合は警告します。タグはリモート側の
   コミットに付くため、ソースの変更は先に push しておくのがおすすめです
 - 実体は `tools/release.mjs` です。対象リポジトリは `origin` の URL から

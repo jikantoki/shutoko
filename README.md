@@ -54,9 +54,11 @@ python tools/icons/make_icons.py apps/client/public/icons
 npm run electron:build  # リポジトリのルートで実行
 
 # 成果物を GitHub Releases へ上げる（要 gh CLI + gh auth login）
+npm run release -- --dry-run # まず何が上がるか確認だけ（アップロードしない）
 npm run release         # Setup.exe / app-release.apk / app-release.aab を探して一発で上げる
                         #   （タグは apps/client/package.json の version から v<version>。
-                        #     既存リリースがあれば資産を上書き。-- --dry-run で確認だけ）
+                        #     既存リリースがあれば資産を上書き。実行前に1回確認あり。
+                        #     gh が PATH に無くても既知のインストール先を探す）
 ```
 
 - スマホアプリ版・Windows版は、アプリの設定画面でサーバー
