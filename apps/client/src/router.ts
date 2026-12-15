@@ -89,7 +89,7 @@ export const router = createRouter({
 })
 
 // ログイン必須の画面。トップ・観覧・サーバー状況・公開プロフィール・管理画面は
-// 未ログインでも見られる（管理画面は仮パスワード／管理者アカウントで別途守る）
+// 未ログインでも見られる（管理画面は ADMIN_USERS のアカウントだけが入れるよう、画面とサーバーで別途守る）
 const LOGIN_REQUIRED = ['/play', '/settings', '/profile', '/violations']
 
 router.beforeEach(async (to) => {

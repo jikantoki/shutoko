@@ -12,7 +12,7 @@
  *     /stats    サーバーの使用状況（CPU・メモリ・ネットワーク帯域）
  *     /analysis アクセス統計（過去1ヶ月のアクセス数・接続地域・平均プレイ時間・
  *               時間帯とリアルタイム接続数、過去30日のチャット履歴。
- *               管理画面のパスワード認証が必要）
+ *               管理画面に入れるアカウント（ADMIN_USERS）だけが見られる）
  *     /stats.json その数値（JSON）
  *     /health   稼働確認（JSON）
  *
@@ -27,7 +27,8 @@
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
- *   ADMIN_PASSWORD 管理画面（/admin）のパスワード。未設定なら仮の既定値 'admin'（将来は MySQL のアカウント管理へ移行する）
+ *   ADMIN_USERS    管理画面（/admin・/analysis）に入れるオンラインアカウントのユーザーID（@ の後ろ。カンマ区切り）。
+ *                        空なら誰も入れない。変更はサーバーの再起動で反映する
  *   ACCOUNT_API_URL アカウントAPI（PHP）の中継先。既定 http://127.0.0.1:8788、Docker では http://account:80
  *   ACCOUNT_INTERNAL_KEY アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。
  *                        未設定だと付与できない。プレイ参加にはアカウントのログインが必須で、
@@ -49,7 +50,7 @@ import { tmpdir } from 'node:os'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { gzipSync } from 'node:zlib'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
@@ -175,12 +176,16 @@ ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
 const congestion = new CongestionTracker(net)
-// ---- 管理画面（/admin）の仮実装 ----
-// 将来は MySQL でアカウント情報を管理する予定で、それまでの仮のパスワード認証。
-// 環境変数 ADMIN_PASSWORD があればそちらを優先し、なければ既定値 'admin'。
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin'
-/** 仮の既定パスワードのままか（誰でも入れるので、チャット履歴のIPアドレスを伏せる） */
-const ADMIN_PASSWORD_IS_DEFAULT = ADMIN_PASSWORD === 'admin'
+// ---- 管理画面（/admin・/analysis） ----
+// 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
+// プレイヤー名は誰でも同じ名前に変えられるので使わない。
+// ユーザーIDは DB 上で大文字・小文字を区別せず一意なので、小文字にそろえて比べる
+const ADMIN_USERS = new Set(
+  (process.env.ADMIN_USERS ?? '')
+    .split(',')
+    .map((s) => s.trim().replace(/^@/, '').toLowerCase())
+    .filter((s) => s !== ''),
+)
 /** 管理画面から切り替えられる設定（再起動で既定に戻る。永続化はしない） */
 const adminSettings = { signalPriority: true, idleSaver: true, farMobSaver: true }
 // ---- サーバー抜き打ちイベント ----
@@ -203,10 +208,8 @@ let eventSeq = 0
 const eventCandidates = net.edges.filter(
   (e) => e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60 && e.next.length > 0,
 )
-/** ログイン済みセッション（トークン → 有効期限 ms）。サーバー再起動で全て切れる */
-const adminSessions = new Map<string, number>()
-/** ログイン試行の記録（IP → 失敗時刻の列。総当たり対策） */
-const adminLoginFails = new Map<string, number[]>()
+/** 管理画面のセッション（トークン → 有効期限 ms とユーザーID）。サーバー再起動で全て切れる */
+const adminSessions = new Map<string, { exp: number; userId: string }>()
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
 )
@@ -572,15 +575,48 @@ function adminSessionToken(req: IncomingMessage): string | null {
   return null
 }
 
-function adminAuthed(req: IncomingMessage): boolean {
+/** 認証済みのセッションのユーザーID（なければ null） */
+function adminUserOf(req: IncomingMessage): string | null {
   const token = adminSessionToken(req)
-  if (!token) return false
-  const exp = adminSessions.get(token)
-  if (!exp || exp < Date.now()) {
+  if (!token) return null
+  const session = adminSessions.get(token)
+  if (!session || session.exp < Date.now()) {
     adminSessions.delete(token)
-    return false
+    return null
   }
-  return true
+  return session.userId
+}
+
+/**
+ * アカウントのトークンから、管理画面に入れるユーザーIDを確かめる。
+ * 無効化されたアカウント・期限切れのトークンはアカウントAPIが 401 を返す
+ */
+async function verifyAdminToken(token: string): Promise<{ userId: string } | { status: number; error: string }> {
+  if (ADMIN_USERS.size === 0) {
+    return { status: 403, error: '管理画面に入れるアカウントが設定されていません（環境変数 ADMIN_USERS）' }
+  }
+  if (!token) return { status: 401, error: 'オンラインアカウントでログインしてください' }
+  let userId: unknown
+  try {
+    const r = await fetch(`${ACCOUNT_API_URL.replace(/\/$/, '')}/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (r.status === 401 || r.status === 403) {
+      return { status: 401, error: 'ログインの期限が切れています。もう一度ログインしてください' }
+    }
+    const data = (await r.json()) as { ok?: boolean; user?: { userId?: unknown } } | null
+    if (r.ok && data?.ok === true) userId = data.user?.userId
+  } catch {
+    // 下でまとめて返す
+  }
+  if (typeof userId !== 'string' || !userId) {
+    return { status: 502, error: 'アカウントを確認できませんでした（アカウント側（MySQL + PHP）が起動しているか確認してください）' }
+  }
+  if (!ADMIN_USERS.has(userId.toLowerCase())) {
+    return { status: 403, error: `@${userId} には管理画面に入る権限がありません` }
+  }
+  return { userId }
 }
 
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -651,35 +687,30 @@ function adminState() {
 async function adminApi(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   const method = req.method ?? 'GET'
   if (path === '/admin/api/login' && method === 'POST') {
-    const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0].trim()
-    const now = Date.now()
-    const fails = (adminLoginFails.get(ip) ?? []).filter((ts) => now - ts < 5 * 60 * 1000)
-    if (fails.length >= 10) {
-      adminJson(res, 429, { ok: false, error: '試行回数が多すぎます。5分ほど待ってください' })
-      return
-    }
+    // オンラインアカウントのトークンを確かめ、ADMIN_USERS にいれば Cookie のセッションを発行する
     const body = await readJsonBody(req)
-    const given = typeof body.password === 'string' ? body.password : ''
-    // 長さの違いで情報が漏れないよう、ハッシュ同士で比べる
-    const a = createHash('sha256').update(given).digest()
-    const b = createHash('sha256').update(ADMIN_PASSWORD).digest()
-    if (!timingSafeEqual(a, b)) {
-      fails.push(now)
-      adminLoginFails.set(ip, fails)
-      adminJson(res, 401, { ok: false, error: 'パスワードが違います' })
+    const result = await verifyAdminToken(typeof body.token === 'string' ? body.token : '')
+    // 別のアカウントに切り替えたときに前の人のまま入れないよう、今のセッションは必ず捨てる
+    const old = adminSessionToken(req)
+    if (old) adminSessions.delete(old)
+    if (!('userId' in result)) {
+      adminJson(res, result.status, { ok: false, error: result.error }, {
+        'Set-Cookie': 'admin_session=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0',
+      })
       return
     }
-    adminLoginFails.delete(ip)
+    const now = Date.now()
+    for (const [k, s] of adminSessions) if (s.exp < now) adminSessions.delete(k)
     const token = randomBytes(32).toString('hex')
-    adminSessions.set(token, now + ADMIN_SESSION_MS)
+    adminSessions.set(token, { exp: now + ADMIN_SESSION_MS, userId: result.userId })
     const secure = String(req.headers['x-forwarded-proto'] ?? '').includes('https') ? '; Secure' : ''
-    adminJson(res, 200, adminState(), {
+    adminJson(res, 200, { ...adminState(), adminUser: result.userId }, {
       'Set-Cookie': `admin_session=${token}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${secure}`,
     })
-    console.log('管理画面にログインしました')
+    console.log(`管理画面にログインしました（@${result.userId}）`)
     return
   }
-  if (!adminAuthed(req)) {
+  if (!adminUserOf(req)) {
     adminJson(res, 401, { ok: false, error: 'ログインが必要です' })
     return
   }
@@ -731,8 +762,6 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     adminJson(res, 200, {
       ok: true,
       ...history,
-      messages: ADMIN_PASSWORD_IS_DEFAULT ? history.messages.map((m) => ({ ...m, ip: '' })) : history.messages,
-      ipHidden: ADMIN_PASSWORD_IS_DEFAULT,
       recording: chatLog.status(),
     })
     return
@@ -1391,4 +1420,9 @@ http.listen(PORT, () => {
   console.log(`サーバー起動: http://localhost:${PORT}`)
   console.log(`天気 ${weather.state.weather}`)
   console.log(`ゲーム内の時刻 ${fmtHour(clock.hour)} / 1日 ${clock.rate > 0 ? (24 / clock.rate / 60).toFixed(1) + '分' : '停止'}${ADMIN_TOKEN ? '' : '（ADMIN_TOKEN 未設定のため /admin/time は無効）'}`)
+  console.log(
+    ADMIN_USERS.size
+      ? `管理画面に入れるアカウント: ${[...ADMIN_USERS].map((u) => `@${u}`).join('、')}`
+      : '管理画面に入れるアカウントがありません（環境変数 ADMIN_USERS が未設定）',
+  )
 })

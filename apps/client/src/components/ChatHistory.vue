@@ -20,14 +20,12 @@ interface ChatResponse {
   messages?: ChatMessage[]
   hasMore?: boolean
   total?: number
-  ipHidden?: boolean
   recording?: { problem: string | null; queued: number; dropped: number }
 }
 
 const messages = ref<ChatMessage[]>([])
 const total = ref(0)
 const hasMore = ref(false)
-const ipHidden = ref(false)
 const dropped = ref(0)
 const query = ref('')
 /** 今の一覧に効いている絞り込み（入力途中の文字で続きを読まないため） */
@@ -60,7 +58,6 @@ async function load(more: boolean) {
     messages.value = more ? messages.value.concat(list) : list
     total.value = json.total ?? 0
     hasMore.value = json.hasMore === true
-    ipHidden.value = json.ipHidden === true
     dropped.value = json.recording?.dropped ?? 0
     error.value = ''
     loaded.value = true
@@ -94,10 +91,6 @@ const fmt = (ms: number) =>
       <span v-if="loaded" class="hint">{{ total.toLocaleString() }} 件</span>
     </form>
     <p v-if="error" class="error">{{ error }}</p>
-    <p v-if="ipHidden" class="error">
-      管理画面のパスワードが仮の既定値のままなので、IPアドレスを伏せています（記録はされています）。
-      環境変数 ADMIN_PASSWORD を設定してサーバーを再起動すると表示されます。
-    </p>
     <p v-if="loaded && messages.length === 0" class="hint">
       {{ applied ? '一致する発言はありません。' : 'まだ発言の記録がありません。' }}
     </p>

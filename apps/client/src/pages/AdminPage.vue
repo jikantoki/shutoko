@@ -1,10 +1,9 @@
 <script setup lang="ts">
 /**
- * サーバー管理者向け設定画面（/admin）。仮実装。
- * パスワード認証（サーバー側で照合し HttpOnly Cookie のセッションを発行）で入り、
+ * サーバー管理者向け設定画面（/admin）。
+ * 環境変数 ADMIN_USERS に載っているオンラインアカウントだけが入れる（adminSession.ts）。
  * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替え、抜き打ちイベントの手動開催・停止と、接続中プレイヤーの確認・切断・コイン増減ができる。
  * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
- * 将来 MySQL でアカウント管理するようになったら、ログインまわりを差し替える。
  */
 import { onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -14,6 +13,8 @@ import {
   setAccountDisabled,
   type AdminAccountUser,
 } from '../game/account.ts'
+import { useAdminSession } from '../game/adminSession.ts'
+import AdminLogin from '../components/AdminLogin.vue'
 import PlayerName from '../components/PlayerName.vue'
 
 interface AdminSettings {
@@ -54,11 +55,8 @@ interface AdminPlayer {
   coins: number | null
 }
 
-const authed = ref(false)
-const password = ref('')
-const error = ref('')
+const { authed, checking, busy, error, api, enter, leave } = useAdminSession()
 const notice = ref('')
-const busy = ref(false)
 const settings = ref<AdminSettings | null>(null)
 const players = ref<AdminPlayer[]>([])
 /** 開催中の抜き打ちイベント（なければ null）と次回までの秒数 */
@@ -103,40 +101,15 @@ function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; eve
   }
 }
 
-async function api(path: string, body?: unknown): Promise<{ ok: boolean; [k: string]: unknown }> {
-  const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: 'same-origin',
-  })
-  const data = (await res.json().catch(() => ({}))) as { ok: boolean; [k: string]: unknown }
-  if (res.status === 401 && path !== '/admin/api/login') authed.value = false
-  return data
-}
-
 async function login() {
-  busy.value = true
-  error.value = ''
-  try {
-    const data = await api('/admin/api/login', { password: password.value })
-    if (!data.ok) {
-      error.value = String(data.error ?? 'ログインできませんでした')
-      return
-    }
-    password.value = ''
-    authed.value = true
-    applyState(data as never)
-  } catch {
-    error.value = 'サーバーに接続できませんでした（この画面はゲームサーバーと同じアドレスで開いてください）'
-  } finally {
-    busy.value = false
-  }
+  const data = await enter()
+  if (data) applyState(data as never)
+  // 管理者権限（role=admin）のアカウントなら、アカウント一覧も読んでおく
+  if (data && account.user?.isAdmin) void loadAccounts()
 }
 
 async function logout() {
-  await api('/admin/api/logout', {}).catch(() => null)
-  authed.value = false
+  await leave()
   settings.value = null
 }
 
@@ -237,8 +210,8 @@ const fmtDate = (sec: number | null) =>
 
 /**
  * 有効アカウント一覧はアカウントAPI（PHP + MySQL）側にあるため、
- * ゲームサーバーの仮パスワードではなく、role=admin のオンラインアカウントで
- * ログインしている場合だけ取得できる。
+ * ADMIN_USERS とは別に、アカウント自体が role=admin のとき
+ * だけ取得できる。
  */
 async function loadAccounts() {
   accountsError.value = ''
@@ -273,16 +246,7 @@ async function toggleDisabled(u: AdminAccountUser) {
   }
 }
 
-onMounted(async () => {
-  // セッションが残っていればそのまま入る
-  const data = await api('/admin/api/state').catch(() => null)
-  if (data?.ok) {
-    authed.value = true
-    applyState(data as never)
-  }
-  // 管理者アカウントでログイン済みなら、アカウント一覧も先に読んでおく
-  if (account.loggedIn && account.user?.isAdmin) void loadAccounts()
-})
+onMounted(login)
 </script>
 
 <template>
@@ -290,12 +254,7 @@ onMounted(async () => {
     <main>
       <h1>サーバー管理</h1>
 
-      <form v-if="!authed" class="card login" @submit.prevent="login">
-        <p>管理者パスワードを入力してください。</p>
-        <input v-model="password" type="password" autocomplete="current-password" placeholder="パスワード" />
-        <button type="submit" :disabled="busy || !password">入る</button>
-        <p v-if="error" class="error">{{ error }}</p>
-      </form>
+      <AdminLogin v-if="!authed" :checking="checking" :busy="busy" :error="error" @enter="login" />
 
       <template v-else>
         <div class="bar">
@@ -403,12 +362,8 @@ onMounted(async () => {
 
         <section class="card">
           <h2>オンラインアカウント（有効アカウント一覧）</h2>
-          <p v-if="!account.loggedIn" class="hint">
-            アカウント一覧はアカウントAPI（MySQL）側にあるため、この画面の仮パスワードだけでは見られません。
-            <RouterLink to="/account">オンラインアカウント</RouterLink>で管理者アカウント（role=admin）にログインしてから開いてください。
-          </p>
-          <p v-else-if="!account.user?.isAdmin" class="hint">
-            ログイン中のアカウント（{{ account.user?.userId }}）は管理者ではないため、一覧は見られません。
+          <p v-if="!account.user?.isAdmin" class="hint">
+            ログイン中のアカウント（{{ account.user?.userId }}）は管理者権限（role=admin）がないため、一覧は見られません。
           </p>
           <template v-else>
             <div class="bar">
@@ -494,9 +449,6 @@ h2 {
   flex-direction: column;
   gap: 12px;
 }
-.login input {
-  max-width: 320px;
-}
 label {
   display: flex;
   align-items: center;
@@ -508,7 +460,6 @@ label.check {
   justify-content: flex-start;
 }
 input[type='number'],
-input[type='password'],
 select {
   padding: 8px 10px;
   border-radius: 8px;

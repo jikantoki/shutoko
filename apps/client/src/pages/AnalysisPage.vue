@@ -3,13 +3,15 @@
  * アクセス統計画面（/analysis）。管理者向け。
  * 過去1ヶ月のアクセス数・上位の接続地域・平均プレイ時間・よくプレイされる
  * 時間帯と、リアルタイム接続数、過去30日のチャット履歴を表示する。
- * 認証は管理画面（/admin）と同じ仮パスワードで、APIは /admin/api/analysis
+ * 入れるのは管理画面（/admin）と同じ ADMIN_USERS のアカウントだけで、APIは /admin/api/analysis
  * （Cookie の Path が /admin のため）。アクセス統計ではIPアドレスの生データを表示しない
  * （チャット履歴だけは発言ごとに表示する）。
  * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
+import { useAdminSession } from '../game/adminSession.ts'
+import AdminLogin from '../components/AdminLogin.vue'
 import ChatHistory from '../components/ChatHistory.vue'
 
 interface Daily {
@@ -65,25 +67,10 @@ interface AnalysisData {
   summaryError: string | null
 }
 
-const authed = ref(false)
-const password = ref('')
-const error = ref('')
-const busy = ref(false)
+const { authed, checking, busy, error, api, enter, leave } = useAdminSession()
 const data = ref<AnalysisData | null>(null)
 const updatedAt = ref<Date | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
-
-async function api(path: string, body?: unknown): Promise<{ ok: boolean; [k: string]: unknown }> {
-  const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: 'same-origin',
-  })
-  const json = (await res.json().catch(() => ({}))) as { ok: boolean; [k: string]: unknown }
-  if (res.status === 401 && path !== '/admin/api/login') authed.value = false
-  return json
-}
 
 async function refresh() {
   try {
@@ -100,32 +87,16 @@ async function refresh() {
 }
 
 async function login() {
-  busy.value = true
-  error.value = ''
-  try {
-    const json = await api('/admin/api/login', { password: password.value })
-    if (!json.ok) {
-      error.value = String(json.error ?? 'ログインできませんでした')
-      return
-    }
-    password.value = ''
-    authed.value = true
-    await refresh()
-  } catch {
-    error.value = 'サーバーに接続できませんでした（この画面はゲームサーバーと同じアドレスで開いてください）'
-  } finally {
-    busy.value = false
-  }
+  if (await enter()) await refresh()
 }
 
 async function logout() {
-  await api('/admin/api/logout', {}).catch(() => null)
-  authed.value = false
+  await leave()
   data.value = null
 }
 
 onMounted(async () => {
-  await refresh()
+  await login()
   // リアルタイム接続数を追うため5秒ごとに更新する
   timer = setInterval(() => {
     if (authed.value) void refresh()
@@ -173,12 +144,7 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
     <main>
       <h1>アクセス統計</h1>
 
-      <form v-if="!authed" class="card login" @submit.prevent="login">
-        <p>管理者パスワードを入力してください（管理画面と同じです）。</p>
-        <input v-model="password" type="password" autocomplete="current-password" placeholder="パスワード" />
-        <button type="submit" :disabled="busy || !password">入る</button>
-        <p v-if="error" class="error">{{ error }}</p>
-      </form>
+      <AdminLogin v-if="!authed" :checking="checking" :busy="busy" :error="error" @enter="login" />
 
       <template v-else-if="data">
         <div class="bar">
@@ -403,15 +369,6 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.login input {
-  max-width: 320px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
-  font-size: 15px;
 }
 button {
   align-self: flex-start;
