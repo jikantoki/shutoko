@@ -3,6 +3,7 @@
  * Vue からは start() / dispose() / applySettings() だけを呼ぶ。
  */
 import * as THREE from 'three'
+import { watch } from 'vue'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
@@ -525,6 +526,9 @@ export class Game {
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
+  /** プレイヤー名の変更をゲームサーバーへ送り直す監視（ダイアログを「反映する」以外で閉じた場合や、アカウント同期で名前が替わった場合も追随する） */
+  private stopNameWatch: (() => void) | null = null
+  private nameSendTimer: ReturnType<typeof setTimeout> | null = null
   /** 省メモリ起動（iPhone、または前回読み込みが途中で落ちた場合）。画質を「低」に固定して始める */
   private memorySaver = false
   /** 読み込み段階の所要時間計測（真っ黒・固まりの切り分け用にコンソールへ出す） */
@@ -556,6 +560,22 @@ export class Game {
     } catch {
       // localStorage が使えない環境では何もしない
     }
+    this.watchPlayerName()
+  }
+
+  /** プレイヤー名が変わったら、接続中のゲームサーバーへ少し待って送り直す（入力途中の連投をまとめる） */
+  private watchPlayerName(): void {
+    this.stopNameWatch = watch(
+      () => settings.playerName,
+      () => {
+        if (this.nameSendTimer) clearTimeout(this.nameSendTimer)
+        this.nameSendTimer = setTimeout(() => {
+          this.nameSendTimer = null
+          if (this.disposed || this.bench || !this.player) return
+          this.conn?.sendPlate(settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions)
+        }, 300)
+      },
+    )
   }
 
   /** 読み込み進捗を進める（単調増加）。label を渡すと作業名も変える */
@@ -4192,6 +4212,10 @@ export class Game {
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.disposed = true
+    this.stopNameWatch?.()
+    this.stopNameWatch = null
+    if (this.nameSendTimer) clearTimeout(this.nameSendTimer)
+    this.nameSendTimer = null
     cancelAnimationFrame(this.raf)
     this.reflection?.dispose()
     this.wetReflection?.dispose()

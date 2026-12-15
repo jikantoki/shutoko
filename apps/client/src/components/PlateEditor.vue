@@ -21,7 +21,7 @@ import {
 } from '@shutoko/shared'
 import { PLAYER_CARS, REAR_DRUM_MODELS } from '../game/vehicles/CarFactory.ts'
 import { CAR_PRICE, delivery } from '../game/delivery.ts'
-import { purchaseCarServer } from '../game/account.ts'
+import { account, purchaseCarServer } from '../game/account.ts'
 import type { CarModel } from '@shutoko/shared'
 import CarPreview from './CarPreview.vue'
 
@@ -118,6 +118,7 @@ function save() {
     <h2 v-if="!props.embedded">車・ナンバー</h2>
     <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
     <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
+    <div v-if="account.syncStatus" class="note">アカウント同期: {{ account.syncStatus }}</div>
 
     <label>プレビュー（ドラッグで回せます。未購入の車種も見られます）</label>
     <CarPreview :model="previewModel" />

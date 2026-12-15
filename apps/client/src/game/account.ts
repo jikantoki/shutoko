@@ -24,6 +24,8 @@ import { setViolationRecorder, violationStore } from './violations.ts'
 
 const TOKEN_KEY = 'shutoko.accountToken.v1'
 const API_KEY = 'shutoko.accountApiUrl'
+/** 未同期の設定変更がある印。同期前に閉じても、次回ログイン時のサーバー値で巻き戻さない */
+const SETTINGS_DIRTY_KEY = 'shutoko.settingsDirty.v1'
 
 export interface AccountUser {
   userId: string
@@ -174,6 +176,39 @@ function collectSettings(): Record<string, unknown> {
   return synced
 }
 
+/** 未同期の設定変更を端末に残す（どのアカウントの変更かも一緒に。別アカウントへは流さない） */
+function markSettingsDirty(): void {
+  try {
+    localStorage.setItem(SETTINGS_DIRTY_KEY, JSON.stringify({ userId: account.user?.userId ?? '' }))
+  } catch {
+    // 保存できなくても、このセッション内の同期は通常どおり試みる
+  }
+}
+
+function clearSettingsDirty(): void {
+  try {
+    localStorage.removeItem(SETTINGS_DIRTY_KEY)
+  } catch {
+    // 消せなくても進める（次回、同じ内容を送り直すだけ）
+  }
+}
+
+/** このアカウント向けの未同期変更が端末に残っているか（ログイン復元前の変更は userId 空で残る） */
+function hasLocalSettingsDirty(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_DIRTY_KEY) ?? 'null') as { userId?: unknown } | null
+    if (!saved) return false
+    const owner = typeof saved.userId === 'string' ? saved.userId : ''
+    if (owner && account.user && owner !== account.user.userId) {
+      clearSettingsDirty()
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 function applyState(state: Record<string, unknown>, applySettings = true): void {
   if (applySettings) {
     const synced = (state.settings ?? {}) as Record<string, unknown>
@@ -183,6 +218,7 @@ function applyState(state: Record<string, unknown>, applySettings = true): void 
       }
     }
     lastSettingsHash = JSON.stringify(collectSettings())
+    if (account.user && typeof settings.playerName === 'string') account.user.playerName = settings.playerName
   }
   const d = (state.delivery ?? {}) as Record<string, unknown>
   if (typeof d.coins === 'number') delivery.coins = Math.floor(d.coins) + pendingCoinDelta
@@ -226,6 +262,9 @@ export async function pushSettings(force = false): Promise<void> {
       }
     }
     lastSettingsHash = JSON.stringify(collectSettings())
+    // 送信中にさらに変更されていたら未同期の印は残し、次の同期で送る
+    if (lastSettingsHash === hash) clearSettingsDirty()
+    if (account.user) account.user.playerName = settings.playerName
     account.syncStatus = '同期済み'
   } catch (e) {
     account.syncStatus = e instanceof Error ? e.message : '同期に失敗しました'
@@ -234,6 +273,10 @@ export async function pushSettings(force = false): Promise<void> {
 
 /** 設定変更のたびに少し待ってから同期する（連続変更をまとめる） */
 export function pushSettingsSoon(): void {
+  // サーバーから取り込んだ直後の変更は同期済み（hash 一致）なので印を付けない。
+  // それ以外は、ログイン復元が終わる前・同期前に画面を閉じても失われないよう印を残す
+  if (JSON.stringify(collectSettings()) === lastSettingsHash) return
+  markSettingsDirty()
   if (!account.loggedIn) return
   if (settingsTimer) clearTimeout(settingsTimer)
   settingsTimer = setTimeout(() => void pushSettings(), 800)
@@ -256,7 +299,8 @@ async function initialSync(): Promise<void> {
   const data = await api('/me/state')
   const state = data.state as Record<string, unknown>
   const serverSettings = (state?.settings ?? {}) as Record<string, unknown>
-  if (!serverSettings.playerName || Number(data.settingsUpdatedAt ?? 0) === 0) {
+  if (!serverSettings.playerName || Number(data.settingsUpdatedAt ?? 0) === 0 || hasLocalSettingsDirty()) {
+    // 未同期の端末側変更（名前を変えてすぐ閉じた等）はサーバーの古い値で巻き戻さず、こちらを送る
     // 旧チュートリアル完了フラグも身元設定として取り込む
     try {
       if (localStorage.getItem('shutoko.coinTutorial.v1') === 'done') settings.tutorialDone = true
@@ -272,6 +316,7 @@ async function initialSync(): Promise<void> {
       body: JSON.stringify({ settings: local }),
     })
     applyState(res.state as Record<string, unknown>)
+    clearSettingsDirty()
   } else {
     applyState(state)
   }

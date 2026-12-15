@@ -109,9 +109,18 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   game?.applySettings(what)
 }
 
+/**
+ * ダイアログを閉じる。車・ナンバーは入力した時点で保存される仕様のため、
+ * 「反映する」以外の閉じ方（閉じる・Esc・外クリック）でもサーバーへ送って名前等を反映する
+ */
+function closePanel() {
+  if (panel.value === 'plate') apply('plate')
+  panel.value = 'none'
+}
+
 /** 車・ナンバー／設定ダイアログは Esc でも閉じられる（全体地図・他プレイヤー一覧と同じ） */
 function onPanelKey(e: KeyboardEvent) {
-  if (e.code === 'Escape' && panel.value !== 'none') panel.value = 'none'
+  if (e.code === 'Escape' && panel.value !== 'none') closePanel()
 }
 /**
  * ダイアログの外をクリックで閉じる。ダイアログ内からドラッグして外で離した場合も
@@ -119,7 +128,7 @@ function onPanelKey(e: KeyboardEvent) {
  */
 let backdropDown = false
 function onBackdropClick() {
-  if (backdropDown) panel.value = 'none'
+  if (backdropDown) closePanel()
   backdropDown = false
 }
 onMounted(() => window.addEventListener('keydown', onPanelKey))
@@ -187,8 +196,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
       @pointerdown.self="backdropDown = true"
       @click.self="onBackdropClick"
     >
-      <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
-      <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
+      <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="closePanel" />
+      <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="closePanel" />
     </div>
     <TouchControls />
     <MapDialog v-if="hud.mapOpen" />
