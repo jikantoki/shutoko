@@ -7,6 +7,11 @@
  * 「ETC/一般」（左紫・右緑）、2車線以上は一番左が「一般」（緑地に白字）、
  * 他は「ETC専用」（紫地に白字）。ETCレーンの路面は青く塗り、ブース島は
  * 白地に緑の帯＋黄黒縞のポール、バーは赤白縞にする。
+ * 名前看板・レーン表示・信号灯は、車が入ってくる側にだけ付ける（通り抜けた裏側は無地の帯）。
+ *
+ * 首都高のインターの料金所は入口だけで、出口には置かない（本線料金所は置く）。
+ * ネクスコの路線・東京高速道路・八重洲線はこの規則の対象外で、OSM にあるとおりに置く。
+ * 役割の判定はデータを作るとき（extract_toll.py の role）に済ませてある。
  *
  * 背景: 高速道路入口では PLATEAU が料金所キャノピーを建物として拾っており、
  * 車線の真上に建物が被って見えていた。場所と向きは OSM の
@@ -154,9 +159,10 @@ export class TollBooths {
   private tmpS2 = new THREE.Vector3()
 
   constructor(net: RoadNetwork) {
-    const placed = TOLL_BOOTHS.map((spot) => this.place(net, spot)).filter(
-      (p): p is Placed => p !== null,
-    )
+    // 首都高の出口と、本線の ETC 設備だけの所には料金所がない（データには建物を消す範囲として残っている）
+    const placed = TOLL_BOOTHS.filter((spot) => spot.role === 'entry' || spot.role === 'main')
+      .map((spot) => this.place(net, spot))
+      .filter((p): p is Placed => p !== null)
     if (!placed.length) return
 
     const q = new THREE.Quaternion()
@@ -268,19 +274,11 @@ export class TollBooths {
         const laneW = spot.width / lanes
         const bw = lanes === 1 ? Math.min(3.2, spot.width - 1.8) : laneW - 0.9
         put(blueLane, spot, lanes === 1 ? cx - 0.55 : cx, 0.025, 3, bw, 0.05, 24)
-        // レーン表示の下の信号灯（緑の丸。表裏とも）
-        for (const side of [1, -1]) {
-          put(lampHousing, spot, cx, ROOF_Y - 1.33, side * (DEPTH / 2 + 0.06), 0.44, 0.44, 0.12)
-          put(lamp, spot, cx, ROOF_Y - 1.33, side * (DEPTH / 2 + 0.13), 0.17, 0.17, 0.06)
-        }
       })
-      // 一般レーンにも信号灯を付ける
-      if (spot.laneCenters.length > 1) {
-        const cx = spot.laneCenters[0]
-        for (const side of [1, -1]) {
-          put(lampHousing, spot, cx, ROOF_Y - 1.33, side * (DEPTH / 2 + 0.06), 0.44, 0.44, 0.12)
-          put(lamp, spot, cx, ROOF_Y - 1.33, side * (DEPTH / 2 + 0.13), 0.17, 0.17, 0.06)
-        }
+      // レーン表示の下の信号灯（緑の丸。進入側だけ）
+      for (const cx of spot.laneCenters) {
+        put(lampHousing, spot, cx, ROOF_Y - 1.33, DEPTH / 2 + 0.06, 0.44, 0.44, 0.12)
+        put(lamp, spot, cx, ROOF_Y - 1.33, DEPTH / 2 + 0.13, 0.17, 0.17, 0.06)
       }
       for (const ix of spot.islands) {
         put(island, spot, ix, 0.13, 0, 1.8, 0.26, 12)
@@ -423,8 +421,8 @@ export class TollBooths {
 
   /** スポットを路面の高さへ載せ、ブース島と車線中心の横位置を決める */
   private place(net: RoadNetwork, spot: TollBoothSpot): Placed | null {
-    const y = motorwayHeightAt(net, spot.x, spot.z)
-    if (y === null) return null
+    const at = motorwayAt(net, spot)
+    if (!at) return null
     const lanes = Math.max(1, spot.lanes)
     const laneCenters: number[] = []
     for (let i = 0; i < lanes; i++) {
@@ -439,14 +437,14 @@ export class TollBooths {
     }
     return {
       ...spot,
-      y,
-      yaw: Math.atan2(spot.dx, spot.dz) + Math.PI,
+      ...at,
+      yaw: Math.atan2(at.dx, at.dz) + Math.PI,
       islands,
       laneCenters,
     }
   }
 
-  /** 名前看板（アトラス1枚＋板を1メッシュにまとめる。表裏とも） */
+  /** 名前看板（アトラス1枚＋板を1メッシュにまとめる。進入側だけ） */
   private buildSigns(placed: Placed[]): THREE.Mesh {
     const rows = Math.ceil(placed.length / ATLAS_COLS)
     const canvas = document.createElement('canvas')
@@ -511,30 +509,20 @@ export class TollBooths {
         spot.y + ly,
         spot.z - lx * sin + lz * cos,
       ]
-      // 手前（+Z、進入側）と奥（-Z、退出側）の両面
-      for (const side of [1, -1]) {
-        const lz = side * (DEPTH / 2 + 0.02)
-        const base = positions.length / 3
-        const corners: [number, number, number, number][] =
-          side > 0
-            ? [
-                [-w, y0, u0, v0],
-                [w, y0, u1, v0],
-                [w, y1, u1, v1],
-                [-w, y1, u0, v1],
-              ]
-            : [
-                [w, y0, u0, v0],
-                [-w, y0, u1, v0],
-                [-w, y1, u1, v1],
-                [w, y1, u0, v1],
-              ]
-        for (const [lx, ly, u, v] of corners) {
-          positions.push(...toWorld(lx, ly, lz))
-          uvs.push(u, v)
-        }
-        indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      // 進入側（+Z）の面だけ
+      const lz = DEPTH / 2 + 0.02
+      const base = positions.length / 3
+      const corners: [number, number, number, number][] = [
+        [-w, y0, u0, v0],
+        [w, y0, u1, v0],
+        [w, y1, u1, v1],
+        [-w, y1, u0, v1],
+      ]
+      for (const [lx, ly, u, v] of corners) {
+        positions.push(...toWorld(lx, ly, lz))
+        uvs.push(u, v)
       }
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
     })
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
@@ -556,7 +544,7 @@ export class TollBooths {
    * レーン表示板（車線ごとに前面帯の下段へ埋め込む）。
    * 1車線は「ETC/一般」（左紫・右明るい緑）、2車線以上は一番左が「一般」
    * （明るい緑地に白字で字間を空ける）、他は「ETC専用」（紫地に白字）。
-   * 信号灯（緑の丸）は板の下に別部品で付ける。
+   * 信号灯（緑の丸）は板の下に別部品で付ける。どちらも進入側だけ。
    * 絵は3種類だけなので1枚のテクスチャに並べ、板は1メッシュにまとめる。
    */
   private buildLaneSigns(placed: Placed[]): THREE.Mesh {
@@ -627,29 +615,19 @@ export class TollBooths {
         const kind = lanes === 1 ? 0 : i === 0 ? 1 : 2
         const u0 = kind / 3
         const u1 = u0 + 1 / 3
-        for (const side of [1, -1]) {
-          const lz = side * (DEPTH / 2 + 0.02)
-          const base = positions.length / 3
-          const corners: [number, number, number, number][] =
-            side > 0
-              ? [
-                  [cx - pw, y0, u0, 0],
-                  [cx + pw, y0, u1, 0],
-                  [cx + pw, y1, u1, 1],
-                  [cx - pw, y1, u0, 1],
-                ]
-              : [
-                  [cx + pw, y0, u0, 0],
-                  [cx - pw, y0, u1, 0],
-                  [cx - pw, y1, u1, 1],
-                  [cx + pw, y1, u0, 1],
-                ]
-          for (const [lx, ly, u, v] of corners) {
-            positions.push(...toWorld(lx, ly, lz))
-            uvs.push(u, v)
-          }
-          indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
+        const lz = DEPTH / 2 + 0.02
+        const base = positions.length / 3
+        const corners: [number, number, number, number][] = [
+          [cx - pw, y0, u0, 0],
+          [cx + pw, y0, u1, 0],
+          [cx + pw, y1, u1, 1],
+          [cx - pw, y1, u0, 1],
+        ]
+        for (const [lx, ly, u, v] of corners) {
+          positions.push(...toWorld(lx, ly, lz))
+          uvs.push(u, v)
         }
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
       })
     }
     const geo = new THREE.BufferGeometry()
@@ -670,13 +648,19 @@ export class TollBooths {
 }
 
 /**
- * 点の真下の motorway 路面の高さ。スポットは抽出時にエッジ上へ投影済みなので、
- * 最近傍セグメントの高さ補間で足りる。77箇所だけなので索引は作らず全走査する
- * （motorway エッジは数千本で、生成時1回だけ）。
+ * 料金所を置く路面の位置・高さ・向き。スポットは抽出時にエッジ上へ投影済みだが、
+ * 入口のランプは読み込み時に一般道の車道の外へ横にずらす（RoadNetwork.alignRamps）ので、
+ * 同じ向きの一番近い路面へ載せ直す。本線料金所は、何本かの車線の真ん中に置いた
+ * 位置なので動かさず、高さだけ取る。
+ * 数が少ないので索引は作らず全走査する（motorway エッジは数千本で、生成時1回だけ）。
  */
-function motorwayHeightAt(net: RoadNetwork, x: number, z: number): number | null {
+function motorwayAt(
+  net: RoadNetwork,
+  spot: TollBoothSpot,
+): { x: number; y: number; z: number; dx: number; dz: number } | null {
+  const { x, z } = spot
   let bestD = Infinity
-  let bestY: number | null = null
+  let best: { x: number; y: number; z: number; dx: number; dz: number } | null = null
   for (const e of net.edges) {
     if (e.kind !== 'motorway') continue
     if (Math.hypot(e.cx - x, e.cz - z) > e.radius + 30) continue
@@ -685,14 +669,20 @@ function motorwayHeightAt(net: RoadNetwork, x: number, z: number): number | null
       const z0 = e.zs[i]
       const dx = e.xs[i + 1] - x0
       const dz = e.zs[i + 1] - z0
-      const len2 = dx * dx + dz * dz
-      const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / len2))
-      const d = Math.hypot(x - (x0 + dx * t), z - (z0 + dz * t))
+      const len = Math.hypot(dx, dz)
+      if (len < 1e-3) continue
+      // 並んで走る逆向き・別方向の道路には載せない
+      if ((dx * spot.dx + dz * spot.dz) / len < 0.8) continue
+      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / (len * len)))
+      const px = x0 + dx * t
+      const pz = z0 + dz * t
+      const d = Math.hypot(x - px, z - pz)
       if (d < bestD) {
         bestD = d
-        bestY = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+        best = { x: px, y: e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t, z: pz, dx: dx / len, dz: dz / len }
       }
     }
   }
-  return bestD < 30 ? bestY : null
+  if (!best || bestD >= 30) return null
+  return spot.role === 'entry' ? best : { ...best, x, z, dx: spot.dx, dz: spot.dz }
 }

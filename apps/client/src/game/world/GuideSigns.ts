@@ -50,6 +50,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/shared'
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
+import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -108,6 +109,8 @@ interface Panel {
    * side = 出口の側（左出口・右出口）、num = 出口番号、dist = 分岐までの距離（分岐の地点では無し）
    */
   exit?: { side: 'left' | 'right'; num?: string; dist?: string }
+  /** 首都高の JCT の予告標識（dist あり）・本標識（dist なし）。看板全体の中身で、ほかの板とは並べない */
+  jct?: { left: SignRow[]; right: SignRow[]; arrows: [SignArrow, SignArrow]; name: string; en?: string; dist?: string }
   /** 出口看板の隣の本線側の板に「次は Next」を付ける（text は次の JCT 名） */
   next?: boolean
 }
@@ -396,6 +399,10 @@ export class GuideSigns {
         if (exitInfo.num) this.exitSignCounts.numbered++
         if (nextJ) this.exitSignCounts.nextJct++
       }
+      // JCT（首都高どうしの分岐）は、実写の JCT の標識にする（jctSigns.ts）
+      const jct = !icExit && /ジャンクション|JCT$/.test(jname)
+        ? { ...this.jctRows(nx, nz, basePanels), arrows: jctArrows(main, left, right, sa, sb, left === a), ...jctSignName(jname) }
+        : null
       // 分岐から dist m 手前の位置。前の分岐より手前になる場合は null（配置しない）
       const walkBack = (dist: number): { edge: Edge; at: number } | null => {
         let cur: Edge | undefined = main
@@ -432,6 +439,9 @@ export class GuideSigns {
             panels = panels.filter((p) => !p.next)
             this.exitSignCounts.advanceNextRemoved++
           }
+        } else if (jct) {
+          const d = dist >= 1000 ? `${dist / 1000}km` : dist > 0 ? `${dist}m` : undefined
+          panels = [{ arrow: 'up', text: `${jct.name}JCT`, jct: { ...jct, dist: d } }]
         } else if (jshort || dist > 0) {
           panels.splice(1, 0, {
             arrow: 'up',
@@ -447,7 +457,7 @@ export class GuideSigns {
         const w0 = Math.min(12, Math.max(6.5, pos.edge.width * 0.95), sp.inner - 0.7)
         // トンネル内は天井（5.5m）に収まる小型看板にする。縦横同率に縮小するので
         // レイアウトは通常版と同一で、行き先・英語・矢印・距離パネルは全部入る
-        const tunnel = pos.edge.tunnel
+        const tunnel = this.underCeiling(pos.edge, pos.at)
         const w = tunnel ? w0 * (TUNNEL_SIGN_H / GREEN_H) : w0
         if (tunnel) this.greenTunnelCount++
         this.specs.push({
@@ -463,7 +473,7 @@ export class GuideSigns {
           spanL: sp.l,
           spanR: sp.r,
           tunnel: tunnel || undefined,
-          key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '') + (p.exit ? `x${p.exit.side}${p.exit.num ?? ''}${p.exit.dist ?? ''}` : '') + (p.next ? 'n' : '')).join('|')}`,
+          key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '') + (p.exit ? `x${p.exit.side}${p.exit.num ?? ''}${p.exit.dist ?? ''}` : '') + (p.next ? 'n' : '') + (p.jct ? `j${JSON.stringify(p.jct)}` : '')).join('|')}`,
         })
       }
       // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
@@ -490,6 +500,27 @@ export class GuideSigns {
         }
       }
     }
+  }
+
+  /**
+   * 天井のあるトンネルの中か。出入口の空の見える掘割（Underpass.ts）では、吊るす天井がないので
+   * トンネル用の小型看板にせず、外と同じ看板を立てる
+   */
+  private underCeiling(e: Edge, at: number): boolean {
+    if (!e.tunnel) return false
+    if (!this.layout) return true
+    const back = e.reverseOf >= 0
+    const base = back ? this.net.edges[e.reverseOf] : e
+    return !this.layout.underpass.openAt(base, back ? e.length - at : at)
+  }
+
+  /** JCT の標識の左右の行き先。表（jctSigns.ts）になければ、分岐の先の路線名から作る */
+  private jctRows(x: number, z: number, panels: Panel[]): { left: SignRow[]; right: SignRow[] } {
+    const hit = jctSignAt(x, z)
+    if (hit) return hit
+    const rows = (p: Panel): SignRow[] =>
+      itemsOf(p).map((it, i) => ({ refs: i === 0 && p.ref ? [p.ref] : [], ja: it.ja, en: it.en || undefined }))
+    return { left: rows(panels[0]), right: rows(panels[1]) }
   }
 
   /**
@@ -1063,7 +1094,7 @@ export class GuideSigns {
     let H = BLUE_H * scale
     // トンネル内は天井に収まる小型看板にする（縦横同率に縮小。支柱は壁の外に
     // なってしまうため立てず、天井から吊るす。create 側で切り替える）
-    const tunnel = cur.tunnel
+    const tunnel = this.underCeiling(cur, at)
     if (tunnel && H > TUNNEL_SIGN_H) {
       W *= TUNNEL_SIGN_H / H
       H = TUNNEL_SIGN_H
@@ -1966,8 +1997,27 @@ function drawRouteBadge(ctx: CanvasRenderingContext2D, ref: string, x: number, y
   ctx.restore()
 }
 
+const jctSignName = (jname: string): { name: string; en?: string } => {
+  const n = jctName(jname)
+  return { name: n.ja, en: n.en }
+}
+
 /**
- * 緑看板（首都高）。実写（江戸橋JCT手前など）に寄せたレイアウト:
+ * JCT の左右の矢印。直進するのは1本だけで、本線が続く方（片方だけがランプならもう片方、
+ * 両方とも本線なら手前と同じ路線名の方、それでも決まらなければ曲がりの小さい方）。
+ * 両方ともランプの分岐は、左右に分かれる矢印にする
+ */
+function jctArrows(main: Edge, left: Edge, right: Edge, sa: number, sb: number, leftIsA: boolean): [SignArrow, SignArrow] {
+  if (left.link && right.link) return ['left', 'right']
+  let leftOn: boolean
+  if (left.link !== right.link) leftOn = !left.link
+  else if ((left.name === main.name) !== (right.name === main.name)) leftOn = left.name === main.name
+  else leftOn = Math.abs(leftIsA ? sa : sb) < Math.abs(leftIsA ? sb : sa)
+  return leftOn ? ['up', 'right'] : ['left', 'up']
+}
+
+/**
+ * 緑看板（首都高）。PA の入口など、JCT でも IC の出口でもない分岐のレイアウト:
  *   - 板は行き先ごとに1枚ずつ分かれ、すき間を空けて並ぶ。板の幅は中身の量に合わせて配分
  *   - 上段に行き先（日本語・大）、その下に英語（小）。「羽田・銀座」は語ごとに横に並べる
  *   - 下段に車線を指す下向き矢印（分岐は斜め下）、その左に路線番号の丸
@@ -1976,6 +2026,12 @@ function drawRouteBadge(ctx: CanvasRenderingContext2D, ref: string, x: number, y
  */
 function drawGreen(ctx: CanvasRenderingContext2D, panels: Panel[], W: number, H: number): PanelRect[] {
   if (panels.some((p) => p.exit)) return drawExitGantry(ctx, panels, W, H)
+  const j = panels[0]?.jct
+  if (j) {
+    return j.dist
+      ? drawJctAdvance(ctx, j.left, j.right, j.arrows, j.name, j.dist, W, H)
+      : drawJctMain(ctx, j.left, j.right, j.arrows, j.name, j.en, W, H)
+  }
   const M = 4 // 外周（箱のほかの面の色を残す）
   const gap = H * 0.08
   const pad = H * 0.12

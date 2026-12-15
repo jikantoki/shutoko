@@ -20,7 +20,15 @@ OpenStreetMap の料金所（barrier=toll_booth / highway=toll_gantry）を取�
   4. ノードのない入口ランプ（一般道→motorway link の遷移）には、
      ランプ開始から約45m先に推定で置く（est=true。首都高は入口課金なので
      出口には置かない）。実位置とは数十mずれることがあるが、
-     建物の被りを消す範囲も同じ場所に置くため、被り自体は解消する
+     建物の被りを消す範囲も同じ場所に置くため、被り自体は解消する。
+     同じランプの先に別の料金所（実ノード・別の推定）がある入口には置かない
+  5. ランプのつながりをたどって役割（role）を決める
+       entry = 入口 / main = 本線料金所 / exit = 出口
+     首都高の出口には料金所がないので exit は描かない（建物を消す範囲としてだけ残す）。
+     OSM の出口のノードは ETC の通信アンテナ（toll_gantry）などで、料金所の建屋ではない。
+     首都高の本線上にあって名前のない toll_gantry だけの地点も同じ扱い（role=gantry）。
+     ネクスコの路線・東京高速道路（KK線）・八重洲線は出口にも料金所がありうるので、
+     この規則を当てず、OSM にあるものをそのまま描く
 
 出力:
   - apps/client/src/game/world/tollBoothsData.ts
@@ -36,6 +44,7 @@ OpenStreetMap の料金所（barrier=toll_booth / highway=toll_gantry）を取�
 import argparse
 import json
 import math
+import re
 import struct
 import sys
 from collections import defaultdict
@@ -61,6 +70,10 @@ MATCH_DIST = 5.0
 CLUSTER_DIST = 30.0
 # 推定配置: 入口ランプ開始からこの距離先に置く
 EST_DIST = 45.0
+# 「料金所は入口だけ」の規則を当てない道路（名前に含まれていれば対象外）
+EXEMPT = re.compile(r"東京高速道路|八重洲線")
+# 描かない役割（建物を消す範囲としてだけ使う）
+HIDDEN = ("exit", "gantry")
 # 入口の近く（直線距離）に実ノードの料金所があれば推定配置しない
 EST_SKIP_DIST = 150.0
 
@@ -177,6 +190,51 @@ def point_along(edges_by_id, start, dist):
     return None
 
 
+class Ramps:
+    """ランプ（motorway の link）のつながりをたどる"""
+
+    def __init__(self, edges):
+        self.out = defaultdict(list)
+        self.inn = defaultdict(list)
+        for e in edges:
+            if e["kind"] == "motorway":
+                self.out[e["from"]].append(e)
+                self.inn[e["to"]].append(e)
+
+    def walk(self, start, forward):
+        """start から link だけをたどる。(通った link の番号と名前, 着いた本線の名前)"""
+        seen = {start["id"]: start["name"]}
+        queue = [start]
+        mains = set()
+        while queue:
+            e = queue.pop()
+            for n in (self.out[e["to"]] if forward else self.inn[e["from"]]):
+                if not n["link"]:
+                    mains.add(n["name"])
+                elif n["id"] not in seen:
+                    seen[n["id"]] = n["name"]
+                    queue.append(n)
+        return seen, mains
+
+    def role(self, edge, gantry_only):
+        """料金所の役割。entry / main / exit / gantry"""
+        if not edge["link"]:
+            return "gantry" if gantry_only and "首都高" in edge["name"] else "main"
+        up_links, up = self.walk(edge, False)
+        down_links, down = self.walk(edge, True)
+        if up and down and len(up_links) + len(down_links) and not self._from_road(up_links):
+            return "main"
+        if down:
+            return "entry"
+        names = list(up_links.values()) + list(down_links.values()) + list(up)
+        if any(EXEMPT.search(n) for n in names):
+            return "main"
+        return "exit" if any("首都高" in n for n in up) else "main"
+
+    def _from_road(self, links):
+        return any(i in self.road_starts for i in links)
+
+
 def fetch_toll_nodes():
     def query(bbox):
         return (
@@ -212,6 +270,9 @@ def main():
     log(f"道路ネットワーク: {net_path.name}（エッジ {len(edges)} 本）")
     edges_by_id = {e["id"]: e for e in edges}
     index = MotorwayIndex(edges)
+    ramps = Ramps(edges)
+    road_ends = {e["to"] for e in edges if e["kind"] != "motorway"}
+    ramps.road_starts = {e["id"] for e in edges if e["kind"] == "motorway" and e["from"] in road_ends}
 
     if args.input:
         elements = json.loads(Path(args.input).read_text(encoding="utf-8"))["elements"]
@@ -229,12 +290,16 @@ def main():
         if not nb or nb[0] >= MATCH_DIST:
             continue
         _d, e, px, pz, _y, dx, dz = nb
+        tags = el.get("tags") or {}
+        # 名前のない toll_gantry は ETC の門型設備
+        role = ramps.role(e, tags.get("barrier") != "toll_booth" and not tags.get("name"))
         matched.append({
             "x": px, "z": pz, "dx": dx, "dz": dz,
             "width": e["width"], "lanes": e["lanes"],
             "name": (el.get("tags") or {}).get("name") or "",
             "edge_name": e.get("name") or "",
             "link": bool(e["link"]),
+            "edge": e, "role": role,
         })
     log(f"motorway 上 {MATCH_DIST:.0f}m 以内: {len(matched)} 件")
 
@@ -244,7 +309,8 @@ def main():
         hit = None
         for b in booths:
             if math.hypot(b["x"] - m["x"], b["z"] - m["z"]) < CLUSTER_DIST and \
-                    b["dx"] * m["dx"] + b["dz"] * m["dz"] > 0.7:
+                    b["dx"] * m["dx"] + b["dz"] * m["dz"] > 0.7 and \
+                    (b["role"] in HIDDEN) == (m["role"] in HIDDEN):
                 hit = b
                 break
         if hit is None:
@@ -256,6 +322,8 @@ def main():
             hit["width"] = max(hit["width"], m["width"])
             hit["lanes"] = max(hit["lanes"], m["lanes"])
             hit["name"] = hit["name"] or m["name"]
+            if m["role"] == "main":
+                hit["role"] = "main"
             hit["count"] = n + 1
     log(f"まとめた後: {len(booths)} 箇所")
 
@@ -279,9 +347,23 @@ def main():
             "x": x, "z": z, "dx": dx, "dz": dz,
             "width": at["width"], "lanes": at["lanes"],
             "name": "", "edge_name": e.get("name") or at.get("name") or "",
-            "link": True, "count": 0, "est": True,
+            "link": True, "count": 0, "est": True, "edge": at, "role": "entry",
         })
         est += 1
+    # 同じランプの先に別の料金所がある推定は取り消す（1回の入口で2つくぐることになるため）
+    def ahead(b, other):
+        if other is b:
+            return False
+        if other["edge"]["id"] != b["edge"]["id"]:
+            return other["edge"]["id"] in b["down"]
+        return (other["x"] - b["x"]) * b["dx"] + (other["z"] - b["z"]) * b["dz"] > 0
+
+    for b in booths:
+        b["down"] = ramps.walk(b["edge"], True)[0]
+    dup = [b for b in booths if b["est"] and any(ahead(b, o) for o in booths if o["role"] not in HIDDEN)]
+    booths = [b for b in booths if not any(b is d for d in dup)]
+    est -= len(dup)
+    log(f"先に別の料金所がある推定を取り消し: {len(dup)} 箇所")
     log(f"推定配置: {est} 箇所（合計 {len(booths)} 箇所）")
 
     booths.sort(key=lambda b: (round(b["z"]), round(b["x"])))
@@ -313,6 +395,12 @@ def main():
         "  edgeName: string",
         "  /** 推定配置か */",
         "  est: boolean",
+        "  /**",
+        "   * 役割。entry = 入口、main = 本線料金所・首都高以外。この2つだけ描く。",
+        "   * exit = 首都高の出口、gantry = 首都高の本線の ETC 設備（どちらも料金所はない。",
+        "   * PLATEAU の建物を車線から消す範囲としてだけ使う）",
+        "   */",
+        "  role: 'entry' | 'main' | 'exit' | 'gantry'",
         "}",
         "",
         f"export const TOLL_BOOTHS: TollBoothSpot[] = [",
@@ -323,7 +411,7 @@ def main():
         lines.append(
             f"  {{ x: {b['x']:.1f}, z: {b['z']:.1f}, dx: {b['dx']:.3f}, dz: {b['dz']:.3f}, "
             f"width: {b['width']:g}, lanes: {b['lanes']}, name: {name}, edgeName: {edge_name}, "
-            f"est: {str(b['est']).lower()} }},"
+            f"est: {str(b['est']).lower()}, role: '{b['role']}' }},"
         )
     lines.append("]")
     lines.append("")
@@ -364,7 +452,7 @@ def main():
             "x": round(b["x"], 1), "z": round(b["z"], 1),
             "tags": tags,
             "dx": round(b["dx"], 3), "dz": round(b["dz"], 3),
-            "width": b["width"], "lanes": b["lanes"], "est": b["est"],
+            "width": b["width"], "lanes": b["lanes"], "est": b["est"], "role": b["role"],
         })
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(
@@ -374,6 +462,7 @@ def main():
     wrote(OUT_JSON)
     named = sum(1 for b in booths if b["name"])
     log(f"完了: {len(booths)} 箇所（名前あり {named}、推定 {est}）")
+    log("役割: " + " / ".join(f"{k} {sum(1 for b in booths if b['role'] == k)}" for k in ("entry", "main", "exit", "gantry")))
 
 
 if __name__ == "__main__":

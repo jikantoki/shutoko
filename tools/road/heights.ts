@@ -153,6 +153,104 @@ function stackScore(e: EdgeData, info: HeightInfo): number {
   return s
 }
 
+/** 長い高架・長い橋の、地面からの高さ（下の道路をまたげる高さ）と、端から上っていく勾配 */
+const VIADUCT_H = 6.8
+const VIADUCT_GRADE = 0.04
+/** 橋がこの長さ以上続くものを、長い高架とみなす（m） */
+const VIADUCT_MIN = 300
+
+/**
+ * 一般道の長い高架・長い橋の、地面からの高さの目安（道路ごと・点ごと。対象でない道路は null）。
+ *
+ * 一般道の橋は「地面 + 0.5m」を目安にして、下の道路と交わる所だけを立体交差の条件で持ち上げている。
+ * 短い陸橋はそれでよいが、国道357号の新木場立体（約2.2km）のような長い高架では、交差と交差の間で
+ * 地面近くまで沈んで、路面が波打ってしまう。橋が VIADUCT_MIN 以上続く所は、
+ * 両端から VIADUCT_GRADE の勾配で上り、途中は VIADUCT_H の高さを保つ。
+ * 端 = 地面の道路につながるノード。途中に出入りするランプ（link）がつながるだけの所は端とみなさない
+ */
+function viaductHeights(edges: EdgeData[], infos: HeightInfo[]): (Float64Array | null)[] {
+  const isBridge = (e: EdgeData, ei: number) =>
+    e.kind !== 'motorway' && e.kind !== 'service' && !e.tunnel && (e.bridge || infos[ei].layer > 0)
+  const out: (Float64Array | null)[] = edges.map(() => null)
+  const at = new Map<number, number[]>()
+  const len = new Float64Array(edges.length)
+  edges.forEach((e, ei) => {
+    if (!isBridge(e, ei)) return
+    for (let i = 3; i < e.pts.length; i += 3) len[ei] += Math.hypot(e.pts[i] - e.pts[i - 3], e.pts[i + 2] - e.pts[i - 1])
+    for (const n of [e.from, e.to]) {
+      const l = at.get(n)
+      if (l) l.push(ei)
+      else at.set(n, [ei])
+    }
+  })
+  const ground = new Set<number>()
+  edges.forEach((e, ei) => {
+    if (e.kind === 'motorway' || e.kind === 'service' || isBridge(e, ei)) return
+    for (const n of [e.from, e.to]) {
+      const l = at.get(n)
+      if (l && (!e.link || l.length < 2)) ground.add(n)
+    }
+  })
+  // 端のノードからの、橋の上だけを通った距離（距離の小さい順に広げる）
+  const dist = new Map<number, number>()
+  const heap: [number, number][] = []
+  const push = (d: number, n: number) => {
+    heap.push([d, n])
+    for (let i = heap.length - 1; i > 0; ) {
+      const p = (i - 1) >> 1
+      if (heap[p][0] <= heap[i][0]) break
+      ;[heap[p], heap[i]] = [heap[i], heap[p]]
+      i = p
+    }
+  }
+  const pop = (): [number, number] => {
+    const top = heap[0], last = heap.pop()!
+    if (heap.length) {
+      heap[0] = last
+      for (let i = 0; ; ) {
+        const a = i * 2 + 1, b = a + 1
+        let m = i
+        if (a < heap.length && heap[a][0] < heap[m][0]) m = a
+        if (b < heap.length && heap[b][0] < heap[m][0]) m = b
+        if (m === i) break
+        ;[heap[m], heap[i]] = [heap[i], heap[m]]
+        i = m
+      }
+    }
+    return top
+  }
+  for (const n of ground) {
+    dist.set(n, 0)
+    push(0, n)
+  }
+  while (heap.length) {
+    const [d, n] = pop()
+    if (d > dist.get(n)!) continue
+    for (const ei of at.get(n)!) {
+      const o = edges[ei].from === n ? edges[ei].to : edges[ei].from
+      const nd = d + len[ei]
+      if (nd < (dist.get(o) ?? Infinity)) {
+        dist.set(o, nd)
+        push(nd, o)
+      }
+    }
+  }
+  edges.forEach((e, ei) => {
+    if (!isBridge(e, ei)) return
+    const a = dist.get(e.from) ?? Infinity, b = dist.get(e.to) ?? Infinity
+    if (a + b + len[ei] < VIADUCT_MIN) return
+    const n = e.pts.length / 3
+    const h = new Float64Array(n)
+    let s = 0
+    for (let i = 0; i < n; i++) {
+      if (i > 0) s += Math.hypot(e.pts[i * 3] - e.pts[i * 3 - 3], e.pts[i * 3 + 2] - e.pts[i * 3 - 1])
+      h[i] = Math.min(VIADUCT_H, VIADUCT_GRADE * Math.min(a + s, b + len[ei] - s))
+    }
+    out[ei] = h
+  })
+  return out
+}
+
 /** 床版の高さの一覧を、5m 以上離れた「段」に分ける（段の高さはその中で一番低い面 = 路面。高欄の上面などを除く） */
 function tiers(lv: Float32Array, above: number): number[] {
   const out: number[] = []
@@ -222,6 +320,7 @@ export function solveHeights(
     }
     for (const nd of [e.from, e.to]) (e.tunnel ? tunnelNodes : openNodes).add(nd)
   })
+  const viaduct = viaductHeights(edges, infos)
   const portal = (nd: number) => tunnelNodes.has(nd) && openNodes.has(nd)
   /** PLATEAU の床版の面の高さ（地面より 1m 以上高いものだけ。橋脚の土台などを除く） */
   const lvAt: (number[] | null)[][] = []
@@ -266,7 +365,8 @@ export function solveHeights(
         wt = 0.1
       } else if (e.bridge || info.layer > 0) {
         // 一般道の橋: 川の橋は地面とほぼ同じ高さ。道路や線路をまたぐ陸橋は、立体交差の条件で持ち上がる
-        t = gNear + Math.max(0.5, rel)
+        // 長い高架・長い橋は、交差と交差の間でも高さを保つ（viaductHeights）
+        t = gNear + Math.max(0.5, rel, viaduct[ei]?.[i] ?? 0)
         wt = 0.05
       } else if (e.kind === 'service') {
         // 施設内の道は、首都高のパーキングのように高架の上にもあるので、つながっている道路の高さに任せる

@@ -42,7 +42,7 @@ tools/
   osm/extract_extras.py OSM から未取り込み候補14カテゴリ（送電鉄塔・橋名・踏切・バス路線・地下鉄・地名・スポーツ面・店施設属性・駐車場属性・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。extras/*.json）を作る
   osm/extract_address.py 住所引き用データ（extras/address.json）を作る。--pbf で関東PBFから一都三県全体を行政界の内包判定で、引数なしでは extras/place.json＋近傍住所点の多数決で（取得範囲まで）
   osm/extract_exits.py OSM の高速道路の出入口・JCT から出口番号・英語名（extras/exits.json）を作る（首都高の出口看板用）
-  osm/extract_toll.py OSM の料金所ノードを道路ネットワークと照合し、料金所の場所・向き・幅の表（tollBoothsData.ts と extras/toll.json）を作る
+  osm/extract_toll.py OSM の料金所ノードを道路ネットワークと照合し、料金所の場所・向き・幅・役割（入口／本線／出口）の表（tollBoothsData.ts と extras/toll.json）を作る
   plateau/large-facilities.ts 大型施設（ドンキ・イオン・ヨーカドー等）の建物全体外装の対象棟（facilities/large.json）を決める
   plateau/landmark-fit.ts ランドマーク（landmarkRegistry.ts）と大型施設の外装を、建物の足元と道路に合わせた表（landmarkFit.ts）を作る
   osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る

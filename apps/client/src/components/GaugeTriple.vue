@@ -14,6 +14,7 @@
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
 import SevenSeg from './SevenSeg.vue'
+import SixteenSeg from './SixteenSeg.vue'
 
 const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82 })
 let raf = 0
@@ -204,7 +205,16 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
 
       <!-- 中央下部: 横長液晶窓（左ギア／右オドメーター） -->
       <rect x="192" y="192" width="176" height="36" rx="3" class="lcd" />
-      <text x="228" y="211" class="lcd-gear">{{ gearText }}</text>
+      <!-- ギア文字は16セグメント（色はオドメーターと同じ） -->
+      <g transform="translate(218 197)">
+        <SixteenSeg
+          :char="gearText"
+          :color="hud.lightsOn ? '#06303d' : '#ffffff'"
+          :off-color="hud.lightsOn ? 'rgba(6, 48, 61, 0.18)' : 'rgba(255, 255, 255, 0.16)'"
+          :height="26"
+          :glow="!hud.lightsOn"
+        />
+      </g>
       <line x1="262" y1="197" x2="262" y2="223" class="lcd-divider" />
       <!-- オドメーターは7セグメント（昼は白、点灯時はシアン地に濃い色） -->
       <g transform="translate(281.75 203)">
@@ -363,13 +373,6 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
   stroke: #17131f;
   stroke-width: 1;
 }
-.lcd-gear {
-  fill: #fff;
-  font-size: 30px;
-  font-weight: 700;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
 .lcd-divider {
   stroke: #8f8aa3;
   stroke-width: 1.2;
@@ -390,7 +393,6 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
 .needle,
 .fuel-label,
 .lcd,
-.lcd-gear,
 .lcd-km,
 .lcd-divider {
   transition:
@@ -442,9 +444,6 @@ const odoText = computed(() => String(Math.floor(hud.odometerKm) % 1000000).padS
 .cluster.lit .lcd {
   fill: #19d3e6;
   filter: drop-shadow(0 0 9px rgba(25, 211, 230, 0.8));
-}
-.cluster.lit .lcd-gear {
-  fill: #06303d;
 }
 .cluster.lit .lcd-km {
   fill: #0a4a5c;

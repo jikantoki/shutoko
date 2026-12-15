@@ -16,6 +16,7 @@
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
 import { hud } from '../game/state.ts'
 import SevenSeg from './SevenSeg.vue'
+import SixteenSeg from './SixteenSeg.vue'
 
 const disp = reactive({ speed: 0, rpm: 0, fuel: 0.82 })
 let raf = 0
@@ -56,7 +57,7 @@ const segments = Array.from({ length: SEGMENTS }, (_, i) => {
 
 const gearText = computed(() => hud.gear.toUpperCase())
 const isNeutral = computed(() => gearText.value.startsWith('N'))
-/** ギアは文字（P/R/N/D）と段数数字に分ける。段数は7セグメントで出す */
+/** ギアは文字（P/R/N/D）と段数数字に分ける。文字は16セグメント、段数は7セグメントで出す */
 const gearLetter = computed(() => gearText.value.charAt(0))
 const gearDigit = computed(() => {
   const m = gearText.value.match(/^[A-Z](\d)$/)
@@ -140,8 +141,10 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
       <!-- 左: GEAR表示と大きなギア文字 -->
       <path d="M112 116 L196 116 L178 168 L112 168" class="frame-line" />
       <text x="154" y="112" class="gear-caption">GEAR</text>
-      <text :x="gearDigit ? 128 : 146" y="146" class="gear-text">{{ gearLetter }}</text>
-      <g v-if="gearDigit" transform="translate(152 124)">
+      <g :transform="`translate(${gearDigit ? 116 : 130} 124)`">
+        <SixteenSeg :char="gearLetter" :color="lcdColor" :off-color="lcdOffColor" :height="43.2" :glow="hud.lightsOn" />
+      </g>
+      <g v-if="gearDigit" transform="translate(153 124)">
         <SevenSeg :text="gearDigit" :color="lcdColor" :off-color="lcdOffColor" :digit-width="24" :glow="hud.lightsOn" />
       </g>
 
@@ -313,14 +316,6 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
   letter-spacing: 2px;
   text-anchor: middle;
 }
-.gear-text {
-  fill: #14161a;
-  font-size: 52px;
-  font-weight: 800;
-  font-style: italic;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
 .unit-label {
   fill: #14161a;
   font-size: 12px;
@@ -350,7 +345,6 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
 }
 .cluster.lit .tach-label,
 .cluster.lit .gear-caption,
-.cluster.lit .gear-text,
 .cluster.lit .unit-label,
 .cluster.lit .fuel-label {
   fill: #fff;
