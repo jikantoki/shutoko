@@ -39,7 +39,8 @@ export const TILE_SIZE = 500
 const UNIT = 0.02
 /** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
 const MARGIN = 100
-const CACHE_VERSION = 'v4'
+// v5: lod1Solid がない建物（LOD2 だけ）も変換するようにしたため再変換させる
+const CACHE_VERSION = 'v5'
 
 const args = process.argv.slice(2)
 const [srcDir, outRoot] = args
@@ -183,44 +184,37 @@ function parseFile(file: string): Building[] {
   while ((bm = bRe.exec(text))) {
     const block = bm[0]
     // ---- LOD1（足元と高さ） ----
+    // lod1Solid がない建物（LOD2 だけのもの）も捨てない。足元と高さは
+    // 後段で LOD2 の面から作る（2026-12-16 霞が関の建物欠落調査で追加。
+    // 従来は lod1Solid がない棟を丸ごと落としていた）
     const s1 = block.indexOf('<bldg:lod1Solid>')
     const e1 = block.indexOf('</bldg:lod1Solid>')
-    if (s1 < 0 || e1 < 0) continue
-    const solid = block.slice(s1, e1)
     const polys: number[][] = []
     let minZ = Infinity, maxZ = -Infinity
-    let p: RegExpExecArray | null
-    posRe.lastIndex = 0
-    while ((p = posRe.exec(solid))) {
-      const v = nums(p[1])
-      polys.push(v)
-      for (let i = 2; i < v.length; i += 3) {
-        minZ = Math.min(minZ, v[i])
-        maxZ = Math.max(maxZ, v[i])
+    if (s1 >= 0 && e1 > s1) {
+      const solid = block.slice(s1, e1)
+      let p: RegExpExecArray | null
+      posRe.lastIndex = 0
+      while ((p = posRe.exec(solid))) {
+        const v = nums(p[1])
+        polys.push(v)
+        for (let i = 2; i < v.length; i += 3) {
+          minZ = Math.min(minZ, v[i])
+          maxZ = Math.max(maxZ, v[i])
+        }
       }
     }
-    if (polys.length === 0) continue
     let foot: number[] | null = null
     for (const v of polys) {
       let flat = true
       for (let i = 2; i < v.length; i += 3) if (Math.abs(v[i] - minZ) > 0.05) { flat = false; break }
       if (flat && (!foot || v.length > foot.length)) foot = v
     }
-    if (!foot) foot = polys[0]
-    const xz: number[] = []
-    for (let i = 0; i + 1 < foot.length; i += 3) {
-      // CityGML は「緯度 経度 高さ」の順
-      const [x, z] = lonLatToLocal(foot[i + 1], foot[i])
-      const n = xz.length
-      if (n >= 2 && Math.hypot(x - xz[n - 2], z - xz[n - 1]) < 0.3) continue
-      xz.push(x, z)
-    }
-    if (xz.length >= 4 && Math.hypot(xz[0] - xz[xz.length - 2], xz[1] - xz[xz.length - 1]) < 0.3) xz.length -= 2
-    if (xz.length < 6) continue
+    if (!foot && polys.length > 0) foot = polys[0]
 
     // ---- LOD2（壁・屋根の面） ----
-    const pos: number[] = []
-    const idx: number[] = []
+    // 先に面を集めて高さの範囲を出し、LOD1 がない場合はそれを基準にする
+    const surfPolys: number[][] = []
     let sm: RegExpExecArray | null
     surfRe.lastIndex = 0
     while ((sm = surfRe.exec(block))) {
@@ -230,7 +224,22 @@ function parseFile(file: string): Building[] {
       while ((pm = polyRe.exec(sm[0]))) {
         const ext = extRe.exec(pm[0])
         if (!ext) continue
-        const v = nums(ext[1])
+        surfPolys.push(nums(ext[1]))
+      }
+    }
+    if (!foot && surfPolys.length === 0) continue
+    if (!Number.isFinite(minZ)) {
+      for (const v of surfPolys) {
+        for (let i = 2; i < v.length; i += 3) {
+          minZ = Math.min(minZ, v[i])
+          maxZ = Math.max(maxZ, v[i])
+        }
+      }
+    }
+    const pos: number[] = []
+    const idx: number[] = []
+    for (const v of surfPolys) {
+      {
         const pts: number[] = []
         for (let i = 0; i + 2 < v.length; i += 3) {
           const [x, z] = lonLatToLocal(v[i + 1], v[i])
@@ -245,6 +254,42 @@ function parseFile(file: string): Building[] {
         pos.push(...pts)
       }
     }
+    // ---- 足元（LOD1 があればその底面、なければ LOD2 の地面付近の点） ----
+    const xz: number[] = []
+    if (foot) {
+      for (let i = 0; i + 1 < foot.length; i += 3) {
+        // CityGML は「緯度 経度 高さ」の順
+        const [x, z] = lonLatToLocal(foot[i + 1], foot[i])
+        const n = xz.length
+        if (n >= 2 && Math.hypot(x - xz[n - 2], z - xz[n - 1]) < 0.3) continue
+        xz.push(x, z)
+      }
+      if (xz.length >= 4 && Math.hypot(xz[0] - xz[xz.length - 2], xz[1] - xz[xz.length - 1]) < 0.3) xz.length -= 2
+    } else {
+      const ground: [number, number][] = []
+      for (const v of surfPolys) {
+        for (let i = 0; i + 2 < v.length; i += 3) {
+          if (v[i + 2] > minZ + 0.5) continue
+          const [x, z] = lonLatToLocal(v[i + 1], v[i])
+          if (!ground.some(([gx, gz]) => Math.hypot(x - gx, z - gz) < 0.3)) ground.push([x, z])
+        }
+      }
+      if (ground.length >= 3) {
+        const cx = ground.reduce((s, p) => s + p[0], 0) / ground.length
+        const cz = ground.reduce((s, p) => s + p[1], 0) / ground.length
+        ground.sort((a, b) => Math.atan2(a[1] - cz, a[0] - cx) - Math.atan2(b[1] - cz, b[0] - cx))
+        for (const [x, z] of ground) xz.push(x, z)
+      } else if (pos.length >= 9) {
+        // 地面の点が取れない場合は全体の外接矩形で代用する
+        let minX = Infinity, maxX = -Infinity, minZz = Infinity, maxZz = -Infinity
+        for (let i = 0; i + 2 < pos.length; i += 3) {
+          minX = Math.min(minX, pos[i]); maxX = Math.max(maxX, pos[i])
+          minZz = Math.min(minZz, pos[i + 2]); maxZz = Math.max(maxZz, pos[i + 2])
+        }
+        xz.push(minX, minZz, maxX, minZz, maxX, maxZz, minX, maxZz)
+      }
+    }
+    if (xz.length < 6) continue
     out.push({
       height: Math.max(2.5, maxZ - minZ),
       usage: usageClass(block),

@@ -346,6 +346,26 @@ export const LANDMARKS: Landmark[] = [
   { name: '読売新聞ビル', type: 'generic', lat: 35.6871, lon: 139.7645, height: 45, hide: [55, 45], color: '#c4a8b8' },
   { name: '最高裁判所', type: 'generic', lat: 35.6804, lon: 139.7437, height: 45, hide: [55, 45], color: '#c4a8b8' },
   { name: '憲政記念館', type: 'generic', lat: 35.6783, lon: 139.747, height: 45, hide: [55, 45], color: '#c4a8b8' },
+  // ---- 霞が関・永田町の官公庁（PLATEAU 建物タイルにこの一帯の棟がほぼ入って
+  // いないため補完する。2026-12-16 調査: タイル -3_0 は0棟、-2_0 は9棟・
+  // 足元面積468m²で、警視庁・法務省・中央合同庁舎等がデータ自体にない。
+  // 座標は建物名データ（building-names.json）の位置、高さ・大きさは概ね） ----
+  { name: '警察総合庁舎', type: 'generic', lat: 35.67681, lon: 139.75118, height: 60, hide: [55, 45], color: '#a8b4c0' },
+  { name: '警視庁本部庁舎', type: 'generic', lat: 35.67673, lon: 139.75208, height: 75, hide: [55, 45], color: '#a8b4c0' },
+  { name: '参議院議員会館', type: 'generic', lat: 35.67671, lon: 139.74227, height: 45, hide: [55, 45], color: '#b8bcc2' },
+  { name: '法務省旧本館', type: 'generic', lat: 35.67635, lon: 139.75351, height: 30, hide: [55, 40], color: '#c8a888' },
+  { name: '中央合同庁舎第3号館', type: 'generic', lat: 35.67598, lon: 139.75016, height: 55, hide: [60, 45], color: '#a8b4c0' },
+  { name: '中央合同庁舎第6号館', type: 'generic', lat: 35.67584, lon: 139.75467, height: 80, hide: [55, 45], color: '#a8b4c0' },
+  { name: '衆議院第二議員会館', type: 'generic', lat: 35.67558, lon: 139.74265, height: 45, hide: [55, 45], color: '#b8bcc2' },
+  { name: '中央合同庁舎第2号館', type: 'generic', lat: 35.67552, lon: 139.75128, height: 85, hide: [60, 45], color: '#a8b4c0' },
+  { name: '東京高等地方簡易裁判所合同庁舎', type: 'generic', lat: 35.67512, lon: 139.75276, height: 60, hide: [55, 45], color: '#a8b4c0' },
+  { name: '衆議院第一議員会館', type: 'generic', lat: 35.67449, lon: 139.74276, height: 45, hide: [55, 45], color: '#b8bcc2' },
+  { name: '外務省', type: 'generic', lat: 35.67415, lon: 139.75009, height: 60, hide: [60, 45], color: '#a8b4c0' },
+  { name: '中央合同庁舎第1号館', type: 'generic', lat: 35.67379, lon: 139.75173, height: 60, hide: [60, 45], color: '#a8b4c0' },
+  { name: '中央合同庁舎第5号館', type: 'generic', lat: 35.67334, lon: 139.75279, height: 60, hide: [55, 45], color: '#a8b4c0' },
+  { name: '中央合同庁舎第4号館', type: 'generic', lat: 35.67312, lon: 139.74805, height: 40, hide: [55, 45], color: '#a8b4c0' },
+  { name: '内閣府庁舎', type: 'generic', lat: 35.67299, lon: 139.74531, height: 30, hide: [55, 40], color: '#b8bcc2' },
+  { name: '中央合同庁舎第8号館', type: 'generic', lat: 35.67259, lon: 139.74542, height: 45, hide: [50, 40], color: '#a8b4c0' },
 ]
 
 export interface LandmarkLocal extends Landmark {
