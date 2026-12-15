@@ -202,6 +202,8 @@ export class RoadBuilder {
   private lightPoolsEnabled: boolean
   /** 低画質の軽量表示（路面の法線・粗さマップなし、細部は近くだけ） */
   private lite = false
+  /** 街灯の点灯度合い 0〜1（光だまりと、低画質の路面の明るさ補正に使う） */
+  private lampOn = 0
   private maskMat: THREE.MeshBasicMaterial
   private zebraMat: THREE.MeshStandardMaterial
   /** 本線の実線を隠して、点線を描く帯 */
@@ -218,6 +220,8 @@ export class RoadBuilder {
   private junctionMat = new THREE.MeshStandardMaterial({
     color: 0x3d4046,
     roughness: 0.95,
+    emissive: new THREE.Color(1, 0.9, 0.78),
+    emissiveIntensity: 0,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -7,
@@ -323,7 +327,12 @@ export class RoadBuilder {
   readonly layout: RoadLayout
   private surfaceMats = new Map<string, THREE.MeshStandardMaterial>()
   /** 遠くの路面（模様なし。色は路面の画像の平均） */
-  private farSurfaceMat = new THREE.MeshStandardMaterial({ color: 0x46494e, roughness: 0.95 })
+  private farSurfaceMat = new THREE.MeshStandardMaterial({
+    color: 0x46494e,
+    roughness: 0.95,
+    emissive: new THREE.Color(1, 0.9, 0.78),
+    emissiveIntensity: 0,
+  })
   private farColorSet = false
   /** 映り込みを撮る間だけ隠したもの */
   private hiddenForReflection: THREE.Object3D[] = []
@@ -482,6 +491,9 @@ export class RoadBuilder {
         // 凹凸は弱めに（強いと昼の日光で路面全体がギラギラ光る。2026-12-15 に 0.16 → 0.08）
         normalScale: new THREE.Vector2(0.08, 0.08),
         envMapIntensity: 0.85,
+        // 低画質の夜の明るさ補正用（applyLiteRoadGlow で強さを決める。通常は0）
+        emissive: new THREE.Color(1, 0.9, 0.78),
+        emissiveIntensity: 0,
         metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: order,
@@ -495,6 +507,7 @@ export class RoadBuilder {
         m.envMapIntensity = 0
       }
       this.surfaceMats.set(key, m)
+      this.applyLiteRoadGlow(m)
     }
     return m
   }
@@ -891,7 +904,35 @@ export class RoadBuilder {
       }
       m.needsUpdate = true
     }
+    this.applyLiteRoadGlow()
     for (const t of this.tiles) t.lod = -1
+  }
+
+  /**
+   * 低画質の夜に路面だけが暗くなる分の補正。
+   *
+   * 中画質以上では、街灯の光だまり（加算の楕円を重ねたもの）と環境マップ
+   * （IBL・路面の映り込み）、補助ヘッドライトが夜の路面を明るくしている。
+   * 低画質は軽量化のため3つとも切るので、そのままでは路面だけが
+   * 明らかに暗くなる（建物・空はほぼ同じ明るさのまま）。
+   * 重い効果を戻す代わりに、路面マテリアルへ街灯の点灯度合いに比例した
+   * 一定の発光を足して明るさの基準だけを揃える。ユニフォーム1つ分なので
+   * 描画命令もテクスチャ読みも増えない。
+   * 強さ0.028は、実画面の路面輝度（低 約17 / 中以上 約51、sRGB）と
+   * ACESトーンマッピングから逆算した値。光だまりの重なりモデル
+   * （加算量の平均 約0.09〜0.13）より小さく抑えてあるのは、光だまりが
+   * 街灯の周りだけを照らすのに対し、こちらは路面全体に均一に足すため。
+   * カスタム設定で光だまりを有効にした場合は二重に明るくならないよう切る。
+   */
+  private applyLiteRoadGlow(only?: THREE.MeshStandardMaterial): void {
+    const glow = this.lite && !this.lightPoolsEnabled ? 0.028 * this.lampOn : 0
+    if (only) {
+      only.emissiveIntensity = glow
+      return
+    }
+    for (const m of this.surfaceMats.values()) m.emissiveIntensity = glow
+    this.junctionMat.emissiveIntensity = glow
+    this.farSurfaceMat.emissiveIntensity = glow
   }
 
 /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
@@ -990,16 +1031,26 @@ export class RoadBuilder {
   setLightPools(on: boolean): void {
     this.lightPoolsEnabled = on
     this.tunnelPoolMat.visible = on
+    this.applyLiteRoadGlow()
   }
 
-  /** 夜の度合い（0 = 昼、1 = 夜）に合わせて街灯を点けたり消したりする */
-  setNight(night: number): void {
+  /**
+   * 夜の度合い（0 = 昼、1 = 夜）に合わせて街灯を点けたり消したりする。
+   * tunnel はトンネル内にいる度合い 0〜1（トンネルの照明は昼も点いたままなので、
+   * 低画質の路面の明るさ補正は昼のトンネルでも効かせる）。
+   */
+  setNight(night: number, tunnel = 0): void {
     const on = Math.min(1, Math.max(0, (night - 0.15) / 0.5))
     this.headMat.color.setScalar(0.12 + 0.88 * on)
     // 視線誘導標の反射板は夜にヘッドライトで光って見える
     this.delineatorMat.color.setScalar(0.5 + 0.85 * on)
     this.poolMat.opacity = 0.075 * on
     this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
+    const lampOn = Math.max(on, Math.min(1, Math.max(0, tunnel)))
+    if (lampOn !== this.lampOn) {
+      this.lampOn = lampOn
+      this.applyLiteRoadGlow()
+    }
   }
 
   /** 地面の標高（地形データがなければ 0） */
