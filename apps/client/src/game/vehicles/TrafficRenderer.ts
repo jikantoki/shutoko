@@ -666,9 +666,22 @@ export class TrafficRenderer {
     const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
     const wheel2 = WHEEL_DISTANCE * WHEEL_DISTANCE
     let used = 0
+    // 早期除外の上限: 描画半径と他車エンジン音の500mの大きい方。
+    // 補間で前後のエッジへはみ出す分（先読み0.3秒・押され分）として80m足す
+    const cullLimit = Math.max(radius, AUDIO_RADIUS_M) + 80
     for (let i = 0; i < snap.count; i++) {
       let edge = edges[snap.edge[i]]
       if (!edge) continue
+      // 遠くの車は位置計算（補間の表引き＋折れ線のサンプル）の前に外す。
+      // MOBは全域で21,500台いて、描くのは半径1.5km以内でも数百台だけなので、
+      // 全台サンプルすると毎フレーム1ms以上をメインスレッドで使う
+      // （GPUが遊んでいるのにカクつく原因の一つ）。エッジの外接円で判定するので、
+      // 円が上限の外なら車がエッジ上のどこにいても上限の外にある
+      {
+        const cdx = edge.cx - px, cdz = edge.cz - pz
+        const rr = cullLimit + edge.radius
+        if (cdx * cdx + cdz * cdz > rr * rr) continue
+      }
       let s: number
       let v = snap.v[i]
       let lanePosRaw = snap.lanePos[i]

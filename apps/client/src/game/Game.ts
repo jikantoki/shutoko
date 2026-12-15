@@ -470,6 +470,24 @@ export class Game {
   private lastStream = -10
   /** 前方優先表示の判定に使ったカメラの向き（大きく回ったら表示を更新し直す） */
   private lastFrontYaw = 0
+  /**
+   * 周りの読み込み（道路・建物・看板・小物等17系統）の待ち行列。
+   * 以前は0.5秒ごとに17系統を同じフレームで一斉に更新していて、各系統が
+   * 「1回の更新で数チャンクまで」という上限を持っていても、合計すると
+   * そのフレームだけ数十msかかる周期的なカクつきになっていた
+   * （平均のCPU/GPU使用率は低く見えるのに画面がカックカクになる主因）。
+   * 今は待ち行列に入れて、1フレームあたり数msの予算で少しずつ消化する。
+   * 中心・向き・時刻は実行時に読むので、消化中に移動しても古い中心では作らない
+   */
+  private streamQueue: (() => void)[] = []
+  private streamCx = NaN
+  private streamCz = NaN
+  private streamFront: { x: number; z: number } | null = null
+  private streamLitHour = 12
+  /** 消化中に視点が大きく回る等で、終わったらもう1周したいとき */
+  private streamRequeue = false
+  /** 直近フレームの内訳（長いフレームの切り分けログ用。ms） */
+  private frameParts = { stream: 0, traffic: 0, reflect: 0 }
   private camPos = new THREE.Vector3()
   private camLook = new THREE.Vector3()
   private overSince = 0
@@ -1098,6 +1116,8 @@ export class Game {
     work += this.busStops?.pendingWork ?? 0
     work += this.buildingSigns?.pendingWork ?? 0
     work += this.rooftopBillboards?.pendingWork ?? 0
+    // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
+    work += this.streamQueue.length
     return work
   }
 
@@ -3280,6 +3300,60 @@ export class Game {
     }
   }
 
+  /**
+   * 周りの読み込み17系統を待ち行列に入れる。中心・向き・営業時刻は
+   * 実行時に this.streamCx 等から読む（消化中に移動しても古い中心で作らない）。
+   * 順番は足元に近い物（道路・建物）から。店看板・施設看板・小物は
+   * 描画命令の主因なので、画質ごとの detailRadius で切る
+   * （低画質で描画命令2499・10fpsになったため。道路・建物より短くてよい）
+   */
+  private enqueueStreamTasks(): void {
+    const q = this.streamQueue
+    const detail = () => Math.min(this.quality.roadRadius, this.quality.detailRadius)
+    q.push(
+      () => {
+        this.roads.update(this.streamCx, this.streamCz, this.quality.roadRadius, this.streamFront)
+        this.collectRoadMaterials()
+      },
+      () => this.buildings.update(this.streamCx, this.streamCz, this.quality.buildingRadius, this.quality.lod2Radius, this.streamFront),
+      () => this.buildingCollider.update(this.streamCx, this.streamCz),
+      () => this.terrain?.update(this.streamCx, this.streamCz, this.quality.roadRadius),
+      () => this.railway.update(this.streamCx, this.streamCz, this.quality.roadRadius),
+      () => this.landmarks?.update(this.streamCx, this.streamCz, this.quality.viewDistance, this.streamFront),
+      () => this.guideSigns.update(this.streamCx, this.streamCz, this.quality.detailRadius, this.streamFront),
+      () => this.regSigns.update(this.streamCx, this.streamCz, Math.min(900, detail())),
+      () => this.props.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
+      // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
+      () => this.shops?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
+      () => this.buildingSigns?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      () => this.rooftopBillboards?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      () => this.parking?.update(this.streamCx, this.streamCz, detail()),
+      () => this.facilities?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
+      () => this.autoFacilities?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
+      () => this.poiProps?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      () => this.busStops?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      () => this.largeFacilities?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+    )
+  }
+
+  /**
+   * 待ち行列を予算（ms）まで消化する。最低1系統は進めるので、
+   * 重い系統が1つあっても止まらない。戻り値はかかった時間（ms）
+   */
+  private runStreamTasks(budgetMs: number): number {
+    if (this.streamQueue.length === 0) return 0
+    const started = performance.now()
+    do {
+      const task = this.streamQueue.shift()!
+      task()
+    } while (this.streamQueue.length > 0 && performance.now() - started < budgetMs)
+    if (this.streamQueue.length === 0 && this.streamRequeue) {
+      this.streamRequeue = false
+      this.enqueueStreamTasks()
+    }
+    return performance.now() - started
+  }
+
   private loop = (timestamp?: number): void => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
@@ -3480,8 +3554,11 @@ export class Game {
       this.lastPosSave = this.time
       this.savePosition()
     }
-    // 周りの読み込み（0.5秒ごと。前方優先表示で視点を大きく回したら即座に更新し、
-    // 振り向いた先が欠けて見えないようにする）
+    // 周りの読み込み（0.5秒ごとに待ち行列へ入れ、1フレーム数msの予算で
+    // 少しずつ消化する。17系統を同じフレームで一斉に更新すると、各系統の
+    // 上限の合計でそのフレームだけ数十msかかる周期的なカクつきになるため。
+    // 前方優先表示で視点を大きく回したら、消化中の分も新しい向きで作り、
+    // 終わったらもう1周して振り向いた先が欠けて見えないようにする）
     const frontNow = this.quality.frontOnly ? this.cameraForward() : null
     const frontYaw = frontNow ? Math.atan2(frontNow.x, frontNow.z) : 0
     const yawTurned = frontNow !== null &&
@@ -3493,35 +3570,24 @@ export class Game {
       const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
       const cx = sp ? sp.x : p.x
       const cz = sp ? sp.z : p.z
-      // 前方優先表示（低・高・最高。描画距離は変えず、後方・側方の遠いものだけ描かない。
-      // 近くは全方向出すので振り向いても足元は欠けない。ロジック側は従来どおり）
-      const front = frontNow
-      this.roads.update(cx, cz, this.quality.roadRadius, front)
-      this.collectRoadMaterials()
-      this.railway.update(cx, cz, this.quality.roadRadius)
-      this.terrain?.update(cx, cz, this.quality.roadRadius)
-      this.landmarks?.update(cx, cz, this.quality.viewDistance, front)
-      this.buildings.update(cx, cz, this.quality.buildingRadius, this.quality.lod2Radius, front)
-      this.buildingCollider.update(cx, cz)
-      // 店看板・施設看板・小物は描画命令の主因なので、画質ごとの detailRadius で切る
-      // （低画質で描画命令2499・10fpsになったため。道路・建物より短くてよい）
-      const detail = Math.min(this.quality.roadRadius, this.quality.detailRadius)
-      this.guideSigns.update(cx, cz, this.quality.detailRadius, front)
-      this.regSigns.update(cx, cz, Math.min(900, detail))
-      this.props.update(cx, cz, Math.min(1400, detail), front)
-      // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
-      const litHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
-      this.shops?.update(cx, cz, detail, front, litHour)
-      this.buildingSigns?.update(cx, cz, detail, front)
-      this.rooftopBillboards?.update(cx, cz, detail, front)
-      this.parking?.update(cx, cz, detail)
-      this.facilities?.update(cx, cz, detail, front, litHour)
-      this.autoFacilities?.update(cx, cz, detail, front, litHour)
-      this.poiProps?.update(cx, cz, detail, front)
-      this.busStops?.update(cx, cz, detail, front)
-      this.largeFacilities?.update(cx, cz, detail, front)
+      // 初回・ジャンプ等の大きな移動では、空っぽの景色を見せないよう
+      // その場で全部消化する（1回だけの重さは許容する）
+      const teleported = Number.isNaN(this.streamCx) || Math.hypot(cx - this.streamCx, cz - this.streamCz) > 300
+      this.streamCx = cx
+      this.streamCz = cz
+      this.streamFront = frontNow
+      this.streamLitHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
+      if (this.streamQueue.length === 0) this.enqueueStreamTasks()
+      else if (yawTurned) this.streamRequeue = true
+      if (teleported) {
+        this.streamRequeue = false
+        this.runStreamTasks(Infinity)
+      }
     }
+    this.frameParts.stream = this.runStreamTasks(3)
+    const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
+    this.frameParts.traffic = performance.now() - trafficStart
     this.remotes.update(dt, this.time)
     // 料金所のETCバー開閉（自車・他プレイヤー・近くのMOBが近づくと開く。
     // 判定は到着までの時間基準なので時速200kmでも間に合う。TollBooths.ts 参照）
@@ -3743,8 +3809,11 @@ export class Game {
 
     // 車のボディに映る景色（自分の車の少し上から、2フレームに1方向ずつ撮る）。
     // 近くの建物・道路・空だけを写す（看板・遠くの道路まで写すと、シーンをもう一度丸ごと描くことになり重い）。
-    // MOB は画質「最高」だけ写す
-    if (this.reflection && this.frameNo % Math.max(1, this.quality.reflectionInterval) === 0) {
+    // MOB は画質「最高」だけ写す。影マップ更新（間隔の倍数フレーム）と
+    // 同じフレームに重ならないよう、位相をずらして撮る
+    const reflectStart = performance.now()
+    const reflectInterval = Math.max(1, this.quality.reflectionInterval)
+    if (this.reflection && this.frameNo % reflectInterval === reflectInterval - 1) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
       this.roads.setReflectionView(true, p.x, p.z)
       // 小物・店先・看板・駐車場・料金所・雨粒なども写さない（以前は写していて、映り込み1方向ごとに
@@ -3782,7 +3851,7 @@ export class Game {
     // 濃さは路面の濡れ具合に連動するので、雨が止んで乾くにつれて消える
     if (this.wetReflection) {
       const interval = this.quality.wetReflectionSize >= 1024 ? 1 : 2
-      if (this.wetBlend > 0.01 && this.frameNo % interval === 0) {
+      if (this.wetBlend > 0.01 && this.frameNo % interval === interval - 1) {
         this.wetReflection.update(
           this.renderer,
           this.scene,
@@ -3798,9 +3867,9 @@ export class Game {
       }
     }
 
+    this.frameParts.reflect = performance.now() - reflectStart
     this.renderer.info.reset()
     updateListener(this.camera)
-    this.updateOtherEngineSounds(dt)
     this.updateOtherEngineSounds(dt)
     const renderStart = performance.now()
     if (this.composer) this.composer.render(dt)
@@ -3812,12 +3881,16 @@ export class Game {
     this.perf.render += (nowMs - renderStart - this.perf.render) * k
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
     this.updateFinalLoading(nowMs, rawDt * 1000)
-    // 黒いチラ付きの切り分け用：長いフレーム（タイル生成・シェーダーコンパイル・
-    // テクスチャ転送・解像度変更の再確保等）があったら、間隔を空けて理由の候補を出す
-    if (rawDt * 1000 > 120 && this.renderedFrames > 10 && nowMs - this.lastLongFrameLogAt > 5000) {
+    // カクつきの切り分け用：長いフレームがあったら、間隔を空けて内訳を出す。
+    // CPU が短く描画（提出）も短いのにフレームが長い場合は、GPU の完了待ち
+    // （vsync・描画先の再確保・シェーダーコンパイル等）が疑わしい。
+    // 内訳の読み込み＝周りのタイル生成、MOB＝交通の位置計算、
+    // 反射＝車体・濡れ路面の映り込み撮影（いずれも今フレームの実測）
+    if (rawDt * 1000 > 50 && this.renderedFrames > 10 && nowMs - this.lastLongFrameLogAt > 5000) {
       this.lastLongFrameLogAt = nowMs
+      const fp = this.frameParts
       console.info(
-        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms / 描画 ${Math.round(nowMs - renderStart)}ms、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
+        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms［読み込み${fp.stream.toFixed(1)}・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}］ / 描画提出 ${Math.round(nowMs - renderStart)}ms、描画命令${this.renderer.info.render.calls}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
       )
     }
 
