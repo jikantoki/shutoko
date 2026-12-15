@@ -125,6 +125,8 @@ export const hud = reactive({
   frameMs: 0,
   cpuMs: 0,
   renderMs: 0,
+  /** GPU 実時間（ms）の平均。0 = 計測なし（タイマクエリが使えない環境） */
+  gpuMs: 0,
   /** 現在の解像度倍率（動的解像度で変わる） */
   pixelRatio: 1,
   mobVisible: 0,

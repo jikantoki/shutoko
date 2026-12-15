@@ -11,7 +11,7 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
-import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js'
+import { BokehShader } from 'three/examples/jsm/shaders/BokehShader.js'
 import {
   RoadNetwork,
   decodeNetwork,
@@ -57,6 +57,7 @@ import {
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
+import { GpuTimer } from './gpuTimer.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
@@ -319,7 +320,10 @@ export class Game {
   private perf = { frame: 16.7, cpu: 0, render: 0 }
   /** 1% Low 用の直近10秒のフレーム時間（性能表示を後からONにしてもすぐ出せるよう常時記録） */
   private frameStats = new RollingFrameStats()
-  private bokeh: BokehPass | null = null
+  /** 被写界深度（最高画質のみ。本番描画の深度をそのまま使う。setupPostprocessing 参照） */
+  private dof: ShaderPass | null = null
+  /** GPU 実時間の計測（余力判定と性能表示用。拡張が無い環境では null のまま） */
+  private gpuTimer: GpuTimer | null = null
   /** 雨粒 */
   private weatherFx = new Weather()
   /** サーバー（オフラインではブラウザ内）が決めた今の天気 */
@@ -633,6 +637,7 @@ export class Game {
     this.renderer.toneMappingExposure = 1.0
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.info.autoReset = false
+    this.gpuTimer = new GpuTimer(this.renderer)
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
     // 影マップは毎フレームではなく間隔を空けて更新する（軽量化）
@@ -1830,7 +1835,7 @@ export class Game {
         this.pendingOfferGen.return(null)
         this.pendingOfferGen = null
       } else {
-        const r = this.advanceGen(this.pendingOfferGen)
+        const r = this.advanceGen(this.pendingOfferGen, this.frameBudget(4, 2.5, 1.5))
         if (r.done) {
           this.pendingOfferGen = null
           const made = r.value
@@ -2732,14 +2737,16 @@ export class Game {
     this.grade = null
     this.fxaa = null
     this.smaa = null
-    this.bokeh = null
+    this.dof = null
     this.sharpen = null
     // postFx 0（低画質）は効果なし。内部の解像度で描いて、拡大＋輪郭くっきりだけかける
     const light = this.quality.postFx < 1 || !this.quality.bloom
     const size = this.renderer.getSize(new THREE.Vector2())
-    // 環境遮蔽（GTAO）は、本番の描画の深度をそのまま使う（シーンをもう一度描かずに済む）
+    // 環境遮蔽（GTAO）と被写界深度は、本番の描画の深度をそのまま使う
+    // （シーンをもう一度描かずに済む。以前の被写界深度は BokehPass が深度用に
+    // シーン全体を描き直していて、最高画質では描画命令と頂点処理がほぼ倍になっていた）
     let depthTexture: THREE.DepthTexture | undefined
-    if (this.quality.ao) {
+    if (!light && (this.quality.ao || this.quality.postFx >= 3)) {
       depthTexture = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedInt248Type)
       depthTexture.format = THREE.DepthStencilFormat
     }
@@ -2761,23 +2768,91 @@ export class Game {
       this.composer.addPass(this.sharpen)
       return
     }
+    // 被写界深度は GTAO より前に置く。本番描画の深度が入っている描画先を
+    // 読めるのはこの位置だけで、GTAO の後ろだと深度が上書き済みになるため。
+    // ぼけるのは500mより先だけで、その距離では GTAO（半径2.2m）の効きは
+    // ほぼないので、順序を替えても見た目は変わらない
+    if (this.quality.postFx >= 3) {
+      // 被写界深度（最高画質のみ）。
+      // ピントは自車の少し先、遠景と手前だけがわずかにぼける程度に弱くかける
+      // 運転に支障がないよう、500m 先まではぼかさない（ピントより手前は全くぼかさず、500m から先だけ
+      // 遠いほど少しずつぼける。2000m あたりで一番強いぼけ）
+      const dof = new ShaderPass(BokehShader, 'tColor')
+      // 深度は本番描画の深度テクスチャをそのまま読む（DEPTH_PACKING 0）。
+      // BokehPass は深度用にシーン全体を描き直すため使わない
+      dof.material.defines = { DEPTH_PACKING: 0, PERSPECTIVE_CAMERA: 1 }
+      dof.uniforms.focus.value = 500
+      dof.uniforms.aperture.value = 0.0000027
+      dof.uniforms.maxblur.value = 0.0025
+      dof.uniforms.aspect.value = this.camera.aspect
+      // 空（半径9000mの球）は被写界深度でぼかさない。星や月がぼんやりした点にならないようにする
+      dof.material.fragmentShader = dof.material.fragmentShader.replace(
+        'float factor = ( focus + viewZ );',
+        'float factor = viewZ < -6000.0 ? 0.0 : min( 0.0, focus + viewZ );',
+      )
+      dof.material.needsUpdate = true
+      const dofRender = dof.render.bind(dof)
+      dof.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
+        dof.uniforms.tDepth.value = readBuffer.depthTexture
+        dof.uniforms.nearClip.value = this.camera.near
+        dof.uniforms.farClip.value = this.camera.far
+        dof.uniforms.aspect.value = this.camera.aspect
+        dofRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive)
+      }
+      this.dof = dof
+      this.composer.addPass(dof)
+    }
     if (this.quality.ao) {
       // 接地感（タイヤと路面、壁と地面の境目の暗がり）
       // 法線は深度から求める（法線を描くためにシーン全体をもう一度描くと、描画命令が倍になって重い）
       const ao = new GTAOPass(this.scene, this.camera, size.x, size.y, { depthTexture })
-      // 描画先は2枚を交互に使うので、そのフレームで描いた方の深度を渡す
-      type AoMats = { gtaoMaterial: THREE.ShaderMaterial; pdMaterial: THREE.ShaderMaterial; depthRenderMaterial: THREE.ShaderMaterial }
+      // GTAO の出力は「入力をコピーしてから AO を乗算ブレンド」だが、乗算は
+      // 入力の描画先へ直接かけられるので、コピーの1パスを省いてその場で合成する
+      // （WQHD・HalfFloat のフルスクリーンコピーは1回で約59MBの読み書きになる）。
+      // そのため描画先の入れ替え（needsSwap）もしない
+      ao.needsSwap = false
+      type AoInternals = {
+        gtaoMaterial: THREE.ShaderMaterial
+        pdMaterial: THREE.ShaderMaterial
+        depthRenderMaterial: THREE.ShaderMaterial
+        copyMaterial: THREE.ShaderMaterial
+        blendMaterial: THREE.ShaderMaterial
+        _renderPass: (
+          renderer: THREE.WebGLRenderer,
+          material: THREE.ShaderMaterial,
+          target: THREE.WebGLRenderTarget | null,
+          clearColor?: number,
+          clearAlpha?: number,
+        ) => void
+      }
+      const aoIn = ao as unknown as AoInternals
+      const aoRenderPass = aoIn._renderPass.bind(ao)
+      let aoReadBuffer: THREE.WebGLRenderTarget | null = null
+      aoIn._renderPass = (renderer, material, target, clearColor, clearAlpha) => {
+        if (material === aoIn.copyMaterial) return // コピーは省略（下の乗算を入力へ直接かける）
+        if (material === aoIn.blendMaterial && aoReadBuffer) {
+          aoRenderPass(renderer, material, aoReadBuffer)
+          return
+        }
+        aoRenderPass(renderer, material, target, clearColor, clearAlpha)
+      }
       const aoRender = ao.render.bind(ao)
       ao.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
-        const d = readBuffer.depthTexture
+        // 本番描画の深度は、被写界深度がある場合は入れ替え後の writeBuffer 側、
+        // ない場合は readBuffer 側に入っている
+        const d = (this.dof ? writeBuffer : readBuffer).depthTexture
         if (d && ao.depthTexture !== d) {
           ao.depthTexture = d
-          const m = ao as unknown as AoMats
-          m.gtaoMaterial.uniforms.tDepth.value = d
-          m.pdMaterial.uniforms.tDepth.value = d
-          m.depthRenderMaterial.uniforms.tDepth.value = d
+          aoIn.gtaoMaterial.uniforms.tDepth.value = d
+          aoIn.pdMaterial.uniforms.tDepth.value = d
+          aoIn.depthRenderMaterial.uniforms.tDepth.value = d
         }
-        aoRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive)
+        aoReadBuffer = readBuffer
+        try {
+          aoRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive)
+        } finally {
+          aoReadBuffer = null
+        }
       }
       // 暗がりはぼんやりしたものなので、半分の解像度で計算する（WQHD・4K で GPU の負担が大きいため）
       const aoSetSize = ao.setSize.bind(ao)
@@ -2785,21 +2860,6 @@ export class Game {
       ao.blendIntensity = 0.85
       ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: this.quality.aoSamples })
       this.composer.addPass(ao)
-    }
-    if (this.quality.postFx >= 3) {
-      // 被写界深度（最高画質のみ。深度をもう一度描くので重い）。
-      // ピントは自車の少し先、遠景と手前だけがわずかにぼける程度に弱くかける
-      // 運転に支障がないよう、500m 先まではぼかさない（ピントより手前は全くぼかさず、500m から先だけ
-      // 遠いほど少しずつぼける。2000m あたりで一番強いぼけ）
-      this.bokeh = new BokehPass(this.scene, this.camera, { focus: 500, aperture: 0.0000027, maxblur: 0.0025 })
-      const mb = (this.bokeh as unknown as { materialBokeh: THREE.ShaderMaterial }).materialBokeh
-      // 空（半径9000mの球）は被写界深度でぼかさない。星や月がぼんやりした点にならないようにする
-      mb.fragmentShader = mb.fragmentShader.replace(
-        'float factor = ( focus + viewZ );',
-        'float factor = viewZ < -6000.0 ? 0.0 : min( 0.0, focus + viewZ );',
-      )
-      mb.needsUpdate = true
-      this.composer.addPass(this.bokeh)
     }
     // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る。
     // 看板の文字までにじんで読めなくならないよう、閾値を上げて半径と強さを抑える（高・最高のみ）
@@ -3252,6 +3312,29 @@ export class Game {
   }
 
   /**
+   * 動的解像度の倍率の上限。通常は1（画質の解像度倍率×レンダリング解像度どおり）。
+   * 最高画質だけ、余力があるときに内部解像度が表示の1.5倍相当になるまで
+   * 上げてスーパーサンプリングに回す（最高画質の解像度倍率の上限1.5倍の範囲内。
+   * 表示倍率が1のデスクトップでは従来その上限に届かず、GPU が遊んでいた）。
+   * レンダリング解像度を下げている（50/75%）場合は利用者の指定を優先して上げない。
+   * ベンチマーク中も上げない（採用判定の条件を変えないため）。
+   */
+  private dynamicMaxScale(): number {
+    if (this.bench || settings.quality !== 'ultra' || settings.renderScale < 1) return 1
+    const cap = 1.5 / (this.quality.pixelRatio * settings.renderScale)
+    return Math.min(1.5, Math.max(1, cap))
+  }
+
+  /**
+   * 裏側の分割処理（周りの読み込み・依頼生成）の1フレーム予算。
+   * フレームに余力があるときは多めに消化して早く終わらせ、重いときは
+   * 少なめにしてフレーム落ちを悪化させない。
+   */
+  private frameBudget(lightMs: number, normalMs: number, heavyMs: number): number {
+    return this.perf.frame < 11 ? lightMs : this.perf.frame < 19 ? normalMs : heavyMs
+  }
+
+  /**
    * 画面に出す解像度の倍率（キャンバスの解像度）。3D は内部の解像度（effectivePixelRatio）で描き、
    * 最後のパスでこの解像度へ拡大する（ブラウザに引き伸ばさせるとぼやけるため）。
    * 拡大のパスは軽いが、低画質はスマホの高解像度の画面で重くならないよう 1.5 倍まで
@@ -3365,8 +3448,9 @@ export class Game {
     const rawDt = this.timer.getDelta()
     const dt = Math.min(rawDt, 0.1)
     this.frameNo++
-    // 動的解像度: 実フレーム時間で調整する
-    if (this.dynRes.update(rawDt * 1000, this.quality)) this.resize()
+    // 動的解像度: 実フレーム時間と GPU 実時間で調整する（最高画質は余力を
+    // スーパーサンプリングに回すため上限が1を超えることがある）
+    if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null)) this.resize()
     // 影マップは間隔を空けて更新する
     if (this.quality.shadows && this.frameNo % Math.max(1, this.quality.shadowUpdateInterval) === 0) {
       this.renderer.shadowMap.needsUpdate = true
@@ -3587,7 +3671,7 @@ export class Game {
         this.runStreamTasks(Infinity)
       }
     }
-    this.frameParts.stream = this.runStreamTasks(3)
+    this.frameParts.stream = this.runStreamTasks(this.frameBudget(5, 3, 1.5))
     const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
     this.frameParts.traffic = performance.now() - trafficStart
@@ -3720,10 +3804,6 @@ export class Game {
     this.updateCamera(dt)
     // 雨粒はカメラの周りに降らせる
     this.weatherFx.update(dt, this.camera.position, this.rainBlend, sky.night)
-    if (this.bokeh) {
-      const bu = this.bokeh.uniforms as Record<string, THREE.IUniform>
-      bu.aspect.value = this.camera.aspect
-    }
     if (this.grade) {
       const u = this.grade.uniforms
       u.time.value = this.time
@@ -3876,8 +3956,10 @@ export class Game {
     updateListener(this.camera)
     this.updateOtherEngineSounds(dt)
     const renderStart = performance.now()
+    this.gpuTimer?.begin()
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
+    this.gpuTimer?.end()
     this.renderedFrames++
     const nowMs = performance.now()
     const k = 0.05
@@ -3895,7 +3977,7 @@ export class Game {
       this.lastLongFrameLogAt = nowMs
       const fp = this.frameParts
       console.info(
-        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms［読み込み${fp.stream.toFixed(1)}・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}］ / 描画提出 ${Math.round(nowMs - renderStart)}ms、描画命令${this.renderer.info.render.calls}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
+        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms［読み込み${fp.stream.toFixed(1)}・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}］ / 描画提出 ${Math.round(nowMs - renderStart)}ms、GPU平均${this.gpuTimer?.emaMs != null ? `${this.gpuTimer.emaMs.toFixed(1)}ms` : '計測なし'}、描画命令${this.renderer.info.render.calls}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
       )
     }
 
@@ -4058,6 +4140,7 @@ export class Game {
     if (settings.showStats) hud.fpsLow1 = this.frameStats.low1Fps(performance.now())
     hud.cpuMs = this.perf.cpu
     hud.renderMs = this.perf.render
+    hud.gpuMs = this.gpuTimer?.emaMs ?? 0
     hud.pixelRatio = this.effectivePixelRatio()
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
@@ -4153,6 +4236,7 @@ export class Game {
     this.conn?.close()
     this.weatherFx.dispose()
     this.props?.dispose()
+    this.gpuTimer?.dispose()
     this.composer?.dispose()
     this.renderer?.dispose()
     this.renderer?.domElement.remove()

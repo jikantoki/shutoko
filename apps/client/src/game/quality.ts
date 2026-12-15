@@ -334,22 +334,40 @@ export function resolveQuality(choice: QualityChoice, custom: unknown): QualityP
 }
 
 /**
- * 動的解像度の制御。フレーム時間の移動平均を見て、解像度倍率を少しずつ動かす。
- * 下げるのは速く、上げるのはゆっくり（ちらつき防止）。戻り値が変わったら resize する。
+ * 動的解像度の制御。フレーム時間の移動平均を見て、解像度倍率を動かす。
+ * 戻り値が変わったら resize する。
+ *
+ * 倍率の上限は通常1（画質の解像度倍率×レンダリング解像度どおり）だが、
+ * 最高画質では余力があるときに上限（内部解像度1.5倍相当）まで上げて
+ * スーパーサンプリングに回す（maxScale で渡す。Game.dynamicMaxScale 参照）。
+ * 余力の判定はフレーム時間だけでは vsync 上限（60Hz で16.7msに張り付く）で
+ * 見えないため、GPU 実時間（タイマクエリ）が取れる環境ではそちらも使う。
+ *
+ * 刻みは固定ではなく、ピクセル数が倍率の2乗で効く前提で目標倍率を推定して
+ * 一気に寄せる。解像度を変えるたびに描画先（ポストプロセスのバッファ一式）が
+ * 再確保されてそのフレームが重くなるため、変更回数自体を減らすのが目的。
+ * 境界付近で上下に振れないよう、しきい値の幅は広く取り、変更間隔も長くする。
  */
 export class DynamicResolution {
   scale = 1
   private emaMs = 16.7
+  /** GPU 実時間の移動平均（ms）。未計測は NaN */
+  private emaGpuMs = NaN
   private cooldown = 0
 
   reset(): void {
     this.scale = 1
     this.emaMs = 16.7
+    this.emaGpuMs = NaN
     this.cooldown = 0
   }
 
-  /** 1フレーム進める。倍率が変わったら true */
-  update(frameMs: number, preset: QualityPreset): boolean {
+  /**
+   * 1フレーム進める。倍率が変わったら true。
+   * maxScale は倍率の上限（通常1、最高画質で余力を回すときだけ1超）。
+   * gpuMs は GPU 実時間の移動平均（取れない環境では null）。
+   */
+  update(frameMs: number, preset: QualityPreset, maxScale = 1, gpuMs: number | null = null): boolean {
     if (!preset.dynamicResolution) {
       if (this.scale !== 1) {
         this.scale = 1
@@ -360,24 +378,37 @@ export class DynamicResolution {
     if (frameMs > 0 && frameMs < 250) {
       this.emaMs += (frameMs - this.emaMs) * 0.05
     }
+    if (gpuMs !== null && gpuMs > 0 && gpuMs < 250) {
+      this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? gpuMs : this.emaGpuMs + (gpuMs - this.emaGpuMs) * 0.05
+    }
     if (this.cooldown > 0) {
       this.cooldown--
       return false
     }
     const targetMs = 1000 / preset.targetFps
     const min = preset.minResolutionScale
+    const max = Math.max(1, maxScale)
     let next = this.scale
-    // 解像度を変えるたびにキャンバスと描画先（ポストプロセスのバッファ一式）が
-    // 再確保され、そのフレームが重くなって画面が黒くチラ付くことがある。
-    // 境界付近で上下に振れないよう、しきい値の幅を広く取り、変更間隔も長くする
     if (this.emaMs > targetMs * 1.2 && this.scale > min) {
-      next = Math.max(min, this.scale - 0.05)
-    } else if (this.emaMs < targetMs * 0.65 && this.scale < 1) {
-      next = Math.min(1, this.scale + 0.025)
+      // 重い: 目標フレーム時間に収まる倍率を推定して寄せる（1回で最大0.15下げる。
+      // 固定0.05刻みだと下限まで何度も再確保が走り、その間ずっと重いままになる）
+      const desired = this.scale * Math.sqrt((targetMs * 1.02) / this.emaMs)
+      next = Math.max(min, Math.max(this.scale - 0.15, Math.min(this.scale - 0.03, desired)))
+    } else if (this.scale < max && this.emaMs <= targetMs * 1.05 && frameMs <= targetMs * 1.2) {
+      // 余力がある: フレーム時間と GPU 実時間の小さい方で判定する
+      // （vsync 上限ではフレーム時間が張り付くが、GPU 実時間には余力が現れる。
+      // CPU が詰まってフレーム時間が目標を超えているときは上げない）
+      const headroomMs = Number.isNaN(this.emaGpuMs) ? this.emaMs : Math.min(this.emaMs, this.emaGpuMs)
+      if (headroomMs < targetMs * 0.65) {
+        const desired = this.scale * Math.sqrt((targetMs * 0.85) / headroomMs)
+        next = Math.min(max, Math.min(this.scale + 0.15, Math.max(this.scale + 0.025, desired)))
+      }
     }
     if (next !== this.scale) {
+      const raised = next > this.scale
       this.scale = next
-      this.cooldown = 90 // 90フレーム待ってから次を判断する（再確保の頻度を下げる）
+      // 上げた直後は新しい負荷で測り直すため長めに待つ（振動と再確保の頻度を下げる）
+      this.cooldown = raised ? 180 : 90
       return true
     }
     return false
