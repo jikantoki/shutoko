@@ -3029,6 +3029,7 @@ export class Game {
     const lite = this.quality.lite
     this.env.setLite(lite)
     this.buildings.setLite(lite)
+    this.landmarks?.setLite(lite)
     this.roads.setLite(lite)
     setReflectiveLite(lite)
     if (this.headFill) this.headFill.visible = !lite
@@ -3760,7 +3761,7 @@ export class Game {
     this.regSigns.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
     this.shops?.setNight(sky.night)
-    this.landmarks?.setNight(sky.night)
+    this.landmarks?.setSky(sky)
     this.rooftopBillboards?.setNight(sky.night)
     if (this.cloudBlend > 0.03) {
       // 曇り・雨の昼はビルの窓明かりが増える

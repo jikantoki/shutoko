@@ -69,7 +69,9 @@ const vertexShader = /* glsl */ `
     // 地形の標高ぶん持ち上げる（足元が少し埋まるよう 0.3m 下げる）
     world.y += terrainHeight(world.xz) - 0.3;
     vWorld = world.xyz;
-    vNormal = normal;
+    // ランドマークのように回転して置く建物でも光の向きが合うよう、法線もワールド向きに直す
+    // （通常の建物タイルは回転していないので結果は同じ）
+    vNormal = normalize(mat3(modelMatrix) * normal);
     // 窓の位置: 横 = 壁に沿った距離、縦 = 高さ（タイルの原点からの距離で計算して誤差を小さく）
     vec3 lp = (modelMatrix * vec4(position, 1.0)).xyz - modelMatrix[3].xyz;
     vec2 th = normalize(vec2(-normal.z, normal.x) + vec2(1e-4, 0.0));
@@ -91,6 +93,8 @@ const fragmentShader = /* glsl */ `
   uniform float hour;
   uniform float day;
   uniform vec3 skyColor;
+  // 壁色の色味（既定は白＝無効。ランドマークが登録色の色味だけを残すために使う）
+  uniform vec3 tint;
   // 街のにぎやかさ（Bustle.ts。0〜1、40m 格子を線形補間）
   uniform sampler2D bustleMap;
   uniform vec2 bustleOrigin;
@@ -322,6 +326,8 @@ const fragmentShader = /* glsl */ `
         : (hc < 0.78 ? vec3(0.09, 0.09, 0.1)
         : (hc < 0.9 ? vec3(0.62, 0.54, 0.38) : vec3(0.2, 0.45, 0.42)))));
     }
+
+    wallCol *= tint;
 
     // 太陽（月）の光＋空からの光
     vec3 ambient = mix(hemiGround, hemiSky, 0.5 + 0.5 * n.y);
@@ -919,6 +925,7 @@ export function createBuildingMaterial(
         hour: { value: 17 },
         day: { value: 0 },
         skyColor: { value: new THREE.Color(0.5, 0.6, 0.75) },
+        tint: { value: new THREE.Color(1, 1, 1) },
         // にぎやかさ（setBuildingBustle で差し替える。既定はどこでも 0）
         bustleMap: { value: emptyBustle() },
         bustleOrigin: { value: new THREE.Vector2(0, 0) },
