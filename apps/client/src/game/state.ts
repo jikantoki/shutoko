@@ -117,6 +117,8 @@ export const hud = reactive({
   /** 直前の違反の内容（数秒だけ表示） */
   violationText: '',
   fps: 0,
+  /** 1% Low（直近10秒の遅い側1%のフレーム平均から換算したfps。0 = 計測中） */
+  fpsLow1: 0,
   drawCalls: 0,
   triangles: 0,
   /** フレーム時間（ms）の平均と内訳。性能表示用 */

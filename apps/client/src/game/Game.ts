@@ -56,6 +56,7 @@ import {
 } from './loadingProgress.ts'
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
+import { RollingFrameStats } from './frameStats.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
@@ -316,6 +317,8 @@ export class Game {
   private frameNo = 0
   /** 性能計測（ms の移動平均） */
   private perf = { frame: 16.7, cpu: 0, render: 0 }
+  /** 1% Low 用の直近10秒のフレーム時間（性能表示を後からONにしてもすぐ出せるよう常時記録） */
+  private frameStats = new RollingFrameStats()
   private bokeh: BokehPass | null = null
   /** 雨粒 */
   private weatherFx = new Weather()
@@ -3881,6 +3884,7 @@ export class Game {
     this.perf.cpu += (renderStart - frameStart - this.perf.cpu) * k
     this.perf.render += (nowMs - renderStart - this.perf.render) * k
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
+    this.frameStats.push(nowMs, rawDt * 1000)
     this.updateFinalLoading(nowMs, rawDt * 1000)
     // カクつきの切り分け用：長いフレームがあったら、間隔を空けて内訳を出す。
     // CPU が短く描画（提出）も短いのにフレームが長い場合は、GPU の完了待ち
@@ -4050,6 +4054,8 @@ export class Game {
     hud.drawCalls = info.calls
     hud.triangles = info.triangles
     hud.frameMs = this.perf.frame
+    // 1% Low は性能表示がONのときだけ算出する（記録自体は常時。frameStats.ts）
+    if (settings.showStats) hud.fpsLow1 = this.frameStats.low1Fps(performance.now())
     hud.cpuMs = this.perf.cpu
     hud.renderMs = this.perf.render
     hud.pixelRatio = this.effectivePixelRatio()
