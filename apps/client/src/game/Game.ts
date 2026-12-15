@@ -69,6 +69,7 @@ import {
   DRIVING_COIN_MIN_SPEED_KMH,
   earnCoins,
   highwayTollFor,
+  HIGHWAY_TOLL_NOTICE_MIN_COINS,
   HORN_FEE,
   JUMP_FEE,
   recordDelivery,
@@ -418,6 +419,8 @@ export class Game {
   private onHighway: boolean | null = null
   /** 高速道路に入った地点（料金の直線距離の起点。入った所が分からなければ null） */
   private highwayEntry: { x: number; z: number } | null = null
+  /** 今回の高速乗車で「高速道路に入りました」を表示済みか（料金50コイン分に達してから一度だけ出す） */
+  private highwayEntryNoticeShown = false
   /** 配達: 次の依頼が発生する時刻と、提示中の依頼の期限、候補エッジ */
   private nextDeliveryOfferAt = 30
   private deliveryOfferExpiresAt = 0
@@ -1923,6 +1926,7 @@ export class Game {
     if (free) {
       this.onHighway = null
       this.highwayEntry = null
+      this.highwayEntryNoticeShown = false
     } else {
       chargeCoins(JUMP_FEE)
       chargeServer('jump', JUMP_FEE)
@@ -1942,23 +1946,31 @@ export class Game {
         chargeServer('highway', toll, straightM)
         this.onHighway = false
         this.highwayEntry = null
-        this.showCenterNotice(
-          '高速道路を降りました',
-          `通行料金: ${toll.toLocaleString()}コイン`,
-          `直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km・ジャンプ料金: ${JUMP_FEE}コイン`,
-        )
+        this.highwayEntryNoticeShown = false
+        if (toll >= HIGHWAY_TOLL_NOTICE_MIN_COINS) {
+          this.showCenterNotice(
+            '高速道路を降りました',
+            `通行料金: ${toll.toLocaleString()}コイン`,
+            `直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km・ジャンプ料金: ${JUMP_FEE}コイン`,
+          )
+        } else {
+          // 50コイン未満の精算表示は出さない（課金は従来どおり）。ジャンプ料金だけ知らせる
+          this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
+        }
       } else if (!wasOnHighway && nowOnHighway) {
         // 下道→高速: ここから入場したことにする
         this.onHighway = true
         this.highwayEntry = { x: p.x, z: p.z }
-        this.showCenterNotice(
-          '高速道路に入りました',
-          `ジャンプ料金 -${JUMP_FEE} コイン・降りると直線距離1kmあたり100コインの高速料金がかかります`,
-        )
+        this.highwayEntryNoticeShown = false
+        // 入場表示は料金50コイン分に達したときに出す（updateHighway）。ジャンプ料金だけ先に知らせる
+        this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
       } else {
         // 高速→高速は乗車地点を引き継ぎ、下道→下道はそのまま
         this.onHighway = nowOnHighway
-        if (!nowOnHighway) this.highwayEntry = null
+        if (!nowOnHighway) {
+          this.highwayEntry = null
+          this.highwayEntryNoticeShown = false
+        }
         this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
       }
     }
@@ -2023,6 +2035,11 @@ export class Game {
    * 入った地点からの直線距離1kmあたり100コインを引く（残高はマイナスになってよい）。
    * スポーン直後の最初の判定では表示も料金もなし（高速上に再開した場合は
    * 入った地点が分からないので、その回の料金は引かない）。
+   * 出入りの中央表示は、IC付近の側道で入ってすぐ出たときの0コイン精算表示を
+   * 避けるため、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン、直線約0.5km分）
+   * 以上になったときだけ出す。入場表示はその額に達した時点で一度だけ出し、
+   * 50コイン未満で降りた場合は降車・精算表示を出さない（課金自体は従来どおりで、
+   * 0コインのときは引かない）。乗車中の概算表示は従来どおり入場直後から出す。
    * ベンチマーク・他プレイヤー視点中は判定しない。
    * 乗車中は、入場地点から現在地までの直線距離で計算した料金の概算を
    * コイン残高の近くにリアルタイム表示する（精算と同じ計算。降りたら消す）。
@@ -2031,6 +2048,7 @@ export class Game {
     if (this.bench || this.spectate) {
       this.onHighway = null
       this.highwayEntry = null
+      this.highwayEntryNoticeShown = false
       this.refreshHighwayTollEstimate()
       return
     }
@@ -2043,38 +2061,57 @@ export class Game {
     if (this.onHighway === null) {
       this.onHighway = on
       this.highwayEntry = null
+      this.highwayEntryNoticeShown = false
       this.refreshHighwayTollEstimate()
       return
     }
     if (on === this.onHighway) {
       this.refreshHighwayTollEstimate()
+      this.maybeShowHighwayEntryNotice()
       return
     }
     this.onHighway = on
     const p = this.player.position
     if (on) {
       this.highwayEntry = { x: p.x, z: p.z }
+      this.highwayEntryNoticeShown = false
       this.refreshHighwayTollEstimate()
-      this.showCenterNotice('高速道路に入りました', '降りると、入った地点からの直線距離1kmあたり100コインの高速料金がかかります')
+      // 入場表示は料金50コイン分に達したときに出す（maybeShowHighwayEntryNotice）
       return
     }
     const entry = this.highwayEntry
     this.highwayEntry = null
+    this.highwayEntryNoticeShown = false
     this.refreshHighwayTollEstimate()
     if (!entry) {
-      // 高速上で再開して入場地点が分からない回は精算しない（0コインと明示する）
-      this.showCenterNotice('高速道路を降りました', '通行料金: 0コイン', '入場地点が分からないため精算なし')
+      // 高速上で再開して入場地点が分からない回は精算しない。0コイン精算の
+      // 表示も出さない（50コイン未満の降車表示を出さない方針に合わせる）
       return
     }
     const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
     const toll = highwayTollFor(straightM)
     chargeCoins(toll)
     chargeServer('highway', toll, straightM)
+    if (toll < HIGHWAY_TOLL_NOTICE_MIN_COINS) return
     this.showCenterNotice(
       '高速道路を降りました',
       `通行料金: ${toll.toLocaleString()}コイン`,
       `入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km`,
     )
+  }
+
+  /**
+   * 高速乗車中、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン分、直線約0.5km）
+   * 以上になった時点で「高速道路に入りました」を一度だけ出す。IC付近の側道で
+   * 高速判定に入ってすぐ出る場合は表示されないまま終わる。
+   */
+  private maybeShowHighwayEntryNotice(): void {
+    if (!this.onHighway || !this.highwayEntry || this.highwayEntryNoticeShown) return
+    const p = this.player.position
+    const straightM = Math.hypot(p.x - this.highwayEntry.x, p.z - this.highwayEntry.z)
+    if (highwayTollFor(straightM) < HIGHWAY_TOLL_NOTICE_MIN_COINS) return
+    this.highwayEntryNoticeShown = true
+    this.showCenterNotice('高速道路に入りました', '降りると、入った地点からの直線距離1kmあたり100コインの高速料金がかかります')
   }
 
   /**
