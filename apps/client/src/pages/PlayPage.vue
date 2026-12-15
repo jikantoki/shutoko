@@ -108,6 +108,22 @@ onBeforeUnmount(() => {
 function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   game?.applySettings(what)
 }
+
+/** 車・ナンバー／設定ダイアログは Esc でも閉じられる（全体地図・他プレイヤー一覧と同じ） */
+function onPanelKey(e: KeyboardEvent) {
+  if (e.code === 'Escape' && panel.value !== 'none') panel.value = 'none'
+}
+/**
+ * ダイアログの外をクリックで閉じる。ダイアログ内からドラッグして外で離した場合も
+ * click は背景に届くため、押し始めも背景だったときだけ閉じる
+ */
+let backdropDown = false
+function onBackdropClick() {
+  if (backdropDown) panel.value = 'none'
+  backdropDown = false
+}
+onMounted(() => window.addEventListener('keydown', onPanelKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
 </script>
 
 <template>
@@ -162,8 +178,18 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
       <button class="btn" @click="panel = panel === 'plate' ? 'none' : 'plate'">車・ナンバー</button>
       <button class="btn" @click="panel = panel === 'settings' ? 'none' : 'settings'">設定</button>
     </div>
-    <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
-    <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
+    <!-- 車・ナンバー／設定ダイアログ: 開いている間はプレイ画面を暗くし、
+         ダイアログの外をクリック／タップするとプレイ画面に戻る（全体地図と同じ形）。
+         スマホはダイアログが全画面で外側がないため、閉じるボタンで戻る -->
+    <div
+      v-if="panel !== 'none'"
+      class="panel-backdrop"
+      @pointerdown.self="backdropDown = true"
+      @click.self="onBackdropClick"
+    >
+      <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="panel = 'none'" />
+      <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="panel = 'none'" />
+    </div>
     <TouchControls />
     <MapDialog v-if="hud.mapOpen" />
     <!-- スマホではフルスクリーンの横向きに固定（縦向きのときは案内を出す） -->
@@ -266,6 +292,14 @@ function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
   font-size: 13px;
   color: rgba(232, 236, 244, 0.75);
   font-variant-numeric: tabular-nums;
+}
+/* 車・ナンバー／設定ダイアログの背景。全体地図の overlay と同じ暗さにする。
+   中の .panel（z-index 10）が中央に浮く。スマホ全画面では外側が見えない */
+.panel-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: rgba(0, 0, 0, 0.45);
 }
 .buttons {
   position: absolute;

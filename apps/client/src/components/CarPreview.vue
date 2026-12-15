@@ -255,6 +255,8 @@ watch(
 
 <style scoped>
 .car-preview {
+  /* border の分だけ横にはみ出してダイアログに横スクロールバーを出さない */
+  box-sizing: border-box;
   width: 100%;
   height: 210px;
   border-radius: 10px;

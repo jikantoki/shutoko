@@ -89,7 +89,10 @@ select {
   width: 80dvw;
   height: 80vh;
   height: 80dvh;
-  overflow: auto;
+  /* 縦だけスクロールさせる。横スクロールバーは出さない
+     （中身が数pxはみ出すだけで出てしまうため。はみ出し自体も各部品で直す） */
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 10;
 }
 @media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
