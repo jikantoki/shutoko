@@ -59,6 +59,8 @@ export interface ViolationFeedEntry {
   name?: string
   /** チャットの送信者の表示ID（名前の付近に @xxxxx と薄く小さく出す） */
   userId?: string
+  /** 管理者（admin）として送られたチャットか（バッジと色で見分ける） */
+  admin?: boolean
 }
 
 export const violationFeed = reactive<ViolationFeedEntry[]>([])
@@ -112,9 +114,9 @@ export function pushFeedNotice(text: string): void {
  * 全プレイヤー向けチャットを、違反チャットと同じ場所に送信者名つきで1行出す。
  * 60秒間は必ず表示し続け、事故・違反の連発でも押し出されない（trimFeed 参照）。
  */
-export function pushFeedChat(name: string, userId: string | undefined, text: string): void {
+export function pushFeedChat(name: string, userId: string | undefined, text: string, admin = false): void {
   const id = ++feedSeq
-  violationFeed.push({ id, text, accident: false, chat: true, name, userId })
+  violationFeed.push({ id, text, accident: false, chat: true, name, userId, admin })
   trimFeed()
   scheduleFeedRemoval(id, CHAT_FEED_MS)
 }

@@ -2849,7 +2849,7 @@ export class Game {
       for (const u of list) this.signalControl.apply(u)
     }
     conn.onCongestion = (segs) => (this.congestion = segs)
-    conn.onChat = (name, userId, text) => pushFeedChat(name, userId, text)
+    conn.onChat = (name, userId, text, admin) => pushFeedChat(name, userId, text, admin)
     conn.onCoinAdjust = (delta, balanceAfter, reason) => {
       // DBへ反映済みの絶対残高で上書きする（古いサーバーでは増減分だけ反映）
       const balance = balanceAfter !== undefined ? (setCoins(balanceAfter), balanceAfter) : adjustCoins(delta)

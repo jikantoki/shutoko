@@ -324,8 +324,8 @@ export interface ServerEvent {
 export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
   | { t: 'players'; list: RemotePlayer[] }
-  /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る） */
-  | { t: 'chat'; id: number; name: string; userId?: string; text: string }
+  /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る。admin は管理者発言の印で、サーバーだけが付ける） */
+  | { t: 'chat'; id: number; name: string; userId?: string; text: string; admin?: boolean }
   /** コイン増減（管理画面・イベント報酬。DBへ反映済みで、balance は取引後の絶対残高） */
   | { t: 'coinAdjust'; delta: number; balance?: number; reason?: 'admin' | 'event' }
   /** 抜き打ちイベントの開催・途中参加時の通知（hello で event を申し出たクライアントだけ。achieved/jumped は本人分） */

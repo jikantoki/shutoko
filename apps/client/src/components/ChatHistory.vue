@@ -3,8 +3,11 @@
  * 過去30日のチャット履歴（/analysis の中。管理者向け）。
  * 新しい順に100件ずつ出し、本文・名前・ユーザーID・IPアドレスで絞り込める。
  * 認証は親の画面（管理画面と同じ Cookie）に任せる。
+ * 上部の「管理者（admin）としてチャットを実行」から、全プレイヤーへ
+ * インターバル・コイン消費なしで送れる（送信も同じ Cookie で認証）。
  */
 import { onMounted, ref } from 'vue'
+import { CHAT_MAX_LENGTH } from '@shutoko/shared'
 
 interface ChatMessage {
   randId: string
@@ -32,6 +35,11 @@ const query = ref('')
 const applied = ref('')
 const error = ref('')
 const loaded = ref(false)
+/** 管理者（admin）として送る本文と送信状態（インターバル・コイン消費なし） */
+const adminText = ref('')
+const sending = ref(false)
+const sendError = ref('')
+const sendNotice = ref('')
 let seq = 0
 const busy = ref(false)
 
@@ -68,6 +76,47 @@ async function load(more: boolean) {
   }
 }
 
+/**
+ * 管理者（admin）として全プレイヤーへチャットを送る。
+ * 認証は管理セッション Cookie（ADMIN_USERS のアカウントにだけ発行）。
+ * 通常チャットの60秒クールダウンと5コイン消費は付かない。
+ */
+async function sendAdminChat() {
+  const text = adminText.value.trim()
+  if (!text || sending.value) return
+  sending.value = true
+  sendError.value = ''
+  sendNotice.value = ''
+  try {
+    const res = await fetch('/admin/api/chat', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    const json = (await res.json().catch(() => ({ ok: false }))) as {
+      ok: boolean
+      error?: string
+      recipients?: number
+      recording?: { problem: string | null }
+    }
+    if (!json.ok) {
+      sendError.value = json.error ?? '送信できませんでした'
+      return
+    }
+    adminText.value = ''
+    sendNotice.value =
+      `送信しました（プレイ中の ${json.recipients ?? 0} 人へ届きました）。` +
+      (json.recording?.problem ? ' ただし履歴への記録はできません: ' + json.recording.problem : '')
+    // 履歴への記録は数秒ごとにまとめて送るため、少し待ってから一覧を読み直す
+    setTimeout(() => void load(false), 2600)
+  } catch {
+    sendError.value = 'サーバーに接続できませんでした'
+  } finally {
+    sending.value = false
+  }
+}
+
 onMounted(() => void load(false))
 
 const fmt = (ms: number) =>
@@ -85,6 +134,24 @@ const fmt = (ms: number) =>
 <template>
   <section class="chat-card">
     <h2>チャット履歴（過去30日）</h2>
+    <form class="admin-send" @submit.prevent="sendAdminChat">
+      <label class="admin-send-label" for="admin-chat-text">管理者（admin）としてチャットを実行</label>
+      <div class="tools">
+        <input
+          id="admin-chat-text"
+          v-model="adminText"
+          type="text"
+          :maxlength="CHAT_MAX_LENGTH"
+          placeholder="全プレイヤーへ送る本文"
+          aria-label="管理者として送るチャット本文"
+        />
+        <button type="submit" :disabled="sending || !adminText.trim()">{{ sending ? '送信中…' : '送信' }}</button>
+        <span class="hint">{{ adminText.length }}/{{ CHAT_MAX_LENGTH }}</span>
+      </div>
+      <p class="hint">インターバル（60秒クールダウン）なし・コイン消費なしで送れます。ゲーム内では「管理者」バッジ付きで表示され、この履歴にも残ります。</p>
+      <p v-if="sendError" class="error">{{ sendError }}</p>
+      <p v-if="sendNotice" class="send-notice">{{ sendNotice }}</p>
+    </form>
     <form class="tools" @submit.prevent="load(false)">
       <input v-model="query" type="search" maxlength="100" placeholder="本文・名前・ユーザーID・IPで絞り込み" aria-label="チャット履歴の絞り込み" />
       <button type="submit" :disabled="busy">{{ query.trim() ? '検索' : '更新' }}</button>
@@ -134,6 +201,26 @@ const fmt = (ms: number) =>
 h2 {
   font-size: 18px;
   margin: 0;
+}
+.admin-send {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid rgba(255, 199, 84, 0.55);
+  border-radius: 10px;
+  padding: 12px;
+}
+.admin-send-label {
+  font-weight: 700;
+  font-size: 15px;
+}
+.admin-send input {
+  max-width: none;
+}
+.send-notice {
+  color: #57c98a;
+  margin: 0;
+  font-size: 14px;
 }
 .tools {
   display: flex;

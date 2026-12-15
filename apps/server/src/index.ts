@@ -766,6 +766,39 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     })
     return
   }
+  if (path === '/admin/api/chat' && method === 'POST') {
+    // 管理者（admin）として全プレイヤーへチャットを送る（/analysis のチャット履歴から）。
+    // ここへ来る時点で管理セッション認証済み（セッションは ADMIN_USERS のアカウントにだけ発行）なので、
+    // 一般ユーザーは送れない。通常チャットの60秒クールダウンと5コイン消費は付けない
+    const adminUser = adminUserOf(req) as string
+    const body = await readJsonBody(req)
+    const text = sanitizeChatText(body.text)
+    if (!text) {
+      adminJson(res, 400, { ok: false, error: '本文を入力してください' })
+      return
+    }
+    const now = Date.now()
+    const out = JSON.stringify({
+      t: 'chat',
+      id: 0,
+      name: '管理者（admin）',
+      userId: adminUser,
+      text,
+      admin: true,
+    } satisfies ServerMessage)
+    let recipients = 0
+    for (const o of clients.values()) {
+      if (o.player && !o.viewer && o.chat) {
+        sendRaw(o.ws, out)
+        recipients++
+      }
+    }
+    // 履歴にも通常チャットと同じ形で残す（30日保持・絞り込みにそのまま乗る）
+    chatLog.record({ userId: adminUser, userName: '管理者（admin）', text, ip: clientIp(req), sentAt: now })
+    console.log(`管理者チャットを送信しました（@${adminUser}、${recipients}人へ）`)
+    adminJson(res, 200, { ok: true, recipients, recording: chatLog.status() })
+    return
+  }
   if (path === '/admin/api/state' && method === 'GET') {
     adminJson(res, 200, adminState())
     return

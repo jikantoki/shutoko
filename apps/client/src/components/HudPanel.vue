@@ -100,9 +100,9 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
         v-for="e in violationFeed"
         :key="e.id"
         class="violation-line"
-        :class="{ accident: e.accident, chat: e.chat }"
+        :class="{ accident: e.accident, chat: e.chat, admin: e.admin }"
       >
-        <span v-if="e.accident" class="violation-tag">事故</span><span v-if="e.chat" class="chat-name"><PlayerName :name="e.name ?? ''" :user-id="e.userId" /></span>{{ e.text }}
+        <span v-if="e.accident" class="violation-tag">事故</span><span v-if="e.admin" class="admin-tag">管理者</span><span v-if="e.chat" class="chat-name"><PlayerName :name="e.name ?? ''" :user-id="e.userId" /></span>{{ e.text }}
       </div>
     </div>
     <div v-if="chat.open" class="chat-box">
@@ -296,6 +296,25 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   color: #8fd0ff;
   font-weight: 800;
   margin-right: 6px;
+}
+/* 管理者（admin）発言は金色のバッジと枠で見分ける */
+.violation-line.chat.admin {
+  color: #fff3d6;
+  border: 1px solid rgba(255, 199, 84, 0.75);
+  background: rgba(46, 34, 8, 0.78);
+}
+.violation-line.chat.admin .chat-name {
+  color: #ffc754;
+}
+.admin-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #ffc754;
+  color: #2e2208;
+  font-size: 12px;
+  font-weight: 800;
 }
 .chat-box {
   pointer-events: auto;
