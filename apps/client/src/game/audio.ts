@@ -16,7 +16,7 @@
  */
 import type * as THREE from 'three'
 import engineWorkletUrl from './vehicles/engineWorklet.ts?worker&url'
-import { exhaustSpecOf, type EngineSpec } from './vehicles/engine.ts'
+import { ENGINES, Gearbox, exhaustSpecOf, type EngineSpec } from './vehicles/engine.ts'
 import type { HornType } from '@shutoko/shared'
 
 let ctx: AudioContext | null = null
@@ -784,21 +784,47 @@ function highResOf(s: EngineSoundSpec): number {
   return 920
 }
 
+/**
+ * 従来のエンジン音の波形バッファ（車種の形ごとに1つだけ作って使い回す）。
+ * 他車の音は最大12台分を同時に出すので、台ごとに波形を作り直すと
+ * 車が入れ替わるたびに生成コスト（数十ms級）がかかる。同じ形の車は
+ * 同じバッファを、再生位置（offset）だけずらして共有する
+ */
+const engineBuffers = new WeakMap<BaseAudioContext, Map<string, AudioBuffer>>()
+function engineBuffer(c: BaseAudioContext, key: string, make: () => Float32Array<ArrayBuffer>): AudioBuffer {
+  let perCtx = engineBuffers.get(c)
+  if (!perCtx) engineBuffers.set(c, (perCtx = new Map()))
+  let buf = perCtx.get(key)
+  if (!buf) {
+    const wave = make()
+    buf = c.createBuffer(1, wave.length, c.sampleRate)
+    buf.copyToChannel(wave, 0)
+    perCtx.set(key, buf)
+  }
+  return buf
+}
+
 /** エンジン音の音の部品をつなぐ（AudioContext でも OfflineAudioContext でも使える） */
 export function createEngineGraph(c: BaseAudioContext, dest: AudioNode, s: EngineSoundSpec, offset = 0) {
   const seed = s.cyl * 131 + (s.diesel ? 7 : 0)
-  const makeSrc = (wave: Float32Array<ArrayBuffer>) => {
-    const buf = c.createBuffer(1, wave.length, c.sampleRate)
-    buf.copyToChannel(wave, 0)
+  const makeSrc = (buf: AudioBuffer) => {
     const src = c.createBufferSource()
     src.buffer = buf
     src.loop = true
     return src
   }
   // 低い成分（排気の「ボボボ」）
-  const src = makeSrc(engineWave(c.sampleRate, s.cyl, s.layout, !!s.diesel, seed))
+  const src = makeSrc(
+    engineBuffer(c, `low:${s.cyl}:${s.layout}:${s.diesel ? 1 : 0}`, () =>
+      engineWave(c.sampleRate, s.cyl, s.layout, !!s.diesel, seed),
+    ),
+  )
   // 高い成分（吹き上がりの「クォーン」）。低い成分と同じ長さなので、同じ位置から同じ速さで回せば燃焼の周期がそろう
-  const hiSrc = makeSrc(engineHighWave(c.sampleRate, s.cyl, s.layout, highResOf(s), seed + 1))
+  const hiSrc = makeSrc(
+    engineBuffer(c, `high:${s.cyl}:${s.layout}:${highResOf(s)}`, () =>
+      engineHighWave(c.sampleRate, s.cyl, s.layout, highResOf(s), seed + 1),
+    ),
+  )
   const out = c.createGain()
   out.gain.value = 0
   // 排気: マフラーのこもり（低い山）と、踏み込みで動く高域のカット
@@ -1032,5 +1058,293 @@ export class EngineSound {
         l?.disconnect()
       }, 400)
     }
+  }
+}
+
+// ---------------------------------------------------------------
+// ほかの車（MOB・他プレイヤー）のエンジン音
+// ---------------------------------------------------------------
+
+/** ほかの車のエンジン音が届く距離（m）。これより遠い車は鳴らさない */
+export const OTHER_ENGINE_RANGE_M = 500
+/**
+ * 同時に鳴らす他車の上限（台）。500m以内には渋滞時で数百台いることもあるが、
+ * 距離で減衰する音は近い数台が支配的で、遠い車を全部鳴らしても
+ * ぼやけたうなりになるだけなので、近い順にこの台数だけ鳴らす。
+ * 1台分は従来の波形グラフ（部品約14個）＋距離用フィルター・パン・音量で、
+ * 12台でも部品は約200個。物理モデル（AudioWorklet）を12台分回すと
+ * 音のスレッドが重くなるため、他車は従来の波形ループで鳴らす
+ */
+export const OTHER_ENGINE_MAX_VOICES = 12
+/** 鳴らす車の選び直しの間隔（秒）。毎フレーム選び直すと入れ替わりが頻発して音が途切れる */
+const OTHER_ENGINE_SELECT_SEC = 0.25
+/** 音速（m/s。ドップラー効果用） */
+const SOUND_SPEED = 343
+
+/** 距離による音量（0〜1。500mで0になる直前まで小さく残る） */
+export function otherEngineDistanceGain(distanceM: number): number {
+  if (!(distanceM < OTHER_ENGINE_RANGE_M)) return 0
+  const d = Math.max(0, distanceM)
+  // 近くでは逆二乗に近い減衰、遠くでは500mの境目で急に切れないよう少しだけ絞る
+  return Math.pow(10 / (10 + d), 0.9) * (1 - 0.55 * Math.pow(d / OTHER_ENGINE_RANGE_M, 4))
+}
+
+/** 距離によるこもり（ローパスの上限 Hz。遠いほど高い音が消える） */
+export function otherEngineLowpassHz(distanceM: number): number {
+  return 450 + 6500 * Math.exp(-Math.max(0, distanceM) / 180)
+}
+
+/**
+ * 左右のパンの量（-1 = 左いっぱい、1 = 右いっぱい）。
+ * dx/dz = 聞く位置から車への向き、fx/fz = 聞く向き（カメラの前方。水平成分、正規化済み）
+ */
+export function otherEnginePan(dx: number, dz: number, fx: number, fz: number): number {
+  const len = Math.hypot(dx, dz)
+  if (len < 1e-6) return 0
+  // 前方の右 = (-fz, fx)。車への向きの右成分がそのまま左右の偏りになる
+  const right = (dx * -fz + dz * fx) / len
+  return Math.max(-1, Math.min(1, right)) * 0.85
+}
+
+/** ドップラー効果の音程の倍率（近づく車は高く、遠ざかる車は低く） */
+export function otherEngineDoppler(
+  dx: number,
+  dz: number,
+  sourceVx: number,
+  sourceVz: number,
+  listenerVx: number,
+  listenerVz: number,
+): number {
+  const len = Math.hypot(dx, dz)
+  if (len < 1e-6) return 1
+  const ux = dx / len
+  const uz = dz / len
+  const sourceToward = -(sourceVx * ux + sourceVz * uz) // 車が聞く位置へ近づく速さ
+  const listenerToward = listenerVx * ux + listenerVz * uz // 聞く位置が車へ近づく速さ
+  const f = (SOUND_SPEED + listenerToward) / Math.max(SOUND_SPEED - sourceToward, 50)
+  return Math.max(0.85, Math.min(1.18, f))
+}
+
+/** 他車エンジン音の候補1台分（MOB・他プレイヤー共通の形） */
+export interface OtherEngineSource {
+  /** 車の識別子（MOB は 'mob:番号'、他プレイヤーは 'player:番号'） */
+  key: string
+  /** 車種名（ENGINES のキー。truck / bus は専用の仕様で鳴らす） */
+  model: string
+  x: number
+  y: number
+  z: number
+  /** 速度（m/s。向きつき） */
+  vx: number
+  vz: number
+  /** ブレーキ中か（分かれば。踏み込みの推定に使う） */
+  braking?: boolean
+}
+
+/** 聞く位置（カメラ）とその動き */
+export interface OtherEngineListener {
+  x: number
+  y: number
+  z: number
+  /** 前方（水平成分、正規化済み） */
+  fx: number
+  fz: number
+  vx: number
+  vz: number
+}
+
+/** トラック・バス（プレイヤー車種にない）のエンジン。ディーゼルの低い回転で鳴らす */
+const TRUCK_ENGINE: EngineSpec = {
+  cyl: 6, layout: 'inline', idle: 650, redline: 2600, gears: [15, 30, 50, 75, 105, 135],
+  diesel: true, turbo: true, high: 0.3, name: '大型ディーゼル',
+}
+const BUS_ENGINE: EngineSpec = {
+  cyl: 6, layout: 'inline', idle: 650, redline: 2400, gears: [20, 40, 65, 95, 125],
+  diesel: true, turbo: true, high: 0.25, name: 'バス用ディーゼル',
+}
+
+function otherEngineSpec(model: string): EngineSpec {
+  if (model === 'truck') return TRUCK_ENGINE
+  if (model === 'bus') return BUS_ENGINE
+  return (ENGINES as Record<string, EngineSpec>)[model] ?? ENGINES.sedan
+}
+
+/** 車種ごとの大きさの倍率（バイク・トラック・バスは大きめ、軽は控えめ） */
+function otherEngineLevel(model: string): number {
+  if (model === 'bike') return 1.25
+  if (model === 'truck') return 1.3
+  if (model === 'bus') return 1.25
+  if (model.startsWith('kei')) return 0.85
+  return 1
+}
+
+interface OtherVoice {
+  key: string
+  model: string
+  graph: ReturnType<typeof createEngineGraph>
+  gain: GainNode
+  tone: BiquadFilterNode
+  panner: StereoPannerNode
+  gearbox: Gearbox
+  /** 出し始めのフェード（0〜1） */
+  fade: number
+  prevSpeed: number
+  accel: number
+}
+
+/**
+ * ほかの車（MOB・他プレイヤー）のエンジン音。
+ * 500m以内の車から近い順に最大12台を選び、従来の波形ループ（createEngineGraph）で
+ * 鳴らす。距離で音量とこもり（ローパス）、左右の位置でパン（StereoPannerNode）、
+ * 近づく・遠ざかる速さで音程（ドップラー）を変える。
+ * 回転数は車種ごとの疑似AT（Gearbox）に速度を入れて推定し、踏み込みは
+ * 加速度から推定する（MOB・他プレイヤーのアクセルは同期されていないため）。
+ * 選び直しは0.25秒ごとで、今鳴っている車は少し優遇して入れ替わりの途切れを防ぐ
+ */
+export class OtherEngineSounds {
+  private voices = new Map<string, OtherVoice>()
+  private selectIn = 0
+  private active = new Map<string, OtherEngineSource>()
+
+  /** 今鳴らしている台数（確認用） */
+  get voiceCount(): number {
+    return this.voices.size
+  }
+
+  update(
+    dt: number,
+    listener: OtherEngineListener,
+    sources: readonly OtherEngineSource[],
+    volume: number,
+  ): void {
+    if (!ctx || !master || ctx.state !== 'running' || volume <= 0) {
+      if (this.voices.size) this.stop()
+      return
+    }
+    this.selectIn -= dt
+    if (this.selectIn <= 0) {
+      this.selectIn = OTHER_ENGINE_SELECT_SEC
+      this.select(listener, sources)
+    }
+    // 今鳴らしている車の最新の位置・速度を引く（候補は毎フレーム作り直される）
+    this.active.clear()
+    for (const s of sources) if (this.voices.has(s.key)) this.active.set(s.key, s)
+    const t = ctx.currentTime
+    for (const [key, v] of this.voices) {
+      const s = this.active.get(key)
+      if (!s || s.model !== v.model) {
+        // 候補から消えた（500mの外・切断等）、または車種が変わったら止める
+        // （車種が変わった場合は次の選び直しで新しい音で始まる）
+        this.release(key, v)
+        continue
+      }
+      const dx = s.x - listener.x
+      const dy = s.y - listener.y
+      const dz = s.z - listener.z
+      const dist = Math.hypot(dx, dy, dz)
+      if (dist >= OTHER_ENGINE_RANGE_M + 20) {
+        this.release(key, v)
+        continue
+      }
+      // 回転数・踏み込みの推定（速度と加速度から）
+      const speed = Math.hypot(s.vx, s.vz)
+      if (dt > 0) {
+        const accel = (speed - v.prevSpeed) / dt
+        v.accel += (Math.max(-4, Math.min(4, accel)) - v.accel) * Math.min(1, dt * 3)
+      }
+      v.prevSpeed = speed
+      const throttle = s.braking
+        ? 0
+        : speed < 0.5
+          ? 0.12
+          : Math.max(0.08, Math.min(1, 0.22 + v.accel * 0.28))
+      v.gearbox.update(dt, speed, throttle)
+      const doppler = otherEngineDoppler(dx, dz, s.vx, s.vz, listener.vx, listener.vz)
+      v.fade = Math.min(1, v.fade + dt / 0.35)
+      // 後ろの車は少し小さく（ステレオでは前後が分からないぶんの手がかり）
+      const len = Math.hypot(dx, dz)
+      const forwardDot = len > 1e-6 ? (dx * listener.fx + dz * listener.fz) / len : 1
+      const behind = forwardDot < 0 ? 1 + 0.25 * forwardDot : 1
+      const gain =
+        volume * otherEngineLevel(v.model) * otherEngineDistanceGain(dist) * behind * v.fade
+      v.graph.set(v.gearbox.rpm * doppler, v.gearbox.load, v.gearbox.shiftDip, 0.9, t)
+      v.gain.gain.setTargetAtTime(gain, t, 0.06)
+      v.tone.frequency.setTargetAtTime(otherEngineLowpassHz(dist), t, 0.08)
+      v.panner.pan.setTargetAtTime(otherEnginePan(dx, dz, listener.fx, listener.fz), t, 0.05)
+    }
+  }
+
+  /** 鳴らす車を選び直す（近い順に最大12台。今鳴っている車は少し優遇） */
+  private select(listener: OtherEngineListener, sources: readonly OtherEngineSource[]): void {
+    const scored: { s: OtherEngineSource; score: number }[] = []
+    for (const s of sources) {
+      const dist = Math.hypot(s.x - listener.x, s.y - listener.y, s.z - listener.z)
+      if (dist >= OTHER_ENGINE_RANGE_M) continue
+      // 今鳴っている車は距離を少し短く見積もって、僅差での入れ替わりを防ぐ
+      scored.push({ s, score: dist * (this.voices.has(s.key) ? 0.82 : 1) })
+    }
+    scored.sort((a, b) => a.score - b.score)
+    const want = new Set(scored.slice(0, OTHER_ENGINE_MAX_VOICES).map((o) => o.s.key))
+    for (const [key, v] of this.voices) {
+      if (!want.has(key)) this.release(key, v)
+    }
+    for (const { s } of scored.slice(0, OTHER_ENGINE_MAX_VOICES)) {
+      if (!this.voices.has(s.key)) this.startVoice(s)
+    }
+  }
+
+  private startVoice(s: OtherEngineSource): void {
+    if (!ctx || !master) return
+    const spec = otherEngineSpec(s.model)
+    const gain = ctx.createGain()
+    gain.gain.value = 0
+    const tone = ctx.createBiquadFilter()
+    tone.type = 'lowpass'
+    tone.Q.value = 0.5
+    tone.frequency.value = otherEngineLowpassHz(100)
+    const panner = ctx.createStereoPanner()
+    tone.connect(gain)
+    gain.connect(panner)
+    panner.connect(master)
+    const graph = createEngineGraph(ctx, tone, spec, Math.random())
+    const gearbox = new Gearbox(spec)
+    // 速度に合った段・回転数から始める（出始めに回転が跳ねないように）
+    const kmh = Math.hypot(s.vx, s.vz) * 3.6
+    let gear = spec.gears.findIndex((g) => kmh <= g)
+    if (gear < 0) gear = spec.gears.length - 1
+    gearbox.gear = gear + 1
+    gearbox.rpm = Math.max(spec.idle, Math.min(spec.redline, (spec.redline * kmh) / spec.gears[gear]))
+    this.voices.set(s.key, {
+      key: s.key,
+      model: s.model,
+      graph,
+      gain,
+      tone,
+      panner,
+      gearbox,
+      fade: 0,
+      prevSpeed: Math.hypot(s.vx, s.vz),
+      accel: 0,
+    })
+  }
+
+  private release(key: string, v: OtherVoice): void {
+    this.voices.delete(key)
+    if (!ctx) return
+    const t = ctx.currentTime
+    v.gain.gain.cancelScheduledValues(t)
+    v.gain.gain.setTargetAtTime(0, t, 0.05)
+    v.graph.stop(t)
+    setTimeout(() => {
+      v.graph.out.disconnect()
+      v.tone.disconnect()
+      v.gain.disconnect()
+      v.panner.disconnect()
+    }, 500)
+  }
+
+  stop(): void {
+    for (const [key, v] of [...this.voices]) this.release(key, v)
+    this.selectIn = 0
   }
 }

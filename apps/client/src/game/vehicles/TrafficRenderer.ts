@@ -171,10 +171,36 @@ interface BufferedSnap {
   index: Map<number, number>
 }
 
+/** 他車エンジン音の候補（500m以内の MOB。自転車は除く） */
+export interface AudioVehicle {
+  id: number
+  /** 車種名（VEHICLE_TYPES の name） */
+  model: string
+  x: number
+  y: number
+  z: number
+  /** 進行方向（正規化済み） */
+  dx: number
+  dz: number
+  /** 速度（m/s） */
+  v: number
+  braking: boolean
+}
+
+/** 他車エンジン音の候補を集める半径（m。audio.ts の OTHER_ENGINE_RANGE_M と同じ） */
+const AUDIO_RADIUS_M = 500
+
 export class TrafficRenderer {
   readonly root = new THREE.Group()
   /** プレイヤーとの当たり判定用（近くの車だけ。自転車は交差点内にいる間だけ入る） */
   readonly obstacles: Obstacle[] = []
+  /**
+   * 他車エンジン音の候補（プレイヤーから500m以内の MOB。自転車は除く）。
+   * 描画半径・前方優先表示・車種ごとの描画容量に影響されず集める
+   * （後ろの車や描画を省いた車の音も聞こえるように）。入れ物は使い回す
+   */
+  readonly audioVehicles: AudioVehicle[] = []
+  private audioPool: AudioVehicle[] = []
   visibleCount = 0
   /** ミニマップ用の位置（x, z の並び。visibleCount 台分） */
   readonly positions = new Float32Array((TOTAL_CAPACITY + BICYCLE_CAPACITY * 2) * 2)
@@ -605,6 +631,7 @@ export class TrafficRenderer {
       m.maxX = m.maxY = m.maxZ = -Infinity
     }
     this.obstacles.length = 0
+    this.audioVehicles.length = 0
     this.farUsed = 0
     this.farLightUsed = 0
     let plates = 0
@@ -698,6 +725,25 @@ export class TrafficRenderer {
       const smp = this.net.sample(edge, s, lateral, this.sample)
       const dx = smp.x - px, dz = smp.z - pz
       const d2 = dx * dx + dz * dz
+      // 他車エンジン音の候補は描画半径とは別に500mまで集める（自転車は除く）。
+      // 前方優先表示で後方の車を描かない場合や、描画容量を超えた車でも音は聞こえる
+      if (d2 <= AUDIO_RADIUS_M * AUDIO_RADIUS_M && !bicycle) {
+        let av = this.audioPool[this.audioVehicles.length]
+        if (!av)
+          this.audioPool.push(
+            (av = { id: 0, model: 'sedan', x: 0, y: 0, z: 0, dx: 1, dz: 0, v: 0, braking: false }),
+          )
+        av.id = snap.id[i]
+        av.model = VEHICLE_TYPES[snap.type[i]]?.name ?? 'sedan'
+        av.x = smp.x
+        av.y = smp.y
+        av.z = smp.z
+        av.dx = smp.dx
+        av.dz = smp.dz
+        av.v = v
+        av.braking = snap.braking[i] === 1
+        this.audioVehicles.push(av)
+      }
       if (d2 > r2) continue
       // 前方優先（低画質）: 後方・側方の遠い車は描かない。近く（90m）は全方向、
       // 障害物（自動運転・当たり判定）も従来どおり集める

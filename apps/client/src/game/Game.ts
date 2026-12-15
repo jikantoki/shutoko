@@ -92,7 +92,7 @@ import {
   pickupJobServer,
   sendProgress,
 } from './account.ts'
-import { EngineSound, Horn, playCrash, ReverseBeeper, updateListener } from './audio.ts'
+import { EngineSound, Horn, OtherEngineSounds, playCrash, ReverseBeeper, updateListener, type OtherEngineSource } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
@@ -1217,6 +1217,11 @@ export class Game {
   private gauges = new GaugeModel()
   private engineModel = ''
   private engineSound = new EngineSound()
+  /** ほかの車（MOB・他プレイヤー）のエンジン音（500mまで、近い順に最大12台） */
+  private otherEngineSounds = new OtherEngineSounds()
+  /** 他車エンジン音の候補の入れ物（毎フレーム作り直さず使い回す） */
+  private otherEngineSources: OtherEngineSource[] = []
+  private otherEngineSourcePool: OtherEngineSource[] = []
   /** エンジン音の大きさの倍率（アイドリング 0.7・走行中 2.0） */
   private engineMix = 0.7
   /** 風（サーバーから1秒ごとに届く。なめらかにして使う）と風の音 */
@@ -3673,6 +3678,8 @@ export class Game {
 
     this.renderer.info.reset()
     updateListener(this.camera)
+    this.updateOtherEngineSounds(dt)
+    this.updateOtherEngineSounds(dt)
     const renderStart = performance.now()
     if (this.composer) this.composer.render(dt)
     else this.renderer.render(this.scene, this.camera)
@@ -3692,6 +3699,77 @@ export class Game {
     }
 
     this.updateHud()
+  }
+
+  /**
+   * ほかの車（MOB・他プレイヤー）のエンジン音を更新する。
+   * 聞く位置はカメラ（updateListener と同じ）で、距離・左右のパン・ドップラーは
+   * audio.ts の OtherEngineSounds が付ける。候補は MOB（500m以内、自転車除く）と
+   * 他プレイヤー全員（距離の絞り込みは音側で行う）
+   */
+  private updateOtherEngineSounds(dt: number): void {
+    const list = this.otherEngineSources
+    const pool = this.otherEngineSourcePool
+    list.length = 0
+    const put = (
+      key: string,
+      model: string,
+      x: number,
+      y: number,
+      z: number,
+      vx: number,
+      vz: number,
+      braking: boolean,
+    ) => {
+      let o = pool[list.length]
+      if (!o) pool.push((o = { key: '', model: 'sedan', x: 0, y: 0, z: 0, vx: 0, vz: 0, braking: false }))
+      o.key = key
+      o.model = model
+      o.x = x
+      o.y = y
+      o.z = z
+      o.vx = vx
+      o.vz = vz
+      o.braking = braking
+      list.push(o)
+    }
+    for (const av of this.traffic.audioVehicles) {
+      put(`mob:${av.id}`, av.model, av.x, av.y, av.z, av.dx * av.v, av.dz * av.v, av.braking)
+    }
+    for (const r of this.remotes.list()) {
+      put(
+        `player:${r.id}`,
+        r.model,
+        r.x,
+        r.y,
+        r.z,
+        Math.cos(r.heading) * r.v,
+        -Math.sin(r.heading) * r.v,
+        false,
+      )
+    }
+    const front = this.cameraForward()
+    const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
+    const listenerVx = sp
+      ? Math.cos(sp.heading) * sp.v
+      : this.player.forwardX * this.player.speed
+    const listenerVz = sp
+      ? -Math.sin(sp.heading) * sp.v
+      : this.player.forwardZ * this.player.speed
+    this.otherEngineSounds.update(
+      dt,
+      {
+        x: this.camera.position.x,
+        y: this.camera.position.y,
+        z: this.camera.position.z,
+        fx: front.x,
+        fz: front.z,
+        vx: listenerVx,
+        vz: listenerVz,
+      },
+      list,
+      settings.otherEngineVolume,
+    )
   }
 
   /** カメラの前方（水平成分）。低画質の前方優先表示に使う */
@@ -3819,6 +3897,7 @@ export class Game {
     this.myReverseBeeper.stop()
     this.mobHorn.stop()
     this.engineSound.stop()
+    this.otherEngineSounds.stop()
     this.windSound.stop()
     this.rainSound.stop()
     this.savePosition()

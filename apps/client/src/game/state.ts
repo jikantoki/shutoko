@@ -289,6 +289,8 @@ export interface Settings {
   hornFreqs: number[]
   /** エンジン音の大きさ（0〜1。0 で鳴らさない） */
   engineVolume: number
+  /** ほかの車（MOB・他プレイヤー）のエンジン音の大きさ（0〜1。0 で鳴らさない） */
+  otherEngineVolume: number
   /** 風の音・風切り音の大きさ（0〜1。0 で消す） */
   windVolume: number
   /** 雨の音の大きさ（0〜1。0 で消す） */
@@ -402,6 +404,7 @@ function load(): Settings {
     hornCount: 2,
     hornFreqs: [400, 500, 600],
     engineVolume: 0.6,
+    otherEngineVolume: 0.6,
     windVolume: 0.6,
     rainVolume: 0.6,
     reverseVolume: 0.6,
@@ -478,6 +481,10 @@ function load(): Settings {
         })(),
         engineVolume:
           typeof saved.engineVolume === 'number' && saved.engineVolume >= 0 && saved.engineVolume <= 1 ? saved.engineVolume : base.engineVolume,
+        otherEngineVolume:
+          typeof saved.otherEngineVolume === 'number' && saved.otherEngineVolume >= 0 && saved.otherEngineVolume <= 1
+            ? saved.otherEngineVolume
+            : base.otherEngineVolume,
         rainVolume: typeof saved.rainVolume === 'number' && saved.rainVolume >= 0 && saved.rainVolume <= 1 ? saved.rainVolume : base.rainVolume,
         windVolume: typeof saved.windVolume === 'number' && saved.windVolume >= 0 && saved.windVolume <= 1 ? saved.windVolume : base.windVolume,
         reverseVolume:

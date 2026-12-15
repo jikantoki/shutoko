@@ -27,6 +27,12 @@ function preview(): void {
     変速: {{ engine.gears.map((g, i) => `${i + 1}速 〜${g}km/h`).join('・') }}
   </div>
 
+  <label>ほかの車のエンジン音の大きさ（{{ Math.round(settings.otherEngineVolume * 100) }}%。0 で消す）</label>
+  <input v-model.number="settings.otherEngineVolume" type="range" min="0" max="1" step="0.05" />
+  <div class="note">
+    MOBとほかのプレイヤーのエンジン音が、500m先まで距離に応じて小さく・左右に寄って聞こえます（近い順に最大12台まで）。
+  </div>
+
   <label>風の音・風切り音の大きさ（{{ Math.round(settings.windVolume * 100) }}%。0 で消す）</label>
   <input v-model.number="settings.windVolume" type="range" min="0" max="1" step="0.05" />
   <div class="note">時速30km以下では風の音、それより速いと{{ CAR_LABEL }}の風切り音（{{ windProfile.name }}）が鳴ります。</div>

@@ -257,12 +257,13 @@ export class RemotePlayers {
     return this.entries.size
   }
 
-  /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用） */
-  list(): { id: number; name: string; userId?: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
+  /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用、model は他車エンジン音用） */
+  list(): { id: number; name: string; userId?: string; model: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
     return [...this.entries.entries()].map(([id, e]) => ({
       id,
       name: e.name,
       userId: e.userId,
+      model: e.target.model ?? 'sedan',
       x: e.group.position.x,
       y: e.group.position.y,
       z: e.group.position.z,
