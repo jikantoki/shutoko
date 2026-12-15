@@ -2,7 +2,7 @@
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
  */
-import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSimsNear, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
+import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSimsNear, OFFLINE_TRAFFIC_MAX, sanitizeMobCount, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
 
 type InMsg =
   | { type: 'init'; networkUrl: string; count: number }
@@ -34,9 +34,10 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
       ? decodeNetwork(await binRes.arrayBuffer())
       : ((await (await fetch(`${msg.networkUrl}.json`)).json()) as NetworkData)
     net = new RoadNetwork(data)
-    sim = new TrafficSim(net, { count: msg.count })
-    ground = new TrafficSim(net, { count: Math.round(msg.count * 0.8), mode: 'ground', idBase: 1_000_000 })
-    bicycle = new TrafficSim(net, { count: Math.round((msg.count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
+    const count = sanitizeMobCount(msg.count, OFFLINE_TRAFFIC_MAX) ?? 0
+    sim = new TrafficSim(net, { count })
+    ground = new TrafficSim(net, { count: Math.round(count * 0.8), mode: 'ground', idBase: 1_000_000 })
+    bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
     signalPriority = new SignalPriority(net)
     ground.signalControl = signalPriority.control
     bicycle.signalControl = signalPriority.control
@@ -87,9 +88,11 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
   } else if (msg.type === 'sigRel' && ground && signalPriority) {
     sendSignals(signalPriority.release(0, ground.time, 'passed'))
   } else if (msg.type === 'count' && sim) {
-    sim.setCount(msg.count)
-    ground?.setCount(Math.round(msg.count * 0.8))
-    bicycle?.setCount(Math.round((msg.count * 5) / 3))
+    const count = sanitizeMobCount(msg.count, OFFLINE_TRAFFIC_MAX)
+    if (count === null) return
+    sim.setCount(count)
+    ground?.setCount(Math.round(count * 0.8))
+    bicycle?.setCount(Math.round((count * 5) / 3))
   }
 }
 

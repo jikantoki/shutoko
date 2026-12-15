@@ -337,9 +337,9 @@ docker compose up -d --build
 
 | 変数 | 内容 | 既定 |
 |---|---|---|
-| `TRAFFIC_COUNT` | 首都高の MOB の台数（増やすほど渋滞しやすい） | 4500 |
-| `GROUND_TRAFFIC` | 一般道の MOB の台数 | 9500 |
-| `BICYCLE_TRAFFIC` | 自転車 MOB の台数（一般道の左端を時速15〜30kmで走る） | 7500 |
+| `TRAFFIC_COUNT` | 首都高の MOB の台数（増やすほど渋滞しやすい。上限40,000） | 4500 |
+| `GROUND_TRAFFIC` | 一般道の MOB の台数（上限60,000） | 9500 |
+| `BICYCLE_TRAFFIC` | 自転車 MOB の台数（一般道の左端を時速15〜30kmで走る。上限20,000） | 7500 |
 | `START_HOUR` | 起動したときのゲーム内の時刻（0〜24） | 17 |
 | `DAY_MINUTES` | ゲーム内の1日が現実の何分か（0 で時刻を止める） | 20 |
 | `ADMIN_TOKEN` | 時刻を変える管理用URLの合言葉（空なら管理用URLは無効） | 空 |

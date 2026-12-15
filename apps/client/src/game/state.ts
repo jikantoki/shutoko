@@ -20,6 +20,8 @@ import {
   plateUse,
   sanitizeModel,
   sanitizePlate,
+  OFFLINE_TRAFFIC_MAX,
+  sanitizeMobCount,
   type CarModel,
   type CarOptions,
   type HornType,
@@ -481,6 +483,8 @@ function load(): Settings {
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
         customQuality: sanitizeQuality(saved.customQuality, base.customQuality),
         renderScale: sanitizeRenderScale(saved.renderScale),
+        // オフライン MOB 台数は上限緩和後の範囲に丸める（壊れた保存・上限超えは既定に戻す）
+        offlineTraffic: sanitizeMobCount(saved.offlineTraffic, OFFLINE_TRAFFIC_MAX) ?? base.offlineTraffic,
         fullscreenOnPlay: saved.fullscreenOnPlay !== false,
         benchmarkResult: sanitizeBenchmarkResult(saved.benchmarkResult),
         hornType: sanitizeHornType(saved.hornType) ?? base.hornType,

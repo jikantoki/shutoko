@@ -232,6 +232,34 @@ export function sanitizeName(name: unknown): string {
   return s || 'ゲスト'
 }
 
+/**
+ * MOB 台数の上限（2026-12-16 緩和。従来は首都高20,000・一般道30,000・自転車10,000で車合計50,000台まで）。
+ * 根拠はサーバー軽量化後の計測（開発環境・プレイヤー5人）で、約5.6万台で平均約30ms/tick、
+ * 10万台（首都高2万・一般道5万・自転車3万）で約71ms/tick、10Hz の予算は100ms/tick。
+ * 車（首都高＋一般道）は合計100,000台、自転車込みの全体は120,000台が上限になる配分にした。
+ * 全部を上限まで上げると計測した10万台を超えて予算に近づくため、通常運用は全体10万台程度までが目安。
+ * 既定値（首都高4,500・一般道9,500・自転車7,500）は変えていない。
+ * 管理画面・サーバー検証・環境変数の初期値・オフライン設定はすべてこの定数を使う。
+ */
+export const MOB_COUNT_MAX = { express: 40_000, ground: 60_000, bicycle: 20_000 } as const
+/** 車（首都高＋一般道）の合計上限 */
+export const MOB_CAR_COUNT_MAX = MOB_COUNT_MAX.express + MOB_COUNT_MAX.ground
+/** 自転車込みの全体上限 */
+export const MOB_TOTAL_COUNT_MAX = MOB_CAR_COUNT_MAX + MOB_COUNT_MAX.bicycle
+/**
+ * オフライン（1人用・Web Worker）で設定できる首都高 MOB 台数の上限（従来5,000）。
+ * 一般道はこの0.8倍・自転車は5/3倍で連動するため、上限では全体約34,667台になる。
+ * サーバーと違い描画と同じ端末で計算するため、サーバーの上限より低く置く。既定1,500台は不変。
+ */
+export const OFFLINE_TRAFFIC_MAX = 10_000
+
+/** MOB 台数の入力を 0〜上限の整数に整える。数値でない・有限でない場合は null（変更しない） */
+export function sanitizeMobCount(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(Math.min(max, Math.max(0, value)))
+    : null
+}
+
 /** 全プレイヤー向けテキストチャットの最大文字数 */
 export const CHAT_MAX_LENGTH = 80
 /** チャットの送信間隔（秒。サーバー側でも同じ間隔で制限する） */

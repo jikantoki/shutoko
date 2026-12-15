@@ -21,9 +21,10 @@
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
- *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500）
- *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500）
- *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500。一般道の左端を時速15〜30kmで走る）
+ *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500、上限 40000）
+ *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500、上限 60000）
+ *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500、上限 20000。一般道の左端を時速15〜30kmで走る）
+ *                  上限を超えた分は上限に丸め、数値として読めない場合は既定値で起動する
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
  *   ADMIN_TOKEN    時刻を変える管理用URL（/admin/time）の合言葉。空なら管理用URLは使えない
@@ -68,6 +69,8 @@ import {
   sanitizeCarOptions,
   sanitizeName,
   sanitizeChatText,
+  MOB_COUNT_MAX,
+  sanitizeMobCount,
   CHAT_COOLDOWN_SEC,
   sanitizeHornFreqs,
   sanitizeHornType,
@@ -127,9 +130,21 @@ async function internalCoinAdjust(userId: string, delta: number, reason: string,
 }
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
-const TRAFFIC_COUNT = Number(process.env.TRAFFIC_COUNT ?? 4500)
-const GROUND_TRAFFIC = Number(process.env.GROUND_TRAFFIC ?? 9500)
-const BICYCLE_TRAFFIC = Number(process.env.BICYCLE_TRAFFIC ?? 7500)
+// 環境変数の初期値も管理画面と同じ上限で丸める（上限超え・数値でない値で起動できなくならないように）
+const envMobCount = (name: string, fallback: number, max: number): number => {
+  const raw = process.env[name]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const n = sanitizeMobCount(Number(raw), max)
+  if (n === null) {
+    console.warn(`${name}=${raw} は数値として読めないため既定の ${fallback} 台で起動します`)
+    return fallback
+  }
+  if (n !== Number(raw)) console.warn(`${name}=${raw} は範囲（0〜${max}台）に丸めて ${n} 台で起動します`)
+  return n
+}
+const TRAFFIC_COUNT = envMobCount('TRAFFIC_COUNT', 4500, MOB_COUNT_MAX.express)
+const GROUND_TRAFFIC = envMobCount('GROUND_TRAFFIC', 9500, MOB_COUNT_MAX.ground)
+const BICYCLE_TRAFFIC = envMobCount('BICYCLE_TRAFFIC', 7500, MOB_COUNT_MAX.bicycle)
 const TICK = 0.1
 const RADIUS = 1500
 /** MOB スナップショットの配信間隔（tick。2 = 5Hz。クライアントが補間する） */
@@ -821,12 +836,12 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
   if (path === '/admin/api/settings' && method === 'POST') {
     const body = await readJsonBody(req)
     const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-    const express = num(body.expressCount)
-    if (express !== null) sim.setCount(Math.round(Math.min(20000, Math.max(0, express))))
-    const groundCount = num(body.groundCount)
-    if (groundCount !== null) ground.setCount(Math.round(Math.min(30000, Math.max(0, groundCount))))
-    const bicycleCount = num(body.bicycleCount)
-    if (bicycleCount !== null) bicycle.setCount(Math.round(Math.min(10000, Math.max(0, bicycleCount))))
+    const express = sanitizeMobCount(body.expressCount, MOB_COUNT_MAX.express)
+    if (express !== null) sim.setCount(express)
+    const groundCount = sanitizeMobCount(body.groundCount, MOB_COUNT_MAX.ground)
+    if (groundCount !== null) ground.setCount(groundCount)
+    const bicycleCount = sanitizeMobCount(body.bicycleCount, MOB_COUNT_MAX.bicycle)
+    if (bicycleCount !== null) bicycle.setCount(bicycleCount)
     const hour = num(body.hour)
     if (hour !== null) clock.hour = ((hour % 24) + 24) % 24
     const day = num(body.dayMinutes)

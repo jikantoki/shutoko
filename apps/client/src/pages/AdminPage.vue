@@ -15,6 +15,7 @@ import {
   type AdminAccountUser,
 } from '../game/account.ts'
 import { useAdminSession } from '../game/adminSession.ts'
+import { MOB_COUNT_MAX, MOB_CAR_COUNT_MAX, MOB_TOTAL_COUNT_MAX } from '@shutoko/shared'
 import AdminLogin from '../components/AdminLogin.vue'
 import PlayerName from '../components/PlayerName.vue'
 
@@ -360,16 +361,22 @@ onBeforeUnmount(() => {
           <h2>設定</h2>
           <label>
             <span class="field-label">首都高の MOB 台数</span>
-            <input v-model.number="form.expressCount" type="number" min="0" max="20000" step="100" />
+            <input v-model.number="form.expressCount" type="number" min="0" :max="MOB_COUNT_MAX.express" step="100" />
           </label>
           <label>
             <span class="field-label">一般道の MOB 台数</span>
-            <input v-model.number="form.groundCount" type="number" min="0" max="30000" step="100" />
+            <input v-model.number="form.groundCount" type="number" min="0" :max="MOB_COUNT_MAX.ground" step="100" />
           </label>
           <label>
             <span class="field-label">自転車 MOB の台数</span>
-            <input v-model.number="form.bicycleCount" type="number" min="0" max="10000" step="100" />
+            <input v-model.number="form.bicycleCount" type="number" min="0" :max="MOB_COUNT_MAX.bicycle" step="100" />
           </label>
+          <p class="hint">
+            MOB 台数の上限は首都高 {{ MOB_COUNT_MAX.express.toLocaleString() }} 台・一般道
+            {{ MOB_COUNT_MAX.ground.toLocaleString() }} 台（車合計 {{ MOB_CAR_COUNT_MAX.toLocaleString() }} 台）・自転車
+            {{ MOB_COUNT_MAX.bicycle.toLocaleString() }} 台（全体 {{ MOB_TOTAL_COUNT_MAX.toLocaleString() }} 台）です。全部を上限まで上げると
+            サーバーの処理予算（100ms/tick）に近づくため、通常は全体10万台程度までが目安です。
+          </p>
           <label>
             <span class="field-label">ゲーム内の時刻（0〜24）</span>
             <input v-model.number="form.hour" type="number" min="0" max="24" step="0.5" />
