@@ -1508,10 +1508,15 @@ setInterval(() => {
   let viewerMobBuf: ArrayBuffer | null = null
   let viewerPlayersMsg: string | null = null
   if (viewers > 0 && tickCount % 10 === 0) {
-    // 観覧画面には1秒ごとに、全 MOB の間引き位置と全プレイヤーの位置だけを送る
+    // 観覧画面には1秒ごとに、全 MOB の間引き位置（上限3万点）と全プレイヤーの
+    // 位置だけを送る。符号化は観覧者の人数によらず1回だけ行い、同じものを配る。
+    // プレイヤーが多いとき（1000人では一覧だけで観覧者1人あたり約110KB/秒）は
+    // 一覧を2秒ごとに落とす（観覧画面側で補間するので見た目は大きく変わらない）
     viewerMobBuf = encodeViewerMob(net, [sim, ground, bicycle])
-    const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
-    viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
+    if (playersArr.length <= 200 || tickCount % 20 === 0) {
+      const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
+      viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
+    }
   }
   const sendMob = tickCount % MOB_SEND_EVERY === 0
   if (sendMob && players > 0) {

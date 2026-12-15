@@ -36,6 +36,8 @@ const DATA = `${import.meta.env.BASE_URL}data`
 const canvas = ref<HTMLCanvasElement>()
 const status = ref('道路データを読み込み中…')
 const mobCount = ref(0)
+/** MOB の点が上限を超えて間引かれているか（台数表示の注記用） */
+const mobSampled = ref(false)
 const playerCount = ref(0)
 const gameTime = ref('')
 
@@ -139,18 +141,26 @@ function buildMobDraw(now: number): number {
   const prev = mobPrev && mobPrev.count === curr.count ? mobPrev : curr
   // 前回が古すぎる（切断明け等）ときは補間せず現在位置を出す
   const alpha = now - mobCurrAt > 2000 ? 1 : Math.min(1, Math.max(0, (now - mobCurrAt) / 1000))
+  // 表示範囲の外の点は補間も描画もしない（拡大しているときに全車を回さない。
+  // 補間で動く分として余白150mを付ける）
+  const c = canvas.value
+  const halfW = c ? c.clientWidth / 2 / view.scale + 150 : Infinity
+  const halfH = c ? c.clientHeight / 2 / view.scale + 150 : Infinity
   let used = 0
   for (let i = 0; i < curr.count; i++) {
     if (!curr.active[i]) continue
     let x = curr.positions[i * 2]
     let z = curr.positions[i * 2 + 1]
+    if (Math.abs(x - view.cx) > halfW || Math.abs(z - view.cz) > halfH) continue
     if (prev.active[i] && alpha < 1) {
       const px = prev.positions[i * 2]
       const pz = prev.positions[i * 2 + 1]
-      // 再出現などで大きく跳んだ車は補間しない
-      if (Math.hypot(x - px, z - pz) < 120) {
-        x = px + (x - px) * alpha
-        z = pz + (z - pz) * alpha
+      // 再出現などで大きく跳んだ車は補間しない（距離の2乗で判定し hypot を避ける）
+      const dx = x - px
+      const dz = z - pz
+      if (dx * dx + dz * dz < 120 * 120) {
+        x = px + dx * alpha
+        z = pz + dz * alpha
       }
     }
     mobDraw[used * 2] = x
@@ -220,6 +230,7 @@ function setMob(snap: ViewerMobSnapshot) {
   mobCurr = snap
   mobCurrAt = performance.now()
   mobCount.value = snap.activeCount
+  mobSampled.value = snap.sampled
 }
 
 /** 古いサーバーから届く全車スナップショットを、観覧用の座標の形に読み替える */
@@ -239,7 +250,7 @@ function mobFromTraffic(buf: ArrayBuffer): ViewerMobSnapshot | null {
     positions[i * 2] = smp.x
     positions[i * 2 + 1] = smp.z
   }
-  return { count: snap.count, positions, active, activeCount: snap.count }
+  return { count: snap.count, positions, active, activeCount: snap.count, sampled: false }
 }
 
 function connect() {
@@ -331,7 +342,7 @@ onBeforeUnmount(() => {
       <p class="note">
         {{ status }}
         <template v-if="mobCount > 0 || playerCount > 0">
-          ・ MOB {{ mobCount.toLocaleString() }} 台 ・ プレイヤー {{ playerCount }} 人
+          ・ MOB {{ mobCount.toLocaleString() }} 台<template v-if="mobSampled">（点は間引き表示）</template> ・ プレイヤー {{ playerCount }} 人
           <template v-if="gameTime"> ・ ゲーム内 {{ gameTime }}</template>
         </template>
       </p>
