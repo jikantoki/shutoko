@@ -303,3 +303,75 @@ export function decodeCongestion(buf: ArrayBuffer): CongestionSegment[] {
   }
   return out
 }
+
+/**
+ * 渋滞情報の差分形式（版2。hello / view で compact を申し出たクライアントだけ）。
+ * 全区間を2秒ごとに送ると、現実的な密度（色の付いた区間約2.7万）では
+ * 1人あたり約82KB/秒・1000人で約656Mbpsになり回線を支配してしまう。
+ * 色は時定数20秒の移動平均でゆっくり変わるため、変わった区間だけを送る。
+ * 形式: ヘッダ8バイト（種別・版=2・全区間か差分かの印・予備・件数u32）
+ * ＋1区間5バイト（エッジ×64+区間 u32・色 u8。差分では色0=消えた区間）。
+ * 全区間（印=1）は接続直後と定期的な同期（取りこぼし対策）に使い、
+ * 差分（印=0）はそれ以外。受信側は CongestionDecoder で状態を保持する
+ */
+const DELTA_HEADER = 8
+const DELTA_RECORD = 5
+
+export function encodeCongestionDelta(
+  segs: CongestionSegment[],
+  prev: Map<number, number> | null,
+): { buf: ArrayBuffer; state: Map<number, number> } {
+  const state = new Map<number, number>()
+  for (const s of segs) state.set(s.edge * BIN_STRIDE + s.bin, s.level)
+  const full = prev === null
+  const changes: [number, number][] = []
+  if (full) {
+    for (const [key, level] of state) changes.push([key, level])
+  } else {
+    for (const [key, level] of state) if (prev.get(key) !== level) changes.push([key, level])
+    for (const key of prev.keys()) if (!state.has(key)) changes.push([key, 0])
+  }
+  const buf = new ArrayBuffer(DELTA_HEADER + changes.length * DELTA_RECORD)
+  const dv = new DataView(buf)
+  dv.setUint8(0, MSG_CONGESTION)
+  dv.setUint8(1, 2)
+  dv.setUint8(2, full ? 1 : 0)
+  dv.setUint32(4, changes.length, true)
+  let o = DELTA_HEADER
+  for (const [key, level] of changes) {
+    dv.setUint32(o, key, true)
+    dv.setUint8(o + 4, level)
+    o += DELTA_RECORD
+  }
+  return { buf, state }
+}
+
+/** 渋滞情報の受信側（版1の全区間と版2の全区間／差分のどちらも受けて、現在の全区間を返す） */
+export class CongestionDecoder {
+  private state = new Map<number, 1 | 2>()
+
+  apply(buf: ArrayBuffer): CongestionSegment[] {
+    const dv = new DataView(buf)
+    if (dv.getUint8(1) !== 2) {
+      const segs = decodeCongestion(buf)
+      this.state.clear()
+      for (const s of segs) this.state.set(s.edge * BIN_STRIDE + s.bin, s.level)
+      return segs
+    }
+    const full = dv.getUint8(2) === 1
+    const n = Math.min(dv.getUint32(4, true), Math.floor((buf.byteLength - DELTA_HEADER) / DELTA_RECORD))
+    if (full) this.state.clear()
+    let o = DELTA_HEADER
+    for (let i = 0; i < n; i++) {
+      const key = dv.getUint32(o, true)
+      const level = dv.getUint8(o + 4)
+      if (level === 1 || level === 2) this.state.set(key, level)
+      else this.state.delete(key)
+      o += DELTA_RECORD
+    }
+    const out: CongestionSegment[] = []
+    for (const [key, level] of this.state)
+      out.push({ edge: Math.floor(key / BIN_STRIDE), bin: key % BIN_STRIDE, level })
+    return out
+  }
+}

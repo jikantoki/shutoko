@@ -50,12 +50,12 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeF
 import { tmpdir } from 'node:os'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { gzipSync } from 'node:zlib'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { createHash, randomBytes } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
-import { PlayerDistributor, dedupeFocus, mobRadiusTier, playerMeta, PLAYER_FAR_EVERY } from './distribution.ts'
+import { PlayerDistributor, dedupeFocus, mobIntervalTicks, mobRadiusTier, nearIntervalTicks, playerMeta, PLAYER_FAR_EVERY } from './distribution.ts'
 import { AccessLogger, clientIp } from './access.ts'
 import { ChatLogger } from './chatLog.ts'
 import {
@@ -73,11 +73,17 @@ import {
   MOB_COUNT_MAX,
   MOB_ENTITY_CAP,
   sanitizeMobCount,
+  PROTOCOL_VERSION,
+  MIN_SUPPORTED_PROTOCOL,
+  WS_CLOSE_UPDATE_REQUIRED,
+  WS_CLOSE_LOGIN_REQUIRED,
+  sanitizeProtocolVersion,
   CHAT_COOLDOWN_SEC,
   sanitizeHornFreqs,
   sanitizeHornType,
   sanitizePlate,
   sanitizeUserId,
+  encodeCongestionDelta,
   encodeSimsNearMulti,
   encodeViewerMob,
   type ClientMessage,
@@ -149,8 +155,7 @@ const GROUND_TRAFFIC = envMobCount('GROUND_TRAFFIC', 9500, MOB_COUNT_MAX.ground)
 const BICYCLE_TRAFFIC = envMobCount('BICYCLE_TRAFFIC', 7500, MOB_COUNT_MAX.bicycle)
 const TICK = 0.1
 const RADIUS = 1500
-/** MOB スナップショットの配信間隔（tick。2 = 5Hz。クライアントが補間する） */
-const MOB_SEND_EVERY = 2
+/** MOB スナップショットの基本配信間隔は distribution.ts の mobIntervalTicks で決める（通常5Hz） */
 /** 符号化を使い回す範囲の格子（m）。同じ格子のプレイヤーは同じスナップショットを受け取る */
 const ENCODE_CELL_M = 250
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? ''
@@ -253,7 +258,9 @@ const COMPRESSIBLE = new Set(['.bin', '.json', '.js', '.css', '.html', '.svg', '
  * 圧縮済みデータの置き場。
  * 以前はメモリに 300MB まで溜めていたが、23区全域のデータ（建物だけで 200MB 超）では
  * 常に上限まで埋まってサーバーのメモリを圧迫していた。圧縮結果は一時フォルダ（GZ_CACHE_DIR）の
- * ファイルに書いておき、そこからストリームで送る。メモリには最近使った小さいものだけ 48MB まで置く
+ * ファイルに書いておき、そこからストリームで送る。メモリには最近使った小さいものだけ 48MB まで置く。
+ * 対応しているブラウザには Brotli（gzip より1〜2割小さい）を優先し、なければ gzip。
+ * 圧縮は初回だけ行ってキャッシュするため、品質は圧縮率寄りにしてよい
  */
 const GZ_CACHE_DIR = process.env.GZ_CACHE_DIR ?? join(tmpdir(), 'shutoko-gz')
 let gzDiskOk = true
@@ -267,17 +274,23 @@ const gzCache = new Map<string, { mtime: number; data: Buffer }>()
 let gzCacheBytes = 0
 
 /** 圧縮済みの中身（メモリにあれば Buffer）か、ディスク上の圧縮済みファイルのパスと大きさ */
-function gzipped(file: string, mtime: number): { data: Buffer } | { path: string; size: number } {
-  const hit = gzCache.get(file)
+function gzipped(file: string, mtime: number, encoding: 'br' | 'gzip' = 'gzip'): { data: Buffer } | { path: string; size: number } {
+  const cacheKey = file + '|' + encoding
+  const hit = gzCache.get(cacheKey)
   if (hit && hit.mtime === mtime) {
     // 最近使ったものを後ろへ（古いものから捨てるため）
-    gzCache.delete(file)
-    gzCache.set(file, hit)
+    gzCache.delete(cacheKey)
+    gzCache.set(cacheKey, hit)
     return { data: hit.data }
   }
-  const diskPath = join(GZ_CACHE_DIR, createHash('sha1').update(file).digest('hex') + '-' + Math.floor(mtime) + '.gz')
+  const diskPath =
+    join(GZ_CACHE_DIR, createHash('sha1').update(file).digest('hex') + '-' + Math.floor(mtime) + (encoding === 'br' ? '.br' : '.gz'))
   if (gzDiskOk && existsSync(diskPath)) return { path: diskPath, size: statSync(diskPath).size }
-  const data = gzipSync(readFileSync(file), { level: 6 })
+  const raw = readFileSync(file)
+  const data =
+    encoding === 'br'
+      ? brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })
+      : gzipSync(raw, { level: 6 })
   if (gzDiskOk) {
     try {
       writeFileSync(diskPath, data)
@@ -288,8 +301,8 @@ function gzipped(file: string, mtime: number): { data: Buffer } | { path: string
   // 小さいもの（index.html・JSON 等）だけメモリにも置く
   if (data.length < 4e6) {
     if (hit) gzCacheBytes -= hit.data.length
-    gzCache.delete(file)
-    gzCache.set(file, { mtime, data })
+    gzCache.delete(cacheKey)
+    gzCache.set(cacheKey, { mtime, data })
     gzCacheBytes += data.length
     for (const [k, v] of gzCache) {
       if (gzCacheBytes <= GZ_MEM_MAX) break
@@ -304,23 +317,40 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
   if (!existsSync(file)) return false
   const st = statSync(file)
   if (!st.isFile()) return false
-  // ファイル名にハッシュが付いている assets/ は長くキャッシュ、それ以外（index.html・sw.js・データ）は毎回確認
+  // ファイル名にハッシュが付いている assets/ は長くキャッシュ。データ（/data/）は
+  // 5分キャッシュ＋その後1時間は古いものを出しながら裏で確認（stale-while-revalidate）し、
+  // 確認は ETag の 304 で済ませる。以前は no-cache で ETag もなかったため、
+  // 再訪のたびに道路・建物データを全部ダウンロードし直していた（自宅回線の無駄）。
+  // index.html・sw.js は従来どおり毎回確認（更新をすぐ反映するため。ETag で 304 になる）
   const immutable = file.includes(`${sep}assets${sep}`)
+  const isData = file.startsWith(DATA_DIR + sep)
+  const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`
   const headers: Record<string, string> = {
     'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': immutable
+      ? 'public, max-age=31536000, immutable'
+      : isData
+        ? 'public, max-age=300, stale-while-revalidate=3600'
+        : 'no-cache',
+    ETag: etag,
     Vary: 'Accept-Encoding',
   }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    res.end()
+    return true
+  }
   // 建物データ（LOD2）は圧縮すると 1/3 くらいになるので、対応しているブラウザには圧縮して送る
-  const gz = COMPRESSIBLE.has(extname(file)) && st.size > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
-  if (gz) {
-    const z = gzipped(file, st.mtimeMs)
+  const accept = String(req.headers['accept-encoding'] ?? '')
+  const encoding = /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : null
+  if (COMPRESSIBLE.has(extname(file)) && st.size > 1024 && encoding) {
+    const z = gzipped(file, st.mtimeMs, encoding)
     if ('data' in z) {
-      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(z.data.length) })
+      res.writeHead(200, { ...headers, 'Content-Encoding': encoding, 'Content-Length': String(z.data.length) })
       res.end(z.data)
     } else {
-      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': String(z.size) })
+      res.writeHead(200, { ...headers, 'Content-Encoding': encoding, 'Content-Length': String(z.size) })
       createReadStream(z.path).pipe(res)
     }
     return true
@@ -500,7 +530,7 @@ const http = createServer((req, res) => {
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length }))
+    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -988,6 +1018,12 @@ interface Client {
   lastStateAt: number
   /** この tick に送る MOB スナップショット（符号化フェーズで入れる） */
   mobBuf: ArrayBuffer | null
+  /** 圧縮形式（交通版3・プレイヤー版2・渋滞差分）を受け取れるクライアントか（hello / view の印） */
+  compact: boolean
+  /** 前回送った MOB スナップショットの大きさ（配信間隔の適応用） */
+  mobBytes: number
+  /** 渋滞差分を取りこぼした（送信待ちで捨てた）ため次回は全区間が要る */
+  congestionFull: boolean
   /** アクセス統計のセッションキー（DBの access_sessions と対応） */
   accessKey: string
   /** アクセス統計に player 移行を記録済みか */
@@ -1128,6 +1164,15 @@ function updateServerEvent(): void {
 const metaVersion = new Map<number, number>()
 let metaVersionSeq = 0
 
+/** 規格版数が最低対応版数に届かない接続へ、更新案内を送って切断する（届いていれば false） */
+function rejectOutdatedProtocol(ws: WebSocket, protocol: unknown): boolean {
+  if (sanitizeProtocolVersion(protocol) >= MIN_SUPPORTED_PROTOCOL) return false
+  console.log(`規格が古い接続を拒否: 版数${sanitizeProtocolVersion(protocol)}（対応は版数${MIN_SUPPORTED_PROTOCOL}以降）`)
+  send(ws, { t: 'updateRequired', protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL })
+  ws.close(WS_CLOSE_UPDATE_REQUIRED, 'update required')
+  return true
+}
+
 /** ログイン検証済みの接続をプレイヤーとして参加させる（hello / plate 共通） */
 function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate' }>): void {
   const ws = c.ws
@@ -1138,6 +1183,8 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     c.chat = msg.chat === true
     c.event = msg.event === true
     c.playersTier = msg.playersTier === true
+    c.compact = msg.compact === true
+    c.congestionFull = true
     c.mobRadius = mobRadiusTier(msg.mobRadius)
     // イベント開催中の途中参加にも場所と残り時間を送る
     if (c.event && activeEvent) send(ws, eventMessageFor(c))
@@ -1146,8 +1193,8 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
       const snap = signalPriority.control.snapshot(ground.time)
       if (snap.length) send(ws, { t: 'signals', list: snap })
     }
-    // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る
-    if (c.congestion) sendRaw(ws, congestion.encode())
+    // つないだ直後から地図に出るよう、今の渋滞情報をすぐ送る（圧縮形式の相手には全区間）
+    if (c.congestion) sendRaw(ws, c.compact ? encodeCongestionDelta(congestion.segments(), null).buf : congestion.encode())
   }
   if (!c.accessPlayerRecorded) {
     c.accessPlayerRecorded = true
@@ -1171,9 +1218,9 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
 }
 
 wss.on('connection', (ws, req) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, playersTier: false, mobRadius: 1500, watchId: null, metaSent: new Map(), fullMetaSent: new Map(), nearCount: 0, nearBuf: null, pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, playersTier: false, mobRadius: 1500, watchId: null, metaSent: new Map(), fullMetaSent: new Map(), nearCount: 0, nearBuf: null, pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, compact: false, mobBytes: 0, congestionFull: true, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
   clients.set(ws, c)
-  send(ws, { t: 'welcome', id: c.id, vehicles: sim.targetCount + ground.targetCount + bicycle.targetCount })
+  send(ws, { t: 'welcome', id: c.id, vehicles: sim.targetCount + ground.targetCount + bicycle.targetCount, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL })
   sendRaw(ws, timeMessage())
   sendRaw(ws, windMessage())
   sendRaw(ws, weatherMessage())
@@ -1195,12 +1242,15 @@ wss.on('connection', (ws, req) => {
       return
     }
     if (msg.t === 'view') {
+      if (rejectOutdatedProtocol(ws, msg.protocol)) return
       // 観覧画面。プレイヤーとしては参加しない（既に走っている接続では無視）
       if (!c.player && !c.viewer) {
         c.viewer = true
         accessLog.update(c.accessKey, 'viewer')
         c.congestion = true
-        sendRaw(ws, congestion.encode())
+        c.compact = msg.compact === true
+        c.congestionFull = true
+        sendRaw(ws, c.compact ? encodeCongestionDelta(congestion.segments(), null).buf : congestion.encode())
         // 開催中なら観覧画面にもイベント地点（半径100m）を表示させる
         if (activeEvent) send(ws, eventMessageFor(c))
         console.log(`観覧開始: 接続${c.id}`)
@@ -1208,6 +1258,8 @@ wss.on('connection', (ws, req) => {
     } else if (msg.t === 'hello' || msg.t === 'plate') {
       if (msg.t === 'plate' && !c.userId) return // 未ログインの接続はプレイヤーになれない
       if (msg.t === 'hello') {
+        // 規格が合わない場合はログイン確認より先に更新を促す（通信はできている）
+        if (rejectOutdatedProtocol(ws, msg.protocol)) return
         // プレイにはログイン必須。トークンをアカウントAPIで検証してから参加させる
         const token = typeof msg.token === 'string' ? msg.token : ''
         void (async () => {
@@ -1221,7 +1273,7 @@ wss.on('connection', (ws, req) => {
           const user = me?.user as { userId?: unknown } | undefined
           if (!user || typeof user.userId !== 'string') {
             console.log(`未ログイン接続を拒否: 接続${c.id}`)
-            ws.close(4003, 'login required')
+            ws.close(WS_CLOSE_LOGIN_REQUIRED, 'login required')
             return
           }
           c.userId = user.userId
@@ -1361,6 +1413,9 @@ const focusSeen = new Set<number>()
 const mobSims = [sim, ground, bicycle]
 const encodeCache = new Map<number, ArrayBuffer>()
 const distributor = new PlayerDistributor()
+/** 渋滞差分の前回状態（圧縮形式の相手全員で共有。取りこぼした相手には全区間を送り直す） */
+let congestionPrev: Map<number, number> | null = null
+let congestionEncodeCount = 0
 stats.attach(http)
 setInterval(() => {
   const tickStart = performance.now()
@@ -1441,9 +1496,31 @@ setInterval(() => {
   // 集計は区間キーの剰余で20分割して毎tick少しずつ行う（密度セル約15万個を
   // 一括集計すると100ms級のスパイクになるため。各区間は2秒に1回集計される）
   let congestionBuf: ArrayBuffer | null = null
+  let congestionDeltaBuf: ArrayBuffer | null = null
+  let congestionFullBuf: ArrayBuffer | null = null
   // 渋滞集計は車だけ（自転車は遅いのが普通なので入れない）
   congestion.sample([sim, ground], 2, tickCount % 20, 20)
-  if (tickCount % 20 === 0) congestionBuf = congestion.encode()
+  if (tickCount % 20 === 0) {
+    // 圧縮形式の相手には変わった区間だけ（差分）を送る。全区間を送ると現実的な密度では
+    // 1000人で約656Mbpsになり回線を支配するため。30秒ごとに全区間を送って同期し直す
+    congestionEncodeCount++
+    const segs = congestion.segments()
+    const delta = encodeCongestionDelta(segs, congestionEncodeCount % 15 === 0 ? null : congestionPrev)
+    congestionDeltaBuf = delta.buf
+    congestionPrev = delta.state
+    // 取りこぼした相手・つないだばかりの相手向けの全区間（必要なときだけ作る）
+    for (const c of clients.values())
+      if (c.congestion && c.compact && c.congestionFull) {
+        congestionFullBuf = encodeCongestionDelta(segs, null).buf
+        break
+      }
+    // 従来形式の相手がいる場合だけ旧形式も作る
+    for (const c of clients.values())
+      if (c.congestion && !c.compact) {
+        congestionBuf = congestion.encode()
+        break
+      }
+  }
   bd.congestion = performance.now() - phaseStart
   phaseStart = performance.now()
 
@@ -1465,13 +1542,13 @@ setInterval(() => {
       continue
     }
     // 近傍が多すぎる相手は送信間隔を落とす（前回の人数で判定。補間で滑らかに見せる）
-    const interval = c.nearCount > 120 ? 5 : c.nearCount > 40 ? 2 : 1
+    const interval = nearIntervalTicks(c.nearCount)
     const nearDue = (tickCount + c.id) % interval === 0
     const farDue = (tickCount + c.id) % PLAYER_FAR_EVERY === 0
     if (!nearDue && !farDue) continue
     const metaDiff: ReturnType<typeof playerMeta>[] = []
     if (nearDue) {
-      const near = distributor.near(c.player.x, c.player.z, c.watchId)
+      const near = distributor.near(c.player.x, c.player.z, c.watchId, c.compact)
       c.nearBuf = near.buf
       c.nearCount = near.count
       // 近傍の相手の静的情報（ナンバー・装備込み）は変わった分だけ送る
@@ -1514,13 +1591,17 @@ setInterval(() => {
     // プレイヤーが多いとき（1000人では一覧だけで観覧者1人あたり約110KB/秒）は
     // 一覧を2秒ごとに落とす（観覧画面側で補間するので見た目は大きく変わらない）
     viewerMobBuf = encodeViewerMob(net, [sim, ground, bicycle])
-    if (playersArr.length <= 200 || tickCount % 20 === 0) {
+    // 観覧者が多いときはプレイヤー一覧の間隔をさらに落とす（1000人では1回約110KBあるため）
+    const viewerPlayersEvery = viewers > 20 ? 40 : playersArr.length > 200 ? 20 : 10
+    if (tickCount % viewerPlayersEvery === 0) {
       const viewPlayers: ViewerPlayer[] = playersArr.map((p) => ({ id: p.id, name: p.name, userId: p.userId, x: p.x, z: p.z, h: p.h, v: p.v, color: p.color }))
       viewerPlayersMsg = JSON.stringify({ t: 'viewPlayers', list: viewPlayers } satisfies ServerMessage)
     }
   }
-  const sendMob = tickCount % MOB_SEND_EVERY === 0
-  if (sendMob && players > 0) {
+  // MOB は相手ごとに位相をずらして送る（人数が多いときは2.5Hz、半径内に車が多い
+  // 相手はさらに間隔を落として1人あたり平均40KB/秒以内に収める。distribution.ts）
+  const mobDue = (c: Client) => (tickCount + c.id) % mobIntervalTicks(players, c.mobBytes) === 0
+  if (players > 0) {
     // 近いプレイヤー同士は同じスナップショットを使い回す（格子の中心で可視判定し、
     // 格子の対角の半分だけ半径を広げて、格子のどこにいても欠けないようにする）
     encodeCache.clear()
@@ -1528,17 +1609,18 @@ setInterval(() => {
     // 必要な格子を集めてから、全車を1回だけ走査して格子ごとのスナップショットを作る
     // （格子ごとに走査するとプレイヤーの人数ぶん全車走査になるため）
     const cellKeys: number[] = []
-    const centers: { x: number; z: number; radius: number; groundRadius: number }[] = []
+    const centers: { x: number; z: number; radius: number; groundRadius: number; compact: boolean }[] = []
     // 格子の番号と配信半径の段（画質の表示距離より遠くは送らない）を1つの数にする
     // （文字列キーを毎回作らない）
-    const cellKey = (cellX: number, cellZ: number, mobRadius: number) =>
-      ((cellX + 32768) * 65536 + (cellZ + 32768)) * 4 + (mobRadius === 500 ? 0 : mobRadius === 700 ? 1 : mobRadius === 1100 ? 2 : 3)
+    const cellKey = (cellX: number, cellZ: number, mobRadius: number, compact: boolean) =>
+      (((cellX + 32768) * 65536 + (cellZ + 32768)) * 4 + (mobRadius === 500 ? 0 : mobRadius === 700 ? 1 : mobRadius === 1100 ? 2 : 3)) * 2 +
+      (compact ? 1 : 0)
     for (const c of clients.values()) {
       c.mobBuf = null
-      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
+      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN || !mobDue(c)) continue
       const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
-      const key = cellKey(cellX, cellZ, c.mobRadius)
+      const key = cellKey(cellX, cellZ, c.mobRadius, c.compact)
       if (!encodeCache.has(key)) {
         encodeCache.set(key, null as unknown as ArrayBuffer)
         cellKeys.push(key)
@@ -1548,16 +1630,18 @@ setInterval(() => {
           z: (cellZ + 0.5) * ENCODE_CELL_M,
           radius: radius + margin,
           groundRadius: Math.min(800, radius) + margin,
+          compact: c.compact,
         })
       }
     }
     const bufs = encodeSimsNearMulti(net, mobSims, centers, RADIUS + margin, 800 + margin)
     for (let i = 0; i < cellKeys.length; i++) encodeCache.set(cellKeys[i], bufs[i])
     for (const c of clients.values()) {
-      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
+      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN || !mobDue(c)) continue
       const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
-      c.mobBuf = encodeCache.get(cellKey(cellX, cellZ, c.mobRadius)) ?? null
+      c.mobBuf = encodeCache.get(cellKey(cellX, cellZ, c.mobRadius, c.compact)) ?? null
+      if (c.mobBuf) c.mobBytes = c.mobBuf.byteLength
     }
   }
   bd.encode = performance.now() - phaseStart
@@ -1580,8 +1664,23 @@ setInterval(() => {
       sendRaw(c.ws, wemsg, true, wemsgBytes)
     }
   }
-  if (congestionBuf) {
-    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, congestionBuf, true)
+  if (congestionBuf || congestionDeltaBuf) {
+    for (const c of clients.values()) {
+      if (!c.congestion) continue
+      if (!c.compact) {
+        if (congestionBuf) sendRaw(c.ws, congestionBuf, true)
+        continue
+      }
+      const buf = c.congestionFull ? congestionFullBuf : congestionDeltaBuf
+      if (!buf) continue
+      // 送信待ちで捨てる場合は差分の前提が崩れるため、次回は全区間を送り直す
+      if (c.ws.bufferedAmount > SEND_BUFFER_MAX) {
+        c.congestionFull = true
+        continue
+      }
+      sendRaw(c.ws, buf, true)
+      c.congestionFull = false
+    }
   }
   for (const c of clients.values()) {
     if (c.ws.readyState !== c.ws.OPEN) continue
@@ -1591,15 +1690,18 @@ setInterval(() => {
       continue
     }
     if (!c.player) continue
-    if (sendMob && c.mobBuf) sendRaw(c.ws, c.mobBuf, true)
+    if (c.mobBuf) sendRaw(c.ws, c.mobBuf, true)
     if (c.playersTier) {
       const meta = metaMsgs.get(c)
       if (meta) sendRaw(c.ws, meta)
       if (c.nearBuf) sendRaw(c.ws, c.nearBuf, true)
       // 遠方一覧は接続ごとに位相をずらして2秒ごとに送る（符号化は1回だけ）
-      if ((tickCount + c.id) % PLAYER_FAR_EVERY === 0) sendRaw(c.ws, distributor.far(), true)
+      if ((tickCount + c.id) % PLAYER_FAR_EVERY === 0) sendRaw(c.ws, distributor.far(c.compact), true)
     } else if (legacyPlayersMsg) {
-      sendRaw(c.ws, legacyPlayersMsg, true, legacyPlayersBytes)
+      // 旧形式（全員フル情報）は人数が多いと1回約469KBになるため、間隔を落として
+      // 回線を守る（古いクライアントの表示は粗くなるが、接続は維持する）
+      const legacyEvery = players > 200 ? 20 : players > 50 ? 5 : 1
+      if ((tickCount + c.id) % legacyEvery === 0) sendRaw(c.ws, legacyPlayersMsg, true, legacyPlayersBytes)
     }
   }
   bd.send = performance.now() - phaseStart

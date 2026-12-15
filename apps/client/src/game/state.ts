@@ -136,7 +136,16 @@ export const hud = reactive({
   buildings: 0,
   /** そのうち LOD2 で表示している棟数 */
   lod2: 0,
-  mode: 'offline' as 'online' | 'offline' | 'connecting',
+  mode: 'offline' as
+    | 'online'
+    | 'offline'
+    | 'connecting'
+    | 'maintenance'
+    | 'update-required'
+    | 'login-required'
+    | 'kicked',
+  /** 接続状態の表示文（メンテナンス中・更新案内など。空なら出さない） */
+  connectionDetail: '',
   players: 0,
   camera: 'chase' as 'chase' | 'far' | 'hood',
   /** 表示の問題（建物が出ないときなど）。性能表示に出す */

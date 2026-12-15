@@ -21,6 +21,8 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { settings } from './state.ts'
 import { delivery, setCoins } from './delivery.ts'
 import { setViolationRecorder, violationStore } from './violations.ts'
+import { maintenanceText, updateRequiredText } from './connectionStatus.ts'
+import { platformKind } from '../platform.ts'
 
 const TOKEN_KEY = 'shutoko.accountToken.v1'
 const API_KEY = 'shutoko.accountApiUrl'
@@ -135,20 +137,32 @@ async function api(path: string, init: RequestInit = {}): Promise<Record<string,
       data = (await res.json().catch(() => null)) as Record<string, unknown> | null
     }
   } catch (e) {
-    // 届かない・タイムアウト等。無反応に見えないよう、理由を必ず言葉にする
-    if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-      throw new Error(`アカウントサーバーから応答がありません（${base}）。アカウント側が起動しているか確認してください`)
-    }
+    // 届かない・タイムアウト等は「メンテナンス中」、形式が合わない場合は更新案内に分ける。
+    // 無反応に見えないよう、理由を必ず言葉にする
     if (e instanceof SyntaxError) {
-      throw new Error(`アカウントサーバーが想定外の応答を返しました（${base}${path}）`)
+      throw new Error(`${updateRequiredText(platformKind())}（アカウントサーバーの応答の形式が合っていません: ${base}${path}）`)
     }
-    throw new Error(`アカウントサーバーに接続できません（${base}）。アカウント側が起動しているか確認してください`)
+    if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      throw new Error(maintenanceText(`アカウントサーバーから応答がありません: ${base}`))
+    }
+    throw new Error(maintenanceText(`アカウントサーバーに接続できません: ${base}`))
+  }
+  if (status === 426) {
+    // 426 Upgrade Required: 通信はできているが規格が合わない
+    throw new Error(updateRequiredText(platformKind()))
   }
   if (!data || typeof data !== 'object') {
-    throw new Error(`アカウントサーバーが想定外の応答を返しました（HTTP ${status}、${base}${path}）`)
+    // HTTPエラーで本文が読めない場合はメンテナンス中、成功応答なのに形式が違う場合は更新案内
+    if (status < 200 || status >= 300) {
+      throw new Error(maintenanceText(`アカウントサーバーがエラー（HTTP ${status}）を返しました`))
+    }
+    throw new Error(`${updateRequiredText(platformKind())}（アカウントサーバーの応答の形式が合っていません: HTTP ${status}、${base}${path}）`)
   }
   if (status < 200 || status >= 300 || data.ok !== true) {
-    throw new Error(typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${status})`)
+    const reason = typeof data.error === 'string' ? data.error : `アカウントサーバーエラー (${status})`
+    // 中継先へ届かない 502 / 応答なし 504 はメンテナンス中として出す
+    if (status === 502 || status === 504) throw new Error(maintenanceText(reason))
+    throw new Error(reason)
   }
   return data
 }

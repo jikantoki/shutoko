@@ -7,6 +7,39 @@ import type { WindState } from './wind.ts'
 import type { WeatherState } from './weather.ts'
 import type { SignalUpdate } from './signals.ts'
 
+/**
+ * 通信規格（プロトコル）の版数。2026-12-16 に導入。
+ *
+ * - クライアントは hello / view で自分の版数を申し出る。サーバーは welcome と
+ *   /health で自分の版数と「受け付けるクライアントの最低版数」を返す
+ * - 版数を申し出ない古いクライアント、版数を返さない古いサーバーは、
+ *   どちらも版数1相当として扱う（版数導入前の規格と版数1は互換のため）
+ * - 互換性のない変更を入れるときは PROTOCOL_VERSION と
+ *   MIN_SUPPORTED_PROTOCOL を上げ、古いクライアントにはサーバーが
+ *   updateRequired を送って切断する。クライアント側は「メンテナンス中」ではなく
+ *   更新を促す表示にする（通信自体はできているため）
+ * - 逆にサーバーへ届かない・応答がない場合は、クライアント側で
+ *   「メンテナンス中」と表示して自動で再接続を続ける
+ */
+export const PROTOCOL_VERSION = 1
+/** サーバーが受け付けるクライアント規格の最低版数。これ未満は更新を促して切断する */
+export const MIN_SUPPORTED_PROTOCOL = 1
+/** 規格が合わず更新が必要なときの WebSocket 切断コード（4000〜4999 はアプリ定義） */
+export const WS_CLOSE_UPDATE_REQUIRED = 4006
+/** ログイン必須で参加を拒否したときの切断コード */
+export const WS_CLOSE_LOGIN_REQUIRED = 4003
+/** 管理者に切断されたときの切断コード */
+export const WS_CLOSE_KICKED = 4001
+
+/**
+ * 申し出のあった規格版数を、判定に使える整数にそろえる。
+ * 版数のない古い相手（undefined 等）は版数1相当として扱う。
+ */
+export function sanitizeProtocolVersion(v: unknown): number {
+  const n = typeof v === 'number' ? Math.floor(v) : NaN
+  return Number.isFinite(n) && n >= 1 ? n : 1
+}
+
 /** プレイヤーの位置・向き */
 export interface PlayerState {
   x: number
@@ -299,14 +332,18 @@ export function sanitizeChatText(text: unknown): string {
  * （その場合は従来どおり全車の交通スナップショットとプレイヤー一覧が届くので、観覧画面側で読み替える）。
  */
 export type ClientMessage =
-  | { t: 'view' }
+  /** protocol はクライアントの通信規格の版数（古いクライアントは省略＝版数1相当）。compact は圧縮形式を受け取れる印 */
+  | { t: 'view'; protocol?: number; compact?: boolean }
   /**
    * hello の playersTier は近傍／遠方の2段配信を受け取れる印（同時接続1000人前提。
    * 省略した古いクライアントには従来どおり全員分を毎tick送る）。
    * mobRadius は画質の MOB 表示距離（m）。サーバーは段（500/700/1100/1500）に切り上げて、
    * 表示しない範囲の MOB を送らない。省略時は1500
+   * compact は圧縮形式（交通版3・プレイヤー近傍/遠方版2・渋滞差分）を受け取れる印。
+   * 省略した古いクライアントには従来形式で送る（自宅サーバーの回線を守るため、
+   * 同時接続1000人でサーバー送信800Mbps程度に収める前提の形式）
    */
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean; playersTier?: boolean; mobRadius?: number; token?: string }
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean; playersTier?: boolean; mobRadius?: number; compact?: boolean; token?: string; protocol?: number }
   /** 追従・視点の対象（距離によらず近傍扱いで毎tick受け取る。解除は id: null。古いサーバーは無視する） */
   | { t: 'watch'; id: number | null }
   /** 地図ジャンプをした（抜き打ちイベント開催中は対象外になる。古いサーバーは無視する） */
@@ -394,9 +431,57 @@ export const MSG_PLAYERS_NEAR = 3
 /** 遠方プレイヤー位置バイナリの種別 */
 export const MSG_PLAYERS_FAR = 4
 
-/** 近傍バイナリ（1人32バイト）を RemotePlayer の動的部分へ戻す。静的情報は meta から補う */
+/**
+ * 近傍バイナリを RemotePlayer の動的部分へ戻す。静的情報は meta から補う。
+ * 版1は1人32バイト、版2（圧縮形式・hello で compact を申し出たクライアントだけ）は
+ * 1人16バイト（番号24bit・フラグ類8bit・x/zはcm単位24bit（±83km）・
+ * yはdm単位16bit・向き16bit・速度cm/s単位16bit）。
+ * クラクションの音の高さは版2では送らない（既定の2音で鳴る）
+ */
 export function decodePlayersNear(buf: ArrayBuffer, meta: Map<number, PlayerMeta>): { list: RemotePlayer[]; total: number } {
   const u8 = new Uint8Array(buf)
+  if (u8[1] === 2) {
+    const dv = new DataView(buf)
+    const u32 = new Uint32Array(buf)
+    const n = Math.min(dv.getUint16(2, true), Math.floor((buf.byteLength - 12) / 16))
+    const list: RemotePlayer[] = []
+    const sext24 = (v: number) => (v & 0x800000 ? v - 0x1000000 : v)
+    let w = 12 >> 2
+    for (let k = 0; k < n; k++) {
+      const w0 = u32[w]
+      const w1 = u32[w + 1]
+      const w2 = u32[w + 2]
+      const w3 = u32[w + 3]
+      const id = w0 & 0xffffff
+      const m = meta.get(id)
+      const flags = w0 >>> 24
+      const p: RemotePlayer = {
+        id,
+        x: sext24(w1 & 0xffffff) / 100,
+        z: sext24((w1 >>> 24) | ((w2 & 0xffff) << 8)) / 100,
+        y: ((w2 >> 16) << 16 >> 16) / 10,
+        h: ((w3 & 0xffff) / 65535) * Math.PI * 2,
+        v: ((w3 >> 16) << 16 >> 16) / 100,
+        name: m?.name ?? '…',
+        model: m?.model ?? 'sedan',
+        color: m?.color ?? '#cccccc',
+        plate: m?.plate ?? ({ region: '品川', classNo: '300', kana: 'あ', number: '00-00', kind: 'private' } as Plate),
+      }
+      if (m?.userId !== undefined) p.userId = m.userId
+      if (m?.opts !== undefined) p.opts = m.opts
+      if (flags & 1) p.lights = true
+      if (flags & 2) p.brake = true
+      if (flags & 4) p.horn = true
+      if (flags & 8) p.flash = true
+      if (flags & 16) p.hazard = true
+      const indicator = ((flags >> 5) & 3) - 1
+      if (indicator !== 0) p.indicator = indicator as -1 | 1
+      if (flags & 0x80) p.hornType = 'flat'
+      list.push(p)
+      w += 4
+    }
+    return { list, total: dv.getUint16(4, true) }
+  }
   const i8 = new Int8Array(buf)
   const u16 = new Uint16Array(buf)
   const u32 = new Uint32Array(buf)
@@ -438,9 +523,34 @@ export function decodePlayersNear(buf: ArrayBuffer, meta: Map<number, PlayerMeta
   return { list, total: u16[2] }
 }
 
-/** 遠方バイナリ（1人16バイト）を戻す */
+/**
+ * 遠方バイナリを戻す。版1は1人16バイト、版2（圧縮形式）は1人11バイト
+ * （番号24bit・x/zはcm単位24bit・向き8bit・速度0.5m/s単位8bit）
+ */
 export function decodePlayersFar(buf: ArrayBuffer): { list: FarPlayer[]; total: number } {
   const u8 = new Uint8Array(buf)
+  if (u8[1] === 2) {
+    const dv = new DataView(buf)
+    const i8 = new Int8Array(buf)
+    const n = Math.min(dv.getUint16(2, true), Math.floor((buf.byteLength - 12) / 11))
+    const list: FarPlayer[] = []
+    const i24 = (o: number) => {
+      const v = u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16)
+      return v & 0x800000 ? v - 0x1000000 : v
+    }
+    let o = 12
+    for (let k = 0; k < n; k++) {
+      list.push({
+        id: u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16),
+        x: i24(o + 3) / 100,
+        z: i24(o + 6) / 100,
+        h: (u8[o + 9] / 255) * Math.PI * 2,
+        v: i8[o + 10] / 2,
+      })
+      o += 11
+    }
+    return { list, total: dv.getUint16(4, true) }
+  }
   const u16 = new Uint16Array(buf)
   const u32 = new Uint32Array(buf)
   const f32 = new Float32Array(buf)
@@ -463,7 +573,14 @@ export function decodePlayersFar(buf: ArrayBuffer): { list: FarPlayer[]; total: 
 
 /** サーバー → クライアント（JSON） */
 export type ServerMessage =
-  | { t: 'welcome'; id: number; vehicles: number }
+  /** protocol / minProtocol はサーバーの通信規格の版数と受け付ける最低版数（古いサーバーは省略＝版数1相当） */
+  | { t: 'welcome'; id: number; vehicles: number; protocol?: number; minProtocol?: number }
+  /**
+   * 通信規格が合わず、このクライアントでは参加できない（更新が必要）。
+   * サーバーはこの直後に WS_CLOSE_UPDATE_REQUIRED で切断する。
+   * 古いクライアントは知らないメッセージとして無視するが、切断自体は受ける
+   */
+  | { t: 'updateRequired'; protocol: number; minProtocol: number }
   /**
    * 近傍のプレイヤー（フル情報・毎tick）。playersTier を申し出たクライアントには
    * 半径2500m以内＋追従・視点の対象だけが入る。total は接続中の全プレイヤー数

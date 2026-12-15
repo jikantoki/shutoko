@@ -16,6 +16,7 @@ import { checkAdminAccess } from '../game/adminSession.ts'
 import { formatPlateText } from '@shutoko/shared'
 import { settings } from '../game/state.ts'
 import { isSmartphone, isTouchDevice, platformKind } from '../platform.ts'
+import { classifyHealth, maintenanceText, updateRequiredText, type HealthCheck } from '../game/connectionStatus.ts'
 
 const kind = platformKind()
 const isBrowser = kind === 'browser'
@@ -39,7 +40,8 @@ const QUALITY_LABEL: Record<string, string> = {
 }
 
 const router = useRouter()
-const server = ref<{ players: number; vehicles: number; time?: string } | null>(null)
+/** サーバー状態の切り分け結果（稼働中／メンテナンス中／更新が必要。判定できなければ null） */
+const server = ref<HealthCheck | null>(null)
 const accountChecked = ref(false)
 /** 管理画面（/admin・/analysis）に入れるアカウントか。入れる場合だけ導線を出す */
 const canAdmin = ref(false)
@@ -49,6 +51,10 @@ const plateText = computed(() => formatPlateText(settings.plate, settings.carMod
 /** プレイ開始。未ログインならルーター側でログイン画面へ回る（戻り先は /play） */
 function start() {
   void router.push('/play')
+}
+
+function reloadPage() {
+  location.reload()
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -73,13 +79,24 @@ onMounted(async () => {
       canAdmin.value = ok
     })
   }
-  if (!isBrowser) return
-  // このページを配信しているサーバーの様子（開発サーバーでは出ない）
+  // サーバーの様子を切り分けて出す。通信できない場合はメンテナンス中、
+  // 通信できても規格が合わない場合は更新案内にする（connectionStatus.ts）。
+  // ブラウザ版はこのページを配信しているサーバー、アプリ版は設定の接続先を見る。
+  // アプリ版で接続先が空（オフライン・1人用）のときは出さない
+  const healthUrl = isBrowser
+    ? '/health'
+    : settings.serverUrl.trim()
+      ? `${settings.serverUrl.trim().replace(/^ws(s?):\/\//, 'http$1://').replace(/\/+$/, '')}/health`
+      : ''
+  if (!healthUrl) return
   try {
-    const res = await fetch('/health')
-    if (res.ok) server.value = await res.json()
+    const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) })
+    const data = (await res.json().catch(() => null)) as unknown
+    const checked = classifyHealth(res.status, data)
+    // 判定できない場合（開発サーバー等）は何も出さない
+    server.value = checked.state === 'unknown' ? null : checked
   } catch {
-    server.value = null
+    server.value = { state: 'maintenance', reason: 'サーバーに接続できません' }
   }
 })
 
@@ -155,10 +172,17 @@ const HINTS: Record<typeof kind, string[]> = {
           <ul class="hints">
             <li v-for="h in HINTS[kind]" :key="h">{{ h }}</li>
           </ul>
-          <p v-if="isBrowser && server" class="status">
+          <p v-if="server?.state === 'online'" class="status">
             <span class="dot" />サーバー稼働中 ・ {{ server.players }} 人が走行中 ・ MOB
             {{ server.vehicles.toLocaleString() }} 台
             <template v-if="server.time"> ・ ゲーム内 {{ server.time }}</template>
+          </p>
+          <p v-else-if="server?.state === 'maintenance'" class="status warn" role="status">
+            {{ maintenanceText(server.reason) }}
+          </p>
+          <p v-else-if="server?.state === 'update-required'" class="status warn" role="status">
+            {{ updateRequiredText(kind, server.serverProtocol, server.minProtocol) }}
+            <button v-if="isBrowser" type="button" class="btn status-reload" @click="reloadPage">再読み込みして更新</button>
           </p>
         </div>
 
@@ -443,6 +467,14 @@ h1 {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.status.warn {
+  color: #ffd9a8;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.status-reload {
+  margin-left: 8px;
 }
 .dot {
   width: 8px;

@@ -45,6 +45,9 @@ export const FOCUS_CELL_M = 125
 const HEADER = 12
 const NEAR_RECORD = 32
 const FAR_RECORD = 16
+/** 圧縮形式（版2）の1人分。hello で compact を申し出たクライアントだけ */
+const NEAR_RECORD_V2 = 16
+const FAR_RECORD_V2 = 11
 
 /** 静的情報（playersMeta で差分送信する分） */
 export function playerMeta(p: RemotePlayer, full = true): PlayerMeta {
@@ -89,6 +92,66 @@ function encodeNear(list: RemotePlayer[], total: number): ArrayBuffer {
   return buf
 }
 
+/** 近傍の圧縮形式（版2・1人16バイト）。形式は protocol.ts の decodePlayersNear 参照 */
+function encodeNearCompact(list: RemotePlayer[], total: number): ArrayBuffer {
+  const buf = new ArrayBuffer(HEADER + list.length * NEAR_RECORD_V2)
+  const u8 = new Uint8Array(buf)
+  const dv = new DataView(buf)
+  const u32 = new Uint32Array(buf)
+  u8[0] = MSG_PLAYERS_NEAR
+  u8[1] = 2
+  dv.setUint16(2, Math.min(65535, list.length), true)
+  dv.setUint16(4, Math.min(65535, total), true)
+  const clamp24 = (v: number) => Math.max(-0x800000, Math.min(0x7fffff, Math.round(v))) & 0xffffff
+  let w = HEADER >> 2
+  for (const p of list) {
+    const flags =
+      (p.lights ? 1 : 0) | (p.brake ? 2 : 0) | (p.horn ? 4 : 0) | (p.flash ? 8 : 0) | (p.hazard ? 16 : 0) |
+      (((p.indicator ?? 0) + 1) << 5) | (p.hornType === 'flat' ? 0x80 : 0)
+    const x = clamp24(p.x * 100)
+    const z = clamp24(p.z * 100)
+    const y = Math.max(-32768, Math.min(32767, Math.round(p.y * 10))) & 0xffff
+    const turns = ((p.h / (Math.PI * 2)) % 1 + 1) % 1
+    const h = Math.round(turns * 65535)
+    const v = Math.max(-32768, Math.min(32767, Math.round(p.v * 100))) & 0xffff
+    u32[w] = (p.id & 0xffffff) | (flags << 24)
+    u32[w + 1] = x | ((z & 0xff) << 24)
+    u32[w + 2] = (z >> 8) | (y << 16)
+    u32[w + 3] = h | (v << 16)
+    w += 4
+  }
+  return buf
+}
+
+/** 遠方の圧縮形式（版2・1人11バイト）。形式は protocol.ts の decodePlayersFar 参照 */
+function encodeFarCompact(players: RemotePlayer[]): ArrayBuffer {
+  const buf = new ArrayBuffer(HEADER + players.length * FAR_RECORD_V2)
+  const u8 = new Uint8Array(buf)
+  const i8 = new Int8Array(buf)
+  const dv = new DataView(buf)
+  u8[0] = MSG_PLAYERS_FAR
+  u8[1] = 2
+  dv.setUint16(2, Math.min(65535, players.length), true)
+  dv.setUint16(4, Math.min(65535, players.length), true)
+  const put24 = (o: number, v: number) => {
+    const n = Math.max(-0x800000, Math.min(0x7fffff, Math.round(v))) & 0xffffff
+    u8[o] = n
+    u8[o + 1] = n >> 8
+    u8[o + 2] = n >> 16
+  }
+  let o = HEADER
+  for (const p of players) {
+    put24(o, p.id)
+    put24(o + 3, p.x * 100)
+    put24(o + 6, p.z * 100)
+    const turns = ((p.h / (Math.PI * 2)) % 1 + 1) % 1
+    u8[o + 9] = Math.round(turns * 255)
+    i8[o + 10] = Math.max(-127, Math.min(127, Math.round(p.v * 2)))
+    o += FAR_RECORD_V2
+  }
+  return buf
+}
+
 function encodeFar(players: RemotePlayer[]): ArrayBuffer {
   const buf = new ArrayBuffer(HEADER + players.length * FAR_RECORD)
   const u8 = new Uint8Array(buf)
@@ -129,9 +192,11 @@ export interface NearResult {
 export class PlayerDistributor {
   private buckets = new Map<number, RemotePlayer[]>()
   private cache = new Map<number, NearResult>()
+  private cacheCompact = new Map<number, NearResult>()
   private byId = new Map<number, RemotePlayer>()
   private total = 0
   private farCache: ArrayBuffer | null = null
+  private farCacheCompact: ArrayBuffer | null = null
   private players: RemotePlayer[] = []
 
   begin(players: RemotePlayer[]): void {
@@ -139,8 +204,10 @@ export class PlayerDistributor {
     this.total = players.length
     this.buckets.clear()
     this.cache.clear()
+    this.cacheCompact.clear()
     this.byId.clear()
     this.farCache = null
+    this.farCacheCompact = null
     for (const p of players) {
       this.byId.set(p.id, p)
       const key = cellKey(Math.floor(p.x / 1000), Math.floor(p.z / 1000))
@@ -177,16 +244,18 @@ export class PlayerDistributor {
     return list
   }
 
-  /** 受信者（x, z）向けの近傍バイナリ。watchId の相手は距離によらず含める */
-  near(x: number, z: number, watchId: number | null): NearResult {
+  /** 受信者（x, z）向けの近傍バイナリ。watchId の相手は距離によらず含める。compact は圧縮形式（版2） */
+  near(x: number, z: number, watchId: number | null, compact = false): NearResult {
     const cellX = Math.floor(x / PLAYER_CELL_M)
     const cellZ = Math.floor(z / PLAYER_CELL_M)
     const key = cellKey(cellX, cellZ)
-    let result = this.cache.get(key)
+    const cache = compact ? this.cacheCompact : this.cache
+    const encode = compact ? encodeNearCompact : encodeNear
+    let result = cache.get(key)
     if (!result) {
       const list = this.nearList((cellX + 0.5) * PLAYER_CELL_M, (cellZ + 0.5) * PLAYER_CELL_M)
-      result = { buf: encodeNear(list, this.total), ids: list.map((p) => p.id), count: list.length }
-      this.cache.set(key, result)
+      result = { buf: encode(list, this.total), ids: list.map((p) => p.id), count: list.length }
+      cache.set(key, result)
     }
     if (watchId === null || result.ids.includes(watchId)) return result
     const target = this.byId.get(watchId)
@@ -196,7 +265,7 @@ export class PlayerDistributor {
     const cz = (cellZ + 0.5) * PLAYER_CELL_M
     const list = this.nearList(cx, cz)
     list.push(target)
-    return { buf: encodeNear(list, this.total), ids: [...result.ids, watchId], count: list.length }
+    return { buf: encode(list, this.total), ids: [...result.ids, watchId], count: list.length }
   }
 
   /** id からプレイヤーを引く（静的情報の差分送信用） */
@@ -204,8 +273,12 @@ export class PlayerDistributor {
     return this.byId.get(id)
   }
 
-  /** 遠方一覧バイナリ（全員分）。同じ tick 内では使い回す */
-  far(): ArrayBuffer {
+  /** 遠方一覧バイナリ（全員分）。同じ tick 内では使い回す。compact は圧縮形式（版2） */
+  far(compact = false): ArrayBuffer {
+    if (compact) {
+      if (this.farCacheCompact === null) this.farCacheCompact = encodeFarCompact(this.players)
+      return this.farCacheCompact
+    }
     if (this.farCache === null) this.farCache = encodeFar(this.players)
     return this.farCache
   }
@@ -242,6 +315,28 @@ export function dedupeFocus(
   }
   out.length = n
   return n
+}
+
+/**
+ * 通信量の上限（自宅サーバーの共用1Gbps回線を守るため）。
+ * 同時接続1000人でサーバー送信800Mbps程度（1人あたり100KB/秒）に収める設計で、
+ * MOB スナップショットは1人あたり平均 MOB_BYTES_PER_SEC_MAX を上限に配信間隔を落とす。
+ * 通常（半径内に数百台）では上限に触れず、イベント集中＋大渋滞で半径内に
+ * 数千台いる相手だけ間隔が伸びる（補間・先読みで滑らかさは保つ）
+ */
+export const MOB_BYTES_PER_SEC_MAX = 40_000
+/** MOB 配信間隔（tick。10tick=1秒）。人数が多いときは位相をずらして2.5Hzまで落とし、
+ *  前回のスナップショットが大きい相手はさらに落として平均送信量を上限に収める */
+export function mobIntervalTicks(players: number, lastBytes: number): number {
+  const base = players > 200 ? 4 : 2
+  if (lastBytes <= 0) return base
+  // 上限に収まる間隔（tick）。0.625Hz（16tick）よりは落とさない
+  const need = Math.ceil((lastBytes * 10) / MOB_BYTES_PER_SEC_MAX)
+  return Math.min(16, Math.max(base, need))
+}
+/** 近傍プレイヤーの配信間隔（tick）。近傍が多い相手ほど落とす（補間で滑らかに見せる） */
+export function nearIntervalTicks(nearCount: number): number {
+  return nearCount > 120 ? 5 : nearCount > 40 ? 2 : 1
 }
 
 /** MOB 配信半径の段（画質プリセットの mobRadius に対応）。申告値を切り上げる */

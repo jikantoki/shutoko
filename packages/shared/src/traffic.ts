@@ -1726,40 +1726,11 @@ export class TrafficSim {
 }
 
 /** 首都高と一般道など、複数のシミュレーションの車を1つのバイナリにまとめる */
-export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffer {
-  let n = 0
-  for (const sim of sims) for (const v of sim.vehicles) if (v.active && (!visible || visible[v.edge])) n++
-  n = Math.min(n, 65535)
-  const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
-  const u8 = new Uint8Array(buf)
-  const u16 = new Uint16Array(buf)
-  const u32 = new Uint32Array(buf)
-  const f32 = new Float32Array(buf)
-  u8[0] = MSG_TRAFFIC
-  u8[1] = SNAPSHOT_VERSION
-  u16[1] = n
-  u32[1] = sims[0]?.tick ?? 0
-  f32[2] = sims[0]?.time ?? 0
-  let o = SNAPSHOT_HEADER
-  let k = 0
-  for (const sim of sims) {
-    for (const v of sim.vehicles) {
-      if (!v.active || (visible && !visible[v.edge]) || k >= n) continue
-      const w = o >> 2
-      u32[w] = v.id
-      u32[w + 1] = v.edge
-      u32[w + 2] = v.next < 0 ? 0xffffffff : v.next
-      f32[w + 3] = v.s
-      u16[(o >> 1) + 8] = Math.min(65535, Math.round(v.v * 100))
-      u8[o + 18] = Math.min(255, Math.round(v.lanePos * 32))
-      // 種類は下位5bit（自転車は21・22番）、ウィンカー・ハザードは bit5-6、ブレーキは bit7（通信量は増えない）。
-      // 自転車の車線は常に0で、左端の横位置は描画側が車種から決める（配信形式は従来どおり）
-      u8[o + 19] = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
-      o += SNAPSHOT_RECORD
-      k++
-    }
-  }
-  return buf
+export function encodeSims(sims: TrafficSim[], visible?: Uint8Array, compact = false, net?: RoadNetwork): ArrayBuffer {
+  const list: Vehicle[] = []
+  for (const sim of sims)
+    for (const v of sim.vehicles) if (v.active && (!visible || visible[v.edge]) && list.length < 65535) list.push(v)
+  return writeSnapshot(sims, list, list.length, compact, net)
 }
 
 /**
@@ -1769,7 +1740,42 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
  */
 const nearScratch: { lists: Vehicle[][]; ns: number[] } = { lists: [], ns: [] }
 
-function writeSnapshot(sims: TrafficSim[], list: Vehicle[], n: number): ArrayBuffer {
+function writeSnapshot(sims: TrafficSim[], list: Vehicle[], n: number, compact = false, net?: RoadNetwork): ArrayBuffer {
+  if (compact && net && net.allEdges.length < 0x400000) {
+    // 版3（圧縮形式・1台12バイト）: hello で compact を申し出たクライアントだけ。
+    // ビット詰め（番号24bit・エッジ22bit（約419万本まで）・次のエッジは接続先一覧の
+    // 何番目か4bit（15=なし。復元には道路網が要る）・位置はdm単位20bit（約104kmまで）・
+    // 速度0.25m/s単位8bit（最大63.75m/s＝時速229km）・車線8bit・種類/フラグ8bit）。
+    // 量子化の誤差は位置10cm・速度0.25m/sで、補間描画では見分けがつかない。
+    // エッジが22bitを超える範囲（一都三県の上限見積もり付近）では従来形式に落とす
+    const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD_V3)
+    const u8 = new Uint8Array(buf)
+    const dv = new DataView(buf)
+    const u32 = new Uint32Array(buf)
+    u8[0] = MSG_TRAFFIC
+    u8[1] = 3
+    dv.setUint16(2, n, true)
+    dv.setUint32(4, sims[0]?.tick ?? 0, true)
+    dv.setFloat32(8, sims[0]?.time ?? 0, true)
+    let w = SNAPSHOT_HEADER >> 2
+    for (let k = 0; k < n; k++) {
+      const v = list[k]
+      let nextIdx = 15
+      if (v.next >= 0) {
+        const idx = net.allEdges[v.edge]?.next.indexOf(v.next) ?? -1
+        if (idx >= 0 && idx < 15) nextIdx = idx
+      }
+      const s = Math.min(0xfffff, Math.max(0, Math.round(v.s * 10)))
+      const speed = Math.min(255, Math.max(0, Math.round(v.v * 4)))
+      const lane = Math.min(255, Math.round(v.lanePos * 32))
+      const type = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
+      u32[w] = (v.id & 0xffffff) | ((v.edge & 0xff) << 24)
+      u32[w + 1] = (v.edge >> 8) | (nextIdx << 14) | ((s & 0x3fff) << 18)
+      u32[w + 2] = (s >> 14) | (speed << 6) | (lane << 14) | (type << 22)
+      w += 3
+    }
+    return buf
+  }
   const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
   const u8 = new Uint8Array(buf)
   const u16 = new Uint16Array(buf)
@@ -1818,7 +1824,7 @@ export function encodeSimsNear(
 export function encodeSimsNearMulti(
   net: RoadNetwork,
   sims: TrafficSim[],
-  centers: { x: number; z: number; radius?: number; groundRadius?: number }[],
+  centers: { x: number; z: number; radius?: number; groundRadius?: number; compact?: boolean }[],
   radius: number,
   groundRadius = 800,
 ): ArrayBuffer[] {
@@ -1837,26 +1843,59 @@ export function encodeSimsNearMulti(
     radii[c] = centers[c].radius ?? radius
     groundRadii[c] = centers[c].groundRadius ?? groundRadius
   }
-  for (const sim of sims) {
-    for (const v of sim.vehicles) {
-      if (!v.active) continue
-      const i = v.edge
-      const mw = motorway[i]
-      const ex = cx[i]
-      const ez = cz[i]
-      for (let c = 0; c < centers.length; c++) {
-        const r = (mw ? radii[c] : groundRadii[c]) + er[i]
-        const dx = ex - centers[c].x
-        if (dx > r || dx < -r) continue
-        const dz = ez - centers[c].z
-        if (dx * dx + dz * dz >= r * r) continue
-        if (ns[c] < 65535) lists[c][ns[c]++] = v
+  const accept = (v: Vehicle, c: number): void => {
+    const i = v.edge
+    const r = (motorway[i] ? radii[c] : groundRadii[c]) + er[i]
+    const dx = cx[i] - centers[c].x
+    if (dx > r || dx < -r) return
+    const dz = cz[i] - centers[c].z
+    if (dx * dx + dz * dz >= r * r) return
+    if (ns[c] < 65535) lists[c][ns[c]++] = v
+  }
+  if (centers.length <= 8) {
+    for (const sim of sims)
+      for (const v of sim.vehicles) {
+        if (!v.active) continue
+        for (let c = 0; c < centers.length; c++) accept(v, c)
       }
+  } else {
+    // 中心が多い（同時接続1000人）ときは車×中心の総当たり（実体4.4万台×1000中心で
+    // 4400万回の判定）が符号化の支配要因になる。車をエッジ中心の500m格子へ振り分け、
+    // 中心ごとに半径内の格子だけを見る（判定回数は出力台数に比例する）。
+    // 外接円の半径が大きい長いエッジの車は格子引きの範囲を広げてしまうため、
+    // 別枠で全中心に対して判定する（本数は少ない）
+    const CELL = 500
+    const buckets = new Map<number, Vehicle[]>()
+    const big: Vehicle[] = []
+    for (const sim of sims)
+      for (const v of sim.vehicles) {
+        if (!v.active) continue
+        if (er[v.edge] > CELL) {
+          big.push(v)
+          continue
+        }
+        const key = (Math.floor(cx[v.edge] / CELL) + 32768) * 65536 + (Math.floor(cz[v.edge] / CELL) + 32768)
+        const b = buckets.get(key)
+        if (b) b.push(v)
+        else buckets.set(key, [v])
+      }
+    for (let c = 0; c < centers.length; c++) {
+      const reach = Math.max(radii[c], groundRadii[c]) + CELL
+      const bx0 = Math.floor((centers[c].x - reach) / CELL)
+      const bx1 = Math.floor((centers[c].x + reach) / CELL)
+      const bz0 = Math.floor((centers[c].z - reach) / CELL)
+      const bz1 = Math.floor((centers[c].z + reach) / CELL)
+      for (let bx = bx0; bx <= bx1; bx++)
+        for (let bz = bz0; bz <= bz1; bz++) {
+          const b = buckets.get((bx + 32768) * 65536 + (bz + 32768))
+          if (b) for (const v of b) accept(v, c)
+        }
+      for (const v of big) accept(v, c)
     }
   }
   const out: ArrayBuffer[] = []
   for (let c = 0; c < centers.length; c++) {
-    out.push(writeSnapshot(sims, lists[c], ns[c]))
+    out.push(writeSnapshot(sims, lists[c], ns[c], centers[c].compact === true, net))
     // 参照を残さない（止まった車を GC から守らないため）
     for (let k = 0; k < ns[c]; k++) lists[c][k] = undefined as unknown as Vehicle
   }
@@ -1875,6 +1914,8 @@ const SNAPSHOT_HEADER = 12
 const SNAPSHOT_VERSION = 2
 const SNAPSHOT_RECORD = 20
 const SNAPSHOT_RECORD_V1 = 16
+/** 版3（圧縮形式）: 1台12バイト。hello で compact を申し出たクライアントだけに送る */
+const SNAPSHOT_RECORD_V3 = 12
 
 export interface TrafficSnapshot {
   tick: number
@@ -1892,7 +1933,8 @@ export interface TrafficSnapshot {
   indicator: Uint8Array
 }
 
-export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
+/** net は版3の「次のエッジ（接続先一覧の何番目か）」の復元に使う。渡さなければ next は -1 になる */
+export function decodeTraffic(buf: ArrayBuffer, net?: RoadNetwork): TrafficSnapshot {
   const dv = new DataView(buf)
   const n = dv.getUint16(2, true)
   const snap: TrafficSnapshot = {
@@ -1910,7 +1952,31 @@ export function decodeTraffic(buf: ArrayBuffer): TrafficSnapshot {
     indicator: new Uint8Array(n),
   }
   let o = SNAPSHOT_HEADER
-  const v1 = dv.getUint8(1) === 1
+  const version = dv.getUint8(1)
+  const v1 = version === 1
+  if (version === 3) {
+    const u32 = new Uint32Array(buf)
+    let w = SNAPSHOT_HEADER >> 2
+    for (let i = 0; i < n; i++) {
+      const w0 = u32[w]
+      const w1 = u32[w + 1]
+      const w2 = u32[w + 2]
+      snap.id[i] = w0 & 0xffffff
+      const edge = (w0 >>> 24) | ((w1 & 0x3fff) << 8)
+      snap.edge[i] = edge
+      const nextIdx = (w1 >> 14) & 0x0f
+      snap.next[i] = nextIdx < 15 && net ? (net.allEdges[edge]?.next[nextIdx] ?? -1) : -1
+      snap.s[i] = (((w1 >>> 18) | ((w2 & 0x3f) << 14)) >>> 0) / 10
+      snap.v[i] = ((w2 >> 6) & 0xff) / 4
+      snap.lanePos[i] = ((w2 >> 14) & 0xff) / 32
+      const t = (w2 >>> 22) & 0xff
+      snap.type[i] = t & 0x1f
+      snap.indicator[i] = (t >> 5) & 3
+      snap.braking[i] = t >> 7
+      w += 3
+    }
+    return snap
+  }
   for (let i = 0; i < n; i++) {
     snap.id[i] = dv.getUint32(o, true)
     let p: number

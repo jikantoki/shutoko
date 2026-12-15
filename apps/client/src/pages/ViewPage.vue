@@ -13,12 +13,13 @@ import { RouterLink } from 'vue-router'
 import {
   RoadNetwork,
   createSample,
-  decodeCongestion,
+  CongestionDecoder,
   decodeNetwork,
   decodeTraffic,
   decodeViewerMob,
   MSG_CONGESTION,
   MSG_VIEWER_MOB,
+  PROTOCOL_VERSION,
   type CongestionSegment,
   type ServerEvent,
   type ServerMessage,
@@ -30,6 +31,8 @@ import { fetchNetworkWithProgress } from '../game/loadingProgress.ts'
 import { WorldMap, type MapView } from '../game/ui/WorldMap.ts'
 import type { OtherPlayer } from '../game/vehicles/RemotePlayers.ts'
 import ServerStats from '../components/ServerStats.vue'
+import { classifyClose, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
+import { platformKind } from '../platform.ts'
 
 const DATA = `${import.meta.env.BASE_URL}data`
 
@@ -47,6 +50,7 @@ const view: MapView = { cx: 0, cz: 0, scale: 0.05 }
 let fitted = false
 
 let congestion: CongestionSegment[] = []
+const congestionDecoder = new CongestionDecoder()
 /** 開催中の抜き打ちイベント（半径100mをピンクで強調表示） */
 const eventInfo = ref<ServerEvent | null>(null)
 /** MOB の前回・今回のスナップショット（スロット順は固定なので、そのまま補間できる） */
@@ -68,6 +72,9 @@ const shownPlayers = new Map<number, ShownPlayer>()
 let ws: WebSocket | null = null
 let closed = false
 let retry = 0
+/** 規格不一致で止めたか（再接続しても直らない） */
+let stopped = false
+let wasConnected = false
 let raf = 0
 let lastDraw = 0
 
@@ -265,14 +272,15 @@ function connect() {
   ws = sock
   sock.onopen = () => {
     retry = 0
-    sock.send(JSON.stringify({ t: 'view' }))
+    sock.send(JSON.stringify({ t: 'view', protocol: PROTOCOL_VERSION, compact: true }))
+    wasConnected = true
     status.value = '接続中（観覧のみ・プレイには参加していません）'
   }
   sock.onmessage = (ev) => {
     if (ev.data instanceof ArrayBuffer) {
       const kind = new Uint8Array(ev.data)[0]
       if (kind === MSG_VIEWER_MOB) setMob(decodeViewerMob(ev.data))
-      else if (kind === MSG_CONGESTION) congestion = decodeCongestion(ev.data)
+      else if (kind === MSG_CONGESTION) congestion = congestionDecoder.apply(ev.data)
       else {
         const snap = mobFromTraffic(ev.data)
         if (snap) setMob(snap)
@@ -280,7 +288,13 @@ function connect() {
       return
     }
     const msg = JSON.parse(ev.data as string) as ServerMessage
-    if (msg.t === 'event') eventInfo.value = msg.event
+    if (msg.t === 'updateRequired') {
+      // 通信はできているが規格が合わない。メンテナンス中ではなく更新を促して止める
+      stopped = true
+      status.value = updateRequiredText(platformKind(), msg.protocol, msg.minProtocol)
+      sock.close()
+    }
+    else if (msg.t === 'event') eventInfo.value = msg.event
     else if (msg.t === 'eventEnd') eventInfo.value = null
     else if (msg.t === 'viewPlayers') setPlayers(msg.list)
     else if (msg.t === 'players') {
@@ -292,9 +306,17 @@ function connect() {
       gameTime.value = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
     }
   }
-  sock.onclose = () => {
-    if (closed) return
-    status.value = 'サーバーとの接続が切れました。再接続中…'
+  sock.onclose = (ev) => {
+    if (closed || stopped) return
+    const c = classifyClose(ev.code, wasConnected)
+    if (!c.retry) {
+      stopped = true
+      status.value = c.state === 'update-required' ? updateRequiredText(platformKind()) : c.reason
+      return
+    }
+    // サーバーと通信できない間は「メンテナンス中」と出し、間隔をあけて再接続する
+    wasConnected = false
+    status.value = maintenanceText(c.reason)
     const wait = Math.min(10000, 1000 * 2 ** retry++)
     setTimeout(() => !closed && connect(), wait)
   }

@@ -6,7 +6,11 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, decodeCongestion, decodePlayersNear, decodePlayersFar, MSG_CONGESTION, MSG_PLAYERS_NEAR, MSG_PLAYERS_FAR, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type FarPlayer, type PlayerMeta, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, CongestionDecoder, decodePlayersNear, decodePlayersFar, MSG_CONGESTION, MSG_PLAYERS_NEAR, MSG_PLAYERS_FAR, PROTOCOL_VERSION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type FarPlayer, type PlayerMeta, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot, type RoadNetwork } from '@shutoko/shared'
+import { classifyClose, maintenanceText, serverRequiresUpdate, updateRequiredText, type ConnectionState } from '../connectionStatus.ts'
+import { platformKind } from '../../platform.ts'
+
+export type { ConnectionState }
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
@@ -28,7 +32,8 @@ export interface Connection {
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void
   /** サーバー抜き打ちイベントの終了 */
   onEventEnd: (id: number, reward: number, achievedCount: number) => void
-  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void
+  /** 接続状態。detail はメンテナンス中・更新案内などの表示文（通常時は空） */
+  onStatus: (status: ConnectionState, myId?: number, detail?: string) => void
   /** サーバーから時刻が届いたとき（オフラインでは呼ばれない） */
   onTime: (hour: number, rate: number) => void
   /** 風（1秒ごと。オンラインはサーバーの風、オフラインはブラウザ内で動かす風） */
@@ -64,6 +69,8 @@ export class RemoteConnection implements Connection {
   onPlayersMeta: (list: PlayerMeta[]) => void = () => {}
   /** 静的情報の保管（近傍バイナリの復元用） */
   private meta = new Map<number, PlayerMeta>()
+  /** 渋滞情報の差分復元（圧縮形式） */
+  private congestionDecoder = new CongestionDecoder()
   private mobRadius = 1500
   private watchId: number | null = null
   onSignals: (list: SignalUpdate[]) => void = () => {}
@@ -71,13 +78,20 @@ export class RemoteConnection implements Connection {
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
-  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  onStatus: (status: ConnectionState, myId?: number, detail?: string) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
   onWeather: (w: WeatherKind) => void = () => {}
   private ws: WebSocket | null = null
   private closed = false
   private retry = 0
+  /** welcome を受けてオンラインになったことがあるか（切断時の文面の出し分け） */
+  private wasOnline = false
+  /** 規格不一致・ログイン必須・管理者切断で止めたか（再接続しても直らない） */
+  private stopped = false
+  /** 形式の合わない受信が続いた回数（規格不一致の判定用） */
+  private badMessages = 0
+  private connectTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private url: string,
@@ -88,64 +102,115 @@ export class RemoteConnection implements Connection {
     private opts: CarOptions,
     private token = '',
     mobRadius = 1500,
+    /** 圧縮形式の交通データ（次のエッジ）の復元に使う道路網 */
+    private net?: RoadNetwork,
   ) {
     this.mobRadius = mobRadius
     this.open()
   }
 
+  /** 規格が合わないため更新を促して止める（再接続しても直らない） */
+  private stopForUpdate(serverProtocol?: number, minProtocol?: number): void {
+    this.stopped = true
+    if (this.connectTimer) clearTimeout(this.connectTimer)
+    this.onStatus('update-required', undefined, updateRequiredText(platformKind(), serverProtocol, minProtocol))
+    this.ws?.close()
+  }
+
   private open(): void {
-    this.onStatus('connecting')
+    if (this.stopped) return
+    // 初回だけ「接続中…」。一度失敗したらメンテナンス中表示のまま再接続を続ける
+    if (this.retry === 0 && !this.wasOnline) this.onStatus('connecting')
     const ws = new WebSocket(this.url)
     ws.binaryType = 'arraybuffer'
     this.ws = ws
+    // 開いても welcome が来ない（サーバーが応答していない・形式が違う）場合は
+    // 固まって見えないよう打ち切って、メンテナンス中として再接続する
+    if (this.connectTimer) clearTimeout(this.connectTimer)
+    this.connectTimer = setTimeout(() => {
+      if (this.ws === ws && !this.wasOnline) ws.close()
+    }, 10000)
     ws.onopen = () => {
-      this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, playersTier: true, mobRadius: this.mobRadius, token: this.token }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, playersTier: true, compact: true, mobRadius: this.mobRadius, token: this.token, protocol: PROTOCOL_VERSION }),
       )
       if (this.watchId !== null) ws.send(JSON.stringify({ t: 'watch', id: this.watchId }))
     }
     ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        // 先頭バイトで交通（1）・渋滞（2）・近傍プレイヤー（3）・遠方プレイヤー（4）を見分ける
-        const kind = new Uint8Array(ev.data)[0]
-        if (kind === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
-        else if (kind === MSG_PLAYERS_NEAR) {
-          const { list, total } = decodePlayersNear(ev.data, this.meta)
-          this.onPlayers(list, total)
-        } else if (kind === MSG_PLAYERS_FAR) {
-          const { list, total } = decodePlayersFar(ev.data)
-          this.onPlayersFar(list, total)
-        } else this.onTraffic(decodeTraffic(ev.data))
-        return
-      }
-      const msg = JSON.parse(ev.data as string) as ServerMessage
-      if (msg.t === 'welcome') this.onStatus('online', msg.id)
-      else if (msg.t === 'players') this.onPlayers(msg.list, msg.total)
-      else if (msg.t === 'playersMeta') {
-        for (const m of msg.list) {
-          const prev = this.meta.get(m.id)
-          // 軽い差分（ナンバーなし）で、既に持っているナンバー・装備を消さない
-          this.meta.set(m.id, prev && !m.plate ? { ...prev, ...m, plate: prev.plate, opts: prev.opts } : m)
+      try {
+        if (ev.data instanceof ArrayBuffer) {
+          // 先頭バイトで交通（1）・渋滞（2）・近傍プレイヤー（3）・遠方プレイヤー（4）を見分ける
+          const kind = new Uint8Array(ev.data)[0]
+          if (kind === MSG_CONGESTION) this.onCongestion(this.congestionDecoder.apply(ev.data))
+          else if (kind === MSG_PLAYERS_NEAR) {
+            const { list, total } = decodePlayersNear(ev.data, this.meta)
+            this.onPlayers(list, total)
+          } else if (kind === MSG_PLAYERS_FAR) {
+            const { list, total } = decodePlayersFar(ev.data)
+            this.onPlayersFar(list, total)
+          } else this.onTraffic(decodeTraffic(ev.data, this.net))
+          this.badMessages = 0
+          return
         }
-        this.onPlayersMeta(msg.list)
-      }
-      else if (msg.t === 'signals') this.onSignals(msg.list)
-      else if (msg.t === 'chat') this.onChat(msg.name, sanitizeUserId(msg.userId), msg.text, msg.admin === true)
-      else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.balance, msg.reason)
-      else if (msg.t === 'event') this.onEvent(msg.event, msg.achieved === true, msg.jumped === true)
-      else if (msg.t === 'eventEnd') this.onEventEnd(msg.id, msg.reward, msg.achievedCount)
-      else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
-      else if (msg.t === 'wind') this.onWind({ dir: msg.dir, speed: msg.speed, gust: msg.gust })
-      else if (msg.t === 'weather') {
-        const w = sanitizeWeatherKind(msg.weather)
-        if (w) this.onWeather(w)
+        const msg = JSON.parse(ev.data as string) as ServerMessage
+        if (msg.t === 'updateRequired') {
+          // 通信はできているが規格が合わない。メンテナンス中ではなく更新を促す
+          this.stopForUpdate(msg.protocol, msg.minProtocol)
+          return
+        }
+        if (msg.t === 'welcome') {
+          // 版数を返さない古いサーバーは版数1相当で互換。最低対応版数が
+          // 自分より新しい場合だけ更新が必要（通常はサーバー側で先に拒否される）
+          if (serverRequiresUpdate(msg.protocol, msg.minProtocol)) {
+            this.stopForUpdate(msg.protocol, msg.minProtocol)
+            return
+          }
+          this.retry = 0
+          this.wasOnline = true
+          if (this.connectTimer) clearTimeout(this.connectTimer)
+          this.onStatus('online', msg.id, '')
+        }
+        else if (msg.t === 'players') this.onPlayers(msg.list, msg.total)
+        else if (msg.t === 'playersMeta') {
+          for (const m of msg.list) {
+            const prev = this.meta.get(m.id)
+            // 軽い差分（ナンバーなし）で、既に持っているナンバー・装備を消さない
+            this.meta.set(m.id, prev && !m.plate ? { ...prev, ...m, plate: prev.plate, opts: prev.opts } : m)
+          }
+          this.onPlayersMeta(msg.list)
+        }
+        else if (msg.t === 'signals') this.onSignals(msg.list)
+        else if (msg.t === 'chat') this.onChat(msg.name, sanitizeUserId(msg.userId), msg.text, msg.admin === true)
+        else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.balance, msg.reason)
+        else if (msg.t === 'event') this.onEvent(msg.event, msg.achieved === true, msg.jumped === true)
+        else if (msg.t === 'eventEnd') this.onEventEnd(msg.id, msg.reward, msg.achievedCount)
+        else if (msg.t === 'time') this.onTime(msg.hour, msg.rate)
+        else if (msg.t === 'wind') this.onWind({ dir: msg.dir, speed: msg.speed, gust: msg.gust })
+        else if (msg.t === 'weather') {
+          const w = sanitizeWeatherKind(msg.weather)
+          if (w) this.onWeather(w)
+        }
+        this.badMessages = 0
+      } catch (e) {
+        // 形式の合わない受信が続く場合は規格不一致として更新を促す
+        // （1回だけの壊れたデータでは止めない）
+        console.warn('[接続] 形式の合わないデータを受け取りました', e)
+        if (++this.badMessages >= 3) this.stopForUpdate()
       }
     }
-    ws.onclose = () => {
-      if (this.closed) return
-      this.onStatus('connecting')
-      // つながらないときは少しずつ間隔をあけて再接続
+    ws.onclose = (ev) => {
+      if (this.connectTimer) clearTimeout(this.connectTimer)
+      if (this.closed || this.stopped) return
+      const c = classifyClose(ev.code, this.wasOnline)
+      if (!c.retry) {
+        // ログイン必須・管理者切断・規格不一致は再接続しても直らないので止める
+        this.stopped = true
+        this.onStatus(c.state, undefined, c.state === 'update-required' ? updateRequiredText(platformKind()) : c.reason)
+        return
+      }
+      // サーバーと通信できない間は「メンテナンス中」と出し、間隔をあけて再接続する
+      this.wasOnline = false
+      this.onStatus('maintenance', undefined, maintenanceText(c.reason))
       const wait = Math.min(10000, 1000 * 2 ** this.retry++)
       setTimeout(() => !this.closed && this.open(), wait)
     }
@@ -205,6 +270,7 @@ export class RemoteConnection implements Connection {
 
   close(): void {
     this.closed = true
+    if (this.connectTimer) clearTimeout(this.connectTimer)
     this.ws?.close()
   }
 }
@@ -221,11 +287,12 @@ export class LocalConnection implements Connection {
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
   onEvent: (event: ServerEvent, achieved: boolean, jumped: boolean) => void = () => {}
   onEventEnd: (id: number, reward: number, achievedCount: number) => void = () => {}
-  onStatus: (status: 'online' | 'offline' | 'connecting', myId?: number) => void = () => {}
+  onStatus: (status: ConnectionState, myId?: number, detail?: string) => void = () => {}
   onTime: (hour: number, rate: number) => void = () => {}
   onWind: (w: WindState) => void = () => {}
   onWeather: (w: WeatherKind) => void = () => {}
   private worker: Worker
+  private congestionDecoder = new CongestionDecoder()
   private wind = new WindModel()
   private weather = new WeatherModel()
   private windTimer: ReturnType<typeof setInterval>
@@ -237,7 +304,7 @@ export class LocalConnection implements Connection {
         if (ev.data.type === 'signals') this.onSignals(ev.data.list)
         return
       }
-      if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
+      if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(this.congestionDecoder.apply(ev.data))
       else this.onTraffic(decodeTraffic(ev.data))
     }
     this.worker.postMessage({ type: 'init', networkUrl: new URL(networkUrl, location.href).href, count })

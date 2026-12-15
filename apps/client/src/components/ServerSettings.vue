@@ -2,6 +2,8 @@
 /** 接続先サーバーの設定と、つながるかどうかの確認 */
 import { ref } from 'vue'
 import { settings } from '../game/state.ts'
+import { classifyHealth, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
+import { platformKind } from '../platform.ts'
 
 const emit = defineEmits<{ apply: [what: 'server'] }>()
 const status = ref('')
@@ -22,10 +24,21 @@ async function check() {
     const timer = setTimeout(() => ctrl.abort(), 5000)
     const res = await fetch(`${http}/health`, { signal: ctrl.signal })
     clearTimeout(timer)
-    const j = (await res.json()) as { players: number; vehicles: number; time?: string }
-    status.value = `つながりました：プレイヤー ${j.players} 人 / MOB ${j.vehicles} 台${j.time ? ` / ゲーム内 ${j.time}` : ''}`
+    const data = (await res.json().catch(() => null)) as unknown
+    const checked = classifyHealth(res.status, data)
+    if (checked.state === 'online') {
+      status.value = `つながりました：プレイヤー ${checked.players} 人 / MOB ${checked.vehicles} 台${checked.time ? ` / ゲーム内 ${checked.time}` : ''}`
+    } else if (checked.state === 'update-required') {
+      // 通信はできているが規格が合わない場合は、メンテナンス中ではなく更新を促す
+      status.value = updateRequiredText(platformKind(), checked.serverProtocol, checked.minProtocol)
+    } else if (checked.state === 'maintenance') {
+      status.value = maintenanceText(checked.reason)
+    } else {
+      status.value = 'サーバーの応答の形式が合っていません。アドレス（ws:// または wss://）を確認してください。'
+    }
   } catch {
-    status.value = 'つながりませんでした。アドレス（ws:// または wss://）とサーバーの起動を確認してください。'
+    // 届かない・タイムアウトはメンテナンス中として出す（アドレス違いの可能性も添える）
+    status.value = `${maintenanceText('サーバーに接続できません')} アドレス（ws:// または wss://）が合っているかも確認してください。`
   } finally {
     checking.value = false
   }

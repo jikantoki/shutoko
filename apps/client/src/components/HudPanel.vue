@@ -14,6 +14,7 @@ import { violationFeed } from '../game/violations.ts'
 import { chat } from '../game/chat.ts'
 import { CHAT_FEE } from '../game/delivery.ts'
 import { CHAT_MAX_LENGTH } from '@shutoko/shared'
+import { platformKind } from '../platform.ts'
 
 /** 全プレイヤー向けチャットの入力欄（/ キーで開く。Enter 送信・Esc キャンセル） */
 const chatText = ref('')
@@ -83,7 +84,20 @@ function cycleGauge(dir: 1 | -1): void {
   settings.gaugeDesign = cycleGaugeDesignId(settings.gaugeDesign, dir)
 }
 
-const modeLabel = { online: 'オンライン', offline: 'オフライン（1人）', connecting: '接続中…' }
+const modeLabel = {
+  online: 'オンライン',
+  offline: 'オフライン（1人）',
+  connecting: '接続中…',
+  maintenance: 'メンテナンス中',
+  'update-required': '更新が必要です',
+  'login-required': 'ログインが必要です',
+  kicked: '切断されました',
+}
+/** ブラウザ版だけ、更新案内からその場で再読み込みできるようにする */
+const isBrowser = platformKind() === 'browser'
+function reloadPage() {
+  location.reload()
+}
 const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネット' }
 </script>
 
@@ -94,6 +108,21 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     全プレイヤー向けチャットも同じ場所に送信者名つきで出る（/ キーで入力、1回5コイン・60秒クールダウン）。
     チャットは60秒間必ず消えず、事故・違反が連発しても押し出されない（間引くのはチャット以外の行だけ）。
   -->
+  <!-- サーバーと通信できない（メンテナンス中）／規格が合わない（更新案内）の表示。
+       スマホ縦画面でも収まるよう幅は画面内に収め、文は折り返す -->
+  <div
+    v-if="hud.connectionDetail"
+    class="connection-banner"
+    :class="{ update: hud.mode === 'update-required' }"
+    role="status"
+    aria-live="polite"
+  >
+    <div class="connection-title">{{ modeLabel[hud.mode] }}</div>
+    <div class="connection-detail">{{ hud.connectionDetail }}</div>
+    <button v-if="isBrowser && hud.mode === 'update-required'" type="button" class="btn connection-reload" @click="reloadPage">
+      再読み込みして更新
+    </button>
+  </div>
   <div class="left-stack">
     <div v-if="violationFeed.length" class="violation-feed" aria-live="polite">
       <div
@@ -253,6 +282,40 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 </template>
 
 <style scoped>
+.connection-banner {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 24px));
+  box-sizing: border-box;
+  background: rgba(8, 10, 18, 0.82);
+  border: 1px solid rgba(255, 201, 120, 0.55);
+  border-radius: 10px;
+  color: #ffe9c9;
+  padding: 10px 14px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 30;
+}
+.connection-banner.update {
+  border-color: rgba(120, 200, 255, 0.65);
+  color: #dff2ff;
+}
+.connection-title {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+.connection-detail {
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.connection-reload {
+  margin-top: 8px;
+  pointer-events: auto;
+}
 .left-stack {
   position: absolute;
   left: max(16px, env(safe-area-inset-left));

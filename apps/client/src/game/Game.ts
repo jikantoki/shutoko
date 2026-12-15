@@ -2934,7 +2934,7 @@ export class Game {
     this.conn?.close()
     const url = forceOffline ? '' : settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken(), this.quality.mobRadius)
+      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken(), this.quality.mobRadius, this.net)
       : new LocalConnection(`${DATA}/road/network`, forceOffline ? BENCH_TRAFFIC : settings.offlineTraffic)
     conn.onTraffic = (snap) => {
       if (this.bench) this.bench.trafficReady = true
@@ -3031,8 +3031,10 @@ export class Game {
       if (this.bench) return // ベンチマーク中は晴れ固定
       this.serverWeather = w
     }
-    conn.onStatus = (status, myId) => {
+    conn.onStatus = (status, myId, detail) => {
       hud.mode = status
+      // メンテナンス中・更新案内などの表示文（通常時は空で消える）
+      if (detail !== undefined) hud.connectionDetail = detail
       if (myId !== undefined) this.remotes.myId = myId
     }
     this.conn = conn
