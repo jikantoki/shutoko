@@ -8,6 +8,7 @@ import {
   CAR_MODELS,
   fixedWheelMaterial,
   isKeiModel,
+  isTwoWheelModel,
   plateKindForModel,
   plateUse,
   randomPlateRegion,
@@ -99,10 +100,12 @@ const plateColorNote = computed(() =>
 )
 
 function redraw() {
-  if (preview.value) drawPlate(sanitizePlate(settings.plate, settings.carModel), preview.value)
+  // プレビュー中の車種で描く（バイク・原付をプレビュー中は2輪の並びになる）
+  if (preview.value)
+    drawPlate(sanitizePlate(settings.plate, previewModel.value), preview.value, isTwoWheelModel(previewModel.value))
 }
 onMounted(redraw)
-watch(() => ({ ...settings.plate, model: settings.carModel }), redraw)
+watch(() => ({ ...settings.plate, model: previewModel.value }), redraw)
 
 function save() {
   emit('apply')

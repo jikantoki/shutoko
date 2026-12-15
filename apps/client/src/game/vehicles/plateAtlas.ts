@@ -12,6 +12,8 @@
  * 字光式は普通車（大きい・小さい乗用車）の自家用だけに出る。MOB 全体での出現率が
  * 約3%になるよう、対象車の中では約4.9%にしている。
  * ひらがな: 事業用は「あ〜こ」（2輪の事業用は「り」「れ」）。「お」「し」「へ」「ん」は使わない。
+ * 2輪（バイク・原付）は自家用・事業用とも専用のマスで、実物どおり
+ * 上段「分類番号 地名 ひらがな」・下段「一連指定番号」の並びで描く。
  */
 import * as THREE from 'three'
 import { mobCommercialRate, mobPlateIsCommercial, type Plate, type PlateKind } from '@shutoko/shared'
@@ -74,9 +76,9 @@ interface Group {
 const GROUPS: Group[] = []
 {
   const def: [Category, boolean, PlateKind, string[], string[], number][] = [
-    ['large', false, 'private', CLASS.large, KANA, 22],
+    ['large', false, 'private', CLASS.large, KANA, 20],
     ['large', true, 'commercial', CLASS.large, KANA_COMMERCIAL, 6],
-    ['small', false, 'private', CLASS.small, KANA, 22],
+    ['small', false, 'private', CLASS.small, KANA, 20],
     ['small', true, 'commercial', CLASS.small, KANA_COMMERCIAL, 6],
     ['kei', false, 'kei', CLASS.kei, KANA, 16],
     ['kei', true, 'keiCommercial', CLASS.kei, KANA_COMMERCIAL, 6],
@@ -84,7 +86,8 @@ const GROUPS: Group[] = []
     ['truck', true, 'commercial', CLASS.truck, KANA_COMMERCIAL, 12],
     ['bus', false, 'private', CLASS.bus, KANA, 4],
     ['bus', true, 'commercial', CLASS.bus, KANA_COMMERCIAL, 12],
-    // 2輪の自家用は小さい乗用車の自家用のマスを使う
+    // 2輪は並びが4輪と違うので自家用も専用のマス（大きい・小さい乗用車の自家用から2マスずつ回した）
+    ['bike', false, 'private', CLASS.small, KANA, 4],
     ['bike', true, 'commercial', CLASS.small, KANA_BIKE_COMMERCIAL, 4],
     ['van', false, 'private', CLASS.van, KANA, 3],
     ['van', true, 'commercial', CLASS.van, KANA_COMMERCIAL, 5],
@@ -102,7 +105,6 @@ const GROUPS: Group[] = []
 const CELLS_USED = GROUPS.reduce((a, g) => a + g.count, 0)
 
 function groupOf(cat: Category, biz: boolean, illuminated = false): Group {
-  if (cat === 'bike' && !biz) cat = 'small'
   return GROUPS.find((g) => g.cat === cat && g.biz === biz && !!g.illuminated === illuminated)!
 }
 
@@ -140,7 +142,7 @@ export function plateAtlas(): THREE.CanvasTexture {
   }
   for (let i = 0; i < CELLS_USED; i++) {
     const g = GROUPS.find((g) => i >= g.start && i < g.start + g.count)!
-    drawPlate(randomPlate(g, r), tmp)
+    drawPlate(randomPlate(g, r), tmp, g.cat === 'bike')
     const cx = (i % ATLAS_COLS) * CELL_W
     const cy = Math.floor(i / ATLAS_COLS) * CELL_H
     ctx.drawImage(tmp, cx + 4, cy + 2, CELL_W - 8, CELL_H - 4)

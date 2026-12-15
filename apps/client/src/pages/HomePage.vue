@@ -12,6 +12,7 @@ import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import { account, restoreAccount } from '../game/account.ts'
+import { formatPlateText } from '@shutoko/shared'
 import { settings } from '../game/state.ts'
 import { isSmartphone, isTouchDevice, platformKind } from '../platform.ts'
 
@@ -40,9 +41,7 @@ const router = useRouter()
 const server = ref<{ players: number; vehicles: number; time?: string } | null>(null)
 const accountChecked = ref(false)
 
-const plateText = computed(
-  () => `${settings.plate.region} ${settings.plate.classNo} ${settings.plate.kana} ${settings.plate.number}`,
-)
+const plateText = computed(() => formatPlateText(settings.plate, settings.carModel))
 
 /** プレイ開始。未ログインならルーター側でログイン画面へ回る（戻り先は /play） */
 function start() {

@@ -13,7 +13,13 @@ const COLORS: Record<Plate['kind'], { bg: string; fg: string }> = {
 
 const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
 
-export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasElement {
+/**
+ * プレートを描く。twoWheel（バイク・原付）は実物どおり
+ * 上段「分類番号 地名 ひらがな」・下段「一連指定番号」の並びにする
+ * （4輪は上段「地名 分類番号」・下段左「ひらがな」＋一連指定番号）。
+ * 左上の自賠責ステッカーは描かない
+ */
+export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement, twoWheel = false): HTMLCanvasElement {
   const c = canvas ?? document.createElement('canvas')
   c.width = 440
   c.height = 220
@@ -31,9 +37,9 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   ctx.beginPath()
   ctx.roundRect(8, 8, 424, 204, 12)
   ctx.stroke()
-  // ネジ
+  // ネジ（2輪は上段の文字が横に広がるので、文字と重ならないよう外側に置く）
   ctx.fillStyle = '#9a9a96'
-  for (const x of [70, 370]) {
+  for (const x of twoWheel ? [40, 400] : [70, 370]) {
     ctx.beginPath()
     ctx.arc(x, 40, 8, 0, Math.PI * 2)
     ctx.fill()
@@ -43,24 +49,38 @@ export function drawPlate(plate: Plate, canvas?: HTMLCanvasElement): HTMLCanvasE
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
   const num = formatPlateNumber(plate.number)
-  // 上段：地名＋分類番号
-  ctx.font = `bold 50px ${FONT}`
-  ctx.fillText(`${plate.region} ${plate.classNo}`, 220, 50)
-  // 下段左：ひらがな
-  ctx.font = `bold 58px ${FONT}`
-  ctx.fillText(plate.kana, 52, 148)
-  // 下段：一連番号
+  if (twoWheel) {
+    // 上段：分類番号＋地名＋ひらがな。分類番号が580のような3桁で地名が4文字でも
+    // 枠とネジの内側（54〜386）に収まるよう、実測幅で文字を縮める
+    const upper = `${plate.classNo} ${plate.region} ${plate.kana}`
+    let size = 56
+    ctx.font = `bold ${size}px ${FONT}`
+    const w = ctx.measureText(upper).width
+    if (w > 332) {
+      size = Math.max(30, Math.floor((size * 332) / w))
+      ctx.font = `bold ${size}px ${FONT}`
+    }
+    ctx.fillText(upper, 220, 50)
+  } else {
+    // 上段：地名＋分類番号
+    ctx.font = `bold 50px ${FONT}`
+    ctx.fillText(`${plate.region} ${plate.classNo}`, 220, 50)
+    // 下段左：ひらがな
+    ctx.font = `bold 58px ${FONT}`
+    ctx.fillText(plate.kana, 52, 148)
+  }
+  // 下段：一連番号（2輪は中央、4輪はひらがなの分だけ右寄り）
   ctx.font = `bold 118px ${FONT}`
   ctx.save()
-  ctx.translate(250, 150)
+  ctx.translate(twoWheel ? 220 : 250, 150)
   ctx.scale(0.8, 1) // 横を少し詰めて本物っぽく
   ctx.fillText(num, 0, 0)
   ctx.restore()
   return c
 }
 
-export function plateTexture(plate: Plate): THREE.CanvasTexture {
-  const t = new THREE.CanvasTexture(drawPlate(plate))
+export function plateTexture(plate: Plate, twoWheel = false): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(drawPlate(plate, undefined, twoWheel))
   t.colorSpace = THREE.SRGBColorSpace
   t.anisotropy = 4
   return t

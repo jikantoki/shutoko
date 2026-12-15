@@ -13,7 +13,7 @@
  *   何もないのにぶつかる「見えない壁」になるため。交差点の外は従来どおり
  */
 import * as THREE from 'three'
-import { VEHICLE_TYPES, type CarModel, type CarOptions, type Edge, type Plate } from '@shutoko/shared'
+import { isTwoWheelModel, VEHICLE_TYPES, type CarModel, type CarOptions, type Edge, type Plate } from '@shutoko/shared'
 import type { RoadHit, RoadIndex } from '../world/RoadIndex.ts'
 import type { RoadLayout } from '../world/RoadLayout.ts'
 import type { BuildingCollider } from '../world/BuildingCollider.ts'
@@ -335,7 +335,7 @@ export class PlayerCar {
       this.bodyGroup.remove(p)
       ;(p.material as THREE.MeshBasicMaterial).map?.dispose()
     }
-    const tex = plateTexture(plate)
+    const tex = plateTexture(plate, isTwoWheelModel(this.model))
     this.plates = []
     const rear = createPlateMesh(tex, plate.kind === 'private' && plate.illuminated === true)
     rear.position.set(this.geo.plateRear.x, this.geo.plateRear.y, this.geo.plateRear.z ?? 0)

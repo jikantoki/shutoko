@@ -2,7 +2,7 @@
  * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
-import { sanitizeCarOptions, sanitizeUserId, type RemotePlayer } from '@shutoko/shared'
+import { isTwoWheelModel, sanitizeCarOptions, sanitizeUserId, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
@@ -206,11 +206,11 @@ export class RemotePlayers {
       }
       e.seen = now
       e.mat.color.set(p.color || '#cccccc')
-      const key = JSON.stringify(p.plate)
+      const key = `${p.model}:${JSON.stringify(p.plate)}`
       if (key !== e.plateKey) {
         e.plateKey = key
         for (const m of e.plates) e.bodyGroup.remove(m)
-        const tex = plateTexture(p.plate)
+        const tex = plateTexture(p.plate, isTwoWheelModel(p.model))
         const r = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
         r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, e.geo.plateRear.z ?? 0)
         r.rotation.y = -Math.PI / 2

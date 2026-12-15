@@ -22,7 +22,7 @@ import {
   type CarGeometry,
 } from '../game/vehicles/CarFactory.ts'
 import { createPlateMesh, plateTexture } from '../game/vehicles/plateTexture.ts'
-import { sanitizeCarOptions, sanitizePlate, type CarModel, type CarOptions, type Plate } from '@shutoko/shared'
+import { isTwoWheelModel, sanitizeCarOptions, sanitizePlate, type CarModel, type CarOptions, type Plate } from '@shutoko/shared'
 
 /**
  * still: プロフィールカードの顔写真用。回転もドラッグもなしで、明るい背景に静止画として出す。
@@ -82,7 +82,7 @@ function buildCar(): THREE.Group {
   )
   g.add(bodyGroup, ...createWheelMeshes(geo, createWheelMaterial(opts)))
   const plate = sanitizePlate(props.plate ?? settings.plate, model)
-  const tex = plateTexture(plate)
+  const tex = plateTexture(plate, isTwoWheelModel(model))
   const rear = createPlateMesh(tex, plate.illuminated === true)
   rear.position.set(geo.plateRear.x, geo.plateRear.y, geo.plateRear.z ?? 0)
   rear.rotation.y = -Math.PI / 2
@@ -255,8 +255,6 @@ watch(
 
 <style scoped>
 .car-preview {
-  /* border の分だけ横にはみ出してダイアログに横スクロールバーを出さない */
-  box-sizing: border-box;
   width: 100%;
   height: 210px;
   border-radius: 10px;

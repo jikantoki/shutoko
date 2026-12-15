@@ -16,6 +16,11 @@ export function isKeiModel(model: string): boolean {
   return model === 'kei' || model.startsWith('kei-')
 }
 
+/** 2輪（バイク・原付）の車種か。ナンバーの並びが4輪と違う（上段=分類番号・地名・ひらがな） */
+export function isTwoWheelModel(model: string): boolean {
+  return model === 'bike' || model === 'moped'
+}
+
 /** 保存済みの kind から用途を取り出す（旧データの4種類も自家用／事業用に読み替える） */
 export function plateUse(kind: PlateKind): PlateUse {
   return kind === 'commercial' || kind === 'keiCommercial' ? 'commercial' : 'private'
@@ -135,6 +140,16 @@ export function sanitizePlate(p: Partial<Plate>, model?: string): Plate {
     kana: Array.from(String(p.kana ?? 'さ'))[0] ?? 'さ',
     number: digits || '1',
   }
+}
+
+/**
+ * ナンバーを1行の文字で表す（トップ画面の表示等）。
+ * 4輪は「地名 分類番号 ひらがな 番号」、2輪は実物どおり「分類番号 地名 ひらがな 番号」
+ */
+export function formatPlateText(plate: Plate, model?: string): string {
+  return model && isTwoWheelModel(model)
+    ? `${plate.classNo} ${plate.region} ${plate.kana} ${plate.number}`
+    : `${plate.region} ${plate.classNo} ${plate.kana} ${plate.number}`
 }
 
 /** 一連番号の表示（4桁は「12-34」、それ未満は「・」で埋める） */
