@@ -41,7 +41,7 @@ export interface PlayerState {
 }
 
 /** プレイヤーが選べる車種 */
-export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku', 'compact-sport', 'eco-car', 'compact-car', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike'] as const
+export const CAR_MODELS = ['sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku', 'compact-sport', 'eco-car', 'compact-car', 'kei', 'kei-round', 'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike', 'moped'] as const
 export type CarModel = (typeof CAR_MODELS)[number]
 
 export function sanitizeModel(m: unknown): CarModel {
@@ -111,7 +111,7 @@ export const DEFAULT_CAR_OPTIONS: CarOptions = {
  */
 export function fixedWheelMaterial(model: string | undefined): WheelMaterial | null {
   if (model === 'bus' || model === 'truck' || model === 'kei-truck' || model === 'kei-van') return 'steel'
-  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'classic-sedan' || model === 'matsuroku' || model === 'compact-sport' || model === 'eco-car' || model === 'compact-car' || model === 'kei-special' || model === 'luxury-minivan' || model === 'taxi' || model === 'coupe' || model === 'bike') return 'aluminum'
+  if (model === 'sedan' || model === 'sedan-round' || model === 'sport-sedan' || model === 'classic-sedan' || model === 'matsuroku' || model === 'compact-sport' || model === 'eco-car' || model === 'compact-car' || model === 'kei-special' || model === 'luxury-minivan' || model === 'taxi' || model === 'coupe' || model === 'bike' || model === 'moped') return 'aluminum'
   return null
 }
 
@@ -425,7 +425,8 @@ export function mobHorn(id: number, vehicleType: string, fiveNumber = false): Mo
       vehicleType === 'minivan' ||
       vehicleType === 'luxury-minivan' ||
       vehicleType === 'one-box' ||
-      vehicleType === 'bike')
+      vehicleType === 'bike' ||
+      vehicleType === 'moped')
   if (!flat) return { type: 'spiral', freqs: mobHornFreqs(id) }
   // 平型はシングルホーンのみ。音は400〜700Hzの50Hz刻みで車ごとに決まる
   const h = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0

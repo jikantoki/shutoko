@@ -15,6 +15,7 @@
  * 変速の瞬間は 0.25 秒ほど音を小さくする（変速ショックの間、エンジンの力が抜ける）。
  *
  * 気筒数で音の性格が変わる（音の作り方は audio.ts）:
+ *   単気筒 … 720°に1回の爆発。「ポポポポ」という間隔の空いた音（原付）
  *   3気筒 … 240°ごとの爆発。1回転に1.5回の「ドゥルルル」という不揃いな音（軽自動車）
  *   4気筒 … 180°ごと。単調でやや高い「ブーン」（ふつうの乗用車・ミニバン・バイク）
  *   6気筒 … 120°ごと。滑らかで澄んだ音（直6・V6）
@@ -27,7 +28,7 @@ import type { ExhaustSpec } from './engineSynth.ts'
 
 export interface EngineSpec {
   /** 気筒数 */
-  cyl: 3 | 4 | 6 | 8
+  cyl: 1 | 3 | 4 | 6 | 8
   /** エンジンの形（V型は左右のバンクで排気の音が少し違う） */
   layout: 'inline' | 'v' | 'v8cross'
   /** アイドリングの回転数（rpm） */
@@ -38,6 +39,8 @@ export interface EngineSpec {
   gears: number[]
   turbo?: boolean
   diesel?: boolean
+  /** CVT（無段変速。原付）。段は1つで、回転数は速度比例ではなく踏み込みで先に上がる */
+  cvt?: boolean
   /** 巡航で狙う回転数の目安（rpm。変速の選び方の下限に使う。回転数そのものを上書きはしない） */
   cruise?: number
   /** 吹き上がりの高い音の強さ（1 が標準。回るエンジンは強め、実用車・ディーゼルは弱め） */
@@ -140,6 +143,10 @@ export const ENGINES: Record<CarModel, EngineSpec> = {
   'one-box': { cyl: 4, layout: 'inline', idle: 1000, redline: 4200, gears: [30, 55, 85, 120, 155, 180], diesel: true, turbo: true, high: 0.35, sound: { runner: 0.4, pipe: 2.6, mufflerRatio: 10, absorb: 0.5, pulseDeg: 90, mech: 2.2, rasp: 0.4, level: 1 }, name: '2.8L 直列4気筒ディーゼルターボ・6速AT' },
   taxi: { cyl: 3, layout: 'inline', idle: 1000, redline: 6000, gears: [35, 65, 100, 140, 170], high: 0.65, sound: COMPACT_SOUND, name: '1.5L 直列3気筒・5速AT（疑似）' },
   coupe: { cyl: 8, layout: 'v8cross', idle: 1000, redline: 7200, gears: [55, 90, 125, 160, 200, 235, 265, 290], high: 0.9, sound: { runner: 0.6, runnerSpread: 0.12, pipe: 1.9, dual: true, muffler: 0.45, mufflerRatio: 6, absorb: 0.35, tail: 0.55, rasp: 0.6, pops: 0.7, airbox: 110, level: 1.3 }, name: '5.0L V型8気筒・8速AT' },
+  // 原付（50cc単気筒・CVT）。最高9000rpm・最高速度60km/h。無段変速なので段は1つだけ
+  // （上限60km/hで9000rpm。発進時はクラッチの滑りで回転が先に上がる）。
+  // 音は短く細い排気管と小さなマフラーで、単気筒らしい「ポポポポ」に寄せる
+  moped: { cyl: 1, layout: 'inline', idle: 1800, cruise: 5500, redline: 9000, gears: [60], cvt: true, high: 0.9, sound: { runner: 0.32, runnerSpread: 0, pipe: 0.55, muffler: 0.34, mufflerRatio: 2.2, absorb: 0.45, tail: 0.12, pulseDeg: 130, lossy: 0.35, mech: 1.1, intake: 0.5, radiate: 1.0, muffle: 3200, muffleHf: 0.7, push: 0.3, imbalance: 0, airbox: 240, pops: 0.15, level: 1.05 }, name: '50cc 単気筒・CVT（無段変速）' },
   bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 16000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { mufflerRatio: 1.5, absorb: 0.22, rasp: 0.76, tone: 8899, pipe: 0.62, runner: 0.65, muffler: 0.47, tail: 0.15, pulseDeg: 95, runnerSpread: 0.18, lossy: 0.15, mech: 1.32, intake: 0.42, radiate: 1.0, muffle: 3610, muffleHf: 0.86, push: 0.34, imbalance: 0.07, airbox: 163, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
 }
 
@@ -292,6 +299,13 @@ export class Gearbox {
       const stall = s.idle + (s.redline * 0.42 - s.idle) * throttle
       const blend = Math.max(0, 1 - kmh / (g[0] * 0.7))
       target = Math.max(target, stall * blend + target * (1 - blend))
+    }
+    if (s.cvt) {
+      // CVT: 踏むと回転が先に上がって（クラッチがつながる回転域）、速度が上がるにつれて
+      // さらに上がる。アクセルオフではクラッチが切れて回転が落ちる（速度比例の半分ほど）
+      const launch = s.idle + (s.redline * 0.76 - s.idle) * Math.pow(throttle, 0.8)
+      const rise = (s.redline * 0.24) * Math.min(1, kmh / g[0]) * throttle
+      target = Math.max(target * 0.55, launch + rise)
     }
     target = Math.min(s.redline, Math.max(s.idle, target))
     // 回転数は少し遅れて付いていく（変速で落ちるときは速く、踏んで上がるときは踏み込みに応じて）

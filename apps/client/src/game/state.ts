@@ -231,8 +231,8 @@ export interface JumpTarget {
   distance: number
 }
 
-/** 最初から解放されている軽自動車（軽系全車種）。それ以外は1000コインで購入して解放する */
-export const KEI_MODELS: CarModel[] = CAR_MODELS.filter((m) => m.startsWith('kei')) as CarModel[]
+/** 最初から解放されている車種（軽系全車種＋原付）。それ以外は1000コインで購入して解放する */
+export const FREE_MODELS: CarModel[] = CAR_MODELS.filter((m) => m.startsWith('kei') || m === 'moped') as CarModel[]
 
 export interface Settings {
   quality: QualityChoice
@@ -254,7 +254,7 @@ export interface Settings {
   playerName: string
   /** 車種（初回は軽自動車。軽以外は購入して解放する） */
   carModel: CarModel
-  /** 購入済み・解放済みの車種（軽自動車は最初から解放。既存プレイヤーは使っていた車種も解放済みにする） */
+  /** 購入済み・解放済みの車種（軽自動車と原付は最初から解放。既存プレイヤーは使っていた車種も解放済みにする） */
   ownedCars: CarModel[]
   plate: Plate
   carColor: string
@@ -384,7 +384,7 @@ function load(): Settings {
     offlineTraffic: 1500,
     playerName: initialPlayerName(initialPlate.number),
     carModel: 'kei',
-    ownedCars: [...KEI_MODELS],
+    ownedCars: [...FREE_MODELS],
     plate: initialPlate, // 初回はランダムに割り振る（保存済み設定があればそちらを使う。初期名の4桁もこの番号）
     carColor: '#c8102e',
     // ブレーキキャリパーの色は初めて起動したときにランダムに決める
@@ -431,8 +431,8 @@ function load(): Settings {
       // 購入済み車種は後から足した項目。記録がなければ既存プレイヤーとして、
       // 軽自動車に加えて今使っている車種も解放済みにする（使えなくならないように）
       const ownedCars: CarModel[] = Array.isArray(saved.ownedCars)
-        ? [...new Set([...KEI_MODELS, ...saved.ownedCars.filter((m: unknown): m is CarModel => (CAR_MODELS as readonly string[]).includes(String(m)))])]
-        : [...new Set([...KEI_MODELS, savedModel])]
+        ? [...new Set([...FREE_MODELS, ...saved.ownedCars.filter((m: unknown): m is CarModel => (CAR_MODELS as readonly string[]).includes(String(m)))])]
+        : [...new Set([...FREE_MODELS, savedModel])]
       const carModel = ownedCars.includes(savedModel) ? savedModel : 'kei'
       return {
         ...base,

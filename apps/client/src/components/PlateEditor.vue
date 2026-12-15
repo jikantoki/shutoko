@@ -119,7 +119,7 @@ function save() {
     <label>プレビュー（ドラッグで回せます。未購入の車種も見られます）</label>
     <CarPreview :model="previewModel" />
 
-    <label>車種（軽自動車は最初から解放、それ以外は{{ CAR_PRICE.toLocaleString() }}コインで購入）</label>
+    <label>車種（軽自動車と原付は最初から解放、それ以外は{{ CAR_PRICE.toLocaleString() }}コインで購入）</label>
     <div class="coin-balance">所持コイン: <strong :class="{ negative: delivery.coins < 0 }">{{ delivery.coins.toLocaleString() }}</strong> コイン</div>
     <div class="models">
       <button
@@ -240,8 +240,8 @@ function save() {
       </div>
     </div>
     <div class="note">扁平率が小さいほどタイヤが薄く、ホイールが大きく見えます。車高は±50mmまで5mm刻みで上下でき、マイナスがローダウンです（タイヤはそのままで車体が上下します）。</div>
-    <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイクはアルミホイールだけです。</div>
-    <div v-if="settings.carModel === 'bike'" class="note">バイクはスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
+    <div v-if="fixedWheel === 'aluminum'" class="note">セダン・クーペ・バイク・原付はアルミホイールだけです。</div>
+    <div v-if="settings.carModel === 'bike' || settings.carModel === 'moped'" class="note">バイク・原付はスモーク・フォグランプが付きません（ヘッドライトの色だけ変わります）</div>
     <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
     <div v-if="settings.carModel === 'kei-van'" class="note">軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけです（黄色は出ません）。</div>
 

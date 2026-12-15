@@ -779,6 +779,7 @@ export interface EngineSoundSpec {
 function highResOf(s: EngineSoundSpec): number {
   if (s.redline >= 10000) return 1250
   if (s.layout === 'v8cross') return 680
+  if (s.cyl === 1) return 1150
   if (s.cyl === 3) return 1050
   if (s.cyl === 6) return 820
   return 920
@@ -830,7 +831,7 @@ export function createEngineGraph(c: BaseAudioContext, dest: AudioNode, s: Engin
   // 排気: マフラーのこもり（低い山）と、踏み込みで動く高域のカット
   const low = c.createBiquadFilter()
   low.type = 'peaking'
-  low.frequency.value = s.cyl >= 6 ? 150 : s.cyl === 3 ? 110 : 130
+  low.frequency.value = s.cyl >= 6 ? 150 : s.cyl === 1 ? 90 : s.cyl === 3 ? 110 : 130
   low.Q.value = 1.1
   low.gain.value = 7
   const exhaustLp = c.createBiquadFilter()

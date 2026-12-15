@@ -19,7 +19,7 @@ import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
 
 export interface VehicleType {
-  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car' | 'mamachari' | 'sport-bicycle'
+  name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car' | 'mamachari' | 'sport-bicycle' | 'moped'
   length: number
   width: number
   height: number
@@ -56,6 +56,9 @@ export const VEHICLE_TYPES: VehicleType[] = [
   // 古いクライアントは知らない車種番号を描画時に読み飛ばすため、自転車が見えないだけで壊れない
   { name: 'mamachari', length: 1.85, width: 0.6, height: 1.7, weight: 0 },
   { name: 'sport-bicycle', length: 1.75, width: 0.45, height: 1.5, weight: 0 },
+  // 原付（23番。50ccスクーター）。一般道だけに出す（首都高のシミュレーションでは
+  // typeTable から外す）。希望速度は最高速度60km/hで頭打ちにする（desiredSpeed）
+  { name: 'moped', length: 1.83, width: 0.66, height: 1.55, weight: 5 },
 ]
 
 /** 自転車の車種番号か（描画側で左端の位置・ナンバーなし等の判定に使う） */
@@ -374,6 +377,8 @@ export class TrafficSim {
       if (this.entries.length === 0) this.entries = net.simEdges
     }
     VEHICLE_TYPES.forEach((t, i) => {
+      // 原付は高速道路に入れないので、首都高のシミュレーションでは出さない
+      if (this.mode === 'motorway' && t.name === 'moped') return
       for (let k = 0; k < t.weight; k++) this.typeTable.push(i)
     })
     this.setCount(opts.count)
@@ -686,8 +691,10 @@ export class TrafficSim {
   private desiredSpeed(v: Vehicle, e: Edge): number {
     // 自転車は制限速度によらず、生成時に抽選した巡航速度（時速15〜30km）で走る
     if (this.mode === 'bicycle') return v.cruise ?? 5
-    // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布
-    return (e.limit / 3.6) * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
+    // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布。
+    // 原付だけは最高速度60km/hで頭打ち（制限60km/hの道で希望速度の倍率が効いても超えない）
+    const want = (e.limit / 3.6) * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
+    return VEHICLE_TYPES[v.type].name === 'moped' ? Math.min(want, 60 / 3.6) : want
   }
 
   /** 信号の色（信号優先制御があれば実効色。at は遠方の一括更新で先の時刻を見るため） */
@@ -1211,7 +1218,9 @@ export class TrafficSim {
           // 間引き・一括更新中は希望速度を超えて加速し続けないようにする
           // （desiredSpeed の呼び出しを避けるため中身を直接書く。自転車は巡航速度が上限）
           const v0 =
-            this.mode === 'bicycle' ? (v.cruise ?? 5) : (edges[v.edge].limit / 3.6) * v.desire
+            this.mode === 'bicycle'
+              ? (v.cruise ?? 5)
+              : Math.min((edges[v.edge].limit / 3.6) * v.desire, VEHICLE_TYPES[v.type].name === 'moped' ? 60 / 3.6 : Infinity)
           if (v.v > v0) v.v = Math.max(v0, v.v - IDM_B * h)
         }
         if (this.mode !== 'motorway' && (!this.due[i] || bulk)) {

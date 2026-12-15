@@ -21,16 +21,16 @@ use PDO;
  */
 trait EconomyTrait
 {
-    /** 最初から解放されている軽自動車（クライアントの KEI_MODELS と同じ） */
-    private const KEI_MODELS = [
+    /** 最初から解放されている車種（軽系8車種＋原付。クライアントの FREE_MODELS と同じ） */
+    private const FREE_MODELS = [
         'kei', 'kei-round', 'kei-wagon', 'kei-truck',
-        'kei-van', 'kei-offroad', 'kei-special', 'kei-basic',
+        'kei-van', 'kei-offroad', 'kei-special', 'kei-basic', 'moped',
     ];
     private const CAR_MODELS = [
         'sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku',
         'compact-sport', 'eco-car', 'compact-car', 'kei', 'kei-round',
         'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special',
-        'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike',
+        'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike', 'moped',
     ];
     private const CAR_PRICE = 1000;
     private const QUEST_GOAL = 5;
@@ -217,7 +217,7 @@ trait EconomyTrait
             }
         }
         $this->insertSettingsRow($secretId, $settings);
-        $owned = self::KEI_MODELS;
+        $owned = self::FREE_MODELS;
         $legacyOwned = json_decode((string) ($row['ownedCars'] ?? '[]'), true);
         if (is_array($legacyOwned)) {
             $owned = array_merge($owned, array_filter($legacyOwned, 'is_string'));
@@ -377,7 +377,7 @@ trait EconomyTrait
         $stmt = $this->pdo->prepare('SELECT model FROM owned_cars WHERE secretId = ?');
         $stmt->execute([$secretId]);
         $owned = array_column($stmt->fetchAll(), 'model');
-        return array_values(array_unique([...self::KEI_MODELS, ...$owned]));
+        return array_values(array_unique([...self::FREE_MODELS, ...$owned]));
     }
 
     /** サーバー側の現在状態（設定・実績・進捗）。クライアントはこれで上書きする */

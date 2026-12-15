@@ -162,7 +162,9 @@ export function plateAtlas(): THREE.CanvasTexture {
  */
 export function plateCategoryFor(id: number, type: string): Category {
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
-  return type === 'truck' || type === 'bus' || type === 'bike'
+  return type === 'moped'
+    ? 'bike' // 原付も2輪の小さい白地プレート（事業用は緑）
+    : type === 'truck' || type === 'bus' || type === 'bike'
     ? type
     : type === 'kei' || type === 'kei-wagon' || type === 'kei-truck' || type === 'kei-van' || type === 'kei-offroad' || type === 'kei-special' || type === 'kei-basic'
       ? 'kei'

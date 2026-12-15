@@ -289,7 +289,7 @@ const PHYSICS_STEP = 1 / 120
 const HALF_LEN = 2.35
 /** 交通事故の記録に出す MOB の車種の名前 */
 const MOB_LABEL: Record<string, string> = {
-  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', 'luxury-minivan': '高級ミニバン', 'one-box': 'ワンボックス', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン', 'classic-sedan': 'クラシックセダン', matsuroku: 'マツロク', 'compact-sport': 'コンパクトスポーツ', 'eco-car': '低燃費カー', 'compact-car': 'コンパクトカー', 'kei-truck': '軽トラ', 'kei-van': '軽バン', 'kei-offroad': '軽オフロード', 'kei-special': '軽スペシャルカー', 'kei-basic': '軽ベーシックカー', taxi: 'タクシー', mamachari: 'ママチャリ', 'sport-bicycle': 'スポーツ自転車',
+  sedan: '乗用車', kei: '軽自動車', minivan: 'ミニバン', 'luxury-minivan': '高級ミニバン', 'one-box': 'ワンボックス', truck: 'トラック', bus: 'バス', bike: 'バイク', 'kei-wagon': '軽ワゴン', 'sport-sedan': 'スポーツセダン', 'classic-sedan': 'クラシックセダン', matsuroku: 'マツロク', 'compact-sport': 'コンパクトスポーツ', 'eco-car': '低燃費カー', 'compact-car': 'コンパクトカー', 'kei-truck': '軽トラ', 'kei-van': '軽バン', 'kei-offroad': '軽オフロード', 'kei-special': '軽スペシャルカー', 'kei-basic': '軽ベーシックカー', taxi: 'タクシー', moped: '原付', mamachari: 'ママチャリ', 'sport-bicycle': 'スポーツ自転車',
 }
 const CAMERA_MODES = ['chase', 'far', 'hood'] as const
 
@@ -1163,7 +1163,7 @@ export class Game {
       this.lastCrashAt = this.time
       this.lastCrashSpeed = hardest.speed
       const name = VEHICLE_TYPES[hardest.type]?.name ?? ''
-      playCrash(hardest.speed, name === 'mamachari' || name === 'sport-bicycle' || name === 'bike')
+      playCrash(hardest.speed, name === 'mamachari' || name === 'sport-bicycle' || name === 'bike' || name === 'moped')
     }
     for (const im of list) {
       const a = this.pushAcc.get(im.id) ?? { dv: 0, ds: 0 }

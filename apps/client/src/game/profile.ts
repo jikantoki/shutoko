@@ -63,7 +63,8 @@ export function isLicenseNumber(v: unknown, firstPlayDate: string): v is string 
 }
 
 /** 車種から免許の種類欄で光らせる区分。タクシーは二種、バイクは大型自動二輪、それ以外は普通 */
-export function licenseKind(model: CarModel): '普自二' | '大自二' | '普二' {
+export function licenseKind(model: CarModel): '普自二' | '大自二' | '普二' | '原付' {
+  if (model === 'moped') return '原付'
   if (model === 'bike') return '大自二'
   if (model === 'taxi') return '普二'
   return '普自二'
@@ -71,6 +72,7 @@ export function licenseKind(model: CarModel): '普自二' | '大自二' | '普�
 
 /** 免許の条件等欄の表記（車種区分に応じた限定） */
 export function licenseCondition(model: CarModel): string {
+  if (model === 'moped') return '原付限定'
   if (model === 'bike') return '二輪車限定'
   if (model.startsWith('kei')) return '軽自動車限定'
   if (model === 'taxi') return '事業用限定'

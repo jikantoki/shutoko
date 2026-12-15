@@ -83,7 +83,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       </ul>
       <ul v-else-if="tutorialStep === 1" class="sub points">
         <li><strong>使い道</strong>: 車両購入</li>
-        <li><strong>軽自動車</strong>: 最初から解放</li>
+        <li><strong>軽自動車・原付</strong>: 最初から解放</li>
         <li><strong>その他の車種</strong>: 「車・ナンバー」で<strong>1000コイン</strong>（未購入でも3Dプレビュー可）</li>
         <li><strong>減るもの</strong>:</li>
         <li class="indent">高速料金: 降りたとき直線1kmあたり100コイン</li>
