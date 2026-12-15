@@ -21,8 +21,8 @@
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
- *   TRAFFIC_COUNT  首都高の MOB の台数（既定 4500、上限 40000）
- *   GROUND_TRAFFIC 一般道の MOB の台数（既定 9500、上限 60000）
+ *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 4500、上限 150000。実体は8000台までで遠方は密度）
+ *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 9500、上限 850000。実体は16000台までで遠方は密度）
  *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500、上限 20000。一般道の左端を時速15〜30kmで走る）
  *                  上限を超えた分は上限に丸め、数値として読めない場合は既定値で起動する
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
@@ -71,6 +71,7 @@ import {
   sanitizeName,
   sanitizeChatText,
   MOB_COUNT_MAX,
+  MOB_ENTITY_CAP,
   sanitizeMobCount,
   CHAT_COOLDOWN_SEC,
   sanitizeHornFreqs,
@@ -180,9 +181,9 @@ const net = new RoadNetwork(
     ? decodeNetwork((() => { const b = readFileSync(networkFile); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })())
     : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData),
 )
-const sim = new TrafficSim(net, { count: TRAFFIC_COUNT })
+const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express })
 // 一般道の MOB（番号は 100万から）
-const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000 })
+const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
 // 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
 // 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
 const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
@@ -512,7 +513,7 @@ const http = createServer((req, res) => {
           mobLod: {
             near: sim.lodCounts.near + ground.lodCounts.near + bicycle.lodCounts.near,
             mid: sim.lodCounts.mid + ground.lodCounts.mid + bicycle.lodCounts.mid,
-            far: sim.lodCounts.far + ground.lodCounts.far + bicycle.lodCounts.far,
+            far: sim.lodCounts.far + ground.lodCounts.far + bicycle.lodCounts.far + Math.round(sim.densityCount + ground.densityCount),
           },
         }),
       ),
@@ -1172,7 +1173,7 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
 wss.on('connection', (ws, req) => {
   const c: Client = { id: nextId++, ws, player: null, ghost: null, playersTier: false, mobRadius: 1500, watchId: null, metaSent: new Map(), fullMetaSent: new Map(), nearCount: 0, nearBuf: null, pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
   clients.set(ws, c)
-  send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length + bicycle.vehicles.length })
+  send(ws, { t: 'welcome', id: c.id, vehicles: sim.targetCount + ground.targetCount + bicycle.targetCount })
   sendRaw(ws, timeMessage())
   sendRaw(ws, windMessage())
   sendRaw(ws, weatherMessage())
@@ -1435,14 +1436,14 @@ setInterval(() => {
   bd.ground = performance.now() - phaseStart
   phaseStart = performance.now()
 
-  // 渋滞情報は2秒ごとに集計して配る（色の付いた区間だけなので数KB程度。
-  // 移動平均の時定数20秒に対して2秒間隔で十分で、集計のスパイクも半分になる）
+  // 渋滞情報は2秒ごとに配る（色の付いた区間だけなので数KB程度。
+  // 移動平均の時定数20秒に対して2秒間隔で十分）。
+  // 集計は区間キーの剰余で20分割して毎tick少しずつ行う（密度セル約15万個を
+  // 一括集計すると100ms級のスパイクになるため。各区間は2秒に1回集計される）
   let congestionBuf: ArrayBuffer | null = null
   // 渋滞集計は車だけ（自転車は遅いのが普通なので入れない）
-  if (tickCount % 20 === 0) {
-    congestion.sample([sim, ground], 2)
-    congestionBuf = congestion.encode()
-  }
+  congestion.sample([sim, ground], 2, tickCount % 20, 20)
+  if (tickCount % 20 === 0) congestionBuf = congestion.encode()
   bd.congestion = performance.now() - phaseStart
   phaseStart = performance.now()
 

@@ -114,7 +114,7 @@ export class CongestionTracker {
    */
   private aggCap = 1 << 16
   private aggKeys = new Int32Array(this.aggCap).fill(-1)
-  private aggN = new Uint16Array(this.aggCap)
+  private aggN = new Float32Array(this.aggCap)
   private aggRatio = new Float32Array(this.aggCap)
   private aggUsed: number[] = []
 
@@ -141,18 +141,21 @@ export class CongestionTracker {
    * dtSec は前回呼んでからの秒数（サーバー・Worker とも2秒ごとに呼ぶ）。
    * 車のいない区間の減衰は毎回全区間を回さず、次に車が来たとき／segments() でまとめて適用する
    */
-  sample(sims: TrafficSim[], dtSec = 2): void {
-    this.nowSec += dtSec
+  sample(sims: TrafficSim[], dtSec = 2, slice = 0, slices = 1): void {
+    // slices 分割すると、区間キーの剰余で分けて毎tick少しずつ集計できる
+    // （密度セル約15万個を2秒ごとに一括集計すると100ms級のスパイクになるため。
+    // 各区間は dtSec ごとに1回集計される点は変わらない）
+    this.nowSec += dtSec / slices
     const alpha = 1 - Math.exp(-dtSec / TAU_SEC)
     const geom = congestionGeom(this.net)
     const { bins, invLimitMs, eligible, length } = geom
     // 一時表が足りなければ広げる（区間数は台数に比例する）
     let total = 0
-    for (const sim of sims) if (sim.mode !== 'bicycle') total += sim.vehicles.length
+    for (const sim of sims) if (sim.mode !== 'bicycle') total += sim.vehicles.length + sim.densityCells
     while (this.aggCap < total * 2) {
       this.aggCap *= 2
       this.aggKeys = new Int32Array(this.aggCap).fill(-1)
-      this.aggN = new Uint16Array(this.aggCap)
+      this.aggN = new Float32Array(this.aggCap)
       this.aggRatio = new Float32Array(this.aggCap)
     }
     const mask = this.aggCap - 1
@@ -171,6 +174,7 @@ export class CongestionTracker {
         const nb = bins[ei]
         const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / length[ei]) * nb)))
         const key = ei * BIN_STRIDE + bin
+        if (slices > 1 && key % slices !== slice) continue
         let slot = (key * 2654435761) & mask
         while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
         if (keys[slot] === -1) {
@@ -183,6 +187,28 @@ export class CongestionTracker {
         const ratio = v.v * invLimitMs[ei]
         aggRatio[slot] += ratio > 1.5 ? 1.5 : ratio
       }
+    }
+    // 遠方の密度分も同じ区間へ混ぜる（実体＋密度で見た目台数になる。
+    // 密度セルの区切りは渋滞集計と同じ約150mなので、そのまま同じキーに入る。
+    // 1台未満のセルは単独では黄色の密度しきい値に届かないため省く。
+    // 一般道の密度セルは約15万個あり、全セルを混ぜると集計が大きなスパイクになる）
+    for (const sim of sims) {
+      if (sim.mode === 'bicycle') continue
+      sim.forEachDensityCellRaw(1, (ei, bin, count, speed) => {
+        if (!eligible[ei]) return
+        const key = ei * BIN_STRIDE + bin
+        let slot = (key * 2654435761) & mask
+        while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
+        if (keys[slot] === -1) {
+          keys[slot] = key
+          aggN[slot] = 0
+          aggRatio[slot] = 0
+          used.push(slot)
+        }
+        aggN[slot] += count
+        const ratio = speed * invLimitMs[ei]
+        aggRatio[slot] += (ratio > 1.5 ? 1.5 : ratio) * count
+      }, slice, slices)
     }
     for (const slot of used) {
       const key = keys[slot]

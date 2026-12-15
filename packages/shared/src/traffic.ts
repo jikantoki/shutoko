@@ -17,6 +17,9 @@
 import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
+import { DensityField, DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M, type DensityCellView } from './density.ts'
+
+export { DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M } from './density.ts'
 
 export interface VehicleType {
   name: 'sedan' | 'kei' | 'minivan' | 'truck' | 'bus' | 'bike' | 'kei-wagon' | 'sport-sedan' | 'kei-truck' | 'taxi' | 'classic-sedan' | 'matsuroku' | 'kei-van' | 'kei-offroad' | 'kei-special' | 'kei-basic' | 'luxury-minivan' | 'one-box' | 'compact-sport' | 'eco-car' | 'compact-car' | 'mamachari' | 'sport-bicycle' | 'moped'
@@ -198,8 +201,14 @@ export interface Ghost {
 }
 
 export interface TrafficOptions {
-  /** 走らせる台数 */
+  /** 走らせる台数（見た目台数。entityCap を超えた分は遠方で密度として持つ） */
   count: number
+  /**
+   * 実体（Vehicle）として持つ上限。count がこれを超えると、超えた分と
+   * プレイヤーから遠い実体は密度モデル（density.ts）で持つ。
+   * 省略すると count 全部を実体で持つ（従来どおり。自転車は密度化しない）
+   */
+  entityCap?: number
   seed?: number
   /** motorway = 首都高（既定）、ground = 一般道、bicycle = 自転車（一般道の左端） */
   mode?: 'motorway' | 'ground' | 'bicycle'
@@ -367,8 +376,24 @@ export class TrafficSim {
    * 位置は毎tick進める（管理画面の「遠方MOBの簡略化」。サーバーが入れる）
    */
   farSaver = true
+  /** 見た目台数（実体＋密度＋スポーン待ち）。targetCount はこれを返す */
+  private apparentTarget = 0
+  /** 実体の上限（これを超えた見た目台数は密度で持つ） */
+  private readonly entityCap: number
+  /** 遠方の密度モデル（必要になったときだけ作る） */
+  private density: DensityField | null = null
+  /** 密度へ戻した実体の空き枠（実体化で使い回す。スポーン待ちとは別） */
+  private reserveList: number[] = []
+  /** 密度の更新・出し入れの蓄積時間（秒。1秒ごとにまとめて行う） */
+  private densityAccum = 0
+  /** 基準点が跳んだ直後に密度の出し入れを即時行う印 */
+  private densityForce = false
+  private densityCandidates: DensityCellView[] = []
+  /** 直近の密度の出し入れの計測（負荷画面・ベンチマーク用） */
+  readonly densityStats = { reconcileMs: 0, densityStepMs: 0, dematerialized: 0, materialized: 0 }
   /** 更新頻度の基準点（null = 全車毎tick計算、空 = 全車遠方扱い） */
   private focus: FocusPoint[] | null = null
+  private focusGrid: Map<number, FocusPoint[]> | null = null
   /** 前回区分を全車再判定したときの基準点（大きく動いたら再判定する） */
   private focusSnapshot: FocusPoint[] | null = null
   /** 直近の step での区分ごとの台数（/stats 用） */
@@ -426,25 +451,60 @@ export class TrafficSim {
       if (this.mode === 'motorway' && t.name === 'moped') return
       for (let k = 0; k < t.weight; k++) this.typeTable.push(i)
     })
+    this.entityCap = this.mode === 'bicycle' ? Infinity : (opts.entityCap ?? Infinity)
     this.setCount(opts.count)
     this.scatter()
   }
 
-  /** 目標台数（増やした直後はスポーン待ちの分だけ activeCount より多い） */
+  /** 目標台数（見た目台数。実体＋密度。増やした直後はスポーン待ちの分だけ activeCount より多い） */
   get targetCount(): number {
-    return this.vehicles.length
+    return this.apparentTarget
   }
 
-  get activeCount(): number {
+  /** 実体として動いている台数 */
+  get entityActiveCount(): number {
     let n = 0
     for (const v of this.vehicles) if (v.active) n++
     return n
   }
 
-  /** 台数を変える */
+  /** 密度として持っている台数（小数） */
+  get densityCount(): number {
+    return this.density?.total ?? 0
+  }
+
+  /** 密度セルの数（台数のあるセル） */
+  get densityCells(): number {
+    return this.density?.activeCells ?? 0
+  }
+
+  /** 見た目の稼働台数（実体＋密度） */
+  get activeCount(): number {
+    return this.entityActiveCount + Math.round(this.densityCount)
+  }
+
+  /** 密度モデルが動いているか（見た目台数が実体上限を超えている、または密度に残りがある） */
+  get densityActive(): boolean {
+    return this.density !== null && (this.apparentTarget > this.entityCap || this.density.total > 0.5)
+  }
+
+  /** 密度モデルを用意する（対象は首都高・一般道の幹線だけ。自転車は密度化しない） */
+  private ensureDensity(): DensityField | null {
+    if (this.mode === 'bicycle') return null
+    if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode)
+    return this.density
+  }
+
+  /**
+   * 見た目台数を変える。実体は entityCap までしか作らず、超えた分は密度へ配る。
+   * 減らすときは密度から先に減らし、それでも足りなければ実体を減らす
+   */
   setCount(count: number): void {
+    count = Math.max(0, Math.round(count))
+    const poolTarget = Math.min(count, this.entityCap)
+    this.apparentTarget = count
     const before = this.vehicles.length
-    while (this.vehicles.length < count) {
+    while (this.vehicles.length < poolTarget) {
       if (this.mode === 'bicycle') {
         // ママチャリ65%（巡航 時速15〜22km）・スポーツ自転車35%（時速22〜30km）
         const sport = this.rng() < 0.35
@@ -462,8 +522,8 @@ export class TrafficSim {
       this.vehicles[i].index = i
       this.inactiveList.push(i)
     }
-    if (this.vehicles.length > count) {
-      for (let i = count; i < this.vehicles.length; i++) {
+    if (this.vehicles.length > poolTarget) {
+      for (let i = poolTarget; i < this.vehicles.length; i++) {
         const v = this.vehicles[i]
         if (v.active) {
           this.removeLane(v)
@@ -471,8 +531,9 @@ export class TrafficSim {
           v.active = false
         }
       }
-      this.vehicles.length = count
-      this.inactiveList = this.inactiveList.filter((i) => i < count)
+      this.vehicles.length = poolTarget
+      this.inactiveList = this.inactiveList.filter((i) => i < poolTarget)
+      this.reserveList = this.reserveList.filter((i) => i < poolTarget)
       // 予約に残った古い番号を捨てる（台数変更はまれなので全車訪れ直す）
       for (const b of this.buckets) b.length = 0
       this.visitAll = true
@@ -488,6 +549,169 @@ export class TrafficSim {
       this.scheduledTick = grow(this.scheduledTick, (n) => new Int32Array(n).fill(-1))
       this.lastVisitTick = grow(this.lastVisitTick, (n) => new Int32Array(n))
     }
+    // 密度側の増減: 見た目台数から、実体として存在する分（稼働＋スポーン待ち。
+    // 密度へ戻した空き枠は台数に数えない）を引いた残りが密度の目標
+    const represented = this.entityActiveCount + this.inactiveList.length
+    const densityTarget = Math.max(0, count - represented)
+    if (densityTarget > 0 || (this.density && this.density.total > 0)) {
+      const density = this.ensureDensity()
+      if (density) {
+        const diff = densityTarget - density.total
+        if (diff > 0) density.addDistributed(diff)
+        else if (diff < 0) density.removeDistributed(-diff)
+      }
+    }
+    this.densityForce = true
+  }
+
+  /** 基準点から半径の外か（エッジの外接円で判定。遠方間引きと同じ考え方） */
+  private beyondFocus(edge: number, radius: number): boolean {
+    const focus = this.focus
+    if (!focus) return false
+    const r = radius + this.geom.radius[edge]
+    return this.nearestFocusD2(this.geom.cx[edge], this.geom.cz[edge], r) === Infinity
+  }
+
+  /**
+   * 密度と実体の出し入れ＋密度の進行（1秒ごと。基準点が跳んだときは即時）。
+   * - どのプレイヤーからも DENSITY_DEMATERIALIZE_M より遠い実体は密度へ戻す
+   *   （生活道路など密度セルのない道の車、ゴースト、プレイヤーに押された直後の車は戻さない）
+   * - DENSITY_MATERIALIZE_M 以内のセルの台数は、車間が空く範囲で実体へ戻す
+   *   （実体の空き枠が足りない場合は近いセルから優先し、残りは密度のまま。
+   *    同時接続が多いときは近傍の密度が全部実体にならないことがあるが、
+   *    渋滞表示と全体の台数は密度側で保たれる）
+   * - farSaver が切れている間は出し入れを止める（遠方も実体のまま進める従来動作。
+   *   ただし見た目台数が実体上限を超えた分は密度に残る）
+   */
+  private reconcileDensity(dtSec: number): void {
+    const t0 = performance.now()
+    let dematerialized = 0
+    let materialized = 0
+    const density = this.density
+    if (!density) return
+    if (!this.densityActive && density.total <= 0.5) return
+    const focus = this.focus
+    // 出口・詰まりでしまった実体は、ランダムな場所へ出し直さず密度へ戻す
+    // （出し直しは密度の出口→入口の流れと実体化が受け持つ）
+    if (this.inactiveList.length > 0) {
+      density.addDistributed(this.inactiveList.length)
+      for (const i of this.inactiveList) this.reserveList.push(i)
+      this.inactiveList.length = 0
+    }
+    // 1) 遠い実体を密度へ戻す（farSaver を切っている間は戻さない）
+    if (focus && this.farSaver) {
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i]
+        if (!v.active || v.ghost) continue
+        if (v.lod === 1) continue // 近距離（1800m以内）は戻し半径2400mの内側なので判定不要
+        if (!density.hasEdge(v.edge)) continue
+        if (!this.beyondFocus(v.edge, DENSITY_DEMATERIALIZE_M)) continue
+        if (!density.addVehicle(v.edge, v.s)) continue
+        this.removeLane(v)
+        this.lodDec(v)
+        v.active = false
+        v.coarseT = 0
+        v.coarseGap = undefined
+        this.reserveList.push(i)
+        dematerialized++
+      }
+    }
+    // 2) 密度の進行は step 側で毎tick分割して行う（ここでは出し入れだけ）
+    // 3) 近いセルを実体へ戻す
+    if (!focus || focus.length === 0) return
+    if (this.reserveList.length === 0) return
+    const cells = density.cellsNear(focus, DENSITY_MATERIALIZE_M, this.densityCandidates)
+    if (cells.length === 0) return
+    // 近いセルから優先する（実体の空き枠が足りないときの劣化を遠い側に寄せる）。
+    // 距離は先に1回だけ計算する（基準点が多いときに比較のたびに全基準点を回さない）
+    const dists = cells.map((c) => this.nearestFocusD2(c.cx, c.cz, DENSITY_MATERIALIZE_M + 500))
+    const order = cells.map((_, i) => i).sort((a, b) => dists[a] - dists[b])
+    const sorted = order.map((i) => cells[i])
+    cells.length = 0
+    cells.push(...sorted)
+    // 1回の出し入れで作る実体の上限（ジャンプ直後のスパイクを抑える。残りは次の1秒で）
+    let budget = this.densityForce ? 6000 : 2500
+    for (const cell of cells) {
+      if (budget <= 0) break
+      let want = Math.floor(cell.count)
+      if (want <= 0) continue
+      const edge = this.net.allEdges[cell.edge]
+      // 車線ごとに置ける台数（車間9m以上を空ける）
+      const perLane = Math.max(1, Math.floor((cell.s1 - cell.s0) / 9))
+      want = Math.min(want, perLane * cell.lanes, budget)
+      let placed = 0
+      for (let k = 0; k < want; k++) {
+        const lane = k % cell.lanes
+        const slot = Math.floor(k / cell.lanes)
+        // セル内へ等間隔に置く（車列の間隔は密度から決まる。少しずらして等間隔感を消す）
+        const frac = (slot + 0.5) / perLane
+        const s = cell.s0 + (cell.s1 - cell.s0) * Math.min(0.97, Math.max(0.03, frac + (this.rng() - 0.5) * 0.04))
+        const list = this.lanesMap.get(laneKey(cell.edge, lane))
+        let blocked = false
+        if (list) {
+          for (const o of list) {
+            if (Math.abs(o.s - s) < 8 + TYPE_LENGTH[o.type]) {
+              blocked = true
+              break
+            }
+          }
+        }
+        if (blocked) continue
+        const idx = this.reserveList.pop()
+        if (idx === undefined) break
+        const v = this.vehicles[idx]
+        if (!v || v.active) continue
+        v.edge = cell.edge
+        v.lane = lane
+        v.lanePos = lane
+        v.s = s
+        v.v = Math.min(cell.speed, this.desiredSpeed(v, edge))
+        v.next = this.chooseNext(edge)
+        v.stopped = false
+        v.held = false
+        v.stuck = 0
+        v.odo = 0
+        v.signalGraceUntil = undefined
+        v.pendingLane = -1
+        v.indicator = 0
+        v.stoppedT = 0
+        v.avoiding = false
+        v.coarseT = 0
+        v.coarseGap = undefined
+        v.lod = undefined
+        v.a = 0
+        v.cooldown = 1 + this.rng() * 2
+        v.active = true
+        this.insertLane(v)
+        this.lastVisitTick[idx] = this.tick
+        this.schedule(idx, this.tick + 1)
+        placed++
+        budget--
+      }
+      if (placed > 0) {
+        density.take(cell.cell, placed)
+        materialized += placed
+      }
+      if (this.reserveList.length === 0) break
+    }
+    this.densityStats.reconcileMs = performance.now() - t0
+    this.densityStats.dematerialized = dematerialized
+    this.densityStats.materialized = materialized
+  }
+
+  /** 密度セルを見る（渋滞集計・観覧配信・計測用） */
+  forEachDensityCell(fn: (v: DensityCellView) => void): void {
+    this.density?.forEachCell(fn)
+  }
+
+  /** 密度セルをオブジェクトなしで見る（渋滞集計用） */
+  forEachDensityCellRaw(
+    minCount: number,
+    fn: (edge: number, bin: number, count: number, speed: number) => void,
+    slice = 0,
+    slices = 1,
+  ): void {
+    this.density?.forEachCellRaw(minCount, fn, slice, slices)
   }
 
   /** 区分ごとの台数の増減（lodCounts を毎tick数え直さない） */
@@ -574,6 +798,50 @@ export class TrafficSim {
    */
   setFocus(points: FocusPoint[] | null): void {
     this.focus = points
+    // 基準点が多いとき（同時接続1000人）は格子で引く。全基準点の走査を車ごとにやらない
+    if (points && points.length > 32) {
+      const grid = new Map<number, FocusPoint[]>()
+      for (const f of points) {
+        const key = (Math.floor(f.x / 2500) + 32768) * 65536 + (Math.floor(f.z / 2500) + 32768)
+        const list = grid.get(key)
+        if (list) list.push(f)
+        else grid.set(key, [f])
+      }
+      this.focusGrid = grid
+    } else this.focusGrid = null
+  }
+
+  /** 半径 cap 以内にある基準点までの距離の2乗（無ければ Infinity） */
+  private nearestFocusD2(x: number, z: number, cap: number): number {
+    const focus = this.focus
+    if (!focus) return Infinity
+    let best = Infinity
+    const cap2 = cap * cap
+    if (this.focusGrid) {
+      const range = Math.ceil(cap / 2500)
+      const gx = Math.floor(x / 2500)
+      const gz = Math.floor(z / 2500)
+      for (let ix = gx - range; ix <= gx + range; ix++) {
+        for (let iz = gz - range; iz <= gz + range; iz++) {
+          const list = this.focusGrid.get((ix + 32768) * 65536 + (iz + 32768))
+          if (!list) continue
+          for (const f of list) {
+            const dx = x - f.x
+            const dz = z - f.z
+            const d = dx * dx + dz * dz
+            if (d < best) best = d
+          }
+        }
+      }
+      return best <= cap2 ? best : Infinity
+    }
+    for (const f of focus) {
+      const dx = x - f.x
+      const dz = z - f.z
+      const d = dx * dx + dz * dz
+      if (d < best) best = d
+    }
+    return best <= cap2 ? best : Infinity
   }
 
   /** 指定エッジの希望速度を下げる（意図的に渋滞を起こす場所）。factor=1 で解除 */
@@ -985,6 +1253,20 @@ export class TrafficSim {
       this.lastFarSaver = this.farSaver
       forceTier = true
     }
+    // 密度と実体の出し入れ＋密度の進行は1秒ごと（基準点が跳んだときは即時。
+    // 跳んだ先で車列が途切れて見えないよう、実体化をこの tick の前に済ませる）
+    this.densityAccum += dt
+    if (this.density && this.densityActive) {
+      // 密度はセルを10分割して毎tick進める（各セル1秒に1回。全セル一括のスパイク回避）
+      this.density.step(1, this.time, this.tick % 10, 10)
+      this.densityStats.densityStepMs = this.density.lastStepMs
+    }
+    if (forceTier) this.densityForce = true
+    if (this.density && (this.densityForce || this.densityAccum >= 1)) {
+      this.reconcileDensity(Math.min(this.densityAccum, 2))
+      this.densityAccum = 0
+      this.densityForce = false
+    }
     this.dueList.length = 0
     for (const i of this.moveList) this.moveFlag[i] = 0
     this.moveList.length = 0
@@ -1011,17 +1293,8 @@ export class TrafficSim {
         const nearR = MOB_LOD_NEAR_M + grad[ei]
         const midR = MOB_LOD_MID_M + grad[ei]
         const ecx = gcx[ei], ecz = gcz[ei]
-        k = farTicks
-        for (const f of focus) {
-          const dx = ecx - f.x
-          const dz = ecz - f.z
-          const d2 = dx * dx + dz * dz
-          if (d2 <= nearR * nearR) {
-            k = 1
-            break
-          }
-          if (d2 <= midR * midR) k = MOB_LOD_MID_TICKS
-        }
+        const d2 = this.nearestFocusD2(ecx, ecz, midR)
+        k = d2 <= nearR * nearR ? 1 : d2 <= midR * midR ? MOB_LOD_MID_TICKS : farTicks
       }
       if (v.lod !== k) {
         this.lodDec(v)

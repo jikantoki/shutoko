@@ -18,6 +18,9 @@
  *   自転車や一般道の後半が丸ごと出なかった。等間隔の抜き取りで偏りをなくす）
  * - 座標の刻みは道路網の広がりから決める（±32,768m に収まれば1m刻み。
  *   横浜・千葉方面へ範囲を広げても端で潰れないよう、必要なら2m・4m刻みにする）
+ * - 遠方の密度分は、実体の後ろのスロットへ区間ごとの代表点として出す
+ *   （上限3万点のうち最大1万点を密度分に回す。1区間あたり最大4点。
+ *   見た目台数全部は出さないが、車列・渋滞の広がりは見える）
  *
  * 観覧を申し出たクライアント（protocol の { t: 'view' }）にだけ送るので、
  * プレイ中のクライアントの通信量は増えない。符号化は観覧者の人数によらず
@@ -69,21 +72,27 @@ function coordShift(net: RoadNetwork): number {
 export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuffer {
   let total = 0
   let totalActive = 0
+  let densitySlotsWanted = 0
   for (const sim of sims) {
     total += sim.vehicles.length
     totalActive += sim.activeCount
+    densitySlotsWanted += sim.densityCells * 2
   }
   const shift = coordShift(net)
   const unit = 2 ** shift
+  // 密度分の代表点に最大1万点を回し、残りを実体に配る
+  const densitySlots = Math.min(10000, densitySlotsWanted, Math.max(0, VIEWER_MOB_MAX_DOTS - Math.min(total, 20000)))
+  const entityBudget = VIEWER_MOB_MAX_DOTS - densitySlots
   // シミュレーションごとに台数比例で点の枠を配り、等間隔で抜き取る。
   // 枠の並びは毎回同じなので、台数が変わらない間はスロットごとに補間できる
   const strides = sims.map((sim) => {
-    if (total <= VIEWER_MOB_MAX_DOTS || sim.vehicles.length === 0) return 1
-    const alloc = Math.max(1, Math.floor((VIEWER_MOB_MAX_DOTS * sim.vehicles.length) / total))
+    if (total <= entityBudget || sim.vehicles.length === 0) return 1
+    const alloc = Math.max(1, Math.floor((entityBudget * sim.vehicles.length) / total))
     return Math.ceil(sim.vehicles.length / alloc)
   })
-  let n = 0
-  for (let i = 0; i < sims.length; i++) n += Math.ceil(sims[i].vehicles.length / strides[i])
+  let entityN = 0
+  for (let i = 0; i < sims.length; i++) entityN += Math.ceil(sims[i].vehicles.length / strides[i])
+  const n = entityN + densitySlots
   const buf = new ArrayBuffer(HEADER + n * RECORD)
   const u8 = new Uint8Array(buf)
   const u16 = new Uint16Array(buf)
@@ -97,6 +106,7 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
   u8[13] = strides.some((st) => st > 1) ? 1 : 0 // 点を抜き取っているか
   const smp = createSample()
   let o = HEADER
+  let k = 0
   for (let i = 0; i < sims.length; i++) {
     const stride = strides[i]
     const vehicles = sims[i].vehicles
@@ -116,7 +126,33 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
         u16[(o >> 1) + 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z / unit) + OFFSET))
       }
       o += RECORD
+      k++
     }
+  }
+  // 密度分の代表点（実体のスロットの後ろ。区間の台数に応じて最大4点）
+  for (const sim of sims) {
+    if (k >= n) break
+    sim.forEachDensityCell((cell) => {
+      if (k >= n || cell.count < 2) return
+      const e = net.allEdges[cell.edge]
+      const dots = Math.min(4, Math.floor(cell.count / 3))
+      for (let d = 0; d < dots && k < n; d++) {
+        const sPos = cell.s0 + ((cell.s1 - cell.s0) * (d + 0.5)) / dots
+        const lat = RoadNetwork.laneOffset(e, Math.min(d % cell.lanes, e.simLanes - 1))
+        net.sample(e, sPos, lat, smp)
+        u16[o >> 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.x / unit) + OFFSET))
+        u16[(o >> 1) + 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z / unit) + OFFSET))
+        o += RECORD
+        k++
+      }
+    })
+  }
+  // 使い切らなかったスロットは「いない」で埋める
+  while (k < n) {
+    u16[o >> 1] = ABSENT
+    u16[(o >> 1) + 1] = ABSENT
+    o += RECORD
+    k++
   }
   return buf
 }

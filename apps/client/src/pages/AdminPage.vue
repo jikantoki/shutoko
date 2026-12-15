@@ -15,7 +15,7 @@ import {
   type AdminAccountUser,
 } from '../game/account.ts'
 import { useAdminSession } from '../game/adminSession.ts'
-import { MOB_COUNT_MAX, MOB_CAR_COUNT_MAX, MOB_TOTAL_COUNT_MAX } from '@shutoko/shared'
+import { MOB_COUNT_MAX, MOB_CAR_COUNT_MAX, MOB_TOTAL_COUNT_MAX, MOB_ENTITY_CAP } from '@shutoko/shared'
 import AdminLogin from '../components/AdminLogin.vue'
 import PlayerName from '../components/PlayerName.vue'
 
@@ -372,10 +372,12 @@ onBeforeUnmount(() => {
             <input v-model.number="form.bicycleCount" type="number" min="0" :max="MOB_COUNT_MAX.bicycle" step="100" />
           </label>
           <p class="hint">
-            MOB 台数の上限は首都高 {{ MOB_COUNT_MAX.express.toLocaleString() }} 台・一般道
+            MOB 台数は見た目台数（実体＋遠方の密度）で、上限は首都高 {{ MOB_COUNT_MAX.express.toLocaleString() }} 台・一般道
             {{ MOB_COUNT_MAX.ground.toLocaleString() }} 台（車合計 {{ MOB_CAR_COUNT_MAX.toLocaleString() }} 台）・自転車
-            {{ MOB_COUNT_MAX.bicycle.toLocaleString() }} 台（全体 {{ MOB_TOTAL_COUNT_MAX.toLocaleString() }} 台）です。全部を上限まで上げると
-            サーバーの処理予算（100ms/tick）に近づくため、通常は全体10万台程度までが目安です。
+            {{ MOB_COUNT_MAX.bicycle.toLocaleString() }} 台（全体 {{ MOB_TOTAL_COUNT_MAX.toLocaleString() }} 台）です。
+            1台ずつ動かす実体は首都高 {{ MOB_ENTITY_CAP.express.toLocaleString() }} 台・一般道
+            {{ MOB_ENTITY_CAP.ground.toLocaleString() }} 台までで、プレイヤー近傍だけを実体にし、遠方は密度で持ちます。
+            上限まで上げると全線が重い渋滞になるため、現実の密度感は一般道22万〜44万台＋首都高1.4万〜3.5万台が目安です。
           </p>
           <label>
             <span class="field-label">ゲーム内の時刻（0〜24）</span>
@@ -404,7 +406,7 @@ onBeforeUnmount(() => {
           </label>
           <label class="check">
             <input v-model="form.farMobSaver" type="checkbox" />
-            <span class="check-text">遠方MOBの簡略化（どのプレイヤーからも4500mより遠いMOBは1秒ごとにまとめて進める）</span>
+            <span class="check-text">遠方MOBの簡略化（遠いMOBは密度で持ち、近づいたら実体に戻す。切ると遠方も実体のまま1秒ごとにまとめて進める）</span>
           </label>
           <button type="button" :disabled="busy" @click="save">適用する</button>
           <p v-if="notice" class="notice">{{ notice }}</p>
