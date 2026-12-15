@@ -48,10 +48,10 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
       if (signalPriority) sendSignals(signalPriority.tick(ground.time))
       ground.step(0.1)
       bicycle.step(0.1)
-      // 渋滞情報は1秒ごとに集計し、2秒ごとに送る（サーバーと同じ）
+      // 渋滞情報は2秒ごとに集計して送る（サーバーと同じ）
       tick++
-      if (congestion && tick % 10 === 0) congestion.sample([sim, ground], 1)
       if (congestion && tick % 20 === 0) {
+        congestion.sample([sim, ground], 2)
         const cbuf = congestion.encode()
         ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
       }

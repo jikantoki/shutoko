@@ -6,8 +6,8 @@
  * 台数を、時定数20秒の指数移動平均でならす。信号待ちで一瞬止まっただけでは色が付かず、
  * 数十秒続く遅さ・固まりだけが黄色（混雑）・赤（渋滞）になる。
  *
- * 集計はサーバー（オフライン時は Web Worker）で行い、色の付いた区間だけを
- * 2秒ごとにバイナリで配る。全体地図でも広域の渋滞が見える。
+ * 集計はサーバー（オフライン時は Web Worker）で2秒ごとに行い、色の付いた区間だけを
+ * バイナリで配る。全体地図でも広域の渋滞が見える。
  * 生活道路・施設内の道（residential / service）は MOB がほぼ走らないので対象外。
  */
 import type { Edge, RoadNetwork } from './network.ts'
@@ -59,14 +59,64 @@ interface SegmentState {
   /** 台数（移動平均） */
   count: number
   level: 0 | 1 | 2
+  /** 最後に車がいた集計時刻（秒）。車のいない間の減衰は次に触るときにまとめて適用する */
+  lastSeen: number
+}
+
+/**
+ * エッジごとの集計用定数を型付き配列に写したもの（道路網ごとに1回だけ作る）。
+ * 集計は全車を回すので、Edge オブジェクトと箱入りの小数を引かないようにする
+ */
+interface CongestionGeom {
+  bins: Uint8Array
+  /** 制限速度の逆数（割合 = v × これ） */
+  invLimitMs: Float32Array
+  /** 密度 = 台数 × これ（区間長・車線数を織り込み済み） */
+  densityFactor: Float32Array
+  /** 集計対象か（生活道路・施設内の道は除く） */
+  eligible: Uint8Array
+  length: Float64Array
+}
+const congestionGeomCache = new WeakMap<RoadNetwork, CongestionGeom>()
+function congestionGeom(net: RoadNetwork): CongestionGeom {
+  let g = congestionGeomCache.get(net)
+  if (!g) {
+    const n = net.allEdges.length
+    g = {
+      bins: new Uint8Array(n), invLimitMs: new Float32Array(n),
+      densityFactor: new Float32Array(n), eligible: new Uint8Array(n),
+      length: new Float64Array(n),
+    }
+    for (const e of net.allEdges) {
+      const nb = congestionBins(e)
+      g.bins[e.id] = nb
+      g.invLimitMs[e.id] = 3.6 / e.limit
+      const binLen = e.length / nb
+      // 短いエッジは1台いるだけで密度が跳ねるので、長さは60m以上として数える
+      g.densityFactor[e.id] = 1 / ((Math.max(binLen, 60) / 1000) * e.simLanes)
+      g.eligible[e.id] = e.kind !== 'residential' && e.kind !== 'service' ? 1 : 0
+      g.length[e.id] = e.length
+    }
+    congestionGeomCache.set(net, g)
+  }
+  return g
 }
 
 export class CongestionTracker {
   private state = new Map<number, SegmentState>()
   private net: RoadNetwork
-  /** 集計用の作業領域（毎回作り直さない） */
-  private agg = new Map<number, { n: number; ratio: number }>()
-  private aggPool: { n: number; ratio: number }[] = []
+  /** 集計時刻（秒。sample の dtSec を積み上げる） */
+  private nowSec = 0
+  /**
+   * 集計用の一時表（開番地法のハッシュ表を型付き配列で持つ）。
+   * Map と小さいオブジェクトの確保が集計スパイクの主因だったため。
+   * 使ったスロットだけ used に覚えて、次回はそこだけ空に戻す
+   */
+  private aggCap = 1 << 16
+  private aggKeys = new Int32Array(this.aggCap).fill(-1)
+  private aggN = new Uint16Array(this.aggCap)
+  private aggRatio = new Float32Array(this.aggCap)
+  private aggUsed: number[] = []
 
   /** 溜めた移動平均を捨てる（無人で交通が止まっていた明けに、古い渋滞表示を残さないため） */
   reset(): void {
@@ -77,56 +127,80 @@ export class CongestionTracker {
     this.net = net
   }
 
+  /** 車のいなかった間の減衰を適用する（空いている状態へ時定数で戻す） */
+  private decay(st: SegmentState, elapsed: number): void {
+    if (elapsed <= 0) return
+    const f = Math.exp(-elapsed / TAU_SEC)
+    st.ratio = 1.1 + (st.ratio - 1.1) * f
+    st.density *= f
+    st.count *= f
+  }
+
   /**
    * MOB の現在位置から区間ごとの平均速度・密度・台数を測り、移動平均へ混ぜる。
-   * dtSec は前回呼んでからの秒数（サーバー・Worker とも1秒ごとに呼ぶ）。
+   * dtSec は前回呼んでからの秒数（サーバー・Worker とも2秒ごとに呼ぶ）。
+   * 車のいない区間の減衰は毎回全区間を回さず、次に車が来たとき／segments() でまとめて適用する
    */
-  sample(sims: TrafficSim[], dtSec = 1): void {
+  sample(sims: TrafficSim[], dtSec = 2): void {
+    this.nowSec += dtSec
     const alpha = 1 - Math.exp(-dtSec / TAU_SEC)
-    const agg = this.agg
-    agg.clear()
+    const geom = congestionGeom(this.net)
+    const { bins, invLimitMs, eligible, length } = geom
+    // 一時表が足りなければ広げる（区間数は台数に比例する）
+    let total = 0
+    for (const sim of sims) if (sim.mode !== 'bicycle') total += sim.vehicles.length
+    while (this.aggCap < total * 2) {
+      this.aggCap *= 2
+      this.aggKeys = new Int32Array(this.aggCap).fill(-1)
+      this.aggN = new Uint16Array(this.aggCap)
+      this.aggRatio = new Float32Array(this.aggCap)
+    }
+    const mask = this.aggCap - 1
+    const keys = this.aggKeys
+    const aggN = this.aggN
+    const aggRatio = this.aggRatio
+    const used = this.aggUsed
+    used.length = 0
     for (const sim of sims) {
       // 自転車は制限速度より遅いのが普通なので、渋滞判定には入れない
       if (sim.mode === 'bicycle') continue
       for (const v of sim.vehicles) {
         if (!v.active) continue
-        const e = this.net.allEdges[v.edge]
-        if (!e || e.kind === 'residential' || e.kind === 'service') continue
-        const nb = congestionBins(e)
-        const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / e.length) * nb)))
-        const key = v.edge * BIN_STRIDE + bin
-        let a = agg.get(key)
-        if (!a) {
-          a = this.aggPool.pop() ?? { n: 0, ratio: 0 }
-          a.n = 0
-          a.ratio = 0
-          agg.set(key, a)
+        const ei = v.edge
+        if (!eligible[ei]) continue
+        const nb = bins[ei]
+        const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / length[ei]) * nb)))
+        const key = ei * BIN_STRIDE + bin
+        let slot = (key * 2654435761) & mask
+        while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
+        if (keys[slot] === -1) {
+          keys[slot] = key
+          aggN[slot] = 0
+          aggRatio[slot] = 0
+          used.push(slot)
         }
-        a.n++
-        a.ratio += Math.min(1.5, v.v / (e.limit / 3.6))
+        aggN[slot]++
+        const ratio = v.v * invLimitMs[ei]
+        aggRatio[slot] += ratio > 1.5 ? 1.5 : ratio
       }
     }
-    for (const [key, a] of agg) {
-      const e = this.net.allEdges[Math.floor(key / BIN_STRIDE)]
-      const binLen = e.length / congestionBins(e)
-      // 短いエッジは1台いるだけで密度が跳ねるので、長さは60m以上として数える
-      const density = a.n / ((Math.max(binLen, 60) / 1000) * e.simLanes)
+    for (const slot of used) {
+      const key = keys[slot]
+      const n = aggN[slot]
+      const density = n * geom.densityFactor[Math.floor(key / BIN_STRIDE)]
       let st = this.state.get(key)
       // 初期値は「空いている」状態。起動直後（一般道の車がまだ止まっている）でも
       // いきなり真っ赤にならず、遅さが続いた区間だけが数十秒かけて色付く
-      if (!st) this.state.set(key, (st = { ratio: 1, density: 0, count: 0, level: 0 }))
-      st.ratio += (a.ratio / a.n - st.ratio) * alpha
+      if (!st) this.state.set(key, (st = { ratio: 1, density: 0, count: 0, level: 0, lastSeen: this.nowSec }))
+      else if (this.nowSec - st.lastSeen > dtSec * 1.5) {
+        // 車のいなかった間は空いている状態へ戻っていた分を先に適用する
+        this.decay(st, this.nowSec - st.lastSeen - dtSec)
+      }
+      st.lastSeen = this.nowSec
+      st.ratio += (aggRatio[slot] / n - st.ratio) * alpha
       st.density += (density - st.density) * alpha
-      st.count += (a.n - st.count) * alpha
-    }
-    for (const a of agg.values()) this.aggPool.push(a)
-    // 車のいない区間は「空いている」へ戻していく
-    for (const [key, st] of this.state) {
-      if (agg.has(key)) continue
-      st.ratio += (1.1 - st.ratio) * alpha
-      st.density += (0 - st.density) * alpha
-      st.count += (0 - st.count) * alpha
-      if (st.level === 0 && st.density < 0.5 && st.count < 0.05) this.state.delete(key)
+      st.count += (n - st.count) * alpha
+      keys[slot] = -1
     }
   }
 
@@ -135,6 +209,16 @@ export class CongestionTracker {
     const { yellow, red } = CONGESTION_THRESHOLDS
     const out: CongestionSegment[] = []
     for (const [key, st] of this.state) {
+      // 車のいない区間は空いている状態へ戻していく（まとめて適用）
+      const idle = this.nowSec - st.lastSeen
+      if (idle > 0) {
+        this.decay(st, idle)
+        st.lastSeen = this.nowSec
+        if (st.level === 0 && st.density < 0.5 && st.count < 0.05) {
+          this.state.delete(key)
+          continue
+        }
+      }
       if (st.level === 2) {
         if (st.ratio > red.exitRatio || st.density < red.exitDensity || st.count < red.exitCount) st.level = 1
       }

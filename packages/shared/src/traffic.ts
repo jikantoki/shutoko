@@ -155,14 +155,18 @@ export interface Vehicle {
   /** 遠方の一括更新で越えてはいけない前車・停止線までの距離と前車の速度（計算時に記録） */
   coarseGap?: number
   coarseLeaderV?: number
-  /** buildLanes の作業用キャッシュ（同じエッジ・車線ならリストを引き直さない） */
+  /** 常駐の車線リスト（エッジ・車線が変わるたびに移し替える。毎tick作り直さない） */
   laneList?: Vehicle[]
   laneListKey?: number
+  /** 車線リスト内での位置（s の昇順。indexOf を避けるため挿入・削除で付け替える） */
+  laneIndex?: number
+  /** vehicles 配列での番号（ゴーストは -1） */
+  index?: number
 }
 
 /** MOB の更新間引きで「近い」とみなす距離（m、エッジの外接円までの距離）。可視範囲 1500m より広く取る */
 export const MOB_LOD_NEAR_M = 1800
-/** 中距離（2Hz で加速度を計算、位置は毎tick）の上限（m）。これより遠い MOB は遠方の一括更新 */
+/** 中距離（2Hz で加速度を計算し位置もまとめて進める）の上限（m）。これより遠い MOB は遠方の一括更新 */
 export const MOB_LOD_MID_M = 4500
 /** 中距離の計算間隔（tick。10Hz tick で 5 = 2Hz） */
 export const MOB_LOD_MID_TICKS = 5
@@ -234,8 +238,15 @@ function makeRng(seed: number): () => number {
 }
 
 const laneKey = (edge: number, lane: number) => edge * 8 + lane
-/** 車線リスト（buildLanes の回数と、並び替え確認が要る回数をリスト自体に覚えさせる） */
-type LaneList = Vehicle[] & { round?: number; sortRound?: number }
+/** 車線リスト（並び替え確認をした tick をリスト自体に覚えさせる） */
+type LaneList = Vehicle[] & { sortRound?: number }
+
+/** 車種ごとの全長・原付判定・自転車の加速上限（オブジェクト引きと名前比較を避ける） */
+const TYPE_LENGTH = new Float32Array(VEHICLE_TYPES.map((t) => t.length))
+const TYPE_IS_MOPED = new Uint8Array(VEHICLE_TYPES.map((t) => (t.name === 'moped' ? 1 : 0)))
+const TYPE_BICYCLE_ACCEL = new Float32Array(
+  VEHICLE_TYPES.map((t) => (t.name === 'sport-bicycle' ? 1.1 : 0.7)),
+)
 
 /**
  * エッジの中心・半径・長さ・種類を型付き配列に写したもの（道路網ごとに1回だけ作る）。
@@ -249,6 +260,15 @@ interface EdgeGeomCache {
   radius: Float32Array
   length: Float64Array
   motorway: Uint8Array
+  /** 制限速度（m/s）・シミュレーション車線数・信号の種類（-1 = なし）・一時停止 */
+  limitMs: Float32Array
+  simLanes: Uint8Array
+  signal: Int8Array
+  stopSign: Uint8Array
+  signalOffset: Float32Array
+  /** 始点・終点の向き（rad。経路選択と右左折ウィンカーで atan2 を避ける） */
+  startAng: Float32Array
+  endAng: Float32Array
 }
 const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
 
@@ -259,6 +279,9 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
     g = {
       cx: new Float32Array(n), cz: new Float32Array(n), radius: new Float32Array(n),
       length: new Float64Array(n), motorway: new Uint8Array(n),
+      limitMs: new Float32Array(n), simLanes: new Uint8Array(n),
+      signal: new Int8Array(n), stopSign: new Uint8Array(n),
+      signalOffset: new Float32Array(n), startAng: new Float32Array(n), endAng: new Float32Array(n),
     }
     for (const e of net.allEdges) {
       g.cx[e.id] = e.cx
@@ -266,6 +289,14 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       g.radius[e.id] = e.radius
       g.length[e.id] = e.length
       g.motorway[e.id] = e.kind === 'motorway' ? 1 : 0
+      g.limitMs[e.id] = e.limit / 3.6
+      g.simLanes[e.id] = e.simLanes
+      g.signal[e.id] = e.signal
+      g.stopSign[e.id] = e.stopSign ? 1 : 0
+      g.signalOffset[e.id] = e.signalOffset
+      const m = e.pointCount - 1
+      g.startAng[e.id] = Math.atan2(e.zs[1] - e.zs[0], e.xs[1] - e.xs[0])
+      g.endAng[e.id] = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
     }
     edgeGeomCache.set(net, g)
   }
@@ -283,7 +314,7 @@ function makeVehicle(id: number, type: number, desire: number, cruise: number | 
     braking: false, a: 0, ghost, held: false, stopped: false, stuck: 0, avoiding: false, parked: false,
     indicator: 0, pendingLane: -1, pendingT: 0, stoppedT: 0, odo: 0, signalGraceUntil: undefined,
     turnHoldT: 0, turnHoldDir: 0, lod: undefined, coarseT: 0, coarseGap: undefined, coarseLeaderV: 0,
-    laneList: undefined, laneListKey: -1,
+    laneList: undefined, laneListKey: -1, laneIndex: -1, index: -1,
   }
 }
 /** 車線内の並び替え（毎回クロージャを作らない） */
@@ -291,6 +322,8 @@ const byS = (a: Vehicle, b: Vehicle) => a.s - b.s
 
 export class TrafficSim {
   readonly net: RoadNetwork
+  /** 型付き配列化したエッジ情報（WeakMap 引きを毎回しない） */
+  private geom: EdgeGeomCache
   /** エッジ（allEdges の番号）の終点の停止線までの距離（一般道だけ。首都高は使わない） */
   private stopLine: Float32Array
   readonly vehicles: Vehicle[] = []
@@ -301,16 +334,27 @@ export class TrafficSim {
   private slow = new Map<number, number>()
   private nextId = 1
   private readonly idBase: number
+  /** 常駐の車線リスト（キー = エッジ×8+車線。中身は s の昇順で、車が移るたびに付け替える） */
   private lanesMap = new Map<number, LaneList>()
-  private lanesRound = 0
   private approach = new Map<number, Vehicle[]>()
-  /** 前回の buildLanes / buildApproach で使ったリスト（全キーを毎回消さないため） */
-  private lanesUsed: LaneList[] = []
-  private sortLists: LaneList[] = []
+  /** 前回の buildApproach で使ったリスト（全キーを毎回消さないため） */
   private approachUsed: Vehicle[][] = []
+  /**
+   * 訪問スケジュール（遠方 MOB は毎tick全車を走査せず、計算する tick にだけ訪れる）。
+   * buckets[tick % 16] にその tick に訪れる車の番号を入れる。古い予約は
+   * scheduledTick と合わないものとして捨てる（消えた・出し直した車の二重訪問を防ぐ）
+   */
+  private buckets: number[][] = Array.from({ length: 16 }, () => [])
+  private scheduledTick = new Int32Array(0)
+  private lastVisitTick = new Int32Array(0)
+  /** 止まっている（active でない）車の番号（スポーン待ち。全車走査で探さない） */
+  private inactiveList: number[] = []
+  /** 次の step で全車を訪れて予約を作り直す（初回・基準点の跳び・farSaver 切替） */
+  private visitAll = true
+  private lastFarSaver = true
   /** 合流点までの距離順の並び替え（クロージャを使い回す） */
   private byRemain = (a: Vehicle, b: Vehicle) =>
-    this.net.allEdges[a.edge].length - a.s - (this.net.allEdges[b.edge].length - b.s)
+    this.geom.length[a.edge] - a.s - (this.geom.length[b.edge] - b.s)
   /** 加速度を計算する車の印（遠方間引き） */
   private due = new Uint8Array(0)
   /** この tick に加速度を計算する車の番号（合流判定で全車を走査しないため） */
@@ -352,6 +396,7 @@ export class TrafficSim {
 
   constructor(net: RoadNetwork, opts: TrafficOptions) {
     this.net = net
+    this.geom = edgeGeom(net)
     this.mode = opts.mode ?? 'motorway'
     this.nextId = opts.idBase ?? 1
     this.idBase = this.nextId
@@ -398,6 +443,7 @@ export class TrafficSim {
 
   /** 台数を変える */
   setCount(count: number): void {
+    const before = this.vehicles.length
     while (this.vehicles.length < count) {
       if (this.mode === 'bicycle') {
         // ママチャリ65%（巡航 時速15〜22km）・スポーツ自転車35%（時速22〜30km）
@@ -411,11 +457,113 @@ export class TrafficSim {
       const desire = pickMobDesire(this.rng())
       this.vehicles.push(makeVehicle(this.nextId++, type, desire, undefined, this.rng() * 2, false))
     }
-    if (this.vehicles.length > count) this.vehicles.length = count
-    if (this.due.length < this.vehicles.length) {
-      this.due = new Uint8Array(this.vehicles.length)
-      this.moveFlag = new Uint8Array(this.vehicles.length)
+    // 増えた車はスポーン待ちに入れる（scatter で全車出す場合はそちらで空にする）
+    for (let i = before; i < this.vehicles.length; i++) {
+      this.vehicles[i].index = i
+      this.inactiveList.push(i)
     }
+    if (this.vehicles.length > count) {
+      for (let i = count; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i]
+        if (v.active) {
+          this.removeLane(v)
+          this.lodDec(v)
+          v.active = false
+        }
+      }
+      this.vehicles.length = count
+      this.inactiveList = this.inactiveList.filter((i) => i < count)
+      // 予約に残った古い番号を捨てる（台数変更はまれなので全車訪れ直す）
+      for (const b of this.buckets) b.length = 0
+      this.visitAll = true
+    }
+    if (this.due.length < this.vehicles.length) {
+      const grow = <T extends Uint8Array | Int32Array>(a: T, make: (n: number) => T): T => {
+        const n = make(this.vehicles.length)
+        n.set(a as never)
+        return n
+      }
+      this.due = grow(this.due, (n) => new Uint8Array(n))
+      this.moveFlag = grow(this.moveFlag, (n) => new Uint8Array(n))
+      this.scheduledTick = grow(this.scheduledTick, (n) => new Int32Array(n).fill(-1))
+      this.lastVisitTick = grow(this.lastVisitTick, (n) => new Int32Array(n))
+    }
+  }
+
+  /** 区分ごとの台数の増減（lodCounts を毎tick数え直さない） */
+  private lodDec(v: Vehicle): void {
+    if (v.lod === 1) this.lodCounts.near--
+    else if (v.lod === MOB_LOD_MID_TICKS) this.lodCounts.mid--
+    else if (v.lod !== undefined) this.lodCounts.far--
+    v.lod = undefined
+  }
+
+  private laneListFor(edge: number, lane: number): LaneList {
+    const k = laneKey(edge, lane)
+    let list = this.lanesMap.get(k)
+    if (!list) this.lanesMap.set(k, (list = []))
+    return list
+  }
+
+  /** 車を今のエッジ・車線のリストへ s の昇順で入れる */
+  private insertLane(v: Vehicle): void {
+    const list = this.laneListFor(v.edge, v.lane)
+    let lo = 0, hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid].s < v.s) lo = mid + 1
+      else hi = mid
+    }
+    list.splice(lo, 0, v)
+    for (let i = lo; i < list.length; i++) list[i].laneIndex = i
+    v.laneList = list
+    v.laneListKey = laneKey(v.edge, v.lane)
+  }
+
+  /** 車を車線リストから外す */
+  private removeLane(v: Vehicle): void {
+    const list = v.laneList as LaneList | undefined
+    if (!list) return
+    let i = v.laneIndex ?? -1
+    if (list[i] !== v) i = list.indexOf(v)
+    if (i >= 0) {
+      list.splice(i, 1)
+      for (let j = i; j < list.length; j++) list[j].laneIndex = j
+    }
+    v.laneList = undefined
+    v.laneListKey = -1
+    v.laneIndex = -1
+  }
+
+  /**
+   * 車線リストの並びが崩れていないか確認する（同じ tick に同じリストは1回だけ）。
+   * 同じ車線では追い越しが起きないため通常は崩れないが、間引き中の車や
+   * プレイヤーに押された車が前車に食い込む場合に備える
+   */
+  private ensureSorted(list: LaneList | undefined): void {
+    if (!list || list.length < 2 || list.sortRound === this.tick) return
+    list.sortRound = this.tick
+    for (let i = 1; i < list.length; i++) {
+      if (list[i].s < list[i - 1].s) {
+        list.sort(byS)
+        for (let j = 0; j < list.length; j++) list[j].laneIndex = j
+        break
+      }
+    }
+  }
+
+  /** 車をしまう（車線リストから外し、スポーン待ちへ入れる） */
+  private deactivate(v: Vehicle, i: number): void {
+    this.removeLane(v)
+    this.lodDec(v)
+    v.active = false
+    this.inactiveList.push(i)
+  }
+
+  /** 車を tick に訪れるよう予約する */
+  private schedule(i: number, tick: number): void {
+    this.scheduledTick[i] = tick
+    this.buckets[tick % 16].push(i)
   }
 
   /**
@@ -485,6 +633,7 @@ export class TrafficSim {
         gi++
       }
     }
+    for (let k = gi; k < this.ghosts.length; k++) this.removeLane(this.ghosts[k])
     this.ghosts.length = gi
     for (const key of this.ghostStill.keys()) if (!stillKeys.has(key)) this.ghostStill.delete(key)
   }
@@ -500,6 +649,11 @@ export class TrafficSim {
       v.v = Math.max(0, Math.min(v.v + dv, this.mode === 'bicycle' ? 30 / 3.6 : 45))
       v.s = Math.max(0, v.s + ds)
       v.stuck = 0
+      // 位置が跳んだので車線リストの並びを直す
+      if (v.laneList) {
+        this.removeLane(v)
+        this.insertLane(v)
+      }
       return true
     }
     return false
@@ -527,15 +681,13 @@ export class TrafficSim {
       v.signalGraceUntil = undefined
       v.active = true
     }
-    // 重なっている車は一旦しまう（あとで入口から出てくる）。
-    // 初回は全リストの並び替え確認が要るので moveFlag を全部立てる
-    this.moveFlag.fill(1)
-    this.buildLanes()
-    this.moveFlag.fill(0)
-    for (const list of this.lanesUsed) {
-      for (let i = 1; i < list.length; i++) {
+    this.inactiveList.length = 0
+    for (const v of this.vehicles) this.insertLane(v)
+    // 重なっている車は一旦しまう（あとで入口から出てくる）
+    for (const list of this.lanesMap.values()) {
+      for (let i = list.length - 1; i >= 1; i--) {
         const a = list[i - 1], b = list[i]
-        if (b.s - VEHICLE_TYPES[b.type].length - a.s < 4) b.active = false
+        if (b.s - TYPE_LENGTH[b.type] - a.s < 4) this.deactivate(b, b.index ?? -1)
       }
     }
   }
@@ -549,8 +701,7 @@ export class TrafficSim {
       const ok = n.filter((id) => bicycleAllowed(this.net.allEdges[id]))
       if (ok.length === 0) return -1
       if (ok.length === 1) return ok[0]
-      const m = e.pointCount - 1
-      const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      const a0 = this.geom.endAng[e.id]
       let total = 0
       if (this.chooseWeights.length < ok.length) this.chooseWeights = new Float64Array(ok.length)
       const w = this.chooseWeights
@@ -558,7 +709,7 @@ export class TrafficSim {
         const id = ok[i]
         const c = this.net.allEdges[id]
         if (e.banned(id, this.hour)) { w[i] = total; continue }
-        const a1 = Math.atan2(c.zs[1] - c.zs[0], c.xs[1] - c.xs[0])
+        const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
         // 幹線を主に走り、生活道路へはときどき曲がる（ママチャリらしい寄り道）
         const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.25
@@ -573,8 +724,7 @@ export class TrafficSim {
     if (this.mode === 'ground') {
       // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない。
       // 指定方向外進行禁止・右左折禁止の先へは行かない
-      const m = e.pointCount - 1
-      const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+      const a0 = this.geom.endAng[e.id]
       let total = 0
       if (this.chooseWeights.length < n.length) this.chooseWeights = new Float64Array(n.length)
       const w = this.chooseWeights
@@ -582,7 +732,7 @@ export class TrafficSim {
         const id = n[i]
         const c = this.net.allEdges[id]
         if (e.banned(id, this.hour)) { w[i] = total; continue }
-        const a1 = Math.atan2(c.zs[1] - c.zs[0], c.xs[1] - c.xs[0])
+        const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
         const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.02
         w[i] = total += (straight ? 5 : 1) * kindW
@@ -602,66 +752,11 @@ export class TrafficSim {
     return n[n.length - 1]
   }
 
-  private buildLanes(): void {
-    // 前回使ったリストだけ空にする（Map には過去の全キーが残るので、全部回ると無駄が大きい）。
-    // スポーンは buildLanes の後で車線リストへ直接入れるため、空でないリストが
-    // lanesUsed に入っていないことがある。そのまま使うとその車線の加速度が
-    // 二度と計算されなくなるので、この回で初めて触るリストは必ず空にして登録する
-    for (const list of this.lanesUsed) list.length = 0
-    this.lanesUsed.length = 0
-    this.sortLists.length = 0
-    const round = ++this.lanesRound
-    const listFor = (edge: number, lane: number): LaneList => {
-      const k = laneKey(edge, lane)
-      let list = this.lanesMap.get(k)
-      if (!list) this.lanesMap.set(k, (list = []))
-      if (list.round !== round) {
-        list.round = round
-        list.length = 0
-        this.lanesUsed.push(list)
-      }
-      return list
-    }
-    for (let vi = 0; vi < this.vehicles.length; vi++) {
-      const v = this.vehicles[vi]
-      if (!v.active) continue
-      // 大半の車は前回と同じエッジ・車線にいるので、リストの参照を車に覚えさせて
-      // Map 引き直しを避ける（毎tick全車ぶん引くのが buildLanes の主コストだった）
-      const k = laneKey(v.edge, v.lane)
-      let list = (v.laneListKey === k ? v.laneList : undefined) as LaneList | undefined
-      if (!list) {
-        list = listFor(v.edge, v.lane)
-        v.laneList = list
-        v.laneListKey = k
-      } else if (list.round !== round) {
-        list.round = round
-        list.length = 0
-        this.lanesUsed.push(list)
-      }
-      list.push(v)
-      // 位置が動く車がいるリストだけ並び替えを確認する（遠方の止まっている車だけの
-      // リストは前回の並びのままなので確認自体が無駄）
-      if (this.moveFlag[vi] && list.sortRound !== round) {
-        list.sortRound = round
-        this.sortLists.push(list)
-      }
-    }
+  /** ゴースト（プレイヤーの車）を今の位置の車線リストへ入れ直す（毎tick・数台だけ） */
+  private syncGhosts(): void {
     for (const g of this.ghosts) {
-      const list = listFor(g.edge, g.lane)
-      list.push(g)
-      if (list.sortRound !== round) {
-        list.sortRound = round
-        this.sortLists.push(list)
-      }
-    }
-    for (const list of this.sortLists) {
-      // 前回とほぼ同じ並びなので、崩れているリストだけ並び替える
-      for (let i = 1; i < list.length; i++) {
-        if (list[i].s < list[i - 1].s) {
-          list.sort(byS)
-          break
-        }
-      }
+      this.removeLane(g)
+      this.insertLane(g)
     }
   }
 
@@ -669,15 +764,15 @@ export class TrafficSim {
   private buildApproach(): void {
     for (const list of this.approachUsed) list.length = 0
     this.approachUsed.length = 0
-    const edges = this.net.allEdges
     // 加速度を計算する車だけ見る（遠方の大半はこの tick では計算しないので全車走査は無駄）
     for (const i of this.dueList) {
       const v = this.vehicles[i]
       if (!v.active || v.next < 0 || v.held) continue
-      const e = edges[v.edge]
-      if (e.length - v.s > 100) continue
-      const ne = edges[v.next]
-      const k = laneKey(ne.id, Math.min(v.lane, ne.simLanes - 1))
+      // 遠方の一括更新では合流の譲り合いを考えない（誰の描画範囲にも入っていないため。
+      // 近づいたら通常の譲り合いに戻り、重なりは IDM で解ける）
+      if (this.farSaver && (v.lod ?? 1) >= MOB_LOD_FAR_TICKS) continue
+      if (this.geom.length[v.edge] - v.s > 100) continue
+      const k = laneKey(v.next, Math.min(v.lane, this.geom.simLanes[v.next] - 1))
       let list = this.approach.get(k)
       if (!list) this.approach.set(k, (list = []))
       if (list.length === 0) this.approachUsed.push(list)
@@ -693,8 +788,8 @@ export class TrafficSim {
     if (this.mode === 'bicycle') return v.cruise ?? 5
     // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布。
     // 原付だけは最高速度60km/hで頭打ち（制限60km/hの道で希望速度の倍率が効いても超えない）
-    const want = (e.limit / 3.6) * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
-    return VEHICLE_TYPES[v.type].name === 'moped' ? Math.min(want, 60 / 3.6) : want
+    const want = this.geom.limitMs[e.id] * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
+    return TYPE_IS_MOPED[v.type] ? Math.min(want, 60 / 3.6) : want
   }
 
   /** 信号の色（信号優先制御があれば実効色。at は遠方の一括更新で先の時刻を見るため） */
@@ -738,7 +833,7 @@ export class TrafficSim {
     }
     const ahead = list[idx + 1]
     if (ahead) {
-      const g = ahead.s - VEHICLE_TYPES[ahead.type].length - v.s
+      const g = ahead.s - TYPE_LENGTH[ahead.type] - v.s
       if (g < gap) {
         gap = g
         dv = v.v - ahead.v
@@ -754,23 +849,25 @@ export class TrafficSim {
     }
     const remain = e.length - v.s
     if (v.next >= 0) {
-      const ne = this.net.allEdges[v.next]
-      const nl = Math.min(v.lane, ne.simLanes - 1)
-      const nlist = this.lanesMap.get(laneKey(ne.id, nl))
+      const nl = Math.min(v.lane, this.geom.simLanes[v.next] - 1)
+      const nlist = this.lanesMap.get(laneKey(v.next, nl))
+      this.ensureSorted(nlist)
       if (nlist && nlist.length > 0) {
         const lead = nlist[0]
-        gap = remain + lead.s - VEHICLE_TYPES[lead.type].length
+        gap = remain + lead.s - TYPE_LENGTH[lead.type]
         dv = v.v - lead.v
       }
       // 合流：合流点に自分より近い、別の道（別の車線）から来る車に譲る
-      const alist = this.approach.get(laneKey(ne.id, nl))
+      // （遠方の一括更新では考えない。buildApproach 側でも遠方は集めていない）
+      const alist =
+        this.farSaver && (v.lod ?? 1) >= MOB_LOD_FAR_TICKS ? undefined : this.approach.get(laneKey(v.next, nl))
       if (alist) {
         const i = alist.indexOf(v)
         if (i > 0) {
           const p = alist[i - 1]
           if (p.edge !== v.edge || p.lane !== v.lane) {
             const pRemain = this.net.allEdges[p.edge].length - p.s
-            const g = remain - pRemain - VEHICLE_TYPES[p.type].length
+            const g = remain - pRemain - TYPE_LENGTH[p.type]
             if (g < gap) {
               gap = g
               dv = v.v - p.v
@@ -785,6 +882,7 @@ export class TrafficSim {
 
   /** 隣の車線での前後の車（結果は nbAhead / nbBehind に入る） */
   private neighbors(list: Vehicle[] | undefined, s: number): void {
+    this.ensureSorted(list as LaneList | undefined)
     if (!list || list.length === 0) {
       this.nbAhead = undefined
       this.nbBehind = undefined
@@ -808,8 +906,8 @@ export class TrafficSim {
     this.neighbors(this.lanesMap.get(laneKey(e.id, nl)), v.s)
     const ahead = this.nbAhead
     const behind = this.nbBehind
-    const gapAhead = ahead ? ahead.s - VEHICLE_TYPES[ahead.type].length - v.s : NO_GAP
-    const gapBehind = behind ? v.s - VEHICLE_TYPES[v.type].length - behind.s : NO_GAP
+    const gapAhead = ahead ? ahead.s - TYPE_LENGTH[ahead.type] - v.s : NO_GAP
+    const gapBehind = behind ? v.s - TYPE_LENGTH[v.type] - behind.s : NO_GAP
     if (gapAhead < 5 + v.v * 0.4) return -1
     if (gapBehind < 4 + (behind ? behind.v * 0.8 : 0)) return -1
     if (behind && idm(behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3.5) return -1
@@ -834,7 +932,7 @@ export class TrafficSim {
     const list = this.lanesMap.get(laneKey(e.id, lane))
     if (list) {
       for (const o of list) {
-        if (Math.abs(o.s - s0) < 14 + VEHICLE_TYPES[o.type].length) return false
+        if (Math.abs(o.s - s0) < 14 + TYPE_LENGTH[o.type]) return false
       }
     }
     v.edge = e.id
@@ -851,23 +949,13 @@ export class TrafficSim {
     v.avoiding = false
     v.coarseT = 0
     v.coarseGap = undefined
-    v.laneList = undefined
-    v.laneListKey = -1
+    v.lod = undefined
     v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) * 0.8 : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
     v.next = this.chooseNext(e)
     v.active = true
     v.a = 0
     v.cooldown = 2
-    if (list) {
-      list.push(v)
-      list.sort(byS)
-      v.laneList = list
-    } else {
-      const nl = [v]
-      this.lanesMap.set(laneKey(e.id, lane), nl)
-      v.laneList = nl
-    }
-    v.laneListKey = laneKey(e.id, lane)
+    this.insertLane(v)
     return true
   }
 
@@ -892,25 +980,33 @@ export class TrafficSim {
         }
     } else if (focus) forceTier = true
     if (forceTier && focus) this.focusSnapshot = focus.map((f) => ({ x: f.x, z: f.z }))
-    this.lodCounts.near = 0
-    this.lodCounts.mid = 0
-    this.lodCounts.far = 0
+    if (!focus) this.focusSnapshot = null
+    if (this.farSaver !== this.lastFarSaver) {
+      this.lastFarSaver = this.farSaver
+      forceTier = true
+    }
     this.dueList.length = 0
     for (const i of this.moveList) this.moveFlag[i] = 0
     this.moveList.length = 0
-    const geom = edgeGeom(this.net)
+    const geom = this.geom
     const gcx = geom.cx, gcz = geom.cz, grad = geom.radius
-    for (let i = 0; i < this.vehicles.length; i++) {
+    const tick = this.tick
+    // この tick に訪れる車だけを処理する。近・中距離は毎tick、遠方（farSaver 有効時）は
+    // 計算する tick（1秒ごと）にだけ訪れるので、5万台でも全車走査にならない。
+    // 区分の再判定は近・中距離は5tickに1回（車ごとにずらす）、遠方は訪れたときに毎回行う。
+    // 遠方から中・近距離へ戻る判定が最大1秒遅れるが、近距離の余裕は描画範囲より
+    // 300m広く、基準点の跳びでは全車再判定するので固まって見えることはない
+    const visit = (i: number): void => {
       const v = this.vehicles[i]
       if (!v.active) {
         this.due[i] = 0
-        continue
+        return
       }
-      // 区分の再判定は5tickに1回だけ（車ごとにずらす）。近距離の余裕は描画範囲より
-      // 300m広く取ってあるので、プレイヤーが近づいても0.5秒の遅れで破綻しない
+      const elapsed = Math.max(1, tick - this.lastVisitTick[i])
+      this.lastVisitTick[i] = tick
       let k = v.lod ?? 1
       if (!focus) k = 1
-      else if (forceTier || v.lod === undefined || (this.tick + i) % 5 === 0) {
+      else if (forceTier || v.lod === undefined || k >= farTicks || (tick + i) % 5 === 0) {
         const ei = v.edge
         const nearR = MOB_LOD_NEAR_M + grad[ei]
         const midR = MOB_LOD_MID_M + grad[ei]
@@ -927,49 +1023,89 @@ export class TrafficSim {
           if (d2 <= midR * midR) k = MOB_LOD_MID_TICKS
         }
       }
-      v.lod = k
-      if (k === 1) this.lodCounts.near++
-      else if (k === MOB_LOD_MID_TICKS) this.lodCounts.mid++
-      else this.lodCounts.far++
-      // 車ごとに位相をずらして、同じtickに計算が集中しないようにする。
+      if (v.lod !== k) {
+        this.lodDec(v)
+        v.lod = k
+        if (k === 1) this.lodCounts.near++
+        else if (k === MOB_LOD_MID_TICKS) this.lodCounts.mid++
+        else this.lodCounts.far++
+      }
+      const far = this.farSaver && k >= farTicks
+      // 中距離も farSaver 有効時は加速度を計算する tick（2Hz）にだけ訪れ、位置は
+      // 0.5秒分をまとめて進める。中距離はどのプレイヤーの配信範囲（首都高1500m・
+      // 一般道800m）にも入っていないため、毎tick位置を進めても見えるものは変わらない
+      const mid = this.farSaver && k === MOB_LOD_MID_TICKS
+      // 遠方・中距離は訪れた tick が計算 tick。溜まっていた移動は coarseT に入れて
+      // まとめて進める。車ごとに位相をずらして、同じtickに計算が集中しないようにする。
       // 遠方から中・近距離へ戻った車は、溜まっていた移動をこの tick で進めるため必ず計算する
-      const due = (this.tick + i) % k === 0 || (k < farTicks && (v.coarseT ?? 0) > 0)
+      if (far || mid) v.coarseT = dt * (elapsed - 1)
+      else if (elapsed > 1 && (v.coarseT ?? 0) === 0) v.coarseT = dt * (elapsed - 1)
+      const due = far || mid || (tick + i) % k === 0 || (k < farTicks && (v.coarseT ?? 0) > 0)
       this.due[i] = due ? 1 : 0
       if (due) this.dueList.push(i)
-      if (k < farTicks || due || !this.farSaver) {
-        this.moveList.push(i)
-        this.moveFlag[i] = 1
-      }
-      else v.coarseT = (v.coarseT ?? 0) + dt
+      this.moveList.push(i)
+      this.moveFlag[i] = 1
+      // 次の訪問を予約する。遠方は位相（(tick+i) % 10 === 0）に合わせて1秒ごと、
+      // 中距離は位相に合わせて0.5秒ごと、それ以外は次の tick
+      if (far || mid) {
+        const delta = (k - ((tick + i) % k)) % k
+        this.schedule(i, tick + (delta === 0 ? k : delta))
+      } else this.schedule(i, tick + 1)
     }
-    this.buildLanes()
+    if (forceTier || this.visitAll) {
+      this.visitAll = false
+      for (const b of this.buckets) b.length = 0
+      for (let i = 0; i < this.vehicles.length; i++) {
+        if (this.vehicles[i].active) visit(i)
+        else this.due[i] = 0
+      }
+    } else {
+      const bucket = this.buckets[tick % 16]
+      for (let bi = 0; bi < bucket.length; bi++) {
+        const i = bucket[bi]
+        if (this.scheduledTick[i] !== tick) continue
+        visit(i)
+      }
+      bucket.length = 0
+    }
+    this.syncGhosts()
     // 出口から出た車を入口から出し直す（1回の更新で多すぎないように）
     let spawned = 0
-    for (let i = 0; i < this.vehicles.length; i++) {
+    let attempts = 0
+    const retry: number[] = []
+    while (this.inactiveList.length > 0 && spawned <= 15 && attempts < 64) {
+      const i = this.inactiveList.pop() as number
       const v = this.vehicles[i]
-      if (v.active || spawned > 15) continue
+      if (!v || v.active) continue
+      attempts++
       if (this.spawn(v)) {
         spawned++
+        this.lastVisitTick[i] = tick
+        this.schedule(i, tick + 1)
         if (!this.due[i]) {
           this.due[i] = 1
           this.dueList.push(i)
         }
         this.moveList.push(i)
         this.moveFlag[i] = 1
-      }
+      } else retry.push(i)
     }
+    for (const i of retry) this.inactiveList.push(i)
     this.buildApproach()
 
     // 1) 加速度を計算（この tick に計算する車だけ。間引き中の車は前回の加速度のまま進む）
     for (const vi of this.dueList) {
         const v = this.vehicles[vi]
         if (!v.active || v.ghost) continue
-        const list = v.laneList
+        const list = v.laneList as LaneList | undefined
         if (!list) continue
-        const i = list.indexOf(v)
-        if (i < 0) continue
+        this.ensureSorted(list)
+        const i = v.laneIndex ?? -1
+        if (i < 0 || list[i] !== v) continue
         const e = edges[v.edge]
         this.leader(v, list, i, e)
+        // 車線変更で自分のリストが付け替わる前に、前車を覚えておく
+        const aheadVeh0 = list[i + 1]
         const gap = this.leaderGap
         const dv = this.leaderDv
         v.cooldown -= dt * (v.lod ?? 1)
@@ -983,7 +1119,7 @@ export class TrafficSim {
           // 自転車は車線変更もウィンカーもハザードもしない（常に左端）。
           // 前の自転車・赤信号・一時停止・プレイヤーの車には IDM で止まる。
           // 加速はママチャリ 0.7m/s²・スポーツ 1.1m/s² までに抑える（車の 1.5 より緩やか）
-          const accelCap = VEHICLE_TYPES[v.type].name === 'sport-bicycle' ? 1.1 : 0.7
+          const accelCap = TYPE_BICYCLE_ACCEL[v.type]
           if (a > accelCap) a = accelCap
           v.indicator = 0
           v.pendingLane = -1
@@ -1026,9 +1162,11 @@ export class TrafficSim {
               v.pendingLane < v.lane &&
               ahead?.ghost &&
               ahead.parked &&
-              ahead.s - VEHICLE_TYPES[ahead.type].length - v.s < 60
+              ahead.s - TYPE_LENGTH[ahead.type] - v.s < 60
             if (gapAhead >= 0 && !parkedAhead && (v.pendingLane > v.lane || gapAhead > 12)) {
+              this.removeLane(v)
               v.lane = v.pendingLane
+              this.insertLane(v)
               v.pendingLane = -1
               v.cooldown = 3 + this.rng() * 2
               a = idm(v.v, this.desiredSpeed(v, e), gapAhead, ahead ? v.v - ahead.v : 0)
@@ -1046,16 +1184,18 @@ export class TrafficSim {
 
         // 2a) 駐車中のプレイヤーを右から避ける（2車線以上の道の一番左の車線に駐車している場合だけ。
         //     1車線の道や左端以外の車線で止まっている場合は避けず、従来どおり後ろで止まる→クラクション）
-        const aheadVeh = list[i + 1]
+        const aheadVeh = aheadVeh0
         // 駐車中のプレイヤーが交差点の先（次のエッジ）の一番左にいる場合も対象にする
-        let parkedGap = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s - VEHICLE_TYPES[aheadVeh.type].length - v.s : -1
+        let parkedGap = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s - TYPE_LENGTH[aheadVeh.type] - v.s : -1
         let parkedS = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s : -1
         if (parkedGap < 0 && !aheadVeh && v.next >= 0) {
           const ne = edges[v.next]
           if (ne.simLanes >= 2) {
-            const first = this.lanesMap.get(laneKey(ne.id, 0))?.[0]
+            const firstList = this.lanesMap.get(laneKey(ne.id, 0))
+            this.ensureSorted(firstList)
+            const first = firstList?.[0]
             if (first?.ghost && first.parked) {
-              parkedGap = e.length - v.s + first.s - VEHICLE_TYPES[first.type].length
+              parkedGap = e.length - v.s + first.s - TYPE_LENGTH[first.type]
               parkedS = e.length + first.s
             }
           }
@@ -1089,7 +1229,7 @@ export class TrafficSim {
           const gapAhead = this.laneChangeGap(v, e, v.lane - 1)
           const leftAhead = this.nbAhead
           const parkedAhead =
-            leftAhead?.ghost && leftAhead.parked && leftAhead.s - VEHICLE_TYPES[leftAhead.type].length - v.s < 60
+            leftAhead?.ghost && leftAhead.parked && leftAhead.s - TYPE_LENGTH[leftAhead.type] - v.s < 60
           if (gapAhead > 25 && !parkedAhead) {
             // 左ウィンカーを3秒出してから戻る
             v.pendingLane = v.lane - 1
@@ -1111,8 +1251,8 @@ export class TrafficSim {
             this.neighbors(this.lanesMap.get(laneKey(e.id, nl)), v.s)
             const ahead = this.nbAhead
             const behind = this.nbBehind
-            const myLen = VEHICLE_TYPES[v.type].length
-            const gapAhead = ahead ? ahead.s - VEHICLE_TYPES[ahead.type].length - v.s : NO_GAP
+            const myLen = TYPE_LENGTH[v.type]
+            const gapAhead = ahead ? ahead.s - TYPE_LENGTH[ahead.type] - v.s : NO_GAP
             const gapBehind = behind ? v.s - myLen - behind.s : NO_GAP
             if (gapAhead < 5 || gapBehind < 3 + (behind ? behind.v * 0.6 : 0)) continue
             if (behind && idm(behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3) continue
@@ -1142,12 +1282,9 @@ export class TrafficSim {
         if (!indicator && v.next >= 0) {
           const remain = e.length - v.s
           if (remain < Math.max(25, v.v * 3.5)) {
-            const ne = edges[v.next]
-            const m = e.pointCount - 1
-            const a0 = Math.atan2(-(e.zs[m] - e.zs[m - 1]), e.xs[m] - e.xs[m - 1])
-            const a1 = Math.atan2(-(ne.zs[1] - ne.zs[0]), ne.xs[1] - ne.xs[0])
-            let diff = a1 - a0
-            diff = Math.atan2(Math.sin(diff), Math.cos(diff))
+            let diff = this.geom.endAng[e.id] - this.geom.startAng[v.next]
+            if (diff > Math.PI) diff -= Math.PI * 2
+            else if (diff < -Math.PI) diff += Math.PI * 2
             if (diff > 0.42) indicator = 1
             else if (diff < -0.42) indicator = 2
           }
@@ -1178,8 +1315,8 @@ export class TrafficSim {
       if (this.mode !== 'motorway') {
         v.stuck = !v.held && v.v < 0.3 ? (v.stuck ?? 0) + advanceT : 0
         if (v.stuck > 40) {
-          v.active = false
           v.stuck = 0
+          this.deactivate(v, i)
           continue
         }
       }
@@ -1206,7 +1343,7 @@ export class TrafficSim {
           const gapNow = coarseGap0 - traveled + (v.coarseLeaderV ?? 0) * sub * h
           aCur = idm(v.v, bulkV0, Math.max(gapNow, 0.1), v.v - (v.coarseLeaderV ?? 0))
           if (this.mode === 'bicycle') {
-            const cap = VEHICLE_TYPES[v.type].name === 'sport-bicycle' ? 1.1 : 0.7
+            const cap = TYPE_BICYCLE_ACCEL[v.type]
             if (aCur > cap) aCur = cap
           }
           aCur = Math.max(-MAX_DECEL, aCur)
@@ -1220,7 +1357,7 @@ export class TrafficSim {
           const v0 =
             this.mode === 'bicycle'
               ? (v.cruise ?? 5)
-              : Math.min((edges[v.edge].limit / 3.6) * v.desire, VEHICLE_TYPES[v.type].name === 'moped' ? 60 / 3.6 : Infinity)
+              : Math.min(geom.limitMs[v.edge] * v.desire, TYPE_IS_MOPED[v.type] ? 60 / 3.6 : Infinity)
           if (v.v > v0) v.v = Math.max(v0, v.v - IDM_B * h)
         }
         if (this.mode !== 'motorway' && (!this.due[i] || bulk)) {
@@ -1273,9 +1410,10 @@ export class TrafficSim {
 
         // エッジの終わりを越えたときだけ Edge オブジェクトを引く（大半の車は越えない）
         let e = v.s > geom.length[v.edge] ? edges[v.edge] : null
+        if (e && v.s > e.length) this.removeLane(v)
         while (e && v.s > e.length) {
           if (v.next < 0) {
-            v.active = false
+            this.deactivate(v, i)
             break
           }
           v.s -= e.length
@@ -1298,6 +1436,7 @@ export class TrafficSim {
           v.next = this.chooseNext(e)
           v.stopped = false
         }
+        if (e && v.active && !v.laneList) this.insertLane(v)
         if (traveled >= travelCap) break
       }
     }
@@ -1355,30 +1494,9 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array): ArrayBuffe
  * 全エッジ（80万本）を回さずに車（2万台）ごとの判定だけで作る。
  * 可視判定用にエッジ本数ぶんの配列を持つ必要もない（サーバーは格子ごとに約0.8MBを最大256個保持していた）
  */
-const nearScratch: { v: Vehicle[]; n: number } = { v: [], n: 0 }
-export function encodeSimsNear(
-  net: RoadNetwork,
-  sims: TrafficSim[],
-  x: number,
-  z: number,
-  radius: number,
-  groundRadius = 800,
-): ArrayBuffer {
-  const { cx, cz, radius: er, motorway } = edgeGeom(net)
-  const list = nearScratch.v
-  let n = 0
-  for (const sim of sims) {
-    for (const v of sim.vehicles) {
-      if (!v.active) continue
-      const i = v.edge
-      const r = (motorway[i] ? radius : groundRadius) + er[i]
-      const dx = cx[i] - x
-      if (dx > r || dx < -r) continue
-      const dz = cz[i] - z
-      if (dx * dx + dz * dz >= r * r) continue
-      if (n < 65535) list[n++] = v
-    }
-  }
+const nearScratch: { lists: Vehicle[][]; ns: number[] } = { lists: [], ns: [] }
+
+function writeSnapshot(sims: TrafficSim[], list: Vehicle[], n: number): ArrayBuffer {
   const buf = new ArrayBuffer(SNAPSHOT_HEADER + n * SNAPSHOT_RECORD)
   const u8 = new Uint8Array(buf)
   const u16 = new Uint16Array(buf)
@@ -1402,9 +1520,63 @@ export function encodeSimsNear(
     u8[o + 19] = (v.type & 0x1f) | ((v.indicator ?? 0) << 5) | (v.braking ? 0x80 : 0)
     o += SNAPSHOT_RECORD
   }
-  // 参照を残さない（止まった車を GC から守らないため）
-  for (let k = 0; k < n; k++) list[k] = undefined as unknown as Vehicle
   return buf
+}
+
+export function encodeSimsNear(
+  net: RoadNetwork,
+  sims: TrafficSim[],
+  x: number,
+  z: number,
+  radius: number,
+  groundRadius = 800,
+): ArrayBuffer {
+  return encodeSimsNearMulti(net, sims, [{ x, z }], radius, groundRadius)[0]
+}
+
+/**
+ * 複数の中心（プレイヤーごとの格子中心）のスナップショットを、全車を1回だけ走査して作る。
+ * 中心ごとに encodeSimsNear を呼ぶと、プレイヤーが5人いれば全車走査も5回になるため。
+ * 結果は中心ごとに個別に呼んだ場合と同じバイト列
+ */
+export function encodeSimsNearMulti(
+  net: RoadNetwork,
+  sims: TrafficSim[],
+  centers: { x: number; z: number }[],
+  radius: number,
+  groundRadius = 800,
+): ArrayBuffer[] {
+  const { cx, cz, radius: er, motorway } = edgeGeom(net)
+  const lists = nearScratch.lists
+  const ns = nearScratch.ns
+  while (lists.length < centers.length) {
+    lists.push([])
+    ns.push(0)
+  }
+  for (let c = 0; c < centers.length; c++) ns[c] = 0
+  for (const sim of sims) {
+    for (const v of sim.vehicles) {
+      if (!v.active) continue
+      const i = v.edge
+      const r = (motorway[i] ? radius : groundRadius) + er[i]
+      const ex = cx[i]
+      const ez = cz[i]
+      for (let c = 0; c < centers.length; c++) {
+        const dx = ex - centers[c].x
+        if (dx > r || dx < -r) continue
+        const dz = ez - centers[c].z
+        if (dx * dx + dz * dz >= r * r) continue
+        if (ns[c] < 65535) lists[c][ns[c]++] = v
+      }
+    }
+  }
+  const out: ArrayBuffer[] = []
+  for (let c = 0; c < centers.length; c++) {
+    out.push(writeSnapshot(sims, lists[c], ns[c]))
+    // 参照を残さない（止まった車を GC から守らないため）
+    for (let k = 0; k < ns[c]; k++) lists[c][k] = undefined as unknown as Vehicle
+  }
+  return out
 }
 
 // ---- 通信フォーマット（交通） ----

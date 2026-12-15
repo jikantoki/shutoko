@@ -76,7 +76,7 @@ import {
   sanitizeHornType,
   sanitizePlate,
   sanitizeUserId,
-  encodeSimsNear,
+  encodeSimsNearMulti,
   encodeViewerMob,
   type ClientMessage,
   type GameTime,
@@ -189,7 +189,7 @@ const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', i
 const signalPriority = new SignalPriority(net)
 ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
-// 渋滞情報（地図の黄色・赤い線）。1秒ごとに集計し、2秒ごとに全員へ配る
+// 渋滞情報（地図の黄色・赤い線）。2秒ごとに集計して全員へ配る
 const congestion = new CongestionTracker(net)
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
@@ -1387,11 +1387,14 @@ setInterval(() => {
   bd.ground = performance.now() - phaseStart
   phaseStart = performance.now()
 
-  // 渋滞情報は1秒ごとに集計し、2秒ごとに配る（色の付いた区間だけなので数KB程度）
+  // 渋滞情報は2秒ごとに集計して配る（色の付いた区間だけなので数KB程度。
+  // 移動平均の時定数20秒に対して2秒間隔で十分で、集計のスパイクも半分になる）
   let congestionBuf: ArrayBuffer | null = null
   // 渋滞集計は車だけ（自転車は遅いのが普通なので入れない）
-  if (tickCount % 10 === 0) congestion.sample([sim, ground], 1)
-  if (tickCount % 20 === 0) congestionBuf = congestion.encode()
+  if (tickCount % 20 === 0) {
+    congestion.sample([sim, ground], 2)
+    congestionBuf = congestion.encode()
+  }
   bd.congestion = performance.now() - phaseStart
   phaseStart = performance.now()
 
@@ -1411,6 +1414,10 @@ setInterval(() => {
     // 格子の対角の半分だけ半径を広げて、格子のどこにいても欠けないようにする）
     encodeCache.clear()
     const margin = Math.ceil((ENCODE_CELL_M / 2) * Math.SQRT2)
+    // 必要な格子を集めてから、全車を1回だけ走査して格子ごとのスナップショットを作る
+    // （格子ごとに走査するとプレイヤーの人数ぶん全車走査になるため）
+    const cellKeys: number[] = []
+    const centers: { x: number; z: number }[] = []
     for (const c of clients.values()) {
       c.mobBuf = null
       if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
@@ -1418,13 +1425,19 @@ setInterval(() => {
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
       // 格子の番号を1つの数にする（文字列キーを毎回作らない）
       const key = (cellX + 32768) * 65536 + (cellZ + 32768)
-      let buf = encodeCache.get(key)
-      if (!buf) {
-        // 全エッジの可視判定配列を作らず、車ごとに格子中心からの距離で判定する（結果は同じ）
-        buf = encodeSimsNear(net, mobSims, (cellX + 0.5) * ENCODE_CELL_M, (cellZ + 0.5) * ENCODE_CELL_M, RADIUS + margin, 800 + margin)
-        encodeCache.set(key, buf)
+      if (!encodeCache.has(key)) {
+        encodeCache.set(key, null as unknown as ArrayBuffer)
+        cellKeys.push(key)
+        centers.push({ x: (cellX + 0.5) * ENCODE_CELL_M, z: (cellZ + 0.5) * ENCODE_CELL_M })
       }
-      c.mobBuf = buf
+    }
+    const bufs = encodeSimsNearMulti(net, mobSims, centers, RADIUS + margin, 800 + margin)
+    for (let i = 0; i < cellKeys.length; i++) encodeCache.set(cellKeys[i], bufs[i])
+    for (const c of clients.values()) {
+      if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
+      const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
+      const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
+      c.mobBuf = encodeCache.get((cellX + 32768) * 65536 + (cellZ + 32768)) ?? null
     }
   }
   bd.encode = performance.now() - phaseStart
