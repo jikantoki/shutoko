@@ -18,11 +18,19 @@ export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiar
 /** network.json に入っている1本分のデータ */
 export interface EdgeData {
   id: number
-  /** 始点・終点のノード番号（OSMのノードID） */
+  /**
+   * 始点・終点のノード番号。生成直後はOSMのノードIDだが、network.bin 版2では
+   * 同一性だけを保つ連番に置き換えて保存するため、復号後は連番になる
+   * （「同じノードか」の判定にしか使わない前提。OSM IDとして外部と突き合わせない）
+   */
   from: number
   to: number
-  /** 折れ線の座標 [x0, y0, z0, x1, y1, z1, ...]（メートル） */
-  pts: number[]
+  /**
+   * 折れ線の座標 [x0, y0, z0, x1, y1, z1, ...]（メートル）。
+   * 生成側は number[]、network.bin の復号側は大きな Float32Array の
+   * subarray を渡す（要素ごとの管理領域と一時ヒープを減らすため）
+   */
+  pts: number[] | Float32Array
   /** 車線数（一方通行なら進行方向の車線数、対面通行なら合計） */
   lanes: number
   /** 道路の幅（路肩込み、m） */
@@ -212,8 +220,10 @@ export class Edge {
     // カーブがカクカクしないよう、Catmull-Rom 曲線で点を密にする（元の点は通る）
     const raw = d.pts
     const rn = raw.length / 3
-    let pts: number[] = []
+    let pts: number[] | Float32Array = raw
     if (rn >= 3 && d.kind === 'motorway') {
+      const dense: number[] = []
+      pts = dense
       const P = (i: number, c: number) => raw[Math.min(rn - 1, Math.max(0, i)) * 3 + c]
       for (let i = 0; i < rn - 1; i++) {
         const segLen = Math.hypot(P(i + 1, 0) - P(i, 0), P(i + 1, 2) - P(i, 2))
@@ -227,13 +237,11 @@ export class Edge {
               0.5 *
               (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
             if (c === 1) v = Math.min(Math.max(v, Math.min(p1, p2) - 0.25), Math.max(p1, p2) + 0.25)
-            pts.push(v)
+            dense.push(v)
           }
         }
       }
-      pts.push(raw[(rn - 1) * 3], raw[(rn - 1) * 3 + 1], raw[(rn - 1) * 3 + 2])
-    } else {
-      pts = raw
+      dense.push(raw[(rn - 1) * 3], raw[(rn - 1) * 3 + 1], raw[(rn - 1) * 3 + 2])
     }
     const n = pts.length / 3
     this.xs = allocF32(n)
@@ -359,8 +367,6 @@ export function createSample(): Sample {
   return { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
 }
 
-/** 一般道のつながり（向きのあるエッジ）を作る道路の種類（信号・一時停止・方向規制の判定にも使う） */
-const GROUND_SIM_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
 /** MOB が主に走る道路（生活道路・施設内の道には、ほかに行き先がないときだけ入る） */
 export const MAJOR_KINDS: RoadKind[] = ['trunk', 'primary', 'secondary', 'tertiary']
 
@@ -809,14 +815,29 @@ export class RoadNetwork {
   private buildGround(data: NetworkData): Edge[] {
     const out: Edge[] = []
     for (const e of this.edges) {
-      if (!GROUND_SIM_KINDS.includes(e.kind) || e.length < 1) continue
+      // 一般道は motorway 以外の全種類。種類リストの線形探索を避ける
+      // （範囲拡大でエッジが数百万本になると、構築時の割り当てとGCが支配的になる）
+      if (e.kind === 'motorway' || e.length < 1) continue
       e.sim = true
       out.push(e)
       if (e.oneway) continue
       const d = data.edges[e.id]
-      const pts: number[] = []
-      for (let i = d.pts.length - 3; i >= 0; i -= 3) pts.push(d.pts[i], d.pts[i + 1], d.pts[i + 2])
-      const r = new Edge({ ...d, id: this.allEdges.length, from: d.to, to: d.from, pts, next: [] })
+      // 逆向きの折れ線は Float32Array に直接書く（number[] の push は
+      // 逆向きエッジ約37万本ぶんの配列割り当てとGCを生んでいた）
+      const pts = new Float32Array(d.pts.length)
+      for (let i = 0, j = d.pts.length - 3; j >= 0; i += 3, j -= 3) {
+        pts[i] = d.pts[j]
+        pts[i + 1] = d.pts[j + 1]
+        pts[i + 2] = d.pts[j + 2]
+      }
+      const r = new Edge({
+        id: this.allEdges.length, from: d.to, to: d.from, pts,
+        lanes: d.lanes, width: d.width, limit: d.limit, kind: d.kind,
+        link: d.link, oneway: d.oneway, bridge: d.bridge, tunnel: d.tunnel,
+        name: d.name, ref: d.ref, dest: d.dest,
+        ls: d.ls, np: d.np, npt: d.npt, bus: d.bus, bust: d.bust, nu: d.nu,
+        next: [],
+      })
       r.reverseOf = e.id
       r.sim = true
       e.reverseId = r.id
@@ -831,15 +852,22 @@ export class RoadNetwork {
       l.push(e)
     }
     for (const e of out) {
-      const cands = fromNode.get(e.to) ?? []
-      // Uターンは、ほかに行き先がないときだけ
-      const noU = cands.filter((c) => c.to !== e.from || c.from !== e.to)
-      for (const c of noU.length ? noU : cands) {
+      const cands = fromNode.get(e.to)
+      if (!cands) continue
+      // Uターンは、ほかに行き先がないときだけ。filter で配列を作らず2周で数える
+      // （一般道エッジ約83万本ぶんの割り当てを避ける。範囲拡大対策）
+      let noUCount = 0
+      for (const c of cands) if (c.to !== e.from || c.from !== e.to) noUCount++
+      for (const c of cands) {
         if (c === e) continue
+        if (noUCount > 0 && c.to === e.from && c.from === e.to) continue
         e.next.push(c.id)
         c.prev.push(e.id)
       }
     }
+    // 大きな一時Mapは使い終わったら明示的に空にする。ヒープが大きい状態では
+    // 参照が残っているだけでGCの走査対象になり、構築が数十秒級に膨らむ
+    fromNode.clear()
     // ---- 信号・一時停止をエッジの終点に割り当てる ----
     const CELL = 20
     const grid = new Map<number, PointData[]>()

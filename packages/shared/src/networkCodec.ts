@@ -1,16 +1,33 @@
 /**
  * network.bin の読み書き。
  *
- * network.json は現在の範囲で約37MB、23区全域では90〜115MBと
- * GitHubの100MB制限に当たる見込みのため、数値配列と文字列辞書を
- * 詰めたバイナリ形式にした。読み込み側は network.bin を優先し、
- * なければ従来の network.json にフォールバックする（移行期間用）。
- * 座標は float32（RoadNetwork でも Float32Array に入る精度）。
+ * network.json は23区全域で90〜115MBと GitHub の100MB制限に当たるため、
+ * 数値配列と文字列辞書を詰めたバイナリ形式にした。読み込み側は
+ * network.bin を優先し、なければ従来の network.json にフォールバックする。
+ *
+ * 版2（2026-12-16、川崎・横浜・大宮・千葉等への範囲拡大を見越した軽量化）:
+ * 版1はエッジ1本の固定部だけで59バイトあり、23区全域（464,247本・54.2MB）の
+ * 半分以上が固定部だった。範囲が数倍になると250〜400MB級になり、初回
+ * 読み込みにも GitHub の100MB制限にも収まらない。版2は次で詰める。
+ * - 整数はすべて varint（小さい値ほど短い）。座標は cm 単位に量子化して
+ *   前の点との差分を zigzag varint で書く（誤差は最大5mm。路面・当たり判定の
+ *   精度として十分で、生成側も座標を cm 程度に丸めている）
+ * - from / to の OSM ノードID（8バイト×2）は、実行時に「同じノードか」の
+ *   同一性判定にしか使わないため、出現順の連番に置き換えて差分 varint で書く。
+ *   復号後の from / to は元の OSM ID ではなく連番になる（同一性は保たれる）
+ * - 名前・路線番号・行き先・規制時間帯は、有るものだけ書く（ビットマスク）
+ * - 復号時の折れ線は number[]（1要素8バイト＋配列の管理領域）ではなく、
+ *   大きな Float32Array を切り出した subarray で返す。23区全域では
+ *   折れ線だけで約560万要素あり、number[] だと一時的に100MB級のヒープを
+ *   使っていた（iPhone のタブメモリ上限・サーバーの RSS 対策）
+ * 読み込みは版1・版2の両方に対応する。書き出しは版2のみのため、
+ * 新しい network.bin を古いクライアント／サーバーでは読めない
+ * （クライアント・サーバー・データを揃えて更新すること）。
  */
 import type { EdgeData, NetworkData, PointData, RoadKind, TurnData } from './network.ts'
 
 const MAGIC = 'SHNT'
-const VERSION = 1
+const VERSION = 2
 const KINDS: RoadKind[] = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
 const POINT_KINDS: PointData['kind'][] = ['traffic_signals', 'stop', 'motorway_junction']
 
@@ -29,9 +46,24 @@ class Writer {
   u8(v: number) { this.ensure(1); this.view.setUint8(this.o, v); this.o += 1 }
   u16(v: number) { this.ensure(2); this.view.setUint16(this.o, v, true); this.o += 2 }
   u32(v: number) { this.ensure(4); this.view.setUint32(this.o, v, true); this.o += 4 }
-  u64(v: number) { this.ensure(8); this.view.setBigUint64(this.o, BigInt(v), true); this.o += 8 }
-  f32(v: number) { this.ensure(4); this.view.setFloat32(this.o, v, true); this.o += 4 }
-  f64(v: number) { this.ensure(8); this.view.setFloat64(this.o, v, true); this.o += 8 }
+  /** 符号なし varint（LEB128）。2^53 未満の整数まで正確 */
+  varint(v: number) {
+    let x = v
+    for (;;) {
+      const b = x % 128
+      x = Math.floor(x / 128)
+      if (x === 0) { this.u8(b); return }
+      this.u8(b | 0x80)
+    }
+  }
+  /** 符号付き varint（zigzag） */
+  svarint(v: number) { this.varint(v >= 0 ? v * 2 : -v * 2 - 1) }
+  /** メートル → cm 量子化した差分 */
+  cmDelta(v: number, prevCm: number): number {
+    const cm = Math.round(v * 100)
+    this.svarint(cm - prevCm)
+    return cm
+  }
   finish(): Uint8Array { return this.out.slice(0, this.o) }
 }
 
@@ -46,7 +78,51 @@ class Reader {
   u32() { const v = this.view.getUint32(this.o, true); this.o += 4; return v }
   u64() { const v = Number(this.view.getBigUint64(this.o, true)); this.o += 8; return v }
   f32() { const v = this.view.getFloat32(this.o, true); this.o += 4; return v }
-  f64() { const v = this.view.getFloat64(this.o, true); this.o += 8; return v }
+  varint(): number {
+    let result = 0
+    let mul = 1
+    for (;;) {
+      const b = this.u8()
+      result += (b & 0x7f) * mul
+      if (!(b & 0x80)) return result
+      mul *= 128
+    }
+  }
+  svarint(): number {
+    const v = this.varint()
+    return v % 2 === 0 ? v / 2 : -(v + 1) / 2
+  }
+}
+
+/**
+ * 復号した折れ線の置き場。エッジごとに Float32Array を new すると
+ * 管理領域が中身より大きくなるため、大きなかたまりを切り出して渡す
+ * （network.ts の Edge 側プールと同じ考え方）。
+ */
+const POOL_CHUNK = 1 << 20
+class FloatPool {
+  private buf = new Float32Array(0)
+  private used = 0
+  alloc(n: number): Float32Array {
+    if (this.used + n > this.buf.length) {
+      this.buf = new Float32Array(Math.max(POOL_CHUNK, n))
+      this.used = 0
+    }
+    const a = this.buf.subarray(this.used, this.used + n)
+    this.used += n
+    return a
+  }
+}
+
+interface Header {
+  origin: NetworkData['origin']
+  terrain?: NetworkData['terrain']
+  area?: string
+  strings: string[]
+  edges: number
+  points: number
+  turns: number
+  hasTurns: boolean
 }
 
 export function encodeNetwork(data: NetworkData): Uint8Array {
@@ -62,6 +138,14 @@ export function encodeNetwork(data: NetworkData): Uint8Array {
   for (const e of data.edges) { sid(e.name); sid(e.ref); sid(e.dest) }
   for (const p of data.points) { sid(p.name); sid(p.en) }
   for (const t of data.turns ?? []) sid(t.ban)
+  // ノードIDは同一性だけが意味を持つので、出現順の連番に置き換える
+  const nodeId = new Map<number, number>()
+  const nid = (v: number) => {
+    let id = nodeId.get(v)
+    if (id === undefined) { id = nodeId.size; nodeId.set(v, id) }
+    return id
+  }
+  for (const e of data.edges) { nid(e.from); nid(e.to) }
 
   const header = new TextEncoder().encode(JSON.stringify({
     origin: data.origin,
@@ -72,35 +156,71 @@ export function encodeNetwork(data: NetworkData): Uint8Array {
     points: data.points.length,
     turns: data.turns?.length ?? 0,
     hasTurns: data.turns !== undefined,
-  }))
+  } satisfies Header))
   const w = new Writer()
   w.raw(new TextEncoder().encode(MAGIC))
   w.u16(VERSION)
   w.u32(header.length)
   w.raw(header)
+  let prevId = 0
+  let prevFrom = 0
+  let prevTo = 0
   for (const e of data.edges) {
-    w.u32(e.id); w.u64(e.from); w.u64(e.to)
-    w.u32(e.pts.length)
-    w.u8(e.lanes); w.f32(e.width); w.u16(e.limit); w.u8(KINDS.indexOf(e.kind))
-    w.u8((e.link ? 1 : 0) | (e.oneway ? 2 : 0) | (e.bridge ? 4 : 0) | (e.tunnel ? 8 : 0))
-    w.u8(e.ls ?? 0); w.u8(e.np ?? 0); w.u8(e.bus ?? 0); w.u8(e.nu ?? 0)
-    w.u16(e.npt?.[0] ?? 0xffff); w.u16(e.npt?.[1] ?? 0xffff)
-    w.u16(e.bust?.[0] ?? 0xffff); w.u16(e.bust?.[1] ?? 0xffff)
-    w.u32(sid(e.name)); w.u32(sid(e.ref)); w.u32(sid(e.dest))
-    w.u16(e.next.length)
-    for (const n of e.next) w.u32(n)
-    for (const v of e.pts) w.f32(v)
+    w.svarint(e.id - prevId); prevId = e.id
+    const from = nid(e.from), to = nid(e.to)
+    w.svarint(from - prevFrom); prevFrom = from
+    w.svarint(to - prevTo); prevTo = to
+    // 種類（3bit）＋ link / oneway / bridge / tunnel（各1bit）
+    w.u8(KINDS.indexOf(e.kind) |
+      ((e.link ? 1 : 0) | (e.oneway ? 2 : 0) | (e.bridge ? 4 : 0) | (e.tunnel ? 8 : 0)) << 3)
+    w.varint(e.lanes)
+    w.varint(Math.round(e.width * 100))
+    w.varint(e.limit)
+    // 規制の種類（各2bit）＋転回禁止（1bit）
+    w.u8((e.ls ?? 0) | ((e.np ?? 0) << 2) | ((e.bus ?? 0) << 4) | ((e.nu ?? 0) << 6))
+    const nameId = sid(e.name), refId = sid(e.ref), destId = sid(e.dest)
+    // 有るものだけ書くためのビットマスク
+    w.u8((nameId ? 1 : 0) | (refId ? 2 : 0) | (destId ? 4 : 0) |
+      (e.npt ? 8 : 0) | (e.bust ? 16 : 0))
+    if (e.npt) { w.varint(e.npt[0]); w.varint(e.npt[1]) }
+    if (e.bust) { w.varint(e.bust[0]); w.varint(e.bust[1]) }
+    if (nameId) w.varint(nameId)
+    if (refId) w.varint(refId)
+    if (destId) w.varint(destId)
+    w.varint(e.next.length)
+    for (const n of e.next) w.svarint(n - e.id)
+    const pointCount = Math.floor(e.pts.length / 3)
+    w.varint(pointCount)
+    let px = 0, py = 0, pz = 0
+    for (let i = 0; i < pointCount; i++) {
+      px = w.cmDelta(e.pts[i * 3], px)
+      py = w.cmDelta(e.pts[i * 3 + 1], py)
+      pz = w.cmDelta(e.pts[i * 3 + 2], pz)
+    }
   }
   for (const p of data.points) {
-    w.u8(POINT_KINDS.indexOf(p.kind)); w.f32(p.x); w.f32(p.z)
-    w.u32(sid(p.name)); w.u32(sid(p.en))
+    const nameId = sid(p.name), enId = sid(p.en)
+    w.u8(POINT_KINDS.indexOf(p.kind) | (nameId ? 8 : 0) | (enId ? 16 : 0))
+    w.svarint(Math.round(p.x * 100))
+    w.svarint(Math.round(p.z * 100))
+    if (nameId) w.varint(nameId)
+    if (enId) w.varint(enId)
   }
   for (const t of data.turns ?? []) {
-    w.f32(t.x); w.f32(t.z); w.f32(t.ax); w.f32(t.az)
-    w.u8(t.allow?.length ?? 0)
-    for (const [x, z] of t.allow ?? []) { w.f32(x); w.f32(z) }
-    w.u32(sid(t.ban))
-    w.u16(t.t?.[0] ?? 0xffff); w.u16(t.t?.[1] ?? 0xffff)
+    const banId = sid(t.ban)
+    const xCm = Math.round(t.x * 100), zCm = Math.round(t.z * 100)
+    w.svarint(xCm)
+    w.svarint(zCm)
+    w.svarint(Math.round(t.ax * 100) - xCm)
+    w.svarint(Math.round(t.az * 100) - zCm)
+    w.u8((banId ? 1 : 0) | (t.t ? 2 : 0))
+    w.varint(t.allow?.length ?? 0)
+    for (const [x, z] of t.allow ?? []) {
+      w.svarint(Math.round(x * 100) - xCm)
+      w.svarint(Math.round(z * 100) - zCm)
+    }
+    if (banId) w.varint(banId)
+    if (t.t) { w.varint(t.t[0]); w.varint(t.t[1]) }
   }
   return w.finish()
 }
@@ -110,59 +230,138 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
   const magic = new TextDecoder().decode(r.raw(4))
   if (magic !== MAGIC) throw new Error(`network.bin ではありません（magic=${magic}）`)
   const version = r.u16()
-  if (version !== VERSION) throw new Error(`network.bin の版 ${version} は未対応です`)
-  const header = JSON.parse(new TextDecoder().decode(r.raw(r.u32()))) as {
-    origin: NetworkData['origin']; terrain?: NetworkData['terrain']; area?: string
-    strings: string[]; edges: number; points: number; turns: number; hasTurns: boolean
+  if (version !== 1 && version !== VERSION) {
+    throw new Error(`network.bin の版 ${version} は未対応です`)
   }
+  const header = JSON.parse(new TextDecoder().decode(r.raw(r.u32()))) as Header
   const str = (id: number) => header.strings[id] || undefined
-  const edges: EdgeData[] = []
-  for (let i = 0; i < header.edges; i++) {
-    const id = r.u32(), from = r.u64(), to = r.u64()
-    const ptsLen = r.u32()
-    const lanes = r.u8(), width = r.f32(), limit = r.u16(), kind = KINDS[r.u8()]
-    const flags = r.u8()
-    const ls = r.u8(), np = r.u8(), bus = r.u8(), nu = r.u8()
-    const npt0 = r.u16(), npt1 = r.u16(), bust0 = r.u16(), bust1 = r.u16()
-    const name = str(r.u32()), ref = str(r.u32()), dest = str(r.u32())
-    const nextLen = r.u16()
-    const next: number[] = []
-    for (let j = 0; j < nextLen; j++) next.push(r.u32())
-    const pts: number[] = new Array(ptsLen)
-    for (let j = 0; j < ptsLen; j++) pts[j] = r.f32()
-    edges.push({
-      id, from, to, pts, lanes, width, limit, kind,
-      link: !!(flags & 1), oneway: !!(flags & 2), bridge: !!(flags & 4), tunnel: !!(flags & 8),
-      ...(name ? { name } : {}), ...(ref ? { ref } : {}), ...(dest ? { dest } : {}),
-      ...(ls ? { ls: ls as 1 | 2 } : {}),
-      ...(np ? { np: np as 1 | 2 } : {}),
-      ...(npt0 !== 0xffff ? { npt: [npt0, npt1] as [number, number] } : {}),
-      ...(bus ? { bus: bus as 1 | 2 } : {}),
-      ...(bust0 !== 0xffff ? { bust: [bust0, bust1] as [number, number] } : {}),
-      ...(nu ? { nu: 1 as const } : {}),
-      next,
-    })
+  const pool = new FloatPool()
+  const edges: EdgeData[] = new Array(header.edges)
+  if (version === 1) {
+    for (let i = 0; i < header.edges; i++) {
+      const id = r.u32(), from = r.u64(), to = r.u64()
+      const ptsLen = r.u32()
+      const lanes = r.u8(), width = r.f32(), limit = r.u16(), kind = KINDS[r.u8()]
+      const flags = r.u8()
+      const ls = r.u8(), np = r.u8(), bus = r.u8(), nu = r.u8()
+      const npt0 = r.u16(), npt1 = r.u16(), bust0 = r.u16(), bust1 = r.u16()
+      const name = str(r.u32()), ref = str(r.u32()), dest = str(r.u32())
+      const nextLen = r.u16()
+      const next: number[] = new Array(nextLen)
+      for (let j = 0; j < nextLen; j++) next[j] = r.u32()
+      const pts = pool.alloc(ptsLen)
+      for (let j = 0; j < ptsLen; j++) pts[j] = r.f32()
+      edges[i] = {
+        id, from, to, pts, lanes, width, limit, kind,
+        link: !!(flags & 1), oneway: !!(flags & 2), bridge: !!(flags & 4), tunnel: !!(flags & 8),
+        ...(name ? { name } : {}), ...(ref ? { ref } : {}), ...(dest ? { dest } : {}),
+        ...(ls ? { ls: ls as 1 | 2 } : {}),
+        ...(np ? { np: np as 1 | 2 } : {}),
+        ...(npt0 !== 0xffff ? { npt: [npt0, npt1] as [number, number] } : {}),
+        ...(bus ? { bus: bus as 1 | 2 } : {}),
+        ...(bust0 !== 0xffff ? { bust: [bust0, bust1] as [number, number] } : {}),
+        ...(nu ? { nu: 1 as const } : {}),
+        next,
+      }
+    }
+  } else {
+    let prevId = 0
+    let prevFrom = 0
+    let prevTo = 0
+    for (let i = 0; i < header.edges; i++) {
+      const id = prevId + r.svarint(); prevId = id
+      const from = prevFrom + r.svarint(); prevFrom = from
+      const to = prevTo + r.svarint(); prevTo = to
+      const kindFlags = r.u8()
+      const kind = KINDS[kindFlags & 7]
+      const flags = kindFlags >> 3
+      const lanes = r.varint()
+      const width = r.varint() / 100
+      const limit = r.varint()
+      const reg = r.u8()
+      const ls = reg & 3, np = (reg >> 2) & 3, bus = (reg >> 4) & 3, nu = (reg >> 6) & 1
+      const mask = r.u8()
+      const npt = mask & 8 ? [r.varint(), r.varint()] as [number, number] : undefined
+      const bust = mask & 16 ? [r.varint(), r.varint()] as [number, number] : undefined
+      const name = mask & 1 ? str(r.varint()) : undefined
+      const ref = mask & 2 ? str(r.varint()) : undefined
+      const dest = mask & 4 ? str(r.varint()) : undefined
+      const nextLen = r.varint()
+      const next: number[] = new Array(nextLen)
+      for (let j = 0; j < nextLen; j++) next[j] = id + r.svarint()
+      const pointCount = r.varint()
+      const pts = pool.alloc(pointCount * 3)
+      let px = 0, py = 0, pz = 0
+      for (let j = 0; j < pointCount; j++) {
+        px += r.svarint(); py += r.svarint(); pz += r.svarint()
+        pts[j * 3] = px / 100
+        pts[j * 3 + 1] = py / 100
+        pts[j * 3 + 2] = pz / 100
+      }
+      edges[i] = {
+        id, from, to, pts, lanes, width, limit, kind,
+        link: !!(flags & 1), oneway: !!(flags & 2), bridge: !!(flags & 4), tunnel: !!(flags & 8),
+        ...(name ? { name } : {}), ...(ref ? { ref } : {}), ...(dest ? { dest } : {}),
+        ...(ls ? { ls: ls as 1 | 2 } : {}),
+        ...(np ? { np: np as 1 | 2 } : {}),
+        ...(npt ? { npt } : {}),
+        ...(bus ? { bus: bus as 1 | 2 } : {}),
+        ...(bust ? { bust } : {}),
+        ...(nu ? { nu: 1 as const } : {}),
+        next,
+      }
+    }
   }
-  const points: PointData[] = []
+  const points: PointData[] = new Array(header.points)
   for (let i = 0; i < header.points; i++) {
-    const kind = POINT_KINDS[r.u8()], x = r.f32(), z = r.f32()
-    const name = str(r.u32()), en = str(r.u32())
-    points.push({ kind, x, z, ...(name ? { name } : {}), ...(en ? { en } : {}) })
+    if (version === 1) {
+      const kind = POINT_KINDS[r.u8()], x = r.f32(), z = r.f32()
+      const name = str(r.u32()), en = str(r.u32())
+      points[i] = { kind, x, z, ...(name ? { name } : {}), ...(en ? { en } : {}) }
+    } else {
+      const kindMask = r.u8()
+      const kind = POINT_KINDS[kindMask & 7]
+      const x = r.svarint() / 100
+      const z = r.svarint() / 100
+      const name = kindMask & 8 ? str(r.varint()) : undefined
+      const en = kindMask & 16 ? str(r.varint()) : undefined
+      points[i] = { kind, x, z, ...(name ? { name } : {}), ...(en ? { en } : {}) }
+    }
   }
-  const turns: TurnData[] = []
+  const turns: TurnData[] = new Array(header.turns)
   for (let i = 0; i < header.turns; i++) {
-    const x = r.f32(), z = r.f32(), ax = r.f32(), az = r.f32()
-    const allowLen = r.u8()
-    const allow: [number, number][] = []
-    for (let j = 0; j < allowLen; j++) allow.push([r.f32(), r.f32()])
-    const ban = str(r.u32())
-    const t0 = r.u16(), t1 = r.u16()
-    turns.push({
-      x, z, ax, az,
-      ...(allowLen ? { allow } : {}),
-      ...(ban ? { ban } : {}),
-      ...(t0 !== 0xffff ? { t: [t0, t1] as [number, number] } : {}),
-    })
+    if (version === 1) {
+      const x = r.f32(), z = r.f32(), ax = r.f32(), az = r.f32()
+      const allowLen = r.u8()
+      const allow: [number, number][] = new Array(allowLen)
+      for (let j = 0; j < allowLen; j++) allow[j] = [r.f32(), r.f32()]
+      const ban = str(r.u32())
+      const t0 = r.u16(), t1 = r.u16()
+      turns[i] = {
+        x, z, ax, az,
+        ...(allowLen ? { allow } : {}),
+        ...(ban ? { ban } : {}),
+        ...(t0 !== 0xffff ? { t: [t0, t1] as [number, number] } : {}),
+      }
+    } else {
+      const xCm = r.svarint(), zCm = r.svarint()
+      const ax = (xCm + r.svarint()) / 100
+      const az = (zCm + r.svarint()) / 100
+      const mask = r.u8()
+      const allowLen = r.varint()
+      const allow: [number, number][] = new Array(allowLen)
+      for (let j = 0; j < allowLen; j++) {
+        allow[j] = [(xCm + r.svarint()) / 100, (zCm + r.svarint()) / 100]
+      }
+      const ban = mask & 1 ? str(r.varint()) : undefined
+      const t = mask & 2 ? [r.varint(), r.varint()] as [number, number] : undefined
+      turns[i] = {
+        x: xCm / 100, z: zCm / 100, ax, az,
+        ...(allowLen ? { allow } : {}),
+        ...(ban ? { ban } : {}),
+        ...(t ? { t } : {}),
+      }
+    }
   }
   return {
     version: 1,

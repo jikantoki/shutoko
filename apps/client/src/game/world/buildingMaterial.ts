@@ -975,6 +975,8 @@ export function dummyTerrainUniforms(): Record<string, THREE.IUniform> {
     terrainMap: { value: tex },
     terrainOrigin: { value: new THREE.Vector2(-1e7, -1e7) },
     terrainSize: { value: new THREE.Vector2(1, 1) },
+    terrainBase: { value: -2 },
+    terrainScale: { value: 102 },
   }
 }
 

@@ -26,10 +26,12 @@ export const TERRAIN_GLSL = /* glsl */ `
   uniform sampler2D terrainMap;
   uniform vec2 terrainOrigin;
   uniform vec2 terrainSize;
+  uniform float terrainBase;
+  uniform float terrainScale;
   float terrainHeight(vec2 xz) {
     vec2 uv = (xz - terrainOrigin) / terrainSize;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
-    return texture2D(terrainMap, uv).r * 102.0 - 2.0;
+    return texture2D(terrainMap, uv).r * terrainScale + terrainBase;
   }
 `
 
@@ -42,19 +44,26 @@ export class Terrain {
   private built = new Map<number, THREE.Mesh>()
   private pendingWorkCount = 0
   private material: THREE.MeshStandardMaterial | null = null
-  /** 地面の標高（m） */
-  private ground: Float32Array
-  /** 地形メッシュ用の標高（水域の中は水底） */
-  private surface: Float32Array
+  /**
+   * 地面の標高（cm 単位の int16。範囲拡大を見越した軽量化で、以前の
+   * Float32Array 2面から半分にした。23区全域で約24MB→約12MB、
+   * 川崎・横浜・千葉等まで広げると数倍になるため保持形式が効く。
+   * sample() とメッシュ生成で m に直して使う）
+   */
+  private groundCm: Int16Array
+  /** 地形メッシュ用の標高（水域の中は水底。cm 単位の int16） */
+  private surfaceCm: Int16Array
   private texture: THREE.DataTexture | null = null
+  private textureBase = -2
+  private textureScale = 102
 
   private constructor(
     private meta: HeightmapMeta,
-    surface: Float32Array,
-    ground: Float32Array,
+    surfaceCm: Int16Array,
+    groundCm: Int16Array,
   ) {
-    this.surface = surface
-    this.ground = ground
+    this.surfaceCm = surfaceCm
+    this.groundCm = groundCm
     this.prepareTiles()
   }
 
@@ -94,13 +103,10 @@ export class Terrain {
         cm = new Int16Array(bytes.buffer)
       }
       const n = meta.cols * meta.rows
-      const surface = new Float32Array(n)
-      const ground = new Float32Array(n)
-      for (let i = 0; i < n; i++) {
-        surface[i] = cm[i] / 100
-        ground[i] = cm[n + i] / 100
-      }
-      return new Terrain(meta, surface, ground)
+      // 元データ自体が cm 単位の int16 2面なので、そのまま保持する
+      // （Float32 へ広げると保持メモリが2倍になる。範囲拡大対策）
+      if (cm.length < n * 2) throw new Error(`heightmap の標高が不足しています（${cm.length} < ${n * 2}）`)
+      return new Terrain(meta, cm.subarray(0, n), cm.subarray(n, n * 2))
     } catch (e) {
       console.warn('[地形] 標高データ（data/terrain/heightmap）が読み込めませんでした。npm run data:terrain で作成してください。', e)
       return null
@@ -109,10 +115,10 @@ export class Terrain {
 
   /** 地面の標高（m）。範囲外は 0 */
   sample(x: number, z: number): number {
-    return this.sampleGrid(this.ground, x, z)
+    return this.sampleGrid(this.groundCm, x, z)
   }
 
-  private sampleGrid(grid: Float32Array, x: number, z: number): number {
+  private sampleGrid(gridCm: Int16Array, x: number, z: number): number {
     const { originX, originZ, spacing, cols, rows } = this.meta
     const gx = (x - originX) / spacing
     const gz = (z - originZ) / spacing
@@ -121,20 +127,34 @@ export class Terrain {
     const iz = Math.min(Math.floor(gz), rows - 2)
     const fx = gx - ix
     const fz = gz - iz
-    const a = grid[iz * cols + ix]
-    const b = grid[iz * cols + ix + 1]
-    const c = grid[(iz + 1) * cols + ix]
-    const d = grid[(iz + 1) * cols + ix + 1]
-    return a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz
+    const a = gridCm[iz * cols + ix]
+    const b = gridCm[iz * cols + ix + 1]
+    const c = gridCm[(iz + 1) * cols + ix]
+    const d = gridCm[(iz + 1) * cols + ix + 1]
+    return (a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz) / 100
   }
 
   /** 建物シェーダー用の標高テクスチャと uniform */
   uniforms(): Record<string, THREE.IUniform> {
     if (!this.texture) {
       const { cols, rows } = this.meta
+      // 標高テクスチャは8bitのため、範囲内の最低・最高標高に合わせて
+      // スケールを決める。以前は -2〜100m 固定で、横浜・大宮方面の丘陵や
+      // 一都三県の山間部（100m超）では建物の持ち上げが飽和してしまう。
+      // 23区全域では最高約60mのため、刻みも従来0.4mより細かくなる
+      let minCm = Infinity
+      let maxCm = -Infinity
+      for (let i = 0; i < this.groundCm.length; i++) {
+        const v = this.groundCm[i]
+        if (v < minCm) minCm = v
+        if (v > maxCm) maxCm = v
+      }
+      this.textureBase = Math.min(-2, Math.floor(minCm / 100))
+      this.textureScale = Math.max(1, Math.ceil(maxCm / 100) - this.textureBase)
+      const step = this.textureScale / 255
       const data = new Uint8Array(cols * rows)
       for (let i = 0; i < data.length; i++) {
-        data[i] = Math.max(0, Math.min(255, Math.round((this.ground[i] + 2) / 0.4)))
+        data[i] = Math.max(0, Math.min(255, Math.round((this.groundCm[i] / 100 - this.textureBase) / step)))
       }
       this.texture = new THREE.DataTexture(data, cols, rows, THREE.RedFormat)
       this.texture.magFilter = THREE.LinearFilter
@@ -147,6 +167,8 @@ export class Terrain {
       terrainMap: { value: this.texture },
       terrainOrigin: { value: new THREE.Vector2(originX, originZ) },
       terrainSize: { value: new THREE.Vector2((cols - 1) * spacing, (rows - 1) * spacing) },
+      terrainBase: { value: this.textureBase },
+      terrainScale: { value: this.textureScale },
     }
   }
 
@@ -240,7 +262,7 @@ export class Terrain {
         const z = originZ + gz * spacing
         const v = j * w + k
         pos[v * 3] = x
-        pos[v * 3 + 1] = this.surface[gz * cols + gx] - 0.02
+        pos[v * 3 + 1] = this.surfaceCm[gz * cols + gx] / 100 - 0.02
         pos[v * 3 + 2] = z
         uv[v * 2] = x / 6
         uv[v * 2 + 1] = z / 6
