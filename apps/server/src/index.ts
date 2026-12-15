@@ -55,6 +55,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
+import { PlayerDistributor, dedupeFocus, mobRadiusTier, playerMeta, PLAYER_FAR_EVERY } from './distribution.ts'
 import { AccessLogger, clientIp } from './access.ts'
 import { ChatLogger } from './chatLog.ts'
 import {
@@ -946,7 +947,19 @@ interface Client {
   /** MOB を押した回数を数える窓（連打を防ぐ） */
   pushWindow: number
   pushCount: number
-  visible: Uint8Array
+  /** 近傍／遠方の2段配信を受け取れるクライアントか（hello の印） */
+  playersTier: boolean
+  /** MOB 配信半径の段（画質の表示距離。500/700/1100/1500） */
+  mobRadius: number
+  /** 追従・視点の対象（距離によらず近傍扱いで送る） */
+  watchId: number | null
+  /** 静的情報を送った相手と版（差分送信の管理。light=名前等、full=ナンバー・装備込み） */
+  metaSent: Map<number, number>
+  fullMetaSent: Map<number, number>
+  /** 前回送った近傍の人数（送信間隔の適応用） */
+  nearCount: number
+  /** この tick に送る近傍バイナリ（符号化フェーズで入れる） */
+  nearBuf: ArrayBuffer | null
   /** 渋滞情報のバイナリを受け取れるクライアントか（hello の印。古いクライアントには送らない） */
   congestion: boolean
   /** 観覧画面（/view）か。プレイヤーとしては参加せず、間引いた全 MOB・全プレイヤーの位置だけ受け取る */
@@ -984,9 +997,18 @@ const clients = new Map<WebSocket, Client>()
 let nextId = 1
 const wss = new WebSocketServer({ server: http })
 
-function sendRaw(ws: WebSocket, data: string | Uint8Array | ArrayBuffer): void {
+/**
+ * 送信。droppable なもの（MOB・プレイヤー位置・渋滞・時刻等の定期配信）は、
+ * 送信待ちが溜まっている相手には捨てる（古い位置を送っても意味がなく、
+ * 1000人では遅い回線の相手の待ち行列がサーバーのメモリを圧迫するため。
+ * 次の配信で新しい値が届く）。bytes は分かっている場合に渡すと
+ * 文字列のバイト数計算（全員へ同じ文字列を送るときの繰り返し）を省ける
+ */
+const SEND_BUFFER_MAX = 512 * 1024
+function sendRaw(ws: WebSocket, data: string | Uint8Array | ArrayBuffer, droppable = false, bytes?: number): void {
   if (ws.readyState !== ws.OPEN) return
-  stats.recordWsOut(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength)
+  if (droppable && ws.bufferedAmount > SEND_BUFFER_MAX) return
+  stats.recordWsOut(bytes ?? (typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength))
   ws.send(data)
 }
 
@@ -1101,6 +1123,10 @@ function updateServerEvent(): void {
   }
 }
 
+/** プレイヤーごとの静的情報の版（参加・plate 変更で進む。差分送信の判定用） */
+const metaVersion = new Map<number, number>()
+let metaVersionSeq = 0
+
 /** ログイン検証済みの接続をプレイヤーとして参加させる（hello / plate 共通） */
 function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate' }>): void {
   const ws = c.ws
@@ -1110,6 +1136,8 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     c.signals = msg.signals === true
     c.chat = msg.chat === true
     c.event = msg.event === true
+    c.playersTier = msg.playersTier === true
+    c.mobRadius = mobRadiusTier(msg.mobRadius)
     // イベント開催中の途中参加にも場所と残り時間を送る
     if (c.event && activeEvent) send(ws, eventMessageFor(c))
     // 途中参加でも優先制御中の交差点の色が合うよう、今の状態を送る
@@ -1136,10 +1164,13 @@ function joinPlayer(c: Client, msg: Extract<ClientMessage, { t: 'hello' | 'plate
     color: String(msg.color).slice(0, 16),
     opts: sanitizeCarOptions(msg.opts, msg.model),
   }
+  if (msg.t === 'plate' && msg.mobRadius !== undefined) c.mobRadius = mobRadiusTier(msg.mobRadius)
+  // 静的情報（名前・ナンバー等）が変わった印。2段配信の相手へ差分で送り直す
+  metaVersion.set(c.id, ++metaVersionSeq)
 }
 
 wss.on('connection', (ws, req) => {
-  const c: Client = { id: nextId++, ws, player: null, ghost: null, visible: new Uint8Array(net.allEdges.length), pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
+  const c: Client = { id: nextId++, ws, player: null, ghost: null, playersTier: false, mobRadius: 1500, watchId: null, metaSent: new Map(), fullMetaSent: new Map(), nearCount: 0, nearBuf: null, pushWindow: 0, pushCount: 0, congestion: false, viewer: false, signals: false, auto: false, sigWindow: 0, sigCount: 0, chat: false, lastChatAt: 0, ip: clientIp(req), coins: null, userId: null, event: false, lastStateAt: 0, mobBuf: null, accessKey: accessLog.connectionStart(req), accessPlayerRecorded: false }
   clients.set(ws, c)
   send(ws, { t: 'welcome', id: c.id, vehicles: sim.vehicles.length + ground.vehicles.length + bicycle.vehicles.length })
   sendRaw(ws, timeMessage())
@@ -1179,9 +1210,13 @@ wss.on('connection', (ws, req) => {
         // プレイにはログイン必須。トークンをアカウントAPIで検証してから参加させる
         const token = typeof msg.token === 'string' ? msg.token : ''
         void (async () => {
-          const me = token
-            ? await accountApi('/me', { headers: { Authorization: `Bearer ${token}` } })
-            : null
+          // 本人確認と残高取得は並列に投げる（参加が集中したときの待ち時間を半分にする）
+          const [me, state] = token
+            ? await Promise.all([
+                accountApi('/me', { headers: { Authorization: `Bearer ${token}` } }),
+                accountApi('/me/state', { headers: { Authorization: `Bearer ${token}` } }),
+              ])
+            : [null, null]
           const user = me?.user as { userId?: unknown } | undefined
           if (!user || typeof user.userId !== 'string') {
             console.log(`未ログイン接続を拒否: 接続${c.id}`)
@@ -1189,7 +1224,6 @@ wss.on('connection', (ws, req) => {
             return
           }
           c.userId = user.userId
-          const state = await accountApi('/me/state', { headers: { Authorization: `Bearer ${token}` } })
           const coins = (state?.state as { delivery?: { coins?: unknown } } | undefined)?.delivery?.coins
           if (typeof coins === 'number') c.coins = coins
           joinPlayer(c, msg)
@@ -1197,6 +1231,9 @@ wss.on('connection', (ws, req) => {
         return
       }
       joinPlayer(c, msg)
+    } else if (msg.t === 'watch' && c.player) {
+      // 追従・視点の対象は距離によらず近傍扱いで毎tick送る
+      c.watchId = typeof msg.id === 'number' && Number.isInteger(msg.id) ? msg.id : null
     } else if (msg.t === 'chat' && c.player && !c.viewer) {
       // 全プレイヤー向けテキストチャット。送信者名はサーバー側の名前を使い、
       // 文字数・空文・60秒クールダウンをサーバーでも制限する（内容のフィルタは最小限）
@@ -1283,6 +1320,7 @@ wss.on('connection', (ws, req) => {
   })
   ws.on('close', () => {
     clients.delete(ws)
+    metaVersion.delete(c.id)
     accessLog.end(c.accessKey)
     // 切断したら保持中の信号ロックを解放する
     broadcastSignals(signalPriority.release(c.id, ground.time, 'cancel'))
@@ -1302,7 +1340,11 @@ setInterval(() => {
 //   （ゲーム内時刻・天気・風だけは進め続ける。誰か来たらその場から再開する）
 // - MOB はプレイヤーから遠いほど計算を間引く。遠方（4500m超）は加速度も位置も1秒ごとに
 //   まとめて進める簡略更新（traffic.ts の MOB_LOD_*。管理画面で切れる）
-// - MOB スナップショットは 5Hz で配り、近いプレイヤー同士は符号化結果を使い回す
+// - MOB スナップショットは 5Hz で配り、近いプレイヤー同士は符号化結果を使い回す。
+//   配信半径は画質の表示距離の段（500/700/1100/1500m）に合わせ、見えない範囲は送らない
+// - プレイヤー位置は近傍（1700m・バイナリ・毎tick）と遠方（全員・バイナリ・2秒ごと）の
+//   2段配信（distribution.ts）。旧方式の全員フル情報×毎tick×全員は1000人で約38Gbpsになる
+// - 送信待ちが溜まった相手への定期配信は捨てる（古い位置は送らない）
 let tickCount = 0
 let tickMsAvg = 0
 const breakdown: TickBreakdown = { sim: 0, ground: 0, encode: 0, send: 0, congestion: 0, other: 0 }
@@ -1312,9 +1354,12 @@ let idleSince: number | null = null
 // 毎tickのアロケーションを避ける作業用
 const ghostsArr: Ghost[] = []
 const playersArr: RemotePlayer[] = []
+const focusRaw: { x: number; z: number }[] = []
 const focusArr: { x: number; z: number }[] = []
+const focusSeen = new Set<number>()
 const mobSims = [sim, ground, bicycle]
 const encodeCache = new Map<number, ArrayBuffer>()
+const distributor = new PlayerDistributor()
 stats.attach(http)
 setInterval(() => {
   const tickStart = performance.now()
@@ -1359,16 +1404,19 @@ setInterval(() => {
   let phaseStart = performance.now()
 
   // プレイヤーの位置を更新頻度の基準点にする（観覧者だけのときは全車が遠方扱い）
-  focusArr.length = 0
+  focusRaw.length = 0
   ghostsArr.length = 0
   playersArr.length = 0
   for (const c of clients.values()) {
     if (c.ghost) ghostsArr.push(c.ghost)
     if (c.player) {
       playersArr.push(c.player)
-      focusArr.push({ x: c.player.x, z: c.player.z })
+      focusRaw.push({ x: c.player.x, z: c.player.z })
     }
   }
+  // 基準点は125m格子で重複除去する（1000人が集まっても判定は格子数ぶん。
+  // 格子内の最大距離約177mは近距離判定1800mと配信半径1500mの余裕の中）
+  dedupeFocus(focusRaw, focusArr, focusSeen)
   sim.setFocus(focusArr)
   ground.setFocus(focusArr)
   bicycle.setFocus(focusArr)
@@ -1399,7 +1447,64 @@ setInterval(() => {
   phaseStart = performance.now()
 
   // ---- 符号化 ----
-  const playersMsg = players > 0 ? JSON.stringify({ t: 'players', list: playersArr } satisfies ServerMessage) : null
+  // プレイヤー位置の2段配信（distribution.ts）。古いクライアントがいる場合だけ
+  // 旧方式の全員分 JSON も作る
+  distributor.begin(playersArr)
+  let legacyPlayersMsg: string | null = null
+  let legacyPlayersBytes = 0
+  const metaMsgs = new Map<Client, string>()
+  for (const c of clients.values()) {
+    c.nearBuf = null
+    if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
+    if (!c.playersTier) {
+      if (legacyPlayersMsg === null) {
+        legacyPlayersMsg = distributor.legacyMessage()
+        legacyPlayersBytes = Buffer.byteLength(legacyPlayersMsg)
+      }
+      continue
+    }
+    // 近傍が多すぎる相手は送信間隔を落とす（前回の人数で判定。補間で滑らかに見せる）
+    const interval = c.nearCount > 120 ? 5 : c.nearCount > 40 ? 2 : 1
+    const nearDue = (tickCount + c.id) % interval === 0
+    const farDue = (tickCount + c.id) % PLAYER_FAR_EVERY === 0
+    if (!nearDue && !farDue) continue
+    const metaDiff: ReturnType<typeof playerMeta>[] = []
+    if (nearDue) {
+      const near = distributor.near(c.player.x, c.player.z, c.watchId)
+      c.nearBuf = near.buf
+      c.nearCount = near.count
+      // 近傍の相手の静的情報（ナンバー・装備込み）は変わった分だけ送る
+      for (const id of near.ids) {
+        const v = metaVersion.get(id) ?? 0
+        if (c.fullMetaSent.get(id) === v) continue
+        const target = distributor.get(id)
+        if (!target) continue
+        c.fullMetaSent.set(id, v)
+        c.metaSent.set(id, v)
+        metaDiff.push(playerMeta(target, true))
+      }
+    }
+    if (farDue) {
+      // 遠方一覧の名前表示に必要な軽い静的情報は、変わった分を少しずつ送る
+      // （参加直後に1000人分を一度に送らない。1回100人まで）
+      let sent = 0
+      for (const pl of playersArr) {
+        if (sent >= 100) break
+        const v = metaVersion.get(pl.id) ?? 0
+        if (c.metaSent.get(pl.id) === v) continue
+        c.metaSent.set(pl.id, v)
+        metaDiff.push(playerMeta(pl, false))
+        sent++
+      }
+      // 切断した相手の記録は遠方配信のついでに掃除する
+      if (c.metaSent.size > playersArr.length * 2 + 100) {
+        const alive = new Set(playersArr.map((pl) => pl.id))
+        for (const id of c.metaSent.keys()) if (!alive.has(id)) c.metaSent.delete(id)
+        for (const id of c.fullMetaSent.keys()) if (!alive.has(id)) c.fullMetaSent.delete(id)
+      }
+    }
+    if (metaDiff.length) metaMsgs.set(c, JSON.stringify({ t: 'playersMeta', list: metaDiff } satisfies ServerMessage))
+  }
   let viewerMobBuf: ArrayBuffer | null = null
   let viewerPlayersMsg: string | null = null
   if (viewers > 0 && tickCount % 10 === 0) {
@@ -1417,18 +1522,27 @@ setInterval(() => {
     // 必要な格子を集めてから、全車を1回だけ走査して格子ごとのスナップショットを作る
     // （格子ごとに走査するとプレイヤーの人数ぶん全車走査になるため）
     const cellKeys: number[] = []
-    const centers: { x: number; z: number }[] = []
+    const centers: { x: number; z: number; radius: number; groundRadius: number }[] = []
+    // 格子の番号と配信半径の段（画質の表示距離より遠くは送らない）を1つの数にする
+    // （文字列キーを毎回作らない）
+    const cellKey = (cellX: number, cellZ: number, mobRadius: number) =>
+      ((cellX + 32768) * 65536 + (cellZ + 32768)) * 4 + (mobRadius === 500 ? 0 : mobRadius === 700 ? 1 : mobRadius === 1100 ? 2 : 3)
     for (const c of clients.values()) {
       c.mobBuf = null
       if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
       const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
-      // 格子の番号を1つの数にする（文字列キーを毎回作らない）
-      const key = (cellX + 32768) * 65536 + (cellZ + 32768)
+      const key = cellKey(cellX, cellZ, c.mobRadius)
       if (!encodeCache.has(key)) {
         encodeCache.set(key, null as unknown as ArrayBuffer)
         cellKeys.push(key)
-        centers.push({ x: (cellX + 0.5) * ENCODE_CELL_M, z: (cellZ + 0.5) * ENCODE_CELL_M })
+        const radius = Math.min(RADIUS, c.mobRadius)
+        centers.push({
+          x: (cellX + 0.5) * ENCODE_CELL_M,
+          z: (cellZ + 0.5) * ENCODE_CELL_M,
+          radius: radius + margin,
+          groundRadius: Math.min(800, radius) + margin,
+        })
       }
     }
     const bufs = encodeSimsNearMulti(net, mobSims, centers, RADIUS + margin, 800 + margin)
@@ -1437,7 +1551,7 @@ setInterval(() => {
       if (c.viewer || !c.player || c.ws.readyState !== c.ws.OPEN) continue
       const cellX = Math.floor(c.player.x / ENCODE_CELL_M)
       const cellZ = Math.floor(c.player.z / ENCODE_CELL_M)
-      c.mobBuf = encodeCache.get((cellX + 32768) * 65536 + (cellZ + 32768)) ?? null
+      c.mobBuf = encodeCache.get(cellKey(cellX, cellZ, c.mobRadius)) ?? null
     }
   }
   bd.encode = performance.now() - phaseStart
@@ -1450,26 +1564,37 @@ setInterval(() => {
     const msg = timeMessage()
     const wmsg = windMessage()
     const wemsg = weatherMessage()
+    const msgBytes = Buffer.byteLength(msg)
+    const wmsgBytes = Buffer.byteLength(wmsg)
+    const wemsgBytes = Buffer.byteLength(wemsg)
     for (const c of clients.values()) {
-      sendRaw(c.ws, msg)
+      sendRaw(c.ws, msg, true, msgBytes)
       if (c.viewer) continue
-      sendRaw(c.ws, wmsg)
-      sendRaw(c.ws, wemsg)
+      sendRaw(c.ws, wmsg, true, wmsgBytes)
+      sendRaw(c.ws, wemsg, true, wemsgBytes)
     }
   }
   if (congestionBuf) {
-    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, congestionBuf)
+    for (const c of clients.values()) if (c.congestion) sendRaw(c.ws, congestionBuf, true)
   }
   for (const c of clients.values()) {
     if (c.ws.readyState !== c.ws.OPEN) continue
     if (c.viewer) {
-      if (viewerMobBuf) sendRaw(c.ws, viewerMobBuf)
-      if (viewerPlayersMsg) sendRaw(c.ws, viewerPlayersMsg)
+      if (viewerMobBuf) sendRaw(c.ws, viewerMobBuf, true)
+      if (viewerPlayersMsg) sendRaw(c.ws, viewerPlayersMsg, true)
       continue
     }
     if (!c.player) continue
-    if (sendMob && c.mobBuf) sendRaw(c.ws, c.mobBuf)
-    if (playersMsg) sendRaw(c.ws, playersMsg)
+    if (sendMob && c.mobBuf) sendRaw(c.ws, c.mobBuf, true)
+    if (c.playersTier) {
+      const meta = metaMsgs.get(c)
+      if (meta) sendRaw(c.ws, meta)
+      if (c.nearBuf) sendRaw(c.ws, c.nearBuf, true)
+      // 遠方一覧は接続ごとに位相をずらして2秒ごとに送る（符号化は1回だけ）
+      if ((tickCount + c.id) % PLAYER_FAR_EVERY === 0) sendRaw(c.ws, distributor.far(), true)
+    } else if (legacyPlayersMsg) {
+      sendRaw(c.ws, legacyPlayersMsg, true, legacyPlayersBytes)
+    }
   }
   bd.send = performance.now() - phaseStart
 

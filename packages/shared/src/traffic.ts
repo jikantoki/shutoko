@@ -1537,12 +1537,15 @@ export function encodeSimsNear(
 /**
  * 複数の中心（プレイヤーごとの格子中心）のスナップショットを、全車を1回だけ走査して作る。
  * 中心ごとに encodeSimsNear を呼ぶと、プレイヤーが5人いれば全車走査も5回になるため。
- * 結果は中心ごとに個別に呼んだ場合と同じバイト列
+ * 結果は中心ごとに個別に呼んだ場合と同じバイト列。
+ * 中心ごとに radius / groundRadius を指定すると、その中心だけ配信半径を変えられる
+ * （画質の表示距離に合わせて遠くを送らない。同時接続1000人前提の通信量削減）。
+ * 指定がない中心は引数の radius / groundRadius を使う
  */
 export function encodeSimsNearMulti(
   net: RoadNetwork,
   sims: TrafficSim[],
-  centers: { x: number; z: number }[],
+  centers: { x: number; z: number; radius?: number; groundRadius?: number }[],
   radius: number,
   groundRadius = 800,
 ): ArrayBuffer[] {
@@ -1554,14 +1557,22 @@ export function encodeSimsNearMulti(
     ns.push(0)
   }
   for (let c = 0; c < centers.length; c++) ns[c] = 0
+  // 中心ごとの半径は走査前に配列へ写す（車×中心の内側でプロパティを引かない）
+  const radii = new Float64Array(centers.length)
+  const groundRadii = new Float64Array(centers.length)
+  for (let c = 0; c < centers.length; c++) {
+    radii[c] = centers[c].radius ?? radius
+    groundRadii[c] = centers[c].groundRadius ?? groundRadius
+  }
   for (const sim of sims) {
     for (const v of sim.vehicles) {
       if (!v.active) continue
       const i = v.edge
-      const r = (motorway[i] ? radius : groundRadius) + er[i]
+      const mw = motorway[i]
       const ex = cx[i]
       const ez = cz[i]
       for (let c = 0; c < centers.length; c++) {
+        const r = (mw ? radii[c] : groundRadii[c]) + er[i]
         const dx = ex - centers[c].x
         if (dx > r || dx < -r) continue
         const dz = ez - centers[c].z

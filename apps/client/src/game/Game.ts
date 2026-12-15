@@ -957,7 +957,7 @@ export class Game {
         : null
     ui.clearNavigation = () => this.clearNavigation('目的地をクリアしました（案内を終了します）')
     ui.otherPlayers = () =>
-      this.remotes.list().map((r) => ({
+      this.remotes.listAll().map((r) => ({
         id: r.id,
         name: r.name,
         userId: r.userId,
@@ -2269,6 +2269,7 @@ export class Game {
   private cancelAutopilot(reason: string, keepNav = false, title = '自動運転を解除しました'): void {
     const wasFollow = this.follow !== null
     this.follow = null
+    if (wasFollow && !this.spectate) this.conn?.sendWatch(null)
     if (!this.autopilot?.active && !wasFollow) return
     this.releaseSignalPriority()
     this.autopilot?.cancel()
@@ -2291,6 +2292,7 @@ export class Game {
     const err = this.startAutopilot({ ...dest, name: target.name }, true)
     if (err) return err
     this.follow = { id, name: target.name, userId: target.userId, destX: target.x, destZ: target.z, plannedAt: this.time, lastX: target.x, lastZ: target.z }
+    this.conn?.sendWatch(id)
     this.showNotice(`${playerLabel(target.name, target.userId)} への追従を開始しました（ブレーキで解除）`)
     return null
   }
@@ -2301,6 +2303,7 @@ export class Game {
     const target = this.remotes.get(id)
     if (!target) return 'そのプレイヤーは見つかりません（切断したかもしれません）'
     this.spectate = { id, name: target.name, userId: target.userId }
+    this.conn?.sendWatch(id)
     hud.spectate = `${target.name} の視点で見ています（自分の車はその場に残ります）`
     hud.spectateName = target.name
     hud.spectateUserId = target.userId ?? ''
@@ -2313,6 +2316,7 @@ export class Game {
   private stopSpectate(reason: string): void {
     if (!this.spectate) return
     this.spectate = null
+    if (!this.follow) this.conn?.sendWatch(null)
     hud.spectate = ''
     hud.spectateName = ''
     hud.spectateUserId = ''
@@ -2915,7 +2919,7 @@ export class Game {
     this.conn?.close()
     const url = forceOffline ? '' : settings.serverUrl.trim()
     const conn: Connection = url
-      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken())
+      ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken(), this.quality.mobRadius)
       : new LocalConnection(`${DATA}/road/network`, forceOffline ? BENCH_TRAFFIC : settings.offlineTraffic)
     conn.onTraffic = (snap) => {
       if (this.bench) this.bench.trafficReady = true
@@ -2981,10 +2985,15 @@ export class Game {
       }
       clearServerEvent()
     }
-    conn.onPlayers = (list) => {
+    conn.onPlayers = (list, total) => {
       this.remotes.setList(list, this.time)
-      hud.players = list.length
+      hud.players = total ?? list.length
     }
+    conn.onPlayersFar = (list, total) => {
+      this.remotes.setFarList(list, this.time)
+      if (total !== undefined) hud.players = total
+    }
+    conn.onPlayersMeta = (list) => this.remotes.setMeta(list)
     // 時刻：オンラインはサーバーに合わせる。オフラインは設定の時刻から
     if (!url) {
       this.clock.hour = settings.offlineHour
@@ -3026,6 +3035,7 @@ export class Game {
     } else if (what === 'quality') {
       this.quality = resolveQuality(settings.quality, settings.customQuality)
       this.applyQualityEffects()
+      this.conn?.setMobRadius(this.quality.mobRadius)
     } else if (what === 'server') {
       this.connect()
     } else if (what === 'plate') {

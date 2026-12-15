@@ -6,14 +6,18 @@
  *
  * どちらも同じ形で使えるようにしてある。
  */
-import { decodeTraffic, decodeCongestion, MSG_CONGESTION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot } from '@shutoko/shared'
+import { decodeTraffic, decodeCongestion, decodePlayersNear, decodePlayersFar, MSG_CONGESTION, MSG_PLAYERS_NEAR, MSG_PLAYERS_FAR, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type FarPlayer, type PlayerMeta, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot } from '@shutoko/shared'
 
 export interface Connection {
   readonly mode: 'online' | 'offline'
   onTraffic: (snap: TrafficSnapshot) => void
   /** 渋滞区間（2秒ごと。古いサーバーでは呼ばれない） */
   onCongestion: (segs: CongestionSegment[]) => void
-  onPlayers: (list: RemotePlayer[]) => void
+  onPlayers: (list: RemotePlayer[], total?: number) => void
+  /** 全プレイヤーの軽い位置（2秒ごと。2段配信のサーバーだけ） */
+  onPlayersFar: (list: FarPlayer[], total?: number) => void
+  /** プレイヤーの静的情報の差分（2段配信のサーバーだけ） */
+  onPlayersMeta: (list: PlayerMeta[]) => void
   /** 信号優先制御で変化した交差点の実効信号 */
   onSignals: (list: SignalUpdate[]) => void
   /** 全プレイヤー向けテキストチャットが届いたとき */
@@ -33,6 +37,10 @@ export interface Connection {
   onWeather: (w: WeatherKind) => void
   sendState(s: PlayerState): void
   sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void
+  /** 画質の MOB 表示距離をサーバーへ知らせる（見えない範囲の MOB を送らせない） */
+  setMobRadius(m: number): void
+  /** 追従・視点の対象をサーバーへ知らせる（距離によらず近傍扱いで受け取る） */
+  sendWatch(id: number | null): void
   setTrafficCount(n: number): void
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
   sendPush(id: number, dv: number, ds: number): void
@@ -51,7 +59,13 @@ export class RemoteConnection implements Connection {
   readonly mode = 'online' as const
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
-  onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onPlayers: (list: RemotePlayer[], total?: number) => void = () => {}
+  onPlayersFar: (list: FarPlayer[], total?: number) => void = () => {}
+  onPlayersMeta: (list: PlayerMeta[]) => void = () => {}
+  /** 静的情報の保管（近傍バイナリの復元用） */
+  private meta = new Map<number, PlayerMeta>()
+  private mobRadius = 1500
+  private watchId: number | null = null
   onSignals: (list: SignalUpdate[]) => void = () => {}
   onChat: (name: string, userId: string | undefined, text: string, admin?: boolean) => void = () => {}
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
@@ -73,7 +87,9 @@ export class RemoteConnection implements Connection {
     private color: string,
     private opts: CarOptions,
     private token = '',
+    mobRadius = 1500,
   ) {
+    this.mobRadius = mobRadius
     this.open()
   }
 
@@ -85,19 +101,35 @@ export class RemoteConnection implements Connection {
     ws.onopen = () => {
       this.retry = 0
       ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, token: this.token }),
+        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, playersTier: true, mobRadius: this.mobRadius, token: this.token }),
       )
+      if (this.watchId !== null) ws.send(JSON.stringify({ t: 'watch', id: this.watchId }))
     }
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        // 先頭バイトで交通スナップショット（1）と渋滞情報（2）を見分ける
-        if (new Uint8Array(ev.data)[0] === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
-        else this.onTraffic(decodeTraffic(ev.data))
+        // 先頭バイトで交通（1）・渋滞（2）・近傍プレイヤー（3）・遠方プレイヤー（4）を見分ける
+        const kind = new Uint8Array(ev.data)[0]
+        if (kind === MSG_CONGESTION) this.onCongestion(decodeCongestion(ev.data))
+        else if (kind === MSG_PLAYERS_NEAR) {
+          const { list, total } = decodePlayersNear(ev.data, this.meta)
+          this.onPlayers(list, total)
+        } else if (kind === MSG_PLAYERS_FAR) {
+          const { list, total } = decodePlayersFar(ev.data)
+          this.onPlayersFar(list, total)
+        } else this.onTraffic(decodeTraffic(ev.data))
         return
       }
       const msg = JSON.parse(ev.data as string) as ServerMessage
       if (msg.t === 'welcome') this.onStatus('online', msg.id)
-      else if (msg.t === 'players') this.onPlayers(msg.list)
+      else if (msg.t === 'players') this.onPlayers(msg.list, msg.total)
+      else if (msg.t === 'playersMeta') {
+        for (const m of msg.list) {
+          const prev = this.meta.get(m.id)
+          // 軽い差分（ナンバーなし）で、既に持っているナンバー・装備を消さない
+          this.meta.set(m.id, prev && !m.plate ? { ...prev, ...m, plate: prev.plate, opts: prev.opts } : m)
+        }
+        this.onPlayersMeta(msg.list)
+      }
       else if (msg.t === 'signals') this.onSignals(msg.list)
       else if (msg.t === 'chat') this.onChat(msg.name, sanitizeUserId(msg.userId), msg.text, msg.admin === true)
       else if (msg.t === 'coinAdjust') this.onCoinAdjust(msg.delta, msg.balance, msg.reason)
@@ -129,11 +161,24 @@ export class RemoteConnection implements Connection {
     this.plate = plate
     this.color = color
     this.opts = opts
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, model, plate, color, opts }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, model, plate, color, opts, mobRadius: this.mobRadius }))
   }
 
   setTrafficCount(): void {
     // 台数はサーバー側（TRAFFIC_COUNT）で決める
+  }
+
+  setMobRadius(m: number): void {
+    if (m === this.mobRadius) return
+    this.mobRadius = m
+    // plate メッセージに相乗りして知らせる（名前等は現在値を送り直すだけ）
+    if (this.ws?.readyState === WebSocket.OPEN)
+      this.ws.send(JSON.stringify({ t: 'plate', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, mobRadius: m }))
+  }
+
+  sendWatch(id: number | null): void {
+    this.watchId = id
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'watch', id }))
   }
 
   sendPush(id: number, dv: number, ds: number): void {
@@ -168,7 +213,9 @@ export class LocalConnection implements Connection {
   readonly mode = 'offline' as const
   onTraffic: (snap: TrafficSnapshot) => void = () => {}
   onCongestion: (segs: CongestionSegment[]) => void = () => {}
-  onPlayers: (list: RemotePlayer[]) => void = () => {}
+  onPlayers: (list: RemotePlayer[], total?: number) => void = () => {}
+  onPlayersFar: (list: FarPlayer[], total?: number) => void = () => {}
+  onPlayersMeta: (list: PlayerMeta[]) => void = () => {}
   onSignals: (list: SignalUpdate[]) => void = () => {}
   onChat: (name: string, userId: string | undefined, text: string, admin?: boolean) => void = () => {}
   onCoinAdjust: (delta: number, balance: number | undefined, reason?: 'admin' | 'event') => void = () => {}
@@ -214,6 +261,14 @@ export class LocalConnection implements Connection {
   }
 
   sendPlate(): void {
+    // 1人用なので送る相手はいない
+  }
+
+  setMobRadius(): void {
+    // 1人用なので送る相手はいない
+  }
+
+  sendWatch(): void {
     // 1人用なので送る相手はいない
   }
 

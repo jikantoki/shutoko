@@ -288,12 +288,20 @@ export function sanitizeChatText(text: unknown): string {
  */
 export type ClientMessage =
   | { t: 'view' }
-  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean; token?: string }
+  /**
+   * hello の playersTier は近傍／遠方の2段配信を受け取れる印（同時接続1000人前提。
+   * 省略した古いクライアントには従来どおり全員分を毎tick送る）。
+   * mobRadius は画質の MOB 表示距離（m）。サーバーは段（500/700/1100/1500）に切り上げて、
+   * 表示しない範囲の MOB を送らない。省略時は1500
+   */
+  | { t: 'hello'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; congestion?: boolean; signals?: boolean; chat?: boolean; event?: boolean; playersTier?: boolean; mobRadius?: number; token?: string }
+  /** 追従・視点の対象（距離によらず近傍扱いで毎tick受け取る。解除は id: null。古いサーバーは無視する） */
+  | { t: 'watch'; id: number | null }
   /** 地図ジャンプをした（抜き打ちイベント開催中は対象外になる。古いサーバーは無視する） */
   | { t: 'jumped' }
   /** 全プレイヤー向けテキストチャット（本文だけ送り、送信者名はサーバーが付ける。古いサーバーは無視する） */
   | { t: 'chat'; text: string }
-  | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions }
+  | { t: 'plate'; name: string; model: CarModel; plate: Plate; color: string; opts?: CarOptions; mobRadius?: number }
   | { t: 'state'; s: PlayerState }
   /** MOB の車を押した（車の番号、進む向きの速度の変化 m/s・位置の変化 m） */
   | { t: 'push'; id: number; dv: number; ds: number }
@@ -348,10 +356,110 @@ export interface ServerEvent {
   remainSec: number
 }
 
+/** プレイヤーの静的情報（変わったときだけ playersMeta で差分送信する） */
+export interface PlayerMeta {
+  id: number
+  name: string
+  userId?: string
+  model: CarModel
+  color: string
+  /** ナンバー（遠方用の軽い差分では省略し、近傍に入ったときに送る） */
+  plate?: Plate
+  opts?: CarOptions
+}
+
+/** 遠方のプレイヤー位置（バイナリ MSG_PLAYERS_FAR の1人分。名前等は PlayerMeta 側） */
+export interface FarPlayer {
+  id: number
+  x: number
+  z: number
+  h: number
+  v: number
+}
+
+/** 近傍プレイヤーの動的情報バイナリの種別（交通=1・渋滞=2と見分ける） */
+export const MSG_PLAYERS_NEAR = 3
+/** 遠方プレイヤー位置バイナリの種別 */
+export const MSG_PLAYERS_FAR = 4
+
+/** 近傍バイナリ（1人32バイト）を RemotePlayer の動的部分へ戻す。静的情報は meta から補う */
+export function decodePlayersNear(buf: ArrayBuffer, meta: Map<number, PlayerMeta>): { list: RemotePlayer[]; total: number } {
+  const u8 = new Uint8Array(buf)
+  const i8 = new Int8Array(buf)
+  const u16 = new Uint16Array(buf)
+  const u32 = new Uint32Array(buf)
+  const f32 = new Float32Array(buf)
+  const n = Math.min(u16[1], Math.floor((buf.byteLength - 12) / 32))
+  const list: RemotePlayer[] = []
+  let o = 12
+  for (let k = 0; k < n; k++) {
+    const w = o >> 2
+    const id = u32[w]
+    const m = meta.get(id)
+    const flags = u8[o + 24]
+    const freqs = [u8[o + 27], u8[o + 28], u8[o + 29]].filter((f) => f > 0).map((f) => f * 50)
+    const p: RemotePlayer = {
+      id,
+      x: f32[w + 1],
+      y: f32[w + 2],
+      z: f32[w + 3],
+      h: f32[w + 4],
+      v: f32[w + 5],
+      name: m?.name ?? '…',
+      model: m?.model ?? 'sedan',
+      color: m?.color ?? '#cccccc',
+      plate: m?.plate ?? ({ region: '品川', classNo: '300', kana: 'あ', number: '00-00', kind: 'private' } as Plate),
+    }
+    if (m?.userId !== undefined) p.userId = m.userId
+    if (m?.opts !== undefined) p.opts = m.opts
+    if (flags & 1) p.lights = true
+    if (flags & 2) p.brake = true
+    if (flags & 4) p.horn = true
+    if (flags & 8) p.flash = true
+    if (flags & 16) p.hazard = true
+    if (i8[o + 25] !== 0) p.indicator = i8[o + 25] as -1 | 1
+    if (freqs.length) p.hornFreqs = freqs
+    if (u8[o + 26] === 1) p.hornType = 'flat'
+    list.push(p)
+    o += 32
+  }
+  return { list, total: u16[2] }
+}
+
+/** 遠方バイナリ（1人16バイト）を戻す */
+export function decodePlayersFar(buf: ArrayBuffer): { list: FarPlayer[]; total: number } {
+  const u8 = new Uint8Array(buf)
+  const u16 = new Uint16Array(buf)
+  const u32 = new Uint32Array(buf)
+  const f32 = new Float32Array(buf)
+  const n = Math.min(u16[1], Math.floor((buf.byteLength - 12) / 16))
+  const list: FarPlayer[] = []
+  let o = 12
+  for (let k = 0; k < n; k++) {
+    const w = o >> 2
+    list.push({
+      id: u32[w],
+      x: f32[w + 1],
+      z: f32[w + 2],
+      h: (u16[(o >> 1) + 6] / 65535) * Math.PI * 2,
+      v: new Int8Array(buf)[o + 14] / 2,
+    })
+    o += 16
+  }
+  return { list, total: u16[2] }
+}
+
 /** サーバー → クライアント（JSON） */
 export type ServerMessage =
   | { t: 'welcome'; id: number; vehicles: number }
-  | { t: 'players'; list: RemotePlayer[] }
+  /**
+   * 近傍のプレイヤー（フル情報・毎tick）。playersTier を申し出たクライアントには
+   * 半径2500m以内＋追従・視点の対象だけが入る。total は接続中の全プレイヤー数
+   * （古いサーバーからは届かない）
+   */
+  | { t: 'players'; list: RemotePlayer[]; total?: number }
+  /** プレイヤーの静的情報の差分（playersTier を申し出たクライアントだけ。近傍・遠方の位置はバイナリ） */
+  | { t: 'playersMeta'; list: PlayerMeta[] }
   /** 全プレイヤー向けテキストチャット（hello で chat を申し出たクライアントにだけ配る。admin は管理者発言の印で、サーバーだけが付ける） */
   | { t: 'chat'; id: number; name: string; userId?: string; text: string; admin?: boolean }
   /** コイン増減（管理画面・イベント報酬。DBへ反映済みで、balance は取引後の絶対残高） */

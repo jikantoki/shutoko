@@ -2,7 +2,7 @@
  * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
-import { isTwoWheelModel, sanitizeCarOptions, sanitizeUserId, type RemotePlayer } from '@shutoko/shared'
+import { isTwoWheelModel, sanitizeCarOptions, sanitizeUserId, type FarPlayer, type PlayerMeta, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
@@ -83,6 +83,10 @@ export class RemotePlayers {
   private wheelsEnabled = true
   readonly root = new THREE.Group()
   private entries = new Map<number, Entry>()
+  /** 遠方のプレイヤー（3Dモデルは作らず、地図・一覧用の位置と名前だけ持つ） */
+  private far = new Map<number, { x: number; z: number; h: number; v: number; seen: number }>()
+  /** 静的情報（名前・表示ID・車種。遠方表示と近傍の補完用） */
+  private meta = new Map<number, PlayerMeta>()
   private glassMat = createGlassMaterial(false)
   private transparent = false
   /** 夜の明るさ（ヘッドライトなど） */
@@ -242,19 +246,41 @@ export class RemotePlayers {
     }
   }
 
-  /** 地図用の位置・名前・向き */
+  /** 遠方一覧（2秒ごと）を受け取る。3Dモデルは作らない */
+  setFarList(list: FarPlayer[], now: number): void {
+    for (const p of list) {
+      if (p.id === this.myId) continue
+      this.far.set(p.id, { x: p.x, z: p.z, h: p.h, v: p.v, seen: now })
+    }
+  }
+
+  /** 静的情報の差分を受け取る */
+  setMeta(list: PlayerMeta[]): void {
+    for (const m of list) {
+      const prev = this.meta.get(m.id)
+      this.meta.set(m.id, prev && !m.plate ? { ...prev, ...m, plate: prev.plate, opts: prev.opts } : m)
+    }
+  }
+
+  /** 地図用の位置・名前・向き（近傍＋遠方） */
   get positions(): OtherPlayer[] {
-    return [...this.entries.values()].map((e) => ({
+    const out: OtherPlayer[] = [...this.entries.values()].map((e) => ({
       x: e.group.position.x,
       z: e.group.position.z,
       name: e.name,
       userId: e.userId,
       heading: e.heading,
     }))
+    for (const [id, f] of this.far) {
+      if (this.entries.has(id)) continue
+      const m = this.meta.get(id)
+      out.push({ x: f.x, z: f.z, name: m?.name ?? '…', userId: sanitizeUserId(m?.userId), heading: f.h })
+    }
+    return out
   }
 
   get count(): number {
-    return this.entries.size
+    return this.entries.size + [...this.far.keys()].filter((id) => !this.entries.has(id)).length
   }
 
   /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用、model は他車エンジン音用） */
@@ -274,10 +300,39 @@ export class RemotePlayers {
     }))
   }
 
+  /** 近傍＋遠方の一覧（地図の他プレイヤー一覧・追従先選び用） */
+  listAll(): { id: number; name: string; userId?: string; model: string; x: number; y: number; z: number; heading: number; v: number; horn: boolean; flash: boolean }[] {
+    const out = this.list()
+    for (const [id, f] of this.far) {
+      if (this.entries.has(id)) continue
+      const m = this.meta.get(id)
+      out.push({
+        id,
+        name: m?.name ?? '…',
+        userId: sanitizeUserId(m?.userId),
+        model: m?.model ?? 'sedan',
+        x: f.x,
+        y: 0,
+        z: f.z,
+        heading: f.h,
+        v: f.v,
+        horn: false,
+        flash: false,
+      })
+    }
+    return out
+  }
+
   /** 1台分の今の位置（いなければ null。切断後3秒で entries から消える） */
   get(id: number): { name: string; userId?: string; x: number; y: number; z: number; heading: number; v: number } | null {
     const e = this.entries.get(id)
-    if (!e) return null
+    if (!e) {
+      // 遠方だけにいる相手（追従・視点の開始直後。watch 申告で近傍情報が来るまでのつなぎ）
+      const f = this.far.get(id)
+      if (!f) return null
+      const m = this.meta.get(id)
+      return { name: m?.name ?? '…', userId: sanitizeUserId(m?.userId), x: f.x, y: 0, z: f.z, heading: f.h, v: f.v }
+    }
     return {
       name: e.name,
       userId: e.userId,
@@ -304,6 +359,8 @@ export class RemotePlayers {
   }
 
   update(dt: number, now: number): void {
+    // 遠方は2秒ごとの更新なので、7秒来なければ切断とみなす
+    for (const [id, f] of this.far) if (now - f.seen > 7) this.far.delete(id)
     for (const [id, e] of this.entries) {
       if (now - e.seen > 3) {
         e.horn?.stop()
