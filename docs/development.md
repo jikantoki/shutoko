@@ -57,6 +57,7 @@ tools/
   road/convert-network.ts 既存の network.json を network.bin に変換する（再生成なしの移行用）
   road/heights.ts        道路の高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差。build-network.ts から使う）
   road/jartic.ts         JARTIC の交通規制を道路に当てはめる（build-network.ts から使う）
+  road/signal-names.ts   交差点名の英語表記だけを network.bin に入れ直す
   road/setback.ts        一般道の車道の端から建物（か隣の道路）までのすき間を測る（setback.bin。広い歩道・植樹帯・中央分離帯の幅に使う）
   plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
   plateau/shop-fronts.ts  店の店先を置く建物の壁（位置・外向き・幅）を決める（shops/fronts.json）
@@ -130,6 +131,10 @@ npm run data:bridges
 # 道路ネットワークと建物タイルを作る → apps/client/public/data/
 # （道路の高さは、地形の標高と橋の床版の高さを使ってここで決める。先に data:terrain と data:bridges を実行しておく）
 # 最後に道路と建物のすき間（road/setback.bin）も測る（npm run data:setback だけでもやり直せる。約5秒）
+
+# 交差点名の英語表記だけを入れ直す（道路の形・高さは変えない）
+python3 tools/osm/extract_osm.py work/kanto-xxxx.osm.pbf work/osm/c1_area.geojson --signal-names
+npm run data:signal-names
 npm run data
 
 # 鉄道の線路を作る（同じく Overpass API から取得）
