@@ -11,6 +11,9 @@
  * ボタンを押してから、項目ごとの注意事項（料金・高速出入りの精算、自動運転の
  * オプションと速度・違反の扱い）をスクロール可能な確認ダイアログで出して、
  * 実施するかどうか選べるようにする（スマホでも全部表示できるようにするため）
+ * ほかのプレイヤーの一覧は地図を覆わないよう常時表示せず、ボタンから専用
+ * ダイアログで開く。地図上のプレイヤーの矢印・名前をクリックしたときも、
+ * 場所のポップアップより優先して同じ追従／視点の選択肢を出す。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { hud, ui, type JumpTarget } from '../game/state.ts'
@@ -39,6 +42,13 @@ const picked = ref<{ x: number; z: number } | null>(null)
 const autoError = ref('')
 /** 注意事項の確認ダイアログ（null = 最初の短いポップアップ） */
 const confirmMode = ref<'jump' | 'autopilot' | null>(null)
+/** ほかのプレイヤー（地図上のクリック判定にも使うため座標つき） */
+type OtherPlayerInfo = { id: number; name: string; userId?: string; dist: number; x: number; z: number }
+const players = ref<OtherPlayerInfo[]>([])
+/** ほかのプレイヤー一覧の専用ダイアログを開いているか */
+const playersOpen = ref(false)
+/** 地図上でクリックしたプレイヤー（追従／視点の選択肢を出す） */
+const selectedPlayer = ref<OtherPlayerInfo | null>(null)
 
 function close() {
   hud.mapOpen = false
@@ -118,6 +128,38 @@ function pick(sx: number, sy: number) {
   const r = c.getBoundingClientRect()
   const x = view.cx + (sx - r.left - r.width / 2) / view.scale
   const z = view.cz + (sy - r.top - r.height / 2) / view.scale
+  // 地図上のプレイヤー（青い矢印と、その上の名前・表示ID）をクリックしたら、
+  // 場所のポップアップより優先して追従／視点の選択肢を出す。
+  // 一覧は1秒更新なので、クリック時点の最新位置を取り直してから判定する。
+  refreshPlayers()
+  let hit: OtherPlayerInfo | null = null
+  let hitScore = Infinity
+  for (const pl of players.value) {
+    const px = r.left + r.width / 2 + (pl.x - view.cx) * view.scale
+    const py = r.top + r.height / 2 + (pl.z - view.cz) * view.scale
+    const dx = sx - px
+    const dy = sy - py
+    // 矢印（中心付近）と名前・表示ID（矢印の上）の両方を押せる範囲にする
+    if (Math.abs(dx) > 44 || dy < -38 || dy > 16) continue
+    const score = Math.hypot(dx, dy + 8)
+    if (score < hitScore) {
+      hit = pl
+      hitScore = score
+    }
+  }
+  if (hit) {
+    selectedPlayer.value = hit
+    playerError.value = ''
+    jump.value = null
+    jumpMiss.value = false
+    picked.value = null
+    autoError.value = ''
+    confirmMode.value = null
+    view.marker = null
+    last = 0
+    return
+  }
+  selectedPlayer.value = null
   const t = ui.findJump(x, z)
   picked.value = { x, z }
   jump.value = t
@@ -131,6 +173,7 @@ function pick(sx: number, sy: number) {
 function cancelJump() {
   jump.value = null
   jumpMiss.value = false
+  selectedPlayer.value = null
   picked.value = null
   autoError.value = ''
   confirmMode.value = null
@@ -193,12 +236,21 @@ function doAutopilot() {
 }
 
 // ほかのプレイヤーの一覧（追従・視点の対象選び。1秒ごとに更新）
-const players = ref<{ id: number; name: string; userId?: string; dist: number }[]>([])
 const playerError = ref('')
 let playerTimer: ReturnType<typeof setInterval> | null = null
 function refreshPlayers() {
   players.value = (ui.otherPlayers?.() ?? []).sort((a, b) => a.dist - b.dist)
+  // 選択中のプレイヤーは距離・位置を最新にし、切断したら選択肢を閉じる
+  if (selectedPlayer.value) {
+    selectedPlayer.value = players.value.find((pl) => pl.id === selectedPlayer.value?.id) ?? null
+  }
   refreshNavDest()
+}
+function openPlayers() {
+  refreshPlayers()
+  playerError.value = ''
+  selectedPlayer.value = null
+  playersOpen.value = true
 }
 function doFollow(id: number) {
   const err = ui.followPlayer?.(id)
@@ -219,6 +271,14 @@ function doSpectate(id: number) {
 const distLabel = (d: number) => (d < 1000 ? `${Math.round(d)}m` : `${(d / 1000).toFixed(1)}km`)
 
 function onKey(e: KeyboardEvent) {
+  if (playersOpen.value) {
+    if (e.code === 'Escape') playersOpen.value = false
+    return
+  }
+  if (selectedPlayer.value) {
+    if (e.code === 'Escape') selectedPlayer.value = null
+    return
+  }
   if (jump.value || jumpMiss.value) {
     if (e.code === 'Escape') {
       if (confirmMode.value) confirmMode.value = null
@@ -264,7 +324,7 @@ onBeforeUnmount(() => {
     <div class="dialog">
       <div class="head">
         <strong>地図</strong>
-        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックで自動運転／案内／ジャンプ／Googleマップ</span>
+        <span class="hint">ドラッグで移動・ホイールやピンチで拡大・クリックで自動運転／案内／ジャンプ／Googleマップ・プレイヤーをクリックで追従／視点</span>
         <button class="btn" @click="close">閉じる</button>
       </div>
       <canvas
@@ -344,7 +404,7 @@ onBeforeUnmount(() => {
           <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
         </div>
       </div>
-      <div v-if="navDest && !jump && !jumpMiss" class="nav-dest card">
+      <div v-if="navDest && !jump && !jumpMiss && !selectedPlayer" class="nav-dest card">
         <div class="players-title">目的地{{ navDest.autopilot ? '（自動運転中）' : '' }}</div>
         <div class="player-row">
           <span class="player-name">{{ navDest.name }}</span>
@@ -352,14 +412,44 @@ onBeforeUnmount(() => {
           <button class="btn" @click="clearNavDest">目的地をクリア</button>
         </div>
       </div>
-      <div v-if="players.length > 0 && !jump && !jumpMiss" class="players card">
-        <div class="players-title">ほかのプレイヤー</div>
+      <!-- 一覧は常時表示せず、ボタンから専用ダイアログで開く（地図を覆わないため） -->
+      <button
+        v-if="!jump && !jumpMiss && !selectedPlayer"
+        class="btn players-button"
+        @click="openPlayers"
+      >
+        ほかのプレイヤーの情報を見る（{{ players.length }}人）
+      </button>
+      <div v-if="selectedPlayer" class="confirm card player-pick">
+        <div class="q">このプレイヤーをどうしますか？</div>
+        <div class="where">
+          <PlayerName :name="selectedPlayer.name" :user-id="selectedPlayer.userId" />
+          <span class="sub">（{{ distLabel(selectedPlayer.dist) }}）</span>
+        </div>
         <div v-if="playerError" class="auto-error">{{ playerError }}</div>
-        <div v-for="pl in players" :key="pl.id" class="player-row">
-          <span class="player-name"><PlayerName :name="pl.name" :user-id="pl.userId" /></span>
-          <span class="sub">{{ distLabel(pl.dist) }}</span>
-          <button class="btn" @click="doFollow(pl.id)">追従する</button>
-          <button class="btn" @click="doSpectate(pl.id)">視点で見る</button>
+        <div class="row">
+          <button class="btn btn-subtle" @click="selectedPlayer = null">やめる</button>
+          <button class="btn" @click="doFollow(selectedPlayer.id)">追従する</button>
+          <button class="btn primary" @click="doSpectate(selectedPlayer.id)">視点で見る</button>
+        </div>
+      </div>
+      <div v-if="playersOpen" class="players-overlay" @click.self="playersOpen = false">
+        <div class="players-dialog" role="dialog" aria-label="ほかのプレイヤー">
+          <div class="head">
+            <strong>ほかのプレイヤー</strong>
+            <span class="hint">近い順・1秒ごとに更新</span>
+            <button class="btn" @click="playersOpen = false">閉じる</button>
+          </div>
+          <div class="players-body">
+            <div v-if="playerError" class="auto-error">{{ playerError }}</div>
+            <div v-if="players.length === 0" class="players-empty">ほかのプレイヤーはいません</div>
+            <div v-for="pl in players" :key="pl.id" class="player-row">
+              <span class="player-name"><PlayerName :name="pl.name" :user-id="pl.userId" /></span>
+              <span class="sub">{{ distLabel(pl.dist) }}</span>
+              <button class="btn" @click="doFollow(pl.id)">追従する</button>
+              <button class="btn" @click="doSpectate(pl.id)">視点で見る</button>
+            </div>
+          </div>
         </div>
       </div>
       <div class="legend">
@@ -626,13 +716,60 @@ onBeforeUnmount(() => {
   min-width: 240px;
   max-width: calc(100% - 24px);
 }
-.players {
+.players-button {
   position: absolute;
   left: 12px;
   top: 56px;
-  max-height: calc(100% - 120px);
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  background: rgba(14, 18, 30, 0.88);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+/* 専用ダイアログも設定・車種ダイアログと同じ大きさ。
+   パソコンは画面の80%（80dvw×80dvh）、スマホは全画面。
+   地図ダイアログ自体がその大きさなので、内側では上限で収める */
+.players-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+}
+.players-dialog {
+  width: 80vw;
+  width: 80dvw;
+  height: 80vh;
+  height: 80dvh;
+  max-width: 100%;
+  max-height: 100%;
+  background: #0a0e18;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .players-dialog {
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
+}
+.players-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  min-width: 240px;
+  padding: 10px 14px;
+}
+.players-empty {
+  color: var(--sub);
+  font-size: 14px;
+  padding: 12px 0;
 }
 .players-title {
   font-weight: 700;
@@ -640,15 +777,29 @@ onBeforeUnmount(() => {
 }
 .player-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
+  padding: 6px 0;
   font-size: 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 .player-name {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.player-row .sub {
+  color: var(--sub);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.player-pick .row {
+  justify-content: stretch;
+}
+.player-pick .row .btn {
+  flex: 1 1 110px;
 }
 </style>

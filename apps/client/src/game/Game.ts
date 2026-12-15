@@ -888,6 +888,8 @@ export class Game {
         name: r.name,
         userId: r.userId,
         dist: Math.hypot(r.x - this.player.position.x, r.z - this.player.position.z),
+        x: r.x,
+        z: r.z,
       }))
     ui.followPlayer = (id) => this.startFollow(id)
     ui.spectatePlayer = (id) => this.startSpectate(id)
