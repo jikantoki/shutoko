@@ -5,7 +5,7 @@
  * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替え、抜き打ちイベントの手動開催・停止と、接続中プレイヤーの確認・切断・コイン増減ができる。
  * 一般プレイヤー向けのナビには出さない（URL を直接開く）。
  */
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   account,
@@ -71,7 +71,18 @@ const accountsError = ref('')
 const includeDisabled = ref(false)
 
 // 編集用（適用ボタンでまとめて送る）
-const form = ref({
+interface AdminForm {
+  expressCount: number
+  groundCount: number
+  bicycleCount: number
+  hour: number
+  dayMinutes: number
+  weatherFixed: string
+  signalPriority: boolean
+  idleSaver: boolean
+  farMobSaver: boolean
+}
+const form = ref<AdminForm>({
   expressCount: 4500,
   groundCount: 9500,
   bicycleCount: 7500,
@@ -82,13 +93,25 @@ const form = ref({
   idleSaver: true,
   farMobSaver: true,
 })
+/** 最後にサーバーから受け取った設定の写し。自動更新で「編集中の項目」を見分けるために使う */
+const serverForm = ref<AdminForm | null>(null)
+/** 最後にデータを取り直した時刻（自動更新が動いているか画面で分かるように） */
+const updatedAt = ref<Date | null>(null)
+/** 自動更新の失敗表示（保存等の error とは分けて、入力や通知を上書きしない） */
+const refreshError = ref('')
+let refreshing = false
+let autoTimer: ReturnType<typeof setInterval> | null = null
+let autoTicks = 0
 
-function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; event?: AdminEvent | null; nextEventInSec?: number | null }) {
+function applyState(
+  data: { settings: AdminSettings; players: AdminPlayer[]; event?: AdminEvent | null; nextEventInSec?: number | null },
+  preserveEdited = false,
+) {
   settings.value = data.settings
   players.value = data.players
   eventInfo.value = data.event ?? null
   nextEventInSec.value = data.nextEventInSec ?? null
-  form.value = {
+  const nextForm: AdminForm = {
     expressCount: data.settings.expressCount,
     groundCount: data.settings.groundCount,
     bicycleCount: data.settings.bicycleCount ?? 7500,
@@ -99,6 +122,22 @@ function applyState(data: { settings: AdminSettings; players: AdminPlayer[]; eve
     idleSaver: data.settings.idleSaver,
     farMobSaver: data.settings.farMobSaver ?? true,
   }
+  if (preserveEdited && serverForm.value) {
+    // 自動更新では、サーバーの値から変えた項目（編集中）だけ残し、触っていない項目は最新に追随させる。
+    // 時刻のように勝手に進む値まで古いまま適用して巻き戻さないため、項目ごとに判定する。
+    const merged = { ...nextForm }
+    for (const key of Object.keys(nextForm) as (keyof AdminForm)[]) {
+      if (form.value[key] !== serverForm.value[key]) {
+        ;(merged as Record<keyof AdminForm, AdminForm[keyof AdminForm]>)[key] = form.value[key]
+      }
+    }
+    form.value = merged
+  } else {
+    form.value = nextForm
+  }
+  serverForm.value = nextForm
+  updatedAt.value = new Date()
+  refreshError.value = ''
 }
 
 async function login() {
@@ -111,11 +150,34 @@ async function login() {
 async function logout() {
   await leave()
   settings.value = null
+  serverForm.value = null
+  updatedAt.value = null
+  refreshError.value = ''
 }
 
-async function refresh() {
-  const data = await api('/admin/api/state')
-  if (data.ok) applyState(data as never)
+/**
+ * サーバーの状態を取り直す。
+ * preserveEdited=true（自動更新・操作後の取り直し）では編集中の項目を残す。
+ * 手動の「再読み込み」は従来どおり全項目をサーバーの値に戻す。
+ */
+async function refresh(preserveEdited = false) {
+  if (refreshing) return
+  refreshing = true
+  try {
+    const data = await api('/admin/api/state')
+    if (data.ok) {
+      applyState(data as never, preserveEdited)
+    } else if (preserveEdited) {
+      refreshError.value = '自動更新できませんでした'
+    } else {
+      error.value = String(data.error ?? '再読み込みできませんでした')
+    }
+  } catch {
+    if (preserveEdited) refreshError.value = '自動更新できませんでした（接続失敗）'
+    else error.value = 'サーバーに接続できませんでした'
+  } finally {
+    refreshing = false
+  }
 }
 
 async function save() {
@@ -164,7 +226,7 @@ async function adjustCoins(p: AdminPlayer, sign: 1 | -1) {
       error.value = String(data.error ?? 'コインを変更できませんでした')
       return
     }
-    applyState(data as never)
+    applyState(data as never, true)
     notice.value = `${playerLabel(p)} のコインを${delta > 0 ? '+' : ''}${delta.toLocaleString()}しました`
   } catch {
     error.value = 'サーバーに接続できませんでした'
@@ -185,7 +247,7 @@ async function eventAction(action: 'start' | 'stop') {
       error.value = String(data.error ?? 'イベントを操作できませんでした')
       return
     }
-    applyState(data as never)
+    applyState(data as never, true)
     notice.value = action === 'start' ? '抜き打ちイベントを開催しました' : '抜き打ちイベントを終了しました'
   } catch {
     error.value = 'サーバーに接続できませんでした'
@@ -197,7 +259,7 @@ async function eventAction(action: 'start' | 'stop') {
 async function kick(p: AdminPlayer) {
   if (!window.confirm(`${playerLabel(p)}（#${p.id}）を切断しますか？`)) return
   await api('/admin/api/kick', { id: p.id })
-  await refresh()
+  await refresh(true)
 }
 
 /** 平文（確認ダイアログ等）での表示名。名前の後に表示IDを添える */
@@ -213,11 +275,13 @@ const fmtDate = (sec: number | null) =>
  * ADMIN_USERS とは別に、アカウント自体が role=admin のとき
  * だけ取得できる。
  */
-async function loadAccounts() {
-  accountsError.value = ''
+async function loadAccounts(silent = false) {
+  // 自動更新（silent）では、失敗表示を一瞬消してちらつかせない
+  if (!silent) accountsError.value = ''
   try {
     accounts.value = await fetchAdminAccounts(includeDisabled.value)
     accountsLoaded.value = true
+    accountsError.value = ''
   } catch (e) {
     accountsError.value = e instanceof Error ? e.message : 'アカウント一覧を取得できませんでした'
   }
@@ -246,7 +310,23 @@ async function toggleDisabled(u: AdminAccountUser) {
   }
 }
 
-onMounted(login)
+onMounted(async () => {
+  await login()
+  // /analysis と同じ5秒ごとに自動更新する（接続中一覧・イベント残り時間・現在時刻などを追うため）。
+  // 編集中の項目とコイン増減額の入力は残し、操作中（busy）とタブが裏の間は取りに行かない。
+  // アカウント一覧はアカウントAPI（PHP + MySQL）側で重いため、30秒ごと（6回に1回）だけ取り直す。
+  autoTimer = setInterval(() => {
+    if (!authed.value || busy.value || document.hidden) return
+    autoTicks += 1
+    void refresh(true)
+    if (autoTicks % 6 === 0 && account.user?.isAdmin && (accountsLoaded.value || accountsError.value)) {
+      void loadAccounts(true)
+    }
+  }, 5000)
+})
+onBeforeUnmount(() => {
+  if (autoTimer) clearInterval(autoTimer)
+})
 </script>
 
 <template>
@@ -263,35 +343,39 @@ onMounted(login)
             MOB 首都高 {{ settings.expressCount }} 台・一般道 {{ settings.groundCount }} 台・自転車 {{ settings.bicycleCount ?? 0 }} 台
           </span>
           <span class="spacer" />
+          <span v-if="updatedAt" class="updated">
+            最終更新 {{ updatedAt.toLocaleTimeString('ja-JP') }}（5秒ごとに自動更新）
+          </span>
+          <span v-if="refreshError" class="refresh-error">{{ refreshError }}</span>
           <RouterLink to="/analysis">アクセス統計</RouterLink>
-          <button type="button" @click="refresh">再読み込み</button>
+          <button type="button" @click="refresh()">再読み込み</button>
           <button type="button" @click="logout">ログアウト</button>
         </div>
 
         <section class="card">
           <h2>設定</h2>
           <label>
-            首都高の MOB 台数
+            <span class="field-label">首都高の MOB 台数</span>
             <input v-model.number="form.expressCount" type="number" min="0" max="20000" step="100" />
           </label>
           <label>
-            一般道の MOB 台数
+            <span class="field-label">一般道の MOB 台数</span>
             <input v-model.number="form.groundCount" type="number" min="0" max="30000" step="100" />
           </label>
           <label>
-            自転車 MOB の台数
+            <span class="field-label">自転車 MOB の台数</span>
             <input v-model.number="form.bicycleCount" type="number" min="0" max="10000" step="100" />
           </label>
           <label>
-            ゲーム内の時刻（0〜24）
+            <span class="field-label">ゲーム内の時刻（0〜24）</span>
             <input v-model.number="form.hour" type="number" min="0" max="24" step="0.5" />
           </label>
           <label>
-            1日の長さ（分。0 で時刻を止める）
+            <span class="field-label">1日の長さ（分。0 で時刻を止める）</span>
             <input v-model.number="form.dayMinutes" type="number" min="0" max="1440" step="1" />
           </label>
           <label>
-            天気
+            <span class="field-label">天気</span>
             <select v-model="form.weatherFixed">
               <option value="auto">気まぐれ（自動）</option>
               <option value="clear">晴れに固定</option>
@@ -301,15 +385,15 @@ onMounted(login)
           </label>
           <label class="check">
             <input v-model="form.signalPriority" type="checkbox" />
-            自動運転の信号優先制御
+            <span class="check-text">自動運転の信号優先制御</span>
           </label>
           <label class="check">
             <input v-model="form.idleSaver" type="checkbox" />
-            無人時のサボり（誰もいない間は交通シミュレーションを止める）
+            <span class="check-text">無人時のサボり（誰もいない間は交通シミュレーションを止める）</span>
           </label>
           <label class="check">
             <input v-model="form.farMobSaver" type="checkbox" />
-            遠方MOBの簡略化（どのプレイヤーからも4500mより遠いMOBは1秒ごとにまとめて進める）
+            <span class="check-text">遠方MOBの簡略化（どのプレイヤーからも4500mより遠いMOBは1秒ごとにまとめて進める）</span>
           </label>
           <button type="button" :disabled="busy" @click="save">適用する</button>
           <p v-if="notice" class="notice">{{ notice }}</p>
@@ -329,14 +413,15 @@ onMounted(login)
           </p>
           <button v-if="!eventInfo" type="button" :disabled="busy" @click="eventAction('start')">今すぐ開催する</button>
           <button v-else type="button" :disabled="busy" @click="eventAction('stop')">今すぐ終了する</button>
-          <button type="button" :disabled="busy" @click="refresh">状態を更新</button>
+          <button type="button" :disabled="busy" @click="refresh()">状態を更新</button>
         </section>
 
         <section class="card">
           <h2>接続中（{{ players.length }}）</h2>
           <p v-if="players.length === 0" class="hint">誰も接続していません。</p>
-          <table v-else>
-            <thead>
+          <div v-else class="table-wrap">
+            <table>
+              <thead>
               <tr><th>#</th><th>名前</th><th>状態</th><th>速度</th><th>コイン</th><th>増減</th><th></th></tr>
             </thead>
             <tbody>
@@ -355,8 +440,9 @@ onMounted(login)
                 </td>
                 <td><button type="button" class="danger" @click="kick(p)">切断</button></td>
               </tr>
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </div>
           <p class="hint">コイン残高はアカウントDBの値です。増減はDBへ直接反映され、接続中のプレイヤー本人へ表示用に通知されます（ACCOUNT_INTERNAL_KEY 未設定では反映できません）。</p>
         </section>
 
@@ -368,11 +454,11 @@ onMounted(login)
           <template v-else>
             <div class="bar">
               <label class="check">
-                <input v-model="includeDisabled" type="checkbox" @change="loadAccounts" />
-                無効化されたアカウントも表示する
+                <input v-model="includeDisabled" type="checkbox" @change="loadAccounts()" />
+                <span class="check-text">無効化されたアカウントも表示する</span>
               </label>
               <span class="spacer" />
-              <button type="button" :disabled="busy" @click="loadAccounts">再読み込み</button>
+              <button type="button" :disabled="busy" @click="loadAccounts()">再読み込み</button>
             </div>
             <p v-if="accountsError" class="error">{{ accountsError }}</p>
             <p v-else-if="!accountsLoaded" class="hint">読み込み中…</p>
@@ -456,8 +542,40 @@ label {
   gap: 16px;
   font-size: 14px;
 }
+/* 共通CSS（App.vue）の .card label の余白を打ち消す（カード側の gap で間隔を取る） */
+.card > label {
+  margin: 0;
+}
+.field-label {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+}
 label.check {
   justify-content: flex-start;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  cursor: pointer;
+}
+/*
+ * チェックボックスは共通CSSの .card input { width: 100% } を受けると
+ * 横いっぱいに広がり、ラベルが右端へ押し出されて崩れる。ここで明示的に戻す。
+ */
+label.check input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--accent, #f0a23a);
+  cursor: pointer;
+}
+.check-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: break-word;
 }
 input[type='number'],
 select {
@@ -468,6 +586,36 @@ select {
   color: inherit;
   font-size: 15px;
   width: 180px;
+  flex: 0 1 180px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.updated {
+  opacity: 0.7;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.refresh-error {
+  color: #e5484d;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  /* 狭い画面では項目名の上に置かず、入力欄を下に全幅で出す */
+  .card > label:not(.check) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .card > label:not(.check) input[type='number'],
+  .card > label:not(.check) select {
+    width: 100%;
+    flex: none;
+  }
+  .updated,
+  .refresh-error {
+    white-space: normal;
+  }
 }
 button {
   align-self: flex-start;
