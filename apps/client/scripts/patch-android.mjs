@@ -17,6 +17,9 @@
  *     compileSdk だけ 37 にし、実行時の挙動を決める targetSdk は 36 のままにする）
  * 4. app/build.gradle の applicationId を xyz.enoki.shutoko に固定する
  *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする）
+ *    あわせて versionName / versionCode を apps/client/package.json の version
+ *    （正本。Electron のインストーラー名と GitHub Releases のタグもここから作る）に
+ *    合わせる。versionCode は major×10000＋minor×100＋patch（例: 0.1.1 → 101）
  * 5. MainActivity.java に、ステータスバーとナビゲーションバーを隠す処理
  *    （端からスワイプすると一時的に出る没入モード）と、WebView の
  *    オートフィル有効化（ログイン情報の入力候補）
@@ -112,7 +115,7 @@ if (!existsSync(manifestPath)) {
   }
 }
 
-// ---- 3・4. compileSdk 37 / targetSdk 36 と applicationId の固定 ----
+// ---- 3・4. compileSdk 37 / targetSdk 36 と applicationId・バージョンの固定 ----
 {
   const APP_ID = 'xyz.enoki.shutoko' // 正本は capacitor.config.ts の appId
   // Capacitor 9.1.1 同梱の androidx.core:core / core-ktx 1.19.1 は
@@ -147,11 +150,41 @@ if (!existsSync(manifestPath)) {
   // （rootProject.ext.compileSdkVersion 等の参照は variables.gradle 側で効くので触らない）
   const buildGradlePath = join(clientDir, 'android', 'app', 'build.gradle')
   if (existsSync(buildGradlePath)) {
+    // バージョンの正本は apps/client/package.json の version。
+    // Electron のインストーラー名（Shutoko Drive Setup <version>.exe）と
+    // GitHub Releases のタグ（v<version>）もここから作るので、Android も揃える。
+    // versionCode は major×10000＋minor×100＋patch（例: 0.1.1 → 101）で、
+    // version を上げるたびに必ず増える
+    const clientPkg = JSON.parse(readFileSync(join(clientDir, 'package.json'), 'utf8'))
+    const versionName = clientPkg.version
+    const versionParts = String(versionName).split('.').map((n) => Number.parseInt(n, 10))
+    const versionCode =
+      versionParts.length === 3 && versionParts.every((n) => Number.isInteger(n) && n >= 0)
+        ? versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+        : null
+    if (versionCode === null) {
+      console.warn(
+        `[patch-android] apps/client/package.json の version「${versionName}」から versionCode を作れません。` +
+          'versionName / versionCode は手作業で入れてください',
+      )
+    }
     const before = readFileSync(buildGradlePath, 'utf8')
     let after = before
       .replace(/(applicationId\s+)"[^"]*"/, `$1"${APP_ID}"`)
       .replace(/(compileSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${COMPILE_SDK}`)
       .replace(/(targetSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${TARGET_SDK}`)
+    if (versionCode !== null) {
+      // versionCode 101 / versionCode = 101、versionName "0.1.1" / versionName = "0.1.1" の両形
+      const withCode = after.replace(/(versionCode\s*=?\s*)\d+/, `$1${versionCode}`)
+      const withName = withCode.replace(/(versionName\s*=?\s*)"[^"]*"/, `$1"${versionName}"`)
+      if (!/versionCode\s*=?\s*\d+/.test(after) || !/versionName\s*=?\s*"[^"]*"/.test(after)) {
+        console.warn(
+          '[patch-android] app/build.gradle に versionCode / versionName が見つかりません。' +
+            `手作業で versionCode ${versionCode} / versionName "${versionName}" を入れてください`,
+        )
+      }
+      after = withName
+    }
     // Capacitor 9 のテンプレートは app/build.gradle に targetSdk の行が無く、
     // そのままだと targetSdk が compileSdk（37）扱いになってしまうため、
     // 無い場合は defaultConfig の minSdkVersion の次に参照を足して 36 に固定する
@@ -165,12 +198,14 @@ if (!existsSync(manifestPath)) {
       writeFileSync(buildGradlePath, after)
       console.log(
         `[patch-android] app/build.gradle: applicationId=${APP_ID}、` +
-          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK} に固定しました`,
+          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK}、` +
+          `versionName ${versionName} / versionCode ${versionCode} に固定しました`,
       )
     } else {
       console.log(
         `[patch-android] app/build.gradle: applicationId=${APP_ID}、` +
-          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK} です`,
+          `compileSdk ${COMPILE_SDK} / targetSdk ${TARGET_SDK}、` +
+          `versionName ${versionName} / versionCode ${versionCode} です`,
       )
     }
   } else {
