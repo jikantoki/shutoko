@@ -1,13 +1,17 @@
 /**
- * 座標→住所（東京都○○区○○町）引き。
+ * 座標→住所（都県＋市区町村＋町名）引き。
  *
- * データは extras/address.json（tools/osm/extract_address.py が
- * extras/place.json の地名点1,960件に、近傍の住所点の区名を
- * 距離重み付き多数決で焼き込んだ派生ファイル。約92KB、gzip約24KB）。
- * 行政界ポリゴンの内包判定ではなく最寄りの地名点で引くため、
- * 区境・町境付近では隣の町名になることがある。表示は「付近」前提。
- * （実データ検証: 区名つき住所点13,711件で最寄り地名点の区名との一致率約96%、
- *   最寄り地名点までの距離は中央値143m・90%点257m）
+ * データは extras/address.json（tools/osm/extract_address.py が関東の
+ * .osm.pbf から、行政界の内包判定で地名点に都県・市区町村を焼き込んだ
+ * 派生ファイル。一都三県（東京都・神奈川県・千葉県・埼玉県）全体で
+ * 地名点約3万件。形式は {areas: [[都県, 市区町村], ...],
+ * places: [[x, z, areasの番号, 町名], ...]}）。
+ * 旧形式（places が [x, z, 区名, 町名]、23区のみ）も読める。
+ *
+ * 行政界ポリゴンの内包判定は生成時に済ませてあり、実行時は最寄りの
+ * 地名点で引くため、町境付近では隣の町名になることがある。
+ * 表示は「付近」前提。県境については地名点自体の所属が正しいため、
+ * 西川口（埼玉県川口市）が東京都北区になるような誤りは起きない。
  *
  * 抜き打ちイベントと配達／タクシー依頼の場所表示で使うほか、
  * 将来の場所名検索でも同じモジュールを流用できるよう、検索（名前→候補）もここに置く。
@@ -15,17 +19,23 @@
 import { loadJsonCached } from './world/dataCache.ts'
 
 export interface Address {
-  /** 区名（例: 千代田区） */
+  /** 都県（例: 東京都、埼玉県） */
+  prefecture: string
+  /** 市区町村（例: 千代田区、川口市、横浜市都筑区） */
+  municipality: string
+  /** 旧フィールド名。市区町村と同じ値（互換用） */
   ward: string
-  /** 町名・丁目（例: 丸の内一丁目） */
+  /** 町名・丁目（例: 丸の内一丁目、西川口六丁目） */
   town: string
-  /** 「東京都千代田区丸の内一丁目」 */
+  /** 「東京都千代田区丸の内一丁目」「埼玉県川口市西川口六丁目」 */
   text: string
   /** 地名点までの距離（m） */
   distanceM: number
 }
 
 export interface PlaceCandidate {
+  prefecture: string
+  municipality: string
   ward: string
   town: string
   text: string
@@ -33,7 +43,31 @@ export interface PlaceCandidate {
   z: number
 }
 
-type PlaceRow = [number, number, string, string]
+/** 正規化済みの地名点 [x, z, 都県, 市区町村, 町名] */
+type PlaceRow = [number, number, string, string, string]
+
+interface AddressData {
+  areas?: [string, string][]
+  places: ([number, number, number, string] | [number, number, string, string])[]
+}
+
+function normalize(data: AddressData | null): PlaceRow[] {
+  if (!data?.places?.length) return []
+  const areas = data.areas
+  const rows: PlaceRow[] = []
+  for (const row of data.places) {
+    const [x, z, area, town] = row
+    if (typeof area === 'number') {
+      const pair = areas?.[area]
+      if (!pair) continue
+      rows.push([x, z, pair[0], pair[1], town])
+    } else {
+      // 旧形式（23区のみ、[x, z, 区名, 町名]）
+      rows.push([x, z, '東京都', area, town])
+    }
+  }
+  return rows
+}
 
 const CELL = 500
 
@@ -75,18 +109,38 @@ class AddressIndex {
       if (best && bestD < span * CELL) break
     }
     if (!best || bestD > maxDistanceM) return null
-    const [, , ward, town]: PlaceRow = best
-    return { ward, town, text: `東京都${ward}${town}`, distanceM: bestD }
+    const [, , prefecture, municipality, town]: PlaceRow = best
+    return {
+      prefecture,
+      municipality,
+      ward: municipality,
+      town,
+      text: `${prefecture}${municipality}${town}`,
+      distanceM: bestD,
+    }
   }
 
-  /** 町名・区名の部分一致で候補を探す（将来の場所名検索用） */
+  /** 町名・市区町村名・都県の部分一致で候補を探す（将来の場所名検索用） */
   search(query: string, limit = 20): PlaceCandidate[] {
     const q = query.trim()
     if (!q) return []
     const out: PlaceCandidate[] = []
-    for (const [x, z, ward, town] of this.rows) {
-      if (town.includes(q) || ward.includes(q) || `${ward}${town}`.includes(q)) {
-        out.push({ ward, town, text: `東京都${ward}${town}`, x, z })
+    for (const [x, z, prefecture, municipality, town] of this.rows) {
+      if (
+        town.includes(q) ||
+        municipality.includes(q) ||
+        prefecture.includes(q) ||
+        `${prefecture}${municipality}${town}`.includes(q)
+      ) {
+        out.push({
+          prefecture,
+          municipality,
+          ward: municipality,
+          town,
+          text: `${prefecture}${municipality}${town}`,
+          x,
+          z,
+        })
         if (out.length >= limit) break
       }
     }
@@ -103,8 +157,9 @@ let indexReady: AddressIndex | null = null
  */
 export function preloadAddress(url: string): void {
   if (indexPromise) return
-  indexPromise = loadJsonCached<{ places: PlaceRow[] }>(url).then((data) => {
-    indexReady = data?.places?.length ? new AddressIndex(data.places) : null
+  indexPromise = loadJsonCached<AddressData>(url).then((data) => {
+    const rows = normalize(data)
+    indexReady = rows.length ? new AddressIndex(rows) : null
     return indexReady
   })
 }
@@ -120,7 +175,7 @@ export async function lookupAddress(x: number, z: number): Promise<Address | nul
   return index?.lookup(x, z) ?? null
 }
 
-/** 町名・区名の部分一致検索（読み込み完了を待つ） */
+/** 町名・市区町村名の部分一致検索（読み込み完了を待つ） */
 export async function searchPlaces(query: string, limit = 20): Promise<PlaceCandidate[]> {
   const index = indexReady ?? (indexPromise ? await indexPromise : null)
   return index?.search(query, limit) ?? []

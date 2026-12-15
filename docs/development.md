@@ -24,7 +24,7 @@ apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Ca
   src/components/    画面の部品（HUD・ナンバー編集・設定）
   public/assets/     外部アセット置き場（models/・textures/・decals/・skybox/。手順書 README.md とライセンス台帳 LICENSES.md 付き。現在は街路樹 models/tree/street-trees.glb だけ導入済み）
 tools/
-  area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域。road と context の2層）
+  area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域／kanto1to3＝一都三県・準備用。road と context の2層）
   area.py / area.ts      area.json を Python / TypeScript から読む（SHUTOKO_AREA で切り替え）
   overpass.py            Overpass API の区画分割取得（3エンドポイントを失敗時に即切り替え・4分割再試行・IDで重複排除。区画の n/m・リトライ先・件数を表示）
   progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
@@ -40,7 +40,7 @@ tools/
   osm/extract_facilities.py OSM の amenity/leisure/tourism/historic/office/craft 等から施設名看板用データ（facilities/facilities.json）を作る
   osm/extract_poi.py    OSM から小物 POI（ポスト・ベンチ・自販機・バス停など。facilities/poi.json）を作る
   osm/extract_extras.py OSM から未取り込み候補14カテゴリ（送電鉄塔・橋名・踏切・バス路線・地下鉄・地名・スポーツ面・店施設属性・駐車場属性・自転車歩行者網・barrier・小さい取りこぼし・建物属性・道路属性。extras/*.json）を作る
-  osm/extract_address.py extras/place.json の地名点に近傍住所点の区名を焼き込んだ住所引き用データ（extras/address.json）を作る
+  osm/extract_address.py 住所引き用データ（extras/address.json）を作る。--pbf で関東PBFから一都三県全体を行政界の内包判定で、引数なしでは extras/place.json＋近傍住所点の多数決で（取得範囲まで）
   osm/extract_exits.py OSM の高速道路の出入口・JCT から出口番号・英語名（extras/exits.json）を作る（首都高の出口看板用）
   osm/extract_toll.py OSM の料金所ノードを道路ネットワークと照合し、料金所の場所・向き・幅の表（tollBoothsData.ts と extras/toll.json）を作る
   plateau/large-facilities.ts 大型施設（ドンキ・イオン・ヨーカドー等）の建物全体外装の対象棟（facilities/large.json）を決める
@@ -181,8 +181,12 @@ npm run data:extras
 # （営業時間で店の明かりを点け消しする用。data:extras で attributes を作り直したら続けて実行）
 npm run data:opening-hours
 
-# extras/place.json の地名点に近傍住所点（misc）の区名を焼き込む → extras/address.json
-# （座標→住所「東京都○○区○○町」引き用。data:extras で place / misc を作り直したら続けて実行）
+# 住所引き用データ → extras/address.json
+# （座標→住所「都県＋市区町村＋町名」引き用。一都三県全体分は関東PBFから
+#   行政界の内包判定で作る。pip install osmium が必要で、約1分半）
+python3 tools/osm/extract_address.py --pbf work/kanto-xxxx.osm.pbf
+# extras/place.json＋近傍住所点（misc）の多数決でも作れるが、範囲は
+# extras の取得範囲（23区＋近隣）までで、一都三県版を上書きしてしまう
 npm run data:address
 
 # 首都高の出入口・JCT の出口番号と英語名を取得する → apps/client/public/data/extras/exits.json
@@ -207,12 +211,13 @@ npm run data:toll
 
 #### 取り出す範囲
 
-範囲の定義は `tools/area.json` の1か所に集約しています（Python は `tools/area.py`、TypeScript は `tools/area.ts` が読みます）。プロファイルは2つで、既定は現在の範囲です。
+範囲の定義は `tools/area.json` の1か所に集約しています（Python は `tools/area.py`、TypeScript は `tools/area.ts` が読みます）。プロファイルは3つで、既定は現在の範囲です。
 
 | プロファイル | road（道路・JARTIC） | context（水面・地形・鉄道・駅・土地利用・店・建物種類・建物名・駐車場・施設） |
 |---|---|---|
 | `current`（既定） | 北緯35.600〜35.750・東経139.660〜139.805（池袋〜自由が丘、東は両国・豊洲まで） | 北緯35.595〜35.755・東経139.655〜139.835（端で地面や水面が切れて見えないよう道路より少し広い） |
-| `tokyo23`（23区全域・準備用） | 北緯35.53〜35.82・東経139.56〜139.92 | 北緯35.525〜35.825・東経139.555〜139.95（現在の余白を付けた値） |
+| `tokyo23`（23区全域） | 北緯35.53〜35.82・東経139.56〜139.92 | 北緯35.525〜35.825・東経139.555〜139.95（現在の余白を付けた値） |
+| `kanto1to3`（一都三県・準備用） | 北緯34.60〜36.32・東経138.68〜140.90（東京都・神奈川県・千葉県・埼玉県の本土。伊豆・小笠原諸島は除く） | 北緯34.55〜36.37・東経138.63〜140.95（道路範囲へ0.05度の余白） |
 
 - 以前は `extract_osm.py` の範囲だけがC1周辺（北緯35.625〜35.715・東経139.715〜139.805）のままで、実データより狭く、再実行すると道路範囲が縮んでしまう不一致がありました。共通化で解消済みです（現在の範囲で再生成すれば従来データと同等になります）
 - 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです
@@ -266,6 +271,38 @@ npm run data:toll
 - 座標変換は原点（東京駅付近）からの正距円筒の簡易式で、23区の端（原点から最大約16km）では数十m規模の歪みが出ます。平面直角座標系へ変える場合は全データ再生成とセットになるため、まず歪みの実害（建物と道路のずれ）を評価してから判断してください
 - MOBは密度を保つなら一般道9,500台→2.5万台前後、首都高もC2や放射線の全線分が増えます。tick処理は台数比例で増えるため、CPU最適化・遠方LOD（GPU化見送りの経緯参照）とセットで考える必要があります。首都高全線化では緑看板・分岐案内・経路選択が全線で正しく動くかの確認も要ります
 - クライアントの描画負荷はタイル遅延読み込みと表示距離カリングでほぼ変わりません。道路ジオメトリは遅延生成・破棄に変更済みで、初期読み込みで重いのは network.bin の取得・解析（23区で約37〜45MB）と、道路レイアウト・小物配置・案内看板・規制標識の全域分の計画計算です。計画計算が数秒規模になったら、タイル単位の計画への切り替えを検討してください
+
+#### 一都三県化の準備（将来対応）
+
+将来的に東京都・神奈川県・千葉県・埼玉県の本土（伊豆・小笠原諸島は除く）まで広げる予定のため、準備構造だけ先に用意しています。**まだ全データ取得・生成はしていません。** 先行対応済みなのは住所データだけです。
+
+用意済みのもの:
+
+- `tools/area.json` の `kanto1to3` プロファイル（road: 北緯34.60〜36.32・東経138.68〜140.90、context: 0.05度の余白つき、`status: "preparation"`、`prefectures` つき）。`SHUTOKO_AREA=kanto1to3` で各生成スクリプトの範囲だけは切り替わります（Python は `tools/area.py` の `PROFILE_STATUS` / `PROFILE_PREFECTURES`、TypeScript は `tools/area.ts` の `AREA_PROFILE_STATUS` / `AREA_PREFECTURES` でも読めます）
+- 住所データ（extras/address.json）は一都三県全体に対応済みです。関東PBFから行政界（都県・郡・市区町村・政令市区）の内包判定で地名点25,555件・250市区町村（東京都61・神奈川県58・千葉県59・埼玉県72。政令市は区単位、町・村は郡つき）を焼き込み、約964KB（gzip約314KB）です。再生成は `python3 tools/osm/extract_address.py --pbf work/kanto-xxxx.osm.pbf`（pip install osmium が必要、約1分半）。経緯: 以前は23区の地名点に近傍住所点の区名を多数決で付けていたため、県境の外の西川口が「東京都北区西川口六丁目」と表示されていました
+
+見積もり（23区全域の実績からの概算。陸地面積は23区約627km²に対して一都三県約13,500km²で約21倍、ただし郊外・山間部は密度が低い）:
+
+| 項目 | 23区全域（実績・見込み） | 一都三県（概算） | 備考 |
+|---|---|---|---|
+| 道路エッジ | 464,279本 | 250〜400万本 | network.bin 48MB → 250〜400MB。GitHubの100MB制限と初回読み込みに収まらない |
+| Overpass取得 | 約20時間 | 単純比例で数週間 | 公開Overpassでは現実的でない。関東PBFからのローカル抽出へ寄せる必要がある |
+| 建物（PLATEAU） | 160〜200万棟 | 600〜1,000万棟 | 自治体ごとに配布が分かれ、未整備の自治体もある。タイル合計はGB規模 |
+| 地形（20mグリッド） | 1786×1665・bin約11MB | bbox全体では約9,600×10,200・bin約195MB | 海・山間部を含むため。タイル化が前提 |
+| MOB（密度維持） | 一般道9,500台・首都高4,500台 | 一般道8〜15万台規模 | tick処理が台数比例のため、遠方LODだけでは足りず地域分割シミュレーションが要る |
+| 座標の歪み | 端で数十m | 原点から最大約110kmで数百m規模 | 平面直角座標系への移行を全データ再生成とセットで検討する |
+
+将来やるときの段階手順（案）:
+
+1. 取得方式をOverpassから関東PBFのローカル抽出へ寄せる（住所データで実証済みの方式。店・施設・建物名・extras等をPBFから取り出す抽出器を用意し、Overpassは差分確認程度にする）
+2. 道路ネットワークのタイル分割・地域単位の遅延読み込みを設計する（経路探索・自動運転・全体地図・MOBが全域を前提にしているため、地域をまたぐ経路の扱いを含めて一番大きい改修）
+3. 地形・建物・点データをタイル単位のmanifest＋遅延読み込みへ統一する（建物と点データは分割形式の準備あり。地形は未対応）
+4. 座標変換（正距円筒の簡易式）の歪みを実測し、平面直角座標系へ移すか判断する（移す場合は全データ再生成）
+5. MOBを地域分割・遠方集約のシミュレーションにし、サーバーメモリとtick予算を実測する
+6. PLATEAUは自治体ごとの入手可否を棚卸しし、無い地域はOSM建物で代替する方針を決める。JARTIC交通規制も対象範囲を確認する
+7. `$env:SHUTOKO_AREA='kanto1to3'` で生成し、生成物はリポジトリ容量（cloneの重さ）と配布方式（GitHub Releases等）を確認してから入れる
+
+注意: 準備が整う前に `SHUTOKO_AREA=kanto1to3` で通常の生成手順を回すと、Overpass取得が数週間規模になり、生成物も現在の読み込み方式では収まりません。
 
 ### 開発中に動かす
 

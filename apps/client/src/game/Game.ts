@@ -2715,7 +2715,7 @@ export class Game {
     conn.onEvent = (event, achieved, jumped) => {
       const isNew = serverEvent.current?.id !== event.id
       setServerEvent(event, achieved, jumped)
-      // 住所（東京都○○区○○町）を引いてイベントカードと中央お知らせに出す。
+      // 住所（都県＋市区町村＋町名、一都三県）を引いてイベントカードと中央お知らせに出す。
       // 先読み済みなら即時、未読み込みでも小さいファイルなので短く待つ。
       // 引けなければ従来どおり道路名だけ出す
       void (async () => {

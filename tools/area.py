@@ -3,6 +3,13 @@
 既定は現在の範囲。23区全域で生成するときだけ、実行前に
 SHUTOKO_AREA=tokyo23 を付ける（PowerShell では $env:SHUTOKO_AREA='tokyo23'）。
 各スクリプトの引数は従来どおりで、範囲だけがこの環境変数で切り替わる。
+
+kanto1to3（一都三県）は将来の全域化に向けた準備用の定義で、まだ
+全データ取得・生成はしていない（住所データだけ先行対応済み）。
+SHUTOKO_AREA=kanto1to3 で通常の生成手順を回すと、Overpass取得が
+23区全域の数倍〜十数倍（実績20時間の何倍か）かかり、生成物も
+現在の読み込み方式では収まらない。手順と見積もりは
+docs/development.md の「一都三県化の準備」を見ること。
 """
 import json
 import os
@@ -15,6 +22,10 @@ if PROFILE_NAME not in _CONFIG["profiles"]:
         f"SHUTOKO_AREA={PROFILE_NAME!r} は未定義です（使えるのは {', '.join(_CONFIG['profiles'])}）"
     )
 PROFILE = _CONFIG["profiles"][PROFILE_NAME]
+# 準備用プロファイル（kanto1to3）は status="preparation"。生成スクリプト側で
+# 「まだ全域生成はしない」警告を出したいときに見る
+PROFILE_STATUS = PROFILE.get("status", "ready")
+PROFILE_PREFECTURES = PROFILE.get("prefectures", [])
 ORIGIN_LAT = _CONFIG["origin"]["lat"]
 ORIGIN_LON = _CONFIG["origin"]["lon"]
 
