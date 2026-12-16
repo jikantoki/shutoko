@@ -2,7 +2,8 @@
 /**
  * サーバー管理者向け設定画面（/admin）。
  * 環境変数 ADMIN_USERS に載っているオンラインアカウントだけが入れる（adminSession.ts）。
- * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替え、抜き打ちイベントの手動開催・停止と、接続中プレイヤーの確認・切断・コイン増減ができる。
+ * MOB 台数・時刻・天気・信号優先・無人時サボりの切り替え、MOB の全削除＋再出現、
+ * 抜き打ちイベントの手動開催・停止と、接続中プレイヤーの確認・切断・コイン増減ができる。
  * 一般プレイヤー向けのナビには出さず、ADMIN_USERS のアカウントでログイン中だけ
  * トップページに導線を出す。画面上部からトップページへ戻れる。
  */
@@ -71,6 +72,10 @@ const accounts = ref<AdminAccountUser[]>([])
 const accountsLoaded = ref(false)
 const accountsError = ref('')
 const includeDisabled = ref(false)
+/** MOB全削除の確認表示と結果（設定の notice / error とは分ける） */
+const mobResetConfirm = ref(false)
+const mobResetNotice = ref('')
+const mobResetError = ref('')
 
 // 編集用（適用ボタンでまとめて送る）
 interface AdminForm {
@@ -259,6 +264,34 @@ async function eventAction(action: 'start' | 'stop') {
   }
 }
 
+/**
+ * MOB の全削除＋新規出現。誤操作防止に、ボタンを押した後に注意を箇条書きで出し、
+ * もう一度押して初めて実行する。実行中・完了・失敗はこの欄の中に表示する
+ */
+async function mobReset() {
+  busy.value = true
+  mobResetNotice.value = ''
+  mobResetError.value = ''
+  try {
+    const data = await api('/admin/api/mob-reset', { confirm: true })
+    if (!data.ok) {
+      mobResetError.value = String(data.error ?? 'MOBを全削除できませんでした')
+      return
+    }
+    applyState(data as never, true)
+    const r = data.mobReset as { removed?: number; spawned?: number } | undefined
+    mobResetNotice.value =
+      typeof r?.removed === 'number' && typeof r?.spawned === 'number'
+        ? `MOBを全削除して再出現させました（削除 ${r.removed.toLocaleString()} 台・再出現 ${r.spawned.toLocaleString()} 台）`
+        : 'MOBを全削除して再出現させました'
+    mobResetConfirm.value = false
+  } catch {
+    mobResetError.value = 'サーバーに接続できませんでした（MOBは削除されていません）'
+  } finally {
+    busy.value = false
+  }
+}
+
 async function kick(p: AdminPlayer) {
   if (!window.confirm(`${playerLabel(p)}（#${p.id}）を切断しますか？`)) return
   await api('/admin/api/kick', { id: p.id })
@@ -429,6 +462,31 @@ onBeforeUnmount(() => {
           <p v-if="notice" class="notice">{{ notice }}</p>
           <p v-if="error" class="error">{{ error }}</p>
           <p class="hint">変更は再起動なしでその場で反映されます。永続化はしないので、サーバーを再起動すると環境変数の既定に戻ります。</p>
+        </section>
+
+        <section class="card">
+          <h2>MOBの全削除</h2>
+          <p class="hint">何かあったときに、全MOBを消して新規に出現させ直します。</p>
+          <button v-if="!mobResetConfirm" type="button" class="danger-outline" :disabled="busy" @click="mobResetConfirm = true">
+            MOBを全削除して再出現させる
+          </button>
+          <div v-else class="confirm-box">
+            <p class="confirm-title">本当に全削除しますか？</p>
+            <ul class="confirm-list">
+              <li>首都高・一般道・自転車の全MOB（実体＋遠方の密度）が即座に消えます</li>
+              <li>プレイヤーの目の前でも消え、新しいMOBが全体にばらまかれて出現します</li>
+              <li>台数設定は変わりません。渋滞表示も作り直されます</li>
+              <li>元に戻せません</li>
+            </ul>
+            <div class="confirm-actions">
+              <button type="button" :disabled="busy" @click="mobResetConfirm = false">キャンセル</button>
+              <button type="button" class="danger-outline" :disabled="busy" @click="mobReset">
+                {{ busy ? '実行中…' : '全削除して再出現させる' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="mobResetNotice" class="notice">{{ mobResetNotice }}</p>
+          <p v-if="mobResetError" class="error">{{ mobResetError }}</p>
         </section>
 
         <section class="card">
@@ -687,6 +745,39 @@ button:disabled {
 }
 button.danger {
   padding: 4px 12px;
+}
+button.danger-outline {
+  border-color: #e5484d;
+  color: #e5484d;
+  font-weight: 600;
+}
+/* MOB全削除の確認（スマホ画面でも収まるよう、文は折り返してボタンは並べる） */
+.confirm-box {
+  border: 1px solid #e5484d;
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.confirm-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+.confirm-list {
+  margin: 0;
+  padding-left: 1.2em;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .coin-adjust {
   display: inline-flex;

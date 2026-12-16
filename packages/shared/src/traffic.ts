@@ -564,6 +564,98 @@ export class TrafficSim {
     this.densityForce = true
   }
 
+  /**
+   * MOB を全削除して新規に出現させ直す（管理画面の「MOBの全削除」用）。
+   * 実体も遠方の密度も一度すべて消し、台数設定（見た目台数）はそのままに、
+   * 車種・希望速度・番号を振り直して全体へばらまき直す。番号を変えることで、
+   * プレイヤーが観測中の車も補間で滑って移動せず、消えて新規出現として見える。
+   * プレイヤー（ゴースト）と重なる位置に湧いた車はスポーン待ちへ回す。
+   * 戻り値は削除・再出現の内訳（管理画面の完了表示用）
+   */
+  resetAll(): { removedEntities: number; removedDensity: number; spawnedEntities: number; waiting: number; density: number } {
+    const removedEntities = this.entityActiveCount
+    const removedDensity = Math.round(this.densityCount)
+    this.density?.clear()
+    // 番号は前回と重ならない続きから振る（区分ごとの100万幅からはみ出したら先頭へ戻す。
+    // 戻した先は前回の番号帯と離れているため、観測中の車と重なることはない）
+    let idStart = this.nextId
+    if (idStart + this.vehicles.length > this.idBase + 900_000) idStart = this.idBase
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i]
+      if (v.active) this.removeLane(v)
+      v.active = false
+      v.id = idStart + i
+      // 車種・希望速度も新規に抽選し直す（自転車はママチャリ／スポーツの割合も同じ）
+      if (this.mode === 'bicycle') {
+        const sport = this.rng() < 0.35
+        v.type = VEHICLE_TYPES.findIndex((t) => t.name === (sport ? 'sport-bicycle' : 'mamachari'))
+        v.cruise = (sport ? 22 + this.rng() * 8 : 15 + this.rng() * 7) / 3.6
+        v.desire = 1
+      } else {
+        v.type = this.typeTable[Math.floor(this.rng() * this.typeTable.length)]
+        v.desire = pickMobDesire(this.rng())
+        v.cruise = undefined
+      }
+      v.cooldown = this.rng() * 2
+      v.braking = false
+      v.a = 0
+      v.held = false
+      v.stopped = false
+      v.stuck = 0
+      v.avoiding = false
+      v.indicator = 0
+      v.pendingLane = -1
+      v.pendingT = 0
+      v.stoppedT = 0
+      v.turnHoldT = 0
+      v.turnHoldDir = 0
+      v.lod = undefined
+      v.coarseT = 0
+      v.coarseGap = undefined
+      v.coarseLeaderV = 0
+    }
+    this.nextId = idStart + this.vehicles.length
+    // ゴーストは車線リストから一時的に外す（scatter の重なり判定で
+    // ゴースト自体をスポーン待ちへ回してしまわないため。終わったら戻す）
+    for (const g of this.ghosts) this.removeLane(g)
+    this.inactiveList.length = 0
+    this.reserveList.length = 0
+    for (const b of this.buckets) b.length = 0
+    this.due.fill(0)
+    this.moveFlag.fill(0)
+    this.dueList.length = 0
+    this.moveList.length = 0
+    this.lodCounts.near = 0
+    this.lodCounts.mid = 0
+    this.lodCounts.far = 0
+    this.scatter()
+    // プレイヤーと重なって湧いた車はしまう（目の前で重なって出現させない）
+    for (const g of this.ghosts) {
+      const list = this.lanesMap.get(laneKey(g.edge, g.lane))
+      if (list) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const v = list[i]
+          if (!v.ghost && Math.abs(v.s - g.s) < TYPE_LENGTH[v.type] + 6) this.deactivate(v, v.index ?? -1)
+        }
+      }
+      this.insertLane(g)
+    }
+    // 実体上限を超えた見た目台数ぶんは密度へ配り直す（setCount と同じ計算）
+    const represented = this.entityActiveCount + this.inactiveList.length
+    const densityTarget = Math.max(0, this.apparentTarget - represented)
+    if (densityTarget > 0) this.ensureDensity()?.addDistributed(densityTarget)
+    this.visitAll = true
+    this.densityForce = true
+    this.densityAccum = 0
+    return {
+      removedEntities,
+      removedDensity,
+      spawnedEntities: this.entityActiveCount,
+      waiting: this.inactiveList.length,
+      density: Math.round(this.densityCount),
+    }
+  }
+
   /** 基準点から半径の外か（エッジの外接円で判定。遠方間引きと同じ考え方） */
   private beyondFocus(edge: number, radius: number): boolean {
     const focus = this.focus

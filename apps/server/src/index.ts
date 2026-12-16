@@ -1049,6 +1049,43 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     adminJson(res, 400, { ok: false, error: 'action は start / stop で指定してください' })
     return
   }
+  if (path === '/admin/api/mob-reset' && method === 'POST') {
+    // MOB の全削除＋新規出現（何かあったときの立て直し用）。
+    // 首都高・一般道・自転車の全区分で、実体も遠方の密度も消してばらまき直す。
+    // プレイヤーが観測中でも強制的に消える（番号を振り直すため補間で滑らない）。
+    // 誤操作防止に、画面側の確認を通った印（confirm: true）が無ければ受け付けない
+    const adminUser = adminUserOf(req) as string
+    const body = await readJsonBody(req)
+    if (body.confirm !== true) {
+      adminJson(res, 400, { ok: false, error: '確認を通してから実行してください' })
+      return
+    }
+    const express = sim.resetAll()
+    const groundResult = ground.resetAll()
+    const bicycleResult = bicycle.resetAll()
+    // 古い渋滞表示が残らないよう集計を捨て、次回は全区間を送り直す
+    congestion.reset()
+    for (const c of clients.values()) if (c.congestion) c.congestionFull = true
+    const removed =
+      express.removedEntities + express.removedDensity +
+      groundResult.removedEntities + groundResult.removedDensity +
+      bicycleResult.removedEntities + bicycleResult.removedDensity
+    const spawned =
+      express.spawnedEntities + express.waiting + express.density +
+      groundResult.spawnedEntities + groundResult.waiting + groundResult.density +
+      bicycleResult.spawnedEntities + bicycleResult.waiting + bicycleResult.density
+    console.log(
+      `管理画面から MOB を全削除して再出現させました（@${adminUser}、削除 ${removed} 台・再出現 ${spawned} 台。` +
+        `首都高 実体${express.removedEntities}→${express.spawnedEntities}・密度${express.removedDensity}→${express.density} / ` +
+        `一般道 実体${groundResult.removedEntities}→${groundResult.spawnedEntities}・密度${groundResult.removedDensity}→${groundResult.density} / ` +
+        `自転車 ${bicycleResult.removedEntities}→${bicycleResult.spawnedEntities}）`,
+    )
+    adminJson(res, 200, {
+      ...adminState(),
+      mobReset: { express, ground: groundResult, bicycle: bicycleResult, removed, spawned },
+    })
+    return
+  }
   if (path === '/admin/api/kick' && method === 'POST') {
     const body = await readJsonBody(req)
     const id = typeof body.id === 'number' ? body.id : -1

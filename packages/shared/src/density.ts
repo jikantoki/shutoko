@@ -341,6 +341,21 @@ export class DensityField {
     return left
   }
 
+  /** 全セルを空にする（管理画面の MOB 全削除。速度も自由速度へ戻す） */
+  clear(): void {
+    this.count.fill(0)
+    this.speed.set(this.freeSpeed)
+    this.outflow.fill(0)
+    this.delta.fill(0)
+    this.demand.fill(0)
+    this.demandTouched.length = 0
+    this.deltaTouched.length = 0
+    this.active.length = 0
+    this.activeFlag.fill(0)
+    this.total = 0
+    this.recycleBacklog = 0
+  }
+
   /** 台数を全体から比例して減らす（台数を減らしたとき） */
   removeDistributed(amount: number): void {
     if (amount <= 0 || this.total <= 0) return
