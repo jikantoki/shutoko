@@ -23,3 +23,24 @@ export function needsGroundHeightMask(depth: number): boolean {
  * 低い区間（実データで約232km）では青灰色の平面が車を埋めていた。
  */
 export const BACKUP_GROUND_Y = -2.6
+
+/**
+ * 予備平面だけを消すトンネル専用の型のステンシル値。
+ * 地面・土地利用・水面は「値1でない所」を描くため、この値の上にある
+ * トンネルの上の地面は消えない。予備平面は「値0の所」だけ描くため、
+ * 値1（半地下・掘割）でも値2（トンネル内）でも消える。
+ * 型同士が画面上で重なる所では値1が勝つよう、値2の型を先に描くこと
+ * （後から値2で上書きすると、地面側が描かれて車に被る）。
+ */
+export const TUNNEL_BACKUP_MASK_STENCIL = 2
+
+/**
+ * 予備平面がトンネルの箱（路面〜天井）の中を横切るか。
+ * 横切る区間では、平面が路面と天井の間に水平に張られて車が埋まる。
+ * 実データでは路面標高-8.1〜-2.6mの閉じたトンネル約27.1kmが該当した
+ * （C2中央環状線・湾岸線・外環・築地虎ノ門トンネル・臨海トンネル等）。
+ * 山手トンネル最深部（路面標高10.0m）は平面より上なので該当しない。
+ */
+export function needsTunnelBackupMask(roadY: number, ceilHeight: number): boolean {
+  return roadY < BACKUP_GROUND_Y && BACKUP_GROUND_Y < roadY + ceilHeight
+}

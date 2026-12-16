@@ -218,16 +218,19 @@ export class Environment {
 
     if (terrain) {
       // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ。
-      // 平面は地形の最低標高（-2m）より下に置き、掘割・半地下の型（ステンシル）の
-      // 対象にもする。以前は -1.6m で型の対象外だったため、路面がそれより低い
-      // 区間では平面が道路とは別に表示されて車を埋めていた（groundMask.ts）
+      // 平面は地形の最低標高（-2m）より下に置き、型（ステンシル）の対象にもする。
+      // 以前は -1.6m で型の対象外だったため、路面がそれより低い
+      // 区間では平面が道路とは別に表示されて車を埋めていた（groundMask.ts）。
+      // 平面は値0の所だけ描く。値1（半地下・掘割）でも、値2（平面が箱の中を
+      // 横切るトンネル）でも消える。地形・土地利用・水面は「値1でない所」を
+      // 描くため、値2の上にあるトンネルの上の地面は消えない
       scene.add(terrain.root)
       this.groundMat = new THREE.MeshStandardMaterial({
         color: 0x55565c,
         roughness: 1,
         stencilWrite: true,
-        stencilRef: 1,
-        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilRef: 0,
+        stencilFunc: THREE.EqualStencilFunc,
       })
       this.ground = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), this.groundMat)
       this.ground.rotation.x = -Math.PI / 2

@@ -20,7 +20,7 @@ import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import type { Beside } from './Underpass.ts'
-import { needsGroundHeightMask } from './groundMask.ts'
+import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, needsTunnelBackupMask } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
@@ -117,6 +117,8 @@ interface TileParts {
   /** 車線が増減する所の、斜めの外側の線 */
   taper: GeoBuffer
   mask: GeoBuffer
+  /** 予備平面だけを消すトンネル専用の型（ステンシル値2。groundMask.ts） */
+  tunnelMask: GeoBuffer
   pillars: InstanceList
   poles: InstanceList
   heads: InstanceList
@@ -206,6 +208,7 @@ export class RoadBuilder {
   /** 街灯の点灯度合い 0〜1（光だまりと、低画質の路面の明るさ補正に使う） */
   private lampOn = 0
   private maskMat: THREE.MeshBasicMaterial
+  private tunnelMaskMat: THREE.MeshBasicMaterial
   private zebraMat: THREE.MeshStandardMaterial
   /** 本線の実線を隠して、点線を描く帯 */
   private dashMat: THREE.MeshStandardMaterial
@@ -393,6 +396,20 @@ export class RoadBuilder {
       stencilFunc: THREE.AlwaysStencilFunc,
       stencilZPass: THREE.ReplaceStencilOp,
     })
+    // 予備平面（-2.6m）が箱の中を横切るトンネルだけ、平面の高さに型を張って
+    // 平面だけを消す（値2）。地面・土地利用・水面は「値1でない所」を描くため、
+    // トンネルの上の地面に穴はあかない。値1の型と重なる所では値1が勝つよう、
+    // こちらは先に描く（renderOrder -11）。カメラが平面より下にいても
+    // 型が効くよう両面にする（平面と同平面なので、消しすぎにはならない）
+    this.tunnelMaskMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      stencilWrite: true,
+      stencilRef: TUNNEL_BACKUP_MASK_STENCIL,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp,
+    })
     this.tunnelHeadMat = this.headMat.clone()
     this.tunnelPoolMat = this.poolMat.clone()
     this.lightPoolsEnabled = opts.lightPools
@@ -441,6 +458,7 @@ export class RoadBuilder {
         dash: new GeoBuffer(),
         taper: new GeoBuffer(),
         mask: new GeoBuffer(),
+        tunnelMask: new GeoBuffer(),
         pillars: new InstanceList(),
         poles: new InstanceList(),
         heads: new InstanceList(),
@@ -583,6 +601,14 @@ export class RoadBuilder {
       const [tx, tz] = key.split('_').map(Number)
       const group = new THREE.Group()
       group.name = `road_${key}`
+      const tunnelMaskGeo = p.tunnelMask.toGeometry()
+      if (tunnelMaskGeo) {
+        const m = new THREE.Mesh(tunnelMaskGeo, this.tunnelMaskMat)
+        m.name = 'mask'
+        // 値1の型（-10）より先に描き、重なる所では値1で上書きさせる
+        m.renderOrder = -11
+        group.add(m)
+      }
       const maskGeo = p.mask.toGeometry()
       if (maskGeo) {
         const m = new THREE.Mesh(maskGeo, this.maskMat)
@@ -1553,6 +1579,18 @@ export class RoadBuilder {
         })
         const p = row(A), q = row(B)
         for (let j = 0; j < 2; j++) m.quad(p[j], p[j + 1], q[j], q[j + 1])
+      }
+      // ---- 予備平面だけを消す型（平面が箱の中を横切る区間） ----
+      // 閉じたトンネルには地面を消す型（値1）がないため、路面標高が
+      // -8.1〜-2.6mの区間では予備平面（-2.6m）が路面と天井の間に張られ、
+      // 車が埋まっていた（実データで約27.1km）。平面と同じ高さに
+      // トンネル専用の型（値2）を張り、平面だけを消す（groundMask.ts）
+      if (needsTunnelBackupMask(A.y, prof.ceil[k]) || needsTunnelBackupMask(B.y, prof.ceil[k + 1])) {
+        const m = tp.tunnelMask
+        const row = (st: St) => [st.l, st.r].map((lat) =>
+          m.vertex(st.x + st.rx * lat, BACKUP_GROUND_Y, st.z + st.rz * lat, 0, 1, 0, 0, 0))
+        const p = row(A), q = row(B)
+        m.quad(p[0], p[1], q[0], q[1])
       }
     }
   }
