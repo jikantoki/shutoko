@@ -8,6 +8,7 @@ import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import { Water } from './Water.ts'
 import { LandUse } from './LandUse.ts'
+import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 
@@ -216,12 +217,21 @@ export class Environment {
     scene.add(this.light, this.light.target)
 
     if (terrain) {
-      // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ
+      // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ。
+      // 平面は地形の最低標高（-2m）より下に置き、掘割・半地下の型（ステンシル）の
+      // 対象にもする。以前は -1.6m で型の対象外だったため、路面がそれより低い
+      // 区間では平面が道路とは別に表示されて車を埋めていた（groundMask.ts）
       scene.add(terrain.root)
-      this.groundMat = new THREE.MeshStandardMaterial({ color: 0x55565c, roughness: 1 })
+      this.groundMat = new THREE.MeshStandardMaterial({
+        color: 0x55565c,
+        roughness: 1,
+        stencilWrite: true,
+        stencilRef: 1,
+        stencilFunc: THREE.NotEqualStencilFunc,
+      })
       this.ground = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), this.groundMat)
       this.ground.rotation.x = -Math.PI / 2
-      this.ground.position.y = -1.6
+      this.ground.position.y = BACKUP_GROUND_Y
       this.ground.renderOrder = -6
       scene.add(this.ground)
     } else {

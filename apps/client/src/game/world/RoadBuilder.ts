@@ -20,6 +20,7 @@ import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import type { Beside } from './Underpass.ts'
+import { needsGroundHeightMask } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
@@ -1098,11 +1099,17 @@ export class RoadBuilder {
           if (cr < 0) g.tri(c, idx[i], idx[(i + 1) % n])
           else g.tri(c, idx[(i + 1) % n], idx[i])
         }
-        // 交差点の床も地面・土地利用に埋まらないよう、同じ形の型を作る
+        // 交差点の床も地面・土地利用に埋まらないよう、同じ形の型を作る。
+        // 半地下の交差点では床の高さの型だけだと地面・水面が手前に出て車に被るため、
+        // 地面が床より0.3m超高い所は地面の高さに型を張る（groundMask.ts）
         if (cy - this.groundY(cx, cz) < 1.5) {
-          const mc = tp.mask.vertex(cx, cy + 0.02, cz, 0, 1, 0, 0, 0)
+          const maskY = (x: number, y: number, z: number) => {
+            const gy = this.groundY(x, z)
+            return needsGroundHeightMask(gy - y) ? gy + 0.01 : y + 0.02
+          }
+          const mc = tp.mask.vertex(cx, maskY(cx, cy, cz), cz, 0, 1, 0, 0, 0)
           const midx: number[] = []
-          for (let i = 0; i < n; i++) midx.push(tp.mask.vertex(j.ring[i * 3], j.ring[i * 3 + 1] + 0.02, j.ring[i * 3 + 2], 0, 1, 0, 0, 0))
+          for (let i = 0; i < n; i++) midx.push(tp.mask.vertex(j.ring[i * 3], maskY(j.ring[i * 3], j.ring[i * 3 + 1], j.ring[i * 3 + 2]), j.ring[i * 3 + 2], 0, 1, 0, 0, 0))
           for (let i = 0; i < n; i++) {
             if (cr < 0) tp.mask.tri(mc, midx[i], midx[(i + 1) % n])
             else tp.mask.tri(mc, midx[(i + 1) % n], midx[i])
@@ -1538,9 +1545,11 @@ export class RoadBuilder {
         const m = tp.mask
         const row = (st: St) => [st.l, 0, st.r].map((lat) => {
           const x = st.x + st.rx * lat, z = st.z + st.rz * lat
-          // 浅い所は路面の高さで消す（地面の高さに張ると、斜めから見たとき路面の外まで消えてすき間になる）
+          // 浅い所は路面の高さで消す（地面の高さに張ると、斜めから見たとき路面の外まで消えてすき間になる）。
+          // 半地下程度（地面が路面より0.3m超高い所）でも地面の高さで消す。
+          // 路面の高さの型だけでは、地面・水面の面が画面上で型の投影より手前に出て車に被る
           const gy = this.groundY(x, z)
-          return m.vertex(x, gy - st.y > 0.5 ? gy + 0.01 : st.y + 0.02, z, 0, 1, 0, 0, 0)
+          return m.vertex(x, needsGroundHeightMask(gy - st.y) ? gy + 0.01 : st.y + 0.02, z, 0, 1, 0, 0, 0)
         })
         const p = row(A), q = row(B)
         for (let j = 0; j < 2; j++) m.quad(p[j], p[j + 1], q[j], q[j + 1])
@@ -1817,15 +1826,19 @@ export class RoadBuilder {
     const cut = !tunnel && minAbove < -2
     const elevated = maxAbove > 2.5
 
-    // ---- 掘割：地面に穴をあける型 ----
+    // ---- 掘割・半地下：地面に穴をあける型 ----
     // 路面より上にある地面・土地利用・水面を、壁の内側だけ消す。壁の外まで消すと、
-    // すぐ脇に別の道路がある所で黒い穴になる（トンネルの開いた区間は buildTunnelStructure で作る）
-    if (cut || approach) {
+    // すぐ脇に別の道路がある所で黒い穴になる（トンネルの開いた区間は buildTunnelStructure で作る）。
+    // 以前は深い掘割（地面より2m以上低い区間）とアンダーパスの出入口だけだったため、
+    // 半地下程度の区間では路面の高さの型しかなく、地面・水面の面が画面上で
+    // 型の投影より手前に出て、道路とは別に青い地面が表示されて車が埋まっていた。
+    // 地面が路面より0.3m超高い所は、深さによらず地面の高さの型を作る（groundMask.ts）
+    if (!tunnel) {
       const m = tp.mask
       let pL = -1, pR = -1
       let prevOn = false
       for (let i = a; i <= b; i++) {
-        const on = this.groundY(e.xs[i], e.zs[i]) - e.ys[i] > 0.5
+        const on = needsGroundHeightMask(this.groundY(e.xs[i], e.zs[i]) - e.ys[i])
         if (!on && !prevOn) {
           pL = pR = -1
           continue
