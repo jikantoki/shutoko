@@ -354,12 +354,15 @@ export class DynamicResolution {
   /** GPU 実時間の移動平均（ms）。未計測は NaN */
   private emaGpuMs = NaN
   private cooldown = 0
+  /** 直近の変更方向（1=上げた、-1=下げた、0=なし）。反転時は長く待つ */
+  private lastDirection = 0
 
   reset(): void {
     this.scale = 1
     this.emaMs = 16.7
     this.emaGpuMs = NaN
     this.cooldown = 0
+    this.lastDirection = 0
   }
 
   /**
@@ -404,11 +407,21 @@ export class DynamicResolution {
         next = Math.min(max, Math.min(this.scale + 0.15, Math.max(this.scale + 0.025, desired)))
       }
     }
+    // 倍率は0.05刻みに丸める。細かい刻みだと、負荷の境目で何度も
+    // ポストプロセスの描画先を再確保することになり、そのたびに
+    // フレームが引っかかって黒いチラ付きのきっかけになる
+    if (next !== this.scale) next = Math.min(max, Math.max(min, Math.round(Math.round(next / 0.05) * 5) / 100))
     if (next !== this.scale) {
       const raised = next > this.scale
+      const direction = raised ? 1 : -1
+      const reversed = this.lastDirection !== 0 && direction !== this.lastDirection
+      this.lastDirection = direction
       this.scale = next
-      // 上げた直後は新しい負荷で測り直すため長めに待つ（振動と再確保の頻度を下げる）
-      this.cooldown = raised ? 180 : 90
+      // 上げた直後は新しい負荷で測り直すため長めに待つ（振動と再確保の頻度を下げる。
+      // 下げは重さへの追随を優先して短めのまま）。負荷の境目で上下が
+      // 反転した場合は、景色の移り変わりで揺れているだけの可能性が高いので
+      // さらに長く待って、再確保を繰り返さない
+      this.cooldown = reversed ? 600 : raised ? 300 : 90
       return true
     }
     return false

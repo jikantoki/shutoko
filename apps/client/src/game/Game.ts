@@ -536,8 +536,10 @@ export class Game {
   private loadingStageAt = 0
   /** 実際に描画まで終わったフレーム数（初回描画の確認用） */
   private renderedFrames = 0
-  /** 直近に適用した解像度（同じ値での再適用＝キャンバスのクリアを避ける） */
-  private lastResizeKey = ''
+  /** 直近に適用したキャンバスの大きさ・出力倍率（同じ値での再適用＝キャンバスのクリアを避ける） */
+  private lastCanvasKey = ''
+  /** 直近に適用した内部解像度（ポストプロセスの描画先の大きさ） */
+  private lastComposerKey = ''
   /** プレイ中の解像度変更回数（黒いチラ付きの切り分け用にコンソールへ出す） */
   private resizeCount = 0
   private lastLongFrameLogAt = 0
@@ -685,7 +687,8 @@ export class Game {
     })
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
       console.info('[画面] WebGLコンテキストが復帰しました')
-      this.lastResizeKey = ''
+      this.lastCanvasKey = ''
+      this.lastComposerKey = ''
       this.resize(true)
     })
     this.container.appendChild(this.renderer.domElement)
@@ -2780,7 +2783,11 @@ export class Game {
     this.sharpen = null
     // postFx 0（低画質）は効果なし。内部の解像度で描いて、拡大＋輪郭くっきりだけかける
     const light = this.quality.postFx < 1 || !this.quality.bloom
-    const size = this.renderer.getSize(new THREE.Vector2())
+    // 描画先は最初から内部解像度で確保する。表示サイズで作って直後の
+    // resize(true) で当て直すと、確保し直しが1回余分に走る
+    const cssSize = this.renderer.getSize(new THREE.Vector2())
+    const pr = this.effectivePixelRatio()
+    const size = new THREE.Vector2(Math.max(1, Math.round(cssSize.x * pr)), Math.max(1, Math.round(cssSize.y * pr)))
     // 環境遮蔽（GTAO）と被写界深度は、本番の描画の深度をそのまま使う
     // （シーンをもう一度描かずに済む。以前の被写界深度は BokehPass が深度用に
     // シーン全体を描き直していて、最高画質では描画命令と頂点処理がほぼ倍になっていた）
@@ -2800,6 +2807,13 @@ export class Game {
       samples: this.quality.aa === 'msaa' || this.quality.aa === 'msaa-smaa' ? this.quality.msaa : 0,
     })
     this.composer = new EffectComposer(this.renderer, target)
+    // EffectComposer は描画先の大きさを論理サイズ、倍率をキャンバスの倍率として
+    // 取り込むため、内部解像度基準へ直してからパスを足す（addPass の setSize が
+    // 論理サイズ×倍率で呼ばれる）
+    const composerInternals = this.composer as unknown as { _pixelRatio: number; _width: number; _height: number }
+    composerInternals._pixelRatio = pr
+    composerInternals._width = cssSize.x
+    composerInternals._height = cssSize.y
     this.composer.addPass(new RenderPass(this.scene, this.camera))
     if (light) {
       this.composer.addPass(new OutputPass())
@@ -3387,12 +3401,19 @@ export class Game {
   /**
    * 画面に出す解像度の倍率（キャンバスの解像度）。3D は内部の解像度（effectivePixelRatio）で描き、
    * 最後のパスでこの解像度へ拡大する（ブラウザに引き伸ばさせるとぼやけるため）。
-   * 拡大のパスは軽いが、低画質はスマホの高解像度の画面で重くならないよう 1.5 倍まで
+   * 拡大のパスは軽いが、低画質はスマホの高解像度の画面で重くならないよう 1.25 倍まで。
+   *
+   * 動的解像度（dynRes.scale）には連動させない。内部解像度が動くたびに
+   * キャンバスの描画バッファまで作り直すと、クリア済みのバッファが
+   * 一瞬表示されて黒くチラ付く（GPU が忙しいと半分だけ黒いまま合成される）。
+   * 最高画質のスーパーサンプリング分は上限（dynamicMaxScale）で先に確保しておく
    */
   private outputPixelRatio(): number {
     const dpr = globalThis.devicePixelRatio || 1
     const cap = this.quality.lite ? 1.25 : this.quality.postFx < 1 || !this.quality.bloom ? 1.5 : 2
-    return Math.max(this.effectivePixelRatio(), Math.min(dpr, cap))
+    const base = this.quality.pixelRatio * settings.renderScale
+    const maxInternal = base * this.dynamicMaxScale()
+    return Math.max(Math.min(dpr, cap), Math.min(maxInternal, Math.max(cap, base)))
   }
 
   private resize(force = false): void {
@@ -3400,34 +3421,46 @@ export class Game {
     const h = this.container.clientHeight || 1
     const pr = this.effectivePixelRatio()
     const out = this.outputPixelRatio()
-    // 同じ大きさ・倍率での setSize は、three.js がキャンバスの描画バッファを
-    // 作り直してクリアしてしまう（黒いチラ付きの原因）。値が変わったときだけ適用する。
+    // キャンバスと内部解像度（ポストプロセスの描画先）の変更を分けて扱う。
+    // three.js の renderer.setSize は、大きさ・倍率が同じでも canvas.width へ
+    // 代入するため描画バッファがクリアされる。動的解像度だけが変わったときに
+    // ここを通ると、60fps を下回って解像度を下げ始めた瞬間に黒くチラ付く
+    // （GPU が忙しいと、クリア済みのバッファが半分だけ黒いまま合成される）。
     // ResizeObserver は大きさが変わらなくても発火することがあるため、ここで止める
-    const key = `${w}x${h}@${pr.toFixed(3)}/${out.toFixed(3)}`
-    if (!force && key === this.lastResizeKey) return
-    const changed = key !== this.lastResizeKey
-    this.lastResizeKey = key
-    if (changed && this.renderedFrames > 10) {
+    const canvasKey = `${w}x${h}@${out.toFixed(3)}`
+    const composerKey = `${w}x${h}@${pr.toFixed(3)}`
+    // force は描画先（composer）を作り直した直後の当て直し用。キャンバスは
+    // 大きさ・出力倍率が実際に変わったときだけ触る（force でも触らない）
+    const canvasChanged = canvasKey !== this.lastCanvasKey
+    const composerChanged = force || composerKey !== this.lastComposerKey
+    if (!canvasChanged && !composerChanged) return
+    this.lastCanvasKey = canvasKey
+    this.lastComposerKey = composerKey
+    if ((canvasChanged || composerChanged) && this.renderedFrames > 10) {
       this.resizeCount++
       console.info(
-        `[画面] 解像度変更 ${this.resizeCount}回目: ${w}x${h} 内部倍率${pr.toFixed(2)} 出力倍率${out.toFixed(2)}（動的解像度${this.dynRes.scale.toFixed(2)}）`,
+        `[画面] 解像度変更 ${this.resizeCount}回目: ${w}x${h} 内部倍率${pr.toFixed(2)} 出力倍率${out.toFixed(2)}（動的解像度${this.dynRes.scale.toFixed(2)}、キャンバス${canvasChanged ? '変更' : 'そのまま'}）`,
       )
     }
     hud.pixelRatio = pr
-    this.renderer.setPixelRatio(out)
-    this.renderer.setSize(w, h, false)
-    this.renderer.domElement.style.width = '100%'
-    this.renderer.domElement.style.height = '100%'
-    this.camera.aspect = w / h
-    this.camera.updateProjectionMatrix()
-    if (this.composer) {
-      this.composer.setPixelRatio(pr)
+    if (canvasChanged) {
+      this.renderer.setPixelRatio(out)
+      this.renderer.setSize(w, h, false)
+      this.renderer.domElement.style.width = '100%'
+      this.renderer.domElement.style.height = '100%'
+      this.camera.aspect = w / h
+      this.camera.updateProjectionMatrix()
+    }
+    if (composerChanged && this.composer) {
+      // setPixelRatio は内部で setSize を呼ぶため、そのまま続けて setSize すると
+      // 描画先の再確保が2回走る。倍率だけ先に差し替えて1回で済ませる
+      ;(this.composer as unknown as { _pixelRatio: number })._pixelRatio = pr
       this.composer.setSize(w, h)
     }
-    if (this.fxaa) {
+    if (composerChanged && this.fxaa) {
       this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr))
     }
-    if (this.sharpen) {
+    if (composerChanged && this.sharpen) {
       this.sharpen.uniforms.texel.value.set(1 / Math.round(w * pr), 1 / Math.round(h * pr))
       // 拡大の倍率が大きいほど強めに戻すが、強すぎるとAAで消したジャギーが戻るので上限を抑える
       const up = Math.max(0, 1 - pr / out)
