@@ -15,7 +15,7 @@ type InMsg =
 let sim: TrafficSim | null = null
 /** 一般道の MOB（首都高の台数の 0.8 倍） */
 let ground: TrafficSim | null = null
-/** 自転車 MOB（首都高の台数の 5/3 倍。既定1500台なら2500台。サーバー既定7500台の1/3に当たる） */
+/** 自転車 MOB（首都高の台数の 5/3 倍。既定1500台なら2500台。サーバー既定5000台の半分に当たる。オフライン既定はサーバー既定の変更に連動させていない） */
 let bicycle: TrafficSim | null = null
 let net: RoadNetwork | null = null
 let px = 0

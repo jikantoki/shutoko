@@ -21,9 +21,9 @@
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
  *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
- *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 4500、上限 150000。実体は8000台までで遠方は密度）
- *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 9500、上限 850000。実体は16000台までで遠方は密度）
- *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 7500、上限 20000。一般道の左端を時速15〜30kmで走る）
+ *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 15000、上限 150000。実体は8000台までで遠方は密度）
+ *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 85000、上限 850000。実体は16000台までで遠方は密度）
+ *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 5000、上限 20000。一般道の左端を時速15〜30kmで走る）
  *                  上限を超えた分は上限に丸め、数値として読めない場合は既定値で起動する
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
@@ -71,6 +71,7 @@ import {
   sanitizeName,
   sanitizeChatText,
   MOB_COUNT_MAX,
+  MOB_COUNT_DEFAULT,
   MOB_ENTITY_CAP,
   sanitizeMobCount,
   PROTOCOL_VERSION,
@@ -168,9 +169,9 @@ const envMobCount = (name: string, fallback: number, max: number): number => {
   if (n !== Number(raw)) console.warn(`${name}=${raw} は範囲（0〜${max}台）に丸めて ${n} 台で起動します`)
   return n
 }
-const TRAFFIC_COUNT = envMobCount('TRAFFIC_COUNT', 4500, MOB_COUNT_MAX.express)
-const GROUND_TRAFFIC = envMobCount('GROUND_TRAFFIC', 9500, MOB_COUNT_MAX.ground)
-const BICYCLE_TRAFFIC = envMobCount('BICYCLE_TRAFFIC', 7500, MOB_COUNT_MAX.bicycle)
+const TRAFFIC_COUNT = envMobCount('TRAFFIC_COUNT', MOB_COUNT_DEFAULT.express, MOB_COUNT_MAX.express)
+const GROUND_TRAFFIC = envMobCount('GROUND_TRAFFIC', MOB_COUNT_DEFAULT.ground, MOB_COUNT_MAX.ground)
+const BICYCLE_TRAFFIC = envMobCount('BICYCLE_TRAFFIC', MOB_COUNT_DEFAULT.bicycle, MOB_COUNT_MAX.bicycle)
 const TICK = 0.1
 const RADIUS = 1500
 /** MOB スナップショットの基本配信間隔は distribution.ts の mobIntervalTicks で決める（通常5Hz） */

@@ -16,7 +16,7 @@ import {
   type AdminAccountUser,
 } from '../game/account.ts'
 import { useAdminSession } from '../game/adminSession.ts'
-import { MOB_COUNT_MAX, MOB_CAR_COUNT_MAX, MOB_TOTAL_COUNT_MAX, MOB_ENTITY_CAP } from '@shutoko/shared'
+import { MOB_COUNT_MAX, MOB_COUNT_DEFAULT, MOB_CAR_COUNT_MAX, MOB_TOTAL_COUNT_MAX, MOB_ENTITY_CAP } from '@shutoko/shared'
 import AdminLogin from '../components/AdminLogin.vue'
 import PlayerName from '../components/PlayerName.vue'
 
@@ -90,9 +90,9 @@ interface AdminForm {
   farMobSaver: boolean
 }
 const form = ref<AdminForm>({
-  expressCount: 4500,
-  groundCount: 9500,
-  bicycleCount: 7500,
+  expressCount: MOB_COUNT_DEFAULT.express,
+  groundCount: MOB_COUNT_DEFAULT.ground,
+  bicycleCount: MOB_COUNT_DEFAULT.bicycle,
   hour: 17,
   dayMinutes: 20,
   weatherFixed: 'auto',
@@ -121,7 +121,7 @@ function applyState(
   const nextForm: AdminForm = {
     expressCount: data.settings.expressCount,
     groundCount: data.settings.groundCount,
-    bicycleCount: data.settings.bicycleCount ?? 7500,
+    bicycleCount: data.settings.bicycleCount ?? MOB_COUNT_DEFAULT.bicycle,
     hour: Math.round(data.settings.hour * 10) / 10,
     dayMinutes: Math.round(data.settings.dayMinutes),
     weatherFixed: data.settings.weatherFixed ?? 'auto',
@@ -428,6 +428,9 @@ onBeforeUnmount(() => {
             1台ずつ動かす実体は首都高 {{ MOB_ENTITY_CAP.express.toLocaleString() }} 台・一般道
             {{ MOB_ENTITY_CAP.ground.toLocaleString() }} 台までで、プレイヤー近傍だけを実体にし、遠方は密度で持ちます。
             上限まで上げると全線が重い渋滞になるため、現実の密度感は一般道22万〜44万台＋首都高1.4万〜3.5万台が目安です。
+            既定は首都高 {{ MOB_COUNT_DEFAULT.express.toLocaleString() }} 台・一般道
+            {{ MOB_COUNT_DEFAULT.ground.toLocaleString() }} 台・自転車 {{ MOB_COUNT_DEFAULT.bicycle.toLocaleString() }} 台で、
+            ここで変えた値は永続化されず、サーバー再起動で既定（環境変数があればその値）に戻ります。
           </p>
           <label>
             <span class="field-label">ゲーム内の時刻（0〜24）</span>

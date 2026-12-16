@@ -72,7 +72,7 @@ const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)}KB`
 const mbpsTotal = (bytesPerSecPerClient: number) => ((bytesPerSecPerClient * N * 8) / 1e6).toFixed(0)
 
 for (const counts of [
-  { label: '既定台数（首都高4,500・一般道9,500・自転車7,500）', counts: [4500, 9500, 7500] },
+  { label: '既定台数（首都高15,000・一般道85,000・自転車5,000）', counts: [15000, 85000, 5000] },
   { label: '現実的密度（首都高25,000・一般道300,000・自転車7,500）', counts: [25000, 300000, 7500] },
 ]) {
   console.log(`\n#### MOB ${counts.label}`)

@@ -275,10 +275,18 @@ export function sanitizeName(name: unknown): string {
  * 現実の密度感（幹線20〜40台/km/車線、首都高10〜25台/km/車線）は
  * 一般道22万〜44万台＋首都高1.4万〜3.5万台が目安。
  * 自転車は密度化せず実体のままなので上限2万台のまま。
- * 既定値（首都高4,500・一般道9,500・自転車7,500）は変えていない。
  * 管理画面・サーバー検証・環境変数の初期値はすべてこの定数を使う。
  */
 export const MOB_COUNT_MAX = { express: 150_000, ground: 850_000, bicycle: 20_000 } as const
+/**
+ * MOB 台数の既定値（見た目台数。2026-12-16に都区内全域の面積に合わせて
+ * 首都高4,500・一般道9,500・自転車7,500から変更。全体105,000台）。
+ * 首都高・一般道は実体上限（8,000・16,000台）を超えるため、既定でも
+ * 遠方は密度モデルで持ち、プレイヤー近傍だけが実体になる。
+ * 環境変数（TRAFFIC_COUNT・GROUND_TRAFFIC・BICYCLE_TRAFFIC）が設定されていればそちらが優先され、
+ * 管理画面で変えた値は永続化されないため再起動でこの既定（または環境変数）に戻る。
+ */
+export const MOB_COUNT_DEFAULT = { express: 15_000, ground: 85_000, bicycle: 5_000 } as const
 /** 車（首都高＋一般道）の合計上限（見た目台数） */
 export const MOB_CAR_COUNT_MAX = MOB_COUNT_MAX.express + MOB_COUNT_MAX.ground
 /** 自転車込みの全体上限（見た目台数） */
