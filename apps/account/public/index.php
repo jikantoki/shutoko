@@ -42,6 +42,11 @@ declare(strict_types=1);
  *                         チャット履歴の取得（ゲームサーバー専用。/analysis が
  *                         管理画面の認証を通して中継する。公開APIは無い）
  *   GET  /users/{userId}  公開プロフィール（ログイン不要。無効・不存在は 404）
+ *   POST /internal/admin/users {includeDisabled?}
+ *                         有効アカウント一覧（ゲームサーバー専用。/admin が
+ *                         ADMIN_USERS の管理セッション認証を通して中継する）
+ *   POST /internal/admin/users/status {actorUserId, userId, disabled}
+ *                         無効化・有効化（ゲームサーバー専用。同上）
  *   GET  /admin/users     有効アカウント一覧（role=admin のみ。?includeDisabled=1 で無効も）
  *   POST /admin/users/{userId}/status  {disabled} 無効化・有効化（role=admin のみ）
  *
@@ -275,6 +280,30 @@ try {
         return;
     }
 
+    // 有効アカウント一覧・無効化（ゲームサーバー専用。管理画面 /admin は
+    // ADMIN_USERS のアカウントだけが入れるため、その認証を通った中継だけを受ける。
+    // role=admin でなくても ADMIN_USERS に載っていれば一覧を見られるようにするための経路で、
+    // 内部キーが無い・合わない場合は一切返さない）
+    if ($method === 'POST' && ($path === '/internal/admin/users' || $path === '/internal/admin/users/status')) {
+        $expected = Database::config('ACCOUNT_INTERNAL_KEY', 'Account_Internal_Key');
+        $given = $_SERVER['HTTP_X_INTERNAL_KEY'] ?? '';
+        if ($expected === '' || !hash_equals($expected, $given)) {
+            throw new ApiException(403, '内部APIのキーが無効です');
+        }
+        $body = jsonBody();
+        if ($path === '/internal/admin/users') {
+            respond(200, ['ok' => true, 'users' => $service->adminListUsers(!empty($body['includeDisabled']))]);
+        } else {
+            $service->internalSetUserDisabled(
+                (string) ($body['actorUserId'] ?? ''),
+                (string) ($body['userId'] ?? ''),
+                !empty($body['disabled']),
+            );
+            respond(200, ['ok' => true]);
+        }
+        return;
+    }
+
     // 公開プロフィール（/user/{userId} ページ用。ログイン不要）
     if ($method === 'GET' && preg_match('#^/users/([A-Za-z0-9_.-]{3,64})$#', $path, $m)) {
         $profile = $service->publicProfile(urldecode($m[1]));
@@ -384,7 +413,7 @@ try {
         return;
     }
 
-    // 管理者向け（role=admin のアカウントだけ。ゲームサーバーの仮パスワードとは別）
+    // 管理者向け（role=admin のアカウントだけ。ADMIN_USERS 経由は上の内部API中継を使う）
     if ($method === 'GET' && $path === '/admin/users') {
         if (empty($user['isAdmin'])) {
             throw new ApiException(403, '管理者アカウントでログインしてください');

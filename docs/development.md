@@ -508,8 +508,10 @@ API（`apps/account/public/index.php`）:
 | `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。`chat_messages` へ保管し、30日で消す） |
 | `POST /internal/chat/list` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の取得。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
 | `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
-| `GET /admin/users` | 有効アカウント一覧（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
-| `POST /admin/users/{userId}/status` | アカウントの無効化・有効化（`role=admin` のみ。自分自身と管理者は無効化不可） |
+| `POST /internal/admin/users` | 有効アカウント一覧（ゲームサーバー専用。`X-Internal-Key` 必須。`/admin` が `ADMIN_USERS` の管理セッション認証を通して中継する。公開APIは無い） |
+| `POST /internal/admin/users/status` | アカウントの無効化・有効化（ゲームサーバー専用。同上。自分自身・管理者・`ADMIN_USERS` のアカウントは無効化不可） |
+| `GET /admin/users` | 有効アカウント一覧の従来経路（`role=admin` のみ。`?includeDisabled=1` で無効も含む） |
+| `POST /admin/users/{userId}/status` | アカウントの無効化・有効化の従来経路（`role=admin` のみ。自分自身と管理者は無効化不可） |
 
 クライアント側（`/account` ページ、`apps/client/src/game/account.ts`）:
 
@@ -572,12 +574,15 @@ API（`apps/account/public/index.php`）:
 - 管理画面に入れるのは、ゲームサーバーの環境変数 `ADMIN_USERS` に書いたユーザーIDのアカウントです。
   DB の `role` とは別の設定です
 - **有効アカウント一覧**は管理画面（`/admin`）の下部にあります。アカウントデータは
-  MySQL 側にあるため、一覧取得はアカウントAPIの `GET /admin/users` で行い、
-  **`role=admin` のオンラインアカウントでログインしている場合だけ**表示されます
-  （`ADMIN_USERS` に載っているだけでは見られません）。表示は表示ID・プレイヤー名・role・登録日・
+  MySQL 側にあるため、ゲームサーバーが管理セッション（`ADMIN_USERS` のアカウントにだけ
+  発行）の認証を通してアカウントAPIの内部APIへ中継し、**`ADMIN_USERS` に載っていれば
+  `role=admin` でなくても表示されます**（2026-12-16。それ以前は `role=admin` の場合だけでした。
+  中継には `ACCOUNT_INTERNAL_KEY` が必要で、未設定の場合は理由を表示し、`role=admin` の
+  アカウントだけ従来の `GET /admin/users` 直接取得へ落ちます）。表示は表示ID・プレイヤー名・role・登録日・
   最終ログイン・コイン残高・配達完了数・違反/事故件数・状態で、表示IDから
   公開プロフィールへリンクします。既定は有効アカウントのみで、チェックで無効も表示できます
-- **無効化・有効化**も一覧からできます（自分自身と管理者アカウントは無効化不可）。
+- **無効化・有効化**も一覧からできます（自分自身・管理者アカウント・`ADMIN_USERS` の
+  アカウントは無効化不可）。
   無効化するとログインできなくなり、既存トークンも失効し、有効アカウント一覧と
   公開プロフィールからも外れます（`user_list.status = 'disabled'`）
 - **公開プロフィール `/user/{userId}`** は表示IDで引く誰でも見られるページです。

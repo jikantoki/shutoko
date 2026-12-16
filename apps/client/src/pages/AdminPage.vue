@@ -66,7 +66,7 @@ const eventInfo = ref<AdminEvent | null>(null)
 const nextEventInSec = ref<number | null>(null)
 /** プレイヤーごとのコイン増減額の入力（id → 金額） */
 const coinAmounts = ref<Record<number, number>>({})
-/** オンラインアカウント一覧（アカウントAPI側。role=admin のアカウントでログイン中のみ取得できる） */
+/** オンラインアカウント一覧（ADMIN_USERS の管理セッション経由で取得。role=admin は従来経路も予備） */
 const accounts = ref<AdminAccountUser[]>([])
 const accountsLoaded = ref(false)
 const accountsError = ref('')
@@ -145,8 +145,9 @@ function applyState(
 async function login() {
   const data = await enter()
   if (data) applyState(data as never)
-  // 管理者権限（role=admin）のアカウントなら、アカウント一覧も読んでおく
-  if (data && account.user?.isAdmin) void loadAccounts()
+  // 管理画面に入れている時点で ADMIN_USERS のアカウントなので、アカウント一覧も読んでおく
+  // （role=admin でなくても見られる。2026-12-16）
+  if (data) void loadAccounts()
 }
 
 async function logout() {
@@ -273,15 +274,24 @@ const fmtDate = (sec: number | null) =>
   sec === null ? '—' : new Date(sec * 1000).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
 
 /**
- * 有効アカウント一覧はアカウントAPI（PHP + MySQL）側にあるため、
- * ADMIN_USERS とは別に、アカウント自体が role=admin のとき
- * だけ取得できる。
+ * 有効アカウント一覧はアカウントAPI（PHP + MySQL）側にある。
+ * 取得はゲームサーバーの /admin/api/accounts 経由で、管理セッション
+ * （ADMIN_USERS のアカウントにだけ発行）を通れば role=admin でなくても見られる。
+ * ACCOUNT_INTERNAL_KEY 未設定等で中継が使えない場合だけ、role=admin の
+ * アカウントに限り従来のアカウントAPI直接取得へ落とす（既存経路を壊さない）。
  */
 async function loadAccounts(silent = false) {
   // 自動更新（silent）では、失敗表示を一瞬消してちらつかせない
   if (!silent) accountsError.value = ''
   try {
-    accounts.value = await fetchAdminAccounts(includeDisabled.value)
+    const data = await api(`/admin/api/accounts${includeDisabled.value ? '?includeDisabled=1' : ''}`)
+    if (data.ok) {
+      accounts.value = (Array.isArray(data.users) ? data.users : []) as AdminAccountUser[]
+    } else if (account.user?.isAdmin) {
+      accounts.value = await fetchAdminAccounts(includeDisabled.value)
+    } else {
+      throw new Error(String(data.error ?? 'アカウント一覧を取得できませんでした'))
+    }
     accountsLoaded.value = true
     accountsError.value = ''
   } catch (e) {
@@ -302,7 +312,14 @@ async function toggleDisabled(u: AdminAccountUser) {
   notice.value = ''
   accountsError.value = ''
   try {
-    await setAccountDisabled(u.userId, !u.disabled)
+    const data = await api('/admin/api/accounts/status', { userId: u.userId, disabled: !u.disabled })
+    if (!data.ok) {
+      // 中継が使えない環境（ACCOUNT_INTERNAL_KEY 未設定等）では、role=admin のみ従来経路へ落とす。
+      // 対象が管理者・自分自身等の理由で断られた場合は、従来経路でも同じく断られるため理由をそのまま出す
+      const reason = String(data.error ?? `${action}できませんでした`)
+      if (!account.user?.isAdmin || !reason.includes('ACCOUNT_INTERNAL_KEY')) throw new Error(reason)
+      await setAccountDisabled(u.userId, !u.disabled)
+    }
     notice.value = `${u.userId} を${action}しました`
     await loadAccounts()
   } catch (e) {
@@ -321,7 +338,7 @@ onMounted(async () => {
     if (!authed.value || busy.value || document.hidden) return
     autoTicks += 1
     void refresh(true)
-    if (autoTicks % 6 === 0 && account.user?.isAdmin && (accountsLoaded.value || accountsError.value)) {
+    if (autoTicks % 6 === 0 && (accountsLoaded.value || accountsError.value)) {
       void loadAccounts(true)
     }
   }, 5000)
@@ -461,10 +478,7 @@ onBeforeUnmount(() => {
 
         <section class="card">
           <h2>オンラインアカウント（有効アカウント一覧）</h2>
-          <p v-if="!account.user?.isAdmin" class="hint">
-            ログイン中のアカウント（{{ account.user?.userId }}）は管理者権限（role=admin）がないため、一覧は見られません。
-          </p>
-          <template v-else>
+          <template>
             <div class="bar">
               <label class="check">
                 <input v-model="includeDisabled" type="checkbox" @change="loadAccounts()" />
@@ -511,8 +525,10 @@ onBeforeUnmount(() => {
               </table>
             </div>
             <p class="hint">
+              管理画面に入れるアカウント（ADMIN_USERS）なら、role=admin でなくてもこの一覧を見られます。
               既定では有効アカウントのみ表示します。無効化するとログインできなくなり、既存のログインも失効し、
-              公開プロフィール（/user/表示ID）も見えなくなります。管理者アカウントは無効化できません。
+              公開プロフィール（/user/表示ID）も見えなくなります。管理者アカウントと
+              管理画面に入れるアカウントは無効化できません。
             </p>
           </template>
         </section>

@@ -675,6 +675,20 @@ final class AccountService
         }
     }
 
+    /**
+     * ゲームサーバー経由（ADMIN_USERS の管理セッション認証済み）の無効化・有効化。
+     * 呼び出し側で内部キーと管理セッションを確認済みであることが前提で、
+     * ここでは操作者アカウントの実在と、自分自身・管理者の無効化禁止だけを見る。
+     */
+    public function internalSetUserDisabled(string $actorUserId, string $userId, bool $disabled): void
+    {
+        $actor = $this->userRowByUserId($actorUserId);
+        if ($actor === null) {
+            throw new ApiException(404, '操作者のアカウントが見つかりません');
+        }
+        $this->setUserDisabled((string) $actor['secretId'], $userId, $disabled);
+    }
+
     /** @return array<string,mixed>|null 表示IDで引いた行（内部用。secretId は外へ出さない） */
     private function userRowByUserId(string $userId): ?array
     {

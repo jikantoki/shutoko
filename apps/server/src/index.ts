@@ -108,6 +108,24 @@ const accessLog = new AccessLogger(ACCOUNT_API_URL, ACCOUNT_INTERNAL_KEY)
 /** チャット履歴（/analysis で見る）の記録。30日間DBへ保管する */
 const chatLog = new ChatLogger(ACCOUNT_API_URL, ACCOUNT_INTERNAL_KEY)
 
+/** アカウントAPIを叩き、失敗理由も返す（管理画面のアカウント一覧中継用） */
+async function accountApiDetailed(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ status: number; data: Record<string, unknown> | null }> {
+  try {
+    const res = await fetch(`${ACCOUNT_API_URL.replace(/\/$/, '')}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    })
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    return { status: res.status, data }
+  } catch {
+    return { status: 0, data: null }
+  }
+}
+
 /** アカウントAPIを叩く（トークン検証・内部付与用） */
 async function accountApi(path: string, init: RequestInit = {}): Promise<Record<string, unknown> | null> {
   try {
@@ -853,6 +871,85 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
     chatLog.record({ userId: adminUser, userName: '管理者（admin）', text, ip: clientIp(req), sentAt: now })
     console.log(`管理者チャットを送信しました（@${adminUser}、${recipients}人へ）`)
     adminJson(res, 200, { ok: true, recipients, recording: chatLog.status() })
+    return
+  }
+  if (path === '/admin/api/accounts' && method === 'GET') {
+    // 有効アカウント一覧。ここへ来る時点で管理セッション認証済み
+    // （セッションは ADMIN_USERS のアカウントにだけ発行）なので、
+    // role=admin でなくても ADMIN_USERS に載っていれば見られる。
+    // 一覧自体はアカウントAPI（MySQL）側にあるため、内部キーで中継する
+    if (!ACCOUNT_INTERNAL_KEY) {
+      adminJson(res, 502, {
+        ok: false,
+        error: 'アカウント一覧を取得できませんでした（ACCOUNT_INTERNAL_KEY が未設定です。role=admin のアカウントでは従来経路で取得できます）',
+      })
+      return
+    }
+    const includeDisabled = new URL(req.url ?? '/', 'http://localhost').searchParams.get('includeDisabled') === '1'
+    const { status, data } = await accountApiDetailed('/internal/admin/users', {
+      method: 'POST',
+      headers: { 'X-Internal-Key': ACCOUNT_INTERNAL_KEY },
+      body: JSON.stringify({ includeDisabled }),
+    })
+    if (status !== 200 || data?.ok !== true) {
+      adminJson(res, 502, {
+        ok: false,
+        error:
+          typeof data?.error === 'string'
+            ? `アカウント一覧を取得できませんでした（${data.error}）`
+            : 'アカウント一覧を取得できませんでした（アカウント側（MySQL + PHP）が起動・更新されているか確認してください）',
+      })
+      return
+    }
+    adminJson(res, 200, { ok: true, users: Array.isArray(data.users) ? data.users : [] })
+    return
+  }
+  if (path === '/admin/api/accounts/status' && method === 'POST') {
+    // アカウントの無効化・有効化（ADMIN_USERS の管理セッション認証済みのみ）。
+    // 自分自身と、ADMIN_USERS に載っているアカウントの無効化はここで止める
+    // （role=admin の無効化禁止はアカウントAPI側でも見る）
+    const adminUser = adminUserOf(req) as string
+    const body = await readJsonBody(req)
+    const userId = typeof body.userId === 'string' ? body.userId.trim() : ''
+    const disabled = body.disabled === true
+    if (!userId) {
+      adminJson(res, 400, { ok: false, error: '対象のアカウントが指定されていません' })
+      return
+    }
+    if (disabled && ADMIN_USERS.has(userId.toLowerCase())) {
+      adminJson(res, 400, {
+        ok: false,
+        error:
+          userId.toLowerCase() === adminUser.toLowerCase()
+            ? '自分自身のアカウントは無効化できません'
+            : '管理画面に入れるアカウント（ADMIN_USERS）は無効化できません',
+      })
+      return
+    }
+    if (!ACCOUNT_INTERNAL_KEY) {
+      adminJson(res, 502, {
+        ok: false,
+        error: 'アカウントを変更できませんでした（ACCOUNT_INTERNAL_KEY が未設定です。role=admin のアカウントでは従来経路で変更できます）',
+      })
+      return
+    }
+    const { status, data } = await accountApiDetailed('/internal/admin/users/status', {
+      method: 'POST',
+      headers: { 'X-Internal-Key': ACCOUNT_INTERNAL_KEY },
+      body: JSON.stringify({ actorUserId: adminUser, userId, disabled }),
+    })
+    if (status !== 200 || data?.ok !== true) {
+      adminJson(res, status >= 400 && status < 500 ? status : 502, {
+        ok: false,
+        error:
+          typeof data?.error === 'string'
+            ? data.error
+            : 'アカウントを変更できませんでした（アカウント側（MySQL + PHP）が起動・更新されているか確認してください）',
+      })
+      return
+    }
+    console.log(`管理画面からアカウント @${userId} を${disabled ? '無効化' : '有効化'}しました（@${adminUser}）`)
+    adminJson(res, 200, { ok: true })
     return
   }
   if (path === '/admin/api/state' && method === 'GET') {

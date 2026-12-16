@@ -694,13 +694,13 @@ export interface AdminAccountUser {
   carModel: string | null
 }
 
-/** 有効アカウント一覧（role=admin のアカウントでログイン中のみ。includeDisabled で無効も） */
+/** 有効アカウント一覧の従来経路（role=admin のみ。通常は管理画面が ADMIN_USERS 認証の中継を使う） */
 export async function fetchAdminAccounts(includeDisabled: boolean): Promise<AdminAccountUser[]> {
   const data = await api(`/admin/users${includeDisabled ? '?includeDisabled=1' : ''}`)
   return (data.users ?? []) as AdminAccountUser[]
 }
 
-/** アカウントの無効化・有効化（role=admin のみ） */
+/** アカウントの無効化・有効化の従来経路（role=admin のみ。通常は管理画面の中継を使う） */
 export async function setAccountDisabled(userId: string, disabled: boolean): Promise<void> {
   await api(`/admin/users/${encodeURIComponent(userId)}/status`, {
     method: 'POST',
