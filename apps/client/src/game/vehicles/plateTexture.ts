@@ -100,6 +100,9 @@ export function setPlateNight(night: number): void {
  * 「緑が赤・青よりかなり強い」ピクセルだけをマスクで拾える。夜は明るく（少しにじむ程度）、昼はほとんど光らない
  */
 export function addIlluminatedGlow(mat: THREE.MeshBasicMaterial, litExpr = '1.0'): void {
+  // three.js 既定のキャッシュキーは onBeforeCompile の文字列で、圧縮後の形や
+  // 閉じ込めた litExpr の違いに頼ることになる。プレート専用のキーで明示する
+  mat.customProgramCacheKey = () => `plate-glow:${litExpr}`
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.plateGlow = plateGlow
     shader.fragmentShader = 'uniform float plateGlow;\n' + shader.fragmentShader.replace(
@@ -123,5 +126,6 @@ export function createPlateMesh(tex: THREE.Texture, illuminated = false): THREE.
   const b = 0.9
   const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(b, b, b) })
   if (illuminated) addIlluminatedGlow(mat)
+  else mat.customProgramCacheKey = () => 'plate-plain'
   return new THREE.Mesh(geo, mat)
 }

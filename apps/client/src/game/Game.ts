@@ -3310,7 +3310,7 @@ export class Game {
     this.showNotice(message)
   }
 
-  /** 高画質のときだけ: ガラスの透過・MOB のナンバー。中・高: ボディに景色が映る */
+  /** 高画質のときだけガラスを透過にする。中・高: ボディに景色が映る。MOB のナンバーは画質によらず出す */
   private applyCarDetail(): void {
     const on = this.quality.carDetail
     this.traffic.setHighDetail(on)

@@ -68,7 +68,7 @@ export interface QualityPreset {
   shadowMapSize: number
   /** 影マップを更新する間隔（フレーム）。大きいほど軽いが影の動きが粗くなる */
   shadowUpdateInterval: number
-  /** 車の細部（ガラスの透過・MOB のナンバー） */
+  /** 車の細部（ガラスの透過。MOB のナンバーは画質によらず近くの車に出す） */
   carDetail: boolean
   /** ホイールの描画とタイヤの回転（低では省略して真っ黒なタイヤだけ） */
   wheels: boolean

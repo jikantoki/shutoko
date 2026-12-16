@@ -210,7 +210,6 @@ export class TrafficRenderer {
   private rearGlassMat: THREE.MeshStandardMaterial
   private plates: THREE.InstancedMesh
   private plateIndex: THREE.InstancedBufferAttribute
-  private highDetail = false
   private snap: TrafficSnapshot | null = null
   /** 届いた交通データ（古い順。最大 SNAP_BUFFER 個） */
   private snaps: BufferedSnap[] = []
@@ -465,12 +464,15 @@ export class TrafficRenderer {
     }
   }
 
-  /** 高画質（ガラスの透過・ナンバー）にするか */
+  /**
+   * 高画質のときだけガラスを透過にする。
+   * MOB のナンバーはここに連動させない（アトラスのテクスチャは画質によらず
+   * 生成済みで、描画も最大600枚の InstancedMesh 1回だけなので、低・中画質や
+   * カスタム設定で車の細部を切っても近くの車には常に出す）
+   */
   setHighDetail(on: boolean): void {
-    this.highDetail = on
     setGlassTransparent(this.glassMat, on)
     setGlassTransparent(this.rearGlassMat, on)
-    this.plates.visible = on && this.plates.count > 0
   }
 
   /** 低画質ではホイールの描画とタイヤの回転を省略する */
@@ -863,8 +865,8 @@ export class TrafficRenderer {
       }
       used++
 
-      // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない）
-      if (!bicycle && this.highDetail && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
+      // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない。画質によらず出す）
+      if (!bicycle && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
         for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
           this.pm.multiplyMatrices(this.bm, local)
@@ -963,7 +965,7 @@ export class TrafficRenderer {
       }
     }
     this.plates.count = plates
-    this.plates.visible = this.highDetail && plates > 0
+    this.plates.visible = plates > 0
     if (plates > 0) {
       this.plates.instanceMatrix.clearUpdateRanges()
       this.plates.instanceMatrix.addUpdateRange(0, plates * 16)

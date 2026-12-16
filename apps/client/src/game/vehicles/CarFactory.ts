@@ -3960,10 +3960,12 @@ function createCar(name: ModelName): CarGeometry {
     fog: fogGeo,
     indicatorsL,
     indicatorsR,
-    plateRear: { x: (sport || matsu ? -L / 2 - 0.01 : luxury || oneBox ? -L / 2 - 0.04 : compact ? -L / 2 - 0.08 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY, z: compactCar ? 0.22 : undefined },
+    // マツロクは前後のふくらみが全長の端より外へ出るため、プレートもその分外へ置く
+    // （従来位置では前プレートが鼻先に埋まり、後ろも一部が車体に隠れていた）
+    plateRear: { x: (matsu ? -L / 2 - 0.03 : sport ? -L / 2 - 0.01 : luxury || oneBox ? -L / 2 - 0.04 : compact ? -L / 2 - 0.08 : -L / 2 - (round ? 0.13 : 0.07)) * XS, y: wagon ? 0.92 : plateY, z: compactCar ? 0.22 : undefined },
     plateFront: keiTruck || keiVan
       ? { x: L / 2 + 0.05, y: keiVan ? 0.48 : 0.5, z: 0.32 } // 軽トラ・軽バンはグリルの左寄り（車の右側）
-      : { x: (L / 2 + (round ? 0.12 : wagon ? 0.11 : sport || luxury || oneBox ? 0.1 : compact ? 0.08 : matsu ? 0.04 : 0.06)) * XS, y: big ? 0.6 : wagon ? 0.47 : luxury ? 0.52 : oneBox ? 0.5 : sport ? 0.48 : taxi ? 0.66 : matsu ? 0.36 : offroad ? 0.48 : special ? 0.4 : basic ? 0.42 : compact ? 0.5 : compactCar ? 0.5 : 0.45 },
+      : { x: (L / 2 + (round ? 0.12 : wagon ? 0.11 : sport || luxury || oneBox ? 0.1 : compact ? 0.08 : matsu ? 0.09 : 0.06)) * XS, y: big ? 0.6 : wagon ? 0.47 : luxury ? 0.52 : oneBox ? 0.5 : sport ? 0.48 : taxi ? 0.66 : matsu ? 0.36 : offroad ? 0.48 : special ? 0.4 : basic ? 0.42 : compact ? 0.5 : compactCar ? 0.5 : 0.45 },
     plateScale: 1,
     leans: false,
   }

@@ -218,5 +218,8 @@ export function createAtlasPlateMaterial(): THREE.MeshBasicMaterial {
       vMapUv = vec2((pc + uv.x) / ${ATLAS_COLS}.0, 1.0 - (pr + 1.0 - uv.y) / ${ATLAS_ROWS}.0);`,
     )
   }
+  // onBeforeCompile を包み直した後の最終形に対するキー（字光式の自車プレート等と
+  // プログラムを取り違えないよう、アトラス専用であることを明示する）
+  m.customProgramCacheKey = () => 'plate-atlas'
   return m
 }

@@ -185,7 +185,7 @@ function lastResultText(): string {
     <label>雨粒の数 {{ c().rainParticles }}</label>
     <input v-model.number="c().rainParticles" type="range" min="0" max="12000" step="500" @change="onCustom" />
     <label class="check"><input v-model="c().lightPools" type="checkbox" @change="onCustom" /> 路面の光だまり</label>
-    <label class="check"><input v-model="c().carDetail" type="checkbox" @change="onCustom" /> 車の細部（ガラス透過・MOBナンバー）</label>
+    <label class="check"><input v-model="c().carDetail" type="checkbox" @change="onCustom" /> 車の細部（ガラス透過）</label>
     <label class="check"><input v-model="c().wheels" type="checkbox" @change="onCustom" /> ホイールの描画と回転</label>
     <label>テクスチャ解像度倍率（要・走り直し） {{ c().textureScale }}</label>
     <select v-model.number="c().textureScale" @change="onCustom">
