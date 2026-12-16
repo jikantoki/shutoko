@@ -38,6 +38,18 @@
  * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
  * 低画質（LITE定義）ではインテリア・汚れ・素材感・屋上の細部を計算自体から外し、窓格子と点灯だけにする。
  * 視点が動くと窓の向こうに立体感が出る。1階は店舗・看板帯・シャッターを描き分ける。
+ *
+ * 近づくとチープに見える問題への第一弾（2026-12-16。監査 B1・B3・B7・B4）:
+ *   B1 影を受ける … three の shadowmap チャンクで影マップをサンプリングし、隣の建物・
+ *      街路樹・高架の影が壁に落ちるようにした（影が有効な高・最高画質だけ。太陽の
+ *      直接光だけを弱め、空からの光と窓明かりは弱めない）。足元の接地暗部も補強。
+ *   B3 素材の法線・粗さ・映り込み … 目地・リブ・面取りの高さ場から疑似法線を作って
+ *      光の当たり方を変え、素材ごとに鏡面反射の鋭さを変える。ガラスには空の
+ *      グラデーションと向かいの建物のシルエットっぽい映り込みを入れた。
+ *   B7 色とコントラスト … 壁色の彩度と明暗差を上げ、近距離だけ cm 単位の粒状感を足す。
+ *   B4 建物ごとの乱数 … seed2（16bit）で壁色の色相、階高・窓間隔の±10%、
+ *      窓格子と店舗区画の横位置オフセットを建物ごとに変える（従来は16通りの繰り返し）。
+ * いずれもジオメトリは増やさず、低画質（LITE）では計算自体を外して従来どおりにする。
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
@@ -50,21 +62,26 @@ export const FACADE_NAMES = [
 
 const vertexShader = /* glsl */ `
   attribute float seed;
+  attribute float seed2;
   ${TERRAIN_GLSL}
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec3 vTangent;
   varying vec2 vUv;
   varying float vSeed;
+  varying float vSeed2;
   varying float vHeight;
   varying float vUsage;
+  #include <common>
   #include <fog_pars_vertex>
+  #include <shadowmap_pars_vertex>
   void main() {
     // seed = 高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス。頂点シェーダーで分けて渡す
     vHeight = floor(seed / 256.0);
     float low = seed - vHeight * 256.0;
     vUsage = mod(low, 16.0);
     vSeed = floor(low / 16.0) / 16.0;
+    vSeed2 = seed2;
     vec4 world = modelMatrix * vec4(position, 1.0);
     // 地形の標高ぶん持ち上げる（足元が少し埋まるよう 0.3m 下げる）
     world.y += terrainHeight(world.xz) - 0.3;
@@ -78,12 +95,18 @@ const vertexShader = /* glsl */ `
     vTangent = vec3(th.x, 0.0, th.y);
     vUv = vec2(dot(lp.xz, th), lp.y);
     vec4 mvPosition = viewMatrix * world;
+    // 影を受けるための座標（shadowmap_vertex が transformedNormal と worldPosition を読む。
+    // 地形の持ち上げ済みの world を渡すので、影を落とす側（customDepthMaterial）とそろう）
+    vec3 transformedNormal = normalize(normalMatrix * normal);
+    vec4 worldPosition = world;
+    #include <shadowmap_vertex>
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
   }
 `
 
 const fragmentShader = /* glsl */ `
+  #include <common>
   uniform vec3 lightDir;
   uniform vec3 lightColor;
   uniform vec3 hemiSky;
@@ -93,6 +116,8 @@ const fragmentShader = /* glsl */ `
   uniform float hour;
   uniform float day;
   uniform vec3 skyColor;
+  // 影カメラの半径（m）。影の縁を薄める距離に使う（setBuildingShadowRadius で画質に合わせる）
+  uniform float shadowRadiusM;
   // 壁色の色味（既定は白＝無効。ランドマークが登録色の色味だけを残すために使う）
   uniform vec3 tint;
   // 街のにぎやかさ（Bustle.ts。0〜1、40m 格子を線形補間）
@@ -104,9 +129,14 @@ const fragmentShader = /* glsl */ `
   varying vec3 vTangent;
   varying vec2 vUv;
   varying float vSeed;
+  varying float vSeed2;
   varying float vHeight;
   varying float vUsage;
   #include <fog_pars_fragment>
+  #include <bsdfs>
+  #include <lights_pars_begin>
+  #include <shadowmap_pars_fragment>
+  #include <shadowmask_pars_fragment>
 
   float hash(vec3 p) {
     p = fract(p * 0.3183099 + 0.1);
@@ -208,13 +238,76 @@ const fragmentShader = /* glsl */ `
     return r < 0.34 ? 5 : (r < 0.6 ? 4 : (r < 0.72 ? 3 : (r < 0.84 ? 12 : (r < 0.93 ? 7 : 11))));
   }
 
+  #ifndef LITE
+  // 外壁の凹凸の高さ場（m 単位の相対値。目地・継ぎ目は窪み、リブ・面取りは出っ張り）。
+  // 有限差分で勾配を取り、疑似法線を作るために使う。uv は壁面の m 座標。
+  float reliefHeight(vec2 uv, int style, float floorH, float bayW, float sd) {
+    if (style == 5 || style == 7 || style == 4) {
+      // 小口タイルの目地
+      return -0.6 * gridLine(uv / vec2(0.3, 0.15), 0.045);
+    }
+    if (style == 8) {
+      // 石張り: 目地の窪み＋石の面の傾き（上端が光り下端が沈む面取り）
+      float row = floor(uv.y / 0.78);
+      vec2 bp = vec2(uv.x / 1.56 + mod(row, 2.0) * 0.5, uv.y / 0.78);
+      return fract(bp.y) * 0.35 - 0.8 * gridLine(bp, 0.016);
+    }
+    if (style == 9 || style == 6) {
+      // 金属リブ（縦の波）＋パネルの継ぎ目
+      float ribW = style == 9 ? 0.45 : 0.34;
+      float rib = fract(uv.x / ribW);
+      float wave = 1.0 - abs(rib - 0.5) * 2.0;
+      return wave * 0.9 - 0.7 * gridLine(vec2(uv.x / 3.6, uv.y / 1.35), 0.008);
+    }
+    if (style == 11) {
+      // 打ちっぱなし: 型枠の目地と Pコン跡
+      vec2 pc = fract(uv / 0.9) - 0.5;
+      float tie = 1.0 - smoothstep(0.028, 0.05, length(pc) * 0.9);
+      return -0.7 * gridLine(uv / vec2(1.8, 0.9), 0.006) - 0.6 * tie;
+    }
+    if (style == 12) {
+      // レンガの目地
+      float row = floor(uv.y / 0.15);
+      vec2 bp = vec2(uv.x / 0.45 + mod(row, 2.0) * 0.5, uv.y / 0.15);
+      return -0.7 * gridLine(bp, 0.05);
+    }
+    if (style == 2 || style == 10) {
+      // ガラス張りの方立（窓の格子の桟）
+      return -0.8 * gridLine(vec2(uv.x / bayW, uv.y / floorH), 0.03);
+    }
+    // その他（オフィス・連続窓・マンション・雑居ビル）: 階ごとのスラブと縦の目地
+    return -0.8 * gridLine(vec2(uv.x / 3.6, uv.y / floorH), 0.012);
+  }
+  #endif
+
+  #ifndef LITE
+  // 色相を少しだけ回す（建物ごとの壁色の色味のばらつき用）
+  vec3 hueShift(vec3 c, float a) {
+    float ca = cos(a), sa = sin(a);
+    mat3 m = mat3(
+      0.299 + 0.701 * ca + 0.168 * sa, 0.587 - 0.587 * ca + 0.330 * sa, 0.114 - 0.114 * ca - 0.5 * sa,
+      0.299 - 0.299 * ca - 0.328 * sa, 0.587 + 0.413 * ca + 0.035 * sa, 0.114 - 0.114 * ca + 0.292 * sa,
+      0.299 - 0.3 * ca + 1.25 * sa, 0.587 - 0.588 * ca - 1.05 * sa, 0.114 + 0.886 * ca - 0.203 * sa);
+    return c * m;
+  }
+  #endif
+
   void main() {
     vec3 n = normalize(vNormal);
     // LOD2 は面の表裏がそろっていないことがあるので、カメラ側を向くようにそろえる
     if (dot(n, cameraPosition - vWorld) < 0.0) n = -n;
     // 補間でわずかにずれた値が乱数（hash）で大きく増幅されて、窓がザラつくのを防ぐため丸める
     float bh = floor(vHeight + 0.5);                 // 建物の高さ（m）
-    float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数
+    float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数（4bit。パターン選択用）
+    // seed2（16bit）から建物ごとに独立した乱数を4つ作る（B4。低画質では使わない）
+    float sd2 = floor(vSeed2 + 0.5);
+    #ifndef LITE
+    float rA = hash(vec3(sd2 * 0.0625, 11.0, 3.0));
+    float rB = hash(vec3(sd2 * 0.0625, 23.0, 7.0));
+    float rC = hash(vec3(sd2 * 0.0625, 37.0, 13.0));
+    float rD = hash(vec3(sd2 * 0.0625, 53.0, 19.0));
+    #endif
+    float phaseX = 0.0; // 窓格子・店舗区画の横位置オフセット（m）
     int usage = int(vUsage + 0.5);
   // 営業時間の活動度（開店30分前から点き始め、閉店後30分で消える）
   float actHome = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(23.0, 23.5, hour));
@@ -235,6 +328,11 @@ const fragmentShader = /* glsl */ `
     }
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
+    #ifndef LITE
+    // 壁色などのばらつきは seed2 由来にして、16通りの繰り返しを消す
+    v1 = rA;
+    v2 = rD;
+    #endif
     vec3 viewDir = normalize(cameraPosition - vWorld);
     float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
     // 1ピクセルが壁の何m分かを先に測る（遠くの細部は平均色に溶かし、計算も省く）
@@ -327,16 +425,71 @@ const fragmentShader = /* glsl */ `
         : (hc < 0.9 ? vec3(0.62, 0.54, 0.38) : vec3(0.2, 0.45, 0.42)))));
     }
 
+    #ifndef LITE
+    // B4: 階高・窓間隔を建物ごとに±8%ずらし、格子の横位置もずらして
+    // 隣同士で階のラインや窓の位相がそろわないようにする
+    floorH *= 0.92 + 0.16 * rC;
+    bayW *= 0.92 + 0.16 * rB;
+    phaseX = rB * 6.0;
+    // 壁色の色相を建物ごとに少しだけ回す（±約6度）
+    wallCol = hueShift(wallCol, (rA - 0.5) * 0.22);
+    // B7: 彩度と明暗差を上げて、淡いパステル調を締める
+    float lumW = dot(wallCol, vec3(0.35, 0.5, 0.15));
+    wallCol = clamp(mix(vec3(lumW), wallCol, 1.2), 0.0, 0.9);
+    wallCol = clamp((wallCol - 0.3) * 1.16 + 0.3, 0.015, 0.9);
+    #endif
+
     wallCol *= tint;
 
-    // 太陽（月）の光＋空からの光
+    // 太陽（月）の光＋空からの光。B1: 影マップで直接光だけを弱める
+    // （影が無効な画質では getShadowMask() が常に 1 を返す）
     vec3 ambient = mix(hemiGround, hemiSky, 0.5 + 0.5 * n.y);
-    vec3 light = (lightColor * max(dot(n, lightDir), 0.0) + ambient) * 0.34;
+    #ifndef LITE
+    // B7: 空の色が壁に乗るよう、環境光へ空色の色味を少し混ぜる（夕景・夜景で効く）
+    float skyLum = max(dot(skyColor, vec3(0.35, 0.5, 0.15)), 0.05);
+    ambient = mix(ambient, ambient * (0.72 + 0.55 * skyColor / skyLum), 0.1 + 0.14 * day);
+    #endif
+    float shadowMask = getShadowMask();
+    #ifndef LITE
+    // 影カメラの範囲（shadowRadiusM）の縁で影が急に切れないよう、遠くでは薄める
+    float camDist = length(cameraPosition - vWorld);
+    shadowMask = mix(1.0, shadowMask, 1.0 - smoothstep(shadowRadiusM * 0.8, shadowRadiusM * 0.98, camDist));
+    #endif
+    vec3 light = (lightColor * max(dot(n, lightDir), 0.0) * shadowMask + ambient) * 0.34;
     vec3 wall = wallCol * light;
     vec3 col = wall;
 
     if (n.y < 0.55) {
       #ifndef LITE
+      // ---- B3: 素材の疑似法線と粗さ（目地・リブ・面取りが斜光で陰影を持つ） ----
+      if (texFade > 0.01) {
+        vec3 tanB = normalize(vTangent - n * dot(vTangent, n) + vec3(1e-4, 0.0, 0.0));
+        vec3 upB = normalize(cross(tanB, n));
+        float e = 0.035;
+        float h0 = reliefHeight(vUv, style, floorH, bayW, sd);
+        vec2 grad = vec2(
+          reliefHeight(vUv + vec2(e, 0.0), style, floorH, bayW, sd) - h0,
+          reliefHeight(vUv + vec2(0.0, e), style, floorH, bayW, sd) - h0) / e;
+        float bumpAmt = style == 9 || style == 6 ? 0.5
+          : (style == 8 ? 0.42 : (style == 2 || style == 10 ? 0.3 : 0.36));
+        vec3 nB = normalize(n - (tanB * grad.x + upB * grad.y) * bumpAmt * 0.12 * texFade);
+        // 凹凸で傾けた法線で壁の光を計算し直す（影も同じく受ける）
+        wall = wallCol * ((lightColor * max(dot(nB, lightDir), 0.0) * shadowMask + ambient) * 0.34);
+        // 粗さ: 金属は鋭く、石・タイルは鈍く、コンクリートはほぼ無し
+        float rough = style == 9 ? 0.32
+          : (style == 6 ? 0.45 : (style == 8 ? 0.55 : (style == 7 || style == 5 ? 0.7 : 0.85)));
+        float shin = mix(90.0, 8.0, rough);
+        float specAmt = mix(0.5, 0.06, rough) * (0.35 + 0.65 * metal + (style == 8 ? 0.3 : 0.0));
+        vec3 hv = normalize(lightDir + viewDir);
+        wall += lightColor * pow(max(dot(nB, hv), 0.0), shin) * specAmt * shadowMask * 0.34;
+      }
+      // B1: 足元の接地暗部（壁際のコンタクトシャドウ）
+      wall *= 0.8 + 0.2 * smoothstep(0.0, 2.4, vUv.y);
+      // B7: 近距離だけ cm 単位の粒状感（ざらつき）を足す
+      float grainFade = 1.0 - smoothstep(0.0025, 0.014, max(fwUv.x, fwUv.y));
+      if (grainFade > 0.01) {
+        wall *= 1.0 + (hash21(floor(vUv * 110.0) + sd2 * 0.01) - 0.5) * 0.09 * grainFade;
+      }
       // ---- 外壁の素材感（タイル・石・金属・コンクリート・レンガ・波板） ----
       if (texFade > 0.01) {
         if (style == 5 || style == 7) {
@@ -372,7 +525,9 @@ const fragmentShader = /* glsl */ `
           vec3 brick = mix(vec3(0.42, 0.2, 0.13), vec3(0.56, 0.34, 0.2), bh2);
           brick = mix(brick, vec3(0.36, 0.2, 0.18), step(0.86, bh2));
           float mortar = gridLine(bp, 0.05);
-          vec3 brickWall = mix(brick, vec3(0.55, 0.52, 0.47), mortar * 0.85) * light;
+          // 凹凸・影込みの壁の光（wall / wallCol）をレンガ色にも掛ける
+          vec3 brickWall = mix(brick, vec3(0.55, 0.52, 0.47), mortar * 0.85)
+            * (wall / max(wallCol, vec3(0.04)));
           wall = mix(wall, brickWall, texFade * 0.92);
         } else if (style == 4 && v1 > 0.55) {
           vec2 tp = vUv / vec2(0.3, 0.15);
@@ -409,7 +564,7 @@ const fragmentShader = /* glsl */ `
       #endif
       col = wall;
 
-      vec2 cell = vec2(vUv.x / bayW, vUv.y / floorH);
+      vec2 cell = vec2((vUv.x + phaseX) / bayW, vUv.y / floorH);
       vec2 id = floor(cell);
       vec2 f = fract(cell);
       float inWin = step(win.x, f.x) * step(f.x, win.y) * step(win.z, f.y) * step(f.y, win.w);
@@ -439,6 +594,24 @@ const fragmentShader = /* glsl */ `
       vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);
       glass *= 0.72 + 0.55 * hash(vec3(id, sd * 61.0));
       glass += skyColor * fres * (0.15 + 0.35 * day);
+      #ifndef LITE
+      // B3: ガラスの映り込み（空のグラデーション＋向かいの建物のシルエットと窓明かり）
+      {
+        vec3 reflDir = reflect(-viewDir, n);
+        float skyMix = smoothstep(-0.05, 0.45, reflDir.y);
+        vec3 reflCol = mix(vec3(0.05, 0.055, 0.065) * (0.4 + 0.6 * day),
+                           skyColor * (0.35 + 0.65 * day), skyMix);
+        float ang = atan(reflDir.z, reflDir.x);
+        float bStripe = hash21(vec2(floor(ang * 14.0), sd * 91.0));
+        reflCol = mix(reflCol, reflCol * 0.5, (1.0 - skyMix) * step(0.4, bStripe) * 0.6);
+        float winSpeck = step(0.93, hash21(vec2(floor(ang * 90.0), floor(vWorld.y / 2.8) + sd * 57.0)));
+        reflCol += vec3(1.0, 0.8, 0.55) * winSpeck * (1.0 - skyMix) * windowGlow * 0.35;
+        glass = mix(glass, reflCol, (0.18 + 0.5 * fres) * (0.35 + 0.65 * day));
+        // 太陽の映り込みのきらめき（影の中では出ない）
+        float glint = pow(max(dot(reflect(-lightDir, n), viewDir), 0.0), 60.0);
+        glass += lightColor * glint * shadowMask * (0.1 + 0.3 * day);
+      }
+      #endif
 
       // 遠くは平均の色に（チラつき防止＋細部の計算を省く）
       vec2 fwCell = fwUv / vec2(bayW, floorH);
@@ -455,8 +628,8 @@ const fragmentShader = /* glsl */ `
         float inW = inWin;
         if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
           float unitW = 5.0 + 2.5 * v1;
-          float unit = floor(vUv.x / unitW);
-          float uf = fract(vUv.x / unitW);
+          float unit = floor((vUv.x + phaseX) / unitW);
+          float uf = fract((vUv.x + phaseX) / unitW);
           float uH2 = hash(vec3(unit, sd * 11.0, 3.0));
           float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
           vec3 interior = vec3(1.0, 0.85, 0.62) * (0.3 + 0.25 * day + 0.6 * windowGlow) * mix(0.3, 1.0, actWork);
@@ -602,8 +775,8 @@ const fragmentShader = /* glsl */ `
         // ---- 1階: 店舗・看板帯・シャッター・入口（目線の高さの情報量） ----
         if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
           float unitW = 5.0 + 2.5 * v1;
-          float unit = floor(vUv.x / unitW);
-          float uf = fract(vUv.x / unitW);
+          float unit = floor((vUv.x + phaseX) / unitW);
+          float uf = fract((vUv.x + phaseX) / unitW);
           float uH = hash(vec3(unit, sd * 5.0, 1.0));
           float uH2 = hash(vec3(unit, sd * 11.0, 3.0));
           // 店の種類: シャッター / コンビニ / 飲食 / 小売 / ロビー
@@ -915,6 +1088,7 @@ export function createBuildingMaterial(
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
+      THREE.UniformsLib.lights,
       {
         lightDir: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() },
         lightColor: { value: new THREE.Color(0.3, 0.33, 0.45) },
@@ -925,6 +1099,7 @@ export function createBuildingMaterial(
         hour: { value: 17 },
         day: { value: 0 },
         skyColor: { value: new THREE.Color(0.5, 0.6, 0.75) },
+        shadowRadiusM: { value: 240 },
         tint: { value: new THREE.Color(1, 1, 1) },
         // にぎやかさ（setBuildingBustle で差し替える。既定はどこでも 0）
         bustleMap: { value: emptyBustle() },
@@ -935,6 +1110,8 @@ export function createBuildingMaterial(
     vertexShader,
     fragmentShader,
     fog: true,
+    // 影マップのサンプリング（shadowmap チャンク）にライトのユニフォームが要る
+    lights: true,
     defines: lite ? { LITE: 1 } : {},
     // LOD2 の面は向きがそろっていないことがあるので、両面を描く。
     // 低画質はLOD2を使わないので表だけ描いて裏面の描画を省く
@@ -951,6 +1128,11 @@ function emptyBustle(): THREE.DataTexture {
     emptyBustleTex.needsUpdate = true
   }
   return emptyBustleTex
+}
+
+/** 影カメラの半径（画質の shadowRadius）を建物シェーダーに渡す（影の縁を薄める距離） */
+export function setBuildingShadowRadius(mat: THREE.ShaderMaterial, radius: number): void {
+  mat.uniforms.shadowRadiusM.value = radius
 }
 
 /** 街のにぎやかさ（Bustle.ts の格子）を建物シェーダーに渡す */

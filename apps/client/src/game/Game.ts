@@ -140,7 +140,7 @@ import { plateCategoryFor } from './vehicles/plateAtlas.ts'
 import { RemotePlayers } from './vehicles/RemotePlayers.ts'
 import { LocalConnection, RemoteConnection, type Connection } from './net/Connection.ts'
 import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
-import { applySkyToBuildings, setBuildingBustle } from './world/buildingMaterial.ts'
+import { applySkyToBuildings, setBuildingBustle, setBuildingShadowRadius } from './world/buildingMaterial.ts'
 import { bustleTexture, loadBustle } from './world/Bustle.ts'
 import { Minimap } from './ui/Minimap.ts'
 import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
@@ -3091,6 +3091,8 @@ export class Game {
     }
     this.roads.setLightPools(this.quality.lightPools)
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
+    setBuildingShadowRadius(this.buildings.material, this.quality.shadowRadius)
+    this.landmarks?.setShadowRadius(this.quality.shadowRadius)
     this.env.setEnvSize(this.quality.envSize)
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)

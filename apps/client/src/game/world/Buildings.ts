@@ -289,6 +289,7 @@ export class Buildings {
     g.setAttribute('position', new THREE.BufferAttribute(r.position, 3))
     g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3, true))
     g.setAttribute('seed', new THREE.BufferAttribute(r.seed, 1))
+    g.setAttribute('seed2', new THREE.BufferAttribute(r.seed2, 1))
     g.setIndex(new THREE.BufferAttribute(r.index, 1))
     g.computeBoundingSphere()
     // 建物の頂点は作った後に書き換えも読みもしないので、GPU に送ったら JS 側の配列を捨てる
@@ -300,6 +301,8 @@ export class Buildings {
     mesh.updateMatrix()
     mesh.matrixAutoUpdate = false
     mesh.castShadow = true
+    // 隣の建物・街路樹・高架の影を壁で受ける（2026-12-16。影が無効な画質では何も起きない）
+    mesh.receiveShadow = true
     mesh.customDepthMaterial = this.depthMaterial
     this.root.add(mesh)
 

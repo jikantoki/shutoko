@@ -17,7 +17,7 @@ import * as THREE from 'three'
 import { LANDMARKS_LOCAL, type LandmarkLocal } from './landmarkRegistry.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir } from './frontFilter.ts'
-import { applySkyToBuildings, createBuildingMaterial, dummyTerrainUniforms } from './buildingMaterial.ts'
+import { applySkyToBuildings, createBuildingMaterial, dummyTerrainUniforms, setBuildingShadowRadius } from './buildingMaterial.ts'
 import type { SkyState } from './DayNight.ts'
 
 export class Landmarks {
@@ -74,6 +74,11 @@ export class Landmarks {
   setSky(sky: SkyState): void {
     for (const mat of this.facadeMats) applySkyToBuildings(mat, sky)
     this.setNight(sky.night)
+  }
+
+  /** 影カメラの半径をファサードシェーダーに渡す（影の縁を薄める距離） */
+  setShadowRadius(radius: number): void {
+    for (const mat of this.facadeMats) setBuildingShadowRadius(mat, radius)
   }
 
   /** 低画質の軽量シェーダーに切り替える（通常建物と同じ LITE 定義） */
@@ -151,12 +156,14 @@ export class Landmarks {
     return mat
   }
 
-  /** 形状に seed 属性（高さ×256＋乱数×16＋用途）を付ける */
+  /** 形状に seed 属性（高さ×256＋乱数×16＋用途）と seed2（建物ごとの16bit乱数）を付ける */
   private withSeed<T extends THREE.BufferGeometry>(geo: T, lm: LandmarkLocal, height: number): T {
     const count = geo.getAttribute('position').count
     const rand = Math.floor(this.hashName(lm.name, 7) * 16)
     const seed = Math.round(height) * 256 + rand * 16 + this.usageOf(lm)
     geo.setAttribute('seed', new THREE.BufferAttribute(new Float32Array(count).fill(seed), 1))
+    const seed2 = Math.floor(this.hashName(lm.name, 101) * 65536)
+    geo.setAttribute('seed2', new THREE.BufferAttribute(new Float32Array(count).fill(seed2), 1))
     return geo
   }
 
@@ -171,6 +178,7 @@ export class Landmarks {
     const geo = new THREE.BoxGeometry(w, h, d)
     geo.translate(0, y0 + h / 2, 0)
     const mesh = new THREE.Mesh(this.withSeed(geo, lm, y0 + h), mat)
+    mesh.receiveShadow = true
     mesh.position.set(x, 0, z)
     parent.add(mesh)
     return mesh
@@ -628,7 +636,9 @@ export class Landmarks {
       geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
       geo.setIndex(idx)
       if (seedH !== undefined) this.withSeed(geo, lm, seedH)
-      g.add(new THREE.Mesh(geo, mat))
+      const mesh = new THREE.Mesh(geo, mat)
+      if (seedH !== undefined) mesh.receiveShadow = true
+      g.add(mesh)
     }
     const contour = Array.from({ length: n }, (_, i) => new THREE.Vector2(poly[i * 2], poly[i * 2 + 1]))
     const faces = THREE.ShapeUtils.triangulateShape(contour, [])
@@ -642,7 +652,9 @@ export class Landmarks {
         return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) > 0 ? [a, c, b] : [a, b, c]
       }))
       if (seedH !== undefined) this.withSeed(geo, lm, seedH)
-      g.add(new THREE.Mesh(geo, mat))
+      const mesh = new THREE.Mesh(geo, mat)
+      if (seedH !== undefined) mesh.receiveShadow = true
+      g.add(mesh)
     }
     /** 高さ y0〜y1 の1棟（k は足元に対する倍率）。屋根面もシェーダーの屋上表現で描く */
     const block = (y0: number, y1: number, k: number) => {
