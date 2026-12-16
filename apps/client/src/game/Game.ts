@@ -34,7 +34,14 @@ import {
   windDirName,
   windVector,
 } from '@shutoko/shared'
-import { DynamicResolution, QUALITY, resolveQuality, type QualityLevel, type QualityPreset } from './quality.ts'
+import {
+  DynamicResolution,
+  QUALITY,
+  resolveQuality,
+  useDirectGtaoBlend,
+  type QualityLevel,
+  type QualityPreset,
+} from './quality.ts'
 import {
   BENCH_HOUR,
   BENCH_LEVELS,
@@ -2859,11 +2866,18 @@ export class Game {
       // 接地感（タイヤと路面、壁と地面の境目の暗がり）
       // 法線は深度から求める（法線を描くためにシーン全体をもう一度描くと、描画命令が倍になって重い）
       const ao = new GTAOPass(this.scene, this.camera, size.x, size.y, { depthTexture })
-      // GTAO の出力は「入力をコピーしてから AO を乗算ブレンド」だが、乗算は
-      // 入力の描画先へ直接かけられるので、コピーの1パスを省いてその場で合成する
-      // （WQHD・HalfFloat のフルスクリーンコピーは1回で約59MBの読み書きになる）。
-      // そのため描画先の入れ替え（needsSwap）もしない
-      ao.needsSwap = false
+      // GTAO の出力は「入力をコピーしてから AO を乗算ブレンド」。
+      // 被写界深度があるとき（最高画質）はブレンド先が被写界深度の出力で、
+      // GTAO が読んだ本番描画の深度とは別の描画先になるため、コピーを省いて
+      // 入力へ直接乗算できる（WQHD・HalfFloat のフルスクリーンコピーは
+      // 1回で約59MBの読み書きになる）。描画先の入れ替え（needsSwap）もしない。
+      // 被写界深度がないとき（高画質）は直接乗算すると、直前に深度として
+      // 読んだ深度ステンシルテクスチャが付いたままの描画先へ描く
+      // フィードバック状態になり、ドライバによって路面だけ真っ黒になった
+      // （2026-12-17）。その場合はコピー＋もう一方へのブレンドに戻す
+      // （quality.ts の useDirectGtaoBlend 参照）
+      const directBlend = useDirectGtaoBlend(this.quality)
+      ao.needsSwap = !directBlend
       type AoInternals = {
         gtaoMaterial: THREE.ShaderMaterial
         pdMaterial: THREE.ShaderMaterial
@@ -2882,8 +2896,8 @@ export class Game {
       const aoRenderPass = aoIn._renderPass.bind(ao)
       let aoReadBuffer: THREE.WebGLRenderTarget | null = null
       aoIn._renderPass = (renderer, material, target, clearColor, clearAlpha) => {
-        if (material === aoIn.copyMaterial) return // コピーは省略（下の乗算を入力へ直接かける）
-        if (material === aoIn.blendMaterial && aoReadBuffer) {
+        if (directBlend && material === aoIn.copyMaterial) return // コピーは省略（下の乗算を入力へ直接かける）
+        if (directBlend && material === aoIn.blendMaterial && aoReadBuffer) {
           aoRenderPass(renderer, material, aoReadBuffer)
           return
         }

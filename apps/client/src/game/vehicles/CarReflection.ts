@@ -50,9 +50,13 @@ export class CarReflection {
     const prevTarget = renderer.getRenderTarget()
     const prevFace = renderer.getActiveCubeFace()
     const prevMip = renderer.getActiveMipmapLevel()
-    // 影は本番の描画で作り直すので、ここでは作り直さない（重いため）
+    // 影は本番の描画で作り直すので、ここでは作り直さない（重いため）。
+    // needsUpdate もここで消費すると、物を隠した状態の影マップが本番で
+    // 使われてしまうため、保存して本番描画へ残す
     const shadowAuto = renderer.shadowMap.autoUpdate
+    const shadowNeedsUpdate = renderer.shadowMap.needsUpdate
     renderer.shadowMap.autoUpdate = false
+    renderer.shadowMap.needsUpdate = false
     const vis = hide.map((o) => o.visible)
     for (const o of hide) o.visible = false
 
@@ -70,6 +74,7 @@ export class CarReflection {
 
     hide.forEach((o, i) => (o.visible = vis[i]))
     renderer.shadowMap.autoUpdate = shadowAuto
+    renderer.shadowMap.needsUpdate = shadowNeedsUpdate
     renderer.setRenderTarget(prevTarget, prevFace, prevMip)
   }
 

@@ -175,9 +175,13 @@ export class WetRoadReflection {
     }
     const prevTarget = renderer.getRenderTarget()
     const prevShadowAuto = renderer.shadowMap.autoUpdate
+    // needsUpdate をここで消費すると、車とライトだけの影マップが本番で
+    // 使われて建物の影が消えるため、保存して本番描画へ残す
+    const prevShadowNeedsUpdate = renderer.shadowMap.needsUpdate
     const prevClearAlpha = renderer.getClearAlpha()
     const prevClipping = renderer.clippingPlanes
     renderer.shadowMap.autoUpdate = false
+    renderer.shadowMap.needsUpdate = false
     // 反射面より下にある物（下の道路の車など）は写さない
     renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY)]
     renderer.setRenderTarget(this.target)
@@ -187,6 +191,7 @@ export class WetRoadReflection {
     renderer.clippingPlanes = prevClipping
     renderer.setClearAlpha(prevClearAlpha)
     renderer.shadowMap.autoUpdate = prevShadowAuto
+    renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
     renderer.setRenderTarget(prevTarget)
     for (const o of hidden) o.visible = true
   }
