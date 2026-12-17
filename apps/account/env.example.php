@@ -14,12 +14,6 @@ define('MySQL_User', 'DB操作ユーザー名');
 define('MySQL_Password', 'DBパスワード');
 define('MySQL_Port', 3306);
 
-// 管理者登録設定（管理者専用アカウント作成用セキュリティ）
-// 登録時に adminKey が一致し、管理者数が上限未満のときだけ role=admin になる。
-define('Admin_Register_Key', '管理者登録用の秘密キー（半角英数記号）');
-define('Admin_Register_Max', 1); // 登録可能な管理者アカウントの最大数
-define('Admin_Allowed_Email', ''); // 特定のメールアドレスのみ許可する場合は指定（空欄ならキー検証のみ）
-
 // ゲームサーバーからの内部付与キー（イベント報酬・管理画面のコイン増減を
 // DBへ直接反映する。ゲームサーバー側の ACCOUNT_INTERNAL_KEY と同じ値にする。
 // 未設定だとそれらの付与ができない）

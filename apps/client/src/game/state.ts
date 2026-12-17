@@ -272,7 +272,7 @@ export interface JumpTarget {
   distance: number
 }
 
-/** 最初から解放されている車種（軽系全車種＋原付）。それ以外は1000コインで購入して解放する */
+/** 最初から解放されている車種（軽系全車種＋原付）。それ以外は30,000コインで購入して解放する */
 export const FREE_MODELS: CarModel[] = CAR_MODELS.filter((m) => m.startsWith('kei') || m === 'moped') as CarModel[]
 
 export interface Settings {

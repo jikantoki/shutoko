@@ -32,11 +32,13 @@ function afterAuth(): void {
     void router.replace(redirect)
   }
 }
-const mode = ref<'login' | 'register' | 'reset'>('login')
+const mode = ref<'login' | 'register' | 'reset'>(
+  route.query.mode === 'register' || typeof route.query.invite === 'string' ? 'register' : 'login',
+)
 const userId = ref('')
 const password = ref('')
 const mailAddress = ref('')
-const adminKey = ref('')
+const inviteCode = ref(typeof route.query.invite === 'string' ? route.query.invite.toUpperCase() : '')
 const busy = ref(false)
 const error = ref('')
 /** ログインの段階: credentials=ID/パスワード、mail=メール未登録の既存アカウント、otp=6桁コード入力 */
@@ -121,10 +123,10 @@ async function submit(): Promise<void> {
         userId: userId.value,
         password: password.value,
         mailAddress: mailAddress.value,
-        adminKey: adminKey.value || undefined,
+        inviteCode: inviteCode.value.trim() || undefined,
       })
       password.value = ''
-      adminKey.value = ''
+      inviteCode.value = ''
       afterAuth()
     } else if (loginStep.value === 'credentials') {
       // 第1段階: パスワードが合うと登録メールへ6桁コードが送られる
@@ -208,6 +210,7 @@ async function logout(): Promise<void> {
         <p v-if="account.syncStatus" class="sub">{{ account.syncStatus }}</p>
         <div class="actions">
           <RouterLink class="btn" :to="`/user/${account.user.userId}`">公開プロフィールを見る</RouterLink>
+          <RouterLink class="btn" to="/invite">招待コード{{ account.user.inviteCode ? `（${account.user.inviteCode}）` : '' }}</RouterLink>
           <button class="btn" :disabled="busy" @click="pushState(true)">今すぐ同期</button>
           <button class="btn" :disabled="busy" @click="logout">ログアウト</button>
         </div>
@@ -259,8 +262,15 @@ async function logout(): Promise<void> {
               <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required />
             </label>
             <label v-if="mode === 'register'">
-              管理者登録キー（管理者アカウントを作る場合のみ）
-              <input v-model="adminKey" type="password" autocomplete="off" />
+              招待コード（任意。入れると即時100,000コイン。登録から1ヶ月以内なら後からでも入れられます）
+              <input
+                v-model="inviteCode"
+                maxlength="10"
+                autocapitalize="characters"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="8文字のコード"
+              />
             </label>
           </template>
 

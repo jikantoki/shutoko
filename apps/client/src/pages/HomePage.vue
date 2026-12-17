@@ -11,6 +11,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
+import InviteDialog from '../components/InviteDialog.vue'
 import { account, restoreAccount } from '../game/account.ts'
 import { checkAdminAccess } from '../game/adminSession.ts'
 import { formatPlateText } from '@shutoko/shared'
@@ -45,6 +46,8 @@ const server = ref<HealthCheck | null>(null)
 const accountChecked = ref(false)
 /** 管理画面（/admin・/analysis）に入れるアカウントか。入れる場合だけ導線を出す */
 const canAdmin = ref(false)
+/** 招待コードのダイアログを開いているか */
+const inviteOpen = ref(false)
 
 const plateText = computed(() => formatPlateText(settings.plate, settings.carModel))
 
@@ -217,6 +220,9 @@ const HINTS: Record<typeof kind, string[]> = {
             <RouterLink to="/account" class="menu-item">
               <strong>アカウント</strong><span>{{ account.loggedIn ? 'ログイン中・同期の状態' : '登録・ログイン' }}</span>
             </RouterLink>
+            <button v-if="account.loggedIn" type="button" class="menu-item" @click="inviteOpen = true">
+              <strong>招待コード</strong><span>友達を招待してコインをもらう</span>
+            </button>
             <RouterLink to="/profile" class="menu-item">
               <strong>プロフィール</strong><span>運転免許証風カード</span>
             </RouterLink>
@@ -319,7 +325,8 @@ const HINTS: Record<typeof kind, string[]> = {
             <h3>使い道と減り方</h3>
             <ul class="points">
               <li><strong>初期コイン</strong>: 新規アカウントに1000コイン</li>
-              <li><strong>車両購入</strong>: 軽自動車は最初から解放、その他は1車種1000コイン</li>
+              <li><strong>車両購入</strong>: 軽自動車と原付は最初から解放、その他は1車種30,000コイン</li>
+              <li><strong>招待コード</strong>: 新規登録時に入れると即時100,000コイン。招待した人は、友達が累計100km走行した時点で200,000コイン</li>
               <li><strong>高速料金</strong>: 降りたとき直線1kmあたり100コイン</li>
               <li><strong>地図ジャンプ</strong>: 1回200コイン</li>
               <li><strong>ホーン</strong>: 1回1コイン（押しっぱなしは1回分）</li>
@@ -331,6 +338,7 @@ const HINTS: Record<typeof kind, string[]> = {
       </section>
     </template>
 
+    <InviteDialog v-if="inviteOpen" @close="inviteOpen = false" />
     <SiteFooter />
   </div>
 </template>
@@ -552,6 +560,10 @@ h1 {
 .menu-item {
   display: block;
   text-decoration: none;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  width: 100%;
   color: var(--text);
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid var(--line);

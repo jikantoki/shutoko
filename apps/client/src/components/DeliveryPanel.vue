@@ -43,7 +43,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <span class="toll-dist">（入場から直線 {{ delivery.highwayTollKm.toFixed(1) }}km）</span>
     </div>
     <div v-if="delivery.coins < 0" class="coin-alert" role="alert">配達してコインを稼ごう</div>
-    <div v-else class="coin-hint">運転1分で1コイン／配達・タクシーで稼ぐ／車は1000コインで購入</div>
+    <div v-else class="coin-hint">運転1分で1コイン／配達・タクシーで稼ぐ／車は30,000コインで購入</div>
     <!-- クエスト進捗（配達＋タクシー合算で5回成功ごとに5000コイン） -->
     <div class="quest-hint" title="クエスト: 配達とタクシーの成功を合算して5回成功するごとに5000コイン追加付与">
       🎯 クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}<span class="quest-detail">（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）</span>
@@ -84,7 +84,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
       <ul v-else-if="tutorialStep === 1" class="sub points">
         <li><strong>使い道</strong>: 車両購入</li>
         <li><strong>軽自動車・原付</strong>: 最初から解放</li>
-        <li><strong>その他の車種</strong>: 「車・ナンバー」で<strong>1000コイン</strong>（未購入でも3Dプレビュー可）</li>
+        <li><strong>その他の車種</strong>: 「車・ナンバー」で<strong>30,000コイン</strong>（未購入でも3Dプレビュー可）</li>
         <li><strong>減るもの</strong>:</li>
         <li class="indent">高速料金: 降りたとき直線1kmあたり100コイン</li>
         <li class="indent">地図ジャンプ: 1回200コイン</li>

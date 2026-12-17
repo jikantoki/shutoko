@@ -10,6 +10,7 @@
  *   /admin     サーバー管理者向け設定（一般向けナビには出さず、管理者ログイン時のトップにだけ導線）
  *   /analysis  アクセス統計（管理者向け。過去1ヶ月のアクセス数・接続地域・平均プレイ時間・時間帯）
  *   /account   オンラインアカウント（登録・ログイン必須。データは自動同期）
+ *   /invite    招待コード（自分のコード・共有・使ってくれた人の一覧。ログイン必須）
  *   /user/{userId} 公開プロフィール（表示IDで引く）
  *   /about     紹介ページ（Google Play 掲載素材に合わせた紹介用ホームページ）
  *   /info      運営情報（運営者・寄付のお願い・利用規約／プライバシーポリシーへのリンク）
@@ -54,6 +55,11 @@ export const router = createRouter({
       meta: { title: 'オンラインアカウント — Shutoko Drive' },
     },
     {
+      path: '/invite',
+      component: () => import('./pages/InvitePage.vue'),
+      meta: { title: '招待コード — Shutoko Drive' },
+    },
+    {
       path: '/user/:userId',
       component: () => import('./pages/UserProfilePage.vue'),
       meta: { title: 'ユーザープロフィール — Shutoko Drive' },
@@ -90,7 +96,7 @@ export const router = createRouter({
 
 // ログイン必須の画面。トップ・観覧・サーバー状況・公開プロフィール・管理画面は
 // 未ログインでも見られる（管理画面は ADMIN_USERS のアカウントだけが入れるよう、画面とサーバーで別途守る）
-const LOGIN_REQUIRED = ['/play', '/settings', '/profile', '/violations']
+const LOGIN_REQUIRED = ['/play', '/settings', '/profile', '/violations', '/invite']
 
 router.beforeEach(async (to) => {
   // トップ（/）は全形態共通の開始画面。形態ごとの見た目は HomePage 側で出し分ける

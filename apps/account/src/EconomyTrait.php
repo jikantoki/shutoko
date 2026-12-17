@@ -32,7 +32,8 @@ trait EconomyTrait
         'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special',
         'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike', 'moped',
     ];
-    private const CAR_PRICE = 1000;
+    /** 車両購入価格（2026-12-18に1000→30000コインへ変更。クライアントの CAR_PRICE と合わせる） */
+    private const CAR_PRICE = 30000;
     private const QUEST_GOAL = 5;
     private const QUEST_BONUS = 5000;
     private const FEES = ['horn' => 1, 'chat' => 5, 'jump' => 200];
@@ -163,6 +164,45 @@ trait EconomyTrait
                 CONSTRAINT fk_distance_daily_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         );
+        // 招待コード（2026-12-18追加）: 全アカウントに8文字コードを持たせ、
+        // 使用記録を invite_redemptions に残す（詳細は InviteTrait）
+        $this->pdo->exec(
+            'CREATE TABLE IF NOT EXISTS invite_redemptions (
+                inviteeSecretId VARCHAR(64) NOT NULL,
+                inviterSecretId VARCHAR(64) NOT NULL,
+                inviteCode VARCHAR(8) NOT NULL,
+                redeemedAt INT NOT NULL DEFAULT 0,
+                inviteeBonusCoins INT NOT NULL DEFAULT 0,
+                inviterBonusCoins INT NOT NULL DEFAULT 0,
+                inviterBonusPaidAt INT NULL,
+                PRIMARY KEY (inviteeSecretId),
+                KEY idx_invite_inviter (inviterSecretId, redeemedAt),
+                CONSTRAINT fk_invite_invitee FOREIGN KEY (inviteeSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE,
+                CONSTRAINT fk_invite_inviter FOREIGN KEY (inviterSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $stmt = $this->pdo->prepare(
+            'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?'
+        );
+        $stmt->execute(['user_list']);
+        if (!in_array('inviteCode', array_column($stmt->fetchAll(), 'COLUMN_NAME'), true)) {
+            $this->pdo->exec('ALTER TABLE user_list ADD COLUMN inviteCode VARCHAR(8) NULL');
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?'
+        );
+        $stmt->execute(['user_list', 'inviteCode']);
+        if ($stmt->fetch() === false) {
+            $this->pdo->exec('ALTER TABLE user_list ADD UNIQUE KEY uq_user_invite_code (inviteCode)');
+        }
+        // 既存アカウントへ招待コードを発行する（コードの無い分だけ発行する）
+        $missing = $this->pdo->query(
+            "SELECT secretId FROM user_list WHERE inviteCode IS NULL OR inviteCode = ''"
+        )->fetchAll();
+        foreach ($missing as $row) {
+            $this->pdo->prepare('UPDATE user_list SET inviteCode = ? WHERE secretId = ?')
+                ->execute([$this->generateInviteCode(), $row['secretId']]);
+        }
         $columns = [
             'player_state' => [
                 'odometerKm' => 'DECIMAL(12,3) NOT NULL DEFAULT 0',
@@ -819,6 +859,8 @@ trait EconomyTrait
                  ON DUPLICATE KEY UPDATE distanceKm = distanceKm + VALUES(distanceKm), updatedAt = VALUES(updatedAt)'
             )->execute([$secretId, gmdate('Y-m-d', $now + 9 * 3600), $deltaKm, $now]);
         }
+        // 招待された側が累計100kmに達したら招待した側へ特典を付ける（1回だけ）
+        $this->payInviterBonusIfReached($secretId, $odo);
         return ['odometerKm' => $odo];
     }
 

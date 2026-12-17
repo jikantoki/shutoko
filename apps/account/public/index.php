@@ -10,7 +10,7 @@ declare(strict_types=1);
  * 1つの入口のルーティングにまとめたもの。
  *
  *   GET  /health          疎通確認
- *   POST /auth/register   {userId, password, mailAddress, playerName?, adminKey?}（メール認証なし）
+ *   POST /auth/register   {userId, password, mailAddress, playerName?, inviteCode?}（メール認証なし。招待コードで即時10万コイン）
  *   POST /auth/login      {userId, password} → 登録メールへ6桁コード送信（まだ未ログイン）
  *   POST /auth/login/otp  {userId, password, code} → コードが合えばトークンを返す
  *   POST /auth/login/mail {userId, password, mailAddress} → メール未登録の既存アカウント用
@@ -18,6 +18,8 @@ declare(strict_types=1);
  *   POST /auth/password/reset   {userId, mailAddress, code, newPassword}
  *   POST /auth/logout     Authorization: Bearer <token>
  *   GET  /me              Authorization: Bearer <token>
+ *   GET  /me/invite       自分の招待コード・入力可否・使ってくれた人の一覧
+ *   POST /me/invite/redeem {inviteCode} 登録から1ヶ月以内に招待コードを使う（即時10万コイン）
  *   GET  /me/state        サーバー側を正とする現在状態（設定・実績・進捗）
  *   PUT  /me/state        旧形式。設定だけ取り込み、実績は無視する
  *   PUT  /me/settings     {settings} 設定（名前・ナンバー・車・装備等）だけ更新
@@ -64,6 +66,7 @@ if (is_file($autoload)) {
     require dirname(__DIR__) . '/src/EconomyTrait.php';
     require dirname(__DIR__) . '/src/AccessTrait.php';
     require dirname(__DIR__) . '/src/ChatTrait.php';
+    require dirname(__DIR__) . '/src/InviteTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
 }
 
@@ -157,7 +160,7 @@ try {
             (string) ($body['password'] ?? ''),
             (string) ($body['mailAddress'] ?? ''),
             (string) ($body['playerName'] ?? ''),
-            (string) ($body['adminKey'] ?? ''),
+            (string) ($body['inviteCode'] ?? ''),
         );
         respond(201, ['ok' => true] + $result);
         return;
@@ -330,6 +333,15 @@ try {
     }
     if ($method === 'GET' && $path === '/me') {
         respond(200, ['ok' => true, 'user' => $user]);
+        return;
+    }
+    if ($method === 'GET' && $path === '/me/invite') {
+        respond(200, ['ok' => true] + $service->inviteInfo($secretId));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/invite/redeem') {
+        $body = jsonBody();
+        respond(200, ['ok' => true] + $service->redeemInvite($secretId, (string) ($body['inviteCode'] ?? '')));
         return;
     }
     if ($method === 'GET' && $path === '/me/state') {

@@ -35,6 +35,8 @@ export interface AccountUser {
   role: string
   isAdmin: boolean
   createdAt: number
+  /** 自分の招待コード（8文字。古いサーバーでは省略） */
+  inviteCode?: string
 }
 
 export const account = reactive({
@@ -534,13 +536,76 @@ export async function registerAccount(input: {
   userId: string
   password: string
   mailAddress?: string
-  adminKey?: string
+  /** 招待コード（任意。入れると即時10万コイン） */
+  inviteCode?: string
 }): Promise<void> {
   const data = await api('/auth/register', {
     method: 'POST',
     body: JSON.stringify({ ...input, playerName: settings.playerName }),
   })
   await afterLogin(String(data.token), data.user as AccountUser)
+}
+
+/** 自分の招待コードを使ってくれた人（招待ページの一覧用） */
+export interface InviteInvitee {
+  userId: string
+  playerName: string
+  createdAt: number
+  redeemedAt: number
+  odometerKm: number
+  targetKm: number
+  bonusCoins: number
+  bonusPaid: boolean
+  bonusPaidAt: number | null
+}
+
+/** 自分の招待まわりの情報（GET /me/invite） */
+export interface InviteInfo {
+  inviteCode: string
+  inviteeBonusCoins: number
+  inviterBonusCoins: number
+  inviterTargetKm: number
+  /** 登録から1ヶ月以内・未使用なら後から招待コードを入れられる */
+  canRedeem: boolean
+  redeemDeadline: number
+  redeemed: {
+    inviteCode: string
+    inviterUserId: string
+    inviterName: string
+    redeemedAt: number
+    bonusCoins: number
+  } | null
+  invitees: InviteInvitee[]
+  inviteeCount: number
+  bonusPaidCount: number
+}
+
+/** 自分の招待コード・入力可否・使ってくれた人の一覧を取得する */
+export async function fetchInviteInfo(): Promise<InviteInfo> {
+  const data = await api('/me/invite')
+  const info = data as unknown as InviteInfo
+  if (account.user && info.inviteCode) account.user.inviteCode = info.inviteCode
+  return info
+}
+
+/** 招待コードを後から使う（登録から1ヶ月以内・1回だけ。即時10万コイン） */
+export async function redeemInviteCode(inviteCode: string): Promise<InviteInfo> {
+  const data = await api('/me/invite/redeem', {
+    method: 'POST',
+    body: JSON.stringify({ inviteCode }),
+  })
+  if (typeof data.coins === 'number') setCoins(Number(data.coins) + pendingCoinDelta)
+  return data as unknown as InviteInfo
+}
+
+/** 招待リンク（開くと新規登録画面に招待コードが入った状態になる） */
+export function inviteLink(code: string): string {
+  return `https://shutoko.enoki.xyz/account?mode=register&invite=${encodeURIComponent(code)}`
+}
+
+/** 共有用の文面（招待コードとリンク） */
+export function inviteShareText(code: string): string {
+  return `Shutoko Drive で一緒に走ろう！招待コード ${code} を新規登録時に入れると10万コインもらえます。${inviteLink(code)}`
 }
 
 /** ログイン第1段階の結果（まだ未ログイン。6桁コード入力へ進む） */

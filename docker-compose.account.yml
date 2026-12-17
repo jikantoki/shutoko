@@ -55,11 +55,6 @@ services:
       DB_NAME: "${MYSQL_DATABASE:-shutoko}"
       DB_USER: "${MYSQL_USER:-shutoko}"
       DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD を .env に設定してください}"
-      # 管理者アカウント登録キー（任意。設定した場合のみ、登録時に adminKey が
-      # 一致したアカウントが role=admin になる。実値は .env に書く）
-      ADMIN_REGISTER_KEY: "${ADMIN_REGISTER_KEY:-}"
-      ADMIN_REGISTER_MAX: "${ADMIN_REGISTER_MAX:-1}"
-      ADMIN_ALLOWED_EMAIL: "${ADMIN_ALLOWED_EMAIL:-}"
       # メール送信（ログイン用6桁コード。実値は .env に書く）
       ACCOUNT_MAIL_MODE: "${ACCOUNT_MAIL_MODE:-}"
       # ゲームサーバーからの内部付与キー（docker-compose.yml 側と同じ値）

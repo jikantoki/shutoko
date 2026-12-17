@@ -32,6 +32,7 @@ final class AccountService
     use EconomyTrait;
     use AccessTrait;
     use ChatTrait;
+    use InviteTrait;
 
     /** ログイン失敗がこの回数に達したら一時ロックする */
     private const MAX_LOGIN_FAILURES = 10;
@@ -49,13 +50,15 @@ final class AccountService
 
     /**
      * アカウントを作ってアクセストークンを返す。
-     * adminKey が env.php / 環境変数の管理者登録キーと一致し、管理者数が
-     * 上限未満のときだけ role=admin になる（テンプレートの管理者登録制限）。
+     * 招待コード（任意）が入っていれば、登録と同時に新規側へ10万コインを付ける。
+     * 管理者アカウントの登録経路は2026-12-18に撤廃した（既存の管理者はそのまま。
+     * 管理画面は ADMIN_USERS で判定する）。
      *
      * @return array{token:string, user:array<string,mixed>}
      */
-    public function register(string $userId, string $password, string $mailAddress, string $playerName, string $adminKey): array
+    public function register(string $userId, string $password, string $mailAddress, string $playerName, string $inviteCode): array
     {
+        $this->ensureEconomySchema();
         $userId = trim($userId);
         if (!preg_match('/^[A-Za-z0-9_.-]{3,64}$/', $userId)) {
             throw new ApiException(400, 'ログインIDは半角英数字と _ . - の3〜64文字にしてください');
@@ -73,23 +76,8 @@ final class AccountService
             throw new ApiException(400, 'メールアドレスの形式が正しくありません');
         }
 
-        $role = 'user';
-        if ($adminKey !== '') {
-            $expected = Database::config('ADMIN_REGISTER_KEY', 'Admin_Register_Key');
-            $max = (int) Database::config('ADMIN_REGISTER_MAX', 'Admin_Register_Max', '1');
-            $allowedMail = Database::config('ADMIN_ALLOWED_EMAIL', 'Admin_Allowed_Email');
-            if ($expected === '' || !hash_equals($expected, $adminKey)) {
-                throw new ApiException(403, '管理者登録キーが無効です');
-            }
-            if ($allowedMail !== '' && strcasecmp($allowedMail, $mailAddress) !== 0) {
-                throw new ApiException(403, '指定されたメールアドレスでは管理者登録できません');
-            }
-            $count = (int) $this->pdo->query("SELECT COUNT(*) FROM user_list WHERE role = 'admin'")->fetchColumn();
-            if ($count >= max(1, $max)) {
-                throw new ApiException(409, '管理者アカウントは既に作成されています');
-            }
-            $role = 'admin';
-        }
+        // 招待コードは登録前に検証する（打ち間違いのまま作って特典を取り逃がさない）
+        $inviter = trim($inviteCode) !== '' ? $this->inviteOwner($inviteCode) : null;
 
         $stmt = $this->pdo->prepare('SELECT secretId FROM user_list WHERE userId = ?');
         $stmt->execute([$userId]);
@@ -106,18 +94,38 @@ final class AccountService
 
         $secretId = bin2hex(random_bytes(24));
         $now = time();
+        $ownInviteCode = $this->generateInviteCode();
         $this->pdo->beginTransaction();
         try {
-            $this->pdo->prepare('INSERT INTO user_list (secretId, userId, createdAt, lastLoginAt, status, role) VALUES (?, ?, ?, ?, ?, ?)')
-                ->execute([$secretId, $userId, $now, $now, $role === 'admin' ? 'admin' : 'active', $role]);
+            $this->pdo->prepare('INSERT INTO user_list (secretId, userId, createdAt, lastLoginAt, status, role, inviteCode) VALUES (?, ?, ?, ?, ?, ?, ?)')
+                ->execute([$secretId, $userId, $now, $now, 'active', 'user', $ownInviteCode]);
             $this->pdo->prepare('INSERT INTO user_secret_list (secretId, password, otp) VALUES (?, ?, NULL)')
                 ->execute([$secretId, password_hash($password, PASSWORD_DEFAULT)]);
             $this->pdo->prepare('INSERT INTO user_mail_list (secretId, mailAddress, status, token) VALUES (?, ?, ?, NULL)')
                 ->execute([$secretId, $mailAddress !== '' ? $mailAddress : null, $mailAddress !== '' ? 'Uncertified' : 'None']);
             $this->pdo->prepare('INSERT INTO user_profile_list (secretId, icon, coverImg, name, message) VALUES (?, NULL, NULL, ?, NULL)')
                 ->execute([$secretId, mb_substr(trim($playerName), 0, 64)]);
-            $this->pdo->prepare('INSERT INTO player_state (secretId, coins, updatedAt) VALUES (?, 1000, ?)')
-                ->execute([$secretId, $now]);
+            $initialCoins = 1000 + ($inviter !== null ? self::INVITE_INVITEE_BONUS : 0);
+            $this->pdo->prepare('INSERT INTO player_state (secretId, coins, totalEarned, updatedAt) VALUES (?, ?, ?, ?)')
+                ->execute([$secretId, $initialCoins, $inviter !== null ? self::INVITE_INVITEE_BONUS : 0, $now]);
+            if ($inviter !== null) {
+                // 使用記録と特典の台帳を登録と同じ取引で残す（片方だけ残らないように）
+                $this->pdo->prepare(
+                    'INSERT INTO invite_redemptions
+                        (inviteeSecretId, inviterSecretId, inviteCode, redeemedAt, inviteeBonusCoins, inviterBonusCoins)
+                     VALUES (?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    $secretId, $inviter['secretId'], $inviter['inviteCode'], $now,
+                    self::INVITE_INVITEE_BONUS, self::INVITE_INVITER_BONUS,
+                ]);
+                $this->pdo->prepare(
+                    'INSERT INTO coin_ledger (secretId, idempotencyKey, delta, reason, balanceAfter, createdAt)
+                     VALUES (?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    $secretId, 'invite-invitee:' . $secretId, self::INVITE_INVITEE_BONUS,
+                    'invite:invitee', $initialCoins, $now,
+                ]);
+            }
             $this->pdo->commit();
         } catch (\Throwable $e) {
             $this->pdo->rollBack();
@@ -509,8 +517,10 @@ final class AccountService
     /** @return array<string,mixed> クライアントへ返してよいユーザー情報 */
     public function publicUser(string $secretId): array
     {
+        // 既存アカウントの招待コード後付けもここで拾う（自分のコードだけ返す）
+        $inviteCode = $this->ensureInviteCode($secretId);
         $stmt = $this->pdo->prepare(
-            'SELECT u.userId, u.createdAt, u.role, p.name AS playerName
+            'SELECT u.userId, u.createdAt, u.role, u.inviteCode, p.name AS playerName
              FROM user_list u LEFT JOIN user_profile_list p ON p.secretId = u.secretId
              WHERE u.secretId = ?'
         );
@@ -526,6 +536,7 @@ final class AccountService
             'role' => $row['role'],
             'isAdmin' => $row['role'] === 'admin',
             'createdAt' => (int) $row['createdAt'],
+            'inviteCode' => $inviteCode,
         ];
     }
 

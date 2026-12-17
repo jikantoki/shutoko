@@ -16,11 +16,14 @@ import MiniMap from '../components/MiniMap.vue'
 import MapDialog from '../components/MapDialog.vue'
 import LandscapeGate from '../components/LandscapeGate.vue'
 import BenchmarkOverlay from '../components/BenchmarkOverlay.vue'
+import InviteDialog from '../components/InviteDialog.vue'
 
 const route = useRoute()
 
 const view = ref<HTMLDivElement>()
 const panel = ref<'none' | 'plate' | 'settings'>('none')
+/** 招待コードのダイアログを開いているか */
+const inviteOpen = ref(false)
 const loadFailed = ref(false)
 /** 読み込みが一定時間進まないとき（無表示で固まって見えないよう理由と再読み込み手段を出す） */
 const loadStalled = ref(false)
@@ -186,6 +189,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
       <RouterLink to="/settings" class="btn" title="設定画面へ（走行は終了します）">メニュー</RouterLink>
       <button class="btn" @click="panel = panel === 'plate' ? 'none' : 'plate'">車・ナンバー</button>
       <button class="btn" @click="panel = panel === 'settings' ? 'none' : 'settings'">設定</button>
+      <button class="btn" @click="inviteOpen = true">招待</button>
     </div>
     <!-- 車・ナンバー／設定ダイアログ: 開いている間はプレイ画面を暗くし、
          ダイアログの外をクリック／タップするとプレイ画面に戻る（全体地図と同じ形）。
@@ -199,6 +203,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
       <PlateEditor v-if="panel === 'plate'" @apply="apply('plate')" @close="closePanel" />
       <SettingsPanel v-if="panel === 'settings'" @apply="apply" @close="closePanel" />
     </div>
+    <InviteDialog v-if="inviteOpen" @close="inviteOpen = false" />
     <TouchControls />
     <MapDialog v-if="hud.mapOpen" />
     <!-- スマホではフルスクリーンの横向きに固定（縦向きのときは案内を出す） -->

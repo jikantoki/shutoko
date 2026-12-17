@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS user_list (
   lastLoginAt INT NULL COMMENT '最終ログイン時間のunixtime（未ログインなら NULL）',
   status TEXT COMMENT 'ユーザーステータス（active / admin / disabled。disabled は無効アカウント）',
   role VARCHAR(32) NOT NULL DEFAULT 'user' COMMENT 'ユーザー権限 (admin / user)',
+  inviteCode VARCHAR(8) NULL COMMENT '自分の招待コード（8文字。全アカウントに発行。既存分はAPIが後付け）',
   PRIMARY KEY (secretId),
-  UNIQUE KEY userId (userId)
+  UNIQUE KEY userId (userId),
+  UNIQUE KEY uq_user_invite_code (inviteCode)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS user_secret_list (
@@ -223,7 +225,7 @@ CREATE TABLE IF NOT EXISTS coin_ledger (
   secretId VARCHAR(64) NOT NULL,
   idempotencyKey VARCHAR(128) NOT NULL COMMENT '再送しても1回だけ計上するためのキー',
   delta BIGINT NOT NULL COMMENT '増減額（マイナスは料金・購入）',
-  reason VARCHAR(64) NOT NULL COMMENT 'charge:horn / purchase:taxi / job:delivery / driving / event / admin 等',
+  reason VARCHAR(64) NOT NULL COMMENT 'charge:horn / purchase:taxi / job:delivery / driving / invite:invitee / invite:inviter / event / admin 等',
   balanceAfter BIGINT NOT NULL COMMENT '取引後の残高',
   createdAt INT NOT NULL,
   PRIMARY KEY (id),
@@ -327,4 +329,24 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   PRIMARY KEY (randId),
   KEY idx_chat_sent (sentAt, randId),
   KEY idx_chat_user_sent (userId, sentAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 招待コードの使用記録（2026-12-18追加）。
+-- 新規側は使用と同時に10万コイン、招待した側は新規側の累計走行距離が
+-- 100kmに達した時点で20万コイン（inviterBonusPaidAt に支払時刻が入る）。
+-- 使えるのは1アカウント1回だけ（主キーが inviteeSecretId）。自分のコードは使えない。
+-- 登録時に忘れても登録から1ヶ月以内なら後から入れられる。行は消さない。
+-- 付与は coin_ledger にも冪等キー（invite-invitee:{secretId} / invite-inviter:{secretId}）で残る。
+CREATE TABLE IF NOT EXISTS invite_redemptions (
+  inviteeSecretId VARCHAR(64) NOT NULL COMMENT '招待コードを使った側（新規アカウント）',
+  inviterSecretId VARCHAR(64) NOT NULL COMMENT '招待コードの所有者',
+  inviteCode VARCHAR(8) NOT NULL COMMENT '使われた招待コード',
+  redeemedAt INT NOT NULL DEFAULT 0 COMMENT '使用時刻unixtime',
+  inviteeBonusCoins INT NOT NULL DEFAULT 0 COMMENT '新規側の即時特典（100000）',
+  inviterBonusCoins INT NOT NULL DEFAULT 0 COMMENT '招待した側の特典（200000。100km走行時）',
+  inviterBonusPaidAt INT NULL COMMENT '招待した側へ特典を払った時刻unixtime（未払いは NULL）',
+  PRIMARY KEY (inviteeSecretId),
+  KEY idx_invite_inviter (inviterSecretId, redeemedAt),
+  CONSTRAINT fk_invite_invitee FOREIGN KEY (inviteeSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE,
+  CONSTRAINT fk_invite_inviter FOREIGN KEY (inviterSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

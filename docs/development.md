@@ -424,9 +424,9 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 の `database.sql` / `env.example.php` / `php/` の構成で、内部ID `secretId` と
 表示ID `userId` を分けるテーブル構成（`user_list` / `user_secret_list` /
 `user_mail_list` / `user_profile_list` / `user_accesstoken_list`）と、
-`env.php` に設定を置く形、管理者登録キー＋上限による管理者登録制限を取り入れています。
+`env.php` に設定を置く形を取り入れています（管理者登録キーによる管理者登録は2026-12-18に撤廃）。
 テンプレートにあった友達・位置情報・プッシュ通知・API管理のテーブルは使わないため入れず、
-代わりにプレイヤーデータ用テーブル（`player_state` / `player_settings` / `owned_cars` / `coin_ledger` / `jobs` / `job_history` / `violations` / `player_distance_daily`）を足しました。
+代わりにプレイヤーデータ用テーブル（`player_state` / `player_settings` / `owned_cars` / `coin_ledger` / `jobs` / `job_history` / `violations` / `player_distance_daily` / `invite_redemptions`）を足しました。
 
 テンプレートとの違い（意図的なもの）:
 
@@ -475,7 +475,7 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 - スキーマは `apps/account/database/schema.sql` で、**常に最新のDB構造**を表します（SQL側の構成を変えたら必ずこのファイルも更新し、新規構築はこのファイルだけで完結させます）。MySQL の初回起動時にだけ実行されます（データボリューム `mysql-data` が空のとき）。既存ボリュームでは実行されないため、アカウントAPIが不足テーブル・列を自動で足します（`EconomyTrait::ensureEconomySchema`）。手で追随させる手順は下記「アカウントDBの移行」に書いてあります
 - composer の依存は PHPMailer（`phpmailer/phpmailer`）のみで、`vendor/` はイメージ内で作ってリポジトリには入れません。PHPMailer は 7.4.0 未満がセキュリティアドバイザリ（ヘッダーインジェクション等8件、2026-12-04公表）に該当し、テンプレートの `^6.8` 指定では 7.0 未満しか入らないため composer の advisories block でインストールが止まります。そのため `^7.4`（修正版 7.4.0 以降）を指定しています。アドバイザリを無視する設定では誤魔化しません。`composer.lock` がある場合は Docker ビルドでそれを使って固定します（再現性のため、生成したらリポジトリに入れてください。生成は `apps/account/` で `composer install`（または `composer update phpmailer/phpmailer`）を実行し、できた `composer.lock` をコミットします。lock が無い間はビルド時に `composer.json` から解決します）
 - メール送信（ログイン用6桁コード）は SMTP 設定が必要です。環境変数 `SMTP_HOST` / `SMTP_PORT`（既定587、465は暗黙TLS）/ `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_ADDRESS` / `SMTP_FROM_NAME`、または `env.php` の定数 `SMTP_Server` / `SMTP_Port` / `SMTP_Username` / `SMTP_Password` / `SMTP_Mailaddress` / `SMTP_Name`（テンプレートと同じ名前）で受け取ります。実値は `.env` / `env.php`（どちらも git 管理外）に書き、リポジトリには書きません。**SMTP 未設定の場合はコードを送れずログインできません**（黙ってログへ出すと本番で漏れるため）。開発時にコードをサーバーログ（`docker compose logs account`）で確認したい場合だけ、明示的に `ACCOUNT_MAIL_MODE=log` を設定してください（本番では使わないこと）
-- 管理者アカウントは、`.env` の `ADMIN_REGISTER_KEY` を設定したうえで、登録時に同じキーを送ったアカウントだけ `role=admin` になります（上限は `ADMIN_REGISTER_MAX`、既定1。`ADMIN_ALLOWED_EMAIL` でメールアドレスも絞れます）。キーが空なら管理者登録はできません
+- 管理者アカウントの登録経路（登録時の管理者登録キー）は2026-12-18に撤廃しました。既存の `role=admin` アカウントはそのまま使え、管理画面（`/admin`・`/analysis`）は従来どおり `ADMIN_USERS` で判定します。新規登録画面のその欄は招待コード入力になりました（下記）
 
 用意が必要な設定項目（実値はユーザー側で `.env` / `env.php` に書く。雛形は `.env.example` と `apps/account/env.example.php`）:
 
@@ -488,9 +488,6 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `SMTP_PASSWORD` / `SMTP_Password` | SMTP パスワード | ログインに必須 |
 | `SMTP_FROM_ADDRESS` / `SMTP_Mailaddress` | 送信元メールアドレス | ログインに必須 |
 | `SMTP_FROM_NAME` / `SMTP_Name` | 差出名（既定 Shutoko Drive） | 任意 |
-| `ADMIN_REGISTER_KEY` / `Admin_Register_Key` | 管理者アカウント登録キー | 管理者を作る場合のみ |
-| `ADMIN_REGISTER_MAX` / `Admin_Register_Max` | 管理者数の上限（既定1） | 任意 |
-| `ADMIN_ALLOWED_EMAIL` / `Admin_Allowed_Email` | 管理者登録を許可するメールアドレス | 任意 |
 | `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
 | `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
 | `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
@@ -504,14 +501,16 @@ API（`apps/account/public/index.php`）:
 | メソッド・パス | 内容 |
 |---|---|
 | `GET /health` | 疎通確認 |
-| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `adminKey` 任意）。メール認証は無く、そのままトークンを返す |
+| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `inviteCode` 任意）。メール認証は無く、そのままトークンを返す。招待コードが合えば即時10万コイン |
 | `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`） |
 | `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す |
 | `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
 | `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
 | `POST /auth/password/reset` | パスワード再設定の実行（コード有効期限10分・試行5回・再送60秒。成功で既存トークンは全失効） |
 | `POST /auth/logout` | トークンを失効させる |
-| `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` 含む） |
+| `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` / 自分の `inviteCode` 含む） |
+| `GET /me/invite` | 自分の招待コード・後入力の可否と期限・使ってくれた人の一覧（走行距離と特典支払い状況） |
+| `POST /me/invite/redeem` | 招待コードを後から使う（登録から1ヶ月以内・1回だけ・自分のコード不可。即時10万コイン） |
 | `GET /me/state` | サーバー側を正とする現在状態（設定・実績・進捗）の取得 |
 | `PUT /me/state` | 旧形式。設定だけ取り込み、実績は無視する |
 | `PUT /me/settings` | 設定（名前・ナンバー・車種・色・装備・ホーン等）だけ更新 |
@@ -536,7 +535,7 @@ API（`apps/account/public/index.php`）:
 クライアント側（`/account` ページ、`apps/client/src/game/account.ts`）:
 
 - **プレイにはアカウント登録・ログインが必須**です。未ログインで `/play`・`/settings`・
-  `/profile`・`/violations` を開くと `/account?redirect=...` へ送られ、ログイン後に元の画面へ戻ります。
+  `/profile`・`/violations`・`/invite` を開くと `/account?redirect=...` へ送られ、ログイン後に元の画面へ戻ります。
   トップページ・観覧（`/view`）・サーバー状況（`/stats`）・公開プロフィールは未ログインでも見られます。
   ゲームサーバーへの WebSocket 参加も、hello のトークンをアカウントAPIで検証してから許可します
   （観覧接続は未ログイン可。オフライン交通モードでもプレイ画面自体はログイン必須です）
@@ -602,6 +601,23 @@ API（`apps/account/public/index.php`）:
   チャット履歴 `chat_messages`（旧: 30日で削除）は、行を消さずに残す形に変えました。
   画面（`/analysis`）の表示は従来どおり過去30日の集計・過去30日のチャットだけです。
   `ACCESS_RETENTION_DAYS` 環境変数は廃止しました（設定が残っていても無視されます）
+- **招待コード（2026-12-18）**: 全アカウント（既存含む）が8文字の招待コードを1つ持ちます
+  （`user_list.inviteCode`。紛らわしい 0/O・1/I/L を除く31文字から発行し、既存アカウント分は
+  アカウントAPIが自動で後付けします）。新規登録時にコードを入れると新規側へ即時100,000コイン、
+  登録時に忘れても**登録から1ヶ月以内**なら後から入れられます（1アカウント1回だけ、自分の
+  コードは使用不可。打ち間違いは登録前に弾きます）。招待した側は、招待された側の**累計走行距離が
+  100kmに達した時点**で200,000コイン（走行進捗の更新時に判定。既に100km以上走っていた場合は
+  コード使用時に判定）。使用記録は `invite_redemptions` に残し、付与は `coin_ledger` の冪等キー
+  （`invite-invitee:{secretId}` / `invite-inviter:{secretId}`）で二重付与を防ぎます。
+  自分のコードはトップページとプレイ画面の「招待」ダイアログ（共有ボタン・コピーつき）と
+  招待ページ `/invite` で見られ、`/invite` では使ってくれた人の一覧（名前・表示ID・登録日・
+  コード使用日・累計走行距離・特典の支払い状況）も見られます。共有リンク
+  （`/account?mode=register&invite=XXXXXXXX`）を開くと新規登録画面にコードが入った状態になります。
+  メールアドレス・内部IDは一覧に出しません。実装は `apps/account/src/InviteTrait.php`、
+  `apps/client/src/components/InviteDialog.vue`、`apps/client/src/pages/InvitePage.vue` です
+- **車両価格（2026-12-18）**: 軽系8車種と原付以外は1車種30,000コインに変更しました
+  （従来1,000コイン。クライアントとサーバーの `CAR_PRICE` を揃え、残高・所有の判定は
+  従来どおりサーバー側です。購入済み車種はそのまま使えます）
 
 管理画面（`/admin`）に入れるアカウントと、アカウント一覧・公開プロフィール:
 
@@ -638,7 +654,7 @@ API（`apps/account/public/index.php`）:
 schema.sql が再実行されませんが、アカウントAPIが不足テーブル・列を自動で足すため、
 通常はデプロイ（再ビルド・再起動）と `.env` への `ACCOUNT_INTERNAL_KEY` 追加だけで追随できます。
 手で追随させる場合は、schema.sql の新しいテーブル（`player_settings` / `owned_cars` /
-`coin_ledger` / `jobs` / `access_sessions` / `player_distance_daily`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
+`coin_ledger` / `jobs` / `access_sessions` / `player_distance_daily` / `invite_redemptions`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
 （既にある列はエラーになるため、その列だけ飛ばしてください）:
 
 ```sql
@@ -677,6 +693,9 @@ UPDATE jobs SET pickupLat = 35.6795 - pickupZ / 110950,
 UPDATE jobs SET isCompleted = 1, finishedAt = COALESCE(finishedAt, completedAt)
  WHERE status = 'completed';
 UPDATE jobs SET finishedAt = expiresAt WHERE status = 'expired' AND finishedAt IS NULL;
+-- 招待コード（2026-12-18。既存アカウントへのコード発行はAPIが自動で行う）
+ALTER TABLE user_list ADD COLUMN inviteCode VARCHAR(8) NULL,
+  ADD UNIQUE KEY uq_user_invite_code (inviteCode);
 -- さらに古い環境（ログイン試行まわりの列が無い場合）
 ALTER TABLE user_list ADD COLUMN lastLoginAt INT NULL;
 ALTER TABLE user_secret_list
