@@ -30,14 +30,14 @@ declare(strict_types=1);
  *   POST /me/jobs/{id}/accept|pickup|complete|cancel  受注・集荷・完了・取消
  *   POST /internal/coins/adjust {userId, delta, reason, idempotencyKey}
  *                         ゲームサーバー専用（X-Internal-Key 必須）
- *   POST /internal/access/batch {records, retentionDays?}
+ *   POST /internal/access/batch {records}
  *                         アクセス統計の記録（ゲームサーバー専用。接続ごとにIP・地域・
  *                         開始／生存確認／終了を access_sessions へ保管）
  *   POST /internal/access/summary {days?}
  *                         アクセス統計の集計（ゲームサーバー専用。/analysis が
  *                         管理画面の認証を通して中継する。公開APIは無い）
  *   POST /internal/chat/batch {messages}
- *                         チャット履歴の記録（ゲームサーバー専用。30日で消す）
+ *                         チャット履歴の記録（ゲームサーバー専用。行は消さず、画面は過去30日分）
  *   POST /internal/chat/list {limit?, beforeAt?, beforeId?, query?}
  *                         チャット履歴の取得（ゲームサーバー専用。/analysis が
  *                         管理画面の認証を通して中継する。公開APIは無い）
@@ -250,7 +250,7 @@ try {
         $body = jsonBody();
         if ($path === '/internal/access/batch') {
             $records = is_array($body['records'] ?? null) ? $body['records'] : [];
-            $result = $service->recordAccess($records, (int) ($body['retentionDays'] ?? 400));
+            $result = $service->recordAccess($records);
         } else {
             $result = $service->accessSummary((int) ($body['days'] ?? 30));
         }

@@ -556,7 +556,7 @@ onBeforeUnmount(() => {
                 <thead>
                   <tr>
                     <th>表示ID</th><th>プレイヤー名</th><th>role</th><th>登録日</th><th>最終ログイン</th>
-                    <th>コイン</th><th>配達完了</th><th>違反/事故</th><th>状態</th><th></th>
+                    <th>コイン</th><th>走行距離</th><th>受注/完了/取消</th><th>違反/事故</th><th>状態</th><th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -567,7 +567,8 @@ onBeforeUnmount(() => {
                     <td>{{ fmtDate(u.createdAt) }}</td>
                     <td>{{ fmtDate(u.lastLoginAt) }}</td>
                     <td>{{ u.coins === null ? '—' : u.coins.toLocaleString() }}</td>
-                    <td>{{ u.jobsCompleted.toLocaleString() }}</td>
+                    <td>{{ u.odometerKm == null ? '—' : `${Math.floor(u.odometerKm).toLocaleString()} km` }}</td>
+                    <td>{{ (u.jobsAccepted ?? u.jobsCompleted).toLocaleString() }} / {{ u.jobsCompleted.toLocaleString() }} / {{ (u.jobsCancelled ?? 0).toLocaleString() }}</td>
                     <td>{{ u.violations }} / {{ u.accidents }}</td>
                     <td>{{ u.disabled ? '無効' : '有効' }}</td>
                     <td>

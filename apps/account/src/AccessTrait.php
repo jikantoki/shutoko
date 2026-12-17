@@ -12,7 +12,7 @@ namespace Shutoko\Account;
  * 閲覧できるのは管理画面の認証を通った /analysis だけ（公開APIは無い）。
  * 地域（国・都道府県／州・市区町村）はゲームサーバー側で決めて送る
  * （逆プロキシのヘッダか、ローカルのGeoIP CSV。外部サービスへIPは送らない）。
- * 保持期間を過ぎた行は集計・記録のついでに消す（既定400日）。
+ * 行は消さずに残す（画面の集計だけ過去30日に絞る）。
  *
  * セッションの種類:
  *   page       ページ表示（index.html の配信。開始＝終了で1件）
@@ -79,7 +79,7 @@ trait AccessTrait
      * @param array<int,mixed> $records
      * @return array{recorded:int}
      */
-    public function recordAccess(array $records, int $retentionDays = 400): array
+    public function recordAccess(array $records): array
     {
         $this->ensureAccessSchema();
         $now = (int) (microtime(true) * 1000);
@@ -151,12 +151,7 @@ trait AccessTrait
                 $recorded++;
             }
         }
-        // 保持期間を過ぎた行を消す（毎回やると重いので、記録のついでに軽く）
-        $keepDays = max(31, min(3650, $retentionDays));
-        $this->pdo->prepare('DELETE FROM access_sessions WHERE startedAt < ? LIMIT 5000')
-            ->execute([$now - $keepDays * 86400_000]);
-        // 誰も発言しない間もチャット履歴の保持期間（30日）を守る
-        $this->purgeChat($now);
+        // 行は消さない（古い分は画面の集計に出さないだけ）
         return ['recorded' => $recorded];
     }
 

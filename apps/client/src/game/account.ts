@@ -689,6 +689,12 @@ export interface AdminAccountUser {
   lastLoginAt: number | null
   coins: number | null
   jobsCompleted: number
+  /** 受注した案件数（配送＋タクシー。古いサーバーでは省略） */
+  jobsAccepted?: number
+  /** 取消した案件数（古いサーバーでは省略） */
+  jobsCancelled?: number
+  /** 累計走行距離km（古いサーバーでは省略） */
+  odometerKm?: number | null
   violations: number
   accidents: number
   carModel: string | null

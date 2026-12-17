@@ -112,6 +112,7 @@ trait EconomyTrait
                 secretId VARCHAR(64) NOT NULL,
                 kind VARCHAR(16) NOT NULL,
                 status VARCHAR(16) NOT NULL DEFAULT \'offered\',
+                isCompleted TINYINT(1) NOT NULL DEFAULT 0,
                 mode VARCHAR(16) NULL,
                 pickupName VARCHAR(255) NOT NULL DEFAULT \'\',
                 dropoffName VARCHAR(255) NOT NULL DEFAULT \'\',
@@ -119,6 +120,14 @@ trait EconomyTrait
                 pickupZ DOUBLE NOT NULL DEFAULT 0,
                 dropoffX DOUBLE NOT NULL DEFAULT 0,
                 dropoffZ DOUBLE NOT NULL DEFAULT 0,
+                pickupLat DOUBLE NULL,
+                pickupLon DOUBLE NULL,
+                dropoffLat DOUBLE NULL,
+                dropoffLon DOUBLE NULL,
+                acceptedX DOUBLE NULL,
+                acceptedZ DOUBLE NULL,
+                acceptedLat DOUBLE NULL,
+                acceptedLon DOUBLE NULL,
                 routeM INT NOT NULL DEFAULT 0,
                 baseCoins INT NOT NULL DEFAULT 0,
                 estSec INT NOT NULL DEFAULT 0,
@@ -129,6 +138,8 @@ trait EconomyTrait
                 acceptedAt INT NULL,
                 pickedUpAt INT NULL,
                 completedAt INT NULL,
+                cancelledAt INT NULL,
+                finishedAt INT NULL,
                 bonusRate DOUBLE NOT NULL DEFAULT 0,
                 bonusCoins INT NOT NULL DEFAULT 0,
                 totalCoins INT NOT NULL DEFAULT 0,
@@ -138,7 +149,18 @@ trait EconomyTrait
                 autoUsed TINYINT(1) NOT NULL DEFAULT 0,
                 PRIMARY KEY (id),
                 KEY idx_jobs_user_status (secretId, status),
+                KEY idx_jobs_user_offered (secretId, offeredAt),
                 CONSTRAINT fk_jobs_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE IF NOT EXISTS player_distance_daily (
+                secretId VARCHAR(64) NOT NULL,
+                day DATE NOT NULL,
+                distanceKm DECIMAL(12,3) NOT NULL DEFAULT 0,
+                updatedAt INT NOT NULL DEFAULT 0,
+                PRIMARY KEY (secretId, day),
+                CONSTRAINT fk_distance_daily_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         );
         $columns = [
@@ -160,8 +182,28 @@ trait EconomyTrait
                 'elapsedSec' => 'INT NOT NULL DEFAULT 0',
                 'violations' => 'INT NOT NULL DEFAULT 0',
                 'accidents' => 'INT NOT NULL DEFAULT 0',
+                'jobId' => 'BIGINT UNSIGNED NULL',
+                'pickupLat' => 'DOUBLE NULL',
+                'pickupLon' => 'DOUBLE NULL',
+                'dropoffLat' => 'DOUBLE NULL',
+                'dropoffLon' => 'DOUBLE NULL',
+                'acceptedAt' => 'INT NULL',
+            ],
+            'jobs' => [
+                'isCompleted' => 'TINYINT(1) NOT NULL DEFAULT 0',
+                'pickupLat' => 'DOUBLE NULL',
+                'pickupLon' => 'DOUBLE NULL',
+                'dropoffLat' => 'DOUBLE NULL',
+                'dropoffLon' => 'DOUBLE NULL',
+                'acceptedX' => 'DOUBLE NULL',
+                'acceptedZ' => 'DOUBLE NULL',
+                'acceptedLat' => 'DOUBLE NULL',
+                'acceptedLon' => 'DOUBLE NULL',
+                'cancelledAt' => 'INT NULL',
+                'finishedAt' => 'INT NULL',
             ],
         ];
+        $jobsColumnsAdded = false;
         foreach ($columns as $table => $defs) {
             $stmt = $this->pdo->prepare(
                 'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?'
@@ -171,9 +213,44 @@ trait EconomyTrait
             foreach ($defs as $name => $def) {
                 if (!in_array($name, $existing, true)) {
                     $this->pdo->exec("ALTER TABLE {$table} ADD COLUMN {$name} {$def}");
+                    if ($table === 'jobs') {
+                        $jobsColumnsAdded = true;
+                    }
                 }
             }
         }
+        // 既存の受注記録へ緯度経度・完了可否・終了時刻を後から埋める
+        // （ゲーム内座標が残っているので、過去分も同じ式で変換できる。
+        //   列を足した直後だけ実行し、通常のリクエストでは走査しない）
+        if ($jobsColumnsAdded) {
+        $this->pdo->exec(
+            'UPDATE jobs SET
+                pickupLat = 35.6795 - pickupZ / 110950,
+                pickupLon = 139.7625 + pickupX / 90424.37455848884,
+                dropoffLat = 35.6795 - dropoffZ / 110950,
+                dropoffLon = 139.7625 + dropoffX / 90424.37455848884
+             WHERE pickupLat IS NULL'
+        );
+        $this->pdo->exec(
+            "UPDATE jobs SET isCompleted = 1, finishedAt = COALESCE(finishedAt, completedAt)
+             WHERE status = 'completed'"
+        );
+        $this->pdo->exec(
+            "UPDATE jobs SET finishedAt = expiresAt
+             WHERE status = 'expired' AND finishedAt IS NULL"
+        );
+        }
+    }
+
+    /**
+     * ゲーム内座標（x=東、z=南がプラス、単位m）から緯度経度へ。
+     * packages/shared/src/geo.ts の localToLonLat と同じ原点・式。
+     *
+     * @return array{0:float,1:float} [緯度, 経度]
+     */
+    private static function localToLatLon(float $x, float $z): array
+    {
+        return [35.6795 - $z / 110950.0, 139.7625 + $x / 90424.37455848884];
     }
 
     /** player_state 行と軽自動車の解放を用意し、旧スナップショットがあれば一度だけ移行する */
@@ -439,6 +516,11 @@ trait EconomyTrait
             'questBonusCoins' => (int) $j['questBonusCoins'], 'elapsedSec' => (int) $j['elapsedSec'],
             'violations' => (int) $j['violations'], 'accidents' => (int) $j['accidents'],
             'at' => (int) $j['completedAt'], 'pickupName' => $j['pickupName'], 'dropoffName' => $j['dropoffName'],
+            'pickupLat' => isset($j['pickupLat']) ? (float) $j['pickupLat'] : null,
+            'pickupLon' => isset($j['pickupLon']) ? (float) $j['pickupLon'] : null,
+            'dropoffLat' => isset($j['dropoffLat']) ? (float) $j['dropoffLat'] : null,
+            'dropoffLon' => isset($j['dropoffLon']) ? (float) $j['dropoffLon'] : null,
+            'acceptedAt' => isset($j['acceptedAt']) ? (int) $j['acceptedAt'] : null,
         ], $stmt->fetchAll());
         $stmt = $this->pdo->prepare(
             'SELECT kind, place, accident, occurredAt FROM violations WHERE secretId = ?
@@ -728,6 +810,15 @@ trait EconomyTrait
             $validPos ? 1 : 0, $validPos ? (float) $pos['h'] : null,
             $now, $now, $secretId,
         ]);
+        // 今回増えた分を日別走行距離へ積む（日本時間の日付。行は消さない）
+        $deltaKm = $odo - (float) $row['odometerKm'];
+        if ($deltaKm > 0) {
+            $this->pdo->prepare(
+                'INSERT INTO player_distance_daily (secretId, day, distanceKm, updatedAt)
+                 VALUES (?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE distanceKm = distanceKm + VALUES(distanceKm), updatedAt = VALUES(updatedAt)'
+            )->execute([$secretId, gmdate('Y-m-d', $now + 9 * 3600), $deltaKm, $now]);
+        }
         return ['odometerKm' => $odo];
     }
 
@@ -763,18 +854,23 @@ trait EconomyTrait
             throw new ApiException(429, '依頼の発行間隔が短すぎます');
         }
         $this->pdo->prepare(
-            "UPDATE jobs SET status = 'expired' WHERE secretId = ? AND status = 'offered'"
+            "UPDATE jobs SET status = 'expired', finishedAt = expiresAt
+             WHERE secretId = ? AND status = 'offered'"
         )->execute([$secretId]);
         $base = max(100, (int) round($routeM / 10) * 10) * ($kind === 'taxi' ? 3 : 1);
+        [$pickupLat, $pickupLon] = self::localToLatLon($px, $pz);
+        [$dropoffLat, $dropoffLon] = self::localToLatLon($dx, $dz);
         $this->pdo->prepare(
             'INSERT INTO jobs (secretId, kind, status, pickupName, dropoffName, pickupX, pickupZ,
-                    dropoffX, dropoffZ, routeM, baseCoins, estSec, offeredAt, expiresAt)
-             VALUES (?, ?, \'offered\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                    dropoffX, dropoffZ, pickupLat, pickupLon, dropoffLat, dropoffLon,
+                    routeM, baseCoins, estSec, offeredAt, expiresAt)
+             VALUES (?, ?, \'offered\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
             $secretId, $kind,
             mb_substr((string) ($input['pickupName'] ?? ''), 0, 255),
             mb_substr((string) ($input['dropoffName'] ?? ''), 0, 255),
-            $px, $pz, $dx, $dz, $routeM, $base, $estSec, $now, $now + 70,
+            $px, $pz, $dx, $dz, $pickupLat, $pickupLon, $dropoffLat, $dropoffLon,
+            $routeM, $base, $estSec, $now, $now + 70,
         ]);
         return ['jobId' => (int) $this->pdo->lastInsertId(), 'baseCoins' => $base, 'expiresAt' => $now + 70];
     }
@@ -798,6 +894,11 @@ trait EconomyTrait
         $this->ensurePlayerRows($secretId);
         $job = $this->jobRow($secretId, $jobId);
         if ($job['status'] !== 'offered' || time() > (int) $job['expiresAt']) {
+            if ($job['status'] === 'offered') {
+                $this->pdo->prepare(
+                    "UPDATE jobs SET status = 'expired', finishedAt = expiresAt WHERE id = ?"
+                )->execute([$jobId]);
+            }
             throw new ApiException(409, 'この依頼は期限切れです');
         }
         if ($job['kind'] === 'taxi') {
@@ -816,10 +917,13 @@ trait EconomyTrait
         if ($pickupDist > 20000) {
             throw new ApiException(400, '現在位置が不正です');
         }
+        [$acceptedLat, $acceptedLon] = self::localToLatLon($playerX, $playerZ);
         $this->pdo->prepare(
-            "UPDATE jobs SET status = 'accepted', mode = ?, targetSec = ?, pickupDistM = ?, acceptedAt = ?
+            "UPDATE jobs SET status = 'accepted', mode = ?, targetSec = ?, pickupDistM = ?, acceptedAt = ?,
+                    acceptedX = ?, acceptedZ = ?, acceptedLat = ?, acceptedLon = ?
              WHERE id = ? AND secretId = ? AND status = 'offered'"
-        )->execute([$mode, $target, $pickupDist, time(), $jobId, $secretId]);
+        )->execute([$mode, $target, $pickupDist, time(), $playerX, $playerZ,
+            $acceptedLat, $acceptedLon, $jobId, $secretId]);
         return ['ok' => true, 'targetSec' => $target];
     }
 
@@ -841,10 +945,12 @@ trait EconomyTrait
 
     public function cancelJob(string $secretId, int $jobId): array
     {
+        $now = time();
         $this->pdo->prepare(
-            "UPDATE jobs SET status = 'cancelled' WHERE id = ? AND secretId = ?
+            "UPDATE jobs SET status = 'cancelled', cancelledAt = ?, finishedAt = ?
+             WHERE id = ? AND secretId = ?
              AND status IN ('offered', 'accepted', 'picked')"
-        )->execute([$jobId, $secretId]);
+        )->execute([$now, $now, $jobId, $secretId]);
         return ['ok' => true];
     }
 
@@ -910,20 +1016,25 @@ trait EconomyTrait
                         totalEarned = totalEarned + ?, updatedAt = ? WHERE secretId = ?'
             )->execute([$balance, $quest, $total + $questBonus, $now, $secretId]);
             $this->pdo->prepare(
-                "UPDATE jobs SET status = 'completed', completedAt = ?, bonusRate = ?, bonusCoins = ?,
+                "UPDATE jobs SET status = 'completed', isCompleted = 1, completedAt = ?, finishedAt = ?,
+                        bonusRate = ?, bonusCoins = ?,
                         totalCoins = ?, questBonusCoins = ?, violations = ?, accidents = ?, autoUsed = ?
                  WHERE id = ?"
-            )->execute([$now, $bonusRate, $bonusCoins, $total, $questBonus, $violations, $accidents,
+            )->execute([$now, $now, $bonusRate, $bonusCoins, $total, $questBonus, $violations, $accidents,
                 $autoUsed ? 1 : 0, $jobId]);
             $this->pdo->prepare(
                 'INSERT INTO coin_ledger (secretId, idempotencyKey, delta, reason, balanceAfter, createdAt)
                  VALUES (?, ?, ?, ?, ?, ?)'
             )->execute([$secretId, 'job:' . $jobId, $total + $questBonus, 'job:' . $job['kind'], $balance, $now]);
             $this->pdo->prepare(
-                'INSERT INTO job_history (secretId, kind, mode, pickupName, dropoffName, routeKm, coins,
+                'INSERT INTO job_history (secretId, jobId, kind, mode, pickupName, dropoffName,
+                        pickupLat, pickupLon, dropoffLat, dropoffLon, acceptedAt, routeKm, coins,
                         questBonusCoins, baseCoins, bonusCoins, bonusRate, autoUsed, elapsedSec, violations, accidents, completedAt)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            )->execute([$secretId, $job['kind'], $job['mode'], $job['pickupName'], $job['dropoffName'],
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            )->execute([$secretId, $jobId, $job['kind'], $job['mode'], $job['pickupName'], $job['dropoffName'],
+                $job['pickupLat'] ?? null, $job['pickupLon'] ?? null,
+                $job['dropoffLat'] ?? null, $job['dropoffLon'] ?? null,
+                isset($job['acceptedAt']) ? (int) $job['acceptedAt'] : null,
                 (int) $job['routeM'] / 1000, $total, $questBonus, $base, $bonusCoins, $bonusRate,
                 $autoUsed ? 1 : 0, $elapsed, $violations, $accidents, $now * 1000]);
             $this->pdo->commit();

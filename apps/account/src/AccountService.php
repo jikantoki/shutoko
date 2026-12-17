@@ -613,11 +613,14 @@ final class AccountService
      */
     public function adminListUsers(bool $includeDisabled): array
     {
+        $this->ensureEconomySchema();
         $where = $includeDisabled ? '' : "WHERE u.status IS NULL OR u.status <> 'disabled'";
         $stmt = $this->pdo->query(
             "SELECT u.userId, u.createdAt, u.lastLoginAt, u.status, u.role,
                     p.name AS playerName,
-                    ps.coins, ps.jobsCompleted, ps.carModel,
+                    ps.coins, ps.jobsCompleted, ps.carModel, ps.odometerKm,
+                    (SELECT COUNT(*) FROM jobs j WHERE j.secretId = u.secretId AND j.acceptedAt IS NOT NULL) AS jobsAccepted,
+                    (SELECT COUNT(*) FROM jobs j WHERE j.secretId = u.secretId AND j.status = 'cancelled') AS jobsCancelled,
                     (SELECT COUNT(*) FROM violations v WHERE v.secretId = u.secretId AND v.accident = 0) AS violationCount,
                     (SELECT COUNT(*) FROM violations v WHERE v.secretId = u.secretId AND v.accident = 1) AS accidentCount
              FROM user_list u
@@ -638,6 +641,9 @@ final class AccountService
                 'lastLoginAt' => $row['lastLoginAt'] === null ? null : (int) $row['lastLoginAt'],
                 'coins' => $row['coins'] === null ? null : (int) $row['coins'],
                 'jobsCompleted' => (int) ($row['jobsCompleted'] ?? 0),
+                'jobsAccepted' => (int) ($row['jobsAccepted'] ?? 0),
+                'jobsCancelled' => (int) ($row['jobsCancelled'] ?? 0),
+                'odometerKm' => $row['odometerKm'] === null ? null : (float) $row['odometerKm'],
                 'violations' => (int) $row['violationCount'],
                 'accidents' => (int) $row['accidentCount'],
                 'carModel' => $row['carModel'],

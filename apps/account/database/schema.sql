@@ -134,14 +134,31 @@ CREATE TABLE IF NOT EXISTS violations (
   CONSTRAINT fk_violations_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 配達・タクシー仕事の履歴（直近100件。ランキングはアカウント実装後に集計）
+-- プレイヤーごとの日別走行距離（日本時間の日付。累計は player_state.odometerKm が正で、
+-- ここはその増加分を日ごとに積んだもの。消さない）
+CREATE TABLE IF NOT EXISTS player_distance_daily (
+  secretId VARCHAR(64) NOT NULL,
+  day DATE NOT NULL COMMENT '日本時間の日付',
+  distanceKm DECIMAL(12,3) NOT NULL DEFAULT 0 COMMENT 'その日に走った距離km',
+  updatedAt INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (secretId, day),
+  CONSTRAINT fk_distance_daily_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 配達・タクシー仕事の完了履歴（表示は直近100件だが、行自体は消さない）
 CREATE TABLE IF NOT EXISTS job_history (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   secretId VARCHAR(64) NOT NULL,
+  jobId BIGINT UNSIGNED NULL COMMENT 'jobs.id（旧形式の移行分は NULL）',
   kind VARCHAR(16) NOT NULL COMMENT 'delivery / taxi',
   mode VARCHAR(16) NOT NULL COMMENT 'legal / time',
   pickupName VARCHAR(255) NOT NULL DEFAULT '',
   dropoffName VARCHAR(255) NOT NULL DEFAULT '',
+  pickupLat DOUBLE NULL COMMENT '開始地点（集荷）の緯度',
+  pickupLon DOUBLE NULL COMMENT '開始地点（集荷）の経度',
+  dropoffLat DOUBLE NULL COMMENT '終了地点（配達・降車）の緯度',
+  dropoffLon DOUBLE NULL COMMENT '終了地点（配達・降車）の経度',
+  acceptedAt INT NULL COMMENT '受注時刻unixtime（旧形式の移行分は NULL）',
   routeKm DECIMAL(8,2) NOT NULL DEFAULT 0,
   coins INT NOT NULL DEFAULT 0 COMMENT '報酬合計（クエストボーナスを除く）',
   questBonusCoins INT NOT NULL DEFAULT 0,
@@ -215,13 +232,19 @@ CREATE TABLE IF NOT EXISTS coin_ledger (
   CONSTRAINT fk_coin_ledger_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 仕事（配達・タクシー）の進行管理。提示→受注→集荷→完了の状態遷移と
+-- 仕事（配達・タクシー）の受注記録と進行管理。提示→受注→集荷→完了の状態遷移と
 -- 報酬計算をサーバー側で行い、完了時に job_history と coin_ledger へ残す。
+-- 提示された依頼は、受注しなかったもの（expired）・取消（cancelled）も含めて
+-- 1件1行で残し、開始地点（集荷）と終了地点（配達・降車）の緯度経度、提示・受注・
+-- 集荷・終了の時刻、完了できたかどうか（status / isCompleted）を記録する。行は消さない。
+-- 緯度経度はゲーム内座標（pickupX/Z・dropoffX/Z）からサーバー側で変換する
+-- （packages/shared/src/geo.ts と同じ原点・式。クライアント申告は使わない）。
 CREATE TABLE IF NOT EXISTS jobs (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   secretId VARCHAR(64) NOT NULL,
   kind VARCHAR(16) NOT NULL COMMENT 'delivery / taxi',
   status VARCHAR(16) NOT NULL DEFAULT 'offered' COMMENT 'offered / accepted / picked / completed / cancelled / expired',
+  isCompleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '案件が完了できたか（status=completed と同期）',
   mode VARCHAR(16) NULL COMMENT 'legal（法定遵守）/ time（タイムアタック）',
   pickupName VARCHAR(255) NOT NULL DEFAULT '',
   dropoffName VARCHAR(255) NOT NULL DEFAULT '',
@@ -229,16 +252,26 @@ CREATE TABLE IF NOT EXISTS jobs (
   pickupZ DOUBLE NOT NULL DEFAULT 0,
   dropoffX DOUBLE NOT NULL DEFAULT 0,
   dropoffZ DOUBLE NOT NULL DEFAULT 0,
+  pickupLat DOUBLE NULL COMMENT '開始地点（集荷）の緯度',
+  pickupLon DOUBLE NULL COMMENT '開始地点（集荷）の経度',
+  dropoffLat DOUBLE NULL COMMENT '終了地点（配達・降車）の緯度',
+  dropoffLon DOUBLE NULL COMMENT '終了地点（配達・降車）の経度',
+  acceptedX DOUBLE NULL COMMENT '受注したときのプレイヤー位置（ゲーム内座標）',
+  acceptedZ DOUBLE NULL,
+  acceptedLat DOUBLE NULL COMMENT '受注したときのプレイヤー位置の緯度',
+  acceptedLon DOUBLE NULL COMMENT '受注したときのプレイヤー位置の経度',
   routeM INT NOT NULL DEFAULT 0 COMMENT '集荷→配達の経路距離m',
   baseCoins INT NOT NULL DEFAULT 0 COMMENT '基本報酬（経路距離からサーバー計算。タクシーは3倍）',
   estSec INT NOT NULL DEFAULT 0 COMMENT '法定遵守ペースの見込み秒',
   targetSec INT NOT NULL DEFAULT 0 COMMENT '現在地→集荷→配達の見込み秒（タイムアタック判定用）',
   pickupDistM INT NOT NULL DEFAULT 0 COMMENT '受注地点→集荷地点の直線距離m（早すぎる集荷の判定用）',
-  offeredAt INT NOT NULL DEFAULT 0,
+  offeredAt INT NOT NULL DEFAULT 0 COMMENT '提示時刻unixtime',
   expiresAt INT NOT NULL DEFAULT 0 COMMENT '提示の期限（発行から70秒）',
-  acceptedAt INT NULL,
-  pickedUpAt INT NULL,
-  completedAt INT NULL,
+  acceptedAt INT NULL COMMENT '受注時刻unixtime',
+  pickedUpAt INT NULL COMMENT '集荷・乗車時刻unixtime',
+  completedAt INT NULL COMMENT '完了時刻unixtime',
+  cancelledAt INT NULL COMMENT '取消時刻unixtime',
+  finishedAt INT NULL COMMENT '終了時刻unixtime（完了・取消・期限切れのいずれか）',
   bonusRate DOUBLE NOT NULL DEFAULT 0,
   bonusCoins INT NOT NULL DEFAULT 0,
   totalCoins INT NOT NULL DEFAULT 0,
@@ -248,6 +281,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   autoUsed TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   KEY idx_jobs_user_status (secretId, status),
+  KEY idx_jobs_user_offered (secretId, offeredAt),
   CONSTRAINT fk_jobs_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -256,7 +290,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 -- 1接続1行で持ち、IPアドレス・地域・開始／プレイ開始／最終生存確認／終了時刻を残す。
 -- 地域はゲームサーバー側で逆プロキシのヘッダかローカルGeoIP CSVから決める
 -- （外部サービスへIPは送らない）。閲覧は管理画面認証を通した /analysis のみで、
--- 公開APIは無い。保持期間（既定400日）を過ぎた行は記録・集計のついでに消す。
+-- 公開APIは無い。行は消さずに残し、画面（/analysis）の集計だけ過去30日に絞る。
 -- 異常切断で endedAt が無い行は lastSeenAt を終了時刻として扱う。
 CREATE TABLE IF NOT EXISTS access_sessions (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -282,7 +316,7 @@ CREATE TABLE IF NOT EXISTS access_sessions (
 
 -- 全プレイヤー向けチャットの履歴（/analysis 用。ゲームサーバーが内部APIで記録する）
 -- 1発言1行。閲覧は管理画面認証を通した /analysis のみで、公開APIは無い。
--- 保持期間（30日）を過ぎた行は、記録・閲覧・アクセス統計の記録のついでに消す。
+-- 行は消さずに残し、画面には過去30日分だけ出す。
 CREATE TABLE IF NOT EXISTS chat_messages (
   randId VARCHAR(64) NOT NULL COMMENT '発言ごとのランダムID（UUID。再送の重複防止も兼ねる）',
   userId VARCHAR(64) NOT NULL DEFAULT '' COMMENT '送信者の表示ID',

@@ -36,6 +36,7 @@ tools/
   test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
   test-data-gating.ts 低画質データゲーティング（バス停・建物名看板・屋上広告・小物POI・営業時間・住所）の判定検証
   test-nearest-road.ts 最近傍道路索引（型付き配列化）が旧方式と同じ最近傍を返すかの検証
+  test-player-history.ts プレイヤー履歴記録（走行距離・受注の緯度経度/時刻/完了可否）と統計・管理データ保持（消さない）の静的検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
@@ -425,7 +426,7 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 `user_mail_list` / `user_profile_list` / `user_accesstoken_list`）と、
 `env.php` に設定を置く形、管理者登録キー＋上限による管理者登録制限を取り入れています。
 テンプレートにあった友達・位置情報・プッシュ通知・API管理のテーブルは使わないため入れず、
-代わりにプレイヤーデータ用テーブル（`player_state` / `player_settings` / `owned_cars` / `coin_ledger` / `jobs` / `job_history` / `violations`）を足しました。
+代わりにプレイヤーデータ用テーブル（`player_state` / `player_settings` / `owned_cars` / `coin_ledger` / `jobs` / `job_history` / `violations` / `player_distance_daily`）を足しました。
 
 テンプレートとの違い（意図的なもの）:
 
@@ -495,7 +496,6 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
 | `ACCESS_LOG` | アクセス統計（`/analysis`）の記録。`0` で止める（ゲームサーバー側） | 任意（既定オン） |
 | `ACCESS_GEOIP_CSV` | 地域判定用のローカルGeoIP CSVのパス（`開始IP,終了IP,国,都道府県／州,市区町村`、IPv4範囲。外部サービスへIPは送らない） | 任意 |
-| `ACCESS_RETENTION_DAYS` | アクセス統計の保持日数 | 任意（既定400日） |
 | `ADMIN_USERS` | 管理画面（`/admin`・`/analysis`）に入れるオンラインアカウントのユーザーID（カンマ区切り。例 `enoki,tanaka_01`）。空なら誰も入れない。**必ず登録済みのIDを書く**（未登録のIDは他人が登録すると入れてしまう） | 管理画面を使う場合 |
 | `TRUST_PROXY` | `1` で `X-Forwarded-For` 等の逆プロキシ用ヘッダを常に信用する（Cloudflare等の外部逆プロキシ経由の場合。既定は接続元がローカルのときだけ信用） | 任意 |
 
@@ -519,13 +519,13 @@ API（`apps/account/public/index.php`）:
 | `POST /me/coins/driving` | 運転コイン（サーバー時刻で1分に1回まで） |
 | `POST /me/cars/purchase` | 車両購入（残高・所有はサーバー判定） |
 | `POST /me/violations` | 違反・事故の記録（追加のみ。削除APIは無い） |
-| `POST /me/progress` | オドメーター・燃料・現在位置（オドメーターは単調増加と増加上限を検証） |
-| `POST /me/jobs/offer` | 依頼の登録（基本報酬は経路距離からサーバー計算） |
+| `POST /me/progress` | オドメーター・燃料・現在位置（オドメーターは単調増加と増加上限を検証。累計は `player_state.odometerKm`、増加分は日別に `player_distance_daily` へ積む） |
+| `POST /me/jobs/offer` | 依頼の登録（基本報酬は経路距離からサーバー計算。開始地点＝集荷・終了地点＝配達/降車の緯度経度をゲーム内座標からサーバー側で変換して `jobs` へ記録） |
 | `POST /me/jobs/{id}/accept`・`pickup`・`complete`・`cancel` | 受注・集荷・完了・取消（報酬・クエスト・完了数はサーバー確定） |
 | `POST /internal/coins/adjust` | ゲームサーバー専用（`X-Internal-Key` 必須。イベント報酬・管理画面増減） |
 | `POST /internal/access/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の記録。接続ごとにIP・地域・開始／生存確認／終了を `access_sessions` へ保管） |
 | `POST /internal/access/summary` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の集計。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
-| `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。`chat_messages` へ保管し、30日で消す） |
+| `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。`chat_messages` へ保管し、行は消さない。画面は過去30日分だけ） |
 | `POST /internal/chat/list` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の取得。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
 | `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
 | `POST /internal/admin/users` | 有効アカウント一覧（ゲームサーバー専用。`X-Internal-Key` 必須。`/admin` が `ADMIN_USERS` の管理セッション認証を通して中継する。公開APIは無い） |
@@ -585,9 +585,23 @@ API（`apps/account/public/index.php`）:
 - 実績と設定はJSONスナップショットの丸ごと保存ではなく、テーブル・列に正規化して持ちます:
   `player_state`（コイン・クエスト・完了数・累計獲得・免許証・オドメーター・燃料・位置）、
   `player_settings`（名前・ナンバー・色・装備・ホーン・配達受注・都道府県・チュートリアル）、
-  `owned_cars`（購入済み車種）、`coin_ledger`（コイン台帳）、`jobs`（仕事の進行）、
-  `job_history`（仕事履歴）、`violations`（違反歴）。旧 `stateJson` / `ownedCars` 列は
+  `owned_cars`（購入済み車種）、`coin_ledger`（コイン台帳）、`jobs`（仕事の受注記録と進行）、
+  `job_history`（仕事の完了履歴）、`violations`（違反歴）、
+  `player_distance_daily`（日別走行距離）。旧 `stateJson` / `ownedCars` 列は
   移行元の読み取り専用で、新規の書き込みはしません
+- **プレイヤー履歴の記録（2026-12-17）**: 累計走行距離は `player_state.odometerKm` が正で、
+  増加分を日本時間の日付ごとに `player_distance_daily` へも積みます。配送・タクシーの依頼は
+  受注しなかったもの（期限切れ）・取消も含めて `jobs` に1件1行で残し、開始地点（集荷）と
+  終了地点（配達・降車）の緯度経度（`pickupLat/Lon`・`dropoffLat/Lon`。ゲーム内座標から
+  `packages/shared/src/geo.ts` と同じ原点・式でサーバー側変換）、受注時のプレイヤー位置
+  （`acceptedLat/Lon`）、提示・受注・集荷・完了・取消・終了の時刻、完了できたかどうか
+  （`status` と `isCompleted`）を記録します。完了分は `job_history` にも緯度経度・受注時刻・
+  `jobId` つきで残ります。既存の `jobs` 行は列追加時にゲーム内座標から緯度経度を後埋めします。
+  これらの行は消しません（表示側の直近100件等の絞り込みは従来どおり）
+- **統計・管理データは消さない（2026-12-17）**: アクセス統計 `access_sessions`（旧: 既定400日で削除）と
+  チャット履歴 `chat_messages`（旧: 30日で削除）は、行を消さずに残す形に変えました。
+  画面（`/analysis`）の表示は従来どおり過去30日の集計・過去30日のチャットだけです。
+  `ACCESS_RETENTION_DAYS` 環境変数は廃止しました（設定が残っていても無視されます）
 
 管理画面（`/admin`）に入れるアカウントと、アカウント一覧・公開プロフィール:
 
@@ -599,7 +613,7 @@ API（`apps/account/public/index.php`）:
   `role=admin` でなくても表示されます**（2026-12-16。それ以前は `role=admin` の場合だけでした。
   中継には `ACCOUNT_INTERNAL_KEY` が必要で、未設定の場合は理由を表示し、`role=admin` の
   アカウントだけ従来の `GET /admin/users` 直接取得へ落ちます）。表示は表示ID・プレイヤー名・role・登録日・
-  最終ログイン・コイン残高・配達完了数・違反/事故件数・状態で、表示IDから
+  最終ログイン・コイン残高・累計走行距離・受注/完了/取消件数・違反/事故件数・状態で、表示IDから
   公開プロフィールへリンクします。既定は有効アカウントのみで、チェックで無効も表示できます
 - **無効化・有効化**も一覧からできます（自分自身・管理者アカウント・`ADMIN_USERS` の
   アカウントは無効化不可）。
@@ -624,7 +638,7 @@ API（`apps/account/public/index.php`）:
 schema.sql が再実行されませんが、アカウントAPIが不足テーブル・列を自動で足すため、
 通常はデプロイ（再ビルド・再起動）と `.env` への `ACCOUNT_INTERNAL_KEY` 追加だけで追随できます。
 手で追随させる場合は、schema.sql の新しいテーブル（`player_settings` / `owned_cars` /
-`coin_ledger` / `jobs` / `access_sessions`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
+`coin_ledger` / `jobs` / `access_sessions` / `player_distance_daily`）の `CREATE TABLE` をそのまま実行し、列は以下を追加してください
 （既にある列はエラーになるため、その列だけ飛ばしてください）:
 
 ```sql
@@ -642,7 +656,27 @@ ALTER TABLE job_history
   ADD COLUMN autoUsed TINYINT(1) NOT NULL DEFAULT 0,
   ADD COLUMN elapsedSec INT NOT NULL DEFAULT 0,
   ADD COLUMN violations INT NOT NULL DEFAULT 0,
-  ADD COLUMN accidents INT NOT NULL DEFAULT 0;
+  ADD COLUMN accidents INT NOT NULL DEFAULT 0,
+  ADD COLUMN jobId BIGINT UNSIGNED NULL,
+  ADD COLUMN pickupLat DOUBLE NULL, ADD COLUMN pickupLon DOUBLE NULL,
+  ADD COLUMN dropoffLat DOUBLE NULL, ADD COLUMN dropoffLon DOUBLE NULL,
+  ADD COLUMN acceptedAt INT NULL;
+ALTER TABLE jobs
+  ADD COLUMN isCompleted TINYINT(1) NOT NULL DEFAULT 0,
+  ADD COLUMN pickupLat DOUBLE NULL, ADD COLUMN pickupLon DOUBLE NULL,
+  ADD COLUMN dropoffLat DOUBLE NULL, ADD COLUMN dropoffLon DOUBLE NULL,
+  ADD COLUMN acceptedX DOUBLE NULL, ADD COLUMN acceptedZ DOUBLE NULL,
+  ADD COLUMN acceptedLat DOUBLE NULL, ADD COLUMN acceptedLon DOUBLE NULL,
+  ADD COLUMN cancelledAt INT NULL, ADD COLUMN finishedAt INT NULL;
+-- 既存の受注記録へ緯度経度・完了可否・終了時刻を後埋め（自動追随では列追加時に実行される）
+UPDATE jobs SET pickupLat = 35.6795 - pickupZ / 110950,
+  pickupLon = 139.7625 + pickupX / 90424.37455848884,
+  dropoffLat = 35.6795 - dropoffZ / 110950,
+  dropoffLon = 139.7625 + dropoffX / 90424.37455848884
+ WHERE pickupLat IS NULL;
+UPDATE jobs SET isCompleted = 1, finishedAt = COALESCE(finishedAt, completedAt)
+ WHERE status = 'completed';
+UPDATE jobs SET finishedAt = expiresAt WHERE status = 'expired' AND finishedAt IS NULL;
 -- さらに古い環境（ログイン試行まわりの列が無い場合）
 ALTER TABLE user_list ADD COLUMN lastLoginAt INT NULL;
 ALTER TABLE user_secret_list

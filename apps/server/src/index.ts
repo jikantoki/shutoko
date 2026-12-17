@@ -38,7 +38,6 @@
  *   ACCESS_LOG     アクセス統計の記録（既定オン。0 で止める）
  *   ACCESS_GEOIP_CSV 地域判定用のローカルGeoIP CSV（開始IP,終了IP,国,都道府県／州,市区町村。
  *                        外部サービスへIPは送らない。未設定なら逆プロキシのヘッダだけ使う）
- *   ACCESS_RETENTION_DAYS アクセス統計の保持日数（既定400日）
  *   TRUST_PROXY    1 のとき X-Forwarded-For 等の逆プロキシ用ヘッダを常に信用する
  *                        （Cloudflare等の外部逆プロキシ経由の場合。既定は接続元が
  *                        ローカルのときだけ信用する）
@@ -870,7 +869,7 @@ async function adminApi(req: IncomingMessage, res: ServerResponse, path: string)
         recipients++
       }
     }
-    // 履歴にも通常チャットと同じ形で残す（30日保持・絞り込みにそのまま乗る）
+    // 履歴にも通常チャットと同じ形で残す（絞り込みにそのまま乗る）
     chatLog.record({ userId: adminUser, userName: '管理者（admin）', text, ip: clientIp(req), sentAt: now })
     console.log(`管理者チャットを送信しました（@${adminUser}、${recipients}人へ）`)
     adminJson(res, 200, { ok: true, recipients, recording: chatLog.status() })

@@ -180,7 +180,7 @@ const fmt = (ms: number) =>
     </div>
     <button v-if="hasMore" type="button" :disabled="busy" @click="load(true)">さらに読み込む</button>
     <p class="hint">
-      日本時間・新しい順。30日を過ぎた発言はDBから自動で消えます。randid は触れると全体が出ます。<template v-if="dropped">
+      日本時間・新しい順。画面には過去30日分だけ出します（30日を過ぎた発言もDBには残ります）。randid は触れると全体が出ます。<template v-if="dropped">
         DBへ送れずに捨てた発言が {{ dropped.toLocaleString() }} 件あります。</template
       >
     </p>

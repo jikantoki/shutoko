@@ -11,12 +11,12 @@ namespace Shutoko\Account;
  * 発言を chat_messages に1発言1行で保管する。残すのは発言ごとのランダムID・
  * 表示ID・送信時の名前・本文・IPアドレス・送信日時だけ。
  * 閲覧できるのは管理画面の認証を通った /analysis だけ（公開APIは無い）。
- * 保持期間（30日）を過ぎた行は、記録・閲覧・アクセス統計の記録のついでに消す。
+ * 行は消さずに残し、画面には過去30日分だけ出す。
  */
 trait ChatTrait
 {
-    /** 保持日数（過去1ヶ月） */
-    private const CHAT_RETENTION_DAYS = 30;
+    /** 画面に出す日数（過去1ヶ月。DBの行自体は消さない） */
+    private const CHAT_DISPLAY_DAYS = 30;
 
     private bool $chatSchemaReady = false;
 
@@ -40,14 +40,6 @@ trait ChatTrait
                 KEY idx_chat_user_sent (userId, sentAt)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         );
-    }
-
-    /** 保持期間を過ぎた発言を消す */
-    private function purgeChat(int $now): void
-    {
-        $this->ensureChatSchema();
-        $this->pdo->prepare('DELETE FROM chat_messages WHERE sentAt < ? LIMIT 5000')
-            ->execute([$now - self::CHAT_RETENTION_DAYS * 86400_000]);
     }
 
     /**
@@ -86,23 +78,23 @@ trait ChatTrait
             ]);
             $recorded++;
         }
-        $this->purgeChat($now);
         return ['recorded' => $recorded];
     }
 
     /**
-     * 過去30日の発言を新しい順に返す。続きは最後の行の sentAt / randId を before に渡す。
+     * 過去30日の発言を新しい順に返す（30日より古い行もDBには残るが画面には出さない）。
+     * 続きは最後の行の sentAt / randId を before に渡す。
      * $query は本文・名前・表示ID・IPアドレスの部分一致。
      *
-     * @return array{messages:array<int,array<string,mixed>>,hasMore:bool,total:int,retentionDays:int}
+     * @return array{messages:array<int,array<string,mixed>>,hasMore:bool,total:int,displayDays:int}
      */
     public function chatHistory(int $limit = 100, ?int $beforeAt = null, string $beforeId = '', string $query = ''): array
     {
+        $this->ensureChatSchema();
         $now = (int) (microtime(true) * 1000);
-        $this->purgeChat($now);
         $limit = max(1, min(500, $limit));
         $where = 'sentAt >= ?';
-        $args = [$now - self::CHAT_RETENTION_DAYS * 86400_000];
+        $args = [$now - self::CHAT_DISPLAY_DAYS * 86400_000];
         $query = mb_substr(trim($query), 0, 100);
         if ($query !== '') {
             // LIKE の特殊文字をそのままの文字として探す
@@ -138,7 +130,7 @@ trait ChatTrait
             ),
             'hasMore' => count($rows) > $limit,
             'total' => $total,
-            'retentionDays' => self::CHAT_RETENTION_DAYS,
+            'displayDays' => self::CHAT_DISPLAY_DAYS,
         ];
     }
 }

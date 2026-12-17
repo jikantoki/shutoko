@@ -2,7 +2,7 @@
  * 全プレイヤー向けチャットの履歴の記録と取得。
  *
  * 配った発言をアカウントAPIの内部API（/internal/chat/batch、X-Internal-Key 必須）へ送り、
- * MySQL の chat_messages に30日間保管する。送信は数秒ごとにまとめて行い、失敗しても
+ * MySQL の chat_messages に保管する（行は消さず、画面には過去30日分だけ出す）。送信は数秒ごとにまとめて行い、失敗しても
  * ゲームは止めない（溜めて再送し、上限を超えた分は古い方から捨てて数える）。
  * 再送で二重に入らないよう、発言ごとのランダムID（randId）をここで付ける。
  * 見られるのは管理画面の認証を通した /analysis だけ。
@@ -105,16 +105,16 @@ export class ChatLogger {
     beforeAt: number | null
     beforeId: string
     query: string
-  }): Promise<{ messages: ChatRecord[]; hasMore: boolean; total: number; retentionDays: number } | null> {
+  }): Promise<{ messages: ChatRecord[]; hasMore: boolean; total: number; displayDays: number } | null> {
     if (this.problem) return null
     await this.flush()
     try {
       const res = await this.post('/internal/chat/list', opts, 10000)
       const data = (await res.json().catch(() => null)) as
-        | { ok?: boolean; messages: ChatRecord[]; hasMore: boolean; total: number; retentionDays: number }
+        | { ok?: boolean; messages: ChatRecord[]; hasMore: boolean; total: number; displayDays: number }
         | null
       if (!res.ok || data?.ok !== true || !Array.isArray(data.messages)) return null
-      return { messages: data.messages, hasMore: data.hasMore, total: data.total, retentionDays: data.retentionDays }
+      return { messages: data.messages, hasMore: data.hasMore, total: data.total, displayDays: data.displayDays }
     } catch {
       return null
     }

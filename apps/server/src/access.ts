@@ -52,7 +52,6 @@ export interface AccessStatus {
 }
 
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'
-const RETENTION_DAYS = Math.max(31, Math.min(3650, Number(process.env.ACCESS_RETENTION_DAYS ?? 400) || 400))
 const ENABLED = process.env.ACCESS_LOG !== '0'
 const QUEUE_MAX = 5000
 const FLUSH_MS = 2000
@@ -309,7 +308,7 @@ export class AccessLogger {
       const res = await fetch(`${this.apiUrl.replace(/\/$/, '')}/internal/access/batch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Internal-Key': this.internalKey },
-        body: JSON.stringify({ records: batch, retentionDays: RETENTION_DAYS }),
+        body: JSON.stringify({ records: batch }),
         signal: AbortSignal.timeout(5000),
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
