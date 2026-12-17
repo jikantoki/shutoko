@@ -158,6 +158,13 @@ function lastResultText(): string {
     <select v-model.number="c().wetReflectionSize" @change="onCustom">
       <option :value="0">なし</option><option :value="256">256</option><option :value="512">512</option><option :value="1024">1024</option>
     </select>
+    <label>水面（川・海の映り込み）</label>
+    <select v-model.number="c().waterQuality" @change="onCustom">
+      <option :value="0">低（空の映り込みのみ）</option>
+      <option :value="1">中</option>
+      <option :value="2">高（対岸・橋も映る）</option>
+      <option :value="3">最高（対岸・橋も映る・高解像度）</option>
+    </select>
     <label>環境マップ解像度</label>
     <select v-model.number="c().envSize" @change="onCustom">
       <option :value="64">64</option><option :value="128">128</option><option :value="256">256</option><option :value="512">512</option>

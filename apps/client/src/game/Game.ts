@@ -162,6 +162,8 @@ import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
 import { WetRoadReflection } from './world/WetRoadReflection.ts'
+import { WaterReflection } from './world/WaterReflection.ts'
+import { clampWaterTier, waterTierParams } from './world/waterShader.ts'
 import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
 import { TrafficRenderer } from './vehicles/TrafficRenderer.ts'
 import { plateCategoryFor } from './vehicles/plateAtlas.ts'
@@ -419,6 +421,10 @@ export class Game {
   private reflection: CarReflection | null = null
   /** 雨で濡れた路面に車が映る反射（高・最高画質のみ） */
   private wetReflection: WetRoadReflection | null = null
+  /** 水面への平面反射（水面画質2以上のみ。水域の近くでだけ撮る） */
+  private waterReflection: WaterReflection | null = null
+  /** 平面反射の濃さ（水域に近づくと上がり、離れると下がる） */
+  private waterPlanarStrength = 0
   private reflectPos = new THREE.Vector3()
   private buildings!: Buildings
   private env!: Environment
@@ -3449,6 +3455,7 @@ export class Game {
     setBuildingShadowRadius(this.buildings.material, this.quality.shadowRadius)
     this.landmarks?.setShadowRadius(this.quality.shadowRadius)
     this.env.setEnvSize(this.quality.envSize)
+    this.env.setWaterTier(clampWaterTier(this.quality.waterQuality))
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
     this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
@@ -3681,6 +3688,17 @@ export class Game {
       const extent = this.quality.wetReflectionSize >= 1024 ? 260 : 170
       this.wetReflection = new WetRoadReflection(this.quality.wetReflectionSize, extent)
       this.scene.add(this.wetReflection.root)
+    }
+    // 水面の平面反射（高は512を3フレームに1回、最高は1024を2フレームに1回。
+    // 撮るのは水域の近くにいるときだけなので、陸地では負荷ゼロ）
+    this.waterReflection?.dispose()
+    this.waterReflection = null
+    this.waterPlanarStrength = 0
+    const waterParams = waterTierParams(clampWaterTier(this.quality.waterQuality))
+    if (waterParams.planarSize > 0) {
+      this.waterReflection = new WaterReflection(waterParams.planarSize)
+    } else {
+      this.env.setWaterPlanar(null, null, 0)
     }
   }
 
@@ -4400,6 +4418,39 @@ export class Game {
       }
     }
 
+    // 水面への平面反射（対岸のビル・橋・車が映る）。水域の近くでだけ撮り、
+    // 濃さは近づく・離れるでなめらかに変える。車体反射・濡れ路面反射と
+    // 同じフレームに重ならないよう位相をずらす
+    if (this.waterReflection) {
+      const params = waterTierParams(clampWaterTier(this.quality.waterQuality))
+      const nearWater = this.env.waterNear(p.x, p.z, 380)
+      const target = nearWater ? 0.92 : 0
+      this.waterPlanarStrength += (target - this.waterPlanarStrength) * 0.08
+      if (nearWater && this.frameNo % params.planarInterval === 0) {
+        this.roads.setReflectionView(true, p.x, p.z)
+        const keep: THREE.Object3D[] = [
+          this.env.sky,
+          this.buildings.root,
+          this.roads.root,
+          this.player.object,
+          this.traffic.root,
+          this.remotes.root,
+        ]
+        if (this.landmarks) keep.push(this.landmarks.group)
+        if (this.largeFacilities) keep.push(this.largeFacilities.group)
+        if (this.terrain) keep.push(this.terrain.root)
+        // 鉄道橋・信号・案内標識も水面に映る（万世橋周辺の鉄道橋など）
+        keep.push(this.railway.root, this.signals.root, this.guideSigns.root, this.medianWarnings.root)
+        this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
+        this.roads.setReflectionView(false)
+      }
+      this.env.setWaterPlanar(
+        this.waterReflection.texture,
+        this.waterReflection.textureMatrix,
+        this.waterPlanarStrength,
+      )
+    }
+
     this.frameParts.reflect = performance.now() - reflectStart
     this.renderer.info.reset()
     updateListener(this.camera)
@@ -4662,6 +4713,7 @@ export class Game {
     cancelAnimationFrame(this.raf)
     this.reflection?.dispose()
     this.wetReflection?.dispose()
+    this.waterReflection?.dispose()
     setBodyEnvMap(null)
     this.resizeObserver?.disconnect()
     this.input.dispose()

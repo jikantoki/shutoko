@@ -4,25 +4,106 @@
  * （ゲーム内座標のポリゴン。島や中州は穴になっている）をそのまま三角分割して描く。
  * 水面の高さは標高データ作成時にポリゴンごとに決まる（海は海抜0.1m、
  * 皇居のお堀など高い場所の水はその場所の高さ）。橋や高架は水面の上に来る。
+ *
+ * 見た目は Unity / Unreal の水に寄せた構成（2026-12-17、万世橋・中央大橋の
+ * スクリーンショットで「均一な青い面に波紋テクスチャの繰り返し」と指摘）:
+ * - 法線はスケール・向き・流速の違う3枚重ね＋微細波で、繰り返し模様を隠す。
+ *   遠くでは法線を寝かせてエイリアシングのきらめきを防ぐ
+ * - フレネル（F0=0.02）で、浅い角度では空・対岸を映し、真上からは水の色が見える
+ * - 空の映り込みは空シェーダーと同じ色（天頂・地平線・夕焼け・街明かり）を
+ *   解析的に計算するので、太陽の位置・時刻・天気と常に対になる
+ * - 太陽・月のきらめき（グリッター）を反射方向のローブで足す
+ * - 高・最高画質では平面反射（WaterReflection.ts）で対岸のビル・橋・車も映す
+ * - 岸際は輪に沿った泡帯（buildShoreRibbon）で、波打ち際の泡と境界のぼかしを出す
+ * - 水の色は深い色と浅い色の大規模なまだらで、運河の緑がかった濁りを出す
+ * 影（橋の下の暗さ）は標準マテリアルのまま受けるため、onBeforeCompile で
+ * 法線と反射だけを差し替える。画質段階は waterShader.ts の WaterTier。
  */
 import * as THREE from 'three'
 import { waterNormalTexture } from './textures.ts'
 import { loadWaterData, type WaterData } from './waterData.ts'
+import {
+  buildShoreRibbon,
+  buildWaterEdgeGrid,
+  clampWaterTier,
+  ringSignedArea,
+  waterCalmFactor,
+  waterNearGrid,
+  type WaterTier,
+} from './waterShader.ts'
 import type { SkyState } from './DayNight.ts'
 
-/** 水面の色（昼・夜・夕焼け） */
-const DAY_COLOR = new THREE.Color(0x0d3d5c)
-const NIGHT_COLOR = new THREE.Color(0x0a1e30)
-const SUNSET_COLOR = new THREE.Color(0x3d4a63)
-/** 雨の日の水面（空の灰色を映す） */
-const RAIN_COLOR = new THREE.Color(0x2c363e)
-/** 法線マップ1枚が何m分か */
-const NORMAL_TILE_M = 28
+/** 水の色（昼・夜・夕焼け）。深い色と、浅瀬・濁りの色 */
+const DAY_DEEP = new THREE.Color(0x0a2e42)
+const DAY_SHALLOW = new THREE.Color(0x1d5a52)
+const NIGHT_DEEP = new THREE.Color(0x06141f)
+const NIGHT_SHALLOW = new THREE.Color(0x0d2a2c)
+const SUNSET_DEEP = new THREE.Color(0x1c2c40)
+const SUNSET_SHALLOW = new THREE.Color(0x2c4a4a)
+/** 雨の日の水（空の灰色を映して彩度が落ちる） */
+const RAIN_DEEP = new THREE.Color(0x1a242c)
+const RAIN_SHALLOW = new THREE.Color(0x2a3a3a)
+
+const WATER_PARS = /* glsl */ `
+  uniform float uWaterTime;
+  uniform vec3 uSunDirW;
+  uniform vec3 uMoonDirW;
+  uniform vec3 uZenithW;
+  uniform vec3 uHorizonW;
+  uniform vec3 uSunColorW;
+  uniform vec3 uDeepColorW;
+  uniform vec3 uShallowColorW;
+  uniform float uDayW;
+  uniform float uNightW;
+  uniform float uSunsetW;
+  uniform float uCloudW;
+  uniform float uRainW;
+  uniform float uMoonW;
+  uniform float uReflectStrengthW;
+  uniform sampler2D uPlanarTexW;
+  uniform mat4 uPlanarMatrixW;
+  uniform float uPlanarStrengthW;
+  varying vec3 vWaterWorld;
+  varying float vWaterCalm;
+
+  float waterHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float waterNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(waterHash(i), waterHash(i + vec2(1.0, 0.0)), u.x),
+               mix(waterHash(i + vec2(0.0, 1.0)), waterHash(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+  // 微細波の勾配（向きの違う細かい波の重ね合わせ。太陽のきらめきの粒になる）
+  vec2 waterMicroGrad(vec2 p, float t) {
+    vec2 g = vec2(0.0);
+    g += vec2(0.83, 0.55) * cos(dot(p, vec2(0.83, 0.55)) * 2.4 + t * 2.6) * 0.16;
+    g += vec2(-0.45, 0.89) * cos(dot(p, vec2(-0.45, 0.89)) * 3.7 - t * 3.4) * 0.11;
+    g += vec2(0.97, -0.24) * cos(dot(p, vec2(0.97, -0.24)) * 6.1 + t * 4.7) * 0.06;
+    return g;
+  }
+  // 空シェーダー（Environment.ts）と同じ色の空を、反射方向で引く
+  vec3 waterSkyColor(vec3 dir) {
+    float h = clamp(dir.y, 0.0, 1.0);
+    vec3 c = mix(uHorizonW, uZenithW, pow(h, 0.5));
+    vec2 az = normalize(dir.xz + vec2(1e-5));
+    vec2 sunAz = normalize(uSunDirW.xz + vec2(1e-5));
+    float towardSun = max(dot(az, sunAz), 0.0);
+    // 夕焼け（太陽側の地平線が焼ける）と夜の街明かり
+    c += vec3(0.55, 0.20, 0.05) * exp(-h * 7.0) * pow(towardSun, 3.0) * uSunsetW * (1.0 - uCloudW * 0.75);
+    c += vec3(0.22, 0.10, 0.16) * exp(-h * 3.2) * uSunsetW * (1.0 - uCloudW * 0.6);
+    c += vec3(0.20, 0.09, 0.035) * exp(-h * 9.0) * uNightW * (1.0 + 0.7 * uCloudW);
+    // 曇りでは空全体が地平線の灰色に寄る
+    c = mix(c, uHorizonW, uCloudW * 0.4);
+    return c;
+  }
+`
 
 function buildGeometry(data: WaterData): THREE.BufferGeometry {
   const positions: number[] = []
   const normals: number[] = []
   const uvs: number[] = []
+  const calm: number[] = []
   const indices: number[] = []
 
   const ring = (flat: number[]): THREE.Vector2[] => {
@@ -53,10 +134,13 @@ function buildGeometry(data: WaterData): THREE.BufferGeometry {
     for (const hole of holes) if (THREE.ShapeUtils.isClockWise(hole)) hole.reverse()
     const verts = [...contour, ...holes.flat()]
     const base = positions.length / 3
+    const y = poly.y ?? 0.1
+    const calmFactor = waterCalmFactor(Math.abs(ringSignedArea(poly.outer)), y)
     for (const v of verts) {
-      positions.push(v.x, poly.y ?? 0.1, v.y)
+      positions.push(v.x, y, v.y)
       normals.push(0, 1, 0)
-      uvs.push(v.x / NORMAL_TILE_M, v.y / NORMAL_TILE_M)
+      uvs.push(v.x / 28, v.y / 28)
+      calm.push(calmFactor)
     }
     for (const face of THREE.ShapeUtils.triangulateShape(contour, holes)) {
       const [a, b, c] = face.map((i) => verts[i])
@@ -72,26 +156,93 @@ function buildGeometry(data: WaterData): THREE.BufferGeometry {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('aCalm', new THREE.Float32BufferAttribute(calm, 1))
   geo.setIndex(indices)
   geo.computeBoundingSphere()
   return geo
 }
 
+/** 泡帯を2km四方のチャンクに分ける（三角形の重心で振り分け、頂点は複製する） */
+function chunkShoreRibbon(ribbon: ReturnType<typeof buildShoreRibbon>): THREE.BufferGeometry[] {
+  const CELL = 2000
+  const chunks = new Map<string, { positions: number[]; shore: number[]; indices: number[]; remap: Map<number, number> }>()
+  const { positions, shore, indices } = ribbon
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const tri = [indices[t], indices[t + 1], indices[t + 2]]
+    let cx = 0
+    let cz = 0
+    for (const v of tri) {
+      cx += positions[v * 3]
+      cz += positions[v * 3 + 2]
+    }
+    const key = `${Math.floor(cx / 3 / CELL)},${Math.floor(cz / 3 / CELL)}`
+    let chunk = chunks.get(key)
+    if (!chunk) {
+      chunk = { positions: [], shore: [], indices: [], remap: new Map() }
+      chunks.set(key, chunk)
+    }
+    for (const v of tri) {
+      let local = chunk.remap.get(v)
+      if (local === undefined) {
+        local = chunk.positions.length / 3
+        chunk.remap.set(v, local)
+        chunk.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2])
+        chunk.shore.push(shore[v])
+      }
+      chunk.indices.push(local)
+    }
+  }
+  return [...chunks.values()].map((chunk) => {
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(chunk.positions, 3))
+    geo.setAttribute('aShore', new THREE.Float32BufferAttribute(chunk.shore, 1))
+    geo.setIndex(chunk.indices)
+    geo.computeBoundingSphere()
+    return geo
+  })
+}
+
 export class Water {
-  readonly mesh: THREE.Mesh
+  /** 水面本体＋岸際の泡帯 */
+  readonly mesh: THREE.Group
   private material: THREE.MeshStandardMaterial
-  private normalMap: THREE.Texture
+  private foamMaterial: THREE.ShaderMaterial
+  private tier: WaterTier = 1
+  private edgeGrid: Set<string>
+  /** 水面シェーダーと泡帯で共有する uniform（同じオブジェクトを両方に渡す） */
+  private uniforms = {
+    uWaterTime: { value: 0 },
+    uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
+    uMoonDirW: { value: new THREE.Vector3(0, 1, 0) },
+    uZenithW: { value: new THREE.Color() },
+    uHorizonW: { value: new THREE.Color() },
+    uSunColorW: { value: new THREE.Color() },
+    uDeepColorW: { value: NIGHT_DEEP.clone() },
+    uShallowColorW: { value: NIGHT_SHALLOW.clone() },
+    uDayW: { value: 0 },
+    uNightW: { value: 1 },
+    uSunsetW: { value: 0 },
+    uCloudW: { value: 0 },
+    uRainW: { value: 0 },
+    uMoonW: { value: 0 },
+    uReflectStrengthW: { value: 1 },
+    uPlanarTexW: { value: null as THREE.Texture | null },
+    uPlanarMatrixW: { value: new THREE.Matrix4() },
+    uPlanarStrengthW: { value: 0 },
+  }
 
   private constructor(data: WaterData) {
-    this.normalMap = waterNormalTexture()
+    this.edgeGrid = buildWaterEdgeGrid(data.polygons)
+    const uniforms = this.uniforms
     this.material = new THREE.MeshStandardMaterial({
-      color: NIGHT_COLOR.clone(),
-      // つるつるに近い面 + 法線の波で、空と夕焼けと街灯が伸びて映る
-      roughness: 0.14,
-      metalness: 0.05,
-      normalMap: this.normalMap,
-      normalScale: new THREE.Vector2(0.3, 0.3),
-      envMapIntensity: 0.95,
+      color: 0xffffff,
+      // つるつるに近い面。映り込みの主役は下の解析反射＋平面反射で、
+      // 環境マップは夜の街明かりの補助として弱く残す
+      roughness: 0.12,
+      metalness: 0,
+      normalMap: waterNormalTexture(),
+      normalScale: new THREE.Vector2(1, 1),
+      envMapIntensity: 0.35,
       // 地形と近いので、遠くでちらつかないように手前に寄せる
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -101,11 +252,217 @@ export class Water {
       stencilRef: 1,
       stencilFunc: THREE.NotEqualStencilFunc,
     })
-    this.mesh = new THREE.Mesh(buildGeometry(data), this.material)
-    this.mesh.renderOrder = -4
-    this.mesh.receiveShadow = true
-    // boundingSphere は計算済み（水域全体で1メッシュなので球は大きく、
-    // カリングが効く場面は限られるが、無効化する理由はない）
+    this.material.defines = { WATER_TIER: this.tier }
+    this.material.customProgramCacheKey = () => `water-${this.tier}`
+    this.material.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, uniforms)
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           attribute float aCalm;
+           varying vec3 vWaterWorld;
+           varying float vWaterCalm;`,
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vWaterCalm = aCalm;`,
+        )
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${WATER_PARS}`)
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float waterViewDist = length(vViewPosition);
+           vec3 waterWorldNormal = vec3(0.0, 1.0, 0.0);
+           {
+             // 深い色と浅い・濁った色の大規模なまだら（運河の緑がかった水）
+             float patch = waterNoise(vWaterWorld.xz / 170.0 + uWaterTime * 0.0015);
+             float patch2 = waterNoise(vWaterWorld.xz / 43.0 - uWaterTime * 0.003);
+             vec3 body = mix(uDeepColorW, uShallowColorW,
+               clamp(patch * 0.45 + patch2 * 0.2 + vWaterCalm * 0.3, 0.0, 1.0));
+             // 水中の散乱ぶんだけ拡散光を受ける（面全体が太陽で明るくならないように）
+             diffuseColor.rgb = body * 0.42;
+           }`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           // 遠く・雨・曇りでは映り込みが散って粗く見える。夕方は鏡に近づく
+           roughnessFactor = clamp(
+             roughnessFactor + 0.10 * uCloudW + 0.08 * uRainW - 0.03 * uSunsetW
+               + 0.10 * smoothstep(300.0, 2200.0, waterViewDist),
+             0.05, 0.6);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `{
+             vec2 wp = vWaterWorld.xz;
+             float t = uWaterTime;
+             // 池・お堀は穏やかに、海・川は波立たせる。雨粒で細かく波立つ
+             float waveAmp = mix(1.0, 0.32, vWaterCalm) * (1.0 + 0.65 * uRainW);
+             // 遠くでは細かい法線を寝かせる（繰り返し模様とエイリアシングのきらめき防止）
+             float fadeNear = exp(-waterViewDist / 620.0);
+             float fadeFar = exp(-waterViewDist / 2600.0);
+             vec2 flow = vec2(0.82, 0.57);
+             vec3 n1 = texture2D(normalMap, wp / 34.0 + flow * t * 0.0075).xyz * 2.0 - 1.0;
+             vec3 n2 = texture2D(normalMap, mat2(0.8, -0.6, 0.6, 0.8) * wp / 13.0 - flow * t * 0.0125 + 0.37).xyz * 2.0 - 1.0;
+             vec2 grad = n1.xy * 0.5 + n2.xy * 0.72;
+             #if WATER_TIER >= 1
+               vec3 n3 = texture2D(normalMap, mat2(0.28, 0.96, -0.96, 0.28) * wp / 5.2 + vec2(-0.31, 0.95) * t * 0.02 + 0.71).xyz * 2.0 - 1.0;
+               grad += n3.xy * (0.5 * fadeNear + 0.1);
+             #endif
+             #if WATER_TIER >= 2
+               grad += waterMicroGrad(wp, t) * 0.55 * fadeNear;
+             #endif
+             grad *= waveAmp * (0.3 + 0.7 * fadeFar);
+             vec3 mapN = normalize(vec3(grad, 1.0));
+             normal = normalize(tbn * mapN);
+             waterWorldNormal = transformNormalByInverseViewMatrix(normal, viewMatrix);
+           }`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+             vec3 viewDirW = normalize(cameraPosition - vWaterWorld);
+             float cosT = clamp(dot(viewDirW, waterWorldNormal), 0.0, 1.0);
+             // フレネル: 浅い角度ではほぼ鏡、真上からは水の色
+             float fres = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+             vec3 reflDir = reflect(-viewDirW, waterWorldNormal);
+             reflDir.y = max(reflDir.y, 0.015);
+             reflDir = normalize(reflDir);
+             vec3 refl = waterSkyColor(reflDir);
+             // 太陽・月のきらめき（反射方向の鋭いローブ＋広いにじみ）
+             float sunAmt = max(dot(reflDir, uSunDirW), 0.0);
+             refl += uSunColorW * (pow(sunAmt, 720.0) * 2.8 + pow(sunAmt, 90.0) * 0.20);
+             float moonAmt = max(dot(reflDir, uMoonDirW), 0.0);
+             refl += vec3(0.55, 0.62, 0.8) * uMoonW * (pow(moonAmt, 520.0) * 0.9 + pow(moonAmt, 70.0) * 0.08);
+             #if WATER_TIER >= 2
+               // 平面反射（対岸のビル・橋・車）。海・大きな川の高さの水面だけに貼る
+               if (uPlanarStrengthW > 0.001 && abs(vWaterWorld.y - 0.1) < 0.35) {
+                 vec4 proj = uPlanarMatrixW * vec4(vWaterWorld, 1.0);
+                 if (proj.w > 0.0) {
+                   vec2 puv = proj.xy / proj.w
+                     + waterWorldNormal.xz * (0.05 * clamp(55.0 / max(waterViewDist, 18.0), 0.22, 1.5));
+                   vec4 pc = texture2D(uPlanarTexW, clamp(puv, 0.001, 0.999));
+                   #if WATER_TIER >= 3
+                     // 縦方向ににじませて、映り込みが水面で縦に伸びる感じにする
+                     pc = pc * 0.5
+                       + texture2D(uPlanarTexW, clamp(puv + vec2(0.0, 0.007), 0.001, 0.999)) * 0.25
+                       + texture2D(uPlanarTexW, clamp(puv - vec2(0.0, 0.007), 0.001, 0.999)) * 0.25;
+                   #endif
+                   float edge = smoothstep(0.0, 0.05, puv.x) * (1.0 - smoothstep(0.95, 1.0, puv.x))
+                     * smoothstep(0.0, 0.05, puv.y) * (1.0 - smoothstep(0.95, 1.0, puv.y));
+                   float distFade = 1.0 - smoothstep(650.0, 1500.0, waterViewDist);
+                   float pa = clamp(pc.a * edge * distFade * uPlanarStrengthW, 0.0, 1.0);
+                   refl = mix(refl, pc.rgb, pa);
+                 }
+               }
+             #endif
+             float reflWeight = clamp(fres * 1.18 + 0.035, 0.0, 0.96) * uReflectStrengthW;
+             outgoingLight = mix(outgoingLight, refl, reflWeight);
+             // 波の向こう側から透ける光（太陽に向かって見たときの浅い色）
+             vec2 sunAz = normalize(uSunDirW.xz + vec2(1e-5));
+             float sss = pow(max(dot(normalize(viewDirW.xz + vec2(1e-5)), -sunAz), 0.0), 3.0)
+               * uDayW * (1.0 - uCloudW);
+             outgoingLight += uShallowColorW * sss * 0.10 * (1.0 - fres);
+           }
+           #include <opaque_fragment>`,
+        )
+    }
+
+    const surface = new THREE.Mesh(buildGeometry(data), this.material)
+    surface.renderOrder = -4
+    surface.receiveShadow = true
+
+    // 岸際の泡帯（輪に沿った帯。波打ち際の泡と、水面と護岸の境界のぼかし）。
+    // 全域で約13万三角形あるため、2km四方のチャンクに分けて視錐台カリングを効かせる
+    // （1メッシュだと全域分の頂点を毎フレーム処理してしまう）
+    this.foamMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      uniforms: {
+        fogColor: { value: new THREE.Color() },
+        fogDensity: { value: 0 },
+        uWaterTime: uniforms.uWaterTime,
+        uDayW: uniforms.uDayW,
+        uNightW: uniforms.uNightW,
+        uHorizonW: uniforms.uHorizonW,
+        uRainW: uniforms.uRainW,
+      },
+      vertexShader: /* glsl */ `
+        attribute float aShore;
+        varying float vShore;
+        varying vec3 vFoamWorld;
+        varying float vFogDepth;
+        void main() {
+          vShore = aShore;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vFoamWorld = wp.xyz;
+          vec4 mvPosition = viewMatrix * wp;
+          vFogDepth = -mvPosition.z;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <fog_pars_fragment>
+        uniform float uWaterTime;
+        uniform float uDayW;
+        uniform float uNightW;
+        uniform vec3 uHorizonW;
+        uniform float uRainW;
+        varying float vShore;
+        varying vec3 vFoamWorld;
+        float foamHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float foamNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(foamHash(i), foamHash(i + vec2(1.0, 0.0)), u.x),
+                     mix(foamHash(i + vec2(0.0, 1.0)), foamHash(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
+        void main() {
+          float dist = length(cameraPosition - vFoamWorld);
+          float n = foamNoise(vFoamWorld.xz / 1.7 + uWaterTime * 0.12);
+          float n2 = foamNoise(vFoamWorld.xz / 0.55 - uWaterTime * 0.2);
+          // 岸へ寄せる波の帯（時間で岸側へ移動し、ノイズで途切れる）
+          float lap = sin(vShore * 13.0 - uWaterTime * 1.7 + n * 5.0) * 0.5 + 0.5;
+          float edge = 1.0 - smoothstep(0.0, 0.3, vShore);
+          float foam = edge * 0.6 + lap * (1.0 - vShore) * 0.4;
+          foam *= smoothstep(0.32, 0.78, n * 0.65 + n2 * 0.45);
+          foam *= 1.0 - smoothstep(0.7, 1.0, vShore);
+          // 遠くでは泡は見えないので消して、ちらつきを防ぐ
+          foam *= 1.0 - smoothstep(420.0, 1100.0, dist);
+          float alpha = clamp(foam, 0.0, 1.0) * 0.8;
+          if (alpha < 0.012) discard;
+          vec3 foamCol = mix(vec3(0.03, 0.04, 0.05), vec3(0.72, 0.78, 0.8), uDayW)
+            + uHorizonW * 0.25 + vec3(0.05, 0.03, 0.01) * uNightW;
+          gl_FragColor = vec4(foamCol, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }
+      `,
+    })
+    const foam = new THREE.Group()
+    for (const geo of chunkShoreRibbon(buildShoreRibbon(data.polygons))) {
+      const chunk = new THREE.Mesh(geo, this.foamMaterial)
+      chunk.renderOrder = -3
+      foam.add(chunk)
+    }
+
+    this.mesh = new THREE.Group()
+    this.mesh.add(surface, foam)
   }
 
   /** water.json を読み込む。なければ null（水面なしでゲームは動く） */
@@ -114,26 +471,56 @@ export class Water {
     return data ? new Water(data) : null
   }
 
+  /** 画質段階（0=低〜3=最高）。変わったときだけシェーダーを作り直す */
+  setTier(tier: WaterTier): void {
+    const t = clampWaterTier(tier)
+    if (t === this.tier) return
+    this.tier = t
+    this.material.defines = { WATER_TIER: t }
+    this.material.needsUpdate = true
+  }
+
+  /** 平面反射の画像と行列・濃さを渡す（null / 0 で解析反射だけに戻る） */
+  setPlanar(texture: THREE.Texture | null, matrix: THREE.Matrix4 | null, strength: number): void {
+    this.uniforms.uPlanarTexW.value = texture
+    if (matrix) this.uniforms.uPlanarMatrixW.value.copy(matrix)
+    this.uniforms.uPlanarStrengthW.value = texture ? strength : 0
+  }
+
+  /** (x,z) の近くに水面があるか（平面反射を撮るかの判定） */
+  nearWater(x: number, z: number, radiusM: number): boolean {
+    return waterNearGrid(this.edgeGrid, x, z, radiusM)
+  }
+
   update(time: number, sky: SkyState): void {
-    // 波の模様をゆっくり流す（2方向にずらして単調な流れに見せない）
-    this.normalMap.offset.set(
-      time * 0.006 + Math.sin(time * 0.05) * 0.02,
-      time * 0.004 + Math.cos(time * 0.037) * 0.02,
-    )
-    this.material.color
-      .copy(NIGHT_COLOR)
-      .lerp(DAY_COLOR, sky.day)
-      .lerp(SUNSET_COLOR, sky.sunset * 0.55)
-      .lerp(RAIN_COLOR, sky.rain * 0.7)
-    // 夜でも真っ黒にならないよう、色の分だけほんのり光らせる。
-    // 夕方は夕焼け色、夜は街明かりの暖色をわずかに混ぜる
-    this.material.emissive.copy(this.material.color).multiplyScalar(0.12)
-    this.material.emissive.r += 0.1 * sky.sunset + 0.025 * sky.night
-    this.material.emissive.g += 0.035 * sky.sunset + 0.012 * sky.night
-    // 雨粒で水面が細かく波立つ。曇り・雨では映り込みが散って粗く見える
-    const ripple = 0.3 + 0.55 * sky.rain + 0.05 * Math.sin(time * 0.7)
-    this.material.normalScale.set(ripple, ripple)
-    this.material.roughness = 0.13 + 0.16 * sky.cloud + 0.1 * sky.rain - 0.04 * sky.sunset
-    this.material.envMapIntensity = 0.95 - 0.35 * sky.cloud + 0.25 * sky.sunset
+    const u = this.uniforms
+    u.uWaterTime.value = time
+    u.uSunDirW.value.copy(sky.sunDir)
+    u.uMoonDirW.value.copy(sky.moonDir)
+    u.uZenithW.value.copy(sky.zenith)
+    u.uHorizonW.value.copy(sky.horizon)
+    // 太陽のきらめきは雲で弱まる（sunDisc 自体も雲で弱めてある）
+    u.uSunColorW.value.copy(sky.sunDisc)
+    u.uDayW.value = sky.day
+    u.uNightW.value = sky.night
+    u.uSunsetW.value = sky.sunset
+    u.uCloudW.value = sky.cloud
+    u.uRainW.value = sky.rain
+    u.uMoonW.value = sky.moon
+    u.uDeepColorW.value
+      .copy(NIGHT_DEEP)
+      .lerp(DAY_DEEP, sky.day)
+      .lerp(SUNSET_DEEP, sky.sunset * 0.55)
+      .lerp(RAIN_DEEP, sky.rain * 0.7)
+    u.uShallowColorW.value
+      .copy(NIGHT_SHALLOW)
+      .lerp(DAY_SHALLOW, sky.day)
+      .lerp(SUNSET_SHALLOW, sky.sunset * 0.55)
+      .lerp(RAIN_SHALLOW, sky.rain * 0.7)
+    // 夜でも真っ黒にならないよう、色の分だけほんのり光らせる
+    this.material.emissive.copy(u.uDeepColorW.value).multiplyScalar(0.1)
+    this.material.emissive.r += 0.05 * sky.sunset + 0.015 * sky.night
+    this.material.emissive.g += 0.02 * sky.sunset + 0.008 * sky.night
+    this.material.envMapIntensity = 0.35 - 0.15 * sky.cloud + 0.1 * sky.sunset
   }
 }

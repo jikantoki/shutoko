@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import { Water } from './Water.ts'
+import type { WaterTier } from './waterShader.ts'
 import { LandUse } from './LandUse.ts'
 import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
@@ -155,6 +156,8 @@ export class Environment {
   private skyMat: THREE.ShaderMaterial
   /** 海・川の水面（読み込みが終わるまでは null） */
   private water: Water | null = null
+  /** 水面の画質段階（読み込み前に設定されたら読み込み後に当てる） */
+  private waterTier: WaterTier = 1
   private pendingLoads = 0
   private envNight: THREE.Texture
   private envDay: THREE.Texture
@@ -275,6 +278,7 @@ export class Environment {
       .then((water) => {
         if (!water) return
         this.water = water
+        water.setTier(this.waterTier)
         scene.add(water.mesh)
       })
       .finally(() => this.pendingLoads--)
@@ -349,6 +353,22 @@ export class Environment {
     this.envDay.dispose()
     this.envNight = night
     this.envDay = day
+  }
+
+  /** 水面の画質段階（0=低〜3=最高。平面反射は2以上で Game が撮る） */
+  setWaterTier(tier: WaterTier): void {
+    this.waterTier = tier
+    this.water?.setTier(tier)
+  }
+
+  /** 水面の平面反射の画像と行列・濃さ（null / 0 で解析的な空反射だけに戻る） */
+  setWaterPlanar(texture: THREE.Texture | null, matrix: THREE.Matrix4 | null, strength: number): void {
+    this.water?.setPlanar(texture, matrix, strength)
+  }
+
+  /** (x,z) の近くに水面があるか（平面反射を撮るかの判定。水面未読み込みなら false） */
+  waterNear(x: number, z: number, radiusM: number): boolean {
+    return this.water?.nearWater(x, z, radiusM) ?? false
   }
 
   /**
