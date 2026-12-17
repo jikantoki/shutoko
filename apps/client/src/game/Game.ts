@@ -63,6 +63,7 @@ import {
   type LoadingStage,
 } from './loadingProgress.ts'
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
+import { WrongWayTracker, wrongWaySpeedMps } from './wrongWay.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
 import { GpuTimer } from './gpuTimer.ts'
@@ -1198,34 +1199,34 @@ export class Game {
   }
 
   /**
-   * 信号無視・一時不停止の検知。
+   * 信号無視・一時不停止・一方通行逆走の検知。
    * 一般道のエッジの終点（交差点）を前向きに通り抜けたときに、その瞬間の信号が赤なら信号無視、
    * 一時停止の交差点で、停止線の手前 11m（から交差点まで）の間の最低速度が時速10kmを超えていたら一時不停止。
    * 時速10km以下まで落として通過した場合は、判定の難しさから違反歴に含めない。
+   * 一方通行の逆走は、首都高の入口判定と同じ考え方で、逆走した距離が
+   * 50m 以上になったときだけ「通行禁止違反」として数える（wrongWay.ts）。
+   * 切り返しや道を間違えてすぐ戻る短い逆向き走行は数えない。
    */
-  private checkSignals(simTime: number): void {
+  private checkSignals(simTime: number, dt: number): void {
     const hit = this.player.hit
     let edge: Edge | null = null
     let s = 0
+    let wrongWaySpeed: number | null = null
     if (hit && hit.edge.sim && hit.edge.kind !== 'motorway') {
       const along = this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz
       edge = hit.edge
       s = hit.s
+      if (edge.oneway) wrongWaySpeed = wrongWaySpeedMps(along, this.player.speed)
       if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
         edge = this.net.allEdges[edge.reverseId]
         s = edge.length - s
       } else if (along < 0) {
-        // 一方通行の道路を逆向きに走っている
-        if (edge.oneway && Math.abs(this.player.speed) > 2 && this.wrongWayEdge !== edge.id) {
-          this.wrongWayEdge = edge.id
-          this.addViolation('通行禁止違反（一方通行の逆走）')
-        }
+        // 一方通行の道路を逆向きに走っている（信号・一時停止の判定対象にはしない）
         edge = null
       }
     }
-    if (!hit || hit.edge.id !== this.wrongWayEdge) {
-      // 一方通行の道路から出たら、次の逆走をまた数える
-      if (hit && hit.edge.id !== this.wrongWayEdge) this.wrongWayEdge = -1
+    if (this.wrongWay.update(wrongWaySpeed, dt)) {
+      this.addViolation('通行禁止違反（一方通行の逆走）')
     }
     const prev = this.lastGround
     if (prev && edge !== prev.edge) {
@@ -1564,8 +1565,8 @@ export class Game {
   }
 
   private violationUntil = 0
-  /** 逆走を数えた一方通行のエッジ（同じ道路で何度も数えないため） */
-  private wrongWayEdge = -1
+  /** 一方通行逆走の距離積算（50m 以上で違反として数える。wrongWay.ts） */
+  private wrongWay = new WrongWayTracker()
 
   // ---- 配達 ----
   // 約1分（45〜75秒）ごとに、集荷地点→配達地点の依頼が発生する。
@@ -3980,7 +3981,7 @@ export class Game {
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     this.signals.update(simTime, this.camera.position, this.signalControl)
     if (!this.bench) {
-      this.checkSignals(simTime)
+      this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
     }
     this.updateDelivery(dt)
