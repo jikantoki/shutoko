@@ -75,8 +75,9 @@ for (let i = 0; i < 30; i++) sim.step(0.1)
 console.log(`減台後: 実体 ${sim.entityActiveCount} 密度 ${sim.densityCount.toFixed(1)} 見た目 ${sim.activeCount}`)
 assert(Math.abs(sim.activeCount - 1000) < 30, '減台後も見た目台数が目標とほぼ一致する')
 
-// 渋滞集計に密度分が入る（見た目5000台に戻して集計する）
-sim.setCount(5000)
+// 渋滞集計に密度分が入る（密度を上げて集計する。基本図の校正後は
+// 5000台＝密度約47台/km/車線では速度比約0.62で黄色のしきい値に届かないため）
+sim.setCount(8000)
 for (let i = 0; i < 100; i++) sim.step(0.1)
 const congestion = new CongestionTracker(net)
 for (let i = 0; i < 20; i++) congestion.sample([sim], 2)

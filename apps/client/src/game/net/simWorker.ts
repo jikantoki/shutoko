@@ -39,6 +39,8 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     ground = new TrafficSim(net, { count: Math.round(count * 0.8), mode: 'ground', idBase: 1_000_000 })
     bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
     signalPriority = new SignalPriority(net)
+    // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る（サーバーと同じ）
+    signalPriority.demandProvider = () => ground!.signalQueueDemand()
     ground.signalControl = signalPriority.control
     bicycle.signalControl = signalPriority.control
     congestion = new CongestionTracker(net)

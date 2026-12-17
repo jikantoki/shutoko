@@ -30,6 +30,8 @@ tools/
   progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
   run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
+  traffic-map.ts         交通マッピング検証（実データで交通シミュレーションを回し、エッジごとの交通量・平均速度・遅れ・渋滞時間を集計。--out でJSON保存、--compare で変更前後比較）
+  test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る

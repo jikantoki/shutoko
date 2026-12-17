@@ -17,7 +17,7 @@
  * 密度側では出口として扱い、幹線へ戻す（経路選択の重みでは全体の0.4%程度）。
  * 自転車は密度化しない（左端を走る実体のまま。台数も上限2万台で足りる）。
  */
-import { MAJOR_KINDS, SIGNAL_CYCLE, type Edge, type RoadNetwork } from './network.ts'
+import { MAJOR_KINDS, SIGNAL_CYCLE, roadKindWeight, type Edge, type RoadNetwork } from './network.ts'
 
 /** セルの長さの目安（m。渋滞集計の区間と同じ） */
 export const DENSITY_BIN_M = 150
@@ -29,8 +29,24 @@ export const DENSITY_DEMATERIALIZE_M = 2400
 const JAM_SPACING_M = 8
 /** 希望速度の倍率の平均（MOB_SPEED_DISTRIBUTION の期待値） */
 const MEAN_DESIRE = 1.14
+/**
+ * 渋滞波の速度（km/h。三角型の基本図の渋滞側の傾き）。
+ * 以前の基本図（v = 自由速度/(1+(ρ/28)²)）は密度28台/km/車線で速度が
+ * 自由速度の半分まで落ち、最大流量が制限40km/hで約640台/時/車線しかなく、
+ * 信号では周期平均150〜270台/時/車線と実体側（約650）の2〜4分の1だった。
+ * そのため遠方では流入が合わさる場所・信号の上流がほぼ必然的に滞留し、
+ * 現実の渋滞名所と無関係に色が付いていた。三角型
+ * （v = min(自由速度, 波速度×(詰まり密度-ρ)/ρ)）にすると、密度30台/km/車線
+ * 程度までは速度を保ち、最大流量は約1,400台/時/車線（信号の青比率を掛けて
+ * 周期平均約590台/時/車線）で実体側（約650）とほぼ揃う。波速度を上げすぎると
+ * 密度50台/km/車線でも速度比が0.6を超えて渋滞表示のしきい値に届かなくなるため、
+ * 15km/h に置く
+ */
+const WAVE_SPEED_KMH = 15
+/** 詰まった状態の密度（台/km/車線。JAM_SPACING_M から） */
+const JAM_RHO = 1000 / JAM_SPACING_M
 /** 車線容量（台/秒/車線。首都高は合流・分岐の多い都市高速、一般道は信号交差点込みの実効値） */
-const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.45 } as const
+const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43 } as const
 
 export interface DensityCellView {
   cell: number
@@ -77,6 +93,8 @@ export class DensityField {
   private lastBin: Uint8Array
   private signal: Int8Array
   private signalOffset: Float32Array
+  private signalGreen: Float32Array
+  private signalStart: Float32Array
   private stopSign: Uint8Array
   /** 下流セル（内部区間は次区間、最後の区間は次のエッジの先頭区間を重みで分ける） */
   private downOffset: Int32Array
@@ -134,6 +152,8 @@ export class DensityField {
     this.lastBin = new Uint8Array(cells)
     this.signal = new Int8Array(cells)
     this.signalOffset = new Float32Array(cells)
+    this.signalGreen = new Float32Array(cells)
+    this.signalStart = new Float32Array(cells)
     this.stopSign = new Uint8Array(cells)
     this.exitWeight = new Float32Array(cells)
     this.sourceWeight = new Float32Array(cells)
@@ -175,20 +195,12 @@ export class DensityField {
         this.lastBin[c] = b === nb - 1 ? 1 : 0
         this.signal[c] = e.signal
         this.signalOffset[c] = e.signalOffset
+        this.signalGreen[c] = e.signalGreen
+        this.signalStart[c] = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
         this.stopSign[c] = e.stopSign ? 1 : 0
         // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）
-        const kindW =
-          mode === 'motorway'
-            ? e.link
-              ? 0.3
-              : 1
-            : e.kind === 'trunk'
-              ? 3
-              : e.kind === 'primary'
-                ? 2
-                : e.kind === 'secondary'
-                  ? 1
-                  : 0.5
+        // 実体のスポーンと同じ種別重み（国道＞都道＞区道幹線）
+        const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : roadKindWeight(e.kind)
         this.sourceWeight[c] = binLen * e.simLanes * kindW
         if (isSource) {
           this.recycleWeight[c] = this.sourceWeight[c]
@@ -256,11 +268,7 @@ export class DensityField {
     const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
     const a1 = Math.atan2(ne.zs[1] - ne.zs[0], ne.xs[1] - ne.xs[0])
     const straight = Math.cos(a1 - a0) > 0.85
-    const kindW = MAJOR_KINDS.includes(ne.kind)
-      ? ne.kind === 'tertiary' && e.kind !== 'tertiary'
-        ? 0.4
-        : 1
-      : 0.02
+    const kindW = MAJOR_KINDS.includes(ne.kind) ? Math.sqrt(roadKindWeight(ne.kind)) : 0.02
     return (straight ? 5 : 1) * kindW
   }
 
@@ -470,10 +478,12 @@ export class DensityField {
     }
   }
 
-  /** 密度から平均速度を決める基本図（台/km/車線 → 制限速度に対する割合） */
-  private speedRatio(rhoPerLaneKm: number): number {
-    const r = rhoPerLaneKm / 28
-    return MEAN_DESIRE / (1 + r * r)
+  /** 密度から平均速度を決める基本図（三角型。WAVE_SPEED_KMH のコメント参照） */
+  private speedMs(rhoPerLaneKm: number, limitMs: number): number {
+    const free = limitMs * MEAN_DESIRE
+    if (rhoPerLaneKm <= 1) return free
+    const congested = (WAVE_SPEED_KMH / 3.6) * ((JAM_RHO - rhoPerLaneKm) / rhoPerLaneKm)
+    return Math.max(0.4, Math.min(free, congested))
   }
 
   /**
@@ -505,21 +515,25 @@ export class DensityField {
       this.outflow[c] = 0
       if (n <= 0.001) continue
       const rho = n * this.rhoFactor[c]
-      const rr = rho / 28
-      const v = Math.max(0.4, (this.limitMs[c] * MEAN_DESIRE) / (1 + rr * rr))
+      const v = this.speedMs(rho, this.limitMs[c])
       this.speed[c] = v
       let factor = 1
       if (this.lastBin[c]) {
         if (this.signal[c] >= 0) {
-          // signalState と同じ通常周期（青26秒・黄4秒・赤34秒、向きで半周期ずれる）
+          // signalState と同じ通常周期（青の配分は交差点ごとに幹線優先。
+          // 渋滞方向優先の延長はプレイヤー近傍の話なので密度側では見ない）
           const t = (((time + this.signalOffset[c]) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-          const local = this.signal[c] === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
-          factor = local < 26 ? 1 : local < 30 ? 0.25 : 0
+          const local = (((t - this.signalStart[c]) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+          const green = this.signalGreen[c] > 0 ? this.signalGreen[c] : 26
+          factor = local < green ? 1 : local < green + 4 ? 0.25 : 0
         } else if (this.stopSign[c]) factor = 0.3
       }
-      const advect = n * Math.min(1, v * h * this.invBinLen[c])
+      // 需要流量: 自由速度で進む量を車線容量で頭打ちにする（CTMの需要関数）。
+      // 混雑側の基本図の速度で流出を決めると、赤信号で溜まった列が青になっても
+      // 吐けなくなるため、表示速度と流出は分離する
+      const demandFlow = Math.min(n * this.freeSpeed[c] * h * this.invBinLen[c], this.lanes[c] * capPerLane * h)
       const capacity = this.lanes[c] * capPerLane * h * factor
-      const out = Math.min(n, advect, capacity)
+      const out = Math.min(n, demandFlow, capacity)
       this.outflow[c] = out
       if (out <= 0) continue
       const o0 = this.downOffset[c]
@@ -534,7 +548,10 @@ export class DensityField {
     //    絞り率は demand に上書きして持つ（1 = そのまま入れる）
     for (const t of touched) {
       const space = Math.max(0, this.jam[t] * 0.92 - this.count[t])
-      const receive = Math.min(space, this.lanes[t] * capPerLane * h + space * 0.3)
+      // 供給流量: 下流が混むほど受け入れを絞り、渋滞を上流へ伝播させる（CTMの供給関数）
+      const rhoDown = this.count[t] * this.rhoFactor[t]
+      const supplyPerLane = Math.min(capPerLane, (WAVE_SPEED_KMH / 3.6) * Math.max(0, JAM_RHO - rhoDown) / 1000)
+      const receive = Math.min(space, this.lanes[t] * supplyPerLane * h)
       const d = this.demand[t]
       this.demand[t] = d > receive && d > 0 ? receive / d : 1
     }

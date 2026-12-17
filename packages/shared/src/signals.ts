@@ -27,10 +27,11 @@
  *   位相をずらして通常周期に復帰し、そのまま新しい位相で継続する。
  */
 import {
+  SIGNAL_CHANGE_TIME,
   SIGNAL_CYCLE,
-  SIGNAL_GREEN,
   SIGNAL_YELLOW,
   signalPhaseShifted,
+  signalStartOf,
   type Edge,
   type RoadNetwork,
 } from './network.ts'
@@ -71,6 +72,18 @@ export const SIGNAL_PRIORITY_GREEN_MAX = 40
 export const SIGNAL_PASS_HOLD = 4
 /** 要求の更新がこの秒数途絶えたらロックを解放する（解除・切断・経路変更の検出） */
 export const SIGNAL_LOCK_HEARTBEAT = 4
+/**
+ * 渋滞方向優先（感応制御）の青延長の上限（秒）。
+ * 幹線優先の基本配分（network.ts の assignSignalTiming）に加えて、青の終わり際に
+ * その向きの待ち行列が交差側より明らかに長いときだけ、交差側の青から借りて
+ * ここまで延ばす。周期（64秒）と連動制御のオフセットは変えないので、
+ * 青の波は崩れない。借りた分だけ交差側の青が短くなるが、下限は守る
+ */
+export const SIGNAL_ADAPTIVE_MAX_EXTEND = 12
+/** 渋滞方向優先で交差側に残す最低青時間（秒） */
+export const SIGNAL_ADAPTIVE_MIN_CROSS_GREEN = 10
+/** 渋滞方向優先の判定を行う、青の残り時間の範囲（秒） */
+export const SIGNAL_ADAPTIVE_DECIDE_REMAIN: [number, number] = [3, 10]
 
 /** 現示スケジュールの1区間。c[現示] = その現示の色 */
 export interface SignalSegment {
@@ -160,7 +173,7 @@ export class SignalControl {
         if (last.c[0] === 2 && last.c[1] === 2 && normal.state === 0) {
           return { state, remain: Math.max(0, after - time) }
         }
-        const toGreen = normal.state === 0 ? 0 : normal.state === 1 ? normal.remain + SIGNAL_CYCLE - SIGNAL_GREEN - SIGNAL_YELLOW : normal.remain
+        const toGreen = normal.state === 0 ? 0 : normal.state === 1 ? normal.remain + SIGNAL_CYCLE - edge.signalGreen - SIGNAL_YELLOW : normal.remain
         // 優先青の区間が終わっても、復帰遷移（黄＋全赤＝歩行者点滅込みで6.5秒）を
         // 挟むまでは青にならない。歩行者点滅が早く始まって延長で戻らないよう、
         // 青までの見積もりはその分を下限にする
@@ -251,11 +264,29 @@ export class SignalPriority {
   private byOwner = new Map<number, number>()
   /** タイムアウト解放後の再取得禁止（キー: owner:group → 解禁時刻） */
   private cooldown = new Map<string, number>()
+  /** 交差点グループ → 向きごとの代表進入エッジ（車線数が一番多いもの） */
+  private groupReps = new Map<number, [Edge | null, Edge | null]>()
+  /** 渋滞方向優先の判定済み（グループ → 判定した青の終了時刻） */
+  private adaptiveDecided = new Map<number, number>()
+  /** 渋滞方向優先の実績（検証・計測用） */
+  readonly adaptiveStats = { extensions: 0, extendedSec: 0 }
+  /**
+   * 渋滞方向優先の需要の供給元（サーバー／オフラインWorkerが入れる）。
+   * グループID → 向きごとの待ち行列（台）。TrafficSim.signalQueueDemand を渡す
+   */
+  demandProvider: (() => Map<number, [number, number]>) | null = null
 
   private net: RoadNetwork
 
   constructor(net: RoadNetwork) {
     this.net = net
+    for (const e of net.allEdges) {
+      if (e.signal < 0 || e.signalGroup < 0) continue
+      let reps = this.groupReps.get(e.signalGroup)
+      if (!reps) this.groupReps.set(e.signalGroup, (reps = [null, null]))
+      const p = e.signal as 0 | 1
+      if (!reps[p] || e.simLanes > reps[p]!.simLanes) reps[p] = e
+    }
   }
 
   /** ロック中の交差点数（検証・監視用） */
@@ -306,6 +337,10 @@ export class SignalPriority {
       return [...updates, ...this.maybeExtend(held, req, now)]
     }
     if ((this.cooldown.get(`${owner}:${group}`) ?? 0) > now) return updates
+    if (this.control.segmentsOf(group).length) {
+      // 渋滞方向優先の上書き中。自動運転の優先制御を優先し、上書きを消してから遷移を作る
+      this.control.apply({ g: group, shift: this.control.shiftOf(group), segs: [] })
+    }
     // 別の交差点を保持したまま次の交差点へ来た場合は、前のロックを解放してから取る。
     // 前の交差点が通過後の保持中なら、その保持はそのまま残して所有者対応だけ外す
     const prevGroup = this.byOwner.get(owner)
@@ -353,7 +388,73 @@ export class SignalPriority {
     return this.releaseGroup(group, now, reason)
   }
 
-  /** 定期処理: ハートビート切れ・最大保持時間の解放、青の延長判定 */
+  /**
+   * 渋滞方向優先（感応制御）: 青の終わり際に、その向きの待ち行列が交差側より
+   * 明らかに長ければ、交差側の青から借りて上限まで青を延ばす。
+   * 周期と連動オフセットは変えない（借りた分だけ交差側の青が短くなり、
+   * その次の周期は通常どおり）。自動運転の優先ロック中・既に上書き中の
+   * 交差点は触らない。判定は1周期に1回だけ
+   */
+  private adaptive(now: number): SignalUpdate[] {
+    if (!this.demandProvider) return []
+    const [decideMin, decideMax] = SIGNAL_ADAPTIVE_DECIDE_REMAIN
+    interface Cand { group: number; phase: 0 | 1; greenEnd: number; remain: number; rep: Edge; cross: Edge }
+    const cands: Cand[] = []
+    for (const [group, reps] of this.groupReps) {
+      if (this.locks.has(group)) continue
+      if (this.control.segmentsOf(group).length) continue
+      for (const p of [0, 1] as const) {
+        const rep = reps[p]
+        const cross = reps[1 - p]
+        if (!rep || !cross) continue
+        const ph = signalPhaseShifted(rep, now, this.control.shiftOf(group))
+        if (ph.state !== 0 || ph.remain < decideMin || ph.remain > decideMax) continue
+        const greenEnd = now + ph.remain
+        if (Math.abs((this.adaptiveDecided.get(group) ?? -Infinity) - greenEnd) < 1) continue
+        cands.push({ group, phase: p, greenEnd, remain: ph.remain, rep, cross })
+      }
+    }
+    if (!cands.length) return []
+    const demand = this.demandProvider()
+    const updates: SignalUpdate[] = []
+    for (const c of cands) {
+      this.adaptiveDecided.set(c.group, c.greenEnd)
+      const q = demand.get(c.group)
+      if (!q) continue
+      // 車線あたりの待ち行列で比べる（両向きの進入路ぶんを代表車線数で割る）
+      const qp = q[c.phase] / Math.max(1, c.rep.simLanes)
+      const qq = q[1 - c.phase] / Math.max(1, c.cross.simLanes)
+      if (qp < 4 || qp < qq + 1.5) continue
+      const borrowable = c.cross.signalGreen - SIGNAL_ADAPTIVE_MIN_CROSS_GREEN
+      let extend = Math.min(SIGNAL_ADAPTIVE_MAX_EXTEND, borrowable, 4 + (qp - qq))
+      extend = Math.floor(extend * 2) / 2
+      if (extend < 2) continue
+      const p = c.phase
+      const segs: SignalSegment[] = []
+      const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {
+        if (t1 <= t0 + 1e-6) return
+        const col: [SignalColor, SignalColor] = p === 0 ? [cp, cq] : [cq, cp]
+        segs.push({ t0, t1, c: col })
+      }
+      const g = c.greenEnd
+      seg(now, g + extend, 0, 2)
+      seg(g + extend, g + extend + SIGNAL_YELLOW_TIME, 1, 2)
+      seg(g + extend + SIGNAL_YELLOW_TIME, g + extend + SIGNAL_CHANGE_TIME, 2, 2)
+      // 交差側の青は通常の終了時刻まで（借りた分だけ短い）。終われば通常周期に戻る
+      seg(g + extend + SIGNAL_CHANGE_TIME, g + SIGNAL_CHANGE_TIME + c.cross.signalGreen, 2, 0)
+      this.control.apply({ g: c.group, shift: this.control.shiftOf(c.group), segs })
+      this.adaptiveStats.extensions++
+      this.adaptiveStats.extendedSec += extend
+      updates.push(this.updateFor(c.group))
+    }
+    // 判定済みの記録が増え続けないように古いものを捨てる
+    if (this.adaptiveDecided.size > this.groupReps.size * 2) {
+      for (const [g, t] of this.adaptiveDecided) if (t < now - SIGNAL_CYCLE) this.adaptiveDecided.delete(g)
+    }
+    return updates
+  }
+
+  /** 定期処理: ハートビート切れ・最大保持時間の解放、青の延長判定、渋滞方向優先 */
   tick(now: number): SignalUpdate[] {
     const updates: SignalUpdate[] = []
     for (const lock of [...this.locks.values()]) {
@@ -377,6 +478,7 @@ export class SignalPriority {
     }
     this.control.prune(now)
     for (const [k, until] of this.cooldown) if (until <= now) this.cooldown.delete(k)
+    updates.push(...this.adaptive(now))
     return updates
   }
 
@@ -398,7 +500,7 @@ export class SignalPriority {
     let greenAt: number
     if (phP.state === 0) {
       // 既に優先側が青。そのまま保持（延長）する
-      greenAt = now - (SIGNAL_GREEN - phP.remain)
+      greenAt = now - (edge.signalGreen - phP.remain)
       const hold = Math.min(SIGNAL_PRIORITY_GREEN_MAX, Math.max(10, req.eta + 8))
       seg(now, now + hold, 0, 2)
     } else {
@@ -407,7 +509,7 @@ export class SignalPriority {
       // 交差側の黄開始の最早時刻（最低青時間を守る）
       let yellowAt: number
       if (phQ.state === 0) {
-        const elapsed = SIGNAL_GREEN - phQ.remain
+        const elapsed = crossEdge.signalGreen - phQ.remain
         yellowAt = now + Math.max(0, SIGNAL_MIN_GREEN - elapsed)
       } else if (phQ.state === 1) {
         yellowAt = now - (SIGNAL_YELLOW - phQ.remain) // 既に黄
@@ -492,7 +594,7 @@ export class SignalPriority {
       seg(now, yellowEnd, 1, 2)
       seg(yellowEnd, returnEnd, 2, 2)
       // 復帰時刻に交差側（q）の青が始まるよう位相をずらす
-      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      const target = q === 0 ? 0 : edge.signalGreen + SIGNAL_CHANGE_TIME
       shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
     } else if (cur.state === 1) {
       // 優先側が黄の途中（交差側は赤）: 黄を終えて全赤を挟み、交差側の青で復帰する
@@ -500,7 +602,7 @@ export class SignalPriority {
       returnEnd = yellowEnd + (PED_LEAD_TIME - cur.remain)
       seg(now, yellowEnd, 1, 2)
       seg(yellowEnd, returnEnd, 2, 2)
-      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      const target = q === 0 ? 0 : edge.signalGreen + SIGNAL_CHANGE_TIME
       shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
     } else if (now < lock.greenAt - SIGNAL_ALL_RED - SIGNAL_YELLOW_TIME) {
       // 交差側の黄が始まる前: 何も変えずに通常周期へ戻す
@@ -513,7 +615,7 @@ export class SignalPriority {
       returnEnd = Math.max(lock.greenAt, yellowEnd + PED_LEAD_TIME - remainYellow)
       if (remainYellow > 0) seg(now, yellowEnd, 2, 1)
       seg(yellowEnd, returnEnd, 2, 2)
-      const target = q === 0 ? 0 : SIGNAL_CYCLE / 2
+      const target = q === 0 ? 0 : edge.signalGreen + SIGNAL_CHANGE_TIME
       shift = (((target - returnEnd - edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
     }
     lock.returning = true

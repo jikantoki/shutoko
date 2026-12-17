@@ -213,6 +213,8 @@ const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBa
 const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
 // 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
 const signalPriority = new SignalPriority(net)
+// 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る
+signalPriority.demandProvider = () => ground.signalQueueDemand()
 ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。2秒ごとに集計して全員へ配る

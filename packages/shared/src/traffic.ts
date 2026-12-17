@@ -14,7 +14,7 @@
  *
  * サーバー（Docker）でも、ブラウザのWeb Worker（オフライン時）でも同じコードが動く。
  */
-import { MAJOR_KINDS, signalState, type Edge, type RoadNetwork } from './network.ts'
+import { MAJOR_KINDS, roadKindWeight, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
 import { DensityField, DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M, type DensityCellView } from './density.ts'
@@ -440,7 +440,7 @@ export class TrafficSim {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
       for (const e of this.pool)
-        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes)))
+        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * roadKindWeight(e.kind))))
     } else {
       // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
       this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
@@ -806,6 +806,44 @@ export class TrafficSim {
     this.density?.forEachCellRaw(minCount, fn, slice, slices)
   }
 
+  private queueDemandCache: { at: number; map: Map<number, [number, number]> } | null = null
+
+  /**
+   * 信号の渋滞方向優先（感応制御）用の需要: 交差点グループ → 向きごとの
+   * 待ち行列（台）。信号の手前180m以内で遅い（時速9km未満）実体と、
+   * 最後の区間で遅い密度セルを数える。2秒キャッシュする
+   * （判定は青の終わり際だけなので、毎tick数え直す必要はない）
+   */
+  signalQueueDemand(): Map<number, [number, number]> {
+    if (this.queueDemandCache && this.time - this.queueDemandCache.at < 2) return this.queueDemandCache.map
+    const map = new Map<number, [number, number]>()
+    const add = (group: number, phase: number, n: number) => {
+      let q = map.get(group)
+      if (!q) map.set(group, (q = [0, 0]))
+      q[phase as 0 | 1] += n
+    }
+    if (this.mode === 'ground') {
+      const edges = this.net.allEdges
+      for (const v of this.vehicles) {
+        if (!v.active || v.v >= 2.5) continue
+        const e = edges[v.edge]
+        if (e.signal < 0 || e.signalGroup < 0) continue
+        if (e.length - v.s > 180) continue
+        add(e.signalGroup, e.signal, 1)
+      }
+      // 密度セルはオブジェクトを作らない高速経路で見る（2秒ごとの集計スパイク回避）
+      this.density?.forEachCellRaw(0.05, (edge, bin, count, speed) => {
+        if (speed >= 2.5) return
+        const e = edges[edge]
+        if (e.signal < 0 || e.signalGroup < 0) return
+        if (bin < Math.ceil(e.length / 150) - 1) return // 最後の区間だけ
+        add(e.signalGroup, e.signal, count)
+      })
+    }
+    this.queueDemandCache = { at: this.time, map }
+    return map
+  }
+
   /** 区分ごとの台数の増減（lodCounts を毎tick数え直さない） */
   private lodDec(v: Vehicle): void {
     if (v.lod === 1) this.lodCounts.near--
@@ -1024,7 +1062,7 @@ export class TrafficSim {
     const edges = this.pool
     if (edges.length === 0) return
     let total = 0
-    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes)))
+    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * roadKindWeight(e.kind))))
     for (const v of this.vehicles) {
       const r = this.rng() * total
       let i = 0
@@ -1094,7 +1132,9 @@ export class TrafficSim {
         if (e.banned(id, this.hour)) { w[i] = total; continue }
         const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
-        const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.02
+        // 幹線同士でも格の高い道（国道＞都道＞区道幹線）を優先する。
+        // 生活道路・施設内の道へは従来どおりほぼ曲がらない
+        const kindW = MAJOR_KINDS.includes(c.kind) ? Math.sqrt(roadKindWeight(c.kind)) : 0.02
         w[i] = total += (straight ? 5 : 1) * kindW
       }
       if (total <= 0) return -1

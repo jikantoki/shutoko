@@ -167,6 +167,10 @@ export class Edge {
   signal = -1
   /** 信号の周期のずれ（秒） */
   signalOffset = 0
+  /** この向き（現示）の青の長さ（秒。幹線優先の配分で交差点ごとに決まる。assignSignalTiming） */
+  signalGreen = 26
+  /** 周期の中でこの向きの青が始まる位置（秒。-1 = 未割当で、向き×半周期として扱う） */
+  signalStart = -1
   /** 信号のある交差点のグループID（同じ交差点の進入エッジで共通。代表エッジの番号。信号なしは -1） */
   signalGroup = -1
   /**
@@ -396,9 +400,41 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
   return fx * tz - fz * tx < 0 ? 'L' : 'R'
 }
 
-/** 信号の周期（秒）。前半が向き 0 の青、後半が向き 1 の青。内訳は青26・黄4（東京都の基本）・赤34で、
- * 交差側の青が始まるまでの全赤は2秒 */
+/**
+ * 信号の周期（秒）。向き 0 の青 → 黄4（東京都の基本）→ 全赤2 → 向き 1 の青 → 黄4 → 全赤2。
+ * 青の配分は交差点ごとに幹線優先で決める（assignSignalTiming）。青の合計は
+ * 64 - 2×(4+2) = 52秒で、等分なら各26秒。従道路側にも最低限の青を残し、
+ * 幹線側も青が長くなりすぎないよう上下限を付ける
+ */
 export const SIGNAL_CYCLE = 64
+/** 青の配分の下限（秒。従道路側が永久に待たされないため） */
+export const SIGNAL_GREEN_MIN = 14
+/** 青の配分の上限（秒） */
+export const SIGNAL_GREEN_MAX = 38
+/** 黄＋全赤（秒。現示の切り替えにかかる時間） */
+export const SIGNAL_CHANGE_TIME = 6
+/** 連動制御の対象にする信号間の距離の上限（m。これ以内の連続した信号は青の波でつなぐ） */
+export const SIGNAL_LINK_MAX_M = 200
+
+/**
+ * 道路種別の交通量の重み（国道・都道・その他）。
+ * スポーン・経路選択・密度配分・信号の青配分で共通に使う（以前は場所ごとに
+ * ばらばらで、国道と都道が無差別だったため、延長の長い区道幹線へ車が薄く
+ * 広がり、幹線が思ったほど混まなかった）。trunk = 主要国道、primary = 国道・
+ * 主要都道、secondary = 都道、tertiary = 区道幹線
+ */
+export function roadKindWeight(kind: RoadKind): number {
+  switch (kind) {
+    case 'trunk': return 4
+    case 'primary': return 3
+    case 'secondary': return 1.8
+    case 'tertiary': return 0.7
+    case 'motorway': return 4
+    case 'residential': return 0.15
+    case 'service': return 0.05
+    default: return 0.3
+  }
+}
 /** 中央分離帯を渡る区間とみなす長さの上限（m。分離帯 25m ＋ 上下線の車道の半分ずつ） */
 const INNER_CROSS_MAX = 45
 /** 1つの交差点の中の短いつなぎとみなす長さの上限（m。junctions.ts の JUNCTION_MERGE と同じ） */
@@ -424,33 +460,30 @@ export const SIGNAL_YELLOW = 4
 const GREEN = SIGNAL_GREEN
 const YELLOW = SIGNAL_YELLOW
 
+/** この向きの青が周期の中で始まる位置（秒） */
+export function signalStartOf(edge: Edge): number {
+  return edge.signalStart >= 0 ? edge.signalStart : edge.signal === 1 ? SIGNAL_CYCLE / 2 : 0
+}
+
 /** 信号の色（0 = 青、1 = 黄、2 = 赤） */
 export function signalState(edge: Edge, time: number): 0 | 1 | 2 {
-  if (edge.signal < 0) return 0
-  const t = (((time + edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
-  if (local < GREEN) return 0
-  if (local < GREEN + YELLOW) return 1
-  return 2
+  return signalPhaseShifted(edge, time, 0).state
 }
 
 /** 信号の色と、その色があと何秒続くか（自動運転が黄信号の手前で止まるか判断するのに使う） */
 export function signalPhase(edge: Edge, time: number): { state: 0 | 1 | 2; remain: number } {
-  if (edge.signal < 0) return { state: 0, remain: Infinity }
-  const t = (((time + edge.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
-  if (local < GREEN) return { state: 0, remain: GREEN - local }
-  if (local < GREEN + YELLOW) return { state: 1, remain: GREEN + YELLOW - local }
-  return { state: 2, remain: SIGNAL_CYCLE - local }
+  return signalPhaseShifted(edge, time, 0)
 }
 
 /** 周期のずれを shift 秒ずらしたときの信号の色と残り時間（信号優先制御で位相をずらした交差点用） */
 export function signalPhaseShifted(edge: Edge, time: number, shift: number): { state: 0 | 1 | 2; remain: number } {
   if (edge.signal < 0) return { state: 0, remain: Infinity }
   const t = (((time + edge.signalOffset + shift) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-  const local = edge.signal === 0 ? t : (t + SIGNAL_CYCLE / 2) % SIGNAL_CYCLE
-  if (local < GREEN) return { state: 0, remain: GREEN - local }
-  if (local < GREEN + YELLOW) return { state: 1, remain: GREEN + YELLOW - local }
+  // 青の開始位置からの経過。配分で青の長さが向きごとに違う
+  const local = (((t - signalStartOf(edge)) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const green = edge.signalGreen > 0 ? edge.signalGreen : GREEN
+  if (local < green) return { state: 0, remain: green - local }
+  if (local < green + YELLOW) return { state: 1, remain: green + YELLOW - local }
   return { state: 2, remain: SIGNAL_CYCLE - local }
 }
 
@@ -466,6 +499,8 @@ export class RoadNetwork {
   readonly groundEdges: Edge[]
   /** 当てはめられた方向規制の数 */
   turnRulesApplied = 0
+  /** 信号の統計（交差点数・200m連動のつながり数。検証・計測用） */
+  signalStats = { groups: 0, linkedLinks: 0 }
 
   constructor(data: NetworkData) {
     this.edges = data.edges.map((e) => new Edge(e))
@@ -1258,7 +1293,187 @@ export class RoadNetwork {
       })
     }
     this.markInnerSignals(out)
+    this.assignSignalTiming(out)
     return out
+  }
+
+  /**
+   * 信号の青の配分と連動制御（系統制御）を決める。
+   *
+   * 青の配分: 交差点ごとに、向き（現示）ごとの「代表進入路の格」
+   * （種別重み × 車線数）の比で青52秒を分ける。幹線と細い道が交わる所では
+   * 幹線側が長く青になり、同じ格同士では等分になる。上下限
+   * （SIGNAL_GREEN_MIN〜MAX）で従道路側の青も残す。
+   *
+   * 連動制御: 信号間が SIGNAL_LINK_MAX_M（200m）以内の連続した信号は、
+   * 幹線方向へ制限速度で走ると次の信号も青で抜けられるよう、周期のずれ
+   * （signalOffset）を伝播させる。つながりは「次の信号の進入エッジの始点が
+   * 手前の信号の近くにある」ことで見つけ、格の高いつながりから優先して
+   * 木状に割り当てる（両方向の青の波は同時には作れないため、幹線方向を
+   * 優先し、反対方向は青の長さの中で吸収する）。割り当ては道路網の構築時に
+   * 決定論的に決まるので、サーバーとクライアントで食い違わない。
+   */
+  private assignSignalTiming(out: Edge[]): void {
+    interface Group {
+      id: number
+      edges: Edge[]
+      /** 向きごとの代表進入路の格（種別重み×車線数） */
+      score: [number, number]
+      /** 向きごとの青の長さ */
+      green: [number, number]
+      /** 交差点の中心（進入エッジ終点の平均） */
+      cx: number
+      cz: number
+      /** 向きごとの軸の向き（単位ベクトル、符号は任意） */
+      axis: [{ x: number; z: number }, { x: number; z: number }]
+      offset: number
+      linked: boolean
+    }
+    const groups = new Map<number, Group>()
+    for (const e of out) {
+      if (e.signal < 0 || e.signalGroup < 0) continue
+      let g = groups.get(e.signalGroup)
+      if (!g) {
+        g = {
+          id: e.signalGroup, edges: [], score: [0, 0], green: [SIGNAL_GREEN, SIGNAL_GREEN],
+          cx: 0, cz: 0, axis: [{ x: 1, z: 0 }, { x: 0, z: 1 }], offset: e.signalOffset, linked: false,
+        }
+        groups.set(e.signalGroup, g)
+      }
+      g.edges.push(e)
+      const p = e.signal as 0 | 1
+      g.score[p] = Math.max(g.score[p], roadKindWeight(e.kind) * e.simLanes)
+      const n = e.pointCount - 1
+      g.cx += e.xs[n]
+      g.cz += e.zs[n]
+    }
+    if (groups.size === 0) return
+    const totalGreen = SIGNAL_CYCLE - 2 * SIGNAL_CHANGE_TIME
+    for (const g of groups.values()) {
+      g.cx /= g.edges.length
+      g.cz /= g.edges.length
+      const [s0, s1] = g.score
+      // 線形比だと格差の大きい交差点で上限38秒に張り付きがちなので、対数で緩める
+      // （同格で26/26、主要国道2車線対区道1車線で約36/16秒）
+      let g0 = s0 > 0 && s1 > 0 ? totalGreen / 2 + 12 * Math.tanh(0.5 * Math.log(s0 / s1)) : s0 > 0 ? SIGNAL_GREEN_MAX : SIGNAL_GREEN_MIN
+      g0 = Math.min(SIGNAL_GREEN_MAX, Math.max(SIGNAL_GREEN_MIN, g0))
+      g.green = [g0, totalGreen - g0]
+      // 軸の向きは進入方向の2倍角の平均（対向どうしが打ち消し合わないように）
+      for (const p of [0, 1] as const) {
+        let sx = 0, sz = 0
+        for (const e of g.edges) {
+          if (e.signal !== p) continue
+          const m = e.pointCount - 1
+          const dx = e.xs[m] - e.xs[m - 1], dz = e.zs[m] - e.zs[m - 1]
+          const l = Math.hypot(dx, dz) || 1
+          const ux = dx / l, uz = dz / l
+          sx += ux * ux - uz * uz
+          sz += 2 * ux * uz
+        }
+        if (sx !== 0 || sz !== 0) {
+          const a = Math.atan2(sz, sx) / 2
+          g.axis[p] = { x: Math.cos(a), z: Math.sin(a) }
+        }
+      }
+      for (const e of g.edges) {
+        const p = e.signal as 0 | 1
+        e.signalGreen = g.green[p]
+        e.signalStart = p === 0 ? 0 : g.green[0] + SIGNAL_CHANGE_TIME
+      }
+    }
+    // ---- 連動制御: 200m以内の連続した信号へ青の波を伝播させる ----
+    // 交差点中心の格子（手前の信号を探すため）
+    const CELL = SIGNAL_LINK_MAX_M
+    const grid = new Map<number, Group[]>()
+    const gkey = (x: number, z: number) => (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768)
+    for (const g of groups.values()) {
+      const k = gkey(g.cx, g.cz)
+      const l = grid.get(k)
+      if (l) l.push(g)
+      else grid.set(k, [g])
+    }
+    interface Link { from: Group; to: Group; /** 次の信号での現示 */ phase: 0 | 1; /** 手前の信号での現示 */ fromPhase: 0 | 1; travel: number; score: number }
+    const links: Link[] = []
+    const seenLink = new Set<string>()
+    for (const g of groups.values()) {
+      for (const e of g.edges) {
+        // 進入エッジそのものが信号間の区間。長すぎるものは連動対象外
+        if (e.length > SIGNAL_LINK_MAX_M || e.length < 15) continue
+        const sx = e.xs[0], sz = e.zs[0]
+        // 始点の近く（60m以内）にある手前の信号を探す
+        let prev: Group | null = null
+        let prevD = 60
+        const gx = Math.floor(sx / CELL), gz = Math.floor(sz / CELL)
+        for (let ix = gx - 1; ix <= gx + 1; ix++) {
+          for (let iz = gz - 1; iz <= gz + 1; iz++) {
+            for (const cand of grid.get((ix + 32768) * 65536 + (iz + 32768)) ?? []) {
+              if (cand === g) continue
+              const d = Math.hypot(cand.cx - sx, cand.cz - sz)
+              if (d < prevD) { prevD = d; prev = cand }
+            }
+          }
+        }
+        if (!prev) continue
+        // 進行方向と軸が合う現示を手前側の現示とする
+        const m = e.pointCount - 1
+        const dx = e.xs[m] - e.xs[0], dz = e.zs[m] - e.zs[0]
+        const dl = Math.hypot(dx, dz) || 1
+        const ux = dx / dl, uz = dz / dl
+        const align0 = Math.abs(ux * prev.axis[0].x + uz * prev.axis[0].z)
+        const align1 = Math.abs(ux * prev.axis[1].x + uz * prev.axis[1].z)
+        if (Math.max(align0, align1) < 0.7) continue
+        const fromPhase = (align0 >= align1 ? 0 : 1) as 0 | 1
+        const key = `${prev.id}->${g.id}:${e.signal}`
+        if (seenLink.has(key)) continue
+        seenLink.add(key)
+        // 制限速度（上限50km/h）で走る時間。青の波は少し手前で青になるよう1秒引く
+        const speed = Math.min(50, Math.max(30, e.limit)) / 3.6
+        links.push({
+          from: prev, to: g, phase: e.signal as 0 | 1, fromPhase,
+          travel: Math.max(0, e.length / speed - 1),
+          score: roadKindWeight(e.kind) * e.simLanes,
+        })
+      }
+    }
+    // 格の高いつながりから木状に割り当てる。種（起点）は格の高い交差点から
+    const adj = new Map<number, Link[]>()
+    for (const l of links) {
+      const a = adj.get(l.from.id)
+      if (a) a.push(l)
+      else adj.set(l.from.id, [l])
+      // 逆向きにもたどれるようにする（割り当ては順方向の式を逆に解く）
+      const rev: Link = { from: l.to, to: l.from, phase: l.fromPhase, fromPhase: l.phase, travel: -l.travel, score: l.score }
+      const b = adj.get(l.to.id)
+      if (b) b.push(rev)
+      else adj.set(l.to.id, [rev])
+    }
+    for (const l of adj.values()) l.sort((a, b) => b.score - a.score || a.to.id - b.to.id)
+    const startOf = (g: Group, p: 0 | 1) => (p === 0 ? 0 : g.green[0] + SIGNAL_CHANGE_TIME)
+    const seeds = [...groups.values()].sort(
+      (a, b) => Math.max(b.score[0], b.score[1]) - Math.max(a.score[0], a.score[1]) || a.id - b.id,
+    )
+    for (const seed of seeds) {
+      if (seed.linked) continue
+      seed.linked = true
+      // 幅優先で伝播（格の高いつながりを先に処理する）
+      const queue: Group[] = [seed]
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi]
+        for (const l of adj.get(cur.id) ?? []) {
+          if (l.to.linked) continue
+          // 青の開始時刻: time ≡ start - offset (mod 周期)。
+          // 次の信号の青開始 = 手前の青開始 + 走行時間 になるよう offset を解く
+          const want = startOf(cur, l.fromPhase) - cur.offset + l.travel
+          l.to.offset = (((startOf(l.to, l.phase) - want) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+          l.to.linked = true
+          queue.push(l.to)
+        }
+      }
+    }
+    for (const g of groups.values()) {
+      for (const e of g.edges) e.signalOffset = g.offset
+    }
+    this.signalStats = { groups: groups.size, linkedLinks: links.length }
   }
 
   /**
