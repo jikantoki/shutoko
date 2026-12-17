@@ -254,6 +254,17 @@ export interface SignalPriorityRequest {
 }
 
 /**
+ * 渋滞方向優先の需要（交差点グループごと）。
+ * [向き0の待ち行列（台）, 向き1の待ち行列, 向き0の出口詰まり（0/1）, 向き1の出口詰まり]。
+ * 出口詰まりが立っている向きは、下流に受け入れ余地がないので青を延長しない
+ * （延長しても車が交差点内に残り、交差側を塞ぐだけになるため）。
+ * 後ろ2要素は省略可（省略時は出口詰まりなしとして扱う）
+ */
+export type SignalQueueDemand =
+  | readonly [number, number]
+  | readonly [number, number, number, number]
+
+/**
  * サーバー側の優先制御。ロックの取得・遷移スケジュールの生成・解放を管理し、
  * 変化のたびに SignalUpdate を返す（呼び出し側が全クライアントへ配る）。
  */
@@ -269,12 +280,14 @@ export class SignalPriority {
   /** 渋滞方向優先の判定済み（グループ → 判定した青の終了時刻） */
   private adaptiveDecided = new Map<number, number>()
   /** 渋滞方向優先の実績（検証・計測用） */
-  readonly adaptiveStats = { extensions: 0, extendedSec: 0 }
+  readonly adaptiveStats = { extensions: 0, extendedSec: 0, skippedExitBlocked: 0 }
   /**
    * 渋滞方向優先の需要の供給元（サーバー／オフラインWorkerが入れる）。
-   * グループID → 向きごとの待ち行列（台）。TrafficSim.signalQueueDemand を渡す
+   * グループID → [向き0の待ち行列（台）, 向き1の待ち行列, 向き0の出口詰まり（0/1）,
+   * 向き1の出口詰まり]。TrafficSim.signalQueueDemand を渡す。
+   * 出口詰まりを省略した2要素の形も受け付ける（その場合は下流を見ずに従来どおり判定する）
    */
-  demandProvider: (() => Map<number, [number, number]>) | null = null
+  demandProvider: (() => Map<number, SignalQueueDemand>) | null = null
 
   private net: RoadNetwork
 
@@ -404,6 +417,9 @@ export class SignalPriority {
   /**
    * 渋滞方向優先（感応制御）: 青の終わり際に、その向きの待ち行列が交差側より
    * 明らかに長ければ、交差側の青から借りて上限まで青を延ばす。
+   * ただし下流出口が詰まっている向きは延長しない。出口が詰まって列が伸びる方向ほど
+   * 待ち行列は長く見えるため、下流を見ないと詰まった方向へさらに送り込んで
+   * 交差点内の滞留と循環待ちを育ててしまう。
    * 周期と連動オフセットは変えない（借りた分だけ交差側の青が短くなり、
    * その次の周期は通常どおり）。自動運転の優先ロック中・既に上書き中の
    * 交差点は触らない。判定は1周期に1回だけ
@@ -442,6 +458,11 @@ export class SignalPriority {
       let extend = Math.min(SIGNAL_ADAPTIVE_MAX_EXTEND, borrowable, 4 + (qp - qq))
       extend = Math.floor(extend * 2) / 2
       if (extend < 2) continue
+      // 下流出口が詰まっている向きは、待ち行列が長くても延長しない
+      if (q.length > 2 && (q[2 + c.phase] ?? 0) >= 1) {
+        this.adaptiveStats.skippedExitBlocked++
+        continue
+      }
       const p = c.phase
       const segs: SignalSegment[] = []
       const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {

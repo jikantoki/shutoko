@@ -16,6 +16,11 @@
  * セルは対象エッジ（首都高・一般道の幹線）だけに作る。生活道路へ曲がる分は
  * 密度側では出口として扱い、幹線へ戻す（経路選択の重みでは全体の0.4%程度）。
  * 自転車は密度化しない（左端を走る実体のまま。台数も上限2万台で足りる）。
+ *
+ * セル上限は jam の85%で統一する（流入・初期配置・実体戻し）。短いエッジが
+ * 環状に並ぶ格子では全セルが上限に張り付くと受け入れゼロで固定されるため、
+ * 上限付近に長時間張り付き流出がほぼゼロのセルは、少量を全体へ分散して
+ * 戻す漏れ口を開く（DENSITY_DEADLOCK_* のコメント参照。台数は保存する）。
  */
 import { MAJOR_KINDS, SIGNAL_CYCLE, roadKindWeight, type Edge, type RoadNetwork } from './network.ts'
 
@@ -47,6 +52,59 @@ const WAVE_SPEED_KMH = 15
 const JAM_RHO = 1000 / JAM_SPACING_M
 /** 車線容量（台/秒/車線。首都高は合流・分岐の多い都市高速、一般道は信号交差点込みの実効値） */
 const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43 } as const
+/**
+ * セルへ入れられる上限（詰まった状態 jam に対する比）。
+ * 以前は流入だけ92%まで許し、初期配置・増台（addDistributed）は85%だった。
+ * 92%（密度115台/km/車線・車間約8.7m）では供給流量が約150台/時/車線まで落ち、
+ * 短いエッジ（1セル＝街区全体）が環状に並ぶ銀座・霞が関のような格子では
+ * 全セルが上限に張り付くと受け入れゼロで固定される（デッドロック）。
+ * 85%（密度約106台/km/車線・車間約9.4m）に揃えると供給は約280台/時/車線残り、
+ * 配置・流入・実体戻しの上限が1つになる。ただし85%でも環状に全セルが
+ * 張り付けば空きはゼロなので、解消は下の漏れ口（長時間張り付き時の分散）と
+ * セットで初めて効く
+ */
+export const DENSITY_CELL_CAP_RATIO = 0.85
+/**
+ * デッドロック漏れ口の発火条件: 上限85%の5ポイント手前（80%＝密度100台/km/車線、
+ * 速度約3.8km/h）以上に張り付き、かつ実際の流出がほぼゼロの状態が続くこと。
+ * 信号周期64秒の赤（約34秒）や1周期分の滞留では発火させないため、
+ * 継続時間は約2周期分の120秒を要求する。青で吐ければ流出が立って
+ * 張り付き時間は4倍速で減るので、通常の信号待ち・渋滞では漏れない
+ */
+export const DENSITY_DEADLOCK_STUCK_RATIO = 0.8
+export const DENSITY_DEADLOCK_DELAY_SEC = 120
+/**
+ * 漏れ口が止まる比（ヒステリシス）。発火後は80%を切っても72%
+ * （密度90台/km/車線、速度約5.8km/h。表示は十分に渋滞のまま）までは
+ * 少量ずつ漏らし続け、環状の張り付きが再び上限へ戻らないようにする。
+ * 72%まで下がれば供給は約530台/時/車線まで回復し、通常の流れで解ける
+ */
+export const DENSITY_DEADLOCK_RELEASE_RATIO = 0.72
+/**
+ * 漏れ口の流量（セル内台数に対する毎秒の比。0.07%/秒）。
+ * 典型セル（150m・2車線・約32台）で約0.022台/秒、流入がなければ
+ * 85%→72%まで約4分。信号1周期あたりでも約4%しか減らないので、
+ * 誤発火しても渋滞表示が急に薄くなることはない。漏れた分は消さず
+ * recycleBacklog 経由で入口・幹線全体へ分散して戻す（台数保存）
+ */
+export const DENSITY_DEADLOCK_LEAK_PER_SEC = 0.0007
+/**
+ * 流出が「ほぼゼロ」とみなす上限（セル内台数の0.3%/秒との大きい方で 0.005台/秒）。
+ * セル滞留時間が約5分を超える流れは実質止まっているものとして扱う。
+ * 上限付近でも空きがあれば供給流量（85%で約0.08台/秒/車線）ぶん流れるので、
+ * 通常の這うような渋滞はこの上限を大きく上回り、張り付き判定にはならない
+ */
+const DEADLOCK_OUTFLOW_EPS = 0.005
+const DEADLOCK_OUTFLOW_EPS_RATIO = 0.003
+/**
+ * 発火後に漏れ口を閉じる「回復した流れ」（セル内台数の2%/秒との大きい方で
+ * 0.05台/秒）。漏れ口が作った空きへ上流が流れ込む量は漏れ量程度しかなく、
+ * それで張り付き判定が自己解除すると上限付近で再び固定されるため、
+ * 発火後はこの流量（セル滞留約50秒。信号の青の吐け方に近い水準）に
+ * 達するか72%まで下がるまでは漏らし続ける
+ */
+const DEADLOCK_RECOVERED_RATIO = 0.02
+const DEADLOCK_RECOVERED_MIN = 0.05
 
 export interface DensityCellView {
   cell: number
@@ -63,6 +121,17 @@ export interface DensityCellView {
   s0: number
   s1: number
   lanes: number
+  /** 詰まった状態 jam に対する台数の比（1 = 車間8mで満杯。診断用） */
+  jamRatio: number
+  /**
+   * 上限付近（jamRatio 80%以上）に張り付き、流出がほぼゼロのまま続いた秒数。
+   * 120秒を超えると漏れ口が開く。検証ハーネスの張り付き環検出用
+   */
+  jamStuckSec: number
+  /** 直近の step で実際に下流・出口へ流れた量（台/秒。診断用） */
+  outflowPerSec: number
+  /** デッドロック漏れ口が開いているか（診断用） */
+  deadlockLeaking: boolean
 }
 
 export class DensityField {
@@ -89,6 +158,10 @@ export class DensityField {
   private invBinLen: Float32Array
   private count: Float64Array
   private speed: Float32Array
+  /** 上限付近に張り付き流出ほぼゼロが続いた秒数（漏れ口の発火判定・診断用） */
+  private jamStuckSec: Float32Array
+  /** 直近の step の実流出（台/秒。診断用） */
+  private lastOutflowPerSec: Float32Array
   /** 最後の区間か（信号・一時停止の容量制限はここだけにかける） */
   private lastBin: Uint8Array
   private signal: Int8Array
@@ -149,6 +222,8 @@ export class DensityField {
     this.invBinLen = new Float32Array(cells)
     this.count = new Float64Array(cells)
     this.speed = new Float32Array(cells)
+    this.jamStuckSec = new Float32Array(cells)
+    this.lastOutflowPerSec = new Float32Array(cells)
     this.lastBin = new Uint8Array(cells)
     this.signal = new Int8Array(cells)
     this.signalOffset = new Float32Array(cells)
@@ -282,6 +357,36 @@ export class DensityField {
     return this.active.length
   }
 
+  /**
+   * 出口・漏れ口から戻し待ちの台数（total には含まれない）。
+   * 台数保存の確認は total + pendingRecycle で見る
+   */
+  get pendingRecycle(): number {
+    return this.recycleBacklog
+  }
+
+  /** 漏れ口が開いているセルの数（診断用。呼ぶたび台数のあるセルを走査する） */
+  get deadlockLeakingCells(): number {
+    let n = 0
+    for (const c of this.active) if (this.isLeaking(c)) n++
+    return n
+  }
+
+  /** 上限付近への張り付き継続時間の最大値（秒。診断用。走査は上と同じ） */
+  get maxJamStuckSec(): number {
+    let m = 0
+    for (const c of this.active) if (this.jamStuckSec[c] > m) m = this.jamStuckSec[c]
+    return m
+  }
+
+  private isLeaking(c: number): boolean {
+    return (
+      this.jamStuckSec[c] >= DENSITY_DEADLOCK_DELAY_SEC &&
+      this.count[c] >= this.jam[c] * DENSITY_DEADLOCK_RELEASE_RATIO &&
+      this.lastOutflowPerSec[c] < Math.max(DEADLOCK_RECOVERED_MIN, this.count[c] * DEADLOCK_RECOVERED_RATIO)
+    )
+  }
+
   /** 詰まった状態まで入れた場合の上限台数（見た目台数の飽和判定用） */
   get jamTotal(): number {
     let n = 0
@@ -296,13 +401,21 @@ export class DensityField {
     }
   }
 
-  /** 実体1台ぶんを密度へ戻す。対象外のエッジなら false */
+  /**
+   * 実体1台ぶんを密度へ戻す。対象外のエッジ、または戻すとセル上限
+   * （jam×85%）を超える場合は false。false のとき呼び出し側
+   * （TrafficSim.reconcileDensity）は実体のまま残すので台数は失われず、
+   * 詰まったセルへ無制限に積んで張り付きを悪化させることもない。
+   * 極端に短いセル（上限が1台未満）も常に false になり、その実体は
+   * 遠方でも実体のまま残る（物理的に1台ぶんの車間がないセルへは入れない）
+   */
   addVehicle(edge: number, s: number): boolean {
     const first = this.firstCell[edge]
-    if (first < 0) return false
+    if (!(first >= 0)) return false
     const nb = this.binsOf[edge]
     const bin = Math.min(nb - 1, Math.max(0, Math.floor((s / (this.s1[first + nb - 1] || 1)) * nb)))
     const c = first + bin
+    if (this.count[c] + 1 > this.jam[c] * DENSITY_CELL_CAP_RATIO) return false
     this.count[c] += 1
     this.total += 1
     this.activate(c)
@@ -311,7 +424,8 @@ export class DensityField {
 
   /**
    * 台数を車線長に比例して配る（初期配置・台数を増やしたとき）。
-   * セルごとの上限は詰まった状態の85%までとし、配りきれない分は返り値で知らせる
+   * セルごとの上限は流入・実体戻しと共通の jam×85%（DENSITY_CELL_CAP_RATIO）とし、
+   * 配りきれない分は返り値で知らせる
    * （見た目台数が道路容量を超えた状態。呼び出し側は飽和として扱う）
    */
   addDistributed(amount: number, recycle = false): number {
@@ -327,7 +441,7 @@ export class DensityField {
         else for (let c = 0; c < this.cellCount; c++) fn(c)
       }
       scan((c) => {
-        if (weights[c] > 0 && this.count[c] < this.jam[c] * 0.85) weightSum += weights[c]
+        if (weights[c] > 0 && this.count[c] < this.jam[c] * DENSITY_CELL_CAP_RATIO) weightSum += weights[c]
       })
       if (weightSum <= 0) break
       const give = left
@@ -335,7 +449,7 @@ export class DensityField {
       scan((c) => {
         const w = weights[c]
         if (w <= 0) return
-        const room = this.jam[c] * 0.85 - this.count[c]
+        const room = this.jam[c] * DENSITY_CELL_CAP_RATIO - this.count[c]
         if (room <= 0) return
         const add = Math.min(room, (give * w) / weightSum)
         if (add > 0) {
@@ -353,6 +467,8 @@ export class DensityField {
   clear(): void {
     this.count.fill(0)
     this.speed.set(this.freeSpeed)
+    this.jamStuckSec.fill(0)
+    this.lastOutflowPerSec.fill(0)
     this.outflow.fill(0)
     this.delta.fill(0)
     this.demand.fill(0)
@@ -393,6 +509,10 @@ export class DensityField {
       s0: this.s0[cell],
       s1: this.s1[cell],
       lanes: this.lanes[cell],
+      jamRatio: this.jam[cell] > 0 ? this.count[cell] / this.jam[cell] : 0,
+      jamStuckSec: this.jamStuckSec[cell],
+      outflowPerSec: this.lastOutflowPerSec[cell],
+      deadlockLeaking: this.isLeaking(cell),
     }
   }
 
@@ -547,7 +667,7 @@ export class DensityField {
     // 2) 下流の受け入れ容量を超える流入は、入ってくる側で比例して絞る（合流の分け合い）
     //    絞り率は demand に上書きして持つ（1 = そのまま入れる）
     for (const t of touched) {
-      const space = Math.max(0, this.jam[t] * 0.92 - this.count[t])
+      const space = Math.max(0, this.jam[t] * DENSITY_CELL_CAP_RATIO - this.count[t])
       // 供給流量: 下流が混むほど受け入れを絞り、渋滞を上流へ伝播させる（CTMの供給関数）
       const rhoDown = this.count[t] * this.rhoFactor[t]
       const supplyPerLane = Math.min(capPerLane, (WAVE_SPEED_KMH / 3.6) * Math.max(0, JAM_RHO - rhoDown) / 1000)
@@ -555,26 +675,67 @@ export class DensityField {
       const d = this.demand[t]
       this.demand[t] = d > receive && d > 0 ? receive / d : 1
     }
-    // 3) 流れを適用する
-    for (const c of this.active) {
+    // 3) 流れを適用する。あわせて上限付近への張り付き（デッドロック）を
+    //    この slice のセルだけ判定する（全セル走査のスパイクを作らない。
+    //    各セルは1秒に1回だけここを通るので、張り付き時間は h ずつ積む）
+    //    流入で active に増えたセルは次の周期から扱う（長さを固定して二重判定を防ぐ）
+    const activeLen = this.active.length
+    for (let ai = 0; ai < activeLen; ai++) {
+      const c = this.active[ai]
       // 区間キー（edge×64+bin）の剰余で分ける（渋滞集計の実体側と同じ分け方にする）
       if (slices > 1 && (this.edgeOf[c] * 64 + this.binOf[c]) % slices !== slice) continue
       const out = this.outflow[c]
-      if (out <= 0) continue
-      let moved = out * this.exitWeight[c]
-      this.recycleBacklog += moved
-      this.total -= moved
-      const o0 = this.downOffset[c]
-      const o1 = this.downOffset[c + 1]
-      for (let i = o0; i < o1; i++) {
-        const t = this.downTarget[i]
-        const flow = out * this.downWeight[i] * this.demand[t]
-        if (flow <= 0) continue
-        this.delta[t] += flow
-        moved += flow
-        this.activate(t)
+      let moved = 0
+      if (out > 0) {
+        moved = out * this.exitWeight[c]
+        this.recycleBacklog += moved
+        this.total -= moved
+        const o0 = this.downOffset[c]
+        const o1 = this.downOffset[c + 1]
+        for (let i = o0; i < o1; i++) {
+          const t = this.downTarget[i]
+          const flow = out * this.downWeight[i] * this.demand[t]
+          if (flow <= 0) continue
+          this.delta[t] += flow
+          moved += flow
+          this.activate(t)
+        }
+        this.delta[c] -= moved
       }
-      this.delta[c] -= moved
+      // 張り付き判定は希望流出ではなく実際の流出（下流に絞られた後）で見る。
+      // 環状デッドロックでは下流の空きがゼロで moved がちょうど0になる一方、
+      // 信号待ちは青で moved が立って張り付き時間が4倍速で減る
+      const n = this.count[c]
+      const outflowPerSec = h > 0 ? moved / h : 0
+      this.lastOutflowPerSec[c] = outflowPerSec
+      const jamRatio = this.jam[c] > 0 ? n / this.jam[c] : 0
+      const barelyFlowing = outflowPerSec <= Math.max(DEADLOCK_OUTFLOW_EPS, n * DEADLOCK_OUTFLOW_EPS_RATIO)
+      const recovered = outflowPerSec >= Math.max(DEADLOCK_RECOVERED_MIN, n * DEADLOCK_RECOVERED_RATIO)
+      if (barelyFlowing && jamRatio >= DENSITY_DEADLOCK_STUCK_RATIO) {
+        this.jamStuckSec[c] += h
+      } else if (
+        !recovered &&
+        jamRatio >= DENSITY_DEADLOCK_RELEASE_RATIO &&
+        this.jamStuckSec[c] >= DENSITY_DEADLOCK_DELAY_SEC
+      ) {
+        // 発火後は、回復した流れが戻るか72%まで下がるまでは漏らし続ける
+        // （80%を切った途端や、漏れ口の空きへ流れ込む小さな流れで止めると再び張り付く）
+        this.jamStuckSec[c] += h
+      } else {
+        this.jamStuckSec[c] = Math.max(0, this.jamStuckSec[c] - 4 * h)
+      }
+      if (!recovered && this.isLeaking(c)) {
+        // 漏れ口: 少量を recycleBacklog へ移し、入口・幹線全体へ分散して戻す。
+        // 台数は消えず（total + pendingRecycle が保存される）、漏れ先は上限85%の
+        // セルには入らないので、張り付いた環へそのまま戻ることはない
+        const excess = n - this.jam[c] * DENSITY_DEADLOCK_RELEASE_RATIO
+        const leak = Math.min(excess, n * DENSITY_DEADLOCK_LEAK_PER_SEC * h)
+        if (leak > 0) {
+          this.delta[c] -= leak
+          this.total -= leak
+          this.recycleBacklog += leak
+        }
+      }
     }
     for (const c of this.active) {
       if (this.delta[c] !== 0) {

@@ -127,12 +127,21 @@ export interface Vehicle {
   a: number
   /** プレイヤーの車（シミュレーションでは動かさず、MOB が避ける対象としてだけ使う） */
   ghost?: boolean
-  /** 赤信号・一時停止で止まろうとしている（ほかの車はこの車に譲らない） */
+  /** 赤信号・一時停止・出口の詰まりで止まろうとしている（ほかの車はこの車に譲らない） */
   held?: boolean
+  /** 出口（次エッジ）に収まる空きがなく、停止線で待っている */
+  heldExit?: boolean
   /** 一時停止を済ませた */
   stopped?: boolean
-  /** 信号でもないのに止まったままの時間（一般道で動けなくなった車を片付ける） */
+  /**
+   * 詰まり救済の判定窓の経過時間（秒）。窓の起点（stuckOdo）から
+   * STUCK_RESCUE_MIN_PROGRESS_M 進むたびに 0 に戻る。信号待ちで held になっても
+   * リセットしないので、青で進める車は距離で除外され、循環待ちで進めない車だけが
+   * 窓の長さ（STUCK_RESCUE_WINDOW_SEC）まで積み上がる
+   */
   stuck?: number
+  /** 詰まり救済の判定窓の起点の odo（m） */
+  stuckOdo?: number
   /** 駐車中のプレイヤー（ゴースト）を右から避けている最中（通過したら左車線へ戻る） */
   avoiding?: boolean
   /** 駐車中のプレイヤーとみなすか（ゴーストだけ。止まったまま数秒たったもの） */
@@ -224,6 +233,48 @@ const IDM_T = 1.2 // 車間時間（秒）
 const MAX_DECEL = 9
 
 const NO_GAP = 1e9
+
+/**
+ * 詰まり救済（循環待ち＝グリッドロックの輪を少数だけ間引く）の判定窓。
+ * 信号周期64秒の約2周期弱（110秒）で7m（車1台＋車間ほど）も進めていない車だけが対象。
+ * 赤信号で待って青で進む車・列が少しずつでも吐けている渋滞の車は距離条件で外れる。
+ * 以前は「held でなく速度0.3m/s未満が40秒」で数えていたため、赤のたびにリセットされ、
+ * 青の長さ（最大約38秒）では40秒に届かず、信号のある交差点の輪は永久に救済されなかった。
+ * 一時停止で held が外れない車も、微速クリープで速度条件だけ外れる車も、
+ * 距離基準なら同じ窓で判定できる（0.3m/sで進み続ければ110秒で33m進むので対象外）
+ */
+export const STUCK_RESCUE_WINDOW_SEC = 110
+export const STUCK_RESCUE_MIN_PROGRESS_M = 7
+/**
+ * 救済で車を消す間隔の下限（秒、シミュレーション全体で1台まで）。
+ * 輪は1台抜ければ解けるので、対象が何十台いても一斉には消さず、
+ * 正当な渋滞で車が次々に消えて見えるのを抑える。解けなければ次の間隔でまた1台抜く
+ */
+export const STUCK_RESCUE_INTERVAL_SEC = 10
+/**
+ * 交差点進入時の出口収容チェック: 次エッジ同車線の先頭車がこの速度（m/s）以上で
+ * 動いていれば、空きが自車全長＋車間に足りなくても追従して入る（列の吐けを落とさない。
+ * 空きはその速度で広がり続ける）。これより遅い／止まっている先頭車の後ろに
+ * 収まる空きがないときだけ停止線で待つ。出口が詰まって列が交差点まで伸びている
+ * 状態そのものが条件なので、空いている幹線の容量には影響しない
+ */
+export const EXIT_HOLD_LEAD_MAX_V = 2
+/** 出口収容チェックを始める停止線までの距離（m）。これより手前では減速を始めない */
+const EXIT_HOLD_APPROACH_M = 60
+/**
+ * 感応制御の下流判定: 出口の先頭車（下流の列の最後尾）がこの距離（m）以内まで
+ * 交差点に迫り、遅く、その先も詰まっている車線を「出口が詰まっている」とみなす。
+ * 青延長12秒の吐けは1車線あたり約6台＝約42mぶんなので、空きが25m未満では
+ * 延長分を受け止めきれず、送り込んだ車が交差点内に残る
+ */
+const SIGNAL_EXIT_FREE_M = 25
+/**
+ * 出口が詰まった車線の割合（直進を重くした移動割合で重み付け）がこれ以上なら、
+ * その現示は青を延長しない。直進は経路選択の重みで約5/7を占めるため、
+ * 片方向の直進出口が全車線詰まると現示全体の約36%が詰まったことになり、
+ * 残りの左折・対向の吐けだけでは交差側から青を借りる理由にならない
+ */
+const SIGNAL_EXIT_BLOCKED_SHARE = 1 / 3
 
 function idm(v: number, v0: number, gap: number, dv: number): number {
   const r = v / Math.max(v0, 0.1)
@@ -320,7 +371,8 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
 function makeVehicle(id: number, type: number, desire: number, cruise: number | undefined, cooldown: number, ghost: boolean): Vehicle {
   return {
     id, active: ghost, edge: 0, next: -1, lane: 0, lanePos: 0, s: 0, v: 0, type, desire, cruise, cooldown,
-    braking: false, a: 0, ghost, held: false, stopped: false, stuck: 0, avoiding: false, parked: false,
+    braking: false, a: 0, ghost, held: false, heldExit: false, stopped: false, stuck: 0, stuckOdo: 0,
+    avoiding: false, parked: false,
     indicator: 0, pendingLane: -1, pendingT: 0, stoppedT: 0, odo: 0, signalGraceUntil: undefined,
     turnHoldT: 0, turnHoldDir: 0, lod: undefined, coarseT: 0, coarseGap: undefined, coarseLeaderV: 0,
     laneList: undefined, laneListKey: -1, laneIndex: -1, index: -1,
@@ -391,6 +443,13 @@ export class TrafficSim {
   private densityCandidates: DensityCellView[] = []
   /** 直近の密度の出し入れの計測（負荷画面・ベンチマーク用） */
   readonly densityStats = { reconcileMs: 0, densityStepMs: 0, dematerialized: 0, materialized: 0 }
+  /** 詰まり救済で間引いた累計台数（計測用） */
+  stuckRescued = 0
+  /** 次に詰まり救済を発火してよい時刻（1回に消す台数の制限） */
+  private nextStuckRescueAt = -Infinity
+  /** 信号グループ → 現示ごとの出口エッジと移動割合の重み（感応制御の下流判定用、初回に作る） */
+  private signalExitCache: Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]> | null =
+    null
   /** 更新頻度の基準点（null = 全車毎tick計算、空 = 全車遠方扱い） */
   private focus: FocusPoint[] | null = null
   private focusGrid: Map<number, FocusPoint[]> | null = null
@@ -611,8 +670,10 @@ export class TrafficSim {
       v.braking = false
       v.a = 0
       v.held = false
+      v.heldExit = false
       v.stopped = false
       v.stuck = 0
+      v.stuckOdo = 0
       v.avoiding = false
       v.indicator = 0
       v.pendingLane = -1
@@ -772,7 +833,9 @@ export class TrafficSim {
         v.next = this.chooseNext(edge)
         v.stopped = false
         v.held = false
+        v.heldExit = false
         v.stuck = 0
+        v.stuckOdo = 0
         v.odo = 0
         v.signalGraceUntil = undefined
         v.pendingLane = -1
@@ -817,20 +880,57 @@ export class TrafficSim {
     this.density?.forEachCellRaw(minCount, fn, slice, slices)
   }
 
-  private queueDemandCache: { at: number; map: Map<number, [number, number]> } | null = null
+  private queueDemandCache: { at: number; map: Map<number, [number, number, number, number]> } | null = null
 
   /**
-   * 信号の渋滞方向優先（感応制御）用の需要: 交差点グループ → 向きごとの
-   * 待ち行列（台）。信号の手前180m以内で遅い（時速9km未満）実体と、
-   * 最後の区間で遅い密度セルを数える。2秒キャッシュする
-   * （判定は青の終わり際だけなので、毎tick数え直す必要はない）
+   * 信号グループ → 現示ごとの出口エッジ一覧（移動割合で重み付け）。
+   * 進入エッジごとに、直進（経路選択で重み5）と右左折（重み1）の割合で
+   * 進入車線数を出口へ配る。感応制御で「その現示の出口がどれだけ詰まっているか」を
+   * 割合で見るために使う。道路網は変わらないので初回に1回だけ作る
    */
-  signalQueueDemand(): Map<number, [number, number]> {
+  private signalExits(): Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]> {
+    if (this.signalExitCache) return this.signalExitCache
+    const acc = new Map<number, [Map<number, number>, Map<number, number>]>()
+    for (const e of this.net.allEdges) {
+      if (e.signal < 0 || e.signalGroup < 0 || e.next.length === 0) continue
+      let per = acc.get(e.signalGroup)
+      if (!per) acc.set(e.signalGroup, (per = [new Map(), new Map()]))
+      const weights = per[e.signal as 0 | 1]
+      let total = 0
+      for (const id of e.next) {
+        total += Math.cos(this.geom.startAng[id] - this.geom.endAng[e.id]) > 0.85 ? 5 : 1
+      }
+      for (const id of e.next) {
+        const w = Math.cos(this.geom.startAng[id] - this.geom.endAng[e.id]) > 0.85 ? 5 : 1
+        weights.set(id, (weights.get(id) ?? 0) + (e.simLanes * w) / total)
+      }
+    }
+    const out = new Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]>()
+    for (const [group, per] of acc) {
+      out.set(group, [
+        [...per[0]].map(([edge, weight]) => ({ edge, weight })),
+        [...per[1]].map(([edge, weight]) => ({ edge, weight })),
+      ])
+    }
+    this.signalExitCache = out
+    return out
+  }
+
+  /**
+   * 信号の渋滞方向優先（感応制御）用の需要: 交差点グループ →
+   * [現示0の待ち行列（台）, 現示1の待ち行列, 現示0の出口詰まり（0/1）, 現示1の出口詰まり]。
+   * 待ち行列は信号の手前180m以内で遅い（時速9km未満）実体と、最後の区間で遅い密度セルを数える。
+   * 出口詰まりは、下流出口の列の最後尾が交差点近くまで迫って遅い車線の割合
+   * （直進を重くした移動割合で重み付け）が SIGNAL_EXIT_BLOCKED_SHARE 以上の現示に立てる。
+   * 出口が詰まった方向へ青を延ばしても車は交差点内に残るだけなので、延長判定側で外す。
+   * 2秒キャッシュする（判定は青の終わり際だけなので、毎tick数え直す必要はない）
+   */
+  signalQueueDemand(): Map<number, [number, number, number, number]> {
     if (this.queueDemandCache && this.time - this.queueDemandCache.at < 2) return this.queueDemandCache.map
-    const map = new Map<number, [number, number]>()
+    const map = new Map<number, [number, number, number, number]>()
     const add = (group: number, phase: number, n: number) => {
       let q = map.get(group)
-      if (!q) map.set(group, (q = [0, 0]))
+      if (!q) map.set(group, (q = [0, 0, 0, 0]))
       q[phase as 0 | 1] += n
     }
     if (this.mode === 'ground') {
@@ -842,14 +942,53 @@ export class TrafficSim {
         if (e.length - v.s > 180) continue
         add(e.signalGroup, e.signal, 1)
       }
+      // 密度セルの最初の区間が遅くて濃いエッジは、出口として詰まっているとみなす
+      // （1車線あたり車間約19m以下の密度。入口近くまで列が伸びている）
+      const densityBlocked = new Set<number>()
       // 密度セルはオブジェクトを作らない高速経路で見る（2秒ごとの集計スパイク回避）
       this.density?.forEachCellRaw(0.05, (edge, bin, count, speed) => {
         if (speed >= 2.5) return
         const e = edges[edge]
+        if (bin === 0 && count >= (e.simLanes * Math.min(150, e.length)) / 19) densityBlocked.add(edge)
         if (e.signal < 0 || e.signalGroup < 0) return
         if (bin < Math.ceil(e.length / 150) - 1) return // 最後の区間だけ
         add(e.signalGroup, e.signal, count)
       })
+      // 需要のあるグループだけ、出口の詰まり具合を見る
+      if (map.size > 0) {
+        const exits = this.signalExits()
+        for (const [group, q] of map) {
+          const per = exits.get(group)
+          if (!per) continue
+          for (const phase of [0, 1] as const) {
+            let totalWeight = 0
+            let blockedWeight = 0
+            for (const { edge, weight } of per[phase]) {
+              totalWeight += weight
+              const lanes = this.geom.simLanes[edge]
+              let blockedLanes = densityBlocked.has(edge) ? lanes : 0
+              if (blockedLanes < lanes) {
+                for (let lane = 0; lane < lanes; lane++) {
+                  const list = this.lanesMap.get(laneKey(edge, lane))
+                  if (!list || list.length === 0) continue
+                  this.ensureSorted(list)
+                  const tail = list[0]
+                  if (tail.v >= EXIT_HOLD_LEAD_MAX_V) continue
+                  const free = tail.s - TYPE_LENGTH[tail.type]
+                  if (free >= SIGNAL_EXIT_FREE_M) continue
+                  // 単独でゆっくり曲がっている車を詰まりと誤らないよう、
+                  // 空きがほぼ無いか、その先にも車が詰まっている場合だけ数える
+                  const ahead = list[1]
+                  const packedAhead = ahead !== undefined && ahead.s - TYPE_LENGTH[ahead.type] - tail.s < 12
+                  if (free < 8 || packedAhead) blockedLanes++
+                }
+              }
+              blockedWeight += (weight * Math.min(blockedLanes, lanes)) / lanes
+            }
+            if (totalWeight > 0 && blockedWeight / totalWeight >= SIGNAL_EXIT_BLOCKED_SHARE) q[2 + phase] = 1
+          }
+        }
+      }
     }
     this.queueDemandCache = { at: this.time, map }
     return map
@@ -922,6 +1061,8 @@ export class TrafficSim {
     this.removeLane(v)
     this.lodDec(v)
     v.active = false
+    v.held = false
+    v.heldExit = false
     this.inactiveList.push(i)
   }
 
@@ -1058,6 +1199,7 @@ export class TrafficSim {
       v.v = Math.max(0, Math.min(v.v + dv, this.mode === 'bicycle' ? 30 / 3.6 : 45))
       v.s = Math.max(0, v.s + ds)
       v.stuck = 0
+      v.stuckOdo = v.odo ?? 0
       // 位置が跳んだので車線リストの並びを直す
       if (v.laneList) {
         this.removeLane(v)
@@ -1086,6 +1228,11 @@ export class TrafficSim {
       v.s = this.rng() * e.length
       v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
       v.next = this.chooseNext(e)
+      v.held = false
+      v.heldExit = false
+      v.stopped = false
+      v.stuck = 0
+      v.stuckOdo = 0
       v.odo = 0
       v.signalGraceUntil = undefined
       v.active = true
@@ -1216,33 +1363,112 @@ export class TrafficSim {
     return v.signalGraceUntil !== undefined && (v.odo ?? 0) + toLine <= v.signalGraceUntil + 0.01
   }
 
+  /**
+   * 次エッジ同車線に自車が収まる空きがないか（交差点進入時の出口収容チェック）。
+   * 空きは次エッジ入口から先頭車の後端まで。次エッジが短くて空きが足りない場合は、
+   * その先（直進方向を優先。経路はまだ決まっていないので最も進みやすい先で代表する）を
+   * 辿って収容余地を見る。先頭車が EXIT_HOLD_LEAD_MAX_V 以上で動いていれば
+   * 空きが広がり続けるので収容不足とはみなさない（列の吐けを落とさないため）。
+   * 密度モデルの車は実体ではないのでここでは見えない（近傍は実体化されている前提）
+   */
+  private exitSpaceBlocked(v: Vehicle): boolean {
+    if (v.next < 0 || v.next === v.edge) return false
+    const need = TYPE_LENGTH[v.type] + IDM_S0
+    let edgeId = v.next
+    let lane = Math.min(v.lane, this.geom.simLanes[edgeId] - 1)
+    let offset = 0
+    // 短いつなぎが何本続いても、辿るのは自車が収まる長さまでで十分
+    for (let depth = 0; depth < 16; depth++) {
+      const list = this.lanesMap.get(laneKey(edgeId, lane))
+      this.ensureSorted(list)
+      const lead = list?.[0]
+      if (lead && lead !== v) {
+        const free = offset + lead.s - TYPE_LENGTH[lead.type]
+        if (free >= need) return false
+        return lead.v < EXIT_HOLD_LEAD_MAX_V
+      }
+      offset += this.geom.length[edgeId]
+      if (offset >= need) return false
+      const edge = this.net.allEdges[edgeId]
+      if (edge.next.length === 0) return false // 出口で消える先は収容不足にならない
+      let best = -1
+      let bestCos = -Infinity
+      for (const id of edge.next) {
+        if (edge.next.length > 1 && edge.banned(id, this.hour)) continue
+        const cos = Math.cos(this.geom.startAng[id] - this.geom.endAng[edgeId])
+        if (cos > bestCos) {
+          bestCos = cos
+          best = id
+        }
+      }
+      if (best < 0) return false
+      edgeId = best
+      lane = Math.min(lane, this.geom.simLanes[edgeId] - 1)
+    }
+    return false
+  }
+
+  /**
+   * 停止線で出口の空きを待つべきか。一般道だけ（自転車は別シミュレーションで
+   * 車の列が見えず、左端を進む性質も違うため対象外）。
+   * - 信号なし・一時停止済みでも効く（信号の有無によらず交差点内に残らないため）
+   * - 青で入った交差点の内側の信号（猶予中）では待たない（既に交差点内なので抜ける）
+   * - 前車が既に停止線を越えて交差点内で遅い場合は、その後ろへ入らず停止線で待つ
+   *   （右折待ちの車の後ろに並んで交差点を塞がないため）。前車が停止線より手前なら
+   *   前車自身がこの判定を受けるので、後続は通常の追従でよい
+   * - 停止線を少し越えた位置（-3mまで）でも判定する。IDM の停止位置は停止線ちょうどで、
+   *   判定を切ると微速で線を越えた途端に交差点内へ吸い込まれてしまうため
+   */
+  private exitHold(v: Vehicle, e: Edge, toLine: number, ahead: Vehicle | undefined): boolean {
+    if (this.mode !== 'ground' || v.next < 0) return false
+    if (toLine <= -3 || toLine > EXIT_HOLD_APPROACH_M) return false
+    if (this.signalInGrace(v, toLine)) return false
+    if (ahead) {
+      return ahead.s > e.length - this.stopLine[e.id] && ahead.v < EXIT_HOLD_LEAD_MAX_V
+    }
+    return this.exitSpaceBlocked(v)
+  }
+
   /** 前の車までの距離と速度差（結果は leaderGap / leaderDv に入る） */
   private leader(v: Vehicle, list: Vehicle[], idx: number, e: Edge): void {
     let gap = NO_GAP
     let dv = 0
     // 一般道: 赤信号・黄信号（止まれるとき）・一時停止は、停止線に止まっている車があるとみなす
     v.held = false
+    v.heldExit = false
+    const ahead = list[idx + 1]
     if (this.mode !== 'motorway') {
       const remain = e.length - v.s
       // 停止線（交差点の手前。横断歩道の手前に引いた線。junctions.ts で決める）
       const toLine = remain - this.stopLine[e.id]
+      let hold = false
+      // 黄で止まれない距離まで来ている車は交差点へ入ることが確定しているので、
+      // 出口チェックでも急に止めない
+      let committed = false
       if (toLine > -1 && toLine < 80) {
-        let hold = false
         if (e.signal >= 0) {
           const st = this.signalColor(e)
-          hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5)))
+          committed = st === 1 && toLine <= (v.v * v.v) / (2 * 3.5)
+          hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && !committed))
         } else if (e.stopSign && !v.stopped) {
           hold = true
           if (toLine < 3 && v.v < 0.4) v.stopped = true
         }
-        if (hold) {
-          v.held = true
-          gap = Math.max(0.1, toLine) + IDM_S0
-          dv = v.v
-        }
+      }
+      // 出口収容チェック: 信号・一時停止で止まる車はそちらが優先。
+      // 青・信号なし・一時停止済みでも、出口に収まる空きがなければ停止線で待つ
+      if (!hold && !committed && this.exitHold(v, e, toLine, ahead)) {
+        hold = true
+        v.heldExit = true
+      }
+      if (hold) {
+        v.held = true
+        // 下限を付けない: toLine に下限を付けると停止線を越えた分だけ gap が
+        // 固定され、IDM が微速クリープの平衡になって線を越え続けてしまう
+        gap = toLine + IDM_S0
+        dv = v.v
       }
     }
-    const ahead = list[idx + 1]
     if (ahead) {
       const g = ahead.s - TYPE_LENGTH[ahead.type] - v.s
       if (g < gap) {
@@ -1352,6 +1578,9 @@ export class TrafficSim {
     v.s = s0
     v.stopped = false
     v.held = false
+    v.heldExit = false
+    v.stuck = 0
+    v.stuckOdo = 0
     v.odo = 0
     v.signalGraceUntil = undefined
     v.pendingLane = -1
@@ -1727,15 +1956,6 @@ export class TrafficSim {
       const bulk = advanceT > dt + 1e-9
       const a = Math.max(-MAX_DECEL, v.a)
       v.braking = a < -1.2
-      // 一般道で、交差点の譲り合いなどで動けなくなった車は、しばらくしたら別の場所から出し直す
-      if (this.mode !== 'motorway') {
-        v.stuck = !v.held && v.v < 0.3 ? (v.stuck ?? 0) + advanceT : 0
-        if (v.stuck > 40) {
-          v.stuck = 0
-          this.deactivate(v, i)
-          continue
-        }
-      }
       // 一括で進める量の上限: 計算時点の前車・停止線までの距離＋前車がその間に進む分。
       // これで一括更新でも前車に重なったり停止線を越えたりしない
       let travelCap = Infinity
@@ -1784,12 +2004,24 @@ export class TrafficSim {
           if (toLine > -0.5 && toLine < v.v * h + 0.5) {
             const e = edges[v.edge]
             let hold = false
+            let exitBlocked = false
+            // 黄で止まれない距離まで来ている車は出口チェックでも急に止めない
+            let committed = false
             if (e.signal >= 0) {
               const st = this.signalColor(e, this.time + sub * h)
-              hold =
-                !this.signalInGrace(v, toLine) &&
-                (st === 2 || (st === 1 && toLine > (v.v * v.v) / (2 * 3.5)))
+              committed = st === 1 && toLine <= (v.v * v.v) / (2 * 3.5)
+              hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && !committed))
             } else if (e.stopSign && !v.stopped) hold = true
+            if (!hold && !committed) {
+              // 一括更新でも停止線を越える前に出口の空きを見る
+              // （leader の判定時点では空いていても、まとめて進める間に詰まる場合がある。
+              // 青になっても出口が詰まっていれば、ここで待たせ続ける）
+              const list = v.laneList as LaneList | undefined
+              const idx = v.laneIndex ?? -1
+              const ahead = list && list[idx] === v ? list[idx + 1] : undefined
+              exitBlocked = this.exitHold(v, e, toLine, ahead)
+              hold = exitBlocked
+            }
             if (hold) {
               const move = Math.max(0, Math.min(toLine, travelCap - traveled))
               v.s += move
@@ -1797,13 +2029,15 @@ export class TrafficSim {
               traveled += move
               v.v = 0
               v.held = true
+              v.heldExit = exitBlocked
               // 一括更新の残りの分割で青に変われば、その場で動き出せるよう待つ
               if (bulk && sub + 1 < substeps) continue
               break
             }
             if (bulk && v.held && toLine < 1 && v.v < 0.1) {
-              // 停止線で待っている間に青になった（または一時停止を済ませた）
+              // 停止線で待っている間に青になった（または一時停止を済ませた／出口が空いた）
               v.held = false
+              v.heldExit = false
               v.stopped = true
               aCur = Math.max(aCur, 0.8)
               v.v = Math.max(v.v, aCur * h)
@@ -1851,9 +2085,47 @@ export class TrafficSim {
           v.lanePos = Math.min(v.lanePos, e.simLanes - 1)
           v.next = this.chooseNext(e)
           v.stopped = false
+          v.heldExit = false
         }
         if (e && v.active && !v.laneList) this.insertLane(v)
         if (traveled >= travelCap) break
+      }
+      // 詰まり救済: 判定窓（STUCK_RESCUE_WINDOW_SEC）で進んだ距離が
+      // STUCK_RESCUE_MIN_PROGRESS_M 未満の車を、循環待ちの輪から間引く。
+      // held（信号待ち）ではリセットしない。青で進める車は距離で窓が戻る。
+      // advanceT は遠方・中距離の一括更新で溜まっていた時間も含むので、
+      // 間引き中でも窓の進み方は実時間どおりになる。
+      // 間引いた車は、密度が動いている場合は密度へ戻し（実体の空き枠は
+      // reserveList へ。reconcileDensity のスポーン待ち変換は1秒ごとなので、
+      // その前にスポーン処理が実体として出し直してしまわないようここで移す）、
+      // そうでなければスポーン待ちから入口へ出し直される（台数はどちらでも保存される）
+      if (this.mode !== 'motorway' && v.active) {
+        const progress = (v.odo ?? 0) - (v.stuckOdo ?? 0)
+        if (progress < 0 || progress >= STUCK_RESCUE_MIN_PROGRESS_M) {
+          v.stuck = 0
+          v.stuckOdo = v.odo ?? 0
+        } else {
+          v.stuck = (v.stuck ?? 0) + advanceT
+          if (v.stuck >= STUCK_RESCUE_WINDOW_SEC && this.time >= this.nextStuckRescueAt) {
+            this.nextStuckRescueAt = this.time + STUCK_RESCUE_INTERVAL_SEC
+            this.stuckRescued++
+            v.stuck = 0
+            v.stuckOdo = v.odo ?? 0
+            this.deactivate(v, i)
+            if (this.densityActive && this.density) {
+              // 密度に受け入れ余地がある場合だけ密度へ戻す。
+              // 全セル上限で置けなければスポーン待ちのまま実体として出し直す
+              const left = this.density.addDistributed(1)
+              if (left <= 0.01) {
+                const at = this.inactiveList.lastIndexOf(i)
+                if (at >= 0) this.inactiveList.splice(at, 1)
+                this.reserveList.push(i)
+              } else if (left < 1) {
+                this.density.removeDistributed(1 - left) // 置けた分を取り消して二重に数えない
+              }
+            }
+          }
+        }
       }
     }
     this.time += dt
