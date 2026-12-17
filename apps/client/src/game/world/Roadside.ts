@@ -168,7 +168,7 @@ export function sideAt(net: RoadNetwork, e: Edge, side: number, s: number, out =
 }
 
 /** 中央分離帯の半分の幅（cut = 交差点の近くで切った幅、full = 切る前） */
-interface MedianProfile {
+export interface MedianProfile {
   cut: Float32Array
   full: Float32Array
 }

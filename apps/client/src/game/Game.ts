@@ -135,6 +135,7 @@ import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
 import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
+import { MedianWarnings } from './world/MedianWarnings.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns, type ExitInfo } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
@@ -382,6 +383,8 @@ export class Game {
   private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
   private signals!: Signals
+  /** 中央分離帯の先端の二灯式警告灯（交互点滅） */
+  private medianWarnings!: MedianWarnings
   /** 案内標識（青・緑） */
   private guideSigns!: GuideSigns
   /** 規制標識（道路の規制から自動で立てる） */
@@ -933,6 +936,8 @@ export class Game {
     this.scene.add(this.traffic.root, this.remotes.root)
     this.signals = new Signals(this.net)
     this.scene.add(this.signals.root)
+    this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
+    this.scene.add(this.medianWarnings.root)
     // 出口番号・英語名（首都高の出口看板の「出口 502」「Iidabashi」。13KB ほど。無ければ番号の枠なし）
     const exitsData = await loadJsonCached<{ exits: ExitInfo[] }>(`${DATA}/extras/exits.json`)
     this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
@@ -3995,6 +4000,7 @@ export class Game {
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
     this.signals.update(simTime, this.camera.position, this.signalControl)
+    this.medianWarnings.update(simTime, this.camera.position)
     if (!this.bench) {
       this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
@@ -4082,6 +4088,7 @@ export class Game {
         this.guideSigns.root,
         this.regSigns.root,
         this.signals.root,
+        this.medianWarnings.root,
         this.railway.root,
         this.props.group,
         this.tollBooths?.group ?? null,
