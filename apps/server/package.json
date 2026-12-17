@@ -1,6 +1,6 @@
 {
   "name": "@shutoko/server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "首都高ドライブのゲームサーバー（MOBの交通シミュレーション＋プレイヤー同期）",

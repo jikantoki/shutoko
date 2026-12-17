@@ -720,9 +720,9 @@ npm run android:sync    # 生成後に同期し直してからアプリをビル
   リポジトリに入っていないので、手元で用意して保管してください
   （生成物の `android/` 自体も `.gitignore` 対象でリポジトリに入っていません。
   別のマシンでは `npx cap add android` からやり直しになります）
-- バージョンの正本は `apps/client/package.json` の `version`（現在 0.1.1）です。
+- バージョンの正本は `apps/client/package.json` の `version`（現在 0.1.2）です。
   上げるときはここだけ変えてください。Android の `versionName` /
-  `versionCode`（major×10000＋minor×100＋patch。例: 0.1.1 → 101）は
+  `versionCode`（major×10000＋minor×100＋patch。例: 0.1.2 → 102）は
   `npm run android:sync` の自動パッチが `app/build.gradle` へ反映し、
   Electron のインストーラー名（`Shutoko Drive Setup <version>.exe`）と
   GitHub Releases のタグ（`v<version>`）も同じ値から作ります。
@@ -739,7 +739,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
 - `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）
 - `android/variables.gradle` の `compileSdkVersion` を **37**、`targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません。compileSdk だけ 37 なのは、Capacitor 9.1.1 の androidx.core:core / core-ktx 1.19.1 が compileSdk 37 以上を要求し、36 だと AAR metadata チェックでビルドが止まるためです。targetSdk は実行時の挙動の対象なので 36 のままです。Capacitor 9 のテンプレートは `app/build.gradle` に targetSdk の行が無く、そのままだと compileSdk 扱いになるため、無い場合は `defaultConfig` に `targetSdkVersion rootProject.ext.targetSdkVersion` を足します。ビルドには Android Studio の SDK Manager で API 37 の SDK Platform が必要です）
-- `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.1）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.1 なら 101）
+- `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.2）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.2 なら 102）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
 - App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
 

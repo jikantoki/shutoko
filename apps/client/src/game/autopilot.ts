@@ -17,17 +17,21 @@
  * - 巡航速度は制限速度+15km/h程度（流れに乗る速度。速度違反の基準は
  *   一般道+30km/h・高速+40km/h以上なので、通常の自動運転で違反にはならない。
  *   住宅街は+10km/h、施設内の道は制限どおりに抑える）。
- *   カーブ・右左折・信号・一時停止・前車追従・目的地での停止は従来どおり
- *   安全側に速度を落とす。
+ *   カーブは曲率を速度に応じた窓で平滑化して測り（折れ線の頂点で曲率が
+ *   跳ねて落としすぎないため）、許す横加速度は首都高で少し高く取る
+ *   （autopilotPlan.ts）。右左折・信号・一時停止・前車追従・目的地での
+ *   停止は従来どおり安全側に速度を落とす。
  * - オプション（options）: 「速度制限を無視する」は巡航速度の頭打ち自体を
- *   外し、カーブ・右左折・前車追従・目的地での停止は維持する（高速域でも
- *   間に合うよう先読み距離を伸ばす）。「信号を無視する」は信号による停止
- *   だけをやめ、一時停止・右折時の対向車への譲り・前車追従は維持する。
+ *   外し、カーブで許す横加速度も実走寄りに上げる。右左折・前車追従・
+ *   目的地での停止は維持する（高速域でも間に合うよう先読み距離を伸ばす）。
+ *   「信号を無視する」は信号による停止だけをやめ、一時停止・右折時の対向車への譲り・前車追従は維持する。
  *   どちらも既定はオフで、違反判定は通常どおり（無視して走れば記録される）。
  * - 車線: 基本は一番左（路線バス等専用通行帯の時間帯はその隣）。
  *   右折が近づいたら一番右へ寄る。車線変更はゆっくり行い、隣に車がいる間は待つ。
- * - 追い越し: 2車線以上の道で巡航速度より遅い前車に追いついたら、右隣の
- *   車線の前後が空いているか・対向車線でないか・交差点や右左折が近くないかを
+ * - 追い越し: 2車線以上の道で出したい速度より遅い前車がいたら、追いついて
+ *   減速する前に判定を始める（開始距離は速度差から、確認＋ウィンカー3秒＋
+ *   横移動の間に詰まる分を見込んで決める。autopilotPlan.ts）。右隣の車線の
+ *   前後が空いているか・対向車線でないか・交差点や右左折が近くないかを
  *   確認してから右へ移って追い越し、抜いたら元の車線へ戻る（左からの追い越しは
  *   しない）。右隣が詰まっている・前が信号待ちの列などのときは試行せず追従する。
  * - 道を間違えたとき: 経路から大きく外れた・逆向きに走っている状態が
@@ -55,6 +59,15 @@ import {
 } from '@shutoko/shared'
 import { PedalControl } from './pedalControl.ts'
 import { followGapTarget, followSpeedLimit } from './followGap.ts'
+import {
+  curveSpeedLimit,
+  curveWindowM,
+  desiredCruiseSpeed,
+  latAccelLimit,
+  overtakeTriggerGap,
+  OVERTAKE_CONFIRM_SEC,
+  smoothedCurvature,
+} from './autopilotPlan.ts'
 
 /** 前車・他車両（MOB の Obstacle と同じ形。type は自転車の判定にだけ使う） */
 export interface AutoObstacle {
@@ -135,8 +148,6 @@ export interface AutoUpdate {
 
 /** 速度プロファイルの減速度（快適に止まれる程度） */
 const PROFILE_DECEL = 2.2
-/** カーブで許す横加速度 */
-const LAT_ACCEL = 2.4
 /** 速度制限を無視するときの目標速度の上限（m/s）。実質は車両性能が頭打ちになる値 */
 const NO_LIMIT_SPEED = 80
 
@@ -217,6 +228,15 @@ export class Autopilot {
   private overtakeCandidateT = 0
   /** 追い越しが長引いたときに落とす速度の上限（m/s。相手の横から離れるため） */
   private overtakeSpeedCap = Infinity
+  /** 追い越しで移る先が詰まっていて横移動を止めているか（ウィンカーは出したまま待つ） */
+  private overtakeLaneBlocked = false
+  /**
+   * 追い越しを決めた間、元の車線の前車への追従の速度上限を緩めるか。
+   * 追従の上限は快適な減速度で前車速度に合わせる形なので、開始距離の
+   * 時点でも既に効いて減速してしまう。移る先が空いていて横移動が
+   * 進む間は上限を外し、車間が緊急水準まで詰まったら戻す
+   */
+  private overtakeRelaxFollow = false
   /** 曲がり終わるまでのウィンカー保持 */
   private turnHoldT = 0
   private turnHoldDir: -1 | 0 | 1 = 0
@@ -618,8 +638,10 @@ export class Autopilot {
     const smp = createSample()
     for (const o of obstacles) {
       if (Math.abs(o.y - st.y) > 3.5) continue
-      if (Math.hypot(o.x - st.x, o.z - st.z) > 100) continue
-      const proj = this.project(edge, o.x, o.z, this.legS - 40, this.legS + 100)
+      // 追い越しを減速前に始められるよう、前車は190m先まで見る
+      // （障害物の収集範囲も TrafficRenderer 側で190mまで広げてある）
+      if (Math.hypot(o.x - st.x, o.z - st.z) > 195) continue
+      const proj = this.project(edge, o.x, o.z, this.legS - 40, this.legS + 195)
       if (proj.dist > edge.width / 2 + 2.5) continue
       this.net.sample(edge, proj.s, 0, smp)
       const dot = o.dx * smp.dx + o.dz * smp.dz
@@ -767,6 +789,8 @@ export class Autopilot {
     // 車線の目標を上書きする形で、ウィンカー3秒＋ゆっくり移る既存の車線変更に乗せる。
     // 左からの追い越しはしない。右折で一番右へ寄る必要がある間もそちらを優先する
     this.overtakeSpeedCap = Infinity
+    this.overtakeLaneBlocked = false
+    this.overtakeRelaxFollow = false
     if (this.overtakeCooldown > 0) this.overtakeCooldown -= dt
     {
       const baseDesired = desiredLane
@@ -788,6 +812,7 @@ export class Autopilot {
           this.overtakeCooldown = 4
         } else if (ot.phase === 'out') {
           desiredLane = ot.to
+          this.overtakeRelaxFollow = true
           // 止まっている前車の横を、移り切る前にすり抜けないよう接近速度を抑える
           // （車線の目標位置に対して実車の横移動が遅れるため）
           if (this.lanePos < ot.from + 0.85) {
@@ -807,12 +832,18 @@ export class Autopilot {
             ot.t = 0
             ot.sawAlongside = false
             ot.clearT = 0
-          } else if (
-            ot.t > 12 ||
-            (!this.laneClear(near, ot.to, v) && this.lanePos < ot.from + 0.35)
-          ) {
-            // 移り始める前に右隣が詰まったら諦めて元の車線で追従する
-            // （3分の1以上移っていたら、そのまま移り切る方が安全）
+          } else if (!this.laneClear(near, ot.to, v) && this.lanePos < ot.from + 0.35) {
+            // 移り始める前に右隣が詰まったら、ウィンカーを出したまま空くまで待つ
+            // （後続が通り過ぎるのを待つ形。すぐ諦めると再試行までの待ちの間に
+            // 前車に追いついて減速してしまう）。長く空かなければ諦めて追従する
+            this.overtakeLaneBlocked = true
+            this.overtakeRelaxFollow = false
+            if (ot.t > 14) {
+              this.overtake = null
+              this.overtakeCooldown = 4
+              desiredLane = baseDesired
+            }
+          } else if (ot.t > 14) {
             this.overtake = null
             this.overtakeCooldown = 4
             desiredLane = baseDesired
@@ -876,7 +907,12 @@ export class Autopilot {
       ) {
         const from = Math.round(this.lanePos)
         const to = from + 1
-        const cruise = cruiseSpeed(leg.edge) + (this.options.ignoreSpeedLimit ? 6 : 0)
+        // 出したい速度。速度制限を無視するときは巡航+15km/hよりかなり上を基準にする
+        const cruise = desiredCruiseSpeed(
+          cruiseSpeed(leg.edge),
+          this.options.ignoreSpeedLimit,
+          v,
+        )
         // 自車線で一番近い前車（自転車は左端を走るので対象にしない）
         const lead = near
           .filter(
@@ -892,7 +928,7 @@ export class Autopilot {
         const targetFrontGap = targetFront ? targetFront.lon - targetFront.len / 2 - 2.4 : Infinity
         const benefit =
           !targetFront ||
-          targetFrontGap > 65 ||
+          targetFrontGap > clamp(45 + v * 1.5, 65, 120) ||
           targetFront.v >= cruise - 2.2 ||
           (targetFront.v > (lead?.v ?? 0) + 3 && targetFrontGap > 35)
         // 移る先に対向車がいないこと（対面通行で右隣が対向車線になる場合は
@@ -932,27 +968,42 @@ export class Autopilot {
             d += i + 1 < route.legs.length ? route.legs[i + 1].sTo - route.legs[i + 1].sFrom : 0
           }
         }
-        // 急なカーブでは試行しない
+        // 急なカーブでは試行しない（70m先までの向きの変化が約32度まで。
+        // 首都高の半径140m級のカーブでも追い越し自体はできる程度に緩める）
         const dirNow = this.pointAhead(0, this.lanePos, createSample())
         const dirFar = this.pointAhead(70, this.lanePos, createSample())
-        const curveClear = dirNow.dx * dirFar.dx + dirNow.dz * dirFar.dz > 0.9
+        const curveClear = dirNow.dx * dirFar.dx + dirNow.dz * dirFar.dz > 0.85
+        // 開始距離は速度差から決める。確認＋ウィンカー3秒＋横移動の間に
+        // 詰まる分を見込むので、前車に追いついて減速する前に移り始められる
         const trigger =
           lead !== undefined &&
           lead.v < cruise - 2.2 &&
-          leadGap < clamp(22 + v * 2, 26, 65) &&
+          leadGap < overtakeTriggerGap(Math.max(v, cruise), lead.v) &&
           (v > lead.v + 1 || v < cruise - 2.2 || lead.v < 0.5) &&
           (v > 3 || lead.v < 0.5)
-        if (
-          trigger &&
+        const gates =
           benefit &&
           !oncomingBlock &&
           routeClear &&
           signalClear &&
           curveClear &&
           this.laneClear(near, to, v)
+        // 開始距離の少し手前から「追い越すつもり」で追従上限を緩める。
+        // 追従上限は快適な減速度で合わせる形なので、開始距離より手前でも
+        // 既に効いており、緩めないと判定前に減速が始まってしまう
+        if (
+          gates &&
+          lead !== undefined &&
+          lead.v < cruise - 2.2 &&
+          leadGap <
+            overtakeTriggerGap(Math.max(v, cruise), lead.v) +
+              clamp((cruise - lead.v) * 4, 20, 70)
         ) {
+          this.overtakeRelaxFollow = true
+        }
+        if (trigger && gates) {
           this.overtakeCandidateT += dt
-          if (this.overtakeCandidateT > 1) {
+          if (this.overtakeCandidateT > OVERTAKE_CONFIRM_SEC) {
             this.overtake = { from, to, phase: 'out', t: 0, sawAlongside: false, clearT: 0 }
             this.overtakeCandidateT = 0
             desiredLane = to
@@ -985,8 +1036,12 @@ export class Autopilot {
           break
         }
       }
+      // 追い越しで移る先が詰まっている間は横移動を止める（ウィンカーは保持）
+      if (this.overtakeLaneBlocked) blocked = true
       if (!blocked && this.laneWaitT <= 0) {
-        const step = 0.22 * dt
+        // 横移動は実走程度（1車線を約3.6秒）。遅いと前車の横に長くいて
+        // 追従の速度上限に引っかかり、追い越しのたびに速度が落ちる
+        const step = 0.28 * dt
         this.lanePos += clamp(desiredLane - this.lanePos, -step, step)
       }
     } else {
@@ -1121,20 +1176,30 @@ export class Autopilot {
     if (leg.edge.stopSign && this.stoppedLegs.has(this.legIndex) && legRemain > 0) {
       vTarget = Math.min(vTarget, 5)
     }
-    // カーブ（少し先までの向きの変化から）
+    // カーブ（少し先までの向きの変化から）。曲率は速度に応じた窓で平滑化する。
+    // 10m刻みの変化そのままだと、折れ線の頂点で向きが一気に変わる分だけ
+    // 曲率が何倍にも跳ねて、滑らかなカーブでも落としすぎていた（autopilotPlan.ts）
     {
       const step = 10
-      let prevDir: [number, number] | null = null
+      const windowSteps = Math.max(3, Math.round(curveWindowM(v) / step))
+      const latAccel = latAccelLimit(leg.edge.kind === 'motorway', ignoreLimit)
+      const dirs: [number, number][] = []
       const s = createSample()
-      for (let d = 0; d <= lookahead; d += step) {
+      for (let d = 0; d <= lookahead + windowSteps * step; d += step) {
         this.pointAhead(d, this.lanePos, s)
-        if (prevDir) {
-          const cross = prevDir[0] * s.dz - prevDir[1] * s.dx
-          const dot = prevDir[0] * s.dx + prevDir[1] * s.dz
-          const kappa = Math.abs(Math.atan2(cross, dot)) / step
-          if (kappa > 0.004) constrain(d - step, Math.sqrt(LAT_ACCEL / kappa))
+        dirs.push([s.dx, s.dz])
+      }
+      for (let i = 0; i + windowSteps < dirs.length; i++) {
+        const a = dirs[i]
+        const b = dirs[i + windowSteps]
+        const cross = a[0] * b[1] - a[1] * b[0]
+        const dot = a[0] * b[0] + a[1] * b[1]
+        const kappa = smoothedCurvature(Math.atan2(cross, dot), windowSteps * step)
+        if (kappa > 0.002) {
+          // 窓の前寄り（1/4の位置）に速度の上限を置く。窓の中心に置くと
+          // カーブに入ってから落とす形になり、手前寄りすぎると早すぎるため
+          constrain(i * step + windowSteps * step * 0.25, curveSpeedLimit(kappa, latAccel))
         }
-        prevDir = [s.dx, s.dz]
       }
     }
     // 前車・他車両（経路の廊下の中にいる車に追従・停止する）
@@ -1149,6 +1214,7 @@ export class Autopilot {
       }
       for (const o of obstacles) {
         if (Math.abs(o.y - st.y) > 3) continue
+        if (Math.hypot(o.x - st.x, o.z - st.z) > corridor + 12) continue
         let best: (typeof samples)[number] | null = null
         let bestD = Infinity
         for (const p of samples) {
@@ -1168,12 +1234,24 @@ export class Autopilot {
         const gap = best.d + lon - o.len / 2 - 2.4
         if (gap < -3) continue
         const vObs = Math.max(0, (o.dx * best.dx + o.dz * best.dz) * o.v)
-        // 1秒車間（前車の速度×1秒、停車時は5m）を目標に追従する。
-        // 詰まっているときは前車より遅い目標速度になって車間を開け直し、
-        // 止まっている車の手前では5m空けて止まる（followGap.ts）
-        vTarget = Math.min(vTarget, followSpeedLimit(gap, vObs, PROFILE_DECEL))
-        if (vObs < 0.5 && gap - followGapTarget(vObs) >= 0) {
-          stopDist = Math.min(stopDist, gap - followGapTarget(vObs))
+        // 追い越しを決めて移る途中は、元の車線側（lat が右隣側でない）の
+        // 前車への追従上限を緩める。車間が緊急水準まで詰まったら戻す
+        // （移る先の前車は lat が右側になるので従来どおり上限が掛かる）
+        const relax =
+          this.overtakeRelaxFollow &&
+          lat <= 0.8 &&
+          gap > Math.max(7, followGapTarget(vObs) * 0.55) &&
+          // 止まっている車へは緩めない（移り切る前に追従上限で落としておく。
+          // 開始距離が遠い分、緩めると直前で急ブレーキになるため）
+          (vObs >= 3 || gap > 50)
+        if (!relax) {
+          // 1秒車間（前車の速度×1秒、停車時は5m）を目標に追従する。
+          // 詰まっているときは前車より遅い目標速度になって車間を開け直し、
+          // 止まっている車の手前では5m空けて止まる（followGap.ts）
+          vTarget = Math.min(vTarget, followSpeedLimit(gap, vObs, PROFILE_DECEL))
+          if (vObs < 0.5 && gap - followGapTarget(vObs) >= 0) {
+            stopDist = Math.min(stopDist, gap - followGapTarget(vObs))
+          }
         }
         if (gap < 2 && v > vObs + 1) vTarget = Math.min(vTarget, vObs)
       }
@@ -1197,7 +1275,9 @@ export class Autopilot {
     }
 
     // ---- ハンドル（純追跡） ----
-    const ld = clamp(5 + Math.abs(v) * 0.75, 6, 30)
+    // 高速域では先読みを伸ばす（30m固定だと時速130km/hで0.8秒分しかなく、
+    // カーブで切り込みが遅れて速度を落とす要因になる）
+    const ld = clamp(5 + Math.abs(v) * 0.85, 6, 42)
     const target = this.pointAhead(Math.min(ld, Math.max(3, this.remaining)), this.lanePos, createSample())
     const tx = target.x - st.x
     const tz = target.z - st.z

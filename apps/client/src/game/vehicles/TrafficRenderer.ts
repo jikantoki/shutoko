@@ -66,7 +66,7 @@ const WHEEL_DISTANCE = 400
  * これより遠い MOB は簡略モデル（LOD）でまとめて描く（m）。
  * Assetto Corsa の LOD・The Crew 2 の距離別モデルと同じ考え方で、遠くの車は三角形を約1/8に減らし、
  * 全車種を BatchedMesh 2つ（車体・灯火）に入れて描画命令を2回（影を入れて3回）にする。
- * ナンバー・当たり判定は 90m 以内しか使わないので影響しない
+ * ナンバーは70m以内、障害物収集は描画とは別に190mまで行うので影響しない
  */
 const FAR_LOD_M = 110
 const FAR_CAPACITY = 3600
@@ -189,10 +189,16 @@ export interface AudioVehicle {
 
 /** 他車エンジン音の候補を集める半径（m。audio.ts の OTHER_ENGINE_RANGE_M と同じ） */
 const AUDIO_RADIUS_M = 500
+/**
+ * 障害物（当たり判定＋自動運転の前車検出）を集める半径（m）。
+ * 自動運転が前車に追いついて減速する前に追い越しを始められるよう、
+ * 以前の90mから190mまで広げた（当たり判定自体は12mで早期除外する）
+ */
+const OBSTACLE_RADIUS_M = 190
 
 export class TrafficRenderer {
   readonly root = new THREE.Group()
-  /** プレイヤーとの当たり判定用（近くの車だけ。自転車は交差点内にいる間だけ入る） */
+  /** プレイヤーとの当たり判定・自動運転の前車検出用（190m以内。自転車は交差点内にいる間だけ入る） */
   readonly obstacles: Obstacle[] = []
   /**
    * 他車エンジン音の候補（プレイヤーから500m以内の MOB。自転車は除く）。
@@ -759,9 +765,35 @@ export class TrafficRenderer {
         av.braking = snap.braking[i] === 1
         this.audioVehicles.push(av)
       }
+      // 障害物は自動運転の前車検出にも使うので190mまで集める。描画の
+      // カリング（前方優先・遠方LOD・容量）で落ちる車も入るよう、ここで集める。
+      // 自転車は交差点内（交差点の床の範囲）にいる間だけ当たり判定を付け、
+      // 交差点の外ではすり抜ける（左端を走る自転車に進路を塞がれないため。
+      // 事故の記録と押す処理も障害物への衝突から起きるので、交差点外では起きず、
+      // 交差点内では車の MOB と同じ扱いになる）
+      if (d2 < OBSTACLE_RADIUS_M * OBSTACLE_RADIUS_M && Math.abs(smp.y - py) < 4) {
+        const vt0 = VEHICLE_TYPES[snap.type[i]]
+        const inJunction =
+          !bicycle ||
+          (d2 < 90 * 90 &&
+            junctionsOf(this.net).containsJunction(
+              smp.x - (smp.dx * vt0.length) / 2,
+              smp.z - (smp.dz * vt0.length) / 2,
+              vt0.length / 2,
+            ))
+        if (inJunction) {
+          let o = this.obstaclePool[this.obstacles.length]
+          if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
+          o.x = smp.x; o.y = smp.y; o.z = smp.z
+          o.dx = smp.dx; o.dz = smp.dz
+          o.len = vt0.length; o.width = vt0.width
+          o.id = snap.id[i]; o.type = snap.type[i]; o.v = v
+          this.obstacles.push(o)
+        }
+      }
       if (d2 > r2) continue
-      // 前方優先（低画質）: 後方・側方の遠い車は描かない。近く（90m）は全方向、
-      // 障害物（自動運転・当たり判定）も従来どおり集める
+      // 前方優先（低画質）: 後方・側方の遠い車は描かない。近く（90m）は全方向で、
+      // 障害物（自動運転・当たり判定）は上の収集で190mまで入っている
       if (front && d2 > 90 * 90 && (dx * front.x + dz * front.z) / Math.sqrt(d2) <= -0.5) continue
 
       const type = snap.type[i]
@@ -876,28 +908,6 @@ export class TrafficRenderer {
         }
       }
 
-      // 障害物は自動運転の前車追従にも使うので、少し遠く（90m）まで集める。
-      // 自転車は交差点内（交差点の床の範囲）にいる間だけ当たり判定を付け、
-      // 交差点の外ではすり抜ける（左端を走る自転車に進路を塞がれないため。
-      // 事故の記録と押す処理も障害物への衝突から起きるので、交差点外では起きず、
-      // 交差点内では車の MOB と同じ扱いになる）
-      const inJunction =
-        !bicycle ||
-        (d2 < 90 * 90 &&
-          junctionsOf(this.net).containsJunction(
-            smp.x - (smp.dx * vt.length) / 2,
-            smp.z - (smp.dz * vt.length) / 2,
-            vt.length / 2,
-          ))
-      if (inJunction && d2 < 90 * 90 && Math.abs(smp.y - py) < 4) {
-        let o = this.obstaclePool[this.obstacles.length]
-        if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
-        o.x = smp.x; o.y = smp.y; o.z = smp.z
-        o.dx = smp.dx; o.dz = smp.dz
-        o.len = vt.length; o.width = vt.width
-        o.id = snap.id[i]; o.type = type; o.v = v
-        this.obstacles.push(o)
-      }
     }
     this.visibleCount = used
     this.finish(plates)
