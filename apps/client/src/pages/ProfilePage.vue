@@ -19,6 +19,7 @@ import {
   licenseRank,
 } from '../game/profile.ts'
 import LicenseCard from '../components/LicenseCard.vue'
+import SiteFooter from '../components/SiteFooter.vue'
 import { drawProfileCard } from '../game/profileCardImage.ts'
 
 const carLabel = computed(() => PLAYER_CARS[settings.carModel].label)
@@ -177,6 +178,7 @@ async function shareImage() {
         番号と初回プレイ日は一度決まったら変わりません。
       </p>
     </main>
+    <SiteFooter />
   </div>
 </template>
 

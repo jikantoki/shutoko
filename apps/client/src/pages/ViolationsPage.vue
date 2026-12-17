@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { isAccident, totalAccidents, totalViolations, violationStore } from '../game/violations.ts'
+import SiteFooter from '../components/SiteFooter.vue'
 
 const ranking = computed(() =>
   Object.entries(violationStore.counts)
@@ -70,6 +71,7 @@ function fmt(at: number): string {
         </ul>
       </section>
     </main>
+    <SiteFooter />
   </div>
 </template>
 

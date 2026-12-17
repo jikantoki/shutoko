@@ -21,6 +21,7 @@ import {
 } from '../game/profile.ts'
 import LicenseCard from '../components/LicenseCard.vue'
 import PlayerName from '../components/PlayerName.vue'
+import SiteFooter from '../components/SiteFooter.vue'
 
 const route = useRoute()
 const profile = ref<PublicProfile | null>(null)
@@ -137,6 +138,7 @@ watch(() => route.params.userId, load)
         </section>
       </template>
     </main>
+    <SiteFooter />
   </div>
 </template>
 
