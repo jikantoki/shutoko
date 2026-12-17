@@ -61,7 +61,10 @@ tools/
   road/jartic.ts         JARTIC の交通規制を道路に当てはめる（build-network.ts から使う）
   road/signal-names.ts   交差点名の英語表記だけを network.bin に入れ直す
   road/setback.ts        一般道の車道の端から建物（か隣の道路）までのすき間を測る（setback.bin。広い歩道・植樹帯・中央分離帯の幅に使う）
-  plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換
+  plateau/convert-bldg.ts PLATEAU の CityGML を建物タイルに変換（従来の work/plateau/bldg フラット配置と、自治体別 work/plateau/sources/<id>/udx/bldg の再帰入力の両対応）
+  plateau/sources.json  一都三県拡大用の PLATEAU 元データ登録簿（自治体ごとの入手状態・置き場所。都区内分だけでは拡大先の建物は作れず、自治体ごとにダウンロードが必要）
+  plateau/sourceRegistry.ts 登録簿の検証・棚卸し集計（計算だけ。test-plateau-sources.ts で検証）
+  plateau/inventory.ts  PLATEAU 元データ棚卸し（npm run data:plateau-inventory。何が揃っていて何をダウンロードする必要があるかを表示）
   plateau/shop-fronts.ts  店の店先を置く建物の壁（位置・外向き・幅）を決める（shops/fronts.json）
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
@@ -110,6 +113,8 @@ CC0等の外部アセットでグラフィックを強くするための仕組�
 |---|---|
 | PLATEAU 東京都23区 CityGML の `udx/bldg/*.gml`（使う範囲だけ） | `work/plateau/bldg/` |
 | PLATEAU 東京都23区 CityGML の zip（`13100_tokyo23-ku_2022_citygml_1_2_op.zip`。橋梁モデル `udx/brid` をそのまま読む。なくても作れる） | `work/` |
+| PLATEAU 拡大先自治体（川崎・横浜・さいたま・和光・新座・草加・越谷・八潮・市川・船橋・千葉）の CityGML zip と展開した `udx/bldg/*.gml`（**都区内分だけでは足りないため自治体ごとにダウンロードが必要**。入手可否・年度・zip名は `tools/plateau/sources.json` の登録簿で管理） | `work/plateau/sources/<id>/` |
+| JARTIC 交通規制情報の神奈川県・千葉県・埼玉県分（拡大時に必要。ファイル名は入手時に登録簿へ実名で記録） | `work/` |
 | Geofabrik の関東 `.osm.pbf` | `work/` |
 | JARTIC 交通規制情報（拡張版標準フォーマット）の東京都分 `typeD_tokyo.zip`（なくても作れる） | `work/` |
 
@@ -130,6 +135,11 @@ npm run data:terrain
 
 # PLATEAU の橋梁モデルから、橋の床版の高さを取り出す → work/plateau/bridge_decks.bin（約10秒）
 npm run data:bridges
+
+# PLATEAU 元データの棚卸し（拡大先自治体分がローカルに揃っているか確認。不足一覧が出る）
+npm run data:plateau-inventory
+# プロファイル指定・生成前ゲート（不足で終了コード1）:
+#   node tools/plateau/inventory.ts --profile metro12 --strict
 
 # 道路ネットワークと建物タイルを作る → apps/client/public/data/
 # （道路の高さは、地形の標高と橋の床版の高さを使ってここで決める。先に data:terrain と data:bridges を実行しておく）
@@ -237,7 +247,7 @@ npm run data:toll
 - 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`metro12` / `kanto1to3` は `status: "preparation"` の準備用で、都市・都県一覧（`cities` / `prefectures`）も持ちますが、まだ全データ取得・生成はしていません（下記「範囲拡大を見越した軽量化と見積もり」参照）
 - 土地利用・鉄道・水面・駅の Overpass 取得は、店・建物種類・建物名と同じ区画分割方式です（`tools/overpass.py`。現在の範囲で4×4区画、23区で8×8程度に自動で増え、失敗した区画は4分割して再試行し、区画の境目をまたぐ要素はIDで重複を除きます）
 - 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります
-- 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）
+- 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）。拡大先自治体分は `work/plateau/sources/<id>/udx/bldg/` に自治体別に置き、入力を `work/plateau/sources` にすると配下の `udx/bldg` だけを再帰的に変換します（`udx/brid` 等は拾いません。同名メッシュファイルが複数自治体にあっても変換キャッシュは相対パスで分かれるため衝突しません）
 - 変換結果は `bldg/`（LOD1、約 42MB）と `bldg2/`（LOD2、約 104MB）に出ます。途中結果は `work/plateau/cache/` に残るので、時間切れで止まっても続きから変換できます（`--max-seconds 秒` で時間制限）
 
 #### 道路データの形式（network.bin）
@@ -297,6 +307,7 @@ npm run data:toll
 - network.bin版2（上記）。23区で54.2MB→19.6MB（gzip 23.4MB→14.1MB）、属性・規制・名前・ノード同一性の往復不一致0件
 - 地形標高のint16保持（保持メモリ半減）と標高テクスチャの動的スケール（100m超でも飽和しない）
 - バス停分割ファイルのmanifest読み込み（分割数が増えても欠落しない）と、遅延読み込みJSONのタスクごとの逐次解放（ピークメモリ対策、iPhone 11含む）
+- PLATEAU 元データ登録簿（`tools/plateau/sources.json`）と棚卸しツール（`npm run data:plateau-inventory`、`tools/plateau/inventory.ts`）。**PLATEAU は自治体ごとに配布が分かれているため、都区内（東京23区）分だけでは拡大先の建物は作れず、川崎・横浜・さいたま（大宮・浦和）・和光・新座・草加・越谷・八潮・市川・船橋・千葉の11自治体分をローカルへダウンロードする必要がある**（2026-12-17にメモとして明記）。登録簿には自治体ごとの入手状態（東京23区だけ入手済み、拡大先は未入手）・置き場所（`work/plateau/sources/<id>/`）・年度・zip名を持ち、棚卸しは登録簿とローカル実物（自治体別配置＋従来の `work/plateau/bldg`＋`work/` の zip）を照合して不足一覧・同名ファイルの自治体間重複・zip未展開を警告します。入手可否・年度・zip名は自治体ごとに違うため未確認のものは未入手として登録し、ダウンロードしたら実物に合わせて更新します。建物変換（convert-bldg.ts）も自治体別配置の再帰入力に対応済みです。JARTIC の神奈川・千葉・埼玉分と関東PBFも同じ登録簿の `otherLocalSources` で棚卸し対象にしています
 - `RoadNetwork` 構築時の割り当て削減（逆向き折れ線をFloat32Arrayへ直接書く、Uターン判定のfilter配列廃止、種類リストの線形探索廃止、大きな一時Mapの明示解放）。開発環境では構築約31秒→約27秒（GC都合でばらつくため目安）
 
 計測・見積もりは `node tools/bench-expand.ts` で再現できます（`--network` で構築時間とヒープも実測。数十秒かかります）。23区全域の実績（エッジ464,247本、車線キロ約51,589＝首都高1,407＋一般道50,182、データ合計約431MB、地形2,973,690セル）からの外挿は次のとおりです。郊外ほど密度が低いためエッジ倍率は幅で示します。
@@ -324,6 +335,7 @@ npm run data:toll
 用意済みのもの:
 
 - `tools/area.json` の `kanto1to3` プロファイル（road: 北緯34.60〜36.32・東経138.68〜140.90、context: 0.05度の余白つき、`status: "preparation"`、`prefectures` つき）。`SHUTOKO_AREA=kanto1to3` で各生成スクリプトの範囲だけは切り替わります（Python は `tools/area.py` の `PROFILE_STATUS` / `PROFILE_PREFECTURES`、TypeScript は `tools/area.ts` の `AREA_PROFILE_STATUS` / `AREA_PREFECTURES` でも読めます）
+- PLATEAU 元データ登録簿と棚卸し（上記 metro12 の項）。一都三県全体では250市区町村あり、PLATEAU の整備・配布はその一部だけの見込みのため、metro12 の11自治体以外は本実施の段階で自治体ごとに登録簿へ足し、無い地域は OSM 建物で代替する方針を決めます。登録簿に無い自治体を入手済みとみなさないでください
 - 住所データ（extras/address.json）は一都三県全体に対応済みです。関東PBFから行政界（都県・郡・市区町村・政令市区）の内包判定で地名点25,555件・250市区町村（東京都61・神奈川県58・千葉県59・埼玉県72。政令市は区単位、町・村は郡つき）を焼き込み、約964KB（gzip約314KB）です。再生成は `python3 tools/osm/extract_address.py --pbf work/kanto-xxxx.osm.pbf`（pip install osmium が必要、約1分半）。経緯: 以前は23区の地名点に近傍住所点の区名を多数決で付けていたため、県境の外の西川口が「東京都北区西川口六丁目」と表示されていました
 
 見積もり（23区全域の実績からの概算。陸地面積は23区約627km²に対して一都三県約13,500km²で約21倍、ただし郊外・山間部は密度が低い）:
@@ -344,7 +356,7 @@ npm run data:toll
 3. 地形・建物・点データをタイル単位のmanifest＋遅延読み込みへ統一する（建物と点データは分割形式の準備あり。地形は未対応）
 4. 座標変換（正距円筒の簡易式）の歪みを実測し、平面直角座標系へ移すか判断する（移す場合は全データ再生成）
 5. MOBを地域分割・遠方集約のシミュレーションにし、サーバーメモリとtick予算を実測する
-6. PLATEAUは自治体ごとの入手可否を棚卸しし、無い地域はOSM建物で代替する方針を決める。JARTIC交通規制も対象範囲を確認する
+6. PLATEAUは自治体ごとの入手可否を棚卸しし（`npm run data:plateau-inventory -- --profile kanto1to3`。不足分は自治体ごとにダウンロードして `work/plateau/sources/<id>/` へ置き、登録簿を実物に合わせて更新する）、無い地域はOSM建物で代替する方針を決める。JARTIC交通規制も神奈川・千葉・埼玉分の入手と対象範囲を確認する
 7. `$env:SHUTOKO_AREA='kanto1to3'` で生成し、生成物はリポジトリ容量（cloneの重さ）と配布方式（GitHub Releases等）を確認してから入れる
 
 注意: 準備が整う前に `SHUTOKO_AREA=kanto1to3` で通常の生成手順を回すと、Overpass取得が数週間規模になり、生成物も現在の読み込み方式では収まりません。

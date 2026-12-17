@@ -3,7 +3,13 @@
  *
  * 使い方:
  *   node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data
+ *   （一都三県拡大用。自治体別配置 work/plateau/sources/<id>/udx/bldg/*.gml を
+ *     まとめて変換する。udx/brid 等の他レイヤーは拾わない）
+ *   node tools/plateau/convert-bldg.ts work/plateau/sources apps/client/public/data
  *   （時間制限つき）node tools/plateau/convert-bldg.ts <入力> <出力> --max-seconds 150
+ *   PLATEAU は自治体ごとに配布が分かれているため、都区内分だけでは拡大先の
+ *   建物は作れない。不足分は自治体ごとにダウンロードが必要
+ *   （登録簿 tools/plateau/sources.json、棚卸し npm run data:plateau-inventory）
  *   用途の推定（任意）: --landuse apps/client/public/data/landuse/landuse.json
  *                        --shops apps/client/public/data/shops/shops.json
  *   この PLATEAU データ（2022年版・東京23区）には用途属性が入っていないため、
@@ -31,8 +37,9 @@
  *   f32 航空障害灯の位置 (x, y, z) × 数
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { lonLatToLocal } from '../../packages/shared/src/geo.ts'
+import { cacheNameFor, isBuildingGmlPath } from './sourceRegistry.ts'
 
 export const TILE_SIZE = 500
 /** LOD2 の位置の単位（m） */
@@ -439,13 +446,34 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
 
 // ---- 1. ファイルごとに変換してキャッシュ ----
 const t0 = Date.now()
-const files = readdirSync(srcDir).filter((f) => f.endsWith('.gml')).sort()
+// 従来のフラット配置（work/plateau/bldg/*.gml）と、自治体別配置
+// （work/plateau/sources/<id>/udx/bldg/*.gml）の両方を受ける。
+// 後者は udx/bldg 配下だけを拾い、udx/brid 等を建物として変換しない
+const collectGml = (dir: string, rel: string): string[] => {
+  const out: string[] = []
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const r = rel ? `${rel}/${ent.name}` : ent.name
+    if (ent.isDirectory()) out.push(...collectGml(join(dir, ent.name), r))
+    else if (isBuildingGmlPath(r)) out.push(r)
+  }
+  return out
+}
+const files = collectGml(srcDir, '').sort()
+if (files.length === 0) {
+  console.error(
+    `建物 CityGML が見つかりません: ${srcDir}\n` +
+      'PLATEAU は自治体ごとに配布が分かれているため、都区内分だけでは拡大先の建物は作れません。' +
+      '不足分を自治体ごとにダウンロードして work/plateau/sources/<id>/udx/bldg/ へ置いてください' +
+      '（登録簿 tools/plateau/sources.json、棚卸し npm run data:plateau-inventory）',
+  )
+  process.exit(1)
+}
 console.log(`建物タイルを作ります: ${srcDir} の CityGML ${files.length} ファイル → ${outRoot}`)
 let skipped = 0
 let cached = 0
 for (const [index, f] of files.entries()) {
   const src = join(srcDir, f)
-  const cache = join(cacheDir, `${basename(f, '.gml')}.${CACHE_VERSION}.bin`)
+  const cache = join(cacheDir, cacheNameFor(f, CACHE_VERSION))
   if (existsSync(cache) && statSync(cache).mtimeMs >= statSync(src).mtimeMs) {
     cached++
     if (cached % 50 === 0) console.log(`変換済みキャッシュ ${cached} ファイル（${index + 1}/${files.length} ファイル目まで確認）`)
@@ -575,7 +603,7 @@ let total = 0
 let total2 = 0
 let tris = 0
 for (const f of files) {
-  const list = decodeCache(readFileSync(join(cacheDir, `${basename(f, '.gml')}.${CACHE_VERSION}.bin`)))
+  const list = decodeCache(readFileSync(join(cacheDir, cacheNameFor(f, CACHE_VERSION))))
   for (const b of list) {
     let cx = 0, cz = 0
     const n = b.xz.length / 2

@@ -1,0 +1,249 @@
+{
+  "downloadPage": "https://www.mlit.go.jp/plateau/",
+  "kanto1to3Note": "一都三県全体では住所データ実績で250市区町村（東京都61・神奈川県58・千葉県59・埼玉県72、政令市は区単位）あり、PLATEAU の整備・配布はその一部だけの見込み。metro12 の11自治体以外は、拡大を本実施する段階で自治体ごとにこの登録簿へ足し、無い地域は OSM 建物（buildings/osm-buildings.json 系）で代替する方針を決める。登録簿に無い自治体を入手済みとみなさない。",
+  "layout": "自治体ごとに work/plateau/sources/<id>/ へ zip を置き、展開した udx/bldg/*.gml（あれば udx/brid/*.gml も）をその下に置く。建物変換は work/plateau/sources を入力にすると配下の udx/bldg だけを再帰的に拾う（従来の work/plateau/bldg フラット配置もそのまま使える）",
+  "legacyBldgDir": "work/plateau/bldg",
+  "localRoot": "work/plateau/sources",
+  "note": "一都三県拡大用の PLATEAU 元データ登録簿。PLATEAU は自治体ごとに配布が分かれているため、都区内（東京23区）分だけでは足りず、拡大先の自治体ごとにローカルへダウンロードが必要。入手可否・年度・zip名は自治体ごとに違うので、ダウンロードしたら status / year / zip を実物に合わせて更新すること。未確認のものを入手済み・整備済みと書かない。",
+  "otherLocalSources": [
+    {
+      "id": "kanto-pbf",
+      "label": "Geofabrik 関東 .osm.pbf（道路・住所等のローカル抽出用。一都三県分を含む）",
+      "localPattern": "work/*.osm.pbf",
+      "note": "住所データ（一都三県）はこれで生成済み。拡大時の取得は Overpass ではなくこの PBF からのローカル抽出へ寄せる",
+      "status": "local"
+    },
+    {
+      "id": "jartic-tokyo",
+      "label": "JARTIC 交通規制 東京都分",
+      "localPattern": "work/typeD_tokyo.zip",
+      "status": "local"
+    },
+    {
+      "id": "jartic-kanagawa",
+      "label": "JARTIC 交通規制 神奈川県分",
+      "localPattern": "work/typeD_kanagawa.zip",
+      "note": "ファイル名は東京都分の命名からの推測。入手時に実名へ合わせて登録と生成スクリプトを直す",
+      "status": "needs-download"
+    },
+    {
+      "id": "jartic-chiba",
+      "label": "JARTIC 交通規制 千葉県分",
+      "localPattern": "work/typeD_chiba.zip",
+      "note": "ファイル名は東京都分の命名からの推測。入手時に実名へ合わせて登録と生成スクリプトを直す",
+      "status": "needs-download"
+    },
+    {
+      "id": "jartic-saitama",
+      "label": "JARTIC 交通規制 埼玉県分",
+      "localPattern": "work/typeD_saitama.zip",
+      "note": "ファイル名は東京都分の命名からの推測。入手時に実名へ合わせて登録と生成スクリプトを直す",
+      "status": "needs-download"
+    }
+  ],
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "areas": [
+        "大田区・品川区・目黒区・世田谷区・渋谷区・新宿区・中野区・杉並区・練馬区・板橋区・豊島区・北区・荒川区・足立区・葛飾区・江戸川区・江東区・墨田区・台東区・文京区・千代田区・中央区・港区"
+      ],
+      "id": "tokyo23",
+      "legacyNote": "Windows側 D:\\Shutoko では従来配置 work/plateau/bldg に全展開672件がある（2026-12-17時点の記録）。sources/tokyo23 へ移す必要はなく、棚卸しは従来配置も数える",
+      "localDir": "work/plateau/sources/tokyo23",
+      "municipality": "東京23区",
+      "prefecture": "東京都",
+      "profiles": [
+        "current",
+        "tokyo23",
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "local",
+      "year": 2022,
+      "zip": "13100_tokyo23-ku_2022_citygml_1_2_op.zip"
+    },
+    {
+      "areas": [
+        "川崎市"
+      ],
+      "id": "kawasaki",
+      "localDir": "work/plateau/sources/kawasaki",
+      "municipality": "川崎市",
+      "prefecture": "神奈川県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "横浜市"
+      ],
+      "id": "yokohama",
+      "localDir": "work/plateau/sources/yokohama",
+      "municipality": "横浜市",
+      "prefecture": "神奈川県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "さいたま市大宮区",
+        "さいたま市浦和区"
+      ],
+      "id": "saitama",
+      "localDir": "work/plateau/sources/saitama",
+      "municipality": "さいたま市",
+      "note": "大宮・浦和は同じさいたま市の配布単位でまとめて扱う想定。配布が区単位等に分かれていたら登録を分ける",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "和光市"
+      ],
+      "id": "wako",
+      "localDir": "work/plateau/sources/wako",
+      "municipality": "和光市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "新座市"
+      ],
+      "id": "niiza",
+      "localDir": "work/plateau/sources/niiza",
+      "municipality": "新座市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "草加市"
+      ],
+      "id": "soka",
+      "localDir": "work/plateau/sources/soka",
+      "municipality": "草加市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "越谷市"
+      ],
+      "id": "koshigaya",
+      "localDir": "work/plateau/sources/koshigaya",
+      "municipality": "越谷市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "八潮市"
+      ],
+      "id": "yashio",
+      "localDir": "work/plateau/sources/yashio",
+      "municipality": "八潮市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "市川市"
+      ],
+      "id": "ichikawa",
+      "localDir": "work/plateau/sources/ichikawa",
+      "municipality": "市川市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "船橋市"
+      ],
+      "id": "funabashi",
+      "localDir": "work/plateau/sources/funabashi",
+      "municipality": "船橋市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "千葉市"
+      ],
+      "id": "chiba",
+      "localDir": "work/plateau/sources/chiba",
+      "municipality": "千葉市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro12",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    }
+  ],
+  "statusValues": {
+    "local": "ローカルに元データがあることを確認済み",
+    "needs-download": "まだローカルにない。PLATEAU の配布ページで入手可否・年度を確認してダウンロードが必要",
+    "unavailable": "PLATEAU に整備データが無いことを確認済み（OSM 建物で代替する）"
+  }
+}
