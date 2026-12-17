@@ -19,6 +19,10 @@ import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type 
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
+import {
+  GUARDRAIL_MIN_ROOM, GUARDRAIL_POST_LAT, GUARDRAIL_POST_R, GUARDRAIL_POST_TOP, GUARDRAIL_PROFILE,
+  guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
+} from './guardrail.ts'
 import type { Beside } from './Underpass.ts'
 import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, needsTunnelBackupMask } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
@@ -164,6 +168,9 @@ interface TileParts {
   /** 中央分離帯の白いガードレール（ビーム）と支柱 */
   guard: GeoBuffer
   guardPosts: InstanceList
+  /** 歩道と車道の間のガードレール（波型ビーム）と丸支柱 */
+  walkGuard: GeoBuffer
+  walkGuardPosts: InstanceList
   /** 中央分離帯の区間の外側の壁: 縦リブの金属パネルと、その上の金網フェンス・支柱 */
   panelWall: GeoBuffer
   fence: GeoBuffer
@@ -342,6 +349,8 @@ export class RoadBuilder {
   private hiddenForReflection: THREE.Object3D[] = []
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private poleGeo = new THREE.CylinderGeometry(0.065, 0.11, 1, 7, 1, true)
+  /** ガードレールの丸支柱（半径0.5・高さ1を拡大して使う） */
+  private guardPostGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 8)
   private manholeGeo = new THREE.CircleGeometry(0.34, 12).rotateX(-Math.PI / 2)
   private grateGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)
   private poolGeo: THREE.PlaneGeometry
@@ -486,6 +495,8 @@ export class RoadBuilder {
       delineators: new InstanceList(),
       guard: new GeoBuffer(),
       guardPosts: new InstanceList(),
+      walkGuard: new GeoBuffer(),
+      walkGuardPosts: new InstanceList(),
       panelWall: new GeoBuffer(),
       fence: new GeoBuffer(),
       fencePosts: new InstanceList(),
@@ -809,6 +820,20 @@ export class RoadBuilder {
         guardPosts.name = 'detail'
         guardPosts.castShadow = true
         group.add(guardPosts)
+      }
+      // 歩道のガードレールは細部扱い（遠いタイルでは描かない。支柱も同じ）
+      const walkGuardGeo = p.walkGuard.toGeometry()
+      if (walkGuardGeo) {
+        const m = new THREE.Mesh(walkGuardGeo, this.guardMat)
+        m.name = 'detail'
+        m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
+      const walkGuardPosts = p.walkGuardPosts.toMesh(this.guardPostGeo, this.guardMat)
+      if (walkGuardPosts) {
+        walkGuardPosts.name = 'detail'
+        walkGuardPosts.castShadow = true
+        group.add(walkGuardPosts)
       }
       const panelGeo = p.panelWall.toGeometry()
       if (panelGeo) {
@@ -1216,6 +1241,114 @@ export class RoadBuilder {
       if (this.solidSide(edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1])
       // 中央分離帯（縁石と植え込み。真ん中まで）
       else if (medianProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1], true)
+      // 歩道と車道の間のガードレール（幹線の歩道側。判定は guardrail.ts）
+      if (guardrailEligible({
+        kind: edge.kind,
+        walk: sidewalkWidth(edge),
+        median: isMedianSide(J, edge, side),
+        approach: this.layout.isApproach(edge),
+      })) this.buildGuardrail(edge, side, e.cum[0], e.cum[e.pointCount - 1])
+    }
+  }
+
+  /** 横断歩道の範囲（エッジごと。ガードレールを途切れさせる所） */
+  private guardGaps: Map<number, [number, number][]> | null = null
+  private crosswalkGaps(e: Edge): [number, number][] {
+    if (!this.guardGaps) {
+      const map = new Map<number, [number, number][]>()
+      for (const j of junctionsOf(this.net).junctions) {
+        for (const a of j.arms) {
+          if (a.cw1 <= a.cw0) continue
+          // 横断歩道の両端の少し外まで空ける（点字ブロックの所も塞がない）
+          const gap: [number, number] = a.atStart
+            ? [0, a.cw1 + 0.8]
+            : [a.edge.length - a.cw1 - 0.8, a.edge.length]
+          const list = map.get(a.edge.id)
+          if (list) list.push(gap)
+          else map.set(a.edge.id, [gap])
+        }
+      }
+      this.guardGaps = map
+    }
+    return this.guardGaps.get(e.id) ?? []
+  }
+
+  private guardNormals = guardrailProfileNormals()
+
+  /**
+   * 歩道と車道の間のガードレール。縁石の上の歩道側に、白い波型ビームと
+   * 4m おきの丸支柱を立てる。横断歩道の所は途切れさせ、区間の端は
+   * 袖部として断面をふさぐ。隣の車道が近くて歩道が細い所（立体歩道の
+   * 幅を縮めている側）は、支柱の後ろに歩く幅が残る所だけ立てる
+   */
+  private buildGuardrail(e: Edge, side: number, s0: number, s1: number): void {
+    const STEP = 2.5
+    const hw = e.width / 2
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const near: Beside = { d: Infinity, level: false }
+    const solid = this.solidSide(e, side)
+    const roomOk = (s: number): boolean => {
+      if (!solid) return true
+      this.layout.underpass.beside(e, side, s, 2, near)
+      const room = near.level ? near.d / 2 : near.d - 0.35
+      return room >= GUARDRAIL_MIN_ROOM
+    }
+    interface Section { s: number; v: number[]; tp: TileParts }
+    const section = (s: number, tp: TileParts): Section => {
+      this.net.sample(e, s, 0, smp)
+      const ox = -smp.dz * side, oz = smp.dx * side
+      const v = GUARDRAIL_PROFILE.map((p, i) => {
+        const n = this.guardNormals[i]
+        return tp.walkGuard.vertex(
+          smp.x + ox * (hw + p.lat), smp.y + p.y, smp.z + oz * (hw + p.lat),
+          ox * n.lat, n.y, oz * n.lat, s / 4, p.y,
+        )
+      })
+      return { s, v, tp }
+    }
+    // 区間の端（袖部）は断面を扇形にふさぐ
+    const cap = (sec: Section) => {
+      for (let i = 1; i + 1 < sec.v.length; i++) sec.tp.walkGuard.tri(sec.v[0], sec.v[i], sec.v[i + 1])
+    }
+    for (const [a, b] of guardrailRuns(s0, s1, this.crosswalkGaps(e))) {
+      const ss: number[] = []
+      for (let s = a; s < b - 0.5; s += STEP) ss.push(s)
+      ss.push(b)
+      let tp: TileParts | null = null
+      let chunkStart = -Infinity
+      let prev: Section | null = null
+      for (const s of ss) {
+        if (!roomOk(s)) {
+          if (prev) cap(prev)
+          prev = null
+          continue
+        }
+        // 40m ごとにタイルを選び直す（前の断面を新しいタイルにも作ってつなぐ）
+        if (!tp || s - chunkStart > 40) {
+          this.net.sample(e, s, 0, smp)
+          tp = this.tileParts(smp.x, smp.z)
+          chunkStart = s
+          prev = prev ? section(prev.s, tp) : null
+        }
+        const cur = section(s, tp)
+        if (prev) {
+          for (let i = 0; i + 1 < cur.v.length; i++) tp.walkGuard.quad(prev.v[i], cur.v[i], prev.v[i + 1], cur.v[i + 1])
+        } else {
+          cap(cur)
+        }
+        prev = cur
+      }
+      if (prev) cap(prev)
+      // 支柱（4m おき＋両端。ビームの後ろ、歩道の縁石の上に立てる）
+      for (const s of guardrailPosts(a, b)) {
+        if (!roomOk(s)) continue
+        this.net.sample(e, s, side * (hw + GUARDRAIL_POST_LAT), smp)
+        const postH = GUARDRAIL_POST_TOP - 0.02
+        this.tileParts(smp.x, smp.z).walkGuardPosts.add(
+          smp.x, smp.y + 0.02 + postH / 2, smp.z, 0,
+          GUARDRAIL_POST_R * 2, postH, GUARDRAIL_POST_R * 2,
+        )
+      }
     }
   }
 
