@@ -112,6 +112,7 @@ import { ENGINES, Gearbox } from './vehicles/engine.ts'
 import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
 import { Autopilot, type AutoObstacle, type PlannedRoute } from './autopilot.ts'
+import { offRouteNeedSeconds } from './offRoute.ts'
 import { RouteTracker, maneuverLabel } from './navigation.ts'
 import { RouteCourse } from './world/RouteCourse.ts'
 import { RoadBuilder } from './world/RoadBuilder.ts'
@@ -2571,16 +2572,76 @@ export class Game {
   }
 
   /**
+   * 道を間違えたときに、現在位置から目的地まで経路を引き直す。
+   * 自動運転中（autoDriving）は引き直した経路で自動運転をそのまま続け、
+   * 本来の道へ直線で戻ろうとはしない。引き直せなければ自動運転を解除して
+   * 安全に止まり、手動案内として再試行に任せる。
+   * 経路を引き直せたら true。
+   */
+  private rerouteNavigation(autoDriving: boolean): boolean {
+    if (!this.nav) return false
+    const dest = this.nav.dest
+    // 一方通行を逆向きに走っているとき、引き直した経路は正しい向き
+    // （＝車の後ろ向き）に出る。そのまま自動運転を再開すると後ろの
+    // 経路へ無理に転回しようとするため、自動運転は解除して手動案内にする
+    const hit = this.player.hit
+    const wrongWayOneway =
+      autoDriving &&
+      hit !== null &&
+      hit.edge.sim &&
+      hit.edge.oneway &&
+      this.player.forwardX * hit.dx + this.player.forwardZ * hit.dz < -0.5
+    const plan = wrongWayOneway
+      ? { ok: false as const, reason: '一方通行を逆向きに走っています' }
+      : this.planRoute(dest, true)
+    if (plan.ok) {
+      if (autoDriving && this.autopilot) {
+        this.autopilot.start(plan.route, plan.lanePos)
+        hud.autopilotEnd = ''
+        hud.autopilotEndSub = ''
+        this.autoBrakeHold = false
+      }
+      this.setNavigation(dest, plan.route, autoDriving)
+      const km = plan.route.totalLength / 1000
+      const dist = km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`
+      this.showNotice(
+        autoDriving
+          ? `道を間違えたため、現在位置から経路を引き直しました（${dest.name}まで約${dist}・自動運転を続けます）`
+          : `経路から外れたため、現在位置から案内を引き直しました（${dest.name}まで約${dist}）`,
+      )
+      return true
+    }
+    if (autoDriving) {
+      // 引き直せないまま元の経路へ直線で戻ろうとしないよう解除して止まる。
+      // 案内は手動案内として残し、通常の再検索で再試行する
+      this.nav.replanError = plan.reason
+      this.cancelAutopilot(
+        `経路を引き直せなかったため、手動運転に戻ります（${plan.reason}）。案内は続けます`,
+        true,
+      )
+      this.autoBrakeHold = true
+      this.navHudAt = 0
+      return false
+    }
+    // 失敗したら理由を案内表示に出し、少し待って自動で再試行する
+    if (!this.nav.replanError) {
+      this.showNotice(`経路を再計算できませんでした（${plan.reason}）。再試行します`)
+    }
+    this.nav.replanError = plan.reason
+    this.navHudAt = 0
+    return false
+  }
+
+  /**
    * ナビ案内の進捗・次の曲がり角表示・コース表示を更新する（毎フレーム）。
-   * コースアウトしたら現在位置から目的地まで自動で再計算して引き直す
-   * （自動運転中は自動運転側が経路を守るので再検索しない。解除されたら
-   * 手動案内としてここで引き直す）。
-   * コースアウトの判定は横ずれだけでは足りない:
-   * - 大きく外れた（35m超・投影できるレッグが無い）: 1.5秒続いたら再計算
-   * - 平行路・曲がり損ねた先の道路にいる（経路のレッグでない道路で
-   *   横ずれ14m超）: 35m以内でも外れているので2.5秒続いたら再計算
-   * - 経路と逆向きに走っている（Uターン・逆走。横ずれは小さい）:
-   *   2.5秒続いたら再計算
+   * コースアウトしたら現在位置から目的地まで自動で再計算して引き直す。
+   * 自動運転中も同じで、引き直した経路で自動運転を続ける（元の経路へ
+   * 直線で戻ろうとしない）。他プレイヤー追従中は対象の移動に合わせて
+   * 別途引き直すため、ここでは再検索しない。
+   * コースアウトの判定（offRoute.ts）は横ずれだけでは足りないため3通り:
+   * 大きく外れた（35m超）・平行路や曲がり損ね（経路のレッグでない道路）・
+   * 逆向き走行。自動運転中は直線で戻ろうとする前に引き直せるよう、
+   * 手動案内より短い時間・小さい横ずれで判定する。
    * 目的地に着いたら案内を終了する（自動運転中は到着表示を自動運転側に任せる）。
    */
   private updateNavigation(dt: number): void {
@@ -2596,45 +2657,33 @@ export class Game {
       this.clearNavigation(`目的地（${this.nav.dest.name}）に到着しました。案内を終了します`)
       return
     }
+    const autoDriving =
+      this.nav.autopilot && !!this.autopilot?.active && !this.follow && !this.bench
     const manual = !this.nav.autopilot || !this.autopilot?.active
     const hitEdge = this.player.hit?.edge
     const onRouteEdge = hitEdge ? this.nav.tracker.isOnRouteEdge(hitEdge.id) : false
-    const farOff = upd.offDist > 35
-    const offRoute =
-      manual &&
-      !upd.arrived &&
-      (farOff ||
-        upd.wrongWay ||
-        // 平行路判定は走っているときだけ（広い交差点をゆっくり横切る間や
-        // 停車中の横ずれで誤って引き直さないため）
-        (!onRouteEdge && upd.offDist > 14 && Math.abs(this.player.speed) > 2.5))
+    const need =
+      !upd.arrived && (manual || autoDriving)
+        ? offRouteNeedSeconds({
+            offDist: upd.offDist,
+            onRouteEdge,
+            wrongWay: upd.wrongWay,
+            speed: this.player.speed,
+            autopilot: autoDriving,
+          })
+        : null
+    const offRoute = need !== null
     if (offRoute) {
       this.nav.offTime += dt
-      const need = farOff ? 1.5 : 2.5
       if (this.nav.offTime > need && this.time - this.nav.replannedAt > 4) {
         this.nav.replannedAt = this.time
         this.nav.offTime = 0
         hud.navSub = '経路から外れたため、経路を再計算中…'
-        const dest = this.nav.dest
-        const plan = this.planRoute(dest, true)
-        if (plan.ok) {
-          this.setNavigation(dest, plan.route, false)
-          const km = plan.route.totalLength / 1000
-          this.showNotice(
-            `経路から外れたため、現在位置から案内を引き直しました（${dest.name}まで約${km < 1 ? `${Math.round(plan.route.totalLength)}m` : `${km.toFixed(1)}km`}）`,
-          )
-          return
-        }
-        // 失敗したら理由を案内表示に出し、少し待って自動で再試行する
-        if (!this.nav.replanError) {
-          this.showNotice(`経路を再計算できませんでした（${plan.reason}）。再試行します`)
-        }
-        this.nav.replanError = plan.reason
-        this.navHudAt = 0
+        if (this.rerouteNavigation(autoDriving)) return
       }
     } else {
       this.nav.offTime = 0
-      if (manual && !upd.wrongWay && upd.offDist <= 14) this.nav.replanError = ''
+      if ((manual || autoDriving) && !upd.wrongWay && upd.offDist <= 14) this.nav.replanError = ''
     }
     // HUD の案内表示は4回/秒だけ写す（コースアウト・再計算失敗の表示は即時）
     if (this.time - this.navHudAt < 0.25 && !offRoute && !this.nav.replanError) return
@@ -3617,10 +3666,19 @@ export class Game {
           ].filter(Boolean)
           const label = `自動運転中・目的地まで ${dist}（${[...flags, 'ブレーキで解除'].join('・')}）`
           if (hud.autopilot !== label) hud.autopilot = label
+        } else if (res.status === 'reroute' && this.nav?.autopilot && !this.follow && !this.bench) {
+          // 道を間違えた: 現在位置から経路を引き直して自動運転を続ける
+          // （引き直せなければ rerouteNavigation が解除して止める）
+          this.nav.replannedAt = this.time
+          this.nav.offTime = 0
+          this.rerouteNavigation(true)
         } else if (this.follow) {
-          // 追従中は到着・失敗で終わりにせず、対象が動いたら updateFollowSpectate が引き直す
+          // 追従中は到着・失敗で終わりにせず、対象が動いたら updateFollowSpectate が引き直す。
+          // リルート要求も追従側の引き直しに任せるため、ここでは解除だけする
+          if (res.status === 'reroute') this.autopilot.cancel()
           this.autoBrakeHold = true
         } else {
+          if (res.status === 'reroute') this.autopilot.cancel()
           hud.autopilot = ''
           // 到着したら案内も終了。経路から外れて解除されたら手動案内に切り替えて再検索に任せる
           if (res.status === 'arrived') this.clearNavigation()

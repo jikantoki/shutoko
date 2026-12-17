@@ -30,6 +30,12 @@
  *   車線の前後が空いているか・対向車線でないか・交差点や右左折が近くないかを
  *   確認してから右へ移って追い越し、抜いたら元の車線へ戻る（左からの追い越しは
  *   しない）。右隣が詰まっている・前が信号待ちの列などのときは試行せず追従する。
+ * - 道を間違えたとき: 経路から大きく外れた・逆向きに走っている状態が
+ *   続いたら、元の経路上の点を狙って直線で戻ろうとせず、status 'reroute' を
+ *   返して呼び出し側（Game）に現在位置からの経路引き直しを任せる。
+ *   引き直せれば新しい経路で自動運転を続け、引き直せなければ解除する。
+ *   曲がり損ね・平行路の早めの検出は Game 側のナビ追跡（offRoute.ts）が行い、
+ *   ここはナビ側で拾えない逸脱（道路外へ押し出された等）の受け皿になる。
  *
  * ここは描画に依存しない（Three.js を使わない）ので、Node でそのまま
  * シミュレーション検証できる。入力は InputState と同じ形で返す。
@@ -117,7 +123,8 @@ export interface AutoState {
 
 export interface AutoUpdate {
   input: AutoInput
-  status: 'driving' | 'arrived' | 'failed'
+  /** reroute = 道を間違えたので現在位置から経路を引き直してほしい（active は維持） */
+  status: 'driving' | 'arrived' | 'failed' | 'reroute'
   /** arrived / failed の理由（画面表示用） */
   reason: string
   /** 目的地までの残り距離（m） */
@@ -732,9 +739,11 @@ export class Autopilot {
     if (along < -0.5 && Math.abs(v) > 2) this.wrongWayTime += dt
     else this.wrongWayTime = 0
     if (this.offRouteTime > 2.5 || this.wrongWayTime > 2) {
-      this.active = false
+      // 元の経路へ直線で戻ろうとせず、現在位置からのリルートを要求する。
+      // active は維持し、引き直しの成否で続けるか解除するかは Game が決める
+      // （追従・ベンチマーク等、引き直し先が別にある場合は Game が解除する）
       return {
-        input: idle, status: 'failed',
+        input: idle, status: 'reroute',
         reason: '経路から外れたため、手動運転に戻ります（案内は続けます）',
         remaining: this.remaining, targetSpeed: 0,
       }
