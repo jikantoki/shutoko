@@ -5,7 +5,7 @@
  *
  * 使い方: node tools/test-dynamic-resolution.ts
  */
-import { DynamicResolution, QUALITY } from '../apps/client/src/game/quality.ts'
+import { DynamicResolution, QUALITY, preserveDrawingBufferFor } from '../apps/client/src/game/quality.ts'
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`NG: ${msg}`)
@@ -42,15 +42,52 @@ function assert(cond: boolean, msg: string): void {
   assert(changes <= 10, `上限までの変更回数が限られる（${changes}回）`)
 }
 
-// 負荷が境目を行き来しても、短時間に上下を繰り返さない
+// 負荷が境目を行き来しても、短時間に上下を繰り返さない（GPU も重い条件）
 {
   const d = new DynamicResolution()
   let changes = 0
   for (let i = 0; i < 3600; i++) {
     const frameMs = Math.floor(i / 300) % 2 === 0 ? 22 : 12
-    if (d.update(frameMs, QUALITY.high, 1, 8)) changes++
+    if (d.update(frameMs, QUALITY.high, 1, 18)) changes++
   }
-  assert(changes <= 12, `境目の負荷でも変更が暴れない（60秒で${changes}回・倍率${d.scale.toFixed(2)}）`)
+  assert(changes <= 8, `境目の負荷でも変更が暴れない（60秒で${changes}回・倍率${d.scale.toFixed(2)}）`)
+}
+
+// 単発の長いフレーム（読み込み・コンパイル等のスパイク）では下げない。
+// 下げると描画先の再確保でもう1回スパイクを作るため
+{
+  const d = new DynamicResolution()
+  let changes = 0
+  for (let i = 0; i < 3600; i++) {
+    const frameMs = i % 60 === 0 ? 100 : 16.7
+    if (d.update(frameMs, QUALITY.high, 1, 12)) changes++
+  }
+  assert(changes === 0 && d.scale === 1, `単発スパイクでは下げない（変更${changes}回・倍率${d.scale}）`)
+}
+
+// CPU 律速（GPU 実時間は目標内、フレーム時間だけ長い）では下げない。
+// 内部解像度を下げても速くならず、再確保だけが繰り返されるため
+{
+  const d = new DynamicResolution()
+  let changes = 0
+  for (let i = 0; i < 3600; i++) if (d.update(25, QUALITY.high, 1, 8)) changes++
+  assert(changes === 0 && d.scale === 1, `CPU律速では下げない（変更${changes}回・倍率${d.scale}）`)
+}
+
+// GPU も重い場合は従来どおり下げる（CPU 律速の判定で下げを止めすぎない）
+{
+  const d = new DynamicResolution()
+  let changes = 0
+  for (let i = 0; i < 3600; i++) if (d.update(25, QUALITY.high, 1, 20)) changes++
+  assert(d.scale === QUALITY.high.minResolutionScale, `GPUも重ければ下限まで下がる（変更${changes}回・倍率${d.scale}）`)
+}
+
+// 描画バッファの保持はポストプロセスのある高・最高だけ（低・中はコピーコスト回避）
+{
+  assert(!preserveDrawingBufferFor(QUALITY.low), '低では描画バッファを保持しない')
+  assert(!preserveDrawingBufferFor(QUALITY.mid), '中では描画バッファを保持しない')
+  assert(preserveDrawingBufferFor(QUALITY.high), '高では描画バッファを保持する')
+  assert(preserveDrawingBufferFor(QUALITY.ultra), '最高では描画バッファを保持する')
 }
 
 console.log('全て合格')

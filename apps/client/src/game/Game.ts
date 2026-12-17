@@ -37,6 +37,7 @@ import {
 import {
   DynamicResolution,
   QUALITY,
+  preserveDrawingBufferFor,
   resolveQuality,
   useDirectGtaoBlend,
   type QualityLevel,
@@ -663,9 +664,23 @@ export class Game {
         : 'iPhone 向けに省メモリ（低画質）で起動しています。画質は設定で上げられます'
     }
     this.renderer = new THREE.WebGLRenderer({
-      antialias: this.quality.antialias,
+      // 最終出力はポストプロセス最後のフルスクリーンクアッド1枚なので、
+      // 既定フレームバッファの MSAA は見た目に寄与せず、出力解像度分の
+      // マルチサンプル解決とメモリを毎フレーム払うだけになる（最高画質で
+      // 有効だった）。AA は描画先側の MSAA＋SMAA が担うため常に切る
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: true,
+      // 画面は常に不透明（空・地面で全面が埋まる）。three.js の既定も
+      // false だが、意図が分かるよう明示する
+      alpha: false,
+      // 高・最高では合成後も描画バッファを保持する。描画先の再確保や
+      // コンテナサイズ変化でバッファが作り直された直後、GPU が忙しいと
+      // クリア済み・半分だけのバッファが提示されて黒くチラ付くことが
+      // あるため、直前の絵を残す（quality.ts の
+      // preserveDrawingBufferFor 参照。低・中はコピーコストを避けて
+      // 保持しない）
+      preserveDrawingBuffer: preserveDrawingBufferFor(this.quality),
     })
     // クリア色は真っ黒ではなく夜空寄りの色にする。解像度変更等で
     // クリア済みのキャンバスが一瞬見えても、真っ黒なチラ付きにならない

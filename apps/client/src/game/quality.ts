@@ -351,6 +351,30 @@ export function useDirectGtaoBlend(preset: Pick<QualityPreset, 'ao' | 'bloom' | 
 }
 
 /**
+ * 描画バッファを合成後も保持するか（WebGL の preserveDrawingBuffer）。
+ *
+ * 保持しない場合、合成が終わったキャンバスのバッファはクリアされる。
+ * 通常のフレーム落ちではコンポジタが前フレームを再提示するので
+ * 黒くはならないが、キャンバスのバッファが作り直された直後
+ * （コンテナサイズ・DPR の変化）や、GPU メモリ圧迫でキャンバスの
+ * 裏面が破棄・部分提示されたときは、クリア済み・半分だけの
+ * バッファが見えて黒いチラ付きになる。動的解像度の変更で
+ * キャンバスを作り直さない対策（2026-12-16）を入れても高負荷時に
+ * 残ったため、描画先一式の再確保スパイク（1ステップで200MB級の
+ * 解放・再確保になりうる）が裏面破棄の引き金になっている疑いが強い。
+ *
+ * 保持すると再提示時も直前の絵がそのまま残る。代わりに合成の
+ * たびにバッファのコピーが入りうるため、ポストプロセスのある
+ * 高・最高（postFx 1以上）だけ有効にする。低・中はスマホ・オンボードの
+ * 性能を優先して従来どおり保持しない。
+ * コンテキスト生成時にしか決められないため、プレイ中の画質変更では
+ * 切り替わらない（走り直しで反映）。
+ */
+export function preserveDrawingBufferFor(preset: Pick<QualityPreset, 'postFx'>): boolean {
+  return preset.postFx >= 1
+}
+
+/**
  * 動的解像度の制御。フレーム時間の移動平均を見て、解像度倍率を動かす。
  * 戻り値が変わったら resize する。
  *
@@ -395,21 +419,33 @@ export class DynamicResolution {
       }
       return false
     }
+    const targetMs = 1000 / preset.targetFps
+    // 移動平均へ入れる値は目標の3倍で頭打ちにする。読み込み・シェーダー
+    // コンパイル・描画先の再確保のような単発の長いフレーム（50〜100ms級）を
+    // そのまま入れると、1回のスパイクだけで解像度を下げに行き、再確保の
+    // スパイクをもう1回作って黒いチラ付きのきっかけになる。持続的に
+    // 重い場合は頭打ちの値でも平均がしきい値を超えるので下げは効く
     if (frameMs > 0 && frameMs < 250) {
-      this.emaMs += (frameMs - this.emaMs) * 0.05
+      this.emaMs += (Math.min(frameMs, targetMs * 3) - this.emaMs) * 0.05
     }
     if (gpuMs !== null && gpuMs > 0 && gpuMs < 250) {
-      this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? gpuMs : this.emaGpuMs + (gpuMs - this.emaGpuMs) * 0.05
+      const capped = Math.min(gpuMs, targetMs * 3)
+      this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? capped : this.emaGpuMs + (capped - this.emaGpuMs) * 0.05
     }
     if (this.cooldown > 0) {
       this.cooldown--
       return false
     }
-    const targetMs = 1000 / preset.targetFps
     const min = preset.minResolutionScale
     const max = Math.max(1, maxScale)
     let next = this.scale
-    if (this.emaMs > targetMs * 1.2 && this.scale > min) {
+    // GPU 実時間が目標に収まっているのにフレーム時間が長いのは CPU 律速
+    // （読み込み・MOB・物理等）で、内部解像度を下げても速くならない。
+    // それでも下げ続けると描画先の再確保だけが繰り返されてチラ付きの
+    // きっかけになるため、GPU に余力がある間は下げない。GPU 実時間が
+    // 取れない環境では従来どおりフレーム時間だけで判定する
+    const gpuHasHeadroom = !Number.isNaN(this.emaGpuMs) && this.emaGpuMs < targetMs * 0.85
+    if (this.emaMs > targetMs * 1.2 && this.scale > min && !gpuHasHeadroom) {
       // 重い: 目標フレーム時間に収まる倍率を推定して寄せる（1回で最大0.15下げる。
       // 固定0.05刻みだと下限まで何度も再確保が走り、その間ずっと重いままになる）
       const desired = this.scale * Math.sqrt((targetMs * 1.02) / this.emaMs)
@@ -437,8 +473,10 @@ export class DynamicResolution {
       // 上げた直後は新しい負荷で測り直すため長めに待つ（振動と再確保の頻度を下げる。
       // 下げは重さへの追随を優先して短めのまま）。負荷の境目で上下が
       // 反転した場合は、景色の移り変わりで揺れているだけの可能性が高いので
-      // さらに長く待って、再確保を繰り返さない
-      this.cooldown = reversed ? 600 : raised ? 300 : 90
+      // さらに長く待って、再確保を繰り返さない。再確保のたびにそのフレームが
+      // 重くなって黒いチラ付きのきっかけになるため、上げ・反転は従来より
+      // 長く待つ（下げの追随は変えない）
+      this.cooldown = reversed ? 900 : raised ? 450 : 90
       return true
     }
     return false
