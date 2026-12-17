@@ -33,6 +33,9 @@ tools/
   traffic-map.ts         交通マッピング検証（実データで交通シミュレーションを回し、エッジごとの交通量・平均速度・遅れ・渋滞時間を集計。--out でJSON保存、--compare で変更前後比較）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
+  test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
+  test-data-gating.ts 低画質データゲーティング（バス停・建物名看板・屋上広告・小物POI・営業時間・住所）の判定検証
+  test-nearest-road.ts 最近傍道路索引（型付き配列化）が旧方式と同じ最近傍を返すかの検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
@@ -754,6 +757,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `android/variables.gradle` の `compileSdkVersion` を **37**、`targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません。compileSdk だけ 37 なのは、Capacitor 9.1.1 の androidx.core:core / core-ktx 1.19.1 が compileSdk 37 以上を要求し、36 だと AAR metadata チェックでビルドが止まるためです。targetSdk は実行時の挙動の対象なので 36 のままです。Capacitor 9 のテンプレートは `app/build.gradle` に targetSdk の行が無く、そのままだと compileSdk 扱いになるため、無い場合は `defaultConfig` に `targetSdkVersion rootProject.ext.targetSdkVersion` を足します。ビルドには Android Studio の SDK Manager で API 37 の SDK Platform が必要です）
 - `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.2）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.2 なら 102）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
+- `MainActivity.java` に、WebView レンダラ異常終了（`onRenderProcessGone`）とメモリ逼迫（`onTrimMemory`）からの省メモリ復帰（下記）。旧パッチ適用済みの形には不足分だけを足します。`android:largeHeap` は WebView のレンダラプロセスには効かないため入れません
 - App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
 
 権限はゲームの実機能から必要なものだけに絞っています（いずれも通常権限で、実行時の許可ダイアログは出ません）:
@@ -767,6 +771,54 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 通知（`POST_NOTIFICATIONS`）・位置情報・カメラ・マイク・ストレージ等は使っていないので入れていません。機能を足して必要になったら、`patch-android.mjs` の権限リストとこの表を一緒に更新してください。
 
 `MainActivity.java` を手作業で書き換えている場合は上書きせず警告だけ出すので、その場合は没入モードを手作業で入れてください。
+
+#### レンダラ異常終了・メモリ逼迫からの省メモリ復帰
+
+WebView のレンダラプロセスがメモリ不足等で死ぬと、未処理（`onRenderProcessGone` で
+true を返さない）ではアプリ本体も道連れで落ちます。自動パッチが `MainActivity.java` へ
+入れる処理で、次のように省メモリ再起動へつなぎます（実装はパッチスクリプトの
+`RECOVERY_METHODS` と、Web 側の `apps/client/src/androidRecovery.ts`）。
+
+1. `onRenderProcessGone`（Capacitor の `WebViewListener` 経由）で、フラグ
+   （`{"didCrash":…,"at":…,"count":…,"reason":"rendererGone"}`）を
+   SharedPreferences（`shutoko_recovery`）へ `commit()` で確実に記録し、死んだ
+   WebView を破棄して Activity を再生成します。5分以内に4回繰り返したら
+   再生成ループを避けて終了します（フラグは残るので、次に手で起動したときは
+   省メモリになります）
+2. 再生成後の起動で、Web 側が JavascriptInterface
+   （`window.ShutokoNative.consumeRendererGoneFlag()`。返すのはフラグ文字列だけで、
+   取り出したら消えます）からフラグを受け取り、既存の省メモリ起動チェックポイント
+   （localStorage の `shutoko.loadingCheckpoint`。iPhone の読み込みクラッシュ対策と
+   共通）へ書き換えます。レンダラが死んだ時点では localStorage へ書けないため、
+   この二段構えにしています
+3. プレイ開始時に、設定の画質に関わらず「低」画質で起動し、読み込み画面に理由を
+   出します。正常に数秒走ればチェックポイントは消えるため、次々回は通常画質に
+   戻ります（設定自体は変えず、プレイ中の設定変更では上げられます）
+
+あわせて `onTrimMemory` も処理します。`TRIM_MEMORY_COMPLETE`（バックグラウンドで
+殺されそうな状態）では同じフラグ（`reason:"trimMemory"`）を残して次回起動を
+省メモリにし、`TRIM_MEMORY_RUNNING_CRITICAL`（前景でメモリ逼迫）ではレンダラが
+生きているうちにチェックポイントを直接書き、`shutoko:trimMemory` イベントを
+Web 側へ通知します（現状イベントのハンドラは無く、将来のキャッシュ解放用です）。
+通常のバックグラウンド遷移（`TRIM_MEMORY_UI_HIDDEN` 等）では書きません。
+
+`android:largeHeap` はアプリプロセスのヒープ上限を上げるもので、WebView の
+レンダラプロセスには効かないため入れていません。メモリ自体を減らす対策は
+オフライン Worker の道路網CSR詰め替え（docs/graphics.md「軽量化」）側です。
+
+実機確認手順（この開発環境では実機確認ができないため未確認）:
+
+1. `npm run android:sync` のログに「レンダラ異常終了・メモリ逼迫からの省メモリ復帰」が
+   出る（または「すでに…レンダラ復帰対応です」）ことを確認し、アプリを再ビルドして入れる
+2. プレイ中に Android Studio の Logcat で `Shutoko` タグを見る。レンダラを落とす
+   確実な手動手段は無いため、高画質＋オフラインで長時間走る・他アプリでメモリを
+   圧迫する等で再現を試み、落ちた場合はアプリが再起動してトップ画面に戻り、
+   次のプレイ開始時に「Androidの描画プロセスが…省メモリ再起動」と表示されて
+   低画質で始まることを確認する
+3. 省メモリ起動で数秒走ってから一度トップへ戻り、再度プレイすると通常画質に
+   戻ることを確認する（チェックポイントが消えていること）
+4. バックグラウンドへ回して他アプリを多数開き、戻ったときに通常どおり
+   復帰すること（通常のバックグラウンド遷移で省メモリにならないこと）も確認する
 
 #### App Links とログイン情報のオートフィル
 

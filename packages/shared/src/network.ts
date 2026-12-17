@@ -127,6 +127,26 @@ function allocF32(n: number): Float32Array {
 /** 方向規制のないエッジで共有する空の配列（エッジごとに [] を持たない。足すときは新しい配列に置き換える） */
 const NO_TURN_BANS: { to: number; t?: [number, number] }[] = []
 
+/**
+ * エッジは逆向き含め約83万本あるため、1本あたりのプロパティ枠がそのまま数百MBになる。
+ * 以前は43項目を全部インスタンスに持っていたが、真偽値8項目はビット列（_flags）に、
+ * 名前・路線番号・行き先は1つの組（_label）に、駐車・バス・制限速度の出どころは1つの組
+ * （_regs）に、信号の5項目は信号のあるエッジだけが持つ配列（_signal）に、逆向きの
+ * 対応（reverseOf / reverseId はどちらか一方しか使わない）は符号付きの1数値（_reverse）に
+ * 詰めて24枠にした。読む側からはアクセサで今までどおりの値が見える。
+ * 全エッジで枠の並びを同じにする（形がばらけると V8 のプロパティ参照が遅くなるため。
+ * 既定値の項目を代入しない方式はメモリは減るが交通シミュレーションが約1割遅くなった）。
+ * 注意: Object.keys / スプレッド / JSON 化では詰めた項目が出てこないので、そういう使い方はしないこと
+ */
+const F_LINK = 1
+const F_ONEWAY = 2
+const F_BRIDGE = 4
+const F_TUNNEL = 8
+const F_SIM = 16
+const F_INNER_SIGNAL = 32
+const F_STOP_SIGN = 64
+const F_NO_UTURN = 128
+
 export class Edge {
   readonly id: number
   readonly from: number
@@ -135,14 +155,8 @@ export class Edge {
   readonly width: number
   readonly limit: number
   readonly kind: RoadKind
-  readonly link: boolean
-  readonly oneway: boolean
-  readonly bridge: boolean
-  readonly tunnel: boolean
-  readonly name: string
-  readonly ref: string
-  /** 行き先（案内標識用。なければ空） */
-  readonly dest: string
+  /** link / oneway / bridge / tunnel / sim / innerSignal / stopSign / noUturn のビット列 */
+  private _flags = 0
   readonly next: number[]
   /** 前から入ってくるエッジ（シミュレーション用） */
   readonly prev: number[] = []
@@ -157,49 +171,158 @@ export class Edge {
   readonly cx: number
   readonly cz: number
   readonly radius: number
+  /** 逆向きの対応（0 = なし、正 = reverseId+1、負 = -(reverseOf+1)） */
+  private _reverse = 0
+  /** 信号の [signal, signalOffset, signalGreen, signalStart, signalGroup]（信号のあるエッジだけ） */
+  private _signal: Float64Array | null = null
+  /** [name, ref, dest]（どれかがあるエッジだけ） */
+  private _label: [string, string, string] | null = null
+  /** [noParking, noParkingTime, busLane, busTime, limitSrc]（どれかがあるエッジだけ） */
+  private _regs: [number, [number, number] | undefined, number, [number, number] | undefined, number] | null = null
+  /** [taperStart, taperEnd]（車線数が変わる首都高だけ） */
+  private _taper: [{ side: number; amount: number } | null, { side: number; amount: number } | null] | null = null
+  /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
+  turnBans: { to: number; t?: [number, number] }[] = NO_TURN_BANS
+
+  get link(): boolean {
+    return (this._flags & F_LINK) !== 0
+  }
+  get oneway(): boolean {
+    return (this._flags & F_ONEWAY) !== 0
+  }
+  get bridge(): boolean {
+    return (this._flags & F_BRIDGE) !== 0
+  }
+  get tunnel(): boolean {
+    return (this._flags & F_TUNNEL) !== 0
+  }
+  get name(): string {
+    return this._label ? this._label[0] : ''
+  }
+  get ref(): string {
+    return this._label ? this._label[1] : ''
+  }
+  /** 行き先（案内標識用。なければ空） */
+  get dest(): string {
+    return this._label ? this._label[2] : ''
+  }
   /** 交通シミュレーションの対象か（一方通行の高速道路・ランプ、MOB が走る一般道） */
-  sim: boolean
+  get sim(): boolean {
+    return (this._flags & F_SIM) !== 0
+  }
+  set sim(v: boolean) {
+    this._flags = v ? this._flags | F_SIM : this._flags & ~F_SIM
+  }
   /** 対面通行の道路を逆向きにたどるための「逆向きのエッジ」なら、元のエッジの番号（それ以外は -1） */
-  reverseOf = -1
+  get reverseOf(): number {
+    return this._reverse < 0 ? -this._reverse - 1 : -1
+  }
+  set reverseOf(v: number) {
+    this._reverse = v >= 0 ? -(v + 1) : 0
+  }
   /** 対面通行の道路なら、逆向きのエッジの番号（それ以外は -1） */
-  reverseId = -1
+  get reverseId(): number {
+    return this._reverse > 0 ? this._reverse - 1 : -1
+  }
+  set reverseId(v: number) {
+    this._reverse = v >= 0 ? v + 1 : 0
+  }
+  private signalPack(): Float64Array {
+    return (this._signal ??= new Float64Array([-1, 0, 26, -1, -1]))
+  }
   /** 終点の信号（-1 = なし、0 / 1 = どちらの向きの青に従うか） */
-  signal = -1
+  get signal(): number {
+    return this._signal ? this._signal[0] : -1
+  }
+  set signal(v: number) {
+    this.signalPack()[0] = v
+  }
   /** 信号の周期のずれ（秒） */
-  signalOffset = 0
+  get signalOffset(): number {
+    return this._signal ? this._signal[1] : 0
+  }
+  set signalOffset(v: number) {
+    this.signalPack()[1] = v
+  }
   /** この向き（現示）の青の長さ（秒。幹線優先の配分で交差点ごとに決まる。assignSignalTiming） */
-  signalGreen = 26
+  get signalGreen(): number {
+    return this._signal ? this._signal[2] : 26
+  }
+  set signalGreen(v: number) {
+    this.signalPack()[2] = v
+  }
   /** 周期の中でこの向きの青が始まる位置（秒。-1 = 未割当で、向き×半周期として扱う） */
-  signalStart = -1
+  get signalStart(): number {
+    return this._signal ? this._signal[3] : -1
+  }
+  set signalStart(v: number) {
+    this.signalPack()[3] = v
+  }
   /** 信号のある交差点のグループID（同じ交差点の進入エッジで共通。代表エッジの番号。信号なしは -1） */
-  signalGroup = -1
+  get signalGroup(): number {
+    return this._signal ? this._signal[4] : -1
+  }
+  set signalGroup(v: number) {
+    this.signalPack()[4] = v
+  }
   /**
    * 終点の信号が交差点の「内側」にある（中央分離帯を渡る区間や、まとめて1つの交差点になる短いつなぎ）。
    * 入口の信号だけで制御するので、このエッジの signal は -1 になっている（markInnerSignals が決める）
    */
-  innerSignal = false
+  get innerSignal(): boolean {
+    return (this._flags & F_INNER_SIGNAL) !== 0
+  }
+  set innerSignal(v: boolean) {
+    this._flags = v ? this._flags | F_INNER_SIGNAL : this._flags & ~F_INNER_SIGNAL
+  }
   /** 終点で一時停止 */
-  stopSign = false
-  /** 終点の交差点で進めない先（指定方向外進行禁止・右左折禁止）と、その時間帯 */
-  turnBans: { to: number; t?: [number, number] }[] = NO_TURN_BANS
+  get stopSign(): boolean {
+    return (this._flags & F_STOP_SIGN) !== 0
+  }
+  set stopSign(v: boolean) {
+    this._flags = v ? this._flags | F_STOP_SIGN : this._flags & ~F_STOP_SIGN
+  }
   /** 駐車禁止（1）・駐停車禁止（2） */
-  readonly noParking: number
-  readonly noParkingTime: [number, number] | undefined
+  get noParking(): number {
+    return this._regs ? this._regs[0] : 0
+  }
+  get noParkingTime(): [number, number] | undefined {
+    return this._regs ? this._regs[1] : undefined
+  }
   /** 路線バス等専用（1）・優先（2）通行帯 */
-  readonly busLane: number
-  readonly busTime: [number, number] | undefined
-  readonly noUturn: boolean
+  get busLane(): number {
+    return this._regs ? this._regs[2] : 0
+  }
+  get busTime(): [number, number] | undefined {
+    return this._regs ? this._regs[3] : undefined
+  }
+  get noUturn(): boolean {
+    return (this._flags & F_NO_UTURN) !== 0
+  }
   /** 制限速度の出どころ（0 = OSM か推定、1 = JARTIC の線、2 = JARTIC の区域） */
-  readonly limitSrc: number
+  get limitSrc(): number {
+    return this._regs ? this._regs[4] : 0
+  }
   /**
    * 車線数が変わる所で、車線が増える・減る側（首都高のみ。RoadNetwork.alignJunctions が決める）。
    * start は始点側で車線が増えてくる、end は終点側で車線が減っていく。
-   * side = -1 左 / 1 右、amount = 増減する幅（m）
+   * side = -1 左 / 1 右、amount = 増減する幅（m）。simOnly では初期化しない
+   * （alignJunctions が実際にずらす数本にだけ後から付く）
    */
-  taperStart: { side: number; amount: number } | null = null
-  taperEnd: { side: number; amount: number } | null = null
+  get taperStart(): { side: number; amount: number } | null {
+    return this._taper ? this._taper[0] : null
+  }
+  set taperStart(v: { side: number; amount: number } | null) {
+    ;(this._taper ??= [null, null])[0] = v
+  }
+  get taperEnd(): { side: number; amount: number } | null {
+    return this._taper ? this._taper[1] : null
+  }
+  set taperEnd(v: { side: number; amount: number } | null) {
+    ;(this._taper ??= [null, null])[1] = v
+  }
 
-  constructor(d: EdgeData) {
+  constructor(d: EdgeData, simOnly = false) {
     this.id = d.id
     this.from = d.from
     this.to = d.to
@@ -207,19 +330,15 @@ export class Edge {
     this.width = d.width
     this.limit = d.limit
     this.kind = d.kind
-    this.link = d.link
-    this.oneway = d.oneway
-    this.bridge = d.bridge
-    this.tunnel = d.tunnel
-    this.name = d.name ?? ''
-    this.ref = d.ref ?? ''
-    this.dest = d.dest ?? ''
-    this.noParking = d.np ?? 0
-    this.noParkingTime = d.npt
-    this.busLane = d.bus ?? 0
-    this.busTime = d.bust
-    this.noUturn = d.nu === 1
-    this.limitSrc = d.ls ?? 0
+    this._flags =
+      (d.link ? F_LINK : 0) | (d.oneway ? F_ONEWAY : 0) | (d.bridge ? F_BRIDGE : 0) |
+      (d.tunnel ? F_TUNNEL : 0) | (d.nu === 1 ? F_NO_UTURN : 0)
+    // name / ref は simOnly でも持つ（交差点内側の信号判定 isDividedPair が同じ道路かを
+    // 名前・路線番号で見るため）。dest と規制類は simOnly では持たない
+    if (d.name || d.ref || (d.dest && !simOnly)) this._label = [d.name ?? '', d.ref ?? '', simOnly ? '' : (d.dest ?? '')]
+    if (!simOnly && (d.np || d.npt || d.bus || d.bust || d.ls)) {
+      this._regs = [d.np ?? 0, d.npt, d.bus ?? 0, d.bust, d.ls ?? 0]
+    }
     this.next = d.next
     // カーブがカクカクしないよう、Catmull-Rom 曲線で点を密にする（元の点は通る）
     const raw = d.pts
@@ -268,7 +387,7 @@ export class Edge {
     this.cx = (minX + maxX) / 2
     this.cz = (minZ + maxZ) / 2
     this.radius = Math.hypot(maxX - minX, maxZ - minZ) / 2
-    this.sim = this.oneway && this.kind === 'motorway'
+    if (this.oneway && this.kind === 'motorway') this.sim = true
   }
 
   /** 折れ線の点を、間が step 以下になるまで足す（形は変えない。shiftLateral でなめらかにずらすため） */
@@ -487,6 +606,28 @@ export function signalPhaseShifted(edge: Edge, time: number, shift: number): { s
   return { state: 2, remain: SIGNAL_CYCLE - local }
 }
 
+export interface RoadNetworkOptions {
+  /**
+   * 交通シミュレーション専用（オフラインWorker用）。
+   * 表示・案内・違反判定にしか使わないフィールド（dest・駐車禁止・バスレーン・
+   * 転回禁止・制限速度の出どころ・テーパー）を持たず、構築後に信号・一時停止の
+   * 割り当て元である points も捨てる。信号の付き方・中心線のずらし・つながりは
+   * 通常構築と同一で、MOB の挙動は変わらない（tools/test-sim-network-compact.ts）。
+   * 構築後に compactForSimulation() で型付き配列CSRへ詰め替えると常駐が大きく減る
+   */
+  simOnly?: boolean
+}
+
+/** compactForSimulation() の結果（計測・ログ用） */
+export interface SimCompactStats {
+  /** 詰め替えたエッジ数（allEdges） */
+  edges: number
+  /** 折れ線の総点数 */
+  points: number
+  /** CSR 型付き配列の合計バイト数（フライウェイトのオブジェクト分は含まない） */
+  csrBytes: number
+}
+
 export class RoadNetwork {
   /** 道路（network.json のまま） */
   readonly edges: Edge[]
@@ -501,10 +642,18 @@ export class RoadNetwork {
   turnRulesApplied = 0
   /** 信号の統計（交差点数・200m連動のつながり数。検証・計測用） */
   signalStats = { groups: 0, linkedLinks: 0 }
+  private readonly simOnly: boolean
+  private compactStats: SimCompactStats | null = null
 
-  constructor(data: NetworkData) {
-    this.edges = data.edges.map((e) => new Edge(e))
+  constructor(data: NetworkData, opts?: RoadNetworkOptions) {
+    this.simOnly = opts?.simOnly === true
+    this.edges = data.edges.map((e) => new Edge(e, this.simOnly))
     this.points = data.points
+    const turns = data.turns
+    // ここから先は data（復号直後の EdgeData 約46万件と折れ線。23区全域で200MB級）を
+    // 参照しない。逆向きエッジも元の Edge から作るので、構築の後半（逆向き生成・信号割当の
+    // 一時 Map が膨らむ所）と復号データが重ならず、構築ピークが平らになる。
+    // 呼び出し側も構築後に data を持ち続けないこと（decodeNetwork の戻り値を直接渡す形が前提）
     for (const e of this.edges) {
       for (const n of e.next) this.edges[n].prev.push(e.id)
     }
@@ -512,7 +661,7 @@ export class RoadNetwork {
     this.alignRamps()
     this.simEdges = this.edges.filter((e) => e.sim)
     this.allEdges = [...this.edges]
-    this.groundEdges = this.buildGround(data)
+    this.groundEdges = this.buildGround(turns)
     // つながり（next・prev）を必要な長さちょうどの配列に詰め直す。push で伸ばした配列は
     // 余分な容量を持ったままで、80万本ぶんだと next・prev だけで約300MBになっていた。
     // 空の配列は1つを共有する（作り終えた後で push する所はない）
@@ -522,6 +671,158 @@ export class RoadNetwork {
       w.next = e.next.length ? e.next.slice() : EMPTY
       w.prev = e.prev.length ? e.prev.slice() : EMPTY
     }
+    // simOnly では信号・一時停止の割り当てが終わった points（交差点名等）を常駐させない
+    if (this.simOnly) (this as { points: PointData[] }).points = []
+  }
+
+  /** compactForSimulation() 済みか */
+  get compactedForSimulation(): boolean {
+    return this.compactStats !== null
+  }
+
+  /**
+   * エッジを型付き配列CSR＋フライウェイト（id だけを持つ軽いオブジェクト）へ詰め替える。
+   *
+   * 背景: オフライン（Android既定）ではメインスレッドの表示用 RoadNetwork とは別に
+   * Worker が network.bin を読み直してもう1部持つ。23区全域では allEdges 約83万本で、
+   * Edge オブジェクト（約40フィールド）＋折れ線 subarray 4本/エッジ＋next/prev 配列で
+   * Node 実測ヒープ約940MBになる（シミュレーション自体は約45MB）。Android の
+   * レンダラプロセスではこの二重保持が OOM の主因になるため、Worker 側だけ
+   * シミュレーションに要る値（長さ・車線・制限速度・信号・つながり・折れ線・方向規制）を
+   * CSR（開始位置配列＋中身配列）に写し、Edge は CSR を引くフライウェイトに置き換える。
+   * 値はすべて元の Edge からそのまま写す（長さ・信号の位相は Float64 で厳密に保持）ので
+   * MOB の挙動は変わらない。name / ref / dest 等の表示用文字列は捨てる（空文字になる）。
+   *
+   * 呼ぶタイミング: TrafficSim / SignalPriority / CongestionTracker の構築後。
+   * それらの構築時キャッシュ（edgeGeom・停止線 junctions・渋滞ジオメトリ）は
+   * 折れ線を全エッジ分なめるため、詰め替え前（通常の Edge）の方が速い。
+   * 詰め替え後に next / prev へ push したり subdivide / shiftLateral を呼ぶことは
+   * できない（構築時専用の操作。呼ぶと例外）。サーバー・メインスレッドでは呼ばない
+   * （表示・経路探索・交差点形状が通常の Edge を前提にしている）。
+   * 2回目以降は何もせず前回の統計を返す
+   */
+  compactForSimulation(): SimCompactStats {
+    if (this.compactStats) return this.compactStats
+    const all = this.allEdges
+    const n = all.length
+    let totalPoints = 0
+    let totalNext = 0
+    let totalPrev = 0
+    let totalBans = 0
+    let nodeIdFitsI32 = true
+    for (const e of all) {
+      totalPoints += e.pointCount
+      totalNext += e.next.length
+      totalPrev += e.prev.length
+      totalBans += e.turnBans.length
+      if (Math.abs(e.from) > 0x7fffffff || Math.abs(e.to) > 0x7fffffff) nodeIdFitsI32 = false
+    }
+    const store: SimEdgeStore = {
+      from: nodeIdFitsI32 ? new Int32Array(n) : new Float64Array(n),
+      to: nodeIdFitsI32 ? new Int32Array(n) : new Float64Array(n),
+      lanes: new Uint16Array(n),
+      width: new Float32Array(n),
+      limit: new Uint16Array(n),
+      kind: new Uint8Array(n),
+      flags: new Uint8Array(n),
+      length: new Float64Array(n),
+      cx: new Float32Array(n),
+      cz: new Float32Array(n),
+      radius: new Float32Array(n),
+      reverseOf: new Int32Array(n),
+      reverseId: new Int32Array(n),
+      signal: new Int8Array(n),
+      signalOffset: new Float64Array(n),
+      signalGreen: new Float64Array(n),
+      signalStart: new Float64Array(n),
+      signalGroup: new Int32Array(n),
+      ptStart: new Uint32Array(n + 1),
+      xs: new Float32Array(totalPoints),
+      ys: new Float32Array(totalPoints),
+      zs: new Float32Array(totalPoints),
+      cum: new Float32Array(totalPoints),
+      nextStart: new Uint32Array(n + 1),
+      nextIds: new Int32Array(totalNext),
+      prevStart: new Uint32Array(n + 1),
+      prevIds: new Int32Array(totalPrev),
+      banStart: new Uint32Array(n + 1),
+      banTo: new Int32Array(totalBans),
+      banT0: new Int16Array(totalBans),
+      banT1: new Int16Array(totalBans),
+    }
+    let p = 0
+    let nx = 0
+    let pv = 0
+    let bn = 0
+    for (const e of all) {
+      const i = e.id
+      store.from[i] = e.from
+      store.to[i] = e.to
+      store.lanes[i] = e.lanes
+      store.width[i] = e.width
+      store.limit[i] = e.limit
+      store.kind[i] = SIM_KINDS.indexOf(e.kind)
+      store.flags[i] =
+        (e.link ? SIM_FLAG_LINK : 0) |
+        (e.oneway ? SIM_FLAG_ONEWAY : 0) |
+        (e.bridge ? SIM_FLAG_BRIDGE : 0) |
+        (e.tunnel ? SIM_FLAG_TUNNEL : 0) |
+        (e.sim ? SIM_FLAG_SIM : 0) |
+        (e.innerSignal ? SIM_FLAG_INNER_SIGNAL : 0) |
+        (e.stopSign ? SIM_FLAG_STOP_SIGN : 0)
+      store.length[i] = e.length
+      store.cx[i] = e.cx
+      store.cz[i] = e.cz
+      store.radius[i] = e.radius
+      store.reverseOf[i] = e.reverseOf
+      store.reverseId[i] = e.reverseId
+      store.signal[i] = e.signal
+      store.signalOffset[i] = e.signalOffset
+      store.signalGreen[i] = e.signalGreen
+      store.signalStart[i] = e.signalStart
+      store.signalGroup[i] = e.signalGroup
+      store.ptStart[i] = p
+      store.xs.set(e.xs, p)
+      store.ys.set(e.ys, p)
+      store.zs.set(e.zs, p)
+      store.cum.set(e.cum, p)
+      p += e.pointCount
+      store.nextStart[i] = nx
+      store.nextIds.set(e.next, nx)
+      nx += e.next.length
+      store.prevStart[i] = pv
+      store.prevIds.set(e.prev, pv)
+      pv += e.prev.length
+      store.banStart[i] = bn
+      for (const b of e.turnBans) {
+        store.banTo[bn] = b.to
+        store.banT0[bn] = b.t ? b.t[0] : -1
+        store.banT1[bn] = b.t ? b.t[1] : -1
+        bn++
+      }
+    }
+    store.ptStart[n] = p
+    store.nextStart[n] = nx
+    store.prevStart[n] = pv
+    store.banStart[n] = bn
+    // フライウェイトは全配列で同一インスタンスを共有する（edges[i] === allEdges[i] 等の
+    // 同一性を保つ。TrafficSim の pool / entries も同じものを指す）
+    const fly: Edge[] = new Array(n)
+    for (let i = 0; i < n; i++) fly[i] = new SimEdge(store, i) as unknown as Edge
+    const w = this as unknown as { edges: Edge[]; allEdges: Edge[]; simEdges: Edge[]; groundEdges: Edge[]; points: PointData[] }
+    w.edges = this.edges.map((e) => fly[e.id])
+    w.simEdges = this.simEdges.map((e) => fly[e.id])
+    w.groundEdges = this.groundEdges.map((e) => fly[e.id])
+    w.allEdges = fly
+    w.points = []
+    // 折れ線プールの最後のチャンク（4MB）をモジュールが抱えたままにしない。
+    // 既存の subarray はチャンク自体を参照しているので、他所の RoadNetwork には影響しない
+    poolBuf = new Float32Array(0)
+    poolUsed = 0
+    let csrBytes = 0
+    for (const v of Object.values(store)) csrBytes += v.byteLength
+    this.compactStats = { edges: n, points: totalPoints, csrBytes }
+    return this.compactStats
   }
 
   /**
@@ -847,7 +1148,7 @@ export class RoadNetwork {
    * 対面通行の道路は、逆向きのエッジを作って両方向に走れるようにする（日本は左側通行）。
    * 交差点の信号・一時停止も、ここでエッジの終点に割り当てる。
    */
-  private buildGround(data: NetworkData): Edge[] {
+  private buildGround(turns: TurnData[] | undefined): Edge[] {
     const out: Edge[] = []
     for (const e of this.edges) {
       // 一般道は motorway 以外の全種類。種類リストの線形探索を避ける
@@ -856,23 +1157,28 @@ export class RoadNetwork {
       e.sim = true
       out.push(e)
       if (e.oneway) continue
-      const d = data.edges[e.id]
+      // 逆向きエッジは元の Edge から作る（復号データ data を構築の後半まで抱えないため。
+      // 一般道の中心線は alignJunctions / alignRamps の対象外なので、元の折れ線そのもの）。
       // 逆向きの折れ線は Float32Array に直接書く（number[] の push は
       // 逆向きエッジ約37万本ぶんの配列割り当てとGCを生んでいた）
-      const pts = new Float32Array(d.pts.length)
-      for (let i = 0, j = d.pts.length - 3; j >= 0; i += 3, j -= 3) {
-        pts[i] = d.pts[j]
-        pts[i + 1] = d.pts[j + 1]
-        pts[i + 2] = d.pts[j + 2]
+      const n = e.pointCount
+      const pts = new Float32Array(n * 3)
+      for (let i = 0, j = n - 1; j >= 0; i += 3, j--) {
+        pts[i] = e.xs[j]
+        pts[i + 1] = e.ys[j]
+        pts[i + 2] = e.zs[j]
       }
       const r = new Edge({
-        id: this.allEdges.length, from: d.to, to: d.from, pts,
-        lanes: d.lanes, width: d.width, limit: d.limit, kind: d.kind,
-        link: d.link, oneway: d.oneway, bridge: d.bridge, tunnel: d.tunnel,
-        name: d.name, ref: d.ref, dest: d.dest,
-        ls: d.ls, np: d.np, npt: d.npt, bus: d.bus, bust: d.bust, nu: d.nu,
+        id: this.allEdges.length, from: e.to, to: e.from, pts,
+        lanes: e.lanes, width: e.width, limit: e.limit, kind: e.kind,
+        link: e.link, oneway: e.oneway, bridge: e.bridge, tunnel: e.tunnel,
+        name: e.name || undefined, ref: e.ref || undefined, dest: e.dest || undefined,
+        ls: (e.limitSrc || undefined) as 1 | 2 | undefined,
+        np: (e.noParking || undefined) as 1 | 2 | undefined, npt: e.noParkingTime,
+        bus: (e.busLane || undefined) as 1 | 2 | undefined, bust: e.busTime,
+        nu: e.noUturn ? 1 : undefined,
         next: [],
-      })
+      }, this.simOnly)
       r.reverseOf = e.id
       r.sim = true
       e.reverseId = r.id
@@ -949,6 +1255,10 @@ export class RoadNetwork {
         e.signalOffset = offset
       }
     }
+    // 使い終わった大きな一時 Map は、次の大きな格子を作る前に空にする（構築ピークを平らにする。
+    // fromNode と同じ理由。参照が残るだけで GC の走査対象にもなる）
+    intoNode.clear()
+    grid.clear()
     // 大きな交差点（中央分離帯・分離した車線）では、OSM の信号の点が
     // 進入路の停止線の位置（交差点のノードから 20m 前後手前）に置かれていて、
     // ノードから 14m 以内に入らないため信号が付かない進入方向がある
@@ -1204,7 +1514,7 @@ export class RoadNetwork {
     }
     const all = this.allEdges
     let applied = 0
-    for (const tr of data.turns ?? []) {
+    for (const tr of turns ?? []) {
       // 進入する道路: 交差点の近くで終わり、進入方向の点が手前にあるもの
       let from: Edge | null = null
       let bd = 15
@@ -1258,6 +1568,7 @@ export class RoadNetwork {
       applied++
     }
     this.turnRulesApplied = applied
+    endGrid.clear() // 使い終わった大きな一時 Map（構築ピーク対策。intoNode と同じ理由）
     // 信号のある交差点のグループID。位相統一と同じく、信号付き進入エッジの
     // 終点が 45m 以内のものを1つの交差点とみなし、最小のエッジ番号をIDにする。
     // サーバーとクライアントで同じデータから決まるので、優先制御の対象を
@@ -1601,5 +1912,183 @@ export class RoadNetwork {
     const per = edge.simLanes
     const w = Math.min(LANE_WIDTH, edge.width / (per * 2 + 0.6))
     return -per * w + (lanePos + 0.5) * w
+  }
+}
+
+/**
+ * compactForSimulation() の CSR 置き場。エッジ番号で引くスカラー配列と、
+ * 折れ線・つながり・方向規制の「開始位置配列＋中身配列」（CSR）からなる。
+ * 長さと信号の位相（offset / green / start）は MOB の挙動に直結するため
+ * Float64 で元の値を厳密に保持する。cx / cz / radius / width は利用側
+ * （edgeGeom 等）でも Float32 に写される値なので Float32 で持つ
+ */
+interface SimEdgeStore {
+  from: Int32Array | Float64Array
+  to: Int32Array | Float64Array
+  lanes: Uint16Array
+  width: Float32Array
+  limit: Uint16Array
+  kind: Uint8Array
+  flags: Uint8Array
+  length: Float64Array
+  cx: Float32Array
+  cz: Float32Array
+  radius: Float32Array
+  reverseOf: Int32Array
+  reverseId: Int32Array
+  signal: Int8Array
+  signalOffset: Float64Array
+  signalGreen: Float64Array
+  signalStart: Float64Array
+  signalGroup: Int32Array
+  ptStart: Uint32Array
+  xs: Float32Array
+  ys: Float32Array
+  zs: Float32Array
+  cum: Float32Array
+  nextStart: Uint32Array
+  nextIds: Int32Array
+  prevStart: Uint32Array
+  prevIds: Int32Array
+  banStart: Uint32Array
+  banTo: Int32Array
+  /** 方向規制の時間帯（-1 = 終日） */
+  banT0: Int16Array
+  banT1: Int16Array
+}
+
+const SIM_KINDS: RoadKind[] = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
+const SIM_FLAG_LINK = 1
+const SIM_FLAG_ONEWAY = 2
+const SIM_FLAG_BRIDGE = 4
+const SIM_FLAG_TUNNEL = 8
+const SIM_FLAG_SIM = 16
+const SIM_FLAG_INNER_SIGNAL = 32
+const SIM_FLAG_STOP_SIGN = 64
+
+/**
+ * 詰め替え後のエッジ（フライウェイト）。自分では id と CSR への参照だけを持ち、
+ * Edge と同じプロパティ名で CSR を引く。TrafficSim / SignalPriority /
+ * CongestionTracker は Edge としてそのまま使える（型は compactForSimulation 側で合わせる）。
+ * 表示用文字列（name / ref / dest）と規制表示用フィールドは持たない
+ */
+class SimEdge {
+  private readonly s: SimEdgeStore
+  readonly id: number
+
+  constructor(store: SimEdgeStore, id: number) {
+    this.s = store
+    this.id = id
+  }
+
+  get from(): number { return this.s.from[this.id] }
+  get to(): number { return this.s.to[this.id] }
+  get lanes(): number { return this.s.lanes[this.id] }
+  get width(): number { return this.s.width[this.id] }
+  get limit(): number { return this.s.limit[this.id] }
+  get kind(): RoadKind { return SIM_KINDS[this.s.kind[this.id]] }
+  get link(): boolean { return (this.s.flags[this.id] & SIM_FLAG_LINK) !== 0 }
+  get oneway(): boolean { return (this.s.flags[this.id] & SIM_FLAG_ONEWAY) !== 0 }
+  get bridge(): boolean { return (this.s.flags[this.id] & SIM_FLAG_BRIDGE) !== 0 }
+  get tunnel(): boolean { return (this.s.flags[this.id] & SIM_FLAG_TUNNEL) !== 0 }
+  /** 表示用文字列は詰め替えで捨てる */
+  get name(): string { return '' }
+  get ref(): string { return '' }
+  get dest(): string { return '' }
+  /**
+   * 次のエッジ（CSR の subarray。length・添字・反復・indexOf・filter は
+   * number[] と同じに使えるが、push 等の変更はできない）
+   */
+  get next(): Int32Array { return this.s.nextIds.subarray(this.s.nextStart[this.id], this.s.nextStart[this.id + 1]) }
+  get prev(): Int32Array { return this.s.prevIds.subarray(this.s.prevStart[this.id], this.s.prevStart[this.id + 1]) }
+  get xs(): Float32Array { return this.s.xs.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
+  get ys(): Float32Array { return this.s.ys.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
+  get zs(): Float32Array { return this.s.zs.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
+  get cum(): Float32Array { return this.s.cum.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
+  get length(): number { return this.s.length[this.id] }
+  get cx(): number { return this.s.cx[this.id] }
+  get cz(): number { return this.s.cz[this.id] }
+  get radius(): number { return this.s.radius[this.id] }
+  get sim(): boolean { return (this.s.flags[this.id] & SIM_FLAG_SIM) !== 0 }
+  set sim(v: boolean) { this.setFlag(SIM_FLAG_SIM, v) }
+  get reverseOf(): number { return this.s.reverseOf[this.id] }
+  set reverseOf(v: number) { this.s.reverseOf[this.id] = v }
+  get reverseId(): number { return this.s.reverseId[this.id] }
+  set reverseId(v: number) { this.s.reverseId[this.id] = v }
+  get signal(): number { return this.s.signal[this.id] }
+  set signal(v: number) { this.s.signal[this.id] = v }
+  get signalOffset(): number { return this.s.signalOffset[this.id] }
+  set signalOffset(v: number) { this.s.signalOffset[this.id] = v }
+  get signalGreen(): number { return this.s.signalGreen[this.id] }
+  set signalGreen(v: number) { this.s.signalGreen[this.id] = v }
+  get signalStart(): number { return this.s.signalStart[this.id] }
+  set signalStart(v: number) { this.s.signalStart[this.id] = v }
+  get signalGroup(): number { return this.s.signalGroup[this.id] }
+  set signalGroup(v: number) { this.s.signalGroup[this.id] = v }
+  get innerSignal(): boolean { return (this.s.flags[this.id] & SIM_FLAG_INNER_SIGNAL) !== 0 }
+  set innerSignal(v: boolean) { this.setFlag(SIM_FLAG_INNER_SIGNAL, v) }
+  get stopSign(): boolean { return (this.s.flags[this.id] & SIM_FLAG_STOP_SIGN) !== 0 }
+  set stopSign(v: boolean) { this.setFlag(SIM_FLAG_STOP_SIGN, v) }
+  /** 方向規制（読むたびに組み立てる。判定は banned() が CSR を直接引く） */
+  get turnBans(): { to: number; t?: [number, number] }[] {
+    const out: { to: number; t?: [number, number] }[] = []
+    for (let i = this.s.banStart[this.id]; i < this.s.banStart[this.id + 1]; i++) {
+      out.push(this.s.banT0[i] < 0 ? { to: this.s.banTo[i] } : { to: this.s.banTo[i], t: [this.s.banT0[i], this.s.banT1[i]] })
+    }
+    return out
+  }
+  get noParking(): number { return 0 }
+  get noParkingTime(): undefined { return undefined }
+  get busLane(): number { return 0 }
+  get busTime(): undefined { return undefined }
+  get noUturn(): boolean { return false }
+  get limitSrc(): number { return 0 }
+  get taperStart(): null { return null }
+  get taperEnd(): null { return null }
+
+  private setFlag(flag: number, v: boolean): void {
+    if (v) this.s.flags[this.id] |= flag
+    else this.s.flags[this.id] &= ~flag
+  }
+
+  /** 終点から edge へ進むのが禁止されているか（Edge.banned と同じ） */
+  banned(to: number, hour: number): boolean {
+    for (let i = this.s.banStart[this.id]; i < this.s.banStart[this.id + 1]; i++) {
+      if (this.s.banTo[i] !== to) continue
+      if (this.s.banT0[i] < 0 || inTime([this.s.banT0[i], this.s.banT1[i]], hour)) return true
+    }
+    return false
+  }
+
+  get simLanes(): number {
+    return this.oneway ? this.lanes : Math.max(1, Math.round(this.lanes / 2))
+  }
+
+  get pointCount(): number {
+    return this.s.ptStart[this.id + 1] - this.s.ptStart[this.id]
+  }
+
+  /** 距離 s が何番目の区間にあるか（Edge.segmentAt と同じ二分探索） */
+  segmentAt(s: number): number {
+    const start = this.s.ptStart[this.id]
+    const cum = this.s.cum
+    let lo = 0
+    let hi = this.pointCount - 2
+    if (s <= 0) return 0
+    if (s >= cum[start + hi + 1]) return hi
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (cum[start + mid] <= s) lo = mid
+      else hi = mid - 1
+    }
+    return lo
+  }
+
+  /** 構築時専用の操作は詰め替え後にはできない（中心線は確定済み） */
+  subdivide(): never {
+    throw new Error('compactForSimulation() 後のエッジは subdivide できません')
+  }
+  shiftLateral(): never {
+    throw new Error('compactForSimulation() 後のエッジは shiftLateral できません')
   }
 }

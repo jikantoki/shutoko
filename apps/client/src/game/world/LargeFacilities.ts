@@ -263,6 +263,11 @@ export class LargeFacilities {
     return group
   }
 
+  /** メモリ計測用: 保持している大型施設の数（全件分を最初に作る） */
+  get retainedCount(): number {
+    return this.placed.length
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 900), VIEW_DIST)
     for (const p of this.placed) {

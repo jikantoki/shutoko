@@ -25,38 +25,77 @@ export function styleMatches(st: MapStyle, e: Edge): boolean {
   return st.link === null || e.link === st.link
 }
 
+/**
+ * 地図の升目索引。ミニマップと全体地図がそれぞれ作っていたため、道路網ごとに1つを共有する
+ * （new しても同じ実体が返る）。格子は型付き配列の CSR（升目ごとの開始位置＋エッジ番号の並び）で、
+ * 以前の Map<number, Edge[]> の升目ごとの配列の管理領域をなくす。升目内の並びは従来と同じ
+ * （エッジ番号順）なので、query の返す順序も変わらない
+ */
+const sharedEdgeGrids = new WeakMap<RoadNetwork, EdgeGrid>()
+
 export class EdgeGrid {
-  private cells = new Map<number, Edge[]>()
-  private stamp: Uint32Array
+  private gx0 = 0
+  private gz0 = 0
+  private gw = 0
+  private gh = 0
+  private start = new Int32Array(1)
+  private items = new Int32Array(0)
+  private stamp = new Uint32Array(0)
   private frame = 0
 
+  private net: RoadNetwork
+
   constructor(net: RoadNetwork) {
+    this.net = net
+    const hit = sharedEdgeGrids.get(net)
+    if (hit) return hit
     this.stamp = new Uint32Array(net.edges.length)
-    for (const e of net.edges) {
-      const x0 = Math.floor((e.cx - e.radius) / CELL), x1 = Math.floor((e.cx + e.radius) / CELL)
-      const z0 = Math.floor((e.cz - e.radius) / CELL), z1 = Math.floor((e.cz + e.radius) / CELL)
-      for (let x = x0; x <= x1; x++) {
-        for (let z = z0; z <= z1; z++) {
-          const k = (x + 32768) * 65536 + (z + 32768)
-          let list = this.cells.get(k)
-          if (!list) this.cells.set(k, (list = []))
-          list.push(e)
+    if (net.edges.length) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (const e of net.edges) {
+        minX = Math.min(minX, e.cx - e.radius); maxX = Math.max(maxX, e.cx + e.radius)
+        minZ = Math.min(minZ, e.cz - e.radius); maxZ = Math.max(maxZ, e.cz + e.radius)
+      }
+      this.gx0 = Math.floor(minX / CELL)
+      this.gz0 = Math.floor(minZ / CELL)
+      this.gw = Math.floor(maxX / CELL) - this.gx0 + 1
+      this.gh = Math.floor(maxZ / CELL) - this.gz0 + 1
+      const each = (fn: (cell: number, e: Edge) => void) => {
+        for (const e of net.edges) {
+          const x0 = Math.floor((e.cx - e.radius) / CELL) - this.gx0
+          const x1 = Math.floor((e.cx + e.radius) / CELL) - this.gx0
+          const z0 = Math.floor((e.cz - e.radius) / CELL) - this.gz0
+          const z1 = Math.floor((e.cz + e.radius) / CELL) - this.gz0
+          for (let x = x0; x <= x1; x++) {
+            for (let z = z0; z <= z1; z++) fn(x * this.gh + z, e)
+          }
         }
       }
+      const start = new Int32Array(this.gw * this.gh + 1)
+      each((c) => start[c + 1]++)
+      for (let i = 0; i < this.gw * this.gh; i++) start[i + 1] += start[i]
+      const items = new Int32Array(start[this.gw * this.gh])
+      const fill = start.slice(0, this.gw * this.gh)
+      each((c, e) => {
+        items[fill[c]++] = e.id
+      })
+      this.start = start
+      this.items = items
     }
+    sharedEdgeGrids.set(net, this)
   }
 
   /** 中心 (x, z)・半径 r の範囲にある道路（重複なし） */
   query(x: number, z: number, r: number): Edge[] {
     this.frame++
     const out: Edge[] = []
-    const x0 = Math.floor((x - r) / CELL), x1 = Math.floor((x + r) / CELL)
-    const z0 = Math.floor((z - r) / CELL), z1 = Math.floor((z + r) / CELL)
-    for (let cx = x0; cx <= x1; cx++) {
-      for (let cz = z0; cz <= z1; cz++) {
-        const list = this.cells.get((cx + 32768) * 65536 + (cz + 32768))
-        if (!list) continue
-        for (const e of list) {
+    const x0 = Math.floor((x - r) / CELL) - this.gx0, x1 = Math.floor((x + r) / CELL) - this.gx0
+    const z0 = Math.floor((z - r) / CELL) - this.gz0, z1 = Math.floor((z + r) / CELL) - this.gz0
+    for (let cx = Math.max(0, x0); cx <= Math.min(this.gw - 1, x1); cx++) {
+      for (let cz = Math.max(0, z0); cz <= Math.min(this.gh - 1, z1); cz++) {
+        const cell = cx * this.gh + cz
+        for (let k = this.start[cell]; k < this.start[cell + 1]; k++) {
+          const e = this.net.edges[this.items[k]]
           if (this.stamp[e.id] === this.frame) continue
           this.stamp[e.id] = this.frame
           out.push(e)

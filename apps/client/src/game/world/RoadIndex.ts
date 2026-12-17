@@ -3,6 +3,11 @@
  * プレイヤーの車を路面に乗せる・壁に当てる・今いる道路名と制限速度を出すのに使う。
  *
  * 高架の上と下の一般道のように道路が重なる場所では、今の車の高さに一番近い路面を選ぶ。
+ *
+ * 格子は型付き配列の CSR（升目ごとの開始位置＋「エッジ番号・区間番号」の並び）で持つ。
+ * 以前は Map<number, number[]> で、23区全域では升目ごとの配列の管理領域だけで
+ * 数十MBあった（junctions.ts の roadSegIndex と同じ形）。升目内の並びは従来と同じ
+ * （エッジ番号順・区間番号順）なので、query の同点の選び方も変わらない。
  */
 import { junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 
@@ -22,30 +27,64 @@ export interface RoadHit {
 }
 
 export class RoadIndex {
-  private cells = new Map<number, number[]>()
+  /** 格子の原点（升目番号）と大きさ */
+  private gx0 = 0
+  private gz0 = 0
+  private gw = 0
+  private gh = 0
+  /** 升目ごとの開始位置（items の要素番号。長さ gw*gh+1） */
+  private start = new Int32Array(1)
+  /** 「エッジ番号, 区間番号」の並び */
+  private items = new Int32Array(0)
   /** 交差点の形（最初に必要になったときに取る。RoadBuilder が先に計算済みのことが多い） */
   private junctionData: JunctionData | null = null
 
-  constructor(private net: RoadNetwork) {
-    net.edges.forEach((e, ei) => {
-      const pad = e.width / 2 + 1
-      for (let i = 0; i < e.pointCount - 1; i++) {
-        const minX = Math.min(e.xs[i], e.xs[i + 1]) - pad
-        const maxX = Math.max(e.xs[i], e.xs[i + 1]) + pad
-        const minZ = Math.min(e.zs[i], e.zs[i + 1]) - pad
-        const maxZ = Math.max(e.zs[i], e.zs[i + 1]) + pad
-        for (let cx = Math.floor(minX / CELL); cx <= Math.floor(maxX / CELL); cx++) {
-          for (let cz = Math.floor(minZ / CELL); cz <= Math.floor(maxZ / CELL); cz++) {
-            const k = this.key(cx, cz)
-            let list = this.cells.get(k)
-            if (!list) this.cells.set(k, (list = []))
-            list.push(ei, i)
+  private net: RoadNetwork
+
+  constructor(net: RoadNetwork) {
+    this.net = net
+    const edges = net.edges
+    if (!edges.length) return
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (const e of edges) {
+      const p = e.radius + e.width / 2 + 1
+      if (e.cx - p < minX) minX = e.cx - p
+      if (e.cx + p > maxX) maxX = e.cx + p
+      if (e.cz - p < minZ) minZ = e.cz - p
+      if (e.cz + p > maxZ) maxZ = e.cz + p
+    }
+    this.gx0 = Math.floor(minX / CELL)
+    this.gz0 = Math.floor(minZ / CELL)
+    this.gw = Math.floor(maxX / CELL) - this.gx0 + 1
+    this.gh = Math.floor(maxZ / CELL) - this.gz0 + 1
+    const each = (fn: (cell: number, ei: number, i: number) => void) => {
+      edges.forEach((e, ei) => {
+        const pad = e.width / 2 + 1
+        for (let i = 0; i < e.pointCount - 1; i++) {
+          const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL) - this.gx0
+          const x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + pad) / CELL) - this.gx0
+          const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - pad) / CELL) - this.gz0
+          const z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + pad) / CELL) - this.gz0
+          for (let cx = x0; cx <= x1; cx++) {
+            for (let cz = z0; cz <= z1; cz++) fn(cx * this.gh + cz, ei, i)
           }
         }
-      }
+      })
+    }
+    const start = new Int32Array(this.gw * this.gh + 1)
+    each((c) => start[c + 1]++)
+    for (let i = 0; i < this.gw * this.gh; i++) start[i + 1] += start[i]
+    const items = new Int32Array(start[this.gw * this.gh] * 2)
+    const fill = start.slice(0, this.gw * this.gh)
+    each((c, ei, i) => {
+      const k = fill[c]++ * 2
+      items[k] = ei
+      items[k + 1] = i
     })
-    // push で伸ばした配列は余分な容量を抱えているので、ちょうどの長さに詰め直す（23区全域で数十MB減る）
-    for (const [k, list] of this.cells) this.cells.set(k, list.slice())
+    // start は「組」の番号で数えたので、items の要素番号に直す
+    for (let i = 0; i < start.length; i++) start[i] *= 2
+    this.start = start
+    this.items = items
   }
 
   edge(id: number): Edge {
@@ -62,13 +101,20 @@ export class RoadIndex {
     return this.junctionData.containsJunctionAt(x, z, y)
   }
 
-  /** (x, z) の升目にある区間（エッジ番号, 区間番号 の並び） */
-  segmentsAt(x: number, z: number): number[] | undefined {
-    return this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)))
+  /** (x, z) の升目にある区間（エッジ番号, 区間番号 の並び）。共有配列の切り出しなので書き換えないこと */
+  segmentsAt(x: number, z: number): Int32Array | undefined {
+    const r = this.cellRange(x, z)
+    if (!r || r[0] === r[1]) return undefined
+    return this.items.subarray(r[0], r[1])
   }
 
-  private key(cx: number, cz: number): number {
-    return (cx + 32768) * 65536 + (cz + 32768)
+  /** 点の升目にある区間の範囲（items の [開始, 終了)。範囲外は null） */
+  private cellRange(x: number, z: number): [number, number] | null {
+    const gx = Math.floor(x / CELL) - this.gx0
+    const gz = Math.floor(z / CELL) - this.gz0
+    if (gx < 0 || gz < 0 || gx >= this.gw || gz >= this.gh) return null
+    const c = gx * this.gh + gz
+    return [this.start[c], this.start[c + 1]]
   }
 
   /**
@@ -76,11 +122,12 @@ export class RoadIndex {
    * maxDy より高さが離れている路面は無視する（高架の下にいるときに上の道路を拾わないため）。
    */
   query(x: number, z: number, nearY: number, maxDy = 3, margin = 0.3): RoadHit | null {
-    const list = this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)))
-    if (!list) return null
+    const r = this.cellRange(x, z)
+    if (!r) return null
+    const list = this.items
     let best: RoadHit | null = null
     let bestDy = Infinity
-    for (let k = 0; k < list.length; k += 2) {
+    for (let k = r[0]; k < r[1]; k += 2) {
       const e = this.net.edges[list[k]]
       const i = list[k + 1]
       const ax = e.xs[i], az = e.zs[i]

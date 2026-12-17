@@ -1,6 +1,15 @@
 /**
  * オフライン（1人用）のときに、ブラウザの中で交通シミュレーションを動かす Web Worker。
  * サーバーと同じ TrafficSim を使い、同じ形式のバイナリを返す。
+ *
+ * メモリ: メインスレッドの表示用 RoadNetwork とは別に道路網を持つため、そのままでは
+ * 23区全域で Node 実測ヒープ約940MB（allEdges 約83万本の Edge オブジェクト等）を
+ * 二重に抱え、Android のレンダラ OOM の主因になる。そこで simOnly で構築し、
+ * TrafficSim / SignalPriority / CongestionTracker の構築（構築時キャッシュが
+ * 折れ線を全エッジ分なめる）後に compactForSimulation() で型付き配列CSRへ
+ * 詰め替えて常駐を落とす。MOB の挙動は通常構築と同一（network.ts 参照）。
+ * 復号した NetworkData と network.bin のバッファも初期化関数のスコープに閉じ込め、
+ * 初期化が終われば解放されるようにする（setInterval のクロージャに掴ませない）
  */
 import { RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSimsNear, OFFLINE_TRAFFIC_MAX, sanitizeMobCount, type Ghost, type NetworkData, type SignalUpdate } from '@shutoko/shared'
 
@@ -26,44 +35,65 @@ let congestion: CongestionTracker | null = null
 let signalPriority: SignalPriority | null = null
 let tick = 0
 
+async function initSim(networkUrl: string, rawCount: number): Promise<void> {
+  const binRes = await fetch(`${networkUrl}.bin`)
+  // 復号結果（EdgeData 約46万件）と bin バッファはこの関数のスコープだけに置く。
+  // RoadNetwork 構築後は不要で、関数を抜ければ解放される
+  let data: NetworkData | null = binRes.ok
+    ? decodeNetwork(await binRes.arrayBuffer())
+    : ((await (await fetch(`${networkUrl}.json`)).json()) as NetworkData)
+  const built = new RoadNetwork(data, { simOnly: true })
+  data = null
+  net = built
+  const count = sanitizeMobCount(rawCount, OFFLINE_TRAFFIC_MAX) ?? 0
+  sim = new TrafficSim(net, { count })
+  ground = new TrafficSim(net, { count: Math.round(count * 0.8), mode: 'ground', idBase: 1_000_000 })
+  bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
+  signalPriority = new SignalPriority(net)
+  // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る（サーバーと同じ）
+  signalPriority.demandProvider = () => ground!.signalQueueDemand()
+  ground.signalControl = signalPriority.control
+  bicycle.signalControl = signalPriority.control
+  congestion = new CongestionTracker(net)
+  // 構築時キャッシュ（edgeGeom・停止線・渋滞ジオメトリ）が揃った後で CSR へ詰め替える。
+  // TrafficSim の pool / entries と SignalPriority の代表エッジが抱える旧 Edge 参照も
+  // 差し替えないと旧 Edge（と折れ線プール）が生き残るため、続けて寄せ直す
+  const stats = net.compactForSimulation()
+  sim.refreshEdgeRefs()
+  ground.refreshEdgeRefs()
+  bicycle.refreshEdgeRefs()
+  signalPriority.refreshEdgeRefs()
+  console.info(
+    `[オフラインWorker] 道路網をCSRへ詰め替え: エッジ${stats.edges}本・折れ線${stats.points}点・CSR約${Math.round(stats.csrBytes / 1048576)}MB`,
+  )
+}
+
+function tickSim(): void {
+  if (!sim || !ground || !bicycle || !net) return
+  sim.step(0.1)
+  if (signalPriority) sendSignals(signalPriority.tick(ground.time))
+  ground.step(0.1)
+  bicycle.step(0.1)
+  // 渋滞情報は2秒ごとに集計して送る（サーバーと同じ）
+  tick++
+  if (congestion && tick % 20 === 0) {
+    congestion.sample([sim, ground], 2)
+    const cbuf = congestion.encode()
+    ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
+  }
+  // MOB スナップショットはサーバーと同じく 5Hz（クライアントが補間する）
+  if (tick % 2 === 0) {
+    // 全エッジ（80万本）の可視判定を作らず、車ごとに距離で判定する（結果は同じ）
+    const buf = encodeSimsNear(net, [sim, ground, bicycle], px, pz, 1500)
+    ;(self as unknown as Worker).postMessage(buf, [buf])
+  }
+}
+
 self.onmessage = async (ev: MessageEvent<InMsg>) => {
   const msg = ev.data
   if (msg.type === 'init') {
-    const binRes = await fetch(`${msg.networkUrl}.bin`)
-    const data = binRes.ok
-      ? decodeNetwork(await binRes.arrayBuffer())
-      : ((await (await fetch(`${msg.networkUrl}.json`)).json()) as NetworkData)
-    net = new RoadNetwork(data)
-    const count = sanitizeMobCount(msg.count, OFFLINE_TRAFFIC_MAX) ?? 0
-    sim = new TrafficSim(net, { count })
-    ground = new TrafficSim(net, { count: Math.round(count * 0.8), mode: 'ground', idBase: 1_000_000 })
-    bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
-    signalPriority = new SignalPriority(net)
-    // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る（サーバーと同じ）
-    signalPriority.demandProvider = () => ground!.signalQueueDemand()
-    ground.signalControl = signalPriority.control
-    bicycle.signalControl = signalPriority.control
-    congestion = new CongestionTracker(net)
-    setInterval(() => {
-      if (!sim || !ground || !bicycle || !net) return
-      sim.step(0.1)
-      if (signalPriority) sendSignals(signalPriority.tick(ground.time))
-      ground.step(0.1)
-      bicycle.step(0.1)
-      // 渋滞情報は2秒ごとに集計して送る（サーバーと同じ）
-      tick++
-      if (congestion && tick % 20 === 0) {
-        congestion.sample([sim, ground], 2)
-        const cbuf = congestion.encode()
-        ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
-      }
-      // MOB スナップショットはサーバーと同じく 5Hz（クライアントが補間する）
-      if (tick % 2 === 0) {
-        // 全エッジ（80万本）の可視判定を作らず、車ごとに距離で判定する（結果は同じ）
-        const buf = encodeSimsNear(net, [sim, ground, bicycle], px, pz, 1500)
-        ;(self as unknown as Worker).postMessage(buf, [buf])
-      }
-    }, 100)
+    await initSim(msg.networkUrl, msg.count)
+    setInterval(tickSim, 100)
   } else if (msg.type === 'player') {
     px = msg.x
     pz = msg.z

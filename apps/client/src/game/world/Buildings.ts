@@ -115,7 +115,13 @@ export class Buildings {
     }
   }
 
-  /** 低画質の軽量シェーダーに切り替える（インテリア等の計算を外し、屋上設備も描かない） */
+  /**
+   * 低画質の軽量シェーダーに切り替える（インテリア等の計算を外し、屋上設備も描かない）。
+   * 屋上設備は低画質では生成自体をしない（onBuilt）。既に生成済みの分も
+   * ここで破棄してメモリを空ける。そのため途中で低→中以上に戻しても、
+   * 読み込み済みタイルの屋上設備はタイルが読み直されるまで戻らない
+   * （テクスチャ解像度と同じく、画質変更の完全反映は走り直し前提）。
+   */
   setLite(on: boolean): void {
     if (this.lite === on) return
     this.lite = on
@@ -125,8 +131,13 @@ export class Buildings {
     this.material.side = on ? THREE.FrontSide : THREE.DoubleSide
     this.material.needsUpdate = true
     for (const tile of this.loaded.values()) {
-      if (on) for (const prop of tile.props) prop.visible = false
-      else this.applyRooftopVisibility(tile)
+      if (on) {
+        for (const prop of tile.props) {
+          this.root.remove(prop)
+          prop.dispose()
+        }
+        tile.props = []
+      } else this.applyRooftopVisibility(tile)
     }
   }
 
@@ -320,7 +331,8 @@ export class Buildings {
       beacons.computeBoundingSphere()
       this.root.add(beacons)
     }
-    const props = this.buildRooftopProps(r.rooftops)
+    // 低画質では屋上設備を生成しない（見えない物の行列・色バッファを持たない）
+    const props = this.lite ? [] : this.buildRooftopProps(r.rooftops)
     for (const prop of props) this.root.add(prop)
     const [tx, tz] = r.key.replace(/(_h|@2)$/, '').split('_').map(Number)
     const tile: LoadedTile = {

@@ -16,6 +16,9 @@
  * 看板帯そのものは種類ごとの共有テクスチャのままにし、名前プレートだけ
  * タイル（400m）ごとのアトラスで近くの分だけ作って遠ざかったら捨てる
  * （BuildingSigns と同じ方式。名前が読める距離までしか作らない）。
+ * 看板・日よけの絵の層もタイル単位で借りて返し（施設看板と同方式）、
+ * 遭遇した全チェーン分を保持しない。低画質では層・アトラスとも半解像度で、
+ * チャンクは16層級、保持マージンも短くする（textureMemory.ts。OOM 対策）。
  * 名前がない店と、業種名そのもの（「ラーメン」等）の店はプレートを出さず、
  * 業種名・一般名の看板だけになる。長い名前は文字を小さくし、それでも
  * 収まらなければ「…」で省略する。
@@ -37,6 +40,7 @@
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import { TextureLayers, type LayerRef } from './textureLayers.ts'
+import { atlasLayout, layerSpec, retainedMargin } from './textureMemory.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
   awningTexture,
@@ -535,9 +539,10 @@ type Front = [number, number, number, number, number]
 const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, step: 220 }
 
 /**
- * 実店舗名プレートのアトラス（1コマ320×40を6列×24行＝144枚で1枚）。
+ * 実店舗名プレートのアトラス（1コマ320×40を6列、最大24行＝144枚で1枚）。
  * 名前が読める距離（450m）までしか作らず、遠ざかったら捨てるので、
  * 名前ごとにテクスチャが増えてメモリを圧迫することはない。
+ * 行数は実件数から決め（数件でも1920×960を確保しない）、低画質は半解像度。
  */
 const NAME_VIEW_DIST = 450
 const NAME_CELL_W = 320
@@ -598,6 +603,9 @@ interface ShopTile {
   /** 描画シーンにつないでいるか（遠いタイルは外して、毎フレームの行列更新・走査から外す） */
   attached: boolean
   chunks: NameChunk[]
+  /** このタイルが借りている看板・日よけの層のキー（捨てるときに返す） */
+  signKeys: string[]
+  awningKeys: string[]
   /** 種類ごとのインスタンス群（看板・袖看板・ガラスの aLit と店ごとの営業時間） */
   litGroups: { attrs: THREE.InstancedBufferAttribute[]; schedules: OpeningSchedule[] }[]
   litBucket: number
@@ -622,20 +630,29 @@ export class Shops {
    * 更新・走査してそれだけで数十msかかっていた。メッシュは近づいたタイルだけ作り（1回の更新で
    * BUILD_BUDGET タイルまで）、遠ざかったら捨てる。表示しないタイルはシーンから外す
    */
-  /** 看板（袖看板も同じ絵）の絵をまとめたテクスチャ配列。1つに64種類まで */
-  private signLayers = new TextureLayers(1024, 192, 64, {
-    params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.35, side: THREE.DoubleSide },
-    emissiveFromMap: true,
-    lit: true,
-    key: 'shop-sign',
-  })
-  /** 日よけの絵のテクスチャ配列 */
-  private awningLayers = new TextureLayers(128, 128, 256, {
-    params: { roughness: 0.85 },
-    emissiveFromMap: false,
-    lit: false,
-    key: 'shop-awning',
-  })
+  /**
+   * 看板（袖看板も同じ絵）の絵をまとめたテクスチャ配列。1つに64種類まで
+   * （低画質は512×96・16種類まで。layerSpec）。層はタイル単位で借りて返す
+   */
+  private signLayers = (() => {
+    const spec = layerSpec(1024, 192, 64)
+    return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
+      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.35, side: THREE.DoubleSide },
+      emissiveFromMap: true,
+      lit: true,
+      key: 'shop-sign',
+    })
+  })()
+  /** 日よけの絵のテクスチャ配列（低画質は64×64・64種類まで。層が小さいので16までは絞らない） */
+  private awningLayers = (() => {
+    const spec = layerSpec(128, 128, 256, undefined, 64)
+    return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
+      params: { roughness: 0.85 },
+      emissiveFromMap: false,
+      lit: false,
+      key: 'shop-awning',
+    })
+  })()
   private signGeo = new THREE.PlaneGeometry(1, 1)
   private awningGeo = new THREE.BoxGeometry(1, 0.12, 1)
   private glassGeo = new THREE.PlaneGeometry(1, 1)
@@ -701,7 +718,7 @@ export class Shops {
         buildBudget--
       } else if (inRange && !t.built) {
         this.pendingWorkCount++
-      } else if (!inRange && t.built && d > radius + TILE * 0.71 + DISPOSE_MARGIN) {
+      } else if (!inRange && t.built && d > radius + TILE * 0.71 + retainedMargin(DISPOSE_MARGIN)) {
         // 十分遠ざかったら捨てる（行き来で作り直さないよう余裕を持たせる）
         this.disposeTile(t)
       }
@@ -738,7 +755,7 @@ export class Shops {
           }
         }
       }
-      if (near > nameView + 300) {
+      if (near > nameView + retainedMargin(300)) {
         for (const chunk of t.chunks) this.disposeNameChunk(t, chunk)
       }
     }
@@ -746,10 +763,13 @@ export class Shops {
 
   /** 実店舗名プレートのアトラス1枚と、その板をまとめた形状を作る */
   private buildNameChunk(tile: ShopTile, chunk: NameChunk): void {
+    const layout = atlasLayout(chunk.places.length, NAME_COLS, NAME_ROWS, NAME_CELL_W, NAME_CELL_H)
     const canvas = document.createElement('canvas')
-    canvas.width = NAME_CELL_W * NAME_COLS
-    canvas.height = NAME_CELL_H * NAME_ROWS
+    canvas.width = layout.width
+    canvas.height = layout.height
     const ctx = canvas.getContext('2d')!
+    // 描画は従来のコマ寸法の座標系のまま、低画質だけ半分に縮小して描く
+    ctx.scale(layout.factor, layout.factor)
     chunk.places.forEach((p, i) => {
       const cx = (i % NAME_COLS) * NAME_CELL_W
       const cy = Math.floor(i / NAME_COLS) * NAME_CELL_H
@@ -798,8 +818,8 @@ export class Shops {
       const row = Math.floor(i / NAME_COLS)
       const u0 = col / NAME_COLS
       const u1 = (col + 1) / NAME_COLS
-      const v1 = 1 - row / NAME_ROWS
-      const v0 = 1 - (row + 1) / NAME_ROWS
+      const v1 = 1 - row / layout.rows
+      const v0 = 1 - (row + 1) / layout.rows
       const uvs: [number, number][] = [
         [u0, v0],
         [u1, v0],
@@ -1061,7 +1081,7 @@ export class Shops {
       if (!tile) {
         const group = new THREE.Group()
         group.matrixAutoUpdate = false
-        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, kinds: [], built: false, attached: false, chunks: [], litGroups: [], litBucket: -1 }
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, kinds: [], built: false, attached: false, chunks: [], signKeys: [], awningKeys: [], litGroups: [], litBucket: -1 }
         tileRecs.set(tileKey, tile)
         this.tiles.push(tile)
       }
@@ -1096,8 +1116,11 @@ export class Shops {
     const items: Item[] = []
     for (const { k, chain, list } of tile.kinds) {
       const key = chain ?? String(k)
-      const sign = this.signLayers.get(key, () => (chain ? chainSignTexture(chain) : shopSignTexture(k, '')))
-      const awn = this.awningLayers.get(key, () => (chain ? chainAwningTexture(chain) : awningTexture(k)))
+      // 層はタイル単位で借りて、タイルを捨てるときに返す（近傍の種類だけ保持する）
+      const sign = this.signLayers.acquire(key, () => (chain ? chainSignTexture(chain) : shopSignTexture(k, '')))
+      const awn = this.awningLayers.acquire(key, () => (chain ? chainAwningTexture(chain) : awningTexture(k)))
+      tile.signKeys.push(key)
+      tile.awningKeys.push(key)
       for (const s of list) items.push({ s, sign, awn })
     }
     const byChunk = <T,>(key: (it: Item) => number): Map<number, Item[]> => {
@@ -1218,6 +1241,11 @@ export class Shops {
       mesh.dispose()
     }
     tile.litGroups.length = 0
+    // 借りていた層を返す（全層が空いたチャンクは TextureLayers が解放する）
+    for (const key of tile.signKeys) this.signLayers.release(key)
+    for (const key of tile.awningKeys) this.awningLayers.release(key)
+    tile.signKeys.length = 0
+    tile.awningKeys.length = 0
     tile.built = false
   }
 

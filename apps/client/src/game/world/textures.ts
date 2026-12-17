@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { LANE_WIDTH, sidewalkWidth, type Edge } from '@shutoko/shared'
 import { cachedPbrSet } from '../assets/loader.ts'
+import { currentTextureScale, setTextureScaleValue } from './textureMemory.ts'
 
 /** テクスチャ1枚が道路の何m分か（長さ方向） */
 export const ROAD_TEX_LENGTH = 20
@@ -14,11 +15,10 @@ export const ROAD_TEX_LENGTH = 20
  * 既に作ったテクスチャは差し替わらないので、画質変更時は次回起動から効く想定。
  * 親（Game.ts）が起動時に setTextureScale(quality.textureScale) を呼ぶ。
  */
-let texScale = 1
 export function setTextureScale(scale: number): void {
-  texScale = Math.min(2, Math.max(0.5, scale || 1))
+  setTextureScaleValue(scale)
 }
-const TS = () => texScale
+const TS = () => currentTextureScale()
 
 function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas')
@@ -975,11 +975,13 @@ export function sidewalkTexture(): THREE.Texture {
   return sidewalk
 }
 
-const awningCache = new Map<number, THREE.CanvasTexture>()
-/** 店の日よけ（カテゴリごとの縞模様） */
+/**
+ * 店の日よけ（カテゴリごとの縞模様）。
+ * 元絵はテクスチャ配列の層へ写した直後に破棄される（textureLayers.ts）ため
+ * キャッシュしない（2026-12-17 OOM 対策。以前は元絵 Canvas が CPU 側に残り続けた）。
+ * 呼び出し側は戻り値を保持・再利用しないこと。
+ */
 export function awningTexture(k: number): THREE.CanvasTexture {
-  let t = awningCache.get(k)
-  if (t) return t
   const [c, ctx] = canvas(128, 128)
   const cols: [string, string][] = [
     ['#1a7a4a', '#e8f2ec'],
@@ -999,9 +1001,7 @@ export function awningTexture(k: number): THREE.CanvasTexture {
     ctx.fillStyle = `rgba(60,56,48,${0.05 + rnd() * 0.1})`
     ctx.fillRect(rnd() * 128, rnd() * 128, 1 + rnd() * 3, 1 + rnd() * 3)
   }
-  t = finish(c)
-  awningCache.set(k, t)
-  return t
+  return finish(c)
 }
 
 let ground: THREE.CanvasTexture | null = null
@@ -1294,12 +1294,8 @@ export function drawSignNamePlate(
 }
 
 /** 店の看板テクスチャ（カテゴリごと。店名を入れる） */
-const shopSignCache = new Map<string, THREE.CanvasTexture>()
 export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
-  const key = `${k}_${name}`
-  let t = shopSignCache.get(key)
-  if (t) return t
-  if (shopSignCache.size > 400) shopSignCache.clear()
+  // 元絵キャッシュなし（awningTexture と同じ理由。層へ写したら破棄される）
   const [c, ctx] = canvas(512, 128)
   const styles: [string, string, string][] = [
     ['#ffffff', '#1a7a4a', '#e86a10'], // コンビニ: 白地に緑と橙の帯
@@ -1333,9 +1329,7 @@ export function shopSignTexture(k: number, name: string): THREE.CanvasTexture {
   ctx.fillText(label.slice(0, 1), 52, 54)
   ctx.fillStyle = fg
   ctx.fillText(fitSignText(ctx, label, 400, 54, 28), 292, 54)
-  t = finish(c, false)
-  shopSignCache.set(key, t)
-  return t
+  return finish(c, false)
 }
 
 /** チェーン別外観（実写を貼らず、帯と文字で手続き生成する。トップ60チェーン＋秋葉原の6チェーン） */
@@ -1799,16 +1793,13 @@ for (const [id, [bg, fg, label, accent, mark]] of Object.entries(EXTRA_CHAIN_DES
   }
 }
 
-const chainSignCache = new Map<ShopChain, THREE.CanvasTexture>()
-const chainAwningCache = new Map<ShopChain, THREE.CanvasTexture>()
-
+// チェーン看板・日よけの元絵もキャッシュしない（層へ写した直後に破棄される。
+// 以前は約130チェーン分で CPU 側に約98MiB の Canvas が残り続けていた）
 /**
  * チェーンの看板帯。店先の幅は店ごとに違う（中央値5.5m・高さ1.15m）ので、
  * ロゴは中央（セブンは左寄り）に置き、左右は帯を伸ばして幅の違いを吸収する。
  */
 export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
-  let t = chainSignCache.get(chain)
-  if (t) return t
   const W = 1024
   const H = 192
   const [c, ctx] = canvas(W, H)
@@ -1869,9 +1860,7 @@ export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
       ctx.font = `bold ${size}px sans-serif`
       ctx.fillText(text, x, y)
     }
-    t = finish(c, false)
-    chainSignCache.set(chain, t)
-    return t
+    return finish(c, false)
   }
   if (chain === 'family') {
     // 白地、上に緑の太帯＋細線、下に青い細線、中央に青い文字
@@ -1962,15 +1951,11 @@ export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
     ctx.font = 'bold 72px sans-serif'
     ctx.fillText('MINI STOP', W / 2, 122)
   }
-  t = finish(c, false)
-  chainSignCache.set(chain, t)
-  return t
+  return finish(c, false)
 }
 
 /** チェーンの日よけ色（まいばすけっとは緑のオーニングが特徴） */
 export function chainAwningTexture(chain: ShopChain): THREE.CanvasTexture {
-  let t = chainAwningCache.get(chain)
-  if (t) return t
   const cols: Partial<Record<ShopChain, [string, string]>> = {
     seven: ['#e8e8e4', '#d8d8d2'],
     family: ['#009944', '#e8f2ec'],
@@ -1991,9 +1976,7 @@ export function chainAwningTexture(chain: ShopChain): THREE.CanvasTexture {
     ctx.fillStyle = `rgba(60,56,48,${0.05 + rnd() * 0.1})`
     ctx.fillRect(rnd() * 128, rnd() * 128, 1 + rnd() * 3, 1 + rnd() * 3)
   }
-  t = finish(c)
-  chainAwningCache.set(chain, t)
-  return t
+  return finish(c)
 }
 
 /**
@@ -2201,15 +2184,12 @@ export function parkingSignTexture(company: ParkingCompany): THREE.CanvasTexture
  * 施設（学校・大学・幼稚園・図書館・郵便局・警察・役所・消防・病院・銭湯・
  * 映画館・公園・神社仏閣など）の校名・施設名看板。k は extract_facilities.py
  * のカテゴリ。512×128 で描く（1024×256 の頃よりメモリ1/4。看板は3.6m幅で
- * 読める距離が限られるため）。無名施設（公衆トイレ等）は同じ絵を大量に
- * 使うので、k＋名前でキャッシュして共有する（呼び出し側は dispose しない）。
+ * 読める距離が限られるため）。元絵はテクスチャ配列の層へ写した直後に
+ * 破棄されるためキャッシュしない（2026-12-17 OOM 対策。以前は最大約150MiB の
+ * Canvas が CPU 側に残り、600件を超えた clear() でも解放されなかった）。
+ * 同名施設の共有は層の借用（TextureLayers.acquire）が担う。
  */
-const facilitySignCache = new Map<string, THREE.CanvasTexture>()
 export function facilitySignTexture(k: number, name: string): THREE.CanvasTexture {
-  const cacheKey = `${k}_${name}`
-  const hit = facilitySignCache.get(cacheKey)
-  if (hit) return hit
-  if (facilitySignCache.size > 600) facilitySignCache.clear()
   const [c, ctx] = canvas(512, 128)
   ctx.scale(0.5, 0.5)
   ctx.textAlign = 'center'
@@ -2447,9 +2427,7 @@ export function facilitySignTexture(k: number, name: string): THREE.CanvasTextur
   // 実施設名を出す。長い名前は文字を小さくし、それでも収まらなければ「…」で省略する
   const size = label.length <= 8 ? 104 : label.length <= 12 ? 84 : label.length <= 16 ? 68 : 56
   ctx.fillText(fitSignText(ctx, label, maxW, size, 40), tx, k === 2 ? 140 : 116)
-  const tex = finish(c, false)
-  facilitySignCache.set(cacheKey, tex)
-  return tex
+  return finish(c, false)
 }
 
 /**

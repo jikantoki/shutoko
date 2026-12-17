@@ -67,6 +67,23 @@ import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, reco
 import { WrongWayTracker, wrongWaySpeedMps } from './wrongWay.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
+import {
+  PLAY_SESSION_HEARTBEAT_MS,
+  PLAY_SESSION_KEY,
+  budgetLevelFor,
+  deviceMemoryGb,
+  isAbnormalPlaySession,
+  memoryBudgetFor,
+  memoryPressure,
+  memoryRadiusScale,
+  memoryResolutionScale,
+  memoryStageFor,
+  memoryStageLabel,
+  parsePlaySession,
+  type MemorySample,
+  type MemoryStage,
+  type PlaySession,
+} from './memoryGuard.ts'
 import { GpuTimer } from './gpuTimer.ts'
 import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
@@ -542,8 +559,19 @@ export class Game {
   /** プレイヤー名の変更をゲームサーバーへ送り直す監視（ダイアログを「反映する」以外で閉じた場合や、アカウント同期で名前が替わった場合も追随する） */
   private stopNameWatch: (() => void) | null = null
   private nameSendTimer: ReturnType<typeof setTimeout> | null = null
-  /** 省メモリ起動（iPhone、または前回読み込みが途中で落ちた場合）。画質を「低」に固定して始める */
+  /** 省メモリ起動（iPhone、または前回読み込み・プレイ中に落ちた場合）。画質を「低」に固定して始める */
   private memorySaver = false
+  /** メモリ予算制の現在の劣化段階（セッション中は戻さない。memoryGuard.ts） */
+  private memoryStage: MemoryStage = 0
+  /** 次のメモリ予算チェックまでの残り（秒） */
+  private memoryCheckIn = 5
+  /** プレイ中セッションフラグ（異常終了検出。memoryGuard.ts） */
+  private playSession: PlaySession | null = null
+  private playSessionTimer: ReturnType<typeof setInterval> | null = null
+  /** セッションフラグの所有権を示す Web Lock の解放関数（別タブ判定用） */
+  private playLockRelease: (() => void) | null = null
+  /** 別タブがプレイ中だった（セッションフラグはそのタブのもの） */
+  private playSessionOtherTab = false
   /** 読み込み段階の所要時間計測（真っ黒・固まりの切り分け用にコンソールへ出す） */
   private loadingStage: LoadingStage | null = null
   private loadingStageAt = 0
@@ -647,7 +675,10 @@ export class Game {
     // 前回の読み込みが途中で終わっていたら（メモリ不足でタブが落ちた等）、
     // 今回は省メモリで起動する。iPhone はタブのメモリ上限が厳しいため
     // 最初から省メモリにする（97%「仕上げ中」で落ちる報告への対策。
-    // 設定の画質自体は変えず、プレイ中の設定変更では上げられる）
+    // 設定の画質自体は変えず、プレイ中の設定変更では上げられる）。
+    // プレイ中セッションフラグが残っている場合も同じく省メモリにする
+    // （走行中OOMは読み込みチェックポイントが消えた後に起きるため、
+    // プレイ中全体を覆うフラグで拾う。Android も対象。memoryGuard.ts）
     let prevCheckpoint = ''
     try {
       const raw = localStorage.getItem('shutoko.loadingCheckpoint')
@@ -658,13 +689,27 @@ export class Game {
     } catch {
       // 読めなければ通常起動
     }
-    this.memorySaver = isIPhone() || prevCheckpoint !== ''
+    // 別タブがプレイ中なら、そのタブのセッションフラグを異常終了と
+    // みなさない（Web Lock が取れなければ別タブが生きている）
+    this.playSessionOtherTab = !(await this.acquirePlayLock())
+    let prevSession: PlaySession | null = null
+    if (!this.playSessionOtherTab) {
+      try {
+        prevSession = parsePlaySession(localStorage.getItem(PLAY_SESSION_KEY))
+      } catch {
+        // 読めなければ通常起動
+      }
+      if (!isAbnormalPlaySession(prevSession, Date.now())) prevSession = null
+    }
+    this.memorySaver = isIPhone() || prevCheckpoint !== '' || prevSession !== null
     this.setLoading('prepare', 0, '準備中…')
     this.quality = this.memorySaver ? { ...QUALITY.low } : resolveQuality(settings.quality, settings.customQuality)
     if (this.memorySaver) {
       hud.loadingDetail = prevCheckpoint
         ? `前回は読み込み${prevCheckpoint}で終了したため、省メモリ（低画質）で起動しています`
-        : 'iPhone 向けに省メモリ（低画質）で起動しています。画質は設定で上げられます'
+        : prevSession
+          ? `前回はプレイ中に終了したため、省メモリ（低画質）で起動しています（前回画質: ${prevSession.quality || '不明'}${prevSession.heapMb >= 0 ? `、JSヒープ約${Math.round(prevSession.heapMb)}MB` : ''}）。画質は設定で上げられます`
+          : 'iPhone 向けに省メモリ（低画質）で起動しています。画質は設定で上げられます'
     }
     this.renderer = new THREE.WebGLRenderer({
       // 最終出力はポストプロセス最後のフルスクリーンクアッド1枚なので、
@@ -1100,16 +1145,218 @@ export class Game {
       console.info(`[読み込み] ${this.loadingStage}: ${Math.round(performance.now() - this.loadingStageAt)}ms`)
       this.loadingStage = null
     }
-    // 初回描画が落ち着いてから、必須でない読み込みを1つずつ進める。
-    // 数秒走れたら読み込み完了としてチェックポイントを消す
-    setTimeout(() => {
+    // 初回描画が始まったら読み込みチェックポイントは消し、代わりに
+    // プレイ中セッションフラグを書く。遅延読み込み・走行中に落ちても
+    // フラグが残り、次回は省メモリで起動する（正常終了で消える）
+    try {
+      localStorage.removeItem('shutoko.loadingCheckpoint')
+    } catch {
+      // 消せなくても次回省メモリになるだけ
+    }
+    this.beginPlaySession()
+    void this.runDeferredTasks()
+  }
+
+  /**
+   * プレイ中セッションの所有権（Web Lock）を取る。取れれば true、
+   * 別タブが保持していれば false。Web Locks が無い環境では true
+   * （フラグの鮮度判定だけで切り分ける）。
+   * ロックは dispose・ページ離脱まで保持し続ける。
+   */
+  private async acquirePlayLock(): Promise<boolean> {
+    const locks = (navigator as { locks?: LockManager }).locks
+    if (!locks) return true
+    let acquired: (ok: boolean) => void = () => {}
+    const acquiredPromise = new Promise<boolean>((resolve) => (acquired = resolve))
+    const held = new Promise<void>((resolve) => (this.playLockRelease = resolve))
+    void locks
+      .request('shutoko.playSession', { ifAvailable: true }, async (lock) => {
+        acquired(lock !== null)
+        if (lock) await held
+      })
+      .catch(() => acquired(true))
+    // ロック取得の応答が来ない環境で読み込みを止めない
+    return Promise.race([
+      acquiredPromise,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+    ])
+  }
+
+  /** プレイ中セッションフラグを書き始め、定期更新する（別タブ保持中は書かない） */
+  private beginPlaySession(): void {
+    if (this.playSessionOtherTab || this.playSession) return
+    const now = Date.now()
+    this.playSession = {
+      id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      startedAt: now,
+      updatedAt: now,
+      quality: this.memorySaver ? '低（省メモリ）' : this.quality.label,
+      heapMb: -1,
+      stage: 0,
+    }
+    this.writePlaySession()
+    this.playSessionTimer = setInterval(() => this.writePlaySession(), PLAY_SESSION_HEARTBEAT_MS)
+    window.addEventListener('pagehide', this.onPageHidePlaySession)
+    // pageshow は bfcache 復帰で書き直すため dispose まで外さない
+    window.addEventListener('pageshow', this.onPageShowPlaySession)
+  }
+
+  /** セッションフラグを更新する（鮮度と、落ちたときの切り分け情報） */
+  private writePlaySession(): void {
+    if (!this.playSession) return
+    this.playSession.updatedAt = Date.now()
+    const heap = this.memorySample().heapUsedBytes
+    this.playSession.heapMb = heap === null ? -1 : heap / (1024 * 1024)
+    this.playSession.stage = this.memoryStage
+    try {
+      localStorage.setItem(PLAY_SESSION_KEY, JSON.stringify(this.playSession))
+    } catch {
+      // 保存できなくてもプレイは続ける（次回が通常起動になるだけ）
+    }
+  }
+
+  /** 正常終了: セッションフラグを消す（自分のフラグのときだけ） */
+  private endPlaySession(): void {
+    if (this.playSessionTimer) clearInterval(this.playSessionTimer)
+    this.playSessionTimer = null
+    window.removeEventListener('pagehide', this.onPageHidePlaySession)
+    if (this.playSession) {
       try {
-        localStorage.removeItem('shutoko.loadingCheckpoint')
+        const current = parsePlaySession(localStorage.getItem(PLAY_SESSION_KEY))
+        if (current?.id === this.playSession.id) localStorage.removeItem(PLAY_SESSION_KEY)
       } catch {
         // 消せなくても次回省メモリになるだけ
       }
-    }, 5000)
-    void this.runDeferredTasks()
+      this.playSession = null
+    }
+    this.playLockRelease?.()
+    this.playLockRelease = null
+  }
+
+  private onPageHidePlaySession = (): void => {
+    // ページ離脱は正常終了としてフラグを消す。OOM・強制終了では
+    // pagehide が来ないためフラグが残り、次回省メモリになる
+    this.endPlaySession()
+  }
+
+  private onPageShowPlaySession = (e: PageTransitionEvent): void => {
+    // bfcache から復帰した場合は pagehide で消したフラグを書き直す
+    if (!e.persisted || this.disposed || this.playSession || !this.player) return
+    void this.acquirePlayLock().then((owned) => {
+      this.playSessionOtherTab = !owned
+      if (!this.disposed) this.beginPlaySession()
+    })
+  }
+
+  /** 現在のメモリ計測値（performance.memory が無い環境ではヒープは null） */
+  private memorySample(): MemorySample {
+    const mem = (
+      performance as {
+        memory?: { usedJSHeapSize?: number; jsHeapSizeLimit?: number }
+      }
+    ).memory
+    return {
+      heapUsedBytes: typeof mem?.usedJSHeapSize === 'number' ? mem.usedJSHeapSize : null,
+      heapLimitBytes: typeof mem?.jsHeapSizeLimit === 'number' ? mem.jsHeapSizeLimit : null,
+      geometries: this.renderer?.info.memory.geometries ?? 0,
+      textures: this.renderer?.info.memory.textures ?? 0,
+    }
+  }
+
+  /**
+   * テクスチャ配列（textureLayers.ts）のチャンク数を数える。
+   * チャンクごとのマテリアルは customProgramCacheKey が 'layers-' で
+   * 始まるため、シーン内のマテリアルから一意に数えられる。
+   * シーンから外れているタイル分は数に入らない（docs/graphics.md 参照）。
+   */
+  private countTextureArrayChunks(): number {
+    const seen = new Set<THREE.Material>()
+    let count = 0
+    this.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+      for (const m of mats) {
+        if (seen.has(m)) continue
+        seen.add(m)
+        if (m.customProgramCacheKey().startsWith('layers-')) count++
+      }
+    })
+    return count
+  }
+
+  /** 系統別の保持タイル数・名前アトラス枚数を性能表示へ写す */
+  private updateMemoryStats(sample: MemorySample): void {
+    hud.heapMb = sample.heapUsedBytes === null ? -1 : sample.heapUsedBytes / (1024 * 1024)
+    hud.heapLimitMb = sample.heapLimitBytes === null ? -1 : sample.heapLimitBytes / (1024 * 1024)
+    hud.deviceMemoryGb = deviceMemoryGb() ?? -1
+    hud.geometries = sample.geometries
+    hud.textures = sample.textures
+    // シーン走査と系統別集計は性能表示がONのときだけ（表示しないのに数えない）
+    if (!settings.showStats) return
+    hud.textureArrayChunks = this.countTextureArrayChunks()
+    hud.nameAtlases = (this.parking?.nameAtlasCount ?? 0) + (this.busStops?.nameAtlasCount ?? 0)
+    const parts: [string, number][] = [
+      ['建物', this.buildings?.loadedCount ?? 0],
+      ['小物', this.props?.retainedTileCount ?? 0],
+      ['地形', this.terrain?.retainedTileCount ?? 0],
+      ['鉄道', this.railway?.retainedTileCount ?? 0],
+      ['駐車場', this.parking?.retainedTileCount ?? 0],
+      ['POI', this.poiProps?.retainedTileCount ?? 0],
+      ['バス停', this.busStops?.retainedTileCount ?? 0],
+      ['屋上広告', this.rooftopBillboards?.retainedTileCount ?? 0],
+      ['案内標識', this.guideSigns?.retainedCount ?? 0],
+      ['規制標識', this.regSigns?.retainedTileCount ?? 0],
+      ['大型施設', this.largeFacilities?.retainedCount ?? 0],
+    ]
+    hud.retainedTiles = parts.map(([label, n]) => `${label}${n}`).join(' ')
+    hud.memoryStage = this.memoryStage
+  }
+
+  /**
+   * メモリ予算チェック（数秒ごと）。予算を超えたら段階的に劣化させる:
+   * 1 = 解像度低下、2 = 表示半径縮小、3 = キャッシュ解放＋さらに縮小、
+   * 4 = 省メモリ再読み込みの提案（ボタン表示）。
+   * 段階はセッション中は戻さない。ベンチマーク中は測る条件を変えない
+   * ため発動させない。
+   */
+  private checkMemoryBudget(): void {
+    const sample = this.memorySample()
+    this.updateMemoryStats(sample)
+    if (this.bench || !this.player) return
+    const level = budgetLevelFor(settings.quality, this.quality, this.memorySaver)
+    const budget = memoryBudgetFor(level, deviceMemoryGb())
+    const pressure = memoryPressure(sample, budget)
+    const stage = memoryStageFor(pressure)
+    if (stage <= this.memoryStage) return
+    this.memoryStage = stage
+    hud.memoryStage = stage
+    hud.memoryReloadSuggested = stage >= 4
+    console.warn(
+      `[メモリ] 予算超過のため劣化段階${stage}へ（逼迫度${pressure.toFixed(2)}、JSヒープ${sample.heapUsedBytes === null ? '不明' : `${Math.round(sample.heapUsedBytes / (1024 * 1024))}MB`}、ジオメトリ${sample.geometries}、テクスチャ${sample.textures}）`,
+    )
+    if (stage >= 3) {
+      // 解析済みJSONの共有キャッシュを解放する（必要になれば取得し直す）
+      releaseJsonCache()
+    }
+    if (stage >= 2) {
+      // 表示半径の縮小を次のストリーミングで反映し、MOB の配信半径も絞る
+      this.lastStream = -1
+      this.conn?.setMobRadius(this.quality.mobRadius * memoryRadiusScale(stage))
+    }
+    if (stage >= 1) this.resize()
+    this.showNotice(memoryStageLabel(stage))
+    this.writePlaySession()
+  }
+
+  /** 劣化段階を戻す（画質の手動変更・ベンチマーク開始/終了時） */
+  private resetMemoryStage(): void {
+    if (this.memoryStage === 0) return
+    this.memoryStage = 0
+    hud.memoryStage = 0
+    hud.memoryReloadSuggested = false
+    this.lastStream = -1
+    this.conn?.setMobRadius(this.quality.mobRadius)
+    this.resize()
   }
 
   /**
@@ -2759,7 +3006,13 @@ export class Game {
   private lastPosSave = 0
 
   private onVisibility = (): void => {
-    if (document.visibilityState === 'hidden') this.savePosition()
+    if (document.visibilityState === 'hidden') {
+      this.savePosition()
+      // バックグラウンドでは定期更新が止まるため、隠れる時点で
+      // セッションフラグの鮮度を更新しておく（フラグ自体は消さない。
+      // 隠れたままOSに落とされたら次回省メモリになる）
+      this.writePlaySession()
+    }
   }
 
   private savePosition = (): void => {
@@ -3148,7 +3401,11 @@ export class Game {
         this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
       }
     } else if (what === 'quality') {
+      // 手動で画質を変えたら省メモリ固定と劣化段階は解除し、新しい
+      // 画質の予算で測り直す（ユーザーの選択を優先する）
+      this.memorySaver = false
       this.quality = resolveQuality(settings.quality, settings.customQuality)
+      this.resetMemoryStage()
       this.applyQualityEffects()
       this.conn?.setMobRadius(this.quality.mobRadius)
     } else if (what === 'server') {
@@ -3221,6 +3478,8 @@ export class Game {
   private startBenchmark(): string | null {
     if (delivery.active) return '配達受注中はベンチマークを開始できません（配達をキャンセルしてください）'
     if (this.bench) return 'ベンチマーク実行中です'
+    // 劣化中だと計測条件が変わるため、段階を戻してから測る
+    this.resetMemoryStage()
     if (!this.player || !this.autopilot) return '準備ができていません'
     const route = pickBenchRoute(this.net.edges)
     if (!route) return 'ベンチマーク経路が見つかりませんでした'
@@ -3368,7 +3627,9 @@ export class Game {
     this.autoBrakeHold = false
     hud.camera = b.saved.camera
     // 画質は設定どおりに戻す（採用時は settings.quality が採用プリセットになっている）
+    this.memorySaver = false
     this.quality = resolveQuality(settings.quality, settings.customQuality)
+    this.resetMemoryStage()
     this.applyQualityEffects()
     // 車種・ナンバー等を設定どおりに戻す
     this.player.setModel(settings.carModel)
@@ -3456,7 +3717,8 @@ export class Game {
    * 150/200% はスーパーサンプリングで、最後のパスで表示解像度へ縮小する。
    */
   private effectivePixelRatio(): number {
-    return this.quality.pixelRatio * settings.renderScale * this.dynRes.scale
+    // メモリ予算制の劣化段階1以上では、動的解像度とは別にさらに下げる
+    return this.quality.pixelRatio * settings.renderScale * this.dynRes.scale * memoryResolutionScale(this.memoryStage)
   }
 
   /**
@@ -3562,18 +3824,21 @@ export class Game {
    */
   private enqueueStreamTasks(): void {
     const q = this.streamQueue
-    const detail = () => Math.min(this.quality.roadRadius, this.quality.detailRadius)
+    // メモリ予算制の劣化段階2以上では読み込み半径を縮める（保持タイルが
+    // 減り、遠ざかった分の破棄が進む）。段階は実行時に読む
+    const radiusScale = () => memoryRadiusScale(this.memoryStage)
+    const detail = () => Math.min(this.quality.roadRadius, this.quality.detailRadius) * radiusScale()
     q.push(
       () => {
-        this.roads.update(this.streamCx, this.streamCz, this.quality.roadRadius, this.streamFront)
+        this.roads.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale(), this.streamFront)
         this.collectRoadMaterials()
       },
-      () => this.buildings.update(this.streamCx, this.streamCz, this.quality.buildingRadius, this.quality.lod2Radius, this.streamFront),
+      () => this.buildings.update(this.streamCx, this.streamCz, this.quality.buildingRadius * radiusScale(), this.quality.lod2Radius * radiusScale(), this.streamFront),
       () => this.buildingCollider.update(this.streamCx, this.streamCz),
-      () => this.terrain?.update(this.streamCx, this.streamCz, this.quality.roadRadius),
-      () => this.railway.update(this.streamCx, this.streamCz, this.quality.roadRadius),
+      () => this.terrain?.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale()),
+      () => this.railway.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale()),
       () => this.landmarks?.update(this.streamCx, this.streamCz, this.quality.viewDistance, this.streamFront),
-      () => this.guideSigns.update(this.streamCx, this.streamCz, this.quality.detailRadius, this.streamFront),
+      () => this.guideSigns.update(this.streamCx, this.streamCz, this.quality.detailRadius * radiusScale(), this.streamFront),
       () => this.regSigns.update(this.streamCx, this.streamCz, Math.min(900, detail())),
       () => this.props.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
       // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
@@ -3618,6 +3883,12 @@ export class Game {
     // 動的解像度: 実フレーム時間と GPU 実時間で調整する（最高画質は余力を
     // スーパーサンプリングに回すため上限が1を超えることがある）
     if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null)) this.resize()
+    // メモリ予算チェック（7.5秒ごと。ヒープとジオメトリ／テクスチャ数を見る）
+    this.memoryCheckIn -= dt
+    if (this.memoryCheckIn <= 0) {
+      this.memoryCheckIn = 7.5
+      this.checkMemoryBudget()
+    }
     // 影マップは間隔を空けて更新する
     if (this.quality.shadows && this.frameNo % Math.max(1, this.quality.shadowUpdateInterval) === 0) {
       this.renderer.shadowMap.needsUpdate = true
@@ -3849,7 +4120,7 @@ export class Game {
     }
     this.frameParts.stream = this.runStreamTasks(this.frameBudget(5, 3, 1.5))
     const trafficStart = performance.now()
-    this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius), this.quality.frontOnly ? this.cameraForward() : null)
+    this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
     this.frameParts.traffic = performance.now() - trafficStart
     this.remotes.update(dt, this.time)
     // 料金所のETCバー開閉（自車・他プレイヤー・近くのMOBが近づくと開く。
@@ -4323,6 +4594,16 @@ export class Game {
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
     hud.lod2 = this.buildings.lod2Count
+    if (settings.showStats) {
+      // ヒープとGPU保持数は軽いので性能表示の更新（4回/秒）に合わせる。
+      // 系統別タイル数等の集計はメモリ予算チェック（7.5秒ごと）側
+      const sample = this.memorySample()
+      hud.heapMb = sample.heapUsedBytes === null ? -1 : sample.heapUsedBytes / (1024 * 1024)
+      hud.heapLimitMb = sample.heapLimitBytes === null ? -1 : sample.heapLimitBytes / (1024 * 1024)
+      hud.geometries = sample.geometries
+      hud.textures = sample.textures
+      hud.deviceMemoryGb = deviceMemoryGb() ?? -1
+    }
     hud.problem = this.buildings.problem
     hud.clock = this.clock.label
 
@@ -4365,6 +4646,11 @@ export class Game {
     this.windSound.stop()
     this.rainSound.stop()
     this.savePosition()
+    // プレイ終了は正常終了としてセッションフラグを消す
+    window.removeEventListener('pageshow', this.onPageShowPlaySession)
+    this.endPlaySession()
+    hud.memoryReloadSuggested = false
+    hud.memoryStage = 0
     setGaugeSaver(null)
     window.removeEventListener('pagehide', this.savePosition)
     document.removeEventListener('visibilitychange', this.onVisibility)

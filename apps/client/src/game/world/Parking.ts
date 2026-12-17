@@ -25,6 +25,7 @@ import {
   type ParkingCompany,
 } from './textures.ts'
 import type { Terrain } from './Terrain.ts'
+import { atlasLayout, retainedMargin } from './textureMemory.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 
 interface Lot {
@@ -38,7 +39,7 @@ interface Lot {
 const TILE = 400
 const VIEW_DIST = { ground: 700, sign: 900 }
 
-/** 実名プレートのアトラス（Shops と同じ1コマ320×40、6列×24行） */
+/** 実名プレートのアトラス（Shops と同じ1コマ320×40、6列・最大24行。行数は実件数、低画質は半解像度） */
 const NAME_VIEW_DIST = 600
 const NAME_CELL_W = 320
 const NAME_CELL_H = 40
@@ -80,6 +81,16 @@ export class Parking {
     return this.pendingWorkCount
   }
 
+  /** メモリ計測用: 形を作って保持しているタイル数 */
+  get retainedTileCount(): number {
+    return this.tiles.filter((t) => t.group.children.length > 0).length
+  }
+
+  /** メモリ計測用: 保持している実名プレートのアトラス枚数 */
+  get nameAtlasCount(): number {
+    return this.tiles.reduce((n, t) => n + t.chunks.filter((c) => c.texture !== null).length, 0)
+  }
+
   update(x: number, z: number, radius: number): void {
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
@@ -105,7 +116,7 @@ export class Parking {
           }
         }
       }
-      if (near > nameView + 300) {
+      if (near > nameView + retainedMargin(300)) {
         for (const chunk of t.chunks) this.disposeNameChunk(t, chunk)
       }
     }
@@ -113,10 +124,12 @@ export class Parking {
 
   /** 駐車場の実名プレートのアトラス1枚と、その板をまとめた形状を作る */
   private buildNameChunk(tile: ParkingTile, chunk: NameChunk): void {
+    const layout = atlasLayout(chunk.places.length, NAME_COLS, NAME_ROWS, NAME_CELL_W, NAME_CELL_H)
     const canvas = document.createElement('canvas')
-    canvas.width = NAME_CELL_W * NAME_COLS
-    canvas.height = NAME_CELL_H * NAME_ROWS
+    canvas.width = layout.width
+    canvas.height = layout.height
     const ctx = canvas.getContext('2d')!
+    ctx.scale(layout.factor, layout.factor)
     chunk.places.forEach((p, i) => {
       const cx = (i % NAME_COLS) * NAME_CELL_W
       const cy = Math.floor(i / NAME_COLS) * NAME_CELL_H
@@ -165,8 +178,8 @@ export class Parking {
       const row = Math.floor(i / NAME_COLS)
       const u0 = col / NAME_COLS
       const u1 = (col + 1) / NAME_COLS
-      const v1 = 1 - row / NAME_ROWS
-      const v0 = 1 - (row + 1) / NAME_ROWS
+      const v1 = 1 - row / layout.rows
+      const v0 = 1 - (row + 1) / layout.rows
       const uvs: [number, number][] = [
         [u0, v0],
         [u1, v0],

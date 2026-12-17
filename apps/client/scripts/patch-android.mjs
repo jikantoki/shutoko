@@ -29,6 +29,12 @@
  *     /.well-known/assetlinks.json を参照する。サイト側ファイルの正本は
  *     apps/client/public/.well-known/assetlinks.json で、署名証明書の
  *     SHA-256 フィンガープリントを入れてデプロイする必要がある）
+ * 7. MainActivity.java に、WebView レンダラ異常終了（onRenderProcessGone）と
+ *    メモリ逼迫（onTrimMemory）からの省メモリ復帰
+ *    （フラグを SharedPreferences に記録して Activity を再生成し、Web 側
+ *     androidRecovery.ts が既存の省メモリ起動チェックポイントへ書き換えて
+ *     次回プレイを低画質固定にする。android:largeHeap は WebView の
+ *     レンダラプロセスには効かないため入れない）
  *
  * MainActivity.java が生成直後の形（空のクラス、または Capacitor 9 のテンプレートの
  * EdgeToEdge.enable(this) だけの onCreate）でない（手で書き換えている）場合は上書きせず、
@@ -227,6 +233,120 @@ function findMainActivity(dir) {
   return null
 }
 
+// ---- 7. MainActivity.java: レンダラ異常終了・メモリ逼迫からの省メモリ復帰 ----
+// 生成直後テンプレートと旧パッチ適用済みの両方へ同じ内容を注入するため、
+// import 群とメソッド群をここに1つだけ持つ。Web 側の受け口は
+// apps/client/src/androidRecovery.ts（window.ShutokoNative.consumeRendererGoneFlag）
+const RECOVERY_IMPORTS = `import android.content.ComponentCallbacks2;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebView;
+import com.getcapacitor.WebViewListener;
+`
+
+const RECOVERY_METHODS = `
+    // ---- レンダラ異常終了・メモリ逼迫からの省メモリ復帰 ----
+    // WebView のレンダラプロセスが OOM 等で死ぬと、未処理だとアプリ本体も
+    // 道連れで落ちる（onRenderProcessGone で true を返さない場合の既定動作）。
+    // ここでフラグを SharedPreferences に記録して Activity を再生成し、
+    // Web 側（androidRecovery.ts）がフラグを既存の省メモリ起動
+    // チェックポイント（shutoko.loadingCheckpoint）へ書き換えて、
+    // 次回プレイを設定の画質に関わらず低画質固定にする。
+    // レンダラが死んだ時点では localStorage へ書けないため、この二段構えにする
+    private static final String RECOVERY_PREFS = "shutoko_recovery";
+    private static final String KEY_RENDERER_GONE = "renderer_gone";
+    private static final String KEY_CRASH_COUNT = "crash_count";
+    private static final String KEY_LAST_CRASH_AT = "last_crash_at";
+    private boolean rendererGoneHandled = false;
+
+    // Web 側へフラグを渡す JavascriptInterface。返すのはフラグ文字列だけで、
+    // 取り出したら消す。読み込まれるのは同梱ページと自サイトのリンクだけ
+    public class RecoveryBridge {
+        @JavascriptInterface
+        public String consumeRendererGoneFlag() {
+            SharedPreferences prefs = getSharedPreferences(RECOVERY_PREFS, Context.MODE_PRIVATE);
+            String flag = prefs.getString(KEY_RENDERER_GONE, "");
+            if (flag != null && !flag.isEmpty()) {
+                prefs.edit().remove(KEY_RENDERER_GONE).apply();
+            }
+            return flag == null ? "" : flag;
+        }
+    }
+
+    private void installRendererRecovery() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().addJavascriptInterface(new RecoveryBridge(), "ShutokoNative");
+        getBridge().addWebViewListener(new WebViewListener() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                return handleRendererGone(view, detail != null && detail.didCrash());
+            }
+        });
+    }
+
+    private boolean handleRendererGone(WebView view, boolean didCrash) {
+        if (rendererGoneHandled) return true;
+        rendererGoneHandled = true;
+        long now = System.currentTimeMillis();
+        SharedPreferences prefs = getSharedPreferences(RECOVERY_PREFS, Context.MODE_PRIVATE);
+        long last = prefs.getLong(KEY_LAST_CRASH_AT, 0);
+        int count = (now - last < 5 * 60 * 1000L) ? prefs.getInt(KEY_CRASH_COUNT, 0) + 1 : 1;
+        String flag = "{\\"didCrash\\":" + didCrash + ",\\"at\\":" + now + ",\\"count\\":" + count
+                + ",\\"reason\\":\\"rendererGone\\"}";
+        // commit: プロセスごと死ぬ前に確実に残す（apply の非同期書き込みでは間に合わない）
+        prefs.edit().putString(KEY_RENDERER_GONE, flag)
+                .putInt(KEY_CRASH_COUNT, count).putLong(KEY_LAST_CRASH_AT, now).commit();
+        Log.w("Shutoko", "WebView renderer gone (didCrash=" + didCrash + ", count=" + count + ")");
+        // 死んだ WebView は破棄するのが onRenderProcessGone で true を返すときの約束
+        try {
+            if (view != null) {
+                ViewGroup parent = (ViewGroup) view.getParent();
+                if (parent != null) parent.removeView(view);
+                view.destroy();
+            }
+        } catch (Exception ignored) {
+        }
+        if (count >= 4) {
+            // 短時間に繰り返し落ちる場合は再生成ループを避けて終了する。
+            // フラグは残るので、次に手で起動したときは省メモリ（低画質）になる
+            finish();
+        } else {
+            recreate();
+        }
+        return true;
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            // バックグラウンドで殺されそうな状態。次回起動を省メモリにする
+            // （既にレンダラ異常終了のフラグが有ればそちらを優先して残す）
+            long now = System.currentTimeMillis();
+            SharedPreferences prefs = getSharedPreferences(RECOVERY_PREFS, Context.MODE_PRIVATE);
+            if (!prefs.contains(KEY_RENDERER_GONE)) {
+                prefs.edit().putString(KEY_RENDERER_GONE,
+                        "{\\"didCrash\\":false,\\"at\\":" + now + ",\\"count\\":1,\\"reason\\":\\"trimMemory\\"}").apply();
+            }
+        } else if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            // 前景でメモリ逼迫。レンダラが生きているうちにチェックポイントを残し、
+            // Web 側へも通知する（将来のキャッシュ解放用。現状ハンドラは無くてもよい）。
+            // UI_HIDDEN / BACKGROUND 等の通常のバックグラウンド遷移では書かない
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "try{localStorage.setItem('shutoko.loadingCheckpoint',"
+                        + "JSON.stringify({stage:'trimMemory',percent:100,label:'メモリ不足のため省メモリ再起動'}));"
+                        + "window.dispatchEvent(new CustomEvent('shutoko:trimMemory'));}catch(e){}",
+                        null);
+            }
+        }
+    }
+`
+
 const javaDir = join(mainDir, 'java')
 const mainActivityPath = existsSync(javaDir) ? findMainActivity(javaDir) : null
 if (!mainActivityPath) {
@@ -241,31 +361,57 @@ if (!mainActivityPath) {
     /^\s*package\s+[\w.]+;\s*(?:import\s+[\w.*]+;\s*)*public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*(?:@Override\s+(?:protected|public)\s+void\s+onCreate\s*\(\s*Bundle\s+(\w+)\s*\)\s*\{\s*super\.onCreate\(\1\);\s*(EdgeToEdge\.enable\(this\);)?\s*\}\s*)?\}\s*$/
   const generated = before.match(generatedRe)
   if (before.includes('hideSystemBars')) {
-    if (before.includes('enableAutofill')) {
-      console.log('[patch-android] MainActivity.java: すでにフルスクリーン＋オートフィル対応です')
+    const hasAutofill = before.includes('enableAutofill')
+    const hasRecovery = before.includes('installRendererRecovery')
+    if (hasAutofill && hasRecovery) {
+      console.log('[patch-android] MainActivity.java: すでにフルスクリーン＋オートフィル＋レンダラ復帰対応です')
     } else {
-      // 旧パッチ適用済みの形。onCreate の hideSystemBars(); の次に呼び出しを足し、
-      // hideSystemBars メソッドの前に enableAutofill メソッドを足す
-      const after = before
-        .replace(
-          /(\n(\s*)hideSystemBars\(\);)/,
-          `$1\n$2enableAutofill();`,
-        )
-        .replace(
-          /(\n\s*private void hideSystemBars\(\))/,
-          `\n    // ログイン画面で保存済みログイン情報（shutoko.enoki.xyz）の入力候補を出す
+      // 旧パッチ適用済みの形。足りない分だけを足す（オートフィル有効化と
+      // レンダラ異常終了・メモリ逼迫からの省メモリ復帰）
+      let after = before
+      const added = []
+      if (!hasAutofill) {
+        // onCreate の hideSystemBars(); の次に呼び出しを足し、
+        // hideSystemBars メソッドの前に enableAutofill メソッドを足す
+        after = after
+          .replace(
+            /(\n(\s*)hideSystemBars\(\);)/,
+            `$1\n$2enableAutofill();`,
+          )
+          .replace(
+            /(\n\s*private void hideSystemBars\(\))/,
+            `\n    // ログイン画面で保存済みログイン情報（shutoko.enoki.xyz）の入力候補を出す
     private void enableAutofill() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getBridge().getWebView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
         }
     }
 $1`,
-        )
-      if (after !== before && after.includes('enableAutofill();')) {
+          )
+        if (after.includes('enableAutofill();')) added.push('オートフィル有効化')
+      }
+      if (!hasRecovery) {
+        // import は BridgeActivity の import の前に、呼び出しは enableAutofill(); の
+        // 次（無ければ hideSystemBars(); の次）に、メソッド群はクラスの末尾に足す
+        after = after
+          .replace(
+            /(import com\.getcapacitor\.BridgeActivity;)/,
+            `${RECOVERY_IMPORTS}$1`,
+          )
+          .replace(
+            /(\n(\s*)(?:enableAutofill|hideSystemBars)\(\);)/,
+            `$1\n$2installRendererRecovery();`,
+          )
+          .replace(/\n\}\s*$/, `${RECOVERY_METHODS}}\n`)
+        if (after.includes('installRendererRecovery();') && after.includes('onRenderProcessGone')) {
+          added.push('レンダラ異常終了・メモリ逼迫からの省メモリ復帰')
+        }
+      }
+      if (after !== before && added.length) {
         writeFileSync(mainActivityPath, after)
-        console.log('[patch-android] MainActivity.java: オートフィル有効化を追加しました')
+        console.log(`[patch-android] MainActivity.java: ${added.join('と')}を追加しました`)
       } else {
-        console.warn('[patch-android] MainActivity.java へオートフィル有効化を足せませんでした。手作業で入れてください')
+        console.warn('[patch-android] MainActivity.java へ不足分を足せませんでした。手作業で入れてください')
       }
     }
   } else if (generated) {
@@ -279,8 +425,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-${edgeToEdge ? '\nimport androidx.activity.EdgeToEdge;\n' : ''}
-import com.getcapacitor.BridgeActivity;
+${edgeToEdge ? '\nimport androidx.activity.EdgeToEdge;\n' : ''}${RECOVERY_IMPORTS}import com.getcapacitor.BridgeActivity;
 
 // 画面向きは固定しない（プレイだけ横向きを促す）。ここではステータスバーと
 // ナビゲーションバーを隠してフルスクリーンにする（端からスワイプで一時表示）。
@@ -292,6 +437,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);${edgeToEdge ? '\n        EdgeToEdge.enable(this);' : ''}
         hideSystemBars();
         enableAutofill();
+        installRendererRecovery();
     }
 
     @Override
@@ -327,14 +473,14 @@ public class MainActivity extends BridgeActivity {
                             | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         }
     }
-}
+${RECOVERY_METHODS}}
 `
     writeFileSync(mainActivityPath, after)
-    console.log('[patch-android] MainActivity.java: フルスクリーン（没入モード）にしました')
+    console.log('[patch-android] MainActivity.java: フルスクリーン（没入モード）＋レンダラ復帰対応にしました')
   } else {
     console.warn(
       '[patch-android] MainActivity.java が手作業で書き換えられているため上書きしません。' +
-        'README の「Android 版」の手順でフルスクリーン化を入れてください',
+        'README の「Android 版」の手順でフルスクリーン化とレンダラ復帰対応を入れてください',
     )
   }
 }

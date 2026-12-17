@@ -37,6 +37,7 @@ import {
   type RenderScale,
 } from './quality.ts'
 import type { BenchResult } from './benchmark.ts'
+import { deviceMemoryGb, initialQualityFor } from './memoryGuard.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp, isSmartphone, isTouchDevice } from '../platform.ts'
 import {
@@ -136,6 +137,25 @@ export const hud = reactive({
   buildings: 0,
   /** そのうち LOD2 で表示している棟数 */
   lod2: 0,
+  /** JS ヒープ使用量（MB）。-1 = performance.memory が取れない環境 */
+  heapMb: -1,
+  /** JS ヒープ上限（MB）。-1 = 取れない環境 */
+  heapLimitMb: -1,
+  /** 端末メモリ（navigator.deviceMemory、GB）。-1 = 取れない環境 */
+  deviceMemoryGb: -1,
+  /** GPU 側に保持しているジオメトリ数・テクスチャ数（renderer.info.memory） */
+  geometries: 0,
+  textures: 0,
+  /** テクスチャ配列のチャンク数（シーン内にある分。memoryGuard.ts・docs/graphics.md 参照） */
+  textureArrayChunks: 0,
+  /** 名前アトラスの枚数（駐車場・バス停の分。店・建物名は担当外のため含まない） */
+  nameAtlases: 0,
+  /** 系統別の保持タイル数（性能表示用の文字列。空なら出さない） */
+  retainedTiles: '',
+  /** メモリ予算制の劣化段階（0 = 通常、1〜4 = 劣化中。memoryGuard.ts） */
+  memoryStage: 0,
+  /** メモリ逼迫で省メモリ再読み込みを提案中か（段階4。ボタン表示用） */
+  memoryReloadSuggested: false,
   mode: 'offline' as
     | 'online'
     | 'offline'
@@ -392,13 +412,20 @@ function sanitizeBenchmarkResult(v: unknown): Settings['benchmarkResult'] {
 function load(): Settings {
   const today = toDateString(new Date())
   const initialPlate = randomPlate()
+  // スマホは初期設定を自動で「低」にする（スマホアプリ版・スマホブラウザとも）。
+  // タブレット等のタッチ端末もメモリと描画負荷の都合で「低」から始める
+  // （iPhone 11 では「中」の読み込みピークでタブが落ちた。ベンチマークや手動で上げられる）。
+  // deviceMemory が2GB以下の端末も「低」から始める（常駐データが1GB級のため。
+  // memoryGuard.ts の initialQualityFor）。これは保存済み設定が無い初回だけの
+  // 既定で、保存済みの画質は下でそのまま使う
+  const initialQuality = initialQualityFor({
+    smartphone: isSmartphone(),
+    touch: isTouchDevice(),
+    deviceMemoryGb: deviceMemoryGb(),
+  })
   const base: Settings = {
-    // スマホは初期設定を自動で「低」にする（スマホアプリ版・スマホブラウザとも）。
-    // タブレット等のタッチ端末もメモリと描画負荷の都合で「低」から始める
-    // （iPhone 11 では「中」の読み込みピークでタブが落ちた。ベンチマークや手動で上げられる）。
-    // これは保存済み設定が無い初回だけの既定で、保存済みの画質は下でそのまま使う
-    quality: isSmartphone() || isTouchDevice() ? 'low' : 'mid',
-    customQuality: { ...(isSmartphone() || isTouchDevice() ? QUALITY.low : QUALITY.mid) },
+    quality: initialQuality,
+    customQuality: { ...QUALITY[initialQuality] },
     renderScale: 1,
     fullscreenOnPlay: true,
     serverUrl: defaultServerUrl(),

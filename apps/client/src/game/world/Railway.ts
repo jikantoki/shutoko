@@ -140,6 +140,11 @@ export class Railway {
     return this.loading ? 1 : 0
   }
 
+  /** メモリ計測用: 保持しているタイル数（全タイル分を最初に作る） */
+  get retainedTileCount(): number {
+    return this.tiles.length
+  }
+
   /** 近くのタイルだけ表示する */
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71

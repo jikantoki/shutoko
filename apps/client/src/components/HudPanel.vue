@@ -55,6 +55,25 @@ function submitChat(e: KeyboardEvent): void {
 const showViolations = ref(false)
 
 /**
+ * 省メモリ（低画質）で読み直す（メモリ予算制の段階4の提案ボタン）。
+ * チェックポイントを残すと次回起動が省メモリになる（PlayPage と同じ方式）
+ */
+function reloadLowQuality(): void {
+  try {
+    localStorage.setItem(
+      'shutoko.loadingCheckpoint',
+      JSON.stringify({ stage: 'manual', percent: 100, label: 'メモリ逼迫のため省メモリ再読み込み' }),
+    )
+  } catch {
+    // 保存できなくても再読み込みはする
+  }
+  location.reload()
+}
+function dismissMemoryReload(): void {
+  hud.memoryReloadSuggested = false
+}
+
+/**
  * メーターデザインの id → コンポーネント。
  * 新しいデザインを足すときは gaugeDesigns.ts の一覧とここに1件ずつ追加する。
  */
@@ -178,6 +197,14 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <span v-if="hud.navSub" class="nav-sub">{{ hud.navSub }}</span>
   </div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
+  <!-- メモリ予算制の段階4: 省メモリ再読み込みの提案（押すまで勝手には読み直さない） -->
+  <div v-if="hud.memoryReloadSuggested" class="memory-warning" role="alert">
+    <div>メモリ使用量が限界に近いため、省メモリ（低画質）での再読み込みをおすすめします</div>
+    <div class="memory-warning-actions">
+      <button type="button" @click="reloadLowQuality">省メモリで読み直す</button>
+      <button type="button" @click="dismissMemoryReload">このまま続ける</button>
+    </div>
+  </div>
   <!--
     自動運転の解除・終了の画面。自動運転中／ナビ案内（最上段）と
     お知らせ（その下）のさらに下に固定で出すので、どれとも重ならない。
@@ -275,6 +302,11 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <div>CPU {{ hud.cpuMs.toFixed(1) }}ms / 描画 {{ hud.renderMs.toFixed(1) }}ms<template v-if="hud.gpuMs > 0"> / GPU {{ hud.gpuMs.toFixed(1) }}ms</template> / 解像度 ×{{ hud.pixelRatio.toFixed(2) }}</div>
     <div>描画命令 {{ hud.drawCalls }} / 三角形 {{ (hud.triangles / 1000).toFixed(0) }}k</div>
     <div>MOB 表示 {{ hud.mobVisible }} 台 / 建物 {{ hud.buildings.toLocaleString() }} 棟（LOD2 {{ hud.lod2.toLocaleString() }}）</div>
+    <div>
+      メモリ JS {{ hud.heapMb >= 0 ? `${Math.round(hud.heapMb)}MB` : '不明' }}<template v-if="hud.heapLimitMb >= 0"> / 上限 {{ Math.round(hud.heapLimitMb) }}MB</template><template v-if="hud.deviceMemoryGb >= 0"> / 端末 {{ hud.deviceMemoryGb }}GB</template><template v-if="hud.memoryStage > 0"> / 劣化段階{{ hud.memoryStage }}</template>
+    </div>
+    <div>ジオメトリ {{ hud.geometries.toLocaleString() }} / テクスチャ {{ hud.textures.toLocaleString() }} / 配列チャンク {{ hud.textureArrayChunks }} / 名前アトラス {{ hud.nameAtlases }}</div>
+    <div v-if="hud.retainedTiles" class="retained">保持タイル {{ hud.retainedTiles }}</div>
     <div v-if="hud.problem" class="problem">⚠ {{ hud.problem }}</div>
     <div>{{ modeLabel[hud.mode] }}<template v-if="hud.mode === 'online'"> / {{ hud.players }} 人</template></div>
     <div>視点: {{ camLabel[hud.camera] }}（C で切替）</div>
@@ -854,6 +886,37 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     opacity: 0.35;
     cursor: default;
   }
+}
+.memory-warning {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  box-sizing: border-box;
+  background: rgba(40, 16, 8, 0.88);
+  border: 1px solid rgba(255, 160, 120, 0.65);
+  border-radius: 10px;
+  color: #ffe3d3;
+  padding: 10px 14px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  z-index: 31;
+}
+.memory-warning-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 8px;
+}
+.memory-warning-actions button {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.stats .retained {
+  max-width: 420px;
+  overflow-wrap: anywhere;
 }
 .stats {
   position: absolute;

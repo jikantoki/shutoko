@@ -120,6 +120,11 @@ export class PoiProps {
     return this.pendingWorkCount
   }
 
+  /** メモリ計測用: 形を作って保持しているタイル数 */
+  get retainedTileCount(): number {
+    return this.tiles.filter((t) => t.built).length
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 12
@@ -172,8 +177,12 @@ export class PoiProps {
 
   private disposeTile(tile: Tile): void {
     tile.built = false
-    // 形状・マテリアルは種類ごとに共有しているので、メッシュだけ外す
-    tile.group.clear()
+    // 形状・マテリアルは種類ごとに共有しているので捨てないが、
+    // InstancedMesh のインスタンス行列バッファは dispose しないと GPU に残る
+    for (const child of [...tile.group.children]) {
+      tile.group.remove(child)
+      if (child instanceof THREE.InstancedMesh) child.dispose()
+    }
   }
 
   static async load(

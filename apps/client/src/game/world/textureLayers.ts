@@ -9,20 +9,30 @@
  * - 1つの配列に CHUNK 層まで。あふれたら次の配列（チャンク）を作る（最初から全種類分の
  *   メモリを確保しないため）。描画命令はタイルごとに「使っているチャンクの数」になる
  * - JS 側には送る前の1層分だけを一時的に持ち、送ったら捨てる（配列全体の CPU コピーは持たない）
+ * - 層は必ず acquire で借りて release で返す（店看板も施設看板と同じタイル単位の借用。
+ *   2026-12-17 の OOM 対策で、遭遇した全チェーンを借りっぱなしにする方式をやめた）。
+ *   誰も使わなくなったチャンクはテクスチャ・マテリアルごと解放する（以前は空き層の
+ *   再利用だけで、ピーク時のチャンク数がそのまま GPU に残り続けていた）。
+ *   新しい層はなるべく埋まっているチャンクへ寄せ、空にできるチャンクを増やす
+ * - 元絵（make が返す CanvasTexture）は層へ写した直後に破棄し、CPU 側に残さない
+ *   （呼び出し側の元絵キャッシュも廃止済み。textures.ts 参照）
  */
 import * as THREE from 'three'
 
 export interface LayerRef {
   chunk: number
   layer: number
-  /** acquire で借りている数（get で作った層は 0 のまま捨てない） */
+  /** acquire で借りている数。0 になったら層を空きに戻す */
   refs: number
 }
 
 interface Chunk {
   tex: THREE.DataArrayTexture
   material: THREE.MeshStandardMaterial
+  /** 一度でも割り当てた層の数（高水位。空き層は free リストで再利用する） */
   used: number
+  /** 今借りられている層の数。0 になったらチャンクごと解放する */
+  live: number
   /** まだ GPU に送っていない層（層番号 → 画素） */
   pending: Map<number, Uint8Array>
 }
@@ -49,11 +59,11 @@ function placeholderTexture(): THREE.DataTexture {
 }
 
 export class TextureLayers {
-  private chunks: Chunk[] = []
+  /** 解放したチャンクは null にして番号を空ける（借りている側の chunk 番号をずらさないため） */
+  private chunks: (Chunk | null)[] = []
   private index = new Map<string, LayerRef>()
   /** release で空いた層（再利用する） */
   private free: { chunk: number; layer: number }[] = []
-  private scratch: HTMLCanvasElement | null = null
   private readonly layerBytes: number
 
   constructor(
@@ -65,16 +75,12 @@ export class TextureLayers {
     this.layerBytes = width * height * 4
   }
 
-  /** 種類 key の絵の層（無ければ make で作った絵を新しい層に写す）。種類が限られる物用で、捨てない */
-  get(key: string, make: () => THREE.Texture): LayerRef {
-    const ref = this.index.get(key)
-    if (ref) return ref
-    return this.create(key, make)
-  }
-
   /**
-   * 名前ごとに絵が違う物（施設名の看板など）用。使う間 acquire し、要らなくなったら release する。
-   * 誰も使わなくなった層は空きとして次の絵に使い回す（長く走っても層が増え続けない）
+   * 種類・名前 key の絵の層を借りる（無ければ make で作った絵を新しい層に写す）。
+   * 使う間 acquire し、要らなくなったら必ず release する。同じ key を複数タイルが
+   * 借りている間は層を共有し、誰も使わなくなった層は空きとして次の絵に使い回す。
+   * チャンクの全層が空いたらチャンク自体を解放するので、長く走っても
+   * ピーク時の確保量が残り続けない。
    */
   acquire(key: string, make: () => THREE.Texture): LayerRef {
     const ref = this.index.get(key) ?? this.create(key, make)
@@ -87,18 +93,37 @@ export class TextureLayers {
     if (!ref || ref.refs <= 0) return
     if (--ref.refs > 0) return
     this.index.delete(key)
-    this.free.push({ chunk: ref.chunk, layer: ref.layer })
+    const chunk = this.chunks[ref.chunk]
+    if (!chunk) return
+    chunk.live--
+    if (chunk.live <= 0) this.disposeChunk(ref.chunk)
+    else this.free.push({ chunk: ref.chunk, layer: ref.layer })
   }
 
   private create(key: string, make: () => THREE.Texture): LayerRef {
     let slot = this.free.pop()
     if (!slot) {
-      let chunk = this.chunks[this.chunks.length - 1]
-      if (!chunk || chunk.used >= this.chunkSize) chunk = this.addChunk()
-      slot = { chunk: this.chunks.length - 1, layer: chunk.used++ }
+      // なるべく埋まっているチャンクへ寄せる（空にできるチャンクを増やすため）。
+      // 全部埋まっていれば、解放済みの番号を再利用するか新しいチャンクを作る
+      let best = -1
+      let bestUsed = -1
+      this.chunks.forEach((c, i) => {
+        if (c && c.used < this.chunkSize && c.used > bestUsed) {
+          best = i
+          bestUsed = c.used
+        }
+      })
+      if (best < 0) best = this.addChunk()
+      slot = { chunk: best, layer: this.chunks[best]!.used++ }
     }
-    const chunk = this.chunks[slot.chunk]
-    chunk.pending.set(slot.layer, this.pixelsOf(make()))
+    const chunk = this.chunks[slot.chunk]!
+    chunk.live++
+    const src = make()
+    chunk.pending.set(slot.layer, this.pixelsOf(src))
+    // 元絵は層へ写し終えたので即時解放する（CPU 側の Canvas を残さない）
+    const img = src.image as HTMLCanvasElement | undefined
+    if (img && typeof img.width === 'number') img.width = img.height = 0
+    src.dispose()
     chunk.tex.addLayerUpdate(slot.layer)
     chunk.tex.needsUpdate = true
     const ref: LayerRef = { chunk: slot.chunk, layer: slot.layer, refs: 0 }
@@ -106,34 +131,45 @@ export class TextureLayers {
     return ref
   }
 
+  /** 空になったチャンクのテクスチャ・マテリアルを解放し、番号を再利用可能にする */
+  private disposeChunk(index: number): void {
+    const chunk = this.chunks[index]
+    if (!chunk) return
+    chunk.tex.dispose()
+    chunk.material.dispose()
+    chunk.pending.clear()
+    this.chunks[index] = null
+    this.free = this.free.filter((f) => f.chunk !== index)
+  }
+
   material(chunk: number): THREE.MeshStandardMaterial {
-    return this.chunks[chunk].material
+    return this.chunks[chunk]!.material
   }
 
   get chunkCount(): number {
-    return this.chunks.length
+    return this.chunks.filter(Boolean).length
   }
 
   /** 絵を幅×高さに描き直し、上下を反転した RGBA の画素にする（配列テクスチャは flipY が効かないため） */
   private pixelsOf(tex: THREE.Texture): Uint8Array {
     const w = this.width, h = this.height
-    if (!this.scratch) {
-      this.scratch = document.createElement('canvas')
-      this.scratch.width = w
-      this.scratch.height = h
-    }
-    const ctx = this.scratch.getContext('2d', { willReadFrequently: true })!
+    // 写し取り用の Canvas は保持しない（使うたびに作り、終わったら寸法を0にして解放する）
+    const scratch = document.createElement('canvas')
+    scratch.width = w
+    scratch.height = h
+    const ctx = scratch.getContext('2d', { willReadFrequently: true })!
     ctx.clearRect(0, 0, w, h)
     const img = tex.image as CanvasImageSource | undefined
     if (img) ctx.drawImage(img, 0, 0, w, h)
     const src = ctx.getImageData(0, 0, w, h).data
+    scratch.width = scratch.height = 0
     const out = new Uint8Array(this.layerBytes)
     const row = w * 4
     for (let y = 0; y < h; y++) out.set(src.subarray(y * row, (y + 1) * row), (h - 1 - y) * row)
     return out
   }
 
-  private addChunk(): Chunk {
+  private addChunk(): number {
     const pending = new Map<number, Uint8Array>()
     const layerBytes = this.layerBytes
     const empty = new Uint8Array(layerBytes)
@@ -182,8 +218,13 @@ export class TextureLayers {
         )
     }
     material.customProgramCacheKey = () => `layers-${key}`
-    const chunk: Chunk = { tex, material, used: 0, pending }
+    const chunk: Chunk = { tex, material, used: 0, live: 0, pending }
+    const freeIndex = this.chunks.indexOf(null)
+    if (freeIndex >= 0) {
+      this.chunks[freeIndex] = chunk
+      return freeIndex
+    }
     this.chunks.push(chunk)
-    return chunk
+    return this.chunks.length - 1
   }
 }

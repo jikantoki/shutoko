@@ -841,6 +841,11 @@ export class Props {
     return this.pendingWorkCount + (this.shopsLoading ? 1 : 0)
   }
 
+  /** メモリ計測用: 保持しているタイル数 */
+  get retainedTileCount(): number {
+    return this.tiles.size
+  }
+
   /** 近くのタイルだけ作って表示する。毎フレーム呼んでよい（移動が小さいときは何もしない） */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     this.front = front ?? null

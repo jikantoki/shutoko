@@ -456,6 +456,17 @@ export class TrafficSim {
     this.scatter()
   }
 
+  /**
+   * pool / entries が抱える Edge 参照を、現在の net.allEdges へ差し替える。
+   * RoadNetwork.compactForSimulation()（オフラインWorkerのCSR詰め替え）の後に呼ぶ。
+   * 詰め替え前の旧 Edge を pool 経由で生かし続けないためで、並び順・エッジ番号は
+   * 同じなので MOB の挙動は変わらない。サーバーでは詰め替えをしないので呼ばない
+   */
+  refreshEdgeRefs(): void {
+    this.pool = this.pool.map((e) => this.net.allEdges[e.id])
+    this.entries = this.entries.map((e) => this.net.allEdges[e.id])
+  }
+
   /** 目標台数（見た目台数。実体＋密度。増やした直後はスポーン待ちの分だけ activeCount より多い） */
   get targetCount(): number {
     return this.apparentTarget

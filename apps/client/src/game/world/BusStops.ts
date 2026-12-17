@@ -20,6 +20,7 @@ import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
+import { atlasLayout } from './textureMemory.ts'
 
 const TILE = 400
 const VIEW_DIST = 700
@@ -106,6 +107,16 @@ export class BusStops {
     return this.pendingWorkCount
   }
 
+  /** メモリ計測用: 形を作って保持しているタイル数 */
+  get retainedTileCount(): number {
+    return this.tiles.filter((t) => t.built).length
+  }
+
+  /** メモリ計測用: 保持している名前入り看板のアトラス枚数 */
+  get nameAtlasCount(): number {
+    return this.tiles.filter((t) => t.texture !== null).length
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     let budget = 6
@@ -176,12 +187,15 @@ export class BusStops {
       tile.group.add(roofs, benches)
     }
 
-    // 名前入り看板（アトラス1枚＋板を1メッシュにまとめる。表裏とも読める）
-    const rows = Math.ceil(items.length / ATLAS_COLS)
+    // 名前入り看板（アトラス1枚＋板を1メッシュにまとめる。表裏とも読める。
+    // 行数は実件数どおり、低画質は半解像度で描く）
+    const layout = atlasLayout(items.length, ATLAS_COLS, Number.MAX_SAFE_INTEGER, CELL_W, CELL_H)
+    const rows = layout.rows
     const canvas = document.createElement('canvas')
-    canvas.width = CELL_W * ATLAS_COLS
-    canvas.height = CELL_H * rows
+    canvas.width = layout.width
+    canvas.height = layout.height
     const ctx = canvas.getContext('2d')!
+    ctx.scale(layout.factor, layout.factor)
     items.forEach((it, i) => {
       const cx = (i % ATLAS_COLS) * CELL_W
       const cy = Math.floor(i / ATLAS_COLS) * CELL_H
@@ -292,6 +306,8 @@ export class BusStops {
       }
       const mat = mesh.material as THREE.MeshStandardMaterial
       if (mat && mat !== this.poleMat && mat !== this.roofMat && mat !== this.benchMat) mat.dispose()
+      // InstancedMesh（ポール・屋根・ベンチ）のインスタンス行列バッファを解放する
+      if (child instanceof THREE.InstancedMesh) child.dispose()
     }
     tile.texture?.dispose()
     tile.texture = null

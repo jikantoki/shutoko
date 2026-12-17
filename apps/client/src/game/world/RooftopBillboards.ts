@@ -122,6 +122,11 @@ export class RooftopBillboards {
     return this.pendingWorkCount
   }
 
+  /** メモリ計測用: 形を作って保持しているタイル数 */
+  get retainedTileCount(): number {
+    return this.tiles.filter((t) => t.built).length
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 600), VIEW_DIST)
     let budget = 2

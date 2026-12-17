@@ -289,6 +289,19 @@ export class SignalPriority {
     }
   }
 
+  /**
+   * 交差点ごとの代表エッジ参照を、現在の net.allEdges へ差し替える。
+   * RoadNetwork.compactForSimulation()（オフラインWorkerのCSR詰め替え）の後に呼ぶ。
+   * 詰め替え前の旧 Edge（と折れ線プールのチャンク）を生かし続けないためで、
+   * 代表の選び方は同じなので制御の挙動は変わらない
+   */
+  refreshEdgeRefs(): void {
+    for (const reps of this.groupReps.values()) {
+      if (reps[0]) reps[0] = this.net.allEdges[reps[0].id]
+      if (reps[1]) reps[1] = this.net.allEdges[reps[1].id]
+    }
+  }
+
   /** ロック中の交差点数（検証・監視用） */
   get lockCount(): number {
     return this.locks.size

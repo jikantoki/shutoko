@@ -51,6 +51,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/shared'
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
+import { guidePxPerM, textureFactor } from './textureMemory.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -270,6 +271,11 @@ export class GuideSigns {
 
   get count(): number {
     return this.specs.length
+  }
+
+  /** メモリ計測用: 形を作って保持している案内標識の数 */
+  get retainedCount(): number {
+    return this.live.size
   }
 
   /** 青看板（交差点案内）の枚数と対象交差点数 */
@@ -1836,10 +1842,13 @@ export class GuideSigns {
       return hit.tex
     }
     if (s.kind === 'marking') {
+      // 低画質は半解像度（描画座標は従来の512×128のまま縮小して描く）
+      const factor = textureFactor()
       const c = document.createElement('canvas')
-      c.width = 512
-      c.height = 128
+      c.width = Math.round(512 * factor)
+      c.height = Math.round(128 * factor)
       const ctx = c.getContext('2d')!
+      ctx.scale(factor, factor)
       ctx.clearRect(0, 0, 512, 128)
       ctx.fillStyle = 'rgba(235,235,228,0.88)'
       // 矢印（右が進行方向）
@@ -1872,8 +1881,10 @@ export class GuideSigns {
       return tex
     }
     // 近くで文字が読めるよう、青・緑看板は192px/mで描く（旧128/120px/mでは
-    // 動的解像度で内部解像度が下がったスマホでぼやけて読めなかった）
-    const pxPerM = s.kind === 'route' ? 256 : 192
+    // 動的解像度で内部解像度が下がったスマホでぼやけて読めなかった）。
+    // 低画質だけ半分（96px/m・路線番号128px/m）にしてメモリを1/4にする
+    // （表示距離も短い。guidePxPerM / textureMemory.ts）
+    const pxPerM = guidePxPerM(s.kind === 'route')
     const W = Math.min(2048, Math.round(s.w * pxPerM))
     const H = Math.round(s.h * pxPerM)
     const c = document.createElement('canvas')

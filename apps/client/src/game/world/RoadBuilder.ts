@@ -30,6 +30,8 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
   asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
+import { farSurfaceNeeded, roadDisposeBudget, roadKeepMarginM } from './roadRetention.ts'
+import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 
 export const ROAD_TILE = 1000
@@ -199,6 +201,8 @@ export class RoadBuilder {
   private sink: TileParts | null = null
   private primed = false
   private pendingWorkCount = 0
+  /** 直近の update の道路表示半径（farSurface が要るかの判定用。未更新は0） */
+  private lastRadius = 0
 
   // 共有するマテリアル
   private wallMat: THREE.MeshStandardMaterial
@@ -638,8 +642,11 @@ export class RoadBuilder {
         group.add(m)
         if (!minor) farParts.push(g)
       }
-      // 遠くから見る用に、路面を1つにまとめたもの（色は首都高の路面の画像の平均）
-      if (farParts.length && !this.farColorSet) {
+      // 遠くから見る用に、路面を1つにまとめたもの（色は首都高の路面の画像の平均）。
+      // 低画質では表示範囲が FAR_R に届かず LOD2 にならないため複製を作らない
+      // （roadRetention.ts。カスタムで表示半径を大きくした場合だけ作る）
+      const makeFar = farParts.length > 0 && farSurfaceNeeded(this.lite, this.lastRadius, ROAD_TILE, FAR_R)
+      if (makeFar && !this.farColorSet) {
         const mw = [...p.surfaces.values()].find((v) => v.edge.kind === 'motorway')
         if (mw) {
           this.farColorSet = true
@@ -654,7 +661,7 @@ export class RoadBuilder {
           }
         }
       }
-      if (farParts.length) {
+      if (makeFar) {
         const merged = mergeGeometries(farParts, false)
         if (merged) {
           const m = new THREE.Mesh(merged, this.farSurfaceMat)
@@ -938,10 +945,26 @@ export class RoadBuilder {
   /**
    * 低画質の軽量表示。路面の法線マップ・粗さマップ（反射の計算）を外し、
    * 細部（ゼブラ・点線・光だまり等）はタイル中心350m以内だけにする。
+   * あわせて低画質のデータゲーティング（dataGating.ts）の状態を入れる。
+   * Game.applyQualityEffects は遅延読み込みより前に必ずここを呼ぶため、
+   * ゲート対象データは fetch 自体が走らない。既に読み込み済みの分は
+   * 消えない（画質を下げても表示は残る。次回起動から効く）。
    */
   setLite(on: boolean): void {
+    setLiteDataGating(on)
     if (this.lite === on) return
     this.lite = on
+    if (on && !farSurfaceNeeded(true, this.lastRadius, ROAD_TILE, FAR_R)) {
+      // 中画質以上で作った farSurface の複製は、低画質では表示条件に
+      // 到達しないので捨てて GPU メモリを返す（roadRetention.ts）
+      for (const t of this.tiles) {
+        for (const c of [...t.group.children]) {
+          if (c.name !== 'farSurface') continue
+          t.group.remove(c)
+          ;(c as THREE.Mesh).geometry?.dispose()
+        }
+      }
+    }
     for (const m of this.surfaceMats.values()) {
       if (on) {
         m.userData.roughnessMap = m.roughnessMap
@@ -994,7 +1017,21 @@ export class RoadBuilder {
 
   /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く。前方優先時は後方の遠いタイルを描かない */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+    this.lastRadius = radius
     const r = radius + ROAD_TILE * 0.71
+    if (this.lite && !farSurfaceNeeded(true, radius, ROAD_TILE, FAR_R)) {
+      // 中画質以上（表示半径が大きい）から低画質へ切り替えた場合、
+      // setLite 時点では新しい半径が分からず複製を残すことがあるため、
+      // ここでも捨てる（保持タイルは約9個で走査は軽い）
+      for (const t of this.tiles) {
+        for (const c of [...t.group.children]) {
+          if (c.name !== 'farSurface') continue
+          t.group.remove(c)
+          ;(c as THREE.Mesh).geometry?.dispose()
+          t.lod = -1
+        }
+      }
+    }
     const detailR = this.lite ? 350 : DETAIL_R
     // 近づいたタイルだけジオメトリを作る（初回とジャンプ直後は周りをまとめて作り、
     // 通常の移動では近い順に少しずつ作ってフレーム落ちを避ける）
@@ -1010,15 +1047,16 @@ export class RoadBuilder {
     for (let i = 0; i < Math.min(budget, want.length); i++) this.buildTile(want[i].key)
     this.pendingWorkCount = want.length - Math.min(budget, want.length)
     this.primed = true
-    // 遠ざかったタイルは破棄する（表示範囲+1.5km。戻ってきたら作り直す）
-    let disposed = 0
-    for (const t of [...this.tiles]) {
-      if (disposed >= 4) break
-      if (Math.hypot(t.cx - x, t.cz - z) > r + 1500) {
-        this.disposeTile(t)
-        disposed++
-      }
-    }
+    // 遠ざかったタイルは破棄する（表示範囲+保持マージン。戻ってきたら作り直す）。
+    // 低画質はマージン+300m・1回16個まで（保持約25→約9タイル。
+    // roadRetention.ts）。中画質以上は従来どおり+1,500m・4個。
+    // 上限に当たるときは遠い順に捨てて、近い保持タイルを優先して残す
+    const keepR = r + roadKeepMarginM(this.lite)
+    const stale = this.tiles
+      .map((t) => ({ t, d: Math.hypot(t.cx - x, t.cz - z) }))
+      .filter(({ d }) => d > keepR)
+      .sort((a, b) => b.d - a.d)
+    for (const { t } of stale.slice(0, roadDisposeBudget(this.lite))) this.disposeTile(t)
     for (const t of this.tiles) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       // 影を落とす範囲（高・最高で最大400m）は前方判定から外す
@@ -1030,18 +1068,22 @@ export class RoadBuilder {
       const lod = rd > FAR_R ? 2 : rd > detailR ? 1 : 0
       if (lod === t.lod) continue
       t.lod = lod
+      // 低画質で farSurface を作らなかったタイルが LOD2 に入った場合
+      // （カスタムで表示半径を後から大きくした等）は、路面が消えないよう
+      // 通常の路面をそのまま出す
+      const hasFar = t.group.children.some((c) => c.name === 'farSurface')
       for (const c of t.group.children) {
         switch (c.name) {
           case 'surface':
           case 'minorSurface':
-            c.visible = lod < 2
+            c.visible = lod < 2 || !hasFar
             break
           case 'farSurface':
             c.visible = lod === 2
             break
           case 'lamp':
             // 夜の街灯の灯りは遠くでも見えるので、柱ごと中くらいの距離まで
-            c.visible = lod < 2
+            c.visible = lod < 2 || !hasFar
             break
           case 'detail':
           case 'pools':

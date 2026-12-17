@@ -5,9 +5,11 @@
  * PLATEAU の建物と突き合わせて決めた buildings/signs.json
  * （高い建物は屋上付近、低い建物は入口の上。店看板と重なる低い建物は除いてある）。
  *
- * 看板の絵は名前ごとに違うので、タイル（400m）ごとにアトラス（2048×1024、
- * 1枚に 512×64 の看板を64枚）を Canvas で作り、板を1つの形状にまとめる。
- * アトラスは近くのタイルだけ作り、遠ざかったら捨てる（全部作るとメモリを圧迫するため）。
+ * 看板の絵は名前ごとに違うので、タイル（400m）ごとにアトラス（最大2048×1024、
+ * 1枚に 512×64 の看板を最大64枚。行数は実件数から決め、低画質は半解像度）を
+ * Canvas で作り、板を1つの形状にまとめる。
+ * アトラスは近くのタイルだけ作り、遠ざかったら捨てる（全部作るとメモリを圧迫するため。
+ * 低画質では保持マージンも +600m から +200m に短くする）。
  * 夜間は店看板と同じく emissive で光る。
  * 入口付近の低い看板（高さ8m以下）で、店データに同名の店が30m以内にあるものは
  * 店看板と重なるため出さない。屋上付近の高い看板は店先と併存してよい（2026-12-12）。
@@ -16,6 +18,7 @@ import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
+import { atlasLayout, retainedMargin } from './textureMemory.ts'
 
 /** [x, z, 外向きx, 外向きz, 看板の幅, 看板中心の高さ（地面から）, 用途クラス, 名前] */
 type SignData = [number, number, number, number, number, number, number, string]
@@ -119,7 +122,7 @@ export class BuildingSigns {
         }
       } else {
         showTile(this.group, t.group, false)
-        if (d > view + 600) {
+        if (d > view + retainedMargin(600)) {
           for (const chunk of t.chunks) this.disposeChunk(t, chunk)
         }
       }
@@ -127,10 +130,12 @@ export class BuildingSigns {
   }
 
   private buildChunk(tile: Tile, chunk: Chunk): void {
+    const layout = atlasLayout(chunk.signs.length, COLS, ROWS, CELL_W, CELL_H)
     const canvas = document.createElement('canvas')
-    canvas.width = CELL_W * COLS
-    canvas.height = CELL_H * ROWS
+    canvas.width = layout.width
+    canvas.height = layout.height
     const ctx = canvas.getContext('2d')!
+    ctx.scale(layout.factor, layout.factor)
     chunk.signs.forEach((s, i) => {
       const cx = (i % COLS) * CELL_W
       const cy = Math.floor(i / COLS) * CELL_H
@@ -181,8 +186,8 @@ export class BuildingSigns {
       const u0 = col / COLS
       const u1 = (col + 1) / COLS
       // Canvas の上端が v=1 側になるよう、行を上下逆に割り当てる
-      const v1 = 1 - row / ROWS
-      const v0 = 1 - (row + 1) / ROWS
+      const v1 = 1 - row / layout.rows
+      const v0 = 1 - (row + 1) / layout.rows
       const uvs: [number, number][] = [
         [u0, v0],
         [u1, v0],

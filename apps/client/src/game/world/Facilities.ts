@@ -23,6 +23,7 @@
  */
 import * as THREE from 'three'
 import { TextureLayers } from './textureLayers.ts'
+import { layerSpec, retainedMargin } from './textureMemory.ts'
 import { loadJsonCached } from './dataCache.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import { facilitySignTexture } from './textures.ts'
@@ -113,13 +114,19 @@ export class Facilities {
   private boardGeo = new THREE.BoxGeometry(3.6, 0.9, 0.1)
   private postGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 8)
   private postMat = new THREE.MeshStandardMaterial({ color: 0x6a6f76, roughness: 0.6, metalness: 0.5 })
-  /** 施設名の看板の絵（512×128）をまとめたテクスチャ配列。1つに64枚、使わなくなった層は使い回す */
-  private layers = new TextureLayers(512, 128, 64, {
-    params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.3 },
-    emissiveFromMap: true,
-    lit: true,
-    key: 'facility-sign',
-  })
+  /**
+   * 施設名の看板の絵（512×128）をまとめたテクスチャ配列。1つに64枚、使わなくなった層は使い回す。
+   * 低画質は256×64・16枚までで、空チャンクは解放する（layerSpec / textureLayers.ts）
+   */
+  private layers = (() => {
+    const spec = layerSpec(512, 128, 64)
+    return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
+      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.3 },
+      emissiveFromMap: true,
+      lit: true,
+      key: 'facility-sign',
+    })
+  })()
 
   private constructor(facilities: Facility[], net: RoadNetwork, terrain: Terrain | null, hours: OpeningHoursIndex | null) {
     const roads = new NearestRoadIndex(net)
@@ -213,7 +220,7 @@ export class Facilities {
         }
       } else {
         showTile(this.group, t.group, false)
-        if (t.built && d > view + 600) this.disposeTile(t)
+        if (t.built && d > view + retainedMargin(600)) this.disposeTile(t)
       }
     }
   }
@@ -287,18 +294,19 @@ export class Facilities {
   private disposeTile(tile: Tile): void {
     tile.built = false
     tile.litBucket = -1
-    for (const key of tile.layerKeys) this.layers.release(key)
-    tile.layerKeys = []
-    tile.boardMeshes = []
-    tile.boardSlot = []
-    tile.boardMatrix = []
-    tile.boardShown = []
     for (const child of [...tile.group.children]) {
       tile.group.remove(child)
       const mesh = child as THREE.InstancedMesh
       if (mesh.geometry !== this.postGeo) mesh.geometry.dispose()
       mesh.dispose?.()
     }
+    // メッシュを外してから層を返す（全層が空いたチャンクは解放される）
+    for (const key of tile.layerKeys) this.layers.release(key)
+    tile.layerKeys = []
+    tile.boardMeshes = []
+    tile.boardSlot = []
+    tile.boardMatrix = []
+    tile.boardShown = []
   }
 
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null, includeBuildings = true): Promise<Facilities | null> {

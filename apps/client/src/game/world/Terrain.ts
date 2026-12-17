@@ -183,6 +183,11 @@ export class Terrain {
     return this.pendingWorkCount
   }
 
+  /** メモリ計測用: 保持している地形タイル数 */
+  get retainedTileCount(): number {
+    return this.built.size
+  }
+
   update(x: number, z: number, radius: number): void {
     const r = radius + TILE * 0.71
     // 破棄にはヒステリシスを持たせ、境界で作り直しを繰り返さない

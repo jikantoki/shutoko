@@ -77,11 +77,16 @@ export interface Junction {
   x: number
   y: number
   z: number
-  /** 交差点の床（x, y, z の並び。反時計回りとは限らない凸多角形） */
-  ring: number[]
+  /**
+   * 交差点の床（x, y, z の並び。反時計回りとは限らない凸多角形）。
+   * 全交差点で共有する大きな Float32Array の切り出し（subarray）で、読むたびに新しいビューが返る。
+   * 書き換えたり、同一性（===）に頼ったりしないこと
+   */
+  ring: Float32Array
+  /** 腕の一覧。読むたびに型付き配列（SoA）から軽いビューを作って返す（同一性には頼らないこと） */
   arms: JunctionArm[]
-  /** 歩道の角のコンクリート（4点 = x, y, z ×4 ずつ） */
-  corners: number[]
+  /** 歩道の角のコンクリート（4点 = x, y, z ×4 ずつ。ring と同じく共有配列の切り出し） */
+  corners: Float32Array
   /** 信号のある交差点か */
   signal: boolean
   /** 道路の途中の横断歩道（信号だけ。床を描かず、道路も切らない） */
@@ -219,7 +224,9 @@ export function stopLinesOf(net: RoadNetwork): Float32Array {
   const d = cache.get(net)
   if (d) return d.stopEnd
   let s = stopCache.get(net)
-  if (!s) stopCache.set(net, (s = computeJunctions(net).stopEnd))
+  // 形の詰め直し（SoA化）・当たり判定の索引・中央分離帯の判定は描画専用なので、
+  // 停止線だけのときは計算そのものを省く（サーバー・Worker の構築ピークと起動時間の削減）
+  if (!s) stopCache.set(net, (s = computeJunctionCore(net).stopEnd))
   return s
 }
 
@@ -427,6 +434,44 @@ function findMouth(
 }
 
 function computeJunctions(net: RoadNetwork): JunctionData {
+  const core = computeJunctionCore(net)
+  const junctions = packJunctions(net, core.junctions)
+  // 判定用の格子は別の関数で作る。ここで作るとクロージャが計算途中の作業データ
+  // （点ごとの腕・束・作業用の Map など、23区全域で数百MB）を抱えたまま残り続けるため
+  const { contains, containsJunction, containsJunctionAt } = buildContainment(junctions)
+  return {
+    junctions,
+    trimStart: core.trimStart,
+    trimEnd: core.trimEnd,
+    stopEnd: core.stopEnd,
+    contains,
+    containsJunction,
+    containsJunctionAt,
+    median: core.median,
+    walkBlock: core.walkBlock,
+  }
+}
+
+/** 計算直後の交差点（詰め直す前。ring / corners は素の number[]、arms は素のオブジェクト） */
+interface RawJunction {
+  x: number
+  y: number
+  z: number
+  ring: number[]
+  arms: JunctionArm[]
+  corners: number[]
+  signal: boolean
+  midblock: boolean
+}
+
+function computeJunctionCore(net: RoadNetwork): {
+  junctions: RawJunction[]
+  trimStart: Float32Array
+  trimEnd: Float32Array
+  stopEnd: Float32Array
+  median: Uint8Array
+  walkBlock: Float32Array
+} {
   const edges = net.edges
   // ---- 点ごとの腕 ----
   interface Node {
@@ -554,7 +599,7 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   const trimStart = new Float32Array(edges.length)
   const trimEnd = new Float32Array(edges.length)
   const walkBlock = new Float32Array(edges.length * 4)
-  const junctions: Junction[] = []
+  const junctions: RawJunction[] = []
   const armOf = new Map<number, JunctionArm>() // edge.id * 2 + (atStart ? 0 : 1)
   // 中央分離帯の側は歩道がないので、口の判定で歩道の外端として相手にしない
   const median = findMedians(net)
@@ -822,79 +867,306 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     else if (arm) stopEnd[e.id] = Math.max(DEFAULT_STOP_LINE, arm.mouth + 0.5)
   }
 
-  // 判定用の格子は別の関数で作る。ここで作るとクロージャが computeJunctions のスコープ全体
-  // （点ごとの腕・束・作業用の Map など、23区全域で数百MB）を抱えたまま残り続けるため
-  const { contains, containsJunction, containsJunctionAt } = buildContainment(junctions)
+  // 使い終わった作業用データ（点ごとの腕・束・まとめなど、23区全域で数百MB）は、
+  // 詰め直し・判定索引・中央分離帯の確保が始まる前に明示的に手放す（構築ピークを平らにする）
+  nodes.clear()
+  clusterOf.clear()
+  armOf.clear()
+  clusters.length = 0
+  midblocks.length = 0
+  jnodes.length = 0
+  clusterSignal.length = 0
 
-  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median, walkBlock }
+  return { junctions, trimStart, trimEnd, stopEnd, median, walkBlock }
 }
 
-/** 点が交差点の床・横断歩道の中かの判定（格子で引く）。computeJunctions の作業用データを抱えないよう独立させる */
+/**
+ * 交差点の常駐形（SoA / CSR）。
+ * 23区全域では交差点約13万件・腕約44万本あり、素のオブジェクト＋number[] のままだと
+ * 腕オブジェクトと配列の管理領域だけで数百MBになる。中心・床（ring）・角（corners）・
+ * 腕の数値を型付き配列に詰め、読む側には軽いビュー（JunctionView / JunctionArmView）を返す。
+ * 座標・寸法は Float32（エッジの折れ線と同じ精度。判定・描画への影響は1mm未満）。
+ * 停止線（stopEnd）は詰める前の値から計算済みなので、MOB の停止位置は変わらない
+ */
+interface JunctionStore {
+  edges: Edge[]
+  /** 中心 x, y, z（交差点ごと） */
+  center: Float64Array
+  /** bit0 = signal、bit1 = midblock */
+  flags: Uint8Array
+  ringStart: Int32Array
+  ringData: Float32Array
+  cornerStart: Int32Array
+  cornerData: Float32Array
+  armStart: Int32Array
+  armEdge: Int32Array
+  /** bit0 = atStart、bit1 = tactile（点字ブロックを置いてよい） */
+  armFlags: Uint8Array
+  /** 腕ごと hw, walk, mouth, cw0, cw1, stop, stopLat0, stopLat1 */
+  armVals: Float32Array
+}
+
+class JunctionArmView implements JunctionArm {
+  private store: JunctionStore
+  private i: number
+  constructor(store: JunctionStore, i: number) {
+    this.store = store
+    this.i = i
+  }
+  get edge(): Edge {
+    return this.store.edges[this.store.armEdge[this.i]]
+  }
+  get atStart(): boolean {
+    return (this.store.armFlags[this.i] & 1) !== 0
+  }
+  get tactile(): boolean {
+    return (this.store.armFlags[this.i] & 2) !== 0
+  }
+  get hw(): number {
+    return this.store.armVals[this.i * 8]
+  }
+  get walk(): number {
+    return this.store.armVals[this.i * 8 + 1]
+  }
+  get mouth(): number {
+    return this.store.armVals[this.i * 8 + 2]
+  }
+  get cw0(): number {
+    return this.store.armVals[this.i * 8 + 3]
+  }
+  get cw1(): number {
+    return this.store.armVals[this.i * 8 + 4]
+  }
+  get stop(): number {
+    return this.store.armVals[this.i * 8 + 5]
+  }
+  get stopLat0(): number {
+    return this.store.armVals[this.i * 8 + 6]
+  }
+  get stopLat1(): number {
+    return this.store.armVals[this.i * 8 + 7]
+  }
+}
+
+class JunctionView implements Junction {
+  private store: JunctionStore
+  private i: number
+  constructor(store: JunctionStore, i: number) {
+    this.store = store
+    this.i = i
+  }
+  get x(): number {
+    return this.store.center[this.i * 3]
+  }
+  get y(): number {
+    return this.store.center[this.i * 3 + 1]
+  }
+  get z(): number {
+    return this.store.center[this.i * 3 + 2]
+  }
+  get ring(): Float32Array {
+    return this.store.ringData.subarray(this.store.ringStart[this.i], this.store.ringStart[this.i + 1])
+  }
+  get corners(): Float32Array {
+    return this.store.cornerData.subarray(this.store.cornerStart[this.i], this.store.cornerStart[this.i + 1])
+  }
+  get arms(): JunctionArm[] {
+    const out: JunctionArm[] = []
+    for (let k = this.store.armStart[this.i]; k < this.store.armStart[this.i + 1]; k++) {
+      out.push(new JunctionArmView(this.store, k))
+    }
+    return out
+  }
+  get signal(): boolean {
+    return (this.store.flags[this.i] & 1) !== 0
+  }
+  get midblock(): boolean {
+    return (this.store.flags[this.i] & 2) !== 0
+  }
+}
+
+function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
+  const n = raw.length
+  let ringTotal = 0, cornerTotal = 0, armTotal = 0
+  for (const j of raw) {
+    ringTotal += j.ring.length
+    cornerTotal += j.corners.length
+    armTotal += j.arms.length
+  }
+  const store: JunctionStore = {
+    edges: net.edges,
+    center: new Float64Array(n * 3),
+    flags: new Uint8Array(n),
+    ringStart: new Int32Array(n + 1),
+    ringData: new Float32Array(ringTotal),
+    cornerStart: new Int32Array(n + 1),
+    cornerData: new Float32Array(cornerTotal),
+    armStart: new Int32Array(n + 1),
+    armEdge: new Int32Array(armTotal),
+    armFlags: new Uint8Array(armTotal),
+    armVals: new Float32Array(armTotal * 8),
+  }
+  raw.forEach((j, i) => {
+    store.center[i * 3] = j.x
+    store.center[i * 3 + 1] = j.y
+    store.center[i * 3 + 2] = j.z
+    store.flags[i] = (j.signal ? 1 : 0) | (j.midblock ? 2 : 0)
+    store.ringStart[i + 1] = store.ringStart[i] + j.ring.length
+    store.ringData.set(j.ring, store.ringStart[i])
+    store.cornerStart[i + 1] = store.cornerStart[i] + j.corners.length
+    store.cornerData.set(j.corners, store.cornerStart[i])
+    store.armStart[i + 1] = store.armStart[i] + j.arms.length
+    j.arms.forEach((a, k) => {
+      const ai = store.armStart[i] + k
+      store.armEdge[ai] = a.edge.id
+      store.armFlags[ai] = (a.atStart ? 1 : 0) | (a.tactile ? 2 : 0)
+      store.armVals.set([a.hw, a.walk, a.mouth, a.cw0, a.cw1, a.stop, a.stopLat0, a.stopLat1], ai * 8)
+    })
+    // 詰め終わった素のデータは順に手放す（詰め直しのピークで両方を抱えない）
+    j.ring = []
+    j.corners = []
+    j.arms = []
+  })
+  return raw.map((_, i) => new JunctionView(store, i))
+}
+
+/**
+ * 点が交差点の床・横断歩道の中かの判定（格子で引く）。計算の作業用データを抱えないよう独立させる。
+ * 多角形（床と横断歩道の範囲）と格子はどちらも型付き配列の CSR で持つ
+ * （以前は多角形ごとの number[] と Map<number, number[]> で、23区全域では数十MBの管理領域があった）。
+ * floor = 交差点の床そのものか。y0〜y1 は床の高さの範囲で、高さつき判定 containsJunctionAt に使う
+ */
 function buildContainment(junctions: Junction[]): Pick<JunctionData, 'contains' | 'containsJunction' | 'containsJunctionAt'> {
   const CELL = 40
-  const grid = new Map<number, number[]>()
-  const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
-  // 判定に使う多角形: 床と、横断歩道の範囲（floor = 交差点の床そのものか。
-  // y0〜y1 は床の高さの範囲で、高さつき判定 containsJunctionAt に使う）
-  const polys: { p: number[]; floor: boolean; y0: number; y1: number }[] = []
+  // まず多角形の数と座標の総数を数える（確保を1回で済ませる）
+  let polyCount = 0
+  let coordCount = 0
   for (const j of junctions) {
     if (j.ring.length >= 9) {
+      polyCount++
+      coordCount += (j.ring.length / 3) * 2
+    }
+    for (const a of j.arms) {
+      if (a.cw1 <= a.cw0) continue
+      polyCount++
+      coordCount += 8
+    }
+  }
+  const coords = new Float32Array(coordCount)
+  const polyStart = new Int32Array(polyCount + 1)
+  const polyFloor = new Uint8Array(polyCount)
+  const polyY0 = new Float32Array(polyCount)
+  const polyY1 = new Float32Array(polyCount)
+  let pi = 0
+  let ci = 0
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+  const addPoly = (floor: boolean, y0: number, y1: number, write: (put: (x: number, z: number) => void) => void) => {
+    polyStart[pi] = ci
+    polyFloor[pi] = floor ? 1 : 0
+    polyY0[pi] = y0
+    polyY1[pi] = y1
+    pi++
+    write((x, z) => {
+      coords[ci++] = x
+      coords[ci++] = z
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
+    })
+  }
+  for (const j of junctions) {
+    const ring = j.ring
+    if (ring.length >= 9) {
       let y0 = Infinity, y1 = -Infinity
-      for (let i = 1; i < j.ring.length; i += 3) {
-        y0 = Math.min(y0, j.ring[i])
-        y1 = Math.max(y1, j.ring[i])
+      for (let i = 1; i < ring.length; i += 3) {
+        if (ring[i] < y0) y0 = ring[i]
+        if (ring[i] > y1) y1 = ring[i]
       }
-      polys.push({ p: j.ring.filter((_, i) => i % 3 !== 1), floor: !j.midblock, y0, y1 })
+      addPoly(!j.midblock, y0, y1, (put) => {
+        for (let i = 0; i < ring.length; i += 3) put(ring[i], ring[i + 2])
+      })
     }
     for (const a of j.arms) {
       if (a.cw1 <= a.cw0) continue
       const w = a.hw + a.walk
       const p0 = offsetAt(a.edge, a.atStart, a.cw0, -w), p1 = offsetAt(a.edge, a.atStart, a.cw1, -w)
       const p2 = offsetAt(a.edge, a.atStart, a.cw1, w), p3 = offsetAt(a.edge, a.atStart, a.cw0, w)
-      polys.push({ p: [p0.x, p0.z, p1.x, p1.z, p2.x, p2.z, p3.x, p3.z], floor: false, y0: j.y, y1: j.y })
+      addPoly(false, j.y, j.y, (put) => {
+        put(p0.x, p0.z); put(p1.x, p1.z); put(p2.x, p2.z); put(p3.x, p3.z)
+      })
     }
   }
-  polys.forEach(({ p }, pi) => {
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
-    for (let i = 0; i < p.length; i += 2) {
-      x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i])
-      z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1])
-    }
-    for (let gx = Math.floor((x0 - 4) / CELL); gx <= Math.floor((x1 + 4) / CELL); gx++) {
-      for (let gz = Math.floor((z0 - 4) / CELL); gz <= Math.floor((z1 + 4) / CELL); gz++) {
-        const k = key(gx, gz)
-        ;(grid.get(k) ?? grid.set(k, []).get(k)!).push(pi)
+  polyStart[polyCount] = ci
+  // 格子（CSR）: 多角形を、縁から4m広げた範囲の升目へ登録する
+  if (!polyCount) minX = maxX = minZ = maxZ = 0
+  const gx0 = Math.floor((minX - 4) / CELL), gz0 = Math.floor((minZ - 4) / CELL)
+  const gw = Math.floor((maxX + 4) / CELL) - gx0 + 1
+  const gh = Math.floor((maxZ + 4) / CELL) - gz0 + 1
+  const eachCell = (fn: (cell: number, poly: number) => void) => {
+    for (let p = 0; p < polyCount; p++) {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+      for (let i = polyStart[p]; i < polyStart[p + 1]; i += 2) {
+        if (coords[i] < x0) x0 = coords[i]
+        if (coords[i] > x1) x1 = coords[i]
+        if (coords[i + 1] < z0) z0 = coords[i + 1]
+        if (coords[i + 1] > z1) z1 = coords[i + 1]
+      }
+      for (let gx = Math.floor((x0 - 4) / CELL); gx <= Math.floor((x1 + 4) / CELL); gx++) {
+        for (let gz = Math.floor((z0 - 4) / CELL); gz <= Math.floor((z1 + 4) / CELL); gz++) {
+          fn((gx - gx0) * gh + (gz - gz0), p)
+        }
       }
     }
+  }
+  const cellStart = new Int32Array(gw * gh + 1)
+  eachCell((c) => cellStart[c + 1]++)
+  for (let i = 0; i < gw * gh; i++) cellStart[i + 1] += cellStart[i]
+  const cellItems = new Int32Array(cellStart[gw * gh])
+  const fill = cellStart.slice(0, gw * gh)
+  eachCell((c, p) => {
+    cellItems[fill[c]++] = p
   })
-  const inPoly = (p: number[], x: number, z: number, pad: number) => {
+  const inPoly = (p: number, x: number, z: number, pad: number) => {
     // 凸多角形とは限らない（横断歩道の四角は凸）。偶奇判定＋縁からの距離
     let inside = false
-    const n = p.length / 2
+    const s = polyStart[p]
+    const n = (polyStart[p + 1] - s) / 2
     for (let i = 0, j = n - 1; i < n; j = i++) {
-      const xi = p[i * 2], zi = p[i * 2 + 1], xj = p[j * 2], zj = p[j * 2 + 1]
+      const xi = coords[s + i * 2], zi = coords[s + i * 2 + 1]
+      const xj = coords[s + j * 2], zj = coords[s + j * 2 + 1]
       if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
       if (pad > 0 && segDist(x, z, xi, zi, xj, zj) < pad) return true
     }
     return inside
   }
+  /** 点の升目にある多角形の範囲（cellItems の [開始, 終了)。範囲外は空） */
+  const cellRange = (x: number, z: number): [number, number] => {
+    const gx = Math.floor(x / CELL) - gx0
+    const gz = Math.floor(z / CELL) - gz0
+    if (gx < 0 || gz < 0 || gx >= gw || gz >= gh) return [0, 0]
+    const c = gx * gh + gz
+    return [cellStart[c], cellStart[c + 1]]
+  }
   const contains = (x: number, z: number, pad = 0) => {
-    for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      if (inPoly(polys[pi].p, x, z, pad)) return true
-    }
+    const [s, e] = cellRange(x, z)
+    for (let k = s; k < e; k++) if (inPoly(cellItems[k], x, z, pad)) return true
     return false
   }
   const containsJunction = (x: number, z: number, pad = 0) => {
-    for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      if (polys[pi].floor && inPoly(polys[pi].p, x, z, pad)) return true
+    const [s, e] = cellRange(x, z)
+    for (let k = s; k < e; k++) {
+      const p = cellItems[k]
+      if (polyFloor[p] && inPoly(p, x, z, pad)) return true
     }
     return false
   }
   const containsJunctionAt = (x: number, z: number, y: number, pad = 0) => {
-    for (const pi of grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      const poly = polys[pi]
-      if (!poly.floor || y < poly.y0 - 1.5 || y > poly.y1 + 1.5) continue
-      if (inPoly(poly.p, x, z, pad)) return true
+    const [s, e] = cellRange(x, z)
+    for (let k = s; k < e; k++) {
+      const p = cellItems[k]
+      if (!polyFloor[p] || y < polyY0[p] - 1.5 || y > polyY1[p] + 1.5) continue
+      if (inPoly(p, x, z, pad)) return true
     }
     return false
   }
@@ -1007,21 +1279,41 @@ function findMedians(net: RoadNetwork): Uint8Array {
   const edges = net.edges
   const median = new Uint8Array(edges.length)
   const CELL = 40
-  const grid = new Map<number, number[]>()
-  const key = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
   const cand = edges.filter((e) => e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2)
+  // 区間の格子は型付き配列の CSR で作る（以前は Map<number, number[]> で、
+  // 交差点データ構築の最後に大きな一時ヒープを作っていた。升目内の並びは従来と同じ）
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
   for (const e of cand) {
-    for (let i = 0; i < e.pointCount - 1; i++) {
-      const x0 = Math.floor(Math.min(e.xs[i], e.xs[i + 1]) / CELL), x1 = Math.floor(Math.max(e.xs[i], e.xs[i + 1]) / CELL)
-      const z0 = Math.floor(Math.min(e.zs[i], e.zs[i + 1]) / CELL), z1 = Math.floor(Math.max(e.zs[i], e.zs[i + 1]) / CELL)
-      for (let gx = x0; gx <= x1; gx++) {
-        for (let gz = z0; gz <= z1; gz++) {
-          const k = key(gx, gz)
-          ;(grid.get(k) ?? grid.set(k, []).get(k)!).push(e.id, i)
+    minX = Math.min(minX, e.cx - e.radius); maxX = Math.max(maxX, e.cx + e.radius)
+    minZ = Math.min(minZ, e.cz - e.radius); maxZ = Math.max(maxZ, e.cz + e.radius)
+  }
+  if (!cand.length) return median
+  const gx0 = Math.floor(minX / CELL), gz0 = Math.floor(minZ / CELL)
+  const gw = Math.floor(maxX / CELL) - gx0 + 1
+  const gh = Math.floor(maxZ / CELL) - gz0 + 1
+  const each = (fn: (cell: number, e: Edge, i: number) => void) => {
+    for (const e of cand) {
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const x0 = Math.floor(Math.min(e.xs[i], e.xs[i + 1]) / CELL) - gx0
+        const x1 = Math.floor(Math.max(e.xs[i], e.xs[i + 1]) / CELL) - gx0
+        const z0 = Math.floor(Math.min(e.zs[i], e.zs[i + 1]) / CELL) - gz0
+        const z1 = Math.floor(Math.max(e.zs[i], e.zs[i + 1]) / CELL) - gz0
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gz = z0; gz <= z1; gz++) fn(gx * gh + gz, e, i)
         }
       }
     }
   }
+  const cellStart = new Int32Array(gw * gh + 1)
+  each((c) => cellStart[c + 1]++)
+  for (let i = 0; i < gw * gh; i++) cellStart[i + 1] += cellStart[i]
+  const cellItems = new Int32Array(cellStart[gw * gh] * 2)
+  const fill = cellStart.slice(0, gw * gh)
+  each((c, e, i) => {
+    const k = fill[c]++ * 2
+    cellItems[k] = e.id
+    cellItems[k + 1] = i
+  })
   for (const e of cand) {
     if (e.length < 20) continue
     const hw = e.width / 2
@@ -1031,15 +1323,16 @@ function findMedians(net: RoadNetwork): Uint8Array {
       const rx = -p.dz, rz = p.dx
       total++
       let hitL = false, hitR = false
-      const gx = Math.floor(p.x / CELL), gz = Math.floor(p.z / CELL)
+      const gx = Math.floor(p.x / CELL) - gx0, gz = Math.floor(p.z / CELL) - gz0
       for (let ax = -1; ax <= 1; ax++) {
         for (let az = -1; az <= 1; az++) {
-          const list = grid.get(key(gx + ax, gz + az))
-          if (!list) continue
-          for (let k = 0; k < list.length; k += 2) {
-            const o = edges[list[k]]
+          const cx = gx + ax, cz = gz + az
+          if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) continue
+          const cell = cx * gh + cz
+          for (let k = cellStart[cell] * 2; k < cellStart[cell + 1] * 2; k += 2) {
+            const o = edges[cellItems[k]]
             if (o === e) continue
-            const i = list[k + 1]
+            const i = cellItems[k + 1]
             const vx = o.xs[i + 1] - o.xs[i], vz = o.zs[i + 1] - o.zs[i]
             const l = Math.hypot(vx, vz) || 1
             // 逆向き（ほぼ平行）
