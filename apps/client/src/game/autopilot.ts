@@ -12,6 +12,8 @@
  *   間に合うよう手前から速度を落とす（速度プロファイル方式）。
  *   MOB の TrafficSim と同じく、信号は停止線（junctions の stopEnd）で止まり、
  *   黄信号は止まれる距離があるときだけ止まる。一時停止は一度止まってから進む。
+ *   前車追従の目標車間は1秒車間（前車の速度×1秒、停車時は5m。followGap.ts）で、
+ *   詰まったら前車より少し落として開け直す。
  * - 巡航速度は制限速度+15km/h程度（流れに乗る速度。速度違反の基準は
  *   一般道+30km/h・高速+40km/h以上なので、通常の自動運転で違反にはならない。
  *   住宅街は+10km/h、施設内の道は制限どおりに抑える）。
@@ -46,6 +48,7 @@ import {
   type Sample,
 } from '@shutoko/shared'
 import { PedalControl } from './pedalControl.ts'
+import { followGapTarget, followSpeedLimit } from './followGap.ts'
 
 /** 前車・他車両（MOB の Obstacle と同じ形。type は自転車の判定にだけ使う） */
 export interface AutoObstacle {
@@ -637,7 +640,8 @@ export class Autopilot {
       if (n.oncoming || Math.abs(n.lane - lane) > 0.45) continue
       if (n.lon >= 0) {
         const gap = n.lon - n.len / 2 - 2.4
-        if (gap < 7 + Math.max(0, v - n.v) * 1.5) return false
+        // 移った先でも1秒車間を保てる間隔を求める（移った直後に詰まらないため）
+        if (gap < Math.max(7, followGapTarget(n.v)) + Math.max(0, v - n.v) * 1.5) return false
       } else {
         const clearance = -2.4 - (n.lon + n.len / 2)
         if (clearance < 7 + Math.max(0, n.v - v) * 2) return false
@@ -1155,9 +1159,13 @@ export class Autopilot {
         const gap = best.d + lon - o.len / 2 - 2.4
         if (gap < -3) continue
         const vObs = Math.max(0, (o.dx * best.dx + o.dz * best.dz) * o.v)
-        // 車間を保って追従する（止まっている車の手前では止まる）
-        constrain(Math.max(0, gap - 2.5), vObs)
-        if (vObs < 0.5 && gap - 2.5 >= 0) stopDist = Math.min(stopDist, gap - 2.5)
+        // 1秒車間（前車の速度×1秒、停車時は5m）を目標に追従する。
+        // 詰まっているときは前車より遅い目標速度になって車間を開け直し、
+        // 止まっている車の手前では5m空けて止まる（followGap.ts）
+        vTarget = Math.min(vTarget, followSpeedLimit(gap, vObs, PROFILE_DECEL))
+        if (vObs < 0.5 && gap - followGapTarget(vObs) >= 0) {
+          stopDist = Math.min(stopDist, gap - followGapTarget(vObs))
+        }
         if (gap < 2 && v > vObs + 1) vTarget = Math.min(vTarget, vObs)
       }
     }
