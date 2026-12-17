@@ -1216,8 +1216,9 @@ export class RoadBuilder {
     if (!Number.isNaN(a.stop)) {
       strip(tp.junctionMark, a.stop - 0.225, a.stop + 0.225, a.stopLat0, a.stopLat1, 0.03)
     }
-    // 点字ブロック（横断歩道の両端の歩道。歩道のある道路だけ）
-    if (cross && a.walk > 0) {
+    // 点字ブロック（横断歩道の両端の歩道。歩道のある道路だけ。
+    // 置く場所が他の車道の上になる所では junctions.ts が tactile = false にする）
+    if (cross && a.walk > 0 && a.tactile) {
       for (const side of [-1, 1]) {
         if (isMedianSide(junctionsOf(this.net), e, side)) continue
         const l0 = side * (hw + 0.25), l1 = side * (hw + Math.min(a.walk - 0.2, 0.85))
@@ -1238,7 +1239,13 @@ export class RoadBuilder {
     else if (under && this.layout.isApproach(edge)) this.buildRetainingWalls(edge, under)
     // 広い歩道・植樹帯（道路と建物のすき間が広い所）と、隣の車道との間の島
     for (const side of [-1, 1]) {
-      if (this.solidSide(edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1])
+      if (this.solidSide(edge, side)) {
+        // 合流部などで歩道を止める範囲（junctions.ts の walkBlock）では立体歩道も作らない
+        const wb = J.walkBlock
+        const s0 = e.cum[0] + wb[edge.id * 4 + (side < 0 ? 0 : 1)]
+        const s1 = e.cum[e.pointCount - 1] - wb[edge.id * 4 + 2 + (side < 0 ? 0 : 1)]
+        if (s1 > s0) this.buildRoadside(edge, side, s0, s1)
+      }
       // 中央分離帯（縁石と植え込み。真ん中まで）
       else if (medianProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1], true)
       // 歩道と車道の間のガードレール（幹線の歩道側。判定は guardrail.ts）
@@ -1821,11 +1828,15 @@ export class RoadBuilder {
     // 広い歩道・植樹帯を立体で作る側（buildRoadside）も、路面の絵の歩道は描かない
     const walkL = isMedianSide(J, e, -1) || this.solidSide(e, -1) ? 0 : walk
     const walkR = isMedianSide(J, e, 1) || this.solidSide(e, 1) ? 0 : walk
+    // 合流部などで相手の車道へ入り込む側の歩道を止める範囲（junctions.ts の walkBlock）
+    const wb = J.walkBlock
+    const walkBlocked = (side: number, s: number) =>
+      s < wb[e.id * 4 + (side < 0 ? 0 : 1)] || s > e.length - wb[e.id * 4 + 2 + (side < 0 ? 0 : 1)]
     const approach = this.layout.isApproach(e)
     for (let i = a; i <= b; i++) {
       const w = (lay ? lay.halfWidth[i] : hw) * scale[i]
-      const cl = (lay ? lay.clipL[i] : -w) - (lay ? 0 : walkL * scale[i])
-      const cr = (lay ? lay.clipR[i] : w) + (lay ? 0 : walkR * scale[i])
+      const cl = (lay ? lay.clipL[i] : -w) - (lay || walkBlocked(-1, e.cum[i]) ? 0 : walkL * scale[i])
+      const cr = (lay ? lay.clipR[i] : w) + (lay || walkBlocked(1, e.cum[i]) ? 0 : walkR * scale[i])
       const hidden = cr - cl < 0.02
       const v = e.cum[i] / ROAD_TEX_LENGTH
       const y = e.ys[i] + yOff
@@ -1892,6 +1903,10 @@ export class RoadBuilder {
         if (isMedianSide(J, e, side) || this.solidSide(e, side)) continue
         let pFb = -1, pFt = -1, pTi = -1, pTo = -1
         for (let i = a; i <= b; i++) {
+          if (walkBlocked(side, e.cum[i])) {
+            pFb = pFt = pTi = pTo = -1
+            continue
+          }
           const w = hw * scale[i]
           const y = e.ys[i]
           const u = e.cum[i] / 2

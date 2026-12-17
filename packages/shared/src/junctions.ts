@@ -65,6 +65,12 @@ export interface JunctionArm {
   /** 停止線の横の範囲（エッジの向きの右がプラス） */
   stopLat0: number
   stopLat1: number
+  /**
+   * 横断歩道の両端に点字ブロックを置いてよいか。
+   * 置く場所が他の道路の車道の上になる所（近くの別交差点・合流路が食い込む所）では false。
+   * 点字ブロックの島が車道の中に浮くのを防ぐ
+   */
+  tactile: boolean
 }
 
 export interface Junction {
@@ -108,6 +114,12 @@ export interface JunctionData {
    * その側には歩道・縁石・街路樹・電柱などを置かない
    */
   median: Uint8Array
+  /**
+   * 歩道・縁石を描かない範囲（エッジごと4つ: 始点側左・始点側右・終点側左・終点側右。
+   * 端からの距離 m）。合流部など、口を下げると床が巨大な板になってしまう所で、
+   * 車道へ入り込む側の歩道だけを止めるのに使う
+   */
+  walkBlock: Float32Array
 }
 
 /** 中央分離帯の側か（side: -1 = エッジの向きの左、1 = 右） */
@@ -209,6 +221,209 @@ export function stopLinesOf(net: RoadNetwork): Float32Array {
   let s = stopCache.get(net)
   if (!s) stopCache.set(net, (s = computeJunctions(net).stopEnd))
   return s
+}
+
+/**
+ * 腕の口を決めるときに相手にする車道の区間の索引。
+ *
+ * 以前は同じ交差点の腕と交差点の中の道路だけを相手にしていたため、近くにある別の交差点の道路・
+ * 合流路・浅い角度で交わる道路（取付道路や上下線が分かれる所）が相手に入らず、歩道・点字ブロック・
+ * 歩道の角のコンクリートが相手の車道の中へ入り込んでいた（霞が関出口・桜田門付近など、
+ * 交差点が密集して上下線・合流路が絡む場所で目立つ）。そこで地上の車道ぜんぶを索引に入れ、
+ * 腕の進む範囲（回廊）にかかる区間を相手にする。高さの違う区間（橋・高架・掘割の上を通る道路）は
+ * 当たり判定のときに高さで除く。施設内の道（service）は、交差点に直接つながっているものだけを
+ * 相手にする（沿道の出入口のたびに口が遠くへ行かないように）。
+ * 区間は中心線に沿って約16mごとに格子へ登録し、引くときは回廊の外接矩形の格子を見る。
+ */
+interface SegIndex {
+  grid: Map<number, number[]>
+  stamp: Int32Array
+  gen: number
+  edgeId: Int32Array
+  ax: Float32Array; az: Float32Array; bx: Float32Array; bz: Float32Array
+  ay: Float32Array; by: Float32Array; hw: Float32Array
+  minX: Float32Array; maxX: Float32Array; minZ: Float32Array; maxZ: Float32Array
+}
+const SEG_CELL = 40
+const segKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
+
+function buildSegIndex(net: RoadNetwork): SegIndex {
+  const list = net.edges.filter((e) => !e.tunnel && !(e.kind === 'motorway' && !e.link) && e.pointCount >= 2)
+  let count = 0
+  for (const e of list) count += e.pointCount - 1
+  const ix: SegIndex = {
+    grid: new Map(), stamp: new Int32Array(count), gen: 0,
+    edgeId: new Int32Array(count),
+    ax: new Float32Array(count), az: new Float32Array(count),
+    bx: new Float32Array(count), bz: new Float32Array(count),
+    ay: new Float32Array(count), by: new Float32Array(count), hw: new Float32Array(count),
+    minX: new Float32Array(count), maxX: new Float32Array(count),
+    minZ: new Float32Array(count), maxZ: new Float32Array(count),
+  }
+  let id = 0
+  for (const e of list) {
+    const hw = e.width / 2
+    for (let i = 0; i < e.pointCount - 1; i++, id++) {
+      ix.edgeId[id] = e.id
+      ix.ax[id] = e.xs[i]; ix.az[id] = e.zs[i]; ix.bx[id] = e.xs[i + 1]; ix.bz[id] = e.zs[i + 1]
+      ix.ay[id] = e.ys[i]; ix.by[id] = e.ys[i + 1]; ix.hw[id] = hw
+      ix.minX[id] = Math.min(e.xs[i], e.xs[i + 1]) - hw; ix.maxX[id] = Math.max(e.xs[i], e.xs[i + 1]) + hw
+      ix.minZ[id] = Math.min(e.zs[i], e.zs[i + 1]) - hw; ix.maxZ[id] = Math.max(e.zs[i], e.zs[i + 1]) + hw
+      const len = Math.hypot(e.xs[i + 1] - e.xs[i], e.zs[i + 1] - e.zs[i])
+      const n = Math.max(1, Math.ceil(len / 16))
+      let lastKey = NaN
+      for (let k = 0; k <= n; k++) {
+        const u = k / n
+        const gx = Math.floor((e.xs[i] + (e.xs[i + 1] - e.xs[i]) * u) / SEG_CELL)
+        const gz = Math.floor((e.zs[i] + (e.zs[i + 1] - e.zs[i]) * u) / SEG_CELL)
+        const key = segKey(gx, gz)
+        if (key === lastKey) continue
+        lastKey = key
+        ;(ix.grid.get(key) ?? ix.grid.set(key, []).get(key)!).push(id)
+      }
+    }
+  }
+  return ix
+}
+
+/**
+ * 腕（エッジの端から maxT まで、横 hw + walk）の回廊にかかりうる相手の区間。
+ * connected は交差点に直接つながっているエッジ（施設内の道はこれだけを相手にする）
+ */
+function armCandidates(
+  ix: SegIndex, net: RoadNetwork, e: Edge, atStart: boolean, maxT: number,
+  hw: number, walk: number, connected: Set<number>,
+): number[] {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y0 = Infinity, y1 = -Infinity
+  for (let t = 0; t <= maxT + 0.01; t += 8) {
+    const p = pointAt(e, atStart, Math.min(t, maxT))
+    x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x)
+    z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z)
+    y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y)
+  }
+  const pad = hw + walk + 14
+  x0 -= pad; x1 += pad; z0 -= pad; z1 += pad
+  const gen = ++ix.gen
+  const out: number[] = []
+  for (let gx = Math.floor(x0 / SEG_CELL); gx <= Math.floor(x1 / SEG_CELL); gx++) {
+    for (let gz = Math.floor(z0 / SEG_CELL); gz <= Math.floor(z1 / SEG_CELL); gz++) {
+      const cell = ix.grid.get(segKey(gx, gz))
+      if (!cell) continue
+      for (const id of cell) {
+        if (ix.stamp[id] === gen) continue
+        ix.stamp[id] = gen
+        const eid = ix.edgeId[id]
+        if (eid === e.id) continue
+        if (net.edges[eid].kind === 'service' && !connected.has(eid)) continue
+        if (ix.minX[id] > x1 || ix.maxX[id] < x0) continue
+        if (ix.minZ[id] > z1 || ix.maxZ[id] < z0) continue
+        if (Math.min(ix.ay[id], ix.by[id]) > y1 + 3 || Math.max(ix.ay[id], ix.by[id]) < y0 - 3) continue
+        out.push(id)
+      }
+    }
+  }
+  return out
+}
+
+/** 点が相手の車道の上か（margin だけ広げて判定。高さが 2m 以上違う区間は立体交差として除く） */
+function hitsSegs(
+  ix: SegIndex, cand: number[], x: number, y: number, z: number, margin = 0.2,
+  dir?: { dx: number; dz: number }, parallelCos = 2,
+): boolean {
+  for (const id of cand) {
+    const hw = ix.hw[id] + margin
+    if (x < ix.minX[id] - margin || x > ix.maxX[id] + margin) continue
+    if (z < ix.minZ[id] - margin || z > ix.maxZ[id] + margin) continue
+    const vx = ix.bx[id] - ix.ax[id], vz = ix.bz[id] - ix.az[id]
+    const l2 = vx * vx + vz * vz
+    if (dir && l2 > 0 && Math.abs((vx * dir.dx + vz * dir.dz) / Math.sqrt(l2)) > parallelCos) continue
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ix.ax[id]) * vx + (z - ix.az[id]) * vz) / l2)) : 0
+    const dx = x - ix.ax[id] - vx * t, dz = z - ix.az[id] - vz * t
+    if (dx * dx + dz * dz >= hw * hw) continue
+    if (Math.abs(ix.ay[id] + (ix.by[id] - ix.ay[id]) * t - y) < 2) return true
+  }
+  return false
+}
+
+/** 腕の断面（端から t、横 lats の点ぜんぶ）が相手の車道にかかっていないか */
+function sectionClear(
+  ix: SegIndex, cand: number[], e: Edge, atStart: boolean, t: number, lats: number[],
+  margin = 0.2, parallelCos = 2,
+): boolean {
+  const p = pointAt(e, atStart, t)
+  for (const lat of lats) {
+    if (hitsSegs(ix, cand, p.x - p.dz * lat, p.y, p.z + p.dx * lat, margin, p, parallelCos)) return false
+  }
+  return true
+}
+
+/**
+ * 腕の口までの距離を探す。
+ * 車道の断面（innerLats）が相手の車道から外れる所を最低条件とし、歩道の外端（outerLats）まで
+ * 外れる所があればそこを口にする。歩道の外端が並んで走る道路（上下線の向かい・側道）の車道に
+ * かかり続けて最後まで外れない場合は、車道の断面が外れた所で妥協する
+ * （口を上限まで押し出して横断歩道や床が異常に遠く・大きくなるのを防ぐ）。
+ * 以前は向きがほぼ同じ道路を相手から外していたため、浅い角度で合流・分岐する道路の
+ * 車道へ歩道が入り込んでいた。中央分離帯の側は歩道がないので outerLats に入れないこと。
+ */
+function findMouth(
+  ix: SegIndex, cand: number[], e: Edge, atStart: boolean, maxT: number,
+  innerLats: number[], outerLats: { lat: number; side: number }[], limit = 32,
+): { mouth: number; firstClear: number; walkBlock: [number, number] } {
+  // 最初に外れた所のすぐ先（10m以内）で再び相手の車道へ入る所は、その当たりが終わる所まで
+  // 口を下げる。近くの別交差点・合流路が腕の根元を横切る所で、歩道や白線が車道に出るのを防ぐため。
+  // それより先の当たりは別の交差点・沿道の事情なので口には含めない
+  // （含めると床と横断歩道が交差点から異常に遠くなる）。
+  // 歩道の外端だけが当たり続ける場合は、並んで走る道路にかかっている疑いが強いので、
+  // 車道の断面が外れてから 18m たっても外れなければ車道の断面が外れた所で妥協する
+  const search = (parallelCos: number): { mouth: number; firstClear: number; firstInner: number } => {
+    let lastHit = -1
+    let firstClear = -1
+    let firstInner = -1
+    let hitRun = false
+    for (let t = 1; t < maxT; t += 0.5) {
+      if (firstClear >= 0 && t > firstClear + 10 && !hitRun) break
+      if (firstClear < 0 && firstInner >= 0 && t > firstInner + 18) {
+        return { mouth: firstInner, firstClear: firstInner, firstInner }
+      }
+      const inner = sectionClear(ix, cand, e, atStart, t, innerLats, 0.2, parallelCos)
+      if (inner && firstInner < 0) firstInner = t
+      const outer = !inner || !outerLats.length ||
+        sectionClear(ix, cand, e, atStart, t, outerLats.map((o) => o.lat), 0.2, parallelCos)
+      if (inner && outer) {
+        if (firstClear < 0) firstClear = t
+        hitRun = false
+      } else {
+        hitRun = true
+        lastHit = t
+      }
+    }
+    const mouth = Math.max(1, Math.min(maxT, lastHit + 0.5))
+    return { mouth: mouth > limit ? -1 : mouth, firstClear, firstInner }
+  }
+  const found = search(2)
+  if (found.mouth >= 0) {
+    return { mouth: found.mouth, firstClear: found.firstClear >= 0 ? found.firstClear : found.mouth, walkBlock: [0, 0] }
+  }
+  // 並んで走る道路（上下線の向かい・側道・重なって描かれた取付道路）の車道に断面が
+  // かかり続けると口が異常に遠くなる。その場合はほぼ平行な相手（8°未満）だけを除いて探し直す。
+  // 浅い角度でも交わる・合流する道路（8°以上）は相手のままなので、歩道の入り込みは防げる
+  const alt = search(Math.cos((8 * Math.PI) / 180))
+  if (alt.mouth >= 0) {
+    return { mouth: alt.mouth, firstClear: alt.firstClear >= 0 ? alt.firstClear : alt.mouth, walkBlock: [0, 0] }
+  }
+  // 合流部などで断面が最後まで外れない所。口を上限まで下げると床が巨大な板になるため、
+  // 口は小さく保ち、相手の車道へ入り込む側の歩道・縁石だけを止める範囲を返す
+  const walkBlock: [number, number] = [0, 0]
+  for (const o of outerLats) {
+    let last = 0
+    for (let t = 1; t < Math.min(maxT, limit + 24); t += 1) {
+      if (!sectionClear(ix, cand, e, atStart, t, [o.lat], -0.1)) last = t
+    }
+    if (last > 0) walkBlock[o.side < 0 ? 0 : 1] = last + 0.5
+  }
+  const fallback = alt.firstInner >= 0 ? alt.firstInner : found.firstClear >= 0 ? found.firstClear : 1
+  return { mouth: fallback, firstClear: fallback, walkBlock }
 }
 
 function computeJunctions(net: RoadNetwork): JunctionData {
@@ -338,8 +553,22 @@ function computeJunctions(net: RoadNetwork): JunctionData {
 
   const trimStart = new Float32Array(edges.length)
   const trimEnd = new Float32Array(edges.length)
+  const walkBlock = new Float32Array(edges.length * 4)
   const junctions: Junction[] = []
   const armOf = new Map<number, JunctionArm>() // edge.id * 2 + (atStart ? 0 : 1)
+  // 中央分離帯の側は歩道がないので、口の判定で歩道の外端として相手にしない
+  const median = findMedians(net)
+  const segIndex = buildSegIndex(net)
+  /** 歩道のある側（中央分離帯でない側）の、中心から dist の横位置 */
+  const sideLats = (e: Edge, walk: number, dist: number): { lat: number; side: number }[] => {
+    const lats: { lat: number; side: number }[] = []
+    if (walk <= 0) return lats
+    for (const side of [-1, 1]) {
+      if (median[e.id] & (side < 0 ? 1 : 2)) continue
+      lats.push({ lat: side * dist, side })
+    }
+    return lats
+  }
 
   // 横断歩道の長さ（道路の向きの幅）
   const crossLen = (e: Edge) => (RANK[e.kind] >= 4 ? 4 : e.width < 5 ? 2.5 : 3)
@@ -374,26 +603,9 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     const marked = (x: (typeof ext)[number]) => x.edge.kind !== 'service' && !x.edge.link
     const prios = ext.filter(marked).map((x) => priority(x.edge))
     if (ext.length < 2) continue
-    // 当たりを調べる相手（交差点の近く 80m の区間だけ）
-    const segs: { e: Edge; ax: number; az: number; bx: number; bz: number; hw: number; ux: number; uz: number }[] = []
-    for (const e of [...internal, ...ext.map((a) => a.edge)]) {
-      const hw = e.width / 2
-      for (let i = 0; i < e.pointCount - 1; i++) {
-        const ax = e.xs[i], az = e.zs[i], bx = e.xs[i + 1], bz = e.zs[i + 1]
-        if (segDist(cx, cz, ax, az, bx, bz) > 80) continue
-        const l = Math.hypot(bx - ax, bz - az) || 1
-        segs.push({ e, ax, az, bx, bz, hw, ux: (bx - ax) / l, uz: (bz - az) / l })
-      }
-    }
-    // (x, z) が他の道路の車道の上か。向きがほぼ同じ（並んで走る上下線の片方など）の道路は相手にしない
-    const hitsOther = (self: Edge, x: number, z: number, dx: number, dz: number) => {
-      for (const s of segs) {
-        if (s.e === self) continue
-        if (Math.abs(s.ux * dx + s.uz * dz) > 0.94) continue
-        if (segDist(x, z, s.ax, s.az, s.bx, s.bz) < s.hw + 0.2) return true
-      }
-      return false
-    }
+    // 当たりを調べる相手は、腕の回廊にかかる地上の車道ぜんぶ（近くの別交差点・合流路も含む）
+    const connected = new Set<number>([...internal, ...ext.map((a) => a.edge)].map((e) => e.id))
+    const candAll = new Set<number>()
 
     const arms: JunctionArm[] = []
     const hullPts: { x: number; y: number; z: number; arm: number; side: number }[] = []
@@ -429,45 +641,49 @@ function computeJunctions(net: RoadNetwork): JunctionData {
       // 向こうの端も交差点なら、半分までしか使えない
       const otherEnd = nodes.get(a.atStart ? e.to : e.from)
       const otherJ = otherEnd && (clusterOf.has(otherEnd.id) || otherEnd.signal)
-      const maxT = Math.max(0.5, Math.min(40, (otherJ ? e.length / 2 : e.length - 1) - 0.5))
-      const lats = [-(hw + walk + 0.3), -hw, 0, hw, hw + walk + 0.3]
-      let t = 1
-      for (; t < maxT; t += 0.5) {
-        let ok = true
-        for (const lat of lats) {
-          for (const tt of [t, t + cw]) {
-            const q = pointAt(e, a.atStart, Math.min(tt, maxT))
-            const p = offsetAt(e, a.atStart, Math.min(tt, maxT), lat)
-            if (hitsOther(e, p.x, p.z, q.dx, q.dz)) {
-              ok = false
-              break
-            }
-          }
-          if (!ok) break
-        }
-        if (ok) break
-      }
-      const mouth = Math.min(t, maxT)
-      let cw0 = mouth, cw1 = mouth, stop = NaN, stopLat0 = 0, stopLat1 = 0
-      const room = (otherJ ? e.length / 2 : e.length - 2) - mouth
+      const maxT = Math.max(0.5, Math.min(45, (otherJ ? e.length / 2 : e.length - 1) - 0.5))
+      const cand = armCandidates(segIndex, net, e, a.atStart, Math.min(maxT, 34) + cw, hw, walk, connected)
+      for (const id of cand) candAll.add(id)
+      const { mouth, firstClear, walkBlock: wb } = findMouth(
+        segIndex, cand, e, a.atStart, maxT,
+        [-hw, 0, hw], sideLats(e, walk, hw + walk + 0.3),
+      )
+      // 口が横切る道路の先まで下がった場合でも、横断歩道・停止線は交差点の入口
+      // （最初に外れた所）に置く。遠くに置くと MOB が交差点のはるか手前で止まってしまう
+      const cwBase = mouth - firstClear > 12 ? firstClear : mouth
+      let cw0 = mouth, cw1 = mouth, stop = NaN, stopLat0 = 0, stopLat1 = 0, tactile = true
+      const room = (otherJ ? e.length / 2 : e.length - 2) - cwBase
       if ((wantCross || wantStop) && room > cw + 2) {
         if (wantCross) {
-          cw0 = mouth + 0.3
+          cw0 = cwBase + 0.3
           cw1 = cw0 + cw
+          // 横断歩道の範囲が他の車道にかかる所では、縞と点字ブロックの島が車道に出るので引かない
+          // （停止線と MOB の停止位置は残す）。点字ブロックだけがかかる所は点字ブロックだけ止める
+          const mid = (cw0 + cw1) / 2
+          // 施設内の道（出入口）を横切る横断歩道・点字ブロックは実物でもあるので相手にしない
+          const candRoad = cand.filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+          if (![cw0, mid, cw1].every((tt) => sectionClear(segIndex, candRoad, e, a.atStart, tt, [-hw, 0, hw]))) {
+            cw0 = cw1 = cwBase
+            tactile = false
+          } else if (!sectionClear(segIndex, candRoad, e, a.atStart, mid, sideLats(e, walk, hw + 0.5).map((o) => o.lat), -0.1)) {
+            tactile = false
+          }
         }
         const sr = wantStop ? stopRange(e, a.atStart, hw) : null
         if (sr) {
           // 横断歩道があればその 1.5m 手前、なければ交差点の床のすぐ外
-          stop = wantCross ? cw1 + 1.5 : mouth + 1.0
+          stop = cw1 > cw0 ? cw1 + 1.5 : cwBase + 1.0
           ;[stopLat0, stopLat1] = sr
         }
       }
-      const arm: JunctionArm = { edge: e, atStart: a.atStart, hw, walk, mouth, cw0, cw1, stop, stopLat0, stopLat1 }
+      const arm: JunctionArm = { edge: e, atStart: a.atStart, hw, walk, mouth, cw0, cw1, stop, stopLat0, stopLat1, tactile }
       arms.push(arm)
       armOf.set(e.id * 2 + (a.atStart ? 0 : 1), arm)
       if (a.atStart) trimStart[e.id] = Math.max(trimStart[e.id], mouth)
       else trimEnd[e.id] = Math.max(trimEnd[e.id], mouth)
       for (const side of [-1, 1]) {
+        const k = e.id * 4 + (a.atStart ? 0 : 2) + (side < 0 ? 0 : 1)
+        walkBlock[k] = Math.max(walkBlock[k], wb[side < 0 ? 0 : 1])
         const p = offsetAt(e, a.atStart, mouth, side * hw)
         hullPts.push({ ...p, arm: arms.length - 1, side })
       }
@@ -489,8 +705,21 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     const hull = convexHull(hullPts)
     const ring: number[] = []
     for (const i of hull) ring.push(hullPts[i].x, hullPts[i].y, hullPts[i].z)
-    // 歩道の角: 床の縁で、別の腕の角どうしが隣り合う所
+    // 歩道の角: 床の縁で、別の腕の角どうしが隣り合う所。
+    // ただし角の四角が他の車道に被る所（凸包の縁が近くの別交差点・合流路の車道を横切る所）と、
+    // 四角がねじれる（蝶結びになる）所には作らない。コンクリートの板が車道の中に浮くのを防ぐ
     const corners: number[] = []
+    const candList = [...candAll].filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+    const segCross = (
+      ax: number, az: number, bx: number, bz: number,
+      cx2: number, cz2: number, dx: number, dz: number,
+    ) => {
+      const d = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) =>
+        (qx - px) * (rz - pz) - (qz - pz) * (rx - px)
+      const d1 = d(cx2, cz2, dx, dz, ax, az), d2 = d(cx2, cz2, dx, dz, bx, bz)
+      const d3 = d(ax, az, bx, bz, cx2, cz2), d4 = d(ax, az, bx, bz, dx, dz)
+      return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+    }
     for (let k = 0; k < hull.length; k++) {
       const u = hullPts[hull[k]]
       const v = hullPts[hull[(k + 1) % hull.length]]
@@ -499,6 +728,19 @@ function computeJunctions(net: RoadNetwork): JunctionData {
       if (au.walk <= 0 && av.walk <= 0) continue
       const uo = offsetAt(au.edge, au.atStart, au.mouth, u.side * (au.hw + au.walk))
       const vo = offsetAt(av.edge, av.atStart, av.mouth, v.side * (av.hw + av.walk))
+      if (segCross(u.x, u.z, uo.x, uo.z, v.x, v.z, vo.x, vo.z)) continue
+      if (segCross(u.x, u.z, v.x, v.z, uo.x, uo.z, vo.x, vo.z)) continue
+      let over = false
+      for (const fu of [0.15, 0.5, 0.85]) {
+        for (const fv of [0.3, 0.7]) {
+          const x = (u.x * (1 - fu) + v.x * fu) * (1 - fv) + (uo.x * (1 - fu) + vo.x * fu) * fv
+          const y = (u.y * (1 - fu) + v.y * fu) * (1 - fv) + (uo.y * (1 - fu) + vo.y * fu) * fv
+          const z = (u.z * (1 - fu) + v.z * fu) * (1 - fv) + (uo.z * (1 - fu) + vo.z * fu) * fv
+          if (hitsSegs(segIndex, candList, x, y, z, -0.2)) { over = true; break }
+        }
+        if (over) break
+      }
+      if (over) continue
       corners.push(u.x, u.y, u.z, uo.x, uo.y, uo.z, vo.x, vo.y, vo.z, v.x, v.y, v.z)
     }
     junctions.push({ x: cx, y: cy, z: cz, ring, arms, corners, signal: clusterSignal[ci], midblock: false })
@@ -507,7 +749,7 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   // ---- 合流・分岐: 分かれていく道路の根元だけ切り、すき間を舗装で埋める（横断歩道・停止線なし） ----
   for (const n of nodes.values()) {
     if (n.type !== 'fork') continue
-    const segs = n.arms.map((a) => a.edge)
+    const connected = new Set<number>(n.arms.map((a) => a.edge.id))
     const arms: JunctionArm[] = []
     const hullPts: { x: number; y: number; z: number }[] = [{ x: n.x, y: n.y, z: n.z }]
     n.arms.forEach((a, idx) => {
@@ -516,35 +758,15 @@ function computeJunctions(net: RoadNetwork): JunctionData {
       if (pi < 0) return
       const hw = e.width / 2
       const walk = sidewalkWidth(e)
-      // 分かれていく道路の歩道と車道の端が、ほかの腕の車道にかからなくなる所まで（最大 20m）
+      // 分かれていく道路の歩道と車道の端が、本線や近くの道路の車道にかからなくなる所まで（最大 40m）。
+      // 浅い角度の合流・分岐では 20m では足りず、歩道が本線の車道へ入り込んでいた
       const otherNode = nodes.get(a.atStart ? e.to : e.from)
-      const maxT = Math.max(0.5, Math.min(20, (otherNode && otherNode.type !== 'none' ? e.length / 2 : e.length - 1) - 0.5))
-      const hits = (x: number, z: number) => {
-        for (const o of segs) {
-          if (o === e) continue
-          const ohw = o.width / 2
-          for (let i = 0; i < o.pointCount - 1; i++) {
-            if (segDist(x, z, o.xs[i], o.zs[i], o.xs[i + 1], o.zs[i + 1]) < ohw + 0.2) return true
-          }
-        }
-        return false
-      }
-      let t = 0.5
-      for (; t < maxT; t += 0.5) {
-        let clear = true
-        for (const lat of [-(hw + walk), -hw, hw, hw + walk]) {
-          const p = offsetAt(e, a.atStart, t, lat)
-          if (hits(p.x, p.z)) {
-            clear = false
-            break
-          }
-        }
-        if (clear) break
-      }
-      const mouth = Math.min(t, maxT)
+      const maxT = Math.max(0.5, Math.min(40, (otherNode && otherNode.type !== 'none' ? e.length / 2 : e.length - 1) - 0.5))
+      const cand = armCandidates(segIndex, net, e, a.atStart, maxT, hw, walk, connected)
+      const { mouth } = findMouth(segIndex, cand, e, a.atStart, maxT, [-hw, 0, hw], sideLats(e, walk, hw + walk), 42)
       if (a.atStart) trimStart[e.id] = Math.max(trimStart[e.id], mouth)
       else trimEnd[e.id] = Math.max(trimEnd[e.id], mouth)
-      const arm: JunctionArm = { edge: e, atStart: a.atStart, hw, walk, mouth, cw0: mouth, cw1: mouth, stop: NaN, stopLat0: 0, stopLat1: 0 }
+      const arm: JunctionArm = { edge: e, atStart: a.atStart, hw, walk, mouth, cw0: mouth, cw1: mouth, stop: NaN, stopLat0: 0, stopLat1: 0, tactile: false }
       arms.push(arm)
       armOf.set(e.id * 2 + (a.atStart ? 0 : 1), arm)
       for (const side of [-1, 1]) hullPts.push(offsetAt(e, a.atStart, mouth, side * hw))
@@ -562,20 +784,27 @@ function computeJunctions(net: RoadNetwork): JunctionData {
 
   // ---- 道路の途中の横断歩道（信号だけ） ----
   for (const n of midblocks) {
+    const connected = new Set<number>(n.arms.map((a) => a.edge.id))
     const arms: JunctionArm[] = []
     for (const a of n.arms) {
       const e = a.edge
       if (e.kind === 'service' || e.link) continue
       const hw = e.width / 2
+      const walk = sidewalkWidth(e)
       const cw = crossLen(e)
       if (e.length < cw / 2 + 3) continue
       const sr = stopRange(e, a.atStart, hw)
+      // 点字ブロックの場所が近くの道路の車道の上なら置かない
+      const cand = armCandidates(segIndex, net, e, a.atStart, cw / 2 + 2, hw, walk, connected)
+        .filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+      const tactile = sectionClear(segIndex, cand, e, a.atStart, cw / 4, sideLats(e, walk, hw + 0.5).map((o) => o.lat), -0.1)
       const arm: JunctionArm = {
-        edge: e, atStart: a.atStart, hw, walk: sidewalkWidth(e), mouth: 0,
+        edge: e, atStart: a.atStart, hw, walk, mouth: 0,
         cw0: 0, cw1: cw / 2,
         stop: sr ? cw / 2 + 1.5 : NaN,
         stopLat0: sr ? sr[0] : 0,
         stopLat1: sr ? sr[1] : 0,
+        tactile,
       }
       arms.push(arm)
       armOf.set(e.id * 2 + (a.atStart ? 0 : 1), arm)
@@ -597,7 +826,7 @@ function computeJunctions(net: RoadNetwork): JunctionData {
   // （点ごとの腕・束・作業用の Map など、23区全域で数百MB）を抱えたまま残り続けるため
   const { contains, containsJunction, containsJunctionAt } = buildContainment(junctions)
 
-  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median: findMedians(net) }
+  return { junctions, trimStart, trimEnd, stopEnd, contains, containsJunction, containsJunctionAt, median, walkBlock }
 }
 
 /** 点が交差点の床・横断歩道の中かの判定（格子で引く）。computeJunctions の作業用データを抱えないよう独立させる */
