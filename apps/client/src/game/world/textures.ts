@@ -912,6 +912,60 @@ export function fenceTexture(): THREE.CanvasTexture {
   return fence
 }
 
+let tokyoFence: THREE.CanvasTexture | null = null
+/**
+ * 東京都道の歩道ガードレール（濃い緑の細い金属フェンス）。
+ * 実写（都道沿いの横断防止柵）は、支柱の間に逆U字（アーチ）の横桟が
+ * 繰り返され、中に縦の細桟、下に横桟が入る形。透過で桟だけを描き
+ * （alphaTest で抜く）、横 = 支柱間隔2m の繰り返し、縦 = 高さ0.88m 全体。
+ * 遠くでは細桟が消えてもアーチと支柱の輪郭が残るよう、線は太めに描く。
+ */
+export function tokyoFenceTexture(): THREE.CanvasTexture {
+  if (tokyoFence) return tokyoFence
+  const W = Math.round(256 * TS())
+  const H = Math.round(128 * TS())
+  const [c, ctx] = canvas(W, H)
+  ctx.clearRect(0, 0, W, H)
+  const green = 'rgba(27,84,52,1)'
+  const dark = 'rgba(20,64,40,1)'
+  ctx.strokeStyle = green
+  ctx.lineCap = 'round'
+  // アーチ（支柱の上部から上がって次の支柱へ下る逆U字）。二重にする
+  for (const [inset, top, lw] of [[0, 26, 9], [16, -6, 6]] as const) {
+    ctx.lineWidth = Math.max(2, lw * TS())
+    ctx.beginPath()
+    ctx.moveTo(inset * TS(), H * 0.42)
+    ctx.quadraticCurveTo(W / 2, -top * TS(), W - inset * TS(), H * 0.42)
+    ctx.stroke()
+  }
+  // 縦の細桟（アーチの中）
+  ctx.strokeStyle = dark
+  ctx.lineWidth = Math.max(1.6, 5 * TS())
+  for (const fx of [0.25, 0.5, 0.75]) {
+    const x = W * fx
+    // アーチの高さに合わせて上端を決める（中央ほど高い）
+    const topY = H * (0.42 - 0.34 * Math.sin(Math.PI * fx))
+    ctx.beginPath()
+    ctx.moveTo(x, topY)
+    ctx.lineTo(x, H * 0.94)
+    ctx.stroke()
+  }
+  // 横桟（中段と下段）
+  ctx.strokeStyle = green
+  ctx.lineWidth = Math.max(2, 7 * TS())
+  for (const fy of [0.58, 0.94]) {
+    ctx.beginPath()
+    ctx.moveTo(0, H * fy)
+    ctx.lineTo(W, H * fy)
+    ctx.stroke()
+  }
+  // 支柱（繰り返しの端。実物の支柱は立体でも置くので、絵では細め）
+  ctx.fillStyle = dark
+  ctx.fillRect(0, H * 0.3, 9 * TS(), H * 0.7)
+  tokyoFence = finish(c)
+  return tokyoFence
+}
+
 let sidewalk: THREE.CanvasTexture | null = null
 /**
  * 立体歩道の上面（RoadBuilder の curb）。横 = 2m 繰り返し、縦 = 歩道の幅全体。

@@ -2,32 +2,37 @@
  * カントリーサイン（境界標識）の描画。
  *
  * 設置場所は countrySign.ts が行政界データ（boundaries.ts）から探す。
- * 板は実物の地名標識に合わせて青地に白文字・白い細枠で、
- *   - 区界・市界: 市区町村名だけの1段
- *   - 県境: 上段に都県名、下段に市区町村名の2段（県標識の下に市・区標識）
- * を進む向きの左側、歩道の上に立てる。橋・トンネルの中と交差点の中には
- * 立てず、境界の少し先で立てられる所を探す（橋で県境をまたぐ場合は
- * 橋を渡り切った先になることがある）。
+ * 板と柱の形は実物の写真（新宿区、埼玉県／川口市）に合わせる:
+ *   - 板は白地の横長板に青い縁取り。左に自治体の紋章、その右に
+ *     地名（青文字）と小さい英字（Shinjuku City など）
+ *   - 区界・市界は市区町村名の板1枚、県境は上段に都県名・下段に
+ *     市区町村名の板を2枚、すき間を空けて重ねる
+ *   - 柱は進む向きの左側・歩道の縁に立て、横に張り出したアームから
+ *     板を吊るして車道の上方（下端は路面から約4.35m、信号機と同程度の
+ *     高さ）に出す。橋・トンネルの中と交差点の中には立てず、境界の
+ *     少し先で立てられる所を探す（橋で県境をまたぐ場合は橋を渡り
+ *     切った先になることがある）
  *
- * 板の絵は地名の組み合わせごとに1枚のアトラスへまとめ、
- * 1km 四方ごとに InstancedMesh 2つ（板・柱）で描く（RegSigns と同じ方式）。
+ * 板の絵は地名ごとに1枚のアトラスへまとめ、1km 四方ごとに
+ * InstancedMesh（板・柱とアーム）で描く（RegSigns と同じ方式）。
  */
 import * as THREE from 'three'
 import { junctionsOf, roadsideBlock, sidewalkWidth, type Edge, type RoadNetwork } from '@shutoko/shared'
 import { showTile } from './frontFilter.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { COUNTRY_SIGN_OFFSET_M, findCountrySigns, type CountrySignSite } from './countrySign.ts'
+import {
+  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_GAP, COUNTRY_PLATE_H, COUNTRY_PLATE_OVERHANG,
+  COUNTRY_PLATE_W, countrySignEmblemColor, countrySignEmblemKind, countrySignEnglish,
+} from './countrySignLabel.ts'
 
 const COLS = 8
-const CELL_W = 320
-const CELL_H = 224
+/** アトラスの1セル = 板1枚（幅2.3m × 高さ0.68m の比率） */
+const CELL_W = 512
+const CELL_H = 152
 const TILE = 1000
-/** 板の大きさ（m）。2段のときは高くなる */
-const PLATE_W = 1.9
-const PLATE_H1 = 0.72
-const PLATE_H2 = 1.3
-/** 板の下端の高さ（路面から m） */
-const PLATE_BOTTOM = 1.9
+/** アームの高さ（路面から m。板の上端より少し上） */
+const ARM_Y = COUNTRY_PLATE_BOTTOM + COUNTRY_PLATE_H * 2 + COUNTRY_PLATE_GAP + 0.22
 /** 境界から前後この範囲で立てられる所を探す（m） */
 const SEARCH_M = 70
 
@@ -37,7 +42,16 @@ interface SignInst {
   y: number
   z: number
   yaw: number
-  h: number
+}
+
+interface BarInst {
+  x: number
+  y: number
+  z: number
+  yaw: number
+  sx: number
+  sy: number
+  sz: number
 }
 
 interface Tile {
@@ -53,7 +67,6 @@ export class CountrySigns {
   readonly prefectureTotal: number
   private tiles: Tile[] = []
   private keys = new Map<string, number>()
-  private labels = new Map<string, { top: string; bottom: string }>()
   private glow = { value: 0.15 }
   private smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
 
@@ -63,38 +76,52 @@ export class CountrySigns {
   ) {
     const sites = findCountrySigns(net.allEdges, boundaries)
     const signs: SignInst[] = []
-    const poles: { x: number; y: number; z: number; h: number }[] = []
+    const bars: BarInst[] = []
     let prefectureTotal = 0
+    let siteTotal = 0
     for (const site of sites) {
       const placed = this.place(site)
       if (!placed) continue
       const area = boundaries.areas[site.area]
-      const top = site.prefectureBorder ? area.prefecture : area.municipality
-      const bottom = site.prefectureBorder ? area.municipality : ''
-      const key = `${top}|${bottom}`
-      if (!this.keys.has(key)) {
-        this.keys.set(key, this.keys.size)
-        this.labels.set(key, { top, bottom })
+      // 県境は都県名の板と市区町村名の板の2枚、区界・市界は1枚
+      const names = site.prefectureBorder ? [area.prefecture, area.municipality] : [area.municipality]
+      const yaw = Math.atan2(-placed.dx, -placed.dz)
+      // 柱から車道側（進む向きの右）へ張り出す向き
+      const rx = -placed.dz, rz = placed.dx
+      const cx = placed.x + rx * COUNTRY_PLATE_OVERHANG
+      const cz = placed.z + rz * COUNTRY_PLATE_OVERHANG
+      names.forEach((name, i) => {
+        if (!this.keys.has(name)) this.keys.set(name, this.keys.size)
+        // 2枚のときは names[0]（都県名）が上、1枚のときは下の位置
+        const row = names.length === 2 ? 1 - i : 0
+        signs.push({
+          key: name,
+          x: cx,
+          y: placed.y + COUNTRY_PLATE_BOTTOM + COUNTRY_PLATE_H / 2 +
+            row * (COUNTRY_PLATE_H + COUNTRY_PLATE_GAP),
+          z: cz,
+          yaw,
+        })
+      })
+      // 柱（歩道の縁）・アーム（車道上方へ張り出す）・吊り金具2本
+      const armLen = COUNTRY_PLATE_OVERHANG + COUNTRY_PLATE_W / 2 + 0.1
+      bars.push({ x: placed.x, y: placed.y + ARM_Y / 2, z: placed.z, yaw, sx: 0.16, sy: ARM_Y, sz: 0.16 })
+      bars.push({
+        x: placed.x + rx * (armLen / 2 - 0.08), y: placed.y + ARM_Y, z: placed.z + rz * (armLen / 2 - 0.08),
+        yaw, sx: armLen, sy: 0.11, sz: 0.11,
+      })
+      const topY = placed.y + COUNTRY_PLATE_BOTTOM +
+        (names.length === 2 ? COUNTRY_PLATE_H * 2 + COUNTRY_PLATE_GAP : COUNTRY_PLATE_H)
+      for (const off of [-COUNTRY_PLATE_W / 2 + 0.35, COUNTRY_PLATE_W / 2 - 0.35]) {
+        bars.push({
+          x: cx + rx * off, y: (placed.y + ARM_Y + topY) / 2, z: cz + rz * off,
+          yaw, sx: 0.05, sy: placed.y + ARM_Y - topY, sz: 0.05,
+        })
       }
-      const h = bottom ? PLATE_H2 : PLATE_H1
-      signs.push({
-        key,
-        x: placed.x,
-        // 板の面は2段分の高さで張り、1段は下寄りに描いて上を透明にする
-        y: placed.y + PLATE_BOTTOM + PLATE_H2 / 2,
-        z: placed.z,
-        yaw: Math.atan2(-placed.dx, -placed.dz),
-        h: PLATE_H2,
-      })
-      poles.push({
-        x: placed.x + placed.dx * 0.07,
-        y: placed.y,
-        z: placed.z + placed.dz * 0.07,
-        h: PLATE_BOTTOM + h,
-      })
+      siteTotal++
       if (site.prefectureBorder) prefectureTotal++
     }
-    this.total = signs.length
+    this.total = siteTotal
     this.prefectureTotal = prefectureTotal
 
     const rows = Math.max(1, Math.ceil(this.keys.size / COLS))
@@ -102,7 +129,7 @@ export class CountrySigns {
       map: this.drawAtlas(rows),
       alphaTest: 0.5,
       side: THREE.DoubleSide,
-      roughness: 0.55,
+      roughness: 0.5,
     })
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uGlow = this.glow
@@ -117,25 +144,24 @@ export class CountrySigns {
         '#include <map_fragment>',
         `#include <map_fragment>
         // 裏は灰色の板。表は夜に少し光って見える（反射材）
-        if (!gl_FrontFacing) diffuseColor.rgb = vec3(0.4);
+        if (!gl_FrontFacing) diffuseColor.rgb = vec3(0.42);
         else totalEmissiveRadiance += diffuseColor.rgb * uGlow;`,
       )
     }
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.5, metalness: 0.6 })
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x8f959c, roughness: 0.45, metalness: 0.65 })
 
     // 1km 四方ごとにまとめる
-    const byTile = new Map<string, { signs: SignInst[]; poles: typeof poles }>()
+    const byTile = new Map<string, { signs: SignInst[]; bars: BarInst[] }>()
     const tileOf = (x: number, z: number) => {
       const k = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
       let t = byTile.get(k)
-      if (!t) byTile.set(k, (t = { signs: [], poles: [] }))
+      if (!t) byTile.set(k, (t = { signs: [], bars: [] }))
       return t
     }
     for (const s of signs) tileOf(s.x, s.z).signs.push(s)
-    for (const p of poles) tileOf(p.x, p.z).poles.push(p)
+    for (const b of bars) tileOf(b.x, b.z).bars.push(b)
     const plane = new THREE.PlaneGeometry(1, 1)
     const box = new THREE.BoxGeometry(1, 1, 1)
-    box.translate(0, 0.5, 0)
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const eul = new THREE.Euler()
@@ -151,7 +177,7 @@ export class CountrySigns {
         t.signs.forEach((s, i) => {
           eul.set(0, s.yaw, 0)
           q.setFromEuler(eul)
-          m.compose(p.set(s.x, s.y, s.z), q, sc.set(PLATE_W, s.h, 1))
+          m.compose(p.set(s.x, s.y, s.z), q, sc.set(COUNTRY_PLATE_W, COUNTRY_PLATE_H, 1))
           mesh.setMatrixAt(i, m)
           cells[i] = this.keys.get(s.key)!
         })
@@ -159,10 +185,12 @@ export class CountrySigns {
         mesh.computeBoundingSphere()
         group.add(mesh)
       }
-      if (t.poles.length) {
-        const mesh = new THREE.InstancedMesh(box, poleMat, t.poles.length)
-        t.poles.forEach((s, i) => {
-          m.compose(p.set(s.x, s.y, s.z), q.identity(), sc.set(0.09, s.h, 0.09))
+      if (t.bars.length) {
+        const mesh = new THREE.InstancedMesh(box, poleMat, t.bars.length)
+        t.bars.forEach((b, i) => {
+          eul.set(0, b.yaw, 0)
+          q.setFromEuler(eul)
+          m.compose(p.set(b.x, b.y, b.z), q, sc.set(b.sx, b.sy, b.sz))
           mesh.setMatrixAt(i, m)
         })
         mesh.computeBoundingSphere()
@@ -175,7 +203,8 @@ export class CountrySigns {
   }
 
   /**
-   * 境界の少し先、進む向きの左側（歩道の上）で立てられる所を探す。
+   * 境界の少し先、進む向きの左側・歩道の縁で柱を立てられる所を探す。
+   * 板はアームで車道上方へ張り出すので、柱は縁石から少し入った所に置く。
    * 橋・トンネルの区間と交差点の中・車道の上・中央分離帯の中は避け、
    * 前方を優先して前後 SEARCH_M まで探す。無ければ立てない。
    */
@@ -233,8 +262,9 @@ export class CountrySigns {
         // 橋・トンネルの上には立てない
         if (hit.e.bridge || hit.e.tunnel) continue
         const walk = sidewalkWidth(hit.e)
-        // 板の中心は車道の端から板半分ぶん外。歩道が狭い所でも車道にはみ出さない
-        const lat = -(hit.e.width / 2 + Math.min(PLATE_W / 2, Math.max(0.55, walk - 0.35)))
+        // 柱は縁石から歩道へ少し入った所（実物は歩道の縁）。
+        // 歩道が広い所でも車道から離れすぎないよう上限を付ける
+        const lat = -(hit.e.width / 2 + Math.min(1.1, Math.max(0.55, walk - 0.5)))
         this.net.sample(hit.e, hit.s, lat, this.smp)
         if (J.contains(this.smp.x, this.smp.z)) continue
         if (roadsideBlock(this.net, this.smp.x, this.smp.z)) continue
@@ -244,68 +274,155 @@ export class CountrySigns {
     return null
   }
 
-  /** 板の絵（青地に白文字・白い細枠。2段は上段が都県名） */
+  /**
+   * 板の絵（白地に青い縁取り、左に紋章、右に地名と英字）。
+   * 実物の比率に合わせ、紋章は板の高さの6割ほど、地名は大きく、
+   * 英字は地名の下に小さく入れる。
+   */
   private drawAtlas(rows: number): THREE.CanvasTexture {
     const c = document.createElement('canvas')
     c.width = COLS * CELL_W
     c.height = rows * CELL_H
     const ctx = c.getContext('2d')!
-    for (const [key, i] of this.keys) {
-      const { top, bottom } = this.labels.get(key)!
+    for (const [name, i] of this.keys) {
       ctx.save()
       ctx.translate((i % COLS) * CELL_W, Math.floor(i / COLS) * CELL_H)
-      // 板の外は透明（alphaTest で抜く）。1段はセルの下寄りに描く
-      const plateH = bottom ? CELL_H : Math.round(CELL_H * (PLATE_H1 / PLATE_H2))
-      const y0 = CELL_H - plateH
-      ctx.fillStyle = '#1d4e9e'
+      // 板の外は透明（alphaTest で抜く）。白地に青い縁取り（二重線）
+      ctx.fillStyle = '#f4f6f8'
       ctx.beginPath()
-      ctx.roundRect(2, y0 + 2, CELL_W - 4, plateH - 4, 14)
+      ctx.roundRect(3, 3, CELL_W - 6, CELL_H - 6, 10)
       ctx.fill()
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 5
+      ctx.strokeStyle = '#1d4e9e'
+      ctx.lineWidth = 7
       ctx.beginPath()
-      ctx.roundRect(11, y0 + 11, CELL_W - 22, plateH - 22, 9)
+      ctx.roundRect(8, 8, CELL_W - 16, CELL_H - 16, 8)
       ctx.stroke()
-      ctx.fillStyle = '#ffffff'
-      ctx.textAlign = 'center'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.roundRect(17, 17, CELL_W - 34, CELL_H - 34, 5)
+      ctx.stroke()
+      // 左の紋章
+      this.drawEmblem(ctx, name, 78, CELL_H / 2, 44)
+      // 地名（青文字、字間を空けて）と、その下の英字
+      const textX = 140
+      const maxW = CELL_W - textX - 28
+      ctx.fillStyle = '#1d4e9e'
+      ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
-      const drawLine = (text: string, cy: number, px: number) => {
-        // 字間を空けて板いっぱいに（実物の地名標識らしく）
-        let size = px
-        ctx.font = `700 ${size}px "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif`
-        const w = ctx.measureText(text).width
-        const maxW = CELL_W - 56
-        if (w > maxW) {
-          size = Math.floor(size * (maxW / w))
-          ctx.font = `700 ${size}px "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif`
-        }
-        const chars = [...text]
-        if (chars.length <= 1) {
-          ctx.fillText(text, CELL_W / 2, cy)
-          return
-        }
-        const total = ctx.measureText(text).width
-        const spacing = Math.min(26, Math.max(0, (maxW - total) / (chars.length - 1)))
-        let x = CELL_W / 2 - (total + spacing * (chars.length - 1)) / 2
-        for (const ch of chars) {
-          const cw = ctx.measureText(ch).width
-          ctx.fillText(ch, x + cw / 2, cy)
-          x += cw + spacing
-        }
+      let size = 74
+      const setFont = (px: number) => {
+        ctx.font = `700 ${px}px "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif`
       }
-      if (bottom) {
-        drawLine(top, y0 + plateH * 0.27, 84)
-        ctx.fillRect(28, y0 + plateH * 0.5 - 2, CELL_W - 56, 4)
-        drawLine(bottom, y0 + plateH * 0.75, 62)
-      } else {
-        drawLine(top, y0 + plateH / 2 + 2, 88)
+      setFont(size)
+      const chars = [...name]
+      const spacingFor = (px: number) => {
+        setFont(px)
+        const total = ctx.measureText(name).width
+        return chars.length > 1
+          ? Math.min(30, Math.max(0, (maxW - total) / (chars.length - 1)))
+          : 0
       }
+      while (size > 30 && ctx.measureText(name).width + spacingFor(size) * (chars.length - 1) > maxW) {
+        size -= 4
+        setFont(size)
+      }
+      const spacing = spacingFor(size)
+      let x = textX
+      for (const ch of chars) {
+        const cw = ctx.measureText(ch).width
+        ctx.fillText(ch, x, CELL_H / 2 - 24)
+        x += cw + spacing
+      }
+      // 英字（地名の下、小さく）
+      const en = countrySignEnglish(name)
+      let enSize = 32
+      const setEn = (px: number) => {
+        ctx.font = `600 ${px}px "Helvetica Neue", Arial, sans-serif`
+      }
+      setEn(enSize)
+      while (enSize > 16 && ctx.measureText(en).width > maxW) {
+        enSize -= 2
+        setEn(enSize)
+      }
+      ctx.fillText(en, textX + 2, CELL_H / 2 + 36)
       ctx.restore()
     }
     const tex = new THREE.CanvasTexture(c)
     tex.colorSpace = THREE.SRGBColorSpace
     tex.anisotropy = 4
     return tex
+  }
+
+  /**
+   * 紋章風の図案を描く。実物の紋章画像は持っていないので、
+   * 自治体ごとに決まる幾何学模様（花弁・輪・菱・弧）を
+   * 実物に寄せた色で描く。
+   */
+  private drawEmblem(
+    ctx: CanvasRenderingContext2D, name: string, cx: number, cy: number, r: number,
+  ): void {
+    ctx.save()
+    ctx.strokeStyle = countrySignEmblemColor(name)
+    ctx.fillStyle = countrySignEmblemColor(name)
+    ctx.lineWidth = 7
+    const kind = countrySignEmblemKind(name)
+    if (kind === 0) {
+      // 花弁の輪（新宿区の紋章のような放射状）
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2
+        ctx.beginPath()
+        ctx.ellipse(
+          cx + Math.cos(a) * r * 0.55, cy + Math.sin(a) * r * 0.55,
+          r * 0.34, r * 0.2, a, 0, Math.PI * 2,
+        )
+        ctx.stroke()
+      }
+      ctx.beginPath()
+      ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (kind === 1) {
+      // 二重の輪と中心の点
+      ctx.beginPath()
+      ctx.arc(cx, cy, r * 0.85, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.lineWidth = 5
+      ctx.beginPath()
+      ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(cx, cy, r * 0.2, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (kind === 2) {
+      // 菱の重なり
+      for (const s of [0.9, 0.58]) {
+        ctx.beginPath()
+        ctx.moveTo(cx, cy - r * s)
+        ctx.lineTo(cx + r * s, cy)
+        ctx.lineTo(cx, cy + r * s)
+        ctx.lineTo(cx - r * s, cy)
+        ctx.closePath()
+        ctx.stroke()
+      }
+      ctx.beginPath()
+      ctx.arc(cx, cy, r * 0.16, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      // 弧の組み合わせ（勾玉風に回る3つの弧）
+      for (let i = 0; i < 3; i++) {
+        const a0 = (i / 3) * Math.PI * 2
+        ctx.beginPath()
+        ctx.arc(cx, cy, r * 0.72, a0, a0 + Math.PI * 1.15)
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.arc(
+          cx + Math.cos(a0 + Math.PI * 1.15) * r * 0.72,
+          cy + Math.sin(a0 + Math.PI * 1.15) * r * 0.72,
+          r * 0.17, 0, Math.PI * 2,
+        )
+        ctx.fill()
+      }
+    }
+    ctx.restore()
   }
 
   /** 近くのタイルだけ表示する */

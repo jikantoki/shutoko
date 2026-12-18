@@ -20,6 +20,7 @@ import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import {
+  GUARDRAIL_FENCE_LAT, GUARDRAIL_FENCE_SPAN, GUARDRAIL_FENCE_TOP,
   GUARDRAIL_MIN_ROOM, GUARDRAIL_POST_LAT, GUARDRAIL_POST_R, GUARDRAIL_POST_TOP, GUARDRAIL_PROFILE,
   GUARDRAIL_TOKYO_GREEN, guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
   guardrailTokyoGreen,
@@ -30,7 +31,7 @@ import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, nee
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
-  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
+  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, tokyoFenceTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 import { farSurfaceNeeded, roadDisposeBudget, roadKeepMarginM } from './roadRetention.ts'
 import { setLiteDataGating } from './dataGating.ts'
@@ -175,7 +176,7 @@ interface TileParts {
   /** 歩道と車道の間のガードレール（波型ビーム）と丸支柱 */
   walkGuard: GeoBuffer
   walkGuardPosts: InstanceList
-  /** 東京都道の区間だけ緑色の歩道ガードレール（ビームと支柱） */
+  /** 東京都道の区間だけ濃い緑の金属フェンス（アーチ状の横桟と支柱） */
   walkGuardGreen: GeoBuffer
   walkGuardPostsGreen: InstanceList
   /** 中央分離帯の区間の外側の壁: 縦リブの金属パネルと、その上の金網フェンス・支柱 */
@@ -303,8 +304,16 @@ export class RoadBuilder {
   })
   /** 中央分離帯のガードレール（白い塗装鋼板） */
   private guardMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ec, roughness: 0.38, metalness: 0.35, envMapIntensity: 0.8, side: THREE.DoubleSide })
-  /** 東京都道の歩道ガードレール（緑色の塗装鋼板。国道・他県の県道は白いまま） */
-  private guardGreenMat = new THREE.MeshStandardMaterial({ color: GUARDRAIL_TOKYO_GREEN, roughness: 0.42, metalness: 0.3, envMapIntensity: 0.8, side: THREE.DoubleSide })
+  /**
+   * 東京都道の歩道ガードレール（濃い緑の細い金属フェンス。アーチ状の
+   * 横桟が繰り返される絵を透過で描く。国道・他県の県道は白い波型ビーム）
+   */
+  private guardGreenMat = new THREE.MeshStandardMaterial({
+    map: tokyoFenceTexture(), alphaTest: 0.35, roughness: 0.45, metalness: 0.35,
+    envMapIntensity: 0.7, side: THREE.DoubleSide,
+  })
+  /** 東京都道フェンスの支柱（濃い緑の塗装鋼管） */
+  private guardGreenPostMat = new THREE.MeshStandardMaterial({ color: GUARDRAIL_TOKYO_GREEN, roughness: 0.45, metalness: 0.35, envMapIntensity: 0.7, side: THREE.DoubleSide })
   private panelWallMat = new THREE.MeshStandardMaterial({
     map: panelWallTexture(),
     roughness: 0.5,
@@ -861,7 +870,7 @@ export class RoadBuilder {
         m.castShadow = m.receiveShadow = true
         group.add(m)
       }
-      const walkGuardPostsGreen = p.walkGuardPostsGreen.toMesh(this.guardPostGeo, this.guardGreenMat)
+      const walkGuardPostsGreen = p.walkGuardPostsGreen.toMesh(this.guardPostGeo, this.guardGreenPostMat)
       if (walkGuardPostsGreen) {
         walkGuardPostsGreen.name = 'detail'
         walkGuardPostsGreen.castShadow = true
@@ -1350,8 +1359,9 @@ export class RoadBuilder {
   private guardNormals = guardrailProfileNormals()
 
   /**
-   * 歩道と車道の間のガードレール。縁石の上の歩道側に、波型ビームと
-   * 4m おきの丸支柱を立てる（東京都道の区間だけ緑色、それ以外は白）。
+   * 歩道と車道の間のガードレール。縁石の上の歩道側に、国道・他県の県道は
+   * 波型ビームと4mおきの丸支柱、東京都道の区間だけ濃い緑の細い金属
+   * フェンス（アーチ状の横桟の絵＋細い支柱）を立てる。
    * 横断歩道の所は途切れさせ、区間の端は
    * 袖部として断面をふさぐ。隣の車道が近くて歩道が細い所（立体歩道の
    * 幅を縮めている側）は、支柱の後ろに歩く幅が残る所だけ立てる
@@ -1368,7 +1378,7 @@ export class RoadBuilder {
       const room = near.level ? near.d / 2 : near.d - 0.35
       return room >= GUARDRAIL_MIN_ROOM
     }
-    // 東京都道の区間だけ緑色（県境をまたぐエッジは区間ごとに色が切り替わる。
+    // 東京都道の区間だけ緑フェンス（県境をまたぐエッジは区間ごとに形が切り替わる。
     // 判定は行政界の25m格子なので、切り替わりは境界から最大で格子半分ぶんずれる）
     const greenAt = (s: number): boolean => {
       if (!this.boundaries || (e.kind !== 'primary' && e.kind !== 'secondary')) return false
@@ -1380,6 +1390,14 @@ export class RoadBuilder {
       this.net.sample(e, s, 0, smp)
       const ox = -smp.dz * side, oz = smp.dx * side
       const buf = green ? tp.walkGuardGreen : tp.walkGuard
+      if (green) {
+        // 東京都道はフェンスの帯（下端〜上端）。絵は2mごとにアーチが繰り返される
+        const v = [0.04, GUARDRAIL_FENCE_TOP].map((y) => buf.vertex(
+          smp.x + ox * (hw + GUARDRAIL_FENCE_LAT), smp.y + y, smp.z + oz * (hw + GUARDRAIL_FENCE_LAT),
+          -ox, 0, -oz, s / GUARDRAIL_FENCE_SPAN, y / GUARDRAIL_FENCE_TOP,
+        ))
+        return { s, v, tp, green }
+      }
       const v = GUARDRAIL_PROFILE.map((p, i) => {
         const n = this.guardNormals[i]
         return buf.vertex(
@@ -1415,7 +1433,7 @@ export class RoadBuilder {
           prev = prev ? section(prev.s, tp, prev.green) : null
         }
         if (prev) {
-          // 区間の色は中点で決める（県境で緑と白が切り替わる）
+          // 区間の形は中点で決める（県境で緑フェンスと白ビームが切り替わる）
           const green = greenAt((prev.s + s) / 2)
           const from = prev.green === green && prev.tp === tp ? prev : section(prev.s, tp, green)
           const cur = section(s, tp, green)
@@ -1429,19 +1447,20 @@ export class RoadBuilder {
         }
       }
       if (prev) cap(prev)
-      // 支柱（4m おき＋両端。ビームの後ろ、歩道の縁石の上に立てる）
+      // 支柱（4m おき＋両端。歩道の縁石の上に立てる。
+      // 東京都道のフェンスは絵のアーチが2mごとに支柱を描くので、
+      // 立体の支柱は4mおきに細く置いて奥行きを付ける）
       for (const s of guardrailPosts(a, b)) {
         if (!roomOk(s)) continue
         const green = greenAt(s)
-        this.net.sample(e, s, side * (hw + GUARDRAIL_POST_LAT), smp)
-        const postH = GUARDRAIL_POST_TOP - 0.02
+        const lat = green ? GUARDRAIL_FENCE_LAT : GUARDRAIL_POST_LAT
+        this.net.sample(e, s, side * (hw + lat), smp)
+        const postH = (green ? GUARDRAIL_FENCE_TOP - 0.08 : GUARDRAIL_POST_TOP) - 0.02
         const posts = green
           ? this.tileParts(smp.x, smp.z).walkGuardPostsGreen
           : this.tileParts(smp.x, smp.z).walkGuardPosts
-        posts.add(
-          smp.x, smp.y + 0.02 + postH / 2, smp.z, 0,
-          GUARDRAIL_POST_R * 2, postH, GUARDRAIL_POST_R * 2,
-        )
+        const d = green ? 0.09 : GUARDRAIL_POST_R * 2
+        posts.add(smp.x, smp.y + 0.02 + postH / 2, smp.z, 0, d, postH, d)
       }
     }
   }

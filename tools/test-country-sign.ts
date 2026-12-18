@@ -13,6 +13,10 @@ import {
   findCountrySigns,
   type CountrySignEdge,
 } from '../apps/client/src/game/world/countrySign.ts'
+import {
+  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_H, COUNTRY_PLATE_W,
+  countrySignEmblemColor, countrySignEnglish,
+} from '../apps/client/src/game/world/countrySignLabel.ts'
 
 let fail = 0
 const check = (name: string, cond: boolean) => {
@@ -131,6 +135,19 @@ check('実データ: 川口駅は川口市', at(35.8015, 139.7167)?.municipality
 check('実データ: 浦安駅は浦安市', at(35.6607, 139.8916)?.municipality === '浦安市')
 check('実データ: 池袋駅は豊島区', at(35.7295, 139.7109)?.municipality === '豊島区')
 check('実データ: 都県は4件', real.areas.filter((a) => a.level === 4).length === 4)
+
+
+
+// 板面の英字と紋章の色（実物の写真に合わせる）
+check('新宿区の英字', countrySignEnglish('新宿区') === 'Shinjuku City')
+check('埼玉県の英字', countrySignEnglish('埼玉県') === 'Saitama Pref')
+check('川口市の英字', countrySignEnglish('川口市') === 'Kawaguchi City')
+check('政令市区の英字', countrySignEnglish('川崎市川崎区') === 'Kawasaki City, Kawasaki Ward')
+check('埼玉県の紋章は赤', countrySignEmblemColor('埼玉県') === '#c8102e')
+check('新宿区の紋章は青', countrySignEmblemColor('新宿区') === '#1d4e9e')
+// 板は横長で、車道上方（トラックの上を通る高さ）に吊るす
+check('板は横長（幅2m超・高さ1m未満）', COUNTRY_PLATE_W > 2 && COUNTRY_PLATE_H < 1)
+check('板の下端は4m超', COUNTRY_PLATE_BOTTOM > 4)
 
 if (fail) {
   console.log(`${fail} 件失敗`)

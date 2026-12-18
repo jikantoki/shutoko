@@ -3,6 +3,9 @@
  * 使い方: node tools/test-guardrail.ts
  */
 import {
+  GUARDRAIL_FENCE_LAT,
+  GUARDRAIL_FENCE_SPAN,
+  GUARDRAIL_FENCE_TOP,
   GUARDRAIL_MIN_ROOM,
   GUARDRAIL_POST_LAT,
   GUARDRAIL_POST_R,
@@ -62,7 +65,12 @@ check('法線は単位ベクトル', normals.every((n) => Math.abs(Math.hypot(n.
 check('上の山の法線は車道側を向く', normals[1].lat < 0)
 check('谷の法線も車道側を向く', normals[2].lat < 0)
 
-// 東京都道だけ緑色（国道・他県の県道は白いまま）
+// 東京都道のフェンスは細い金属柵（高さ0.88m、縁石の近く、アーチ2m繰り返し）
+check('フェンス上端は0.8〜0.95m', GUARDRAIL_FENCE_TOP >= 0.8 && GUARDRAIL_FENCE_TOP <= 0.95)
+check('フェンスは縁石の近くに立つ', GUARDRAIL_FENCE_LAT > 0.25 && GUARDRAIL_FENCE_LAT < GUARDRAIL_POST_LAT)
+check('アーチの繰り返しは2m', GUARDRAIL_FENCE_SPAN === 2)
+
+// 東京都道だけ緑フェンス（国道・他県の県道は白いまま）
 check('東京都の主要都道は緑', guardrailTokyoGreen('primary', '東京都'))
 check('東京都の都道は緑', guardrailTokyoGreen('secondary', '東京都'))
 check('東京都内でも国道は白', !guardrailTokyoGreen('trunk', '東京都'))
