@@ -37,6 +37,7 @@ tools/
   test-data-gating.ts 低画質データゲーティング（バス停・建物名看板・屋上広告・小物POI・営業時間・住所）の判定検証
   test-nearest-road.ts 最近傍道路索引（型付き配列化）が旧方式と同じ最近傍を返すかの検証
   test-player-history.ts プレイヤー履歴記録（走行距離・受注の緯度経度/時刻/完了可否）と統計・管理データ保持（消さない）の静的検証
+  test-login-bonus.ts    ログインボーナス（日本時間で1日1回500コイン・台帳の冪等キー・受け取りバナー）の静的検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
@@ -516,6 +517,7 @@ API（`apps/account/public/index.php`）:
 | `PUT /me/settings` | 設定（名前・ナンバー・車種・色・装備・ホーン等）だけ更新 |
 | `POST /me/coins/charge` | 料金（ホーン・チャット・ジャンプ・高速。額はサーバー決定、冪等キーつき） |
 | `POST /me/coins/driving` | 運転コイン（サーバー時刻で1分に1回まで） |
+| `POST /me/login-bonus` | ログインボーナス（日本時間で1日1回500コイン。その日最初に開いたときに呼ぶ。付与済みなら `granted: false`） |
 | `POST /me/cars/purchase` | 車両購入（残高・所有はサーバー判定） |
 | `POST /me/violations` | 違反・事故の記録（追加のみ。削除APIは無い） |
 | `POST /me/progress` | オドメーター・燃料・現在位置（オドメーターは単調増加と増加上限を検証。累計は `player_state.odometerKm`、増加分は日別に `player_distance_daily` へ積む） |
@@ -618,6 +620,18 @@ API（`apps/account/public/index.php`）:
 - **車両価格（2026-12-18）**: 軽系8車種と原付以外は1車種30,000コインに変更しました
   （従来1,000コイン。クライアントとサーバーの `CAR_PRICE` を揃え、残高・所有の判定は
   従来どおりサーバー側です。購入済み車種はそのまま使えます）
+- **ログインボーナス（2026-12-18）**: 日本時間で1日1回、500コインを付与します。
+  トークンは30日有効で毎日ログインし直すとは限らないため、実際のログイン時だけでなく
+  「その日最初に開いたとき」（ログイン直後・起動時のログイン復元・開いたまま日付が
+  変わったときの定期同期）にクライアントが `POST /me/login-bonus` を呼びます。
+  日付はサーバー時刻を日本時間に直して決め、専用テーブルは作らず `coin_ledger` の
+  冪等キー `login-bonus:YYYY-MM-DD`（日本時間の日付）で二重付与を防ぐので、
+  端末の時計をずらしたり何度呼んだりしても1日1回しか付きません（別端末・別タブで
+  同時に初回が重なった場合も、片方は付与済みとして現在の残高を返します）。
+  新規登録した日もその日の分が付きます。受け取ったときは画面上部に
+  「ログインボーナス +500コイン（残高○コイン）」のバナーを出し、閉じるか10秒で消えます。
+  実装は `EconomyTrait::claimLoginBonus`、`apps/client/src/game/account.ts` の
+  `claimLoginBonus`、`apps/client/src/App.vue` のバナーです
 
 管理画面（`/admin`）に入れるアカウントと、アカウント一覧・公開プロフィール:
 

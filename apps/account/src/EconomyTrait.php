@@ -36,6 +36,8 @@ trait EconomyTrait
     private const CAR_PRICE = 30000;
     private const QUEST_GOAL = 5;
     private const QUEST_BONUS = 5000;
+    /** ログインボーナス（2026-12-18追加。日本時間で1日1回、その日最初に開いたとき） */
+    private const LOGIN_BONUS_COINS = 500;
     private const FEES = ['horn' => 1, 'chat' => 5, 'jump' => 200];
 
     private bool $economySchemaReady = false;
@@ -696,6 +698,51 @@ trait EconomyTrait
             }
             throw $e;
         }
+    }
+
+    /**
+     * ログインボーナス（日本時間で1日1回、500コイン）。
+     *
+     * トークンは30日有効で毎日ログインし直すとは限らないため、実際のログイン時
+     * だけでなく「その日最初に開いたとき」にクライアントが呼ぶ形にする。
+     * 日付はサーバー時刻を日本時間に直して決め、coin_ledger の冪等キー
+     * （login-bonus:YYYY-MM-DD）で二重付与を防ぐので、端末の時計をずらしたり
+     * 何度呼んだりしても1日1回しか付かない。
+     *
+     * @return array{coins:int, bonusCoins:int, granted:bool, day:string}
+     */
+    public function claimLoginBonus(string $secretId): array
+    {
+        $day = gmdate('Y-m-d', time() + 9 * 3600);
+        try {
+            $result = $this->applyCoinDelta(
+                $secretId,
+                self::LOGIN_BONUS_COINS,
+                'login-bonus',
+                'login-bonus:' . $day,
+                self::LOGIN_BONUS_COINS,
+            );
+        } catch (\PDOException $e) {
+            // 別端末・別タブと同時にその日の初回が重なると、台帳の一意キーで
+            // 片方が弾かれる。その場合は付与済みとして現在の残高を返す
+            if ((string) $e->getCode() !== '23000') {
+                throw $e;
+            }
+            $result = ['coins' => 0, 'delta' => self::LOGIN_BONUS_COINS, 'applied' => false];
+        }
+        $coins = (int) $result['coins'];
+        if (!$result['applied']) {
+            // 付与済みのとき台帳が返すのは付与直後の残高で古いため、現在残高を取り直す
+            $stmt = $this->pdo->prepare('SELECT coins FROM player_state WHERE secretId = ?');
+            $stmt->execute([$secretId]);
+            $coins = (int) $stmt->fetchColumn();
+        }
+        return [
+            'coins' => $coins,
+            'bonusCoins' => self::LOGIN_BONUS_COINS,
+            'granted' => (bool) $result['applied'],
+            'day' => $day,
+        ];
     }
 
     /** 料金の徴収（額はサーバー側で決める。高速料金だけ直線距離から計算し上限を付ける） */

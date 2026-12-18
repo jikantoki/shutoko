@@ -47,6 +47,8 @@ export const account = reactive({
   syncStatus: '',
   /** API に届かない等でアカウント機能が使えないときの理由（空なら使える） */
   unavailable: '',
+  /** ログインボーナスを受け取った直後の表示（App.vue のバナー。閉じるか10秒で消える） */
+  loginBonus: null as { coins: number; balance: number; day: string } | null,
 })
 
 let token = ''
@@ -359,6 +361,8 @@ function startAutoSync(): void {
     void pushSettings()
     void pullState()
     void flushPendingOps()
+    // 開いたまま日本時間の日付が変わったら、その日の分を受け取る（済んでいれば何もしない）
+    void claimLoginBonus()
   }, 30_000)
   window.addEventListener('beforeunload', () => {
     void pushSettings()
@@ -440,6 +444,50 @@ export function chargeServer(kind: 'horn' | 'chat' | 'jump' | 'highway', amount:
 /** 運転コイン（サーバー時刻で1分に1回まで） */
 export function drivingCoinServer(): void {
   queueOp('/me/coins/driving', { idempotencyKey: newKey('driving') }, 1)
+}
+
+/**
+ * ログインボーナス（日本時間で1日1回500コイン）。
+ * トークンは30日有効で毎日ログインし直すとは限らないため、ログイン直後と
+ * 起動時のログイン復元、その後の定期同期（開いたまま日付が変わったとき）で呼ぶ。
+ * 付与するかどうか・日付の判定はサーバー側（台帳の冪等キー）が正で、
+ * ここでの日付チェックは無駄な通信を減らすためだけのもの。
+ */
+let loginBonusDay = ''
+let loginBonusNextTry = 0
+let loginBonusTimer: ReturnType<typeof setTimeout> | null = null
+
+export async function claimLoginBonus(): Promise<void> {
+  if (!account.loggedIn) return
+  const jstDay = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
+  if (loginBonusDay && loginBonusDay >= jstDay) return
+  if (Date.now() < loginBonusNextTry) return
+  try {
+    const data = await api('/me/login-bonus', { method: 'POST', body: '{}' })
+    loginBonusDay = typeof data.day === 'string' ? data.day : jstDay
+    if (typeof data.coins === 'number') setCoins(Number(data.coins) + pendingCoinDelta)
+    if (data.granted === true) {
+      account.loginBonus = {
+        coins: Number(data.bonusCoins ?? 500),
+        balance: Number(data.coins ?? 0) + pendingCoinDelta,
+        day: loginBonusDay,
+      }
+      if (loginBonusTimer) clearTimeout(loginBonusTimer)
+      loginBonusTimer = setTimeout(() => {
+        account.loginBonus = null
+      }, 10_000)
+    }
+  } catch (e) {
+    // 受け取りに失敗してもログイン自体は止めない。理由は同期状態に出し、5分後に再試行する
+    loginBonusNextTry = Date.now() + 5 * 60_000
+    account.syncStatus = e instanceof Error ? e.message : 'ログインボーナスの受け取りに失敗しました'
+  }
+}
+
+/** ログインボーナスのバナーを閉じる */
+export function dismissLoginBonus(): void {
+  account.loginBonus = null
+  if (loginBonusTimer) clearTimeout(loginBonusTimer)
 }
 
 /** 車両購入（残高・所有はサーバー判定。失敗したら理由を投げる） */
@@ -530,6 +578,7 @@ async function afterLogin(newToken: string, user: AccountUser): Promise<void> {
   account.unavailable = ''
   await initialSync()
   startAutoSync()
+  void claimLoginBonus()
 }
 
 export async function registerAccount(input: {
@@ -693,9 +742,12 @@ export async function logoutAccount(): Promise<void> {
   }
   token = ''
   lastSettingsHash = ''
+  loginBonusDay = ''
+  loginBonusNextTry = 0
   account.loggedIn = false
   account.user = null
   account.syncStatus = ''
+  account.loginBonus = null
   try {
     localStorage.removeItem(TOKEN_KEY)
   } catch {
@@ -795,6 +847,7 @@ async function doRestoreAccount(): Promise<void> {
     account.loggedIn = true
     await initialSync()
     startAutoSync()
+    void claimLoginBonus()
   } catch (e) {
     // トークン失効・サーバー未起動のどちらでも未ログイン扱い（プレイには再ログインが必要）
     account.loggedIn = false

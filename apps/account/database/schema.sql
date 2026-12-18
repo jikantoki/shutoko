@@ -220,12 +220,14 @@ CREATE TABLE IF NOT EXISTS owned_cars (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- コイン台帳（全ての増減を冪等キーつきで記録。二重課金・二重付与を防ぐ）
+-- ログインボーナス（日本時間で1日1回500コイン）も専用テーブルは作らず、
+-- 冪等キー login-bonus:YYYY-MM-DD（日本時間の日付）で1日1回に絞る
 CREATE TABLE IF NOT EXISTS coin_ledger (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   secretId VARCHAR(64) NOT NULL,
   idempotencyKey VARCHAR(128) NOT NULL COMMENT '再送しても1回だけ計上するためのキー',
   delta BIGINT NOT NULL COMMENT '増減額（マイナスは料金・購入）',
-  reason VARCHAR(64) NOT NULL COMMENT 'charge:horn / purchase:taxi / job:delivery / driving / invite:invitee / invite:inviter / event / admin 等',
+  reason VARCHAR(64) NOT NULL COMMENT 'charge:horn / purchase:taxi / job:delivery / driving / login-bonus / invite:invitee / invite:inviter / event / admin 等',
   balanceAfter BIGINT NOT NULL COMMENT '取引後の残高',
   createdAt INT NOT NULL,
   PRIMARY KEY (id),

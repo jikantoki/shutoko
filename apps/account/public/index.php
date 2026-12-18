@@ -25,6 +25,7 @@ declare(strict_types=1);
  *   PUT  /me/settings     {settings} 設定（名前・ナンバー・車・装備等）だけ更新
  *   POST /me/coins/charge {kind, distanceM?, idempotencyKey} 料金（額はサーバー決定）
  *   POST /me/coins/driving {idempotencyKey} 運転コイン（1分に1回まで）
+ *   POST /me/login-bonus  ログインボーナス（日本時間で1日1回500コイン。その日最初に開いたときに呼ぶ）
  *   POST /me/cars/purchase {model} 車両購入（残高・所有はサーバー判定）
  *   POST /me/violations   {kind, place, accident} 違反・事故の記録（追加のみ）
  *   POST /me/progress     {odometerKm, fuel, position} 走行距離・燃料・位置
@@ -382,6 +383,10 @@ try {
     if ($method === 'POST' && $path === '/me/coins/driving') {
         $body = jsonBody();
         respond(200, ['ok' => true] + $service->drivingCoin($secretId, (string) ($body['idempotencyKey'] ?? '')));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/login-bonus') {
+        respond(200, ['ok' => true] + $service->claimLoginBonus($secretId));
         return;
     }
     if ($method === 'POST' && $path === '/me/cars/purchase') {
