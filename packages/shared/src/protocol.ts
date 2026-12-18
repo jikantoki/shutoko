@@ -280,13 +280,14 @@ export function sanitizeName(name: unknown): string {
 export const MOB_COUNT_MAX = { express: 150_000, ground: 850_000, bicycle: 20_000 } as const
 /**
  * MOB 台数の既定値（見た目台数。2026-12-16に都区内全域の面積に合わせて
- * 首都高4,500・一般道9,500・自転車7,500から変更。全体105,000台）。
+ * 首都高15,000・一般道85,000・自転車5,000とし、2026-12-18に実画面の密度感から
+ * 首都高12,000・一般道55,000・自転車5,000（全体72,000台）へ変更）。
  * 首都高・一般道は実体上限（8,000・16,000台）を超えるため、既定でも
  * 遠方は密度モデルで持ち、プレイヤー近傍だけが実体になる。
  * 環境変数（TRAFFIC_COUNT・GROUND_TRAFFIC・BICYCLE_TRAFFIC）が設定されていればそちらが優先され、
  * 管理画面で変えた値は永続化されないため再起動でこの既定（または環境変数）に戻る。
  */
-export const MOB_COUNT_DEFAULT = { express: 15_000, ground: 85_000, bicycle: 5_000 } as const
+export const MOB_COUNT_DEFAULT = { express: 12_000, ground: 55_000, bicycle: 5_000 } as const
 /** 車（首都高＋一般道）の合計上限（見た目台数） */
 export const MOB_CAR_COUNT_MAX = MOB_COUNT_MAX.express + MOB_COUNT_MAX.ground
 /** 自転車込みの全体上限（見た目台数） */

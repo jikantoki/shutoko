@@ -2,7 +2,7 @@
  * サーバー交通シミュレーションの負荷ベンチマーク。
  *
  * 使い方:
- *   node tools/bench-traffic.ts              既定台数（首都高15000・一般道85000・自転車5000）
+ *   node tools/bench-traffic.ts              既定台数（首都高12000・一般道55000・自転車5000）
  *   node tools/bench-traffic.ts 0.54         既定台数の0.54倍（約5.6万台。本番で限界突破した条件の近似）
  *   node tools/bench-traffic.ts 20000,50000,30000   台数を直接指定（首都高,一般道,自転車）
  *   node tools/bench-traffic.ts 150000,850000,7500  見た目100万台（実体は上限まで、遠方は密度）
@@ -21,6 +21,7 @@ import {
   decodeNetwork,
   encodeSimsNearMulti,
   MOB_ENTITY_CAP,
+  MOB_COUNT_DEFAULT,
 } from '../packages/shared/src/index.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -29,7 +30,9 @@ const net = new RoadNetwork(decodeNetwork(b.buffer.slice(b.byteOffset, b.byteOff
 const arg = process.argv[2] ?? '1'
 const counts = arg.includes(',')
   ? arg.split(',').map(Number)
-  : [15_000, 85_000, 5_000].map((n) => Math.round(n * Number(arg)))
+  : [MOB_COUNT_DEFAULT.express, MOB_COUNT_DEFAULT.ground, MOB_COUNT_DEFAULT.bicycle].map((n) =>
+      Math.round(n * Number(arg)),
+    )
 console.log(`台数 首都高${counts[0]} 一般道${counts[1]} 自転車${counts[2]} 合計${counts[0] + counts[1] + counts[2]}`)
 const sim = new TrafficSim(net, { count: counts[0], entityCap: MOB_ENTITY_CAP.express })
 const ground = new TrafficSim(net, { count: counts[1], mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })

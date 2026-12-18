@@ -11,7 +11,7 @@
  *   node tools/traffic-map.ts --warmup 120 --measure 300   クイック
  *   node tools/traffic-map.ts --out before.json        結果をJSONへ保存
  *   node tools/traffic-map.ts --compare before.json after.json   前後比較（シミュレーションなし）
- *   node tools/traffic-map.ts --counts 15000,85000,0 --seed 1 --focus 5 --hour 17 --top 30
+ *   node tools/traffic-map.ts --counts 12000,55000,0 --seed 1 --focus 5 --hour 17 --top 30
  *   node tools/traffic-map.ts --area ginza --warmup 300 --measure 900 --out ginza-before.json
  *   node tools/traffic-map.ts --area kasumigaseki --radius 1500
  *   node tools/traffic-map.ts --near 35.6717,139.7649,1500
