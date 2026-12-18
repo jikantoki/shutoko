@@ -1,0 +1,139 @@
+/**
+ * カントリーサイン（境界標識）と行政界判定のテスト。
+ * 使い方: node tools/test-country-sign.ts
+ *
+ * 合成した行政界（西=東京都千代田区、東=東京都中央区、北=埼玉県川口市）
+ * と道路で、区界・県境の遷移検出、安定判定、重複除去を確かめる。
+ * あわせて実データ（extras/boundaries.json）が読めて、既知の地点の
+ * 所属が合うことも確かめる。
+ */
+import { readFileSync } from 'node:fs'
+import { BoundaryIndex, type BoundaryData } from '../apps/client/src/game/world/boundaries.ts'
+import {
+  findCountrySigns,
+  type CountrySignEdge,
+} from '../apps/client/src/game/world/countrySign.ts'
+
+let fail = 0
+const check = (name: string, cond: boolean) => {
+  console.log(`${cond ? 'ok' : 'NG'} ${name}`)
+  if (!cond) fail++
+}
+
+// 合成行政界: x<0 が千代田区、x>=0 かつ z>=0 が中央区、z<0 が川口市
+const rect = (x0: number, z0: number, x1: number, z1: number) => [x0, z0, x1, z0, x1, z1, x0, z1]
+const data: BoundaryData = {
+  areas: [
+    ['東京都', '', 4],
+    ['埼玉県', '', 4],
+    ['東京都', '千代田区', 7],
+    ['東京都', '中央区', 7],
+    ['埼玉県', '川口市', 7],
+  ],
+  rings: [
+    [0, rect(-1000, 0, 1000, 1000)],
+    [1, rect(-1000, -1000, 1000, 0)],
+    [2, rect(-1000, 0, 0, 1000)],
+    [3, rect(0, 0, 1000, 1000)],
+    [4, rect(-1000, -1000, 1000, 0)],
+  ],
+}
+const index = new BoundaryIndex(data)
+
+check('西は千代田区', index.areaAt(-100, 100)?.municipality === '千代田区')
+check('東は中央区', index.areaAt(100, 100)?.municipality === '中央区')
+check('北（z<0）は川口市', index.areaAt(100, -100)?.municipality === '川口市')
+check('東京都内判定', index.inTokyo(-100, 100) && !index.inTokyo(100, -100))
+check('範囲外は null', index.areaAt(5000, 5000) === null)
+check('正確な判定も合う', index.contains(3, 100, 100) && !index.contains(3, -100, 100))
+
+/** 直線エッジを作る */
+function edge(
+  kind: string,
+  x0: number, z0: number, x1: number, z1: number,
+  over: Partial<CountrySignEdge> = {},
+): CountrySignEdge {
+  const length = Math.hypot(x1 - x0, z1 - z0)
+  return {
+    kind,
+    link: false,
+    tunnel: false,
+    length,
+    xs: [x0, x1],
+    ys: [0, 0],
+    zs: [z0, z1],
+    cum: [0, length],
+    ...over,
+  }
+}
+
+// 区界を東へまたぐ都道: 中央区の標識が1枚、県境ではない
+const ward = findCountrySigns([edge('primary', -300, 100, 300, 100)], index)
+check('区界で1枚立つ', ward.length === 1)
+check('入る側は中央区', ward[0] && index.areas[ward[0].area].municipality === '中央区')
+check('区界は県境ではない', ward[0] && !ward[0].prefectureBorder)
+check('境界位置は x=0 付近', ward[0] && Math.abs(ward[0].x) < 15)
+
+// 逆向き（西へ）: 千代田区の標識が立つ（両方向から見える）
+const back = findCountrySigns([edge('primary', 300, 100, -300, 100)], index)
+check('逆向きも1枚立つ', back.length === 1 && index.areas[back[0].area].municipality === '千代田区')
+
+// 県境を北へまたぐ国道: 川口市で県境フラグが立つ
+const pref = findCountrySigns([edge('trunk', 100, 300, 100, -300)], index)
+check('県境で1枚立つ', pref.length === 1)
+check('入る側は川口市', pref[0] && index.areas[pref[0].area].municipality === '川口市')
+check('県境フラグが立つ', pref[0] && pref[0].prefectureBorder)
+check('県境位置は z=0 付近', pref[0] && Math.abs(pref[0].z) < 15)
+
+// 区道・生活道路・ランプ・トンネルには立てない
+check('区道には立てない', findCountrySigns([edge('tertiary', -300, 100, 300, 100)], index).length === 0)
+check('生活道路には立てない', findCountrySigns([edge('residential', -300, 100, 300, 100)], index).length === 0)
+check('ランプには立てない', findCountrySigns([edge('primary', -300, 100, 300, 100, { link: true })], index).length === 0)
+check('トンネルには立てない', findCountrySigns([edge('primary', -300, 100, 300, 100, { tunnel: true })], index).length === 0)
+
+// 境界をまたいですぐ戻る短い出入りでは立てない（安定判定）
+const wiggle: CountrySignEdge = {
+  kind: 'secondary', link: false, tunnel: false,
+  xs: [-300, 30, -300], ys: [0, 0, 0], zs: [100, 100, 140],
+  cum: [0, 330, 662], length: 662,
+}
+check('短い出入りでは立てない', findCountrySigns([wiggle], index).length === 0)
+
+// 同じ遷移・同じ向きが近くに重なれば1枚に絞る（側道対策）
+const dup = findCountrySigns([
+  edge('primary', -300, 100, 300, 100),
+  edge('secondary', -300, 130, 300, 130),
+], index)
+check('近くの同じ遷移は1枚', dup.length === 1)
+// 離れていれば両方立つ
+const apart = findCountrySigns([
+  edge('primary', -300, 100, 300, 100),
+  edge('secondary', -300, 500, 300, 500),
+], index)
+check('離れた同じ遷移は両方', apart.length === 2)
+
+// 実データ: 既知の地点の所属
+const real = new BoundaryIndex(
+  JSON.parse(readFileSync('apps/client/public/data/extras/boundaries.json', 'utf8')) as BoundaryData,
+)
+const proj = (lat: number, lon: number): [number, number] => [
+  (lon - 139.7625) * 111320 * Math.cos((35.6795 * Math.PI) / 180),
+  -(lat - 35.6795) * 110950,
+]
+const at = (lat: number, lon: number) => {
+  const [x, z] = proj(lat, lon)
+  return real.areaAt(x, z)
+}
+check('実データ: 東京駅は千代田区', at(35.6812, 139.7671)?.municipality === '千代田区')
+check('実データ: 新宿駅は新宿区', at(35.6896, 139.7006)?.municipality === '新宿区')
+check('実データ: 川崎駅は川崎市川崎区', at(35.5313, 139.6970)?.municipality === '川崎市川崎区')
+check('実データ: 川口駅は川口市', at(35.8015, 139.7167)?.municipality === '川口市')
+check('実データ: 浦安駅は浦安市', at(35.6607, 139.8916)?.municipality === '浦安市')
+check('実データ: 池袋駅は豊島区', at(35.7295, 139.7109)?.municipality === '豊島区')
+check('実データ: 都県は4件', real.areas.filter((a) => a.level === 4).length === 4)
+
+if (fail) {
+  console.log(`${fail} 件失敗`)
+  process.exit(1)
+}
+console.log('全項目OK')

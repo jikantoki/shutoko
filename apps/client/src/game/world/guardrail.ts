@@ -19,6 +19,24 @@
 /** ガードレールを付ける道路の種類 */
 export const GUARDRAIL_KINDS = ['trunk', 'primary', 'secondary'] as const
 
+/**
+ * 東京都道の歩道ガードレールの色（緑）。
+ * 東京都道は歩道の横断防止柵・ガードレールが緑色に塗られているのが
+ * 実物の特徴で、国道・区道や、埼玉・神奈川・千葉の県道は白いまま。
+ * 将来一都三県へ広がっても、緑にするのは東京都内の都道区間だけ。
+ */
+export const GUARDRAIL_TOKYO_GREEN = 0x2e7d4f
+
+/**
+ * その区間のガードレールを緑色にするか。
+ * 主要都道（primary）・都道（secondary）で、東京都内にある区間だけ。
+ * 国道（trunk）は東京都内でも白いまま。都県の判定は行政界データ
+ * （boundaries.ts）で、データが無い場合は白いままにする。
+ */
+export function guardrailTokyoGreen(kind: string, prefecture: string | null | undefined): boolean {
+  return (kind === 'primary' || kind === 'secondary') && prefecture === '東京都'
+}
+
 /** ビームの断面（車道の端からの外向き距離 m、路面からの高さ m）。上から下へ、W型の2つの山 */
 export const GUARDRAIL_PROFILE: readonly { lat: number; y: number }[] = [
   { lat: 0.48, y: 0.82 }, // 上端（歩道側へ折り返す）

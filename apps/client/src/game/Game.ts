@@ -156,6 +156,8 @@ import { MedianWarnings } from './world/MedianWarnings.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns, type ExitInfo } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
+import { CountrySigns } from './world/CountrySigns.ts'
+import { BoundaryIndex, type BoundaryData } from './world/boundaries.ts'
 import { setBodyEnvMap, setCarTextureScale, setReflectiveLite, WHEELBASE } from './vehicles/CarFactory.ts'
 import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
@@ -408,6 +410,8 @@ export class Game {
   private guideSigns!: GuideSigns
   /** 規制標識（道路の規制から自動で立てる） */
   private regSigns!: RegSigns
+  /** カントリーサイン（区界・市界・県境の標識。行政界データが無ければ null） */
+  private countrySigns: CountrySigns | null = null
   /** 信号無視・一時不停止の検知用（今いる一般道のエッジと、停止線の手前の最低速度） */
   private lastGround: { edge: Edge; minV: number; s: number } | null = null
   /**
@@ -945,7 +949,15 @@ export class Game {
     this.setLoading('environment', 1)
     this.setLoading('roads', 0, '道路を組み立て中…')
     await this.yieldToPaint()
-    this.roads = new RoadBuilder(this.net, { lightPools: this.quality.lightPools, terrain: this.terrain })
+    // 行政界（カントリーサインと東京都道の緑ガードレール判定用。約180KB。
+    // 無ければ標識なし・ガードレールは白いまま）
+    const boundaryData = await loadJsonCached<BoundaryData>(`${DATA}/extras/boundaries.json`)
+    const boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
+    this.roads = new RoadBuilder(this.net, {
+      lightPools: this.quality.lightPools,
+      terrain: this.terrain,
+      boundaries,
+    })
     this.scene.add(this.roads.root)
     this.setLoading('roads', 1)
     this.setLoading('propsRailway', 0, '小物と鉄道を組み立て中…')
@@ -996,6 +1008,10 @@ export class Game {
     await this.yieldToPaint()
     this.regSigns = new RegSigns(this.net)
     this.scene.add(this.regSigns.root)
+    if (boundaries) {
+      this.countrySigns = new CountrySigns(this.net, boundaries)
+      this.scene.add(this.countrySigns.root)
+    }
 
     settings.plate = sanitizePlate(settings.plate, settings.carModel)
     this.player = new PlayerCar(
@@ -3858,6 +3874,7 @@ export class Game {
       () => this.landmarks?.update(this.streamCx, this.streamCz, this.quality.viewDistance, this.streamFront),
       () => this.guideSigns.update(this.streamCx, this.streamCz, this.quality.detailRadius * radiusScale(), this.streamFront),
       () => this.regSigns.update(this.streamCx, this.streamCz, Math.min(900, detail())),
+      () => this.countrySigns?.update(this.streamCx, this.streamCz, Math.min(900, detail())),
       () => this.props.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
       // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
       () => this.shops?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
@@ -4223,6 +4240,7 @@ export class Game {
     this.remotes.setNight(sky.night)
     this.guideSigns.setNight(sky.night)
     this.regSigns.setNight(sky.night)
+    this.countrySigns?.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
     this.shops?.setNight(sky.night)
     this.landmarks?.setSky(sky)
@@ -4376,6 +4394,7 @@ export class Game {
         this.junctions.root,
         this.guideSigns.root,
         this.regSigns.root,
+        this.countrySigns?.root ?? null,
         this.signals.root,
         this.medianWarnings.root,
         this.railway.root,

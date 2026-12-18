@@ -21,8 +21,10 @@ import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import {
   GUARDRAIL_MIN_ROOM, GUARDRAIL_POST_LAT, GUARDRAIL_POST_R, GUARDRAIL_POST_TOP, GUARDRAIL_PROFILE,
-  guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
+  GUARDRAIL_TOKYO_GREEN, guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
+  guardrailTokyoGreen,
 } from './guardrail.ts'
+import type { BoundaryIndex } from './boundaries.ts'
 import type { Beside } from './Underpass.ts'
 import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, needsTunnelBackupMask } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
@@ -173,6 +175,9 @@ interface TileParts {
   /** 歩道と車道の間のガードレール（波型ビーム）と丸支柱 */
   walkGuard: GeoBuffer
   walkGuardPosts: InstanceList
+  /** 東京都道の区間だけ緑色の歩道ガードレール（ビームと支柱） */
+  walkGuardGreen: GeoBuffer
+  walkGuardPostsGreen: InstanceList
   /** 中央分離帯の区間の外側の壁: 縦リブの金属パネルと、その上の金網フェンス・支柱 */
   panelWall: GeoBuffer
   fence: GeoBuffer
@@ -298,6 +303,8 @@ export class RoadBuilder {
   })
   /** 中央分離帯のガードレール（白い塗装鋼板） */
   private guardMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ec, roughness: 0.38, metalness: 0.35, envMapIntensity: 0.8, side: THREE.DoubleSide })
+  /** 東京都道の歩道ガードレール（緑色の塗装鋼板。国道・他県の県道は白いまま） */
+  private guardGreenMat = new THREE.MeshStandardMaterial({ color: GUARDRAIL_TOKYO_GREEN, roughness: 0.42, metalness: 0.3, envMapIntensity: 0.8, side: THREE.DoubleSide })
   private panelWallMat = new THREE.MeshStandardMaterial({
     map: panelWallTexture(),
     roughness: 0.5,
@@ -360,15 +367,18 @@ export class RoadBuilder {
   private poolGeo: THREE.PlaneGeometry
 
   private terrain: Terrain | null
+  /** 行政界（東京都道の緑ガードレール判定用。無ければ全部白いまま） */
+  private boundaries: BoundaryIndex | null = null
   /** 外部街灯モデル（未登録なら null で手続き生成の柱・アーム・灯具） */
   private streetlightParts: ModelPart[] | null = null
   private streetlightHeight = 0
 
   constructor(
     private net: RoadNetwork,
-    opts: { lightPools: boolean; terrain?: Terrain | null },
+    opts: { lightPools: boolean; terrain?: Terrain | null; boundaries?: BoundaryIndex | null },
   ) {
     this.terrain = opts.terrain ?? null
+    this.boundaries = opts.boundaries ?? null
     this.streetlightParts = cachedModelParts('streetlight')
     if (this.streetlightParts) this.streetlightHeight = modelPartsHeight(this.streetlightParts)
     const concrete = concreteTexture()
@@ -501,6 +511,8 @@ export class RoadBuilder {
       guardPosts: new InstanceList(),
       walkGuard: new GeoBuffer(),
       walkGuardPosts: new InstanceList(),
+      walkGuardGreen: new GeoBuffer(),
+      walkGuardPostsGreen: new InstanceList(),
       panelWall: new GeoBuffer(),
       fence: new GeoBuffer(),
       fencePosts: new InstanceList(),
@@ -841,6 +853,19 @@ export class RoadBuilder {
         walkGuardPosts.name = 'detail'
         walkGuardPosts.castShadow = true
         group.add(walkGuardPosts)
+      }
+      const walkGuardGreenGeo = p.walkGuardGreen.toGeometry()
+      if (walkGuardGreenGeo) {
+        const m = new THREE.Mesh(walkGuardGreenGeo, this.guardGreenMat)
+        m.name = 'detail'
+        m.castShadow = m.receiveShadow = true
+        group.add(m)
+      }
+      const walkGuardPostsGreen = p.walkGuardPostsGreen.toMesh(this.guardPostGeo, this.guardGreenMat)
+      if (walkGuardPostsGreen) {
+        walkGuardPostsGreen.name = 'detail'
+        walkGuardPostsGreen.castShadow = true
+        group.add(walkGuardPostsGreen)
       }
       const panelGeo = p.panelWall.toGeometry()
       if (panelGeo) {
@@ -1325,8 +1350,9 @@ export class RoadBuilder {
   private guardNormals = guardrailProfileNormals()
 
   /**
-   * 歩道と車道の間のガードレール。縁石の上の歩道側に、白い波型ビームと
-   * 4m おきの丸支柱を立てる。横断歩道の所は途切れさせ、区間の端は
+   * 歩道と車道の間のガードレール。縁石の上の歩道側に、波型ビームと
+   * 4m おきの丸支柱を立てる（東京都道の区間だけ緑色、それ以外は白）。
+   * 横断歩道の所は途切れさせ、区間の端は
    * 袖部として断面をふさぐ。隣の車道が近くて歩道が細い所（立体歩道の
    * 幅を縮めている側）は、支柱の後ろに歩く幅が残る所だけ立てる
    */
@@ -1342,22 +1368,31 @@ export class RoadBuilder {
       const room = near.level ? near.d / 2 : near.d - 0.35
       return room >= GUARDRAIL_MIN_ROOM
     }
-    interface Section { s: number; v: number[]; tp: TileParts }
-    const section = (s: number, tp: TileParts): Section => {
+    // 東京都道の区間だけ緑色（県境をまたぐエッジは区間ごとに色が切り替わる。
+    // 判定は行政界の25m格子なので、切り替わりは境界から最大で格子半分ぶんずれる）
+    const greenAt = (s: number): boolean => {
+      if (!this.boundaries || (e.kind !== 'primary' && e.kind !== 'secondary')) return false
+      this.net.sample(e, s, 0, smp)
+      return guardrailTokyoGreen(e.kind, this.boundaries.areaAt(smp.x, smp.z)?.prefecture)
+    }
+    interface Section { s: number; v: number[]; tp: TileParts; green: boolean }
+    const section = (s: number, tp: TileParts, green: boolean): Section => {
       this.net.sample(e, s, 0, smp)
       const ox = -smp.dz * side, oz = smp.dx * side
+      const buf = green ? tp.walkGuardGreen : tp.walkGuard
       const v = GUARDRAIL_PROFILE.map((p, i) => {
         const n = this.guardNormals[i]
-        return tp.walkGuard.vertex(
+        return buf.vertex(
           smp.x + ox * (hw + p.lat), smp.y + p.y, smp.z + oz * (hw + p.lat),
           ox * n.lat, n.y, oz * n.lat, s / 4, p.y,
         )
       })
-      return { s, v, tp }
+      return { s, v, tp, green }
     }
     // 区間の端（袖部）は断面を扇形にふさぐ
     const cap = (sec: Section) => {
-      for (let i = 1; i + 1 < sec.v.length; i++) sec.tp.walkGuard.tri(sec.v[0], sec.v[i], sec.v[i + 1])
+      const buf = sec.green ? sec.tp.walkGuardGreen : sec.tp.walkGuard
+      for (let i = 1; i + 1 < sec.v.length; i++) buf.tri(sec.v[0], sec.v[i], sec.v[i + 1])
     }
     for (const [a, b] of guardrailRuns(s0, s1, this.crosswalkGaps(e))) {
       const ss: number[] = []
@@ -1377,23 +1412,33 @@ export class RoadBuilder {
           this.net.sample(e, s, 0, smp)
           tp = this.tileParts(smp.x, smp.z)
           chunkStart = s
-          prev = prev ? section(prev.s, tp) : null
+          prev = prev ? section(prev.s, tp, prev.green) : null
         }
-        const cur = section(s, tp)
         if (prev) {
-          for (let i = 0; i + 1 < cur.v.length; i++) tp.walkGuard.quad(prev.v[i], cur.v[i], prev.v[i + 1], cur.v[i + 1])
+          // 区間の色は中点で決める（県境で緑と白が切り替わる）
+          const green = greenAt((prev.s + s) / 2)
+          const from = prev.green === green && prev.tp === tp ? prev : section(prev.s, tp, green)
+          const cur = section(s, tp, green)
+          const buf = green ? tp.walkGuardGreen : tp.walkGuard
+          for (let i = 0; i + 1 < cur.v.length; i++) buf.quad(from.v[i], cur.v[i], from.v[i + 1], cur.v[i + 1])
+          prev = cur
         } else {
+          const cur = section(s, tp, greenAt(s))
           cap(cur)
+          prev = cur
         }
-        prev = cur
       }
       if (prev) cap(prev)
       // 支柱（4m おき＋両端。ビームの後ろ、歩道の縁石の上に立てる）
       for (const s of guardrailPosts(a, b)) {
         if (!roomOk(s)) continue
+        const green = greenAt(s)
         this.net.sample(e, s, side * (hw + GUARDRAIL_POST_LAT), smp)
         const postH = GUARDRAIL_POST_TOP - 0.02
-        this.tileParts(smp.x, smp.z).walkGuardPosts.add(
+        const posts = green
+          ? this.tileParts(smp.x, smp.z).walkGuardPostsGreen
+          : this.tileParts(smp.x, smp.z).walkGuardPosts
+        posts.add(
           smp.x, smp.y + 0.02 + postH / 2, smp.z, 0,
           GUARDRAIL_POST_R * 2, postH, GUARDRAIL_POST_R * 2,
         )

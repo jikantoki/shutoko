@@ -11,6 +11,7 @@ import {
   guardrailPosts,
   guardrailProfileNormals,
   guardrailRuns,
+  guardrailTokyoGreen,
 } from '../apps/client/src/game/world/guardrail.ts'
 
 let fail = 0
@@ -60,6 +61,15 @@ const normals = guardrailProfileNormals()
 check('法線は単位ベクトル', normals.every((n) => Math.abs(Math.hypot(n.lat, n.y) - 1) < 1e-9))
 check('上の山の法線は車道側を向く', normals[1].lat < 0)
 check('谷の法線も車道側を向く', normals[2].lat < 0)
+
+// 東京都道だけ緑色（国道・他県の県道は白いまま）
+check('東京都の主要都道は緑', guardrailTokyoGreen('primary', '東京都'))
+check('東京都の都道は緑', guardrailTokyoGreen('secondary', '東京都'))
+check('東京都内でも国道は白', !guardrailTokyoGreen('trunk', '東京都'))
+check('埼玉県の県道は白', !guardrailTokyoGreen('primary', '埼玉県'))
+check('神奈川県の県道は白', !guardrailTokyoGreen('secondary', '神奈川県'))
+check('千葉県の県道は白', !guardrailTokyoGreen('secondary', '千葉県'))
+check('行政界データが無ければ白', !guardrailTokyoGreen('primary', null))
 
 if (fail) {
   console.log(`${fail}件失敗`)
