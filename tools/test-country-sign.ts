@@ -14,8 +14,9 @@ import {
   type CountrySignEdge,
 } from '../apps/client/src/game/world/countrySign.ts'
 import {
-  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_H, COUNTRY_PLATE_W,
-  countrySignEmblemColor, countrySignEnglish,
+  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_H, COUNTRY_PLATE_MAX_OVERHANG,
+  COUNTRY_PLATE_MIN_OVERHANG, COUNTRY_PLATE_W,
+  countrySignEmblemColor, countrySignEnglish, countrySignPlateOverhang,
 } from '../apps/client/src/game/world/countrySignLabel.ts'
 
 let fail = 0
@@ -148,6 +149,31 @@ check('新宿区の紋章は青', countrySignEmblemColor('新宿区') === '#1d4e
 // 板は横長で、車道上方（トラックの上を通る高さ）に吊るす
 check('板は横長（幅2m超・高さ1m未満）', COUNTRY_PLATE_W > 2 && COUNTRY_PLATE_H < 1)
 check('板の下端は4m超', COUNTRY_PLATE_BOTTOM > 4)
+
+// 板の張り出し: 中心が左端車線の上方に来る（固定値だと歩道上にかかる）
+// 横位置は進む向きの右がプラス。車道幅14m（片側2車線）の例:
+// 柱は車道端(-7)から歩道へ0.6m入った -7.6、左端車線中心は約-4.57
+{
+  const poleLat = -7.6
+  const leftLaneLat = -4.57
+  const overhang = countrySignPlateOverhang(poleLat, leftLaneLat)
+  const plateLat = poleLat + overhang
+  check('板中心は左端車線中心に合う', Math.abs(plateLat - leftLaneLat) < 0.01)
+  check('板全体が車道上方に出る（左端が車道端より内側）',
+    plateLat - COUNTRY_PLATE_W / 2 > -7)
+  check('旧固定張り出しでは板が歩道にかかっていた',
+    poleLat + COUNTRY_PLATE_MIN_OVERHANG - COUNTRY_PLATE_W / 2 < -7)
+}
+// 狭い道路（車道幅7m・片側1車線）: 柱-4.05、左端車線中心約-1.35
+{
+  const plateLat = -4.05 + countrySignPlateOverhang(-4.05, -1.35)
+  check('狭い道路でも板中心は左端車線の上', Math.abs(plateLat - -1.35) < 0.01)
+  check('狭い道路で板の右端が対向車線へ大きく出ない',
+    plateLat + COUNTRY_PLATE_W / 2 < 0.5)
+}
+// 車線中心が柱に近い所では下限、道路幅が広すぎる所では上限で止まる
+check('張り出しの下限', countrySignPlateOverhang(-3, -2.8) === COUNTRY_PLATE_MIN_OVERHANG)
+check('張り出しの上限', countrySignPlateOverhang(-16, -3.5) === COUNTRY_PLATE_MAX_OVERHANG)
 
 if (fail) {
   console.log(`${fail} 件失敗`)

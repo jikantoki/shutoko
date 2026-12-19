@@ -9,7 +9,9 @@
  *     市区町村名の板を2枚、すき間を空けて重ねる
  *   - 柱は進む向きの左側・歩道の縁に立て、横に張り出したアームから
  *     板を吊るして車道の上方（下端は路面から約4.35m、信号機と同程度の
- *     高さ）に出す。橋・トンネルの中と交差点の中には立てず、境界の
+ *     高さ）に出す。張り出しは固定値にせず、板の中心が左端車線の
+ *     上方に来るよう道路幅・車線位置から決める。橋・トンネルの中と
+ *     交差点の中（柱だけでなく板とアーム全体）には立てず、境界の
  *     少し先で立てられる所を探す（橋で県境をまたぐ場合は橋を渡り
  *     切った先になることがある）
  *
@@ -17,13 +19,14 @@
  * InstancedMesh（板・柱とアーム）で描く（RegSigns と同じ方式）。
  */
 import * as THREE from 'three'
-import { junctionsOf, roadsideBlock, sidewalkWidth, type Edge, type RoadNetwork } from '@shutoko/shared'
+import { RoadNetwork, junctionsOf, roadsideBlock, sidewalkWidth, type Edge } from '@shutoko/shared'
 import { showTile } from './frontFilter.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { COUNTRY_SIGN_OFFSET_M, findCountrySigns, type CountrySignSite } from './countrySign.ts'
 import {
-  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_GAP, COUNTRY_PLATE_H, COUNTRY_PLATE_OVERHANG,
+  COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_GAP, COUNTRY_PLATE_H,
   COUNTRY_PLATE_W, countrySignEmblemColor, countrySignEmblemKind, countrySignEnglish,
+  countrySignPlateOverhang,
 } from './countrySignLabel.ts'
 
 const COLS = 8
@@ -88,8 +91,8 @@ export class CountrySigns {
       const yaw = Math.atan2(-placed.dx, -placed.dz)
       // 柱から車道側（進む向きの右）へ張り出す向き
       const rx = -placed.dz, rz = placed.dx
-      const cx = placed.x + rx * COUNTRY_PLATE_OVERHANG
-      const cz = placed.z + rz * COUNTRY_PLATE_OVERHANG
+      const cx = placed.x + rx * placed.overhang
+      const cz = placed.z + rz * placed.overhang
       names.forEach((name, i) => {
         if (!this.keys.has(name)) this.keys.set(name, this.keys.size)
         // 2枚のときは names[0]（都県名）が上、1枚のときは下の位置
@@ -104,7 +107,7 @@ export class CountrySigns {
         })
       })
       // 柱（歩道の縁）・アーム（車道上方へ張り出す）・吊り金具2本
-      const armLen = COUNTRY_PLATE_OVERHANG + COUNTRY_PLATE_W / 2 + 0.1
+      const armLen = placed.overhang + COUNTRY_PLATE_W / 2 + 0.1
       bars.push({ x: placed.x, y: placed.y + ARM_Y / 2, z: placed.z, yaw, sx: 0.16, sy: ARM_Y, sz: 0.16 })
       bars.push({
         x: placed.x + rx * (armLen / 2 - 0.08), y: placed.y + ARM_Y, z: placed.z + rz * (armLen / 2 - 0.08),
@@ -205,10 +208,15 @@ export class CountrySigns {
   /**
    * 境界の少し先、進む向きの左側・歩道の縁で柱を立てられる所を探す。
    * 板はアームで車道上方へ張り出すので、柱は縁石から少し入った所に置く。
+   * 張り出しは固定値にせず、板の中心が左端車線の上方に来るよう
+   * 道路幅・車線位置から決める（固定だと板が歩道上にかかる）。
    * 橋・トンネルの区間と交差点の中・車道の上・中央分離帯の中は避け、
+   * 交差点判定は柱だけでなく板とアーム全体（板の両端まで）で行う。
    * 前方を優先して前後 SEARCH_M まで探す。無ければ立てない。
    */
-  private place(site: CountrySignSite): { x: number; y: number; z: number; dx: number; dz: number } | null {
+  private place(
+    site: CountrySignSite,
+  ): { x: number; y: number; z: number; dx: number; dz: number; overhang: number } | null {
     const start = site.edge as Edge
     if (start.tunnel) return null
     const J = junctionsOf(this.net)
@@ -264,11 +272,28 @@ export class CountrySigns {
         const walk = sidewalkWidth(hit.e)
         // 柱は縁石から歩道へ少し入った所（実物は歩道の縁）。
         // 歩道が広い所でも車道から離れすぎないよう上限を付ける
-        const lat = -(hit.e.width / 2 + Math.min(1.1, Math.max(0.55, walk - 0.5)))
-        this.net.sample(hit.e, hit.s, lat, this.smp)
-        if (J.contains(this.smp.x, this.smp.z)) continue
-        if (roadsideBlock(this.net, this.smp.x, this.smp.z)) continue
-        return { x: this.smp.x, y: this.smp.y, z: this.smp.z, dx: this.smp.dx, dz: this.smp.dz }
+        const poleLat = -(hit.e.width / 2 + Math.min(1.1, Math.max(0.55, walk - 0.5)))
+        // 板の中心は左端車線の上方（信号機の灯器と同じ考え方）。
+        // 張り出しを固定値にすると、柱が歩道側へ入っている分だけ
+        // 板が歩道上にかかってしまう
+        const overhang = countrySignPlateOverhang(poleLat, RoadNetwork.laneOffset(hit.e, 0))
+        const plateLat = poleLat + overhang
+        this.net.sample(hit.e, hit.s, poleLat, this.smp)
+        const px = this.smp.x, py = this.smp.y, pz = this.smp.z
+        const dx = this.smp.dx, dz = this.smp.dz
+        if (roadsideBlock(this.net, px, pz)) continue
+        // 交差点の中には柱だけでなく板とアーム全体が入らないようにする
+        // （板は車道上方に出るので、柱だけ見ると板が交差点内にかかる）
+        let inJunction = false
+        for (const lat of [poleLat, plateLat - COUNTRY_PLATE_W / 2, plateLat, plateLat + COUNTRY_PLATE_W / 2]) {
+          this.net.sample(hit.e, hit.s, lat, this.smp)
+          if (J.contains(this.smp.x, this.smp.z)) {
+            inJunction = true
+            break
+          }
+        }
+        if (inJunction) continue
+        return { x: px, y: py, z: pz, dx, dz, overhang }
       }
     }
     return null

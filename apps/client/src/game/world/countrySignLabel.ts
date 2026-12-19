@@ -85,5 +85,28 @@ export const COUNTRY_PLATE_H = 0.68
 export const COUNTRY_PLATE_GAP = 0.1
 /** 下の板の下端の高さ（路面から。トラックの上を通る高さ） */
 export const COUNTRY_PLATE_BOTTOM = 4.35
-/** 柱から板の中心までの張り出し（板の左端が柱の近くに来る） */
-export const COUNTRY_PLATE_OVERHANG = COUNTRY_PLATE_W / 2 - 0.18
+/**
+ * 柱から板の中心までの張り出しの下限・上限（m）。
+ * 張り出しは固定値にせず、板の中心が左端車線の上方に来るよう
+ * 道路幅・車線位置から決める（countrySignPlateOverhang）。
+ * 固定の約0.97m だと、柱が車道端から歩道側へ入っている分だけ
+ * 板が歩道上にかかってしまう（2026-12-19 文京区境界のスクリーン
+ * ショットで確認）。下限は板の左端が柱の近くに来る従来値、
+ * 上限は道路幅データが車線数に対して広すぎる所でアームが
+ * 異常に長くなるのを防ぐ（その場合も板は車道の左寄りの上に出る）。
+ */
+export const COUNTRY_PLATE_MIN_OVERHANG = COUNTRY_PLATE_W / 2 - 0.18
+export const COUNTRY_PLATE_MAX_OVERHANG = 5.0
+
+/**
+ * 柱から板の中心までの張り出し（m）。
+ * poleLat は柱の横位置、leftLaneLat は左端車線中心の横位置
+ * （どちらも進む向きの右がプラス。RoadNetwork.laneOffset(e, 0)）。
+ * 板の中心を左端車線の中心に合わせ、下限・上限で挟む。
+ */
+export function countrySignPlateOverhang(poleLat: number, leftLaneLat: number): number {
+  return Math.min(
+    COUNTRY_PLATE_MAX_OVERHANG,
+    Math.max(COUNTRY_PLATE_MIN_OVERHANG, leftLaneLat - poleLat),
+  )
+}
