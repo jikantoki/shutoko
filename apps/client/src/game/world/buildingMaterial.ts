@@ -33,7 +33,10 @@
  * 住宅・共同住宅は8:00-23:00、宿泊は24時間、それ以外（業務・店舗・教育・不明等）は
  * 10:00-20:00。時間外も残業・警備・夜更かしの残り明かりとして点灯率を
  * 住宅18%・住宅以外10%まで落とすだけにし、真っ暗にはしない。
- * 1階店舗の店内・看板帯は住宅以外と同じ10:00-20:00で、時間外は発光がほぼ消える。
+ * 1階店舗の店内・看板帯は住宅以外と同じ10:00-20:00で、時間外は発光がほぼ消え、
+ * 店内はシャッター（横の筋のある灰色の板）に替わる（ロビーだけ暗いガラス）。
+ * 店内・看板帯・壁看板・窓明かりの発光は、広い面積でブルーム閾値を超えて
+ * 白飛びしないよう上限0.7〜0.85程度に抑えてある（2026-12-19、glare.ts）。
  * 店看板そのものは実営業時間（openingHours.ts）で個別に点け消しする。
  * 明かりの窓はインテリアマッピングで部屋の奥行き（天井・床・奥の壁・ブラインド）を描くので、
  * 低画質（LITE定義）ではインテリア・汚れ・素材感・屋上の細部を計算自体から外し、窓格子と点灯だけにする。
@@ -588,7 +591,7 @@ const fragmentShader = /* glsl */ `
         wc = vec3(0.55, 0.75, 1.25);
       }
       // 明るさも窓ごとに大きくばらつく（暗い部屋・まぶしい部屋）
-      wc *= (0.32 + 1.15 * pow(hash(vec3(id, 3.0)), 1.6)) * windowGlow;
+      wc *= (0.28 + 0.72 * pow(hash(vec3(id, 3.0)), 1.6)) * windowGlow;
       // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
       float mirror = style == 2 || style == 10 ? 0.3 : 0.15;
       vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);
@@ -632,11 +635,14 @@ const fragmentShader = /* glsl */ `
           float uf = fract((vUv.x + phaseX) / unitW);
           float uH2 = hash(vec3(unit, sd * 11.0, 3.0));
           float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
-          vec3 interior = vec3(1.0, 0.85, 0.62) * (0.3 + 0.25 * day + 0.6 * windowGlow) * mix(0.3, 1.0, actWork);
-          w = mix(w, interior, shopWin);
+          vec3 interior = vec3(1.0, 0.85, 0.62) * (0.28 + 0.25 * day + 0.42 * windowGlow);
+          // 閉店中はシャッター（横の筋のある灰色の板）。開店30分前から開く
+          float slat = 0.78 + 0.22 * step(0.5, fract(vUv.y * 7.0));
+          vec3 shutter = vec3(0.46, 0.48, 0.5) * (0.16 + 0.6 * day + 0.12 * windowGlow) * slat;
+          w = mix(w, mix(shutter, interior, actWork), shopWin);
           inW = max(inW, shopWin);
           float signBand = step(3.32, vUv.y) * step(vUv.y, 4.08) * step(0.04, uf) * step(uf, 0.96);
-          w = mix(w, signPalette(uH2) * (0.32 * day + 0.18 + 1.15 * windowGlow * shopLit), signBand);
+          w = mix(w, signPalette(uH2) * (0.32 * day + 0.16 + 0.62 * windowGlow * shopLit), signBand);
           inW = max(inW, signBand);
         }
         col = mix(avg, mix(wall, w, inW), fade);
@@ -783,14 +789,15 @@ const fragmentShader = /* glsl */ `
           int shopType = uH < 0.22 ? 0 : (uH < 0.4 ? 1 : (uH < 0.6 ? 2 : (uH < 0.85 ? 3 : 4)));
           float shopWin = step(0.45, vUv.y) * step(vUv.y, 3.1) * step(0.06, uf) * step(uf, 0.94);
           vec3 gw = wall;
+          // シャッター（横の筋・縦の継ぎ目・足元の錆・小さな貼り紙）。
+          // 常時シャッターの区画と、閉店中の店（店内と差し替える）で共通に使う
+          vec3 shutter = wallCol * 0.85 * light * (0.8 + 0.2 * step(0.5, fract(vUv.y * 7.0)));
+          shutter *= 1.0 - 0.3 * gridLine(vec2(uf * 3.0, 0.5), 0.01);
+          float rust = (1.0 - smoothstep(0.0, 0.7, vUv.y)) * vnoise(vec2(vUv.x * 2.0, 1.0), sd * 7.0);
+          shutter = mix(shutter, vec3(0.3, 0.16, 0.09) * (0.2 + 0.8 * day), rust * 0.55);
+          float shutterPoster = rectMask(vec2(uf, vUv.y), vec4(0.62, 0.78, 1.3, 2.0));
+          shutter = mix(shutter, pastel(uH2) * (0.15 + 0.75 * day), shutterPoster * step(0.4, uH2));
           if (shopType == 0) {
-            // シャッター（横の筋・縦の継ぎ目・足元の錆・小さな貼り紙）
-            vec3 shutter = wallCol * 0.85 * light * (0.8 + 0.2 * step(0.5, fract(vUv.y * 7.0)));
-            shutter *= 1.0 - 0.3 * gridLine(vec2(uf * 3.0, 0.5), 0.01);
-            float rust = (1.0 - smoothstep(0.0, 0.7, vUv.y)) * vnoise(vec2(vUv.x * 2.0, 1.0), sd * 7.0);
-            shutter = mix(shutter, vec3(0.3, 0.16, 0.09) * (0.2 + 0.8 * day), rust * 0.55);
-            float poster = rectMask(vec2(uf, vUv.y), vec4(0.62, 0.78, 1.3, 2.0));
-            shutter = mix(shutter, pastel(uH2) * (0.15 + 0.75 * day), poster * step(0.4, uH2));
             gw = shutter;
           } else {
             // 店内: 種類ごとに照明色が違い、棚・商品・カウンター・天井照明が見える
@@ -798,14 +805,14 @@ const fragmentShader = /* glsl */ `
               : shopType == 2 ? vec3(1.0, 0.72, 0.42)
               : shopType == 3 ? mix(vec3(1.0, 0.88, 0.7), pastel(uH2) * 1.3, 0.35)
               : vec3(0.85, 0.78, 0.66);
-            vec3 interior = base * (0.34 + 0.3 * day + 0.62 * windowGlow);
+            vec3 interior = base * (0.3 + 0.3 * day + 0.38 * windowGlow);
             if (shopType == 4) {
               // ロビー: 奥の壁と受付カウンター、天井のダウンライト
               interior *= 0.55 + 0.45 * smoothstep(0.45, 3.1, vUv.y);
               float desk = rectMask(vec2(uf, vUv.y), vec4(0.3, 0.7, 0.45, 1.25));
               interior = mix(interior, vec3(0.16, 0.12, 0.09) * (0.3 + 0.7 * windowGlow), desk);
               float dots = step(0.86, fract(uf * 9.0)) * step(2.75, vUv.y) * step(vUv.y, 2.95);
-              interior += vec3(1.0, 0.9, 0.7) * dots * (0.4 + 0.8 * windowGlow);
+              interior += vec3(1.0, 0.9, 0.7) * dots * (0.25 + 0.45 * windowGlow);
             } else {
               // 棚の段と商品の色の粒
               float shelfRow = floor((vUv.y - 0.6) / 0.55);
@@ -813,7 +820,7 @@ const fragmentShader = /* glsl */ `
                 * step(0.6, vUv.y) * step(vUv.y, 2.4);
               vec2 goodsCell = vec2(floor(uf * 26.0), shelfRow);
               float goodsH = hash(vec3(goodsCell, unit + sd * 19.0));
-              vec3 goods = signPalette(goodsH) * (0.3 + 0.45 * windowGlow + 0.2 * day);
+              vec3 goods = signPalette(goodsH) * (0.28 + 0.3 * windowGlow + 0.2 * day);
               float goodsMask = step(0.6, vUv.y) * step(vUv.y, 2.4) * step(0.25, goodsH);
               interior = mix(interior, goods, goodsMask * 0.38);
               interior *= 1.0 - 0.45 * shelfLine;
@@ -827,16 +834,20 @@ const fragmentShader = /* glsl */ `
               interior = mix(interior, vec3(0.05, 0.045, 0.05), person * 0.85);
               // 天井照明の帯
               float ceilLight = step(2.68, vUv.y) * step(vUv.y, 2.92) * step(0.35, fract(uf * 5.0));
-              interior += base * ceilLight * (0.35 + 0.75 * windowGlow);
+              interior += base * ceilLight * (0.18 + 0.38 * windowGlow);
               // ガラス面のポスター
               float poster = rectMask(vec2(uf, vUv.y), vec4(0.8, 0.92, 1.2, 2.1)) * step(0.5, fract(uH2 * 3.3));
-              interior = mix(interior, signPalette(fract(uH2 * 5.9)) * (0.25 + 0.6 * day + 0.4 * windowGlow), poster * 0.9);
+              interior = mix(interior, signPalette(fract(uH2 * 5.9)) * (0.25 + 0.6 * day + 0.28 * windowGlow), poster * 0.9);
             }
             // ガラスの斜めの映り込み
             float refl = smoothstep(0.75, 1.0, fract(uf * 1.4 + vUv.y * 0.22)) * day;
             interior += skyColor * refl * 0.16;
-            // 閉店中は店内が暗くなる（昼の映り込みだけ残る）
-            gw = interior * mix(0.3, 1.0, actWork);
+            // 閉店中はシャッターが下りる（店内・棚・客は見えない）。
+            // ロビーだけはシャッターでなく暗いガラスにする。
+            // actWork は開店30分前〜閉店後30分でなめらかに変わる
+            gw = shopType == 4
+              ? interior * mix(0.12, 1.0, actWork)
+              : mix(shutter, interior, actWork);
           }
           w = gw;
           inWin = shopType == 0
@@ -871,7 +882,7 @@ const fragmentShader = /* glsl */ `
             // 看板の縁取りと下部の照明ライン
             float signEdge = max(step(vUv.y, 3.38), step(4.02, vUv.y));
             signFace = mix(signFace, signCol * 0.55, signEdge);
-            w = mix(w, signFace * (0.32 * day + 0.18 + 1.15 * windowGlow * shopLit), signBand);
+            w = mix(w, signFace * (0.32 * day + 0.16 + 0.62 * windowGlow * shopLit), signBand);
             inWin = max(inWin, signBand);
           }
           // 袖看板（壁に張り付いた縦長の看板。文字が縦に並ぶ）
@@ -886,7 +897,7 @@ const fragmentShader = /* glsl */ `
             float lum2 = dot(vsCol, vec3(0.35, 0.5, 0.15));
             vec3 vs = mix(vsCol, lum2 > 0.45 ? vec3(0.1) : vec3(0.96), stroke2 * step(0.15, gh2)
               * step(0.15, lp2.x) * step(lp2.x, 0.85) * step(0.12, lp2.y) * step(lp2.y, 0.88));
-            w = mix(w, vs * (0.3 * day + 0.18 + 1.2 * windowGlow * shopLit), vertSign);
+            w = mix(w, vs * (0.3 * day + 0.16 + 0.66 * windowGlow * shopLit), vertSign);
             inWin = max(inWin, vertSign);
           }
           // 入口（両開きガラス戸＋欄間。シャッターとロビーは中央、店は脇）
@@ -898,6 +909,8 @@ const fragmentShader = /* glsl */ `
             float doorFrame = max(1.0 - smoothstep(0.0, 0.012, abs(uf - doorX)),
                                   step(2.3, vUv.y));
             doorCol = mix(doorCol, vec3(0.45, 0.47, 0.49) * (0.15 + 0.7 * day), doorFrame * 0.8);
+            // 閉店中の店は入口もシャッターで塞がる（ロビー・常時シャッターはそのまま）
+            if (shopType != 0 && shopType != 4) doorCol = mix(shutter, doorCol, actWork);
             w = mix(w, doorCol, door);
             inWin = max(inWin, door);
           }
@@ -938,7 +951,7 @@ const fragmentShader = /* glsl */ `
         float signFade = 1.0 - smoothstep(0.06, 0.45, max(fwUv.x, fwUv.y));
         // 夜の店の明かり（遅くまで営業する店が多いので 10〜24時）
         float actLate = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(23.6, 23.95, hour)) + (1.0 - smoothstep(0.0, 0.5, hour)) * 0.6;
-        float glow = 0.3 * day + 0.16 + 1.25 * windowGlow * mix(0.05, 1.0, actLate);
+        float glow = 0.3 * day + 0.14 + 0.68 * windowGlow * mix(0.05, 1.0, actLate);
         vec3 over = col;
         float overA = 0.0;
         float fl = floor(vUv.y / floorH);

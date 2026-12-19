@@ -30,8 +30,12 @@
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  * 営業時間（extras/opening-hours.json。openingHours.ts）で店の明かりを点け消しする。
  * 営業中は看板・袖看板・名前プレートが発光しガラスの店先が暖色に光り、
- * 閉店中は発光がほぼ消える（看板自体は消えず、無点灯の看板として見える）。
- * 営業時間が不明な店は住宅以外として10:00-20:00を既定にする。
+ * 閉店中は発光がほぼ消えて店先はシャッター（横の筋のある灰色の板）になる
+ * （看板自体は消えず、無点灯の看板として見える。2026-12-19、閉店後も
+ * テクスチャ側が開店中のままに見える指摘への対応）。
+ * 営業時間が不明な店は住宅以外として10:00-20:00を既定にするため、
+ * 不明な店も20時以降はシャッターが下りる。24時間営業の店は下りない。
+ * 発光の強さは glare.ts で抑え、高画質のブルームで白飛びしないようにする。
  * インスタンスごとの明暗は aLit 属性でシェーダーの emissive に掛け、
  * 時刻が5分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
@@ -59,6 +63,7 @@ import {
   realWeekday,
   type OpeningSchedule,
 } from './openingHours.ts'
+import { SHOP_SIGN_EMISSIVE, shopGlassEmissive } from '../glare.ts'
 
 /** 閉店中の発光の残り（0だと真っ黒に潰れるため僅かに残す） */
 const CLOSED_LIT = 0.04
@@ -80,6 +85,53 @@ function applyLitPatch(mat: THREE.MeshStandardMaterial): void {
       )
   }
   mat.customProgramCacheKey = () => 'shop-lit'
+}
+
+/**
+ * ガラスの店先専用。閉店中（aLit が小さい）は拡散色をシャッターに差し替える。
+ * 横の筋（約13cm間隔）・縦の継ぎ目・下端のレール・足元の汚れを描き、
+ * 粗さを上げて金属感を落とすので、閉店後もガラスの映り込みで
+ * 開店中に見えない。営業中は従来どおり暖色に光るガラス店先になる。
+ * 店先の板は高さ2.3m・幅は店ごとに違うため、筋は uv の縦で数える。
+ */
+function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aLit;\nvarying float vLit;\nvarying vec2 vShopUv;',
+      )
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;\nvShopUv = uv;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLit;\nvarying vec2 vShopUv;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float shopOpen = smoothstep(0.2, 0.8, vLit);
+        {
+          // シャッター: 横の筋の明暗、縦の継ぎ目、下端レール、足元の汚れ
+          float slat = 0.78 + 0.22 * step(0.5, fract(vShopUv.y * 18.0));
+          float seam = 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.012, abs(fract(vShopUv.x * 3.0) - 0.5) - 0.485));
+          vec3 shutter = vec3(0.46, 0.48, 0.5) * slat * seam;
+          shutter *= 1.0 - 0.35 * step(vShopUv.y, 0.035);
+          shutter *= 0.82 + 0.18 * smoothstep(0.0, 0.25, vShopUv.y);
+          diffuseColor.rgb = mix(shutter, diffuseColor.rgb, shopOpen);
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.62, roughnessFactor, shopOpen);',
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        '#include <metalnessmap_fragment>\nmetalnessFactor = mix(0.05, metalnessFactor, shopOpen);',
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
+      )
+  }
+  mat.customProgramCacheKey = () => 'shop-shutter'
 }
 
 /** 時刻（時）から5分刻みの区切り番号。曜日は現実の今日 */
@@ -637,7 +689,7 @@ export class Shops {
   private signLayers = (() => {
     const spec = layerSpec(1024, 192, 64)
     return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
-      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0.35, side: THREE.DoubleSide },
+      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: SHOP_SIGN_EMISSIVE, side: THREE.DoubleSide },
       emissiveFromMap: true,
       lit: true,
       key: 'shop-sign',
@@ -662,7 +714,7 @@ export class Shops {
 
   /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
   setNight(night: number): void {
-    if (this.glassMat) this.glassMat.emissiveIntensity = 0.06 + 0.5 * night
+    if (this.glassMat) this.glassMat.emissiveIntensity = shopGlassEmissive(night)
   }
 
   /** 営業時間の区切りが変わったタイルの aLit を書き換える */
@@ -783,7 +835,7 @@ export class Shops {
       roughness: 0.6,
       emissive: 0xffffff,
       emissiveMap: texture,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: SHOP_SIGN_EMISSIVE,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -1063,15 +1115,16 @@ export class Shops {
 
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x2a3d4a,
-      roughness: 0.15,
-      metalness: 0.4,
-      envMapIntensity: 1.2,
+      // 映り込みが強すぎるとヘッドライトで白く光るため控えめに（glare.ts）
+      roughness: 0.24,
+      metalness: 0.25,
+      envMapIntensity: 0.7,
       side: THREE.DoubleSide,
-      // 店内の明かり（暖色）。夜の強さは setNight、閉店中は aLit で消える
+      // 店内の明かり（暖色）。夜の強さは setNight、閉店中はシャッターになる
       emissive: 0xffc98a,
-      emissiveIntensity: 0.3,
+      emissiveIntensity: shopGlassEmissive(0),
     })
-    applyLitPatch(glassMat)
+    applyShutterPatch(glassMat)
     this.glassMat = glassMat
     const tileRecs = new Map<string, ShopTile>()
     // メッシュは作らず、タイルごとに種類別の店の並びだけ持つ（update で近づいたら buildTile）

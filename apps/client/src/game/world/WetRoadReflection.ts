@@ -12,6 +12,7 @@
  * 映り込みがずれるが、距離フェードで目立たなくしている。
  */
 import * as THREE from 'three'
+import { wetReflectionStrength } from '../glare.ts'
 
 export class WetRoadReflection {
   readonly root = new THREE.Group()
@@ -87,6 +88,9 @@ export class WetRoadReflection {
           col += texture2D(tReflect, uv + vec2(0.0, 0.010)) * 0.1;
           col += texture2D(tReflect, uv - vec2(0.0, 0.010)) * 0.1;
           if (col.a <= 0.001) discard;
+          // 灯りの芯の明るさの頭を抑える（映り込みが白飛びして
+          // ブルームでにじまないよう、明るい所ほど圧縮する）
+          col.rgb = col.rgb / (1.0 + col.rgb * 0.55);
           // 反射面の端と、カメラから遠い所はフェードする
           float dCenter = length(vWorld.xz - uCenter.xz);
           float fade = 1.0 - smoothstep(uExtent * 0.32, uExtent * 0.5, dCenter);
@@ -123,7 +127,7 @@ export class WetRoadReflection {
     night: number,
     time: number,
   ): void {
-    const strength = wet * (0.34 + 0.3 * night)
+    const strength = wetReflectionStrength(wet, night)
     this.material.uniforms.uStrength.value = strength
     this.material.uniforms.uTime.value = time
     this.root.visible = strength > 0.01
@@ -198,7 +202,7 @@ export class WetRoadReflection {
 
   /** 濃さだけ更新する（反射画像を撮らないフレーム用） */
   setStrength(wet: number, night: number, time: number, center: THREE.Vector3): void {
-    const strength = wet * (0.34 + 0.3 * night)
+    const strength = wetReflectionStrength(wet, night)
     this.material.uniforms.uStrength.value = strength
     this.material.uniforms.uTime.value = time
     this.root.visible = strength > 0.01

@@ -5,15 +5,17 @@
  * 板と柱の形は実物の写真（新宿区、埼玉県／川口市）に合わせる:
  *   - 板は白地の横長板に青い縁取り。左に自治体の紋章、その右に
  *     地名（青文字）と小さい英字（Shinjuku City など）
- *   - 区界・市界は市区町村名の板1枚、県境は上段に都県名・下段に
- *     市区町村名の板を2枚、すき間を空けて重ねる
+ *   - 区界・市界は市区町村名の板1枚、一般道の県境は上段に都県名・下段に
+ *     市区町村名の板を2枚、すき間を空けて重ねる。高速道路の県境は
+ *     都県名だけの板1枚（市・区名は出さない）
  *   - 柱は進む向きの左側・歩道の縁に立て、横に張り出したアームから
  *     板を吊るして車道の上方（下端は路面から約4.35m、信号機と同程度の
  *     高さ）に出す。張り出しは固定値にせず、板の中心が左端車線の
- *     上方に来るよう道路幅・車線位置から決める。橋・トンネルの中と
+ *     上方に来るよう道路幅・車線位置から決める。一般道は橋・トンネルの中と
  *     交差点の中（柱だけでなく板とアーム全体）には立てず、境界の
  *     少し先で立てられる所を探す（橋で県境をまたぐ場合は橋を渡り
- *     切った先になることがある）
+ *     切った先になることがある）。高速道路は高架（橋）が大半なので
+ *     路肩に立て、トンネルの中だけ避ける
  *
  * 板の絵は地名ごとに1枚のアトラスへまとめ、1km 四方ごとに
  * InstancedMesh（板・柱とアーム）で描く（RegSigns と同じ方式）。
@@ -22,7 +24,10 @@ import * as THREE from 'three'
 import { RoadNetwork, junctionsOf, roadsideBlock, sidewalkWidth, type Edge } from '@shutoko/shared'
 import { showTile } from './frontFilter.ts'
 import type { BoundaryIndex } from './boundaries.ts'
-import { COUNTRY_SIGN_OFFSET_M, findCountrySigns, type CountrySignSite } from './countrySign.ts'
+import {
+  COUNTRY_SIGN_KINDS, COUNTRY_SIGN_OFFSET_M, countrySignNames, findCountrySigns,
+  isExpresswayKind, type CountrySignSite,
+} from './countrySign.ts'
 import {
   COUNTRY_PLATE_BOTTOM, COUNTRY_PLATE_GAP, COUNTRY_PLATE_H,
   COUNTRY_PLATE_W, countrySignEmblemColor, countrySignEmblemKind, countrySignEnglish,
@@ -65,9 +70,10 @@ interface Tile {
 
 export class CountrySigns {
   readonly root = new THREE.Group()
-  /** 立てた標識の総数と、うち県境の数 */
+  /** 立てた標識の総数と、うち県境・高速道路の数 */
   readonly total: number
   readonly prefectureTotal: number
+  readonly expresswayTotal: number
   private tiles: Tile[] = []
   private keys = new Map<string, number>()
   private glow = { value: 0.15 }
@@ -81,13 +87,14 @@ export class CountrySigns {
     const signs: SignInst[] = []
     const bars: BarInst[] = []
     let prefectureTotal = 0
+    let expresswayTotal = 0
     let siteTotal = 0
     for (const site of sites) {
       const placed = this.place(site)
       if (!placed) continue
       const area = boundaries.areas[site.area]
-      // 県境は都県名の板と市区町村名の板の2枚、区界・市界は1枚
-      const names = site.prefectureBorder ? [area.prefecture, area.municipality] : [area.municipality]
+      // 一般道の県境は都県名＋市区町村名の2枚、区界・市界と高速の県境は1枚
+      const names = countrySignNames(site, area)
       const yaw = Math.atan2(-placed.dx, -placed.dz)
       // 柱から車道側（進む向きの右）へ張り出す向き
       const rx = -placed.dz, rz = placed.dx
@@ -123,9 +130,11 @@ export class CountrySigns {
       }
       siteTotal++
       if (site.prefectureBorder) prefectureTotal++
+      if (site.prefectureOnly) expresswayTotal++
     }
     this.total = siteTotal
     this.prefectureTotal = prefectureTotal
+    this.expresswayTotal = expresswayTotal
 
     const rows = Math.max(1, Math.ceil(this.keys.size / COLS))
     const material = new THREE.MeshStandardMaterial({
@@ -230,7 +239,9 @@ export class CountrySigns {
       for (const id of cur.next) {
         const n = this.net.allEdges[id]
         if (!n || n.link || n.tunnel) continue
-        if (n.kind !== 'trunk' && n.kind !== 'primary' && n.kind !== 'secondary') continue
+        if (!(COUNTRY_SIGN_KINDS as readonly string[]).includes(n.kind)) continue
+        // 高速から一般道（出口の先）へ、一般道から高速へは延ばさない
+        if (isExpresswayKind(n.kind) !== isExpresswayKind(cur.kind)) continue
         this.net.sample(cur, cur.length, 0, this.smp)
         const fx = this.smp.dx, fz = this.smp.dz
         this.net.sample(n, Math.min(10, n.length), 0, this.smp)
@@ -267,8 +278,10 @@ export class CountrySigns {
         if (dist < -20) continue
         const hit = dist >= 0 ? at(dist) : { e: start, s: site.s + dist }
         if (!hit || hit.s < 2 || hit.s > hit.e.length - 2) continue
-        // 橋・トンネルの上には立てない
-        if (hit.e.bridge || hit.e.tunnel) continue
+        const expressway = isExpresswayKind(hit.e.kind)
+        // 一般道は橋・トンネルの上には立てない。高速は高架が大半なので
+        // 路肩に立ててよく、トンネルの中だけ避ける
+        if (hit.e.tunnel || (!expressway && hit.e.bridge)) continue
         const walk = sidewalkWidth(hit.e)
         // 柱は縁石から歩道へ少し入った所（実物は歩道の縁）。
         // 歩道が広い所でも車道から離れすぎないよう上限を付ける
@@ -281,11 +294,12 @@ export class CountrySigns {
         this.net.sample(hit.e, hit.s, poleLat, this.smp)
         const px = this.smp.x, py = this.smp.y, pz = this.smp.z
         const dx = this.smp.dx, dz = this.smp.dz
-        if (roadsideBlock(this.net, px, pz)) continue
+        // 高速は高架の下の一般道・交差点と平面で重なっても問題ないので見ない
+        if (!expressway && roadsideBlock(this.net, px, pz)) continue
         // 交差点の中には柱だけでなく板とアーム全体が入らないようにする
         // （板は車道上方に出るので、柱だけ見ると板が交差点内にかかる）
         let inJunction = false
-        for (const lat of [poleLat, plateLat - COUNTRY_PLATE_W / 2, plateLat, plateLat + COUNTRY_PLATE_W / 2]) {
+        for (const lat of expressway ? [] : [poleLat, plateLat - COUNTRY_PLATE_W / 2, plateLat, plateLat + COUNTRY_PLATE_W / 2]) {
           this.net.sample(hit.e, hit.s, lat, this.smp)
           if (J.contains(this.smp.x, this.smp.z)) {
             inJunction = true

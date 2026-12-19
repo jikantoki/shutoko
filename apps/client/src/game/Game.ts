@@ -164,6 +164,7 @@ import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
 import { WetRoadReflection } from './world/WetRoadReflection.ts'
+import { bloomParams, headlightBoost, HEADLIGHT_FILL_RATIO, wetRoadParams } from './glare.ts'
 import { WaterReflection } from './world/WaterReflection.ts'
 import { clampWaterTier, waterTierParams } from './world/waterShader.ts'
 import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
@@ -3274,8 +3275,15 @@ export class Game {
       this.composer.addPass(ao)
     }
     // にじむのは本当に強い光源（ヘッドライトの芯・街灯）だけに絞る。
-    // 看板の文字までにじんで読めなくならないよう、閾値を上げて半径と強さを抑える（高・最高のみ）
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.45, 0.25, 1.05)
+    // 店の看板・店内（上限0.85程度）が広い面積でにじんで白飛びしないよう、
+    // 閾値・強さ・半径は glare.ts で抑える（高・最高のみ。時刻で毎フレーム更新）
+    const bloom0 = bloomParams(0, 0, 0)
+    this.bloom = new UnrealBloomPass(
+      new THREE.Vector2(size.x / 2, size.y / 2),
+      bloom0.strength,
+      bloom0.radius,
+      bloom0.threshold,
+    )
     this.composer.addPass(this.bloom)
     this.composer.addPass(new OutputPass())
     this.grade = new ShaderPass(GradeShader)
@@ -4251,23 +4259,22 @@ export class Game {
       u.litRatio.value += 0.16 * this.cloudBlend * sky.day
       u.windowGlow.value += 0.35 * this.cloudBlend * sky.day
     }
-    // 濡れた路面: 粗さを下げて街灯・テールランプ・空を映す。色も少し沈む
+    // 濡れた路面: 粗さを下げて街灯・テールランプ・空を映す。色も少し沈む。
+    // 下げすぎるとヘッドライトの鏡面反射が白く伸びて眩しいため glare.ts で抑える
     if (this.roadMats.length > 0) {
-      const wet = this.wetBlend
+      const wet = wetRoadParams(this.wetBlend, this.quality.lite)
       for (const m of this.roadMats) {
-        // 低画質は濡れた路面の反射計算をしない
-        m.roughness = this.quality.lite ? 1 : 1 - 0.58 * wet
-        m.envMapIntensity = this.quality.lite ? 0 : 0.85 + 1.25 * wet
-        const c = 1 - 0.22 * wet
-        m.color.setRGB(c, c, c * 1.02)
+        m.roughness = wet.roughness
+        m.envMapIntensity = wet.envMapIntensity
+        m.color.setRGB(wet.shade, wet.shade, wet.shade * 1.02)
       }
     }
     // ヘッドライト: 雨・トンネルでは少し強く。補助灯は主灯に追従
     if (this.headSpot && this.headFill) {
-      this.headSpot.intensity *= 1 + 0.45 * this.rainBlend + 0.3 * this.tunnelBlend
+      this.headSpot.intensity *= headlightBoost(this.rainBlend, this.tunnelBlend)
       this.headFill.position.copy(this.headSpot.position)
       this.headFill.color.copy(this.headSpot.color)
-      this.headFill.intensity = this.headSpot.intensity * 0.38
+      this.headFill.intensity = this.headSpot.intensity * HEADLIGHT_FILL_RATIO
     }
     // 露出: 夜と雨天は少し上げ、トンネル内は目が慣れるように上げる。
     // 出口では一瞬まぶしくなってから戻る（tunnelBlend の戻りの遅さで表現）
@@ -4278,10 +4285,11 @@ export class Game {
     this.renderer.toneMappingExposure = this.exposure
     if (this.bloom) {
       // 昼は白線などが光ってしまうので、にじむのは本当に明るいものだけにする。
-      // 夜・雨・トンネルでは光のにじみを強める（濡れた路面の反射が伸びる）
-      this.bloom.threshold = 1.0 + 2.5 * sky.day * (1 - this.tunnelBlend)
-      this.bloom.strength = 0.55 - 0.38 * sky.day + 0.22 * this.rainBlend + 0.18 * this.tunnelBlend
-      this.bloom.radius = 0.35 + 0.25 * this.rainBlend
+      // 夜・雨でも店のファサードが白飛びしない範囲に抑える（glare.ts）
+      const bloom = bloomParams(sky.day, this.rainBlend, this.tunnelBlend)
+      this.bloom.threshold = bloom.threshold
+      this.bloom.strength = bloom.strength
+      this.bloom.radius = bloom.radius
     }
 
     this.updateCamera(dt)

@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs'
 import { BoundaryIndex, type BoundaryData } from '../apps/client/src/game/world/boundaries.ts'
 import {
+  countrySignNames,
   findCountrySigns,
   type CountrySignEdge,
 } from '../apps/client/src/game/world/countrySign.ts'
@@ -89,6 +90,27 @@ check('県境で1枚立つ', pref.length === 1)
 check('入る側は川口市', pref[0] && index.areas[pref[0].area].municipality === '川口市')
 check('県境フラグが立つ', pref[0] && pref[0].prefectureBorder)
 check('県境位置は z=0 付近', pref[0] && Math.abs(pref[0].z) < 15)
+
+// 高速道路: 県境だけ立てて都県名だけ（市・区名は出さない）
+const mwPref = findCountrySigns([edge('motorway', 100, 300, 100, -300)], index)
+check('高速の県境で1枚立つ', mwPref.length === 1)
+check('高速は都県名だけの1段',
+  mwPref[0] && mwPref[0].prefectureOnly &&
+  JSON.stringify(countrySignNames(mwPref[0], index.areas[mwPref[0].area])) === JSON.stringify(['埼玉県']))
+check('高速の区界では立てない', findCountrySigns([edge('motorway', -300, 100, 300, 100)], index).length === 0)
+check('一般道の県境は2段のまま',
+  pref[0] && JSON.stringify(countrySignNames(pref[0], index.areas[pref[0].area])) ===
+    JSON.stringify(['埼玉県', '川口市']))
+check('一般道の区界は市区町村名だけ',
+  ward[0] && JSON.stringify(countrySignNames(ward[0], index.areas[ward[0].area])) ===
+    JSON.stringify(['中央区']))
+// 高速と一般道が並走して同じ県境をまたぐ場合はどちらにも立つ
+const parallel = findCountrySigns([
+  edge('motorway', 100, 300, 100, -300),
+  edge('trunk', 130, 300, 130, -300),
+], index)
+check('並走する高速と一般道の両方に立つ', parallel.length === 2 &&
+  parallel.some((x) => x.prefectureOnly) && parallel.some((x) => !x.prefectureOnly))
 
 // 区道・生活道路・ランプ・トンネルには立てない
 check('区道には立てない', findCountrySigns([edge('tertiary', -300, 100, 300, 100)], index).length === 0)

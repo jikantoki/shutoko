@@ -3,11 +3,14 @@
  *
  * 国道・都道・県道（trunk / primary / secondary）が区界・市界・県境を
  * またいだ所に、入る側の地名を出した標識を進む向きの左側に立てる。
+ * 高速道路（motorway、首都高など）でも県境では立てるが、都県名だけの
+ * 1段で市・区名は出さず、区界・市界では立てない（2026-12-19 ユーザー指示）。
  * 実物の地名標識と同じ考え方で、節度を守る:
  *   - 対象は幹線だけ（区道・生活道路には立てない。実物でもほぼ無い）
  *   - 境界をまたいだ直後（少し進んだ所）に立てる。橋・トンネルの中や
  *     交差点の中には立てず、前後で立てられる所を探す（描画側で判定）
- *   - 県境では県の標識の下に市・区の標識も併記する（描画側で2段にする）
+ *   - 一般道の県境では県の標識の下に市・区の標識も併記する（描画側で2段）。
+ *     高速道路の県境は都県名だけの1段
  *   - 境界沿いに道がうねって何度もまたぐ所では、入った先がしばらく
  *     続く場合だけ立てる（短い出入りで標識が並ぶのを防ぐ）
  *   - 分離帯で分かれた上下線はそれぞれの向きに1枚ずつ（実物どおり）。
@@ -18,8 +21,11 @@
  */
 import type { BoundaryIndex } from './boundaries.ts'
 
-/** カントリーサインを立てる道路の種類（国道・主要都道県道・都道県道） */
-export const COUNTRY_SIGN_KINDS = ['trunk', 'primary', 'secondary'] as const
+/** カントリーサインを立てる道路の種類（高速・国道・主要都道県道・都道県道） */
+export const COUNTRY_SIGN_KINDS = ['motorway', 'trunk', 'primary', 'secondary'] as const
+
+/** 高速道路か（県境だけ・都県名だけの扱いにする） */
+export const isExpresswayKind = (kind: string): boolean => kind === 'motorway'
 
 /** 道路に沿って所属を見る間隔（m） */
 export const COUNTRY_SIGN_STEP_M = 10
@@ -56,11 +62,22 @@ export interface CountrySignSite {
   area: number
   /** 出る側の行政界の番号（-1 = 範囲外から入る） */
   fromArea: number
-  /** 県境か（県名＋市区町村名の2段表示にする） */
+  /** 県境か（一般道では県名＋市区町村名の2段表示にする） */
   prefectureBorder: boolean
+  /** 高速道路か（県境だけに立て、都県名だけの1段表示にする） */
+  prefectureOnly: boolean
   /** 対象エッジと、境界のエッジ内距離（描画側の配置調整用） */
   edge: CountrySignEdge
   s: number
+}
+
+/** 板に出す地名の並び（上段から）。高速は都県名だけ、一般道の県境は2段 */
+export function countrySignNames(
+  site: Pick<CountrySignSite, 'prefectureBorder' | 'prefectureOnly'>,
+  area: { prefecture: string; municipality: string },
+): string[] {
+  if (site.prefectureOnly) return [area.prefecture]
+  return site.prefectureBorder ? [area.prefecture, area.municipality] : [area.municipality]
 }
 
 /** エッジの距離 s の点と向き */
@@ -129,6 +146,7 @@ export function findCountrySigns(
   const sites: CountrySignSite[] = []
   for (const e of edges) {
     if (!(COUNTRY_SIGN_KINDS as readonly string[]).includes(e.kind)) continue
+    const expressway = isExpresswayKind(e.kind)
     if (e.link || e.tunnel || e.length < COUNTRY_SIGN_STEP_M) continue
     // 道路に沿って所属を並べる
     const samples: { s: number; area: number }[] = []
@@ -146,15 +164,26 @@ export function findCountrySigns(
       // 入る側が範囲外（データの端）へ出る遷移は立てない。
       // 範囲外から入る遷移は、入る側の地名が分かるので立てる
       if (to < 0) continue
+      const prefectureBorder =
+        from < 0 || index.areas[from].prefecture !== index.areas[to].prefecture
+      // 高速道路は県境だけ（区界・市界では立てない）
+      if (expressway && !prefectureBorder) continue
       // 同じ市区町村のまま都県だけ変わることは無いが、都県のポリゴンしか
-      // 無い所（市区町村データの欠け）では市区町村名が出せないので立てない
-      if (!index.areas[to].municipality) continue
+      // 無い所（市区町村データの欠け）では市区町村名が出せないので立てない。
+      // 高速は都県名だけ出すので市区町村名が無くても立てられる
+      if (!expressway && !index.areas[to].municipality) continue
+      if (!index.areas[to].prefecture) continue
       // またいだ後、入った先がしばらく続くか（境界沿いのうねりで並べない）。
       // エッジが短くて先が見えない場合は、見える範囲で判断する
+      // 高速は都県の単位で安定を見る（県境の直後に市界があっても落とさない）
+      const sameSide = (area: number, ref: number): boolean =>
+        expressway
+          ? area >= 0 && index.areas[area].prefecture === index.areas[ref].prefecture
+          : area === ref
       let stable = true
       for (let d = COUNTRY_SIGN_STEP_M; d <= COUNTRY_SIGN_STABLE_M && stable; d += COUNTRY_SIGN_STEP_M) {
         const p = pointAt(e, Math.min(e.length, samples[i].s + d))
-        if (index.areaIndexAt(p.x, p.z) !== to) stable = false
+        if (!sameSide(index.areaIndexAt(p.x, p.z), to)) stable = false
       }
       if (!stable) continue
       // またぐ前も出る側が続いていたか（直前に別の境界をまたいだばかりなら
@@ -162,15 +191,13 @@ export function findCountrySigns(
       if (from >= 0) {
         for (let d = COUNTRY_SIGN_STEP_M; d <= COUNTRY_SIGN_STABLE_M && stable; d += COUNTRY_SIGN_STEP_M) {
           const p = pointAt(e, Math.max(0, samples[i - 1].s - d))
-          if (index.areaIndexAt(p.x, p.z) !== from) stable = false
+          if (!sameSide(index.areaIndexAt(p.x, p.z), from)) stable = false
         }
         if (!stable) continue
       }
 
       const s = refineCrossing(e, index, samples[i - 1].s, samples[i].s, from, to)
       const p = pointAt(e, s)
-      const prefectureBorder =
-        from < 0 || index.areas[from].prefecture !== index.areas[to].prefecture
       sites.push({
         x: p.x,
         y: p.y,
@@ -180,6 +207,7 @@ export function findCountrySigns(
         area: to,
         fromArea: from,
         prefectureBorder,
+        prefectureOnly: expressway,
         edge: e,
         s,
       })
@@ -191,7 +219,8 @@ export function findCountrySigns(
   const kept: CountrySignSite[] = []
   const grid = new Map<string, CountrySignSite[]>()
   for (const site of sites) {
-    const key = `${site.fromArea}>${site.area}`
+    // 高速と一般道が並走して同じ県境をまたぐ場合は、どちらにも立てる
+    const key = `${site.prefectureOnly ? 'mw' : 'gd'}:${site.fromArea}>${site.area}`
     const cx = Math.floor(site.x / COUNTRY_SIGN_DEDUPE_M)
     const cz = Math.floor(site.z / COUNTRY_SIGN_DEDUPE_M)
     let dup = false
