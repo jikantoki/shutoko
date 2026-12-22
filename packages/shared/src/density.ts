@@ -53,6 +53,31 @@ const JAM_RHO = 1000 / JAM_SPACING_M
 /** 車線容量（台/秒/車線。首都高は合流・分岐の多い都市高速、一般道は信号交差点込みの実効値） */
 const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43 } as const
 /**
+ * MOB の平均トリップ長（m。OD-lite の目的地到達＝流れの漏れ口）。
+ * 以前は一般道の車が目的地を持たず、直進優先＋幹線優先のランダムウォークで
+ * 永久に循環していた。そのため放射幹線を都心へ入ってきた流れが都心の格子に
+ * 溜まり続け（実測: 東京駅2km圏の遅れシェア13.9%対車線キロシェア3.5%、
+ * 密度モデル単体でも遅れは300秒→1800秒で増え続け平衡しない）、
+ * 「いつも東京駅周辺だけ混む」状態になっていた。
+ * そこでセルを通過する流れのうち binLen/平均トリップ長 の割合を
+ * 「目的地に着いた」として出口へ回し、台数は入口・幹線全体へ分散して戻す
+ * （実体側も同じ平均長の指数分布でトリップ終了する。traffic.ts）。
+ * 止まっている流れからは漏れない（流出に比例するため）ので、
+ * 環状ジャムの固定状態や信号待ちの列が勝手に薄くなることはない。
+ * 一般道6kmは都区内の平均的な車の移動距離の目安。首都高は出口選択の
+ * 既存確率でも降りていくうえ、戻し先が入口に寄るため短くすると
+ * 範囲端の入口に流入が集中して詰まる（15kmで実測し首都高の遅れが悪化）。
+ * そのため30kmと長めにして、C1環状の循環を緩める程度に留める
+ */
+export const MOB_TRIP_MEAN_M = { motorway: 30000, ground: 6000 } as const
+/**
+ * 混雑回避の経路選択の強さ。下流セルの jam 比がこの値のとき重みが半分になる。
+ * 以前は経路選択が直進・種別だけの静的重みで、詰まった幹線へも同じ割合で
+ * 流れ込み続け、並行する空いた道へ逃げなかった。実体側（chooseNext）も
+ * 同じ考え方で候補エッジの密度により重みを落とす
+ */
+export const ROUTE_CONGESTION_HALF_JAM_RATIO = 0.45
+/**
  * セルへ入れられる上限（詰まった状態 jam に対する比）。
  * 以前は流入だけ92%まで許し、初期配置・増台（addDistributed）は85%だった。
  * 92%（密度115台/km/車線・車間約8.7m）では供給流量が約150台/時/車線まで落ち、
@@ -173,8 +198,12 @@ export class DensityField {
   private downOffset: Int32Array
   private downTarget: Int32Array
   private downWeight: Float32Array
+  /** 混雑回避を反映した今stepの配分（downWeight と同じ並び。stepOnce の1→3で使う） */
+  private downDyn: Float32Array
   /** 出口（下流なし・対象外の道へ出る）へ流れる割合 */
   private exitWeight: Float32Array
+  /** このセルを通過する流れのうち目的地に着く割合（トリップ終了。MOB_TRIP_MEAN_M） */
+  private tripExit: Float32Array
   /** 台数を配る重み（車線長×道路種別。初期配置・増台に使う） */
   private sourceWeight: Float32Array
   /** 出口で消えた台数を戻す重み（首都高は入口だけ、一般道は幹線全体） */
@@ -231,6 +260,7 @@ export class DensityField {
     this.signalStart = new Float32Array(cells)
     this.stopSign = new Uint8Array(cells)
     this.exitWeight = new Float32Array(cells)
+    this.tripExit = new Float32Array(cells)
     this.sourceWeight = new Float32Array(cells)
     this.recycleWeight = new Float32Array(cells)
     this.activeFlag = new Uint8Array(cells)
@@ -273,9 +303,12 @@ export class DensityField {
         this.signalGreen[c] = e.signalGreen
         this.signalStart[c] = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
         this.stopSign[c] = e.stopSign ? 1 : 0
-        // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）
-        // 実体のスポーンと同じ種別重み（国道＞都道＞区道幹線）
-        const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : roadKindWeight(e.kind)
+        this.tripExit[c] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
+        // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）。
+        // 種別重みは平方根で弱める: 車線数でも既に幹線が重いため、生の重み
+        // （trunk4倍）だと車線密度の高い都心へ発生が二重に集中していた
+        // （実体のスポーンと同じ重み）
+        const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : Math.sqrt(roadKindWeight(e.kind))
         this.sourceWeight[c] = binLen * e.simLanes * kindW
         if (isSource) {
           this.recycleWeight[c] = this.sourceWeight[c]
@@ -327,6 +360,7 @@ export class DensityField {
     this.downOffset[cells] = links
     this.downTarget = new Int32Array(links)
     this.downWeight = new Float32Array(links)
+    this.downDyn = new Float32Array(links)
     for (let c = 0; c < cells; c++) {
       const list = downLists[c]
       for (let i = 0; i < list.length; i++) {
@@ -350,6 +384,24 @@ export class DensityField {
   /** そのエッジが密度セルの対象か */
   hasEdge(edge: number): boolean {
     return edge >= 0 && this.firstCell[edge] >= 0
+  }
+
+  /**
+   * そのエッジの密度分の混雑度（jam比。対象外・空なら0）。
+   * 実体の経路選択（chooseNext）が候補先の詰まり具合を見るために使う。
+   * 近傍は実体化されて密度から抜けている分があるため、実体側の台数と
+   * 合わせて見ること
+   */
+  edgeJamRatio(edge: number): number {
+    const first = edge >= 0 ? this.firstCell[edge] : -1
+    if (first < 0) return 0
+    let count = 0
+    let jam = 0
+    for (let c = first; c < first + this.binsOf[edge]; c++) {
+      count += this.count[c]
+      jam += this.jam[c]
+    }
+    return jam > 0 ? count / jam : 0
   }
 
   /** 台数のあるセルの数 */
@@ -658,10 +710,29 @@ export class DensityField {
       if (out <= 0) continue
       const o0 = this.downOffset[c]
       const o1 = this.downOffset[c + 1]
+      // トリップ終了ぶんを除いた流れを下流へ配る。分岐では下流の混雑
+      // （jam比）で重みを落とし、空いた並行路へ逃がす（合計は保存する）
+      const through = out * (1 - this.tripExit[c])
+      if (o1 - o0 > 1) {
+        let dynSum = 0
+        let baseSum = 0
+        for (let i = o0; i < o1; i++) {
+          const t = this.downTarget[i]
+          const ratio = this.jam[t] > 0 ? this.count[t] / this.jam[t] : 0
+          const q = ratio / ROUTE_CONGESTION_HALF_JAM_RATIO
+          this.downDyn[i] = this.downWeight[i] / (1 + q * q)
+          dynSum += this.downDyn[i]
+          baseSum += this.downWeight[i]
+        }
+        const scale = dynSum > 0 ? baseSum / dynSum : 1
+        for (let i = o0; i < o1; i++) this.downDyn[i] *= scale
+      } else if (o1 > o0) {
+        this.downDyn[o0] = this.downWeight[o0]
+      }
       for (let i = o0; i < o1; i++) {
         const t = this.downTarget[i]
         if (this.demand[t] === 0) touched.push(t)
-        this.demand[t] += out * this.downWeight[i]
+        this.demand[t] += through * this.downDyn[i]
       }
     }
     // 2) 下流の受け入れ容量を超える流入は、入ってくる側で比例して絞る（合流の分け合い）
@@ -687,19 +758,30 @@ export class DensityField {
       const out = this.outflow[c]
       let moved = 0
       if (out > 0) {
-        moved = out * this.exitWeight[c]
-        this.recycleBacklog += moved
-        this.total -= moved
+        const through = out * (1 - this.tripExit[c])
         const o0 = this.downOffset[c]
         const o1 = this.downOffset[c + 1]
+        let downMoved = 0
         for (let i = o0; i < o1; i++) {
           const t = this.downTarget[i]
-          const flow = out * this.downWeight[i] * this.demand[t]
+          const flow = through * this.downDyn[i] * this.demand[t]
           if (flow <= 0) continue
           this.delta[t] += flow
-          moved += flow
+          downMoved += flow
           this.activate(t)
         }
+        // 出口（対象外の道・行き止まり）とトリップ終了（目的地到達）は
+        // どちらも recycleBacklog 経由で入口・幹線全体へ分散して戻す。
+        // トリップ終了は実際に下流へ進めた流れに比例させる（下流が詰まって
+        // 進めない車まで目的地到達で消えると、環状ジャムが勝手に解けてしまうため）
+        const exitMoved = out * this.exitWeight[c]
+        const tripMoved = Math.min(
+          (downMoved * this.tripExit[c]) / Math.max(1e-9, 1 - this.tripExit[c]),
+          Math.max(0, this.count[c] - exitMoved - downMoved),
+        )
+        moved = exitMoved + tripMoved + downMoved
+        this.recycleBacklog += exitMoved + tripMoved
+        this.total -= exitMoved + tripMoved
         this.delta[c] -= moved
       }
       // 張り付き判定は希望流出ではなく実際の流出（下流に絞られた後）で見る。

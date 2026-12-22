@@ -233,17 +233,21 @@ function fillRing(field: DensityField, ringEdges: number, perCell: number): void
   assert(field.addVehicle(0, 40), 'clear() 後は再び密度へ戻せる')
 }
 
-// 通常の渋滞は薄くならない: 上限手前（80%）でも流れていれば漏れ口は開かず台数も減らない
+// 流れている渋滞ではデッドロック漏れ口は開かない。ただしトリップ終了
+// （目的地到達。平均6km）ぶんは環から抜けて幹線全体へ分散して戻る
+// （永久循環させると都心格子に流れが溜まり続けるため）
 {
   const { field, ringEdges } = ringPlusCity()
   fillRing(field, ringEdges, 16)
-  const initial = field.total
+  const initial = field.total + field.pendingRecycle
   stepSeconds(field, 300, 0)
   const st = ringStats(field, ringEdges)
   console.log(
     `流れる渋滞300秒後: 環 ${st.count.toFixed(1)}台 最大比 ${st.maxRatio.toFixed(3)} 張り付き ${field.maxJamStuckSec.toFixed(0)}秒 漏れセル ${field.deadlockLeakingCells}`,
   )
-  assert(Math.abs(st.count - initial) < 0.01, '流れのある渋滞では台数が減らない')
+  assert(st.count < initial - 5, 'トリップ終了ぶんが環から抜ける（永久循環しない）')
+  assert(st.city > 5, 'トリップ終了ぶんは消えず幹線全体へ分散して戻る')
+  assert(Math.abs(field.total + field.pendingRecycle - initial) < 0.5, 'トリップ終了でも台数の合計が保存される')
   assert(field.deadlockLeakingCells === 0 && field.maxJamStuckSec < 1, '流れのある渋滞では張り付き判定にならない')
 }
 

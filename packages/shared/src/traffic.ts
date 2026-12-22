@@ -17,7 +17,14 @@
 import { MAJOR_KINDS, roadKindWeight, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
-import { DensityField, DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M, type DensityCellView } from './density.ts'
+import {
+  DensityField,
+  DENSITY_MATERIALIZE_M,
+  DENSITY_DEMATERIALIZE_M,
+  MOB_TRIP_MEAN_M,
+  ROUTE_CONGESTION_HALF_JAM_RATIO,
+  type DensityCellView,
+} from './density.ts'
 
 export { DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M } from './density.ts'
 
@@ -155,6 +162,12 @@ export interface Vehicle {
   stoppedT?: number
   /** 累計走行距離（m。信号通過の猶予の判定に使う） */
   odo?: number
+  /**
+   * この odo に達したら目的地到達としてトリップを終える（OD-lite。
+   * 平均長は MOB_TRIP_MEAN_M の指数分布。密度側のトリップ終了と揃える。
+   * 目的地を持たず永久循環すると放射幹線の流れが都心格子に溜まり続けるため）
+   */
+  tripEndOdo?: number
   /** 青信号を通過した地点から SIGNAL_PASS_GRACE_M 先の odo。この範囲内の信号は無視する */
   signalGraceUntil?: number
   /** 交差点を曲がった直後のウィンカー保持 */
@@ -499,7 +512,7 @@ export class TrafficSim {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
       for (const e of this.pool)
-        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * roadKindWeight(e.kind))))
+        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))))
     } else {
       // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
       this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
@@ -830,13 +843,14 @@ export class TrafficSim {
         v.lanePos = lane
         v.s = s
         v.v = Math.min(cell.speed, this.desiredSpeed(v, edge))
-        v.next = this.chooseNext(edge)
         v.stopped = false
         v.held = false
         v.heldExit = false
         v.stuck = 0
         v.stuckOdo = 0
         v.odo = 0
+        v.tripEndOdo = this.sampleTripEndOdo()
+        v.next = this.chooseNext(edge, v)
         v.signalGraceUntil = undefined
         v.pendingLane = -1
         v.indicator = 0
@@ -1210,12 +1224,18 @@ export class TrafficSim {
     return false
   }
 
+  /** トリップ終了までの距離（指数分布。密度側の漏れ率と平均を揃える） */
+  private sampleTripEndOdo(): number {
+    if (this.mode === 'bicycle') return Infinity
+    return -Math.log(1 - this.rng()) * MOB_TRIP_MEAN_M[this.mode]
+  }
+
   /** 最初に全体へばらまく */
   private scatter(): void {
     const edges = this.pool
     if (edges.length === 0) return
     let total = 0
-    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * roadKindWeight(e.kind))))
+    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))))
     for (const v of this.vehicles) {
       const r = this.rng() * total
       let i = 0
@@ -1227,13 +1247,14 @@ export class TrafficSim {
       v.lanePos = v.lane
       v.s = this.rng() * e.length
       v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.8
-      v.next = this.chooseNext(e)
       v.held = false
       v.heldExit = false
       v.stopped = false
       v.stuck = 0
       v.stuckOdo = 0
       v.odo = 0
+      v.tripEndOdo = this.sampleTripEndOdo()
+      v.next = this.chooseNext(e, v)
       v.signalGraceUntil = undefined
       v.active = true
     }
@@ -1248,7 +1269,24 @@ export class TrafficSim {
     }
   }
 
-  private chooseNext(e: Edge): number {
+  /**
+   * 候補エッジの混雑による経路選択の減衰（1 = 空いている）。
+   * 実体台数と密度分の jam 比を合わせて見て、詰まった先ほど選ばれにくくする。
+   * 以前は直進・種別だけの静的重みで、詰まった幹線へも同じ割合で流れ込み続け、
+   * 並行する空いた道へ逃げなかった（密度側の配分も同じ減衰を使う）
+   */
+  private congestionFactor(id: number): number {
+    const c = this.net.allEdgeById(id)
+    if (!c) return 0
+    let entities = 0
+    for (let lane = 0; lane < c.simLanes; lane++) entities += this.lanesMap.get(laneKey(id, lane))?.length ?? 0
+    const jam = (c.length * c.simLanes) / 8
+    const ratio = (jam > 0 ? entities / jam : 0) + (this.density?.edgeJamRatio(id) ?? 0)
+    const q = ratio / ROUTE_CONGESTION_HALF_JAM_RATIO
+    return 1 / (1 + q * q)
+  }
+
+  private chooseNext(e: Edge, v?: Vehicle): number {
     const n = e.next
     if (n.length === 0) return -1
     if (this.mode === 'bicycle') {
@@ -1279,10 +1317,20 @@ export class TrafficSim {
       for (let i = 0; i < ok.length; i++) if (w[i] >= r && (i === 0 ? w[i] > 0 : w[i] > w[i - 1])) return ok[i]
       return -1
     }
-    if (n.length === 1) return this.net.allEdgeById(n[0]) ? n[0] : -1
+    const tripDone = v !== undefined && v.tripEndOdo !== undefined && (v.odo ?? 0) >= v.tripEndOdo
+    // 生活道路・施設内の道へ入った後のトリップ終了は、そのエッジの終わりで目的地到達
+    if (tripDone && this.mode === 'ground' && !MAJOR_KINDS.includes(e.kind)) return -1
+    if (n.length === 1) {
+      // トリップ終了後、生活道路・施設内の道やランプの先では目的地到達として消える
+      if (tripDone && !MAJOR_KINDS.includes(e.kind)) return -1
+      return this.net.allEdgeById(n[0]) ? n[0] : -1
+    }
     if (this.mode === 'ground') {
       // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない。
-      // 指定方向外進行禁止・右左折禁止の先へは行かない
+      // 指定方向外進行禁止・右左折禁止の先へは行かない。
+      // トリップ終了後は生活道路・施設内の道へ曲がって目的地に着く（側道がなければ
+      // 次の交差点まで進む。幹線の真ん中で消えたりはしない）。
+      // 候補先の混雑でも重みを落とし、詰まった幹線から空いた並行路へ逃がす
       const a0 = this.geom.endAng[e.id]
       let total = 0
       if (this.chooseWeights.length < n.length) this.chooseWeights = new Float64Array(n.length)
@@ -1294,20 +1342,26 @@ export class TrafficSim {
         const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
         // 幹線同士でも格の高い道（国道＞都道＞区道幹線）を優先する。
-        // 生活道路・施設内の道へは従来どおりほぼ曲がらない
-        const kindW = MAJOR_KINDS.includes(c.kind) ? Math.sqrt(roadKindWeight(c.kind)) : 0.02
-        w[i] = total += (straight ? 5 : 1) * kindW
+        // 生活道路・施設内の道へは従来どおりほぼ曲がらない（トリップ終了後を除く）
+        const major = MAJOR_KINDS.includes(c.kind)
+        const kindW = tripDone ? (major ? 0.02 : 5) : major ? Math.sqrt(roadKindWeight(c.kind)) : 0.02
+        w[i] = total += (straight ? 5 : 1) * kindW * this.congestionFactor(id)
       }
       if (total <= 0) return -1
       const r = this.rng() * total
       for (let i = 0; i < n.length; i++) if (w[i] >= r && (i === 0 ? w[i] > 0 : w[i] > w[i - 1])) return n[i]
       return -1
     }
-    // 本線を優先、ランプ（出口・JCT）は少なめ
+    // 首都高: 本線を優先、ランプ（出口・JCT）は少なめ。トリップ終了後は出口を優先し、
+    // 候補先の混雑でも重みを落とす
     let total = 0
     if (this.chooseWeights.length < n.length) this.chooseWeights = new Float64Array(n.length)
     const w = this.chooseWeights
-    for (let i = 0; i < n.length; i++) w[i] = total += this.net.allEdgeById(n[i])?.link && !e.link ? 1 : 3
+    for (let i = 0; i < n.length; i++) {
+      const c = this.net.allEdgeById(n[i])
+      const base = c?.link && !e.link ? (tripDone ? 6 : 1) : tripDone ? 1 : 3
+      w[i] = total += base * this.congestionFactor(n[i])
+    }
     const r = this.rng() * total
     for (let i = 0; i < n.length; i++) if (w[i] >= r) return n[i]
     return n[n.length - 1]
@@ -1585,6 +1639,7 @@ export class TrafficSim {
     v.stuck = 0
     v.stuckOdo = 0
     v.odo = 0
+    v.tripEndOdo = this.sampleTripEndOdo()
     v.signalGraceUntil = undefined
     v.pendingLane = -1
     v.indicator = 0
@@ -1594,7 +1649,7 @@ export class TrafficSim {
     v.coarseGap = undefined
     v.lod = undefined
     v.v = this.mode === 'bicycle' ? (v.cruise ?? 5) * 0.8 : this.mode === 'ground' ? 0 : (e.limit / 3.6) * 0.7
-    v.next = this.chooseNext(e)
+    v.next = this.chooseNext(e, v)
     v.active = true
     v.a = 0
     v.cooldown = 2
@@ -2086,7 +2141,7 @@ export class TrafficSim {
           v.edge = e.id
           v.lane = Math.min(v.lane, e.simLanes - 1)
           v.lanePos = Math.min(v.lanePos, e.simLanes - 1)
-          v.next = this.chooseNext(e)
+          v.next = this.chooseNext(e, v)
           v.stopped = false
           v.heldExit = false
         }
