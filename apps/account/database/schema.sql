@@ -13,8 +13,11 @@
 -- MySQL コンテナの初回起動時に docker-entrypoint-initdb.d 経由で実行される
 -- （docker-compose.account.yml の mysql サービス、profile: account）。
 -- 既存ボリュームがある場合は実行されない。その場合はアカウントAPIが
--- 起動時に不足テーブル・列を自動で足す（EconomyTrait::ensureEconomySchema）。
+-- 起動時に不足テーブル・列を自動で足す（EconomyTrait::ensureEconomySchema、
+-- ChatTrait::ensureChatSchema、AccessLogTrait::ensureAccessLogSchema 等）。
 -- 手で追随させる場合の ALTER 手順は README「アカウントDBの移行」に書いてある。
+-- 2026-12-22 の access_event_log 追加・chat_messages.secretId 追加分は
+-- migration-2026-12-22-access-log.sql にも同じ定義がある。
 --
 -- 実績（コイン・購入済み車種・配達完了数・クエスト進捗・違反歴）は
 -- サーバー側の列と台帳（coin_ledger）が正で、クライアント申告の
@@ -318,19 +321,54 @@ CREATE TABLE IF NOT EXISTS access_sessions (
   KEY idx_access_ip (ip)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 全プレイヤー向けチャットの履歴（/analysis 用。ゲームサーバーが内部APIで記録する）
--- 1発言1行。閲覧は管理画面認証を通した /analysis のみで、公開APIは無い。
--- 行は消さずに残し、画面には過去30日分だけ出す。
+-- 全プレイヤー向けチャットの履歴（ゲームサーバーが内部APIで記録する）
+-- 1発言1行。表示ID（userId）と内部ID（secretId。記録時にアカウントAPIが
+-- user_list を引いて解決。引けない発言と secretId 追加前の行は NULL）と
+-- 発言ID（randId）を併記する。行は消さず無期限に残す
+-- （保持期間による削除はしない）。
+-- 閲覧は管理画面認証を通した /analysis（過去30日分、IPアドレス含む）と、
+-- ログイン済みプレイヤー向け公開履歴API GET /me/chat/history
+-- （全期間をページング。IPアドレスと secretId は返さない）の2経路。
 CREATE TABLE IF NOT EXISTS chat_messages (
   randId VARCHAR(64) NOT NULL COMMENT '発言ごとのランダムID（UUID。再送の重複防止も兼ねる）',
   userId VARCHAR(64) NOT NULL DEFAULT '' COMMENT '送信者の表示ID',
+  secretId VARCHAR(64) NULL COMMENT '送信者の内部ID（記録時に userId から解決。引けない場合・追加前の行は NULL）',
   userName VARCHAR(64) NOT NULL DEFAULT '' COMMENT '送信したときのプレイヤー名',
   message VARCHAR(255) NOT NULL COMMENT '本文',
   ip VARCHAR(45) NOT NULL DEFAULT '' COMMENT '送信元IPアドレス（IPv4/IPv6）',
   sentAt BIGINT NOT NULL COMMENT '送信日時 epoch ms',
   PRIMARY KEY (randId),
   KEY idx_chat_sent (sentAt, randId),
-  KEY idx_chat_user_sent (userId, sentAt)
+  KEY idx_chat_user_sent (userId, sentAt),
+  KEY idx_chat_secret_sent (secretId, sentAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 登録・ログインイベントの記録（2026-12-22追加。アカウントAPIが直接記録する）
+-- register（登録成功）/ register_ng（登録失敗）/ login（ログイン完了＝
+-- 6桁コード確認成功）/ login_ng（パスワード失敗・無効アカウント・
+-- ロック中・6桁コード失敗）を、時刻＋実IP＋表示ID（userId）＋
+-- 内部ID（secretId）で1イベント1行に残す。片方しか分からない場合は
+-- user_list を引いて補完する。失敗イベントのIDは試行の対象アカウントで
+-- あって本人の操作の証明ではない（存在しないIDへの試行は secretId NULL）。
+-- 実IPは、接続元が Cloudflare レンジまたはループバック／プライベートの
+-- 時だけ CF-Connecting-IP を採用し、それ以外は REMOTE_ADDR を正とする
+-- （ipSource は cf / remote）。記録は fail-open（失敗しても登録・
+-- ログインは止めない）。行は消さず無期限に残す（保持期間による削除は
+-- しない）。画面・APIへの公開は無い。
+CREATE TABLE IF NOT EXISTS access_event_log (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  eventType VARCHAR(32) NOT NULL COMMENT 'register / register_ng / login / login_ng',
+  userId VARCHAR(64) NULL COMMENT '表示ID（分かる場合。失敗試行では入力されたID）',
+  secretId VARCHAR(64) NULL COMMENT '内部ID（分かる場合。存在しないIDへの試行は NULL）',
+  ipAddress VARCHAR(45) NOT NULL DEFAULT '' COMMENT '実クライアントIP（IPv4/IPv6）',
+  ipSource VARCHAR(16) NOT NULL DEFAULT 'remote' COMMENT 'cf（CF-Connecting-IP採用）/ remote（REMOTE_ADDR）',
+  userAgent VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'User-Agent（先頭255文字）',
+  createdAt BIGINT NOT NULL COMMENT 'イベント時刻 epoch 秒',
+  PRIMARY KEY (id),
+  KEY idx_access_event_created (createdAt),
+  KEY idx_access_event_user_created (userId, createdAt),
+  KEY idx_access_event_secret_created (secretId, createdAt),
+  KEY idx_access_event_ip_created (ipAddress, createdAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 招待コードの使用記録（2026-12-18追加）。

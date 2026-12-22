@@ -25,6 +25,12 @@ import {
   GUARDRAIL_TOKYO_GREEN, guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
   guardrailTokyoGreen,
 } from './guardrail.ts'
+import {
+  OVERPASS_BARRIER_POST_STEP, OVERPASS_BARRIER_TOP, OVERPASS_LINE_LAT, OVERPASS_LINE_W,
+  OVERPASS_MEDIAN_H, OVERPASS_MEDIAN_HALF,
+  OVERPASS_POLE_H, OVERPASS_POLE_R, OVERPASS_POLE_STEP,
+  overpassEligible, overpassMedian, overpassPositions,
+} from './overpass.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import type { Beside } from './Underpass.ts'
 import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, needsTunnelBackupMask } from './groundMask.ts'
@@ -183,6 +189,10 @@ interface TileParts {
   panelWall: GeoBuffer
   fence: GeoBuffer
   fencePosts: InstanceList
+  /** 一般道オーバーパスの中央分離帯に立つオレンジのラバーポール */
+  overpassPoles: InstanceList
+  /** 一般道オーバーパスの中央分離帯の両脇のオレンジ線 */
+  overpassLine: GeoBuffer
 }
 
 export interface RoadTile {
@@ -338,6 +348,13 @@ export class RoadBuilder {
   private manholeMat = new THREE.MeshStandardMaterial({ color: 0x33353a, roughness: 0.55, metalness: 0.55 })
   private grateMat = new THREE.MeshStandardMaterial({ color: 0x2a2b2e, roughness: 0.6, metalness: 0.5 })
   private delineatorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+  /** 一般道オーバーパスのラバーポール（オレンジのゴム製視線誘導標） */
+  private overpassPoleMat = new THREE.MeshStandardMaterial({ color: 0xe8641c, roughness: 0.65, envMapIntensity: 0.5 })
+  /** 一般道オーバーパスの中央分離帯の両脇のオレンジ線 */
+  private overpassLineMat = new THREE.MeshStandardMaterial({
+    color: 0xe8862a, roughness: 0.85,
+    polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+  })
   private tactileMat = new THREE.MeshStandardMaterial({
     color: 0xc39a1f,
     roughness: 0.9,
@@ -371,6 +388,8 @@ export class RoadBuilder {
   private poleGeo = new THREE.CylinderGeometry(0.065, 0.11, 1, 7, 1, true)
   /** ガードレールの丸支柱（半径0.5・高さ1を拡大して使う） */
   private guardPostGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 8)
+  /** ラバーポール（実寸の円柱。少し先細り） */
+  private overpassPoleGeo = new THREE.CylinderGeometry(OVERPASS_POLE_R * 0.8, OVERPASS_POLE_R, OVERPASS_POLE_H, 8)
   private manholeGeo = new THREE.CircleGeometry(0.34, 12).rotateX(-Math.PI / 2)
   private grateGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)
   private poolGeo: THREE.PlaneGeometry
@@ -525,6 +544,8 @@ export class RoadBuilder {
       panelWall: new GeoBuffer(),
       fence: new GeoBuffer(),
       fencePosts: new InstanceList(),
+      overpassPoles: new InstanceList(),
+      overpassLine: new GeoBuffer(),
     }
   }
 
@@ -894,6 +915,21 @@ export class RoadBuilder {
       if (fencePosts) {
         fencePosts.name = 'detail'
         group.add(fencePosts)
+      }
+      // ラバーポールは細部扱い（遠いタイルでは描かない。分離帯のコンクリートは壁として残る）
+      const overpassPoles = p.overpassPoles.toMesh(this.overpassPoleGeo, this.overpassPoleMat)
+      if (overpassPoles) {
+        overpassPoles.name = 'detail'
+        overpassPoles.castShadow = true
+        group.add(overpassPoles)
+      }
+      const overpassLineGeo = p.overpassLine.toGeometry()
+      if (overpassLineGeo) {
+        const m = new THREE.Mesh(overpassLineGeo, this.overpassLineMat)
+        m.name = 'detail'
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
       }
       const poles = p.poles.toMesh(this.poleGeo, this.poleMat)
       if (poles) {
@@ -2107,6 +2143,9 @@ export class RoadBuilder {
     }
 
     const tunnel = e.tunnel
+    // 一般道オーバーパス（陸橋）: 防音壁・オレンジの中央線・低い中央分離帯（overpass.ts）
+    const overpass = overpassEligible(e)
+    const overMedian = overpassMedian(e)
     // 高架か掘割かは、地形の標高からの高さで決める
     let minAbove = Infinity
     let maxAbove = -Infinity
@@ -2158,7 +2197,7 @@ export class RoadBuilder {
         let pBarB = -1, pBarT = -1, lastBarS = -Infinity
         // 中央分離帯（壁で仕切られていない上下線の間）のガードレール・上面、外側のパネル壁・フェンス
         let pGa0 = -1, pGa1 = -1, pGb0 = -1, pGb1 = -1, pMa = -1, pMb = -1, lastPostS = -Infinity
-        let pPw0 = -1, pPw1 = -1, pFe0 = -1, pFe1 = -1, lastFenceS = -Infinity
+        let pPw0 = -1, pPw1 = -1, pFe0 = -1, pFe1 = -1, lastFenceS = -Infinity, lastOverPostS = -Infinity
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
           // 壁の位置（相手の路面に入る部分は作らない）
@@ -2274,6 +2313,30 @@ export class RoadBuilder {
               }
               continue
             }
+            if (overpass && !isMedianSide(J, e, side)) {
+              // 一般道オーバーパス: コンクリート壁の上に灰色の金属パネルの防音壁が
+              // 連続する（実写リファレンス。金属レールは付けない）。上下線が分かれた
+              // 橋の中央分離帯の側は従来のコンクリート壁のままにする
+              pRailB = pRailT = pBarB = pBarT = -1
+              pFe0 = pFe1 = -1
+              lastBarS = -Infinity
+              const barTop = y + OVERPASS_BARRIER_TOP
+              if (barTop > top + 0.1) {
+                const pw0 = tp.panelWall.vertex(rx2, top + 0.02, rz2, -rx[i] * side, 0, -rz[i] * side, u, 1)
+                const pw1 = tp.panelWall.vertex(rx2, barTop, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
+                if (pPw0 >= 0) tp.panelWall.quad(pPw0, pw0, pPw1, pw1)
+                pPw0 = pw0
+                pPw1 = pw1
+                // 防音壁の支柱（4m おき。パネルの継ぎ目）
+                if (e.cum[i] - lastOverPostS >= OVERPASS_BARRIER_POST_STEP) {
+                  tp.fencePosts.add(rx2, (top + barTop) / 2, rz2, 0, 0.09, barTop - top, 0.09)
+                  lastOverPostS = e.cum[i]
+                }
+              } else {
+                pPw0 = pPw1 = -1
+              }
+              continue
+            }
             pPw0 = pPw1 = pFe0 = pFe1 = -1
             const rb = rail.vertex(rx2, top + 0.3, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
             const rt = rail.vertex(rx2, top + 0.44, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0.14)
@@ -2316,6 +2379,41 @@ export class RoadBuilder {
           if (pL >= 0) wall.quad(pL, L, pR, R)
           pL = L
           pR = R
+        }
+      }
+      // 一般道オーバーパスの中央分離帯: 高さ10cm程度の低いコンクリート
+      // （実写リファレンス。オレンジの中央線の上に置く。当たり判定は付けない）
+      if (overMedian) {
+        let pTl = -1, pTr = -1, pBl = -1, pBr = -1
+        // 分離帯の両脇のオレンジ線（路面の絵の中央線は分離帯の下に隠れる）
+        const line = tp.overpassLine
+        let pLl0 = -1, pLl1 = -1, pLr0 = -1, pLr1 = -1
+        for (let i = a; i <= b; i++) {
+          const y = e.ys[i] + yOff
+          const u = e.cum[i] / 4
+          const at = (lat: number, yy: number, nx: number, ny: number, nz: number, vv: number) =>
+            wall.vertex(e.xs[i] + rx[i] * lat, yy, e.zs[i] + rz[i] * lat, nx, ny, nz, u, vv)
+          const tl = at(-OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H, 0, 1, 0, 0)
+          const tr = at(OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H, 0, 1, 0, OVERPASS_MEDIAN_HALF * 2 / 4)
+          const bl = at(-OVERPASS_MEDIAN_HALF, y - 0.02, -rx[i], 0, -rz[i], 0)
+          const br = at(OVERPASS_MEDIAN_HALF, y - 0.02, rx[i], 0, rz[i], 0)
+          if (pTl >= 0) {
+            wall.quad(pTl, tl, pTr, tr)
+            wall.quad(pBl, bl, pTl, tl)
+            wall.quad(pBr, br, pTr, tr)
+          }
+          pTl = tl; pTr = tr; pBl = bl; pBr = br
+          const lat = (lat: number) => line.vertex(
+            e.xs[i] + rx[i] * lat, y + 0.005, e.zs[i] + rz[i] * lat, 0, 1, 0, 0, u)
+          const ll0 = lat(-OVERPASS_LINE_LAT - OVERPASS_LINE_W / 2)
+          const ll1 = lat(-OVERPASS_LINE_LAT + OVERPASS_LINE_W / 2)
+          const lr0 = lat(OVERPASS_LINE_LAT - OVERPASS_LINE_W / 2)
+          const lr1 = lat(OVERPASS_LINE_LAT + OVERPASS_LINE_W / 2)
+          if (pLl0 >= 0) {
+            line.quad(pLl0, ll0, pLl1, ll1)
+            line.quad(pLr0, lr0, pLr1, lr1)
+          }
+          pLl0 = ll0; pLl1 = ll1; pLr0 = lr0; pLr1 = lr1
         }
       }
     }
@@ -2402,6 +2500,18 @@ export class RoadBuilder {
       }
     }
 
+    // 一般道オーバーパスのラバーポール（中央分離帯の上に等間隔）
+    if (overMedian) {
+      const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      // 位置はエッジ全体で決め、この区間（piece）に入る分だけ置く
+      // （区間の境目でポールが欠けたり2重になったりしないように）
+      for (const s of overpassPositions(e.cum[0], e.cum[e.pointCount - 1], OVERPASS_POLE_STEP)) {
+        if (s < startS || s >= endS) continue
+        this.net.sample(e, s, 0, smp)
+        tp.overpassPoles.add(smp.x, smp.y + yOff + OVERPASS_MEDIAN_H + OVERPASS_POLE_H / 2, smp.z, 0, 1, 1, 1)
+      }
+    }
+
     const poolSmp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const poolDim = new THREE.Color()
     for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {
@@ -2429,8 +2539,8 @@ export class RoadBuilder {
       }
       // 施設内の道には街灯を置かない
       if (e.kind === 'service') continue
-      // 地上・高架：首都高は左側、広い一般道は両側、細い道は左右交互に街灯
-      const sides = motorway ? [-1] : e.width >= 17 ? [-1, 1] : [k % 2 === 0 ? -1 : 1]
+      // 地上・高架：首都高は左側、広い一般道と一般道オーバーパスは両側、細い道は左右交互に街灯
+      const sides = motorway ? [-1] : overMedian || e.width >= 17 ? [-1, 1] : [k % 2 === 0 ? -1 : 1]
       // 壁で仕切られていない中央分離帯のある区間は、街灯を分離帯の中央に立てる（下の別ループ）。
       // 外側の街灯は柱を立てず、路面の光だまりだけ残す
       const medianLamps = motorway && !!lay && (!Number.isNaN(lay.medianL[i]) || !Number.isNaN(lay.medianR[i]))

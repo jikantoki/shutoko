@@ -14,6 +14,8 @@ import { CHAT_COOLDOWN_SEC } from '@shutoko/shared'
 export const chat = reactive({
   /** テキスト入力欄を開いているか */
   open: false,
+  /** チャット履歴ダイアログを開いているか（表示中は運転入力を通さない） */
+  historyOpen: false,
   /** 次に送信できるまでの残り（秒。0 なら送信できる。表示用に整数で持つ） */
   cooldownRemainSec: 0,
 })

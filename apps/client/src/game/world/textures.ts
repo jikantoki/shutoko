@@ -6,6 +6,7 @@ import * as THREE from 'three'
 import { LANE_WIDTH, sidewalkWidth, type Edge } from '@shutoko/shared'
 import { cachedPbrSet } from '../assets/loader.ts'
 import { currentTextureScale, setTextureScaleValue } from './textureMemory.ts'
+import { OVERPASS_CENTER_LINE, overpassCenterLineOrange } from './overpass.ts'
 
 /** テクスチャ1枚が道路の何m分か（長さ方向） */
 export const ROAD_TEX_LENGTH = 20
@@ -92,7 +93,9 @@ export { sidewalkWidth }
 export function roadTextureKey(e: Edge): string {
   const perDir = e.oneway ? e.lanes : Math.max(1, Math.round(e.lanes / 2))
   const walk = sidewalkWidth(e) > 0 ? 'w' : ''
-  return `${group(e)}${e.link ? 'l' : ''}${walk}_${perDir}_${e.oneway ? 1 : 2}_${Math.round(e.width * 2)}`
+  // 一般道オーバーパスは中央線がオレンジ色の実線（overpass.ts）なので絵を分ける
+  const over = overpassCenterLineOrange(e) ? 'o' : ''
+  return `${group(e)}${e.link ? 'l' : ''}${walk}${over}_${perDir}_${e.oneway ? 1 : 2}_${Math.round(e.width * 2)}`
 }
 
 /**
@@ -271,7 +274,9 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     const left = (width - lanesTotal) / 2
     solid(left)
     solid(left + lanesTotal)
-    solid(width / 2, perDir >= 2 ? '#e8b23a' : '#e9e9e2')
+    // 中央線は片側2車線以上で黄色、一般道オーバーパスでは片側1車線でも
+    // オレンジ色の実線（実写リファレンス。overpass.ts）
+    solid(width / 2, overpassCenterLineOrange(e) ? OVERPASS_CENTER_LINE : perDir >= 2 ? '#e8b23a' : '#e9e9e2')
     for (let i = 1; i < perDir; i++) {
       dashed(left + i * laneW, 5, 5)
       dashed(width - left - i * laneW, 5, 5)

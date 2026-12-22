@@ -4,7 +4,7 @@
   "layout": "自治体ごとに work/plateau/sources/<id>/ へ zip を置き、展開した udx/bldg/*.gml（あれば udx/brid/*.gml も）をその下に置く。建物変換は work/plateau/sources を入力にすると配下の udx/bldg だけを再帰的に拾う（従来の work/plateau/bldg フラット配置もそのまま使える）",
   "legacyBldgDir": "work/plateau/bldg",
   "localRoot": "work/plateau/sources",
-  "note": "一都三県拡大用の PLATEAU 元データ登録簿。PLATEAU は自治体ごとに配布が分かれているため、都区内（東京23区）分だけでは足りず、拡大先の自治体ごとにローカルへダウンロードが必要。入手可否・年度・zip名は自治体ごとに違うので、ダウンロードしたら status / year / zip を実物に合わせて更新すること。未確認のものを入手済み・整備済みと書かない。",
+  "note": "範囲拡大用の PLATEAU 元データ登録簿。PLATEAU は自治体ごとに配布が分かれているため、都区内（東京23区）分だけでは足りず、拡大先の自治体ごとにローカルへダウンロードが必要。2026-12-22に多摩地域30市町村・埼玉11市・千葉9市・神奈川4市を metro-expanded プロファイルとして追加し、未入手（needs-download）で登録した。PLATEAUデータはユーザーが後日用意する前提で、無い自治体は建物なし（OSM建物代替は今後の判断）でも生成が壊れない。入手したら status / year / zip を実物に合わせて更新すること。未確認のものを入手済み・整備済みと書かない。",
   "otherLocalSources": [
     {
       "id": "kanto-pbf",
@@ -56,7 +56,8 @@
         "current",
         "tokyo23",
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "local",
       "year": 2022,
@@ -72,7 +73,8 @@
       "prefecture": "神奈川県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -88,7 +90,8 @@
       "prefecture": "神奈川県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -96,17 +99,19 @@
     },
     {
       "areas": [
+        "さいたま市",
         "さいたま市大宮区",
         "さいたま市浦和区"
       ],
       "id": "saitama",
       "localDir": "work/plateau/sources/saitama",
       "municipality": "さいたま市",
-      "note": "大宮・浦和は同じさいたま市の配布単位でまとめて扱う想定。配布が区単位等に分かれていたら登録を分ける",
+      "note": "2026-12-22にさいたま市全域が対象になった。大宮・浦和含め同じさいたま市の配布単位でまとめて扱う想定。配布が区単位等に分かれていたら登録を分ける",
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -122,7 +127,8 @@
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -138,7 +144,8 @@
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -154,7 +161,8 @@
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -170,7 +178,8 @@
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -186,7 +195,8 @@
       "prefecture": "埼玉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -202,7 +212,8 @@
       "prefecture": "千葉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -218,7 +229,8 @@
       "prefecture": "千葉県",
       "profiles": [
         "metro12",
-        "kanto1to3"
+        "kanto1to3",
+        "metro-expanded"
       ],
       "status": "needs-download",
       "year": null,
@@ -234,6 +246,695 @@
       "prefecture": "千葉県",
       "profiles": [
         "metro12",
+        "kanto1to3",
+        "metro-expanded"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "八王子市"
+      ],
+      "id": "hachioji",
+      "localDir": "work/plateau/sources/hachioji",
+      "municipality": "八王子市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "立川市"
+      ],
+      "id": "tachikawa",
+      "localDir": "work/plateau/sources/tachikawa",
+      "municipality": "立川市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "武蔵野市"
+      ],
+      "id": "musashino",
+      "localDir": "work/plateau/sources/musashino",
+      "municipality": "武蔵野市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "三鷹市"
+      ],
+      "id": "mitaka",
+      "localDir": "work/plateau/sources/mitaka",
+      "municipality": "三鷹市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "青梅市"
+      ],
+      "id": "ome",
+      "localDir": "work/plateau/sources/ome",
+      "municipality": "青梅市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "府中市"
+      ],
+      "id": "fuchu",
+      "localDir": "work/plateau/sources/fuchu",
+      "municipality": "府中市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "昭島市"
+      ],
+      "id": "akishima",
+      "localDir": "work/plateau/sources/akishima",
+      "municipality": "昭島市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "調布市"
+      ],
+      "id": "chofu",
+      "localDir": "work/plateau/sources/chofu",
+      "municipality": "調布市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "町田市"
+      ],
+      "id": "machida",
+      "localDir": "work/plateau/sources/machida",
+      "municipality": "町田市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "小金井市"
+      ],
+      "id": "koganei",
+      "localDir": "work/plateau/sources/koganei",
+      "municipality": "小金井市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "小平市"
+      ],
+      "id": "kodaira",
+      "localDir": "work/plateau/sources/kodaira",
+      "municipality": "小平市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "日野市"
+      ],
+      "id": "hino",
+      "localDir": "work/plateau/sources/hino",
+      "municipality": "日野市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "東村山市"
+      ],
+      "id": "higashimurayama",
+      "localDir": "work/plateau/sources/higashimurayama",
+      "municipality": "東村山市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "国分寺市"
+      ],
+      "id": "kokubunji",
+      "localDir": "work/plateau/sources/kokubunji",
+      "municipality": "国分寺市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "国立市"
+      ],
+      "id": "kunitachi",
+      "localDir": "work/plateau/sources/kunitachi",
+      "municipality": "国立市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "福生市"
+      ],
+      "id": "fussa",
+      "localDir": "work/plateau/sources/fussa",
+      "municipality": "福生市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "狛江市"
+      ],
+      "id": "komae",
+      "localDir": "work/plateau/sources/komae",
+      "municipality": "狛江市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "東大和市"
+      ],
+      "id": "higashiyamato",
+      "localDir": "work/plateau/sources/higashiyamato",
+      "municipality": "東大和市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "清瀬市"
+      ],
+      "id": "kiyose",
+      "localDir": "work/plateau/sources/kiyose",
+      "municipality": "清瀬市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "東久留米市"
+      ],
+      "id": "higashikurume",
+      "localDir": "work/plateau/sources/higashikurume",
+      "municipality": "東久留米市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "武蔵村山市"
+      ],
+      "id": "musashimurayama",
+      "localDir": "work/plateau/sources/musashimurayama",
+      "municipality": "武蔵村山市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "多摩市"
+      ],
+      "id": "tama",
+      "localDir": "work/plateau/sources/tama",
+      "municipality": "多摩市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "稲城市"
+      ],
+      "id": "inagi",
+      "localDir": "work/plateau/sources/inagi",
+      "municipality": "稲城市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "羽村市"
+      ],
+      "id": "hamura",
+      "localDir": "work/plateau/sources/hamura",
+      "municipality": "羽村市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "あきる野市"
+      ],
+      "id": "akiruno",
+      "localDir": "work/plateau/sources/akiruno",
+      "municipality": "あきる野市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "西東京市"
+      ],
+      "id": "nishitokyo",
+      "localDir": "work/plateau/sources/nishitokyo",
+      "municipality": "西東京市",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "瑞穂町"
+      ],
+      "id": "mizuho",
+      "localDir": "work/plateau/sources/mizuho",
+      "municipality": "瑞穂町",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "日の出町"
+      ],
+      "id": "hinode",
+      "localDir": "work/plateau/sources/hinode",
+      "municipality": "日の出町",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "檜原村"
+      ],
+      "id": "hinohara",
+      "localDir": "work/plateau/sources/hinohara",
+      "municipality": "檜原村",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "奥多摩町"
+      ],
+      "id": "okutama",
+      "localDir": "work/plateau/sources/okutama",
+      "municipality": "奥多摩町",
+      "prefecture": "東京都",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "朝霞市"
+      ],
+      "id": "asaka",
+      "localDir": "work/plateau/sources/asaka",
+      "municipality": "朝霞市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "戸田市"
+      ],
+      "id": "toda",
+      "localDir": "work/plateau/sources/toda",
+      "municipality": "戸田市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "蕨市"
+      ],
+      "id": "warabi",
+      "localDir": "work/plateau/sources/warabi",
+      "municipality": "蕨市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "川口市"
+      ],
+      "id": "kawaguchi",
+      "localDir": "work/plateau/sources/kawaguchi",
+      "municipality": "川口市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "三郷市"
+      ],
+      "id": "misato",
+      "localDir": "work/plateau/sources/misato",
+      "municipality": "三郷市",
+      "prefecture": "埼玉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "浦安市"
+      ],
+      "id": "urayasu",
+      "localDir": "work/plateau/sources/urayasu",
+      "municipality": "浦安市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "松戸市"
+      ],
+      "id": "matsudo",
+      "localDir": "work/plateau/sources/matsudo",
+      "municipality": "松戸市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "習志野市"
+      ],
+      "id": "narashino",
+      "localDir": "work/plateau/sources/narashino",
+      "municipality": "習志野市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "相模原市"
+      ],
+      "id": "sagamihara",
+      "localDir": "work/plateau/sources/sagamihara",
+      "municipality": "相模原市",
+      "prefecture": "神奈川県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "大和市"
+      ],
+      "id": "yamato",
+      "localDir": "work/plateau/sources/yamato",
+      "municipality": "大和市",
+      "prefecture": "神奈川県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "木更津市"
+      ],
+      "id": "kisarazu",
+      "localDir": "work/plateau/sources/kisarazu",
+      "municipality": "木更津市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "市原市"
+      ],
+      "id": "ichihara",
+      "localDir": "work/plateau/sources/ichihara",
+      "municipality": "市原市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
+        "kanto1to3"
+      ],
+      "status": "needs-download",
+      "year": null,
+      "zip": null
+    },
+    {
+      "areas": [
+        "袖ヶ浦市"
+      ],
+      "id": "sodegaura",
+      "localDir": "work/plateau/sources/sodegaura",
+      "municipality": "袖ヶ浦市",
+      "prefecture": "千葉県",
+      "profiles": [
+        "metro-expanded",
         "kanto1to3"
       ],
       "status": "needs-download",

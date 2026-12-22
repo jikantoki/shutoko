@@ -8,6 +8,7 @@ import GaugeTriple from './GaugeTriple.vue'
 import GaugeBikeLcd from './GaugeBikeLcd.vue'
 import GaugeSport from './GaugeSport.vue'
 import ViolationDialog from './ViolationDialog.vue'
+import ChatHistoryDialog from './ChatHistoryDialog.vue'
 import DeliveryPanel from './DeliveryPanel.vue'
 import PlayerName from './PlayerName.vue'
 import { violationFeed } from '../game/violations.ts'
@@ -53,6 +54,8 @@ function submitChat(e: KeyboardEvent): void {
 
 /** 事故違反歴ダイアログを開いているか */
 const showViolations = ref(false)
+/** チャット履歴ダイアログを開いているか */
+const showChatHistory = ref(false)
 
 /**
  * 省メモリ（低画質）で読み直す（メモリ予算制の段階4の提案ボタン）。
@@ -122,7 +125,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 
 <template>
   <!--
-    左下は下から、従来表示パネル・事故違反歴ボタン・違反チャットの順に積む。
+    左下は下から、従来表示パネル・事故違反歴／チャット履歴ボタン（横並び）・違反チャットの順に積む。
     違反チャットは違反・事故やコイン消費（ホーン1回1コイン）のたびに1行増え、30秒で消える（violations.ts）。
     全プレイヤー向けチャットも同じ場所に送信者名つきで出る（/ キーで入力、1回5コイン・60秒クールダウン）。
     チャットは60秒間必ず消えず、事故・違反が連発しても押し出されない（間引くのはチャット以外の行だけ）。
@@ -172,7 +175,10 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       </div>
     </div>
     <div v-else-if="chat.cooldownRemainSec > 0" class="chat-cooldown">チャット送信まであと{{ chat.cooldownRemainSec }}秒</div>
-    <button type="button" class="violations-button" @click="showViolations = true">事故違反歴</button>
+    <div class="hud-buttons">
+      <button type="button" class="hud-button" @click="showViolations = true">事故違反歴</button>
+      <button type="button" class="hud-button" @click="showChatHistory = true">チャットの履歴を見る</button>
+    </div>
     <div class="speed" :class="{ over: hud.overSpeed }">
     <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
     <div class="kmh">
@@ -187,6 +193,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     </div>
   </div>
   <ViolationDialog v-if="showViolations" @close="showViolations = false" />
+  <ChatHistoryDialog v-if="showChatHistory" @close="showChatHistory = false" />
   <DeliveryPanel />
   <!-- 自動運転中の表示と、開始・解除・到着のお知らせ（画面上部中央） -->
   <div v-if="hud.autopilot" class="autopilot" aria-live="polite">{{ hud.autopilot }}</div>
@@ -502,8 +509,15 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     opacity: 0;
   }
 }
-.violations-button {
+.hud-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+.hud-button {
   pointer-events: auto;
+  white-space: nowrap;
   font-size: 12px;
   color: #e8ecf5;
   background: rgba(8, 10, 18, 0.55);
@@ -512,7 +526,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   padding: 5px 12px;
   cursor: pointer;
 }
-.violations-button:hover {
+.hud-button:hover {
   background: rgba(40, 48, 72, 0.75);
 }
 .speed {
@@ -953,7 +967,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   .rpm { font-size: 11px; margin-left: 5px; }
   .limit { width: 27px; height: 27px; border-width: 3px; font-size: 12px; }
   .limit-row { font-size: 11.5px; gap: 7px; }
-  .violations-button { font-size: 11px; padding: 4px 10px; }
+  .hud-buttons { gap: 6px; }
+  .hud-button { font-size: 11px; padding: 4px 10px; }
   .violation-feed { max-width: min(300px, 44vw); }
   .violation-line { font-size: 12px; padding: 4px 8px; overflow-wrap: anywhere; }
   .chat-box { width: clamp(260px, calc(100vw - 380px), 420px); }

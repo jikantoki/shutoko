@@ -62,8 +62,8 @@ export class Input {
 
   private down = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement)?.closest?.('input, select, textarea')) return
-    // チャット入力中は運転まわりのキーを通さない（入力欄にフォーカスがない場合の保険）
-    if (chat.open) return
+    // チャット入力中・履歴ダイアログ表示中は運転まわりのキーを通さない（入力欄にフォーカスがない場合の保険）
+    if (chat.open || chat.historyOpen) return
     if ((e.code === 'Slash' || e.code === 'NumpadDivide') && !e.repeat) {
       e.preventDefault()
       this.keys.clear()
@@ -111,8 +111,8 @@ export class Input {
     s.flash = k.has('KeyF')
     s.rev = k.has('KeyV') || touchInput.rev
     s.analog = false
-    // チャット入力中は運転入力を通さない（タッチ・ゲームパッドも含む）
-    if (chat.open) return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
+    // チャット入力中・履歴ダイアログ表示中は運転入力を通さない（タッチ・ゲームパッドも含む）
+    if (chat.open || chat.historyOpen) return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
 
     // ゲームパッド・ハンドルコントローラー（標準マッピング）
     const pads = navigator.getGamepads?.() ?? []

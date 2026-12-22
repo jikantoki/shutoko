@@ -637,6 +637,50 @@ export async function fetchInviteInfo(): Promise<InviteInfo> {
   return info
 }
 
+/** 全体チャット履歴の1件（GET /me/chat/history。IP等の管理用情報は含まれない） */
+export interface ChatHistoryMessage {
+  randId: string
+  userId: string
+  userName: string
+  text: string
+  /** 送信時刻（epoch ミリ秒） */
+  sentAt: number
+}
+
+/** 全体チャット履歴の1ページ分（新しい順） */
+export interface ChatHistoryPage {
+  messages: ChatHistoryMessage[]
+  /** さらに古い履歴があるか */
+  hasMore: boolean
+}
+
+/**
+ * 全体チャットの履歴を取得する（要ログイン。新しい順に最大100件）。
+ * 続き（さらに古い分）は、取得済みで最も古い1件の sentAt / randId を
+ * beforeAt / beforeId に渡して取る。
+ */
+export async function fetchChatHistory(beforeAt?: number, beforeId?: string): Promise<ChatHistoryPage> {
+  const params = new URLSearchParams({ limit: '100' })
+  if (beforeAt !== undefined) params.set('beforeAt', String(beforeAt))
+  if (beforeId) params.set('beforeId', beforeId)
+  const data = await api(`/me/chat/history?${params.toString()}`)
+  const raw = Array.isArray(data.messages) ? data.messages : []
+  const messages = raw.flatMap((m) => {
+    if (!m || typeof m !== 'object') return []
+    const r = m as Record<string, unknown>
+    return [
+      {
+        randId: String(r.randId ?? ''),
+        userId: String(r.userId ?? ''),
+        userName: String(r.userName ?? ''),
+        text: String(r.text ?? ''),
+        sentAt: Number(r.sentAt ?? 0),
+      },
+    ]
+  })
+  return { messages, hasMore: data.hasMore === true }
+}
+
 /** 招待コードを後から使う（登録から1ヶ月以内・1回だけ。即時10万コイン） */
 export async function redeemInviteCode(inviteCode: string): Promise<InviteInfo> {
   const data = await api('/me/invite/redeem', {

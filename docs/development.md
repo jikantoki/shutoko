@@ -24,7 +24,7 @@ apps/client/       クライアント（Vue 3 + Three.js）。Web / Android（Ca
   src/components/    画面の部品（HUD・ナンバー編集・設定）
   public/assets/     外部アセット置き場（models/・textures/・decals/・skybox/。手順書 README.md とライセンス台帳 LICENSES.md 付き。現在は街路樹 models/tree/street-trees.glb だけ導入済み）
 tools/
-  area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域／metro12＝首都圏12都市圏・準備用／kanto1to3＝一都三県・準備用。road と context の2層）
+  area.json              データ生成範囲の共通定義（current＝現在の範囲／tokyo23＝23区全域／metro-expanded＝23区＋多摩30市町村＋埼玉11市＋千葉9市＋神奈川4市（アクアライン含む）／metro12＝首都圏12都市圏・準備用／kanto1to3＝一都三県・準備用。road と context の2層）
   area.py / area.ts      area.json を Python / TypeScript から読む（SHUTOKO_AREA で切り替え）
   overpass.py            Overpass API の区画分割取得（3エンドポイントを失敗時に即切り替え・4分割再試行・IDで重複排除。区画の n/m・リトライ先・件数を表示）
   progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
@@ -39,6 +39,9 @@ tools/
   test-player-history.ts プレイヤー履歴記録（走行距離・受注の緯度経度/時刻/完了可否）と統計・管理データ保持（消さない）の静的検証
   test-login-bonus.ts    ログインボーナス（日本時間で1日1回500コイン・台帳の冪等キー・受け取りバナー）の静的検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
+  osm/revive_yaesu_kk.py 八重洲線・KK線を2025-01-01時点のOSM（Overpass attic か古いPBF抽出）から現行GeoJSONへ差分追加する（環二トンネルは消さない）
+  test-revive-yaesu-kk.py 八重洲線・KK線復活の混ぜ方の合成データ検証
+  test-overpass.ts       一般道オーバーパス（防音壁・中央分離帯・ラバーポール）の対象判定と寸法の検証
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
@@ -130,6 +133,11 @@ npm install
 
 # OSM から道路を取り出す（ファイル名は手元のものに合わせる）
 python tools/osm/extract_osm.py work/kanto-261207.osm.pbf work/osm/c1_area.geojson
+
+# 八重洲線・KK線を復活させる場合（2025-01-01時点の高速道路だけ差分追加。環二トンネルはそのまま）
+# Overpass attic が混雑して取れないときは、古い関東PBFから作ったGeoJSONを --old-geojson で渡す
+npm run data:revive-yaesu-kk
+# → work/osm/c1_area_revived.geojson を build-network の入力にする（下記 data:road の入力差し替え）
 
 # JARTIC の交通規制から、範囲内の分だけ取り出す（zip のまま読める）
 npm run data:jartic
@@ -246,17 +254,18 @@ npm run data:toll
 
 #### 取り出す範囲
 
-範囲の定義は `tools/area.json` の1か所に集約しています（Python は `tools/area.py`、TypeScript は `tools/area.ts` が読みます）。プロファイルは4つで、既定は現在の範囲です。
+範囲の定義は `tools/area.json` の1か所に集約しています（Python は `tools/area.py`、TypeScript は `tools/area.ts` が読みます）。プロファイルは5つで、既定は現在の範囲です。
 
 | プロファイル | road（道路・JARTIC） | context（水面・地形・鉄道・駅・土地利用・店・建物種類・建物名・駐車場・施設） |
 |---|---|---|
 | `current`（既定） | 北緯35.600〜35.750・東経139.660〜139.805（池袋〜自由が丘、東は両国・豊洲まで） | 北緯35.595〜35.755・東経139.655〜139.835（端で地面や水面が切れて見えないよう道路より少し広い） |
 | `tokyo23`（23区全域） | 北緯35.53〜35.82・東経139.56〜139.92 | 北緯35.525〜35.825・東経139.555〜139.95（現在の余白を付けた値） |
+| `metro-expanded`（2026-12-22追加） | 北緯35.30〜36.00・東経138.92〜140.30（東京23区＋多摩地域30市町村＋埼玉11市＋千葉9市（市原・袖ヶ浦・木更津含む）＋神奈川4市。東京湾アクアラインは川崎〜木更津を範囲に含め、木更津側の接続先まで対象にした。矩形のため対象外の市町村も一部含む） | 北緯35.27〜36.03・東経138.89〜140.33 |
 | `metro12`（首都圏12都市圏・準備用） | 北緯35.34〜35.98・東経139.46〜140.22（川崎・横浜・大宮・浦和・和光・新座・草加・越谷・八潮・市川・船橋・千葉を含む。23区全域の次の拡張段階） | 北緯35.33〜35.99・東経139.44〜140.25（道路範囲へ約0.01〜0.03度の余白） |
 | `kanto1to3`（一都三県・準備用） | 北緯34.60〜36.32・東経138.68〜140.90（東京都・神奈川県・千葉県・埼玉県の本土。伊豆・小笠原諸島は除く） | 北緯34.55〜36.37・東経138.63〜140.95（道路範囲へ0.05度の余白） |
 
 - 以前は `extract_osm.py` の範囲だけがC1周辺（北緯35.625〜35.715・東経139.715〜139.805）のままで、実データより狭く、再実行すると道路範囲が縮んでしまう不一致がありました。共通化で解消済みです（現在の範囲で再生成すれば従来データと同等になります）
-- 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`metro12` / `kanto1to3` は `status: "preparation"` の準備用で、都市・都県一覧（`cities` / `prefectures`）も持ちますが、まだ全データ取得・生成はしていません（下記「範囲拡大を見越した軽量化と見積もり」参照）
+- 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`metro-expanded` / `metro12` / `kanto1to3` は `status: "preparation"` で、都市・都県一覧（`cities` / `prefectures`）も持ちます。`metro-expanded` は2026-12-22に追加した範囲定義と PLATEAU 登録簿（多摩30市町村・埼玉11市・千葉9市・神奈川4市を未入手で登録。PLATEAUデータは後日用意する前提で、無い自治体は建物なしでも変換が壊れない）までで、全データ取得・生成は Windows 側（D:\Shutoko、関東PBFと PLATEAU 元データがある場所）で `SHUTOKO_AREA=metro-expanded` を付けて上のコマンド一式を回して行います。道路は関東PBFからのローカル抽出（extract_osm.py）を正とし、Overpass 取得のもの（水面・鉄道・駅・土地利用・店・extras・行政界等）は区画分割＋ミラー切替で取得し、進捗・件数・失敗と生成ファイルの有無をコンソールで確認します。生成物（network.bin 等の巨大データ）は git へ直接入れるか zip で渡して Windows 側からコミットします。範囲が23区の数倍になるため、生成前に下記「範囲拡大を見越した軽量化と見積もり」の前提（タイル遅延読み込み等）も確認してください
 - 土地利用・鉄道・水面・駅の Overpass 取得は、店・建物種類・建物名と同じ区画分割方式です（`tools/overpass.py`。現在の範囲で4×4区画、23区で8×8程度に自動で増え、失敗した区画は4分割して再試行し、区画の境目をまたぐ要素はIDで重複を除きます）
 - 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります
 - 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）。拡大先自治体分は `work/plateau/sources/<id>/udx/bldg/` に自治体別に置き、入力を `work/plateau/sources` にすると配下の `udx/bldg` だけを再帰的に変換します（`udx/brid` 等は拾いません。同名メッシュファイルが複数自治体にあっても変換キャッシュは相対パスで分かれるため衝突しません）
@@ -508,9 +517,9 @@ API（`apps/account/public/index.php`）:
 | メソッド・パス | 内容 |
 |---|---|
 | `GET /health` | 疎通確認 |
-| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `inviteCode` 任意）。メール認証は無く、そのままトークンを返す。招待コードが合えば即時10万コイン |
-| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`） |
-| `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す |
+| `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `inviteCode` 任意）。メール認証は無く、そのままトークンを返す。招待コードが合えば即時10万コイン。成否とも `access_event_log` へ時刻＋実IP＋表示ID＋内部IDを無期限保管（成功 `register` / 失敗 `register_ng`） |
+| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`）。パスワード失敗・無効アカウント・ロック中は `access_event_log` へ `login_ng` を記録 |
+| `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す。完了は `access_event_log` へ `login`、コード失敗・期限切れは `login_ng` を記録 |
 | `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
 | `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
 | `POST /auth/password/reset` | パスワード再設定の実行（コード有効期限10分・試行5回・再送60秒。成功で既存トークンは全失効） |
@@ -518,6 +527,7 @@ API（`apps/account/public/index.php`）:
 | `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` / 自分の `inviteCode` 含む） |
 | `GET /me/invite` | 自分の招待コード・後入力の可否と期限・使ってくれた人の一覧（走行距離と特典支払い状況） |
 | `POST /me/invite/redeem` | 招待コードを後から使う（登録から1ヶ月以内・1回だけ・自分のコード不可。即時10万コイン） |
+| `GET /me/chat/history` | チャット履歴（要ログイン。`?limit=&beforeAt=&beforeId=` で全期間を新しい順にページング。`randId` / `userId` / `userName` / `text` / `sentAt` のみ返し、IPアドレスと内部ID `secretId` は返さない） |
 | `GET /me/state` | サーバー側を正とする現在状態（設定・実績・進捗）の取得 |
 | `PUT /me/state` | 旧形式。設定だけ取り込み、実績は無視する |
 | `PUT /me/settings` | 設定（名前・ナンバー・車種・色・装備・ホーン等）だけ更新 |
@@ -532,8 +542,8 @@ API（`apps/account/public/index.php`）:
 | `POST /internal/coins/adjust` | ゲームサーバー専用（`X-Internal-Key` 必須。イベント報酬・管理画面増減） |
 | `POST /internal/access/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の記録。接続ごとにIP・地域・開始／生存確認／終了を `access_sessions` へ保管） |
 | `POST /internal/access/summary` | ゲームサーバー専用（`X-Internal-Key` 必須。アクセス統計の集計。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
-| `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。`chat_messages` へ保管し、行は消さない。画面は過去30日分だけ） |
-| `POST /internal/chat/list` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の取得。`/analysis` が管理画面認証を通して中継する。公開APIは無い） |
+| `POST /internal/chat/batch` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の記録。表示IDから内部ID `secretId` を解決して `chat_messages` へ併記し、行は消さず無期限保持。管理画面の表示は過去30日分だけ） |
+| `POST /internal/chat/list` | ゲームサーバー専用（`X-Internal-Key` 必須。チャット履歴の管理用取得。IPアドレスを含むため `/analysis` が管理画面認証を通して中継する。プレイヤー向けは `GET /me/chat/history`） |
 | `GET /users/{userId}` | 公開プロフィール（ログイン不要）。存在しない・無効化されたユーザーは 404 |
 | `POST /internal/admin/users` | 有効アカウント一覧（ゲームサーバー専用。`X-Internal-Key` 必須。`/admin` が `ADMIN_USERS` の管理セッション認証を通して中継する。公開APIは無い） |
 | `POST /internal/admin/users/status` | アカウントの無効化・有効化（ゲームサーバー専用。同上。自分自身・管理者・`ADMIN_USERS` のアカウントは無効化不可） |
@@ -609,6 +619,29 @@ API（`apps/account/public/index.php`）:
   チャット履歴 `chat_messages`（旧: 30日で削除）は、行を消さずに残す形に変えました。
   画面（`/analysis`）の表示は従来どおり過去30日の集計・過去30日のチャットだけです。
   `ACCESS_RETENTION_DAYS` 環境変数は廃止しました（設定が残っていても無視されます）
+- **登録・ログインとチャットのアクセスログ（2026-12-22）**: 登録の成否
+  （`register` / `register_ng`）とログインの完了・失敗（`login` / `login_ng`。
+  失敗はパスワード不一致・無効アカウント・ロック中・6桁コード失敗）を、
+  アカウント用 MySQL の `access_event_log` へ時刻＋実IP＋表示ID（`userId`）＋
+  内部ID（`secretId`）で1イベント1行に記録します（片方しか分からない場合は
+  `user_list` を引いて補完。存在しないIDへの試行は `secretId` が NULL で、
+  失敗イベントのIDは試行の対象であって本人の操作の証明ではありません）。
+  チャット履歴 `chat_messages` にも `secretId` 列を足し、記録時に表示IDから
+  解決して発言ID（`randId`）・表示IDと併記します（過去の行は NULL のまま）。
+  どちらのテーブルも**行は消さず無期限保持**で、保持期間による削除はしません
+  （管理画面の過去30日表示は表示側の絞り込みのまま）。
+  実IPは、接続元（`REMOTE_ADDR`）が Cloudflare のIPレンジまたは
+  ループバック／プライベートアドレス（Tunnel・LAN内リバースプロキシ）の時だけ
+  `CF-Connecting-IP` を採用し、それ以外は `REMOTE_ADDR` を正とします
+  （ヘッダー偽装対策。ログイン失敗ロックのキーもこの実IPで数えます。
+  実装は `apps/account/src/AccessLogTrait.php`）。記録は fail-open で、
+  失敗しても登録・ログイン・チャット記録は止めません。
+  既存DBへの追随はアカウントAPIの自動追随（`ensureChatSchema` /
+  `ensureAccessLogSchema`）でも、手動マイグレーション
+  `apps/account/database/migration-2026-12-22-access-log.sql` でもできます
+  （最新のDB構造の正は `apps/account/database/schema.sql`）。
+  プレイヤー向けのチャット履歴はログイン必須の `GET /me/chat/history` で
+  全期間を新しい順にページング取得でき、IPアドレスと `secretId` は返しません
 - **招待コード（2026-12-18）**: 全アカウント（既存含む）が8文字の招待コードを1つ持ちます
   （`user_list.inviteCode`。紛らわしい 0/O・1/I/L を除く31文字から発行し、既存アカウント分は
   アカウントAPIが自動で後付けします）。新規登録時にコードを入れると新規側へ即時100,000コイン、

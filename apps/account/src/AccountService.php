@@ -31,6 +31,7 @@ final class AccountService
 {
     use EconomyTrait;
     use AccessTrait;
+    use AccessLogTrait;
     use ChatTrait;
     use InviteTrait;
 
@@ -57,6 +58,19 @@ final class AccountService
      * @return array{token:string, user:array<string,mixed>}
      */
     public function register(string $userId, string $password, string $mailAddress, string $playerName, string $inviteCode): array
+    {
+        try {
+            return $this->registerInternal($userId, $password, $mailAddress, $playerName, $inviteCode);
+        } catch (ApiException $e) {
+            // 登録失敗も時刻＋実IP＋入力IDを残す（既存IDなら対象の secretId も併記。
+            // 本人の操作の証明ではない。記録自体は fail-open）
+            $this->recordAccessEvent('register_ng', trim($userId), null);
+            throw $e;
+        }
+    }
+
+    /** @return array{token:string, user:array<string,mixed>} */
+    private function registerInternal(string $userId, string $password, string $mailAddress, string $playerName, string $inviteCode): array
     {
         $this->ensureEconomySchema();
         $userId = trim($userId);
@@ -132,6 +146,8 @@ final class AccountService
             throw $e;
         }
 
+        // 登録成功を時刻＋実IP＋表示ID＋内部IDで残す（fail-open。無期限保持）
+        $this->recordAccessEvent('register', $userId, $secretId);
         return ['token' => $this->issueToken($secretId), 'user' => $this->publicUser($secretId)];
     }
 
@@ -207,22 +223,28 @@ final class AccountService
         $secret = $stmt->fetch() ?: [];
         if (empty($secret['otp']) || (int) ($secret['otpExpiresAt'] ?? 0) < time()) {
             $this->clearLoginCode((string) $row['secretId']);
+            $this->recordAccessEvent('login_ng', trim($userId), (string) $row['secretId'], $ip);
             throw new ApiException(401, '確認コードの有効期限が切れています。コードを再送してください');
         }
         if (!preg_match('/^\d{6}$/', $code) || !password_verify($code, (string) $secret['otp'])) {
             $attempts = (int) ($secret['otpAttempts'] ?? 0) + 1;
             if ($attempts >= self::OTP_MAX_ATTEMPTS) {
                 $this->clearLoginCode((string) $row['secretId']);
+                $this->recordAccessEvent('login_ng', trim($userId), (string) $row['secretId'], $ip);
                 throw new ApiException(429, '確認コードの入力失敗が続いたため無効化しました。コードを再送してください');
             }
             $this->pdo->prepare('UPDATE user_secret_list SET otpAttempts = ? WHERE secretId = ?')
                 ->execute([$attempts, $row['secretId']]);
+            $this->recordAccessEvent('login_ng', trim($userId), (string) $row['secretId'], $ip);
             throw new ApiException(401, '確認コードが正しくありません');
         }
 
         $this->clearLoginCode((string) $row['secretId']);
         $this->pdo->prepare('UPDATE user_list SET lastLoginAt = ? WHERE secretId = ?')
             ->execute([time(), $row['secretId']]);
+        // ログイン完了（パスワード＋6桁コード確認成功）を時刻＋実IP＋表示ID＋内部IDで残す
+        // （fail-open。無期限保持。第1段階のパスワード確認だけでは記録しない）
+        $this->recordAccessEvent('login', trim($userId), (string) $row['secretId'], $ip);
         // テンプレート同様、ログイン検知のお知らせを送る（失敗してもログインは止めない）
         if (!empty($row['mailAddress'])) {
             try {
@@ -369,6 +391,8 @@ final class AccountService
         $stmt->execute([$attemptKey]);
         $attempt = $stmt->fetch();
         if ($attempt && (int) $attempt['lockedUntil'] > time()) {
+            // ロック中の試行も残す（既存IDなら対象の secretId を補完する）
+            $this->recordAccessEvent('login_ng', trim($userId), null, $ip);
             throw new ApiException(429, 'ログイン失敗が続いたため、しばらく待ってから試してください');
         }
 
@@ -390,11 +414,19 @@ final class AccountService
                 'INSERT INTO auth_attempt_list (attemptKey, failedCount, lockedUntil, updatedAt) VALUES (?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE failedCount = VALUES(failedCount), lockedUntil = VALUES(lockedUntil), updatedAt = VALUES(updatedAt)'
             )->execute([$attemptKey, $lockedUntil > 0 ? 0 : $failed, $lockedUntil, time()]);
+            // パスワード失敗（存在しないIDへの試行は secretId NULL のまま残る）
+            $this->recordAccessEvent(
+                'login_ng',
+                trim($userId),
+                $row ? (string) $row['secretId'] : null,
+                $ip
+            );
             throw new ApiException(401, 'ログインIDまたはパスワードが正しくありません');
         }
 
         // 無効化されたアカウントは、パスワードが合っていてもログインさせない
         if (($row['status'] ?? '') === 'disabled') {
+            $this->recordAccessEvent('login_ng', trim($userId), (string) $row['secretId'], $ip);
             throw new ApiException(403, 'このアカウントは無効化されています');
         }
         $this->pdo->prepare('DELETE FROM auth_attempt_list WHERE attemptKey = ?')->execute([$attemptKey]);

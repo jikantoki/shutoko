@@ -10,9 +10,10 @@ declare(strict_types=1);
  * 1つの入口のルーティングにまとめたもの。
  *
  *   GET  /health          疎通確認
- *   POST /auth/register   {userId, password, mailAddress, playerName?, inviteCode?}（メール認証なし。招待コードで即時10万コイン）
- *   POST /auth/login      {userId, password} → 登録メールへ6桁コード送信（まだ未ログイン）
- *   POST /auth/login/otp  {userId, password, code} → コードが合えばトークンを返す
+ *   POST /auth/register   {userId, password, mailAddress, playerName?, inviteCode?}（メール認証なし。招待コードで即時10万コイン。
+ *                         成否とも access_event_log へ時刻＋実IP＋表示ID＋内部IDを無期限保管）
+ *   POST /auth/login      {userId, password} → 登録メールへ6桁コード送信（まだ未ログイン。失敗は access_event_log へ login_ng）
+ *   POST /auth/login/otp  {userId, password, code} → コードが合えばトークンを返す（完了は access_event_log へ login、失敗は login_ng）
  *   POST /auth/login/mail {userId, password, mailAddress} → メール未登録の既存アカウント用
  *   POST /auth/password/request {userId, mailAddress} → 再設定用6桁コード送信（存在は漏らさない）
  *   POST /auth/password/reset   {userId, mailAddress, code, newPassword}
@@ -20,6 +21,8 @@ declare(strict_types=1);
  *   GET  /me              Authorization: Bearer <token>
  *   GET  /me/invite       自分の招待コード・入力可否・使ってくれた人の一覧
  *   POST /me/invite/redeem {inviteCode} 登録から1ヶ月以内に招待コードを使う（即時10万コイン）
+ *   GET  /me/chat/history ?limit=&beforeAt=&beforeId= チャット履歴（要ログイン。全期間を新しい順にページング。
+ *                         randId/userId/userName/text/sentAt のみ返し、IP・secretId は返さない）
  *   GET  /me/state        サーバー側を正とする現在状態（設定・実績・進捗）
  *   PUT  /me/state        旧形式。設定だけ取り込み、実績は無視する
  *   PUT  /me/settings     {settings} 設定（名前・ナンバー・車・装備等）だけ更新
@@ -40,10 +43,12 @@ declare(strict_types=1);
  *                         アクセス統計の集計（ゲームサーバー専用。/analysis が
  *                         管理画面の認証を通して中継する。公開APIは無い）
  *   POST /internal/chat/batch {messages}
- *                         チャット履歴の記録（ゲームサーバー専用。行は消さず、画面は過去30日分）
+ *                         チャット履歴の記録（ゲームサーバー専用。表示IDから内部ID secretId を解決して併記し、
+ *                         行は消さず無期限保持。管理画面の表示は過去30日分）
  *   POST /internal/chat/list {limit?, beforeAt?, beforeId?, query?}
  *                         チャット履歴の取得（ゲームサーバー専用。/analysis が
- *                         管理画面の認証を通して中継する。公開APIは無い）
+ *                         管理画面の認証を通して中継する。IPを含むため管理用で、
+ *                         プレイヤー向けは GET /me/chat/history）
  *   GET  /users/{userId}  公開プロフィール（ログイン不要。無効・不存在は 404）
  *   POST /internal/admin/users {includeDisabled?}
  *                         有効アカウント一覧（ゲームサーバー専用。/admin が
@@ -66,6 +71,7 @@ if (is_file($autoload)) {
     require dirname(__DIR__) . '/src/Mailer.php';
     require dirname(__DIR__) . '/src/EconomyTrait.php';
     require dirname(__DIR__) . '/src/AccessTrait.php';
+    require dirname(__DIR__) . '/src/AccessLogTrait.php';
     require dirname(__DIR__) . '/src/ChatTrait.php';
     require dirname(__DIR__) . '/src/InviteTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
@@ -172,7 +178,7 @@ try {
         $result = $service->login(
             (string) ($body['userId'] ?? ''),
             (string) ($body['password'] ?? ''),
-            (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+            $service->clientIp(), // 実IP（信頼できる経路の時だけ CF-Connecting-IP を採用。失敗ロックのキーも実IPになる）
         );
         respond(200, ['ok' => true] + $result);
         return;
@@ -184,7 +190,7 @@ try {
             (string) ($body['userId'] ?? ''),
             (string) ($body['password'] ?? ''),
             (string) ($body['code'] ?? ''),
-            (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+            $service->clientIp(), // 実IP（信頼できる経路の時だけ CF-Connecting-IP を採用。失敗ロックのキーも実IPになる）
         );
         respond(200, ['ok' => true] + $result);
         return;
@@ -196,7 +202,7 @@ try {
             (string) ($body['userId'] ?? ''),
             (string) ($body['password'] ?? ''),
             (string) ($body['mailAddress'] ?? ''),
-            (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+            $service->clientIp(), // 実IP（信頼できる経路の時だけ CF-Connecting-IP を採用。失敗ロックのキーも実IPになる）
         );
         respond(200, ['ok' => true] + $result);
         return;
@@ -262,7 +268,8 @@ try {
         return;
     }
 
-    // チャット履歴（ゲームサーバー専用。記録も取得も内部キー必須で、公開APIからは出さない）
+    // チャット履歴（ゲームサーバー専用。記録も管理用取得も内部キー必須で、
+    // IPを含む取得は公開APIからは出さない。プレイヤー向けは GET /me/chat/history）
     if ($method === 'POST' && ($path === '/internal/chat/batch' || $path === '/internal/chat/list')) {
         $expected = Database::config('ACCOUNT_INTERNAL_KEY', 'Account_Internal_Key');
         $given = $_SERVER['HTTP_X_INTERNAL_KEY'] ?? '';
@@ -343,6 +350,15 @@ try {
     if ($method === 'POST' && $path === '/me/invite/redeem') {
         $body = jsonBody();
         respond(200, ['ok' => true] + $service->redeemInvite($secretId, (string) ($body['inviteCode'] ?? '')));
+        return;
+    }
+    if ($method === 'GET' && $path === '/me/chat/history') {
+        // 全期間を新しい順にページング（IP・secretId は返さない）
+        respond(200, ['ok' => true] + $service->publicChatHistory(
+            is_numeric($_GET['limit'] ?? null) ? (int) $_GET['limit'] : 100,
+            is_numeric($_GET['beforeAt'] ?? null) ? (int) $_GET['beforeAt'] : null,
+            is_string($_GET['beforeId'] ?? null) ? mb_substr($_GET['beforeId'], 0, 64) : '',
+        ));
         return;
     }
     if ($method === 'GET' && $path === '/me/state') {

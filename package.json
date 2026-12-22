@@ -19,6 +19,7 @@
     "release": "node tools/release.mjs",
     "typecheck": "npm -w apps/client run typecheck && npm -w apps/server run typecheck",
     "data:osm": "node tools/run-data.mjs --label data:osm --out work/osm/c1_area.geojson -- python3 tools/osm/extract_osm.py",
+    "data:revive-yaesu-kk": "node tools/run-data.mjs --label data:revive-yaesu-kk --out work/osm/c1_area_revived.geojson -- python3 tools/osm/revive_yaesu_kk.py work/osm/c1_area.geojson work/osm/c1_area_revived.geojson",
     "data:water": "node tools/run-data.mjs --label data:water --out apps/client/public/data/water/water.json -- python3 tools/osm/extract_water.py apps/client/public/data/water/water.json",
     "data:jartic": "node tools/run-data.mjs --label data:jartic --out work/jartic/regs_c1.csv -- python3 tools/jartic/extract_jartic.py work/typeD_tokyo.zip work/jartic/regs_c1.csv",
     "data:road": "node tools/run-data.mjs --label data:road --out apps/client/public/data/road/network.bin -- node tools/road/build-network.ts work/osm/c1_area.geojson apps/client/public/data/road work/jartic/regs_c1.csv --terrain apps/client/public/data/terrain/heightmap.json --decks work/plateau/bridge_decks.bin",

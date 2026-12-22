@@ -52,9 +52,23 @@ check(
   metroSources.find((s) => s.id === 'tokyo23')?.status === 'local' &&
     !!metroSources.find((s) => s.id === 'tokyo23')?.zip,
 )
+// 2026-12-22追加: 東京23区＋多摩30市町村＋埼玉11市＋千葉6市
+const expandedCities = area.profiles['metro-expanded'].cities ?? []
+check('metro-expanded は54自治体（多摩30＋埼玉11＋千葉9＋神奈川4）', expandedCities.length === 54)
 check(
-  '一都三県でも同じ自治体が対象になる',
-  sourcesForProfile(registry, 'kanto1to3').length === metroSources.length,
+  'metro-expanded の全自治体に受け持ちがある',
+  uncoveredCities(registry, expandedCities).length === 0,
+)
+const expandedSources = sourcesForProfile(registry, 'metro-expanded')
+check('metro-expanded は東京23区＋54自治体', expandedSources.length === 55)
+check(
+  'metro-expanded の拡大先は未入手（PLATEAUは後日用意）',
+  expandedSources.filter((s) => s.id !== 'tokyo23').every((s) => s.status === 'needs-download'),
+)
+check(
+  '一都三県は metro12 と metro-expanded の両方を含む',
+  sourcesForProfile(registry, 'kanto1to3').length ===
+    new Set([...metroSources, ...expandedSources].map((s) => s.id)).size,
 )
 
 // 変換入力の判定: 従来フラットと自治体別 udx/bldg だけを拾う
