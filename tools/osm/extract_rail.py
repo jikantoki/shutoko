@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenStreetMap から鉄道（地下鉄を除く）の線路を取り出して、線路データ（rail.json）を作るスクリプト。
+OpenStreetMap から鉄道の線路（私鉄・メトロの地上・高架区間を含む）を取り出して、線路データ（rail.json）を作るスクリプト。
 
 使い方:
   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json
@@ -9,7 +9,9 @@ OpenStreetMap から鉄道（地下鉄を除く）の線路を取り出して、
   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --input overpass.json
 
 ポイント:
-  - 地下鉄（railway=subway）と、地下を走る区間（tunnel / layer が負）は除く。
+  - 地下を走る区間（tunnel / layer が負 / location=underground）は除く。
+    私鉄や東京メトロ等（railway=subway）も、地上・高架を走る部分は出す
+    （東西線・日比谷線・丸ノ内線の高架、銀座線の地上区間など）。
     りんかい線や京葉線の地下区間のように、地下鉄でなくても見えないものは出さない。
   - 高さは OSM のタグ（bridge / viaduct / layer / embankment / cutting）から推定する。
     実測の高さは入っていないので、高架は約8m、築堤は約4.5m、掘割は約-3m とし、
@@ -43,7 +45,7 @@ M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
 
 # 線路の種類（rail.json の k）
-KINDS = {"rail": 0, "light_rail": 1, "monorail": 2, "tram": 3}
+KINDS = {"rail": 0, "subway": 0, "light_rail": 1, "monorail": 2, "tram": 3}
 
 # フラグ（rail.json の f）
 F_BRIDGE = 1     # 橋・高架
@@ -67,7 +69,7 @@ def fetch_overpass():
     def query(bbox):
         return f"""[out:json][timeout:180];
 (
-  way["railway"~"^(rail|light_rail|tram|monorail|narrow_gauge)$"]{bbox};
+  way["railway"~"^(rail|subway|light_rail|tram|monorail|narrow_gauge)$"]{bbox};
 );
 out geom;
 """
@@ -180,8 +182,10 @@ def collect(elements, rect):
         tags = el.get("tags", {})
         if el["type"] != "way" or tags.get("railway") not in KINDS:
             continue
-        # 地下を走る区間は見えないので出さない
+        # 地下を走る区間は見えないので出さない（メトロの地上・高架は出す）
         if tags.get("tunnel") not in (None, "no"):
+            continue
+        if tags.get("location") == "underground":
             continue
         try:
             if int(tags.get("layer", "0")) < 0:
@@ -273,7 +277,7 @@ def assign_heights(segs):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="OSM から鉄道の線路データを作る（地下鉄を除く）")
+    ap = argparse.ArgumentParser(description="OSM から鉄道の線路データを作る（地下区間を除く。メトロの地上・高架は含む）")
     ap.add_argument("dst", help="出力先（rail.json）")
     ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
     ap.add_argument("--terrain", help="標高グリッド（heightmap.json）。地形の標高を足す")
