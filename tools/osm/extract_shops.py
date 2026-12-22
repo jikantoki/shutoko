@@ -162,7 +162,7 @@ def main():
             shop["c"] = tags["cuisine"][:40]
         shops.append(shop)
         counts[k] = counts.get(k, 0) + 1
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump({"shops": shops}, f, ensure_ascii=False, separators=(",", ":"))
     wrote(args.output, f"店 {len(shops)} 件")
     print("カテゴリ別:", dict(sorted(counts.items())))

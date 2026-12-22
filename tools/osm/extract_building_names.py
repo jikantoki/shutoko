@@ -140,7 +140,7 @@ def main():
         x, z = proj(center["lon"], center["lat"])
         buildings.append([round(x, 1), round(z, 1), k, name])
         counts[k] = counts.get(k, 0) + 1
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump({"buildings": buildings}, f, ensure_ascii=False, separators=(",", ":"))
     wrote(args.output, f"名前付き建物 {len(buildings)} 件")
     print("用途別:", dict(sorted(counts.items())))
