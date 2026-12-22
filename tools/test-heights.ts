@@ -216,5 +216,49 @@ const yAt = (e: EdgeData, x: number, z: number): number => {
   check('持続する坂: 勾配が上限内', maxGrade(main) < 6.6, `最大 ${maxGrade(main).toFixed(1)}%`)
 }
 
+// ---- 9. 包絡線法: 長く続く急勾配（10%が2km）でも上限以内に収める ----
+// 隣区間だけを均す反復は拡散型で、必要パス数が連続長の二乗で増えるため収束しない
+// （一都三県拡大の山岳区間で上限超え1,480区間が残った）。包絡線法（距離変換）なら
+// 1回で届き、全体が上限6%の坂になって高さの差も前後へ広がるはず
+{
+  const main = edge(0, 1, 2, line(OX, OZ, OX + 2000, OZ), 'motorway', { name: '本線' })
+  const levels = new Map<number, Float32Array>()
+  const n = main.pts.length / 3
+  for (let i = 0; i < n; i++) {
+    const x = main.pts[i * 3], z = main.pts[i * 3 + 2]
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2)
+    levels.set((ix + 32768) * 65536 + (iz + 32768), Float32Array.from([40 + (x - OX) * 0.1]))
+  }
+  const decks: Decks = { cell: 2, levels }
+  const edges = [main]
+  const r = solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  check('包絡線法: 長い急勾配でも6%程度を超えない', maxGrade(main) < 6.6, `最大 ${maxGrade(main).toFixed(1)}%`)
+  check('包絡線法: 統計の上限超えが0', r.gradeOver === 0, `gradeMax ${(r.gradeMax * 100).toFixed(1)}%`)
+  const midRise = yAt(main, OX + 1500, OZ) - yAt(main, OX + 500, OZ)
+  check('包絡線法: 平らに潰さず上限の坂として残る', midRise > 50, `中央1kmで ${midRise.toFixed(1)}m 上昇（上限6%なら60m）`)
+}
+
+// ---- 10. 山岳緩和: 地形の起伏が大きい所は上限を6%→最大7%へ緩める ----
+// 23区西端の丘陵（半径500mの起伏約61m）では上限が約6.4%になる。
+// 地形追従の10%をそのまま残すのではなく、実態に合う範囲（道路構造令の
+// 設計速度80km/h・山地部の特例7%以内）へ寄せるはず
+{
+  const MX = -16763, MZ = 7656
+  const main = edge(0, 1, 2, line(MX, MZ, MX + 1000, MZ), 'motorway', { name: '山岳の本線' })
+  const levels = new Map<number, Float32Array>()
+  const n = main.pts.length / 3
+  for (let i = 0; i < n; i++) {
+    const x = main.pts[i * 3], z = main.pts[i * 3 + 2]
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2)
+    levels.set((ix + 32768) * 65536 + (iz + 32768), Float32Array.from([40 + (x - MX) * 0.1]))
+  }
+  const decks: Decks = { cell: 2, levels }
+  const edges = [main]
+  const r = solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  check('山岳緩和: 上限が6%より緩む', maxGrade(main) > 6.0, `最大 ${maxGrade(main).toFixed(1)}%`)
+  check('山岳緩和: 特例の7%程度は超えない', maxGrade(main) < 7.6, `最大 ${maxGrade(main).toFixed(1)}%`)
+  check('山岳緩和: 統計の上限超えが0', r.gradeOver === 0, `gradeMax ${(r.gradeMax * 100).toFixed(1)}%`)
+}
+
 console.log(failures ? `\n${failures} 件 NG` : '\n全て OK')
 process.exit(failures ? 1 : 0)

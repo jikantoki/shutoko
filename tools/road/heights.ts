@@ -14,9 +14,11 @@
  *   上を通る道路が下の道路より 6m（首都高どうしは 6.5m）以上高くなるように持ち上げる
  *   （下がトンネルなら、トンネルの方を下げる）。並んで走る首都高の高架が横に重なっている所も同じように離す。
  *   最後に、それでも足りない所をなめらかなこぶで直接直す（足りない所を残さない）。
- *   ただし首都高本線（ランプでない motorway）は、どの経路で決まった高さでも勾配 6% を上限にする
- *   （床版の孤立した面・立体交差の持ち上げ・layer の切り替わりなどで、建物1個を避けるような
- *   謎の急勾配が本線に残らないように。足りない上下間隔は急勾配を作らず未解決として残す）。
+ *   ただし本線（ランプでない motorway）は、どの経路で決まった高さでも勾配に上限を付ける
+ *   （都心・首都高は 6%、地形の起伏が大きい山岳地帯・地方は実態に合う範囲で最大 7% まで緩める。
+ *   床版の孤立した面・立体交差の持ち上げ・layer の切り替わり・地形追従などで、
+ *   建物1個を避けるような謎の急勾配が本線に残らないように。最終保証は包絡線法で行い、
+ *   足りない上下間隔は急勾配を作らず未解決として残す）。
  *
  * 結果は標高そのもの（地形を足した後の高さ）なので、ゲームは読み込み時に地形を足さない
  * （network.json の terrain に、使った標高データの名前とハッシュを書いておく）。
@@ -277,8 +279,8 @@ export function solveHeights(
   decks: Decks | null,
 ): {
   points: number; deckPoints: number; crossings: number; overlaps: number; unresolved: number; worst: number
-  /** 首都高本線の勾配上限（6%）と、仕上げ後の最大勾配・上限超え区間数・上限適用で動かした最大量 */
-  gradeCap: number; gradeMax: number; gradeOver: number; gradeMovedMax: number
+  /** 本線の勾配上限（都心6%・山岳最大7%）と、仕上げ後の最大勾配・上限超え区間数・上限適用で動かした最大量 */
+  gradeCap: number; gradeCapMountain: number; gradeMax: number; gradeOver: number; gradeMovedMax: number
 } {
   // ---- 点に番号を付ける（道路の端はノードで共有） ----
   const nodeVid = new Map<number, number>()
@@ -626,14 +628,38 @@ export function solveHeights(
   // 実在の首都高本線の縦断勾配はおおむねこの範囲で、それを超える坂はほぼすべて推定の副作用
   // （立体交差の持ち上げが約30mの範囲にしか広がらない、床版の段の乗り移り、layer の切り替わり等）。
   // ランプは対象外（合流・分岐の上下遷移は急でよい。こぶの上限は従来どおり約10%）。
-  // 超えた分は両端の点を動かして前後へ広げる。床版に合わせた点・地面の一般道と共有する点は
-  // 動かしにくくし（重み w が大きいほど動かない）、弱い目安の本線側を多めに動かす。
+  // 反復中は超えた分を両端の点を動かして前後へ広げる。床版に合わせた点・地面の一般道と
+  // 共有する点は動かしにくくし（重み w が大きいほど動かない）、弱い目安の本線側を多めに動かす。
+  // ただし隣の区間だけを少しずつ均す反復は、長く続く急勾配では収束しない
+  // （必要パス数が連続長の二乗で増える拡散型のため。一都三県拡大では郊外高速の丘陵で
+  // 地形追従の急勾配が長く続き、4000パス回しても上限超えが1,480区間残った）。
+  // そのため仕上げの最後に包絡線法（applyGradeEnvelope）で上限を厳密に満たす高さへ寄せる。
   // 上限のために上下間隔が足りなくなる所は、急勾配を作らず未解決として残す
   const GRADE_CAP = 0.06
+  // 山岳地帯・地方の高速は、実態に合う範囲で上限を緩める。道路構造令の縦断勾配は
+  // 設計速度80km/hで標準4%・やむを得ない場合7%（100km/hでは3%・6%）であり、
+  // 実在の高速もおおむね6%以内だが、山岳部では7%級の特例がありうる。
+  // 一律6%に押し広げると、初期目安が地形追従した山岳区間で路面が地形から
+  // 大きく浮く／沈むため、半径500mの地形の起伏が大きい所だけ上限を
+  // 6%→7%へなめらかに緩める（起伏40m以下は6%、90m以上は7%）。
+  // 都心・首都高本線は起伏が小さいため6%上限が厳密に効く。
+  // 地形追従の7〜11%をそのまま残すのではなく、この上限へ寄せる
+  const GRADE_CAP_MOUNTAIN = 0.07
+  const gradeCapAt = (x: number, z: number): number => {
+    let lo = Infinity, hi = -Infinity
+    for (const [dx, dz] of [[0, 0], [500, 0], [-500, 0], [0, 500], [0, -500], [350, 350], [350, -350], [-350, 350], [-350, -350]] as const) {
+      const g = sampleGrid(ground, ground.raw, x + dx, z + dz)
+      if (g < lo) lo = g
+      if (g > hi) hi = g
+    }
+    const mountain = Math.min(1, Math.max(0, (hi - lo - 40) / 50))
+    return GRADE_CAP + (GRADE_CAP_MOUNTAIN - GRADE_CAP) * mountain
+  }
   const gradeA: number[] = []
   const gradeB: number[] = []
   const gradeMaxDy: number[] = []
   const gradeLen: number[] = []
+  const gradeCapSeg: number[] = []
   edges.forEach((e, ei) => {
     if (e.kind !== 'motorway' || e.link) return
     const ids = vids[ei]
@@ -641,11 +667,13 @@ export function solveHeights(
       if (ids[i] === ids[i + 1]) continue
       const len = Math.hypot(e.pts[(i + 1) * 3] - e.pts[i * 3], e.pts[(i + 1) * 3 + 2] - e.pts[i * 3 + 2])
       if (len < 0.5) continue
+      const cap = gradeCapAt((e.pts[i * 3] + e.pts[(i + 1) * 3]) / 2, (e.pts[i * 3 + 2] + e.pts[(i + 1) * 3 + 2]) / 2)
       gradeA.push(ids[i])
       gradeB.push(ids[i + 1])
       // 2cm は書き戻しの cm 丸めの許容
-      gradeMaxDy.push(GRADE_CAP * len + 0.01)
+      gradeMaxDy.push(cap * len + 0.01)
       gradeLen.push(len)
+      gradeCapSeg.push(cap)
     }
   })
   const mobility = new Float64Array(V)
@@ -669,6 +697,111 @@ export function solveHeights(
       if (worstExcess <= tol) break
     }
     return worstExcess
+  }
+
+  /**
+   * 包絡線法で本線の勾配上限を厳密に満たす高さへ寄せる（最終保証）。
+   *
+   * 本線の区間だけをつないだグラフの上で、各点 v について
+   *   上包絡 U(v) = min_u ( h(u) + p(u) + 上限勾配 × 本線上の距離(u, v) )
+   *   下包絡 L(v) = max_u ( h(u) - p(u) - 上限勾配 × 本線上の距離(u, v) )
+   * を距離変換（多始点ダイクストラ法）で求め、h(v) = (U(v) + L(v)) / 2 にする。
+   * U も L も区間ごとに上限勾配以内の変化しかしないため、その平均も上限を満たす。
+   * 長く続く急勾配でも距離変換は1回で届くので、拡散型反復のような未収束が起きない。
+   * 持続する上限以内の坂（5%など）は U = L = h になってそのまま残る。
+   *
+   * p(u) は点の「動かしにくさ」の余裕で、mobility（重み w が大きいほど小さい）に比例させる。
+   * 床版に合わせた点・地面の一般道と共有する点は p が小さく、周りの点を強く引き寄せて
+   * 自分はあまり動かない。弱い目安の本線の点は p が大きく、周りへあまり影響しない。
+   * 上限のために上下間隔が足りなくなる所は、急勾配を作らず未解決として数える（従来どおり）
+   */
+  const applyGradeEnvelope = (): void => {
+    const S = gradeA.length
+    if (!S) return
+    // 本線区間だけの隣接（CSR）
+    const gdeg = new Int32Array(V)
+    for (let s = 0; s < S; s++) gdeg[gradeA[s]]++, gdeg[gradeB[s]]++
+    const goff = new Int32Array(V + 1)
+    for (let v = 0; v < V; v++) goff[v + 1] = goff[v] + gdeg[v]
+    const gnb = new Int32Array(goff[V])
+    const gdy = new Float64Array(goff[V])
+    const gfill = new Int32Array(V)
+    const involved: number[] = []
+    const seenV = new Uint8Array(V)
+    for (let s = 0; s < S; s++) {
+      const a = gradeA[s], b = gradeB[s]
+      // cm 丸めで上限を超えないよう、区間ごとに 5mm だけ厳しくする
+      const dy = Math.max(0, gradeCapSeg[s] * gradeLen[s] - 0.005)
+      gnb[goff[a] + gfill[a]] = b
+      gdy[goff[a] + gfill[a]++] = dy
+      gnb[goff[b] + gfill[b]] = a
+      gdy[goff[b] + gfill[b]++] = dy
+      if (!seenV[a]) { seenV[a] = 1; involved.push(a) }
+      if (!seenV[b]) { seenV[b] = 1; involved.push(b) }
+    }
+    // sign=+1 で上包絡、sign=-1 で下包絡の符号反転（どちらも最小化として解く）
+    const envelope = (sign: number): Float64Array => {
+      const dist = new Float64Array(V).fill(Infinity)
+      const heapV: number[] = []
+      const heapD: number[] = []
+      const swap = (i: number, j: number) => {
+        ;[heapV[i], heapV[j]] = [heapV[j], heapV[i]]
+        ;[heapD[i], heapD[j]] = [heapD[j], heapD[i]]
+      }
+      for (const v of involved) {
+        dist[v] = sign * h[v] + 0.3 * mobility[v]
+        heapV.push(v)
+        heapD.push(dist[v])
+      }
+      for (let i = (heapV.length >> 1) - 1; i >= 0; i--) {
+        for (let k = i; ; ) {
+          const l = k * 2 + 1, r = l + 1
+          let m = k
+          if (l < heapV.length && heapD[l] < heapD[m]) m = l
+          if (r < heapV.length && heapD[r] < heapD[m]) m = r
+          if (m === k) break
+          swap(k, m)
+          k = m
+        }
+      }
+      while (heapV.length) {
+        const v = heapV[0], d = heapD[0]
+        const lastV = heapV.pop()!, lastD = heapD.pop()!
+        if (heapV.length) {
+          heapV[0] = lastV
+          heapD[0] = lastD
+          for (let k = 0; ; ) {
+            const l = k * 2 + 1, r = l + 1
+            let m = k
+            if (l < heapV.length && heapD[l] < heapD[m]) m = l
+            if (r < heapV.length && heapD[r] < heapD[m]) m = r
+            if (m === k) break
+            swap(k, m)
+            k = m
+          }
+        }
+        if (d > dist[v]) continue
+        for (let j = goff[v]; j < goff[v + 1]; j++) {
+          const u = gnb[j]
+          const nd = d + gdy[j]
+          if (nd < dist[u]) {
+            dist[u] = nd
+            heapV.push(u)
+            heapD.push(nd)
+            for (let k = heapV.length - 1; k > 0; ) {
+              const p = (k - 1) >> 1
+              if (heapD[p] <= heapD[k]) break
+              swap(k, p)
+              k = p
+            }
+          }
+        }
+      }
+      return dist
+    }
+    const upper = envelope(1)
+    const lowerNeg = envelope(-1)
+    for (const v of involved) h[v] = (upper[v] - lowerNeg[v]) / 2
   }
 
   /** 点 va から道路網をたどって limit m 以内に点 vb があるか */
@@ -1046,10 +1179,11 @@ export function solveHeights(
   }
 
   // ---- 本線の勾配上限を最終適用する ----
-  // こぶの仕上げで重なった分も含め、本線の全区間が上限以内になるまで前後へ広げる。
+  // こぶの仕上げで重なった分も含め、包絡線法で本線の全区間を上限以内に厳密に収める
+  // （隣区間だけを均す反復は長く続く急勾配で収束しないため、最終保証は距離変換で行う）。
   // これで上下間隔が足りなくなる所は下の unresolved に数え、急勾配では埋めない
   const beforeGrade = h.slice()
-  relaxGrade(4000, 0.005)
+  applyGradeEnvelope()
   let gradeMovedMax = 0
   for (let v = 0; v < V; v++) gradeMovedMax = Math.max(gradeMovedMax, Math.abs(h[v] - beforeGrade[v]))
   let gradeMax = 0
@@ -1057,7 +1191,7 @@ export function solveHeights(
   for (let s = 0; s < gradeA.length; s++) {
     const g = Math.abs(h[gradeB[s]] - h[gradeA[s]]) / gradeLen[s]
     if (g > gradeMax) gradeMax = g
-    if (g > GRADE_CAP + 0.005) gradeOver++
+    if (g > gradeCapSeg[s] + 0.005) gradeOver++
   }
 
   let worst = 0
@@ -1084,6 +1218,6 @@ export function solveHeights(
   })
   return {
     points: V, deckPoints, crossings: crosses.length, overlaps, unresolved, worst,
-    gradeCap: GRADE_CAP, gradeMax, gradeOver, gradeMovedMax,
+    gradeCap: GRADE_CAP, gradeCapMountain: GRADE_CAP_MOUNTAIN, gradeMax, gradeOver, gradeMovedMax,
   }
 }

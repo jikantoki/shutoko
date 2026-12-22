@@ -482,7 +482,7 @@ if (flags.terrain && !existsSync(flags.terrain)) {
   terrainMark = { source: ground.source, hash: ground.hash }
   console.log(
     `高さ: 点 ${r.points} 個 / PLATEAU の橋に合わせた点 ${r.deckPoints} 個 / 立体交差 ${r.crossings} か所・横に重なった所 ${r.overlaps} か所（高さが 0.5m 以上足りないまま ${r.unresolved} か所、最大 ${r.worst.toFixed(1)}m）` +
-      ` / 首都高本線の勾配 最大 ${(r.gradeMax * 100).toFixed(1)}%（上限 ${(r.gradeCap * 100).toFixed(0)}% 超え ${r.gradeOver} 区間、上限適用で動かした最大 ${r.gradeMovedMax.toFixed(1)}m）`,
+      ` / 本線の勾配 最大 ${(r.gradeMax * 100).toFixed(1)}%（上限 ${(r.gradeCap * 100).toFixed(0)}%・山岳最大 ${(r.gradeCapMountain * 100).toFixed(0)}% 超え ${r.gradeOver} 区間、上限適用で動かした最大 ${r.gradeMovedMax.toFixed(1)}m）`,
   )
 }
 
