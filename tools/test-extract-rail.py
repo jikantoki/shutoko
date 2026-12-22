@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 鉄道抽出（tools/osm/extract_rail.py）の合成データ検証。
-私鉄・メトロ（railway=subway）の地上・高架区間が出て、地下区間だけ落ちることを確かめる。
+私鉄・メトロ（railway=subway）の地上・高架・地下区間が出て、地下区間は深さ推定と
+トンネルフラグ付きで地表に出ない高さになることを確かめる。
 使い方: python3 tools/test-extract-rail.py
 """
 import importlib.util
@@ -49,7 +50,7 @@ elements = [
     way(5, 35.660, railway="subway", layer="-2"),
     # 私鉄地上（従来どおり出る）
     way(6, 35.655, railway="rail", gauge="1067", electrified="contact_line"),
-    # JR等の地下区間（従来どおり落ちる）
+    # JR等の地下区間（地下として出る）
     way(7, 35.650, railway="rail", tunnel="yes"),
 ]
 
@@ -59,7 +60,7 @@ x1, z_north = rail.proj(e, n)
 segs = rail.collect(elements, (x0, z_north, x1, z_south))
 rail.assign_heights(segs)
 
-check("地上・高架の3区間だけ残る（地下4区間は落ちる）", len(segs) == 3)
+check("地上・高架・地下の7区間すべて残る", len(segs) == 7)
 by_lat = sorted(segs, key=lambda seg: seg["pts"][0][1])  # 北（z小）から
 check("メトロ高架は高さ7m以上で橋フラグ付き",
       by_lat[0]["target"] >= 7 and by_lat[0]["flags"] & rail.F_BRIDGE)
@@ -68,6 +69,31 @@ check("メトロ地上は高さ0で軌間1435を保持",
 check("メトロは鉄道（k=0）として出す",
       by_lat[0]["kind"] == 0 and by_lat[1]["kind"] == 0)
 check("私鉄地上は架線フラグ付きで残る",
-      bool(by_lat[2]["flags"] & rail.F_ELECTRIFIED))
+      bool(by_lat[5]["flags"] & rail.F_ELECTRIFIED))
+# 地下4区間（tunnel+layer-1 / location=underground / layer-2 / JR tunnel）
+under = [by_lat[i] for i in (2, 3, 4, 6)]
+check("地下区間は全てトンネルフラグ付き",
+      all(seg["flags"] & rail.F_TUNNEL for seg in under))
+check("地上・高架区間にトンネルフラグは付かない",
+      not any(by_lat[i]["flags"] & rail.F_TUNNEL for i in (0, 1, 5)))
+check("地下1層（layer-1・指定なし）は深さ-12m",
+      by_lat[2]["target"] == -12 and by_lat[3]["target"] == -12 and by_lat[6]["target"] == -12)
+check("地下2層（layer-2）は深さ-20m", by_lat[4]["target"] == -20)
+check("地下区間の高さは全点で天井（+4.8m）が地表に出ない深さ",
+      all(max(seg["heights"]) + 4.8 < 0 for seg in under))
+
+# 坑口: 地上区間と地下区間が端点でつながる場合は勾配でなめらかに下りる
+portal = [
+    {"type": "way", "id": 11, "tags": {"railway": "subway", "gauge": "1067"},
+     "geometry": [{"lon": 139.740, "lat": 35.640}, {"lon": 139.750, "lat": 35.640}]},
+    {"type": "way", "id": 12, "tags": {"railway": "subway", "tunnel": "yes", "layer": "-1"},
+     "geometry": [{"lon": 139.750, "lat": 35.640}, {"lon": 139.770, "lat": 35.640}]},
+]
+psegs = rail.collect(portal, (x0, z_north, x1, z_south))
+rail.assign_heights(psegs)
+tun = [seg for seg in psegs if seg["flags"] & rail.F_TUNNEL][0]
+check("坑口では地下区間が地上の高さから勾配で下りて深さ-12mに届く",
+      tun["heights"][0] == 0 and min(tun["heights"]) == -12
+      and all(b <= a + 1e-9 for a, b in zip(tun["heights"], tun["heights"][1:])))
 
 sys.exit(1 if fail else 0)

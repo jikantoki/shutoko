@@ -1,7 +1,9 @@
 /**
- * 鉄道の線路と高架（地下区間は除く。私鉄・メトロの地上・高架は含む）。
+ * 鉄道の線路と高架・地下トンネル（私鉄・メトロの地上・高架・地下区間を含む）。
  * 形と高さは tools/osm/extract_rail.py が OpenStreetMap から作った rail.json。
  * 高架には床版・欄干・橋脚、掘割には擁壁と地面の穴、架線区間には電柱と架線を付ける。
+ * 地下区間（フラグ32）は地表から見えない深さに側壁と天井のある箱型トンネルとして置き、
+ * 地面に穴はあけない。坑口付近で浅くなった部分だけ掘割の形（擁壁＋地面の穴）にする。
  * 道路と同じく 1km タイルごとにまとめ、近くのタイルだけ表示する。
  */
 import * as THREE from 'three'
@@ -18,7 +20,7 @@ interface RailSegment {
   k: number
   /** 軌間（mm） */
   g: number
-  /** フラグ: 1 = 橋・高架、2 = 築堤、4 = 掘割、8 = 架線あり、16 = 側線・基地内 */
+  /** フラグ: 1 = 橋・高架、2 = 築堤、4 = 掘割、8 = 架線あり、16 = 側線・基地内、32 = 地下区間 */
   f: number
   /** [x, y, z, x, y, z, ...] ゲーム内座標 */
   pts: number[]
@@ -283,14 +285,18 @@ export class Railway {
     const guideway = seg.k === 1 || seg.k === 2
     const bridge = (seg.f & 1) !== 0
     const cutting = (seg.f & 4) !== 0
-    const electrified = (seg.f & 8) !== 0 && !guideway
+    const tunnel = (seg.f & 32) !== 0
+    // 地下区間には電柱・架線を付けない（第三軌条の路線が主で、天井に当たる）
+    const electrified = (seg.f & 8) !== 0 && !guideway && !tunnel
 
-    // 200mごとの小片に分けてタイルへ入れる
+    // 200mごとの小片に分けてタイルへ入れる（地下区間は坑口の浅い部分と深い部分を
+    // 分けるため50mごとに切る）
+    const pieceLen = tunnel ? 50 : 200
     let start = 0
     while (start < pts.length - 1) {
       let end = start + 1
-      while (end < pts.length - 1 && pts[end].s - pts[start].s < 200) end++
-      this.buildPiece(seg, pts.slice(start, end + 1), guideway, bridge, cutting)
+      while (end < pts.length - 1 && pts[end].s - pts[start].s < pieceLen) end++
+      this.buildPiece(seg, pts.slice(start, end + 1), guideway, bridge, cutting, tunnel)
       start = end
     }
 
@@ -377,6 +383,7 @@ export class Railway {
     guideway: boolean,
     bridge: boolean,
     cutting: boolean,
+    tunnel = false,
   ): void {
     const mid = pts[Math.floor(pts.length / 2)]
     const tp = this.tileParts(mid.x, mid.z)
@@ -399,15 +406,22 @@ export class Railway {
     if (!ballast) tp.ballast.set(seg.g, (ballast = new GeoBuffer()))
     this.ribbon(ballast, pts, 0, BALLAST_W, 0.12, 6)
 
-    if (elevated) {
+    if (tunnel && maxAbove < -5) {
+      // 地下トンネル: 側壁と天井のある箱型。地面に穴はあけず、地表からは見えない。
+      // 天井はレール面から4.8m（maxAbove < -5 の小片だけなので天井が地表に出ない）
+      for (const side of [-1, 1] as const) {
+        this.wall(tp.concrete, pts, side * 2.6, -0.2, 4.8)
+      }
+      this.ribbon(tp.concrete, pts, 0, 5.2, 4.8, 4)
+    } else if (elevated) {
       // 床版の側面・裏側と欄干
       for (const side of [-1, 1] as const) {
         this.wall(tp.concrete, pts, side * 2.6, -1.3, 0.1)
         if (bridge || maxAbove > 5) this.wall(tp.concrete, pts, side * 2.55, 0.1, 1.05)
       }
       this.ribbon(tp.concrete, pts, 0, 5.2, -1.3, 4)
-    } else if (cutting && minAbove < -0.5) {
-      // 掘割: 地面に穴をあけて、擁壁を立てる
+    } else if ((cutting || tunnel) && minAbove < -0.5) {
+      // 掘割と、坑口付近で浅くなった地下区間: 地面に穴をあけて、擁壁を立てる
       const groundAt = (p: Pt) => this.terrain?.sample(p.x, p.z) ?? 0
       this.ribbon(tp.mask, pts, 0, 6.8, 0, 4, undefined, groundAt)
       for (const side of [-1, 1] as const) {

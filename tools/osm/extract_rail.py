@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenStreetMap から鉄道の線路（私鉄・メトロの地上・高架区間を含む）を取り出して、線路データ（rail.json）を作るスクリプト。
+OpenStreetMap から鉄道の線路（私鉄・メトロの地上・高架・地下区間を含む）を取り出して、線路データ（rail.json）を作るスクリプト。
 
 使い方:
   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json
@@ -9,10 +9,12 @@ OpenStreetMap から鉄道の線路（私鉄・メトロの地上・高架区間
   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --input overpass.json
 
 ポイント:
-  - 地下を走る区間（tunnel / layer が負 / location=underground）は除く。
-    私鉄や東京メトロ等（railway=subway）も、地上・高架を走る部分は出す
-    （東西線・日比谷線・丸ノ内線の高架、銀座線の地上区間など）。
-    りんかい線や京葉線の地下区間のように、地下鉄でなくても見えないものは出さない。
+  - 私鉄や東京メトロ等（railway=subway）も、地上・高架・地下の全区間を出す
+    （東西線・日比谷線・丸ノ内線の高架、銀座線の地上区間、地下鉄の地下区間など）。
+    地下区間（tunnel / layer が負 / location=underground）は F_TUNNEL フラグを付け、
+    地表から見えない深さにトンネルとして置く（クライアント側で箱型に描く）。
+    深さの実測は OSM に無いので layer から推定する（下記 target_height）。
+    地上区間とつながる所（坑口）は勾配3%でなめらかに上がる。
   - 高さは OSM のタグ（bridge / viaduct / layer / embankment / cutting）から推定する。
     実測の高さは入っていないので、高架は約8m、築堤は約4.5m、掘割は約-3m とし、
     layer が大きいほど高くする（新幹線の高架など）。
@@ -53,6 +55,7 @@ F_EMBANKMENT = 2  # 築堤
 F_CUTTING = 4    # 掘割
 F_ELECTRIFIED = 8  # 架線あり
 F_SERVICE = 16   # 側線・車両基地内の線路
+F_TUNNEL = 32    # 地下区間（トンネル）
 
 # 高架と地上をつなぐ勾配（3%）
 SLOPE = 0.03
@@ -76,12 +79,29 @@ out geom;
     rows, cols = divisions_for(BBOX)
     return {"elements": fetch_elements(query, BBOX, "shutoko-rail-extract/1.0 (github.com/jikantoki/shutoko)", rows, cols, label="鉄道")}
 
+def is_underground(tags):
+    """地下区間か（tunnel / layer が負 / location=underground）"""
+    if tags.get("tunnel") not in (None, "no"):
+        return True
+    if tags.get("location") == "underground":
+        return True
+    try:
+        return int(tags.get("layer", "0")) < 0
+    except ValueError:
+        return False
+
+
 def target_height(tags):
     """タグから線路の高さ（地面=0）を推定する"""
     try:
         layer = int(tags.get("layer", "0"))
     except ValueError:
         layer = 0
+    if is_underground(tags):
+        # 地下区間の深さ（レール面）。実測は無いので layer の段数で推定する。
+        # layer -1（または指定なし）は地下1層ぶんとして -12m（天井は約-7mで地表に出ない）、
+        # 1段深くなるごとに8mずつ下げ、-36mで頭打ちにする
+        return -12.0 - min(3, max(0, -layer - 1)) * 8.0
     bridge = tags.get("bridge") in ("yes", "viaduct", "aqueduct")
     if tags.get("railway") in ("monorail", "light_rail"):
         # ゆりかもめ・東京モノレールはほぼ全線高架
@@ -109,6 +129,8 @@ def flags_of(tags):
         f |= F_ELECTRIFIED
     if tags.get("service"):
         f |= F_SERVICE
+    if is_underground(tags):
+        f |= F_TUNNEL
     return f
 
 
@@ -176,22 +198,13 @@ def densify(pts):
 
 
 def collect(elements, rect):
-    """OSM の要素から、見える線路の区間だけを取り出す"""
+    """OSM の要素から線路の区間を取り出す（地下区間を含む）"""
     segs = []
     for el in elements:
         tags = el.get("tags", {})
         if el["type"] != "way" or tags.get("railway") not in KINDS:
             continue
-        # 地下を走る区間は見えないので出さない（メトロの地上・高架は出す）
-        if tags.get("tunnel") not in (None, "no"):
-            continue
-        if tags.get("location") == "underground":
-            continue
-        try:
-            if int(tags.get("layer", "0")) < 0:
-                continue
-        except ValueError:
-            pass
+        # 地下区間も出す（F_TUNNEL を付け、深さは target_height で推定する）
         pts = [proj(g["lon"], g["lat"]) for g in el.get("geometry", [])]
         if len(pts) < 2:
             continue
@@ -237,7 +250,9 @@ def assign_heights(segs):
     node_h = {}
     for key, idxs in ends.items():
         targets = [segs[i]["target"] for i in idxs]
-        node_h[key] = max(targets) if max(targets) > 0 else min(targets)
+        # 地上と地下（坑口）がつながる点は地上側の高さにし、地下側が勾配で上がってくる。
+        # 地下同士なら一番深い方、地上同士なら一番高い方
+        node_h[key] = max(targets) if max(targets) >= 0 else min(targets)
 
     # 高さを接続に沿って伝える（遠ざかるほど勾配の分だけ地面に近づく）
     heap = [(-abs(h), key) for key, h in node_h.items() if h != 0]
@@ -249,6 +264,9 @@ def assign_heights(segs):
             seg = segs[i]
             other = seg["nodes"][1] if seg["nodes"][0] == key else seg["nodes"][0]
             if other == key:
+                continue
+            # 高架の高さを地下区間へ、地下の深さを地上区間へは伝えない（坑口で段が付くのを防ぐ）
+            if (h < 0 and seg["target"] >= 0) or (h > 0 and seg["target"] < 0):
                 continue
             cand = h - math.copysign(SLOPE * seg["length"], h)
             if h > 0 and cand > node_h[other] and cand > seg["target"]:
@@ -271,13 +289,15 @@ def assign_heights(segs):
             if target >= 0:
                 h = max(target, ha - SLOPE * s, hb - SLOPE * (seg["length"] - s), 0.0)
             else:
-                h = min(target, ha + SLOPE * s, hb + SLOPE * (seg["length"] - s), 0.0)
+                # 地下・掘割は、接続点（坑口など）から勾配3%で下りて目標の深さに寄せる
+                # （近い方の接続点からの下りが効き、目標より深くはならない）
+                h = min(0.0, max(target, ha - SLOPE * s, hb - SLOPE * (seg["length"] - s)))
             heights.append(h)
         seg["heights"] = heights
 
 
 def main():
-    ap = argparse.ArgumentParser(description="OSM から鉄道の線路データを作る（地下区間を除く。メトロの地上・高架は含む）")
+    ap = argparse.ArgumentParser(description="OSM から鉄道の線路データを作る（メトロの地上・高架・地下区間を含む）")
     ap.add_argument("dst", help="出力先（rail.json）")
     ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
     ap.add_argument("--terrain", help="標高グリッド（heightmap.json）。地形の標高を足す")
@@ -324,7 +344,8 @@ def main():
 
     total_km = sum(seg["length"] for seg in segs) / 1000
     elevated_km = sum(seg["length"] for seg in segs if seg["target"] >= 7) / 1000
-    wrote(args.dst, f"線路 {len(segs)} 区間、合計 {total_km:.0f}km、うち高架 {elevated_km:.0f}km")
+    tunnel_km = sum(seg["length"] for seg in segs if seg["flags"] & F_TUNNEL) / 1000
+    wrote(args.dst, f"線路 {len(segs)} 区間、合計 {total_km:.0f}km、うち高架 {elevated_km:.0f}km、地下 {tunnel_km:.0f}km")
 
 
 
