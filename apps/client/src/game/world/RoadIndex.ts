@@ -120,13 +120,16 @@ export class RoadIndex {
   /**
    * (x, z) にある路面のうち、高さ nearY に一番近いものを返す。
    * maxDy より高さが離れている路面は無視する（高架の下にいるときに上の道路を拾わないため）。
+   * 高さがほぼ同じ路面が並走しているとき（首都高と並ぶ一般道の高架など）は、
+   * 中心線からの横距離が小さい方を選ぶ（高さだけで選ぶと、並走する一般道を拾って
+   * 高速から降りた判定になることがあった。池袋の川越街道の高架が5号池袋線と同高で並走）
    */
   query(x: number, z: number, nearY: number, maxDy = 3, margin = 0.3): RoadHit | null {
     const r = this.cellRange(x, z)
     if (!r) return null
     const list = this.items
     let best: RoadHit | null = null
-    let bestDy = Infinity
+    let bestScore = Infinity
     for (let k = r[0]; k < r[1]; k += 2) {
       const e = this.net.edges[list[k]]
       const i = list[k + 1]
@@ -145,8 +148,11 @@ export class RoadIndex {
       if (along > e.width / 2 + margin) continue
       const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
       const dy = Math.abs(y - nearY)
-      if (dy > maxDy || dy >= bestDy) continue
-      bestDy = dy
+      if (dy > maxDy) continue
+      // 高さを主、横距離を従にした点数（小さいほどよい）
+      const score = dy * 2 + along * 0.5
+      if (score >= bestScore) continue
+      bestScore = score
       best = { edge: e, y, s: e.cum[i] + len * t, lateral, dx, dz }
     }
     return best

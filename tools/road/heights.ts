@@ -425,8 +425,10 @@ export function solveHeights(
   const STACK = 15
   const sgrid = new Map<number, [number, number][]>()
   const skey = (x: number, z: number) => (Math.floor(x / STACK) + 32768) * 65536 + (Math.floor(z / STACK) + 32768)
+  // 段を数える相手は、床版の上にある道路すべて（big でなくてもよい）。上の道路が
+  // big でないために数え漏れると、下の道路が一番上の段（上の道路の床版）を選んでしまう
   edges.forEach((e, ei) => {
-    if (!big(ei)) return
+    if (!onDeck[ei]) return
     lvAt[ei].forEach((lv, i) => {
       if (!lv) return
       const k = skey(e.pts[i * 3], e.pts[i * 3 + 2])
@@ -439,15 +441,28 @@ export function solveHeights(
     const e = edges[ei]
     const x = e.pts[i * 3], z = e.pts[i * 3 + 2]
     const me = stackScore(e, infos[ei])
+    // 自分の向き（前後の点から）。上下に重なっているのは、ほぼ平行に並ぶ道路だけを数える
+    // （上を横切るだけの道路を数えると、交差の近くで段を1つ下へずらしてしまう）
+    const n = e.pts.length / 3
+    const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1)
+    let mx = e.pts[b * 3] - e.pts[a * 3], mz = e.pts[b * 3 + 2] - e.pts[a * 3 + 2]
+    const ml = Math.hypot(mx, mz) || 1
+    mx /= ml; mz /= ml
     const above = new Set<number>()
     const cx = Math.floor(x / STACK), cz = Math.floor(z / STACK)
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         for (const [oj, oi] of sgrid.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
-          if (oj === ei) continue
+          if (oj === ei || above.has(oj)) continue
           const o = edges[oj]
           if (Math.hypot(o.pts[oi * 3] - x, o.pts[oi * 3 + 2] - z) > STACK) continue
-          if (stackScore(o, infos[oj]) > me) above.add(oj)
+          if (stackScore(o, infos[oj]) <= me) continue
+          const on = o.pts.length / 3
+          const oa = Math.max(0, oi - 1), ob = Math.min(on - 1, oi + 1)
+          const ox = o.pts[ob * 3] - o.pts[oa * 3], oz = o.pts[ob * 3 + 2] - o.pts[oa * 3 + 2]
+          const ol = Math.hypot(ox, oz) || 1
+          if (Math.abs((ox / ol) * mx + (oz / ol) * mz) < 0.7) continue
+          above.add(oj)
         }
       }
     }
@@ -676,11 +691,19 @@ export function solveHeights(
           // 下が掘割・トンネルで、上が一般道（掘割に架かる橋など）なら、下の方を下げる
           const lowerBelow =
             L.e.tunnel || infos[L.ei].layer < 0 || (L.e.kind === 'motorway' && infos[L.ei].rel.some((r) => r < -1.5))
-          const raiseUpper = U.s && !U.e.tunnel && !(lowerBelow && U.e.kind !== 'motorway')
+          // 首都高本線（link でない motorway）の下を、layer の小さいランプ・一般道の高架が
+          // くぐる所では、本線を持ち上げず下の道路を下げる。本線を上げると、交差点を頂点に
+          // 前後100mのこぶができて本線に20%級の急勾配が生じる（東池袋ICの入口ランプと
+          // 川越街道の高架が5号池袋線をくぐる所で、標高41.9m→55.6m→41.9mのこぶになっていた）。
+          // layer が上より大きい下側（本線の上を渡るランプ）には適用しない
+          const yieldLower =
+            U.e.kind === 'motorway' && !U.e.link && L.s && !L.e.tunnel &&
+            infos[L.ei].layer < infos[U.ei].layer && (L.e.link || L.e.kind !== 'motorway')
+          const raiseUpper = !yieldLower && U.s && !U.e.tunnel && !(lowerBelow && U.e.kind !== 'motorway')
           // 下を下げる側でも条件は残す。掘割の首都高（layer は 0 でも目安が地面より下）に
           // 一般道の橋が架かる所で、ここで条件ごと捨てると上下が同じ高さになって壁で通れなくなる
           // （都心環状線外回り汐留付近の新尾張橋がこれだった）
-          if (!raiseUpper && !(L.s && lowerBelow)) continue
+          if (!raiseUpper && !(L.s && (lowerBelow || yieldLower))) continue
           let gap = L.e.tunnel ? 7 : U.e.kind === 'motorway' && L.e.kind === 'motorway' ? 6.5 : 6
           if (L.e.tunnel) {
             // トンネルの出入口のすぐそばは浅くてよい（出入口から 60m で 7m の深さ）
@@ -808,8 +831,11 @@ export function solveHeights(
           ua: vids[U.ei][U.i], ub: vids[U.ei][U.i + 1], ut: U.t,
           la: vids[L.ei][L.i], lb: vids[L.ei][L.i + 1], lt: L.t,
           gap: GAP,
-          // layer で上下を決めた所（同じ床版にいた下の道路を外した所）は、下の道路を下げる
-          raiseUpper: U.s && !U.e.tunnel && !(sameLevelToo && Math.abs(c.d) <= 1.2),
+          // layer で上下を決めた所（同じ床版にいた下の道路を外した所）は、下の道路を下げる。
+          // 本線の下に並ぶ layer の小さいランプも同じく下げる（本線にこぶを作らない。立体交差側と同じ）
+          raiseUpper:
+            U.s && !U.e.tunnel && !(sameLevelToo && Math.abs(c.d) <= 1.2) &&
+            !(!U.e.link && L.e.link && L.s && infos[L.ei].layer < infos[U.ei].layer),
           ue: U.ei, le: L.ei, x: c.mx, z: c.mz,
         })
       }
@@ -872,7 +898,11 @@ export function solveHeights(
   /** 仕上げで動かした量（点ごと。12m を超えては動かさない） */
   const moved = new Float64Array(V)
   const MAX_BUMP = 12
-  const bump = (seeds: number[], amount: number) => {
+  // こぶの最大勾配は 1.5 × 量 / BUMP（smoothstep の最大傾き）。首都高本線は
+  // 6% 程度（量4m）までに抑え、足りない分は未解決として残す（急勾配のこぶよりまし）。
+  // ランプ・一般道の高架は 10% 程度（量6.5m）まで許す
+  const bumpCap = (e: EdgeData) => (e.kind === 'motorway' && !e.link ? 4 : 6.5)
+  const bump = (seeds: number[], amount: number, cap = MAX_BUMP) => {
     // 道路網の上で、種の点からの距離（BUMP 以内）を求める（ダイクストラ法を簡単にしたもの）
     const queue: number[] = []
     for (const v of seeds) {
@@ -898,7 +928,7 @@ export function solveHeights(
       }
     }
     // 一番動かす点が上限を超えないように、量を減らす
-    let lim = Math.abs(amount)
+    let lim = Math.min(Math.abs(amount), cap)
     for (const v of seeds) lim = Math.min(lim, Math.max(0, MAX_BUMP - Math.abs(moved[v])))
     const a = Math.sign(amount) * lim
     for (const v of touched) {
@@ -919,8 +949,8 @@ export function solveHeights(
       const hl = h[c.la] * (1 - c.lt) + h[c.lb] * c.lt
       const short = hl + c.gap - hu
       if (short <= 0) continue
-      if (c.raiseUpper) bump([c.ua, c.ub], short + 0.3)
-      else bump([c.la, c.lb], -(short + 0.3))
+      if (c.raiseUpper) bump([c.ua, c.ub], short + 0.3, bumpCap(edges[c.ue]))
+      else bump([c.la, c.lb], -(short + 0.3), bumpCap(edges[c.le]))
     }
   }
 
