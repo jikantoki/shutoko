@@ -38,12 +38,13 @@ tools/
   test-nearest-road.ts 最近傍道路索引（型付き配列化）が旧方式と同じ最近傍を返すかの検証
   test-player-history.ts プレイヤー履歴記録（走行距離・受注の緯度経度/時刻/完了可否）と統計・管理データ保持（消さない）の静的検証
   test-login-bonus.ts    ログインボーナス（日本時間で1日1回500コイン・台帳の冪等キー・受け取りバナー）の静的検証
+  test-spawn-points.ts   新規スポーン地点11件（行幸通り＋10件）の等確率選択と、実データ network.bin・タイル常駐模擬でのエッジ解決（2車線以上・交差点から25m以上）の検証
   osm/extract_osm.py     OSM（.osm.pbf）から範囲内の道路と信号を取り出す（信号の点は名前と英語表記 name:en も）
   osm/revive_yaesu_kk.py 八重洲線・KK線を2025-01-01時点のOSM（Overpass attic か古いPBF抽出）から現行GeoJSONへ差分追加する（環二トンネルは消さない）
   test-revive-yaesu-kk.py 八重洲線・KK線復活の混ぜ方の合成データ検証
   test-overpass.ts       一般道オーバーパス（防音壁・中央分離帯・ラバーポール）の対象判定と寸法の検証
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
-  osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る
+  osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る（既存より bbox が縮む生成は --allow-shrink なしでは上書きしない。SHUTOKO_AREA 付け忘れで線路だけ狭い範囲になる事故防止）
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
   osm/extract_landuse.py OSM から土地利用（landuse.json）を作る
   osm/extract_shops.py  OSM から店の場所（shops.json）を作る
@@ -169,7 +170,15 @@ npm run data:signal-names
 npm run data
 
 # 鉄道の線路を作る（同じく Overpass API から取得）
-npm run data:rail
+# 23区全域の rail.json を作り直すときは SHUTOKO_AREA=tokyo23 を付けること。
+# 付け忘れると既定 current 範囲（約16.3×17.8km）になり、道路・水面・駅は
+# 23区全域なのに線路だけその約24%の面積で上書きされて、全体地図の端から
+# 線路が欠ける（2026-12-22に実際に起きた）。そのため extract_rail.py は
+# 既存 rail.json より bbox が縮む生成を、取得前に止めて上書きしない
+# （範囲プロファイルと既存・新規 bbox をログに出す）。意図して狭い範囲へ
+# 戻す場合だけ、スクリプトへ直接 --allow-shrink を付ける:
+#   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --allow-shrink
+SHUTOKO_AREA=tokyo23 npm run data:rail
 
 # 駅の場所と名前を作る（地図表示用。同じく Overpass API から取得）
 npm run data:stations
@@ -298,7 +307,7 @@ npm run data:road-structures
 - 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`tokyo-all` / `metro-expanded` / `metro12` / `kanto1to3` は `status: "preparation"` で、都市・都県一覧（`cities` / `prefectures`）も持ちます。`metro-expanded` は2026-12-22に追加した範囲定義と PLATEAU 登録簿（多摩30市町村・埼玉11市・千葉9市・神奈川4市を未入手で登録。PLATEAUデータは後日用意する前提で、無い自治体は建物なしでも変換が壊れない）までで、全データ取得・生成は Windows 側（D:\Shutoko、関東PBFと PLATEAU 元データがある場所）で `SHUTOKO_AREA=metro-expanded` を付けて上のコマンド一式を回して行います。道路は関東PBFからのローカル抽出（extract_osm.py）を正とし、従来 Overpass 取得だったもの（店・施設・駐車場・建物種類/名・extras・出口・水面・鉄道・駅・土地利用・行政界等）は、2026-12-23から関東PBFから入力JSONを作って各スクリプトの `--input` へ渡す方式（`tools/osm/pbf_inputs.py`。建物種類・建物名・出口にも `--input` を追加）を正とします。Overpass 取得は差分確認程度にし、進捗・件数・失敗と生成ファイルの有無をコンソールで確認します。生成物（network.bin 等の巨大データ）は git へ直接入れるか zip で渡して Windows 側からコミットします。範囲が23区の数倍になるため、生成前に下記「範囲拡大を見越した軽量化と見積もり」の前提（タイル遅延読み込み等）も確認してください
 - 東京都内全域（`tokyo-all`）は2026-12-22に、埼玉・千葉・神奈川へ広げる前に東京都内だけを生成・計測するために追加しました。PLATEAU多摩分は未入手のため、建物は23区分だけが既存で、多摩は建物なしでも変換・生成が壊れない形です。生成物は本番へ入れず、まず `work/tokyo-all/` 等へ出して件数・サイズ・構築メモリを測ってから投入を判断します。地形の標高は heightmap の int16（cm単位）の上限に合わせて320mで頭打ちにします（従来80m。多摩の山地が平らになるため。320mを超える山地はなお頭打ちです）。2026-12-22に `work/tokyo-all/` へ試し生成済みです（本番データは未変更・未push）。context系（鉄道・水面・駅・土地利用・行政界）はOverpassだと230区画で鉄道だけでも約70分かかる見込みだったため、関東PBFから入力JSONを作って各スクリプトの `--input` へ渡しました（駅・行政界にも `--input` を追加）。この入力JSON作りは2026-12-23に `tools/osm/pbf_inputs.py` として全ステップ分（店・施設・駐車場・建物種類/名・extras・出口を含む）へ一般化し、建物種類・建物名・出口にも `--input` を追加しました。結果は道路エッジ943,742本・点187,043個・network.bin 40,101,592バイト（版2、gzip 28,730,314バイト）、RoadNetwork構築5.9秒・ヒープ増分約1,666MB（復号済みデータ保持込み）でした。地形は4590×2109・heightmap.bin 38,721,430バイト、鉄道15,191区間、水面3,314面、駅712件、土地利用94,430面、行政界124件です。build-networkは既定ヒープで落ちるため `node --max-old-space-size=16384` が必要でした。現行の全件常駐方式ではメモリが重く、本番投入にはタイル／地域単位の遅延読み込みが前提になります
 - 土地利用・鉄道・水面・駅の Overpass 取得は、店・建物種類・建物名と同じ区画分割方式です（`tools/overpass.py`。現在の範囲で4×4区画、23区で8×8程度に自動で増え、失敗した区画は4分割して再試行し、区画の境目をまたぐ要素はIDで重複を除きます）
-- 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります
+- 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります。実際に2026-12-22の再生成で `SHUTOKO_AREA=tokyo23` を付け忘れたとみられる鉄道（rail.json）だけが既定 current 範囲（約16.3×17.8km、23区 context の約24%の面積）になり、道路・水面・駅は23区全域なのに全体地図の端から線路が欠けました。描画側（railLayer.ts）は rail.json 全体を無条件に描くため、原因はデータ範囲だけです。再発防止として `extract_rail.py` は、範囲プロファイルと既存・新規 bbox（kmつき）をログに出し、既存 rail.json より bbox が縮む生成（1辺でも内側へ寄る場合）は取得前に止めて上書きしません。意図して狭くする場合だけ `--allow-shrink` を付けます。既存ファイルが無い・bbox が読めない場合は警告のみで進めます（初回生成・作り直しを止めないため）。判定は `tools/test-extract-rail.py` で検証します。2026-12-23に `SHUTOKO_AREA=tokyo23` で再生成し、rail.json は bbox 南35.525・西139.555・北35.825・東139.95、10,534区間・3,907,407バイトになりました（旧 current 版は6,308区間・2,090,703バイト。駅441件のうち線路点から400m以内にあるのは223件→438件）。この再生成は Overpass 取得（72区画）が遅かったため、関東PBFから `tools/osm/pbf_inputs.py --only rail` で入力JSONを作り、`extract_rail.py --input` へ渡す経路（上記のとおり2026-12-23から正とする方式）で行いました
 - 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）。拡大先自治体分は `work/plateau/sources/<id>/udx/bldg/` に自治体別に置き、入力を `work/plateau/sources` にすると配下の `udx/bldg` だけを再帰的に変換します（`udx/brid` 等は拾いません。同名メッシュファイルが複数自治体にあっても変換キャッシュは相対パスで分かれるため衝突しません）
 - 変換結果は `bldg/`（LOD1、約 42MB）と `bldg2/`（LOD2、約 104MB）に出ます。途中結果は `work/plateau/cache/` に残るので、時間切れで止まっても続きから変換できます（`--max-seconds 秒` で時間制限）
 

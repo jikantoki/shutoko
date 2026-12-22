@@ -96,4 +96,42 @@ check("坑口では地下区間が地上の高さから勾配で下りて深さ-
       tun["heights"][0] == 0 and min(tun["heights"]) == -12
       and all(b <= a + 1e-9 for a, b in zip(tun["heights"], tun["heights"][1:])))
 
+# bbox 縮小ガード: SHUTOKO_AREA 付け忘れ（tokyo23 の既存を current で上書き）を止める
+import json
+import tempfile
+from pathlib import Path as _Path
+
+tokyo23 = (35.525, 139.555, 35.825, 139.95)   # tools/area.json の tokyo23 context
+current = (35.595, 139.655, 35.755, 139.835)  # 同 current context
+check("tokyo23→current は縮小と判定する", rail.bbox_shrinks(tokyo23, current))
+check("current→tokyo23 は縮小ではない", not rail.bbox_shrinks(current, tokyo23))
+check("同じ bbox は縮小ではない", not rail.bbox_shrinks(tokyo23, tokyo23))
+check("1辺だけ内側へ寄っても縮小と判定する",
+      rail.bbox_shrinks(tokyo23, (35.525, 139.555, 35.825, 139.94)))
+check("1辺だけ広がるのは縮小ではない",
+      not rail.bbox_shrinks(tokyo23, (35.525, 139.555, 35.825, 139.96)))
+
+with tempfile.TemporaryDirectory() as tmp:
+    dst = _Path(tmp) / "rail.json"
+    dst.write_text(json.dumps({"bbox": list(tokyo23), "segments": []}),
+                   encoding="utf-8")
+    check("既存 rail.json の bbox を読める",
+          rail.read_existing_bbox(str(dst)) == tokyo23)
+    try:
+        rail.ensure_not_shrinking(str(dst), current)
+        check("縮小生成は明示フラグなしでは止まる", False)
+    except SystemExit as err:
+        check("縮小生成は明示フラグなしでは止まる",
+              "--allow-shrink" in str(err) and "SHUTOKO_AREA" in str(err))
+    check("縮小生成でも --allow-shrink なら通る",
+          rail.ensure_not_shrinking(str(dst), current, allow_shrink=True) == tokyo23)
+    check("広がる生成はフラグなしで通る",
+          rail.ensure_not_shrinking(str(dst), (35.5, 139.5, 35.85, 140.0)) == tokyo23)
+    check("既存ファイルが無ければ通る（初回生成）",
+          rail.ensure_not_shrinking(str(_Path(tmp) / "none.json"), current) is None)
+    broken = _Path(tmp) / "broken.json"
+    broken.write_text("not json", encoding="utf-8")
+    check("既存 bbox が読めなければ警告のみで通る（作り直しを止めない）",
+          rail.ensure_not_shrinking(str(broken), current) is None)
+
 sys.exit(1 if fail else 0)

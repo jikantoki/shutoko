@@ -72,6 +72,13 @@ import {
   takeRegionJump,
   takeRegionPos,
 } from './networkTilesClient.ts'
+import {
+  SPAWN_POINTS,
+  pickSpawnPoint,
+  resolveSpawnPoint,
+  spawnAnchorXz,
+  type SpawnPoint,
+} from './spawnPoints.ts'
 import { WrongWayTracker, wrongWaySpeedMps } from './wrongWay.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
@@ -343,6 +350,24 @@ function playerLabel(name: string, userId?: string): string {
   return userId ? `${name} @${userId}` : name
 }
 
+/**
+ * サーバーDBに保存された最後の位置が再開に使えるか。
+ * ネットワーク読み込み前（タイル中心と新規スポーン地点の決定）と
+ * spawn() の両方で同じ判定を使い、中心とスポーン先がずれないようにする
+ */
+function validSavedPosition(
+  saved: { x: number; y: number; z: number; h: number } | null,
+): saved is { x: number; y: number; z: number; h: number } {
+  return (
+    saved !== null &&
+    [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
+    Math.abs(saved.x) < 120000 &&
+    Math.abs(saved.z) < 120000 &&
+    saved.y > -10 &&
+    saved.y < 200
+  )
+}
+
 export class Game {
   private renderer!: THREE.WebGLRenderer
   private scene = new THREE.Scene()
@@ -389,6 +414,11 @@ export class Game {
   private net!: RoadNetwork
   /** タイル遅延読み込みの中心（null = 全域読み込み） */
   private tileCenter: { x: number; z: number } | null = null
+  /**
+   * 新規開始（保存位置なし）のスポーン地点。ネットワーク読み込み前に決めて
+   * タイル常駐の中心にも使うため、spawn() まで保持する（spawnPoints.ts）
+   */
+  private newSpawnPoint: SpawnPoint | null = null
   private regionReloading = false
   private index!: RoadIndex
   private roads!: RoadBuilder
@@ -797,14 +827,21 @@ export class Game {
     this.setLoading('networkFetch', 0, '道路データを読み込み中…')
     // タイル分割データがあれば近傍タイル＋粗い全体グラフだけを常駐させる
     // （一都三県拡大で全域構築ヒープが収まらなくなる対策）。中心は
-    // 地域再読み込みで残した位置、保存位置、なければ原点（東京駅付近）
+    // 地域再読み込みで残した位置、保存位置、なければ新規スポーン地点。
+    // 新規スポーン地点は全11件（行幸通り＋10件）からランダムに選ぶが、
+    // 赤羽・葛西臨海公園のように原点から遠い地点は、読み込み前に決めて
+    // その地点を中心にタイルを読まないとスポーン先の道路が常駐しない
     const regionPos = takeRegionPos()
     const savedPos = accountProgress.position
+    this.newSpawnPoint =
+      !regionPos && !validSavedPosition(savedPos) ? pickSpawnPoint() : null
     const tileCenter =
       regionPos ??
-      (savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.z)
+      (validSavedPosition(savedPos)
         ? { x: savedPos.x, z: savedPos.z }
-        : { x: 0, z: 0 })
+        : this.newSpawnPoint
+          ? spawnAnchorXz(this.newSpawnPoint)
+          : { x: 0, z: 0 })
     const tileNet = await loadTileNetwork(DATA, tileCenter, (ratio) =>
       this.setLoading('networkFetch', ratio),
     )
@@ -3103,12 +3140,14 @@ export class Game {
   }
 
   /**
-   * 保存していた位置があればそこへ。なければ東京駅〜皇居の行幸通り（東向き・4車線）の
-   * 一番左の車線からスタートする。以前は神田橋付近の首都高上だったが、
-   * MOB の邪魔になるため、広くて交通の邪魔になりにくい地上の道に変えた。
+   * 開始位置の優先順位: 地域再読み込みで残した位置 → サーバーDBに保存された
+   * 最後の位置 → 新規スポーン地点（行幸通り＋10件からランダム。spawnPoints.ts）。
+   * 新規地点はネットワーク読み込み前に決めてあり（タイル常駐の中心に使うため）、
+   * ここでは実エッジへ解決して、一番左の車線に道路の向きで置く。
+   * 広くて交通の邪魔になりにくい地上の道ばかりを選んである
+   * （以前は神田橋付近の首都高上だったが MOB の邪魔になるため地上に変えた）。
    */
   private spawn(): void {
-    // サーバーに保存されていた最後の位置から再開する
     this.gauges.setInitial(accountProgress.fuel, accountProgress.odometerKm)
     const region = takeRegionPos()
     if (region) {
@@ -3121,14 +3160,7 @@ export class Game {
       return
     }
     const saved = accountProgress.position
-    if (
-      saved &&
-      [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
-      Math.abs(saved.x) < 120000 &&
-      Math.abs(saved.z) < 120000 &&
-      saved.y > -10 &&
-      saved.y < 200
-    ) {
+    if (validSavedPosition(saved)) {
       this.player.placeAt(saved.x, saved.y, saved.z, saved.h)
       this.camPos.set(
         saved.x - this.player.forwardX * 8,
@@ -3137,23 +3169,40 @@ export class Game {
       )
       return
     }
-    // 行幸通りの東向き（東京駅向き）で一番長い区間。見つからなければ内堀通り、それもなければ従来どおり首都高
-    const gyoko = this.net.edges
-      .filter((e) => {
-        if (!e.sim || !e.oneway || e.lanes < 3 || !e.name.includes('行幸通り')) return false
-        const m = e.pointCount - 1
-        return e.xs[m] > e.xs[0] // 東向き
-      })
-      .sort((a, b) => b.length - a.length)[0]
-    const uchibori = this.net.edges
-      .filter((e) => e.sim && e.oneway && e.lanes >= 3 && e.name.includes('内堀通り'))
-      .sort((a, b) => b.length - a.length)[0]
-    const c1 = this.net.edges
-      .filter((e) => e.sim && !e.link && e.name.includes('都心環状線'))
-      .sort((a, b) => b.length - a.length)[0]
-    const e = gyoko ?? uchibori ?? c1 ?? this.net.simEdges[0] ?? this.net.edges[0]
-    // 区間の真ん中あたり、一番左の車線に道路の向きで置く（交差点から離す）
-    this.player.placeOn(e, e.length * 0.45, RoadNetwork.laneOffset(e, 0))
+    // 新規開始。読み込み前に決めた地点を実エッジへ解決する。
+    // 地点が決まっていない場合（地域再読み込み位置があったのにタイルが
+    // 無くて位置が残らなかった等）や、データ再生成で候補が見つからない
+    // 場合は、従来どおり行幸通り→内堀通り→都心環状線の順に落とす
+    const resolved = this.newSpawnPoint
+      ? resolveSpawnPoint(this.net, this.newSpawnPoint)
+      : null
+    if (resolved) {
+      console.info(
+        `[スポーン] 新規開始: ${resolved.point.label}（edge ${resolved.edge.id}、` +
+          `${resolved.edge.simLanes}車線の一番左）`,
+      )
+      this.player.placeOn(
+        resolved.edge,
+        resolved.s,
+        RoadNetwork.laneOffset(resolved.edge, 0),
+      )
+    } else {
+      if (this.newSpawnPoint) {
+        console.warn(
+          `[スポーン] ${this.newSpawnPoint.label} の候補エッジが見つからないため従来の開始地点に落とします`,
+        )
+      }
+      const uchibori = this.net.edges
+        .filter((e) => e.sim && e.oneway && e.lanes >= 3 && e.name.includes('内堀通り'))
+        .sort((a, b) => b.length - a.length)[0]
+      const c1 = this.net.edges
+        .filter((e) => e.sim && !e.link && e.name.includes('都心環状線'))
+        .sort((a, b) => b.length - a.length)[0]
+      const gyoko = resolveSpawnPoint(this.net, SPAWN_POINTS[0])?.edge
+      const e = gyoko ?? uchibori ?? c1 ?? this.net.simEdges[0] ?? this.net.edges[0]
+      // 区間の真ん中あたり、一番左の車線に道路の向きで置く（交差点から離す）
+      this.player.placeOn(e, e.length * 0.45, RoadNetwork.laneOffset(e, 0))
+    }
     this.camPos.set(
       this.player.position.x - this.player.forwardX * 8,
       this.player.position.y + 3,

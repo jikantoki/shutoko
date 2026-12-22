@@ -8,6 +8,12 @@ OpenStreetMap から鉄道の線路（私鉄・メトロの地上・高架・地
   # Overpass API の応答を保存済みのファイルから作る場合
   python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --input overpass.json
 
+  # 23区全域で作る場合（SHUTOKO_AREA を付け忘れると既定の current 範囲になり、
+  # 道路・水面・駅は23区全域なのに線路だけ狭い範囲で上書きされて地図から欠ける。
+  # そのため既存 rail.json より bbox が縮む生成は、明示フラグなしでは上書きしない）
+  SHUTOKO_AREA=tokyo23 python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json
+  # 意図して狭い範囲へ戻す場合だけ --allow-shrink を付ける
+
 ポイント:
   - 私鉄や東京メトロ等（railway=subway）も、地上・高架・地下の全区間を出す
     （東西線・日比谷線・丸ノ内線の高架、銀座線の地上区間、地下鉄の地下区間など）。
@@ -37,7 +43,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
+from area import ORIGIN_LAT, ORIGIN_LON, PROFILE_NAME, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
 from progress import log, wrote  # noqa: E402
 BBOX = _area_bbox("context")
@@ -66,6 +72,85 @@ DENSIFY = 25.0
 def proj(lon, lat):
     """緯度経度 → ゲーム内座標（x = 東、z = 南。単位はメートル）"""
     return ((lon - ORIGIN_LON) * M_PER_DEG_LON, -(lat - ORIGIN_LAT) * M_PER_DEG_LAT)
+
+
+def bbox_text(bbox):
+    """bbox（南, 西, 北, 東）を、範囲の大きさ（km）つきで1行にする（ログ用）"""
+    s, w, n, e = bbox
+    return (f"南{s} 西{w} 北{n} 東{e}"
+            f"（約{(e - w) * M_PER_DEG_LON / 1000:.1f}×{(n - s) * M_PER_DEG_LAT / 1000:.1f}km）")
+
+
+def bbox_shrinks(old, new):
+    """新しい bbox が既存 bbox を含まない（どこかの辺が内側へ寄る）か。
+
+    SHUTOKO_AREA の付け忘れ（tokyo23 のつもりが既定 current）や、
+    狭い範囲の入力JSONを渡した場合に、線路だけ狭い範囲で上書きされて
+    地図の端から欠ける事故を止めるための判定。同じ範囲・広がる範囲は
+    縮小ではない。辺が少しでも内側へ寄れば縮小として扱う（浮動小数点の
+    誤差だけ許容する）。
+    """
+    eps = 1e-9
+    old_s, old_w, old_n, old_e = old
+    new_s, new_w, new_n, new_e = new
+    return (new_s > old_s + eps or new_w > old_w + eps
+            or new_n < old_n - eps or new_e < old_e - eps)
+
+
+def read_existing_bbox(dst):
+    """既存 rail.json の bbox を読む。無い・読めない・形が違う場合は None。
+
+    rail.json は数MBあるが、先頭の bbox だけ読めればよいので全体は
+    パースしない（"bbox":[...] が segments より前に書かれる形式に頼る。
+    見つからなければ全体をパースして探し、それでも無ければ None）。
+    """
+    import os
+    import re
+
+    if not os.path.exists(dst):
+        return None
+    try:
+        with open(dst, encoding="utf-8") as f:
+            head = f.read(4096)
+        match = re.search(r'"bbox"\s*:\s*\[([^\]]*)\]', head)
+        if match:
+            values = [float(v) for v in match.group(1).split(",")]
+        else:
+            with open(dst, encoding="utf-8") as f:
+                values = json.load(f).get("bbox")
+    except (OSError, ValueError):
+        return None
+    if (isinstance(values, (list, tuple)) and len(values) == 4
+            and all(isinstance(v, (int, float)) for v in values)):
+        return tuple(float(v) for v in values)
+    return None
+
+
+def ensure_not_shrinking(dst, new_bbox, allow_shrink=False):
+    """既存より bbox が縮む生成を、明示フラグなしでは上書きさせない。
+
+    取得（Overpass / PBF入力の読み込み）の前に呼んで早く止めること。
+    既存が無い・bbox が読めない場合は比較できないので、警告だけ出して
+    進める（初回生成や壊れたファイルの作り直しを止めないため）。
+    戻り値は既存 bbox（無ければ None）。
+    """
+    old_bbox = read_existing_bbox(dst)
+    if old_bbox is None:
+        log(f"鉄道: 既存ファイルの bbox が読めないため縮小チェックはしません: {dst}")
+        return None
+    log(f"鉄道: 既存 bbox {bbox_text(old_bbox)} → 新規 bbox {bbox_text(new_bbox)}")
+    if bbox_shrinks(old_bbox, new_bbox):
+        if not allow_shrink:
+            raise SystemExit(
+                "鉄道: 既存 rail.json より bbox が縮むため上書きしません"
+                f"（既存 {bbox_text(old_bbox)} / 新規 {bbox_text(new_bbox)}、"
+                f"範囲プロファイル {PROFILE_NAME}）。"
+                "SHUTOKO_AREA の付け忘れや狭い範囲の入力JSONでないか確認してください"
+                "（23区全域は SHUTOKO_AREA=tokyo23）。"
+                "意図して狭くする場合だけ --allow-shrink を付けて再実行してください"
+            )
+        log("鉄道: 注意: --allow-shrink が指定されたため、bbox が縮む生成で上書きします")
+    return old_bbox
 
 
 def fetch_overpass():
@@ -301,9 +386,16 @@ def main():
     ap.add_argument("dst", help="出力先（rail.json）")
     ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
     ap.add_argument("--terrain", help="標高グリッド（heightmap.json）。地形の標高を足す")
+    ap.add_argument("--allow-shrink", action="store_true",
+                    help="既存 rail.json より bbox が縮む生成でも上書きする"
+                         "（既定は、SHUTOKO_AREA の付け忘れ等で線路だけ狭い範囲に"
+                         "なる事故を防ぐため上書きしない）")
     args = ap.parse_args()
     t0 = time.time()
     log(f"鉄道データを作ります → {args.dst}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
+    log(f"鉄道: 範囲プロファイル {PROFILE_NAME}、bbox {bbox_text(BBOX)}")
+    # 取得に時間をかける前に、範囲が縮む生成でないか確かめる
+    ensure_not_shrinking(args.dst, BBOX, args.allow_shrink)
 
     if args.input:
         with open(args.input, encoding="utf-8") as f:
@@ -339,6 +431,8 @@ def main():
             for seg in segs
         ],
     }
+    # 取得中に別の生成が広い範囲で上書きしていた場合に備え、書く直前にも確かめる
+    ensure_not_shrinking(args.dst, BBOX, args.allow_shrink)
     with open(args.dst, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
 
