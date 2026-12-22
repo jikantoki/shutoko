@@ -9,7 +9,10 @@
  */
 import {
   bloomParams,
+  FOG_BEAM,
   headlightBoost,
+  HIGH_BEAM,
+  LOW_BEAM,
   HEADLIGHT_FILL_RATIO,
   SHOP_SIGN_EMISSIVE,
   shopGlassEmissive,
@@ -77,5 +80,12 @@ assert(wetReflectionStrength(0, 1) === 0, '乾いていれば映り込みなし'
 assert(headlightBoost(1, 0) <= 1.2, `雨のヘッドライト増しは+20%以下（${headlightBoost(1, 0)}）`)
 assert(headlightBoost(0, 0) === 1, '通常時は増しなし')
 assert(HEADLIGHT_FILL_RATIO <= 0.3, `補助灯は主灯の30%以下（${HEADLIGHT_FILL_RATIO}）`)
+
+// ライトカット: ロービームとフォグ補助灯は円錐の上端が水平以下
+// （aimDown >= angle）でライト位置より上を照らさず、
+// パッシング（ハイビーム）だけはカットなしで上も照らす
+assert(LOW_BEAM.aimDown >= LOW_BEAM.angle, `ロービームはライトカットあり（aimDown ${LOW_BEAM.aimDown} >= angle ${LOW_BEAM.angle}）`)
+assert(FOG_BEAM.aimDown >= FOG_BEAM.angle, `フォグ補助灯は常時ライトカット（aimDown ${FOG_BEAM.aimDown} >= angle ${FOG_BEAM.angle}）`)
+assert(HIGH_BEAM.aimDown < HIGH_BEAM.angle, `パッシングはライトカットなし（aimDown ${HIGH_BEAM.aimDown} < angle ${HIGH_BEAM.angle}）`)
 
 console.log('全て合格')

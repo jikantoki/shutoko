@@ -37,6 +37,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import { HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
 
 export interface Obstacle {
@@ -190,10 +191,10 @@ export class PlayerCar {
     this.object.add(this.bodyGroup, ...this.wheels)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 横に広く、手前を強く照らす配光（日本のロービームらしく）
-    const head = new THREE.SpotLight(0xfff2dd, 75, 85, 0.58, 0.85, 1.55)
+    const head = new THREE.SpotLight(0xfff2dd, 75, 85, LOW_BEAM.angle, LOW_BEAM.penumbra, 1.55)
     // 光の出どころは車体の前の面より少し前（車体の中に置くと、グリルの隙間などの部品をすぐ近くから照らして白く光ってしまう）
     head.position.set(this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14), this.geo.leans ? 1.0 : 0.8, 0)
-    head.target.position.set(24, -1.1, 0)
+    head.target.position.set(head.position.x + 24, head.position.y - Math.tan(LOW_BEAM.aimDown) * 24, 0)
     this.bodyGroup.add(head, head.target)
     this.headlight = head
     this.setPlate(plate)
@@ -282,6 +283,16 @@ export class PlayerCar {
       : on
         ? 75 * Math.max(this.night, 0.25)
         : 0
+    // ライトカット: パッシング中だけハイビーム配光（上も照らす）、
+    // それ以外はロービーム配光でライト位置より上を照らさない
+    const beam = this.flashing ? HIGH_BEAM : LOW_BEAM
+    this.headlight.angle = beam.angle
+    this.headlight.penumbra = beam.penumbra
+    this.headlight.target.position.set(
+      this.headlight.position.x + 24,
+      this.headlight.position.y - Math.tan(beam.aimDown) * 24,
+      0,
+    )
     this.updateLampColors()
   }
 

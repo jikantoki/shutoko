@@ -93,3 +93,28 @@ export function headlightBoost(rain: number, tunnel: number): number {
 }
 
 export const HEADLIGHT_FILL_RATIO = 0.3
+
+/**
+ * 自車スポットライトの配光（ライトカット）。
+ * 実車のロービームとフォグランプはカットラインより上を照らさない。
+ * three.js の SpotLight.map（クッキー）は castShadow 必須で影パスが増え
+ * 低画質方針に反するため使わず、円錐の上端がほぼ水平になるよう
+ * 「下向きの照射角 aimDown >= 円錐の半角 angle」にしてカットする。
+ * このとき光はライト位置より高い場所には当たらない。
+ * パッシング（ハイビーム）だけはカットなしで上も照らす。
+ * フォグ相当の補助灯はパッシング中もカットしたままにする。
+ */
+export interface BeamParams {
+  /** 円錐の半角（rad） */
+  angle: number
+  penumbra: number
+  /** 中心軸の下向き角（rad）。angle 以上なら上端が水平以下＝ライトカット */
+  aimDown: number
+}
+
+/** ロービーム: 上端を水平にそろえ、カットライン際まで明るく（penumbra小さめ） */
+export const LOW_BEAM: BeamParams = { angle: 0.4, penumbra: 0.45, aimDown: 0.42 }
+/** パッシング（ハイビーム）: 従来どおり広く上まで照らす */
+export const HIGH_BEAM: BeamParams = { angle: 0.62, penumbra: 0.9, aimDown: 0.08 }
+/** フォグランプ相当の補助灯: 手前を横に広く、常時カット */
+export const FOG_BEAM: BeamParams = { angle: 0.6, penumbra: 0.6, aimDown: 0.62 }
