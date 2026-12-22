@@ -134,5 +134,87 @@ const yAt = (e: EdgeData, x: number, z: number): number => {
   check('路面判定: 並走一般道でなく本線を拾う', hit?.edge.kind === 'motorway', `hit=${hit?.edge.name ?? 'なし'}`)
 }
 
+// ---- 5. 本線の勾配上限: 本線どうしの立体交差で持ち上げても急勾配にしない ----
+// 上の本線 layer3・下の本線 layer2 が交差し、目安の差（13.7-9.3=4.4m）では間隔6.5mに足りない。
+// 従来は持ち上げが狭い範囲に集中して本線に急勾配ができたが、上限6%で前後へ広がるはず
+{
+  const upper = edge(0, 1, 2, line(OX, OZ, OX + 800, OZ), 'motorway', { name: '上の本線' })
+  const lower = edge(1, 3, 4, line(OX + 400, OZ - 300, OX + 400, OZ + 300), 'motorway', { name: '下の本線' })
+  const edges = [upper, lower]
+  const r = solveHeights(edges, [info(upper, 3, 13.7), info(lower, 2, 9.3)], ground, null)
+  check('勾配上限: 上の本線が6%程度を超えない', maxGrade(upper) < 6.6, `最大 ${maxGrade(upper).toFixed(1)}%`)
+  check('勾配上限: 下の本線が6%程度を超えない', maxGrade(lower) < 6.6, `最大 ${maxGrade(lower).toFixed(1)}%`)
+  check('勾配上限: 統計の上限超えが0', r.gradeOver === 0, `gradeMax ${(r.gradeMax * 100).toFixed(1)}%`)
+  const gap = yAt(upper, OX + 400, OZ) - yAt(lower, OX + 400, OZ)
+  check('勾配上限: 上下の間隔はおおむね確保される', gap > 5, `間隔 ${gap.toFixed(1)}m`)
+}
+
+// ---- 6. 本線の勾配上限: 床版の孤立した高い面（建物1個）に本線が乗り上げない ----
+// 床版は一面 48m だが、中央の2点だけ 56m の面（建物の屋根など）がある。
+// 孤立スパイク除去と勾配上限で、本線は 48m 付近を平らに通るはず
+{
+  const main = edge(0, 1, 2, line(OX, OZ, OX + 600, OZ), 'motorway', { name: '本線' })
+  const levels = new Map<number, Float32Array>()
+  const n = main.pts.length / 3
+  for (let i = 0; i < n; i++) {
+    const x = main.pts[i * 3], z = main.pts[i * 3 + 2]
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2)
+    const spike = i === Math.floor(n / 2) || i === Math.floor(n / 2) + 1
+    levels.set((ix + 32768) * 65536 + (iz + 32768), Float32Array.from(spike ? [48, 56] : [48]))
+  }
+  const decks: Decks = { cell: 2, levels }
+  const edges = [main]
+  solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  const [, hi] = yRange(main)
+  check('床版スパイク: 本線が孤立した高い面に乗り上げない', hi < 51, `本線の最高 ${hi.toFixed(1)}m（周りの床版は48m）`)
+  check('床版スパイク: 本線の勾配が緩い', maxGrade(main) < 6.6, `最大 ${maxGrade(main).toFixed(1)}%`)
+}
+
+// ---- 7. 本線の勾配上限: 床版の段の段差・layer の切り替わりを急勾配にしない ----
+// 床版が途中で 48m → 56m に段差になっている本線（段の拾い違い等）。従来は最大12%級の坂になった
+{
+  const main = edge(0, 1, 2, line(OX, OZ, OX + 600, OZ), 'motorway', { name: '本線' })
+  const levels = new Map<number, Float32Array>()
+  const n = main.pts.length / 3
+  for (let i = 0; i < n; i++) {
+    const x = main.pts[i * 3], z = main.pts[i * 3 + 2]
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2)
+    levels.set((ix + 32768) * 65536 + (iz + 32768), Float32Array.from([i < n / 2 ? 48 : 56]))
+  }
+  const decks: Decks = { cell: 2, levels }
+  const edges = [main]
+  const r = solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  check('床版の段差: 本線が6%程度を超えない', maxGrade(main) < 6.6, `最大 ${maxGrade(main).toFixed(1)}%`)
+  check('床版の段差: 統計の上限超えが0', r.gradeOver === 0, `gradeMax ${(r.gradeMax * 100).toFixed(1)}%`)
+}
+// layer が切り替わる本線（目安が地面+6.5m → +22.5m）。従来は最大7%級になった
+{
+  const a = edge(0, 1, 2, line(OX, OZ, OX + 400, OZ), 'motorway', { name: '本線A' })
+  const b = edge(1, 2, 3, line(OX + 400, OZ, OX + 800, OZ), 'motorway', { name: '本線B' })
+  const edges = [a, b]
+  solveHeights(edges, [info(a, 1, 6.5), info(b, 5, 22.5)], ground, null)
+  check('layer切り替わり: 本線が6%程度を超えない', maxGrade(a) < 6.6 && maxGrade(b) < 6.6,
+    `最大 ${Math.max(maxGrade(a), maxGrade(b)).toFixed(1)}%`)
+}
+
+// ---- 8. 本線の勾配上限: 持続する実在の坂（5%）は平らにしない ----
+// 床版が 5% で上り続ける本線は、上限6%の内側なのでそのまま残るはず
+{
+  const main = edge(0, 1, 2, line(OX, OZ, OX + 600, OZ), 'motorway', { name: '本線' })
+  const levels = new Map<number, Float32Array>()
+  const n = main.pts.length / 3
+  for (let i = 0; i < n; i++) {
+    const x = main.pts[i * 3], z = main.pts[i * 3 + 2]
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2)
+    levels.set((ix + 32768) * 65536 + (iz + 32768), Float32Array.from([40 + (x - OX) * 0.05]))
+  }
+  const decks: Decks = { cell: 2, levels }
+  const edges = [main]
+  solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  const rise = main.pts[(n - 1) * 3 + 1] - main.pts[1]
+  check('持続する坂: 5%の上りが残る', rise > 24, `600mで ${rise.toFixed(1)}m 上昇（床版は30m）`)
+  check('持続する坂: 勾配が上限内', maxGrade(main) < 6.6, `最大 ${maxGrade(main).toFixed(1)}%`)
+}
+
 console.log(failures ? `\n${failures} 件 NG` : '\n全て OK')
 process.exit(failures ? 1 : 0)

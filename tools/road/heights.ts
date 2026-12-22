@@ -14,6 +14,9 @@
  *   上を通る道路が下の道路より 6m（首都高どうしは 6.5m）以上高くなるように持ち上げる
  *   （下がトンネルなら、トンネルの方を下げる）。並んで走る首都高の高架が横に重なっている所も同じように離す。
  *   最後に、それでも足りない所をなめらかなこぶで直接直す（足りない所を残さない）。
+ *   ただし首都高本線（ランプでない motorway）は、どの経路で決まった高さでも勾配 6% を上限にする
+ *   （床版の孤立した面・立体交差の持ち上げ・layer の切り替わりなどで、建物1個を避けるような
+ *   謎の急勾配が本線に残らないように。足りない上下間隔は急勾配を作らず未解決として残す）。
  *
  * 結果は標高そのもの（地形を足した後の高さ）なので、ゲームは読み込み時に地形を足さない
  * （network.json の terrain に、使った標高データの名前とハッシュを書いておく）。
@@ -272,7 +275,11 @@ export function solveHeights(
   infos: HeightInfo[],
   ground: Ground,
   decks: Decks | null,
-): { points: number; deckPoints: number; crossings: number; overlaps: number; unresolved: number; worst: number } {
+): {
+  points: number; deckPoints: number; crossings: number; overlaps: number; unresolved: number; worst: number
+  /** 首都高本線の勾配上限（6%）と、仕上げ後の最大勾配・上限超え区間数・上限適用で動かした最大量 */
+  gradeCap: number; gradeMax: number; gradeOver: number; gradeMovedMax: number
+} {
   // ---- 点に番号を付ける（道路の端はノードで共有） ----
   const nodeVid = new Map<number, number>()
   const vids: Int32Array[] = []
@@ -508,7 +515,10 @@ export function solveHeights(
       } else {
         let near = NaN
         for (const h of lv) if (Number.isNaN(near) || Math.abs(h - prev) < Math.abs(near - prev)) near = h
-        if (Math.abs(near - prev) <= 1.5 + 0.12 * (s - lastS)) pick = near
+        // 首都高本線は勾配上限 6% に合わせて面の乗り移りを絞る（従来の 12% 許容だと、
+        // 床版の段や建物の屋根の面をたどって本線に急勾配がそのまま残る）
+        const follow = e.kind === 'motorway' && !e.link ? 0.3 + 0.06 * (s - lastS) : 1.5 + 0.12 * (s - lastS)
+        if (Math.abs(near - prev) <= follow) pick = near
       }
       if (Number.isNaN(pick)) continue
       estT[ei][i] = pick
@@ -518,6 +528,34 @@ export function solveHeights(
       deckPoints++
     }
   })
+  // ---- 首都高本線の床版の孤立スパイクを除く ----
+  // 建物1個の屋根や横切る構造物の面など、数点だけ周りから 2m 以上外れた床版の面を拾うと、
+  // 本線がその1個を避けるような急勾配のこぶになる。前後 ±4 点の床版の高さがほぼそろっていて
+  // 自分だけ外れている点は、周りの中央値に置き換える（持続する坂は周りも一緒に動くので残る）
+  {
+    let despiked = 0
+    edges.forEach((e, ei) => {
+      if (e.kind !== 'motorway' || e.link || !onDeck[ei]) return
+      const n = e.pts.length / 3
+      const orig = estT[ei].slice()
+      for (let i = 0; i < n; i++) {
+        if (estW[ei][i] !== 3) continue
+        const around: number[] = []
+        for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) {
+          if (j !== i && estW[ei][j] === 3) around.push(orig[j])
+        }
+        if (around.length < 3) continue
+        const sorted = [...around].sort((a, b) => a - b)
+        const med = sorted[sorted.length >> 1]
+        const agree = around.filter((v) => Math.abs(v - med) <= 1).length
+        if (Math.abs(orig[i] - med) > 2 && agree >= Math.ceil(around.length * 0.75)) {
+          estT[ei][i] = med
+          despiked++
+        }
+      }
+    })
+    if (process.env.DEBUG_HEIGHTS) console.log(`  本線の床版の孤立スパイクを除いた点: ${despiked}`)
+  }
   // ---- 上下に重なっている首都高が、同じ床版の面を選んでしまった所 ----
   // 江戸橋JCT の都心環状線（外回りが内回りの真上を走る）のように、2本の線がほぼ重なっていて、
   // OSM の layer では上下が分かれているのに、たどった面が同じになった所。layer の小さい（下の）道路を、
@@ -582,6 +620,56 @@ export function solveHeights(
 
   const h = new Float64Array(V)
   for (let v = 0; v < V; v++) h[v] = w[v] > 0 ? tw[v] / w[v] : 0
+
+  // ---- 首都高本線の勾配上限 ----
+  // 本線（ランプでない motorway。トンネル・橋・JCT の上下遷移も含む）は勾配 6% を上限にする。
+  // 実在の首都高本線の縦断勾配はおおむねこの範囲で、それを超える坂はほぼすべて推定の副作用
+  // （立体交差の持ち上げが約30mの範囲にしか広がらない、床版の段の乗り移り、layer の切り替わり等）。
+  // ランプは対象外（合流・分岐の上下遷移は急でよい。こぶの上限は従来どおり約10%）。
+  // 超えた分は両端の点を動かして前後へ広げる。床版に合わせた点・地面の一般道と共有する点は
+  // 動かしにくくし（重み w が大きいほど動かない）、弱い目安の本線側を多めに動かす。
+  // 上限のために上下間隔が足りなくなる所は、急勾配を作らず未解決として残す
+  const GRADE_CAP = 0.06
+  const gradeA: number[] = []
+  const gradeB: number[] = []
+  const gradeMaxDy: number[] = []
+  const gradeLen: number[] = []
+  edges.forEach((e, ei) => {
+    if (e.kind !== 'motorway' || e.link) return
+    const ids = vids[ei]
+    for (let i = 0; i + 1 < ids.length; i++) {
+      if (ids[i] === ids[i + 1]) continue
+      const len = Math.hypot(e.pts[(i + 1) * 3] - e.pts[i * 3], e.pts[(i + 1) * 3 + 2] - e.pts[i * 3 + 2])
+      if (len < 0.5) continue
+      gradeA.push(ids[i])
+      gradeB.push(ids[i + 1])
+      // 2cm は書き戻しの cm 丸めの許容
+      gradeMaxDy.push(GRADE_CAP * len + 0.01)
+      gradeLen.push(len)
+    }
+  })
+  const mobility = new Float64Array(V)
+  for (let v = 0; v < V; v++) mobility[v] = 1 / (0.2 + w[v])
+  /** 本線の勾配上限を超えた区間を、両端を動かして前後へ広げる。戻り値は残った最大の超過量（m） */
+  const relaxGrade = (passes: number, tol: number): number => {
+    let worstExcess = 0
+    for (let p = 0; p < passes; p++) {
+      worstExcess = 0
+      for (let s = 0; s < gradeA.length; s++) {
+        const a = gradeA[s], b = gradeB[s]
+        const d = h[b] - h[a]
+        const excess = Math.abs(d) - gradeMaxDy[s]
+        if (excess <= 0) continue
+        if (excess > worstExcess) worstExcess = excess
+        const shareA = mobility[a] / (mobility[a] + mobility[b])
+        const sign = Math.sign(d)
+        h[a] += sign * excess * shareA
+        h[b] -= sign * excess * (1 - shareA)
+      }
+      if (worstExcess <= tol) break
+    }
+    return worstExcess
+  }
 
   /** 点 va から道路網をたどって limit m 以内に点 vb があるか */
   const gdist = new Float64Array(V).fill(Infinity)
@@ -883,6 +971,9 @@ export function solveHeights(
           liftDown[v] = Math.max(w[v] >= 1 ? -CAP : -MAX_LIFT, Math.min(0, liftDown[v] - step * (1 - fu)))
         }
       }
+      // 本線の勾配上限も並行して効かせる（持ち上げが狭い範囲に集中して急勾配になる前に、
+      // 前後へ広げながら立体交差の条件と折り合いをつける）
+      relaxGrade(10, 0)
     }
   }
   // ---- 仕上げ: まだ高さが足りない所を、なめらかなこぶ（くぼみ）で直接直す ----
@@ -954,6 +1045,21 @@ export function solveHeights(
     }
   }
 
+  // ---- 本線の勾配上限を最終適用する ----
+  // こぶの仕上げで重なった分も含め、本線の全区間が上限以内になるまで前後へ広げる。
+  // これで上下間隔が足りなくなる所は下の unresolved に数え、急勾配では埋めない
+  const beforeGrade = h.slice()
+  relaxGrade(4000, 0.005)
+  let gradeMovedMax = 0
+  for (let v = 0; v < V; v++) gradeMovedMax = Math.max(gradeMovedMax, Math.abs(h[v] - beforeGrade[v]))
+  let gradeMax = 0
+  let gradeOver = 0
+  for (let s = 0; s < gradeA.length; s++) {
+    const g = Math.abs(h[gradeB[s]] - h[gradeA[s]]) / gradeLen[s]
+    if (g > gradeMax) gradeMax = g
+    if (g > GRADE_CAP + 0.005) gradeOver++
+  }
+
   let worst = 0
   for (const c of [...crosses, ...finalOverlaps]) {
     const hu = h[c.ua] * (1 - c.ut) + h[c.ub] * c.ut
@@ -976,5 +1082,8 @@ export function solveHeights(
     const ids = vids[ei]
     for (let i = 0; i < ids.length; i++) e.pts[i * 3 + 1] = Math.round(h[ids[i]] * 100) / 100
   })
-  return { points: V, deckPoints, crossings: crosses.length, overlaps, unresolved, worst }
+  return {
+    points: V, deckPoints, crossings: crosses.length, overlaps, unresolved, worst,
+    gradeCap: GRADE_CAP, gradeMax, gradeOver, gradeMovedMax,
+  }
 }
