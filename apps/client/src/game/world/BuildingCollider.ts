@@ -6,6 +6,7 @@
  * 道路の上は建物より優先する（データのずれで建物が道路にはみ出していても、道路は走れる）。
  */
 import type { TileInfo } from './Buildings.ts'
+import { isRoadStructureBuilding } from './roadStructuresData.ts'
 
 const CELL = 24
 const RADIUS = 300
@@ -170,6 +171,11 @@ function parse(buf: ArrayBuffer): Footprint[] {
       minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i])
       minZ = Math.min(minZ, zs[i]); maxZ = Math.max(maxZ, zs[i])
     }
+    // 高架・JCT の構造物を建物として拾った棟は当たり判定にも入れない
+    // （描画側 buildingGeometry と同じ表で除く。路面の上の箱に押し出されないため）
+    let cx = 0, cz = 0
+    for (let i = 0; i < n; i++) { cx += xs[i]; cz += zs[i] }
+    if (n > 0 && isRoadStructureBuilding(cx / n, cz / n, height)) continue
     out.push({ xs, zs, height, minX, maxX, minZ, maxZ })
   }
   return out

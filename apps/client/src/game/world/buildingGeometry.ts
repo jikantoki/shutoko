@@ -18,6 +18,7 @@
 import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
 import { insideTollBoothZone } from './tollBoothsData.ts'
+import { insideRoadStructure, isRoadStructureBuilding } from './roadStructuresData.ts'
 
 export interface BuildingRequest {
   key: string
@@ -171,21 +172,35 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   // ランドマーク登録簿の hide 楕円内にある三角形は描かない
   // （東京タワー・都庁など、型別生成器で作り直す建物と二重にしないため）。
   // 料金所ゾーン内の三角形も描かない（PLATEAU が料金所キャノピーを建物として
-  // 拾って車線に被る分。料金所の見た目は TollBooths.ts が専用に作る）
+  // 拾って車線に被る分。料金所の見た目は TollBooths.ts が専用に作る）。
+  // 高架・JCT の構造物そのものを建物として拾った棟（roadStructuresData.ts。
+  // 京橋JCT付近・銀座南・八重洲など）の三角形も描かない
   {
     const kept: number[] = []
     for (let t = 0; t + 2 < index.length; t += 3) {
       let cx = 0
       let cz = 0
+      let maxY = 0
       for (let k = 0; k < 3; k++) {
         const vi = index[t + k] * 3
         cx += position[vi] * 0.02 + originX
         cz += position[vi + 2] * 0.02 + originZ
+        const y = position[vi + 1] * 0.02
+        if (y > maxY) maxY = y
       }
-      // 料金所ゾーンでも高さ22m超の三角形は残す（隣の高いビルの壁に穴を開けないため。
-      // キャノピー由来の建物は実測で高さ18.6m以下）
-      const cy = (position[index[t] * 3 + 1] + position[index[t + 1] * 3 + 1] + position[index[t + 2] * 3 + 1]) * 0.02 / 3
-      if (!insideLandmarkHide(cx / 3, cz / 3) && !(cy <= 22 && insideTollBoothZone(cx / 3, cz / 3))) {
+      cx /= 3
+      cz /= 3
+      // 料金所ゾーンでも天端が22m超の三角形は残す（隣の高いビルの壁に穴を
+      // 開けないため。キャノピー由来の建物は実測で高さ18.6m以下）。
+      // 以前は重心の高さで判定していたため、高いビルの壁の三角形
+      // （重心だけ22m以下）まで切れて穴が開く恐れがあった。天端で見る。
+      // ゾーンは三角形単位用に広げたものを使う（tollBoothsData.ts の wide。
+      // 狭いゾーンではキャノピーの側壁・屋根が外に残っていた）
+      const toll = maxY <= 22 && insideTollBoothZone(cx, cz, true)
+      // 道路構造物は足元ポリゴンの中の、天端が構造物の高さ＋2m 以下の三角形だけ消す
+      // （重なった隣の高いビルの壁は残す）
+      const structure = !toll && maxY <= 26 ? insideRoadStructure(cx, cz) : null
+      if (!insideLandmarkHide(cx, cz) && !toll && !(structure && maxY <= structure.h + 2)) {
         kept.push(index[t], index[t + 1], index[t + 2])
       }
     }
@@ -268,6 +283,9 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // 建物と、推定配置がずれて隣にかかった高いビルを消さないよう、
     // 高さ4m超22m以下のものだけを対象にする）
     if (baseH > 4 && baseH <= 22 && (insideTollBoothZone(cx / n, cz / n) || xs.some((x, i) => insideTollBoothZone(x, zs[i])))) continue
+    // 高架・JCT の構造物そのものを建物として拾った棟は描かない
+    // （roadStructuresData.ts。中心と高さの一致で見分けるので隣の棟は消えない）
+    if (isRoadStructureBuilding(cx / n, cz / n, baseH)) continue
     const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
     // seed2 は足元の外接矩形の中心から（LOD2 の塊の外接矩形とそろえるため、縮める前に取る）
     const sd2 = buildingSeed2((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2)

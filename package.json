@@ -55,6 +55,7 @@
     "data:exits": "node tools/run-data.mjs --label data:exits --out apps/client/public/data/extras/exits.json -- python3 tools/osm/extract_exits.py apps/client/public/data/extras/exits.json",
     "data:boundaries": "node tools/run-data.mjs --label data:boundaries --out apps/client/public/data/extras/boundaries.json -- python3 tools/osm/extract_boundaries.py apps/client/public/data/extras/boundaries.json",
     "data:toll": "node tools/run-data.mjs --label data:toll --out apps/client/src/game/world/tollBoothsData.ts --out apps/client/public/data/extras/toll.json -- python3 tools/osm/extract_toll.py",
+    "data:road-structures": "node tools/run-data.mjs --label data:road-structures --out apps/client/src/game/world/roadStructuresData.ts -- node tools/plateau/road-structures.ts apps/client/public/data/road/network.bin apps/client/public/data/bldg apps/client/src/game/world/roadStructuresData.ts",
     "assets:trees": "npm --prefix tools/assets install --no-audit --no-fund && npx -y freegame3d@1 download model/town-street-tree-kit model/nature-tree-seasonal-kit model/nature-tree-cherry-kit model/nature-tree-broadleaf-kit model/nature-tree-japan-conifer-kit model/nature-tree-mediterranean-broadleaf-kit --out work/assets/freegame3d && node tools/assets/build-tree-glb.mjs work/assets/freegame3d apps/client/public/assets/models/tree/street-trees.glb"
   },
   "engines": {

@@ -211,16 +211,29 @@ export const TOLL_BOOTHS: TollBoothSpot[] = [
  * 拾って車線に被る分を、buildingGeometry がこの判定で描かないようにする。
  * 半幅は道路幅の半分＋2.5m、半奥行きは10m（キャノピーの奥行き15mより狭く、
  * 周辺の正当な建物を消しすぎない範囲）。
+ *
+ * wide=true は LOD2 の三角形単位の除外用（2026-12-23）。PLATEAU のキャノピー
+ * 建物の足元は車線より広く（実測: 宝町 18.4×22.1m・汐留 17.8×16.4m・
+ * 京橋 12.7×15.3m。1車線のゾーンは半幅5mしかない）、狭いゾーンでは
+ * 側壁・屋根の三角形がゾーンの外に残って「料金所が建物扱い」に見えた
+ * （銀座・京橋・宝町・汐留の4箇所で残存72三角形・約739m²）。
+ * 三角形単位なら広げても隣の建物は部分的にしか切れないため、
+ * 半幅＋6m・半奥行き12mまで広げる（残存は8三角形・約29m²まで減る実測）。
+ * LOD1 の建物ごとの除外は、広げると隣の実在の棟（宝町脇の高さ20mの棟など）
+ * まで丸ごと消えるため、従来の狭いゾーンのままにする。
  */
-export function insideTollBoothZone(x: number, z: number): boolean {
+export function insideTollBoothZone(x: number, z: number, wide = false): boolean {
+  const halfDepth = wide ? 12 : 10
+  const sidePad = wide ? 6 : 2.5
+  const r2 = wide ? 1600 : 900
   for (const b of TOLL_BOOTHS) {
     const rx = x - b.x
     const rz = z - b.z
-    if (rx * rx + rz * rz > 900) continue // 30m より遠ければ対象外
+    if (rx * rx + rz * rz > r2) continue // 遠ければ対象外
     const along = rx * b.dx + rz * b.dz
-    if (along < -10 || along > 10) continue
+    if (along < -halfDepth || along > halfDepth) continue
     const side = -rx * b.dz + rz * b.dx
-    if (Math.abs(side) < b.width / 2 + 2.5) return true
+    if (Math.abs(side) < b.width / 2 + sidePad) return true
   }
   return false
 }
