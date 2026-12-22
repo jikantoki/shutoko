@@ -137,7 +137,7 @@ def main():
     ap.add_argument("--input")
     args = ap.parse_args()
     log(f"店データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
-    data = json.load(open(args.input)) if args.input else fetch_overpass()
+    data = json.load(open(args.input, encoding="utf-8")) if args.input else fetch_overpass()
     shops = []
     seen = set()
     counts = {}

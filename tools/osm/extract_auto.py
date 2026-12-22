@@ -67,7 +67,7 @@ def main():
     if args.input:
         elements = []
         for path in args.input:
-            d = json.load(open(path))
+            d = json.load(open(path, encoding="utf-8"))
             if isinstance(d, dict) and "elements" in d:
                 elements += d["elements"]
             elif isinstance(d, dict):

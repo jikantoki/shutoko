@@ -5,6 +5,9 @@ building-names.json を作るスクリプト（標準ライブラリのみ、Ove
 
 使い方:
   python3 tools/osm/extract_building_names.py apps/client/public/data/buildings/building-names.json
+  python3 tools/osm/extract_building_names.py <出力> --input overpass.json
+    （関東PBFから作った入力JSONでもよい。範囲拡大時はOverpass取得の代わりに使う。
+      入力JSONの作り方は tools/osm/pbf_inputs.py）
 
 建物の壁に建物名の看板を付けるためのデータ。看板の置き場所（どの壁の
 どの高さか）は tools/plateau/building-signs.ts が PLATEAU の建物と
@@ -85,32 +88,39 @@ def fetch_area(s, w, n, e, depth=0, what=""):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output")
+    ap.add_argument("--input", help="Overpass JSON（取得の代わり。関東PBFから作った入力JSONでもよい）")
     args = ap.parse_args()
-    rows, cols = divisions_for(BBOX)
-    rows, cols = max(8, rows), max(8, cols)
-    workers = max(1, int(__import__("os").environ.get("SHUTOKO_OVERPASS_WORKERS", "2")))
-    log(f"建物名データを作ります → {args.output}（Overpass から取得、{rows}×{cols}={rows * cols}区画、並行{workers}）")
-    lat0, lon0, lat1, lon1 = BBOX
-    elements = []
-    # 区画は細かく分ける（大きい区画は Overpass がタイムアウトしやすい）。
-    # 1区画ずつだと時間がかかるので、少しだけ並行に取る
-    cells = [
-        (lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
-         lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols)
-        for i in range(rows) for j in range(cols)
-    ]
-    results = [None] * len(cells)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(fetch_area, *cell, what=f" {index + 1}/{len(cells)}区画"): index
-            for index, cell in enumerate(cells)
-        }
-        done = 0
-        for future in as_completed(futures):
-            results[futures[future]] = future.result()
-            done += 1
-            log(f"建物名: {done}/{len(cells)}区画完了（累計 {sum(len(r) for r in results if r)} 件）")
-    elements = [el for els in results for el in els]
+    if args.input:
+        # --input では Overpass へ一切アクセスしない（範囲拡大時のPBF入力経路）
+        log(f"建物名データを作ります → {args.output}（入力 {args.input}）")
+        with open(args.input, encoding="utf-8") as f:
+            elements = json.load(f).get("elements", [])
+        log(f"建物名: 入力 {len(elements)} 件を変換します")
+    else:
+        rows, cols = divisions_for(BBOX)
+        rows, cols = max(8, rows), max(8, cols)
+        workers = max(1, int(__import__("os").environ.get("SHUTOKO_OVERPASS_WORKERS", "2")))
+        log(f"建物名データを作ります → {args.output}（Overpass から取得、{rows}×{cols}={rows * cols}区画、並行{workers}）")
+        lat0, lon0, lat1, lon1 = BBOX
+        # 区画は細かく分ける（大きい区画は Overpass がタイムアウトしやすい）。
+        # 1区画ずつだと時間がかかるので、少しだけ並行に取る
+        cells = [
+            (lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
+             lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols)
+            for i in range(rows) for j in range(cols)
+        ]
+        results = [None] * len(cells)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(fetch_area, *cell, what=f" {index + 1}/{len(cells)}区画"): index
+                for index, cell in enumerate(cells)
+            }
+            done = 0
+            for future in as_completed(futures):
+                results[futures[future]] = future.result()
+                done += 1
+                log(f"建物名: {done}/{len(cells)}区画完了（累計 {sum(len(r) for r in results if r)} 件）")
+        elements = [el for els in results for el in els]
     buildings = []
     seen = set()
     counts = {}

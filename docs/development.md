@@ -60,6 +60,7 @@ tools/
   osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る
   osm/extract_building_types.py OSM の building タグから建物の種類（osm-buildings.json）を作る
   osm/extract_building_names.py OSM の building＋name タグから建物名（buildings/building-names.json）を作る
+  osm/pbf_inputs.py     関東PBFから、各抽出スクリプトの --input 用JSON（Overpass応答形式）をステップ別に作る（範囲拡大時のOverpass代替。店・施設・駐車場・建物種類/名・extras・出口・鉄道・水面・土地利用・駅・行政界等）
   osm/tile_points.py    点データ（店・施設・看板・建物名）を1kmタイル＋manifestに分割する（全域化の遅延読み込み用）
   jartic/extract_jartic.py JARTIC の交通規制情報から範囲内の分を取り出す
   terrain/extract_terrain.py 国土地理院DEMから標高グリッド（heightmap）を作る
@@ -237,6 +238,27 @@ npm run data:exits
 #   道路データと同じ範囲で生成する。Overpass API から取得、約1分）
 SHUTOKO_AREA=tokyo23 npm run data:boundaries
 
+# 範囲拡大時（metro-expanded 等）は、Overpass取得の代わりに関東PBFから
+# 各抽出スクリプトの --input 用JSONをまとめて作る（2026-12-23追加。
+# Overpassは区画数に比例して重く、ミラー混雑で詰まるため。pip install osmium が必要。
+# 範囲は SHUTOKO_AREA の context。--only shops,extras,exits 等でステップを絞れる）
+SHUTOKO_AREA=metro-expanded python3 tools/osm/pbf_inputs.py work/kanto-261207.osm.pbf work/metro-expanded/pbf-inputs
+# → work/metro-expanded/pbf-inputs/ に shops.json / facilities.json / auto.json / poi.json /
+#   parking.json / building-types.json / building-names.json / extras-geom.json /
+#   extras-center.json / exits.json / rail.json / water.json / landuse.json /
+#   stations.json / boundaries.json ができる。各抽出スクリプトへ --input で渡す
+#   （extras だけ --input-geom と --input-center の2つ。opening-hours は extras の
+#   attributes から切り出すだけなので入力は要らない）。例:
+SHUTOKO_AREA=metro-expanded python3 tools/osm/extract_shops.py work/metro-expanded/shops.json --input work/metro-expanded/pbf-inputs/shops.json
+SHUTOKO_AREA=metro-expanded python3 tools/osm/extract_building_types.py work/metro-expanded/osm-buildings.json --input work/metro-expanded/pbf-inputs/building-types.json
+SHUTOKO_AREA=metro-expanded python3 tools/osm/extract_building_names.py work/metro-expanded/building-names.json --input work/metro-expanded/pbf-inputs/building-names.json
+SHUTOKO_AREA=metro-expanded python3 tools/osm/extract_exits.py work/metro-expanded/exits.json --input work/metro-expanded/pbf-inputs/exits.json
+SHUTOKO_AREA=metro-expanded python3 tools/osm/extract_extras.py work/metro-expanded/extras --input-geom work/metro-expanded/pbf-inputs/extras-geom.json --input-center work/metro-expanded/pbf-inputs/extras-center.json
+# タグ条件・要素の形（center/geometry/members）・範囲判定は各スクリプトの
+# Overpassクエリに合わせ、タグだけ受け取る側が読むキーに絞る（建物way等の
+# 件数が多いもので入力JSONとメモリを膨らませないため。出力は変わらない）。
+# PBFに無い構成点・メンバーは欠けた形で出し、件数を最後に警告表示する
+
 # 街路樹の GLB を作る → apps/client/public/assets/models/tree/street-trees.glb
 # （Free Game 3D Assets から樹木キット6つを work/assets/freegame3d/ に取得し、
 #   7樹種を抜き出して LOD0〜2・葉アトラスつきの1ファイルにする。加工用の依存は
@@ -267,8 +289,8 @@ npm run data:toll
 | `kanto1to3`（一都三県・準備用） | 北緯34.60〜36.32・東経138.68〜140.90（東京都・神奈川県・千葉県・埼玉県の本土。伊豆・小笠原諸島は除く） | 北緯34.55〜36.37・東経138.63〜140.95（道路範囲へ0.05度の余白） |
 
 - 以前は `extract_osm.py` の範囲だけがC1周辺（北緯35.625〜35.715・東経139.715〜139.805）のままで、実データより狭く、再実行すると道路範囲が縮んでしまう不一致がありました。共通化で解消済みです（現在の範囲で再生成すれば従来データと同等になります）
-- 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`tokyo-all` / `metro-expanded` / `metro12` / `kanto1to3` は `status: "preparation"` で、都市・都県一覧（`cities` / `prefectures`）も持ちます。`metro-expanded` は2026-12-22に追加した範囲定義と PLATEAU 登録簿（多摩30市町村・埼玉11市・千葉9市・神奈川4市を未入手で登録。PLATEAUデータは後日用意する前提で、無い自治体は建物なしでも変換が壊れない）までで、全データ取得・生成は Windows 側（D:\Shutoko、関東PBFと PLATEAU 元データがある場所）で `SHUTOKO_AREA=metro-expanded` を付けて上のコマンド一式を回して行います。道路は関東PBFからのローカル抽出（extract_osm.py）を正とし、Overpass 取得のもの（水面・鉄道・駅・土地利用・店・extras・行政界等）は区画分割＋ミラー切替で取得し、進捗・件数・失敗と生成ファイルの有無をコンソールで確認します。生成物（network.bin 等の巨大データ）は git へ直接入れるか zip で渡して Windows 側からコミットします。範囲が23区の数倍になるため、生成前に下記「範囲拡大を見越した軽量化と見積もり」の前提（タイル遅延読み込み等）も確認してください
-- 東京都内全域（`tokyo-all`）は2026-12-22に、埼玉・千葉・神奈川へ広げる前に東京都内だけを生成・計測するために追加しました。PLATEAU多摩分は未入手のため、建物は23区分だけが既存で、多摩は建物なしでも変換・生成が壊れない形です。生成物は本番へ入れず、まず `work/tokyo-all/` 等へ出して件数・サイズ・構築メモリを測ってから投入を判断します。地形の標高は heightmap の int16（cm単位）の上限に合わせて320mで頭打ちにします（従来80m。多摩の山地が平らになるため。320mを超える山地はなお頭打ちです）。2026-12-22に `work/tokyo-all/` へ試し生成済みです（本番データは未変更・未push）。context系（鉄道・水面・駅・土地利用・行政界）はOverpassだと230区画で鉄道だけでも約70分かかる見込みだったため、関東PBFから入力JSONを作って各スクリプトの `--input` へ渡しました（駅・行政界にも `--input` を追加）。結果は道路エッジ943,742本・点187,043個・network.bin 40,101,592バイト（版2、gzip 28,730,314バイト）、RoadNetwork構築5.9秒・ヒープ増分約1,666MB（復号済みデータ保持込み）でした。地形は4590×2109・heightmap.bin 38,721,430バイト、鉄道15,191区間、水面3,314面、駅712件、土地利用94,430面、行政界124件です。build-networkは既定ヒープで落ちるため `node --max-old-space-size=16384` が必要でした。現行の全件常駐方式ではメモリが重く、本番投入にはタイル／地域単位の遅延読み込みが前提になります
+- 23区全域で生成するときは、環境変数 `SHUTOKO_AREA=tokyo23` を付けます（PowerShell では `$env:SHUTOKO_AREA='tokyo23'`、戻すときは `Remove-Item Env:SHUTOKO_AREA`）。各スクリプトの引数は従来どおりです。`tokyo-all` / `metro-expanded` / `metro12` / `kanto1to3` は `status: "preparation"` で、都市・都県一覧（`cities` / `prefectures`）も持ちます。`metro-expanded` は2026-12-22に追加した範囲定義と PLATEAU 登録簿（多摩30市町村・埼玉11市・千葉9市・神奈川4市を未入手で登録。PLATEAUデータは後日用意する前提で、無い自治体は建物なしでも変換が壊れない）までで、全データ取得・生成は Windows 側（D:\Shutoko、関東PBFと PLATEAU 元データがある場所）で `SHUTOKO_AREA=metro-expanded` を付けて上のコマンド一式を回して行います。道路は関東PBFからのローカル抽出（extract_osm.py）を正とし、従来 Overpass 取得だったもの（店・施設・駐車場・建物種類/名・extras・出口・水面・鉄道・駅・土地利用・行政界等）は、2026-12-23から関東PBFから入力JSONを作って各スクリプトの `--input` へ渡す方式（`tools/osm/pbf_inputs.py`。建物種類・建物名・出口にも `--input` を追加）を正とします。Overpass 取得は差分確認程度にし、進捗・件数・失敗と生成ファイルの有無をコンソールで確認します。生成物（network.bin 等の巨大データ）は git へ直接入れるか zip で渡して Windows 側からコミットします。範囲が23区の数倍になるため、生成前に下記「範囲拡大を見越した軽量化と見積もり」の前提（タイル遅延読み込み等）も確認してください
+- 東京都内全域（`tokyo-all`）は2026-12-22に、埼玉・千葉・神奈川へ広げる前に東京都内だけを生成・計測するために追加しました。PLATEAU多摩分は未入手のため、建物は23区分だけが既存で、多摩は建物なしでも変換・生成が壊れない形です。生成物は本番へ入れず、まず `work/tokyo-all/` 等へ出して件数・サイズ・構築メモリを測ってから投入を判断します。地形の標高は heightmap の int16（cm単位）の上限に合わせて320mで頭打ちにします（従来80m。多摩の山地が平らになるため。320mを超える山地はなお頭打ちです）。2026-12-22に `work/tokyo-all/` へ試し生成済みです（本番データは未変更・未push）。context系（鉄道・水面・駅・土地利用・行政界）はOverpassだと230区画で鉄道だけでも約70分かかる見込みだったため、関東PBFから入力JSONを作って各スクリプトの `--input` へ渡しました（駅・行政界にも `--input` を追加）。この入力JSON作りは2026-12-23に `tools/osm/pbf_inputs.py` として全ステップ分（店・施設・駐車場・建物種類/名・extras・出口を含む）へ一般化し、建物種類・建物名・出口にも `--input` を追加しました。結果は道路エッジ943,742本・点187,043個・network.bin 40,101,592バイト（版2、gzip 28,730,314バイト）、RoadNetwork構築5.9秒・ヒープ増分約1,666MB（復号済みデータ保持込み）でした。地形は4590×2109・heightmap.bin 38,721,430バイト、鉄道15,191区間、水面3,314面、駅712件、土地利用94,430面、行政界124件です。build-networkは既定ヒープで落ちるため `node --max-old-space-size=16384` が必要でした。現行の全件常駐方式ではメモリが重く、本番投入にはタイル／地域単位の遅延読み込みが前提になります
 - 土地利用・鉄道・水面・駅の Overpass 取得は、店・建物種類・建物名と同じ区画分割方式です（`tools/overpass.py`。現在の範囲で4×4区画、23区で8×8程度に自動で増え、失敗した区画は4分割して再試行し、区画の境目をまたぐ要素はIDで重複を除きます）
 - 範囲を変えたら、上のコマンドをすべてやり直してください（道路の高さは地形を使うので、地形 → 道路の順）。一部だけ古い範囲のデータと混ぜると不整合になります
 - 建物は `work/plateau/bldg/` に置いた gml がすべて変換されます（今の範囲は 258 ファイル・約 74 万棟、うち LOD2 は約 3 万棟）。範囲にかかる 3次メッシュ（1km 四方）の番号を出して、23区の zip からその分だけ取り出してください（約 7GB）。拡大先自治体分は `work/plateau/sources/<id>/udx/bldg/` に自治体別に置き、入力を `work/plateau/sources` にすると配下の `udx/bldg` だけを再帰的に変換します（`udx/brid` 等は拾いません。同名メッシュファイルが複数自治体にあっても変換キャッシュは相対パスで分かれるため衝突しません）
@@ -350,11 +372,11 @@ npm run data:toll
 2. 道路ネットワークのタイル／地域単位の遅延構築（経路探索・自動運転・全体地図・MOB密度モデルとの整合を含めて設計する。遠方MOBは密度、近傍だけ実体という方式と合わせ、実体化する地域だけ有向エッジを持つ）
 3. 地形・建物・点データのタイルmanifest＋遅延読み込み・破棄への統一（建物と点データは分割形式の準備あり。地形は未対応で、metro12でもbin約51MBになる）
 4. 座標変換の歪み評価（原点からmetro12端で約40km、一都三県端で約110km。平面直角座標系への移行は全データ再生成とセット）
-5. 取得方式のPBFローカル抽出への移行と、配布方式（リポジトリ容量、GitHub Releases等）の確認
+5. 取得方式のPBFローカル抽出への移行（抽出器 `tools/osm/pbf_inputs.py` と全ステップの `--input` 対応は2026-12-23に用意済み。実生成での検証は範囲拡大時）と、配布方式（リポジトリ容量、GitHub Releases等）の確認
 
 #### 一都三県化の準備（将来対応）
 
-将来的に東京都・神奈川県・千葉県・埼玉県の本土（伊豆・小笠原諸島は除く）まで広げる予定のため、準備構造だけ先に用意しています。**まだ全データ取得・生成はしていません。** 先行対応済みなのは住所データだけです。
+将来的に東京都・神奈川県・千葉県・埼玉県の本土（伊豆・小笠原諸島は除く）まで広げる予定のため、準備構造だけ先に用意しています。**まだ全データ取得・生成はしていません。** 先行対応済みなのは住所データと、Overpass系ステップのPBF入力抽出器（`tools/osm/pbf_inputs.py`）です。
 
 用意済みのもの:
 
@@ -375,7 +397,7 @@ npm run data:toll
 
 将来やるときの段階手順（案）:
 
-1. 取得方式をOverpassから関東PBFのローカル抽出へ寄せる（住所データで実証済みの方式。店・施設・建物名・extras等をPBFから取り出す抽出器を用意し、Overpassは差分確認程度にする）
+1. 取得方式をOverpassから関東PBFのローカル抽出へ寄せる（住所データで実証済みの方式。店・施設・建物名・extras等をPBFから取り出す抽出器 `tools/osm/pbf_inputs.py` と全ステップの `--input` 対応は2026-12-23に用意済みで、Overpassは差分確認程度にする。残りは実生成での件数・メモリ検証）
 2. 道路ネットワークのタイル分割・地域単位の遅延読み込みを設計する（経路探索・自動運転・全体地図・MOBが全域を前提にしているため、地域をまたぐ経路の扱いを含めて一番大きい改修）。あわせて派生データの事前計算と型付き配列保持へ移し、全域分の有向エッジオブジェクトを作らない形にする（上記見積もり参照）
 3. 地形・建物・点データをタイル単位のmanifest＋遅延読み込みへ統一する（建物と点データは分割形式の準備あり。地形は未対応）
 4. 座標変換（正距円筒の簡易式）の歪みを実測し、平面直角座標系へ移すか判断する（移す場合は全データ再生成）

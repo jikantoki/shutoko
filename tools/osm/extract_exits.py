@@ -9,6 +9,9 @@ OpenStreetMap の高速道路の出入口・JCT（highway=motorway_junction）�
 
 使い方:
   python3 tools/osm/extract_exits.py apps/client/public/data/extras/exits.json
+  python3 tools/osm/extract_exits.py <出力> --input overpass.json
+    （関東PBFから作った入力JSONでもよい。範囲拡大時はOverpass取得の代わりに使う。
+      入力JSONの作り方は tools/osm/pbf_inputs.py）
 """
 import json
 import math
@@ -33,7 +36,8 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit("使い方: python3 tools/osm/extract_exits.py <出力 exits.json>")
     out = sys.argv[1]
-    log(f"出口番号データを作ります → {out}（Overpass から取得）")
+    input_path = sys.argv[sys.argv.index('--input') + 1] if '--input' in sys.argv else None
+    log(f"出口番号データを作ります → {out}" + (f"（入力 {input_path}）" if input_path else "（Overpass から取得）"))
 
     def query(bbox):
         return f"""
@@ -42,7 +46,9 @@ node["highway"="motorway_junction"]{bbox};
 out;
 """
     # 出入口・JCT の点は範囲全体でも数百件なので、区画に分けず1回で取る
-    elements = fetch_elements(query, BBOX, "shutoko-game/1.0", 1, 1, label="出入口・JCT")
+    # --input では Overpass へ一切アクセスしない（範囲拡大時のPBF入力経路）
+    elements = (json.load(open(input_path, encoding='utf-8')).get('elements', []) if input_path
+                else fetch_elements(query, BBOX, "shutoko-game/1.0", 1, 1, label="出入口・JCT"))
     exits = []
     seen = set()
     for el in elements:
@@ -54,7 +60,11 @@ out;
         ref = tags.get("ref")
         if not name and not ref:
             continue
-        x, z = proj(el["lon"], el["lat"])
+        # node は lat/lon そのもの（--input で center 付きでも読めるようにする）
+        center = el.get("center") or el
+        if "lat" not in center or "lon" not in center:
+            continue
+        x, z = proj(center["lon"], center["lat"])
         row = {"x": round(x, 1), "z": round(z, 1)}
         if name:
             row["name"] = name

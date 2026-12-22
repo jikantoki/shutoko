@@ -5,6 +5,9 @@ osm-buildings.json を作るスクリプト（標準ライブラリのみ、Over
 
 使い方:
   python3 tools/osm/extract_building_types.py apps/client/public/data/buildings/osm-buildings.json
+  python3 tools/osm/extract_building_types.py <出力> --input overpass.json
+    （関東PBFから作った入力JSONでもよい。範囲拡大時はOverpass取得の代わりに使う。
+      入力JSONの作り方は tools/osm/pbf_inputs.py）
 
 k は用途クラス（1 住宅 / 2 共同住宅 / 3 店舗 / 4 業務 / 5 宿泊 / 6 文化厚生 /
 7 教育 / 8 官公庁 / 9 運輸倉庫 / 10 工場）。convert-bldg.ts が位置で突き合わせる。
@@ -73,18 +76,26 @@ def fetch_area(s, w, n, e, depth=0, what=""):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("output")
+    ap.add_argument("--input", help="Overpass JSON（取得の代わり。関東PBFから作った入力JSONでもよい）")
     args = ap.parse_args()
-    rows, cols = divisions_for(BBOX)
-    rows, cols = max(4, rows), max(4, cols)
-    log(f"建物種類データを作ります → {args.output}（Overpass から取得、{rows}×{cols}={rows * cols}区画）")
-    lat0, lon0, lat1, lon1 = BBOX
-    elements = []
-    for i in range(rows):
-        for j in range(cols):
-            elements += fetch_area(lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
-                                   lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols,
-                                   what=f" {i * cols + j + 1}/{rows * cols}区画")
-            log(f"建物種類: {i * cols + j + 1}/{rows * cols}区画完了（累計 {len(elements)} 件）")
+    if args.input:
+        # --input では Overpass へ一切アクセスしない（範囲拡大時のPBF入力経路）
+        log(f"建物種類データを作ります → {args.output}（入力 {args.input}）")
+        with open(args.input, encoding="utf-8") as f:
+            elements = json.load(f).get("elements", [])
+        log(f"建物種類: 入力 {len(elements)} 件を変換します")
+    else:
+        rows, cols = divisions_for(BBOX)
+        rows, cols = max(4, rows), max(4, cols)
+        log(f"建物種類データを作ります → {args.output}（Overpass から取得、{rows}×{cols}={rows * cols}区画）")
+        lat0, lon0, lat1, lon1 = BBOX
+        elements = []
+        for i in range(rows):
+            for j in range(cols):
+                elements += fetch_area(lat0 + (lat1 - lat0) * i / rows, lon0 + (lon1 - lon0) * j / cols,
+                                       lat0 + (lat1 - lat0) * (i + 1) / rows, lon0 + (lon1 - lon0) * (j + 1) / cols,
+                                       what=f" {i * cols + j + 1}/{rows * cols}区画")
+                log(f"建物種類: {i * cols + j + 1}/{rows * cols}区画完了（累計 {len(elements)} 件）")
     buildings = []
     seen = set()
     counts = {}
@@ -93,8 +104,9 @@ def main():
             continue
         seen.add(el["id"])
         k = BUILDING_USAGE.get((el.get("tags") or {}).get("building", ""))
-        center = el.get("center") or {}
-        if k is None or "lat" not in center:
+        # way は center、node は lat/lon そのもの（--input の node 要素にも対応）
+        center = el.get("center") or el
+        if k is None or "lat" not in center or "lon" not in center:
             continue
         x, z = proj(center["lon"], center["lat"])
         buildings.append([round(x, 1), round(z, 1), k])

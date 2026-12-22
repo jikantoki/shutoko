@@ -486,7 +486,7 @@ def main():
             continue
         if input_path:
             log(f"{mode} 系は入力ファイルから読みます: {input_path}")
-            elements[mode] = json.load(open(input_path)).get("elements", [])
+            elements[mode] = json.load(open(input_path, encoding="utf-8")).get("elements", [])
         else:
             elements[mode] = fetch(categories, mode)
         log(f"{mode} 系 {len(elements[mode])} 件を変換します")
