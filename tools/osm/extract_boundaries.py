@@ -153,7 +153,8 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit("使い方: python3 tools/osm/extract_boundaries.py <出力 boundaries.json>")
     out = sys.argv[1]
-    log(f"行政界データを作ります → {out}（Overpass から取得、範囲 {BBOX}）")
+    input_path = sys.argv[sys.argv.index('--input') + 1] if '--input' in sys.argv else None
+    log(f"行政界データを作ります → {out}" + (f"（入力 {input_path}、範囲 {BBOX}）" if input_path else f"（Overpass から取得、範囲 {BBOX}）"))
 
     def query(bbox):
         return f"""
@@ -163,7 +164,9 @@ out geom;
 """
 
     # relation は範囲と交わるものが丸ごと返るので、区画に分けず1回で取る
-    elements = fetch_elements(query, BBOX, "shutoko-game/1.0", 1, 1, label="行政界")
+    # --input では関東PBFから作った入力JSONを使う（範囲拡大時のOverpass代替）
+    elements = (json.load(open(input_path, encoding='utf-8'))['elements'] if input_path
+                else fetch_elements(query, BBOX, "shutoko-game/1.0", 1, 1, label="行政界"))
 
     # クリップ矩形（context 範囲＋余白をゲーム内座標へ）
     south, west, north, east = BBOX

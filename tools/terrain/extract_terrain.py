@@ -164,7 +164,8 @@ def main():
     ground = smooth(raw, passes=2)
     # 値なし（海など）は 0m とみなす
     ground = np.where(np.isnan(ground), 0.0, ground)
-    ground = np.clip(ground, -2.0, 80.0)
+    # int16（cm単位）の上限327.67mに収まる範囲で頭打ちにする。多摩の山地向け（従来80m）
+    ground = np.clip(ground, -2.0, 320.0)
 
     def sample_ground(x, z):
         gx = np.clip((x - x0) / SPACING, 0, cols - 1.001)

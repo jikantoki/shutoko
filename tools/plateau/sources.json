@@ -57,7 +57,8 @@
         "tokyo23",
         "metro12",
         "kanto1to3",
-        "metro-expanded"
+        "metro-expanded",
+        "tokyo-all"
       ],
       "status": "local",
       "year": 2022,
@@ -263,7 +264,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -279,7 +281,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -295,7 +298,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -311,7 +315,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -327,7 +332,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -343,7 +349,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -359,7 +366,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -375,7 +383,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -391,7 +400,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -407,7 +417,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -423,7 +434,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -439,7 +451,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -455,7 +468,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -471,7 +485,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -487,7 +502,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -503,7 +519,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -519,7 +536,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -535,7 +553,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -551,7 +570,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -567,7 +587,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -583,7 +604,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -599,7 +621,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -615,7 +638,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -631,7 +655,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -647,7 +672,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -663,7 +689,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -679,7 +706,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -695,7 +723,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -711,7 +740,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,
@@ -727,7 +757,8 @@
       "prefecture": "東京都",
       "profiles": [
         "metro-expanded",
-        "kanto1to3"
+        "kanto1to3",
+        "tokyo-all"
       ],
       "status": "needs-download",
       "year": null,

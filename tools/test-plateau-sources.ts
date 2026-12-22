@@ -52,6 +52,16 @@ check(
   metroSources.find((s) => s.id === 'tokyo23')?.status === 'local' &&
     !!metroSources.find((s) => s.id === 'tokyo23')?.zip,
 )
+// 2026-12-22追加: 東京都内全域（東京23区＋多摩30市町村）
+const tokyoAllCities = area.profiles['tokyo-all'].cities ?? []
+check('tokyo-all は多摩30市町村', tokyoAllCities.length === 30)
+check('tokyo-all の全自治体に受け持ちがある', uncoveredCities(registry, tokyoAllCities).length === 0)
+const tokyoAllSources = sourcesForProfile(registry, 'tokyo-all')
+check('tokyo-all は東京23区＋多摩30市町村', tokyoAllSources.length === 31)
+check(
+  'tokyo-all の多摩分は未入手（PLATEAUは後日用意）',
+  tokyoAllSources.filter((s) => s.id !== 'tokyo23').every((s) => s.status === 'needs-download'),
+)
 // 2026-12-22追加: 東京23区＋多摩30市町村＋埼玉11市＋千葉6市
 const expandedCities = area.profiles['metro-expanded'].cities ?? []
 check('metro-expanded は54自治体（多摩30＋埼玉11＋千葉9＋神奈川4）', expandedCities.length === 54)

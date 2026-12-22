@@ -137,7 +137,7 @@ def main():
     ap.add_argument("--input")
     args = ap.parse_args()
     log(f"土地利用データを作ります → {args.output}" + (f"（入力 {args.input}）" if args.input else "（Overpass から取得）"))
-    data = json.load(open(args.input)) if args.input else fetch_overpass()
+    data = json.load(open(args.input, encoding='utf-8')) if args.input else fetch_overpass()
     polygons = []
     counts = {}
     for el in data.get("elements", []):
@@ -160,7 +160,7 @@ def main():
     # 大きい面から描く（小さい面が上に来る）ため面積の降順に並べる
     polygons.sort(key=lambda p: -ring_area([(p["pts"][i], p["pts"][i + 1]) for i in range(0, len(p["pts"]), 2)]))
     out = {"polygons": polygons}
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(out, f, separators=(",", ":"))
     wrote(args.output, f"{len(polygons)} 面")
     print("カテゴリ別:", dict(sorted(counts.items())))

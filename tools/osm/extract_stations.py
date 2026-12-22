@@ -4,6 +4,8 @@ OpenStreetMap から駅（地下鉄を除く）の場所と名前を取り出し
 
 使い方:
   python3 tools/osm/extract_stations.py apps/client/public/data/rail/stations.json
+  python3 tools/osm/extract_stations.py <出力> --input <Overpass応答JSON>
+    （関東PBFから作った入力JSONでもよい。範囲拡大時はOverpass取得の代わりに使う）
 """
 import json
 import math
@@ -44,8 +46,9 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit("使い方: python3 tools/osm/extract_stations.py <出力 stations.json>")
     out = sys.argv[1]
-    log(f"駅データを作ります → {out}（Overpass から取得）")
-    data = fetch_overpass()
+    input_path = sys.argv[sys.argv.index('--input') + 1] if '--input' in sys.argv else None
+    log(f"駅データを作ります → {out}" + (f"（入力 {input_path}）" if input_path else "（Overpass から取得）"))
+    data = json.load(open(input_path, encoding='utf-8')) if input_path else fetch_overpass()
     stations = []
     seen = set()
     for el in data["elements"]:
