@@ -44,6 +44,7 @@ tools/
   osm/revive_yaesu_kk.py 八重洲線・KK線を2025-01-01時点のOSM（Overpass attic か古いPBF抽出）から現行GeoJSONへ差分追加する（環二トンネルは消さない）
   test-revive-yaesu-kk.py 八重洲線・KK線復活の混ぜ方の合成データ検証
   test-overpass.ts       一般道オーバーパス（防音壁・中央分離帯・ラバーポール）の対象判定と寸法の検証
+  test-median-barrier.ts 対向車線への中央バリア（上下線が重なる区間の境目）の合成ネットワーク検証（--experimental-transform-types が要る）
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る（既存より bbox が縮む生成は --allow-shrink なしでは上書きしない。SHUTOKO_AREA 付け忘れで線路だけ狭い範囲になる事故防止）
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る

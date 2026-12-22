@@ -2189,7 +2189,8 @@ export class RoadBuilder {
     }
 
     // ---- 壁・高架の側面・トンネル（高速道路と、一般道のトンネル・橋） ----
-    if (!tunnel && (motorway || e.bridge)) {
+    // トンネルは中央バリアのガードレールだけここで描く（壁・天井は別の所）
+    if (motorway || (!tunnel && e.bridge)) {
       const wall = tp.walls
       for (const side of [-1, 1]) {
         let pb = -1, pt = -1
@@ -2202,10 +2203,53 @@ export class RoadBuilder {
           const y = e.ys[i]
           // 壁の位置（相手の路面に入る部分は作らない）
           const t = lay ? (side < 0 ? lay.wallL[i] : lay.wallR[i]) : (hw * scale[i] + WALL_GAP) * side
-          if (Number.isNaN(t)) {
+          if (tunnel || Number.isNaN(t)) {
             pb = pt = pCapL = pCapR = pRailB = pRailT = pBarB = pBarT = -1
-            pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = pPw0 = pPw1 = pFe0 = pFe1 = -1
+            pMa = pMb = pPw0 = pPw1 = pFe0 = pFe1 = -1
             lastBarS = -Infinity
+            // 中央の壁が消えている所（上下線が重なる区間）では、中央バリアの位置に
+            // 中央分離帯のガードレールを描く（当たり判定の境界と見た目を合わせる。
+            // 上下線のうち ID の小さい方だけが作る）
+            const bar = lay ? (side < 0 ? lay.barrierL[i] : lay.barrierR[i]) : NaN
+            const barPeer = lay ? (side < 0 ? lay.barrierPeerL[i] : lay.barrierPeerR[i]) : NaN
+            const medHere = lay ? (side < 0 ? lay.medianL[i] : lay.medianR[i]) : NaN
+            if (Number.isNaN(bar) || !(e.id < barPeer) || !Number.isNaN(medHere)) {
+              pGa0 = pGa1 = pGb0 = pGb1 = -1
+              continue
+            }
+            const u = e.cum[i] / 4
+            const mx = e.xs[i] + rx[i] * bar, mz = e.zs[i] + rz[i] * bar
+            const g = tp.guard
+            const gb = y + 0.5, gt = y + 0.85
+            const ax = mx - rx[i] * 0.09, az = mz - rz[i] * 0.09
+            const bx = mx + rx[i] * 0.09, bz = mz + rz[i] * 0.09
+            const a0 = g.vertex(ax, gb, az, -rx[i], 0, -rz[i], u, 0)
+            const a1 = g.vertex(ax, gt, az, -rx[i], 0, -rz[i], u, 1)
+            const b0 = g.vertex(bx, gb, bz, rx[i], 0, rz[i], u, 0)
+            const b1 = g.vertex(bx, gt, bz, rx[i], 0, rz[i], u, 1)
+            if (pGa0 >= 0) {
+              g.quad(pGa0, a0, pGa1, a1)
+              g.quad(pGb0, b0, pGb1, b1)
+            }
+            pGa0 = a0; pGa1 = a1; pGb0 = b0; pGb1 = b1
+            // 支柱（2m おき。中央分離帯のガードレールと同じ）
+            if (i < e.pointCount - 1) {
+              const segLen = e.cum[i + 1] - e.cum[i]
+              const dx = (e.xs[i + 1] - e.xs[i]) / (segLen || 1), dz = (e.zs[i + 1] - e.zs[i]) / (segLen || 1)
+              const gyaw = Math.atan2(-dz, dx)
+              let ps = Math.max(Math.ceil(e.cum[i] / 2) * 2, lastPostS + 2)
+              for (; ps < e.cum[i + 1] && i + 1 <= b; ps += 2) {
+                const k = (ps - e.cum[i]) / (segLen || 1)
+                const barK = bar + ((side < 0 ? lay!.barrierL[i + 1] : lay!.barrierR[i + 1]) - bar) * k
+                if (Number.isNaN(barK)) break
+                const rxk = rx[i] + (rx[i + 1] - rx[i]) * k, rzk = rz[i] + (rz[i + 1] - rz[i]) * k
+                const px = e.xs[i] + dx * (ps - e.cum[i]) + rxk * barK
+                const pz = e.zs[i] + dz * (ps - e.cum[i]) + rzk * barK
+                const py = y + (e.ys[i + 1] - y) * k
+                tp.guardPosts.add(px, py + 0.33, pz, gyaw, 0.12, 0.66, 0.1)
+                lastPostS = ps
+              }
+            }
             continue
           }
           const x = e.xs[i] + rx[i] * t

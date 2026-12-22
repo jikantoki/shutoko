@@ -59,10 +59,32 @@ export interface EdgeLayout {
   /** 分離帯の相手（逆向きの道路）の ID（NaN = なし）。ガードレール・街灯を2重に置かないため */
   medianPeerL: Float32Array
   medianPeerR: Float32Array
+  /**
+   * 対向車線への中央バリアの横位置（NaN = なし）。
+   * 上下線が平面上で重なる区間（2層構造・重層トンネルで中心線が数mしか離れていない所や、
+   * OSM の中心線が近い所）では、中央の壁が両方向の車線の中に立つため wallL/wallR は
+   * 消してある。そのままだと壁が両側とも無く、対向車線へそのまま突っ込めてしまう。
+   * バリアは上下線の境目（路面が切り替わる線）に置き、車の中心が越えられない境界として
+   * PlayerCar が判定する（車体の角は越えてよい。壁の当たり判定で止めると、壁が車線の
+   * 中にある分だけ使える車線が狭くなり、千代田トンネルのように通れなくなるため）。
+   * 壁が消えている所では、RoadBuilder がこの位置に中央分離帯のガードレールを描く
+   */
+  barrierL: Float32Array
+  barrierR: Float32Array
+  /** バリアの相手（逆向きの道路）の ID（NaN = なし）。ガードレールを2重に置かないため */
+  barrierPeerL: Float32Array
+  barrierPeerR: Float32Array
 }
 
 /** 壁で仕切られていない中央分離帯とみなす、上下線の路面の端どうしの最大のすき間（m） */
 export const OPEN_MEDIAN_GAP = 3.5
+
+/**
+ * 対向車線への中央バリアを置く、上下線の路面の端どうしの最大のすき間（m）。
+ * すき間がこれより広い所は、壁が消えていても高架の外として移動側で止まるか、
+ * 分離帯の帯を走って渡る余地が小さい。重なっている所（すき間が負）も含む
+ */
+export const BARRIER_MAX_GAP = 6
 
 /** 壁がある道路か（首都高・トンネル・一般道の橋。橋の欄干も壁として描き、当たり判定を付ける） */
 export const hasWalls = (e: Edge): boolean => e.kind === 'motorway' || e.tunnel || e.bridge
@@ -490,6 +512,10 @@ export class RoadLayout {
       medianR: new Float32Array(n).fill(NaN),
       medianPeerL: new Float32Array(n).fill(NaN),
       medianPeerR: new Float32Array(n).fill(NaN),
+      barrierL: new Float32Array(n).fill(NaN),
+      barrierR: new Float32Array(n).fill(NaN),
+      barrierPeerL: new Float32Array(n).fill(NaN),
+      barrierPeerR: new Float32Array(n).fill(NaN),
     }
     const lw = laneHalf(e)
     const prio = priority(e)
@@ -551,6 +577,18 @@ export class RoadLayout {
             if (Number.isNaN(arr[i]) || Math.abs(mid) < Math.abs(arr[i])) {
               arr[i] = mid
               ;(sgn > 0 ? L.medianPeerR : L.medianPeerL)[i] = f.id
+            }
+          }
+          // 対向車線への中央バリア。上下線の境目（路面の端どうしの真ん中。重なっている所では
+          // 路面を切り分ける線）に置く。トンネル（重層トンネル）も含む。高さが離れている所は
+          // nearby の時点で除かれている（上下に分かれている所に境界は要らない）
+          if (gap < BARRIER_MAX_GAP && this.within(nb)) {
+            const sgn = tf > 0 ? 1 : -1
+            const mid = (sgn * w + (tf - sgn * hf)) / 2
+            const arr = sgn > 0 ? L.barrierR : L.barrierL
+            if (Number.isNaN(arr[i]) || Math.abs(mid) < Math.abs(arr[i])) {
+              arr[i] = mid
+              ;(sgn > 0 ? L.barrierPeerR : L.barrierPeerL)[i] = f.id
             }
           }
           if (Math.abs(tf) >= w + hf) continue
@@ -639,6 +677,56 @@ export class RoadLayout {
         const killLeft = i === 0 || Number.isNaN(arr[i - 1]) ? 0 : 1
         const killRight = i + 2 >= n || Number.isNaN(arr[i + 2]) ? 0 : 1
         arr[killLeft <= killRight ? i : i + 1] = NaN
+      }
+    }
+    // 中央バリアの後始末。
+    // まず、相手のエッジの端（within の判定で1頂点だけ抜ける所など）の短い欠けを補間して埋める。
+    // 欠けた区間は当たり判定の区間ごと無くなるため、そこだけ対向車線へ入れてしまう
+    for (const arr of [L.barrierL, L.barrierR]) {
+      let i = 0
+      while (i < n) {
+        if (!Number.isNaN(arr[i])) {
+          i++
+          continue
+        }
+        let j = i
+        while (j < n && Number.isNaN(arr[j])) j++
+        if (i > 0 && j < n && j - i <= 2 && e.cum[j] - e.cum[i - 1] <= 15 && Math.abs(arr[j] - arr[i - 1]) < 2) {
+          for (let k = i; k < j; k++) arr[k] = arr[i - 1] + ((arr[j] - arr[i - 1]) * (k - i + 1)) / (j - i + 1)
+        }
+        i = j
+      }
+    }
+    // バリアの区間が他の道路の車線を大きい角度で横切っている所は消す（壁と同じ理由。
+    // ランプや一般道が正当に横切る所を塞がない。並んで走る対向車線は角度が小さいので残る）
+    for (const arr of [L.barrierL, L.barrierR]) {
+      for (let i = 0; i + 1 < n; i++) {
+        if (Number.isNaN(arr[i]) || Number.isNaN(arr[i + 1])) continue
+        const ax = e.xs[i] + rx[i] * arr[i], az = e.zs[i] + rz[i] * arr[i]
+        const bx = e.xs[i + 1] + rx[i + 1] * arr[i + 1], bz = e.zs[i + 1] + rz[i + 1] * arr[i + 1]
+        if (!this.wallCrossesRoad(e, ax, az, e.ys[i], bx, bz, e.ys[i + 1])) continue
+        const killLeft = i === 0 || Number.isNaN(arr[i - 1]) ? 0 : 1
+        const killRight = i + 2 >= n || Number.isNaN(arr[i + 2]) ? 0 : 1
+        arr[killLeft <= killRight ? i : i + 1] = NaN
+      }
+    }
+    // 1〜2頂点だけの短い区間（すれ違う一瞬）はバリアにしない
+    for (const [bar, peer] of [[L.barrierL, L.barrierPeerL], [L.barrierR, L.barrierPeerR]] as const) {
+      let a = 0
+      while (a < n) {
+        if (Number.isNaN(bar[a])) {
+          a++
+          continue
+        }
+        let b = a
+        while (b + 1 < n && !Number.isNaN(bar[b + 1])) b++
+        if (b - a < 2 && e.cum[b] - e.cum[a] < 30) {
+          for (let k = a; k <= b; k++) {
+            bar[k] = NaN
+            peer[k] = NaN
+          }
+        }
+        a = b + 1
       }
     }
     // 中央分離帯は壁のある所だけ。1〜2頂点だけの短い区間（すれ違う一瞬）は従来の壁のまま

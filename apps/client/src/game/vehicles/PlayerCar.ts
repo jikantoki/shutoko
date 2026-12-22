@@ -134,6 +134,10 @@ export class PlayerCar {
   private roll = 0
   private lastRoadDir: [number, number] = [1, 0]
   private lastLateral = 0
+  /** 移動前の中心位置と、そのときいた道路（中央バリアの越え判定用） */
+  private prevX = 0
+  private prevZ = 0
+  private prevEdge: Edge | null = null
   private headlight: THREE.SpotLight
   private glassMat: THREE.MeshStandardMaterial
   /** 後ろのガラス（スモーク用に別のマテリアル） */
@@ -491,6 +495,9 @@ export class PlayerCar {
 
     // ---- 移動と路面 ----
     const px = this.position.x, pz = this.position.z
+    this.prevX = px
+    this.prevZ = pz
+    this.prevEdge = this.edge
     const nx = px + this.vx * dt
     const nz = pz + this.vz * dt
     const y = this.position.y
@@ -537,6 +544,7 @@ export class PlayerCar {
       this.followGround(this.groundHeight?.(nx, nz) ?? 0, dt)
     }
 
+    this.collideBarrier()
     this.collideWalls()
     this.collide(obstacles)
     this.collideWalls()
@@ -589,6 +597,67 @@ export class PlayerCar {
    * 高さも見る判定（inJunctionFloor）なので、地上の交差点の上を通る高架・
    * 首都高の上では壁判定は消えない。
    */
+  /**
+   * 対向車線への中央バリア（RoadLayout の barrierL/barrierR）との当たり判定。
+   * 上下線が平面上で重なる区間では中央の壁が消してあり、壁の判定だけでは
+   * 対向車線へそのまま入れてしまう。バリアは上下線の境目に置いた境界で、
+   * 車の中心が移動前後で境界を跨いだら、跨ぐ前の側へ押し戻して横向きの速度を消す。
+   * 中心で見るので、車体の角が境界を越える分は許す（壁が車線の中にある区間でも
+   * 車線を狭めずに走れる）。移動前後の位置で見るため、高速でもすり抜けない。
+   * 首都高の上にいるときだけ効かせる（一般道が中央分離帯を横切る所を塞がない。
+   * ランプが正当に横切る所は RoadLayout 側でバリアを消してある）
+   */
+  private collideBarrier(): void {
+    const p = this.position
+    const dx = p.x - this.prevX, dz = p.z - this.prevZ
+    if (dx * dx + dz * dz > 36) return // ジャンプ・ワープの直後は跨いだことにならない
+    if (this.prevEdge?.kind !== 'motorway' && this.edge?.kind !== 'motorway') return
+    const seen = new Set<string>()
+    for (const [cx, cz] of [[p.x, p.z], [this.prevX, this.prevZ]] as const) {
+      const list = this.index.segmentsAt(cx, cz) ?? EMPTY
+      for (let k = 0; k < list.length; k += 2) {
+        const e = this.layoutEdge(list[k])
+        if (!e) continue
+        const { edge, lay } = e
+        const i = list[k + 1]
+        const ax = edge.xs[i], az = edge.zs[i]
+        const sx = edge.xs[i + 1] - ax, sz = edge.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const u = ((p.x - ax) * sx + (p.z - az) * sz) / l2
+        const uPrev = ((this.prevX - ax) * sx + (this.prevZ - az) * sz) / l2
+        if (u < -0.2 || u > 1.2 || uPrev < -0.2 || uPrev > 1.2) continue
+        const ey = edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * Math.max(0, Math.min(1, u))
+        if (Math.abs(ey - p.y) > 2) continue
+        const l = Math.sqrt(l2)
+        const nx = -sz / l, nz = sx / l
+        const lat = (p.x - ax) * nx + (p.z - az) * nz
+        const latPrev = (this.prevX - ax) * nx + (this.prevZ - az) * nz
+        for (const [side, arr] of [[-1, lay.barrierL], [1, lay.barrierR]] as const) {
+          const key = `${edge.id}:${i}:${side}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const w0 = arr[i] / lay.scale[i], w1 = arr[i + 1] / lay.scale[i + 1]
+          if (Number.isNaN(w0) || Number.isNaN(w1)) continue
+          const w = w0 + (w1 - w0) * Math.max(0, Math.min(1, u))
+          const before = latPrev - w, after = lat - w
+          if (before === 0 || after === 0 || Math.sign(before) === Math.sign(after)) continue
+          // 跨ぐ前の側へ押し戻し、境界へ向かう速度を消す
+          const target = w + Math.sign(before) * 0.03
+          p.x += nx * (target - lat)
+          p.z += nz * (target - lat)
+          const vn = this.vx * nx + this.vz * nz
+          if (Math.sign(vn) === Math.sign(after)) {
+            this.vx -= nx * vn
+            this.vz -= nz * vn
+            if (Math.abs(vn) > 4) this.crashed = 0.3
+          }
+          return
+        }
+      }
+    }
+  }
+
   private collideWalls(): void {
     const p = this.position
     const net = this.index
