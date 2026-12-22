@@ -109,7 +109,7 @@ self.onmessage = async (ev: MessageEvent<InMsg>) => {
     ;(msg.id >= 2_000_000 ? bicycle : msg.id >= 1_000_000 ? ground : sim)?.push(msg.id, msg.dv, msg.ds)
   } else if (msg.type === 'sigReq' && net && ground && signalPriority) {
     // サーバーと同じく、実際にその交差点へ近づいている場合だけ受け付ける
-    const edge = net.allEdges[msg.edge]
+    const edge = net.allEdgeById(msg.edge)
     if (edge && edge.signal >= 0) {
       const n = edge.pointCount - 1
       const euclid = Math.hypot(edge.xs[n] - px, edge.zs[n] - pz)

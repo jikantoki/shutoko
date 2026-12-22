@@ -1,0 +1,145 @@
+/**
+ * 道路ネットワークのタイル分割・遅延読み込みの検証（合成データ）。
+ * - 分割→全タイルマージで元のエッジ集合・points・turns が戻る
+ * - 逆向きエッジID（rev）が全域構築と一致する
+ * - 近傍タイル＋粗グラフの部分構築で、常駐外を指す next があっても落ちない
+ * - ローダーの読み込み・破棄
+ * 使い方: node tools/test-network-tiles.ts
+ */
+import {
+  RoadNetwork, encodeNetwork, decodeNetwork, splitNetworkData, mergeNetworkData,
+  NetworkTileLoader, networkTilesInRadius,
+  type EdgeData, type NetworkData,
+} from '../packages/shared/src/index.ts'
+
+let failures = 0
+const check = (name: string, cond: boolean, detail = '') => {
+  console.log(`${cond ? 'OK ' : 'NG '} ${name}${detail ? `（${detail}）` : ''}`)
+  if (!cond) failures++
+}
+
+// 格子状の生活道路（対面通行）＋幹線＋首都高（一方通行、next付き）
+function makeData(): NetworkData {
+  const edges: EdgeData[] = []
+  let id = 0
+  const add = (from: number, to: number, pts: number[], kind: EdgeData['kind'], extra: Partial<EdgeData> = {}) => {
+    edges.push({
+      id: id++, from, to, pts, lanes: 2, width: 7, limit: 40, kind,
+      link: false, oneway: false, bridge: false, tunnel: false, next: [], ...extra,
+    })
+  }
+  // 6km四方に1km間隔の格子（ノード番号は座標から）
+  const node = (i: number, j: number) => j * 100 + i
+  for (let j = 0; j <= 6; j++) {
+    for (let i = 0; i < 6; i++) {
+      add(node(i, j), node(i + 1, j), [i * 1000, 0, j * 1000, (i + 1) * 1000, 0, j * 1000],
+        j === 3 ? 'primary' : 'residential', j === 3 ? { name: '幹線通り' } : {})
+    }
+  }
+  for (let i = 0; i <= 6; i++) {
+    for (let j = 0; j < 6; j++) {
+      add(node(i, j), node(i, j + 1), [i * 1000, 0, j * 1000, i * 1000, 0, (j + 1) * 1000], 'residential')
+    }
+  }
+  // 首都高（一方通行、next でつながる）
+  const mw0 = id
+  add(9001, 9002, [0, 10, 500, 3000, 10, 500], 'motorway', { oneway: true, name: '都心環状線', next: [mw0 + 1] })
+  add(9002, 9003, [3000, 10, 500, 6000, 10, 500], 'motorway', { oneway: true, name: '都心環状線', next: [] })
+  // 短すぎる対面通行（逆向きが作られない）
+  add(9101, 9102, [100, 0, 100, 100.5, 0, 100], 'service')
+  return {
+    version: 1,
+    origin: { lat: 35.68, lon: 139.76 },
+    edges,
+    points: [
+      { kind: 'traffic_signals', x: 3000, z: 3000, name: '中央交差点' },
+      { kind: 'stop', x: 1000, z: 1000 },
+      { kind: 'motorway_junction', x: 3000, z: 500, name: 'JCT' },
+    ],
+    turns: [{ x: 3000, z: 3000, ax: 2900, az: 3000, ban: 'R' }],
+  }
+}
+
+const data = makeData()
+const full = new RoadNetwork(structuredClone(data))
+const split = splitNetworkData(data, 2000)
+check('manifest totalEdges', split.manifest.totalEdges === data.edges.length)
+check('manifest totalAllEdges が全域構築と一致',
+  split.manifest.totalAllEdges === full.allEdges.length,
+  `${split.manifest.totalAllEdges} vs ${full.allEdges.length}`)
+check('タイルが複数ある', split.tiles.size >= 9, `${split.tiles.size}タイル`)
+
+// codec 往復（ノードID保持＋rev）
+{
+  const tile = [...split.tiles.values()].find((t) => t.edges.some((e) => e.rev !== undefined))!
+  const back = decodeNetwork(encodeNetwork(tile, { preserveNodeIds: true }).buffer as ArrayBuffer)
+  const orig = new Map(tile.edges.map((e) => [e.id, e]))
+  const ok = back.edges.every((e) => {
+    const o = orig.get(e.id)!
+    return e.from === o.from && e.to === o.to && e.rev === o.rev
+  })
+  check('タイルbin往復で from/to/rev が保たれる', ok)
+  // 従来形式（revなし）は今までどおり
+  const plain = decodeNetwork(encodeNetwork(data).buffer as ArrayBuffer)
+  check('従来encodeは rev を書かない', plain.edges.every((e) => e.rev === undefined))
+}
+
+// 全タイルマージで元に戻る
+{
+  const merged = mergeNetworkData(split.manifest, split.coarse, split.tiles.values())
+  check('全タイルマージでエッジ集合が戻る',
+    merged.edges.length === data.edges.length &&
+    merged.edges.every((e, i) => e.id === data.edges[i].id))
+  check('points が戻る', merged.points.length === data.points.length)
+  check('turns が戻る', (merged.turns?.length ?? 0) === (data.turns?.length ?? 0))
+  const net = new RoadNetwork(merged, {
+    partial: true,
+    totalEdges: split.manifest.totalEdges,
+    totalAllEdges: split.manifest.totalAllEdges,
+  })
+  check('全タイル部分構築の allEdges 数が全域と一致', net.allEdges.length === full.allEdges.length)
+  const revOk = full.allEdges.every((e) => {
+    const o = net.allEdgeById(e.id)
+    return o !== undefined && o.from === e.from && o.to === e.to && o.reverseOf === e.reverseOf
+  })
+  check('逆向き含め全有向エッジのID・向きが全域構築と一致', revOk)
+}
+
+// 近傍だけの部分構築
+{
+  const loader = new NetworkTileLoader(
+    split.manifest,
+    async (key) => split.tiles.get(key) ?? null,
+    async () => split.coarse,
+  )
+  await loader.loadCoarse()
+  const changed = await loader.ensureAround(3000, 3000, 1500)
+  check('ensureAround で近傍タイルを読む', changed && loader.stats().residentTiles > 0,
+    `${loader.stats().residentTiles}タイル/${loader.stats().residentEdges}エッジ`)
+  const resident = loader.data()
+  check('常駐エッジは全域より少ない', resident.edges.length < data.edges.length,
+    `${resident.edges.length}/${data.edges.length}`)
+  check('粗グラフ（幹線・首都高）は常駐外でも入っている',
+    resident.edges.some((e) => e.kind === 'motorway' && e.pts[0] === 0) &&
+    resident.edges.some((e) => e.name === '幹線通り'))
+  const net = new RoadNetwork(resident, {
+    partial: true,
+    totalEdges: split.manifest.totalEdges,
+    totalAllEdges: split.manifest.totalAllEdges,
+  })
+  check('部分構築が落ちない', net.edges.length === resident.edges.length)
+  check('ID容量は全域分', net.edgeIdCapacity === split.manifest.totalEdges &&
+    net.allEdgeIdCapacity === split.manifest.totalAllEdges)
+  check('常駐外エッジは undefined', net.edgeById(0) === undefined || resident.edges.some((e) => e.id === 0))
+  // 移動して破棄
+  const before = loader.residentKeys()
+  await loader.ensureAround(6000, 6000, 1000, 1200)
+  const after = loader.residentKeys()
+  check('遠ざかったタイルは破棄される',
+    loader.stats().evictedTiles > 0 && after.length < before.length + 4,
+    `evicted=${loader.stats().evictedTiles}`)
+  check('半径判定', networkTilesInRadius(0, 0, 100, 2000).length === 4)
+}
+
+console.log(failures ? `\n${failures}件失敗` : '\n全て合格')
+process.exit(failures ? 1 : 0)

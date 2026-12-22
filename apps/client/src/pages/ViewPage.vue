@@ -248,7 +248,7 @@ function mobFromTraffic(buf: ArrayBuffer): ViewerMobSnapshot | null {
   const active = new Uint8Array(snap.count).fill(1)
   const smp = createSample()
   for (let i = 0; i < snap.count; i++) {
-    const e = net.allEdges[snap.edge[i]]
+    const e = net.allEdgeById(snap.edge[i])
     if (!e) {
       active[i] = 0
       continue

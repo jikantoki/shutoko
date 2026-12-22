@@ -59,6 +59,12 @@ export interface EdgeData {
   nu?: 1
   /** この先に進めるエッジ（一方通行の高速道路のみ） */
   next: number[]
+  /**
+   * 対面通行の逆向きエッジに割り当てる全域ID（タイル分割データのみ）。
+   * 全域構築では逆向きIDは構築順に決まるため、近傍タイルだけを構築しても
+   * サーバー・Worker（全域構築）とIDが一致するよう、分割時に焼き込む
+   */
+  rev?: number
 }
 
 export interface PointData {
@@ -616,6 +622,18 @@ export interface RoadNetworkOptions {
    * 構築後に compactForSimulation() で型付き配列CSRへ詰め替えると常駐が大きく減る
    */
   simOnly?: boolean
+  /**
+   * 近傍タイルだけの部分構築（タイル遅延読み込み）。
+   * edges / allEdges には常駐分だけが入り、IDは全域IDのまま（添字とは一致しない）。
+   * IDで引く場合は edgeById / allEdgeById を使うこと。常駐外を指す next は
+   * そのまま残る（粗い全体グラフでつながる先もあるため）ので、たどる側は
+   * allEdgeById が undefined を返したら止まること
+   */
+  partial?: boolean
+  /** 全域のエッジ数（部分構築時のID容量。省略時は常駐分の最大ID+1） */
+  totalEdges?: number
+  /** 全域の有向エッジ数（逆向き含む。部分構築時のID容量） */
+  totalAllEdges?: number
 }
 
 /** compactForSimulation() の結果（計測・ログ用） */
@@ -644,9 +662,29 @@ export class RoadNetwork {
   signalStats = { groups: 0, linkedLinks: 0 }
   private readonly simOnly: boolean
   private compactStats: SimCompactStats | null = null
+  /** 部分構築（近傍タイルだけ）か */
+  readonly partial: boolean
+  /** エッジIDの容量（ID添字の型付き配列を確保する側用。全域構築では edges.length と同じ） */
+  readonly edgeIdCapacity: number
+  /** 有向エッジIDの容量（逆向き含む） */
+  readonly allEdgeIdCapacity: number
+  private edgeMap: Map<number, Edge> | null = null
+  private allEdgeMap: Map<number, Edge> | null = null
 
   constructor(data: NetworkData, opts?: RoadNetworkOptions) {
     this.simOnly = opts?.simOnly === true
+    this.partial = opts?.partial === true
+    // 逆向きIDの焼き込み（タイル分割データ）。構築後半まで data を抱えないよう先に写す
+    const revOf = new Map<number, number>()
+    let maxEdgeId = -1
+    let maxAllId = -1
+    for (const e of data.edges) {
+      if (e.id > maxEdgeId) maxEdgeId = e.id
+      if (e.rev !== undefined) {
+        revOf.set(e.id, e.rev)
+        if (e.rev > maxAllId) maxAllId = e.rev
+      }
+    }
     this.edges = data.edges.map((e) => new Edge(e, this.simOnly))
     this.points = data.points
     const turns = data.turns
@@ -655,13 +693,16 @@ export class RoadNetwork {
     // 一時 Map が膨らむ所）と復号データが重ならず、構築ピークが平らになる。
     // 呼び出し側も構築後に data を持ち続けないこと（decodeNetwork の戻り値を直接渡す形が前提）
     for (const e of this.edges) {
-      for (const n of e.next) this.edges[n].prev.push(e.id)
+      for (const n of e.next) {
+        const t = this.edges[n]?.id === n ? this.edges[n] : this.edgeById(n)
+        if (t) t.prev.push(e.id)
+      }
     }
     this.alignJunctions()
     this.alignRamps()
     this.simEdges = this.edges.filter((e) => e.sim)
     this.allEdges = [...this.edges]
-    this.groundEdges = this.buildGround(turns)
+    this.groundEdges = this.buildGround(turns, revOf)
     // つながり（next・prev）を必要な長さちょうどの配列に詰め直す。push で伸ばした配列は
     // 余分な容量を持ったままで、80万本ぶんだと next・prev だけで約300MBになっていた。
     // 空の配列は1つを共有する（作り終えた後で push する所はない）
@@ -671,8 +712,31 @@ export class RoadNetwork {
       w.next = e.next.length ? e.next.slice() : EMPTY
       w.prev = e.prev.length ? e.prev.slice() : EMPTY
     }
+    this.edgeIdCapacity = Math.max(opts?.totalEdges ?? 0, maxEdgeId + 1, this.edges.length)
+    this.allEdgeIdCapacity = Math.max(
+      opts?.totalAllEdges ?? 0,
+      maxAllId + 1,
+      maxEdgeId + 1,
+      this.allEdges.length,
+    )
     // simOnly では信号・一時停止の割り当てが終わった points（交差点名等）を常駐させない
     if (this.simOnly) (this as { points: PointData[] }).points = []
+  }
+
+  /** 全域IDでエッジを引く（部分構築では常駐外は undefined） */
+  edgeById(id: number): Edge | undefined {
+    const direct = this.edges[id]
+    if (direct?.id === id) return direct
+    this.edgeMap ??= new Map(this.edges.map((e) => [e.id, e]))
+    return this.edgeMap.get(id)
+  }
+
+  /** 全域IDで有向エッジ（逆向き含む）を引く（部分構築では常駐外は undefined） */
+  allEdgeById(id: number): Edge | undefined {
+    const direct = this.allEdges[id]
+    if (direct?.id === id) return direct
+    this.allEdgeMap ??= new Map(this.allEdges.map((e) => [e.id, e]))
+    return this.allEdgeMap.get(id)
   }
 
   /** compactForSimulation() 済みか */
@@ -815,6 +879,8 @@ export class RoadNetwork {
     w.groundEdges = this.groundEdges.map((e) => fly[e.id])
     w.allEdges = fly
     w.points = []
+    this.edgeMap = null
+    this.allEdgeMap = null
     // 折れ線プールの最後のチャンク（4MB）をモジュールが抱えたままにしない。
     // 既存の subarray はチャンク自体を参照しているので、他所の RoadNetwork には影響しない
     poolBuf = new Float32Array(0)
@@ -1148,7 +1214,7 @@ export class RoadNetwork {
    * 対面通行の道路は、逆向きのエッジを作って両方向に走れるようにする（日本は左側通行）。
    * 交差点の信号・一時停止も、ここでエッジの終点に割り当てる。
    */
-  private buildGround(turns: TurnData[] | undefined): Edge[] {
+  private buildGround(turns: TurnData[] | undefined, revOf?: Map<number, number>): Edge[] {
     const out: Edge[] = []
     for (const e of this.edges) {
       // 一般道は motorway 以外の全種類。種類リストの線形探索を避ける
@@ -1169,7 +1235,7 @@ export class RoadNetwork {
         pts[i + 2] = e.zs[j]
       }
       const r = new Edge({
-        id: this.allEdges.length, from: e.to, to: e.from, pts,
+        id: revOf?.get(e.id) ?? this.allEdges.length, from: e.to, to: e.from, pts,
         lanes: e.lanes, width: e.width, limit: e.limit, kind: e.kind,
         link: e.link, oneway: e.oneway, bridge: e.bridge, tunnel: e.tunnel,
         name: e.name || undefined, ref: e.ref || undefined, dest: e.dest || undefined,
@@ -1512,7 +1578,7 @@ export class RoadNetwork {
       }
       return best
     }
-    const all = this.allEdges
+    const allById = new Map(this.allEdges.map((e) => [e.id, e]))
     let applied = 0
     for (const tr of turns ?? []) {
       // 進入する道路: 交差点の近くで終わり、進入方向の点が手前にあるもの
@@ -1534,7 +1600,7 @@ export class RoadNetwork {
         let s = 20
         if (e.length < s && e.next.length === 1) {
           s -= e.length
-          e = all[e.next[0]]
+          e = allById.get(e.next[0]) ?? e
         }
         const k = Math.min(e.segmentAt(Math.min(s, e.length)) + 1, e.pointCount - 1)
         return Math.atan2(e.zs[k] - nz, e.xs[k] - nx)
@@ -1549,7 +1615,7 @@ export class RoadNetwork {
           let best = -1
           let bd = 0.8
           for (const id of from.next) {
-            const d = angDiff(headAngle(all[id]), want)
+            const t = allById.get(id); if (!t) continue; const d = angDiff(headAngle(t), want)
             if (d < bd) {
               bd = d
               best = id
@@ -1560,7 +1626,7 @@ export class RoadNetwork {
         if (ok.size === 0) continue // うまく当てはめられなかった
         for (const id of from.next) if (!ok.has(id)) banned.push(id)
       } else if (tr.ban) {
-        for (const id of from.next) if (tr.ban.includes(turnType(from, all[id]))) banned.push(id)
+        for (const id of from.next) { const t = allById.get(id); if (t && tr.ban.includes(turnType(from, t))) banned.push(id) }
       }
       if (banned.length === 0 || banned.length >= from.next.length) continue
       if (from.turnBans === NO_TURN_BANS) from.turnBans = []
@@ -1847,8 +1913,8 @@ export class RoadNetwork {
     // 入ってくる道路に信号のないものがあれば残す（内側から外したあとの区間は、その手前の信号で制御済み）
     for (const e of [...cand]) {
       const gated = e.prev.length > 0 && e.prev.every((id) => {
-        const p = this.allEdges[id]
-        return p.kind === 'service' || p.signal >= 0
+        const p = this.allEdgeById(id)
+        return !p || p.kind === 'service' || p.signal >= 0
       })
       if (!gated) cand.delete(e)
     }
@@ -1858,8 +1924,8 @@ export class RoadNetwork {
       let cur: Edge | undefined = e
       while (cur && run <= INNER_RUN_MAX) {
         const [dx, dz] = dirAt(cur, cur.from)
-        cur = cur.prev.map((id) => this.allEdges[id]).find((p) => {
-          if (!cand.has(p)) return false
+        cur = cur.prev.map((id) => this.allEdgeById(id)).find((p): p is Edge => {
+          if (!p || !cand.has(p)) return false
           const [px, pz] = dirAt(p, p.to)
           return px * dx + pz * dz > 0.7
         })

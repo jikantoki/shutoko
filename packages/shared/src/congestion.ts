@@ -81,7 +81,7 @@ const congestionGeomCache = new WeakMap<RoadNetwork, CongestionGeom>()
 function congestionGeom(net: RoadNetwork): CongestionGeom {
   let g = congestionGeomCache.get(net)
   if (!g) {
-    const n = net.allEdges.length
+    const n = net.allEdgeIdCapacity
     g = {
       bins: new Uint8Array(n), invLimitMs: new Float32Array(n),
       densityFactor: new Float32Array(n), eligible: new Uint8Array(n),

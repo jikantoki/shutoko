@@ -321,7 +321,7 @@ function armCandidates(
         ix.stamp[id] = gen
         const eid = ix.edgeId[id]
         if (eid === e.id) continue
-        if (net.edges[eid].kind === 'service' && !connected.has(eid)) continue
+        if (net.edgeById(eid)?.kind === 'service' && !connected.has(eid)) continue
         if (ix.minX[id] > x1 || ix.maxX[id] < x0) continue
         if (ix.minZ[id] > z1 || ix.maxZ[id] < z0) continue
         if (Math.min(ix.ay[id], ix.by[id]) > y1 + 3 || Math.max(ix.ay[id], ix.by[id]) < y0 - 3) continue
@@ -596,9 +596,9 @@ function computeJunctionCore(net: RoadNetwork): {
     if (!attached) midblocks.push(n)
   }
 
-  const trimStart = new Float32Array(edges.length)
-  const trimEnd = new Float32Array(edges.length)
-  const walkBlock = new Float32Array(edges.length * 4)
+  const trimStart = new Float32Array(net.edgeIdCapacity)
+  const trimEnd = new Float32Array(net.edgeIdCapacity)
+  const walkBlock = new Float32Array(net.edgeIdCapacity * 4)
   const junctions: RawJunction[] = []
   const armOf = new Map<number, JunctionArm>() // edge.id * 2 + (atStart ? 0 : 1)
   // 中央分離帯の側は歩道がないので、口の判定で歩道の外端として相手にしない
@@ -677,10 +677,10 @@ function computeJunctionCore(net: RoadNetwork): {
       const ok = e.kind !== 'service' && !slip && !short
       const wantCross = ok && signal && !sliver
       // 信号なし: 一時停止のある入口か、ほかの入口より格下の道路だけ停止線
-      const stopSign = a.atStart ? e.reverseId >= 0 && net.allEdges[e.reverseId].stopSign : e.stopSign
+      const stopSign = a.atStart ? e.reverseId >= 0 && net.allEdgeById(e.reverseId)!.stopSign : e.stopSign
       const otherMax = Math.max(-1, ...prios.filter((_, i) => ext.filter(marked)[i] !== a))
       // 交差点の内側（中央分離帯を渡る区間など）では止まらないので、停止線も引かない
-      const inner = a.atStart ? e.reverseId >= 0 && net.allEdges[e.reverseId].innerSignal : e.innerSignal
+      const inner = a.atStart ? e.reverseId >= 0 && net.allEdgeById(e.reverseId)!.innerSignal : e.innerSignal
       const wantStop = ok && !inner && (signal || stopSign || priority(e) < otherMax)
       const cw = wantCross ? crossLen(e) : 0
       // 向こうの端も交差点なら、半分までしか使えない
@@ -706,7 +706,7 @@ function computeJunctionCore(net: RoadNetwork): {
           // （停止線と MOB の停止位置は残す）。点字ブロックだけがかかる所は点字ブロックだけ止める
           const mid = (cw0 + cw1) / 2
           // 施設内の道（出入口）を横切る横断歩道・点字ブロックは実物でもあるので相手にしない
-          const candRoad = cand.filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+          const candRoad = cand.filter((id) => net.edgeById(segIndex.edgeId[id])?.kind !== 'service')
           if (![cw0, mid, cw1].every((tt) => sectionClear(segIndex, candRoad, e, a.atStart, tt, [-hw, 0, hw]))) {
             cw0 = cw1 = cwBase
             tactile = false
@@ -754,7 +754,7 @@ function computeJunctionCore(net: RoadNetwork): {
     // ただし角の四角が他の車道に被る所（凸包の縁が近くの別交差点・合流路の車道を横切る所）と、
     // 四角がねじれる（蝶結びになる）所には作らない。コンクリートの板が車道の中に浮くのを防ぐ
     const corners: number[] = []
-    const candList = [...candAll].filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+    const candList = [...candAll].filter((id) => net.edgeById(segIndex.edgeId[id])?.kind !== 'service')
     const segCross = (
       ax: number, az: number, bx: number, bz: number,
       cx2: number, cz2: number, dx: number, dz: number,
@@ -841,7 +841,7 @@ function computeJunctionCore(net: RoadNetwork): {
       const sr = stopRange(e, a.atStart, hw)
       // 点字ブロックの場所が近くの道路の車道の上なら置かない
       const cand = armCandidates(segIndex, net, e, a.atStart, cw / 2 + 2, hw, walk, connected)
-        .filter((id) => net.edges[segIndex.edgeId[id]].kind !== 'service')
+        .filter((id) => net.edgeById(segIndex.edgeId[id])?.kind !== 'service')
       const tactile = sectionClear(segIndex, cand, e, a.atStart, cw / 4, sideLats(e, walk, hw + 0.5).map((o) => o.lat), -0.1)
       const arm: JunctionArm = {
         edge: e, atStart: a.atStart, hw, walk, mouth: 0,
@@ -858,9 +858,9 @@ function computeJunctionCore(net: RoadNetwork): {
   }
 
   // ---- 停止線（MOB が止まる所） ----
-  const stopEnd = new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE)
+  const stopEnd = new Float32Array(net.allEdgeIdCapacity).fill(DEFAULT_STOP_LINE)
   for (const e of net.allEdges) {
-    const base = e.reverseOf >= 0 ? edges[e.reverseOf] : e
+    const base = e.reverseOf >= 0 ? (net.edgeById(e.reverseOf) ?? e) : e
     // 逆向きのエッジの終点 = 元のエッジの始点
     const arm = armOf.get(base.id * 2 + (e.reverseOf >= 0 ? 0 : 1))
     if (arm && !Number.isNaN(arm.stop)) stopEnd[e.id] = arm.stop + 0.2
@@ -1247,7 +1247,7 @@ export function roadsideBlock(net: RoadNetwork, x: number, z: number): 'road' | 
   const c = gx * ix.h + gz
   let rights: { e: Edge; ux: number; uz: number; gap: number }[] | null = null
   for (let k = ix.start[c]; k < ix.start[c + 1]; k++) {
-    const e = net.edges[ix.edge[k]], i = ix.seg[k]
+    const e = net.edgeById(ix.edge[k])!, i = ix.seg[k]
     const ax = e.xs[i], az = e.zs[i]
     const vx = e.xs[i + 1] - ax, vz = e.zs[i + 1] - az
     const l = Math.hypot(vx, vz)
@@ -1277,7 +1277,7 @@ export function roadsideBlock(net: RoadNetwork, x: number, z: number): 'road' | 
  */
 function findMedians(net: RoadNetwork): Uint8Array {
   const edges = net.edges
-  const median = new Uint8Array(edges.length)
+  const median = new Uint8Array(net.edgeIdCapacity)
   const CELL = 40
   const cand = edges.filter((e) => e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2)
   // 区間の格子は型付き配列の CSR で作る（以前は Map<number, number[]> で、

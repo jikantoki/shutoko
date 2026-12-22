@@ -335,7 +335,7 @@ const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
 export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
   let g = edgeGeomCache.get(net)
   if (!g) {
-    const n = net.allEdges.length
+    const n = net.allEdgeIdCapacity
     g = {
       cx: new Float32Array(n), cz: new Float32Array(n), radius: new Float32Array(n),
       length: new Float64Array(n), motorway: new Uint8Array(n),
@@ -494,7 +494,7 @@ export class TrafficSim {
           ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind))
           : net.simEdges
     this.stopLine =
-      this.mode === 'motorway' ? new Float32Array(net.allEdges.length).fill(DEFAULT_STOP_LINE) : stopLinesOf(net)
+      this.mode === 'motorway' ? new Float32Array(net.allEdgeIdCapacity).fill(DEFAULT_STOP_LINE) : stopLinesOf(net)
     if (this.mode !== 'motorway') {
       // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
       this.entries = this.pool
@@ -522,8 +522,8 @@ export class TrafficSim {
    * 同じなので MOB の挙動は変わらない。サーバーでは詰め替えをしないので呼ばない
    */
   refreshEdgeRefs(): void {
-    this.pool = this.pool.map((e) => this.net.allEdges[e.id])
-    this.entries = this.entries.map((e) => this.net.allEdges[e.id])
+    this.pool = this.pool.map((e) => this.net.allEdgeById(e.id)!)
+    this.entries = this.entries.map((e) => this.net.allEdgeById(e.id)!)
   }
 
   /** 目標台数（見た目台数。実体＋密度。増やした直後はスポーン待ちの分だけ activeCount より多い） */
@@ -799,7 +799,7 @@ export class TrafficSim {
       if (budget <= 0) break
       let want = Math.floor(cell.count)
       if (want <= 0) continue
-      const edge = this.net.allEdges[cell.edge]
+      const edge = this.net.allEdgeById(cell.edge)!
       // 車線ごとに置ける台数（車間9m以上を空ける）
       const perLane = Math.max(1, Math.floor((cell.s1 - cell.s0) / 9))
       want = Math.min(want, perLane * cell.lanes, budget)
@@ -1140,7 +1140,7 @@ export class TrafficSim {
     let gi = 0
     const stillKeys = new Set<number>()
     for (const g of list) {
-      const e = this.net.allEdges[g.edge]
+      const e = this.net.allEdgeById(g.edge)!
       if (!e || !e.sim || !Number.isFinite(g.s)) continue
       // 自分の受け持ち（首都高・一般道）のエッジだけ
       if ((e.kind === 'motorway') !== (this.mode === 'motorway')) continue
@@ -1254,7 +1254,10 @@ export class TrafficSim {
     if (this.mode === 'bicycle') {
       // 自転車は首都高・橋・トンネル・ランプ・施設内の道へは進まない。
       // 進める先がなければ出口で消えて、別の場所から出し直す
-      const ok = n.filter((id) => bicycleAllowed(this.net.allEdges[id]))
+      const ok = n.filter((id) => {
+        const c = this.net.allEdgeById(id)
+        return !!c && bicycleAllowed(c)
+      })
       if (ok.length === 0) return -1
       if (ok.length === 1) return ok[0]
       const a0 = this.geom.endAng[e.id]
@@ -1263,8 +1266,8 @@ export class TrafficSim {
       const w = this.chooseWeights
       for (let i = 0; i < ok.length; i++) {
         const id = ok[i]
-        const c = this.net.allEdges[id]
-        if (e.banned(id, this.hour)) { w[i] = total; continue }
+        const c = this.net.allEdgeById(id)
+        if (!c || e.banned(id, this.hour)) { w[i] = total; continue }
         const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
         // 幹線を主に走り、生活道路へはときどき曲がる（ママチャリらしい寄り道）
@@ -1276,7 +1279,7 @@ export class TrafficSim {
       for (let i = 0; i < ok.length; i++) if (w[i] >= r && (i === 0 ? w[i] > 0 : w[i] > w[i - 1])) return ok[i]
       return -1
     }
-    if (n.length === 1) return n[0]
+    if (n.length === 1) return this.net.allEdgeById(n[0]) ? n[0] : -1
     if (this.mode === 'ground') {
       // 一般道: まっすぐ行く車が多く、ときどき曲がる。幹線から細い道へはあまり曲がらない。
       // 指定方向外進行禁止・右左折禁止の先へは行かない
@@ -1286,8 +1289,8 @@ export class TrafficSim {
       const w = this.chooseWeights
       for (let i = 0; i < n.length; i++) {
         const id = n[i]
-        const c = this.net.allEdges[id]
-        if (e.banned(id, this.hour)) { w[i] = total; continue }
+        const c = this.net.allEdgeById(id)
+        if (!c || e.banned(id, this.hour)) { w[i] = total; continue }
         const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
         // 幹線同士でも格の高い道（国道＞都道＞区道幹線）を優先する。
@@ -1304,7 +1307,7 @@ export class TrafficSim {
     let total = 0
     if (this.chooseWeights.length < n.length) this.chooseWeights = new Float64Array(n.length)
     const w = this.chooseWeights
-    for (let i = 0; i < n.length; i++) w[i] = total += this.net.allEdges[n[i]].link && !e.link ? 1 : 3
+    for (let i = 0; i < n.length; i++) w[i] = total += this.net.allEdgeById(n[i])?.link && !e.link ? 1 : 3
     const r = this.rng() * total
     for (let i = 0; i < n.length; i++) if (w[i] >= r) return n[i]
     return n[n.length - 1]
@@ -1389,7 +1392,7 @@ export class TrafficSim {
       }
       offset += this.geom.length[edgeId]
       if (offset >= need) return false
-      const edge = this.net.allEdges[edgeId]
+      const edge = this.net.allEdgeById(edgeId)!
       if (edge.next.length === 0) return false // 出口で消える先は収容不足にならない
       let best = -1
       let bestCos = -Infinity
@@ -1503,7 +1506,7 @@ export class TrafficSim {
         if (i > 0) {
           const p = alist[i - 1]
           if (p.edge !== v.edge || p.lane !== v.lane) {
-            const pRemain = this.net.allEdges[p.edge].length - p.s
+            const pRemain = this.net.allEdgeById(p.edge)!.length - p.s
             const g = remain - pRemain - TYPE_LENGTH[p.type]
             if (g < gap) {
               gap = g
@@ -2177,7 +2180,7 @@ function writeSnapshot(sims: TrafficSim[], list: Vehicle[], n: number, compact =
       const v = list[k]
       let nextIdx = 15
       if (v.next >= 0) {
-        const idx = net.allEdges[v.edge]?.next.indexOf(v.next) ?? -1
+        const idx = net.allEdgeById(v.edge)?.next.indexOf(v.next) ?? -1
         if (idx >= 0 && idx < 15) nextIdx = idx
       }
       const s = Math.min(0xfffff, Math.max(0, Math.round(v.s * 10)))
@@ -2380,7 +2383,7 @@ export function decodeTraffic(buf: ArrayBuffer, net?: RoadNetwork): TrafficSnaps
       const edge = (w0 >>> 24) | ((w1 & 0x3fff) << 8)
       snap.edge[i] = edge
       const nextIdx = (w1 >> 14) & 0x0f
-      snap.next[i] = nextIdx < 15 && net ? (net.allEdges[edge]?.next[nextIdx] ?? -1) : -1
+      snap.next[i] = nextIdx < 15 && net ? (net.allEdgeById(edge)?.next[nextIdx] ?? -1) : -1
       snap.s[i] = (((w1 >>> 18) | ((w2 & 0x3f) << 14)) >>> 0) / 10
       snap.v[i] = ((w2 >> 6) & 0xff) / 4
       snap.lanePos[i] = ((w2 >> 14) & 0xff) / 32
@@ -2433,7 +2436,7 @@ export function visibleEdges(
   out?: Uint8Array,
   groundRadius = 800,
 ): Uint8Array {
-  const vis = out ?? new Uint8Array(net.allEdges.length)
+  const vis = out ?? new Uint8Array(net.allEdgeIdCapacity)
   const { cx, cz, radius: er, motorway } = edgeGeom(net)
   for (let i = 0; i < cx.length; i++) {
     const r = (motorway[i] ? radius : groundRadius) + er[i]

@@ -46,7 +46,7 @@ export function drawCongestion(
     ctx.strokeStyle = CONGESTION_COLORS[level]
     for (const seg of segs) {
       if (seg.level !== level) continue
-      const e = net.allEdges[seg.edge]
+      const e = net.allEdgeById(seg.edge)
       if (!e) continue
       if (Math.hypot(e.cx - centerX, e.cz - centerZ) - e.radius > radius) continue
       const [s0, s1] = congestionRange(e, seg.bin)

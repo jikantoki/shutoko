@@ -330,13 +330,14 @@ export class Autopilot {
     dest: { edgeId: number; s: number; name: string },
     hour: number,
   ): Generator<void, PlanResult, void> {
-    const destEdge = this.net.edges[dest.edgeId]
+    const destEdge = this.net.edgeById(dest.edgeId)
     if (!destEdge) return { ok: false, reason: '目的地の道路が見つかりません' }
     // 目的地の向きのあるエッジ（対面通行は両方向から到達できればよい）
     const destCands: { edge: Edge; s: number }[] = []
     if (destEdge.sim) destCands.push({ edge: destEdge, s: clamp(dest.s, 0, destEdge.length) })
     if (!destEdge.oneway && destEdge.reverseId >= 0) {
-      const r = this.net.allEdges[destEdge.reverseId]
+      const r = this.net.allEdgeById(destEdge.reverseId)!
+      if (!r) return { ok: false, reason: '目的地の道路が読み込み範囲外です' }
       destCands.push({ edge: r, s: clamp(r.length - dest.s, 0, r.length) })
     }
     if (destCands.length === 0) return { ok: false, reason: '目的地の道路には車で入れません' }
@@ -350,7 +351,7 @@ export class Autopilot {
       destById.has(startEdge.id) && (destById.get(startEdge.id) ?? 0) < startS - 3 &&
       destCands.length === 1
 
-    const n = this.net.allEdges.length
+    const n = this.net.allEdgeIdCapacity
     // 作業配列は使い回す（分割実行中に割り込んだ探索だけ自前で確保する）。
     // 世代印で有効範囲を管理するので、初期化・復元の一括処理はない
     const shared = !this.planBusy
@@ -461,7 +462,8 @@ export class Autopilot {
       // 呼び出し側の時間予算を細かく守れるようにする
       if (++pops % 128 === 0) yield
       if (f > bestGoal) break
-      const e = this.net.allEdges[eid]
+      const e = this.net.allEdgeById(eid)
+      if (!e) continue
       const g = dist[eid]
       const isReentry = loopRequired && eid === startEdge.id && reentered && stamp[eid] === -gen
       if (stamp[eid] === -gen && !isReentry) continue
@@ -492,8 +494,8 @@ export class Autopilot {
       const nextCount = e.next.length + (cross ? cross.length : 0)
       for (let ni = 0; ni < nextCount; ni++) {
         const cid = ni < e.next.length ? e.next[ni] : cross![ni - e.next.length]
-        const c = this.net.allEdges[cid]
-        if (!c.sim || c === e) continue
+        const c = this.net.allEdgeById(cid)
+        if (!c || !c.sim || c === e) continue
         if (e.banned(cid, hour)) continue // 指定方向外進行禁止・右左折禁止
         const turn = turnType(e, c)
         if (turn === 'U' && e.noUturn) continue
@@ -524,7 +526,7 @@ export class Autopilot {
     // 経路を復元する
     const chain: Edge[] = []
     for (let cur = goalEdge; cur >= 0; cur = prev[cur]) {
-      chain.push(this.net.allEdges[cur])
+      chain.push(this.net.allEdgeById(cur)!)
       if (cur === startEdge.id && chain.length > 1 && !loopRequired) break
       if (chain.length > 100000) break
     }

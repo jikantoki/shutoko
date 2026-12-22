@@ -237,7 +237,7 @@ export class CountrySigns {
       let best: Edge | null = null
       let bestScore = -Infinity
       for (const id of cur.next) {
-        const n = this.net.allEdges[id]
+        const n = this.net.allEdgeById(id)
         if (!n || n.link || n.tunnel) continue
         if (!(COUNTRY_SIGN_KINDS as readonly string[]).includes(n.kind)) continue
         // 高速から一般道（出口の先）へ、一般道から高速へは延ばさない

@@ -112,7 +112,7 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
     const vehicles = sims[i].vehicles
     for (let vi = 0; vi < vehicles.length; vi += stride) {
       const v = vehicles[vi]
-      const e = v.active ? net.allEdges[v.edge] : undefined
+      const e = v.active ? net.allEdgeById(v.edge)! : undefined
       if (!e) {
         u16[o >> 1] = ABSENT
         u16[(o >> 1) + 1] = ABSENT
@@ -134,7 +134,7 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
     if (k >= n) break
     sim.forEachDensityCell((cell) => {
       if (k >= n || cell.count < 2) return
-      const e = net.allEdges[cell.edge]
+      const e = net.allEdgeById(cell.edge)!
       const dots = Math.min(4, Math.floor(cell.count / 3))
       for (let d = 0; d < dots && k < n; d++) {
         const sPos = cell.s0 + ((cell.s1 - cell.s0) * (d + 0.5)) / dots

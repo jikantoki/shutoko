@@ -49,7 +49,7 @@ export class EdgeGrid {
     this.net = net
     const hit = sharedEdgeGrids.get(net)
     if (hit) return hit
-    this.stamp = new Uint32Array(net.edges.length)
+    this.stamp = new Uint32Array(net.edgeIdCapacity)
     if (net.edges.length) {
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
       for (const e of net.edges) {
@@ -95,8 +95,9 @@ export class EdgeGrid {
       for (let cz = Math.max(0, z0); cz <= Math.min(this.gh - 1, z1); cz++) {
         const cell = cx * this.gh + cz
         for (let k = this.start[cell]; k < this.start[cell + 1]; k++) {
-          const e = this.net.edges[this.items[k]]
-          if (this.stamp[e.id] === this.frame) continue
+          // items は全域ID（部分構築では edges の添字と一致しない）
+          const e = this.net.edgeById(this.items[k])
+          if (!e || this.stamp[e.id] === this.frame) continue
           this.stamp[e.id] = this.frame
           out.push(e)
         }

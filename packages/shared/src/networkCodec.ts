@@ -125,7 +125,16 @@ interface Header {
   hasTurns: boolean
 }
 
-export function encodeNetwork(data: NetworkData): Uint8Array {
+export interface EncodeNetworkOptions {
+  /**
+   * from / to を連番に置き換えずそのまま書く（タイル分割用）。
+   * タイルをまたいで同じノードだと分かるよう、分割前の連番を保つ。
+   * 復号側は同じ形式として読める（値の意味だけが違う）
+   */
+  preserveNodeIds?: boolean
+}
+
+export function encodeNetwork(data: NetworkData, opts?: EncodeNetworkOptions): Uint8Array {
   const strings = ['']
   const stringId = new Map<string, number>([['', 0]])
   const sid = (s: string | undefined) => {
@@ -141,6 +150,7 @@ export function encodeNetwork(data: NetworkData): Uint8Array {
   // ノードIDは同一性だけが意味を持つので、出現順の連番に置き換える
   const nodeId = new Map<number, number>()
   const nid = (v: number) => {
+    if (opts?.preserveNodeIds) return v
     let id = nodeId.get(v)
     if (id === undefined) { id = nodeId.size; nodeId.set(v, id) }
     return id
@@ -181,12 +191,13 @@ export function encodeNetwork(data: NetworkData): Uint8Array {
     const nameId = sid(e.name), refId = sid(e.ref), destId = sid(e.dest)
     // 有るものだけ書くためのビットマスク
     w.u8((nameId ? 1 : 0) | (refId ? 2 : 0) | (destId ? 4 : 0) |
-      (e.npt ? 8 : 0) | (e.bust ? 16 : 0))
+      (e.npt ? 8 : 0) | (e.bust ? 16 : 0) | (e.rev !== undefined ? 32 : 0))
     if (e.npt) { w.varint(e.npt[0]); w.varint(e.npt[1]) }
     if (e.bust) { w.varint(e.bust[0]); w.varint(e.bust[1]) }
     if (nameId) w.varint(nameId)
     if (refId) w.varint(refId)
     if (destId) w.varint(destId)
+    if (e.rev !== undefined) w.varint(e.rev)
     w.varint(e.next.length)
     for (const n of e.next) w.svarint(n - e.id)
     const pointCount = Math.floor(e.pts.length / 3)
@@ -286,6 +297,7 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
       const name = mask & 1 ? str(r.varint()) : undefined
       const ref = mask & 2 ? str(r.varint()) : undefined
       const dest = mask & 4 ? str(r.varint()) : undefined
+      const rev = mask & 32 ? r.varint() : undefined
       const nextLen = r.varint()
       const next: number[] = new Array(nextLen)
       for (let j = 0; j < nextLen; j++) next[j] = id + r.svarint()
@@ -308,6 +320,7 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
         ...(bus ? { bus: bus as 1 | 2 } : {}),
         ...(bust ? { bust } : {}),
         ...(nu ? { nu: 1 as const } : {}),
+        ...(rev !== undefined ? { rev } : {}),
         next,
       }
     }

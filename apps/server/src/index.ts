@@ -1457,7 +1457,7 @@ wss.on('connection', (ws, req) => {
         c.sigCount = 0
       }
       if (++c.sigCount > 5 || !c.auto) return
-      const edge = net.allEdges[msg.edge]
+      const edge = net.allEdgeById(msg.edge)
       if (!edge || edge.signal < 0 || edge.signalGroup < 0) return
       const n = edge.pointCount - 1
       const dx = edge.xs[n] - c.player.x

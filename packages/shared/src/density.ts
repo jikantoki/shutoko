@@ -197,8 +197,8 @@ export class DensityField {
 
   constructor(net: RoadNetwork, edges: Edge[], mode: 'motorway' | 'ground') {
     this.mode = mode
-    this.firstCell = new Int32Array(net.allEdges.length).fill(-1)
-    this.binsOf = new Uint8Array(net.allEdges.length)
+    this.firstCell = new Int32Array(net.allEdgeIdCapacity).fill(-1)
+    this.binsOf = new Uint8Array(net.allEdgeIdCapacity)
     let cells = 0
     for (const e of edges) {
       const nb = Math.max(1, Math.ceil(e.length / DENSITY_BIN_M))
@@ -294,7 +294,7 @@ export class DensityField {
         let totalW = 0
         let exitW = 0
         for (const nid of e.next) {
-          const ne = net.allEdges[nid]
+          const ne = net.allEdgeById(nid); if (!ne) continue
           const w = this.routeWeight(e, ne)
           totalW += w
           const target = this.firstCell[nid]

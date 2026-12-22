@@ -140,7 +140,9 @@ export class RegSigns {
         const allowed = new Set<string>()
         for (const id of e.next) {
           if (e.turnBans.some((b) => b.to === id)) continue
-          const t = turnType(e, net.allEdges[id])
+          const ne = net.allEdgeById(id)
+          if (!ne) continue
+          const t = turnType(e, ne)
           if (t !== 'U') allowed.add(t)
         }
         const k = ['L', 'S', 'R'].filter((c) => allowed.has(c)).join('')

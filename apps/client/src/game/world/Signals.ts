@@ -424,7 +424,8 @@ function placePole(net: RoadNetwork, e: Edge, s: number): { edge: Edge; s: numbe
     let best: Edge | null = null
     let bestCos = 0.7
     for (const id of cur.prev) {
-      const p = net.allEdges[id]
+      const p = net.allEdgeById(id)
+      if (!p) continue
       const n = p.pointCount - 1
       const px = p.xs[n] - p.xs[n - 1], pz = p.zs[n] - p.zs[n - 1]
       const cos = (px * dx + pz * dz) / (l * (Math.hypot(px, pz) || 1))

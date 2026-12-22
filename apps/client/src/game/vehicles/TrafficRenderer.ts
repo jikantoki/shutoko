@@ -575,14 +575,14 @@ export class TrafficRenderer {
       if (Math.abs(snap.lanePos[i] - lane) > 0.6) continue
       let s: number
       if (snap.edge[i] === edge.id) s = snap.s[i]
-      else if (prev.length && prev.includes(snap.edge[i])) s = snap.s[i] - this.net.allEdges[snap.edge[i]].length
+      else if (prev.length && prev.includes(snap.edge[i])) s = snap.s[i] - (this.net.allEdgeById(snap.edge[i])?.length ?? 0)
       else continue
       if (s < s0 || s > s1 || s <= bestS) continue
       best = i
       bestS = s
     }
     if (best < 0) return null
-    const e = this.net.allEdges[snap.edge[best]]
+    const e = this.net.allEdgeById(snap.edge[best])!
     const smp = this.net.sample(e, snap.s[best], RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1)), this.sample)
     return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best], type: snap.type[best], s: bestS }
   }

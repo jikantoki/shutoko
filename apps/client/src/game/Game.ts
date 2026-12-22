@@ -64,6 +64,14 @@ import {
   type LoadingStage,
 } from './loadingProgress.ts'
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
+import {
+  REGION_RELOAD_DIST,
+  loadTileNetwork,
+  saveRegionJump,
+  saveRegionPos,
+  takeRegionJump,
+  takeRegionPos,
+} from './networkTilesClient.ts'
 import { WrongWayTracker, wrongWaySpeedMps } from './wrongWay.ts'
 import { FinalLoadingTracker } from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
@@ -379,6 +387,9 @@ export class Game {
   private camDir = new THREE.Vector3()
   private quality!: QualityPreset
   private net!: RoadNetwork
+  /** タイル遅延読み込みの中心（null = 全域読み込み） */
+  private tileCenter: { x: number; z: number } | null = null
+  private regionReloading = false
   private index!: RoadIndex
   private roads!: RoadBuilder
   private props!: Props
@@ -784,18 +795,44 @@ export class Game {
 
     this.setLoading('prepare', 1)
     this.setLoading('networkFetch', 0, '道路データを読み込み中…')
-    const res = await fetchNetworkWithProgress(
-      `${DATA}/road/network`,
-      decodeNetwork,
-      (ratio) => this.setLoading('networkFetch', ratio),
-      () => this.setLoading('networkParse', 0, '道路データを解析中…'),
+    // タイル分割データがあれば近傍タイル＋粗い全体グラフだけを常駐させる
+    // （一都三県拡大で全域構築ヒープが収まらなくなる対策）。中心は
+    // 地域再読み込みで残した位置、保存位置、なければ原点（東京駅付近）
+    const regionPos = takeRegionPos()
+    const savedPos = accountProgress.position
+    const tileCenter =
+      regionPos ??
+      (savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.z)
+        ? { x: savedPos.x, z: savedPos.z }
+        : { x: 0, z: 0 })
+    const tileNet = await loadTileNetwork(DATA, tileCenter, (ratio) =>
+      this.setLoading('networkFetch', ratio),
     )
-    if (!res.ok || !res.data) {
-      hud.loading = '道路データがありません（npm run data で作成してください）'
-      hud.loadingProgress = -1
-      return
+    let data: NetworkData
+    let netOpts: { partial: boolean; totalEdges?: number; totalAllEdges?: number } | undefined
+    if (tileNet) {
+      data = tileNet.data
+      this.tileCenter = tileNet.center
+      netOpts = {
+        partial: true,
+        totalEdges: tileNet.manifest.totalEdges,
+        totalAllEdges: tileNet.manifest.totalAllEdges,
+      }
+      if (regionPos) saveRegionPos(regionPos)
+    } else {
+      const res = await fetchNetworkWithProgress(
+        `${DATA}/road/network`,
+        decodeNetwork,
+        (ratio) => this.setLoading('networkFetch', ratio),
+        () => this.setLoading('networkParse', 0, '道路データを解析中…'),
+      )
+      if (!res.ok || !res.data) {
+        hud.loading = '道路データがありません（npm run data で作成してください）'
+        hud.loadingProgress = -1
+        return
+      }
+      data = res.data
     }
-    const data = res.data
     if (this.disposed) return
     this.setLoading('networkParse', 1)
     // 外部アセット（GLB・PBR・スカイボックス）の先読み。地形・道路・小物が
@@ -807,7 +844,7 @@ export class Game {
     this.setLoading('terrain', 1)
     this.setLoading('networkBuild', 0, '道路を組み立て中…')
     await this.yieldToPaint()
-    this.net = new RoadNetwork(data)
+    this.net = new RoadNetwork(data, netOpts)
     // 道路の高さに地形の標高を足す（路面・物理・MOB の描画がすべて合う）。
     // データ作成時に標高込みで高さを決めてある（data.terrain がある）ときは足さない
     if (this.terrain && !data.terrain) applyTerrainToNetwork(this.net, this.terrain)
@@ -1060,6 +1097,11 @@ export class Game {
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
+    const pendingJump = takeRegionJump()
+    if (pendingJump && this.net.edgeById(pendingJump.edgeId)) {
+      // 地域再読み込み後のジャンプ先。料金は再読み込み前に未徴収なので通常どおり
+      setTimeout(() => this.jumpTo(pendingJump), 0)
+    }
     ui.startNavigation = (t) => this.startNavigation(t)
     ui.navigationDest = () =>
       this.nav
@@ -1508,7 +1550,7 @@ export class Game {
       s = hit.s
       if (edge.oneway) wrongWaySpeed = wrongWaySpeedMps(along, this.player.speed)
       if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
-        edge = this.net.allEdges[edge.reverseId]
+        edge = this.net.allEdgeById(edge.reverseId) ?? edge
         s = edge.length - s
       } else if (along < 0) {
         // 一方通行の道路を逆向きに走っている（信号・一時停止の判定対象にはしない）
@@ -1564,7 +1606,7 @@ export class Game {
     let lateral = hit.lateral
     // 対面通行の道路を逆向きに走っているときは、逆向きのエッジの上にいることにする
     if (!edge.oneway && along < 0 && edge.reverseId >= 0) {
-      edge = this.net.allEdges[edge.reverseId]
+      edge = this.net.allEdgeById(edge.reverseId) ?? edge
       s = edge.length - s
       lateral = -lateral
     }
@@ -1800,8 +1842,8 @@ export class Game {
     if (this.traffic.findInLane(edge, ln, s, s + 16)) return false
     if (remain < 16) {
       for (const id of edge.next) {
-        const ne = this.net.allEdges[id]
-        if (this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return false
+        const ne = this.net.allEdgeById(id)
+        if (ne && this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return false
       }
     }
     // 前に他プレイヤーがいる渋滞も対象外
@@ -1832,8 +1874,8 @@ export class Game {
     if (this.traffic.findInLane(edge, ln, s, s + 16)) return null
     if (remain < 16) {
       for (const id of edge.next) {
-        const ne = this.net.allEdges[id]
-        if (this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return null
+        const ne = this.net.allEdgeById(id)
+        if (ne && this.traffic.findInLane(ne, Math.min(ln, ne.simLanes - 1), 0, 16 - remain)) return null
       }
     }
     const f = this.traffic.findInLane(edge, ln, s - HALF_LEN * 2 - 15, s - HALF_LEN * 2 + 1.5)
@@ -1967,7 +2009,8 @@ export class Game {
       if (!pickup) continue
       const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, Infinity)
       if (!dropoff) continue
-      const pickupEdge = this.net.edges[pickup.edgeId]
+      const pickupEdge = this.net.edgeById(pickup.edgeId)
+      if (!pickupEdge) continue
       const plan = yield* this.autopilot.planSteps(
         { edge: pickupEdge, s: pickup.s },
         { edgeId: dropoff.edgeId, s: dropoff.s, name: dropoff.name },
@@ -2365,8 +2408,17 @@ export class Game {
       this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
       return
     }
-    const e = this.net.edges[t.edgeId]
-    if (!e) return
+    const e = this.net.edgeById(t.edgeId)
+    if (!e) {
+      // 常駐範囲外へのジャンプは、目的地を残して地域を読み込み直す
+      if (this.tileCenter && Number.isFinite(t.x) && Number.isFinite(t.z)) {
+        saveRegionPos({ x: t.x, y: this.player.position.y, z: t.z, h: this.player.heading })
+        saveRegionJump(t)
+        this.showNotice('目的地の地域データを読み込み直します…')
+        location.reload()
+      }
+      return
+    }
     const wasOnHighway = this.onHighway ?? this.player.hit?.edge.kind === 'motorway'
     const entry = this.highwayEntry ?? { x: this.player.position.x, z: this.player.position.z }
     this.cancelAutopilot('ジャンプしたため、手動運転に戻ります')
@@ -2762,8 +2814,8 @@ export class Game {
       if (along >= 0) {
         start = { edge: hit.edge, s: hit.s, lanePos: RoadNetwork.lanePosOf(hit.edge, hit.lateral) }
       } else if (!hit.edge.oneway && hit.edge.reverseId >= 0) {
-        const r = this.net.allEdges[hit.edge.reverseId]
-        start = { edge: r, s: r.length - hit.s, lanePos: RoadNetwork.lanePosOf(r, -hit.lateral) }
+        const r = this.net.allEdgeById(hit.edge.reverseId)
+        if (r) start = { edge: r, s: r.length - hit.s, lanePos: RoadNetwork.lanePosOf(r, -hit.lateral) }
       } else if (reroute) {
         // コースアウト後の再検索では、一方通行を逆向きに走っていても
         // その道路の正しい向きで経路を引く（コースは向き直す方向に出る）。
@@ -2777,14 +2829,14 @@ export class Game {
       // 再検索時は駐車場や路地へ入り込んでいても引けるよう、許容距離を広げる
       const near = this.findJump(this.player.position.x, this.player.position.z)
       if (near && near.distance <= (reroute ? 120 : 40)) {
-        const e = this.net.edges[near.edgeId]
-        if (e.sim) {
+        const e = this.net.edgeById(near.edgeId)
+        if (e?.sim) {
           const smp = this.net.sample(e, near.s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
           const along = this.player.forwardX * smp.dx + this.player.forwardZ * smp.dz
           if (along >= 0) start = { edge: e, s: near.s, lanePos: 0 }
           else if (!e.oneway && e.reverseId >= 0) {
-            const r = this.net.allEdges[e.reverseId]
-            start = { edge: r, s: r.length - near.s, lanePos: 0 }
+            const r = this.net.allEdgeById(e.reverseId)
+            if (r) start = { edge: r, s: r.length - near.s, lanePos: 0 }
           } else if (reroute) {
             start = { edge: e, s: near.s, lanePos: 0 }
           }
@@ -2792,6 +2844,7 @@ export class Game {
       }
       if (!start) return { ok: false, reason: '道路の上（またはすぐ近く）から案内を開始してください' }
     }
+    if (!start) return { ok: false, reason: '道路の上（またはすぐ近く）から案内を開始してください' }
     const plan = yield* this.autopilot.planSteps(start, t, this.clock.hour)
     if (!plan.ok) return { ok: false, reason: plan.reason }
     return { ok: true, route: plan.route, lanePos: start.lanePos }
@@ -3057,12 +3110,22 @@ export class Game {
   private spawn(): void {
     // サーバーに保存されていた最後の位置から再開する
     this.gauges.setInitial(accountProgress.fuel, accountProgress.odometerKm)
+    const region = takeRegionPos()
+    if (region) {
+      this.player.placeAt(region.x, region.y, region.z, region.h)
+      this.camPos.set(
+        region.x - this.player.forwardX * 8,
+        region.y + 3,
+        region.z - this.player.forwardZ * 8,
+      )
+      return
+    }
     const saved = accountProgress.position
     if (
       saved &&
       [saved.x, saved.y, saved.z, saved.h].every((v) => Number.isFinite(v)) &&
-      Math.abs(saved.x) < 20000 &&
-      Math.abs(saved.z) < 20000 &&
+      Math.abs(saved.x) < 120000 &&
+      Math.abs(saved.z) < 120000 &&
       saved.y > -10 &&
       saved.y < 200
     ) {
@@ -3514,7 +3577,8 @@ export class Game {
     if (!this.player || !this.autopilot) return '準備ができていません'
     const route = pickBenchRoute(this.net.edges)
     if (!route) return 'ベンチマーク経路が見つかりませんでした'
-    const startEdge = this.net.edges[route.startEdgeId]
+    const startEdge = this.net.edgeById(route.startEdgeId)
+    if (!startEdge) return 'ベンチマーク経路が見つかりませんでした'
     const plan = this.autopilot.plan(
       { edge: startEdge, s: route.startS },
       { edgeId: route.destEdgeId, s: route.destS, name: 'ベンチマーク終点' },
@@ -3915,6 +3979,24 @@ export class Game {
     return performance.now() - started
   }
 
+  /**
+   * タイル常駐範囲を大きく外れたら、位置を残して地域を読み込み直す。
+   * 配達・案内中は常駐の余裕がなくなるまで遅らせる（再読み込みで
+   * 配達・案内の状態が消えるため）。
+   */
+  private checkRegionReload(): void {
+    if (!this.tileCenter || this.regionReloading || this.bench || !this.player) return
+    const p = this.player.position
+    const dist = Math.hypot(p.x - this.tileCenter.x, p.z - this.tileCenter.z)
+    const limit = delivery.active || this.nav ? REGION_RELOAD_DIST + 1000 : REGION_RELOAD_DIST
+    if (dist < limit) return
+    this.regionReloading = true
+    this.savePosition()
+    saveRegionPos({ x: p.x, y: p.y, z: p.z, h: this.player.heading })
+    this.showNotice('地域データを読み込み直します…')
+    location.reload()
+  }
+
   private loop = (timestamp?: number): void => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
@@ -3937,6 +4019,7 @@ export class Game {
       this.renderer.shadowMap.needsUpdate = true
     }
     this.time += dt
+    this.checkRegionReload()
     const userInput = this.input.update()
     updateChatCooldown()
     if (this.bench) this.updateBenchmark(rawDt)

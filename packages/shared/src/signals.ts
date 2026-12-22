@@ -310,8 +310,8 @@ export class SignalPriority {
    */
   refreshEdgeRefs(): void {
     for (const reps of this.groupReps.values()) {
-      if (reps[0]) reps[0] = this.net.allEdges[reps[0].id]
-      if (reps[1]) reps[1] = this.net.allEdges[reps[1].id]
+      if (reps[0]) reps[0] = this.net.allEdgeById(reps[0].id)!
+      if (reps[1]) reps[1] = this.net.allEdgeById(reps[1].id)!
     }
   }
 
@@ -340,7 +340,7 @@ export class SignalPriority {
    * エッジが信号付きで距離・ETA が現実的な範囲かはここでも確認する。
    */
   request(owner: number, req: SignalPriorityRequest, now: number): SignalUpdate[] {
-    const edge = this.net.allEdges[req.edge]
+    const edge = this.net.allEdgeById(req.edge)
     if (!edge || edge.signal < 0 || edge.signalGroup < 0) return []
     if (!Number.isFinite(req.dist) || !Number.isFinite(req.eta)) return []
     if (req.dist < -30 || req.dist > 220 || req.eta < 0 || req.eta > 60) return []
@@ -392,7 +392,7 @@ export class SignalPriority {
     if (!lock || lock.returning) return []
     if (lock.holdUntil > 0) return [] // 通過後の保持中。解放は保持終了時の tick で行う
     if (reason === 'passed') {
-      const edge = this.net.allEdges[lock.edgeId]
+      const edge = this.net.allEdgeById(lock.edgeId)!
       const cur = this.control.phase(edge, now)
       if (cur.state === 0) {
         const cap = Math.min(lock.grantedAt + SIGNAL_LOCK_MAX, lock.greenAt + SIGNAL_PRIORITY_GREEN_MAX)
@@ -611,7 +611,7 @@ export class SignalPriority {
     if (!lock || lock.returning) return []
     const p = lock.phase
     const q = (1 - p) as 0 | 1
-    const edge = this.net.allEdges[lock.edgeId]
+    const edge = this.net.allEdgeById(lock.edgeId)!
     const cur = this.control.phase(edge, now)
     const segs: SignalSegment[] = []
     const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {

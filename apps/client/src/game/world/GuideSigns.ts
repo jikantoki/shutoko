@@ -516,7 +516,7 @@ export class GuideSigns {
     if (!e.tunnel) return false
     if (!this.layout) return true
     const back = e.reverseOf >= 0
-    const base = back ? this.net.edges[e.reverseOf] : e
+    const base = (back ? this.net.edgeById(e.reverseOf) : e) ?? e
     return !this.layout.underpass.openAt(base, back ? e.length - at : at)
   }
 
@@ -566,7 +566,7 @@ export class GuideSigns {
       const { edge, len } = stack.pop()!
       if (seen.has(edge.id) || len > 3000) continue
       seen.add(edge.id)
-      const nexts = [...edge.next.map((n) => this.net.edges[n]).filter(Boolean), ...(this.edgesFrom.get(edge.to) ?? [])]
+      const nexts = [...edge.next.map((n) => this.net.edgeById(n)).filter((x): x is Edge => !!x), ...(this.edgesFrom.get(edge.to) ?? [])]
       // ランプがそこで終わる（一般道へ降りた先がデータに無い）のも出口
       if (nexts.length === 0) return true
       for (const nx of nexts) {
@@ -642,7 +642,7 @@ export class GuideSigns {
     while (cur && len < 1500) {
       if (!cur.link && cur.name) return shortRoute(cur.name)
       len += cur.length
-      cur = cur.next.length ? this.net.allEdges[cur.next[0]] : undefined
+      cur = cur.next.length ? this.net.allEdgeById(cur.next[0]) : undefined
     }
     if (e.link) return jname ? jname.replace(/ジャンクション|JCT/, '') + '方面' : '出口'
     return shortRoute(e.name || e.ref || '首都高速')
@@ -663,8 +663,8 @@ export class GuideSigns {
       const text = e.dest.trim()
       if (!text || e.kind === 'motorway' || e.length < 20) continue
       for (const pid of e.prev) {
-        const approach = net.allEdges[pid]
-        if (approach.kind === 'motorway') continue
+        const approach = net.allEdgeById(pid)
+        if (!approach || approach.kind === 'motorway') continue
         const angle = angleDiff(headingAtEnd(approach), headingAtStart(e))
         if (Math.abs(angle) > 2.6) continue // Uターン
         const place = this.bluePlacement(approach, undefined, smp)
@@ -833,8 +833,8 @@ export class GuideSigns {
         // （看板を出さない1車線 tertiary の進入方向からの流出も含める）
         for (const approach of arm.approaches) {
           for (const id of approach.next) {
-            const e = net.allEdges[id]
-            if (e.kind === 'motorway' || e.link) continue
+            const e = net.allEdgeById(id)
+            if (!e || e.kind === 'motorway' || e.link) continue
             if (Math.abs(angleDiff(arm.heading, headingAtStart(e))) > 2.6) continue // Uターン
             if (!blueExitIds.has(e.id)) {
               blueExitIds.add(e.id)
@@ -868,8 +868,8 @@ export class GuideSigns {
     const seenExit = new Set<number>()
     for (const from of merged) {
       for (const id of from.next) {
-        const e = net.allEdges[id]
-        if (e.kind === 'motorway' || e.link || seenExit.has(e.id)) continue
+        const e = net.allEdgeById(id)
+        if (!e || e.kind === 'motorway' || e.link || seenExit.has(e.id)) continue
         const angle = angleDiff(heading, headingAtStart(e))
         if (Math.abs(angle) > 2.6) continue // Uターン
         seenExit.add(e.id)
@@ -910,8 +910,8 @@ export class GuideSigns {
         dist += cur.length
         const heading = headingAtEnd(cur)
         const next: Edge | undefined = cur.next
-          .map((id) => net.allEdges[id])
-          .filter((e) => e.kind !== 'motorway' && !e.link)
+          .map((id) => net.allEdgeById(id))
+          .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link)
           .sort((a, b) => Math.abs(angleDiff(heading, headingAtStart(a))) - Math.abs(angleDiff(heading, headingAtStart(b))))[0]
         if (!next || Math.abs(angleDiff(heading, headingAtStart(next))) > 0.7) break
         cur = next
@@ -1056,8 +1056,8 @@ export class GuideSigns {
       remain -= cur.length
       walked += cur.length
       const candidates = cur.prev
-        .map((id) => net.allEdges[id])
-        .filter((e) => e.kind !== 'motorway' && !e.link && (exact || (e.signal < 0 && !e.innerSignal)))
+        .map((id) => net.allEdgeById(id))
+        .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link && (exact || (e.signal < 0 && !e.innerSignal)))
       if (!candidates.length) {
         if (exact) return null
         break
@@ -1092,7 +1092,7 @@ export class GuideSigns {
     if (exact) {
       if (Math.abs(dist - targetDist) > 0.01) return null
       // 交差点のすぐ先（上流側の交差点の出口付近）に立つ場合は置かない
-      if (at < 5 && cur.prev.some((id) => net.allEdges[id].signal >= 0 || net.allEdges[id].innerSignal)) return null
+      if (at < 5 && cur.prev.some((id) => { const pe = net.allEdgeById(id); return !!pe && (pe.signal >= 0 || pe.innerSignal) })) return null
     } else if (dist < BLUE_DIST / 2) return null
     const lanes = lanesOverride ?? approach.simLanes
     const scale = lanes >= 2 ? Math.pow(1.2, Math.min(lanes, 3) - 1) : 1
@@ -1158,8 +1158,8 @@ export class GuideSigns {
       // 次はなるべく真っ直ぐで、同じ名前・番号の道路をたどる
       const heading = headingAtEnd(cur)
       const nexts: Edge[] = cur.next
-        .map((id) => net.allEdges[id])
-        .filter((e) => e.kind !== 'motorway' && !e.link)
+        .map((id) => net.allEdgeById(id))
+        .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link)
         .sort((a, b) => {
           const score = (e: Edge) =>
             Math.abs(angleDiff(heading, headingAtStart(e))) -
@@ -1215,8 +1215,8 @@ export class GuideSigns {
       }
       const heading = headingAtEnd(cur)
       const nexts: Edge[] = cur.next
-        .map((id) => net.allEdges[id])
-        .filter((e) => e.kind !== 'motorway' && !e.link && !visited.has(e.id))
+        .map((id) => net.allEdgeById(id))
+        .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link && !visited.has(e.id))
         .sort((a, b) => {
           const score = (e: Edge) =>
             Math.abs(angleDiff(heading, headingAtStart(e))) -
@@ -1482,8 +1482,8 @@ export class GuideSigns {
       while ((!refs.length || !roadName) && exit.length <= 30 && scanned < 60) {
         const heading = headingAtEnd(cur)
         const next = cur.next
-          .map((id) => net.allEdges[id])
-          .filter((e) => e.kind !== 'motorway' && !e.link && !visited.has(e.id))
+          .map((id) => net.allEdgeById(id))
+          .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link && !visited.has(e.id))
           .sort(
             (a, b) =>
               Math.abs(angleDiff(heading, headingAtStart(a))) -
@@ -1506,8 +1506,8 @@ export class GuideSigns {
         remain -= placeEdge.length
         const heading = headingAtEnd(placeEdge)
         const next = placeEdge.next
-          .map((id) => net.allEdges[id])
-          .filter((e) => e.kind !== 'motorway' && !e.link && !placeVisited.has(e.id))
+          .map((id) => net.allEdgeById(id))
+          .filter((e): e is Edge => !!e && e.kind !== 'motorway' && !e.link && !placeVisited.has(e.id))
           .sort(
             (a, b) =>
               Math.abs(angleDiff(heading, headingAtStart(a))) -
