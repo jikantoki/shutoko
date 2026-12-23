@@ -95,6 +95,17 @@ export function headlightBoost(rain: number, tunnel: number): number {
 export const HEADLIGHT_FILL_RATIO = 0.3
 
 /**
+ * ヘッドライトの色による地面照射の倍率（2026-12-24）。
+ * 白色は地面を今の二倍よく照らす。ハロゲンと黄色は従来どおり。
+ * 配光角・向き（ライトカット）は変えず、主灯の強さだけに掛ける。
+ * 補助灯は主灯の HEADLIGHT_FILL_RATIO 倍として追従するので、
+ * 主灯＋補助灯の合計も白色だけ二倍になる。
+ */
+export function headlightGroundScale(head: 'white' | 'halogen' | 'yellow'): number {
+  return head === 'white' ? 2 : 1
+}
+
+/**
  * 自車スポットライトの配光（ライトカット）。
  * 実車のロービームとフォグランプはカットラインより上を照らさない。
  * three.js の SpotLight.map（クッキー）は castShadow 必須で影パスが増え

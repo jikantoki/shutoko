@@ -37,7 +37,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
-import { HIGH_BEAM, LOW_BEAM } from '../glare.ts'
+import { headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
 
 export interface Obstacle {
@@ -288,10 +288,13 @@ export class PlayerCar {
     this.heads.visible = on || this.flashing
     this.fog.visible = on && this.opts.fog !== 'off'
     // 路面を照らす光（昼間に手動で付けたときも少し照らす。パッシング中は強く）
+    // 白色ヘッドライトだけ地面照射を二倍にする（ハロゲン・黄色は従来どおり。
+    // 配光は下のライトカットのまま変えない。glare.ts の headlightGroundScale）
+    const groundScale = headlightGroundScale(this.opts.head)
     this.headlight.intensity = this.flashing
-      ? 140 * Math.max(this.night, 0.35)
+      ? 140 * Math.max(this.night, 0.35) * groundScale
       : on
-        ? 75 * Math.max(this.night, 0.25)
+        ? 75 * Math.max(this.night, 0.25) * groundScale
         : 0
     // ライトカット: パッシング中だけハイビーム配光（上も照らす）、
     // それ以外はロービーム配光でライト位置より上を照らさない

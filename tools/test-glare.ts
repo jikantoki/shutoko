@@ -11,6 +11,7 @@ import {
   bloomParams,
   FOG_BEAM,
   headlightBoost,
+  headlightGroundScale,
   HIGH_BEAM,
   LOW_BEAM,
   HEADLIGHT_FILL_RATIO,
@@ -80,6 +81,10 @@ assert(wetReflectionStrength(0, 1) === 0, '乾いていれば映り込みなし'
 assert(headlightBoost(1, 0) <= 1.2, `雨のヘッドライト増しは+20%以下（${headlightBoost(1, 0)}）`)
 assert(headlightBoost(0, 0) === 1, '通常時は増しなし')
 assert(HEADLIGHT_FILL_RATIO <= 0.3, `補助灯は主灯の30%以下（${HEADLIGHT_FILL_RATIO}）`)
+// 白色ヘッドライトだけ地面照射が二倍。ハロゲン・黄色は従来どおり
+assert(headlightGroundScale('white') === 2, `白色の地面照射は二倍（${headlightGroundScale('white')}）`)
+assert(headlightGroundScale('halogen') === 1, `ハロゲンの地面照射は従来どおり（${headlightGroundScale('halogen')}）`)
+assert(headlightGroundScale('yellow') === 1, `黄色の地面照射は従来どおり（${headlightGroundScale('yellow')}）`)
 
 // ライトカット: ロービームとフォグ補助灯は円錐の上端が水平以下
 // （aimDown >= angle）でライト位置より上を照らさず、
