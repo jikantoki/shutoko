@@ -12,6 +12,7 @@ import { LandUse } from './LandUse.ts'
 import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
+import { fogDensityFactor, wetGroundStep } from './natureMath.ts'
 
 /**
  * 霧がかからない距離（m）。この距離までは霧（大気散乱）を全くかけず、運転に必要な 500m 先まではくっきり見えるようにする。
@@ -38,10 +39,13 @@ const skyFragment = /* glsl */ `
   uniform float glow;
   uniform float stars;
   uniform float sunset;
+  uniform float twilight;
   uniform float day;
   uniform float cloudCover;
   uniform float rain;
   uniform float time;
+  uniform vec2 cityDir;
+  uniform float cityFocus;
   varying vec3 vDir;
 
   float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -64,8 +68,8 @@ const skyFragment = /* glsl */ `
     }
     return v;
   }
-  // 細部の2系統目と陰影用（2オクターブ）。2系統目を4→2オクターブに落として
-  // 浮いた分を太陽方向へずらした密度サンプルに回すため、ハッシュ総数は従来以下
+  // 細部の2系統目と陰影・歪み用（2オクターブ）。ハッシュ総数を増やさないため、
+  // 歪み（ドメインワープ）と陰影はこの軽い系統でまかなう
   float cloudNoise2(vec2 p) {
     return noise(p) * 0.62 + noise(p * 2.13 + vec2(17.3, 9.1)) * 0.31;
   }
@@ -74,32 +78,61 @@ const skyFragment = /* glsl */ `
     vec3 d = normalize(vDir);
     float y = max(d.y, 0.0);
     float s = max(dot(d, sunDir), 0.0);
-    // 基本のグラデーション。夕方は太陽側の地平線が強く焼ける
-    vec3 col = mix(horizon, zenith, pow(y, 0.38));
+    vec2 flatD = normalize(d.xz + vec2(1e-5));
+    // 基本のグラデーションは地平線・中空・天頂の3段。地平線では霧色と
+    // 同じ horizon に一致させ、遠景と空の境界線を出さない
+    vec3 midSky = mix(horizon, zenith, 0.52);
+    vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.2, y));
+    col = mix(col, zenith, smoothstep(0.08, 0.62, y));
+    // 昼の地平線際はエアロゾルで白く霞む（東京の空らしい淡い帯）
+    col = mix(col, horizon * 1.05 + vec3(0.018, 0.016, 0.012),
+      exp(-y * 15.0) * 0.42 * day * (1.0 - sunset) * (1.0 - cloudCover * 0.5));
     float horizonBand = exp(-y * 7.0);
+    // 夕焼け: 太陽側の地平線が焼け、少し上は紫がかる
     col += vec3(0.55, 0.20, 0.05) * horizonBand * pow(s, 3.0) * sunset * (1.0 - cloudCover * 0.75);
     col += vec3(0.22, 0.10, 0.16) * exp(-y * 3.2) * sunset * (1.0 - cloudCover * 0.6);
-    // 反対側の空は青紫に沈む（地球影）
-    float anti = max(dot(normalize(vec3(d.x, 0.0, d.z)), normalize(vec3(-sunDir.x, 0.0, -sunDir.z))), 0.0);
-    col += vec3(0.03, 0.035, 0.09) * horizonBand * pow(anti, 2.0) * sunset;
-    // 夜は街明かりで地平線がオレンジに明るい（雨・曇りでは雲底に反射して強まる）
+    // ブルーアワーの残照（沈んだ太陽の側に残る橙）と、反対側の地球影の青紫。
+    // 地球影の上端は薄桃色の帯（ビーナスベルト）になる
+    col += vec3(0.34, 0.15, 0.09) * horizonBand * pow(s, 2.0) * twilight * (1.0 - cloudCover * 0.7);
+    float anti = max(dot(flatD, normalize(-sunDir.xz + vec2(1e-5))), 0.0);
+    col += vec3(0.03, 0.035, 0.09) * horizonBand * pow(anti, 2.0) * max(sunset, twilight);
+    col += vec3(0.13, 0.05, 0.09) * exp(-abs(y - 0.07) * 16.0) * pow(anti, 2.0)
+      * twilight * (1.0 - cloudCover * 0.7);
+    // 夜は街明かりで地平線がオレンジに明るい（雨・曇りでは雲底に反射して強まる）。
+    // 都市中心（原点方向）へ寄せ、郊外では中心方向だけが強く光る。
+    // 方位のむらは円周上で連続な座標で引くので継ぎ目が出ない
     float cityGlow = glow * (1.0 + 0.7 * cloudCover);
-    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * cityGlow;
-    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * cityGlow;
+    float towardCity = 0.5 + 0.5 * dot(flatD, cityDir);
+    float cityBias = mix(1.0, 0.42 + 1.2 * pow(towardCity, 2.0), cityFocus);
+    float cityMottle = 0.82 + 0.36 * noise(flatD * 2.7 + 5.0);
+    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * cityGlow * cityBias * cityMottle;
+    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * cityGlow * cityBias;
     // 太陽（本体と、まわりのにじみ）。曇りでは雲の後ろのぼんやりした明るさだけ残る。
     // 芯を強くしすぎると夕方に太陽へ向かう区間で白飛びし標識が読めなくなるため、
-    // 芯の上限を下げて中間のハローで豪華さを補う（グレア上限。docs/visual-improvements.md）
+    // 芯の上限を下げて中間のハローで豪華さを補う（グレア上限。docs/visual-improvements.md）。
+    // 前方散乱の広い明るさだけ少し足し、太陽側の空全体が自然に明るくなるようにする
     col += sunDisc * (pow(s, 900.0) * 14.0 + pow(s, 90.0) * 0.25 + pow(s, 12.0) * 0.35);
+    col += vec3(0.55, 0.48, 0.4) * pow(s, 3.0) * 0.07 * day * (1.0 - cloudCover * 0.8);
     col += vec3(0.9, 0.75, 0.55) * pow(s, 6.0) * 0.10 * cloudCover * day;
-    // 月（円盤とにじみ。欠けは簡易に、方向で明暗をつける）
+    // 月（円盤とにじみ）。欠けの明暗と海（暗い模様）を薄く付け、
+    // 均一な白丸に見えないようにする
     float m = max(dot(d, moonDir), 0.0);
     float moonDisc = smoothstep(0.9993, 0.9997, m);
-    col += vec3(0.75, 0.82, 1.0) * moonDisc * 1.6 * moon;
+    if (moonDisc > 0.001 && moon > 0.001) {
+      vec3 moonSide = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)) + vec3(1e-5));
+      vec3 moonUp = cross(moonSide, moonDir);
+      vec2 moonUv = vec2(dot(d, moonSide), dot(d, moonUp)) / 0.037;
+      float phaseShade = 0.62 + 0.38 * smoothstep(-0.9, 0.35, moonUv.x);
+      float maria = 0.82 + 0.18 * noise(moonUv * 3.1 + 4.0);
+      float limb = 1.0 - 0.25 * clamp(dot(moonUv, moonUv), 0.0, 1.0);
+      col += vec3(0.75, 0.82, 1.0) * moonDisc * 1.6 * moon * phaseShade * maria * limb;
+    }
     col += vec3(0.35, 0.42, 0.65) * pow(m, 90.0) * 0.22 * moon;
     #ifndef LITE
     // 星（雲があると隠れる）。セル全体を光らせると大きなぼんやりした点になるので、
     // セル内のランダムな位置に、画面のピクセル幅に合わせた半径の小さな点として描く。
-    // 解像度や動的解像度が変わっても直径はおよそ1ピクセル前後に保たれ、ぼやけない
+    // 解像度や動的解像度が変わっても直径はおよそ1ピクセル前後に保たれ、ぼやけない。
+    // 色は青白い星と暖色の星を混ぜ、地平線際は光害と大気で消える
     vec3 starP = d * 300.0;
     vec3 starCell = floor(starP);
     float starHash = hash(starCell);
@@ -109,26 +142,33 @@ const skyFragment = /* glsl */ `
     float starR = clamp(starPx * 0.45, 0.06, 0.22);
     float starDist = length(starP - starCenter);
     float starCore = 1.0 - smoothstep(starR * 0.25, starR, starDist);
-    float starBright = 0.35 + 0.6 * clamp((starHash - 0.9975) / 0.0025, 0.0, 1.0);
-    float star = step(0.9975, starHash) * starCore * smoothstep(0.15, 0.5, y);
+    float starBright = 0.3 + 0.65 * pow(clamp((starHash - 0.9975) / 0.0025, 0.0, 1.0), 1.6);
+    float extinction = smoothstep(0.1, 0.55, y) * (1.0 - 0.55 * exp(-y * 6.0) * glow);
+    float star = step(0.9975, starHash) * starCore * extinction;
     float twinkle = 0.85 + 0.15 * sin(time * 2.0 + starHash * 80.0);
-    col += vec3(0.85, 0.9, 1.0) * star * starBright * stars * twinkle;
+    vec3 starCol = mix(vec3(1.0, 0.85, 0.7), vec3(0.8, 0.88, 1.0), fract(starHash * 7.31));
+    col += starCol * star * starBright * stars * twinkle;
 
     // ---- 雲 ----
-    // 空を平面に投影してノイズを引く（地平線近くは遠くの雲として潰れる）
+    // 空を平面に投影してノイズを引く（地平線近くは遠くの雲として潰れる）。
+    // 低周波の歪み（ドメインワープ）で座標自体を曲げ、ノイズの繰り返し感を消す
     if (d.y > 0.005) {
       vec2 cuv = d.xz / (d.y + 0.14);
       vec2 drift = vec2(time * 0.006, time * 0.0022);
-      float n = cloudNoise(cuv * 0.55 + drift);
-      float n2 = cloudNoise2(cuv * 1.7 - drift * 1.6 + 31.0);
+      vec2 warp = vec2(
+        cloudNoise2(cuv * 0.21 + drift * 0.6),
+        cloudNoise2(cuv * 0.21 - drift * 0.45 + 7.3)) - 0.5;
+      vec2 cuvW = cuv + warp * 0.6 * (1.0 - cloudCover * 0.45);
+      float n = cloudNoise(cuvW * 0.55 + drift);
+      float n2 = cloudNoise2(cuvW * 1.7 - drift * 1.6 + 31.0);
       float density = n * 0.78 + n2 * 0.36;
       // 太陽方向へ少しずらした密度との差で雲の厚みを出す（太陽側の縁が明るく、
       // 反対側が暗い）。ずらしはUV空間で小さく、二重像にならない範囲に留める
       vec2 sunUv = normalize(sunDir.xz + vec2(1e-5)) * 0.018;
-      float densitySun = cloudNoise2((cuv + sunUv) * 0.55 + drift) * 1.11;
+      float densitySun = cloudNoise2((cuvW + sunUv) * 0.55 + drift) * 1.11;
       float cloudShade = clamp((densitySun - n) * 1.2, -0.2, 0.2);
       // 快晴でも少しだけ浮かぶ。曇り・雨では全面を覆う
-      float cover = mix(0.16, 0.98, cloudCover);
+      float cover = mix(0.3, 0.98, cloudCover);
       float cloudA = smoothstep(1.02 - cover, 1.28 - cover, density);
       // 地平線のすぐ上は霧に溶け込ませる
       cloudA *= smoothstep(0.005, 0.09, d.y);
@@ -137,40 +177,59 @@ const skyFragment = /* glsl */ `
         vec3 cloudCol = mix(vec3(0.035, 0.04, 0.06), vec3(0.92, 0.94, 0.97), day);
         cloudCol = mix(cloudCol, vec3(0.42, 0.45, 0.5), cloudCover * day * 0.55);
         cloudCol = mix(cloudCol, vec3(0.3, 0.33, 0.38), rain * day * 0.6);
-        // 濃い部分ほど暗い（雨雲の底）
-        cloudCol *= 1.0 - 0.38 * smoothstep(0.55, 1.05, density) * (0.35 + 0.65 * cloudCover);
+        // 濃い部分ほど暗い（雨雲の底）。頭上では雲底が見えるので少し暗く、
+        // 地平線際では側面が光を受けるので明るくする
+        cloudCol *= 1.0 - 0.44 * smoothstep(0.32, 0.95, density) * (0.35 + 0.65 * cloudCover);
+        // 細部の濃淡（曇天でも雲の塊が見えるように）
+        cloudCol *= 0.9 + 0.2 * n2;
+        cloudCol *= mix(1.04, 0.86, smoothstep(0.04, 0.5, y) * (0.4 + 0.6 * day));
         // 厚みの陰影（昼と夕方だけ。夜は街明かりの下照りが主役）
         cloudCol *= 1.0 + cloudShade * (0.35 + 0.65 * day) * (1.0 - cloudCover * 0.5);
-        // 太陽に近い縁が光る（銀の縁）と、夕焼けの染まり
+        // 太陽に近い縁が光る（銀の縁）と、夕焼け・残照の染まり。
+        // 雲底は地平線に近いほど橙〜桃色に染まる
         cloudCol += vec3(1.0, 0.85, 0.65) * pow(s, 5.0) * 0.35 * day * (1.0 - cloudCover * 0.7);
         cloudCol += vec3(0.85, 0.32, 0.1) * pow(s, 2.0) * sunset * 0.55;
-        cloudCol += vec3(0.16, 0.08, 0.03) * exp(-y * 6.0) * cityGlow;
+        cloudCol += vec3(0.5, 0.2, 0.16) * pow(s, 1.5) * twilight * 0.4 * exp(-y * 3.0);
+        cloudCol += vec3(0.16, 0.08, 0.03) * exp(-y * 6.0) * cityGlow * cityBias;
         cloudCol += vec3(0.3, 0.36, 0.55) * pow(m, 8.0) * 0.25 * moon;
         col = mix(col, cloudCol, cloudA * mix(0.75, 0.97, cloudCover));
       }
+      // 高層の巻雲（細い筋）。主雲より速く流れ、快晴〜薄曇りでだけ見える。
+      // 異方性の座標で引き伸ばして筋状にし、夕方は桃色に染まる
+      if (cloudCover < 0.85) {
+        vec2 cirUv = vec2(
+          dot(cuv, vec2(0.8, 0.6)) * 0.3,
+          dot(cuv, vec2(-0.6, 0.8)) * 1.55);
+        float cir = noise(cirUv + drift * 2.4 + warp * 0.8);
+        float cirA = smoothstep(0.58, 0.86, cir) * 0.17 * (1.0 - cloudCover)
+          * smoothstep(0.01, 0.12, d.y);
+        vec3 cirCol = mix(vec3(0.05, 0.055, 0.08), vec3(0.95, 0.96, 0.98), day);
+        cirCol += vec3(0.8, 0.35, 0.2) * max(sunset, twilight * 0.8) * 0.45;
+        col = mix(col, cirCol, cirA);
+      }
     }
     #else
-    // 軽量版（低画質・スマホ）: 以前は雲・星を全て切っていたため快晴の昼は雲ゼロ、
-    // 夜は星ゼロで空だけ平板だった。2オクターブの単系統ノイズ（ハッシュ約8回。
-    // 非LITEの雲は2系統×4オクターブ）で雲と簡易な星を戻し、低画質でも空の景観を保つ。
+    // 軽量版（低画質・スマホ）: 2オクターブの単系統ノイズで雲と簡易な星を描き、
+    // 低画質でも空の景観を保つ。2系統目は異方性にして筋状の変化を付ける。
     // 曇りは従来どおり空全体を灰色に寄せる下地も併用する
     col = mix(col, vec3(0.32, 0.34, 0.38) * (0.15 + 0.85 * day), cloudCover * 0.55 * smoothstep(0.0, 0.25, y));
     if (d.y > 0.005) {
       vec2 cuv = d.xz / (d.y + 0.14);
       vec2 drift = vec2(time * 0.006, time * 0.0022);
       float liteDensity = noise(cuv * 0.55 + drift) * 0.72
-        + noise(cuv * 1.35 - drift * 1.6 + 31.0) * 0.34;
-      float liteCover = mix(0.16, 0.98, cloudCover);
+        + noise(vec2(cuv.x * 0.7 + cuv.y * 0.25, cuv.y * 1.5 - cuv.x * 0.2) - drift * 1.6 + 31.0) * 0.34;
+      float liteCover = mix(0.3, 0.98, cloudCover);
       float liteCloudA = smoothstep(1.02 - liteCover, 1.30 - liteCover, liteDensity)
         * smoothstep(0.005, 0.09, d.y);
       if (liteCloudA > 0.001) {
         vec3 liteCloudCol = mix(vec3(0.035, 0.04, 0.06), vec3(0.92, 0.94, 0.97), day);
         liteCloudCol = mix(liteCloudCol, vec3(0.42, 0.45, 0.5), cloudCover * day * 0.55);
         liteCloudCol = mix(liteCloudCol, vec3(0.3, 0.33, 0.38), rain * day * 0.6);
-        liteCloudCol *= 1.0 - 0.34 * smoothstep(0.55, 1.05, liteDensity) * (0.35 + 0.65 * cloudCover);
+        liteCloudCol *= 1.0 - 0.4 * smoothstep(0.32, 0.95, liteDensity) * (0.35 + 0.65 * cloudCover);
         liteCloudCol += vec3(1.0, 0.85, 0.65) * pow(s, 5.0) * 0.30 * day * (1.0 - cloudCover * 0.7);
         liteCloudCol += vec3(0.85, 0.32, 0.1) * pow(s, 2.0) * sunset * 0.5;
-        liteCloudCol += vec3(0.16, 0.08, 0.03) * exp(-y * 6.0) * cityGlow;
+        liteCloudCol += vec3(0.5, 0.2, 0.16) * pow(s, 1.5) * twilight * 0.35 * exp(-y * 3.0);
+        liteCloudCol += vec3(0.16, 0.08, 0.03) * exp(-y * 6.0) * cityGlow * cityBias;
         col = mix(col, liteCloudCol, liteCloudA * mix(0.62, 0.92, cloudCover));
       }
     }
@@ -180,7 +239,14 @@ const skyFragment = /* glsl */ `
     col += vec3(0.85, 0.9, 1.0) * step(0.9985, liteStarHash)
       * smoothstep(0.18, 0.5, y) * stars * 0.55;
     #endif
-    if (d.y < 0.0) col = horizon * 0.9 + vec3(0.16, 0.07, 0.03) * cityGlow;
+    // 雨の空気感: 地平線際が雨で白く霞む（雨脚の向こうの遠景が溶ける）
+    col = mix(col, horizon * 1.02 + vec3(0.02, 0.022, 0.025),
+      rain * exp(-y * 4.5) * 0.3 * (0.35 + 0.65 * day));
+    // 地平線より下は地面の色へ滑らかに落とす（境界線を出さない）
+    if (d.y < 0.0) {
+      vec3 below = horizon * 0.85 + vec3(0.16, 0.07, 0.03) * cityGlow * cityBias;
+      col = mix(col, below, smoothstep(0.0, -0.09, d.y));
+    }
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -210,6 +276,13 @@ export class Environment {
   private lite = false
   private shadowRadius = 200
   private groundMat: THREE.MeshStandardMaterial
+  /** 地面の元の色（濡れると暗くする基準） */
+  private groundBaseColor = new THREE.Color(1, 1, 1)
+  /** 地面の濡れ具合 0〜1（雨で速く濡れ、雨上がりはゆっくり乾く） */
+  private wetGround = 0
+  /** 霧の濃さの平滑値（画質・視距離の切替で遠景が跳ばないようにする） */
+  private fogDensitySmooth = -1
+  private lastTime = -1
 
   constructor(
     private scene: THREE.Scene,
@@ -231,10 +304,13 @@ export class Environment {
         glow: { value: 1 },
         stars: { value: 1 },
         sunset: { value: 0 },
+        twilight: { value: 0 },
         day: { value: 0 },
         cloudCover: { value: 0 },
         rain: { value: 0 },
         time: { value: 0 },
+        cityDir: { value: new THREE.Vector2(0, 1) },
+        cityFocus: { value: 0 },
       },
       vertexShader: skyVertex,
       fragmentShader: skyFragment,
@@ -329,6 +405,7 @@ export class Environment {
     this.envSunset = this.makeEnvMap('sunset', envSize)
     scene.environment = this.envNight
     scene.environmentIntensity = 0.5
+    this.groundBaseColor.copy(this.groundMat.color)
     void renderer
   }
 
@@ -540,19 +617,36 @@ export class Environment {
     u.glow.value = sky.night
     u.stars.value = sky.night * (1 - sky.cloud)
     u.sunset.value = sky.sunset
+    u.twilight.value = sky.twilight
     u.day.value = sky.day
     u.cloudCover.value = sky.cloud
     u.rain.value = sky.rain
     u.time.value = time
+    // 街明かりは都市中心（原点）方向へ寄せる。都心では全周が明るく、
+    // 郊外では中心方向の地平線だけが強く光る
+    const distOrigin = Math.hypot(focus.x, focus.z)
+    if (distOrigin > 1) u.cityDir.value.set(-focus.x / distOrigin, -focus.z / distOrigin)
+    u.cityFocus.value = Math.min(Math.max((distOrigin - 2500) / 9000, 0), 1)
+
+    // 前フレームからの経過（タブ復帰などの大きな跳びは丸める）
+    const dt = this.lastTime < 0 ? 0 : Math.min(Math.max(time - this.lastTime, 0), 0.25)
+    this.lastTime = time
+    // 地面の濡れは雨量そのものではなく履歴で決まる（雨上がりに乾くまで残る）
+    this.wetGround = wetGroundStep(this.wetGround, sky.rain, dt)
 
     // 昼は遠くまで見える。夜・曇り・雨は霧で遠くを隠す（大気散乱）。
-    // 霧は FOG_CLEAR より先にだけかかるので、描く最大距離で同じ濃さになるよう、その分だけ濃くする
+    // 霧は FOG_CLEAR より先にだけかかるので、描く最大距離で同じ濃さになるよう、その分だけ濃くする。
+    // 濃さは平滑化し、画質切替や高速移動で視距離が変わっても遠景が跳ばないようにする
     this.fog.color.copy(sky.fog)
-    this.fog.density =
+    const fogTarget =
       (1.73 / Math.max(200, viewDistance - FOG_CLEAR)) *
-      (1 - 0.35 * sky.day) *
-      (1 + 0.18 * sky.night) *
-      (1 + 0.35 * sky.cloud + 0.85 * sky.rain)
+      fogDensityFactor({
+        day: sky.day, night: sky.night, cloud: sky.cloud,
+        rain: sky.rain, twilight: sky.twilight,
+      })
+    if (this.fogDensitySmooth < 0 || dt === 0) this.fogDensitySmooth = fogTarget
+    else this.fogDensitySmooth += (fogTarget - this.fogDensitySmooth) * (1 - Math.exp(-dt * 2.2))
+    this.fog.density = this.fogDensitySmooth
 
     this.hemi.color.copy(sky.hemiSky)
     this.hemi.groundColor.copy(sky.hemiGround)
@@ -566,16 +660,34 @@ export class Environment {
 
     this.water?.update(time, sky, focus, viewDistance)
 
-    // 雨で地面が濡れると暗く、空を映して光る（低画質は反射しない）
-    this.groundMat.roughness = this.lite ? 1 : 1 - 0.55 * sky.rain
-    this.groundMat.envMapIntensity = this.lite ? 0 : 0.4 + 1.1 * sky.rain
+    // 地面が濡れると暗く、空を映して光る（低画質は反射しない）。
+    // 雨量ではなく濡れの履歴を使うので、雨上がりも乾くまで質感が残る
+    this.groundMat.roughness = this.lite ? 1 : 1 - 0.55 * this.wetGround
+    this.groundMat.envMapIntensity = this.lite ? 0 : 0.4 + 1.1 * this.wetGround
+    this.groundMat.color.copy(this.groundBaseColor).multiplyScalar(1 - 0.2 * this.wetGround)
 
-    // 夕方は夕方用を優先し、昼→夕→夜の順に遷移させる（色差が小さくポップが目立たない）
+    // 夕方・ブルーアワーは夕方用を優先し、昼→夕→夜の順に遷移させる（色差が小さくポップが目立たない）
     const env = this.lite ? null
-      : sky.sunset > 0.35 ? this.envSunset
+      : sky.sunset > 0.35 || sky.twilight > 0.45 ? this.envSunset
       : sky.night > 0.5 ? this.envNight : this.envDay
     if (this.scene.environment !== env) this.scene.environment = env
     // 曇り・雨は映り込みが弱く、濡れた面では逆に強く出る
-    this.scene.environmentIntensity = (0.5 + 0.3 * sky.day) * (1 - 0.3 * sky.cloud) + 0.18 * sky.rain
+    this.scene.environmentIntensity =
+      (0.5 + 0.3 * sky.day) * (1 - 0.3 * sky.cloud) + 0.18 * this.wetGround
+  }
+  /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
+  dispose(): void {
+    this.sky.geometry.dispose()
+    this.skyMat.dispose()
+    this.ground.geometry.dispose()
+    this.groundMat.dispose()
+    this.envNight.dispose()
+    this.envDay.dispose()
+    this.envSunset.dispose()
+    if (this.scene.environment === this.envNight ||
+        this.scene.environment === this.envDay ||
+        this.scene.environment === this.envSunset) {
+      this.scene.environment = null
+    }
   }
 }

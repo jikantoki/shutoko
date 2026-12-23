@@ -6,6 +6,8 @@
 import * as THREE from 'three'
 import { loadLandUseData, type LandUseData } from './landuseData.ts'
 import { landuseTexture } from './textures.ts'
+import { releaseAfterUpload } from './gpuOnly.ts'
+import { landUseVertexTint } from './natureMath.ts'
 import type { Terrain } from './Terrain.ts'
 
 /** テクスチャ1枚が何m分か */
@@ -58,7 +60,10 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
       b.positions.push(v.x, y, v.y)
       b.normals.push(0, 1, 0)
       b.uvs.push(v.x / TILE_M, v.y / TILE_M)
-      b.colors.push(tintR, tintG, tintB)
+      // 面ごとの色味に、ワールド座標の低周波むらを重ねる。大きな公園・
+      // 農地の内部が一色にならず、隣り合う面でも境界で色が跳ばない
+      const tint = landUseVertexTint(poly.k, v.x, v.y, [tintR, tintG, tintB])
+      b.colors.push(tint[0], tint[1], tint[2])
     }
     for (const face of faces) {
       const [a, bb, c] = face.map((i) => contour[i])
@@ -85,6 +90,8 @@ export class LandUse {
       geo.setAttribute('color', new THREE.Float32BufferAttribute(b.colors, 3))
       geo.setIndex(b.indices)
       geo.computeBoundingSphere()
+      // 頂点は作った後に書き換えないので、GPUへ送ったらCPU側を手放す
+      releaseAfterUpload(geo)
       const material = new THREE.MeshStandardMaterial({
         map: landuseTexture(k, variant),
         vertexColors: true,

@@ -26,6 +26,12 @@ export class WetRoadReflection {
   /** 反射面の広さ（m、四方） */
   private extent: number
   private tmpDir = new THREE.Vector3()
+  /** 反射面より下を写さないためのクリッピング面（毎フレーム作り直さない） */
+  private clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+  /** 濡れ具合の履歴から「今降っているか」を推定するための前回値 */
+  private lastWet = -1
+  private lastTime = -1
+  private raining = 0
   private tmpLook = new THREE.Vector3()
   private tmpUp = new THREE.Vector3()
 
@@ -49,6 +55,11 @@ export class WetRoadReflection {
         uTextureMatrix: { value: this.textureMatrix },
         /** 映り込みの濃さ（濡れ具合×昼夜で決める） */
         uStrength: { value: 0 },
+        /** 路面の濡れ 0〜1（水たまりの大きさ） */
+        uWet: { value: 0 },
+        /** 今降っている強さ 0〜1（濡れの増え方から推定。波紋は雨中だけ） */
+        uRaining: { value: 0 },
+        uNight: { value: 0 },
         uTime: { value: 0 },
         uCenter: { value: new THREE.Vector3() },
         uExtent: { value: extent },
@@ -67,6 +78,9 @@ export class WetRoadReflection {
       fragmentShader: /* glsl */ `
         uniform sampler2D tReflect;
         uniform float uStrength;
+        uniform float uWet;
+        uniform float uRaining;
+        uniform float uNight;
         uniform float uTime;
         uniform vec3 uCenter;
         uniform float uExtent;
@@ -99,14 +113,36 @@ export class WetRoadReflection {
           float fresnel = pow(1.0 - max(viewDir.y, 0.0), 1.6);
           // 水たまりのムラ: 全面が鏡ではなく、溜まった所だけ強く映る。
           // ワールド座標の値ノイズ2オクターブ（周期約7mと約2.3m）で途切れを作る。
+          // 閾値は濡れ具合で動き、乾くにつれて水たまりが縮んでいく。
           // 濃さの上限（wetReflectionStrength）とソフトクリップは従来どおり
           vec2 puddleP = vWorld.xz;
           float puddle = sin(puddleP.x * 0.9 + sin(puddleP.y * 0.7) * 1.8)
             * sin(puddleP.y * 0.83 + sin(puddleP.x * 0.61) * 1.6);
           puddle += 0.55 * sin(puddleP.x * 2.7 + 1.3) * sin(puddleP.y * 2.45 - 0.7);
-          float puddleMask = 0.45 + 0.55 * smoothstep(-0.55, 0.75, puddle);
+          float puddleLo = 0.55 - 0.95 * uWet;
+          float puddleCore = smoothstep(puddleLo, puddleLo + 0.9, puddle);
+          // 水たまりの外も薄く湿って映る（全面が鏡にはしない）
+          float puddleMask = 0.3 + 0.7 * puddleCore;
           float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel) * puddleMask;
-          gl_FragColor = vec4(col.rgb, a);
+          // 雨粒の波紋リング（雨が降っている間だけ。水たまりの中に限る）。
+          // セルごとに中心と位相をずらし、2つの大きさで規則性を消す
+          float ring = 0.0;
+          if (uRaining > 0.03) {
+            for (int ri = 0; ri < 2; ri++) {
+              float scale = ri == 0 ? 2.6 : 4.7;
+              vec2 cellP = puddleP * scale + float(ri) * 13.7;
+              vec2 cellId = floor(cellP);
+              float cellH = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+              vec2 cellC = cellId + 0.5 + (vec2(cellH, fract(cellH * 7.31)) - 0.5) * 0.6;
+              float ringR = fract(uTime * (0.45 + cellH * 0.3) + cellH * 3.7);
+              ring += smoothstep(0.05, 0.0, abs(length(cellP - cellC) - ringR * 0.48))
+                * (1.0 - ringR) * 0.5;
+            }
+            ring *= puddleCore * uRaining;
+          }
+          vec3 outCol = col.rgb + vec3(0.55, 0.62, 0.72) * ring * (0.1 + 0.08 * uNight);
+          float outA = max(a, ring * uStrength * fade * 0.4);
+          gl_FragColor = vec4(outCol, outA);
         }
       `,
     })
@@ -125,6 +161,28 @@ export class WetRoadReflection {
    * keep: 写すもの（車のルート）。それ以外のシーン直下の物は一時的に隠す
    * （ライトは残す）。wet: 路面の濡れ 0〜1、night: 夜 0〜1。
    */
+  /**
+   * 濡れ具合の履歴から「今降っているか」を推定する。
+   * Game 側の wet は雨で増え雨上がりにゆっくり減るので、増えている間が雨中。
+   * 雨量そのものを渡す API が無いための推定（docs/muse-nature.md の接続要望）。
+   */
+  private noteWet(wet: number, night: number, time: number): void {
+    if (this.lastWet >= 0 && time > this.lastTime) {
+      const dt = Math.min(time - this.lastTime, 0.25)
+      const rise = (wet - this.lastWet) / Math.max(dt, 1e-3)
+      // wet の増加速度は雨の立ち上がりで最大約0.5/秒。平滑化して波紋の点滅を防ぐ
+      const target = Math.min(1, Math.max(0, rise * 2.2))
+      this.raining += (target - this.raining) * (1 - Math.exp(-dt * 3))
+    } else if (wet <= 0.01) {
+      this.raining = 0
+    }
+    this.lastWet = wet
+    this.lastTime = time
+    this.material.uniforms.uWet.value = wet
+    this.material.uniforms.uRaining.value = this.raining
+    this.material.uniforms.uNight.value = night
+  }
+
   update(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -138,6 +196,7 @@ export class WetRoadReflection {
     const strength = wetReflectionStrength(wet, night)
     this.material.uniforms.uStrength.value = strength
     this.material.uniforms.uTime.value = time
+    this.noteWet(wet, night, time)
     this.root.visible = strength > 0.01
     if (!this.root.visible) return
 
@@ -195,7 +254,8 @@ export class WetRoadReflection {
     renderer.shadowMap.autoUpdate = false
     renderer.shadowMap.needsUpdate = false
     // 反射面より下にある物（下の道路の車など）は写さない
-    renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY)]
+    this.clipPlane.constant = -planeY
+    renderer.clippingPlanes = [this.clipPlane]
     renderer.setRenderTarget(this.target)
     renderer.setClearAlpha(0)
     renderer.clear(true, true, false)
@@ -213,6 +273,7 @@ export class WetRoadReflection {
     const strength = wetReflectionStrength(wet, night)
     this.material.uniforms.uStrength.value = strength
     this.material.uniforms.uTime.value = time
+    this.noteWet(wet, night, time)
     this.root.visible = strength > 0.01
     if (this.root.visible) {
       this.mesh.position.set(center.x, center.y + 0.03, center.z)

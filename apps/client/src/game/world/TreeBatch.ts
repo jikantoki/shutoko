@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three'
 import { maxLodOf, type ModelPart } from '../assets/loader.ts'
+import { applyTreeWindSway, setTreeWind } from './Trees.ts'
 
 /**
  * LOD の切り替え距離（m、プレイヤーから1本ずつ）。
@@ -57,6 +58,10 @@ export class TreeBatch {
     // マテリアルごとに部品を分ける
     const materials: THREE.Material[] = []
     for (const parts of partsBySpecies) for (const p of parts) if (!materials.includes(p.material)) materials.push(p.material)
+    // 葉マテリアル（alphaTest あり）に風の揺れを足す。幹は揺らさない
+    for (const material of materials) {
+      if (material.alphaTest > 0) applyTreeWindSway(material)
+    }
     this.capacity = 4096
     for (const material of materials) {
       let verts = 0
@@ -167,8 +172,21 @@ export class TreeBatch {
     })
   }
 
+  /** 風の強さと向き（揺れ用。省略時は通常の風）。Game 側から呼べる追加 API */
+  setWind(strength: number, dirX = 0.82, dirZ = 0.57): void {
+    this.windStrength = strength
+    this.windDirX = dirX
+    this.windDirZ = dirZ
+  }
+
+  private windStrength = 1
+  private windDirX = 0.82
+  private windDirZ = 0.57
+
   /** プレイヤーの位置で LOD を振り分け直す（移動が小さいときは何もしない）。毎フレーム呼んでよい */
   relod(x: number, z: number): void {
+    // 揺れの時刻は移動量によらず毎回進める
+    setTreeWind(performance.now() / 1000, this.windStrength, this.windDirX, this.windDirZ)
     if (Math.hypot(x - this.lastX, z - this.lastZ) < RELOD_STEP) return
     this.lastX = x
     this.lastZ = z

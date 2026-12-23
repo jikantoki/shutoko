@@ -247,3 +247,28 @@ export function waterNearGrid(cells: Set<string>, x: number, z: number, radiusM:
   }
   return false
 }
+
+/** 水域の種類（見た目の描き分け用） */
+export type WaterKind = 'bay' | 'river' | 'pond'
+
+/**
+ * 水域の種類を面積と高さから決める。
+ * 大きく低い水面は東京湾・大きな川（うねりと空の映り込みが主役）、
+ * 小さい・高い水面は池・お堀（穏やかで緑がかった色）、中間は都市河川。
+ */
+export function waterKind(areaM2: number, y: number): WaterKind {
+  if (y > 2.5 || (areaM2 > 0 && areaM2 < 8000)) return 'pond'
+  if (areaM2 >= 400000) return 'bay'
+  return 'river'
+}
+
+/**
+ * 岸際の泡の強さ 0〜1（Water.ts の泡シェーダーと同じ決め方）。
+ * 雨では輪郭が崩れて弱まり、遠くではちらつき防止で消える。
+ */
+export function shoreFoamStrength(rain: number, viewDistM: number): number {
+  const r = Math.min(1, Math.max(0, rain))
+  const t = Math.min(1, Math.max(0, (viewDistM - 420) / (1100 - 420)))
+  const distFade = 1 - t * t * (3 - 2 * t)
+  return (1 - 0.4 * r) * distFade
+}
