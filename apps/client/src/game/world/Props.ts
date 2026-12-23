@@ -26,6 +26,7 @@ import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
+import { evenlySpacedPositions } from './lampSpacing.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
 import { TreeBatch } from './TreeBatch.ts'
@@ -699,32 +700,39 @@ export class Props {
         const poleStep = 38
         const side = pickSide(hash01(e.id, 21, 0) < 0.5 ? -1 : 1)
         setSide(side)
+        // 位置はエッジの表示範囲を等分して決める。以前は始点から38mおきに
+        // 置いて乱数で32%落としていたため、短いエッジが続く区間では位相の
+        // リセットと乱数の欠落が重なって、数十m〜100m以上電柱が出ない所が
+        // 不規則にできていた（2026-12-24 環七・板橋付近の実画面）
+        const polePositions = evenlySpacedPositions(margin, e.length - margin, poleStep)
         const poleAt = (slot: number) => {
           if (!side) return null // 両側とも中央分離帯
-          const s = margin + slot * poleStep
-          if (s > e.length - margin) return null
-          if (hash01(e.id, 22, slot) > 0.68) return null
-          // 歩道の外側寄り（広い歩道・植樹帯のある所はその幅で）
-          let lat = side * (hw + (walk > 0 ? walk - 0.3 : 0.85))
-          if (custom[side < 0 ? 0 : 1]) {
-            sideAt(this.net, e, side, s, rs)
-            lat = side * (hw + Math.max(rs.plant, 0.15) + rs.walk - 0.3)
+          // 立てられない所（交差点の床・車道・分離帯）は前後にずらして探し、
+          // それでも無ければ諦める（探さずに落とすとその区間だけ欠ける）
+          for (const ds of [0, 5, -5, 10, -10]) {
+            const s = polePositions[slot] + ds
+            if (s < margin * 0.5 || s > e.length - margin * 0.5) continue
+            // 歩道の外側寄り（広い歩道・植樹帯のある所はその幅で）
+            let lat = side * (hw + (walk > 0 ? walk - 0.3 : 0.85))
+            if (custom[side < 0 ? 0 : 1]) {
+              sideAt(this.net, e, side, s, rs)
+              lat = side * (hw + Math.max(rs.plant, 0.15) + rs.walk - 0.3)
+            }
+            this.net.sample(e, s, lat, smp)
+            if (J.contains(smp.x, smp.z, 0.6) || roadsideBlock(this.net, smp.x, smp.z)) continue
+            return {
+              x: smp.x, z: smp.z,
+              y: baseY(smp.x, smp.z, smp.y),
+              // 腕木（ローカルX）が道路と直角になる向き
+              yaw: Math.atan2(-smp.dx, -smp.dz),
+              // 電柱は密度を下げても残りやすい（しきい値を小さく）
+              threshold: hash01(e.id, 23, slot) * 0.55,
+            }
           }
-          this.net.sample(e, s, lat, smp)
-          // 立てられない所は電線もつながない（add と同じ判定）
-          if (J.contains(smp.x, smp.z, 0.6) || roadsideBlock(this.net, smp.x, smp.z)) return null
-          return {
-            x: smp.x, z: smp.z,
-            y: baseY(smp.x, smp.z, smp.y),
-            // 腕木（ローカルX）が道路と直角になる向き
-            yaw: Math.atan2(-smp.dx, -smp.dz),
-            // 電柱は密度を下げても残りやすい（しきい値を小さく）
-            threshold: hash01(e.id, 23, slot) * 0.55,
-          }
+          return null
         }
-        const slots = Math.floor((e.length - margin * 2) / poleStep)
         let prev: ReturnType<typeof poleAt> = null
-        for (let slot = 0; slot <= slots; slot++) {
+        for (let slot = 0; slot < polePositions.length; slot++) {
           const cur = poleAt(slot)
           if (cur) {
             this.add(K_POLE, cur.x, cur.y, cur.z, cur.yaw, 0.94 + hash01(e.id, 24, slot) * 0.12, cur.threshold)
@@ -743,8 +751,9 @@ export class Props {
                 )
               }
             }
+            prev = cur
           }
-          prev = cur
+          // 立てられなかった所は電線を次の電柱までつなぐ（prev を残す）
         }
       }
 

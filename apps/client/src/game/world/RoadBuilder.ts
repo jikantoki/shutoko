@@ -39,6 +39,7 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
   asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, tokyoFenceTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
+import { evenlySpacedPositions } from './lampSpacing.ts'
 import { farSurfaceNeeded, roadDisposeBudget, roadKeepMarginM } from './roadRetention.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
@@ -2644,14 +2645,26 @@ export class RoadBuilder {
 
     const poolSmp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const poolDim = new THREE.Color()
-    for (let s = Math.ceil(startS / lampStep) * lampStep; s < endS; s += lampStep) {
+    // 街灯の位置はエッジ全体（交差点で切り落とした表示範囲）を等分して決め、
+    // この区間（piece）に入る分だけ置く。始点から step の倍数で置くと、短い
+    // エッジが続く区間ではエッジごとに位相がリセットされ、切り落としで消えた
+    // 分だけ不規則に空いて道路が暗くなった（2026-12-24 環七・板橋付近）
+    const lampEdgeStart = e.cum[0]
+    const lampEdgeEnd = e.cum[e.pointCount - 1]
+    const lampPositions = evenlySpacedPositions(lampEdgeStart, lampEdgeEnd, lampStep)
+    const lampSpacing = lampPositions.length > 1
+      ? lampPositions[1] - lampPositions[0]
+      : lampEdgeEnd - lampEdgeStart
+    for (let li = 0; li < lampPositions.length; li++) {
+      const s = lampPositions[li]
+      if (s < startS || s >= endS) continue
       const i = Math.min(e.segmentAt(s), e.pointCount - 2)
       const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
       const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
       const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
       const ry = yaw(i)
-      const k = Math.round(s / lampStep)
+      const k = li
       if (tunnel) {
         // トンネル：両側の天井近くにオレンジの照明が並ぶ。天井を他の道路に合わせて
         // 下げた所では照明も下げ、開口にした所（上限が低い所）では付けない
@@ -2678,24 +2691,28 @@ export class RoadBuilder {
         // 中央分離帯の側は分離帯の中（歩道はない）
         const medianSide = isMedianSide(junctionsOf(this.net), e, side)
         let w = medianSide ? hw + 0.6 : hw + (walk > 0 ? walk - 0.35 : 0.2)
+        let wallMissing = false
         if (lay && motorway) {
           // 壁の上に立てる。壁がない（重なっている）ところには立てない
           const t = lay.wallL[i]
-          if (Number.isNaN(t) || Number.isNaN(lay.wallL[Math.min(i + 1, e.pointCount - 1)])) continue
-          w = -t + 0.05
+          if (Number.isNaN(t) || Number.isNaN(lay.wallL[Math.min(i + 1, e.pointCount - 1)])) wallMissing = true
+          else w = -t + 0.05
         }
         const px = cx + rx[i] * w * side
         const pz = cz + rz[i] * w * side
-        // 他の道路の路面に刺さる街灯は描かない
-        if (this.layout.occupancy.inside(px, pz, y - 1, y + 8, e.id)) continue
-        // トンネルの開いた区間（掘割）の中に柱を立てない
-        if (!motorway && this.layout.underpass.blocked(px, pz, y, e)) continue
+        // 柱を立てられない所でも路面の光だまりは残す（以前は光だまりごと消えて
+        // その区間だけ暗くなった）。他の道路の路面に刺さる柱、トンネルの開いた
+        // 区間（掘割）の中の柱は立てない
+        const blockedPole =
+          wallMissing ||
+          this.layout.occupancy.inside(px, pz, y - 1, y + 8, e.id) ||
+          (!motorway && this.layout.underpass.blocked(px, pz, y, e))
         // 交差点の中と、交差点の近くの中央分離帯（植え込みを切って右折車が通る所）には柱を立てない。
         // 分離帯を渡る道路の脇も分離帯の中なので立てない。路面の光だまりは残す
-        const noPole =
+        const noPole = blockedPole || (
           !motorway && !e.bridge &&
           (junctionsOf(this.net).contains(px, pz, 0.3) ||
-            (medianSide ? Math.min(s - e.cum[0], e.cum[e.pointCount - 1] - s) < MEDIAN_OPENING : roadsideBlock(this.net, px, pz) === 'median'))
+            (medianSide ? Math.min(s - e.cum[0], e.cum[e.pointCount - 1] - s) < MEDIAN_OPENING : roadsideBlock(this.net, px, pz) === 'median')))
         const baseY = motorway ? y + PARAPET : y + (walk > 0 ? 0.15 : 0)
         const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
         const color = motorway ? LAMP_WARM : hash01(e.id, 81, k) < 0.18 ? LAMP_SODIUM : LAMP_WHITE
@@ -2726,7 +2743,7 @@ export class RoadBuilder {
         const both = sides.length === 2
         const poolLat = both ? hw * 0.45 : motorway ? hw * 0.3 : hw * 0.2
         const across = both ? hw * 1.3 + 8 : hw * 2 + 7
-        for (const [ds, mul] of [[0, 1], [lampStep / 2, 0.75]] as const) {
+        for (const [ds, mul] of [[0, 1], [lampSpacing / 2, 0.75]] as const) {
           const ss = s + ds
           if (ss > e.length - 0.5) continue
           this.net.sample(e, ss, side * poolLat, poolSmp)
@@ -2734,7 +2751,7 @@ export class RoadBuilder {
           const c = poolDim.copy(color).multiplyScalar(mul * (both ? 0.62 : 1))
           tp.pools.add(
             poolSmp.x, poolSmp.y + 0.06, poolSmp.z, Math.atan2(-poolSmp.dz, poolSmp.dx),
-            lampStep * 0.95, 1, across, c, Math.atan(poolSmp.grade),
+            Math.max(lampSpacing, lampStep * 0.6) * 0.95, 1, across, c, Math.atan(poolSmp.grade),
           )
         }
       }
@@ -2744,7 +2761,8 @@ export class RoadBuilder {
     // 上下線のうち ID の小さい方だけが立てる（2重にしない）
     if (motorway && !tunnel && lay) {
       const step = 40
-      for (let s = Math.ceil(startS / step) * step; s < endS; s += step) {
+      for (const s of evenlySpacedPositions(e.cum[0], e.cum[e.pointCount - 1], step)) {
+        if (s < startS || s >= endS) continue
         const i = Math.min(e.segmentAt(s), e.pointCount - 2)
         for (const side of [-1, 1]) {
           const med = side < 0 ? lay.medianL : lay.medianR
