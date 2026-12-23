@@ -6,7 +6,7 @@ import ServerSettings from './ServerSettings.vue'
 import OfflineSettings from './OfflineSettings.vue'
 import DeliverySettings from './DeliverySettings.vue'
 
-type What = 'quality' | 'server' | 'plate' | 'traffic' | 'time'
+type What = 'quality' | 'memory' | 'server' | 'plate' | 'traffic' | 'time'
 const emit = defineEmits<{ apply: [what: What]; close: [] }>()
 const forward = (w: What) => emit('apply', w)
 </script>

@@ -293,6 +293,35 @@ export class NetworkTileLoader {
     return this.cache.has(key)
   }
 
+  /** タイル情報（bytes は生成側が入れた場合だけ） */
+  tileInfo(key: string): NetworkTileInfo | undefined {
+    return this.manifest.tiles.find((t) => t.key === key)
+  }
+
+  hasTile(key: string): boolean {
+    return this.tileFiles.has(key)
+  }
+
+  /** 取得済みタイルの復号データ（無ければ undefined） */
+  cachedTile(key: string): NetworkData | undefined {
+    return this.cache.get(key)
+  }
+
+  /** 1タイルだけ取得する（連続走行の先読み用。同時取得数の制御は呼び出し側） */
+  fetchTileData(key: string): Promise<NetworkData | null> {
+    return this.loadTile(key)
+  }
+
+  /** 復号済みタイルデータを捨てる（統合後は Edge 化済みなので保持不要） */
+  dropTile(key: string): void {
+    if (this.cache.delete(key)) this.evicted++
+  }
+
+  /** 粗グラフの復号データを捨てる（初期構築後。常駐 Edge は別に残る） */
+  dropCoarse(): void {
+    this.coarse = null
+  }
+
   /**
    * 中心 (x,z) の半径 radius 内のタイルを読み込み、keepRadius（省略時は
    * radius の1.5倍）の外のタイルを破棄する。読み込み済みで中心が

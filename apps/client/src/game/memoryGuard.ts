@@ -21,6 +21,81 @@ const MB = 1024 * 1024
 /** 劣化段階。0 = 通常、1 = 解像度低下、2 = 表示半径縮小、3 = キャッシュ解放＋さらに縮小、4 = 省メモリ再読み込み提案 */
 export type MemoryStage = 0 | 1 | 2 | 3 | 4
 
+/** 道路タイル先読みのメモリ方針。auto は画質・端末メモリ・JSヒープ上限から決める */
+export type MemoryMode = 'auto' | 'low' | 'high'
+export type StreamMemoryTier = 'compact' | 'standard' | 'large' | 'xlarge'
+
+export interface StreamMemoryProfile {
+  tier: StreamMemoryTier
+  /** プレイヤー周辺で詳細タイルを先読みする半径（m） */
+  prefetchRadius: number
+  /** 詳細タイル・エッジを保持する半径（m）。これより外は保護対象を除いて破棄する */
+  keepRadius: number
+  /** 交差点形状を拡張する半径（m） */
+  junctionRadius: number
+  /** 取得済み道路タイルのキャッシュ上限（バイト。manifest の bytes 基準） */
+  cacheBytes: number
+  /** 同時に取得するタイル数 */
+  fetchConcurrency: number
+  /** 1フレームでタイル統合に使う目安（ms） */
+  integrationBudgetMs: number
+}
+
+const STREAM_PROFILES: Record<StreamMemoryTier, StreamMemoryProfile> = {
+  // 低画質・低メモリ・省メモリ起動・劣化中は従来常駐半径を基準にし、落ちない既定を守る
+  compact: { tier: 'compact', prefetchRadius: 3500, keepRadius: 5600, junctionRadius: 5200, cacheBytes: 24 * MB, fetchConcurrency: 2, integrationBudgetMs: 2 },
+  standard: { tier: 'standard', prefetchRadius: 4500, keepRadius: 7200, junctionRadius: 6500, cacheBytes: 64 * MB, fetchConcurrency: 3, integrationBudgetMs: 3 },
+  large: { tier: 'large', prefetchRadius: 6500, keepRadius: 10400, junctionRadius: 9000, cacheBytes: 160 * MB, fetchConcurrency: 4, integrationBudgetMs: 4 },
+  // 明示的に「メモリを多く使う」を選び、ヒープ上限も大きい環境だけ。ブラウザの上限自体は上げられない
+  xlarge: { tier: 'xlarge', prefetchRadius: 9000, keepRadius: 14400, junctionRadius: 12000, cacheBytes: 384 * MB, fetchConcurrency: 6, integrationBudgetMs: 5 },
+}
+
+/**
+ * 連続走行の先読み半径・保持半径・タイルキャッシュ上限を決める。
+ * ブラウザは JS ヒープ上限をページから上げられないため、ここでは
+ * 「上限が大きい環境では常駐を広げ、小さい環境では従来半径へ寄せる」
+ * だけを行う。deviceMemory は 8GB で頭打ちに丸められる点に注意し、
+ * 高画質＋8GB表示だけでは最大段階にしない（performance.memory の
+ * jsHeapSizeLimit が取れる場合はそちらも見る）。
+ */
+export function streamProfileFor(opts: {
+  level: QualityLevel
+  mode: MemoryMode
+  deviceMemoryGb: number | null
+  heapLimitBytes: number | null
+  memorySaver?: boolean
+  stage?: MemoryStage
+}): StreamMemoryProfile {
+  const stage = opts.stage ?? 0
+  if (opts.mode === 'low' || opts.memorySaver || stage >= 2 || opts.level === 'low') {
+    return { ...STREAM_PROFILES.compact }
+  }
+  const dev = opts.deviceMemoryGb !== null && Number.isFinite(opts.deviceMemoryGb) && opts.deviceMemoryGb > 0
+    ? opts.deviceMemoryGb
+    : null
+  if (dev !== null && dev <= 2) return { ...STREAM_PROFILES.compact }
+  const heapGb = opts.heapLimitBytes !== null && Number.isFinite(opts.heapLimitBytes) && opts.heapLimitBytes > 0
+    ? opts.heapLimitBytes / (1024 * MB)
+    : null
+  if (opts.mode === 'high') {
+    if ((opts.level === 'high' || opts.level === 'ultra') && ((heapGb !== null && heapGb >= 6) || (heapGb === null && dev !== null && dev >= 8))) {
+      return { ...STREAM_PROFILES.xlarge }
+    }
+    return { ...STREAM_PROFILES.large }
+  }
+  if ((opts.level === 'high' || opts.level === 'ultra') && ((heapGb !== null && heapGb >= 3) || (dev !== null && dev >= 8))) {
+    return { ...STREAM_PROFILES.large }
+  }
+  if (opts.level === 'mid' && dev !== null && dev <= 4 && (heapGb === null || heapGb < 2)) {
+    return { ...STREAM_PROFILES.compact }
+  }
+  return { ...STREAM_PROFILES.standard }
+}
+
+export function sanitizeMemoryMode(v: unknown): MemoryMode {
+  return v === 'low' || v === 'high' ? v : 'auto'
+}
+
 export interface MemorySample {
   /** performance.memory.usedJSHeapSize（取れない環境では null） */
   heapUsedBytes: number | null

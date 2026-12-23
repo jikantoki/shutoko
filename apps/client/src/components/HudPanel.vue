@@ -204,6 +204,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <span v-if="hud.navSub" class="nav-sub">{{ hud.navSub }}</span>
   </div>
   <div v-if="hud.notice" class="notice" aria-live="polite">{{ hud.notice }}</div>
+  <div v-if="hud.streamNotice" class="stream-notice" aria-live="polite">{{ hud.streamNotice }}</div>
   <!-- メモリ予算制の段階4: 省メモリ再読み込みの提案（押すまで勝手には読み直さない） -->
   <div v-if="hud.memoryReloadSuggested" class="memory-warning" role="alert">
     <div>メモリ使用量が限界に近いため、省メモリ（低画質）での再読み込みをおすすめします</div>
@@ -314,6 +315,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     </div>
     <div>ジオメトリ {{ hud.geometries.toLocaleString() }} / テクスチャ {{ hud.textures.toLocaleString() }} / 配列チャンク {{ hud.textureArrayChunks }} / 名前アトラス {{ hud.nameAtlases }}</div>
     <div v-if="hud.retainedTiles" class="retained">保持タイル {{ hud.retainedTiles }}</div>
+    <div v-if="hud.streamStats" class="retained">{{ hud.streamStats }}</div>
     <div v-if="hud.problem" class="problem">⚠ {{ hud.problem }}</div>
     <div>{{ modeLabel[hud.mode] }}<template v-if="hud.mode === 'online'"> / {{ hud.players }} 人</template></div>
     <div>視点: {{ camLabel[hud.camera] }}（C で切替）</div>
@@ -724,6 +726,23 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-weight: 600;
   color: rgba(232, 236, 245, 0.8);
   font-variant-numeric: tabular-nums;
+}
+.stream-notice {
+  position: absolute;
+  top: calc(max(12px, env(safe-area-inset-top)) + 92px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(8, 12, 22, 0.62);
+  border: 1px solid rgba(160, 190, 255, 0.35);
+  color: #dbe8ff;
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 24;
 }
 .notice {
   position: absolute;

@@ -54,6 +54,25 @@ export class Underpass {
     private groundY: (x: number, z: number) => number,
   ) {}
 
+  addEdges(edges: Edge[]): void {
+    if (!edges.length) return
+    // トンネル端ノード索引は必要になったら常駐分から作り直す。詳細追加で
+    // 出入口判定が変わるため、近傍プロファイルも捨てる
+    this.atNode = null
+    for (const id of [...this.profiles.keys()]) {
+      const e = this.net.edgeById(id)
+      if (!e || edges.some((a) => Math.hypot(e.cx - a.cx, e.cz - a.cz) <= e.radius + a.radius + 160)) {
+        this.profiles.delete(id)
+      }
+    }
+  }
+
+  evictEdges(ids: ReadonlySet<number>): void {
+    if (!ids.size) return
+    this.atNode = null
+    for (const id of ids) this.profiles.delete(id)
+  }
+
   private around(node: number): Edge[] {
     if (!this.atNode) {
       // トンネルの端のノードだけ覚える

@@ -324,7 +324,8 @@ export class WorldMap {
       this.landuse.version +
       this.rail.version +
       this.subway.version +
-      (this.detail?.version ?? 0)
+      (this.detail?.version ?? 0) +
+      this.grid.version
     )
   }
 

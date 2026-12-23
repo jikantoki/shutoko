@@ -5,11 +5,10 @@
  * 中心から半径 RESIDENT_RADIUS のタイルだけを読み込んで部分構築する。
  * なければ null を返し、呼び出し側は従来どおり network.bin 全域を読む。
  *
- * 常駐範囲を大きく外れたら、位置を sessionStorage に残して再読み込みし、
- * 新しい中心で組み立て直す（RoadNetwork を保持する部品が多いため、
- * その場での差し替えではなく地域単位の再構築にしている）。
- * 配達・ナビ等の継続状態は regionResume.ts が別に保存・復元し、
- * 報酬に直結する仕事の状態はサーバーDB（jobs）が正になる。
+ * 初期常駐の外へ走っても再読み込みしない。走行中は regionStream.ts が
+ * 同じ RoadNetwork へ詳細タイルを裏で先読み・統合し、遠ざかった詳細だけ
+ * 破棄する。配達・ナビ等の継続状態はメモリ上のまま途切れず、手動リロード
+ * 等をまたぐ場合だけ regionResume.ts が保存・復元する。
  */
 import {
   NetworkTileLoader,
@@ -21,12 +20,8 @@ import {
 /** 近傍タイルを常駐させる半径（m） */
 export const RESIDENT_RADIUS = 3500
 /**
- * 中心からこれだけ離れたら地域を読み込み直す（m）。
- * 以前は配達・案内中だけ 3,000m まで遅らせていた（再読み込みで状態が
- * 消えたため）。状態保存・復元（regionResume.ts）で消えなくなったので、
- * 全て 3,000m に統一して再読み込みの頻度自体を下げる。常駐半径
- * 3,500m に対して前方 500m 分の詳細道路が残る距離で、配達・案内中は
- * 従来もこの距離まで走れていた。
+ * 旧・地域再読み込み距離（互換用に残す定数）。連続走行化後は通常走行・
+ * ジャンプで再読み込みしないため、判定には使わない。
  */
 export const REGION_RELOAD_DIST = 3000
 /** 復元する目的地まわりで追加常駐させる半径（m。目的地エッジと接続部用） */
@@ -100,6 +95,12 @@ export interface TileNetworkResult {
   center: { x: number; z: number }
   residentTiles: number
   residentEdges: number
+  /** 走行中の先読みに使うローダー（初期タイル・粗グラフの復号データ入り） */
+  loader: NetworkTileLoader
+  /** 粗グラフのエッジID（破棄対象にしない） */
+  coarseEdgeIds: Set<number>
+  /** 初期常駐タイルキー */
+  residentTileKeys: string[]
 }
 
 async function fetchBin(url: string): Promise<NetworkData | null> {
@@ -214,5 +215,8 @@ export async function loadTileNetwork(
     center,
     residentTiles: stats.residentTiles,
     residentEdges: stats.residentEdges,
+    loader,
+    coarseEdgeIds: new Set(coarse.edges.map((e) => e.id)),
+    residentTileKeys: loader.residentKeys(),
   }
 }

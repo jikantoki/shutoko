@@ -19,6 +19,8 @@ import {
   memoryResolutionScale,
   memoryStageFor,
   parsePlaySession,
+  sanitizeMemoryMode,
+  streamProfileFor,
 } from '../apps/client/src/game/memoryGuard.ts'
 
 function assert(cond: boolean, msg: string): void {
@@ -101,5 +103,17 @@ assert(parsePlaySession('壊れたJSON') === null, '壊れたJSONは null')
 assert(parsePlaySession(JSON.stringify({ id: 'a' })) === null, '必須項目が無ければ null')
 const parsed = parsePlaySession(JSON.stringify(session(now)))
 assert(parsed?.id === 'x' && parsed.heapMb === 900 && parsed.stage === 2, '正常なフラグを読み戻せる')
+
+// 連続走行の先読みプロファイル（メモリ上限の打開策）
+assert(streamProfileFor({ level: 'low', mode: 'auto', deviceMemoryGb: 8, heapLimitBytes: 8 * 1024 * MB }).tier === 'compact', '低画質は省メモリ先読み')
+assert(streamProfileFor({ level: 'mid', mode: 'low', deviceMemoryGb: 8, heapLimitBytes: 8 * 1024 * MB }).tier === 'compact', '省メモリ設定は狭い先読み')
+assert(streamProfileFor({ level: 'mid', mode: 'auto', deviceMemoryGb: 4, heapLimitBytes: null }).tier === 'compact', '中画質・端末4GB・上限不明は狭い先読み')
+assert(streamProfileFor({ level: 'mid', mode: 'auto', deviceMemoryGb: 8, heapLimitBytes: 2 * 1024 * MB }).tier === 'standard', '中画質の通常環境は標準先読み')
+assert(streamProfileFor({ level: 'high', mode: 'auto', deviceMemoryGb: 8, heapLimitBytes: 2 * 1024 * MB }).tier === 'large', '高画質・端末8GB表示は広い先読み（最大にはしない）')
+assert(streamProfileFor({ level: 'high', mode: 'high', deviceMemoryGb: 8, heapLimitBytes: 2 * 1024 * MB }).tier === 'large', '多く使う設定でもヒープ上限が小ければ最大にしない')
+assert(streamProfileFor({ level: 'ultra', mode: 'high', deviceMemoryGb: 8, heapLimitBytes: 8 * 1024 * MB }).tier === 'xlarge', '多く使う＋最高画質＋大きなヒープ上限は最大先読み')
+assert(streamProfileFor({ level: 'ultra', mode: 'high', deviceMemoryGb: 8, heapLimitBytes: 8 * 1024 * MB, stage: 2 }).tier === 'compact', 'メモリ劣化中は先読みを狭める')
+assert(streamProfileFor({ level: 'mid', mode: 'high', deviceMemoryGb: 2, heapLimitBytes: 8 * 1024 * MB }).tier === 'compact', '端末2GBは多く使う設定でも狭い先読み')
+assert(sanitizeMemoryMode('high') === 'high' && sanitizeMemoryMode('low') === 'low' && sanitizeMemoryMode('x') === 'auto', 'メモリ設定の不正値は自動に戻す')
 
 console.log('全て合格')

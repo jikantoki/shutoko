@@ -16,7 +16,11 @@ import { BokehShader } from 'three/examples/jsm/shaders/BokehShader.js'
 import {
   RoadNetwork,
   decodeNetwork,
+  extendJunctions,
+  evictJunctions,
   junctionsOf,
+  addRoadSegEdges,
+  evictRoadSegCells,
   mobHorn,
   rateFromDayMinutes,
   sanitizeCarOptions,
@@ -65,13 +69,14 @@ import {
 } from './loadingProgress.ts'
 import { isStopSignViolation, pushFeedChat, pushFeedNotice, recordAccident, recordViolation } from './violations.ts'
 import {
-  REGION_RELOAD_DIST,
   loadTileNetwork,
-  saveRegionJump,
   saveRegionPos,
   takeRegionJump,
   takeRegionPos,
+  type TileNetworkResult,
 } from './networkTilesClient.ts'
+import { RegionStream, type StreamArea } from './regionStream.ts'
+import { EdgeGrid } from './ui/edgeGrid.ts'
 import { DATA } from './dataSource.ts'
 import {
   SPAWN_POINTS,
@@ -95,6 +100,8 @@ import {
   memoryResolutionScale,
   memoryStageFor,
   memoryStageLabel,
+  streamProfileFor,
+  type StreamMemoryProfile,
   parsePlaySession,
   type MemorySample,
   type MemoryStage,
@@ -429,7 +436,14 @@ export class Game {
    * タイル常駐の中心にも使うため、spawn() まで保持する（spawnPoints.ts）
    */
   private newSpawnPoint: SpawnPoint | null = null
-  private regionReloading = false
+  private tileNet: TileNetworkResult | null = null
+  private regionStream: RegionStream | null = null
+  private streamProfile: StreamMemoryProfile | null = null
+  private lastRegionStreamAt = -10
+  private lastRegionEvictAt = -10
+  private plannerCoverageAt: { x: number; z: number } | null = null
+  private jumpPrepSeq = 0
+  private pendingJump: { target: JumpTarget; free: boolean; seq: number } | null = null
   private index!: RoadIndex
   private roads!: RoadBuilder
   private props: Props | null = null
@@ -893,15 +907,16 @@ export class Game {
       | undefined
     if (tileNet) {
       data = tileNet.data
+      this.tileNet = tileNet
       this.tileCenter = tileNet.center
       netOpts = {
         partial: true,
         totalEdges: tileNet.manifest.totalEdges,
         totalAllEdges: tileNet.manifest.totalAllEdges,
-        // 交差点形状・道路索引は中心7kmだけ計算する。地域再読み込みは
-        // 中心から3,000m、表示半径は最大3,200m級なので、再読み込み前に
-        // 画面へ出る範囲（3,000＋3,200＋余裕）を覆う。粗グラフ全域
-        // （一都三県で約13.4万本）ぶんの交差点計算を起動時に払わない
+        // 交差点形状・道路索引は中心7kmだけ計算する。走行中は詳細タイルの
+        // 先読みに合わせて extendJunctions で範囲を広げ、遠方分は破棄する。
+        // 粗グラフ全域（一都三県で約13.4万本）ぶんの交差点計算を
+        // 起動時に払わない
         focus: { x: tileNet.center.x, z: tileNet.center.z, radius: 7000 },
       }
       if (regionPos) saveRegionPos(regionPos)
@@ -1207,13 +1222,15 @@ export class Game {
         : null,
     })
     ui.findJump = (x, z) => this.findJump(x, z)
+    ui.prepareJumpTarget = (x, z) => this.prepareJumpTarget(x, z)
     ui.jumpTo = (t) => this.jumpTo(t)
     this.autopilot = new Autopilot(this.net, junctionsOf(this.net).stopEnd)
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
+    this.setupRegionStream()
     const pendingJump = takeRegionJump()
     if (pendingJump && this.net.edgeById(pendingJump.edgeId)) {
-      // 地域再読み込み後のジャンプ先。料金は再読み込み前に未徴収なので通常どおり
+      // 手動リロード前に残ったジャンプ先。料金は未徴収なので通常どおり
       setTimeout(() => this.jumpTo(pendingJump), 0)
     }
     // 地域再読み込み・手動リロードをまたいだ配達・ナビ等の復元。
@@ -1512,6 +1529,7 @@ export class Game {
     const budget = memoryBudgetFor(level, deviceMemoryGb())
     const pressure = memoryPressure(sample, budget)
     const stage = memoryStageFor(pressure)
+    this.refreshStreamProfile()
     if (stage <= this.memoryStage) return
     this.memoryStage = stage
     hud.memoryStage = stage
@@ -1541,6 +1559,7 @@ export class Game {
     hud.memoryReloadSuggested = false
     this.lastStream = -1
     this.conn?.setMobRadius(this.quality.mobRadius)
+    this.refreshStreamProfile()
     this.resize()
   }
 
@@ -2536,16 +2555,18 @@ export class Game {
     }
     const e = this.net.edgeById(t.edgeId)
     if (!e) {
-      // 常駐範囲外へのジャンプは、目的地を残して地域を読み込み直す
-      if (this.tileCenter && Number.isFinite(t.x) && Number.isFinite(t.z)) {
-        this.snapshotRegionResume()
-        saveRegionPos({ x: t.x, y: this.player.position.y, z: t.z, h: this.player.heading })
-        saveRegionJump(t)
-        this.showNotice('目的地の地域データを読み込み直します…')
-        location.reload()
+      // 常駐範囲外へのジャンプは、画面を止めず裏で用意してから移る。
+      // 料金・高速精算は実際に移る時点で通常どおり行う
+      if (this.regionStream && Number.isFinite(t.x) && Number.isFinite(t.z)) {
+        const seq = ++this.jumpPrepSeq
+        void this.prepareAndJump(t, free, seq)
+      } else {
+        this.showNotice('ジャンプ先の道路が見つかりませんでした')
       }
       return
     }
+    this.jumpPrepSeq++
+    this.pendingJump = null
     const wasOnHighway = this.onHighway ?? this.player.hit?.edge.kind === 'motorway'
     const entry = this.highwayEntry ?? { x: this.player.position.x, z: this.player.position.z }
     this.cancelAutopilot('ジャンプしたため、手動運転に戻ります')
@@ -2802,7 +2823,20 @@ export class Game {
     if (!target) return 'そのプレイヤーは見つかりません（切断したかもしれません）'
     this.stopSpectate('')
     const dest = this.findJump(target.x, target.z)
-    if (!dest) return '対象の近くの道路が見つかりません'
+    if (!dest) {
+      if (this.regionStream) {
+        hud.streamNotice = '追従先の道路を裏で読み込んでいます…'
+        void this.regionStream.prepareArea(target.x, target.z, 1500, 0).then(() => {
+          hud.streamNotice = ''
+          if (!this.disposed) {
+            const err = this.startFollow(id)
+            if (err) this.showNotice(err)
+          }
+        })
+        return null
+      }
+      return '対象の近くの道路が見つかりません'
+    }
     const err = this.startAutopilot({ ...dest, name: target.name }, true)
     if (err) return err
     this.follow = { id, name: target.name, userId: target.userId, destX: target.x, destZ: target.z, plannedAt: this.time, lastX: target.x, lastZ: target.z }
@@ -2879,6 +2913,7 @@ export class Game {
         }
       } else {
         f.plannedAt = this.time
+        void this.regionStream?.prepareArea(target.x, target.z, 1500, 1)
       }
     }
     const label = `追従中: ${playerLabel(f.name, f.userId)} まで ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}（ブレーキで解除）`
@@ -3041,6 +3076,17 @@ export class Game {
   private startNavigation(t: JumpTarget): string | null {
     if (this.bench) return 'ベンチマーク実行中です'
     if (this.player.speed < -0.5) return '後退中は案内を開始できません。一度止まってください'
+    if (!this.net.edgeById(t.edgeId) && this.regionStream) {
+      hud.streamNotice = '目的地の道路を裏で読み込んでいます…'
+      void this.regionStream.prepareArea(t.x, t.z, 1500, 0).then(() => {
+        hud.streamNotice = ''
+        if (!this.disposed && this.net.edgeById(t.edgeId)) {
+          const err = this.startNavigation(t)
+          if (err) this.showNotice(err)
+        } else if (!this.disposed) this.showNotice('目的地の道路データを読み込めませんでした')
+      })
+      return null
+    }
     const plan = this.planRoute(t)
     if (!plan.ok) return plan.reason
     if (this.autopilot?.active || this.follow) {
@@ -3210,6 +3256,17 @@ export class Game {
     if (this.bench) return 'ベンチマーク実行中です'
     if (!this.autopilot) return '自動運転の準備ができていません'
     if (this.player.speed < -0.5) return '後退中は自動運転を開始できません。一度止まってください'
+    if (!this.net.edgeById(t.edgeId) && this.regionStream) {
+      hud.streamNotice = '目的地の道路を裏で読み込んでいます…'
+      void this.regionStream.prepareArea(t.x, t.z, 1500, 0).then(() => {
+        hud.streamNotice = ''
+        if (!this.disposed && this.net.edgeById(t.edgeId)) {
+          const err = this.startAutopilot(t, quiet)
+          if (err && !quiet) this.showNotice(err)
+        } else if (!this.disposed && !quiet) this.showNotice('目的地の道路データを読み込めませんでした')
+      })
+      return null
+    }
     const plan = this.planRoute(t)
     if (!plan.ok) return plan.reason
     this.autopilot.start(plan.route, plan.lanePos)
@@ -3649,7 +3706,7 @@ export class Game {
   }
 
   /** 設定画面で変更されたときに呼ぶ */
-  applySettings(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time'): void {
+  applySettings(what: 'quality' | 'memory' | 'server' | 'plate' | 'traffic' | 'time'): void {
     if (!this.player || this.bench) return
     if (what === 'time') {
       // サーバーにつないでいるときはサーバーの時刻が優先
@@ -3657,6 +3714,9 @@ export class Game {
         this.clock.hour = settings.offlineHour
         this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
       }
+    } else if (what === 'memory') {
+      // メモリ使用量だけの変更では省メモリ固定・劣化段階を解除しない
+      this.refreshStreamProfile(true)
     } else if (what === 'quality') {
       // 手動で画質を変えたら省メモリ固定と劣化段階は解除し、新しい
       // 画質の予算で測り直す（ユーザーの選択を優先する）
@@ -3664,6 +3724,7 @@ export class Game {
       this.quality = resolveQuality(settings.quality, settings.customQuality)
       this.resetMemoryStage()
       this.applyQualityEffects()
+      this.refreshStreamProfile(true)
       this.conn?.setMobRadius(this.quality.mobRadius)
     } else if (what === 'server') {
       this.connect()
@@ -4096,7 +4157,7 @@ export class Game {
     const q = this.streamQueue
     // メモリ予算制の劣化段階2以上では読み込み半径を縮める（保持タイルが
     // 減り、遠ざかった分の破棄が進む）。段階は実行時に読む
-    const radiusScale = () => memoryRadiusScale(this.memoryStage)
+    const radiusScale = () => memoryRadiusScale(this.memoryStage) * (this.regionStream?.lagging ? 0.85 : 1)
     const detail = () => Math.min(this.quality.roadRadius, this.quality.detailRadius) * radiusScale()
     q.push(
       () => {
@@ -4438,26 +4499,222 @@ export class Game {
     }
   }
 
-  /**
-   * タイル常駐範囲を大きく外れたら、位置と継続状態を残して地域を
-   * 読み込み直す。配達・ナビ・自動運転・高速の入場地点等は
-   * snapshotRegionResume / restoreRegionResume で引き継ぎ、報酬に
-   * 直結する仕事の状態はサーバーDBが正になる（regionResume.ts）。
-   * その場でのネットワーク差し替えは RoadNetwork を保持する部品が
-   * 多く現実的でないため、フルリロード自体は残し、頻度は
-   * REGION_RELOAD_DIST の統一（3,000m）で下げている。
-   */
-  private checkRegionReload(): void {
-    if (!this.tileCenter || this.regionReloading || this.bench || !this.player) return
+  /** 画質・端末メモリ・ヒープ上限・メモリ設定から先読みプロファイルを決める */
+  private computeStreamProfile(): StreamMemoryProfile {
+    const level = budgetLevelFor(settings.quality, this.quality, this.memorySaver)
+    const heapLimit = (performance as { memory?: { jsHeapSizeLimit?: number } }).memory?.jsHeapSizeLimit ?? null
+    return streamProfileFor({
+      level,
+      mode: settings.memoryMode,
+      deviceMemoryGb: deviceMemoryGb(),
+      heapLimitBytes: heapLimit,
+      memorySaver: this.memorySaver,
+      stage: this.memoryStage,
+    })
+  }
+
+  private refreshStreamProfile(force = false): void {
+    if (!this.quality) return
+    const next = this.computeStreamProfile()
+    if (!force && this.streamProfile?.tier === next.tier) return
+    this.streamProfile = next
+    this.regionStream?.setProfile(next)
+    this.lastRegionStreamAt = -10
+  }
+
+  /** 連続走行の先読みを開始する（タイル分割データがある場合だけ） */
+  private setupRegionStream(): void {
+    if (!this.tileNet || this.regionStream) return
+    this.streamProfile = this.computeStreamProfile()
+    const tileNet = this.tileNet
+    this.regionStream = new RegionStream(
+      this.net,
+      tileNet.loader,
+      tileNet.manifest,
+      tileNet.coarseEdgeIds,
+      tileNet.residentTileKeys,
+      this.streamProfile,
+      {
+        onIntegrated: (result, _key, cx, cz) => {
+          const profile = this.streamProfile ?? this.computeStreamProfile()
+          addRoadSegEdges(this.net, result.added)
+          const ext = extendJunctions(this.net, cx, cz, Math.min(profile.junctionRadius, 2600))
+          this.net.focus = { x: this.player.position.x, z: this.player.position.z, radius: profile.junctionRadius }
+          const nearResident = this.net.edges.filter((e) => Math.hypot(e.cx - cx, e.cz - cz) - e.radius <= 2200)
+          const nearGround = this.net.groundEdges.filter((e) => Math.hypot(e.cx - cx, e.cz - cz) - e.radius <= 2200)
+          this.index.addEdges(nearResident)
+          this.roads.layout.addEdges(result.added)
+          this.roads.addStreamed(result.added, ext.added, ext.removed, ext.touchedEdgeIds)
+          this.signals?.addEdges(nearGround)
+          this.medianWarnings?.addEdges(nearResident)
+          this.guideSigns?.addEdges(nearResident, nearGround, cx, cz, 2200)
+          this.regSigns?.addEdges(nearResident, nearGround)
+          this.props?.addEdges(nearResident)
+          new EdgeGrid(this.net).addEdges(result.added)
+          this.deliveryCandidates = null
+          this.lastStream = -1
+        },
+        onEvict: (ids, removed, x, z, keepRadius) => {
+          this.index.evictEdges(ids)
+          this.roads.layout.evictEdges(ids)
+          this.roads.evictStreamed(ids, x, z, keepRadius)
+          this.signals?.evictEdges(ids, x, z, keepRadius)
+          this.medianWarnings?.evictFar(x, z, keepRadius)
+          this.guideSigns?.evictFar(x, z, keepRadius)
+          this.regSigns?.evictFar(x, z, keepRadius, removed)
+          this.props?.evictFar(x, z, keepRadius, ids)
+          new EdgeGrid(this.net).evictEdges(ids)
+          evictRoadSegCells(this.net, x, z, keepRadius)
+          evictJunctions(this.net, x, z, keepRadius + 1000)
+          this.deliveryCandidates = null
+        },
+      },
+    )
+    console.info(
+      `[道路タイル] 連続走行先読み開始: ${this.streamProfile.tier} 先読み${this.streamProfile.prefetchRadius}m 保持${this.streamProfile.keepRadius}m キャッシュ${Math.round(this.streamProfile.cacheBytes / 1048576)}MB`,
+    )
+  }
+
+  /** 先読み・保護の対象範囲と経路エッジを集める */
+  private streamAreas(): { desired: StreamArea[]; protectedAreas: StreamArea[]; protectedIds: Set<number> } {
+    const profile = this.streamProfile ?? this.computeStreamProfile()
     const p = this.player.position
-    const dist = Math.hypot(p.x - this.tileCenter.x, p.z - this.tileCenter.z)
-    if (dist < REGION_RELOAD_DIST) return
-    this.regionReloading = true
-    this.savePosition()
-    this.snapshotRegionResume()
-    saveRegionPos({ x: p.x, y: p.y, z: p.z, h: this.player.heading })
-    this.showNotice('地域データを読み込み直します…')
-    location.reload()
+    const desired: StreamArea[] = []
+    const protectedAreas: StreamArea[] = []
+    const protectedIds = new Set<number>()
+    const speed = Math.abs(this.player.speed)
+    const lead = Math.min(2500, speed * 45)
+    const lx = p.x + this.player.forwardX * lead
+    const lz = p.z + this.player.forwardZ * lead
+    desired.push({ x: p.x, z: p.z, radius: profile.prefetchRadius, priority: 2 })
+    desired.push({ x: lx, z: lz, radius: profile.prefetchRadius * 0.75, priority: 1 })
+    protectedAreas.push({ x: p.x, z: p.z, radius: 0 })
+    protectedAreas.push({ x: lx, z: lz, radius: profile.prefetchRadius * 0.5 })
+    if (this.player.hit) protectedIds.add(this.player.hit.edge.id)
+    if (this.nav) {
+      desired.push({ x: this.nav.dest.x, z: this.nav.dest.z, radius: 900, priority: 3 })
+      protectedAreas.push({ x: this.nav.dest.x, z: this.nav.dest.z, radius: 900 })
+      for (const leg of this.nav.tracker.route.legs) protectedIds.add(leg.edge.id)
+      const pts = this.nav.tracker.remainingXz()
+      let acc = 0
+      for (let i = 2; i + 1 < pts.length && acc < 14000; i += 2) {
+        const d = Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1])
+        acc += d
+        if (i % 40 === 0) desired.push({ x: pts[i], z: pts[i + 1], radius: 1600, priority: 4 })
+      }
+    }
+    const job = delivery.active ?? delivery.offer
+    if (job) {
+      for (const pt of [job.pickup, job.dropoff]) {
+        desired.push({ x: pt.x, z: pt.z, radius: 900, priority: 3 })
+        protectedAreas.push({ x: pt.x, z: pt.z, radius: 900 })
+        protectedIds.add(pt.edgeId)
+      }
+    }
+    if (this.jobRoute) for (const leg of this.jobRoute.legs) protectedIds.add(leg.edge.id)
+    if (this.follow) {
+      const target = this.remotes.get(this.follow.id)
+      if (target) {
+        desired.push({ x: target.x, z: target.z, radius: 1200, priority: 3 })
+        protectedAreas.push({ x: target.x, z: target.z, radius: 1200 })
+      }
+    }
+    if (this.spectate) {
+      const target = this.remotes.get(this.spectate.id)
+      if (target) {
+        desired.push({ x: target.x, z: target.z, radius: profile.prefetchRadius * 0.7, priority: 2 })
+        protectedAreas.push({ x: target.x, z: target.z, radius: 1200 })
+      }
+    }
+    if (this.pendingJump) {
+      desired.push({ x: this.pendingJump.target.x, z: this.pendingJump.target.z, radius: 2200, priority: 0 })
+      protectedAreas.push({ x: this.pendingJump.target.x, z: this.pendingJump.target.z, radius: 2200 })
+      protectedIds.add(this.pendingJump.target.edgeId)
+    }
+    return { desired, protectedAreas, protectedIds }
+  }
+
+  /**
+   * 連続走行の先読みを進める。初回読み込み画面は出さず、先読みが
+   * 追いつかない間だけ小さな表示と遠方簡略化（表示半径0.85倍）にする。
+   * 速度制限は掛けない（粗グラフの幹線は常駐し、詳細は後から埋まる）。
+   */
+  private updateRegionStream(_dt: number): void {
+    const stream = this.regionStream
+    if (!stream || !this.player || this.bench) return
+    if (this.time - this.lastRegionStreamAt >= 0.5) {
+      this.lastRegionStreamAt = this.time
+      const { desired, protectedAreas, protectedIds } = this.streamAreas()
+      stream.updateDesired(desired, protectedAreas, protectedIds, this.player.position.x, this.player.position.z)
+      const st = stream.stats()
+      hud.streamStats =
+        `道路タイル ${st.residentTiles}枚 常駐${st.residentEdges.toLocaleString()}本 ` +
+        `先読み待ち${st.pendingFetch + st.pendingIntegrate} キャッシュ${Math.round(st.cacheBytes / 1048576)}MB ` +
+        `${this.streamProfile?.tier ?? ''}`
+      hud.streamNotice = this.pendingJump
+        ? 'ジャンプ先の道路を裏で読み込んでいます…'
+        : st.lagging
+          ? '道路データを先読み中…'
+          : ''
+    }
+    stream.step()
+    if (this.time - this.lastRegionEvictAt >= 5) {
+      this.lastRegionEvictAt = this.time
+      stream.evict(this.player.position.x, this.player.position.z)
+      this.ensurePlannerCoverage(this.player.position.x, this.player.position.z)
+    }
+  }
+
+  /**
+   * 遠ざかって捨てた粗グラフ分の小物・標識・信号を、戻ったときに作り直す。
+   * 詳細タイル統合時にも同じ範囲を渡すが、粗グラフだけの場所へ戻る場合は
+   * 統合が起きないため、中心が1.5km動くごとに近傍常駐エッジを渡し直す。
+   * 各プランナーの計画済み印・重複判定で二重にはならない。
+   */
+  private ensurePlannerCoverage(x: number, z: number): void {
+    const last = this.plannerCoverageAt
+    if (last && Math.hypot(x - last.x, z - last.z) < 1500) return
+    this.plannerCoverageAt = { x, z }
+    const near = this.net.edges.filter((e) => Math.hypot(e.cx - x, e.cz - z) - e.radius <= 2600)
+    const nearGround = this.net.groundEdges.filter((e) => Math.hypot(e.cx - x, e.cz - z) - e.radius <= 2600)
+    this.index.addEdges(near)
+    this.signals?.addEdges(nearGround)
+    this.medianWarnings?.addEdges(near)
+    this.guideSigns?.addEdges(near, nearGround, x, z, 2600)
+    this.regSigns?.addEdges(near, nearGround)
+    this.props?.addEdges(near)
+  }
+
+  /** 地図の遠方クリック地点まわりを用意してからジャンプ候補を探す */
+  private async prepareJumpTarget(x: number, z: number): Promise<JumpTarget | null> {
+    const found = this.findJump(x, z)
+    if (found && this.net.edgeById(found.edgeId)) return found
+    if (!this.regionStream) return found
+    hud.streamNotice = '近くの道路を探しています…'
+    await this.regionStream.prepareArea(x, z, 1500, 0)
+    hud.streamNotice = ''
+    return this.findJump(x, z)
+  }
+
+  /** 遠方ジャンプ先を裏で用意してから瞬間移動する（画面は止めない） */
+  private async prepareAndJump(t: JumpTarget, free: boolean, seq: number): Promise<void> {
+    if (!this.regionStream) return
+    this.pendingJump = { target: t, free, seq }
+    hud.streamNotice = 'ジャンプ先の道路を裏で読み込んでいます…'
+    this.lastRegionStreamAt = -10
+    const ok = await this.regionStream.prepareArea(t.x, t.z, 2200, 0)
+    if (this.disposed || seq !== this.jumpPrepSeq) return
+    this.pendingJump = null
+    hud.streamNotice = ''
+    if (delivery.active) {
+      this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
+      return
+    }
+    if (!this.net.edgeById(t.edgeId)) {
+      this.showNotice(ok ? 'ジャンプ先の道路が見つかりませんでした' : 'ジャンプ先の道路データを読み込めませんでした（その場に留まります）')
+      return
+    }
+    this.jumpTo(t, free)
   }
 
   private loop = (timestamp?: number): void => {
@@ -4482,7 +4739,7 @@ export class Game {
       this.renderer.shadowMap.needsUpdate = true
     }
     this.time += dt
-    this.checkRegionReload()
+    this.updateRegionStream(dt)
     const userInput = this.input.update()
     updateChatCooldown()
     if (this.bench) this.updateBenchmark(rawDt)
@@ -5313,6 +5570,7 @@ export class Game {
     ui.worldMap = null
     ui.mapLive = null
     ui.findJump = null
+    ui.prepareJumpTarget = null
     ui.jumpTo = null
     ui.startAutopilot = null
     ui.startNavigation = null
@@ -5341,6 +5599,12 @@ export class Game {
     hud.navText = ''
     hud.navSub = ''
     hud.notice = ''
+    hud.streamNotice = ''
+    hud.streamStats = ''
+    this.jumpPrepSeq++
+    this.pendingJump = null
+    this.regionStream?.dispose()
+    this.regionStream = null
     this.conn?.close()
     this.weatherFx.dispose()
     this.props?.dispose()

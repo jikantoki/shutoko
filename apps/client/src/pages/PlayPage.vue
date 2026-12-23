@@ -112,7 +112,7 @@ onBeforeUnmount(() => {
   game = null
 })
 
-function apply(what: 'quality' | 'server' | 'plate' | 'traffic' | 'time') {
+function apply(what: 'quality' | 'memory' | 'server' | 'plate' | 'traffic' | 'time') {
   game?.applySettings(what)
 }
 

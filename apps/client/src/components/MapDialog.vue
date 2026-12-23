@@ -36,6 +36,9 @@ let downAt: { x: number; y: number; moved: number; multi: boolean } | null = nul
 /** ジャンプするか聞いている道路 */
 const jump = ref<JumpTarget | null>(null)
 const jumpMiss = ref(false)
+/** 遠方クリック先の道路タイルを裏で用意している間 */
+const jumpSearching = ref(false)
+let pickSeq = 0
 /** クリックした場所（ゲーム内座標。Googleマップで開くのに使う） */
 const picked = ref<{ x: number; z: number } | null>(null)
 /** 自動運転を始められなかった理由 */
@@ -160,17 +163,43 @@ function pick(sx: number, sy: number) {
     return
   }
   selectedPlayer.value = null
+  const seq = ++pickSeq
   const t = ui.findJump(x, z)
   picked.value = { x, z }
   jump.value = t
-  jumpMiss.value = !t
+  jumpMiss.value = false
+  jumpSearching.value = false
   autoError.value = ''
   confirmMode.value = null
   view.marker = t ? { x: t.x, z: t.z } : null
   last = 0
+  if (t || !ui.prepareJumpTarget) {
+    jumpMiss.value = !t
+    return
+  }
+  // 常駐外の生活道路でも選べるよう、クリック地点まわりだけ裏で先読みしてから探し直す。
+  // 地図も走行画面も止めず、別の場所をクリックしたら古い結果は捨てる
+  jumpSearching.value = true
+  void ui.prepareJumpTarget(x, z)
+    .then((prepared) => {
+      if (seq !== pickSeq) return
+      jumpSearching.value = false
+      jump.value = prepared
+      jumpMiss.value = !prepared
+      view.marker = prepared ? { x: prepared.x, z: prepared.z } : null
+      last = 0
+    })
+    .catch(() => {
+      if (seq !== pickSeq) return
+      jumpSearching.value = false
+      jumpMiss.value = true
+      last = 0
+    })
 }
 
 function cancelJump() {
+  pickSeq++
+  jumpSearching.value = false
   jump.value = null
   jumpMiss.value = false
   selectedPlayer.value = null
@@ -394,6 +423,14 @@ onBeforeUnmount(() => {
         <div class="row">
           <button class="btn" @click="confirmMode = null">戻る</button>
           <button class="btn primary" @click="doAutopilot">自動運転を開始する</button>
+        </div>
+      </div>
+      <div v-else-if="jumpSearching" class="confirm card">
+        <div class="q">近くの道路を探しています…</div>
+        <div class="where sub">遠方の道路データを裏で読み込んでいます。画面は止まりません。</div>
+        <div class="row">
+          <button class="btn" @click="cancelJump">やめる</button>
+          <button class="btn" @click="openGoogleMap">ここをGoogleマップで開く</button>
         </div>
       </div>
       <div v-else-if="jumpMiss" class="confirm card">

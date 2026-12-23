@@ -9,6 +9,20 @@ const { app, BrowserWindow, protocol, net } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const fs = require('node:fs')
+const os = require('node:os')
+
+// Windows版はブラウザと違い、レンダラーの V8 ヒープ上限を起動前に広げられる。
+// 実メモリの約35%を上限にし、4GB以下には下げない・8GBで頭打ちにする。
+// 低メモリ機では既定のままにし、常駐量の自動調整（memoryGuard.ts）に任せる。
+try {
+  const totalMb = Math.floor(os.totalmem() / (1024 * 1024))
+  const heapMb = Math.min(8192, Math.floor(totalMb * 0.35))
+  if (heapMb > 4096) {
+    app.commandLine.appendSwitch('js-flags', `--max-old-space-size=${heapMb}`)
+  }
+} catch {
+  // メモリ量が取れない環境では既定の上限で起動する
+}
 
 const DIST = path.join(__dirname, '..', 'dist')
 

@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionArm } from '@shutoko/shared'
+import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type Junction, type JunctionArm } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
@@ -212,6 +212,8 @@ export class RoadBuilder {
   private tileEdges = new Map<string, Edge[]>()
   private tileJunctions = new Map<string, ReturnType<typeof junctionsOf>['junctions']>()
   private built = new Map<string, RoadTile>()
+  private indexedEdgeIds = new Set<number>()
+  private indexedJunctions = new Set<Junction>()
   /** いま作っているタイル。ほかのタイル向けのパーツは捨てる（そのタイルを作るときに作り直す） */
   private buildingKey: string | null = null
   private sink: TileParts | null = null
@@ -595,35 +597,106 @@ export class RoadBuilder {
 
   /** エッジと交差点をタイルに割り振るだけ（ジオメトリは作らない） */
   private indexTiles(): void {
-    const M = 80 // 壁・歩道・街灯が中心線から離れる分
-    for (const e of this.net.edges) {
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
-      for (let i = 0; i < e.xs.length; i++) {
-        if (e.xs[i] < minX) minX = e.xs[i]
-        if (e.xs[i] > maxX) maxX = e.xs[i]
-        if (e.zs[i] < minZ) minZ = e.zs[i]
-        if (e.zs[i] > maxZ) maxZ = e.zs[i]
+    for (const e of this.net.edges) this.indexEdge(e)
+    for (const j of junctionsOf(this.net).junctions) this.indexJunction(j)
+  }
+
+  private indexEdge(e: Edge): string[] {
+    if (this.indexedEdgeIds.has(e.id)) return []
+    this.indexedEdgeIds.add(e.id)
+    const M = 80
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (let i = 0; i < e.xs.length; i++) {
+      if (e.xs[i] < minX) minX = e.xs[i]
+      if (e.xs[i] > maxX) maxX = e.xs[i]
+      if (e.zs[i] < minZ) minZ = e.zs[i]
+      if (e.zs[i] > maxZ) maxZ = e.zs[i]
+    }
+    const keys: string[] = []
+    for (let tx = Math.floor((minX - M) / ROAD_TILE); tx <= Math.floor((maxX + M) / ROAD_TILE); tx++) {
+      for (let tz = Math.floor((minZ - M) / ROAD_TILE); tz <= Math.floor((maxZ + M) / ROAD_TILE); tz++) {
+        const key = `${tx}_${tz}`
+        const list = this.tileEdges.get(key)
+        if (list) list.push(e)
+        else this.tileEdges.set(key, [e])
+        keys.push(key)
       }
-      for (let tx = Math.floor((minX - M) / ROAD_TILE); tx <= Math.floor((maxX + M) / ROAD_TILE); tx++) {
-        for (let tz = Math.floor((minZ - M) / ROAD_TILE); tz <= Math.floor((maxZ + M) / ROAD_TILE); tz++) {
-          const key = `${tx}_${tz}`
-          const list = this.tileEdges.get(key)
-          if (list) list.push(e)
-          else this.tileEdges.set(key, [e])
+    }
+    return keys
+  }
+
+  private indexJunction(j: Junction): string[] {
+    if (this.indexedJunctions.has(j)) return []
+    this.indexedJunctions.add(j)
+    const M = 80
+    const keys: string[] = []
+    for (let tx = Math.floor((j.x - M) / ROAD_TILE); tx <= Math.floor((j.x + M) / ROAD_TILE); tx++) {
+      for (let tz = Math.floor((j.z - M) / ROAD_TILE); tz <= Math.floor((j.z + M) / ROAD_TILE); tz++) {
+        const key = `${tx}_${tz}`
+        const list = this.tileJunctions.get(key)
+        if (list) list.push(j)
+        else this.tileJunctions.set(key, [j])
+        if (!this.tileEdges.has(key)) this.tileEdges.set(key, [])
+        keys.push(key)
+      }
+    }
+    return keys
+  }
+
+  /**
+   * 走行中に常駐した詳細エッジ・再計算した交差点を描画タイルへ足す。
+   * 既に作ったタイルは捨てて次の update で作り直す（先読み半径内なので
+   * 通常は表示前に済む。間に合わない場合も読み込み画面には戻らない）。
+   */
+  addStreamed(edges: Edge[], addedJunctions: Junction[], removedJunctions: Junction[], touchedEdgeIds: ReadonlySet<number>): void {
+    const dirty = new Set<string>()
+    for (const e of edges) for (const k of this.indexEdge(e)) dirty.add(k)
+    const removed = new Set(removedJunctions)
+    if (removed.size) {
+      for (const j of removed) this.indexedJunctions.delete(j)
+      for (const [key, list] of this.tileJunctions) {
+        const kept = list.filter((j) => !removed.has(j))
+        if (kept.length !== list.length) {
+          this.tileJunctions.set(key, kept)
+          dirty.add(key)
         }
       }
     }
-    for (const j of junctionsOf(this.net).junctions) {
-      // 横断歩道・停止線が隣のタイルにはみ出すことがあるので、境界近くは両方に入れる
-      // （自分のタイル以外のパーツは捨てられるので二重にはならない）
-      for (let tx = Math.floor((j.x - M) / ROAD_TILE); tx <= Math.floor((j.x + M) / ROAD_TILE); tx++) {
-        for (let tz = Math.floor((j.z - M) / ROAD_TILE); tz <= Math.floor((j.z + M) / ROAD_TILE); tz++) {
-          const key = `${tx}_${tz}`
-          const list = this.tileJunctions.get(key)
-          if (list) list.push(j)
-          else this.tileJunctions.set(key, [j])
-          if (!this.tileEdges.has(key)) this.tileEdges.set(key, [])
+    for (const j of addedJunctions) for (const k of this.indexJunction(j)) dirty.add(k)
+    if (touchedEdgeIds.size) {
+      for (const [key, list] of this.tileEdges) {
+        if (list.some((e) => touchedEdgeIds.has(e.id))) dirty.add(key)
+      }
+      if (this.guardGaps) for (const id of touchedEdgeIds) this.guardGaps.delete(id)
+      // 横断歩道ギャップは交差点再計算で変わる。対象エッジ分だけ落として
+      // 次回参照時に全交差点から作り直す（guardGaps が未生成なら何もしない）
+      if (addedJunctions.length || removedJunctions.length) this.guardGaps = null
+    }
+    for (const key of dirty) {
+      const tile = this.built.get(key)
+      if (tile) this.disposeTile(tile)
+    }
+  }
+
+  /** 遠ざかった詳細エッジ・交差点を描画タイル索引から外す（粗グラフは残す） */
+  evictStreamed(ids: ReadonlySet<number>, x: number, z: number, keepRadius: number): void {
+    if (ids.size) {
+      for (const id of ids) this.indexedEdgeIds.delete(id)
+      for (const [key, list] of this.tileEdges) {
+        const kept = list.filter((e) => !ids.has(e.id))
+        if (kept.length !== list.length) {
+          this.tileEdges.set(key, kept)
+          const tile = this.built.get(key)
+          if (tile) this.disposeTile(tile)
         }
+      }
+      if (this.guardGaps) for (const id of ids) this.guardGaps.delete(id)
+    }
+    for (const [key, list] of this.tileJunctions) {
+      const kept = list.filter((j) => Math.hypot(j.x - x, j.z - z) <= keepRadius + ROAD_TILE)
+      if (kept.length !== list.length) {
+        for (const j of list) if (!kept.includes(j)) this.indexedJunctions.delete(j)
+        this.tileJunctions.set(key, kept)
       }
     }
   }

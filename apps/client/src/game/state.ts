@@ -37,7 +37,7 @@ import {
   type RenderScale,
 } from './quality.ts'
 import type { BenchResult } from './benchmark.ts'
-import { deviceMemoryGb, initialQualityFor } from './memoryGuard.ts'
+import { deviceMemoryGb, initialQualityFor, sanitizeMemoryMode, type MemoryMode } from './memoryGuard.ts'
 import { GAUGE_DESIGNS, sanitizeGaugeDesignId } from './gaugeDesigns.ts'
 import { isNativeApp, isSmartphone, isTouchDevice } from '../platform.ts'
 import {
@@ -187,6 +187,10 @@ export const hud = reactive({
   spectateUserId: '',
   /** 数秒だけ出すお知らせ（自動運転の開始など） */
   notice: '',
+  /** 道路タイル先読み・ジャンプ先準備中の小さな表示（初回読み込み画面とは別） */
+  streamNotice: '',
+  /** 道路タイル常駐・先読みの性能表示用文字列 */
+  streamStats: '',
   /** 自動運転の解除・終了を知らせる画面の見出し（空なら出さない） */
   autopilotEnd: '',
   /** 自動運転の解除・終了の理由（見出しの下に出す） */
@@ -212,6 +216,8 @@ export const ui = {
   findJump: null as ((x: number, z: number) => JumpTarget | null) | null,
   /** 候補の道路へ車を移す */
   jumpTo: null as ((t: JumpTarget) => void) | null,
+  /** 遠方のクリック地点まわりの道路タイルを裏で用意してから候補を探す */
+  prepareJumpTarget: null as ((x: number, z: number) => Promise<JumpTarget | null>) | null,
   /** 候補の道路まで自動運転で行く。始められないときは理由を返す（始められたら null） */
   startAutopilot: null as ((t: JumpTarget) => string | null) | null,
   /** 候補の道路までナビ案内する（手動運転）。始められないときは理由を返す（始められたら null） */
@@ -285,6 +291,8 @@ export interface Settings {
    * 動的解像度はこの上限の範囲内でさらに下げる。既定1（従来どおり）
    */
   renderScale: RenderScale
+  /** 道路タイル先読みのメモリ方針（auto = 端末・画質から自動、low = 省メモリ、high = 多く使う） */
+  memoryMode: MemoryMode
   /** スマホ・タブレットでプレイ開始時にフルスクリーン＋横向き固定を試みる（既定オン） */
   fullscreenOnPlay: boolean
   /** 例: ws://192.168.1.10:8787 。空ならオフライン（1人用） */
@@ -427,6 +435,7 @@ function load(): Settings {
     quality: initialQuality,
     customQuality: { ...QUALITY[initialQuality] },
     renderScale: 1,
+    memoryMode: 'auto',
     fullscreenOnPlay: true,
     serverUrl: defaultServerUrl(),
     offlineTraffic: 1500,
@@ -519,6 +528,7 @@ function load(): Settings {
         quality: ['low', 'mid', 'high', 'ultra', 'custom'].includes(saved.quality) ? saved.quality : base.quality,
         customQuality: sanitizeQuality(saved.customQuality, base.customQuality),
         renderScale: sanitizeRenderScale(saved.renderScale),
+        memoryMode: sanitizeMemoryMode(saved.memoryMode),
         // オフライン MOB 台数は上限緩和後の範囲に丸める（壊れた保存・上限超えは既定に戻す）
         offlineTraffic: sanitizeMobCount(saved.offlineTraffic, OFFLINE_TRAFFIC_MAX) ?? base.offlineTraffic,
         fullscreenOnPlay: saved.fullscreenOnPlay !== false,

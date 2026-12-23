@@ -3,7 +3,7 @@
 import { benchmark, settings, ui } from '../game/state.ts'
 import { QUALITY, RENDER_SCALES, type QualityChoice, type QualityLevel } from '../game/quality.ts'
 
-const emit = defineEmits<{ apply: [what: 'quality']; benchmark: [] }>()
+const emit = defineEmits<{ apply: [what: 'quality' | 'memory']; benchmark: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
 const DESCRIPTION: Record<QualityChoice, string> = {
   low: 'スマホで30fps目安。半径500m・前方優先表示（建物・ほかの車・店看板・小物）、光のにじみ・影・ぼやけ効果なし、小物と街路樹は最小限。表示範囲を絞った分、内部解像度は高め（×0.85、下限も×0.85）。',
@@ -29,6 +29,10 @@ function onCustom() {
 /** レンダリング解像度は画質プリセットとは独立（変えてもカスタム扱いにしない） */
 function onRenderScale() {
   emit('apply', 'quality')
+}
+/** メモリ使用量は画質プリセットとは独立（先読み半径・キャッシュ上限だけを変える） */
+function onMemoryMode() {
+  emit('apply', 'memory')
 }
 /**
  * ベンチマーク開始。プレイ中ならその場で始め、設定画面なら親に任せて
@@ -76,6 +80,18 @@ function lastResultText(): string {
     内部は1280×720で、負荷はピクセル数で約1/4になります。HUDやメーターなどのUIは表示解像度のまま鮮明です。
     動的解像度はこの上限の範囲内でさらに下げます。150%・200%は検証用のスーパーサンプリングで、
     ピクセル数が2.25倍・4倍になり負荷が大きく上がります。画質プリセットとは独立で、変えてもカスタム扱いにはなりません。
+  </div>
+  <label>メモリ使用量（道路の先読み）</label>
+  <select v-model="settings.memoryMode" @change="onMemoryMode">
+    <option value="auto">自動（端末と画質に合わせる）</option>
+    <option value="low">省メモリ（先読みを狭くする）</option>
+    <option value="high">多く使う（先読み・保持を広げる）</option>
+  </select>
+  <div class="note">
+    走行中・ジャンプ時に初回読み込み画面を出さず、道路タイルを裏で先読みするための設定です。
+    自動では画質・端末メモリ・ブラウザのJSヒープ上限から先読み半径とキャッシュ上限を決めます。
+    「多く使う」はメモリに余裕のあるパソコン向けで、ブラウザ自体の上限は上げられません。
+    低メモリ端末や省メモリ起動では自動で狭い範囲に寄せます。
   </div>
   <div class="bench-row">
     <button class="btn" :disabled="benchmark.running" @click="onBenchmark">

@@ -34,8 +34,12 @@ export class RoadIndex {
   private gh = 0
   /** 升目ごとの開始位置（items の要素番号。長さ gw*gh+1） */
   private start = new Int32Array(1)
-  /** 「エッジ番号, 区間番号」の並び */
+  /** 「全域エッジID, 区間番号」の並び（破棄で net.edges が詰め直されてもずれない） */
   private items = new Int32Array(0)
+  /** 走行中に追加した詳細エッジの上書き索引（升目キー → [全域ID, 区間番号]） */
+  private overlay = new Map<number, number[]>()
+  private overlayIds = new Set<number>()
+  private mergedCache = new Map<number, Int32Array>()
   /** 交差点の形（最初に必要になったときに取る。RoadBuilder が先に計算済みのことが多い） */
   private junctionData: JunctionData | null = null
 
@@ -44,17 +48,17 @@ export class RoadIndex {
   constructor(net: RoadNetwork) {
     this.net = net
     // 部分構築では中心半径内だけ索引する（当たり判定・交差点名は
-    // プレイヤー近傍でしか引かず、遠方は地域再読み込みで作り直される）。
-    // 粗グラフ全域ぶんの区間登録（数百万参照）を起動時に払わない
-    // items には net.edges の添字を入れる（edge() がそのまま引くため）。
-    // 絞り込んでも添字は元のまま保持する
+    // プレイヤー近傍でしか引かず、遠方は走行中のタイル追加で overlay へ足す）。
+    // 粗グラフ全域ぶんの区間登録（数百万参照）を起動時に払わない。
+    // items には全域IDを入れる（詳細エッジ破棄で net.edges が詰め直されても
+    // 添字ずれで別の道路を指さないため）
     const picked: { e: (typeof net.edges)[number]; ei: number }[] = []
-    net.edges.forEach((e, ei) => {
+    net.edges.forEach((e) => {
       if (
         !net.focus ||
         Math.hypot(e.cx - net.focus.x, e.cz - net.focus.z) - e.radius <= net.focus.radius
       ) {
-        picked.push({ e, ei })
+        picked.push({ e, ei: e.id })
       }
     })
     const edges = picked.map((p) => p.e)
@@ -102,7 +106,51 @@ export class RoadIndex {
   }
 
   edge(id: number): Edge {
-    return this.net.edges[id]
+    return this.net.edgeById(id) as Edge
+  }
+
+  /** 走行中に常駐した詳細エッジを索引へ足す（連続走行化） */
+  addEdges(edges: Edge[]): void {
+    for (const e of edges) {
+      if (this.overlayIds.has(e.id)) continue
+      this.overlayIds.add(e.id)
+      const pad = e.width / 2 + 1
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL)
+        const x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + pad) / CELL)
+        const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - pad) / CELL)
+        const z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + pad) / CELL)
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cz = z0; cz <= z1; cz++) {
+            const k = (cx + 32768) * 65536 + (cz + 32768)
+            const list = this.overlay.get(k)
+            if (list) list.push(e.id, i)
+            else this.overlay.set(k, [e.id, i])
+            this.mergedCache.delete(k)
+          }
+        }
+      }
+    }
+  }
+
+  /** 遠ざかった詳細エッジを上書き索引から外す。土台分は ID 引きで外れる */
+  evictEdges(ids: ReadonlySet<number>): void {
+    if (!ids.size) return
+    for (const id of ids) this.overlayIds.delete(id)
+    for (const [k, list] of this.overlay) {
+      let dirty = false
+      for (let i = 0; i < list.length; i += 2) if (ids.has(list[i])) { dirty = true; break }
+      if (!dirty) continue
+      const kept: number[] = []
+      for (let i = 0; i < list.length; i += 2) if (!ids.has(list[i])) kept.push(list[i], list[i + 1])
+      if (kept.length) this.overlay.set(k, kept)
+      else this.overlay.delete(k)
+      this.mergedCache.delete(k)
+    }
+  }
+
+  private cellKey(x: number, z: number): number {
+    return (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768)
   }
 
   /**
@@ -118,8 +166,21 @@ export class RoadIndex {
   /** (x, z) の升目にある区間（エッジ番号, 区間番号 の並び）。共有配列の切り出しなので書き換えないこと */
   segmentsAt(x: number, z: number): Int32Array | undefined {
     const r = this.cellRange(x, z)
-    if (!r || r[0] === r[1]) return undefined
-    return this.items.subarray(r[0], r[1])
+    const over = this.overlay.get(this.cellKey(x, z))
+    if (!over?.length) {
+      if (!r || r[0] === r[1]) return undefined
+      return this.items.subarray(r[0], r[1])
+    }
+    const k = this.cellKey(x, z)
+    let merged = this.mergedCache.get(k)
+    if (!merged) {
+      const base = r ? this.items.subarray(r[0], r[1]) : new Int32Array(0)
+      merged = new Int32Array(base.length + over.length)
+      merged.set(base)
+      merged.set(over, base.length)
+      this.mergedCache.set(k, merged)
+    }
+    return merged
   }
 
   /** 点の升目にある区間の範囲（items の [開始, 終了)。範囲外は null） */
@@ -139,13 +200,13 @@ export class RoadIndex {
    * 高速から降りた判定になることがあった。池袋の川越街道の高架が5号池袋線と同高で並走）
    */
   query(x: number, z: number, nearY: number, maxDy = 3, margin = 0.3): RoadHit | null {
-    const r = this.cellRange(x, z)
-    if (!r) return null
-    const list = this.items
+    const list = this.segmentsAt(x, z)
+    if (!list) return null
     let best: RoadHit | null = null
     let bestScore = Infinity
-    for (let k = r[0]; k < r[1]; k += 2) {
-      const e = this.net.edges[list[k]]
+    for (let k = 0; k < list.length; k += 2) {
+      const e = this.net.edgeById(list[k])
+      if (!e) continue
       const i = list[k + 1]
       const ax = e.xs[i], az = e.zs[i]
       const bx = e.xs[i + 1], bz = e.zs[i + 1]

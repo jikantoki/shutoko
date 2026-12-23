@@ -655,11 +655,15 @@ export class GuideSigns {
   // 車線で同じ行き先が重なる場合は1枚にまとめ、同じ進入方向に青看板が
   // 既にある場合は重なるので出さない（行き先は青看板側にも出る）
   // ---------------------------------------------------------------
-  private buildBlueDest(): void {
+  private buildBlueDest(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number }): void {
     const net = this.net
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    const placed: Spec[] = []
+    const placed: Spec[] = only
+      ? this.specs.filter((sp) => sp.kind === 'blueDest' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500)
+      : []
+    const blueNear = only ? this.specs.filter((sp) => sp.kind === 'blue' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500) : this.specs
     for (const e of net.edges) {
+      if (only && !only.ids.has(e.id) && Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius > only.radius) continue
       const text = e.dest.trim()
       if (!text || e.kind === 'motorway' || e.length < 20) continue
       for (const pid of e.prev) {
@@ -687,7 +691,7 @@ export class GuideSigns {
           key: `d|${place.tunnel ? 't|' : ''}${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
         }
         // 同じ進入方向の青看板と重なる場合は出さない
-        const overlapsBlue = this.specs.some(
+        const overlapsBlue = blueNear.some(
           (s) =>
             s.kind === 'blue' &&
             Math.hypot(s.x - spec.x, s.z - spec.z) < 35 &&
@@ -716,13 +720,14 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 青看板（片道2車線以上の道路が交わる信号交差点の案内標識）
   // ---------------------------------------------------------------
-  private buildBlueSigns(): void {
+  private buildBlueSigns(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number }): void {
     const net = this.net
     // 進入エッジ: 信号があり、ランプでない一般道。
     // 片道1車線でも、幹線（trunk〜secondary）や名前・路線番号のある道は
     // 交差する道として数える（名前のない細い道との交差だけでは出さない）
     const approaches = net.groundEdges.filter(
       (e) =>
+        (!only || only.ids.has(e.id) || Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius <= only.radius + 120) &&
         (e.signal >= 0 || e.innerSignal) &&
         !e.link &&
         (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary') &&
@@ -782,6 +787,7 @@ export class GuideSigns {
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const blueExitIds = new Set<number>()
     for (const cluster of clusters.values()) {
+      if (only && !cluster.some((e) => only.ids.has(e.id))) continue
       // 進入方向ごとにまとめる（中央分離帯のある道路は同じ方向に2本ある）。
       // 方向が24度以内のものは同じ腕の候補として集め、その中で終点が
       // 進行方向に20m以内で連なるものは「近接した交差点」として1枚に統合する。
@@ -867,7 +873,10 @@ export class GuideSigns {
         // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない。
         // 統合した場合は、どれか1つでも条件を満たせば出す
         if (!arm.approaches.some((e) => e.simLanes >= 2 || e.kind !== 'tertiary')) continue
-        this.specs.push(...this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes))
+        for (const spec of this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes)) {
+          const dup = this.specs.some((sp) => sp.kind === spec.kind && sp.key === spec.key && Math.hypot(sp.x - spec.x, sp.z - spec.z) < 6 && Math.abs(angleDiff(sp.yaw, spec.yaw)) < 0.2)
+          if (!dup) this.specs.push(spec)
+        }
       }
     }
   }
@@ -1613,6 +1622,34 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 近くのものだけ作る
   // ---------------------------------------------------------------
+  /**
+   * 走行中に常駐した詳細タイル分の青看板・道路名看板を足す。
+   * 緑看板・路線番号看板は粗グラフ（幹線・首都高）が全域常駐しているため
+   * 初期構築で全域分が揃っており、追加は要らない。
+   */
+  addEdges(added: Edge[], addedGround: Edge[], x: number, z: number, radius: number): void {
+    const ids = new Set<number>()
+    for (const e of added) ids.add(e.id)
+    for (const e of addedGround) ids.add(e.id)
+    if (!ids.size) return
+    const only = { ids, x, z, radius }
+    this.buildBlueSigns(only)
+    this.buildBlueDest(only)
+  }
+
+  /** 遠ざかった青看板・道路名看板を捨てる（緑・路線番号は粗グラフ分として残す） */
+  evictFar(x: number, z: number, keepRadius: number): void {
+    const before = this.specs.length
+    this.specs = this.specs.filter((sp) => {
+      if (sp.kind !== 'blue' && sp.kind !== 'blueDest') return true
+      return Math.hypot(sp.x - x, sp.z - z) <= keepRadius + 1000
+    })
+    if (this.specs.length === before) return
+    const kept = new Set(this.specs)
+    for (const [spec, live] of [...this.live]) if (!kept.has(spec)) this.remove(live)
+    this.blueExitEdges = this.blueExitEdges.filter((e) => Math.hypot(e.cx - x, e.cz - z) <= keepRadius + 1000)
+  }
+
   update(x: number, z: number, detailRadius = 900, front?: { x: number; z: number } | null): void {
     // 低画質では表示距離を縮める（ただし青看板は案内として要るので75%まで）
     const scale = Math.min(1, Math.max(0.75, detailRadius / 900))

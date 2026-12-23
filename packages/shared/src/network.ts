@@ -552,6 +552,17 @@ export const SIGNAL_GREEN_MAX = 38
 export const SIGNAL_CHANGE_TIME = 6
 /** 連動制御の対象にする信号間の距離の上限（m。これ以内の連続した信号は青の波でつなぐ） */
 export const SIGNAL_LINK_MAX_M = 200
+/**
+ * 信号位相の正準化。位相0は東西に近い軸、位相1は南北に近い軸とする。
+ * 以前は交差点で一番車線の多い進入路を位相0にしていたが、走行中の
+ * タイル追加では進入路が揃う前にグループができ、後から来た進入路で
+ * 位相が全域構築（サーバー）と逆転しうる。軸だけで決めれば、どの順で
+ * タイルが常駐しても同じ位相になり、見えている信号の色も急に変わらない。
+ * 青の長さは従来どおり道路の格で配分するので、幹線が南北でも青は長い。
+ */
+export function signalPhaseForAngle(angle: number): 0 | 1 {
+  return Math.abs(Math.cos(angle)) >= Math.abs(Math.sin(angle)) ? 0 : 1
+}
 
 /**
  * 道路種別の交通量の重み（国道・都道・その他）。
@@ -666,6 +677,16 @@ export interface SimCompactStats {
   csrBytes: number
 }
 
+/** addEdges / addEdgesSteps の結果 */
+export interface AddEdgesResult {
+  /** 新しく常駐した元のエッジ（edges 側） */
+  added: Edge[]
+  /** 新しく常駐した一般道エッジ（逆向き含む） */
+  addedGround: Edge[]
+  /** 触れたノード（つながり・信号を局所再計算した範囲） */
+  touchedNodes: Set<number>
+}
+
 export class RoadNetwork {
   /** 道路（network.json のまま） */
   readonly edges: Edge[]
@@ -689,9 +710,20 @@ export class RoadNetwork {
   /** 有向エッジIDの容量（逆向き含む） */
   readonly allEdgeIdCapacity: number
   /** 部分構築時の計算中心・半径（交差点形状などの近傍限定用。省略時は null＝全域） */
-  readonly focus: { x: number; z: number; radius: number } | null
+  focus: { x: number; z: number; radius: number } | null
   private edgeMap: Map<number, Edge> | null = null
   private allEdgeMap: Map<number, Edge> | null = null
+  /**
+   * 方向規制（部分構築のときだけ保持する。走行中のタイル追加で、新しく
+   * 常駐したエッジへ規制を当て直すために要る。全域構築では構築後に捨てる）
+   */
+  private turnsData: TurnData[] = []
+  /** ノード→そこに触れる一般道エッジ（タイル追加・破棄の局所再計算用。初回追加時に作る） */
+  private nodeGround: Map<number, Edge[]> | null = null
+  /** 一般道エッジの終点の格子（信号・一時停止・方向規制の局所割当用。初回追加時に作る） */
+  private endGrid: Map<number, Edge[]> | null = null
+  private pointsGrid: Map<number, PointData[]> | null = null
+  private turnsGrid: Map<number, TurnData[]> | null = null
 
   constructor(data: NetworkData, opts?: RoadNetworkOptions) {
     this.simOnly = opts?.simOnly === true
@@ -711,6 +743,9 @@ export class RoadNetwork {
     this.edges = data.edges.map((e) => new Edge(e, this.simOnly))
     this.points = data.points
     const turns = data.turns
+    // 部分構築では走行中にタイルを追加する（addEdges）ため方向規制を保持する。
+    // 粗グラフには全域分の turns が入っている前提（networkTiles.ts）
+    if (this.partial && turns) this.turnsData = turns
     // ここから先は data（復号直後の EdgeData 約46万件と折れ線。23区全域で200MB級）を
     // 参照しない。逆向きエッジも元の Edge から作るので、構築の後半（逆向き生成・信号割当の
     // 一時 Map が膨らむ所）と復号データが重ならず、構築ピークが平らになる。
@@ -760,6 +795,559 @@ export class RoadNetwork {
     if (direct?.id === id) return direct
     this.allEdgeMap ??= new Map(this.allEdges.map((e) => [e.id, e]))
     return this.allEdgeMap.get(id)
+  }
+
+  /**
+   * 走行中のタイル追加（連続走行化）。部分構築の常駐へ、新しく読み込んだ
+   * タイルのエッジだけを足す。既に常駐しているエッジ（粗グラフ分など）は
+   * 全域IDで除去する。逆向きエッジ・つながり（next / prev）・信号・
+   * 一時停止・方向規制は、触れたノードの周辺だけ局所再計算する。
+   *
+   * 既存エッジの信号位相は変えない（見えている信号の色が急に変わらない
+   * ため）。新しく付く信号は近くの既存グループへ寄せ、無ければ
+   * buildGround と同じ決め方（ノードのハッシュで周期のずれ、格で青配分）
+   * で新しいグループを作る。連動制御（青の波）は、既存グループから
+   * 伝播できる場合だけ合わせる。部分構築の境界付近で全域構築と
+   * 派生属性が完全には一致しない点は従来の部分構築と同じ前提。
+   *
+   * ジェネレータ版は数千本ごとに yield するので、呼び出し側が
+   * 1フレームの予算で少しずつ進められる（走行を止めない）。
+   * 途中で止めた状態では常駐が中途半端になるため、必ず最後まで回すこと。
+   */
+  *addEdgesSteps(data: NetworkData): Generator<void, AddEdgesResult, void> {
+    const added: Edge[] = []
+    const addedGround: Edge[] = []
+    const touched = new Set<number>()
+    if (this.compactStats) return { added, addedGround, touchedNodes: touched }
+    this.ensureStreamIndexes()
+    // ---- 1. エッジ本体（常駐済みは除去） ----
+    const fresh: EdgeData[] = []
+    for (const d of data.edges) if (!this.edgeById(d.id)) fresh.push(d)
+    for (let i = 0; i < fresh.length; i++) {
+      const e = new Edge(fresh[i], this.simOnly)
+      added.push(e)
+      this.edges.push(e)
+      this.allEdges.push(e)
+      this.edgeMap?.set(e.id, e)
+      this.allEdgeMap?.set(e.id, e)
+      if (e.sim) this.simEdges.push(e)
+      if (i % 2000 === 1999) yield
+    }
+    // 高速（粗グラフに全域分が常駐する前提なので通常は来ない）の prev を
+    // データの next から引く。一般道のつながりは下の局所再計算で作る
+    for (const e of added) {
+      for (const n of e.next) {
+        const t = this.allEdgeById(n)
+        if (t && !t.prev.includes(e.id)) (t as { prev: number[] }).prev = [...t.prev, e.id]
+      }
+    }
+    // ---- 2. 逆向きエッジと一般道の登録 ----
+    const revOf = new Map<number, number>()
+    for (const d of fresh) if (d.rev !== undefined) revOf.set(d.id, d.rev)
+    for (let i = 0; i < added.length; i++) {
+      const e = added[i]
+      if (e.kind === 'motorway' || e.length < 1) continue
+      e.sim = true
+      this.simEdges.push(e)
+      this.groundEdges.push(e)
+      addedGround.push(e)
+      this.registerGround(e)
+      touched.add(e.from).add(e.to)
+      if (!e.oneway) {
+        const n = e.pointCount
+        const pts = new Float32Array(n * 3)
+        for (let a = 0, j = n - 1; j >= 0; a += 3, j--) {
+          pts[a] = e.xs[j]
+          pts[a + 1] = e.ys[j]
+          pts[a + 2] = e.zs[j]
+        }
+        const r = new Edge({
+          id: revOf.get(e.id) ?? this.allEdges.length, from: e.to, to: e.from, pts,
+          lanes: e.lanes, width: e.width, limit: e.limit, kind: e.kind,
+          link: e.link, oneway: e.oneway, bridge: e.bridge, tunnel: e.tunnel,
+          name: e.name || undefined, ref: e.ref || undefined, dest: e.dest || undefined,
+          ls: (e.limitSrc || undefined) as 1 | 2 | undefined,
+          np: (e.noParking || undefined) as 1 | 2 | undefined, npt: e.noParkingTime,
+          bus: (e.busLane || undefined) as 1 | 2 | undefined, bust: e.busTime,
+          nu: e.noUturn ? 1 : undefined,
+          next: [],
+        }, this.simOnly)
+        r.reverseOf = e.id
+        r.sim = true
+        e.reverseId = r.id
+        this.allEdges.push(r)
+        this.groundEdges.push(r)
+        addedGround.push(r)
+        this.allEdgeMap?.set(r.id, r)
+        this.registerGround(r)
+      }
+      if (i % 2000 === 1999) yield
+    }
+    // ---- 3. 触れたノードのつながりを局所再計算 ----
+    this.relinkNodes(touched)
+    yield
+    // ---- 4. 信号・一時停止・方向規制（新しく常駐した分だけ） ----
+    this.assignSignalsLocal(addedGround, touched)
+    yield
+    this.assignStopAndTurnsLocal(addedGround, touched)
+    // 交差点の内側の信号を外す（新しい短い区間だけ。既存は変えない）
+    this.markInnerSignals(addedGround)
+    return { added, addedGround, touchedNodes: touched }
+  }
+
+  /** addEdgesSteps を最後まで回す同期版（テスト・ジャンプ先の準備用） */
+  addEdges(data: NetworkData): AddEdgesResult {
+    const gen = this.addEdgesSteps(data)
+    let r = gen.next()
+    while (!r.done) r = gen.next()
+    return r.value
+  }
+
+  /**
+   * 常駐からエッジを破棄する（遠ざかった詳細タイル分。連続走行化）。
+   * ids は元のエッジ（edges 側）の全域ID。逆向きも一緒に消える。
+   * 触れたノードのつながりは局所再計算する。ナビ経路など Edge オブジェクト
+   * 自体を保持している側は、幾何が同じなのでそのまま使える（ID引きだけ
+   * undefined になる）。粗グラフ分を渡さないこと（呼び出し側で守る）。
+   */
+  evictEdges(ids: ReadonlySet<number>): { removed: Edge[]; removedGround: Edge[] } {
+    const removed: Edge[] = []
+    const removedGround: Edge[] = []
+    if (!ids.size || this.compactStats) return { removed, removedGround }
+    this.ensureStreamIndexes()
+    const touched = new Set<number>()
+    const dropAll = new Set<number>()
+    for (const id of ids) {
+      const e = this.edgeById(id)
+      if (!e) continue
+      removed.push(e)
+      dropAll.add(e.id)
+      if (e.reverseId >= 0) dropAll.add(e.reverseId)
+      touched.add(e.from).add(e.to)
+    }
+    if (!removed.length) return { removed, removedGround }
+    for (const e of this.groundEdges) if (dropAll.has(e.id)) removedGround.push(e)
+    const keep = <T extends Edge>(list: T[]): T[] => list.filter((e) => !dropAll.has(e.id))
+    const w = this as unknown as { edges: Edge[]; allEdges: Edge[]; simEdges: Edge[]; groundEdges: Edge[] }
+    w.edges = keep(this.edges)
+    w.allEdges = keep(this.allEdges)
+    w.simEdges = keep(this.simEdges)
+    w.groundEdges = keep(this.groundEdges)
+    for (const id of dropAll) {
+      this.edgeMap?.delete(id)
+      this.allEdgeMap?.delete(id)
+    }
+    for (const e of removedGround) this.unregisterGround(e)
+    this.relinkNodes(touched)
+    return { removed, removedGround }
+  }
+
+  /** タイル追加・破棄に要る索引（ノード・終点・点・方向規制）を一度だけ作る */
+  private ensureStreamIndexes(): void {
+    if (this.nodeGround) return
+    this.nodeGround = new Map()
+    this.endGrid = new Map()
+    for (const e of this.groundEdges) this.registerGround(e)
+    const CELL = 20
+    const key = (x: number, z: number) =>
+      (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768)
+    this.pointsGrid = new Map()
+    for (const p of this.points) {
+      const k = key(p.x, p.z)
+      const l = this.pointsGrid.get(k)
+      if (l) l.push(p)
+      else this.pointsGrid.set(k, [p])
+    }
+    this.turnsGrid = new Map()
+    for (const t of this.turnsData) {
+      const k = key(t.x, t.z)
+      const l = this.turnsGrid.get(k)
+      if (l) l.push(t)
+      else this.turnsGrid.set(k, [t])
+    }
+  }
+
+  private registerGround(e: Edge): void {
+    const ng = this.nodeGround!
+    for (const n of [e.from, e.to]) {
+      const l = ng.get(n)
+      if (l) {
+        if (!l.includes(e)) l.push(e)
+      } else ng.set(n, [e])
+    }
+    const m = e.pointCount - 1
+    const k = (Math.floor(e.xs[m] / 20) + 32768) * 65536 + (Math.floor(e.zs[m] / 20) + 32768)
+    const l = this.endGrid!.get(k)
+    if (l) {
+      if (!l.includes(e)) l.push(e)
+    } else this.endGrid!.set(k, [e])
+  }
+
+  private unregisterGround(e: Edge): void {
+    const ng = this.nodeGround!
+    for (const n of [e.from, e.to]) {
+      const l = ng.get(n)
+      if (!l) continue
+      const i = l.indexOf(e)
+      if (i >= 0) l.splice(i, 1)
+      if (!l.length) ng.delete(n)
+    }
+    const m = e.pointCount - 1
+    const k = (Math.floor(e.xs[m] / 20) + 32768) * 65536 + (Math.floor(e.zs[m] / 20) + 32768)
+    const l = this.endGrid!.get(k)
+    if (l) {
+      const i = l.indexOf(e)
+      if (i >= 0) l.splice(i, 1)
+      if (!l.length) this.endGrid!.delete(k)
+    }
+  }
+
+  /**
+   * ノードごとに一般道のつながり（next / prev）を引き直す。
+   * Uターンはほかに行き先がないときだけ（buildGround と同じ規則）。
+   * 高速側から来る prev（ランプ等）は残す。
+   */
+  private relinkNodes(nodes: ReadonlySet<number>): void {
+    const ng = this.nodeGround!
+    for (const node of nodes) {
+      const incident = ng.get(node) ?? []
+      const incoming = incident.filter((e) => e.to === node)
+      const outgoing = incident.filter((e) => e.from === node)
+      for (const e of incoming) {
+        let noUCount = 0
+        for (const c of outgoing) if (c.to !== e.from || c.from !== e.to) noUCount++
+        const next: number[] = []
+        for (const c of outgoing) {
+          if (c === e) continue
+          if (noUCount > 0 && c.to === e.from && c.from === e.to) continue
+          next.push(c.id)
+        }
+        ;(e as unknown as { next: number[] }).next = next
+      }
+      for (const c of outgoing) {
+        const prev: number[] = []
+        // 高速（motorway）から入ってくる prev は一般道の再計算で消さない
+        for (const id of c.prev) {
+          const p = this.allEdgeById(id)
+          if (p && p.kind === 'motorway') prev.push(id)
+        }
+        for (const e of incoming) if (e.next.includes(c.id)) prev.push(e.id)
+        ;(c as unknown as { prev: number[] }).prev = prev
+      }
+    }
+  }
+
+  /** 点 (x, z) の近く（半径 r）にある信号・一時停止の点 */
+  private pointsNear(x: number, z: number, kind: PointData['kind'], r: number): PointData[] {
+    const CELL = 20
+    const span = Math.ceil(r / CELL)
+    const gx = Math.floor(x / CELL), gz = Math.floor(z / CELL)
+    const out: PointData[] = []
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dz = -span; dz <= span; dz++) {
+        const k = (gx + dx + 32768) * 65536 + (gz + dz + 32768)
+        for (const p of this.pointsGrid!.get(k) ?? []) {
+          if (p.kind === kind && Math.hypot(p.x - x, p.z - z) < r) out.push(p)
+        }
+      }
+    }
+    return out
+  }
+
+  /** 終点が (x, z) から半径 r 以内にある一般道エッジ */
+  private endsNear(x: number, z: number, r: number): Edge[] {
+    const CELL = 20
+    const span = Math.ceil(r / CELL)
+    const gx = Math.floor(x / CELL), gz = Math.floor(z / CELL)
+    const out: Edge[] = []
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dz = -span; dz <= span; dz++) {
+        const k = (gx + dx + 32768) * 65536 + (gz + dz + 32768)
+        for (const e of this.endGrid!.get(k) ?? []) {
+          const n = e.pointCount - 1
+          if (Math.hypot(e.xs[n] - x, e.zs[n] - z) < r) out.push(e)
+        }
+      }
+    }
+    return out
+  }
+
+  /**
+   * 新しく常駐した一般道エッジへ信号を割り当てる（局所版 buildGround）。
+   * 既存エッジの位相・周期のずれ・青配分は変えない。
+   */
+  private assignSignalsLocal(addedGround: Edge[], touched: ReadonlySet<number>): void {
+    if (!addedGround.length) return
+    const addedSet = new Set(addedGround)
+    const angle = (e: Edge) => {
+      const m = e.pointCount - 1
+      return Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
+    }
+    const totalGreen = SIGNAL_CYCLE - 2 * SIGNAL_CHANGE_TIME
+    /** 既存の信号グループへ寄せる（位相は向きで決め、ずれ・青・開始はグループの値） */
+    const joinGroup = (e: Edge, ref: Edge): void => {
+      const phase = signalPhaseForAngle(angle(e))
+      const green0 = ref.signal === 0 ? ref.signalGreen : totalGreen - ref.signalGreen
+      e.signal = phase
+      e.signalOffset = ref.signalOffset
+      e.signalGroup = ref.signalGroup
+      e.signalGreen = phase === 0 ? green0 : totalGreen - green0
+      e.signalStart = phase === 0 ? 0 : green0 + SIGNAL_CHANGE_TIME
+    }
+    // ノード単位: 信号の点がノードから 14m 以内にある交差点
+    const assigned = new Set<Edge>()
+    const newGroups = new Map<number, Edge[]>()
+    for (const node of touched) {
+      const incident = this.nodeGround!.get(node) ?? []
+      const incoming = incident.filter((e) => e.to === node)
+      const fresh = incoming.filter((e) => addedSet.has(e))
+      if (!fresh.length || !incoming.length) continue
+      const last = incoming[0]
+      const n = last.pointCount - 1
+      const x = last.xs[n], z = last.zs[n]
+      if (!this.pointsNear(x, z, 'traffic_signals', 14).length) continue
+      const existing = incoming.find((e) => !addedSet.has(e) && e.signal >= 0)
+        ?? this.endsNear(x, z, 45).find((e) => !addedSet.has(e) && e.signal >= 0)
+      if (existing) {
+        for (const e of fresh) {
+          joinGroup(e, existing)
+          assigned.add(e)
+        }
+        continue
+      }
+      // 新しいグループ。位相は軸の正準化で決める（進入路の揃い方に依らない）
+      const offset = ((Math.imul(node | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
+      const groupId = Math.min(...incoming.map((e) => e.id))
+      const score: [number, number] = [0, 0]
+      for (const e of incoming) {
+        const phase = signalPhaseForAngle(angle(e))
+        score[phase] = Math.max(score[phase], roadKindWeight(e.kind) * e.simLanes)
+      }
+      const [s0, s1] = score
+      let green0 = s0 > 0 && s1 > 0
+        ? totalGreen / 2 + 12 * Math.tanh(0.5 * Math.log(s0 / s1))
+        : s0 > 0 ? SIGNAL_GREEN_MAX : SIGNAL_GREEN_MIN
+      green0 = Math.min(SIGNAL_GREEN_MAX, Math.max(SIGNAL_GREEN_MIN, green0))
+      for (const e of fresh) {
+        const phase = signalPhaseForAngle(angle(e))
+        e.signal = phase
+        e.signalOffset = offset
+        e.signalGroup = groupId
+        e.signalGreen = phase === 0 ? green0 : totalGreen - green0
+        e.signalStart = phase === 0 ? 0 : green0 + SIGNAL_CHANGE_TIME
+        assigned.add(e)
+        const l = newGroups.get(groupId)
+        if (l) l.push(e)
+        else newGroups.set(groupId, [e])
+      }
+    }
+    // 大きな交差点: 信号の点が進入エッジの終端 35m 以内の線上にある場合
+    // （buildGround の追加割当と同じ条件。既存グループが近くにあれば寄せる）
+    const distTail = (e: Edge, x: number, z: number, len: number): { dist: number; fromEnd: number } => {
+      let best = Infinity
+      let bestFromEnd = Infinity
+      const start = e.segmentAt(Math.max(0, e.length - len))
+      for (let i = start; i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        const d = Math.hypot(x - ax - sx * t, z - az - sz * t)
+        if (d < best) {
+          best = d
+          bestFromEnd = e.length - (e.cum[i] + Math.hypot(sx, sz) * t)
+        }
+      }
+      return { dist: best, fromEnd: bestFromEnd }
+    }
+    for (const e of addedGround) {
+      if (assigned.has(e) || e.signal >= 0) continue
+      const n = e.pointCount - 1
+      const x = e.xs[n], z = e.zs[n]
+      const nearPts = this.pointsNear(x, z, 'traffic_signals', 40)
+      if (!nearPts.some((p) => {
+        const info = distTail(e, p.x, p.z, 35)
+        return info.dist <= 4 && info.fromEnd <= 35
+      })) continue
+      const existing = this.endsNear(x, z, 50).find((o) => o !== e && o.signal >= 0)
+      if (existing) {
+        joinGroup(e, existing)
+        assigned.add(e)
+      } else {
+        // 近くに既存グループがなければ単独グループ（位相は軸の正準化）
+        e.signal = signalPhaseForAngle(angle(e))
+        e.signalOffset = ((Math.imul(e.to | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
+        e.signalGroup = e.id
+        e.signalGreen = SIGNAL_GREEN
+        e.signalStart = e.signal === 0 ? 0 : SIGNAL_GREEN + SIGNAL_CHANGE_TIME
+        assigned.add(e)
+        const l = newGroups.get(e.id)
+        if (l) l.push(e)
+        else newGroups.set(e.id, [e])
+      }
+    }
+    // 連動制御: 新しいグループの進入エッジの始点近くに既存グループがあれば、
+    // 青の波がつながるよう周期のずれだけ合わせる（既存側は変えない）
+    for (const group of newGroups.values()) {
+      for (const e of group) {
+        if (e.length > SIGNAL_LINK_MAX_M || e.length < 15) continue
+        const prev = this.endsNear(e.xs[0], e.zs[0], 60)
+          .find((o) => o.signal >= 0 && o.signalGroup !== e.signalGroup && !addedSet.has(o))
+        if (!prev) continue
+        const speed = Math.min(50, Math.max(30, e.limit)) / 3.6
+        const travel = Math.max(0, e.length / speed - 1)
+        const prevStart = prev.signalStart >= 0 ? prev.signalStart : prev.signal === 1 ? SIGNAL_CYCLE / 2 : 0
+        const want = prevStart - prev.signalOffset + travel
+        const start = e.signalStart >= 0 ? e.signalStart : 0
+        const offset = (((start - want) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+        for (const g of group) g.signalOffset = offset
+        break
+      }
+    }
+  }
+
+  /** 新しく常駐した分の一時停止と、触れたノードまわりの方向規制を当て直す */
+  private assignStopAndTurnsLocal(addedGround: Edge[], touched: ReadonlySet<number>): void {
+    if (!addedGround.length) return
+    const distTail = (e: Edge, x: number, z: number, len: number): number => {
+      let best = Infinity
+      const start = e.segmentAt(Math.max(0, e.length - len))
+      for (let i = start; i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        best = Math.min(best, Math.hypot(x - ax - sx * t, z - az - sz * t))
+      }
+      return best
+    }
+    // 一時停止: 点ごとに一番近い進入エッジ（buildGround と同じ選び方。
+    // 既存エッジが勝っている点では新しい分に付けない）
+    const stopPts = new Set<PointData>()
+    for (const e of addedGround) {
+      const n = e.pointCount - 1
+      for (const p of this.pointsNear(e.xs[n], e.zs[n], 'stop', 24)) stopPts.add(p)
+    }
+    // 後から来た進入路が真の最寄りになることがあるため、触れた点と
+    // その候補が関わる近くの点をまとめて引き直す。候補の既存印を一度
+    // 外してから点ごとに最寄りへ付け直す（複数点が同じ進入路を指す場合も保つ）
+    const addedSet = new Set(addedGround)
+    const affected = new Set<PointData>(stopPts)
+    const candidates = new Set<Edge>()
+    for (const p of stopPts) for (const e of this.endsNear(p.x, p.z, 24)) candidates.add(e)
+    for (const e of candidates) {
+      const n = e.pointCount - 1
+      for (const p of this.pointsNear(e.xs[n], e.zs[n], 'stop', 24)) affected.add(p)
+    }
+    for (const p of affected) for (const e of this.endsNear(p.x, p.z, 24)) candidates.add(e)
+    for (const e of candidates) if (e.stopSign) e.stopSign = false
+    for (const p of affected) {
+      let best: Edge | null = null
+      let bd = 7
+      for (const e of this.endsNear(p.x, p.z, 24)) {
+        if (e.signal >= 0) continue
+        const d = distTail(e, p.x, p.z, 30)
+        if (d < bd || (best && d === bd && e.id < best.id)) {
+          bd = d
+          best = e
+        }
+      }
+      if (best) best.stopSign = true
+    }
+    void addedSet
+    // 方向規制: 触れたノードへ入るエッジは、行き先が増減しているため
+    // 禁止先を引き直す（既存エッジも対象。表示ではなく経路の規則なので
+    // 見た目の急変にはならない）
+    if (!this.turnsData.length) return
+    const distHead = (e: Edge, x: number, z: number, len: number): number => {
+      let best = Infinity
+      const end = e.segmentAt(Math.min(e.length, len))
+      for (let i = 0; i <= end && i < e.pointCount - 1; i++) {
+        const ax = e.xs[i], az = e.zs[i], sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
+        const l2 = sx * sx + sz * sz
+        if (l2 < 1e-6) continue
+        const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
+        best = Math.min(best, Math.hypot(x - ax - sx * t, z - az - sz * t))
+      }
+      return best
+    }
+    const incomingAll = new Set<Edge>()
+    for (const node of touched) {
+      for (const e of this.nodeGround!.get(node) ?? []) if (e.to === node) incomingAll.add(e)
+    }
+    for (const from of incomingAll) {
+      const n = from.pointCount - 1
+      const x = from.xs[n], z = from.zs[n]
+      const CELL = 20
+      const gx = Math.floor(x / CELL), gz = Math.floor(z / CELL)
+      const turns: TurnData[] = []
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const k = (gx + dx + 32768) * 65536 + (gz + dz + 32768)
+          for (const t of this.turnsGrid!.get(k) ?? []) {
+            if (Math.hypot(t.x - x, t.z - z) < 32) turns.push(t)
+          }
+        }
+      }
+      if (!turns.length) continue
+      // この交差点の規制だけを引き直すため、まず既存の禁止を消す。
+      // 同じエッジ終点の規制はこの交差点分しか無い前提（終点は1か所）
+      from.turnBans = []
+      if (from.next.length < 2) continue
+      const headAngle = (c: Edge): number => {
+        let e = c
+        let s = 20
+        if (e.length < s && e.next.length === 1) {
+          s -= e.length
+          e = this.allEdgeById(e.next[0]) ?? e
+        }
+        const k = Math.min(e.segmentAt(Math.min(s, e.length)) + 1, e.pointCount - 1)
+        return Math.atan2(e.zs[k] - z, e.xs[k] - x)
+      }
+      const angDiff = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+      for (const tr of turns) {
+        // 進入路の同定（buildGround と同じ: 交差点近くで終わり、進入点が手前）
+        let bestFrom: Edge | null = null
+        let bd = 15
+        for (const e of this.endsNear(tr.x, tr.z, 32)) {
+          const d = distTail(e, tr.ax, tr.az, 60)
+          if (d < bd) {
+            bd = d
+            bestFrom = e
+          }
+        }
+        if (bestFrom !== from) continue
+        const banned: number[] = []
+        if (tr.allow) {
+          const ok = new Set<number>()
+          for (const [ax, az] of tr.allow) {
+            const want = Math.atan2(az - z, ax - x)
+            let best = -1
+            let bd2 = 0.8
+            for (const id of from.next) {
+              const t = this.allEdgeById(id)
+              if (!t) continue
+              const d = angDiff(headAngle(t), want)
+              if (d < bd2) {
+                bd2 = d
+                best = id
+              }
+            }
+            if (best >= 0) ok.add(best)
+          }
+          if (!ok.size) continue
+          for (const id of from.next) if (!ok.has(id)) banned.push(id)
+        } else if (tr.ban) {
+          for (const id of from.next) {
+            const t = this.allEdgeById(id)
+            if (t && tr.ban.includes(turnType(from, t))) banned.push(id)
+          }
+        }
+        if (!banned.length || banned.length >= from.next.length) continue
+        for (const id of banned) from.turnBans.push(tr.t ? { to: id, t: tr.t } : { to: id })
+      }
+      if (!from.turnBans.length) from.turnBans = NO_TURN_BANS
+    }
   }
 
   /** compactForSimulation() 済みか */
@@ -1341,16 +1929,13 @@ export class RoadNetwork {
       const n = last.pointCount - 1
       const x = last.xs[n], z = last.zs[n]
       if (!near(x, z, 'traffic_signals', 14)) continue
-      // 一番車線の多い道路の向きを基準にする
-      const ref = list.reduce((a, b) => (b.lanes > a.lanes ? b : a))
       const angle = (e: Edge) => {
         const m = e.pointCount - 1
         return Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
       }
-      const ra = angle(ref)
       const offset = ((Math.imul(node | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
       for (const e of list) {
-        e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
+        e.signal = signalPhaseForAngle(angle(e))
         e.signalOffset = offset
       }
     }
@@ -1365,7 +1950,7 @@ export class RoadNetwork {
     // 信号の点が進入エッジの終端 35m 以内の線上（4m 以内）に乗っている
     // 場合も信号ありとし、位相は近く（終点 50m 以内）の既存の信号に合わせる。
     // 近くに既存の信号がない場合は、同じ交差点の進入方向同士でまとめて
-    // 一番車線の多い向きを基準に位相を決める
+    // 軸の正準化で位相を決める
     {
       const angle = (e: Edge) => {
         const m = e.pointCount - 1
@@ -1447,7 +2032,7 @@ export class RoadNetwork {
           continue
         }
         const ref = nearSig.reduce((a, b) => (b.lanes > a.lanes ? b : a))
-        e.signal = Math.abs(Math.cos(angle(e) - angle(ref))) > 0.7 ? ref.signal : 1 - ref.signal
+        e.signal = signalPhaseForAngle(angle(e))
         e.signalOffset = ref.signalOffset
       }
       // 近くに既存の信号がないものは、終点が 50m 以内のもの同士を
@@ -1477,13 +2062,12 @@ export class RoadNetwork {
         ;(groups.get(r) ?? groups.set(r, []).get(r)!).push(e)
       })
       for (const group of groups.values()) {
-        const ref = group.reduce((a, b) => (b.lanes > a.lanes ? b : a))
-        const ra = angle(ref)
+        const ref = group.reduce((a, b) => (b.lanes > a.lanes || (b.lanes === a.lanes && b.id < a.id) ? b : a))
         const n = ref.pointCount - 1
         const seed = (Math.round(ref.xs[n]) * 73856093) ^ (Math.round(ref.zs[n]) * 19349663)
         const offset = ((Math.imul(seed | 0, 2654435761) >>> 0) % 1000) / 1000 * SIGNAL_CYCLE
         for (const e of group) {
-          e.signal = Math.abs(Math.cos(angle(e) - ra)) > 0.7 ? 0 : 1
+          e.signal = signalPhaseForAngle(angle(e))
           e.signalOffset = offset
         }
       }
@@ -1492,7 +2076,7 @@ export class RoadNetwork {
     // ノードが複数に分かれていて、ノードごとに周期のずれを決めると
     // 同じ交差点・同じ方向の信号機が別々の色を表示してしまうため、
     // 信号付き進入エッジの終点が 45m 以内のものを1つの交差点として
-    // まとめ、一番車線の多い進入方向を基準に位相を決め直す
+    // まとめ、軸の正準化（東西=0・南北=1）で位相を決め直す
     {
       const angle = (e: Edge) => {
         const m = e.pointCount - 1
@@ -1525,8 +2109,7 @@ export class RoadNetwork {
       })
       for (const group of groups.values()) {
         if (group.length < 2) continue
-        const ref = group.reduce((a, b) => (b.lanes > a.lanes ? b : a))
-        const ra = angle(ref)
+        const ref = group.reduce((a, b) => (b.lanes > a.lanes || (b.lanes === a.lanes && b.id < a.id) ? b : a))
         const offset = ref.signalOffset
         // 斜めの交差点で位相の境界（基準から45°）を跨いでも、同じ方向
         // （24°以内）の信号が別々の色にならないよう、方向ごとにまとめて
@@ -1541,7 +2124,7 @@ export class RoadNetwork {
           else byHeading.push({ heading: h, edges: [e] })
         }
         for (const g of byHeading) {
-          const phase = Math.abs(Math.cos(g.heading - ra)) > 0.7 ? 0 : 1
+          const phase = signalPhaseForAngle(g.heading)
           for (const e of g.edges) {
             e.signal = phase
             e.signalOffset = offset

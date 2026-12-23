@@ -62,6 +62,11 @@ export class EdgeGrid {
   private items = new Int32Array(0)
   private stamp = new Uint32Array(0)
   private frame = 0
+  /** 走行中に追加した詳細エッジ（升目キー → 全域ID）。土台は初期常駐分 */
+  private overlay = new Map<number, number[]>()
+  private overlayIds = new Set<number>()
+  /** 詳細追加・破棄の版数（全体地図の静的キャッシュ無効化用） */
+  version = 0
 
   private net: RoadNetwork
 
@@ -105,6 +110,43 @@ export class EdgeGrid {
     sharedEdgeGrids.set(net, this)
   }
 
+  addEdges(edges: Edge[]): void {
+    let changed = false
+    for (const e of edges) {
+      if (this.overlayIds.has(e.id)) continue
+      this.overlayIds.add(e.id)
+      changed = true
+      const x0 = Math.floor((e.cx - e.radius) / CELL)
+      const x1 = Math.floor((e.cx + e.radius) / CELL)
+      const z0 = Math.floor((e.cz - e.radius) / CELL)
+      const z1 = Math.floor((e.cz + e.radius) / CELL)
+      for (let x = x0; x <= x1; x++) {
+        for (let z = z0; z <= z1; z++) {
+          const k = (x + 32768) * 65536 + (z + 32768)
+          const list = this.overlay.get(k)
+          if (list) list.push(e.id)
+          else this.overlay.set(k, [e.id])
+        }
+      }
+    }
+    if (changed) this.version++
+  }
+
+  evictEdges(ids: ReadonlySet<number>): void {
+    if (!ids.size) return
+    let changed = false
+    for (const id of ids) if (this.overlayIds.delete(id)) changed = true
+    if (!changed) return
+    for (const [k, list] of this.overlay) {
+      const kept = list.filter((id) => !ids.has(id))
+      if (kept.length !== list.length) {
+        if (kept.length) this.overlay.set(k, kept)
+        else this.overlay.delete(k)
+      }
+    }
+    this.version++
+  }
+
   /** 中心 (x, z)・半径 r の範囲にある道路（重複なし） */
   query(x: number, z: number, r: number): Edge[] {
     this.frame++
@@ -120,6 +162,31 @@ export class EdgeGrid {
           if (!e || this.stamp[e.id] === this.frame) continue
           this.stamp[e.id] = this.frame
           out.push(e)
+        }
+        const over = this.overlay.get((cx + this.gx0 + 32768) * 65536 + (cz + this.gz0 + 32768))
+        if (over) {
+          for (const id of over) {
+            const e = this.net.edgeById(id)
+            if (!e || this.stamp[e.id] === this.frame) continue
+            this.stamp[e.id] = this.frame
+            out.push(e)
+          }
+        }
+      }
+    }
+    // 土台の格子範囲外（初期中心から遠いジャンプ先等）は上書き索引だけでも拾う
+    if (x0 < 0 || z0 < 0 || x1 >= this.gw || z1 >= this.gh) {
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cz = z0; cz <= z1; cz++) {
+          if (cx >= 0 && cz >= 0 && cx < this.gw && cz < this.gh) continue
+          const over = this.overlay.get((cx + this.gx0 + 32768) * 65536 + (cz + this.gz0 + 32768))
+          if (!over) continue
+          for (const id of over) {
+            const e = this.net.edgeById(id)
+            if (!e || this.stamp[e.id] === this.frame) continue
+            this.stamp[e.id] = this.frame
+            out.push(e)
+          }
         }
       }
     }

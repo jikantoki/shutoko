@@ -451,6 +451,7 @@ export class Props {
   private shopPropsByTile = new Map<number, ShopProp[]>()
   /** 一番近い道路を探す格子（net から1回だけ作って使い回す） */
   private roadGrid: Map<string, { x: number; z: number; dx: number; dz: number }[]> | null = null
+  private plannedEdges = new Set<number>()
 
   private geos: THREE.BufferGeometry[] = []
   private treeGeos: THREE.BufferGeometry[] = []
@@ -545,11 +546,13 @@ export class Props {
     }
   }
 
-  private planRoadside(): void {
+  private planRoadside(only?: Edge[]): void {
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const J = junctionsOf(this.net)
     this.junctions = J
-    for (const e of this.net.edges) {
+    for (const e of only ?? this.net.edges) {
+      if (this.plannedEdges.has(e.id)) continue
+      this.plannedEdges.add(e.id)
       if (e.kind === 'motorway' || e.tunnel || e.bridge || e.length < 18) continue
       // 交差点の中に丸ごと入っている道路（床として描く）には置かない
       if (J.trimStart[e.id] + J.trimEnd[e.id] >= e.length - 1) continue
@@ -766,6 +769,85 @@ export class Props {
           const yaw = Math.atan2(-dirz, dirx) + (hash01(e.id, 34, slot) - 0.5) * 0.04
           const variant = Math.floor(hash01(e.id, 35, slot) * CAR_MODELS.length)
           this.add(K_CAR, smp.x, smp.y + 0.02, smp.z, yaw, 1, hash01(e.id, 36, slot), variant)
+        }
+      }
+    }
+  }
+
+  /** 走行中に常駐した詳細エッジ分の小物を足す */
+  addEdges(edges: Edge[]): void {
+    if (!edges.length) return
+    const placeFrom = this.place.x.length
+    const wireFrom = this.wires.length
+    this.planRoadside(edges)
+    this.appendRoadGrid(edges)
+    if (this.place.x.length === placeFrom && this.wires.length === wireFrom) return
+    this.reindex()
+    const dirty = new Set<number>()
+    for (let i = placeFrom; i < this.place.x.length; i++) dirty.add(tileKey(Math.floor(this.place.x[i] / TILE), Math.floor(this.place.z[i] / TILE)))
+    for (let i = wireFrom; i + 6 < this.wires.length; i += 7) {
+      dirty.add(tileKey(Math.floor(((this.wires[i] + this.wires[i + 3]) / 2) / TILE), Math.floor(((this.wires[i + 2] + this.wires[i + 5]) / 2) / TILE)))
+    }
+    this.invalidateTiles(dirty)
+  }
+
+  /** 遠ざかった小物・電線を捨てる（戻れば addEdges で同じ配置を作り直す） */
+  evictFar(x: number, z: number, keepRadius: number, evictedIds: ReadonlySet<number>): void {
+    for (const id of evictedIds) this.plannedEdges.delete(id)
+    // 距離で捨てた粗グラフ分も、戻ったときに再計画できるよう計画済み印を外す
+    for (const e of this.net.edges) {
+      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > keepRadius + 1000) this.plannedEdges.delete(e.id)
+    }
+    const keep = keepRadius + 1000
+    const p = this.place
+    const keepIdx: number[] = []
+    for (let i = 0; i < p.x.length; i++) if (Math.hypot(p.x[i] - x, p.z[i] - z) <= keep) keepIdx.push(i)
+    const wires: number[] = []
+    for (let i = 0; i + 6 < this.wires.length; i += 7) {
+      const mx = (this.wires[i] + this.wires[i + 3]) / 2
+      const mz = (this.wires[i + 2] + this.wires[i + 5]) / 2
+      if (Math.hypot(mx - x, mz - z) <= keep) wires.push(...this.wires.slice(i, i + 7))
+    }
+    if (keepIdx.length === p.x.length && wires.length === this.wires.length) return
+    const pick = <T,>(arr: T[]) => keepIdx.map((i) => arr[i])
+    this.place = {
+      x: pick(p.x), y: pick(p.y), z: pick(p.z), yaw: pick(p.yaw), scale: pick(p.scale),
+      threshold: pick(p.threshold), kind: pick(p.kind), variant: pick(p.variant), clear: pick(p.clear),
+    }
+    this.wires = wires
+    if (this.roadGrid) {
+      for (const [key, list] of this.roadGrid) {
+        const kept = list.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
+        if (kept.length) this.roadGrid.set(key, kept)
+        else this.roadGrid.delete(key)
+      }
+    }
+    this.reindex()
+    const dirty = new Set<number>()
+    for (const key of this.tiles.keys()) {
+      const [tx, tz] = key.split('_').map(Number)
+      if (Math.hypot((tx + 0.5) * TILE - x, (tz + 0.5) * TILE - z) > keep) dirty.add(tileKey(tx, tz))
+    }
+    this.invalidateTiles(dirty)
+  }
+
+  private appendRoadGrid(edges: Edge[]): void {
+    if (!this.roadGrid) return
+    const cell = 60
+    for (const e of edges) {
+      if (e.kind === 'motorway' || e.bridge || e.tunnel) continue
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const dx = e.xs[i + 1] - e.xs[i]
+        const dz = e.zs[i + 1] - e.zs[i]
+        const len = Math.hypot(dx, dz) || 1
+        const steps = Math.max(1, Math.floor(len / 25))
+        for (let t = 0; t <= steps; t++) {
+          const px = e.xs[i] + (dx * t) / steps
+          const pz = e.zs[i] + (dz * t) / steps
+          const key = `${Math.floor(px / cell)}_${Math.floor(pz / cell)}`
+          let list = this.roadGrid.get(key)
+          if (!list) this.roadGrid.set(key, (list = []))
+          list.push({ x: px, z: pz, dx: dx / len, dz: dz / len })
         }
       }
     }

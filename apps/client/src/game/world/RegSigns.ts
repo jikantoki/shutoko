@@ -45,6 +45,7 @@ interface PoleInst {
 }
 
 interface Tile {
+  key: string
   cx: number
   cz: number
   group: THREE.Group
@@ -74,6 +75,12 @@ export class RegSigns {
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.5, metalness: 0.6 })
   private glow = { value: 0.15 }
   private smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+  private plannedGround = new Set<number>()
+  private plannedEdges = new Set<number>()
+  private registered = new Set<number>()
+  private degree = new Map<number, number>()
+  private onewayFrom = new Map<number, Edge[]>()
+  private atlasRows = 1
 
   constructor(private net: RoadNetwork) {
     this.collect()
@@ -84,7 +91,8 @@ export class RegSigns {
       side: THREE.DoubleSide,
       roughness: 0.55,
     })
-    const rows = Math.ceil(this.keys.size / COLS)
+    const rows = Math.max(1, Math.ceil(this.keys.size / COLS))
+    this.atlasRows = rows
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.uGlow = this.glow
       shader.vertexShader = 'attribute float aCell;\n' + shader.vertexShader.replace(
@@ -117,9 +125,11 @@ export class RegSigns {
   // ---------------------------------------------------------------
   // どこにどの標識を立てるか
   // ---------------------------------------------------------------
-  private collect(): void {
+  private collect(onlyGround?: Edge[], onlyEdges?: Edge[]): void {
     const net = this.net
-    for (const e of net.groundEdges) {
+    for (const e of onlyGround ?? net.groundEdges) {
+      if (this.plannedGround.has(e.id)) continue
+      this.plannedGround.add(e.id)
       if (e.length < 10) continue
       // 最高速度（規制がある道路だけ）
       if (e.limitSrc > 0) this.along(e, `speed:${e.limit}`, 220, Math.min(15, e.length / 2), 0.62)
@@ -151,25 +161,18 @@ export class RegSigns {
       }
     }
     // 車両進入禁止: 一方通行の出口（逆向きに入ろうとする車に見える向き）
-    const degree = new Map<number, number>()
-    for (const e of net.edges) {
-      if (e.kind === 'motorway') continue
-      degree.set(e.from, (degree.get(e.from) ?? 0) + 1)
-      degree.set(e.to, (degree.get(e.to) ?? 0) + 1)
+    if (!onlyEdges) {
+      for (const e of net.edges) this.registerEdge(e)
     }
-    // 一方通行がその先も同じ向きで続くなら、そこは出口ではない（車両進入禁止は立てない）
-    const onewayFrom = new Map<number, Edge[]>()
-    for (const e of net.edges) {
-      if (e.kind === 'motorway' || !e.oneway) continue
-      const l = onewayFrom.get(e.from)
-      if (l) l.push(e)
-      else onewayFrom.set(e.from, [e])
-    }
+    const degree = this.degree
+    const onewayFrom = this.onewayFrom
     const dir = (e: Edge, end: boolean) => {
       const i = end ? e.pointCount - 2 : 0
       return Math.atan2(e.zs[i + 1] - e.zs[i], e.xs[i + 1] - e.xs[i])
     }
-    for (const e of net.edges) {
+    for (const e of onlyEdges ?? net.edges) {
+      if (this.plannedEdges.has(e.id)) continue
+      this.plannedEdges.add(e.id)
       // 交差点（3本以上の道路が集まる所）だけ
       if (e.kind === 'motorway' || !e.oneway || e.length < 12 || (degree.get(e.to) ?? 0) < 3) continue
       const a = dir(e, true)
@@ -183,7 +186,7 @@ export class RegSigns {
       this.add('noentry', this.smp.x, this.smp.y, this.smp.z, -this.smp.dx, -this.smp.dz, 0.62, 25, undefined, 2.45, 1, e.tunnel)
     }
     // 首都高の最高速度（左の壁の上。トンネル内は看板一枚分内側へ寄せ、柱は路面まで伸ばす）
-    for (const e of net.simEdges) {
+    for (const e of onlyEdges ? onlyEdges.filter((v) => v.kind === 'motorway') : net.simEdges) {
       if (e.limitSrc === 0 || e.length < 30) continue
       for (let s = Math.min(30, e.length / 2); s < e.length; s += 400) {
         const shift = e.tunnel ? tunnelShift(1.1, 0.25) : 0
@@ -195,6 +198,126 @@ export class RegSigns {
         }
       }
     }
+  }
+
+  private registerEdge(e: Edge): void {
+    if (e.kind === 'motorway' || this.registered.has(e.id)) return
+    this.registered.add(e.id)
+    this.degree.set(e.from, (this.degree.get(e.from) ?? 0) + 1)
+    this.degree.set(e.to, (this.degree.get(e.to) ?? 0) + 1)
+    if (e.oneway) {
+      const l = this.onewayFrom.get(e.from)
+      if (l) l.push(e)
+      else this.onewayFrom.set(e.from, [e])
+    }
+  }
+
+  private unregisterEdge(e: Edge): void {
+    if (e.kind === 'motorway' || !this.registered.delete(e.id)) return
+    for (const node of [e.from, e.to]) {
+      const v = (this.degree.get(node) ?? 1) - 1
+      if (v > 0) this.degree.set(node, v)
+      else this.degree.delete(node)
+    }
+    if (e.oneway) {
+      const l = this.onewayFrom.get(e.from)
+      if (l) {
+        const kept = l.filter((f) => f.id !== e.id)
+        if (kept.length) this.onewayFrom.set(e.from, kept)
+        else this.onewayFrom.delete(e.from)
+      }
+    }
+  }
+
+  /** 走行中に常駐した詳細エッジ分の規制標識を足す */
+  addEdges(added: Edge[], addedGround: Edge[]): void {
+    if (!added.length && !addedGround.length) return
+    for (const e of added) if (!this.plannedEdges.has(e.id)) this.registerEdge(e)
+    const signFrom = this.signs.length
+    const poleFrom = this.poles.length
+    const keyFrom = this.keys.size
+    this.collect(addedGround, added)
+    if (this.signs.length === signFrom && this.poles.length === poleFrom) return
+    if (this.keys.size !== keyFrom) this.refreshAtlas()
+    const dirty = new Set<string>()
+    for (let i = signFrom; i < this.signs.length; i++) dirty.add(`${Math.floor(this.signs[i].x / TILE)}_${Math.floor(this.signs[i].z / TILE)}`)
+    for (let i = poleFrom; i < this.poles.length; i++) dirty.add(`${Math.floor(this.poles[i].x / TILE)}_${Math.floor(this.poles[i].z / TILE)}`)
+    this.buildMeshes(dirty)
+  }
+
+  /** 遠ざかった規制標識を捨てる。首都高分は粗グラフとして残る位置でも、表示タイルは距離で消える */
+  evictFar(x: number, z: number, keepRadius: number, evicted: Edge[]): void {
+    for (const e of evicted) {
+      this.plannedEdges.delete(e.id)
+      this.unregisterEdge(e)
+    }
+    for (const e of evicted) {
+      this.plannedGround.delete(e.id)
+      if (e.reverseId >= 0) this.plannedGround.delete(e.reverseId)
+    }
+    const keep = keepRadius + 1000
+    for (const e of this.net.edges) {
+      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > keep) {
+        this.plannedEdges.delete(e.id)
+        this.plannedGround.delete(e.id)
+        if (e.reverseId >= 0) this.plannedGround.delete(e.reverseId)
+      }
+    }
+    for (const e of this.net.groundEdges) {
+      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > keep) this.plannedGround.delete(e.id)
+    }
+    const before = this.signs.length + this.poles.length
+    this.signs = this.signs.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
+    this.poles = this.poles.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
+    for (const [key, m] of this.placed) {
+      for (const [cell, list] of m) {
+        const kept = list.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
+        if (kept.length) m.set(cell, kept)
+        else m.delete(cell)
+      }
+      if (!m.size) this.placed.delete(key)
+    }
+    if (this.signs.length + this.poles.length === before) return
+    const dirty = new Set<string>()
+    for (const t of this.tiles) if (Math.hypot(t.cx - x, t.cz - z) > keep) dirty.add(t.key)
+    // 残るタイルのうち、捨てた標識を含んでいた境界タイルも作り直す
+    for (const t of this.tiles) if (Math.hypot(t.cx - x, t.cz - z) <= keep + TILE) dirty.add(t.key)
+    this.buildMeshes(dirty)
+  }
+
+  private refreshAtlas(): void {
+    const rows = Math.max(1, Math.ceil(this.keys.size / COLS))
+    const atlas = this.drawAtlas()
+    if (rows === this.atlasRows) {
+      const old = this.material.map
+      this.material.map = atlas
+      this.material.needsUpdate = true
+      old?.dispose()
+      return
+    }
+    this.atlasRows = rows
+    const oldMat = this.material
+    this.material = new THREE.MeshStandardMaterial({ map: atlas, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.55 })
+    const glow = this.glow
+    this.material.onBeforeCompile = (shader) => {
+      shader.uniforms.uGlow = glow
+      shader.vertexShader = 'attribute float aCell;\n' + shader.vertexShader.replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        float sc = mod(aCell, ${COLS}.0);
+        float sr = floor(aCell / ${COLS}.0);
+        vMapUv = vec2((sc + uv.x) / ${COLS}.0, 1.0 - (sr + 1.0 - uv.y) / ${rows}.0);`,
+      )
+      shader.fragmentShader = 'uniform float uGlow;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        if (!gl_FrontFacing) diffuseColor.rgb = vec3(0.4);
+        else totalEmissiveRadiance += diffuseColor.rgb * uGlow;`,
+      )
+    }
+    oldMat.map?.dispose()
+    oldMat.dispose()
+    this.buildMeshes(new Set(this.tiles.map((t) => t.key)))
   }
 
   /** エッジに沿って、間隔 gap をあけて立てる */
@@ -297,7 +420,7 @@ export class RegSigns {
   // ---------------------------------------------------------------
   // 1km 四方ごとに InstancedMesh
   // ---------------------------------------------------------------
-  private buildMeshes(): void {
+  private buildMeshes(onlyKeys?: Set<string>): void {
     const byTile = new Map<string, { signs: SignInst[]; poles: PoleInst[] }>()
     const tileOf = (x: number, z: number) => {
       const k = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
@@ -305,8 +428,23 @@ export class RegSigns {
       if (!t) byTile.set(k, (t = { signs: [], poles: [] }))
       return t
     }
-    for (const s of this.signs) tileOf(s.x, s.z).signs.push(s)
-    for (const p of this.poles) tileOf(p.x, p.z).poles.push(p)
+    if (onlyKeys) {
+      const kept: Tile[] = []
+      for (const t of this.tiles) {
+        if (!onlyKeys.has(t.key)) { kept.push(t); continue }
+        t.group.traverse((o) => { (o as THREE.Mesh).geometry?.dispose?.(); (o as THREE.InstancedMesh).dispose?.() })
+        this.root.remove(t.group)
+      }
+      this.tiles = kept
+    }
+    for (const s of this.signs) {
+      const k = `${Math.floor(s.x / TILE)}_${Math.floor(s.z / TILE)}`
+      if (!onlyKeys || onlyKeys.has(k)) tileOf(s.x, s.z).signs.push(s)
+    }
+    for (const p of this.poles) {
+      const k = `${Math.floor(p.x / TILE)}_${Math.floor(p.z / TILE)}`
+      if (!onlyKeys || onlyKeys.has(k)) tileOf(p.x, p.z).poles.push(p)
+    }
     const plane = new THREE.PlaneGeometry(1, 1)
     const box = new THREE.BoxGeometry(1, 1, 1)
     box.translate(0, 0.5, 0)
@@ -346,9 +484,9 @@ export class RegSigns {
         group.add(mesh)
       }
       this.root.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group })
+      this.tiles.push({ key: k, cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group })
     }
-    this.placed.clear()
+    // placed は走行中の追加で重複を避けるため保持し、evictFar で遠方分を捨てる
   }
 
   /** 近くのタイルだけ表示する */

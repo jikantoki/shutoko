@@ -145,15 +145,24 @@ interface Near {
  * 他の道路の路面に刺さる橋脚・電柱・架線を描かないために使う。
  */
 export class RoadOccupancy {
-  private cells = new Map<number, number[]>()
+  private cells = new Map<number, (Edge | number)[]>()
+  private indexed = new Set<number>()
 
   /** 点 (x, z) の升目に登録された区間（[net.edges の添字, 区間番号] の組の並び）。RoadLayout と索引を共有する */
-  segmentList(x: number, z: number): number[] | undefined {
+  segmentList(x: number, z: number): (Edge | number)[] | undefined {
     return this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
   }
 
   constructor(private net: RoadNetwork) {
-    net.edges.forEach((e, ei) => {
+    for (const e of net.edges) this.addEdge(e)
+  }
+
+  addEdges(edges: Edge[]): void { for (const e of edges) this.addEdge(e) }
+
+  private addEdge(e: Edge): void {
+    if (this.indexed.has(e.id)) return
+    this.indexed.add(e.id)
+    {
       const pad = e.width / 2 + 1
       for (let i = 0; i < e.pointCount - 1; i++) {
         const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL)
@@ -165,11 +174,24 @@ export class RoadOccupancy {
             const k = (cx + 32768) * 65536 + (cz + 32768)
             let list = this.cells.get(k)
             if (!list) this.cells.set(k, (list = []))
-            list.push(ei, i)
+            list.push(e, i)
           }
         }
       }
-    })
+    }
+  }
+
+  evictEdges(ids: ReadonlySet<number>): void {
+    if (!ids.size) return
+    for (const id of ids) this.indexed.delete(id)
+    for (const [k, list] of this.cells) {
+      let dirty=false
+      for(let i=0;i<list.length;i+=2) if(ids.has((list[i] as Edge).id)){dirty=true;break}
+      if(!dirty) continue
+      const kept:(Edge|number)[]=[]
+      for(let i=0;i<list.length;i+=2) if(!ids.has((list[i] as Edge).id)) kept.push(list[i],list[i+1])
+      if(kept.length) this.cells.set(k,kept); else this.cells.delete(k)
+    }
   }
 
   /** 点 (x, z) が車道（幅の半分＋pad）に入っている道路ごとに、その位置 s と路面の高さを渡す */
@@ -177,8 +199,8 @@ export class RoadOccupancy {
     const list = this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
     if (!list) return
     for (let k = 0; k < list.length; k += 2) {
-      const f = this.net.edges[list[k]]
-      const i = list[k + 1]
+      const f = list[k] as Edge
+      const i = list[k + 1] as number
       const ax = f.xs[i], az = f.zs[i]
       const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
       const l2 = sx * sx + sz * sz
@@ -199,9 +221,9 @@ export class RoadOccupancy {
     const list = this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
     if (!list) return false
     for (let k = 0; k < list.length; k += 2) {
-      const f = this.net.edges[list[k]]
+      const f = list[k] as Edge
       if (f.id === excludeId) continue
-      const i = list[k + 1]
+      const i = list[k + 1] as number
       const ax = f.xs[i], az = f.zs[i]
       const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
       const l2 = sx * sx + sz * sz
@@ -236,10 +258,10 @@ export class RoadOccupancy {
     if (!list) return Infinity
     let best = Infinity
     for (let k = 0; k < list.length; k += 2) {
-      const f = this.net.edges[list[k]]
+      const f = list[k] as Edge
       if (f === self) continue
       if (self && (f.from === self.to || f.to === self.from)) continue
-      const i = list[k + 1]
+      const i = list[k + 1] as number
       const y0 = f.ys[i], y1 = f.ys[i + 1]
       // 区間の高さの範囲が対象範囲（yBase-1 〜 yBase+5.62）と重ならなければ飛ばす
       if (Math.max(y0, y1) <= yBase - 1 || Math.min(y0, y1) > yBase + 5.62) continue
@@ -282,12 +304,12 @@ export class RoadOccupancy {
         const list = this.cells.get((cx + 32768) * 65536 + (cz + 32768))
         if (!list) continue
         for (let k = 0; k < list.length; k += 2) {
-          const key = list[k] * 100000 + list[k + 1]
+          const key = (list[k] as Edge).id * 100000 + (list[k + 1] as number)
           if (seen.has(key)) continue
           seen.add(key)
-          const f = this.net.edges[list[k]]
+          const f = list[k] as Edge
           if (f.id === excludeId) continue
-          const i = list[k + 1]
+          const i = list[k + 1] as number
           // 区間の両端を footprint の座標系（前 = u、右 = v）へ
           const ax = f.xs[i] - x, az = f.zs[i] - z
           const bx = f.xs[i + 1] - x, bz = f.zs[i + 1] - z
@@ -356,12 +378,39 @@ export class RoadLayout {
   constructor(private net: RoadNetwork, groundY: (x: number, z: number) => number = () => 0) {
     // 索引（occupancy）だけ先に作り、エッジごとの整理（compute）は
     // タイル生成・当たり判定で実際に引かれたときに計算して覚える。
-    // 常駐の大半は遠方の粗グラフ（幹線）で、地域再読み込み前に画面へ
+    // 常駐の大半は遠方の粗グラフ（幹線）で、詳細タイルが先読みされる前に画面へ
     // 出ることがほぼないため、起動時に全エッジ分を計算すると
     // 普通のパソコンでも数秒かかる（2026-12-24 起動軽量化）。
     // 区間索引は occupancy と共有する（以前は同じ登録を2回していた）
     this.occupancy = new RoadOccupancy(net)
     this.underpass = new Underpass(net, this.occupancy, groundY)
+  }
+
+  /** 走行中に常駐した詳細エッジを占有索引へ足し、近くの整理キャッシュを捨てる */
+  addEdges(edges: Edge[]): void {
+    if (!edges.length) return
+    this.occupancy.addEdges(edges)
+    this.underpass.addEdges(edges)
+    // 新しい詳細道路が壁・中央分離帯・出入口判定を変えうる近傍だけ再計算させる
+    for (const id of [...this.layouts.keys()]) {
+      const e = this.net.edgeById(id)
+      if (!e || edges.some((a) => Math.hypot(e.cx - a.cx, e.cz - a.cz) <= e.radius + a.radius + 80)) {
+        this.layouts.delete(id)
+        this.approaches.delete(id)
+        this.approachChecked.delete(id)
+      }
+    }
+  }
+
+  evictEdges(ids: ReadonlySet<number>): void {
+    if (!ids.size) return
+    this.occupancy.evictEdges(ids)
+    this.underpass.evictEdges(ids)
+    for (const id of ids) {
+      this.layouts.delete(id)
+      this.approaches.delete(id)
+      this.approachChecked.delete(id)
+    }
   }
 
   /** アンダーパスの出入口の坂か（初回参照時に判定して覚える） */
@@ -408,9 +457,9 @@ export class RoadLayout {
     const list = this.occupancy.segmentList(x, z)
     if (!list) return []
     for (let k = 0; k < list.length; k += 2) {
-      const f = this.net.edges[list[k]]
+      const f = list[k] as Edge
       if (f === self) continue
-      const i = list[k + 1]
+      const i = list[k + 1] as number
       const ax = f.xs[i], az = f.zs[i]
       const sx = f.xs[i + 1] - ax, sz = f.zs[i + 1] - az
       const l2 = sx * sx + sz * sz
@@ -760,8 +809,8 @@ export class RoadLayout {
         const list = this.occupancy.segmentList(cx * CELL, cz * CELL)
         if (!list) continue
         for (let k = 0; k < list.length; k += 2) {
-          const ei = list[k], j = list[k + 1]
-          const f = this.net.edges[ei]
+          const f = list[k] as Edge, j = list[k + 1] as number
+          const ei = f.id
           if (f === e) continue
           const seenKey = ei * 100000 + j
           if (seen.has(seenKey)) continue

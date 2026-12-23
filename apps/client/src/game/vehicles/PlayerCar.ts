@@ -746,6 +746,7 @@ export class PlayerCar {
 
   private layoutEdge(id: number) {
     const edge = this.index.edge(id)
+    if (!edge) return null
     const lay = this.layout.get(edge)
     return lay ? { edge, lay } : null
   }

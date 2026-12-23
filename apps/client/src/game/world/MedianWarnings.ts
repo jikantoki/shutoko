@@ -15,7 +15,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { junctionsOf, isMedianSide, type RoadNetwork } from '@shutoko/shared'
+import { junctionsOf, isMedianSide, type Edge, type RoadNetwork } from '@shutoko/shared'
 import { medianProfile } from './Roadside.ts'
 import { findMedianNoses, medianWarningUpperLit } from './medianWarning.ts'
 import type { RoadLayout } from './RoadLayout.ts'
@@ -47,8 +47,10 @@ interface Site {
 export class MedianWarnings {
   readonly root = new THREE.Group()
   /** 立てた警告灯の総数 */
-  readonly siteCount: number
+  siteCount: number
   private sites: Site[] = []
+  private planned = new Set<number>()
+  private placed = new Map<number, Site[]>()
   private grid = new Map<number, Site[]>()
   private active: Site[] = []
   private bases: THREE.InstancedMesh
@@ -64,46 +66,8 @@ export class MedianWarnings {
   private p = new THREE.Vector3()
   private one = new THREE.Vector3(1, 1, 1)
 
-  constructor(net: RoadNetwork, layout: RoadLayout) {
-    const J = junctionsOf(net)
-    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    const beside = { d: 0, level: false }
-    // 同じ先端を複数のエッジが指すことがあるので、6m 以内の重複は1つにする
-    const placed = new Map<number, Site[]>()
-    const pkey = (x: number, z: number) => (Math.floor(x / 6) + 32768) * 65536 + (Math.floor(z / 6) + 32768)
-    for (const e of net.edges) {
-      if (e.kind === 'motorway' || e.tunnel || e.bridge) continue
-      for (const side of [-1, 1]) {
-        if (!isMedianSide(J, e, side)) continue
-        const prof = medianProfile(net, e, side)
-        if (!prof) continue
-        for (const nose of findMedianNoses(prof.cut, prof.full, e.length)) {
-          const s = nose.s + SETBACK
-          if (s > e.length - 2) continue
-          // 分離帯の真ん中（植え込みの外側の縁。RoadBuilder の medianWidth と同じ測り方）
-          layout.underpass.beside(e, side, s, 16, beside)
-          const plant = beside.d === Infinity ? nose.half : Math.min(8, beside.level ? beside.d / 2 : beside.d - 0.35)
-          if (plant < 0.5) continue
-          net.sample(e, s, side * (e.width / 2 + plant), smp)
-          if (J.contains(smp.x, smp.z, 0)) continue
-          let dup = false
-          for (let i = -1; i <= 1 && !dup; i++) {
-            for (let j = -1; j <= 1 && !dup; j++) {
-              for (const o of placed.get(pkey(smp.x + i * 6, smp.z + j * 6)) ?? []) {
-                if ((o.x - smp.x) ** 2 + (o.z - smp.z) ** 2 < 36) dup = true
-              }
-            }
-          }
-          if (dup) continue
-          const site: Site = { x: smp.x, y: smp.y, z: smp.z, yaw: Math.atan2(-smp.dz, smp.dx) }
-          this.sites.push(site)
-          const pk = pkey(site.x, site.z)
-          ;(placed.get(pk) ?? placed.set(pk, []).get(pk)!).push(site)
-          const k = this.cell(site.x, site.z)
-          ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
-        }
-      }
-    }
+  constructor(private net: RoadNetwork, private layout: RoadLayout) {
+    for (const e of net.edges) this.addSites(e)
     this.siteCount = this.sites.length
 
     // ---- 部品の形（ローカル座標: x = 進む向き、y = 上、z = 右。灯器の表は -x = 来る車の方） ----
@@ -139,6 +103,72 @@ export class MedianWarnings {
     }
     this.bases.castShadow = true
     this.heads.castShadow = true
+  }
+
+  private addSites(e: Edge): void {
+    if (this.planned.has(e.id)) return
+    this.planned.add(e.id)
+    const net = this.net
+    const layout = this.layout
+    const J = junctionsOf(net)
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const beside = { d: 0, level: false }
+    const pkey = (x: number, z: number) => (Math.floor(x / 6) + 32768) * 65536 + (Math.floor(z / 6) + 32768)
+    if (e.kind === 'motorway' || e.tunnel || e.bridge) return
+    for (const side of [-1, 1]) {
+      if (!isMedianSide(J, e, side)) continue
+      const prof = medianProfile(net, e, side)
+      if (!prof) continue
+      for (const nose of findMedianNoses(prof.cut, prof.full, e.length)) {
+        const s = nose.s + SETBACK
+        if (s > e.length - 2) continue
+        layout.underpass.beside(e, side, s, 16, beside)
+        const plant = beside.d === Infinity ? nose.half : Math.min(8, beside.level ? beside.d / 2 : beside.d - 0.35)
+        if (plant < 0.5) continue
+        net.sample(e, s, side * (e.width / 2 + plant), smp)
+        if (J.contains(smp.x, smp.z, 0)) continue
+        let dup = false
+        for (let i = -1; i <= 1 && !dup; i++) {
+          for (let j = -1; j <= 1 && !dup; j++) {
+            for (const o of this.placed.get(pkey(smp.x + i * 6, smp.z + j * 6)) ?? []) {
+              if ((o.x - smp.x) ** 2 + (o.z - smp.z) ** 2 < 36) dup = true
+            }
+          }
+        }
+        if (dup) continue
+        const site: Site = { x: smp.x, y: smp.y, z: smp.z, yaw: Math.atan2(-smp.dz, smp.dx) }
+        this.sites.push(site)
+        const pk = pkey(site.x, site.z)
+        ;(this.placed.get(pk) ?? this.placed.set(pk, []).get(pk)!).push(site)
+        const k = this.cell(site.x, site.z)
+        ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
+      }
+    }
+    this.siteCount = this.sites.length
+    this.lastX = Infinity
+  }
+
+  addEdges(edges: Edge[]): void { for (const e of edges) this.addSites(e) }
+
+  evictFar(x: number, z: number, keepRadius: number): void {
+    const before = this.sites.length
+    this.sites = this.sites.filter((site) => Math.hypot(site.x - x, site.z - z) <= keepRadius + 1000)
+    if (this.sites.length === before) return
+    this.grid.clear()
+    this.placed.clear()
+    const pkey = (a: number, b: number) => (Math.floor(a / 6) + 32768) * 65536 + (Math.floor(b / 6) + 32768)
+    for (const site of this.sites) {
+      const k = this.cell(site.x, site.z)
+      ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
+      const pk = pkey(site.x, site.z)
+      ;(this.placed.get(pk) ?? this.placed.set(pk, []).get(pk)!).push(site)
+    }
+    // 遠方を捨てた分は、戻ったときに再計画できるよう計画済み印を全て外す。
+    // 残っているサイトは placed の重複判定で二重にならない
+    this.planned.clear()
+    for (const e of this.net.edges) if (Math.hypot(e.cx - x, e.cz - z) <= keepRadius) this.planned.add(e.id)
+    this.siteCount = this.sites.length
+    this.lastX = Infinity
   }
 
   private cell(x: number, z: number): number {
