@@ -114,9 +114,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2025,
+      "zip": "11100_saitama-shi_city_2025_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -131,9 +131,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2025,
+      "zip": "11229_wako-shi_pref_2025_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -148,9 +148,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "11230_niiza-shi_pref_2024_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -165,9 +165,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2025,
+      "zip": "11221_soka-shi_pref_2025_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -182,9 +182,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2023,
+      "zip": "11222_koshigaya-shi_pref_2023_citygml_2_op.zip"
     },
     {
       "areas": [
@@ -199,9 +199,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2023,
+      "zip": "11234_yashio-shi_pref_2023_citygml_2_op.zip"
     },
     {
       "areas": [
@@ -776,9 +776,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2025,
+      "zip": "11227_asaka-shi_pref_2025_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -792,9 +792,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2022,
+      "zip": "11224_toda-shi_city_2022_citygml_4_op.zip"
     },
     {
       "areas": [
@@ -808,9 +808,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "11223_warabi-shi_pref_2024_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -824,9 +824,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "11203_kawaguchi-shi_pref_2024_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -840,9 +840,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "11237_misato-shi_pref_2024_citygml_1_op.zip"
     },
     {
       "areas": [
