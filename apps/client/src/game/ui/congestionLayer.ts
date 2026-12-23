@@ -41,29 +41,46 @@ export function drawCongestion(
   if (segs.length === 0) return
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
+  // 区間ごとに beginPath/stroke すると一都三県級では数千回になるため、
+  // レベル×太さ（1px刻み）ごとに Path2D へまとめて一括で描く。
   // 黄色を先に、赤を後に描く（重なったら赤が勝つ）
   for (const level of [1, 2] as const) {
-    ctx.strokeStyle = CONGESTION_COLORS[level]
+    const buckets = new Map<number, Path2D>()
     for (const seg of segs) {
       if (seg.level !== level) continue
       const e = net.allEdgeById(seg.edge)
       if (!e) continue
-      if (Math.hypot(e.cx - centerX, e.cz - centerZ) - e.radius > radius) continue
+      if (
+        Math.abs(e.cx - centerX) - e.radius > radius ||
+        Math.abs(e.cz - centerZ) - e.radius > radius
+      ) {
+        continue
+      }
       const [s0, s1] = congestionRange(e, seg.bin)
       // 進む向きの左へ寄せる量。対面通行は自分の車線側の真ん中あたり、一方通行は少しだけ
       const off = e.oneway ? Math.min(2, e.width / 6) : e.width / 4
-      ctx.lineWidth = Math.max(2.4 * dpr, Math.min(7 * dpr, e.width * k * 0.5))
-      ctx.beginPath()
-      // 区間の両端と、間にある折れ線の点をたどる
-      const steps = Math.max(1, Math.ceil((s1 - s0) / 25))
+      const widthPx = Math.max(2.4 * dpr, Math.min(7 * dpr, e.width * k * 0.5))
+      const bucketKey = Math.round(widthPx)
+      let path = buckets.get(bucketKey)
+      if (!path) buckets.set(bucketKey, (path = new Path2D()))
+      // 区間の両端と、間にある折れ線の点をたどる。引いて見るときは
+      // 画面上で数pxにしかならないため、点の間隔を縮尺で間引く
+      const steps = Math.max(
+        1,
+        Math.min(Math.ceil((s1 - s0) / 25), Math.ceil(((s1 - s0) * k) / 8)),
+      )
       for (let i = 0; i <= steps; i++) {
         const [x, z, dx, dz] = pointAt(e, s0 + ((s1 - s0) * i) / steps)
         // 左向きの法線は (dz, -dx)（x が東・z が南のため）
         const [u, v] = project(x + dz * off, z - dx * off)
-        if (i === 0) ctx.moveTo(u, v)
-        else ctx.lineTo(u, v)
+        if (i === 0) path.moveTo(u, v)
+        else path.lineTo(u, v)
       }
-      ctx.stroke()
+    }
+    ctx.strokeStyle = CONGESTION_COLORS[level]
+    for (const [widthPx, path] of buckets) {
+      ctx.lineWidth = widthPx
+      ctx.stroke(path)
     }
   }
 }

@@ -14,6 +14,8 @@ interface Shape {
 }
 
 export class WaterLayer {
+  /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
+  version = 0
   private shapes: Shape[] | null = null
 
   constructor(url: string) {
@@ -37,6 +39,7 @@ export class WaterLayer {
         }
         return { path, minX, maxX, minZ, maxZ }
       })
+      this.version++
     })
   }
 

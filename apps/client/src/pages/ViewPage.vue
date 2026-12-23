@@ -36,6 +36,7 @@ import {
   type ViewMapOverride,
 } from '../game/networkTilesClient.ts'
 import { WorldMap, type MapView } from '../game/ui/WorldMap.ts'
+import { ViewDetailTiles } from '../game/ui/viewDetailTiles.ts'
 import type { OtherPlayer } from '../game/vehicles/RemotePlayers.ts'
 import ServerStats from '../components/ServerStats.vue'
 import { classifyClose, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
@@ -335,7 +336,10 @@ onMounted(async () => {
   // （一都三県級）場合は粗い全体グラフだけを部分構築し、初期ダウンロードと
   // ヒープを抑える（生活道路とその渋滞表示は出ない）。23区級では従来どおり
   // 全域構築で見た目を保つ。?viewMap=coarse|full で明示指定もできる。
-  // 粗グラフが無い・取れない環境では従来方式へフォールバックする
+  // 粗グラフが無い・取れない環境では従来方式へフォールバックする。
+  // 粗グラフ地図でも拡大時は表示範囲の道路タイルだけを遅延読み込みして
+  // 生活道路を重ねる（viewDetailTiles.ts）。静的レイヤーはキャッシュし、
+  // 毎フレームは MOB・渋滞・プレイヤーだけを描く（WorldMap の cacheStatic）
   const q = new URLSearchParams(location.search).get('viewMap')
   const override: ViewMapOverride = q === 'coarse' || q === 'full' ? q : null
   const manifest = await fetchTilesManifest(DATA)
@@ -364,6 +368,12 @@ onMounted(async () => {
     `${DATA}/rail/stations.json`,
     `${DATA}/landuse/landuse.json`,
     `${DATA}/extras/subway.json`,
+    {
+      // 静的レイヤーはキャッシュして毎フレーム描き直さない（かくかく対策）。
+      // 粗グラフ地図では拡大時だけ生活道路タイルを遅延読み込みして重ねる
+      cacheStatic: true,
+      detail: coarse && manifest ? new ViewDetailTiles(DATA, manifest) : null,
+    },
   )
   fitted = false
   connect()
@@ -423,7 +433,7 @@ onBeforeUnmount(() => {
       </div>
       <p class="hint">
         ドラッグで移動、ホイール・ピンチで拡大縮小できます。地図は北が上です。
-        <template v-if="coarseMap">範囲が広いため地図は幹線のみ表示で、生活道路とその渋滞表示は出ません。</template>
+        <template v-if="coarseMap">範囲が広いため引いた地図は幹線のみ表示です。拡大すると生活道路も表示されます（生活道路の渋滞表示は出ません）。</template>
       </p>
 
       <h2 class="stats-title">サーバー負荷</h2>

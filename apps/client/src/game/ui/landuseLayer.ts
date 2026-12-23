@@ -11,6 +11,8 @@ interface Shape {
 }
 
 export class LandUseLayer {
+  /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
+  version = 0
   private shapes: Shape[] | null = null
 
   constructor(url: string) {
@@ -32,6 +34,7 @@ export class LandUseLayer {
         path.closePath()
         return { path, k: poly.k, minX, maxX, minZ, maxZ }
       })
+      this.version++
     })
   }
 

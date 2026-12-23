@@ -36,6 +36,7 @@ tools/
   test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去）と路面判定（並走一般道を拾わない）の合成検証
   test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
   test-blocker5-foundation.ts /view粗グラフ判定・データパックmanifest検証・部分構築＋CSR詰め替え＋TrafficSimの合成検証
+  test-view-detail-tiles.ts /view拡大時生活道路タイルの読み込み判定（縮尺・範囲・上限）・取得・LRU解放の検証
   test-data-gating.ts 低画質データゲーティング（バス停・建物名看板・屋上広告・小物POI・営業時間・住所）の判定検証
   test-nearest-road.ts 最近傍道路索引（型付き配列化）が旧方式と同じ最近傍を返すかの検証
   test-player-history.ts プレイヤー履歴記録（走行距離・受注の緯度経度/時刻/完了可否）と統計・管理データ保持（消さない）の静的検証

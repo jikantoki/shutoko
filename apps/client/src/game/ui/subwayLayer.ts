@@ -52,6 +52,8 @@ private stations: SubwayStation[] = []
 /** 路線色ごとの線路 Path2D（色なしは灰色にまとめる） */
 private linePaths: { color: string; path: Path2D}[] = []
 private loading = false
+/** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
+version = 0
 private loaded = false
 
 constructor(private url: string) {}
@@ -64,6 +66,7 @@ void loadJsonCached<{ items: ExtraItem[]}>(this.url)
 this.loaded = true
 if (!data?.items) return
 this.build(data.items)
+this.version++
 })
 .catch(() => {
 this.loaded = true

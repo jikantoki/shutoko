@@ -11,6 +11,20 @@ import { RailLayer } from './railLayer.ts'
 import { SubwayLayer } from './subwayLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
+import type { ViewDetailTiles } from './viewDetailTiles.ts'
+
+export interface WorldMapOptions {
+  /**
+   * 静的レイヤー（土地利用・水面・道路・鉄道・地名）をオフスクリーンへ
+   * キャッシュし、毎フレームは貼り付け＋動的要素（MOB・渋滞・プレイヤー）
+   * だけを描く。観覧画面（/view）のように常時再描画する画面用。
+   * パンは余白の範囲で貼り付け位置をずらして済ませ、拡大縮小中は
+   * キャッシュを拡縮して見せ、止まってから描き直す。
+   */
+  cacheStatic?: boolean
+  /** 拡大時だけ生活道路タイルを重ねる層（/view の粗グラフ地図用） */
+  detail?: ViewDetailTiles | null
+}
 
 export interface MapLive {
   x: number
@@ -54,21 +68,41 @@ export class WorldMap {
   readonly bounds: { minX: number; maxX: number; minZ: number; maxZ: number }
   private labels: { name: string; x: number; z: number }[] = []
   private grid: EdgeGrid
-  private majors: RoadNetwork['edges']
   private water: WaterLayer
   private landuse: LandUseLayer
   private rail: RailLayer
   private subway: SubwayLayer
   private net: RoadNetwork
+  private cacheStatic: boolean
+  private detail: ViewDetailTiles | null
+  /** 静的レイヤーのオフスクリーンキャッシュと、その描画条件 */
+  private staticCanvas: HTMLCanvasElement | null = null
+  private staticKey: {
+    cx: number; cz: number; scale: number; w: number; h: number; dpr: number
+    margin: number; version: number
+  } | null = null
+  private prevScale = 0
+  private scaleChangedAt = 0
+  /** MOB の点のピクセル間引き用格子（使い回す） */
+  private mobGrid = new Uint8Array(0)
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '') {
+  constructor(
+    net: RoadNetwork,
+    waterUrl: string,
+    railUrl: string,
+    stationsUrl: string,
+    landuseUrl = '',
+    subwayUrl = '',
+    options: WorldMapOptions = {},
+  ) {
     this.net = net
+    this.cacheStatic = options.cacheStatic ?? false
+    this.detail = options.detail ?? null
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl)
     this.rail = new RailLayer(railUrl, stationsUrl)
     this.subway = new SubwayLayer(subwayUrl)
-    this.majors = net.edges.filter((e) => e.kind !== 'residential' && e.kind !== 'service')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
       minX = Math.min(minX, e.cx - e.radius)
@@ -99,95 +133,41 @@ export class WorldMap {
     const toY = (z: number) => (z - view.cz) * k + h / 2
     const viewR = Math.hypot(w, h) / 2 / k
 
-    ctx.fillStyle = '#0a0e18'
-    ctx.fillRect(0, 0, w, h)
+    // 拡大時だけ生活道路タイルを読み込む（粗グラフ地図の /view 用）
+    this.detail?.ensure(view.cx, view.cz, w / 2 / k, h / 2 / k, view.scale)
 
-    // 土地利用（公園・農地など）
-    this.landuse.draw(ctx, [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k], view.cx, view.cz, viewR)
-
-    // 海・川
-    this.water.draw(
-      ctx,
-      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
-      view.cx,
-      view.cz,
-      viewR,
-      '#1d4e73',
-    )
-
-    // 道路
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    // 引いて見ているときは細い道を省く（数が多く、つぶれて見えないため）
-    const showMinor = view.scale > 0.35
-    const edges = showMinor ? this.grid.query(view.cx, view.cz, viewR) : this.majors
-    for (const st of MAP_STYLES) {
-      if (st.minor && !showMinor) continue
-      ctx.strokeStyle = st.color
-      for (const e of edges) {
-        if (!styleMatches(st, e)) continue
-        if (Math.hypot(e.cx - view.cx, e.cz - view.cz) - e.radius > viewR) continue
-        ctx.lineWidth = Math.max(dpr * (e.kind === 'motorway' ? 1.6 : st.minor ? 0.6 : 1), e.width * k)
-        ctx.beginPath()
-        for (let i = 0; i < e.pointCount; i++) {
-          const x = toX(e.xs[i]), y = toY(e.zs[i])
-          if (i === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-        ctx.stroke()
-      }
-    }
-
-    // 鉄道の線路と駅
-    this.rail.draw(
-      ctx,
-      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
-      (x, z) => [toX(x), toY(z)],
-      k,
-      dpr,
-      view.scale > 0.08,
-    )
-
-    // 地下鉄の路線と駅（拡大したときだけ。引いていると地上の情報と混ざって読めない）
-    this.subway.draw(
-      ctx,
-      [k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k],
-      (x, z) => [toX(x), toY(z)],
-      k,
-      dpr,
-      view.scale > 0.12,
-      view.scale > 0.3,
-    )
+    if (this.cacheStatic) this.drawStaticCached(ctx, view, w, h, dpr)
+    else this.renderStatic(ctx, view, w, h, dpr)
 
     // 渋滞（黄色＝混雑・赤＝渋滞。引いて見ているときも線の太さの下限で見える）
     drawCongestion(ctx, this.net, live.congestion, (x, z) => [toX(x), toY(z)], k, dpr, view.cx, view.cz, viewR)
 
-    // MOB
+    // MOB（点が多いときは同じピクセルに重なる点を間引く。
+    // 一都三県全域表示では上限3万点が数百px四方に潰れるため、
+    // 間引かないと fillRect だけでフレームが埋まる）
     if (view.scale > (live.mobMinScale ?? 0.15)) {
       ctx.fillStyle = 'rgba(220, 228, 245, 0.85)'
       const d = Math.max(1.5, 2 * dpr * Math.min(1, view.scale))
+      const cell = Math.max(2, Math.round(d))
+      const gw = Math.ceil(w / cell)
+      const gh = Math.ceil(h / cell)
+      const dedupe = live.mobCount > 6000
+      if (dedupe) {
+        if (this.mobGrid.length < gw * gh) this.mobGrid = new Uint8Array(gw * gh)
+        this.mobGrid.fill(0, 0, gw * gh)
+      }
       for (let i = 0; i < live.mobCount; i++) {
         const x = toX(live.mob[i * 2]), y = toY(live.mob[i * 2 + 1])
         if (x < -4 || y < -4 || x > w + 4 || y > h + 4) continue
+        if (dedupe) {
+          const gx = Math.min(gw - 1, Math.max(0, Math.floor(x / cell)))
+          const gz = Math.min(gh - 1, Math.max(0, Math.floor(y / cell)))
+          const gi = gz * gw + gx
+          if (this.mobGrid[gi]) continue
+          this.mobGrid[gi] = 1
+        }
         ctx.fillRect(x - d / 2, y - d / 2, d, d)
       }
-    }
-
-    // IC・JCT 名（拡大しているときだけ全部、引いているときは間引く）
-    ctx.font = `${11 * dpr}px system-ui, sans-serif`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    const placed: [number, number][] = []
-    for (const l of this.labels) {
-      const x = toX(l.x), y = toY(l.z)
-      if (x < -50 || y < -20 || x > w + 50 || y > h + 20) continue
-      if (placed.some(([px, py]) => Math.abs(px - x) < 70 * dpr && Math.abs(py - y) < 16 * dpr)) continue
-      placed.push([x, y])
-      ctx.lineWidth = 3 * dpr
-      ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)'
-      ctx.strokeText(l.name, x, y)
-      ctx.fillStyle = '#ffd88a'
-      ctx.fillText(l.name, x, y)
     }
 
     // ほかのプレイヤー（向きのある矢印と名前）
@@ -326,5 +306,209 @@ export class WorldMap {
     ctx.fillStyle = '#ff6b5e'
     ctx.font = `bold ${13 * dpr}px system-ui, sans-serif`
     ctx.fillText('↑N', w - 14 * dpr, 22 * dpr)
+  }
+
+  /** 静的レイヤーの版数（非同期読み込み完了・詳細タイル追加で変わる） */
+  private staticVersion(): number {
+    return (
+      this.water.version +
+      this.landuse.version +
+      this.rail.version +
+      this.subway.version +
+      (this.detail?.version ?? 0)
+    )
+  }
+
+  /**
+   * 静的レイヤーをキャッシュから貼る。パンが余白内なら貼り付け位置を
+   * ずらすだけ、拡大縮小中はキャッシュを拡縮して見せて止まってから
+   * 描き直す。条件が変わったときだけ renderStatic を呼ぶ。
+   */
+  private drawStaticCached(
+    ctx: CanvasRenderingContext2D,
+    view: MapView,
+    w: number,
+    h: number,
+    dpr: number,
+  ): void {
+    const now = performance.now()
+    if (view.scale !== this.prevScale) {
+      this.prevScale = view.scale
+      this.scaleChangedAt = now
+    }
+    const version = this.staticVersion()
+    const key = this.staticKey
+    const k = view.scale * dpr
+    if (key && this.staticCanvas && key.w === w && key.h === h && key.dpr === dpr && key.version === version) {
+      const dx = (view.cx - key.cx) * k
+      const dy = (view.cz - key.cz) * k
+      if (key.scale === view.scale && Math.abs(dx) <= key.margin && Math.abs(dy) <= key.margin) {
+        ctx.drawImage(this.staticCanvas, -key.margin - dx, -key.margin - dy)
+        return
+      }
+      // 拡大縮小の途中はキャッシュを拡縮して見せる（止まって140ms後に描き直す）
+      const ratio = view.scale / key.scale
+      if (now - this.scaleChangedAt < 140 && ratio > 0.4 && ratio < 2.5) {
+        const cw = this.staticCanvas.width
+        const ch = this.staticCanvas.height
+        ctx.fillStyle = '#0a0e18'
+        ctx.fillRect(0, 0, w, h)
+        ctx.save()
+        ctx.translate(w / 2, h / 2)
+        ctx.scale(ratio, ratio)
+        ctx.drawImage(
+          this.staticCanvas,
+          -cw / 2 - (view.cx - key.cx) * key.scale * dpr,
+          -ch / 2 - (view.cz - key.cz) * key.scale * dpr,
+        )
+        ctx.restore()
+        return
+      }
+    }
+    // 余白付きで描き直す（余白の分だけパンで再描画しなくて済む。
+    // キャンバスが大きい画面ではメモリを抑えるため余白を絞る）
+    let margin = Math.round(160 * dpr)
+    if ((w + margin * 2) * (h + margin * 2) > 14_000_000) margin = Math.round(64 * dpr)
+    if (!this.staticCanvas) this.staticCanvas = document.createElement('canvas')
+    const cw = w + margin * 2
+    const ch = h + margin * 2
+    if (this.staticCanvas.width !== cw || this.staticCanvas.height !== ch) {
+      this.staticCanvas.width = cw
+      this.staticCanvas.height = ch
+    }
+    const sctx = this.staticCanvas.getContext('2d')!
+    this.renderStatic(sctx, view, cw, ch, dpr)
+    this.staticKey = { cx: view.cx, cz: view.cz, scale: view.scale, w, h, dpr, margin, version }
+    ctx.drawImage(this.staticCanvas, -margin, -margin)
+  }
+
+  /**
+   * 静的レイヤー（背景・土地利用・水面・生活道路タイル・道路・鉄道・
+   * 地下鉄・IC/JCT名）を描く。w/h は描き先キャンバスの大きさで、
+   * 中心は view.cx/cz がキャンバス中央に来る。
+   */
+  private renderStatic(
+    ctx: CanvasRenderingContext2D,
+    view: MapView,
+    w: number,
+    h: number,
+    dpr: number,
+  ): void {
+    const k = view.scale * dpr
+    const toX = (x: number) => (x - view.cx) * k + w / 2
+    const toY = (z: number) => (z - view.cz) * k + h / 2
+    const viewR = Math.hypot(w, h) / 2 / k
+    const matrix: [number, number, number, number, number, number] = [
+      k, 0, 0, k, w / 2 - view.cx * k, h / 2 - view.cz * k,
+    ]
+
+    ctx.fillStyle = '#0a0e18'
+    ctx.fillRect(0, 0, w, h)
+
+    // 土地利用（公園・農地など）
+    this.landuse.draw(ctx, matrix, view.cx, view.cz, viewR)
+
+    // 海・川
+    this.water.draw(ctx, matrix, view.cx, view.cz, viewR, '#1d4e73')
+
+    // 生活道路タイル（拡大時のみ常駐している。幹線より下に描く）
+    this.detail?.draw(ctx, matrix, k, dpr)
+
+    // 道路。種別×太さごとに Path2D へまとめて一括で描く
+    // （1本ずつ stroke すると一都三県の粗グラフだけで13万回になる）。
+    // 引いて見ているときは細い道を省き、折れ線の点も画面上で
+    // 1px未満しか動かない分は間引く
+    const showMinor = view.scale > 0.35
+    const edges = this.grid.query(view.cx, view.cz, viewR)
+    const buckets = new Map<number, Path2D>()
+    const minStep = 0.8 / k
+    const minStep2 = minStep * minStep
+    for (const e of edges) {
+      let si = -1
+      for (let i = 0; i < MAP_STYLES.length; i++) {
+        const st = MAP_STYLES[i]
+        if (st.minor && !showMinor) continue
+        if (styleMatches(st, e)) { si = i; break }
+      }
+      if (si < 0) continue
+      if (
+        Math.abs(e.cx - view.cx) - e.radius > viewR ||
+        Math.abs(e.cz - view.cz) - e.radius > viewR
+      ) {
+        continue
+      }
+      const st = MAP_STYLES[si]
+      const widthPx = Math.max(
+        dpr * (e.kind === 'motorway' ? 1.6 : st.minor ? 0.6 : 1),
+        e.width * k,
+      )
+      const bucketKey = si * 1000 + Math.round(widthPx * 2)
+      let path = buckets.get(bucketKey)
+      if (!path) buckets.set(bucketKey, (path = new Path2D()))
+      let lastX = 0
+      let lastZ = 0
+      for (let i = 0; i < e.pointCount; i++) {
+        const x = e.xs[i]
+        const z = e.zs[i]
+        if (i === 0) {
+          path.moveTo(x, z)
+          lastX = x
+          lastZ = z
+        } else if (i === e.pointCount - 1) {
+          path.lineTo(x, z)
+        } else {
+          const dx = x - lastX
+          const dz = z - lastZ
+          if (dx * dx + dz * dz >= minStep2) {
+            path.lineTo(x, z)
+            lastX = x
+            lastZ = z
+          }
+        }
+      }
+    }
+    ctx.save()
+    ctx.setTransform(...matrix)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const bucketKey of [...buckets.keys()].sort((a, b) => a - b)) {
+      const si = Math.floor(bucketKey / 1000)
+      ctx.strokeStyle = MAP_STYLES[si].color
+      // 変換行列の中では単位が m。太さの刻み（0.5px）を m に直す
+      ctx.lineWidth = (bucketKey % 1000) / 2 / k
+      ctx.stroke(buckets.get(bucketKey)!)
+    }
+    ctx.restore()
+
+    // 鉄道の線路と駅
+    this.rail.draw(ctx, matrix, (x, z) => [toX(x), toY(z)], k, dpr, view.scale > 0.08)
+
+    // 地下鉄の路線と駅（拡大したときだけ。引いていると地上の情報と混ざって読めない）
+    this.subway.draw(
+      ctx,
+      matrix,
+      (x, z) => [toX(x), toY(z)],
+      k,
+      dpr,
+      view.scale > 0.12,
+      view.scale > 0.3,
+    )
+
+    // IC・JCT 名（拡大しているときだけ全部、引いているときは間引く）
+    ctx.font = `${11 * dpr}px system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const placed: [number, number][] = []
+    for (const l of this.labels) {
+      const x = toX(l.x), y = toY(l.z)
+      if (x < -50 || y < -20 || x > w + 50 || y > h + 20) continue
+      if (placed.some(([px, py]) => Math.abs(px - x) < 70 * dpr && Math.abs(py - y) < 16 * dpr)) continue
+      placed.push([x, y])
+      ctx.lineWidth = 3 * dpr
+      ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)'
+      ctx.strokeText(l.name, x, y)
+      ctx.fillStyle = '#ffd88a'
+      ctx.fillText(l.name, x, y)
+    }
   }
 }

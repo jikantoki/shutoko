@@ -11,6 +11,8 @@ interface Station {
 }
 
 export class RailLayer {
+  /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
+  version = 0
   private path: Path2D | null = null
   private stations: Station[] = []
 
@@ -27,11 +29,12 @@ export class RailLayer {
           }
         }
         this.path = path
+        this.version++
       })
       .catch(() => {})
     void loadJsonCached<{ stations: Station[] }>(stationsUrl)
       .then((data) => {
-        if (data) this.stations = data.stations
+        if (data) { this.stations = data.stations; this.version++ }
       })
       .catch(() => {})
   }
