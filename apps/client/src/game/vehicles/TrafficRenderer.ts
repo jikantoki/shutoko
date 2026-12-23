@@ -35,6 +35,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createAtlasPlateMaterial, plateIndexFor } from './plateAtlas.ts'
+import { mobFlashDone, mobFlashLit, mobHeadsVisible } from './mobFlash.ts'
 import { clusterSimplify } from './lodGeometry.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Obstacle } from './PlayerCar.ts'
@@ -494,7 +495,10 @@ export class TrafficRenderer {
     const on = night > 0.3
     this.lightsOn = on
     for (const m of this.meshes) {
-      m.heads.visible = on && m.count > 0
+      // 昼間でもパッシング中はヘッドライトを表示する（setNight は
+      // traffic.update の後に毎フレーム呼ばれるので、ここで消すと
+      // クラクション連動パッシングが昼間だけ見えなくなる）
+      m.heads.visible = mobHeadsVisible(on, this.flashes.size, m.count)
       m.fog.visible = on && m.fogCount > 0
     }
   }
@@ -595,13 +599,12 @@ export class TrafficRenderer {
   private isFlashing(id: number, now: number): boolean {
     const f = this.flashes.get(id)
     if (!f) return false
-    let t = now - f.start
-    for (let i = 0; i < f.pattern.length; i++) {
-      if (t < f.pattern[i]) return i % 2 === 0
-      t -= f.pattern[i]
+    const elapsed = now - f.start
+    if (mobFlashDone(f.pattern, elapsed)) {
+      this.flashes.delete(id)
+      return false
     }
-    this.flashes.delete(id)
-    return false
+    return mobFlashLit(f.pattern, elapsed)
   }
 
   setSnapshot(snap: TrafficSnapshot, _now: number): void {
@@ -958,7 +961,7 @@ export class TrafficRenderer {
       m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.indicatorsL.visible = m.indicatorsR.visible = m.count > 0
       m.wheels.visible = m.wheelCount > 0
       m.rearWheels.visible = m.rearWheelCount > 0
-      m.heads.visible = (this.lightsOn || this.flashes.size > 0) && m.count > 0
+      m.heads.visible = mobHeadsVisible(this.lightsOn, this.flashes.size, m.count)
       m.fog.visible = this.lightsOn && m.fogCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
       if (m.count > 0) {
