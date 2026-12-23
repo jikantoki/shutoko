@@ -27,3 +27,7 @@ apps/account/env.php
 
 # Android Keystore（署名用）: 秘密情報
 *.keystore
+
+# Pythonキャッシュ（tools/の抽出スクリプト実行で生成される）
+__pycache__/
+*.pyc
