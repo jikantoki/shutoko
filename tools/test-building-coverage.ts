@@ -52,6 +52,8 @@ assert(worldMap.includes('buildingCoverage.draw(ctx, matrix'), '全体地図は�
 assert(worldMap.includes('this.buildingCoverage.version'), '索引の読み込み完了で静的レイヤーを描き直す')
 const minimap = read('apps/client/src/game/ui/Minimap.ts')
 assert(minimap.includes('this.buildingCoverage.draw('), 'ミニマップもグレーアウトする')
+const layer = read('apps/client/src/game/ui/buildingCoverageLayer.ts')
+assert(layer.includes("'rgba(38, 42, 52, 0.8)'"), 'グレーアウトは80%（幕の不透明度0.8）')
 const viewPage = read('apps/client/src/pages/ViewPage.vue')
 assert(viewPage.includes("buildingIndexUrl: `${DATA}/bldg/index.json`"), '/view もグレーアウトする')
 
