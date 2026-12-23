@@ -12,6 +12,9 @@
  * 描画は建物の足元ポリゴンを少し外側へ膨らませた壁シェルで、系列ごとに共有する
  * 壁テクスチャ1枚を建物サイズに合わせて繰り返し貼る（切り貼り）。看板は
  * 一番長い辺2つまでの壁面上部（低層なら屋上）に、系列共有の看板テクスチャで置く。
+ * 複数系列が同居する棟（池袋西武／ヨドバシ等59棟）は、壁面を周長で等分して
+ * 系列ごとに色と看板を分ける（面分割。largeChain.ts の splitPerimeterSegments）。
+ * 実物の同居棟も面で分かれているため、1系列の色にも汎用にもしない。
  * 建物ごとの個別テクスチャは作らないので、対象が100棟規模でもテクスチャは
  * 系列数×2枚で済む。表示は距離で出し入れする（遠くからでも看板が見えるよう
  * 1500m まで）。
@@ -22,13 +25,15 @@
 import * as THREE from 'three'
 import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { largeFacilityDesign } from './textures.ts'
-import { remapGenericChain } from './largeChain.ts'
+import { largeFacilityChains, remapGenericChain, splitPerimeterSegments } from './largeChain.ts'
 import { LARGE_FIT } from './landmarkFit.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
 interface LargeBuilding {
   chain: string
+  /** 複数系列が同居する棟の系列一覧（生成側が焼き込む。面分割に使う） */
+  chains?: string[]
   name: string
   h: number
   /** 外装シェルの高さ（高層タワー下層の商業部分だけ覆う場合。省略時は h） */
@@ -211,36 +216,58 @@ export class LargeFacilities {
       return [x + nx * 0.22, z + nz * 0.22]
     })
     const group = new THREE.Group()
-    // ---- 壁シェル ----
+    // 同居棟は系列一覧（2系列以上）、単独・汎用は1要素
+    const chains = largeFacilityChains(b)
+    const edgeLens = out.map(([x1, z1], i) => {
+      const [x2, z2] = out[(i + 1) % n]
+      return Math.hypot(x2 - x1, z2 - z1)
+    })
+    const pieces = splitPerimeterSegments(edgeLens, chains.length)
+    // ---- 壁シェル（同居棟は面分割して系列ごとに分ける） ----
     {
-      const pos: number[] = []
-      const uv: number[] = []
-      const idx: number[] = []
+      const perChain = chains.map(() => ({ pos: [] as number[], uv: [] as number[], idx: [] as number[] }))
+      const share = edgeLens.reduce((a, c) => a + c, 0) / chains.length
       let perim = 0
-      for (let i = 0; i < n; i++) {
-        const [x1, z1] = out[i]
-        const [x2, z2] = out[(i + 1) % n]
-        const len = Math.hypot(x2 - x1, z2 - z1)
-        const base = pos.length / 3
-        pos.push(x1, baseY, z1, x2, baseY, z2, x2, topY, z2, x1, topY, z1)
-        const u0 = perim / WALL_TEX_W
-        const u1 = (perim + len) / WALL_TEX_W
+      const edgeStart: number[] = []
+      for (const len of edgeLens) {
+        edgeStart.push(perim)
+        perim += len
+      }
+      for (const piece of pieces) {
+        const [x1, z1] = out[piece.edge]
+        const [x2, z2] = out[(piece.edge + 1) % n]
+        const len = edgeLens[piece.edge] || 1
+        const t0 = piece.from / len
+        const t1 = piece.to / len
+        const ax = x1 + (x2 - x1) * t0
+        const az = z1 + (z2 - z1) * t0
+        const bx = x1 + (x2 - x1) * t1
+        const bz = z1 + (z2 - z1) * t1
+        const g = perChain[piece.chainIndex]
+        const base = g.pos.length / 3
+        g.pos.push(ax, baseY, az, bx, baseY, bz, bx, topY, bz, ax, topY, az)
+        // テクスチャは系列の面の始まりから貼り直す（面の境目で模様が切れる）
+        const segStart = piece.chainIndex * share
+        const u0 = (edgeStart[piece.edge] + piece.from - segStart) / WALL_TEX_W
+        const u1 = (edgeStart[piece.edge] + piece.to - segStart) / WALL_TEX_W
         const v1 = (topY - baseY) / WALL_TEX_H
-        uv.push(u0, 0, u1, 0, u1, v1, u0, v1)
+        g.uv.push(u0, 0, u1, 0, u1, v1, u0, v1)
         // x=東・z=南の座標系では、足元ポリゴンの符号付き面積が正のとき
         // 三角形の巻き方向を逆にしないと法線が建物内側を向き、壁シェルが
         // 外側から見えなくなる（看板だけ出て元のオフィスビルが見える不具合）。
-        if (sign > 0) idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
-        else idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
-        perim += len
+        if (sign > 0) g.idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+        else g.idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
       }
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
-      geo.setIndex(idx)
-      geo.computeVertexNormals()
-      geo.computeBoundingSphere()
-      group.add(new THREE.Mesh(geo, this.wallMat(b.chain)))
+      perChain.forEach((g, i) => {
+        if (!g.pos.length) return
+        const geo = new THREE.BufferGeometry()
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(g.pos, 3))
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(g.uv, 2))
+        geo.setIndex(g.idx)
+        geo.computeVertexNormals()
+        geo.computeBoundingSphere()
+        group.add(new THREE.Mesh(geo, this.wallMat(chains[i])))
+      })
     }
     // ---- 屋根 ----
     {
@@ -268,26 +295,64 @@ export class LargeFacilities {
         geo.setIndex(idx)
         geo.computeVertexNormals()
         geo.computeBoundingSphere()
-        group.add(new THREE.Mesh(geo, this.roofMat(b.chain)))
+        group.add(new THREE.Mesh(geo, this.roofMat(chains[0])))
       }
     }
-    // ---- 看板（一番長い辺2つまで。壁面上部、低層なら屋上） ----
-    // 汎用・複数系列の建物は1系列の看板を出すと嘘になるため、壁面だけを
-    // 大型商業施設らしくし、名前は既存の店看板・建物名看板に任せる。
-    if (b.chain.startsWith('generic-')) {
+    // ---- 看板（壁面上部、低層なら屋上） ----
+    // 単独系列は一番長い辺2つまで。同居棟は系列ごとに、その系列の面の中で
+    // 一番長い部分へ1枚ずつ出す。汎用（系列不明）の建物は1系列の看板を
+    // 出すと嘘になるため、壁面だけを大型商業施設らしくし、名前は既存の
+    // 店看板・建物名看板に任せる。
+    if (chains.length === 1 && chains[0].startsWith('generic-')) {
       group.visible = false
       return group
     }
-    const edges = out
-      .map(([x1, z1], i) => {
-        const [x2, z2] = out[(i + 1) % n]
-        return { x1, z1, x2, z2, len: Math.hypot(x2 - x1, z2 - z1) }
+    interface SignEdge {
+      x1: number
+      z1: number
+      x2: number
+      z2: number
+      len: number
+      chain: string
+    }
+    const signEdges: SignEdge[] = []
+    if (chains.length >= 2) {
+      // 系列ごとに一番長い面の部分を選ぶ（看板が隣の系列の面へはみ出さない）
+      chains.forEach((chain, chainIndex) => {
+        let best: SignEdge | null = null
+        for (const piece of pieces) {
+          if (piece.chainIndex !== chainIndex) continue
+          const [x1, z1] = out[piece.edge]
+          const [x2, z2] = out[(piece.edge + 1) % n]
+          const len = edgeLens[piece.edge] || 1
+          const t0 = piece.from / len
+          const t1 = piece.to / len
+          const e: SignEdge = {
+            x1: x1 + (x2 - x1) * t0,
+            z1: z1 + (z2 - z1) * t0,
+            x2: x1 + (x2 - x1) * t1,
+            z2: z1 + (z2 - z1) * t1,
+            len: piece.to - piece.from,
+            chain,
+          }
+          if (!best || e.len > best.len) best = e
+        }
+        if (best && best.len >= 6) signEdges.push(best)
       })
-      .filter((e) => e.len >= 12)
-      .sort((a, b2) => b2.len - a.len)
-      .slice(0, 2)
-    for (const e of edges) {
-      const w = Math.min(e.len * 0.72, 34)
+    } else {
+      for (const e of out
+        .map(([x1, z1], i) => {
+          const [x2, z2] = out[(i + 1) % n]
+          return { x1, z1, x2, z2, len: Math.hypot(x2 - x1, z2 - z1), chain: chains[0] }
+        })
+        .filter((e) => e.len >= 12)
+        .sort((a, b2) => b2.len - a.len)
+        .slice(0, 2)) {
+        signEdges.push(e)
+      }
+    }
+    for (const e of signEdges) {
+      const w = Math.min(e.len * (chains.length >= 2 ? 0.85 : 0.72), 34)
       const h = Math.max(1.8, Math.min(5, w / 6))
       const mx = (e.x1 + e.x2) / 2
       const mz = (e.z1 + e.z2) / 2
@@ -300,7 +365,7 @@ export class LargeFacilities {
       }
       const onRoof = shellH < h + 4
       const y = onRoof ? topY + h / 2 + 0.3 : topY - h / 2 - 0.6
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.signMat(b.chain))
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.signMat(e.chain))
       board.position.set(mx + nx * 0.35, y, mz + nz * 0.35)
       board.rotation.y = Math.atan2(nx, nz)
       group.add(board)

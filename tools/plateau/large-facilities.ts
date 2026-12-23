@@ -16,14 +16,17 @@
  * 対応付ける。系列が分かる建物は足元面積 120m² 以上を対象にする（新宿の
  * ヨドバシ各館やドンキのように、細長い建物を一棟まるごと使う店があるため。
  * それ未満はテナント区画の可能性が高いので対象外）。同じ建物を複数の系列が
- * 主張するもの（駅ビル内の複数テナント等）は、どちらか一方の系列色にはせず
- * 汎用の大型商業施設テクスチャ（generic-*）で覆う。高さ 80m 超のタワーは
+ * 主張するもの（駅ビル内の複数テナント等）は、どちらか一方の系列色にはせず、
+ * 主張系列を chains 配列で焼き込んで描画側で壁面を面分割する（系列ごとに
+ * 色と看板を分ける。chain 自体は汎用 generic-* のまま）。施設固有の複合
+ * ビル・モール（虎ノ門ヒルズ森タワー・TOCビル等25棟）は系列ではなく
+ * 施設名そのものとして1棟ずつ専用デザインの対象にする。高さ 80m 超のタワーは
  * 下層の商業部分だけを shellH=45m まで覆い、上層のオフィス・住宅は残す。
  * 系列が特定できなくても、スーパー・百貨店・モール系の店（k=1）や商業施設らしい
  * 建物名があり、用途クラスが店舗（3）で足元 1,500m² 以上・高さ 9〜70m の棟は
  * 汎用テクスチャの対象にする。同じ系列の複数店舗が同じ建物にある場合は1棟にまとめる。
  *
- * 出力: { "buildings": [{ chain, name, h, shellH?, poly: [x, z, ...] }] }
+ * 出力: { "buildings": [{ chain, chains?, name, h, shellH?, poly: [x, z, ...] }] }
  * 描画は apps/client/src/game/world/LargeFacilities.ts（系列共有テクスチャ）。
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -240,6 +243,32 @@ const CHAINS: [string, RegExp][] = [
   ['rise', /^rise[:：]/],
   ['takashimaya', /^髙島屋/],
   ['maruhiro', /^丸広百貨店/],
+  // 施設固有の複合ビル・モール（2026-12-24。largeChain.ts と揃える）
+  ['daiwa-shibuya', /^Daiwa渋谷スクエア/],
+  ['hollywood-plaza', /^ハリウッドビューティプラザ/],
+  ['premier-yokohama', /^プレミア ?ヨコハマ/],
+  ['lionsplaza-kugahara', /^ライオンズプラザ久が原/],
+  ['toyosu-prime', /^豊洲プライムスクエア/],
+  ['kobikicho', /^木挽町広場/],
+  ['new-shinbashi', /^NEWしんばしビル/],
+  ['qplaza-harajuku', /^キュープラザ原宿/],
+  ['petitmall-futatsugi', /^プチモールふたつぎ/],
+  ['plaza-nakayama', /^プラザなかやま/],
+  ['toranomon-hills', /^虎ノ門ヒルズ森タワー/],
+  ['daiwa-azabu', /^Daiwa麻布テラス/],
+  ['emall', /^eモール/],
+  ['my-building', /^my$/i],
+  ['tekko', /^TEKKO avenue/i],
+  ['the-prime', /^THE PRIME$/i],
+  ['toc', /^TOCビル/],
+  ['islandmall', /^アイランドモール/],
+  ['garden-air', /^ガーデン ?エアテラス/],
+  ['skyplaza-akasaka', /^スカイプラザ赤坂/],
+  ['forestterrace', /^フォレスト ?テラス ?明治神宮/],
+  ['housquare-yokohama', /^ハウスクエア横浜/],
+  ['palte-aobadai', /^パルテ青葉台/],
+  ['yokohama-east', /^横浜イーストスクエア/],
+  ['funabashi-square21', /^船橋スクエア21ビル/],
 ]
 /** 施設データからも拾う系列（店データに無いものがあるため） */
 const FACILITY_CHAINS = new Set(['taito', 'gigo', 'round1', 'adores', 'namco', 'leisureland'])
@@ -478,17 +507,25 @@ function simplify(pts: [number, number][], eps: number): [number, number][] {
   return out.length >= 3 ? out : pts
 }
 
-const buildings: { chain: string; name: string; h: number; shellH?: number; poly: number[] }[] = []
+const buildings: {
+  chain: string
+  chains?: string[]
+  name: string
+  h: number
+  shellH?: number
+  poly: number[]
+}[] = []
 const byChain = new Map<string, number>()
 let mixed = 0
 let generic = 0
 let tallCapped = 0
-function addBuilding(pi: number, chain: string, name: string): void {
+function addBuilding(pi: number, chain: string, name: string, chains?: string[]): void {
   const p = polys[pi]
   const shellH = p.h > TALL_HEIGHT ? TALL_SHELL_H : undefined
   if (shellH) tallCapped++
   buildings.push({
     chain,
+    ...(chains && chains.length >= 2 ? { chains } : {}),
     name,
     h: Math.round(p.h * 10) / 10,
     ...(shellH ? { shellH } : {}),
@@ -498,10 +535,11 @@ function addBuilding(pi: number, chain: string, name: string): void {
 }
 for (const [pi, m] of claims) {
   if (m.size > 1) {
-    // 駅ビル等の複数系列テナントは、1系列の色にはせず汎用大型商業施設にする
+    // 駅ビル等の複数系列テナントは、1系列の色にはせず主張系列を chains に
+    // 焼き込み、描画側で壁面を面分割して系列ごとに色と看板を分ける
     mixed++
     const name = [...m.values()].join(' / ')
-    addBuilding(pi, genericChain(name), name)
+    addBuilding(pi, genericChain(name), name, [...m.keys()])
     continue
   }
   const [[chain, name]] = [...m.entries()]
@@ -528,7 +566,7 @@ for (const [pi, g] of genericNames) {
 buildings.sort((a, b) => a.chain.localeCompare(b.chain) || a.name.localeCompare(b.name))
 writeFileSync(outPath, JSON.stringify({ buildings }))
 console.log(
-  `系列候補点の対応付け ${matched} 件、面積${MIN_AREA}m²未満で除外 ${small} 件、複数系列を汎用化 ${mixed} 棟、パチンコ・飲み屋カテゴリ ${categoryCount} 棟、系列不明の汎用大型商業施設 ${generic} 棟、高層タワーの下層だけ覆う ${tallCapped} 棟`,
+  `系列候補点の対応付け ${matched} 件、面積${MIN_AREA}m²未満で除外 ${small} 件、複数系列同居（面分割） ${mixed} 棟、パチンコ・飲み屋カテゴリ ${categoryCount} 棟、系列不明の汎用大型商業施設 ${generic} 棟、高層タワーの下層だけ覆う ${tallCapped} 棟`,
 )
 for (const [chain, n] of [...byChain.entries()].sort()) console.log(`  ${chain}: ${n} 棟`)
 console.log(`合計 ${buildings.length} 棟 → ${outPath}`)
