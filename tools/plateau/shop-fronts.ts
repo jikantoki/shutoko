@@ -11,7 +11,10 @@
  *   3. 店の点をその辺に下ろした所を、店先の幅が辺に収まるようにずらして、店先の真ん中にする
  * 店先の幅は辺の長さを超えないように縮める。合う壁がない店は null（クライアントは店の点に置く）。
  *
- * 出力: { "fronts": [[x, z, 外向きx, 外向きz, 店先の幅] または null, ...] }（shops.json と同じ順番）
+ * 出力: { "fronts": [[x, z, 外向きx, 外向きz, 店先の幅, 壁の長さ, 建物高さ,
+ * 足元面積, 壁中心へのずれx, ずれz] または null, ...] }（shops.json と同じ順番）。
+ * 拡張要素（壁の長さ以降）はクライアントの出店形態判定（shopForm.ts:
+ * 都市部テナント型/郊外ロードサイド型）に使う。旧クライアントは先頭5要素だけ読む
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -39,6 +42,10 @@ interface Poly {
   zs: number[]
   /** 反時計回りなら 1、時計回りなら -1（外向きの法線の向きを決める） */
   sign: number
+  /** 建物の高さ（m。BLU1/BLD1 の u16 0.1m単位） */
+  height: number
+  /** 足元面積（m²） */
+  area: number
 }
 const polys: Poly[] = []
 const bgrid = new Map<number, number[]>()
@@ -52,6 +59,7 @@ for (const f of readdirSync(bldgDir)) {
   let o = 8
   for (let b = 0; b < count; b++) {
     const n = buf.readUInt16LE(o)
+    const height = buf.readUInt16LE(o + 2) / 10
     o += head
     const xs: number[] = [], zs: number[] = []
     for (let i = 0; i < n; i++) {
@@ -65,7 +73,7 @@ for (const f of readdirSync(bldgDir)) {
       area += xs[i] * zs[j] - xs[j] * zs[i]
     }
     const pi = polys.length
-    polys.push({ xs, zs, sign: area >= 0 ? 1 : -1 })
+    polys.push({ xs, zs, sign: area >= 0 ? 1 : -1, height, area: Math.abs(area) / 2 })
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs)
     for (let gx = Math.floor(x0 / CELL); gx <= Math.floor(x1 / CELL); gx++) {
       for (let gz = Math.floor(z0 / CELL); gz <= Math.floor(z1 / CELL); gz++) {
@@ -141,7 +149,7 @@ function polyDist(p: Poly, x: number, z: number): number {
   return d
 }
 
-const fronts: ([number, number, number, number, number] | null)[] = []
+const fronts: (number[] | null)[] = []
 let placed = 0
 for (const shop of shops) {
   // 1. 建物
@@ -206,7 +214,12 @@ for (const shop of shops) {
   if (best.len < w + 0.4) t = best.len / 2
   const x = best.ax + best.ux * t, z = best.az + best.uz * t
   const r2 = (v: number) => Math.round(v * 100) / 100
-  fronts.push([r2(x), r2(z), r2(best.ox), r2(best.oz), r2(w)])
+  // 壁中心へのずれ（ロードサイド型の看板を建物中央に寄せる用）
+  const cx = best.ax + best.ux * (best.len / 2), cz = best.az + best.uz * (best.len / 2)
+  fronts.push([
+    r2(x), r2(z), r2(best.ox), r2(best.oz), r2(w),
+    r2(best.len), r2(poly.height), Math.round(poly.area), r2(cx - x), r2(cz - z),
+  ])
   placed++
 }
 writeFileSync(outPath, JSON.stringify({ fronts }))

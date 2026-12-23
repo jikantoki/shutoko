@@ -1503,6 +1503,22 @@ export type ShopChain =
   | 'liberty-akiba' | 'animate-cafe' | 'animate' | 'pc-comfull' | 'card-labo' | 'tsukumo'
   | 'maidreamin' | 'kutsu-daiwa' | 'funawa' | 'takarajima24' | 'lashinbang' | 'mandarake'
   | 'gamers'
+  // ネットカフェ・ホテル・カラオケ・ラーメン/居酒屋チェーン（2026-12-24追加）
+  | 'kaikatsu-club' | 'jiyu-kukan' | 'dice-netcafe'
+  | 'apa-hotel' | 'toyoko-inn' | 'super-hotel' | 'route-inn' | 'dormy-inn'
+  | 'sotetsu-fresa' | 'keikyu-ex' | 'mystays' | 'daiwa-roynet' | 'richmond-hotel'
+  | 'manekineko' | 'big-echo' | 'karaoke-kan' | 'cote-dazur' | 'utahiroba'
+  | 'karaoke-banban' | 'karaoke-tetsujin' | 'joysound' | 'shidax' | 'karaoke-mac'
+  | 'club-dam' | 'pasela'
+  | 'yamaokaya' | 'korakuen' | 'rairaitei' | 'machida-shoten' | 'konshinya'
+  | 'ramen-shop' | 'kurumaya' | 'dosanko' | 'mouko-tanmen' | 'butayama'
+  | 'kairikiya' | 'marugen-ramen' | 'tadokoro-shoten' | 'iekei-ramen'
+  | 'bankara' | 'yaro-ramen' | 'menya-musashi' | 'mita-seimen' | 'kamukura'
+  | 'yoshusyonin' | 'afuri' | 'ore-ryu' | 'misokuma' | 'harukiya'
+  | 'koshu-ichiba' | 'keika' | 'hakata-tenjin' | 'bannai' | 'aoba-ramen'
+  | 'miraizaka' | 'torimero' | 'sennen-no-utage' | 'ogiya' | 'akikichi'
+  | 'shinjidai' | 'dandadan' | 'yonjuhachi' | 'banpaiya' | 'kandaya'
+  | 'watami' | 'toriyoshi' | 'kushitori' | 'dengana'
 
 /**
  * チェーンの看板デザイン（帯・文字・マークのテーブル。1024×192）
@@ -1840,6 +1856,76 @@ const EXTRA_CHAIN_DESIGNS: Partial<Record<ShopChain, [string, string, string, st
   'lashinbang': ['#ffffff', '#E87722', 'らしんばん', '#E87722'],
   'mandarake': ['#1a1a1a', '#ffffff', 'まんだらけ', '#C8102E'],
   'gamers': ['#ffffff', '#009A44', 'ゲーマーズ', '#009A44'],
+  // ネットカフェ・ホテル・カラオケ・ラーメン/居酒屋チェーン（2026-12-24追加。
+  // 実物の看板色・雰囲気に寄せた帯＋ロゴ文字）
+  'kaikatsu-club': ['#14264C', '#FFD400', '快活CLUB', '#E60012'],
+  'jiyu-kukan': ['#1a1a1a', '#ffffff', '自遊空間', '#E6007E'],
+  'dice-netcafe': ['#ffffff', '#14264C', 'DiCE', '#E60012'],
+  'apa-hotel': ['#1a1a1a', '#ffffff', 'アパホテル', '#C9A227'],
+  'toyoko-inn': ['#005BAC', '#ffffff', '東横イン', '#7FC4E8'],
+  'super-hotel': ['#14264C', '#ffffff', 'スーパーホテル', '#E87722'],
+  'route-inn': ['#ffffff', '#C8102E', 'ホテルルートイン', '#14264C'],
+  'dormy-inn': ['#3B2314', '#F5EFE0', 'ドーミーイン', '#C9A227'],
+  'sotetsu-fresa': ['#14264C', '#ffffff', '相鉄フレッサイン', '#7FC4E8'],
+  'keikyu-ex': ['#C8102E', '#ffffff', '京急EXイン', '#14264C'],
+  'mystays': ['#1a1a1a', '#ffffff', 'ホテルマイステイズ', '#C9A227'],
+  'daiwa-roynet': ['#14264C', '#ffffff', 'ダイワロイネットホテル', '#7FC4E8'],
+  'richmond-hotel': ['#3B2314', '#F5EFE0', 'リッチモンドホテル', '#C9A227'],
+  'manekineko': ['#E60012', '#ffffff', 'カラオケまねきねこ', '#FFD400'],
+  'big-echo': ['#14264C', '#ffffff', 'カラオケ ビッグエコー', '#E6007E'],
+  'karaoke-kan': ['#C8102E', '#FFD400', 'カラオケ館', '#14264C'],
+  'cote-dazur': ['#7FC4E8', '#14264C', 'コート・ダジュール', '#ffffff'],
+  'utahiroba': ['#E87722', '#ffffff', 'カラオケ歌広場', '#14264C'],
+  'karaoke-banban': ['#FFD400', '#1a1a1a', 'カラオケBanBan', '#E60012'],
+  'karaoke-tetsujin': ['#1a1a1a', '#FFD400', 'カラオケの鉄人', '#E60012'],
+  'joysound': ['#E6007E', '#ffffff', 'JOYSOUND', '#14264C'],
+  'shidax': ['#ffffff', '#E60012', 'シダックス', '#14264C'],
+  'karaoke-mac': ['#009A44', '#ffffff', 'カラオケマック', '#FFD400'],
+  'club-dam': ['#14264C', '#ffffff', 'カラオケCLUB DAM', '#E6007E'],
+  'pasela': ['#1a1a1a', '#C9A227', 'パセラ', '#7F0019'],
+  'yamaokaya': ['#C8102E', '#ffffff', 'ラーメン山岡家', '#FFD400'],
+  'korakuen': ['#ffffff', '#E60012', '幸楽苑', '#009A44'],
+  'rairaitei': ['#FFD400', '#C8102E', '来来亭', '#1a1a1a'],
+  'machida-shoten': ['#C8102E', '#ffffff', '町田商店', '#1a1a1a'],
+  'konshinya': ['#1a1a1a', '#FFD400', '横浜家系ラーメン 魂心家', '#C8102E'],
+  'ramen-shop': ['#C8102E', '#ffffff', 'ラーメンショップ', '#FFD400'],
+  'kurumaya': ['#E87722', '#ffffff', 'くるまやラーメン', '#C8102E'],
+  'dosanko': ['#ffffff', '#C8102E', 'どさん子', '#14264C'],
+  'mouko-tanmen': ['#C8102E', '#FFD400', '蒙古タンメン中本', '#1a1a1a'],
+  'butayama': ['#FFD400', '#1a1a1a', 'ラーメン豚山', '#C8102E'],
+  'kairikiya': ['#14264C', '#ffffff', 'ラーメン魁力屋', '#C9A227'],
+  'marugen-ramen': ['#C8102E', '#ffffff', '丸源ラーメン', '#FFD400'],
+  'tadokoro-shoten': ['#3B2314', '#F5EFE0', '麺場 田所商店', '#C8102E'],
+  'iekei-ramen': ['#C8102E', '#ffffff', '横浜家系ラーメン', '#FFD400'],
+  'bankara': ['#1a1a1a', '#ffffff', '東京豚骨拉麺ばんから', '#C8102E'],
+  'yaro-ramen': ['#FFD400', '#1a1a1a', '野郎ラーメン', '#C8102E'],
+  'menya-musashi': ['#1a1a1a', '#ffffff', '麺屋武蔵', '#C9A227'],
+  'mita-seimen': ['#14264C', '#ffffff', '三田製麺所', '#C8102E'],
+  'kamukura': ['#ffffff', '#C8102E', 'どうとんぼり神座', '#009A44'],
+  'yoshusyonin': ['#C8102E', '#FFD400', '揚州商人', '#14264C'],
+  'afuri': ['#ffffff', '#1a1a1a', 'AFURI', '#E60012'],
+  'ore-ryu': ['#14264C', '#ffffff', '俺流塩らーめん', '#7FC4E8'],
+  'misokuma': ['#E87722', '#ffffff', '東京味噌らーめん みそ熊', '#3B2314'],
+  'harukiya': ['#ffffff', '#1a1a1a', '春木屋', '#C8102E'],
+  'koshu-ichiba': ['#C8102E', '#ffffff', '広州市場', '#FFD400'],
+  'keika': ['#1a1a1a', '#ffffff', '桂花ラーメン', '#C9A227'],
+  'hakata-tenjin': ['#C8102E', '#ffffff', '博多天神', '#FFD400'],
+  'bannai': ['#ffffff', '#C8102E', '喜多方ラーメン坂内', '#14264C'],
+  'aoba-ramen': ['#14264C', '#ffffff', '中華そば青葉', '#C9A227'],
+  'miraizaka': ['#E87722', '#ffffff', 'ミライザカ', '#14264C'],
+  'torimero': ['#C8102E', '#ffffff', '三代目鳥メロ', '#FFD400'],
+  'sennen-no-utage': ['#14264C', '#F5EFE0', '千年の宴', '#C9A227'],
+  'ogiya': ['#C8102E', '#ffffff', '備長扇屋', '#FFD400'],
+  'akikichi': ['#FFD400', '#C8102E', 'やきとりの名門 秋吉', '#1a1a1a'],
+  'shinjidai': ['#ffffff', '#C8102E', '新時代', '#14264C'],
+  'dandadan': ['#C8102E', '#ffffff', '肉汁餃子のダンダダン', '#FFD400'],
+  'yonjuhachi': ['#14264C', '#ffffff', '四十八漁場', '#7FC4E8'],
+  'banpaiya': ['#ffffff', '#1a1a1a', '晩杯屋', '#C8102E'],
+  'kandaya': ['#ffffff', '#C8102E', '神田屋', '#14264C'],
+  'watami': ['#14264C', '#ffffff', '和民', '#C8102E'],
+  'toriyoshi': ['#3B2314', '#F5EFE0', '鳥良', '#C8102E'],
+  'kushitori': ['#C8102E', '#ffffff', '串鳥', '#FFD400'],
+  'dengana': ['#FFD400', '#1a1a1a', '串カツでんがな', '#C8102E'],
 }
 for (const [id, [bg, fg, label, accent, mark]] of Object.entries(EXTRA_CHAIN_DESIGNS)) {
   const size = label.length <= 4 ? 118 : label.length <= 6 ? 100 : label.length <= 8 ? 84 : label.length <= 10 ? 70 : 58
@@ -1858,10 +1944,11 @@ for (const [id, [bg, fg, label, accent, mark]] of Object.entries(EXTRA_CHAIN_DES
  * チェーンの看板帯。店先の幅は店ごとに違う（中央値5.5m・高さ1.15m）ので、
  * ロゴは中央（セブンは左寄り）に置き、左右は帯を伸ばして幅の違いを吸収する。
  */
-export function chainSignTexture(chain: ShopChain): THREE.CanvasTexture {
+export function chainSignTexture(chain: ShopChain, width = 1024, height = 192): THREE.CanvasTexture {
   const W = 1024
   const H = 192
-  const [c, ctx] = canvas(W, H)
+  const [c, ctx] = canvas(width, height)
+  ctx.scale(width / W, height / H)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   const band = (color: string, y: number, h: number, x0 = 0, x1 = W) => {

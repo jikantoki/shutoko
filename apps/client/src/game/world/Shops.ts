@@ -14,6 +14,9 @@
  * 平面で重なっても地面の店をふさがないので判定から外す。
  * 看板・ガラスは壁にほぼ密着、日よけと入口の段差は壁から外へ、袖看板は壁から直角に突き出す。
  * 種類ごとに InstancedMesh にまとめるので、描画命令は少しで済む。
+ * 出店形態は都市部テナント型と郊外ロードサイド型を判定軸（shopForm.ts: 建物規模・
+ * にぎやかさ・周囲の店の密集・前面道路幅・店先幅・業態）で分け、ロードサイド型は
+ * 看板帯を建物幅に合わせて広く高くし、ガラス店先も広げてポール看板を立てる。
  * 店舗数の多いトップ60チェーンと秋葉原の6チェーン（じゃんぱら・イオシス・ドスパラ・
  * ソフマップ・あきばお〜・モーゼスさんのケバブ）は店名で判定し、看板帯と日よけを
  * チェーン別の外観に差し替える（判定テーブルは CHAIN_PATTERNS、デザインは textures.ts の CHAIN_DESIGNS）。
@@ -74,6 +77,11 @@ import {
   type OpeningSchedule,
 } from './openingHours.ts'
 import { SHOP_SIGN_EMISSIVE, shopGlassEmissive } from '../glare.ts'
+import { loadBustle, sampleBustle, type BustleGrid } from './Bustle.ts'
+import { chainRoadsideAffinity, classifyShopForm, type ShopForm } from './shopForm.ts'
+import { chainOf } from './shopChains.ts'
+
+export { chainOf } from './shopChains.ts'
 import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTiles.ts'
 
 /** 閉店中の発光の残り（0だと真っ黒に潰れるため僅かに残す） */
@@ -202,413 +210,6 @@ const SHOP_STYLE: { w: number; awning: number }[] = [
   { w: 12, awning: 0xc8102e }, // パチンコ: 赤
 ]
 
-/**
- * 店名からチェーンを判定する（表記ゆれ・「○○店」付きも拾う）。
- * 判定順序が大事なもの: ローソンストア100・ナチュラルローソンは通常ローソンより先。
- * セブン銀行はコンビニではないのでセブン-イレブン表記だけ。松屋は西松屋・松屋銀座・松屋酒店等を
- * 除くため名前そのものだけ、ポニー・大黒屋は名前そのものだけ、ライフはライフ薬局等を除く前方一致。
- */
-const CHAIN_PATTERNS: [RegExp, ShopChain][] = [
-  [/セブン[-ー]?イレブン/, 'seven'],
-  [/ファミリーマート|familymart/i, 'family'],
-  [/ナチュラルローソン|naturallawson/i, 'natural-lawson'],
-  [/ローソンストア100|lawsonstore100|100円lawson/i, 'lawson100'],
-  [/ローソン|lawson/i, 'lawson'],
-  [/まいばすけっと/, 'maibasket'],
-  [/ミニストップ/, 'ministop'],
-  [/スターバックス|starbucks/i, 'starbucks'],
-  [/ドトール|doutor/i, 'doutor'],
-  [/^松屋$/, 'matsuya'],
-  [/マクドナルド|mcdonald/i, 'mcdonalds'],
-  [/タリーズ|tully/i, 'tullys'],
-  [/ソフトバンク|softbank/i, 'softbank'],
-  [/みずほ銀行/, 'mizuho'],
-  [/ドコモショップ|docomo/i, 'docomo'],
-  [/^ポニー$/, 'pony'],
-  [/すき家|sukiya/i, 'sukiya'],
-  [/^auショップ/i, 'au'],
-  [/吉野家/, 'yoshinoya'],
-  [/ベローチェ|veloce/i, 'veloce'],
-  [/マツモトキヨシ|matsumotokiyoshi/i, 'matsukiyo'],
-  [/サイゼリヤ|saizeriya/i, 'saizeriya'],
-  [/coco壱番屋/i, 'cocoichi'],
-  [/サンマルク|saintmarc/i, 'saintmarc'],
-  [/三菱UFJ銀行/i, 'mufg'],
-  [/モスバーガー|モスカフェ|mosburger/i, 'mos'],
-  [/日高屋/, 'hidakaya'],
-  [/ダイソー|daiso/i, 'daiso'],
-  [/富士そば/, 'fujisoba'],
-  [/エクセルシオール|excelsior/i, 'excelsior'],
-  [/newdays/i, 'newdays'],
-  [/トモズ|tomod/i, 'tomods'],
-  [/三井住友銀行/, 'smbc'],
-  [/ルノアール/, 'renoir'],
-  [/^ガスト(?!ロ)|レストランガスト/, 'gusto'],
-  [/マルエツプチ/, 'maruetsu'],
-  [/スギ薬局/, 'sugi'],
-  [/カフェ・?ド・?クリエ|cafedecrie/i, 'crie'],
-  [/ココカラ/, 'cocokara'],
-  [/pronto/i, 'pronto'],
-  [/ほっともっと/, 'hottomotto'],
-  [/ケンタッキー|kfc/i, 'kfc'],
-  [/りそな銀行|resona/i, 'resona'],
-  [/福太郎/, 'fukutaro'],
-  [/ユニクロ|uniqlo/i, 'uniqlo'],
-  [/ジョナサン/, 'jonathan'],
-  [/小諸そば/, 'komoro'],
-  [/デイリーヤマザキ/, 'daily-yamazaki'],
-  [/カクヤス/, 'kakuyasu'],
-  [/なか卯/, 'nakau'],
-  [/^牛角/, 'gyukaku'],
-  [/鳥貴族/, 'torikizoku'],
-  [/^ライフ(?!薬局)/, 'life'],
-  [/オリジン弁当|キッチンオリジン/, 'origin'],
-  [/成城石井/, 'seijo'],
-  [/デニーズ|denny/i, 'dennys'],
-  [/ドミノ|domino/i, 'dominos'],
-  [/フレッシュネス|freshness/i, 'freshness'],
-  [/大戸屋/, 'ootoya'],
-  [/^大黒屋;?$/, 'daikokuya'],
-  // 秋葉原の6チェーン。似た名前の別店舗を拾わないよう、すべて名前の先頭から判定する
-  // （モーゼスさんのケバブは他のケバブ店と区別するためフルネームの先頭一致）
-  [/^じゃんぱら/, 'janpara'],
-  [/^イオシス/, 'iosys'],
-  [/^ドスパラ/, 'dospara'],
-  [/^ソフマップ/, 'sofmap'],
-  [/^あきばお[〜ー~]/, 'akibao'],
-  [/^モーゼスさんのケバブ/, 'moses-kebab'],
-  // スーパー系チェーン。イオンはライオン薬局・銀座ライオン・ムーセイオン等を
-  // 拾わないよう名前の先頭から判定し、イオシス（先に判定済み）とも分ける。
-  // リコスは「スーパーマーケット リコス」表記があるので先頭一致にしない
-  [/^イオン(?!シス)(?!.*郵便局)/, 'aeon'],
-  [/^ヨークマート/, 'york-mart'],
-  [/^ヨークフーズ/, 'york-foods'],
-  [/リコス/, 'ricos'],
-  // ドラッグストア・銀行の追加チェーン（件数の多いものだけ）
-  [/ウエルシア/, 'welcia'],
-  [/サンドラッグ/, 'sundrug'],
-  [/ツルハ/, 'tsuruha'],
-  [/セイムス/, 'seims'],
-  [/ダイコクドラッグ/, 'daikoku-drug'],
-  [/ゆうちょ銀行/, 'yucho'],
-  // 追加チェーン（今回の5チェーン＋件数順の拡大＋ドミナント出店型。
-  // 一般名詞・信用金庫・曖昧な名前は除外し、似た名前の別店舗を拾わないよう先頭一致を基本にする）
-  [/^焼肉ライク/, 'yakiniku-like'],
-  [/^ラーメン二郎/, 'ramen-jiro'],
-  [/^丸亀製麺/, 'marugame'],
-  [/^はなまるうどん/, 'hanamaru'],
-  [/^(らあめん花月|ラーメン花月)/, 'kagetsu'],
-  [/^ゆで太郎/, 'yudetaro'],
-  [/^キャンドゥ/, 'cando'],
-  [/^サブウェイ/, 'subway'],
-  [/^やよい軒/, 'yayoiken'],
-  [/^バーガーキング/, 'burger-king'],
-  [/^マルエツ(?!プチ)/, 'maruetsu-full'],
-  [/^無印良品/, 'muji'],
-  [/^珈琲館/, 'kohikan'],
-  [/^てんや/, 'tenya'],
-  [/^ドン・キホーテ/, 'donki'],
-  [/^(どらっぐ|ドラッグ)? ?ぱぱす/, 'papas'],
-  [/^TSUTAYA/, 'tsutaya'],
-  [/^サーティワン/, 'baskin'],
-  [/^上島珈琲店/, 'ueshima'],
-  [/^ブックオフ/, 'bookoff'],
-  [/^ホワイト急便/, 'white-kyubin'],
-  [/^かつや/, 'katsuya'],
-  [/^サミット/, 'summit'],
-  [/^魚民/, 'uomin'],
-  [/^ちよだ鮨/, 'chiyoda-sushi'],
-  [/^青山フラワーマーケット/, 'aoyama-flower'],
-  [/^肉のハナマサ/, 'hanamasa'],
-  [/^ミスタードーナツ/, 'mister-donut'],
-  [/^QBハウス/, 'qb-house'],
-  [/^いきなり！?ステーキ/, 'ikinari'],
-  [/^磯丸水産/, 'isomaru'],
-  [/^サイクルスポット/, 'cycle-spot'],
-  [/^バーミヤン/, 'bamiyan'],
-  [/^おかしのまちおか/, 'okashi-machioka'],
-  [/^ABC(マート|[- ]?[Mm][Aa][Rr][Tt])/, 'abc-mart'],
-  [/^オーケーストア/, 'ok-store'],
-  [/^洋服の青山/, 'aoyama-cloth'],
-  [/^メガネスーパー/, 'megane-super'],
-  [/^築地銀だこ/, 'gindaco'],
-  [/^はんこ屋さん21/, 'hanko21'],
-  [/^東急ストア/, 'tokyu-store'],
-  [/^コメダ珈琲店/, 'komeda'],
-  [/^セリア/, 'seria'],
-  [/^ロイヤルホスト/, 'royal-host'],
-  [/^餃子の王将/, 'gyoza-ohsho'],
-  [/^すしざんまい/, 'sushizanmai'],
-  [/^日本調剤/, 'nihon-chozai'],
-  [/^ピザハット/, 'pizza-hut'],
-  [/^目利きの銀次/, 'mekiki-ginji'],
-  [/^リンガーハット/, 'ringer-hut'],
-  [/^天下一品/, 'tenkaippin'],
-  [/^スシロー/, 'sushiro'],
-  [/^ワイモバイル/, 'ymobile'],
-  [/^てけてけ/, 'teketeke'],
-  [/^業務スーパー/, 'gyomu-super'],
-  [/^(しゃぶしゃぶ)?温野菜/, 'on-yasai'],
-  [/^串カツ田中/, 'kushikatsu-tanaka'],
-  [/^カルディ/, 'kaldi'],
-  [/^ビックカメラ/, 'bic-camera'],
-  [/^Pepper Lunch/, 'pepper-lunch'],
-  [/^日乃屋カレー/, 'hinoya'],
-  [/^星乃珈琲店/, 'hoshino'],
-  [/^アクセア/, 'accea'],
-  [/^AOKI/, 'aoki'],
-  [/^白洋舎/, 'hakuyosha'],
-  [/^銀座コージーコーナー/, 'cozy-corner'],
-  [/^テング酒場/, 'tengu-sakaba'],
-  [/^大阪王将/, 'osaka-ohsho'],
-  [/^スリーエフ/, 'three-f'],
-  [/^元祖寿司/, 'ganso-sushi'],
-  [/^オリンピック/, 'olympic'],
-  [/^一風堂/, 'ippudo'],
-  [/^きらぼし銀行/, 'kirahoshi'],
-  [/^くら寿司/, 'kura-sushi'],
-  [/^さぼてん/, 'saboten'],
-  [/^養老乃瀧/, 'yoro-no-taki'],
-  [/^丼丸/, 'donmaru'],
-  [/^西友/, 'seiyu'],
-  [/^ねぎし/, 'negishi'],
-  [/^(mini ?)?ピアゴ/, 'piago'],
-  [/^一蘭/, 'ichiran'],
-  [/^はなの舞/, 'hanano-mai'],
-  [/^福しん/, 'fukushin'],
-  [/^ディスクユニオン/, 'disk-union'],
-  [/^とらふぐ亭/, 'torafugu-tei'],
-  [/^三井住友信託銀行/, 'smbc-trust'],
-  [/^アコム/, 'acom'],
-  [/^ゴーゴーカレー/, 'gogo-curry'],
-  [/^東日本銀行/, 'higashi-nippon-bank'],
-  [/^叙々苑/, 'jojoen'],
-  [/^パレットプラザ/, 'palette-plaza'],
-  [/^ヤマザキショップ/, 'yamazaki-shop'],
-  [/^壱角家/, 'ikkakuya'],
-  [/^ピーコックストア/, 'peacock'],
-  [/^オオゼキ/, 'ozeki'],
-  [/^ファーストキッチン/, 'first-kitchen'],
-  [/^魚がし日本一/, 'uogashi'],
-  [/^(BRITISH PUB )?HUB/, 'hub'],
-  [/^ターリー屋/, 'thali-ya'],
-  [/^木曽路/, 'kisoji'],
-  [/^牛繁/, 'gyushige'],
-  [/^Blue Bottle Coffee/, 'blue-bottle'],
-  [/^やまや/, 'yamaya'],
-  [/^大勝軒/, 'taishoken'],
-  [/^Re\.Ra\.Ku/, 'reraku'],
-  [/^GU$/, 'gu'],
-  [/^ヨドバシカメラ/, 'yodobashi'],
-  [/^コモディイイダ/, 'comodi-iida'],
-  [/^ロッテリア/, 'lotteria'],
-  [/^とり鉄/, 'toritetsu'],
-  [/^庄や/, 'shoya'],
-  [/^ポプラ/, 'poplar'],
-  [/^金の蔵/, 'kin-no-kura'],
-  [/^土間土間/, 'domadoma'],
-  [/^白木屋/, 'shirokiya'],
-  [/^Zara/, 'zara'],
-  [/^クオール/, 'qol'],
-  [/^エイチ・アイ・エス/, 'his'],
-  [/^しまむら/, 'shimamura'],
-  [/^塚田農場/, 'tsukada'],
-  [/^笑笑/, 'wara-wara'],
-  [/^ゲオ/, 'geo'],
-  [/^もうやんカレー/, 'moyan'],
-  [/^ニトリ/, 'nitori'],
-  [/^メガネストアー/, 'megane-store'],
-  [/^しんぱち食堂/, 'shinpachi'],
-  [/^ココス/, 'cocos'],
-  [/^やなか珈琲店/, 'yanaka-coffee'],
-  [/^セイジョー/, 'seijo-drug'],
-  [/^丸善/, 'maruzen'],
-  [/^不二家/, 'fujiya'],
-  [/^ミネドラッグ/, 'mine-drug'],
-  [/^ヤマダデンキ/, 'yamada-denki'],
-  [/^JTB/, 'jtb'],
-  [/^Gucci/, 'gucci'],
-  [/^楽天モバイル/, 'rakuten-mobile'],
-  [/^ハローストレージ/, 'hello-storage'],
-  [/^一軒め酒場/, 'ikkenme'],
-  [/^セカンドストリート/, 'second-street'],
-  [/^おたからや/, 'otakaraya'],
-  [/^鳴門鯛焼本舗/, 'naruto-taiyaki'],
-  [/^山内農場/, 'yamauchi-nojo'],
-  [/^博多劇場/, 'hakata-gekijo'],
-  [/^みどりの窓口/, 'midori-no-madoguchi'],
-  [/^松のや/, 'matsu-no-ya'],
-  [/^世界の山ちゃん/, 'sekai-no-yamachan'],
-  [/^BECK'S COFFEE/, 'becks'],
-  [/^かぶら屋/, 'kaburaya'],
-  [/^文化堂/, 'bunkado'],
-  [/^Segafredo/, 'segafredo'],
-  [/^赤札堂/, 'akafudado'],
-  [/^Big-A/, 'big-a'],
-  [/^靴専科/, 'kutsu-senka'],
-  [/^さくら水産/, 'sakura-suisan'],
-  [/^駿河屋/, 'surugaya'],
-  [/^(三徳|Santoku)/, 'santoku'],
-  [/^Bio C/, 'bio-c-bon'],
-  [/^陳麻家/, 'chinmanya'],
-  [/^京樽/, 'kyotaru'],
-  [/^買取大吉/, 'kaitori-daikichi'],
-  [/^ハンズ/, 'hands'],
-  [/^つじ田/, 'tsujita'],
-  [/^(ポニークリーニング|クリーニングポニー)/, 'pony-cleaning'],
-  [/^魚金/, 'uokin'],
-  [/^いろり庵きらく/, 'iori-an'],
-  [/^K-[Bb][Oo][Oo][Kk][Ss]/, 'k-books'],
-  [/^3COINS/, '3coins'],
-  [/^(洋麺屋 ?)?五右衛門/, 'goemon'],
-  [/^リバティー/, 'liberty-akiba'],
-  [/^アニメイトカフェ/, 'animate-cafe'],
-  [/^アニメイト(?!カフェ)/, 'animate'],
-  [/^PCコンフル/, 'pc-comfull'],
-  [/^カードラボ/, 'card-labo'],
-  [/^ツクモ/, 'tsukumo'],
-  [/^めいどりーみん/, 'maidreamin'],
-  [/^靴のダイワ/, 'kutsu-daiwa'],
-  [/^舟和/, 'funawa'],
-  [/^宝島24/, 'takarajima24'],
-  [/^らしんばん/, 'lashinbang'],
-  [/^まんだらけ/, 'mandarake'],
-  [/^ゲーマーズ/, 'gamers'],
-]
-
-/**
- * 業種別の大体の看板（チェーン判定に当たらなかった店だけ）。
- * 現行データには cuisine 等のタグが保存されていないため、店名のキーワードと
- * 大分類 k で判定する。誤判定を避けるため、大分類が合わないものは除く
- * （例: 「寿司」を含む小売店、「パン」を含むジャパン）。
- * 判定順序が大事なもの: 中華そばはそば・中華より先にラーメン、
- * 居酒屋は酒屋より先、洋麺屋は麺屋に含めない、浪花屋は花屋に含めない。
- * 第3要素は対象の大分類（省略時は全部）。
- */
-const GENRE_PATTERNS: [RegExp, ShopChain, number[]?][] = [
-  [/ラーメン|らーめん|拉麺|つけ麺|中華そば|(?<!洋)麺屋/, 'genre-ramen', [2, 3]],
-  [/寿司|鮨|すし|寿し/, 'genre-sushi', [2, 3]],
-  [/そば|蕎麦|うどん/, 'genre-soba', [2]],
-  [/焼肉|焼き肉|ホルモン/, 'genre-yakiniku', [2, 3]],
-  [/焼鳥|焼き鳥|やきとり|串焼|もつ焼/, 'genre-yakitori', [2]],
-  [/居酒屋|酒場|ダイニングバー|バル$/, 'genre-izakaya', [2, 3]],
-  [/イタリア|ピッツ|ピザ|パスタ|トラットリア|リストランテ|オステリア/, 'genre-italian', [2, 3]],
-  [/中華|餃子|四川|中国料理|台湾料理|香港|上海|北京/, 'genre-chinese', [2]],
-  [/カレー|curry|インド料理|ネパール/i, 'genre-curry', [2]],
-  [/韓国|コリアン/, 'genre-korean', [2, 3]],
-  [/タイ料理|ベトナム|アジアン|エスニック|ケバブ/, 'genre-asian', [2]],
-  [/とんかつ|トンカツ|かつ丼|カツ丼/, 'genre-tonkatsu', [2, 3]],
-  [/天ぷら|天麩羅|天丼/, 'genre-tempura', [2]],
-  [/うなぎ|鰻/, 'genre-unagi', [2]],
-  [/お好み焼|もんじゃ|たこ焼/, 'genre-okonomiyaki', [2]],
-  [/しゃぶ|すき焼き|もつ鍋|モツ鍋|火鍋/, 'genre-nabe', [2]],
-  [/バーガー|burger|ハンバーグ/i, 'genre-burger', [2]],
-  [/カフェ|cafe|喫茶|珈琲|コーヒー/i, 'genre-cafe', [2, 3]],
-  [/パン屋|焼きたてパン|ベーカリー|bakery|ブーランジェリー|パン工房|パン店/i, 'genre-bakery', [1, 2, 3]],
-  [/ケーキ|パティスリー|洋菓子/, 'genre-cake', [2, 3]],
-  [/和菓子|甘味処|たい焼き|団子|大福|どら焼/, 'genre-wagashi', [2, 3]],
-  [/弁当|おにぎり/, 'genre-bento', [2, 3]],
-  [/バー$|bar$|スナック|パブ|pub$/i, 'genre-bar', [2, 3]],
-  [/薬局|ドラッグ|くすり|薬店/, 'genre-pharmacy', [3, 4]],
-  [/美容室|美容院|ヘアサロン|理容|バーバー/, 'genre-salon', [3]],
-  [/クリニック|医院|歯科|眼科|内科|外科|整骨院|接骨院|鍼灸/, 'genre-clinic', [3, 4]],
-  [/書店|本屋|ブック|book/i, 'genre-book', [2, 3]],
-  [/(?<!浪)花屋|フラワー|生花|花店/, 'genre-flower', [2, 3, 4]],
-  [/酒店|酒販|リカー|ワインショップ|(?<!居)酒屋/, 'genre-liquor', [2, 3]],
-  [/精肉|肉屋/, 'genre-meat', [2, 3]],
-  [/鮮魚|魚屋|魚店/, 'genre-fish', [2, 3]],
-  [/八百屋|青果/, 'genre-greengrocer', [2, 3]],
-  [/カラオケ/, 'genre-karaoke', [2, 3]],
-  [/郵便局/, 'genre-post', [3, 5]],
-  [/銀行|信用金庫/, 'genre-bank', [3, 5]],
-  // 業種別看板の追加分。順序: クリーニングは洋服より先、電気店は写真館より先
-  [/クリーニング|コインランドリー|ランドリー|laundry/i, 'genre-cleaning', [2, 3]],
-  [/電気(店|商会|$)|電器|家電|カメラ|パソコン/, 'genre-electronics', [3]],
-  [/洋服|服屋|ファッション|アパレル|衣料|ブティック|洋品|呉服|着物/, 'genre-clothing', [3]],
-  [/家具|インテリア|ホームセンター/, 'genre-furniture', [3]],
-  [/文具|文房具|画材/, 'genre-stationery', [3]],
-  [/玩具|おもちゃ|ホビー|模型/, 'genre-toy', [3]],
-  [/自転車|サイクル|ゴルフ|釣具|スポーツ用品/, 'genre-cycle', [3]],
-  [/メガネ|眼鏡|コンタクトレンズ|補聴器/, 'genre-glasses', [3]],
-  [/宝石|ジュエリー|時計店|貴金属|質屋|買取/, 'genre-jewelry', [2, 3]],
-  [/自動車|タイヤ|モータース|整備工場|カー用品/, 'genre-car-service', [3]],
-  [/マッサージ|整体|エステ|ネイル|リラクゼーション/, 'genre-massage', [3]],
-  [/写真|フォト|スタジオ/, 'genre-photo', [3]],
-  [/葬儀|葬祭|仏壇/, 'genre-funeral', [3]],
-  [/靴|シューズ/, 'genre-shoe', [2, 3]],
-  [/(?<!トヨ)ペット|動物病院/, 'genre-pet', [3]],
-]
-
-/** 大分類だけで業種が決まるもの（名前で判定できなかった店の受け皿） */
-const GENRE_BY_KIND: Record<number, ShopChain> = {
-  0: 'genre-convenience',
-  1: 'genre-supermarket',
-  4: 'genre-pharmacy',
-  5: 'genre-bank',
-  6: 'genre-game',
-  7: 'genre-pachinko',
-}
-
-
-/**
- * shop / amenity / cuisine タグからの業種判定（extract_shops.py の再生成後に効く。
- * 現行データにはタグが保存されていないため、今は店名キーワード判定が主）。
- */
-const GENRE_TAG_PATTERNS: [RegExp, ShopChain][] = [
-  [/ramen|noodle/, 'genre-ramen'],
-  [/sushi/, 'genre-sushi'],
-  [/soba|udon/, 'genre-soba'],
-  [/yakiniku|bbq|korean_barbecue/, 'genre-yakiniku'],
-  [/yakitori/, 'genre-yakitori'],
-  [/izakaya/, 'genre-izakaya'],
-  [/italian|pizza|pasta/, 'genre-italian'],
-  [/chinese|dumpling|dim_sum/, 'genre-chinese'],
-  [/curry|indian|nepalese/, 'genre-curry'],
-  [/korean/, 'genre-korean'],
-  [/thai|vietnamese|asian|kebab|turkish/, 'genre-asian'],
-  [/tonkatsu/, 'genre-tonkatsu'],
-  [/tempura/, 'genre-tempura'],
-  [/unagi|eel/, 'genre-unagi'],
-  [/okonomiyaki|takoyaki/, 'genre-okonomiyaki'],
-  [/shabu|hot_pot|sukiyaki/, 'genre-nabe'],
-  [/burger/, 'genre-burger'],
-  [/^cafe$|coffee/, 'genre-cafe'],
-  [/^bakery$|pastry/, 'genre-bakery'],
-  [/cake|confectionery/, 'genre-cake'],
-  [/^bar$|^pub$/, 'genre-bar'],
-  [/pharmacy|chemist|drugstore/, 'genre-pharmacy'],
-  [/hairdresser|beauty/, 'genre-salon'],
-  [/clinic|dentist|doctors/, 'genre-clinic'],
-  [/^books$/, 'genre-book'],
-  [/florist/, 'genre-flower'],
-  [/alcohol|wine|beverages/, 'genre-liquor'],
-  [/butcher/, 'genre-meat'],
-  [/seafood/, 'genre-fish'],
-  [/greengrocer/, 'genre-greengrocer'],
-  [/karaoke/, 'genre-karaoke'],
-]
-
-export function chainOf(name: string, k?: number, tags?: string): ShopChain | null {
-  const n = name.replace(/[\s　]/g, '')
-  for (const [re, chain] of CHAIN_PATTERNS) {
-    if (re.test(n)) return chain
-  }
-  // チェーン専用看板がない店は業種の大体の看板にする（タグがあればそちら優先）
-  if (tags) {
-    for (const part of tags.split(/[;\s]+/)) {
-      for (const [re, genre] of GENRE_TAG_PATTERNS) {
-        if (re.test(part)) return genre
-      }
-    }
-  }
-  for (const [re, genre, kinds] of GENRE_PATTERNS) {
-    if (kinds && k !== undefined && !kinds.includes(k)) continue
-    if (re.test(n)) return genre
-  }
-  if (k !== undefined && GENRE_BY_KIND[k]) return GENRE_BY_KIND[k]
-  return null
-}
-
 const TILE = 400
 
 /** 内部400mタイルのキー */
@@ -630,8 +231,10 @@ const BUILD_BUDGET = 3
 /** 範囲から出たタイルのメッシュを捨てるまでの余裕（m） */
 const DISPOSE_MARGIN = 600
 
-/** 壁に沿わせた店先の位置（x, z）・外向き（ox, oz）・幅（tools/plateau/shop-fronts.ts） */
-type Front = [number, number, number, number, number]
+/** 壁に沿わせた店先の位置（x, z）・外向き（ox, oz）・幅（tools/plateau/shop-fronts.ts）。
+ * 拡張要素（旧データには無い）: [5] 壁の長さ [6] 建物高さ [7] 足元面積
+ * [8][9] 店先中心から壁中心へのずれ（ロードサイド型の看板を建物中央に寄せる用） */
+type Front = [number, number, number, number, number, ...number[]]
 
 /**
  * 部品ごとの表示距離の上限（m）。update の radius より小さい方までしか出さない。
@@ -671,6 +274,8 @@ interface NamePlace {
   ox: number
   oz: number
   w: number
+  signW: number
+  signY: number
   name: string
   schedule: OpeningSchedule
   /** 由来データタイルのキー（pointTiles.ts） */
@@ -688,7 +293,13 @@ interface NameChunk {
 }
 
 /** 店先の1件（壁の位置・外向き・幅・営業時間・由来データタイル） */
-type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule; src: string }
+type Place = {
+  x: number; y: number; z: number; ox: number; oz: number; w: number
+  schedule: OpeningSchedule; src: string
+  /** 出店形態と、その見た目寸法（shopForm.ts） */
+  form: ShopForm; signW: number; signH: number; signY: number
+  glassH: number; awningDepth: number; poleSign: boolean
+}
 
 /**
  * 配置候補1件。重複整理で落とした分も常駐中は保持する
@@ -761,6 +372,7 @@ export class Shops {
   private readonly url: string
   private readonly terrain: Terrain | null
   private readonly hours: OpeningHoursIndex | null
+  private readonly bustle: BustleGrid | null
   private readonly resident: PointTileResident<ShopTileData>
   /** データタイルキー → そのタイル由来の配置候補（落とした分も含む） */
   private candidatesBySrc = new Map<string, Candidate[]>()
@@ -773,7 +385,7 @@ export class Shops {
   /** 内部400mタイルキー → そのタイルに置く候補（落とした分も含む） */
   private candidatesByTile = new Map<string, Set<Candidate>>()
   /** 道路の点の格子（60m。一番近い道路の向き用。net から1回だけ作って使い回す） */
-  private roadGrid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
+  private roadGrid = new Map<string, { x: number; z: number; dx: number; dz: number; width: number }[]>()
   /** 車道区間の格子（20m。道路被り抑制用。net から1回だけ作って使い回す） */
   private segGrid = new Map<string, { ax: number; az: number; bx: number; bz: number; hw: number; y: number }[]>()
   /**
@@ -813,6 +425,8 @@ export class Shops {
   private bladeGeo = new THREE.BoxGeometry(1, 1, 1)
   private stepGeo = new THREE.BoxGeometry(1, 1, 1)
   private stepMat = new THREE.MeshStandardMaterial({ color: 0x6a675f, roughness: 0.95 })
+  private poleGeo = new THREE.CylinderGeometry(0.09, 0.09, 6.4, 8)
+  private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.4 })
 
   /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
   setNight(night: number): void {
@@ -955,11 +569,11 @@ export class Shops {
     const idx = new Uint32Array(n * 6)
     chunk.places.forEach((p, i) => {
       // 看板帯（中心3.1m・高さ1.15m）の下部に重ねるプレート
-      const w = p.w * 0.98
+      const w = p.signW * 0.98
       const h = 0.34
       const px = p.x + p.ox * 0.11
       const pz = p.z + p.oz * 0.11
-      const cy = p.y + 2.72
+      const cy = p.y + p.signY - 0.38
       const ax = p.oz
       const az = -p.ox
       const corners: [number, number][] = [
@@ -1029,10 +643,12 @@ export class Shops {
     net: RoadNetwork,
     terrain: Terrain | null,
     hours: OpeningHoursIndex | null,
+    bustle: BustleGrid | null = null,
   ) {
     this.url = url
     this.terrain = terrain
     this.hours = hours
+    this.bustle = bustle
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x2a3d4a,
       // 映り込みが強すぎるとヘッドライトで白く光るため控えめに（glare.ts）
@@ -1077,7 +693,7 @@ export class Shops {
           const key = `${Math.floor(x / cell)}_${Math.floor(z / cell)}`
           let list = this.roadGrid.get(key)
           if (!list) this.roadGrid.set(key, (list = []))
-          list.push({ x, z, dx: dx / len, dz: dz / len })
+          list.push({ x, z, dx: dx / len, dz: dz / len, width: e.width })
         }
       }
     }
@@ -1110,9 +726,9 @@ export class Shops {
     }
   }
 
-  private nearestRoad(x: number, z: number): { x: number; z: number; dx: number; dz: number } | null {
+  private nearestRoad(x: number, z: number): { x: number; z: number; dx: number; dz: number; width: number } | null {
     const cell = 60
-    let best: { x: number; z: number; dx: number; dz: number } | null = null
+    let best: { x: number; z: number; dx: number; dz: number; width: number } | null = null
     let bestD = Infinity
     const gx = Math.floor(x / cell)
     const gz = Math.floor(z / cell)
@@ -1191,15 +807,55 @@ export class Shops {
       if (!this.resident.has(key)) return
       const candidates: Candidate[] = []
       let suppressedOnRoad = 0
+      // 出店形態判定（shopForm.ts）の「周囲の店の密集」用に、このタイル内の
+      // 店を20m格子へ入れておく（タイル境界の向こうの店は数えないが、
+      // にぎやかさ格子が境界側の密集を拾う）
+      const shopGrid = new Map<string, number[]>()
+      shops.forEach((shop, si) => {
+        const gk = `${Math.floor(shop.x / 20)}_${Math.floor(shop.z / 20)}`
+        let list = shopGrid.get(gk)
+        if (!list) shopGrid.set(gk, (list = []))
+        list.push(si)
+      })
+      const neighborsOf = (shop: Shop, self: number): number => {
+        let n = 0
+        const gx = Math.floor(shop.x / 20)
+        const gz = Math.floor(shop.z / 20)
+        for (let i = -1; i <= 1; i++) {
+          for (let j = -1; j <= 1; j++) {
+            for (const oi of shopGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+              if (oi === self) continue
+              const o = shops[oi]
+              if (Math.hypot(o.x - shop.x, o.z - shop.z) < 18) n++
+            }
+          }
+        }
+        return n
+      }
       shops.forEach((shop, si) => {
         const f = fronts[si]
         const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
         let x: number, z: number, ox: number, oz: number, w: number
+        let edgeLen: number | undefined
+        let buildingH: number | undefined
+        let footprint: number | undefined
+        let centerDx = 0
+        let centerDz = 0
         if (f) {
           // 建物の道路側の壁（壁からわずかに外）
           ;[x, z, ox, oz, w] = f
           x += ox * 0.04
           z += oz * 0.04
+          // fronts 拡張要素（壁の長さ・建物高さ・足元面積・壁中心へのずれ）
+          if (f.length >= 8) {
+            edgeLen = f[5]
+            buildingH = f[6]
+            footprint = f[7]
+          }
+          if (f.length >= 10) {
+            centerDx = f[8]
+            centerDz = f[9]
+          }
         } else {
           // 合う壁がない: 店の点で、一番近い道路の方を向ける
           const road = this.nearestRoad(shop.x, shop.z)
@@ -1230,12 +886,43 @@ export class Shops {
           return
         }
         const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
+        // 出店形態（テナント型/ロードサイド型）の判定。ロードサイド型は
+        // 看板を建物幅に合わせて広げ、壁中心へ寄せ、ポール看板を立てる
+        // （ポールが車道に入る配置ではポールだけ出さない）
+        const formResult = classifyShopForm({
+          frontW: w,
+          styleW: style.w,
+          edgeLen,
+          buildingH,
+          footprint,
+          bustle: this.bustle ? sampleBustle(this.bustle, shop.x, shop.z) : 0,
+          neighbors: neighborsOf(shop, si),
+          roadWidth: this.nearestRoad(x, z)?.width ?? 0,
+          affinity: chainRoadsideAffinity(chain, shop.k),
+        })
+        if (formResult.form === 'roadside') {
+          x += centerDx
+          z += centerDz
+        }
+        let poleSign = formResult.poleSign
+        if (poleSign) {
+          const px = x + oz * (formResult.signW / 2 + 0.4) + ox * 2.2
+          const pz = z - ox * (formResult.signW / 2 + 0.4) + oz * 2.2
+          if (this.roadClearance(px, y, pz) < 0.2) poleSign = false
+        }
         // 営業時間（不明なら住宅以外の既定10:00-20:00）
         const schedule = this.hours?.scheduleFor(shop.x, shop.z, shop.name) ?? DEFAULT_NON_RESIDENTIAL
         const name = (shop.name ?? '').trim()
         candidates.push({
           shop,
           x, y, z, ox, oz, w, chain, schedule,
+          form: formResult.form,
+          signW: formResult.signW,
+          signH: formResult.signH,
+          signY: formResult.signY,
+          glassH: formResult.glassH,
+          awningDepth: formResult.awningDepth,
+          poleSign,
           src: key,
           idx: si,
           named: !!name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, '')),
@@ -1434,7 +1121,7 @@ export class Shops {
       entry.list.push(c)
       if (c.named) {
         names.push({
-          x: c.x, y: c.y, z: c.z, ox: c.ox, oz: c.oz, w: c.w,
+          x: c.x, y: c.y, z: c.z, ox: c.ox, oz: c.oz, w: c.w, signW: c.signW, signY: c.signY,
           name: (c.shop.name ?? '').trim(),
           schedule: c.schedule,
           src: c.src,
@@ -1526,17 +1213,51 @@ export class Shops {
       list.forEach((it, i) => {
         const s = it.s
         orient(s)
-        // 看板（高さ3.1m、壁から 0.08m）
-        at(s, 0.08, 3.1)
-        scl.set(s.w, 1.15, 1)
+        // 看板帯（テナント型: 高さ3.1m・幅は店先幅。ロードサイド型: 建物幅に
+        // 合わせて広く高く。壁から 0.08m）
+        at(s, 0.08, s.signY)
+        scl.set(s.signW, s.signH, 1)
         m.compose(pos, q, scl)
         signs.setMatrixAt(i, m)
-        // 袖看板（店先の端で、壁から直角に突き出す。道路を走る車から見える）
-        at(s, 0.55, 3.3, s.w / 2 + 0.1)
-        scl.set(0.16, 1.7, 0.85)
-        m.compose(pos, q, scl)
+        // 袖看板（店先の端で、壁から直角に突き出す。道路を走る車から見える。
+        // ロードサイド型はポール看板がその役目なので袖看板は出さない）
+        if (s.poleSign) {
+          scl.set(0, 0, 0)
+          m.compose(pos, q, scl)
+        } else {
+          at(s, 0.55, 3.3, s.w / 2 + 0.1)
+          scl.set(0.16, 1.7, 0.85)
+          m.compose(pos, q, scl)
+        }
         blades.setMatrixAt(i, m)
       })
+      // ポール看板（ロードサイド型だけ。駐車場側に柱を立て、道路を走る車から
+      // 見える向き（壁と直角）にチェーン看板の板を付ける）
+      const roadside = list.filter((it) => it.s.poleSign)
+      if (roadside.length) {
+        const pg = instGeo(this.bladeGeo, roadside, (it) => it.sign.layer, true)
+        const boards = new THREE.InstancedMesh(pg.geo, mat, roadside.length)
+        const poles = new THREE.InstancedMesh(this.poleGeo, this.poleMat, roadside.length)
+        const qPole = new THREE.Quaternion()
+        const rotY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2)
+        roadside.forEach((it, i) => {
+          const s = it.s
+          orient(s)
+          const along = s.signW / 2 + 0.4
+          at(s, 2.2, 3.2, along)
+          scl.set(1, 1, 1)
+          m.compose(pos, q, scl)
+          poles.setMatrixAt(i, m)
+          qPole.copy(q).multiply(rotY)
+          at(s, 3.2, 5.4, along)
+          scl.set(2.6, 1.6, 0.18)
+          m.compose(pos, qPole, scl)
+          boards.setMatrixAt(i, m)
+        })
+        tile.litGroups.push({ attrs: [pg.litAttr!], schedules: roadside.map((it) => it.s.schedule) })
+        add(boards, VIEW_DIST.sign)
+        add(poles, VIEW_DIST.blade)
+      }
       tile.litGroups.push({ attrs: [sg.litAttr!, bg.litAttr!], schedules: list.map((it) => it.s.schedule) })
       add(signs, VIEW_DIST.sign)
       add(blades, VIEW_DIST.blade)
@@ -1549,8 +1270,8 @@ export class Shops {
         const s = it.s
         orient(s)
         qTilt.copy(q).multiply(tilt)
-        at(s, 0.72, 2.3)
-        scl.set(s.w * 0.96, 1, 1.5)
+        at(s, s.awningDepth * 0.48, s.glassH)
+        scl.set(s.signW * 0.96, 1, s.awningDepth)
         m.compose(pos, qTilt, scl)
         awnings.setMatrixAt(i, m)
       })
@@ -1564,14 +1285,14 @@ export class Shops {
     items.forEach((it, i) => {
       const s = it.s
       orient(s)
-      // ガラスの店先（壁にほぼ密着）
-      at(s, 0.03, 1.15)
-      scl.set(s.w * 0.94, 2.3, 1)
+      // ガラスの店先（壁にほぼ密着。ロードサイド型は建物幅に合わせて広い）
+      at(s, 0.03, s.glassH / 2)
+      scl.set(s.signW * 0.94, s.glassH, 1)
       m.compose(pos, q, scl)
       glasses.setMatrixAt(i, m)
       // 入口の段差・マット（壁の前）
       at(s, 0.55, 0.06)
-      scl.set(s.w * 0.7, 0.12, 1.1)
+      scl.set(s.signW * 0.7, 0.12, 1.1)
       m.compose(pos, q, scl)
       steps.setMatrixAt(i, m)
     })
@@ -1593,7 +1314,7 @@ export class Shops {
       if (!mesh.isInstancedMesh) continue
       tile.group.remove(mesh)
       // 層番号・aLit 付きで複製した形状だけ捨てる（段差は共有の形状）
-      if (mesh.geometry !== this.stepGeo) mesh.geometry.dispose()
+      if (mesh.geometry !== this.stepGeo && mesh.geometry !== this.poleGeo) mesh.geometry.dispose()
       mesh.dispose()
     }
     tile.litGroups.length = 0
@@ -1616,10 +1337,12 @@ export class Shops {
     try {
       const source = PointTileSource.for(url)
       if (source.gated) return null
-      const [manifest, hours] = await Promise.all([
+      const [manifest, hours, bustle] = await Promise.all([
         source.init(),
         // 営業時間（extras/opening-hours.json。読めなければ全店が既定の営業時間）
         OpeningHoursIndex.load(url.replace(/shops\/shops\.json$/, 'extras/opening-hours.json')),
+        // にぎやかさ格子（出店形態判定用。読めなければ0として扱う）
+        loadBustle(url).catch(() => null),
       ])
       if (!manifest) {
         // 旧形式フォールバック: 全域JSONが読めるかだけ確かめる
@@ -1627,7 +1350,7 @@ export class Shops {
         const legacy = await source.ensure<ShopTileData>(0, 0, 0)
         if (!legacy.length || !legacy[0].data?.shops) return null
       }
-      return new Shops(url, source, net, terrain, hours)
+      return new Shops(url, source, net, terrain, hours, bustle)
     } catch {
       return null
     }

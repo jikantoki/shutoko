@@ -89,7 +89,7 @@ tools/
   plateau/sources.json  一都三県拡大用の PLATEAU 元データ登録簿（自治体ごとの入手状態・置き場所。都区内分だけでは拡大先の建物は作れず、自治体ごとにダウンロードが必要）
   plateau/sourceRegistry.ts 登録簿の検証・棚卸し集計（計算だけ。test-plateau-sources.ts で検証）
   plateau/inventory.ts  PLATEAU 元データ棚卸し（npm run data:plateau-inventory。何が揃っていて何をダウンロードする必要があるかを表示）
-  plateau/shop-fronts.ts  店の店先を置く建物の壁（位置・外向き・幅）を決める（shops/fronts.json）
+  plateau/shop-fronts.ts  店の店先を置く建物の壁（位置・外向き・幅・壁の長さ・建物高さ・足元面積・壁中心へのずれ）を決める（shops/fronts.json。出店形態判定 shopForm.ts が使う）
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/road-structures.ts 高架・JCT の構造物を建物として拾った棟の表（roadStructuresData.ts）を作る

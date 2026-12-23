@@ -45,7 +45,8 @@ import * as THREE from 'three'
 import { TextureLayers } from './textureLayers.ts'
 import { layerSpec, retainedMargin } from './textureMemory.ts'
 import type { RoadNetwork } from '@shutoko/shared'
-import { facilitySignTexture } from './textures.ts'
+import { chainSignTexture, facilitySignTexture, type ShopChain } from './textures.ts'
+import { chainOf } from './shopChains.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
@@ -64,6 +65,27 @@ import {
 const ALWAYS_LIT_K = new Set([6, 7, 9, 10, 12, 19, 24])
 /** 地下鉄入口は始発から終電まで */
 const SUBWAY_HOURS = parseOpeningHours('05:00-24:00') ?? ALWAYS_OPEN
+
+/**
+ * 施設データ側でチェーン看板を出すチェーン（カラオケ k=21・ホテル k=25/12・
+ * ネットカフェ k=41）。店データに無い業態は施設名板だけだったため、
+ * 快活CLUB・カラオケまねきねこ・アパホテル等もチェーンの色・ロゴで出す。
+ * 判定は Shops.ts の chainOf を共用し、業種別の汎用看板（genre-*）は対象外。
+ */
+const FACILITY_CHAINS = new Set<ShopChain>([
+  'kaikatsu-club', 'jiyu-kukan', 'dice-netcafe',
+  'apa-hotel', 'toyoko-inn', 'super-hotel', 'route-inn', 'dormy-inn',
+  'sotetsu-fresa', 'keikyu-ex', 'mystays', 'daiwa-roynet', 'richmond-hotel',
+  'manekineko', 'big-echo', 'karaoke-kan', 'cote-dazur', 'utahiroba',
+  'karaoke-banban', 'karaoke-tetsujin', 'joysound', 'shidax', 'karaoke-mac',
+  'club-dam', 'pasela',
+])
+
+function facilityChain(k: number, name: string): ShopChain | null {
+  if (k !== 21 && k !== 25 && k !== 41 && k !== 12) return null
+  const chain = chainOf(name)
+  return chain && FACILITY_CHAINS.has(chain) ? chain : null
+}
 
 function defaultSchedule(k: number): OpeningSchedule {
   if (ALWAYS_LIT_K.has(k)) return ALWAYS_OPEN
@@ -647,9 +669,12 @@ export class Facilities {
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3(1, 1, 1)
     const refs = tile.items.map((item) => {
-      const key = `${item.k}_${item.name}`
+      const chain = facilityChain(item.k, item.name)
+      const key = chain ? `chain_${chain}` : `${item.k}_${item.name}`
       tile.layerKeys.push(key)
-      return this.layers.acquire(key, () => facilitySignTexture(item.k, item.name))
+      return this.layers.acquire(key, () =>
+        chain ? chainSignTexture(chain, 512, 128) : facilitySignTexture(item.k, item.name),
+      )
     })
     // テクスチャ配列ごとに分ける
     const byChunk = new Map<number, number[]>()
