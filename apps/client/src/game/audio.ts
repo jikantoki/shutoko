@@ -17,6 +17,7 @@
 import type * as THREE from 'three'
 import engineWorkletUrl from './vehicles/engineWorklet.ts?worker&url'
 import { ENGINES, Gearbox, exhaustSpecOf, type EngineSpec } from './vehicles/engine.ts'
+import { reverbInput } from './acoustics.ts'
 import type { HornType } from '@shutoko/shared'
 
 let ctx: AudioContext | null = null
@@ -322,6 +323,8 @@ export class Horn {
     // 少しだけエコーをかける（鳴らしている場所から聞こえる音をそのまま送る）
     const echo = hornEcho()
     if (echo) (panner ?? gain).connect(echo)
+    const tunnel = reverbInput()
+    if (tunnel) (panner ?? gain).connect(tunnel)
     this.nodes = { oscs, gain, panner }
     this.move(x, y, z)
   }
@@ -957,6 +960,31 @@ function loadEngineWorklet(c: AudioContext): Promise<boolean> {
   return engineWorklet
 }
 
+/** ターボの圧力が抜ける音（約0.25秒。高めの雑音がすぐ下がって消える） */
+function blowOff(c: AudioContext, dest: AudioNode, volume: number): void {
+  const n = Math.round(c.sampleRate * 0.28)
+  const buf = c.createBuffer(1, n, c.sampleRate)
+  const d = buf.getChannelData(0)
+  for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1
+  const t = c.currentTime
+  const src = c.createBufferSource()
+  src.buffer = buf
+  const band = c.createBiquadFilter()
+  band.type = 'bandpass'
+  band.Q.value = 1.1
+  band.frequency.setValueAtTime(4200, t)
+  band.frequency.exponentialRampToValueAtTime(1300, t + 0.25)
+  const g = c.createGain()
+  g.gain.setValueAtTime(0, t)
+  g.gain.linearRampToValueAtTime(volume, t + 0.012)
+  g.gain.exponentialRampToValueAtTime(0.0008, t + 0.27)
+  src.connect(band)
+  band.connect(g)
+  g.connect(dest)
+  src.onended = () => g.disconnect()
+  src.start(t)
+}
+
 /**
  * 自分の車のエンジン音（そのまま聞こえる。毎フレーム update で回転数・踏み込みを渡す）。
  * 基本は物理モデル（vehicles/engineSynth.ts を AudioWorklet で動かす）で、爆発の圧力の山を排気管・マフラーの中で
@@ -968,6 +996,10 @@ export class EngineSound {
   private node: AudioWorkletNode | null = null
   private out: GainNode | null = null
   private limiter: DynamicsCompressorNode | null = null
+  /** つないであるトンネルの残響（入ったときに1回だけつなぐ） */
+  private reverb: AudioNode | null = null
+  private lastLoad = 0
+  private lastBlowAt = -10
   private spec: EngineSpec | null = null
   private key = ''
   /** none = まだ決めていない、loading = 物理モデルを読み込み中、worklet = 物理モデル、legacy = 従来の音 */
@@ -1029,6 +1061,19 @@ export class EngineSound {
         return
       }
     }
+    const tunnel = reverbInput()
+    if (tunnel && this.limiter && this.reverb !== tunnel) {
+      this.limiter.connect(tunnel)
+      this.reverb = tunnel
+    }
+    // ターボ車: 高い回転で踏んでいた足を離す・変速すると、余った圧力が抜ける「プシュッ」
+    if (this.spec.turbo && !this.spec.diesel && this.lastLoad > 0.6 && load < 0.25 && rpm > this.spec.redline * 0.5 && t - this.lastBlowAt > 0.5) {
+      this.lastBlowAt = t
+      blowOff(ctx, master, Math.min(1, volume) * 0.09)
+    }
+    // 踏んでいた量は少し覚えておく（足を離すのに数フレームかかっても気付けるように）
+    this.lastLoad = Math.max(load, this.lastLoad - 0.04)
+    if (load < 0.25) this.lastLoad = load
     const p = this.node.parameters
     p.get('rpm')?.setTargetAtTime(rpm, t, 0.02)
     p.get('load')?.setTargetAtTime(Math.max(0, Math.min(1, load)), t, 0.03)
@@ -1051,6 +1096,7 @@ export class EngineSound {
       this.node = null
       this.out = null
       this.limiter = null
+      this.reverb = null
       o.gain.cancelScheduledValues(ctx.currentTime)
       o.gain.setTargetAtTime(0, ctx.currentTime, 0.05)
       setTimeout(() => {

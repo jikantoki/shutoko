@@ -17,6 +17,7 @@
 import { MAJOR_KINDS, roadKindWeight, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
+import { DRIVER, driverIndex } from './drivers.ts'
 import {
   DensityField,
   DENSITY_MATERIALIZE_M,
@@ -187,6 +188,10 @@ export interface Vehicle {
   laneIndex?: number
   /** vehicles 配列での番号（ゴーストは -1） */
   index?: number
+  /** 運転者の個性の表の番号（drivers.ts） */
+  driver?: number
+  /** 右折・一時停止で相手が通り過ぎるのを待っている時間（秒。長いほど小さい隙間でも出る） */
+  yieldT?: number
 }
 
 /** MOB の更新間引きで「近い」とみなす距離（m、エッジの外接円までの距離）。可視範囲 1500m より広く取る */
@@ -238,11 +243,9 @@ export interface TrafficOptions {
   idBase?: number
 }
 
-// IDM のパラメータ
-const IDM_A = 1.5 // 加速度（m/s²）
+// IDM の車間・加速・減速は運転者ごとの表（drivers.ts）。ここは経路判断などの共通値
 const IDM_B = 2.5 // 快適な減速度（m/s²）
 const IDM_S0 = 2.5 // 停止時の車間（m）
-const IDM_T = 1.2 // 車間時間（秒）
 const MAX_DECEL = 9
 
 const NO_GAP = 1e9
@@ -289,13 +292,71 @@ const SIGNAL_EXIT_FREE_M = 25
  */
 const SIGNAL_EXIT_BLOCKED_SHARE = 1 / 3
 
-function idm(v: number, v0: number, gap: number, dv: number): number {
+/**
+ * 希望速度を超えているときの減速の上限（加速度に対する倍率）。
+ * 素の IDM は超過が大きいほど4乗で強く減速し、制限80→40km/hの境目では最大減速
+ * （9m/s²）の急ブレーキになっていた。アクセルを戻して軽く踏む程度（約2m/s²）に留め、
+ * 足りない分は手前からの減速（leader の先読み）で受け持つ
+ */
+const OVERSPEED_FLOOR = -1.3
+
+/** 前車への追従と希望速度への加速（Intelligent Driver Model）。d は運転者の表の番号 */
+function idm(d: number, v: number, v0: number, gap: number, dv: number): number {
   const r = v / Math.max(v0, 0.1)
-  const free = 1 - r * r * r * r
-  if (gap >= NO_GAP) return IDM_A * free
-  const sStar = IDM_S0 + Math.max(0, v * IDM_T + (v * dv) / (2 * Math.sqrt(IDM_A * IDM_B)))
+  const free = Math.max(OVERSPEED_FLOOR, 1 - r * r * r * r)
+  const accel = DRIVER.accel[d]
+  if (gap >= NO_GAP) return accel * free
+  const sStar = DRIVER.minGap[d] + Math.max(0, v * DRIVER.headway[d] + v * dv * DRIVER.invBrake[d])
   const inter = sStar / Math.max(gap, 0.1)
-  return IDM_A * (free - inter * inter)
+  return accel * (free - inter * inter)
+}
+
+/**
+ * 追従の計算が過剰に反応するのを抑える（Treiber・Kesting の ACC モデルの考え方）。
+ *
+ * IDM は「車間が望みより狭い」だけで強く踏むため、合流で前に1台入った瞬間や、
+ * 停止線の手前で、衝突の危険がないのに9m/s²級の急ブレーキになっていた。
+ * 前の車が今の加減速を続けるとして本当に要る減速度（cah）を求め、IDM がそれより
+ * 強く踏もうとする分は快適な減速度 b の範囲に収める。危険なときは cah 自体が強くなるので、
+ * 必要なブレーキは弱めない
+ */
+function soften(a: number, d: number, v: number, dv: number, gap: number, leadA: number): number {
+  if (gap >= NO_GAP) return a
+  const g = Math.max(gap, 0.3)
+  const vl = v - dv
+  const al = Math.min(0, Math.max(-MAX_DECEL, leadA))
+  const cah =
+    al < 0 && vl * dv <= -2 * g * al
+      ? (v * v * al) / Math.max(0.1, vl * vl - 2 * g * al)
+      : al - (dv > 0 ? (dv * dv) / (2 * g) : 0)
+  if (a >= cah) return a
+  const b = DRIVER.decel[d]
+  return 0.06 * a + 0.94 * (cah + b * Math.tanh((a - cah) / b))
+}
+
+/** 黄信号で止まらずに抜けると決める減速度（m/s²。止まるのにこれ以上要るなら抜ける） */
+const YELLOW_GO_DECEL = 3
+
+/** 右左折とみなす向きの変化（rad。ウィンカーと同じ約24度） */
+const TURN_MIN = 0.42
+/** 首都高のカーブで MOB が許す横加速度（m/s²。約0.33G。流れに乗った快適な速さ） */
+const MOB_CURVE_LAT = 3.2
+/** 右折待ちの位置（エッジの終わりから手前 m。停止線を越えて交差点の中ほどで待つ） */
+const TURN_WAIT_M = 2
+/** 右折・一時停止で待っている時間がこれを超えると、小さい隙間でも出るようになる（秒） */
+const YIELD_PATIENCE_SEC = 12
+/** 先読みで見る道のりの上限（m） */
+const LOOKAHEAD_M = 160
+
+/** a から b へ曲がる角度（rad。プラス = 左、マイナス = 右） */
+function turnDiff(a: number, b: number): number {
+  const d = a - b
+  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d
+}
+
+/** 右左折のとき交差点へ入る速さ（m/s）。45度で約35km/h、90度で約22km/h、折り返しで約13km/h */
+function turnSpeed(absDiff: number): number {
+  return Math.max(3.6, 13.5 - 4.8 * absDiff)
 }
 
 /** 再現できる乱数（mulberry32） */
@@ -356,10 +417,38 @@ interface EdgeGeomCache {
   signalGroup: Int32Array
   stopSign: Uint8Array
   signalOffset: Float32Array
+  /** カーブで出してよい速さ（m/s。首都高の本線・ランプだけ計算し、ほかは十分大きい値） */
+  curveMs: Float32Array
   /** 始点・終点の向き（rad。経路選択と右左折ウィンカーで atan2 を避ける） */
   startAng: Float32Array
   endAng: Float32Array
 }
+/**
+ * エッジの中で一番きついカーブに合わせた速さ。約25mずつ離れた3点を通る円の半径から出す。
+ * 頂点ごとの角度で見ると、折れ線の角や、長い直線とカーブの境目で点が前後する所
+ * （中心線の平滑化の副作用）で、実際よりはるかにきついカーブに見えてしまう
+ */
+function curveSpeedOf(e: Edge): number {
+  const n = e.pointCount
+  if (n < 3) return 99
+  const { xs, zs, cum } = e
+  let kappa = 0
+  let j = 0
+  let k = 0
+  for (let i = 0; i < n - 2; i++) {
+    while (j < n - 2 && cum[j] - cum[i] < 25) j++
+    while (k < n - 1 && cum[k] - cum[j] < 25) k++
+    if (j <= i || k <= j) continue
+    const ax = xs[j] - xs[i], az = zs[j] - zs[i]
+    const bx = xs[k] - xs[j], bz = zs[k] - zs[j]
+    const cx = xs[k] - xs[i], cz = zs[k] - zs[i]
+    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz), lc = Math.hypot(cx, cz)
+    if (la < 12 || lb < 12 || lc < 18) continue
+    kappa = Math.max(kappa, (2 * Math.abs(ax * bz - az * bx)) / (la * lb * lc))
+  }
+  return kappa > 1e-4 ? Math.max(7, Math.sqrt(MOB_CURVE_LAT / kappa)) : 99
+}
+
 const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
 
 export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
@@ -372,6 +461,7 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       limitMs: new Float32Array(n), simLanes: new Uint8Array(n),
       signal: new Int8Array(n).fill(-1), signalGroup: new Int32Array(n).fill(-1), stopSign: new Uint8Array(n),
       signalOffset: new Float32Array(n), startAng: new Float32Array(n), endAng: new Float32Array(n),
+      curveMs: new Float32Array(n).fill(99),
     }
     for (const e of net.allEdges) {
       g.cx[e.id] = e.cx
@@ -385,6 +475,7 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       g.signalGroup[e.id] = e.signalGroup
       g.stopSign[e.id] = e.stopSign ? 1 : 0
       g.signalOffset[e.id] = e.signalOffset
+      if (e.kind === 'motorway') g.curveMs[e.id] = curveSpeedOf(e)
       const m = e.pointCount - 1
       g.startAng[e.id] = Math.atan2(e.zs[1] - e.zs[0], e.xs[1] - e.xs[0])
       g.endAng[e.id] = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
@@ -407,6 +498,7 @@ function makeVehicle(id: number, type: number, desire: number, cruise: number | 
     indicator: 0, pendingLane: -1, pendingT: 0, stoppedT: 0, odo: 0, signalGraceUntil: undefined,
     turnHoldT: 0, turnHoldDir: 0, lod: undefined, coarseT: 0, coarseGap: undefined, coarseLeaderV: 0,
     laneList: undefined, laneListKey: -1, laneIndex: -1, index: -1,
+    driver: driverIndex(id, desire, VEHICLE_TYPES[type].name), yieldT: 0,
   }
 }
 /** 車線内の並び替え（毎回クロージャを作らない） */
@@ -503,9 +595,9 @@ export class TrafficSim {
   /** 次の step で全車を訪れて予約を作り直す（初回・基準点の跳び・farSaver 切替） */
   private visitAll = true
   private lastFarSaver = true
-  /** 合流点までの距離順の並び替え（クロージャを使い回す） */
+  /** 合流点へ着く順の並び替え（距離だけで並べると、速い車が直前で遅い車を抜いて順番が入れ替わる） */
   private byRemain = (a: Vehicle, b: Vehicle) =>
-    this.geom.length[a.edge] - a.s - (this.geom.length[b.edge] - b.s)
+    (this.geom.length[a.edge] - a.s) / (a.v + 12) - (this.geom.length[b.edge] - b.s) / (b.v + 12)
   /** 加速度を計算する車の印（遠方間引き） */
   private due = new Uint8Array(0)
   /** この tick に加速度を計算する車の番号（合流判定で全車を走査しないため） */
@@ -549,6 +641,7 @@ export class TrafficSim {
   // 毎tickのアロケーションを避けるための作業用
   private leaderGap = 0
   private leaderDv = 0
+  private leaderA = 0
   private nbAhead: Vehicle | undefined
   private nbBehind: Vehicle | undefined
   private chooseWeights = new Float64Array(16)
@@ -756,6 +849,7 @@ export class TrafficSim {
         v.desire = pickMobDesire(this.rng())
         v.cruise = undefined
       }
+      v.driver = driverIndex(v.id, v.desire, VEHICLE_TYPES[v.type].name)
       v.cooldown = this.rng() * 2
       v.braking = false
       v.a = 0
@@ -1472,7 +1566,8 @@ export class TrafficSim {
       // 遠方の一括更新では合流の譲り合いを考えない（誰の描画範囲にも入っていないため。
       // 近づいたら通常の譲り合いに戻り、重なりは IDM で解ける）
       if (this.farSaver && (v.lod ?? 1) >= MOB_LOD_FAR_TICKS) continue
-      if (this.geom.length[v.edge] - v.s > 100) continue
+      // 首都高は速いので遠くから譲り合う（100m では80km/hで4.5秒しかない）
+      if (this.geom.length[v.edge] - v.s > (this.mode === 'motorway' ? 180 : 100)) continue
       const k = laneKey(v.next, Math.min(v.lane, this.geom.simLanes[v.next] - 1))
       let list = this.approach.get(k)
       if (!list) this.approach.set(k, (list = []))
@@ -1489,7 +1584,7 @@ export class TrafficSim {
     if (this.mode === 'bicycle') return v.cruise ?? 5
     // 希望速度は車ごとの抽選値（MOB_SPEED_DISTRIBUTION）。首都高・一般道とも同じ分布。
     // 原付だけは最高速度60km/hで頭打ち（制限60km/hの道で希望速度の倍率が効いても超えない）
-    const want = this.geom.limitMs[e.id] * v.desire * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
+    const want = Math.min(this.geom.limitMs[e.id] * v.desire, this.geom.curveMs[e.id]) * (this.slow.size ? (this.slow.get(e.id) ?? 1) : 1)
     return TYPE_IS_MOPED[v.type] ? Math.min(want, 60 / 3.6) : want
   }
 
@@ -1572,13 +1667,167 @@ export class TrafficSim {
     return this.exitSpaceBlocked(v)
   }
 
+  /** 進む先ごとの「譲る相手の道路」の一覧（0 = 対向、1 = 交差する道路。初めて必要になったときに作る） */
+  private conflictCache = new Map<number, Int32Array>()
+
+  /**
+   * エッジ e から next へ進むときに譲る相手の道路。[エッジ番号, 種類(0 = 対向・1 = 交差), ...]。
+   * 相手は「同じ先へ進める道路」（next の手前につながる道路）から拾う。交差点を渡る道路は
+   * ほぼすべて左右どちらかへ曲がって next へ入れるので、これで対向と左右の道路がそろう
+   */
+  private conflictsOf(e: Edge, next: number): Int32Array {
+    const slot = Math.max(0, Array.prototype.indexOf.call(e.next, next))
+    const key = e.id * 16 + Math.min(15, slot)
+    let out = this.conflictCache.get(key)
+    if (out) return out
+    const list: number[] = []
+    const ne = this.net.allEdgeById(next)
+    if (ne) {
+      const a0 = this.geom.endAng[e.id]
+      for (const id of ne.prev) {
+        if (id === e.id || id === ne.reverseId) continue
+        const cos = Math.cos(this.geom.endAng[id] - a0)
+        if (cos > 0.7) continue // 同じ向き（並んだ車線・合流）は合流の譲り合いで扱う
+        const opposite = cos < -0.7
+        if (e.signal >= 0) {
+          // 信号のある交差点では、同じ現示で動く対向だけが相手になる
+          if (!opposite || (this.geom.signal[id] >= 0 && this.geom.signal[id] !== e.signal)) continue
+        } else if (this.geom.stopSign[id]) continue // 相手も一時停止なら先に止まった方が先
+        list.push(id, opposite ? 0 : 1)
+      }
+    }
+    out = Int32Array.from(list)
+    this.conflictCache.set(key, out)
+    return out
+  }
+
+  /**
+   * 譲る相手が来ているか。相手が交差点に着くまでの時間が、運転者の必要とする隙間より短ければ true。
+   * 待っている時間が長いほど小さい隙間でも出る（いつまでも出られず列が伸びるのを防ぐ）
+   */
+  private mustYield(v: Vehicle, e: Edge, onlyOpposite: boolean): boolean {
+    const list = this.conflictsOf(e, v.next)
+    if (list.length === 0) return false
+    const waited = v.yieldT ?? 0
+    const patience = waited < YIELD_PATIENCE_SEC ? 1 : Math.max(0.3, 1 - (waited - YIELD_PATIENCE_SEC) * 0.035)
+    const need = DRIVER.gapTime[v.driver ?? 0] * patience
+    for (let k = 0; k < list.length; k += 2) {
+      if (onlyOpposite && list[k + 1] !== 0) continue
+      const id = list[k]
+      const length = this.geom.length[id]
+      for (let lane = 0; lane < this.geom.simLanes[id]; lane++) {
+        const cars = this.lanesMap.get(laneKey(id, lane))
+        if (!cars) continue
+        for (let i = cars.length - 1; i >= 0; i--) {
+          const o = cars[i]
+          const dist = length - o.s
+          if (dist > 75) break
+          // 赤信号・出口待ち・右折待ちで止まる車と、止まっている車は来ない
+          if (o.held || o.v < 1) continue
+          // 対向の右折車とは互いに前を通り過ぎられる
+          if (list[k + 1] === 0 && o.next >= 0 && turnDiff(this.geom.endAng[id], this.geom.startAng[o.next]) < -TURN_MIN) continue
+          if (dist / o.v < need) return true
+        }
+      }
+    }
+    return false
+  }
+
+  /**
+   * 前方のエッジをたどって、最初の車・赤信号の停止線までの距離を見る。
+   * 実データのエッジは数十mと短いものが多く、次のエッジの先頭車しか見ないと、
+   * 2つ先の列の最後尾や赤信号に目の前まで気付かず急ブレーキになる。
+   * 分かれ道の先は、まだ行き先が決まっていないのでまっすぐ進む先で代表する。
+   * 見つけた距離は leaderGap、相手の速度との差は leaderDv に入る（なければ NO_GAP）
+   */
+  private lookAhead(v: Vehicle, remain: number): void {
+    this.leaderGap = NO_GAP
+    this.leaderDv = 0
+    this.leaderA = 0
+    const range = Math.min(LOOKAHEAD_M, (v.v * v.v) / 4 + v.v * 1.5 + 15)
+    let edgeId = v.next
+    let lane = Math.min(v.lane, this.geom.simLanes[edgeId] - 1)
+    let dist = remain
+    for (let hop = 0; hop < 8 && dist < range; hop++) {
+      const list = this.lanesMap.get(laneKey(edgeId, lane))
+      if (list && list.length > 0) {
+        this.ensureSorted(list)
+        const lead = list[0]
+        if (lead === v) return // 小さい輪を1周して自分に戻った
+        this.leaderGap = dist + lead.s - TYPE_LENGTH[lead.type]
+        this.leaderDv = v.v - lead.v
+        this.leaderA = lead.a
+        return
+      }
+      const length = this.geom.length[edgeId]
+      if (this.mode === 'ground') {
+        const signal = this.geom.signal[edgeId]
+        if (signal >= 0 || this.geom.stopSign[edgeId]) {
+          const edge = this.net.allEdgeById(edgeId)!
+          const line = dist + length - this.stopLine[edgeId]
+          const passed = (v.odo ?? 0) + line <= (v.odo ?? 0) + remain + SIGNAL_PASS_GRACE_M
+          if (line > 0 && (signal < 0 || (!passed && this.signalColor(edge) !== 0))) {
+            this.leaderGap = line + DRIVER.minGap[v.driver ?? 0]
+            this.leaderDv = v.v
+            return
+          }
+        }
+      }
+      dist += length
+      if (dist >= range) return
+      const edge = this.net.allEdgeById(edgeId)
+      if (!edge) return
+      const next = edge.next
+      let best = -1
+      let bestCos = 0.5
+      for (let i = 0; i < next.length; i++) {
+        const cos = next.length === 1 ? 1 : Math.cos(this.geom.startAng[next[i]] - this.geom.endAng[edgeId])
+        if (cos > bestCos) {
+          bestCos = cos
+          best = next[i]
+        }
+      }
+      if (best < 0 || !this.net.allEdgeById(best)) return
+      edgeId = best
+      lane = Math.min(lane, this.geom.simLanes[edgeId] - 1)
+    }
+  }
+
+  /**
+   * 先の制限速度・右左折・カーブに間に合うよう、手前から落とす減速度（m/s²。マイナス。要らなければ Infinity）。
+   * 境目に着いてから落とすと急ブレーキになるので、必要な減速度が快適な範囲に達した所から始める
+   */
+  private approachDecel(v: Vehicle, e: Edge): number {
+    if (v.next < 0) return Infinity
+    const remain = e.length - v.s
+    const brake = DRIVER.decel[v.driver ?? 0]
+    if (remain > (v.v * v.v) / (2 * 0.6 * brake) + 5) return Infinity
+    let target = Math.min(this.geom.limitMs[v.next] * v.desire, this.geom.curveMs[v.next])
+    if (this.mode === 'ground') {
+      const diff = Math.abs(turnDiff(this.geom.endAng[e.id], this.geom.startAng[v.next]))
+      if (diff > TURN_MIN) target = Math.min(target, turnSpeed(diff))
+    }
+    if (v.v <= target + 0.3) return Infinity
+    const need = (v.v * v.v - target * target) / (2 * Math.max(remain, 1.5))
+    return need < 0.6 * brake ? Infinity : -Math.min(need, 3.5)
+  }
+
+  /** 合流で譲るために必要な減速度（m/s²。マイナス。譲る相手がいなければ Infinity）。前の車までの距離と速度差は leaderGap / leaderDv に入る */
+  private mergeDecel = Infinity
+
   /** 前の車までの距離と速度差（結果は leaderGap / leaderDv に入る） */
   private leader(v: Vehicle, list: Vehicle[], idx: number, e: Edge): void {
     let gap = NO_GAP
     let dv = 0
+    let leadA = 0
+    this.leaderA = 0
+    this.mergeDecel = Infinity
     // 一般道: 赤信号・黄信号（止まれるとき）・一時停止は、停止線に止まっている車があるとみなす
     v.held = false
     v.heldExit = false
+    const minGap = DRIVER.minGap[v.driver ?? 0]
+    // 遠方の一括更新では、描画に出ない譲り合い・先読みを省く
+    const detailed = !(this.farSaver && (v.lod ?? 1) >= MOB_LOD_FAR_TICKS)
     const ahead = list[idx + 1]
     if (this.mode !== 'motorway') {
       const remain = e.length - v.s
@@ -1591,8 +1840,10 @@ export class TrafficSim {
       if (toLine > -1 && toLine < 80) {
         if (e.signal >= 0) {
           const st = this.signalColor(e)
-          committed = st === 1 && toLine <= (v.v * v.v) / (2 * 3.5)
+          committed = st === 1 && toLine <= (v.v * v.v) / (2 * YELLOW_GO_DECEL)
           hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && !committed))
+          // 抜けると決めたら、停止線を越える前に赤へ変わっても止まらない（交差点の直前での急ブレーキを防ぐ）
+          if (committed && toLine > 0) v.signalGraceUntil = Math.max(v.signalGraceUntil ?? 0, (v.odo ?? 0) + toLine + 0.5)
         } else if (e.stopSign && !v.stopped) {
           hold = true
           if (toLine < 3 && v.v < 0.4) v.stopped = true
@@ -1608,8 +1859,23 @@ export class TrafficSim {
         v.held = true
         // 下限を付けない: toLine に下限を付けると停止線を越えた分だけ gap が
         // 固定され、IDM が微速クリープの平衡になって線を越え続けてしまう
-        gap = toLine + IDM_S0
+        gap = toLine + minGap
         dv = v.v
+      } else if (detailed && !ahead && this.mode === 'ground' && v.next >= 0 && v.next !== e.reverseId) {
+        // 譲り合い: 一時停止を済ませた車は交差する道路と対向に、右折車は対向の直進・左折に譲る
+        const stopWait = e.stopSign && e.signal < 0 && v.stopped && toLine > -1.5 && toLine < 3
+        const turnRight =
+          remain < Math.max(30, v.v * 4) && turnDiff(this.geom.endAng[e.id], this.geom.startAng[v.next]) < -TURN_MIN
+        const room = remain - TURN_WAIT_M
+        // もう止まれない所まで来ていたら、そのまま曲がりきる（動き出した車も途中でやめない）
+        const past = turnRight && v.v > 0.8 && room < (v.v * v.v) / (2 * YELLOW_GO_DECEL)
+        if ((stopWait || (turnRight && !past)) && this.mustYield(v, e, !stopWait)) {
+          v.held = true
+          v.yieldT = (v.yieldT ?? 0) + 0.1 * (v.lod ?? 1)
+          // 右折は停止線を越えて交差点の中ほどまで進んで待つ（青が終われば対向が止まるので必ず抜けられる）
+          gap = (stopWait ? toLine : room) + minGap
+          dv = v.v
+        }
       }
     }
     if (ahead) {
@@ -1617,6 +1883,7 @@ export class TrafficSim {
       if (g < gap) {
         gap = g
         dv = v.v - ahead.v
+        this.leaderA = ahead.a
       }
       this.leaderGap = gap
       this.leaderDv = dv
@@ -1630,27 +1897,38 @@ export class TrafficSim {
     const remain = e.length - v.s
     if (v.next >= 0) {
       const nl = Math.min(v.lane, this.geom.simLanes[v.next] - 1)
-      const nlist = this.lanesMap.get(laneKey(v.next, nl))
-      this.ensureSorted(nlist)
-      if (nlist && nlist.length > 0) {
-        const lead = nlist[0]
-        gap = remain + lead.s - TYPE_LENGTH[lead.type]
-        dv = v.v - lead.v
+      if (detailed) {
+        this.lookAhead(v, remain)
+        gap = this.leaderGap
+        dv = this.leaderDv
+        leadA = this.leaderA
+      } else {
+        const nlist = this.lanesMap.get(laneKey(v.next, nl))
+        this.ensureSorted(nlist)
+        if (nlist && nlist.length > 0) {
+          const lead = nlist[0]
+          gap = remain + lead.s - TYPE_LENGTH[lead.type]
+          dv = v.v - lead.v
+        }
       }
       // 合流：合流点に自分より近い、別の道（別の車線）から来る車に譲る
       // （遠方の一括更新では考えない。buildApproach 側でも遠方は集めていない）
-      const alist =
-        this.farSaver && (v.lod ?? 1) >= MOB_LOD_FAR_TICKS ? undefined : this.approach.get(laneKey(v.next, nl))
+      const alist = detailed ? this.approach.get(laneKey(v.next, nl)) : undefined
       if (alist) {
         const i = alist.indexOf(v)
         if (i > 0) {
           const p = alist[i - 1]
           if (p.edge !== v.edge || p.lane !== v.lane) {
-            const pRemain = this.net.allEdgeById(p.edge)!.length - p.s
-            const g = remain - pRemain - TYPE_LENGTH[p.type]
-            if (g < gap) {
-              gap = g
-              dv = v.v - p.v
+            const g = remain - (this.geom.length[p.edge] - p.s) - TYPE_LENGTH[p.type]
+            // 相手はまだ別の車線にいるので、並んでいても（g が負でも）急ブレーキは踏まない。
+            // 合流点に着くまでに相手の後ろへ収まる車間ができればよいので、
+            // 「残りの時間で足りない車間を作る」のに要る一定の減速度だけをかける
+            const want = minGap + v.v * DRIVER.headway[v.driver ?? 0] * 0.6
+            const lack = want - g
+            if (lack > 0) {
+              const t = Math.max(remain / Math.max(v.v, 1.5), 0.8)
+              const closing = Math.max(0, v.v - p.v)
+              this.mergeDecel = -Math.min(remain < 12 ? 6 : 3.5, (2 * lack) / (t * t) + closing / t)
             }
           }
         }
@@ -1658,6 +1936,24 @@ export class TrafficSim {
     }
     this.leaderGap = gap
     this.leaderDv = dv
+    this.leaderA = leadA
+  }
+
+  /**
+   * 進路のために寄っておく車線（-1 = どこでもよい）。
+   * - 一般道: 右折するなら一番右、左折するなら一番左へ、交差点の手前250mから
+   * - 首都高・一般道とも、先で車線が減るなら残る車線へ
+   * 以前は曲がる向きと車線が無関係で、左車線から右折したり、車線がなくなる所で
+   * 隣の車に重なって移ったりしていた
+   */
+  private courseLane(v: Vehicle, e: Edge): number {
+    if (v.next < 0 || e.length - v.s > 250) return -1
+    const lanes = this.geom.simLanes[v.next]
+    if (this.mode === 'motorway') return v.lane >= lanes ? lanes - 1 : -1
+    const diff = turnDiff(this.geom.endAng[e.id], this.geom.startAng[v.next])
+    if (diff > TURN_MIN) return 0
+    if (diff < -TURN_MIN) return e.simLanes - 1
+    return v.lane >= lanes ? lanes - 1 : -1
   }
 
   /** 隣の車線での前後の車（結果は nbAhead / nbBehind に入る） */
@@ -1688,9 +1984,11 @@ export class TrafficSim {
     const behind = this.nbBehind
     const gapAhead = ahead ? ahead.s - TYPE_LENGTH[ahead.type] - v.s : NO_GAP
     const gapBehind = behind ? v.s - TYPE_LENGTH[v.type] - behind.s : NO_GAP
-    if (gapAhead < 5 + v.v * 0.4) return -1
-    if (gapBehind < 4 + (behind ? behind.v * 0.8 : 0)) return -1
-    if (behind && idm(behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3.5) return -1
+    // 前は近づいている分、後ろは相手が速い分だけ余計に空いていること（せっかちな人ほど詰めて入る）
+    const tight = DRIVER.headway[v.driver ?? 0] / 1.2
+    if (gapAhead < 4 + v.v * 0.4 * tight + Math.max(0, v.v - (ahead?.v ?? v.v)) * 1.2) return -1
+    if (gapBehind < 3.5 + (behind ? behind.v * 0.55 * tight + Math.max(0, behind.v - v.v) * 1.5 : 0)) return -1
+    if (behind && idm(behind.driver ?? 0, behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3) return -1
     return gapAhead
   }
 
@@ -1900,7 +2198,13 @@ export class TrafficSim {
           v.coarseGap = gap
           v.coarseLeaderV = Math.max(0, v.v - dv)
         }
-        let a = idm(v.v, this.desiredSpeed(v, e), gap, dv)
+        const drv = v.driver ?? 0
+        let a = idm(drv, v.v, this.desiredSpeed(v, e), gap, dv)
+        if (!this.farSaver || (v.lod ?? 1) < MOB_LOD_FAR_TICKS) {
+          // 停止線・右折待ちの位置は「あと何mで止まるか」が正確に分かるので、停止時の車間は除いて見る
+          a = soften(a, drv, v.v, dv, v.held ? gap - DRIVER.minGap[drv] * 0.6 : gap, this.leaderA)
+          if (this.mergeDecel < a) a = this.mergeDecel
+        }
         if (this.mode === 'bicycle') {
           // 自転車は車線変更もウィンカーもハザードもしない（常に左端）。
           // 前の自転車・赤信号・一時停止・プレイヤーの車には IDM で止まる。
@@ -1929,6 +2233,10 @@ export class TrafficSim {
           continue
         }
 
+        // 先の制限速度・右左折・カーブに向けて手前から緩める
+        const ease = this.approachDecel(v, e)
+        if (ease < a) a = ease
+
         // 2) ウィンカーと車線変更。車線変更は決めてから3秒間ウィンカーを出してから移る
         //    （アクション3秒前から完了まで。移る直前に安全を再確認し、危なければ待つ）
         const stepT = dt * (v.lod ?? 1)
@@ -1955,7 +2263,7 @@ export class TrafficSim {
               this.insertLane(v)
               v.pendingLane = -1
               v.cooldown = 3 + this.rng() * 2
-              a = idm(v.v, this.desiredSpeed(v, e), gapAhead, ahead ? v.v - ahead.v : 0)
+              a = Math.min(ease, idm(drv, v.v, this.desiredSpeed(v, e), gapAhead, ahead ? v.v - ahead.v : 0))
             } else if (v.pendingT < -6) {
               // 6秒待っても入れなければ諦める（その間は従来どおり止まる／走る）
               v.pendingLane = -1
@@ -2025,35 +2333,45 @@ export class TrafficSim {
         }
         if (v.lane === 0 && !(v.pendingLane !== undefined && v.pendingLane > 0)) v.avoiding = false
 
-        // 2c) 車線変更（簡易MOBIL）
+        // 2c) 車線変更（MOBIL: 自分の得と、後ろに付かれる車の迷惑を比べる）
         if (v.cooldown <= 0 && e.simLanes > 1 && e.length - v.s > 60 && !laneChangePending) {
           v.cooldown = 0.6 + this.rng() * 0.6
           const v0 = this.desiredSpeed(v, e)
-          let best = 0
+          const course = this.courseLane(v, e)
+          const polite = DRIVER.politeness[drv]
+          // 進路のために寄る必要があるときは、少しの損・迷惑では諦めない
+          const threshold = course >= 0 && course !== v.lane ? 0.05 : DRIVER.changeGain[drv]
+          let best = threshold
           let bestLane = -1
-          let bestAcc = a
-          for (const nl of [v.lane - 1, v.lane + 1]) {
+          const myLen = TYPE_LENGTH[v.type]
+          for (let nl = v.lane - 1; nl <= v.lane + 1; nl += 2) {
             if (nl < 0 || nl >= e.simLanes) continue
-            this.neighbors(this.lanesMap.get(laneKey(e.id, nl)), v.s)
+            const gapAhead = this.laneChangeGap(v, e, nl)
+            if (gapAhead < 0) continue
             const ahead = this.nbAhead
             const behind = this.nbBehind
-            const myLen = TYPE_LENGTH[v.type]
-            const gapAhead = ahead ? ahead.s - TYPE_LENGTH[ahead.type] - v.s : NO_GAP
-            const gapBehind = behind ? v.s - myLen - behind.s : NO_GAP
-            if (gapAhead < 5 || gapBehind < 3 + (behind ? behind.v * 0.6 : 0)) continue
-            if (behind && idm(behind.v, behind.v + 5, gapBehind, behind.v - v.v) < -3) continue
-            const newAcc = idm(v.v, v0, gapAhead, ahead ? v.v - ahead.v : 0)
-            // 左車線（番号が小さい）に戻りたがる
-            const gain = newAcc - a + (nl < v.lane ? 0.25 : -0.25)
-            if (gain > 0.35 && gain > best) {
+            const newAcc = idm(drv, v.v, v0, gapAhead, ahead ? v.v - ahead.v : 0)
+            // 左車線（番号が小さい）に戻りたがる。左からの追い越しは割に合わないように
+            let gain = newAcc - a + (nl < v.lane ? 0.25 : -0.25)
+            if (nl < v.lane && ahead && ahead.v < v0 - 2 && gapAhead < v.v * 3) gain -= 0.4
+            if (behind) {
+              // 後ろの車が、割り込まれなかった場合より余計に減速する分
+              const bd = behind.driver ?? 0
+              const bv0 = Math.max(behind.v, v0)
+              const before = ahead
+                ? idm(bd, behind.v, bv0, ahead.s - TYPE_LENGTH[ahead.type] - behind.s, behind.v - ahead.v)
+                : idm(bd, behind.v, bv0, NO_GAP, 0)
+              const after = idm(bd, behind.v, bv0, v.s - myLen - behind.s, behind.v - v.v)
+              gain -= polite * Math.max(0, before - after)
+            }
+            if (course >= 0) gain += Math.abs(nl - course) < Math.abs(v.lane - course) ? 1.6 : -2.5
+            if (gain > best) {
               best = gain
               bestLane = nl
-              bestAcc = newAcc
             }
           }
           if (bestLane >= 0) {
-            // ウィンカーを3秒出してから移る（bestAcc は移った後の加速の目安として使わない）
-            void bestAcc
+            // ウィンカーを3秒出してから移る
             v.pendingLane = bestLane
             v.pendingT = 3
             if (bestLane > v.lane && parkedGap >= 0) v.avoiding = true
@@ -2068,11 +2386,9 @@ export class TrafficSim {
         if (!indicator && v.next >= 0) {
           const remain = e.length - v.s
           if (remain < Math.max(25, v.v * 3.5)) {
-            let diff = this.geom.endAng[e.id] - this.geom.startAng[v.next]
-            if (diff > Math.PI) diff -= Math.PI * 2
-            else if (diff < -Math.PI) diff += Math.PI * 2
-            if (diff > 0.42) indicator = 1
-            else if (diff < -0.42) indicator = 2
+            const diff = turnDiff(this.geom.endAng[e.id], this.geom.startAng[v.next])
+            if (diff > TURN_MIN) indicator = 1
+            else if (diff < -TURN_MIN) indicator = 2
           }
         }
         // 車線変更中（見た目の車線位置が移っている間）も出し続ける
@@ -2083,6 +2399,11 @@ export class TrafficSim {
         else v.stoppedT = 0
         if ((v.stoppedT ?? 0) > 5) indicator = 3
         v.indicator = indicator
+        // ペダルの踏み替えの速さ。加速は約0.4秒、軽い減速は約0.2秒かけて変える
+        // （前車の細かい速度の揺れでブレーキランプがちらつかない）。強い減速はすぐに効かせる
+        const last = v.a
+        if (a > last) a = Math.min(a, Math.max(last, -1) + 4 * stepT)
+        else if (a > -3.5) a = Math.max(a, last - 10 * stepT)
         v.a = a
     }
 
@@ -2104,7 +2425,7 @@ export class TrafficSim {
       if (coarseGap0 !== undefined && coarseGap0 < NO_GAP / 2) {
         travelCap = Math.max(
           0,
-          coarseGap0 - (v.held ? IDM_S0 : 6) + (v.coarseLeaderV ?? 0) * advanceT * 0.7,
+          coarseGap0 - (v.held ? DRIVER.minGap[v.driver ?? 0] : 6) + (v.coarseLeaderV ?? 0) * advanceT * 0.7,
         )
       }
       v.coarseGap = undefined
@@ -2118,7 +2439,7 @@ export class TrafficSim {
         if (bulk && coarseGap0 !== undefined && coarseGap0 < NO_GAP / 2 && !v.held) {
           // 前車が途中で止まっても追いつきすぎないよう、残りの車間で IDM を計算し直す
           const gapNow = coarseGap0 - traveled + (v.coarseLeaderV ?? 0) * sub * h
-          aCur = idm(v.v, bulkV0, Math.max(gapNow, 0.1), v.v - (v.coarseLeaderV ?? 0))
+          aCur = idm(v.driver ?? 0, v.v, bulkV0, Math.max(gapNow, 0.1), v.v - (v.coarseLeaderV ?? 0))
           if (this.mode === 'bicycle') {
             const cap = TYPE_BICYCLE_ACCEL[v.type]
             if (aCur > cap) aCur = cap
@@ -2134,7 +2455,7 @@ export class TrafficSim {
           const v0 =
             this.mode === 'bicycle'
               ? (v.cruise ?? 5)
-              : Math.min(geom.limitMs[v.edge] * v.desire, TYPE_IS_MOPED[v.type] ? 60 / 3.6 : Infinity)
+              : Math.min(geom.limitMs[v.edge] * v.desire, geom.curveMs[v.edge], TYPE_IS_MOPED[v.type] ? 60 / 3.6 : Infinity)
           if (v.v > v0) v.v = Math.max(v0, v.v - IDM_B * h)
         }
         if (this.mode !== 'motorway' && (!this.due[i] || bulk)) {
@@ -2150,7 +2471,7 @@ export class TrafficSim {
             let committed = false
             if (e.signal >= 0) {
               const st = this.signalColor(e, this.time + sub * h)
-              committed = st === 1 && toLine <= (v.v * v.v) / (2 * 3.5)
+              committed = st === 1 && toLine <= (v.v * v.v) / (2 * YELLOW_GO_DECEL)
               hold = !this.signalInGrace(v, toLine) && (st === 2 || (st === 1 && !committed))
             } else if (e.stopSign && !v.stopped) hold = true
             if (!hold && !committed) {
@@ -2234,6 +2555,7 @@ export class TrafficSim {
           v.next = this.chooseNext(e, v)
           v.stopped = false
           v.heldExit = false
+          v.yieldT = 0
         }
         if (e && v.active && !v.laneList) this.insertLane(v)
         if (traveled >= travelCap) break
