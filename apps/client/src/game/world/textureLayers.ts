@@ -44,6 +44,11 @@ export interface LayerMaterialOptions {
   emissiveFromMap: boolean
   /** インスタンスごとの aLit で光り方を絞る（営業時間） */
   lit: boolean
+  /**
+   * 閉店中（aLit が小さい）に拡散色へ掛ける倍率。省略時は1（変えない）。
+   * 日よけのように発光しない部品や、昼でも閉店が分かる看板に使う
+   */
+  dimWhenClosed?: number
   /** シェーダーのキャッシュ用の名前 */
   key: string
 }
@@ -193,7 +198,7 @@ export class TextureLayers {
       map: placeholderTexture(),
       emissiveMap: this.opts.emissiveFromMap ? placeholderTexture() : null,
     })
-    const { lit, key } = this.opts
+    const { lit, key, dimWhenClosed } = this.opts
     material.onBeforeCompile = (shader) => {
       shader.uniforms.layerTex = { value: tex }
       shader.vertexShader = shader.vertexShader
@@ -209,7 +214,10 @@ export class TextureLayers {
         )
         .replace(
           '#include <map_fragment>',
-          '#ifdef USE_MAP\n\tdiffuseColor *= texture( layerTex, vec3( vMapUv, vLayer ) );\n#endif',
+          '#ifdef USE_MAP\n\tdiffuseColor *= texture( layerTex, vec3( vMapUv, vLayer ) );\n#endif' +
+            (lit && dimWhenClosed !== undefined
+              ? `\ndiffuseColor.rgb *= mix(${dimWhenClosed.toFixed(3)}, 1.0, smoothstep(0.2, 0.8, vLit));`
+              : ''),
         )
         .replace(
           '#include <emissivemap_fragment>',

@@ -35,14 +35,19 @@
  * 看板は遠くまで）、各メッシュは boundingSphere で視錐台カリングする。
  * 営業時間（extras/opening-hours.json。openingHours.ts）で店の明かりを点け消しする。
  * 営業中は看板・袖看板・名前プレートが発光しガラスの店先が暖色に光り、
- * 閉店中は発光がほぼ消えて店先はシャッター（横の筋のある灰色の板）になる
- * （看板自体は消えず、無点灯の看板として見える。2026-12-19、閉店後も
- * テクスチャ側が開店中のままに見える指摘への対応）。
+ * 閉店中は発光がほぼ消えて店先はシャッター（横の筋・左右のガイドレール・
+ * 下端バー・中央の錠前のある灰色の板）になる。看板・袖看板・名前プレート・
+ * 日よけも拡散色を落とし、昼でも閉店中と分かるようにする
+ * （看板自体は消えず、無点灯で色の沈んだ看板として見える。2026-12-19、
+ * 閉店後もテクスチャ側が開店中のままに見える指摘への対応。2026-12-24に
+ * 日よけ・看板の減光とシャッターの部品描き分けを追加）。
+ * 開閉の境界では12分（ゲーム内時間）かけてシャッターが上から下りる／上がる
+ * 段階表示にし、瞬間移動して見えないようにする（openingHours.ts）。
  * 営業時間が不明な店は住宅以外として10:00-20:00を既定にするため、
  * 不明な店も20時以降はシャッターが下りる。24時間営業の店は下りない。
  * 発光の強さは glare.ts で抑え、高画質のブルームで白飛びしないようにする。
  * インスタンスごとの明暗は aLit 属性でシェーダーの emissive に掛け、
- * 時刻が5分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
+ * 時刻が2分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  *   6 ゲームセンター / 7 パチンコ・スロット（leisure / amenity=gambling から）
  */
@@ -64,7 +69,7 @@ import { inFrontRect, type FrontDir, sortByDistance } from './frontFilter.ts'
 import {
   DEFAULT_NON_RESIDENTIAL,
   OpeningHoursIndex,
-  isOpenAt,
+  openFractionAt,
   realWeekday,
   type OpeningSchedule,
 } from './openingHours.ts'
@@ -76,7 +81,7 @@ const CLOSED_LIT = 0.04
 
 /**
  * インスタンス（名前プレートは頂点）ごとの aLit 属性で emissive を絞る。
- * 営業時間で看板の明かりだけを消すためで、拡散色（昼の看板の色）は変えない。
+ * 閉店中は拡散色も落とし、昼でも無点灯で色の沈んだ看板として見せる。
  */
 function applyLitPatch(mat: THREE.MeshStandardMaterial): void {
   mat.onBeforeCompile = (shader) => {
@@ -85,6 +90,10 @@ function applyLitPatch(mat: THREE.MeshStandardMaterial): void {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vLit;')
+      .replace(
+        '#include <map_fragment>',
+        '#include <map_fragment>\ndiffuseColor.rgb *= mix(0.55, 1.0, smoothstep(0.2, 0.8, vLit));',
+      )
       .replace(
         '#include <emissivemap_fragment>',
         '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
@@ -113,17 +122,31 @@ function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        float shopOpen = smoothstep(0.2, 0.8, vLit);
+        float shopOpen = smoothstep(0.04, 1.0, vLit);
         {
-          // シャッター: 横の筋の明暗、縦の継ぎ目、下端レール、足元の汚れ
-          float slat = 0.78 + 0.22 * step(0.5, fract(vShopUv.y * 18.0));
-          float seam = 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.012, abs(fract(vShopUv.x * 3.0) - 0.5) - 0.485));
-          vec3 shutter = vec3(0.46, 0.48, 0.5) * slat * seam;
-          shutter *= 1.0 - 0.35 * step(vShopUv.y, 0.035);
-          shutter *= 0.82 + 0.18 * smoothstep(0.0, 0.25, vShopUv.y);
-          diffuseColor.rgb = mix(shutter, diffuseColor.rgb, shopOpen);
-        }`,
-      )
+          // シャッターは上から下りる。開閉の途中（vLit が中間）では
+          // 上側だけシャッターで覆われ、下側に店内が見える段階表示になる
+          float coverEdge = shopOpen; // シャッター下端の uv.y（0=全閉、1=全開）
+          float covered = step(coverEdge, vShopUv.y);
+          // 横の筋（約13cm間隔）: 上面が明るく下面が影になる段差
+          float slatPhase = fract(vShopUv.y * 18.0);
+          float slat = 0.72 + 0.28 * smoothstep(0.0, 0.25, slatPhase) - 0.18 * smoothstep(0.75, 1.0, slatPhase);
+          // 縦の継ぎ目（幅の4分割）と左右端のガイドレール
+          float seamDist = abs(fract(vShopUv.x * 4.0) - 0.5);
+          float seam = 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.02, seamDist));
+          float rail = 1.0 - 0.38 * (1.0 - smoothstep(0.0, 0.018, min(vShopUv.x, 1.0 - vShopUv.x)));
+          vec3 shutter = vec3(0.47, 0.49, 0.51) * slat * seam * rail;
+          // 上端の巻き取りボックス帯と、足元の汚れ
+          shutter *= 1.0 - 0.3 * step(0.965, vShopUv.y);
+          shutter *= 0.8 + 0.2 * smoothstep(0.0, 0.22, vShopUv.y);
+          // シャッター下端バー（開閉の途中でも下端が分かる太い横材）
+          float bottomBar = 1.0 - smoothstep(0.0, 0.028, abs(vShopUv.y - coverEdge));
+          shutter *= 1.0 - 0.42 * bottomBar;
+          // 中央下部の錠前プレート（全閉のときだけ。開いている途中は下端バーと一緒に動く位置）
+          float lockPlate = step(abs(vShopUv.x - 0.5), 0.022) * step(abs(vShopUv.y - coverEdge - 0.045), 0.03) * step(shopOpen, 0.02);
+          shutter = mix(shutter, vec3(0.16, 0.16, 0.17), lockPlate * 0.85);
+          diffuseColor.rgb = mix(diffuseColor.rgb, shutter, covered);
+        }`,      )
       .replace(
         '#include <roughnessmap_fragment>',
         '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.62, roughnessFactor, shopOpen);',
@@ -140,15 +163,21 @@ function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
   mat.customProgramCacheKey = () => 'shop-shutter'
 }
 
-/** 時刻（時）から5分刻みの区切り番号。曜日は現実の今日 */
+/** 時刻（時）から2分刻みの区切り番号。曜日は現実の今日 */
 function litBucketOf(hour: number): number {
-  return realWeekday() * 288 + Math.floor((((hour % 24) + 24) % 24) * 12)
+  return realWeekday() * 720 + Math.floor((((hour % 24) + 24) % 24) * 30)
 }
 
+/**
+ * aLit の値。開閉の境界から12分（ゲーム内時間）かけて 0〜1 が移るため、
+ * シャッターが上から下りる／上がる段階表示になる（openingHours.ts）。
+ * 全閉でも発光の残り CLOSED_LIT だけ残す（真っ黒に潰れないため）。
+ */
 function litFactor(schedule: OpeningSchedule, bucket: number): number {
-  const weekday = Math.floor(bucket / 288)
-  const minutes = (bucket % 288) * 5
-  return isOpenAt(schedule, weekday, minutes) ? 1 : CLOSED_LIT
+  const weekday = Math.floor(bucket / 720)
+  const minutes = (bucket % 720) * 2
+  const open = openFractionAt(schedule, weekday, minutes)
+  return CLOSED_LIT + (1 - CLOSED_LIT) * open
 }
 
 interface Shop {
@@ -763,6 +792,7 @@ export class Shops {
       params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: SHOP_SIGN_EMISSIVE, side: THREE.DoubleSide },
       emissiveFromMap: true,
       lit: true,
+      dimWhenClosed: 0.55,
       key: 'shop-sign',
     })
   })()
@@ -772,7 +802,8 @@ export class Shops {
     return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
       params: { roughness: 0.85 },
       emissiveFromMap: false,
-      lit: false,
+      lit: true,
+      dimWhenClosed: 0.42,
       key: 'shop-awning',
     })
   })()
@@ -1512,7 +1543,7 @@ export class Shops {
     }
     // 日よけ（看板の下。壁から外へ 1.5m、先が下がるように傾ける）
     for (const [chunk, list] of byChunk((it) => it.awn.chunk)) {
-      const ag = instGeo(this.awningGeo, list, (it) => it.awn.layer, false)
+      const ag = instGeo(this.awningGeo, list, (it) => it.awn.layer, true)
       const awnings = new THREE.InstancedMesh(ag.geo, this.awningLayers.material(chunk), list.length)
       list.forEach((it, i) => {
         const s = it.s
@@ -1523,6 +1554,7 @@ export class Shops {
         m.compose(pos, qTilt, scl)
         awnings.setMatrixAt(i, m)
       })
+      tile.litGroups.push({ attrs: [ag.litAttr!], schedules: list.map((it) => it.s.schedule) })
       add(awnings, VIEW_DIST.awning)
     }
     // ガラスの店先と入口の段差（種類によらず同じ見た目なのでタイルに1つずつ）

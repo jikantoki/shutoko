@@ -170,6 +170,32 @@ export function isOpenAt(schedule: OpeningSchedule, weekday: number, minutes: nu
   return false
 }
 
+/**
+ * 開閉の遷移を表す 0〜1 の割合。境界の時刻に一瞬で切り替わると
+ * シャッターが瞬間移動して見えるため、境界から transitionMinutes 分かけて
+ * 開く／閉まるものとして、直近 transitionMinutes 分のうち営業していた割合を返す。
+ * 開店時刻の直後は少しだけ開き、閉店時刻の直後は少しだけ閉まる。
+ * 24時間営業は常に1、定休日は常に0。
+ */
+export function openFractionAt(
+  schedule: OpeningSchedule,
+  weekday: number,
+  minutes: number,
+  transitionMinutes = 12,
+): number {
+  const steps = Math.max(1, Math.round(transitionMinutes))
+  let open = 0
+  for (let i = 0; i < steps; i++) {
+    // 直近の区間 (minutes-transition, minutes] を1分刻みの中点で数える
+    let t = minutes - transitionMinutes + (i + 0.5) * (transitionMinutes / steps)
+    let day = weekday
+    while (t < 0) { t += 24 * 60; day = (day + 6) % 7 }
+    while (t >= 24 * 60) { t -= 24 * 60; day = (day + 1) % 7 }
+    if (isOpenAt(schedule, day, t)) open++
+  }
+  return open / steps
+}
+
 /** 現実の今日の曜日（月曜=0）。ゲーム内時計に曜日がないため */
 export function realWeekday(): number {
   return (new Date().getDay() + 6) % 7
