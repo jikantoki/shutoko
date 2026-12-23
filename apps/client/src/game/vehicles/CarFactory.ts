@@ -80,13 +80,14 @@ const DIMS: Record<ModelName, { length: number; width: number }> = {
   bus: { length: 10.5, width: 2.5 },
   coupe: { length: 4.5, width: 1.82 },
   bike: { length: 2.1, width: 0.8 },
+  'super-bike': { length: 2.1, width: 0.8 },
   moped: { length: 1.83, width: 0.66 },
   mamachari: { length: 1.85, width: 0.6 },
   'sport-bicycle': { length: 1.75, width: 0.45 },
 }
 
-/** プレイヤーが選べる車種の表示名と性能 */
-export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpeed: number; accel: number; grip: number }> = {
+/** プレイヤーが選べる車種の表示名と性能。brake = ブレーキ減速度（省略時は全車共通の 11）、dragScale = 空気抵抗の倍率（省略時は 1） */
+export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpeed: number; accel: number; grip: number; brake?: number; dragScale?: number }> = {
   sedan: { label: 'セダン', note: 'バランス型。最高速 約260km/h', maxSpeed: 72, accel: 7.5, grip: 10 },
   'sedan-round': { label: 'セダン（丸目）', note: '角丸ボディに丸いライト。性能はセダンと同じ', maxSpeed: 72, accel: 7.5, grip: 10 },
   'sport-sedan': { label: 'スポーツセダン', note: '低く長いFRセダン。大きな台形グリル、性能はセダンより少し上。最高速 約275km/h', maxSpeed: 76, accel: 8.6, grip: 10.8 },
@@ -109,14 +110,17 @@ export const PLAYER_CARS: Record<CarModel, { label: string; note: string; maxSpe
   taxi: { label: 'タクシー', note: '背の高いボックス型タクシー。側面にTAXIの文字、フォグランプなし・白いヘッドライト。性能はセダンより少し下。最高速 約170km/h', maxSpeed: 47, accel: 6, grip: 9 },
   coupe: { label: 'クーペ', note: '加速とグリップが強い。最高速 約290km/h', maxSpeed: 80, accel: 9.2, grip: 11.5 },
   bike: { label: 'バイク', note: '加速が鋭く小回りが利く。曲がるときに車体が傾く。最高速 約280km/h', maxSpeed: 78, accel: 10.5, grip: 10.5 },
+  // スーパーバイク（2026-12-24追加）: 見た目はバイクと同じで、最高速500km/h・加速とブレーキはバイクの3倍。
+  // 空気抵抗をそのままにすると約446km/hで頭打ちになるため、500km/hまで上がるよう dragScale で抑えている
+  'super-bike': { label: 'スーパーバイク', note: '見た目はバイクと同じ。加速とブレーキがバイクの3倍。曲がるときに車体が傾く。最高速 500km/h', maxSpeed: 500 / 3.6, accel: 31.5, grip: 10.5, brake: 33, dragScale: 0.05 },
   // 最高速度60km/h = 16.7m/s。加速は50ccらしく穏やか（発進だけ少し元気）
   moped: { label: '原付', note: '50ccスクーター。最初から解放。曲がるときに車体が傾く。最高速 60km/h', maxSpeed: 60 / 3.6, accel: 2.6, grip: 8.5 },
 }
 
 /** ホイールベース（前後のタイヤの間隔、m）。短いほど小回りが利く */
-export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, 'classic-sedan': 2.68, matsuroku: 2.83, 'compact-sport': 2.45, 'eco-car': 2.7, 'compact-car': 2.48, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, 'kei-van': 2.43, 'kei-offroad': 2.25, 'kei-special': 2.36, 'kei-basic': 2.49, minivan: 2.85, 'luxury-minivan': 3.0, 'one-box': 2.57, taxi: 2.475, coupe: 2.6, bike: 1.45, moped: 1.19 }
+export const WHEELBASE: Record<CarModel, number> = { sedan: 2.7, 'sedan-round': 2.7, 'sport-sedan': 2.92, 'classic-sedan': 2.68, matsuroku: 2.83, 'compact-sport': 2.45, 'eco-car': 2.7, 'compact-car': 2.48, kei: 2.3, 'kei-round': 2.3, 'kei-wagon': 2.4, 'kei-truck': 1.9, 'kei-van': 2.43, 'kei-offroad': 2.25, 'kei-special': 2.36, 'kei-basic': 2.49, minivan: 2.85, 'luxury-minivan': 3.0, 'one-box': 2.57, taxi: 2.475, coupe: 2.6, bike: 1.45, 'super-bike': 1.45, moped: 1.19 }
 
-const PROFILES: Record<Exclude<ModelName, 'bike' | 'moped' | 'mamachari' | 'sport-bicycle'>, Profile> = {
+const PROFILES: Record<Exclude<ModelName, 'bike' | 'super-bike' | 'moped' | 'mamachari' | 'sport-bicycle'>, Profile> = {
   sedan: {
     parts: [
       { pts: [[0.05, 0.3], [4.62, 0.3], [4.7, 0.48], [4.68, 0.7], [4.45, 0.86], [3.7, 0.96], [0.4, 0.98], [0.05, 0.88], [0, 0.6]], width: 1, color: BODY },
@@ -1012,7 +1016,7 @@ function cutArchesScaled(pts: Pt[], wheels: number[], wheelR: number, archScale:
 }
 
 function createCar(name: ModelName): CarGeometry {
-  if (name === 'bike') return createBike()
+  if (name === 'bike' || name === 'super-bike') return createBike()
   if (name === 'moped') return createMoped()
   if (name === 'mamachari') return createBicycle(false)
   if (name === 'sport-bicycle') return createBicycle(true)

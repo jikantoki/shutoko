@@ -166,7 +166,7 @@ export class RainSound {
       return
     }
     if (!this.graph) this.graph = createRainGraph(a.ctx, a.master)
-    this.graph.set(rain, wet, kmh, gust, tunnel, model === 'bike' || model === 'moped', volume, a.ctx.currentTime)
+    this.graph.set(rain, wet, kmh, gust, tunnel, model === 'bike' || model === 'super-bike' || model === 'moped', volume, a.ctx.currentTime)
   }
 
   stop(): void {

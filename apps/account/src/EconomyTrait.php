@@ -30,7 +30,7 @@ trait EconomyTrait
         'sedan', 'sedan-round', 'sport-sedan', 'classic-sedan', 'matsuroku',
         'compact-sport', 'eco-car', 'compact-car', 'kei', 'kei-round',
         'kei-wagon', 'kei-truck', 'kei-van', 'kei-offroad', 'kei-special',
-        'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike', 'moped',
+        'kei-basic', 'minivan', 'luxury-minivan', 'one-box', 'taxi', 'coupe', 'bike', 'super-bike', 'moped',
     ];
     /** 車両購入価格（2026-12-18に1000→30000コインへ変更。クライアントの CAR_PRICE と合わせる） */
     private const CAR_PRICE = 30000;

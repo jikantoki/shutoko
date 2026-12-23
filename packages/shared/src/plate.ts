@@ -18,7 +18,7 @@ export function isKeiModel(model: string): boolean {
 
 /** 2輪（バイク・原付）の車種か。ナンバーの並びが4輪と違う（上段=分類番号・地名・ひらがな） */
 export function isTwoWheelModel(model: string): boolean {
-  return model === 'bike' || model === 'moped'
+  return model === 'bike' || model === 'super-bike' || model === 'moped'
 }
 
 /** 保存済みの kind から用途を取り出す（旧データの4種類も自家用／事業用に読み替える） */

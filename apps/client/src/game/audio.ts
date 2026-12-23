@@ -1172,7 +1172,7 @@ function otherEngineSpec(model: string): EngineSpec {
 
 /** 車種ごとの大きさの倍率（バイク・トラック・バスは大きめ、軽は控えめ） */
 function otherEngineLevel(model: string): number {
-  if (model === 'bike') return 1.25
+  if (model === 'bike' || model === 'super-bike') return 1.25
   if (model === 'truck') return 1.3
   if (model === 'bus') return 1.25
   if (model.startsWith('kei')) return 0.85

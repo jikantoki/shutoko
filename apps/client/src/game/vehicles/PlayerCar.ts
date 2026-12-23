@@ -70,7 +70,7 @@ export interface Impact {
 
 /** 車の重さ（kg）。ぶつかったとき、重い方ほど動かない */
 const PLAYER_MASS: Record<string, number> = {
-  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, 'kei-round': 850, 'kei-wagon': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, taxi: 1500, coupe: 1350, bike: 240, moped: 85,
+  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, 'kei-round': 850, 'kei-wagon': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, taxi: 1500, coupe: 1350, bike: 240, 'super-bike': 240, moped: 85,
 }
 export const MOB_MASS: Record<string, number> = {
   sedan: 1450, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, taxi: 1500, moped: 85, mamachari: 90, 'sport-bicycle': 80,
@@ -468,14 +468,14 @@ export class PlayerCar {
       if (vf > 0.15 || this.reverseLock || input.noReverse) {
         // 前進中（または前進から止まった保持中・自動運転）: 減速して0km/hで止まり、そのままでは後退しない
         if (vf > 0.15) this.reverseLock = true
-        if (vf > 0) acc -= input.brake * 11
+        if (vf > 0) acc -= input.brake * (spec.brake ?? 11)
         this.braking = true
       } else if (vf > -14) {
         acc -= input.brake * 4 // バック（止まっている状態から踏めば従来どおり）
       }
     }
     // 空気抵抗・転がり抵抗
-    acc -= 0.00042 * vf * Math.abs(vf)
+    acc -= 0.00042 * (spec.dragScale ?? 1) * vf * Math.abs(vf)
     if (Math.abs(vf) > 0.1) acc -= 0.15 * Math.sign(vf)
     // 坂道
     acc -= GRAVITY * Math.sin(this.pitch)

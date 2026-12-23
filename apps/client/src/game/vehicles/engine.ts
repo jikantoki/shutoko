@@ -148,6 +148,8 @@ export const ENGINES: Record<CarModel, EngineSpec> = {
   // 音は短く細い排気管と小さなマフラーで、単気筒らしい「ポポポポ」に寄せる
   moped: { cyl: 1, layout: 'inline', idle: 1800, cruise: 5500, redline: 9000, gears: [60], cvt: true, high: 0.9, sound: { runner: 0.32, runnerSpread: 0, pipe: 0.55, muffler: 0.34, mufflerRatio: 2.2, absorb: 0.45, tail: 0.12, pulseDeg: 130, lossy: 0.35, mech: 1.1, intake: 0.5, radiate: 1.0, muffle: 3200, muffleHf: 0.7, push: 0.3, imbalance: 0, airbox: 240, pops: 0.15, level: 1.05 }, name: '50cc 単気筒・CVT（無段変速）' },
   bike: { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 16000, gears: [70, 110, 150, 190, 235, 280], high: 1.5, sound: { mufflerRatio: 1.5, absorb: 0.22, rasp: 0.76, tone: 8899, pipe: 0.62, runner: 0.65, muffler: 0.47, tail: 0.15, pulseDeg: 95, runnerSpread: 0.18, lossy: 0.15, mech: 1.32, intake: 0.42, radiate: 1.0, muffle: 3610, muffleHf: 0.86, push: 0.34, imbalance: 0.07, airbox: 163, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
+
+  'super-bike': { cyl: 4, layout: 'inline', idle: 1000, cruise: 4500, redline: 16000, gears: [90, 150, 220, 300, 390, 500], high: 1.5, sound: { mufflerRatio: 1.5, absorb: 0.22, rasp: 0.76, tone: 8899, pipe: 0.62, runner: 0.65, muffler: 0.47, tail: 0.15, pulseDeg: 95, runnerSpread: 0.18, lossy: 0.15, mech: 1.32, intake: 0.42, radiate: 1.0, muffle: 3610, muffleHf: 0.86, push: 0.34, imbalance: 0.07, airbox: 163, pops: 0.3, level: 1.3 }, name: '1000cc 直列4気筒・6速（自動変速）' },
 }
 
 /** 排気系の形と音の性格（既定値に車種ごとの sound を重ねる） */

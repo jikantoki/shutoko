@@ -56,6 +56,7 @@ export const WIND_PROFILES: Record<CarModel, WindProfile> = {
   taxi: { gain: 1.05, hiss: 1700, rumble: 0.65, buffet: 0.25, whistleHz: 0, whistle: 0, name: '標準' },
   coupe: { gain: 0.85, hiss: 2600, rumble: 0.45, buffet: 0.15, whistleHz: 0, whistle: 0, name: 'スポーツ（小さく高め）' },
   bike: { gain: 1.8, hiss: 1000, rumble: 1.6, buffet: 1, whistleHz: 0, whistle: 0, name: 'バイク（ヘルメットに当たる風）' },
+  'super-bike': { gain: 1.8, hiss: 1000, rumble: 1.6, buffet: 1, whistleHz: 0, whistle: 0, name: 'バイク（ヘルメットに当たる風）' },
   moped: { gain: 1.7, hiss: 1000, rumble: 1.4, buffet: 0.9, whistleHz: 0, whistle: 0, name: '原付（ヘルメットに当たる風）' },
 }
 
