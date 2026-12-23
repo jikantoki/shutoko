@@ -52,7 +52,7 @@ import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/sha
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
-import { isGreenSignFork, prefRouteLabel } from './guideSignFork.ts'
+import { isGreenSignFork, isRestAreaName, prefRouteLabel } from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
@@ -366,7 +366,11 @@ export class GuideSigns {
       const panelFor = (e: Edge, dir: 'left' | 'right'): Panel => {
         const text = e.dest || this.routeAhead(e, jname)
         const arrow = straight(e) && !e.link ? 'up' : dir
-        const sub = e.link && /出口|出入口/.test(jname) ? '出口' : undefined
+        const sub = e.link && (isRestAreaName(text) || isRestAreaName(jname))
+          ? '休憩施設'
+          : e.link && /出口|出入口/.test(jname)
+            ? '出口'
+            : undefined
         const num = text.match(/^(\d+)号/)
         const ref = !e.link ? (num ? num[1] : e.ref || undefined) : undefined
         return { arrow, text, sub, ref, en: englishOf(text) || undefined }
@@ -379,7 +383,7 @@ export class GuideSigns {
       // JCT（首都高どうしの分岐）は従来の看板のまま
       const exitEdge = [left, right].find((e) => e.link && this.leadsToGround(e))
       const mainEdge = exitEdge === left ? right : left
-      let icExit = !!exitEdge && !mainEdge.link && !/ジャンクション|JCT|PA$|ＰＡ$|パーキング/.test(jname)
+      let icExit = !!exitEdge && !mainEdge.link && !/ジャンクション|JCT/.test(jname) && !isRestAreaName(jname)
       let exitInfo: { side: 'left' | 'right'; num?: string; name: string; en?: string } | null = null
       // 出口の名前（分岐点に名前が無ければ、ランプの少し先＝100m の出入口の点からも探す）
       const exitLookup = (edge: Edge) => {
@@ -392,8 +396,31 @@ export class GuideSigns {
         const name = junctionBase(jname) || (info?.name ? junctionBase(info.name) : '') || edge.dest.split(/[;|]/)[0] || ''
         return { info, name }
       }
-      // PA（パーキングエリア）の入口は出口ではないので従来の看板のまま
-      if (icExit && exitEdge && /PA$|ＰＡ$|パーキング/.test(exitLookup(exitEdge).name)) icExit = false
+      // PA・SA（休憩施設）の入口は出口ではない。「出口 EXIT」看板にせず、
+      // 施設名＋英語＋「休憩施設」の板にする（実物の休憩施設案内）。
+      // 分岐点の名前が「幕張PA（下り）」のように方向付きでも拾う
+      const restEdge = [left, right].find(
+        (e) => e.link && (isRestAreaName(jname) || isRestAreaName(e.dest) || isRestAreaName(exitLookup(e).name)),
+      )
+      if (restEdge) {
+        icExit = false
+        const side = restEdge === left ? 'left' : 'right'
+        const other = side === 'left' ? right : left
+        const { info, name } = exitLookup(restEdge)
+        const restName = isRestAreaName(jname)
+          ? jname
+          : isRestAreaName(name)
+            ? name
+            : restEdge.dest.split(/[;|]/).map((t) => t.trim()).find((t) => isRestAreaName(t)) || name || jname
+        const restPanel: Panel = {
+          arrow: side,
+          text: restName,
+          en: signEnglish(info?.en) || englishOf(restName) || undefined,
+          sub: '休憩施設',
+        }
+        const mainPanel: Panel = { ...panelFor(other, side === 'left' ? 'right' : 'left'), arrow: 'up' }
+        basePanels = side === 'left' ? [restPanel, mainPanel] : [mainPanel, restPanel]
+      }
       if (icExit && exitEdge) {
         const side = exitEdge === left ? 'left' : 'right'
         const { info, name } = exitLookup(exitEdge)
@@ -413,7 +440,7 @@ export class GuideSigns {
         if (nextJ) this.exitSignCounts.nextJct++
       }
       // JCT（首都高どうしの分岐）は、実写の JCT の標識にする（jctSigns.ts）
-      const jct = !icExit && /ジャンクション|JCT$/.test(jname)
+      const jct = !icExit && !restEdge && /ジャンクション|JCT$/.test(jname)
         ? { ...this.jctRows(nx, nz, basePanels), arrows: jctArrows(main, left, right, sa, sb, left === a), ...jctSignName(jname) }
         : null
       // 分岐から dist m 手前の位置。前の分岐より手前になる場合は null（配置しない）
@@ -455,6 +482,15 @@ export class GuideSigns {
         } else if (jct) {
           const d = dist >= 1000 ? `${dist / 1000}km` : dist > 0 ? `${dist}m` : undefined
           panels = [{ arrow: 'up', text: `${jct.name}JCT`, jct: { ...jct, dist: d } }]
+        } else if (restEdge) {
+          // 休憩施設は板に施設名が出ているので、白いパネルは距離だけ（分岐地点では出さない）
+          if (dist > 0) {
+            panels.splice(1, 0, {
+              arrow: 'up',
+              text: dist >= 1000 ? `${dist / 1000}km` : `${dist}m`,
+              note: true,
+            })
+          }
         } else if (jshort || dist > 0) {
           panels.splice(1, 0, {
             arrow: 'up',
@@ -642,6 +678,7 @@ export class GuideSigns {
 
   /** 分岐の先の行き先（出口の名前、または合流する路線の名前） */
   private routeAhead(e: Edge, jname: string): string {
+    if (e.link && isRestAreaName(jname)) return jname.replace(/出入口|出口/, '')
     if (e.link && /出口|出入口/.test(jname)) return jname.replace(/出入口|出口/, '')
     // 1.5km 先まで、ランプでない首都高を探してその路線名を使う
     let cur: Edge | undefined = e
