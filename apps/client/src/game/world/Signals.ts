@@ -68,7 +68,7 @@ const HEAD = { d: 0.16, h: 0.42, w: 1.22, gap: 0.4, r: 0.135 }
 const BACK = 0.2
 /** 近くのものだけ描く距離と、一度に描く数の上限 */
 const SHOW = 500
-const CAPACITY = 2500
+const CAPACITY = 4500
 /** 交差点名の板を作る距離 */
 const NAME_SHOW = 250
 /** 歩行者用（灯器・板・灯）を詰める距離。これより遠くでは数ピクセル以下 */
@@ -114,6 +114,30 @@ interface Site {
   signH: number
   /** 東京都内か（灯器の形が違う。行政界データが無ければ true = 東京式） */
   tokyo: boolean
+  /** 配置（左奥が基本。条件で右手前・左手前・右奥が付く） */
+  place: SignalPlace
+  /** 交差点名の板と歩行者用を付ける代表か（重複させない） */
+  primary: boolean
+}
+
+export type SignalPlace = 'farLeft' | 'nearRight' | 'nearLeft' | 'farRight'
+
+/**
+ * 車両用信号機の配置（全国共通、2026-12-24 実写比較）。
+ * 基本は左奥（交差点を超えてすぐ）と右手前。片道2車線以上かつ
+ * 時速50km以上では左手前（停止線すぐ）にも付ける。中央分離帯が
+ * ある道路は右手前を省略して左奥と左手前。生活道路（1車線・
+ * 40km/h以下）は左奥だけ。生活道路を除く一方通行は右手前を
+ * 表示せず左奥と右奥。表示側だけの切り替えで、MOB の停止判定や
+ * 信号の色・位相（同一交差点で共通）には影響しない。
+ */
+export function signalPlacements(e: { simLanes: number; limit: number; oneway: boolean; median: boolean }): SignalPlace[] {
+  const living = e.simLanes <= 1 && e.limit <= 40
+  if (living) return ['farLeft']
+  const nearLeft = e.simLanes >= 2 && e.limit >= 50
+  if (e.median) return ['farLeft', 'nearLeft']
+  if (e.oneway) return nearLeft ? ['farLeft', 'farRight', 'nearLeft'] : ['farLeft', 'farRight']
+  return nearLeft ? ['farLeft', 'nearRight', 'nearLeft'] : ['farLeft', 'nearRight']
 }
 
 export class Signals {
@@ -327,7 +351,8 @@ export class Signals {
     this.planned.add(e.id)
     const net = this.net
     if (e.signal < 0 || e.length <= 8) return
-    const at = placePole(net, e, Math.max(0, e.length - Math.max(3, junctionsOf(net).stopEnd[e.id] - 0.6)))
+    const J = junctionsOf(net)
+    const at = placePole(net, e, Math.max(0, e.length - Math.max(3, J.stopEnd[e.id] - 0.6)))
     if (!at) return
     const road = at.edge
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
@@ -338,22 +363,69 @@ export class Signals {
     const en = nm?.en ?? ''
     const area = this.boundaries?.areaAt(smp.x, smp.z) ?? null
     const tokyo = area ? area.prefecture === '東京都' : true
-    // 東京以外は信号機名プレートを約10%小さくし、左上に自治体名を表示する
     const signScale = tokyo ? 1 : 0.9
     const signW = name ? Math.min(3.0, 0.75 + name.length * 0.3) * signScale : 0
     const signH = name ? (en ? 0.56 : 0.44) * signScale : 0
     const city = !tokyo && name ? (area?.municipality ?? '') : ''
-    const poleLat = poleLateral(road)
-    let headLat = Math.max(RoadNetwork.laneOffset(road, 0), poleLat + 3.0)
-    if (name) headLat = Math.max(headLat, poleLat + 0.35 + signW + 0.15 + HEAD.w / 2)
-    const site: Site = {
-      edge: e, x: smp.x, y: smp.y, z: smp.z,
-      yaw: Math.atan2(-smp.dz, smp.dx), rx: -smp.dz, rz: smp.dx,
-      poleLat, headLat, name, en, city, signW, signH, tokyo,
+    const poleLatL = poleLateral(road)
+    let headLatL = Math.max(RoadNetwork.laneOffset(road, 0), poleLatL + 3.0)
+    if (name) headLatL = Math.max(headLatL, poleLatL + 0.35 + signW + 0.15 + HEAD.w / 2)
+    const headLatR = RoadNetwork.laneOffset(road, Math.max(0, road.simLanes - 1))
+    const poleLatR = Math.max(road.width / 2 + Math.max(0.45, sidewalkWidth(road) * 0.55), headLatR + 2.5)
+    const places = signalPlacements({
+      simLanes: e.simLanes, limit: e.limit, oneway: e.oneway, median: (J.median[e.id] ?? 0) !== 0,
+    })
+    // 左奥の基準点: 交差点を超えてすぐ。直進先の道路があればその入口付近、
+    // なければ終点から交差点の幅ぶん先へ進めた点
+    const farAnchor = (): { x: number; y: number; z: number } => {
+      const dx = e.xs[n] - e.xs[n - 1], dz = e.zs[n] - e.zs[n - 1]
+      const l = Math.hypot(dx, dz) || 1
+      let best: Edge | null = null
+      let bestCos = 0.55
+      for (const id of e.next) {
+        const o = net.allEdgeById(id)
+        if (!o || o.pointCount < 2) continue
+        const ox = o.xs[1] - o.xs[0], oz = o.zs[1] - o.zs[0]
+        const cos = (ox * dx + oz * dz) / (l * (Math.hypot(ox, oz) || 1))
+        if (cos > bestCos) { bestCos = cos; best = o }
+      }
+      if (best) {
+        const s2 = Math.min(best.length - 1, (J.trimStart[best.id] ?? 0) + 5)
+        net.sample(best, Math.max(1, s2), 0, smp)
+        return { x: smp.x, y: smp.y, z: smp.z }
+      }
+      net.sample(e, e.length, 0, smp)
+      const ahead = (J.stopEnd[e.id] ?? 6) + 9
+      return { x: smp.x + (dx / l) * ahead, y: smp.y, z: smp.z + (dz / l) * ahead }
     }
-    this.sites.push(site)
-    const k = this.cell(site.x, site.z)
-    ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
+    const far = farAnchor()
+    net.sample(road, at.s, 0, smp)
+    const primaryPlace: SignalPlace = places.includes('nearLeft') ? 'nearLeft' : 'farLeft'
+    for (const place of places) {
+      const isFar = place === 'farLeft' || place === 'farRight'
+      const isRight = place === 'nearRight' || place === 'farRight'
+      const anchor = isFar ? far : { x: smp.x, y: smp.y, z: smp.z }
+      const poleLat = isRight ? poleLatR : poleLatL
+      const headLat = isRight ? headLatR : headLatL
+      // 柱が車道の上・交差点の床・中央分離帯の中なら、その配置は出さない
+      const rx = -smp.dz, rz = smp.dx
+      const px = anchor.x + rx * poleLat, pz = anchor.z + rz * poleLat
+      if (!road.bridge && !road.tunnel && (J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz))) continue
+      const site: Site = {
+        edge: e, x: anchor.x, y: anchor.y, z: anchor.z,
+        yaw: Math.atan2(-smp.dz, smp.dx), rx, rz,
+        poleLat, headLat,
+        name: place === primaryPlace ? name : '',
+        en: place === primaryPlace ? en : '',
+        city: place === primaryPlace ? city : '',
+        signW: place === primaryPlace ? signW : 0,
+        signH: place === primaryPlace ? signH : 0,
+        tokyo, place, primary: place === primaryPlace,
+      }
+      this.sites.push(site)
+      const k = this.cell(site.x, site.z)
+      ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
+    }
     this.lastX = Infinity
   }
 
@@ -529,11 +601,12 @@ export class Signals {
     let range = 0
     for (const s of this.active) {
       for (const im of this.poles) this.put(im, k, s, BACK, -0.15, s.poleLat)
-      const armEnd = s.headLat + HEAD.w / 2 - 0.1
-      const len = armEnd - s.poleLat
+      // 腕は柱から灯器の反対側の端まで（右側の柱では左向きに伸びる）
+      const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
+      const len = Math.abs(armTip - s.poleLat)
       this.sc.set(1, 1, len)
-      if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, s.poleLat + len / 2, this.sc)
-      else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, s.poleLat + len / 2, this.sc)
+      if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+      else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
       const near = (s.x - x) ** 2 + (s.z - z) ** 2 < DETAIL_SHOW * DETAIL_SHOW
       if (near) {
         this.lampIndex.push(lampK++)
@@ -563,7 +636,7 @@ export class Signals {
         otherK++
       }
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
-      if ((s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
+      if (s.primary && (s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
         if (s.tokyo) {
           // 上棒一本から吊り下げ、車両用信号機の電柱から少し距離を置く。
           // 横に「自転車歩行者専用」の板、棒の上にワイヤー

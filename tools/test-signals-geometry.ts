@@ -14,6 +14,7 @@ import {
   pedRodTokyoGeometry,
   pedRodsOtherGeometry,
   signalHeadGeometry,
+  signalPlacements,
 } from '../apps/client/src/game/world/Signals.ts'
 
 function assert(cond: boolean, msg: string): void {
@@ -104,4 +105,10 @@ assert(PED_TOKYO_OFFSET >= 0.5 && PED_TOKYO_OFFSET <= 1.2, `都内歩行者信�
   const bb = rod.boundingBox!
   assert(bb.min.x < -0.7 && bb.max.x > 0.1, '都内歩行者信号は上棒一本が横に伸び灯器は先端付近から吊られる')
 }
+assert(JSON.stringify(signalPlacements({ simLanes: 1, limit: 40, oneway: false, median: false })) === '["farLeft"]', '生活道路は左奥だけ')
+assert(JSON.stringify(signalPlacements({ simLanes: 1, limit: 50, oneway: false, median: false })) === '["farLeft","nearRight"]', '基本は左奥と右手前')
+assert(signalPlacements({ simLanes: 2, limit: 50, oneway: false, median: false }).includes('nearLeft'), '片道2車線以上・50km以上は左手前も')
+assert(!signalPlacements({ simLanes: 2, limit: 40, oneway: false, median: false }).includes('nearLeft'), '40km制限では左手前なし')
+assert(JSON.stringify(signalPlacements({ simLanes: 2, limit: 60, oneway: true, median: true })) === '["farLeft","nearLeft"]', '中央分離帯は左奥と左手前')
+assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 60, oneway: true, median: false })) === '["farLeft","farRight","nearLeft"]', '一方通行は左奥と右奥（速い多車線は左手前も）')
 console.log('all OK')
