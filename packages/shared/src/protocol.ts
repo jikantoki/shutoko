@@ -9,6 +9,9 @@ import type { SignalUpdate } from './signals.ts'
 
 /**
  * 通信規格（プロトコル）の版数。2026-12-16 に導入。
+ * 版数2（2026-12-23）: 一都三県データ投入で道路エッジIDが全て変わるため、
+ * 旧データのクライアント（版数1以下）は交通配信のエッジIDを誤解釈する。
+ * そのため最低対応版数も2へ上げ、旧クライアントには更新を促して切断する。
  *
  * - クライアントは hello / view で自分の版数を申し出る。サーバーは welcome と
  *   /health で自分の版数と「受け付けるクライアントの最低版数」を返す
@@ -21,9 +24,9 @@ import type { SignalUpdate } from './signals.ts'
  * - 逆にサーバーへ届かない・応答がない場合は、クライアント側で
  *   「メンテナンス中」と表示して自動で再接続を続ける
  */
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 /** サーバーが受け付けるクライアント規格の最低版数。これ未満は更新を促して切断する */
-export const MIN_SUPPORTED_PROTOCOL = 1
+export const MIN_SUPPORTED_PROTOCOL = 2
 /** 規格が合わず更新が必要なときの WebSocket 切断コード（4000〜4999 はアプリ定義） */
 export const WS_CLOSE_UPDATE_REQUIRED = 4006
 /** ログイン必須で参加を拒否したときの切断コード */
