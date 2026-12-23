@@ -135,6 +135,13 @@ import {
   type DeliveryResult,
 } from './delivery.ts'
 import {
+  DELIVERY_CANDIDATE_CELL_M,
+  DELIVERY_MAX_STRAIGHT_M,
+  deliveryCandidateCellKey,
+  deliveryTargetDistance,
+  isDeliveryRouteLength,
+} from './deliveryOffer.ts'
+import {
   acceptJobServer,
   account,
   accountProgress,
@@ -541,7 +548,10 @@ export class Game {
   /** 配達: 次の依頼が発生する時刻と、提示中の依頼の期限、候補エッジ */
   private nextDeliveryOfferAt = 30
   private deliveryOfferExpiresAt = 0
-  private deliveryCandidates: Edge[] | null = null
+  /** 集荷・配送先候補の2km空間格子（常駐エッジが変わったら作り直す） */
+  private deliveryCandidateGrid: Map<number, Edge[]> | null = null
+  private deliveryCandidateSource: Edge[] | null = null
+  private deliveryCandidateSourceLength = -1
   private deliverySeq = 0
   /**
    * 依頼生成・受注時の経路探索を分割実行するジェネレータ。
@@ -2043,8 +2053,9 @@ export class Game {
   // ---- 配達 ----
   // 約1分（45〜75秒）ごとに、集荷地点→配達地点の依頼が発生する。
   // 集荷・配達地点は停車できる下道に置くが、移動経路は高速道路を使ってもよい。
-  // 集荷は現在地から直線400m〜3km（近くの依頼を受ける形）、配達地点は地図の範囲内なら
-  // どこでもよく、配達距離に上限はない（経路1km未満の近すぎる依頼だけ出さない）。
+  // 集荷は現在地から直線400m〜3km（近くの依頼を受ける形）、配送先は集荷から
+  // 経路20kmまで（2026-12-24。一都三県化後に30km超の案件と重い経路探索が
+  // 出ていたため。経路1km未満の近すぎる依頼も出さない）。
   // 基本報酬は経路距離1kmあたり1000コイン。受注時に法定遵守／タイムアタックを選び、
   // ボーナスは法定遵守が最大+300%（違反1回ごとに-5%）、タイムアタックが最大+200%。基本報酬は必ず出す。
   // 自動運転を50m以上使うと合計70%。
@@ -2055,37 +2066,68 @@ export class Game {
     return 45 + Math.random() * 30
   }
 
-  /** 集荷・配達地点の候補（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
-  private deliveryCandidateEdges(): Edge[] {
-    if (!this.deliveryCandidates) {
-      this.deliveryCandidates = this.net.edges.filter((e) => this.isDeliveryCandidate(e))
-    }
-    return this.deliveryCandidates
-  }
-
+  /** 集荷・配達地点の候補か（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
   private isDeliveryCandidate(e: Edge): boolean {
     return e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60
   }
 
   /**
-   * 候補一覧を分割して作る（初回だけ。全エッジ約46万本の走査を一度にやると
-   * 数十ms止まるため、依頼生成の分割実行の中で少しずつ進める）
+   * 候補の空間格子を分割して作る。常駐エッジ（粗グラフ＋近傍詳細）が
+   * タイルの追加・破棄で変わったら作り直す。以前は候補一覧から一様に
+   * 拾っていたため、一都三県化後は集荷（現在地から400m〜3km）の
+   * 当たり率が極端に下がり、失敗試行の繰り返しがフレーム落ちになっていた。
+   * 走査は1万本ごとに yield して、1フレームの予算を細かく守る。
    */
   private *ensureDeliveryCandidatesSteps(): Generator<void, void, void> {
-    if (this.deliveryCandidates) return
-    const cands: Edge[] = []
     const edges = this.net.edges
+    if (
+      this.deliveryCandidateGrid &&
+      this.deliveryCandidateSource === edges &&
+      this.deliveryCandidateSourceLength === edges.length
+    ) return
+    const grid = new Map<number, Edge[]>()
     for (let i = 0; i < edges.length; i++) {
-      if (this.isDeliveryCandidate(edges[i])) cands.push(edges[i])
-      if (i % 20000 === 19999) yield
+      const e = edges[i]
+      if (this.isDeliveryCandidate(e)) {
+        const key = deliveryCandidateCellKey(e.cx, e.cz)
+        const list = grid.get(key)
+        if (list) list.push(e)
+        else grid.set(key, [e])
+      }
+      if (i % 10000 === 9999) yield
     }
-    this.deliveryCandidates = cands
+    this.deliveryCandidateGrid = grid
+    this.deliveryCandidateSource = edges
+    this.deliveryCandidateSourceLength = edges.length
   }
 
+  /**
+   * near から直線 minDist〜maxDist の候補地点を1つ拾う。
+   * 全候補から一様に拾うとエリア拡大後に集荷の当たり率が極端に下がるため、
+   * 狙った距離・方位のセル（と隣接セル）からだけ拾う。試行回数は抑え、
+   * 1回の呼び出しがフレームを長く占有しないようにする。
+   */
   private randomDeliveryPoint(nearX: number, nearZ: number, minDist: number, maxDist: number): DeliveryPoint | null {
-    const cands = this.deliveryCandidateEdges()
-    for (let i = 0; i < 80; i++) {
-      const e = cands[Math.floor(Math.random() * cands.length)]
+    const grid = this.deliveryCandidateGrid
+    if (!grid) return null
+    for (let i = 0; i < 40; i++) {
+      const dist = deliveryTargetDistance(minDist, maxDist, Math.random())
+      const angle = Math.random() * Math.PI * 2
+      const tx = nearX + Math.cos(angle) * dist
+      const tz = nearZ + Math.sin(angle) * dist
+      // 目標セルに候補がなければ隣接セルも見る（セル境界・郊外対策）
+      let list: Edge[] | undefined
+      for (let ring = 0; ring <= 1 && !list; ring++) {
+        for (let a = -ring; a <= ring && !list; a++) {
+          for (let b = -ring; b <= ring; b++) {
+            if (Math.max(Math.abs(a), Math.abs(b)) !== ring) continue
+            const cand = grid.get(deliveryCandidateCellKey(tx + a * DELIVERY_CANDIDATE_CELL_M, tz + b * DELIVERY_CANDIDATE_CELL_M))
+            if (cand?.length) { list = cand; break }
+          }
+        }
+      }
+      if (!list) continue
+      const e = list[Math.floor(Math.random() * list.length)]
       const s = 25 + Math.random() * Math.max(1, e.length - 50)
       const smp = this.net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
       const d = Math.hypot(smp.x - nearX, smp.z - nearZ)
@@ -2145,9 +2187,11 @@ export class Game {
     yield* this.ensureDeliveryCandidatesSteps()
     const p = this.player.position
     for (let i = 0; i < 24; i++) {
+      // 試行の合間に必ず呼び出し側へ戻し、失敗が続いても1フレームを占有しない
+      if (i > 0) yield
       const pickup = this.randomDeliveryPoint(p.x, p.z, 400, 3000)
       if (!pickup) continue
-      const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, Infinity)
+      const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, DELIVERY_MAX_STRAIGHT_M)
       if (!dropoff) continue
       const pickupEdge = this.net.edgeById(pickup.edgeId)
       if (!pickupEdge) continue
@@ -2158,7 +2202,8 @@ export class Game {
       )
       if (!plan.ok) continue
       const routeM = plan.route.totalLength
-      if (routeM < 1000) continue
+      // 配送先は集荷から経路20kmまで（直線で絞ったうえで経路でも確定させる）
+      if (!isDeliveryRouteLength(routeM)) continue
       // タクシー車種のときは半分がタクシー仕事（法定遵守のみ・基本報酬3倍）になる。
       // タクシー以外ではタクシー仕事は出ない（受注できないため）
       const kind = settings.carModel === 'taxi' && Math.random() < 0.5 ? 'taxi' : 'delivery'
@@ -2320,9 +2365,12 @@ export class Game {
    * 分割実行中の経路探索を、1フレームあたりの時間予算内で進める。
    * 終わったら結果を返し、途中なら null（次フレームに続ける）。
    * 予算は描画を圧迫しない範囲に抑える（依頼生成は裏側の処理なので
-   * 2.5ms、受注はクリックへの応答なので少し多めの4ms）。
+   * 最大2ms、受注はクリックへの応答なので少し多めの4ms）。
    * 以前は6msで、生成中（数十〜百フレーム）の間ずっとフレーム時間が
    * 伸びて依頼画面が出る頃にフレーム落ちとして見えていた。
+   * 2026-12-24に再発した分は、全候補から一様に拾う集荷の当たり率低下
+   * （失敗試行の繰り返し）と20km超の経路探索が主因だったため、候補の
+   * 空間格子化・常駐変化での作り直し・経路20km上限と合わせて直した。
    */
   private advanceGen<T>(
     gen: Generator<void, T, void>,
@@ -2355,7 +2403,7 @@ export class Game {
         this.pendingOfferGen.return(null)
         this.pendingOfferGen = null
       } else {
-        const r = this.advanceGen(this.pendingOfferGen, this.frameBudget(4, 2.5, 1.5))
+        const r = this.advanceGen(this.pendingOfferGen, this.frameBudget(2, 1.5, 1))
         if (r.done) {
           this.pendingOfferGen = null
           const made = r.value
@@ -2402,7 +2450,7 @@ export class Game {
     // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない。
     // 生成は経路探索を含むため分割実行し、終わったフレームで提示する。
     // 1フレームの予算を小さくした分だけ生成に数秒かかることがあるため、
-    // 予定時刻の少し前から生成を始めて表示が遅れないようにする）
+    // 予定時刻の10秒前から生成を始めて表示が遅れないようにする）
     if (
       settings.deliveryEnabled &&
       !delivery.offer &&
@@ -2411,7 +2459,7 @@ export class Game {
       !this.jobBusy &&
       !this.bench &&
       !this.spectate &&
-      this.time >= this.nextDeliveryOfferAt - 3
+      this.time >= this.nextDeliveryOfferAt - 10
     ) {
       this.pendingOfferGen = this.makeDeliveryOfferSteps()
     }
@@ -4552,7 +4600,7 @@ export class Game {
           this.regSigns?.addEdges(nearResident, nearGround)
           this.props?.addEdges(nearResident)
           new EdgeGrid(this.net).addEdges(result.added)
-          this.deliveryCandidates = null
+          this.deliveryCandidateGrid = null
           this.lastStream = -1
         },
         onEvict: (ids, removed, x, z, keepRadius) => {
@@ -4567,7 +4615,7 @@ export class Game {
           new EdgeGrid(this.net).evictEdges(ids)
           evictRoadSegCells(this.net, x, z, keepRadius)
           evictJunctions(this.net, x, z, keepRadius + 1000)
-          this.deliveryCandidates = null
+          this.deliveryCandidateGrid = null
         },
       },
     )

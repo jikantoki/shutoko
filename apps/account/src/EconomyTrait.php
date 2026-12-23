@@ -47,8 +47,8 @@ trait EconomyTrait
      * 検証は従来どおりで、報酬の水増し防止はそちらが担う。
      */
     private const COORD_LIMIT = 120000;
-    /** 配達経路距離の上限（m）。一都三県の端から端の経路でも収まる値 */
-    private const JOB_ROUTE_MAX_M = 300000;
+    /** 集荷→配送先の経路距離の上限（m）。配達・タクシー共通で20kmまで（クライアントの DELIVERY_MAX_ROUTE_M と同じ） */
+    private const JOB_ROUTE_MAX_M = 20000;
 
     private bool $economySchemaReady = false;
 
