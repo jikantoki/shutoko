@@ -432,7 +432,7 @@ export class Game {
   private regionReloading = false
   private index!: RoadIndex
   private roads!: RoadBuilder
-  private props!: Props
+  private props: Props | null = null
   private shops: Shops | null = null
   private buildingSigns: BuildingSigns | null = null
   /** 繁華街のビルの屋上の広告塔（buildings/billboards.json） */
@@ -459,9 +459,9 @@ export class Game {
   /** 中央分離帯の先端の二灯式警告灯（交互点滅） */
   private medianWarnings!: MedianWarnings
   /** 案内標識（青・緑） */
-  private guideSigns!: GuideSigns
+  private guideSigns: GuideSigns | null = null
   /** 規制標識（道路の規制から自動で立てる） */
-  private regSigns!: RegSigns
+  private regSigns: RegSigns | null = null
   /** カントリーサイン（区界・市界・県境の標識。行政界データが無ければ null） */
   private countrySigns: CountrySigns | null = null
   /** 信号無視・一時不停止の検知用（今いる一般道のエッジと、停止線の手前の最低速度） */
@@ -862,6 +862,16 @@ export class Game {
     // 常駐させる（目的地エッジが常駐外だと経路探索が失敗するため）。
     // ここでは消さず、復元時に takeRegionResume で取り出す
     const resumePeek = peekRegionResume(Date.now(), account.user?.userId ?? '')
+    // ネットワーク取得と並行に、後段で要る取得を先に走らせる。
+    // 従来はネットワーク→アセット→地形→setback→境界→出口が全部直列で、
+    // 取得待ちだけで数秒積み上がっていた（普通のパソコンでも起動が重い一因）
+    const assetsPromise = preloadRegisteredAssets()
+    const terrainPromise = Terrain.load(`${DATA}/terrain`, tileCenter)
+    const boundariesPromise = loadJsonCached<BoundaryData>(`${DATA}/extras/boundaries.json`)
+    const exitsPromise = loadJsonCached<{ exits: ExitInfo[] }>(`${DATA}/extras/exits.json`)
+    const roadsidePromise = fetch(`${DATA}/road/setback.bin`)
+      .then(async (r) => (r.ok ? new Uint8Array(await r.arrayBuffer()) : null))
+      .catch(() => null)
     const tileNet = await loadTileNetwork(
       DATA,
       tileCenter,
@@ -898,11 +908,9 @@ export class Game {
     // 外部アセット（GLB・PBR・スカイボックス）の先読み。地形・道路・小物が
     // 組み立て時に登録済みアセットを引くため、それより前に済ませる。
     // 登録簿が空なら何もしない。失敗した要素は手続き生成にフォールバックする
-    await preloadRegisteredAssets()
+    await assetsPromise
     this.setLoading('terrain', 0, '地形を読み込み中…')
-    // タイル形式の地形では常駐中心の周りの詳細タイルを先に読む
-    // （道路ネットワークのタイル常駐と同じ中心。従来形式では使わない）
-    this.terrain = await Terrain.load(`${DATA}/terrain`, tileCenter)
+    this.terrain = await terrainPromise
     this.setLoading('terrain', 1)
     this.setLoading('networkBuild', 0, '道路を組み立て中…')
     await this.yieldToPaint()
@@ -912,7 +920,7 @@ export class Game {
     if (this.terrain && !data.terrain) applyTerrainToNetwork(this.net, this.terrain)
     this.index = new RoadIndex(this.net)
     // 道路と建物のすき間（広い歩道・植樹帯を決める。なければ標準の歩道のまま）
-    await loadRoadside(this.net, `${DATA}/road/setback.bin`)
+    await loadRoadside(this.net, `${DATA}/road/setback.bin`, roadsidePromise)
     this.setLoading('networkBuild', 1)
 
     this.setLoading('environment', 0, '街並みを組み立て中…')
@@ -923,7 +931,8 @@ export class Game {
       this.renderer,
       waterUrl,
       this.terrain,
-      `${DATA}/landuse/landuse.json`,
+      // landuse.json（約35MB）は初回表示後の遅延読み込み（deferredTasks）
+      '',
       this.quality.envSize,
     )
     this.env.setShadows(this.quality.shadows, this.quality.shadowMapSize, this.quality.shadowRadius)
@@ -935,7 +944,7 @@ export class Game {
     }
     this.scene.add(this.weatherFx.root)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
-    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`)
+    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, true)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     this.scene.add(this.eventBeacon.group)
@@ -945,12 +954,48 @@ export class Game {
     // 全体地図は10回/秒描き直すため、静的レイヤーはキャッシュして貼り付け＋
     // 動的要素（MOB・渋滞・プレイヤー）だけを毎回描く（/view と同じ cacheStatic。
     // 有効化しないと一都三県級では道路・土地利用・水面の全再描画が定常負荷になる）
-    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, { cacheStatic: true })
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, { cacheStatic: true, deferLayers: true })
     // 店・施設・看板・駐車場は初回表示に必須ではないので、プレイ画面が出た後に
     // 1つずつ読み込む。以前はアイドル時に全部同時に読み始めていて、仕上げ・
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
     // 読み込み97%付近のメモリピークの一因になっていた
     this.deferredTasks = [
+      { label: '土地利用と鉄道を読み込み中…', run: async () => {
+        // landuse.json（約35MB）・rail.json（約10MB）は取得・JSON解析・
+        // ジオメトリ構築が重いため初回表示後に回す（出るまでは色分け・
+        // 線路なしで走れる。地図の土地利用・鉄道レイヤーもここで開始）
+        this.env.loadLandUse(`${DATA}/landuse/landuse.json`)
+        this.minimap.startDeferredLayers()
+        ui.worldMap?.startDeferredLayers()
+        this.railway.start()
+      } },
+      { label: '標識を組み立て中…', run: async () => {
+        if (!this.disposed) {
+          const exitsData = await exitsPromise
+          this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
+          this.scene.add(this.guideSigns.root)
+          this.regSigns = new RegSigns(this.net)
+          this.scene.add(this.regSigns.root)
+          const boundaryData = await boundariesPromise
+          const boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
+          if (boundaries) {
+            this.countrySigns = new CountrySigns(this.net, boundaries)
+            this.scene.add(this.countrySigns.root)
+          }
+        }
+      } },
+      { label: '小物を組み立て中…', run: async () => {
+        if (!this.disposed) {
+          this.props = new Props({
+            net: this.net,
+            terrain: this.terrain,
+            shopsUrl: `${DATA}/shops/shops.json`,
+            propDensity: this.quality.propDensity,
+            treeDensity: this.quality.treeDensity,
+          })
+          this.scene.add(this.props.group)
+        }
+      } },
       { label: '住所データを読み込み中…', run: async () => {
         // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB）
         await preloadAddress(`${DATA}/extras/address.json`)
@@ -1054,7 +1099,7 @@ export class Game {
     await this.yieldToPaint()
     // 行政界（カントリーサインと東京都道の緑ガードレール判定用。約180KB。
     // 無ければ標識なし・ガードレールは白いまま）
-    const boundaryData = await loadJsonCached<BoundaryData>(`${DATA}/extras/boundaries.json`)
+    const boundaryData = await boundariesPromise
     const boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
     this.roads = new RoadBuilder(this.net, {
       lightPools: this.quality.lightPools,
@@ -1065,18 +1110,11 @@ export class Game {
     this.setLoading('roads', 1)
     this.setLoading('propsRailway', 0, '小物と鉄道を組み立て中…')
     await this.yieldToPaint()
-    // 小物・街路樹・駐車車両の自動配置（密度は画質プリセット）
-    this.props = new Props({
-      net: this.net,
-      terrain: this.terrain,
-      shopsUrl: `${DATA}/shops/shops.json`,
-      propDensity: this.quality.propDensity,
-      treeDensity: this.quality.treeDensity,
-    })
-    this.scene.add(this.props.group)
+    // 小物・街路樹・駐車車両の自動配置は初回表示後の遅延読み込み
+    // （deferredTasks。全常駐エッジ分の配置計画が起動直後だと重い）
     this.collectRoadMaterials()
     await this.yieldToPaint()
-    this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy)
+    this.railway = new Railway(`${DATA}/rail/rail.json`, this.terrain, this.roads.layout.occupancy, true)
     this.scene.add(this.railway.root)
 
     this.setLoading('propsRailway', 1)
@@ -1104,17 +1142,9 @@ export class Game {
     this.scene.add(this.signals.root)
     this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
     this.scene.add(this.medianWarnings.root)
-    // 出口番号・英語名（首都高の出口看板の「出口 502」「Iidabashi」。13KB ほど。無ければ番号の枠なし）
-    const exitsData = await loadJsonCached<{ exits: ExitInfo[] }>(`${DATA}/extras/exits.json`)
-    this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
-    this.scene.add(this.guideSigns.root)
-    await this.yieldToPaint()
-    this.regSigns = new RegSigns(this.net)
-    this.scene.add(this.regSigns.root)
-    if (boundaries) {
-      this.countrySigns = new CountrySigns(this.net, boundaries)
-      this.scene.add(this.countrySigns.root)
-    }
+    // 案内標識・規制標識・カントリーサインの配置計画は初回表示後の遅延読み込み
+    // （deferredTasks。常駐分＝粗グラフ全域＋近傍タイルの全エッジをなめるため、
+    // 起動直後にやると普通のパソコンでも数秒〜十数秒かかる）
 
     settings.plate = sanitizePlate(settings.plate, settings.carModel)
     this.player = new PlayerCar(
@@ -1563,7 +1593,7 @@ export class Game {
     work += this.roads.pendingWork
     work += this.terrain?.pendingWork ?? 0
     work += this.buildings.pendingWork
-    work += this.props.pendingWork
+    work += this.props?.pendingWork ?? 0
     work += this.env.pendingWork
     work += this.railway.pendingWork
     work += this.shops?.pendingWork ?? 0
@@ -3659,7 +3689,7 @@ export class Game {
     this.env.setWaterTier(clampWaterTier(this.quality.waterQuality))
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
-    this.props.setDensity(this.quality.propDensity, this.quality.treeDensity)
+    this.props?.setDensity(this.quality.propDensity, this.quality.treeDensity)
     const shadowType =
       this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
     if (this.renderer.shadowMap.type !== shadowType) {
@@ -4058,10 +4088,10 @@ export class Game {
       () => this.terrain?.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale()),
       () => this.railway.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale()),
       () => this.landmarks?.update(this.streamCx, this.streamCz, this.quality.viewDistance, this.streamFront),
-      () => this.guideSigns.update(this.streamCx, this.streamCz, this.quality.detailRadius * radiusScale(), this.streamFront),
-      () => this.regSigns.update(this.streamCx, this.streamCz, Math.min(900, detail())),
+      () => this.guideSigns?.update(this.streamCx, this.streamCz, this.quality.detailRadius * radiusScale(), this.streamFront),
+      () => this.regSigns?.update(this.streamCx, this.streamCz, Math.min(900, detail())),
       () => this.countrySigns?.update(this.streamCx, this.streamCz, Math.min(900, detail())),
-      () => this.props.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
+      () => this.props?.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
       // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
       () => this.shops?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
       () => this.buildingSigns?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
@@ -4742,8 +4772,8 @@ export class Game {
     // トンネル内では昼でもヘッドライトが点く
     this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
     this.remotes.setNight(sky.night)
-    this.guideSigns.setNight(sky.night)
-    this.regSigns.setNight(sky.night)
+    this.guideSigns?.setNight(sky.night)
+    this.regSigns?.setNight(sky.night)
     this.countrySigns?.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
     this.shops?.setNight(sky.night)
@@ -4905,13 +4935,13 @@ export class Game {
       hide.push(
         this.player.object,
         this.junctions.root,
-        this.guideSigns.root,
-        this.regSigns.root,
+        this.guideSigns?.root ?? null,
+        this.regSigns?.root ?? null,
         this.countrySigns?.root ?? null,
         this.signals.root,
         this.medianWarnings.root,
         this.railway.root,
-        this.props.group,
+        this.props?.group ?? null,
         this.tollBooths?.group ?? null,
         this.shops?.group ?? null,
         this.parking?.group ?? null,
@@ -4972,7 +5002,8 @@ export class Game {
         if (this.largeFacilities) keep.push(this.largeFacilities.group)
         if (this.terrain) keep.push(this.terrain.root)
         // 鉄道橋・信号・案内標識も水面に映る（万世橋周辺の鉄道橋など）
-        keep.push(this.railway.root, this.signals.root, this.guideSigns.root, this.medianWarnings.root)
+        keep.push(this.railway.root, this.signals.root, this.medianWarnings.root)
+        if (this.guideSigns) keep.push(this.guideSigns.root)
         this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
         this.roads.setReflectionView(false)
       }

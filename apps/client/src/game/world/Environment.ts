@@ -159,6 +159,8 @@ export class Environment {
   /** 水面の画質段階（読み込み前に設定されたら読み込み後に当てる） */
   private waterTier: WaterTier = 1
   private pendingLoads = 0
+  private landTerrain: Terrain | null = null
+  private landUseStarted = false
   private envNight: THREE.Texture
   private envDay: THREE.Texture
   private envSize: number
@@ -264,15 +266,11 @@ export class Environment {
     }
 
     // 海・川の水面（地面の上に重ねる。読み込みを待たずにゲームを始める）
-    // 土地利用（公園・農地など）の色分け面
-    if (landuseUrl) {
-      this.pendingLoads++
-      void LandUse.load(landuseUrl, terrain)
-        .then((landuse) => {
-          if (landuse) scene.add(landuse.group)
-        })
-        .finally(() => this.pendingLoads--)
-    }
+    // 土地利用（公園・農地など）の色分け面。landuse.json は一都三県で約35MBあり、
+    // 起動直後に読むと取得・JSON解析・三角分割が初期表示と競合するため、
+    // プレイ画面では landuseUrl を空にして初回表示後に loadLandUse で読む
+    this.landTerrain = terrain
+    if (landuseUrl) this.loadLandUse(landuseUrl)
     this.pendingLoads++
     void Water.load(waterUrl)
       .then((water) => {
@@ -295,6 +293,18 @@ export class Environment {
    * 影を出すかと、その範囲・解像度（画質プリセットの shadowRadius / shadowMapSize）。
    * 範囲を広げるほど1テクセルが粗くなるので、にじみ防止のオフセットも合わせる。
    */
+  /** 土地利用（公園・農地など）の色分け面を読み込む（初回表示後の遅延読み込み用） */
+  loadLandUse(url: string): void {
+    if (this.landUseStarted || !url) return
+    this.landUseStarted = true
+    this.pendingLoads++
+    void LandUse.load(url, this.landTerrain)
+      .then((landuse) => {
+        if (landuse) this.scene.add(landuse.group)
+      })
+      .finally(() => this.pendingLoads--)
+  }
+
   /** 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数 */
   get pendingWork(): number {
     return this.pendingLoads

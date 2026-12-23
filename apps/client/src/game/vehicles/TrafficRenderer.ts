@@ -669,7 +669,18 @@ export class TrafficRenderer {
     const back = a ? b.t - rt : 0
     const snap = b.snap
     const prev = a?.snap
-    const edges = this.net.allEdges
+    // スナップショットのエッジ番号は全域ID。部分構築では allEdges の添字と
+    // 一致しないため添字で引いてはいけない（無関係なエッジを引く・逆向きIDは
+    // 常に undefined になる）。同じエッジの車が多いので1フレーム内キャッシュする
+    const edgeCache = new Map<number, Edge | undefined>()
+    const edgeOf = (id: number): Edge | undefined => {
+      let e = edgeCache.get(id)
+      if (e === undefined && !edgeCache.has(id)) {
+        e = this.net.allEdgeById(id)
+        edgeCache.set(id, e)
+      }
+      return e
+    }
     const r2 = radius * radius
     const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
     const wheel2 = WHEEL_DISTANCE * WHEEL_DISTANCE
@@ -678,7 +689,7 @@ export class TrafficRenderer {
     // 補間で前後のエッジへはみ出す分（先読み0.3秒・押され分）として80m足す
     const cullLimit = Math.max(radius, AUDIO_RADIUS_M) + 80
     for (let i = 0; i < snap.count; i++) {
-      let edge = edges[snap.edge[i]]
+      let edge = edgeOf(snap.edge[i])
       if (!edge) continue
       // 遠くの車は位置計算（補間の表引き＋折れ線のサンプル）の前に外す。
       // MOBは既定で全域72,000台（見た目台数。実体は近傍だけ）いて、描くのは半径1.5km以内でも数百台だけなので、
@@ -699,9 +710,9 @@ export class TrafficRenderer {
         if (prev.edge[j] === snap.edge[i]) {
           s = prev.s[j] + (snap.s[i] - prev.s[j]) * f
           lanePosRaw = prev.lanePos[j] + (snap.lanePos[i] - prev.lanePos[j]) * f
-        } else if (prev.next[j] === snap.edge[i] && edges[prev.edge[j]]) {
+        } else if (prev.next[j] === snap.edge[i] && edgeOf(prev.edge[j])) {
           // 間にエッジをまたいだ: 前のデータの位置を今のエッジの手前（マイナス）として補間し、まだ前のエッジならそちらで描く
-          const pe = edges[prev.edge[j]]
+          const pe = edgeOf(prev.edge[j])!
           s = prev.s[j] - pe.length + (snap.s[i] - (prev.s[j] - pe.length)) * f
           if (s < 0) {
             s += pe.length
@@ -728,9 +739,10 @@ export class TrafficRenderer {
       }
       if (s > edge.length) {
         const nx = snap.next[i]
-        if (nx >= 0 && edges[nx]) {
+        const ne = nx >= 0 ? edgeOf(nx) : undefined
+        if (ne) {
           s -= edge.length
-          edge = edges[nx]
+          edge = ne
           if (s > edge.length) s = edge.length
         } else {
           s = edge.length

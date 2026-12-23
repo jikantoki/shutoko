@@ -16,9 +16,17 @@ export class RailLayer {
   version = 0
   private path: Path2D | null = null
   private stations: Station[] = []
+  private started = false
 
-  constructor(railUrl: string, stationsUrl: string) {
-    void loadJsonCached<{ segments: { f: number; pts: number[] }[] }>(railUrl)
+  constructor(private railUrl: string, private stationsUrl: string, defer = false) {
+    if (!defer) this.start()
+  }
+
+  /** 読み込み開始（defer 時は初回表示後に呼ぶ。rail.json は一都三県で約10MB） */
+  start(): void {
+    if (this.started) return
+    this.started = true
+    void loadJsonCached<{ segments: { f: number; pts: number[] }[] }>(this.railUrl)
       .then((data) => {
         if (!data) return
         const path = new Path2D()
@@ -33,7 +41,7 @@ export class RailLayer {
         this.version++
       })
       .catch(() => {})
-    void loadJsonCached<{ stations: Station[] }>(stationsUrl)
+    void loadJsonCached<{ stations: Station[] }>(this.stationsUrl)
       .then((data) => {
         if (data) { this.stations = data.stations; this.version++ }
       })

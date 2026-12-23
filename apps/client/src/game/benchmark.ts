@@ -165,9 +165,11 @@ export function pickBenchRoute(edges: BenchEdge[]): BenchRoute | null {
   let lengthM = start.length - startS
   let cur = start
   const seen = new Set<number>([start.id])
+  // next は全域ID。部分構築では edges の添字と一致しない
+  const byId = new Map(edges.map((e) => [e.id, e]))
   while (lengthM < BENCH_ROUTE_M) {
     const nexts = cur.next
-      .map((id) => edges[id])
+      .map((id) => byId.get(id))
       .filter((e): e is BenchEdge => !!e && e.sim && !seen.has(e.id))
     if (nexts.length === 0) break
     const [dx, dz] = dirAt(cur, false)

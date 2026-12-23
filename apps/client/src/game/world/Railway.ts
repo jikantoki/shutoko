@@ -99,7 +99,8 @@ export class Railway {
   private wireMat: THREE.LineBasicMaterial
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
 
-  constructor(url: string, private terrain: Terrain | null = null, private occupancy: RoadOccupancy | null = null) {
+  private started = false
+  constructor(private url: string, private terrain: Terrain | null = null, private occupancy: RoadOccupancy | null = null, defer = false) {
     const concrete = concreteTexture()
     this.concreteMat = new THREE.MeshStandardMaterial({
       map: concrete,
@@ -121,7 +122,15 @@ export class Railway {
     })
     // 架線は不透明にする（透明パスでの描画順・オーバードローを避ける。色は元の半透明を焼き込んだ濃さ）
     this.wireMat = new THREE.LineBasicMaterial({ color: 0x23252c })
-    void this.load(url)
+    if (!defer) this.start()
+  }
+
+  /** 読み込み開始（defer 時は初回表示後に呼ぶ。rail.json は一都三県で約10MBあり、
+   * 全区間のジオメトリ構築も起動直後だと初期表示と競合する） */
+  start(): void {
+    if (this.started) return
+    this.started = true
+    void this.load(this.url)
   }
 
   private async load(url: string): Promise<void> {

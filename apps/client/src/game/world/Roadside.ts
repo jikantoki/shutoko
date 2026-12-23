@@ -68,11 +68,22 @@ export function parseSetbackData(buf: Uint8Array, expectedEdges: number): RawDat
 }
 
 /** すき間のデータを読み込む（なければ何もしない = 今までどおりの歩道） */
-export async function loadRoadside(net: RoadNetwork, url: string): Promise<void> {
+export async function loadRoadside(
+  net: RoadNetwork,
+  url: string,
+  prefetched?: Promise<Uint8Array | null>,
+): Promise<void> {
   try {
-    const res = await fetch(url)
-    if (!res.ok) return
-    const buf = new Uint8Array(await res.arrayBuffer())
+    let buf: Uint8Array
+    if (prefetched) {
+      const b = await prefetched
+      if (!b) return
+      buf = b
+    } else {
+      const res = await fetch(url)
+      if (!res.ok) return
+      buf = new Uint8Array(await res.arrayBuffer())
+    }
     // 部分構築では全域の本数（edgeIdCapacity）、全域構築では常駐分＝全域分と照合する。
     // 全域構築でIDが疎な合成データでも従来どおり通るよう、常駐分との一致も受け付ける
     const expected = net.partial ? net.edgeIdCapacity : net.edges.length

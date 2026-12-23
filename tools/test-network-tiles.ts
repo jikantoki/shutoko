@@ -8,7 +8,7 @@
  */
 import {
   RoadNetwork, encodeNetwork, decodeNetwork, splitNetworkData, mergeNetworkData,
-  NetworkTileLoader, networkTilesInRadius,
+  NetworkTileLoader, networkTilesInRadius, junctionsOf, isMedianSide,
   type EdgeData, type NetworkData,
 } from '../packages/shared/src/index.ts'
 
@@ -189,6 +189,40 @@ check('タイルが複数ある', split.tiles.size >= 9, `${split.tiles.size}タ
     merged.points.length === N && merged.turns?.length === N,
     `${merged.points.length}/${merged.turns?.length}`)
 }
+
+// 疎な全域IDの部分構築で交差点データが落ちない（2026-12-24 起動失敗の回帰）
+// findMedians / packJunctions が全域IDを edges の添字として使い、
+// Cannot read properties of undefined (reading 'xs') で読み込みが失敗した。
+// 常駐本数より大きいIDのエッジだけを常駐させ、腕のエッジが同一実体を
+// 指すこと・中央分離帯判定が効くことを確かめる
+{
+  const mk = (id: number, from: number, to: number, pts: number[], extra: Partial<EdgeData> = {}): EdgeData => ({
+    id, from, to, pts, lanes: 2, width: 7, limit: 40, kind: 'primary',
+    link: false, oneway: true, bridge: false, tunnel: false, next: [], ...extra,
+  })
+  // 上下線が分かれた一方通行の対（中央分離帯）＋十字に交わる道。IDは全て疎
+  const edges: EdgeData[] = [
+    mk(1000, 1, 2, [0, 0, 0, 200, 0, 0]),
+    mk(1001, 3, 4, [200, 0, 12, 0, 0, 12]),
+    mk(1002, 5, 9, [100, 0, -100, 100, 0, 0], { oneway: false, kind: 'secondary' }),
+    mk(1003, 9, 6, [100, 0, 0, 100, 0, 100], { oneway: false, kind: 'secondary' }),
+    mk(1004, 7, 9, [0, 0, 0, 100, 0, 0], { oneway: false, kind: 'secondary' }),
+    mk(1005, 9, 8, [100, 0, 0, 200, 0, 0], { oneway: false, kind: 'secondary' }),
+  ]
+  const sparse: NetworkData = {
+    version: 1, origin: { lat: 35.6795, lon: 139.7625 }, edges, points: [], turns: [],
+  }
+  const net = new RoadNetwork(sparse, { partial: true, totalEdges: 2000, totalAllEdges: 3000 })
+  const J = junctionsOf(net)
+  check('疎な全域IDの部分構築で junctionsOf が落ちない', J.junctions.length > 0,
+    `junctions=${J.junctions.length}`)
+  const armsOk = J.junctions.every((j) => j.arms.every((a) => a.edge !== undefined && net.edgeById(a.edge.id) === a.edge))
+  check('交差点の腕が常駐エッジの同一実体を指す', armsOk)
+  const e1000 = net.edgeById(1000)!
+  check('中央分離帯の側判定が効く', isMedianSide(J, e1000, 1) || isMedianSide(J, e1000, -1),
+    `median[1000]=${J.median[1000]}`)
+}
+
 
 console.log(failures ? `\n${failures}件失敗` : '\n全て合格')
 process.exit(failures ? 1 : 0)

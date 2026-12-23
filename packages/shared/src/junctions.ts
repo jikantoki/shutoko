@@ -987,6 +987,10 @@ class JunctionView implements Junction {
 
 function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
   const n = raw.length
+  // armEdge には全域IDではなく net.edges の添字を入れる（部分構築では
+  // 添字≠全域IDで、全域IDを添字に使うと undefined のエッジを引いて落ちる。
+  // 2026-12-24 起動失敗の原因）。全域構築では添字=IDなので Map は作らない
+  const indexOf = net.partial ? new Map(net.edges.map((e, i) => [e.id, i])) : null
   let ringTotal = 0, cornerTotal = 0, armTotal = 0
   for (const j of raw) {
     ringTotal += j.ring.length
@@ -1018,7 +1022,7 @@ function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
     store.armStart[i + 1] = store.armStart[i] + j.arms.length
     j.arms.forEach((a, k) => {
       const ai = store.armStart[i] + k
-      store.armEdge[ai] = a.edge.id
+      store.armEdge[ai] = indexOf ? (indexOf.get(a.edge.id) ?? -1) : a.edge.id
       store.armFlags[ai] = (a.atStart ? 1 : 0) | (a.tactile ? 2 : 0)
       store.armVals.set([a.hw, a.walk, a.mouth, a.cw0, a.cw1, a.stop, a.stopLat0, a.stopLat1], ai * 8)
     })
@@ -1291,27 +1295,28 @@ function findMedians(net: RoadNetwork): Uint8Array {
   const gx0 = Math.floor(minX / CELL), gz0 = Math.floor(minZ / CELL)
   const gw = Math.floor(maxX / CELL) - gx0 + 1
   const gh = Math.floor(maxZ / CELL) - gz0 + 1
-  const each = (fn: (cell: number, e: Edge, i: number) => void) => {
-    for (const e of cand) {
+  const each = (fn: (cell: number, ei: number, e: Edge, i: number) => void) => {
+    cand.forEach((e, ei) => {
       for (let i = 0; i < e.pointCount - 1; i++) {
         const x0 = Math.floor(Math.min(e.xs[i], e.xs[i + 1]) / CELL) - gx0
         const x1 = Math.floor(Math.max(e.xs[i], e.xs[i + 1]) / CELL) - gx0
         const z0 = Math.floor(Math.min(e.zs[i], e.zs[i + 1]) / CELL) - gz0
         const z1 = Math.floor(Math.max(e.zs[i], e.zs[i + 1]) / CELL) - gz0
         for (let gx = x0; gx <= x1; gx++) {
-          for (let gz = z0; gz <= z1; gz++) fn(gx * gh + gz, e, i)
+          for (let gz = z0; gz <= z1; gz++) fn(gx * gh + gz, ei, e, i)
         }
       }
-    }
+    })
   }
   const cellStart = new Int32Array(gw * gh + 1)
   each((c) => cellStart[c + 1]++)
   for (let i = 0; i < gw * gh; i++) cellStart[i + 1] += cellStart[i]
   const cellItems = new Int32Array(cellStart[gw * gh] * 2)
   const fill = cellStart.slice(0, gw * gh)
-  each((c, e, i) => {
+  each((c, ei, _e, i) => {
     const k = fill[c]++ * 2
-    cellItems[k] = e.id
+    // 全域IDではなく cand の添字（部分構築では添字≠全域ID）
+    cellItems[k] = ei
     cellItems[k + 1] = i
   })
   for (const e of cand) {
@@ -1330,7 +1335,7 @@ function findMedians(net: RoadNetwork): Uint8Array {
           if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) continue
           const cell = cx * gh + cz
           for (let k = cellStart[cell] * 2; k < cellStart[cell + 1] * 2; k += 2) {
-            const o = edges[cellItems[k]]
+            const o = cand[cellItems[k]]
             if (o === e) continue
             const i = cellItems[k + 1]
             const vx = o.xs[i + 1] - o.xs[i], vz = o.zs[i + 1] - o.zs[i]

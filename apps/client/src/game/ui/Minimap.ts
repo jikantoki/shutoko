@@ -40,12 +40,12 @@ export class Minimap {
   private subway: SubwayLayer
   private net: RoadNetwork
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '') {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '', deferLayers = false) {
     this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
-    this.landuse = new LandUseLayer(landuseUrl)
-    this.rail = new RailLayer(railUrl, stationsUrl)
+    this.landuse = new LandUseLayer(landuseUrl, deferLayers)
+    this.rail = new RailLayer(railUrl, stationsUrl, deferLayers)
     this.subway = new SubwayLayer(subwayUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
@@ -54,6 +54,12 @@ export class Minimap {
       seen.add(p.name)
       this.labels.push({ name: p.name, x: p.x, z: p.z })
     }
+  }
+
+  /** 遅延させた土地利用・鉄道レイヤーの読み込み開始（初回表示後） */
+  startDeferredLayers(): void {
+    this.landuse.start()
+    this.rail.start()
   }
 
   draw(

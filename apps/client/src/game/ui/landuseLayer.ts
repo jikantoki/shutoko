@@ -14,9 +14,18 @@ export class LandUseLayer {
   /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
   version = 0
   private shapes: Shape[] | null = null
+  private started = false
 
-  constructor(url: string) {
-    void loadLandUseData(url).then((data) => {
+  constructor(private url: string, defer = false) {
+    if (!defer) this.start()
+  }
+
+  /** 読み込み開始（defer 時は初回表示後に呼ぶ。landuse.json は一都三県で約35MBあり、
+   * 起動直後に読むと取得・JSON解析が初期表示と競合して普通のパソコンでも重い） */
+  start(): void {
+    if (this.started || !this.url) return
+    this.started = true
+    void loadLandUseData(this.url).then((data) => {
       if (!data) return
       this.shapes = data.polygons.map((poly) => {
         const path = new Path2D()

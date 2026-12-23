@@ -1264,24 +1264,45 @@ export class GuideSigns {
       }))
   }
 
-  private namedSignals: { x: number; z: number; name: string; en?: string }[] | null = null
+  // 名前付き信号は格子索引で引く。以前は青看板の行き先探索のたびに
+  // 全件（2026-12-24実測18,325件）を線形探索していて、常駐分だけで
+  // 約59,678回×全件となり青看板生成の大半（VM実測約33秒）を占めていた。
+  // 問い合わせ半径は30mなので100m格子の近傍9セルだけ見れば足りる
+  private namedSignalGrid: Map<string, { x: number; z: number; name: string; en?: string; order: number }[]> | null = null
   private namedSignalInfoNear(
     x: number,
     z: number,
     r: number,
   ): { name: string; en?: string } | null {
-    if (!this.namedSignals) {
-      this.namedSignals = this.net.points
-        .filter((p) => p.kind === 'traffic_signals' && p.name)
-        .map((p) => ({ x: p.x, z: p.z, name: p.name!, en: p.en }))
+    const CELL = 100
+    if (!this.namedSignalGrid) {
+      this.namedSignalGrid = new Map()
+      let order = 0
+      for (const p of this.net.points) {
+        if (p.kind !== 'traffic_signals' || !p.name) continue
+        const item = { x: p.x, z: p.z, name: p.name, en: p.en, order: order++ }
+        const key = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`
+        ;(this.namedSignalGrid.get(key) ?? this.namedSignalGrid.set(key, []).get(key)!).push(item)
+      }
     }
     let best: { name: string; en?: string } | null = null
+    let bestOrder = Infinity
     let bd = r
-    for (const p of this.namedSignals) {
-      const d = Math.hypot(p.x - x, p.z - z)
-      if (d < bd) {
-        bd = d
-        best = { name: p.name, en: p.en }
+    const cx0 = Math.floor((x - r) / CELL)
+    const cx1 = Math.floor((x + r) / CELL)
+    const cz0 = Math.floor((z - r) / CELL)
+    const cz1 = Math.floor((z + r) / CELL)
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        for (const p of this.namedSignalGrid.get(`${cx},${cz}`) ?? []) {
+          const d = Math.hypot(p.x - x, p.z - z)
+          // 同距離は従来の全件走査と同じく先に出たものを残す
+          if (d < bd || (d === bd && p.order < bestOrder)) {
+            bd = d
+            bestOrder = p.order
+            best = { name: p.name, en: p.en }
+          }
+        }
       }
     }
     return best

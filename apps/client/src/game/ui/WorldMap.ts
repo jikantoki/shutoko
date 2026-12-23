@@ -23,6 +23,8 @@ export interface WorldMapOptions {
    * キャッシュを拡縮して見せ、止まってから描き直す。
    */
   cacheStatic?: boolean
+  /** 土地利用・鉄道レイヤーの読み込みを初回表示後まで遅らせる（プレイ画面用） */
+  deferLayers?: boolean
   /** 拡大時だけ生活道路タイルを重ねる層（/view の粗グラフ地図用） */
   detail?: ViewDetailTiles | null
 }
@@ -101,8 +103,8 @@ export class WorldMap {
     this.detail = options.detail ?? null
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
-    this.landuse = new LandUseLayer(landuseUrl)
-    this.rail = new RailLayer(railUrl, stationsUrl)
+    this.landuse = new LandUseLayer(landuseUrl, options.deferLayers ?? false)
+    this.rail = new RailLayer(railUrl, stationsUrl, options.deferLayers ?? false)
     this.subway = new SubwayLayer(subwayUrl)
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
@@ -118,6 +120,12 @@ export class WorldMap {
       seen.add(p.name)
       this.labels.push({ name: p.name, x: p.x, z: p.z })
     }
+  }
+
+  /** 遅延させた土地利用・鉄道レイヤーの読み込み開始（初回表示後） */
+  startDeferredLayers(): void {
+    this.landuse.start()
+    this.rail.start()
   }
 
   draw(canvas: HTMLCanvasElement, view: MapView, live: MapLive): void {
