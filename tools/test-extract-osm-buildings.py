@@ -52,6 +52,15 @@ check("用途: 不明", ex.usage_class({"building": "yes"}) == 0)
 check("推定: 住宅は低層", ex.estimate_height(1, 80) == 6.5)
 check("推定: 大きい倉庫でも高くしすぎない", ex.estimate_height(9, 20000) == 12.0)
 check("推定: 車庫は低い", ex.estimate_height(11, 30, "garage") == 3.0)
+# 種類コード（一軒家／集合住宅の区別を用途へ潰さず保持する）
+check("種類: house/detached", ex.building_kind({"building": "house"}) == 1
+      and ex.building_kind({"building": "detached"}) == 1)
+check("種類: apartments", ex.building_kind({"building": "apartments"}) == 2)
+check("種類: residential", ex.building_kind({"building": "residential"}) == 3)
+check("種類: terrace/semidetached", ex.building_kind({"building": "terrace"}) == 4
+      and ex.building_kind({"building": "semidetached_house"}) == 4)
+check("種類: yes/その他は不明", ex.building_kind({"building": "yes"}) == 0
+      and ex.building_kind({"building": "retail"}) == 0)
 check("対象外 building", not ex.is_building({"building": "construction"}))
 check("対象 building", ex.is_building({"building": "yes"}))
 

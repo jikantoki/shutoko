@@ -48,6 +48,7 @@ tools/
   test-overpass.ts       一般道オーバーパス（防音壁・中央分離帯・ラバーポール）の対象判定と寸法の検証
   test-median-barrier.ts 対向車線への中央バリア（上下線が重なる区間の境目）の合成ネットワーク検証（--experimental-transform-types が要る）
   test-roadside-setback.ts setback.bin の読み込み検証（タイル方式の部分構築でも全域分が採用され広い歩道・植樹帯が効くこと、本数不一致・形式違いの棄却）
+  test-building-class.ts 建物分類（一軒家／アパート寄り／マンション寄り／その他）・規模・確度の判定と、BLU1/BLU3・旧形式タイルの読み取り検証
   osm/extract_water.py   OSM から海・川の水面（water.json）を作る
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る（既存より bbox が縮む生成は --allow-shrink なしでは上書きしない。SHUTOKO_AREA 付け忘れで線路だけ狭い範囲になる事故防止）
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
@@ -66,7 +67,7 @@ tools/
   osm/extract_auto.py   OSM からガソリンスタンド・ディーラー・整備工場（facilities/auto.json）を作る
   osm/extract_building_types.py OSM の building タグから建物の種類（osm-buildings.json）を作る
   osm/extract_building_names.py OSM の building＋name タグから建物名（buildings/building-names.json）を作る
-  osm/extract_osm_buildings.py PLATEAU が無い8市＋千葉市中央区以外の5区向けに、関東PBFから OSM 建物の足元形状・高さ（タグ／階数／推定）を補完入力JSONにする（行政界で対象だけに絞り、convert-bldg.ts --osm-supplement で LOD1 として足す。test-extract-osm-buildings.py で検証）
+  osm/extract_osm_buildings.py PLATEAU が無い8市＋千葉市中央区以外の5区向けに、関東PBFから OSM 建物の足元形状・高さ（タグ／階数／推定）・building種類コード・階数を補完入力JSONにする（行政界で対象だけに絞り、convert-bldg.ts --osm-supplement で LOD1 として足す。test-extract-osm-buildings.py で検証）
   osm/pbf_inputs.py     関東PBFから、各抽出スクリプトの --input 用JSON（Overpass応答形式）をステップ別に作る（範囲拡大時のOverpass代替。店・施設・駐車場・建物種類/名・extras・出口・鉄道・水面・土地利用・駅・行政界等）
   osm/tile_points.py    点データ（店・施設・看板・建物名）を1kmタイル＋manifestに分割する（全域化の遅延読み込み用）
   jartic/extract_jartic.py JARTIC の交通規制情報から範囲内の分を取り出す

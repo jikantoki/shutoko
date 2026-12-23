@@ -2,15 +2,19 @@
  * 建物タイルから、描画用の形状データを作る。
  * ふだんは Web Worker（buildingWorker.ts）で動かし、Worker が使えない環境ではメインの処理で動かす。
  *
- *   BLU1（LOD1）… 足元の形＋高さから「豆腐」を組み立てる（用途クラス付き）
- *   BLU2（LOD2）… 変換ツールが作った三角形をそのまま使う（位置は 2cm 単位の整数）
- *   旧形式 BLD1 / BLD2（用途なし）も読める。その場合の用途は 0（不明）
+ *   BLU1（LOD1）… 足元の形＋高さから「豆腐」を組み立てる（用途クラス＋建物分類付き）
+ *   BLU3（LOD2）… 変換ツールが作った三角形をそのまま使う（位置は 2cm 単位の整数）
+ *   旧形式 BLD1 / BLD2（用途なし）・BLU2（分類なし）も読める。
+ *   分類が無い旧データは用途と高さ・足元面積から推定する（確度C）
  *
  * 窓の位置はシェーダーで「面の向き」と位置から計算する。面の向き（法線）はここで三角形から求める。
  * （シェーダーで位置の変化から求めると、座標が大きい場所で誤差が出て窓がザラつくため）
  * seed = 建物の高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス(0〜11)。外壁パターンを選ぶのに使う。
- * seed2 = 建物ごとの16bit乱数（2026-12-16）。seed の乱数が4bit（16通り）しかなく
- * 壁色・窓格子の位相が繰り返して見えたため、足元の外接矩形の中心から作って足した。
+ * seed2 = 建物ごとの16bit値。上位3bitが建物分類（一軒家／アパート寄り／
+ * マンション寄り／その他）、次の2bitが規模、残り11bitが乱数（2026-12-23。
+ * 以前は16bit全部が乱数だった。11bitでも壁色・窓格子の位相の繰り返しは目立たない）。
+ * seed の乱数が4bit（16通り）しかなく壁色・窓格子の位相が繰り返して見えたため、
+ * 足元の外接矩形の中心から作って足した。
  * データ形式は変えず、形状づくりのときに生成する。LOD1 は足元の外接矩形、
  * LOD2 は三角形でつながった頂点の塊（≒1棟）の外接矩形から作るので、
  * 中心が1m単位で一致する限り LOD 切替でも同じ値になる。
@@ -19,6 +23,12 @@ import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
 import { insideTollBoothZone } from './tollBoothsData.ts'
 import { insideRoadStructure, isRoadStructureBuilding } from './roadStructuresData.ts'
+import {
+  buildingScale,
+  classifyBuilding,
+  packSeed2,
+  unpackUsageField,
+} from '../../../../../packages/shared/src/buildingClass.ts'
 
 export interface BuildingRequest {
   key: string
@@ -33,7 +43,7 @@ export interface BuildingResult {
   /** 面の向き（-32767〜32767 で -1〜1） */
   normal: Int16Array
   seed: Uint16Array
-  /** 建物ごとの16bit乱数（壁色の色相・階高/窓間隔・格子の位相のばらつき用） */
+  /** 上位3bit分類＋2bit規模＋11bit乱数（壁色の色相・階高/窓間隔・格子の位相のばらつき用） */
   seed2: Uint16Array
   index: Uint32Array
   /** Uint16 の位置を m に戻すための倍率と原点（LOD1 は 1 と 0） */
@@ -118,7 +128,10 @@ function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, o
 
 export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
   const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4))
-  const r = magic === 'BLD2' || magic === 'BLU2' ? buildLod2(key, buffer, magic === 'BLU2') : buildLod1(key, buffer, magic === 'BLU1')
+  const r =
+    magic === 'BLD2' || magic === 'BLU2' || magic === 'BLU3'
+      ? buildLod2(key, buffer, magic)
+      : buildLod1(key, buffer, magic === 'BLU1')
   r.normal = computeNormals(r.position, r.index)
   return r
 }
@@ -152,7 +165,7 @@ function computeNormals(pos: ArrayLike<number>, idx: Uint32Array): Int16Array {
   return out
 }
 
-function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): BuildingResult {
+function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingResult {
   const dv = new DataView(buffer)
   const count = dv.getUint32(4, true)
   const originX = dv.getFloat32(8, true)
@@ -164,8 +177,29 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   const position = new Uint16Array(buffer.slice(o, o + vc * 6))
   o += vc * 6
   const seed = new Uint16Array(buffer.slice(o, o + vc * 2))
-  // 旧形式は乱数の下位4bitが用途ではないので、不明（0）にそろえる
-  if (!hasUsage) for (let i = 0; i < vc; i++) seed[i] &= 0xfff0
+  // 頂点ごとの分類・規模（seed2 の上位ビットへ詰める分）
+  const clsScale = new Uint16Array(vc)
+  if (magic === 'BLD2') {
+    // 旧形式は乱数の下位4bitが用途ではないので、不明（0）にそろえる
+    for (let i = 0; i < vc; i++) seed[i] &= 0xfff0
+  }
+  for (let i = 0; i < vc; i++) {
+    const height = Math.floor(seed[i] / 256)
+    const usage = seed[i] & 15
+    let cls: number
+    if (magic === 'BLU3') {
+      // BLU3 の seed 下位: 乱数1bit × 128 + 分類3bit × 16 + 用途
+      cls = (seed[i] >> 4) & 7
+    } else {
+      // BLU2 / BLD2 は分類が無いため用途と高さから推定する（確度C）
+      cls = classifyBuilding({ usage, usageKnown: false, height, area: 0 }).cls
+    }
+    clsScale[i] = packSeed2(0, cls, buildingScale(height, 0))
+    // シェーダー側の seed 解釈（乱数4bit × 16 + 用途）にそろえ直す。
+    // 乱数4bitは分類で上書きされていた分を高さと用途から作り直す
+    const rand4 = (height * 7 + usage * 5 + cls * 3) & 15
+    seed[i] = height * 256 + rand4 * 16 + usage
+  }
   o += vc * 2
   if (o % 4) o += 4 - (o % 4)
   let index = new Uint32Array(buffer.slice(o, o + ic * 4))
@@ -208,7 +242,9 @@ function buildLod2(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   }
   o += ic * 4
   const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
-  const seed2 = lod2Seed2(position, index, originX, originZ)
+  const seed2raw = lod2Seed2(position, index, originX, originZ)
+  const seed2 = new Uint16Array(vc)
+  for (let i = 0; i < vc; i++) seed2[i] = clsScale[i] | (seed2raw[i] & 0x7ff)
   return { key, count, position, normal: new Int16Array(0), seed, seed2, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
 }
 
@@ -258,7 +294,8 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // 建物ごとにばらばらの値（0〜1）。屋上の高さと壁の位置をほんの少しずらして、重なりのチラつきを防ぐ
     const jitter = ((Math.imul(b + 1, 2654435761) >>> 0) % 10007) / 10007
     const baseH = dv.getUint16(o + 2, true) / 10
-    const usage = hasUsage ? dv.getUint16(o + 4, true) & 15 : 0
+    const field = hasUsage ? unpackUsageField(dv.getUint16(o + 4, true)) : { usage: 0, cls: 0, scale: 0, confidence: 0 }
+    const usage = field.usage
     const h = baseH + jitter * 0.6
     o += headSize
     pts.length = 0
@@ -287,8 +324,22 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // （roadStructuresData.ts。中心と高さの一致で見分けるので隣の棟は消えない）
     if (isRoadStructureBuilding(cx / n, cz / n, baseH)) continue
     const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
+    // 分類が詰まっていない旧タイルは用途・高さ・足元面積から推定する（確度C）
+    let cls = field.cls
+    let scaleTier = field.scale
+    if (cls === 0) {
+      let area2 = 0
+      for (let i = 0, j = n - 1; i < n; j = i++) area2 += xs[j] * zs[i] - xs[i] * zs[j]
+      const c = classifyBuilding({ usage, usageKnown: false, height: baseH, area: Math.abs(area2) / 2 })
+      cls = c.cls
+      scaleTier = c.scale
+    }
     // seed2 は足元の外接矩形の中心から（LOD2 の塊の外接矩形とそろえるため、縮める前に取る）
-    const sd2 = buildingSeed2((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2)
+    const sd2 = packSeed2(
+      buildingSeed2((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2),
+      cls,
+      scaleTier,
+    )
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3
     const mx = cx / n, mz = cz / n

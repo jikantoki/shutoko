@@ -14,8 +14,11 @@
       --boundaries work/metro-expanded/boundaries.json
 
 出力は convert-bldg.ts --osm-supplement が読む形式:
-  {"buildings": [[高さm, 用途クラス, [x,z,x,z,...]], ...],
+  {"buildings": [[高さm, 用途クラス, [x,z,x,z,...], 種類コード, 階数], ...],
    "stats": {...}}
+種類コードは building=* の区別（0不明 / 1一戸建て系 / 2集合住宅 /
+3 residential / 4長屋・二戸建て）で、建物分類（一軒家／アパート寄り／
+マンション寄り）の判定に使う。階数は building:levels（無ければ0）。
 座標はゲーム内座標（x=東、z=南、メートル、0.1m丸め）。
 高さは height タグ、次に building:levels（用途別の階高）、
 どちらも無ければ用途と足元面積からの推定。推定分には建物ID由来の
@@ -79,6 +82,20 @@ SKIP_BUILDING = {
     "no", "demolished", "destroyed", "ruins", "abandoned", "construction",
     "proposed", "planned", "bridge", "collapsed",
 }
+# building=* → 種類コード（packages/shared/src/buildingClass.ts の OSM_KIND_* と共通。
+# 用途クラスへ潰すと一戸建てと集合住宅の区別が消えるため別に保持する）
+BUILDING_KIND = {
+    "house": 1, "detached": 1, "bungalow": 1, "cabin": 1, "farm": 1,
+    "apartments": 2, "dormitory": 2,
+    "residential": 3,
+    "terrace": 4, "semidetached_house": 4,
+}
+
+
+def building_kind(tags):
+    return BUILDING_KIND.get(tags.get("building", ""), 0)
+
+
 # building:levels を高さに直すときの階高（m）。用途で天井高が違う
 FLOOR_HEIGHT = {1: 3.0, 2: 3.0, 3: 3.6, 4: 3.6, 5: 3.2, 6: 3.8,
                 7: 3.6, 8: 3.6, 9: 5.0, 10: 5.0, 11: 3.0, 0: 3.2}
@@ -384,6 +401,7 @@ def main():
     by_city = Counter()
     by_basis = Counter()
     by_usage = Counter()
+    by_kind = Counter()
     heights = []
 
     def accept(element_key, tags, coords_list):
@@ -403,7 +421,11 @@ def main():
                 stats["outside_target"] += 1
                 continue
             height, basis = building_height(tags, usage, area, element_key)
-            buildings.append([round(height, 1), usage, pts])
+            levels = parse_levels(tags.get("building:levels")) or 0
+            kind = building_kind(tags)
+            buildings.append([round(height, 1), usage, pts, kind,
+                              int(levels) if levels <= 200 else 0])
+            by_kind[kind] += 1
             by_city[city] += 1
             by_basis[basis] += 1
             by_usage[usage] += 1
@@ -478,6 +500,7 @@ def main():
         "by_city": dict(sorted(by_city.items())),
         "by_height_basis": dict(sorted(by_basis.items())),
         "by_usage": {str(k): v for k, v in sorted(by_usage.items())},
+        "by_kind": {str(k): v for k, v in sorted(by_kind.items())},
         "height_m": {
             "min": pct(0), "p25": pct(0.25), "median": pct(0.5),
             "p75": pct(0.75), "p95": pct(0.95), "max": pct(1),

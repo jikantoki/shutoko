@@ -156,13 +156,16 @@ export class Landmarks {
     return mat
   }
 
-  /** 形状に seed 属性（高さ×256＋乱数×16＋用途）と seed2（建物ごとの16bit乱数）を付ける */
+  /** 形状に seed 属性（高さ×256＋乱数×16＋用途）と seed2（分類＋規模＋乱数）を付ける */
   private withSeed<T extends THREE.BufferGeometry>(geo: T, lm: LandmarkLocal, height: number): T {
     const count = geo.getAttribute('position').count
     const rand = Math.floor(this.hashName(lm.name, 7) * 16)
     const seed = Math.round(height) * 256 + rand * 16 + this.usageOf(lm)
     geo.setAttribute('seed', new THREE.BufferAttribute(new Float32Array(count).fill(seed), 1))
-    const seed2 = Math.floor(this.hashName(lm.name, 101) * 65536)
+    // seed2 上位3bitは建物分類・次の2bitは規模（buildingClass.ts）。
+    // ランドマークは分類不明（0）のまま、規模だけ高さで付ける
+    const scaleTier = height >= 45 ? 3 : height >= 18 ? 2 : height >= 9 ? 1 : 0
+    const seed2 = (scaleTier << 11) | Math.floor(this.hashName(lm.name, 101) * 2048)
     geo.setAttribute('seed2', new THREE.BufferAttribute(new Float32Array(count).fill(seed2), 1))
     return geo
   }

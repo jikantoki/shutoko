@@ -3,9 +3,13 @@
  *
  * 画像は使わず、壁の「横の位置」と「高さ」（m）から窓の格子を計算して描く。
  * 面の向きと位置から窓の位置を求めるので、LOD1（箱）にも LOD2（屋根の形あり）にも同じように使える。
- * 外壁のパターンは13種類あり、PLATEAU の用途クラス（seed の下位4bit）で選ぶ。
+ * 外壁のパターンは15種類あり、建物分類（seed2 上位3bit。一軒家／アパート寄り／
+ * マンション寄り／その他）と用途クラス（seed の下位4bit）で選ぶ（2026-12-23）。
+ * 分類は変換側で用途・構造・階数・高さ・足元面積から確度3段階で判定したもの
+ * （packages/shared/src/buildingClass.ts）。規模（seed2 の次の2bit）も窓間隔等に反映する。
  * 用途が不明な建物は高さと乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
- *   用途: 1 住宅→5 / 2 共同住宅→3 / 3 店舗→4 / 4 業務→0・1・2 / 5 宿泊→0・1 /
+ *   分類: 一軒家→13・5・12 / アパート寄り→14・5 / マンション寄り→3・7・11
+ *   用途: 3 店舗→4 / 4 業務→0・1・2 / 5 宿泊→0・1 /
  *         6 文化厚生・7 教育・8 官公庁→0・1 / 9 運輸倉庫・10 工場→6
  *
  *   0 オフィス     … 格子状の窓
@@ -21,6 +25,8 @@
  *  10 フィン付きガラス … 縦フィンのカーテンウォール
  *  11 打ちっぱなし … 型枠の目地とPコン跡
  *  12 レンガ       … レンガ積みの目地（低層）
+ *  13 一軒家       … 横張りサイディングと小さめの窓（店舗なし）
+ *  14 アパート     … 薄いサイディング／ALC、ベランダと外廊下っぽい横帯
  *
  * 汚れ（雨だれ・排気の黒ずみ・色むら・足元の跳ね返り・窓台の下の筋）、窓ごとの
  * カーテン／ブラインド／開いた窓／窓際の物の影、バルコニーの手すりと洗濯物、
@@ -61,6 +67,7 @@ import { TERRAIN_GLSL } from './Terrain.ts'
 export const FACADE_NAMES = [
   'オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫',
   'タイル張り', '石張り', '金属パネル', 'フィン付きガラス', '打ちっぱなし', 'レンガ',
+  '一軒家', 'アパート',
 ]
 
 const vertexShader = /* glsl */ `
@@ -219,13 +226,21 @@ const fragmentShader = /* glsl */ `
     return vec3(0.74, 0.84, 0.72);
   }
 
-  // 用途クラスで外壁パターンを選ぶ（不明なときは高さと乱数）。r / r2 は建物ごとの乱数
+  // 分類と用途クラスで外壁パターンを選ぶ（不明なときは高さと乱数）。r / r2 は建物ごとの乱数
   //   0 オフィス / 1 連続窓 / 2 ガラス張り / 3 マンション / 4 雑居ビル / 5 低層タイル / 6 工場・倉庫
   //   7 タイル張り / 8 石張り / 9 金属パネル / 10 フィン付きガラス / 11 打ちっぱなし / 12 レンガ
-  int pickStyle(float h, float r, float r2, float usage) {
+  //   13 一軒家 / 14 アパート
+  //   分類 cls: 0 不明 / 1 一軒家 / 2 アパート寄り / 3 マンション寄り / 4 その他
+  int pickStyle(float h, float r, float r2, float usage, int cls, int scaleTier) {
     int u = int(usage + 0.5);
-    if (u == 1) return r < 0.5 ? 5 : (r < 0.68 ? 12 : (r < 0.86 ? 7 : 11));       // 住宅
-    if (u == 2) return r < 0.55 ? 3 : (r < 0.75 ? 7 : (r < 0.9 ? 11 : 12));       // 共同住宅
+    if (cls == 1) return r < 0.55 ? 13 : (r < 0.75 ? 5 : (r < 0.9 ? 12 : 7));     // 一軒家
+    if (cls == 2) return r < 0.6 ? 14 : (r < 0.8 ? 5 : (r < 0.92 ? 13 : 12));      // アパート寄り
+    if (cls == 3) {                                                                // マンション寄り
+      if (h >= 45.0 || scaleTier >= 3) return r < 0.5 ? 3 : (r < 0.78 ? 7 : 11);
+      return r < 0.55 ? 3 : (r < 0.78 ? 7 : (r < 0.92 ? 11 : 12));
+    }
+    if (u == 1) return r < 0.5 ? 13 : (r < 0.68 ? 5 : (r < 0.86 ? 12 : 7));        // 住宅（分類不明）
+    if (u == 2) return r < 0.55 ? 3 : (r < 0.75 ? 7 : (r < 0.9 ? 11 : 12));        // 共同住宅（分類不明）
     if (u == 3) return r < 0.6 ? 4 : (r < 0.8 ? 9 : 7);                            // 店舗
     if (u == 4) {                                                                   // 業務
       if (h >= 40.0) return r < 0.4 ? 2 : (r < 0.62 ? 10 : (r < 0.85 ? 0 : 8));
@@ -268,6 +283,11 @@ const fragmentShader = /* glsl */ `
       float tie = 1.0 - smoothstep(0.028, 0.05, length(pc) * 0.9);
       return -0.7 * gridLine(uv / vec2(1.8, 0.9), 0.006) - 0.6 * tie;
     }
+    if (style == 13 || style == 14) {
+      // 横張りサイディングの段差（横の影線）と縦の継ぎ目
+      float course = fract(uv.y / 0.18);
+      return (1.0 - course) * 0.35 - 0.6 * gridLine(vec2(uv.x / 3.0, uv.y / 0.18), 0.02);
+    }
     if (style == 12) {
       // レンガの目地
       float row = floor(uv.y / 0.15);
@@ -304,29 +324,34 @@ const fragmentShader = /* glsl */ `
     float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数（4bit。パターン選択用）
     // seed2（16bit）から建物ごとに独立した乱数を4つ作る（B4。低画質では使わない）
     float sd2 = floor(vSeed2 + 0.5);
+    // seed2 上位3bit=建物分類、次の2bit=規模、残り11bit=乱数
+    int bcls = int(floor(sd2 / 8192.0) + 0.5);
+    int bscale = int(floor(mod(sd2, 8192.0) / 2048.0) + 0.5);
+    float sd2r = mod(sd2, 2048.0);
     #ifndef LITE
-    float rA = hash(vec3(sd2 * 0.0625, 11.0, 3.0));
-    float rB = hash(vec3(sd2 * 0.0625, 23.0, 7.0));
-    float rC = hash(vec3(sd2 * 0.0625, 37.0, 13.0));
-    float rD = hash(vec3(sd2 * 0.0625, 53.0, 19.0));
+    float rA = hash(vec3(sd2r * 0.25, 11.0, 3.0));
+    float rB = hash(vec3(sd2r * 0.25, 23.0, 7.0));
+    float rC = hash(vec3(sd2r * 0.25, 37.0, 13.0));
+    float rD = hash(vec3(sd2r * 0.25, 53.0, 19.0));
     #endif
     float phaseX = 0.0; // 窓格子・店舗区画の横位置オフセット（m）
     int usage = int(vUsage + 0.5);
   // 営業時間の活動度（開店30分前から点き始め、閉店後30分で消える）
   float actHome = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(23.0, 23.5, hour));
   float actWork = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(20.0, 20.5, hour));
-  float act = usage == 5 ? 1.0 : (usage == 1 || usage == 2) ? actHome : actWork;
-  float litScale = mix(usage == 1 || usage == 2 ? 0.18 : 0.10, 1.0, act);
+  bool homeUse = usage == 1 || usage == 2 || (bcls >= 1 && bcls <= 3);
+  float act = usage == 5 ? 1.0 : homeUse ? actHome : actWork;
+  float litScale = mix(homeUse ? 0.18 : 0.10, 1.0, act);
   // 1階店舗の発光（看板帯・袖看板・入口）は住宅以外の既定10:00-20:00
   float shopLit = mix(0.04, 1.0, actWork);
-    int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage);
+    int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage, bcls, bscale);
     // ---- 街のにぎやかさ（秋葉原・新宿などの繁華街ほど 1）。住宅・倉庫・低い建物は控えめ ----
     float busy = texture2D(bustleMap, (vWorld.xz - bustleOrigin) / bustleSize).r;
-    busy *= (usage == 1 || usage == 2 || usage == 9 || usage == 10) ? 0.2 : 1.0;
+    busy *= (homeUse || usage == 9 || usage == 10) ? 0.2 : 1.0;
     busy *= smoothstep(6.0, 9.0, bh) * (1.0 - smoothstep(80.0, 120.0, bh));
     // 繁華街の中低層ビルは、雑居ビル・金属パネル（色付きの外装材）が多くなる
     float rBusy = hash(vec3(sd * 41.0, 4.0, 7.0));
-    if (busy > 0.25 && rBusy < busy * 0.7 && usage != 1 && usage != 2 && bh < 70.0) {
+    if (busy > 0.25 && rBusy < busy * 0.7 && !homeUse && bh < 70.0) {
       style = rBusy < busy * 0.4 ? 4 : 9;
     }
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
@@ -416,7 +441,31 @@ const fragmentShader = /* glsl */ `
       wallCol = mix(vec3(0.46, 0.24, 0.16), vec3(0.5, 0.32, 0.2), v2);
       homeLike = usage == 3 ? 0.25 : 1.0;
       shops = usage == 3 ? 1.0 : 0.0;
+    } else if (style == 13) {
+      // 一軒家（横張りサイディング。窓は小さめ・まばら、1階店舗なし）
+      floorH = 2.9; bayW = 2.9; win = vec4(0.3, 0.7, 0.34, 0.78);
+      wallCol = v2 < 0.35 ? mix(vec3(0.52, 0.5, 0.46), vec3(0.48, 0.44, 0.38), v1)
+        : (v2 < 0.6 ? mix(vec3(0.44, 0.4, 0.36), vec3(0.38, 0.34, 0.3), v1)
+        : (v2 < 0.82 ? mix(vec3(0.42, 0.46, 0.5), vec3(0.36, 0.4, 0.44), v1)
+                     : mix(vec3(0.5, 0.42, 0.34), vec3(0.44, 0.36, 0.28), v1)));
+      shops = 0.0; balcony = 0.0; homeLike = 1.0;
+    } else if (style == 14) {
+      // アパート（薄いサイディング／ALC。ベランダと住戸ごとの窓の繰り返し）
+      floorH = 2.85; bayW = 3.1; win = vec4(0.18, 0.62, 0.36, 0.88);
+      wallCol = v2 < 0.4 ? mix(vec3(0.5, 0.48, 0.44), vec3(0.46, 0.44, 0.4), v1)
+        : (v2 < 0.7 ? mix(vec3(0.46, 0.48, 0.5), vec3(0.42, 0.44, 0.46), v1)
+                    : mix(vec3(0.5, 0.44, 0.36), vec3(0.46, 0.4, 0.32), v1));
+      shops = 0.0; balcony = 1.0; homeLike = 1.0;
     }
+
+    // 分類による上書き（パターンが他用途寄りでも住まいらしく寄せる）
+    if (bcls == 1) { shops = 0.0; balcony = 0.0; homeLike = 1.0; }
+    if (bcls == 2) { shops = 0.0; balcony = 1.0; homeLike = 1.0; }
+    if (bcls == 3) { balcony = 1.0; homeLike = 1.0; if (usage != 3) shops = 0.0; }
+    // 規模: 大きい建物は窓間隔を少し広げて住戸・区画の単位を大きく見せ、
+    // 小さい建物は窓をまばらにして一軒家らしくする
+    if (bscale >= 2) bayW *= 1.12;
+    if (bscale == 0 && (bcls == 1 || bcls == 2)) bayW *= 1.08;
 
     // 繁華街の外装: 青・白・赤・黒などはっきりした色の外装材（実写の秋葉原の青いビルなど）
     if (busy > 0.25 && (style == 4 || style == 9) && hash(vec3(sd * 53.0, 1.0, 1.0)) < busy * 0.8) {
@@ -532,6 +581,14 @@ const fragmentShader = /* glsl */ `
           vec3 brickWall = mix(brick, vec3(0.55, 0.52, 0.47), mortar * 0.85)
             * (wall / max(wallCol, vec3(0.04)));
           wall = mix(wall, brickWall, texFade * 0.92);
+        } else if (style == 13 || style == 14) {
+          // 横張りサイディング: 段ごとの陰影と縦継ぎ目。アパートは階ごとの
+          // 外廊下・ベランダ帯を思わせる横帯を少し強める
+          float course = fract(vUv.y / 0.18);
+          float siding = 0.9 + 0.14 * smoothstep(0.0, 0.25, course) - 0.1 * (1.0 - smoothstep(0.75, 1.0, course));
+          float joint = gridLine(vec2(vUv.x / 3.0, vUv.y / 0.18), 0.02);
+          float band = style == 14 ? 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.12, fract(vUv.y / floorH))) : 1.0;
+          wall *= mix(1.0, siding * band * (1.0 - 0.22 * joint), texFade);
         } else if (style == 4 && v1 > 0.55) {
           vec2 tp = vUv / vec2(0.3, 0.15);
           wall *= mix(1.0, (0.92 + 0.16 * hash(vec3(floor(tp), sd * 3.0))) * (1.0 - 0.26 * gridLine(tp, 0.045)), texFade);
@@ -576,6 +633,8 @@ const fragmentShader = /* glsl */ `
       if (homeLike < 0.5) density *= 0.3 + 1.25 * hash(vec3(id.y, sd * 47.0, 2.0));
       else density *= 0.75 + 0.5 * hash(vec3(id.y, sd * 47.0, 2.0));
       if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
+      if (style == 14) density *= 1.15; // アパートも住戸の明かりが並ぶ
+      if (style == 13) density *= 0.8; // 一軒家は窓が少なく明かりも控えめ
       float hWin = hash(vec3(id, sd * 113.0));
       float lit = step(1.0 - clamp(density, 0.0, 0.92), hWin);
       // 窓明かりの色温度: 電球色 / 温白色 / 昼白色（用途で比率が変わる）

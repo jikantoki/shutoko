@@ -170,7 +170,8 @@ for (const f of readdirSync(bldgDir)) {
   for (let b = 0; b < count; b++) {
     const n = buf.readUInt16LE(o)
     const h = buf.readUInt16LE(o + 2) / 10
-    const usage = magic === 'BLU1' ? buf.readUInt16LE(o + 4) : 0
+    // 用途フィールドの下位4bitが用途クラス（上位は建物分類・規模・確度）
+    const usage = magic === 'BLU1' ? buf.readUInt16LE(o + 4) & 15 : 0
     o += head
     const xs: number[] = [], zs: number[] = []
     for (let i = 0; i < n; i++) {

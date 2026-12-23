@@ -30,13 +30,16 @@
  *
  * ---- LOD1 の形式（BLU1、リトルエンディアン）----
  *   u32 'BLU1' / u32 建物数
- *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / u16 用途クラス / f32 x, f32 z を n 組
- *   （旧形式 BLD1 は用途なし。クライアントは両方読める）
+ *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / u16 用途フィールド / f32 x, f32 z を n 組
+ *   用途フィールドは下位4bitが用途クラス、上位に建物分類（一軒家／アパート寄り／
+ *   マンション寄り／その他）・規模・確度を詰める（packages/shared/src/buildingClass.ts）。
+ *   旧クライアントは &15 で用途だけ読むため後方互換。旧形式 BLD1 は用途なし
  *
- * ---- LOD2 の形式（BLU2）----
- *   u32 'BLD2' / u32 建物数 / f32 原点x / f32 原点z / u32 頂点数 / u32 三角形の頂点番号の数 / u32 航空障害灯の数
+ * ---- LOD2 の形式（BLU3。旧 BLU2 / BLD2 もクライアントは読める）----
+ *   u32 'BLU3' / u32 建物数 / f32 原点x / f32 原点z / u32 頂点数 / u32 三角形の頂点番号の数 / u32 航空障害灯の数
  *   u16 位置 (x, y, z) × 頂点数（原点からの距離、2cm 単位）
- *   u16 seed × 頂点数（高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス。外壁パターンを選ぶのに使う）
+ *   u16 seed × 頂点数（高さ(m) × 256 + 乱数1bit × 128 + 分類3bit × 16 + 用途クラス。
+ *   旧 BLU2 は乱数4bit × 16 + 用途クラスで、分類はクライアント側で用途と高さから推定する）
  *   （4バイト境界にそろえる）
  *   u32 頂点番号 × 三角形の頂点番号の数
  *   f32 航空障害灯の位置 (x, y, z) × 数
@@ -44,6 +47,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { lonLatToLocal } from '../../packages/shared/src/geo.ts'
+import {
+  classifyBuilding,
+  packUsageField,
+  type BuildingClass,
+  type StructureKind,
+} from '../../packages/shared/src/buildingClass.ts'
 import { cacheNameFor, isBuildingGmlPath } from './sourceRegistry.ts'
 
 export const TILE_SIZE = 500
@@ -51,8 +60,8 @@ export const TILE_SIZE = 500
 const UNIT = 0.02
 /** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
 const MARGIN = 100
-// v5: lod1Solid がない建物（LOD2 だけ）も変換するようにしたため再変換させる
-const CACHE_VERSION = 'v5'
+// v6: 用途コードの対応表修正＋階数・構造・建物分類の追加で再変換させる
+const CACHE_VERSION = 'v6'
 
 const args = process.argv.slice(2)
 const [srcDir, outRoot] = args
@@ -80,6 +89,16 @@ interface Building {
   height: number
   /** 用途クラス（0 不明 / 1 住宅 / 2 共同住宅 / 3 店舗 / 4 業務 / 5 宿泊 / 6 文化厚生 / 7 教育 / 8 官公庁 / 9 運輸倉庫 / 10 工場 / 11 その他） */
   usage: number
+  /** 用途が実データ由来か（false は推定で埋めた分） */
+  usageKnown: boolean
+  /** 地上階数（不明は 0） */
+  floors: number
+  /** 構造の粗い区切り（木造／非木造／耐火／準耐火／不明） */
+  structure: StructureKind
+  /** OSM building=* の種類コード（OSM補充分のみ。それ以外は 0） */
+  osmKind: number
+  /** 建物分類（一軒家／アパート寄り／マンション寄り／その他）・規模・確度。推定後に確定 */
+  bclass: BuildingClass
   /** LOD1 の足元（x, z の並び） */
   xz: number[]
   /** LOD2 の頂点（x, y, z の並び。y は地面からの高さ）。ない建物は空 */
@@ -163,17 +182,29 @@ const nums = (s: string) => s.trim().split(/\s+/).map(Number)
 
 /**
  * PLATEAU の用途コード（bldg:usage）を用途クラスに直す。
- * コードは 401 住宅 / 402 共同住宅 / 403 店舗等 / 404 業務施設 / 405 宿泊施設 /
- * 406 文化・厚生施設 / 407 教育施設 / 408 官公庁施設 / 409 運輸・倉庫施設 /
- * 410 工場 / 411 その他（自治体によっては日本語や別のコードのこともあるので両対応）。
- * 複数あるときは最初のものを使う。
+ * 3D都市モデル標準製品仕様のコード表（Building_usage）:
+ *   401 業務施設 / 402 商業施設 / 403 宿泊施設 / 404 商業系複合施設 /
+ *   411 住宅 / 412 共同住宅 / 413 店舗等併用住宅 / 414 店舗等併用共同住宅 /
+ *   415 作業所併用住宅 / 421 官公庁施設 / 422 文教厚生施設 /
+ *   431 運輸倉庫施設 / 441 工場 / 461 不明
+ * 以前は 401住宅〜411その他という別の対応表で読んでいたため、多摩・埼玉等の
+ * 住宅（411）が「その他」、共同住宅（412）が不明寄りになっていた（2026-12-23修正。
+ * 23区データには用途自体が無かったため本番では表面化していなかった）。
+ * 自治体によっては日本語表記のこともあるので両対応。複数あるときは最初のもの。
+ * 461（不明）と用途タグ自体が無い場合は 0 を返し、推定に回す。
  */
 function usageClass(block: string): number {
   const m = /<bldg:usage[^>]*>([^<]+)<\/bldg:usage>/.exec(block)
   if (!m) return 0
   const v = m[1].trim()
   const code = Number(v)
-  if (code >= 401 && code <= 411) return code - 400
+  const byCode: Record<number, number> = {
+    401: 4, 402: 3, 403: 5, 404: 3,
+    411: 1, 412: 2, 413: 1, 414: 2, 415: 1,
+    421: 8, 422: 6, 431: 9, 441: 10,
+  }
+  if (byCode[code]) return byCode[code]
+  if (code === 461) return 0
   if (code >= 1 && code <= 11) return code
   const words: [string, number][] = [
     ['共同住宅', 2], ['マンション', 2], ['住宅', 1], ['店舗', 3], ['商業', 3],
@@ -183,6 +214,85 @@ function usageClass(block: string): number {
   ]
   for (const [w, c] of words) if (v.includes(w)) return c
   return 11
+}
+
+/** 地上階数（bldg:storeysAboveGround）。9999 等の不明プレースホルダは 0 */
+function storeysAboveGround(block: string): number {
+  const m = /<bldg:storeysAboveGround[^>]*>([^<]+)<\/bldg:storeysAboveGround>/.exec(block)
+  if (!m) return 0
+  const n = Number(m[1].trim())
+  return Number.isFinite(n) && n >= 1 && n <= 200 ? Math.round(n) : 0
+}
+
+/** 建物IDから自治体コード（5桁）を取り出す。構造コード表の読み分けに使う */
+function cityCodeOf(block: string): string {
+  const m = /(\d{5})-bldg-/.exec(block)
+  return m ? m[1] : ''
+}
+
+/**
+ * 構造の粗い区切りを読む。属性名・コード表は自治体で違うため、
+ * 日本語表記を最優先し、数値コードは自治体が特定できる場合だけ読む。
+ * 実データ調査（2026-12-23）で確認できた形:
+ *   川崎・相模原: 構造種別 1=木造 / 2=非木造
+ *   さいたま市:   1=耐火造 / 2=準耐火 / 5=木造 / 88=不明
+ *   多摩:         耐火区分のみ（耐火／準耐火／その他）
+ * 同じ 1・2 でも意味が逆になるため、自治体不明の数値コードは読まない。
+ */
+function structureKind(block: string, cityCode: string): StructureKind {
+  // 構造・耐火に関わる属性の値だけを集める（タグ名か name 属性に手がかりがあるもの）
+  const values: string[] = []
+  const attrRe = /<[^>]*(?:[Ss]tructure|構造|耐火)[^>]*>([^<]+)<\/[^>]+>/g
+  let m: RegExpExecArray | null
+  while ((m = attrRe.exec(block))) values.push(m[1].trim())
+  const genRe = /<gen:(?:string|int)Attribute[^>]*name="([^"]*(?:構造|耐火)[^"]*)"[^>]*>\s*<gen:value>([^<]+)<\/gen:value>/g
+  while ((m = genRe.exec(block))) values.push(m[2].trim())
+  for (const v of values) {
+    if (/非木造|鉄筋|鉄骨|ＲＣ|RC造|SRC/.test(v)) return 'nonwood'
+    if (/木造/.test(v)) return 'wood'
+    if (/準耐火/.test(v)) return 'semi'
+    if (/耐火/.test(v)) return 'fireproof'
+  }
+  const numeric = values.map(Number).filter((n) => Number.isFinite(n))
+  if (numeric.length === 0) return 'unknown'
+  const code = numeric[0]
+  // 川崎市 14130 / 相模原市 14150
+  if (cityCode === '14130' || cityCode === '14150') {
+    if (code === 1) return 'wood'
+    if (code === 2) return 'nonwood'
+    return 'unknown'
+  }
+  // さいたま市 11101〜11110（区単位）
+  if (/^111(0[1-9]|10)$/.test(cityCode)) {
+    if (code === 1) return 'fireproof'
+    if (code === 2) return 'semi'
+    if (code === 5) return 'wood'
+    return 'unknown'
+  }
+  return 'unknown'
+}
+
+/** 足元ポリゴンの面積（m²） */
+function footprintArea(xz: number[]): number {
+  let a = 0
+  const n = xz.length / 2
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    a += xz[j * 2] * xz[i * 2 + 1] - xz[i * 2] * xz[j * 2 + 1]
+  }
+  return Math.abs(a) / 2
+}
+
+/** 用途推定の後で建物分類を確定する */
+function finalizeClass(b: Building): void {
+  b.bclass = classifyBuilding({
+    usage: b.usage,
+    usageKnown: b.usageKnown,
+    height: b.height,
+    area: footprintArea(b.xz),
+    floors: b.floors,
+    structure: b.structure,
+    osmKind: b.osmKind,
+  })
 }
 
 function parseFile(file: string): Building[] {
@@ -303,9 +413,15 @@ function parseFile(file: string): Building[] {
       }
     }
     if (xz.length < 6) continue
+    const usage = usageClass(block)
     out.push({
       height: Math.max(2.5, maxZ - minZ),
-      usage: usageClass(block),
+      usage,
+      usageKnown: usage > 0,
+      floors: storeysAboveGround(block),
+      structure: structureKind(block, cityCodeOf(block)),
+      osmKind: 0,
+      bclass: { cls: 0, scale: 0, confidence: 0 },
       xz,
       pos: new Float32Array(pos),
       idx: new Uint32Array(idx),
@@ -314,12 +430,14 @@ function parseFile(file: string): Building[] {
   return out
 }
 
+const STRUCTURE_CODES: StructureKind[] = ['unknown', 'wood', 'nonwood', 'fireproof', 'semi']
+
 // ---------------------------------------------------------------
 // キャッシュ（ファイルごとの途中結果）
 // ---------------------------------------------------------------
 function encodeCache(list: Building[]): Buffer {
   let size = 8
-  for (const b of list) size += 6 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
+  for (const b of list) size += 10 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
   const buf = Buffer.alloc(size)
   let o = 0
   buf.writeUInt32LE(list.length, o); o += 8
@@ -327,7 +445,11 @@ function encodeCache(list: Building[]): Buffer {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
     buf.writeUInt16LE(b.usage, o + 4)
-    o += 6
+    buf.writeUInt8(b.usageKnown ? 1 : 0, o + 6)
+    buf.writeUInt8(Math.min(255, b.floors), o + 7)
+    buf.writeUInt8(STRUCTURE_CODES.indexOf(b.structure), o + 8)
+    buf.writeUInt8(b.osmKind, o + 9)
+    o += 10
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
     buf.writeUInt32LE(b.pos.length / 3, o)
     buf.writeUInt32LE(b.idx.length, o + 4)
@@ -346,7 +468,11 @@ function decodeCache(buf: Buffer): Building[] {
     const cnt = buf.readUInt16LE(o)
     const height = buf.readUInt16LE(o + 2) / 10
     const usage = buf.readUInt16LE(o + 4)
-    o += 6
+    const usageKnown = buf.readUInt8(o + 6) > 0
+    const floors = buf.readUInt8(o + 7)
+    const structure = STRUCTURE_CODES[buf.readUInt8(o + 8)] ?? 'unknown'
+    const osmKind = buf.readUInt8(o + 9)
+    o += 10
     const xz: number[] = []
     for (let k = 0; k < cnt * 2; k++) { xz.push(buf.readFloatLE(o)); o += 4 }
     const vc = buf.readUInt32LE(o)
@@ -356,7 +482,7 @@ function decodeCache(buf: Buffer): Building[] {
     for (let k = 0; k < vc * 3; k++) { pos[k] = buf.readFloatLE(o); o += 4 }
     const idx = new Uint32Array(ic)
     for (let k = 0; k < ic; k++) { idx[k] = buf.readUInt32LE(o); o += 4 }
-    out.push({ height, usage, xz, pos, idx })
+    out.push({ height, usage, usageKnown, floors, structure, osmKind, bclass: { cls: 0, scale: 0, confidence: 0 }, xz, pos, idx })
   }
   return out
 }
@@ -374,7 +500,7 @@ function encodeLod1(list: Building[]): Buffer {
   for (const b of list) {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
-    buf.writeUInt16LE(b.usage, o + 4)
+    buf.writeUInt16LE(packUsageField(b.usage, b.bclass), o + 4)
     o += 6
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
   }
@@ -408,7 +534,7 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
   const pad = (posBytes + seedBytes) % 4 === 0 ? 0 : 4 - ((posBytes + seedBytes) % 4)
   const head = 28
   const buf = Buffer.alloc(head + posBytes + seedBytes + pad + ic * 4 + list.length * 12)
-  buf.write('BLU2', 0, 'ascii')
+  buf.write('BLU3', 0, 'ascii')
   buf.writeUInt32LE(list.length, 4)
   buf.writeFloatLE(ox, 8)
   buf.writeFloatLE(oz, 12)
@@ -420,7 +546,7 @@ function encodeLod2(list: Building[], ox: number, oz: number): Buffer {
   let base = 0
   const q = (v: number) => Math.max(0, Math.min(65535, Math.round(v / UNIT)))
   for (const b of list) {
-    const seed = Math.min(255, Math.floor(b.height)) * 256 + (buildingRandom(b.xz) & 0xf0) + (b.usage & 15)
+    const seed = Math.min(255, Math.floor(b.height)) * 256 + (buildingRandom(b.xz) & 0x80) + ((b.bclass.cls & 7) << 4) + (b.usage & 15)
     const n = b.pos.length / 3
     let maxY = 0, sx = 0, sz = 0
     for (let i = 0; i < n; i++) {
@@ -605,6 +731,8 @@ interface Tile {
   lod2: Building[]
 }
 const tiles = new Map<string, Tile>()
+const classStats = [0, 0, 0, 0, 0]
+const confidenceStats = [0, 0, 0]
 let total = 0
 let total2 = 0
 let tris = 0
@@ -618,6 +746,9 @@ for (const f of files) {
       cz += b.xz[i * 2 + 1]
     }
     b.usage = inferUsage(b, cx / n, cz / n)
+    finalizeClass(b)
+    classStats[b.bclass.cls]++
+    confidenceStats[b.bclass.confidence]++
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
     if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
@@ -641,14 +772,20 @@ if (osmSupplementPath) {
     process.exit(1)
   }
   const data = JSON.parse(readFileSync(osmSupplementPath, 'utf8')) as {
-    buildings: [number, number, number[]][]
+    // [高さ, 用途クラス, 足元, OSM種類コード?, 階数?]（後ろ2つは旧形式では無い）
+    buildings: [number, number, number[], number?, number?][]
   }
   let added = 0
-  for (const [height, usage, xz] of data.buildings) {
+  for (const [height, usage, xz, osmKind = 0, floors = 0] of data.buildings) {
     if (!Number.isFinite(height) || xz.length < 6) continue
     const b: Building = {
       height: Math.max(2.5, height),
       usage,
+      usageKnown: usage > 0,
+      floors,
+      structure: 'unknown',
+      osmKind,
+      bclass: { cls: 0, scale: 0, confidence: 0 },
       xz,
       pos: new Float32Array(),
       idx: new Uint32Array(),
@@ -660,6 +797,9 @@ if (osmSupplementPath) {
       cz += xz[i * 2 + 1]
     }
     b.usage = inferUsage(b, cx / n, cz / n)
+    finalizeClass(b)
+    classStats[b.bclass.cls]++
+    confidenceStats[b.bclass.confidence]++
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
     if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
@@ -686,4 +826,9 @@ for (const [key, t] of tiles) {
 writeFileSync(join(out1, 'index.json'), JSON.stringify(index))
 console.log(
   `建物 ${total} 棟（LOD2 ${total2} 棟・${(tris / 1e6).toFixed(2)}百万三角形・${(bytes2 / 1e6).toFixed(1)}MB）/ タイル ${tiles.size} 枚 → ${outRoot}（${((Date.now() - t0) / 1000).toFixed(0)}秒）`,
+)
+console.log(
+  `建物分類: 不明 ${classStats[0]} / 一軒家 ${classStats[1]} / アパート寄り ${classStats[2]} / ` +
+    `マンション寄り ${classStats[3]} / その他 ${classStats[4]} 棟` +
+    `（確度 A実データ ${confidenceStats[2]} / B半推定 ${confidenceStats[1]} / C推定 ${confidenceStats[0]} 棟）`,
 )
