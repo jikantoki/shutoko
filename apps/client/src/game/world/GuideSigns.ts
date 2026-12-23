@@ -52,7 +52,8 @@ import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/sha
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
-import { isGreenSignFork } from './guideSignFork.ts'
+import { isGreenSignFork, prefRouteLabel } from './guideSignFork.ts'
+import type { BoundaryIndex } from './boundaries.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -85,6 +86,8 @@ interface RouteShield {
   kind: 'national' | 'pref' | 'expressway'
   /** 首都高速の路線名2文字（都環、湾岸など） */
   label?: string
+  /** 都道府県道の所在地の都道府県（埼玉県など。標識の上下の文字に使う） */
+  pref?: string
 }
 
 /** 路線番号看板（重複区間はシールドを2枚まで重ねる） */
@@ -263,6 +266,8 @@ export class GuideSigns {
     private layout?: RoadLayout,
     /** 出口番号・英語名（data/extras/exits.json。無ければ出口番号の枠を出さない） */
     private exits: ExitInfo[] = [],
+    /** 行政界（都道府県道標識の都道府県名を所在地に合わせる。無ければ東京式） */
+    private boundaries?: BoundaryIndex | null,
   ) {
     this.buildGreen()
     this.buildBlueSigns()
@@ -1439,7 +1444,7 @@ export class GuideSigns {
       net.sample(e, s, lateral, smp)
       const key =
         'r|' +
-        route.shields.map((sh) => `${sh.kind}:${sh.ref}:${sh.label ?? ''}`).join('+') +
+        route.shields.map((sh) => `${sh.kind}:${sh.ref}:${sh.label ?? ''}:${sh.pref ?? ''}`).join('+') +
         '|' +
         (route.aux ?? '')
       // 同じ看板が同じ向きで gap 未満の距離にあれば立てない
@@ -1473,17 +1478,26 @@ export class GuideSigns {
       return true
     }
 
+    // 設置位置の都道府県（行政界データで判定。県境をまたぐ道路でも
+    // 標識ごとに所在地の県名になる）
+    const prefAt = (e: Edge, s: number): string | undefined => {
+      if (!this.boundaries) return undefined
+      const t = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      net.sample(e, s, 0, t)
+      return this.boundaries.areaAt(t.x, t.z)?.prefecture
+    }
     // 一般道の路線番号看板の内容を作る（重複区間は国道を上に、最大2枚まで。
     // 都道は路線名の補助標識を下に付ける。国道だけのときは付けない）
     const groundRouteSign = (
       refs: string[],
       roadName: string,
       postJunction = false,
+      pref?: string,
     ): { route: RouteSign; w: number; h: number; centerY: number } => {
       const shields: RouteShield[] = [...new Set(refs)]
         .sort((a, b) => Number(isNational(roadName, b)) - Number(isNational(roadName, a)))
         .slice(0, 2)
-        .map((ref) => ({ ref, kind: isNational(roadName, ref) ? 'national' : 'pref' }) as RouteShield)
+        .map((ref) => ({ ref, kind: isNational(roadName, ref) ? 'national' : 'pref', pref }) as RouteShield)
       let aux = ''
       if (shields.some((sh) => sh.kind === 'pref')) {
         const name = cleanRoadName(roadName)
@@ -1571,7 +1585,7 @@ export class GuideSigns {
       }
       if (placeEdge.link) continue
       const s = Math.min(remain, Math.max(0, placeEdge.length - 2))
-      const { route, w, h, centerY } = groundRouteSign(refs, roadName, true)
+      const { route, w, h, centerY } = groundRouteSign(refs, roadName, true, prefAt(placeEdge, s))
       // 同じ標識が同じ向きで80m以内にあれば重複として立てない
       // （近接する交差点が続く場合の二重設置を避ける）
       if (tryPlace(placeEdge, s, sideLateral(placeEdge, w, 0.9), route, w, h, centerY, 80, { ignoreGuide: true, tunnel: placeEdge.tunnel })) {
@@ -1587,8 +1601,8 @@ export class GuideSigns {
       if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
       const refs = refsOf(e)
       if (!refs.length) continue
-      const { route, w, h, centerY } = groundRouteSign(refs, e.name)
       for (let s = 25; s < e.length - 15; s += 50) {
+        const { route, w, h, centerY } = groundRouteSign(refs, e.name, false, prefAt(e, s))
         tryPlace(e, s, sideLateral(e, w, 0.9), route, w, h, centerY, GROUND_GAP * 0.92, { tunnel: e.tunnel })
       }
     }
@@ -2658,7 +2672,7 @@ function expresswayPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: 
 /**
  * 路線番号看板（単独で立つ標識）。実写サンプルに寄せた描画:
  *   国道     … おにぎり型、青地に太い白縁取り、上に「国 道」、中央に大きな数字、下に「ROUTE」
- *   都道     … 六角形、青地に白縁取り、上に「都 道」、中央に数字、下に「東 京」。
+ *   都道府県道 … 六角形、青地に白縁取り、上に「県 道」（東京は「都 道」）、中央に数字、下に所在地の都道府県名（「埼 玉」「東 京」など。行政界データで判定）。
  *              下に路線名の補助標識（クリーム色の横長板に紺文字）
  *   首都高速 … 緑の盾型に白縁取り、上に路線名2文字（都環など）、下に大きく路線記号（C1など）
  * 重複区間はシールドを縦に2枚重ねる。四隅は透明（alphaTest で切り抜く）。
@@ -2702,7 +2716,7 @@ function drawRouteSign(ctx: CanvasRenderingContext2D, route: RouteSign, W: numbe
     ctx.stroke()
     ctx.fillStyle = '#ffffff'
     ctx.font = font(size * 0.17)
-    spaced2(ctx, sh.kind === 'national' ? '国道' : '都道', cx, cy - size * 0.31, size * 0.3)
+    spaced2(ctx, sh.kind === 'national' ? '国道' : prefRouteLabel(sh.pref).top, cx, cy - size * 0.31, size * 0.3)
     const px = size * (sh.ref.length >= 3 ? 0.38 : sh.ref.length === 2 ? 0.46 : 0.52)
     ctx.font = fontEn(px)
     const tw = ctx.measureText(sh.ref).width
@@ -2722,8 +2736,9 @@ function drawRouteSign(ctx: CanvasRenderingContext2D, route: RouteSign, W: numbe
       })
       ctx.textAlign = 'center'
     } else {
-      ctx.font = font(size * 0.16)
-      spaced2(ctx, '東京', cx, cy + size * 0.33, size * 0.3)
+      const bottom = prefRouteLabel(sh.pref).bottom
+      ctx.font = font(size * ([...bottom].length >= 3 ? 0.13 : 0.16))
+      spaced2(ctx, bottom, cx, cy + size * 0.33, size * 0.3)
     }
   })
   if (route.aux) {

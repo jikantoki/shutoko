@@ -1016,7 +1016,7 @@ export class Game {
       { label: '標識を組み立て中…', run: async () => {
         if (!this.disposed) {
           const exitsData = await exitsPromise
-          this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [])
+          this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [], boundaries)
           this.scene.add(this.guideSigns.root)
           this.regSigns = new RegSigns(this.net)
           this.scene.add(this.regSigns.root)

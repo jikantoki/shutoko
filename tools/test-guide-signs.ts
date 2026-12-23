@@ -6,7 +6,7 @@
  *
  * 使い方: node tools/test-guide-signs.ts
  */
-import { isGreenSignFork } from '../apps/client/src/game/world/guideSignFork.ts'
+import { isGreenSignFork, prefRouteLabel } from '../apps/client/src/game/world/guideSignFork.ts'
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`NG: ${msg}`)
@@ -18,4 +18,9 @@ assert(!isGreenSignFork({ kind: 'motorway', link: true }), 'ランプの分岐�
 for (const kind of ['trunk', 'primary', 'secondary', 'tertiary', 'residential', 'unclassified']) {
   assert(!isGreenSignFork({ kind, link: false }), `一般道（${kind}）には門型緑看板を立てない（青看板が担当）`)
 }
+// 都道府県道標識は所在地の都道府県に合わせる
+assert(JSON.stringify(prefRouteLabel('埼玉県')) === JSON.stringify({ top: '県道', bottom: '埼玉' }), '埼玉は県道・埼玉')
+assert(JSON.stringify(prefRouteLabel('東京都')) === JSON.stringify({ top: '都道', bottom: '東京' }), '東京は都道・東京')
+assert(JSON.stringify(prefRouteLabel('神奈川県')) === JSON.stringify({ top: '県道', bottom: '神奈川' }), '神奈川は県道・神奈川')
+assert(JSON.stringify(prefRouteLabel('千葉県')) === JSON.stringify({ top: '県道', bottom: '千葉' }), '千葉は県道・千葉')
 console.log('all OK')
