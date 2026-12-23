@@ -477,7 +477,8 @@ export class Props {
     this.mat.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += max(vColor - 1.0, 0.0) * 0.22;',
+        // vColor は vec4（three.js の color_pars_fragment）。vec3 の発光へ足すため .rgb で受ける
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += max(vColor.rgb - 1.0, 0.0) * 0.22;',
       )
     }
     this.mat.customProgramCacheKey = () => 'props-glow'
