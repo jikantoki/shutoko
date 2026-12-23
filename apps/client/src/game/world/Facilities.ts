@@ -68,7 +68,7 @@ const SUBWAY_HOURS = parseOpeningHours('05:00-24:00') ?? ALWAYS_OPEN
 
 /**
  * 施設データ側でチェーン看板を出すチェーン（カラオケ k=21・ホテル k=25/12・
- * ネットカフェ k=41）。店データに無い業態は施設名板だけだったため、
+ * ネットカフェ k=41・ジム k=27・ボウリング k=28・塾 k=3・レンタカー k=44・不動産 k=45）。店データに無い業態は施設名板だけだったため、
  * 快活CLUB・カラオケまねきねこ・アパホテル等もチェーンの色・ロゴで出す。
  * 判定は Shops.ts の chainOf を共用し、業種別の汎用看板（genre-*）は対象外。
  */
@@ -79,10 +79,22 @@ const FACILITY_CHAINS = new Set<ShopChain>([
   'manekineko', 'big-echo', 'karaoke-kan', 'cote-dazur', 'utahiroba',
   'karaoke-banban', 'karaoke-tetsujin', 'joysound', 'shidax', 'karaoke-mac',
   'club-dam', 'pasela',
+  // チェーン抜け漏れ監査で追加（2026-12-24。ジムk=27・ボウリングk=28・塾k=3・レンタカーk=44・不動産k=45）
+  'hoken-no-madoguchi', 'yamato', 'sagawa',
+  // チェーン抜け漏れ監査で追加（2026-12-24。ジムk=27・ボウリングk=28・塾k=3・レンタカーk=44・不動産k=45）
+  'taito-station', 'gigo', 'round1', 'anytime-fitness', 'chocozap', 'curves',
+  'konami-sports', 'joyfit', 'fastgym24', 'nippon-rentacar', 'toyota-rentacar', 'orix-rentacar',
+  'nissan-rentacar', 'niconico-rentacar', 'times-car', 'pitat-house', 'able', 'apaman-shop',
+  'mitsui-rehouse', 'century21', 'town-housing', 'tokyu-livable', 'houscom', 'homemate',
+  'sumitomo-sales', 'kumon', 'meiko-gijuku', 'rinkai-seminar', 'school-ie', 'shonan-zemi',
+  'eiko-zemi', 'waseda-academy', 'itto', 'tokyo-kobetsu', 'ichishin', 'toshin',
+  'nova', 'yamaha-music',
 ])
 
 function facilityChain(k: number, name: string): ShopChain | null {
-  if (k !== 21 && k !== 25 && k !== 41 && k !== 12) return null
+  // カラオケ21・ホテル25/12・ネットカフェ41に加え、ジム27・ボウリング28・
+  // 塾3・レンタカー44・不動産45のチェーンも施設看板をチェーン色にする
+  if (![3, 12, 21, 25, 27, 28, 41, 44, 45].includes(k)) return null
   const chain = chainOf(name)
   return chain && FACILITY_CHAINS.has(chain) ? chain : null
 }
