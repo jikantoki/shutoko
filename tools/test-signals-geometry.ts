@@ -57,7 +57,7 @@ assert(tokyoNear.seamVerts > 0 && tokyoNear.dentVerts > 0, '都内近距離は�
 assert(tokyoFar.seamVerts === 0 && tokyoFar.dentVerts === 0, '都内遠距離簡略版は線・へこみを省略')
 assert(other.seamVerts === 0 && other.dentVerts === 0, '道府県はレンズの間に何もない')
 // フード: 都内は表（-x）へ約10cm出る（箱前面 -0.08 に対して -0.18 前後）
-assert(tokyoNear.minX < -0.16 && tokyoNear.minX > -0.2, `都内フードは約10cm前に出る（minX=${tokyoNear.minX.toFixed(3)}）`)
+assert(tokyoNear.minX < -0.19 && tokyoNear.minX > -0.24, `都内フードは約13cm前に出る（minX=${tokyoNear.minX.toFixed(3)}）`)
 assert(tokyoFar.minX < -0.16, '都内遠距離でもフードは残る（見た目を大きく変えない）')
 // 道府県はフード完全になし（前面は箱の面まで）
 assert(other.minX > -0.1, `道府県はフードなし（minX=${other.minX.toFixed(3)}）`)
@@ -88,7 +88,7 @@ assert(SIGNAL_DETAIL_SHOW === 90, '詳細表示は90m以内')
 }
 // ワイヤー角度: 電柱最上部7.2mの30cm下（6.9m）から灯器中心5.32mへ、
 // 水平距離3.0〜3.6mで約24〜28度（約30度目安）。灯器下端は5.32-0.21=5.11mで最低地上高5.1m以上
-const dy = 7.2 - 0.3 - 5.32
+const dy = 7.2 - 0.42 - 5.32
 for (const dist of [3.0, 3.6]) {
   const deg = (Math.atan2(dy, dist) * 180) / Math.PI
   assert(deg > 20 && deg < 32, `ワイヤー角度は約30度目安（水平${dist}mで${deg.toFixed(1)}度）`)

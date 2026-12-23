@@ -407,8 +407,9 @@ export class Signals {
    */
   private putWire(i: number, s: Site, armEnd: number): void {
     const y0 = ARM_Y
-    // 電柱側は最上部から約30cm下。水平支持棒に対して約30度が目安
-    const y1 = POLE_H - 0.3
+    // 電柱側は最上部から約42cm下。角度は従来より5〜10%寝かせてある
+    // （2026-12-24 実写比較）
+    const y1 = POLE_H - 0.42
     const dz = s.poleLat - armEnd
     const dy = y1 - y0
     const len = Math.hypot(dy, dz)
@@ -434,8 +435,9 @@ export class Signals {
    */
   private putPedWire(i: number, s: Site): void {
     const rodY = PED_Y + 0.62
-    const poleY = POLE_H - 0.3
-    // 上棒の先端付近（灯器の真上）から電柱の最上部30cm下へ張る
+    // 上棒の先端付近（灯器の真上）から電柱へ、約27度で寝かせて張る
+    // （約30度目安を5〜10%寝かせた角度。2026-12-24 実写比較）
+    const poleY = rodY + PED_TOKYO_OFFSET * Math.tan((27 * Math.PI) / 180)
     const x0 = BACK + PED_TOKYO_OFFSET
     const z0 = s.poleLat + 0.24
     const ddx = BACK - x0
@@ -835,14 +837,16 @@ function merge(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
  */
 const LED_GLSL = /* glsl */ `
 float ledDotMask(vec2 uv) {
-  vec2 p = (uv - 0.5) * 22.0;
+  vec2 p = (uv - 0.5) * 30.0;
   p.x += mod(floor(p.y + 0.5), 2.0) * 0.5;
   vec2 g = p - floor(p + 0.5);
   float d = length(g);
   float aa = fwidth(p.x) + fwidth(p.y);
-  float dotM = 1.0 - smoothstep(0.30 - aa, 0.34 + aa, d);
-  float fade = 1.0 - smoothstep(0.25, 0.7, aa);
-  return mix(0.32, dotM, fade);
+  // 粒は小さめで中心が明るく、粒の間は黒く沈む（実物の LED 粒感）
+  float dotM = 1.0 - smoothstep(0.20 - aa, 0.27 + aa, d);
+  float core = 1.0 - smoothstep(0.0, 0.16 + aa, d);
+  float fade = 1.0 - smoothstep(0.22, 0.65, aa);
+  return mix(0.20, dotM + core * 0.55, fade);
 }
 `
 
@@ -856,7 +860,7 @@ function applyLedPatch(mat: THREE.MeshBasicMaterial): void {
       .replace('#include <common>', `#include <common>\nvarying vec2 vLedUv;\n${LED_GLSL}`)
       .replace(
         '#include <color_fragment>',
-        '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.04, 2.0, ledDotMask(vLedUv));',
+        '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.02, 2.4, ledDotMask(vLedUv));',
       )
   }
   mat.customProgramCacheKey = () => 'signal-led'
@@ -879,7 +883,7 @@ function applyLensPatch(mat: THREE.MeshStandardMaterial): void {
         if (max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) < 0.08) {
           float m = ledDotMask(vLedUv);
           float sheen = smoothstep(0.4, 0.0, abs(vLedUv.x + vLedUv.y - 1.2)) * 0.045;
-          diffuseColor.rgb = vec3(0.008, 0.009, 0.01) + vec3(0.045, 0.05, 0.055) * m + sheen;
+          diffuseColor.rgb = vec3(0.006, 0.007, 0.009) + vec3(0.06, 0.065, 0.075) * m + sheen;
         }`,
       )
   }
@@ -889,6 +893,7 @@ function applyLensPatch(mat: THREE.MeshStandardMaterial): void {
 const BEZEL = new THREE.Color(0.5, 0.52, 0.53)
 const SEAM = new THREE.Color(0.12, 0.12, 0.13)
 const DENT = new THREE.Color(0.18, 0.19, 0.2)
+const HOOD_INNER = new THREE.Color(0.09, 0.095, 0.1)
 
 /**
  * 車の信号の灯器（薄型の LED 信号）。中心が原点、表は -x。
@@ -904,11 +909,27 @@ const DENT = new THREE.Color(0.18, 0.19, 0.2)
 export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
   if (tokyo && detail) {
-    // レンズごとのモジュール（間に8mmの継ぎ目が線として見える）
+    // レンズごとのモジュール（間に8mmの継ぎ目が線として見える）。
+    // 切れ目の上下に約1cmの斜めの切りかけがあり、モジュールは
+    // 八角形になっている（2026-12-24 実写比較）
     for (const z of [-HEAD.gap, 0, HEAD.gap]) {
-      const box = new THREE.BoxGeometry(HEAD.d, HEAD.h, HEAD.gap - 0.008)
-      box.translate(0, 0, z)
-      parts.push(paint(box, GRAY))
+      const w = (HEAD.gap - 0.008) / 2
+      const h = HEAD.h / 2
+      const c = 0.035 // 斜めの切りかけ（角の面取り）
+      const shape = new THREE.Shape()
+      shape.moveTo(-w + c, -h)
+      shape.lineTo(w - c, -h)
+      shape.lineTo(w, -h + c)
+      shape.lineTo(w, h - c)
+      shape.lineTo(w - c, h)
+      shape.lineTo(-w + c, h)
+      shape.lineTo(-w, h - c)
+      shape.lineTo(-w, -h + c)
+      shape.closePath()
+      const mod = new THREE.ExtrudeGeometry(shape, { depth: HEAD.d, bevelEnabled: false, steps: 1 })
+      mod.rotateY(Math.PI / 2)
+      mod.translate(-HEAD.d / 2, 0, z)
+      parts.push(paint(mod, GRAY))
     }
     for (const z of [-HEAD.gap / 2, HEAD.gap / 2]) {
       // 継ぎ目の奥の暗い線
@@ -965,11 +986,21 @@ export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferG
     bezel.translate(-HEAD.d / 2 - 0.003, 0, z)
     parts.push(paint(bezel, BEZEL))
     if (tokyo) {
-      // フード: 灯の上半分を覆う薄い筒（前に約10cm）
-      const visor = new THREE.CylinderGeometry(HEAD.r + 0.028, HEAD.r + 0.028, 0.1, 16, 1, true, 0, Math.PI)
+      // フード: 灯の上半分を覆う薄い筒。前に約13cm出て、口は少し広がる。
+      // 内側は暗く沈み、口の縁に薄いリムが付く（影の付き方を実物に寄せる）
+      const visor = new THREE.CylinderGeometry(HEAD.r + 0.034, HEAD.r + 0.026, 0.13, 14, 1, true, -0.25, Math.PI + 0.5)
       visor.rotateZ(Math.PI / 2)
-      visor.translate(-HEAD.d / 2 - 0.05, 0, z)
+      visor.translate(-HEAD.d / 2 - 0.065, 0, z)
       parts.push(paint(visor, GRAY))
+      const inner = new THREE.CylinderGeometry(HEAD.r + 0.03, HEAD.r + 0.022, 0.128, 14, 1, true, -0.25, Math.PI + 0.5)
+      inner.rotateZ(Math.PI / 2)
+      inner.translate(-HEAD.d / 2 - 0.064, 0, z)
+      parts.push(paint(inner, HOOD_INNER))
+      const rim = new THREE.TorusGeometry(HEAD.r + 0.034, 0.005, 5, 14, Math.PI + 0.5)
+      rim.rotateY(Math.PI / 2)
+      rim.rotateX(-0.25)
+      rim.translate(-HEAD.d / 2 - 0.13, 0, z)
+      parts.push(paint(rim, GRAY))
     }
   }
   // 腕への取り付け金具（灯器の後ろ、腕の高さ）
