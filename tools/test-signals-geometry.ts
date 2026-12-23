@@ -15,6 +15,7 @@ import {
   pedRodsOtherGeometry,
   signalHeadGeometry,
   signalPlacements,
+  signalRightHeadLat,
 } from '../apps/client/src/game/world/Signals.ts'
 
 function assert(cond: boolean, msg: string): void {
@@ -72,6 +73,11 @@ assert(SIGNAL_DETAIL_SHOW === 90, '詳細表示は90m以内')
   const src = (await import('node:fs')).readFileSync(new URL('../apps/client/src/game/world/Signals.ts', import.meta.url), 'utf8')
   assert(src.includes('const z1 = s.headLat') && src.includes('const y1 = ARM_Y'), '補助棒の先端は灯器中央')
   assert((src.match(/putWire\(wireK\+\+, s, s\.headLat\)/g) ?? []).length === 3, 'ワイヤー先端は都内・道府県とも灯器中央')
+  assert(src.includes('sharedPole') && src.includes('対向車用左奥と柱を共有'), '右手前は対向車用左奥と柱を共有し裏側に貼る')
+  assert(src.includes("name: place === 'farLeft' ? name : ''"), '信号機名プレートは左奥に付ける')
+  assert(!src.includes('fwidth(p.x) + fwidth(p.y)'), 'LED粒は fwidth の和で平均化しない（近距離で潰れる）')
+  assert(src.includes('max(fwidth(p.x), fwidth(p.y))') && src.includes('smoothstep(0.55, 0.95, aa)'), 'LED粒は間隔が約1ピクセルになる遠方だけ平均化する')
+  assert(src.includes('(uv - 0.5) * 22.0'), 'LED粒はレンズ径に約22粒')
   assert(src.includes('signScale = tokyo ? 1 : 0.9'), '東京以外の信号機名プレートは約10%小さい')
   assert(src.includes("area?.municipality"), '東京以外は左上に自治体名を表示する')
   assert(src.includes('this.pedSigns.count = 0'), '「自転車歩行者専用」板は都内だけ（道府県では出さない）')
@@ -111,4 +117,7 @@ assert(signalPlacements({ simLanes: 2, limit: 50, oneway: false, median: false }
 assert(!signalPlacements({ simLanes: 2, limit: 40, oneway: false, median: false }).includes('nearLeft'), '40km制限では左手前なし')
 assert(JSON.stringify(signalPlacements({ simLanes: 2, limit: 60, oneway: true, median: true })) === '["farLeft","nearLeft"]', '中央分離帯は左奥と左手前')
 assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 60, oneway: true, median: false })) === '["farLeft","farRight","nearLeft"]', '一方通行は左奥と右奥（速い多車線は左手前も）')
+// 右側配置の腕の長さは左奥の鏡写し（右手前だけ生成される場合も同じ計算）
+assert(Math.abs(signalRightHeadLat(5.0, 3.2) - 1.8) < 1e-9, '右手前の灯器は電柱から左奥と同じ長さの腕で付く')
+assert(Math.abs(signalRightHeadLat(4.0, 3.0) - 1.0) < 1e-9, '右手前の腕は道路幅いっぱいに伸びない')
 console.log('all OK')

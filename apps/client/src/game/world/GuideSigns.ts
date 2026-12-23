@@ -52,6 +52,7 @@ import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/sha
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
+import { isGreenSignFork } from './guideSignFork.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -330,6 +331,7 @@ export class GuideSigns {
       const ins = inOf.get(node) ?? []
       if (outs.length !== 2 || ins.length === 0) continue
       const main = ins.reduce((a, b) => (b.lanes > a.lanes ? b : a))
+      if (!isGreenSignFork(main)) continue
       const n = main.pointCount - 1
       const nx = main.xs[n], nz = main.zs[n]
       // 分岐点の名前（○○出口・○○JCT）

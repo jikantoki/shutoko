@@ -25,7 +25,7 @@
  *              遠距離（DETAIL_SHOW より遠く）の簡略版は LED 粒とレンズ間の線を
  *              省略する程度に留め、近距離と見た目が大きく変わらないようにする。
  *              LED の粒は1個ずつ作らず、粒の形の穴を空けた黒い板でマスクする
- *              シェーダー（ledDotMask）で描く。画面上で粒が潰れる遠方では
+ *              シェーダー（ledDotMask）で描く。画面上で粒が1ピクセル以下に潰れる遠方だけ
  *              fwidth で平均色へ寄せるので、モアレにならず負荷もほぼ変わらない
  *   交差点名 … 名前のある交差点では、柱と灯器の間の腕に白い板（紺色の文字、下に英語表記）。
  *              東京以外は板を約10%小さくし、左上に自治体名を表示する
@@ -118,6 +118,13 @@ interface Site {
   place: SignalPlace
   /** 交差点名の板と歩行者用を付ける代表か（重複させない） */
   primary: boolean
+  /**
+   * 右手前が対向車用左奥と柱・腕を共有し、その裏側に貼られているか。
+   * 共有時は柱・腕・ワイヤー・補助棒をこちらでは描かない（対向側が描く）
+   */
+  sharedPole: boolean
+  /** 灯器中心の前後ずれ（共有時は対向灯器の裏側へ HEAD.d ぶん手前） */
+  headDx: number
 }
 
 export type SignalPlace = 'farLeft' | 'nearRight' | 'nearLeft' | 'farRight'
@@ -138,6 +145,18 @@ export function signalPlacements(e: { simLanes: number; limit: number; oneway: b
   if (e.median) return ['farLeft', 'nearLeft']
   if (e.oneway) return nearLeft ? ['farLeft', 'farRight', 'nearLeft'] : ['farLeft', 'farRight']
   return nearLeft ? ['farLeft', 'nearRight', 'nearLeft'] : ['farLeft', 'nearRight']
+}
+
+/**
+ * 右側配置（右手前・右奥）の灯器の横位置。左奥の腕の長さ
+ * （柱から灯器中心まで）をそのまま鏡写しにする。右手前は対向車用
+ * 左奥と柱を共有してその裏側に貼るのが基本で、対向側が生成されず
+ * 右手前だけになる場合も、電柱からの長さはこの計算で決める
+ * （2026-12-24 実写比較。以前は右端車線の位置を使っていたため、
+ * 対面通行では灯器が対向車線側に来て腕が道路幅いっぱいに伸びていた）。
+ */
+export function signalRightHeadLat(poleLat: number, armLength: number): number {
+  return poleLat - armLength
 }
 
 export class Signals {
@@ -370,61 +389,170 @@ export class Signals {
     const poleLatL = poleLateral(road)
     let headLatL = Math.max(RoadNetwork.laneOffset(road, 0), poleLatL + 3.0)
     if (name) headLatL = Math.max(headLatL, poleLatL + 0.35 + signW + 0.15 + HEAD.w / 2)
-    const headLatR = RoadNetwork.laneOffset(road, Math.max(0, road.simLanes - 1))
-    const poleLatR = Math.max(road.width / 2 + Math.max(0.45, sidewalkWidth(road) * 0.55), headLatR + 2.5)
+    // 右側配置の腕の長さは左奥と同じ（鏡写し）。右手前だけ生成される場合も
+    // 電柱からの長さはこの計算で決め、伸びすぎないようにする
+    const armLength = headLatL - poleLatL
+    const poleLatR = road.width / 2 + Math.max(0.45, sidewalkWidth(road) * 0.55)
+    const headLatR = signalRightHeadLat(poleLatR, armLength)
     const places = signalPlacements({
       simLanes: e.simLanes, limit: e.limit, oneway: e.oneway, median: (J.median[e.id] ?? 0) !== 0,
     })
     // 左奥の基準点: 交差点を超えてすぐ。直進先の道路があればその入口付近、
     // なければ終点から交差点の幅ぶん先へ進めた点
-    const farAnchor = (): { x: number; y: number; z: number } => {
-      const dx = e.xs[n] - e.xs[n - 1], dz = e.zs[n] - e.zs[n - 1]
+    const straightNext = (edge: Edge): Edge | null => {
+      const m = edge.pointCount - 1
+      const dx = edge.xs[m] - edge.xs[m - 1], dz = edge.zs[m] - edge.zs[m - 1]
       const l = Math.hypot(dx, dz) || 1
       let best: Edge | null = null
       let bestCos = 0.55
-      for (const id of e.next) {
+      for (const id of edge.next) {
         const o = net.allEdgeById(id)
         if (!o || o.pointCount < 2) continue
         const ox = o.xs[1] - o.xs[0], oz = o.zs[1] - o.zs[0]
         const cos = (ox * dx + oz * dz) / (l * (Math.hypot(ox, oz) || 1))
         if (cos > bestCos) { bestCos = cos; best = o }
       }
+      return best
+    }
+    const farAnchorOf = (edge: Edge): { x: number; y: number; z: number } => {
+      const t = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      const best = straightNext(edge)
       if (best) {
         const s2 = Math.min(best.length - 1, (J.trimStart[best.id] ?? 0) + 5)
-        net.sample(best, Math.max(1, s2), 0, smp)
-        return { x: smp.x, y: smp.y, z: smp.z }
+        net.sample(best, Math.max(1, s2), 0, t)
+        return { x: t.x, y: t.y, z: t.z }
       }
-      net.sample(e, e.length, 0, smp)
-      const ahead = (J.stopEnd[e.id] ?? 6) + 9
-      return { x: smp.x + (dx / l) * ahead, y: smp.y, z: smp.z + (dz / l) * ahead }
+      const m = edge.pointCount - 1
+      const dx = edge.xs[m] - edge.xs[m - 1], dz = edge.zs[m] - edge.zs[m - 1]
+      const l = Math.hypot(dx, dz) || 1
+      net.sample(edge, edge.length, 0, t)
+      const ahead = (J.stopEnd[edge.id] ?? 6) + 9
+      return { x: t.x + (dx / l) * ahead, y: t.y, z: t.z + (dz / l) * ahead }
     }
-    const far = farAnchor()
+    const far = farAnchorOf(e)
     net.sample(road, at.s, 0, smp)
+    // 右手前は対向車用左奥と柱を共有し、その裏側に貼る。対向側の左奥が
+    // 生成される場合だけ共有し、生成されない場合は上の鏡写しの長さで
+    // 自前の柱を立てる（2026-12-24 埼玉県戸田市川岸三丁目の実画面で、
+    // 右手前の腕がこちらへ伸びすぎていたため）
+    const sharedNearRight = (): { x: number; y: number; z: number; poleLat: number; headLat: number } | null => {
+      const exit = straightNext(e)
+      if (!exit) return null
+      const revId = exit.reverseId >= 0 ? exit.reverseId : exit.reverseOf
+      const opp = revId >= 0 ? net.allEdgeById(revId) : null
+      if (!opp || opp.signal < 0 || opp.length <= 8 || opp.oneway) return null
+      const oat = placePole(net, opp, Math.max(0, opp.length - Math.max(3, J.stopEnd[opp.id] - 0.6)))
+      if (!oat) return null
+      const oroad = oat.edge
+      const t = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      net.sample(oroad, oat.s, 0, t)
+      const om = opp.pointCount - 1
+      const onm = this.nameNear(opp.xs[om], opp.zs[om])
+      const oarea = this.boundaries?.areaAt(t.x, t.z) ?? null
+      const otokyo = oarea ? oarea.prefecture === '東京都' : true
+      const osignW = onm?.name ? Math.min(3.0, 0.75 + onm.name.length * 0.3) * (otokyo ? 1 : 0.9) : 0
+      const opoleLatL = poleLateral(oroad)
+      let oheadLatL = Math.max(RoadNetwork.laneOffset(oroad, 0), opoleLatL + 3.0)
+      if (onm?.name) oheadLatL = Math.max(oheadLatL, opoleLatL + 0.35 + osignW + 0.15 + HEAD.w / 2)
+      let ofar = farAnchorOf(opp)
+      let opoleLat = opoleLatL
+      // 対向側の左奥は柱位置をずらしてでも生成される（下の配置ループと同じ
+      // 探し方）ので、共有先も同じずらし方で求める。どこにも立てられ
+      // なければ対向左奥は生成されないので共有しない
+      if (!oroad.bridge && !oroad.tunnel) {
+        const orx = -t.dz, orz = t.dx
+        const blocked = (ax: number, az: number, lat: number) => {
+          const px = ax + orx * lat, pz = az + orz * lat
+          return J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz) !== null
+        }
+        if (blocked(ofar.x, ofar.z, opoleLat)) {
+          let found = false
+          for (const off of [0, 2, 4, 6, 9, 12, 16, 20, -2, -4]) {
+            for (const out of [0, 0.6, 1.2, 2.0]) {
+              const lat = opoleLatL - out
+              const ax = ofar.x + t.dx * off, az = ofar.z + t.dz * off
+              if (!blocked(ax, az, lat)) {
+                ofar = { x: ax, y: ofar.y, z: az }
+                opoleLat = lat
+                found = true
+                break
+              }
+            }
+            if (found) break
+          }
+          if (!found) return null
+        }
+      }
+      // 対向側の左（こちらから見て右）を、こちらの横位置へ鏡写しにする
+      return { x: ofar.x, y: ofar.y, z: ofar.z, poleLat: -opoleLat, headLat: -oheadLatL }
+    }
+    const shared = places.includes('nearRight') ? sharedNearRight() : null
     const primaryPlace: SignalPlace = places.includes('nearLeft') ? 'nearLeft' : 'farLeft'
+    const created: Site[] = []
     for (const place of places) {
       const isFar = place === 'farLeft' || place === 'farRight'
       const isRight = place === 'nearRight' || place === 'farRight'
-      const anchor = isFar ? far : { x: smp.x, y: smp.y, z: smp.z }
-      const poleLat = isRight ? poleLatR : poleLatL
-      const headLat = isRight ? headLatR : headLatL
-      // 柱が車道の上・交差点の床・中央分離帯の中なら、その配置は出さない
+      const useShared = place === 'nearRight' && shared !== null
+      let anchor = useShared ? shared : isFar ? far : { x: smp.x, y: smp.y, z: smp.z }
+      let poleLat = useShared ? shared.poleLat : isRight ? poleLatR : poleLatL
+      const headLat = useShared ? shared.headLat : isRight ? headLatR : headLatL
       const rx = -smp.dz, rz = smp.dx
-      const px = anchor.x + rx * poleLat, pz = anchor.z + rz * poleLat
-      if (!road.bridge && !road.tunnel && (J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz))) continue
+      // 柱が車道の上・交差点の床・中央分離帯の中なら、まず前後・外側へ
+      // ずらして立てられる所を探す。探さずに落とすと、広い交差点では
+      // 左奥だけが消えて右手前だけになる（2026-12-24 オリンピック通り
+      // 制限50km/h の実画面）。共有時は対向側で判定済み
+      if (!useShared && !road.bridge && !road.tunnel) {
+        const blocked = (ax: number, az: number, lat: number) => {
+          const px = ax + rx * lat, pz = az + rz * lat
+          return J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz) !== null
+        }
+        if (blocked(anchor.x, anchor.z, poleLat)) {
+          const fx = rz, fz = -rx // 進む向き
+          const offsets = isFar ? [2, 4, 6, 9, 12, 16, 20, -2, -4] : [-2, -4, -6, -9, -12, 2, 4]
+          let found = false
+          for (const off of [0, ...offsets]) {
+            for (const out of [0, 0.6, 1.2, 2.0]) {
+              const lat = poleLat + Math.sign(poleLat || (isRight ? 1 : -1)) * out
+              const ax = anchor.x + fx * off, az = anchor.z + fz * off
+              if (!blocked(ax, az, lat)) {
+                anchor = { x: ax, y: anchor.y, z: az }
+                poleLat = lat
+                found = true
+                break
+              }
+            }
+            if (found) break
+          }
+          if (!found) continue
+        }
+      }
       const site: Site = {
         edge: e, x: anchor.x, y: anchor.y, z: anchor.z,
         yaw: Math.atan2(-smp.dz, smp.dx), rx, rz,
         poleLat, headLat,
-        name: place === primaryPlace ? name : '',
-        en: place === primaryPlace ? en : '',
-        city: place === primaryPlace ? city : '',
-        signW: place === primaryPlace ? signW : 0,
-        signH: place === primaryPlace ? signH : 0,
+        // 信号機名は左奥に付けるのが基本（2026-12-24 ユーザー指示）
+        name: place === 'farLeft' ? name : '',
+        en: place === 'farLeft' ? en : '',
+        city: place === 'farLeft' ? city : '',
+        signW: place === 'farLeft' ? signW : 0,
+        signH: place === 'farLeft' ? signH : 0,
         tokyo, place, primary: place === primaryPlace,
+        sharedPole: useShared,
+        headDx: useShared ? -HEAD.d : 0,
       }
+      created.push(site)
       this.sites.push(site)
       const k = this.cell(site.x, site.z)
       ;(this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(site)
+    }
+    // 左奥が立てられなかった名前付き交差点は、生成できた配置へ名前を移す
+    if (name && created.length && !created.some((site) => site.name)) {
+      const site = created[0]
+      site.name = name
+      site.en = en
+      site.city = city
+      site.signW = signW
+      site.signH = signH
     }
     this.lastX = Infinity
   }
@@ -578,7 +706,8 @@ export class Signals {
       this.active.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - ((b.x - x) ** 2 + (b.z - z) ** 2))
       this.active.length = CAPACITY
     }
-    let k = 0
+    let poleK = 0
+    let braceK = 0
     let tokyoK = 0
     let tokyoFarK = 0
     let wireK = 0
@@ -600,13 +729,17 @@ export class Signals {
     if (this.active.length) { gx /= this.active.length; gy /= this.active.length; gz /= this.active.length }
     let range = 0
     for (const s of this.active) {
-      for (const im of this.poles) this.put(im, k, s, BACK, -0.15, s.poleLat)
-      // 腕は柱から灯器の反対側の端まで（右側の柱では左向きに伸びる）
-      const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
-      const len = Math.abs(armTip - s.poleLat)
-      this.sc.set(1, 1, len)
-      if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
-      else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+      // 右手前が対向車用左奥と柱を共有する場合は、柱・腕は対向側が描く
+      if (!s.sharedPole) {
+        for (const im of this.poles) this.put(im, poleK, s, BACK, -0.15, s.poleLat)
+        poleK++
+        // 腕は柱から灯器の反対側の端まで（右側の柱では左向きに伸びる）
+        const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
+        const len = Math.abs(armTip - s.poleLat)
+        this.sc.set(1, 1, len)
+        if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+        else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+      }
       const near = (s.x - x) ** 2 + (s.z - z) ** 2 < DETAIL_SHOW * DETAIL_SHOW
       if (near) {
         this.lampIndex.push(lampK++)
@@ -617,22 +750,24 @@ export class Signals {
       }
       if (s.tokyo) {
         if (near) {
-          for (const im of this.headsTokyo) this.put(im, tokyoK, s, 0, ARM_Y, s.headLat)
-          this.putWire(wireK++, s, s.headLat)
+          for (const im of this.headsTokyo) this.put(im, tokyoK, s, s.headDx, ARM_Y, s.headLat)
+          if (!s.sharedPole) this.putWire(wireK++, s, s.headLat)
           tokyoK++
         } else {
           // 遠距離簡略版はレンズ間の線・へこみを省略（フードとワイヤーは残す）
-          for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, 0, ARM_Y, s.headLat)
-          this.putWire(wireK++, s, s.headLat)
+          for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, s.headDx, ARM_Y, s.headLat)
+          if (!s.sharedPole) this.putWire(wireK++, s, s.headLat)
           tokyoFarK++
         }
       } else {
         // 道府県式は東京式より約10%小さく、下向きに10度傾く（東京は0度）
         this.sc.set(OTHER_SCALE, OTHER_SCALE, OTHER_SCALE)
-        for (const im of this.headsOther) this.put(im, otherK, s, 0, ARM_Y, s.headLat, this.sc, OTHER_TILT)
-        this.putBrace(otherK, s)
-        // ワイヤーの先端も補助棒と同じく信号機本体の丁度中央に来る
-        this.putWire(wireK++, s, s.headLat)
+        for (const im of this.headsOther) this.put(im, otherK, s, s.headDx, ARM_Y, s.headLat, this.sc, OTHER_TILT)
+        if (!s.sharedPole) {
+          this.putBrace(braceK++, s)
+          // ワイヤーの先端も補助棒と同じく信号機本体の丁度中央に来る
+          this.putWire(wireK++, s, s.headLat)
+        }
         otherK++
       }
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
@@ -661,18 +796,17 @@ export class Signals {
         this.pedLampIndex.push(-1)
       }
       range = Math.max(range, Math.hypot(s.x - gx, s.y - gy, s.z - gz))
-      k++
     }
     for (const im of this.poles) {
-      im.count = k
-      this.upload(im.instanceMatrix, k)
+      im.count = poleK
+      this.upload(im.instanceMatrix, poleK)
     }
     this.arms.count = armTokyoK
     this.upload(this.arms.instanceMatrix, armTokyoK)
     this.armsOther.count = armOtherK
     this.upload(this.armsOther.instanceMatrix, armOtherK)
-    this.bracesOther.count = otherK
-    this.upload(this.bracesOther.instanceMatrix, otherK)
+    this.bracesOther.count = braceK
+    this.upload(this.bracesOther.instanceMatrix, braceK)
     for (const im of this.headsTokyo) {
       im.count = tokyoK
       this.upload(im.instanceMatrix, tokyoK)
@@ -726,7 +860,7 @@ export class Signals {
       mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en, s.city, s.signW, s.signH)))
       mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, s.signH, s.signW), this.silverMat))
       // 腕の前に掛ける（板の下の端が腕より少し下）
-      const lat = s.poleLat + 0.35 + s.signW / 2
+      const lat = s.poleLat + Math.sign(s.headLat - s.poleLat || 1) * (0.35 + s.signW / 2)
       const fx = s.rz, fz = -s.rx
       mesh.position.set(s.x + fx * (BACK - 0.1) + s.rx * lat, s.y + ARM_Y - 0.12 + s.signH / 2, s.z + fz * (BACK - 0.1) + s.rz * lat)
       mesh.rotation.set(0, s.yaw, 0)
@@ -785,7 +919,7 @@ export class Signals {
       const ldx = (-HEAD.d / 2 - 0.004) * hs
       this.put(
         lampMesh, li, s,
-        ldx * Math.cos(pitch),
+        s.headDx + ldx * Math.cos(pitch),
         ARM_Y + ldx * Math.sin(pitch),
         s.headLat + (st - 1) * HEAD.gap * hs,
         sc, pitch,
@@ -904,22 +1038,27 @@ function merge(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
 /**
  * LED の粒マスク。粒を1個ずつ作らず、粒の形の穴を空けた黒い板で
  * 発光面を覆うのと同じ見た目をシェーダーで作る（レンズ直径270mmに
- * 約22粒、粒径約8mm）。画面上で粒が潰れる遠方では fwidth で平均の
- * 被覆率（約0.32）へ寄せるので、モアレにならず近距離だけ粒が見える。
+ * 約22粒）。画面上で粒が1ピクセル以下に潰れる遠方だけ fwidth で
+ * 平均の被覆率へ寄せるので、モアレにならず近距離では粒が見える。
+ * 以前は fwidth の和（x+y）で判定していたため、レンズが画面上で
+ * 約100ピクセル（粒の間隔約3ピクセル）でも平均色に潰れてしまい、
+ * 近距離でも粒が見えなかった（2026-12-24 実画面で均一な円だった）。
  * uv はレンズの円を 0..1 に写したもの（CircleGeometry の uv）。
  */
 const LED_GLSL = /* glsl */ `
 float ledDotMask(vec2 uv) {
-  vec2 p = (uv - 0.5) * 30.0;
+  vec2 p = (uv - 0.5) * 22.0;
   p.x += mod(floor(p.y + 0.5), 2.0) * 0.5;
   vec2 g = p - floor(p + 0.5);
   float d = length(g);
-  float aa = fwidth(p.x) + fwidth(p.y);
-  // 粒は小さめで中心が明るく、粒の間は黒く沈む（実物の LED 粒感）
-  float dotM = 1.0 - smoothstep(0.20 - aa, 0.27 + aa, d);
-  float core = 1.0 - smoothstep(0.0, 0.16 + aa, d);
-  float fade = 1.0 - smoothstep(0.22, 0.65, aa);
-  return mix(0.20, dotM + core * 0.55, fade);
+  // 1ピクセルあたりの粒座標の変化量。粒の間隔が約1.8ピクセル
+  // （aa 約0.55）までは粒を出し、約1ピクセル（aa 約0.95）で平均化する
+  float aa = max(fwidth(p.x), fwidth(p.y));
+  // 粒は中心が明るく、粒の間は黒く沈む（実物の LED 粒感）
+  float dotM = 1.0 - smoothstep(0.30 - aa * 0.5, 0.38 + aa * 0.5, d);
+  float core = 1.0 - smoothstep(0.0, 0.18 + aa * 0.5, d);
+  float fade = 1.0 - smoothstep(0.55, 0.95, aa);
+  return mix(0.35, dotM + core * 0.55, fade);
 }
 `
 
@@ -933,7 +1072,8 @@ function applyLedPatch(mat: THREE.MeshBasicMaterial): void {
       .replace('#include <common>', `#include <common>\nvarying vec2 vLedUv;\n${LED_GLSL}`)
       .replace(
         '#include <color_fragment>',
-        '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.02, 2.4, ledDotMask(vLedUv));',
+        // 粒の中心でも上限を付け、ブルームで粒同士が滲んで潰れないようにする
+        '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.02, 1.9, clamp(ledDotMask(vLedUv), 0.0, 1.0));',
       )
   }
   mat.customProgramCacheKey = () => 'signal-led'
