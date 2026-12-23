@@ -13,6 +13,18 @@
  *   motorway 首都高・高速道路 / trunk 主要国道 / primary 国道・主要都道 / secondary 都道
  *   tertiary 区道などの幹線 / residential 区道・生活道路 / service 施設内・ビルの間の道
  */
+/** union-find の根を反復で引く（経路圧縮つき）。再帰だと成分が深いときにスタックが溢れる */
+function findRoot(parent: number[], i: number): number {
+  let root = i
+  while (parent[root] !== root) root = parent[root]
+  while (parent[i] !== root) {
+    const next = parent[i]
+    parent[i] = root
+    i = next
+  }
+  return root
+}
+
 export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'residential' | 'service'
 
 /** network.json に入っている1本分のデータ */
@@ -1429,7 +1441,7 @@ export class RoadNetwork {
       // 近くに既存の信号がないものは、終点が 50m 以内のもの同士を
       // 1つの交差点としてまとめて位相を決める
       const parent = rest.map((_, i) => i)
-      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const find = (i: number): number => findRoot(parent, i)
       const restGrid = new Map<number, number[]>()
       rest.forEach((e, i) => {
         const n = e.pointCount - 1
@@ -1476,7 +1488,7 @@ export class RoadNetwork {
       }
       const sig = out.filter((e) => e.signal >= 0)
       const parent = sig.map((_, i) => i)
-      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const find = (i: number): number => findRoot(parent, i)
       const sigGrid = new Map<number, number[]>()
       sig.forEach((e, i) => {
         const n = e.pointCount - 1
@@ -1651,7 +1663,7 @@ export class RoadNetwork {
     {
       const sig = out.filter((e) => e.signal >= 0)
       const parent = sig.map((_, i) => i)
-      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+      const find = (i: number): number => findRoot(parent, i)
       const gGrid = new Map<number, number[]>()
       sig.forEach((e, i) => {
         const n = e.pointCount - 1

@@ -215,8 +215,11 @@ export function mergeNetworkData(
   const add = (d: NetworkData, withPoints: boolean) => {
     for (const e of d.edges) if (!byId.has(e.id)) byId.set(e.id, e)
     if (withPoints) {
-      points.push(...d.points)
-      if (d.turns) turns.push(...d.turns)
+      // push(...配列) は引数個数ぶんスタックを使う。一都三県の粗グラフは
+      // points 226,558件で V8 の引数上限（約12.5万）を超え、読み込み時に
+      // Maximum call stack size exceeded で落ちた（2026-12-23）。必ずループで足す
+      for (const p of d.points) points.push(p)
+      if (d.turns) for (const t of d.turns) turns.push(t)
     }
   }
   if (coarse) add(coarse, true)

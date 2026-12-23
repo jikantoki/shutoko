@@ -348,7 +348,7 @@ export class SignalPriority {
     const updates: SignalUpdate[] = []
     let held = this.locks.get(group)
     if (held && held.holdUntil > 0 && now >= held.holdUntil && !held.returning) {
-      updates.push(...this.releaseGroup(group, now, 'passed'))
+      for (const u of this.releaseGroup(group, now, 'passed')) updates.push(u)
       held = this.locks.get(group)
     }
     if (held?.returning && now >= held.returnEnd) {
@@ -373,7 +373,7 @@ export class SignalPriority {
     if (prevGroup !== undefined && prevGroup !== group) {
       const prev = this.locks.get(prevGroup)
       if (prev && prev.holdUntil > now && !prev.returning) this.byOwner.delete(owner)
-      else updates.push(...this.releaseGroup(prevGroup, now, 'passed'))
+      else for (const u of this.releaseGroup(prevGroup, now, 'passed')) updates.push(u)
     }
     updates.push(this.grant(owner, edge, req, now))
     return updates
@@ -500,19 +500,19 @@ export class SignalPriority {
         continue
       }
       if (lock.holdUntil > 0) {
-        if (now >= lock.holdUntil) updates.push(...this.releaseGroup(lock.group, now, 'passed'))
+        if (now >= lock.holdUntil) for (const u of this.releaseGroup(lock.group, now, 'passed')) updates.push(u)
         continue
       }
       if (now - lock.grantedAt > SIGNAL_LOCK_MAX) {
         this.cooldown.set(`${lock.owner}:${lock.group}`, now + 15)
-        updates.push(...this.releaseGroup(lock.group, now, 'cancel'))
+        for (const u of this.releaseGroup(lock.group, now, 'cancel')) updates.push(u)
       } else if (now - lock.lastRefresh > SIGNAL_LOCK_HEARTBEAT) {
-        updates.push(...this.releaseGroup(lock.group, now, 'cancel'))
+        for (const u of this.releaseGroup(lock.group, now, 'cancel')) updates.push(u)
       }
     }
     this.control.prune(now)
     for (const [k, until] of this.cooldown) if (until <= now) this.cooldown.delete(k)
-    updates.push(...this.adaptive(now))
+    for (const u of this.adaptive(now)) updates.push(u)
     return updates
   }
 

@@ -172,5 +172,23 @@ check('タイルが複数ある', split.tiles.size >= 9, `${split.tiles.size}タ
     !loader.residentKeys().includes('2_2'))
 }
 
+// 一都三県規模の points / turns マージ（push(...配列) の引数上限回帰）
+// 粗グラフは全域 points 226,558件を持ち、spread push だと
+// Maximum call stack size exceeded で読み込みが落ちた（2026-12-23）
+{
+  const N = 300_000
+  const big: NetworkData = {
+    version: 1,
+    origin: { lat: 35.6795, lon: 139.7625 },
+    edges: [],
+    points: Array.from({ length: N }, (_, i) => ({ kind: 'stop' as const, x: i, z: i })),
+    turns: Array.from({ length: N }, (_, i) => ({ x: i, z: i, ax: i, az: i })),
+  }
+  const merged = mergeNetworkData(split.manifest, big, [])
+  check('points/turns 30万件マージが落ちない',
+    merged.points.length === N && merged.turns?.length === N,
+    `${merged.points.length}/${merged.turns?.length}`)
+}
+
 console.log(failures ? `\n${failures}件失敗` : '\n全て合格')
 process.exit(failures ? 1 : 0)

@@ -75,7 +75,7 @@ export class BuildingCollider {
       for (const f of files) {
         const res = await fetch(f)
         if (!res.ok) continue
-        list.push(...parse(await res.arrayBuffer()))
+        for (const fp of parse(await res.arrayBuffer())) list.push(fp)
       }
     } catch {
       // 読めなくても走れるようにする（当たり判定がないだけ）

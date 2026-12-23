@@ -805,7 +805,7 @@ export class TrafficSim {
     const order = cells.map((_, i) => i).sort((a, b) => dists[a] - dists[b])
     const sorted = order.map((i) => cells[i])
     cells.length = 0
-    cells.push(...sorted)
+    for (const c of sorted) cells.push(c) // push(...配列) は引数上限で落ちるためループ
     // 1回の出し入れで作る実体の上限（ジャンプ直後のスパイクを抑える。残りは次の1秒で）
     let budget = this.densityForce ? 6000 : 2500
     for (const cell of cells) {

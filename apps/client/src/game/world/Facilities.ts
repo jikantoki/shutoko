@@ -314,10 +314,12 @@ export class Facilities {
     try {
       const data = await loadJsonCached<{ facilities: Facility[] }>(url)
       if (data) {
-        facilities.push(...(data.facilities ?? []))
+        // 一都三県で153,123件あり push(...配列) は引数上限を超える。ループで足す
+        for (const f of data.facilities ?? []) facilities.push(f)
       }
-    } catch {
-      // 施設データがなくても建物名由来の分は出す
+    } catch (e) {
+      // 施設データがなくても建物名由来の分は出す（欠落が見えるよう警告は出す）
+      console.warn('[施設] facilities.json の読み込みに失敗', e)
     }
     // ホテル・神社・寺・教会は建物名データから（用途5=宿泊、名前で神社/寺/教会）
     if (includeBuildings) try {
