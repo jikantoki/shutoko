@@ -14,6 +14,11 @@
  *                        --shops apps/client/public/data/shops/shops.json
  *   この PLATEAU データ（2022年版・東京23区）には用途属性が入っていないため、
  *   bldg:usage がない建物は土地利用と店の場所から用途を推定する。
+ *   PLATEAU が無い自治体の補完（任意）:
+ *     --osm-supplement work/metro-expanded/osm-building-supplement.json
+ *   tools/osm/extract_osm_buildings.py が対象自治体だけに絞って作る
+ *   OSM 足元形状＋高さ（タグ／階数／推定）を LOD1 として同じタイルへ足す。
+ *   対象判定は抽出側の行政界で行うため、PLATEAU 地域とは二重にならない。
  *
  * 出力（500m 四方のタイルごと）
  *   bldg/{x}_{z}.bin    LOD1（箱）… LOD2 がない建物
@@ -60,6 +65,7 @@ const optPath = (name: string) => {
 const landusePath = optPath('--landuse')
 const shopsPath = optPath('--shops')
 const osmBuildingsPath = optPath('--osm-buildings')
+const osmSupplementPath = optPath('--osm-supplement')
 if (!srcDir || !outRoot) {
   console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ（public/data）> [--max-seconds 秒]')
   process.exit(1)
@@ -624,6 +630,44 @@ for (const f of files) {
     }
     total++
   }
+}
+
+// ---- 2.5 PLATEAU が無い自治体の OSM 建物補完（LOD1） ----
+// 抽出側（extract_osm_buildings.py）が行政界で対象自治体だけに絞っている。
+// ここでは同じタイルへ足すだけ。用途不明分は PLATEAU 分と同じ推定を通す。
+if (osmSupplementPath) {
+  if (!existsSync(osmSupplementPath)) {
+    console.error(`OSM建物補完の入力がありません: ${osmSupplementPath}`)
+    process.exit(1)
+  }
+  const data = JSON.parse(readFileSync(osmSupplementPath, 'utf8')) as {
+    buildings: [number, number, number[]][]
+  }
+  let added = 0
+  for (const [height, usage, xz] of data.buildings) {
+    if (!Number.isFinite(height) || xz.length < 6) continue
+    const b: Building = {
+      height: Math.max(2.5, height),
+      usage,
+      xz,
+      pos: new Float32Array(),
+      idx: new Uint32Array(),
+    }
+    let cx = 0, cz = 0
+    const n = xz.length / 2
+    for (let i = 0; i < n; i++) {
+      cx += xz[i * 2]
+      cz += xz[i * 2 + 1]
+    }
+    b.usage = inferUsage(b, cx / n, cz / n)
+    const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
+    let t = tiles.get(key)
+    if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
+    t.lod1.push(b)
+    total++
+    added++
+  }
+  console.log(`OSM建物補完 ${added} 棟を LOD1 として追加しました（${osmSupplementPath}）`)
 }
 
 const index: { tileSize: number; tiles: { x: number; z: number; count: number; lod2: number }[] } = { tileSize: TILE_SIZE, tiles: [] }
