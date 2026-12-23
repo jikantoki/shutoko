@@ -92,16 +92,46 @@ def member_lines(members, role):
     return list(getattr(merged, "geoms", [merged]))
 
 
+def polygonal_parts(geom):
+    """面（Polygon / MultiPolygon / GeometryCollection の中の面）だけを取り出す。
+
+    線や点は落とす。面の集まりを polygonize に通すと、面の輪郭で囲まれた
+    陸地の面まで「水面」として作り直してしまうため、面が入っている
+    GeometryCollection には決して polygonize を使わないこと
+    （2026-12-23 一都三県生成で、北千葉など陸地約2,100km²が海になった）。
+    """
+    if isinstance(geom, Polygon):
+        return [geom] if geom.area > 0 else []
+    if hasattr(geom, "geoms"):
+        out = []
+        for g in geom.geoms:
+            out.extend(polygonal_parts(g))
+        return out
+    return []
+
+
 def as_polygons(geoms):
-    """閉じた線や面の集まりを Polygon のリストにする"""
+    """閉じた線や面の集まりを Polygon のリストにする。
+
+    線は全部まとめて polygonize する。リレーションの外形は複数 way の
+    つなぎ合わせで、1本ずつでは閉じていないため、個別に polygonize すると
+    霞ヶ浦のような大きな湖が丸ごと落ちる。
+    """
     out = []
+    linework = []
     for g in geoms:
-        if isinstance(g, Polygon):
-            out.append(g)
-        elif isinstance(g, MultiPolygon):
-            out.extend(g.geoms)
+        if isinstance(g, (Polygon, MultiPolygon)):
+            out.extend(polygonal_parts(g))
+        elif hasattr(g, "geoms"):
+            # GeometryCollection: 中の面はそのまま取り、線だけ polygonize する
+            out.extend(polygonal_parts(g))
+            linework.extend(
+                c for c in g.geoms if c.geom_type in ("LineString", "MultiLineString", "LinearRing")
+            )
         else:
-            out.extend(polygonize([g]))
+            linework.append(g)
+    if linework:
+        out.extend(polygonize(linework))
     return [p for p in out if p.area > 0]
 
 
@@ -159,9 +189,8 @@ def sea_faces(coast, poly_union, rect):
             if g.geom_type == "LineString" and g.length > 0:
                 coast_clip.append(g)
     bounds = [rect.boundary, *coast_clip]
-    for g in getattr(poly_union, "geoms", [poly_union]):
-        if g.geom_type == "Polygon":
-            bounds.append(g.boundary)
+    for g in polygonal_parts(poly_union):
+        bounds.append(g.boundary)
     faces = list(polygonize(unary_union(bounds)))
 
     tree = STRtree(faces)
@@ -233,11 +262,31 @@ def main():
     sea = sea_faces(coast, poly_union, rect)
 
     water = unary_union([poly_union, *sea]).intersection(rect)
+    # poly_union が線・点を含む GeometryCollection だと water もそうなる。
+    # そのまま polygonize すると輪郭に囲まれた陸地まで水面になるため、
+    # 面だけを取り出してから簡略化する（polygonal_parts の注記参照）。
+    water = unary_union(polygonal_parts(water))
     water = water.simplify(SIMPLIFY, preserve_topology=True)
     parts = sorted(
-        (p for p in as_polygons([water]) if p.area >= MIN_AREA),
+        (p for p in polygonal_parts(water) if p.area >= MIN_AREA),
         key=lambda p: -p.area,
     )
+
+    # 陸地の既知の点が水面に入っていないか確かめる（範囲内にある点だけ）。
+    # 海判定の投票だけでは、出力段階で陸地が混ざる事故を止められなかったため。
+    land_points = [
+        ("東京駅", 139.767, 35.681),
+        ("さいたま市", 139.65, 35.86),
+        ("柏市", 139.97, 35.86),
+        ("横浜駅", 139.622, 35.466),
+        ("八王子市", 139.32, 35.66),
+        ("千葉駅", 140.11, 35.61),
+        ("船橋駅", 139.985, 35.701),
+    ]
+    parts_union = unary_union(parts) if parts else Polygon()
+    for name, lon, lat in land_points:
+        if w <= lon <= e and s <= lat <= n and parts_union.contains(Point(*proj(lon, lat))):
+            raise SystemExit(f"{name}が水面になってしまいました。水面の組み立てを確認してください")
 
     out = {
         "source": "OpenStreetMap contributors",

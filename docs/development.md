@@ -49,7 +49,7 @@ tools/
   test-median-barrier.ts 対向車線への中央バリア（上下線が重なる区間の境目）の合成ネットワーク検証（--experimental-transform-types が要る）
   test-roadside-setback.ts setback.bin の読み込み検証（タイル方式の部分構築でも全域分が採用され広い歩道・植樹帯が効くこと、本数不一致・形式違いの棄却）
   test-building-class.ts 建物分類（一軒家／アパート寄り／マンション寄り／その他）・規模・確度の判定と、BLU1/BLU3・旧形式タイルの読み取り検証
-  osm/extract_water.py   OSM から海・川の水面（water.json）を作る
+  osm/extract_water.py   OSM から海・川の水面（water.json）を作る（test-extract-water.py で、GeometryCollection から面だけを取り出し陸地を水面に混ぜないことを検証）
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る（既存より bbox が縮む生成は --allow-shrink なしでは上書きしない。SHUTOKO_AREA 付け忘れで線路だけ狭い範囲になる事故防止）
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
   osm/extract_landuse.py OSM から土地利用（landuse.json）を作る
