@@ -8,8 +8,10 @@
  * 使い方: node tools/test-glare.ts
  */
 import {
+  beamRoadIlluminance,
   bloomParams,
   FOG_BEAM,
+  HEADLIGHT_BASE_INTENSITY,
   headlightBoost,
   headlightGroundScale,
   HIGH_BEAM,
@@ -80,7 +82,7 @@ assert(wetReflectionStrength(1, 1) <= 0.35, `映り込みの濃さは最大0.35�
 assert(wetReflectionStrength(0, 1) === 0, '乾いていれば映り込みなし')
 assert(headlightBoost(1, 0) <= 1.2, `雨のヘッドライト増しは+20%以下（${headlightBoost(1, 0)}）`)
 assert(headlightBoost(0, 0) === 1, '通常時は増しなし')
-assert(HEADLIGHT_FILL_RATIO <= 0.3, `補助灯は主灯の30%以下（${HEADLIGHT_FILL_RATIO}）`)
+assert(HEADLIGHT_FILL_RATIO === 0.75, `フォグ補助灯は主灯の75%（${HEADLIGHT_FILL_RATIO}）`)
 // 白色ヘッドライトだけ地面照射が二倍。ハロゲン・黄色は従来どおり
 assert(headlightGroundScale('white') === 2, `白色の地面照射は二倍（${headlightGroundScale('white')}）`)
 assert(headlightGroundScale('halogen') === 1, `ハロゲンの地面照射は従来どおり（${headlightGroundScale('halogen')}）`)
@@ -92,5 +94,26 @@ assert(headlightGroundScale('yellow') === 1, `黄色の地面照射は従来ど�
 assert(LOW_BEAM.aimDown >= LOW_BEAM.angle, `ロービームはライトカットあり（aimDown ${LOW_BEAM.aimDown} >= angle ${LOW_BEAM.angle}）`)
 assert(FOG_BEAM.aimDown >= FOG_BEAM.angle, `フォグ補助灯は常時ライトカット（aimDown ${FOG_BEAM.aimDown} >= angle ${FOG_BEAM.angle}）`)
 assert(HIGH_BEAM.aimDown < HIGH_BEAM.angle, `パッシングはライトカットなし（aimDown ${HIGH_BEAM.aimDown} < angle ${HIGH_BEAM.angle}）`)
+
+// ヘッドライト遠距離化（2026-12-24）: 旧配光（半角0.4・下向き0.42・
+// 減衰1.35・到達120m・白色150）は20m先が8m先の約1%まで落ちていた。
+// 新主灯（白色64）は20m先で旧の10倍以上、30m先でも路面が見える明るさを保つ
+const OLD_LOW_BEAM = { angle: 0.4, penumbra: 0.45, aimDown: 0.42, distance: 120, decay: 1.35 }
+const old20 = beamRoadIlluminance(OLD_LOW_BEAM, 150, 20)
+const newWhite = HEADLIGHT_BASE_INTENSITY * headlightGroundScale('white')
+const new20 = beamRoadIlluminance(LOW_BEAM, newWhite, 20)
+const new30 = beamRoadIlluminance(LOW_BEAM, newWhite, 30)
+assert(new20 >= old20 * 10, `白色主灯20m先は旧配光の10倍以上（旧${old20.toFixed(4)} → 新${new20.toFixed(4)}）`)
+assert(new30 > 0.01, `白色主灯30m先も路面が見える明るさ（${new30.toFixed(4)}）`)
+assert(
+  beamRoadIlluminance(LOW_BEAM, HEADLIGHT_BASE_INTENSITY, 30) > 0.005,
+  'ハロゲン・黄色でも30m先まで届く',
+)
+// フォグ補助灯は旧ヘッドライト相当の配光で、単体でも12m先まで
+// 旧ヘッドライト（白色150）の半分以上の明るさで地面に届く
+const fog12 = beamRoadIlluminance(FOG_BEAM, newWhite * HEADLIGHT_FILL_RATIO, 12)
+const old12 = beamRoadIlluminance(OLD_LOW_BEAM, 150, 12)
+assert(fog12 >= old12 * 0.5, `フォグ単体12m先は旧ヘッドライトの半分以上（旧${old12.toFixed(4)} → フォグ${fog12.toFixed(4)}）`)
+assert(FOG_BEAM.distance >= 90 && LOW_BEAM.distance >= 180, '主灯到達180m・フォグ到達90m')
 
 console.log('全て合格')

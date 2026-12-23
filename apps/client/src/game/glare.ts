@@ -92,7 +92,16 @@ export function headlightBoost(rain: number, tunnel: number): number {
   return 1 + 0.18 * clamp01(rain) + 0.2 * clamp01(tunnel)
 }
 
-export const HEADLIGHT_FILL_RATIO = 0.3
+/**
+ * フォグ補助灯は主灯の75%。主灯を遠距離寄りに狭めた分（下記 LOW_BEAM）、
+ * 手前〜中距離は補助灯が旧ヘッドライト相当の配光で受け持つ。
+ */
+export const HEADLIGHT_FILL_RATIO = 0.75
+
+/** 主灯の基本強さ。白色は headlightGroundScale で二倍（64）になる */
+export const HEADLIGHT_BASE_INTENSITY = 32
+/** パッシング時の主灯強さ（従来の通常75→パッシング140の比率を保つ） */
+export const HEADLIGHT_FLASH_INTENSITY = 60
 
 /**
  * ヘッドライトの色による地面照射の倍率（2026-12-24）。
@@ -121,11 +130,52 @@ export interface BeamParams {
   penumbra: number
   /** 中心軸の下向き角（rad）。angle 以上なら上端が水平以下＝ライトカット */
   aimDown: number
+  /** SpotLight.distance（m）。この距離で光が消える */
+  distance: number
+  /** SpotLight.decay。距離減衰の指数（小さいほど遠くまで届く） */
+  decay: number
 }
 
-/** ロービーム: 上端を水平にそろえ、カットライン際まで明るく（penumbra小さめ） */
-export const LOW_BEAM: BeamParams = { angle: 0.4, penumbra: 0.45, aimDown: 0.42 }
-/** パッシング（ハイビーム）: 従来どおり広く上まで照らす */
-export const HIGH_BEAM: BeamParams = { angle: 0.62, penumbra: 0.9, aimDown: 0.08 }
-/** フォグランプ相当の補助灯: 手前を横に広く、常時カット */
-export const FOG_BEAM: BeamParams = { angle: 0.6, penumbra: 0.6, aimDown: 0.62 }
+/**
+ * ロービーム: 狭く遠くへ（2026-12-24）。
+ * 従来は半角0.4・下向き0.42で軸が約1.8m先で地面に当たり、20m先の路面は
+ * 円錐の縁でほぼ消えていた（照度モデルで8m先の約1%、30m先はほぼ0）。
+ * 半角0.2・下向き0.21でも上端は水平以下でライトカットは維持しつつ、
+ * 減衰0.7・到達180mで20〜30m先まで届く。手前〜中距離の広がりは
+ * フォグ補助灯（旧ヘッドライト相当の配光）が受け持つ。
+ */
+export const LOW_BEAM: BeamParams = { angle: 0.2, penumbra: 0.45, aimDown: 0.21, distance: 180, decay: 0.7 }
+/** パッシング（ハイビーム）: 従来どおり広く上まで照らす。距離・減衰は主灯共通 */
+export const HIGH_BEAM: BeamParams = { angle: 0.62, penumbra: 0.9, aimDown: 0.08, distance: 180, decay: 0.7 }
+/**
+ * フォグランプ相当の補助灯: 旧ヘッドライト（半角0.4・下向き0.42）相当の
+ * 配光で、手前を横に広く照らす。減衰1.0・到達90m・主灯比75%で、
+ * フォグ単体でも12m先まで旧ヘッドライトに近い明るさで地面に届く。
+ */
+export const FOG_BEAM: BeamParams = { angle: 0.4, penumbra: 0.45, aimDown: 0.42, distance: 90, decay: 1 }
+
+/**
+ * 路面照度の簡易モデル（three.js SpotLight の減衰・円錐・入射角を再現）。
+ * ライト高さ lightHeight（m）から前方 ahead（m）の路面中心が受ける明るさ。
+ * 配光変更で遠くまで届くかを tools/test-glare.ts で数値検証するために置く。
+ */
+export function beamRoadIlluminance(
+  beam: BeamParams,
+  intensity: number,
+  ahead: number,
+  lightHeight = 0.8,
+): number {
+  const d = Math.hypot(ahead, lightHeight)
+  if (d >= beam.distance) return 0
+  const diff = Math.abs(beam.aimDown - Math.atan2(lightHeight, ahead))
+  const inner = beam.angle * (1 - beam.penumbra)
+  let spot = 0
+  if (diff <= inner) spot = 1
+  else if (diff < beam.angle) {
+    const t = (Math.cos(diff) - Math.cos(beam.angle)) / (Math.cos(inner) - Math.cos(beam.angle))
+    spot = t * t * (3 - 2 * t)
+  }
+  const cutoff = Math.pow(Math.max(0, 1 - Math.pow(d / beam.distance, 4)), 2)
+  // 距離減衰 × 円錐 × 路面への入射角（cos = 高さ/距離）
+  return (intensity * spot * cutoff * (lightHeight / d)) / Math.pow(d, beam.decay)
+}

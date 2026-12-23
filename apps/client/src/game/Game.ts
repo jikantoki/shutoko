@@ -198,7 +198,7 @@ import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
 import { WetRoadReflection } from './world/WetRoadReflection.ts'
-import { bloomParams, FOG_BEAM, headlightBoost, HEADLIGHT_FILL_RATIO, wetRoadParams } from './glare.ts'
+import { bloomParams, FOG_BEAM, headlightBoost, HEADLIGHT_FILL_RATIO, LOW_BEAM, wetRoadParams } from './glare.ts'
 import { WaterReflection } from './world/WaterReflection.ts'
 import { clampWaterTier, waterTierParams } from './world/waterShader.ts'
 import { PlayerCar, type Impact } from './vehicles/PlayerCar.ts'
@@ -3396,13 +3396,14 @@ export class Game {
       if ((o as THREE.SpotLight).isSpotLight && !this.headSpot) this.headSpot = o as THREE.SpotLight
     })
     if (!this.headSpot) return
-    this.headSpot.decay = 1.35
-    this.headSpot.distance = 120
-    const fill = new THREE.SpotLight(0xfff2dd, 0, 42, FOG_BEAM.angle, FOG_BEAM.penumbra, 1.5)
+    // 主灯は遠距離配光（glare.ts の LOW_BEAM）。PlayerCar 側の初期値とそろえる
+    this.headSpot.decay = LOW_BEAM.decay
+    this.headSpot.distance = LOW_BEAM.distance
+    const fill = new THREE.SpotLight(0xfff2dd, 0, FOG_BEAM.distance, FOG_BEAM.angle, FOG_BEAM.penumbra, FOG_BEAM.decay)
     fill.position.copy(this.headSpot.position)
     fill.target.position.set(
-      fill.position.x + 11,
-      fill.position.y - Math.tan(FOG_BEAM.aimDown) * 11,
+      fill.position.x + 24,
+      fill.position.y - Math.tan(FOG_BEAM.aimDown) * 24,
       0,
     )
     this.player.object.add(fill, fill.target)
