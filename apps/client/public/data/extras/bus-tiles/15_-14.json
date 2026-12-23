@@ -1,0 +1,1 @@
+{"items": [{"id": 5855635062, "t": "n", "k": "bus_stop", "x": 15012.5, "z": -13654.7, "tags": {"bus": "yes", "highway": "bus_stop", "name": "稲荷", "public_transport": "platform"}}, {"id": 14247459841, "t": "n", "k": "bus_stop", "x": 15391.5, "z": -13728.0, "tags": {"bus": "yes", "highway": "bus_stop", "name": "総合医療センター", "network": "京成バス千葉ウエスト", "public_transport": "platform"}}]}

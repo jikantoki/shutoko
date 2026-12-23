@@ -1,0 +1,1 @@
+{"items": [{"id": 2876919301, "t": "n", "k": "bus_stop", "x": -61504.6, "z": -15734.0, "tags": {"bus": "yes", "highway": "bus_stop", "name": "不老", "public_transport": "platform"}}, {"id": 5064280896, "t": "n", "k": "bus_stop", "x": -61138.6, "z": -15324.7, "tags": {"bus": "yes", "highway": "bus_stop", "name": "寺地", "public_transport": "platform", "shelter": "no"}}]}

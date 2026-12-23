@@ -1,0 +1,1 @@
+{"items": [{"id": 3997469514, "t": "n", "k": "bus_stop", "x": -53167.5, "z": -13603.6, "tags": {"bus": "yes", "highway": "bus_stop", "name": "中野", "public_transport": "platform"}}, {"id": 3997528181, "t": "n", "k": "bus_stop", "x": -53667.1, "z": -13178.6, "tags": {"bus": "yes", "highway": "bus_stop", "name": "琴沢橋", "public_transport": "platform"}}]}

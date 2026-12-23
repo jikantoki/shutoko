@@ -1,0 +1,1 @@
+{"items": [{"id": 5892143805, "t": "n", "k": "bus_stop", "x": 19458.6, "z": -12923.0, "tags": {"bus": "yes", "highway": "bus_stop", "name": "北丘", "public_transport": "platform"}}, {"id": 5892231603, "t": "n", "k": "bus_stop", "x": 19673.0, "z": -12827.1, "tags": {"bus": "yes", "highway": "bus_stop", "name": "高木第2小学校", "public_transport": "platform", "shelter": "no"}}]}

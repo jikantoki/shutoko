@@ -1,0 +1,1 @@
+{"items": [{"id": 9115761398, "t": "n", "k": "bus_stop", "x": 22152.4, "z": -14667.9, "tags": {"bus": "yes", "highway": "bus_stop", "name": "大久保台", "public_transport": "platform"}}, {"id": 9115818847, "t": "n", "k": "bus_stop", "x": 22099.6, "z": -14997.7, "tags": {"bus": "yes", "highway": "bus_stop", "name": "関根台", "public_transport": "platform"}}]}

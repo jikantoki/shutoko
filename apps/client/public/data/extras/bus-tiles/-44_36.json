@@ -1,0 +1,1 @@
+{"items": [{"id": 9540161341, "t": "n", "k": "bus_stop", "x": -43644.0, "z": 36914.8, "tags": {"bus": "yes", "highway": "bus_stop", "name": "吉浜", "public_transport": "platform"}}, {"id": 9540161342, "t": "n", "k": "bus_stop", "x": -43931.8, "z": 36867.4, "tags": {"bus": "yes", "highway": "bus_stop", "name": "飛谷津", "public_transport": "platform"}}]}

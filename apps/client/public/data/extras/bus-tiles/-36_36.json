@@ -1,0 +1,1 @@
+{"items": [{"id": 6451496159, "t": "n", "k": "bus_stop", "x": -35838.7, "z": 36465.4, "tags": {"bus": "yes", "highway": "bus_stop", "name": "東八幡工業団地", "public_transport": "platform"}}, {"id": 6451496160, "t": "n", "k": "bus_stop", "x": -35822.5, "z": 36603.7, "tags": {"bus": "yes", "highway": "bus_stop", "name": "東八幡五丁目", "public_transport": "platform", "shelter": "no"}}]}

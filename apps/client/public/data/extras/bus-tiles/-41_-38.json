@@ -1,0 +1,1 @@
+{"items": [{"id": 7374229030, "t": "n", "k": "bus_stop", "x": -40736.0, "z": -37402.2, "tags": {"bus": "yes", "highway": "bus_stop", "name": "玉川工業団地入口", "public_transport": "platform"}}, {"id": 7374229031, "t": "n", "k": "bus_stop", "x": -40267.0, "z": -37752.2, "tags": {"bus": "yes", "highway": "bus_stop", "name": "植木山", "public_transport": "platform"}}]}

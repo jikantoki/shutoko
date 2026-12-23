@@ -1,0 +1,1 @@
+{"items": [{"id": 6335150249, "t": "n", "k": "bus_stop", "x": -7248.5, "z": 23755.6, "tags": {"bus": "yes", "highway": "bus_stop", "name": "C1バース", "public_transport": "platform"}}, {"id": 6335150252, "t": "n", "k": "bus_stop", "x": -7039.8, "z": 23674.4, "tags": {"bus": "yes", "highway": "bus_stop", "name": "C2バース", "public_transport": "platform"}}]}

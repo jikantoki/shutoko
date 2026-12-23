@@ -1,0 +1,1 @@
+{"items": [{"id": 392964064, "t": "n", "k": "bus_stop", "x": 46861.5, "z": 11706.4, "tags": {"amenity": "bus_station", "bus": "yes", "highway": "bus_stop", "name": "中野操車場", "operator": "ちばフラワーバス", "public_transport": "platform"}}, {"id": 9941871332, "t": "n", "k": "bus_stop", "x": 46467.5, "z": 11650.5, "tags": {"highway": "bus_stop", "name": "中野", "operator": "ちばフラワーバス"}}]}
