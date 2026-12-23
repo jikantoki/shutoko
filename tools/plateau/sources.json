@@ -250,9 +250,9 @@
         "kanto1to3",
         "metro-expanded"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "12100_chiba-shi_city_2024_citygml_1_op.zip"
     },
     {
       "areas": [
@@ -936,9 +936,9 @@
         "metro-expanded",
         "kanto1to3"
       ],
-      "status": "needs-download",
-      "year": null,
-      "zip": null
+      "status": "local",
+      "year": 2024,
+      "zip": "12206_kisarazu-shi_city_2024_citygml_1_op.zip"
     },
     {
       "areas": [
