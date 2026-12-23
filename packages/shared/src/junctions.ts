@@ -247,13 +247,34 @@ export function extendJunctions(
   z: number,
   radius: number,
 ): ExtendJunctionsResult {
+  const gen = extendJunctionsSteps(net, x, z, radius)
+  let r = gen.next()
+  while (!r.done) r = gen.next()
+  return r.value
+}
+
+/**
+ * extendJunctions の分割実行版。半径2,600mの再計算は密な市街地で
+ * 1回数百ms級になり、ジャンプ準備でタイルごとに同じフレームへ
+ * 積み上がるとブラウザが固まって見える（2026-12-24 実画面）。
+ * 呼び出し側が1フレーム予算で少しずつ進められるよう yield する。
+ * 途中で止めると差し替えが中途半端になるため必ず最後まで回すこと
+ */
+export function* extendJunctionsSteps(
+  net: RoadNetwork,
+  x: number,
+  z: number,
+  radius: number,
+): Generator<void, ExtendJunctionsResult, void> {
   const data = junctionsOf(net)
   const state = states.get(net)!
-  const core = computeJunctionCore(net, { x, z, radius })
-  const added = packJunctions(net, core.junctions)
+  const core = yield* computeJunctionCoreSteps(net, { x, z, radius })
+  const added = yield* packJunctionsSteps(net, core.junctions)
   const removed: Junction[] = []
   const keep: Junction[] = []
+  let scan = 0
   for (const j of data.junctions) {
+    if (++scan % 4000 === 0) yield
     if (Math.hypot(j.x - x, j.z - z) <= radius + 60) removed.push(j)
     else keep.push(j)
   }
@@ -262,7 +283,9 @@ export function extendJunctions(
   const touched = new Set<number>()
   // 再計算で消えた交差点の腕に古い trim / stopEnd / walkBlock を残さない。
   // 新しい計算結果に同じ腕があれば下で上書きされる
+  scan = 0
   for (const j of removed) {
+    if (++scan % 1000 === 0) yield
     for (const a of j.arms) {
       const id = a.edge.id
       touched.add(id)
@@ -279,7 +302,9 @@ export function extendJunctions(
       }
     }
   }
+  scan = 0
   for (const [key, v] of core.trimMap!) {
+    if (++scan % 4000 === 0) yield
     const id = Math.floor(key / 2)
     const atStart = key % 2 === 0
     touched.add(id)
@@ -289,11 +314,15 @@ export function extendJunctions(
     data.walkBlock[k] = v.walkBlock[0]
     data.walkBlock[k + 1] = v.walkBlock[1]
   }
+  scan = 0
   for (const [id, v] of core.stopMap!) {
+    if (++scan % 4000 === 0) yield
     data.stopEnd[id] = v
     touched.add(id)
   }
+  scan = 0
   for (const id of core.medianIds!) {
+    if (++scan % 4000 === 0) yield
     data.median[id] = core.median[id]
     touched.add(id)
   }
@@ -405,10 +434,15 @@ function edgeNearFocus(net: RoadNetwork, e: Edge, pad = 0, area?: JunctionArea):
   return Math.hypot(e.cx - f.x, e.cz - f.z) - e.radius <= f.radius + pad
 }
 
-function buildSegIndex(net: RoadNetwork, area?: JunctionArea): SegIndex {
-  const list = net.edges.filter(
-    (e) => !e.tunnel && !(e.kind === 'motorway' && !e.link) && e.pointCount >= 2 && edgeNearFocus(net, e, 100, area),
-  )
+function* buildSegIndexSteps(net: RoadNetwork, area?: JunctionArea): Generator<void, SegIndex, void> {
+  const list: Edge[] = []
+  let scan0 = 0
+  for (const e of net.edges) {
+    if (++scan0 % 4000 === 0) yield
+    if (!e.tunnel && !(e.kind === 'motorway' && !e.link) && e.pointCount >= 2 && edgeNearFocus(net, e, 100, area)) {
+      list.push(e)
+    }
+  }
   let count = 0
   for (const e of list) count += e.pointCount - 1
   const ix: SegIndex = {
@@ -421,7 +455,9 @@ function buildSegIndex(net: RoadNetwork, area?: JunctionArea): SegIndex {
     minZ: new Float32Array(count), maxZ: new Float32Array(count),
   }
   let id = 0
+  let scan = 0
   for (const e of list) {
+    if (++scan % 2000 === 0) yield
     const hw = e.width / 2
     for (let i = 0; i < e.pointCount - 1; i++, id++) {
       ix.edgeId[id] = e.id
@@ -651,6 +687,16 @@ interface JunctionCore {
 }
 
 function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCore {
+  const gen = computeJunctionCoreSteps(net, area)
+  let r = gen.next()
+  while (!r.done) r = gen.next()
+  return r.value
+}
+
+function* computeJunctionCoreSteps(
+  net: RoadNetwork,
+  area?: JunctionArea,
+): Generator<void, JunctionCore, void> {
   const edges = net.edges
   // ---- 点ごとの腕 ----
   interface Node {
@@ -675,7 +721,9 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
     if (!n) nodes.set(id, (n = { id, x, y, z, arms: [], nonService: 0, rank: 0, signal: false, type: 'none', dirs: [], branchOf: [] }))
     return n
   }
+  let scan = 0
   for (const e of edges) {
+    if (++scan % 1000 === 0) yield
     if (!eligible(e)) continue
     const last = e.pointCount - 1
     for (const [id, atStart, i] of [[e.from, true, 0], [e.to, false, last]] as const) {
@@ -686,7 +734,9 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
       n.rank = Math.max(n.rank, RANK[e.kind])
     }
   }
+  scan = 0
   for (const e of net.allEdges) {
+    if (++scan % 2000 === 0) yield
     // 内側の信号（innerSignal）は MOB には無いが、信号のある交差点の一部なので横断歩道は従来どおり引く
     if (e.signal >= 0 || e.innerSignal) {
       const n = nodes.get(e.to)
@@ -695,7 +745,9 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   }
 
   // ---- 点の種類（交差点・合流分岐） ----
+  scan = 0
   for (const n of nodes.values()) {
+    if (++scan % 250 === 0) yield
     n.dirs = n.arms.map((a) => {
       const p = pointAt(a.edge, a.atStart, Math.min(8, a.edge.length / 2))
       const dx = p.x - n.x, dz = p.z - n.z
@@ -807,8 +859,8 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   const junctions: RawJunction[] = []
   const armOf = new Map<number, JunctionArm>() // edge.id * 2 + (atStart ? 0 : 1)
   // 中央分離帯の側は歩道がないので、口の判定で歩道の外端として相手にしない
-  const { median, medianIds } = findMedians(net, area)
-  const segIndex = buildSegIndex(net, area)
+  const { median, medianIds } = yield* findMediansSteps(net, area)
+  const segIndex = yield* buildSegIndexSteps(net, area)
   /** 歩道のある側（中央分離帯でない側）の、中心から dist の横位置 */
   const sideLats = (e: Edge, walk: number, dist: number): { lat: number; side: number }[] => {
     const lats: { lat: number; side: number }[] = []
@@ -832,6 +884,7 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   }
 
   for (let ci = 0; ci < clusters.length; ci++) {
+    if (ci % 10 === 9) yield
     const members = clusters[ci]
     // 範囲計算では範囲＋60m の外の交差点は出さない（既存分を残す）
     if (area) {
@@ -1036,7 +1089,9 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   }
 
   // ---- 道路の途中の横断歩道（信号だけ） ----
+  scan = 0
   for (const n of midblocks) {
+    if (++scan % 200 === 0) yield
     if (area && Math.hypot(n.x - area.x, n.z - area.z) > area.radius + 60) continue
     const connected = new Set<number>(n.arms.map((a) => a.edge.id))
     const arms: JunctionArm[] = []
@@ -1069,7 +1124,9 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   // ---- 停止線（MOB が止まる所） ----
   const stopEnd = area ? null : new Float32Array(net.allEdgeIdCapacity).fill(DEFAULT_STOP_LINE)
   const stopMap = area ? new Map<number, number>() : null
+  scan = 0
   for (const e of net.allEdges) {
+    if (++scan % 2000 === 0) yield
     const base = e.reverseOf >= 0 ? (net.edgeById(e.reverseOf) ?? e) : e
     // 逆向きのエッジの終点 = 元のエッジの始点
     const arm = armOf.get(base.id * 2 + (e.reverseOf >= 0 ? 0 : 1))
@@ -1200,6 +1257,16 @@ class JunctionView implements Junction {
 }
 
 function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
+  const gen = packJunctionsSteps(net, raw)
+  let r = gen.next()
+  while (!r.done) r = gen.next()
+  return r.value
+}
+
+function* packJunctionsSteps(
+  net: RoadNetwork,
+  raw: RawJunction[],
+): Generator<void, Junction[], void> {
   const n = raw.length
   // armEdge は「腕に出てくるエッジだけの配列」の添字にする。net.edges の
   // 添字にすると、走行中の常駐破棄（evictEdges で配列が詰め直される）で
@@ -1207,7 +1274,9 @@ function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
   // 部分構築では添字≠全域IDで落ちる（2026-12-24 起動失敗の原因）
   const storeEdges: Edge[] = []
   const indexOf = new Map<number, number>()
+  let scan = 0
   for (const j of raw) {
+    if (++scan % 2000 === 0) yield
     for (const a of j.arms) {
       if (!indexOf.has(a.edge.id)) {
         indexOf.set(a.edge.id, storeEdges.length)
@@ -1234,7 +1303,9 @@ function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
     armFlags: new Uint8Array(armTotal),
     armVals: new Float32Array(armTotal * 8),
   }
-  raw.forEach((j, i) => {
+  for (let i = 0; i < raw.length; i++) {
+    if (i % 2000 === 1999) yield
+    const j = raw[i]
     store.center[i * 3] = j.x
     store.center[i * 3 + 1] = j.y
     store.center[i * 3 + 2] = j.z
@@ -1254,7 +1325,7 @@ function packJunctions(net: RoadNetwork, raw: RawJunction[]): Junction[] {
     j.ring = []
     j.corners = []
     j.arms = []
-  })
+  }
   return raw.map((_, i) => new JunctionView(store, i))
 }
 
@@ -1564,16 +1635,21 @@ export function roadsideBlock(net: RoadNetwork, x: number, z: number): 'road' | 
  * 一方通行の道路の横（車道の端どうしのすき間が 25m 以内）に、逆向きの一方通行の道路が並んでいる所が
  * 道のりの半分以上あれば、その側を中央分離帯とみなす（左側通行なので、ふつうは右側）
  */
-function findMedians(
+function* findMediansSteps(
   net: RoadNetwork,
   area?: JunctionArea,
-): { median: Uint8Array; medianIds: number[] | null } {
+): Generator<void, { median: Uint8Array; medianIds: number[] | null }, void> {
   const edges = net.edges
   const median = new Uint8Array(net.edgeIdCapacity)
   const CELL = 40
-  const cand = edges.filter(
-    (e) => e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2 && edgeNearFocus(net, e, 100, area),
-  )
+  const cand: Edge[] = []
+  let scan0 = 0
+  for (const e of edges) {
+    if (++scan0 % 4000 === 0) yield
+    if (e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2 && edgeNearFocus(net, e, 100, area)) {
+      cand.push(e)
+    }
+  }
   // 区間の格子は型付き配列の CSR で作る（以前は Map<number, number[]> で、
   // 交差点データ構築の最後に大きな一時ヒープを作っていた。升目内の並びは従来と同じ）
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
@@ -1585,8 +1661,12 @@ function findMedians(
   const gx0 = Math.floor(minX / CELL), gz0 = Math.floor(minZ / CELL)
   const gw = Math.floor(maxX / CELL) - gx0 + 1
   const gh = Math.floor(maxZ / CELL) - gz0 + 1
-  const each = (fn: (cell: number, ei: number, e: Edge, i: number) => void) => {
-    cand.forEach((e, ei) => {
+  function* eachSteps(
+    fn: (cell: number, ei: number, e: Edge, i: number) => void,
+  ): Generator<void, void, void> {
+    for (let ei = 0; ei < cand.length; ei++) {
+      if (ei % 1000 === 999) yield
+      const e = cand[ei]
       for (let i = 0; i < e.pointCount - 1; i++) {
         const x0 = Math.floor(Math.min(e.xs[i], e.xs[i + 1]) / CELL) - gx0
         const x1 = Math.floor(Math.max(e.xs[i], e.xs[i + 1]) / CELL) - gx0
@@ -1596,20 +1676,22 @@ function findMedians(
           for (let gz = z0; gz <= z1; gz++) fn(gx * gh + gz, ei, e, i)
         }
       }
-    })
+    }
   }
   const cellStart = new Int32Array(gw * gh + 1)
-  each((c) => cellStart[c + 1]++)
+  yield* eachSteps((c) => cellStart[c + 1]++)
   for (let i = 0; i < gw * gh; i++) cellStart[i + 1] += cellStart[i]
   const cellItems = new Int32Array(cellStart[gw * gh] * 2)
   const fill = cellStart.slice(0, gw * gh)
-  each((c, ei, _e, i) => {
+  yield* eachSteps((c, ei, _e, i) => {
     const k = fill[c]++ * 2
     // 全域IDではなく cand の添字（部分構築では添字≠全域ID）
     cellItems[k] = ei
     cellItems[k + 1] = i
   })
+  let scan = 0
   for (const e of cand) {
+    if (++scan % 200 === 0) yield
     if (e.length < 20) continue
     const hw = e.width / 2
     let total = 0, left = 0, right = 0

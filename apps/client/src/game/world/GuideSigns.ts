@@ -699,14 +699,16 @@ export class GuideSigns {
   // 車線で同じ行き先が重なる場合は1枚にまとめ、同じ進入方向に青看板が
   // 既にある場合は重なるので出さない（行き先は青看板側にも出る）
   // ---------------------------------------------------------------
-  private buildBlueDest(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number }): void {
+  private buildBlueDest(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; candidates?: Edge[] }): void {
     const net = this.net
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const placed: Spec[] = only
       ? this.specs.filter((sp) => sp.kind === 'blueDest' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500)
       : []
     const blueNear = only ? this.specs.filter((sp) => sp.kind === 'blue' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500) : this.specs
-    for (const e of net.edges) {
+    // 増分更新では常駐全エッジ（粗グラフ全域分を含む）を毎タイル走査しない。
+    // 呼び出し側が渡す近傍候補だけを見る（判定条件は従来どおり）
+    for (const e of only?.candidates ?? net.edges) {
       if (only && !only.ids.has(e.id) && Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius > only.radius) continue
       const text = e.dest.trim()
       if (!text || e.kind === 'motorway' || e.length < 20) continue
@@ -764,12 +766,12 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 青看板（片道2車線以上の道路が交わる信号交差点の案内標識）
   // ---------------------------------------------------------------
-  private buildBlueSigns(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number }): void {
+  private buildBlueSigns(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; groundCandidates?: Edge[] }): void {
     const net = this.net
     // 進入エッジ: 信号があり、ランプでない一般道。
     // 片道1車線でも、幹線（trunk〜secondary）や名前・路線番号のある道は
     // 交差する道として数える（名前のない細い道との交差だけでは出さない）
-    const approaches = net.groundEdges.filter(
+    const approaches = (only?.groundCandidates ?? net.groundEdges).filter(
       (e) =>
         (!only || only.ids.has(e.id) || Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius <= only.radius + 120) &&
         (e.signal >= 0 || e.innerSignal) &&
@@ -1685,7 +1687,7 @@ export class GuideSigns {
     for (const e of added) ids.add(e.id)
     for (const e of addedGround) ids.add(e.id)
     if (!ids.size) return
-    const only = { ids, x, z, radius }
+    const only = { ids, x, z, radius, candidates: added, groundCandidates: addedGround }
     this.buildBlueSigns(only)
     this.buildBlueDest(only)
   }

@@ -831,11 +831,13 @@ export class RoadNetwork {
       this.edgeMap?.set(e.id, e)
       this.allEdgeMap?.set(e.id, e)
       if (e.sim) this.simEdges.push(e)
-      if (i % 2000 === 1999) yield
+      if (i % 500 === 499) yield
     }
     // 高速（粗グラフに全域分が常駐する前提なので通常は来ない）の prev を
     // データの next から引く。一般道のつながりは下の局所再計算で作る
+    let scan = 0
     for (const e of added) {
+      if (++scan % 1000 === 0) yield
       for (const n of e.next) {
         const t = this.allEdgeById(n)
         if (t && !t.prev.includes(e.id)) (t as { prev: number[] }).prev = [...t.prev, e.id]
@@ -881,15 +883,16 @@ export class RoadNetwork {
         this.allEdgeMap?.set(r.id, r)
         this.registerGround(r)
       }
-      if (i % 2000 === 1999) yield
+      if (i % 500 === 499) yield
     }
     // ---- 3. 触れたノードのつながりを局所再計算 ----
-    this.relinkNodes(touched)
+    yield* this.relinkNodesSteps(touched)
     yield
     // ---- 4. 信号・一時停止・方向規制（新しく常駐した分だけ） ----
-    this.assignSignalsLocal(addedGround, touched)
+    yield* this.assignSignalsLocalSteps(addedGround, touched)
     yield
-    this.assignStopAndTurnsLocal(addedGround, touched)
+    yield* this.assignStopAndTurnsLocalSteps(addedGround, touched)
+    yield
     // 交差点の内側の信号を外す（新しい短い区間だけ。既存は変えない）
     this.markInnerSignals(addedGround)
     return { added, addedGround, touchedNodes: touched }
@@ -938,7 +941,9 @@ export class RoadNetwork {
       this.allEdgeMap?.delete(id)
     }
     for (const e of removedGround) this.unregisterGround(e)
-    this.relinkNodes(touched)
+    const relink = this.relinkNodesSteps(touched)
+    let rr = relink.next()
+    while (!rr.done) rr = relink.next()
     return { removed, removedGround }
   }
 
@@ -1007,9 +1012,11 @@ export class RoadNetwork {
    * Uターンはほかに行き先がないときだけ（buildGround と同じ規則）。
    * 高速側から来る prev（ランプ等）は残す。
    */
-  private relinkNodes(nodes: ReadonlySet<number>): void {
+  private *relinkNodesSteps(nodes: ReadonlySet<number>): Generator<void, void, void> {
     const ng = this.nodeGround!
+    let scan = 0
     for (const node of nodes) {
+      if (++scan % 500 === 0) yield
       const incident = ng.get(node) ?? []
       const incoming = incident.filter((e) => e.to === node)
       const outgoing = incident.filter((e) => e.from === node)
@@ -1076,7 +1083,10 @@ export class RoadNetwork {
    * 新しく常駐した一般道エッジへ信号を割り当てる（局所版 buildGround）。
    * 既存エッジの位相・周期のずれ・青配分は変えない。
    */
-  private assignSignalsLocal(addedGround: Edge[], touched: ReadonlySet<number>): void {
+  private *assignSignalsLocalSteps(
+    addedGround: Edge[],
+    touched: ReadonlySet<number>,
+  ): Generator<void, void, void> {
     if (!addedGround.length) return
     const addedSet = new Set(addedGround)
     const angle = (e: Edge) => {
@@ -1097,7 +1107,9 @@ export class RoadNetwork {
     // ノード単位: 信号の点がノードから 14m 以内にある交差点
     const assigned = new Set<Edge>()
     const newGroups = new Map<number, Edge[]>()
+    let scan = 0
     for (const node of touched) {
+      if (++scan % 250 === 0) yield
       const incident = this.nodeGround!.get(node) ?? []
       const incoming = incident.filter((e) => e.to === node)
       const fresh = incoming.filter((e) => addedSet.has(e))
@@ -1207,7 +1219,10 @@ export class RoadNetwork {
   }
 
   /** 新しく常駐した分の一時停止と、触れたノードまわりの方向規制を当て直す */
-  private assignStopAndTurnsLocal(addedGround: Edge[], touched: ReadonlySet<number>): void {
+  private *assignStopAndTurnsLocalSteps(
+    addedGround: Edge[],
+    touched: ReadonlySet<number>,
+  ): Generator<void, void, void> {
     if (!addedGround.length) return
     const distTail = (e: Edge, x: number, z: number, len: number): number => {
       let best = Infinity
@@ -1224,7 +1239,9 @@ export class RoadNetwork {
     // 一時停止: 点ごとに一番近い進入エッジ（buildGround と同じ選び方。
     // 既存エッジが勝っている点では新しい分に付けない）
     const stopPts = new Set<PointData>()
+    let scan = 0
     for (const e of addedGround) {
+      if (++scan % 500 === 0) yield
       const n = e.pointCount - 1
       for (const p of this.pointsNear(e.xs[n], e.zs[n], 'stop', 24)) stopPts.add(p)
     }
@@ -1275,7 +1292,9 @@ export class RoadNetwork {
     for (const node of touched) {
       for (const e of this.nodeGround!.get(node) ?? []) if (e.to === node) incomingAll.add(e)
     }
+    scan = 0
     for (const from of incomingAll) {
+      if (++scan % 250 === 0) yield
       const n = from.pointCount - 1
       const x = from.xs[n], z = from.zs[n]
       const CELL = 20

@@ -17,7 +17,8 @@ import {
   BuildingCoverage,
   RoadNetwork,
   decodeNetwork,
-  extendJunctions,
+  extendJunctionsSteps,
+  type ExtendJunctionsResult,
   evictJunctions,
   junctionsOf,
   addRoadSegEdges,
@@ -473,6 +474,11 @@ export class Game {
     stage: number
     nearResident?: Edge[]
     nearGround?: Edge[]
+    /** 段階内の小分け位置（走査・プランナー投入の続き） */
+    cursor?: number
+    phase?: number
+    junctionGen?: Generator<void, ExtendJunctionsResult, void>
+    junctionExt?: ExtendJunctionsResult
   }[] = []
   /** 直近ジャンプの時刻。先読み半径を少しずつ広げて読み込みを均す */
   private jumpRampAt = -Infinity
@@ -2652,7 +2658,7 @@ export class Game {
    * （高速→高速は乗車地点を引き継ぐ）。free はベンチマーク開始時の内部移動用で、
    * 料金も表示もなしに判定だけリセットする。
    */
-  private jumpTo(t: JumpTarget, free = false): void {
+  private jumpTo(t: JumpTarget, free = false, prepared = false): void {
     if (this.bench) return
     if (delivery.active) {
       this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
@@ -2660,7 +2666,7 @@ export class Game {
     }
     const e = this.net.edgeById(t.edgeId)
     const jumpDist = Math.hypot(t.x - this.player.position.x, t.z - this.player.position.z)
-    if (!e || (this.regionStream && jumpDist > 600)) {
+    if (!e || (this.regionStream && jumpDist > 600 && !prepared)) {
       // 遠方へのジャンプは、目的地エッジ自体が粗グラフで常駐していても
       // すぐには移らない。詳細タイル・道路索引・路面描画が揃う前に移ると
       // 移動先が描画されておらず、道路判定が取れない間のフォールバックで
@@ -4964,58 +4970,143 @@ export class Game {
           Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z),
       )
       const job = this.integrationJobs[0]
-      const profile = this.streamProfile ?? this.computeStreamProfile()
       try {
-        if (job.stage === 0) {
-          if (job.result) {
-            addRoadSegEdges(this.net, job.result.added)
-            const ext = extendJunctions(this.net, job.cx, job.cz, Math.min(profile.junctionRadius, 2600))
-            this.net.focus = {
-              x: this.player.position.x,
-              z: this.player.position.z,
-              radius: profile.junctionRadius,
-            }
-            job.nearResident = this.net.edges.filter(
-              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2200,
-            )
-            job.nearGround = this.net.groundEdges.filter(
-              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2200,
-            )
-            this.index.addEdges(job.nearResident)
-            this.roads.layout.addEdges(job.result.added)
-            this.roads.addStreamed(job.result.added, ext.added, ext.removed, ext.touchedEdgeIds, job.cx, job.cz)
-          } else {
-            job.nearResident = this.net.edges.filter(
-              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2600,
-            )
-            job.nearGround = this.net.groundEdges.filter(
-              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2600,
-            )
-            this.index.addEdges(job.nearResident)
-          }
-        } else if (job.stage === 1) {
-          this.signals?.addEdges(job.nearGround ?? [])
-          this.medianWarnings?.addEdges(job.nearResident ?? [])
-        } else if (job.stage === 2) {
-          this.guideSigns?.addEdges(job.nearResident ?? [], job.nearGround ?? [], job.cx, job.cz, 2200)
-        } else if (job.stage === 3) {
-          this.regSigns?.addEdges(job.nearResident ?? [], job.nearGround ?? [])
-        } else {
-          this.props?.addEdges(job.nearResident ?? [])
-          if (job.result) {
-            new EdgeGrid(this.net).addEdges(job.result.added)
-            this.deliveryCandidateGrid = null
-            this.deliveryCandidateSource = null
-            this.deliveryCandidateSourceLength = -1
-          }
+        if (this.stepIntegrationJob(job)) {
+          job.stage++
+          job.cursor = 0
+          job.phase = 0
         }
       } catch (e) {
         console.warn('[道路タイル] 統合後の更新に失敗しました（走行は続けます）', e)
         job.stage = 99
       }
-      job.stage++
       if (job.stage > 4) this.integrationJobs.shift()
     } while (this.integrationJobs.length && performance.now() - started < budgetMs)
+  }
+
+  /**
+   * 統合後ジョブを1小分けだけ進める。段階が終わったら true。
+   * 以前は段階ごとに無制限の同期処理で、交差点再計算（半径2,600m）が
+   * 密な市街地で1回数百ms級になり、ジャンプ準備でタイルごとに
+   * 積み上がってブラウザが固まって見えた（2026-12-24 実画面）。
+   * 交差点計算はジェネレータ、常駐走査とプランナー投入は件数で刻む
+   */
+  private stepIntegrationJob(job: (typeof this.integrationJobs)[number]): boolean {
+    const profile = this.streamProfile ?? this.computeStreamProfile()
+    const cursor = job.cursor ?? 0
+    if (job.stage === 0) {
+      const phase = job.phase ?? 0
+      if (phase === 0) {
+        if (job.result) {
+          addRoadSegEdges(this.net, job.result.added)
+          job.junctionGen = extendJunctionsSteps(
+            this.net,
+            job.cx,
+            job.cz,
+            Math.min(profile.junctionRadius, 2600),
+          )
+          job.phase = 1
+        } else {
+          job.phase = 2
+        }
+        job.cursor = 0
+        job.nearResident = []
+        job.nearGround = []
+        return false
+      }
+      if (phase === 1) {
+        const r = job.junctionGen!.next()
+        if (!r.done) return false
+        job.junctionExt = r.value
+        job.junctionGen = undefined
+        this.net.focus = {
+          x: this.player.position.x,
+          z: this.player.position.z,
+          radius: profile.junctionRadius,
+        }
+        job.phase = 2
+        job.cursor = 0
+        return false
+      }
+      const radius = job.result ? 2200 : 2600
+      if (phase === 2 || phase === 3) {
+        const list = phase === 2 ? this.net.edges : this.net.groundEdges
+        const out = phase === 2 ? job.nearResident! : job.nearGround!
+        const end = Math.min(list.length, cursor + 20000)
+        for (let i = cursor; i < end; i++) {
+          const e = list[i]
+          const dx = e.cx - job.cx
+          const dz = e.cz - job.cz
+          const d = Math.sqrt(dx * dx + dz * dz) - e.radius
+          if (d <= radius) out.push(e)
+        }
+        job.cursor = end
+        if (end < list.length) return false
+        job.phase = phase + 1
+        job.cursor = 0
+        return false
+      }
+      if (phase === 4) {
+        const near = job.nearResident ?? []
+        const end = Math.min(near.length, cursor + 3000)
+        this.index.addEdges(near.slice(cursor, end))
+        job.cursor = end
+        if (end < near.length) return false
+        job.phase = 5
+        job.cursor = 0
+        return false
+      }
+      if (phase === 5 && job.result) {
+        const added = job.result.added
+        const end = Math.min(added.length, cursor + 3000)
+        this.roads.layout.addEdges(added.slice(cursor, end))
+        job.cursor = end
+        if (end < added.length) return false
+        job.phase = 6
+        job.cursor = 0
+        return false
+      }
+      if (job.result && job.junctionExt) {
+        const ext = job.junctionExt
+        this.roads.addStreamed(job.result.added, ext.added, ext.removed, ext.touchedEdgeIds, job.cx, job.cz)
+        job.junctionExt = undefined
+      }
+      return true
+    }
+    if (job.stage === 1) {
+      const ground = job.nearGround ?? []
+      const near = job.nearResident ?? []
+      const total = ground.length + near.length
+      const end = Math.min(total, cursor + 3000)
+      if (cursor < ground.length) {
+        this.signals?.addEdges(ground.slice(cursor, Math.min(end, ground.length)))
+      }
+      if (end > ground.length) {
+        this.medianWarnings?.addEdges(near.slice(Math.max(0, cursor - ground.length), end - ground.length))
+      }
+      job.cursor = end
+      return end >= total
+    }
+    if (job.stage === 2) {
+      this.guideSigns?.addEdges(job.nearResident ?? [], job.nearGround ?? [], job.cx, job.cz, 2200)
+      return true
+    }
+    if (job.stage === 3) {
+      const near = job.nearResident ?? []
+      const ground = job.nearGround ?? []
+      // 規制標識は近傍をまとめて渡す前提（重複判定・図版更新を1回にする）
+      // ため刻まず1小分けで実行する。常駐全走査はしない
+      this.regSigns?.addEdges(near, ground)
+      return true
+    }
+    this.props?.addEdges(job.nearResident ?? [])
+    if (job.result) {
+      new EdgeGrid(this.net).addEdges(job.result.added)
+      this.deliveryCandidateGrid = null
+      this.deliveryCandidateSource = null
+      this.deliveryCandidateSourceLength = -1
+    }
+    return true
   }
 
   /** 指定範囲の統合後ジョブが終わるまで待つ（ジャンプ先の描画・索引待ち） */
@@ -5048,34 +5139,56 @@ export class Game {
     this.pendingJump = { target: t, free, seq }
     hud.streamNotice = 'ジャンプ先の道路を裏で読み込んでいます…'
     this.lastRegionStreamAt = -10
-    const ok = await this.regionStream.prepareArea(t.x, t.z, 2200, 0)
-    // タイル統合だけでなく、索引・路面・信号・標識・小物の増分更新が
-    // 移動先まわりで終わるまで待つ。揃う前に移ると移動先が描画されて
-    // おらず、道路判定が取れない間のフォールバックで変な場所へ
-    // 飛ばされることがあるため
-    await this.waitIntegrationJobs(t.x, t.z, 2600, seq)
-    if (this.disposed || seq !== this.jumpPrepSeq) return
-    // 移動先の路面・建物・地形も先に作り始めておく（移った直後に
-    // 空っぽの景色と一斉生成の重さが出ないようにする）
     try {
-      this.roads.update(t.x, t.z, this.quality.roadRadius, null)
-      this.collectRoadMaterials()
-      this.buildings.update(t.x, t.z, this.quality.buildingRadius, this.quality.lod2Radius, null)
-      this.terrain?.update(t.x, t.z, this.quality.roadRadius)
+      const ok = await this.regionStream.prepareArea(t.x, t.z, 2200, 0)
+      // タイル統合だけでなく、索引・路面・信号・標識・小物の増分更新が
+      // 移動先まわりで終わるまで待つ。揃う前に移ると移動先が描画されて
+      // おらず、道路判定が取れない間のフォールバックで変な場所へ
+      // 飛ばされることがあるため
+      await this.waitIntegrationJobs(t.x, t.z, 2600, seq)
+      if (this.disposed || seq !== this.jumpPrepSeq) return
+      // 移動先の路面・建物・地形も先に作り始めておく（移った直後に
+      // 空っぽの景色と一斉生成の重さが出ないようにする）。
+      // 系統ごとにフレームを空ける（同期で続けて実行すると、その間
+      // 入力も描画も止まってブラウザが固まって見えるため）
+      const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      try {
+        this.roads.update(t.x, t.z, this.quality.roadRadius, null)
+        this.collectRoadMaterials()
+        await nextFrame()
+        if (this.disposed || seq !== this.jumpPrepSeq) return
+        this.buildings.update(t.x, t.z, this.quality.buildingRadius, this.quality.lod2Radius, null)
+        await nextFrame()
+        if (this.disposed || seq !== this.jumpPrepSeq) return
+        this.terrain?.update(t.x, t.z, this.quality.roadRadius)
+      } catch (e) {
+        console.warn('[ジャンプ] 移動先の先行描画に失敗しました（移動は続けます）', e)
+      }
+      if (delivery.active) {
+        this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
+        return
+      }
+      if (!this.net.edgeById(t.edgeId)) {
+        this.showNotice(ok ? 'ジャンプ先の道路が見つかりませんでした' : 'ジャンプ先の道路データを読み込めませんでした（その場に留まります）')
+        return
+      }
+      // prepared=true が無いと jumpTo が「600m超の遠方ジャンプ」とみなして
+      // 準備を最初からやり直し、完了→再準備を延々と繰り返して
+      // ブラウザごと固まる（2026-12-24 本番で発生した不具合の原因）
+      this.jumpTo(t, free, true)
     } catch (e) {
-      console.warn('[ジャンプ] 移動先の先行描画に失敗しました（移動は続けます）', e)
+      console.warn('[ジャンプ] ジャンプ先の準備に失敗しました（その場に留まります）', e)
+      if (!this.disposed && seq === this.jumpPrepSeq) {
+        this.showNotice('ジャンプ先の道路データを読み込めませんでした（その場に留まります）')
+      }
+    } finally {
+      // 自分の準備が最新のときだけ表示と保留を片付ける（後発のジャンプ
+      // 準備や通常ジャンプが既に引き継いでいたら触らない）
+      if (seq === this.jumpPrepSeq && this.pendingJump?.seq === seq) {
+        this.pendingJump = null
+        hud.streamNotice = ''
+      }
     }
-    this.pendingJump = null
-    hud.streamNotice = ''
-    if (delivery.active) {
-      this.showNotice('配達受注中はジャンプできません（配達をキャンセルすると使えます）')
-      return
-    }
-    if (!this.net.edgeById(t.edgeId)) {
-      this.showNotice(ok ? 'ジャンプ先の道路が見つかりませんでした' : 'ジャンプ先の道路データを読み込めませんでした（その場に留まります）')
-      return
-    }
-    this.jumpTo(t, free)
   }
 
   private loop = (timestamp?: number): void => {
