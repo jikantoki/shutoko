@@ -81,6 +81,8 @@ const HEMI_SKY_NIGHT = new THREE.Color(0.29, 0.35, 0.53)
 const HEMI_SKY_DAY = new THREE.Color(0.55, 0.65, 0.85)
 const HEMI_GROUND_NIGHT = new THREE.Color(0.14, 0.1, 0.07)
 const HEMI_GROUND_DAY = new THREE.Color(0.34, 0.3, 0.25)
+const SUNSET_HEMI_SKY = new THREE.Color(0.3, 0.32, 0.55)
+const SUNSET_HEMI_GROUND = new THREE.Color(0.42, 0.24, 0.14)
 
 // 曇り・雨の空（彩度を落として灰色へ寄せる）
 const CLOUD_ZENITH_DAY = new THREE.Color(0.16, 0.19, 0.24)
@@ -138,6 +140,12 @@ export function computeSky(hour: number, out: SkyState, cloud = 0, rain = 0): Sk
 
   out.hemiSky.copy(HEMI_SKY_NIGHT).lerp(HEMI_SKY_DAY, out.day)
   out.hemiGround.copy(HEMI_GROUND_NIGHT).lerp(HEMI_GROUND_DAY, out.day)
+  if (out.sunset > 0) {
+    // 夕方の照り返し: 空側は青紫に沈み、地面側は暖色を返す。
+    // 空だけ夕方で建物・路面・車体が昼色のまま、という不一致を解消する
+    out.hemiSky.lerp(SUNSET_HEMI_SKY, out.sunset * 0.45)
+    out.hemiGround.lerp(SUNSET_HEMI_GROUND, out.sunset * 0.5)
+  }
   if (out.cloud > 0) {
     // 曇りの拡散光は色味が薄く、地面からの照り返しも弱い
     const lum = (out.hemiSky.r + out.hemiSky.g + out.hemiSky.b) / 3
@@ -145,7 +153,10 @@ export function computeSky(hour: number, out: SkyState, cloud = 0, rain = 0): Sk
     out.hemiGround.multiplyScalar(1 - 0.25 * out.cloud)
   }
   out.hemiIntensity = (0.9 + 0.4 * out.day) * (1 - 0.28 * out.cloud) * (1 - 0.12 * out.rain)
-  out.fog.copy(out.horizon).multiplyScalar(0.95)
+  // 霧色は地平線色が基本。夕方は地平線が太陽側だけ橙に焼けるのに対し霧は単色のため、
+  // そのままだと反対側で霧だけ明るく浮く。天頂側へ寄せて少し暗くし、遠景シルエットを
+  // 夕空へ自然に溶かす（霧は450mより先だけなので標識の可読性には影響しない）
+  out.fog.copy(out.horizon).lerp(out.zenith, out.sunset * 0.25).multiplyScalar(0.95 - 0.11 * out.sunset)
 
   const vis = smooth(-0.04, 0.02, e) * (1 - 0.96 * out.cloud)
   out.sunDisc.copy(SUN_LOW).lerp(SUN_DAY, smooth(0.0, 0.3, e)).multiplyScalar(vis)

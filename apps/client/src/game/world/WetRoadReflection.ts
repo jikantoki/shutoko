@@ -97,7 +97,15 @@ export class WetRoadReflection {
           // 浅い角度で見るほど強く映る（フレネル）
           vec3 viewDir = normalize(cameraPosition - vWorld);
           float fresnel = pow(1.0 - max(viewDir.y, 0.0), 1.6);
-          float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel);
+          // 水たまりのムラ: 全面が鏡ではなく、溜まった所だけ強く映る。
+          // ワールド座標の値ノイズ2オクターブ（周期約7mと約2.3m）で途切れを作る。
+          // 濃さの上限（wetReflectionStrength）とソフトクリップは従来どおり
+          vec2 puddleP = vWorld.xz;
+          float puddle = sin(puddleP.x * 0.9 + sin(puddleP.y * 0.7) * 1.8)
+            * sin(puddleP.y * 0.83 + sin(puddleP.x * 0.61) * 1.6);
+          puddle += 0.55 * sin(puddleP.x * 2.7 + 1.3) * sin(puddleP.y * 2.45 - 0.7);
+          float puddleMask = 0.45 + 0.55 * smoothstep(-0.55, 0.75, puddle);
+          float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel) * puddleMask;
           gl_FragColor = vec4(col.rgb, a);
         }
       `,

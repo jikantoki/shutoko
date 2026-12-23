@@ -37,7 +37,7 @@ import { BACKUP_GROUND_Y, TUNNEL_BACKUP_MASK_STENCIL, needsGroundHeightMask, nee
 import type { Terrain } from './Terrain.ts'
 import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, laneDashTexture, pierTexture,
   roadTexture, roadRoughnessTexture, sidewalkTexture, sidewalkWidth,
-  asphaltNormalTexture, bikeLaneTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, tokyoFenceTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
+  asphaltNormalTexture, bikeLaneTexture, guardrailTexture, chevronTexture, crosswalkTexture, fenceTexture, panelWallTexture, tokyoFenceTexture, plantingTexture, roadTextureKey, zebraTexture } from './textures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
 import { farSurfaceNeeded, roadDisposeBudget, roadKeepMarginM } from './roadRetention.ts'
@@ -246,6 +246,9 @@ export class RoadBuilder {
   private taperMat = new THREE.MeshStandardMaterial({
     color: 0xe4e4dc,
     roughness: 0.8,
+    // 夜・トンネル内の再帰反射（setNight で lampOn に比例。眩しさ上限より桁違いに下）
+    emissive: 0xfff6e0,
+    emissiveIntensity: 0,
     polygonOffset: true,
     polygonOffsetFactor: -6,
     polygonOffsetUnits: -6,
@@ -291,6 +294,8 @@ export class RoadBuilder {
     map: crosswalkTexture(),
     color: 0xe8e8e0,
     roughness: 0.85,
+    emissive: 0xfff6e0,
+    emissiveIntensity: 0,
     alphaTest: 0.5,
     polygonOffset: true,
     polygonOffsetFactor: -9,
@@ -299,6 +304,8 @@ export class RoadBuilder {
   private junctionMarkMat = new THREE.MeshStandardMaterial({
     color: 0xe8e8e0,
     roughness: 0.85,
+    emissive: 0xfff6e0,
+    emissiveIntensity: 0,
     polygonOffset: true,
     polygonOffsetFactor: -9,
     polygonOffsetUnits: -9,
@@ -310,13 +317,24 @@ export class RoadBuilder {
   })
   private barrierMat = new THREE.MeshStandardMaterial({
     map: barrierTexture(),
+    // 同じ絵をバンプにも使い、横桟・継ぎ目に斜光で陰影を付ける（lite時は外す）
+    bumpMap: barrierTexture(),
+    bumpScale: 0.6,
     roughness: 0.55,
     metalness: 0.25,
     envMapIntensity: 0.7,
     side: THREE.DoubleSide,
   })
-  /** 中央分離帯のガードレール（白い塗装鋼板） */
-  private guardMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ec, roughness: 0.38, metalness: 0.35, envMapIntensity: 0.8, side: THREE.DoubleSide })
+  /** ガードレールの支柱（白い塗装鋼管） */
+  private guardMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ec, roughness: 0.42, metalness: 0.2, envMapIntensity: 0.8, side: THREE.DoubleSide })
+  /**
+   * ガードレールの白ビーム（塗装鋼板。下端の汚れ・雨筋・擦り傷・ボルトの絵。
+   * 単色だと新品のプラスチックに見えるため textures.ts guardrailTexture を貼る。
+   * UV は u=距離/4m、v=ビーム下端0〜上端1）
+   */
+  private guardBeamMat = new THREE.MeshStandardMaterial({
+    map: guardrailTexture(), roughness: 0.45, metalness: 0.15, envMapIntensity: 0.8, side: THREE.DoubleSide,
+  })
   /**
    * 東京都道の歩道ガードレール（濃い緑の細い金属フェンス。アーチ状の
    * 横桟が繰り返される絵を透過で描く。国道・他県の県道は白い波型ビーム）
@@ -329,6 +347,8 @@ export class RoadBuilder {
   private guardGreenPostMat = new THREE.MeshStandardMaterial({ color: GUARDRAIL_TOKYO_GREEN, roughness: 0.45, metalness: 0.35, envMapIntensity: 0.7, side: THREE.DoubleSide })
   private panelWallMat = new THREE.MeshStandardMaterial({
     map: panelWallTexture(),
+    bumpMap: panelWallTexture(),
+    bumpScale: 0.8,
     roughness: 0.5,
     metalness: 0.4,
     envMapIntensity: 0.7,
@@ -343,6 +363,8 @@ export class RoadBuilder {
   })
   private pierMat = new THREE.MeshStandardMaterial({
     map: pierTexture(),
+    bumpMap: pierTexture(),
+    bumpScale: 0.5,
     color: 0xe6e0d2,
     roughness: 0.94,
     envMapIntensity: 0.45,
@@ -416,6 +438,11 @@ export class RoadBuilder {
     this.wallMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0xe3ddd0, roughness: 0.92, envMapIntensity: 0.5, side: THREE.DoubleSide })
     const concretePbr = cachedPbrSet('texture/concrete')
     if (concretePbr) applyPbrToMaterial(this.wallMat, concretePbr)
+    // 型枠継ぎ目・セパ穴に斜光で陰影を付ける。外部PBRの法線がある場合は二重にしない
+    if (!this.wallMat.normalMap) {
+      this.wallMat.bumpMap = concrete
+      this.wallMat.bumpScale = 0.5
+    }
     const sidewalkPbr = cachedPbrSet('texture/sidewalk')
     if (sidewalkPbr) applyPbrToMaterial(this.curbMat, sidewalkPbr)
     this.poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.55, metalness: 0.5 })
@@ -949,7 +976,7 @@ export class RoadBuilder {
       }
       const guardGeo = p.guard.toGeometry()
       if (guardGeo) {
-        const m = new THREE.Mesh(guardGeo, this.guardMat)
+        const m = new THREE.Mesh(guardGeo, this.guardBeamMat)
         m.name = 'walls'
         m.castShadow = m.receiveShadow = true
         group.add(m)
@@ -963,7 +990,7 @@ export class RoadBuilder {
       // 歩道のガードレールは細部扱い（遠いタイルでは描かない。支柱も同じ）
       const walkGuardGeo = p.walkGuard.toGeometry()
       if (walkGuardGeo) {
-        const m = new THREE.Mesh(walkGuardGeo, this.guardMat)
+        const m = new THREE.Mesh(walkGuardGeo, this.guardBeamMat)
         m.name = 'detail'
         m.castShadow = m.receiveShadow = true
         group.add(m)
@@ -1136,6 +1163,16 @@ export class RoadBuilder {
         m.roughnessMap = m.userData.roughnessMap ?? null
         m.normalMap = m.userData.normalMap ?? null
         m.envMapIntensity = 0.85
+      }
+      m.needsUpdate = true
+    }
+    // 壁・遮音壁・パネル・橋脚のバンプは低画質では外し、スマホの負荷を増やさない
+    for (const m of [this.wallMat, this.barrierMat, this.panelWallMat, this.pierMat]) {
+      if (on) {
+        m.userData.bumpMap = m.bumpMap
+        m.bumpMap = null
+      } else if (m.userData.bumpMap) {
+        m.bumpMap = m.userData.bumpMap
       }
       m.needsUpdate = true
     }
@@ -1314,6 +1351,12 @@ export class RoadBuilder {
     this.poolMat.opacity = 0.075 * on
     this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
     const lampOn = Math.max(on, Math.min(1, Math.max(0, tunnel)))
+    // 路面標示の再帰反射（横断歩道・停止線・斜め白線が夜とトンネルで浮かぶ。
+    // 0.05 はブルーム閾値・店看板上限より桁違いに下で、白飛びしない）
+    const markingGlow = 0.05 * lampOn
+    this.taperMat.emissiveIntensity = markingGlow
+    this.crosswalkMat.emissiveIntensity = markingGlow
+    this.junctionMarkMat.emissiveIntensity = markingGlow
     if (lampOn !== this.lampOn) {
       this.lampOn = lampOn
       this.applyLiteRoadGlow()
@@ -1541,7 +1584,7 @@ export class RoadBuilder {
         const n = this.guardNormals[i]
         return buf.vertex(
           smp.x + ox * (hw + p.lat), smp.y + p.y, smp.z + oz * (hw + p.lat),
-          ox * n.lat, n.y, oz * n.lat, s / 4, p.y,
+          ox * n.lat, n.y, oz * n.lat, s / 4, (p.y - 0.45) / 0.37,
         )
       })
       return { s, v, tp, green }

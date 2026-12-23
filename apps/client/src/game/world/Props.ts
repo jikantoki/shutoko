@@ -471,6 +471,16 @@ export class Props {
   private wireMat = new THREE.LineBasicMaterial({ color: 0x24262b })
 
   constructor(opts: PropsOptions) {
+    // 自販機前面・袖看板パネル等は「夜に光って見える」意図で頂点色が1を超えている。
+    // 拡散色だけだと夜に沈むため、1を超えた分だけ小さな発光に変換する
+    // （最大でも約0.12でブルーム閾値には届かず、白飛びしない。夜判定の配線は不要）
+    this.mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += max(vColor - 1.0, 0.0) * 0.22;',
+      )
+    }
+    this.mat.customProgramCacheKey = () => 'props-glow'
     this.net = opts.net
     this.terrain = opts.terrain
     this.propDensity = clamp01(opts.propDensity)

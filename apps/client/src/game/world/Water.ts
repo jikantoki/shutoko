@@ -103,6 +103,17 @@ const WATER_PARS = /* glsl */ `
     c += vec3(0.55, 0.20, 0.05) * exp(-h * 7.0) * pow(towardSun, 3.0) * uSunsetW * (1.0 - uCloudW * 0.75);
     c += vec3(0.22, 0.10, 0.16) * exp(-h * 3.2) * uSunsetW * (1.0 - uCloudW * 0.6);
     c += vec3(0.20, 0.09, 0.035) * exp(-h * 9.0) * uNightW * (1.0 + 0.7 * uCloudW);
+    // 夜の街明かりの縦筋: 平面反射のない低・中画質でも、対岸の街灯列が
+    // 水面に伸びる夜景の要を解析計算で出す。方位角の低周波の帯を2系統混ぜて
+    // 規則性を消し、地平線際に限定して上限を弱く保つ（法線で反射方向が
+    // 揺れるため自然にきらめく。高・最高では平面反射がこの上に重なる）
+    float azAngle = atan(az.y, az.x);
+    float streak = 0.5 + 0.5 * sin(azAngle * 23.0 + sin(azAngle * 7.0) * 2.1);
+    streak *= 0.5 + 0.5 * sin(azAngle * 41.0 - 1.7 + sin(azAngle * 13.0) * 1.3);
+    c += vec3(0.30, 0.17, 0.06) * pow(streak, 3.0) * exp(-h * 11.0)
+      * uNightW * (1.0 - uCloudW * 0.55) * 0.20;
+    c += vec3(0.10, 0.14, 0.22) * pow(1.0 - streak, 4.0) * exp(-h * 13.0)
+      * uNightW * (1.0 - uCloudW * 0.55) * 0.10;
     // 曇りでは空全体が地平線の灰色に寄る
     c = mix(c, uHorizonW, uCloudW * 0.4);
     return c;
@@ -260,10 +271,11 @@ export class Water {
            vec3 waterWorldNormal = vec3(0.0, 1.0, 0.0);
            {
              // 深い色と浅い・濁った色の大規模なまだら（運河の緑がかった水）
-             float patch = waterNoise(vWaterWorld.xz / 170.0 + uWaterTime * 0.0015);
-             float patch2 = waterNoise(vWaterWorld.xz / 43.0 - uWaterTime * 0.003);
+             // patch は GLSL の予約語（テッセレーション）なので変数名に使えない
+             float bodyPatch = waterNoise(vWaterWorld.xz / 170.0 + uWaterTime * 0.0015);
+             float bodyPatch2 = waterNoise(vWaterWorld.xz / 43.0 - uWaterTime * 0.003);
              vec3 body = mix(uDeepColorW, uShallowColorW,
-               clamp(patch * 0.45 + patch2 * 0.2 + vWaterCalm * 0.3, 0.0, 1.0));
+               clamp(bodyPatch * 0.45 + bodyPatch2 * 0.2 + vWaterCalm * 0.3, 0.0, 1.0));
              // 水中の散乱ぶんだけ拡散光を受ける（面全体が太陽で明るくならないように）
              diffuseColor.rgb = body * 0.42;
            }`,
@@ -315,9 +327,10 @@ export class Water {
              reflDir.y = max(reflDir.y, 0.015);
              reflDir = normalize(reflDir);
              vec3 refl = waterSkyColor(reflDir);
-             // 太陽・月のきらめき（反射方向の鋭いローブ＋広いにじみ）
+             // 太陽・月のきらめき（反射方向の鋭いローブ＋広いにじみ）。
+             // 芯の上限を下げて裾を広げ、白飛びで対岸の標識・信号が潰れないようにする
              float sunAmt = max(dot(reflDir, uSunDirW), 0.0);
-             refl += uSunColorW * (pow(sunAmt, 720.0) * 2.8 + pow(sunAmt, 90.0) * 0.20);
+             refl += uSunColorW * (pow(sunAmt, 720.0) * 1.6 + pow(sunAmt, 90.0) * 0.28);
              float moonAmt = max(dot(reflDir, uMoonDirW), 0.0);
              refl += vec3(0.55, 0.62, 0.8) * uMoonW * (pow(moonAmt, 520.0) * 0.9 + pow(moonAmt, 70.0) * 0.08);
              #if WATER_TIER >= 2

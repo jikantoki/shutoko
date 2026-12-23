@@ -630,6 +630,9 @@ const fragmentShader = /* glsl */ `
       float inWin = step(win.x, f.x) * step(f.x, win.y) * step(win.z, f.y) * step(f.y, win.w);
       // 点灯パターン: 建物全体の稼働率 × 階ごとの偏り（オフィスは階単位で明暗が分かれる）
       float density = litRatio * litScale * mix(0.4, 1.35, hash(vec3(sd * 7.0, 5.0, 9.0)));
+      // にぎやかさで夜の点灯率に地域差を付ける（繁華街は窓が多く、郊外・住宅地は静か。
+      // busy は住宅・倉庫で既に0.2倍済み。点灯上限0.92と窓色の上限は従来どおり）
+      density *= 0.85 + 0.5 * busy;
       if (homeLike < 0.5) density *= 0.3 + 1.25 * hash(vec3(id.y, sd * 47.0, 2.0));
       else density *= 0.75 + 0.5 * hash(vec3(id.y, sd * 47.0, 2.0));
       if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
@@ -685,8 +688,18 @@ const fragmentShader = /* glsl */ `
       if (fade > 0.02) {
         #ifdef LITE
         // 軽量版: インテリアマッピング・カーテン・バルコニー・店内の細部は描かず、
-        // 窓の格子と点灯、1階の店明かりと看板帯の色だけにする
-        vec3 w = mix(glass, wc, lit);
+        // 窓の格子と点灯、1階の店明かりと看板帯の色だけにする。
+        // ただし壁が完全な平面色だと貼り絵になるため、接地影・階スラブ影・
+        // 窓の上下グラデーションと枠・看板の文字模様だけ安く足す（数ALUのみ。
+        // 発光の上限は上げない）
+        vec3 liteWall = wall * (0.82 + 0.18 * smoothstep(0.0, 2.4, vUv.y));
+        liteWall *= 1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.1, fract(vUv.y / floorH)));
+        vec2 liteRoomUv = vec2((f.x - win.x) / max(win.y - win.x, 0.01),
+                               (f.y - win.z) / max(win.w - win.z, 0.01));
+        vec3 liteWc = wc * (0.72 + 0.28 * clamp(liteRoomUv.y, 0.0, 1.0));
+        float liteFrame = smoothstep(0.0, 0.07, liteRoomUv.x) * (1.0 - smoothstep(0.93, 1.0, liteRoomUv.x))
+          * smoothstep(0.0, 0.09, liteRoomUv.y) * (1.0 - smoothstep(0.91, 1.0, liteRoomUv.y));
+        vec3 w = mix(glass, liteWc, lit) * mix(0.55, 1.0, liteFrame);
         float inW = inWin;
         if (shops > 0.5 && bh > 8.0 && vUv.y < 4.2) {
           float unitW = 5.0 + 2.5 * v1;
@@ -701,10 +714,19 @@ const fragmentShader = /* glsl */ `
           w = mix(w, mix(shutter, interior, actWork), shopWin);
           inW = max(inW, shopWin);
           float signBand = step(3.32, vUv.y) * step(vUv.y, 4.08) * step(0.04, uf) * step(uf, 0.96);
-          w = mix(w, signPalette(uH2) * (0.32 * day + 0.16 + 0.62 * windowGlow * shopLit), signBand);
+          float signCoeff = 0.32 * day + 0.16 + 0.62 * windowGlow * shopLit;
+          vec3 signCol = signPalette(uH2) * signCoeff;
+          // 看板帯に文字っぽい模様（既存 glyphMask。地色と対照的な色で、上限は据え置き）
+          float charIdx = floor(uf * 5.0);
+          vec2 glyphLp = vec2(fract(uf * 5.0), (vUv.y - 3.32) / 0.76);
+          float glyph = glyphMask(glyphLp, hash(vec3(unit * 7.0 + charIdx, sd * 29.0, 4.0)));
+          float signLum = dot(signPalette(uH2), vec3(0.299, 0.587, 0.114));
+          vec3 glyphCol = (signLum > 0.6 ? vec3(0.12, 0.12, 0.14) : vec3(0.96, 0.95, 0.92)) * signCoeff;
+          signCol = mix(signCol, glyphCol, glyph * 0.85);
+          w = mix(w, signCol, signBand);
           inW = max(inW, signBand);
         }
-        col = mix(avg, mix(wall, w, inW), fade);
+        col = mix(avg, mix(liteWall, w, inW), fade);
         #else
         // インテリアマッピング: 明かりの窓の向こうに部屋の奥行きを描く
         vec2 roomUv = vec2((f.x - win.x) / max(win.y - win.x, 0.01), (f.y - win.z) / max(win.w - win.z, 0.01));

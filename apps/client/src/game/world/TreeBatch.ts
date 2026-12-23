@@ -175,7 +175,7 @@ export class TreeBatch {
     const n = this.variant.length
     for (let h = 0; h < n; h++) {
       if (!this.alive[h]) continue
-      const lod = this.lodFor(this.xs[h], this.zs[h])
+      const lod = this.lodFor(this.xs[h], this.zs[h], this.lod[h])
       if (lod === this.lod[h]) continue
       this.lod[h] = lod
       const v = this.variant[h]
@@ -192,10 +192,16 @@ export class TreeBatch {
     this.object.clear()
   }
 
-  private lodFor(x: number, z: number): number {
+  private lodFor(x: number, z: number, current?: number): number {
     if (Number.isNaN(this.lastX)) return this.lodCount - 1
     const d = Math.hypot(x - this.lastX, z - this.lastZ)
-    const lvl = d < TREE_LOD_DIST[0] ? 0 : d < TREE_LOD_DIST[1] ? 1 : 2
+    // ヒステリシス: 近づくときは62m/200mで精細化し、離れるときは78m/235mまで維持する。
+    // 境界で往復してもLOD切替（ポップ）が繰り返されない。帯は再振り分け間隔12mより広い
+    let lvl: number
+    if (current === 0) lvl = d < 78 ? 0 : d < 235 ? 1 : 2
+    else if (current === 1) lvl = d < 62 ? 0 : d < 235 ? 1 : 2
+    else if (current === 2) lvl = d < 62 ? 0 : d < 200 ? 1 : 2
+    else lvl = d < TREE_LOD_DIST[0] ? 0 : d < TREE_LOD_DIST[1] ? 1 : 2
     return Math.min(lvl, this.lodCount - 1)
   }
 

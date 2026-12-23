@@ -56,7 +56,9 @@ function noise(
 function finish(c: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 8
+  // 最高画質（textureScale 2）だけ異方性16倍。斜めに見た路面・白線・看板の
+  // 解像感が上がる。低・中・高は8倍のままで性能目標に影響しない
+  t.anisotropy = TS() >= 2 ? 16 : 8
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping
   t.generateMipmaps = true
   t.minFilter = THREE.LinearMipmapLinearFilter
@@ -130,34 +132,42 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     const s = (0.8 + rnd() * 1.9) * TS()
     ctx.fillRect(rnd() * W, rnd() * H, s, s * (0.6 + rnd() * 0.7))
   }
-  // 舗装の色むら（大きなまだら）
+  // 舗装の色むら（大きなまだら）。20mタイルの上下端で切り取られて
+  // 継ぎ目で途切れないよう、上下にも同じ絵を描く（乱数の消費順は変えない）
   for (let i = 0; i < 22; i++) {
     const x = rnd() * W
     const y = rnd() * H
     const r = (30 + rnd() * 90) * TS()
-    const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
     const dark = rnd() < 0.6
-    grad.addColorStop(0, dark ? 'rgba(16,16,18,0.16)' : 'rgba(120,120,118,0.10)')
-    grad.addColorStop(1, 'rgba(0,0,0,0)')
-    ctx.fillStyle = grad
-    ctx.beginPath()
-    ctx.arc(x, y, r, 0, Math.PI * 2)
-    ctx.fill()
+    for (const dy of [-H, 0, H]) {
+      const grad = ctx.createRadialGradient(x, y + dy, 0, x, y + dy, r)
+      grad.addColorStop(0, dark ? 'rgba(16,16,18,0.16)' : 'rgba(120,120,118,0.10)')
+      grad.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(x, y + dy, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
   }
-  // 補修跡（四角い継ぎはぎ。周りのタール継ぎ目が実物らしい）
+  // 補修跡（四角い継ぎはぎ。周りのタール継ぎ目が実物らしい。上下端でも切れない）
   for (let i = 0; i < 6; i++) {
     const x = px(rnd() * Math.max(e.width - 2, 1))
     const y = rnd() * H
     const w = (0.8 + rnd() * 2.4) * pxm
     const h = (1.2 + rnd() * 4.5) * pym
-    ctx.fillStyle = `rgba(${20 + rnd() * 14},${20 + rnd() * 14},${23 + rnd() * 14},${0.35 + rnd() * 0.3})`
-    ctx.fillRect(x, y, w, h)
-    ctx.strokeStyle = 'rgba(10,10,12,0.75)'
-    ctx.lineWidth = Math.max(1.5, 0.05 * pxm)
-    ctx.strokeRect(x, y, w, h)
-    // 継ぎ目からはみ出したタールの垂れ
-    ctx.fillStyle = 'rgba(12,12,14,0.5)'
-    for (let j = 0; j < 4; j++) ctx.fillRect(x + rnd() * w, y + h, 2 * TS(), (0.1 + rnd() * 0.35) * pym)
+    const fill = `rgba(${20 + rnd() * 14},${20 + rnd() * 14},${23 + rnd() * 14},${0.35 + rnd() * 0.3})`
+    const drips: [number, number][] = []
+    for (let j = 0; j < 4; j++) drips.push([x + rnd() * w, (0.1 + rnd() * 0.35) * pym])
+    for (const dy of [-H, 0, H]) {
+      ctx.fillStyle = fill
+      ctx.fillRect(x, y + dy, w, h)
+      ctx.strokeStyle = 'rgba(10,10,12,0.75)'
+      ctx.lineWidth = Math.max(1.5, 0.05 * pxm)
+      ctx.strokeRect(x, y + dy, w, h)
+      // 継ぎ目からはみ出したタールの垂れ
+      ctx.fillStyle = 'rgba(12,12,14,0.5)'
+      for (const [dx, dh] of drips) ctx.fillRect(dx, y + dy + h, 2 * TS(), dh)
+    }
   }
   // 縦方向の掘削跡（埋設管の溝を埋め戻した帯。両側に継ぎ目）
   if (g !== 'm' && rnd() < 0.8) {
@@ -169,23 +179,26 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     ctx.fillRect(x - 1, 0, 2.5 * TS(), H)
     ctx.fillRect(x + w - 1, 0, 2.5 * TS(), H)
   }
-  // 油染み（車線の真ん中あたりに縦長に）
+  // 油染み（車線の真ん中あたりに縦長に。上下端でも切れない）
   for (let i = 0; i < 8; i++) {
     const x = px(rnd() * e.width)
     const y = rnd() * H
     const r = (0.35 + rnd() * 0.9) * pxm
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(1, 1.8 + rnd() * 1.6)
-    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r)
-    grad.addColorStop(0, 'rgba(10,10,12,0.34)')
-    grad.addColorStop(0.65, 'rgba(12,12,14,0.16)')
-    grad.addColorStop(1, 'rgba(12,12,14,0)')
-    ctx.fillStyle = grad
-    ctx.beginPath()
-    ctx.arc(0, 0, r, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.restore()
+    const stretch = 1.8 + rnd() * 1.6
+    for (const dy of [-H, 0, H]) {
+      ctx.save()
+      ctx.translate(x, y + dy)
+      ctx.scale(1, stretch)
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, r)
+      grad.addColorStop(0, 'rgba(10,10,12,0.34)')
+      grad.addColorStop(0.65, 'rgba(12,12,14,0.16)')
+      grad.addColorStop(1, 'rgba(12,12,14,0)')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(0, 0, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
   }
   // ひび割れ（枝分かれするものと、亀甲状に割れた一画）
   const crack = (x0: number, y0: number, steps: number, drift: number) => {
@@ -356,8 +369,14 @@ export function roadTexture(e: Edge): THREE.CanvasTexture {
     ctx.fillStyle = '#17181a'
     ctx.fillRect(x - r * 0.16, y - TS() * 1.5, r * 0.32, 3 * TS())
   }
-  if (!motorway && rnd() < 0.85) manhole(0.8 + rnd() * Math.max(width - 1.6, 0.5), rnd() * ROAD_TEX_LENGTH, 0.33)
-  if (!motorway && rnd() < 0.4) manhole(0.8 + rnd() * Math.max(width - 1.6, 0.5), rnd() * ROAD_TEX_LENGTH, 0.26)
+  // 上下端にかかったマンホールが半分に切れないよう、上下にも同じ位置で描く
+  const manholeWrapped = (rM: number) => {
+    const xm = 0.8 + rnd() * Math.max(width - 1.6, 0.5)
+    const ym = rnd() * ROAD_TEX_LENGTH
+    for (const dy of [-ROAD_TEX_LENGTH, 0, ROAD_TEX_LENGTH]) manhole(xm, ym + dy, rM)
+  }
+  if (!motorway && rnd() < 0.85) manholeWrapped(0.33)
+  if (!motorway && rnd() < 0.4) manholeWrapped(0.26)
   if (!motorway && rnd() < 0.5) {
     // 四角い点検口（コンクリート蓋）
     const x = px(0.5 + rnd() * Math.max(width - 1.4, 0.5))
@@ -728,6 +747,65 @@ export function concreteTexture(): THREE.Texture {
   }
   concrete = finish(c)
   return concrete
+}
+
+let guardrail: THREE.CanvasTexture | null = null
+/**
+ * ガードレール白ビームの塗装鋼板。1枚 = 横4m（支柱間隔）× ビーム高。
+ * 単色だと新品のプラスチックに見えるため、下端の排ガス汚れ・雨筋・
+ * 擦り傷・支柱位置のボルトを描く。UV は u=距離/4m、v=ビーム下端0〜上端1
+ * （canvas の下端が v=0 になるよう、汚れは下側に寄せる）。
+ * ボルトは u=0 / 0.5 / 1 に置き、支柱4m・中央分離帯2mの両方に合う。
+ */
+export function guardrailTexture(): THREE.CanvasTexture {
+  if (guardrail) return guardrail
+  const W = Math.round(256 * TS())
+  const H = Math.round(64 * TS())
+  const [c, ctx] = canvas(W, H)
+  const rnd = seededRng('guardrail')
+  noise(ctx, W, H, 238, 14, Math.round(1800 * TS() * TS()), rnd)
+  // 下端の排ガス・泥はね汚れ（canvas下端 = v0 = ビーム下端）
+  const grad = ctx.createLinearGradient(0, H * 0.45, 0, H)
+  grad.addColorStop(0, 'rgba(70,68,62,0)')
+  grad.addColorStop(1, 'rgba(58,56,50,0.42)')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, H * 0.45, W, H * 0.55)
+  // 雨筋（上から下へ流れた薄い筋）
+  for (let i = 0; i < 34; i++) {
+    const x = rnd() * W
+    ctx.fillStyle = `rgba(96,96,92,${0.08 + rnd() * 0.14})`
+    ctx.fillRect(x, rnd() * H * 0.3, (1 + rnd() * 2.5) * TS(), H * (0.4 + rnd() * 0.6))
+  }
+  // 擦り傷・塗装の欠け（横方向に細長く）
+  for (let i = 0; i < 22; i++) {
+    const y = H * (0.25 + rnd() * 0.6)
+    ctx.fillStyle = rnd() < 0.3 ? 'rgba(120,84,58,0.5)' : 'rgba(105,107,110,0.45)'
+    ctx.fillRect(rnd() * W, y, (6 + rnd() * 42) * TS(), Math.max(1, TS()))
+  }
+  // ボルト（支柱位置。上下2段、影つきの丸）
+  for (const fx of [0, 0.5, 1]) {
+    for (const fy of [0.32, 0.68]) {
+      const x = fx * W
+      const y = fy * H
+      const r = Math.max(2, 3.2 * TS())
+      for (const dx of [-W, 0, W]) {
+        ctx.fillStyle = 'rgba(70,72,76,0.85)'
+        ctx.beginPath()
+        ctx.arc(x + dx, y + r * 0.35, r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = 'rgba(168,170,174,0.95)'
+        ctx.beginPath()
+        ctx.arc(x + dx, y, r * 0.82, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = 'rgba(235,236,238,0.9)'
+        ctx.beginPath()
+        ctx.arc(x + dx - r * 0.25, y - r * 0.25, r * 0.3, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+  }
+  guardrail = finish(c)
+  return guardrail
 }
 
 let pier: THREE.CanvasTexture | null = null

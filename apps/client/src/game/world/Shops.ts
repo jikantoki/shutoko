@@ -165,7 +165,19 @@ function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
       )
       .replace(
         '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
+        `#include <emissivemap_fragment>
+        {
+          // 店内の奥行き: 天井帯は明るく、棚の横ラインと方立（縦枠）で陰影を付ける。
+          // 係数は1以下だけなので発光上限・ブルーム閾値には触れない。
+          // 閉店シャッター側は shopOpen で混ぜて従来どおり
+          float interiorPattern = 0.80 + 0.20 * smoothstep(0.78, 0.96, vShopUv.y);
+          interiorPattern -= 0.16 * (1.0 - smoothstep(0.0, 0.025, abs(vShopUv.y - 0.34)));
+          interiorPattern -= 0.13 * (1.0 - smoothstep(0.0, 0.025, abs(vShopUv.y - 0.57)));
+          float mullionDist = abs(fract(vShopUv.x * 4.0) - 0.5);
+          interiorPattern -= 0.18 * (1.0 - smoothstep(0.0, 0.03, mullionDist));
+          interiorPattern = clamp(interiorPattern, 0.55, 1.0);
+          totalEmissiveRadiance *= mix(1.0, interiorPattern, shopOpen) * vLit;
+        }`,
       )
   }
   mat.customProgramCacheKey = () => 'shop-shutter'

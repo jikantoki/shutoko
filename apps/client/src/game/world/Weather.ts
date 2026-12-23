@@ -109,14 +109,16 @@ export class Weather {
       drops[j] = x
       drops[j + 1] = y
       drops[j + 2] = z
-      // 線分の長さは落下速度に比例（速い雨粒ほど長い筋になる）
+      // 線分の長さは落下速度に比例（速い雨粒ほど長い筋になる）。
+      // カメラ至近（水平2m以内）の粒は巨大な筋になって標識・信号を一瞬隠すため描かない
       const k = i * 6
+      const nearCut = x * x + z * z < 4
       pos[k] = center.x + x
       pos[k + 1] = baseY + y
       pos[k + 2] = center.z + z
-      pos[k + 3] = pos[k] - tailX
-      pos[k + 4] = pos[k + 1] + 0.028 * v
-      pos[k + 5] = pos[k + 2] - tailZ
+      pos[k + 3] = nearCut ? pos[k] : pos[k] - tailX
+      pos[k + 4] = nearCut ? pos[k + 1] : pos[k + 1] + 0.028 * v
+      pos[k + 5] = nearCut ? pos[k + 2] : pos[k + 2] - tailZ
     }
     this.lines.geometry.attributes.position.needsUpdate = true
   }

@@ -37,6 +37,11 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
     const h = Math.imul(Math.round(cx) | 0, 73856093) ^ Math.imul(Math.round(cz) | 0, 19349663)
     const variant = ((h >>> 8) % 3 + 3) % 3
     const tint = 0.88 + (((h >>> 16) % 100) / 100) * 0.2
+    // 明暗だけでなく色相も面ごとに少しずらす（公園・農地・工業地帯の単調さ解消。
+    // テクスチャ自体が色を持つため係数は控えめに0.94〜1.05）
+    const tintR = tint * (0.94 + (((h >>> 3) % 100) / 100) * 0.11)
+    const tintG = tint * (0.94 + (((h >>> 11) % 100) / 100) * 0.11)
+    const tintB = tint * (0.94 + (((h >>> 19) % 100) / 100) * 0.11)
     const key = `${poly.k}_${variant}`
     let b = buckets.get(key)
     if (!b) buckets.set(key, (b = { positions: [], normals: [], uvs: [], colors: [], indices: [] }))
@@ -53,7 +58,7 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
       b.positions.push(v.x, y, v.y)
       b.normals.push(0, 1, 0)
       b.uvs.push(v.x / TILE_M, v.y / TILE_M)
-      b.colors.push(tint, tint, tint)
+      b.colors.push(tintR, tintG, tintB)
     }
     for (const face of faces) {
       const [a, bb, c] = face.map((i) => contour[i])
