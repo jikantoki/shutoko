@@ -649,13 +649,28 @@ export class RoadBuilder {
    * 既に作ったタイルは捨てて次の update で作り直す（先読み半径内なので
    * 通常は表示前に済む。間に合わない場合も読み込み画面には戻らない）。
    */
-  addStreamed(edges: Edge[], addedJunctions: Junction[], removedJunctions: Junction[], touchedEdgeIds: ReadonlySet<number>): void {
+  addStreamed(
+    edges: Edge[],
+    addedJunctions: Junction[],
+    removedJunctions: Junction[],
+    touchedEdgeIds: ReadonlySet<number>,
+    cx = 0,
+    cz = 0,
+  ): void {
     const dirty = new Set<string>()
     for (const e of edges) for (const k of this.indexEdge(e)) dirty.add(k)
+    // 交差点再計算の影響は統合タイル近傍だけ。全域の描画タイル索引を
+    // 毎回走査すると、ジャンプ直後のタイル完了ごとに重くなるため、
+    // タイル中心が近傍（交差点計算半径2,600m＋余裕）の分だけ調べる
+    const nearKey = (key: string) => {
+      const [tx, tz] = key.split('_').map(Number)
+      return Math.hypot((tx + 0.5) * ROAD_TILE - cx, (tz + 0.5) * ROAD_TILE - cz) <= 3600
+    }
     const removed = new Set(removedJunctions)
     if (removed.size) {
       for (const j of removed) this.indexedJunctions.delete(j)
       for (const [key, list] of this.tileJunctions) {
+        if (!nearKey(key)) continue
         const kept = list.filter((j) => !removed.has(j))
         if (kept.length !== list.length) {
           this.tileJunctions.set(key, kept)
@@ -666,6 +681,7 @@ export class RoadBuilder {
     for (const j of addedJunctions) for (const k of this.indexJunction(j)) dirty.add(k)
     if (touchedEdgeIds.size) {
       for (const [key, list] of this.tileEdges) {
+        if (!nearKey(key)) continue
         if (list.some((e) => touchedEdgeIds.has(e.id))) dirty.add(key)
       }
       if (this.guardGaps) for (const id of touchedEdgeIds) this.guardGaps.delete(id)

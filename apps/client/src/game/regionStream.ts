@@ -73,6 +73,13 @@ const tileCenter = (key: string, tileSize: number) => {
 export class RegionStream {
   private profile: StreamMemoryProfile
   private resident = new Set<string>()
+  /**
+   * 統合が終わってフック（索引・描画等の増分更新）まで渡したタイル。
+   * resident は統合開始時点で入るため、ジャンプ先の準備完了判定には
+   * こちらを使う（resident だけで判定すると、統合途中のタイルを
+   * 「揃った」とみなして描画・索引が無い場所へ飛んでしまう）
+   */
+  private integratedKeys = new Set<string>()
   /** タイルキー → そのタイル由来の詳細エッジID（粗グラフ分は含めない） */
   private tileEdges = new Map<string, number[]>()
   /** 詳細エッジID → 常駐タイル数（0になったら破棄候補） */
@@ -102,20 +109,33 @@ export class RegionStream {
   /** 先読みが進行方向に追いついていないか（小さな表示・遠方簡略化用） */
   lagging = false
 
+  private net: RoadNetwork
+  private loader: NetworkTileLoader
+  private manifest: NetworkTilesManifest
+  private coarseEdgeIds: ReadonlySet<number>
+  private hooks: RegionStreamHooks
+
   constructor(
-    private net: RoadNetwork,
-    private loader: NetworkTileLoader,
-    private manifest: NetworkTilesManifest,
-    private coarseEdgeIds: ReadonlySet<number>,
+    net: RoadNetwork,
+    loader: NetworkTileLoader,
+    manifest: NetworkTilesManifest,
+    coarseEdgeIds: ReadonlySet<number>,
     initialTileKeys: string[],
     profile: StreamMemoryProfile,
-    private hooks: RegionStreamHooks,
+    hooks: RegionStreamHooks,
   ) {
+    this.net = net
+    this.loader = loader
+    this.manifest = manifest
+    this.coarseEdgeIds = coarseEdgeIds
+    this.hooks = hooks
     this.profile = profile
     for (const key of initialTileKeys) {
       const data = loader.cachedTile(key)
       if (data) this.registerTile(key, data)
       else this.resident.add(key)
+      // 初期常駐分は構築時に索引・描画へ入っている
+      this.integratedKeys.add(key)
       // 統合済みタイルの復号データは保持しない（Edge 化済み）
       loader.dropTile(key)
     }
@@ -248,11 +268,15 @@ export class RegionStream {
    * 取得済みタイルの統合を予算（ms）まで進める。1タイルの統合は
    * addEdgesSteps の yield で刻み、交差点・描画等のフックはタイル完了時に
    * 1回だけ呼ぶ。最低1ステップは進めるので止まらない。
+   * フックは予算の外で走る重い処理（Game 側で段階分割する）ため、
+   * 1回の step で完了させるタイル数にも上限を付ける。ジャンプ直後に
+   * 先読み分が一斉に完了して同じフレームへ積み上がるのを防ぐ
    */
-  step(budgetMs = this.profile.integrationBudgetMs): void {
+  step(budgetMs = this.profile.integrationBudgetMs, maxHooks = 1): void {
     if (this.disposed) return
     const started = performance.now()
     let progressed = false
+    let hooks = 0
     while (!progressed || performance.now() - started < budgetMs) {
       if (!this.integrating) {
         const next = this.fetched.shift()
@@ -270,7 +294,9 @@ export class RegionStream {
       progressed = true
       if (r.done) {
         this.integrating = null
+        this.integratedKeys.add(cur.key)
         this.integratedTiles++
+        hooks++
         this.lastIntegrateMs = performance.now() - cur.startedAt
         const c = tileCenter(cur.key, this.manifest.tileSize)
         try {
@@ -280,6 +306,7 @@ export class RegionStream {
         }
         this.resolveWaiters()
       }
+      if (hooks >= maxHooks) break
       if (performance.now() - started >= budgetMs) break
     }
     const elapsed = performance.now() - started
@@ -296,10 +323,18 @@ export class RegionStream {
     const keys = new Set(
       networkTilesInRadius(x, z, radius, this.manifest.tileSize).filter((k) => this.loader.hasTile(k)),
     )
-    const missing = [...keys].filter((k) => !this.resident.has(k))
+    const missing = [...keys].filter((k) => !this.integratedKeys.has(k))
     if (!missing.length) return Promise.resolve(true)
     this.prepareAreas.push({ x, z, radius, priority, until: Date.now() + 25000 })
     for (const key of missing) this.failed.delete(key)
+    // 取得済みで統合待ちの分も、ジャンプ先に近い順へ並べ直す
+    for (const f of this.fetched) {
+      if (!keys.has(f.key)) continue
+      const c = tileCenter(f.key, this.manifest.tileSize)
+      f.priority = Math.min(f.priority, priority)
+      f.dist = Math.min(f.dist, Math.hypot(c.x - x, c.z - z))
+    }
+    this.fetched.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
     // 既存の先読みより優先して取得待ちへ入れる
     for (const key of missing) {
       if (this.fetching.has(key) || this.fetched.some((f) => f.key === key)) continue
@@ -323,7 +358,7 @@ export class RegionStream {
         const i = this.waiters.findIndex((w) => w.keys === keys)
         if (i >= 0) {
           this.waiters.splice(i, 1)
-          resolve([...keys].every((k) => this.resident.has(k)))
+          resolve([...keys].every((k) => this.integratedKeys.has(k)))
         }
       }, 20000)
     })
@@ -333,8 +368,8 @@ export class RegionStream {
     if (!this.waiters.length) return
     const keep: typeof this.waiters = []
     for (const w of this.waiters) {
-      const done = [...w.keys].every((k) => this.resident.has(k) || this.failed.has(k))
-      if (done) w.resolve([...w.keys].every((k) => this.resident.has(k)))
+      const done = [...w.keys].every((k) => this.integratedKeys.has(k) || this.failed.has(k))
+      if (done) w.resolve([...w.keys].every((k) => this.integratedKeys.has(k)))
       else keep.push(w)
     }
     this.waiters = keep
@@ -370,13 +405,15 @@ export class RegionStream {
       if (ids.some((id) => this.protectedEdgeIds.has(id))) continue
       dropKeys.push(cand.key)
       bytes -= cand.bytes
-      // 1回の破棄で固まらないよう上限を付ける（次回に続きを捨てる）
-      if (dropKeys.length >= 8) break
+      // 1回の破棄で固まらないよう上限を付ける（次回に続きを捨てる。
+      // ジャンプ直後は旧地域分が一斉に対象になるため小さく刻む）
+      if (dropKeys.length >= 2) break
     }
     if (!dropKeys.length) return
     const dropIds = new Set<number>()
     for (const key of dropKeys) {
       this.resident.delete(key)
+      this.integratedKeys.delete(key)
       this.evictedTiles++
       for (const id of this.tileEdges.get(key) ?? []) {
         const n = (this.edgeTileCount.get(id) ?? 1) - 1

@@ -29,6 +29,7 @@ import {
   SIGNAL_PASS_GRACE_M,
   SignalControl,
   VEHICLE_TYPES,
+  type AddEdgesResult,
   type CongestionSegment,
   type Edge,
   type NetworkData,
@@ -134,13 +135,6 @@ import {
   type DeliveryPoint,
   type DeliveryResult,
 } from './delivery.ts'
-import {
-  DELIVERY_CANDIDATE_CELL_M,
-  DELIVERY_MAX_STRAIGHT_M,
-  deliveryCandidateCellKey,
-  deliveryTargetDistance,
-  isDeliveryRouteLength,
-} from './deliveryOffer.ts'
 import {
   acceptJobServer,
   account,
@@ -451,6 +445,24 @@ export class Game {
   private plannerCoverageAt: { x: number; z: number } | null = null
   private jumpPrepSeq = 0
   private pendingJump: { target: JumpTarget; free: boolean; seq: number } | null = null
+  /**
+   * 道路タイル統合後の増分更新（交差点・索引・路面・信号・標識・小物）の
+   * 待ち行列。以前は統合完了のたびに全部を同じフレームで実行していて、
+   * ジャンプ直後に先読みタイルが続けて完了すると、そのたびに数十ms級の
+   * 処理が積み上がって30秒ほど画面が重くなっていた。今は段階に分けて
+   * 1フレーム予算で消化し、近いタイルから先に仕上げる
+   * （result が null の分は粗グラフだけの場所へ戻ったときの再計画）
+   */
+  private integrationJobs: {
+    result: AddEdgesResult | null
+    cx: number
+    cz: number
+    stage: number
+    nearResident?: Edge[]
+    nearGround?: Edge[]
+  }[] = []
+  /** 直近ジャンプの時刻。先読み半径を少しずつ広げて読み込みを均す */
+  private jumpRampAt = -Infinity
   private index!: RoadIndex
   private roads!: RoadBuilder
   private props: Props | null = null
@@ -548,10 +560,7 @@ export class Game {
   /** 配達: 次の依頼が発生する時刻と、提示中の依頼の期限、候補エッジ */
   private nextDeliveryOfferAt = 30
   private deliveryOfferExpiresAt = 0
-  /** 集荷・配送先候補の2km空間格子（常駐エッジが変わったら作り直す） */
-  private deliveryCandidateGrid: Map<number, Edge[]> | null = null
-  private deliveryCandidateSource: Edge[] | null = null
-  private deliveryCandidateSourceLength = -1
+  private deliveryCandidates: Edge[] | null = null
   private deliverySeq = 0
   /**
    * 依頼生成・受注時の経路探索を分割実行するジェネレータ。
@@ -1279,6 +1288,13 @@ export class Game {
 
     this.input.onReset = () => {
       if (this.bench) return
+      // ジャンプ先の準備中は「道路に戻る」を受け付けない。移動先の
+      // 索引・描画が揃う前に近くの道路を探すと、意図しない場所へ
+      // 飛ばされることがあるため（準備が終わってから移動する）
+      if (this.pendingJump) {
+        this.showNotice('ジャンプ先の道路を読み込んでいます…')
+        return
+      }
       this.cancelAutopilot('道路に戻したため、手動運転に戻ります')
       this.player.reset()
     }
@@ -2053,9 +2069,8 @@ export class Game {
   // ---- 配達 ----
   // 約1分（45〜75秒）ごとに、集荷地点→配達地点の依頼が発生する。
   // 集荷・配達地点は停車できる下道に置くが、移動経路は高速道路を使ってもよい。
-  // 集荷は現在地から直線400m〜3km（近くの依頼を受ける形）、配送先は集荷から
-  // 経路20kmまで（2026-12-24。一都三県化後に30km超の案件と重い経路探索が
-  // 出ていたため。経路1km未満の近すぎる依頼も出さない）。
+  // 集荷は現在地から直線400m〜3km（近くの依頼を受ける形）、配達地点は地図の範囲内なら
+  // どこでもよく、配達距離に上限はない（経路1km未満の近すぎる依頼だけ出さない）。
   // 基本報酬は経路距離1kmあたり1000コイン。受注時に法定遵守／タイムアタックを選び、
   // ボーナスは法定遵守が最大+300%（違反1回ごとに-5%）、タイムアタックが最大+200%。基本報酬は必ず出す。
   // 自動運転を50m以上使うと合計70%。
@@ -2066,68 +2081,37 @@ export class Game {
     return 45 + Math.random() * 30
   }
 
-  /** 集荷・配達地点の候補か（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
+  /** 集荷・配達地点の候補（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
+  private deliveryCandidateEdges(): Edge[] {
+    if (!this.deliveryCandidates) {
+      this.deliveryCandidates = this.net.edges.filter((e) => this.isDeliveryCandidate(e))
+    }
+    return this.deliveryCandidates
+  }
+
   private isDeliveryCandidate(e: Edge): boolean {
     return e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60
   }
 
   /**
-   * 候補の空間格子を分割して作る。常駐エッジ（粗グラフ＋近傍詳細）が
-   * タイルの追加・破棄で変わったら作り直す。以前は候補一覧から一様に
-   * 拾っていたため、一都三県化後は集荷（現在地から400m〜3km）の
-   * 当たり率が極端に下がり、失敗試行の繰り返しがフレーム落ちになっていた。
-   * 走査は1万本ごとに yield して、1フレームの予算を細かく守る。
+   * 候補一覧を分割して作る（初回だけ。全エッジ約46万本の走査を一度にやると
+   * 数十ms止まるため、依頼生成の分割実行の中で少しずつ進める）
    */
   private *ensureDeliveryCandidatesSteps(): Generator<void, void, void> {
+    if (this.deliveryCandidates) return
+    const cands: Edge[] = []
     const edges = this.net.edges
-    if (
-      this.deliveryCandidateGrid &&
-      this.deliveryCandidateSource === edges &&
-      this.deliveryCandidateSourceLength === edges.length
-    ) return
-    const grid = new Map<number, Edge[]>()
     for (let i = 0; i < edges.length; i++) {
-      const e = edges[i]
-      if (this.isDeliveryCandidate(e)) {
-        const key = deliveryCandidateCellKey(e.cx, e.cz)
-        const list = grid.get(key)
-        if (list) list.push(e)
-        else grid.set(key, [e])
-      }
-      if (i % 10000 === 9999) yield
+      if (this.isDeliveryCandidate(edges[i])) cands.push(edges[i])
+      if (i % 20000 === 19999) yield
     }
-    this.deliveryCandidateGrid = grid
-    this.deliveryCandidateSource = edges
-    this.deliveryCandidateSourceLength = edges.length
+    this.deliveryCandidates = cands
   }
 
-  /**
-   * near から直線 minDist〜maxDist の候補地点を1つ拾う。
-   * 全候補から一様に拾うとエリア拡大後に集荷の当たり率が極端に下がるため、
-   * 狙った距離・方位のセル（と隣接セル）からだけ拾う。試行回数は抑え、
-   * 1回の呼び出しがフレームを長く占有しないようにする。
-   */
   private randomDeliveryPoint(nearX: number, nearZ: number, minDist: number, maxDist: number): DeliveryPoint | null {
-    const grid = this.deliveryCandidateGrid
-    if (!grid) return null
-    for (let i = 0; i < 40; i++) {
-      const dist = deliveryTargetDistance(minDist, maxDist, Math.random())
-      const angle = Math.random() * Math.PI * 2
-      const tx = nearX + Math.cos(angle) * dist
-      const tz = nearZ + Math.sin(angle) * dist
-      // 目標セルに候補がなければ隣接セルも見る（セル境界・郊外対策）
-      let list: Edge[] | undefined
-      for (let ring = 0; ring <= 1 && !list; ring++) {
-        for (let a = -ring; a <= ring && !list; a++) {
-          for (let b = -ring; b <= ring; b++) {
-            if (Math.max(Math.abs(a), Math.abs(b)) !== ring) continue
-            const cand = grid.get(deliveryCandidateCellKey(tx + a * DELIVERY_CANDIDATE_CELL_M, tz + b * DELIVERY_CANDIDATE_CELL_M))
-            if (cand?.length) { list = cand; break }
-          }
-        }
-      }
-      if (!list) continue
-      const e = list[Math.floor(Math.random() * list.length)]
+    const cands = this.deliveryCandidateEdges()
+    for (let i = 0; i < 80; i++) {
+      const e = cands[Math.floor(Math.random() * cands.length)]
       const s = 25 + Math.random() * Math.max(1, e.length - 50)
       const smp = this.net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
       const d = Math.hypot(smp.x - nearX, smp.z - nearZ)
@@ -2187,11 +2171,9 @@ export class Game {
     yield* this.ensureDeliveryCandidatesSteps()
     const p = this.player.position
     for (let i = 0; i < 24; i++) {
-      // 試行の合間に必ず呼び出し側へ戻し、失敗が続いても1フレームを占有しない
-      if (i > 0) yield
       const pickup = this.randomDeliveryPoint(p.x, p.z, 400, 3000)
       if (!pickup) continue
-      const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, DELIVERY_MAX_STRAIGHT_M)
+      const dropoff = this.randomDeliveryPoint(pickup.x, pickup.z, 700, Infinity)
       if (!dropoff) continue
       const pickupEdge = this.net.edgeById(pickup.edgeId)
       if (!pickupEdge) continue
@@ -2202,8 +2184,7 @@ export class Game {
       )
       if (!plan.ok) continue
       const routeM = plan.route.totalLength
-      // 配送先は集荷から経路20kmまで（直線で絞ったうえで経路でも確定させる）
-      if (!isDeliveryRouteLength(routeM)) continue
+      if (routeM < 1000) continue
       // タクシー車種のときは半分がタクシー仕事（法定遵守のみ・基本報酬3倍）になる。
       // タクシー以外ではタクシー仕事は出ない（受注できないため）
       const kind = settings.carModel === 'taxi' && Math.random() < 0.5 ? 'taxi' : 'delivery'
@@ -2365,12 +2346,9 @@ export class Game {
    * 分割実行中の経路探索を、1フレームあたりの時間予算内で進める。
    * 終わったら結果を返し、途中なら null（次フレームに続ける）。
    * 予算は描画を圧迫しない範囲に抑える（依頼生成は裏側の処理なので
-   * 最大2ms、受注はクリックへの応答なので少し多めの4ms）。
+   * 2.5ms、受注はクリックへの応答なので少し多めの4ms）。
    * 以前は6msで、生成中（数十〜百フレーム）の間ずっとフレーム時間が
    * 伸びて依頼画面が出る頃にフレーム落ちとして見えていた。
-   * 2026-12-24に再発した分は、全候補から一様に拾う集荷の当たり率低下
-   * （失敗試行の繰り返し）と20km超の経路探索が主因だったため、候補の
-   * 空間格子化・常駐変化での作り直し・経路20km上限と合わせて直した。
    */
   private advanceGen<T>(
     gen: Generator<void, T, void>,
@@ -2403,7 +2381,7 @@ export class Game {
         this.pendingOfferGen.return(null)
         this.pendingOfferGen = null
       } else {
-        const r = this.advanceGen(this.pendingOfferGen, this.frameBudget(2, 1.5, 1))
+        const r = this.advanceGen(this.pendingOfferGen, this.frameBudget(4, 2.5, 1.5))
         if (r.done) {
           this.pendingOfferGen = null
           const made = r.value
@@ -2450,7 +2428,7 @@ export class Game {
     // 依頼の発生（約1分ごと。受注中・提示中・ベンチマーク・他プレイヤー視点中は出さない。
     // 生成は経路探索を含むため分割実行し、終わったフレームで提示する。
     // 1フレームの予算を小さくした分だけ生成に数秒かかることがあるため、
-    // 予定時刻の10秒前から生成を始めて表示が遅れないようにする）
+    // 予定時刻の少し前から生成を始めて表示が遅れないようにする）
     if (
       settings.deliveryEnabled &&
       !delivery.offer &&
@@ -2459,7 +2437,7 @@ export class Game {
       !this.jobBusy &&
       !this.bench &&
       !this.spectate &&
-      this.time >= this.nextDeliveryOfferAt - 10
+      this.time >= this.nextDeliveryOfferAt - 3
     ) {
       this.pendingOfferGen = this.makeDeliveryOfferSteps()
     }
@@ -2602,9 +2580,13 @@ export class Game {
       return
     }
     const e = this.net.edgeById(t.edgeId)
-    if (!e) {
-      // 常駐範囲外へのジャンプは、画面を止めず裏で用意してから移る。
-      // 料金・高速精算は実際に移る時点で通常どおり行う
+    const jumpDist = Math.hypot(t.x - this.player.position.x, t.z - this.player.position.z)
+    if (!e || (this.regionStream && jumpDist > 600)) {
+      // 遠方へのジャンプは、目的地エッジ自体が粗グラフで常駐していても
+      // すぐには移らない。詳細タイル・道路索引・路面描画が揃う前に移ると
+      // 移動先が描画されておらず、道路判定が取れない間のフォールバックで
+      // 意図しない場所へ飛ばされることがある。画面を止めず裏で用意して
+      // から移る（料金・高速精算は実際に移る時点で通常どおり行う）
       if (this.regionStream && Number.isFinite(t.x) && Number.isFinite(t.z)) {
         const seq = ++this.jumpPrepSeq
         void this.prepareAndJump(t, free, seq)
@@ -2680,7 +2662,15 @@ export class Game {
       this.player.position.y + 3,
       this.player.position.z - this.player.forwardZ * 8,
     )
-    this.lastStream = -1
+    // 先読み半径はジャンプ直後から少しずつ広げる（streamAreas）。
+    // 周りの読み込み中心も移動先へ寄せておき、次フレームで17系統を
+    // 一斉に消化する「テレポート直後の重さ」を出さない
+    this.jumpRampAt = this.time
+    this.streamCx = this.player.position.x
+    this.streamCz = this.player.position.z
+    this.streamRequeue = false
+    if (this.streamQueue.length === 0) this.enqueueStreamTasks()
+    this.lastStream = this.time
   }
 
   /** 画面上部に数秒だけお知らせを出す（自動運転の開始・解除・到着など） */
@@ -4585,23 +4575,9 @@ export class Game {
       this.streamProfile,
       {
         onIntegrated: (result, _key, cx, cz) => {
-          const profile = this.streamProfile ?? this.computeStreamProfile()
-          addRoadSegEdges(this.net, result.added)
-          const ext = extendJunctions(this.net, cx, cz, Math.min(profile.junctionRadius, 2600))
-          this.net.focus = { x: this.player.position.x, z: this.player.position.z, radius: profile.junctionRadius }
-          const nearResident = this.net.edges.filter((e) => Math.hypot(e.cx - cx, e.cz - cz) - e.radius <= 2200)
-          const nearGround = this.net.groundEdges.filter((e) => Math.hypot(e.cx - cx, e.cz - cz) - e.radius <= 2200)
-          this.index.addEdges(nearResident)
-          this.roads.layout.addEdges(result.added)
-          this.roads.addStreamed(result.added, ext.added, ext.removed, ext.touchedEdgeIds)
-          this.signals?.addEdges(nearGround)
-          this.medianWarnings?.addEdges(nearResident)
-          this.guideSigns?.addEdges(nearResident, nearGround, cx, cz, 2200)
-          this.regSigns?.addEdges(nearResident, nearGround)
-          this.props?.addEdges(nearResident)
-          new EdgeGrid(this.net).addEdges(result.added)
-          this.deliveryCandidateGrid = null
-          this.lastStream = -1
+          // ここでは待ち行列へ入れるだけ。実際の増分更新は
+          // processIntegrationJobs が段階・予算・近さ順で消化する
+          this.integrationJobs.push({ result, cx, cz, stage: 0 })
         },
         onEvict: (ids, removed, x, z, keepRadius) => {
           this.index.evictEdges(ids)
@@ -4615,7 +4591,7 @@ export class Game {
           new EdgeGrid(this.net).evictEdges(ids)
           evictRoadSegCells(this.net, x, z, keepRadius)
           evictJunctions(this.net, x, z, keepRadius + 1000)
-          this.deliveryCandidateGrid = null
+          this.deliveryCandidates = null
         },
       },
     )
@@ -4635,10 +4611,18 @@ export class Game {
     const lead = Math.min(2500, speed * 45)
     const lx = p.x + this.player.forwardX * lead
     const lz = p.z + this.player.forwardZ * lead
-    desired.push({ x: p.x, z: p.z, radius: profile.prefetchRadius, priority: 2 })
-    desired.push({ x: lx, z: lz, radius: profile.prefetchRadius * 0.75, priority: 1 })
+    // ジャンプ直後は先読み半径を2,600mから少しずつ広げる。最初から
+    // 最大半径（最大9,000m）ぶんを一斉に取得・統合すると、移動先の
+    // 周りが揃った後も30秒ほど読み込みで画面が重くなるため。
+    // 進行方向と目的地・ジャンプ先の優先読みは従来どおり
+    const rampAge = this.time - this.jumpRampAt
+    const prefetchRadius = rampAge < 30
+      ? Math.min(profile.prefetchRadius, 2600 + rampAge * 220)
+      : profile.prefetchRadius
+    desired.push({ x: p.x, z: p.z, radius: prefetchRadius, priority: 2 })
+    desired.push({ x: lx, z: lz, radius: prefetchRadius * 0.75, priority: 1 })
     protectedAreas.push({ x: p.x, z: p.z, radius: 0 })
-    protectedAreas.push({ x: lx, z: lz, radius: profile.prefetchRadius * 0.5 })
+    protectedAreas.push({ x: lx, z: lz, radius: prefetchRadius * 0.5 })
     if (this.player.hit) protectedIds.add(this.player.hit.edge.id)
     if (this.nav) {
       desired.push({ x: this.nav.dest.x, z: this.nav.dest.z, radius: 900, priority: 3 })
@@ -4698,16 +4682,26 @@ export class Game {
       const st = stream.stats()
       hud.streamStats =
         `道路タイル ${st.residentTiles}枚 常駐${st.residentEdges.toLocaleString()}本 ` +
-        `先読み待ち${st.pendingFetch + st.pendingIntegrate} キャッシュ${Math.round(st.cacheBytes / 1048576)}MB ` +
-        `${this.streamProfile?.tier ?? ''}`
+        `先読み待ち${st.pendingFetch + st.pendingIntegrate} 統合後待ち${this.integrationJobs.length} ` +
+        `キャッシュ${Math.round(st.cacheBytes / 1048576)}MB ${this.streamProfile?.tier ?? ''}`
       hud.streamNotice = this.pendingJump
         ? 'ジャンプ先の道路を裏で読み込んでいます…'
         : st.lagging
           ? '道路データを先読み中…'
           : ''
     }
-    stream.step()
-    if (this.time - this.lastRegionEvictAt >= 5) {
+    // 統合と統合後の増分更新は、フレームの余力に合わせて予算を絞る。
+    // ジャンプ準備中だけ多めに消化して、待たせ過ぎないようにする
+    const profile = this.streamProfile ?? this.computeStreamProfile()
+    stream.step(
+      this.pendingJump
+        ? this.frameBudget(6, 4, 2)
+        : this.frameBudget(profile.integrationBudgetMs, Math.max(1.5, profile.integrationBudgetMs * 0.6), 1),
+    )
+    this.processIntegrationJobs(
+      this.pendingJump ? this.frameBudget(6, 4, 2) : this.frameBudget(4, 2.5, 1.2),
+    )
+    if (this.time - this.lastRegionEvictAt >= 1) {
       this.lastRegionEvictAt = this.time
       stream.evict(this.player.position.x, this.player.position.z)
       this.ensurePlannerCoverage(this.player.position.x, this.player.position.z)
@@ -4724,14 +4718,90 @@ export class Game {
     const last = this.plannerCoverageAt
     if (last && Math.hypot(x - last.x, z - last.z) < 1500) return
     this.plannerCoverageAt = { x, z }
-    const near = this.net.edges.filter((e) => Math.hypot(e.cx - x, e.cz - z) - e.radius <= 2600)
-    const nearGround = this.net.groundEdges.filter((e) => Math.hypot(e.cx - x, e.cz - z) - e.radius <= 2600)
-    this.index.addEdges(near)
-    this.signals?.addEdges(nearGround)
-    this.medianWarnings?.addEdges(near)
-    this.guideSigns?.addEdges(near, nearGround, x, z, 2600)
-    this.regSigns?.addEdges(near, nearGround)
-    this.props?.addEdges(near)
+    // 全エッジ走査＋各プランナーを同じフレームで実行しない。
+    // 統合後ジョブと同じ待ち行列で段階・予算消化する
+    this.integrationJobs.push({ result: null, cx: x, cz: z, stage: 0 })
+  }
+
+  /**
+   * 統合後ジョブを段階・予算・近さ順で消化する。
+   * 段階0（交差点・索引・路面）だけ先に済ませば走行と描画は成立し、
+   * 信号・標識・小物は後から埋まっても見た目の欠けは小さい。
+   * ジャンプ準備中は移動先に近いジョブを優先する
+   */
+  private processIntegrationJobs(budgetMs: number): void {
+    if (!this.integrationJobs.length) return
+    const started = performance.now()
+    const focus = this.pendingJump?.target ?? this.player.position
+    do {
+      this.integrationJobs.sort(
+        (a, b) =>
+          Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z),
+      )
+      const job = this.integrationJobs[0]
+      const profile = this.streamProfile ?? this.computeStreamProfile()
+      try {
+        if (job.stage === 0) {
+          if (job.result) {
+            addRoadSegEdges(this.net, job.result.added)
+            const ext = extendJunctions(this.net, job.cx, job.cz, Math.min(profile.junctionRadius, 2600))
+            this.net.focus = {
+              x: this.player.position.x,
+              z: this.player.position.z,
+              radius: profile.junctionRadius,
+            }
+            job.nearResident = this.net.edges.filter(
+              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2200,
+            )
+            job.nearGround = this.net.groundEdges.filter(
+              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2200,
+            )
+            this.index.addEdges(job.nearResident)
+            this.roads.layout.addEdges(job.result.added)
+            this.roads.addStreamed(job.result.added, ext.added, ext.removed, ext.touchedEdgeIds, job.cx, job.cz)
+          } else {
+            job.nearResident = this.net.edges.filter(
+              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2600,
+            )
+            job.nearGround = this.net.groundEdges.filter(
+              (e) => Math.hypot(e.cx - job.cx, e.cz - job.cz) - e.radius <= 2600,
+            )
+            this.index.addEdges(job.nearResident)
+          }
+        } else if (job.stage === 1) {
+          this.signals?.addEdges(job.nearGround ?? [])
+          this.medianWarnings?.addEdges(job.nearResident ?? [])
+        } else if (job.stage === 2) {
+          this.guideSigns?.addEdges(job.nearResident ?? [], job.nearGround ?? [], job.cx, job.cz, 2200)
+        } else if (job.stage === 3) {
+          this.regSigns?.addEdges(job.nearResident ?? [], job.nearGround ?? [])
+        } else {
+          this.props?.addEdges(job.nearResident ?? [])
+          if (job.result) {
+            new EdgeGrid(this.net).addEdges(job.result.added)
+            this.deliveryCandidates = null
+          }
+        }
+      } catch (e) {
+        console.warn('[道路タイル] 統合後の更新に失敗しました（走行は続けます）', e)
+        job.stage = 99
+      }
+      job.stage++
+      if (job.stage > 4) this.integrationJobs.shift()
+    } while (this.integrationJobs.length && performance.now() - started < budgetMs)
+  }
+
+  /** 指定範囲の統合後ジョブが終わるまで待つ（ジャンプ先の描画・索引待ち） */
+  private async waitIntegrationJobs(x: number, z: number, radius: number, seq: number): Promise<void> {
+    const deadline = Date.now() + 20000
+    while (
+      !this.disposed &&
+      seq === this.jumpPrepSeq &&
+      Date.now() < deadline &&
+      this.integrationJobs.some((j) => Math.hypot(j.cx - x, j.cz - z) <= radius)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
   }
 
   /** 地図の遠方クリック地点まわりを用意してからジャンプ候補を探す */
@@ -4752,7 +4822,22 @@ export class Game {
     hud.streamNotice = 'ジャンプ先の道路を裏で読み込んでいます…'
     this.lastRegionStreamAt = -10
     const ok = await this.regionStream.prepareArea(t.x, t.z, 2200, 0)
+    // タイル統合だけでなく、索引・路面・信号・標識・小物の増分更新が
+    // 移動先まわりで終わるまで待つ。揃う前に移ると移動先が描画されて
+    // おらず、道路判定が取れない間のフォールバックで変な場所へ
+    // 飛ばされることがあるため
+    await this.waitIntegrationJobs(t.x, t.z, 2600, seq)
     if (this.disposed || seq !== this.jumpPrepSeq) return
+    // 移動先の路面・建物・地形も先に作り始めておく（移った直後に
+    // 空っぽの景色と一斉生成の重さが出ないようにする）
+    try {
+      this.roads.update(t.x, t.z, this.quality.roadRadius, null)
+      this.collectRoadMaterials()
+      this.buildings.update(t.x, t.z, this.quality.buildingRadius, this.quality.lod2Radius, null)
+      this.terrain?.update(t.x, t.z, this.quality.roadRadius)
+    } catch (e) {
+      console.warn('[ジャンプ] 移動先の先行描画に失敗しました（移動は続けます）', e)
+    }
     this.pendingJump = null
     hud.streamNotice = ''
     if (delivery.active) {
@@ -4999,9 +5084,12 @@ export class Game {
       const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
       const cx = sp ? sp.x : p.x
       const cz = sp ? sp.z : p.z
-      // 初回・ジャンプ等の大きな移動では、空っぽの景色を見せないよう
-      // その場で全部消化する（1回だけの重さは許容する）
-      const teleported = Number.isNaN(this.streamCx) || Math.hypot(cx - this.streamCx, cz - this.streamCz) > 300
+      // 初回だけは空っぽの景色を見せないようその場で全部消化する。
+      // ジャンプ等の大きな移動では17系統を一斉に消化せず、足元に近い
+      // 系統から予算で少しずつ出す（移動先まわりはジャンプ準備で
+      // 先行描画済みのため、残りは後から埋まっても目立たない）
+      const initial = Number.isNaN(this.streamCx)
+      const teleported = initial || Math.hypot(cx - this.streamCx, cz - this.streamCz) > 300
       this.streamCx = cx
       this.streamCz = cz
       this.streamFront = frontNow
@@ -5010,7 +5098,7 @@ export class Game {
       else if (yawTurned) this.streamRequeue = true
       if (teleported) {
         this.streamRequeue = false
-        this.runStreamTasks(Infinity)
+        this.runStreamTasks(initial ? Infinity : 10)
       }
     }
     this.frameParts.stream = this.runStreamTasks(this.frameBudget(5, 3, 1.5))

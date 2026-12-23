@@ -14,6 +14,7 @@ import {
   networkTilesInRadius, junctionsOf, extendJunctions, evictJunctions,
   type EdgeData, type NetworkData,
 } from '../packages/shared/src/index.ts'
+import { RegionStream } from '../apps/client/src/game/regionStream.ts'
 
 let failures = 0
 const check = (name: string, cond: boolean, detail = '') => {
@@ -255,6 +256,55 @@ check('evictJunctions で遠方の交差点が減る', evJ.removed.length > 0,
     maxResident < big.edges.length / 2,
     `最大 ${maxResident} / 全域 ${big.edges.length}`)
   check('破棄が働いている', evictedTotal > 0, `${evictedTotal}本`)
+}
+
+
+// ---- ジャンプ先準備は統合完了まで待つ（統合開始で完了扱いにしない） ----
+{
+  const loader2 = new NetworkTileLoader(
+    split.manifest,
+    async (key) => split.tiles.get(key) ?? null,
+    async () => split.coarse,
+  )
+  await loader2.loadCoarse()
+  await loader2.ensureAround(0, 0, 1500)
+  const net2 = new RoadNetwork(loader2.data(), {
+    partial: true,
+    totalEdges: split.manifest.totalEdges,
+    totalAllEdges: split.manifest.totalAllEdges,
+    focus: { x: 0, z: 0, radius: 2500 },
+  })
+  let hooks = 0
+  const stream = new RegionStream(
+    net2,
+    loader2,
+    split.manifest,
+    new Set(split.coarse.edges.map((e) => e.id)),
+    loader2.residentKeys(),
+    {
+      tier: 'compact', prefetchRadius: 3500, keepRadius: 5600, junctionRadius: 5200,
+      cacheBytes: 24 * 1024 * 1024, fetchConcurrency: 3, integrationBudgetMs: 2,
+    },
+    { onIntegrated: () => hooks++, onEvict: () => {} },
+  )
+  let resolved = false
+  const prep = stream.prepareArea(4800, 4800, 1500, 0).then((ok) => {
+    resolved = ok
+    return ok
+  })
+  // 取得が終わっても、統合 step を回すまでは完了しない
+  await new Promise((r) => setTimeout(r, 50))
+  check('ジャンプ先準備は統合前には完了しない', !resolved)
+  let maxHooksPerStep = 0
+  for (let i = 0; i < 2000 && !resolved; i++) {
+    const before = hooks
+    stream.step(2)
+    maxHooksPerStep = Math.max(maxHooksPerStep, hooks - before)
+    await new Promise((r) => setTimeout(r, 0))
+  }
+  check('ジャンプ先準備は統合完了で解決する', await prep)
+  check('1回の step で完了するタイルは1枚まで', maxHooksPerStep <= 1, `最大 ${maxHooksPerStep}枚`)
+  stream.dispose()
 }
 
 console.log(failures ? `\n${failures}件の失敗` : '\n全て成功')
