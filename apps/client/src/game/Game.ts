@@ -122,7 +122,10 @@ import {
   DRIVING_COIN_INTERVAL_SEC,
   DRIVING_COIN_MIN_SPEED_KMH,
   earnCoins,
+  emptyHighwayTollSegments,
   highwayTollFor,
+  highwayTollForSegments,
+  highwayTollKindOf,
   HIGHWAY_TOLL_NOTICE_MIN_COINS,
   HORN_FEE,
   JUMP_FEE,
@@ -134,6 +137,8 @@ import {
   type DeliveryOffer,
   type DeliveryPoint,
   type DeliveryResult,
+  type HighwayTollKind,
+  type HighwayTollSegments,
 } from './delivery.ts'
 import {
   DELIVERY_CANDIDATE_CELL_M,
@@ -560,6 +565,14 @@ export class Game {
   private onHighway: boolean | null = null
   /** 高速道路に入った地点（料金の直線距離の起点。入った所が分からなければ null） */
   private highwayEntry: { x: number; z: number } | null = null
+  /** 今回の高速乗車の入場地点（概算表示の直線距離用。乗り継ぎで区間が切れても変わらない） */
+  private highwayTripEntry: { x: number; z: number } | null = null
+  /** 今の料金区間が首都高速かそれ以外の高速か（ランプ等で未判別なら null） */
+  private highwayTollKind: HighwayTollKind | null = null
+  /** 乗り継ぎで確定した区間の直線距離（区分ごと。降りたときにまとめて精算する） */
+  private highwayTollSettled: HighwayTollSegments = emptyHighwayTollSegments()
+  /** 首都高⇔他高速の乗り継ぎ候補（判定が2秒続いてから区間を切る） */
+  private highwayKindPending: { kind: HighwayTollKind; since: number; x: number; z: number } | null = null
   /** 今回の高速乗車で「高速道路に入りました」を表示済みか（料金50コイン分に達してから一度だけ出す） */
   private highwayEntryNoticeShown = false
   /** 出入りの遷移候補（判定が2秒続いてから確定する。並走する一般道を一瞬拾っても降りた扱いにしない） */
@@ -2646,7 +2659,8 @@ export class Game {
     this.jumpPrepSeq++
     this.pendingJump = null
     const wasOnHighway = this.onHighway ?? this.player.hit?.edge.kind === 'motorway'
-    const entry = this.highwayEntry ?? { x: this.player.position.x, z: this.player.position.z }
+    const preJump = { x: this.player.position.x, z: this.player.position.z }
+    const preJumpKind = this.player.hit ? this.classifyHighwayEdge(this.player.hit.edge) : null
     this.cancelAutopilot('ジャンプしたため、手動運転に戻ります')
     // 一方通行は一番左の車線、対面通行は左側（日本は左側通行）
     const lateral = e.oneway ? RoadNetwork.laneOffset(e, 0) : -e.width / 4
@@ -2654,8 +2668,7 @@ export class Game {
     this.highwayPending = null
     if (free) {
       this.onHighway = null
-      this.highwayEntry = null
-      this.highwayEntryNoticeShown = false
+      this.resetHighwayToll()
     } else {
       chargeCoins(JUMP_FEE)
       chargeServer('jump', JUMP_FEE)
@@ -2668,19 +2681,17 @@ export class Game {
       const nowOnHighway = e.kind === 'motorway'
       const p = this.player.position
       if (wasOnHighway && !nowOnHighway) {
-        // 高速→下道: ここで降りたことにして精算する
-        const straightM = Math.hypot(p.x - entry.x, p.z - entry.z)
-        const toll = highwayTollFor(straightM)
-        chargeCoins(toll)
-        chargeServer('highway', toll, straightM)
+        // 高速→下道: ここで降りたことにして精算する。入場地点が分からない
+        // 回（高速上で再開）も従来どおりジャンプ前地点を起点に数える
+        if (!this.highwayEntry) this.beginHighwayToll(preJump.x, preJump.z, preJumpKind)
+        const { toll, segments } = this.settleHighwayToll(p.x, p.z)
         this.onHighway = false
-        this.highwayEntry = null
-        this.highwayEntryNoticeShown = false
+        this.resetHighwayToll()
         if (toll >= HIGHWAY_TOLL_NOTICE_MIN_COINS) {
           this.showCenterNotice(
             '高速道路を降りました',
             `通行料金: ${toll.toLocaleString()}コイン`,
-            `直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km・ジャンプ料金: ${JUMP_FEE}コイン`,
+            `${this.highwayTollDetail(segments)}・ジャンプ料金: ${JUMP_FEE}コイン`,
           )
         } else {
           // 50コイン未満の精算表示は出さない（課金は従来どおり）。ジャンプ料金だけ知らせる
@@ -2689,16 +2700,23 @@ export class Game {
       } else if (!wasOnHighway && nowOnHighway) {
         // 下道→高速: ここから入場したことにする
         this.onHighway = true
-        this.highwayEntry = { x: p.x, z: p.z }
-        this.highwayEntryNoticeShown = false
+        this.beginHighwayToll(p.x, p.z, this.classifyHighwayEdge(e))
         // 入場表示は料金50コイン分に達したときに出す（updateHighway）。ジャンプ料金だけ先に知らせる
         this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
       } else {
-        // 高速→高速は乗車地点を引き継ぎ、下道→下道はそのまま
+        // 高速→高速は乗車地点を引き継ぐ。区分が変わる場合はジャンプ先で
+        // 区間を切り、前の区間はジャンプ先までの直線で数える。下道→下道はそのまま
         this.onHighway = nowOnHighway
         if (!nowOnHighway) {
-          this.highwayEntry = null
-          this.highwayEntryNoticeShown = false
+          this.resetHighwayToll()
+        } else if (this.highwayEntry) {
+          const kind = this.classifyHighwayEdge(e)
+          if (kind && !this.highwayTollKind) {
+            this.highwayTollKind = kind
+          } else if (kind && kind !== this.highwayTollKind) {
+            this.highwayKindPending = { kind, since: this.time, x: p.x, z: p.z }
+            this.applyHighwayKindPending()
+          }
         }
         this.showNotice(`ジャンプしました（-${JUMP_FEE} コイン）`)
       }
@@ -2765,30 +2783,137 @@ export class Game {
     this.centerNoticeUntil = this.time + 3.5
   }
 
+  /** 高速料金の区間状態を消す（降車・判定リセット時） */
+  private resetHighwayToll(): void {
+    this.highwayEntry = null
+    this.highwayTripEntry = null
+    this.highwayTollKind = null
+    this.highwayTollSettled = emptyHighwayTollSegments()
+    this.highwayKindPending = null
+    this.highwayEntryNoticeShown = false
+  }
+
+  /** 高速へ入ったことにする（料金区間の起点と区分を記録する） */
+  private beginHighwayToll(x: number, z: number, kind: HighwayTollKind | null): void {
+    this.highwayEntry = { x, z }
+    this.highwayTripEntry = { x, z }
+    this.highwayTollKind = kind
+    this.highwayTollSettled = emptyHighwayTollSegments()
+    this.highwayKindPending = null
+    this.highwayEntryNoticeShown = false
+  }
+
+  /**
+   * エッジの料金区分。名前・番号で判別できないランプは、進める先を
+   * たどって本線の区分を見る（入口ランプは入る先の高速の区分になる。
+   * 出口ランプは先が一般道なので null のまま＝直前の区分を引き継ぐ）。
+   * 先で両方の区分に分かれる場合は判別できないものとして null。
+   */
+  private classifyHighwayEdge(edge: Edge): HighwayTollKind | null {
+    const direct = highwayTollKindOf(edge)
+    if (direct || edge.kind !== 'motorway') return direct
+    const seen = new Set<number>([edge.id])
+    let frontier: { e: Edge; dist: number }[] = [{ e: edge, dist: 0 }]
+    let found: HighwayTollKind | null = null
+    for (let depth = 0; depth < 24 && frontier.length; depth++) {
+      const next: { e: Edge; dist: number }[] = []
+      for (const { e, dist } of frontier) {
+        for (const id of e.next) {
+          if (seen.has(id)) continue
+          seen.add(id)
+          const n = this.net.allEdgeById(id)
+          if (!n || n.kind !== 'motorway') continue
+          const kind = highwayTollKindOf(n)
+          if (kind) {
+            if (found && found !== kind) return null
+            found = kind
+          } else if (dist + n.length <= 3000) {
+            next.push({ e: n, dist: dist + n.length })
+          }
+        }
+      }
+      frontier = next
+    }
+    return found
+  }
+
+  /** 乗り継ぎ候補があれば、その境界で今の区間を確定させる */
+  private applyHighwayKindPending(): void {
+    const pending = this.highwayKindPending
+    if (!pending || !this.highwayEntry) return
+    const kind = this.highwayTollKind ?? 'shutoko'
+    const straightM = Math.hypot(pending.x - this.highwayEntry.x, pending.z - this.highwayEntry.z)
+    if (kind === 'other') this.highwayTollSettled.otherM += straightM
+    else this.highwayTollSettled.shutokoM += straightM
+    this.highwayEntry = { x: pending.x, z: pending.z }
+    this.highwayTollKind = pending.kind
+    this.highwayKindPending = null
+  }
+
+  /** 今の地点までの区間ごとの直線距離（確定済み区間＋今の区間） */
+  private currentHighwayTollSegments(x: number, z: number): HighwayTollSegments {
+    const segments = { ...this.highwayTollSettled }
+    if (this.highwayEntry) {
+      const straightM = Math.hypot(x - this.highwayEntry.x, z - this.highwayEntry.z)
+      // 区分が最後まで判別できなかった区間は従来どおり首都高の単価で数える
+      if (this.highwayTollKind === 'other') segments.otherM += straightM
+      else segments.shutokoM += straightM
+    }
+    return segments
+  }
+
+  /** 精算表示の内訳（区分ごとの直線距離×単価） */
+  private highwayTollDetail(segments: HighwayTollSegments): string {
+    const parts: string[] = []
+    if (segments.shutokoM > 0) parts.push(`首都高 直線 ${(segments.shutokoM / 1000).toFixed(1)}km × 100コイン/km`)
+    if (segments.otherM > 0) parts.push(`首都高以外 直線 ${(segments.otherM / 1000).toFixed(1)}km × 25コイン/km`)
+    return parts.join('＋') || '直線 0.0km'
+  }
+
+  /**
+   * 高速料金を精算する（区間ごとに単価を掛けて合算し、サーバーへも
+   * 区分ごとに申告する。額はサーバーが距離と区分から決める）。
+   * 入場地点が分からない回は精算しない。
+   */
+  private settleHighwayToll(x: number, z: number): { toll: number; segments: HighwayTollSegments } {
+    const segments = emptyHighwayTollSegments()
+    if (!this.highwayEntry) return { toll: 0, segments }
+    this.applyHighwayKindPending()
+    const total = this.currentHighwayTollSegments(x, z)
+    const toll = highwayTollForSegments(total)
+    chargeCoins(toll)
+    if (total.shutokoM > 0) chargeServer('highway', highwayTollFor(total.shutokoM, 'shutoko'), total.shutokoM)
+    if (total.otherM > 0) chargeServer('highway-other', highwayTollFor(total.otherM, 'other'), total.otherM)
+    return { toll, segments: total }
+  }
+
   /**
    * 高速道路への出入りの検知と高速料金。
    * 今いる道路（player.hit）の種別が motorway かどうかで判定する。道路の判定が
    * 取れない間（路外など）は直前の状態を保つ。入った地点を覚えておき、降りたときに
-   * 入った地点からの直線距離1kmあたり100コインを引く（残高はマイナスになってよい）。
+   * 入った地点からの直線距離に単価を掛けた料金を引く（首都高速は1kmあたり
+   * 100コイン、それ以外の高速道路はその25%の25コイン。残高はマイナスに
+   * なってよい）。首都高と他高速を乗り継いだ場合は乗り継ぎ地点で区間を
+   * 分け、区間ごとの直線距離×単価を合算する。区分は路線名・番号で判別し
+   * （highwayToll.ts）、判別できないランプは直前の区分を引き継ぐ。
    * スポーン直後の最初の判定では表示も料金もなし（高速上に再開した場合は
    * 入った地点が分からないので、その回の料金は引かない）。
    * 出入りの中央表示は、IC付近の側道で入ってすぐ出たときの0コイン精算表示を
-   * 避けるため、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン、直線約0.5km分）
+   * 避けるため、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン分）
    * 以上になったときだけ出す。入場表示はその額に達した時点で一度だけ出し、
    * 50コイン未満で降りた場合は降車・精算表示を出さない（課金自体は従来どおりで、
    * 0コインのときは引かない）。乗車中の概算表示は従来どおり入場直後から出す。
    * ベンチマーク・他プレイヤー視点中は判定しない。
-   * 乗車中は、入場地点から現在地までの直線距離で計算した料金の概算を
+   * 乗車中は、区間ごとの直線距離で計算した料金の概算を
    * コイン残高の近くにリアルタイム表示する（精算と同じ計算。降りたら消す）。
-   * 出入りの遷移は、判定が2秒続いてから確定する（並走する一般道の高架などを
-   * 一瞬拾っただけで降りた扱いにして精算しないため。入場・降車地点は遷移候補の
-   * 最初の位置を使うので、料金の直線距離は従来とほぼ同じ）。
+   * 出入りと乗り継ぎの遷移は、判定が2秒続いてから確定する（並走する一般道の
+   * 高架などを一瞬拾っただけで降りた扱いにして精算しないため。入場・降車・
+   * 乗り継ぎ地点は遷移候補の最初の位置を使う）。
    */
   private updateHighway(): void {
     if (this.bench || this.spectate) {
       this.onHighway = null
-      this.highwayEntry = null
-      this.highwayEntryNoticeShown = false
+      this.resetHighwayToll()
       this.highwayPending = null
       this.refreshHighwayTollEstimate()
       return
@@ -2801,14 +2926,31 @@ export class Game {
     const on = hit.edge.kind === 'motorway'
     if (this.onHighway === null) {
       this.onHighway = on
-      this.highwayEntry = null
-      this.highwayEntryNoticeShown = false
+      this.resetHighwayToll()
       this.highwayPending = null
       this.refreshHighwayTollEstimate()
       return
     }
     if (on === this.onHighway) {
       this.highwayPending = null
+      if (on && this.highwayEntry) {
+        // 首都高⇔他高速の乗り継ぎ検知。区分が未判別だった区間は、
+        // 本線で判別できた時点でその区分として数える（区間は切らない）
+        const kind = this.classifyHighwayEdge(hit.edge)
+        if (kind && !this.highwayTollKind) {
+          this.highwayTollKind = kind
+          this.highwayKindPending = null
+        } else if (kind && kind !== this.highwayTollKind) {
+          const p = this.player.position
+          if (!this.highwayKindPending || this.highwayKindPending.kind !== kind) {
+            this.highwayKindPending = { kind, since: this.time, x: p.x, z: p.z }
+          } else if (this.time - this.highwayKindPending.since >= 2) {
+            this.applyHighwayKindPending()
+          }
+        } else if (kind) {
+          this.highwayKindPending = null
+        }
+      }
       this.refreshHighwayTollEstimate()
       this.maybeShowHighwayEntryNotice()
       return
@@ -2827,58 +2969,63 @@ export class Game {
     this.highwayPending = null
     this.onHighway = on
     if (on) {
-      this.highwayEntry = { x: at.x, z: at.z }
-      this.highwayEntryNoticeShown = false
+      this.beginHighwayToll(at.x, at.z, this.classifyHighwayEdge(hit.edge))
       this.refreshHighwayTollEstimate()
       // 入場表示は料金50コイン分に達したときに出す（maybeShowHighwayEntryNotice）
       return
     }
-    const entry = this.highwayEntry
-    this.highwayEntry = null
-    this.highwayEntryNoticeShown = false
-    this.refreshHighwayTollEstimate()
-    if (!entry) {
+    if (!this.highwayEntry) {
       // 高速上で再開して入場地点が分からない回は精算しない。0コイン精算の
       // 表示も出さない（50コイン未満の降車表示を出さない方針に合わせる）
+      this.resetHighwayToll()
+      this.refreshHighwayTollEstimate()
       return
     }
-    const straightM = Math.hypot(at.x - entry.x, at.z - entry.z)
-    const toll = highwayTollFor(straightM)
-    chargeCoins(toll)
-    chargeServer('highway', toll, straightM)
+    const { toll, segments } = this.settleHighwayToll(at.x, at.z)
+    this.resetHighwayToll()
+    this.refreshHighwayTollEstimate()
     if (toll < HIGHWAY_TOLL_NOTICE_MIN_COINS) return
     this.showCenterNotice(
       '高速道路を降りました',
       `通行料金: ${toll.toLocaleString()}コイン`,
-      `入った地点から直線 ${(straightM / 1000).toFixed(1)}km × 100コイン/km`,
+      this.highwayTollDetail(segments),
     )
   }
 
   /**
-   * 高速乗車中、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン分、直線約0.5km）
+   * 高速乗車中、料金が HIGHWAY_TOLL_NOTICE_MIN_COINS（50コイン分）
    * 以上になった時点で「高速道路に入りました」を一度だけ出す。IC付近の側道で
    * 高速判定に入ってすぐ出る場合は表示されないまま終わる。
    */
   private maybeShowHighwayEntryNotice(): void {
     if (!this.onHighway || !this.highwayEntry || this.highwayEntryNoticeShown) return
     const p = this.player.position
-    const straightM = Math.hypot(p.x - this.highwayEntry.x, p.z - this.highwayEntry.z)
-    if (highwayTollFor(straightM) < HIGHWAY_TOLL_NOTICE_MIN_COINS) return
+    const coins = highwayTollForSegments(this.currentHighwayTollSegments(p.x, p.z))
+    if (coins < HIGHWAY_TOLL_NOTICE_MIN_COINS) return
     this.highwayEntryNoticeShown = true
-    this.showCenterNotice('高速道路に入りました', '降りると、入った地点からの直線距離1kmあたり100コインの高速料金がかかります')
+    const rate =
+      this.highwayTollKind === 'other'
+        ? '直線距離1kmあたり25コイン（首都高速以外）'
+        : this.highwayTollKind === 'shutoko'
+          ? '直線距離1kmあたり100コイン（首都高速）'
+          : '直線距離1kmあたり首都高速100コイン・それ以外25コイン'
+    this.showCenterNotice('高速道路に入りました', `降りると、入った地点からの${rate}の高速料金がかかります`)
   }
 
   /**
    * 高速料金の概算表示を現在地で更新する。高速乗車中で入場地点が分かるときだけ
-   * 入場地点から現在地までの直線距離を渡し、それ以外は消す。
+   * 精算と同じ区間計算の額と入場からの直線距離を渡し、それ以外は消す。
    */
   private refreshHighwayTollEstimate(): void {
-    if (!this.onHighway || !this.highwayEntry) {
+    if (!this.onHighway || !this.highwayEntry || !this.highwayTripEntry) {
       setHighwayTollEstimate(null)
       return
     }
     const p = this.player.position
-    setHighwayTollEstimate(Math.hypot(p.x - this.highwayEntry.x, p.z - this.highwayEntry.z))
+    setHighwayTollEstimate({
+      coins: highwayTollForSegments(this.currentHighwayTollSegments(p.x, p.z)),
+      straightM: Math.hypot(p.x - this.highwayTripEntry.x, p.z - this.highwayTripEntry.z),
+    })
   }
 
   /**
@@ -4343,7 +4490,13 @@ export class Game {
       job,
       nav,
       highway: this.onHighway
-        ? { entry: this.highwayEntry, noticeShown: this.highwayEntryNoticeShown }
+        ? {
+            entry: this.highwayEntry,
+            noticeShown: this.highwayEntryNoticeShown,
+            tripEntry: this.highwayTripEntry,
+            kind: this.highwayTollKind,
+            settled: { ...this.highwayTollSettled },
+          }
         : null,
       camera: hud.camera,
       lightsOn: this.player.lightsOn,
@@ -4498,6 +4651,10 @@ export class Game {
         // 降りたときに通常どおり精算する（従来は入場地点不明で無課金だった）
         this.onHighway = true
         this.highwayEntry = resume.highway.entry
+        this.highwayTripEntry = resume.highway.tripEntry ?? resume.highway.entry
+        this.highwayTollKind = resume.highway.kind ?? null
+        this.highwayTollSettled = resume.highway.settled ?? emptyHighwayTollSegments()
+        this.highwayKindPending = null
         this.highwayEntryNoticeShown = resume.highway.noticeShown
         this.refreshHighwayTollEstimate()
       }

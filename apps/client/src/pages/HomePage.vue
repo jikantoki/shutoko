@@ -327,7 +327,7 @@ const HINTS: Record<typeof kind, string[]> = {
               <li><strong>初期コイン</strong>: 新規アカウントに1000コイン</li>
               <li><strong>車両購入</strong>: 軽自動車と原付は最初から解放、その他は1車種30,000コイン</li>
               <li><strong>招待コード</strong>: 新規登録時に入れると即時100,000コイン。招待した人は、友達が累計100km走行した時点で200,000コイン</li>
-              <li><strong>高速料金</strong>: 降りたとき直線1kmあたり100コイン</li>
+              <li><strong>高速料金</strong>: 降りたとき直線1kmあたり首都高100コイン・それ以外の高速は25コイン</li>
               <li><strong>地図ジャンプ</strong>: 1回200コイン</li>
               <li><strong>ホーン</strong>: 1回1コイン（押しっぱなしは1回分）</li>
               <li><strong>チャット</strong>: 「/」キーで入力、Enterで送信。1回5コイン、送信後60秒送れない</li>

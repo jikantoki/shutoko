@@ -395,7 +395,7 @@ onBeforeUnmount(() => {
           </div>
           <ul class="jump-fee">
             <li>料金は200コイン（残高不足でもマイナスになる）</li>
-            <li>高速→下道: 降りたことにして高速料金を精算（直線1kmあたり100コイン）</li>
+            <li>高速→下道: 降りたことにして高速料金を精算（直線1kmあたり首都高100コイン・それ以外25コイン）</li>
             <li>下道→高速: そこから入場したことになる</li>
           </ul>
           <div v-if="serverEvent.current && !serverEvent.achieved && !serverEvent.jumped" class="jump-event-warning">

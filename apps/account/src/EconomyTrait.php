@@ -762,9 +762,13 @@ trait EconomyTrait
     /** 料金の徴収（額はサーバー側で決める。高速料金だけ直線距離から計算し上限を付ける） */
     public function chargeCoins(string $secretId, string $kind, float $distanceM, string $key): array
     {
-        if ($kind === 'highway') {
-            // 上限は一都三県の端から端の直線でも収まる値（23区時代は60kmだった）
-            $amount = (int) round(max(0.0, min(250000.0, $distanceM)) / 1000 * 100);
+        if ($kind === 'highway' || $kind === 'highway-other') {
+            // 首都高速は直線1kmあたり100コイン、それ以外の高速道路は
+            // その25%の25コイン。乗り継いだ場合はクライアントが区間ごとに
+            // 区分を分けて申告する。上限は一都三県の端から端の直線でも
+            // 収まる値（23区時代は60kmだった）
+            $perKm = $kind === 'highway-other' ? 25 : 100;
+            $amount = (int) round(max(0.0, min(250000.0, $distanceM)) / 1000 * $perKm);
         } elseif (isset(self::FEES[$kind])) {
             $amount = self::FEES[$kind];
         } else {

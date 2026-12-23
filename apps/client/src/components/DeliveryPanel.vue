@@ -86,7 +86,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         <li><strong>軽自動車・原付</strong>: 最初から解放</li>
         <li><strong>その他の車種</strong>: 「車・ナンバー」で<strong>30,000コイン</strong>（未購入でも3Dプレビュー可）</li>
         <li><strong>減るもの</strong>:</li>
-        <li class="indent">高速料金: 降りたとき直線1kmあたり100コイン</li>
+        <li class="indent">高速料金: 降りたとき直線1kmあたり首都高100コイン・それ以外25コイン</li>
         <li class="indent">地図ジャンプ: 1回200コイン</li>
         <li class="indent">ホーン: 1回1コイン</li>
         <li class="indent">チャット（「/」キー）: 1回5コイン</li>
@@ -151,7 +151,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
           <li>法定遵守: ボーナス+300%から違反1回ごとに-5%（基本報酬は必ずもらえる）</li>
           <li>タイムアタック: 見込み時間より速いほどボーナス（最大+200%）</li>
         </template>
-        <li>高速道路の使用可（降りると直線1kmあたり100コインの高速料金）</li>
+        <li>高速道路の使用可（降りると直線1kmあたり首都高100コイン・それ以外25コインの高速料金）</li>
         <li>自動運転を使うと合計70%</li>
         <li>受注中はジャンプ不可</li>
         <li>成功でクエスト進捗（{{ delivery.questProgress }}/{{ QUEST_GOAL }}）が1つ進む</li>

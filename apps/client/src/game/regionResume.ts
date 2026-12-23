@@ -25,6 +25,7 @@
  * 残るため、次回ログイン時もサーバーの現在仕事から復元できる）。
  */
 import type { DeliveryMode, DeliveryPhase, JobKind } from './delivery.ts'
+import type { HighwayTollKind, HighwayTollSegments } from './highwayToll.ts'
 
 export const REGION_RESUME_KEY = 'shutoko.regionResume.v1'
 export const REGION_RESUME_VERSION = 1
@@ -89,8 +90,20 @@ export interface RegionResume {
   userId: string
   job: ResumeJob | null
   nav: ResumeNav | null
-  /** 高速乗車中だったかと入場地点（料金精算の起点。null = 高速外/不明） */
-  highway: { entry: { x: number; z: number } | null; noticeShown: boolean } | null
+  /**
+   * 高速乗車中だったかと入場地点（料金精算の起点。null = 高速外/不明）。
+   * tripEntry は乗車全体の入場地点（概算表示用）、kind は今の区間の区分
+   * （首都高／それ以外。未判別は null）、settled は乗り継ぎで確定した
+   * 区間の直線距離。古い保存には無いので省略可（その場合は entry から
+   * 区分未判別で再開する）。
+   */
+  highway: {
+    entry: { x: number; z: number } | null
+    noticeShown: boolean
+    tripEntry?: { x: number; z: number } | null
+    kind?: HighwayTollKind | null
+    settled?: HighwayTollSegments
+  } | null
   camera: 'chase' | 'far' | 'hood'
   lightsOn: boolean | null
   indicator: -1 | 0 | 1
@@ -204,9 +217,21 @@ export function parseRegionResume(
     const e = isRecord(v.highway.entry) ? v.highway.entry : null
     const ex = e ? num(e.x, -COORD_LIMIT, COORD_LIMIT) : null
     const ez = e ? num(e.z, -COORD_LIMIT, COORD_LIMIT) : null
+    const t = isRecord(v.highway.tripEntry) ? v.highway.tripEntry : null
+    const tx = t ? num(t.x, -COORD_LIMIT, COORD_LIMIT) : null
+    const tz = t ? num(t.z, -COORD_LIMIT, COORD_LIMIT) : null
+    const settledRaw = isRecord(v.highway.settled) ? v.highway.settled : null
+    const settledShutoko = settledRaw ? num(settledRaw.shutokoM, 0, 250_000) : null
+    const settledOther = settledRaw ? num(settledRaw.otherM, 0, 250_000) : null
     highway = {
       entry: ex !== null && ez !== null ? { x: ex, z: ez } : null,
       noticeShown: v.highway.noticeShown === true,
+      tripEntry: tx !== null && tz !== null ? { x: tx, z: tz } : null,
+      kind: v.highway.kind === 'shutoko' || v.highway.kind === 'other' ? v.highway.kind : null,
+      settled:
+        settledShutoko !== null && settledOther !== null
+          ? { shutokoM: settledShutoko, otherM: settledOther }
+          : { shutokoM: 0, otherM: 0 },
     }
   }
   return {

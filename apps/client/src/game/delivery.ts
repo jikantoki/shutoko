@@ -13,10 +13,12 @@
  *   のものを再利用し、依頼生成・受注時の探索は分割実行で固まらない）
  * - 自動運転を一定距離以上使うと、ボーナス込みの合計が 70% になる
  * - キャンセルにペナルティはない。受注中は地図ジャンプが使えない（Game.ts / MapDialog）
- * - 高速道路を降りると、入った地点からの直線距離 1km あたり 100 コインの
- *   高速料金が引かれる（残高はマイナスになってよい）。出入りの中央表示は
+ * - 高速道路を降りると、入った地点からの直線距離 1km あたり、首都高速は
+ *   100 コイン、それ以外の高速道路はその25%の25コインの高速料金が引かれる
+ *   （残高はマイナスになってよい。乗り継いだ場合は区間ごとに分けて合算。
+ *   highwayToll.ts）。出入りの中央表示は
  *   IC付近の側道で入ってすぐ出たときの0コイン精算表示を避けるため、料金が
- *   50コイン分（直線約0.5km）以上になったときだけ出す（課金自体は従来どおり）。
+ *   50コイン分以上になったときだけ出す（課金自体は従来どおり）。
  *   乗車中は入場地点から
  *   現在地までの直線距離で計算した料金の概算をリアルタイム表示し、降りたら消す。
  *   高速乗車中に下道へ
@@ -42,6 +44,19 @@
  *   （書き換えても実績を偽装できないように。増減は account.ts の取引APIを通す）
  */
 import { reactive } from 'vue'
+import { highwayTollFor, type HighwayTollKind } from './highwayToll.ts'
+
+export {
+  emptyHighwayTollSegments,
+  HIGHWAY_TOLL_OTHER_PER_KM,
+  HIGHWAY_TOLL_PER_KM,
+  highwayTollFor,
+  highwayTollForSegments,
+  highwayTollKindOf,
+  highwayTollPerKm,
+  type HighwayTollKind,
+  type HighwayTollSegments,
+} from './highwayToll.ts'
 
 export type DeliveryMode = 'legal' | 'time'
 /** 仕事の種類（配達／タクシー。タクシーは法定遵守のみ・基本報酬3倍） */
@@ -125,12 +140,11 @@ export interface DeliveryHistoryEntry extends DeliveryResult {
 const HISTORY_MAX = 100
 /** 新規アカウントの初期コイン（サーバー側 player_state の初期値と同じ） */
 export const INITIAL_COINS = 1000
-/** 高速料金: 入った地点から降りた地点までの直線距離 1km あたりのコイン */
-export const HIGHWAY_TOLL_PER_KM = 100
 /**
  * 高速道路の出入り表示（「入りました」「降りました」＋通行料金）を出す最低料金。
  * IC付近の側道で高速判定に入ってすぐ出ると0コイン精算の表示が頻発するため、
- * 料金がこの額（直線約0.5km分）以上になったときだけ表示する。課金自体は
+ * 料金がこの額以上になったときだけ表示する（首都高なら直線約0.5km分、
+ * それ以外の高速なら直線約2km分）。課金自体は
  * この額未満でも従来どおり行う（0コインのときは引かない）。
  */
 export const HIGHWAY_TOLL_NOTICE_MIN_COINS = 50
@@ -209,35 +223,29 @@ export function setCoins(balance: number): void {
 }
 
 /**
- * 高速料金の額。入った地点からの直線距離 1km あたり HIGHWAY_TOLL_PER_KM コイン
- * （1コイン単位に丸める）。精算時と乗車中の概算表示で同じ計算を使う。
+ * 高速料金を引く（額は highwayTollFor。kind 省略時は首都高速の単価）。
+ * 残高はマイナスになってよい。引いたコイン数を返す。
  */
-export function highwayTollFor(straightM: number): number {
-  return Math.max(0, Math.round((straightM / 1000) * HIGHWAY_TOLL_PER_KM))
+export function chargeHighwayToll(straightM: number, kind: HighwayTollKind = 'shutoko'): number {
+  return chargeCoins(highwayTollFor(straightM, kind))
 }
 
 /**
- * 高速料金を引く（額は highwayTollFor）。残高はマイナスになってよい。
- * 引いたコイン数を返す。
- */
-export function chargeHighwayToll(straightM: number): number {
-  return chargeCoins(highwayTollFor(straightM))
-}
-
-/**
- * 乗車中の高速料金の概算表示を更新する。straightM は入場地点から現在地までの
- * 直線距離（m）。null なら表示を消す（高速を降りた・入場地点が分からない等）。
+ * 乗車中の高速料金の概算表示を更新する。coins は精算時と同じ計算
+ * （区間ごとの単価で合算。Game.ts が計算する）、straightM は入場地点から
+ * 現在地までの直線距離（m、表示用）。null なら表示を消す
+ * （高速を降りた・入場地点が分からない等）。
  * 毎フレーム呼ばれても、値が変わったときだけ画面が更新されるよう
  * 距離は 0.1km 単位に丸めて持つ。
  */
-export function setHighwayTollEstimate(straightM: number | null): void {
-  if (straightM === null) {
+export function setHighwayTollEstimate(estimate: { coins: number; straightM: number } | null): void {
+  if (estimate === null) {
     delivery.highwayTollCoins = null
     delivery.highwayTollKm = 0
     return
   }
-  delivery.highwayTollCoins = highwayTollFor(straightM)
-  delivery.highwayTollKm = Math.round(straightM / 100) / 10
+  delivery.highwayTollCoins = estimate.coins
+  delivery.highwayTollKm = Math.round(estimate.straightM / 100) / 10
 }
 
 /** コインを楽観的に加算する（運転コイン等。直後にサーバーの絶対残高で上書きされる） */

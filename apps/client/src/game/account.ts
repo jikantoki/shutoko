@@ -508,7 +508,11 @@ function queueOp(path: string, body: Record<string, unknown>, optimisticDelta = 
 }
 
 /** 料金の徴収（ホーン・チャット・ジャンプ・高速料金。額はサーバーが決める） */
-export function chargeServer(kind: 'horn' | 'chat' | 'jump' | 'highway', amount: number, distanceM = 0): void {
+export function chargeServer(
+  kind: 'horn' | 'chat' | 'jump' | 'highway' | 'highway-other',
+  amount: number,
+  distanceM = 0,
+): void {
   queueOp('/me/coins/charge', { kind, distanceM, idempotencyKey: newKey(`charge-${kind}`) }, -amount)
 }
 
