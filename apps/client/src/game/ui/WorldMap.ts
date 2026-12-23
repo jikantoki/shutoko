@@ -10,6 +10,7 @@ import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
 import { SubwayLayer } from './subwayLayer.ts'
+import { BuildingCoverageLayer } from './buildingCoverageLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 import type { ViewDetailTiles } from './viewDetailTiles.ts'
@@ -27,6 +28,8 @@ export interface WorldMapOptions {
   deferLayers?: boolean
   /** 拡大時だけ生活道路タイルを重ねる層（/view の粗グラフ地図用） */
   detail?: ViewDetailTiles | null
+  /** 建物タイル索引のURL（無建物地域のグレーアウト用。空なら描かない） */
+  buildingIndexUrl?: string
 }
 
 export interface MapLive {
@@ -75,6 +78,7 @@ export class WorldMap {
   private landuse: LandUseLayer
   private rail: RailLayer
   private subway: SubwayLayer
+  private buildingCoverage: BuildingCoverageLayer
   private net: RoadNetwork
   private cacheStatic: boolean
   private detail: ViewDetailTiles | null
@@ -106,6 +110,7 @@ export class WorldMap {
     this.landuse = new LandUseLayer(landuseUrl, options.deferLayers ?? false)
     this.rail = new RailLayer(railUrl, stationsUrl, options.deferLayers ?? false)
     this.subway = new SubwayLayer(subwayUrl)
+    this.buildingCoverage = new BuildingCoverageLayer(options.buildingIndexUrl ?? '')
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of net.edges) {
       minX = Math.min(minX, e.cx - e.radius)
@@ -324,6 +329,7 @@ export class WorldMap {
       this.landuse.version +
       this.rail.version +
       this.subway.version +
+      this.buildingCoverage.version +
       (this.detail?.version ?? 0) +
       this.grid.version
     )
@@ -498,6 +504,10 @@ export class WorldMap {
       view.scale > 0.12,
       view.scale > 0.3,
     )
+
+    // 立体の建物が入っていない地域のグレーアウト（明るさ約50%の幕。
+    // 道路・鉄道の上、ラベルやピンの下に描く）
+    this.buildingCoverage.draw(ctx, matrix, view.cx, view.cz, w / 2 / k, h / 2 / k)
 
     // IC・JCT 名（拡大しているときだけ全部、引いているときは間引く）
     ctx.font = `${11 * dpr}px system-ui, sans-serif`

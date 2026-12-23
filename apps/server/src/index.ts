@@ -62,6 +62,7 @@ import { PlayerDistributor, dedupeFocus, mobIntervalTicks, mobRadiusTier, nearIn
 import { AccessLogger, clientIp } from './access.ts'
 import { ChatLogger } from './chatLog.ts'
 import {
+  BuildingCoverage,
   RoadNetwork,
   decodeNetwork,
   TrafficSim,
@@ -233,7 +234,20 @@ ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。2秒ごとに集計して全員へ配る
 const congestion = new CongestionTracker(net)
-// 抜き打ちイベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く）。
+// 立体の建物が入っている地域の判定（建物タイル索引から。地図のグレーアウト・
+// 配達の目的地除外と同じ判定。索引が読めなければ null で従来どおり選ぶ）
+const buildingCoverage = ((): BuildingCoverage | null => {
+  try {
+    const index = JSON.parse(readFileSync(join(DATA_DIR, 'bldg', 'index.json'), 'utf8'))
+    return index.tiles?.length ? new BuildingCoverage(index) : null
+  } catch (e) {
+    console.warn('[イベント] 建物タイル索引が読めないため無建物地域の除外をしません', e)
+    return null
+  }
+})()
+// 抜き打ちイベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く。
+// 立体の建物が入っていない地域も除く。エッジ中心で粗く除き、開催時に拾った
+// 地点でも再判定する）。
 // 旧 Edge 参照を持ち続けると CSR詰め替え後も旧 Edge 一式（と折れ線プール）が
 // 生き残って常駐削減が効かないため、エッジIDと地点名だけを持つ。
 // 名前は詰め替えで捨てられる name / ref の写し（文字列自体は復号時の文字列表と共有）
@@ -241,6 +255,7 @@ const eventCandidateIds: number[] = []
 const eventCandidateNames: string[] = []
 for (const e of net.edges) {
   if (!e.sim || e.kind === 'motorway' || e.kind === 'service' || e.link || e.tunnel || e.length < 60 || e.next.length === 0) continue
+  if (buildingCoverage && !buildingCoverage.hasBuildings(e.cx, e.cz)) continue
   eventCandidateIds.push(e.id)
   eventCandidateNames.push(e.name || e.ref || '一般道')
 }
@@ -1257,10 +1272,19 @@ function eventMessageFor(c: Client): ServerMessage {
 /** 抜き打ちイベントを開始する（場所は到達できる下道からランダム、報酬は1000〜5000の500刻み） */
 function startServerEvent(): void {
   if (activeEvent || eventCandidateIds.length === 0) return
-  const candIdx = Math.floor(Math.random() * eventCandidateIds.length)
-  const e = net.allEdgeById(eventCandidateIds[candIdx])!
-  const s = 25 + Math.random() * Math.max(1, e.length - 50)
-  const smp = net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
+  // 立体の建物が入っていない地域は目的地にしない（候補はエッジ中心で
+  // 除外済みだが、長いエッジが境界をまたぐ場合に備えて地点でも判定し、
+  // 外れたら候補を引き直す）
+  let candIdx = -1
+  let smp: ReturnType<typeof net.sample> | null = null
+  for (let i = 0; i < 20 && !smp; i++) {
+    candIdx = Math.floor(Math.random() * eventCandidateIds.length)
+    const e = net.allEdgeById(eventCandidateIds[candIdx])!
+    const s = 25 + Math.random() * Math.max(1, e.length - 50)
+    const pt = net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
+    if (!buildingCoverage || buildingCoverage.hasBuildings(pt.x, pt.z)) smp = pt
+  }
+  if (!smp) return
   activeEvent = {
     id: ++eventSeq,
     x: smp.x,

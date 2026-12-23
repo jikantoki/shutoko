@@ -372,6 +372,7 @@ onMounted(async () => {
       // 静的レイヤーはキャッシュして毎フレーム描き直さない（かくかく対策）。
       // 粗グラフ地図では拡大時だけ生活道路タイルを遅延読み込みして重ねる
       cacheStatic: true,
+      buildingIndexUrl: `${DATA}/bldg/index.json`,
       detail: coarse && manifest ? new ViewDetailTiles(DATA, manifest) : null,
     },
   )

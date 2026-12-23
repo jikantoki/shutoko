@@ -14,6 +14,7 @@ import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
 import { BokehShader } from 'three/examples/jsm/shaders/BokehShader.js'
 import {
+  BuildingCoverage,
   RoadNetwork,
   decodeNetwork,
   extendJunctions,
@@ -584,6 +585,8 @@ export class Game {
   private deliveryCandidateGrid: Map<number, Edge[]> | null = null
   private deliveryCandidateSource: Edge[] | null = null
   private deliveryCandidateSourceLength = -1
+  /** 立体の建物が入っている地域の判定（建物タイル索引から。集荷・配送先の除外用） */
+  private buildingCoverage: BuildingCoverage | null = null
   private deliverySeq = 0
   /**
    * 依頼生成・受注時の経路探索を分割実行するジェネレータ。
@@ -1017,7 +1020,7 @@ export class Game {
     }
     this.scene.add(this.weatherFx.root)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
-    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, true)
+    this.minimap = new Minimap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, true, `${DATA}/bldg/index.json`)
     this.junctions = new JunctionLabels(this.net, this.index)
     this.scene.add(this.junctions.root)
     this.scene.add(this.eventBeacon.group)
@@ -1027,7 +1030,7 @@ export class Game {
     // 全体地図は10回/秒描き直すため、静的レイヤーはキャッシュして貼り付け＋
     // 動的要素（MOB・渋滞・プレイヤー）だけを毎回描く（/view と同じ cacheStatic。
     // 有効化しないと一都三県級では道路・土地利用・水面の全再描画が定常負荷になる）
-    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, { cacheStatic: true, deferLayers: true })
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, { cacheStatic: true, deferLayers: true, buildingIndexUrl: `${DATA}/bldg/index.json` })
     // 店・施設・看板・駐車場は初回表示に必須ではないので、プレイ画面が出た後に
     // 1つずつ読み込む。以前はアイドル時に全部同時に読み始めていて、仕上げ・
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
@@ -1201,6 +1204,12 @@ export class Game {
     await this.yieldToPaint()
     this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)
     await this.buildings.init()
+    // 配達・タクシーの集荷地点／配送先を、立体の建物が入っていない地域に
+    // 選ばないための判定（地図のグレーアウト・サーバーイベントと同じ判定。
+    // 索引が読めなければ null のまま従来どおり選ぶ）
+    this.buildingCoverage = this.buildings.index.length
+      ? new BuildingCoverage({ tileSize: this.buildings.tileSizeM, tiles: this.buildings.index })
+      : null
     this.scene.add(this.buildings.root)
     // ランドマーク（登録簿＋型別生成器。PLATEAU の建物と二重にならないよう hide 楕円内は描かない）
     this.landmarks = new Landmarks(this.terrain)
@@ -2105,9 +2114,16 @@ export class Game {
     return 45 + Math.random() * 30
   }
 
-  /** 集荷・配達地点の候補か（停車できる下道のみ。首都高・ランプ・トンネル・施設内の道は除く。移動経路は高速可） */
+  /**
+   * 集荷・配達地点の候補か（停車できる下道のみ。首都高・ランプ・トンネル・
+   * 施設内の道は除く。移動経路は高速可）。
+   * 立体の建物が入っていない地域（地図でグレーアウトされる地域）も除く。
+   * エッジ中心で粗く除き、実際に拾った地点でも randomDeliveryPoint で
+   * 再判定する（長いエッジが境界をまたぐ場合のため）
+   */
   private isDeliveryCandidate(e: Edge): boolean {
-    return e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60
+    if (!e.sim || e.kind === 'motorway' || e.kind === 'service' || e.link || e.tunnel || e.length < 60) return false
+    return !this.buildingCoverage || this.buildingCoverage.hasBuildings(e.cx, e.cz)
   }
 
   /**
@@ -2171,6 +2187,8 @@ export class Game {
       const smp = this.net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
       const d = Math.hypot(smp.x - nearX, smp.z - nearZ)
       if (d < minDist || d > maxDist) continue
+      // 立体の建物が入っていない地域は集荷地点にも配送先にもしない
+      if (this.buildingCoverage && !this.buildingCoverage.hasBuildings(smp.x, smp.z)) continue
       return {
         x: smp.x,
         y: smp.y,

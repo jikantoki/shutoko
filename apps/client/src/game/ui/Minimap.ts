@@ -9,6 +9,7 @@ import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
 import { RailLayer } from './railLayer.ts'
 import { SubwayLayer } from './subwayLayer.ts'
+import { BuildingCoverageLayer } from './buildingCoverageLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
@@ -38,15 +39,17 @@ export class Minimap {
   private landuse: LandUseLayer
   private rail: RailLayer
   private subway: SubwayLayer
+  private buildingCoverage: BuildingCoverageLayer
   private net: RoadNetwork
 
-  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '', deferLayers = false) {
+  constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '', deferLayers = false, buildingIndexUrl = '') {
     this.net = net
     this.grid = new EdgeGrid(net)
     this.water = new WaterLayer(waterUrl)
     this.landuse = new LandUseLayer(landuseUrl, deferLayers)
     this.rail = new RailLayer(railUrl, stationsUrl, deferLayers)
     this.subway = new SubwayLayer(subwayUrl)
+    this.buildingCoverage = new BuildingCoverageLayer(buildingIndexUrl)
     // JCT・出入口の名前（同じ名前は1つにまとめる）
     const seen = new Set<string>()
     for (const p of net.points) {
@@ -204,6 +207,17 @@ export class Minimap {
       dpr,
       R < 1000,
       R < 550,
+    )
+
+    // ---- 立体の建物が入っていない地域のグレーアウト（明るさ約50%の幕。
+    // 道路・鉄道の上、渋滞・ピン・自分の矢印の下に描く） ----
+    this.buildingCoverage.draw(
+      ctx,
+      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
+      px,
+      pz,
+      R,
+      R,
     )
 
     // ---- 渋滞（黄色＝混雑・赤＝渋滞） ----
