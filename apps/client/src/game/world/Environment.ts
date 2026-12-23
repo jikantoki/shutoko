@@ -496,7 +496,7 @@ export class Environment {
     this.light.position.copy(focus).addScaledVector(sky.lightDir, Math.max(400, this.shadowRadius * 1.8))
     this.light.target.updateMatrixWorld()
 
-    this.water?.update(time, sky)
+    this.water?.update(time, sky, focus, viewDistance)
 
     // 雨で地面が濡れると暗く、空を映して光る（低画質は反射しない）
     this.groundMat.roughness = this.lite ? 1 : 1 - 0.55 * sky.rain

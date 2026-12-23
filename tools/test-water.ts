@@ -12,6 +12,10 @@ import {
   waterTierParams,
 } from '../apps/client/src/game/world/waterShader.ts'
 import { QUALITY, sanitizeQuality } from '../apps/client/src/game/quality.ts'
+import {
+  parseWaterManifest,
+  waterTilesInRadius,
+} from '../apps/client/src/game/world/waterData.ts'
 
 let fail = 0
 const check = (name: string, cond: boolean) => {
@@ -129,6 +133,32 @@ check('岸の上では水域の近く', waterNearGrid(grid, 50, 0, 380))
 check('岸から300mでも近く', waterNearGrid(grid, 50, -300, 380))
 check('岸から2kmでは近くない', !waterNearGrid(grid, 50, -2000, 380))
 check('半径を小さくすれば遠くは偽', !waterNearGrid(grid, 50, -300, 100))
+
+// タイル分割・遅延読み込み: manifest 検証と近傍タイル選択
+check('manifest正常系', parseWaterManifest({ version: 1, cell: 2000, tiles: ['0_0'] }) !== null)
+check('manifest版違いは弾く', parseWaterManifest({ version: 2, cell: 2000, tiles: [] }) === null)
+check('manifestセル不正は弾く', parseWaterManifest({ version: 1, cell: 0, tiles: [] }) === null)
+check('manifestタイル不正は弾く', parseWaterManifest({ version: 1, cell: 2000, tiles: [1] }) === null)
+{
+  const manifest = { version: 1 as const, cell: 2000, tiles: ['0_0', '1_0', '5_5', '-1_-1'] }
+  const set = new Set(manifest.tiles)
+  const near = waterTilesInRadius(manifest, set, 1000, 1000, 2500)
+  check('近傍タイルだけ選ぶ', near.includes('0_0') && near.includes('1_0') && !near.includes('5_5'))
+  check('存在しないタイルは選ばない', waterTilesInRadius(manifest, set, 1000, 1000, 100).join() === '0_0')
+  check('負の座標のタイルも選ぶ', waterTilesInRadius(manifest, set, -1000, -1000, 100).join() === '-1_-1')
+}
+// タイル境界の人工の切断面には泡帯を張らない（実在の岸には張る）
+{
+  // x=0..2000 の海の断片（右辺 x=2000 がタイル境界、左辺 x=0 も境界）
+  const frag = [{ outer: [0, 0, 2000, 0, 2000, 1000, 0, 1000], holes: [], y: 0.1, area: 900e6 }]
+  const withCell = buildShoreRibbon(frag, 2.4, 2000)
+  const noCell = buildShoreRibbon(frag, 2.4, 0)
+  check('タイル境界の辺は泡帯なし', withCell.indices.length < noCell.indices.length)
+  check('実在の岸（上下辺）には泡帯あり', withCell.indices.length > 0)
+  // 断片の面積が小さくても元の面積が大きければ泡帯を付ける
+  const sliver = [{ outer: [0, 0, 2000, 0, 2000, 0.1, 0, 0.1], holes: [], y: 0.1, area: 900e6 }]
+  check('海の細い断片でも泡帯あり', buildShoreRibbon(sliver, 2.4, 2000).indices.length > 0)
+}
 
 if (fail > 0) {
   console.error(`${fail}件失敗`)

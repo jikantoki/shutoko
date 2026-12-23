@@ -63,6 +63,8 @@ export interface WaterPolygonLike {
   outer: number[]
   holes: number[][]
   y?: number
+  /** タイル境界で切られる前の元ポリゴンの面積（m²）。穏やかさ・泡帯判定用 */
+  area?: number
 }
 
 /** 輪の符号付き面積（x,z 平面。z は南向きなので符号は画面上の向きと逆になる） */
@@ -92,8 +94,16 @@ export interface ShoreRibbon {
  *
  * 外側の輪では水は内側、穴（島・中州）の輪では水は外側にある。
  * 向きは符号付き面積から決めるので、輪の巻き方向がどちらでもよい。
+ *
+ * tileCell（タイル1辺 m）を渡すと、タイル境界線（x または z が tileCell の
+ * 倍数）上に乗った辺には帯を張らない。生成側で水面をタイルへ切り分けた
+ * 人工の切断面に泡が出て、海の真ん中に格子状の泡線が見えるのを防ぐため。
  */
-export function buildShoreRibbon(polygons: WaterPolygonLike[], width = 2.4): ShoreRibbon {
+export function buildShoreRibbon(
+  polygons: WaterPolygonLike[],
+  width = 2.4,
+  tileCell = 0,
+): ShoreRibbon {
   const positions: number[] = []
   const shore: number[] = []
   const indices: number[] = []
@@ -159,6 +169,14 @@ export function buildShoreRibbon(polygons: WaterPolygonLike[], width = 2.4): Sho
     }
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n
+      // タイル境界線上の辺は人工の切断面なので泡帯を張らない
+      if (tileCell > 0) {
+        const [x0, z0] = pts[i]
+        const [x1, z1] = pts[j]
+        const onLine = (v: number) => Math.abs(v / tileCell - Math.round(v / tileCell)) < 1e-6
+        if ((onLine(x0) && onLine(x1) && Math.abs(x0 - x1) < 0.01) ||
+            (onLine(z0) && onLine(z1) && Math.abs(z0 - z1) < 0.01)) continue
+      }
       for (let r = 0; r < rows.length - 1; r++) {
         const a = base + i * rows.length + r
         const b = base + j * rows.length + r
@@ -170,7 +188,9 @@ export function buildShoreRibbon(polygons: WaterPolygonLike[], width = 2.4): Sho
   }
 
   for (const poly of polygons) {
-    const area = Math.abs(ringSignedArea(poly.outer))
+    // タイル境界で切られた断片は元の面積で判定する（海の細い断片でも
+    // 実在の岸には泡帯を付けるため）
+    const area = poly.area ?? Math.abs(ringSignedArea(poly.outer))
     // 小さな池・水たまり級は帯が水面全体を覆ってしまうので付けない
     if (area < 400) continue
     const y = (poly.y ?? 0.1) + 0.02

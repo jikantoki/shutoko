@@ -1,7 +1,10 @@
 /**
  * 海・川・運河・池の水面。
- * 形は tools/osm/extract_water.py が OpenStreetMap から作った water.json
- * （ゲーム内座標のポリゴン。島や中州は穴になっている）をそのまま三角分割して描く。
+ * 形は tools/osm/extract_water.py が OpenStreetMap から作り、2km四方の
+ * タイルへ切り分けた水面ポリゴン（島や中州は穴になっている）を三角分割して描く。
+ * エリア拡大に備え全域一括読み込みはせず、プレイヤー近傍のタイルだけを
+ * 遅延読み込みして常駐させ、離れたタイルは捨てる（2026-12-23 方針。
+ * 従来は全域一括の三角分割で約6〜7秒固まっていた）。
  * 水面の高さは標高データ作成時にポリゴンごとに決まる（海は海抜0.1m、
  * 皇居のお堀など高い場所の水はその場所の高さ）。橋や高架は水面の上に来る。
  *
@@ -21,7 +24,14 @@
  */
 import * as THREE from 'three'
 import { waterNormalTexture } from './textures.ts'
-import { loadWaterData, type WaterData } from './waterData.ts'
+import {
+  loadWaterLegacy,
+  loadWaterManifest,
+  loadWaterTile,
+  waterTilesInRadius,
+  type WaterData,
+  type WaterManifest,
+} from './waterData.ts'
 import {
   buildShoreRibbon,
   buildWaterEdgeGrid,
@@ -135,7 +145,7 @@ function buildGeometry(data: WaterData): THREE.BufferGeometry {
     const verts = [...contour, ...holes.flat()]
     const base = positions.length / 3
     const y = poly.y ?? 0.1
-    const calmFactor = waterCalmFactor(Math.abs(ringSignedArea(poly.outer)), y)
+    const calmFactor = waterCalmFactor(poly.area ?? Math.abs(ringSignedArea(poly.outer)), y)
     for (const v of verts) {
       positions.push(v.x, y, v.y)
       normals.push(0, 1, 0)
@@ -162,53 +172,19 @@ function buildGeometry(data: WaterData): THREE.BufferGeometry {
   return geo
 }
 
-/** 泡帯を2km四方のチャンクに分ける（三角形の重心で振り分け、頂点は複製する） */
-function chunkShoreRibbon(ribbon: ReturnType<typeof buildShoreRibbon>): THREE.BufferGeometry[] {
-  const CELL = 2000
-  const chunks = new Map<string, { positions: number[]; shore: number[]; indices: number[]; remap: Map<number, number> }>()
-  const { positions, shore, indices } = ribbon
-  for (let t = 0; t + 2 < indices.length; t += 3) {
-    const tri = [indices[t], indices[t + 1], indices[t + 2]]
-    let cx = 0
-    let cz = 0
-    for (const v of tri) {
-      cx += positions[v * 3]
-      cz += positions[v * 3 + 2]
-    }
-    const key = `${Math.floor(cx / 3 / CELL)},${Math.floor(cz / 3 / CELL)}`
-    let chunk = chunks.get(key)
-    if (!chunk) {
-      chunk = { positions: [], shore: [], indices: [], remap: new Map() }
-      chunks.set(key, chunk)
-    }
-    for (const v of tri) {
-      let local = chunk.remap.get(v)
-      if (local === undefined) {
-        local = chunk.positions.length / 3
-        chunk.remap.set(v, local)
-        chunk.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2])
-        chunk.shore.push(shore[v])
-      }
-      chunk.indices.push(local)
-    }
-  }
-  return [...chunks.values()].map((chunk) => {
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(chunk.positions, 3))
-    geo.setAttribute('aShore', new THREE.Float32BufferAttribute(chunk.shore, 1))
-    geo.setIndex(chunk.indices)
-    geo.computeBoundingSphere()
-    return geo
-  })
-}
-
 export class Water {
   /** 水面本体＋岸際の泡帯 */
   readonly mesh: THREE.Group
   private material: THREE.MeshStandardMaterial
   private foamMaterial: THREE.ShaderMaterial
   private tier: WaterTier = 1
-  private edgeGrid: Set<string>
+  /** 常駐タイル（キー -> メッシュ群と近傍判定グリッド） */
+  private tiles = new Map<string, { group: THREE.Group; edgeGrid: Set<string> }>()
+  /** 取得中・構築待ちのタイルキー */
+  private pending = new Set<string>()
+  private buildQueue: { key: string; data: WaterData }[] = []
+  private tileSet: ReadonlySet<string>
+  private lastFocus: { x: number; z: number; radius: number } | null = null
   /** 水面シェーダーと泡帯で共有する uniform（同じオブジェクトを両方に渡す） */
   private uniforms = {
     uWaterTime: { value: 0 },
@@ -231,8 +207,13 @@ export class Water {
     uPlanarStrengthW: { value: 0 },
   }
 
-  private constructor(data: WaterData) {
-    this.edgeGrid = buildWaterEdgeGrid(data.polygons)
+  private constructor(
+    private baseUrl: string,
+    private manifest: WaterManifest | null,
+    legacyData: WaterData | null,
+  ) {
+    this.tileSet = new Set(manifest?.tiles ?? [])
+    this.mesh = new THREE.Group()
     const uniforms = this.uniforms
     this.material = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -373,13 +354,6 @@ export class Water {
         )
     }
 
-    const surface = new THREE.Mesh(buildGeometry(data), this.material)
-    surface.renderOrder = -4
-    surface.receiveShadow = true
-
-    // 岸際の泡帯（輪に沿った帯。波打ち際の泡と、水面と護岸の境界のぼかし）。
-    // 全域で約13万三角形あるため、2km四方のチャンクに分けて視錐台カリングを効かせる
-    // （1メッシュだと全域分の頂点を毎フレーム処理してしまう）
     this.foamMaterial = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -454,21 +428,96 @@ export class Water {
         }
       `,
     })
-    const foam = new THREE.Group()
-    for (const geo of chunkShoreRibbon(buildShoreRibbon(data.polygons))) {
-      const chunk = new THREE.Mesh(geo, this.foamMaterial)
-      chunk.renderOrder = -3
-      foam.add(chunk)
-    }
-
-    this.mesh = new THREE.Group()
-    this.mesh.add(surface, foam)
+    // 旧形式（manifest 無し）では全域分を1タイルとして構築キューへ入れる。
+    // 新規データでは近傍タイルだけを update で読み込む
+    if (legacyData) this.buildQueue.push({ key: '__legacy', data: legacyData })
   }
 
-  /** water.json を読み込む。なければ null（水面なしでゲームは動く） */
-  static async load(url: string): Promise<Water | null> {
-    const data = await loadWaterData(url)
-    return data ? new Water(data) : null
+  /** タイル1枚分の水面＋泡帯メッシュを作って常駐させる */
+  private buildTile(key: string, data: WaterData): void {
+    if (this.tiles.has(key)) return
+    const group = new THREE.Group()
+    const surface = new THREE.Mesh(buildGeometry(data), this.material)
+    surface.renderOrder = -4
+    surface.receiveShadow = true
+    group.add(surface)
+    // 岸際の泡帯（タイル境界の人工の切断面には張らない）
+    const ribbon = buildShoreRibbon(data.polygons, 2.4, this.manifest?.cell ?? 0)
+    if (ribbon.indices.length > 0) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(ribbon.positions, 3))
+      geo.setAttribute('aShore', new THREE.Float32BufferAttribute(ribbon.shore, 1))
+      geo.setIndex(ribbon.indices)
+      geo.computeBoundingSphere()
+      const foam = new THREE.Mesh(geo, this.foamMaterial)
+      foam.renderOrder = -3
+      group.add(foam)
+    }
+    this.mesh.add(group)
+    this.tiles.set(key, { group, edgeGrid: buildWaterEdgeGrid(data.polygons) })
+  }
+
+  private dropTile(key: string): void {
+    const tile = this.tiles.get(key)
+    if (!tile) return
+    this.mesh.remove(tile.group)
+    tile.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) obj.geometry.dispose()
+    })
+    this.tiles.delete(key)
+  }
+
+  /**
+   * プレイヤー近傍のタイルを常駐させる。中心がセル半分以上動いたときだけ
+   * 必要なタイルを洗い直し、離れたタイルは捨てる。構築は1フレームの
+   * 予算（約8ms）内で少しずつ行い、読み込みで固まらないようにする。
+   */
+  private updateTiles(focus: THREE.Vector3, viewDistance: number): void {
+    // 構築キューを予算内で消化する（最低1枚は進める）
+    const deadline = performance.now() + 8
+    while (this.buildQueue.length > 0) {
+      const item = this.buildQueue.shift()!
+      this.pending.delete(item.key)
+      this.buildTile(item.key, item.data)
+      if (performance.now() >= deadline) break
+    }
+    if (!this.manifest) return
+    const cell = this.manifest.cell
+    // 海の水平線が途切れないよう、視距離より広め・最低6kmを常駐させる
+    const radius = Math.max(6000, viewDistance + cell)
+    const last = this.lastFocus
+    if (last && Math.hypot(focus.x - last.x, focus.z - last.z) < cell / 2 &&
+        Math.abs(radius - last.radius) < 1) return
+    this.lastFocus = { x: focus.x, z: focus.z, radius }
+    const wanted = new Set(waterTilesInRadius(this.manifest, this.tileSet, focus.x, focus.z, radius))
+    for (const key of wanted) {
+      if (this.tiles.has(key) || this.pending.has(key)) continue
+      this.pending.add(key)
+      void loadWaterTile(this.baseUrl, key).then((data) => {
+        if (data) this.buildQueue.push({ key, data })
+        else this.pending.delete(key)
+      })
+    }
+    // 常駐範囲＋1セル分より外のタイルは捨てる（境界での出入りを繰り返さない）
+    const keep = new Set(
+      waterTilesInRadius(this.manifest, this.tileSet, focus.x, focus.z, radius + cell),
+    )
+    for (const key of [...this.tiles.keys()]) {
+      if (!keep.has(key)) this.dropTile(key)
+    }
+    this.buildQueue = this.buildQueue.filter((item) => keep.has(item.key))
+  }
+
+  /**
+   * 水面データを開く。manifest（タイル形式）があればそれだけ読み、
+   * タイル本体は近傍だけ遅延読み込みする。無ければ旧 water.json へ
+   * フォールバックする。どちらも無ければ null（水面なしでゲームは動く）。
+   */
+  static async load(baseUrl: string): Promise<Water | null> {
+    const manifest = await loadWaterManifest(baseUrl)
+    if (manifest) return new Water(baseUrl, manifest, null)
+    const legacy = await loadWaterLegacy(baseUrl)
+    return legacy ? new Water(baseUrl, null, legacy) : null
   }
 
   /** 画質段階（0=低〜3=最高）。変わったときだけシェーダーを作り直す */
@@ -489,10 +538,15 @@ export class Water {
 
   /** (x,z) の近くに水面があるか（平面反射を撮るかの判定） */
   nearWater(x: number, z: number, radiusM: number): boolean {
-    return waterNearGrid(this.edgeGrid, x, z, radiusM)
+    for (const tile of this.tiles.values()) {
+      if (waterNearGrid(tile.edgeGrid, x, z, radiusM)) return true
+    }
+    return false
   }
 
-  update(time: number, sky: SkyState): void {
+  update(time: number, sky: SkyState, focus?: THREE.Vector3, viewDistance = 2600): void {
+    if (focus) this.updateTiles(focus, viewDistance)
+    else if (this.buildQueue.length > 0) this.updateTiles(new THREE.Vector3(), viewDistance)
     const u = this.uniforms
     u.uWaterTime.value = time
     u.uSunDirW.value.copy(sky.sunDir)

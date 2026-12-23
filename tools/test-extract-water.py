@@ -65,6 +65,31 @@ with_hole = Polygon(
 parts4 = ew.polygonal_parts(GeometryCollection([with_hole, Point(1, 1)]))
 check("穴（島）が保たれる", len(parts4) == 1 and not parts4[0].contains(Point(50, 50)))
 
+# タイル分割: 境界をまたぐ海が切り分けられ、面積が保たれ、断片に元の面積が付く
+sea_big = Polygon([(0, 0), (5000, 0), (5000, 3000), (0, 3000)],
+                  [[(1000, 1000), (1500, 1000), (1500, 1500), (1000, 1500)]])
+tiles = ew.split_tiles([sea_big], ys=[0.1])
+frag_area = 0.0
+for polys in tiles.values():
+    for q in polys:
+        outer = [(q["outer"][i], q["outer"][i + 1]) for i in range(0, len(q["outer"]), 2)]
+        holes = [[(h[i], h[i + 1]) for i in range(0, len(h), 2)] for h in q["holes"]]
+        frag_area += Polygon(outer, holes).area
+check("タイル分割で面積が保たれる", abs(frag_area - sea_big.area) < 1.0)
+check("複数タイルに分かれる", len(tiles) >= 6)
+check("切られた断片に元の面積が付く",
+      all(q.get("area") == round(sea_big.area) for polys in tiles.values() for q in polys))
+check("y が断片へ引き継がれる",
+      all(q.get("y") == 0.1 for polys in tiles.values() for q in polys))
+# タイル内に収まる小さな池は切られず area も付かない
+pond_small = Polygon([(100, 100), (200, 100), (200, 200), (100, 200)])
+tiles2 = ew.split_tiles([pond_small])
+check("タイル内の池は1断片で area なし",
+      len(tiles2) == 1 and "area" not in next(iter(tiles2.values()))[0])
+# coarse は簡略化され、小さすぎる面は落ちる
+coarse = ew.coarse_polygons([sea_big, pond_small])
+check("coarse に大きな海は残る", len(coarse) >= 1)
+
 if fail:
     print(f"{fail}件失敗")
     sys.exit(1)

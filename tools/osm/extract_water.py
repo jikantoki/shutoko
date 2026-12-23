@@ -4,10 +4,19 @@ OpenStreetMap から海・川・運河・池の形を取り出して、水面デ
 
 使い方:
   pip install shapely
-  python3 tools/osm/extract_water.py apps/client/public/data/water/water.json
+  python3 tools/osm/extract_water.py apps/client/public/data/water
 
   # Overpass API の応答を保存済みのファイルから作る場合
-  python3 tools/osm/extract_water.py apps/client/public/data/water/water.json --input overpass.json
+  python3 tools/osm/extract_water.py apps/client/public/data/water --input overpass.json
+
+出力はタイル分割形式（2026-12-23、全域一括読み込みを避ける方針）:
+  <dst>/manifest.json … タイル一覧（セル2km四方）
+  <dst>/tiles/{tx}_{tz}.json … そのセルの水面ポリゴン（境界で切り分け済み。
+      切られた断片には元の面積 area を付け、穏やかさの判定を従来どおりにする）
+  <dst>/coarse.json … 地図の全体表示用に簡略化した全域ポリゴン
+従来の water.json 一括形式は書かない（クライアントは旧データ用に
+フォールバック読み込みだけ残している）。既存 water.json からの変換は
+tools/osm/split_water_tiles.py を使う。
 
 ポイント:
   - 海は OSM に面として入っていないので、海岸線（natural=coastline）と範囲の枠、
@@ -20,6 +29,7 @@ OpenStreetMap から海・川・運河・池の形を取り出して、水面デ
 """
 import argparse
 import json
+import os
 import math
 import sys
 import time
@@ -54,6 +64,11 @@ MIN_AREA = 40
 MIN_HOLE_AREA = 500
 # 輪郭の簡略化（m）。海岸線の細かい凹凸を落としてデータ量を減らす
 SIMPLIFY = 2.0
+# タイル1辺（m）。道路・建物タイルと同じ2km四方にそろえる
+TILE_CELL = 2000
+# 地図の全体表示用 coarse の簡略化（m）と最小面積（m²）
+COARSE_SIMPLIFY = 20.0
+COARSE_MIN_AREA = 400
 
 
 def proj(lon, lat):
@@ -238,9 +253,90 @@ def ring_coords(ring):
     return [v for xy in pts for v in xy]
 
 
+def polygon_json(p, area=None, y=None):
+    """Polygon をクライアント形式の dict にする"""
+    out = {
+        "outer": ring_coords(p.exterior),
+        "holes": [ring_coords(h) for h in p.interiors if Polygon(h).area >= MIN_HOLE_AREA],
+    }
+    if area is not None:
+        out["area"] = round(area)
+    if y is not None:
+        out["y"] = y
+    return out
+
+
+def split_tiles(parts, ys=None):
+    """水面ポリゴン群を TILE_CELL 四方のタイルへ切り分ける。
+
+    戻り値は {(tx, tz): [ポリゴンdict, ...]}。境界で切られた断片には
+    元ポリゴンの面積 area を付ける（クライアントの穏やかさ・泡帯判定が
+    断片の面積で変わらないようにするため）。ys は parts と同じ並びの
+    水面の高さ（省略可。既存データ変換で y を引き継ぐ場合に使う）。
+    """
+    tiles = {}
+    for i, p in enumerate(parts):
+        y = ys[i] if ys else None
+        minx, minz, maxx, maxz = p.bounds
+        for tx in range(math.floor(minx / TILE_CELL), math.floor(maxx / TILE_CELL) + 1):
+            for tz in range(math.floor(minz / TILE_CELL), math.floor(maxz / TILE_CELL) + 1):
+                cell = box(tx * TILE_CELL, tz * TILE_CELL,
+                           (tx + 1) * TILE_CELL, (tz + 1) * TILE_CELL)
+                inter = p.intersection(cell)
+                for part in polygonal_parts(inter):
+                    if part.area < 1:
+                        continue
+                    area = p.area if abs(part.area - p.area) > 1 else None
+                    tiles.setdefault((tx, tz), []).append(polygon_json(part, area=area, y=y))
+    return tiles
+
+
+def coarse_polygons(parts):
+    """地図の全体表示用に簡略化したポリゴン群"""
+    out = []
+    for p in parts:
+        for part in polygonal_parts(p.simplify(COARSE_SIMPLIFY, preserve_topology=True)):
+            if part.area >= COARSE_MIN_AREA:
+                out.append(polygon_json(part))
+    return out
+
+
+def write_water_tiles(dst_dir, parts, bbox, ys=None):
+    """タイル分割形式で書き出す。古いタイル・旧 water.json は消す。"""
+    tiles = split_tiles(parts, ys=ys)
+    tiles_dir = os.path.join(dst_dir, "tiles")
+    os.makedirs(tiles_dir, exist_ok=True)
+    keys = sorted(f"{tx}_{tz}" for tx, tz in tiles)
+    for (tx, tz), polys in tiles.items():
+        with open(os.path.join(tiles_dir, f"{tx}_{tz}.json"), "w", encoding="utf-8") as f:
+            json.dump({"polygons": polys}, f, ensure_ascii=False, separators=(",", ":"))
+    # 今回無いタイルと旧形式 water.json が残ると古い水面が混ざるので消す
+    for name in os.listdir(tiles_dir):
+        if name.endswith(".json") and name[:-5] not in keys:
+            os.remove(os.path.join(tiles_dir, name))
+    legacy = os.path.join(dst_dir, "water.json")
+    if os.path.exists(legacy):
+        os.remove(legacy)
+    with open(os.path.join(dst_dir, "coarse.json"), "w", encoding="utf-8") as f:
+        json.dump({"polygons": coarse_polygons(parts)}, f,
+                  ensure_ascii=False, separators=(",", ":"))
+    manifest = {
+        "version": 1,
+        "source": "OpenStreetMap contributors",
+        "license": "ODbL",
+        "bbox": list(bbox),
+        "cell": TILE_CELL,
+        "tiles": keys,
+    }
+    with open(os.path.join(dst_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, separators=(",", ":"))
+    return tiles
+
+
+
 def main():
     ap = argparse.ArgumentParser(description="OSM から海・川の水面データを作る")
-    ap.add_argument("dst", help="出力先（water.json）")
+    ap.add_argument("dst", help="出力先ディレクトリ（data/water。water.json を渡したらその親）")
     ap.add_argument("--input", help="Overpass API の応答 JSON（省略時は取得する）")
     args = ap.parse_args()
     t0 = time.time()
@@ -288,26 +384,13 @@ def main():
         if w <= lon <= e and s <= lat <= n and parts_union.contains(Point(*proj(lon, lat))):
             raise SystemExit(f"{name}が水面になってしまいました。水面の組み立てを確認してください")
 
-    out = {
-        "source": "OpenStreetMap contributors",
-        "license": "ODbL",
-        "bbox": list(BBOX),
-        "polygons": [
-            {
-                "outer": ring_coords(p.exterior),
-                "holes": [
-                    ring_coords(h) for h in p.interiors if Polygon(h).area >= MIN_HOLE_AREA
-                ],
-            }
-            for p in parts
-        ],
-    }
-    with open(args.dst, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-
-    verts = sum(len(p["outer"]) // 2 + sum(len(h) // 2 for h in p["holes"]) for p in out["polygons"])
+    dst_dir = os.path.dirname(args.dst) if args.dst.endswith(".json") else args.dst
+    tiles = write_water_tiles(dst_dir, parts, BBOX)
+    tile_polys = [q for polys in tiles.values() for q in polys]
+    verts = sum(len(p["outer"]) // 2 + sum(len(h) // 2 for h in p["holes"]) for p in tile_polys)
     area = sum(p.area for p in parts) / 1e6
-    wrote(args.dst, f"水面 {len(parts)} 面、頂点 {verts}、面積 {area:.1f}km2")
+    wrote(dst_dir, f"水面 {len(parts)} 面をタイル {len(tiles)} 枚へ分割、"
+                   f"断片 {len(tile_polys)} 面、頂点 {verts}、面積 {area:.1f}km2")
 
 
 if __name__ == "__main__":

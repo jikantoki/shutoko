@@ -917,7 +917,7 @@ export class Game {
 
     this.setLoading('environment', 0, '街並みを組み立て中…')
     await this.yieldToPaint()
-    const waterUrl = `${DATA}/water/water.json`
+    const waterUrl = `${DATA}/water`
     this.env = new Environment(
       this.scene,
       this.renderer,

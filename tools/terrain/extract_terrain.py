@@ -5,21 +5,21 @@
 使い方:
   python3 tools/terrain/extract_terrain.py \
       apps/client/public/data/terrain/heightmap.json \
-      apps/client/public/data/water/water.json
+      apps/client/public/data/water
 
 出力:
   heightmap.json … グリッドの原点・間隔・大きさと、標高データ（data）
                    data は標高（cm 単位の int16）が2面分を base64 にしたもの
                    1面目: 地形メッシュ用（水域の中は水面より低くしてある）
                    2面目: 地面の標高そのまま（道路・線路・建物の高さ合わせ用）
-  water.json     … 各水面ポリゴンに水面の高さ y を書き足す
+  water/         … 各水面タイルのポリゴンに水面の高さ y を書き足す（タイル分割形式）
 
 ポイント:
   - DEM5A は航空レーザ測量の5mメッシュで、建物や高架は除去された地面の高さ。
     ズームレベル15の PNG タイル（256×256）から読み取る。
   - グリッド間隔は20m。細かい凹凸は平滑化して、なだらかな地形にする。
   - 海や川の中は DEM に値がない／水面の高さが入っているので、
-    水面ポリゴン（water.json）の中は水面より1.2m低くして、水底にする。
+    水面ポリゴンの中は水面より1.2m低くして、水底にする。
   - 水面の高さは、ポリゴンの縁の標高の中央値から少し下げて決める。
     海と大きな川は海抜0.1mになる。皇居のお堀のような高い場所の水も合う。
 """
@@ -145,7 +145,7 @@ def main():
     global SPACING
     ap = argparse.ArgumentParser(description="国土地理院DEMから標高グリッドを作る")
     ap.add_argument("dst", help="出力先（heightmap.json）")
-    ap.add_argument("water", help="水面データ（water.json。水面の高さを書き足す）")
+    ap.add_argument("water", help="水面データのディレクトリ（data/water。水面の高さを書き足す。旧 water.json も可）")
     ap.add_argument("--spacing", type=float, default=SPACING,
                     help="グリッド間隔m（既定20。40にすると容量・常駐は約1/4になるが"
                          "地形メッシュと標高の細かさが落ちる。一都三県はタイル形式"
@@ -188,8 +188,20 @@ def main():
         )
 
     # 水面の高さを決めて、水域の中の地形を水底にする
-    with open(args.water, encoding="utf-8") as f:
-        water = json.load(f)
+    # 水面はタイル分割形式（data/water/tiles/*.json）。生成側では全タイルを
+    # 読んで y を書き戻す（実行時の読み込みは近傍タイルだけ）。旧 water.json も読める
+    water_files = []  # (パス, データdict)
+    if os.path.isdir(args.water):
+        tiles_dir = os.path.join(args.water, "tiles")
+        for name in sorted(os.listdir(tiles_dir)):
+            if name.endswith(".json"):
+                path = os.path.join(tiles_dir, name)
+                with open(path, encoding="utf-8") as f:
+                    water_files.append((path, json.load(f)))
+    else:
+        with open(args.water, encoding="utf-8") as f:
+            water_files.append((args.water, json.load(f)))
+    water = {"polygons": [q for _, d in water_files for q in d["polygons"]]}
     terrain = ground.copy()
     mask_img = Image.new("I", (cols, rows), 0)
     draw = ImageDraw.Draw(mask_img)
@@ -208,7 +220,8 @@ def main():
         for j in range(0, len(ring), 2):
             k = (j + 2) % len(ring)
             area += ring[j] * ring[k + 1] - ring[k] * ring[j + 1]
-        if abs(area) / 2 > 200_000:
+        # タイル境界で切られた断片は元の面積（area）で判定する
+        if poly.get("area", abs(area) / 2) > 200_000:
             y = 0.1
         poly["y"] = round(y, 2)
         # グリッド上にポリゴンを塗る（穴は消す）
@@ -224,8 +237,9 @@ def main():
         inside = mask == i
         if inside.any():
             terrain[inside] = np.minimum(terrain[inside], poly["y"] - 1.2)
-    with open(args.water, "w", encoding="utf-8") as f:
-        json.dump(water, f, ensure_ascii=False, separators=(",", ":"))
+    for path, d in water_files:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
 
     meta = {
         "source": "国土地理院 標高タイル（DEM5A）",
