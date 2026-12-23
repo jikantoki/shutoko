@@ -1106,14 +1106,27 @@ export class RoadBuilder {
     // 近づいたタイルだけジオメトリを作る（初回とジャンプ直後は周りをまとめて作り、
     // 通常の移動では近い順に少しずつ作ってフレーム落ちを避ける）
     const want: { key: string; d: number }[] = []
-    for (const key of this.tileEdges.keys()) {
-      if (this.built.has(key)) continue
-      const [tx, tz] = key.split('_').map(Number)
-      const d = Math.hypot((tx + 0.5) * ROAD_TILE - x, (tz + 0.5) * ROAD_TILE - z)
-      if (d < r) want.push({ key, d })
+    // 常駐タイルは粗グラフ分で一都三県全域に散らばるため、全キーを
+    // 走査せず表示範囲のタイル座標だけを引く（2026-12-24 起動軽量化）
+    const tx0 = Math.floor((x - r) / ROAD_TILE), tx1 = Math.floor((x + r) / ROAD_TILE)
+    const tz0 = Math.floor((z - r) / ROAD_TILE), tz1 = Math.floor((z + r) / ROAD_TILE)
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const key = `${tx}_${tz}`
+        if (this.built.has(key) || !this.tileEdges.has(key)) continue
+        const d = Math.hypot((tx + 0.5) * ROAD_TILE - x, (tz + 0.5) * ROAD_TILE - z)
+        if (d < r) want.push({ key, d })
+      }
     }
     want.sort((a, b) => a.d - b.d)
-    const budget = !this.primed || (want.length > 0 && want[0].d < 600) ? want.length : 2
+    // 初回・ジャンプ直後も表示半径内の全タイルを1フレームで作らない。
+    // 足元まわり（中心1200m以内、最低4枚）だけ即時生成し、残りは
+    // 次回以降の update で近い順に少しずつ作る（最終処理ダイアログが
+    // 残作業を表示する前提。2026-12-24 起動軽量化）
+    const nearCount = want.filter((w) => w.d < 1200).length
+    const budget = !this.primed || (want.length > 0 && want[0].d < 600)
+      ? Math.max(4, nearCount)
+      : 2
     for (let i = 0; i < Math.min(budget, want.length); i++) this.buildTile(want[i].key)
     this.pendingWorkCount = want.length - Math.min(budget, want.length)
     this.primed = true

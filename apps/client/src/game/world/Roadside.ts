@@ -55,14 +55,17 @@ export function parseSetbackData(buf: Uint8Array, expectedEdges: number): RawDat
   if (edges !== expectedEdges) return null
   const count = new Uint16Array(edges)
   const offset = new Uint32Array(edges)
+  // 全域エッジ数（部分構築では179万件級）のループになるため、
+  // DataView.getUint16 の呼び出しではなくバイト直接読みにする（2026-12-24）
+  const len = buf.byteLength
   let o = 8
   for (let i = 0; i < edges; i++) {
-    if (o + 2 > buf.byteLength) return null
-    const n = dv.getUint16(o, true)
+    if (o + 2 > len) return null
+    const n = buf[o] | (buf[o + 1] << 8)
     count[i] = n
     offset[i] = o + 2
     o += 2 + n * 2
-    if (o > buf.byteLength) return null
+    if (o > len) return null
   }
   return { count, offset, bytes: buf }
 }

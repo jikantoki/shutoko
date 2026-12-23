@@ -731,7 +731,28 @@ export class GuideSigns {
     // 進入エッジの終点は交差点ごとに分かれている（停止線の位置）ので、
     // 終点が45m以内のものを1つの交差点としてまとめる
     const parent = approaches.map((_, i) => i)
-    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+    const compSize = new Int32Array(approaches.length).fill(1)
+    // union-find は反復でたどる。再帰だと橋渡し順の挿入で parent 鎖が
+    // 橋渡し回数に比例して伸び、数万件でスタックが溢れる（実測で再現）。
+    // union by size で深さ自体も対数級に抑える
+    const find = (i: number): number => {
+      let root = i
+      while (parent[root] !== root) root = parent[root]
+      while (parent[i] !== root) {
+        const next = parent[i]
+        parent[i] = root
+        i = next
+      }
+      return root
+    }
+    const union = (a: number, b: number): void => {
+      let ra = find(a)
+      let rb = find(b)
+      if (ra === rb) return
+      if (compSize[ra] < compSize[rb]) [ra, rb] = [rb, ra]
+      parent[rb] = ra
+      compSize[ra] += compSize[rb]
+    }
     const CELL = 45
     const grid = new Map<string, number[]>()
     approaches.forEach((e, i) => {
@@ -744,7 +765,7 @@ export class GuideSigns {
             const o = approaches[j]
             const m = o.pointCount - 1
             if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < CELL) {
-              parent[find(i)] = find(j)
+              union(i, j)
             }
           }
         }

@@ -646,6 +646,14 @@ export interface RoadNetworkOptions {
   totalEdges?: number
   /** 全域の有向エッジ数（逆向き含む。部分構築時のID容量） */
   totalAllEdges?: number
+  /**
+   * 部分構築時の中心と、交差点形状・索引を計算する半径（m）。
+   * 粗い全体グラフは全域分が常駐するが、交差点形状（junctionsOf）は
+   * 中心からこの半径内だけ計算する。地域再読み込み（中心から3,000m）より
+   * 先に画面へ出る範囲＋表示半径を覆えば足り、遠方は再読み込み時に
+   * 新しい中心で計算し直される。省略時は全域計算（サーバー・全域構築）
+   */
+  focus?: { x: number; z: number; radius: number }
 }
 
 /** compactForSimulation() の結果（計測・ログ用） */
@@ -680,12 +688,15 @@ export class RoadNetwork {
   readonly edgeIdCapacity: number
   /** 有向エッジIDの容量（逆向き含む） */
   readonly allEdgeIdCapacity: number
+  /** 部分構築時の計算中心・半径（交差点形状などの近傍限定用。省略時は null＝全域） */
+  readonly focus: { x: number; z: number; radius: number } | null
   private edgeMap: Map<number, Edge> | null = null
   private allEdgeMap: Map<number, Edge> | null = null
 
   constructor(data: NetworkData, opts?: RoadNetworkOptions) {
     this.simOnly = opts?.simOnly === true
     this.partial = opts?.partial === true
+    this.focus = opts?.focus ?? null
     // 逆向きIDの焼き込み（タイル分割データ）。構築後半まで data を抱えないよう先に写す
     const revOf = new Map<number, number>()
     let maxEdgeId = -1

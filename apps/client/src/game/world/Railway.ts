@@ -396,9 +396,14 @@ export class Railway {
   ): void {
     const mid = pts[Math.floor(pts.length / 2)]
     const tp = this.tileParts(mid.x, mid.z)
-    const above = pts.map((p) => p.y - (this.terrain?.sample(p.x, p.z) ?? 0))
-    const maxAbove = Math.max(...above)
-    const minAbove = Math.min(...above)
+    // 点数比例の spread は引数上限でスタックが溢れるためループで求める
+    let maxAbove = -Infinity
+    let minAbove = Infinity
+    for (const p of pts) {
+      const a = p.y - (this.terrain?.sample(p.x, p.z) ?? 0)
+      if (a > maxAbove) maxAbove = a
+      if (a < minAbove) minAbove = a
+    }
     const elevated = bridge || maxAbove > 2.5
 
     if (guideway) {

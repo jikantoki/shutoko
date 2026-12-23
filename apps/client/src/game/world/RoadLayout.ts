@@ -147,6 +147,11 @@ interface Near {
 export class RoadOccupancy {
   private cells = new Map<number, number[]>()
 
+  /** 点 (x, z) の升目に登録された区間（[net.edges の添字, 区間番号] の組の並び）。RoadLayout と索引を共有する */
+  segmentList(x: number, z: number): number[] | undefined {
+    return this.cells.get((Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768))
+  }
+
   constructor(private net: RoadNetwork) {
     net.edges.forEach((e, ei) => {
       const pad = e.width / 2 + 1
@@ -343,51 +348,32 @@ export class RoadLayout {
   readonly underpass: Underpass
   /** アンダーパスの出入口の坂（一般道。両側に擁壁を立てる） */
   private approaches = new Set<number>()
-  private layouts = new Map<number, EdgeLayout>()
-  /** ノード → そこへ入る道路 */
-  private inOf = new Map<number, Edge[]>()
-  private cells = new Map<number, number[]>()
+  /** 出入口の坂かどうかを判定済みのエッジ（判定は地形サンプルを伴うため覚える） */
+  private approachChecked = new Set<number>()
+  /** 計算済みの整理結果（null = 壁も出入口もないので整理不要） */
+  private layouts = new Map<number, EdgeLayout | null>()
 
   constructor(private net: RoadNetwork, groundY: (x: number, z: number) => number = () => 0) {
+    // 索引（occupancy）だけ先に作り、エッジごとの整理（compute）は
+    // タイル生成・当たり判定で実際に引かれたときに計算して覚える。
+    // 常駐の大半は遠方の粗グラフ（幹線）で、地域再読み込み前に画面へ
+    // 出ることがほぼないため、起動時に全エッジ分を計算すると
+    // 普通のパソコンでも数秒かかる（2026-12-24 起動軽量化）。
+    // 区間索引は occupancy と共有する（以前は同じ登録を2回していた）
     this.occupancy = new RoadOccupancy(net)
     this.underpass = new Underpass(net, this.occupancy, groundY)
-    // 全道路の区間を升目に登録（相手を探すため）
-    net.edges.forEach((e, ei) => {
-      const pad = e.width / 2 + 1
-      for (let i = 0; i < e.pointCount - 1; i++) {
-        const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL)
-        const x1 = Math.floor((Math.max(e.xs[i], e.xs[i + 1]) + pad) / CELL)
-        const z0 = Math.floor((Math.min(e.zs[i], e.zs[i + 1]) - pad) / CELL)
-        const z1 = Math.floor((Math.max(e.zs[i], e.zs[i + 1]) + pad) / CELL)
-        for (let cx = x0; cx <= x1; cx++) {
-          for (let cz = z0; cz <= z1; cz++) {
-            const k = this.key(cx, cz)
-            let list = this.cells.get(k)
-            if (!list) this.cells.set(k, (list = []))
-            list.push(ei, i)
-          }
-        }
-      }
-    })
-    for (const e of net.edges) {
-      const list = this.inOf.get(e.to)
-      if (list) list.push(e)
-      else this.inOf.set(e.to, [e])
-    }
-    for (const e of net.edges) {
-      if (hasWalls(e)) this.layouts.set(e.id, this.compute(e))
-      else if (this.underpass.isApproach(e)) {
-        const lay = this.compute(e)
-        this.keepRetaining(e, lay)
-        this.approaches.add(e.id)
-        this.layouts.set(e.id, lay)
-      }
-    }
   }
 
-  /** アンダーパスの出入口の坂か */
+  /** アンダーパスの出入口の坂か（初回参照時に判定して覚える） */
   isApproach(e: Edge): boolean {
-    return this.approaches.has(e.id)
+    if (this.approaches.has(e.id)) return true
+    if (this.approachChecked.has(e.id)) return false
+    this.approachChecked.add(e.id)
+    // 壁のある道路は出入口として扱わない（従来どおり。壁の整理で足りる）
+    if (hasWalls(e)) return false
+    if (!this.underpass.isApproach(e)) return false
+    this.approaches.add(e.id)
+    return true
   }
 
   /** 出入口の坂の壁（擁壁）は、脇の地表が路面より高い所だけ残す（となりの頂点まで。壁は地表の高さへ下がっていく） */
@@ -402,19 +388,24 @@ export class RoadLayout {
     }
   }
 
-  /** 壁のある道路の整理結果（壁のない道路は undefined） */
+  /** 壁のある道路の整理結果（壁のない道路は undefined。初回参照時に計算して覚える） */
   get(e: Edge): EdgeLayout | undefined {
-    return this.layouts.get(e.id)
-  }
-
-  private key(cx: number, cz: number): number {
-    return (cx + 32768) * 65536 + (cz + 32768)
+    const hit = this.layouts.get(e.id)
+    if (hit !== undefined) return hit ?? undefined
+    let lay: EdgeLayout | null = null
+    if (hasWalls(e)) lay = this.compute(e)
+    else if (this.isApproach(e)) {
+      lay = this.compute(e)
+      this.keepRetaining(e, lay)
+    }
+    this.layouts.set(e.id, lay)
+    return lay ?? undefined
   }
 
   /** (x, z) の近くにある道路ごとの、一番近い区間 */
   private nearby(x: number, z: number, y: number, self: Edge): Near[] {
     const best = new Map<number, Near & { dist: number }>()
-    const list = this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)))
+    const list = this.occupancy.segmentList(x, z)
     if (!list) return []
     for (let k = 0; k < list.length; k += 2) {
       const f = this.net.edges[list[k]]
@@ -766,7 +757,7 @@ export class RoadLayout {
     const z0 = Math.floor(Math.min(az, bz) / CELL), z1 = Math.floor(Math.max(az, bz) / CELL)
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
-        const list = this.cells.get(this.key(cx, cz))
+        const list = this.occupancy.segmentList(cx * CELL, cz * CELL)
         if (!list) continue
         for (let k = 0; k < list.length; k += 2) {
           const ei = list[k], j = list[k + 1]

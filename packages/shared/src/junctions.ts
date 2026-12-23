@@ -254,8 +254,31 @@ interface SegIndex {
 const SEG_CELL = 40
 const segKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
 
+/**
+ * 部分構築（net.focus あり）では交差点形状を中心半径内だけ計算する。
+ * 粗い全体グラフは全域分が常駐するが、地域再読み込み（中心から3,000m）
+ * より先に画面へ出ることはないため、遠方の交差点まで起動時に計算しない。
+ * 遠方の trim / stopEnd / median は既定値のまま残り、再読み込み時に
+ * 新しい中心で計算し直される
+ */
+function nearFocus(net: RoadNetwork, x: number, z: number, pad = 0): boolean {
+  const f = net.focus
+  if (!f) return true
+  const r = f.radius + pad
+  const dx = x - f.x
+  const dz = z - f.z
+  return dx * dx + dz * dz <= r * r
+}
+function edgeNearFocus(net: RoadNetwork, e: Edge, pad = 0): boolean {
+  const f = net.focus
+  if (!f) return true
+  return Math.hypot(e.cx - f.x, e.cz - f.z) - e.radius <= f.radius + pad
+}
+
 function buildSegIndex(net: RoadNetwork): SegIndex {
-  const list = net.edges.filter((e) => !e.tunnel && !(e.kind === 'motorway' && !e.link) && e.pointCount >= 2)
+  const list = net.edges.filter(
+    (e) => !e.tunnel && !(e.kind === 'motorway' && !e.link) && e.pointCount >= 2 && edgeNearFocus(net, e, 100),
+  )
   let count = 0
   for (const e of list) count += e.pointCount - 1
   const ix: SegIndex = {
@@ -500,6 +523,7 @@ function computeJunctionCore(net: RoadNetwork): {
     if (!eligible(e)) continue
     const last = e.pointCount - 1
     for (const [id, atStart, i] of [[e.from, true, 0], [e.to, false, last]] as const) {
+      if (!nearFocus(net, e.xs[i], e.zs[i])) continue
       const n = nodeOf(id, e.xs[i], e.ys[i], e.zs[i])
       n.arms.push({ edge: e, atStart })
       if (e.kind !== 'service') n.nonService++
@@ -1283,7 +1307,9 @@ function findMedians(net: RoadNetwork): Uint8Array {
   const edges = net.edges
   const median = new Uint8Array(net.edgeIdCapacity)
   const CELL = 40
-  const cand = edges.filter((e) => e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2)
+  const cand = edges.filter(
+    (e) => e.oneway && e.kind !== 'motorway' && !e.tunnel && e.pointCount >= 2 && edgeNearFocus(net, e, 100),
+  )
   // 区間の格子は型付き配列の CSR で作る（以前は Map<number, number[]> で、
   // 交差点データ構築の最後に大きな一時ヒープを作っていた。升目内の並びは従来と同じ）
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity

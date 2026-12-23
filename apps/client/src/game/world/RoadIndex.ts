@@ -43,7 +43,21 @@ export class RoadIndex {
 
   constructor(net: RoadNetwork) {
     this.net = net
-    const edges = net.edges
+    // 部分構築では中心半径内だけ索引する（当たり判定・交差点名は
+    // プレイヤー近傍でしか引かず、遠方は地域再読み込みで作り直される）。
+    // 粗グラフ全域ぶんの区間登録（数百万参照）を起動時に払わない
+    // items には net.edges の添字を入れる（edge() がそのまま引くため）。
+    // 絞り込んでも添字は元のまま保持する
+    const picked: { e: (typeof net.edges)[number]; ei: number }[] = []
+    net.edges.forEach((e, ei) => {
+      if (
+        !net.focus ||
+        Math.hypot(e.cx - net.focus.x, e.cz - net.focus.z) - e.radius <= net.focus.radius
+      ) {
+        picked.push({ e, ei })
+      }
+    })
+    const edges = picked.map((p) => p.e)
     if (!edges.length) return
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (const e of edges) {
@@ -58,7 +72,7 @@ export class RoadIndex {
     this.gw = Math.floor(maxX / CELL) - this.gx0 + 1
     this.gh = Math.floor(maxZ / CELL) - this.gz0 + 1
     const each = (fn: (cell: number, ei: number, i: number) => void) => {
-      edges.forEach((e, ei) => {
+      picked.forEach(({ e, ei }) => {
         const pad = e.width / 2 + 1
         for (let i = 0; i < e.pointCount - 1; i++) {
           const x0 = Math.floor((Math.min(e.xs[i], e.xs[i + 1]) - pad) / CELL) - this.gx0

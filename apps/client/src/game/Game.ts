@@ -455,9 +455,9 @@ export class Game {
   private railway!: Railway
   private terrain: Terrain | null = null
   /** 一般道の信号機（MOB と同じタイミングで変わる） */
-  private signals!: Signals
+  private signals: Signals | null = null
   /** 中央分離帯の先端の二灯式警告灯（交互点滅） */
-  private medianWarnings!: MedianWarnings
+  private medianWarnings: MedianWarnings | null = null
   /** 案内標識（青・緑） */
   private guideSigns: GuideSigns | null = null
   /** 規制標識（道路の規制から自動で立てる） */
@@ -742,8 +742,10 @@ export class Game {
     hud.finalLoadingDetail = ''
     // 前回の読み込みが途中で終わっていたら（メモリ不足でタブが落ちた等）、
     // 今回は省メモリで起動する。iPhone はタブのメモリ上限が厳しいため
-    // 最初から省メモリにする（97%「仕上げ中」で落ちる報告への対策。
-    // 設定の画質自体は変えず、プレイ中の設定変更では上げられる）。
+    // 最初から省メモリにする（97%「仕上げ中」で落ちる報告への対策）。
+    // 読み込み不良・異常終了で省メモリになった場合は、設定の画質
+    // プルダウンも「低」に合わせておく（実際の起動画質と表示が
+    // 食い違わないように。後から設定で上げ直せる）。
     // プレイ中セッションフラグが残っている場合も同じく省メモリにする
     // （走行中OOMは読み込みチェックポイントが消えた後に起きるため、
     // プレイ中全体を覆うフラグで拾う。Android も対象。memoryGuard.ts）
@@ -770,6 +772,13 @@ export class Game {
       if (!isAbnormalPlaySession(prevSession, Date.now())) prevSession = null
     }
     this.memorySaver = isIPhone() || prevCheckpoint !== '' || prevSession !== null
+    // 読み込み不良・異常終了による省メモリ起動では、設定の画質プルダウンも
+    // 「低」に変えておく（高画質表示のまま低画質で動いている食い違いを防ぐ。
+    // iPhone の常時省メモリでは設定を書き換えない）
+    if ((prevCheckpoint !== '' || prevSession !== null) && settings.quality !== 'low') {
+      settings.quality = 'low'
+      settings.customQuality = { ...QUALITY.low }
+    }
     this.setLoading('prepare', 0, '準備中…')
     this.quality = this.memorySaver ? { ...QUALITY.low } : resolveQuality(settings.quality, settings.customQuality)
     if (this.memorySaver) {
@@ -879,7 +888,9 @@ export class Game {
       resumeExtraCenters(resumePeek),
     )
     let data: NetworkData
-    let netOpts: { partial: boolean; totalEdges?: number; totalAllEdges?: number } | undefined
+    let netOpts:
+      | { partial: boolean; totalEdges?: number; totalAllEdges?: number; focus?: { x: number; z: number; radius: number } }
+      | undefined
     if (tileNet) {
       data = tileNet.data
       this.tileCenter = tileNet.center
@@ -887,6 +898,11 @@ export class Game {
         partial: true,
         totalEdges: tileNet.manifest.totalEdges,
         totalAllEdges: tileNet.manifest.totalAllEdges,
+        // 交差点形状・道路索引は中心7kmだけ計算する。地域再読み込みは
+        // 中心から3,000m、表示半径は最大3,200m級なので、再読み込み前に
+        // 画面へ出る範囲（3,000＋3,200＋余裕）を覆う。粗グラフ全域
+        // （一都三県で約13.4万本）ぶんの交差点計算を起動時に払わない
+        focus: { x: tileNet.center.x, z: tileNet.center.z, radius: 7000 },
       }
       if (regionPos) saveRegionPos(regionPos)
     } else {
@@ -960,6 +976,17 @@ export class Game {
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
     // 読み込み97%付近のメモリピークの一因になっていた
     this.deferredTasks = [
+      { label: '信号機を組み立て中…', run: async () => {
+        // 信号柱・中央分離帯警告灯の配置計画は全常駐エッジ分（粗グラフ含む）
+        // なめるため初回表示後に回す（2026-12-24 起動軽量化。信号の色・
+        // MOB停止はサーバー計算が正で、柱が出るまでは見た目だけ欠ける）
+        if (!this.disposed) {
+          this.signals = new Signals(this.net)
+          this.scene.add(this.signals.root)
+          this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
+          this.scene.add(this.medianWarnings.root)
+        }
+      } },
       { label: '土地利用と鉄道を読み込み中…', run: async () => {
         // landuse.json（約35MB）・rail.json（約10MB）は取得・JSON解析・
         // ジオメトリ構築が重いため初回表示後に回す（出るまでは色分け・
@@ -1129,10 +1156,7 @@ export class Game {
 
     this.traffic = new TrafficRenderer(this.net)
     this.scene.add(this.traffic.root, this.remotes.root)
-    this.signals = new Signals(this.net)
-    this.scene.add(this.signals.root)
-    this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
-    this.scene.add(this.medianWarnings.root)
+    // 信号機・中央分離帯警告灯は初回表示後の遅延読み込み（deferredTasks）
     // 案内標識・規制標識・カントリーサインの配置計画は初回表示後の遅延読み込み
     // （deferredTasks。常駐分＝粗グラフ全域＋近傍タイルの全エッジをなめるため、
     // 起動直後にやると普通のパソコンでも数秒〜十数秒かかる）
@@ -4832,8 +4856,8 @@ export class Game {
         (this.sunScreen.z < 1 ? 1 : 0)
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
-    this.signals.update(simTime, this.camera.position, this.signalControl)
-    this.medianWarnings.update(simTime, this.camera.position)
+    this.signals?.update(simTime, this.camera.position, this.signalControl)
+    this.medianWarnings?.update(simTime, this.camera.position)
     if (!this.bench) {
       this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
@@ -4930,8 +4954,8 @@ export class Game {
         this.guideSigns?.root ?? null,
         this.regSigns?.root ?? null,
         this.countrySigns?.root ?? null,
-        this.signals.root,
-        this.medianWarnings.root,
+        this.signals?.root ?? null,
+        this.medianWarnings?.root ?? null,
         this.railway.root,
         this.props?.group ?? null,
         this.tollBooths?.group ?? null,
@@ -4994,7 +5018,9 @@ export class Game {
         if (this.largeFacilities) keep.push(this.largeFacilities.group)
         if (this.terrain) keep.push(this.terrain.root)
         // 鉄道橋・信号・案内標識も水面に映る（万世橋周辺の鉄道橋など）
-        keep.push(this.railway.root, this.signals.root, this.medianWarnings.root)
+        keep.push(this.railway.root)
+        if (this.signals) keep.push(this.signals.root)
+        if (this.medianWarnings) keep.push(this.medianWarnings.root)
         if (this.guideSigns) keep.push(this.guideSigns.root)
         this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
         this.roads.setReflectionView(false)

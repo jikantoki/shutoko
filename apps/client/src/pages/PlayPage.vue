@@ -82,7 +82,11 @@ onMounted(async () => {
     console.error('[読み込み] 失敗しました', e)
     hud.loading = '読み込みに失敗しました'
     hud.loadingProgress = -1
-    hud.loadingDetail = `理由: ${e instanceof Error ? e.message : String(e)}。下のボタンで省メモリ（低画質）で読み直せます`
+    const stackHead = e instanceof Error && e.stack ? e.stack.split('\n').slice(1, 4).join(' / ') : ''
+    hud.loadingDetail =
+      `理由: ${e instanceof Error ? e.message : String(e)}` +
+      (stackHead ? `（${stackHead}）` : '') +
+      '。下のボタンで省メモリ（低画質）で読み直せます'
     loadFailed.value = true
     return
   }

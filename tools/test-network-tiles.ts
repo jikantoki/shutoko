@@ -224,5 +224,37 @@ check('タイルが複数ある', split.tiles.size >= 9, `${split.tiles.size}タ
 }
 
 
+// focus（中心半径）指定時は交差点形状を近傍だけ計算し、近傍の結果は
+// 全域計算と一致する（2026-12-24 起動軽量化。粗グラフ全域ぶんの
+// 交差点計算を起動時に払わないための回帰）
+{
+  const mk = (id: number, from: number, to: number, pts: number[]): EdgeData => ({
+    id, from, to, pts, lanes: 2, width: 7, limit: 40, kind: 'primary',
+    link: false, oneway: false, bridge: false, tunnel: false, next: [],
+  })
+  const cross = (base: number, cx: number, cz: number): EdgeData[] => [
+    mk(base, base * 10 + 1, base * 10 + 9, [cx - 100, 0, cz, cx, 0, cz]),
+    mk(base + 1, base * 10 + 9, base * 10 + 2, [cx, 0, cz, cx + 100, 0, cz]),
+    mk(base + 2, base * 10 + 3, base * 10 + 9, [cx, 0, cz - 100, cx, 0, cz]),
+    mk(base + 3, base * 10 + 9, base * 10 + 4, [cx, 0, cz, cx, 0, cz + 100]),
+  ]
+  const data: NetworkData = {
+    version: 1, origin: { lat: 35.6795, lon: 139.7625 },
+    edges: [...cross(0, 0, 0), ...cross(10, 50000, 0)], points: [], turns: [],
+  }
+  const full = junctionsOf(new RoadNetwork(data))
+  const foc = junctionsOf(new RoadNetwork(data, { focus: { x: 0, z: 0, radius: 7000 } }))
+  check('focus指定で遠方の交差点は計算しない',
+    foc.junctions.length > 0 && foc.junctions.length < full.junctions.length &&
+      foc.junctions.every((j) => Math.hypot(j.x, j.z) <= 7000),
+    `full=${full.junctions.length} focus=${foc.junctions.length}`)
+  const nearFull = full.junctions.filter((j) => Math.hypot(j.x, j.z) <= 6000)
+  const sameArms = nearFull.length === foc.junctions.length && nearFull.every((j, i) =>
+    j.arms.length === foc.junctions[i].arms.length &&
+    j.arms.every((a, k) => a.edge.id === foc.junctions[i].arms[k].edge.id &&
+      Math.abs(a.mouth - foc.junctions[i].arms[k].mouth) < 0.01))
+  check('focus近傍の交差点は全域計算と一致する', sameArms)
+}
+
 console.log(failures ? `\n${failures}件失敗` : '\n全て合格')
 process.exit(failures ? 1 : 0)
