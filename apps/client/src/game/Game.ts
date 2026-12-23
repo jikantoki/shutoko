@@ -3668,6 +3668,9 @@ export class Game {
   }
 
   private setupPostprocessing(): void {
+    // EffectComposer.dispose() は描画先と copyPass しか解放しないため、
+    // Bloom/GTAO/SMAA 等の各パスの描画先も先に解放する（画質変更・ベンチマーク時のGPUリーク対策）
+    this.composer?.passes.forEach((pass) => pass.dispose?.())
     this.composer?.dispose()
     this.composer = null
     this.bloom = null
@@ -6096,7 +6099,11 @@ export class Game {
     this.weatherFx.dispose()
     this.props?.dispose()
     this.gpuTimer?.dispose()
+    this.composer?.passes.forEach((pass) => pass.dispose?.())
     this.composer?.dispose()
+    // 開発用フックが破棄済みGame全体を保持し続けないようにする（自分のときだけ消す）
+    const g = globalThis as { __game?: Game }
+    if (g.__game === this) delete g.__game
     this.renderer?.dispose()
     this.renderer?.domElement.remove()
   }

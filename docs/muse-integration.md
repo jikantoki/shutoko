@@ -114,6 +114,32 @@ fps は実機 GPU の判断には使えない。詳細は docs/muse-benchmarks.m
    - なお Astra 側も Props.ts を触る（駐車車両の軽量モデル化 2 行）が、
      変更箇所が離れており自動マージで両方残ることを確認済み。
 
+2. **ポストプロセスのパス未解放（修正済み）**
+   - `EffectComposer.dispose()` は描画先と copyPass しか解放せず、
+     Bloom/GTAO/SMAA 等のパス描画先が画質変更・ベンチマークのたびに残っていた。
+   - 修正: `setupPostprocessing()` と `dispose()` で旧 composer の
+     `passes.forEach(p => p.dispose?.())` を先に呼ぶ。
+3. **破棄後も `window.__game` が Game 全体を保持（修正済み）**
+   - 修正: `dispose()` で自分のときだけ `__game` を削除。
+     モジュール級キャッシュ（reflectiveMaterials、PointTileSource.shared 等）の
+     セッション跨ぎ保持は未修正で、再入場時メモリは実機確認項目。
+4. **RegSigns アトラス行数変更時に旧シェーダー再利用（修正済み）**
+   - rows を埋め込んだ onBeforeCompile に customProgramCacheKey が無く、
+     行数が変わっても同一プログラムが再利用され標識がずれ得た。
+   - 修正: `customProgramCacheKey = () => 'reg-signs-' + rows`。
+5. **WebGL コンテキスト復帰後に gpuOnly 形状が欠けたまま（未修正）**
+   - gpuOnly はアップロード後に CPU 配列を捨てるため、復帰時の resize だけでは
+     近傍の建物・道路・地形が戻らない。復帰時の常駐タイル再構築が要る。
+     なお Astra 側は自動復帰を廃止し停止＋再読込ボタンにしているため、
+     Astra 統合時はそちらの方針に寄せる判断が要る。
+6. **起動中 dispose 競合（未修正）**
+   - 読み込み途中で画面を離れると、dispose 後にリスナー・ResizeObserver・
+     connect() が走り接続が残り得る。各 await 後と connect 直前の
+     disposed 確認が要る。
+7. **サーバー tick 予算超過（既知 L6 の悪化方向）**
+   - 256,000 台時点で tick 平均177〜196ms（予算100ms、docs/development.md）。
+     384,000 台化で悪化方向。対策は L6（active セル分割・信号キュー化）。
+
 ### P2（目立つ不具合・品質低下）
 
 1. **test-plateau-sources.ts の期待値陳腐化（既存・未修正）**
