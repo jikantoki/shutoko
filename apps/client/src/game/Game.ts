@@ -3831,6 +3831,8 @@ export class Game {
   /** forceOffline はベンチマーク用（サーバーに接続せずブラウザ内シミュレーションで完結させる） */
   private connect(forceOffline = false): void {
     this.conn?.close()
+    hud.netUpBytesPerSec = 0
+    hud.netDownBytesPerSec = 0
     const url = forceOffline ? '' : settings.serverUrl.trim()
     const conn: Connection = url
       ? new RemoteConnection(url, settings.playerName, settings.carModel, settings.plate, settings.carColor, settings.carOptions, accountToken(), this.quality.mobRadius, this.net)
@@ -5824,6 +5826,16 @@ export class Game {
     hud.frameMs = this.perf.frame
     // 1% Low は性能表示がONのときだけ算出する（記録自体は常時。frameStats.ts）
     if (settings.showStats) hud.fpsLow1 = this.frameStats.low1Fps(performance.now())
+    // WebSocket 通信量は1秒ごとに更新する。性能表示を後からONにしても
+    // 直近1秒の値が出るよう、表示OFFでもサンプルだけは進める
+    const netStats = this.conn?.sampleNetStats(performance.now())
+    if (netStats) {
+      hud.netUpBytesPerSec = netStats.upBytesPerSec
+      hud.netDownBytesPerSec = netStats.downBytesPerSec
+    } else if (!this.conn || this.conn.mode === 'offline') {
+      hud.netUpBytesPerSec = 0
+      hud.netDownBytesPerSec = 0
+    }
     hud.cpuMs = this.perf.cpu
     hud.renderMs = this.perf.render
     hud.gpuMs = this.gpuTimer?.emaMs ?? 0

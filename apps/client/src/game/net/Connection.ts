@@ -9,6 +9,7 @@
 import { decodeTraffic, CongestionDecoder, decodePlayersNear, decodePlayersFar, MSG_CONGESTION, MSG_PLAYERS_NEAR, MSG_PLAYERS_FAR, PROTOCOL_VERSION, WindModel, WeatherModel, sanitizeWeatherKind, type CongestionSegment, type WindState, type WeatherKind, type CarModel, type CarOptions, type Plate, type PlayerState, type RemotePlayer, type FarPlayer, type PlayerMeta, type ServerMessage, type ServerEvent, type SignalUpdate, sanitizeUserId, type TrafficSnapshot, type RoadNetwork } from '@shutoko/shared'
 import { classifyClose, maintenanceText, serverRequiresUpdate, updateRequiredText, type ConnectionState } from '../connectionStatus.ts'
 import { platformKind } from '../../platform.ts'
+import { NetStatsMeter, type NetStatsSample } from '../netStats.ts'
 
 export type { ConnectionState }
 
@@ -57,6 +58,8 @@ export interface Connection {
   sendChat(text: string): boolean
   /** 地図ジャンプをしたことを知らせる（イベント対象外の判定用） */
   sendJumped(): void
+  /** WebSocket 通信量（バイト/秒）。1秒未満の間隔・オフラインでは null */
+  sampleNetStats(nowMs: number): NetStatsSample | null
   close(): void
 }
 
@@ -92,6 +95,8 @@ export class RemoteConnection implements Connection {
   /** 形式の合わない受信が続いた回数（規格不一致の判定用） */
   private badMessages = 0
   private connectTimer: ReturnType<typeof setTimeout> | null = null
+  /** 性能表示用の WebSocket 送受信ペイロード計測（再接続しても継続） */
+  private netStats = new NetStatsMeter(performance.now())
 
   constructor(
     private url: string,
@@ -131,12 +136,11 @@ export class RemoteConnection implements Connection {
       if (this.ws === ws && !this.wasOnline) ws.close()
     }, 10000)
     ws.onopen = () => {
-      ws.send(
-        JSON.stringify({ t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, playersTier: true, compact: true, mobRadius: this.mobRadius, token: this.token, protocol: PROTOCOL_VERSION }),
-      )
-      if (this.watchId !== null) ws.send(JSON.stringify({ t: 'watch', id: this.watchId }))
+      this.sendJson(ws, { t: 'hello', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, congestion: true, signals: true, chat: true, event: true, playersTier: true, compact: true, mobRadius: this.mobRadius, token: this.token, protocol: PROTOCOL_VERSION })
+      if (this.watchId !== null) this.sendJson(ws, { t: 'watch', id: this.watchId })
     }
     ws.onmessage = (ev) => {
+      this.netStats.recordReceived(ev.data)
       try {
         if (ev.data instanceof ArrayBuffer) {
           // 先頭バイトで交通（1）・渋滞（2）・近傍プレイヤー（3）・遠方プレイヤー（4）を見分ける
@@ -216,8 +220,19 @@ export class RemoteConnection implements Connection {
     }
   }
 
+  /** JSON を送り、性能表示用にペイロード量を数える */
+  private sendJson(ws: WebSocket, value: unknown): void {
+    const text = JSON.stringify(value)
+    ws.send(text)
+    this.netStats.recordSent(text)
+  }
+
+  sampleNetStats(nowMs: number): NetStatsSample | null {
+    return this.netStats.sample(nowMs)
+  }
+
   sendState(s: PlayerState): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'state', s }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'state', s })
   }
 
   sendPlate(name: string, model: CarModel, plate: Plate, color: string, opts: CarOptions): void {
@@ -226,7 +241,7 @@ export class RemoteConnection implements Connection {
     this.plate = plate
     this.color = color
     this.opts = opts
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'plate', name, model, plate, color, opts, mobRadius: this.mobRadius }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'plate', name, model, plate, color, opts, mobRadius: this.mobRadius })
   }
 
   setTrafficCount(): void {
@@ -238,34 +253,34 @@ export class RemoteConnection implements Connection {
     this.mobRadius = m
     // plate メッセージに相乗りして知らせる（名前等は現在値を送り直すだけ）
     if (this.ws?.readyState === WebSocket.OPEN)
-      this.ws.send(JSON.stringify({ t: 'plate', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, mobRadius: m }))
+      this.sendJson(this.ws, { t: 'plate', name: this.name, model: this.model, plate: this.plate, color: this.color, opts: this.opts, mobRadius: m })
   }
 
   sendWatch(id: number | null): void {
     this.watchId = id
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'watch', id }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'watch', id })
   }
 
   sendPush(id: number, dv: number, ds: number): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'push', id, dv, ds }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'push', id, dv, ds })
   }
 
   sendSignalRequest(edge: number, dist: number, eta: number): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'sigReq', edge, dist, eta }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'sigReq', edge, dist, eta })
   }
 
   sendSignalRelease(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'sigRel' }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'sigRel' })
   }
 
   sendChat(text: string): boolean {
     if (this.ws?.readyState !== WebSocket.OPEN) return false
-    this.ws.send(JSON.stringify({ t: 'chat', text }))
+    this.sendJson(this.ws, { t: 'chat', text })
     return true
   }
 
   sendJumped(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'jumped' }))
+    if (this.ws?.readyState === WebSocket.OPEN) this.sendJson(this.ws, { t: 'jumped' })
   }
 
   close(): void {
@@ -362,6 +377,11 @@ export class LocalConnection implements Connection {
 
   sendJumped(): void {
     // 1人用ではイベントは開催されない
+  }
+
+  sampleNetStats(): NetStatsSample | null {
+    // 1人用ではサーバーとの WebSocket 通信はない
+    return null
   }
 
   close(): void {

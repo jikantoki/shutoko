@@ -191,6 +191,10 @@ export const hud = reactive({
   streamNotice: '',
   /** 道路タイル常駐・先読みの性能表示用文字列 */
   streamStats: '',
+  /** WebSocket アップロード量（バイト/秒、1秒ごとに更新。HTTP取得は含まない） */
+  netUpBytesPerSec: 0,
+  /** WebSocket ダウンロード量（バイト/秒、1秒ごとに更新。HTTP取得は含まない） */
+  netDownBytesPerSec: 0,
   /** 自動運転の解除・終了を知らせる画面の見出し（空なら出さない） */
   autopilotEnd: '',
   /** 自動運転の解除・終了の理由（見出しの下に出す） */

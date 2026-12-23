@@ -16,6 +16,7 @@ import { chat } from '../game/chat.ts'
 import { CHAT_FEE } from '../game/delivery.ts'
 import { CHAT_MAX_LENGTH } from '@shutoko/shared'
 import { platformKind } from '../platform.ts'
+import { formatBytesPerSec } from '../game/netStats.ts'
 
 /** 全プレイヤー向けチャットの入力欄（/ キーで開く。Enter 送信・Esc キャンセル） */
 const chatText = ref('')
@@ -317,6 +318,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     <div v-if="hud.retainedTiles" class="retained">保持タイル {{ hud.retainedTiles }}</div>
     <div v-if="hud.streamStats" class="retained">{{ hud.streamStats }}</div>
     <div v-if="hud.problem" class="problem">⚠ {{ hud.problem }}</div>
+    <div v-if="hud.mode === 'offline'">通信（WS） オフライン</div>
+    <div v-else>通信（WS） ↑ {{ formatBytesPerSec(hud.netUpBytesPerSec) }} / ↓ {{ formatBytesPerSec(hud.netDownBytesPerSec) }}</div>
     <div>{{ modeLabel[hud.mode] }}<template v-if="hud.mode === 'online'"> / {{ hud.players }} 人</template></div>
     <div>視点: {{ camLabel[hud.camera] }}（C で切替）</div>
   </div>
