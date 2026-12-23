@@ -14,6 +14,7 @@ import {
   TrafficSim,
   CongestionTracker,
   SignalPriority,
+  weightedPickIndex,
   encodeSimsNear,
   createSample,
   type EdgeData,
@@ -130,6 +131,24 @@ for (const a of netA.allEdges) {
 console.log('OK: 全エッジの信号・つながり・折れ線が通常構築と一致')
 assert(netA.turnRulesApplied === netB.turnRulesApplied && netA.turnRulesApplied >= 1,
   `方向規制の当てはめ数が同じ（${netA.turnRulesApplied}件）`)
+
+// サーバーのイベント候補抽出（詰め替え前にIDと名前を写す手順）を両構築で比べる
+const extractEventCandidates = (net: RoadNetwork) => {
+  const ids: number[] = []
+  const names: string[] = []
+  for (const e of net.edges) {
+    if (!e.sim || e.kind === 'motorway' || e.kind === 'service' || e.link || e.tunnel || e.length < 60 || e.next.length === 0) continue
+    ids.push(e.id)
+    names.push(e.name || e.ref || '一般道')
+  }
+  return { ids, names }
+}
+const candA = extractEventCandidates(netA)
+const candB = extractEventCandidates(netB)
+assert(
+  JSON.stringify(candA) === JSON.stringify(candB) && candA.ids.length > 0,
+  `イベント候補のID・名前が通常構築と simOnly で一致（${candA.ids.length}件）`,
+)
 
 // ---- シミュレーション一式を両方に作り、B だけ CSR へ詰め替える ----
 function buildSims(net: RoadNetwork) {
@@ -248,5 +267,64 @@ const congA = new Uint8Array(A.congestion.encode())
 const congB = new Uint8Array(B.congestion.encode())
 assert(congA.length === congB.length && congA.every((v, i) => v === congB[i]),
   `渋滞集計の配信がバイト一致（${congA.length}バイト）`)
+
+// ---- L1小修正: scatter二分探索・イベント候補ID化・grant代表引き ----
+// 二分探索が従来の線形探索（weights[i] >= r の最初の i）と同じ添字を返すか
+{
+  let seed = 123456789
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000)
+  for (let trial = 0; trial < 200; trial++) {
+    const n = 1 + Math.floor(rnd() * 500)
+    const weights = new Float64Array(n)
+    let total = 0
+    for (let i = 0; i < n; i++) weights[i] = total += rnd() < 0.2 ? 0 : rnd() * 100
+    for (const r of [0, total, total * rnd(), total * rnd(), weights[Math.floor(rnd() * n)]]) {
+      let linear = 0
+      while (weights[linear] < r) linear++
+      if (weightedPickIndex(weights, r) !== linear) {
+        throw new Error(`NG: weightedPickIndex が線形探索と違う（n=${n}, r=${r}）`)
+      }
+    }
+  }
+  console.log('OK: scatter/spawn の重み引き二分探索が線形探索と完全一致')
+}
+// イベント候補: 詰め替え後はID引き＋写した名前で同じ地点・同じ名前になるか
+{
+  for (let i = 0; i < candB.ids.length; i++) {
+    const ea = netA.allEdgeById(candA.ids[i])!
+    const eb = netB.allEdgeById(candB.ids[i])!
+    if (ea.length !== eb.length || candB.names[i] !== (ea.name || ea.ref || '一般道')) {
+      throw new Error(`NG: イベント候補${candB.ids[i]} の長さ・名前が違う`)
+    }
+    netA.sample(ea, ea.length / 2, 0, sampleA)
+    netB.sample(eb, eb.length / 2, 0, sampleB)
+    if (sampleA.x !== sampleB.x || sampleA.y !== sampleB.y || sampleA.z !== sampleB.z) {
+      throw new Error(`NG: イベント候補${candB.ids[i]} の地点が違う`)
+    }
+  }
+  console.log('OK: イベント候補のID引き・地点・名前が通常構築と一致')
+}
+// grant の交差側代表引き（groupReps）: 全信号エッジ・複数時刻で
+// 通常構築と詰め替え後の優先要求応答が一致するか
+{
+  const priA = new SignalPriority(netA)
+  const priB = new SignalPriority(netB)
+  let checked = 0
+  for (const e of netA.allEdges) {
+    if (e.signal < 0 || e.signalGroup < 0) continue
+    for (const now of [0, 13.7, 41.2, 65.9]) {
+      const req = { edge: e.id, dist: 90, eta: 9 }
+      const ua = priA.request(1000 + checked, req, now)
+      const ub = priB.request(1000 + checked, req, now)
+      if (JSON.stringify(ua) !== JSON.stringify(ub)) {
+        throw new Error(`NG: grant応答が違う（edge=${e.id}, now=${now}）`)
+      }
+      priA.release(1000 + checked, now + 1, 'cancel')
+      priB.release(1000 + checked, now + 1, 'cancel')
+      checked++
+    }
+  }
+  assert(checked > 0, `grant代表引きの応答が全信号エッジで一致（${checked}件）`)
+}
 
 console.log('全て合格')

@@ -310,6 +310,21 @@ function makeRng(seed: number): () => number {
   }
 }
 
+/**
+ * 累積重み weights（単調非減少）から、weights[i] >= r になる最初の添字を二分探索で引く。
+ * scatter の初期配置と spawn の再配置で使う。線形探索と同じ添字を返す
+ * （r = 0 なら先頭、重み0の区間は飛ばす。tools/test-sim-network-compact.ts で検証）
+ */
+export function weightedPickIndex(weights: ArrayLike<number>, r: number): number {
+  let lo = 0, hi = weights.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (weights[mid] < r) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
 const laneKey = (edge: number, lane: number) => edge * 8 + lane
 /** 車線リスト（並び替え確認をした tick をリスト自体に覚えさせる） */
 type LaneList = Vehicle[] & { sortRound?: number }
@@ -530,9 +545,9 @@ export class TrafficSim {
 
   /**
    * pool / entries が抱える Edge 参照を、現在の net.allEdges へ差し替える。
-   * RoadNetwork.compactForSimulation()（オフラインWorkerのCSR詰め替え）の後に呼ぶ。
+   * RoadNetwork.compactForSimulation()（サーバー／オフラインWorkerのCSR詰め替え）の後に呼ぶ。
    * 詰め替え前の旧 Edge を pool 経由で生かし続けないためで、並び順・エッジ番号は
-   * 同じなので MOB の挙動は変わらない。サーバーでは詰め替えをしないので呼ばない
+   * 同じなので MOB の挙動は変わらない
    */
   refreshEdgeRefs(): void {
     this.pool = this.pool.map((e) => this.net.allEdgeById(e.id)!)
@@ -1235,12 +1250,16 @@ export class TrafficSim {
     const edges = this.pool
     if (edges.length === 0) return
     let total = 0
-    const weights = edges.map((e) => (total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))))
+    const weights = new Float64Array(edges.length)
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i]
+      weights[i] = total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))
+    }
     for (const v of this.vehicles) {
       const r = this.rng() * total
-      let i = 0
-      while (weights[i] < r) i++
-      const e = edges[i]
+      // 累積重みへの二分探索（線形探索だと台数×プール本数で、一都三県の
+      // 一般道プールでは初期配置が秒級に伸びる）。選ばれる添字は従来と同一
+      const e = edges[weightedPickIndex(weights, r)]
       v.edge = e.id
       // 自転車は必ず一番左（lane 0。描画側で道路の左端から0.5mの位置に置く）
       v.lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)
@@ -1613,13 +1632,7 @@ export class TrafficSim {
     let s0 = 0
     if (this.mode !== 'motorway') {
       const r = this.rng() * this.poolTotal
-      let lo = 0, hi = this.poolWeights.length - 1
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1
-        if (this.poolWeights[mid] < r) lo = mid + 1
-        else hi = mid
-      }
-      e = this.pool[lo]
+      e = this.pool[weightedPickIndex(this.poolWeights, r)]
       s0 = this.rng() * e.length * 0.5
     }
     const lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)

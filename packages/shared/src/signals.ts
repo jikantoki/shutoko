@@ -304,7 +304,7 @@ export class SignalPriority {
 
   /**
    * 交差点ごとの代表エッジ参照を、現在の net.allEdges へ差し替える。
-   * RoadNetwork.compactForSimulation()（オフラインWorkerのCSR詰め替え）の後に呼ぶ。
+   * RoadNetwork.compactForSimulation()（サーバー／オフラインWorkerのCSR詰め替え）の後に呼ぶ。
    * 詰め替え前の旧 Edge（と折れ線プールのチャンク）を生かし続けないためで、
    * 代表の選び方は同じなので制御の挙動は変わらない
    */
@@ -523,7 +523,12 @@ export class SignalPriority {
     const shift = this.control.shiftOf(group)
     // 現在の実効色（通常周期。ロックがない交差点に区間は残っていない想定）
     const phP = signalPhaseShifted(edge, now, shift)
-    const crossEdge = this.net.allEdges.find((e) => e.signalGroup === group && e.signal === q) ?? edge
+    // 交差側の代表エッジは構築時に集めた groupReps から引く（全エッジ線形探索は
+    // 一都三県で有向約320万本を毎回なめるため、人数×信号通過でtickスパイクになる）。
+    // 同じグループ・同じ現示のエッジは signalOffset / signalGreen / signalStart が
+    // 全て同じ（assignSignalTiming がグループ単位で割り当てる）ので、代表が
+    // 最初に見つかるエッジと違っても位相判定は変わらない
+    const crossEdge = this.groupReps.get(group)?.[q] ?? edge
     const phQ = signalPhaseShifted(crossEdge, now, shift)
     const segs: SignalSegment[] = []
     const seg = (t0: number, t1: number, cp: SignalColor, cq: SignalColor) => {

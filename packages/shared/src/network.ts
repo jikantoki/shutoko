@@ -626,7 +626,7 @@ export function signalPhaseShifted(edge: Edge, time: number, shift: number): { s
 
 export interface RoadNetworkOptions {
   /**
-   * 交通シミュレーション専用（オフラインWorker用）。
+   * 交通シミュレーション専用（サーバーとオフラインWorker用）。
    * 表示・案内・違反判定にしか使わないフィールド（dest・駐車禁止・バスレーン・
    * 転回禁止・制限速度の出どころ・テーパー）を持たず、構築後に信号・一時停止の
    * 割り当て元である points も捨てる。信号の付き方・中心線のずらし・つながりは
@@ -773,8 +773,9 @@ export class RoadNetwork {
    * それらの構築時キャッシュ（edgeGeom・停止線 junctions・渋滞ジオメトリ）は
    * 折れ線を全エッジ分なめるため、詰め替え前（通常の Edge）の方が速い。
    * 詰め替え後に next / prev へ push したり subdivide / shiftLateral を呼ぶことは
-   * できない（構築時専用の操作。呼ぶと例外）。サーバー・メインスレッドでは呼ばない
-   * （表示・経路探索・交差点形状が通常の Edge を前提にしている）。
+   * できない（構築時専用の操作。呼ぶと例外）。表示・経路探索・交差点形状が
+   * 通常の Edge を前提にしているクライアントのメインスレッドでは呼ばない
+   * （サーバーは2026-12-23から simOnly 構築＋詰め替えで常駐を落としている。L1）。
    * 2回目以降は何もせず前回の統計を返す
    */
   compactForSimulation(): SimCompactStats {

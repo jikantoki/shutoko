@@ -198,16 +198,26 @@ const weatherMessage = () => JSON.stringify({ t: 'weather', ...weather.state } s
 const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
+/** 起動所要時間の計測起点（道路網の読み込み開始。構築＋CSR詰め替えの所要を起動ログに出す） */
+const bootStartedAt = Date.now()
 const networkBin = join(DATA_DIR, 'road', 'network.bin')
 const networkFile = existsSync(networkBin) ? networkBin : join(DATA_DIR, 'road', 'network.json')
 if (!existsSync(networkFile)) {
   console.error(`道路データがありません: ${networkFile}\n先に npm run data を実行してください。`)
   process.exit(1)
 }
+// サーバーは交通シミュレーション・信号・渋滞・配信しかしないため simOnly で構築し、
+// 構築後に compactForSimulation() で型付き配列CSRへ詰め替えて常駐を落とす（L1）。
+// simOnly / CSR詰め替えで欠けるのは dest・駐車禁止・バスレーン・制限速度の出どころ・
+// テーパー・転回禁止・points と、詰め替え後の name / ref で、サーバーが使うのは
+// このうちイベント地点名（name / ref）だけ。候補の名前は詰め替え前に写しておく
+// （下の eventCandidateNames）。MOB・信号・渋滞・配信の値は通常構築と同一
+// （tools/test-sim-network-compact.ts でバイト一致まで検証済み）
 const net = new RoadNetwork(
   networkFile.endsWith('.bin')
     ? decodeNetwork((() => { const b = readFileSync(networkFile); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })())
     : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData),
+  { simOnly: true },
 )
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express })
 // 一般道の MOB（番号は 100万から）
@@ -223,6 +233,25 @@ ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
 // 渋滞情報（地図の黄色・赤い線）。2秒ごとに集計して全員へ配る
 const congestion = new CongestionTracker(net)
+// 抜き打ちイベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く）。
+// 旧 Edge 参照を持ち続けると CSR詰め替え後も旧 Edge 一式（と折れ線プール）が
+// 生き残って常駐削減が効かないため、エッジIDと地点名だけを持つ。
+// 名前は詰め替えで捨てられる name / ref の写し（文字列自体は復号時の文字列表と共有）
+const eventCandidateIds: number[] = []
+const eventCandidateNames: string[] = []
+for (const e of net.edges) {
+  if (!e.sim || e.kind === 'motorway' || e.kind === 'service' || e.link || e.tunnel || e.length < 60 || e.next.length === 0) continue
+  eventCandidateIds.push(e.id)
+  eventCandidateNames.push(e.name || e.ref || '一般道')
+}
+// 構築時キャッシュ（edgeGeom・停止線・密度セル）が揃った後で CSR へ詰め替える。
+// TrafficSim の pool / entries と SignalPriority の代表エッジが抱える旧 Edge 参照も
+// 差し替えないと旧 Edge が生き残るため、続けて寄せ直す（オフラインWorkerと同じ手順）
+const compactStats = net.compactForSimulation()
+sim.refreshEdgeRefs()
+ground.refreshEdgeRefs()
+bicycle.refreshEdgeRefs()
+signalPriority.refreshEdgeRefs()
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
 // プレイヤー名は誰でも同じ名前に変えられるので使わない。
@@ -251,14 +280,13 @@ interface ActiveEvent extends Omit<ServerEvent, 'remainSec'> {
 let activeEvent: ActiveEvent | null = null
 let nextEventAt = Date.now() + (10 + Math.random() * 20) * 60 * 1000
 let eventSeq = 0
-/** イベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く） */
-const eventCandidates = net.edges.filter(
-  (e) => e.sim && e.kind !== 'motorway' && e.kind !== 'service' && !e.link && !e.tunnel && e.length >= 60 && e.next.length > 0,
-)
 /** 管理画面のセッション（トークン → 有効期限 ms とユーザーID）。サーバー再起動で全て切れる */
 const adminSessions = new Map<string, { exp: number; userId: string }>()
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
+)
+console.log(
+  `[起動] 道路網構築＋CSR詰め替え ${((Date.now() - bootStartedAt) / 1000).toFixed(1)}秒 / 有向エッジ${compactStats.edges}本・折れ線${compactStats.points}点・CSR約${Math.round(compactStats.csrBytes / 1048576)}MB / イベント候補${eventCandidateIds.length}件`,
 )
 // ヒープ上限の実効値（NODE_OPTIONS の --max-old-space-size が効いているかの確認用。
 // 一都三県規模の全域構築はピーク約3.6〜4.2GB級のため、上限がそれ未満だと起動時OOMになる）
@@ -1228,8 +1256,9 @@ function eventMessageFor(c: Client): ServerMessage {
 
 /** 抜き打ちイベントを開始する（場所は到達できる下道からランダム、報酬は1000〜5000の500刻み） */
 function startServerEvent(): void {
-  if (activeEvent || eventCandidates.length === 0) return
-  const e = eventCandidates[Math.floor(Math.random() * eventCandidates.length)]
+  if (activeEvent || eventCandidateIds.length === 0) return
+  const candIdx = Math.floor(Math.random() * eventCandidateIds.length)
+  const e = net.allEdgeById(eventCandidateIds[candIdx])!
   const s = 25 + Math.random() * Math.max(1, e.length - 50)
   const smp = net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
   activeEvent = {
@@ -1237,7 +1266,8 @@ function startServerEvent(): void {
     x: smp.x,
     y: smp.y,
     z: smp.z,
-    name: e.name || e.ref || '一般道',
+    // 詰め替え後のエッジは name / ref を持たないため、候補抽出時に写した名前を使う
+    name: eventCandidateNames[candIdx],
     radius: EVENT_RADIUS_M,
     reward: 1000 + 500 * Math.floor(Math.random() * 9),
     endsAt: Date.now() + EVENT_DURATION_MS,
