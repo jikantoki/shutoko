@@ -430,6 +430,7 @@ export class Terrain {
     const material = new THREE.MeshStandardMaterial({
       map: groundTexture(),
       color: 0x9a9ca2,
+      vertexColors: true,
       roughness: 1,
       // 掘割の部分はステンシルで穴があく（道路・鉄道のマスク）
       stencilWrite: true,
@@ -476,6 +477,7 @@ export class Terrain {
     }
     const pos = new Float32Array(w * h * 3)
     const uv = new Float32Array(w * h * 2)
+    const col = new Float32Array(w * h * 3)
     for (let j = 0; j < h; j++) {
       for (let k = 0; k < w; k++) {
         const gx = ix0 + k
@@ -488,6 +490,31 @@ export class Terrain {
         pos[v * 3 + 2] = z
         uv[v * 2] = x / 6
         uv[v * 2 + 1] = z / 6
+        // 標高と傾斜で地面の色分け（平坦な市街地は従来色、斜面は苔・土、
+        // 急斜面は岩、低地・河川敷は湿った緑褐色、高地は乾いた明色）。
+        // 低周波のむらで6m地面テクスチャの周期感も弱める。係数は控えめ
+        const y = pos[v * 3 + 1]
+        const gx1 = Math.min(gx + 1, this.meta.cols - 1)
+        const gz1 = Math.min(gz + 1, this.meta.rows - 1)
+        const slope = Math.hypot(
+          (surfaceAt(gx1, gz) - surfaceAt(gx, gz)) / 100,
+          (surfaceAt(gx, gz1) - surfaceAt(gx, gz)) / 100) / Math.max(spacing, 1)
+        let r = 1, g = 1, b = 1
+        const low = 1 - Math.min(Math.max((y - 0.5) / 4, 0), 1)
+        r *= 1 - 0.1 * low; g *= 1 - 0.02 * low; b *= 1 - 0.16 * low
+        const hill = Math.min(Math.max((y - 25) / 60, 0), 1)
+        r *= 1 + 0.05 * hill; g *= 1 + 0.03 * hill; b *= 1 - 0.04 * hill
+        const moss = Math.min(Math.max((slope - 0.12) / 0.35, 0), 1)
+        r *= 1 - 0.22 * moss; g *= 1 - 0.05 * moss; b *= 1 - 0.24 * moss
+        const rock = Math.min(Math.max((slope - 0.55) / 0.5, 0), 1)
+        r = r * (1 - rock) + 0.92 * rock
+        g = g * (1 - rock) + 0.9 * rock
+        b = b * (1 - rock) + 0.88 * rock
+        const mottle = 0.96 + 0.04 * Math.sin(x * 0.011 + Math.sin(z * 0.007) * 2.1)
+          * Math.sin(z * 0.009 + Math.sin(x * 0.006) * 1.7)
+        col[v * 3] = r * mottle
+        col[v * 3 + 1] = g * mottle
+        col[v * 3 + 2] = b * mottle
       }
     }
     const idx = new Uint32Array((w - 1) * (h - 1) * 6)
@@ -505,6 +532,7 @@ export class Terrain {
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
     geo.setIndex(new THREE.BufferAttribute(idx, 1))
     geo.computeVertexNormals()
     geo.computeBoundingSphere()

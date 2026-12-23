@@ -340,8 +340,11 @@ const fragmentShader = /* glsl */ `
   float actHome = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(23.0, 23.5, hour));
   float actWork = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(20.0, 20.5, hour));
   bool homeUse = usage == 1 || usage == 2 || (bcls >= 1 && bcls <= 3);
-  float act = usage == 5 ? 1.0 : homeUse ? actHome : actWork;
-  float litScale = mix(homeUse ? 0.18 : 0.10, 1.0, act);
+  bool factoryUse = usage == 9 || usage == 10;
+  // 工場・倉庫は夜間も一部が稼働する（物流・24時間操業）。閉店で真っ暗にはしない
+  float actFactory = 0.38 + 0.62 * actWork;
+  float act = usage == 5 ? 1.0 : homeUse ? actHome : (factoryUse ? actFactory : actWork);
+  float litScale = mix(homeUse ? 0.18 : (factoryUse ? 0.3 : 0.10), 1.0, act);
   // 1階店舗の発光（看板帯・袖看板・入口）は住宅以外の既定10:00-20:00
   float shopLit = mix(0.04, 1.0, actWork);
     int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage, bcls, bscale);
@@ -353,6 +356,15 @@ const fragmentShader = /* glsl */ `
     float rBusy = hash(vec3(sd * 41.0, 4.0, 7.0));
     if (busy > 0.25 && rBusy < busy * 0.7 && !homeUse && bh < 70.0) {
       style = rBusy < busy * 0.4 ? 4 : 9;
+    }
+    // 地域性: 原点（東京駅付近）からの距離と湾岸方向（南東）で景観を分ける。
+    // 湾岸寄りの低層・用途不明は工場・倉庫／金属パネルへ寄せ、都心はガラス寄り
+    float distC = length(vWorld.xz);
+    float baySide = smoothstep(2500.0, 9000.0, dot(normalize(vWorld.xz + vec2(1.0)), normalize(vec2(0.55, 0.84))))
+      * smoothstep(3000.0, 8000.0, distC);
+    if (baySide > 0.35 && usage == 0 && bcls == 0 && bh < 22.0
+        && hash(vec3(sd * 97.0, 8.0, 4.0)) < baySide * 0.55) {
+      style = hash(vec3(sd * 101.0, 3.0, 6.0)) < 0.6 ? 6 : 9;
     }
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
@@ -466,6 +478,13 @@ const fragmentShader = /* glsl */ `
     // 小さい建物は窓をまばらにして一軒家らしくする
     if (bscale >= 2) bayW *= 1.12;
     if (bscale == 0 && (bcls == 1 || bcls == 2)) bayW *= 1.08;
+
+    // 地域ティント（控えめ。都心は冷たく明るく、湾岸・工業は青灰に沈め、
+    // 住宅は僅かに暖色へ。実データの用途を上書きしない範囲）
+    float core = 1.0 - smoothstep(1500.0, 6500.0, distC);
+    wallCol *= mix(vec3(1.0), vec3(0.96, 1.0, 1.07), core * 0.55);
+    wallCol = mix(wallCol, wallCol * vec3(0.9, 0.96, 1.05), baySide * 0.5);
+    if (homeLike > 0.5) wallCol *= vec3(1.03, 1.0, 0.96);
 
     // 繁華街の外装: 青・白・赤・黒などはっきりした色の外装材（実写の秋葉原の青いビルなど）
     if (busy > 0.25 && (style == 4 || style == 9) && hash(vec3(sd * 53.0, 1.0, 1.0)) < busy * 0.8) {
@@ -635,6 +654,7 @@ const fragmentShader = /* glsl */ `
       density *= 0.85 + 0.5 * busy;
       if (homeLike < 0.5) density *= 0.3 + 1.25 * hash(vec3(id.y, sd * 47.0, 2.0));
       else density *= 0.75 + 0.5 * hash(vec3(id.y, sd * 47.0, 2.0));
+      if (style == 6) density *= 0.55; // 工場・倉庫は窓が少なく、点く窓は下で明るくする
       if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
       if (style == 14) density *= 1.15; // アパートも住戸の明かりが並ぶ
       if (style == 13) density *= 0.8; // 一軒家は窓が少なく明かりも控えめ
@@ -652,8 +672,13 @@ const fragmentShader = /* glsl */ `
       } else if (homeLike > 0.5 && hash(vec3(id, sd * 53.0)) > 0.94) {
         wc = vec3(0.55, 0.75, 1.25);
       }
+      // 工場夜景: ナトリウム色と冷白色が混ざる（上限は従来の窓色の範囲内）
+      if (factoryUse || style == 6) {
+        wc = tempH < 0.45 ? vec3(1.0, 0.62, 0.28) : vec3(0.78, 0.9, 1.0);
+      }
       // 明るさも窓ごとに大きくばらつく（暗い部屋・まぶしい部屋）
       wc *= (0.28 + 0.72 * pow(hash(vec3(id, 3.0)), 1.6)) * windowGlow;
+      if (style == 6) wc *= 1.25;
       // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
       float mirror = style == 2 || style == 10 ? 0.3 : 0.15;
       vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);

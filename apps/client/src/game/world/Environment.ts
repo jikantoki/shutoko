@@ -42,6 +42,8 @@ const skyFragment = /* glsl */ `
   uniform float cloudCover;
   uniform float rain;
   uniform float time;
+  uniform vec2 cityDir;
+  uniform float cityFocus;
   varying vec3 vDir;
 
   float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -84,8 +86,20 @@ const skyFragment = /* glsl */ `
     col += vec3(0.03, 0.035, 0.09) * horizonBand * pow(anti, 2.0) * sunset;
     // 夜は街明かりで地平線がオレンジに明るい（雨・曇りでは雲底に反射して強まる）
     float cityGlow = glow * (1.0 + 0.7 * cloudCover);
-    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * cityGlow;
-    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * cityGlow;
+    // 都市中心（原点方向）へ街明かりを寄せる。都心では全周が明るいまま、
+    // 郊外では中心方向の地平線だけが強く光る
+    vec2 flatD = normalize(d.xz + vec2(1e-5));
+    float towardCity = 0.5 + 0.5 * dot(flatD, cityDir);
+    float cityBias = mix(1.0, 0.45 + 1.15 * pow(towardCity, 2.0), cityFocus);
+    col += vec3(0.20, 0.09, 0.035) * exp(-y * 9.0) * cityGlow * cityBias;
+    col += vec3(0.10, 0.075, 0.05) * exp(-y * 22.0) * cityGlow * cityBias;
+    // 遠景スカイラインの窓明かり（方位セルごとの高さと点々。薄く、霧の代わり）
+    float az = atan(d.z, d.x);
+    float skyCell = floor(az * 90.0);
+    float skyH = 0.012 + 0.03 * hash2(vec2(skyCell, 7.0)) * (0.4 + 0.6 * towardCity);
+    float skyline = (1.0 - smoothstep(skyH * 0.7, skyH, y)) * step(0.35, hash2(vec2(skyCell, 13.0)));
+    float winDots = step(0.82, hash2(vec2(skyCell * 3.0 + floor(y * 260.0), floor(az * 270.0))));
+    col += vec3(1.0, 0.72, 0.42) * skyline * winDots * 0.16 * cityGlow * cityBias;
     // 太陽（本体と、まわりのにじみ）。曇りでは雲の後ろのぼんやりした明るさだけ残る。
     // 芯を強くしすぎると夕方に太陽へ向かう区間で白飛びし標識が読めなくなるため、
     // 芯の上限を下げて中間のハローで豪華さを補う（グレア上限。docs/visual-improvements.md）
@@ -235,6 +249,8 @@ export class Environment {
         cloudCover: { value: 0 },
         rain: { value: 0 },
         time: { value: 0 },
+        cityDir: { value: new THREE.Vector2(0, 1) },
+        cityFocus: { value: 0 },
       },
       vertexShader: skyVertex,
       fragmentShader: skyFragment,
@@ -544,6 +560,9 @@ export class Environment {
     u.cloudCover.value = sky.cloud
     u.rain.value = sky.rain
     u.time.value = time
+    const distOrigin = Math.hypot(focus.x, focus.z)
+    if (distOrigin > 1) u.cityDir.value.set(-focus.x / distOrigin, -focus.z / distOrigin)
+    u.cityFocus.value = Math.min(Math.max((distOrigin - 2500) / 9000, 0), 1)
 
     // 昼は遠くまで見える。夜・曇り・雨は霧で遠くを隠す（大気散乱）。
     // 霧は FOG_CLEAR より先にだけかかるので、描く最大距離で同じ濃さになるよう、その分だけ濃くする

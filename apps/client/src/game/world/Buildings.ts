@@ -50,6 +50,7 @@ export class Buildings {
   readonly material: THREE.ShaderMaterial
   private depthMaterial: THREE.MeshDepthMaterial
   readonly beaconMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.15, 0.1), toneMapped: false })
+  private beaconTime = { value: 0 }
   private fallbackMaterial: THREE.MeshStandardMaterial | null = null
   private tileSize = 500
   /** タイルの大きさ（m） */
@@ -88,6 +89,27 @@ export class Buildings {
     private terrain: Terrain | null = null,
   ) {
     this.material = createBuildingMaterial(terrain?.uniforms())
+    // 航空障害灯: 全棟同期の矩形波ではなく、棟ごとに位相をずらして滑らかに
+    // 明滅させる（一部は常時点灯寄り）。位相はインスタンス位置のハッシュ
+    this.beaconMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.beaconTime = this.beaconTime
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float beaconTime;\nvarying float vBeacon;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          #ifdef USE_INSTANCING
+            vec2 bp = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+          #else
+            vec2 bp = vec2(0.0);
+          #endif
+          float bHash = fract(sin(dot(floor(bp), vec2(127.1, 311.7))) * 43758.5453);
+          float bWave = 0.5 + 0.5 * sin((beaconTime / 2.4 + bHash) * 6.2831853);
+          float bBlink = smoothstep(0.15, 0.85, bWave);
+          vBeacon = mix(0.82, 0.12 + 0.88 * bBlink, step(0.35, bHash));`)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vBeacon;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb *= vBeacon;')
+    }
+    this.beaconMaterial.customProgramCacheKey = () => 'beacon-phase'
     // 影も地形の分だけ持ち上げる
     this.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
     applyTerrainDisplacement(this.depthMaterial, terrain?.uniforms())
@@ -608,9 +630,8 @@ export class Buildings {
     for (const t of [...this.loaded.values()]) this.unload(t)
   }
 
-  /** 航空障害灯の点滅 */
+  /** 航空障害灯の点滅（位相と明滅はシェーダー側。ここでは時刻だけ渡す） */
   tick(time: number): void {
-    const on = time % 1.6 < 0.8
-    this.beaconMaterial.color.setRGB(on ? 3 : 0.25, on ? 0.15 : 0.02, on ? 0.1 : 0.01)
+    this.beaconTime.value = time
   }
 }

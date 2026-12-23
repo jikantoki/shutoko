@@ -71,6 +71,119 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
   return buckets
 }
 
+interface YardPart { x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number; color: THREE.Color }
+
+function hash01(x: number, z: number, k: number): number {
+  let h = Math.imul(Math.round(x * 10) | 0, 374761393) ^ Math.imul(Math.round(z * 10) | 0, 668265263) ^ Math.imul(k, 974634211)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+function pointInPoly(pts: number[], x: number, z: number): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+    const xi = pts[i], zi = pts[i + 1], xj = pts[j], zj = pts[j + 1]
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
+  }
+  return inside
+}
+
+function distToEdge(pts: number[], x: number, z: number): number {
+  let best = Infinity
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3]
+    const dx = bx - ax, dz = bz - az
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / Math.max(dx * dx + dz * dz, 1e-6)))
+    best = Math.min(best, Math.hypot(x - (ax + dx * t), z - (az + dz * t)))
+  }
+  return best
+}
+
+/**
+ * 工業・倉庫用地（カテゴリ2）の大きな面に、コンテナ積みとガントリークレーン風の
+ * フレームを置く。建物・道路との衝突は土地利用ポリゴンだけでは完全には避けられない
+ * ため、辺から十分離れた内側だけに疎に置く推定配置（docs/visual-improvements.md）。
+ * 2kmグリッドでバケット化し視錐台カリングを効かせる。上限で全体量を抑える。
+ */
+function buildYards(data: LandUseData, terrain: Terrain | null): Map<string, YardPart[]> {
+  const buckets = new Map<string, YardPart[]>()
+  const palette = [0x2456a6, 0xb03a2e, 0x2e7d5b, 0xc96a1e, 0x6b7280, 0x7a3b69, 0x1f7a8c, 0x8c6d1f]
+    .map((c) => new THREE.Color(c))
+  let containers = 0
+  let cranes = 0
+  const push = (part: YardPart) => {
+    const key = `${Math.floor(part.x / 2000)}_${Math.floor(part.z / 2000)}`
+    let arr = buckets.get(key)
+    if (!arr) buckets.set(key, (arr = []))
+    arr.push(part)
+  }
+  for (const poly of data.polygons) {
+    if (poly.k !== 2 || poly.pts.length < 8) continue
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    let area2 = 0, longLen = 0, longYaw = 0
+    for (let i = 0; i + 1 < poly.pts.length; i += 2) {
+      const x = poly.pts[i], z = poly.pts[i + 1]
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x)
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z)
+      const j = (i + 2) % poly.pts.length
+      area2 += x * poly.pts[j + 1] - poly.pts[j] * z
+      const dx = poly.pts[j] - x, dz = poly.pts[j + 1] - z
+      const len = Math.hypot(dx, dz)
+      if (len > longLen) { longLen = len; longYaw = Math.atan2(-dz, dx) }
+    }
+    const area = Math.abs(area2) / 2
+    if (area < 12000 || maxX - minX < 70 || maxZ - minZ < 70) continue
+    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2
+    const cos = Math.cos(-longYaw), sin = Math.sin(-longYaw)
+    // コンテナ列（長辺方向にそろえた格子。辺から18m以上離れた点だけ）
+    for (let gx = -Math.floor((maxX - minX) / 64) * 32; gx <= (maxX - minX) / 2 && containers < 3500; gx += 32) {
+      for (let gz = -Math.floor((maxZ - minZ) / 64) * 32; gz <= (maxZ - minZ) / 2 && containers < 3500; gz += 32) {
+        const x = cx + gx * cos - gz * sin
+        const z = cz + gx * sin + gz * cos
+        if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z) < 18) continue
+        if (hash01(x, z, 1) > 0.42) continue
+        const gy = terrain?.sample(x, z) ?? 0
+        const levels = 1 + Math.floor(hash01(x, z, 2) * 3)
+        const col = palette[Math.floor(hash01(x, z, 3) * palette.length)]
+        for (let lv = 0; lv < levels; lv++) {
+          push({
+            x, y: gy + 1.3 + lv * 2.62, z, yaw: longYaw, sx: 12.2, sy: 2.6, sz: 2.44,
+            color: col.clone().multiplyScalar(0.85 + hash01(x, z, 10 + lv) * 0.3),
+          })
+          containers++
+        }
+      }
+    }
+    // ガントリークレーン風フレーム（十分大きな面に最大1基、辺から45m以上）
+    if (area > 60000 && cranes < 40 && hash01(cx, cz, 7) < 0.75) {
+      outer: for (let gx = -90; gx <= 90; gx += 45) {
+        for (let gz = -90; gz <= 90; gz += 45) {
+          const x = cx + gx * cos - gz * sin
+          const z = cz + gx * sin + gz * cos
+          if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z) < 45) continue
+          const gy = terrain?.sample(x, z) ?? 0
+          const col = new THREE.Color(hash01(x, z, 8) < 0.5 ? 0x8a9299 : 0xc7a23a)
+          const fx = Math.cos(longYaw), fz = -Math.sin(longYaw)
+          const rx = -fz, rz = fx
+          for (const a of [-16, 16]) for (const b of [-11, 11]) {
+            push({ x: x + fx * a + rx * b, y: gy + 14, z: z + fz * a + rz * b, yaw: longYaw, sx: 1.4, sy: 28, sz: 1.4, color: col })
+          }
+          for (const b of [-11, 11]) {
+            push({ x: x + rx * b, y: gy + 28.6, z: z + rz * b, yaw: longYaw, sx: 36, sy: 1.6, sz: 1.6, color: col })
+          }
+          push({ x, y: gy + 30.2, z, yaw: longYaw, sx: 1.8, sy: 1.8, sz: 52, color: col })
+          push({ x: x + rx * 14, y: gy + 28.8, z: z + rz * 14, yaw: longYaw, sx: 3.2, sy: 2.2, sz: 3.2, color: col.clone().multiplyScalar(0.7) })
+          push({ x: x + rx * 14, y: gy + 19, z: z + rz * 14, yaw: longYaw, sx: 0.14, sy: 17, sz: 0.14, color: new THREE.Color(0x222528) })
+          push({ x: x + rx * 14, y: gy + 10.2, z: z + rz * 14, yaw: longYaw, sx: 12.2, sy: 0.5, sz: 2.44, color: col.clone().multiplyScalar(0.8) })
+          cranes++
+          break outer
+        }
+      }
+    }
+  }
+  return buckets
+}
+
 export class LandUse {
   readonly group = new THREE.Group()
 
@@ -102,6 +215,31 @@ export class LandUse {
       // boundingSphere は計算済み。カテゴリ全体を1メッシュにしているので球は市全域に
       // 及び、視錐台カリングが効く場面は限られるが、無効化する理由はない。
       // タイル分割すると頂点は減る代わりに描画命令が数倍になる（全頂点でも約7.6万）ためしない
+      this.group.add(mesh)
+    }
+    // コンテナ・クレーン（2kmバケットごとのInstancedMesh）
+    const yardGeo = new THREE.BoxGeometry(1, 1, 1)
+    const yardMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.35, envMapIntensity: 0.55 })
+    const m4 = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const eul = new THREE.Euler()
+    for (const parts of buildYards(data, terrain).values()) {
+      if (parts.length === 0) continue
+      const mesh = new THREE.InstancedMesh(yardGeo, yardMat, parts.length)
+      parts.forEach((part, i) => {
+        eul.set(0, part.yaw, 0)
+        q.setFromEuler(eul)
+        m4.compose(
+          new THREE.Vector3(part.x, part.y, part.z), q,
+          new THREE.Vector3(part.sx, part.sy, part.sz))
+        mesh.setMatrixAt(i, m4)
+        mesh.setColorAt(i, part.color)
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      mesh.computeBoundingSphere()
+      mesh.castShadow = true
+      mesh.receiveShadow = true
       this.group.add(mesh)
     }
   }

@@ -106,7 +106,18 @@ export class WetRoadReflection {
           puddle += 0.55 * sin(puddleP.x * 2.7 + 1.3) * sin(puddleP.y * 2.45 - 0.7);
           float puddleMask = 0.45 + 0.55 * smoothstep(-0.55, 0.75, puddle);
           float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel) * puddleMask;
-          gl_FragColor = vec4(col.rgb, a);
+          // 雨粒の波紋リング（セルごとに中心と位相。反射が弱い所にも薄く出す。
+          // 雨そのものの強さは受け取らないため濡れ具合に比例した控えめな強さ）
+          vec2 cellP = puddleP * 2.6;
+          vec2 cellId = floor(cellP);
+          float cellH = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+          vec2 cellC = cellId + 0.5 + (vec2(cellH, fract(cellH * 7.31)) - 0.5) * 0.6;
+          float ringR = fract(uTime * 0.55 + cellH * 3.7);
+          float ring = smoothstep(0.05, 0.0, abs(length(cellP - cellC) - ringR * 0.48))
+            * (1.0 - ringR) * puddleMask;
+          vec3 outCol = col.rgb + vec3(0.55, 0.62, 0.72) * ring * 0.16;
+          float outA = max(a, ring * uStrength * fade * 0.35);
+          gl_FragColor = vec4(outCol, outA);
         }
       `,
     })
