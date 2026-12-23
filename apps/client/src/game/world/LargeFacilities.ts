@@ -22,6 +22,7 @@
 import * as THREE from 'three'
 import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { largeFacilityDesign } from './textures.ts'
+import { remapGenericChain } from './largeChain.ts'
 import { LARGE_FIT } from './landmarkFit.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
@@ -80,7 +81,8 @@ export class LargeFacilities {
       if (!src.poly || src.poly.length < 6 || src.h < 3) continue
       const fit = LARGE_FIT.find((f) => Math.abs(f.x - src.poly[0]) < 0.05 && Math.abs(f.z - src.poly[1]) < 0.05)
       if (fit && !fit.poly) continue
-      const b = fit?.poly ? { ...src, poly: fit.poly } : src
+      const fitted = fit?.poly ? { ...src, poly: fit.poly } : src
+      const b = remapGenericChain(fitted)
       let cx = 0
       let cz = 0
       const n = b.poly.length / 2

@@ -2513,6 +2513,7 @@ type LargeFacade =
   | 'arcade'
   | 'pachinko'
   | 'izakaya'
+  | 'supermarket'
 const LARGE_DESIGNS: Record<string, [string, string, string, string, string, number, LargeFacade]> = {
   donki: ['#1a1a1a', '#1a1a1a', '#FFD400', '#E60012', 'ドン・キホーテ', 0x2a2a2a, 'donki'],
   aeon: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'AEON', 0xd8d8d4, 'mall'],
@@ -2547,6 +2548,106 @@ const LARGE_DESIGNS: Record<string, [string, string, string, string, string, num
   lumine: ['#ECEFF1', '#14141F', '#ffffff', '#C9A227', 'LUMINE', 0xc8ccd0, 'mall'],
   atre: ['#F4EFE4', '#ffffff', '#6B4A2B', '#6B4A2B', 'アトレ', 0xd8cfbc, 'mall'],
   parco: ['#F2F2F0', '#14141F', '#ffffff', '#14141F', 'PARCO', 0xd8d8d4, 'mall'],
+  // 郊外・田舎地域で増えた大型商業施設（スーパー・ホームセンター・駅ビル・シネマ等）
+  yorkmart: ['#F2F2F0', '#ffffff', '#005BAC', '#FFC400', 'ヨークマート', 0xd8d8d4, 'supermarket'],
+  lalagarden: ['#F2F2F0', '#ffffff', '#009A8C', '#E6007E', 'ララガーデン', 0xd8d8d4, 'mall'],
+  life: ['#F2F2F0', '#ffffff', '#E60012', '#009944', 'ライフ', 0xd8d8d4, 'supermarket'],
+  okstore: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'オーケーストア', 0xd8d8d4, 'supermarket'],
+  summit: ['#F2F2F0', '#ffffff', '#0B4F7A', '#29ABE2', 'サミット', 0xd8d8d4, 'supermarket'],
+  maruetsu: ['#F2F2F0', '#ffffff', '#C8102E', '#C8102E', 'マルエツ', 0xd8d8d4, 'supermarket'],
+  yaoko: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'ヤオコー', 0xd8d8d4, 'supermarket'],
+  seiyu: ['#F2F2F0', '#005BAC', '#ffffff', '#29ABE2', '西友', 0xd8d8d4, 'supermarket'],
+  inageya: ['#F2F2F0', '#ffffff', '#009944', '#E60012', 'いなげや', 0xd8d8d4, 'supermarket'],
+  belc: ['#F2F2F0', '#ffffff', '#C8102E', '#FFC400', 'ベルク', 0xd8d8d4, 'supermarket'],
+  belx: ['#F2F2F0', '#C8102E', '#ffffff', '#1a1a1a', 'ベルクス', 0xd8d8d4, 'supermarket'],
+  lopia: ['#F2F2F0', '#ffffff', '#C8102E', '#FFD400', 'ロピア', 0xd8d8d4, 'supermarket'],
+  gyomu: ['#F2F2F0', '#009944', '#ffffff', '#FFD400', '業務スーパー', 0xd8d8d4, 'supermarket'],
+  olympic: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'オリンピック', 0xd8d8d4, 'supermarket'],
+  tokyustore: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', '東急ストア', 0xd8d8d4, 'supermarket'],
+  tobustore: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '東武ストア', 0xd8d8d4, 'supermarket'],
+  keikyustore: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', '京急ストア', 0xd8d8d4, 'supermarket'],
+  sotetsu: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '相鉄ローゼン', 0xd8d8d4, 'supermarket'],
+  coop: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'コープ', 0xd8d8d4, 'supermarket'],
+  beisia: ['#F2F2F0', '#ffffff', '#C8102E', '#005BAC', 'ベイシア', 0xd8d8d4, 'supermarket'],
+  apita: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'アピタ', 0xd8d8d4, 'mall'],
+  daiei: ['#F2F2F0', '#ffffff', '#E87722', '#E87722', 'ダイエー', 0xd8d8d4, 'supermarket'],
+  maxvalu: ['#F2F2F0', '#ffffff', '#009944', '#E60012', 'マックスバリュ', 0xd8d8d4, 'supermarket'],
+  kasumi: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'カスミ', 0xd8d8d4, 'supermarket'],
+  mamiymart: ['#F2F2F0', '#ffffff', '#C8102E', '#FFC400', 'マミーマート', 0xd8d8d4, 'supermarket'],
+  aoba: ['#F2F2F0', '#ffffff', '#009944', '#E87722', '食品館あおば', 0xd8d8d4, 'supermarket'],
+  sanwa: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '三和', 0xd8d8d4, 'supermarket'],
+  ozeki: ['#F2F2F0', '#ffffff', '#C8102E', '#C8102E', 'オオゼキ', 0xd8d8d4, 'supermarket'],
+  comodi: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'コモディイイダ', 0xd8d8d4, 'supermarket'],
+  trial: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'トライアル', 0xd8d8d4, 'supermarket'],
+  mitsuioutlet: ['#F2F2F0', '#14264C', '#ffffff', '#C9A227', '三井アウトレットパーク', 0xd8d8d4, 'mall'],
+  isetan: ['#F2F2F0', '#ffffff', '#1a1a1a', '#C8102E', '伊勢丹', 0xd8d8d4, 'department'],
+  sogo: ['#F2F2F0', '#ffffff', '#0B4F7A', '#0B4F7A', 'そごう', 0xd8d8d4, 'department'],
+  maruhiro: ['#F2F2F0', '#ffffff', '#C8102E', '#C8102E', '丸広', 0xd8d8d4, 'department'],
+  kojima: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', 'コジマ', 0xd8d8d4, 'electronics'],
+  sofmap: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'ソフマップ', 0xd8d8d4, 'electronics'],
+  joyfulhonda: ['#F2F2F0', '#E87722', '#ffffff', '#005BAC', 'ジョイフル本田', 0xd8d8d4, 'warehouse'],
+  komeri: ['#F2F2F0', '#ffffff', '#009944', '#009944', 'コメリ', 0xd8d8d4, 'warehouse'],
+  royalhome: ['#F2F2F0', '#ffffff', '#005BAC', '#E87722', 'ロイヤルホームセンター', 0xd8d8d4, 'warehouse'],
+  keiyode2: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'ケーヨーデイツー', 0xd8d8d4, 'warehouse'],
+  sekichu: ['#F2F2F0', '#ffffff', '#009944', '#E87722', 'セキチュー', 0xd8d8d4, 'warehouse'],
+  unidy: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'ユニディ', 0xd8d8d4, 'warehouse'],
+  doit: ['#F2F2F0', '#ffffff', '#E87722', '#005BAC', 'ドイト', 0xd8d8d4, 'warehouse'],
+  muji: ['#F2F2F0', '#F4EFE4', '#7A1F1F', '#7A1F1F', '無印良品', 0xd8d8d4, 'mall'],
+  uniqlo: ['#F2F2F0', '#E60012', '#ffffff', '#E60012', 'ユニクロ', 0xd8d8d4, 'mall'],
+  shimamura: ['#F2F2F0', '#ffffff', '#C8102E', '#005BAC', 'しまむら', 0xd8d8d4, 'warehouse'],
+  workman: ['#F2F2F0', '#005BAC', '#ffffff', '#FFD400', 'ワークマン', 0xd8d8d4, 'warehouse'],
+  sportsdepo: ['#F2F2F0', '#005BAC', '#ffffff', '#E60012', 'スポーツデポ', 0xd8d8d4, 'warehouse'],
+  xebio: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'ゼビオ', 0xd8d8d4, 'warehouse'],
+  alpen: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'アルペン', 0xd8d8d4, 'warehouse'],
+  atrevi: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', 'アトレヴィ', 0xd8d8d4, 'mall'],
+  ikspiari: ['#F2F2F0', '#F4EFE4', '#6B4A2B', '#C9A227', 'イクスピアリ', 0xd8d8d4, 'mall'],
+  dex: ['#F2F2F0', '#ffffff', '#0B4F7A', '#29ABE2', 'デックス東京ビーチ', 0xd8d8d4, 'mall'],
+  aquacity: ['#F2F2F0', '#ffffff', '#0B4F7A', '#29ABE2', 'アクアシティ', 0xd8d8d4, 'mall'],
+  treccia: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'トレッサ横浜', 0xd8d8d4, 'mall'],
+  joinus: ['#F2F2F0', '#14264C', '#ffffff', '#C9A227', 'ジョイナス', 0xd8d8d4, 'mall'],
+  cial: ['#F2F2F0', '#14264C', '#ffffff', '#29ABE2', 'CIAL', 0xd8d8d4, 'mall'],
+  rise: ['#F2F2F0', '#ffffff', '#009944', '#29ABE2', 'ライズ', 0xd8d8d4, 'mall'],
+  etomo: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', 'etomo', 0xd8d8d4, 'mall'],
+  odakyuox: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'Odakyu OX', 0xd8d8d4, 'supermarket'],
+  keiostore: ['#F2F2F0', '#ffffff', '#C2185B', '#005BAC', '京王ストア', 0xd8d8d4, 'supermarket'],
+  peacock: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'ピーコックストア', 0xd8d8d4, 'supermarket'],
+  kinokuniya: ['#F2F2F0', '#ffffff', '#0E6E3A', '#C9A227', '紀ノ国屋', 0xd8d8d4, 'supermarket'],
+  fuji: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'フジ', 0xd8d8d4, 'supermarket'],
+  ecos: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'エコス', 0xd8d8d4, 'supermarket'],
+  top: ['#F2F2F0', '#ffffff', '#C8102E', '#FFC400', '生鮮市場TOP', 0xd8d8d4, 'supermarket'],
+  sendou: ['#F2F2F0', '#ffffff', '#C8102E', '#FFC400', 'せんどう', 0xd8d8d4, 'supermarket'],
+  naritaya: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'ナリタヤ', 0xd8d8d4, 'supermarket'],
+  valor: ['#F2F2F0', '#ffffff', '#005BAC', '#E60012', 'バロー', 0xd8d8d4, 'supermarket'],
+  wanzmall: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'ワンズモール', 0xd8d8d4, 'mall'],
+  mona: ['#F2F2F0', '#ffffff', '#C2185B', '#FFC400', 'MONA', 0xd8d8d4, 'mall'],
+  frente: ['#F2F2F0', '#ffffff', '#009944', '#29ABE2', 'フレンテ', 0xd8d8d4, 'mall'],
+  frel: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'フレル', 0xd8d8d4, 'mall'],
+  plare: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'プラーレ', 0xd8d8d4, 'mall'],
+  apire: ['#F2F2F0', '#ffffff', '#C8102E', '#FFC400', 'アピレ', 0xd8d8d4, 'mall'],
+  southwood: ['#F2F2F0', '#ffffff', '#009944', '#C9A227', 'サウスウッド', 0xd8d8d4, 'mall'],
+  grandberry: ['#F2F2F0', '#ffffff', '#0E6E3A', '#C9A227', 'グランベリーパーク', 0xd8d8d4, 'mall'],
+  emio: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', 'エミオ', 0xd8d8d4, 'mall'],
+  beans: ['#F2F2F0', '#ffffff', '#009944', '#FFC400', 'ビーンズ', 0xd8d8d4, 'mall'],
+  perie: ['#F2F2F0', '#14264C', '#ffffff', '#C9A227', 'ペリエ', 0xd8d8d4, 'mall'],
+  shapo: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'シャポー', 0xd8d8d4, 'mall'],
+  celeo: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', 'セレオ', 0xd8d8d4, 'mall'],
+  ecuto: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', 'エキュート', 0xd8d8d4, 'mall'],
+  gransta: ['#F2F2F0', '#14264C', '#ffffff', '#C9A227', 'グランスタ', 0xd8d8d4, 'mall'],
+  terracemall: ['#F2F2F0', '#ffffff', '#0E6E3A', '#29ABE2', 'テラスモール', 0xd8d8d4, 'mall'],
+  toho: ['#F2F2F0', '#0B4F7A', '#ffffff', '#29ABE2', 'TOHOシネマズ', 0xd8d8d4, 'entertainment'],
+  aeoncinema: ['#F2F2F0', '#ffffff', '#C2185B', '#C2185B', 'イオンシネマ', 0xd8d8d4, 'entertainment'],
+  movix: ['#F2F2F0', '#005BAC', '#ffffff', '#29ABE2', 'MOVIX', 0xd8d8d4, 'entertainment'],
+  unitedcinema: ['#F2F2F0', '#14264C', '#ffffff', '#29ABE2', 'ユナイテッド・シネマ', 0xd8d8d4, 'entertainment'],
+  cinema109: ['#F2F2F0', '#1a1a1a', '#ffffff', '#E60012', '109シネマズ', 0xd8d8d4, 'entertainment'],
+  matsuya: ['#F2F2F0', '#ffffff', '#1a1a1a', '#C9A227', '松屋', 0xd8d8d4, 'department'],
+  hankyu: ['#F2F2F0', '#ffffff', '#6B4A2B', '#C9A227', '阪急', 0xd8d8d4, 'department'],
+  tokyuplaza: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', '東急プラザ', 0xd8d8d4, 'mall'],
+  ginzasix: ['#F2F2F0', '#1a1a1a', '#ffffff', '#C9A227', 'GINZA SIX', 0xd8d8d4, 'department'],
+  sunshine: ['#F2F2F0', '#ffffff', '#0B4F7A', '#29ABE2', 'サンシャインシティ', 0xd8d8d4, 'mall'],
+  divercity: ['#F2F2F0', '#ffffff', '#005BAC', '#E87722', 'ダイバーシティ東京', 0xd8d8d4, 'mall'],
+  laqua: ['#F2F2F0', '#ffffff', '#009A8C', '#29ABE2', 'ラクーア', 0xd8d8d4, 'mall'],
+  laforet: ['#F2F2F0', '#1a1a1a', '#ffffff', '#E6007E', 'ラフォーレ原宿', 0xd8d8d4, 'mall'],
+  shibuya109: ['#F2F2F0', '#1a1a1a', '#ffffff', '#E6007E', 'SHIBUYA109', 0xd8d8d4, 'mall'],
   // ゲームセンター系。窓の少ない壁にネオン風の縦帯とポスター風色面を付け、
   // 壁地色・アクセント・看板の組み合わせで系列ごとに分ける。
   taito: ['#0E2A5C', '#ffffff', '#0B4EA2', '#E60012', 'タイトーステーション', 0x0a1f42, 'arcade'],
@@ -2792,6 +2893,21 @@ export function largeFacilityDesign(chain: string): LargeFacilityDesign {
       wctx.fillRect(58 + i * 128, 166, 58, 28)
     }
     band(232, 10, '#FACC15')
+  } else if (facade === 'supermarket') {
+    // スーパー: 上部の系列色帯＋横長のガラス帯＋入口まわりの色帯。
+    // モールより窓を少なくし、郊外の平屋・低層店舗らしくする。
+    band(0, 34, accent)
+    band(34, 8, signFg === '#ffffff' ? accent : signFg)
+    seams(86)
+    wctx.fillStyle = winCol
+    wctx.fillRect(0, 92, 512, 54)
+    wctx.fillStyle = 'rgba(190,220,245,0.45)'
+    wctx.fillRect(0, 92, 512, 14)
+    wctx.fillStyle = seamCol
+    for (let x = 0; x < 512; x += 64) wctx.fillRect(x, 92, 3, 54)
+    band(158, 14, accent)
+    wctx.fillStyle = winCol
+    for (let x = 30; x < 512; x += 128) wctx.fillRect(x, 196, 72, 28)
   } else {
     // mall: 階ごとの横帯と連続ガラス。窓は横長にまとめ、パネル目地は粗くする。
     band(0, 26, accent)
