@@ -115,7 +115,14 @@ assert(JSON.stringify(signalPlacements({ simLanes: 1, limit: 40, oneway: false, 
 assert(JSON.stringify(signalPlacements({ simLanes: 1, limit: 50, oneway: false, median: false })) === '["farLeft","nearRight"]', '基本は左奥と右手前')
 assert(signalPlacements({ simLanes: 2, limit: 50, oneway: false, median: false }).includes('nearLeft'), '片道2車線以上・50km以上は左手前も')
 assert(!signalPlacements({ simLanes: 2, limit: 40, oneway: false, median: false }).includes('nearLeft'), '40km制限では左手前なし')
-assert(JSON.stringify(signalPlacements({ simLanes: 2, limit: 60, oneway: true, median: true })) === '["farLeft","nearLeft"]', '中央分離帯は左奥と左手前')
+assert(JSON.stringify(signalPlacements({ simLanes: 2, limit: 60, oneway: true, median: true })) === '["farLeft","nearMedian","nearLeftPed"]', '中央分離帯のある大きな道路（片道2車線以上）は左奥と中央分離帯手前、左手前は歩行者のみ')
+assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 40, oneway: true, median: true })) === '["farLeft","nearMedian","nearLeftPed"]', '中央分離帯のある大きな道路は40km制限でも同じ')
+assert(JSON.stringify(signalPlacements({ simLanes: 1, limit: 60, oneway: true, median: true })) === '["farLeft","nearLeft"]', '中央分離帯があっても1車線の狭い道は従来どおり左奥と左手前')
+{
+  const src = (await import('node:fs')).readFileSync(new URL('../apps/client/src/game/world/Signals.ts', import.meta.url), 'utf8')
+  assert(src.includes("pedOnly: place === 'nearLeftPed'"), '左手前は歩行者信号機のみ（車両用灯器を出さない）')
+  assert(src.includes('poleLatMedian') && src.includes('headLatMedian'), '車両用は中央分離帯の手前に柱を立て分離帯側の車線へ腕を伸ばす')
+}
 assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 60, oneway: true, median: false })) === '["farLeft","farRight","nearLeft"]', '一方通行は左奥と右奥（速い多車線は左手前も）')
 // 右側配置の腕の長さは左奥の鏡写し（右手前だけ生成される場合も同じ計算）
 assert(Math.abs(signalRightHeadLat(5.0, 3.2) - 1.8) < 1e-9, '右手前の灯器は電柱から左奥と同じ長さの腕で付く')

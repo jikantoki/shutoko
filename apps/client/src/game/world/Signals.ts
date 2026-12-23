@@ -125,16 +125,20 @@ interface Site {
   sharedPole: boolean
   /** 灯器中心の前後ずれ（共有時は対向灯器の裏側へ HEAD.d ぶん手前） */
   headDx: number
+  /** 歩行者信号機だけの配置か（中央分離帯のある大きな道路の左手前。車両用灯器は出さない） */
+  pedOnly: boolean
 }
 
-export type SignalPlace = 'farLeft' | 'nearRight' | 'nearLeft' | 'farRight'
+export type SignalPlace = 'farLeft' | 'nearRight' | 'nearLeft' | 'farRight' | 'nearMedian' | 'nearLeftPed'
 
 /**
  * 車両用信号機の配置（全国共通、2026-12-24 実写比較）。
  * 基本は左奥（交差点を超えてすぐ）と右手前。片道2車線以上かつ
  * 時速50km以上では左手前（停止線すぐ）にも付ける。中央分離帯が
- * ある道路は右手前を省略して左奥と左手前。生活道路（1車線・
- * 40km/h以下）は左奥だけ。生活道路を除く一方通行は右手前を
+ * ある大きな道路（片道2車線以上）は左手前を歩行者信号機だけにし、
+ * 車両用は左奥と中央分離帯の手前（分離帯の先端付近）に付ける。
+ * 中央分離帯があっても1車線等の狭い道は従来どおり左奥と左手前。
+ * 生活道路（1車線・40km/h以下）は左奥だけ。生活道路を除く一方通行は右手前を
  * 表示せず左奥と右奥。表示側だけの切り替えで、MOB の停止判定や
  * 信号の色・位相（同一交差点で共通）には影響しない。
  */
@@ -142,7 +146,7 @@ export function signalPlacements(e: { simLanes: number; limit: number; oneway: b
   const living = e.simLanes <= 1 && e.limit <= 40
   if (living) return ['farLeft']
   const nearLeft = e.simLanes >= 2 && e.limit >= 50
-  if (e.median) return ['farLeft', 'nearLeft']
+  if (e.median) return e.simLanes >= 2 ? ['farLeft', 'nearMedian', 'nearLeftPed'] : ['farLeft', 'nearLeft']
   if (e.oneway) return nearLeft ? ['farLeft', 'farRight', 'nearLeft'] : ['farLeft', 'farRight']
   return nearLeft ? ['farLeft', 'nearRight', 'nearLeft'] : ['farLeft', 'nearRight']
 }
@@ -394,8 +398,16 @@ export class Signals {
     const armLength = headLatL - poleLatL
     const poleLatR = road.width / 2 + Math.max(0.45, sidewalkWidth(road) * 0.55)
     const headLatR = signalRightHeadLat(poleLatR, armLength)
+    // 中央分離帯の手前: 分離帯のある側（ふつうは右）の車道端のすぐ外に柱を立て、
+    // 腕を分離帯側の車線の上へ伸ばす（2026-12-24 木更津市国道16号の実画面）
+    const medianBits = J.median[e.id] ?? 0
+    const medianSide = (medianBits & 2) !== 0 ? 1 : -1
+    const poleLatMedian = medianSide * (road.width / 2 + 0.6)
+    const headLatMedian = medianSide > 0
+      ? RoadNetwork.laneOffset(road, Math.max(0, road.simLanes - 1))
+      : RoadNetwork.laneOffset(road, 0)
     const places = signalPlacements({
-      simLanes: e.simLanes, limit: e.limit, oneway: e.oneway, median: (J.median[e.id] ?? 0) !== 0,
+      simLanes: e.simLanes, limit: e.limit, oneway: e.oneway, median: medianBits !== 0,
     })
     // 左奥の基準点: 交差点を超えてすぐ。直進先の道路があればその入口付近、
     // なければ終点から交差点の幅ぶん先へ進めた点
@@ -487,15 +499,15 @@ export class Signals {
       return { x: ofar.x, y: ofar.y, z: ofar.z, poleLat: -opoleLat, headLat: -oheadLatL }
     }
     const shared = places.includes('nearRight') ? sharedNearRight() : null
-    const primaryPlace: SignalPlace = places.includes('nearLeft') ? 'nearLeft' : 'farLeft'
+    const primaryPlace: SignalPlace = places.includes('nearLeftPed') ? 'nearLeftPed' : places.includes('nearLeft') ? 'nearLeft' : 'farLeft'
     const created: Site[] = []
     for (const place of places) {
       const isFar = place === 'farLeft' || place === 'farRight'
       const isRight = place === 'nearRight' || place === 'farRight'
       const useShared = place === 'nearRight' && shared !== null
       let anchor = useShared ? shared : isFar ? far : { x: smp.x, y: smp.y, z: smp.z }
-      let poleLat = useShared ? shared.poleLat : isRight ? poleLatR : poleLatL
-      const headLat = useShared ? shared.headLat : isRight ? headLatR : headLatL
+      let poleLat = useShared ? shared.poleLat : place === 'nearMedian' ? poleLatMedian : isRight ? poleLatR : poleLatL
+      const headLat = useShared ? shared.headLat : place === 'nearMedian' ? headLatMedian : isRight ? headLatR : headLatL
       const rx = -smp.dz, rz = smp.dx
       // 柱が車道の上・交差点の床・中央分離帯の中なら、まず前後・外側へ
       // ずらして立てられる所を探す。探さずに落とすと、広い交差点では
@@ -504,6 +516,9 @@ export class Signals {
       if (!useShared && !road.bridge && !road.tunnel) {
         const blocked = (ax: number, az: number, lat: number) => {
           const px = ax + rx * lat, pz = az + rz * lat
+          // 中央分離帯の手前の柱は分離帯の中に立てるのが目的なので、
+          // 分離帯判定では落とさず、交差点の床と車道の上だけ避ける
+          if (place === 'nearMedian') return J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz) === 'road'
           return J.contains(px, pz, 0.3) || roadsideBlock(net, px, pz) !== null
         }
         if (blocked(anchor.x, anchor.z, poleLat)) {
@@ -539,6 +554,7 @@ export class Signals {
         tokyo, place, primary: place === primaryPlace,
         sharedPole: useShared,
         headDx: useShared ? -HEAD.d : 0,
+        pedOnly: place === 'nearLeftPed',
       }
       created.push(site)
       this.sites.push(site)
@@ -733,22 +749,30 @@ export class Signals {
       if (!s.sharedPole) {
         for (const im of this.poles) this.put(im, poleK, s, BACK, -0.15, s.poleLat)
         poleK++
-        // 腕は柱から灯器の反対側の端まで（右側の柱では左向きに伸びる）
-        const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
-        const len = Math.abs(armTip - s.poleLat)
-        this.sc.set(1, 1, len)
-        if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
-        else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+        if (!s.pedOnly) {
+          // 腕は柱から灯器の反対側の端まで（右側の柱では左向きに伸びる）
+          const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
+          const len = Math.abs(armTip - s.poleLat)
+          this.sc.set(1, 1, len)
+          if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+          else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+        }
       }
       const near = (s.x - x) ** 2 + (s.z - z) ** 2 < DETAIL_SHOW * DETAIL_SHOW
-      if (near) {
+      if (s.pedOnly) {
+        // 左手前は歩行者信号機のみ（車両用灯器・点灯灯は出さない）
+        this.lampIndex.push(-1)
+        this.lampNear.push(false)
+      } else if (near) {
         this.lampIndex.push(lampK++)
         this.lampNear.push(true)
       } else {
         this.lampIndex.push(lampFarK++)
         this.lampNear.push(false)
       }
-      if (s.tokyo) {
+      if (s.pedOnly) {
+        // 車両用灯器なし
+      } else if (s.tokyo) {
         if (near) {
           for (const im of this.headsTokyo) this.put(im, tokyoK, s, s.headDx, ARM_Y, s.headLat)
           if (!s.sharedPole) this.putWire(wireK++, s, s.headLat)
@@ -914,17 +938,19 @@ export class Signals {
       const sc = this.sc.set(hs, hs, hs)
       const lampMesh = this.lampNear[i] ? this.lamps : this.lampsFar
       const li = this.lampIndex[i]
-      // 道府県式は下向き10度。灯の位置も灯器中心まわりに回す
-      const pitch = s.tokyo ? 0 : OTHER_TILT
-      const ldx = (-HEAD.d / 2 - 0.004) * hs
-      this.put(
-        lampMesh, li, s,
-        s.headDx + ldx * Math.cos(pitch),
-        ARM_Y + ldx * Math.sin(pitch),
-        s.headLat + (st - 1) * HEAD.gap * hs,
-        sc, pitch,
-      )
-      lampMesh.setColorAt(li, this.colors[st])
+      if (li >= 0) {
+        // 道府県式は下向き10度。灯の位置も灯器中心まわりに回す
+        const pitch = s.tokyo ? 0 : OTHER_TILT
+        const ldx = (-HEAD.d / 2 - 0.004) * hs
+        this.put(
+          lampMesh, li, s,
+          s.headDx + ldx * Math.cos(pitch),
+          ARM_Y + ldx * Math.sin(pitch),
+          s.headLat + (st - 1) * HEAD.gap * hs,
+          sc, pitch,
+        )
+        lampMesh.setColorAt(li, this.colors[st])
+      }
       // 歩行者用: 車が赤の間が青（下の灯）で、車が青になる前に青点滅→赤（上の灯）。
       // 点滅の消えている瞬間は下の灯を暗くする。近いものだけ詰めてある
       const pi = this.pedLampIndex[i]
