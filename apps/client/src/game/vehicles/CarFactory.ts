@@ -1,3 +1,4 @@
+import { coachwork } from './coachwork.ts'
 /**
  * 車を「横から見たシルエット」を押し出して作る（モデリング不要）。
  *
@@ -912,19 +913,32 @@ function seamBar(a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, up: T
 
 /** MOB の車種番号から作る */
 export function buildCar(typeIndex: number): CarGeometry {
-  return buildCarModel(VEHICLE_TYPES[typeIndex].name)
+  return buildTrafficModel(VEHICLE_TYPES[typeIndex].name)
+}
+
+const trafficCache = new Map<ModelName, CarGeometry>()
+const detailedModels = new Set<ModelName>(['kei', 'coupe', 'minivan', 'sedan'])
+
+/** 大量表示する一般車・駐車車両には従来の軽量な形状を使う。 */
+export function buildTrafficModel(name: ModelName): CarGeometry {
+  if (!detailedModels.has(name)) return buildCarModel(name)
+  return cachedCar(name, trafficCache, false)
 }
 
 const geometryCache = new Map<ModelName, CarGeometry>()
 
 /** 車種名から作る（同じ車種は作り置きを使い回す） */
 export function buildCarModel(name: ModelName): CarGeometry {
-  const cached = geometryCache.get(name)
+  return cachedCar(name, geometryCache, true)
+}
+
+function cachedCar(name: ModelName, cache: Map<ModelName, CarGeometry>, detailed: boolean): CarGeometry {
+  const cached = cache.get(name)
   if (cached) return cached
-  const g = createCar(name)
+  const g = createCar(name, detailed)
   // 自転車にはブレーキキャリパーを付けない
   if (name !== 'mamachari' && name !== 'sport-bicycle') g.body = mergeGeometries([g.body, caliperGeometry(g)])!
-  geometryCache.set(name, g)
+  cache.set(name, g)
   return g
 }
 
@@ -1015,7 +1029,7 @@ function cutArchesScaled(pts: Pt[], wheels: number[], wheelR: number, archScale:
   return cutArches(scaled, wheels.map((w) => w * xs), wheelR, archScale).map((pc) => pc.map(([x, y]): Pt => [x / xs, y]))
 }
 
-function createCar(name: ModelName): CarGeometry {
+function createCar(name: ModelName, detailed: boolean): CarGeometry {
   if (name === 'bike' || name === 'super-bike') return createBike()
   if (name === 'moped') return createMoped()
   if (name === 'mamachari') return createBicycle(false)
@@ -1026,6 +1040,17 @@ function createCar(name: ModelName): CarGeometry {
   // 形を作るときの全長（縮める前）
   const L = DIMS[name].length / XS
   const W = DIMS[name].width
+  if (detailed && detailedModels.has(name)) {
+    const wheels = p.wheels.map(x => x - L / 2)
+    const rearDrum = REAR_DRUM_MODELS.has(name)
+    return {
+      name, length: L, width: W, rearDrum, leans: false,
+      wheel: buildWheel(p.wheelR, 0.26), rearWheel: buildWheel(p.wheelR, 0.26, rearDrum),
+      wheelWidth: 0.26, wheelRadius: p.wheelR,
+      wheelCenters: wheels.flatMap(x => [-1, 1].map(side => ({ x, z: side * (W / 2 - 0.11) }))),
+      ...coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR),
+    }
+  }
   const parts: THREE.BufferGeometry[] = []
   const glassParts: THREE.BufferGeometry[] = []
   let beltY = Infinity
@@ -5037,7 +5062,7 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
     clearcoatRoughness: 0.02,
     specularIntensity: 1.15,
     // メタリック塗装のフレーク感（角度でわずかに色が揺れる）
-    iridescence: 0.18,
+    iridescence: 0.055,
     iridescenceIOR: 1.3,
     envMapIntensity: 1.25,
   })
@@ -5184,7 +5209,7 @@ export function setReflectiveLite(on: boolean): void {
     const phys = m as THREE.MeshPhysicalMaterial
     if (phys.isMeshPhysicalMaterial) {
       phys.clearcoat = on ? 0 : 1
-      phys.iridescence = on ? 0 : 0.18
+      phys.iridescence = on ? 0 : 0.055
     }
     m.envMapIntensity = on ? 0 : (phys.isMeshPhysicalMaterial ? 1.25 : 2.3)
     m.needsUpdate = true

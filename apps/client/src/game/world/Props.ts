@@ -23,7 +23,7 @@ import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
-import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
+import { CALIPER_MARK, buildTrafficModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
@@ -286,7 +286,7 @@ function poleGeo(): THREE.BufferGeometry {
  * CarFactory は world から import しても循環しない（vehicles → shared のみ）。
  */
 function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
-  const car = buildCarModel(model)
+  const car = buildTrafficModel(model)
   const parts: THREE.BufferGeometry[] = []
   // ヘッドライトは駐車中は消えているので付けない（塗装色に染まるのも防ぐ）
   for (const src of [car.body, car.glass, car.rearGlass, car.lights]) {

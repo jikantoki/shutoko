@@ -11,6 +11,7 @@
 import {
   PLAY_SESSION_MAX_AGE_MS,
   budgetLevelFor,
+  limitRenderRatio,
   initialQualityFor,
   isAbnormalPlaySession,
   memoryBudgetFor,
@@ -117,3 +118,7 @@ assert(streamProfileFor({ level: 'mid', mode: 'high', deviceMemoryGb: 2, heapLim
 assert(sanitizeMemoryMode('high') === 'high' && sanitizeMemoryMode('low') === 'low' && sanitizeMemoryMode('x') === 'auto', 'メモリ設定の不正値は自動に戻す')
 
 console.log('全て合格')
+
+assert(limitRenderRatio(1, 1920, 1080, 8192) === 1, '通常のフルHDは維持')
+assert(limitRenderRatio(2, 4096, 1080, 4096) === 1, '横長の描画先も上限内')
+assert(limitRenderRatio(2, 1080, 1920, 8192, 1920 * 1080) === 1, '縦長でも総画素数を制限')

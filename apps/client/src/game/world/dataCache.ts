@@ -23,6 +23,10 @@ export function loadJsonCached<T>(url: string): Promise<T | null> {
       .then((r) => (r.ok ? (r.json() as Promise<unknown>) : null))
       .catch(() => null)
     cache.set(url, p)
+    // 失敗だけ再試行可。解放後に開始した別リクエストは消さない。
+    void p.then(data => {
+      if (data === null && cache.get(url) === p) cache.delete(url)
+    })
   }
   return p as Promise<T | null>
 }

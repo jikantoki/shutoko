@@ -162,7 +162,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
           <div class="loading-percent">{{ Math.round(hud.loadingProgress * 100) }}%</div>
         </template>
         <div v-if="hud.loadingDetail" class="loading-detail">{{ hud.loadingDetail }}</div>
-        <button v-if="loadFailed || loadStalled" class="btn loading-retry" @click="reloadLowQuality">
+        <button v-if="loadFailed || loadStalled || hud.loadingProgress < 0" class="btn loading-retry" @click="reloadLowQuality">
           省メモリ（低画質）で読み直す
         </button>
       </div>

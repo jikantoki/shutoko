@@ -91,3 +91,14 @@ function assert(cond: boolean, msg: string): void {
 }
 
 console.log('全て合格')
+
+{
+  const d = new DynamicResolution()
+  d.scale = 0.8
+  for (let i = 0; i < 180; i++) d.update(8, QUALITY.high, 1, 22)
+  assert(d.scale === 0.8, 'GPU が重い間は CPU が軽くても上げない')
+  for (let i = 0; i < 180; i++) d.update(30, QUALITY.high, 1, 6)
+  assert(d.scale === 0.8, 'GPU が軽い間は CPU 負荷で下げない')
+  for (let i = 0; i < 180; i++) d.update(30, QUALITY.high, 1, null)
+  assert(d.scale < 0.8, 'GPU 計測消失時はフレーム時間へ戻す')
+}

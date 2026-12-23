@@ -287,11 +287,23 @@ check('evictJunctions で遠方の交差点が減る', evJ.removed.length > 0,
     },
     { onIntegrated: () => hooks++, onEvict: () => {} },
   )
+  const distant = [{ x: 4800, z: 4800, radius: 1500, priority: 2 }]
+  stream.updateDesired(distant, [], new Set(), 0, 0)
+  stream.updateDesired([], [], new Set(), 0, 0)
+  await new Promise(r => setTimeout(r, 25))
+  stream.step(5)
+  check("範囲外になった取得結果は統合しない", hooks === 0)
+  stream.updateDesired(distant, [], new Set(), 0, 0)
+  await new Promise(r => setTimeout(r, 25))
+  stream.updateDesired([], [], new Set(), 0, 0)
+  stream.step(5)
+  check("古い統合待ちも破棄する", hooks === 0)
   let resolved = false
   const prep = stream.prepareArea(4800, 4800, 1500, 0).then((ok) => {
     resolved = ok
     return ok
   })
+  stream.updateDesired([], [], new Set(), 0, 0)
   // 取得が終わっても、統合 step を回すまでは完了しない
   await new Promise((r) => setTimeout(r, 50))
   check('ジャンプ先準備は統合前には完了しない', !resolved)

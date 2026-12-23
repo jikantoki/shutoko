@@ -109,7 +109,9 @@ function disposeCar(g: THREE.Group) {
   })
 }
 
+let dirty = true
 function refresh() {
+  dirty = true
   if (!scene || !camera) return
   if (carGroup) {
     scene.remove(carGroup)
@@ -130,9 +132,9 @@ function fitCamera(): void {
   if (!camera) return
   const vHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
   const hHalf = vHalf * Math.max(0.2, camera.aspect)
-  const dist = Math.max(carLength * 1.18, (carLength * 0.62) / hHalf, 1.35 / vHalf)
+  const dist = Math.max(carLength * 1.18, (carLength * 0.62) / hHalf, 1.52 / vHalf)
   camera.position.set(0, dist * 0.34, dist * 0.94)
-  camera.lookAt(0, 0.55, 0)
+  camera.lookAt(0, carLength < 3.6 ? 0.79 : 0.68, 0)
 }
 
 onMounted(() => {
@@ -154,6 +156,9 @@ onMounted(() => {
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.4)
   sun.position.set(5, 8, 4)
   sun.castShadow = true
+  sun.shadow.mapSize.set(1024, 1024)
+  sun.shadow.bias = -0.0004
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
   const fill = new THREE.DirectionalLight(0xbcd0ff, 0.7)
   fill.position.set(-6, 3, -5)
   const ground = new THREE.Mesh(
@@ -168,6 +173,7 @@ onMounted(() => {
   const resize = () => {
     const w = el.clientWidth || 320
     const h = el.clientHeight || 200
+    dirty = true
     renderer!.setSize(w, h)
     camera!.aspect = w / h
     camera!.updateProjectionMatrix()
@@ -206,6 +212,8 @@ onMounted(() => {
     const dt = Math.min(0.05, (now - prev) / 1000)
     prev = now
     if (!props.still && !dragging && now - lastTouch > 2500) yaw += dt * 0.35
+    if (!dirty && carGroup?.rotation.y === yaw) return
+    dirty = false
     if (carGroup) carGroup.rotation.y = yaw
     renderer!.render(scene!, camera!)
   }
@@ -214,6 +222,9 @@ onMounted(() => {
     cancelAnimationFrame(raf)
     ro.disconnect()
     if (carGroup) disposeCar(carGroup)
+    ground.geometry.dispose()
+    ground.material.dispose()
+    sun.shadow.dispose()
     envTex?.dispose()
     renderer!.dispose()
     dom.remove()
