@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { gustFactor } from './natureMath.ts'
 
 type Col = [number, number, number]
 
@@ -208,12 +209,31 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, c
   return colorize(g, col, { seed, jitter: 0.05 })
 }
 
-/** 植え枡と土（全樹種共通） */
+/** 植え枡と土（全樹種共通）。根張りと落ち葉で地面への接地感を出す */
 function planter(seed: number): THREE.BufferGeometry[] {
-  return [
+  const parts: THREE.BufferGeometry[] = [
     box(1.2, 0.17, 1.2, 0, 0.085, 0, [0.44, 0.42, 0.4], seed),
     box(1.0, 0.06, 1.0, 0, 0.18, 0, [0.27, 0.22, 0.17], seed + 1),
   ]
+  // 根張り（幹の付け根が太る部分）。幹が土から唐突に生える見え方を消す
+  const flare = new THREE.CylinderGeometry(0.16, 0.3, 0.34, 8, 1)
+  flare.translate(0, 0.3, 0)
+  parts.push(colorize(flare, [0.26, 0.21, 0.17], { seed: seed + 2, jitter: 0.12 }))
+  // 落ち葉の輪（植え枡の周りの歩道に薄く広がる。色むらで円盤感を消す）
+  const litter = new THREE.CircleGeometry(0.92, 14)
+  litter.rotateX(-Math.PI / 2)
+  const lp = litter.attributes.position
+  const rand = rng(seed * 101 + 7)
+  for (let i = 1; i < lp.count; i++) {
+    const k = 0.82 + rand() * 0.3
+    lp.setX(i, lp.getX(i) * k)
+    lp.setZ(i, lp.getZ(i) * k)
+  }
+  litter.translate(0, 0.012, 0)
+  parts.push(colorize(litter, [0.3, 0.24, 0.14], {
+    seed: seed + 3, jitter: 0.3, accent: [0.36, 0.3, 0.13], accentRate: 0.35,
+  }))
+  return parts
 }
 
 function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -469,6 +489,8 @@ export function buildTreeGeometries(): THREE.BufferGeometry[] {
 
 function hedgePlanter(seed: number): THREE.BufferGeometry[] {
   return [
+    // 足元の影だまり（接地感。歩道に薄く広がる暗い帯）
+    box(2.0, 0.015, 0.86, 0, 0.008, 0, [0.16, 0.15, 0.13], seed + 4),
     box(1.8, 0.4, 0.66, 0, 0.2, 0, [0.5, 0.48, 0.45], seed),
     box(1.66, 0.06, 0.54, 0, 0.42, 0, [0.27, 0.22, 0.17], seed + 1),
   ]
@@ -574,4 +596,114 @@ export function pickTreeSpecies(u: number): number {
     if (u < acc) return i
   }
   return TREE_SPECIES.length - 1
+}
+
+// ---------------------------------------------------------------------------
+// 風による揺れ
+// ---------------------------------------------------------------------------
+
+/**
+ * 樹木の揺れ用 uniform（全樹木マテリアルで共有する）。
+ * setTreeWind() で時刻と強さを更新する。TreeBatch は葉マテリアルへ
+ * applyTreeWindSway() を自動で当てる。手続き生成の街路樹（Props.ts の
+ * leafMat）へは、Props 側で applyTreeWindSway(leafMat) を1回呼ぶだけでよい
+ * （docs/muse-nature.md の接続要望）。
+ */
+export const TREE_WIND_UNIFORMS = {
+  uTreeWindTime: { value: 0 },
+  /** 揺れの強さ（1 = 通常の風。雨・強風では Game 側で上げられる） */
+  uTreeWindStrength: { value: 1 },
+  uTreeWindDir: { value: new THREE.Vector2(0.82, 0.57) },
+}
+
+/** 揺れの時刻・強さ・向きを更新する（毎フレーム呼んでよい。割り当てなし） */
+export function setTreeWind(time: number, strength = 1, dirX = 0.82, dirZ = 0.57): void {
+  TREE_WIND_UNIFORMS.uTreeWindTime.value = time
+  // 突風の息を重ね、雨粒の横流れと同じ風が吹いている感じにする
+  TREE_WIND_UNIFORMS.uTreeWindStrength.value = strength * gustFactor(time)
+  const len = Math.hypot(dirX, dirZ) || 1
+  TREE_WIND_UNIFORMS.uTreeWindDir.value.set(dirX / len, dirZ / len)
+}
+
+const windPatched = new WeakSet<THREE.Material>()
+
+/**
+ * 葉マテリアルへ風の揺れを足す。頂点シェーダーで樹冠の上ほど大きく
+ * ずらすだけなので描画命令・テクスチャは増えない。個体ごとの位相は
+ * インスタンス（または BatchedMesh）のワールド位置から作るため、
+ * 並木が一斉に同じ動きをしない。影の深度マテリアルには効かないが、
+ * 揺れ幅は最大で約5cmなので影のずれは目立たない。
+ * 同じマテリアルへ二重に当てても何もしない。
+ */
+export function applyTreeWindSway(material: THREE.Material): void {
+  if (windPatched.has(material)) return
+  windPatched.add(material)
+  const prev = material.onBeforeCompile
+  material.onBeforeCompile = (shader, renderer) => {
+    prev?.call(material, shader, renderer)
+    Object.assign(shader.uniforms, TREE_WIND_UNIFORMS)
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uTreeWindTime;
+         uniform float uTreeWindStrength;
+         uniform vec2 uTreeWindDir;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         {
+           // 個体のワールド位置から位相を作る（並木の同期を防ぐ）
+           vec2 treePhasePos = vec2(0.0);
+           #ifdef USE_INSTANCING
+             treePhasePos = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+           #elif defined(USE_BATCHING)
+             treePhasePos = getBatchingMatrix(getIndirectIndex(gl_DrawID))[3].xz;
+           #endif
+           float treePhase = dot(treePhasePos, vec2(0.37, 0.53));
+           // 根元は動かず樹冠の上ほど揺れる（natureMath.treeSwayAmount と同じ形）
+           float treeH = smoothstep(1.2, 6.5, transformed.y);
+           float treeAmp = treeH * treeH * 0.055 * uTreeWindStrength;
+           float treeSway = sin(uTreeWindTime * 1.35 + treePhase)
+             + 0.45 * sin(uTreeWindTime * 2.7 + treePhase * 1.7);
+           transformed.xz += uTreeWindDir * (treeSway * treeAmp);
+           // 葉先の細かい震え（高さ方向にも僅かに）
+           transformed.y += sin(uTreeWindTime * 3.4 + treePhase * 2.3) * treeAmp * 0.22;
+         }`,
+      )
+  }
+  const prevKey = material.customProgramCacheKey
+  material.customProgramCacheKey = () => `${prevKey?.call(material) ?? ''}|tree-wind`
+  material.needsUpdate = true
+}
+
+// ---------------------------------------------------------------------------
+// 公園・河川敷の樹種（街路樹とは別の選び方）
+// ---------------------------------------------------------------------------
+
+/**
+ * 植栽の場所の種類。街路樹は樹冠が車道へ張り出さない細い樹種だけだが、
+ * 公園・河川敷では広い樹冠の樹種（ケヤキ・サクラ・クスノキ・マツ）が主役になる。
+ * 配置側（Props.ts / LandUse.ts の担当）が場所に応じて使い分けるための API。
+ */
+export type TreeHabitat = 'street' | 'park' | 'riverside'
+
+const HABITAT_WEIGHTS: Record<TreeHabitat, number[]> = {
+  // TREE_SPECIES と同じ並び（ケヤキ・イチョウ・サクラ・クスノキ・プラタナス・マツ・ハナミズキ）
+  street: [0, 0.6, 0, 0, 0, 0, 0.4],
+  park: [0.26, 0.14, 0.24, 0.16, 0.08, 0.06, 0.06],
+  riverside: [0.3, 0.08, 0.3, 0.18, 0.06, 0.04, 0.04],
+}
+
+/** 場所に応じた樹種の重みつき抽選（u は 0〜1 の決定的乱数） */
+export function pickTreeSpeciesFor(habitat: TreeHabitat, u: number): number {
+  const weights = HABITAT_WEIGHTS[habitat]
+  const total = weights.reduce((a, b) => a + b, 0)
+  let acc = 0
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i] / total
+    if (u < acc) return i
+  }
+  return weights.length - 1
 }

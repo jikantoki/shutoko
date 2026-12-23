@@ -6,10 +6,9 @@
 
 ## 結論
 
-- Muse①road・②city・④street は報告書とコミットを確認して統合済み。
-  ③nature は本書作成時点で共通起点のまま（未着手扱い）で未統合。
+- Muse①road・②city・③nature・④street は報告書とコミットを確認して統合済み。
 - 統合後の型チェック（client/server）・ビルドは成功。既存テストは
-  67 件中 pass 63 / fail 1（既存の陳腐化、後述）/ data-missing 3。
+  68 件中 pass 64 / fail 1（既存の陳腐化、後述）/ data-missing 3。
 - 起点 `ee02a93c` にあった Props のシェーダーコンパイル失敗（P1）を
   統合ブランチ上で修正した。
 - Astra・Claude の正式統合は未実施（ユーザーの完了確認と指示待ち）。
@@ -22,25 +21,18 @@
 | feature/muse-integration | 本書のコミット | 統合先 |
 | feature/muse-road | `8c1ec66d13c1080f74a7c3a8776ad7efe535100b` | 統合済み（merge `1bc6ddb`） |
 | feature/muse-city | `23392e3fc9666950decd48296645d4770f7553bd` | 統合済み（merge `248dc84`） |
-| feature/muse-nature | `ee02a93c`（共通起点） | **未統合**（報告書 docs/muse-nature.md なし） |
+| feature/muse-nature | `52e1924a9e31df1689547434b49d3c152556bcf2` | 統合済み（merge `d81e4aa`） |
 | feature/muse-street | `ab35340895bd914aa85bef7a125ac8f77daa2bc6` | 統合済み（merge `a8aefdb`） |
 | feature/muse-graphics | `ba06c4b24ec5dd0ec07ff9dd54ceb338b56c339e` | 未統合（統合指示の対象外。競合調査のみ） |
 | feature/astra-engine | `03f2e659559e63933f137299c9d94ffb0f615883` | 未統合（正式統合は指示待ち） |
 | main | `ab68339783ee04c0030f1e7fde8cc3e7056c3c3d` | 変更なし |
 
-road/city/street の変更ファイルは互いに重ならず、競合なしでマージできた。
+road/city/nature/street の変更ファイルは互いに重ならず、競合なしでマージできた。
 各マージ後に担当テスト（test-muse-road-structures /
-test-muse-city-district / test-muse-street-shop-street）と
+test-muse-city-district / test-muse-nature / test-muse-street-shop-street）と
 クライアント型チェックを実行し、全て成功した。
-
-### nature 再開手順
-
-1. `feature/muse-nature` が進み、`docs/muse-nature.md` と完了報告を確認する。
-2. `feature/muse-integration` へマージする（競合は片方で上書きせず双方維持）。
-   nature は Environment / Terrain / Water 周辺が想定され、
-   muse-graphics（`ba06c4b`）を先に入れる場合は競合に注意する。
-3. 型チェック・ビルド・`node tools/qa/run-existing-tests.mjs`・
-   ブラウザ QA（後述）を再実行し、本書と docs/muse-benchmarks.md を更新する。
+なお push は GitHub コネクタの snapshot 方式のため、リモート上は
+統合内容が1コミットにまとまっている（ツリー内容はローカル統合結果と一致を確認済み）。
 
 ## 追加した QA 環境（tools/qa/）
 
@@ -167,7 +159,7 @@ fps は実機 GPU の判断には使えない。詳細は docs/muse-benchmarks.m
 - 注意点（仕様変更）: WebGL コンテキスト喪失時の自動復帰が廃止され、
   描画停止＋再読込ボタンになる。初回表示直後は小物・看板が
   数フレーム遅れて埋まる見え方になり得る。どちらも実画面確認項目。
-- 統合順序の提案: nature 統合 → Astra マージ（競合なし実測済みだが
+- 統合順序の提案: Astra マージ（競合なし実測済みだが
   統合後は Props の2変更と graphics.md の2節の共存を grep 確認）→
   muse-graphics は road/city/nature とファイルが重なる
   （RoadBuilder / textures / Buildings / Terrain 等）ため最後に解く。
@@ -192,6 +184,6 @@ fps は実機 GPU の判断には使えない。詳細は docs/muse-benchmarks.m
 ## リリース可否
 
 統合ブランチとしては「条件付き可」。型チェック・ビルド・担当テストは
-通り、P1 は修正済み。ただし nature 未統合、Astra/Claude 未統合、
+通り、P1 は修正済み。ただし Astra/Claude 未統合、
 実機性能・実画面未確認のため、このまま本番へ出す判断はできない。
 main へのマージはユーザーの指示を待つ。
