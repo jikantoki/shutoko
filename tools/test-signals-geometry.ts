@@ -10,6 +10,8 @@ import {
   SIGNAL_DETAIL_SHOW,
   SIGNAL_OTHER_SCALE,
   SIGNAL_OTHER_TILT,
+  PED_TOKYO_OFFSET,
+  pedRodTokyoGeometry,
   pedRodsOtherGeometry,
   signalHeadGeometry,
 } from '../apps/client/src/game/world/Signals.ts'
@@ -95,4 +97,11 @@ assert(5.32 - 0.21 >= 5.1, '灯器下端は最低地上高5.1m以上')
 // 負荷: 近距離詳細でも1灯器あたり数百三角形級（インスタンス描画・500m以内のみ）
 assert(tokyoNear.tris < 1200, `都内近距離の三角形数は軽い（${tokyoNear.tris}）`)
 assert(tokyoFar.tris < tokyoNear.tris, '遠距離簡略版は近距離より軽い')
+assert(PED_TOKYO_OFFSET >= 0.5 && PED_TOKYO_OFFSET <= 1.2, `都内歩行者信号は電柱から少し距離を置く（${PED_TOKYO_OFFSET}m）`)
+{
+  const rod = pedRodTokyoGeometry()
+  rod.computeBoundingBox()
+  const bb = rod.boundingBox!
+  assert(bb.min.x < -0.7 && bb.max.x > 0.1, '都内歩行者信号は上棒一本が横に伸び灯器は先端付近から吊られる')
+}
 console.log('all OK')

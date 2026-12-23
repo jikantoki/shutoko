@@ -32,8 +32,9 @@
  *   歩行者用 … 柱の 2.5m あたりに、道路を渡る人に向けた縦型の灯器（上が赤・下が青の人の形の灯）と、
  *              東京以外は電柱から上下二本の横棒が伸びて灯器の上下に90度に曲がって付き、
  *              電球式の中身だけ LED に交換した形（面が発光し人の形が明るく抜ける）。
- *              「自転車歩行者専用」の板は東京都内だけ。東京都内は上側の棒から
- *              吊るされ、横に白地・青枠・青文字の「自転車歩行者専用」の縦長板、
+ *              「自転車歩行者専用」の板は東京都内だけ。東京都内は上棒一本から
+ *              吊り下げられ、車両用信号機の電柱から少し距離を置いて配置され、
+ *              横に白地・青枠・青文字の「自転車歩行者専用」の縦長板、
  *              歩行者のマーク部分と残り秒数粒だけが光る（面全体は光らない）。
  *              残り秒数粒は反対側の段（赤なら下段・青なら上段）の左右のフチに出て、
  *              最初は全て点灯し待ち時間に合わせて上から順に消える。点滅中は出ない、
@@ -82,6 +83,8 @@ const MOVE = 25
 /** 東京を除く道府県の灯器は東京式より約10%小さい */
 export const SIGNAL_OTHER_SCALE = 0.9
 const OTHER_SCALE = SIGNAL_OTHER_SCALE
+/** 東京都内歩行者信号の、車両用信号機の電柱からの距離（進む向きへ） */
+export const PED_TOKYO_OFFSET = 0.75
 /** 柱を立てられる所を、停止線から手前へ探す距離（m） */
 const POLE_SEARCH = 40
 
@@ -252,9 +255,7 @@ export class Signals {
       CAPACITY,
     )
     this.pedsTokyo = new THREE.InstancedMesh(pedGeometryTokyo(), headMat, CAPACITY)
-    const rodGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.1, 8)
-    rodGeo.rotateZ(Math.PI / 2) // x の向き
-    this.pedRodsTokyo = new THREE.InstancedMesh(paint(rodGeo, GRAY), metal, CAPACITY)
+    this.pedRodsTokyo = new THREE.InstancedMesh(pedRodTokyoGeometry(), metal, CAPACITY)
     const pedWireGeo = paint(new THREE.CylinderGeometry(0.007, 0.007, 1, 5), SEAM)
     this.pedWiresTokyo = new THREE.InstancedMesh(pedWireGeo, metal, CAPACITY)
     const tokyoSignTex = pedSignTextureTokyo()
@@ -434,12 +435,12 @@ export class Signals {
   private putPedWire(i: number, s: Site): void {
     const rodY = PED_Y + 0.62
     const poleY = POLE_H - 0.3
-    // 約30度: 水平距離 = 高さ差 / tan(30°)。棒の先端側に付ける
-    const dx = (poleY - rodY) / Math.tan(Math.PI / 6)
-    const x0 = BACK + dx
-    const dz = s.poleLat - (s.poleLat + 0.24)
+    // 上棒の先端付近（灯器の真上）から電柱の最上部30cm下へ張る
+    const x0 = BACK + PED_TOKYO_OFFSET
+    const z0 = s.poleLat + 0.24
     const ddx = BACK - x0
     const dy = poleY - rodY
+    const dz = s.poleLat - z0
     const len = Math.hypot(ddx, dy, dz)
     const tilt = new THREE.Quaternion().setFromUnitVectors(
       new THREE.Vector3(0, 1, 0),
@@ -449,7 +450,7 @@ export class Signals {
     this.q.setFromEuler(this.e).multiply(tilt)
     const fx = s.rz, fz = -s.rx
     const midX = (x0 + BACK) / 2
-    const midZ = s.poleLat + 0.12
+    const midZ = (z0 + s.poleLat) / 2
     this.p.set(s.x + fx * midX + s.rx * midZ, s.y + (rodY + poleY) / 2, s.z + fz * midX + s.rz * midZ)
     this.sc.set(1, len, 1)
     this.m.compose(this.p, this.q, this.sc)
@@ -562,11 +563,12 @@ export class Signals {
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
       if ((s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
         if (s.tokyo) {
-          // 上側の棒から吊るし、横に「自転車歩行者専用」の板、棒の上に約30度のワイヤー
-          this.put(this.pedsTokyo, pedTokyoK, s, BACK, PED_Y, s.poleLat + 0.24)
-          this.put(this.pedRodsTokyo, pedTokyoK, s, BACK + 0.1, PED_Y + 0.62, s.poleLat + 0.24)
+          // 上棒一本から吊り下げ、車両用信号機の電柱から少し距離を置く。
+          // 横に「自転車歩行者専用」の板、棒の上にワイヤー
+          this.put(this.pedsTokyo, pedTokyoK, s, BACK + PED_TOKYO_OFFSET, PED_Y, s.poleLat + 0.24)
+          this.put(this.pedRodsTokyo, pedTokyoK, s, BACK + PED_TOKYO_OFFSET, PED_Y + 0.62, s.poleLat + 0.24)
           this.putPedWire(pedTokyoK, s)
-          this.put(this.pedSignsTokyo, pedTokyoK, s, BACK + 0.58, PED_Y, s.poleLat + 0.3)
+          this.put(this.pedSignsTokyo, pedTokyoK, s, BACK + PED_TOKYO_OFFSET + 0.58, PED_Y, s.poleLat + 0.3)
           this.pedTokyoIndex.push(pedTokyoK)
           pedTokyoK++
         } else {
@@ -720,7 +722,7 @@ export class Signals {
       if (pi >= 0) {
         const ped = ctl.pedState(s.edge, simTime)
         const lower = ped !== 'stop'
-        const lampDx = BACK
+        const lampDx = s.tokyo ? BACK + PED_TOKYO_OFFSET : BACK
         const lampDy = s.tokyo ? 0.19 : 0.17
         this.put(this.pedLamps, pi, s, lampDx, PED_Y + (lower ? -lampDy : lampDy), s.poleLat + 0.24 + 0.095, this.one)
         this.pedLamps.setColorAt(pi, ped === 'off' ? DARK : this.pedColors[lower ? 0 : 1])
@@ -742,7 +744,7 @@ export class Signals {
             const total = Math.max(1, s.edge.signalGreen + 6)
             remain = ph.state === 2 ? 1 : Math.min(1, Math.max(0, ph.remain / total))
           }
-          this.put(this.pedCountdown, ti, s, BACK, PED_Y + (lower ? lampDy : -lampDy), s.poleLat + 0.24 + 0.096, this.one)
+          this.put(this.pedCountdown, ti, s, lampDx, PED_Y + (lower ? lampDy : -lampDy), s.poleLat + 0.24 + 0.096, this.one)
           this.pedCountdownRemain.setX(ti, remain)
           // 粒の色は反対側の段の色（青の間は上段の赤粒、赤の間は下段の青粒）
           this.pedCountdown.setColorAt(ti, this.pedColors[lower ? 1 : 0])
@@ -1009,6 +1011,26 @@ function applyCountdownPatch(mat: THREE.MeshBasicMaterial): void {
       )
   }
   mat.customProgramCacheKey = () => 'signal-countdown'
+}
+
+
+/**
+ * 東京都内歩行者信号の上棒一本。電柱側から横に伸び、灯器はその先端付近から
+ * 吊られる。中心（灯器の真上）が原点、x が進む向き、柱は -x 側に
+ * PED_TOKYO_OFFSET だけ離れ、-z 側に 0.24m。
+ */
+export function pedRodTokyoGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = []
+  const rod = new THREE.CylinderGeometry(0.035, 0.035, PED_TOKYO_OFFSET + 0.35, 8)
+  rod.rotateZ(Math.PI / 2) // x の向き
+  rod.translate(-PED_TOKYO_OFFSET / 2 + 0.1, 0, 0)
+  parts.push(paint(rod, GRAY))
+  // 柱へつなぐ短い腕（-z 方向）
+  const link = new THREE.CylinderGeometry(0.032, 0.032, 0.28, 8)
+  link.rotateX(Math.PI / 2)
+  link.translate(-PED_TOKYO_OFFSET, 0, -0.12)
+  parts.push(paint(link, GRAY))
+  return merge(parts)
 }
 
 /**
