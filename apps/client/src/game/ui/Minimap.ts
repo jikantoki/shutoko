@@ -1,6 +1,13 @@
 /**
  * ミニマップ（進行方向が上）。Canvas 2D に、近くの道路・MOB・ほかのプレイヤー・JCT名を描く。
  * 毎フレームではなく 1秒に15回ほど描き直す。
+ *
+ * 静的レイヤー（土地利用・水面・道路・鉄道の線・地下鉄の線・無建物地域の
+ * 幕）は観覧画面（/view）の全体地図と同じくオフスクリーンへキャッシュし、
+ * 毎回は回転して貼るだけにする（2026-12-24。判定は minimapCache.ts）。
+ * 従来は15回/秒すべて描き直していて、土地利用約20万ポリゴンの全件
+ * 範囲判定と鉄道全線約42万点の stroke が定常負荷になっていた。
+ * 駅名・JCT名・渋滞・MOB・ピンなど動くものと文字は毎回描く。
  */
 import type { CongestionSegment, RoadNetwork } from '@shutoko/shared'
 import { EdgeGrid, MAP_STYLES, mapStyleIndex } from './edgeGrid.ts'
@@ -11,6 +18,12 @@ import { RailLayer } from './railLayer.ts'
 import { SubwayLayer } from './subwayLayer.ts'
 import { BuildingCoverageLayer } from './buildingCoverageLayer.ts'
 import { drawCongestion } from './congestionLayer.ts'
+import {
+  MINIMAP_CACHE_FACTOR,
+  minimapCacheMatrix,
+  minimapCacheNeedsRender,
+  type MinimapCacheKey,
+} from './minimapCache.ts'
 import type { OtherPlayer } from '../vehicles/RemotePlayers.ts'
 
 export interface MinimapView {
@@ -41,6 +54,11 @@ export class Minimap {
   private subway: SubwayLayer
   private buildingCoverage: BuildingCoverageLayer
   private net: RoadNetwork
+  /** 静的レイヤーのオフスクリーンキャッシュ（北が上、表示の2倍の大きさ） */
+  private staticCanvas: HTMLCanvasElement | null = null
+  private staticKey: MinimapCacheKey | null = null
+  private lastK = 0
+  private kChangedAt = 0
 
   constructor(net: RoadNetwork, waterUrl: string, railUrl: string, stationsUrl: string, landuseUrl = '', subwayUrl = '', deferLayers = false, buildingIndexUrl = '') {
     this.net = net
@@ -101,124 +119,55 @@ export class Minimap {
     const toU = (x: number, z: number) => ((x - px) * rx + (z - pz) * rz) * k + half
     const toV = (x: number, z: number) => -((x - px) * fx + (z - pz) * fz) * k + half
 
+    // ---- 静的レイヤー（キャッシュを回転して貼る） ----
+    const now = performance.now()
+    if (k !== this.lastK) {
+      this.lastK = k
+      this.kChangedAt = now
+    }
+    const showMinor = R <= 900
+    const showSubway = R < 1000
+    const version =
+      this.landuse.version +
+      this.water.version +
+      this.rail.version +
+      this.subway.version +
+      this.buildingCoverage.version +
+      this.grid.version
+    if (
+      minimapCacheNeedsRender(this.staticKey, {
+        x: px, z: pz, range: R, k, size, dpr, version, showMinor, showSubway,
+        now, kChangedAt: this.kChangedAt,
+      })
+    ) {
+      // 中心を進行方向へ寄せておくと、まっすぐ走る間は余白が長持ちする
+      this.renderStatic(
+        px + fx * R * 0.45, pz + fz * R * 0.45,
+        R, k, size, dpr, version, showMinor, showSubway, now,
+      )
+    }
+    const reach = R * 1.45
+
     ctx.clearRect(0, 0, size, size)
     ctx.save()
     ctx.beginPath()
     ctx.arc(half, half, half - dpr, 0, Math.PI * 2)
     ctx.clip()
-    ctx.fillStyle = 'rgba(10, 14, 24, 0.8)'
-    ctx.fillRect(0, 0, size, size)
-
-    // ---- 土地利用（公園・農地など） ----
-    this.landuse.draw(
-      ctx,
-      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
-      px,
-      pz,
-      R * 1.45,
-    )
-
-    // ---- 海・川 ----
-    this.water.draw(
-      ctx,
-      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
-      px,
-      pz,
-      R * 1.45,
-      'rgba(43, 102, 156, 0.85)',
-    )
-
-    // ---- 道路 ----
-    // 種別×太さ（0.5px刻み）ごとに Path2D へまとめて一括 stroke する。
-    // 従来は種別ごとに近傍エッジを全走査し、エッジごとに beginPath/stroke
-    // していた（都心部では近傍数千本×15回/秒）。折れ線はゲーム内座標のまま
-    // Path2D に入れ、回転行列で一括変換する。画面上で0.8px未満しか動かない
-    // 点は間引く（全体地図と同じ）。広く見ているときは細い道を省く
-    const reach = R * 1.45
-    const near = this.grid.query(px, pz, reach)
-    const showMinor = R <= 900
-    const buckets = new Map<number, Path2D>()
-    const minStep = 0.8 / k
-    const minStep2 = minStep * minStep
-    for (const e of near) {
-      const si = mapStyleIndex(e.kind, e.link, showMinor)
-      if (si < 0) continue
-      if (
-        Math.abs(e.cx - px) - e.radius > reach ||
-        Math.abs(e.cz - pz) - e.radius > reach
-      ) {
-        continue
-      }
-      const widthPx = Math.max(1.2 * dpr, e.width * k)
-      const bucketKey = si * 1000 + Math.round(widthPx * 2)
-      let path = buckets.get(bucketKey)
-      if (!path) buckets.set(bucketKey, (path = new Path2D()))
-      let lastX = 0
-      let lastZ = 0
-      for (let i = 0; i < e.pointCount; i++) {
-        const x = e.xs[i]
-        const z = e.zs[i]
-        if (i === 0) {
-          path.moveTo(x, z)
-          lastX = x
-          lastZ = z
-        } else if (i === e.pointCount - 1) {
-          path.lineTo(x, z)
-        } else {
-          const dx = x - lastX
-          const dz = z - lastZ
-          if (dx * dx + dz * dz >= minStep2) {
-            path.lineTo(x, z)
-            lastX = x
-            lastZ = z
-          }
-        }
-      }
+    if (this.staticCanvas && this.staticKey) {
+      ctx.save()
+      ctx.setTransform(
+        ...minimapCacheMatrix(this.staticKey, { x: px, z: pz, fx, fz, k }, half, this.staticCanvas.width),
+      )
+      ctx.drawImage(this.staticCanvas, 0, 0)
+      ctx.restore()
+    } else {
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.8)'
+      ctx.fillRect(0, 0, size, size)
     }
-    ctx.save()
-    ctx.setTransform(rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k)
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    for (const bucketKey of [...buckets.keys()].sort((a, b) => a - b)) {
-      const si = Math.floor(bucketKey / 1000)
-      ctx.strokeStyle = MAP_STYLES[si].color
-      // 変換行列の中では単位が m。太さの刻み（0.5px）を m に直す
-      ctx.lineWidth = (bucketKey % 1000) / 2 / k
-      ctx.stroke(buckets.get(bucketKey)!)
-    }
-    ctx.restore()
 
-    // ---- 鉄道の線路と駅 ----
-    this.rail.draw(
-      ctx,
-      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
-      (x, z) => [toU(x, z), toV(x, z)],
-      k,
-      dpr,
-      R < 900,
-    )
-
-    // ---- 地下鉄の路線と駅（表示範囲が狭い＝拡大しているときだけ） ----
-    this.subway.draw(
-      ctx,
-      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
-      (x, z) => [toU(x, z), toV(x, z)],
-      k,
-      dpr,
-      R < 1000,
-      R < 550,
-    )
-
-    // ---- 立体の建物が入っていない地域のグレーアウト（明るさ約50%の幕。
-    // 道路・鉄道の上、渋滞・ピン・自分の矢印の下に描く） ----
-    this.buildingCoverage.draw(
-      ctx,
-      [rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k],
-      px,
-      pz,
-      R,
-      R,
-    )
+    // ---- 駅（点と名前。文字が回転しないよう動的側で描く） ----
+    this.rail.drawStations(ctx, (x, z) => [toU(x, z), toV(x, z)], dpr, R < 900)
+    this.subway.drawStations(ctx, (x, z) => [toU(x, z), toV(x, z)], dpr, showSubway, R < 550)
 
     // ---- 渋滞（黄色＝混雑・赤＝渋滞） ----
     drawCongestion(ctx, this.net, congestion, (x, z) => [toU(x, z), toV(x, z)], k, dpr, px, pz, reach)
@@ -382,5 +331,112 @@ export class Minimap {
     ctx.font = `${9 * dpr}px system-ui, sans-serif`
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)'
     ctx.fillText(`半径 ${Math.round(R / 10) * 10}m`, half, size - 12 * dpr)
+  }
+
+  /**
+   * 静的レイヤーを北が上のオフスクリーン（表示の2倍＝半径2Rぶん）へ描く。
+   * 土地利用・水面・道路・鉄道の線・地下鉄の線・無建物地域の幕までで、
+   * 駅名などの文字と動くものは入れない。
+   */
+  private renderStatic(
+    cx: number,
+    cz: number,
+    range: number,
+    k: number,
+    size: number,
+    dpr: number,
+    version: number,
+    showMinor: boolean,
+    showSubway: boolean,
+    now: number,
+  ): void {
+    const cacheSize = Math.round(size * MINIMAP_CACHE_FACTOR)
+    if (!this.staticCanvas) this.staticCanvas = document.createElement('canvas')
+    if (this.staticCanvas.width !== cacheSize || this.staticCanvas.height !== cacheSize) {
+      this.staticCanvas.width = cacheSize
+      this.staticCanvas.height = cacheSize
+    }
+    const ctx = this.staticCanvas.getContext('2d')!
+    const matrix: [number, number, number, number, number, number] = [
+      k, 0, 0, k, cacheSize / 2 - cx * k, cacheSize / 2 - cz * k,
+    ]
+    // キャッシュの半分の広さ（m）。四隅まで入れるため道路の取得は対角ぶん広げる
+    const reach = range * MINIMAP_CACHE_FACTOR
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, cacheSize, cacheSize)
+    ctx.fillStyle = 'rgba(10, 14, 24, 0.8)'
+    ctx.fillRect(0, 0, cacheSize, cacheSize)
+
+    // 土地利用（公園・農地など）と海・川
+    this.landuse.draw(ctx, matrix, cx, cz, reach)
+    this.water.draw(ctx, matrix, cx, cz, reach, 'rgba(43, 102, 156, 0.85)')
+
+    // 道路。種別×太さ（0.5px刻み）ごとに Path2D へまとめて一括 stroke する。
+    // 画面上で0.8px未満しか動かない点は間引く（全体地図と同じ）。
+    // 広く見ているときは細い道を省く
+    const near = this.grid.query(cx, cz, reach * 1.45)
+    const buckets = new Map<number, Path2D>()
+    const minStep = 0.8 / k
+    const minStep2 = minStep * minStep
+    for (const e of near) {
+      const si = mapStyleIndex(e.kind, e.link, showMinor)
+      if (si < 0) continue
+      if (
+        Math.abs(e.cx - cx) - e.radius > reach ||
+        Math.abs(e.cz - cz) - e.radius > reach
+      ) {
+        continue
+      }
+      const widthPx = Math.max(1.2 * dpr, e.width * k)
+      const bucketKey = si * 1000 + Math.round(widthPx * 2)
+      let path = buckets.get(bucketKey)
+      if (!path) buckets.set(bucketKey, (path = new Path2D()))
+      let lastX = 0
+      let lastZ = 0
+      for (let i = 0; i < e.pointCount; i++) {
+        const x = e.xs[i]
+        const z = e.zs[i]
+        if (i === 0) {
+          path.moveTo(x, z)
+          lastX = x
+          lastZ = z
+        } else if (i === e.pointCount - 1) {
+          path.lineTo(x, z)
+        } else {
+          const dx = x - lastX
+          const dz = z - lastZ
+          if (dx * dx + dz * dz >= minStep2) {
+            path.lineTo(x, z)
+            lastX = x
+            lastZ = z
+          }
+        }
+      }
+    }
+    ctx.save()
+    ctx.setTransform(...matrix)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const bucketKey of [...buckets.keys()].sort((a, b) => a - b)) {
+      const si = Math.floor(bucketKey / 1000)
+      ctx.strokeStyle = MAP_STYLES[si].color
+      // 変換行列の中では単位が m。太さの刻み（0.5px）を m に直す
+      ctx.lineWidth = (bucketKey % 1000) / 2 / k
+      ctx.stroke(buckets.get(bucketKey)!)
+    }
+    ctx.restore()
+
+    // 鉄道・地下鉄の線（駅は動的側）
+    this.rail.drawLines(ctx, matrix, k, dpr, cx, cz, reach)
+    this.subway.drawLines(ctx, matrix, k, dpr, showSubway)
+
+    // 立体の建物が入っていない地域のグレーアウト（明るさ約50%の幕。
+    // 道路・鉄道の上、渋滞・ピン・自分の矢印の下に描く）
+    this.buildingCoverage.draw(ctx, matrix, cx, cz, reach, reach)
+
+    this.staticKey = {
+      cx, cz, k, range, size, dpr, version, showMinor, showSubway, renderedAt: now,
+    }
   }
 }

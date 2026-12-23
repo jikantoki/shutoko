@@ -1,5 +1,6 @@
 /** 地図（ミニマップ・全体地図）に土地利用を色分けして描く層。 */
 import { LANDUSE_MAP_COLORS, loadLandUseData } from '../world/landuseData.ts'
+import { BBoxGrid } from './bboxGrid.ts'
 
 interface Shape {
   path: Path2D
@@ -14,6 +15,7 @@ export class LandUseLayer {
   /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
   version = 0
   private shapes: Shape[] | null = null
+  private grid: BBoxGrid | null = null
   private started = false
 
   constructor(private url: string, defer = false) {
@@ -43,6 +45,7 @@ export class LandUseLayer {
         path.closePath()
         return { path, k: poly.k, minX, maxX, minZ, maxZ }
       })
+      this.grid = new BBoxGrid(this.shapes)
       this.version++
     })
   }
@@ -54,12 +57,11 @@ export class LandUseLayer {
     cz: number,
     radius: number,
   ): void {
-    if (!this.shapes) return
+    if (!this.shapes || !this.grid) return
     ctx.save()
     ctx.setTransform(...matrix)
-    for (const s of this.shapes) {
-      if (s.maxX < cx - radius || s.minX > cx + radius) continue
-      if (s.maxZ < cz - radius || s.minZ > cz + radius) continue
+    for (const i of this.grid.query(cx, cz, radius)) {
+      const s = this.shapes[i]
       ctx.fillStyle = LANDUSE_MAP_COLORS[s.k] ?? 'rgba(150,150,150,0.4)'
       ctx.fill(s.path)
     }

@@ -158,17 +158,17 @@ this.linePaths = [...byColor.entries()].map(([color, path]) => ({ color, path}))
 }
 
 /**
-* 地下鉄の線路と駅を描く。show が false の間は読み込みもしない。
+* 地下鉄の線路だけを描く。show が false の間は読み込みもしない。
 * matrix はゲーム内座標（x, z）から画面座標への変換、scale は 1m あたりの px。
+* 駅名の文字が回転しないよう、駅とは別に描ける形に分けてある
+* （ミニマップの静的キャッシュ用）。
 */
-draw(
+drawLines(
 ctx: CanvasRenderingContext2D,
 matrix: [number, number, number, number, number, number],
-toScreen: (x: number, z: number) => [number, number],
 scale: number,
 dpr: number,
 show: boolean,
-showNames: boolean,
 ): void {
 if (!show) return
 this.ensureLoaded()
@@ -183,7 +183,19 @@ ctx.strokeStyle = color
 ctx.stroke(path)
 }
 ctx.restore()
-// 駅（白丸＋路線色の輪。乗り換えは色を分割して描く）
+}
+
+/** 地下鉄の駅（白丸＋路線色の輪。乗り換えは色を分割して描く）だけを描く */
+drawStations(
+ctx: CanvasRenderingContext2D,
+toScreen: (x: number, z: number) => [number, number],
+dpr: number,
+show: boolean,
+showNames: boolean,
+): void {
+if (!show) return
+this.ensureLoaded()
+if (!this.loaded) return
 ctx.font = `${10 * dpr}px system-ui, sans-serif`
 ctx.textAlign = 'left'
 ctx.textBaseline = 'middle'
@@ -213,5 +225,19 @@ ctx.strokeText(st.name, x + 6 * dpr, y)
 ctx.fillStyle = '#cfe3ff'
 ctx.fillText(st.name, x + 6 * dpr, y)
 }
+}
+
+/** 地下鉄の線路と駅をまとめて描く（全体地図用） */
+draw(
+ctx: CanvasRenderingContext2D,
+matrix: [number, number, number, number, number, number],
+toScreen: (x: number, z: number) => [number, number],
+scale: number,
+dpr: number,
+show: boolean,
+showNames: boolean,
+): void {
+this.drawLines(ctx, matrix, scale, dpr, show)
+this.drawStations(ctx, toScreen, dpr, show, showNames)
 }
 }

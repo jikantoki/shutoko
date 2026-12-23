@@ -492,7 +492,7 @@ export class WorldMap {
     ctx.restore()
 
     // 鉄道の線路と駅
-    this.rail.draw(ctx, matrix, (x, z) => [toX(x), toY(z)], k, dpr, view.scale > 0.08)
+    this.rail.draw(ctx, matrix, (x, z) => [toX(x), toY(z)], k, dpr, view.scale > 0.08, view.cx, view.cz, viewR)
 
     // 地下鉄の路線と駅（拡大したときだけ。引いていると地上の情報と混ざって読めない）
     this.subway.draw(

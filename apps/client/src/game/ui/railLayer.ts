@@ -1,6 +1,12 @@
 /**
  * 地図（ミニマップ・全体地図）に鉄道の線路と駅を描くための層。
  * rail.json の線路を Path2D にしておき、stations.json の駅を点と名前で描く。
+ *
+ * 線路は一都三県で約42万点あり、全線を1つの Path2D で stroke すると
+ * 表示範囲が狭くても全点のラスタライズが走る。点は約25m間隔で並ぶため、
+ * 区間（点と点の間）を中点の升目（2km四方）へ振り分けて Path2D を分け、
+ * 表示範囲の升目だけを stroke する。駅の点と名前は文字が回転しないよう
+ * 線とは別に描ける形に分けてある（ミニマップの静的キャッシュ用）。
  */
 import { loadJsonCached } from '../world/dataCache.ts'
 import { LabelPlacer } from './labelGrid.ts'
@@ -11,10 +17,14 @@ interface Station {
   z: number
 }
 
+const CELL = 2000
+const cellKey = (x: number, z: number) =>
+  (Math.floor(x / CELL) + 512) * 1024 + (Math.floor(z / CELL) + 512)
+
 export class RailLayer {
   /** 読み込み完了で増える（静的レイヤーキャッシュの無効化用） */
   version = 0
-  private path: Path2D | null = null
+  private lineCells = new Map<number, Path2D>()
   private stations: Station[] = []
   private started = false
 
@@ -29,15 +39,20 @@ export class RailLayer {
     void loadJsonCached<{ segments: { f: number; pts: number[] }[] }>(this.railUrl)
       .then((data) => {
         if (!data) return
-        const path = new Path2D()
         for (const seg of data.segments) {
           if (seg.f & 16) continue // 側線・基地内は描かない
-          for (let i = 0; i + 2 < seg.pts.length; i += 3) {
-            if (i === 0) path.moveTo(seg.pts[i], seg.pts[i + 2])
-            else path.lineTo(seg.pts[i], seg.pts[i + 2])
+          for (let i = 0; i + 5 < seg.pts.length; i += 3) {
+            const x0 = seg.pts[i]
+            const z0 = seg.pts[i + 2]
+            const x1 = seg.pts[i + 3]
+            const z1 = seg.pts[i + 5]
+            const key = cellKey((x0 + x1) / 2, (z0 + z1) / 2)
+            let path = this.lineCells.get(key)
+            if (!path) this.lineCells.set(key, (path = new Path2D()))
+            path.moveTo(x0, z0)
+            path.lineTo(x1, z1)
           }
         }
-        this.path = path
         this.version++
       })
       .catch(() => {})
@@ -49,27 +64,51 @@ export class RailLayer {
   }
 
   /**
-   * 線路と駅を描く。matrix はゲーム内座標（x, z）から画面座標への変換。
-   * toScreen は駅の点と名前を画面座標で描くための変換、scale は 1m あたりの px。
+   * 線路だけを描く。matrix はゲーム内座標（x, z）から画面座標への変換、
+   * scale は 1m あたりの px。(cx, cz, radius) は表示範囲で、その升目だけ
+   * stroke する（省略時は全線）。
    */
-  draw(
+  drawLines(
     ctx: CanvasRenderingContext2D,
     matrix: [number, number, number, number, number, number],
-    toScreen: (x: number, z: number) => [number, number],
     scale: number,
+    dpr: number,
+    cx?: number,
+    cz?: number,
+    radius?: number,
+  ): void {
+    if (!this.lineCells.size) return
+    ctx.save()
+    ctx.setTransform(...matrix)
+    ctx.strokeStyle = 'rgba(190, 200, 215, 0.75)'
+    // 変換行列の中では単位が m なので、画面で約1.1px になる太さにする
+    ctx.lineWidth = Math.max(1.1 * dpr / scale, 2.2)
+    if (cx === undefined || cz === undefined || radius === undefined) {
+      for (const path of this.lineCells.values()) ctx.stroke(path)
+    } else {
+      // 区間は中点の升目に入っている。点間隔約25mぶん範囲を広げて拾う
+      const reach = radius + 50
+      const x0 = Math.floor((cx - reach) / CELL)
+      const x1 = Math.floor((cx + reach) / CELL)
+      const z0 = Math.floor((cz - reach) / CELL)
+      const z1 = Math.floor((cz + reach) / CELL)
+      for (let x = x0; x <= x1; x++) {
+        for (let z = z0; z <= z1; z++) {
+          const path = this.lineCells.get((x + 512) * 1024 + (z + 512))
+          if (path) ctx.stroke(path)
+        }
+      }
+    }
+    ctx.restore()
+  }
+
+  /** 駅（白い丸＋名前）だけを描く。toScreen はゲーム内座標→画面座標 */
+  drawStations(
+    ctx: CanvasRenderingContext2D,
+    toScreen: (x: number, z: number) => [number, number],
     dpr: number,
     showNames: boolean,
   ): void {
-    if (this.path) {
-      ctx.save()
-      ctx.setTransform(...matrix)
-      ctx.strokeStyle = 'rgba(190, 200, 215, 0.75)'
-      // 変換行列の中では単位が m なので、画面で約1.1px になる太さにする
-      ctx.lineWidth = Math.max(1.1 * dpr / scale, 2.2)
-      ctx.stroke(this.path)
-      ctx.restore()
-    }
-    // 駅（白い丸＋名前）
     ctx.font = `${10 * dpr}px system-ui, sans-serif`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
@@ -93,5 +132,21 @@ export class RailLayer {
       ctx.fillStyle = '#dfe7f2'
       ctx.fillText(st.name, x + 5 * dpr, y)
     }
+  }
+
+  /** 線路と駅をまとめて描く（全体地図用） */
+  draw(
+    ctx: CanvasRenderingContext2D,
+    matrix: [number, number, number, number, number, number],
+    toScreen: (x: number, z: number) => [number, number],
+    scale: number,
+    dpr: number,
+    showNames: boolean,
+    cx?: number,
+    cz?: number,
+    radius?: number,
+  ): void {
+    this.drawLines(ctx, matrix, scale, dpr, cx, cz, radius)
+    this.drawStations(ctx, toScreen, dpr, showNames)
   }
 }
