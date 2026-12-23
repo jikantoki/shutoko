@@ -56,7 +56,7 @@ export function computeBustle(shops: ShopPoint[], cell = BUSTLE_CELL): BustleGri
   const originZ = Math.floor((minZ - pad) / cell) * cell
   const w = Math.ceil((maxX + pad - originX) / cell)
   const h = Math.ceil((maxZ + pad - originZ) / cell)
-  if (w * h > 4_000_000) return null
+  if (w * h > 4_000_000) return cell < 160 ? computeBustle(shops, cell * 2) : null
   const raw = new Float32Array(w * h)
   for (const s of shops) {
     const ix = Math.floor((s.x - originX) / cell)

@@ -210,7 +210,7 @@ interface Cand {
 }
 const cands: Cand[] = []
 const shops = (JSON.parse(readFileSync(shopsPath, 'utf8')) as { shops: Cand[] }).shops
-cands.push(...shops)
+for (const s of shops) cands.push(s)
 if (facilitiesPath) {
   try {
     const facs = (JSON.parse(readFileSync(facilitiesPath, 'utf8')) as { facilities: Cand[] }).facilities
