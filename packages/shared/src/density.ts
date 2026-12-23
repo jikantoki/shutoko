@@ -131,6 +131,81 @@ const DEADLOCK_OUTFLOW_EPS_RATIO = 0.003
 const DEADLOCK_RECOVERED_RATIO = 0.02
 const DEADLOCK_RECOVERED_MIN = 0.05
 
+/** 分割の数。密度の10分割・渋滞集計の20分割の両方を割り切れる数にする */
+const SLICE_LISTS = 20
+/** 分割の単位にする地図の升目（m） */
+const SLICE_TILE_M = 1000
+
+interface SliceTable {
+  /** エッジ番号 → 分割の番号（0〜SLICE_LISTS-1） */
+  slice: Uint8Array
+  /** エッジ番号 → 並び順の鍵（同じ升目・近い場所ほど近い値） */
+  order: Float64Array
+}
+const sliceTables = new WeakMap<RoadNetwork, SliceTable>()
+
+/** 2つの16bit整数のビットを交互に並べる（Z階数曲線。近い場所ほど近い値になる） */
+function morton(x: number, z: number): number {
+  let r = 0
+  for (let i = 0; i < 16; i++) r += (((x >> i) & 1) + ((z >> i) & 1) * 2) * 4 ** i
+  return r
+}
+
+/**
+ * 分割更新（密度の進行・渋滞集計）で、エッジを何番目の分割に入れるかの表（道路網ごとに1回）。
+ *
+ * 以前は区間キー（エッジ×64+区間）の剰余で分け、毎tick全セルを舐めて自分の番だけを
+ * 選んでいた。一都三県では台数のあるセルが約61万個あり、選ぶだけの走査を1tickに
+ * 4回（密度3回＋渋滞集計1回）していたのがサーバーtick超過の主因だった（棚卸しL6）。
+ * さらに、剰余で分けると同じ番のセルがメモリ上に散らばり、下流セルも遠くにあるため、
+ * 走査をなくしても1セル約600nsの大半がキャッシュミスだった。
+ * そこで1km升目ごとに丸ごと同じ番にし、升目の中も近い順に並べる。下流セルの大半が
+ * 同じ升目に入るので、つながった道が同じ番に同時に進み、メモリ上でも隣り合う。
+ * 番ごとの台数が偏らないよう、升目は道路の量の多い順に、空いている番へ割り当てる
+ */
+function sliceTable(net: RoadNetwork): SliceTable {
+  let t = sliceTables.get(net)
+  if (t) return t
+  t = { slice: new Uint8Array(net.allEdgeIdCapacity), order: new Float64Array(net.allEdgeIdCapacity) }
+  const tiles = new Map<number, number>()
+  const tileOf = (e: Edge) => (Math.floor(e.cx / SLICE_TILE_M) + 32768) * 65536 + (Math.floor(e.cz / SLICE_TILE_M) + 32768)
+  for (const e of net.allEdges) {
+    const k = tileOf(e)
+    tiles.set(k, (tiles.get(k) ?? 0) + Math.max(1, Math.ceil(e.length / DENSITY_BIN_M)))
+    // 約15m刻みのZ階数曲線（±490km まで）
+    t.order[e.id] = morton((Math.floor(e.cx / 15) + 32768) & 0xffff, (Math.floor(e.cz / 15) + 32768) & 0xffff)
+  }
+  const load = new Float64Array(SLICE_LISTS)
+  const sliceOfTile = new Map<number, number>()
+  for (const [k, n] of [...tiles].sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+    let best = 0
+    for (let i = 1; i < SLICE_LISTS; i++) if (load[i] < load[best]) best = i
+    load[best] += n
+    sliceOfTile.set(k, best)
+  }
+  for (const e of net.allEdges) t.slice[e.id] = sliceOfTile.get(tileOf(e))!
+  sliceTables.set(net, t)
+  return t
+}
+
+/**
+ * エッジ番号 → 分割の番号の表。slices 分割のときの番は「表の値 % slices」。
+ * 密度・渋滞集計の実体側と密度側は必ずこの同じ表で分けること（同じ区間の実体と密度が
+ * 別々の回に集計されると、台数が半分ずつに見えてしまう）。slices は20の約数を使う
+ */
+export function trafficSliceTable(net: RoadNetwork): Uint8Array {
+  return sliceTable(net).slice
+}
+
+/** よく使う定数（fix）と変わる値（dyn）の、1セルあたりの並び */
+const FIX = 8
+const F_RHO = 0, F_LIMIT = 1, F_FREE_RATE = 2, F_CAP = 3, F_JAM = 4, F_TRIP = 5, F_GATE_AT = 6, F_GREEN = 7
+const DYN = 4
+const D_COUNT = 0, D_OUT = 1, D_DELTA = 2, D_DEMAND = 3
+/** F_GREEN の特別な値: 信号なし・一時停止 */
+const GATE_NONE = -1
+const GATE_STOP = -2
+
 export interface DensityCellView {
   cell: number
   edge: number
@@ -174,26 +249,20 @@ export class DensityField {
   private cz: Float32Array
   private s0: Float32Array
   private s1: Float32Array
-  private binLen: Float32Array
   private lanes: Uint8Array
-  private jam: Float32Array
   private freeSpeed: Float32Array
-  private limitMs: Float32Array
-  private rhoFactor: Float32Array
-  private invBinLen: Float32Array
-  private count: Float64Array
+  /**
+   * セルごとの定数（FIX 個ずつ。F_*）と変わる値（DYN 個ずつ。D_*）。
+   * 1セルの計算で必ず一緒に使う値を隣り合わせに置き、キャッシュの読み込みを1〜2回で済ませる
+   */
+  private fix: Float32Array
+  private dyn: Float64Array
+  private sliceOfEdge: Uint8Array
   private speed: Float32Array
   /** 上限付近に張り付き流出ほぼゼロが続いた秒数（漏れ口の発火判定・診断用） */
   private jamStuckSec: Float32Array
   /** 直近の step の実流出（台/秒。診断用） */
   private lastOutflowPerSec: Float32Array
-  /** 最後の区間か（信号・一時停止の容量制限はここだけにかける） */
-  private lastBin: Uint8Array
-  private signal: Int8Array
-  private signalOffset: Float32Array
-  private signalGreen: Float32Array
-  private signalStart: Float32Array
-  private stopSign: Uint8Array
   /** 下流セル（内部区間は次区間、最後の区間は次のエッジの先頭区間を重みで分ける） */
   private downOffset: Int32Array
   private downTarget: Int32Array
@@ -202,8 +271,6 @@ export class DensityField {
   private downDyn: Float32Array
   /** 出口（下流なし・対象外の道へ出る）へ流れる割合 */
   private exitWeight: Float32Array
-  /** このセルを通過する流れのうち目的地に着く割合（トリップ終了。MOB_TRIP_MEAN_M） */
-  private tripExit: Float32Array
   /** 台数を配る重み（車線長×道路種別。初期配置・増台に使う） */
   private sourceWeight: Float32Array
   /** 出口で消えた台数を戻す重み（首都高は入口だけ、一般道は幹線全体） */
@@ -218,14 +285,21 @@ export class DensityField {
   /** 空間格子（実体化の候補探し。格子は実体化半径の半分） */
   private grid = new Map<number, number[]>()
   // step の作業用（確保を繰り返さない）
-  private outflow: Float64Array
-  private delta: Float64Array
-  private demand: Float64Array
   private demandTouched: number[] = []
-  private deltaTouched: number[] = []
+  /** 分割ごとのセルの範囲（番号 k のセルは sliceStart[k]〜sliceStart[k+1]-1） */
+  private sliceStart = new Int32Array(SLICE_LISTS + 1)
+  /** 分割ごとの「戻し先として空きのあるセルの重みの合計」（前回通ったときの値） */
+  private sliceOpenWeight = new Float64Array(SLICE_LISTS)
+  private compactedAt = -Infinity
 
-  constructor(net: RoadNetwork, edges: Edge[], mode: 'motorway' | 'ground') {
+  constructor(net: RoadNetwork, edgeList: Edge[], mode: 'motorway' | 'ground') {
     this.mode = mode
+    const table = sliceTable(net)
+    this.sliceOfEdge = table.slice
+    // 分割の番 → 近い順に並べ、番ごとのセルがメモリ上で連続するようにする
+    const edges = [...edgeList].sort(
+      (a, b) => table.slice[a.id] - table.slice[b.id] || table.order[a.id] - table.order[b.id] || a.id - b.id,
+    )
     this.firstCell = new Int32Array(net.allEdgeIdCapacity).fill(-1)
     this.binsOf = new Uint8Array(net.allEdgeIdCapacity)
     let cells = 0
@@ -242,31 +316,17 @@ export class DensityField {
     this.cz = new Float32Array(cells)
     this.s0 = new Float32Array(cells)
     this.s1 = new Float32Array(cells)
-    this.binLen = new Float32Array(cells)
     this.lanes = new Uint8Array(cells)
-    this.jam = new Float32Array(cells)
     this.freeSpeed = new Float32Array(cells)
-    this.limitMs = new Float32Array(cells)
-    this.rhoFactor = new Float32Array(cells)
-    this.invBinLen = new Float32Array(cells)
-    this.count = new Float64Array(cells)
+    this.fix = new Float32Array(cells * FIX)
+    this.dyn = new Float64Array(cells * DYN)
     this.speed = new Float32Array(cells)
     this.jamStuckSec = new Float32Array(cells)
     this.lastOutflowPerSec = new Float32Array(cells)
-    this.lastBin = new Uint8Array(cells)
-    this.signal = new Int8Array(cells)
-    this.signalOffset = new Float32Array(cells)
-    this.signalGreen = new Float32Array(cells)
-    this.signalStart = new Float32Array(cells)
-    this.stopSign = new Uint8Array(cells)
     this.exitWeight = new Float32Array(cells)
-    this.tripExit = new Float32Array(cells)
     this.sourceWeight = new Float32Array(cells)
     this.recycleWeight = new Float32Array(cells)
     this.activeFlag = new Uint8Array(cells)
-    this.outflow = new Float64Array(cells)
-    this.delta = new Float64Array(cells)
-    this.demand = new Float64Array(cells)
     const downLists: { target: number; weight: number }[][] = new Array(cells)
     for (const e of edges) {
       const first = this.firstCell[e.id]
@@ -289,21 +349,22 @@ export class DensityField {
         this.cz[c] = e.cz + (dz / len) * off
         this.s0[c] = binLen * b
         this.s1[c] = binLen * (b + 1)
-        this.binLen[c] = binLen
         this.lanes[c] = e.simLanes
-        this.jam[c] = (binLen * e.simLanes) / JAM_SPACING_M
-        this.limitMs[c] = e.limit / 3.6
-        this.freeSpeed[c] = this.limitMs[c] * MEAN_DESIRE
-        this.rhoFactor[c] = 1000 / (binLen * e.simLanes)
-        this.invBinLen[c] = 1 / binLen
+        const limitMs = e.limit / 3.6
+        this.freeSpeed[c] = limitMs * MEAN_DESIRE
+        const f = c * FIX
+        this.fix[f + F_RHO] = 1000 / (binLen * e.simLanes)
+        this.fix[f + F_LIMIT] = limitMs
+        this.fix[f + F_FREE_RATE] = (limitMs * MEAN_DESIRE) / binLen
+        this.fix[f + F_CAP] = e.simLanes * CAPACITY_PER_LANE[mode]
+        this.fix[f + F_JAM] = (binLen * e.simLanes) / JAM_SPACING_M
+        this.fix[f + F_TRIP] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
+        // 信号・一時停止の容量制限は最後の区間だけにかける。青の始まりはオフセット込みの時刻で持つ
+        const last = b === nb - 1
+        this.fix[f + F_GREEN] = !last ? GATE_NONE : e.signal >= 0 ? (e.signalGreen > 0 ? e.signalGreen : 26) : e.stopSign ? GATE_STOP : GATE_NONE
+        const start = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
+        this.fix[f + F_GATE_AT] = (((start - e.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
         this.speed[c] = this.freeSpeed[c]
-        this.lastBin[c] = b === nb - 1 ? 1 : 0
-        this.signal[c] = e.signal
-        this.signalOffset[c] = e.signalOffset
-        this.signalGreen[c] = e.signalGreen
-        this.signalStart[c] = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
-        this.stopSign[c] = e.stopSign ? 1 : 0
-        this.tripExit[c] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
         // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）。
         // 種別重みは平方根で弱める: 車線数でも既に幹線が重いため、生の重み
         // （trunk4倍）だと車線密度の高い都心へ発生が二重に集中していた
@@ -351,6 +412,12 @@ export class DensityField {
         this.recycleCells.push(c)
       }
     }
+    for (let c = 0; c < cells; c++) {
+      const k = this.sliceOfEdge[this.edgeOf[c]]
+      this.sliceStart[k + 1] = c + 1
+      this.sliceOpenWeight[k] += this.recycleWeight[c]
+    }
+    for (let k = 1; k <= SLICE_LISTS; k++) this.sliceStart[k] = Math.max(this.sliceStart[k], this.sliceStart[k - 1])
     this.downOffset = new Int32Array(cells + 1)
     let links = 0
     for (let c = 0; c < cells; c++) {
@@ -398,10 +465,33 @@ export class DensityField {
     let count = 0
     let jam = 0
     for (let c = first; c < first + this.binsOf[edge]; c++) {
-      count += this.count[c]
-      jam += this.jam[c]
+      count += this.dyn[c * DYN + D_COUNT]
+      jam += this.fix[c * FIX + F_JAM]
     }
     return jam > 0 ? count / jam : 0
+  }
+
+  /** エッジの先頭区間が遅くて濃いか（交差点の出口として詰まっているか。minCount 台以上） */
+  headBlocked(edge: number, maxSpeed: number, minCount: number): boolean {
+    const c = edge >= 0 ? this.firstCell[edge] : -1
+    return c >= 0 && this.dyn[c * DYN + D_COUNT] >= Math.max(0.05, minCount) && this.speed[c] < maxSpeed
+  }
+
+  /** エッジの最後の区間が maxSpeed より遅ければ、その台数（信号待ちの列。速ければ0） */
+  tailQueue(edge: number, maxSpeed: number): number {
+    const first = edge >= 0 ? this.firstCell[edge] : -1
+    if (first < 0) return 0
+    const c = first + this.binsOf[edge] - 1
+    return this.dyn[c * DYN + D_COUNT] >= 0.05 && this.speed[c] < maxSpeed ? this.dyn[c * DYN + D_COUNT] : 0
+  }
+
+  /**
+   * 台数を戻し待ちへ預ける。次の1秒ほどで入口・幹線全体へ分けて入る。
+   * その場で全セルへ配る addDistributed は全セルを何度も回すため、
+   * 走行中に少数の車を戻す用途ではこちらを使う（台数は total + pendingRecycle で保存される）
+   */
+  giveBack(amount: number): void {
+    if (amount > 0) this.recycleBacklog += amount
   }
 
   /** 台数のあるセルの数 */
@@ -434,15 +524,15 @@ export class DensityField {
   private isLeaking(c: number): boolean {
     return (
       this.jamStuckSec[c] >= DENSITY_DEADLOCK_DELAY_SEC &&
-      this.count[c] >= this.jam[c] * DENSITY_DEADLOCK_RELEASE_RATIO &&
-      this.lastOutflowPerSec[c] < Math.max(DEADLOCK_RECOVERED_MIN, this.count[c] * DEADLOCK_RECOVERED_RATIO)
+      this.dyn[c * DYN + D_COUNT] >= this.fix[c * FIX + F_JAM] * DENSITY_DEADLOCK_RELEASE_RATIO &&
+      this.lastOutflowPerSec[c] < Math.max(DEADLOCK_RECOVERED_MIN, this.dyn[c * DYN + D_COUNT] * DEADLOCK_RECOVERED_RATIO)
     )
   }
 
   /** 詰まった状態まで入れた場合の上限台数（見た目台数の飽和判定用） */
   get jamTotal(): number {
     let n = 0
-    for (let c = 0; c < this.cellCount; c++) n += this.jam[c]
+    for (let c = 0; c < this.cellCount; c++) n += this.fix[c * FIX + F_JAM]
     return n
   }
 
@@ -467,8 +557,8 @@ export class DensityField {
     const nb = this.binsOf[edge]
     const bin = Math.min(nb - 1, Math.max(0, Math.floor((s / (this.s1[first + nb - 1] || 1)) * nb)))
     const c = first + bin
-    if (this.count[c] + 1 > this.jam[c] * DENSITY_CELL_CAP_RATIO) return false
-    this.count[c] += 1
+    if (this.dyn[c * DYN + D_COUNT] + 1 > this.fix[c * FIX + F_JAM] * DENSITY_CELL_CAP_RATIO) return false
+    this.dyn[c * DYN + D_COUNT] += 1
     this.total += 1
     this.activate(c)
     return true
@@ -493,7 +583,7 @@ export class DensityField {
         else for (let c = 0; c < this.cellCount; c++) fn(c)
       }
       scan((c) => {
-        if (weights[c] > 0 && this.count[c] < this.jam[c] * DENSITY_CELL_CAP_RATIO) weightSum += weights[c]
+        if (weights[c] > 0 && this.dyn[c * DYN + D_COUNT] < this.fix[c * FIX + F_JAM] * DENSITY_CELL_CAP_RATIO) weightSum += weights[c]
       })
       if (weightSum <= 0) break
       const give = left
@@ -501,11 +591,11 @@ export class DensityField {
       scan((c) => {
         const w = weights[c]
         if (w <= 0) return
-        const room = this.jam[c] * DENSITY_CELL_CAP_RATIO - this.count[c]
+        const room = this.fix[c * FIX + F_JAM] * DENSITY_CELL_CAP_RATIO - this.dyn[c * DYN + D_COUNT]
         if (room <= 0) return
         const add = Math.min(room, (give * w) / weightSum)
         if (add > 0) {
-          this.count[c] += add
+          this.dyn[c * DYN + D_COUNT] += add
           this.total += add
           this.activate(c)
         }
@@ -517,15 +607,11 @@ export class DensityField {
 
   /** 全セルを空にする（管理画面の MOB 全削除。速度も自由速度へ戻す） */
   clear(): void {
-    this.count.fill(0)
+    this.dyn.fill(0)
     this.speed.set(this.freeSpeed)
     this.jamStuckSec.fill(0)
     this.lastOutflowPerSec.fill(0)
-    this.outflow.fill(0)
-    this.delta.fill(0)
-    this.demand.fill(0)
     this.demandTouched.length = 0
-    this.deltaTouched.length = 0
     this.active.length = 0
     this.activeFlag.fill(0)
     this.total = 0
@@ -534,17 +620,18 @@ export class DensityField {
 
   /** 台数を全体から比例して減らす（台数を減らしたとき） */
   removeDistributed(amount: number): void {
-    if (amount <= 0 || this.total <= 0) return
-    const f = Math.max(0, 1 - amount / this.total)
-    for (const c of this.active) this.count[c] *= f
+    const held = this.total + this.recycleBacklog
+    if (amount <= 0 || held <= 0) return
+    const f = Math.max(0, 1 - amount / held)
+    for (const c of this.active) this.dyn[c * DYN + D_COUNT] *= f
     this.total *= f
     this.recycleBacklog *= f
   }
 
   /** セルから台数を取る（実体化）。実際に取れた台数を返す */
   take(cell: number, amount: number): number {
-    const got = Math.min(amount, this.count[cell])
-    this.count[cell] -= got
+    const got = Math.min(amount, this.dyn[cell * DYN + D_COUNT])
+    this.dyn[cell * DYN + D_COUNT] -= got
     this.total -= got
     return got
   }
@@ -554,14 +641,14 @@ export class DensityField {
       cell,
       edge: this.edgeOf[cell],
       bin: this.binOf[cell],
-      count: this.count[cell],
+      count: this.dyn[cell * DYN + D_COUNT],
       speed: this.speed[cell],
       cx: this.cx[cell],
       cz: this.cz[cell],
       s0: this.s0[cell],
       s1: this.s1[cell],
       lanes: this.lanes[cell],
-      jamRatio: this.jam[cell] > 0 ? this.count[cell] / this.jam[cell] : 0,
+      jamRatio: this.fix[cell * FIX + F_JAM] > 0 ? this.dyn[cell * DYN + D_COUNT] / this.fix[cell * FIX + F_JAM] : 0,
       jamStuckSec: this.jamStuckSec[cell],
       outflowPerSec: this.lastOutflowPerSec[cell],
       deadlockLeaking: this.isLeaking(cell),
@@ -572,34 +659,34 @@ export class DensityField {
   cellsNear(points: { x: number; z: number }[], radius: number, out: DensityCellView[]): DensityCellView[] {
     out.length = 0
     if (points.length > 32) {
-      // 基準点が多いとき（同時接続1000人）は、基準点を格子に入れてセル側から探す
-      const grid = new Map<number, { x: number; z: number }[]>()
+      // 基準点が多いとき（同時接続1000人）は、先に「どの格子をどの基準点が覆うか」を集め、
+      // 覆われた格子のセルだけを見る（以前は台数のある全セル約61万個を回していた）
+      const cover = new Map<number, { x: number; z: number }[]>()
       for (const p of points) {
-        const key = (Math.floor(p.x / radius) + 32768) * 65536 + (Math.floor(p.z / radius) + 32768)
-        const list = grid.get(key)
-        if (list) list.push(p)
-        else grid.set(key, [p])
+        const gx1 = Math.floor((p.x + radius) / GRID_M)
+        const gz1 = Math.floor((p.z + radius) / GRID_M)
+        for (let gx = Math.floor((p.x - radius) / GRID_M); gx <= gx1; gx++) {
+          for (let gz = Math.floor((p.z - radius) / GRID_M); gz <= gz1; gz++) {
+            const key = (gx + 32768) * 65536 + (gz + 32768)
+            const list = cover.get(key)
+            if (list) list.push(p)
+            else if (this.grid.has(key)) cover.set(key, [p])
+          }
+        }
       }
-      for (const c of this.active) {
-        if (this.count[c] < 1) continue
-        const gx = Math.floor(this.cx[c] / radius)
-        const gz = Math.floor(this.cz[c] / radius)
-        let near = false
-        for (let ix = gx - 1; ix <= gx + 1 && !near; ix++) {
-          for (let iz = gz - 1; iz <= gz + 1 && !near; iz++) {
-            const list = grid.get((ix + 32768) * 65536 + (iz + 32768))
-            if (!list) continue
-            for (const p of list) {
-              const dx = this.cx[c] - p.x
-              const dz = this.cz[c] - p.z
-              if (dx * dx + dz * dz <= radius * radius) {
-                near = true
-                break
-              }
+      const r2 = radius * radius
+      for (const [key, near] of cover) {
+        for (const c of this.grid.get(key)!) {
+          if (this.dyn[c * DYN + D_COUNT] < 1) continue
+          for (const p of near) {
+            const dx = this.cx[c] - p.x
+            const dz = this.cz[c] - p.z
+            if (dx * dx + dz * dz <= r2) {
+              out.push(this.view(c))
+              break
             }
           }
         }
-        if (near) out.push(this.view(c))
       }
       return out
     }
@@ -615,7 +702,7 @@ export class DensityField {
           const list = this.grid.get((gx + 32768) * 65536 + (gz + 32768))
           if (!list) continue
           for (const c of list) {
-            if (seen.has(c) || this.count[c] < 1) continue
+            if (seen.has(c) || this.dyn[c * DYN + D_COUNT] < 1) continue
             const dx = this.cx[c] - p.x
             const dz = this.cz[c] - p.z
             if (dx * dx + dz * dz > radius * radius) continue
@@ -631,7 +718,7 @@ export class DensityField {
   /** 台数のあるセルを全部見る（渋滞集計・観覧配信・計測用） */
   forEachCell(fn: (v: DensityCellView) => void): void {
     for (const c of this.active) {
-      if (this.count[c] >= 0.05) fn(this.view(c))
+      if (this.dyn[c * DYN + D_COUNT] >= 0.05) fn(this.view(c))
     }
   }
 
@@ -642,12 +729,21 @@ export class DensityField {
     slice = 0,
     slices = 1,
   ): void {
-    for (const c of this.active) {
-      // 区間キー（edge×64+bin）の剰余で分ける（渋滞集計の実体側と同じ分け方にする）
-      if (slices > 1 && (this.edgeOf[c] * 64 + this.binOf[c]) % slices !== slice) continue
-      const n = this.count[c]
-      if (n >= minCount) fn(this.edgeOf[c], this.binOf[c], n, this.speed[c])
-    }
+    this.forSlice(slice, slices, (from, to) => {
+      for (let c = from; c < to; c++) {
+        const n = this.dyn[c * DYN + D_COUNT]
+        if (n >= minCount) fn(this.edgeOf[c], this.binOf[c], n, this.speed[c])
+      }
+    })
+  }
+
+  /**
+   * 分割 slice（全 slices 分割のうち）に入るセルの範囲 [from, to) を順に渡す。
+   * slices は SLICE_LISTS（20）の約数であること。1 なら全セル
+   */
+  private forSlice(slice: number, slices: number, fn: (from: number, to: number, list: number) => void): void {
+    if (SLICE_LISTS % slices !== 0) throw new Error(`分割数は${SLICE_LISTS}の約数にしてください（${slices}）`)
+    for (let k = slice; k < SLICE_LISTS; k += slices) fn(this.sliceStart[k], this.sliceStart[k + 1], k)
   }
 
   /** 密度から平均速度を決める基本図（三角型。WAVE_SPEED_KMH のコメント参照） */
@@ -669,7 +765,8 @@ export class DensityField {
     const substeps = Math.max(1, Math.round(dt / 1))
     const h = dt / substeps
     for (let sub = 0; sub < substeps; sub++) this.stepOnce(h, time + sub * h, slice, slices)
-    if (slice === 0) this.recycle()
+    // 分割更新では戻し待ちを stepOnce の中で少しずつ配る（全セル走査を1tickに集めない）
+    if (slices <= 1) this.recycle()
     this.lastStepMs = performance.now() - t0
   }
 
@@ -679,46 +776,82 @@ export class DensityField {
     touched.length = 0
     // 1) 各セルの希望流出量と、下流ごとの流入希望を集める
     //    セルを slices 分割して毎tick少しずつ進める（1秒に1回全セルを回すスパイクを避ける。
-    //    各セルは1秒に1回、位相をずらして進む）
-    for (const c of this.active) {
-      // 区間キー（edge×64+bin）の剰余で分ける（渋滞集計の実体側と同じ分け方にする）
-      if (slices > 1 && (this.edgeOf[c] * 64 + this.binOf[c]) % slices !== slice) continue
-      const n = this.count[c]
-      this.outflow[c] = 0
+    //    各セルは1秒に1回、位相をずらして進む。番ごとの一覧を使うので他の番は見ない）
+    this.forSlice(slice, slices, (from, to) => this.collectDemand(from, to, h, time))
+    // 2) 下流の受け入れ容量を超える流入は、入ってくる側で比例して絞る（合流の分け合い）
+    //    絞り率は demand に上書きして持つ（1 = そのまま入れる）
+    for (const t of touched) {
+      const space = Math.max(0, this.fix[t * FIX + F_JAM] * DENSITY_CELL_CAP_RATIO - this.dyn[t * DYN + D_COUNT])
+      // 供給流量: 下流が混むほど受け入れを絞り、渋滞を上流へ伝播させる（CTMの供給関数）
+      const rhoDown = this.dyn[t * DYN + D_COUNT] * this.fix[t * FIX + F_RHO]
+      const supplyPerLane = Math.min(capPerLane, (WAVE_SPEED_KMH / 3.6) * Math.max(0, JAM_RHO - rhoDown) / 1000)
+      const receive = Math.min(space, this.lanes[t] * supplyPerLane * h)
+      const d = this.dyn[t * DYN + D_DEMAND]
+      this.dyn[t * DYN + D_DEMAND] = d > receive && d > 0 ? receive / d : 1
+    }
+    // 3) 流れを適用し、4) 増減をまとめて反映する
+    this.forSlice(slice, slices, (from, to) => this.applyFlow(from, to, h))
+    for (const t of touched) {
+      const o = t * DYN
+      if (this.dyn[o + D_DELTA] !== 0) {
+        this.dyn[o + D_COUNT] = Math.max(0, this.dyn[o + D_COUNT] + this.dyn[o + D_DELTA])
+        this.dyn[o + D_DELTA] = 0
+      }
+    }
+    let openTotal = 0
+    for (let k = 0; k < SLICE_LISTS; k++) openTotal += this.sliceOpenWeight[k]
+    // 1周期（slices 回）で戻し待ちの大半（1-e^-2 ≒ 86%）が入る速さで配る。
+    // 全セルを一度に進めるとき（slices = 1）は従来どおり step の最後にまとめて配る
+    const pool = slices > 1 && openTotal > 0 ? Math.max(0, this.recycleBacklog) * Math.min(1, 2 * h) : 0
+    this.forSlice(slice, slices, (from, to, k) => this.commit(from, to, k, (pool * this.sliceOpenWeight[k]) / (openTotal || 1)))
+    for (const t of touched) this.dyn[t * DYN + D_DEMAND] = 0
+    // 空になったセルを active から外す（たまにでよいので、増えすぎたときだけ詰め直す）
+    if (slice === 0 && this.active.length > this.cellCount * 0.9 && time - this.compactedAt > 60) {
+      this.compactedAt = time
+      this.active = this.active.filter((c) => {
+        const keep = this.dyn[c * DYN + D_COUNT] > 0.001
+        if (!keep) this.activeFlag[c] = 0
+        return keep
+      })
+    }
+  }
+
+  /** 1) 希望流出量を求め、下流ごとの流入希望へ足す */
+  private collectDemand(from: number, to: number, h: number, time: number): void {
+    const touched = this.demandTouched
+    for (let c = from; c < to; c++) {
+      const f = c * FIX
+      const n = this.dyn[c * DYN + D_COUNT]
+      this.dyn[c * DYN + D_OUT] = 0
       if (n <= 0.001) continue
-      const rho = n * this.rhoFactor[c]
-      const v = this.speedMs(rho, this.limitMs[c])
+      const rho = n * this.fix[c * FIX + F_RHO]
+      const v = this.speedMs(rho, this.fix[c * FIX + F_LIMIT])
       this.speed[c] = v
       let factor = 1
-      if (this.lastBin[c]) {
-        if (this.signal[c] >= 0) {
-          // signalState と同じ通常周期（青の配分は交差点ごとに幹線優先。
-          // 渋滞方向優先の延長はプレイヤー近傍の話なので密度側では見ない）
-          const t = (((time + this.signalOffset[c]) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-          const local = (((t - this.signalStart[c]) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-          const green = this.signalGreen[c] > 0 ? this.signalGreen[c] : 26
-          factor = local < green ? 1 : local < green + 4 ? 0.25 : 0
-        } else if (this.stopSign[c]) factor = 0.3
-      }
+      const green = this.fix[f + F_GREEN]
+      if (green >= 0) {
+        // signalState と同じ通常周期（青の配分は交差点ごとに幹線優先。
+        // 渋滞方向優先の延長はプレイヤー近傍の話なので密度側では見ない）
+        const local = (((time - this.fix[f + F_GATE_AT]) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+        factor = local < green ? 1 : local < green + 4 ? 0.25 : 0
+      } else if (green === GATE_STOP) factor = 0.3
       // 需要流量: 自由速度で進む量を車線容量で頭打ちにする（CTMの需要関数）。
       // 混雑側の基本図の速度で流出を決めると、赤信号で溜まった列が青になっても
       // 吐けなくなるため、表示速度と流出は分離する
-      const demandFlow = Math.min(n * this.freeSpeed[c] * h * this.invBinLen[c], this.lanes[c] * capPerLane * h)
-      const capacity = this.lanes[c] * capPerLane * h * factor
-      const out = Math.min(n, demandFlow, capacity)
-      this.outflow[c] = out
+      const out = Math.min(n, n * this.fix[f + F_FREE_RATE] * h, this.fix[f + F_CAP] * h * factor)
+      this.dyn[c * DYN + D_OUT] = out
       if (out <= 0) continue
       const o0 = this.downOffset[c]
       const o1 = this.downOffset[c + 1]
       // トリップ終了ぶんを除いた流れを下流へ配る。分岐では下流の混雑
       // （jam比）で重みを落とし、空いた並行路へ逃がす（合計は保存する）
-      const through = out * (1 - this.tripExit[c])
+      const through = out * (1 - this.fix[c * FIX + F_TRIP])
       if (o1 - o0 > 1) {
         let dynSum = 0
         let baseSum = 0
         for (let i = o0; i < o1; i++) {
           const t = this.downTarget[i]
-          const ratio = this.jam[t] > 0 ? this.count[t] / this.jam[t] : 0
+          const ratio = this.fix[t * FIX + F_JAM] > 0 ? this.dyn[t * DYN + D_COUNT] / this.fix[t * FIX + F_JAM] : 0
           const q = ratio / ROUTE_CONGESTION_HALF_JAM_RATIO
           this.downDyn[i] = this.downWeight[i] / (1 + q * q)
           dynSum += this.downDyn[i]
@@ -731,42 +864,32 @@ export class DensityField {
       }
       for (let i = o0; i < o1; i++) {
         const t = this.downTarget[i]
-        if (this.demand[t] === 0) touched.push(t)
-        this.demand[t] += through * this.downDyn[i]
+        if (this.dyn[t * DYN + D_DEMAND] === 0) touched.push(t)
+        this.dyn[t * DYN + D_DEMAND] += through * this.downDyn[i]
       }
     }
-    // 2) 下流の受け入れ容量を超える流入は、入ってくる側で比例して絞る（合流の分け合い）
-    //    絞り率は demand に上書きして持つ（1 = そのまま入れる）
-    for (const t of touched) {
-      const space = Math.max(0, this.jam[t] * DENSITY_CELL_CAP_RATIO - this.count[t])
-      // 供給流量: 下流が混むほど受け入れを絞り、渋滞を上流へ伝播させる（CTMの供給関数）
-      const rhoDown = this.count[t] * this.rhoFactor[t]
-      const supplyPerLane = Math.min(capPerLane, (WAVE_SPEED_KMH / 3.6) * Math.max(0, JAM_RHO - rhoDown) / 1000)
-      const receive = Math.min(space, this.lanes[t] * supplyPerLane * h)
-      const d = this.demand[t]
-      this.demand[t] = d > receive && d > 0 ? receive / d : 1
-    }
-    // 3) 流れを適用する。あわせて上限付近への張り付き（デッドロック）を
-    //    この slice のセルだけ判定する（全セル走査のスパイクを作らない。
-    //    各セルは1秒に1回だけここを通るので、張り付き時間は h ずつ積む）
-    //    流入で active に増えたセルは次の周期から扱う（長さを固定して二重判定を防ぐ）
-    const activeLen = this.active.length
-    for (let ai = 0; ai < activeLen; ai++) {
-      const c = this.active[ai]
-      // 区間キー（edge×64+bin）の剰余で分ける（渋滞集計の実体側と同じ分け方にする）
-      if (slices > 1 && (this.edgeOf[c] * 64 + this.binOf[c]) % slices !== slice) continue
-      const out = this.outflow[c]
+  }
+
+  /**
+   * 3) 流れを適用する。あわせて上限付近への張り付き（デッドロック）を判定する
+   *    （各セルは1秒に1回だけここを通るので、張り付き時間は h ずつ積む）。
+   *    流入で台数のできたセルは次の周期から扱う（二重判定を防ぐ）
+   */
+  private applyFlow(from: number, to: number, h: number): void {
+    for (let c = from; c < to; c++) {
+      if (this.dyn[c * DYN + D_COUNT] <= 0.001 && this.jamStuckSec[c] === 0 && this.dyn[c * DYN + D_OUT] === 0) continue
+      const out = this.dyn[c * DYN + D_OUT]
       let moved = 0
       if (out > 0) {
-        const through = out * (1 - this.tripExit[c])
+        const through = out * (1 - this.fix[c * FIX + F_TRIP])
         const o0 = this.downOffset[c]
         const o1 = this.downOffset[c + 1]
         let downMoved = 0
         for (let i = o0; i < o1; i++) {
           const t = this.downTarget[i]
-          const flow = through * this.downDyn[i] * this.demand[t]
+          const flow = through * this.downDyn[i] * this.dyn[t * DYN + D_DEMAND]
           if (flow <= 0) continue
-          this.delta[t] += flow
+          this.dyn[t * DYN + D_DELTA] += flow
           downMoved += flow
           this.activate(t)
         }
@@ -776,21 +899,21 @@ export class DensityField {
         // 進めない車まで目的地到達で消えると、環状ジャムが勝手に解けてしまうため）
         const exitMoved = out * this.exitWeight[c]
         const tripMoved = Math.min(
-          (downMoved * this.tripExit[c]) / Math.max(1e-9, 1 - this.tripExit[c]),
-          Math.max(0, this.count[c] - exitMoved - downMoved),
+          (downMoved * this.fix[c * FIX + F_TRIP]) / Math.max(1e-9, 1 - this.fix[c * FIX + F_TRIP]),
+          Math.max(0, this.dyn[c * DYN + D_COUNT] - exitMoved - downMoved),
         )
         moved = exitMoved + tripMoved + downMoved
         this.recycleBacklog += exitMoved + tripMoved
         this.total -= exitMoved + tripMoved
-        this.delta[c] -= moved
+        this.dyn[c * DYN + D_DELTA] -= moved
       }
       // 張り付き判定は希望流出ではなく実際の流出（下流に絞られた後）で見る。
       // 環状デッドロックでは下流の空きがゼロで moved がちょうど0になる一方、
       // 信号待ちは青で moved が立って張り付き時間が4倍速で減る
-      const n = this.count[c]
+      const n = this.dyn[c * DYN + D_COUNT]
       const outflowPerSec = h > 0 ? moved / h : 0
       this.lastOutflowPerSec[c] = outflowPerSec
-      const jamRatio = this.jam[c] > 0 ? n / this.jam[c] : 0
+      const jamRatio = this.fix[c * FIX + F_JAM] > 0 ? n / this.fix[c * FIX + F_JAM] : 0
       const barelyFlowing = outflowPerSec <= Math.max(DEADLOCK_OUTFLOW_EPS, n * DEADLOCK_OUTFLOW_EPS_RATIO)
       const recovered = outflowPerSec >= Math.max(DEADLOCK_RECOVERED_MIN, n * DEADLOCK_RECOVERED_RATIO)
       if (barelyFlowing && jamRatio >= DENSITY_DEADLOCK_STUCK_RATIO) {
@@ -810,30 +933,44 @@ export class DensityField {
         // 漏れ口: 少量を recycleBacklog へ移し、入口・幹線全体へ分散して戻す。
         // 台数は消えず（total + pendingRecycle が保存される）、漏れ先は上限85%の
         // セルには入らないので、張り付いた環へそのまま戻ることはない
-        const excess = n - this.jam[c] * DENSITY_DEADLOCK_RELEASE_RATIO
+        const excess = n - this.fix[c * FIX + F_JAM] * DENSITY_DEADLOCK_RELEASE_RATIO
         const leak = Math.min(excess, n * DENSITY_DEADLOCK_LEAK_PER_SEC * h)
         if (leak > 0) {
-          this.delta[c] -= leak
+          this.dyn[c * DYN + D_DELTA] -= leak
           this.total -= leak
           this.recycleBacklog += leak
         }
       }
     }
-    for (const c of this.active) {
-      if (this.delta[c] !== 0) {
-        this.count[c] = Math.max(0, this.count[c] + this.delta[c])
-        this.delta[c] = 0
+  }
+
+  /** 4) 増減をまとめて反映し、戻し待ちの台数を空きのあるセルへ少しずつ配る */
+  private commit(from: number, to: number, sliceIndex: number, give: number): void {
+    const open = this.sliceOpenWeight[sliceIndex]
+    const perWeight = open > 0 ? give / open : 0
+    let nextOpen = 0
+    let placed = 0
+    for (let c = from; c < to; c++) {
+      if (this.dyn[c * DYN + D_DELTA] !== 0) {
+        this.dyn[c * DYN + D_COUNT] = Math.max(0, this.dyn[c * DYN + D_COUNT] + this.dyn[c * DYN + D_DELTA])
+        this.dyn[c * DYN + D_DELTA] = 0
+      }
+      const w = this.recycleWeight[c]
+      if (w <= 0) continue
+      const room = this.fix[c * FIX + F_JAM] * DENSITY_CELL_CAP_RATIO - this.dyn[c * DYN + D_COUNT]
+      if (room <= 0) continue
+      nextOpen += w
+      const add = Math.min(room, perWeight * w)
+      if (add > 0) {
+        this.dyn[c * DYN + D_COUNT] += add
+        placed += add
+        this.activate(c)
       }
     }
-    for (const t of touched) this.demand[t] = 0
-    // 空になったセルを active から外す（たまにでよいので、増えすぎたときだけ詰め直す）
-    if (this.active.length > this.cellCount * 0.9) {
-      this.active = this.active.filter((c) => {
-        const keep = this.count[c] > 0.001
-        if (!keep) this.activeFlag[c] = 0
-        return keep
-      })
-    }
+    this.sliceOpenWeight[sliceIndex] = nextOpen
+    // 前回より空きが増えていると予定より多く配るが、その分は戻し待ちが負になって次回差し引かれる
+    this.total += placed
+    this.recycleBacklog -= placed
   }
 
   /** 出口で消えた台数を入口・幹線へ戻す（実体の出し直しと同じ扱い） */

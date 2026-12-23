@@ -10,6 +10,7 @@
  * バイナリで配る。全体地図でも広域の渋滞が見える。
  * 生活道路・施設内の道（residential / service）は MOB がほぼ走らないので対象外。
  */
+import { trafficSliceTable } from './density.ts'
 import type { Edge, RoadNetwork } from './network.ts'
 import type { TrafficSim } from './traffic.ts'
 
@@ -142,17 +143,21 @@ export class CongestionTracker {
    * 車のいない区間の減衰は毎回全区間を回さず、次に車が来たとき／segments() でまとめて適用する
    */
   sample(sims: TrafficSim[], dtSec = 2, slice = 0, slices = 1): void {
-    // slices 分割すると、区間キーの剰余で分けて毎tick少しずつ集計できる
+    // slices 分割すると、エッジの組（trafficSliceTable）で分けて毎tick少しずつ集計できる
     // （密度セル約15万個を2秒ごとに一括集計すると100ms級のスパイクになるため。
     // 各区間は dtSec ごとに1回集計される点は変わらない）
     this.nowSec += dtSec / slices
     const alpha = 1 - Math.exp(-dtSec / TAU_SEC)
     const geom = congestionGeom(this.net)
     const { bins, invLimitMs, eligible, length } = geom
+    const sliceOf = trafficSliceTable(this.net)
     // 一時表が足りなければ広げる（区間数は台数に比例する）
-    let total = 0
-    for (const sim of sims) if (sim.mode !== 'bicycle') total += sim.vehicles.length + sim.densityCells
-    while (this.aggCap < total * 2) {
+    // 分割時は1回に触る密度セルが約1/slices なので、表もその分小さくて足りる（大きい表は
+    // 毎回ばらばらの場所を読むことになり遅い）。実体は1か所に集まりうるので全台ぶん見込む
+    let need = 4096
+    for (const sim of sims)
+      if (sim.mode !== 'bicycle') need += sim.vehicles.length + Math.min(sim.densityCells, (sim.densityCells / slices) * 1.5)
+    while (this.aggCap < need * 2) {
       this.aggCap *= 2
       this.aggKeys = new Int32Array(this.aggCap).fill(-1)
       this.aggN = new Float32Array(this.aggCap)
@@ -171,10 +176,10 @@ export class CongestionTracker {
         if (!v.active) continue
         const ei = v.edge
         if (!eligible[ei]) continue
+        if (slices > 1 && sliceOf[ei] % slices !== slice) continue
         const nb = bins[ei]
         const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / length[ei]) * nb)))
         const key = ei * BIN_STRIDE + bin
-        if (slices > 1 && key % slices !== slice) continue
         let slot = (key * 2654435761) & mask
         while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
         if (keys[slot] === -1) {

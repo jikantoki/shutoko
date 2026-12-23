@@ -85,6 +85,10 @@ export const SIGNAL_ADAPTIVE_MIN_CROSS_GREEN = 10
 /** 渋滞方向優先の判定を行う、青の残り時間の範囲（秒） */
 export const SIGNAL_ADAPTIVE_DECIDE_REMAIN: [number, number] = [3, 10]
 
+/** 感応制御の判定の予約表: 区切りの長さ（秒）と数。全体で128秒＝周期64秒の2倍を覆う */
+const DECIDE_SLOT_SEC = 0.25
+const DECIDE_SLOTS = 512
+
 /** 現示スケジュールの1区間。c[現示] = その現示の色 */
 export interface SignalSegment {
   t0: number
@@ -414,6 +418,80 @@ export class SignalPriority {
     return this.releaseGroup(group, now, reason)
   }
 
+  /** 判定の予約（区切り DECIDE_SLOT_SEC 秒ごと。中身は交差点の番号×2＋現示） */
+  private decideSlots: number[][] = []
+  /** 交差点×現示ごとの次の判定時刻。予約の中身と合わないものは古い予約として捨てる */
+  private decideAt = new Float64Array(0)
+  private decideGroups: number[] = []
+  private decideLast = NaN
+
+  /**
+   * 青の残りが判定の範囲（SIGNAL_ADAPTIVE_DECIDE_REMAIN）に入った交差点だけを渡す。
+   *
+   * 以前は毎tick全交差点（一都三県で約3万）の両方向の位相を計算して探しており、
+   * それだけで約24ms/tickかかっていた。青が終わる時刻は計算で分かるので、
+   * 「次に範囲へ入る時刻」を1周期より長い輪（予約表）に入れておき、時刻が来た交差点だけを見る。
+   * 自動運転の優先制御で位相がずれた・上書き中の交差点は、1秒後に見直して予約し直す
+   */
+  private dueForDecision(
+    now: number,
+    hit: (group: number, phase: 0 | 1, remain: number, rep: Edge, cross: Edge) => void,
+  ): void {
+    const [decideMin, decideMax] = SIGNAL_ADAPTIVE_DECIDE_REMAIN
+    const book = (code: number, at: number) => {
+      this.decideAt[code] = at
+      this.decideSlots[Math.floor(at / DECIDE_SLOT_SEC) % DECIDE_SLOTS].push(code)
+    }
+    const check = (code: number) => {
+      const group = this.decideGroups[code >> 1]
+      const p = (code & 1) as 0 | 1
+      const reps = this.groupReps.get(group)!
+      const rep = reps[p]
+      const cross = reps[1 - p]
+      if (!rep || !cross) return // 片方向しかない交差点は判定しない（予約もしない）
+      if (this.locks.has(group) || this.control.segmentsOf(group).length) {
+        book(code, now + 1)
+        return
+      }
+      const ph = signalPhaseShifted(rep, now, this.control.shiftOf(group))
+      const green = rep.signalGreen > 0 ? rep.signalGreen : 26
+      if (ph.state === 0 && ph.remain >= decideMin && ph.remain <= decideMax) {
+        hit(group, p, ph.remain, rep, cross)
+        book(code, now + ph.remain + SIGNAL_CYCLE - Math.min(decideMax, green))
+        return
+      }
+      // 次の青の始まりまで＋青に入ってから範囲に入るまで
+      const enter = Math.max(0, green - decideMax)
+      const wait =
+        ph.state === 0 && ph.remain > decideMax
+          ? ph.remain - decideMax
+          : (ph.state === 0 ? ph.remain + SIGNAL_CYCLE - green : ph.state === 1 ? ph.remain + SIGNAL_CYCLE - green - SIGNAL_YELLOW : ph.remain) + enter
+      book(code, now + Math.max(0.05, wait))
+    }
+    if (!(now >= this.decideLast) || now - this.decideLast > 5) {
+      // 初回・時刻が飛んだとき（無人明けなど）は全交差点を予約し直す
+      this.decideGroups = [...this.groupReps.keys()]
+      this.decideAt = new Float64Array(this.decideGroups.length * 2)
+      this.decideSlots = Array.from({ length: DECIDE_SLOTS }, () => [])
+      this.decideLast = now
+      for (let code = 0; code < this.decideAt.length; code++) check(code)
+      return
+    }
+    const to = Math.floor(now / DECIDE_SLOT_SEC)
+    for (let k = Math.floor(this.decideLast / DECIDE_SLOT_SEC); k <= to; k++) {
+      const slot = this.decideSlots[k % DECIDE_SLOTS]
+      if (slot.length === 0) continue
+      this.decideSlots[k % DECIDE_SLOTS] = []
+      for (const code of slot) {
+        const at = this.decideAt[code]
+        if (Math.floor(at / DECIDE_SLOT_SEC) !== k) continue // 予約し直し済み
+        if (at > now) this.decideSlots[k % DECIDE_SLOTS].push(code) // 同じ区切りの少し先
+        else check(code)
+      }
+    }
+    this.decideLast = now
+  }
+
   /**
    * 渋滞方向優先（感応制御）: 青の終わり際に、その向きの待ち行列が交差側より
    * 明らかに長ければ、交差側の青から借りて上限まで青を延ばす。
@@ -426,23 +504,13 @@ export class SignalPriority {
    */
   private adaptive(now: number): SignalUpdate[] {
     if (!this.demandProvider) return []
-    const [decideMin, decideMax] = SIGNAL_ADAPTIVE_DECIDE_REMAIN
     interface Cand { group: number; phase: 0 | 1; greenEnd: number; remain: number; rep: Edge; cross: Edge }
     const cands: Cand[] = []
-    for (const [group, reps] of this.groupReps) {
-      if (this.locks.has(group)) continue
-      if (this.control.segmentsOf(group).length) continue
-      for (const p of [0, 1] as const) {
-        const rep = reps[p]
-        const cross = reps[1 - p]
-        if (!rep || !cross) continue
-        const ph = signalPhaseShifted(rep, now, this.control.shiftOf(group))
-        if (ph.state !== 0 || ph.remain < decideMin || ph.remain > decideMax) continue
-        const greenEnd = now + ph.remain
-        if (Math.abs((this.adaptiveDecided.get(group) ?? -Infinity) - greenEnd) < 1) continue
-        cands.push({ group, phase: p, greenEnd, remain: ph.remain, rep, cross })
-      }
-    }
+    this.dueForDecision(now, (group, phase, remain, rep, cross) => {
+      const greenEnd = now + remain
+      if (Math.abs((this.adaptiveDecided.get(group) ?? -Infinity) - greenEnd) < 1) return
+      cands.push({ group, phase, greenEnd, remain, rep, cross })
+    })
     if (!cands.length) return []
     const demand = this.demandProvider()
     const updates: SignalUpdate[] = []

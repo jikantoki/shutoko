@@ -352,6 +352,8 @@ interface EdgeGeomCache {
   limitMs: Float32Array
   simLanes: Uint8Array
   signal: Int8Array
+  /** 信号交差点グループ（-1 = なし） */
+  signalGroup: Int32Array
   stopSign: Uint8Array
   signalOffset: Float32Array
   /** 始点・終点の向き（rad。経路選択と右左折ウィンカーで atan2 を避ける） */
@@ -368,7 +370,7 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       cx: new Float32Array(n), cz: new Float32Array(n), radius: new Float32Array(n),
       length: new Float64Array(n), motorway: new Uint8Array(n),
       limitMs: new Float32Array(n), simLanes: new Uint8Array(n),
-      signal: new Int8Array(n), stopSign: new Uint8Array(n),
+      signal: new Int8Array(n).fill(-1), signalGroup: new Int32Array(n).fill(-1), stopSign: new Uint8Array(n),
       signalOffset: new Float32Array(n), startAng: new Float32Array(n), endAng: new Float32Array(n),
     }
     for (const e of net.allEdges) {
@@ -380,6 +382,7 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       g.limitMs[e.id] = e.limit / 3.6
       g.simLanes[e.id] = e.simLanes
       g.signal[e.id] = e.signal
+      g.signalGroup[e.id] = e.signalGroup
       g.stopSign[e.id] = e.stopSign ? 1 : 0
       g.signalOffset[e.id] = e.signalOffset
       const m = e.pointCount - 1
@@ -408,6 +411,65 @@ function makeVehicle(id: number, type: number, desire: number, cruise: number | 
 }
 /** 車線内の並び替え（毎回クロージャを作らない） */
 const byS = (a: Vehicle, b: Vehicle) => a.s - b.s
+
+type QueueDemand = [number, number, number, number]
+interface SignalExit { edge: number; weight: number }
+
+/** get した交差点だけを数える需要表（TrafficSim.signalQueueDemand のコメント参照） */
+class LazyDemandMap extends Map<number, QueueDemand> {
+  private seen = new Set<number>()
+  private filled = false
+  private readonly count: (group: number) => QueueDemand | undefined
+  private readonly groups: () => Iterable<number>
+
+  constructor(count: (group: number) => QueueDemand | undefined, groups: () => Iterable<number>) {
+    super()
+    this.count = count
+    this.groups = groups
+  }
+
+  override get(group: number): QueueDemand | undefined {
+    if (!this.seen.has(group)) {
+      this.seen.add(group)
+      const q = this.count(group)
+      if (q) super.set(group, q)
+    }
+    return super.get(group)
+  }
+
+  private fill(): void {
+    if (this.filled) return
+    this.filled = true
+    for (const g of this.groups()) this.get(g)
+  }
+
+  override has(group: number): boolean {
+    return this.get(group) !== undefined
+  }
+  override get size(): number {
+    this.fill()
+    return super.size
+  }
+  override forEach(fn: (value: QueueDemand, key: number, map: Map<number, QueueDemand>) => void): void {
+    this.fill()
+    super.forEach(fn)
+  }
+  override entries(): MapIterator<[number, QueueDemand]> {
+    this.fill()
+    return super.entries()
+  }
+  override keys(): MapIterator<number> {
+    this.fill()
+    return super.keys()
+  }
+  override values(): MapIterator<QueueDemand> {
+    this.fill()
+    return super.values()
+  }
+  override [Symbol.iterator](): MapIterator<[number, QueueDemand]> {
+    return this.entries()
+  }
+}
 
 export class TrafficSim {
   readonly net: RoadNetwork
@@ -476,8 +538,7 @@ export class TrafficSim {
   /** 次に詰まり救済を発火してよい時刻（1回に消す台数の制限） */
   private nextStuckRescueAt = -Infinity
   /** 信号グループ → 現示ごとの出口エッジと移動割合の重み（感応制御の下流判定用、初回に作る） */
-  private signalExitCache: Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]> | null =
-    null
+  private signalExitCache = new Map<number, [SignalExit[], SignalExit[]]>()
   /** 更新頻度の基準点（null = 全車毎tick計算、空 = 全車遠方扱い） */
   private focus: FocusPoint[] | null = null
   private focusGrid: Map<number, FocusPoint[]> | null = null
@@ -568,7 +629,8 @@ export class TrafficSim {
 
   /** 密度として持っている台数（小数） */
   get densityCount(): number {
-    return this.density?.total ?? 0
+    // 目的地に着いて戻し待ちの分も含める（数秒以内にどこかのセルへ入る台数）
+    return this.density ? this.density.total + Math.max(0, this.density.pendingRecycle) : 0
   }
 
   /** 密度セルの数（台数のあるセル） */
@@ -654,7 +716,7 @@ export class TrafficSim {
     if (densityTarget > 0 || (this.density && this.density.total > 0)) {
       const density = this.ensureDensity()
       if (density) {
-        const diff = densityTarget - density.total
+        const diff = densityTarget - (density.total + density.pendingRecycle)
         if (diff > 0) density.addDistributed(diff)
         else if (diff < 0) density.removeDistributed(-diff)
       }
@@ -786,7 +848,7 @@ export class TrafficSim {
     // 出口・詰まりでしまった実体は、ランダムな場所へ出し直さず密度へ戻す
     // （出し直しは密度の出口→入口の流れと実体化が受け持つ）
     if (this.inactiveList.length > 0) {
-      density.addDistributed(this.inactiveList.length)
+      density.giveBack(this.inactiveList.length)
       for (const i of this.inactiveList) this.reserveList.push(i)
       this.inactiveList.length = 0
     }
@@ -909,40 +971,100 @@ export class TrafficSim {
     this.density?.forEachCellRaw(minCount, fn, slice, slices)
   }
 
-  private queueDemandCache: { at: number; map: Map<number, [number, number, number, number]> } | null = null
+  /** 信号グループ → 現示ごとの進入エッジ（交差点ごとの需要を必要なときだけ数えるため） */
+  private signalEntries: Map<number, [number[], number[]]> | null = null
+  private queueDemandCache: { at: number; map: Map<number, QueueDemand> } | null = null
+
+  private entriesOfGroup(group: number): [number[], number[]] | undefined {
+    if (!this.signalEntries) {
+      const m = (this.signalEntries = new Map())
+      const { signal, signalGroup } = this.geom
+      for (let id = 0; id < signal.length; id++) {
+        if (signal[id] < 0 || signalGroup[id] < 0) continue
+        let per = m.get(signalGroup[id])
+        if (!per) m.set(signalGroup[id], (per = [[], []]))
+        per[signal[id]].push(id)
+      }
+    }
+    return this.signalEntries.get(group)
+  }
 
   /**
-   * 信号グループ → 現示ごとの出口エッジ一覧（移動割合で重み付け）。
+   * 交差点1つの出口エッジ一覧（移動割合で重み付け）。
    * 進入エッジごとに、直進（経路選択で重み5）と右左折（重み1）の割合で
    * 進入車線数を出口へ配る。感応制御で「その現示の出口がどれだけ詰まっているか」を
-   * 割合で見るために使う。道路網は変わらないので初回に1回だけ作る
+   * 割合で見るために使う。道路網は変わらないので交差点ごとに初回だけ作る
    */
-  private signalExits(): Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]> {
-    if (this.signalExitCache) return this.signalExitCache
-    const acc = new Map<number, [Map<number, number>, Map<number, number>]>()
-    for (const e of this.net.allEdges) {
-      if (e.signal < 0 || e.signalGroup < 0 || e.next.length === 0) continue
-      let per = acc.get(e.signalGroup)
-      if (!per) acc.set(e.signalGroup, (per = [new Map(), new Map()]))
-      const weights = per[e.signal as 0 | 1]
-      let total = 0
-      for (const id of e.next) {
-        total += Math.cos(this.geom.startAng[id] - this.geom.endAng[e.id]) > 0.85 ? 5 : 1
+  private signalExitsOf(group: number): [SignalExit[], SignalExit[]] {
+    const cached = this.signalExitCache.get(group)
+    if (cached) return cached
+    const entries = this.entriesOfGroup(group) ?? [[], []]
+    const build = (ids: number[]): SignalExit[] => {
+      const weights = new Map<number, number>()
+      for (const from of ids) {
+        const next = this.net.allEdgeById(from)?.next
+        if (!next || next.length === 0) continue
+        const w = (id: number) => (Math.cos(this.geom.startAng[id] - this.geom.endAng[from]) > 0.85 ? 5 : 1)
+        let total = 0
+        for (const id of next) total += w(id)
+        for (const id of next) weights.set(id, (weights.get(id) ?? 0) + (this.geom.simLanes[from] * w(id)) / total)
       }
-      for (const id of e.next) {
-        const w = Math.cos(this.geom.startAng[id] - this.geom.endAng[e.id]) > 0.85 ? 5 : 1
-        weights.set(id, (weights.get(id) ?? 0) + (e.simLanes * w) / total)
-      }
+      return [...weights].map(([edge, weight]) => ({ edge, weight }))
     }
-    const out = new Map<number, [{ edge: number; weight: number }[], { edge: number; weight: number }[]]>()
-    for (const [group, per] of acc) {
-      out.set(group, [
-        [...per[0]].map(([edge, weight]) => ({ edge, weight })),
-        [...per[1]].map(([edge, weight]) => ({ edge, weight })),
-      ])
-    }
-    this.signalExitCache = out
+    const out: [SignalExit[], SignalExit[]] = [build(entries[0]), build(entries[1])]
+    this.signalExitCache.set(group, out)
     return out
+  }
+
+  /** 交差点1つの需要を数える（待ち行列がなければ undefined） */
+  private queueDemandOf(group: number): QueueDemand | undefined {
+    const entries = this.entriesOfGroup(group)
+    if (!entries) return undefined
+    const q: QueueDemand = [0, 0, 0, 0]
+    for (const phase of [0, 1] as const) {
+      for (const edge of entries[phase]) {
+        const length = this.geom.length[edge]
+        for (let lane = 0; lane < this.geom.simLanes[edge]; lane++) {
+          const list = this.lanesMap.get(laneKey(edge, lane))
+          if (!list) continue
+          for (const v of list) if (!v.ghost && v.v < 2.5 && length - v.s <= 180) q[phase]++
+        }
+        q[phase] += this.density?.tailQueue(edge, 2.5) ?? 0
+      }
+    }
+    if (q[0] + q[1] <= 0) return undefined
+    const exits = this.signalExitsOf(group)
+    for (const phase of [0, 1] as const) {
+      let totalWeight = 0
+      let blockedWeight = 0
+      for (const { edge, weight } of exits[phase]) {
+        totalWeight += weight
+        const lanes = this.geom.simLanes[edge]
+        // 密度セルの最初の区間が遅くて濃いエッジは、出口として詰まっているとみなす
+        // （1車線あたり車間約19m以下の密度。入口近くまで列が伸びている）
+        const dense = this.density?.headBlocked(edge, 2.5, (lanes * Math.min(150, this.geom.length[edge])) / 19)
+        let blockedLanes = dense ? lanes : 0
+        if (blockedLanes < lanes) {
+          for (let lane = 0; lane < lanes; lane++) {
+            const list = this.lanesMap.get(laneKey(edge, lane))
+            if (!list || list.length === 0) continue
+            this.ensureSorted(list)
+            const tail = list[0]
+            if (tail.v >= EXIT_HOLD_LEAD_MAX_V) continue
+            const free = tail.s - TYPE_LENGTH[tail.type]
+            if (free >= SIGNAL_EXIT_FREE_M) continue
+            // 単独でゆっくり曲がっている車を詰まりと誤らないよう、
+            // 空きがほぼ無いか、その先にも車が詰まっている場合だけ数える
+            const ahead = list[1]
+            const packedAhead = ahead !== undefined && ahead.s - TYPE_LENGTH[ahead.type] - tail.s < 12
+            if (free < 8 || packedAhead) blockedLanes++
+          }
+        }
+        blockedWeight += (weight * Math.min(blockedLanes, lanes)) / lanes
+      }
+      if (totalWeight > 0 && blockedWeight / totalWeight >= SIGNAL_EXIT_BLOCKED_SHARE) q[2 + phase] = 1
+    }
+    return q
   }
 
   /**
@@ -952,73 +1074,18 @@ export class TrafficSim {
    * 出口詰まりは、下流出口の列の最後尾が交差点近くまで迫って遅い車線の割合
    * （直進を重くした移動割合で重み付け）が SIGNAL_EXIT_BLOCKED_SHARE 以上の現示に立てる。
    * 出口が詰まった方向へ青を延ばしても車は交差点内に残るだけなので、延長判定側で外す。
-   * 2秒キャッシュする（判定は青の終わり際だけなので、毎tick数え直す必要はない）
+   *
+   * 返す Map は get した交差点だけをその場で数える。感応制御が1回に見る交差点は数十で、
+   * 全交差点（約3万）と全密度セルを2秒ごとに数え直すと100ms級のスパイクになるため。
+   * 反復・size など全体を見る操作をしたときだけ全交差点を数える。結果は2秒使い回す
    */
-  signalQueueDemand(): Map<number, [number, number, number, number]> {
+  signalQueueDemand(): Map<number, QueueDemand> {
     if (this.queueDemandCache && this.time - this.queueDemandCache.at < 2) return this.queueDemandCache.map
-    const map = new Map<number, [number, number, number, number]>()
-    const add = (group: number, phase: number, n: number) => {
-      let q = map.get(group)
-      if (!q) map.set(group, (q = [0, 0, 0, 0]))
-      q[phase as 0 | 1] += n
-    }
-    if (this.mode === 'ground') {
-      for (const v of this.vehicles) {
-        if (!v.active || v.v >= 2.5) continue
-        const e = this.net.allEdgeById(v.edge)
-        if (!e || e.signal < 0 || e.signalGroup < 0) continue
-        if (e.length - v.s > 180) continue
-        add(e.signalGroup, e.signal, 1)
-      }
-      // 密度セルの最初の区間が遅くて濃いエッジは、出口として詰まっているとみなす
-      // （1車線あたり車間約19m以下の密度。入口近くまで列が伸びている）
-      const densityBlocked = new Set<number>()
-      // 密度セルはオブジェクトを作らない高速経路で見る（2秒ごとの集計スパイク回避）
-      this.density?.forEachCellRaw(0.05, (edge, bin, count, speed) => {
-        if (speed >= 2.5) return
-        const e = this.net.allEdgeById(edge)
-        if (!e) return
-        if (bin === 0 && count >= (e.simLanes * Math.min(150, e.length)) / 19) densityBlocked.add(edge)
-        if (e.signal < 0 || e.signalGroup < 0) return
-        if (bin < Math.ceil(e.length / 150) - 1) return // 最後の区間だけ
-        add(e.signalGroup, e.signal, count)
-      })
-      // 需要のあるグループだけ、出口の詰まり具合を見る
-      if (map.size > 0) {
-        const exits = this.signalExits()
-        for (const [group, q] of map) {
-          const per = exits.get(group)
-          if (!per) continue
-          for (const phase of [0, 1] as const) {
-            let totalWeight = 0
-            let blockedWeight = 0
-            for (const { edge, weight } of per[phase]) {
-              totalWeight += weight
-              const lanes = this.geom.simLanes[edge]
-              let blockedLanes = densityBlocked.has(edge) ? lanes : 0
-              if (blockedLanes < lanes) {
-                for (let lane = 0; lane < lanes; lane++) {
-                  const list = this.lanesMap.get(laneKey(edge, lane))
-                  if (!list || list.length === 0) continue
-                  this.ensureSorted(list)
-                  const tail = list[0]
-                  if (tail.v >= EXIT_HOLD_LEAD_MAX_V) continue
-                  const free = tail.s - TYPE_LENGTH[tail.type]
-                  if (free >= SIGNAL_EXIT_FREE_M) continue
-                  // 単独でゆっくり曲がっている車を詰まりと誤らないよう、
-                  // 空きがほぼ無いか、その先にも車が詰まっている場合だけ数える
-                  const ahead = list[1]
-                  const packedAhead = ahead !== undefined && ahead.s - TYPE_LENGTH[ahead.type] - tail.s < 12
-                  if (free < 8 || packedAhead) blockedLanes++
-                }
-              }
-              blockedWeight += (weight * Math.min(blockedLanes, lanes)) / lanes
-            }
-            if (totalWeight > 0 && blockedWeight / totalWeight >= SIGNAL_EXIT_BLOCKED_SHARE) q[2 + phase] = 1
-          }
-        }
-      }
-    }
+    this.entriesOfGroup(-1)
+    const map =
+      this.mode === 'ground'
+        ? new LazyDemandMap((g) => this.queueDemandOf(g), () => this.signalEntries!.keys())
+        : new Map<number, QueueDemand>()
     this.queueDemandCache = { at: this.time, map }
     return map
   }
@@ -2194,16 +2261,11 @@ export class TrafficSim {
             v.stuckOdo = v.odo ?? 0
             this.deactivate(v, i)
             if (this.densityActive && this.density) {
-              // 密度に受け入れ余地がある場合だけ密度へ戻す。
-              // 全セル上限で置けなければスポーン待ちのまま実体として出し直す
-              const left = this.density.addDistributed(1)
-              if (left <= 0.01) {
-                const at = this.inactiveList.lastIndexOf(i)
-                if (at >= 0) this.inactiveList.splice(at, 1)
-                this.reserveList.push(i)
-              } else if (left < 1) {
-                this.density.removeDistributed(1 - left) // 置けた分を取り消して二重に数えない
-              }
+              // 戻し待ちへ預ける（1台のために全セルへ配り直す走査をしない）
+              const at = this.inactiveList.lastIndexOf(i)
+              if (at >= 0) this.inactiveList.splice(at, 1)
+              this.reserveList.push(i)
+              this.density.giveBack(1)
             }
           }
         }
