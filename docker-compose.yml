@@ -18,9 +18,9 @@ services:
       # account サービスと同じ値を .env に設定する。未設定だと付与できない）
       ACCOUNT_INTERNAL_KEY: "${ACCOUNT_INTERNAL_KEY:-}"
       # MOB の台数（見た目台数。増やすほど渋滞しやすい。.env に書けばそちらが優先される）
-      TRAFFIC_COUNT: "${TRAFFIC_COUNT:-12000}"
-      GROUND_TRAFFIC: "${GROUND_TRAFFIC:-55000}"
-      BICYCLE_TRAFFIC: "${BICYCLE_TRAFFIC:-5000}"
+      TRAFFIC_COUNT: "${TRAFFIC_COUNT:-36000}"
+      GROUND_TRAFFIC: "${GROUND_TRAFFIC:-210000}"
+      BICYCLE_TRAFFIC: "${BICYCLE_TRAFFIC:-10000}"
       # 起動時のゲーム内の時刻（0〜24）
       START_HOUR: "17"
       # ゲーム内の1日が現実の何分か（0 で時刻を止める）
