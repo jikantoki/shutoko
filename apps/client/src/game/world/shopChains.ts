@@ -741,3 +741,39 @@ export function chainOf(name: string, k?: number, tags?: string): ShopChain | nu
   return null
 }
 
+
+/**
+ * ガソリンスタンド系列の判定（施設データ k=16 専用。2026-12-24追加）。
+ * 店データの chainOf と分けるのは、ENEOS Laundry・アポロ薬局・コスモ薬局等の
+ * 別業態を店看板で拾わないため。実データ2,592件中2,258件が系列に当たる
+ * （ENEOS1,211・アポロ173・コスモ206・出光235・シェル187・キグナス74・
+ * エッソ84・モービル28・ゼネラル20・JA-SS13・宇佐美12・三井石油10・JOMO5。
+ * 残りは無名173件と単独店・一般名）。
+ * Dr.Drive・カーエネクスはENEOS系の店舗ブランドとしてENEOSに寄せる。
+ * 宇佐美は運営会社名で系列はENEOS/アポロ等だが、名前だけでは分からないため
+ * 宇佐美の看板にする。
+ */
+const FUEL_CHAIN_PATTERNS: [RegExp, ShopChain][] = [
+  [/eneos|エネオス|enejet|エネジェット|dr\.drive|カーエネクス/i, 'eneos'],
+  [/apollostation|アポロステーション/i, 'apollo-station'],
+  [/コスモ石油|^コスモ$|cosmo/i, 'cosmo-oil'],
+  [/出光|idemitsu/i, 'idemitsu'],
+  [/昭和シェル|シェル石油|^shell$|^シェル$/i, 'shell'],
+  [/キグナス|kygnus/i, 'kygnus'],
+  [/esso|エッソ/i, 'esso'],
+  [/^mobil|モービル/i, 'mobil'],
+  [/ゼネラル/, 'general-oil'],
+  [/ja-ss|^ja$/i, 'ja-ss'],
+  [/宇佐美/, 'usami'],
+  [/三井石油/, 'mitsui-oil'],
+  [/jomo/i, 'jomo'],
+]
+
+export function fuelChainOf(name: string): ShopChain | null {
+  const n = name.replace(/[\s　]/g, '')
+  if (!n || /ランドリー|laundry|薬局|コスモス/i.test(n)) return null
+  for (const [re, chain] of FUEL_CHAIN_PATTERNS) {
+    if (re.test(n)) return chain
+  }
+  return null
+}

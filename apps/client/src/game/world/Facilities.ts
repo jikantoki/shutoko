@@ -45,8 +45,8 @@ import * as THREE from 'three'
 import { TextureLayers } from './textureLayers.ts'
 import { layerSpec, retainedMargin } from './textureMemory.ts'
 import type { RoadNetwork } from '@shutoko/shared'
-import { chainSignTexture, facilitySignTexture, type ShopChain } from './textures.ts'
-import { chainOf } from './shopChains.ts'
+import { FUEL_CANOPY_COLORS, chainSignTexture, facilitySignTexture, fuelPriceTexture, type ShopChain } from './textures.ts'
+import { chainOf, fuelChainOf } from './shopChains.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
@@ -62,7 +62,8 @@ import {
 } from './openingHours.ts'
 
 /** 営業時間が不明でも24時間明かりが点くカテゴリ（警察・交番・消防・病院・ホテル・公衆トイレ） */
-const ALWAYS_LIT_K = new Set([6, 7, 9, 10, 12, 19, 24])
+// ガソリンスタンド（16）もポール看板・価格表示は夜間点灯しているのが実物どおり
+const ALWAYS_LIT_K = new Set([6, 7, 9, 10, 12, 16, 19, 24])
 /** 地下鉄入口は始発から終電まで */
 const SUBWAY_HOURS = parseOpeningHours('05:00-24:00') ?? ALWAYS_OPEN
 
@@ -92,6 +93,8 @@ const FACILITY_CHAINS = new Set<ShopChain>([
 ])
 
 function facilityChain(k: number, name: string): ShopChain | null {
+  // ガソリンスタンド（k=16）は系列専用判定（ENEOS・アポロ・コスモ等）
+  if (k === 16) return fuelChainOf(name)
   // カラオケ21・ホテル25/12・ネットカフェ41に加え、ジム27・ボウリング28・
   // 塾3・レンタカー44・不動産45のチェーンも施設看板をチェーン色にする
   if (![3, 12, 21, 25, 27, 28, 41, 44, 45].includes(k)) return null
@@ -127,7 +130,7 @@ const VIEW_DIST = 900
 const CAT_VIEW_DIST: Record<number, number> = {
   11: 500, 19: 350, 20: 600, 21: 600, 25: 700, 26: 500, 29: 500, 30: 500,
   31: 500, 32: 500, 33: 400, 34: 450, 36: 600, 37: 400, 40: 600, 41: 400,
-  43: 600, 44: 500, 45: 350, 46: 350, 47: 600,
+  16: 700, 43: 600, 44: 500, 45: 350, 46: 350, 47: 600,
 }
 /** 取得半径 = 表示半径 + データタイル対角分。保持半径 = 取得半径 + この余裕 */
 const RETAIN_MARGIN = 600
@@ -164,6 +167,8 @@ interface Tile {
   /** items[i] の看板の行列（表示距離の外では大きさ0にして隠す） */
   boardMatrix: THREE.Matrix4[]
   boardShown: boolean[]
+  /** ガソリンスタンドのキャノピー・価格板（表示距離でまとめて出し入れする） */
+  fuelMeshes: THREE.Object3D[]
   /** 借りている絵の層のキー */
   layerKeys: string[]
   /** 営業時間の明暗を適用した5分刻みの区切り番号 */
@@ -578,7 +583,7 @@ export class Facilities {
         group.visible = false
         this.tiles.set(key, {
           cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false,
-          boardMeshes: [], boardSlot: [], boardMatrix: [], boardShown: [], layerKeys: [], litBucket: -1,
+          boardMeshes: [], boardSlot: [], boardMatrix: [], boardShown: [], fuelMeshes: [], layerKeys: [], litBucket: -1,
         })
       }
     }
@@ -660,6 +665,10 @@ export class Facilities {
             changed.add(mesh)
           })
           for (const mesh of changed) mesh.instanceMatrix.needsUpdate = true
+          if (t.fuelMeshes.length) {
+            const anyFuel = t.items.some((item, i) => item.k === 16 && t.boardShown[i])
+            for (const mesh of t.fuelMeshes) mesh.visible = anyFuel
+          }
         }
       } else {
         showTile(this.group, t.group, false)
@@ -703,10 +712,12 @@ export class Facilities {
       const meshIndex = tile.boardMeshes.length
       list.forEach((i, n) => {
         const item = tile.items[i]
+        // ガソリンスタンドは実物どおり高いポール看板（板を大きく・高くする）
+        const fuel = item.k === 16
         const mat = new THREE.Matrix4().compose(
-          pos.set(item.x, item.y + 1.55, item.z),
+          pos.set(item.x, item.y + (fuel ? 4.6 : 1.55), item.z),
           new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(item.ox, item.oz)),
-          scl,
+          fuel ? new THREE.Vector3(1.5, 2.6, 1) : scl,
         )
         tile.boardMatrix[i] = mat
         tile.boardShown[i] = true
@@ -720,6 +731,14 @@ export class Facilities {
       tile.group.add(mesh)
     }
     tile.items.forEach((item, i) => {
+      if (item.k === 16) {
+        // ポール看板の支柱1本（高く太く）と、使わない2本目は大きさ0で隠す
+        pos.set(item.x, item.y + 1.9, item.z)
+        m.compose(pos, identity, new THREE.Vector3(2.2, 2.3, 2.2))
+        posts.setMatrixAt(i * 2, m)
+        posts.setMatrixAt(i * 2 + 1, ZERO_MATRIX)
+        return
+      }
       // 支柱2本（板の左右）
       const ax = item.oz
       const az = -item.ox
@@ -730,11 +749,100 @@ export class Facilities {
         posts.setMatrixAt(i * 2 + j, m)
       }
     })
+    this.buildFuelProps(tile)
     posts.instanceMatrix.needsUpdate = true
     posts.computeBoundingSphere()
     posts.matrixAutoUpdate = false
     tile.group.add(posts)
     if (this.litBucket >= 0) this.applyLit(tile, this.litBucket)
+  }
+
+  /**
+   * ガソリンスタンド（k=16）のキャノピー・柱・価格表示板。
+   * 実物は道路側のポール看板＋価格表示と、給油レーン上の大きな屋根
+   * （キャノピー。系列色の帯）が特徴。看板位置（道路側の縁）から
+   * 敷地側（-ox, -oz）へ屋根を張る。系列不明・無名でも汎用の赤帯で出す。
+   */
+  private buildFuelProps(tile: Tile): void {
+    const fuel = tile.items.filter((item) => item.k === 16)
+    if (!fuel.length) return
+    const canopyGeo = new THREE.BoxGeometry(1, 1, 1)
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })
+    const canopy = new THREE.InstancedMesh(canopyGeo, canopyMat, fuel.length)
+    canopy.userData.ownMaterial = true
+    const columns = new THREE.InstancedMesh(this.postGeo, this.postMat, fuel.length * 4)
+    const m = new THREE.Matrix4()
+    const pos = new THREE.Vector3()
+    const color = new THREE.Color()
+    fuel.forEach((item, i) => {
+      const chain = fuelChainOf(item.name)
+      const rot = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0), Math.atan2(item.ox, item.oz),
+      )
+      // 屋根の中心は看板から敷地側へ6m（道路へはみ出さない深さ7m・幅13m）
+      const cx = item.x - item.ox * 6
+      const cz = item.z - item.oz * 6
+      m.compose(pos.set(cx, item.y + 4.4, cz), rot, new THREE.Vector3(13, 0.6, 7))
+      canopy.setMatrixAt(i, m)
+      canopy.setColorAt(i, color.set((chain && FUEL_CANOPY_COLORS[chain]) || '#C8102E'))
+      // 柱4本（屋根の四隅寄り）
+      const ax = item.oz
+      const az = -item.ox
+      let n = 0
+      for (const along of [-5.5, 5.5]) {
+        for (const depth of [-2.5, 2.5]) {
+          pos.set(
+            cx + ax * along + item.ox * depth,
+            item.y + 2.2,
+            cz + az * along + item.oz * depth,
+          )
+          m.compose(pos, new THREE.Quaternion(), new THREE.Vector3(2.4, 2.6, 2.4))
+          columns.setMatrixAt(i * 4 + n++, m)
+        }
+      }
+    })
+    canopy.instanceMatrix.needsUpdate = true
+    if (canopy.instanceColor) canopy.instanceColor.needsUpdate = true
+    canopy.computeBoundingSphere()
+    canopy.matrixAutoUpdate = false
+    columns.instanceMatrix.needsUpdate = true
+    columns.computeBoundingSphere()
+    columns.matrixAutoUpdate = false
+    tile.group.add(canopy, columns)
+    tile.fuelMeshes.push(canopy, columns)
+    // 価格表示板（ポール看板の下。系列ごとに層を共有する）
+    const refs = fuel.map((item) => {
+      const chain = fuelChainOf(item.name) ?? 'eneos'
+      const key = `fuel-price_${chain}`
+      tile.layerKeys.push(key)
+      return this.layers.acquire(key, () => fuelPriceTexture(chain))
+    })
+    const byChunk = new Map<number, number[]>()
+    refs.forEach((r, i) => {
+      let l = byChunk.get(r.chunk)
+      if (!l) byChunk.set(r.chunk, (l = []))
+      l.push(i)
+    })
+    for (const [chunk, list] of byChunk) {
+      const geo = this.boardGeo.clone()
+      geo.setAttribute('aLayer', new THREE.InstancedBufferAttribute(Float32Array.from(list, (i) => refs[i].layer), 1))
+      geo.setAttribute('aLit', new THREE.InstancedBufferAttribute(new Float32Array(list.length).fill(1), 1))
+      const mesh = new THREE.InstancedMesh(geo, this.layers.material(chunk), list.length)
+      list.forEach((i, n) => {
+        const item = fuel[i]
+        m.compose(
+          pos.set(item.x, item.y + 2.7, item.z),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(item.ox, item.oz)),
+          new THREE.Vector3(1.5, 1.5, 1),
+        )
+        mesh.setMatrixAt(n, m)
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingSphere()
+      mesh.matrixAutoUpdate = false
+      tile.group.add(mesh)
+      tile.fuelMeshes.push(mesh)
+    }
   }
 
   private disposeTile(tile: Tile): void {
@@ -744,6 +852,7 @@ export class Facilities {
       tile.group.remove(child)
       const mesh = child as THREE.InstancedMesh
       if (mesh.geometry !== this.postGeo) mesh.geometry.dispose()
+      if (mesh.userData.ownMaterial) (mesh.material as THREE.Material).dispose()
       mesh.dispose?.()
     }
     // メッシュを外してから層を返す（全層が空いたチャンクは解放される）
@@ -753,6 +862,7 @@ export class Facilities {
     tile.boardSlot = []
     tile.boardMatrix = []
     tile.boardShown = []
+    tile.fuelMeshes = []
   }
 
   /**

@@ -1564,6 +1564,9 @@ export type ShopChain =
   | 'houscom' | 'homemate' | 'sumitomo-sales' | 'kumon' | 'meiko-gijuku' | 'rinkai-seminar'
   | 'school-ie' | 'shonan-zemi' | 'eiko-zemi' | 'waseda-academy' | 'itto' | 'tokyo-kobetsu'
   | 'ichishin' | 'toshin' | 'nova' | 'yamaha-music'
+  // ガソリンスタンド系列（2026-12-24追加。施設データ k=16 専用判定）
+  | 'eneos' | 'apollo-station' | 'cosmo-oil' | 'idemitsu' | 'shell' | 'kygnus'
+  | 'esso' | 'mobil' | 'general-oil' | 'ja-ss' | 'usami' | 'mitsui-oil' | 'jomo'
 
 /**
  * チェーンの看板デザイン（帯・文字・マークのテーブル。1024×192）
@@ -2224,6 +2227,21 @@ const EXTRA_CHAIN_DESIGNS: Partial<Record<ShopChain, [string, string, string, st
   'toshin': ['#ffffff', '#005BAC', '東進衛星予備校', '#FFD400'],
   'nova': ['#ffffff', '#E6007E', 'NOVA', '#29ABE2'],
   'yamaha-music': ['#ffffff', '#5B2C83', 'ヤマハ音楽教室', '#E6007E'],
+  // ガソリンスタンド系列（2026-12-24追加。ポール看板の帯＋ロゴ文字。
+  // 実物のブランドカラーに寄せた手続き生成で、ロゴ画像は使わない）
+  'eneos': ['#ffffff', '#E60012', 'ENEOS', '#F39800'],
+  'apollo-station': ['#ffffff', '#C8102E', 'apollostation', '#1a1a1a'],
+  'cosmo-oil': ['#005BAC', '#ffffff', 'COSMO', '#E60012'],
+  'idemitsu': ['#E60012', '#ffffff', '出光 IDEMITSU', '#ffffff'],
+  'shell': ['#FFD400', '#C8102E', 'Shell', '#C8102E'],
+  'kygnus': ['#ffffff', '#005BAC', 'キグナス石油', '#E60012'],
+  'esso': ['#ffffff', '#005BAC', 'ESSO', '#E60012'],
+  'mobil': ['#ffffff', '#005BAC', 'Mobil', '#E60012'],
+  'general-oil': ['#009A44', '#ffffff', 'ゼネラル石油', '#FFD400'],
+  'ja-ss': ['#009A44', '#ffffff', 'JA-SS', '#F39800'],
+  'usami': ['#C8102E', '#ffffff', '宇佐美', '#ffffff'],
+  'mitsui-oil': ['#005BAC', '#ffffff', '三井石油', '#7FC4E8'],
+  'jomo': ['#009A44', '#ffffff', 'JOMO', '#E60012'],
 }
 for (const [id, [bg, fg, label, accent, mark]] of Object.entries(EXTRA_CHAIN_DESIGNS)) {
   const size = label.length <= 4 ? 118 : label.length <= 6 ? 100 : label.length <= 8 ? 84 : label.length <= 10 ? 70 : 58
@@ -2633,6 +2651,44 @@ export function parkingSignTexture(company: ParkingCompany): THREE.CanvasTexture
  * Canvas が CPU 側に残り、600件を超えた clear() でも解放されなかった）。
  * 同名施設の共有は層の借用（TextureLayers.acquire）が担う。
  */
+
+/** ガソリンスタンドのキャノピー（屋根の帯）の系列色 */
+export const FUEL_CANOPY_COLORS: Partial<Record<ShopChain, string>> = {
+  eneos: '#F39800', 'apollo-station': '#C8102E', 'cosmo-oil': '#005BAC',
+  idemitsu: '#E60012', shell: '#FFD400', kygnus: '#005BAC', esso: '#005BAC',
+  mobil: '#005BAC', 'general-oil': '#009A44', 'ja-ss': '#009A44',
+  usami: '#C8102E', 'mitsui-oil': '#005BAC', jomo: '#009A44',
+}
+
+/**
+ * ガソリンスタンドの価格表示板（ポール看板の下に付く実物の特徴）。
+ * 価格は実データが無いため代表値の手続き生成（系列色の帯だけ系列ごとに変える）。
+ */
+export function fuelPriceTexture(chain: ShopChain): THREE.CanvasTexture {
+  const [c, ctx] = canvas(512, 128)
+  ctx.fillStyle = '#14264C'
+  ctx.fillRect(0, 0, 512, 128)
+  ctx.fillStyle = FUEL_CANOPY_COLORS[chain] ?? '#E60012'
+  ctx.fillRect(0, 0, 512, 14)
+  ctx.textBaseline = 'middle'
+  const rows: [string, string][] = [['レギュラー', '169'], ['ハイオク', '180'], ['軽油', '149']]
+  rows.forEach(([label, price], i) => {
+    const y = 36 + i * 34
+    ctx.textAlign = 'left'
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 26px sans-serif'
+    ctx.fillText(label, 28, y)
+    ctx.textAlign = 'right'
+    ctx.fillStyle = '#FFD400'
+    ctx.font = 'bold 34px sans-serif'
+    ctx.fillText(price, 430, y)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 20px sans-serif'
+    ctx.fillText('円', 486, y)
+  })
+  return finish(c, false)
+}
+
 export function facilitySignTexture(k: number, name: string): THREE.CanvasTexture {
   const [c, ctx] = canvas(512, 128)
   ctx.scale(0.5, 0.5)
@@ -3097,33 +3153,6 @@ const LARGE_DESIGNS: Record<string, [string, string, string, string, string, num
   sunsquare: ['#F2F2F0', '#ffffff', '#E87722', '#FFD400', 'サンスクエア', 0xd8d8d4, 'mall'],
   metropolaza: ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'メトロプラザ', 0xd8d8d4, 'mall'],
   'fukagawa-gatheria': ['#F2F2F0', '#ffffff', '#14264C', '#29ABE2', '深川ギャザリア', 0xd8d8d4, 'mall'],
-  // 施設固有の複合ビル・モール（2026-12-24。汎用104棟のうち施設名そのものの25棟。
-  // 系列ではないため1棟ずつ色と看板を作る。色は実在ロゴ画像を使わず近似）
-  'daiwa-shibuya': ['#263746', '#14264C', '#ffffff', '#29ABE2', 'Daiwa渋谷スクエア', 0x1e293b, 'glass'],
-  'hollywood-plaza': ['#F7F3EA', '#ffffff', '#8B1A4A', '#E6007E', 'ハリウッドビューティプラザ', 0xd8cfbc, 'department'],
-  'premier-yokohama': ['#ECEFF1', '#14264C', '#ffffff', '#C9A227', 'プレミア ヨコハマ', 0xc8ccd0, 'mall'],
-  'lionsplaza-kugahara': ['#F4EFE4', '#ffffff', '#6B4A2B', '#C8102E', 'ライオンズプラザ久が原', 0xd8cfbc, 'mall'],
-  'toyosu-prime': ['#263746', '#0B4F7A', '#ffffff', '#22D3EE', '豊洲プライムスクエア', 0x1e293b, 'glass'],
-  kobikicho: ['#F7F3EA', '#ffffff', '#4A3520', '#8B1A1A', '木挽町広場', 0xd8cfbc, 'department'],
-  'new-shinbashi': ['#E8E0D0', '#ffffff', '#4A3520', '#7C2D12', 'NEWしんばしビル', 0xd8cfbc, 'department'],
-  'qplaza-harajuku': ['#263746', '#1a1a1a', '#ffffff', '#E6007E', 'キュープラザ原宿', 0x1e293b, 'glass'],
-  'petitmall-futatsugi': ['#F2F2F0', '#ffffff', '#009A44', '#FFC400', 'プチモールふたつぎ', 0xd8d8d4, 'mall'],
-  'plaza-nakayama': ['#F2F2F0', '#ffffff', '#005BAC', '#29ABE2', 'プラザなかやま', 0xd8d8d4, 'mall'],
-  'toranomon-hills': ['#263746', '#14264C', '#ffffff', '#C9A227', '虎ノ門ヒルズ森タワー', 0x1e293b, 'glass'],
-  'daiwa-azabu': ['#F4EFE4', '#ffffff', '#14264C', '#29ABE2', 'Daiwa麻布テラス', 0xd8cfbc, 'mall'],
-  emall: ['#F2F2F0', '#ffffff', '#E87722', '#FFD400', 'eモール', 0xd8d8d4, 'mall'],
-  'my-building': ['#ECEFF1', '#14141F', '#ffffff', '#E6007E', 'my', 0xc8ccd0, 'mall'],
-  tekko: ['#263746', '#14264C', '#ffffff', '#C9A227', 'TEKKO avenue', 0x1e293b, 'glass'],
-  'the-prime': ['#263746', '#1a1a1a', '#ffffff', '#C9A227', 'THE PRIME', 0x1e293b, 'glass'],
-  toc: ['#E8E0D0', '#ffffff', '#005BAC', '#C8102E', 'TOCビル', 0xd8cfbc, 'department'],
-  islandmall: ['#F2F2F0', '#ffffff', '#0B4F7A', '#29ABE2', 'アイランドモール', 0xd8d8d4, 'mall'],
-  'garden-air': ['#F2F2F0', '#ffffff', '#0E6E3A', '#29ABE2', 'ガーデン エアテラス', 0xd8d8d4, 'glass'],
-  'skyplaza-akasaka': ['#ECEFF1', '#ffffff', '#14264C', '#C9A227', 'スカイプラザ赤坂', 0xc8ccd0, 'mall'],
-  forestterrace: ['#F4EFE4', '#ffffff', '#0E6E3A', '#C9A227', 'フォレスト テラス 明治神宮', 0xd8cfbc, 'mall'],
-  'housquare-yokohama': ['#F2F2F0', '#ffffff', '#005BAC', '#E87722', 'ハウスクエア横浜', 0xd8d8d4, 'warehouse'],
-  'palte-aobadai': ['#F4EFE4', '#ffffff', '#6B4A2B', '#009A44', 'パルテ青葉台', 0xd8cfbc, 'mall'],
-  'yokohama-east': ['#263746', '#0B4F7A', '#ffffff', '#29ABE2', '横浜イーストスクエア', 0x1e293b, 'glass'],
-  'funabashi-square21': ['#ECEFF1', '#14264C', '#ffffff', '#29ABE2', '船橋スクエア21ビル', 0xc8ccd0, 'mall'],
   // チェーン・モール抜け漏れ監査で追加（2026-12-24。汎用177棟のうち単独名で系列・施設が分かるもの）
   'generic-entertainment': ['#2B2135', '#ffffff', '#ffffff', '#EC4899', '', 0x1f1729, 'entertainment'],
 }
