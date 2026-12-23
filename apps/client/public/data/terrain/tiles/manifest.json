@@ -1,0 +1,21 @@
+{
+ "version": 1,
+ "source": "国土地理院 標高タイル（DEM5A）",
+ "originX": -78895.27,
+ "originZ": -38887.98,
+ "spacing": 20.0,
+ "cols": 6511,
+ "rows": 4217,
+ "tileCells": 250,
+ "tileCols": 27,
+ "tileRows": 17,
+ "coarse": {
+  "file": "coarse.bin",
+  "spacing": 80.0,
+  "cols": 1628,
+  "rows": 1055
+ },
+ "coarseFactor": 4,
+ "minCm": -200,
+ "maxCm": 32000
+}
