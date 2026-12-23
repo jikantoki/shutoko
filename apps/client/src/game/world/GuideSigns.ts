@@ -622,13 +622,23 @@ export class GuideSigns {
   }
   private edgesFrom: Map<number, Edge[]> | null = null
 
-  /** 分岐点の近く（250m 以内）の出口番号データ。名前が同じものを優先 */
+  /**
+   * 分岐点の近く（250m 以内）の出口番号データ。
+   * 誤案内防止のため、名前が分かる分岐では名前が一致するものだけを採用する
+   * （従来は不一致でも+200mペナルティだけで、近ければ別出口の番号・英語名を
+   * 出しえた）。名前が無い分岐では実距離150m以内のものだけに限る
+   * （隣の出口の番号を拾わないため。番号が出ない出口が増えるのは許容）
+   */
   private exitInfoAt(x: number, z: number, jname: string, range = 250): ExitInfo | undefined {
     const base = junctionBase(jname)
     let best: ExitInfo | undefined
     let bestD = range
     for (const r of this.exits) {
-      const d = Math.hypot(r.x - x, r.z - z) + (base && r.name && junctionBase(r.name) !== base ? 200 : 0) + (r.ref ? 0 : 50)
+      const dist = Math.hypot(r.x - x, r.z - z)
+      if (base) {
+        if (!r.name || junctionBase(r.name) !== base) continue
+      } else if (dist > 150) continue
+      const d = dist + (r.ref ? 0 : 50)
       if (d < bestD) {
         bestD = d
         best = r
