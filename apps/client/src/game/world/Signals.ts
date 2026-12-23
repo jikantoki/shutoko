@@ -18,19 +18,25 @@
  *              ワイヤーが張ってある（水平支持棒に対して約30度が目安。灯器下端は
  *              最低地上高5.1m）。東京以外はワイヤーなしで、灯器は下向きに
  *              10度傾く（東京は0度）。横支持棒は細く、下にも電柱下部から
- *              信号機下側へ斜め向きの補助棒が入る。ワイヤーは東京と同様に
- *              付くが角度はやや立った約45度（40〜50度目安）で、その分
- *              信号機側の取付点は支持棒の途中になる。
+ *              信号機下側へ斜め向きの補助棒が入る。補助棒の先端は信号機本体の
+ *              丁度中央に来て、ワイヤーの先端も同じ場所に来る（2026-12-24 実写比較で
+ *              先端が飛び出していた／ワイヤーが信号機を支えていなかったのを修正。
+ *              都内もワイヤー先端は灯器中央に合わせる）。
  *              遠距離（DETAIL_SHOW より遠く）の簡略版は LED 粒とレンズ間の線を
  *              省略する程度に留め、近距離と見た目が大きく変わらないようにする。
  *              LED の粒は1個ずつ作らず、粒の形の穴を空けた黒い板でマスクする
  *              シェーダー（ledDotMask）で描く。画面上で粒が潰れる遠方では
  *              fwidth で平均色へ寄せるので、モアレにならず負荷もほぼ変わらない
- *   交差点名 … 名前のある交差点では、柱と灯器の間の腕に白い板（紺色の文字、下に英語表記）
+ *   交差点名 … 名前のある交差点では、柱と灯器の間の腕に白い板（紺色の文字、下に英語表記）。
+ *              東京以外は板を約10%小さくし、左上に自治体名を表示する
  *   歩行者用 … 柱の 2.5m あたりに、道路を渡る人に向けた縦型の灯器（上が赤・下が青の人の形の灯）と、
- *              その下に白い「歩行者 自転車 専用」の板。東京都内は上側の棒から
+ *              東京以外は電柱から上下二本の横棒が伸びて灯器の上下に90度に曲がって付き、
+ *              電球式の中身だけ LED に交換した形（面が発光し人の形が明るく抜ける）。
+ *              「自転車歩行者専用」の板は東京都内だけ。東京都内は上側の棒から
  *              吊るされ、横に白地・青枠・青文字の「自転車歩行者専用」の縦長板、
- *              信号が変わるまでの残り時間を粒で表示する（サイクルに合わせて減る）、
+ *              歩行者のマーク部分と残り秒数粒だけが光る（面全体は光らない）。
+ *              残り秒数粒は反対側の段（赤なら下段・青なら上段）の左右のフチに出て、
+ *              最初は全て点灯し待ち時間に合わせて上から順に消える。点滅中は出ない、
  *              棒の上に車用と同じ約30度のワイヤーが付く。車の信号が赤の間が青で、
  *              車が青になる6.5秒前から青点滅5秒（0.5秒で切り替え）→赤1.5秒を経る（歩行者のクリアランス）
  *
@@ -72,8 +78,6 @@ const DETAIL_SHOW = SIGNAL_DETAIL_SHOW
 /** 東京を除く道府県の灯器の下向き傾き（東京は0度） */
 export const SIGNAL_OTHER_TILT = (10 * Math.PI) / 180
 const OTHER_TILT = SIGNAL_OTHER_TILT
-/** 道府県式ワイヤーの角度目安（水平支持棒に対して約45度） */
-export const SIGNAL_OTHER_WIRE_DEG = 45
 const MOVE = 25
 /** 東京を除く道府県の灯器は東京式より約10%小さい */
 export const SIGNAL_OTHER_SCALE = 0.9
@@ -100,6 +104,8 @@ interface Site {
   headLat: number
   name: string
   en: string
+  /** 東京以外の信号機名プレート左上の自治体名（都内・不明は空） */
+  city: string
   /** 交差点名の板の幅・高さ（名前がなければ 0） */
   signW: number
   signH: number
@@ -128,14 +134,14 @@ export class Signals {
   /** 道府県式の細い横支持棒と、下の斜め補助棒 */
   private armsOther: THREE.InstancedMesh
   private bracesOther: THREE.InstancedMesh
-  /** 支持棒から電柱最上部30cm下への斜めワイヤー（都内は棒先端、道府県は約45度位置） */
+  /** 灯器中央から電柱最上部30cm下への斜めワイヤー（都内・道府県とも先端は灯器中央） */
   private wires: THREE.InstancedMesh
   private headsTokyo: THREE.InstancedMesh[]
   /** 東京都内の遠距離簡略版（レンズ間の線・へこみ省略） */
   private headsTokyoFar: THREE.InstancedMesh[]
   private headsOther: THREE.InstancedMesh[]
   private peds: THREE.InstancedMesh[]
-  /** 東京都内の歩行者信号（吊り棒・ワイヤー・残り時間粒・横の標識） */
+  /** 東京都内の歩行者信号（吊り棒・ワイヤー・残り秒数粒・横の標識） */
   private pedsTokyo: THREE.InstancedMesh
   private pedRodsTokyo: THREE.InstancedMesh
   private pedWiresTokyo: THREE.InstancedMesh
@@ -143,6 +149,10 @@ export class Signals {
   private pedCountdown: THREE.InstancedMesh
   private pedCountdownRemain: THREE.InstancedBufferAttribute
   private pedSigns: THREE.InstancedMesh
+  /** 東京以外の歩行者信号の上下二本の横棒（灯器の上下で90度に曲がる） */
+  private pedRodsOther: THREE.InstancedMesh
+  private pedLampKind: THREE.InstancedBufferAttribute
+  private pedLampStyle: THREE.InstancedBufferAttribute
   /** 近距離の点灯灯（LED粒マスクあり）と遠距離の点灯灯（粒なし） */
   private lamps: THREE.InstancedMesh
   private lampsFar: THREE.InstancedMesh
@@ -168,7 +178,7 @@ export class Signals {
   private one = new THREE.Vector3(1, 1, 1)
   private sc = new THREE.Vector3()
   private colors = [new THREE.Color(0.1, 2.3, 1.7), new THREE.Color(3.4, 2.0, 0.05), new THREE.Color(3.0, 0.15, 0.1)]
-  private pedColors = [new THREE.Color(0.15, 2.3, 1.6), new THREE.Color(3.0, 0.2, 0.12)]
+  private pedColors = [new THREE.Color(0.1, 1.35, 0.95), new THREE.Color(1.6, 0.12, 0.08)]
 
   constructor(net: RoadNetwork, boundaries?: BoundaryIndex | null) {
     this.net = net
@@ -253,10 +263,10 @@ export class Signals {
       new THREE.MeshStandardMaterial({ map: tokyoSignTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tokyoSignTex, emissiveIntensity: 0.12 }),
       CAPACITY,
     )
-    const countdownGeo = new THREE.PlaneGeometry(0.1, 0.8)
+    const countdownGeo = new THREE.PlaneGeometry(0.26, 0.26)
     this.pedCountdownRemain = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY), 1)
     countdownGeo.setAttribute('aRemain', this.pedCountdownRemain)
-    const countdownMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+    const countdownMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, depthWrite: false })
     applyCountdownPatch(countdownMat)
     this.pedCountdown = new THREE.InstancedMesh(countdownGeo, countdownMat, CAPACITY)
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
@@ -269,13 +279,16 @@ export class Signals {
       new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
       CAPACITY,
     )
+    this.pedRodsOther = new THREE.InstancedMesh(pedRodsOtherGeometry(), metal, CAPACITY)
     const pedLamp = new THREE.PlaneGeometry(0.22, 0.22) // 表が +z
-    this.pedLamps = new THREE.InstancedMesh(
-      pedLamp,
-      new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
-      CAPACITY,
-    )
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.lamps, this.lampsFar, this.pedLamps]) {
+    this.pedLampKind = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY), 1)
+    this.pedLampStyle = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY), 1)
+    pedLamp.setAttribute('aPedKind', this.pedLampKind)
+    pedLamp.setAttribute('aPedStyle', this.pedLampStyle)
+    const pedLampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+    applyPedLampPatch(pedLampMat)
+    this.pedLamps = new THREE.InstancedMesh(pedLamp, pedLampMat, CAPACITY)
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.count = 0
       // 中身は選び直しのたびに入れ替わるので、refresh で boundingSphere を
       // 表示範囲に合わせて更新する（視錐台・影カメラの両方で切れる）
@@ -322,16 +335,20 @@ export class Signals {
     const nm = this.nameNear(e.xs[n], e.zs[n])
     const name = nm?.name ?? ''
     const en = nm?.en ?? ''
-    const signW = name ? Math.min(3.0, 0.75 + name.length * 0.3) : 0
-    const signH = name ? (en ? 0.56 : 0.44) : 0
+    const area = this.boundaries?.areaAt(smp.x, smp.z) ?? null
+    const tokyo = area ? area.prefecture === '東京都' : true
+    // 東京以外は信号機名プレートを約10%小さくし、左上に自治体名を表示する
+    const signScale = tokyo ? 1 : 0.9
+    const signW = name ? Math.min(3.0, 0.75 + name.length * 0.3) * signScale : 0
+    const signH = name ? (en ? 0.56 : 0.44) * signScale : 0
+    const city = !tokyo && name ? (area?.municipality ?? '') : ''
     const poleLat = poleLateral(road)
     let headLat = Math.max(RoadNetwork.laneOffset(road, 0), poleLat + 3.0)
     if (name) headLat = Math.max(headLat, poleLat + 0.35 + signW + 0.15 + HEAD.w / 2)
     const site: Site = {
       edge: e, x: smp.x, y: smp.y, z: smp.z,
       yaw: Math.atan2(-smp.dz, smp.dx), rx: -smp.dz, rz: smp.dx,
-      poleLat, headLat, name, en, signW, signH,
-      tokyo: this.boundaries ? this.boundaries.inTokyo(smp.x, smp.z) : true,
+      poleLat, headLat, name, en, city, signW, signH, tokyo,
     }
     this.sites.push(site)
     const k = this.cell(site.x, site.z)
@@ -361,7 +378,7 @@ export class Signals {
         const g = this.names.get(site)!
         this.root.remove(g)
         this.names.delete(site)
-        if (site.name) this.releaseName(site.name, site.en)
+        if (site.name) this.releaseName(site.name, site.en, site.city)
       }
     }
     this.lastX = Infinity
@@ -384,8 +401,7 @@ export class Signals {
   }
 
   /**
-   * ワイヤー: 支持棒（腕の高さ）から電柱の最上部30cm下へ斜めに張る細い線。
-   * 東京都内は棒の先端から約30度目安、道府県は約45度になる位置から。
+   * ワイヤー: 信号機本体の中央（腕の高さ）から電柱の最上部30cm下へ斜めに張る細い線。
    * ローカル座標では y-z 平面内の斜線。
    */
   private putWire(i: number, s: Site, armEnd: number): void {
@@ -440,11 +456,11 @@ export class Signals {
     this.pedWiresTokyo.setMatrixAt(i, this.m)
   }
 
-  /** 道府県式の補助棒: 電柱下部（腕の約1.3m下）から信号機下側へ斜めに伸ばす */
+  /** 道府県式の補助棒: 電柱下部（腕の約1.3m下）から信号機本体の丁度中央へ斜めに伸ばす */
   private putBrace(i: number, s: Site): void {
     const y0 = ARM_Y - 1.3
-    const y1 = ARM_Y - 0.28
-    const z1 = s.headLat - 0.2
+    const y1 = ARM_Y
+    const z1 = s.headLat
     const dz = z1 - s.poleLat
     const dy = y1 - y0
     const len = Math.hypot(dy, dz)
@@ -526,12 +542,12 @@ export class Signals {
       if (s.tokyo) {
         if (near) {
           for (const im of this.headsTokyo) this.put(im, tokyoK, s, 0, ARM_Y, s.headLat)
-          this.putWire(wireK++, s, armEnd)
+          this.putWire(wireK++, s, s.headLat)
           tokyoK++
         } else {
           // 遠距離簡略版はレンズ間の線・へこみを省略（フードとワイヤーは残す）
           for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, 0, ARM_Y, s.headLat)
-          this.putWire(wireK++, s, armEnd)
+          this.putWire(wireK++, s, s.headLat)
           tokyoFarK++
         }
       } else {
@@ -539,9 +555,8 @@ export class Signals {
         this.sc.set(OTHER_SCALE, OTHER_SCALE, OTHER_SCALE)
         for (const im of this.headsOther) this.put(im, otherK, s, 0, ARM_Y, s.headLat, this.sc, OTHER_TILT)
         this.putBrace(otherK, s)
-        // ワイヤーは約45度になる位置（電柱から高さ差ぶん）で支持棒に付ける
-        const wireAttach = Math.min(armEnd, s.poleLat + (POLE_H - 0.3 - ARM_Y) / Math.tan((SIGNAL_OTHER_WIRE_DEG * Math.PI) / 180))
-        this.putWire(wireK++, s, wireAttach)
+        // ワイヤーの先端も補助棒と同じく信号機本体の丁度中央に来る
+        this.putWire(wireK++, s, s.headLat)
         otherK++
       }
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
@@ -552,12 +567,12 @@ export class Signals {
           this.put(this.pedRodsTokyo, pedTokyoK, s, BACK + 0.1, PED_Y + 0.62, s.poleLat + 0.24)
           this.putPedWire(pedTokyoK, s)
           this.put(this.pedSignsTokyo, pedTokyoK, s, BACK + 0.58, PED_Y, s.poleLat + 0.3)
-          this.put(this.pedCountdown, pedTokyoK, s, BACK + 0.16, PED_Y, s.poleLat + 0.24 + 0.095)
           this.pedTokyoIndex.push(pedTokyoK)
           pedTokyoK++
         } else {
+          // 上下二本の横棒が灯器の上下に90度に曲がって付く。「自転車歩行者専用」板は都内だけ
           for (const im of this.peds) this.put(im, pedK, s, BACK, PED_Y, s.poleLat + 0.24)
-          this.put(this.pedSigns, pedK, s, BACK, PED_Y - 0.72, s.poleLat + 0.15)
+          this.put(this.pedRodsOther, pedK, s, BACK, PED_Y, s.poleLat + 0.24)
           this.pedTokyoIndex.push(-1)
           pedK++
         }
@@ -595,10 +610,11 @@ export class Signals {
       im.count = otherK
       this.upload(im.instanceMatrix, otherK)
     }
-    for (const im of [...this.peds, this.pedSigns]) {
+    for (const im of [...this.peds, this.pedRodsOther]) {
       im.count = pedK
       this.upload(im.instanceMatrix, pedK)
     }
+    this.pedSigns.count = 0
     for (const im of [this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown]) {
       im.count = pedTokyoK
       this.upload(im.instanceMatrix, pedTokyoK)
@@ -606,7 +622,7 @@ export class Signals {
     this.lamps.count = lampK
     this.lampsFar.count = lampFarK
     this.pedLamps.count = pedK + pedTokyoK
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.lamps, this.lampsFar, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.boundingSphere?.center.set(gx, gy + POLE_H / 2, gz)
       if (im.boundingSphere) im.boundingSphere.radius = range + 20
     }
@@ -619,7 +635,7 @@ export class Signals {
         mesh.traverse((o) => {
           if (o instanceof THREE.Mesh) o.geometry.dispose()
         })
-        this.releaseName(s.name, s.en)
+        this.releaseName(s.name, s.en, s.city)
         this.names.delete(s)
       }
     }
@@ -630,7 +646,7 @@ export class Signals {
       const frontGeo = new THREE.PlaneGeometry(s.signW, s.signH)
       frontGeo.rotateY(-Math.PI / 2)
       frontGeo.translate(-0.026, 0, 0)
-      mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en, s.signW, s.signH)))
+      mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en, s.city, s.signW, s.signH)))
       mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, s.signH, s.signW), this.silverMat))
       // 腕の前に掛ける（板の下の端が腕より少し下）
       const lat = s.poleLat + 0.35 + s.signW / 2
@@ -642,22 +658,22 @@ export class Signals {
     }
   }
 
-  private nameMaterial(name: string, en: string, signW: number, signH: number): THREE.MeshStandardMaterial {
-    const key = `${name}|${en}`
+  private nameMaterial(name: string, en: string, city: string, signW: number, signH: number): THREE.MeshStandardMaterial {
+    const key = `${name}|${en}|${city}`
     const hit = this.nameTex.get(key)
     if (hit) {
       hit.refs++
       return this.nameMat.get(key)!
     }
-    const tex = nameTexture(name, en, signW, signH)
+    const tex = nameTexture(name, en, city, signW, signH)
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 })
     this.nameTex.set(key, { tex, refs: 1 })
     this.nameMat.set(key, mat)
     return mat
   }
 
-  private releaseName(name: string, en: string): void {
-    const key = `${name}|${en}`
+  private releaseName(name: string, en: string, city: string): void {
+    const key = `${name}|${en}|${city}`
     const t = this.nameTex.get(key)
     if (!t || --t.refs > 0) return
     t.tex.dispose()
@@ -704,27 +720,44 @@ export class Signals {
       if (pi >= 0) {
         const ped = ctl.pedState(s.edge, simTime)
         const lower = ped !== 'stop'
-        // 東京都内は灯が左寄り（右側に残り時間粒の帯）
-        const lampDx = s.tokyo ? BACK - 0.08 : BACK
-        this.put(this.pedLamps, pi, s, lampDx, PED_Y + (lower ? -0.19 : 0.19), s.poleLat + 0.24 + 0.095, this.one)
+        const lampDx = BACK
+        const lampDy = s.tokyo ? 0.19 : 0.17
+        this.put(this.pedLamps, pi, s, lampDx, PED_Y + (lower ? -lampDy : lampDy), s.poleLat + 0.24 + 0.095, this.one)
         this.pedLamps.setColorAt(pi, ped === 'off' ? DARK : this.pedColors[lower ? 0 : 1])
+        // 人の形（0=歩く青・1=立つ赤）と様式（0=都内LED粒・1=道府県の電球式）
+        this.pedLampKind.setX(pi, lower ? 0 : 1)
+        this.pedLampStyle.setX(pi, s.tokyo ? 0 : 1)
         const ti = this.pedTokyoIndex[i]
         if (ti >= 0) {
-          // 残り時間粒: 車が赤の間は歩行者青の残り、車が青・黄の間は歩行者赤の残り。
-          // 40秒を満量として粒が減っていく
+          // 残り秒数粒は反対側の段の左右のフチに出る（歩行者赤なら下段・青なら上段）。
+          // 最初は全て点灯し、待ち時間に合わせて上から順に消える。点滅中は出ない
           const ph = ctl.phase(s.edge, simTime)
-          const remain = Math.min(1, Math.max(0, ph.remain / 40))
+          let remain = 0
+          if (ped === 'walk') {
+            // 青の残り（点滅開始まで）を、青の長さで割る
+            const total = Math.max(1, 64 - s.edge.signalGreen - 6.5)
+            remain = Math.min(1, Math.max(0, (ph.remain - 6.5) / total))
+          } else if (ped === 'stop') {
+            // 赤の残り。車が赤のクリアランス中は赤が始まったばかりで満量
+            const total = Math.max(1, s.edge.signalGreen + 6)
+            remain = ph.state === 2 ? 1 : Math.min(1, Math.max(0, ph.remain / total))
+          }
+          this.put(this.pedCountdown, ti, s, BACK, PED_Y + (lower ? lampDy : -lampDy), s.poleLat + 0.24 + 0.096, this.one)
           this.pedCountdownRemain.setX(ti, remain)
-          this.pedCountdown.setColorAt(ti, ped === 'off' ? DARK : this.pedColors[lower ? 0 : 1])
+          // 粒の色は反対側の段の色（青の間は上段の赤粒、赤の間は下段の青粒）
+          this.pedCountdown.setColorAt(ti, this.pedColors[lower ? 1 : 0])
         }
       }
     }
     this.upload(this.lamps.instanceMatrix, this.lamps.count)
     this.upload(this.lampsFar.instanceMatrix, this.lampsFar.count)
     this.upload(this.pedLamps.instanceMatrix, this.pedLamps.count)
+    this.upload(this.pedLampKind, this.pedLamps.count)
+    this.upload(this.pedLampStyle, this.pedLamps.count)
     if (this.lamps.instanceColor) this.upload(this.lamps.instanceColor, this.lamps.count)
     if (this.lampsFar.instanceColor) this.upload(this.lampsFar.instanceColor, this.lampsFar.count)
     if (this.pedLamps.instanceColor) this.upload(this.pedLamps.instanceColor, this.pedLamps.count)
+    this.upload(this.pedCountdown.instanceMatrix, this.pedCountdown.count)
     this.upload(this.pedCountdownRemain, this.pedCountdown.count)
     if (this.pedCountdown.instanceColor) this.upload(this.pedCountdown.instanceColor, this.pedCountdown.count)
   }
@@ -945,8 +978,9 @@ export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferG
 }
 
 /**
- * 東京都内の歩行者信号の残り時間粒。2列×12段の粒が、残り割合（aRemain）に
- * 合わせて下から減っていく。粒の間は黒い板で遮るマスク方式。
+ * 東京都内の歩行者信号の残り秒数粒。反対側の段の左右のフチにだけ粒が出て、
+ * 最初は全て点灯し、残り割合（aRemain）に合わせて上から順に消えていく。
+ * 粒以外は透明で、面全体は光らない。
  */
 function applyCountdownPatch(mat: THREE.MeshBasicMaterial): void {
   mat.onBeforeCompile = (shader) => {
@@ -959,12 +993,18 @@ function applyCountdownPatch(mat: THREE.MeshBasicMaterial): void {
         '#include <color_fragment>',
         `#include <color_fragment>
         {
-          vec2 grid = vec2(2.0, 12.0);
-          vec2 cell = floor(vCdUv * grid);
-          vec2 f = fract(vCdUv * grid) - 0.5;
-          float dotM = 1.0 - smoothstep(0.3, 0.38, length(f));
-          float lit = step(cell.y + 0.5, vRemain * grid.y);
-          diffuseColor.rgb *= mix(0.03, 1.6, dotM * lit);
+          float rows = 16.0;
+          float row = floor(vCdUv.y * rows);
+          // 左右のフチの列だけ（中心からの横位置で判定）
+          float edgeX = abs(vCdUv.x - 0.5) * 2.0;
+          vec2 f = vec2(fract(edgeX * 8.0) - 0.5, fract(vCdUv.y * rows) - 0.5);
+          float inEdge = step(0.78, edgeX);
+          float dotM = 1.0 - smoothstep(0.3, 0.4, length(f));
+          // 上から順に消える（残り割合ぶんだけ下側が点灯）
+          float lit = step(row + 0.5, vRemain * rows);
+          float grain = inEdge * dotM * lit;
+          diffuseColor.rgb *= 1.5;
+          diffuseColor.a = grain;
         }`,
       )
   }
@@ -972,25 +1012,22 @@ function applyCountdownPatch(mat: THREE.MeshBasicMaterial): void {
 }
 
 /**
- * 東京都内の歩行者用灯器（縦型、上が赤・下が青、右側に残り時間粒の帯）。
+ * 東京都内の歩行者用灯器（縦型、上が赤・下が青）。
+ * マーク部分と反対側段の左右フチの残り秒数粒だけが光る。
  * 中心が原点、表は +z。上側の棒から吊るす金具付き。
  */
 function pedGeometryTokyo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
-  const box = new THREE.BoxGeometry(0.44, 0.9, 0.16)
+  const box = new THREE.BoxGeometry(0.36, 0.9, 0.16)
   parts.push(paint(box, GRAY))
   for (const y of [0.19, -0.19]) {
     const off = new THREE.PlaneGeometry(0.26, 0.26)
-    off.translate(-0.08, y, 0.082)
+    off.translate(0, y, 0.082)
     parts.push(paint(off, DARK))
     const visor = new THREE.BoxGeometry(0.3, 0.015, 0.1)
-    visor.translate(-0.08, y + 0.15, 0.13)
+    visor.translate(0, y + 0.15, 0.13)
     parts.push(paint(visor, GRAY))
   }
-  // 残り時間粒の帯（右側の暗い縦帯。粒は別メッシュで重ねる）
-  const strip = new THREE.PlaneGeometry(0.1, 0.8)
-  strip.translate(0.16, 0, 0.082)
-  parts.push(paint(strip, DARK))
   // 上側の棒から吊るす金具
   for (const x of [-0.12, 0.12]) {
     const hanger = new THREE.BoxGeometry(0.04, 0.2, 0.04)
@@ -1001,6 +1038,109 @@ function pedGeometryTokyo(): THREE.BufferGeometry {
   bracket.translate(0, 0, -0.14)
   parts.push(paint(bracket, GRAY))
   return merge(parts)
+}
+
+
+/**
+ * 東京以外の歩行者信号の支え。電柱から上下二本の横棒が伸び、
+ * 灯器の上下で90度に曲がって付くのが既定（2026-12-24 実写比較）。
+ * 中心が原点、表は +z。柱は灯器の後ろ（-z）に 0.24m。
+ */
+export function pedRodsOtherGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = []
+  for (const y of [0.44, -0.44]) {
+    // 横棒（柱から灯器の真上／真下まで）
+    const rod = new THREE.CylinderGeometry(0.03, 0.03, 0.3, 8)
+    rod.rotateX(Math.PI / 2) // z の向き
+    rod.translate(0, y, -0.12)
+    parts.push(paint(rod, GRAY))
+    // 90度に曲がって灯器の上／下へ
+    const bend = new THREE.CylinderGeometry(0.03, 0.03, 0.12, 8)
+    bend.translate(0, y > 0 ? 0.4 : -0.4, 0)
+    parts.push(paint(bend, GRAY))
+  }
+  return merge(parts)
+}
+
+/**
+ * 歩行者灯の人の形（左=歩く青・右=立つ赤）。白い形を黒地に描いた
+ * アトラスで、シェーダーがインスタンスごとの種類で切り替える。
+ * 以前は無地の発光面だったため、東京以外で人の形が全く見えなかった。
+ */
+function pedPictogramTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 128
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, 256, 128)
+  ctx.strokeStyle = '#fff'
+  ctx.fillStyle = '#fff'
+  ctx.lineCap = 'round'
+  const limb = (x0: number, y0: number, x1: number, y1: number, w: number) => {
+    ctx.lineWidth = w
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.lineTo(x1, y1)
+    ctx.stroke()
+  }
+  const head = (x: number, y: number) => {
+    ctx.beginPath()
+    ctx.arc(x, y, 9, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  // 歩く姿（左セル）
+  head(70, 20)
+  limb(66, 32, 60, 66, 17) // 胴
+  limb(64, 40, 40, 62, 11) // 後ろ腕
+  limb(64, 40, 88, 58, 11) // 前腕
+  limb(60, 66, 38, 112, 13) // 後ろ脚
+  limb(60, 66, 86, 104, 13) // 前脚
+  // 立つ姿（右セル）
+  head(192, 20)
+  limb(192, 32, 192, 68, 18)
+  limb(192, 40, 176, 70, 11)
+  limb(192, 40, 208, 70, 11)
+  limb(192, 68, 182, 114, 13)
+  limb(192, 68, 202, 114, 13)
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.NoColorSpace
+  return tex
+}
+
+/**
+ * 歩行者灯: 人の形をマスクに使う。
+ * 都内（aPedStyle=0）は LED 粒の形で黒地に光り、東京以外（1）は
+ * 電球式の中身だけ LED 交換した形で、面全体が暗く発光し人の形が
+ * 明るく（少し黄色く）抜ける。発光が強すぎて白く飛ばないよう
+ * 色の強さも抑えてある（pedColors）。
+ */
+function applyPedLampPatch(mat: THREE.MeshBasicMaterial): void {
+  const tex = pedPictogramTexture()
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPedTex = { value: tex }
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aPedKind;\nattribute float aPedStyle;\nvarying vec2 vPedUv;\nvarying float vPedKind;\nvarying float vPedStyle;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPedUv = uv;\nvPedKind = aPedKind;\nvPedStyle = aPedStyle;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uPedTex;\nvarying vec2 vPedUv;\nvarying float vPedKind;\nvarying float vPedStyle;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float mask = texture2D(uPedTex, vec2((vPedUv.x + vPedKind) * 0.5, vPedUv.y)).r;
+          if (vPedStyle < 0.5) {
+            vec2 p = vPedUv * 24.0;
+            vec2 g = p - floor(p + 0.5);
+            float dotM = 1.0 - smoothstep(0.3, 0.38, length(g));
+            diffuseColor.rgb *= mask * mix(0.05, 1.5, dotM);
+          } else {
+            diffuseColor.rgb = mix(diffuseColor.rgb * 0.3, diffuseColor.rgb * 0.9 + vec3(0.5, 0.34, 0.06), mask);
+          }
+        }`,
+      )
+  }
+  mat.customProgramCacheKey = () => 'signal-ped-lamp'
 }
 
 /** 歩行者用の灯器（縦型、上が赤・下が青）。中心が原点、表は +z */
@@ -1037,7 +1177,7 @@ const FONT_EN = (px: number) => `bold ${px}px "Arial Narrow", "Roboto Condensed"
  * 字間を空けて並べ（「芝　大　門」）、入りきらない長い名前は従来どおり横に詰める。
  * 字間は1文字分まで（2文字の名前が離れすぎないように）。
  */
-function nameTexture(name: string, en: string, signW: number, signH: number): THREE.CanvasTexture {
+function nameTexture(name: string, en: string, city: string, signW: number, signH: number): THREE.CanvasTexture {
   const H = en ? 160 : 128
   const W = Math.round((H * signW) / signH)
   const c = document.createElement('canvas')
@@ -1057,8 +1197,22 @@ function nameTexture(name: string, en: string, signW: number, signH: number): TH
   ctx.textBaseline = 'middle'
   const pad = H * 0.17 // 枠から文字までの余白（左右）
   const avail = W - pad * 2
-  const jy = en ? H * 0.4 : H * 0.53
-  const jpx = en ? H * 0.453 : H * 0.62
+  // 東京以外は左上に自治体名（実物の「前橋市 大友町一丁目」の形）。その分、主名を少し下げる
+  if (city) {
+    ctx.font = FONT(H * 0.17)
+    ctx.textAlign = 'left'
+    ctx.fillText(city, inset + H * 0.05, H * 0.17)
+    const cityW = ctx.measureText(city).width
+    ctx.strokeStyle = NAVY
+    ctx.lineWidth = Math.max(2, H * 0.014)
+    ctx.beginPath()
+    ctx.moveTo(inset + H * 0.1 + cityW, H * 0.17)
+    ctx.lineTo(W - inset, H * 0.17)
+    ctx.stroke()
+    ctx.textAlign = 'center'
+  }
+  const jy = city ? (en ? H * 0.52 : H * 0.6) : en ? H * 0.4 : H * 0.53
+  const jpx = city ? (en ? H * 0.4 : H * 0.52) : en ? H * 0.453 : H * 0.62
   ctx.font = FONT(jpx)
   const chars = [...name]
   const natural = ctx.measureText(name).width

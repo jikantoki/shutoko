@@ -10,7 +10,7 @@ import {
   SIGNAL_DETAIL_SHOW,
   SIGNAL_OTHER_SCALE,
   SIGNAL_OTHER_TILT,
-  SIGNAL_OTHER_WIRE_DEG,
+  pedRodsOtherGeometry,
   signalHeadGeometry,
 } from '../apps/client/src/game/world/Signals.ts'
 
@@ -63,7 +63,27 @@ assert(Math.abs(tokyoNear.width - 1.22) < 0.05, `灯器幅は約1.22m（${tokyoN
 assert(SIGNAL_OTHER_SCALE === 0.9, '道府県は東京式より約10%小さい')
 assert(Math.abs(SIGNAL_OTHER_TILT - (10 * Math.PI) / 180) < 1e-9, '道府県は下向き10度（東京は0度）')
 assert(SIGNAL_DETAIL_SHOW === 90, '詳細表示は90m以内')
-assert(SIGNAL_OTHER_WIRE_DEG >= 40 && SIGNAL_OTHER_WIRE_DEG <= 50, '道府県ワイヤーは約40〜50度')
+// 補助棒・ワイヤーの先端は信号機本体の丁度中央（headLat・ARM_Y）に来る。
+// 2026-12-24 実写比較で下柱が飛び出し、ワイヤーが信号機を支えていなかった修正
+{
+  const src = (await import('node:fs')).readFileSync(new URL('../apps/client/src/game/world/Signals.ts', import.meta.url), 'utf8')
+  assert(src.includes('const z1 = s.headLat') && src.includes('const y1 = ARM_Y'), '補助棒の先端は灯器中央')
+  assert((src.match(/putWire\(wireK\+\+, s, s\.headLat\)/g) ?? []).length === 3, 'ワイヤー先端は都内・道府県とも灯器中央')
+  assert(src.includes('signScale = tokyo ? 1 : 0.9'), '東京以外の信号機名プレートは約10%小さい')
+  assert(src.includes("area?.municipality"), '東京以外は左上に自治体名を表示する')
+  assert(src.includes('this.pedSigns.count = 0'), '「自転車歩行者専用」板は都内だけ（道府県では出さない）')
+  assert(src.includes('pedPictogramTexture') && src.includes('aPedKind'), '歩行者灯に人の形マスクがある')
+  assert(src.includes('左右のフチ') && src.includes('点滅中は出ない'), '都内の残り秒数粒は反対側段の左右フチだけ・点滅中なし')
+  assert(!src.includes('残り時間粒の帯'), '都内歩行者信号に右側の粒帯はない（面全体も光らない）')
+}
+{
+  const rods = pedRodsOtherGeometry()
+  rods.computeBoundingBox()
+  const bb = rods.boundingBox!
+  // 上下二本の横棒が灯器（高さ0.72）の上下に出て、柱側（-z）へ伸びる
+  assert(bb.max.y > 0.4 && bb.min.y < -0.4, `歩行者信号の上下二本棒がある（y ${bb.min.y.toFixed(2)}..${bb.max.y.toFixed(2)}）`)
+  assert(bb.min.z < -0.2, '横棒は柱側へ伸びる')
+}
 // ワイヤー角度: 電柱最上部7.2mの30cm下（6.9m）から灯器中心5.32mへ、
 // 水平距離3.0〜3.6mで約24〜28度（約30度目安）。灯器下端は5.32-0.21=5.11mで最低地上高5.1m以上
 const dy = 7.2 - 0.3 - 5.32
