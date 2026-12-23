@@ -1,7 +1,9 @@
 """データ生成範囲の共通定義（tools/area.json）を読む。
 
-既定は現在の範囲。23区全域で生成するときだけ、実行前に
-SHUTOKO_AREA=tokyo23 を付ける（PowerShell では $env:SHUTOKO_AREA='tokyo23'）。
+既定（defaultProfile）は旧範囲 current のままだが、本番の現行範囲は
+metro-expanded（2026-12-23投入済み）。本番データを再生成するときは必ず
+SHUTOKO_AREA=metro-expanded を付けること（付け忘れると範囲が縮む）。
+PowerShell では $env:SHUTOKO_AREA='metro-expanded'。
 各スクリプトの引数は従来どおりで、範囲だけがこの環境変数で切り替わる。
 
 metro12（川崎・横浜・大宮・千葉等の12都市圏）と kanto1to3（一都三県）は
@@ -23,7 +25,8 @@ if PROFILE_NAME not in _CONFIG["profiles"]:
         f"SHUTOKO_AREA={PROFILE_NAME!r} は未定義です（使えるのは {', '.join(_CONFIG['profiles'])}）"
     )
 PROFILE = _CONFIG["profiles"][PROFILE_NAME]
-# 準備用プロファイル（metro12 / kanto1to3）は status="preparation"。生成スクリプト側で
+# 準備用プロファイル（tokyo-all / metro12 / kanto1to3）は status="preparation"、
+# 本番の現行範囲 metro-expanded は status="production"。生成スクリプト側で
 # 「まだ全域生成はしない」警告を出したいときに見る
 PROFILE_STATUS = PROFILE.get("status", "ready")
 PROFILE_PREFECTURES = PROFILE.get("prefectures", [])

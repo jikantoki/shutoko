@@ -1,7 +1,9 @@
 /**
  * データ生成範囲の共通定義（tools/area.json）を TypeScript 側から読む。
- * Python 側は tools/area.py。既定は現在の範囲で、23区全域のときだけ
- * SHUTOKO_AREA=tokyo23 を付ける。metro12（川崎・横浜・大宮・千葉等の12都市圏）と
+ * Python 側は tools/area.py。既定（defaultProfile）は旧範囲 current のままだが、
+ * 本番の現行範囲は metro-expanded（2026-12-23投入済み）。本番データを再生成する
+ * ときは必ず SHUTOKO_AREA=metro-expanded を付けること（付け忘れると範囲が縮む）。
+ * metro12（川崎・横浜・大宮・千葉等の12都市圏）と
  * kanto1to3（一都三県）は将来の範囲拡大に向けた準備用の定義で、
  * まだ全データ取得・生成はしていない
  * （住所データだけ先行対応済み。docs/development.md「一都三県化の準備」）。
@@ -20,7 +22,7 @@ interface AreaConfig {
       label: string
       road: Bbox
       context: Bbox
-      /** 準備用プロファイルは "preparation"（metro12 / kanto1to3） */
+      /** 準備用は "preparation"（tokyo-all / metro12 / kanto1to3）、本番現行範囲 metro-expanded は "production" */
       status?: string
       prefectures?: string[]
       cities?: string[]
@@ -40,7 +42,7 @@ if (!profile) {
 }
 export const AREA_ORIGIN = config.origin
 export const AREA_BBOX = { road: profile.road, context: profile.context }
-/** 準備用プロファイル（metro12 / kanto1to3）は "preparation" */
+/** 準備用は "preparation"、本番現行範囲 metro-expanded は "production" */
 export const AREA_PROFILE_STATUS = profile.status ?? 'ready'
 export const AREA_PREFECTURES = profile.prefectures ?? []
 export const AREA_CITIES = profile.cities ?? []
