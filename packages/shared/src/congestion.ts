@@ -260,9 +260,23 @@ export class CongestionTracker {
     return out
   }
 
-  /** 送信用のバイナリにまとめる */
+  /**
+   * 旧形式（版1）で送信用のバイナリにまとめる。compact を申し出ない
+   * 旧クライアント向けで、件数は u16 のため 65,535 区間が上限
+   * （超えた分は赤を優先して残し、黄色から落とす。encodeCongestion 参照）
+   */
   encode(): ArrayBuffer {
     return encodeCongestion(this.segments())
+  }
+
+  /**
+   * 差分形式（版2）の全区間として送信用のバイナリにまとめる。
+   * 件数は u32 なので 65,535 区間の上限がない。オフライン Worker は
+   * 相手が同じ版のクライアント（CongestionDecoder が版2を読める）なので
+   * こちらを使い、拡大で区間数が増えても遠方から欠けないようにする
+   */
+  encodeFull(): ArrayBuffer {
+    return encodeCongestionDelta(this.segments(), null).buf
   }
 }
 
@@ -274,6 +288,15 @@ const HEADER = 4
 /** 1区間 6バイト（エッジ×64+区間 u32・色 u8・予備 u8） */
 const RECORD = 6
 
+/**
+ * 旧形式（版1）の符号化。件数が u16 のため 65,535 区間が上限で、
+ * compact を申し出ない旧クライアント向けにだけ使う（現行クライアントは
+ * hello / view で compact を申し出し、件数 u32 の差分形式（版2）で受けるため
+ * 上限に当たらない。オフライン Worker も版2の全区間形式を使う）。
+ * 上限を超えた場合は並び順で黙って切り捨てず、赤（渋滞）を優先して残し、
+ * 黄色（混雑）から落とす。形式自体を変えると旧クライアントが読めなくなるため、
+ * 上限の撤廃は版2への移行で済ませ、版1は互換維持に留める
+ */
 export function encodeCongestion(segs: CongestionSegment[]): ArrayBuffer {
   const n = Math.min(segs.length, 65535)
   const buf = new ArrayBuffer(HEADER + n * RECORD)
@@ -282,10 +305,18 @@ export function encodeCongestion(segs: CongestionSegment[]): ArrayBuffer {
   dv.setUint8(1, 1) // 版
   dv.setUint16(2, n, true)
   let o = HEADER
-  for (let i = 0; i < n; i++) {
-    dv.setUint32(o, segs[i].edge * BIN_STRIDE + segs[i].bin, true)
-    dv.setUint8(o + 4, segs[i].level)
-    o += RECORD
+  let written = 0
+  // 上限内なら従来どおりの並び。超えた場合だけ赤→黄の順に詰める
+  const passes: (1 | 2 | 0)[] = segs.length > n ? [2, 1] : [0]
+  for (const level of passes) {
+    for (const seg of segs) {
+      if (written >= n) break
+      if (level !== 0 && seg.level !== level) continue
+      dv.setUint32(o, seg.edge * BIN_STRIDE + seg.bin, true)
+      dv.setUint8(o + 4, seg.level)
+      o += RECORD
+      written++
+    }
   }
   return buf
 }

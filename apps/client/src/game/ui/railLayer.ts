@@ -3,6 +3,7 @@
  * rail.json の線路を Path2D にしておき、stations.json の駅を点と名前で描く。
  */
 import { loadJsonCached } from '../world/dataCache.ts'
+import { LabelPlacer } from './labelGrid.ts'
 
 interface Station {
   name: string
@@ -64,7 +65,8 @@ export class RailLayer {
     ctx.font = `${10 * dpr}px system-ui, sans-serif`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
-    const placed: [number, number][] = []
+    // 駅名の重なり判定は画面グリッドで（総当たり O(n²) と結果は同じ）
+    const placer = new LabelPlacer(64 * dpr, 14 * dpr)
     for (const st of this.stations) {
       const [x, y] = toScreen(st.x, st.z)
       if (x < -60 || y < -20 || x > ctx.canvas.width + 60 || y > ctx.canvas.height + 20) continue
@@ -76,8 +78,7 @@ export class RailLayer {
       ctx.strokeStyle = 'rgba(20, 26, 38, 0.9)'
       ctx.stroke()
       if (!showNames) continue
-      if (placed.some(([px, py]) => Math.abs(px - x) < 64 * dpr && Math.abs(py - y) < 14 * dpr)) continue
-      placed.push([x, y])
+      if (!placer.tryPlace(x, y)) continue
       ctx.lineWidth = 3 * dpr
       ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)'
       ctx.strokeText(st.name, x + 5 * dpr, y)

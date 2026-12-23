@@ -78,7 +78,9 @@ function tickSim(): void {
   tick++
   if (congestion && tick % 20 === 0) {
     congestion.sample([sim, ground], 2)
-    const cbuf = congestion.encode()
+    // 版2の全区間形式（件数u32）。旧形式は65,535区間で切り捨てられ、
+    // エリア拡大で遠方の渋滞から欠けるため使わない
+    const cbuf = congestion.encodeFull()
     ;(self as unknown as Worker).postMessage(cbuf, [cbuf])
   }
   // MOB スナップショットはサーバーと同じく 5Hz（クライアントが補間する）

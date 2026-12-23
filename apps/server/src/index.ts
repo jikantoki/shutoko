@@ -87,6 +87,7 @@ import {
   sanitizeHornType,
   sanitizePlate,
   sanitizeUserId,
+  encodeCongestion,
   encodeCongestionDelta,
   encodeSimsNearMulti,
   encodeViewerMob,
@@ -1659,10 +1660,11 @@ setInterval(() => {
         congestionFullBuf = encodeCongestionDelta(segs, null).buf
         break
       }
-    // 従来形式の相手がいる場合だけ旧形式も作る
+    // 従来形式の相手がいる場合だけ旧形式も作る（segments() を再走査せず、
+    // 上で求めた segs から符号化する）
     for (const c of clients.values())
       if (c.congestion && !c.compact) {
-        congestionBuf = congestion.encode()
+        congestionBuf = encodeCongestion(segs)
         break
       }
   }

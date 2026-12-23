@@ -26,6 +26,26 @@ export function styleMatches(st: MapStyle, e: Edge): boolean {
 }
 
 /**
+ * エッジの地図スタイル番号（MAP_STYLES の添字。描かない場合は -1）。
+ * 種別ごとにスタイルは1つだけなので、種別×リンクの分岐で一意に決まる。
+ * 従来の「スタイルごとに全エッジを走査」や includes の線形探索を避け、
+ * 地図描画をエッジ1パスで済ませるためのもの。showMinor=false では
+ * 細い道（service / residential）を省く
+ */
+export function mapStyleIndex(kind: string, link: boolean, showMinor: boolean): number {
+  switch (kind) {
+    case 'service': return showMinor ? 0 : -1
+    case 'residential': return showMinor ? 1 : -1
+    case 'tertiary': return 2
+    case 'secondary': return 3
+    case 'primary': return 4
+    case 'trunk': return 5
+    case 'motorway': return link ? 6 : 7
+    default: return -1
+  }
+}
+
+/**
  * 地図の升目索引。ミニマップと全体地図がそれぞれ作っていたため、道路網ごとに1つを共有する
  * （new しても同じ実体が返る）。格子は型付き配列の CSR（升目ごとの開始位置＋エッジ番号の並び）で、
  * 以前の Map<number, Edge[]> の升目ごとの配列の管理領域をなくす。升目内の並びは従来と同じ

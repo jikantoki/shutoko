@@ -3,7 +3,7 @@
  * 毎フレームではなく 1秒に15回ほど描き直す。
  */
 import type { CongestionSegment, RoadNetwork } from '@shutoko/shared'
-import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
+import { EdgeGrid, MAP_STYLES, mapStyleIndex } from './edgeGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
@@ -120,28 +120,64 @@ export class Minimap {
     )
 
     // ---- 道路 ----
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
+    // 種別×太さ（0.5px刻み）ごとに Path2D へまとめて一括 stroke する。
+    // 従来は種別ごとに近傍エッジを全走査し、エッジごとに beginPath/stroke
+    // していた（都心部では近傍数千本×15回/秒）。折れ線はゲーム内座標のまま
+    // Path2D に入れ、回転行列で一括変換する。画面上で0.8px未満しか動かない
+    // 点は間引く（全体地図と同じ）。広く見ているときは細い道を省く
     const reach = R * 1.45
     const near = this.grid.query(px, pz, reach)
-    for (const st of MAP_STYLES) {
-      // 広く見ているときは細い道を省く
-      if (st.minor && R > 900) continue
-      ctx.strokeStyle = st.color
-      for (const e of near) {
-        if (!styleMatches(st, e)) continue
-        if (Math.hypot(e.cx - px, e.cz - pz) - e.radius > reach) continue
-        ctx.lineWidth = Math.max(1.2 * dpr, e.width * k)
-        ctx.beginPath()
-        for (let i = 0; i < e.pointCount; i++) {
-          const u = toU(e.xs[i], e.zs[i])
-          const v = toV(e.xs[i], e.zs[i])
-          if (i === 0) ctx.moveTo(u, v)
-          else ctx.lineTo(u, v)
+    const showMinor = R <= 900
+    const buckets = new Map<number, Path2D>()
+    const minStep = 0.8 / k
+    const minStep2 = minStep * minStep
+    for (const e of near) {
+      const si = mapStyleIndex(e.kind, e.link, showMinor)
+      if (si < 0) continue
+      if (
+        Math.abs(e.cx - px) - e.radius > reach ||
+        Math.abs(e.cz - pz) - e.radius > reach
+      ) {
+        continue
+      }
+      const widthPx = Math.max(1.2 * dpr, e.width * k)
+      const bucketKey = si * 1000 + Math.round(widthPx * 2)
+      let path = buckets.get(bucketKey)
+      if (!path) buckets.set(bucketKey, (path = new Path2D()))
+      let lastX = 0
+      let lastZ = 0
+      for (let i = 0; i < e.pointCount; i++) {
+        const x = e.xs[i]
+        const z = e.zs[i]
+        if (i === 0) {
+          path.moveTo(x, z)
+          lastX = x
+          lastZ = z
+        } else if (i === e.pointCount - 1) {
+          path.lineTo(x, z)
+        } else {
+          const dx = x - lastX
+          const dz = z - lastZ
+          if (dx * dx + dz * dz >= minStep2) {
+            path.lineTo(x, z)
+            lastX = x
+            lastZ = z
+          }
         }
-        ctx.stroke()
       }
     }
+    ctx.save()
+    ctx.setTransform(rx * k, -fx * k, rz * k, -fz * k, half - (px * rx + pz * rz) * k, half + (px * fx + pz * fz) * k)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const bucketKey of [...buckets.keys()].sort((a, b) => a - b)) {
+      const si = Math.floor(bucketKey / 1000)
+      ctx.strokeStyle = MAP_STYLES[si].color
+      // 変換行列の中では単位が m。太さの刻み（0.5px）を m に直す
+      ctx.lineWidth = (bucketKey % 1000) / 2 / k
+      ctx.stroke(buckets.get(bucketKey)!)
+    }
+    ctx.restore()
 
     // ---- 鉄道の線路と駅 ----
     this.rail.draw(
@@ -206,6 +242,8 @@ export class Minimap {
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (const l of this.labels) {
+      // 全ラベル走査のため、hypot の前に軸方向で粗く落とす
+      if (Math.abs(l.x - px) > R * 0.9 || Math.abs(l.z - pz) > R * 0.9) continue
       const d = Math.hypot(l.x - px, l.z - pz)
       if (d > R * 0.9) continue
       const u = toU(l.x, l.z)

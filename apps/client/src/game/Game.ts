@@ -942,7 +942,10 @@ export class Game {
     this.scene.add(this.routeCourse.group)
     this.scene.add(this.pickupBeacon.group)
     this.scene.add(this.dropoffBeacon.group)
-    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`)
+    // 全体地図は10回/秒描き直すため、静的レイヤーはキャッシュして貼り付け＋
+    // 動的要素（MOB・渋滞・プレイヤー）だけを毎回描く（/view と同じ cacheStatic。
+    // 有効化しないと一都三県級では道路・土地利用・水面の全再描画が定常負荷になる）
+    ui.worldMap = new WorldMap(this.net, waterUrl, `${DATA}/rail/rail.json`, `${DATA}/rail/stations.json`, `${DATA}/landuse/landuse.json`, `${DATA}/extras/subway.json`, { cacheStatic: true })
     // 店・施設・看板・駐車場は初回表示に必須ではないので、プレイ画面が出た後に
     // 1つずつ読み込む。以前はアイドル時に全部同時に読み始めていて、仕上げ・
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の

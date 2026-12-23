@@ -3,7 +3,8 @@
  * 道路網全体・MOB・ほかのプレイヤー・自分・IC/JCT 名を描く。
  */
 import type { CongestionSegment, RoadNetwork } from '@shutoko/shared'
-import { EdgeGrid, MAP_STYLES, styleMatches } from './edgeGrid.ts'
+import { EdgeGrid, MAP_STYLES, mapStyleIndex } from './edgeGrid.ts'
+import { LabelPlacer } from './labelGrid.ts'
 import { drawOtherPlayers } from './drawPlayers.ts'
 import { WaterLayer } from './waterLayer.ts'
 import { LandUseLayer } from './landuseLayer.ts'
@@ -424,12 +425,7 @@ export class WorldMap {
     const minStep = 0.8 / k
     const minStep2 = minStep * minStep
     for (const e of edges) {
-      let si = -1
-      for (let i = 0; i < MAP_STYLES.length; i++) {
-        const st = MAP_STYLES[i]
-        if (st.minor && !showMinor) continue
-        if (styleMatches(st, e)) { si = i; break }
-      }
+      const si = mapStyleIndex(e.kind, e.link, showMinor)
       if (si < 0) continue
       if (
         Math.abs(e.cx - view.cx) - e.radius > viewR ||
@@ -498,12 +494,12 @@ export class WorldMap {
     ctx.font = `${11 * dpr}px system-ui, sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    const placed: [number, number][] = []
+    // 重なり判定は画面グリッドで（総当たり O(n²) と結果は同じ）
+    const placer = new LabelPlacer(70 * dpr, 16 * dpr)
     for (const l of this.labels) {
       const x = toX(l.x), y = toY(l.z)
       if (x < -50 || y < -20 || x > w + 50 || y > h + 20) continue
-      if (placed.some(([px, py]) => Math.abs(px - x) < 70 * dpr && Math.abs(py - y) < 16 * dpr)) continue
-      placed.push([x, y])
+      if (!placer.tryPlace(x, y)) continue
       ctx.lineWidth = 3 * dpr
       ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)'
       ctx.strokeText(l.name, x, y)
