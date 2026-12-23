@@ -24,6 +24,7 @@ const DATA = '/data'
 const GATED = [
   `${DATA}/extras/bus-01.json`,
   `${DATA}/extras/bus-06.json`,
+  `${DATA}/extras/bus.json`,
   `${DATA}/buildings/signs.json`,
   `${DATA}/buildings/billboards.json`,
   `${DATA}/facilities/poi.json`,
@@ -63,7 +64,7 @@ assert(isLiteGatedUrl('data/extras/bus-03.json'), '相対パスのバス停も�
 assert(isLiteGatedUrl('/data/buildings/signs.json?v=2'), 'クエリ付きの建物名看板も対象')
 assert(isLiteGatedUrl('https://example.com/data/extras/address.json'), '絶対URLの住所も対象')
 // 似た名前を誤って止めない
-assert(!isLiteGatedUrl('/data/extras/bus.json'), 'bus.json（分割でない）は対象外')
+assert(isLiteGatedUrl('/data/extras/bus.json'), 'bus.json（タイル取得の入口）も対象')
 assert(!isLiteGatedUrl('/data/buildings/signs-backup.json'), 'signs-backup.json は対象外')
 assert(!isLiteGatedUrl('/data/facilities/poi-extra.json'), 'poi-extra.json は対象外')
 

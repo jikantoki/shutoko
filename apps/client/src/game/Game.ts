@@ -1000,7 +1000,7 @@ export class Game {
         // 住所引き（抜き打ちイベント・配達／タクシー依頼の場所表示用。約92KB）
         await preloadAddress(`${DATA}/extras/address.json`)
       } },
-      { label: '店の看板を読み込み中…', release: [`${DATA}/shops/fronts.json`], run: async () => {
+      { label: '店の看板を読み込み中…', run: async () => {
         const shops = await Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain)
         if (shops && !this.disposed) {
           this.shops = shops
@@ -1019,7 +1019,7 @@ export class Game {
           )
         }
       } },
-      { label: '駐車場を読み込み中…', release: [`${DATA}/parking/parking.json`], run: async () => {
+      { label: '駐車場を読み込み中…', run: async () => {
         // コインパーキング（地面・白線・会社看板。データがなければ何も出ない）
         const parking = await Parking.load(`${DATA}/parking/parking.json`, this.net, this.terrain)
         if (parking && !this.disposed) {
@@ -1027,7 +1027,7 @@ export class Game {
           this.scene.add(parking.group)
         }
       } },
-      { label: '施設の看板を読み込み中…', release: [`${DATA}/facilities/facilities.json`], run: async () => {
+      { label: '施設の看板を読み込み中…', run: async () => {
         // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
         const facilities = await Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain)
         if (facilities && !this.disposed) {
@@ -1035,7 +1035,7 @@ export class Game {
           this.scene.add(facilities.group)
         }
       } },
-      { label: 'ガソリンスタンド等を読み込み中…', release: [`${DATA}/facilities/auto.json`, `${DATA}/extras/opening-hours.json`], run: async () => {
+      { label: 'ガソリンスタンド等を読み込み中…', run: async () => {
         // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
         const auto = await Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false)
         if (auto && !this.disposed) {
@@ -1046,30 +1046,21 @@ export class Game {
       { label: 'バス停・小物を読み込み中…', run: async () => {
         // バス停のポール＋名前入り看板。小物 POI のバス停（名前なしの緑の箱）と
         // 二重にならないよう、こちらが読めたら PoiProps 側のバス停 k=19 は出さない。
-        // 分割ファイルは extras/index.json の一覧から読む（以前は bus-01/02 の
-        // 2件固定で、23区全域化で6件に増えた分が読まれていなかった。
-        // 範囲拡大で分割数がさらに増えても追随する）
-        const extrasIndex = await loadJsonCached<{
-          categories?: Record<string, { files?: string[] }>
-        }>(`${DATA}/extras/index.json`)
-        const busFiles = extrasIndex?.categories?.bus?.files
-        const busUrls = busFiles?.length
-          ? busFiles.map((f) => `${DATA}/extras/${f}`)
-          : [`${DATA}/extras/bus-01.json`, `${DATA}/extras/bus-02.json`]
-        const bus = await BusStops.load(busUrls, this.net, this.terrain)
-        releaseJsonCache([...busUrls, `${DATA}/extras/index.json`])
+        // 点データは1kmタイルの遅延読み込み（L2）。バス停は生成側で
+        // bus_stop だけに絞った extras/bus-tiles/ を近傍分だけ読む
+        // （manifest が無い旧データでは bus-*.json 一括へフォールバック）
+        const bus = await BusStops.load(`${DATA}/extras/bus.json`, this.net, this.terrain)
         if (bus && !this.disposed) {
           this.busStops = bus
           this.scene.add(bus.group)
         }
         const poi = await PoiProps.load(`${DATA}/facilities/poi.json`, this.net, this.terrain, bus ? [19] : [])
-        releaseJsonCache([`${DATA}/facilities/poi.json`])
         if (poi && !this.disposed) {
           this.poiProps = poi
           this.scene.add(poi.group)
         }
       } },
-      { label: '大型施設の外装を読み込み中…', release: [`${DATA}/facilities/large.json`], run: async () => {
+      { label: '大型施設の外装を読み込み中…', run: async () => {
         // 大型施設の建物全体外装（ドンキ・イオン・ヨーカドー等。データがなければ何も出ない）
         const large = await LargeFacilities.load(`${DATA}/facilities/large.json`, this.terrain)
         if (large && !this.disposed) {
@@ -1077,7 +1068,7 @@ export class Game {
           this.scene.add(large.group)
         }
       } },
-      { label: '建物名の看板を読み込み中…', release: [`${DATA}/buildings/signs.json`], run: async () => {
+      { label: '建物名の看板を読み込み中…', run: async () => {
         // 名前付き建物の看板
         const signs = await BuildingSigns.load(`${DATA}/buildings/signs.json`, this.terrain)
         if (signs && !this.disposed) {
@@ -1085,7 +1076,7 @@ export class Game {
           this.scene.add(signs.group)
         }
       } },
-      { label: '屋上の広告塔を読み込み中…', release: [`${DATA}/buildings/billboards.json`], run: async () => {
+      { label: '屋上の広告塔を読み込み中…', run: async () => {
         // 繁華街のビルの屋上の広告塔（データがなければ何も出ない）
         const boards = await RooftopBillboards.load(`${DATA}/buildings/billboards.json`, this.terrain)
         if (boards && !this.disposed) {
@@ -1604,6 +1595,7 @@ export class Game {
     work += this.busStops?.pendingWork ?? 0
     work += this.buildingSigns?.pendingWork ?? 0
     work += this.rooftopBillboards?.pendingWork ?? 0
+    work += this.largeFacilities?.pendingWork ?? 0
     // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
     work += this.streamQueue.length
     return work

@@ -4,9 +4,13 @@
  * 自販機・看板・カラーコーン・クッションドラム・バス停・消火栓・ゴミ箱・
  * 電柱と電線・街路樹・植え込み・駐車車両を、道路の種類に応じた密度で
  * 歩道側（駐車車両とコーンは車道の端）に決定的乱数で置く。
- * 店データ（shops.json）が読めたら、店先にも自販機・立て看板・コーンを足す。
+ * 店先にも自販機・立て看板・コーンを足す。店データは全域 shops.json を
+ * 一括読みせず、1kmタイル（shops/tiles/）を近傍だけ取得してそのタイル分の
+ * 店先小物を計画し、離れたら捨てる（pointTiles.ts、docs/development.md L2。
+ * manifest が無い旧形式だけ全域JSONを疑似タイルとして読む）。
  *
- * 配置そのものはコンストラクタで全件決めておく（座標の配列だけなので軽い）。
+ * 道路沿いの配置そのものはコンストラクタで全件決めておく（座標の配列だけなので軽い）。
+ * 店先小物はデータタイルの増減で影響する内部タイルだけ作り直す。
  * 描画は 300m 四方のタイルごとに InstancedMesh を作り、update() で
  * 近くのタイルだけ作って表示し、遠ざかったタイルは捨てる。
  * 各メッシュは boundingSphere で視錐台・影カメラの両方からカリングされ、
@@ -15,7 +19,7 @@
  * setDensity() で作り直せば低画質でも軽く、高画質では全部出る。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
@@ -29,7 +33,7 @@ import { TreeBatch } from './TreeBatch.ts'
 export interface PropsOptions {
   net: RoadNetwork
   terrain: Terrain | null
-  /** shops.json の URL（店先の小物用。読めなければ道路沿いだけ） */
+  /** shops.json の URL（店先の小物用。近傍タイルだけ読む。読めなければ道路沿いだけ） */
   shopsUrl: string
   /** 小物の配置密度 0〜1（画質プリセットの propDensity） */
   propDensity: number
@@ -101,6 +105,11 @@ function hash01(a: number, b: number, c: number): number {
     Math.imul(c + 0xc2b2ae35, 3266489917)
   h = Math.imul(h ^ (h >>> 15), 2246822519)
   return ((h ^ (h >>> 13)) >>> 0) / 4294967296
+}
+
+/** 座標由来の安定した種（店先小物の乱数用。タイルの到着順・全体の並びに依らない） */
+function coordSeed(x: number, z: number): number {
+  return (Math.imul(Math.round(x * 100), 2654435761) ^ Math.imul(Math.round(z * 100), 1597334677)) | 0
 }
 
 // ---------------------------------------------------------------------------
@@ -363,6 +372,36 @@ function crownRadiusOf(geos: THREE.BufferGeometry[]): number {
   return r
 }
 
+/** 店先小物1件（由来データタイル付き。タイル破棄でまとめて取り除く） */
+interface ShopProp {
+  kind: number
+  x: number
+  y: number
+  z: number
+  yaw: number
+  scale: number
+  threshold: number
+  variant: number
+  clear: number
+  /** 座標由来の安定した種（色味等の個体差用。全体の並び順に依らない） */
+  seed: number
+  /** 由来データタイルのキー（pointTiles.ts） */
+  src: string
+}
+
+/** buildTile が扱う配置1件（道路沿い＝構造体配列、店先＝ShopProp を揃えた形） */
+interface BuildItem {
+  kind: number
+  variant: number
+  x: number
+  y: number
+  z: number
+  yaw: number
+  scale: number
+  clear: number
+  seed: number
+}
+
 interface Tile {
   key: string
   cx: number
@@ -402,7 +441,16 @@ export class Props {
   /** 時間切れで作り残したタイルがある（次の update で続きを作る） */
   private pendingBuild = false
   private pendingWorkCount = 0
-  private shopsLoading = false
+  /** update の再入深さ（タイル破棄→作り直し要求で update を重ねないため） */
+  private updateDepth = 0
+  /** 店データの近傍タイル常駐（shopsUrl が無ければ null） */
+  private shopResident: PointTileResident<{ shops: { x: number; z: number; k: number; name: string }[] }> | null = null
+  /** データタイルキー → そのタイル由来の店先小物 */
+  private shopPropsBySrc = new Map<string, ShopProp[]>()
+  /** 内部300mタイルキー → そのタイルの店先小物 */
+  private shopPropsByTile = new Map<number, ShopProp[]>()
+  /** 一番近い道路を探す格子（net から1回だけ作って使い回す） */
+  private roadGrid: Map<string, { x: number; z: number; dx: number; dz: number }[]> | null = null
 
   private geos: THREE.BufferGeometry[] = []
   private treeGeos: THREE.BufferGeometry[] = []
@@ -446,20 +494,29 @@ export class Props {
     this.planRoadside()
     this.reindex()
     if (opts.shopsUrl) {
-      this.shopsLoading = true
-      void this.loadShops(opts.shopsUrl).finally(() => (this.shopsLoading = false))
+      // 店先小物は近傍のデータタイルだけ常駐させる（update で駆動する）
+      this.shopResident = new PointTileResident(
+        PointTileSource.for(opts.shopsUrl),
+        (key, data) => this.addShopTile(key, data),
+        (key) => this.removeShopTile(key),
+      )
     }
   }
 
   // ------------------------------------------------------------- 配置計画
 
-  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity): void {
+  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity, sink?: ShopProp[], src = ''): void {
     // 交差点の床と横断歩道の上には何も置かない（道路がぶつかる所には歩道も電柱もない）
     if (this.junctions?.contains(x, z, 0.6)) return
     // 中央分離帯（交差点の中のその延長も）と、ほかの道路の車道の上にも置かない。
     // コーン・ドラム・駐車車両は自分の道路の車道の端に置く物なので、車道の上かは見ない
     const block = roadsideBlock(this.net, x, z)
     if (block === 'median' || (block === 'road' && kind !== K_CONE && kind !== K_DRUM && kind !== K_CAR)) return
+    if (sink) {
+      // 店先小物（データタイル単位で増減する分）
+      sink.push({ kind, x, y, z, yaw, scale, threshold, variant, clear, seed: coordSeed(x, z), src })
+      return
+    }
     const p = this.place
     p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
     p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
@@ -714,13 +771,9 @@ export class Props {
     }
   }
 
-  /** 店先の小物（shops.json が読めたら追加して作り直す） */
-  private async loadShops(url: string): Promise<void> {
-    try {
-      const data = await loadJsonCached<{ shops: { x: number; z: number; k: number; name: string }[] }>(url)
-      if (!data || this.disposed) return
-      if (this.disposed) return
-      // 一番近い道路を探すための格子（Shops.ts と同じやり方）
+  /** 一番近い道路を探すための格子（Shops.ts と同じやり方。1回だけ作って使い回す） */
+  private nearestRoad(x: number, z: number): { x: number; z: number; dx: number; dz: number } | null {
+    if (!this.roadGrid) {
       const cell = 60
       const grid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
       for (const e of this.net.edges) {
@@ -731,73 +784,126 @@ export class Props {
           const len = Math.hypot(dx, dz) || 1
           const steps = Math.max(1, Math.floor(len / 25))
           for (let s = 0; s <= steps; s++) {
-            const x = e.xs[i] + (dx * s) / steps
-            const z = e.zs[i] + (dz * s) / steps
-            const key = `${Math.floor(x / cell)}_${Math.floor(z / cell)}`
+            const px = e.xs[i] + (dx * s) / steps
+            const pz = e.zs[i] + (dz * s) / steps
+            const key = `${Math.floor(px / cell)}_${Math.floor(pz / cell)}`
             let list = grid.get(key)
             if (!list) grid.set(key, (list = []))
-            list.push({ x, z, dx: dx / len, dz: dz / len })
+            list.push({ x: px, z: pz, dx: dx / len, dz: dz / len })
           }
         }
       }
-      const nearestRoad = (x: number, z: number) => {
-        let best: { x: number; z: number; dx: number; dz: number } | null = null
-        let bestD = Infinity
-        const gx = Math.floor(x / cell)
-        const gz = Math.floor(z / cell)
-        for (let i = -1; i <= 1; i++) {
-          for (let j = -1; j <= 1; j++) {
-            for (const p of grid.get(`${gx + i}_${gz + j}`) ?? []) {
-              const d = (p.x - x) ** 2 + (p.z - z) ** 2
-              if (d < bestD) {
-                bestD = d
-                best = p
-              }
-            }
+      this.roadGrid = grid
+    }
+    const cell = 60
+    let best: { x: number; z: number; dx: number; dz: number } | null = null
+    let bestD = Infinity
+    const gx = Math.floor(x / cell)
+    const gz = Math.floor(z / cell)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const p of this.roadGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          const d = (p.x - x) ** 2 + (p.z - z) ** 2
+          if (d < bestD) {
+            bestD = d
+            best = p
           }
         }
-        return best
       }
-      data.shops.forEach((shop, idx) => {
-        // 種類ごとの置く確率（コンビニの前には自販機と看板、飲食には立て看板など）
-        const rate = [0.85, 0.4, 0.55, 0.45, 0.4, 0.25][shop.k] ?? 0.4
-        if (hash01(idx, 41, shop.k) > rate) return
-        const road = nearestRoad(shop.x, shop.z)
-        if (!road) return
-        const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
-        if (dist > 60) return
-        // 店と道路の間、道路寄りに置く（建物の中に埋まらないように）
-        const t = dist > 7 ? 0.55 : 0.25
-        const bx = shop.x + (road.x - shop.x) * t
-        const bz = shop.z + (road.z - shop.z) * t
-        const y = this.terrain?.sample(bx, bz) ?? 0
-        const yawAlong = Math.atan2(-road.dz, road.dx)
-        const yawFace = Math.atan2(road.x - shop.x, road.z - shop.z)
-        const threshold = hash01(idx, 42, shop.k) * 0.8
-        const pick = hash01(idx, 43, shop.k)
-        const off = (hash01(idx, 44, shop.k) - 0.5) * 5
-        const x = bx + road.dx * off
-        const z = bz + road.dz * off
-        if (shop.k === 0 || pick < 0.34) {
-          this.add(K_VENDING, x, y, z, yawFace, 1, threshold)
-          if (hash01(idx, 45, shop.k) < 0.5) {
-            this.add(K_TRASH, x + road.dx * 1.1, y, z + road.dz * 1.1, yawFace, 1, threshold)
-          }
-        } else if (pick < 0.72) {
-          this.add(K_SIGN, x, y, z, yawFace + (hash01(idx, 46, shop.k) - 0.5) * 0.6, 1, threshold)
-        } else if (pick < 0.86) {
-          this.add(K_POLE_SIGN, x, y, z, yawAlong + Math.PI / 2, 1, threshold)
-        } else {
-          this.add(K_CONE, x, y, z, yawAlong, 1, threshold)
-          this.add(K_CONE, x + road.dx * 2.4, y, z + road.dz * 2.4, yawAlong, 1, threshold)
+    }
+    return best
+  }
+
+  /**
+   * データタイル1枚分の店先小物を計画する。
+   * 乱数は店の座標由来の安定ハッシュ（全体の並び順・到着順に依らない）。
+   * 影響する内部300mタイルだけ作り直し対象にする。
+   */
+  private addShopTile(
+    key: string,
+    data: { shops: { x: number; z: number; k: number; name: string }[] },
+  ): void {
+    if (this.disposed || this.shopPropsBySrc.has(key)) return
+    const props: ShopProp[] = []
+    for (const shop of data?.shops ?? []) {
+      const seed = coordSeed(shop.x, shop.z)
+      // 種類ごとの置く確率（コンビニの前には自販機と看板、飲食には立て看板など）
+      const rate = [0.85, 0.4, 0.55, 0.45, 0.4, 0.25][shop.k] ?? 0.4
+      if (hash01(seed, 41, shop.k) > rate) continue
+      const road = this.nearestRoad(shop.x, shop.z)
+      if (!road) continue
+      const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
+      if (dist > 60) continue
+      // 店と道路の間、道路寄りに置く（建物の中に埋まらないように）
+      const t = dist > 7 ? 0.55 : 0.25
+      const bx = shop.x + (road.x - shop.x) * t
+      const bz = shop.z + (road.z - shop.z) * t
+      const y = this.terrain?.sample(bx, bz) ?? 0
+      const yawAlong = Math.atan2(-road.dz, road.dx)
+      const yawFace = Math.atan2(road.x - shop.x, road.z - shop.z)
+      const threshold = hash01(seed, 42, shop.k) * 0.8
+      const pick = hash01(seed, 43, shop.k)
+      const off = (hash01(seed, 44, shop.k) - 0.5) * 5
+      const x = bx + road.dx * off
+      const z = bz + road.dz * off
+      if (shop.k === 0 || pick < 0.34) {
+        this.add(K_VENDING, x, y, z, yawFace, 1, threshold, 0, Infinity, props, key)
+        if (hash01(seed, 45, shop.k) < 0.5) {
+          this.add(K_TRASH, x + road.dx * 1.1, y, z + road.dz * 1.1, yawFace, 1, threshold, 0, Infinity, props, key)
         }
-      })
-      this.reindex()
-      // 既に作ったタイルは作り直す（店先の分が増えたため）
-      this.clearTiles()
-      if (this.hasUpdated) this.update(this.lastX, this.lastZ, this.lastRadius)
-    } catch {
-      // 店データがなくても道路沿いだけで動く
+      } else if (pick < 0.72) {
+        this.add(K_SIGN, x, y, z, yawFace + (hash01(seed, 46, shop.k) - 0.5) * 0.6, 1, threshold, 0, Infinity, props, key)
+      } else if (pick < 0.86) {
+        this.add(K_POLE_SIGN, x, y, z, yawAlong + Math.PI / 2, 1, threshold, 0, Infinity, props, key)
+      } else {
+        this.add(K_CONE, x, y, z, yawAlong, 1, threshold, 0, Infinity, props, key)
+        this.add(K_CONE, x + road.dx * 2.4, y, z + road.dz * 2.4, yawAlong, 1, threshold, 0, Infinity, props, key)
+      }
+    }
+    this.shopPropsBySrc.set(key, props)
+    const dirty = new Set<number>()
+    for (const prop of props) {
+      const tk = tileKey(Math.floor(prop.x / TILE), Math.floor(prop.z / TILE))
+      let list = this.shopPropsByTile.get(tk)
+      if (!list) this.shopPropsByTile.set(tk, (list = []))
+      list.push(prop)
+      dirty.add(tk)
+    }
+    this.invalidateTiles(dirty)
+  }
+
+  /** データタイル1枚分の店先小物を捨てる（影響する内部タイルだけ作り直す） */
+  private removeShopTile(key: string): void {
+    const props = this.shopPropsBySrc.get(key)
+    if (!props) return
+    this.shopPropsBySrc.delete(key)
+    if (this.disposed) return
+    const removed = new Set(props)
+    const dirty = new Set<number>()
+    for (const prop of props) dirty.add(tileKey(Math.floor(prop.x / TILE), Math.floor(prop.z / TILE)))
+    for (const tk of dirty) {
+      const list = this.shopPropsByTile.get(tk)
+      if (!list) continue
+      const kept = list.filter((prop) => !removed.has(prop))
+      if (kept.length) this.shopPropsByTile.set(tk, kept)
+      else this.shopPropsByTile.delete(tk)
+    }
+    this.invalidateTiles(dirty)
+  }
+
+  /** 内部タイルのメッシュを捨てて再構築対象にし、表示中ならすぐ作り直させる */
+  private invalidateTiles(tileKeys: Set<number>): void {
+    if (!tileKeys.size) return
+    for (const [key, tile] of this.tiles) {
+      const [tx, tz] = key.split('_').map(Number)
+      if (!tileKeys.has(tileKey(tx, tz))) continue
+      this.disposeTileObjects(tile)
+      this.tiles.delete(key)
+    }
+    this.pendingBuild = true
+    // update の中（タイル破棄の連鎖）では重ねず、外側の update に任せる
+    if (this.hasUpdated && this.updateDepth === 0) {
+      this.update(this.lastX, this.lastZ, this.lastRadius, this.front)
     }
   }
 
@@ -836,9 +942,9 @@ export class Props {
 
   // ------------------------------------------------------------- 描画
 
-  /** 最終処理ダイアログ用: 店先小物の読み込み中か、未生成タイルが残っているか */
+  /** 最終処理ダイアログ用: 未生成タイルが残っているか */
   get pendingWork(): number {
-    return this.pendingWorkCount + (this.shopsLoading ? 1 : 0)
+    return this.pendingWorkCount + (this.shopResident?.pendingWork ?? 0)
   }
 
   /** メモリ計測用: 保持しているタイル数 */
@@ -850,7 +956,12 @@ export class Props {
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     this.front = front ?? null
     if (this.disposed) return
+    this.updateDepth++
     const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
+    // 店先小物のデータタイルは近傍だけ常駐させる。取得半径は店先小物の
+    // 実効表示半径（袖看板 VIEW_DIST まで）＋余裕300m、保持はその＋600m
+    const shopFetch = Math.min(r, VIEW_DIST[K_POLE_SIGN]) + 300
+    this.shopResident?.update(x, z, shopFetch, shopFetch + 600)
     // 外部モデルの木の詳細度を距離で振り分け直す（移動が小さいときは中で何もしない）
     this.treeBatch?.relod(x, z)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
@@ -860,6 +971,7 @@ export class Props {
       for (const t of this.tiles.values()) this.applyVisibility(t, x, z, r)
       this.lastX = x
       this.lastZ = z
+      this.updateDepth--
       return
     }
     this.lastX = x
@@ -909,6 +1021,7 @@ export class Props {
         this.applyVisibility(tile, x, z, r)
       }
     }
+    this.updateDepth--
   }
 
   /**
@@ -984,12 +1097,11 @@ export class Props {
    * 街路樹の横の拡大率（x・z）。個体差を付けたうえで、樹冠の半径が clear を超えないよう絞る
    * （向きはばらばらなので x・z とも同じ上限）。結果は out の x・z に入る
    */
-  private treeWidth(i: number, kind: number, variant: number, out: THREE.Vector3): void {
-    const p = this.place
-    let wx = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
-    let wz = wx * (0.9 + hash01(i, 63, kind) * 0.2)
-    const r = this.crownRadius[variant] ?? 0
-    const clear = p.clear[i]
+  private treeWidth(item: BuildItem, out: THREE.Vector3): void {
+    let wx = item.scale * (0.86 + hash01(item.seed, 61, item.kind) * 0.3)
+    let wz = wx * (0.9 + hash01(item.seed, 63, item.kind) * 0.2)
+    const r = this.crownRadius[item.variant] ?? 0
+    const clear = item.clear
     if (r > 0 && Number.isFinite(clear)) {
       const cap = Math.max(0, clear) / r
       wx = Math.min(wx, cap)
@@ -1001,19 +1113,31 @@ export class Props {
 
   private buildTile(key: number): THREE.Group | null {
     const range = this.tileRanges.get(key)
-    if (!range) return null
+    const shopProps = this.shopPropsByTile.get(key)
+    if (!range && !shopProps?.length) return null
     const p = this.place
-    // 種類ごとに集める（車は車種ごと）
-    const buckets = new Map<string, number[]>()
-    if (range.start >= 0) {
+    // 種類ごとに集める（車は車種ごと）。道路沿いと店先小物を同じ形に揃える
+    const buckets = new Map<string, BuildItem[]>()
+    const pushItem = (item: BuildItem) => {
+      const bk = item.kind === K_CAR ? `car${item.variant}` : item.kind === K_TREE || item.kind === K_HEDGE ? `k${item.kind}v${item.variant}` : `k${item.kind}`
+      let list = buckets.get(bk)
+      if (!list) buckets.set(bk, (list = []))
+      list.push(item)
+    }
+    if (range && range.start >= 0) {
       for (let pos = range.start; pos < range.end; pos++) {
         const i = this.sorted[pos]
         if (p.threshold[i] >= this.densityOf(p.kind[i])) continue
-        const bk = p.kind[i] === K_CAR ? `car${p.variant[i]}` : p.kind[i] === K_TREE || p.kind[i] === K_HEDGE ? `k${p.kind[i]}v${p.variant[i]}` : `k${p.kind[i]}`
-        let list = buckets.get(bk)
-        if (!list) buckets.set(bk, (list = []))
-        list.push(i)
+        pushItem({
+          kind: p.kind[i], variant: p.variant[i],
+          x: p.x[i], y: p.y[i], z: p.z[i], yaw: p.yaw[i],
+          scale: p.scale[i], clear: p.clear[i], seed: i,
+        })
       }
+    }
+    for (const prop of shopProps ?? []) {
+      if (prop.threshold >= this.densityOf(prop.kind)) continue
+      pushItem(prop)
     }
     const group = new THREE.Group()
     const m = new THREE.Matrix4()
@@ -1035,16 +1159,16 @@ export class Props {
       if (kind === K_TREE && this.treeBatch) {
         // 外部モデルの街路樹は全タイル共通の TreeBatch に置く（タイルのメッシュは作らない）
         const tints = TINTS[kind]
-        for (const i of list) {
-          eul.set(0, p.yaw[i], 0)
+        for (const item of list) {
+          eul.set(0, item.yaw, 0)
           q.setFromEuler(eul)
-          pos.set(p.x[i], p.y[i], p.z[i])
-          const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
-          this.treeWidth(i, kind, variant, scl)
+          pos.set(item.x, item.y, item.z)
+          const h = item.scale * (0.88 + hash01(item.seed, 62, kind) * 0.34)
+          this.treeWidth(item, scl)
           scl.y = h
           m.compose(pos, q, scl)
-          const tint = tints ? tints[Math.floor(hash01(i, 51, kind) * tints.length)] : null
-          this.builtTrees.push(this.treeBatch.add(variant, m, tint, p.x[i], p.z[i]))
+          const tint = tints ? tints[Math.floor(hash01(item.seed, 51, kind) * tints.length)] : null
+          this.builtTrees.push(this.treeBatch.add(variant, m, tint, item.x, item.z))
         }
         continue
       }
@@ -1063,30 +1187,30 @@ export class Props {
       const mesh = new THREE.InstancedMesh(geo, mat, list.length)
       const tints = TINTS[kind]
       const matrices: THREE.Matrix4[] = []
-      list.forEach((i, n) => {
+      list.forEach((item, n) => {
         // 車のジオメトリは +X が前、それ以外は +Z が正面。yaw の意味をそろえる
-        eul.set(0, p.yaw[i], 0)
+        eul.set(0, item.yaw, 0)
         q.setFromEuler(eul)
-        pos.set(p.x[i], p.y[i], p.z[i])
+        pos.set(item.x, item.y, item.z)
         if (kind === K_TREE || kind === K_HEDGE) {
           // 個体ごとに高さと幅のばらつきを付ける（同じ樹種でも並びが単調にならない）
-          const h = p.scale[i] * (0.88 + hash01(i, 62, kind) * 0.34)
+          const h = item.scale * (0.88 + hash01(item.seed, 62, kind) * 0.34)
           if (kind === K_TREE) {
-            this.treeWidth(i, kind, variant, scl)
+            this.treeWidth(item, scl)
             scl.y = h
           } else {
-            const w = p.scale[i] * (0.86 + hash01(i, 61, kind) * 0.3)
-            scl.set(w, h, w * (0.9 + hash01(i, 63, kind) * 0.2))
+            const w = item.scale * (0.86 + hash01(item.seed, 61, kind) * 0.3)
+            scl.set(w, h, w * (0.9 + hash01(item.seed, 63, kind) * 0.2))
           }
         } else {
-          scl.setScalar(p.scale[i])
+          scl.setScalar(item.scale)
         }
         m.compose(pos, q, scl)
         if (external) matrices.push(m.clone())
         mesh.setMatrixAt(n, m)
         // 駐車車両のタクシーも黒で統一する
-        if (isCar) mesh.setColorAt(n, paintForType(i * 31 + 7, CAR_MODELS[p.variant[i]]))
-        else if (tints) mesh.setColorAt(n, tints[Math.floor(hash01(i, 51, kind) * tints.length)])
+        if (isCar) mesh.setColorAt(n, paintForType(item.seed * 31 + 7, CAR_MODELS[item.variant]))
+        else if (tints) mesh.setColorAt(n, tints[Math.floor(hash01(item.seed, 51, kind) * tints.length)])
       })
       mesh.instanceMatrix.needsUpdate = true
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
@@ -1110,7 +1234,7 @@ export class Props {
       }
     }
     // 電線（たるみをつけて3区間で描く）
-    if (range.wireStart >= 0) {
+    if (range && range.wireStart >= 0) {
       const pts: number[] = []
       for (let pos = range.wireStart; pos < range.wireEnd; pos++) {
         const o = this.wireSorted[pos]

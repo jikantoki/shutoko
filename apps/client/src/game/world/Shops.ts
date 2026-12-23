@@ -1,8 +1,13 @@
 /**
  * 店の場所に、店っぽい見た目（看板・日よけ・ガラスの店先）を置く。
- * 場所と種類は tools/osm/extract_shops.py が OpenStreetMap から作った shops.json。
+ * 場所と種類は tools/osm/extract_shops.py が OpenStreetMap から作った店データ。
+ * エリア拡大に備え、全域 shops.json は一括読みせず、生成側が1kmタイルへ
+ * 切り分けた shops/tiles/ をプレイヤー近傍だけ取得して配置し、離れたら
+ * そのタイル分を捨てる（pointTiles.ts、docs/development.md L2）。
+ * タイル本体は {shops, fronts} で、fronts は shops と同じ並び。
+ * manifest が無い古いデータだけ、全域JSONを疑似タイル1枚として読む。
  * 店先は、建物の道路側の壁に沿わせて置く。壁の位置と向き・店先の幅はデータ作成時に PLATEAU の建物の足元から決めてある
- * （tools/plateau/shop-fronts.ts → shops/fronts.json）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
+ * （tools/plateau/shop-fronts.ts）。合う壁がない店は、店の点に一番近い道路の方を向けて置く。
  * 線路下の店など、店先の壁面が車道に大きく食い込む配置（壁面が車道の
  * 内側に 1m 以上入る、または中心が 0.5m 以上入り日よけの先端が 2.2m 以上
  * 入るもの）は、道路をふさいで見えるため描画しない。高架・橋の道路は
@@ -64,6 +69,7 @@ import {
   type OpeningSchedule,
 } from './openingHours.ts'
 import { SHOP_SIGN_EMISSIVE, shopGlassEmissive } from '../glare.ts'
+import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTiles.ts'
 
 /** 閉店中の発光の残り（0だと真っ黒に潰れるため僅かに残す） */
 const CLOSED_LIT = 0.04
@@ -575,6 +581,21 @@ export function chainOf(name: string, k?: number, tags?: string): ShopChain | nu
 }
 
 const TILE = 400
+
+/** 内部400mタイルのキー */
+function tileKeyOf(x: number, z: number): string {
+  return `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
+}
+
+/** 同名・同チェーン重複の先頭を到着順に依らず決めるための順序 */
+function compareCandidates(a: Candidate, b: Candidate): number {
+  return (
+    a.x - b.x || a.z - b.z || a.ox - b.ox || a.oz - b.oz || a.w - b.w ||
+    a.shop.k - b.shop.k ||
+    (a.src < b.src ? -1 : a.src > b.src ? 1 : a.idx - b.idx)
+  )
+}
+
 /** 1回の update で新しくメッシュを作るタイルの数（初回は範囲内を全部作る） */
 const BUILD_BUDGET = 3
 /** 範囲から出たタイルのメッシュを捨てるまでの余裕（m） */
@@ -623,6 +644,8 @@ interface NamePlace {
   w: number
   name: string
   schedule: OpeningSchedule
+  /** 由来データタイルのキー（pointTiles.ts） */
+  src: string
 }
 
 interface NameChunk {
@@ -635,8 +658,32 @@ interface NameChunk {
   litBucket: number
 }
 
-/** 店先の1件（壁の位置・外向き・幅・営業時間） */
-type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule }
+/** 店先の1件（壁の位置・外向き・幅・営業時間・由来データタイル） */
+type Place = { x: number; y: number; z: number; ox: number; oz: number; w: number; schedule: OpeningSchedule; src: string }
+
+/**
+ * 配置候補1件。重複整理で落とした分も常駐中は保持する
+ * （境界の相手タイルが破棄されたら、落としていた側を復活させるため）。
+ */
+interface Candidate extends Place {
+  shop: Shop
+  chain: ShopChain | null
+  /** データタイル内の並び（決定的な順序付け用） */
+  idx: number
+  /** 名前プレートを出す店か */
+  named: boolean
+  /** 重複整理を通って配置されているか */
+  accepted: boolean
+  /** 同名・同チェーン重複のキー（チェーン無しは null） */
+  dupKey: string | null
+}
+
+/** データタイル本体（shops/tiles/<tx>_<tz>.json。fronts は shops と同じ並び） */
+interface ShopTileData {
+  shops: Shop[]
+  fronts?: (Front | null)[]
+}
+
 /** タイルの中の、看板の種類（チェーン・業種）ごとの店の並び。メッシュは近づいたときに作る */
 interface KindList {
   k: number
@@ -645,6 +692,8 @@ interface KindList {
 }
 
 interface ShopTile {
+  /** 内部400mタイルのキー */
+  key: string
   cx: number
   cz: number
   group: THREE.Group
@@ -672,10 +721,32 @@ export class Shops {
   /** カスタム看板と重なるため出さなかった汎用看板・重複店の数 */
   suppressedOverlap = 0
   private tiles: ShopTile[] = []
+  private tileMap = new Map<string, ShopTile>()
   private glassMat: THREE.MeshStandardMaterial | null = null
   private litBucket = -1
-  private hasUpdated = false
+  /** 一度でもタイルのメッシュを作ったか（初回だけ予算なしで全部作る） */
+  private everBuilt = false
   private pendingWorkCount = 0
+  /** 配置計画中のデータタイル数（営業時間の取得待ち含む） */
+  private planningTiles = 0
+  private readonly url: string
+  private readonly terrain: Terrain | null
+  private readonly hours: OpeningHoursIndex | null
+  private readonly resident: PointTileResident<ShopTileData>
+  /** データタイルキー → そのタイル由来の配置候補（落とした分も含む） */
+  private candidatesBySrc = new Map<string, Candidate[]>()
+  /** データタイルキー → 道路被りで落とした件数（破棄時に戻す） */
+  private suppressedOnRoadBySrc = new Map<string, number>()
+  /** 候補の空間格子（5m。カスタム看板2.5m重なりの境界判定用） */
+  private candidateGrid = new Map<string, Candidate[]>()
+  /** 同名・同チェーン重複のグループ（決定的な順序で保持し、先頭だけ配置） */
+  private dupGroups = new Map<string, Candidate[]>()
+  /** 内部400mタイルキー → そのタイルに置く候補（落とした分も含む） */
+  private candidatesByTile = new Map<string, Set<Candidate>>()
+  /** 道路の点の格子（60m。一番近い道路の向き用。net から1回だけ作って使い回す） */
+  private roadGrid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
+  /** 車道区間の格子（20m。道路被り抑制用。net から1回だけ作って使い回す） */
+  private segGrid = new Map<string, { ax: number; az: number; bx: number; bz: number; hw: number; y: number }[]>()
   /**
    * 23区全域では店が4万件・タイル×種類が数万組あり、全部のメッシュを起動時に作ると
    * InstancedMesh が約20万個（JSのメモリ約0.8GB）になり、three.js が毎フレーム全部の行列を
@@ -749,17 +820,22 @@ export class Shops {
    */
 /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.planningTiles + this.resident.pendingWork
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
+    // 近傍のデータタイルだけ取得・配置し、保持半径の外は捨てる。
+    // 取得半径は実効表示半径（看板 VIEW_DIST.sign まで）＋余裕300m、
+    // 保持半径はその＋600m（行き来で読み直さないため）
+    const fetchRadius = Math.min(radius, VIEW_DIST.sign) + 300
+    this.resident.update(x, z, fetchRadius, fetchRadius + 600)
     const bucket = litBucketOf(hour)
     this.litBucket = bucket
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
     const sorted = sortByDistance(this.tiles, x, z)
-    let buildBudget = this.hasUpdated ? BUILD_BUDGET : Infinity
-    this.hasUpdated = true
+    // 初回（データタイルが届いて最初に作るとき）は範囲内を全部作る
+    let buildBudget = this.everBuilt ? BUILD_BUDGET : Infinity
     this.pendingWorkCount = 0
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
@@ -767,6 +843,7 @@ export class Shops {
       // 範囲に入ったタイルはメッシュを作る（近い順・1回の更新で BUILD_BUDGET まで。初回は全部）
       if (inRange && !t.built && buildBudget > 0) {
         this.buildTile(t)
+        this.everBuilt = true
         buildBudget--
       } else if (inRange && !t.built) {
         this.pendingWorkCount++
@@ -915,10 +992,47 @@ export class Shops {
     chunk.litBucket = -1
   }
 
-  private constructor(shops: Shop[], fronts: (Front | null)[], net: RoadNetwork, terrain: Terrain | null, hours: OpeningHoursIndex | null) {
-    // 道路の点を格子に入れて、一番近い道路の向きを探せるようにする
+  private constructor(
+    url: string,
+    source: PointTileSource,
+    net: RoadNetwork,
+    terrain: Terrain | null,
+    hours: OpeningHoursIndex | null,
+  ) {
+    this.url = url
+    this.terrain = terrain
+    this.hours = hours
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x2a3d4a,
+      // 映り込みが強すぎるとヘッドライトで白く光るため控えめに（glare.ts）
+      roughness: 0.24,
+      metalness: 0.25,
+      envMapIntensity: 0.7,
+      side: THREE.DoubleSide,
+      // 店内の明かり（暖色）。夜の強さは setNight、閉店中はシャッターになる
+      emissive: 0xffc98a,
+      emissiveIntensity: shopGlassEmissive(0),
+    })
+    applyShutterPatch(glassMat)
+    this.glassMat = glassMat
+    this.buildRoadGrids(net)
+    // 店データは近傍タイルだけ常駐させる（update で取得・破棄を駆動する）
+    this.resident = new PointTileResident<ShopTileData>(
+      source,
+      (key, data) => this.addDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
+  }
+
+  /**
+   * 道路の格子を net から1回だけ作ってキャッシュする
+   * （データタイルが増減するたびに全構築しない）。
+   * roadGrid: 一番近い道路の向きを探すための道路の点（60m格子）。
+   * segGrid: 道路と被る店先を描画しないための車道区間（20m格子。
+   * 高架・橋・トンネルは除く。区間を8mごとに刻んで格子に入れる）。
+   */
+  private buildRoadGrids(net: RoadNetwork): void {
     const cell = 60
-    const grid = new Map<string, { x: number; z: number; dx: number; dz: number }[]>()
     for (const e of net.edges) {
       if (e.kind === 'motorway') continue
       for (let i = 0; i < e.pointCount - 1; i++) {
@@ -930,40 +1044,17 @@ export class Shops {
           const x = e.xs[i] + (dx * s) / steps
           const z = e.zs[i] + (dz * s) / steps
           const key = `${Math.floor(x / cell)}_${Math.floor(z / cell)}`
-          let list = grid.get(key)
-          if (!list) grid.set(key, (list = []))
+          let list = this.roadGrid.get(key)
+          if (!list) this.roadGrid.set(key, (list = []))
           list.push({ x, z, dx: dx / len, dz: dz / len })
         }
       }
     }
-    const nearestRoad = (x: number, z: number) => {
-      let best: { x: number; z: number; dx: number; dz: number } | null = null
-      let bestD = Infinity
-      const gx = Math.floor(x / cell)
-      const gz = Math.floor(z / cell)
-      for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-          for (const p of grid.get(`${gx + i}_${gz + j}`) ?? []) {
-            const d = (p.x - x) ** 2 + (p.z - z) ** 2
-            if (d < bestD) {
-              bestD = d
-              best = p
-            }
-          }
-        }
-      }
-      return best
-    }
-
-    // 道路と被る店先を描画しないための、車道区間の格子（高架・橋・トンネルは除く）。
-    // 区間を 8m ごとに刻んで格子に入れ、点の近くの区間だけ調べる
-    type Seg = { ax: number; az: number; bx: number; bz: number; hw: number; y: number }
     const segCell = 20
-    const segGrid = new Map<string, Seg[]>()
     for (const e of net.edges) {
       if (e.kind === 'motorway' || e.tunnel || e.bridge) continue
       for (let i = 0; i < e.pointCount - 1; i++) {
-        const seg: Seg = {
+        const seg = {
           ax: e.xs[i],
           az: e.zs[i],
           bx: e.xs[i + 1],
@@ -980,174 +1071,354 @@ export class Shops {
           const k = `${Math.floor(x / segCell)}_${Math.floor(z / segCell)}`
           if (k === lastKey) continue
           lastKey = k
-          let list = segGrid.get(k)
-          if (!list) segGrid.set(k, (list = []))
+          let list = this.segGrid.get(k)
+          if (!list) this.segGrid.set(k, (list = []))
           list.push(seg)
         }
       }
     }
-    /** 点が車道の縁からどれだけ外にあるか（負なら車道の内側にその分入っている） */
-    const roadClearance = (x: number, y: number, z: number): number => {
-      let best = Infinity
-      const gx = Math.floor(x / segCell)
-      const gz = Math.floor(z / segCell)
-      for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-          for (const s of segGrid.get(`${gx + i}_${gz + j}`) ?? []) {
-            if (Math.abs(s.y - y) > 2.5) continue
-            const vx = s.bx - s.ax
-            const vz = s.bz - s.az
-            const l2 = vx * vx + vz * vz
-            const t = l2 ? Math.max(0, Math.min(1, ((x - s.ax) * vx + (z - s.az) * vz) / l2)) : 0
-            const d = Math.hypot(x - (s.ax + vx * t), z - (s.az + vz * t)) - s.hw
-            if (d < best) best = d
+  }
+
+  private nearestRoad(x: number, z: number): { x: number; z: number; dx: number; dz: number } | null {
+    const cell = 60
+    let best: { x: number; z: number; dx: number; dz: number } | null = null
+    let bestD = Infinity
+    const gx = Math.floor(x / cell)
+    const gz = Math.floor(z / cell)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const p of this.roadGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          const d = (p.x - x) ** 2 + (p.z - z) ** 2
+          if (d < bestD) {
+            bestD = d
+            best = p
           }
         }
       }
-      return best
     }
+    return best
+  }
 
-    // ox, oz = 壁の外向き（道路の方）、w = 店先の幅
-    const byTileKind = new Map<string, { tx: number; tz: number; k: number; chain: ShopChain | null; list: Place[] }>()
-    const nameByTile = new Map<string, NamePlace[]>()
-    type Candidate = Place & { shop: Shop; chain: ShopChain | null }
-    const candidates: Candidate[] = []
-    shops.forEach((shop, si) => {
-      const f = fronts[si]
-      const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
-      let x: number, z: number, ox: number, oz: number, w: number
-      if (f) {
-        // 建物の道路側の壁（壁からわずかに外）
-        ;[x, z, ox, oz, w] = f
-        x += ox * 0.04
-        z += oz * 0.04
+  /** 点が車道の縁からどれだけ外にあるか（負なら車道の内側にその分入っている） */
+  private roadClearance(x: number, y: number, z: number): number {
+    const segCell = 20
+    let best = Infinity
+    const gx = Math.floor(x / segCell)
+    const gz = Math.floor(z / segCell)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const s of this.segGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          if (Math.abs(s.y - y) > 2.5) continue
+          const vx = s.bx - s.ax
+          const vz = s.bz - s.az
+          const l2 = vx * vx + vz * vz
+          const t = l2 ? Math.max(0, Math.min(1, ((x - s.ax) * vx + (z - s.az) * vz) / l2)) : 0
+          const d = Math.hypot(x - (s.ax + vx * t), z - (s.az + vz * t)) - s.hw
+          if (d < best) best = d
+        }
+      }
+    }
+    return best
+  }
+
+  /**
+   * データタイル1枚分の配置計画。fronts・道路被り抑制・チェーン/業種・
+   * 営業時間・名前プレート要否を決めて候補にし、常駐分との境界でも
+   * 重複整理が効くよう格子/集合へ登録する。
+   */
+  private async addDataTile(key: string, data: ShopTileData): Promise<void> {
+    if (this.candidatesBySrc.has(key)) return
+    this.planningTiles++
+    try {
+      const shops = data?.shops ?? []
+      let fronts: (Front | null)[] = []
+      if (data?.fronts && data.fronts.length === shops.length) {
+        fronts = data.fronts
+      } else if (key === LEGACY_TILE_KEY) {
+        // 旧形式（manifest無し）だけ、従来どおり fronts.json を別に読む
+        try {
+          const fd = await loadJsonCached<{ fronts: (Front | null)[] }>(
+            this.url.replace(/shops\.json$/, 'fronts.json'),
+          )
+          if (fd && fd.fronts.length === shops.length) fronts = fd.fronts
+        } catch {
+          // なくても店は出す
+        }
+      }
+      // 営業時間も近傍タイルだけ読む形（openingHours.ts）なら、
+      // scheduleFor の前にこのタイルの範囲を確保する
+      if (this.hours) {
+        if (key === LEGACY_TILE_KEY) {
+          await this.hours.ensure(0, 0, 0)
+        } else {
+          const [tx, tz] = key.split('_').map(Number)
+          // データタイルは1km四方。店の位置±営業時間の照合範囲（40m）を覆う
+          await this.hours.ensure((tx + 0.5) * 1000, (tz + 0.5) * 1000, 1000 * 0.71 + 50)
+        }
+      }
+      // 取得待ちの間に保持半径の外へ出て破棄されていたら配置しない
+      if (!this.resident.has(key)) return
+      const candidates: Candidate[] = []
+      let suppressedOnRoad = 0
+      shops.forEach((shop, si) => {
+        const f = fronts[si]
+        const style = SHOP_STYLE[shop.k] ?? SHOP_STYLE[3]
+        let x: number, z: number, ox: number, oz: number, w: number
+        if (f) {
+          // 建物の道路側の壁（壁からわずかに外）
+          ;[x, z, ox, oz, w] = f
+          x += ox * 0.04
+          z += oz * 0.04
+        } else {
+          // 合う壁がない: 店の点で、一番近い道路の方を向ける
+          const road = this.nearestRoad(shop.x, shop.z)
+          if (!road) return
+          const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
+          if (dist > 70 || dist < 0.5) return
+          x = shop.x
+          z = shop.z
+          ox = (road.x - x) / dist
+          oz = (road.z - z) / dist
+          w = style.w
+        }
+        const y = this.terrain?.sample(x, z) ?? 0
+        // 道路と被る店先は描画しない（線路下の店などが車道をふさぐ形になるため）。
+        // 壁面（中心と左右）が車道に 1m 以上食い込むものと、中心が 0.5m 以上
+        // 食い込み日よけの先端（壁から 1.6m）が 2.2m 以上入るものを除く。
+        // 歩道の狭い正常な店（壁面が車道の縁付近）まで消えないよう余裕を持たせる
+        const txv = -oz
+        const tzv = ox
+        let baseMin = Infinity
+        for (const s of [-0.35, 0, 0.35]) {
+          baseMin = Math.min(baseMin, this.roadClearance(x + txv * w * s, y, z + tzv * w * s))
+        }
+        const centerClear = this.roadClearance(x, y, z)
+        const tipClear = this.roadClearance(x + ox * 1.6, y, z + oz * 1.6)
+        if (baseMin < -1 || (centerClear < -0.5 && tipClear < -2.2)) {
+          suppressedOnRoad++
+          return
+        }
+        const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
+        // 営業時間（不明なら住宅以外の既定10:00-20:00）
+        const schedule = this.hours?.scheduleFor(shop.x, shop.z, shop.name) ?? DEFAULT_NON_RESIDENTIAL
+        const name = (shop.name ?? '').trim()
+        candidates.push({
+          shop,
+          x, y, z, ox, oz, w, chain, schedule,
+          src: key,
+          idx: si,
+          named: !!name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, '')),
+          accepted: false,
+          dupKey: chain ? `${chain}|${shop.name}|${Math.round(x / 2.5)}_${Math.round(z / 2.5)}` : null,
+        })
+      })
+      this.candidatesBySrc.set(key, candidates)
+      this.suppressedOnRoadBySrc.set(key, suppressedOnRoad)
+      this.suppressedOnRoad += suppressedOnRoad
+      // 重複整理の相手（常駐分）も含めて、採否を決め直す候補を集める
+      const affected = new Set<Candidate>(candidates)
+      for (const c of candidates) this.registerCandidate(c, affected)
+      const dirty = new Set<string>()
+      for (const c of affected) this.refreshAcceptance(c, dirty)
+      for (const tileKey of dirty) this.rebuildTilePlan(tileKey)
+    } finally {
+      this.planningTiles--
+    }
+  }
+
+  /** データタイル1枚分を捨てる（境界の相手の採否も決め直す） */
+  private removeDataTile(key: string): void {
+    const candidates = this.candidatesBySrc.get(key)
+    if (!candidates) return
+    this.candidatesBySrc.delete(key)
+    this.suppressedOnRoad -= this.suppressedOnRoadBySrc.get(key) ?? 0
+    this.suppressedOnRoadBySrc.delete(key)
+    const removed = new Set(candidates)
+    const affected = new Set<Candidate>()
+    const dirty = new Set<string>()
+    for (const c of candidates) {
+      // カスタム看板が消えれば、近くの汎用看板が復活しうる
+      if (c.chain) {
+        for (const o of this.neighborsOf(c)) {
+          if (!o.chain && !removed.has(o)) affected.add(o)
+        }
+      }
+      // 同名・同チェーンの先頭が消えれば、次の1件が復活しうる
+      if (c.dupKey) {
+        for (const o of this.dupGroups.get(c.dupKey) ?? []) {
+          if (!removed.has(o)) affected.add(o)
+        }
+      }
+      if (c.accepted) {
+        c.accepted = false
+        if (c.named) this.namedShops--
+        dirty.add(tileKeyOf(c.x, c.z))
       } else {
-        // 合う壁がない: 店の点で、一番近い道路の方を向ける
-        const road = nearestRoad(shop.x, shop.z)
-        if (!road) return
-        const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
-        if (dist > 70 || dist < 0.5) return
-        x = shop.x
-        z = shop.z
-        ox = (road.x - x) / dist
-        oz = (road.z - z) / dist
-        w = style.w
+        this.suppressedOverlap--
       }
-      const y = terrain?.sample(x, z) ?? 0
-      // 道路と被る店先は描画しない（線路下の店などが車道をふさぐ形になるため）。
-      // 壁面（中心と左右）が車道に 1m 以上食い込むものと、中心が 0.5m 以上
-      // 食い込み日よけの先端（壁から 1.6m）が 2.2m 以上入るものを除く。
-      // 歩道の狭い正常な店（壁面が車道の縁付近）まで消えないよう余裕を持たせる
-      const txv = -oz
-      const tzv = ox
-      let baseMin = Infinity
-      for (const s of [-0.35, 0, 0.35]) {
-        baseMin = Math.min(baseMin, roadClearance(x + txv * w * s, y, z + tzv * w * s))
-      }
-      const centerClear = roadClearance(x, y, z)
-      const tipClear = roadClearance(x + ox * 1.6, y, z + oz * 1.6)
-      if (baseMin < -1 || (centerClear < -0.5 && tipClear < -2.2)) {
-        this.suppressedOnRoad++
-        return
-      }
-      const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
-      // 営業時間（不明なら住宅以外の既定10:00-20:00）
-      const schedule = hours?.scheduleFor(shop.x, shop.z, shop.name) ?? DEFAULT_NON_RESIDENTIAL
-      candidates.push({ shop, x, y, z, ox, oz, w, chain, schedule })
-    })
-
-    // 同じ壁に重なる看板の整理。チェーン専用／業種別（カスタム）看板の
-    // 2.5m以内・同じ向きにある汎用看板は出さない（看板幅が5m以上あるため
-    // 中心が2.5m以内だと必ず重なって、どちらも読めなくなる）。
-    // 同名・同チェーンの重複（同じ店の二重登録）も1つにまとめる。
-    const customGrid = new Map<string, Candidate[]>()
-    for (const c of candidates) {
-      if (!c.chain) continue
-      const key = `${Math.floor(c.x / 5)}_${Math.floor(c.z / 5)}`
-      let list = customGrid.get(key)
-      if (!list) customGrid.set(key, (list = []))
-      list.push(c)
+      this.unregisterCandidate(c)
     }
-    const nearCustom = (c: Candidate): boolean => {
-      const gx = Math.floor(c.x / 5)
-      const gz = Math.floor(c.z / 5)
-      for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-          for (const o of customGrid.get(`${gx + i}_${gz + j}`) ?? []) {
-            if (o === c) continue
-            if (Math.hypot(o.x - c.x, o.z - c.z) < 2.5 && o.ox * c.ox + o.oz * c.oz > 0.9) return true
-          }
+    for (const c of affected) this.refreshAcceptance(c, dirty)
+    for (const tileKey of dirty) this.rebuildTilePlan(tileKey)
+  }
+
+  private registerCandidate(c: Candidate, affected: Set<Candidate>): void {
+    this.suppressedOverlap++ // 採否が決まるまでは「落とした」側で数える
+    const gk = `${Math.floor(c.x / 5)}_${Math.floor(c.z / 5)}`
+    let list = this.candidateGrid.get(gk)
+    if (!list) this.candidateGrid.set(gk, (list = []))
+    list.push(c)
+    const tk = tileKeyOf(c.x, c.z)
+    let set = this.candidatesByTile.get(tk)
+    if (!set) this.candidatesByTile.set(tk, (set = new Set()))
+    set.add(c)
+    if (c.chain) {
+      // 近くの汎用看板（常駐分含む）はこのカスタム看板に重なって落ちうる
+      for (const o of this.neighborsOf(c)) {
+        if (!o.chain && o.src !== c.src) affected.add(o)
+      }
+    }
+    if (c.dupKey) {
+      let group = this.dupGroups.get(c.dupKey)
+      if (!group) this.dupGroups.set(c.dupKey, (group = []))
+      group.push(c)
+      // 到着順に依らない決定的な順序（座標・向き・由来）で先頭を決める
+      group.sort(compareCandidates)
+      for (const o of group) affected.add(o)
+    }
+  }
+
+  private unregisterCandidate(c: Candidate): void {
+    const gk = `${Math.floor(c.x / 5)}_${Math.floor(c.z / 5)}`
+    const list = this.candidateGrid.get(gk)
+    if (list) {
+      const i = list.indexOf(c)
+      if (i >= 0) list.splice(i, 1)
+      if (!list.length) this.candidateGrid.delete(gk)
+    }
+    const tk = tileKeyOf(c.x, c.z)
+    const set = this.candidatesByTile.get(tk)
+    if (set) {
+      set.delete(c)
+      if (!set.size) this.candidatesByTile.delete(tk)
+    }
+    if (c.dupKey) {
+      const group = this.dupGroups.get(c.dupKey)
+      if (group) {
+        const i = group.indexOf(c)
+        if (i >= 0) group.splice(i, 1)
+        if (!group.length) this.dupGroups.delete(c.dupKey)
+      }
+    }
+  }
+
+  /** 5m格子の近傍（3×3セル）の候補 */
+  private neighborsOf(c: Candidate): Candidate[] {
+    const out: Candidate[] = []
+    const gx = Math.floor(c.x / 5)
+    const gz = Math.floor(c.z / 5)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const o of this.candidateGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          if (o !== c) out.push(o)
         }
       }
-      return false
     }
-    const seenCustom = new Set<string>()
-    for (const c of candidates) {
-      const { shop, x, y, z, ox, oz, w, chain, schedule } = c
-      if (!chain && nearCustom(c)) {
-        this.suppressedOverlap++
-        continue
-      }
-      if (chain) {
-        const dupKey = `${chain}|${shop.name}|${Math.round(x / 2.5)}_${Math.round(z / 2.5)}`
-        if (seenCustom.has(dupKey)) {
-          this.suppressedOverlap++
-          continue
-        }
-        seenCustom.add(dupKey)
-      }
-      const tx = Math.floor(x / TILE)
-      const tz = Math.floor(z / TILE)
-      const key = `${tx}_${tz}_${chain ?? shop.k}`
-      let entry = byTileKind.get(key)
-      if (!entry) byTileKind.set(key, (entry = { tx, tz, k: shop.k, chain, list: [] }))
-      entry.list.push({ x, y, z, ox, oz, w, schedule })
-      // 実店舗名プレート（名前があり、業種名そのものでない店だけ）
-      const name = (shop.name ?? '').trim()
-      if (name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, ''))) {
-        const tileKey = `${tx}_${tz}`
-        let names = nameByTile.get(tileKey)
-        if (!names) nameByTile.set(tileKey, (names = []))
-        names.push({ x, y, z, ox, oz, w, name, schedule })
-        this.namedShops++
-      }
-    }
+    return out
+  }
 
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x2a3d4a,
-      // 映り込みが強すぎるとヘッドライトで白く光るため控えめに（glare.ts）
-      roughness: 0.24,
-      metalness: 0.25,
-      envMapIntensity: 0.7,
-      side: THREE.DoubleSide,
-      // 店内の明かり（暖色）。夜の強さは setNight、閉店中はシャッターになる
-      emissive: 0xffc98a,
-      emissiveIntensity: shopGlassEmissive(0),
-    })
-    applyShutterPatch(glassMat)
-    this.glassMat = glassMat
-    const tileRecs = new Map<string, ShopTile>()
-    // メッシュは作らず、タイルごとに種類別の店の並びだけ持つ（update で近づいたら buildTile）
-    for (const { tx, tz, k, chain, list } of byTileKind.values()) {
-      const tileKey = `${tx}_${tz}`
-      let tile = tileRecs.get(tileKey)
-      if (!tile) {
-        const group = new THREE.Group()
-        group.matrixAutoUpdate = false
-        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, kinds: [], built: false, attached: false, chunks: [], signKeys: [], awningKeys: [], litGroups: [], litBucket: -1 }
-        tileRecs.set(tileKey, tile)
-        this.tiles.push(tile)
-      }
-      tile.kinds.push({ k, chain, list })
+  /**
+   * 重複整理の採否を決め直す。
+   * チェーン専用／業種別（カスタム）看板の2.5m以内・同じ向きにある
+   * 汎用看板は出さない（看板幅が5m以上あるため中心が2.5m以内だと
+   * 必ず重なって、どちらも読めなくなる）。
+   * 同名・同チェーンの重複（同じ店の二重登録）はグループの先頭だけ出す。
+   */
+  private refreshAcceptance(c: Candidate, dirty: Set<string>): void {
+    let accepted: boolean
+    if (c.chain) {
+      accepted = this.dupGroups.get(c.dupKey!)?.[0] === c
+    } else {
+      accepted = !this.neighborsOf(c).some(
+        (o) => o.chain && Math.hypot(o.x - c.x, o.z - c.z) < 2.5 && o.ox * c.ox + o.oz * c.oz > 0.9,
+      )
     }
-    // 実店舗名プレートのチャンクをタイルに付ける（絵は近づいたときに作る）
-    for (const [tileKey, names] of nameByTile) {
-      const tile = tileRecs.get(tileKey)
-      if (!tile) continue
-      for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
-        tile.chunks.push({ places: names.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null, litAttr: null, litBucket: -1 })
+    if (accepted === c.accepted) return
+    c.accepted = accepted
+    this.suppressedOverlap += accepted ? -1 : 1
+    if (c.named) this.namedShops += accepted ? 1 : -1
+    dirty.add(tileKeyOf(c.x, c.z))
+  }
+
+  /**
+   * 内部400mタイルの配置計画（kinds・名前プレート）を作り直す。
+   * built ならジオメトリ・層を捨てて再構築対象に戻す（update が作り直す）。
+   * 配置が空になったタイルは取り除く。
+   */
+  private rebuildTilePlan(key: string): void {
+    const accepted = [...(this.candidatesByTile.get(key) ?? [])]
+      .filter((c) => c.accepted)
+      .sort((a, b) => (a.src < b.src ? -1 : a.src > b.src ? 1 : a.idx - b.idx))
+    let tile = this.tileMap.get(key)
+    if (!accepted.length) {
+      if (tile) {
+        if (tile.attached) this.group.remove(tile.group)
+        this.disposeTile(tile)
+        this.tileMap.delete(key)
+        const i = this.tiles.indexOf(tile)
+        if (i >= 0) this.tiles.splice(i, 1)
+      }
+      return
+    }
+    if (!tile) {
+      const [tx, tz] = key.split('_').map(Number)
+      const group = new THREE.Group()
+      group.matrixAutoUpdate = false
+      tile = {
+        key,
+        cx: (tx + 0.5) * TILE,
+        cz: (tz + 0.5) * TILE,
+        group,
+        kinds: [],
+        built: false,
+        attached: false,
+        chunks: [],
+        signKeys: [],
+        awningKeys: [],
+        litGroups: [],
+        litBucket: -1,
+      }
+      this.tileMap.set(key, tile)
+      this.tiles.push(tile)
+    } else if (tile.built || tile.chunks.some((chunk) => chunk.mesh)) {
+      // 影響分だけ捨てる。名前プレートのアトラスも作り直しになる
+      this.disposeTile(tile)
+    }
+    const byKind = new Map<string, KindList>()
+    const names: NamePlace[] = []
+    for (const c of accepted) {
+      const kindKey = `${c.chain ?? c.shop.k}`
+      let entry = byKind.get(kindKey)
+      if (!entry) byKind.set(kindKey, (entry = { k: c.shop.k, chain: c.chain, list: [] }))
+      entry.list.push(c)
+      if (c.named) {
+        names.push({
+          x: c.x, y: c.y, z: c.z, ox: c.ox, oz: c.oz, w: c.w,
+          name: (c.shop.name ?? '').trim(),
+          schedule: c.schedule,
+          src: c.src,
+        })
       }
     }
+    tile.kinds = [...byKind.values()]
+    tile.chunks = []
+    for (let i = 0; i < names.length; i += NAME_PER_ATLAS) {
+      tile.chunks.push({
+        places: names.slice(i, i + NAME_PER_ATLAS),
+        mesh: null, texture: null, material: null, litAttr: null, litBucket: -1,
+      })
+    }
+    tile.litBucket = -1
   }
 
   /**
@@ -1302,25 +1573,29 @@ export class Shops {
     tile.built = false
   }
 
+  /**
+   * 店看板の仕組みを用意する。店データ自体はここでは読まず、
+   * update で近傍の1kmタイルだけ取得して配置する（pointTiles.ts）。
+   * タイル形式では店が1件も無くてもインスタンスを返す。
+   * manifest が無い旧形式だけ、全域JSON（疑似タイル）の有無をここで確かめ、
+   * 読めなければ null（従来どおり）。
+   */
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<Shops | null> {
     try {
-      const data = await loadJsonCached<{ shops: Shop[] }>(url)
-      if (!data) return null
-      // 壁に沿わせる位置（同じフォルダの fronts.json。なければ店の点に置く）
-      let fronts: (Front | null)[] = []
-      try {
-        const fd = await loadJsonCached<{ fronts: (Front | null)[] }>(url.replace(/shops\.json$/, 'fronts.json'))
-        if (fd) {
-          if (fd.fronts.length === data.shops.length) fronts = fd.fronts
-        }
-      } catch {
-        // なくても店は出す
+      const source = PointTileSource.for(url)
+      if (source.gated) return null
+      const [manifest, hours] = await Promise.all([
+        source.init(),
+        // 営業時間（extras/opening-hours.json。読めなければ全店が既定の営業時間）
+        OpeningHoursIndex.load(url.replace(/shops\/shops\.json$/, 'extras/opening-hours.json')),
+      ])
+      if (!manifest) {
+        // 旧形式フォールバック: 全域JSONが読めるかだけ確かめる
+        // （本体は取得源にキャッシュされ、最初の update で配置される）
+        const legacy = await source.ensure<ShopTileData>(0, 0, 0)
+        if (!legacy.length || !legacy[0].data?.shops) return null
       }
-      // 営業時間（extras/opening-hours.json。読めなければ全店が既定の営業時間）
-      const hours = await OpeningHoursIndex.load(
-        url.replace(/shops\/shops\.json$/, 'extras/opening-hours.json'),
-      )
-      return new Shops(data.shops, fronts, net, terrain, hours)
+      return new Shops(url, source, net, terrain, hours)
     } catch {
       return null
     }

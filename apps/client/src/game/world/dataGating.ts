@@ -14,7 +14,7 @@
  * ゲート対象と、消えるもの（いずれも中画質以上、またはカスタムで
  * 軽量シェーダーを切って走り直すと戻る。プレイ中の画質変更では
  * 読み直さないため、戻すには走り直しが要る）:
- *   - extras/bus-*.json       バス停ポール＋名前入り看板（約8.4MB）。
+ *   - extras/bus.json         バス停ポール＋名前入り看板（bus-tiles/ の近傍分）。
  *                             小物POI側のバス停も下記で読まないため、
  *                             低画質ではバス停自体が出ない
  *   - buildings/signs.json    建物名看板（約1.4MB）
@@ -40,7 +40,7 @@
 
 /** 低画質で読まないデータの URL パターン（末尾一致。クエリ付きも可） */
 const LITE_GATED_PATTERNS: RegExp[] = [
-  /(?:^|\/)extras\/bus-\d+\.json(?:\?.*)?$/,
+  /(?:^|\/)extras\/bus(?:-\d+)?\.json(?:\?.*)?$/,
   /(?:^|\/)buildings\/signs\.json(?:\?.*)?$/,
   /(?:^|\/)buildings\/billboards\.json(?:\?.*)?$/,
   /(?:^|\/)facilities\/poi\.json(?:\?.*)?$/,

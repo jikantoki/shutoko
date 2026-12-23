@@ -5,6 +5,12 @@
  * PLATEAU の建物と突き合わせて決めた buildings/signs.json
  * （高い建物は屋上付近、低い建物は入口の上。店看板と重なる低い建物は除いてある）。
  *
+ * signs.json は全域を一括では読まず、tools/osm/tile_points.py が切った
+ * buildings/signs-tiles/ の1kmタイルをプレイヤー近傍だけ遅延読み込みし、
+ * 離れたら配置ごと捨てる（pointTiles.ts。manifest が無い古いデータでは
+ * signs.json 全体を疑似タイル1枚として読む従来フォールバック）。
+ * 低画質ゲート時は load が null を返す。
+ *
  * 看板の絵は名前ごとに違うので、タイル（400m）ごとにアトラス（最大2048×1024、
  * 1枚に 512×64 の看板を最大64枚。行数は実件数から決め、低画質は半解像度）を
  * Canvas で作り、板を1つの形状にまとめる。
@@ -13,9 +19,11 @@
  * 夜間は店看板と同じく emissive で光る。
  * 入口付近の低い看板（高さ8m以下）で、店データに同名の店が30m以内にあるものは
  * 店看板と重なるため出さない。屋上付近の高い看板は店先と併存してよい（2026-12-12）。
+ * 店データも全域は読まず、看板タイルの近傍の店タイル
+ * （PointTileSource.for(shops.json) の共有取得源）だけを参照して判定する。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTiles.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 import { atlasLayout, retainedMargin } from './textureMemory.ts'
@@ -55,39 +63,179 @@ interface Chunk {
   material: THREE.MeshStandardMaterial | null
 }
 
+/** 配置済みの看板1枚。src は由来のデータタイルキー（破棄時に影響分だけ外す） */
+interface PlannedSign {
+  s: SignData
+  src: string
+}
+
+/** 描画用の内部タイル（400m）。データタイルの追加・破棄で items が変わったら作り直す */
 interface Tile {
+  key: string
   cx: number
   cz: number
   group: THREE.Group
-  chunks: Chunk[]
+  items: PlannedSign[]
+  /** items から切り分けたアトラス単位。items が変わったら null に戻して作り直す */
+  chunks: Chunk[] | null
+}
+
+interface SignsTileData {
+  signs: SignData[]
+}
+
+interface ShopPoint {
+  x: number
+  z: number
+  name?: string
 }
 
 export class BuildingSigns {
   readonly group = new THREE.Group()
-  private tiles: Tile[] = []
+  private tiles = new Map<string, Tile>()
+  /** データタイルキー → そのデータが入っている内部タイルキー */
+  private byDataTile = new Map<string, Set<string>>()
   private pendingWorkCount = 0
   private terrain: Terrain | null
+  private source: PointTileSource
+  private shopsSource: PointTileSource
+  private resident: PointTileResident<SignsTileData>
 
-  private constructor(signs: SignData[], terrain: Terrain | null) {
+  private constructor(source: PointTileSource, shopsSource: PointTileSource, terrain: Terrain | null) {
+    this.source = source
+    this.shopsSource = shopsSource
     this.terrain = terrain
-    const byTile = new Map<string, { tx: number; tz: number; list: SignData[] }>()
-    for (const s of signs) {
+    this.resident = new PointTileResident<SignsTileData>(
+      source,
+      (key, data) => this.planDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
+  }
+
+  /** データタイル1枚分の看板を内部タイルへ配置する（店看板との重複除去込み） */
+  private async planDataTile(key: string, data: SignsTileData): Promise<void> {
+    const signs = Array.isArray(data?.signs) ? data.signs : []
+    const kept = await this.dropShopDuplicates(key, signs)
+    // 店タイル取得中に保持半径の外へ出て破棄されていたら配置しない
+    // （戻ってきたときに resident が読み直して二重配置になるのを防ぐ）
+    if (!this.resident.has(key)) return
+    const touched = new Set<string>()
+    for (const s of kept) {
       const tx = Math.floor(s[0] / TILE)
       const tz = Math.floor(s[1] / TILE)
-      const key = `${tx}_${tz}`
-      let entry = byTile.get(key)
-      if (!entry) byTile.set(key, (entry = { tx, tz, list: [] }))
-      entry.list.push(s)
-    }
-    for (const { tx, tz, list } of byTile.values()) {
-      const group = new THREE.Group()
-      group.visible = false
-      this.group.add(group)
-      const chunks: Chunk[] = []
-      for (let i = 0; i < list.length; i += PER_ATLAS) {
-        chunks.push({ signs: list.slice(i, i + PER_ATLAS), mesh: null, texture: null, material: null })
+      const tkey = `${tx}_${tz}`
+      let tile = this.tiles.get(tkey)
+      if (!tile) {
+        const group = new THREE.Group()
+        group.visible = false
+        tile = { key: tkey, cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items: [], chunks: null }
+        this.tiles.set(tkey, tile)
       }
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, chunks })
+      tile.items.push({ s, src: key })
+      touched.add(tkey)
+    }
+    this.byDataTile.set(key, touched)
+    for (const tkey of touched) this.invalidateTile(this.tiles.get(tkey)!)
+  }
+
+  /** データタイル1枚分の配置を外す。空になった内部タイルは捨てる */
+  private removeDataTile(key: string): void {
+    const touched = this.byDataTile.get(key)
+    this.byDataTile.delete(key)
+    if (!touched) return
+    for (const tkey of touched) {
+      const tile = this.tiles.get(tkey)
+      if (!tile) continue
+      tile.items = tile.items.filter((it) => it.src !== key)
+      if (tile.items.length === 0) {
+        this.invalidateTile(tile)
+        this.group.remove(tile.group)
+        this.tiles.delete(tkey)
+      } else {
+        this.invalidateTile(tile)
+      }
+    }
+  }
+
+  /** items が変わった内部タイルのジオメトリを捨て、再構築対象に戻す */
+  private invalidateTile(tile: Tile): void {
+    if (!tile.chunks) return
+    for (const chunk of tile.chunks) this.disposeChunk(tile, chunk)
+    tile.chunks = null
+  }
+
+  /**
+   * 入口付近の低い看板のうち、同名の店が30m以内にあるものを除く。
+   * 店は看板タイル近傍の店タイルだけを読む（全域は読まない）。
+   * 店データが読めなければ看板はそのまま出す。
+   */
+  private async dropShopDuplicates(key: string, signs: SignData[]): Promise<SignData[]> {
+    if (!signs.some((s) => s[5] <= 8)) return signs
+    try {
+      let shopTiles: { data: { shops: ShopPoint[] } }[]
+      const shopsManifest = await this.shopsSource.init()
+      if (key === LEGACY_TILE_KEY && shopsManifest) {
+        // 看板だけ旧形式・店はタイル形式の混在では、全域の店タイルを
+        // 読まないよう、すでに常駐している店タイルだけで判定する
+        shopTiles = this.shopsSource
+          .residentKeys()
+          .map((k) => ({ data: this.shopsSource.data<{ shops: ShopPoint[] }>(k)! }))
+          .filter((t) => t.data)
+      } else {
+        // 看板タイル全体＋30m を覆う半径で店タイルを取得する
+        // （旧形式同士では疑似タイル1枚が返る）
+        let cx = 0
+        let cz = 0
+        let radius = 0
+        if (key === LEGACY_TILE_KEY) {
+          let minX = Infinity
+          let maxX = -Infinity
+          let minZ = Infinity
+          let maxZ = -Infinity
+          for (const s of signs) {
+            minX = Math.min(minX, s[0])
+            maxX = Math.max(maxX, s[0])
+            minZ = Math.min(minZ, s[1])
+            maxZ = Math.max(maxZ, s[1])
+          }
+          cx = (minX + maxX) / 2
+          cz = (minZ + maxZ) / 2
+          radius = Math.hypot(maxX - minX, maxZ - minZ) / 2 + 30
+        } else {
+          const [tx, tz] = key.split('_').map(Number)
+          cx = (tx + 0.5) * this.source.tileSize
+          cz = (tz + 0.5) * this.source.tileSize
+          radius = this.source.tileSize * 0.71 + 30
+        }
+        shopTiles = await this.shopsSource.ensure<{ shops: ShopPoint[] }>(cx, cz, radius)
+      }
+      const grid = new Map<string, ShopPoint[]>()
+      for (const { data } of shopTiles) {
+        if (!Array.isArray(data?.shops)) continue
+        for (const shop of data.shops) {
+          if (!shop.name) continue
+          const gkey = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
+          let list = grid.get(gkey)
+          if (!list) grid.set(gkey, (list = []))
+          list.push(shop)
+        }
+      }
+      if (grid.size === 0) return signs
+      return signs.filter((sign) => {
+        if (sign[5] > 8) return true
+        const gx = Math.floor(sign[0] / 30)
+        const gz = Math.floor(sign[1] / 30)
+        for (let a = -1; a <= 1; a++) {
+          for (let b = -1; b <= 1; b++) {
+            for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
+              if (Math.hypot(shop.x - sign[0], shop.z - sign[1]) < 30 && shop.name === sign[7]) return false
+            }
+          }
+        }
+        return true
+      })
+    } catch {
+      return signs
     }
   }
 
@@ -98,20 +246,38 @@ export class BuildingSigns {
    */
 /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.resident.pendingWork
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
+    // データタイルは表示半径＋余裕で取得し、取得半径＋600m まで配置を保持する
+    const fetchRadius = view + 400
+    const retainRadius = fetchRadius + 600
+    this.resident.update(x, z, fetchRadius, retainRadius)
+    // 重複判定用に読んだ店タイルのキャッシュも遠い分は捨てる
+    // （共有取得源のキャッシュ掃除で、店看板側の配置は壊れない）
+    this.shopsSource.releaseFar(x, z, retainRadius + this.shopsSource.tileSize)
     let budget = 4
     this.pendingWorkCount = 0
     // 近い順に作る
-    const sorted = sortByDistance(this.tiles, x, z)
+    const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
         // 生成・保持は全方向、描画だけ前方に絞る（振り向きで作り直さない）
         showTile(this.group, t.group, inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250))
+        if (!t.chunks) {
+          t.chunks = []
+          for (let i = 0; i < t.items.length; i += PER_ATLAS) {
+            t.chunks.push({
+              signs: t.items.slice(i, i + PER_ATLAS).map((it) => it.s),
+              mesh: null,
+              texture: null,
+              material: null,
+            })
+          }
+        }
         for (const chunk of t.chunks) {
           if (!chunk.mesh && budget > 0) {
             this.buildChunk(t, chunk)
@@ -122,7 +288,7 @@ export class BuildingSigns {
         }
       } else {
         showTile(this.group, t.group, false)
-        if (d > view + retainedMargin(600)) {
+        if (d > view + retainedMargin(600) && t.chunks) {
           for (const chunk of t.chunks) this.disposeChunk(t, chunk)
         }
       }
@@ -250,42 +416,23 @@ export class BuildingSigns {
     ctx.fillText(label, cx + CELL_W / 2 + 7, cy + CELL_H / 2 + 2)
   }
 
+  /**
+   * タイル形式では近傍タイルが空でもインスタンスを返す（配置は update で進む）。
+   * 低画質ゲート時は null。manifest が無い旧形式では全域JSONを疑似タイルとして
+   * 先に読んでおき、読めない・空なら従来どおり null。
+   */
   static async load(url: string, terrain: Terrain | null): Promise<BuildingSigns | null> {
+    const source = PointTileSource.for(url)
+    if (source.gated) return null
     try {
-      const data = await loadJsonCached<{ signs: SignData[] }>(url)
-      if (!data) return null
-      if (!Array.isArray(data.signs) || data.signs.length === 0) return null
-      let signs = data.signs
-      try {
-        const sd = await loadJsonCached<{ shops: { x: number; z: number; name: string }[] }>(
-          url.replace(/buildings\/signs\.json$/, 'shops/shops.json'))
-        if (sd) {
-          const grid = new Map<string, { x: number; z: number; name: string }[]>()
-          for (const shop of sd.shops) {
-            if (!shop.name) continue
-            const key = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
-            let list = grid.get(key)
-            if (!list) grid.set(key, (list = []))
-            list.push(shop)
-          }
-          signs = signs.filter((sign) => {
-            if (sign[5] > 8) return true
-            const gx = Math.floor(sign[0] / 30)
-            const gz = Math.floor(sign[1] / 30)
-            for (let a = -1; a <= 1; a++) {
-              for (let b = -1; b <= 1; b++) {
-                for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
-                  if (Math.hypot(shop.x - sign[0], shop.z - sign[1]) < 30 && shop.name === sign[7]) return false
-                }
-              }
-            }
-            return true
-          })
-        }
-      } catch {
-        // 店データが読めなければ建物名看板はそのまま出す
+      const manifest = await source.init()
+      if (!manifest) {
+        const tiles = await source.ensure<SignsTileData>(0, 0, 0)
+        const data = tiles[0]?.data
+        if (!data || !Array.isArray(data.signs) || data.signs.length === 0) return null
       }
-      return new BuildingSigns(signs, terrain)
+      const shopsUrl = url.replace(/buildings\/signs\.json$/, 'shops/shops.json')
+      return new BuildingSigns(source, PointTileSource.for(shopsUrl), terrain)
     } catch {
       return null
     }

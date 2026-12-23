@@ -3,7 +3,8 @@
  *
  * 配置は tools/plateau/rooftop-billboards.ts が決めた buildings/billboards.json
  * （にぎやかさが高い所の中低層ビルの、道路や首都高を向いた屋上の縁。秋葉原・新宿・渋谷の
- * 駅から半径500m にそれぞれ約90基）。1基は次の部品でできている:
+ * 駅から半径500m にそれぞれ約90基）。にぎやかさの判定は生成側で済んでいて、
+ * ここでは参照しない。1基は次の部品でできている:
  *   - 看板の面（架空の広告。1枚のアトラスに16種類を描き、基ごとに乱数で選ぶ）
  *   - 面の縁取り・裏板、面の後ろの柱（前列）と控え柱（後列）、斜材、横つなぎ、足元の梁
  *   - 面の下の点検用の歩廊、上端から前へ張り出した投光器（夜は光る）
@@ -14,9 +15,17 @@
  * 高さは LOD1 の建物の高さ（地面から）＋地形の標高。LOD2 の屋根と多少ずれても
  * 柱を屋上より少し下まで伸ばしてあるので、浮いて見えない。
  * 夜は広告の面が光り（emissive）、投光器の灯具も光る（setNight）。
+ *
+ * billboards.json は全域を一括では読まず、tools/osm/tile_points.py が切った
+ * buildings/billboards-tiles/ の1kmタイルをプレイヤー近傍だけ遅延読み込みし、
+ * 離れたら配置ごと捨てる（pointTiles.ts。manifest が無い古いデータでは
+ * billboards.json 全体を疑似タイル1枚として読む従来フォールバック）。
+ * 低画質ゲート時は load が null を返す。広告の割り当て・色の乱数は
+ * データ側の seed（座標由来の安定ハッシュ）から決まるので、タイルの
+ * 読み込み順には依存しない。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import type { Terrain } from './Terrain.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
@@ -33,20 +42,35 @@ const AD_W = 512
 const AD_H = 256
 const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
 
+/** 配置済みの広告塔1基。src は由来のデータタイルキー（破棄時に影響分だけ外す） */
+interface PlannedBillboard {
+  b: BillboardData
+  src: string
+}
+
+/** 描画用の内部タイル（400m）。データタイルの追加・破棄で list が変わったら作り直す */
 interface Tile {
+  key: string
   cx: number
   cz: number
-  list: BillboardData[]
+  list: PlannedBillboard[]
   group: THREE.Group
   built: boolean
   meshes: THREE.InstancedMesh[]
   panelGeo: THREE.BufferGeometry | null
 }
 
+interface BillboardsTileData {
+  billboards: BillboardData[]
+}
+
 export class RooftopBillboards {
   readonly group = new THREE.Group()
-  private tiles: Tile[] = []
+  private tiles = new Map<string, Tile>()
+  /** データタイルキー → そのデータが入っている内部タイルキー */
+  private byDataTile = new Map<string, Set<string>>()
   private pendingWorkCount = 0
+  private resident: PointTileResident<BillboardsTileData>
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private steelMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.45 })
   private lampMat = new THREE.MeshStandardMaterial({
@@ -59,7 +83,12 @@ export class RooftopBillboards {
   private panelMat: THREE.MeshStandardMaterial
   private adTexture: THREE.CanvasTexture
 
-  private constructor(list: BillboardData[], private terrain: Terrain | null) {
+  private constructor(source: PointTileSource, private terrain: Terrain | null) {
+    this.resident = new PointTileResident<BillboardsTileData>(
+      source,
+      (key, data) => this.planDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
     this.adTexture = makeAdAtlas()
     this.panelMat = new THREE.MeshStandardMaterial({
       map: this.adTexture,
@@ -89,28 +118,62 @@ export class RooftopBillboards {
         )
     }
     this.panelMat.customProgramCacheKey = () => 'rooftop-billboard-panel'
+  }
 
-    const byTile = new Map<string, Tile>()
+  /** データタイル1枚分の広告塔を内部タイルへ配置する */
+  private planDataTile(key: string, data: BillboardsTileData): void {
+    const list = Array.isArray(data?.billboards) ? data.billboards : []
+    const touched = new Set<string>()
     for (const b of list) {
       const tx = Math.floor(b[0] / TILE)
       const tz = Math.floor(b[1] / TILE)
-      const key = `${tx}_${tz}`
-      let t = byTile.get(key)
+      const tkey = `${tx}_${tz}`
+      let t = this.tiles.get(tkey)
       if (!t) {
         const group = new THREE.Group()
         group.visible = false
-        this.group.add(group)
-        t = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, list: [], group, built: false, meshes: [], panelGeo: null }
-        byTile.set(key, t)
+        t = {
+          key: tkey,
+          cx: (tx + 0.5) * TILE,
+          cz: (tz + 0.5) * TILE,
+          list: [],
+          group,
+          built: false,
+          meshes: [],
+          panelGeo: null,
+        }
+        this.tiles.set(tkey, t)
       }
-      t.list.push(b)
+      t.list.push({ b, src: key })
+      touched.add(tkey)
     }
-    this.tiles = [...byTile.values()]
+    this.byDataTile.set(key, touched)
+    // 形を作ってある内部タイルは捨てて再構築対象に戻す
+    for (const tkey of touched) this.disposeTile(this.tiles.get(tkey)!)
   }
 
-  /** 基数（性能表示・確認用） */
+  /** データタイル1枚分の配置を外す。空になった内部タイルは捨てる */
+  private removeDataTile(key: string): void {
+    const touched = this.byDataTile.get(key)
+    this.byDataTile.delete(key)
+    if (!touched) return
+    for (const tkey of touched) {
+      const t = this.tiles.get(tkey)
+      if (!t) continue
+      t.list = t.list.filter((it) => it.src !== key)
+      this.disposeTile(t)
+      if (t.list.length === 0) {
+        this.group.remove(t.group)
+        this.tiles.delete(tkey)
+      }
+    }
+  }
+
+  /** 常駐している基数（性能表示・確認用） */
   get count(): number {
-    return this.tiles.reduce((n, t) => n + t.list.length, 0)
+    let n = 0
+    for (const t of this.tiles.values()) n += t.list.length
+    return n
   }
 
   /**
@@ -119,19 +182,24 @@ export class RooftopBillboards {
    */
 /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.resident.pendingWork
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
   get retainedTileCount(): number {
-    return this.tiles.filter((t) => t.built).length
+    let n = 0
+    for (const t of this.tiles.values()) if (t.built) n++
+    return n
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 600), VIEW_DIST)
+    // データタイルは表示半径＋余裕で取得し、取得半径＋600m まで配置を保持する
+    const fetchRadius = view + 400
+    this.resident.update(x, z, fetchRadius, fetchRadius + 600)
     let budget = 2
     this.pendingWorkCount = 0
-    const sorted = sortByDistance(this.tiles, x, z)
+    const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
@@ -170,7 +238,7 @@ export class RooftopBillboards {
     const mid = new THREE.Vector3()
     const scl = new THREE.Vector3()
 
-    for (const b of t.list) {
+    for (const { b } of t.list) {
       const [x, z, ox, oz, w, ph, h, lift, depth, seed] = b
       const ground = this.terrain?.sample(x, z) ?? 0
       const roofY = ground + h
@@ -301,11 +369,22 @@ export class RooftopBillboards {
     t.built = false
   }
 
+  /**
+   * タイル形式では近傍タイルが空でもインスタンスを返す（配置は update で進む）。
+   * 低画質ゲート時は null。manifest が無い旧形式では全域JSONを疑似タイルとして
+   * 先に読んでおき、読めない・空なら従来どおり null。
+   */
   static async load(url: string, terrain: Terrain | null): Promise<RooftopBillboards | null> {
+    const source = PointTileSource.for(url)
+    if (source.gated) return null
     try {
-      const data = await loadJsonCached<{ billboards: BillboardData[] }>(url)
-      if (!data || !Array.isArray(data.billboards) || data.billboards.length === 0) return null
-      return new RooftopBillboards(data.billboards, terrain)
+      const manifest = await source.init()
+      if (!manifest) {
+        const tiles = await source.ensure<BillboardsTileData>(0, 0, 0)
+        const data = tiles[0]?.data
+        if (!data || !Array.isArray(data.billboards) || data.billboards.length === 0) return null
+      }
+      return new RooftopBillboards(source, terrain)
     } catch (e) {
       console.warn('[広告塔] buildings/billboards.json が読めませんでした（npm run data:billboards で作成）', e)
       return null

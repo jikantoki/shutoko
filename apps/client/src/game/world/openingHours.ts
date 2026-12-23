@@ -3,8 +3,14 @@
  *
  * データは extras/attributes-*.json から opening_hours を持つ分だけ切り出した
  * extras/opening-hours.json（tools/osm/extract_opening_hours.py、11,257件）。
- * attributes 全体（約11MB）をクライアントに読ませないための軽量版で、
- * 店看板・施設看板と同じアイドル時遅延読み込みで読む。
+ * attributes 全体（約11MB）をクライアントに読ませないための軽量版。
+ *
+ * 読み込みは1kmタイルの遅延読み込み（pointTiles.ts。extras/opening-hours-tiles/）。
+ * エリア拡大に備えて全域は一括で読まず、load() は manifest だけを見て索引を返し、
+ * 呼び出し側が scheduleFor の前に ensure(x, z, radius) で近傍タイルを取り込み、
+ * 遠いタイルは releaseFar(x, z, radius) で捨てる。manifest が無い古いデータでは
+ * 従来の全域JSONを疑似タイル1枚として読むフォールバックになる。
+ * 低画質ゲート対象（dataGating.ts）のときは load() が null を返す。
  *
  * opening_hours の形式は多様（曜日・休憩・深夜・祝日・季節）なので、
  * 解析できる範囲で対応し、解析できないものは「不明」として既定の営業時間にする。
@@ -20,7 +26,7 @@
  *   住宅 8:00-23:00 / 住宅以外 10:00-20:00
  * 建物の窓明かり（buildingMaterial.ts）も用途クラスで同じ既定を使う。
  */
-import { loadJsonCached } from './dataCache.ts'
+import { LEGACY_TILE_KEY, PointTileSource, pointTileDistance } from './pointTiles.ts'
 
 /** 1日の営業時間帯 [開始分, 終了分)。終了が1440を超える分は翌日へ跨ぐ */
 export type DayRanges = [number, number][]
@@ -176,32 +182,97 @@ interface HoursItem {
   schedule: OpeningSchedule | null
   parsed: boolean
   raw: string
+  /** 由来データタイルのキー（タイル破棄でこの分だけ索引から外す） */
+  tileKey: string
 }
+
+type HoursRow = [number, number, string, string]
 
 const CELL = 50
 const normName = (n: string) => n.replace(/[\s　]/g, '')
 
 /**
- * opening-hours.json の索引。店・施設の位置と名前から営業時間を引く。
+ * opening-hours の索引。店・施設の位置と名前から営業時間を引く。
  * 対応付けは「40m以内で名前が一致（包含含む）する一番近いもの」、
  * なければ「10m以内の一番近いもの」。どちらもなければ null（不明＝既定の営業時間）。
  * 同じ建物の別テナントに誤って当たらないよう、名前なしの近接は10mまでに絞る。
+ *
+ * 中身は1kmタイル単位で増減する。scheduleFor は常駐中のタイルだけを見るので、
+ * 引く前に ensure(x, z, radius) で近傍を取り込むこと（取り込んでいない場所は
+ * 不明＝既定の営業時間になる）。totalCount は manifest の全件数、
+ * parsedCount は常駐中のうち解析できてスケジュールになった件数。
  */
 export class OpeningHoursIndex {
-  /** 解析できた件数 / 全件数（検証・報告用） */
+  /** 常駐中のうち解析できた件数（検証・報告用。タイルを捨てるとその分減る） */
   parsedCount = 0
+  /** 全件数（manifest の total。旧形式フォールバックでは読み込んだ件数） */
   totalCount = 0
   private grid = new Map<string, HoursItem[]>()
+  /** 常駐中タイル（キー → そのタイルの項目）。破棄時にこの分だけ外す */
+  private tiles = new Map<string, HoursItem[]>()
+  private source: PointTileSource
 
-  private constructor(rows: [number, number, string, string][]) {
-    this.totalCount = rows.length
+  private constructor(source: PointTileSource, totalCount: number) {
+    this.source = source
+    this.totalCount = totalCount
+  }
+
+  /** 常駐中の件数（検証・報告用） */
+  get residentCount(): number {
+    let n = 0
+    for (const items of this.tiles.values()) n += items.length
+    return n
+  }
+
+  /** タイル1枚分を索引へ足す。常駐済みなら何もしない */
+  private addTile(key: string, rows: HoursRow[]): void {
+    if (this.tiles.has(key)) return
+    const items: HoursItem[] = []
     for (const [x, z, name, raw] of rows) {
-      const item: HoursItem = { x, z, name: normName(name), schedule: null, parsed: false, raw }
-      const key = `${Math.floor(x / CELL)}_${Math.floor(z / CELL)}`
-      let list = this.grid.get(key)
-      if (!list) this.grid.set(key, (list = []))
+      const item: HoursItem = { x, z, name: normName(name), schedule: null, parsed: false, raw, tileKey: key }
+      items.push(item)
+      const cell = `${Math.floor(x / CELL)}_${Math.floor(z / CELL)}`
+      let list = this.grid.get(cell)
+      if (!list) this.grid.set(cell, (list = []))
       list.push(item)
     }
+    this.tiles.set(key, items)
+  }
+
+  /** タイル1枚分を索引から外す（解析済み件数もその分戻す） */
+  private removeTile(key: string): void {
+    const items = this.tiles.get(key)
+    if (!items) return
+    this.tiles.delete(key)
+    for (const item of items) {
+      if (item.parsed && item.schedule) this.parsedCount--
+      const cell = `${Math.floor(item.x / CELL)}_${Math.floor(item.z / CELL)}`
+      const list = this.grid.get(cell)
+      if (!list) continue
+      const i = list.indexOf(item)
+      if (i >= 0) list.splice(i, 1)
+      if (!list.length) this.grid.delete(cell)
+    }
+  }
+
+  /**
+   * (x, z) から radius 以内の営業時間タイルを取り込む。
+   * 複数の呼び出し側から並行に呼ばれても、同じタイルは1回だけ足す。
+   * ここでは捨てない（店・施設など共有する呼び出し側同士で、配置待ちの
+   * タイル分を消し合わないため）。遠い分はプレイヤー中心の releaseFar で捨てる。
+   */
+  async ensure(x: number, z: number, radius: number): Promise<void> {
+    const tiles = await this.source.ensure<{ hours?: HoursRow[] }>(x, z, radius)
+    for (const tile of tiles) this.addTile(tile.key, tile.data?.hours ?? [])
+  }
+
+  /** (x, z) から radius より遠い常駐タイルを捨てる（疑似タイルは捨てない） */
+  releaseFar(x: number, z: number, radius: number): void {
+    for (const key of [...this.tiles.keys()]) {
+      if (key === LEGACY_TILE_KEY) continue
+      if (pointTileDistance(key, this.source.tileSize, x, z) > radius) this.removeTile(key)
+    }
+    this.source.releaseFar(x, z, radius + this.source.tileSize)
   }
 
   private scheduleOf(item: HoursItem): OpeningSchedule | null {
@@ -213,7 +284,7 @@ export class OpeningHoursIndex {
     return item.schedule
   }
 
-  /** 全件を解析して解析率を数える（検証用。通常は引いた分だけ遅延解析） */
+  /** 常駐中の全件を解析して解析率を数える（検証用。通常は引いた分だけ遅延解析） */
   parseAll(): number {
     for (const list of this.grid.values()) for (const item of list) this.scheduleOf(item)
     return this.parsedCount
@@ -254,12 +325,31 @@ export class OpeningHoursIndex {
 
   private static cache = new Map<string, Promise<OpeningHoursIndex | null>>()
 
+  /**
+   * 索引を作る。全域は読まず manifest だけを見る（中身は ensure で取り込む）。
+   * ゲート時・manifest も旧JSONも無いとき・全件数0のときは null。
+   * manifest が無い古いデータでは旧JSONを疑似タイルとして読み込んでから返す
+   * （その場合だけ全域を読むフォールバック。pointTiles.ts 参照）。
+   * 同じURLでは同じ索引を共有する（店・施設・auto が同じ営業時間を使う）。
+   */
   static load(url: string): Promise<OpeningHoursIndex | null> {
     let p = OpeningHoursIndex.cache.get(url)
     if (!p) {
-      p = loadJsonCached<{ hours: [number, number, string, string][] }>(url)
-        .then((data) => (data?.hours?.length ? new OpeningHoursIndex(data.hours) : null))
-        .catch(() => null)
+      p = (async (): Promise<OpeningHoursIndex | null> => {
+        const source = PointTileSource.for(url)
+        if (source.gated) return null
+        const manifest = await source.init()
+        if (manifest) {
+          return manifest.total > 0 ? new OpeningHoursIndex(source, manifest.total) : null
+        }
+        // 旧形式フォールバック: 全域JSONが在るか確かめて疑似タイルとして取り込む
+        const tiles = await source.ensure<{ hours?: HoursRow[] }>(0, 0, 0)
+        const rows = tiles[0]?.data?.hours ?? []
+        if (!rows.length) return null
+        const index = new OpeningHoursIndex(source, rows.length)
+        index.addTile(tiles[0].key, rows)
+        return index
+      })().catch(() => null)
       OpeningHoursIndex.cache.set(url, p)
     }
     return p

@@ -1,7 +1,14 @@
 /**
  * バス停のポール（標柱）と名前入り看板の実位置表示。
- * データは tools/osm/extract_extras.py が作る extras/bus-01.json / bus-02.json
+ * データは tools/osm/extract_extras.py が作る extras/bus-01.json / bus-02.json 等
  * （バス停4,659件・名前あり4,607件。バス路線715件はここでは読まない）。
+ *
+ * 全域を一括では読まず、tools/osm/tile_points.py がバス停だけに絞って切った
+ * extras/bus-tiles/ の1kmタイルをプレイヤー近傍だけ遅延読み込みし、離れたら
+ * 配置ごと捨てる（pointTiles.ts。load には実ファイルの無い extras/bus.json を
+ * 渡す）。manifest が無い古いデータでは extras/index.json の bus ファイル一覧から
+ * bus-*.json を一括で読む従来フォールバックを疑似タイル1枚として扱う。
+ * 低画質ゲート時は load が null を返す。
  *
  * 以前は小物 POI（PoiProps k=19）として名前なしの緑の箱だけが出ていた。
  * こちらが名前・運営会社・屋根の有無まで分かるので、ポール＋看板に置き換え、
@@ -15,7 +22,9 @@
  * 向きは一番近い道路の方を向ける（PoiProps / Facilities と同じ）。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { loadJsonCached, releaseJsonCache } from './dataCache.ts'
+import { liteDataGatingEnabled } from './dataGating.ts'
+import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTiles.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
@@ -47,15 +56,23 @@ interface Stop {
   name: string
   operator: string
   shelter: boolean
+  /** 由来のデータタイルキー（破棄時に影響分だけ外す） */
+  src: string
 }
 
+/** 描画用の内部タイル（400m）。データタイルの追加・破棄で items が変わったら作り直す */
 interface Tile {
+  key: string
   cx: number
   cz: number
   group: THREE.Group
   items: Stop[]
   built: boolean
   texture: THREE.Texture | null
+}
+
+interface BusTileData {
+  items: ExtraItem[]
 }
 
 /** 運営会社ごとの看板の帯の色（実物の代表色。分からない分は緑） */
@@ -75,8 +92,14 @@ function bandColor(operator: string): string {
 
 export class BusStops {
   readonly group = new THREE.Group()
-  private tiles: Tile[] = []
+  private tiles = new Map<string, Tile>()
+  /** データタイルキー → そのデータが入っている内部タイルキー */
+  private byDataTile = new Map<string, Set<string>>()
   private pendingWorkCount = 0
+  private roads: NearestRoadIndex
+  private terrain: Terrain | null
+  /** タイル形式のときだけ使う常駐管理（旧形式フォールバックでは null） */
+  private resident: PointTileResident<BusTileData> | null
   private poleGeo = new THREE.CylinderGeometry(0.035, 0.035, 2.7, 8).translate(0, 1.35, 0)
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a929c, roughness: 0.5, metalness: 0.6 })
   private roofGeo = new THREE.BoxGeometry(3.2, 0.08, 1.4)
@@ -84,44 +107,119 @@ export class BusStops {
   private benchGeo = new THREE.BoxGeometry(2.4, 0.08, 0.45).translate(0, 0.45, 0)
   private benchMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.8 })
 
-  private constructor(stops: Stop[]) {
-    const byTile = new Map<string, { tx: number; tz: number; items: Stop[] }>()
-    for (const it of stops) {
+  private constructor(source: PointTileSource, tiled: boolean, net: RoadNetwork, terrain: Terrain | null) {
+    this.roads = new NearestRoadIndex(net)
+    this.terrain = terrain
+    this.resident = tiled
+      ? new PointTileResident<BusTileData>(
+          source,
+          (key, data) => {
+            this.planDataTile(key, data)
+          },
+          (key) => this.removeDataTile(key),
+        )
+      : null
+  }
+
+  /**
+   * データタイル1枚分のバス停を内部タイルへ配置し、配置した件数を返す。
+   * 向きは一番近い道路の方を向ける。旧形式フォールバックでも同じ経路を通す
+   * （key は疑似タイルキーで、複数ファイル分を積み上げる）。
+   */
+  private planDataTile(key: string, data: BusTileData): number {
+    const items = Array.isArray(data?.items) ? data.items : []
+    let touched = this.byDataTile.get(key)
+    if (!touched) this.byDataTile.set(key, (touched = new Set()))
+    let planned = 0
+    for (const it of items) {
+      if (it.k !== 'bus_stop' || it.x === undefined || it.z === undefined) continue
+      const road = this.roads.query(it.x, it.z)
+      const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - it.x, road.z - it.z) : 0
       const tx = Math.floor(it.x / TILE)
       const tz = Math.floor(it.z / TILE)
-      const key = `${tx}_${tz}`
-      let entry = byTile.get(key)
-      if (!entry) byTile.set(key, (entry = { tx, tz, items: [] }))
-      entry.items.push(it)
+      const tkey = `${tx}_${tz}`
+      let tile = this.tiles.get(tkey)
+      if (!tile) {
+        const group = new THREE.Group()
+        group.visible = false
+        tile = {
+          key: tkey,
+          cx: (tx + 0.5) * TILE,
+          cz: (tz + 0.5) * TILE,
+          group,
+          items: [],
+          built: false,
+          texture: null,
+        }
+        this.tiles.set(tkey, tile)
+      }
+      tile.items.push({
+        x: it.x,
+        y: this.terrain?.sample(it.x, it.z) ?? 0,
+        z: it.z,
+        yaw,
+        dx: road?.dx ?? 1,
+        dz: road?.dz ?? 0,
+        name: it.tags?.name || 'バス停',
+        operator: (it.tags?.operator || '').split(';')[0],
+        shelter: it.tags?.shelter === 'yes',
+        src: key,
+      })
+      touched.add(tkey)
+      planned++
     }
-    for (const { tx, tz, items } of byTile.values()) {
-      const group = new THREE.Group()
-      group.visible = false
-      this.group.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items, built: false, texture: null })
+    // 形を作ってある内部タイルは捨てて再構築対象に戻す
+    for (const tkey of touched) {
+      const tile = this.tiles.get(tkey)
+      if (tile?.built) this.disposeTile(tile)
+    }
+    return planned
+  }
+
+  /** データタイル1枚分の配置を外す。空になった内部タイルは捨てる */
+  private removeDataTile(key: string): void {
+    const touched = this.byDataTile.get(key)
+    this.byDataTile.delete(key)
+    if (!touched) return
+    for (const tkey of touched) {
+      const tile = this.tiles.get(tkey)
+      if (!tile) continue
+      tile.items = tile.items.filter((it) => it.src !== key)
+      if (tile.built) this.disposeTile(tile)
+      if (tile.items.length === 0) {
+        this.group.remove(tile.group)
+        this.tiles.delete(tkey)
+      }
     }
   }
 
 /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + (this.resident?.pendingWork ?? 0)
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
   get retainedTileCount(): number {
-    return this.tiles.filter((t) => t.built).length
+    let n = 0
+    for (const t of this.tiles.values()) if (t.built) n++
+    return n
   }
 
   /** メモリ計測用: 保持している名前入り看板のアトラス枚数 */
   get nameAtlasCount(): number {
-    return this.tiles.filter((t) => t.texture !== null).length
+    let n = 0
+    for (const t of this.tiles.values()) if (t.texture !== null) n++
+    return n
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
+    // データタイルは表示半径＋余裕で取得し、取得半径＋600m まで配置を保持する
+    const fetchRadius = view + 400
+    this.resident?.update(x, z, fetchRadius, fetchRadius + 600)
     let budget = 6
     this.pendingWorkCount = 0
-    const sorted = sortByDistance(this.tiles, x, z)
+    const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
@@ -313,36 +411,39 @@ export class BusStops {
     tile.texture = null
   }
 
-  /** urls は extras/bus-01.json 等の分割ファイル全部 */
-  static async load(
-    urls: string[],
-    net: RoadNetwork,
-    terrain: Terrain | null,
-  ): Promise<BusStops | null> {
+  /**
+   * url は実ファイルの無い extras/bus.json（タイルは extras/bus-tiles/）。
+   * タイル形式では近傍タイルが空でもインスタンスを返す（配置は update で進む）。
+   * 低画質ゲート時は null。manifest が無い旧形式では extras/index.json の
+   * bus ファイル一覧（無ければ bus-01/02）から bus-*.json を一括で読み、
+   * 疑似タイルとして配置する。読めない・0件なら従来どおり null
+   * （PoiProps 側のバス停表示にフォールバックさせるため）。
+   */
+  static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<BusStops | null> {
+    // バス停は低画質ゲート対象（dataGating.ts。旧形式の bus-*.json も含む）
+    if (liteDataGatingEnabled()) return null
+    const source = PointTileSource.for(url)
+    if (source.gated) return null
     try {
-      const roads = new NearestRoadIndex(net)
-      const stops: Stop[] = []
-      for (const url of urls) {
-        const data = await loadJsonCached<{ items: ExtraItem[] }>(url)
-        if (!data?.items) continue
-        for (const it of data.items) {
-          if (it.k !== 'bus_stop' || it.x === undefined || it.z === undefined) continue
-          const road = roads.query(it.x, it.z)
-          const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - it.x, road.z - it.z) : 0
-          stops.push({
-            x: it.x,
-            y: terrain?.sample(it.x, it.z) ?? 0,
-            z: it.z,
-            yaw,
-            dx: road?.dx ?? 1,
-            dz: road?.dz ?? 0,
-            name: it.tags?.name || 'バス停',
-            operator: (it.tags?.operator || '').split(';')[0],
-            shelter: it.tags?.shelter === 'yes',
-          })
-        }
+      const manifest = await source.init()
+      const self = new BusStops(source, manifest !== null, net, terrain)
+      if (manifest) return self
+      const indexUrl = url.replace(/[^/]+$/, 'index.json')
+      const extrasIndex = await loadJsonCached<{
+        categories?: Record<string, { files?: string[] }>
+      }>(indexUrl)
+      const busFiles = extrasIndex?.categories?.bus?.files
+      const busUrls = busFiles?.length
+        ? busFiles.map((f) => url.replace(/[^/]+$/, f))
+        : [url.replace(/[^/]+$/, 'bus-01.json'), url.replace(/[^/]+$/, 'bus-02.json')]
+      let planned = 0
+      for (const busUrl of busUrls) {
+        const data = await loadJsonCached<BusTileData>(busUrl)
+        if (data) planned += self.planDataTile(LEGACY_TILE_KEY, data)
       }
-      return stops.length ? new BusStops(stops) : null
+      // 配置済みデータは Stop に写してあるので、解析済みJSONはキャッシュから外す
+      releaseJsonCache([indexUrl, ...busUrls])
+      return planned ? self : null
     } catch {
       return null
     }

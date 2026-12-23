@@ -4,6 +4,11 @@
  * PLATEAU 建物ポリゴンの対応付けで決め、facilities/large.json に焼き込む
  * （系列ID・名前・足元ポリゴン・高さ）。
  *
+ * 読み込みは全域一括ではなく、1kmデータタイル（facilities/large-tiles/、
+ * 代表点はポリゴン重心）をプレイヤー近傍だけ取得して配置し、離れたら捨てる
+ * （pointTiles.ts）。manifest が無い古いデータでは全域JSONを疑似タイル1枚
+ * として読む。外装ジオメトリは表示範囲に入った建物だけ作り、離れたら捨てる。
+ *
  * 描画は建物の足元ポリゴンを少し外側へ膨らませた壁シェルで、系列ごとに共有する
  * 壁テクスチャ1枚を建物サイズに合わせて繰り返し貼る（切り貼り）。看板は
  * 一番長い辺2つまでの壁面上部（低層なら屋上）に、系列共有の看板テクスチャで置く。
@@ -15,11 +20,11 @@
  * 元の建物は隠す。切りきれない（道路をまたぐ）建物には外装を付けない。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { largeFacilityDesign } from './textures.ts'
 import { LARGE_FIT } from './landmarkFit.ts'
 import type { Terrain } from './Terrain.ts'
-import { inFront, type FrontDir, showTile } from './frontFilter.ts'
+import { inFront, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 
 interface LargeBuilding {
   chain: string
@@ -32,12 +37,20 @@ interface LargeBuilding {
 }
 
 const VIEW_DIST = 1500
+/** データタイルの取得は表示半径＋この余裕、保持は取得半径＋600m */
+const FETCH_MARGIN = 300
+const RETAIN_MARGIN = 600
 /** 壁テクスチャ1枚が何m分か（横24m×縦15m。textures.ts の描画と合わせる） */
 const WALL_TEX_W = 24
 const WALL_TEX_H = 15
 
 interface Placed {
-  group: THREE.Group
+  /** 由来データタイルキー（破棄時にこの分だけ外す） */
+  dataKey: string
+  /** 配置計画済みの建物（landmarkFit の切り取り適用後） */
+  building: LargeBuilding
+  /** 構築済みのときだけ持つ（表示範囲外では捨てる） */
+  group: THREE.Group | null
   cx: number
   cz: number
 }
@@ -45,17 +58,29 @@ interface Placed {
 export class LargeFacilities {
   readonly group = new THREE.Group()
   private placed: Placed[] = []
+  private terrain: Terrain | null
+  private resident: PointTileResident<{ buildings: LargeBuilding[] }>
+  private pendingBuildCount = 0
   private wallMats = new Map<string, THREE.MeshStandardMaterial>()
   private signMats = new Map<string, THREE.MeshStandardMaterial>()
   private roofMats = new Map<string, THREE.MeshStandardMaterial>()
 
-  private constructor(buildings: LargeBuilding[], terrain: Terrain | null) {
-    for (const src of buildings) {
+  private constructor(source: PointTileSource, terrain: Terrain | null) {
+    this.terrain = terrain
+    this.resident = new PointTileResident<{ buildings: LargeBuilding[] }>(
+      source,
+      (key, data) => this.addDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
+  }
+
+  /** データタイル1枚分を配置計画する（ジオメトリは表示範囲に入ってから） */
+  private addDataTile(key: string, data: { buildings: LargeBuilding[] }): void {
+    for (const src of data?.buildings ?? []) {
+      if (!src.poly || src.poly.length < 6 || src.h < 3) continue
       const fit = LARGE_FIT.find((f) => Math.abs(f.x - src.poly[0]) < 0.05 && Math.abs(f.z - src.poly[1]) < 0.05)
       if (fit && !fit.poly) continue
       const b = fit?.poly ? { ...src, poly: fit.poly } : src
-      const group = this.buildOne(b, terrain)
-      if (!group) continue
       let cx = 0
       let cz = 0
       const n = b.poly.length / 2
@@ -63,9 +88,28 @@ export class LargeFacilities {
         cx += b.poly[i * 2]
         cz += b.poly[i * 2 + 1]
       }
-      this.group.add(group)
-      this.placed.push({ group, cx: cx / n, cz: cz / n })
+      this.placed.push({ dataKey: key, building: b, group: null, cx: cx / n, cz: cz / n })
     }
+  }
+
+  /** データタイル1枚分の配置を外す（構築済みならジオメトリも捨てる） */
+  private removeDataTile(key: string): void {
+    const kept: Placed[] = []
+    for (const p of this.placed) {
+      if (p.dataKey === key) this.disposePlaced(p)
+      else kept.push(p)
+    }
+    this.placed = kept
+  }
+
+  private disposePlaced(p: Placed): void {
+    if (!p.group) return
+    this.group.remove(p.group)
+    // マテリアルは系列ごとに共有しているので捨てず、形状だけ捨てる
+    p.group.traverse((child) => {
+      if (child instanceof THREE.Mesh) child.geometry.dispose()
+    })
+    p.group = null
   }
 
   private wallMat(chain: string): THREE.MeshStandardMaterial {
@@ -263,24 +307,47 @@ export class LargeFacilities {
     return group
   }
 
-  /** メモリ計測用: 保持している大型施設の数（全件分を最初に作る） */
+  /** メモリ計測用: 形を作って保持している大型施設の数 */
   get retainedCount(): number {
-    return this.placed.length
+    return this.placed.filter((p) => p.group !== null).length
+  }
+
+  /** 最終処理ダイアログ用: タイル取得中＋表示範囲内の未構築棟数 */
+  get pendingWork(): number {
+    return this.pendingBuildCount + this.resident.pendingWork
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
+    // 表示は radius が小さくても900mまで、大きくても1500mまで。
+    // 取得半径もこの実表示半径を基準にする（radius そのままでは
+    // 低画質で900m先の看板が読めず、高画質で無駄に広く読む）
     const view = Math.min(Math.max(radius, 900), VIEW_DIST)
-    for (const p of this.placed) {
+    this.resident.update(x, z, view + FETCH_MARGIN, view + FETCH_MARGIN + RETAIN_MARGIN)
+    let budget = 8
+    this.pendingBuildCount = 0
+    for (const p of sortByDistance(this.placed, x, z)) {
       const d = Math.hypot(p.cx - x, p.cz - z)
-      showTile(this.group, p.group, d < view && inFront(p.cx, p.cz, x, z, front, 350))
+      const visible = d < view && inFront(p.cx, p.cz, x, z, front, 350)
+      if (visible && !p.group && budget > 0) {
+        p.group = this.buildOne(p.building, this.terrain)
+        budget--
+      } else if (visible && !p.group) {
+        this.pendingBuildCount++
+      }
+      if (p.group) showTile(this.group, p.group, visible)
+      if (p.group && d > view + 500) this.disposePlaced(p)
     }
   }
 
   static async load(url: string, terrain: Terrain | null): Promise<LargeFacilities | null> {
     try {
-      const data = await loadJsonCached<{ buildings: LargeBuilding[] }>(url)
-      if (!data?.buildings?.length) return null
-      return new LargeFacilities(data.buildings, terrain)
+      const source = PointTileSource.for(url)
+      if (source.gated) return null
+      // manifest だけ先に読む（タイル本体は update で近傍分だけ取得する。
+      // manifest が無い旧形式は疑似タイルとして update 時に読む）。
+      // 近傍にデータが無くてもインスタンスは返し、移動先で配置される
+      await source.init()
+      return new LargeFacilities(source, terrain)
     } catch {
       return null
     }

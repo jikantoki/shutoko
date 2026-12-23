@@ -2,16 +2,23 @@
  * OSM の小物 POI（ポスト・ベンチ・自販機・バス停など）の実位置表示。
  * データは tools/osm/extract_poi.py が作る facilities/poi.json（[x, z, k] の配列）。
  *
+ * 読み込みは全域一括ではなく、1kmデータタイル（facilities/poi-tiles/）を
+ * プレイヤー近傍だけ取得して配置し、離れたら捨てる（pointTiles.ts）。
+ * manifest が無い古いデータでは全域JSONを疑似タイル1枚として読む。
+ * 低画質ゲート対象のため、低画質では load が null を返して何も読まない。
+ * 配置計画（向き・地形高さ）はデータタイルが来たときにその分だけ行う。
+ *
  * 種類ごとに InstancedMesh を 500m タイル単位で作り、近くのタイルだけ表示して
  * 遠ざかったら捨てる（Props / Facilities と同じ方式）。形状は種類ごとに共有する
  * 簡単な箱・円柱で、色で種類が分かるようにする。向きはデータにないため、
  * 一番近い道路の方を向ける（NearestRoadIndex）。
  *
- * 件数は合計約2万件だが、表示は半径700m以内・タイル単位なので、描画命令は
- * 近傍タイル数×種類数程度に収まる。低画質では detailRadius（500m）で切れる。
+ * 件数は合計約2万件だが、配置・表示とも近傍だけなので、描画命令は
+ * 近傍タイル数×種類数程度に収まる。低画質では detailRadius（500m）で切れる
+ * （ただし上記のとおり低画質ではそもそも読まない）。
  */
 import * as THREE from 'three'
-import { loadJsonCached } from './dataCache.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
@@ -19,6 +26,9 @@ import { inFrontRect, type FrontDir, sortByDistance, showTile } from './frontFil
 
 const TILE = 500
 const VIEW_DIST = 700
+/** データタイルの取得は表示半径＋この余裕、保持は取得半径＋600m */
+const FETCH_MARGIN = 300
+const RETAIN_MARGIN = 600
 
 /** 種類ごとの形状（幅, 高さ, 奥行き, 色, 円柱か）。k は extract_poi.py と同じ並び */
 const STYLES: [number, number, number, number, boolean?][] = [
@@ -54,6 +64,8 @@ const STYLES: [number, number, number, number, boolean?][] = [
 ]
 
 interface Item {
+  /** 由来データタイルキー（破棄時にこの分だけ外す） */
+  dataKey: string
   x: number
   y: number
   z: number
@@ -71,26 +83,70 @@ interface Tile {
 
 export class PoiProps {
   readonly group = new THREE.Group()
-  private tiles: Tile[] = []
+  private tiles = new Map<string, Tile>()
   private pendingWorkCount = 0
   private geos = new Map<number, THREE.BufferGeometry>()
   private mats = new Map<number, THREE.MeshStandardMaterial>()
+  private roads: NearestRoadIndex
+  private terrain: Terrain | null
+  private excludeKinds: number[]
+  private resident: PointTileResident<{ poi: [number, number, number][] }>
 
-  private constructor(items: Item[]) {
-    const byTile = new Map<string, { tx: number; tz: number; items: Item[] }>()
-    for (const it of items) {
-      const tx = Math.floor(it.x / TILE)
-      const tz = Math.floor(it.z / TILE)
-      const key = `${tx}_${tz}`
-      let entry = byTile.get(key)
-      if (!entry) byTile.set(key, (entry = { tx, tz, items: [] }))
-      entry.items.push(it)
+  private constructor(
+    source: PointTileSource,
+    net: RoadNetwork,
+    terrain: Terrain | null,
+    excludeKinds: number[],
+  ) {
+    this.roads = new NearestRoadIndex(net)
+    this.terrain = terrain
+    this.excludeKinds = excludeKinds
+    this.resident = new PointTileResident<{ poi: [number, number, number][] }>(
+      source,
+      (key, data) => this.addDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
+  }
+
+  /** データタイル1枚分を配置計画して内部タイルへ足す */
+  private addDataTile(key: string, data: { poi: [number, number, number][] }): void {
+    const affected = new Set<Tile>()
+    for (const [x, z, k] of data?.poi ?? []) {
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue
+      if (k < 0 || k >= STYLES.length || this.excludeKinds.includes(k)) continue
+      const road = this.roads.query(x, z)
+      // 道路の方を向ける。道路が遠いもの（公園の中など）は北向き
+      const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - x, road.z - z) : 0
+      const item: Item = { dataKey: key, x, y: this.terrain?.sample(x, z) ?? 0, z, yaw, k }
+      const tx = Math.floor(x / TILE)
+      const tz = Math.floor(z / TILE)
+      const tileKey = `${tx}_${tz}`
+      let tile = this.tiles.get(tileKey)
+      if (!tile) {
+        const group = new THREE.Group()
+        group.visible = false
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items: [], built: false }
+        this.tiles.set(tileKey, tile)
+      }
+      tile.items.push(item)
+      affected.add(tile)
     }
-    for (const { tx, tz, items: list } of byTile.values()) {
-      const group = new THREE.Group()
-      group.visible = false
-      this.group.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items: list, built: false })
+    // 構築済みタイルは形が古くなるので捨てて再構築対象にする
+    for (const tile of affected) if (tile.built) this.disposeTile(tile)
+  }
+
+  /** データタイル1枚分の配置を内部タイルから外す */
+  private removeDataTile(key: string): void {
+    for (const [tileKey, tile] of [...this.tiles]) {
+      if (!tile.items.some((it) => it.dataKey === key)) continue
+      tile.items = tile.items.filter((it) => it.dataKey !== key)
+      if (tile.items.length === 0) {
+        this.disposeTile(tile)
+        this.group.remove(tile.group)
+        this.tiles.delete(tileKey)
+      } else if (tile.built) {
+        this.disposeTile(tile)
+      }
     }
   }
 
@@ -115,21 +171,24 @@ export class PoiProps {
     return mat
   }
 
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.resident.pendingWork
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
   get retainedTileCount(): number {
-    return this.tiles.filter((t) => t.built).length
+    let n = 0
+    for (const t of this.tiles.values()) if (t.built) n++
+    return n
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
+    this.resident.update(x, z, view + FETCH_MARGIN, view + FETCH_MARGIN + RETAIN_MARGIN)
     let budget = 12
     this.pendingWorkCount = 0
-    const sorted = sortByDistance(this.tiles, x, z)
+    const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
@@ -193,18 +252,14 @@ export class PoiProps {
     excludeKinds: number[] = [],
   ): Promise<PoiProps | null> {
     try {
-      const data = await loadJsonCached<{ poi: [number, number, number][] }>(url)
-      if (!data?.poi?.length) return null
-      const roads = new NearestRoadIndex(net)
-      const items: Item[] = []
-      for (const [x, z, k] of data.poi) {
-        if (k < 0 || k >= STYLES.length || excludeKinds.includes(k)) continue
-        const road = roads.query(x, z)
-        // 道路の方を向ける。道路が遠いもの（公園の中など）は北向き
-        const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - x, road.z - z) : 0
-        items.push({ x, y: terrain?.sample(x, z) ?? 0, z, yaw, k })
-      }
-      return items.length ? new PoiProps(items) : null
+      const source = PointTileSource.for(url)
+      // 低画質ゲート対象（poi.json）は manifest も読まずに null
+      if (source.gated) return null
+      // manifest だけ先に読む（タイル本体は update で近傍分だけ取得する。
+      // manifest が無い旧形式は疑似タイルとして update 時に読む）。
+      // 近傍にデータが無くてもインスタンスは返し、移動先で配置される
+      await source.init()
+      return new PoiProps(source, net, terrain, excludeKinds)
     } catch {
       return null
     }

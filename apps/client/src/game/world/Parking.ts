@@ -3,6 +3,14 @@
  * OpenStreetMap の amenity=parking から作る parking/parking.json
  * （面の外形 pts があるものはその形、点だけのものは簡易的な矩形）。
  *
+ * 読み込みは全域一括ではなく、1kmデータタイル（parking/parking-tiles/）を
+ * プレイヤー近傍だけ取得して配置し、離れたら捨てる（pointTiles.ts）。
+ * manifest が無い古いデータでは全域JSONを疑似タイル1枚として読む。
+ * 配置計画（道路への向き・看板位置・地形高さ）はデータタイルが来たときに
+ * その分だけ行い、400m内部タイルのジオメトリは表示範囲に入ってから作る。
+ * データタイルが破棄されたら、その由来の配置だけを内部タイルから外し、
+ * 構築済みならジオメトリを捨てて再構築対象にする。
+ *
  * 地面にアスファルト面と白線（外周＋駐車枠）を描き、道路側の縁に
  * 会社ごとの看板（タイムズ・三井のリパーク等、判別できないものは一般的なP看板）を立てる。
  * 駐車場の実名（「タイムズ神田駅前」等）は看板の下の名前プレートで出す。
@@ -15,7 +23,7 @@
  */
 import * as THREE from 'three'
 import { showTile, sortByDistance } from './frontFilter.ts'
-import { loadJsonCached } from './dataCache.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import type { RoadNetwork } from '@shutoko/shared'
 import {
   drawSignNamePlate,
@@ -38,6 +46,9 @@ interface Lot {
 
 const TILE = 400
 const VIEW_DIST = { ground: 700, sign: 900 }
+/** データタイルの取得は表示半径＋この余裕、保持は取得半径＋600m */
+const FETCH_MARGIN = 300
+const RETAIN_MARGIN = 600
 
 /** 実名プレートのアトラス（Shops と同じ1コマ320×40、6列・最大24行。行数は実件数、低画質は半解像度） */
 const NAME_VIEW_DIST = 600
@@ -64,54 +75,110 @@ interface NameChunk {
   material: THREE.MeshStandardMaterial | null
 }
 
+/** 配置計画済みの駐車場1件（ジオメトリ構築に必要な分だけ持つ） */
+interface PlannedLot {
+  /** 由来データタイルキー（破棄時にこの分だけ外す） */
+  dataKey: string
+  cx: number
+  cz: number
+  /** 外形 [x, y, z]（y は地形高さ込み） */
+  ring: [number, number, number][]
+  sign: { x: number; y: number; z: number; ox: number; oz: number; company: ParkingCompany }
+  /** 実名プレートに出す名前（一般名だけ・無名は null） */
+  name: string | null
+}
+
 interface ParkingTile {
   cx: number
   cz: number
   group: THREE.Group
+  items: PlannedLot[]
   chunks: NameChunk[]
+  built: boolean
 }
 
 export class Parking {
   readonly group = new THREE.Group()
-  private tiles: ParkingTile[] = []
+  private tiles = new Map<string, ParkingTile>()
   private pendingWorkCount = 0
+  private roads: NearestRoadIndex
+  private terrain: Terrain | null
+  private resident: PointTileResident<{ lots: Lot[] }>
+  private asphaltMat = new THREE.MeshStandardMaterial({
+    color: 0x3a3d42,
+    roughness: 0.95,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  })
+  private lineMat = new THREE.LineBasicMaterial({ color: 0xf2f2ee, transparent: true, opacity: 0.9 })
+  private postMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
+  private signMats = new Map<ParkingCompany, THREE.MeshStandardMaterial>()
 
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  private constructor(source: PointTileSource, net: RoadNetwork, terrain: Terrain | null) {
+    this.roads = new NearestRoadIndex(net)
+    this.terrain = terrain
+    this.resident = new PointTileResident<{ lots: Lot[] }>(
+      source,
+      (key, data) => this.addDataTile(key, data),
+      (key) => this.removeDataTile(key),
+    )
+  }
+
+  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.resident.pendingWork
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
   get retainedTileCount(): number {
-    return this.tiles.filter((t) => t.group.children.length > 0).length
+    let n = 0
+    for (const t of this.tiles.values()) if (t.built) n++
+    return n
   }
 
   /** メモリ計測用: 保持している実名プレートのアトラス枚数 */
   get nameAtlasCount(): number {
-    return this.tiles.reduce((n, t) => n + t.chunks.filter((c) => c.texture !== null).length, 0)
+    let n = 0
+    for (const t of this.tiles.values()) n += t.chunks.filter((c) => c.texture !== null).length
+    return n
   }
 
   update(x: number, z: number, radius: number): void {
+    // 子の表示は看板900mが上限（radius が大きくてもそれ以上は出ない）ため、
+    // 取得半径もその上限を基準にする
+    const view = Math.min(radius, VIEW_DIST.sign)
+    this.resident.update(x, z, view + FETCH_MARGIN, view + FETCH_MARGIN + RETAIN_MARGIN)
     const nameView = Math.min(radius, NAME_VIEW_DIST)
     let budget = 4
     this.pendingWorkCount = 0
-    const sorted = sortByDistance(this.tiles, x, z)
+    const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       showTile(this.group, t.group, d < radius + TILE * 0.71)
       const near = d - TILE * 0.71
       if (t.group.visible) {
-        for (const child of t.group.children) {
-          const dist = child.userData.viewDist as number | undefined
-          child.visible = dist === undefined || near < Math.min(radius, dist)
+        // radius が看板の上限900mより大きくても、見えない遠方の形は作らない
+        if (!t.built && near < view) {
+          if (budget > 0) {
+            this.buildTile(t)
+            budget--
+          } else {
+            this.pendingWorkCount++
+          }
         }
-        if (near < nameView) {
-          for (const chunk of t.chunks) {
-            if (!chunk.mesh && budget > 0) {
-              this.buildNameChunk(t, chunk)
-              budget--
-            } else if (!chunk.mesh) {
-              this.pendingWorkCount++
+        if (t.built) {
+          for (const child of t.group.children) {
+            const dist = child.userData.viewDist as number | undefined
+            child.visible = dist === undefined || near < Math.min(radius, dist)
+          }
+          if (near < nameView) {
+            for (const chunk of t.chunks) {
+              if (!chunk.mesh && budget > 0) {
+                this.buildNameChunk(t, chunk)
+                budget--
+              } else if (!chunk.mesh) {
+                this.pendingWorkCount++
+              }
             }
           }
         }
@@ -119,7 +186,278 @@ export class Parking {
       if (near > nameView + retainedMargin(300)) {
         for (const chunk of t.chunks) this.disposeNameChunk(t, chunk)
       }
+      if (t.built && near > view + retainedMargin(500)) this.disposeTileGeometry(t)
     }
+  }
+
+  private groundY(x: number, z: number): number {
+    return (this.terrain?.sample(x, z) ?? 0) + 0.04
+  }
+
+  /** データタイル1枚分を配置計画して内部タイルへ足す */
+  private addDataTile(key: string, data: { lots: Lot[] }): void {
+    const affected = new Set<ParkingTile>()
+    for (const lot of data?.lots ?? []) {
+      if (!Number.isFinite(lot.x) || !Number.isFinite(lot.z)) continue
+      const tx = Math.floor(lot.x / TILE)
+      const tz = Math.floor(lot.z / TILE)
+      const tileKey = `${tx}_${tz}`
+      let tile = this.tiles.get(tileKey)
+      if (!tile) {
+        const group = new THREE.Group()
+        group.visible = false
+        tile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group, items: [], chunks: [], built: false }
+        this.tiles.set(tileKey, tile)
+      }
+      tile.items.push(this.planLot(lot, key))
+      affected.add(tile)
+    }
+    // 構築済みタイルは形が古くなるので捨てて再構築対象にする
+    for (const tile of affected) if (tile.built) this.disposeTileGeometry(tile)
+  }
+
+  /** データタイル1枚分の配置を内部タイルから外す */
+  private removeDataTile(key: string): void {
+    for (const [tileKey, tile] of [...this.tiles]) {
+      if (!tile.items.some((it) => it.dataKey === key)) continue
+      tile.items = tile.items.filter((it) => it.dataKey !== key)
+      if (tile.items.length === 0) {
+        this.disposeTileGeometry(tile)
+        this.group.remove(tile.group)
+        this.tiles.delete(tileKey)
+      } else if (tile.built) {
+        this.disposeTileGeometry(tile)
+      }
+    }
+  }
+
+  /** 駐車場1件の配置計画（外形・看板位置・向き・実名） */
+  private planLot(lot: Lot, dataKey: string): PlannedLot {
+    const road = this.roads.query(lot.x, lot.z)
+    // 面の外形。点だけの場合は道路に沿った12×8mの矩形にする
+    let ringXZ: [number, number][]
+    if (lot.pts && lot.pts.length >= 6) {
+      ringXZ = []
+      for (let i = 0; i < lot.pts.length; i += 2) ringXZ.push([lot.pts[i], lot.pts[i + 1]])
+    } else {
+      const dx = road?.dx ?? 1
+      const dz = road?.dz ?? 0
+      const hw = 6
+      const hd = 4
+      ringXZ = [
+        [lot.x - dx * hw + dz * hd, lot.z - dz * hw - dx * hd],
+        [lot.x + dx * hw + dz * hd, lot.z + dz * hw - dx * hd],
+        [lot.x + dx * hw - dz * hd, lot.z + dz * hw + dx * hd],
+        [lot.x - dx * hw - dz * hd, lot.z - dz * hw + dx * hd],
+      ]
+    }
+    // 看板: 一番近い道路側の縁に、道路の方を向けて立てる
+    let sx = lot.x
+    let sz = lot.z
+    let ox = 0
+    let oz = 1
+    if (road && road.dist > 0.5) {
+      ox = (road.x - lot.x) / road.dist
+      oz = (road.z - lot.z) / road.dist
+      // 重心から道路方向へ、面の縁あたりまで寄せる（道路には出さない）
+      const reach = Math.min(road.dist - 3, 18)
+      if (reach > 0) {
+        sx = lot.x + ox * reach
+        sz = lot.z + oz * reach
+      }
+    }
+    const company = parkingCompanyOf(lot.name, lot.op)
+    // 実名プレート（名前があり、「駐車場」等の一般名だけでないもの）
+    const lotName = (lot.name ?? '').trim()
+    const name =
+      lotName && !/^(駐車場|パーキング|コインパーキング|parking)$/i.test(lotName.replace(/[\s　]/g, ''))
+        ? lotName
+        : null
+    return {
+      dataKey,
+      cx: lot.x,
+      cz: lot.z,
+      ring: ringXZ.map(([x, z]) => [x, this.groundY(x, z), z]),
+      sign: { x: sx, y: this.groundY(sx, sz), z: sz, ox, oz, company },
+      name,
+    }
+  }
+
+  private signMatOf(company: ParkingCompany): THREE.MeshStandardMaterial {
+    let mat = this.signMats.get(company)
+    if (!mat) {
+      const tex = parkingSignTexture(company)
+      mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.6,
+        emissive: 0xffffff,
+        emissiveMap: tex,
+        emissiveIntensity: 0.35,
+        side: THREE.DoubleSide,
+      })
+      this.signMats.set(company, mat)
+    }
+    return mat
+  }
+
+  /** 内部タイル1枚分の地面・白線・看板をまとめた形状を作る */
+  private buildTile(tile: ParkingTile): void {
+    tile.built = true
+    const namePlaces: NamePlace[] = []
+    const positions: number[] = []
+    const linePositions: number[] = []
+    const signsByCompany = new Map<ParkingCompany, PlannedLot['sign'][]>()
+
+    for (const item of tile.items) {
+      const ring = item.ring
+      // アスファルト面（三角形分割して地形に沿わせる）
+      const contour = ring.map(([x, , z]) => new THREE.Vector2(x, z))
+      const faces = THREE.ShapeUtils.triangulateShape(contour, [])
+      for (const face of faces) {
+        for (const idx of face) {
+          const [x, y, z] = ring[idx]
+          positions.push(x, y, z)
+        }
+      }
+      // 白線: 外周
+      const lineY = (x: number, z: number) => this.groundY(x, z) + 0.02
+      for (let i = 0; i < ring.length; i++) {
+        const [ax, , az] = ring[i]
+        const [bx, , bz] = ring[(i + 1) % ring.length]
+        linePositions.push(ax, lineY(ax, az), az, bx, lineY(bx, bz), bz)
+      }
+      // 白線: 一番長い辺に沿って駐車枠（2.5m幅・奥行き5m。面の外に出る枠は描かない）
+      let longest = 0
+      let edge: [[number, number], [number, number]] | null = null
+      for (let i = 0; i < ring.length; i++) {
+        const a: [number, number] = [ring[i][0], ring[i][2]]
+        const b: [number, number] = [ring[(i + 1) % ring.length][0], ring[(i + 1) % ring.length][2]]
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+        if (len > longest) {
+          longest = len
+          edge = [a, b]
+        }
+      }
+      if (edge && longest >= 7.5) {
+        const [[ax, az], [bx, bz]] = edge
+        const dx = (bx - ax) / longest
+        const dz = (bz - az) / longest
+        // 内向き法線（重心のある方）
+        let nx = -dz
+        let nz = dx
+        if ((item.cx - ax) * nx + (item.cz - az) * nz < 0) {
+          nx = -nx
+          nz = -nz
+        }
+        const inRing = (x: number, z: number) => {
+          let inside = false
+          for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+            const xi = ring[i][0]
+            const zi = ring[i][2]
+            const xj = ring[j][0]
+            const zj = ring[j][2]
+            if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
+          }
+          return inside
+        }
+        const depth = 5
+        for (let s = 2.5; s < longest - 1; s += 2.5) {
+          const px = ax + dx * s
+          const pz = az + dz * s
+          const qx = px + nx * depth
+          const qz = pz + nz * depth
+          if (!inRing(qx, qz)) continue
+          linePositions.push(px, lineY(px, pz), pz, qx, lineY(qx, qz), qz)
+        }
+        // 枠の奥の線
+        const ox1 = ax + nx * depth
+        const oz1 = az + nz * depth
+        const ox2 = bx + nx * depth
+        const oz2 = bz + nz * depth
+        if (inRing(ox1, oz1) && inRing(ox2, oz2)) {
+          linePositions.push(ox1, lineY(ox1, oz1), oz1, ox2, lineY(ox2, oz2), oz2)
+        }
+      }
+
+      let list = signsByCompany.get(item.sign.company)
+      if (!list) signsByCompany.set(item.sign.company, (list = []))
+      list.push(item.sign)
+      if (item.name) {
+        namePlaces.push({
+          x: item.sign.x,
+          y: item.sign.y,
+          z: item.sign.z,
+          ox: item.sign.ox,
+          oz: item.sign.oz,
+          name: item.name,
+          company: item.sign.company,
+        })
+      }
+    }
+
+    if (positions.length) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      geo.computeVertexNormals()
+      const mesh = new THREE.Mesh(geo, this.asphaltMat)
+      mesh.userData.viewDist = VIEW_DIST.ground
+      tile.group.add(mesh)
+    }
+    if (linePositions.length) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3))
+      const lines = new THREE.LineSegments(geo, this.lineMat)
+      lines.userData.viewDist = VIEW_DIST.ground
+      tile.group.add(lines)
+    }
+
+    // 看板と支柱（会社ごとにインスタンス化）
+    const boardGeo = new THREE.BoxGeometry(1.5, 1.12, 0.08)
+    const postGeo = new THREE.CylinderGeometry(0.05, 0.05, 2.6, 8)
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const pos = new THREE.Vector3()
+    const scl = new THREE.Vector3(1, 1, 1)
+    const identity = new THREE.Quaternion()
+    for (const [company, list] of signsByCompany) {
+      const boards = new THREE.InstancedMesh(boardGeo, this.signMatOf(company), list.length)
+      const posts = new THREE.InstancedMesh(postGeo, this.postMat, list.length)
+      list.forEach((s, i) => {
+        // 板の正面（ローカル+z）を道路の方へ向ける
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(s.ox, s.oz))
+        pos.set(s.x, s.y + 2.2, s.z)
+        m.compose(pos, q, scl)
+        boards.setMatrixAt(i, m)
+        pos.set(s.x, s.y + 1.3, s.z)
+        m.compose(pos, identity, scl)
+        posts.setMatrixAt(i, m)
+      })
+      boards.instanceMatrix.needsUpdate = true
+      posts.instanceMatrix.needsUpdate = true
+      boards.computeBoundingSphere()
+      posts.computeBoundingSphere()
+      boards.userData.viewDist = VIEW_DIST.sign
+      posts.userData.viewDist = VIEW_DIST.sign
+      tile.group.add(boards, posts)
+    }
+    // boardGeo / postGeo は会社数ぶんの InstancedMesh で共有する。
+    // 破棄時は disposeTileGeometry が子の geometry を捨てる（共有分は
+    // 二重 dispose になるが three.js では無害）
+    for (let i = 0; i < namePlaces.length; i += NAME_PER_ATLAS) {
+      tile.chunks.push({ places: namePlaces.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null })
+    }
+  }
+
+  /** 内部タイルのジオメトリと実名アトラスを捨てる（配置計画は残す） */
+  private disposeTileGeometry(tile: ParkingTile): void {
+    for (const chunk of tile.chunks) this.disposeNameChunk(tile, chunk)
+    tile.chunks = []
+    for (const child of [...tile.group.children]) {
+      tile.group.remove(child)
+      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) child.geometry.dispose()
+      if (child instanceof THREE.InstancedMesh) child.dispose()
+    }
+    tile.built = false
   }
 
   /** 駐車場の実名プレートのアトラス1枚と、その板をまとめた形状を作る */
@@ -217,228 +555,15 @@ export class Parking {
     chunk.material = null
   }
 
-  private constructor(lots: Lot[], net: RoadNetwork, terrain: Terrain | null) {
-    const roads = new NearestRoadIndex(net)
-    const groundY = (x: number, z: number) => (terrain?.sample(x, z) ?? 0) + 0.04
-
-    // タイルごとに地面（アスファルト＋白線）を1つの形状へまとめる
-    const byTile = new Map<string, { tx: number; tz: number; lots: Lot[] }>()
-    for (const lot of lots) {
-      const tx = Math.floor(lot.x / TILE)
-      const tz = Math.floor(lot.z / TILE)
-      const key = `${tx}_${tz}`
-      let entry = byTile.get(key)
-      if (!entry) byTile.set(key, (entry = { tx, tz, lots: [] }))
-      entry.lots.push(lot)
-    }
-
-    const asphaltMat = new THREE.MeshStandardMaterial({
-      color: 0x3a3d42,
-      roughness: 0.95,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    })
-    const lineMat = new THREE.LineBasicMaterial({ color: 0xf2f2ee, transparent: true, opacity: 0.9 })
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
-    const signMats = new Map<ParkingCompany, THREE.MeshStandardMaterial>()
-    const signMatOf = (company: ParkingCompany) => {
-      let mat = signMats.get(company)
-      if (!mat) {
-        const tex = parkingSignTexture(company)
-        mat = new THREE.MeshStandardMaterial({
-          map: tex,
-          roughness: 0.6,
-          emissive: 0xffffff,
-          emissiveMap: tex,
-          emissiveIntensity: 0.35,
-          side: THREE.DoubleSide,
-        })
-        signMats.set(company, mat)
-      }
-      return mat
-    }
-
-    for (const { tx, tz, lots: tileLots } of byTile.values()) {
-      const tileGroup = new THREE.Group()
-      this.group.add(tileGroup)
-      const tile: ParkingTile = { cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group: tileGroup, chunks: [] }
-      this.tiles.push(tile)
-      const namePlaces: NamePlace[] = []
-
-      const positions: number[] = []
-      const linePositions: number[] = []
-      const signsByCompany = new Map<ParkingCompany, { x: number; y: number; z: number; ox: number; oz: number }[]>()
-
-      for (const lot of tileLots) {
-        // 面の外形。点だけの場合は道路に沿った12×8mの矩形にする
-        let ring: [number, number][]
-        if (lot.pts && lot.pts.length >= 6) {
-          ring = []
-          for (let i = 0; i < lot.pts.length; i += 2) ring.push([lot.pts[i], lot.pts[i + 1]])
-        } else {
-          const road = roads.query(lot.x, lot.z)
-          const dx = road?.dx ?? 1
-          const dz = road?.dz ?? 0
-          const hw = 6
-          const hd = 4
-          ring = [
-            [lot.x - dx * hw + dz * hd, lot.z - dz * hw - dx * hd],
-            [lot.x + dx * hw + dz * hd, lot.z + dz * hw - dx * hd],
-            [lot.x + dx * hw - dz * hd, lot.z + dz * hw + dx * hd],
-            [lot.x - dx * hw - dz * hd, lot.z - dz * hw + dx * hd],
-          ]
-        }
-        // アスファルト面（三角形分割して地形に沿わせる）
-        const contour = ring.map(([x, z]) => new THREE.Vector2(x, z))
-        const faces = THREE.ShapeUtils.triangulateShape(contour, [])
-        for (const face of faces) {
-          for (const idx of face) {
-            const [x, z] = ring[idx]
-            positions.push(x, groundY(x, z), z)
-          }
-        }
-        // 白線: 外周
-        const lineY = (x: number, z: number) => groundY(x, z) + 0.02
-        for (let i = 0; i < ring.length; i++) {
-          const [ax, az] = ring[i]
-          const [bx, bz] = ring[(i + 1) % ring.length]
-          linePositions.push(ax, lineY(ax, az), az, bx, lineY(bx, bz), bz)
-        }
-        // 白線: 一番長い辺に沿って駐車枠（2.5m幅・奥行き5m。面の外に出る枠は描かない）
-        let longest = 0
-        let edge: [[number, number], [number, number]] | null = null
-        for (let i = 0; i < ring.length; i++) {
-          const a = ring[i]
-          const b = ring[(i + 1) % ring.length]
-          const len = Math.hypot(b[0] - a[0], b[1] - a[1])
-          if (len > longest) {
-            longest = len
-            edge = [a, b]
-          }
-        }
-        if (edge && longest >= 7.5) {
-          const [[ax, az], [bx, bz]] = edge
-          const dx = (bx - ax) / longest
-          const dz = (bz - az) / longest
-          // 内向き法線（重心のある方）
-          let nx = -dz
-          let nz = dx
-          if ((lot.x - ax) * nx + (lot.z - az) * nz < 0) {
-            nx = -nx
-            nz = -nz
-          }
-          const inRing = (x: number, z: number) => {
-            let inside = false
-            for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-              const [xi, zi] = ring[i]
-              const [xj, zj] = ring[j]
-              if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
-            }
-            return inside
-          }
-          const depth = 5
-          for (let s = 2.5; s < longest - 1; s += 2.5) {
-            const px = ax + dx * s
-            const pz = az + dz * s
-            const qx = px + nx * depth
-            const qz = pz + nz * depth
-            if (!inRing(qx, qz)) continue
-            linePositions.push(px, lineY(px, pz), pz, qx, lineY(qx, qz), qz)
-          }
-          // 枠の奥の線
-          const ox1 = ax + nx * depth
-          const oz1 = az + nz * depth
-          const ox2 = bx + nx * depth
-          const oz2 = bz + nz * depth
-          if (inRing(ox1, oz1) && inRing(ox2, oz2)) {
-            linePositions.push(ox1, lineY(ox1, oz1), oz1, ox2, lineY(ox2, oz2), oz2)
-          }
-        }
-
-        // 看板: 一番近い道路側の縁に、道路の方を向けて立てる
-        const road = roads.query(lot.x, lot.z)
-        let sx = lot.x
-        let sz = lot.z
-        let ox = 0
-        let oz = 1
-        if (road && road.dist > 0.5) {
-          ox = (road.x - lot.x) / road.dist
-          oz = (road.z - lot.z) / road.dist
-          // 重心から道路方向へ、面の縁あたりまで寄せる（道路には出さない）
-          const reach = Math.min(road.dist - 3, 18)
-          if (reach > 0) {
-            sx = lot.x + ox * reach
-            sz = lot.z + oz * reach
-          }
-        }
-        const company = parkingCompanyOf(lot.name, lot.op)
-        let list = signsByCompany.get(company)
-        if (!list) signsByCompany.set(company, (list = []))
-        list.push({ x: sx, y: groundY(sx, sz), z: sz, ox, oz })
-        // 実名プレート（名前があり、「駐車場」等の一般名だけでないもの）
-        const lotName = (lot.name ?? '').trim()
-        if (lotName && !/^(駐車場|パーキング|コインパーキング|parking)$/i.test(lotName.replace(/[\s　]/g, ''))) {
-          namePlaces.push({ x: sx, y: groundY(sx, sz), z: sz, ox, oz, name: lotName, company })
-        }
-      }
-
-      if (positions.length) {
-        const geo = new THREE.BufferGeometry()
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-        geo.computeVertexNormals()
-        const mesh = new THREE.Mesh(geo, asphaltMat)
-        mesh.userData.viewDist = VIEW_DIST.ground
-        tileGroup.add(mesh)
-      }
-      if (linePositions.length) {
-        const geo = new THREE.BufferGeometry()
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3))
-        const lines = new THREE.LineSegments(geo, lineMat)
-        lines.userData.viewDist = VIEW_DIST.ground
-        tileGroup.add(lines)
-      }
-
-      // 看板と支柱（会社ごとにインスタンス化）
-      const boardGeo = new THREE.BoxGeometry(1.5, 1.12, 0.08)
-      const postGeo = new THREE.CylinderGeometry(0.05, 0.05, 2.6, 8)
-      const m = new THREE.Matrix4()
-      const q = new THREE.Quaternion()
-      const pos = new THREE.Vector3()
-      const scl = new THREE.Vector3(1, 1, 1)
-      const identity = new THREE.Quaternion()
-      for (const [company, list] of signsByCompany) {
-        const boards = new THREE.InstancedMesh(boardGeo, signMatOf(company), list.length)
-        const posts = new THREE.InstancedMesh(postGeo, postMat, list.length)
-        list.forEach((s, i) => {
-          // 板の正面（ローカル+z）を道路の方へ向ける
-          q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(s.ox, s.oz))
-          pos.set(s.x, s.y + 2.2, s.z)
-          m.compose(pos, q, scl)
-          boards.setMatrixAt(i, m)
-          pos.set(s.x, s.y + 1.3, s.z)
-          m.compose(pos, identity, scl)
-          posts.setMatrixAt(i, m)
-        })
-        boards.instanceMatrix.needsUpdate = true
-        posts.instanceMatrix.needsUpdate = true
-        boards.computeBoundingSphere()
-        posts.computeBoundingSphere()
-        boards.userData.viewDist = VIEW_DIST.sign
-        posts.userData.viewDist = VIEW_DIST.sign
-        tileGroup.add(boards, posts)
-      }
-      for (let i = 0; i < namePlaces.length; i += NAME_PER_ATLAS) {
-        tile.chunks.push({ places: namePlaces.slice(i, i + NAME_PER_ATLAS), mesh: null, texture: null, material: null })
-      }
-    }
-  }
-
   static async load(url: string, net: RoadNetwork, terrain: Terrain | null): Promise<Parking | null> {
     try {
-      const data = await loadJsonCached<{ lots: Lot[] }>(url)
-      if (!data) return null
-      if (!data.lots?.length) return null
-      return new Parking(data.lots, net, terrain)
+      const source = PointTileSource.for(url)
+      if (source.gated) return null
+      // manifest だけ先に読む（タイル本体は update で近傍分だけ取得する。
+      // manifest が無い旧形式は疑似タイルとして update 時に読む）。
+      // 近傍にデータが無くてもインスタンスは返し、移動先で配置される
+      await source.init()
+      return new Parking(source, net, terrain)
     } catch {
       return null
     }
