@@ -22,6 +22,7 @@
 import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
 import { insideTollBoothZone } from './tollBoothsData.ts'
+import { footprintCoversTollZone, triangleHitsTollZoneWide } from './tollZone.ts'
 import { insideRoadStructure, isRoadStructureBuilding } from './roadStructuresData.ts'
 import {
   buildingScale,
@@ -230,7 +231,23 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
       // （重心だけ22m以下）まで切れて穴が開く恐れがあった。天端で見る。
       // ゾーンは三角形単位用に広げたものを使う（tollBoothsData.ts の wide。
       // 狭いゾーンではキャノピーの側壁・屋根が外に残っていた）
-      const toll = maxY <= 22 && insideTollBoothZone(cx, cz, true)
+      // 重心だけでなく三角形そのものがゾーンと交わるかでも見る
+      // （大きな屋根三角形・壁の線分は重心が外でも車線に被るため。tollZone.ts）
+      const toll =
+        maxY <= 22 &&
+        (insideTollBoothZone(cx, cz, true) ||
+          triangleHitsTollZoneWide(
+            [
+              position[index[t] * 3] * 0.02 + originX,
+              position[index[t + 1] * 3] * 0.02 + originX,
+              position[index[t + 2] * 3] * 0.02 + originX,
+            ],
+            [
+              position[index[t] * 3 + 2] * 0.02 + originZ,
+              position[index[t + 1] * 3 + 2] * 0.02 + originZ,
+              position[index[t + 2] * 3 + 2] * 0.02 + originZ,
+            ],
+          ))
       // 道路構造物は足元ポリゴンの中の、天端が構造物の高さ＋2m 以下の三角形だけ消す
       // （重なった隣の高いビルの壁は残す）
       const structure = !toll && maxY <= 26 ? insideRoadStructure(cx, cz) : null
@@ -318,8 +335,17 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // 料金所ゾーンに足元が重なる建物は描かない（PLATEAU が料金所キャノピーを
     // 建物として拾って車線に被る分。実測では高さ6.5〜18.6m・17棟。高架下の低い
     // 建物と、推定配置がずれて隣にかかった高いビルを消さないよう、
-    // 高さ4m超22m以下のものだけを対象にする）
-    if (baseH > 4 && baseH <= 22 && (insideTollBoothZone(cx / n, cz / n) || xs.some((x, i) => insideTollBoothZone(x, zs[i])))) continue
+    // 高さ4m超22m以下のものだけを対象にする）。
+    // 重心・頂点がゾーン外でも、足元ポリゴンがゾーンを実質的に覆う棟は消す
+    // （玉川料金所の両方向をまたぐ細長い棟が残っていた。tollZone.ts）
+    if (
+      baseH > 4 &&
+      baseH <= 22 &&
+      (insideTollBoothZone(cx / n, cz / n) ||
+        xs.some((x, i) => insideTollBoothZone(x, zs[i])) ||
+        footprintCoversTollZone(xs, zs))
+    )
+      continue
     // 高架・JCT の構造物そのものを建物として拾った棟は描かない
     // （roadStructuresData.ts。中心と高さの一致で見分けるので隣の棟は消えない）
     if (isRoadStructureBuilding(cx / n, cz / n, baseH)) continue

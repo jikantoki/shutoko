@@ -7,6 +7,7 @@
  */
 import type { TileInfo } from './Buildings.ts'
 import { isRoadStructureBuilding } from './roadStructuresData.ts'
+import { footprintCoversTollZone } from './tollZone.ts'
 
 const CELL = 24
 const RADIUS = 300
@@ -176,6 +177,9 @@ function parse(buf: ArrayBuffer): Footprint[] {
     let cx = 0, cz = 0
     for (let i = 0; i < n; i++) { cx += xs[i]; cz += zs[i] }
     if (n > 0 && isRoadStructureBuilding(cx / n, cz / n, height)) continue
+    // 料金所キャノピーを建物として拾った棟も入れない（描画側 buildingGeometry と
+    // 同じ条件。高さ4m超22m以下で足元が料金所ゾーンを覆う棟。tollZone.ts）
+    if (height > 4 && height <= 22 && footprintCoversTollZone(xs, zs)) continue
     out.push({ xs, zs, height, minX, maxX, minZ, maxZ })
   }
   return out
