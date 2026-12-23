@@ -975,13 +975,15 @@ export class Game {
     // 1つずつ読み込む。以前はアイドル時に全部同時に読み始めていて、仕上げ・
     // 初回描画（シェーダーコンパイルとテクスチャ転送）と重なり、iPhone 11 の
     // 読み込み97%付近のメモリピークの一因になっていた
+    // 行政界は道路組み立て時に作るが、信号機の形（都内／道府県）の判定でも使う
+    let boundaries: BoundaryIndex | null = null
     this.deferredTasks = [
       { label: '信号機を組み立て中…', run: async () => {
         // 信号柱・中央分離帯警告灯の配置計画は全常駐エッジ分（粗グラフ含む）
         // なめるため初回表示後に回す（2026-12-24 起動軽量化。信号の色・
         // MOB停止はサーバー計算が正で、柱が出るまでは見た目だけ欠ける）
         if (!this.disposed) {
-          this.signals = new Signals(this.net)
+          this.signals = new Signals(this.net, boundaries)
           this.scene.add(this.signals.root)
           this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
           this.scene.add(this.medianWarnings.root)
@@ -1003,8 +1005,10 @@ export class Game {
           this.scene.add(this.guideSigns.root)
           this.regSigns = new RegSigns(this.net)
           this.scene.add(this.regSigns.root)
-          const boundaryData = await boundariesPromise
-          const boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
+          if (!boundaries) {
+            const boundaryData = await boundariesPromise
+            boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
+          }
           if (boundaries) {
             this.countrySigns = new CountrySigns(this.net, boundaries)
             this.scene.add(this.countrySigns.root)
@@ -1118,7 +1122,7 @@ export class Game {
     // 行政界（カントリーサインと東京都道の緑ガードレール判定用。約180KB。
     // 無ければ標識なし・ガードレールは白いまま）
     const boundaryData = await boundariesPromise
-    const boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
+    boundaries = boundaryData?.areas?.length ? new BoundaryIndex(boundaryData) : null
     this.roads = new RoadBuilder(this.net, {
       lightPools: this.quality.lightPools,
       terrain: this.terrain,
