@@ -72,6 +72,7 @@ import {
   takeRegionJump,
   takeRegionPos,
 } from './networkTilesClient.ts'
+import { DATA } from './dataSource.ts'
 import {
   SPAWN_POINTS,
   pickSpawnPoint,
@@ -100,7 +101,7 @@ import {
   type PlaySession,
 } from './memoryGuard.ts'
 import { GpuTimer } from './gpuTimer.ts'
-import { chat, startChatCooldown, updateChatCooldown } from './chat.ts'
+import { chat, chatCooldownUntilMs, restoreChatCooldown, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
 import { EventBeacon, PlaceBeacon } from './world/EventBeacon.ts'
@@ -128,6 +129,7 @@ import {
 } from './delivery.ts'
 import {
   acceptJobServer,
+  account,
   accountProgress,
   accountToken,
   cancelJobServer,
@@ -136,8 +138,18 @@ import {
   createJobOfferServer,
   drivingCoinServer,
   pickupJobServer,
+  reportJobAutoServer,
   sendProgress,
+  type ServerCurrentJob,
 } from './account.ts'
+import {
+  peekRegionResume,
+  resumeExtraCenters,
+  saveRegionResume,
+  takeRegionResume,
+  type RegionResume,
+  type ResumeJob,
+} from './regionResume.ts'
 import { EngineSound, Horn, OtherEngineSounds, playCrash, ReverseBeeper, updateListener, type OtherEngineSource } from './audio.ts'
 import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
@@ -196,8 +208,6 @@ import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
 import { loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
 import { isIPhone } from '../platform.ts'
-
-const DATA = `${import.meta.env.BASE_URL}data`
 
 /**
  * 仕上げ（実写のカメラっぽさ）: 周辺減光と、夜だけ少しの粒子感。
@@ -527,6 +537,10 @@ export class Game {
    */
   private pendingOfferGen: Generator<void, { offer: DeliveryOffer; route: PlannedRoute } | null, void> | null = null
   private pendingAcceptGen: Generator<void, void, void> | null = null
+  /** 地域再読み込み後のナビ・自動運転・集荷→配達経路の復元（分割実行） */
+  private pendingRestoreGen: Generator<void, void, void> | null = null
+  /** 復元中にユーザーが案内をクリア・変更したら復元を中止する印 */
+  private restoreNavCancelled = false
   /** 提示中・受注中の案件の集荷→配達経路（集荷完了時にナビへそのまま使う） */
   private jobRoute: PlannedRoute | null = null
   /** 仕事API（提示登録・受注・集荷・完了）の通信中か */
@@ -844,8 +858,15 @@ export class Game {
         : this.newSpawnPoint
           ? spawnAnchorXz(this.newSpawnPoint)
           : { x: 0, z: 0 })
-    const tileNet = await loadTileNetwork(DATA, tileCenter, (ratio) =>
-      this.setLoading('networkFetch', ratio),
+    // 地域再読み込みで残した継続状態があれば、ナビ・配達の目的地まわりも
+    // 常駐させる（目的地エッジが常駐外だと経路探索が失敗するため）。
+    // ここでは消さず、復元時に takeRegionResume で取り出す
+    const resumePeek = peekRegionResume(Date.now(), account.user?.userId ?? '')
+    const tileNet = await loadTileNetwork(
+      DATA,
+      tileCenter,
+      (ratio) => this.setLoading('networkFetch', ratio),
+      resumeExtraCenters(resumePeek),
     )
     let data: NetworkData
     let netOpts: { partial: boolean; totalEdges?: number; totalAllEdges?: number } | undefined
@@ -879,7 +900,9 @@ export class Game {
     // 登録簿が空なら何もしない。失敗した要素は手続き生成にフォールバックする
     await preloadRegisteredAssets()
     this.setLoading('terrain', 0, '地形を読み込み中…')
-    this.terrain = await Terrain.load(`${DATA}/terrain`)
+    // タイル形式の地形では常駐中心の周りの詳細タイルを先に読む
+    // （道路ネットワークのタイル常駐と同じ中心。従来形式では使わない）
+    this.terrain = await Terrain.load(`${DATA}/terrain`, tileCenter)
     this.setLoading('terrain', 1)
     this.setLoading('networkBuild', 0, '道路を組み立て中…')
     await this.yieldToPaint()
@@ -1141,6 +1164,10 @@ export class Game {
       // 地域再読み込み後のジャンプ先。料金は再読み込み前に未徴収なので通常どおり
       setTimeout(() => this.jumpTo(pendingJump), 0)
     }
+    // 地域再読み込み・手動リロードをまたいだ配達・ナビ等の復元。
+    // 常駐外ジャンプが残っている場合はジャンプ先で案内を引き直すため、
+    // ジャンプ実行より前に目的地をセットしておく（jumpTo は案内を消さない）
+    this.restoreRegionResume()
     ui.startNavigation = (t) => this.startNavigation(t)
     ui.navigationDest = () =>
       this.nav
@@ -1206,6 +1233,8 @@ export class Game {
 
     // タブを閉じる・切り替える直前にも現在地を保存する
     window.addEventListener('pagehide', this.savePosition)
+    // 手動リロード・タブ復帰でも配達・ナビ等を継続できるよう残す
+    window.addEventListener('pagehide', this.snapshotRegionResume)
     document.addEventListener('visibilitychange', this.onVisibility)
     this.setLoading('finishing', 0.6)
     await this.yieldToPaint()
@@ -2333,7 +2362,12 @@ export class Game {
     this.deliveryElapsed += dt
     if (this.autopilot?.active) {
       this.deliveryAutoM += Math.abs(this.player.speed) * dt
-      if (this.deliveryAutoM > 50 && !a.autoUsed) a.autoUsed = true
+      if (this.deliveryAutoM > 50 && !a.autoUsed) {
+        a.autoUsed = true
+        // サーバーへも申告して単調に記録する（地域再読み込み・再ログインで
+        // クライアントの記憶が消えても70%減額を回避できないように）
+        reportJobAutoServer(a.id)
+      }
     }
     const target = a.phase === 'pickup' ? a.pickup : a.dropoff
     const dist = Math.hypot(target.x - this.player.position.x, target.z - this.player.position.z)
@@ -2451,6 +2485,7 @@ export class Game {
     if (!e) {
       // 常駐範囲外へのジャンプは、目的地を残して地域を読み込み直す
       if (this.tileCenter && Number.isFinite(t.x) && Number.isFinite(t.z)) {
+        this.snapshotRegionResume()
         saveRegionPos({ x: t.x, y: this.player.position.y, z: t.z, h: this.player.heading })
         saveRegionJump(t)
         this.showNotice('目的地の地域データを読み込み直します…')
@@ -2934,6 +2969,8 @@ export class Game {
 
   /** 目的地・案内をクリアする */
   private clearNavigation(reason = ''): void {
+    // 経路復元の分割実行中にクリアされたら、復元で案内を蘇らせない
+    if (this.pendingRestoreGen) this.restoreNavCancelled = true
     if (!this.nav) return
     this.nav = null
     this.routeCourse.clear()
@@ -4054,18 +4091,317 @@ export class Game {
   }
 
   /**
-   * タイル常駐範囲を大きく外れたら、位置を残して地域を読み込み直す。
-   * 配達・案内中は常駐の余裕がなくなるまで遅らせる（再読み込みで
-   * 配達・案内の状態が消えるため）。
+   * 地域再読み込み・手動リロード・プレイ画面の出入りをまたぐ継続状態を
+   * sessionStorage へ残す（形式と切り分けは regionResume.ts）。
+   * 報酬に直結する値は入れず、仕事は id と地点詳細だけを残して
+   * 復元時にサーバーの現在仕事と照合する。
+   */
+  private snapshotRegionResume = (): void => {
+    if (this.bench || !this.player || this.disposed) return
+    const point = (pt: DeliveryPoint) => ({
+      x: pt.x, y: pt.y, z: pt.z, edgeId: pt.edgeId, s: pt.s,
+      name: pt.name, address: pt.address ?? '',
+    })
+    let job: ResumeJob | null = null
+    if (delivery.active) {
+      const a = delivery.active
+      job = {
+        id: a.id, kind: a.kind, state: 'active',
+        pickup: point(a.pickup), dropoff: point(a.dropoff),
+        routeM: a.routeM, baseCoins: a.baseCoins, estSec: a.estSec,
+        mode: a.mode, phase: a.phase, targetSec: a.targetSec,
+        elapsedSec: this.deliveryElapsed,
+        violations: a.violations, accidents: a.accidents,
+        autoM: this.deliveryAutoM, autoUsed: a.autoUsed,
+        offerRemainSec: 0,
+      }
+    } else if (delivery.offer) {
+      const o = delivery.offer
+      job = {
+        id: o.id, kind: o.kind, state: 'offer',
+        pickup: point(o.pickup), dropoff: point(o.dropoff),
+        routeM: o.routeM, baseCoins: o.baseCoins, estSec: o.estSec,
+        mode: 'legal', phase: 'pickup', targetSec: 0,
+        elapsedSec: 0, violations: 0, accidents: 0,
+        autoM: 0, autoUsed: false,
+        offerRemainSec: Math.max(0, this.deliveryOfferExpiresAt - this.time),
+      }
+    }
+    // 追従中の目的地は相手の現在地で、再読み込み後には意味を持たないため残さない
+    const nav = this.nav && !this.follow
+      ? {
+          dest: {
+            edgeId: this.nav.dest.edgeId, s: this.nav.dest.s,
+            x: this.nav.dest.x, z: this.nav.dest.z, name: this.nav.dest.name,
+          },
+          autopilot: this.nav.autopilot && !!this.autopilot?.active && !this.spectate,
+        }
+      : null
+    saveRegionResume({
+      userId: account.user?.userId ?? '',
+      job,
+      nav,
+      highway: this.onHighway
+        ? { entry: this.highwayEntry, noticeShown: this.highwayEntryNoticeShown }
+        : null,
+      camera: hud.camera,
+      lightsOn: this.player.lightsOn,
+      indicator: this.manualIndicator,
+      hazard: this.hazardOn,
+      // 速度は自動運転の再開時だけ引き継ぐ（手動運転で読み込み直後に
+      // 勝手に走り出すと危険なため、手動では止まった状態から再開する）
+      autopilotSpeed: nav?.autopilot ? Math.max(0, this.player.speed) : 0,
+      drivingCoinSec: this.drivingCoinSec,
+      chatCooldownUntilMs: chatCooldownUntilMs(),
+      memoryStage: this.memoryStage,
+    })
+  }
+
+  /**
+   * サーバーの現在仕事の地点を DeliveryPoint にする。保存済みの地点詳細
+   * （edgeId・s・高さ・住所）が同じ場所を指していればそれを使い、
+   * なければ座標から近くの道路へ寄せる（寄せられなければ edgeId -1 で
+   * ナビだけ出せず、地図ピン・ビーコン・完了判定は座標で動く）。
+   */
+  private resumeJobPoint(
+    name: string,
+    x: number,
+    z: number,
+    saved: ResumeJob['pickup'] | undefined,
+  ): DeliveryPoint {
+    if (saved && Math.hypot(saved.x - x, saved.z - z) < 50) return { ...saved }
+    const jump = this.findJump(x, z)
+    if (jump && jump.distance < 100) {
+      const edge = this.net.edgeById(jump.edgeId)
+      const y = edge
+        ? this.net.sample(edge, jump.s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }).y
+        : (this.terrain?.sample(x, z) ?? 0)
+      return { x: jump.x, y, z: jump.z, edgeId: jump.edgeId, s: jump.s, name: name || jump.name, address: '' }
+    }
+    return {
+      x, y: this.terrain?.sample(x, z) ?? 0, z,
+      edgeId: -1, s: 0, name: name || '一般道', address: '',
+    }
+  }
+
+  /**
+   * 仕事（提示中・受注中）を復元する。サーバーの現在仕事があれば
+   * 報酬まわり（基本報酬・モード・集荷済みか・経過・違反/事故・
+   * 自動運転使用）はすべてサーバーの値を使い、保存は地点詳細だけに使う。
+   * サーバーに現在仕事が無い場合（古いサーバー等）は、期限内の保存が
+   * あれば表示・継続用に復元する（完了・集荷の可否は従来どおり
+   * サーバーAPIが判定するので、取消済みの仕事で報酬は出ない）。
+   * 復元できたら true。
+   */
+  private restoreJob(resume: RegionResume | null): boolean {
+    // 同じタブでプレイ画面へ戻ってきた場合はモジュール状態が残っている
+    if (delivery.active) {
+      this.deliveryElapsed = delivery.active.elapsedSec
+      this.deliveryAutoM = delivery.active.autoM
+      return true
+    }
+    if (delivery.offer) return true
+    const server: ServerCurrentJob | null = accountProgress.currentJob
+    const saved = resume?.job ?? null
+    const nowSec = Date.now() / 1000
+    if (!server && !saved) return false
+    if (server && server.status === 'offered' && server.expiresAt <= nowSec) return false
+    const sameJob = server !== null && saved !== null && saved.id === server.id
+    const pickup = server
+      ? this.resumeJobPoint(server.pickupName, server.pickupX, server.pickupZ, sameJob ? saved.pickup : undefined)
+      : { ...saved!.pickup }
+    const dropoff = server
+      ? this.resumeJobPoint(server.dropoffName, server.dropoffX, server.dropoffZ, sameJob ? saved.dropoff : undefined)
+      : { ...saved!.dropoff }
+    const offer: DeliveryOffer = {
+      id: server?.id ?? saved!.id,
+      kind: server?.kind ?? saved!.kind,
+      pickup,
+      dropoff,
+      routeM: server?.routeM ?? saved!.routeM,
+      baseCoins: server?.baseCoins ?? saved!.baseCoins,
+      estSec: server?.estSec ?? saved!.estSec,
+    }
+    this.fillDeliveryAddresses(offer)
+    const isActive = server ? server.status !== 'offered' : saved!.state === 'active'
+    if (!isActive) {
+      const remain = server
+        ? server.expiresAt - nowSec
+        : (saved!.offerRemainSec - (Date.now() - resume!.savedAt) / 1000)
+      if (remain <= 0) return false
+      if (!settings.deliveryEnabled) return false
+      delivery.offer = offer
+      delivery.result = null
+      this.jobRoute = null
+      this.deliveryOfferExpiresAt = this.time + remain
+      delivery.offerRemainSec = remain
+      return true
+    }
+    const phase = server
+      ? (server.status === 'picked' ? 'dropoff' as const : 'pickup' as const)
+      : saved!.phase
+    const elapsed = server?.acceptedAt
+      ? Math.max(0, nowSec - server.acceptedAt)
+      : (saved?.elapsedSec ?? 0)
+    const autoUsed = (server?.autoUsed ?? false) || (sameJob ? saved.autoUsed : false)
+    const autoM = sameJob ? saved.autoM : (autoUsed ? 51 : 0)
+    this.deliveryElapsed = elapsed
+    this.deliveryStop = 0
+    this.deliveryAutoM = autoM
+    const target = phase === 'pickup' ? pickup : dropoff
+    delivery.active = {
+      ...offer,
+      mode: server?.mode ?? saved?.mode ?? 'legal',
+      phase,
+      elapsedSec: elapsed,
+      targetSec: server?.targetSec || saved?.targetSec || offer.estSec,
+      violations: server?.violations ?? saved?.violations ?? 0,
+      accidents: server?.accidents ?? saved?.accidents ?? 0,
+      autoM,
+      autoUsed,
+      distM: Math.hypot(target.x - this.player.position.x, target.z - this.player.position.z),
+      stopSec: 0,
+    }
+    delivery.result = null
+    // 保存側だけが自動運転使用を知っている場合はサーバーへ申告し直す
+    if (autoUsed && server && !server.autoUsed) reportJobAutoServer(offer.id)
+    return true
+  }
+
+  /**
+   * 地域再読み込み・手動リロード後の復元（start の後半、自動運転の
+   * 準備ができてから呼ぶ）。仕事・高速料金の起点・カメラ・ライト・
+   * ウィンカー/ハザード・運転コイン蓄積・チャットクールダウン・
+   * メモリ劣化段階を戻し、ナビ・自動運転の経路は分割実行で引き直す。
+   * 保存が無くてもサーバーに受注中の仕事があればそれだけ復元する
+   * （タブを閉じて開き直した場合）。
+   */
+  private restoreRegionResume(): void {
+    const resume = takeRegionResume(Date.now(), account.user?.userId ?? '')
+    const jobRestored = this.restoreJob(resume)
+    if (!resume && !jobRestored) return
+    if (resume) {
+      hud.camera = resume.camera
+      this.player.setLightsOverride(resume.lightsOn)
+      this.manualIndicator = resume.indicator
+      this.hazardOn = resume.hazard
+      this.drivingCoinSec = resume.drivingCoinSec
+      restoreChatCooldown(resume.chatCooldownUntilMs)
+      if (resume.memoryStage > 0) {
+        this.memoryStage = Math.min(4, resume.memoryStage) as MemoryStage
+        hud.memoryStage = this.memoryStage
+        hud.memoryReloadSuggested = this.memoryStage >= 4
+      }
+      if (resume.highway?.entry) {
+        // 高速乗車中のまま再読み込みした場合は入場地点を引き継ぎ、
+        // 降りたときに通常どおり精算する（従来は入場地点不明で無課金だった）
+        this.onHighway = true
+        this.highwayEntry = resume.highway.entry
+        this.highwayEntryNoticeShown = resume.highway.noticeShown
+        this.refreshHighwayTollEstimate()
+      }
+    }
+    // ナビの復元先: 保存された目的地（手動で変えた目的地を含む）を優先し、
+    // 無ければ受注中の仕事の現在フェーズの地点へ案内する
+    let dest: JumpTarget | null = null
+    let autopilot = false
+    if (resume?.nav) {
+      dest = { ...resume.nav.dest, distance: 0 }
+      autopilot = resume.nav.autopilot
+    } else if (delivery.active) {
+      const a = delivery.active
+      dest = this.jobDest(
+        a.phase === 'pickup' ? a.pickup : a.dropoff,
+        a.kind === 'taxi'
+          ? (a.phase === 'pickup' ? '乗客地点' : '目的地')
+          : (a.phase === 'pickup' ? '集荷地点' : '配達地点'),
+      )
+    }
+    const speed = resume?.autopilotSpeed ?? 0
+    if (jobRestored || dest) {
+      const label = delivery.active
+        ? (delivery.active.kind === 'taxi' ? 'タクシー仕事' : '配達')
+        : delivery.offer
+          ? (delivery.offer.kind === 'taxi' ? 'タクシー仕事の依頼' : '配達の依頼')
+          : ''
+      this.showNotice(
+        label
+          ? `${label}を引き継ぎました${dest ? '（案内を再開します）' : ''}`
+          : '目的地への案内を引き継ぎました',
+      )
+    }
+    if (!dest && !delivery.active && !delivery.offer) return
+    this.restoreNavCancelled = false
+    this.pendingRestoreGen = this.restoreRouteSteps(dest, autopilot, speed)
+  }
+
+  /**
+   * 復元した目的地への経路と、集荷→配達の経路（集荷完了時のナビ用）を
+   * 分割実行で引き直す。自動運転中だった場合は経路が引けたら自動運転も
+   * 再開し、速度も引き継ぐ。引けなければ手動案内の再検索に任せる
+   * （目的地自体は地図からクリアできる）。
+   */
+  private *restoreRouteSteps(
+    dest: JumpTarget | null,
+    autopilot: boolean,
+    speed: number,
+  ): Generator<void, void, void> {
+    // 集荷→配達の経路（提示中・集荷フェーズのとき。集荷完了時に使う）
+    const job = delivery.active ?? delivery.offer
+    if (job && this.autopilot && (!delivery.active || delivery.active.phase === 'pickup')) {
+      const pickupEdge = this.net.edgeById(job.pickup.edgeId)
+      if (pickupEdge && job.dropoff.edgeId >= 0) {
+        const plan = yield* this.autopilot.planSteps(
+          { edge: pickupEdge, s: job.pickup.s },
+          { edgeId: job.dropoff.edgeId, s: job.dropoff.s, name: job.dropoff.name },
+          this.clock.hour,
+        )
+        if (plan.ok) this.jobRoute = plan.route
+      }
+    }
+    if (!dest || dest.edgeId < 0 || this.restoreNavCancelled) return
+    const plan = yield* this.planRouteSteps(dest, true)
+    // 探索中にユーザーが別の目的地を設定・クリアしていたら上書きしない
+    if (this.restoreNavCancelled || (this.nav && this.nav.dest !== dest)) return
+    if (!plan.ok) {
+      this.showNotice(`案内を再開できませんでした（${plan.reason}）。地図から目的地を設定し直してください`)
+      return
+    }
+    if (autopilot && this.autopilot) {
+      this.autopilot.start(plan.route, plan.lanePos)
+      hud.autopilotEnd = ''
+      hud.autopilotEndSub = ''
+      this.autoBrakeHold = false
+      this.setNavigation(dest, plan.route, true, true)
+      if (speed > 0) {
+        const v = Math.min(speed, 100 / 3.6)
+        this.player.vx = this.player.forwardX * v
+        this.player.vz = this.player.forwardZ * v
+        this.player.speed = v
+      }
+      this.showNotice(`自動運転を再開しました（${dest.name}まで案内します・ブレーキで解除）`)
+    } else {
+      this.setNavigation(dest, plan.route, false, true)
+    }
+  }
+
+  /**
+   * タイル常駐範囲を大きく外れたら、位置と継続状態を残して地域を
+   * 読み込み直す。配達・ナビ・自動運転・高速の入場地点等は
+   * snapshotRegionResume / restoreRegionResume で引き継ぎ、報酬に
+   * 直結する仕事の状態はサーバーDBが正になる（regionResume.ts）。
+   * その場でのネットワーク差し替えは RoadNetwork を保持する部品が
+   * 多く現実的でないため、フルリロード自体は残し、頻度は
+   * REGION_RELOAD_DIST の統一（3,000m）で下げている。
    */
   private checkRegionReload(): void {
     if (!this.tileCenter || this.regionReloading || this.bench || !this.player) return
     const p = this.player.position
     const dist = Math.hypot(p.x - this.tileCenter.x, p.z - this.tileCenter.z)
-    const limit = delivery.active || this.nav ? REGION_RELOAD_DIST + 1000 : REGION_RELOAD_DIST
-    if (dist < limit) return
+    if (dist < REGION_RELOAD_DIST) return
     this.regionReloading = true
     this.savePosition()
+    this.snapshotRegionResume()
     saveRegionPos({ x: p.x, y: p.y, z: p.z, h: this.player.heading })
     this.showNotice('地域データを読み込み直します…')
     location.reload()
@@ -4477,6 +4813,15 @@ export class Game {
       this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
     }
+    // 地域再読み込み後の経路復元（分割実行。依頼生成と同じく固まらない予算で）
+    if (this.pendingRestoreGen) {
+      if (this.bench) {
+        this.pendingRestoreGen = null
+      } else {
+        const r = this.advanceGen(this.pendingRestoreGen, 4)
+        if (r.done) this.pendingRestoreGen = null
+      }
+    }
     this.updateDelivery(dt)
     if (serverEvent.current) {
       serverEvent.remainSec = Math.max(0, serverEvent.remainSec - dt)
@@ -4873,6 +5218,8 @@ export class Game {
   }
 
   dispose(): void {
+    // プレイ画面を離れて戻ってきたときも配達・ナビ等を継続できるよう残す
+    this.snapshotRegionResume()
     this.myHorn.stop()
     this.myReverseBeeper.stop()
     this.mobHorn.stop()
@@ -4888,6 +5235,7 @@ export class Game {
     hud.memoryStage = 0
     setGaugeSaver(null)
     window.removeEventListener('pagehide', this.savePosition)
+    window.removeEventListener('pagehide', this.snapshotRegionResume)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.disposed = true
     this.stopNameWatch?.()

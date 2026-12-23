@@ -948,11 +948,10 @@ export class TrafficSim {
       q[phase as 0 | 1] += n
     }
     if (this.mode === 'ground') {
-      const edges = this.net.allEdges
       for (const v of this.vehicles) {
         if (!v.active || v.v >= 2.5) continue
-        const e = edges[v.edge]
-        if (e.signal < 0 || e.signalGroup < 0) continue
+        const e = this.net.allEdgeById(v.edge)
+        if (!e || e.signal < 0 || e.signalGroup < 0) continue
         if (e.length - v.s > 180) continue
         add(e.signalGroup, e.signal, 1)
       }
@@ -962,7 +961,8 @@ export class TrafficSim {
       // 密度セルはオブジェクトを作らない高速経路で見る（2秒ごとの集計スパイク回避）
       this.density?.forEachCellRaw(0.05, (edge, bin, count, speed) => {
         if (speed >= 2.5) return
-        const e = edges[edge]
+        const e = this.net.allEdgeById(edge)
+        if (!e) return
         if (bin === 0 && count >= (e.simLanes * Math.min(150, e.length)) / 19) densityBlocked.add(edge)
         if (e.signal < 0 || e.signalGroup < 0) return
         if (bin < Math.ceil(e.length / 150) - 1) return // 最後の区間だけ
@@ -1658,7 +1658,10 @@ export class TrafficSim {
   }
 
   step(dt: number): void {
-    const edges = this.net.allEdges
+    // エッジは全域IDで引く（部分構築では allEdges の添字とIDが一致しない。
+    // 全域構築では allEdgeById の直接引きで従来と同速。v.edge は常駐分のみ、
+    // v.next は chooseNext が常駐外を -1 にするため、引けない場合は境界で止める）
+    const net = this.net
     // 遠方間引き: 基準点（プレイヤー）から遠い車ほど計算を間引く。
     // 近距離（描画範囲＋余裕）は毎tick、中距離は加速度だけ2Hz（位置は毎tick）、
     // 遠方（どのプレイヤーの描画範囲にも入っていない）は加速度も位置も1秒ごとに
@@ -1805,7 +1808,7 @@ export class TrafficSim {
         this.ensureSorted(list)
         const i = v.laneIndex ?? -1
         if (i < 0 || list[i] !== v) continue
-        const e = edges[v.edge]
+        const e = net.allEdgeById(v.edge)!
         this.leader(v, list, i, e)
         // 車線変更で自分のリストが付け替わる前に、前車を覚えておく
         const aheadVeh0 = list[i + 1]
@@ -1892,8 +1895,8 @@ export class TrafficSim {
         let parkedGap = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s - TYPE_LENGTH[aheadVeh.type] - v.s : -1
         let parkedS = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s : -1
         if (parkedGap < 0 && !aheadVeh && v.next >= 0) {
-          const ne = edges[v.next]
-          if (ne.simLanes >= 2) {
+          const ne = net.allEdgeById(v.next)
+          if (ne && ne.simLanes >= 2) {
             const firstList = this.lanesMap.get(laneKey(ne.id, 0))
             this.ensureSorted(firstList)
             const first = firstList?.[0]
@@ -2026,7 +2029,7 @@ export class TrafficSim {
       }
       v.coarseGap = undefined
       // 一括更新の分割ごとに前車との距離で加速度を計算し直すための希望速度
-      const bulkV0 = bulk ? this.desiredSpeed(v, edges[v.edge]) : 0
+      const bulkV0 = bulk ? this.desiredSpeed(v, net.allEdgeById(v.edge)!) : 0
       let aCur = a
       const substeps = bulk ? MOB_FAR_SUBSTEPS : 1
       const h = advanceT / substeps
@@ -2060,7 +2063,7 @@ export class TrafficSim {
           // 停止線から遠い大半の車は型付き配列だけで判定し、Edge オブジェクトは引かない
           const toLine = geom.length[v.edge] - v.s - this.stopLine[v.edge]
           if (toLine > -0.5 && toLine < v.v * h + 0.5) {
-            const e = edges[v.edge]
+            const e = net.allEdgeById(v.edge)!
             let hold = false
             let exitBlocked = false
             // 黄で止まれない距離まで来ている車は出口チェックでも急に止めない
@@ -2117,7 +2120,7 @@ export class TrafficSim {
         v.lanePos += Math.abs(d) < step ? d : Math.sign(d) * step
 
         // エッジの終わりを越えたときだけ Edge オブジェクトを引く（大半の車は越えない）
-        let e = v.s > geom.length[v.edge] ? edges[v.edge] : null
+        let e = v.s > geom.length[v.edge] ? (net.allEdgeById(v.edge) ?? null) : null
         if (e && v.s > e.length) this.removeLane(v)
         while (e && v.s > e.length) {
           if (v.next < 0) {
@@ -2137,7 +2140,14 @@ export class TrafficSim {
             v.turnHoldT = 1.2
           }
           v.pendingLane = -1
-          e = edges[v.next]
+          const ne = net.allEdgeById(v.next)
+          if (!ne) {
+            // 常駐外へ出る境界（部分構築）。ここで消してスポーン待ちへ戻す
+            this.deactivate(v, i)
+            e = null
+            break
+          }
+          e = ne
           v.edge = e.id
           v.lane = Math.min(v.lane, e.simLanes - 1)
           v.lanePos = Math.min(v.lanePos, e.simLanes - 1)

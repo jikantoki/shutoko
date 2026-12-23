@@ -296,14 +296,33 @@ export class NetworkTileLoader {
    * 変わらなければ何もしない。戻り値は常駐タイル集合が変わったか。
    */
   async ensureAround(x: number, z: number, radius: number, keepRadius = radius * 1.5): Promise<boolean> {
-    const want = networkTilesInRadius(x, z, radius, this.manifest.tileSize)
-      .filter((k) => this.tileFiles.has(k))
-    const missing = want.filter((k) => !this.cache.has(k))
+    return this.ensureAreas([{ x, z, radius }], keepRadius)
+  }
+
+  /**
+   * 複数の中心まわりをまとめて常駐させる。主中心（プレイヤー周辺）に加え、
+   * 地域再読み込み後のナビ・配達の目的地周辺のように、離れた地点の道路も
+   * 経路探索の目的地として要る場合に使う（目的地のエッジが常駐外だと
+   * 探索が失敗するため）。破棄は全エリアの keepRadius の和集合の外だけ。
+   * keepRadius 省略時は各エリアの radius の1.5倍。
+   */
+  async ensureAreas(
+    areas: { x: number; z: number; radius: number }[],
+    keepRadius?: number,
+  ): Promise<boolean> {
+    const want = new Set<string>()
+    const keep = new Set<string>()
+    for (const a of areas) {
+      for (const k of networkTilesInRadius(a.x, a.z, a.radius, this.manifest.tileSize)) {
+        if (this.tileFiles.has(k)) want.add(k)
+      }
+      for (const k of networkTilesInRadius(a.x, a.z, keepRadius ?? a.radius * 1.5, this.manifest.tileSize)) {
+        keep.add(k)
+      }
+    }
+    const missing = [...want].filter((k) => !this.cache.has(k))
     await Promise.all(missing.map((k) => this.loadTile(k)))
     let changed = missing.length > 0
-    const keep = new Set(
-      networkTilesInRadius(x, z, keepRadius, this.manifest.tileSize),
-    )
     for (const key of [...this.cache.keys()]) {
       if (!keep.has(key)) {
         this.cache.delete(key)

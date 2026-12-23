@@ -7,6 +7,11 @@ services:
     ports:
       - "8787:8787"
     environment:
+      # Nodeのヒープ上限。一都三県規模の全域構築（ピーク約3.6〜4.2GB級）でも
+      # 起動時OOMにならないよう既定を明示する（Dockerfile側の既定と同じ値）。
+      # .env に NODE_OPTIONS を書けばそちらが優先される。上限は確保量ではないため
+      # 23区データでも余分なメモリは使わない。実効値は起動ログに出る
+      NODE_OPTIONS: "${NODE_OPTIONS:---max-old-space-size=6144}"
       # アカウントAPI（PHP）への中継先。ブラウザは同一オリジンの /account-api を叩く
       ACCOUNT_API_URL: "http://account:80"
       # アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映する。

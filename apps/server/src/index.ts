@@ -41,6 +41,9 @@
  *   TRUST_PROXY    1 のとき X-Forwarded-For 等の逆プロキシ用ヘッダを常に信用する
  *                        （Cloudflare等の外部逆プロキシ経由の場合。既定は接続元が
  *                        ローカルのときだけ信用する）
+ *   NODE_OPTIONS   Node自体の起動オプション。Dockerでは既定
+ *                        --max-old-space-size=6144（一都三県規模の全域構築で
+ *                        起動時OOMにならないため。実効上限は起動ログに出る）
  *
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
@@ -51,6 +54,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { request as httpsRequest } from 'node:https'
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { createHash, randomBytes } from 'node:crypto'
+import { getHeapStatistics } from 'node:v8'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ServerStats, type TickBreakdown } from './stats.ts'
@@ -254,6 +258,11 @@ const eventCandidates = net.edges.filter(
 const adminSessions = new Map<string, { exp: number; userId: string }>()
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
+)
+// ヒープ上限の実効値（NODE_OPTIONS の --max-old-space-size が効いているかの確認用。
+// 一都三県規模の全域構築はピーク約3.6〜4.2GB級のため、上限がそれ未満だと起動時OOMになる）
+console.log(
+  `[メモリ] Nodeヒープ上限 約${Math.round(getHeapStatistics().heap_size_limit / 1048576)}MB / 使用中 約${Math.round(process.memoryUsage().heapUsed / 1048576)}MB / RSS 約${Math.round(process.memoryUsage().rss / 1048576)}MB`,
 )
 
 // ---- HTTP（静的ファイル配信） ----

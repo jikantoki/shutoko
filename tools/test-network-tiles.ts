@@ -141,5 +141,36 @@ check('タイルが複数ある', split.tiles.size >= 9, `${split.tiles.size}タ
   check('半径判定', networkTilesInRadius(0, 0, 100, 2000).length === 4)
 }
 
+// 複数中心の常駐（地域再読み込み後の目的地まわり追加常駐）
+{
+  const loader = new NetworkTileLoader(
+    split.manifest,
+    async (key) => split.tiles.get(key) ?? null,
+    async () => split.coarse,
+  )
+  await loader.loadCoarse()
+  // 主中心（左下）＋離れた目的地（右上）の両方を常駐させる
+  await loader.ensureAreas([
+    { x: 500, z: 500, radius: 1200 },
+    { x: 5500, z: 5500, radius: 700 },
+  ])
+  const keys = loader.residentKeys()
+  check('ensureAreas で主中心と目的地の両タイルが残る',
+    keys.includes('0_0') && keys.includes('2_2'), keys.join(','))
+  const resident = loader.data()
+  const net = new RoadNetwork(resident, {
+    partial: true,
+    totalEdges: split.manifest.totalEdges,
+    totalAllEdges: split.manifest.totalAllEdges,
+  })
+  check('目的地付近の生活道路エッジが引ける',
+    resident.edges.some((e) => e.kind === 'residential' && e.pts[0] >= 5000 && e.pts[2] >= 5000) &&
+    net.edges.length === resident.edges.length)
+  // 主中心だけに絞り直すと目的地タイルは破棄される
+  await loader.ensureAround(500, 500, 1200, 1200)
+  check('ensureAround に戻すと目的地タイルは破棄される',
+    !loader.residentKeys().includes('2_2'))
+}
+
 console.log(failures ? `\n${failures}件失敗` : '\n全て合格')
 process.exit(failures ? 1 : 0)

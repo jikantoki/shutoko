@@ -61,13 +61,82 @@ let lastSettingsHash = ''
 let syncTimer: ReturnType<typeof setInterval> | null = null
 let settingsTimer: ReturnType<typeof setTimeout> | null = null
 
+/**
+ * サーバーDBにある提示中・受注中の仕事（/me/state の delivery.currentJob）。
+ * 報酬に直結する値（基本報酬・モード・集荷済みか・経過・違反/事故・
+ * 自動運転使用）はこちらが正で、地域再読み込み・再ログイン後の
+ * 仕事復元はこの値とクライアント保存の地点詳細を突き合わせて行う。
+ * 古いサーバーでは省略される（その場合は null のまま）。
+ */
+export interface ServerCurrentJob {
+  id: number
+  kind: 'delivery' | 'taxi'
+  status: 'offered' | 'accepted' | 'picked'
+  mode: 'legal' | 'time' | null
+  pickupName: string
+  dropoffName: string
+  pickupX: number
+  pickupZ: number
+  dropoffX: number
+  dropoffZ: number
+  routeM: number
+  baseCoins: number
+  estSec: number
+  targetSec: number
+  offeredAt: number
+  expiresAt: number
+  acceptedAt: number | null
+  pickedUpAt: number | null
+  autoUsed: boolean
+  violations: number
+  accidents: number
+}
+
 /** サーバーに保存されている走行進捗（オドメーター・燃料・最後の位置） */
 export const accountProgress = reactive({
   odometerKm: 0,
   fuel: 0.82,
   position: null as { x: number; y: number; z: number; h: number } | null,
+  currentJob: null as ServerCurrentJob | null,
   loaded: false,
 })
+
+/** /me/state の currentJob を検証して取り込む（形式が合わなければ null） */
+function parseCurrentJob(v: unknown): ServerCurrentJob | null {
+  if (!v || typeof v !== 'object') return null
+  const j = v as Record<string, unknown>
+  const num = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x : null
+  const id = num(j.id)
+  const pickupX = num(j.pickupX)
+  const pickupZ = num(j.pickupZ)
+  const dropoffX = num(j.dropoffX)
+  const dropoffZ = num(j.dropoffZ)
+  if (id === null || id < 1 || pickupX === null || pickupZ === null || dropoffX === null || dropoffZ === null) {
+    return null
+  }
+  if (j.status !== 'offered' && j.status !== 'accepted' && j.status !== 'picked') return null
+  return {
+    id: Math.floor(id),
+    kind: j.kind === 'taxi' ? 'taxi' : 'delivery',
+    status: j.status,
+    mode: j.mode === 'legal' || j.mode === 'time' ? j.mode : null,
+    pickupName: typeof j.pickupName === 'string' ? j.pickupName : '',
+    dropoffName: typeof j.dropoffName === 'string' ? j.dropoffName : '',
+    pickupX, pickupZ, dropoffX, dropoffZ,
+    routeM: num(j.routeM) ?? 0,
+    baseCoins: num(j.baseCoins) ?? 0,
+    estSec: num(j.estSec) ?? 0,
+    targetSec: num(j.targetSec) ?? 0,
+    offeredAt: num(j.offeredAt) ?? 0,
+    expiresAt: num(j.expiresAt) ?? 0,
+    acceptedAt: num(j.acceptedAt),
+    pickedUpAt: num(j.pickedUpAt),
+    autoUsed: j.autoUsed === true,
+    violations: Math.max(0, Math.floor(num(j.violations) ?? 0)),
+    accidents: Math.max(0, Math.floor(num(j.accidents) ?? 0)),
+  }
+}
 
 /** ゲームサーバー接続時に本人確認へ使うトークン（未ログインなら空） */
 export function accountToken(): string {
@@ -244,6 +313,8 @@ function applyState(state: Record<string, unknown>, applySettings = true): void 
   if (typeof d.questProgress === 'number') delivery.questProgress = Math.max(0, Math.min(4, Math.floor(d.questProgress)))
   if (typeof d.totalEarned === 'number') delivery.totalEarned = Math.max(0, Math.floor(d.totalEarned))
   if (Array.isArray(d.history)) delivery.history = d.history as typeof delivery.history
+  // 提示中・受注中の仕事（古いサーバーではキー自体が無いので、その場合は触らない）
+  if ('currentJob' in d) accountProgress.currentJob = parseCurrentJob(d.currentJob)
   const v = (state.violations ?? {}) as Record<string, unknown>
   if (v.counts && typeof v.counts === 'object') violationStore.counts = v.counts as Record<string, number>
   if (Array.isArray(v.history)) violationStore.history = v.history as typeof violationStore.history
@@ -564,6 +635,16 @@ export async function completeJobServer(jobId: number, autoUsed: boolean): Promi
 
 export function cancelJobServer(jobId: number): void {
   queueOp(`/me/jobs/${jobId}/cancel`, {})
+}
+
+/**
+ * 受注中に自動運転を使ったことの申告（サーバー側で単調に記録され、
+ * 地域再読み込み・再ログイン後も完了時の70%減額が効く）。
+ * 送信待ちキュー（localStorage）を通すので、直後に再読み込みしても
+ * 次回起動時に再送される。
+ */
+export function reportJobAutoServer(jobId: number): void {
+  queueOp(`/me/jobs/${jobId}/auto`, {})
 }
 
 async function afterLogin(newToken: string, user: AccountUser): Promise<void> {

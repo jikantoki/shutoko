@@ -142,10 +142,18 @@ def smooth(grid, passes=2):
 
 
 def main():
+    global SPACING
     ap = argparse.ArgumentParser(description="国土地理院DEMから標高グリッドを作る")
     ap.add_argument("dst", help="出力先（heightmap.json）")
     ap.add_argument("water", help="水面データ（water.json。水面の高さを書き足す）")
+    ap.add_argument("--spacing", type=float, default=SPACING,
+                    help="グリッド間隔m（既定20。40にすると容量・常駐は約1/4になるが"
+                         "地形メッシュと標高の細かさが落ちる。一都三県はタイル形式"
+                         "（split_heightmap_tiles.py）が本命で、これは比較・予備用）")
     args = ap.parse_args()
+    if args.spacing <= 0:
+        raise SystemExit("--spacing は正の値にしてください")
+    SPACING = args.spacing
     t0 = time.time()
     log(f"地形の標高グリッドを作ります → {args.dst}（水面 {args.water} に高さを書き足します）")
 

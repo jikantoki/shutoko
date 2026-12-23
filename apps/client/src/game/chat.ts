@@ -33,3 +33,16 @@ export function updateChatCooldown(): void {
   const remain = Math.max(0, Math.ceil((cooldownUntilMs - Date.now()) / 1000))
   if (remain !== chat.cooldownRemainSec) chat.cooldownRemainSec = remain
 }
+
+/** クールダウン終了時刻（epoch ms。地域再読み込みをまたぐ保存用。0 = なし） */
+export function chatCooldownUntilMs(): number {
+  return cooldownUntilMs > Date.now() ? cooldownUntilMs : 0
+}
+
+/** 保存しておいたクールダウンを引き継ぐ（サーバー側でも同じ間隔で制限される） */
+export function restoreChatCooldown(untilMs: number): void {
+  if (!Number.isFinite(untilMs) || untilMs <= Date.now()) return
+  // 壊れた保存で長時間送れなくならないよう、通常のクールダウン長で頭打ちにする
+  cooldownUntilMs = Math.min(untilMs, Date.now() + CHAT_COOLDOWN_SEC * 1000)
+  updateChatCooldown()
+}

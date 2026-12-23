@@ -39,6 +39,16 @@ trait EconomyTrait
     /** ログインボーナス（2026-12-18追加。日本時間で1日1回、その日最初に開いたとき） */
     private const LOGIN_BONUS_COINS = 500;
     private const FEES = ['horn' => 1, 'chat' => 5, 'jump' => 200];
+    /**
+     * ゲーム内座標の妥当範囲（m）。23区時代は 20,000 だったが、一都三県
+     * （原点から端まで約110km）では現在位置の保存も配達依頼の登録も
+     * 弾かれてしまうため、クライアントの validSavedPosition と同じ
+     * 120,000 へ広げた。直線距離との整合・発行間隔・最速到達時間の
+     * 検証は従来どおりで、報酬の水増し防止はそちらが担う。
+     */
+    private const COORD_LIMIT = 120000;
+    /** 配達経路距離の上限（m）。一都三県の端から端の経路でも収まる値 */
+    private const JOB_ROUTE_MAX_M = 300000;
 
     private bool $economySchemaReady = false;
 
@@ -602,6 +612,10 @@ trait EconomyTrait
                     'questProgress' => (int) ($r['questProgress'] ?? 0),
                     'totalEarned' => (int) ($r['totalEarned'] ?? 0),
                     'history' => $history,
+                    // 提示中・受注中の仕事（地域再読み込み・再ログイン後の復元用。
+                    // 報酬に直結する値はこのサーバー側の値が正で、クライアントの
+                    // 保存は地点の詳細（edgeId 等）の表示・継続用に限る）
+                    'currentJob' => $this->currentJob($secretId),
                 ],
                 'violations' => ['counts' => $counts, 'history' => $vHistory, 'accidentKinds' => $accidentKinds],
                 'progress' => [
@@ -749,7 +763,8 @@ trait EconomyTrait
     public function chargeCoins(string $secretId, string $kind, float $distanceM, string $key): array
     {
         if ($kind === 'highway') {
-            $amount = (int) round(max(0.0, min(60000.0, $distanceM)) / 1000 * 100);
+            // 上限は一都三県の端から端の直線でも収まる値（23区時代は60kmだった）
+            $amount = (int) round(max(0.0, min(250000.0, $distanceM)) / 1000 * 100);
         } elseif (isset(self::FEES[$kind])) {
             $amount = self::FEES[$kind];
         } else {
@@ -878,7 +893,7 @@ trait EconomyTrait
         $validPos = $pos !== null
             && isset($pos['x'], $pos['y'], $pos['z'], $pos['h'])
             && is_numeric($pos['x']) && is_numeric($pos['y']) && is_numeric($pos['z']) && is_numeric($pos['h'])
-            && abs((float) $pos['x']) < 20000 && abs((float) $pos['z']) < 20000
+            && abs((float) $pos['x']) < self::COORD_LIMIT && abs((float) $pos['z']) < self::COORD_LIMIT
             && (float) $pos['y'] > -10 && (float) $pos['y'] < 200;
         $this->pdo->prepare(
             'UPDATE player_state SET odometerKm = ?,
@@ -914,6 +929,85 @@ trait EconomyTrait
     // ---------- 仕事（配達・タクシー） ----------
 
     /**
+     * 提示中（期限内）・受注中・集荷済みの仕事を1件返す（なければ null）。
+     * 地域再読み込みや再ログインでクライアントの表示状態が消えても、
+     * 仕事自体はここから復元できる。違反・事故件数は受注時刻以降の
+     * violations 記録から数える（完了時の報酬計算と同じ数え方）。
+     *
+     * @return array<string,mixed>|null
+     */
+    public function currentJob(string $secretId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT * FROM jobs WHERE secretId = ?
+             AND (status IN ('accepted', 'picked')
+                  OR (status = 'offered' AND expiresAt > ?))
+             ORDER BY CASE status WHEN 'picked' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END,
+                      id DESC
+             LIMIT 1"
+        );
+        $stmt->execute([$secretId, time()]);
+        $job = $stmt->fetch();
+        if (!$job) {
+            return null;
+        }
+        $violations = 0;
+        $accidents = 0;
+        if (!empty($job['acceptedAt'])) {
+            $stmt = $this->pdo->prepare(
+                'SELECT accident, COUNT(*) AS n FROM violations
+                 WHERE secretId = ? AND occurredAt >= ? GROUP BY accident'
+            );
+            $stmt->execute([$secretId, (int) $job['acceptedAt'] * 1000]);
+            foreach ($stmt->fetchAll() as $v) {
+                if (!empty($v['accident'])) {
+                    $accidents = (int) $v['n'];
+                } else {
+                    $violations = (int) $v['n'];
+                }
+            }
+        }
+        return [
+            'id' => (int) $job['id'],
+            'kind' => $job['kind'],
+            'status' => $job['status'],
+            'mode' => $job['mode'],
+            'pickupName' => $job['pickupName'],
+            'dropoffName' => $job['dropoffName'],
+            'pickupX' => (float) $job['pickupX'],
+            'pickupZ' => (float) $job['pickupZ'],
+            'dropoffX' => (float) $job['dropoffX'],
+            'dropoffZ' => (float) $job['dropoffZ'],
+            'routeM' => (int) $job['routeM'],
+            'baseCoins' => (int) $job['baseCoins'],
+            'estSec' => (int) $job['estSec'],
+            'targetSec' => (int) $job['targetSec'],
+            'offeredAt' => (int) $job['offeredAt'],
+            'expiresAt' => (int) $job['expiresAt'],
+            'acceptedAt' => isset($job['acceptedAt']) ? (int) $job['acceptedAt'] : null,
+            'pickedUpAt' => isset($job['pickedUpAt']) ? (int) $job['pickedUpAt'] : null,
+            'autoUsed' => !empty($job['autoUsed']),
+            'violations' => $violations,
+            'accidents' => $accidents,
+        ];
+    }
+
+    /**
+     * 受注中に自動運転を使ったことの申告。true へだけ進む単調な記録で、
+     * 地域再読み込み・再ログイン後も完了時の 70% 減額が効く。
+     * 申告しなければ減額されない点は従来の完了時申告と同じだが、
+     * 一度申告したら取り消せない分だけ厳しくなる。
+     */
+    public function reportJobAuto(string $secretId, int $jobId): array
+    {
+        $this->pdo->prepare(
+            "UPDATE jobs SET autoUsed = 1
+             WHERE id = ? AND secretId = ? AND status IN ('accepted', 'picked')"
+        )->execute([$jobId, $secretId]);
+        return ['ok' => true];
+    }
+
+    /**
      * 依頼の登録。集荷・配達地点と経路距離はクライアントが道路データから
      * 作るが、基本報酬はサーバーが経路距離から計算し、直線距離との
      * 整合・上限・発行間隔を検証してから記録する。
@@ -931,8 +1025,9 @@ trait EconomyTrait
         $dx = (float) ($input['dropoffX'] ?? 0);
         $dz = (float) ($input['dropoffZ'] ?? 0);
         $straight = hypot($dx - $px, $dz - $pz);
-        if ($routeM < 1000 || $routeM > 50000 || $estSec < 60 || $estSec > 7200
-            || abs($px) > 20000 || abs($pz) > 20000 || abs($dx) > 20000 || abs($dz) > 20000
+        if ($routeM < 1000 || $routeM > self::JOB_ROUTE_MAX_M || $estSec < 60 || $estSec > 21600
+            || abs($px) > self::COORD_LIMIT || abs($pz) > self::COORD_LIMIT
+            || abs($dx) > self::COORD_LIMIT || abs($dz) > self::COORD_LIMIT
             || $routeM < $straight * 0.9 || $routeM > $straight * 4 + 2000) {
             throw new ApiException(400, '依頼の内容が不正です');
         }
@@ -1003,7 +1098,7 @@ trait EconomyTrait
         }
         $target = max((int) ((int) $job['estSec'] * 0.5), min((int) $job['estSec'] + 3600, $targetSec));
         $pickupDist = (int) round(hypot((float) $job['pickupX'] - $playerX, (float) $job['pickupZ'] - $playerZ));
-        if ($pickupDist > 20000) {
+        if ($pickupDist > self::COORD_LIMIT * 2) {
             throw new ApiException(400, '現在位置が不正です');
         }
         [$acceptedLat, $acceptedLon] = self::localToLatLon($playerX, $playerZ);
@@ -1088,6 +1183,10 @@ trait EconomyTrait
                 $bonusRate = $ratio <= 0.55 ? 2.0 : ($ratio <= 0.7 ? 1.5 : ($ratio <= 0.85 ? 1.0 : ($ratio <= 1 ? 0.5 : 0.0)));
             }
             $bonusCoins = (int) round($base * $bonusRate);
+            // 自動運転使用は受注中に申告された記録（reportJobAuto）も含める。
+            // 地域再読み込みや再ログインでクライアント側の記憶が消えても、
+            // 70% 減額を回避できないようにするため（申告は単調に true へだけ進む）
+            $autoUsed = $autoUsed || !empty($job['autoUsed']);
             $total = (int) round(($base + $bonusCoins) * ($autoUsed ? 0.7 : 1));
             $stmt = $this->pdo->prepare(
                 'SELECT coins, questProgress, jobsCompleted FROM player_state WHERE secretId = ? FOR UPDATE'

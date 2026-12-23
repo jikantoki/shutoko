@@ -1,22 +1,36 @@
 /**
  * 地形（標高）。国土地理院の標高タイル（DEM5A）から作ったグリッド
- * （tools/terrain/extract_terrain.py の heightmap.json）を使う。
+ * （tools/terrain/extract_terrain.py の heightmap）を使う。
  *
  * - 地面はこのグリッドから作るメッシュ（掘割の部分はステンシルで穴があく）
  * - sample() で任意の場所の地面の標高が分かる（鉄道の擁壁や橋脚の足元など）
  * - 建物はシェーダーで標高ぶん持ち上げる（heightTexture を使う）
+ *
+ * 読み込みは2形式（形式の定義は terrainData.ts）:
+ * - 従来形式: heightmap.bin / heightmap.json の全域を常駐（23区本番）
+ * - タイル形式: tiles/manifest.json があれば、粗い全体グリッドを常駐し、
+ *   20m間隔の詳細タイルは近傍だけ遅延読み込みする（一都三県向け。
+ *   全域常駐だと約110MB＋テクスチャ約27MBになるため）。
+ *   sample() は同期呼び出しなので、詳細タイルがまだ無い場所は
+ *   粗グリッドの値で答え、詳細は update() で先読みする。
  */
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
+import {
+  parseHeightmapBin,
+  sampleGridCm,
+  sampleTiledCm,
+  terrainTileFileName,
+  terrainTileKey,
+  terrainTilesInRadius,
+  type HeightGridMeta,
+  type TerrainTileData,
+  type TerrainTilesManifest,
+} from './terrainData.ts'
 
-interface HeightmapMeta {
-  originX: number
-  originZ: number
-  spacing: number
-  cols: number
-  rows: number
+interface HeightmapMeta extends HeightGridMeta {
   /** 標高（cm 単位の int16 が2面分）を base64 にしたもの */
   data: string
 }
@@ -36,38 +50,77 @@ export const TERRAIN_GLSL = /* glsl */ `
 `
 
 const TILE = 1000
+/**
+ * 詳細タイルを先読みする半径（m）。道路ネットワークの常駐半径3,500mと
+ * 地形メッシュの最大半径（最高画質の roadRadius 3,200m）を覆い、
+ * 地域再読み込みまでの移動（2,000m）でも足元が粗グリッドに戻らない幅。
+ * 5kmタイルで半径4,500mは最大9枚・約2.3MB（通常は4枚前後・約1MB）
+ */
+const DETAIL_RADIUS = 4500
+/** 詳細タイルを捨てる距離（m）。先読み半径より大きく取り、境界で読み直さない */
+const DETAIL_DROP_RADIUS = 7500
+
+interface TerrainSource {
+  meta: HeightGridMeta
+  /** 従来形式: 全域2面。タイル形式では null */
+  surfaceCm: Int16Array | null
+  groundCm: Int16Array | null
+  /** タイル形式: manifest＋粗グリッド＋読み込み済み詳細タイル */
+  manifest: TerrainTilesManifest | null
+  coarseCm: Int16Array | null
+  baseUrl: string
+}
 
 export class Terrain {
   readonly root = new THREE.Group()
-  /** タイルの定義（中心とグリッド範囲）。メッシュは近づいた分だけ作る */
+  /** メッシュタイルの定義（中心とグリッド範囲）。メッシュは近づいた分だけ作る */
   private tileDefs: { cx: number; cz: number; ix0: number; iz0: number; ix1: number; iz1: number }[] = []
   private built = new Map<number, THREE.Mesh>()
   private pendingWorkCount = 0
   private material: THREE.MeshStandardMaterial | null = null
   /**
    * 地面の標高（cm 単位の int16。範囲拡大を見越した軽量化で、以前の
-   * Float32Array 2面から半分にした。23区全域で約24MB→約12MB、
-   * 川崎・横浜・千葉等まで広げると数倍になるため保持形式が効く。
-   * sample() とメッシュ生成で m に直して使う）
+   * Float32Array 2面から半分にした。23区全域で約24MB→約12MB。
+   * タイル形式では全域を持たず、粗グリッド＋近傍の詳細タイルだけを持つ）
    */
-  private groundCm: Int16Array
-  /** 地形メッシュ用の標高（水域の中は水底。cm 単位の int16） */
-  private surfaceCm: Int16Array
+  private groundCm: Int16Array | null
+  /** 地形メッシュ用の標高（水域の中は水底。cm 単位の int16。従来形式のみ） */
+  private surfaceCm: Int16Array | null
+  private manifest: TerrainTilesManifest | null
+  private coarseCm: Int16Array | null
+  private dataTiles = new Map<string, TerrainTileData>()
+  private loadingTiles = new Set<string>()
+  private failedTiles = new Map<string, number>()
+  private baseUrl: string
   private texture: THREE.DataTexture | null = null
   private textureBase = -2
   private textureScale = 102
 
   private constructor(
-    private meta: HeightmapMeta,
-    surfaceCm: Int16Array,
-    groundCm: Int16Array,
+    private meta: HeightGridMeta,
+    source: TerrainSource,
   ) {
-    this.surfaceCm = surfaceCm
-    this.groundCm = groundCm
+    this.surfaceCm = source.surfaceCm
+    this.groundCm = source.groundCm
+    this.manifest = source.manifest
+    this.coarseCm = source.coarseCm
+    this.baseUrl = source.baseUrl
     this.prepareTiles()
   }
 
-  static async load(baseUrl: string): Promise<Terrain | null> {
+  /**
+   * center は常駐中心（スポーン地点・保存位置）。タイル形式では
+   * その周りの詳細タイルを先に読む。省略時は原点付近。
+   */
+  static async load(baseUrl: string, center?: { x: number; z: number }): Promise<Terrain | null> {
+    try {
+      const tiled = await Terrain.loadTiled(baseUrl, center ?? { x: 0, z: 0 })
+      if (tiled) return tiled
+    } catch (e) {
+      // manifest はあるのに粗グリッドが読めない等。従来形式が残っていれば
+      // そちらで続ける（23区へタイルを足した直後の切り戻しも効く）
+      console.warn('[地形] タイル形式が読めなかったため従来形式に切り替えます。', e)
+    }
     try {
       // heightmap.bin（1行目がメタJSON、続けてint16の標高）があればそちらを読む。
       // base64入りJSONより約4割小さく、解析も速い（npm run data:terrain-bin で作る）
@@ -77,17 +130,9 @@ export class Terrain {
       let binOk = false
       if (binRes?.ok) {
         try {
-          const buf = await binRes.arrayBuffer()
-          const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096))
-          const nl = head.indexOf(10)
-          if (nl < 0) throw new Error('heightmap.bin にメタJSONの行がありません')
-          meta = JSON.parse(new TextDecoder().decode(head.subarray(0, nl))) as HeightmapMeta
-          // メタJSONの長さ次第で int16 の開始位置が奇数バイトになる。
-          // そのまま Int16Array(buf, nl + 1) を作ると例外になり、地形全体が
-          // 読めなくなって建物・看板等が標高0に置かれ、道路だけ標高ぶん浮く
-          // （都区内全域化の heightmap.bin はヘッダ189バイトで実際に起きた）。
-          // slice でコピーして先頭から読むことでアライメントを吸収する
-          cm = new Int16Array(buf.slice(nl + 1))
+          const parsed = parseHeightmapBin<HeightmapMeta>(await binRes.arrayBuffer())
+          meta = parsed.meta
+          cm = parsed.cm
           binOk = true
         } catch (e) {
           console.warn('[地形] heightmap.bin が読めなかったため heightmap.json に切り替えます。', e)
@@ -106,66 +151,138 @@ export class Terrain {
       // 元データ自体が cm 単位の int16 2面なので、そのまま保持する
       // （Float32 へ広げると保持メモリが2倍になる。範囲拡大対策）
       if (cm.length < n * 2) throw new Error(`heightmap の標高が不足しています（${cm.length} < ${n * 2}）`)
-      return new Terrain(meta, cm.subarray(0, n), cm.subarray(n, n * 2))
+      return new Terrain(meta, {
+        meta,
+        surfaceCm: cm.subarray(0, n),
+        groundCm: cm.subarray(n, n * 2),
+        manifest: null,
+        coarseCm: null,
+        baseUrl,
+      })
     } catch (e) {
       console.warn('[地形] 標高データ（data/terrain/heightmap）が読み込めませんでした。npm run data:terrain で作成してください。', e)
       return null
     }
   }
 
-  /** 地面の標高（m）。範囲外は 0 */
-  sample(x: number, z: number): number {
-    return this.sampleGrid(this.groundCm, x, z)
+  /**
+   * タイル形式を読む。manifest がなければ null（従来形式へ）。
+   * manifest はあるのに粗グリッドが壊れていれば例外（呼び出し側で
+   * 従来形式へ切り替える）。詳細タイルの個別失敗は粗グリッドで
+   * 続けられるため、ここでは止めない（update で再試行する）。
+   */
+  private static async loadTiled(
+    baseUrl: string,
+    center: { x: number; z: number },
+  ): Promise<Terrain | null> {
+    let manifest: TerrainTilesManifest
+    try {
+      const res = await fetch(`${baseUrl}/tiles/manifest.json`)
+      if (!res.ok) return null
+      manifest = (await res.json()) as TerrainTilesManifest
+    } catch {
+      // manifest がない（SPAフォールバックでHTMLが返る場合を含む）のは
+      // 従来形式のデータなので、警告なしで従来形式へ落とす
+      return null
+    }
+    if (
+      manifest.version !== 1 ||
+      !(manifest.cols > 1) || !(manifest.rows > 1) ||
+      !(manifest.tileCells > 0) || !manifest.coarse?.file ||
+      // メッシュタイル（1km）が詳細タイルをまたぐと地表面を引けない
+      manifest.tileCells % Math.round(TILE / manifest.spacing) !== 0
+    ) {
+      console.warn('[地形] tiles/manifest.json の形式が想定と違うため従来形式に切り替えます。')
+      return null
+    }
+    const coarseRes = await fetch(`${baseUrl}/tiles/${manifest.coarse.file}`)
+    if (!coarseRes.ok) throw new Error(`粗グリッド ${manifest.coarse.file} が HTTP ${coarseRes.status}`)
+    const coarse = parseHeightmapBin<HeightGridMeta & { faces?: number }>(
+      await coarseRes.arrayBuffer(),
+    )
+    const coarseN = manifest.coarse.cols * manifest.coarse.rows
+    if (coarse.cm.length < coarseN) {
+      throw new Error(`粗グリッドの標高が不足しています（${coarse.cm.length} < ${coarseN}）`)
+    }
+    const terrain = new Terrain(manifest, {
+      meta: manifest,
+      surfaceCm: null,
+      groundCm: null,
+      manifest,
+      coarseCm: coarse.cm.subarray(0, coarseN),
+      baseUrl,
+    })
+    // 足元の詳細タイルは配置・メッシュ生成の前に揃える
+    await terrain.ensureDataTiles(center.x, center.z, DETAIL_RADIUS)
+    return terrain
   }
 
-  private sampleGrid(gridCm: Int16Array, x: number, z: number): number {
-    const { originX, originZ, spacing, cols, rows } = this.meta
-    const gx = (x - originX) / spacing
-    const gz = (z - originZ) / spacing
-    if (gx < 0 || gz < 0 || gx > cols - 1 || gz > rows - 1) return 0
-    const ix = Math.min(Math.floor(gx), cols - 2)
-    const iz = Math.min(Math.floor(gz), rows - 2)
-    const fx = gx - ix
-    const fz = gz - iz
-    const a = gridCm[iz * cols + ix]
-    const b = gridCm[iz * cols + ix + 1]
-    const c = gridCm[(iz + 1) * cols + ix]
-    const d = gridCm[(iz + 1) * cols + ix + 1]
-    return (a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz) / 100
+  /** 地面の標高（m）。範囲外は 0。タイル形式で詳細が未読み込みの場所は粗グリッドの値 */
+  sample(x: number, z: number): number {
+    if (this.manifest && this.coarseCm) {
+      return sampleTiledCm(this.manifest, this.coarseCm, this.dataTiles, x, z)
+    }
+    return sampleGridCm(this.groundCm!, this.meta, x, z)
   }
 
   /** 建物シェーダー用の標高テクスチャと uniform */
   uniforms(): Record<string, THREE.IUniform> {
     if (!this.texture) {
-      const { cols, rows } = this.meta
-      // 標高テクスチャは8bitのため、範囲内の最低・最高標高に合わせて
-      // スケールを決める。以前は -2〜100m 固定で、横浜・大宮方面の丘陵や
-      // 一都三県の山間部（100m超）では建物の持ち上げが飽和してしまう。
-      // 23区全域では最高約60mのため、刻みも従来0.4mより細かくなる
-      let minCm = Infinity
-      let maxCm = -Infinity
-      for (let i = 0; i < this.groundCm.length; i++) {
-        const v = this.groundCm[i]
-        if (v < minCm) minCm = v
-        if (v > maxCm) maxCm = v
+      // テクスチャの元は従来形式では全域の地面、タイル形式では粗グリッド。
+      // 建物タイルは表示半径内だけ作られるが、シェーダーは全域の座標で
+      // 引くため、テクスチャ自体は全域分を1枚で持つ（粗ければ小さい）
+      const srcCm = this.manifest ? this.coarseCm! : this.groundCm!
+      const cols = this.manifest ? this.manifest.coarse.cols : this.meta.cols
+      const rows = this.manifest ? this.manifest.coarse.rows : this.meta.rows
+      // 標高テクスチャのスケールは範囲内の最低・最高標高に合わせる。
+      // 以前は -2〜100m 固定で、横浜・大宮方面の丘陵や一都三県の山間部
+      // （100m超）では建物の持ち上げが飽和してしまう
+      let minCm: number
+      let maxCm: number
+      if (this.manifest) {
+        minCm = this.manifest.minCm
+        maxCm = this.manifest.maxCm
+      } else {
+        minCm = Infinity
+        maxCm = -Infinity
+        for (let i = 0; i < srcCm.length; i++) {
+          const v = srcCm[i]
+          if (v < minCm) minCm = v
+          if (v > maxCm) maxCm = v
+        }
       }
       this.textureBase = Math.min(-2, Math.floor(minCm / 100))
       this.textureScale = Math.max(1, Math.ceil(maxCm / 100) - this.textureBase)
-      const step = this.textureScale / 255
-      const data = new Uint8Array(cols * rows)
-      for (let i = 0; i < data.length; i++) {
-        data[i] = Math.max(0, Math.min(255, Math.round((this.groundCm[i] / 100 - this.textureBase) / step)))
+      // 8bitテクスチャは標高範囲が広いと刻みが粗くなる（一都三県は
+      // -2〜320mで約1.26m刻みになり、建物が最大0.63m浮く／沈む）。
+      // 刻みが0.5mを超える範囲では half float テクスチャにして刻みを消す。
+      // 線形補間できない環境では従来の8bitに落とす
+      const step8 = this.textureScale / 255
+      if (step8 > 0.5 && halfFloatLinearSupported()) {
+        const data = new Uint16Array(cols * rows)
+        for (let i = 0; i < data.length; i++) {
+          const v = Math.max(0, Math.min(1, (srcCm[i] / 100 - this.textureBase) / this.textureScale))
+          data[i] = THREE.DataUtils.toHalfFloat(v)
+        }
+        this.texture = new THREE.DataTexture(data, cols, rows, THREE.RedFormat, THREE.HalfFloatType)
+      } else {
+        const data = new Uint8Array(cols * rows)
+        for (let i = 0; i < data.length; i++) {
+          data[i] = Math.max(0, Math.min(255, Math.round((srcCm[i] / 100 - this.textureBase) / step8)))
+        }
+        this.texture = new THREE.DataTexture(data, cols, rows, THREE.RedFormat)
       }
-      this.texture = new THREE.DataTexture(data, cols, rows, THREE.RedFormat)
       this.texture.magFilter = THREE.LinearFilter
       this.texture.minFilter = THREE.LinearFilter
       this.texture.wrapS = this.texture.wrapT = THREE.ClampToEdgeWrapping
       this.texture.needsUpdate = true
     }
-    const { originX, originZ, spacing, cols, rows } = this.meta
+    const spacing = this.manifest ? this.manifest.coarse.spacing : this.meta.spacing
+    const cols = this.manifest ? this.manifest.coarse.cols : this.meta.cols
+    const rows = this.manifest ? this.manifest.coarse.rows : this.meta.rows
     return {
       terrainMap: { value: this.texture },
-      terrainOrigin: { value: new THREE.Vector2(originX, originZ) },
+      terrainOrigin: { value: new THREE.Vector2(this.meta.originX, this.meta.originZ) },
       terrainSize: { value: new THREE.Vector2((cols - 1) * spacing, (rows - 1) * spacing) },
       terrainBase: { value: this.textureBase },
       terrainScale: { value: this.textureScale },
@@ -177,18 +294,35 @@ export class Terrain {
    * 以前は全域分のメッシュを読み込み時に全部作っていた（現行範囲で約40MB、
    * 都区内全域では約165MBの頂点データ）ため、iPhone のタブメモリ上限に
    * 触れる主因の一つだった。標高グリッド自体（sample 用）は保持する。
+   * タイル形式では、メッシュの元になる詳細タイルの先読みと破棄もここで行う。
    */
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
     return this.pendingWorkCount
   }
 
-  /** メモリ計測用: 保持している地形タイル数 */
+  /** メモリ計測用: 保持している地形メッシュタイル数 */
   get retainedTileCount(): number {
     return this.built.size
   }
 
+  /** メモリ計測用: 保持している標高データのおおよそのバイト数 */
+  get residentDataBytes(): number {
+    let bytes = (this.surfaceCm?.byteLength ?? 0) + (this.groundCm?.byteLength ?? 0)
+    bytes += this.coarseCm?.byteLength ?? 0
+    for (const t of this.dataTiles.values()) {
+      bytes += t.surfaceCm.byteLength + t.groundCm.byteLength
+    }
+    return bytes
+  }
+
   update(x: number, z: number, radius: number): void {
+    if (this.manifest) {
+      // 詳細タイルはメッシュ半径より広く先読みし、遠いものは捨てる。
+      // 読み込みは非同期で、届くまでの sample() は粗グリッドで答える
+      void this.ensureDataTiles(x, z, Math.max(radius + TILE, DETAIL_RADIUS))
+      this.dropDataTiles(x, z)
+    }
     const r = radius + TILE * 0.71
     // 破棄にはヒステリシスを持たせ、境界で作り直しを繰り返さない
     const dropR = r + TILE
@@ -213,6 +347,11 @@ export class Terrain {
     want.sort((a, b) => a.d - b.d)
     let builtNow = 0
     for (const { i } of want) {
+      if (!this.hasSurfaceData(i)) {
+        // 詳細タイルが届くまでメッシュは作らない（粗グリッドで作ると
+        // 水底が埋まり、届いた後に作り直すまで残るため）
+        continue
+      }
       if (budget-- <= 0) break
       this.buildTile(i)
       builtNow++
@@ -220,7 +359,72 @@ export class Terrain {
     this.pendingWorkCount = want.length - builtNow
   }
 
-  /** タイル定義と共有マテリアルだけ用意する（メッシュは update で作る） */
+  /** メッシュタイル i の地表面データが手元にあるか（従来形式は常にある） */
+  private hasSurfaceData(i: number): boolean {
+    if (!this.manifest) return true
+    const { ix0, iz0 } = this.tileDefs[i]
+    const tx = Math.min(Math.floor(ix0 / this.manifest.tileCells), this.manifest.tileCols - 1)
+    const tz = Math.min(Math.floor(iz0 / this.manifest.tileCells), this.manifest.tileRows - 1)
+    return this.dataTiles.has(terrainTileKey(tx, tz))
+  }
+
+  /** 中心から半径内の詳細タイルを読み込む（読み込み中・失敗直後は除く） */
+  private async ensureDataTiles(cx: number, cz: number, radius: number): Promise<void> {
+    if (!this.manifest) return
+    const now = Date.now()
+    const jobs: Promise<void>[] = []
+    for (const { tx, tz } of terrainTilesInRadius(this.manifest, cx, cz, radius)) {
+      const key = terrainTileKey(tx, tz)
+      if (this.dataTiles.has(key) || this.loadingTiles.has(key)) continue
+      // 失敗したタイルは少し待ってから再試行する（毎フレーム叩かない）
+      if ((this.failedTiles.get(key) ?? 0) > now) continue
+      this.loadingTiles.add(key)
+      jobs.push(
+        this.fetchDataTile(tx, tz)
+          .then((tile) => {
+            this.dataTiles.set(key, tile)
+            this.failedTiles.delete(key)
+          })
+          .catch((e) => {
+            console.warn(`[地形] 詳細タイル ${terrainTileFileName(tx, tz)} が読めませんでした。粗グリッドで続け、後で再試行します。`, e)
+            this.failedTiles.set(key, Date.now() + 10_000)
+          })
+          .finally(() => this.loadingTiles.delete(key)),
+      )
+    }
+    await Promise.all(jobs)
+  }
+
+  private async fetchDataTile(tx: number, tz: number): Promise<TerrainTileData> {
+    const res = await fetch(`${this.baseUrl}/tiles/${terrainTileFileName(tx, tz)}`)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const { meta, cm } = parseHeightmapBin<{
+      tx: number; tz: number; ix0: number; iz0: number; cols: number; rows: number
+    }>(await res.arrayBuffer())
+    const n = meta.cols * meta.rows
+    if (meta.tx !== tx || meta.tz !== tz || cm.length < n * 2) {
+      throw new Error(`詳細タイルの寸法が manifest と合いません（${meta.cols}×${meta.rows}）`)
+    }
+    return {
+      tx, tz, ix0: meta.ix0, iz0: meta.iz0, cols: meta.cols, rows: meta.rows,
+      surfaceCm: cm.subarray(0, n),
+      groundCm: cm.subarray(n, n * 2),
+    }
+  }
+
+  private dropDataTiles(cx: number, cz: number): void {
+    if (!this.manifest) return
+    const tileSize = this.manifest.tileCells * this.manifest.spacing
+    for (const [key, tile] of this.dataTiles) {
+      const x0 = this.manifest.originX + tile.tx * tileSize
+      const z0 = this.manifest.originZ + tile.tz * tileSize
+      const dx = Math.max(x0 - cx, 0, cx - (x0 + tileSize))
+      const dz = Math.max(z0 - cz, 0, cz - (z0 + tileSize))
+      if (Math.hypot(dx, dz) > DETAIL_DROP_RADIUS) this.dataTiles.delete(key)
+    }
+  }
+
+  /** メッシュタイル定義と共有マテリアルだけ用意する（メッシュは update で作る） */
   private prepareTiles(): void {
     const { originX, originZ, spacing, cols, rows } = this.meta
     const material = new THREE.MeshStandardMaterial({
@@ -257,6 +461,19 @@ export class Terrain {
     const { ix0, iz0, ix1, iz1 } = this.tileDefs[i]
     const w = ix1 - ix0 + 1
     const h = iz1 - iz0 + 1
+    // 地表面の標高の出どころ: 従来形式は全域グリッド、タイル形式は
+    // このメッシュタイルを含む詳細タイル（hasSurfaceData で確認済み。
+    // メッシュタイル50セルは詳細タイル250セルの内側に収まる）
+    let surfaceAt: (gx: number, gz: number) => number
+    if (this.manifest) {
+      const tx = Math.min(Math.floor(ix0 / this.manifest.tileCells), this.manifest.tileCols - 1)
+      const tz = Math.min(Math.floor(iz0 / this.manifest.tileCells), this.manifest.tileRows - 1)
+      const tile = this.dataTiles.get(terrainTileKey(tx, tz))!
+      surfaceAt = (gx, gz) => tile.surfaceCm[(gz - tile.iz0) * tile.cols + (gx - tile.ix0)]
+    } else {
+      const surfaceCm = this.surfaceCm!
+      surfaceAt = (gx, gz) => surfaceCm[gz * cols + gx]
+    }
     const pos = new Float32Array(w * h * 3)
     const uv = new Float32Array(w * h * 2)
     for (let j = 0; j < h; j++) {
@@ -267,7 +484,7 @@ export class Terrain {
         const z = originZ + gz * spacing
         const v = j * w + k
         pos[v * 3] = x
-        pos[v * 3 + 1] = this.surfaceCm[gz * cols + gx] / 100 - 0.02
+        pos[v * 3 + 1] = surfaceAt(gx, gz) / 100 - 0.02
         pos[v * 3 + 2] = z
         uv[v * 2] = x / 6
         uv[v * 2 + 1] = z / 6
@@ -301,11 +518,27 @@ export class Terrain {
   }
 }
 
+let halfFloatLinear: boolean | null = null
+/** half float テクスチャを線形補間できるか（標高テクスチャの刻み対策） */
+function halfFloatLinearSupported(): boolean {
+  if (halfFloatLinear !== null) return halfFloatLinear
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2')
+    halfFloatLinear = !!gl?.getExtension('OES_texture_half_float_linear')
+  } catch {
+    halfFloatLinear = false
+  }
+  return halfFloatLinear
+}
+
 /**
  * 道路ネットワークの各点の高さに、地形の標高を足す。
  * 一般道は地面に沿わせ（80mの範囲で平均）、高架・トンネル・掘割は
  * 橋の下の川や谷で路面が沈まないよう、400mの範囲で平均した標高を足す。
  * MOB の位置はエッジと距離で届くので、描画側のネットワークに足すだけで合う。
+ * タイル形式では常駐中心から遠いエッジは粗グリッドの標高になるため、
+ * 標高込みで焼いたネットワーク（data.terrain がある）では呼ばれない
+ * 前提で使う（Game.ts 側で判定している）。
  */
 export function applyTerrainToNetwork(
   net: { edges: { xs: Float32Array; ys: Float32Array; zs: Float32Array; cum: Float32Array; bridge: boolean; tunnel: boolean }[] },

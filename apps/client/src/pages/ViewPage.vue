@@ -27,16 +27,23 @@ import {
   type ViewerPlayer,
 } from '@shutoko/shared'
 import { settings } from '../game/state.ts'
+import { DATA } from '../game/dataSource.ts'
 import { fetchNetworkWithProgress } from '../game/loadingProgress.ts'
+import {
+  fetchTilesManifest,
+  loadCoarseNetwork,
+  shouldUseCoarseForView,
+  type ViewMapOverride,
+} from '../game/networkTilesClient.ts'
 import { WorldMap, type MapView } from '../game/ui/WorldMap.ts'
 import type { OtherPlayer } from '../game/vehicles/RemotePlayers.ts'
 import ServerStats from '../components/ServerStats.vue'
 import { classifyClose, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
 import { platformKind } from '../platform.ts'
 
-const DATA = `${import.meta.env.BASE_URL}data`
-
 const canvas = ref<HTMLCanvasElement>()
+/** 粗グラフのみの地図か（生活道路が出ないことの注記用） */
+const coarseMap = ref(false)
 const status = ref('道路データを読み込み中…')
 const mobCount = ref(0)
 /** MOB の点が上限を超えて間引かれているか（台数表示の注記用） */
@@ -324,12 +331,32 @@ function connect() {
 
 onMounted(async () => {
   raf = requestAnimationFrame(frame)
-  const res = await fetchNetworkWithProgress(`${DATA}/road/network`, decodeNetwork, () => {})
-  if (!res.ok || !res.data) {
-    status.value = '道路データがありません（npm run data で作成してください）'
-    return
+  // 道路網は地図描画＋渋滞区間描画のためだけに持つ。全域が大きい
+  // （一都三県級）場合は粗い全体グラフだけを部分構築し、初期ダウンロードと
+  // ヒープを抑える（生活道路とその渋滞表示は出ない）。23区級では従来どおり
+  // 全域構築で見た目を保つ。?viewMap=coarse|full で明示指定もできる。
+  // 粗グラフが無い・取れない環境では従来方式へフォールバックする
+  const q = new URLSearchParams(location.search).get('viewMap')
+  const override: ViewMapOverride = q === 'coarse' || q === 'full' ? q : null
+  const manifest = await fetchTilesManifest(DATA)
+  const coarse = shouldUseCoarseForView(manifest, override)
+    ? await loadCoarseNetwork(DATA, manifest)
+    : null
+  if (coarse) {
+    coarseMap.value = true
+    net = new RoadNetwork(coarse.data, {
+      partial: true,
+      totalEdges: coarse.manifest.totalEdges,
+      totalAllEdges: coarse.manifest.totalAllEdges,
+    })
+  } else {
+    const res = await fetchNetworkWithProgress(`${DATA}/road/network`, decodeNetwork, () => {})
+    if (!res.ok || !res.data) {
+      status.value = '道路データがありません（npm run data で作成してください）'
+      return
+    }
+    net = new RoadNetwork(res.data)
   }
-  net = new RoadNetwork(res.data)
   worldMap = new WorldMap(
     net,
     `${DATA}/water/water.json`,
@@ -394,7 +421,10 @@ onBeforeUnmount(() => {
           <button class="btn" @click="fitAll">全体</button>
         </div>
       </div>
-      <p class="hint">ドラッグで移動、ホイール・ピンチで拡大縮小できます。地図は北が上です。</p>
+      <p class="hint">
+        ドラッグで移動、ホイール・ピンチで拡大縮小できます。地図は北が上です。
+        <template v-if="coarseMap">範囲が広いため地図は幹線のみ表示で、生活道路とその渋滞表示は出ません。</template>
+      </p>
 
       <h2 class="stats-title">サーバー負荷</h2>
       <ServerStats />

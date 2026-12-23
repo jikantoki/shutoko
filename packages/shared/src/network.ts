@@ -818,8 +818,12 @@ export class RoadNetwork {
     let nx = 0
     let pv = 0
     let bn = 0
-    for (const e of all) {
-      const i = e.id
+    // CSRの添字は常駐順の連番で、全域IDとは分けて持つ（SimEdge.id は全域IDのまま）。
+    // 全域構築では allEdges の並びがID順なので添字=IDとなり従来と同一。
+    // 部分構築（近傍タイル＋粗グラフ）でも添字が溢れず、オフラインWorkerの
+    // タイル化（O-1）の前提になる。next / prev / turnBans の中身は全域IDのまま
+    for (let i = 0; i < all.length; i++) {
+      const e = all[i]
       store.from[i] = e.from
       store.to[i] = e.to
       store.lanes[i] = e.lanes
@@ -869,14 +873,19 @@ export class RoadNetwork {
     store.nextStart[n] = nx
     store.prevStart[n] = pv
     store.banStart[n] = bn
-    // フライウェイトは全配列で同一インスタンスを共有する（edges[i] === allEdges[i] 等の
-    // 同一性を保つ。TrafficSim の pool / entries も同じものを指す）
+    // フライウェイトは全配列で同一インスタンスを共有する（同一エッジは
+    // edges / allEdges / simEdges / groundEdges のどこから引いても同じもの。
+    // TrafficSim の pool / entries も同じものを指す）
     const fly: Edge[] = new Array(n)
-    for (let i = 0; i < n; i++) fly[i] = new SimEdge(store, i) as unknown as Edge
+    const flyById = new Map<number, Edge>()
+    for (let i = 0; i < n; i++) {
+      fly[i] = new SimEdge(store, i, all[i].id) as unknown as Edge
+      flyById.set(all[i].id, fly[i])
+    }
     const w = this as unknown as { edges: Edge[]; allEdges: Edge[]; simEdges: Edge[]; groundEdges: Edge[]; points: PointData[] }
-    w.edges = this.edges.map((e) => fly[e.id])
-    w.simEdges = this.simEdges.map((e) => fly[e.id])
-    w.groundEdges = this.groundEdges.map((e) => fly[e.id])
+    w.edges = this.edges.map((e) => flyById.get(e.id)!)
+    w.simEdges = this.simEdges.map((e) => flyById.get(e.id)!)
+    w.groundEdges = this.groundEdges.map((e) => flyById.get(e.id)!)
     w.allEdges = fly
     w.points = []
     this.edgeMap = null
@@ -2040,23 +2049,27 @@ const SIM_FLAG_STOP_SIGN = 64
  */
 class SimEdge {
   private readonly s: SimEdgeStore
+  /** CSRの添字（常駐順の連番。部分構築では全域IDと一致しない） */
+  private readonly idx: number
+  /** 全域エッジID（MOBスナップショット・渋滞区間と一致する番号） */
   readonly id: number
 
-  constructor(store: SimEdgeStore, id: number) {
+  constructor(store: SimEdgeStore, idx: number, id: number) {
     this.s = store
+    this.idx = idx
     this.id = id
   }
 
-  get from(): number { return this.s.from[this.id] }
-  get to(): number { return this.s.to[this.id] }
-  get lanes(): number { return this.s.lanes[this.id] }
-  get width(): number { return this.s.width[this.id] }
-  get limit(): number { return this.s.limit[this.id] }
-  get kind(): RoadKind { return SIM_KINDS[this.s.kind[this.id]] }
-  get link(): boolean { return (this.s.flags[this.id] & SIM_FLAG_LINK) !== 0 }
-  get oneway(): boolean { return (this.s.flags[this.id] & SIM_FLAG_ONEWAY) !== 0 }
-  get bridge(): boolean { return (this.s.flags[this.id] & SIM_FLAG_BRIDGE) !== 0 }
-  get tunnel(): boolean { return (this.s.flags[this.id] & SIM_FLAG_TUNNEL) !== 0 }
+  get from(): number { return this.s.from[this.idx] }
+  get to(): number { return this.s.to[this.idx] }
+  get lanes(): number { return this.s.lanes[this.idx] }
+  get width(): number { return this.s.width[this.idx] }
+  get limit(): number { return this.s.limit[this.idx] }
+  get kind(): RoadKind { return SIM_KINDS[this.s.kind[this.idx]] }
+  get link(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_LINK) !== 0 }
+  get oneway(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_ONEWAY) !== 0 }
+  get bridge(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_BRIDGE) !== 0 }
+  get tunnel(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_TUNNEL) !== 0 }
   /** 表示用文字列は詰め替えで捨てる */
   get name(): string { return '' }
   get ref(): string { return '' }
@@ -2065,40 +2078,40 @@ class SimEdge {
    * 次のエッジ（CSR の subarray。length・添字・反復・indexOf・filter は
    * number[] と同じに使えるが、push 等の変更はできない）
    */
-  get next(): Int32Array { return this.s.nextIds.subarray(this.s.nextStart[this.id], this.s.nextStart[this.id + 1]) }
-  get prev(): Int32Array { return this.s.prevIds.subarray(this.s.prevStart[this.id], this.s.prevStart[this.id + 1]) }
-  get xs(): Float32Array { return this.s.xs.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
-  get ys(): Float32Array { return this.s.ys.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
-  get zs(): Float32Array { return this.s.zs.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
-  get cum(): Float32Array { return this.s.cum.subarray(this.s.ptStart[this.id], this.s.ptStart[this.id + 1]) }
-  get length(): number { return this.s.length[this.id] }
-  get cx(): number { return this.s.cx[this.id] }
-  get cz(): number { return this.s.cz[this.id] }
-  get radius(): number { return this.s.radius[this.id] }
-  get sim(): boolean { return (this.s.flags[this.id] & SIM_FLAG_SIM) !== 0 }
+  get next(): Int32Array { return this.s.nextIds.subarray(this.s.nextStart[this.idx], this.s.nextStart[this.idx + 1]) }
+  get prev(): Int32Array { return this.s.prevIds.subarray(this.s.prevStart[this.idx], this.s.prevStart[this.idx + 1]) }
+  get xs(): Float32Array { return this.s.xs.subarray(this.s.ptStart[this.idx], this.s.ptStart[this.idx + 1]) }
+  get ys(): Float32Array { return this.s.ys.subarray(this.s.ptStart[this.idx], this.s.ptStart[this.idx + 1]) }
+  get zs(): Float32Array { return this.s.zs.subarray(this.s.ptStart[this.idx], this.s.ptStart[this.idx + 1]) }
+  get cum(): Float32Array { return this.s.cum.subarray(this.s.ptStart[this.idx], this.s.ptStart[this.idx + 1]) }
+  get length(): number { return this.s.length[this.idx] }
+  get cx(): number { return this.s.cx[this.idx] }
+  get cz(): number { return this.s.cz[this.idx] }
+  get radius(): number { return this.s.radius[this.idx] }
+  get sim(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_SIM) !== 0 }
   set sim(v: boolean) { this.setFlag(SIM_FLAG_SIM, v) }
-  get reverseOf(): number { return this.s.reverseOf[this.id] }
-  set reverseOf(v: number) { this.s.reverseOf[this.id] = v }
-  get reverseId(): number { return this.s.reverseId[this.id] }
-  set reverseId(v: number) { this.s.reverseId[this.id] = v }
-  get signal(): number { return this.s.signal[this.id] }
-  set signal(v: number) { this.s.signal[this.id] = v }
-  get signalOffset(): number { return this.s.signalOffset[this.id] }
-  set signalOffset(v: number) { this.s.signalOffset[this.id] = v }
-  get signalGreen(): number { return this.s.signalGreen[this.id] }
-  set signalGreen(v: number) { this.s.signalGreen[this.id] = v }
-  get signalStart(): number { return this.s.signalStart[this.id] }
-  set signalStart(v: number) { this.s.signalStart[this.id] = v }
-  get signalGroup(): number { return this.s.signalGroup[this.id] }
-  set signalGroup(v: number) { this.s.signalGroup[this.id] = v }
-  get innerSignal(): boolean { return (this.s.flags[this.id] & SIM_FLAG_INNER_SIGNAL) !== 0 }
+  get reverseOf(): number { return this.s.reverseOf[this.idx] }
+  set reverseOf(v: number) { this.s.reverseOf[this.idx] = v }
+  get reverseId(): number { return this.s.reverseId[this.idx] }
+  set reverseId(v: number) { this.s.reverseId[this.idx] = v }
+  get signal(): number { return this.s.signal[this.idx] }
+  set signal(v: number) { this.s.signal[this.idx] = v }
+  get signalOffset(): number { return this.s.signalOffset[this.idx] }
+  set signalOffset(v: number) { this.s.signalOffset[this.idx] = v }
+  get signalGreen(): number { return this.s.signalGreen[this.idx] }
+  set signalGreen(v: number) { this.s.signalGreen[this.idx] = v }
+  get signalStart(): number { return this.s.signalStart[this.idx] }
+  set signalStart(v: number) { this.s.signalStart[this.idx] = v }
+  get signalGroup(): number { return this.s.signalGroup[this.idx] }
+  set signalGroup(v: number) { this.s.signalGroup[this.idx] = v }
+  get innerSignal(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_INNER_SIGNAL) !== 0 }
   set innerSignal(v: boolean) { this.setFlag(SIM_FLAG_INNER_SIGNAL, v) }
-  get stopSign(): boolean { return (this.s.flags[this.id] & SIM_FLAG_STOP_SIGN) !== 0 }
+  get stopSign(): boolean { return (this.s.flags[this.idx] & SIM_FLAG_STOP_SIGN) !== 0 }
   set stopSign(v: boolean) { this.setFlag(SIM_FLAG_STOP_SIGN, v) }
   /** 方向規制（読むたびに組み立てる。判定は banned() が CSR を直接引く） */
   get turnBans(): { to: number; t?: [number, number] }[] {
     const out: { to: number; t?: [number, number] }[] = []
-    for (let i = this.s.banStart[this.id]; i < this.s.banStart[this.id + 1]; i++) {
+    for (let i = this.s.banStart[this.idx]; i < this.s.banStart[this.idx + 1]; i++) {
       out.push(this.s.banT0[i] < 0 ? { to: this.s.banTo[i] } : { to: this.s.banTo[i], t: [this.s.banT0[i], this.s.banT1[i]] })
     }
     return out
@@ -2113,13 +2126,13 @@ class SimEdge {
   get taperEnd(): null { return null }
 
   private setFlag(flag: number, v: boolean): void {
-    if (v) this.s.flags[this.id] |= flag
-    else this.s.flags[this.id] &= ~flag
+    if (v) this.s.flags[this.idx] |= flag
+    else this.s.flags[this.idx] &= ~flag
   }
 
   /** 終点から edge へ進むのが禁止されているか（Edge.banned と同じ） */
   banned(to: number, hour: number): boolean {
-    for (let i = this.s.banStart[this.id]; i < this.s.banStart[this.id + 1]; i++) {
+    for (let i = this.s.banStart[this.idx]; i < this.s.banStart[this.idx + 1]; i++) {
       if (this.s.banTo[i] !== to) continue
       if (this.s.banT0[i] < 0 || inTime([this.s.banT0[i], this.s.banT1[i]], hour)) return true
     }
@@ -2131,12 +2144,12 @@ class SimEdge {
   }
 
   get pointCount(): number {
-    return this.s.ptStart[this.id + 1] - this.s.ptStart[this.id]
+    return this.s.ptStart[this.idx + 1] - this.s.ptStart[this.idx]
   }
 
   /** 距離 s が何番目の区間にあるか（Edge.segmentAt と同じ二分探索） */
   segmentAt(s: number): number {
-    const start = this.s.ptStart[this.id]
+    const start = this.s.ptStart[this.idx]
     const cum = this.s.cum
     let lo = 0
     let hi = this.pointCount - 2

@@ -8,6 +8,8 @@
  * 常駐範囲を大きく外れたら、位置を sessionStorage に残して再読み込みし、
  * 新しい中心で組み立て直す（RoadNetwork を保持する部品が多いため、
  * その場での差し替えではなく地域単位の再構築にしている）。
+ * 配達・ナビ等の継続状態は regionResume.ts が別に保存・復元し、
+ * 報酬に直結する仕事の状態はサーバーDB（jobs）が正になる。
  */
 import {
   NetworkTileLoader,
@@ -18,8 +20,17 @@ import {
 
 /** 近傍タイルを常駐させる半径（m） */
 export const RESIDENT_RADIUS = 3500
-/** 中心からこれだけ離れたら地域を読み込み直す（m） */
-export const REGION_RELOAD_DIST = 2000
+/**
+ * 中心からこれだけ離れたら地域を読み込み直す（m）。
+ * 以前は配達・案内中だけ 3,000m まで遅らせていた（再読み込みで状態が
+ * 消えたため）。状態保存・復元（regionResume.ts）で消えなくなったので、
+ * 全て 3,000m に統一して再読み込みの頻度自体を下げる。常駐半径
+ * 3,500m に対して前方 500m 分の詳細道路が残る距離で、配達・案内中は
+ * 従来もこの距離まで走れていた。
+ */
+export const REGION_RELOAD_DIST = 3000
+/** 復元する目的地まわりで追加常駐させる半径（m。目的地エッジと接続部用） */
+export const RESUME_DEST_RADIUS = 700
 
 const REGION_POS_KEY = 'shutoko.regionPos'
 const REGION_JUMP_KEY = 'shutoko.regionJump'
@@ -101,6 +112,68 @@ async function fetchBin(url: string): Promise<NetworkData | null> {
   }
 }
 
+/** タイルmanifestを読む。なければ・壊れていれば null（従来方式へフォールバック） */
+export async function fetchTilesManifest(
+  baseUrl: string,
+): Promise<NetworkTilesManifest | null> {
+  try {
+    const res = await fetch(`${baseUrl}/road/tiles/manifest.json`)
+    if (!res.ok) return null
+    const manifest = (await res.json()) as NetworkTilesManifest
+    if (manifest.version !== 1 || !Array.isArray(manifest.tiles)) return null
+    if (!manifest.coarse?.file || !Number.isFinite(manifest.totalEdges)) return null
+    return manifest
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 観覧画面（/view）で粗グラフだけを使う全域エッジ数のしきい値。
+ * 23区（464,310本）は従来どおり全域構築で生活道路まで出し、東京都内全域
+ * （943,742本・構築ヒープ増分約1.7GB）や一都三県級では粗グラフのみにして
+ * スマホ観覧のメモリ落ちと初期ダウンロード量を避けるための線引き。
+ */
+export const VIEW_COARSE_EDGE_THRESHOLD = 600_000
+
+export type ViewMapOverride = 'coarse' | 'full' | null
+
+/** /view が粗グラフのみで構築すべきか（override は ?viewMap=coarse|full の明示指定） */
+export function shouldUseCoarseForView(
+  manifest: NetworkTilesManifest | null,
+  override: ViewMapOverride = null,
+): boolean {
+  if (!manifest) return false
+  if (override === 'coarse') return true
+  if (override === 'full') return false
+  return manifest.totalEdges > VIEW_COARSE_EDGE_THRESHOLD
+}
+
+export interface CoarseNetworkResult {
+  data: NetworkData
+  manifest: NetworkTilesManifest
+}
+
+/**
+ * 粗い全体グラフだけを読み込む（/view 用。タイルは読まない）。
+ * manifest が無い・粗グラフが取れない場合は null で、呼び出し側は
+ * 従来どおり network.bin 全域へフォールバックする。
+ * 代償: 生活道路とその渋滞表示は出ない（幹線＋ランプのみの地図になる）。
+ */
+export async function loadCoarseNetwork(
+  baseUrl: string,
+  manifest?: NetworkTilesManifest | null,
+): Promise<CoarseNetworkResult | null> {
+  const m = manifest ?? (await fetchTilesManifest(baseUrl))
+  if (!m) return null
+  const data = await fetchBin(`${baseUrl}/road/tiles/${m.coarse.file}`)
+  if (!data) return null
+  console.info(
+    `[観覧地図] 粗グラフのみで構築: エッジ ${data.edges.length} 本（全域 ${m.totalEdges} 本）`,
+  )
+  return { data, manifest: m }
+}
+
 /**
  * タイル分割データがあれば近傍分だけ読み込む。なければ null。
  * baseUrl は data フォルダ（末尾スラッシュなし）。
@@ -109,16 +182,10 @@ export async function loadTileNetwork(
   baseUrl: string,
   center: { x: number; z: number },
   onRatio?: (ratio: number) => void,
+  extraCenters: { x: number; z: number }[] = [],
 ): Promise<TileNetworkResult | null> {
-  let manifest: NetworkTilesManifest
-  try {
-    const res = await fetch(`${baseUrl}/road/tiles/manifest.json`)
-    if (!res.ok) return null
-    manifest = (await res.json()) as NetworkTilesManifest
-    if (manifest.version !== 1 || !Array.isArray(manifest.tiles)) return null
-  } catch {
-    return null
-  }
+  const manifest = await fetchTilesManifest(baseUrl)
+  if (!manifest) return null
   const loader = new NetworkTileLoader(
     manifest,
     (_key, file) => fetchBin(`${baseUrl}/road/tiles/${file}`),
@@ -128,7 +195,13 @@ export async function loadTileNetwork(
   const coarse = await loader.loadCoarse()
   if (!coarse) return null
   onRatio?.(0.4)
-  await loader.ensureAround(center.x, center.z, RESIDENT_RADIUS, RESIDENT_RADIUS)
+  // 主中心（プレイヤー周辺）に加え、復元するナビ・配達の目的地まわりも
+  // 小さな半径で常駐させる。目的地のエッジが常駐外だと経路探索が
+  // 「目的地の道路が見つかりません」で失敗し、案内を再開できないため
+  await loader.ensureAreas([
+    { x: center.x, z: center.z, radius: RESIDENT_RADIUS },
+    ...extraCenters.map((c) => ({ x: c.x, z: c.z, radius: RESUME_DEST_RADIUS })),
+  ])
   onRatio?.(1)
   const stats = loader.stats()
   console.info(

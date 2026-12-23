@@ -271,6 +271,12 @@ export class PlayerCar {
     this.applyLights()
   }
 
+  /** ライトの手動状態を復元する（地域再読み込みをまたぐ継続用。null = 自動） */
+  setLightsOverride(on: boolean | null): void {
+    this.lightsOverride = on
+    this.applyLights()
+  }
+
   setNight(night: number): void {
     this.night = night
     this.lightLevel = 0.45 + 0.55 * night

@@ -33,7 +33,7 @@ declare(strict_types=1);
  *   POST /me/violations   {kind, place, accident} 違反・事故の記録（追加のみ）
  *   POST /me/progress     {odometerKm, fuel, position} 走行距離・燃料・位置
  *   POST /me/jobs/offer   依頼の登録（基本報酬はサーバー計算）
- *   POST /me/jobs/{id}/accept|pickup|complete|cancel  受注・集荷・完了・取消
+ *   POST /me/jobs/{id}/accept|pickup|complete|cancel|auto  受注・集荷・完了・取消
  *   POST /internal/coins/adjust {userId, delta, reason, idempotencyKey}
  *                         ゲームサーバー専用（X-Internal-Key 必須）
  *   POST /internal/access/batch {records}
@@ -429,7 +429,7 @@ try {
         respond(200, ['ok' => true] + $service->createJobOffer($secretId, jsonBody()));
         return;
     }
-    if ($method === 'POST' && preg_match('#^/me/jobs/(\d+)/(accept|pickup|complete|cancel)$#', $path, $m)) {
+    if ($method === 'POST' && preg_match('#^/me/jobs/(\d+)/(accept|pickup|complete|cancel|auto)$#', $path, $m)) {
         $jobId = (int) $m[1];
         $body = jsonBody();
         $result = match ($m[2]) {
@@ -439,6 +439,7 @@ try {
                 (float) ($body['playerX'] ?? 0), (float) ($body['playerZ'] ?? 0),
             ),
             'pickup' => $service->pickupJob($secretId, $jobId),
+            'auto' => $service->reportJobAuto($secretId, $jobId),
             'complete' => $service->completeJob($secretId, $jobId, !empty($body['autoUsed'])),
             default => $service->cancelJob($secretId, $jobId),
         };

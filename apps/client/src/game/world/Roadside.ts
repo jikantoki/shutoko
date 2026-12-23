@@ -13,6 +13,8 @@
  * 植樹帯は 30m 以上続く所だけにし、歩道の幅は前後でならす。交差点の口から 8m の間は標準の歩道・植樹帯なしに戻し
  * （交差点の角は標準の歩道の幅で作ってある）、そこから 6m かけて広げる。中央分離帯の側は対象外。
  * 標準と変わらない道路は、今までどおり路面の絵に描いた歩道を使う。
+ * setback.bin は全域分を1ファイルで持ち（23区で約2MB、一都三県でも約6〜8MB見込み）、
+ * 添字は全域エッジID。タイル方式の部分構築でもそのまま引けるためタイル化はしない。
  */
 import { isMedianSide, junctionsOf, sidewalkWidth, type Edge, type RoadNetwork } from '@shutoko/shared'
 
@@ -37,30 +39,58 @@ export interface SideProfile {
 const raws = new WeakMap<RoadNetwork, RawData>()
 const profiles = new WeakMap<RoadNetwork, Map<number, SideProfile | null>>()
 
+/**
+ * setback.bin を解析する（形式が違う・途中で切れている場合は null）。
+ * ヘッダのエッジ数は生成時の全域の本数で、添字は全域エッジID。
+ * タイル方式の部分構築では常駐分（net.edges.length）より多いのが正常なので、
+ * 呼び出し側は全域の本数（部分構築では manifest の totalEdges 由来の
+ * net.edgeIdCapacity、全域構築では net.edges.length）を渡して照合すること。
+ * 以前は常駐分と比較していたため、タイル方式では常に対象外になり、
+ * 広い歩道・植樹帯・中央分離帯プロファイルが標準歩道に戻っていた。
+ */
+export function parseSetbackData(buf: Uint8Array, expectedEdges: number): RawData | null {
+  if (buf.byteLength < 8 || String.fromCharCode(...buf.subarray(0, 4)) !== 'SBK1') return null
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const edges = dv.getUint32(4, true)
+  if (edges !== expectedEdges) return null
+  const count = new Uint16Array(edges)
+  const offset = new Uint32Array(edges)
+  let o = 8
+  for (let i = 0; i < edges; i++) {
+    if (o + 2 > buf.byteLength) return null
+    const n = dv.getUint16(o, true)
+    count[i] = n
+    offset[i] = o + 2
+    o += 2 + n * 2
+    if (o > buf.byteLength) return null
+  }
+  return { count, offset, bytes: buf }
+}
+
 /** すき間のデータを読み込む（なければ何もしない = 今までどおりの歩道） */
 export async function loadRoadside(net: RoadNetwork, url: string): Promise<void> {
   try {
     const res = await fetch(url)
     if (!res.ok) return
     const buf = new Uint8Array(await res.arrayBuffer())
-    if (buf.byteLength < 8 || String.fromCharCode(...buf.subarray(0, 4)) !== 'SBK1') return
-    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
-    const edges = dv.getUint32(4, true)
-    if (edges !== net.edges.length) {
-      console.warn('[歩道] setback.bin が道路データと合いません。npm run data:setback で作り直してください')
+    // 部分構築では全域の本数（edgeIdCapacity）、全域構築では常駐分＝全域分と照合する。
+    // 全域構築でIDが疎な合成データでも従来どおり通るよう、常駐分との一致も受け付ける
+    const expected = net.partial ? net.edgeIdCapacity : net.edges.length
+    const raw = parseSetbackData(buf, expected) ??
+      (net.partial ? null : parseSetbackData(buf, net.edgeIdCapacity))
+    if (!raw) {
+      const declared =
+        buf.byteLength >= 8 && String.fromCharCode(...buf.subarray(0, 4)) === 'SBK1'
+          ? new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(4, true)
+          : null
+      console.warn(
+        `[歩道] setback.bin が道路データと合いません（setback ${declared ?? '形式不明'} 本 / 道路 全域 ${expected} 本・常駐 ${net.edges.length} 本）。npm run data:setback で作り直してください`,
+      )
       return
     }
-    const count = new Uint16Array(edges)
-    const offset = new Uint32Array(edges)
-    let o = 8
-    for (let i = 0; i < edges; i++) {
-      const n = dv.getUint16(o, true)
-      count[i] = n
-      offset[i] = o + 2
-      o += 2 + n * 2
-    }
-    raws.set(net, { count, offset, bytes: buf })
+    raws.set(net, raw)
     profiles.delete(net)
+    medians.delete(net)
   } catch (e) {
     console.warn('[歩道] setback.bin を読み込めませんでした', e)
   }
@@ -80,7 +110,7 @@ export function sideProfile(net: RoadNetwork, e: Edge, side: number): SideProfil
 
 function computeProfile(net: RoadNetwork, e: Edge, side: number): SideProfile | null {
   const raw = raws.get(net)
-  if (!raw) return null
+  if (!raw || e.id < 0 || e.id >= raw.count.length) return null
   const n = raw.count[e.id]
   if (!n) return null
   const base = sidewalkWidth(e)
@@ -187,7 +217,7 @@ export function medianProfile(net: RoadNetwork, e: Edge, side: number): MedianPr
   if (p !== undefined) return p
   p = null
   const raw = raws.get(net)
-  const n = raw ? raw.count[e.id] : 0
+  const n = raw && e.id >= 0 && e.id < raw.count.length ? raw.count[e.id] : 0
   if (raw && n && isMedianSide(junctionsOf(net), e, side)) {
     const at = raw.offset[e.id] + (side < 0 ? 0 : n)
     const half = new Float32Array(n)
