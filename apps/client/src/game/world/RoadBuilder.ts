@@ -17,7 +17,7 @@ import { releaseAfterUpload } from './gpuOnly.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type Junction, type JunctionArm } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
-import { RoadLayout, WALL_GAP, edgeNormals, type EdgeLayout } from './RoadLayout.ts'
+import { RoadLayout, WALL_GAP, edgeNormals, laneHalf, type EdgeLayout } from './RoadLayout.ts'
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import {
   GUARDRAIL_FENCE_LAT, GUARDRAIL_FENCE_SPAN, GUARDRAIL_FENCE_TOP,
@@ -51,6 +51,16 @@ import {
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
 import { farSurfaceNeeded, roadBuildBudget, roadDisposeBudget, roadKeepMarginM, roadPendingCount } from './roadRetention.ts'
+import {
+  MARKING_LOD_NAME,
+  chevronSide,
+  chevronSpacingM,
+  markingVisibleAtLod,
+  reflectorColorForSide,
+  roadLodForDistance,
+  straightArrowAllowed,
+  zebraStripeU,
+} from './roadMarkings/markingRules.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
@@ -485,8 +495,8 @@ export class RoadBuilder {
     color: 0x8e3d35,
     roughness: 0.92,
     polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   })
   // ---- muse-road: 構造物・設備の共有マテリアル（タイルごとに作らない） ----
   private overlayMat = new THREE.MeshStandardMaterial({
@@ -517,6 +527,15 @@ export class RoadBuilder {
   })
   /** 路側・トンネル設備の筐体（色はインスタンス色） */
   private gearMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.35, envMapIntensity: 0.6 })
+  /** シェブロン板の共有マテリアル（タイルごとに作らない。夜・トンネルで再帰反射） */
+  private chevronMatL = new THREE.MeshStandardMaterial({
+    map: chevronTexture(-1), roughness: 0.5,
+    emissive: 0xffffff, emissiveMap: chevronTexture(-1), emissiveIntensity: 0.18,
+  })
+  private chevronMatR = new THREE.MeshStandardMaterial({
+    map: chevronTexture(1), roughness: 0.5,
+    emissive: 0xffffff, emissiveMap: chevronTexture(1), emissiveIntensity: 0.18,
+  })
   private curveMatL = new THREE.MeshStandardMaterial({
     map: roadsideSignTexture('curveL'), emissiveMap: roadsideSignTexture('curveL'),
     emissive: 0xffffff, emissiveIntensity: 0.2, roughness: 0.6, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide,
@@ -1124,7 +1143,7 @@ export class RoadBuilder {
       const zebraGeo = p.zebra.toGeometry()
       if (zebraGeo) {
         const m = new THREE.Mesh(zebraGeo, this.zebraMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1132,7 +1151,7 @@ export class RoadBuilder {
       const dashGeo = p.dash.toGeometry()
       if (dashGeo) {
         const m = new THREE.Mesh(dashGeo, this.dashMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1140,7 +1159,7 @@ export class RoadBuilder {
       const taperGeo = p.taper.toGeometry()
       if (taperGeo) {
         const m = new THREE.Mesh(taperGeo, this.taperMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1148,7 +1167,7 @@ export class RoadBuilder {
       const redGeo = p.redPave.toGeometry()
       if (redGeo) {
         const m = new THREE.Mesh(redGeo, this.redPaveMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1170,7 +1189,7 @@ export class RoadBuilder {
       const markGeo = p.junctionMark.toGeometry()
       if (markGeo) {
         const m = new THREE.Mesh(markGeo, this.junctionMarkMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1192,7 +1211,7 @@ export class RoadBuilder {
       const crossGeo = p.crosswalk.toGeometry()
       if (crossGeo) {
         const m = new THREE.Mesh(crossGeo, this.crosswalkMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1263,7 +1282,7 @@ export class RoadBuilder {
       }
       const delineators = p.delineators.toMesh(this.boxGeo, this.delineatorMat)
       if (delineators) {
-        delineators.name = 'detail'
+        delineators.name = MARKING_LOD_NAME
         group.add(delineators)
       }
       const guardGeo = p.guard.toGeometry()
@@ -1335,7 +1354,7 @@ export class RoadBuilder {
       const overpassLineGeo = p.overpassLine.toGeometry()
       if (overpassLineGeo) {
         const m = new THREE.Mesh(overpassLineGeo, this.overpassLineMat)
-        m.name = 'detail'
+        m.name = MARKING_LOD_NAME
         m.renderOrder = 1
         m.receiveShadow = true
         group.add(m)
@@ -1367,13 +1386,10 @@ export class RoadBuilder {
           }
         }
       }
-      for (const [list, dir] of [[p.chevronL, -1], [p.chevronR, 1]] as const) {
-        const m = list.toMesh(
-          this.boxGeo,
-          Object.assign(new THREE.MeshStandardMaterial({ map: chevronTexture(dir), roughness: 0.5, emissive: 0xffffff, emissiveMap: chevronTexture(dir), emissiveIntensity: 0.25 }), { userData: { owned: true } }),
-        )
+      for (const [list, mat] of [[p.chevronL, this.chevronMatL], [p.chevronR, this.chevronMatR]] as const) {
+        const m = list.toMesh(this.boxGeo, mat)
         if (m) {
-          m.name = 'detail'
+          m.name = MARKING_LOD_NAME
           group.add(m)
         }
       }
@@ -1409,7 +1425,7 @@ export class RoadBuilder {
       addGeo(p.barrierClear, this.barrierClearMat, 'barrier', 2)
       addGeo(p.tunnelWalls, this.tunnelWallMat, 'walls')
       addGeo(p.tunnelCeil, this.tunnelCeilMat, 'walls')
-      addGeo(p.guideStrip, this.guideStripMat, 'detail', 1)
+      addGeo(p.guideStrip, this.guideStripMat, MARKING_LOD_NAME, 1)
       addGeo(p.joints, this.jointMat, 'detail', 1)
       const addInst = (list: InstanceList, geo: THREE.BufferGeometry, mat: THREE.Material, name: string, shadow = false) => {
         const m = list.toMesh(geo, mat)
@@ -1428,9 +1444,9 @@ export class RoadBuilder {
       addInst(p.phones, this.boxGeo, this.phoneBoxMat, 'detail', true)
       addInst(p.phoneSigns, this.signGeo, this.phoneSignMat, 'detail')
       addInst(p.distanceMarkers, this.signGeo, this.distanceMat, 'detail')
-      addInst(p.wallReflectors, this.boxGeo, this.reflectorMat, 'detail')
-      addInst(p.drums, this.drumGeo, this.drumMat, 'detail', true)
-      addInst(p.arrows, this.poolGeo, this.arrowMat, 'detail')
+      addInst(p.wallReflectors, this.boxGeo, this.reflectorMat, MARKING_LOD_NAME)
+      addInst(p.drums, this.drumGeo, this.drumMat, MARKING_LOD_NAME, true)
+      addInst(p.arrows, this.poolGeo, this.arrowMat, MARKING_LOD_NAME)
       addInst(p.vmsPosts, this.boxGeo, this.poleMat, 'lamp', true)
       addInst(p.vmsBoards, this.boxGeo, this.darkSteelMat, 'lamp', true)
       addInst(p.vmsSigns, this.signGeo, this.vmsMat, 'lamp')
@@ -1449,9 +1465,9 @@ export class RoadBuilder {
         group.add(roadPatches)
       }
       addInst(p.roadsideGear, this.boxGeo, this.gearMat, 'detail', true)
-      addInst(p.curveFacesL, this.signGeo, this.curveMatL, 'detail')
-      addInst(p.curveFacesR, this.signGeo, this.curveMatR, 'detail')
-      addInst(p.guardReflectors, this.boxGeo, this.reflectorMat, 'detail')
+      addInst(p.curveFacesL, this.signGeo, this.curveMatL, MARKING_LOD_NAME)
+      addInst(p.curveFacesR, this.signGeo, this.curveMatR, MARKING_LOD_NAME)
+      addInst(p.guardReflectors, this.boxGeo, this.reflectorMat, MARKING_LOD_NAME)
       // タイルの路面・標示・縁石などの形状は作った後に変えないので、GPU に送ったら JS 側の配列を捨てる
       // （共有の形状と、インスタンス行列を持つ InstancedMesh はそのまま）
       const sharedGeos = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
@@ -1648,7 +1664,8 @@ export class RoadBuilder {
       // LODはタイル中心ではなく矩形までの距離で決める。中心基準だと、
       // 隣のタイルの路面が目の前にあっても中心が遠いだけで細部・標示が消える
       const rd = rectDistance(t.cx, t.cz, ROAD_TILE / 2, x, z)
-      const lod = rd > FAR_R ? 2 : rd > detailR ? 1 : 0
+      // 境界のヒステリシスで標示の一括点滅を防ぐ（markingRules.ts）
+      const lod = roadLodForDistance(rd, detailR, FAR_R, t.lod)
       if (lod === t.lod) continue
       t.lod = lod
       // 低画質で farSurface を作らなかったタイルが LOD2 に入った場合
@@ -1670,7 +1687,10 @@ export class RoadBuilder {
             break
           case 'detail':
           case 'pools':
-            c.visible = lod === 0
+          case MARKING_LOD_NAME:
+            // marking（ゼブラ・停止線・横断歩道・矢印・シェブロン・反射板）は
+            // 中距離まで維持し、detail（小物）は近距離のみ
+            c.visible = markingVisibleAtLod(c.name, lod)
             break
         }
       }
@@ -1720,7 +1740,7 @@ export class RoadBuilder {
     const on = Math.min(1, Math.max(0, (night - 0.15) / 0.5))
     this.headMat.color.setScalar(0.12 + 0.88 * on)
     // 視線誘導標の反射板は夜にヘッドライトで光って見える
-    this.delineatorMat.color.setScalar(0.5 + 0.85 * on)
+    this.delineatorMat.color.setScalar(0.5 + 0.85 * Math.max(on, Math.min(1, Math.max(0, tunnel))))
     // Muse 20: 解析配光は灯具直下に寄り街灯間が暗くなるため、平均の明るさが
     // 従来と大きく変わらないよう濃さを上げる。トンネルは昼も点灯したまま
     this.poolMat.opacity = 0.09 * on
@@ -1737,10 +1757,12 @@ export class RoadBuilder {
     this.zebraMat.emissiveIntensity = markingGlow
     this.dashMat.emissiveIntensity = markingGlow
     this.curveMatL.emissiveIntensity = this.curveMatR.emissiveIntensity = 0.16 + 0.3 * lampOn
+    // シェブロンの再帰反射（常時全面発光のネオンにしない程度）
+    this.chevronMatL.emissiveIntensity = this.chevronMatR.emissiveIntensity = 0.18 + 0.35 * lampOn
     this.arrowMat.emissiveIntensity = 0.14 * lampOn
     this.overpassLineMat.emissiveIntensity = 0.1 * lampOn
     this.bikeLaneMat.emissiveIntensity = 0.06 * lampOn
-    this.reflectorMat.color.setScalar(0.55 + 0.9 * on)
+    this.reflectorMat.color.setScalar(0.55 + 0.9 * lampOn) // 昼のトンネルでも反射板を暗くしない
     if (lampOn !== this.lampOn) {
       this.lampOn = lampOn
       this.applyLiteRoadGlow()
@@ -1862,14 +1884,76 @@ export class RoadBuilder {
     if (!Number.isNaN(a.stop)) {
       strip(tp.junctionMark, a.stop - 0.225, a.stop + 0.225, a.stopLat0, a.stopLat1, 0.03)
     }
-    // 停止線の手前の進行方向矢印（入ってくる側の車線の中央。向きは交差点へ）
+    // 停止線の手前の進行方向矢印（入ってくる側の各車線の中央。向きは交差点へ）。
+    // 従来は流入側半分の中央に1本だけで、片側2車線以上では車線境界線の真上に乗り、
+    // T字路突き当たりや直進禁止でも直進矢印が出ていた。
+    // 直進できる流出がある場合だけ出す（markingRules.ts straightArrowAllowed）。
+    // 車線別進行方向（turn:lanes）データが無いため、右折専用レーンの判別はできない
     if (!Number.isNaN(a.stop) && a.stop + 7 < e.length) {
-      const latC = (a.stopLat0 + a.stopLat1) / 2
-      const pt = at(a.stop + 5.2, latC, 0.035)
-      this.net.sample(e, a.atStart ? a.stop + 5.2 : e.length - a.stop - 5.2, latC, smp)
-      const roadYaw = Math.atan2(-smp.dz, smp.dx)
-      // 交差点が始点側なら進行方向はエッジと逆
-      tp.arrows.add(pt.x, pt.y, pt.z, roadYaw - Math.PI / 2 + (a.atStart ? Math.PI : 0), 1.25, 1, 3.8)
+      const dir = a.atStart ? -1 : 1
+      const centers = laneCenters(e.width, e.lanes, e.oneway, 3.0, dir as 1 | -1).filter(
+        (c) => c >= Math.min(a.stopLat0, a.stopLat1) - 0.5 && c <= Math.max(a.stopLat0, a.stopLat1) + 0.5,
+      )
+      const lats = centers.length ? centers : [(a.stopLat0 + a.stopLat1) / 2]
+      // 進入エッジ（始点側の腕では逆向きエッジ）と、その流出方向
+      const revId = e.reverseId >= 0 ? e.reverseId : e.reverseOf
+      const approach = a.atStart ? (revId >= 0 ? this.net.allEdgeById(revId) : null) : e
+      let allowed = true // 進入エッジが分からない場合は従来どおり（データ不足で全消ししない）
+      if (approach) {
+        const n = approach.pointCount - 1
+        const hIn = Math.atan2(-(approach.zs[n] - approach.zs[n - 1]), approach.xs[n] - approach.xs[n - 1])
+        const exits = approach.next
+          .map((id) => this.net.allEdgeById(id))
+          .filter((x): x is Edge => !!x)
+          .map((x) => {
+            const hOut = Math.atan2(-(x.zs[1] - x.zs[0]), x.xs[1] - x.xs[0])
+            let angle = hOut - hIn
+            angle = Math.atan2(Math.sin(angle), Math.cos(angle))
+            const bannedAlways = approach.turnBans.some((b) => b.to === x.id && !b.t)
+            return { angle, bannedAlways }
+          })
+        if (exits.length) allowed = straightArrowAllowed(exits)
+      }
+      if (allowed) {
+        for (const latC of lats) {
+          const pt = at(a.stop + 5.2, latC, 0.035)
+          this.net.sample(e, a.atStart ? a.stop + 5.2 : e.length - a.stop - 5.2, latC, smp)
+          const roadYaw = Math.atan2(-smp.dz, smp.dx)
+          // 交差点が始点側なら進行方向はエッジと逆
+          tp.arrows.add(pt.x, pt.y, pt.z, roadYaw - Math.PI / 2 + (a.atStart ? Math.PI : 0), 1.25, 1, 3.8)
+        }
+        // 横断歩道予告のダイヤマーク（停止線の約35m手前、各流入車線の中央）。
+        // 横断歩道がある腕だけ。手前に別の交差点が近い場合はエッジ長で自然に落ちる
+        if (cross && a.stop + 38 < e.length) {
+          const tC = a.stop + 35
+          for (const latC of lats) {
+            // 菱形の輪郭（縦5m・横1.5m・線幅0.15m）を4辺の帯で描く
+            const pts: [number, number][] = [
+              [tC - 2.5, latC], [tC, latC + 0.75], [tC + 2.5, latC], [tC, latC - 0.75],
+            ]
+            for (let k = 0; k < 4; k++) {
+              const [t0, l0] = pts[k]
+              const [t1, l1] = pts[(k + 1) % 4]
+              const dt = t1 - t0, dl = l1 - l0
+              const len = Math.hypot(dt, dl) || 1
+              const nt = (-dl / len) * 0.075, nl = (dt / len) * 0.075
+              const ps = [
+                at(t0 - nt, l0 - nl, 0.03), at(t0 + nt, l0 + nl, 0.03),
+                at(t1 + nt, l1 + nl, 0.03), at(t1 - nt, l1 - nl, 0.03),
+              ]
+              const idx = ps.map((q) => tp.junctionMark.vertex(q.x, q.y, q.z, 0, 1, 0, 0, 0))
+              const cr = (ps[1].x - ps[0].x) * (ps[2].z - ps[0].z) - (ps[1].z - ps[0].z) * (ps[2].x - ps[0].x)
+              if (cr < 0) {
+                tp.junctionMark.tri(idx[0], idx[1], idx[2])
+                tp.junctionMark.tri(idx[0], idx[2], idx[3])
+              } else {
+                tp.junctionMark.tri(idx[0], idx[2], idx[1])
+                tp.junctionMark.tri(idx[0], idx[3], idx[2])
+              }
+            }
+          }
+        }
+      }
     }
     // 点字ブロック（横断歩道の両端の歩道。歩道のある道路だけ。
     // 置く場所が他の車道の上になる所では junctions.ts が tactile = false にする）
@@ -2073,9 +2157,9 @@ export class RoadBuilder {
           : this.tileParts(smp.x, smp.z).walkGuardPosts
         const d = green ? 0.09 : GUARDRAIL_POST_R * 2
         posts.add(smp.x, smp.y + 0.02 + postH / 2, smp.z, 0, d, postH, d)
-        // 支柱の反射板（車道側。白と橙を交互に）
+        // 支柱の反射板（車道側。左白・右橙の規則）
         this.net.sample(e, s, side * (hw + lat - 0.09), smp)
-        const orange = Math.round(s / 4) % 2 === 0
+        const orange = reflectorColorForSide(side) === 'orange'
         this.tileParts(smp.x, smp.z).guardReflectors.add(
           smp.x, smp.y + 0.68, smp.z, Math.atan2(-smp.dz, smp.dx), 0.04, 0.14, 0.18,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
@@ -2784,8 +2868,12 @@ export class RoadBuilder {
       const sharp = !hidden && !(sink && !(Number.isNaN(sink.l[i]) && Number.isNaN(sink.r[i]))) && sharpAt(i)
       if (sharp || prevSharp) {
         const rg = tp.redPave
-        const RL = rg.vertex(e.xs[i] + rx[i] * cl, y + 0.015, e.zs[i] + rz[i] * cl, 0, 1, 0, 0, v)
-        const RR = rg.vertex(e.xs[i] + rx[i] * cr, y + 0.015, e.zs[i] + rz[i] * cr, 0, 1, 0, 1, v)
+        // 赤舗装は車線ブロック内だけ（路肩・ゴアを覆わない）。高さはゼブラ(+0.01)・
+        // 点線(+0.012)より下にして、急カーブのゴアで斜線が赤に沈まないようにする
+        const lh = laneHalf(e) * scale[i]
+        const rl = Math.max(cl, -lh), rr = Math.min(cr, lh)
+        const RL = rg.vertex(e.xs[i] + rx[i] * rl, y + 0.008, e.zs[i] + rz[i] * rl, 0, 1, 0, 0, v)
+        const RR = rg.vertex(e.xs[i] + rx[i] * rr, y + 0.008, e.zs[i] + rz[i] * rr, 0, 1, 0, 1, v)
         if (prevRedL >= 0) {
           rg.tri(prevRedL, prevRedR, RL)
           rg.tri(prevRedR, RR, RL)
@@ -2857,7 +2945,9 @@ export class RoadBuilder {
     // ---- ゼブラ（導流帯） ----
     if (lay) {
       const z = tp.zebra
+      const tg = tp.taper // 外周白線は白線バッファへ同時生成（新規マテリアル不要）
       let pA = -1, pB = -1
+      let pE: number[] = [-1, -1, -1, -1]
       for (let i = a; i <= b; i++) {
         let z0 = lay.zebra0[i], z1 = lay.zebra1[i]
         if (Number.isNaN(z0)) {
@@ -2865,6 +2955,7 @@ export class RoadBuilder {
           const j = i > a && !Number.isNaN(lay.zebra0[i - 1]) ? i - 1 : i < b && !Number.isNaN(lay.zebra0[i + 1]) ? i + 1 : -1
           if (j < 0) {
             pA = pB = -1
+            pE = [-1, -1, -1, -1]
             continue
           }
           const own = Math.abs(lay.zebra0[j]) < Math.abs(lay.zebra1[j]) ? lay.zebra0[j] : lay.zebra1[j]
@@ -2872,14 +2963,28 @@ export class RoadBuilder {
         }
         const y = e.ys[i] + yOff + 0.01
         const v = e.cum[i] / 3
-        const A = z.vertex(e.xs[i] + rx[i] * z0, y, e.zs[i] + rz[i] * z0, 0, 1, 0, z0 / 3, v)
-        const B = z.vertex(e.xs[i] + rx[i] * z1, y, e.zs[i] + rz[i] * z1, 0, 1, 0, z1 / 3, v)
+        // 斜線は道路座標基準で太さ・密度一定、左右ゴアで鏡像（markingRules.ts）
+        const zc = (z0 + z1) / 2
+        const A = z.vertex(e.xs[i] + rx[i] * z0, y, e.zs[i] + rz[i] * z0, 0, 1, 0, zebraStripeU(z0, zc), v)
+        const B = z.vertex(e.xs[i] + rx[i] * z1, y, e.zs[i] + rz[i] * z1, 0, 1, 0, zebraStripeU(z1, zc), v)
         if (pA >= 0) {
           z.tri(pA, pB, A)
           z.tri(pB, B, A)
         }
         pA = A
         pB = B
+        // 外周白線（縁取り）: 両縁に沿う0.15m白帯。遠景でもゴアの輪郭が読める。
+        // 幅が細い所では白帯同士が重ならないよう幅に合わせて縮める
+        const ew = Math.min(0.15, Math.abs(z1 - z0) / 2)
+        const ey = y + 0.002
+        const eVerts = [z0, z0 + Math.sign(z1 - z0 || 1) * ew, z1 - Math.sign(z1 - z0 || 1) * ew, z1].map(
+          (lat) => tg.vertex(e.xs[i] + rx[i] * lat, ey, e.zs[i] + rz[i] * lat, 0, 1, 0, 0, 0),
+        )
+        if (pE[0] >= 0) {
+          tg.tri(pE[0], pE[1], eVerts[0]); tg.tri(pE[1], eVerts[1], eVerts[0])
+          tg.tri(pE[2], pE[3], eVerts[2]); tg.tri(pE[3], eVerts[3], eVerts[2])
+        }
+        pE = eVerts
       }
       // 点線（本線の実線の上に、アスファルト＋太い点線の帯を重ねる）
       const d = tp.dash
@@ -3450,7 +3555,7 @@ export class RoadBuilder {
         // 中央分離帯の側は低い縁石なので、壁の上の視線誘導標は付けない
         if (!Number.isNaN(side > 0 ? lay.medianR[i] : lay.medianL[i])) continue
         this.net.sample(e, s, wall - side * 0.14, smp)
-        const orange = hash01(e.id, 73, Math.round(s / 24)) < 0.5
+        const orange = reflectorColorForSide(side) === 'orange' // 左白・右橙
         tp.delineators.add(
           smp.x, smp.y + PARAPET + 0.3, smp.z, Math.atan2(-smp.dz, smp.dx), 0.09, 0.6, 0.17,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
@@ -3536,7 +3641,7 @@ export class RoadBuilder {
         const wall = wallAt(sPos, side)
         if (Number.isNaN(wall)) continue
         this.net.sample(e, sPos, wall - side * 0.06, smp)
-        const orange = roadHash01(e.id, 602, Math.round(sPos)) < 0.5
+        const orange = reflectorColorForSide(side) === 'orange' // 左白・右橙
         tp.wallReflectors.add(
           smp.x, smp.y + 0.62, smp.z, Math.atan2(-smp.dz, smp.dx), 0.05, 0.16, 0.22,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
@@ -3790,10 +3895,12 @@ export class RoadBuilder {
       }
     }
 
-    // ---- 急カーブの赤い矢印標示（外側の壁） ----
-    if (motorway && !tunnel && lay) {
+    // ---- 急カーブの赤い矢印標示（外側の壁。トンネル内も） ----
+    // 曲率で密度を変える: 特に急7m / 急14m / 中28m間隔（markingRules.ts）。
+    // 7m格子で判定し、間隔の倍数の位置だけ置くので piece 境界で二重にならない
+    if (motorway && lay) {
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-      for (let s = Math.ceil(startS / 14) * 14; s < endS; s += 14) {
+      for (let s = Math.ceil(startS / 7) * 7; s < endS; s += 7) {
         if (s < 18 || s > e.length - 18) continue
         this.net.sample(e, s - 15, 0, smp)
         const h0 = Math.atan2(-smp.dz, smp.dx)
@@ -3801,8 +3908,9 @@ export class RoadBuilder {
         const h1 = Math.atan2(-smp.dz, smp.dx)
         let dh = h1 - h0
         dh = Math.atan2(Math.sin(dh), Math.cos(dh))
-        if (Math.abs(dh) < 0.22) continue
-        const side = dh > 0 ? 1 : -1 // 左カーブなら外側は右
+        const spacing = chevronSpacingM(Math.abs(dh))
+        if (!spacing || Math.round(s) % spacing !== 0) continue
+        const { side, dir } = chevronSide(dh) // 左カーブなら外側は右に左向き板
         const i = Math.min(e.segmentAt(s), e.pointCount - 2)
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
         if (Number.isNaN(wall)) continue
@@ -3811,9 +3919,10 @@ export class RoadBuilder {
         const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
         const cz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
         const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
-        // 外側の壁の内側の面に、壁と平行に貼り付ける（板の下端は壁の上端より少し下）
-        const off = wall - side * 0.1
-        const list = dh > 0 ? tp.chevronL : tp.chevronR
+        // 外側の壁の内側の面に、壁と平行に貼り付ける（板の下端は壁の上端より少し下）。
+        // 判定境界（壁位置）より内側への突出は板厚ぶんの最小限にする
+        const off = wall - side * 0.02
+        const list = dir === 'L' ? tp.chevronL : tp.chevronR
         list.add(cx + rx[i] * off, y + PARAPET + 0.3, cz + rz[i] * off, yaw(i) + side * (Math.PI / 2), 0.08, 0.75, 2.0)
       }
     }
