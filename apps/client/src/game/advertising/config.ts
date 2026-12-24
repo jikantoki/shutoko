@@ -37,7 +37,8 @@ export const ADVERTISING_CONFIG: AdvertisingConfig = {
     maxWidth: 4096,
     maxHeight: 4096,
     budgetWidth: 2128,
-    budgetHeight: 2560,
+    // 広告主2件（エノキ電気16+ときえのき8エントリ）で 2072x2816。低画質は半解像度
+    budgetHeight: 2880,
   },
   neighbor: {
     radiusM: 260,

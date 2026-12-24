@@ -13,7 +13,7 @@
  */
 import { ADVERTISING_CONFIG } from './config.ts'
 import type { AtlasLayout } from './atlas.ts'
-import { ALL_CREATIVES } from './registry.ts'
+import { ADVERTISERS, ALL_CREATIVES } from './registry.ts'
 import type { AdAspectClass, AdPlacementKind } from './types.ts'
 
 interface PickEntry {
@@ -36,11 +36,27 @@ export function pickEntries(
       creative.aspect === aspect &&
       inAtlas.has(index),
   )
-  const total = candidates.reduce((sum, { creative }) => sum + creative.weight, 0)
+  // 屋上側の二段抽選（広告主 weight → クリエイティブ weight）と
+  // 同じ割合になるよう、実効重みへ広告主 weight を織り込む
+  const advertiserWeight = new Map(ADVERTISERS.map((a) => [a.id, a.enabled ? a.weight : 0]))
+  const weightByAdvertiser = new Map<string, number>()
+  for (const { creative } of candidates) {
+    weightByAdvertiser.set(
+      creative.advertiserId,
+      (weightByAdvertiser.get(creative.advertiserId) ?? 0) + creative.weight,
+    )
+  }
+  const effective = candidates.map(({ creative, index }) => ({
+    index,
+    weight:
+      ((advertiserWeight.get(creative.advertiserId) ?? 0) * creative.weight) /
+      Math.max(weightByAdvertiser.get(creative.advertiserId) ?? 1, Number.EPSILON),
+  }))
+  const total = effective.reduce((sum, e) => sum + e.weight, 0)
   if (total <= 0) return []
   let acc = 0
-  return candidates.map(({ creative, index }) => {
-    acc += creative.weight / total
+  return effective.map(({ index, weight }) => {
+    acc += weight / total
     return { index, cumulative: Math.min(1, acc) }
   })
 }

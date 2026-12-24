@@ -19,6 +19,7 @@ const { dedupeNeighborCreatives, pickWeighted, selectAd } = await adv('selector.
 const { AD_REGISTRY, ALL_CREATIVES, REGISTERED_CREATIVES, validateRegistry } = await adv('registry.ts')
 const { atlasBytes, packAtlas } = await adv('atlas.ts')
 const { ENOKI_ICON_ASSET, decodeBase64Bytes } = await adv('assets/enokiIcon.ts')
+const { TOKIENOKI_ICON_ASSET } = await adv('assets/tokienokiIcon.ts')
 const { advertisingGlsl, pickEntries } = await adv('wallAdGlsl.ts')
 
 function slot(placement, i, extra = {}) {
@@ -212,6 +213,33 @@ test('公式アイコン原本の一致（base64復号後のSHA-256・寸法・�
   assert.equal(ENOKI_ICON_ASSET.width, ENOKI_ICON_ASSET.height)
 })
 
+test('ときえのきアイコン原本の一致（base64復号後のSHA-256・JPEG・寸法）', () => {
+  const text = readFileSync(join(root, 'apps/client/public', TOKIENOKI_ICON_ASSET.path), 'utf8')
+  const bytes = decodeBase64Bytes(text)
+  assert.equal(bytes.length, TOKIENOKI_ICON_ASSET.bytes)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), TOKIENOKI_ICON_ASSET.sha256)
+  assert.deepEqual([...bytes.slice(0, 3)], [0xff, 0xd8, 0xff]) // JPEG SOI
+  assert.equal(TOKIENOKI_ICON_ASSET.width, TOKIENOKI_ICON_ASSET.height)
+})
+
+test('登録広告はエノキ電気とときえのきでほぼ半々に分かれる（10万件）', () => {
+  for (const placement of ['rooftop', 'wall', 'vertical']) {
+    const byAdvertiser = new Map()
+    let registered = 0
+    for (let i = 0; i < 100000; i++) {
+      const r = selectAd(slot(placement, i), AD_REGISTRY)
+      if (r.kind === 'registered') {
+        registered++
+        byAdvertiser.set(r.advertiser.id, (byAdvertiser.get(r.advertiser.id) ?? 0) + 1)
+      }
+    }
+    for (const id of ['enoki-electronics', 'tokienoki']) {
+      const share = (byAdvertiser.get(id) ?? 0) / registered
+      assert.ok(Math.abs(share - 0.5) < 0.04, `${placement} ${id}: ${(share * 100).toFixed(1)}%`)
+    }
+  }
+})
+
 test('壁面・縦長GLSLの候補生成（registryから自動生成される）', () => {
   const layout = packAtlas(ALL_CREATIVES)
   assert.ok(pickEntries(layout, 'wall', 'landscape').length >= 6)
@@ -224,9 +252,13 @@ test('壁面・縦長GLSLの候補生成（registryから自動生成される�
   assert.ok(glsl.includes('adPickVertical'))
 })
 
-test('登録クリエイティブは最低6種類・目標8〜12デザイン', () => {
-  const designs = new Set(REGISTERED_CREATIVES.map((c) => c.name.split(' ')[0]))
-  assert.ok(designs.size >= 8 && designs.size <= 12, `デザイン数 ${designs.size}`)
+test('登録クリエイティブは広告主ごとに最低6デザイン', () => {
+  for (const advertiserId of ['enoki-electronics', 'tokienoki']) {
+    const designs = new Set(
+      REGISTERED_CREATIVES.filter((c) => c.advertiserId === advertiserId).map((c) => c.name.split(' ')[0]),
+    )
+    assert.ok(designs.size >= 6, `${advertiserId} デザイン数 ${designs.size}`)
+  }
   for (const placement of ['rooftop', 'wall', 'vertical']) {
     assert.ok(REGISTERED_CREATIVES.some((c) => c.placements.includes(placement)), placement)
   }

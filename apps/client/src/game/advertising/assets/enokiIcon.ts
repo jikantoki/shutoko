@@ -26,6 +26,7 @@ export const ENOKI_ICON_ASSET: AdAssetRef = {
   id: 'enoki-icon-original',
   kind: 'image',
   path: 'assets/advertising/enoki-icon-original.png.b64',
+  mimeType: 'image/png',
   source: 'エノキ電気公式アイコン（権利者提供の原本 512×512 PNG、2026-12-25 受領）',
   license: 'エノキ電気のブランド素材。本ゲーム内の屋外広告での使用を権利者が指示。改変禁止（上記コメント参照）',
   sha256: '7b0c4539235da2b3138baafd7ed62b410bd96a9c64c41f0d8e73bd52a9def28e',
@@ -42,21 +43,23 @@ export function decodeBase64Bytes(text: string): Uint8Array {
   return bytes
 }
 
-let iconPromise: Promise<CanvasImageSource | null> | null = null
+const iconPromises = new Map<string, Promise<CanvasImageSource | null>>()
 
 /**
- * 公式アイコンを読み込む（同梱ファイルの取得のみ。外部通信はしない）。
- * 読めなかった場合は null を返し、呼び出し側は文字だけの面で描き直す。
+ * base64 保存した画像素材の原本を読み込む（同梱ファイルの取得のみ。
+ * 外部通信はしない）。読めなかった場合は null を返し、呼び出し側は
+ * 文字だけの面で描き直す（素材の模写はしない）。
  */
-export function loadEnokiIcon(): Promise<CanvasImageSource | null> {
-  if (iconPromise) return iconPromise
-  iconPromise = (async () => {
+export function loadIconAsset(asset: AdAssetRef): Promise<CanvasImageSource | null> {
+  const cached = iconPromises.get(asset.id)
+  if (cached) return cached
+  const promise = (async () => {
     try {
       const base = import.meta.env?.BASE_URL ?? '/'
-      const res = await fetch(`${base}${ENOKI_ICON_ASSET.path}`)
+      const res = await fetch(`${base}${asset.path}`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const bytes = decodeBase64Bytes(await res.text())
-      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/png' })
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: asset.mimeType ?? 'image/png' })
       if (typeof createImageBitmap === 'function') return await createImageBitmap(blob)
       const url = URL.createObjectURL(blob)
       try {
@@ -69,9 +72,15 @@ export function loadEnokiIcon(): Promise<CanvasImageSource | null> {
         setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
     } catch (e) {
-      console.warn('[広告] エノキ電気公式アイコンが読めませんでした（文字だけの広告面で表示します）', e)
+      console.warn(`[広告] 広告素材 ${asset.id} が読めませんでした（文字だけの広告面で表示します）`, e)
       return null
     }
   })()
-  return iconPromise
+  iconPromises.set(asset.id, promise)
+  return promise
+}
+
+/** エノキ電気公式アイコンを読み込む */
+export function loadEnokiIcon(): Promise<CanvasImageSource | null> {
+  return loadIconAsset(ENOKI_ICON_ASSET)
 }

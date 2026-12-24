@@ -41,6 +41,8 @@ export interface AdAssetRef {
   kind: 'image' | 'canvas'
   /** public/ からの相対パス（画像型のみ。先頭の / は付けない） */
   path?: string
+  /** 原本の MIME タイプ（base64 保存素材を復号して Blob 化するときに使う） */
+  mimeType?: string
   /** 素材の出典 */
   source: string
   /** 利用条件 */

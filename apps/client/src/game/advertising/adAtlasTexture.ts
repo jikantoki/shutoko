@@ -10,7 +10,8 @@
 import * as THREE from 'three'
 import { textureFactor } from '../world/textureMemory.ts'
 import { drawAtlas, packAtlas, type AtlasLayout } from './atlas.ts'
-import { loadEnokiIcon } from './assets/enokiIcon.ts'
+import { ENOKI_ICON_ASSET, loadIconAsset } from './assets/enokiIcon.ts'
+import { TOKIENOKI_ICON_ASSET } from './assets/tokienokiIcon.ts'
 import { ALL_CREATIVES } from './registry.ts'
 import type { AdDrawAssets } from './types.ts'
 
@@ -38,12 +39,15 @@ export function getSharedAdAtlas(): SharedAdAtlas {
   texture.minFilter = THREE.LinearMipmapLinearFilter
   texture.magFilter = THREE.LinearFilter
   shared = { texture, layout, scale }
-  void loadEnokiIcon().then((icon) => {
-    if (!icon || !shared) return
-    const assets: AdDrawAssets = { images: new Map([[ 'enoki-icon-original', icon ]]) }
-    drawAtlas(canvas, layout, ALL_CREATIVES, assets, scale)
-    texture.needsUpdate = true
-  })
+  const images = new Map<string, CanvasImageSource>()
+  for (const asset of [ENOKI_ICON_ASSET, TOKIENOKI_ICON_ASSET]) {
+    void loadIconAsset(asset).then((icon) => {
+      if (!icon || !shared) return
+      images.set(asset.id, icon)
+      drawAtlas(canvas, layout, ALL_CREATIVES, { images }, scale)
+      texture.needsUpdate = true
+    })
+  }
   return shared
 }
 

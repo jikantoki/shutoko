@@ -33,13 +33,25 @@ try {
   console.error('rolldown が見つかりません。リポジトリのルートで npm install してください', e)
   process.exit(1)
 }
-const iconB64 = readFileSync(
-  join(root, 'apps/client/public/assets/advertising/enoki-icon-original.png.b64'),
-  'utf8',
-).replace(/\s+/g, '')
+const iconsB64 = {
+  'enoki-icon-original': {
+    b64: readFileSync(
+      join(root, 'apps/client/public/assets/advertising/enoki-icon-original.png.b64'),
+      'utf8',
+    ).replace(/\s+/g, ''),
+    mimeType: 'image/png',
+  },
+  'tokienoki-icon-original': {
+    b64: readFileSync(
+      join(root, 'apps/client/public/assets/advertising/tokienoki-icon-original.jpg.b64'),
+      'utf8',
+    ).replace(/\s+/g, ''),
+    mimeType: 'image/jpeg',
+  },
+}
 const html = `<!doctype html><html lang="ja"><head><meta charset="UTF-8">
 <title>屋外広告プレビュー</title></head><body><div id="app"></div>
-<script>window.__AD_PREVIEW_ICON_B64__=${JSON.stringify(iconB64)}</script>
+<script>window.__AD_PREVIEW_ICONS_B64__=${JSON.stringify(iconsB64)}</script>
 <script>${bundleCode}</script></body></html>`
 const htmlPath = join(outDir, 'ad-preview.html')
 writeFileSync(htmlPath, html)
@@ -77,15 +89,15 @@ if (!chrome) {
 }
 
 const scenes = [
-  ['all-day', 'scene=all&theme=day', 1500, 2600],
-  ['rooftop-day', 'scene=rooftop&theme=day', 1240, 1560],
-  ['rooftop-night', 'scene=rooftop&theme=night', 1240, 1560],
-  ['wall-day', 'scene=wall&theme=day', 1240, 1560],
-  ['wall-night', 'scene=wall&theme=night', 1240, 1560],
-  ['vertical-day', 'scene=vertical&theme=day', 1240, 820],
+  ['all-day', 'scene=all&theme=day', 1500, 4700],
+  ['rooftop-day', 'scene=rooftop&theme=day', 1240, 2200],
+  ['rooftop-night', 'scene=rooftop&theme=night', 1240, 2200],
+  ['wall-day', 'scene=wall&theme=day', 1240, 2600],
+  ['wall-night', 'scene=wall&theme=night', 1240, 2600],
+  ['vertical-day', 'scene=vertical&theme=day', 1240, 1100],
   ['distance-day', 'scene=distance&theme=day', 1240, 620],
   ['mixed-day', 'scene=mixed&theme=day', 1240, 1100],
-  ['rooftop-low', 'scene=rooftop&theme=day&quality=low', 1240, 1560],
+  ['rooftop-low', 'scene=rooftop&theme=day&quality=low', 1240, 2200],
   ['rates', 'scene=rates', 900, 900],
 ]
 

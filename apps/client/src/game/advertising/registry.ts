@@ -7,6 +7,7 @@
  * この登録簿から生成される）。
  */
 import { ENOKI_CREATIVES } from './creatives/enoki.ts'
+import { TOKIENOKI_CREATIVES } from './creatives/tokienoki.ts'
 import { FICTIONAL_CREATIVES } from './creatives/fictional.ts'
 import type { AdCreative, AdRegistry, Advertiser } from './types.ts'
 
@@ -22,6 +23,18 @@ export const ADVERTISERS: Advertiser[] = [
     license: '権利者（エノキ電気代表）本人の指示による自社広告。公式アイコンは改変禁止',
   },
   {
+    id: 'tokienoki',
+    name: 'ときえのき（刻夏P）',
+    enabled: true,
+    registered: true,
+    // エノキ電気と同 weight。登録広告枠の中で半々に分かれる
+    // （枠全体に対する出現率は config の 8%/5%/4% のまま変わらない）
+    weight: 1,
+    category: 'music',
+    source: 'ボカロP「ときえのき（刻夏P）」。カラオケ配信・CD販売・楽曲配信の活動実績（公式サイト https://enoki.xyz/）',
+    license: '権利者（ときえのき本人）の指示による自社広告。アイコンは改変禁止',
+  },
+  {
     id: 'fictional',
     name: '架空広告',
     enabled: true,
@@ -33,8 +46,8 @@ export const ADVERTISERS: Advertiser[] = [
   },
 ]
 
-/** 登録広告のクリエイティブ（現在はエノキ電気のみ） */
-export const REGISTERED_CREATIVES: AdCreative[] = [...ENOKI_CREATIVES]
+/** 登録広告のクリエイティブ。追加は末尾へ足す（既存のコマ番号をずらさない） */
+export const REGISTERED_CREATIVES: AdCreative[] = [...ENOKI_CREATIVES, ...TOKIENOKI_CREATIVES]
 
 /**
  * アトラスに載せる全クリエイティブ。先頭16件が架空広告で、

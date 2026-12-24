@@ -11,7 +11,8 @@
  */
 import { drawAtlas, packAtlas } from './atlas.ts'
 import { ADVERTISING_CONFIG } from './config.ts'
-import { decodeBase64Bytes, ENOKI_ICON_ASSET, loadEnokiIcon } from './assets/enokiIcon.ts'
+import { decodeBase64Bytes, ENOKI_ICON_ASSET, loadIconAsset } from './assets/enokiIcon.ts'
+import { TOKIENOKI_ICON_ASSET } from './assets/tokienokiIcon.ts'
 import { ALL_CREATIVES, AD_REGISTRY, REGISTERED_CREATIVES } from './registry.ts'
 import { dedupeNeighborCreatives, selectAd } from './selector.ts'
 import type { AdCreative, AdDrawAssets, AdPlacementKind } from './types.ts'
@@ -29,15 +30,24 @@ const THEMES: Record<string, { sky: string; building: string; road: string; labe
   night: { sky: 'linear-gradient(#05070f,#10182b)', building: '#14181f', road: '#0c0e12', label: '夜', filter: 'brightness(1.18) saturate(1.08)' },
 }
 
-async function loadIcon(): Promise<CanvasImageSource | null> {
+async function loadIcons(): Promise<Map<string, CanvasImageSource>> {
+  const images = new Map<string, CanvasImageSource>()
   // スクリーンショット生成スクリプトが埋め込む場合（tools/advertising/render-preview.mjs）
-  const embedded = (window as unknown as { __AD_PREVIEW_ICON_B64__?: string }).__AD_PREVIEW_ICON_B64__
-  if (embedded) {
-    const bytes = decodeBase64Bytes(embedded)
-    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/png' })
-    return createImageBitmap(blob)
+  const embedded = (window as unknown as {
+    __AD_PREVIEW_ICONS_B64__?: Record<string, { b64: string; mimeType: string }>
+  }).__AD_PREVIEW_ICONS_B64__
+  for (const asset of [ENOKI_ICON_ASSET, TOKIENOKI_ICON_ASSET]) {
+    const entry = embedded?.[asset.id]
+    if (entry) {
+      const bytes = decodeBase64Bytes(entry.b64)
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: entry.mimeType })
+      images.set(asset.id, await createImageBitmap(blob))
+    } else {
+      const icon = await loadIconAsset(asset)
+      if (icon) images.set(asset.id, icon)
+    }
   }
-  return loadEnokiIcon()
+  return images
 }
 
 function creativeCanvas(creative: AdCreative, assets: AdDrawAssets, cssWidth: number): HTMLCanvasElement {
@@ -99,10 +109,7 @@ function billboardScene(
 }
 
 async function main(): Promise<void> {
-  const icon = await loadIcon()
-  const assets: AdDrawAssets = {
-    images: icon ? new Map([[ENOKI_ICON_ASSET.id, icon]]) : new Map(),
-  }
+  const assets: AdDrawAssets = { images: await loadIcons() }
   document.body.style.cssText = 'margin:0;padding:20px;background:#101418;color:#e8ecef;font-family:sans-serif'
   const root = document.getElementById('app')!
   const title = el('h1', 'font-size:20px;margin:0 0 6px', '屋外広告プレビュー（開発専用）')
