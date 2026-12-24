@@ -74,17 +74,22 @@ ENV PORT=8787 \
     GROUND_TRAFFIC=9500 \
     START_HOUR=17 \
     DAY_MINUTES=20
-# サーバーは道路ネットワークを全域構築する。一都三県規模では構築ヒープが
-# 約2.9〜3.2GB・ピーク約3.6〜4.2GB級になり、Node既定のヒープ上限
-# （環境依存で約2〜4GB）では起動時にOOMになる恐れがあるため、既定を明示する。
-# 上限は確保量ではないので23区データでも余分なメモリは使わない。
+# 道路網キャッシュ（起動を速くする派生データ。一都三県で約630MB）の置き場。
+# 地図データ（/app/data）は読み取り専用なので別にする。compose が永続ボリュームを
+# /app/cache へ付けるため、イメージの再構築・コンテナの作り直しでも消えない。
+# ボリュームがなくても動く（コンテナの中に作り、作り直すたびに生成し直す）
+ENV SIM_CACHE_DIR=/app/cache/sim
+RUN mkdir -p /app/cache/sim
+# 通常の起動はヒープ約0.1GBで足りる（道路網は型付き配列でヒープの外）。
+# 直接構築が扱えないデータで従来の構築に切り替わったときだけ、ヒープ約3GB・
+# ピーク約6GBが要るので、その保険として上限を明示しておく（上限は確保量ではない）。
 # 変えたい場合は compose の NODE_OPTIONS（.env）で上書きする。
 ENV NODE_OPTIONS=--max-old-space-size=6144
 WORKDIR /app/apps/server
 EXPOSE 8787
 # /healthz/ready は道路網構築・交通初期化が終わって listen した後だけ 200。
 # 構築中は接続自体できない（準備未完了を正常と偽装しない）。
-# start-period は構築時間を unhealthy 判定から外すための猶予
+# start-period は、キャッシュがない初回の構築（1分前後）を unhealthy 判定から外すための猶予
 HEALTHCHECK --interval=10s --timeout=5s --start-period=180s --retries=6 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/healthz/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/usr/local/bin/shutoko-entrypoint.sh"]

@@ -10,9 +10,10 @@
  * バイナリで配る。全体地図でも広域の渋滞が見える。
  * 生活道路・施設内の道（residential / service）は MOB がほぼ走らないので対象外。
  */
-import { trafficSliceTable } from './density.ts'
+import type { DensityField } from './density.ts'
+import { IntList } from './intList.ts'
 import type { Edge, RoadNetwork } from './network.ts'
-import type { TrafficSim } from './traffic.ts'
+import { edgeGeom, type TrafficSim } from './traffic.ts'
 
 /** 区間の長さの目安（m）。長いエッジはこの長さごとに割る */
 export const CONGESTION_BIN_M = 150
@@ -52,23 +53,11 @@ export interface CongestionSegment {
   level: 1 | 2
 }
 
-interface SegmentState {
-  /** 制限速度に対する平均速度の割合（移動平均） */
-  ratio: number
-  /** 密度（台/km/車線、移動平均） */
-  density: number
-  /** 台数（移動平均） */
-  count: number
-  level: 0 | 1 | 2
-  /** 最後に車がいた集計時刻（秒）。車のいない間の減衰は次に触るときにまとめて適用する */
-  lastSeen: number
-}
-
 /**
  * エッジごとの集計用定数を型付き配列に写したもの（道路網ごとに1回だけ作る）。
  * 集計は全車を回すので、Edge オブジェクトと箱入りの小数を引かないようにする
  */
-interface CongestionGeom {
+export interface CongestionGeom {
   bins: Uint8Array
   /** 制限速度の逆数（割合 = v × これ） */
   invLimitMs: Float32Array
@@ -79,49 +68,76 @@ interface CongestionGeom {
   length: Float64Array
 }
 const congestionGeomCache = new WeakMap<RoadNetwork, CongestionGeom>()
-function congestionGeom(net: RoadNetwork): CongestionGeom {
+/** 事前に計算した集計用の表を使わせる（サーバーの道路網イメージ simnet/ 用） */
+export function primeCongestionGeom(net: RoadNetwork, g: CongestionGeom): void {
+  congestionGeomCache.set(net, g)
+}
+export function congestionGeom(net: RoadNetwork): CongestionGeom {
   let g = congestionGeomCache.get(net)
   if (!g) {
     const n = net.allEdgeIdCapacity
     g = {
       bins: new Uint8Array(n), invLimitMs: new Float32Array(n),
       densityFactor: new Float32Array(n), eligible: new Uint8Array(n),
-      length: new Float64Array(n),
+      // 長さは交通側の表と同じ値なので共有する（有向エッジ342万本で約27MB）
+      length: edgeGeom(net).length,
     }
-    for (const e of net.allEdges) {
+    const { bins, invLimitMs, densityFactor, eligible } = g
+    net.eachEdge((e) => {
       const nb = congestionBins(e)
-      g.bins[e.id] = nb
-      g.invLimitMs[e.id] = 3.6 / e.limit
+      bins[e.id] = nb
+      invLimitMs[e.id] = 3.6 / e.limit
       const binLen = e.length / nb
       // 短いエッジは1台いるだけで密度が跳ねるので、長さは60m以上として数える
-      g.densityFactor[e.id] = 1 / ((Math.max(binLen, 60) / 1000) * e.simLanes)
-      g.eligible[e.id] = e.kind !== 'residential' && e.kind !== 'service' ? 1 : 0
-      g.length[e.id] = e.length
-    }
+      densityFactor[e.id] = 1 / ((Math.max(binLen, 60) / 1000) * e.simLanes)
+      eligible[e.id] = e.kind !== 'residential' && e.kind !== 'service' ? 1 : 0
+    })
     congestionGeomCache.set(net, g)
   }
   return g
 }
 
+/**
+ * 区間の状態の並び（1区間 ROW 個の倍精度）。
+ * 割合（制限速度に対する平均速度）・密度（台/km/車線）・台数は移動平均、
+ * 最後に車がいた集計時刻は車のいない間の減衰をまとめて適用するため、
+ * 今回の台数・割合の合計は sample の作業用、制限速度の逆数・密度の係数は区間ごとの定数
+ */
+const ROW = 8
+const R_RATIO = 0, R_DENSITY = 1, R_COUNT = 2, R_SEEN = 3, R_AGG_N = 4, R_AGG_RATIO = 5, R_INV_LIMIT = 6, R_FACTOR = 7
+/** 区間の有無と色（0 = 状態なし、1 = 色なし、2 = 黄色、3 = 赤） */
+const NO_STATE = 0
+
+/**
+ * 区間ごとの状態は、区間に初めて車が来たときに割り当てる行番号で引く型付き配列に持つ。
+ *
+ * 以前は区間キー → 小さいオブジェクトの Map で、集計のたびに一時のハッシュ表を作って
+ * Map を引き直しており、一都三県では区間が多くその大半がキャッシュミスだった。
+ * 密度セルは区間と1対1なので、セル番号 → 行番号の表を引くだけで済み、
+ * 行も密度セルの並び（近い道が隣り合う順）に近い順で並ぶ。
+ * 配る順（区間に初めて車が来た順。車がいなくなって消えた区間は、次に来たとき最後に付く）は以前と同じ
+ */
 export class CongestionTracker {
-  private state = new Map<number, SegmentState>()
   private net: RoadNetwork
   /** 集計時刻（秒。sample の dtSec を積み上げる） */
   private nowSec = 0
-  /**
-   * 集計用の一時表（開番地法のハッシュ表を型付き配列で持つ）。
-   * Map と小さいオブジェクトの確保が集計スパイクの主因だったため。
-   * 使ったスロットだけ used に覚えて、次回はそこだけ空に戻す
-   */
-  private aggCap = 1 << 16
-  private aggKeys = new Int32Array(this.aggCap).fill(-1)
-  private aggN = new Float32Array(this.aggCap)
-  private aggRatio = new Float32Array(this.aggCap)
-  private aggUsed: number[] = []
+  private rows = new Float64Array(ROW * 4096)
+  private keys = new Int32Array(4096)
+  private level = new Uint8Array(4096)
+  private rowCount = 0
+  /** 密度セルの番号 → 行番号+1（首都高・一般道の密度モデルごと） */
+  private cellRow = new WeakMap<object, Int32Array>()
+  /** 密度モデルのない道（オフラインの少台数など）の区間キー → 行番号 */
+  private keyRow = new Map<number, number>()
+  /** 状態のある行（車が来た順）。order の先頭から orderCount 個が有効 */
+  private order = new Int32Array(4096)
+  private orderCount = 0
+  private used = new IntList(4096)
 
   /** 溜めた移動平均を捨てる（無人で交通が止まっていた明けに、古い渋滞表示を残さないため） */
   reset(): void {
-    this.state.clear()
+    this.level.fill(NO_STATE)
+    this.orderCount = 0
   }
 
   constructor(net: RoadNetwork) {
@@ -129,12 +145,59 @@ export class CongestionTracker {
   }
 
   /** 車のいなかった間の減衰を適用する（空いている状態へ時定数で戻す） */
-  private decay(st: SegmentState, elapsed: number): void {
+  private decay(o: number, elapsed: number): void {
     if (elapsed <= 0) return
+    const rows = this.rows
     const f = Math.exp(-elapsed / TAU_SEC)
-    st.ratio = 1.1 + (st.ratio - 1.1) * f
-    st.density *= f
-    st.count *= f
+    rows[o + R_RATIO] = 1.1 + (rows[o + R_RATIO] - 1.1) * f
+    rows[o + R_DENSITY] *= f
+    rows[o + R_COUNT] *= f
+  }
+
+  private newRow(edge: number, bin: number): number {
+    if (this.rowCount === this.keys.length) {
+      const n = this.rowCount * 2
+      const grow = <T extends Float64Array | Int32Array | Uint8Array>(next: T, old: T): T => {
+        next.set(old as never)
+        return next
+      }
+      this.rows = grow(new Float64Array(n * ROW), this.rows)
+      this.keys = grow(new Int32Array(n), this.keys)
+      this.level = grow(new Uint8Array(n), this.level)
+      this.order = grow(new Int32Array(n), this.order)
+    }
+    const r = this.rowCount++
+    const geom = congestionGeom(this.net)
+    this.keys[r] = edge * BIN_STRIDE + bin
+    this.rows[r * ROW + R_INV_LIMIT] = geom.invLimitMs[edge]
+    this.rows[r * ROW + R_FACTOR] = geom.densityFactor[edge]
+    return r
+  }
+
+  /** 密度モデルのセル番号 → 行番号+1 の表（なければ作る） */
+  private rowsOf(density: DensityField): Int32Array {
+    let t = this.cellRow.get(density)
+    if (!t) this.cellRow.set(density, (t = new Int32Array(density.cellCount)))
+    return t
+  }
+
+  /** 区間 bin の行番号（初めてなら割り当てる） */
+  private rowFor(density: DensityField | null, edge: number, bin: number): number {
+    const first = density ? density.firstCellOf(edge) : -1
+    if (first >= 0) {
+      const table = this.rowsOf(density!)
+      const r = table[first + bin] - 1
+      if (r >= 0) return r
+      // 密度モデルを後から作った場合に備え、キーで割り当て済みならそれを使う
+      const known = this.keyRow.get(edge * BIN_STRIDE + bin)
+      const row = known ?? this.newRow(edge, bin)
+      table[first + bin] = row + 1
+      return row
+    }
+    const key = edge * BIN_STRIDE + bin
+    let r = this.keyRow.get(key)
+    if (r === undefined) this.keyRow.set(key, (r = this.newRow(edge, bin)))
+    return r
   }
 
   /**
@@ -148,49 +211,39 @@ export class CongestionTracker {
     // 各区間は dtSec ごとに1回集計される点は変わらない）
     this.nowSec += dtSec / slices
     const alpha = 1 - Math.exp(-dtSec / TAU_SEC)
-    const geom = congestionGeom(this.net)
-    const { bins, invLimitMs, eligible, length } = geom
-    const sliceOf = trafficSliceTable(this.net)
-    // 一時表が足りなければ広げる（区間数は台数に比例する）
-    // 分割時は1回に触る密度セルが約1/slices なので、表もその分小さくて足りる（大きい表は
-    // 毎回ばらばらの場所を読むことになり遅い）。実体は1か所に集まりうるので全台ぶん見込む
-    let need = 4096
-    for (const sim of sims)
-      if (sim.mode !== 'bicycle') need += sim.vehicles.length + Math.min(sim.densityCells, (sim.densityCells / slices) * 1.5)
-    while (this.aggCap < need * 2) {
-      this.aggCap *= 2
-      this.aggKeys = new Int32Array(this.aggCap).fill(-1)
-      this.aggN = new Float32Array(this.aggCap)
-      this.aggRatio = new Float32Array(this.aggCap)
+    const { bins, eligible, length } = congestionGeom(this.net)
+    const used = this.used
+    used.clear()
+    const fround = Math.fround
+    /** 今回の集計へ足す（台数 n 台・割合の合計 ratio。以前の単精度の表と同じ丸めで足す） */
+    const add = (r: number, n: number, ratio: number): void => {
+      const rows = this.rows
+      const o = r * ROW
+      if (rows[o + R_AGG_N] === 0) {
+        used.push(r)
+        rows[o + R_AGG_RATIO] = 0
+      }
+      rows[o + R_AGG_N] = fround(rows[o + R_AGG_N] + n)
+      rows[o + R_AGG_RATIO] = fround(rows[o + R_AGG_RATIO] + ratio)
     }
-    const mask = this.aggCap - 1
-    const keys = this.aggKeys
-    const aggN = this.aggN
-    const aggRatio = this.aggRatio
-    const used = this.aggUsed
-    used.length = 0
     for (const sim of sims) {
       // 自転車は制限速度より遅いのが普通なので、渋滞判定には入れない
       if (sim.mode === 'bicycle') continue
-      for (const v of sim.vehicles) {
-        if (!v.active) continue
+      const density = sim.densityField
+      const { vehicles } = sim
+      // 車ごとの分割の番は、エッジが変わるときに交通側が書いてある（全車のエッジを引き直さない）
+      const { sliceOf } = sim.scan
+      for (let i = 0; i < vehicles.length; i++) {
+        const k = sliceOf[i]
+        if (k === 255 || (slices > 1 && k % slices !== slice)) continue
+        const v = vehicles[i]
         const ei = v.edge
         if (!eligible[ei]) continue
-        if (slices > 1 && sliceOf[ei] % slices !== slice) continue
         const nb = bins[ei]
         const bin = Math.min(nb - 1, Math.max(0, Math.floor((v.s / length[ei]) * nb)))
-        const key = ei * BIN_STRIDE + bin
-        let slot = (key * 2654435761) & mask
-        while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
-        if (keys[slot] === -1) {
-          keys[slot] = key
-          aggN[slot] = 0
-          aggRatio[slot] = 0
-          used.push(slot)
-        }
-        aggN[slot]++
-        const ratio = v.v * invLimitMs[ei]
-        aggRatio[slot] += ratio > 1.5 ? 1.5 : ratio
+        const r = this.rowFor(density, ei, bin)
+        const ratio = v.v * this.rows[r * ROW + R_INV_LIMIT]
+        add(r, 1, ratio > 1.5 ? 1.5 : ratio)
       }
     }
     // 遠方の密度分も同じ区間へ混ぜる（実体＋密度で見た目台数になる。
@@ -199,69 +252,81 @@ export class CongestionTracker {
     // 一般道の密度セルは約15万個あり、全セルを混ぜると集計が大きなスパイクになる）
     for (const sim of sims) {
       if (sim.mode === 'bicycle') continue
-      sim.forEachDensityCellRaw(1, (ei, bin, count, speed) => {
-        if (!eligible[ei]) return
-        const key = ei * BIN_STRIDE + bin
-        let slot = (key * 2654435761) & mask
-        while (keys[slot] !== -1 && keys[slot] !== key) slot = (slot + 1) & mask
-        if (keys[slot] === -1) {
-          keys[slot] = key
-          aggN[slot] = 0
-          aggRatio[slot] = 0
-          used.push(slot)
+      const density = sim.densityField
+      if (!density) continue
+      const table = this.rowsOf(density)
+      density.forEachCellRaw(1, (ei, bin, count, speed, cell) => {
+        let r = table[cell] - 1
+        if (r < 0) {
+          if (!eligible[ei]) return
+          r = this.rowFor(density, ei, bin)
         }
-        aggN[slot] += count
-        const ratio = speed * invLimitMs[ei]
-        aggRatio[slot] += (ratio > 1.5 ? 1.5 : ratio) * count
+        const ratio = speed * this.rows[r * ROW + R_INV_LIMIT]
+        add(r, count, (ratio > 1.5 ? 1.5 : ratio) * count)
       }, slice, slices)
     }
-    for (const slot of used) {
-      const key = keys[slot]
-      const n = aggN[slot]
-      const density = n * geom.densityFactor[Math.floor(key / BIN_STRIDE)]
-      let st = this.state.get(key)
-      // 初期値は「空いている」状態。起動直後（一般道の車がまだ止まっている）でも
-      // いきなり真っ赤にならず、遅さが続いた区間だけが数十秒かけて色付く
-      if (!st) this.state.set(key, (st = { ratio: 1, density: 0, count: 0, level: 0, lastSeen: this.nowSec }))
-      else if (this.nowSec - st.lastSeen > dtSec * 1.5) {
+    const { rows, level } = this
+    const now = this.nowSec
+    for (let i = 0; i < used.count; i++) {
+      const r = used.items[i]
+      const o = r * ROW
+      const n = rows[o + R_AGG_N]
+      const density = n * rows[o + R_FACTOR]
+      if (level[r] === NO_STATE) {
+        // 初期値は「空いている」状態。起動直後（一般道の車がまだ止まっている）でも
+        // いきなり真っ赤にならず、遅さが続いた区間だけが数十秒かけて色付く
+        rows[o + R_RATIO] = 1
+        rows[o + R_DENSITY] = 0
+        rows[o + R_COUNT] = 0
+        level[r] = 1
+        this.order[this.orderCount++] = r
+      } else if (now - rows[o + R_SEEN] > dtSec * 1.5) {
         // 車のいなかった間は空いている状態へ戻っていた分を先に適用する
-        this.decay(st, this.nowSec - st.lastSeen - dtSec)
+        this.decay(o, now - rows[o + R_SEEN] - dtSec)
       }
-      st.lastSeen = this.nowSec
-      st.ratio += (aggRatio[slot] / n - st.ratio) * alpha
-      st.density += (density - st.density) * alpha
-      st.count += (n - st.count) * alpha
-      keys[slot] = -1
+      rows[o + R_SEEN] = now
+      rows[o + R_RATIO] += (rows[o + R_AGG_RATIO] / n - rows[o + R_RATIO]) * alpha
+      rows[o + R_DENSITY] += (density - rows[o + R_DENSITY]) * alpha
+      rows[o + R_COUNT] += (n - rows[o + R_COUNT]) * alpha
+      rows[o + R_AGG_N] = 0
     }
   }
 
   /** 今、色の付いている区間（黄色・赤）。判定にはヒステリシスを付ける */
   segments(): CongestionSegment[] {
     const { yellow, red } = CONGESTION_THRESHOLDS
+    const { rows, order, keys } = this
+    const now = this.nowSec
     const out: CongestionSegment[] = []
-    for (const [key, st] of this.state) {
+    let kept = 0
+    for (let i = 0; i < this.orderCount; i++) {
+      const r = order[i]
+      const o = r * ROW
+      let level = this.level[r] - 1
       // 車のいない区間は空いている状態へ戻していく（まとめて適用）
-      const idle = this.nowSec - st.lastSeen
+      const idle = now - rows[o + R_SEEN]
       if (idle > 0) {
-        this.decay(st, idle)
-        st.lastSeen = this.nowSec
-        if (st.level === 0 && st.density < 0.5 && st.count < 0.05) {
-          this.state.delete(key)
+        this.decay(o, idle)
+        rows[o + R_SEEN] = now
+        if (level === 0 && rows[o + R_DENSITY] < 0.5 && rows[o + R_COUNT] < 0.05) {
+          this.level[r] = NO_STATE
           continue
         }
       }
-      if (st.level === 2) {
-        if (st.ratio > red.exitRatio || st.density < red.exitDensity || st.count < red.exitCount) st.level = 1
+      order[kept++] = r
+      const ratio = rows[o + R_RATIO], density = rows[o + R_DENSITY], count = rows[o + R_COUNT]
+      if (level === 2) {
+        if (ratio > red.exitRatio || density < red.exitDensity || count < red.exitCount) level = 1
       }
-      if (st.level === 1) {
-        if (st.ratio > yellow.exitRatio || st.density < yellow.exitDensity || st.count < yellow.exitCount) st.level = 0
+      if (level === 1) {
+        if (ratio > yellow.exitRatio || density < yellow.exitDensity || count < yellow.exitCount) level = 0
       }
-      if (st.ratio < red.ratio && st.density >= red.density && st.count >= red.count) st.level = 2
-      else if (st.level === 0 && st.ratio < yellow.ratio && st.density >= yellow.density && st.count >= yellow.count)
-        st.level = 1
-      const level = st.level
-      if (level === 1 || level === 2) out.push({ edge: Math.floor(key / BIN_STRIDE), bin: key % BIN_STRIDE, level })
+      if (ratio < red.ratio && density >= red.density && count >= red.count) level = 2
+      else if (level === 0 && ratio < yellow.ratio && density >= yellow.density && count >= yellow.count) level = 1
+      this.level[r] = level + 1
+      if (level === 1 || level === 2) out.push({ edge: Math.floor(keys[r] / BIN_STRIDE), bin: keys[r] % BIN_STRIDE, level })
     }
+    this.orderCount = kept
     return out
   }
 
