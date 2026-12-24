@@ -41,6 +41,11 @@ const AD_ROWS = 4
 const AD_W = 512
 const AD_H = 256
 const FONT = `"Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif`
+/** 部品の固定色（生成のたびに Color を作らない） */
+const BACK_COLOR = new THREE.Color(0.16, 0.16, 0.17)
+const WALKWAY_COLOR = new THREE.Color(0.3, 0.31, 0.32)
+const TRIM_LIGHT = new THREE.Color(0.7, 0.7, 0.68)
+const TRIM_DARK = new THREE.Color(0.32, 0.34, 0.37)
 
 /** 配置済みの広告塔1基。src は由来のデータタイルキー（破棄時に影響分だけ外す） */
 interface PlannedBillboard {
@@ -69,7 +74,10 @@ export class RooftopBillboards {
   private tiles = new Map<string, Tile>()
   /** データタイルキー → そのデータが入っている内部タイルキー */
   private byDataTile = new Map<string, Set<string>>()
-  private pendingWorkCount = 0
+  /** 直近 update の中心・表示半径（pendingWork をその場で数えるため） */
+  private lastX = 0
+  private lastZ = 0
+  private lastView = -1
   private resident: PointTileResident<BillboardsTileData>
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
   private steelMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.45 })
@@ -122,6 +130,7 @@ export class RooftopBillboards {
 
   /** データタイル1枚分の広告塔を内部タイルへ配置する */
   private planDataTile(key: string, data: BillboardsTileData): void {
+    if (this.byDataTile.has(key)) return // 二重計画で広告塔が重ならないように
     const list = Array.isArray(data?.billboards) ? data.billboards : []
     const touched = new Set<string>()
     for (const b of list) {
@@ -180,9 +189,17 @@ export class RooftopBillboards {
    * 近くのタイルだけ形を作って表示し、遠ざかったタイルは捨てる。
    * 形づくりは1回の呼び出しで最大2タイルまで（Game.ts から0.5秒ごとに呼ばれる）。
    */
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+/** 最終処理ダイアログ用: まだ生成できていないタイル数＋取得中 */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.resident.pendingWork
+    // update の間に計画が終わった分も数に入れるため、その場で数える
+    let work = this.resident.pendingWork
+    if (this.lastView < 0) return work
+    for (const t of this.tiles.values()) {
+      if (t.built) continue
+      const d = Math.hypot(t.cx - this.lastX, t.cz - this.lastZ) - TILE * 0.71
+      if (d < this.lastView) work++
+    }
+    return work
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
@@ -194,20 +211,25 @@ export class RooftopBillboards {
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(Math.max(radius, 600), VIEW_DIST)
+    this.lastX = x
+    this.lastZ = z
+    this.lastView = view
     // データタイルは表示半径＋余裕で取得し、取得半径＋600m まで配置を保持する
     const fetchRadius = view + 400
     this.resident.update(x, z, fetchRadius, fetchRadius + 600)
     let budget = 2
-    this.pendingWorkCount = 0
     const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
         if (!t.built && budget > 0) {
-          this.buildTile(t)
+          try {
+            this.buildTile(t)
+          } catch (e) {
+            this.disposeTile(t) // 部分生成を捨てて未生成に戻す
+            throw e
+          }
           budget--
-        } else if (!t.built) {
-          this.pendingWorkCount++
         }
         // 作るのは全方向、描画だけ前方に絞る（振り向きで作り直さない）
         showTile(this.group, t.group, t.built && inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 300))
@@ -225,16 +247,34 @@ export class RooftopBillboards {
   }
 
   private buildTile(t: Tile): void {
-    const steel: { m: THREE.Matrix4; c: THREE.Color }[] = []
-    const lamps: THREE.Matrix4[] = []
-    const panels: THREE.Matrix4[] = []
-    const ads: number[] = []
+    // 部品数を先に数えて InstancedMesh を確保し、行列を直接書く。
+    // 部品ごとの Matrix4 / Color を配列に溜めてから写すと、タイルごとに
+    // 数百個の一時オブジェクトが残るため
+    let steelCount = 0
+    let lampCount = 0
+    for (const { b } of t.list) {
+      const nPost = Math.max(2, Math.round(b[4] / 4) + 1)
+      const nLamp = Math.max(2, Math.round(b[4] / 3.5))
+      steelCount += 11 + nPost * 5 + nLamp + (b[7] > 1.4 ? 2 : 0)
+      lampCount += nLamp
+    }
+    const sm = new THREE.InstancedMesh(this.boxGeo, this.steelMat, steelCount)
+    const lm = new THREE.InstancedMesh(this.boxGeo, this.lampMat, lampCount)
+    const panelGeo = new THREE.PlaneGeometry(1, 1)
+    const ads = new Float32Array(t.list.length)
+    const pm = new THREE.InstancedMesh(panelGeo, this.panelMat, t.list.length)
+    let steelAt = 0
+    let lampAt = 0
+    let panelAt = 0
+    const scratchM = new THREE.Matrix4()
+    const scratchC = new THREE.Color()
 
     const up = new THREE.Vector3(0, 1, 0)
     const q = new THREE.Quaternion()
     const p1 = new THREE.Vector3()
     const p2 = new THREE.Vector3()
     const dir = new THREE.Vector3()
+    const beamQ = new THREE.Quaternion()
     const mid = new THREE.Vector3()
     const scl = new THREE.Vector3()
 
@@ -256,14 +296,17 @@ export class RooftopBillboards {
         return v - Math.floor(v)
       }
       const tone = 0.2 + rnd(1) * 0.12
-      const steelCol = new THREE.Color(tone, tone * 1.02, tone * 1.06)
-      const trimCol = rnd(2) > 0.5 ? new THREE.Color(0.7, 0.7, 0.68) : new THREE.Color(0.32, 0.34, 0.37)
+      // setColorAt は値を写すので、使い回しの色でよい
+      const steelCol = scratchC.setRGB(tone, tone * 1.02, tone * 1.06)
+      const trimCol = rnd(2) > 0.5 ? TRIM_LIGHT : TRIM_DARK
 
       /** 向きを持った箱（面と平行。沿う向きに sa、高さ sy、外向きに so） */
       const box = (a: number, y: number, o: number, sa: number, sy: number, so: number, c: THREE.Color) => {
         at(a, y, o, mid)
         scl.set(sa, sy, so)
-        steel.push({ m: new THREE.Matrix4().compose(mid, q, scl), c })
+        sm.setMatrixAt(steelAt, scratchM.compose(mid, q, scl))
+        sm.setColorAt(steelAt, c)
+        steelAt++
       }
       /** 2点を結ぶ角材（斜材など） */
       const beam = (a1: number, y1: number, o1: number, a2: number, y2: number, o2: number, th: number, c: THREE.Color) => {
@@ -273,18 +316,21 @@ export class RooftopBillboards {
         const len = dir.length()
         if (len < 0.01) return
         dir.divideScalar(len)
-        const bq = new THREE.Quaternion().setFromUnitVectors(up, dir)
+        const bq = beamQ.setFromUnitVectors(up, dir)
         mid.addVectors(p1, p2).multiplyScalar(0.5)
         scl.set(th, len, th)
-        steel.push({ m: new THREE.Matrix4().compose(mid, bq, scl), c })
+        sm.setMatrixAt(steelAt, scratchM.compose(mid, bq, scl))
+        sm.setColorAt(steelAt, c)
+        steelAt++
       }
 
       // 看板の面（裏板より少し前）
       at(0, bottom + ph / 2, 0.02, mid)
-      panels.push(new THREE.Matrix4().compose(mid, q, scl.set(w, ph, 1)))
-      ads.push(seed % (AD_COLS * AD_ROWS))
+      pm.setMatrixAt(panelAt, scratchM.compose(mid, q, scl.set(w, ph, 1)))
+      ads[panelAt] = seed % (AD_COLS * AD_ROWS)
+      panelAt++
       // 裏板と縁取り
-      box(0, bottom + ph / 2, -0.14, w, ph, 0.24, new THREE.Color(0.16, 0.16, 0.17))
+      box(0, bottom + ph / 2, -0.14, w, ph, 0.24, BACK_COLOR)
       box(0, top + 0.09, -0.08, w + 0.3, 0.18, 0.4, trimCol)
       box(0, bottom - 0.09, -0.08, w + 0.3, 0.18, 0.4, trimCol)
       box(-w / 2 - 0.08, bottom + ph / 2, -0.08, 0.16, ph + 0.36, 0.4, trimCol)
@@ -314,7 +360,7 @@ export class RooftopBillboards {
         beam(w / 2 - 0.35, roofY + 0.1, -0.45, w / 2 - 0.35 - Math.min(w * 0.4, 3), bottom, -0.45, 0.09, steelCol)
       }
       // 点検用の歩廊（面の下、前へ少し張り出す）と手すり
-      box(0, bottom - 0.32, 0.25, w, 0.06, 0.8, new THREE.Color(0.3, 0.31, 0.32))
+      box(0, bottom - 0.32, 0.25, w, 0.06, 0.8, WALKWAY_COLOR)
       box(0, bottom - 0.32 + 0.55, 0.62, w, 0.05, 0.05, steelCol)
 
       // 投光器（上端から前へ張り出した腕と、下向きの灯具）
@@ -323,30 +369,22 @@ export class RooftopBillboards {
         const a = -w / 2 + (w * (i + 0.5)) / nLamp
         beam(a, top + 0.05, -0.05, a, top + 0.35, 1.25, 0.08, steelCol)
         at(a, top + 0.25, 1.3, mid)
-        lamps.push(new THREE.Matrix4().compose(mid, q, scl.set(0.42, 0.18, 0.36)))
+        lm.setMatrixAt(lampAt++, scratchM.compose(mid, q, scl.set(0.42, 0.18, 0.36)))
       }
     }
 
-    const meshes: THREE.InstancedMesh[] = []
-    // 鉄骨
-    const sm = new THREE.InstancedMesh(this.boxGeo, this.steelMat, steel.length)
-    steel.forEach((s, i) => {
-      sm.setMatrixAt(i, s.m)
-      sm.setColorAt(i, s.c)
-    })
+    // 数え上げと実際の生成数がずれたら、余った分は描かない
+    sm.count = steelAt
+    lm.count = lampAt
+    if (sm.instanceColor) sm.instanceColor.needsUpdate = true
+    sm.instanceMatrix.needsUpdate = true
+    lm.instanceMatrix.needsUpdate = true
+    pm.instanceMatrix.needsUpdate = true
     sm.castShadow = true
-    meshes.push(sm)
-    // 看板の面（タイルごとに形を複製して、広告番号のインスタンス属性を付ける）
-    const panelGeo = new THREE.PlaneGeometry(1, 1)
-    panelGeo.setAttribute('aAd', new THREE.InstancedBufferAttribute(new Float32Array(ads), 1))
-    const pm = new THREE.InstancedMesh(panelGeo, this.panelMat, panels.length)
-    panels.forEach((m, i) => pm.setMatrixAt(i, m))
+    // 看板の面（広告番号のインスタンス属性を付ける）
+    panelGeo.setAttribute('aAd', new THREE.InstancedBufferAttribute(ads, 1))
     pm.castShadow = true
-    meshes.push(pm)
-    // 投光器の灯具
-    const lm = new THREE.InstancedMesh(this.boxGeo, this.lampMat, lamps.length)
-    lamps.forEach((m, i) => lm.setMatrixAt(i, m))
-    meshes.push(lm)
+    const meshes: THREE.InstancedMesh[] = [sm, pm, lm]
 
     for (const m of meshes) {
       m.computeBoundingSphere()

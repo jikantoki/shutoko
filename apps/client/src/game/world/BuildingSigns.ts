@@ -95,7 +95,12 @@ export class BuildingSigns {
   private tiles = new Map<string, Tile>()
   /** データタイルキー → そのデータが入っている内部タイルキー */
   private byDataTile = new Map<string, Set<string>>()
-  private pendingWorkCount = 0
+  /** 直近 update の中心・表示半径（pendingWork をその場で数えるため） */
+  private lastX = 0
+  private lastZ = 0
+  private lastView = -1
+  /** 店タイルごとの重複判定用格子（看板タイルごとに作り直さない） */
+  private shopGridCache = new WeakMap<object, Map<string, ShopPoint[]>>()
   private terrain: Terrain | null
   private source: PointTileSource
   private shopsSource: PointTileSource
@@ -114,6 +119,7 @@ export class BuildingSigns {
 
   /** データタイル1枚分の看板を内部タイルへ配置する（店看板との重複除去込み） */
   private async planDataTile(key: string, data: SignsTileData): Promise<void> {
+    if (this.byDataTile.has(key)) return // 二重計画で看板が重ならないように
     const signs = Array.isArray(data?.signs) ? data.signs : []
     const kept = await this.dropShopDuplicates(key, signs)
     // 店タイル取得中に保持半径の外へ出て破棄されていたら配置しない
@@ -135,7 +141,12 @@ export class BuildingSigns {
       touched.add(tkey)
     }
     this.byDataTile.set(key, touched)
-    for (const tkey of touched) this.invalidateTile(this.tiles.get(tkey)!)
+    try {
+      for (const tkey of touched) this.invalidateTile(this.tiles.get(tkey)!)
+    } catch (e) {
+      this.removeDataTile(key) // 部分登録を残さない
+      throw e
+    }
   }
 
   /** データタイル1枚分の配置を外す。空になった内部タイルは捨てる */
@@ -209,26 +220,38 @@ export class BuildingSigns {
         }
         shopTiles = await this.shopsSource.ensure<{ shops: ShopPoint[] }>(cx, cz, radius)
       }
-      const grid = new Map<string, ShopPoint[]>()
+      // 店タイルの格子はデータ本体を鍵に保持する。隣の看板タイルを
+      // 計画するたびに同じ店タイル分を作り直さない
+      const grids: Map<string, ShopPoint[]>[] = []
       for (const { data } of shopTiles) {
         if (!Array.isArray(data?.shops)) continue
-        for (const shop of data.shops) {
-          if (!shop.name) continue
-          const gkey = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
-          let list = grid.get(gkey)
-          if (!list) grid.set(gkey, (list = []))
-          list.push(shop)
+        let grid = this.shopGridCache.get(data)
+        if (!grid) {
+          grid = new Map<string, ShopPoint[]>()
+          for (const shop of data.shops) {
+            if (!shop.name) continue
+            const gkey = `${Math.floor(shop.x / 30)}_${Math.floor(shop.z / 30)}`
+            let list = grid.get(gkey)
+            if (!list) grid.set(gkey, (list = []))
+            list.push(shop)
+          }
+          this.shopGridCache.set(data, grid)
         }
+        if (grid.size) grids.push(grid)
       }
-      if (grid.size === 0) return signs
+      if (!grids.length) return signs
       return signs.filter((sign) => {
         if (sign[5] > 8) return true
         const gx = Math.floor(sign[0] / 30)
         const gz = Math.floor(sign[1] / 30)
-        for (let a = -1; a <= 1; a++) {
-          for (let b = -1; b <= 1; b++) {
-            for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
-              if (Math.hypot(shop.x - sign[0], shop.z - sign[1]) < 30 && shop.name === sign[7]) return false
+        for (const grid of grids) {
+          for (let a = -1; a <= 1; a++) {
+            for (let b = -1; b <= 1; b++) {
+              for (const shop of grid.get(`${gx + a}_${gz + b}`) ?? []) {
+                const dx = shop.x - sign[0]
+                const dz = shop.z - sign[1]
+                if (dx * dx + dz * dz < 30 * 30 && shop.name === sign[7]) return false
+              }
             }
           }
         }
@@ -244,13 +267,26 @@ export class BuildingSigns {
    * アトラス生成は1回の呼び出しで最大4枚まで（読み込み直後の固まりを避ける。
    * Game.ts から0.5秒ごとに呼ばれるので、数秒で近くの分がそろう）。
    */
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+/** 最終処理ダイアログ用: まだ生成できていないアトラス数＋取得中 */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.resident.pendingWork
+    // update の間に計画が終わった分も数に入れるため、その場で数える
+    // （集計を保持すると生成前なのに残作業0に見える）
+    let work = this.resident.pendingWork
+    if (this.lastView < 0) return work
+    for (const t of this.tiles.values()) {
+      const d = Math.hypot(t.cx - this.lastX, t.cz - this.lastZ) - TILE * 0.71
+      if (d >= this.lastView) continue
+      if (!t.chunks) work += Math.ceil(t.items.length / PER_ATLAS)
+      else for (const chunk of t.chunks) if (!chunk.mesh) work++
+    }
+    return work
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
+    this.lastX = x
+    this.lastZ = z
+    this.lastView = view
     // データタイルは表示半径＋余裕で取得し、取得半径＋600m まで配置を保持する
     const fetchRadius = view + 400
     const retainRadius = fetchRadius + 600
@@ -259,7 +295,6 @@ export class BuildingSigns {
     // （共有取得源のキャッシュ掃除で、店看板側の配置は壊れない）
     this.shopsSource.releaseFar(x, z, retainRadius + this.shopsSource.tileSize)
     let budget = 4
-    this.pendingWorkCount = 0
     // 近い順に作る
     const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
@@ -280,10 +315,17 @@ export class BuildingSigns {
         }
         for (const chunk of t.chunks) {
           if (!chunk.mesh && budget > 0) {
-            this.buildChunk(t, chunk)
+            try {
+              this.buildChunk(t, chunk)
+            } catch (e) {
+              // 途中まで作ったアトラスを解放して未生成に戻す
+              chunk.texture?.dispose()
+              chunk.material?.dispose()
+              chunk.texture = null
+              chunk.material = null
+              throw e
+            }
             budget--
-          } else if (!chunk.mesh) {
-            this.pendingWorkCount++
           }
         }
       } else {
@@ -319,6 +361,9 @@ export class BuildingSigns {
       polygonOffset: true,
       polygonOffsetFactor: -1,
     })
+    // 途中で失敗しても呼び出し側が解放できるよう先に持たせる
+    chunk.texture = texture
+    chunk.material = material
 
     const n = chunk.signs.length
     const pos = new Float32Array(n * 4 * 3)
@@ -335,18 +380,14 @@ export class BuildingSigns {
       // 壁に沿う向き（外向きを右に90°回した向き。文字が鏡にならない側）
       const ax = oz
       const az = -ox
-      const corners: [number, number][] = [
-        [-w / 2, -h / 2],
-        [w / 2, -h / 2],
-        [w / 2, h / 2],
-        [-w / 2, h / 2],
-      ]
-      corners.forEach(([along, up], j) => {
+      for (let j = 0; j < 4; j++) {
+        const along = (j === 0 || j === 3 ? -w : w) / 2
+        const up = (j < 2 ? -h : h) / 2
         const o = (i * 4 + j) * 3
         pos[o] = px + ax * along
         pos[o + 1] = cy + up
         pos[o + 2] = pz + az * along
-      })
+      }
       const col = i % COLS
       const row = Math.floor(i / COLS)
       const u0 = col / COLS
@@ -354,16 +395,11 @@ export class BuildingSigns {
       // Canvas の上端が v=1 側になるよう、行を上下逆に割り当てる
       const v1 = 1 - row / layout.rows
       const v0 = 1 - (row + 1) / layout.rows
-      const uvs: [number, number][] = [
-        [u0, v0],
-        [u1, v0],
-        [u1, v1],
-        [u0, v1],
-      ]
-      uvs.forEach(([u, v], j) => {
-        uv[(i * 4 + j) * 2] = u
-        uv[(i * 4 + j) * 2 + 1] = v
-      })
+      const uo = i * 8
+      uv[uo] = u0; uv[uo + 1] = v0
+      uv[uo + 2] = u1; uv[uo + 3] = v0
+      uv[uo + 4] = u1; uv[uo + 5] = v1
+      uv[uo + 6] = u0; uv[uo + 7] = v1
       const b = i * 4
       idx.set([b, b + 1, b + 2, b, b + 2, b + 3], i * 6)
     })
@@ -375,8 +411,6 @@ export class BuildingSigns {
     const mesh = new THREE.Mesh(geo, material)
     tile.group.add(mesh)
     chunk.mesh = mesh
-    chunk.texture = texture
-    chunk.material = material
   }
 
   private disposeChunk(tile: Tile, chunk: Chunk): void {
