@@ -8,8 +8,12 @@ import {
   chevronSide,
   chevronSpacingM,
   markingVisibleAtLod,
+  ROAD_STUD_STEP_M,
+  guideMarkingBrightness,
   reflectorColorForSide,
   roadLodForDistance,
+  roadStudPositions,
+  signalSignGlow,
   straightArrowAllowed,
   zebraStripeU,
 } from '../apps/client/src/game/world/roadMarkings/markingRules.ts'
@@ -56,4 +60,14 @@ assert(straightArrowAllowed([{ angle: 0.1, bannedAlways: false }]), '直進流�
 assert(!straightArrowAllowed([{ angle: 0.1, bannedAlways: true }]), '直進禁止なら矢印を出さない')
 assert(!straightArrowAllowed([{ angle: 1.5, bannedAlways: false }]), 'T字路突き当たりでは直進矢印を出さない')
 assert(!straightArrowAllowed([]), '流出不明では矢印を出さない')
+// 路面反射鋲: 左外側・車線境界は白、右外側は橙。幅外へ出さない
+const studs = roadStudPositions([-3.5, 0, 3.5], 3.5, 12)
+assert(studs.length === 4, '3車線では反射鋲を4列置く')
+assert(studs[0].lat === -5.25 && studs[0].color === 'white', '左外側線の鋲は白')
+assert(studs[1].lat === -1.75 && studs[2].lat === 1.75, '車線境界の鋲は境界線上')
+assert(studs[3].lat === 5.25 && studs[3].color === 'orange', '右外側線の鋲は橙')
+assert(roadStudPositions([0], 3.5, 3).length === 0, '幅に収まらない鋲は置かない')
+assert(ROAD_STUD_STEP_M >= 12 && ROAD_STUD_STEP_M <= 20, '反射鋲は過密でない間隔')
+assert(guideMarkingBrightness(0) < guideMarkingBrightness(1), '路面標示は夜に少し浮く')
+assert(signalSignGlow(0) === 0.12 && signalSignGlow(1) > 0.4, '交差点名板は夜に発光が増える')
 console.log('all OK')

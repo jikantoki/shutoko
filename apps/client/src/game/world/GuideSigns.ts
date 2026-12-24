@@ -73,6 +73,7 @@ import {
 import type { BoundaryIndex } from './boundaries.ts'
 import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
 import { roadTextPlacements } from './roadMarkings/roadText.ts'
+import { guideMarkingBrightness } from './roadMarkings/markingRules.ts'
 import {
   entranceArrow,
   entranceText,
@@ -366,6 +367,8 @@ export class GuideSigns {
   /** 看板の裏側・側面（ただの金属板。シルバーで、夜間の発光は乗せない） */
   private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private glow = 0.2
+  /** 路面標示（分岐矢印・路面文字）の明るさ */
+  private markingBrightness = guideMarkingBrightness(0)
 
   private readonly nowFn: () => number
   private readonly queue: GuideSignJobQueue
@@ -2686,13 +2689,17 @@ export class GuideSigns {
     }
   }
 
-  /** 夜は少し光って見える（反射材） */
+  /** 夜は少し光って見える（反射材）。路面標示も再帰反射で少し浮かせる */
   setNight(night: number): void {
     this.glow = 0.12 + 0.45 * night
+    this.markingBrightness = guideMarkingBrightness(night)
     // マテリアルはテクスチャキーで共有しているので、共有分だけ更新する
     for (const entry of this.materials.values()) {
-      if (entry.kind === 'marking') continue
-      ;(entry.mat as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+      if (entry.kind === 'marking') {
+        ;(entry.mat as THREE.MeshBasicMaterial).color.setScalar(this.markingBrightness)
+      } else {
+        ;(entry.mat as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+      }
     }
   }
 
@@ -2712,6 +2719,7 @@ export class GuideSigns {
       s.kind === 'marking'
         ? new THREE.MeshBasicMaterial({
             map: tex,
+            color: new THREE.Color(this.markingBrightness, this.markingBrightness, this.markingBrightness),
             transparent: true,
             depthWrite: false,
             polygonOffset: true,

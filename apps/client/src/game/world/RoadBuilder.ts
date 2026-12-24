@@ -53,11 +53,13 @@ import { evenlySpacedPositions } from './lampSpacing.ts'
 import { farSurfaceNeeded, roadBuildBudget, roadDisposeBudget, roadKeepMarginM, roadPendingCount } from './roadRetention.ts'
 import {
   MARKING_LOD_NAME,
+  ROAD_STUD_STEP_M,
   chevronSide,
   chevronSpacingM,
   markingVisibleAtLod,
   reflectorColorForSide,
   roadLodForDistance,
+  roadStudPositions,
   straightArrowAllowed,
   zebraStripeU,
 } from './roadMarkings/markingRules.ts'
@@ -266,6 +268,8 @@ interface TileParts {
   phoneSigns: InstanceList
   distanceMarkers: InstanceList
   wallReflectors: InstanceList
+  /** 路面反射鋲（キャッツアイ。車線境界と外側線） */
+  roadStuds: InstanceList
   drums: InstanceList
   arrows: InstanceList
   vmsBoards: InstanceList
@@ -581,6 +585,8 @@ export class RoadBuilder {
   private cabinetMat = new THREE.MeshStandardMaterial({ color: 0x8f979c, roughness: 0.55, metalness: 0.4 })
   private phoneBoxMat = new THREE.MeshStandardMaterial({ color: 0xb81c1c, roughness: 0.5, metalness: 0.25 })
   private reflectorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+  /** 路面反射鋲。昼は小さな鋲、夜・トンネルでは再帰反射で浮く */
+  private roadStudMat = new THREE.MeshBasicMaterial({ color: 0x555555, toneMapped: false })
   private cameraMat = new THREE.MeshStandardMaterial({ color: 0xd8dadd, roughness: 0.45, metalness: 0.3 })
   /** 重なりの整理結果（プレイヤーの壁の当たり判定にも使う） */
   readonly layout: RoadLayout
@@ -855,6 +861,7 @@ export class RoadBuilder {
       phoneSigns: new InstanceList(),
       distanceMarkers: new InstanceList(),
       wallReflectors: new InstanceList(),
+      roadStuds: new InstanceList(),
       drums: new InstanceList(),
       arrows: new InstanceList(),
       vmsBoards: new InstanceList(),
@@ -1448,6 +1455,7 @@ export class RoadBuilder {
       addInst(p.phoneSigns, this.signGeo, this.phoneSignMat, 'detail')
       addInst(p.distanceMarkers, this.signGeo, this.distanceMat, 'detail')
       addInst(p.wallReflectors, this.boxGeo, this.reflectorMat, MARKING_LOD_NAME)
+      addInst(p.roadStuds, this.boxGeo, this.roadStudMat, MARKING_LOD_NAME)
       addInst(p.drums, this.drumGeo, this.drumMat, MARKING_LOD_NAME, true)
       addInst(p.arrows, this.poolGeo, this.arrowMat, MARKING_LOD_NAME)
       addInst(p.vmsPosts, this.boxGeo, this.poleMat, 'lamp', true)
@@ -1767,6 +1775,7 @@ export class RoadBuilder {
     this.overpassPoleMat.emissiveIntensity = 0.04 + 0.34 * lampOn // 反射帯の再帰反射
     this.bikeLaneMat.emissiveIntensity = 0.06 * lampOn
     this.reflectorMat.color.setScalar(0.55 + 0.9 * lampOn) // 昼のトンネルでも反射板を暗くしない
+    this.roadStudMat.color.setScalar(0.32 + 1.15 * lampOn) // 路面反射鋲の再帰反射
     if (lampOn !== this.lampOn) {
       this.lampOn = lampOn
       this.applyLiteRoadGlow()
@@ -3717,6 +3726,31 @@ export class RoadBuilder {
         }
       }
     }
+    // 路面反射鋲（キャッツアイ）。首都高本線の車線境界と外側線に置き、
+    // 夜・トンネルで車線の輪郭が読めるようにする。ランプと分岐・合流の
+    // ゼブラ内には置かない（車線が分かれる所で誤った輪郭を作らない）。
+    if (motorway && !e.link) {
+      const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+      const studs = roadStudPositions(laneCenters(e.width, e.lanes, true, 3.5, 1), 3.5, e.width)
+      for (const sPos of positionsInRange(startS, endS, ROAD_STUD_STEP_M, ROAD_STUD_STEP_M / 2, 20)) {
+        const i = Math.min(e.segmentAt(sPos), e.pointCount - 2)
+        const z0 = lay?.zebra0[i], z1 = lay?.zebra1[i]
+        for (const stud of studs) {
+          if (
+            z0 !== undefined && z1 !== undefined &&
+            !Number.isNaN(z0) && !Number.isNaN(z1) &&
+            stud.lat >= Math.min(z0, z1) && stud.lat <= Math.max(z0, z1)
+          ) continue
+          this.net.sample(e, sPos, stud.lat, smp)
+          tp.roadStuds.add(
+            smp.x, smp.y + yOff + 0.026, smp.z, Math.atan2(-smp.dz, smp.dx),
+            0.18, 0.035, 0.18,
+            stud.color === 'orange' ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
+          )
+        }
+      }
+    }
+
     // 一般道の進行方向矢印（対面通行は両方向、片側ずつ位相をずらす）
     if (!motorway && !tunnel && (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary')) {
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }

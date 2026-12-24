@@ -5820,6 +5820,7 @@ export class Game {
     this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
     this.remotes.setNight(sky.night)
     this.guideSigns?.setNight(sky.night)
+    this.signals?.setNight(sky.night)
     this.regSigns?.setNight(sky.night)
     this.countrySigns?.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)

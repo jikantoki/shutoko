@@ -95,3 +95,47 @@ export function straightArrowAllowed(
 ): boolean {
   return exits.some((x) => Math.abs(x.angle) < 0.7 && !x.bannedAlways)
 }
+
+
+/** 路面反射鋲（キャッツアイ）の間隔（m）。過密にせず、夜の車線輪郭が読める密度 */
+export const ROAD_STUD_STEP_M = 15
+
+export interface RoadStudPosition {
+  /** 道路中心からの横位置（左がマイナス） */
+  lat: number
+  color: 'white' | 'orange'
+}
+
+/**
+ * 車線中心から反射鋲の横位置を作る。左外側線と車線境界は白、右外側線は橙。
+ * 路面テクスチャに焼き込んだ点だけでは夜に光らないため、立体鋲の配置に使う。
+ * 幅に収まらない位置は出さない（路肩・壁へはみ出させない）。
+ */
+export function roadStudPositions(
+  laneCenters: readonly number[],
+  laneWidth: number,
+  roadWidth: number,
+): RoadStudPosition[] {
+  if (!laneCenters.length || !(laneWidth > 0) || !(roadWidth > 0)) return []
+  const centers = [...laneCenters].sort((a, b) => a - b)
+  const out: RoadStudPosition[] = []
+  const push = (lat: number, color: RoadStudPosition['color']) => {
+    if (Math.abs(lat) <= roadWidth / 2 - 0.15) out.push({ lat, color })
+  }
+  push(centers[0] - laneWidth / 2, 'white')
+  for (let i = 0; i + 1 < centers.length; i++) push((centers[i] + centers[i + 1]) / 2, 'white')
+  push(centers[centers.length - 1] + laneWidth / 2, 'orange')
+  return out
+}
+
+/** 路面文字・分岐路面標示の明るさ。昼は沈め、夜は再帰反射で少し浮かせる */
+export function guideMarkingBrightness(night: number): number {
+  const n = Math.min(1, Math.max(0, night))
+  return 0.82 + 0.38 * n
+}
+
+/** 交差点名板・歩行者信号の補助標識の夜間発光 */
+export function signalSignGlow(night: number): number {
+  const n = Math.min(1, Math.max(0, night))
+  return 0.12 + 0.38 * n
+}
