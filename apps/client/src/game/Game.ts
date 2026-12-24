@@ -192,6 +192,7 @@ import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
+import { GamepadHaptics } from './input/haptics.ts'
 import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
 import { Autopilot, type AutoObstacle, type PlannedRoute } from './autopilot.ts'
@@ -1983,7 +1984,10 @@ export class Game {
   private myReverseBeeper = new ReverseBeeper(false)
   private reverseBeeping = false
   /** 自分の車のエンジン（疑似AT）とエンジン音 */
+  /** 音・メーターの段と回転数。運転中は物理（PlayerCar）の変速機そのものを指す */
   private gearbox = new Gearbox(ENGINES.sedan)
+  /** ゲームパッドの振動（タイヤの滑り出し・ABS・衝突を手に伝える） */
+  private haptics = new GamepadHaptics()
   /** 二眼メーターの演出（架空の燃料とオドメーター） */
   private gauges = new GaugeModel()
   private engineModel = ''
@@ -5465,12 +5469,21 @@ export class Game {
     // ギアを N に入れたことにして、車にはアクセルを伝えない（ブレーキ・ハンドルはそのまま効く）
     const revving = !!userInput.rev && !this.autopilot?.active && !this.spectate
     if (revving) input = { ...input, throttle: 0 }
+    else if (input.rev) input = { ...input, rev: false }
+    // 路面の濡れと風を物理へ（風は下で前フレームに求めた値。トンネルの中では乾き、風も止む）
+    {
+      const w = windVector(this.windDir)
+      this.player.setRoadWeather(this.wetBlend, w.x * this.windGust, w.z * this.windGust, this.tunnelBlend)
+    }
     // 物理は細かい一定の刻みで進める（速度が上がっても安定するように）
     this.accum += dt
     while (this.accum >= PHYSICS_STEP) {
       this.player.update(PHYSICS_STEP, input, this.traffic.obstacles)
       this.accum -= PHYSICS_STEP
     }
+    // 画面の更新は刻みと揃わないので、最後の刻みの途中の位置を描く（144Hz などでのがたつきを消す）
+    this.player.interpolate(this.accum / PHYSICS_STEP)
+    this.haptics.update(performance.now(), this.player.feel)
     // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
     this.handleImpacts()
     // 運転中は1分で1コイン溜まる。時速20kmを超えて走っている間だけカウントし、
@@ -5516,10 +5529,10 @@ export class Game {
     if (this.engineModel !== settings.carModel) {
       this.engineModel = settings.carModel
       const spec = ENGINES[settings.carModel] ?? ENGINES.sedan
-      this.gearbox = new Gearbox(spec)
       this.engineSound.setSpec(spec)
     }
-    this.gearbox.update(dt, this.player.speed, input.throttle, revving)
+    // 段と回転数は物理と同じ変速機から読む（別々に計算すると、変速の瞬間や段がずれる）
+    this.gearbox = this.player.powertrain.gearbox
     this.gauges.update(dt, {
       load: this.gearbox.load,
       speedKmh: Math.abs(this.player.speed) * 3.6,
