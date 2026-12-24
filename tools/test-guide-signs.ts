@@ -14,6 +14,14 @@ import {
   prefRouteLabel,
   selectGreenForkOuts,
 } from '../apps/client/src/game/world/guideSignFork.ts'
+import {
+  entranceArrow,
+  entranceBaseName,
+  entranceText,
+  entranceTitle,
+  isEntranceApproach,
+  isEntranceRamp,
+} from '../apps/client/src/game/world/guideSignEntrance.ts'
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`NG: ${msg}`)
@@ -64,4 +72,33 @@ const picked = selectGreenForkOuts(outs, main)
 assert(!!picked && picked[0].id === 'main' && picked[1].id === 'jct', '3分岐は本線の続きと最大分岐を選ぶ')
 assert(selectGreenForkOuts(outs.slice(0, 2), main)?.length === 2, '2分岐はそのまま')
 assert(selectGreenForkOuts(outs.slice(0, 1), main) === null, '1方向は分岐でない')
+// 入口案内: 入口ランプと一般道進入方向だけを対象にする
+assert(isEntranceRamp({ kind: 'motorway', link: true }), '入口ランプ候補は motorway_link')
+assert(!isEntranceRamp({ kind: 'motorway', link: false }), '本線は入口ランプ候補にしない')
+assert(isEntranceApproach({ kind: 'primary', link: false }), '一般道は入口への進入方向')
+assert(isEntranceApproach({ kind: 'primary', link: true }), '一般道の連絡路も入口への進入方向')
+assert(!isEntranceApproach({ kind: 'service', link: false }), '施設内の道には入口案内を出さない')
+assert(!isEntranceApproach({ kind: 'motorway', link: true }), 'ランプ自体には入口案内を出さない')
+assert(entranceArrow(-0.8) === 'left', '左へ分かれる入口は左矢印')
+assert(entranceArrow(0.1) === 'up', '直進する入口は上矢印')
+assert(entranceArrow(0.8) === 'right', '右へ分かれる入口は右矢印')
+assert(entranceArrow(3.0) === null, 'Uターン方向の入口は案内しない')
+assert(entranceBaseName('芝公園入口') === '芝公園', '入口名から地名を取り出す')
+assert(entranceBaseName('飯田橋出入口') === '飯田橋', '出入口名から地名を取り出す')
+const entrance = entranceText({
+  junctionName: '芝公園入口',
+  rampDest: '羽田・横浜方面',
+  mainName: '首都高速1号羽田線',
+  mainRef: '1',
+})
+assert(
+  entrance.name === '芝公園' && entrance.route === '1号羽田線' && entrance.ref === '1' &&
+    entrance.dest === '羽田・横浜方面' && entrance.header === '首都高速入口',
+  '入口名・路線・方面・見出しをデータから作る',
+)
+assert(entranceTitle(entrance) === '芝公園入口', '入口名がある場合は○○入口と出す')
+const unnamed = entranceText({ mainName: '首都高速都心環状線', mainRef: 'C1' })
+assert(unnamed.name === '' && entranceTitle(unnamed) === '都心環状線入口', '入口名が無ければ路線名で案内し地名を捏造しない')
+const generic = entranceText({ mainName: '東名高速道路', mainRef: 'E1', rampDest: '名古屋' })
+assert(generic.header === '高速入口' && generic.dest === '名古屋方面', '首都高以外は高速入口として方面を補う')
 console.log('all OK')
