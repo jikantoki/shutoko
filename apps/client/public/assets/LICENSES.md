@@ -9,3 +9,4 @@
 | ファイル | 入手元 | 取得日 | ライセンス | 加工内容・メモ |
 |---|---|---|---|---|
 | models/tree/street-trees.glb | Free Game 3D Assets（https://3d.freegameui.net/）の nature-tree-broadleaf-kit・nature-tree-seasonal-kit・nature-tree-cherry-kit・nature-tree-mediterranean-broadleaf-kit・nature-tree-japan-conifer-kit・town-street-tree-kit | 2026-12-14 | CC0 1.0 | 7樹種を抜き出して1ファイルに統合（tools/assets/build-tree-glb.mjs）。葉アトラス化・樹皮共有・LOD生成・WebP化・イチョウの葉の色相変更・サクラの葉をブナの葉に差し替え。**生成AIで作られた素材を含む**（公開・販売時は各ストアの規約に従って申告） |
+| advertising/enoki-icon-original.png.b64 | エノキ電気公式アイコン原本（権利者提供、512×512 PNG を base64 テキストで保存。復号後の SHA-256 は 7b0c4539…def28e） | 2026-12-25 | エノキ電気のブランド素材（自社広告での使用を権利者が指示） | **改変禁止**。描き直し・再生成・模写・配色変更・背景透過・トリミング・縦横比変更・装飾追加はしない。表示サイズ変更と配置のみ。push経路がテキストのみのため base64 保存（中身は原本と同一） |

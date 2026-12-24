@@ -27,6 +27,7 @@ apps/client/public/assets/
     prop/            小物用のPBR一式
   decals/            デカール画像（透過PNG想定。路面の汚れ・ひび等）
   skybox/            スカイボックス（正距円筒2:1の1枚絵）
+  advertising/       屋外広告のブランド素材（公式アイコン原本など。docs/r4-muse51.md）
 ```
 
 既存の `public/data/`（道路・建物などの生成データ）とは別系統です。
