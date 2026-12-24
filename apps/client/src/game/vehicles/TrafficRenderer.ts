@@ -14,6 +14,11 @@
  * カリング: 車種ごとに毎フレーム表示範囲の boundingSphere を更新して
  * 視錐台・影カメラで切れるようにし、台数0の部品は visible=false にする。
  * ホイールは遠くでは見分けがつかないので WHEEL_DISTANCE 以内だけ詰める。
+ * 110m の簡略モデル切り替えと 70m のナンバー表示にはヒステリシスを付け、
+ * 接地影は全台まとめた楕円1描画命令で出す（mob/mobLod.ts。docs/r4-muse42.md）。
+ *
+ * 位置・向き・舵角・車体の傾きは mob/mobMotion.ts（経路に沿った補間と二輪モデル）、
+ * ヘッドライトの路面照射は mob/mobHeadlights.ts が受け持つ（docs/r3-claude-mob-realism.md）。
  */
 import * as THREE from 'three'
 import { RoadNetwork, VEHICLE_TYPES, createSample, isBicycleType, junctionsOf, mobCarOptions, MOB_CALIPER_GRAY, MOB_CALIPER_BLACK, type Edge, type TrafficSnapshot } from '@shutoko/shared'
@@ -27,7 +32,6 @@ import {
   wheelCenterY,
   FOG_COLORS,
   HEAD_COLORS,
-  leanAngle,
   indicatorLit,
   paintForType,
   SMOKE_TINT,
@@ -39,6 +43,10 @@ import { mobFlashDone, mobFlashLit, mobHeadsVisible } from './mobFlash.ts'
 import { clusterSimplify } from './lodGeometry.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Obstacle } from './PlayerCar.ts'
+import { MAX_LEAD, MobMotion, type MobPose } from './mob/mobMotion.ts'
+import { ackermann, mobSpec, type MobSpec } from './mob/mobSpec.ts'
+import { BEAM_RANGE, MobHeadlights } from './mob/mobHeadlights.ts'
+import { contactShadowAlpha, contactShadowScale, nextFarState, nextPlateState, } from './mob/mobLod.ts'
 
 /**
  * 車種ごとのインスタンス容量の合計の目安。
@@ -58,9 +66,11 @@ function capacityFor(type: number): number {
   const totalWeight = VEHICLE_TYPES.reduce((a, v) => a + v.weight, 0)
   return Math.max(80, Math.round((TOTAL_CAPACITY * t.weight) / totalWeight))
 }
-/** ナンバーを付ける距離（これより遠いと読めないので省く） */
-const PLATE_DISTANCE = 70
 const PLATE_CAPACITY = 600
+/** 接地影を描く台数の上限（260m以内だけ描くので通常はこれよりずっと少ない） */
+const CONTACT_CAPACITY = 1400
+/** ウィンカー（全車種まとめた BatchedMesh）の容量。260m以内で点いている分だけ */
+const INDICATOR_CAPACITY = 1600
 /** ホイールを詰める距離（m）。これより遠い車はボディ・ガラス・ライトだけ */
 const WHEEL_DISTANCE = 400
 /**
@@ -69,7 +79,8 @@ const WHEEL_DISTANCE = 400
  * 全車種を BatchedMesh 2つ（車体・灯火）に入れて描画命令を2回（影を入れて3回）にする。
  * ナンバーは70m以内、障害物収集は描画とは別に190mまで行うので影響しない
  */
-const FAR_LOD_M = 110
+/** 簡略モデルの車にもウィンカーを出す距離（m） */
+const INDICATOR_DISTANCE = 260
 const FAR_CAPACITY = 3600
 /** 簡略モデルを作るときに頂点をまとめる格子（m）。110m 先では約2px */
 const FAR_CELL = 0.12
@@ -274,6 +285,8 @@ interface TypeMeshes {
   frontWheelX: number
   /** この車種のインスタンス容量 */
   capacity: number
+  /** 車種番号（ウィンカーの形状引きに使う） */
+  type: number
   body: Part
   wheels: Part
   /** 後輪（リアドラムの車種は奥の面がドラム） */
@@ -295,6 +308,10 @@ interface TypeMeshes {
   caliper: UploadAttr
   count: number
   fogCount: number
+  /** 点いているヘッドライト・ウィンカー（左・右）の数（点いている分だけ詰める） */
+  headCount: number
+  indLCount: number
+  indRCount: number
   /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
   wheelCount: number
   rearWheelCount: number
@@ -331,20 +348,18 @@ const DELAY_MIN = 0.15
 const DELAY_MAX = 0.35
 /** ためておく交通データの数 */
 const SNAP_BUFFER = 5
-/** 次のデータが遅れたとき、最新のデータから速度で先読みする最大の時間（秒） */
-const MAX_EXTRAPOLATE = 0.3
 
 /** 実際の時刻（秒） */
 const wallClock = (): number => performance.now() / 1000
 
-/** ためておく交通データ（車の番号 → 並びの何番目か、の表付き） */
+/** ためておく交通データ（並びの番号 → MobMotion のスロット、の表付き） */
 interface BufferedSnap {
   snap: TrafficSnapshot
   /** シミュレーション時刻（tick × SIM_TICK。時刻 time は 32bit 小数で長く動かすと粗くなるので使わない） */
   t: number
   /** 届いた実際の時刻（秒） */
   wall: number
-  index: Map<number, number>
+  slots: Int32Array
 }
 
 /** 他車エンジン音の候補（500m以内の MOB。自転車は除く） */
@@ -392,6 +407,12 @@ export class TrafficRenderer {
   private rearGlassMat: THREE.MeshStandardMaterial
   private plates: Part
   private plateIndex: UploadAttr
+  /** 接地影（全車種まとめて1つの InstancedMesh。低・中画質は影マップが無く浮いて見えるため） */
+  private contact: Part
+  private contactAlpha: UploadAttr
+  private contactUsed = 0
+  /** setNight で受けた夜の度合い（接地影の濃さに使う） */
+  private night01 = 0
   private snap: TrafficSnapshot | null = null
   /** 届いた交通データ（古い順。最大 SNAP_BUFFER 個） */
   private snaps: BufferedSnap[] = []
@@ -402,8 +423,6 @@ export class TrafficRenderer {
   /** シミュレーションが実際の時刻の何倍の速さで進んでいるか（ふつうは 1。サーバーが重いと小さくなる） */
   private rate = 1
   private sample = createSample()
-  /** バイクの傾きを求めるための、少し先の位置 */
-  private sample2 = createSample()
   private m = new THREE.Matrix4()
   /** 車体側の行列（車高の分だけ車の上向きにずらしたもの。タイヤは m のまま地面に残す） */
   private bm = new THREE.Matrix4()
@@ -413,8 +432,18 @@ export class TrafficRenderer {
   private tm2 = new THREE.Matrix4()
   private rm = new THREE.Matrix4()
   private pm = new THREE.Matrix4()
-  /** MOB ごとのタイヤの回転角（車の番号 → 角度） */
-  private wheelAngles = new Map<number, number>()
+  private cm = new THREE.Matrix4()
+  /** 経路に沿った補間・向き・舵角・車体の傾き */
+  private motion: MobMotion
+  private specs: MobSpec[] = []
+  /** ヘッドライトの路面照射（全画質） */
+  private beams: MobHeadlights
+  /** スロットごとの状態（タイヤの回転角・簡略モデルか・ブレーキランプの残り時間・最後のウィンカー） */
+  private spin = new Float32Array(0)
+  private farState = new Uint8Array(0)
+  private plateState = new Uint8Array(0)
+  private brakeHold = new Float32Array(0)
+  private lastIndicator = new Uint8Array(0)
   /** 車の番号 → 装備（mobCarOptions の結果。番号で決まるので使い回す） */
   private optsCache = new Map<number, ReturnType<typeof mobCarOptions>>()
   private wheelsEnabled = true
@@ -454,6 +483,22 @@ export class TrafficRenderer {
   private farLightMatrixDirty: UploadAttr | null = null
   private farLightColorDirty: UploadAttr | null = null
   /** 遠方モデルの広がり（boundingSphere 用。視錐台・影カメラで切れるようにする） */
+  /** ウィンカー全車種まとめた BatchedMesh（車種×左右で描くと繁華街で描画命令が18回前後になるため1回に） */
+  private indBatch: THREE.BatchedMesh | null = null
+  private indMat: THREE.MeshBasicMaterial | null = null
+  /** 車種×左右 → 形状番号（[type*2]=左, [type*2+1]=右。-1 = なし） */
+  private indGeo: number[] = []
+  private indIds: number[] = []
+  private indIdGeo: number[] = []
+  private indUsed = 0
+  private indShown = 0
+  private indMatrixDirty: UploadAttr | null = null
+  private indMinX = 0
+  private indMaxX = 0
+  private indMinY = 0
+  private indMaxY = 0
+  private indMinZ = 0
+  private indMaxZ = 0
   private farMinX = 0
   private farMaxX = 0
   private farMinY = 0
@@ -462,8 +507,8 @@ export class TrafficRenderer {
   private farMaxZ = 0
   /** エッジ番号 → エッジ（1フレーム内キャッシュ。入れ物は使い回す） */
   private edgeCache = new Map<number, Edge | undefined>()
-  /** 交通データの番号表（Map）の使い回し置き場 */
-  private indexPool: Map<number, number>[] = []
+  /** 交通データのスロット表の使い回し置き場 */
+  private slotPool: Int32Array[] = []
   /** setNight で最後に当てた明るさ（同じなら色を書き直さない） */
   private nightLevel = NaN
   private white = new THREE.Color(1, 1, 1)
@@ -479,7 +524,6 @@ export class TrafficRenderer {
   private pushes = new Map<number, PushOffset>()
   /** パッシング中の MOB（車の番号 → 開始時刻と [点灯秒, 消灯秒, ...] のパターン。クラクションと同時） */
   private flashes = new Map<number, { start: number; pattern: number[] }>()
-  private zeroMat = new THREE.Matrix4().makeScale(0, 0, 0)
   private flashColor = new THREE.Color()
 
   constructor(private net: RoadNetwork) {
@@ -536,6 +580,7 @@ export class TrafficRenderer {
       this.meshes.push({
         geo,
         capacity,
+        type: i,
         body: parts[0],
         wheels: parts[1],
         rearWheels: parts[2],
@@ -550,6 +595,9 @@ export class TrafficRenderer {
         caliper: makeUpload(caliper),
         count: 0,
         fogCount: 0,
+        headCount: 0,
+        indLCount: 0,
+        indRCount: 0,
         wheelCount: 0,
         rearWheelCount: 0,
         minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0,
@@ -577,6 +625,54 @@ export class TrafficRenderer {
     platesMesh.visible = false
     this.plates = makePart(platesMesh)
     this.root.add(platesMesh)
+
+    // 接地影（車体の真下の楕円。坂・高架・トンネルでも車と同じ姿勢・高さに置くので浮かない。
+    // 影マップは拡大せず、描画命令は全台まとめて1回・1台2三角形）
+    const contactGeo = new THREE.PlaneGeometry(1, 1)
+    contactGeo.rotateX(-Math.PI / 2)
+    const contactAlphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(CONTACT_CAPACITY), 1)
+    contactGeo.setAttribute('aAlpha', contactAlphaAttr)
+    this.contactAlpha = makeUpload(contactAlphaAttr)
+    const contactMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      vertexShader: `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          float d = length((vUv - 0.5) * 2.0);
+          float a = smoothstep(1.0, 0.3, d);
+          gl_FragColor = vec4(0.0, 0.0, 0.0, a * a * vAlpha);
+        }`,
+    })
+    const contactMesh = new THREE.InstancedMesh(contactGeo, contactMat, CONTACT_CAPACITY)
+    contactMesh.frustumCulled = false
+    contactMesh.count = 0
+    contactMesh.visible = false
+    contactMesh.renderOrder = 1
+    this.contact = makePart(contactMesh)
+    this.root.add(contactMesh)
+    this.specs = VEHICLE_TYPES.map((vt, i) => mobSpec(vt.name, vt.length, vt.width, this.meshes[i].geo))
+    this.motion = new MobMotion(net, this.specs, isBicycleType)
+    this.beams = new MobHeadlights()
+    this.root.add(this.beams.mesh)
+    try {
+      this.buildIndicators()
+    } catch (e) {
+      console.warn('[MOB] ウィンカーの統合モデルを作れませんでした', e)
+      this.indBatch = null
+    }
     try {
       this.buildFarLod()
     } catch (e) {
@@ -584,6 +680,32 @@ export class TrafficRenderer {
       console.warn('[MOB] 遠くの車の簡略モデルを作れませんでした', e)
       this.farBody = this.farLights = null
     }
+  }
+
+  /** ウィンカー（左右×全車種）を1つの BatchedMesh にまとめる。作れたら車種別メッシュは描かない */
+  private buildIndicators(): void {
+    const geos: (THREE.BufferGeometry | null)[] = []
+    let verts = 0, idx = 0
+    for (const tm of this.meshes) {
+      for (const g of [tm.geo.indicatorsL, tm.geo.indicatorsR]) {
+        const plain = g && g.attributes.position.count > 0 ? plainGeometry(g, undefined, false) : null
+        geos.push(plain)
+        if (plain) { verts += plain.attributes.position.count; idx += plain.index?.count ?? plain.attributes.position.count }
+      }
+    }
+    if (verts === 0) return
+    this.indMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
+    this.indBatch = new THREE.BatchedMesh(INDICATOR_CAPACITY, verts, Math.max(3, idx), this.indMat)
+    this.indBatch.sortObjects = false
+    this.indBatch.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
+    this.indGeo = geos.map((g) => (g ? this.indBatch!.addGeometry(g) : -1))
+    const dummy = new THREE.BufferAttribute(new Float32Array(1), 1)
+    this.indMatrixDirty = { attr: dummy, flags: new Uint8Array(INDICATOR_CAPACITY), min: Infinity, max: -Infinity }
+    for (const g of geos) g?.dispose()
+    this.indBatch.visible = false
+    this.root.add(this.indBatch)
+    // 車種別のウィンカーメッシュは統合側で描くので外す（作れなかったときの受け皿として部品自体は残す）
+    for (const tm of this.meshes) this.root.remove(tm.indicatorsL.mesh, tm.indicatorsR.mesh)
   }
 
   /** 車種ごとの簡略モデルを作り、全車種まとめた BatchedMesh を用意する */
@@ -750,21 +872,34 @@ export class TrafficRenderer {
 
   /** 夜はライトを明るく、昼は控えめに */
   setNight(night: number): void {
+    this.night01 = night
     const level = 0.45 + 0.55 * night
     if (level !== this.nightLevel) {
       this.nightLevel = level
       this.lightsMat.color.setScalar(level)
+      this.indMat?.color.setScalar(level)
     }
     // 昼間はヘッドライトとフォグランプを消して走る（テールランプはそのまま）
-    const on = night > 0.3
-    this.lightsOn = on
+    // （日の出・日の入りで行き来しないよう、消すときは少し低い明るさまで待つ）
+    this.lightsOn = night > (this.lightsOn ? 0.27 : 0.3)
     for (const m of this.meshes) {
-      // 昼間でもパッシング中はヘッドライトを表示する（setNight は
+      // 昼間でもパッシング中・トンネル内の車はヘッドライトを表示する（setNight は
       // traffic.update の後に毎フレーム呼ばれるので、ここで消すと
-      // クラクション連動パッシングが昼間だけ見えなくなる）
-      m.heads.mesh.visible = mobHeadsVisible(on, this.flashes.size, m.count)
-      m.fog.mesh.visible = on && m.fogCount > 0
+      // クラクション連動パッシングが昼間だけ見えなくなる）。
+      // headCount は update で点いている車の分だけ数えてある
+      m.heads.mesh.visible = mobHeadsVisible(this.lightsOn || m.headCount > 0, this.flashes.size, m.headCount)
+      m.fog.mesh.visible = m.fogCount > 0
     }
+  }
+
+  /** 路面の濡れ具合（0〜1）。濡れた路面ではヘッドライトの光が路面に散らず、照射が弱く見える */
+  setWet(wet: number): void {
+    this.beams.setWet(wet)
+  }
+
+  /** 計測・テスト用: スロット・道筋・照射の数 */
+  get motionStats(): MobMotion['counts'] & MobMotion['stats'] & { beams: number } {
+    return { ...this.motion.counts, ...this.motion.stats, beams: this.beams.beamCount }
   }
 
   /** 描く時刻の遅れ（秒）。直近のデータ間隔から決める */
@@ -799,11 +934,13 @@ export class TrafficRenderer {
     this.lastWall = wall
     if (dw > 0) {
       const target = newest.t + Math.min(wall - newest.wall, 1) * this.rate - this.delay()
-      let t = this.renderT + dw * this.rate + (target - this.renderT) * Math.min(1, dw * 2)
+      // 最新のデータを追い越したら、先読みの上限へ向けて時計を滑らかに遅くする（急に止まらない）
+      const lead = Math.max(0, this.renderT - newest.t) / MAX_LEAD
+      let t = this.renderT + (dw * this.rate + (target - this.renderT) * Math.min(1, dw * 2)) * Math.max(0, 1 - lead * lead)
       // ためたデータより前まで遅れてしまった（タブを裏にしていた等）ら一気に追いつく
       if (t < this.snaps[0].t) t = Math.min(target, newest.t)
       // データが遅れているときは、先読みの上限で止めて次のデータを待つ
-      t = Math.min(t, newest.t + MAX_EXTRAPOLATE)
+      t = Math.min(t, newest.t + MAX_LEAD)
       if (t > this.renderT) this.renderT = t
     }
     return this.renderT
@@ -877,21 +1014,22 @@ export class TrafficRenderer {
     if (last && snap.tick <= last.snap.tick) {
       // 順番が入れ替わって届いた古いデータは捨てる。大きく戻った（サーバーの再起動・オンライン/オフラインの切り替え）なら最初から
       if (last.snap.tick - snap.tick < 30) return
-      for (const b of this.snaps) this.indexPool.push(b.index)
+      for (const b of this.snaps) this.slotPool.push(b.slots)
+      this.motion.clear()
       this.snaps.length = 0
       this.renderT = NaN
       this.rate = 1
     }
     const wall = wallClock()
-    // 番号表の Map は使い回す（5Hzで数千台分を作り直すとGCの元になる）
-    const index = this.indexPool.pop() ?? new Map<number, number>()
-    index.clear()
-    for (let i = 0; i < snap.count; i++) index.set(snap.id[i], i)
-    this.snaps.push({ snap, t, wall, index })
-    if (this.snaps.length > SNAP_BUFFER) {
+    if (this.snaps.length >= SNAP_BUFFER) {
       const dropped = this.snaps.shift()
-      if (dropped) this.indexPool.push(dropped.index)
+      if (dropped) this.slotPool.push(dropped.slots)
     }
+    // スロット表は使い回す（5Hzで数千台分を作り直すとGCの元になる）
+    let slots = this.slotPool.pop()
+    if (!slots || slots.length < snap.count) slots = new Int32Array(Math.max(256, Math.ceil(snap.count * 1.25)))
+    this.motion.ingest(snap, t, slots, this.snaps[0]?.t ?? t)
+    this.snaps.push({ snap, t, wall, slots })
     this.snap = snap
     // シミュレーションの進む速さ（ためたデータの最初から最後まで、シミュレーション時刻 ÷ 実際の時刻）
     const first = this.snaps[0]
@@ -904,10 +1042,9 @@ export class TrafficRenderer {
   update(now: number, px: number, py: number, pz: number, radius: number, front?: { x: number; z: number } | null): void {
     const dt = Math.min(Math.max(now - this.lastUpdate, 0), 0.1)
     this.lastUpdate = now
-    if (this.wheelAngles.size > 20000) this.wheelAngles.clear()
     if (this.optsCache.size > 20000) this.optsCache.clear()
     for (const m of this.meshes) {
-      m.count = m.fogCount = m.wheelCount = m.rearWheelCount = 0
+      m.count = m.fogCount = m.wheelCount = m.rearWheelCount = m.headCount = m.indLCount = m.indRCount = 0
       m.minX = m.minY = m.minZ = Infinity
       m.maxX = m.maxY = m.maxZ = -Infinity
     }
@@ -915,35 +1052,36 @@ export class TrafficRenderer {
     this.audioVehicles.length = 0
     this.farUsed = 0
     this.farLightUsed = 0
+    this.indUsed = 0
+    this.indMinX = this.indMinY = this.indMinZ = Infinity
+    this.indMaxX = this.indMaxY = this.indMaxZ = -Infinity
     this.farMinX = this.farMinY = this.farMinZ = Infinity
     this.farMaxX = this.farMaxY = this.farMaxZ = -Infinity
     let plates = 0
+    this.contactUsed = 0
+    this.motion.beginFrame(dt)
+    this.beams.begin()
+    // 自分の車も、後ろの車のヘッドライトをさえぎる
+    this.beams.block(px, pz, front?.x ?? 1, front?.z ?? 0, front ? 2.2 : 1.4, front ? 0.9 : 1.4)
     const newest = this.snaps[this.snaps.length - 1]
     if (!newest) {
       this.finish(0)
+      this.beams.finish(px, py, pz, dt)
       return
     }
-    // 描く時刻をはさむ2回分のデータ（a = 前、b = 後）を選ぶ。最新より後なら最新から先読み、いちばん古いより前ならそのまま
+    // 描く時刻をはさむ2回分のデータ（a = 前、b = 後）を選ぶ。台数・灯火・車種は後ろ側のデータから取り、位置の補間は MobMotion が車ごとに行う
     const rt = this.renderClock()
-    let a: BufferedSnap | null = null
     let b = newest
-    let extra = 0
-    if (rt >= newest.t) {
-      extra = Math.min(rt - newest.t, MAX_EXTRAPOLATE)
-    } else {
+    if (rt < newest.t) {
       b = this.snaps[0]
       for (let k = this.snaps.length - 1; k > 0; k--) {
         if (this.snaps[k - 1].t <= rt) {
-          a = this.snaps[k - 1]
           b = this.snaps[k]
           break
         }
       }
     }
-    const f = a ? (rt - a.t) / Math.max(b.t - a.t, 1e-3) : 0
-    const back = a ? b.t - rt : 0
     const snap = b.snap
-    const prev = a?.snap
     // スナップショットのエッジ番号は全域ID。部分構築では allEdges の添字と
     // 一致しないため添字で引いてはいけない（無関係なエッジを引く・逆向きIDは
     // 常に undefined になる）。同じエッジの車が多いので1フレーム内キャッシュする
@@ -958,14 +1096,13 @@ export class TrafficRenderer {
       return e
     }
     const r2 = radius * radius
-    const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
     const wheel2 = WHEEL_DISTANCE * WHEEL_DISTANCE
     let used = 0
     // 早期除外の上限: 描画半径と他車エンジン音の500mの大きい方。
     // 補間で前後のエッジへはみ出す分（先読み0.3秒・押され分）として80m足す
     const cullLimit = Math.max(radius, AUDIO_RADIUS_M) + 80
     for (let i = 0; i < snap.count; i++) {
-      let edge = edgeOf(snap.edge[i])
+      const edge = edgeOf(snap.edge[i])
       if (!edge) continue
       // 遠くの車は位置計算（補間の表引き＋折れ線のサンプル）の前に外す。
       // MOBは既定で全域384,000台（見た目台数。実体は近傍だけ）いて、描くのは半径1.5km以内でも数百台だけなので、
@@ -977,62 +1114,29 @@ export class TrafficRenderer {
         const rr = cullLimit + edge.radius
         if (cdx * cdx + cdz * cdz > rr * rr) continue
       }
-      let s: number
-      let v = snap.v[i]
-      let lanePosRaw = snap.lanePos[i]
-      const j = prev ? a!.index.get(snap.id[i]) : undefined
-      if (prev && j !== undefined) {
-        v = prev.v[j] + (snap.v[i] - prev.v[j]) * f
-        if (prev.edge[j] === snap.edge[i]) {
-          s = prev.s[j] + (snap.s[i] - prev.s[j]) * f
-          lanePosRaw = prev.lanePos[j] + (snap.lanePos[i] - prev.lanePos[j]) * f
-        } else if (prev.next[j] === snap.edge[i] && edgeOf(prev.edge[j])) {
-          // 間にエッジをまたいだ: 前のデータの位置を今のエッジの手前（マイナス）として補間し、まだ前のエッジならそちらで描く
-          const pe = edgeOf(prev.edge[j])!
-          s = prev.s[j] - pe.length + (snap.s[i] - (prev.s[j] - pe.length)) * f
-          if (s < 0) {
-            s += pe.length
-            edge = pe
-            lanePosRaw = prev.lanePos[j]
-          }
-        } else {
-          s = Math.max(0, snap.s[i] - snap.v[i] * back)
-        }
-      } else {
-        // 前のデータにいない車（出てきたばかり）は、速度でさかのぼる。最新のデータより後は速度で先読み
-        s = prev ? Math.max(0, snap.s[i] - snap.v[i] * back) : snap.s[i] + snap.v[i] * extra
-      }
+      const type = snap.type[i]
+      const bicycle = isBicycleType(type)
+      const slot = b.slots[i]
       const pushed: PushOffset | undefined = this.pushes.size ? this.pushes.get(snap.id[i]) : undefined
+      let push = 0
       if (pushed) {
+        push = pushed.ds
         if (snap !== pushed.snap) {
           // 新しい交通データ: サーバーが押した分が入っていれば、見た目のずれは要らない
           const expect = pushed.s0 + snap.v[i] * (b.t - pushed.t0)
           const moved = (snap.s[i] - expect) * Math.sign(pushed.ds)
           if (snap.edge[i] !== pushed.edge || moved > Math.abs(pushed.ds) * 0.5 || now > pushed.until) {
             this.pushes.delete(snap.id[i])
-          } else s += pushed.ds
-        } else s += pushed.ds
-      }
-      if (s > edge.length) {
-        const nx = snap.next[i]
-        const ne = nx >= 0 ? edgeOf(nx) : undefined
-        if (ne) {
-          s -= edge.length
-          edge = ne
-          if (s > edge.length) s = edge.length
-        } else {
-          s = edge.length
+            if (slot >= 0) this.motion.absorb(slot, push)
+            push = 0
+          }
         }
       }
-      const lanePos = Math.min(lanePosRaw, edge.simLanes - 1)
-      // 自転車は車線0の中心ではなく、道路の左端から0.5mの位置を走る
-      // （植樹帯のある道路では、車道左端1mの青い自転車通行帯の真ん中になる）
-      const bicycle = isBicycleType(snap.type[i])
-      const lateral = bicycle
-        ? -Math.max(edge.width / 2 - 0.5, 0.3)
-        : RoadNetwork.laneOffset(edge, lanePos)
-      const smp = this.net.sample(edge, s, lateral, this.sample)
-      const dx = smp.x - px, dz = smp.z - pz
+      if (slot < 0 || !this.specs[type]) continue
+      if (!this.motion.update(slot, type, rt, px, pz, push)) continue
+      const pose = this.motion.pose
+      const v = pose.v
+      const dx = pose.x - px, dz = pose.z - pz
       const d2 = dx * dx + dz * dz
       // 他車エンジン音の候補は描画半径とは別に500mまで集める（自転車は除く）。
       // 前方優先表示で後方の車を描かない場合や、描画容量を超えた車でも音は聞こえる
@@ -1044,11 +1148,11 @@ export class TrafficRenderer {
           )
         av.id = snap.id[i]
         av.model = VEHICLE_TYPES[snap.type[i]]?.name ?? 'sedan'
-        av.x = smp.x
-        av.y = smp.y
-        av.z = smp.z
-        av.dx = smp.dx
-        av.dz = smp.dz
+        av.x = pose.x
+        av.y = pose.y
+        av.z = pose.z
+        av.dx = pose.dx
+        av.dz = pose.dz
         av.v = v
         av.braking = snap.braking[i] === 1
         this.audioVehicles.push(av)
@@ -1059,21 +1163,17 @@ export class TrafficRenderer {
       // 交差点の外ではすり抜ける（左端を走る自転車に進路を塞がれないため。
       // 事故の記録と押す処理も障害物への衝突から起きるので、交差点外では起きず、
       // 交差点内では車の MOB と同じ扱いになる）
-      if (d2 < OBSTACLE_RADIUS_M * OBSTACLE_RADIUS_M && Math.abs(smp.y - py) < 4) {
+      if (d2 < OBSTACLE_RADIUS_M * OBSTACLE_RADIUS_M && Math.abs(pose.y - py) < 4) {
         const vt0 = VEHICLE_TYPES[snap.type[i]]
         const inJunction =
           !bicycle ||
           (d2 < 90 * 90 &&
-            junctionsOf(this.net).containsJunction(
-              smp.x - (smp.dx * vt0.length) / 2,
-              smp.z - (smp.dz * vt0.length) / 2,
-              vt0.length / 2,
-            ))
+            junctionsOf(this.net).containsJunction(pose.x, pose.z, vt0.length / 2))
         if (inJunction) {
           let o = this.obstaclePool[this.obstacles.length]
           if (!o) this.obstaclePool.push((o = { x: 0, y: 0, z: 0, dx: 1, dz: 0, len: 4, width: 1.8, id: 0, type: 0, v: 0 }))
-          o.x = smp.x; o.y = smp.y; o.z = smp.z
-          o.dx = smp.dx; o.dz = smp.dz
+          o.x = pose.x; o.y = pose.y; o.z = pose.z
+          o.dx = pose.dx; o.dz = pose.dz
           o.len = vt0.length; o.width = vt0.width
           o.id = snap.id[i]; o.type = snap.type[i]; o.v = v
           this.obstacles.push(o)
@@ -1088,50 +1188,78 @@ export class TrafficRenderer {
         if (dot < 0 && dot * dot >= d2 * 0.25) continue
       }
 
-      const type = snap.type[i]
       const tm = this.meshes[type]
-      if (!tm || tm.count >= tm.capacity) continue
-      const yaw = Math.atan2(-smp.dz, smp.dx)
+      if (!tm) continue
+      const id = snap.id[i]
       const vt = VEHICLE_TYPES[type]
-      let lean = 0
-      if (tm.geo.leans && v > 2) lean = this.leanOf(edge, s, lanePos, smp.dx, smp.dz, v)
-      this.e.set(lean, yaw, Math.atan(smp.grade), 'YXZ')
+      if (slot >= this.spin.length) this.growSlots(slot + 1)
+      const flashing = this.flashes.size > 0 && this.isFlashing(id, now)
+      // 夜とトンネルの中ではライトを点ける
+      const lit = this.lightsOn || pose.edge?.tunnel === true
+      const braking = this.brakeLamp(slot, snap.braking[i] === 1, snap.indicator[i], v, bicycle, dt)
+      const ind = this.indicatorOf(slot, snap.indicator[i], pose)
+      // この車が後ろの車の光をさえぎる・自分の光で路面を照らす
+      if (pose.detail && d2 < BEAM_RANGE * BEAM_RANGE) {
+        if (!bicycle) this.beams.block(pose.x, pose.z, pose.dx, pose.dz, vt.length / 2, vt.width / 2)
+        const path = this.motion.pathOf(slot)
+        if (path) {
+          this.beams.add(slot, id, dt, lit || flashing, Math.sqrt(d2), pose, path, this.motion.frontS(slot, type), this.specs[type],
+            this.optionsOf(id, vt.name).head, bicycle ? 0.3 : flashing ? 1.6 : 1)
+        }
+      }
+      const yaw = Math.atan2(-pose.dz, pose.dx)
+      this.e.set(pose.lean, yaw, Math.atan(pose.grade), 'YXZ')
       this.q.setFromEuler(this.e)
-      this.p.set(smp.x, smp.y + 0.03, smp.z)
+      this.p.set(pose.x, pose.y + 0.03, pose.z)
       this.m.compose(this.p, this.q, this.one)
+      // 詳細モデルと簡略モデルの切り替え（境目で行き来しないようヒステリシスを付ける）
+      const far = nextFarState(this.farState[slot] === 1, d2)
+      this.farState[slot] = far ? 1 : 0
+      // 接地影（詳細・簡略のどちらでも。車と同じ姿勢行列に楕円の大きさを掛ける）
+      if (this.contactUsed < CONTACT_CAPACITY && ((far && this.farBody && !flashing) || tm.count < tm.capacity)) {
+        const alpha = contactShadowAlpha(Math.sqrt(d2), this.night01, pose.edge?.tunnel === true, bicycle)
+        if (alpha > 0) {
+          const sc = contactShadowScale(vt.length, vt.width)
+          this.tm2.makeScale(sc.x, 1, sc.z)
+          this.tm2.setPosition(0, 0.02, 0)
+          this.cm.multiplyMatrices(this.m, this.tm2)
+          writeMatrix(this.contact, this.contactUsed, this.cm)
+          writeScalar(this.contactAlpha, this.contactUsed, alpha)
+          this.contactUsed++
+        }
+      }
       // 遠くの車は簡略モデルでまとめて描く（パッシング中の車は光を見せるため詳細のまま）
-      if (this.farBody && d2 > FAR_LOD_M * FAR_LOD_M && !(this.flashes.size > 0 && this.isFlashing(snap.id[i], now))) {
-        const farPaint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
-        this.putFar(type, this.m, farPaint, snap.braking[i] === 1)
+      if (this.farBody && far && !flashing) {
+        const farPaint = vt.name === 'truck' ? TRUCK_PAINT[id % TRUCK_PAINT.length] : paintForType(id, vt.name)
+        this.putFar(type, this.m, farPaint, braking)
+        // 右左折・車線変更の合図は簡略モデルの車でも見えるようにする
+        if (ind !== 0 && d2 < INDICATOR_DISTANCE * INDICATOR_DISTANCE) this.putIndicators(tm, ind, id, now, this.m, pose)
         if (used < this.positions.length / 2) {
-          this.positions[used * 2] = smp.x
-          this.positions[used * 2 + 1] = smp.z
+          this.positions[used * 2] = pose.x
+          this.positions[used * 2 + 1] = pose.z
         }
         used++
         continue
       }
-      // 装備（車の番号から決まる）
-      // 車の番号から決まるので覚えておく（毎フレーム車ごとにオブジェクトを作らない）
-      let opts = this.optsCache.get(snap.id[i])
-      if (!opts) this.optsCache.set(snap.id[i], (opts = mobCarOptions(snap.id[i], vt.name)))
-      // 車体側の行列（車高の分だけ車の上向きにずらす。ローダウン車は車体だけ下がり、タイヤは地面に残る）
+      if (tm.count >= tm.capacity) continue
+      const opts = this.optionsOf(id, vt.name)
+      // 車体側の行列（車高の分だけ車の上向きにずらし、荷重移動の分だけ傾ける。タイヤは地面に残る）
+      if (pose.roll !== 0 || pose.pitch !== 0) {
+        this.e.set(pose.lean + pose.roll, yaw, Math.atan(pose.grade) + pose.pitch, 'YXZ')
+        this.q.setFromEuler(this.e)
+      }
       this.up.set(0, 1, 0).applyQuaternion(this.q)
       this.bp.copy(this.p).addScaledVector(this.up, opts.rideHeightMm / 1000)
       this.bm.compose(this.bp, this.q, this.one)
       const k = tm.count++
-      if (smp.x < tm.minX) tm.minX = smp.x
-      if (smp.x > tm.maxX) tm.maxX = smp.x
-      if (smp.y < tm.minY) tm.minY = smp.y
-      if (smp.y > tm.maxY) tm.maxY = smp.y
-      if (smp.z < tm.minZ) tm.minZ = smp.z
-      if (smp.z > tm.maxZ) tm.maxZ = smp.z
+      this.include(tm, pose)
       writeMatrix(tm.body, k, this.bm)
       writeMatrix(tm.glass, k, this.bm)
       writeMatrix(tm.lights, k, this.bm)
       // タクシーは確実に黒色ボディで出現する
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
       writeColor(tm.body, k, paint)
-      writeColor(tm.lights, k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
+      writeColor(tm.lights, k, braking ? this.brakeOn : lit ? this.brakeOff : this.tailOff)
       // ブレーキキャリパー（灰色か黒。鉄チンホイールの車は付けない＝赤をマイナスにして描かない）
       const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
       if (bicycle || opts.wheelMaterial === 'steel') writeVec3(tm.caliper, k, -1, 0, 0)
@@ -1140,13 +1268,15 @@ export class TrafficRenderer {
       // ホイールアーチの暗さで十分に見える）
       if (d2 < wheel2) {
         // タイヤを転がす（1輪ずつ、車の行列 × 中心位置 × 回転）
+        // 回転は進んだ距離から求める（止まれば止まり、押し戻されれば逆に回る）
         if (this.wheelsEnabled) {
-          const angle = (this.wheelAngles.get(snap.id[i]) ?? 0) - (v * dt) / tm.geo.wheelRadius
-          this.wheelAngles.set(snap.id[i], angle)
+          const angle = (this.spin[slot] - pose.moved / tm.geo.wheelRadius) % (Math.PI * 2)
+          this.spin[slot] = angle
           this.rm.makeRotationZ(angle)
         } else {
           this.rm.identity()
         }
+        const spec = this.specs[type]
         // ホイールは素材・色で明るさだけ変える（MOB は共通テクスチャ）
         const wheelTint =
           opts.wheelMaterial === 'steel' ? this.wheelSteel : opts.wheelColor === 'black' ? this.wheelBlack : this.white
@@ -1156,7 +1286,11 @@ export class TrafficRenderer {
           const rear = c.x < frontX - 0.1
           const part = rear ? tm.rearWheels : tm.wheels
           const idx = rear ? tm.rearWheelCount++ : tm.wheelCount++
-          this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
+          // 前輪は舵角の分だけ向ける（内輪の方が大きく切れる。右 = 上から見て時計回り = マイナス）
+          if (!rear && pose.steer !== 0) {
+            this.tm2.makeRotationY(-ackermann(pose.steer, spec.wheelbase, spec.track, Math.sign(c.z)))
+            this.tm2.setPosition(c.x, wheelCenterY(tm.geo), c.z)
+          } else this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
           this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
           writeMatrix(part, idx, this.wm)
           writeColor(part, idx, wheelTint)
@@ -1164,33 +1298,33 @@ export class TrafficRenderer {
       }
       writeMatrix(tm.rearGlass, k, this.bm)
       writeColor(tm.rearGlass, k, opts.smoke ? SMOKE_TINT : this.white)
-      // ヘッドライトは夜だけ表示。パッシング中は昼でも表示して強く光らせる
-      // （昼に表示する場合は、パッシングしていない車の分を潰して出さない）
-      const flashing = this.flashes.size > 0 && this.isFlashing(snap.id[i], now)
-      writeMatrix(tm.heads, k, this.lightsOn || flashing ? this.bm : this.zeroMat)
-      writeColor(
-        tm.heads,
-        k,
-        flashing ? this.flashColor.copy(HEAD_COLORS[opts.head]).multiplyScalar(2.4) : HEAD_COLORS[opts.head],
-      )
+      // ヘッドライトは夜・トンネルの中だけ表示。パッシング中は昼でも表示して強く光らせる
+      if (lit || flashing) {
+        const h = tm.headCount++
+        writeMatrix(tm.heads, h, this.bm)
+        writeColor(
+          tm.heads,
+          h,
+          flashing ? this.flashColor.copy(HEAD_COLORS[opts.head]).multiplyScalar(2.4) : HEAD_COLORS[opts.head],
+        )
+      }
       // ウィンカー・ハザード（点滅。車ごとに位相をずらす）
-      const ind = snap.indicator[i]
-      const lit = ind !== 0 && indicatorLit(now, (snap.id[i] % 10) * 0.07)
-      writeMatrix(tm.indicatorsL, k, lit && (ind === 1 || ind === 3) ? this.bm : this.zeroMat)
-      writeMatrix(tm.indicatorsR, k, lit && (ind === 2 || ind === 3) ? this.bm : this.zeroMat)
-      if (opts.fog !== 'off') {
+      if (ind !== 0) this.putIndicators(tm, ind, id, now, this.bm, pose)
+      if (lit && opts.fog !== 'off') {
         const f = tm.fogCount++
         writeMatrix(tm.fog, f, this.bm)
         writeColor(tm.fog, f, FOG_COLORS[opts.fog])
       }
       if (used < this.positions.length / 2) {
-        this.positions[used * 2] = smp.x
-        this.positions[used * 2 + 1] = smp.z
+        this.positions[used * 2] = pose.x
+        this.positions[used * 2 + 1] = pose.z
       }
       used++
 
       // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない。画質によらず出す）
-      if (!bicycle && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
+      const plateOn = !bicycle && nextPlateState(this.plateState[slot] === 1, d2)
+      this.plateState[slot] = plateOn ? 1 : 0
+      if (plateOn && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
         this.pm.multiplyMatrices(this.bm, tm.rearPlate)
         writeMatrix(this.plates, plates, this.pm)
@@ -1207,21 +1341,94 @@ export class TrafficRenderer {
     }
     this.visibleCount = used
     this.finish(plates)
+    this.beams.finish(px, py, pz, dt)
+  }
+
+  /** 装備（車の番号から決まるので覚えておく。毎フレーム車ごとにオブジェクトを作らない） */
+  private optionsOf(id: number, name: string): ReturnType<typeof mobCarOptions> {
+    let opts = this.optsCache.get(id)
+    if (!opts) this.optsCache.set(id, (opts = mobCarOptions(id, name)))
+    return opts
+  }
+
+  private growSlots(n: number): void {
+    const size = Math.max(256, n, this.spin.length * 2)
+    const spin = new Float32Array(size), hold = new Float32Array(size)
+    const far = new Uint8Array(size), ind = new Uint8Array(size), plate = new Uint8Array(size)
+    spin.set(this.spin); hold.set(this.brakeHold); far.set(this.farState); ind.set(this.lastIndicator); plate.set(this.plateState)
+    this.spin = spin; this.brakeHold = hold; this.farState = far; this.lastIndicator = ind; this.plateState = plate
   }
 
   /**
-   * バイクの傾き。少し先（4m）の道路の向きとの差から「どれだけ曲がっているか」を求める。
+   * ブレーキランプ。サーバーの減速の合図に、停車中（ハザードを出して動けない車を除く）を足す。
+   * 踏み替えの細かい揺れでちらつかないよう、消すのは 0.25 秒待つ
    */
-  private leanOf(edge: Edge, s: number, lanePos: number, dx: number, dz: number, v: number): number {
-    const step = 4
-    const ahead = s + step <= edge.length
-    const s2 = ahead ? s + step : Math.max(0, s - step)
-    if (Math.abs(s2 - s) < 0.5) return 0
-    const b = this.net.sample(edge, s2, RoadNetwork.laneOffset(edge, lanePos), this.sample2)
-    // 進行方向の右 = (-dz, dx)。向きの変化を右向きの成分で見る
-    const sign = ahead ? 1 : -1
-    const turnRight = (((b.dx - dx) * -dz + (b.dz - dz) * dx) * sign) / step // 右に曲がる曲率（1/m）
-    return leanAngle(v, turnRight * v)
+  private brakeLamp(slot: number, braking: boolean, indicator: number, v: number, bicycle: boolean, dt: number): boolean {
+    const on = braking || (!bicycle && v < 0.3 && indicator !== 3)
+    this.brakeHold[slot] = on ? 0.25 : Math.max(0, this.brakeHold[slot] - dt)
+    return this.brakeHold[slot] > 0
+  }
+
+  /**
+   * ウィンカー。サーバーの合図をそのまま使い、見た目の動きがまだ続いている間だけ消灯を延ばす
+   * （車線変更はサーバーでは約1.25秒で終わるが、描く動きは3〜5秒かける。右左折は前輪が戻るまで）
+   */
+  private indicatorOf(slot: number, server: number, pose: MobPose): number {
+    let ind = server
+    if (ind === 0) {
+      const last = this.lastIndicator[slot]
+      if (pose.laneChange !== 0) ind = pose.laneChange
+      else if ((last === 1 && pose.steer < -0.1) || (last === 2 && pose.steer > 0.1)) ind = last
+    }
+    this.lastIndicator[slot] = ind
+    return ind
+  }
+
+  private putIndicators(tm: TypeMeshes, ind: number, id: number, now: number, matrix: THREE.Matrix4, pose: MobPose): void {
+    if (!indicatorLit(now, (id % 10) * 0.07)) return
+    if (this.indBatch) {
+      for (const side of [0, 1] as const) {
+        if (side === 0 ? ind === 2 : ind === 1) continue
+        const gid = this.indGeo[tm.type * 2 + side]
+        if (gid < 0 || this.indUsed >= INDICATOR_CAPACITY) continue
+        const k = this.indUsed++
+        let iid = this.indIds[k]
+        if (iid === undefined) {
+          iid = this.indBatch.addInstance(gid)
+          this.indIds[k] = iid
+          this.indIdGeo[k] = gid
+        } else if (this.indIdGeo[k] !== gid) {
+          this.indBatch.setGeometryIdAt(iid, gid)
+          this.indIdGeo[k] = gid
+        }
+        if (this.farMatrixChanged(this.indBatch, iid, matrix)) {
+          this.indBatch.setMatrixAt(iid, matrix)
+          if (this.indMatrixDirty) markDirty(this.indMatrixDirty, iid)
+        }
+        if (k >= this.indShown) this.indBatch.setVisibleAt(iid, true)
+        if (side === 0) tm.indLCount++; else tm.indRCount++
+      }
+      if (pose.x < this.indMinX) this.indMinX = pose.x
+      if (pose.x > this.indMaxX) this.indMaxX = pose.x
+      if (pose.y < this.indMinY) this.indMinY = pose.y
+      if (pose.y > this.indMaxY) this.indMaxY = pose.y
+      if (pose.z < this.indMinZ) this.indMinZ = pose.z
+      if (pose.z > this.indMaxZ) this.indMaxZ = pose.z
+    } else {
+      if (ind !== 2 && tm.indLCount < tm.capacity) writeMatrix(tm.indicatorsL, tm.indLCount++, matrix)
+      if (ind !== 1 && tm.indRCount < tm.capacity) writeMatrix(tm.indicatorsR, tm.indRCount++, matrix)
+    }
+    this.include(tm, pose)
+  }
+
+  /** 車種ごとの表示範囲（視錐台で切るため）に入れる */
+  private include(tm: TypeMeshes, pose: MobPose): void {
+    if (pose.x < tm.minX) tm.minX = pose.x
+    if (pose.x > tm.maxX) tm.maxX = pose.x
+    if (pose.y < tm.minY) tm.minY = pose.y
+    if (pose.y > tm.maxY) tm.maxY = pose.y
+    if (pose.z < tm.minZ) tm.minZ = pose.z
+    if (pose.z > tm.maxZ) tm.maxZ = pose.z
   }
 
   private finish(plates: number): void {
@@ -1248,18 +1455,23 @@ export class TrafficRenderer {
       if (this.farLightMatrixDirty && this.farLightColorDirty) flushFar(this.farLights, this.farLightMatrixDirty, this.farLightColorDirty)
     }
     for (const m of this.meshes) {
-      m.body.mesh.count = m.glass.mesh.count = m.lights.mesh.count = m.rearGlass.mesh.count = m.heads.mesh.count = m.indicatorsL.mesh.count = m.indicatorsR.mesh.count = m.count
+      m.body.mesh.count = m.glass.mesh.count = m.lights.mesh.count = m.rearGlass.mesh.count = m.count
+      m.heads.mesh.count = m.headCount
+      m.indicatorsL.mesh.count = m.indLCount
+      m.indicatorsR.mesh.count = m.indRCount
       m.wheels.mesh.count = m.wheelCount
       m.rearWheels.mesh.count = m.rearWheelCount
       m.fog.mesh.count = m.fogCount
       // 台数0の部品は描画命令ごと省く。ヘッドライト・フォグは昼も消す
-      m.body.mesh.visible = m.glass.mesh.visible = m.lights.mesh.visible = m.rearGlass.mesh.visible = m.indicatorsL.mesh.visible = m.indicatorsR.mesh.visible = m.count > 0
+      m.body.mesh.visible = m.glass.mesh.visible = m.lights.mesh.visible = m.rearGlass.mesh.visible = m.count > 0
+      m.indicatorsL.mesh.visible = m.indLCount > 0
+      m.indicatorsR.mesh.visible = m.indRCount > 0
       m.wheels.mesh.visible = m.wheelCount > 0
       m.rearWheels.mesh.visible = m.rearWheelCount > 0
-      m.heads.mesh.visible = mobHeadsVisible(this.lightsOn, this.flashes.size, m.count)
-      m.fog.mesh.visible = this.lightsOn && m.fogCount > 0
+      m.heads.mesh.visible = mobHeadsVisible(this.lightsOn || m.headCount > 0, this.flashes.size, m.headCount)
+      m.fog.mesh.visible = m.fogCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
-      if (m.count > 0) {
+      if (m.count + m.indLCount + m.indRCount > 0) {
         const cx = (m.minX + m.maxX) / 2
         const cy = (m.minY + m.maxY) / 2 + 1
         const cz = (m.minZ + m.maxZ) / 2
@@ -1277,9 +1489,25 @@ export class TrafficRenderer {
         if (part.color) flushUpload(part.color)
       }
     }
+    if (this.indBatch) {
+      for (let k = this.indUsed; k < this.indShown; k++) this.indBatch.setVisibleAt(this.indIds[k], false)
+      this.indShown = this.indUsed
+      this.indBatch.visible = this.indUsed > 0
+      if (this.indUsed > 0 && this.indBatch.boundingSphere) {
+        this.indBatch.boundingSphere.center.set(
+          (this.indMinX + this.indMaxX) / 2, (this.indMinY + this.indMaxY) / 2 + 1, (this.indMinZ + this.indMaxZ) / 2)
+        this.indBatch.boundingSphere.radius =
+          Math.hypot(this.indMaxX - this.indMinX, this.indMaxY - this.indMinY, this.indMaxZ - this.indMinZ) / 2 + 8
+      }
+      if (this.indMatrixDirty) flushFar(this.indBatch, this.indMatrixDirty, this.indMatrixDirty)
+    }
     this.plates.mesh.count = plates
     this.plates.mesh.visible = plates > 0
     flushUpload(this.plates.matrix)
     flushUpload(this.plateIndex)
+    this.contact.mesh.count = this.contactUsed
+    this.contact.mesh.visible = this.contactUsed > 0
+    flushUpload(this.contact.matrix)
+    flushUpload(this.contactAlpha)
   }
 }
