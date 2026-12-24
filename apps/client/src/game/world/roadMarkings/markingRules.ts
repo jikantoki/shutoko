@@ -139,3 +139,39 @@ export function signalSignGlow(night: number): number {
   const n = Math.min(1, Math.max(0, night))
   return 0.12 + 0.38 * n
 }
+
+
+export interface BusLaneBand {
+  lat0: number
+  lat1: number
+  kind: 'dedicated' | 'priority'
+}
+
+/**
+ * バス専用・優先レーンのカラー舗装帯。左端車線だけを塗り、対面通行では
+ * 両方向の左端車線を塗る。片側1車線の対面通行では道路全体が色付いて
+ * しまうため塗らない（路面文字だけにする）。幅に収まらない帯は出さない。
+ */
+export function busLaneBands(
+  width: number,
+  lanes: number,
+  oneway: boolean,
+  busLane: number,
+): BusLaneBand[] {
+  if (busLane !== 1 && busLane !== 2) return []
+  const laneWidth = 3.25
+  const perDir = oneway ? lanes : Math.max(1, Math.round(lanes / 2))
+  if (perDir < 2) return []
+  const laneHalf = ((oneway ? lanes : perDir * 2) * laneWidth) / 2
+  const kind = busLane === 1 ? 'dedicated' : 'priority'
+  const bands: BusLaneBand[] = [{ lat0: -laneHalf, lat1: -laneHalf + laneWidth, kind }]
+  if (!oneway) bands.push({ lat0: laneHalf - laneWidth, lat1: laneHalf, kind })
+  return bands.filter((b) => b.lat0 >= -width / 2 - 0.01 && b.lat1 <= width / 2 + 0.01)
+}
+
+/** 電光掲示板の一般的な注意喚起（渋滞・規制などの交通情報は作らない） */
+export function vmsMessageForHash(hash: number): string {
+  if (hash < 0.5) return '安全運転'
+  if (hash < 0.75) return '車間距離'
+  return '前方注意'
+}

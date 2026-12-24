@@ -9,12 +9,14 @@ import {
   chevronSpacingM,
   markingVisibleAtLod,
   ROAD_STUD_STEP_M,
+  busLaneBands,
   guideMarkingBrightness,
   reflectorColorForSide,
   roadLodForDistance,
   roadStudPositions,
   signalSignGlow,
   straightArrowAllowed,
+  vmsMessageForHash,
   zebraStripeU,
 } from '../apps/client/src/game/world/roadMarkings/markingRules.ts'
 
@@ -70,4 +72,11 @@ assert(roadStudPositions([0], 3.5, 3).length === 0, '幅に収まらない鋲は
 assert(ROAD_STUD_STEP_M >= 12 && ROAD_STUD_STEP_M <= 20, '反射鋲は過密でない間隔')
 assert(guideMarkingBrightness(0) < guideMarkingBrightness(1), '路面標示は夜に少し浮く')
 assert(signalSignGlow(0) === 0.12 && signalSignGlow(1) > 0.4, '交差点名板は夜に発光が増える')
+// バスレーン: 左端車線だけ。対面通行は両方向、片側1車線は塗らない
+const busTwoWay = busLaneBands(14, 4, false, 1)
+assert(busTwoWay.length === 2 && busTwoWay[0].lat0 === -6.5 && busTwoWay[1].lat1 === 6.5, '対面通行のバス専用帯は両方向の左端車線')
+assert(busLaneBands(10, 3, true, 2).length === 1, '一方通行のバス優先帯は左端車線だけ')
+assert(busLaneBands(7, 2, false, 1).length === 0, '片側1車線ではカラー舗装しない')
+assert(busLaneBands(14, 4, false, 0).length === 0, 'バスレーンでない道路は塗らない')
+assert(vmsMessageForHash(0.1) === '安全運転' && vmsMessageForHash(0.6) === '車間距離' && vmsMessageForHash(0.9) === '前方注意', '電光掲示板は一般的な注意喚起だけ')
 console.log('all OK')

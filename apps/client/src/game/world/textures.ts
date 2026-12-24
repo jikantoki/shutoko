@@ -4088,8 +4088,8 @@ export function distanceMarkerTexture(): THREE.CanvasTexture {
 }
 
 /** 電光掲示板（黒地に琥珀色ドット文字。一般的な注意喚起のみで交通情報は偽らない） */
-export function messageSignTexture(): THREE.CanvasTexture {
-  return signTexture('vms', 640, 160, (ctx) => {
+export function messageSignTexture(message = '安全運転'): THREE.CanvasTexture {
+  return signTexture(`vms:${message}`, 640, 160, (ctx) => {
     ctx.fillStyle = '#0c0d0e'
     ctx.fillRect(0, 0, 640, 160)
     ctx.strokeStyle = '#3c4044'
@@ -4098,10 +4098,10 @@ export function messageSignTexture(): THREE.CanvasTexture {
     // ドットマトリクス風に文字を描いてから粒を抜く
     const [tc, tctx] = canvas(640, 160)
     tctx.fillStyle = '#ffb020'
-    tctx.font = 'bold 92px sans-serif'
+    tctx.font = `bold ${message.length >= 5 ? 76 : 92}px sans-serif`
     tctx.textAlign = 'center'
     tctx.textBaseline = 'middle'
-    tctx.fillText('安全運転', 320, 84)
+    tctx.fillText(message, 320, 84)
     const img = tctx.getImageData(0, 0, 640, 160).data
     ctx.fillStyle = '#ffb020'
     for (let y = 4; y < 160; y += 8) for (let x = 4; x < 640; x += 8) {

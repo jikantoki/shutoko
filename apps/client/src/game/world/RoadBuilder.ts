@@ -54,6 +54,7 @@ import { farSurfaceNeeded, roadBuildBudget, roadDisposeBudget, roadKeepMarginM, 
 import {
   MARKING_LOD_NAME,
   ROAD_STUD_STEP_M,
+  busLaneBands,
   chevronSide,
   chevronSpacingM,
   markingVisibleAtLod,
@@ -61,6 +62,7 @@ import {
   roadLodForDistance,
   roadStudPositions,
   straightArrowAllowed,
+  vmsMessageForHash,
   zebraStripeU,
 } from './roadMarkings/markingRules.ts'
 import { setLiteDataGating } from './dataGating.ts'
@@ -204,6 +206,9 @@ interface TileParts {
   planting: GeoBuffer
   /** 自転車通行帯（植樹帯のある道路の車道左端1mの青い路面標示） */
   bikeLane: GeoBuffer
+  /** バス専用・優先レーンのカラー舗装（左端車線） */
+  busLaneDedicated: GeoBuffer
+  busLanePriority: GeoBuffer
   /** 幹線道路の縁石と立体歩道 */
   curb: GeoBuffer
   /** 首都高の遮音壁パネル */
@@ -274,6 +279,8 @@ interface TileParts {
   arrows: InstanceList
   vmsBoards: InstanceList
   vmsSigns: InstanceList
+  vmsSignsB: InstanceList
+  vmsSignsC: InstanceList
   vmsPosts: InstanceList
   exitSigns: InstanceList
   fireBoxes: InstanceList
@@ -394,6 +401,15 @@ export class RoadBuilder {
     polygonOffset: true,
     polygonOffsetFactor: -5,
     polygonOffsetUnits: -5,
+  })
+  /** バス専用（赤茶）・優先（青灰）のカラー舗装。路面文字の下に敷く */
+  private busLaneDedicatedMat = new THREE.MeshStandardMaterial({
+    color: 0x7a4638, roughness: 0.92, emissive: 0x7a4638, emissiveIntensity: 0,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+  })
+  private busLanePriorityMat = new THREE.MeshStandardMaterial({
+    color: 0x3d5a6b, roughness: 0.92, emissive: 0x3d5a6b, emissiveIntensity: 0,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
   })
   private crosswalkMat = new THREE.MeshStandardMaterial({
     map: crosswalkTexture(),
@@ -579,6 +595,14 @@ export class RoadBuilder {
   })
   private vmsMat = new THREE.MeshStandardMaterial({
     map: messageSignTexture(), emissive: 0xffffff, emissiveMap: messageSignTexture(),
+    emissiveIntensity: 0.95, roughness: 0.7, side: THREE.DoubleSide,
+  })
+  private vmsMatB = new THREE.MeshStandardMaterial({
+    map: messageSignTexture('車間距離'), emissive: 0xffffff, emissiveMap: messageSignTexture('車間距離'),
+    emissiveIntensity: 0.95, roughness: 0.7, side: THREE.DoubleSide,
+  })
+  private vmsMatC = new THREE.MeshStandardMaterial({
+    map: messageSignTexture('前方注意'), emissive: 0xffffff, emissiveMap: messageSignTexture('前方注意'),
     emissiveIntensity: 0.95, roughness: 0.7, side: THREE.DoubleSide,
   })
   private drumMat = new THREE.MeshStandardMaterial({ map: cushionDrumTexture(), roughness: 0.72, envMapIntensity: 0.5 })
@@ -818,6 +842,8 @@ export class RoadBuilder {
         crosswalk: new GeoBuffer(),
         planting: new GeoBuffer(),
         bikeLane: new GeoBuffer(),
+        busLaneDedicated: new GeoBuffer(),
+        busLanePriority: new GeoBuffer(),
         curb: new GeoBuffer(),
         barrier: new GeoBuffer(),
         beams: new InstanceList(),
@@ -866,6 +892,8 @@ export class RoadBuilder {
       arrows: new InstanceList(),
       vmsBoards: new InstanceList(),
       vmsSigns: new InstanceList(),
+      vmsSignsB: new InstanceList(),
+      vmsSignsC: new InstanceList(),
       vmsPosts: new InstanceList(),
       exitSigns: new InstanceList(),
       fireBoxes: new InstanceList(),
@@ -1218,6 +1246,18 @@ export class RoadBuilder {
         m.receiveShadow = true
         group.add(m)
       }
+      for (const [geo, mat] of [
+        [p.busLaneDedicated, this.busLaneDedicatedMat],
+        [p.busLanePriority, this.busLanePriorityMat],
+      ] as const) {
+        const g = geo.toGeometry()
+        if (!g) continue
+        const m = new THREE.Mesh(g, mat)
+        m.name = MARKING_LOD_NAME
+        m.renderOrder = 1
+        m.receiveShadow = true
+        group.add(m)
+      }
       const crossGeo = p.crosswalk.toGeometry()
       if (crossGeo) {
         const m = new THREE.Mesh(crossGeo, this.crosswalkMat)
@@ -1461,6 +1501,8 @@ export class RoadBuilder {
       addInst(p.vmsPosts, this.boxGeo, this.poleMat, 'lamp', true)
       addInst(p.vmsBoards, this.boxGeo, this.darkSteelMat, 'lamp', true)
       addInst(p.vmsSigns, this.signGeo, this.vmsMat, 'lamp')
+      addInst(p.vmsSignsB, this.signGeo, this.vmsMatB, 'lamp')
+      addInst(p.vmsSignsC, this.signGeo, this.vmsMatC, 'lamp')
       addInst(p.exitSigns, this.signGeo, this.exitSignMat, 'detail')
       addInst(p.fireBoxes, this.boxGeo, this.phoneBoxMat, 'detail')
       addInst(p.fans, this.fanGeo, this.darkSteelMat, 'detail')
@@ -1774,6 +1816,8 @@ export class RoadBuilder {
     this.overpassLineMat.emissiveIntensity = 0.1 * lampOn
     this.overpassPoleMat.emissiveIntensity = 0.04 + 0.34 * lampOn // 反射帯の再帰反射
     this.bikeLaneMat.emissiveIntensity = 0.06 * lampOn
+    this.busLaneDedicatedMat.emissiveIntensity = 0.05 * lampOn
+    this.busLanePriorityMat.emissiveIntensity = 0.05 * lampOn
     this.reflectorMat.color.setScalar(0.55 + 0.9 * lampOn) // 昼のトンネルでも反射板を暗くしない
     this.roadStudMat.color.setScalar(0.32 + 1.15 * lampOn) // 路面反射鋲の再帰反射
     if (lampOn !== this.lampOn) {
@@ -2923,6 +2967,28 @@ export class RoadBuilder {
       }
     }
 
+    // ---- バス専用・優先レーンのカラー舗装（左端車線。路面文字の下） ----
+    if (!motorway && !e.tunnel && (e.busLane === 1 || e.busLane === 2)) {
+      for (const band of busLaneBands(e.width, e.lanes, e.oneway, e.busLane)) {
+        const geo = band.kind === 'dedicated' ? tp.busLaneDedicated : tp.busLanePriority
+        let p0 = -1, p1 = -1
+        for (let i = a; i <= b; i++) {
+          const y = e.ys[i] + yOff + 0.008
+          const lat0 = band.lat0 * scale[i]
+          const lat1 = band.lat1 * scale[i]
+          const v = e.cum[i] / ROAD_TEX_LENGTH
+          const A = geo.vertex(e.xs[i] + rx[i] * lat0, y, e.zs[i] + rz[i] * lat0, 0, 1, 0, 0, v)
+          const B = geo.vertex(e.xs[i] + rx[i] * lat1, y, e.zs[i] + rz[i] * lat1, 0, 1, 0, 1, v)
+          if (p0 >= 0) {
+            geo.tri(p0, p1, A)
+            geo.tri(p1, B, A)
+          }
+          p0 = A
+          p1 = B
+        }
+      }
+    }
+
     // ---- 縁石と立体歩道（幹線道路。路面テクスチャの歩道の上に少し持ち上げて重ねる） ----
     if (walk > 0 && (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary')) {
       const curb = tp.curb
@@ -3719,7 +3785,9 @@ export class RoadBuilder {
           this.net.sample(e, sPos, mid, smp)
           // 板の前面（進行方向の手前側）に表示面を貼る
           const fx = smp.dx, fz = smp.dz
-          tp.vmsSigns.add(
+          const vmsMessage = vmsMessageForHash(roadHash01(e.id, 604, Math.round(sPos / EQUIPMENT_STEP.messageSign)))
+          const vmsList = vmsMessage === '車間距離' ? tp.vmsSignsB : vmsMessage === '前方注意' ? tp.vmsSignsC : tp.vmsSigns
+          vmsList.add(
             smp.x - fx * 0.18, smp.y + 6.1, smp.z - fz * 0.18,
             Math.atan2(-fx, -fz), Math.min(span - 0.6, 11), 1.5, 1,
           )
