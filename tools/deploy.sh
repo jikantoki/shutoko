@@ -20,6 +20,9 @@
 #   tools/deploy.sh rollback-client  クライアントを1つ前の release へ戻す
 #   tools/deploy.sh status        現在の release・health・イメージ容量
 #   tools/deploy.sh measure       工程別所要時間の計測（構築・容量・起動ログ）
+#   tools/deploy.sh cache-status  道路網キャッシュの状態（いまの地図・サーバーで使えるか）
+#   tools/deploy.sh cache-build   道路網キャッシュを先に作る（あれば検査だけ。サーバーは止めない）
+#   tools/deploy.sh cache-rebuild 道路網キャッシュを作り直す
 #
 # 共通オプション:
 #   --dry-run   実行せず、実行するコマンドを表示する
@@ -30,6 +33,7 @@
 #   DEPLOY_STATIC_DIR     静的ファイル置き場（既定 <repo>/deploy-static）
 #   HEALTH_TIMEOUT_SEC    ready 待ちの上限秒（既定 300）
 #   KEEP_RELEASES         残すクライアント release 数（既定 5）
+#   SHUTOKO_CACHE_VOLUME  道路網キャッシュのボリューム名（既定 shutoko-sim-cache）
 #   APACHE_PROXY_CONF     blue-green で書き換える Apache 設定ファイル
 #                         （127.0.0.1:8787 等の転送先を含むもの。未設定なら
 #                         切替は行わず、手順を表示して両方起動したまま終わる）
@@ -56,7 +60,7 @@ MODE=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    client|server|account|full|blue-green|rollback-client|status|measure) MODE="$arg" ;;
+    client|server|account|full|blue-green|rollback-client|status|measure|cache-status|cache-build|cache-rebuild) MODE="$arg" ;;
     -h|--help) MODE="help" ;;
     *) echo "不明な引数: $arg（--help で使い方）" >&2; exit 64 ;;
   esac
@@ -262,11 +266,31 @@ rollback_image() {
   return 1
 }
 
+# ---- 道路網キャッシュ ----
+# 新しいイメージで、サーバーを起動せずにキャッシュの管理コマンドを動かす。$1=status|build|rebuild
+sim_cache() {
+  load_env_keys
+  run "$DOCKER_BIN" run --rm --entrypoint node \
+    -v "${SHUTOKO_DATA_PATH:-$ROOT/apps/client/public/data}:/app/data:ro" \
+    -v "${SHUTOKO_CACHE_VOLUME:-shutoko-sim-cache}:/app/cache" \
+    "${SHUTOKO_IMAGE:-shutoko-server}" src/simCacheCli.ts "$1"
+}
+# 旧サーバーを止める前に、新しいサーバー用のキャッシュを作っておく（停止時間から構築を外すため）。
+# 失敗しても、新サーバーが起動時に自分で作るのでデプロイは続ける
+prewarm_sim_cache() {
+  log "道路網キャッシュを確認します（なければ作ります。稼働中のサーバーは止めません。一時的に約2GB使います）"
+  if ! sim_cache build; then
+    echo "[deploy] 警告: キャッシュを事前に作れませんでした。新サーバーが起動時に作ります（起動が1分前後長くなります）" >&2
+  fi
+  phase "道路網キャッシュの事前生成"
+}
+
 deploy_server() {
   tag_prev shutoko-server
   log "ゲームサーバーだけ再構築します（account / mysql は触りません）"
   compose build shutoko
   phase "shutoko イメージ構築"
+  prewarm_sim_cache
   compose up -d --no-build shutoko
   if ! wait_ready "$(game_ready_url)" "ゲームサーバー"; then
     echo "[deploy] 自動ロールバックします" >&2
@@ -300,6 +324,7 @@ deploy_full() {
   log "全サービスを再構築します（構築は BuildKit が並行実行）"
   compose_account build shutoko account
   phase "イメージ構築（shutoko + account）"
+  prewarm_sim_cache
   compose_account up -d --no-build
   local ok=1
   wait_ready "$(game_ready_url)" "ゲームサーバー" || ok=0
@@ -321,7 +346,7 @@ deploy_full() {
 load_env_keys() {
   [ -f "$ROOT/.env" ] || return 0
   local key value
-  for key in ACCOUNT_INTERNAL_KEY ADMIN_USERS TRAFFIC_COUNT GROUND_TRAFFIC BICYCLE_TRAFFIC NODE_OPTIONS; do
+  for key in ACCOUNT_INTERNAL_KEY ADMIN_USERS TRAFFIC_COUNT GROUND_TRAFFIC BICYCLE_TRAFFIC NODE_OPTIONS SHUTOKO_DATA_PATH SHUTOKO_CACHE_VOLUME; do
     if [ -z "${!key:-}" ]; then
       value=$(grep -E "^${key}=" "$ROOT/.env" | tail -1 | cut -d= -f2- || true)
       if [ -n "$value" ]; then export "$key=$value"; fi
@@ -344,19 +369,20 @@ deploy_blue_green() {
   next_container="shutoko-server-$next_port"
   log "blue-green: 現行 $active_container(:$active_port) -> 新規 $next_container(:$next_port)"
 
-  # 新旧同時起動のメモリ確認（構築ピーク約3.6〜4.2GB＋常駐。空きが心配なら止める）
+  # 新旧同時起動のメモリ確認（キャッシュの生成で一時的に約2GB、新サーバーの常駐は約0.9GB）
   if command -v free >/dev/null 2>&1; then
     local avail_mb
     avail_mb=$(free -m | awk '/^Mem:/ {print $7}')
-    log "空きメモリ（available）: ${avail_mb}MB（新サーバー構築ピーク目安 4.2GB）"
-    if [ -n "$avail_mb" ] && [ "$avail_mb" -lt 5120 ]; then
-      echo "[deploy] 警告: 空きメモリが 5GB 未満です。新旧同時起動で逼迫する恐れがあります" >&2
+    log "空きメモリ（available）: ${avail_mb}MB（キャッシュ生成の目安 約2GB・新サーバー常駐 約0.9GB）"
+    if [ -n "$avail_mb" ] && [ "$avail_mb" -lt 3072 ]; then
+      echo "[deploy] 警告: 空きメモリが 3GB 未満です。新旧同時起動で逼迫する恐れがあります" >&2
     fi
   fi
 
   tag_prev shutoko-server
   compose build shutoko
   phase "shutoko イメージ構築（旧サーバーは稼働中）"
+  prewarm_sim_cache
 
   # 既存の compose ネットワークへ相乗りさせる（account へ http://account:80 で
   # 届くため。別プロジェクトで起動するとネットワークが分かれて中継が壊れる）
@@ -373,6 +399,7 @@ deploy_blue_green() {
     -p "127.0.0.1:$next_port:8787"
     -v "${SHUTOKO_DATA_PATH:-$ROOT/apps/client/public/data}:/app/data:ro"
     -v "$DEPLOY_STATIC_DIR:/app/static"
+    -v "${SHUTOKO_CACHE_VOLUME:-shutoko-sim-cache}:/app/cache"
     -e ACCOUNT_API_URL=http://account:80
     -e "NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=6144}"
     -e "TRAFFIC_COUNT=${TRAFFIC_COUNT:-54000}"
@@ -484,7 +511,7 @@ measure() {
   echo "  account build: $(( $(date +%s) - t0 ))秒"
   log "サーバー起動工程（直近の起動ログ）"
   if [ "$DRY_RUN" != "1" ]; then
-    "$DOCKER_BIN" logs shutoko-server 2>/dev/null | grep -E '^\[起動\]|^\[メモリ\]' | tail -5 || echo "  （ログなし）"
+    "$DOCKER_BIN" logs shutoko-server 2>/dev/null | grep -E '^\[起動\]|^\[メモリ\]|^\[キャッシュ\]' | tail -5 || echo "  （ログなし）"
   fi
 }
 
@@ -497,8 +524,11 @@ case "$MODE" in
   rollback-client) rollback_client ;;
   status) show_status ;;
   measure) measure ;;
+  cache-status) sim_cache status ;;
+  cache-build) sim_cache build ;;
+  cache-rebuild) sim_cache rebuild ;;
   help)
-    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
 esac
