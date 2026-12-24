@@ -43,6 +43,9 @@ tools/
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
   test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去）と路面判定（並走一般道を拾わない）の合成検証
+  test-r4-frame-budget.ts 共通フレーム予算（優先度・分割・飢餓防止・取り消し・割り当て・GPU転送の先送り・タイルの先送り）の検証
+  test-r4-road-slicer.ts 路面タイルの分割生成が元の作り方と完全に一致することの検証と停止時間の比較（実データ。要 --experimental-transform-types）
+  qa/r4-frame-budget/   どの処理がどのフレームを止めたかの計測（run.mjs）と前後比較（compare.mjs）。docs/r4-opus5.md
   test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
   test-blocker5-foundation.ts /view粗グラフ判定・データパックmanifest検証・部分構築＋CSR詰め替え＋TrafficSimの合成検証
   test-view-detail-tiles.ts /view拡大時生活道路タイルの読み込み判定（縮尺・範囲・上限）・取得・LRU解放の検証
