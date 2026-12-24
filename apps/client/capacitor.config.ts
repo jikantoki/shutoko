@@ -22,6 +22,30 @@ const config: CapacitorConfig = {
     // 自宅サーバーに ws://（暗号化なし）でつなぐため cleartext も許可する
     cleartext: true,
   },
+  // ネイティブ性能まわりの設定（詳細は docs/r2-muse-native.md）。
+  // Android / iOS プロジェクトはリポジトリに無く生成物にパッチを当てる
+  // 運用のため、ここで効くのは Capacitor ランタイムが読む項目だけ。
+  // メモリ上限そのものは WebView / WKWebView 側の制約で、設定では
+  // 上げられない（largeHeap 等もレンダラには効かない）。
+  backgroundColor: '#05070f',
+  android: {
+    // 製品版で WebView デバッグを有効にしない（既定も無効だが明示する）
+    webContentsDebuggingEnabled: false,
+    // 混在コンテンツは許可しない。ws:// は cleartext 側で許可済みで、
+    // https ページからの http サブリソース読み込みは不要なはず。
+    // 実機で地図データ等が読めない場合はここを疑うこと
+    allowMixedContent: false,
+    loggingBehavior: 'none',
+  },
+  ios: {
+    // Safe Area は CSS env(safe-area-inset-*) 側で扱う前提で、
+    // WKWebView の自動インセットは付けない（二重余白を避ける）
+    contentInset: 'never',
+    preferredContentMode: 'mobile',
+    // リンク長押しプレビューはゲーム画面で誤爆するため無効化
+    allowsLinkPreview: false,
+    loggingBehavior: 'none',
+  },
 }
 
 export default config
