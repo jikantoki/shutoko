@@ -17,6 +17,7 @@
 import { MAJOR_KINDS, roadKindWeight, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
 import { stopLinesOf } from './junctions.ts'
+import { IntList } from './intList.ts'
 import { DRIVER, driverIndex } from './drivers.ts'
 import {
   DensityField,
@@ -26,6 +27,7 @@ import {
   ROUTE_CONGESTION_HALF_JAM_RATIO,
   type DensityCellView,
   type DensityStatics,
+  trafficSliceTable,
 } from './density.ts'
 
 export { DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M } from './density.ts'
@@ -248,6 +250,8 @@ export interface TrafficOptions {
   mode?: 'motorway' | 'ground' | 'bicycle'
   /** 車の番号の始まり（首都高と一般道で番号が重ならないように） */
   idBase?: number
+  /** 密度モデルの状態を、別スレッドと共有できる場所に置く（サーバー用） */
+  sharedDensity?: boolean
 }
 
 // IDM の車間・加速・減速は運転者ごとの表（drivers.ts）。ここは経路判断などの共通値
@@ -657,7 +661,7 @@ export class TrafficSim {
    * buckets[tick % 16] にその tick に訪れる車の番号を入れる。古い予約は
    * scheduledTick と合わないものとして捨てる（消えた・出し直した車の二重訪問を防ぐ）
    */
-  private buckets: number[][] = Array.from({ length: 16 }, () => [])
+  private buckets = Array.from({ length: 16 }, () => new IntList())
   private scheduledTick = new Int32Array(0)
   private lastVisitTick = new Int32Array(0)
   /** 止まっている（active でない）車の番号（スポーン待ち。全車走査で探さない） */
@@ -671,10 +675,9 @@ export class TrafficSim {
   /** 加速度を計算する車の印（遠方間引き） */
   private due = new Uint8Array(0)
   /** この tick に加速度を計算する車の番号（合流判定で全車を走査しないため） */
-  private dueList: number[] = []
+  private dueList = new IntList()
   /** この tick に位置を進める車の番号（遠方の計算しない車は入れない） */
-  private moveList: number[] = []
-  private moveFlag = new Uint8Array(0)
+  private moveList = new IntList()
   /**
    * 遠方 MOB の一括更新（簡略化）を使うか。切ると従来どおり遠方も 1Hz で加速度を計算し
    * 位置は毎tick進める（管理画面の「遠方MOBの簡略化」。サーバーが入れる）
@@ -706,6 +709,18 @@ export class TrafficSim {
   private focusGrid: Map<number, FocusPoint[]> | null = null
   /** 前回区分を全車再判定したときの基準点（大きく動いたら再判定する） */
   private focusSnapshot: FocusPoint[] | null = null
+  /**
+   * 車ごと（vehicles の番号）の、いるエッジの要約。全車を見る処理（配信の範囲判定・渋滞集計）が、
+   * 車とエッジの両方を引かずにこの配列だけを順に読んで済むように、車線リストへ入れる・外すときに書く。
+   * reach は外接円の半径で、しまった車・ゴーストは -Infinity（どの範囲にも入らない）
+   */
+  readonly scan = {
+    x: new Float32Array(0), z: new Float32Array(0), reach: new Float32Array(0),
+    motorway: new Uint8Array(0),
+    /** 渋滞集計の分割の番（255 = しまった車） */
+    sliceOf: new Uint8Array(0),
+  }
+  private edgeSlice: Uint8Array
   /** 直近の step での区分ごとの台数（/stats 用） */
   readonly lodCounts = { near: 0, mid: 0, far: 0 }
   // 毎tickのアロケーションを避けるための作業用
@@ -729,10 +744,12 @@ export class TrafficSim {
   private poolWeights: Float64Array
   private poolTotal: number
   private densityStatics: DensityStatics | null
+  private readonly sharedDensity: boolean
 
   constructor(net: RoadNetwork, opts: TrafficOptions) {
     this.net = net
     this.geom = edgeGeom(net)
+    this.edgeSlice = trafficSliceTable(net)
     this.mode = opts.mode ?? 'motorway'
     this.nextId = opts.idBase ?? 1
     this.idBase = this.nextId
@@ -744,6 +761,7 @@ export class TrafficSim {
     this.poolWeights = pools.weights
     this.poolTotal = pools.weights.length ? pools.weights[pools.weights.length - 1] : 0
     this.densityStatics = pools.density
+    this.sharedDensity = opts.sharedDensity === true
     // 首都高は停止線を見ない（全エッジ分の配列を持たない）
     this.stopLine = this.mode === 'motorway' ? new Float32Array(0) : stopLinesOf(net)
     VEHICLE_TYPES.forEach((t, i) => {
@@ -791,6 +809,19 @@ export class TrafficSim {
     return this.entityActiveCount + Math.round(this.densityCount)
   }
 
+  /** 密度モデル（まだ作っていなければ null。渋滞集計がセル番号で引くため） */
+  get densityField(): DensityField | null {
+    return this.density
+  }
+
+  /**
+   * 次の step で行う密度の1歩を、別スレッドで先に始めさせる（DensityField.setRemote を設定したときだけ）。
+   * その tick で密度を読む処理（信号の需要・渋滞集計・観覧の配信）が全部終わってから呼ぶこと
+   */
+  beginDensityStep(): void {
+    if (this.density && this.densityActive) this.density.begin(1, this.time, this.tick % 10, 10)
+  }
+
   /** 密度モデルが動いているか（見た目台数が実体上限を超えている、または密度に残りがある） */
   get densityActive(): boolean {
     return this.density !== null && (this.apparentTarget > this.entityCap || this.density.total > 0.5)
@@ -799,7 +830,7 @@ export class TrafficSim {
   /** 密度モデルを用意する（対象は首都高・一般道の幹線だけ。自転車は密度化しない） */
   private ensureDensity(): DensityField | null {
     if (this.mode === 'bicycle') return null
-    if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode, this.densityStatics ?? undefined)
+    if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode, this.densityStatics ?? undefined, this.sharedDensity)
     return this.density
   }
 
@@ -843,17 +874,22 @@ export class TrafficSim {
       this.inactiveList = this.inactiveList.filter((i) => i < poolTarget)
       this.reserveList = this.reserveList.filter((i) => i < poolTarget)
       // 予約に残った古い番号を捨てる（台数変更はまれなので全車訪れ直す）
-      for (const b of this.buckets) b.length = 0
+      for (const b of this.buckets) b.clear()
       this.visitAll = true
     }
     if (this.due.length < this.vehicles.length) {
-      const grow = <T extends Uint8Array | Int32Array>(a: T, make: (n: number) => T): T => {
+      const grow = <T extends Uint8Array | Int32Array | Float32Array>(a: T, make: (n: number) => T): T => {
         const n = make(this.vehicles.length)
         n.set(a as never)
         return n
       }
+      const scan = this.scan
+      scan.x = grow(scan.x, (n) => new Float32Array(n))
+      scan.z = grow(scan.z, (n) => new Float32Array(n))
+      scan.reach = grow(scan.reach, (n) => new Float32Array(n).fill(-Infinity))
+      scan.motorway = grow(scan.motorway, (n) => new Uint8Array(n))
+      scan.sliceOf = grow(scan.sliceOf, (n) => new Uint8Array(n).fill(255))
       this.due = grow(this.due, (n) => new Uint8Array(n))
-      this.moveFlag = grow(this.moveFlag, (n) => new Uint8Array(n))
       this.scheduledTick = grow(this.scheduledTick, (n) => new Int32Array(n).fill(-1))
       this.lastVisitTick = grow(this.lastVisitTick, (n) => new Int32Array(n))
     }
@@ -931,11 +967,10 @@ export class TrafficSim {
     for (const g of this.ghosts) this.removeLane(g)
     this.inactiveList.length = 0
     this.reserveList.length = 0
-    for (const b of this.buckets) b.length = 0
+    for (const b of this.buckets) b.clear()
     this.due.fill(0)
-    this.moveFlag.fill(0)
-    this.dueList.length = 0
-    this.moveList.length = 0
+    this.dueList.clear()
+    this.moveList.clear()
     this.lodCounts.near = 0
     this.lodCounts.mid = 0
     this.lodCounts.far = 0
@@ -1139,7 +1174,7 @@ export class TrafficSim {
   /** 密度セルをオブジェクトなしで見る（渋滞集計用） */
   forEachDensityCellRaw(
     minCount: number,
-    fn: (edge: number, bin: number, count: number, speed: number) => void,
+    fn: (edge: number, bin: number, count: number, speed: number, cell: number) => void,
     slice = 0,
     slices = 1,
   ): void {
@@ -1293,6 +1328,16 @@ export class TrafficSim {
     for (let i = lo; i < list.length; i++) list[i].laneIndex = i
     v.laneList = list
     v.laneListKey = laneKey(v.edge, v.lane)
+    const i = v.index ?? -1
+    if (i >= 0) {
+      const { scan, geom } = this
+      const e = v.edge
+      scan.x[i] = geom.cx[e]
+      scan.z[i] = geom.cz[e]
+      scan.reach[i] = geom.radius[e]
+      scan.motorway[i] = geom.motorway[e]
+      scan.sliceOf[i] = this.edgeSlice[e]
+    }
   }
 
   /** 車を車線リストから外す */
@@ -1308,6 +1353,11 @@ export class TrafficSim {
     v.laneList = undefined
     v.laneListKey = -1
     v.laneIndex = -1
+    const at = v.index ?? -1
+    if (at >= 0) {
+      this.scan.reach[at] = -Infinity
+      this.scan.sliceOf[at] = 255
+    }
   }
 
   /**
@@ -1638,7 +1688,8 @@ export class TrafficSim {
     for (const list of this.approachUsed) list.length = 0
     this.approachUsed.length = 0
     // 加速度を計算する車だけ見る（遠方の大半はこの tick では計算しないので全車走査は無駄）
-    for (const i of this.dueList) {
+    for (let di = 0; di < this.dueList.count; di++) {
+      const i = this.dueList.items[di]
       const v = this.vehicles[i]
       if (!v.active || v.next < 0 || v.held || !merge[v.next]) continue
       // 遠方の一括更新では合流の譲り合いを考えない（誰の描画範囲にも入っていないため。
@@ -2167,9 +2218,8 @@ export class TrafficSim {
       this.densityAccum = 0
       this.densityForce = false
     }
-    this.dueList.length = 0
-    for (const i of this.moveList) this.moveFlag[i] = 0
-    this.moveList.length = 0
+    this.dueList.clear()
+    this.moveList.clear()
     const geom = this.geom
     const gcx = geom.cx, gcz = geom.cz, grad = geom.radius
     const tick = this.tick
@@ -2217,7 +2267,6 @@ export class TrafficSim {
       this.due[i] = due ? 1 : 0
       if (due) this.dueList.push(i)
       this.moveList.push(i)
-      this.moveFlag[i] = 1
       // 次の訪問を予約する。遠方は位相（(tick+i) % 10 === 0）に合わせて1秒ごと、
       // 中距離は位相に合わせて0.5秒ごと、それ以外は次の tick
       if (far || mid) {
@@ -2227,19 +2276,19 @@ export class TrafficSim {
     }
     if (forceTier || this.visitAll) {
       this.visitAll = false
-      for (const b of this.buckets) b.length = 0
+      for (const b of this.buckets) b.clear()
       for (let i = 0; i < this.vehicles.length; i++) {
         if (this.vehicles[i].active) visit(i)
         else this.due[i] = 0
       }
     } else {
       const bucket = this.buckets[tick % 16]
-      for (let bi = 0; bi < bucket.length; bi++) {
-        const i = bucket[bi]
+      for (let bi = 0; bi < bucket.count; bi++) {
+        const i = bucket.items[bi]
         if (this.scheduledTick[i] !== tick) continue
         visit(i)
       }
-      bucket.length = 0
+      bucket.clear()
     }
     this.syncGhosts()
     // 出口から出た車を入口から出し直す（1回の更新で多すぎないように）
@@ -2260,14 +2309,14 @@ export class TrafficSim {
           this.dueList.push(i)
         }
         this.moveList.push(i)
-        this.moveFlag[i] = 1
       } else retry.push(i)
     }
     for (const i of retry) this.inactiveList.push(i)
     this.buildApproach()
 
     // 1) 加速度を計算（この tick に計算する車だけ。間引き中の車は前回の加速度のまま進む）
-    for (const vi of this.dueList) {
+    for (let di = 0; di < this.dueList.count; di++) {
+        const vi = this.dueList.items[di]
         const v = this.vehicles[vi]
         if (!v.active || v.ghost) continue
         const list = v.laneList as LaneList | undefined
@@ -2502,7 +2551,8 @@ export class TrafficSim {
     // 3) 位置を進める。近・中距離は毎tick（中距離の間引き中は前回の加速度で進む）。
     //    遠方は計算する tick まで位置も止めておき、溜まった分を分割してまとめて進める。
     //    遠方から近づいて戻った車も、溜まった分をこの tick で進めてから通常処理に戻る
-    for (const i of this.moveList) {
+    for (let mi = 0; mi < this.moveList.count; mi++) {
+      const i = this.moveList.items[mi]
       const v = this.vehicles[i]
       if (!v.active) continue
       const advanceT = dt + (v.coarseT ?? 0)
@@ -2800,7 +2850,6 @@ export function encodeSimsNearMulti(
   radius: number,
   groundRadius = 800,
 ): ArrayBuffer[] {
-  const { cx, cz, radius: er, motorway } = edgeGeom(net)
   const lists = nearScratch.lists
   const ns = nearScratch.ns
   while (lists.length < centers.length) {
@@ -2815,22 +2864,41 @@ export function encodeSimsNearMulti(
     radii[c] = centers[c].radius ?? radius
     groundRadii[c] = centers[c].groundRadius ?? groundRadius
   }
-  const accept = (v: Vehicle, c: number): void => {
-    const i = v.edge
-    const r = (motorway[i] ? radii[c] : groundRadii[c]) + er[i]
-    const dx = cx[i] - centers[c].x
-    if (dx > r || dx < -r) return
-    const dz = cz[i] - centers[c].z
-    if (dx * dx + dz * dz >= r * r) return
-    if (ns[c] < 65535) lists[c][ns[c]++] = v
-  }
   if (centers.length <= 8) {
-    for (const sim of sims)
-      for (const v of sim.vehicles) {
-        if (!v.active) continue
-        for (let c = 0; c < centers.length; c++) accept(v, c)
+    // 車ごとの要約（TrafficSim.scan）を順に読み、範囲に入った車だけオブジェクトを引く
+    const xs = new Float64Array(centers.length), zs = new Float64Array(centers.length)
+    for (let c = 0; c < centers.length; c++) {
+      xs[c] = centers[c].x
+      zs[c] = centers[c].z
+    }
+    for (const sim of sims) {
+      const { x: vx, z: vz, reach, motorway } = sim.scan
+      for (let i = 0; i < sim.vehicles.length; i++) {
+        const er = reach[i]
+        if (er === -Infinity) continue
+        const x0 = vx[i], z0 = vz[i]
+        const base = motorway[i] ? radii : groundRadii
+        for (let c = 0; c < xs.length; c++) {
+          const r = base[c] + er
+          const dx = x0 - xs[c]
+          if (dx > r || dx < -r) continue
+          const dz = z0 - zs[c]
+          if (dx * dx + dz * dz >= r * r) continue
+          if (ns[c] < 65535) lists[c][ns[c]++] = sim.vehicles[i]
+        }
       }
+    }
   } else {
+    const { cx, cz, radius: er, motorway } = edgeGeom(net)
+    const accept = (v: Vehicle, c: number): void => {
+      const i = v.edge
+      const r = (motorway[i] ? radii[c] : groundRadii[c]) + er[i]
+      const dx = cx[i] - centers[c].x
+      if (dx > r || dx < -r) return
+      const dz = cz[i] - centers[c].z
+      if (dx * dx + dz * dz >= r * r) return
+      if (ns[c] < 65535) lists[c][ns[c]++] = v
+    }
     // 中心が多い（同時接続1000人）ときは車×中心の総当たり（実体4.4万台×1000中心で
     // 4400万回の判定）が符号化の支配要因になる。車をエッジ中心の500m格子へ振り分け、
     // 中心ごとに半径内の格子だけを見る（判定回数は出力台数に比例する）。

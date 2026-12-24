@@ -31,6 +31,7 @@
  *   SIM_CACHE_DIR  道路網キャッシュ（起動を速くする派生データ約630MB）の置き場。既定は 一時フォルダ/shutoko-sim-cache。
  *                  Docker では永続ボリュームの /app/cache/sim。0・off・空文字で使わない
  *   SIM_NETWORK    legacy にすると従来の道路網構築を強制する（問題の切り分け用。遅く、ヒープ6GBが要る）
+ *   DENSITY_THREAD 0 にすると、遠方MOBの密度計算を別スレッドで先に行うのをやめる（コアが1つなら自動でやめる）
  *   BOOT_PROFILE   1 で起動工程の詳しい表（件数・メモリ・GC）をログに出す
  *   BOOT_PROFILE_JSON 起動計測を JSON で書き出すファイル名
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
@@ -76,6 +77,7 @@ import { AccessLogger, clientIp } from './access.ts'
 import { ChatLogger } from './chatLog.ts'
 import { BootProfiler } from './bootProfile.ts'
 import { bootRoads, readRoadInputs } from './roadBoot.ts'
+import { densityThreadEnabled, startDensityThread } from './densityThread.ts'
 import {
   TrafficSim,
   CongestionTracker,
@@ -105,6 +107,7 @@ import {
   encodeSimsNearMulti,
   encodeViewerMob,
   type ClientMessage,
+  type DensityField,
   type GameTime,
   WindModel,
   WeatherModel,
@@ -222,13 +225,14 @@ boot.mark('read-files', null, roadInputs.network.length)
 // 道路網は、静的な表をまとめた道路網イメージから作る。通常はキャッシュ（SIM_CACHE_DIR）を読むだけで、
 // 有向エッジ342万本の構築はしない。キャッシュがなければ network.bin から直接作って保存する。
 // 経路と失敗時の戻り方は roadBoot.ts、形式と一致の検証は docs/r3-claude-server-core.md
-const roads = bootRoads(roadInputs, boot)
+const useDensityThread = densityThreadEnabled()
+const roads = bootRoads(roadInputs, boot, process.env, useDensityThread)
 roadInputs = null // network.bin の中身（約77MB）を抱え続けない
 const { net, buildingCoverage, events: eventPlaces } = roads
-const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express })
+const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express, sharedDensity: useDensityThread })
 boot.mark('traffic-express', TRAFFIC_COUNT, sim.vehicles.length)
 // 一般道の MOB（番号は 100万から）
-const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
+const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground, sharedDensity: useDensityThread })
 boot.mark('traffic-ground', GROUND_TRAFFIC, ground.vehicles.length)
 // 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
 // 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
@@ -247,6 +251,24 @@ const congestion = new CongestionTracker(net)
 // 立体の建物が入っていない地域は除く。開催時に拾った地点でも再判定する）は eventPlaces。
 // 従来経路で作ったときだけ、ここで型付き配列へ詰め替えて Edge オブジェクトを捨てる
 roads.afterSims([sim, ground, bicycle, signalPriority])
+// 遠方MOBの密度の計算は、tick と tick の間に別スレッドで先に済ませる（結果は同じ。densityThread.ts）。
+// 密度モデルは台数の設定で後から作られることもあるので、毎tickの終わりに確かめて繋ぐ
+const densityLinked = new Set<DensityField>()
+let densityThreadOk = useDensityThread
+function beginDensitySteps(): void {
+  if (!densityThreadOk) return
+  const fresh: DensityField[] = []
+  for (const s of [sim, ground]) if (s.densityField && !densityLinked.has(s.densityField)) fresh.push(s.densityField)
+  if (fresh.length) {
+    for (const f of fresh) densityLinked.add(f)
+    startDensityThread(fresh, (reason) => {
+      densityThreadOk = false
+      console.warn(`[密度] 別スレッドを使えないため、同じスレッドで計算します（${reason}）`)
+    })
+  }
+  sim.beginDensityStep()
+  ground.beginDensityStep()
+}
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
 // プレイヤー名は誰でも同じ名前に変えられるので使わない。
@@ -1926,6 +1948,8 @@ setInterval(() => {
     }
   }
   bd.send = performance.now() - phaseStart
+  // 密度を読む処理はここまでに全部終わっている。次の tick の1歩を始めさせる
+  beginDensitySteps()
 
   const tickMs = performance.now() - tickStart
   tickMsAvg = tickMsAvg === 0 ? tickMs : tickMsAvg * 0.95 + tickMs * 0.05

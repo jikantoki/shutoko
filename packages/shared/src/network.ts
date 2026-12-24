@@ -575,6 +575,17 @@ export function turnType(from: Edge, to: Edge): 'S' | 'L' | 'R' | 'U' {
  * 幹線側も青が長くなりすぎないよう上下限を付ける
  */
 export const SIGNAL_CYCLE = 64
+const CYCLE_IS_POW2 = (SIGNAL_CYCLE & (SIGNAL_CYCLE - 1)) === 0
+/**
+ * 時刻や位相を 0 以上 SIGNAL_CYCLE 未満へ折り返す。((x % 周期) + 周期) % 周期 と同じ値を返す。
+ * 倍精度の % は1回数十nsかかり、信号の色は毎tick何万回も計算するため、周期が2のべき乗の間は
+ * 割り算（2のべき乗なので誤差が出ない）と引き算で求める
+ */
+export function wrapSignalCycle(x: number): number {
+  if (!CYCLE_IS_POW2) return ((x % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const r = x - Math.trunc(x / SIGNAL_CYCLE) * SIGNAL_CYCLE + SIGNAL_CYCLE
+  return r < SIGNAL_CYCLE ? r : r < 2 * SIGNAL_CYCLE ? r - SIGNAL_CYCLE : 0
+}
 /** 青の配分の下限（秒。従道路側が永久に待たされないため） */
 export const SIGNAL_GREEN_MIN = 14
 /** 青の配分の上限（秒） */
@@ -657,9 +668,9 @@ export function signalPhase(edge: Edge, time: number): { state: 0 | 1 | 2; remai
 /** 周期のずれを shift 秒ずらしたときの信号の色と残り時間（信号優先制御で位相をずらした交差点用） */
 export function signalPhaseShifted(edge: Edge, time: number, shift: number): { state: 0 | 1 | 2; remain: number } {
   if (edge.signal < 0) return { state: 0, remain: Infinity }
-  const t = (((time + edge.signalOffset + shift) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const t = wrapSignalCycle(time + edge.signalOffset + shift)
   // 青の開始位置からの経過。配分で青の長さが向きごとに違う
-  const local = (((t - signalStartOf(edge)) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+  const local = wrapSignalCycle(t - signalStartOf(edge))
   const green = edge.signalGreen > 0 ? edge.signalGreen : GREEN
   if (local < green) return { state: 0, remain: green - local }
   if (local < green + YELLOW) return { state: 1, remain: green + YELLOW - local }

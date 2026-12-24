@@ -33,6 +33,7 @@ import {
   SIGNAL_YELLOW,
   signalPhaseShifted,
   signalStartOf,
+  wrapSignalCycle,
   type Edge,
   type RoadNetwork,
 } from './network.ts'
@@ -208,8 +209,8 @@ export class SignalControl {
     // 上書きのない交差点（大半）は、残り時間のオブジェクトを作らずに色だけ計算する。
     // MOB が毎tick何千回も呼ぶため（結果は signalPhaseShifted と同じ）
     const shift = this.shifts.size > 0 ? (this.shifts.get(group) ?? 0) : 0
-    const t = (((time + edge.signalOffset + shift) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-    const local = (((t - signalStartOf(edge)) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    const t = wrapSignalCycle(time + edge.signalOffset + shift)
+    const local = wrapSignalCycle(t - signalStartOf(edge))
     const green = edge.signalGreen > 0 ? edge.signalGreen : SIGNAL_GREEN
     return local < green ? 0 : local < green + SIGNAL_YELLOW ? 1 : 2
   }

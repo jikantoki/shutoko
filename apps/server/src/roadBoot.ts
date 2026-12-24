@@ -87,7 +87,7 @@ function buildInChild(env: NodeJS.ProcessEnv, dataDir: string, dir: string): str
   return r.status === 0 ? null : r.signal ? `シグナル ${r.signal} で終了` : `終了コード ${r.status}`
 }
 
-export function bootRoads(inputs: RoadInputs, prof: BootProfiler, env: NodeJS.ProcessEnv = process.env): RoadBoot {
+export function bootRoads(inputs: RoadInputs, prof: BootProfiler, env: NodeJS.ProcessEnv = process.env, shared = false): RoadBoot {
   const notes: string[] = []
   const coverage = coverageOf(inputs)
   prof.mark('building-index')
@@ -109,7 +109,7 @@ export function bootRoads(inputs: RoadInputs, prof: BootProfiler, env: NodeJS.Pr
       try {
         key = cacheKeyOf(inputs)
         prof.mark('cache-key', inputs.network.length)
-        const hit = loadSimCache(dir, key)
+        const hit = loadSimCache(dir, key, shared)
         prof.mark('cache-load', hit.image ? hit.bytes : 0, hit.image ? hit.image.meta.allEdges : 0)
         if (hit.image) {
           notes.push(`[キャッシュ] 道路網キャッシュを使いました（${key.id}・${mb(hit.bytes)}MB・${dir}）`)
@@ -126,7 +126,7 @@ export function bootRoads(inputs: RoadInputs, prof: BootProfiler, env: NodeJS.Pr
           const failed = buildInChild(env, inputs.dataDir, dir)
           prof.mark('child-build')
           if (failed === null) {
-            const made = loadSimCache(dir, key)
+            const made = loadSimCache(dir, key, shared)
             prof.mark('cache-load', made.image ? made.bytes : 0, made.image ? made.image.meta.allEdges : 0)
             if (made.image) return fromImage(made.image, 'build')
             notes.push(`[キャッシュ] 作ったキャッシュを読めませんでした（${made.reason}）`)

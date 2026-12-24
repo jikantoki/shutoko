@@ -108,8 +108,11 @@ const sameKey = (header: SimImageHeader, key: SimCacheKey): boolean => {
 
 export type SimCacheLoad = { image: SimImage; bytes: number } | { image: null; reason: string }
 
-/** キャッシュを読む。生成条件・長さ・全区画の検査値を確かめ、1つでも合わなければ使わない */
-export function loadSimCache(dir: string, key: SimCacheKey): SimCacheLoad {
+/**
+ * キャッシュを読む。生成条件・長さ・全区画の検査値を確かめ、1つでも合わなければ使わない。
+ * shared にすると SharedArrayBuffer へ読む（別スレッドが写しを作らずに使える）
+ */
+export function loadSimCache(dir: string, key: SimCacheKey, shared = false): SimCacheLoad {
   const file = simCacheFile(dir, key)
   let fd: number
   try {
@@ -121,9 +124,9 @@ export function loadSimCache(dir: string, key: SimCacheKey): SimCacheLoad {
     const size = fstatSync(fd).size
     if (!sameKey(readHeader(fd, size), key)) return { image: null, reason: '生成条件が一致しません' }
     // 共有プールや 0 埋めを避け、ファイルと同じ大きさの専用領域へ直接読む（以後はビューを張るだけ）
-    const buffer = Buffer.allocUnsafeSlow(size)
-    readFully(fd, buffer, 0)
-    const { image } = openSimImage(buffer.buffer as ArrayBuffer, crc)
+    const buffer = shared ? new SharedArrayBuffer(size) : (Buffer.allocUnsafeSlow(size).buffer as ArrayBuffer)
+    readFully(fd, new Uint8Array(buffer), 0)
+    const { image } = openSimImage(buffer, crc)
     try {
       const now = new Date()
       utimesSync(file, now, now) // 掃除で「最近使ったもの」を残すための印
