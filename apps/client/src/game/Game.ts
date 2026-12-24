@@ -5670,6 +5670,7 @@ export class Game {
     this.roads.setNight(sky.night, this.tunnelBlend)
     setPlateNight(sky.night)
     this.traffic.setNight(sky.night)
+    this.traffic.setWet(this.wetBlend)
     // トンネル内では昼でもヘッドライトが点く
     this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
     this.remotes.setNight(sky.night)
