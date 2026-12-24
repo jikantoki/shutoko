@@ -575,7 +575,16 @@ export class PointTileResident<T = unknown> {
           failures++
         }
       }
+      // R3: onAddが同期処理だと await はマイクロタスクでしかなく、全タイル配置が
+      // 1マクロタスクで連続実行されて100ms級フレームになる。4msごとに
+      // マクロタスクへ譲り、描画フレームを挟めるようにする（runningは
+      // 維持されるため最終読み込みの残作業判定は変わらない）。
+      let lastYield = performance.now()
       for (const tile of tiles) {
+        if (performance.now() - lastYield > 4) {
+          await new Promise<void>((resolve) => { const t = setTimeout(resolve, 0); (t as { unref?: () => void }).unref?.() })
+          lastYield = performance.now()
+        }
         if (this.planned.has(tile.key)) continue
         // 取得中に遠ざかっていたら配置しない（次のupdateで必要なら読み直す）
         const now = this.latest ?? req

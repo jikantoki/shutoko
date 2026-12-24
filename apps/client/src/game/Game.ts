@@ -105,6 +105,9 @@ import {
   budgetLevelFor,
   deviceMemoryGb,
   isAbnormalPlaySession,
+  isMemoryRelatedAbnormalSession,
+  restoredMemoryStage,
+  ReclaimRegistry,
   adaptiveBudgetFor,
   limitRenderRatio,
   currentPlatformKind,
@@ -118,6 +121,8 @@ import {
   type MemorySample,
   type MemoryStage,
   type PlaySession,
+  type PressureDecision,
+  type AdaptiveBudget,
 } from './memoryGuard.ts'
 import { GpuTimer } from './gpuTimer.ts'
 import { OutputGradePass } from './rendering/outputGradePass.ts'
@@ -125,6 +130,7 @@ import { createGtaoComposite } from './rendering/gtaoComposite.ts'
 import { prepareSceneForRender, useManualMatrixUpdate } from './rendering/frameRender.ts'
 import { precompilePassMaterials } from './rendering/shaderWarmup.ts'
 import { LongTaskMonitor } from './performance/longTasks.ts'
+import { FrameSpikeRecorder, resolutionBreakdown, type FrameParts } from './performance/frameDiagnostics.ts'
 import { shadowMapTypeFor } from './rendering/shadowType.ts'
 import { chat, chatCooldownUntilMs, restoreChatCooldown, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
@@ -243,7 +249,7 @@ import { Minimap } from './ui/Minimap.ts'
 import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
-import { loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
+import { jsonCacheEntryCount, loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
 import { PointTileSource } from './world/pointTiles.ts'
 import { isIPhone } from '../platform.ts'
 
@@ -360,6 +366,14 @@ export class Game {
   private gpuTimer: GpuTimer | null = null
   /** Long Task（50ms以上のメインスレッド占有）の集計。スタッター切り分け用 */
   private longTasks = new LongTaskMonitor()
+  /** 長いフレームの内訳記録（前フレーム分を実間隔と対応付ける。frameDiagnostics.ts） */
+  private spikeRecorder = new FrameSpikeRecorder()
+  private prevFrameParts: FrameParts = { stream: 0, region: 0, traffic: 0, reflect: 0, render: 0, otherCpu: 0 }
+  private hasPrevFrameParts = false
+  /** 直近のメモリ判定（診断表示用。なぜこの段階かを答える） */
+  private lastMemoryDecision: PressureDecision | null = null
+  private lastMemoryBudget: AdaptiveBudget | null = null
+  private lastMemoryLevel = ''
   /** 雨粒 */
   private weatherFx = new Weather()
   /** サーバー（オフラインではブラウザ内）が決めた今の天気 */
@@ -595,15 +609,18 @@ export class Game {
   private streamCx = NaN
   private streamCz = NaN
   private streamFront: { x: number; z: number } | null = null
+  private streamFrontObj = { x: 0, z: 1 }
   private streamLitHour = 12
   /** 消化中に視点が大きく回る等で、終わったらもう1周したいとき */
   private streamRequeue = false
   /** 直近フレームの内訳（長いフレームの切り分けログ用。ms） */
-  private frameParts = { stream: 0, traffic: 0, reflect: 0 }
+  private frameParts = { stream: 0, region: 0, traffic: 0, reflect: 0 }
   private camPos = new THREE.Vector3()
   private camLook = new THREE.Vector3()
+  private camWant = new THREE.Vector3()
   private overSince = 0
   private resizeObserver: ResizeObserver | null = null
+  private resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null
   private clock = new GameClock()
   /** 空の見た目に使う時刻（clock.displayHour の写し。補間は GameClock 側） */
   private displayHour = 17
@@ -645,13 +662,23 @@ export class Game {
         cpuMs: this.perf.cpu, submitMs: this.perf.render, gpuMs: this.gpuTimer?.emaMs ?? null,
         frameMs: this.perf.frame, peakMs: this.peakFrameMs, stalls: this.stalls,
         low1: this.frameStats.low1Fps(performance.now()), ...this.frameParts, ...this.memorySample(),
-        ...(periodic ? { frame: this.frameStats.snapshot(performance.now()), longTasks: this.longTasks.snapshot() } : {}),
+        ...(periodic ? { frame: this.frameStats.snapshot(performance.now()), longTasks: this.longTasks.snapshot(), spikes: this.spikeRecorder.snapshot() } : {}),
+        memory: this.lastMemoryDecision ? {
+          level: this.lastMemoryLevel, stage: this.lastMemoryDecision.stage,
+          targetStage: this.lastMemoryDecision.targetStage, dominant: this.lastMemoryDecision.dominant,
+          heapPressure: this.lastMemoryDecision.heapPressure,
+          geometryPressure: this.lastMemoryDecision.geometryPressure,
+          texturePressure: this.lastMemoryDecision.texturePressure,
+          budgetMb: this.lastMemoryBudget ? Math.round(this.lastMemoryBudget.heapBytes / (1024 * 1024)) : null,
+          reason: this.lastMemoryDecision.reason,
+        } : null,
         scale: this.dynRes.scale, resizes: this.resizeCount, queued: this.streamQueue.length,
       }))
     } catch { /* ストレージが使えない端末でも続ける */ }
     if (periodic) {
       this.peakFrameMs = 0
       this.stalls = 0
+      this.longTasks.reset()
     }
   }
   /** プレイヤー名の変更をゲームサーバーへ送り直す監視（ダイアログを「反映する」以外で閉じた場合や、アカウント同期で名前が替わった場合も追随する） */
@@ -660,7 +687,8 @@ export class Game {
   /** 省メモリ起動（iPhone、または前回読み込み・プレイ中に落ちた場合）。画質を「低」に固定して始める */
   private memorySaver = false
   /** メモリ予算制の現在の劣化段階（持続的な回復時には段階的に戻す） */
-  private memoryController = new MemoryPressureController()
+  private reclaimRegistry = new ReclaimRegistry()
+  private memoryController = new MemoryPressureController({ reclaimRegistry: this.reclaimRegistry })
   private memoryStage: MemoryStage = 0
   /** 次のメモリ予算チェックまでの残り（秒） */
   private memoryCheckIn = 5
@@ -812,21 +840,21 @@ export class Game {
       }
       if (!isAbnormalPlaySession(prevSession, Date.now())) prevSession = null
     }
-    this.memorySaver = isIPhone() || prevCheckpoint !== '' || prevSession !== null
-    // 読み込み不良・異常終了による省メモリ起動では、設定の画質プルダウンも
-    // 「低」に変えておく（高画質表示のまま低画質で動いている食い違いを防ぐ。
-    // iPhone の常時省メモリでは設定を書き換えない）
-    if ((prevCheckpoint !== '' || prevSession !== null) && settings.quality !== 'low') {
-      settings.quality = 'low'
-      settings.customQuality = { ...QUALITY.low }
-    }
+    // R3: 異常終了フラグの残留だけでは省メモリにしない（強制終了・更新
+    // タイミングでも残り、高性能PCが低予算に落ちて段階4へ張り付く経路
+    // だった）。メモリ起因らしい場合と読み込み中チェックポイント残留
+    // のときだけ省メモリにする。設定の画質は書き換えない（永続設定を
+    // 勝手に低へ落とすと次回以降も低予算が続くため。今回だけ実行時
+    // 省メモリにし、設定で上げ直せる）
+    const memoryCrash = isMemoryRelatedAbnormalSession(prevSession)
+    this.memorySaver = isIPhone() || prevCheckpoint !== '' || memoryCrash
     this.setLoading('prepare', 0, '準備中…')
     this.quality = this.memorySaver ? { ...QUALITY.low } : resolveQuality(settings.quality, settings.customQuality)
     if (this.memorySaver) {
       hud.loadingDetail = prevCheckpoint
         ? `前回は読み込み${prevCheckpoint}で終了したため、省メモリ（低画質）で起動しています`
         : prevSession
-          ? `前回はプレイ中に終了したため、省メモリ（低画質）で起動しています（前回画質: ${prevSession.quality || '不明'}${prevSession.heapMb >= 0 ? `、JSヒープ約${Math.round(prevSession.heapMb)}MB` : ''}）。画質は設定で上げられます`
+          ? `前回はメモリ逼迫のまま終了したため、省メモリ（低画質）で起動しています（前回画質: ${prevSession.quality || '不明'}${prevSession.heapMb >= 0 ? `、JSヒープ約${Math.round(prevSession.heapMb)}MB` : ''}）。画質は設定で上げられます`
           : 'iPhone 向けに省メモリ（低画質）で起動しています。画質は設定で上げられます'
     }
     this.renderer = new THREE.WebGLRenderer({
@@ -1362,7 +1390,11 @@ export class Game {
     document.addEventListener('visibilitychange', this.onVisibility)
     this.setLoading('finishing', 0.6)
     await this.yieldToPaint()
-    this.resizeObserver = new ResizeObserver(() => this.resize())
+    // R3: ドラッグ中の連続発火で毎フレーム描画先を再確保しないよう trailing デバウンス
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.resizeDebounceTimer !== null) clearTimeout(this.resizeDebounceTimer)
+      this.resizeDebounceTimer = setTimeout(() => { this.resizeDebounceTimer = null; this.resize() }, 120)
+    })
     this.resizeObserver.observe(this.container)
     this.resize()
     this.connect()
@@ -1583,7 +1615,21 @@ export class Game {
    * 余裕が続いた場合は段階的に戻す。ベンチマーク中は測る条件を変えない
    * ため発動させない。
    */
+  private reclaimersRegistered = false
   private checkMemoryBudget(): void {
+    if (!this.reclaimersRegistered) {
+      this.reclaimersRegistered = true
+      // 画質を落とす前に解放する対象（R3で実接続。旧方式は registry 未登録で
+      // 解放要求が絶対に発火しなかった）。解放量は推定せず0を返す
+      this.reclaimRegistry.register({
+        id: 'json-cache',
+        category: 'regenerable',
+        reclaim: () => {
+          if (jsonCacheEntryCount() > 0) releaseJsonCache()
+          return 0
+        },
+      })
+    }
     const sample = this.memorySample()
     this.updateMemoryStats(sample)
     if (this.bench || !this.player) return
@@ -1595,6 +1641,9 @@ export class Game {
     const decision = this.memoryController.update({
       ...sample, atMs: performance.now(), gpuEstimatedBytes: null,
     }, budget)
+    this.lastMemoryDecision = decision
+    this.lastMemoryBudget = budget
+    this.lastMemoryLevel = level
     this.buildings?.setMemoryPressure(Math.max(decision.cpuPressure, decision.gpuPressure))
     const stage = decision.stage
     const previous = this.memoryStage
@@ -1617,7 +1666,7 @@ export class Game {
     hud.memoryStage = stage
     hud.memoryReloadSuggested = stage >= 4
     console.warn(
-      `[メモリ] 予算超過のため劣化段階${stage}へ（逼迫度${pressure.toFixed(2)}、JSヒープ${sample.heapUsedBytes === null ? '不明' : `${Math.round(sample.heapUsedBytes / (1024 * 1024))}MB`}、ジオメトリ${sample.geometries}、テクスチャ${sample.textures}）`,
+      `[メモリ] 予算超過のため劣化段階${stage}へ（逼迫度${pressure.toFixed(2)}・主因${decision.dominant}・目標段階${decision.targetStage}、予算レベル${level} 実効${Math.round(budget.heapBytes / (1024 * 1024))}MB、JSヒープ${sample.heapUsedBytes === null ? '不明' : `${Math.round(sample.heapUsedBytes / (1024 * 1024))}MB`}［逼迫${decision.heapPressure.toFixed(2)}］、ジオメトリ${sample.geometries}［${decision.geometryPressure.toFixed(2)}］、テクスチャ${sample.textures}［${decision.texturePressure.toFixed(2)}］、理由: ${decision.reason}）`,
     )
     if (stage >= 3) {
       // 解析済みJSONの共有キャッシュを解放する（必要になれば取得し直す）
@@ -1986,6 +2035,7 @@ export class Game {
   private gearbox = new Gearbox(ENGINES.sedan)
   /** 二眼メーターの演出（架空の燃料とオドメーター） */
   private gauges = new GaugeModel()
+  private gaugeInput = { load: 0, speedKmh: 0 }
   private engineModel = ''
   private engineSound = new EngineSound()
   /** ほかの車（MOB・他プレイヤー）のエンジン音（500mまで、近い順に最大12台） */
@@ -4425,11 +4475,16 @@ export class Game {
    * （動的解像度オフ時はレンダリング解像度どおりの固定スケール）。
    * 150/200% はスーパーサンプリングで、最後のパスで表示解像度へ縮小する。
    */
+  /** メモリ段階ごとの内部総画素上限。R3: 段階2以下では上限なし（旧: 段階2以上で一律1280x720）。 */
+  private memoryPixelCap(): number {
+    if (this.memorySaver || this.memoryStage >= 4) return 1280 * 720
+    if (this.memoryStage >= 3) return 1920 * 1080
+    return Infinity
+  }
+
   private effectivePixelRatio(w: number, h: number): number {
-    // メモリ予算制の劣化段階1以上では、動的解像度とは別にさらに下げる
     const ratio = this.quality.pixelRatio * settings.renderScale * this.dynRes.scale * memoryResolutionScale(this.memoryStage)
-    const constrained = this.memorySaver || this.memoryStage >= 2
-    return limitRenderRatio(ratio, w, h, this.renderer.capabilities.maxTextureSize, constrained ? 1280 * 720 : Infinity)
+    return limitRenderRatio(ratio, w, h, this.renderer.capabilities.maxTextureSize, this.memoryPixelCap())
   }
 
   /**
@@ -4452,7 +4507,10 @@ export class Game {
    * 少なめにしてフレーム落ちを悪化させない。
    */
   private frameBudget(lightMs: number, normalMs: number, heavyMs: number): number {
-    return this.perf.frame < 11 ? lightMs : this.perf.frame < 19 ? normalMs : heavyMs
+    // R3: EMAだけだとスパイク直後も最大予算で裏側処理を積み、長フレームが
+    // 連鎖する。前フレーム実時間も見て、直後に予算を絞る。
+    const recent = Math.max(this.perf.frame, Math.min(this.prevFrameMs, 50))
+    return recent < 11 ? lightMs : recent < 19 ? normalMs : heavyMs
   }
 
   /**
@@ -4477,9 +4535,8 @@ export class Game {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
     const pr = this.effectivePixelRatio(w, h)
-    const constrained = this.memorySaver || this.memoryStage >= 2
     const out = limitRenderRatio(this.outputPixelRatio(), w, h, this.renderer.capabilities.maxTextureSize,
-      constrained ? 1920 * 1080 : Infinity)
+      this.memorySaver || this.memoryStage >= 3 ? 1920 * 1080 : Infinity)
     // キャンバスと内部解像度（ポストプロセスの描画先）の変更を分けて扱う。
     // three.js の renderer.setSize は、大きさ・倍率が同じでも canvas.width へ
     // 代入するため描画バッファがクリアされる。動的解像度だけが変わったときに
@@ -4801,10 +4858,15 @@ export class Game {
       this.drivingCoinSec = resume.drivingCoinSec
       restoreChatCooldown(resume.chatCooldownUntilMs)
       if (resume.memoryStage > 0) {
-        this.memoryStage = Math.min(4, resume.memoryStage) as MemoryStage
+        // 再読み込みでメモリは解放済みのため段階4を持ち込まない（段階2まで）
+        this.memoryStage = restoredMemoryStage(resume.memoryStage)
         this.memoryController.reset(this.memoryStage)
         hud.memoryStage = this.memoryStage
-        hud.memoryReloadSuggested = this.memoryStage >= 4
+        hud.memoryReloadSuggested = false
+        this.lastStream = -1
+        this.conn?.setMobRadius(this.quality.mobRadius * memoryRadiusScale(this.memoryStage))
+        this.refreshStreamProfile()
+        this.resize()
       }
       if (resume.highway?.entry) {
         // 高速乗車中のまま再読み込みした場合は入場地点を引き継ぎ、
@@ -5348,9 +5410,34 @@ export class Game {
     this.scheduleFrame(ioGap)
     const dt = Math.min(rawDt, 0.1)
     this.frameNo++
+    // 前フレームの内訳を、実間隔（rawDt）と対応付けて記録する。
+    // 旧ログは今フレームの内訳を前フレームの間隔に対して出しており、
+    // 原因フレームとずれていた（frameDiagnostics.ts）
+    if (this.hasPrevFrameParts && !document.hidden) {
+      const prevMs = rawDt * 1000
+      this.spikeRecorder.record(prevMs, this.prevFrameParts)
+      if (prevMs > 50 && this.renderedFrames > 10 && frameStart - this.lastLongFrameLogAt > 5000) {
+        this.lastLongFrameLogAt = frameStart
+        const fp = this.prevFrameParts
+        const attributed = fp.stream + fp.traffic + fp.reflect + fp.render + fp.otherCpu
+        console.info(
+          `[画面] 長いフレーム ${Math.round(prevMs)}ms（前フレーム内訳: 読み込み${fp.stream.toFixed(1)}［地域${fp.region.toFixed(1)}］・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}・描画提出${fp.render.toFixed(1)}・その他CPU${fp.otherCpu.toFixed(1)}・未帰属${Math.max(0, prevMs - attributed).toFixed(1)}ms［GC/非同期完了/GPU待ち等の候補］、GPU平均${this.gpuTimer?.emaMs != null ? `${this.gpuTimer.emaMs.toFixed(1)}ms` : '計測なし'}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
+        )
+      }
+    }
     // 動的解像度: 実フレーム時間と GPU 実時間で調整する（最高画質は余力を
     // スーパーサンプリングに回すため上限が1を超えることがある）
-    if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null)) this.resize()
+    // R3 anti-windup: 最終読み込み中・ジャンプ直後（読み込み負荷が原因で
+    // GPU律速ではない）と、メモリ画素上限が実効解像度を決めている間
+    // （動的を下げても実解像度が変わらず負荷が減らない）は下げを凍結する。
+    const capRatio = Number.isFinite(this.memoryPixelCap())
+      ? Math.sqrt(this.memoryPixelCap() / Math.max(1, this.container.clientWidth * this.container.clientHeight))
+      : Infinity
+    const uncapped = this.quality.pixelRatio * settings.renderScale * this.dynRes.scale * memoryResolutionScale(this.memoryStage)
+    const freezeLower = this.finalLoading !== null
+      || this.time - this.jumpRampAt < 3
+      || uncapped > capRatio * 1.01
+    if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null, { freezeLower })) this.resize()
     // メモリ予算チェック（7.5秒ごと。ヒープとジオメトリ／テクスチャ数を見る）
     this.memoryCheckIn -= rawDt
     if (this.memoryCheckIn <= 0) {
@@ -5520,10 +5607,9 @@ export class Game {
       this.engineSound.setSpec(spec)
     }
     this.gearbox.update(dt, this.player.speed, input.throttle, revving)
-    this.gauges.update(dt, {
-      load: this.gearbox.load,
-      speedKmh: Math.abs(this.player.speed) * 3.6,
-    })
+    this.gaugeInput.load = this.gearbox.load
+    this.gaugeInput.speedKmh = Math.abs(this.player.speed) * 3.6
+    this.gauges.update(dt, this.gaugeInput)
     // エンジン音の大きさ: 止まっているとき（アイドリング）は 70%、走っているとき・空ぶかし中は 200%
     // （時速0〜10kmでなめらかに切り替え。空ぶかしは N に入っている間 200%）
     {
@@ -5581,6 +5667,8 @@ export class Game {
       this.streamCx = cx
       this.streamCz = cz
       this.streamFront = frontNow
+        ? (this.streamFrontObj.x = frontNow.x, this.streamFrontObj.z = frontNow.z, this.streamFrontObj)
+        : null
       this.streamLitHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
       if (teleported) {
         this.streamQueue.length = 0
@@ -5594,6 +5682,7 @@ export class Game {
       ? finalStreamBudgetMs(this.frameBudget(5, 3, 1.5), rawDt * 1000, this.prevFrameMs)
       : this.frameBudget(5, 3, 1.5)
     this.prevFrameMs = rawDt * 1000
+    this.frameParts.region = regionMs
     this.frameParts.stream = regionMs + this.runStreamTasks(streamBudget - regionMs, minimumTasks)
     const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
@@ -5971,18 +6060,17 @@ export class Game {
       if (rawDt >= 0.25) this.stalls++
     }
     this.updateFinalLoading(nowMs, rawDt * 1000)
-    // カクつきの切り分け用：長いフレームがあったら、間隔を空けて内訳を出す。
-    // CPU が短く描画（提出）も短いのにフレームが長い場合は、GPU の完了待ち
-    // （vsync・描画先の再確保・シェーダーコンパイル等）が疑わしい。
-    // 内訳の読み込み＝周りのタイル生成、MOB＝交通の位置計算、
-    // 反射＝車体・濡れ路面の映り込み撮影（いずれも今フレームの実測）
-    if (rawDt * 1000 > 50 && this.renderedFrames > 10 && nowMs - this.lastLongFrameLogAt > 5000) {
-      this.lastLongFrameLogAt = nowMs
-      const fp = this.frameParts
-      console.info(
-        `[画面] 長いフレーム ${Math.round(rawDt * 1000)}ms（CPU ${Math.round(renderStart - frameStart)}ms［読み込み${fp.stream.toFixed(1)}・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}］ / 描画提出 ${Math.round(nowMs - renderStart)}ms、GPU平均${this.gpuTimer?.emaMs != null ? `${this.gpuTimer.emaMs.toFixed(1)}ms` : '計測なし'}、描画命令${this.renderer.info.render.calls}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
-      )
-    }
+    // このフレームの内訳を保存し、次フレーム冒頭で実間隔と対応付ける
+    this.prevFrameParts.stream = this.frameParts.stream
+    this.prevFrameParts.region = this.frameParts.region
+    this.prevFrameParts.traffic = this.frameParts.traffic
+    this.prevFrameParts.reflect = this.frameParts.reflect
+    this.prevFrameParts.render = nowMs - renderStart
+    this.prevFrameParts.otherCpu = Math.max(
+      0,
+      renderStart - frameStart - this.frameParts.stream - this.frameParts.traffic - this.frameParts.reflect,
+    )
+    this.hasPrevFrameParts = true
 
     this.updateHud()
   }
@@ -6059,10 +6147,14 @@ export class Game {
   }
 
   /** カメラの前方（水平成分）。低画質の前方優先表示に使う */
+  private camForwardScratch = { x: 0, z: 1 }
+  /** 戻り値は使い回し。保持する側は値をコピーすること（streamFront参照） */
   private cameraForward(): { x: number; z: number } {
     const d = this.camera.getWorldDirection(this.camDir)
     const len = Math.hypot(d.x, d.z) || 1
-    return { x: d.x / len, z: d.z / len }
+    this.camForwardScratch.x = d.x / len
+    this.camForwardScratch.z = d.z / len
+    return this.camForwardScratch
   }
 
   private updateCamera(dt: number): void {
@@ -6091,7 +6183,7 @@ export class Game {
     } else {
       const dist = mode === 'far' ? 11 : 6.2
       const height = (mode === 'far' ? 4 : 2.1) + this.camPitch * dist
-      const want = new THREE.Vector3(p.x - lx * dist, p.y + height, p.z - lz * dist)
+      const want = this.camWant.set(p.x - lx * dist, p.y + height, p.z - lz * dist)
       // 対象がジャンプ等で遠くへ移ったら、視点も一気に移す
       if (sp && this.camPos.distanceTo(want) > 120) this.camPos.copy(want)
       // 少し遅れて追いかける（ドラッグ中はすぐに）
@@ -6167,6 +6259,30 @@ export class Game {
       hud.geometries = sample.geometries
       hud.textures = sample.textures
       hud.deviceMemoryGb = deviceMemoryGb() ?? -1
+      const w = this.container.clientWidth || 1
+      const h = this.container.clientHeight || 1
+      const bd = resolutionBreakdown({
+        qualityPixelRatio: this.quality.pixelRatio,
+        renderScale: settings.renderScale,
+        dynamicScale: this.dynRes.scale,
+        memoryScale: memoryResolutionScale(this.memoryStage),
+        width: w, height: h,
+        maxTextureSize: this.renderer.capabilities.maxTextureSize,
+        maxPixels: this.memoryPixelCap(),
+      })
+      const spike = this.spikeRecorder.snapshot()
+      hud.perfDetail =
+        `解像度内訳 ユーザー×${bd.userScale.toFixed(2)} 動的×${bd.dynamicScale.toFixed(2)} メモリ×${bd.memoryScale.toFixed(2)}` +
+        `${Number.isFinite(bd.pixelCapScale) ? ` 画素上限×${bd.pixelCapScale.toFixed(2)}` : ''} → ×${bd.effective.toFixed(2)}（要因:${bd.limiter}）` +
+        ` / 実描画 ${Math.round(w * bd.effective)}x${Math.round(h * bd.effective)}` +
+        (spike.worstMs > 0 ? ` / 最長${Math.round(spike.worstMs)}ms（主因:${spike.dominantPart} 未帰属${Math.round(spike.worstUnattributedMs)}ms）` : '') +
+        (this.dynRes.lastReason ? ` / 動的:${this.dynRes.lastReason}` : '')
+      const d = this.lastMemoryDecision
+      hud.memoryDetail = d && this.lastMemoryBudget
+        ? `メモリ判定 段階${d.stage}（目標${d.targetStage}・主因:${d.dominant}）予算${this.lastMemoryLevel} 実効${Math.round(this.lastMemoryBudget.heapBytes / (1024 * 1024))}MB` +
+          ` 逼迫 ヒープ${d.heapPressure.toFixed(2)} ジオ${d.geometryPressure.toFixed(2)} テクス${d.texturePressure.toFixed(2)}` +
+          (d.cooldownRemainingMs > 0 ? ` 回復待ち${Math.ceil(d.cooldownRemainingMs / 1000)}秒` : '')
+        : ''
     }
     hud.problem = this.buildings.problem
     hud.clock = this.clock.label

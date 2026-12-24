@@ -315,6 +315,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       メモリ JS {{ hud.heapMb >= 0 ? `${Math.round(hud.heapMb)}MB` : '不明' }}<template v-if="hud.heapLimitMb >= 0"> / 上限 {{ Math.round(hud.heapLimitMb) }}MB</template><template v-if="hud.deviceMemoryGb >= 0"> / 端末 {{ hud.deviceMemoryGb }}GB</template><template v-if="hud.memoryStage > 0"> / 劣化段階{{ hud.memoryStage }}</template>
     </div>
     <div>ジオメトリ {{ hud.geometries.toLocaleString() }} / テクスチャ {{ hud.textures.toLocaleString() }} / 配列チャンク {{ hud.textureArrayChunks }} / 名前アトラス {{ hud.nameAtlases }}</div>
+    <div v-if="hud.perfDetail" class="retained">{{ hud.perfDetail }}</div>
+    <div v-if="hud.memoryDetail" class="retained">{{ hud.memoryDetail }}</div>
     <div v-if="hud.retainedTiles" class="retained">保持タイル {{ hud.retainedTiles }}</div>
     <div v-if="hud.streamStats" class="retained">{{ hud.streamStats }}</div>
     <div v-if="hud.problem" class="problem">⚠ {{ hud.problem }}</div>

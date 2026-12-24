@@ -121,7 +121,13 @@ export function effectiveHeapBudgetBytes(opts: {
   const floor = Math.min(soft, hard)
   const smallDevice = opts.deviceMemoryGb !== null && opts.deviceMemoryGb <= 4
   if (smallDevice) return floor
-  const expanded = Math.min(soft * EXPANSION_CAP[opts.level], opts.heapLimitBytes * LIMIT_FRACTION, hard)
+  // R3: 中画質は引き上げ上限1.15が低すぎ、高性能PC（deviceMemory8表示・
+  // ヒープ上限3GB以上）でも実効1840MBで逼迫1.38→段階が張り付いた。
+  // 上限の60%（LIMIT_FRACTION）という安全枠の中でだけ引き上げを広げる
+  const capableDesktop =
+    opts.deviceMemoryGb !== null && opts.deviceMemoryGb >= 8 && opts.heapLimitBytes >= 3 * 1024 * MB
+  const cap = opts.level === 'mid' && capableDesktop ? 1.6 : EXPANSION_CAP[opts.level]
+  const expanded = Math.min(soft * cap, opts.heapLimitBytes * LIMIT_FRACTION, hard)
   return Math.max(floor, expanded)
 }
 

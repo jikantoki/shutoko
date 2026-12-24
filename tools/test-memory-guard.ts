@@ -20,6 +20,8 @@ import {
   memoryResolutionScale,
   memoryStageFor,
   parsePlaySession,
+  isMemoryRelatedAbnormalSession,
+  restoredMemoryStage,
   sanitizeMemoryMode,
   streamProfileFor,
 } from '../apps/client/src/game/memoryGuard.ts'
@@ -51,7 +53,10 @@ assert(memoryStageFor(memoryPressure(sample(1300), memoryBudgetFor('low', null))
 
 // ジオメトリ／テクスチャ数でも逼迫する（ヒープが取れない環境でも効く）
 assert(memoryStageFor(memoryPressure(sample(null, 7000, 0), memoryBudgetFor('low', null))) === 1, 'ヒープ不明でもジオメトリ数で段階1')
-assert(memoryStageFor(memoryPressure(sample(null, 0, 2000), memoryBudgetFor('low', null))) >= 3, 'テクスチャ数が多ければ段階3以上')
+// R3: 個数だけでは段階2相当まで（小さいテクスチャの枚数で段階4にしない）。
+// ヒープ逼迫の裏付けがあれば個数もそのまま効く
+assert(memoryStageFor(memoryPressure(sample(null, 0, 2000), memoryBudgetFor('low', null))) === 2, 'テクスチャ数だけでは段階2まで')
+assert(memoryStageFor(memoryPressure(sample(700, 0, 2000), memoryBudgetFor('low', null))) >= 3, 'ヒープ逼迫の裏付けがあれば個数で段階3以上')
 assert(memoryPressure(sample(null), memoryBudgetFor('low', null)) === 0, '計測値が無ければ逼迫度0')
 
 // ヒープ上限の78%も予算として効く（上限が小さい端末で先に劣化する）
@@ -71,7 +76,7 @@ assert(memoryBudgetFor('high', 8).heapBytes === memoryBudgetFor('high', null).he
 assert(memoryBudgetFor('low', 0).heapBytes === memoryBudgetFor('low', null).heapBytes, 'deviceMemory不正値は無視する')
 
 // 段階ごとの倍率（解像度は段階1から、半径は段階2から縮む）
-assert(memoryResolutionScale(0) === 1 && memoryResolutionScale(1) < 1, '段階1で解像度が下がる')
+assert(memoryResolutionScale(0) === 1 && memoryResolutionScale(2) === 1 && memoryResolutionScale(4) < 1, '解像度は段階3以上でのみ下がる（R3）')
 assert(memoryRadiusScale(1) === 1 && memoryRadiusScale(2) < 1, '段階2で表示半径が縮む')
 assert(memoryRadiusScale(4) < memoryRadiusScale(3), '段階4は段階3より半径が狭い')
 
@@ -81,6 +86,7 @@ assert(budgetLevelFor('custom', { lite: false, buildingRadius: 500 }, false) ===
 assert(budgetLevelFor('custom', { lite: false, buildingRadius: 1200 }, false) === 'mid', 'カスタム・半径1200mは中扱い')
 assert(budgetLevelFor('custom', { lite: false, buildingRadius: 2000 }, false) === 'high', 'カスタム・半径2000mは高扱い')
 assert(budgetLevelFor('ultra', { lite: false, buildingRadius: 3000 }, true) === 'low', '省メモリ起動中は低扱い')
+assert(budgetLevelFor('custom', { lite: false, buildingRadius: 3000, viewDistance: 4000 }, false) === 'ultra', 'カスタム・最高級半径は最高予算')
 assert(budgetLevelFor('mid', { lite: false, buildingRadius: 1200 }, false) === 'mid', 'プリセットはそのまま')
 
 // 初期画質: スマホ・タッチ・低メモリ端末は低、それ以外は中
@@ -116,6 +122,12 @@ assert(streamProfileFor({ level: 'ultra', mode: 'high', deviceMemoryGb: 8, heapL
 assert(streamProfileFor({ level: 'ultra', mode: 'high', deviceMemoryGb: 8, heapLimitBytes: 8 * 1024 * MB, stage: 2 }).tier === 'compact', 'メモリ劣化中は先読みを狭める')
 assert(streamProfileFor({ level: 'mid', mode: 'high', deviceMemoryGb: 2, heapLimitBytes: 8 * 1024 * MB }).tier === 'compact', '端末2GBは多く使う設定でも狭い先読み')
 assert(sanitizeMemoryMode('high') === 'high' && sanitizeMemoryMode('low') === 'low' && sanitizeMemoryMode('x') === 'auto', 'メモリ設定の不正値は自動に戻す')
+
+// R3: 異常終了のメモリ起因判定と復元段階の丸め
+assert(!isMemoryRelatedAbnormalSession({ id: 'x', startedAt: 0, updatedAt: 0, quality: '高', heapMb: 1200, stage: 0 }), '通常域の残留フラグはメモリ起因とみなさない')
+assert(isMemoryRelatedAbnormalSession({ id: 'x', startedAt: 0, updatedAt: 0, quality: '高', heapMb: 2600, stage: 1 }), '高ヒープ残留はメモリ起因')
+assert(isMemoryRelatedAbnormalSession({ id: 'x', startedAt: 0, updatedAt: 0, quality: '高', heapMb: 900, stage: 4 }), '段階4残留はメモリ起因')
+assert(restoredMemoryStage(4) === 2 && restoredMemoryStage(1) === 1 && restoredMemoryStage(0) === 0, '復元段階は2まで丸める')
 
 console.log('全て合格')
 
