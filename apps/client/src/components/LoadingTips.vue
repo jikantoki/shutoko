@@ -46,12 +46,10 @@ const selector = new LoadingTipSelector()
 const current = ref<LoadingTip | null>(null)
 const currentText = ref('')
 const fading = ref(false)
-const copied = ref('')
 const gamepadConnected = ref(false)
 
 let timer: ReturnType<typeof setTimeout> | null = null
 let fadeTimer: ReturnType<typeof setTimeout> | null = null
-let copyTimer: ReturnType<typeof setTimeout> | null = null
 let started = false
 
 const reducedMotion = () =>
@@ -73,7 +71,7 @@ const CATEGORY_ICONS: Record<LoadingTipCategory, string> = {
 }
 
 const isDonation = computed(() => current.value?.category === 'donation')
-const showCopyButtons = computed(
+const showContactLinks = computed(
   () => props.variant === 'initial' && isDonation.value && current.value?.donationContact,
 )
 
@@ -189,18 +187,6 @@ function onVisibility() {
   }
 }
 
-async function copyText(value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    copied.value = value
-  } catch {
-    copied.value = ''
-    return
-  }
-  if (copyTimer) clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => (copied.value = ''), 2500)
-}
-
 watch(
   () => [props.active, props.error] as const,
   ([active, error]) => {
@@ -219,7 +205,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stop()
-  if (copyTimer) clearTimeout(copyTimer)
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('gamepadconnected', refreshGamepad)
   window.removeEventListener('gamepaddisconnected', refreshGamepad)
@@ -241,13 +226,13 @@ onBeforeUnmount(() => {
       <span class="tips-category">{{ LOADING_TIP_CATEGORY_LABELS[current.category] }}</span>
     </div>
     <p class="tips-text">{{ currentText }}</p>
-    <div v-if="showCopyButtons" class="tips-copy">
-      <button type="button" class="tips-copy-btn" @click="copyText(DONATION_INFO.email)">
-        {{ copied === DONATION_INFO.email ? 'コピーしました' : `${DONATION_INFO.email} をコピー` }}
-      </button>
-      <button type="button" class="tips-copy-btn" @click="copyText(DONATION_INFO.xAccount)">
-        {{ copied === DONATION_INFO.xAccount ? 'コピーしました' : `X ${DONATION_INFO.xAccount} をコピー` }}
-      </button>
+    <div v-if="showContactLinks" class="tips-copy">
+      <a class="tips-copy-btn" :href="`mailto:${DONATION_INFO.email}`" target="_blank" rel="noopener noreferrer">
+        {{ DONATION_INFO.email }} へメール
+      </a>
+      <a class="tips-copy-btn" href="https://x.com/jikantoki" target="_blank" rel="noopener noreferrer">
+        X {{ DONATION_INFO.xAccount }} を開く
+      </a>
     </div>
   </div>
 </template>
@@ -317,6 +302,7 @@ onBeforeUnmount(() => {
 }
 .tips-copy-btn {
   pointer-events: auto;
+  text-decoration: none;
   appearance: none;
   border: 1px solid rgba(240, 162, 58, 0.55);
   border-radius: 999px;
