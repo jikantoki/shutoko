@@ -110,21 +110,112 @@ export function pointTileDistance(key: string, tileSize: number, x: number, z: n
 // 同時取得の上限（全データセット共通。タイルは小さいが一斉取得で詰まらせない）
 const MAX_INFLIGHT = 6
 let inflight = 0
-const waiters: (() => void)[] = []
 
-async function fetchJsonLimited(url: string): Promise<unknown | null> {
-  if (inflight >= MAX_INFLIGHT) await new Promise<void>((r) => waiters.push(r))
-  inflight++
+interface FetchWaiter {
+  resolve: (granted: boolean) => void
+  granted: boolean
+  cancelled: boolean
+}
+const waiters: FetchWaiter[] = []
+
+/**
+ * 取得待ちの中断用チケット。待機列にいる間だけ cancel でき、
+ * 開始済みの取得は止めない（結果を捨てるかどうかは呼び出し側が決める）。
+ */
+interface FetchTicket {
+  started: boolean
+  cancel: () => boolean
+}
+
+function createFetchTicket(): FetchTicket {
+  const ticket: FetchTicket = {
+    started: false,
+    cancel: () => false,
+  }
+  return ticket
+}
+
+type FetchResult =
+  | { status: 'ok'; data: unknown }
+  | { status: 'missing' }
+  | { status: 'error' }
+  | { status: 'cancelled' }
+
+/**
+ * 上限付き取得。枠は待機者へ直接引き継ぐ（解放直後に新規要求が
+ * 割り込んで上限を超えたり、待機者が後回しになり続けたりしない）。
+ * 404/410 は missing、それ以外の失敗は error として区別する
+ * （manifest の一時障害で旧形式の全域取得へ落とさないため）。
+ */
+async function fetchJsonLimited(url: string, ticket?: FetchTicket): Promise<FetchResult> {
+  if (inflight >= MAX_INFLIGHT || waiters.length > 0) {
+    const granted = await new Promise<boolean>((resolve) => {
+      const waiter: FetchWaiter = { resolve, granted: false, cancelled: false }
+      waiters.push(waiter)
+      if (ticket) {
+        ticket.cancel = () => {
+          if (waiter.granted || waiter.cancelled) return false
+          waiter.cancelled = true
+          const i = waiters.indexOf(waiter)
+          if (i >= 0) waiters.splice(i, 1)
+          resolve(false)
+          return true
+        }
+      }
+    })
+    if (!granted) return { status: 'cancelled' }
+    // 枠は引き継ぎ済み（inflight は増やさない）
+  } else {
+    inflight++
+  }
+  if (ticket) ticket.started = true
   try {
     const res = await fetch(url)
-    return res.ok ? ((await res.json()) as unknown) : null
+    if (!res.ok) return res.status === 404 || res.status === 410 ? { status: 'missing' } : { status: 'error' }
+    return { status: 'ok', data: (await res.json()) as unknown }
   } catch {
-    return null
+    return { status: 'error' }
   } finally {
-    inflight--
-    waiters.shift()?.()
+    // 次の待機者へ枠を引き継ぐ。いなければ枠を空ける
+    let next = waiters.shift()
+    while (next && next.cancelled) next = waiters.shift()
+    if (next) {
+      next.granted = true
+      next.resolve(true)
+    } else {
+      inflight--
+    }
   }
 }
+
+/** ensure の詳細結果（失敗したタイルを呼び出し側が再試行判断に使う） */
+export interface EnsurePointTilesResult<T = unknown> {
+  tiles: LoadedPointTile<T>[]
+  /** 欲しかったが読めなかったキー（取得失敗・中断） */
+  missingKeys: string[]
+  /** manifest の一時障害でタイル範囲自体が分からない */
+  unavailable: boolean
+}
+
+/** 取得中のタイルへの関心（中心と保持上限）。共有源の早期解放・中断を防ぐ */
+interface TileInterest {
+  x: number
+  z: number
+  limit: number
+  /** 関心の持ち主（常駐管理）。本人が遠ざかった関心は保護対象にしない */
+  owner?: object
+}
+
+interface LoadingTile {
+  ticket: FetchTicket
+  interests: Set<TileInterest>
+  /** 完了後にキャッシュへ残すか（遠ざかったら残さない） */
+  retain: boolean
+  promise: Promise<unknown | null>
+}
+
+/** manifest 一時障害の再取得までの最小間隔（ms）。直後の重複取得を防ぐ */
+const MANIFEST_RETRY_MS = 500
 
 /**
  * 1つの点データセットのタイル取得源。同じURLでは共有する
@@ -142,12 +233,15 @@ export class PointTileSource {
 
   readonly url: string
   readonly dirUrl: string
-  private manifest: PointManifest | null | undefined
+  private manifest: PointManifest | null = null
+  private manifestState: 'unknown' | 'ready' | 'legacy' | 'error' = 'unknown'
   private manifestPromise: Promise<PointManifest | null> | null = null
+  private manifestErrorAt = 0
   /** 取得済みタイル（key → データ）。失敗したタイルは入れない（次回再試行） */
   private loaded = new Map<string, unknown>()
-  private loading = new Map<string, Promise<unknown | null>>()
-  private legacyLoaded = false
+  private loading = new Map<string, LoadingTile>()
+  /** 各常駐管理の配置済みキー集合。配置中の共有タイルは releaseFar で捨てない */
+  private plannedSets = new Set<Set<string>>()
 
   private constructor(url: string) {
     this.url = url
@@ -159,13 +253,37 @@ export class PointTileSource {
     return shouldSkipLiteData(this.url, liteDataGatingEnabled())
   }
 
-  /** manifest を読む。無ければ null（旧形式フォールバック）。ゲート時は読まない */
+  /**
+   * manifest を読む。無ければ null（旧形式フォールバック）。ゲート時は読まない。
+   * 一時障害（5xx・通信失敗）では null を確定させず、少し置いて再取得できる
+   * ようにする（全域JSONの取得・解析へ落とさない）。ゲート時の null も
+   * 確定させない（画質を上げたときにタイル形式で読み直せるように）。
+   */
   async init(): Promise<PointManifest | null> {
-    if (this.manifest !== undefined) return this.manifest
-    if (this.gated) return (this.manifest = null)
-    this.manifestPromise ??= fetchJsonLimited(`${this.dirUrl}/manifest.json`).then(parsePointManifest)
-    this.manifest = await this.manifestPromise
-    return this.manifest
+    if (this.manifestState === 'ready' || this.manifestState === 'legacy') return this.manifest
+    if (this.gated) return null
+    if (this.manifestState === 'error' && Date.now() - this.manifestErrorAt < MANIFEST_RETRY_MS) return null
+    this.manifestPromise ??= (async () => {
+      const result = await fetchJsonLimited(`${this.dirUrl}/manifest.json`)
+      if (result.status === 'ok') {
+        const parsed = parsePointManifest(result.data)
+        this.manifest = parsed
+        this.manifestState = parsed ? 'ready' : 'legacy'
+      } else if (result.status === 'missing') {
+        this.manifest = null
+        this.manifestState = 'legacy'
+      } else {
+        this.manifest = null
+        this.manifestState = 'error'
+        this.manifestErrorAt = Date.now()
+      }
+      return this.manifest
+    })()
+    try {
+      return await this.manifestPromise
+    } finally {
+      this.manifestPromise = null
+    }
   }
 
   get tileSize(): number {
@@ -174,7 +292,49 @@ export class PointTileSource {
 
   /** 旧形式フォールバックで全域を読んでいるか */
   get isLegacy(): boolean {
-    return this.manifest === null && !this.gated
+    return this.manifestState === 'legacy' && !this.gated
+  }
+
+  /** 常駐管理の配置済みキー集合を登録する（共有キャッシュの早期解放防止） */
+  protectPlannedKeys(keys: Set<string>): void {
+    this.plannedSets.add(keys)
+  }
+
+  private isPlanned(key: string): boolean {
+    for (const set of this.plannedSets) if (set.has(key)) return true
+    return false
+  }
+
+  /**
+   * タイル1枚を取得する。同じキーの取得中は関心を足して同じ取得を共有し、
+   * 失敗はキャッシュへ入れない。旧形式の疑似タイルも同じ経路で共有する
+   * （先に読んだ系統だけが受け取り、他が空のまま完了するのを防ぐ）。
+   */
+  private loadTile(key: string, url: string, interest: TileInterest): Promise<unknown | null> {
+    const cached = this.loaded.get(key)
+    if (cached !== undefined) return Promise.resolve(cached)
+    let entry = this.loading.get(key)
+    if (!entry) {
+      const ticket = createFetchTicket()
+      const created = {
+        ticket,
+        interests: new Set<TileInterest>(),
+        retain: true,
+        promise: null as unknown as Promise<unknown | null>,
+      } satisfies LoadingTile
+      created.promise = (async () => {
+          const result = await fetchJsonLimited(url, ticket)
+          const data = result.status === 'ok' ? result.data : null
+          if (data !== null && created.retain) this.loaded.set(key, data)
+          if (this.loading.get(key) === created) this.loading.delete(key)
+          return data
+        })()
+      entry = created
+      this.loading.set(key, entry)
+    }
+    entry.retain = true
+    entry.interests.add(interest)
+    return entry.promise.finally(() => entry.interests.delete(interest))
   }
 
   /**
@@ -186,42 +346,50 @@ export class PointTileSource {
    * ゲート時は常に空。
    */
   async ensure<T = unknown>(x: number, z: number, radiusM: number): Promise<LoadedPointTile<T>[]> {
-    if (this.gated) return []
+    return (await this.ensureDetailed<T>(x, z, radiusM)).tiles
+  }
+
+  /** ensure の詳細版。読めなかったキーを返し、常駐管理の再試行判断に使う */
+  async ensureDetailed<T = unknown>(
+    x: number,
+    z: number,
+    radiusM: number,
+    owner?: object,
+    shouldContinue?: () => boolean,
+  ): Promise<EnsurePointTilesResult<T>> {
+    if (this.gated) return { tiles: [], missingKeys: [], unavailable: false }
     const manifest = await this.init()
+    // manifest 待ちの間に大きく移動していたら、旧範囲の取得を始めない
+    if (shouldContinue && !shouldContinue()) return { tiles: [], missingKeys: [], unavailable: false }
     if (!manifest) {
-      if (!this.loaded.has(LEGACY_TILE_KEY)) {
-        if (this.legacyLoaded) return []
-        this.legacyLoaded = true
-        const data = await fetchJsonLimited(this.url)
-        if (data === null) {
-          this.legacyLoaded = false
-          return []
-        }
-        this.loaded.set(LEGACY_TILE_KEY, data)
-      }
-      return [{ key: LEGACY_TILE_KEY, data: this.loaded.get(LEGACY_TILE_KEY) as T }]
+      if (this.manifestState === 'error') return { tiles: [], missingKeys: [], unavailable: true }
+      const data = await this.loadTile(LEGACY_TILE_KEY, this.url, { x, z, limit: Infinity })
+      return data === null
+        ? { tiles: [], missingKeys: [LEGACY_TILE_KEY], unavailable: false }
+        : { tiles: [{ key: LEGACY_TILE_KEY, data: data as T }], missingKeys: [], unavailable: false }
     }
     const wanted = pointTilesInRadius(manifest, x, z, radiusM)
-    await Promise.all(
-      wanted
-        .filter((key) => !this.loaded.has(key))
-        .map(async (key) => {
-          let p = this.loading.get(key)
-          if (!p) {
-            p = fetchJsonLimited(`${this.dirUrl}/${key}.json`)
-            this.loading.set(key, p)
-          }
-          const data = await p
-          this.loading.delete(key)
-          if (data !== null) this.loaded.set(key, data)
-        }),
+    const interest: TileInterest = { x, z, limit: radiusM + this.tileSize, owner }
+    const results = new Map<string, unknown>()
+    // 取得の開始は中心に近い順（待機列でも近傍が先に進む）。
+    // 返す順序は従来どおり wanted の順で、配置順を変えない
+    const byDistance = [...wanted].sort(
+      (a, b) => pointTileDistance(a, this.tileSize, x, z) - pointTileDistance(b, this.tileSize, x, z),
     )
-    const out: LoadedPointTile<T>[] = []
+    await Promise.all(
+      byDistance.map(async (key) => {
+        const data = await this.loadTile(key, `${this.dirUrl}/${key}.json`, interest)
+        if (data !== null) results.set(key, data)
+      }),
+    )
+    const tiles: LoadedPointTile<T>[] = []
+    const missingKeys: string[] = []
     for (const key of wanted) {
-      const data = this.loaded.get(key)
-      if (data !== undefined) out.push({ key, data: data as T })
+      const data = results.get(key)
+      if (data !== undefined) tiles.push({ key, data: data as T })
+      else missingKeys.push(key)
     }
-    return out
+    return { tiles, missingKeys, unavailable: false }
   }
 
   /** 常駐中タイルのデータ（無ければ undefined） */
@@ -236,21 +404,52 @@ export class PointTileSource {
   /**
    * 中心から radiusM より遠い取得キャッシュを捨て、捨てたキーを返す。
    * これはキャッシュの掃除で、配置の破棄は呼び出し側が自分の配置済み
-   * キーの距離で判断する（共有取得源を他が使っていても配置は壊れない。
-   * 捨てたタイルへ戻ったら再取得する）。疑似タイルは捨てない。
+   * キーの距離で判断する。ただし、どれかの常駐管理が配置中のタイルは
+   * 捨てない（保持半径の小さい系統が共有キャッシュを先に解放して、
+   * 大きい系統に再取得・再解析させるのを防ぐ）。取得中のタイルは、
+   * 関心を持つ全系統から遠ければ、待機中なら取得自体を中断し、
+   * 実行中なら完了後にキャッシュへ残さない（遠方タイルの復活防止）。
+   * 疑似タイルは捨てない。
    */
-  releaseFar(x: number, z: number, radiusM: number): string[] {
+  releaseFar(x: number, z: number, radiusM: number, owner?: object): string[] {
     const removed: string[] = []
     for (const key of [...this.loaded.keys()]) {
       if (key === LEGACY_TILE_KEY) continue
+      if (this.isPlanned(key)) continue
       if (pointTileDistance(key, this.tileSize, x, z) > radiusM) {
         this.loaded.delete(key)
         removed.push(key)
       }
     }
+    for (const [key, entry] of [...this.loading]) {
+      if (key === LEGACY_TILE_KEY) continue
+      if (pointTileDistance(key, this.tileSize, x, z) <= radiusM) continue
+      if (this.isPlanned(key)) continue
+      let wanted = false
+      for (const interest of entry.interests) {
+        if (owner && interest.owner === owner) continue
+        if (pointTileDistance(key, this.tileSize, interest.x, interest.z) <= interest.limit) {
+          wanted = true
+          break
+        }
+      }
+      if (wanted) continue
+      entry.retain = false
+      entry.ticket.cancel()
+    }
     return removed
   }
 }
+
+interface ResidentRequest {
+  x: number
+  z: number
+  fetchRadius: number
+  retainRadius: number
+}
+
+/** 取得・配置の一時失敗の再試行間隔（ms）。上限後は移動・半径変更で再開する */
+const RETRY_DELAYS_MS = [500, 1500, 4000]
 
 /**
  * 1つの仕組み（店看板・施設看板など）分の常駐管理。
@@ -258,14 +457,19 @@ export class PointTileSource {
  * 保持半径の外に出た配置済みタイルを onRemove で捨てる。
  * 取得は中心が200m以上動いたときか半径が変わったときだけ走らせる
  * （update は0.5秒ごとに呼ばれるため、毎回fetch判定しない）。
+ * 実行中に離れて戻った場合は実行中の範囲で覆える分を再キューせず、
+ * 取得・配置の一時失敗は静止中でも上限付きで再試行する
+ * （失敗したまま残作業0になって早すぎる完了扱いになるのを防ぐ）。
  */
 export class PointTileResident<T = unknown> {
   private planned = new Set<string>()
-  private lastX = Infinity
-  private lastZ = Infinity
-  private lastRadius = -1
-  private running = false
-  private queued: { x: number; z: number; fetchRadius: number; retainRadius: number } | null = null
+  private latest: ResidentRequest | null = null
+  private lastAccepted: ResidentRequest | null = null
+  private running: ResidentRequest | null = null
+  private queued: ResidentRequest | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempt = 0
+  private owner = {}
 
   private source: PointTileSource
   private onAdd: (key: string, data: T) => void | Promise<void>
@@ -279,6 +483,7 @@ export class PointTileResident<T = unknown> {
     this.source = source
     this.onAdd = onAdd
     this.onRemove = onRemove
+    source.protectPlannedKeys(this.planned)
   }
 
   get plannedCount(): number {
@@ -287,14 +492,32 @@ export class PointTileResident<T = unknown> {
 
   /** 近傍タイルの取得・配置が進行中か（最終処理ダイアログの残作業判定用） */
   get pendingWork(): number {
-    return this.running || this.queued ? 1 : 0
+    return this.running || this.queued || this.retryTimer ? 1 : 0
   }
 
   has(key: string): boolean {
     return this.planned.has(key)
   }
 
+  /** onAdd の途中ではまだ planned に含まれない。非同期取得後は最新の保持範囲で判定する。 */
+  isRetained(key: string): boolean {
+    const view = this.latest
+    return !!view && pointTileDistance(key, this.source.tileSize, view.x, view.z) <= view.retainRadius
+  }
+
+  private shouldTrigger(req: ResidentRequest): boolean {
+    const last = this.lastAccepted
+    if (!last) return true
+    return (
+      Math.hypot(req.x - last.x, req.z - last.z) >= 200 ||
+      req.fetchRadius !== last.fetchRadius ||
+      req.retainRadius > last.retainRadius
+    )
+  }
+
   update(x: number, z: number, fetchRadius: number, retainRadius: number): void {
+    const req: ResidentRequest = { x, z, fetchRadius, retainRadius }
+    this.latest = req
     // 保持半径の外の配置は即捨てる（取得の完了を待たない）
     for (const key of [...this.planned]) {
       if (pointTileDistance(key, this.source.tileSize, x, z) > retainRadius) {
@@ -302,39 +525,106 @@ export class PointTileResident<T = unknown> {
         this.onRemove(key)
       }
     }
-    this.source.releaseFar(x, z, retainRadius + this.source.tileSize)
-    const moved = Math.hypot(x - this.lastX, z - this.lastZ)
-    if (moved < 200 && fetchRadius === this.lastRadius) return
-    this.lastX = x
-    this.lastZ = z
-    this.lastRadius = fetchRadius
+    this.source.releaseFar(x, z, retainRadius + this.source.tileSize, this.owner)
     if (this.running) {
-      this.queued = { x, z, fetchRadius, retainRadius }
+      // 実行中の取得範囲で覆えるなら再キューしない（離れて戻った場合など）。
+      // 配置判定は最新の中心・保持半径で行うため、覆える分はそのまま配置される
+      const covered =
+        Math.hypot(req.x - this.running.x, req.z - this.running.z) + req.fetchRadius <=
+        this.running.fetchRadius
+      this.queued = covered ? null : req
       return
     }
-    void this.run(x, z, fetchRadius, retainRadius)
+    if (this.retryTimer) {
+      if (!this.shouldTrigger(req)) return
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+      this.retryAttempt = 0
+    } else if (!this.shouldTrigger(req)) {
+      return
+    }
+    this.start(req)
   }
 
-  private async run(x: number, z: number, fetchRadius: number, retainRadius: number): Promise<void> {
-    this.running = true
+  private start(req: ResidentRequest): void {
+    this.lastAccepted = req
+    void this.run(req)
+  }
+
+  private async run(req: ResidentRequest): Promise<void> {
+    this.running = req
+    let failures = 0
     try {
-      const tiles = await this.source.ensure<T>(x, z, fetchRadius)
+      const { tiles, missingKeys, unavailable } = await this.source.ensureDetailed<T>(
+        req.x,
+        req.z,
+        req.fetchRadius,
+        this.owner,
+        () => {
+          const latest = this.latest ?? req
+          return (
+            Math.hypot(latest.x - req.x, latest.z - req.z) <= req.fetchRadius + latest.retainRadius
+          )
+        },
+      )
+      const latest = this.latest ?? req
+      if (unavailable) failures++
+      for (const key of missingKeys) {
+        // すでに遠ざかったタイルの失敗は再試行しない
+        if (pointTileDistance(key, this.source.tileSize, latest.x, latest.z) <= latest.retainRadius) {
+          failures++
+        }
+      }
       for (const tile of tiles) {
         if (this.planned.has(tile.key)) continue
         // 取得中に遠ざかっていたら配置しない（次のupdateで必要なら読み直す）
-        if (pointTileDistance(tile.key, this.source.tileSize, this.lastX, this.lastZ) > retainRadius) continue
-        this.planned.add(tile.key)
-        await this.onAdd(tile.key, tile.data)
+        const now = this.latest ?? req
+        if (pointTileDistance(tile.key, this.source.tileSize, now.x, now.z) > now.retainRadius) continue
+        try {
+          await this.onAdd(tile.key, tile.data)
+        } catch (e) {
+          // 1枚の配置失敗で残りを止めない。部分配置を掃除して再試行対象にする。
+          // 掃除も失敗したら二重配置を避けるため配置済みとして諦める
+          console.warn('[点データ] タイルの配置に失敗', this.source.url, tile.key, e)
+          try {
+            this.onRemove(tile.key)
+            failures++
+          } catch {
+            this.planned.add(tile.key)
+          }
+          continue
+        }
+        const after = this.latest ?? req
+        if (pointTileDistance(tile.key, this.source.tileSize, after.x, after.z) > after.retainRadius) {
+          // 配置中に保持半径の外へ出た分は残さない
+          try {
+            this.onRemove(tile.key)
+          } catch {
+            this.planned.add(tile.key)
+          }
+        } else {
+          this.planned.add(tile.key)
+        }
       }
     } catch (e) {
-      console.warn('[点データ] タイルの配置に失敗', this.source.url, e)
+      console.warn('[点データ] タイルの取得に失敗', this.source.url, e)
+      failures++
     } finally {
-      this.running = false
+      this.running = null
       const q = this.queued
       this.queued = null
       if (q) {
-        this.lastX = Infinity
-        this.update(q.x, q.z, q.fetchRadius, q.retainRadius)
+        this.retryAttempt = 0
+        this.start(q)
+      } else if (failures > 0 && this.retryAttempt < RETRY_DELAYS_MS.length) {
+        const delay = RETRY_DELAYS_MS[this.retryAttempt++]
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null
+          if (this.latest) this.start(this.latest)
+        }, delay)
+        ;(this.retryTimer as { unref?: () => void }).unref?.()
+      } else {
+        this.retryAttempt = 0
       }
     }
   }

@@ -53,6 +53,55 @@ export function farSurfaceNeeded(lite: boolean, radius: number, tileSize: number
 }
 
 /**
+ * 表示半径内でまだ生成できていない道路タイル数（最終処理の残作業用）。
+ *
+ * RoadBuilder.update の want と同じ条件で数える: 中心距離が
+ * radius + tileSize*0.71 未満で、タイル索引にあり、未生成のもの。
+ * want 件数と予算から差し引く方式だと、addStreamed / evictStreamed で
+ * 生成済みタイルが捨てられた直後や、生成が途中で終わらなかった場合に
+ * 実際の残数とずれる（残っているのに0と出る）ため、実状態から数え直す。
+ * 走査は表示範囲の格子だけ（低画質で最大16セル程度）で軽い。
+ */
+export function roadPendingCount(
+  x: number,
+  z: number,
+  radius: number,
+  tileSize: number,
+  hasTile: (key: string) => boolean,
+  isBuilt: (key: string) => boolean,
+): number {
+  const r = radius + tileSize * 0.71
+  const tx0 = Math.floor((x - r) / tileSize), tx1 = Math.floor((x + r) / tileSize)
+  const tz0 = Math.floor((z - r) / tileSize), tz1 = Math.floor((z + r) / tileSize)
+  let n = 0
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let tz = tz0; tz <= tz1; tz++) {
+      const d = Math.hypot((tx + 0.5) * tileSize - x, (tz + 0.5) * tileSize - z)
+      if (d >= r) continue
+      const key = `${tx}_${tz}`
+      if (hasTile(key) && !isBuilt(key)) n++
+    }
+  }
+  return n
+}
+
+/**
+ * 1回の update で生成する道路タイル数の上限。
+ *
+ * 初回、または未生成タイルの矩形が現在地から600m以内にあるときは
+ * 足元まわり（中心1200m以内、最低4枚）を即時生成し、それ以外は
+ * 近い順に2枚ずつ作ってフレーム落ちを避ける。
+ * 判定をタイル中心距離ではなく矩形距離にするのは、タイルの角に
+ * 立っていると中心が700m超でも足元のタイルが未生成（addStreamed の
+ * 汚れ・破棄直後）で、中心基準だと2枚/回（更新は0.5秒ごと）しか
+ * 作り直せず足元に穴が残るため。生成する総量と表示範囲は変えない。
+ */
+export function roadBuildBudget(primed: boolean, nearestRectDist: number | null, nearCount: number): number {
+  if (!primed || (nearestRectDist !== null && nearestRectDist < 600)) return Math.max(4, nearCount)
+  return 2
+}
+
+/**
  * 保持されるタイル数の目安（中心が保持半径内に入る1km格子の数）。
  * 密度1タイル/km²で円面積から見積もる。テストと docs の根拠用。
  */

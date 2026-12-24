@@ -123,6 +123,14 @@ export async function fetchTilesManifest(
     const manifest = (await res.json()) as NetworkTilesManifest
     if (manifest.version !== 1 || !Array.isArray(manifest.tiles)) return null
     if (!manifest.coarse?.file || !Number.isFinite(manifest.totalEdges)) return null
+    // tileSize が 0・NaN 等だとタイル列挙が無限ループ／空振りになる。
+    // 壊れた manifest は従来方式へフォールバックさせる
+    if (!Number.isFinite(manifest.tileSize) || manifest.tileSize <= 0 || manifest.tileSize > 100_000) return null
+    if (!Number.isFinite(manifest.totalAllEdges) || manifest.totalEdges < 0 || manifest.totalAllEdges < 0) return null
+    for (const t of manifest.tiles) {
+      if (!t || typeof t.key !== 'string' || !t.key || typeof t.file !== 'string' || !t.file) return null
+      if (!Number.isFinite(t.edges) || t.edges < 0) return null
+    }
     return manifest
   } catch {
     return null

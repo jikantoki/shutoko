@@ -13,6 +13,18 @@ import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 import { fogDensityFactor, wetGroundStep } from './natureMath.ts'
+import {
+  createShadowUpdateState,
+  recordShadowUpdate,
+  shadowBlurRadius,
+  shadowDepthBias,
+  shadowNormalBias,
+  shadowRadiusScale,
+  shadowTexelSize,
+  shadowUpdateDue,
+  snapShadowCamera,
+  type ShadowUpdateState,
+} from './daynight/shadow.ts'
 
 /**
  * 霧がかからない距離（m）。この距離までは霧（大気散乱）を全くかけず、運転に必要な 500m 先まではくっきり見えるようにする。
@@ -43,6 +55,7 @@ const skyFragment = /* glsl */ `
   uniform float day;
   uniform float cloudCover;
   uniform float rain;
+  uniform float forwardScatter;
   uniform float time;
   uniform vec2 cityDir;
   uniform float cityFocus;
@@ -119,6 +132,10 @@ const skyFragment = /* glsl */ `
     // 芯の上限を下げて中間のハローで豪華さを補う（グレア上限。docs/visual-improvements.md）。
     // 前方散乱の広い明るさだけ少し足し、太陽側の空全体が自然に明るくなるようにする
     col += sunDisc * (pow(s, 900.0) * 14.0 + pow(s, 90.0) * 0.25 + pow(s, 12.0) * 0.35);
+    // Mie 前方散乱の近似: 太陽方向の空全体が淡く明るくなる。
+    // 強さは CPU 側（太陽高度・雲量）で決め、シェーダーは解析式だけ
+    col += vec3(0.62, 0.52, 0.4) * pow(s, 5.0) * forwardScatter;
+    col += zenith * pow(s, 2.0) * 0.16 * day * (1.0 - cloudCover * 0.7);
     col += vec3(0.55, 0.48, 0.4) * pow(s, 3.0) * 0.07 * day * (1.0 - cloudCover * 0.8);
     col += vec3(0.9, 0.75, 0.55) * pow(s, 6.0) * 0.10 * cloudCover * day;
     // 月（円盤とにじみ）。欠けの明暗と海（暗い模様）を薄く付け、
@@ -274,7 +291,9 @@ export class Environment {
   private waterTier: WaterTier = 1
   private pendingLoads = 0
   private landTerrain: Terrain | null = null
+  private landUse: LandUse | null = null
   private landUseStarted = false
+  private disposed = false
   private envNight: THREE.Texture
   private envDay: THREE.Texture
   private envSunset: THREE.Texture
@@ -290,6 +309,17 @@ export class Environment {
   /** 霧の濃さの平滑値（画質・視距離の切替で遠景が跳ばないようにする） */
   private fogDensitySmooth = -1
   private lastTime = -1
+  /** 影カメラの基本半径（画質設定）と、低い太陽で広げた実効半径 */
+  private shadowMapSize = 1024
+  private shadowRadiusScaleApplied = 1
+  /** Texel Snapping 済みの影カメラ注視点・光源位置（割り当てなしで再利用） */
+  private shadowTarget = new THREE.Vector3()
+  private shadowLightPos = new THREE.Vector3()
+  private shadowState: ShadowUpdateState = createShadowUpdateState()
+  private lastLightDir = new THREE.Vector3(0, 1, 0)
+  private lastShadowStrength = 0
+  /** 環境マップの現在の段（ヒステリシスで切替の往復を防ぐ） */
+  private envMode: 'day' | 'sunset' | 'night' = 'night'
 
   constructor(
     private scene: THREE.Scene,
@@ -315,6 +345,7 @@ export class Environment {
         day: { value: 0 },
         cloudCover: { value: 0 },
         rain: { value: 0 },
+        forwardScatter: { value: 0 },
         time: { value: 0 },
         cityDir: { value: new THREE.Vector2(0, 1) },
         cityFocus: { value: 0 },
@@ -400,10 +431,15 @@ export class Environment {
     void Water.load(waterUrl)
       .then((water) => {
         if (!water) return
+        if (this.disposed) {
+          water.dispose()
+          return
+        }
         this.water = water
         water.setTier(this.waterTier)
         scene.add(water.mesh)
       })
+      .catch((e) => console.warn('[水面] 読み込みに失敗しました。水面なしで続けます。', e))
       .finally(() => this.pendingLoads--)
 
     // 車の塗装に映り込む環境マップ（夜の街・昼の空）
@@ -422,42 +458,104 @@ export class Environment {
    */
   /** 土地利用（公園・農地など）の色分け面を読み込む（初回表示後の遅延読み込み用） */
   loadLandUse(url: string): void {
-    if (this.landUseStarted || !url) return
+    if (this.landUseStarted || !url || this.disposed) return
     this.landUseStarted = true
     this.pendingLoads++
     void LandUse.load(url, this.landTerrain)
       .then((landuse) => {
-        if (landuse) this.scene.add(landuse.group)
+        if (!landuse) return
+        if (this.disposed) {
+          landuse.dispose()
+          return
+        }
+        this.landUse = landuse
+        this.scene.add(landuse.group)
       })
+      .catch((e) => console.warn('[土地利用] 読み込みに失敗しました。土地利用なしで続けます。', e))
       .finally(() => this.pendingLoads--)
   }
 
-  /** 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数 */
+  /**
+   * 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数。
+   * 水面は manifest を読んだ後も近傍タイルの取得・構築が続くため、
+   * その分も数える（数えないと水面が揃う前に「完了」扱いになる）。
+   */
   get pendingWork(): number {
-    return this.pendingLoads
+    return this.pendingLoads + (this.water?.pendingWork ?? 0)
   }
 
   setShadows(on: boolean, mapSize: number, radius = this.shadowRadius): void {
     this.light.castShadow = on
     this.shadowRadius = radius
+    this.shadowMapSize = mapSize
+    if (on && this.light.shadow.mapSize.x !== mapSize) {
+      this.light.shadow.mapSize.set(mapSize, mapSize)
+      this.light.shadow.map?.dispose()
+      this.light.shadow.map = null
+      this.shadowState.frame = -1
+    }
+    this.applyShadowCamera(this.shadowRadiusScaleApplied)
+  }
+
+  /** 実効半径（基本半径×低い太陽での拡大率） */
+  private effectiveShadowRadius(): number {
+    return this.shadowRadius * this.shadowRadiusScaleApplied
+  }
+
+  /**
+   * 影カメラの範囲・Near/Far・バイアスを実効半径に合わせる。
+   * 光源距離は半径に比例させ、深度範囲を必要最小限にして精度を稼ぐ。
+   */
+  private applyShadowCamera(scale: number): void {
+    this.shadowRadiusScaleApplied = scale
+    const radius = this.effectiveShadowRadius()
     const cam = this.light.shadow.camera
     if (cam.right !== radius) {
       cam.left = -radius
       cam.right = radius
       cam.top = radius
       cam.bottom = -radius
-      cam.far = radius * 3 + 400
+      const distance = radius * 1.7 + 250
+      cam.near = Math.max(1, distance - radius * 2.2)
+      cam.far = distance + radius * 1.4
       cam.updateProjectionMatrix()
+      this.shadowState.frame = -1
     }
-    if (on && this.light.shadow.mapSize.x !== mapSize) {
-      this.light.shadow.mapSize.set(mapSize, mapSize)
-      this.light.shadow.map?.dispose()
-      this.light.shadow.map = null
+    const texel = shadowTexelSize(radius, this.shadowMapSize)
+    this.light.shadow.normalBias = shadowNormalBias(texel, 45)
+    this.light.shadow.bias = shadowDepthBias(texel)
+    this.light.shadow.radius = shadowBlurRadius(texel)
+  }
+
+  /**
+   * 影マップを描き直すべきか（Game が毎フレーム聞く）。
+   * 太陽・月の角度変化と注視点の移動で判断し、画質設定の更新間隔は
+   * 最小間隔として守る。描く場合は状態を記録して true を返す。
+   */
+  consumeShadowUpdate(frame: number, minInterval: number): boolean {
+    if (!this.light.castShadow) return false
+    const radius = this.effectiveShadowRadius()
+    const texel = shadowTexelSize(radius, this.shadowMapSize)
+    const due = shadowUpdateDue(
+      this.shadowState,
+      this.lastLightDir,
+      this.shadowTarget,
+      this.lastShadowStrength,
+      radius,
+      texel,
+      frame,
+      minInterval,
+    )
+    if (due) {
+      recordShadowUpdate(
+        this.shadowState,
+        this.lastLightDir,
+        this.shadowTarget,
+        this.lastShadowStrength,
+        frame,
+      )
     }
-    // 影のテクセルの大きさに比例した法線オフセット（アクネとピーターパンの釣り合い）
-    const texel = (radius * 2) / Math.max(mapSize, 1)
-    this.light.shadow.normalBias = Math.min(1.4, Math.max(0.15, texel * 1.6))
-    this.light.shadow.bias = -0.0002 - texel * 0.0004
+    return due
   }
 
   /**
@@ -621,13 +719,17 @@ export class Environment {
     u.sunDisc.value.copy(sky.sunDisc)
     u.moonDir.value.copy(sky.moonDir)
     u.moon.value = sky.moon
-    u.glow.value = sky.night
-    u.stars.value = sky.night * (1 - sky.cloud)
+    // 街明かりは夜係数ではなく点灯度合いに合わせる（日没前から点き始める）
+    u.glow.value = sky.cityLights
+    u.stars.value = sky.stars
     u.sunset.value = sky.sunset
     u.twilight.value = sky.twilight
     u.day.value = sky.day
     u.cloudCover.value = sky.cloud
     u.rain.value = sky.rain
+    // 前方散乱は太陽が低いほど・雲が薄いほど強い（夕方の空の明るさの偏り）
+    u.forwardScatter.value =
+      0.1 * sky.day * (1 - sky.cloud * 0.8) + 0.16 * sky.sunset * (1 - sky.cloud * 0.7)
     u.time.value = time
     // 街明かりは都市中心（原点）方向へ寄せる。都心では全周が明るく、
     // 郊外では中心方向の地平線だけが強く光る
@@ -660,10 +762,37 @@ export class Environment {
     this.hemi.intensity = sky.hemiIntensity
     this.light.color.copy(sky.lightColor)
     this.light.intensity = sky.lightIntensity
-    // 影は車の周りだけ（光の向きから車を見下ろす）。範囲が広いほど光源を遠くに置く
-    this.light.target.position.copy(focus)
-    this.light.position.copy(focus).addScaledVector(sky.lightDir, Math.max(400, this.shadowRadius * 1.8))
+    // 低い太陽では影が長く伸びるぶん影カメラを段階的に広げる
+    // （0.1刻みの量子化＋ヒステリシスで、テクセル大きさの泳ぎを防ぐ）
+    const desiredScale = shadowRadiusScale(
+      sky.sunIntensity >= sky.moonIntensity ? sky.sunElevationDeg : sky.moonElevationDeg,
+    )
+    if (Math.abs(desiredScale - this.shadowRadiusScaleApplied) >= 0.15) {
+      this.applyShadowCamera(desiredScale)
+    }
+    // 影カメラ中心をテクセル格子へ丸める（移動時の影のちらつき防止）。
+    // 光源方向は毎フレームの sky.lightDir そのものなので、影の向きは
+    // 太陽・月の位置と常に一致する（影だけ先行・固定になることはない）
+    const effRadius = this.effectiveShadowRadius()
+    const texel = shadowTexelSize(effRadius, this.shadowMapSize)
+    snapShadowCamera(
+      focus,
+      sky.lightDir,
+      texel,
+      effRadius * 1.7 + 250,
+      this.shadowTarget,
+      this.shadowLightPos,
+    )
+    this.light.target.position.copy(this.shadowTarget)
+    this.light.position.copy(this.shadowLightPos)
     this.light.target.updateMatrixWorld()
+    // バイアスは光源高度で連続に調整（低い太陽のアクネ対策、上限付き）
+    const lightElevation =
+      sky.sunIntensity >= sky.moonIntensity ? sky.sunElevationDeg : sky.moonElevationDeg
+    this.light.shadow.normalBias = shadowNormalBias(texel, lightElevation)
+    this.light.shadow.bias = shadowDepthBias(texel)
+    this.lastLightDir.copy(sky.lightDir)
+    this.lastShadowStrength = sky.shadowStrength
 
     this.water?.update(time, sky, focus, viewDistance)
 
@@ -673,17 +802,37 @@ export class Environment {
     this.groundMat.envMapIntensity = this.lite ? 0 : 0.4 + 1.1 * this.wetGround
     this.groundMat.color.copy(this.groundBaseColor).multiplyScalar(1 - 0.2 * this.wetGround)
 
-    // 夕方・ブルーアワーは夕方用を優先し、昼→夕→夜の順に遷移させる（色差が小さくポップが目立たない）
+    // 環境マップは昼/夕/夜の3枚を太陽高度のヒステリシスで切り替える。
+    // 従来は係数のしきい値だけで、境界付近で往復すると映り込みが
+    // ポップしていた。切替点は色差の小さい薄明・夕方に寄せ、
+    // 強さ自体は連続量なので明るさは跳ばない（PMREM 再生成はしない）
+    const el = sky.sunElevationDeg
+    if (this.envMode === 'day' && el < 14) this.envMode = el < -7 ? 'night' : 'sunset'
+    else if (this.envMode === 'sunset' && el > 17) this.envMode = 'day'
+    else if (this.envMode === 'sunset' && el < -7) this.envMode = 'night'
+    else if (this.envMode === 'night' && el > -5) this.envMode = el > 17 ? 'day' : 'sunset'
     const env = this.lite ? null
-      : sky.sunset > 0.35 || sky.twilight > 0.45 ? this.envSunset
-      : sky.night > 0.5 ? this.envNight : this.envDay
+      : this.envMode === 'sunset' ? this.envSunset
+      : this.envMode === 'night' ? this.envNight : this.envDay
     if (this.scene.environment !== env) this.scene.environment = env
     // 曇り・雨は映り込みが弱く、濡れた面では逆に強く出る
     this.scene.environmentIntensity =
-      (0.5 + 0.3 * sky.day) * (1 - 0.3 * sky.cloud) + 0.18 * this.wetGround
+      (0.45 + 0.35 * sky.day + 0.15 * sky.sunset) * (1 - 0.3 * sky.cloud) +
+      0.18 * this.wetGround
   }
   /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
   dispose(): void {
+    this.disposed = true
+    if (this.water) {
+      this.scene.remove(this.water.mesh)
+      this.water.dispose()
+      this.water = null
+    }
+    if (this.landUse) {
+      this.scene.remove(this.landUse.group)
+      this.landUse.dispose()
+      this.landUse = null
+    }
     this.sky.geometry.dispose()
     this.skyMat.dispose()
     this.ground.geometry.dispose()

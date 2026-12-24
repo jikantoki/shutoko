@@ -20,6 +20,9 @@ interface Footprint {
   maxX: number
   minZ: number
   maxZ: number
+  /** 読み込み開始順。セル内の並びを全再構築時と同じに保つため（差分更新でも
+   * 重なった建物のどちらを先に返すかが変わらない） */
+  seq: number
 }
 
 interface Tile {
@@ -38,7 +41,9 @@ export interface BuildingPush {
 export class BuildingCollider {
   private tiles = new Map<string, Tile | 'loading'>()
   private cells = new Map<number, Footprint[]>()
-  private dirty = false
+  private seq = 0
+  /** 通信失敗したタイルの再試行時刻（HTTPエラーはデータ無しとして再試行しない） */
+  private retryAt = new Map<string, number>()
 
   constructor(
     private baseUrl: string,
@@ -50,55 +55,89 @@ export class BuildingCollider {
   update(x: number, z: number): void {
     const ts = this.tileSize
     const want = new Set<string>()
+    const now = performance.now()
     for (const t of this.index()) {
-      const d = Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) - ts * 0.71
-      if (d > RADIUS) continue
+      const dx = (t.x + 0.5) * ts - x
+      const dz = (t.z + 0.5) * ts - z
+      const limit = RADIUS + ts * 0.71
+      if (dx > limit || dx < -limit || dz > limit || dz < -limit) continue
+      if (Math.hypot(dx, dz) - ts * 0.71 > RADIUS) continue
       const key = `${t.x}_${t.z}`
       want.add(key)
-      if (!this.tiles.has(key)) this.load(key, (t.lod2 ?? 0) > 0)
-    }
-    for (const key of [...this.tiles.keys()]) {
-      if (!want.has(key)) {
-        this.tiles.delete(key)
-        this.dirty = true
+      if (!this.tiles.has(key) && now >= (this.retryAt.get(key) ?? 0)) {
+        this.load(key, (t.lod2 ?? 0) > 0)
       }
     }
-    if (this.dirty) this.rebuild()
+    for (const [key, tile] of this.tiles) {
+      if (want.has(key)) continue
+      this.tiles.delete(key)
+      this.retryAt.delete(key)
+      if (tile !== 'loading') this.removeFromCells(tile.list)
+    }
   }
 
   private async load(key: string, hasLod2: boolean): Promise<void> {
     this.tiles.set(key, 'loading')
+    const seq = ++this.seq
     const files = [`${this.baseUrl}/${key}.bin`]
     // LOD2 がある建物は別のファイル（_h）に箱の形が入っている
     if (hasLod2) files.push(`${this.baseUrl}/${key}_h.bin`)
     const list: Footprint[] = []
-    try {
-      for (const f of files) {
+    let networkError = false
+    for (const f of files) {
+      try {
         const res = await fetch(f)
         if (!res.ok) continue
-        for (const fp of parse(await res.arrayBuffer())) list.push(fp)
+        for (const fp of parse(await res.arrayBuffer(), seq)) list.push(fp)
+      } catch {
+        // 通信失敗は一時的なものとして後で取り直す（それまでは判定なしで走れる）。
+        // 以前は失敗したまま「読み込み済み」になり、そのタイルの判定が戻らなかった
+        networkError = true
       }
-    } catch {
-      // 読めなくても走れるようにする（当たり判定がないだけ）
     }
     if (this.tiles.get(key) !== 'loading') return // 読み込み中に遠くへ行った
+    // 片方だけ読めた場合も中途半端な判定で固定せず、丸ごと取り直す
+    if (networkError) {
+      this.tiles.delete(key)
+      this.retryAt.set(key, performance.now() + 5000)
+      return
+    }
+    this.retryAt.delete(key)
     this.tiles.set(key, { list })
-    this.dirty = true
+    this.addToCells(list)
   }
 
-  private rebuild(): void {
-    this.dirty = false
-    this.cells.clear()
-    for (const t of this.tiles.values()) {
-      if (t === 'loading') continue
-      for (const f of t.list) {
-        for (let cx = Math.floor(f.minX / CELL); cx <= Math.floor(f.maxX / CELL); cx++) {
-          for (let cz = Math.floor(f.minZ / CELL); cz <= Math.floor(f.maxZ / CELL); cz++) {
-            const k = (cx + 32768) * 65536 + (cz + 32768)
-            let l = this.cells.get(k)
-            if (!l) this.cells.set(k, (l = []))
-            l.push(f)
-          }
+  /**
+   * セル索引への差分追加・削除（2026-12-24）。以前はタイル1枚の増減でも
+   * 全footprint×全セルを再構築していた。セル内の並びは seq（読み込み開始順）で
+   * 全再構築時と同じに保つので、重なった建物の判定結果は変わらない。
+   */
+  private addToCells(list: Footprint[]): void {
+    for (const f of list) {
+      for (let cx = Math.floor(f.minX / CELL); cx <= Math.floor(f.maxX / CELL); cx++) {
+        for (let cz = Math.floor(f.minZ / CELL); cz <= Math.floor(f.maxZ / CELL); cz++) {
+          const k = (cx + 32768) * 65536 + (cz + 32768)
+          let l = this.cells.get(k)
+          if (!l) this.cells.set(k, (l = []))
+          // seq の昇順を保つ位置へ入れる（同じタイル内は元の順序のまま末尾側へ）
+          let at = l.length
+          while (at > 0 && l[at - 1].seq > f.seq) at--
+          l.splice(at, 0, f)
+        }
+      }
+    }
+  }
+
+  private removeFromCells(list: Footprint[]): void {
+    for (const f of list) {
+      for (let cx = Math.floor(f.minX / CELL); cx <= Math.floor(f.maxX / CELL); cx++) {
+        for (let cz = Math.floor(f.minZ / CELL); cz <= Math.floor(f.maxZ / CELL); cz++) {
+          const k = (cx + 32768) * 65536 + (cz + 32768)
+          const l = this.cells.get(k)
+          if (!l) continue
+          const at = l.indexOf(f)
+          if (at >= 0) l.splice(at, 1)
+          if (l.length === 0) this.cells.delete(k)
         }
       }
     }
@@ -114,8 +153,8 @@ export class BuildingCollider {
       if (x < f.minX || x > f.maxX || z < f.minZ || z > f.maxZ) continue
       if (y > f.height + 0.3 || y < -1.5) continue
       if (!inside(f, x, z)) continue
-      // 一番近い辺
-      let best = Infinity, bx = 0, bz = 0
+      // 一番近い辺（比較は距離の二乗で。平方根は最後に1回だけ）
+      let best2 = Infinity, bx = 0, bz = 0
       const n = f.xs.length
       for (let i = 0, j = n - 1; i < n; j = i++) {
         const ax = f.xs[j], az = f.zs[j]
@@ -124,14 +163,16 @@ export class BuildingCollider {
         if (l2 < 1e-6) continue
         const t = Math.max(0, Math.min(1, ((x - ax) * sx + (z - az) * sz) / l2))
         const px = ax + sx * t, pz = az + sz * t
-        const d = Math.hypot(px - x, pz - z)
-        if (d < best) {
-          best = d
+        const dx = px - x, dz = pz - z
+        const d2 = dx * dx + dz * dz
+        if (d2 < best2) {
+          best2 = d2
           bx = px
           bz = pz
         }
       }
-      if (best === Infinity) continue
+      if (best2 === Infinity) continue
+      const best = Math.sqrt(best2)
       const d = best || 1e-3
       return { nx: (bx - x) / d, nz: (bz - z) / d, depth: best }
     }
@@ -150,7 +191,7 @@ function inside(f: Footprint, x: number, z: number): boolean {
 }
 
 /** BLD1（足元の形と高さ）を読む */
-function parse(buf: ArrayBuffer): Footprint[] {
+function parse(buf: ArrayBuffer, seq: number): Footprint[] {
   const dv = new DataView(buf)
   // LOD1 の足元（BLU1 = 用途クラスつきの今の形式、BLD1 = 旧形式）
   const magic = buf.byteLength >= 8 ? String.fromCharCode(...new Uint8Array(buf, 0, 4)) : ''
@@ -180,7 +221,7 @@ function parse(buf: ArrayBuffer): Footprint[] {
     // 料金所キャノピーを建物として拾った棟も入れない（描画側 buildingGeometry と
     // 同じ条件。高さ4m超22m以下で足元が料金所ゾーンを覆う棟。tollZone.ts）
     if (height > 4 && height <= 22 && footprintCoversTollZone(xs, zs)) continue
-    out.push({ xs, zs, height, minX, maxX, minZ, maxZ })
+    out.push({ xs, zs, height, minX, maxX, minZ, maxZ, seq })
   }
   return out
 }

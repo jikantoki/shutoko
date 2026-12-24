@@ -27,8 +27,12 @@
  * そのタイル分を取り除く。抑制されていた候補は、勝者や店が消えたら昇格させる
  * （境界の向こう側のタイルが先に捨てられても看板が欠けたままにならないため）。
  * 優先順位は従来の全域処理（建物名由来を後ろに足して後ろから重複を落とす）に
- * 合わせ、建物名由来が施設データより優先。同優先では先に常駐した方が勝ち、
- * 同じタイル内では従来どおり後ろの項目が勝つ。
+ * 合わせ、建物名由来が施設データより優先。同優先では由来タイルキー・タイル内の
+ * 並び順で決定的に勝者を決める（同じタイル内では従来どおり後ろの項目が勝つ。
+ * 境界往復でタイルの到着順が変わっても、表示される集合と件数が変わらないため）。
+ * 勝者が店・優先候補に押しのけられたときも、抑制されていた近傍候補を再判定して
+ * 昇格させる（勝者だけ消えて表示可能な候補が抑制されたまま残らないため）。
+ * 同じ由来タイルの再追加は置換として扱い、重複配置しない。
  *
  * 看板は道路側の縁に校名板・施設名板として立て、道路の方を向ける。
  * 絵は施設ごとに違うので、内部タイル（400m）ごとに近くの分だけ作り、
@@ -190,6 +194,8 @@ interface Candidate {
   /** 大きい方が重複除去で勝つ（建物名由来=2、施設/auto=1） */
   priority: number
   sourceKey: string
+  /** 由来タイル内の並び順（同優先・同由来では後ろが勝つ。決定的な勝敗判定用） */
+  seq: number
   /** 建物名由来の100m格子キー（施設/auto は null） */
   buildingKey: string | null
   state: 'placed' | 'roadless' | 'suppressed' | 'building-dropped' | 'removed'
@@ -253,6 +259,8 @@ export class Facilities {
   private lastFetchRadius = VIEW_DIST
   private lastShopSyncX = Infinity
   private lastShopSyncZ = Infinity
+  /** update から単独で走らせた店同期の進行中件数（残件に数える） */
+  private shopSyncPending = 0
 
   private constructor(opts: {
     mainSource: PointTileSource
@@ -309,12 +317,21 @@ export class Facilities {
     ])
   }
 
-  /** 店タイルを取り込んで店名格子へ足す。後から来た店と重なる配置済み施設は抑制する */
-  private async syncShops(x: number, z: number, radius: number): Promise<void> {
+  /**
+   * 店タイルを取り込んで店名格子へ足す。後から来た店と重なる配置済み施設は抑制する。
+   * 配置時の ensureRefs 経由は resident の残件に含まれるため数えず、update から
+   * 単独で走らせる分だけ track=true で残件に数える（取得中に完了扱いにしないため）。
+   */
+  private async syncShops(x: number, z: number, radius: number, track = false): Promise<void> {
     if (!this.shopsSource) return
-    const tiles = await this.shopsSource.ensure<{ shops?: { x: number; z: number; name: string }[] }>(x, z, radius)
-    for (const tile of tiles) this.addShopTile(tile.key, tile.data?.shops ?? [])
-    this.flushDirty()
+    if (track) this.shopSyncPending++
+    try {
+      const tiles = await this.shopsSource.ensure<{ shops?: { x: number; z: number; name: string }[] }>(x, z, radius)
+      for (const tile of tiles) this.addShopTile(tile.key, tile.data?.shops ?? [])
+      this.flushDirty()
+    } finally {
+      if (track) this.shopSyncPending--
+    }
   }
 
   private addShopTile(key: string, shops: { x: number; z: number; name: string }[]): void {
@@ -332,14 +349,40 @@ export class Facilities {
     }
     this.shopTiles.set(key, refs)
     // 既に配置済みの施設がこの店と同名で重なっていたら抑制する
-    // （店タイルの方が後から常駐した場合の境界処理）
+    // （店タイルの方が後から常駐した場合の境界処理）。抑制した勝者の近傍で
+    // 抑制されていた候補は、店に重なっていなければ昇格させる
+    const displaced: Candidate[] = []
     for (const ref of refs) {
       for (const c of this.candidatesNear(ref.x, ref.z, SHOP_DEDUP_DIST)) {
         if ((c.state === 'placed' || c.state === 'roadless') && c.norm === ref.norm &&
             Math.hypot(c.x - ref.x, c.z - ref.z) < SHOP_DEDUP_DIST) {
           this.unplace(c, 'suppressed')
+          displaced.push(c)
         }
       }
+    }
+    this.promoteSuppressedNear(displaced)
+  }
+
+  /**
+   * 勝者を外した直後に、その近傍で抑制されていた同名候補を再判定する。
+   * 店抑制・優先候補による押しのけ・タイル破棄のいずれでも、表示可能な候補が
+   * 抑制されたまま残らないようにする。再判定で新たに勝者が押しのけられた分も
+   * evaluate 側で同じ処理が連鎖する。
+   */
+  private promoteSuppressedNear(displaced: Candidate[]): void {
+    if (!displaced.length) return
+    const affected = new Set<Candidate>()
+    for (const d of displaced) {
+      if (!d.norm) continue
+      for (const o of this.candidatesNear(d.x, d.z, DEDUP_DIST)) {
+        if (o !== d && o.state === 'suppressed' && o.norm === d.norm &&
+            Math.hypot(o.x - d.x, o.z - d.z) < DEDUP_DIST) affected.add(o)
+      }
+    }
+    // 決定的な順序（勝敗ランクの高い順）で再判定し、到着順に依存させない
+    for (const c of [...affected].sort((a, b) => compareCandidateRank(b, a))) {
+      if (c.state === 'suppressed') this.evaluate(c)
     }
   }
 
@@ -408,30 +451,37 @@ export class Facilities {
    * （従来の全域処理で後ろの項目が同名50mの勝者になっていたのに合わせる）。
    */
   private addCandidates(sourceKey: string, facilities: Facility[], priority: number, buildingDerived: boolean): void {
+    // 同じ由来タイルの再追加は置換（破棄・再取得や旧形式フォールバックの
+    // 積み上げで同じ候補が二重に常駐しないようにする）
+    if (this.candidatesBySource.has(sourceKey)) this.removeSourceTile(sourceKey)
     const candidates: Candidate[] = []
-    for (const f of facilities) {
-      if (!Number.isFinite(f.x) || !Number.isFinite(f.z)) continue
+    facilities.forEach((f, seq) => {
+      if (!Number.isFinite(f.x) || !Number.isFinite(f.z)) return
       candidates.push({
         x: f.x, z: f.z, k: f.k, name: f.name ?? '', norm: normName(f.name),
-        priority, sourceKey,
+        priority, sourceKey, seq,
         buildingKey: buildingDerived
           ? `${f.k}_${f.name}_${Math.round(f.x / 100)}_${Math.round(f.z / 100)}`
           : null,
         state: 'suppressed', placed: null, internalKey: null,
       })
-    }
+    })
     this.candidatesBySource.set(sourceKey, candidates)
     const active: Candidate[] = []
     for (const c of candidates) {
       if (c.buildingKey) {
         let set = this.buildingKeys.get(c.buildingKey)
         if (!set) this.buildingKeys.set(c.buildingKey, (set = new Set()))
-        const first = set.size === 0
+        // 100m格子の通過者は由来キー・並び順の小さい方で決定的に決める
+        // （到着順で通過者が変わらないようにする）。既存の通過者より
+        // 小さい候補が後から来たら入れ替える
+        const passer = buildingPasser(set)
         set.add(c)
-        if (!first) {
+        if (passer && compareCandidateOrder(c, passer) >= 0) {
           c.state = 'building-dropped'
           continue
         }
+        if (passer) this.demoteBuildingPasser(passer)
       }
       active.push(c)
     }
@@ -446,25 +496,43 @@ export class Facilities {
     this.flushDirty()
   }
 
+  /** 建物名100m格子の通過者を次点へ譲らせる（決定的な通過者への入れ替え） */
+  private demoteBuildingPasser(c: Candidate): void {
+    const wasBlocker = c.state === 'placed' || c.state === 'roadless'
+    this.unplace(c, 'building-dropped')
+    const cell = `${Math.floor(c.x / DEDUP_DIST)}_${Math.floor(c.z / DEDUP_DIST)}`
+    const set = this.candidateGrid.get(cell)
+    if (set) {
+      set.delete(c)
+      if (!set.size) this.candidateGrid.delete(cell)
+    }
+    if (wasBlocker) this.promoteSuppressedNear([c])
+  }
+
   /** 候補1件の配置判定（店重複 → 同名50mの勝敗 → 配置）。格子登録済み・未配置が前提 */
   private evaluate(c: Candidate): void {
     if (this.shopBlocked(c)) {
       c.state = 'suppressed'
       return
     }
+    let displaced: Candidate[] = []
     if (c.norm) {
       const blockers = this.candidatesNear(c.x, c.z, DEDUP_DIST).filter(
         (o) => o !== c && (o.state === 'placed' || o.state === 'roadless') && o.norm === c.norm &&
           Math.hypot(o.x - c.x, o.z - c.z) < DEDUP_DIST,
       )
-      if (blockers.some((o) => o.priority >= c.priority)) {
+      if (blockers.some((o) => compareCandidateRank(o, c) >= 0)) {
         c.state = 'suppressed'
         return
       }
-      // 優先度が高い分（建物名由来）は既存の勝者を押しのける
+      // ランクが高い分（建物名由来・決定的な同優先順位）は既存の勝者を押しのける
+      displaced = blockers
       for (const o of blockers) this.unplace(o, 'suppressed')
     }
     this.place(c)
+    // 押しのけられた勝者の近傍で抑制されていた候補を昇格させる
+    // （新しい勝者に重なる分は再判定で再び抑制される）
+    this.promoteSuppressedNear(displaced)
   }
 
   /** 最寄り道路・向き・営業時間を決めて配置する。道路が無ければ roadless（勝者のまま） */
@@ -534,7 +602,7 @@ export class Facilities {
       if (c.buildingKey) {
         const keySet = this.buildingKeys.get(c.buildingKey)
         if (keySet) {
-          const wasFirst = keySet.values().next().value === c
+          const wasFirst = buildingPasser(keySet) === c
           keySet.delete(c)
           if (!keySet.size) this.buildingKeys.delete(c.buildingKey)
           else if (wasFirst) buildingKeysToPromote.add(c.buildingKey)
@@ -544,7 +612,8 @@ export class Facilities {
     // 建物名100m格子の次点を通過させてから、抑制中候補を再判定する
     // （次点も同じタイルで消えている場合があるので、除去後に現在の先頭を取る）
     for (const key of buildingKeysToPromote) {
-      const c = this.buildingKeys.get(key)?.values().next().value as Candidate | undefined
+      const keySet = this.buildingKeys.get(key)
+      const c = keySet ? buildingPasser(keySet) : undefined
       if (!c) continue
       if (c.state !== 'building-dropped') continue
       c.state = 'suppressed'
@@ -607,7 +676,8 @@ export class Facilities {
 
   /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.mainResident.pendingWork + (this.buildingResident?.pendingWork ?? 0)
+    return this.pendingWorkCount + this.shopSyncPending +
+      this.mainResident.pendingWork + (this.buildingResident?.pendingWork ?? 0)
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
@@ -631,8 +701,11 @@ export class Facilities {
     if (Math.hypot(x - this.lastShopSyncX, z - this.lastShopSyncZ) >= 200) {
       this.lastShopSyncX = x
       this.lastShopSyncZ = z
-      void this.syncShops(x, z, fetchRadius + SHOP_DEDUP_DIST).catch((e) => {
+      void this.syncShops(x, z, fetchRadius + SHOP_DEDUP_DIST, true).catch((e) => {
         console.warn('[施設] 店データの取得に失敗', e)
+        // 失敗したら次の update で再試行する（200m移動まで欠けたままにしない）
+        this.lastShopSyncX = Infinity
+        this.lastShopSyncZ = Infinity
       })
     }
     // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
@@ -647,6 +720,8 @@ export class Facilities {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+          // 構築に失敗したら未構築のまま残件に数え、次の update で再試行する
+          if (!t.built) this.pendingWorkCount++
         } else if (!t.built) {
           this.pendingWorkCount++
         }
@@ -683,7 +758,17 @@ export class Facilities {
    * 施設看板だけで140回近い描画命令になっていた）。層は施設名ごとに借りて、タイルを捨てたら返す
    */
   private buildTile(tile: Tile): void {
-    tile.built = true
+    try {
+      this.buildTileInner(tile)
+      tile.built = true
+    } catch (e) {
+      // 部分構築を捨てて未構築に戻す（完了扱いにせず次回再試行する）
+      console.warn('[施設] 看板タイルの構築に失敗', e)
+      this.disposeTile(tile)
+    }
+  }
+
+  private buildTileInner(tile: Tile): void {
     const posts = new THREE.InstancedMesh(this.postGeo, this.postMat, tile.items.length * 2)
     const m = new THREE.Matrix4()
     const identity = new THREE.Quaternion()
@@ -896,6 +981,32 @@ export class Facilities {
     const hours = hoursUrl !== url ? await OpeningHoursIndex.load(hoursUrl) : null
     return new Facilities({ mainSource, buildingSource, shopsSource, net, terrain, hours })
   }
+}
+
+/**
+ * 同名50mの勝敗ランク比較（正なら a が勝つ）。優先度 → 由来タイルキー →
+ * タイル内の並び順の順で決定的に決め、タイルの到着順に依存させない。
+ * 同じタイル内では従来どおり後ろの項目（seq が大きい方）が勝つ。
+ */
+function compareCandidateRank(a: Candidate, b: Candidate): number {
+  if (a.priority !== b.priority) return a.priority - b.priority
+  return compareCandidateOrder(a, b)
+}
+
+/** 由来キー・並び順だけの決定的な順序（建物名100m格子の通過者は小さい方） */
+function compareCandidateOrder(a: Candidate, b: Candidate): number {
+  if (a.sourceKey !== b.sourceKey) return a.sourceKey < b.sourceKey ? -1 : 1
+  return a.seq - b.seq
+}
+
+/** 建物名100m格子の通過者（由来キー・並び順が最小の候補） */
+function buildingPasser(set: Set<Candidate>): Candidate | undefined {
+  let best: Candidate | undefined
+  for (const c of set) {
+    if (c.state === 'removed') continue
+    if (!best || compareCandidateOrder(c, best) < 0) best = c
+  }
+  return best
 }
 
 /** 建物名データからホテル・神社・寺・教会だけを施設候補にする（k=12〜15） */

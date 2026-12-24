@@ -9,7 +9,9 @@ COPY apps/account/composer.json apps/account/composer.lock* ./
 # composer.lock があればそれで固定して install する（無ければ composer.json から解決）。
 # PHPMailer は 7.4.0 未満がセキュリティアドバイザリ該当のため ^7.4 を指定している
 # （^6.8 では 7.0 未満しか入らず、composer の advisories block で止まる）。
-RUN composer install --no-dev --no-interaction --no-progress --ignore-platform-req=ext-pdo_mysql
+# composer キャッシュは BuildKit のキャッシュマウントに残す（再取得の短縮）
+RUN --mount=type=cache,target=/tmp/composer-cache \
+    COMPOSER_CACHE_DIR=/tmp/composer-cache composer install --no-dev --no-interaction --no-progress --ignore-platform-req=ext-pdo_mysql
 
 # ---- 2. 実行用（PHP + Apache、DocumentRoot は public/） ----
 FROM php:8.3-apache

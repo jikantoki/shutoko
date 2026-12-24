@@ -1,3 +1,7 @@
+# 既定の除外（Dockerfile 別 .dockerignore が無いビルド用）。
+# ルート Dockerfile と docker/account/Dockerfile はそれぞれ
+# Dockerfile.dockerignore / docker/account/Dockerfile.dockerignore の
+# 許可リストで絞るため、通常はこちらは使われない。
 node_modules
 **/node_modules
 **/dist
@@ -6,3 +10,9 @@ apps/client/release
 apps/client/android
 .git
 *.log
+# 秘密情報をコンテキストへ入れない（.env.example は雛形なので通す）
+.env
+.env.*
+!.env.example
+apps/account/env.php
+deploy-static

@@ -7,8 +7,9 @@
  * 道路網ごとに1つを共有する（new しても同じ実体が返る）。点はオブジェクトではなく
  * 型付き配列（x, z, dx, dz の並び。Float32 で1mm未満の誤差）＋ CSR の格子で持つので、23区全域でも
  * 200万個級の点オブジェクト（100MB級の一時ヒープ）にはならない。
- * 最後に使われてから60秒たったら共有を手放す（常駐させない。手放した後に
- * また必要になれば作り直す。保持中の参照からの query はそのまま使える）。
+ * 最後に使われてから60秒たったら共有を手放す（常駐させない。query の
+ * 使用中は手放さない。手放した後も、どこかの仕組みが実体を保持していれば
+ * 作り直さず同じ索引を再共有するので、二重の索引が同時に常駐しない）。
  */
 import type { RoadNetwork } from '@shutoko/shared'
 
@@ -26,11 +27,18 @@ const CELL = 60
 const IDLE_RELEASE_MS = 60_000
 
 const shared = new WeakMap<RoadNetwork, NearestRoadIndex>()
+/** 無使用で共有を手放した後も、保持中の実体があれば再共有するための弱参照 */
+const sharedWeak = new WeakMap<RoadNetwork, WeakRef<NearestRoadIndex>>()
 const releaseTimers = new WeakMap<RoadNetwork, ReturnType<typeof setTimeout>>()
+const lastTouchAt = new WeakMap<RoadNetwork, number>()
+/** 使用中の手放しタイマー張り直し間隔（query ごとに張り直さない） */
+const TOUCH_INTERVAL_MS = 10_000
 
 /** 共有中の索引を今すぐ手放す（次に new したときに作り直す） */
 export function releaseNearestRoadIndex(net: RoadNetwork): void {
   shared.delete(net)
+  sharedWeak.delete(net)
+  lastTouchAt.delete(net)
   const t = releaseTimers.get(net)
   if (t) clearTimeout(t)
   releaseTimers.delete(net)
@@ -47,14 +55,18 @@ export class NearestRoadIndex {
   /** 点の並び（x, z, dx, dz ずつ）。升目順に並べ直してある */
   private pts = new Float32Array(0)
 
+  private net: RoadNetwork
+
   /** 索引に入っている点の数（計測・検証用） */
   get size(): number {
     return this.pts.length / 4
   }
 
   constructor(net: RoadNetwork) {
-    const hit = shared.get(net)
+    this.net = net
+    const hit = shared.get(net) ?? sharedWeak.get(net)?.deref()
     if (hit) {
+      shared.set(net, hit)
       touch(net)
       return hit
     }
@@ -82,7 +94,8 @@ export class NearestRoadIndex {
     }
     if (!Number.isFinite(minX)) {
       shared.set(net, this)
-      touch(net)
+      sharedWeak.set(net, new WeakRef(this))
+      touch(net, true)
       return
     }
     this.gx0 = Math.floor(minX / CELL)
@@ -107,10 +120,13 @@ export class NearestRoadIndex {
     this.start = start
     this.pts = pts
     shared.set(net, this)
-    touch(net)
+    sharedWeak.set(net, new WeakRef(this))
+    touch(net, true)
   }
 
   query(x: number, z: number): NearestRoad | null {
+    // 使用中は共有を手放さない（配置が長引く間に別系統が作り直すのを防ぐ）
+    touch(this.net)
     let best: NearestRoad | null = null
     const gx = Math.floor(x / CELL) - this.gx0
     const gz = Math.floor(z / CELL) - this.gz0
@@ -134,11 +150,22 @@ export class NearestRoadIndex {
   }
 }
 
-/** 共有の手放しタイマーを張り直す（Node のテスト等でプロセスを止めないよう unref する） */
-function touch(net: RoadNetwork): void {
+/**
+ * 共有の手放しタイマーを張り直す（Node のテスト等でプロセスを止めないよう
+ * unref する）。無使用で手放すときは弱参照を残し、保持中の実体があれば
+ * 次の new で再共有する（明示的な releaseNearestRoadIndex は弱参照も消す）。
+ */
+function touch(net: RoadNetwork, force = false): void {
+  const now = Date.now()
+  if (!force && now - (lastTouchAt.get(net) ?? 0) < TOUCH_INTERVAL_MS) return
+  lastTouchAt.set(net, now)
   const old = releaseTimers.get(net)
   if (old) clearTimeout(old)
-  const t = setTimeout(() => releaseNearestRoadIndex(net), IDLE_RELEASE_MS)
+  const t = setTimeout(() => {
+    shared.delete(net)
+    releaseTimers.delete(net)
+    lastTouchAt.delete(net)
+  }, IDLE_RELEASE_MS)
   ;(t as { unref?: () => void }).unref?.()
   releaseTimers.set(net, t)
 }

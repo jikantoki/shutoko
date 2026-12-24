@@ -67,26 +67,50 @@ class Writer {
   finish(): Uint8Array { return this.out.slice(0, this.o) }
 }
 
+/**
+ * 復号側リーダー。Uint8Array view を直接読み、コピーを作らない
+ * （呼び出し側の `.buffer.slice(byteOffset, ...)` が不要になる）。
+ * 破損キャッシュ・途中切断を掴んでも巨大確保や無限ループにならないよう、
+ * 全読み取りで境界を確かめ、varint の長さと値の範囲も制限する。
+ */
 class Reader {
   private view: DataView
+  private bytes: Uint8Array
   private o = 0
-  private buf: ArrayBuffer
-  constructor(buf: ArrayBuffer) { this.buf = buf; this.view = new DataView(buf) }
-  raw(n: number) { const b = new Uint8Array(this.buf, this.o, n); this.o += n; return b }
-  u8() { const v = this.view.getUint8(this.o); this.o += 1; return v }
-  u16() { const v = this.view.getUint16(this.o, true); this.o += 2; return v }
-  u32() { const v = this.view.getUint32(this.o, true); this.o += 4; return v }
-  u64() { const v = Number(this.view.getBigUint64(this.o, true)); this.o += 8; return v }
-  f32() { const v = this.view.getFloat32(this.o, true); this.o += 4; return v }
+  constructor(input: ArrayBuffer | Uint8Array) {
+    this.bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
+    this.view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength)
+  }
+  get remaining(): number { return this.bytes.length - this.o }
+  private need(n: number) {
+    if (n < 0 || this.o + n > this.bytes.length) {
+      throw new Error(`network.bin が途中で切れています（offset=${this.o}, need=${n}, size=${this.bytes.length}）`)
+    }
+  }
+  raw(n: number) { this.need(n); const b = this.bytes.subarray(this.o, this.o + n); this.o += n; return b }
+  u8() { this.need(1); return this.bytes[this.o++] }
+  u16() { this.need(2); const v = this.view.getUint16(this.o, true); this.o += 2; return v }
+  u32() { this.need(4); const v = this.view.getUint32(this.o, true); this.o += 4; return v }
+  u64() { this.need(8); const v = Number(this.view.getBigUint64(this.o, true)); this.o += 8; return v }
+  f32() { this.need(4); const v = this.view.getFloat32(this.o, true); this.o += 4; return v }
   varint(): number {
+    // DataView 経由の 1 バイト読みをやめ、Uint8Array を直接回す（復号の主経路）
+    const bytes = this.bytes
     let result = 0
     let mul = 1
-    for (;;) {
-      const b = this.u8()
+    for (let i = 0; i < 8; i++) {
+      if (this.o >= bytes.length) {
+        throw new Error(`network.bin が途中で切れています（varint, offset=${this.o}）`)
+      }
+      const b = bytes[this.o++]
       result += (b & 0x7f) * mul
-      if (!(b & 0x80)) return result
+      if (!(b & 0x80)) {
+        if (result > Number.MAX_SAFE_INTEGER) throw new Error('network.bin の varint が大きすぎます')
+        return result
+      }
       mul *= 128
     }
+    throw new Error('network.bin の varint が長すぎます（破損の可能性）')
   }
   svarint(): number {
     const v = this.varint()
@@ -236,23 +260,98 @@ export function encodeNetwork(data: NetworkData, opts?: EncodeNetworkOptions): U
   return w.finish()
 }
 
-export function decodeNetwork(buf: ArrayBuffer): NetworkData {
-  const r = new Reader(buf)
+export interface NetworkHeaderInfo {
+  version: 1 | 2
+  edges: number
+  points: number
+  turns: number
+  hasTurns: boolean
+  area?: string
+  origin: NetworkData['origin']
+  /** ヘッダー JSON のバイト数（本体開始位置の目安） */
+  headerBytes: number
+  /** 文字列辞書の件数（本文は展開しない） */
+  stringCount: number
+}
+
+function parseHeader(r: Reader): { version: 1 | 2; header: Header; headerBytes: number } {
   const magic = new TextDecoder().decode(r.raw(4))
   if (magic !== MAGIC) throw new Error(`network.bin ではありません（magic=${magic}）`)
   const version = r.u16()
   if (version !== 1 && version !== VERSION) {
     throw new Error(`network.bin の版 ${version} は未対応です`)
   }
-  const header = JSON.parse(new TextDecoder().decode(r.raw(r.u32()))) as Header
-  const str = (id: number) => header.strings[id] || undefined
+  const headerBytes = r.u32()
+  // ヘッダーが残り全体より大きい・異常に大きいものは破損として弾く
+  if (headerBytes > r.remaining) {
+    throw new Error(`network.bin のヘッダーが壊れています（${headerBytes} > 残り ${r.remaining}）`)
+  }
+  const header = JSON.parse(new TextDecoder().decode(r.raw(headerBytes))) as Header
+  for (const field of ['edges', 'points', 'turns'] as const) {
+    const v = header[field]
+    if (!Number.isSafeInteger(v) || v < 0) {
+      throw new Error(`network.bin のヘッダーが壊れています（${field}=${String(v)}）`)
+    }
+  }
+  if (!Array.isArray(header.strings) || header.strings.some((x) => typeof x !== 'string')) {
+    throw new Error('network.bin の文字列辞書が壊れています')
+  }
+  // 件数に対して本体が明らかに足りないものは、巨大配列確保の前に弾く
+  // （1件あたりの最小バイト数: 版2 edge=11 / point=3 / turn=6、版1 edge=59 / point=17 / turn=23）
+  const minBytes = version === 1
+    ? header.edges * 59 + header.points * 17 + header.turns * 23
+    : header.edges * 11 + header.points * 3 + header.turns * 6
+  if (minBytes > r.remaining) {
+    throw new Error(
+      `network.bin の件数とサイズが合いません（edges=${header.edges} points=${header.points} turns=${header.turns}, 残り ${r.remaining}）`,
+    )
+  }
+  return { version, header, headerBytes }
+}
+
+/**
+ * ヘッダーだけを読む（エッジ本文は展開しない）。
+ * キャッシュ保存前の整合性確認・件数表示・世代判定に使う。
+ * 壊れていれば例外を投げる。
+ */
+export function peekNetworkHeader(buf: ArrayBuffer | Uint8Array): NetworkHeaderInfo {
+  const { version, header, headerBytes } = parseHeader(new Reader(buf))
+  return {
+    version,
+    edges: header.edges,
+    points: header.points,
+    turns: header.turns,
+    hasTurns: header.hasTurns,
+    ...(header.area ? { area: header.area } : {}),
+    origin: header.origin,
+    headerBytes,
+    stringCount: header.strings.length,
+  }
+}
+
+/**
+ * network.bin を復号する。ArrayBuffer でも Uint8Array view でも受け付け、
+ * view の場合はコピーを作らずその範囲だけを読む（部分読み込み・
+ * OPFS / IndexedDB から取り出したバイト列をそのまま渡せる）。
+ */
+export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
+  const r = new Reader(buf)
+  const { version, header } = parseHeader(r)
+  const str = (id: number) => {
+    if (!Number.isSafeInteger(id) || id < 0 || id >= header.strings.length) {
+      throw new Error(`network.bin の文字列IDが範囲外です（${id}）`)
+    }
+    return header.strings[id] || undefined
+  }
   const pool = new FloatPool()
   const edges: EdgeData[] = new Array(header.edges)
   if (version === 1) {
     for (let i = 0; i < header.edges; i++) {
       const id = r.u32(), from = r.u64(), to = r.u64()
       const ptsLen = r.u32()
+      if (ptsLen > r.remaining / 4) throw new Error('network.bin の折れ線長が壊れています')
       const lanes = r.u8(), width = r.f32(), limit = r.u16(), kind = KINDS[r.u8()]
+      if (!kind) throw new Error('network.bin の道路種別が範囲外です')
       const flags = r.u8()
       const ls = r.u8(), np = r.u8(), bus = r.u8(), nu = r.u8()
       const npt0 = r.u16(), npt1 = r.u16(), bust0 = r.u16(), bust1 = r.u16()
@@ -285,6 +384,7 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
       const to = prevTo + r.svarint(); prevTo = to
       const kindFlags = r.u8()
       const kind = KINDS[kindFlags & 7]
+      if (!kind) throw new Error('network.bin の道路種別が範囲外です')
       const flags = kindFlags >> 3
       const lanes = r.varint()
       const width = r.varint() / 100
@@ -299,9 +399,12 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
       const dest = mask & 4 ? str(r.varint()) : undefined
       const rev = mask & 32 ? r.varint() : undefined
       const nextLen = r.varint()
+      if (nextLen > r.remaining) throw new Error('network.bin の接続先件数が壊れています')
       const next: number[] = new Array(nextLen)
       for (let j = 0; j < nextLen; j++) next[j] = id + r.svarint()
       const pointCount = r.varint()
+      // 1点あたり最低3バイト（xyz 各 varint）。確保前に破損を弾く
+      if (pointCount > r.remaining / 3) throw new Error('network.bin の折れ線点数が壊れています')
       const pts = pool.alloc(pointCount * 3)
       let px = 0, py = 0, pz = 0
       for (let j = 0; j < pointCount; j++) {
@@ -329,11 +432,13 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
   for (let i = 0; i < header.points; i++) {
     if (version === 1) {
       const kind = POINT_KINDS[r.u8()], x = r.f32(), z = r.f32()
+      if (!kind) throw new Error('network.bin の地点種別が範囲外です')
       const name = str(r.u32()), en = str(r.u32())
       points[i] = { kind, x, z, ...(name ? { name } : {}), ...(en ? { en } : {}) }
     } else {
       const kindMask = r.u8()
       const kind = POINT_KINDS[kindMask & 7]
+      if (!kind) throw new Error('network.bin の地点種別が範囲外です')
       const x = r.svarint() / 100
       const z = r.svarint() / 100
       const name = kindMask & 8 ? str(r.varint()) : undefined
@@ -362,6 +467,7 @@ export function decodeNetwork(buf: ArrayBuffer): NetworkData {
       const az = (zCm + r.svarint()) / 100
       const mask = r.u8()
       const allowLen = r.varint()
+      if (allowLen > r.remaining / 2) throw new Error('network.bin の転回許可件数が壊れています')
       const allow: [number, number][] = new Array(allowLen)
       for (let j = 0; j < allowLen; j++) {
         allow[j] = [(xCm + r.svarint()) / 100, (zCm + r.svarint()) / 100]

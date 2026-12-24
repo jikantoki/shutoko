@@ -31,3 +31,6 @@ apps/account/env.php
 # Pythonキャッシュ（tools/の抽出スクリプト実行で生成される）
 __pycache__/
 *.pyc
+
+# 高速デプロイの静的ファイル置き場（tools/deploy.sh が管理。docs/r2-muse-deploy.md）
+deploy-static/

@@ -1,4 +1,23 @@
 import { coachwork } from './coachwork.ts'
+import {
+  PAINT_FINISHES,
+  applyPaintFinish,
+  createCarVisualUniforms,
+  injectCarVisualShader,
+  setCarVisualEnvPresent,
+  CAR_WET_ROUGHNESS_GLSL,
+  type CarVisualMaterialUniforms,
+  type PaintFinish,
+} from './carVisuals/carVisuals.ts'
+
+export {
+  setCarVisualEnvironment,
+  setCarVisualNearbyLights,
+  getCarVisualEnvironment,
+  type PaintFinish,
+  type CarVisualEnvironment,
+  type NearbyCarLight,
+} from './carVisuals/carVisuals.ts'
 /**
  * 車を「横から見たシルエット」を押し出して作る（モデリング不要）。
  *
@@ -5051,21 +5070,48 @@ const CLEARCOAT_ENV_BOOST = 2.6
  *
  * standalone = true は設定画面のプレビュー用（ゲームの映り込みの画像を使わず、プレビューの場面の環境光で映す）
  */
-export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMaterial {
+export interface BodyMaterialOptions {
+  /** 自車専用シェーダー（街灯ストリーク・周囲車両ライト・水滴）。一般車には付けない */
+  player?: boolean
+  /** 塗装フィニッシュ（既定 metallic。UI・セーブは未接続の内部API） */
+  finish?: PaintFinish
+  /** 細部量 0..1（既定: 自車/プレビュー=1、一般車=0.2） */
+  detail?: number
+}
+
+export function createBodyMaterial(
+  standalone = false,
+  opts: BodyMaterialOptions = {},
+): THREE.MeshPhysicalMaterial {
+  const finish = opts.finish ?? 'metallic'
+  const paint = PAINT_FINISHES[finish]
   const m = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
-    // 塗装は金属ではない。金属度を下げてクリア層の映り込みで見せる
-    // （金属度が高いと塗装色が暗く沈んでしまう）
-    roughness: 0.3,
-    metalness: 0.12,
-    clearcoat: 1,
-    clearcoatRoughness: 0.02,
-    specularIntensity: 1.15,
+    // 塗装は金属ではない（金属度があると塗装色が暗く沈み、夜は黒潰れする）。
+    // 形はクリア層と解析環境反射の映り込みで見せる
+    roughness: paint.roughness,
+    metalness: paint.metalness,
+    clearcoat: paint.clearcoat,
+    // 0.02 は 64〜256px の反射画像では鏡面ノイズになるため少しぼかす
+    clearcoatRoughness: paint.clearcoatRoughness,
+    specularIntensity: 1.0,
     // メタリック塗装のフレーク感（角度でわずかに色が揺れる）
-    iridescence: 0.055,
+    iridescence: paint.iridescence,
     iridescenceIOR: 1.3,
-    envMapIntensity: 1.25,
+    envMapIntensity: 1.1,
   })
+  const visualOpts = {
+    kind: 'body' as const,
+    player: opts.player === true,
+    detail: opts.detail ?? (standalone || opts.player ? 1 : 0.2),
+    // プレビューはスタジオ環境光（scene.environment）で映すので解析反射は切る
+    analytic: standalone ? 0 : 1,
+  }
+  const visualUniforms = createCarVisualUniforms(visualOpts)
+  m.userData.carVisualUniforms = visualUniforms
+  m.userData.carVisualKind = 'body'
+  m.userData.paintFinish = finish
+  applyPaintFinish(m, visualUniforms, finish, false)
   // ブレーキキャリパーの色（setCaliperColor で変える。MOB はインスタンスごとの色を使う）
   const caliper = { value: new THREE.Color(DEFAULT_CAR_OPTIONS.caliper) }
   m.userData.caliper = caliper
@@ -5128,8 +5174,8 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
         '#include <color_fragment>',
         `#include <color_fragment>
         // 塗装以外の部品は塗装色に染めない
-        diffuseColor.rgb = mix(vRaw * mix(0.55, 1.0, vChrome), diffuseColor.rgb, vPaint);
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.45) + vec3(0.012, 0.01, 0.008), clamp(vDirt, 0.0, 0.8));
+        diffuseColor.rgb = mix(vRaw * mix(0.72, 1.0, vChrome), diffuseColor.rgb, vPaint);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.62, 0.57, 0.5) + vec3(0.014, 0.012, 0.009), clamp(vDirt, 0.0, 0.55));
         // キャリパーは汚れの上から選んだ色で塗る（色がはっきり見えるように）。色の赤がマイナス = 付けない（鉄チンホイール）
         if (vCaliper > 0.5 && vCaliperCol.r < -0.5) discard;
         diffuseColor.rgb = mix(diffuseColor.rgb, vCaliperCol, vCaliper);`,
@@ -5137,9 +5183,10 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(mix(0.62, 0.1, vChrome), roughnessFactor, vPaint);
+        roughnessFactor = mix(mix(0.58, 0.1, vChrome), roughnessFactor, vPaint);
         roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));
-        roughnessFactor = mix(roughnessFactor, 0.3, vCaliper);`,
+        roughnessFactor = mix(roughnessFactor, 0.3, vCaliper);
+        ${CAR_WET_ROUGHNESS_GLSL}`,
       )
       .replace(
         '#include <normal_fragment_begin>',
@@ -5154,6 +5201,13 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
             + normalize(vSideV) * (top * clamp(vLocal.z / 0.85, -1.0, 1.0) * 0.22);
           normal = normalize(normal + bend);
           nonPerturbedNormal = normalize(nonPerturbedNormal + bend);
+          // オレンジピール（塗装の微細な凹凸）。近距離・高detailのみ
+          float peelFade = smoothstep(20.0, 6.0, length(vViewPosition)) * uCarDetail;
+          if (peelFade > 0.01) {
+            vec3 peelCell = floor(vLocal * 150.0);
+            vec3 peel = vec3(carHash(peelCell), carHash(peelCell + 19.0), carHash(peelCell + 37.0)) - 0.5;
+            normal = normalize(normal + peel * 0.045 * peelFade);
+          }
         }`,
       )
       .replace(
@@ -5180,17 +5234,32 @@ export function createBodyMaterial(standalone = false): THREE.MeshPhysicalMateri
         #endif`,
       )
   }
-  m.customProgramCacheKey = () => 'car-body-finish'
+  const baseCompile = m.onBeforeCompile
+  m.onBeforeCompile = (shader, renderer) => {
+    baseCompile(shader, renderer)
+    injectCarVisualShader(shader, visualOpts, visualUniforms)
+  }
+  m.customProgramCacheKey = () => (visualOpts.player ? 'car-body-finish-player' : 'car-body-finish')
   if (!standalone) {
     m.envMap = bodyEnvMap
     reflectiveMaterials.add(m)
     if (reflectiveLite) {
+      // 低画質でも映り込みを完全には消さない（解析環境反射が主、環境マップは補助）。
+      // 以前は envMapIntensity=0 + clearcoat=0 で夜の黒塗装が真っ黒に潰れていた
       m.clearcoat = 0
       m.iridescence = 0
-      m.envMapIntensity = 0
+      m.envMapIntensity = 0.55
     }
   }
   return m
+}
+
+/** 塗装フィニッシュを変更する（内部API。lite 中はクリア層だけ落とす） */
+export function setPaintFinish(m: THREE.MeshPhysicalMaterial, finish: PaintFinish): void {
+  const uniforms = m.userData.carVisualUniforms as CarVisualMaterialUniforms | undefined
+  if (!uniforms) return
+  applyPaintFinish(m, uniforms, finish, reflectiveLite)
+  m.needsUpdate = true
 }
 
 /** いらなくなったボディ・ガラスのマテリアルを片付ける */
@@ -5207,17 +5276,22 @@ export function setReflectiveLite(on: boolean): void {
   reflectiveLite = on
   for (const m of reflectiveMaterials) {
     const phys = m as THREE.MeshPhysicalMaterial
+    const isGlass = m.userData.carVisualKind === 'glass'
     if (phys.isMeshPhysicalMaterial) {
-      phys.clearcoat = on ? 0 : 1
-      phys.iridescence = on ? 0 : 0.055
+      const finish = phys.userData.paintFinish as PaintFinish | undefined
+      phys.clearcoat = on ? 0 : finish ? PAINT_FINISHES[finish].clearcoat : 1
+      phys.iridescence = on ? 0 : finish ? PAINT_FINISHES[finish].iridescence : 0
     }
-    m.envMapIntensity = on ? 0 : (phys.isMeshPhysicalMaterial ? 1.25 : 2.3)
+    // 低画質でも環境反射をゼロにしない。解析環境反射（carVisuals）が
+    // 主役になり、環境マップが残っているカスタム設定では補助として効く
+    m.envMapIntensity = on ? (isGlass ? 0.8 : 0.55) : isGlass ? 1.6 : 1.1
     m.needsUpdate = true
   }
 }
 
 /** 全部の車のボディとガラスに映す景色を差し替える（null = 空の明るさだけ） */
 export function setBodyEnvMap(tex: THREE.Texture | null): void {
+  setCarVisualEnvPresent(tex !== null)
   if (tex === bodyEnvMap) return
   bodyEnvMap = tex
   for (const m of reflectiveMaterials) {
@@ -5230,14 +5304,55 @@ export function setBodyEnvMap(tex: THREE.Texture | null): void {
  * ガラスのマテリアル。transparent = true で透明度20%（高画質のみ）。
  * ボディと同じ映り込みの画像を使うので、窓に周りのビルや空が映る（standalone はボディと同じ）
  */
-export function createGlassMaterial(transparent: boolean, standalone = false): THREE.MeshStandardMaterial {
-  // ガラスは誘電体（金属度0）。斜めから見たときのフレネル反射で景色が映る
-  const m = new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.02, metalness: 0, envMapIntensity: 2.3 })
+export interface GlassMaterialOptions {
+  /** 自車専用（街灯・周囲車両ライトの映り込み） */
+  player?: boolean
+  detail?: number
+}
+
+export function createGlassMaterial(
+  transparent: boolean,
+  standalone = false,
+  opts: GlassMaterialOptions = {},
+): THREE.MeshPhysicalMaterial {
+  // ガラスは誘電体（金属度0）。クリア層＋フレネル反射で景色が映り、
+  // ボディ塗装より粗さが低く反射が締まることで窓とボディが分かれる。
+  // わずかな青緑は実車ガラスの吸収色
+  const m = new THREE.MeshPhysicalMaterial({
+    color: 0x0d151d,
+    roughness: 0.06,
+    metalness: 0,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
+    ior: 1.52,
+    specularIntensity: 1.0,
+    envMapIntensity: 1.6,
+  })
+  const visualOpts = {
+    kind: 'glass' as const,
+    player: opts.player === true,
+    detail: opts.detail ?? (standalone || opts.player ? 1 : 0.2),
+    analytic: standalone ? 0 : 1,
+  }
+  const visualUniforms = createCarVisualUniforms(visualOpts)
+  m.userData.carVisualUniforms = visualUniforms
+  m.userData.carVisualKind = 'glass'
+  m.onBeforeCompile = (shader) => {
+    injectCarVisualShader(shader, visualOpts, visualUniforms)
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>${CAR_WET_ROUGHNESS_GLSL}`,
+    )
+  }
+  m.customProgramCacheKey = () => (visualOpts.player ? 'car-glass-player' : 'car-glass')
   setGlassTransparent(m, transparent)
   if (!standalone) {
     m.envMap = bodyEnvMap
     reflectiveMaterials.add(m)
-    if (reflectiveLite) m.envMapIntensity = 0
+    if (reflectiveLite) {
+      m.clearcoat = 0
+      m.envMapIntensity = 0.8
+    }
   }
   return m
 }
@@ -5249,7 +5364,7 @@ export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: 
   // 透明度20% = 不透明度0.8（スモークは中がほとんど見えない 0.95）
   m.opacity = transparent ? (smoke ? 0.95 : 0.8) : 1
   m.depthWrite = !transparent
-  m.color.set(transparent ? 0x22303e : 0x0b0e14)
+  m.color.set(transparent ? 0x1c2a36 : 0x0b1119)
   if (smoke) m.color.multiply(SMOKE_TINT)
   m.needsUpdate = true
 }
@@ -5520,15 +5635,24 @@ export function createWheelMaterial(
     m = new THREE.MeshStandardMaterial({
       map: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
       vertexColors: true,
-      roughness: 0.36,
-      metalness: 0.32,
-      envMapIntensity: 1.35,
+      // タイヤ（ゴム・粗い）とリム（アルミ・金属）の差はテクスチャと
+      // 解析環境反射のマスクで付ける。全体は中間の粗さ・金属度
+      roughness: 0.42,
+      metalness: 0.45,
+      envMapIntensity: 1.1,
       // ホイールの面のスポークのすき間（テクスチャの透明な所）は描かない（奥のディスクとキャリパーが見える）
       alphaTest: 0.5,
       // 夜の影側でもスポークが見えるよう、テクスチャをほんの少しだけ自発光させる
-      emissive: new THREE.Color(0x2a2a2a),
+      // （強すぎるとタイヤが灰色に浮くため控えめに）
+      emissive: new THREE.Color(0x141414),
       emissiveMap: wheelTexture(opts.wheelAspect, opts.wheelMaterial, opts.wheelColor),
     })
+    const wheelVisualOpts = { kind: 'wheel' as const, player: false, detail: 0.3, analytic: 0.8 }
+    const wheelUniforms = createCarVisualUniforms(wheelVisualOpts)
+    m.userData.carVisualUniforms = wheelUniforms
+    m.userData.carVisualKind = 'wheel'
+    m.onBeforeCompile = (shader) => injectCarVisualShader(shader, wheelVisualOpts, wheelUniforms)
+    m.customProgramCacheKey = () => 'car-wheel-visuals'
     wheelMatCache.set(key, m)
   }
   return m
@@ -5616,11 +5740,22 @@ export function createWheelMeshes(geo: CarGeometry, material: THREE.Material): T
 let simpleWheelMat: THREE.MeshStandardMaterial | null = null
 /** 低画質用: ホイールの絵を省いた真っ黒なタイヤ */
 export function createSimpleWheelMaterial(): THREE.MeshStandardMaterial {
-  simpleWheelMat ??= new THREE.MeshStandardMaterial({
-    color: 0x141518,
-    vertexColors: true,
-    roughness: 0.92,
-    metalness: 0,
-  })
+  if (!simpleWheelMat) {
+    simpleWheelMat = new THREE.MeshStandardMaterial({
+      // 真っ黒に潰れないよう、ゴムの暗部階調を残す色と解析反射のリム光
+      color: 0x1a1c1f,
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0,
+      envMapIntensity: 0.7,
+    })
+    const simpleOpts = { kind: 'wheel' as const, player: false, detail: 0.15, analytic: 0.9 }
+    const simpleUniforms = createCarVisualUniforms(simpleOpts)
+    simpleWheelMat.userData.carVisualUniforms = simpleUniforms
+    simpleWheelMat.userData.carVisualKind = 'wheel'
+    simpleWheelMat.onBeforeCompile = (shader) =>
+      injectCarVisualShader(shader, simpleOpts, simpleUniforms)
+    simpleWheelMat.customProgramCacheKey = () => 'car-wheel-simple-visuals'
+  }
   return simpleWheelMat
 }

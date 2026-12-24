@@ -50,7 +50,7 @@ import {
 } from './roadStructures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
-import { farSurfaceNeeded, roadDisposeBudget, roadKeepMarginM } from './roadRetention.ts'
+import { farSurfaceNeeded, roadBuildBudget, roadDisposeBudget, roadKeepMarginM, roadPendingCount } from './roadRetention.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 
@@ -96,6 +96,11 @@ const DASH_PERIOD = 12
 const LAMP_WARM = new THREE.Color(2.6, 1.9, 1.1)
 const LAMP_WHITE = new THREE.Color(2.2, 2.3, 2.5)
 const LAMP_SODIUM = new THREE.Color(2.8, 1.3, 0.35)
+/** 反射板の色（インスタンスごとに Color を作らない。add は成分を読むだけ） */
+const REFLECTOR_ORANGE = new THREE.Color(1.5, 0.62, 0.14)
+const REFLECTOR_WHITE = new THREE.Color(1.35, 1.35, 1.3)
+const REFLECTOR_PORTAL = new THREE.Color(1.6, 0.7, 0.12)
+const GEAR_GALV = new THREE.Color(0.55, 0.58, 0.6)
 
 class InstanceList {
   matrices: number[] = []
@@ -107,13 +112,27 @@ class InstanceList {
   private s = new THREE.Vector3()
 
   add(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, color?: THREE.Color, pitch = 0): void {
+    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch)
+    if (color) this.colors.push(color.r, color.g, color.b)
+  }
+
+  /** 色成分を直接渡す版（橋脚の濃淡・補修跡など、色が毎回変わる所で Color を作らない） */
+  addRgb(
+    x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number,
+    r: number, g: number, b: number, pitch = 0,
+  ): void {
+    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch)
+    this.colors.push(r, g, b)
+  }
+
+  private pushMatrix(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, pitch: number): void {
     this.e.set(0, yaw, pitch, 'YXZ')
     this.q.setFromEuler(this.e)
     this.p.set(x, y, z)
     this.s.set(sx, sy, sz)
     this.m.compose(this.p, this.q, this.s)
-    this.matrices.push(...this.m.elements)
-    if (color) this.colors.push(color.r, color.g, color.b)
+    const el = this.m.elements
+    for (let i = 0; i < 16; i++) this.matrices.push(el[i])
   }
 
   get count(): number {
@@ -271,11 +290,25 @@ export class RoadBuilder {
   private indexedJunctions = new Set<Junction>()
   /** いま作っているタイル。ほかのタイル向けのパーツは捨てる（そのタイルを作るときに作り直す） */
   private buildingKey: string | null = null
+  private buildingTx = NaN
+  private buildingTz = NaN
   private sink: TileParts | null = null
   private primed = false
   private pendingWorkCount = 0
   /** 直近の update の道路表示半径（farSurface が要るかの判定用。未更新は0） */
   private lastRadius = 0
+  /** 直近の update の中心（addStreamed 等でタイルが捨てられた直後に残数を数え直すため） */
+  private lastCx = 0
+  private lastCz = 0
+  private hasUpdated = false
+  /** farSurface を持つ保持タイル数（低画質の毎回走査を避けるため） */
+  private farSurfaceTiles = 0
+  /**
+   * 脇の道路までの距離（Underpass.beside）の覚え書き。同じエッジ・側・
+   * 距離・探す上限では結果が決定的で、タイル作り直しや隣タイル生成で
+   * 同じ判定を繰り返すため。詳細エッジの追加・破棄で捨てる
+   */
+  private besideCache = new Map<string, Beside>()
 
   // 共有するマテリアル
   private wallMat: THREE.MeshStandardMaterial
@@ -654,17 +687,69 @@ export class RoadBuilder {
   }
 
   private tileParts(x: number, z: number): TileParts {
-    const key = `${Math.floor(x / ROAD_TILE)}_${Math.floor(z / ROAD_TILE)}`
-    if (this.buildingKey !== null && key !== this.buildingKey) {
-      this.sink ??= this.makeParts()
-      return this.sink
+    if (this.buildingKey !== null) {
+      if (!this.inBuildingTile(x, z)) {
+        this.sink ??= this.makeParts()
+        return this.sink
+      }
+      let t = this.parts.get(this.buildingKey)
+      if (!t) {
+        t = this.makeParts()
+        this.parts.set(this.buildingKey, t)
+      }
+      return t
     }
+    const key = `${Math.floor(x / ROAD_TILE)}_${Math.floor(z / ROAD_TILE)}`
     let t = this.parts.get(key)
     if (!t) {
       t = this.makeParts()
       this.parts.set(key, t)
     }
     return t
+  }
+
+  /** 点が生成中タイルの中か（生成中でなければ true。捨てる分は生成自体を省略できる） */
+  private inBuildingTile(x: number, z: number): boolean {
+    if (this.buildingKey === null) return true
+    return Math.floor(x / ROAD_TILE) === this.buildingTx && Math.floor(z / ROAD_TILE) === this.buildingTz
+  }
+
+  /** パーツの行き先が捨て先（生成中タイル以外）か */
+  private isSink(tp: TileParts): boolean {
+    return this.buildingKey !== null && tp === this.sink
+  }
+
+  /** 点から生成中タイル矩形までの距離（中なら0。生成中でなければ0） */
+  private distToBuildingTile(x: number, z: number): number {
+    if (this.buildingKey === null) return 0
+    const dx = Math.max(this.buildingTx * ROAD_TILE - x, x - (this.buildingTx + 1) * ROAD_TILE, 0)
+    const dz = Math.max(this.buildingTz * ROAD_TILE - z, z - (this.buildingTz + 1) * ROAD_TILE, 0)
+    return Math.hypot(dx, dz)
+  }
+
+  /** 脇の道路までの距離（覚え書き付き。結果は Underpass.beside と同じ） */
+  private beside(e: Edge, side: number, s: number, max: number, out: Beside): Beside {
+    const key = `${e.id}|${side}|${s}|${max}`
+    const hit = this.besideCache.get(key)
+    if (hit) {
+      out.d = hit.d
+      out.level = hit.level
+      return out
+    }
+    this.layout.underpass.beside(e, side, s, max, out)
+    if (this.besideCache.size > 262144) this.besideCache.clear()
+    this.besideCache.set(key, { d: out.d, level: out.level })
+    return out
+  }
+
+  /** 直近 update の中心・半径で、未生成タイルの実残数を数え直す */
+  private refreshPending(): void {
+    if (!this.hasUpdated) return
+    this.pendingWorkCount = roadPendingCount(
+      this.lastCx, this.lastCz, this.lastRadius, ROAD_TILE,
+      (key) => this.tileEdges.has(key),
+      (key) => this.built.has(key),
+    )
   }
 
   private makeParts(): TileParts {
@@ -894,6 +979,11 @@ export class RoadBuilder {
       const tile = this.built.get(key)
       if (tile) this.disposeTile(tile)
     }
+    // 隣の道路が増えると立体歩道の要否（solidSide）が変わりうるので覚え直す
+    if (edges.length || addedJunctions.length || removedJunctions.length) { this.solid.clear(); this.besideCache.clear() }
+    // 捨てたタイル・新しく索引に入ったタイルの分を残作業に数え直す
+    // （次の update まで pendingWork が0のままになるのを防ぐ）
+    this.refreshPending()
   }
 
   /** 遠ざかった詳細エッジ・交差点を描画タイル索引から外す（粗グラフは残す） */
@@ -903,7 +993,10 @@ export class RoadBuilder {
       for (const [key, list] of this.tileEdges) {
         const kept = list.filter((e) => !ids.has(e.id))
         if (kept.length !== list.length) {
-          this.tileEdges.set(key, kept)
+          // エッジも交差点も無くなったタイルは索引から外す（空タイルを
+          // 作り直す無駄と、残作業への計上をなくす。再び近づけば索引に戻る）
+          if (kept.length === 0 && !(this.tileJunctions.get(key)?.length)) this.tileEdges.delete(key)
+          else this.tileEdges.set(key, kept)
           const tile = this.built.get(key)
           if (tile) this.disposeTile(tile)
         }
@@ -915,8 +1008,11 @@ export class RoadBuilder {
       if (kept.length !== list.length) {
         for (const j of list) if (!kept.includes(j)) this.indexedJunctions.delete(j)
         this.tileJunctions.set(key, kept)
+        if (kept.length === 0 && !(this.tileEdges.get(key)?.length)) this.tileEdges.delete(key)
       }
     }
+    if (ids.size) { this.solid.clear(); this.besideCache.clear() }
+    this.refreshPending()
   }
 
   /** タイル1つ分のジオメトリを作る */
@@ -924,6 +1020,9 @@ export class RoadBuilder {
     this.parts.clear()
     this.sink = null
     this.buildingKey = key
+    const [btx, btz] = key.split('_').map(Number)
+    this.buildingTx = btx
+    this.buildingTz = btz
     try {
       for (const e of this.tileEdges.get(key) ?? []) this.buildEdge(e)
       this.buildJunctions(this.tileJunctions.get(key) ?? [])
@@ -931,6 +1030,8 @@ export class RoadBuilder {
       // 生成中に例外が出ても buildingKey を残さない。残ると以後のタイルの
       // パーツが全部 sink へ捨てられ、道路が二度と出なくなる
       this.buildingKey = null
+      this.buildingTx = NaN
+      this.buildingTz = NaN
       this.sink = null
     }
     const p = this.parts.get(key)
@@ -1001,6 +1102,7 @@ export class RoadBuilder {
           m.name = 'farSurface'
           m.visible = false
           group.add(m)
+          this.farSurfaceTiles++
         }
       }
       const zebraGeo = p.zebra.toGeometry()
@@ -1359,6 +1461,9 @@ export class RoadBuilder {
       const mat = mesh.material as THREE.Material | undefined
       if (mat?.userData.owned) mat.dispose()
     })
+    if (tile.group.children.some((c) => c.name === 'farSurface')) {
+      this.farSurfaceTiles = Math.max(0, this.farSurfaceTiles - 1)
+    }
     this.root.remove(tile.group)
     this.built.delete(tile.key)
     const i = this.tiles.indexOf(tile)
@@ -1377,7 +1482,7 @@ export class RoadBuilder {
     setLiteDataGating(on)
     if (this.lite === on) return
     this.lite = on
-    if (on && !farSurfaceNeeded(true, this.lastRadius, ROAD_TILE, FAR_R)) {
+    if (on && this.farSurfaceTiles > 0 && !farSurfaceNeeded(true, this.lastRadius, ROAD_TILE, FAR_R)) {
       // 中画質以上で作った farSurface の複製は、低画質では表示条件に
       // 到達しないので捨てて GPU メモリを返す（roadRetention.ts）
       for (const t of this.tiles) {
@@ -1387,6 +1492,7 @@ export class RoadBuilder {
           ;(c as THREE.Mesh).geometry?.dispose()
         }
       }
+      this.farSurfaceTiles = 0
     }
     for (const m of this.surfaceMats.values()) {
       if (on) {
@@ -1443,7 +1549,7 @@ export class RoadBuilder {
     this.farSurfaceMat.emissiveIntensity = glow
   }
 
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+/** 最終処理ダイアログ用: 直近の update の範囲でまだ生成できていないタイル数（実残数） */
   get pendingWork(): number {
     return this.pendingWorkCount
   }
@@ -1451,11 +1557,14 @@ export class RoadBuilder {
   /** 近くのタイルだけ表示し、距離に合わせて細かい物を省く。前方優先時は後方の遠いタイルを描かない */
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     this.lastRadius = radius
+    this.lastCx = x
+    this.lastCz = z
+    this.hasUpdated = true
     const r = radius + ROAD_TILE * 0.71
-    if (this.lite && !farSurfaceNeeded(true, radius, ROAD_TILE, FAR_R)) {
+    if (this.lite && this.farSurfaceTiles > 0 && !farSurfaceNeeded(true, radius, ROAD_TILE, FAR_R)) {
       // 中画質以上（表示半径が大きい）から低画質へ切り替えた場合、
       // setLite 時点では新しい半径が分からず複製を残すことがあるため、
-      // ここでも捨てる（保持タイルは約9個で走査は軽い）
+      // ここでも捨てる。複製が無い通常時は全タイル×全子要素の走査をしない
       for (const t of this.tiles) {
         for (const c of [...t.group.children]) {
           if (c.name !== 'farSurface') continue
@@ -1464,11 +1573,13 @@ export class RoadBuilder {
           t.lod = -1
         }
       }
+      this.farSurfaceTiles = 0
     }
     const detailR = this.lite ? 350 : DETAIL_R
     // 近づいたタイルだけジオメトリを作る（初回とジャンプ直後は周りをまとめて作り、
     // 通常の移動では近い順に少しずつ作ってフレーム落ちを避ける）
     const want: { key: string; d: number }[] = []
+    let nearestRect = Infinity
     // 常駐タイルは粗グラフ分で一都三県全域に散らばるため、全キーを
     // 走査せず表示範囲のタイル座標だけを引く（2026-12-24 起動軽量化）
     const tx0 = Math.floor((x - r) / ROAD_TILE), tx1 = Math.floor((x + r) / ROAD_TILE)
@@ -1477,32 +1588,41 @@ export class RoadBuilder {
       for (let tz = tz0; tz <= tz1; tz++) {
         const key = `${tx}_${tz}`
         if (this.built.has(key) || !this.tileEdges.has(key)) continue
-        const d = Math.hypot((tx + 0.5) * ROAD_TILE - x, (tz + 0.5) * ROAD_TILE - z)
-        if (d < r) want.push({ key, d })
+        const cx = (tx + 0.5) * ROAD_TILE, cz = (tz + 0.5) * ROAD_TILE
+        const d = Math.hypot(cx - x, cz - z)
+        if (d < r) {
+          want.push({ key, d })
+          const rd = rectDistance(cx, cz, ROAD_TILE / 2, x, z)
+          if (rd < nearestRect) nearestRect = rd
+        }
       }
     }
     want.sort((a, b) => a.d - b.d)
     // 初回・ジャンプ直後も表示半径内の全タイルを1フレームで作らない。
     // 足元まわり（中心1200m以内、最低4枚）だけ即時生成し、残りは
     // 次回以降の update で近い順に少しずつ作る（最終処理ダイアログが
-    // 残作業を表示する前提。2026-12-24 起動軽量化）
+    // 残作業を表示する前提。2026-12-24 起動軽量化）。
+    // 即時生成の判定は中心ではなく矩形距離（タイルの角に立つと中心700m超でも
+    // 足元が未生成で、中心基準では作り直しが2枚/回に落ちる。roadRetention.ts）
     const nearCount = want.filter((w) => w.d < 1200).length
-    const budget = !this.primed || (want.length > 0 && want[0].d < 600)
-      ? Math.max(4, nearCount)
-      : 2
+    const budget = roadBuildBudget(this.primed, want.length ? nearestRect : null, nearCount)
     for (let i = 0; i < Math.min(budget, want.length); i++) this.buildTile(want[i].key)
-    this.pendingWorkCount = want.length - Math.min(budget, want.length)
     this.primed = true
     // 遠ざかったタイルは破棄する（表示範囲+保持マージン。戻ってきたら作り直す）。
     // 低画質はマージン+300m・1回16個まで（保持約25→約9タイル。
     // roadRetention.ts）。中画質以上は従来どおり+1,500m・4個。
     // 上限に当たるときは遠い順に捨てて、近い保持タイルを優先して残す
     const keepR = r + roadKeepMarginM(this.lite)
-    const stale = this.tiles
-      .map((t) => ({ t, d: Math.hypot(t.cx - x, t.cz - z) }))
-      .filter(({ d }) => d > keepR)
-      .sort((a, b) => b.d - a.d)
+    const stale: { t: RoadTile; d: number }[] = []
+    for (const t of this.tiles) {
+      const d = Math.hypot(t.cx - x, t.cz - z)
+      if (d > keepR) stale.push({ t, d })
+    }
+    stale.sort((a, b) => b.d - a.d)
     for (const { t } of stale.slice(0, roadDisposeBudget(this.lite))) this.disposeTile(t)
+    // 残作業は want と予算の差ではなく実状態から数える（生成が終わらなかった
+    // 分や、破棄で戻った分を取りこぼさない。roadRetention.ts）
+    this.refreshPending()
     for (const t of this.tiles) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       // 影を落とす範囲（高・最高で最大400m）は前方判定から外す
@@ -1632,9 +1752,11 @@ export class RoadBuilder {
       }
     }
     for (const j of junctions) {
-      const tp = this.tileParts(j.x, j.z)
+      // 床は交差点中心のタイルに全部入る。中心が生成中タイルの外なら
+      // 捨て先へ作るだけなので生成自体を省く（横断歩道は腕ごとに判定）
+      const tp = this.inBuildingTile(j.x, j.z) ? this.tileParts(j.x, j.z) : null
       // ---- 交差点の床（凸多角形を中心から扇形に） ----
-      if (!j.midblock && j.ring.length >= 9) {
+      if (tp && !j.midblock && j.ring.length >= 9) {
         const g = tp.junction
         const n = j.ring.length / 3
         let cx = 0, cy = 0, cz = 0
@@ -1691,6 +1813,8 @@ export class RoadBuilder {
       return { x: smp.x, y: smp.y + dy, z: smp.z }
     }
     const mid = at(cross ? (a.cw0 + a.cw1) / 2 : a.stop, 0, 0)
+    // 腕の部品は全部このタイルに入る。生成中タイルの外なら捨てるだけなので省く
+    if (!this.inBuildingTile(mid.x, mid.z)) return
     const tp = this.tileParts(mid.x, mid.z)
     const strip = (g: GeoBuffer, t0: number, t1: number, l0: number, l1: number, dy: number, uv?: number[][]) => {
       const ps = [at(t0, l0, dy), at(t1, l0, dy), at(t1, l1, dy), at(t0, l1, dy)]
@@ -1808,7 +1932,7 @@ export class RoadBuilder {
     const solid = this.solidSide(e, side)
     const roomOk = (s: number): boolean => {
       if (!solid) return true
-      this.layout.underpass.beside(e, side, s, 2, near)
+      this.beside(e, side, s, 2, near)
       const room = near.level ? near.d / 2 : near.d - 0.35
       return room >= GUARDRAIL_MIN_ROOM
     }
@@ -1841,8 +1965,9 @@ export class RoadBuilder {
       })
       return { s, v, tp, green }
     }
-    // 区間の端（袖部）は断面を扇形にふさぐ
+    // 区間の端（袖部）は断面を扇形にふさぐ（捨て先の分は作らない）
     const cap = (sec: Section) => {
+      if (this.isSink(sec.tp)) return
       const buf = sec.green ? sec.tp.walkGuardGreen : sec.tp.walkGuard
       for (let i = 1; i + 1 < sec.v.length; i++) buf.tri(sec.v[0], sec.v[i], sec.v[i + 1])
     }
@@ -1853,38 +1978,70 @@ export class RoadBuilder {
       let tp: TileParts | null = null
       let chunkStart = -Infinity
       let prev: Section | null = null
+      // 生成中タイルの外（捨て先）の区間は、断面生成だけでなく roomOk
+      // （脇の道路判定）も省く。状態として要るのは「最後の捨て先断面で
+      // roomOk だったかとその位置」だけなので、区間の切替時に1回だけ
+      // 評価して prev を復元する。40m区切りの判定位置では評価するので
+      // 区切りの位置自体は変わらない
+      let sinkLastS: number | null = null
+      let sinkTp: TileParts | null = null
       for (const s of ss) {
+        const chunkDue = !tp || s - chunkStart > 40
+        if (tp && this.isSink(tp) && !chunkDue) {
+          sinkLastS = s
+          continue
+        }
+        if (sinkLastS !== null) {
+          prev = roomOk(sinkLastS)
+            ? { s: sinkLastS, v: [], tp: sinkTp!, green: greenAt(sinkLastS) }
+            : null
+          sinkLastS = null
+        }
         if (!roomOk(s)) {
           if (prev) cap(prev)
           prev = null
           continue
         }
         // 40m ごとにタイルを選び直す（前の断面を新しいタイルにも作ってつなぐ）
-        if (!tp || s - chunkStart > 40) {
+        if (chunkDue) {
           this.net.sample(e, s, 0, smp)
           tp = this.tileParts(smp.x, smp.z)
           chunkStart = s
-          prev = prev ? section(prev.s, tp, prev.green) : null
+          prev = prev
+            ? this.isSink(tp)
+              ? { s: prev.s, v: [], tp, green: prev.green }
+              : section(prev.s, tp, prev.green)
+            : null
+        }
+        const curTp = tp as TileParts
+        if (this.isSink(curTp)) {
+          sinkLastS = s
+          sinkTp = curTp
+          continue
         }
         if (prev) {
           // 区間の形は中点で決める（県境で緑フェンスと白ビームが切り替わる）
           const green = greenAt((prev.s + s) / 2)
-          const from = prev.green === green && prev.tp === tp ? prev : section(prev.s, tp, green)
-          const cur = section(s, tp, green)
-          const buf = green ? tp.walkGuardGreen : tp.walkGuard
+          const from = prev.green === green && prev.tp === curTp ? prev : section(prev.s, curTp, green)
+          const cur = section(s, curTp, green)
+          const buf = green ? curTp.walkGuardGreen : curTp.walkGuard
           for (let i = 0; i + 1 < cur.v.length; i++) buf.quad(from.v[i], cur.v[i], from.v[i + 1], cur.v[i + 1])
           prev = cur
         } else {
-          const cur = section(s, tp, greenAt(s))
+          const cur = section(s, curTp, greenAt(s))
           cap(cur)
           prev = cur
         }
       }
-      if (prev) cap(prev)
+      // 捨て先区間で終わった場合は袖部も捨て先行きなので作らない
+      if (prev && sinkLastS === null) cap(prev)
       // 支柱（4m おき＋両端。歩道の縁石の上に立てる。
       // 東京都道のフェンスは絵のアーチが2mごとに支柱を描くので、
       // 立体の支柱は4mおきに細く置いて奥行きを付ける）
       for (const s of guardrailPosts(a, b)) {
+        // 支柱・反射板とも生成中タイルの外（中心線から hw+0.56m 以内）なら省く
+        this.net.sample(e, s, 0, smp)
+        if (this.distToBuildingTile(smp.x, smp.z) > hw + 1) continue
         if (!roomOk(s)) continue
         const green = greenAt(s)
         const lat = green ? GUARDRAIL_FENCE_LAT : GUARDRAIL_POST_LAT
@@ -1900,7 +2057,7 @@ export class RoadBuilder {
         const orange = Math.round(s / 4) % 2 === 0
         this.tileParts(smp.x, smp.z).guardReflectors.add(
           smp.x, smp.y + 0.68, smp.z, Math.atan2(-smp.dz, smp.dx), 0.04, 0.14, 0.18,
-          orange ? new THREE.Color(1.5, 0.62, 0.14) : new THREE.Color(1.35, 1.35, 1.3),
+          orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
     }
@@ -1923,7 +2080,7 @@ export class RoadBuilder {
       v = this.layout.isApproach(e)
       const out: Beside = { d: 0, level: false }
       for (let s = J.trimStart[e.id]; !v && s <= s1; s += 3) {
-        this.layout.underpass.beside(e, side, s, walk * 2, out)
+        this.beside(e, side, s, walk * 2, out)
         v = out.d <= (out.level ? walk * 2 : walk + 0.35)
       }
       this.solid.set(key, v)
@@ -1933,6 +2090,24 @@ export class RoadBuilder {
   private solid = new Map<number, boolean>()
 
   private buildEdgeSurface(edge: Edge, trimmed: Edge): void {
+    // エッジは外接矩形+80m のタイル全部に索引されるため、生成中タイルと
+    // 重ならないエッジ（余白分だけかかる等）は refine ごと省ける。
+    // piece の部品は中点のタイルに全部入るので、中点が外の piece も
+    // 捨てるだけであり生成自体を省く（長いエッジをタイルごとに全長
+    // 作り直す重複が主因。出力は変わらない）
+    if (this.buildingKey !== null) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+      for (let i = 0; i < trimmed.pointCount; i++) {
+        if (trimmed.xs[i] < minX) minX = trimmed.xs[i]
+        if (trimmed.xs[i] > maxX) maxX = trimmed.xs[i]
+        if (trimmed.zs[i] < minZ) minZ = trimmed.zs[i]
+        if (trimmed.zs[i] > maxZ) maxZ = trimmed.zs[i]
+      }
+      if (
+        maxX < this.buildingTx * ROAD_TILE || minX >= (this.buildingTx + 1) * ROAD_TILE ||
+        maxZ < this.buildingTz * ROAD_TILE || minZ >= (this.buildingTz + 1) * ROAD_TILE
+      ) return
+    }
     const built = this.refine(edge, trimmed)
     const { e, lay } = built
     const n = e.pointCount
@@ -1943,7 +2118,10 @@ export class RoadBuilder {
     while (start < n - 1) {
       let end = start + 1
       while (end < n - 1 && e.cum[end] - e.cum[start] < PIECE_LEN) end++
-      this.buildPiece(e, start, end, hw, rx, rz, scale, motorway, lay)
+      const mid = (start + end) >> 1
+      if (this.inBuildingTile(e.xs[mid], e.zs[mid])) {
+        this.buildPiece(e, start, end, hw, rx, rz, scale, motorway, lay)
+      }
       start = end
     }
   }
@@ -2029,7 +2207,7 @@ export class RoadBuilder {
     const near: Beside = { d: Infinity, level: false }
     // 隣の車道・掘割・ランプまでのすき間に収める（Underpass.ts）。同じ高さの車道との間は半分ずつ受け持つ
     const room = (s: number, max: number): number => {
-      this.layout.underpass.beside(e, side, s, max, near)
+      this.beside(e, side, s, max, near)
       return near.level ? near.d / 2 : near.d - 0.35
     }
     const medianWidth = (s: number, full: boolean): number => {
@@ -2124,7 +2302,15 @@ export class RoadBuilder {
         this.net.sample(e, s, 0, smp)
         tp = this.tileParts(smp.x, smp.z)
         chunkStart = s
-        prev = prev ? section(prevS, tp) : null
+        prev = prev && !this.isSink(tp) ? section(prevS, tp) : prev
+      }
+      if (this.isSink(tp)) {
+        // 生成中タイルの外の区間は捨てるだけ。断面生成（脇の道路判定・
+        // 頂点生成）を省き、位置だけ保つ。次に生成中タイルへ入る区間では
+        // prevS から断面を作り直すので継ぎ目は変わらない
+        prev ??= { plant: 0, none: true, bike: null, v: [] }
+        prevS = s
+        continue
       }
       const cur = section(s, tp)
       // 分離帯の切れ目（交差点の近く）は植え込みを作らず、分離帯の幅を舗装で埋める
@@ -2199,6 +2385,8 @@ export class RoadBuilder {
         tp = this.tileParts(m.x, m.z)
         chunk = A.s
       }
+      // 生成中タイルの外の区間は捨てるだけなので、天井・壁・型の生成を省く
+      if (this.isSink(tp)) continue
       const wall = tp.walls
       // 区間は、両端のどちらかが開いていれば開口にする
       const open = prof.open[k] === 1 || prof.open[k + 1] === 1
@@ -2244,7 +2432,7 @@ export class RoadBuilder {
             )
             tp.wallReflectors.add(
               A.x + A.rx * lat, A.y + 1.1, A.z + A.rz * lat,
-              yawP, 0.08, 0.3, 0.3, new THREE.Color(1.6, 0.7, 0.12),
+              yawP, 0.08, 0.3, 0.3, REFLECTOR_PORTAL,
             )
           }
           const midLat = (A.l + A.r) / 2
@@ -2326,8 +2514,14 @@ export class RoadBuilder {
     // 閉じた区間だけに置く。位置は s の倍数で決め、タイル境目で重ならない
     {
       const at = (sPos: number) => {
-        let k = 0
-        while (k + 1 < n && prof.s[k + 1] < sPos) k++
+        // prof.s は昇順。長いトンネルで設備ごとに先頭から探さない
+        let lo = 0, hi = n - 1
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1
+          if (prof.s[mid] < sPos) lo = mid
+          else hi = mid - 1
+        }
+        const k = lo
         const A = sts[k], B = sts[Math.min(k + 1, n - 1)]
         const u = B.s > A.s ? Math.max(0, Math.min(1, (sPos - A.s) / (B.s - A.s))) : 0
         const mix = (x: number, y: number) => x + (y - x) * u
@@ -2343,7 +2537,7 @@ export class RoadBuilder {
       const s0 = prof.s[0], s1 = prof.s[n - 1]
       for (const sPos of positionsInRange(s0, s1, TUNNEL_STEP.emergencyExit, 50, 20)) {
         const st = at(sPos)
-        if (st.open || st.ceil < 3.4) continue
+        if (st.open || st.ceil < 3.4 || !this.inBuildingTile(st.x, st.z)) continue
         const tpF = this.tileParts(st.x, st.z)
         const dx = st.rz, dz = -st.rx
         // 両壁に非常口表示（それぞれの進行方向を向く）
@@ -2361,7 +2555,7 @@ export class RoadBuilder {
         if (st.open) continue
         const side = Math.round(sPos / TUNNEL_STEP.fireBox) % 2 === 0 ? -1 : 1
         const wall = side < 0 ? st.wallL : st.wallR
-        if (Number.isNaN(wall)) continue
+        if (Number.isNaN(wall) || !this.inBuildingTile(st.x, st.z)) continue
         const tpF = this.tileParts(st.x, st.z)
         const lat = wall - side * 0.18
         tpF.fireBoxes.add(
@@ -2371,7 +2565,7 @@ export class RoadBuilder {
       }
       for (const sPos of positionsInRange(s0, s1, TUNNEL_STEP.jetFan, 60, 30)) {
         const st = at(sPos)
-        if (st.open || st.ceil < 4.6) continue
+        if (st.open || st.ceil < 4.6 || !this.inBuildingTile(st.x, st.z)) continue
         const tpF = this.tileParts(st.x, st.z)
         const yawF = Math.atan2(st.rx, st.rz)
         const cy = st.y + st.ceil - 0.78
@@ -2385,7 +2579,7 @@ export class RoadBuilder {
       }
       for (const sPos of positionsInRange(s0, s1, TUNNEL_STEP.camera, 100, 25)) {
         const st = at(sPos)
-        if (st.open || st.ceil < 3.8) continue
+        if (st.open || st.ceil < 3.8 || !this.inBuildingTile(st.x, st.z)) continue
         const tpF = this.tileParts(st.x, st.z)
         const lat = Number.isNaN(st.wallR) ? st.r - 0.6 : st.wallR - 0.55
         tpF.cameras.add(
@@ -2410,34 +2604,60 @@ export class RoadBuilder {
   /** アンダーパスの出入口の坂の擁壁（脇の地表の少し上まで。地表の高さに追いつくと縁石くらいまで下がる） */
   private buildRetainingWalls(e: Edge, lay: EdgeLayout): void {
     const n = Math.max(2, Math.ceil(e.length / 4) + 1)
-    let tp: TileParts | null = null
+    // 断面の素データ（頂点はタイルごとに作り直す）
+    type ColData = { c: Cross; t: number; s: number }
     type Col = { x: number; z: number; top: number; b: number; t: number; st: { rx: number; rz: number; s: number } }
     for (const side of [-1, 1]) {
-      let prev: Col | null = null
-      for (let k = 0; k < n; k++) {
-        const s = (e.length * k) / (n - 1)
-        const c = crossAt(e, lay, s)
-        const t = side < 0 ? c.wallL : c.wallR
-        tp ??= this.tileParts(c.x, c.z)
-        if (Number.isNaN(t)) {
-          prev = null
-          continue
-        }
+      // タイルは40mごとに選び直す。以前はエッジ先頭のタイルに全部入れて
+      // いたため、タイル境界を越えた先の擁壁は先頭タイル側でしか生成されず、
+      // 境界の先のタイルだけ表示される場面で擁壁が欠けていた
+      let tp: TileParts | null = null
+      let chunkStart = -Infinity
+      let prev: ColData | null = null
+      let prevCol: Col | null = null
+      let prevTp: TileParts | null = null
+      const makeCol = (d: ColData, parts: TileParts): Col => {
+        const { c, t, s } = d
         const x = c.x + c.rx * t, z = c.z + c.rz * t
         const out = t + side * 0.6
         const rise = this.layout.underpass.surfaceY(c.x + c.rx * out, c.z + c.rz * out, c.y, e) - c.y
         const top = c.y + Math.max(0, rise) + CUT_PARAPET * Math.max(0.2, Math.min(1, rise / 0.6))
-        const cur: Col = {
+        return {
           x, z, top,
-          b: tp.walls.vertex(x, c.y - 0.3, z, -c.rx * side, 0, -c.rz * side, s / 4, (c.y - 0.3) / 4),
-          t: tp.walls.vertex(x, top, z, -c.rx * side, 0, -c.rz * side, s / 4, top / 4),
+          b: parts.walls.vertex(x, c.y - 0.3, z, -c.rx * side, 0, -c.rz * side, s / 4, (c.y - 0.3) / 4),
+          t: parts.walls.vertex(x, top, z, -c.rx * side, 0, -c.rz * side, s / 4, top / 4),
           st: { rx: c.rx, rz: c.rz, s },
         }
-        if (prev) {
-          tp.walls.quad(prev.b, cur.b, prev.t, cur.t)
-          this.wallCap(tp, prev.x, prev.top, prev.z, prev.st, cur.x, cur.top, cur.z, cur.st)
+      }
+      for (let k = 0; k < n; k++) {
+        const s = (e.length * k) / (n - 1)
+        const c = crossAt(e, lay, s)
+        const t = side < 0 ? c.wallL : c.wallR
+        if (!tp || s - chunkStart > 40) {
+          tp = this.tileParts(c.x, c.z)
+          chunkStart = s
+          if (tp !== prevTp) prevCol = prev && !this.isSink(tp) ? makeCol(prev, tp) : null
+          prevTp = tp
+        }
+        if (Number.isNaN(t)) {
+          prev = null
+          prevCol = null
+          continue
+        }
+        const cur: ColData = { c, t, s }
+        if (this.isSink(tp)) {
+          // 生成中タイルの外は捨てるだけ。地表高さの判定も含め生成を省く
+          prev = cur
+          prevCol = null
+          continue
+        }
+        const curCol = makeCol(cur, tp)
+        if (prevCol) {
+          tp.walls.quad(prevCol.b, curCol.b, prevCol.t, curCol.t)
+          this.wallCap(tp, prevCol.x, prevCol.top, prevCol.z, prevCol.st, curCol.x, curCol.top, curCol.z, curCol.st)
         }
         prev = cur
+        prevCol = curCol
       }
     }
   }
@@ -2941,7 +3161,17 @@ export class RoadBuilder {
                 // 高架の一部は透明板（景色を残す）、掘割・地上は金属パネル
                 const kind = barrierKind(roadHash01(e.id, side + 9, block), elevated, cut) === 'clear'
                   ? 'clear' : barrierVariant(e.id, side, block) === 1 ? 'metal' : 'mixed'
-                if (kind !== pBarKind) { pBarB = pBarT = -1; lastBarS = -Infinity; pBarKind = kind }
+                if (kind !== pBarKind) {
+                  // 透明/金属の切替で前区間の末端（最大7m手前）から切替点まで
+                  // すき間が空かないよう、旧素材の帯を切替点まで伸ばして閉じる
+                  if (pBarB >= 0 && pBarKind !== null) {
+                    const old = pBarKind === 'clear' ? tp.barrierClear : pBarKind === 'metal' ? tp.barrierMetal : tp.barrier
+                    const ob = old.vertex(x, top + 0.4, z, -rx[i] * side, 0, -rz[i] * side, u, 0)
+                    const ot = old.vertex(x, top + 2.25, z, -rx[i] * side, 0, -rz[i] * side, u, 1)
+                    old.quad(pBarB, ob, pBarT, ot)
+                  }
+                  pBarB = pBarT = -1; lastBarS = -Infinity; pBarKind = kind
+                }
                 if (e.cum[i] - lastBarS >= 7 || pBarB < 0) {
                   const bar = kind === 'clear' ? tp.barrierClear : kind === 'metal' ? tp.barrierMetal : tp.barrier
                   const bb = bar.vertex(x, top + 0.4, z, -rx[i] * side, 0, -rz[i] * side, u, 0)
@@ -3122,18 +3352,17 @@ export class RoadBuilder {
       const h = y - SLAB - gy
       // 橋脚の形式（壁式・2柱式・円柱・T形）。footprint は従来の判定範囲内に収める
       const tintV = 0.85 + structureHash(e.id, 131, Math.round(s / pillarStep)) * 0.15
-      const tint = new THREE.Color(tintV, tintV * 0.99, tintV * 0.97)
       const kind = pierKind(h, e.width, roadHash01(e.id, 501, Math.round(s / pillarStep)))
       if (kind === 'twin') {
         for (const off of twinPierOffsets(across)) {
-          tp.roundPiers.add(x + rx[i] * off, gy + h / 2, z + rz[i] * off, yaw(i), 1.5, h, 1.5, tint)
+          tp.roundPiers.addRgb(x + rx[i] * off, gy + h / 2, z + rz[i] * off, yaw(i), 1.5, h, 1.5, tintV, tintV * 0.99, tintV * 0.97)
         }
       } else if (kind === 'round') {
-        tp.roundPiers.add(x, gy + h / 2, z, yaw(i), 2.0, h, 2.0, tint)
+        tp.roundPiers.addRgb(x, gy + h / 2, z, yaw(i), 2.0, h, 2.0, tintV, tintV * 0.99, tintV * 0.97)
       } else if (kind === 't') {
-        tp.pillars.add(x, gy + h / 2, z, yaw(i), 1.9, h, Math.min(across, 2.4), tint)
+        tp.pillars.addRgb(x, gy + h / 2, z, yaw(i), 1.9, h, Math.min(across, 2.4), tintV, tintV * 0.99, tintV * 0.97)
       } else {
-        tp.pillars.add(x, gy + h / 2, z, yaw(i), 2.2, h, across, tint)
+        tp.pillars.addRgb(x, gy + h / 2, z, yaw(i), 2.2, h, across, tintV, tintV * 0.99, tintV * 0.97)
       }
       // フーチング（基礎の張り出し）と支承（桁と橋脚の間の沓）
       tp.footings.add(x, gy + 0.3, z, yaw(i), 3.0, 0.6, across + 0.7)
@@ -3203,14 +3432,13 @@ export class RoadBuilder {
         const orange = hash01(e.id, 73, Math.round(s / 24)) < 0.5
         tp.delineators.add(
           smp.x, smp.y + PARAPET + 0.3, smp.z, Math.atan2(-smp.dz, smp.dx), 0.09, 0.6, 0.17,
-          orange ? new THREE.Color(1.5, 0.62, 0.14) : new THREE.Color(1.35, 1.35, 1.3),
+          orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
     }
 
     if (motorway && !tunnel && lay) {
       const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-      const gearGalv = new THREE.Color(0.55, 0.58, 0.6)
       // 急カーブ警告（既存の赤矢印板に加える黄色菱形。曲率が大きい所だけ疎に）
       for (let s = Math.ceil((startS - 45) / 90) * 90 + 45; s < endS; s += 90) {
         if (s < 60 || s > e.length - 60) continue
@@ -3227,7 +3455,7 @@ export class RoadBuilder {
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
         if (Number.isNaN(wall)) continue
         this.net.sample(e, s, wall - side * 0.18, smp)
-        tp.roadsideGear.add(smp.x, smp.y + 1.5, smp.z, 0, 0.09, 2.2, 0.09, gearGalv)
+        tp.roadsideGear.add(smp.x, smp.y + 1.5, smp.z, 0, 0.09, 2.2, 0.09, GEAR_GALV)
         this.net.sample(e, s - 0.08, wall - side * 0.18, smp)
         const list = dh > 0 ? tp.curveFacesL : tp.curveFacesR
         list.add(smp.x, smp.y + 2.15, smp.z, Math.atan2(-smp.dx, -smp.dz), 0.95, 0.95, 1)
@@ -3244,9 +3472,9 @@ export class RoadBuilder {
         const wid = 1.4 + structureHash(e.id, 303, k) * 1.8
         this.net.sample(e, s, lat, smp)
         const v = 0.82 + structureHash(e.id, 304, k) * 0.3
-        tp.roadPatches.add(
+        tp.roadPatches.addRgb(
           smp.x, smp.y + yOff + 0.02, smp.z, Math.atan2(-smp.dz, smp.dx), len, 1, wid,
-          new THREE.Color(v, v, v), Math.atan(smp.grade),
+          v, v, v, Math.atan(smp.grade),
         )
       }
     }
@@ -3290,7 +3518,7 @@ export class RoadBuilder {
         const orange = roadHash01(e.id, 602, Math.round(sPos)) < 0.5
         tp.wallReflectors.add(
           smp.x, smp.y + 0.62, smp.z, Math.atan2(-smp.dz, smp.dx), 0.05, 0.16, 0.22,
-          orange ? new THREE.Color(1.5, 0.62, 0.14) : new THREE.Color(1.35, 1.35, 1.3),
+          orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
       // 排水口（スカッパー。壁の根元に暗い開口、20m間隔）

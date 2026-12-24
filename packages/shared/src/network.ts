@@ -7,12 +7,36 @@
  *
  * network.json は tools/road/build-network.ts が OSM から作る。
  */
+import { buildChunkedFromEdges, type ChunkedRoadCsr } from './csr/chunkedRoadCsr.ts'
+
+export * from './csr/roadCsr.ts'
+export * from './csr/chunkedRoadCsr.ts'
 
 /**
  * 道路の種類
  *   motorway 首都高・高速道路 / trunk 主要国道 / primary 国道・主要都道 / secondary 都道
  *   tertiary 区道などの幹線 / residential 区道・生活道路 / service 施設内・ビルの間の道
  */
+/** エッジ列が ID 昇順か（edgeById の二分探索可否） */
+function isIdSorted(list: readonly { id: number }[]): boolean {
+  for (let i = 1; i < list.length; i++) if (list[i].id <= list[i - 1].id) return false
+  return true
+}
+
+/** ID 昇順のエッジ列を二分探索で引く */
+function findByIdSorted<T extends { id: number }>(list: readonly T[], id: number): T | undefined {
+  let lo = 0
+  let hi = list.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const v = list[mid].id
+    if (v === id) return list[mid]
+    if (v < id) lo = mid + 1
+    else hi = mid - 1
+  }
+  return undefined
+}
+
 /** union-find の根を反復で引く（経路圧縮つき）。再帰だと成分が深いときにスタックが溢れる */
 function findRoot(parent: number[], i: number): number {
   let root = i
@@ -714,6 +738,13 @@ export class RoadNetwork {
   private edgeMap: Map<number, Edge> | null = null
   private allEdgeMap: Map<number, Edge> | null = null
   /**
+   * edges / allEdges が ID 昇順か。昇順なら edgeById / allEdgeById は
+   * 二分探索で引き、ID→Edge の Map（部分構築では常駐分でも数十MB級）を
+   * 作らない。タイル追加で順序が崩れたら Map 方式へ戻る
+   */
+  private edgesSorted = false
+  private allEdgesSorted = false
+  /**
    * 方向規制（部分構築のときだけ保持する。走行中のタイル追加で、新しく
    * 常駐したエッジへ規制を当て直すために要る。全域構築では構築後に捨てる）
    */
@@ -741,6 +772,7 @@ export class RoadNetwork {
       }
     }
     this.edges = data.edges.map((e) => new Edge(e, this.simOnly))
+    this.edgesSorted = isIdSorted(this.edges)
     this.points = data.points
     const turns = data.turns
     // 部分構築では走行中にタイルを追加する（addEdges）ため方向規制を保持する。
@@ -777,6 +809,10 @@ export class RoadNetwork {
       maxEdgeId + 1,
       this.allEdges.length,
     )
+    this.allEdgesSorted = isIdSorted(this.allEdges)
+    // 昇順なら二分探索で引けるので、構築中に作られた ID Map は捨てる
+    if (this.edgesSorted) this.edgeMap = null
+    if (this.allEdgesSorted) this.allEdgeMap = null
     // simOnly では信号・一時停止の割り当てが終わった points（交差点名等）を常駐させない
     if (this.simOnly) (this as { points: PointData[] }).points = []
   }
@@ -785,6 +821,7 @@ export class RoadNetwork {
   edgeById(id: number): Edge | undefined {
     const direct = this.edges[id]
     if (direct?.id === id) return direct
+    if (this.edgesSorted) return findByIdSorted(this.edges, id)
     this.edgeMap ??= new Map(this.edges.map((e) => [e.id, e]))
     return this.edgeMap.get(id)
   }
@@ -793,8 +830,23 @@ export class RoadNetwork {
   allEdgeById(id: number): Edge | undefined {
     const direct = this.allEdges[id]
     if (direct?.id === id) return direct
+    if (this.allEdgesSorted) return findByIdSorted(this.allEdges, id)
     this.allEdgeMap ??= new Map(this.allEdges.map((e) => [e.id, e]))
     return this.allEdgeMap.get(id)
+  }
+
+  /**
+   * 全属性保持のクライアント向け CSR（ChunkedRoadCsr）へ詰め替えた写しを作る。
+   * compactForSimulation と違い name / ref / dest・規制・テーパー・転回禁止も保持する。
+   * この RoadNetwork 自体は変更しない。常駐を減らすには、詰め替え後に
+   * 呼び出し側が RoadNetwork への参照を捨て、以降は CSR の
+   * viewById / sampleById / route / チャンク破棄で扱うこと
+   * （接続手順は docs/r2-muse-csr.md）。
+   * chunkSize は1チャンクのエッジ数。タイル単位で常駐管理する場合は
+   * 部分構築した RoadNetwork ごとに呼んでチャンクを取り出す形が基本。
+   */
+  toChunkedCsr(chunkSize = 65536): ChunkedRoadCsr {
+    return buildChunkedFromEdges(this.allEdges, chunkSize)
   }
 
   /**
@@ -823,6 +875,12 @@ export class RoadNetwork {
     // ---- 1. エッジ本体（常駐済みは除去） ----
     const fresh: EdgeData[] = []
     for (const d of data.edges) if (!this.edgeById(d.id)) fresh.push(d)
+    // 末尾追加で ID 昇順が崩れるため、以降の ID 引きは Map 方式に戻す
+    // （Map は必要になった時点で現在の常駐分から作り、追加分は下で追随させる）
+    if (fresh.length) {
+      this.edgesSorted = false
+      this.allEdgesSorted = false
+    }
     for (let i = 0; i < fresh.length; i++) {
       const e = new Edge(fresh[i], this.simOnly)
       added.push(e)

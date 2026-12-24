@@ -2,7 +2,7 @@
  * ほかのプレイヤーの車（ナンバー・名前付き）。届いた位置になめらかに追いつくように動かす。
  */
 import * as THREE from 'three'
-import { isTwoWheelModel, sanitizeCarOptions, sanitizeUserId, type FarPlayer, type PlayerMeta, type RemotePlayer } from '@shutoko/shared'
+import { isTwoWheelModel, sanitizeCarOptions, sanitizeUserId, type CarOptions, type FarPlayer, type PlayerMeta, type RemotePlayer } from '@shutoko/shared'
 import {
   buildCarModel,
   createBodyMaterial,
@@ -57,7 +57,6 @@ interface Entry {
   reverseMat: THREE.MeshBasicMaterial
   geo: CarGeometry
   plates: THREE.Mesh[]
-  plateKey: string
   label: THREE.Sprite | null
   name: string
   /** 表示ID（検証済みの形だけ。なければ undefined） */
@@ -76,7 +75,17 @@ interface Entry {
   fogMat: THREE.MeshBasicMaterial
   indicatorsL: THREE.Mesh
   indicatorsR: THREE.Mesh
-  optsKey: string
+  indMat: THREE.MeshBasicMaterial
+  /** 前回受け取った装備の生の値（変わったときだけ整え直す。setList は毎tick来るので JSON 化しない） */
+  optsSeen: unknown[] | null
+  /** 整えた装備（灯火の色付けで毎フレーム整え直さない） */
+  opts: CarOptions
+  /** 前回受け取ったナンバーの生の値 */
+  plateSeen: unknown[] | null
+  /** ナンバーのテクスチャ（前後で共有。差し替え・切断時に解放する） */
+  plateTex: THREE.Texture | null
+  /** 前回受け取った表示IDの生の値（検証の正規表現を毎tick回さない） */
+  userIdRaw: unknown
 }
 
 export class RemotePlayers {
@@ -91,6 +100,8 @@ export class RemotePlayers {
   private transparent = false
   /** 夜の明るさ（ヘッドライトなど） */
   private level = 1
+  /** setNight で最後に当てた明るさ（同じなら全員の灯火を塗り直さない） */
+  private nightLevel = NaN
   myId = -1
 
   setGlassTransparent(on: boolean): void {
@@ -111,12 +122,17 @@ export class RemotePlayers {
   }
 
   setNight(night: number): void {
-    this.level = 0.45 + 0.55 * night
+    const level = 0.45 + 0.55 * night
+    // 昼・夜の間は明るさが変わらないので、毎フレーム全員の灯火を塗り直さない
+    // （新しく来た人は setList 側で塗る）
+    if (level === this.nightLevel) return
+    this.nightLevel = level
+    this.level = level
     for (const e of this.entries.values()) this.applyLampColors(e)
   }
 
   private applyLampColors(e: Entry): void {
-    const o = sanitizeCarOptions(e.target.opts, e.target.model)
+    const o = e.opts
     // 本人の L キー切り替えを優先。届いていない（古いクライアント）場合は時刻で自動判定
     const on = e.target.lights ?? this.level > 0.45 + 0.55 * 0.3
     // パッシング中は昼でもヘッドライトを表示して強く光らせる
@@ -167,8 +183,9 @@ export class RemotePlayers {
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
-          group, bodyGroup, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
-          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, optsKey: '',
+          group, bodyGroup, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], label: null, name: '', target: p, seen: now,
+          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, indMat,
+          optsSeen: null, opts: sanitizeCarOptions(p.opts, p.model), plateSeen: null, plateTex: null, userIdRaw: undefined,
         }
         this.entries.set(p.id, e)
       }
@@ -190,31 +207,49 @@ export class RemotePlayers {
         e.fog.geometry = e.geo.fog
         e.indicatorsL.geometry = e.geo.indicatorsL
         e.indicatorsR.geometry = e.geo.indicatorsR
-        e.plateKey = ''
+        // 車種で装備の整え方（タクシー・軽バンの固定等）とナンバーの並びが変わるので当て直す
+        e.optsSeen = null
+        e.plateSeen = null
       }
       e.reverse.visible = p.v < -0.3
       e.target = p
-      this.applyLampColors(e)
-      // 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）
-      const optsKey = JSON.stringify(p.opts ?? null)
-      if (optsKey !== e.optsKey) {
-        e.optsKey = optsKey
-        setGlassSmoke(e.rearGlassMat, sanitizeCarOptions(p.opts, p.model).smoke)
+      // 装備（リアガラススモーク・フォグランプ・ヘッドライトの色）。
+      // 毎tick届くので、JSON 化せず生の値を1つずつ比べて、変わったときだけ整えて当て直す
+      const rawOpts = p.opts as Partial<CarOptions> | undefined
+      const seen = e.optsSeen
+      if (
+        !seen ||
+        seen[0] !== (p.model ?? 'sedan') || seen[1] !== rawOpts?.smoke || seen[2] !== rawOpts?.fog ||
+        seen[3] !== rawOpts?.head || seen[4] !== rawOpts?.wheelAspect || seen[5] !== rawOpts?.wheelMaterial ||
+        seen[6] !== rawOpts?.wheelColor || seen[7] !== rawOpts?.caliper || seen[8] !== rawOpts?.rideHeightMm
+      ) {
+        e.optsSeen = [
+          p.model ?? 'sedan', rawOpts?.smoke, rawOpts?.fog, rawOpts?.head, rawOpts?.wheelAspect,
+          rawOpts?.wheelMaterial, rawOpts?.wheelColor, rawOpts?.caliper, rawOpts?.rideHeightMm,
+        ]
         const o = sanitizeCarOptions(p.opts, p.model)
+        e.opts = o
+        setGlassSmoke(e.rearGlassMat, o.smoke)
         // 車高（タイヤは地面に残し、車体側だけ上下させる）
         e.bodyGroup.position.y = o.rideHeightMm / 1000
         setCaliperColor(e.mat, o.caliper, o.wheelMaterial)
         for (const w of e.wheels)
-          w.material = this.wheelsEnabled ? createWheelMaterial(sanitizeCarOptions(p.opts, p.model)) : createSimpleWheelMaterial()
-        this.applyLampColors(e)
+          w.material = this.wheelsEnabled ? createWheelMaterial(o) : createSimpleWheelMaterial()
       }
+      this.applyLampColors(e)
       e.seen = now
       e.mat.color.set(p.color || '#cccccc')
-      const key = `${p.model}:${JSON.stringify(p.plate)}`
-      if (key !== e.plateKey) {
-        e.plateKey = key
-        for (const m of e.plates) e.bodyGroup.remove(m)
+      const plateSeen = e.plateSeen
+      if (
+        !plateSeen ||
+        plateSeen[0] !== (p.model ?? 'sedan') || plateSeen[1] !== p.plate.kind || plateSeen[2] !== p.plate.region ||
+        plateSeen[3] !== p.plate.classNo || plateSeen[4] !== p.plate.kana || plateSeen[5] !== p.plate.number ||
+        plateSeen[6] !== p.plate.illuminated
+      ) {
+        e.plateSeen = [p.model ?? 'sedan', p.plate.kind, p.plate.region, p.plate.classNo, p.plate.kana, p.plate.number, p.plate.illuminated]
+        this.disposePlates(e)
         const tex = plateTexture(p.plate, isTwoWheelModel(p.model))
+        e.plateTex = tex
         const r = createPlateMesh(tex, p.plate.kind === 'private' && p.plate.illuminated === true)
         r.position.set(e.geo.plateRear.x, e.geo.plateRear.y, e.geo.plateRear.z ?? 0)
         r.rotation.y = -Math.PI / 2
@@ -229,7 +264,11 @@ export class RemotePlayers {
         e.bodyGroup.add(...e.plates)
       }
       // 車の上の名前（付近に表示IDを「@xxxxx」と小さく薄く出す）
-      const userId = sanitizeUserId(p.userId)
+      if (p.userId !== e.userIdRaw) {
+        e.userIdRaw = p.userId
+        e.userId = sanitizeUserId(p.userId)
+      }
+      const userId = e.userId
       if (p.name !== e.name || userId !== e.userId) {
         e.name = p.name
         e.userId = userId
@@ -246,11 +285,28 @@ export class RemotePlayers {
     }
   }
 
+  /** ナンバーの板とテクスチャを解放する（差し替え・切断時。以前は外すだけで GPU 側に残っていた） */
+  private disposePlates(e: Entry): void {
+    for (const m of e.plates) {
+      e.bodyGroup.remove(m)
+      m.geometry.dispose()
+      ;(m.material as THREE.Material).dispose()
+    }
+    e.plates = []
+    e.plateTex?.dispose()
+    e.plateTex = null
+  }
+
   /** 遠方一覧（2秒ごと）を受け取る。3Dモデルは作らない */
   setFarList(list: FarPlayer[], now: number): void {
     for (const p of list) {
       if (p.id === this.myId) continue
-      this.far.set(p.id, { x: p.x, z: p.z, h: p.h, v: p.v, seen: now })
+      const f = this.far.get(p.id)
+      if (f) {
+        f.x = p.x; f.z = p.z; f.h = p.h; f.v = p.v; f.seen = now
+      } else {
+        this.far.set(p.id, { x: p.x, z: p.z, h: p.h, v: p.v, seen: now })
+      }
     }
   }
 
@@ -264,13 +320,16 @@ export class RemotePlayers {
 
   /** 地図用の位置・名前・向き（近傍＋遠方） */
   get positions(): OtherPlayer[] {
-    const out: OtherPlayer[] = [...this.entries.values()].map((e) => ({
-      x: e.group.position.x,
-      z: e.group.position.z,
-      name: e.name,
-      userId: e.userId,
-      heading: e.heading,
-    }))
+    const out: OtherPlayer[] = []
+    for (const e of this.entries.values()) {
+      out.push({
+        x: e.group.position.x,
+        z: e.group.position.z,
+        name: e.name,
+        userId: e.userId,
+        heading: e.heading,
+      })
+    }
     for (const [id, f] of this.far) {
       if (this.entries.has(id)) continue
       const m = this.meta.get(id)
@@ -280,7 +339,9 @@ export class RemotePlayers {
   }
 
   get count(): number {
-    return this.entries.size + [...this.far.keys()].filter((id) => !this.entries.has(id)).length
+    let n = this.entries.size
+    for (const id of this.far.keys()) if (!this.entries.has(id)) n++
+    return n
   }
 
   /** 追従・視点の対象選び用の一覧（horn / flash は後ろからのクラクション＋パッシング判定用、model は他車エンジン音用） */
@@ -367,12 +428,14 @@ export class RemotePlayers {
         e.reverseBeeper?.stop()
         this.root.remove(e.group)
         if (e.label) disposeLabel(e.label)
+        this.disposePlates(e)
         disposeBodyMaterial(e.mat)
         disposeBodyMaterial(e.rearGlassMat)
         e.headsMat.dispose()
         e.fogMat.dispose()
         e.lightsMat.dispose()
         e.reverseMat.dispose()
+        e.indMat.dispose()
         this.entries.delete(id)
         continue
       }

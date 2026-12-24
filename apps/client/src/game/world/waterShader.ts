@@ -30,8 +30,8 @@ export interface WaterTierParams {
 const TIER_PARAMS: Record<WaterTier, WaterTierParams> = {
   0: { normalSamples: 2, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true },
   1: { normalSamples: 3, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true },
-  2: { normalSamples: 3, microWaves: true, planarSize: 512, planarInterval: 3, planarBlurTaps: 1, shoreFoam: true },
-  3: { normalSamples: 3, microWaves: true, planarSize: 1024, planarInterval: 2, planarBlurTaps: 3, shoreFoam: true },
+  2: { normalSamples: 3, microWaves: true, planarSize: 512, planarInterval: 3, planarBlurTaps: 3, shoreFoam: true },
+  3: { normalSamples: 3, microWaves: true, planarSize: 1024, planarInterval: 2, planarBlurTaps: 5, shoreFoam: true },
 }
 
 export function clampWaterTier(v: unknown): WaterTier {
@@ -271,4 +271,54 @@ export function shoreFoamStrength(rain: number, viewDistM: number): number {
   const t = Math.min(1, Math.max(0, (viewDistM - 420) / (1100 - 420)))
   const distFade = 1 - t * t * (3 - 2 * t)
   return (1 - 0.4 * r) * distFade
+}
+
+/**
+ * 水域の細分類（見た目の描き分け用。2026-12-24 Muse 18）。
+ * 既存データ（waterData.ts）に水域種別属性は無いので、面積・高さ・
+ * ポリゴン形状（細長さ）から保守的に推定する。属性が将来入ったら
+ * そちらを優先し、この推定はフォールバックにすること。
+ * 0=東京湾・外海 1=港湾・運河 2=大河川 3=都市河川 4=池・お堀
+ */
+export type WaterKind5 = 'bay' | 'harbor' | 'bigRiver' | 'urbanRiver' | 'pond'
+export const WATER_KIND5_CODE: Record<WaterKind5, number> = {
+  bay: 0, harbor: 1, bigRiver: 2, urbanRiver: 3, pond: 4,
+}
+
+export interface WaterShape {
+  /** 主軸方向の細長さ（1=円形、大きいほど川のように細長い） */
+  elongation: number
+  /** 主軸の単位ベクトル（川の流れ方向の推定。符号は任意） */
+  axisX: number
+  axisZ: number
+}
+
+/** 外周リングの点分布から主軸と細長さを求める（PCA） */
+export function waterPolygonShape(flat: number[]): WaterShape {
+  const n = Math.floor(flat.length / 2)
+  if (n < 3) return { elongation: 1, axisX: 1, axisZ: 0 }
+  let mx = 0, mz = 0
+  for (let i = 0; i < n; i++) { mx += flat[i * 2]; mz += flat[i * 2 + 1] }
+  mx /= n; mz /= n
+  let sxx = 0, szz = 0, sxz = 0
+  for (let i = 0; i < n; i++) {
+    const dx = flat[i * 2] - mx, dz = flat[i * 2 + 1] - mz
+    sxx += dx * dx; szz += dz * dz; sxz += dx * dz
+  }
+  const trace = sxx + szz
+  const disc = Math.sqrt(Math.max(0, (sxx - szz) ** 2 + 4 * sxz * sxz))
+  const lMax = (trace + disc) / 2
+  const lMin = Math.max(1e-9, (trace - disc) / 2)
+  let ax = sxz, az = lMax - sxx
+  if (Math.hypot(ax, az) < 1e-9) { ax = 1; az = 0 }
+  const al = Math.hypot(ax, az)
+  return { elongation: Math.sqrt(lMax / lMin), axisX: ax / al, axisZ: az / al }
+}
+
+export function waterKind5(areaM2: number, y: number, elongation = 1): WaterKind5 {
+  if (y > 2.5 || (areaM2 > 0 && areaM2 < 8000)) return 'pond'
+  if (areaM2 >= 400000) return 'bay'
+  if (elongation >= 3.2) return areaM2 >= 60000 ? 'bigRiver' : 'urbanRiver'
+  if (areaM2 >= 60000) return 'harbor'
+  return 'urbanRiver'
 }

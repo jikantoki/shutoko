@@ -84,12 +84,17 @@ interface Tile {
 export class PoiProps {
   readonly group = new THREE.Group()
   private tiles = new Map<string, Tile>()
-  private pendingWorkCount = 0
+  /** データタイルキー → そのデータが入っている内部タイルキー（破棄時の全走査回避） */
+  private byDataTile = new Map<string, Set<string>>()
+  /** 直近 update の中心・表示半径（pendingWork をその場で数えるため） */
+  private lastX = 0
+  private lastZ = 0
+  private lastView = -1
   private geos = new Map<number, THREE.BufferGeometry>()
   private mats = new Map<number, THREE.MeshStandardMaterial>()
   private roads: NearestRoadIndex
   private terrain: Terrain | null
-  private excludeKinds: number[]
+  private excludeKinds: Set<number>
   private resident: PointTileResident<{ poi: [number, number, number][] }>
 
   private constructor(
@@ -100,7 +105,7 @@ export class PoiProps {
   ) {
     this.roads = new NearestRoadIndex(net)
     this.terrain = terrain
-    this.excludeKinds = excludeKinds
+    this.excludeKinds = new Set(excludeKinds)
     this.resident = new PointTileResident<{ poi: [number, number, number][] }>(
       source,
       (key, data) => this.addDataTile(key, data),
@@ -110,10 +115,12 @@ export class PoiProps {
 
   /** データタイル1枚分を配置計画して内部タイルへ足す */
   private addDataTile(key: string, data: { poi: [number, number, number][] }): void {
+    if (this.byDataTile.has(key)) return // 二重計画で小物が重ならないように
     const affected = new Set<Tile>()
+    const touched = new Set<string>()
     for (const [x, z, k] of data?.poi ?? []) {
       if (!Number.isFinite(x) || !Number.isFinite(z)) continue
-      if (k < 0 || k >= STYLES.length || this.excludeKinds.includes(k)) continue
+      if (k < 0 || k >= STYLES.length || this.excludeKinds.has(k)) continue
       const road = this.roads.query(x, z)
       // 道路の方を向ける。道路が遠いもの（公園の中など）は北向き
       const yaw = road && road.dist > 0.5 ? Math.atan2(road.x - x, road.z - z) : 0
@@ -130,15 +137,21 @@ export class PoiProps {
       }
       tile.items.push(item)
       affected.add(tile)
+      touched.add(tileKey)
     }
+    this.byDataTile.set(key, touched)
     // 構築済みタイルは形が古くなるので捨てて再構築対象にする
     for (const tile of affected) if (tile.built) this.disposeTile(tile)
   }
 
   /** データタイル1枚分の配置を内部タイルから外す */
   private removeDataTile(key: string): void {
-    for (const [tileKey, tile] of [...this.tiles]) {
-      if (!tile.items.some((it) => it.dataKey === key)) continue
+    const touched = this.byDataTile.get(key)
+    this.byDataTile.delete(key)
+    if (!touched) return
+    for (const tileKey of touched) {
+      const tile = this.tiles.get(tileKey)
+      if (!tile) continue
       tile.items = tile.items.filter((it) => it.dataKey !== key)
       if (tile.items.length === 0) {
         this.disposeTile(tile)
@@ -171,9 +184,17 @@ export class PoiProps {
     return mat
   }
 
-  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  /** 最終処理ダイアログ用: まだ生成できていないタイル数＋取得中 */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.resident.pendingWork
+    // update の間に計画が終わった分も数に入れるため、その場で数える
+    let work = this.resident.pendingWork
+    if (this.lastView < 0) return work
+    for (const t of this.tiles.values()) {
+      if (t.built) continue
+      const d = Math.hypot(t.cx - this.lastX, t.cz - this.lastZ) - TILE * 0.71
+      if (d < this.lastView) work++
+    }
+    return work
   }
 
   /** メモリ計測用: 形を作って保持しているタイル数 */
@@ -185,19 +206,24 @@ export class PoiProps {
 
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
+    this.lastX = x
+    this.lastZ = z
+    this.lastView = view
     this.resident.update(x, z, view + FETCH_MARGIN, view + FETCH_MARGIN + RETAIN_MARGIN)
     let budget = 12
-    this.pendingWorkCount = 0
     const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
       if (d < view) {
         showTile(this.group, t.group, inFrontRect(t.cx, t.cz, TILE / 2, x, z, front, 250))
         if (!t.built && budget > 0) {
-          this.buildTile(t)
+          try {
+            this.buildTile(t)
+          } catch (e) {
+            this.disposeTile(t) // 部分生成を捨てて未生成に戻す
+            throw e
+          }
           budget--
-        } else if (!t.built) {
-          this.pendingWorkCount++
         }
       } else {
         showTile(this.group, t.group, false)
@@ -207,7 +233,6 @@ export class PoiProps {
   }
 
   private buildTile(tile: Tile): void {
-    tile.built = true
     const byKind = new Map<number, Item[]>()
     for (const it of tile.items) {
       let list = byKind.get(it.k)
@@ -232,6 +257,9 @@ export class PoiProps {
       mesh.computeBoundingSphere()
       tile.group.add(mesh)
     }
+    // 全部作れてから built にする（途中で失敗したら未生成として残し、
+    // 次の update で作り直せるようにする）
+    tile.built = true
   }
 
   private disposeTile(tile: Tile): void {

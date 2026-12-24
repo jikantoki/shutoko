@@ -93,13 +93,19 @@ function pointInPoly(pts: number[], x: number, z: number): boolean {
   return inside
 }
 
-function distToEdge(pts: number[], x: number, z: number): number {
+/**
+ * ポリゴンの辺までの最短距離。limit 未満と分かった時点で打ち切る
+ * （呼び出し側は「limit 以上離れているか」しか見ないため結果は同じ。
+ * 辺の多い大きな面では全辺走査がヤード構築の主因になる）。
+ */
+function distToEdge(pts: number[], x: number, z: number, limit = Infinity): number {
   let best = Infinity
   for (let i = 0; i + 3 < pts.length; i += 2) {
     const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3]
     const dx = bx - ax, dz = bz - az
     const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / Math.max(dx * dx + dz * dz, 1e-6)))
     best = Math.min(best, Math.hypot(x - (ax + dx * t), z - (az + dz * t)))
+    if (best < limit) return best
   }
   return best
 }
@@ -145,8 +151,10 @@ function buildYards(data: LandUseData, terrain: Terrain | null): Map<string, Yar
       for (let gz = -Math.floor((maxZ - minZ) / 64) * 32; gz <= (maxZ - minZ) / 2 && containers < 3500; gz += 32) {
         const x = cx + gx * cos - gz * sin
         const z = cz + gx * sin + gz * cos
-        if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z) < 18) continue
+        // 安いハッシュ判定を先に（条件の組み合わせは同じで結果は変わらない。
+        // 約58%の格子点で辺の全走査を省ける）
         if (hash01(x, z, 1) > 0.42) continue
+        if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z, 18) < 18) continue
         const gy = terrain?.sample(x, z) ?? 0
         const levels = 1 + Math.floor(hash01(x, z, 2) * 3)
         const col = palette[Math.floor(hash01(x, z, 3) * palette.length)]
@@ -165,7 +173,7 @@ function buildYards(data: LandUseData, terrain: Terrain | null): Map<string, Yar
         for (let gz = -90; gz <= 90; gz += 45) {
           const x = cx + gx * cos - gz * sin
           const z = cz + gx * sin + gz * cos
-          if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z) < 45) continue
+          if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z, 45) < 45) continue
           const gy = terrain?.sample(x, z) ?? 0
           const col = new THREE.Color(hash01(x, z, 8) < 0.5 ? 0x8a9299 : 0xc7a23a)
           const fx = Math.cos(longYaw), fz = -Math.sin(longYaw)
@@ -254,5 +262,23 @@ export class LandUse {
   static async load(url: string, terrain: Terrain | null): Promise<LandUse | null> {
     const data = await loadLandUseData(url)
     return data ? new LandUse(data, terrain) : null
+  }
+
+  /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
+  dispose(): void {
+    const geos = new Set<THREE.BufferGeometry>()
+    const mats = new Set<THREE.Material>()
+    this.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geos.add(obj.geometry)
+        const m = obj.material
+        if (Array.isArray(m)) for (const x of m) mats.add(x)
+        else mats.add(m)
+      }
+    })
+    this.group.clear()
+    // テクスチャは textures.ts の共有キャッシュなので捨てない
+    for (const g of geos) g.dispose()
+    for (const m of mats) m.dispose()
   }
 }

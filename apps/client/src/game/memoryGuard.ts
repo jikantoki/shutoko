@@ -15,11 +15,20 @@
  * かえってメモリとフレーム時間を圧迫するため）。
  */
 import type { QualityChoice, QualityLevel } from './quality.ts'
+import { effectiveHeapBudgetBytes } from './memory/budget.ts'
+import type { MemoryStage } from './memory/types.ts'
 
 const MB = 1024 * 1024
 
 /** 劣化段階。0 = 通常、1 = 解像度低下、2 = 表示半径縮小、3 = キャッシュ解放＋さらに縮小、4 = 省メモリ再読み込み提案 */
-export type MemoryStage = 0 | 1 | 2 | 3 | 4
+export type { MemoryStage } from './memory/types.ts'
+
+/**
+ * R2 Muse 13: 適応型メモリ管理（計測・予算・圧迫判定・解放要求・
+ * リーク検出・バッファプール）の新API。既存APIは互換維持。
+ * Game.ts への接続は docs/r2-muse-memory.md 参照。
+ */
+export * from './memory/index.ts'
 
 /** 道路タイル先読みのメモリ方針。auto は画質・端末メモリ・JSヒープ上限から決める */
 export type MemoryMode = 'auto' | 'low' | 'high'
@@ -108,9 +117,13 @@ export interface MemorySample {
 }
 
 export interface MemoryBudget {
+  /** ソフト予算（画質別基準。実効予算はヒープ上限で調整される） */
   heapBytes: number
   geometries: number
   textures: number
+  /** 実効予算算出用（memoryBudgetFor が設定。手組みの場合は省略可） */
+  level?: QualityLevel
+  deviceMemoryGb?: number | null
 }
 
 /**
@@ -138,17 +151,17 @@ const BASE_BUDGET: Record<QualityLevel, MemoryBudget> = {
  */
 export function memoryBudgetFor(level: QualityLevel, deviceMemoryGb: number | null): MemoryBudget {
   const base = BASE_BUDGET[level]
-  if (deviceMemoryGb === null || !Number.isFinite(deviceMemoryGb) || deviceMemoryGb <= 0) return { ...base }
+  if (deviceMemoryGb === null || !Number.isFinite(deviceMemoryGb) || deviceMemoryGb <= 0) return { ...base, level, deviceMemoryGb: null }
   // deviceMemory は8で頭打ちのため、8と出た高・最高では実メモリが
   // それ以上ある可能性を排除できない。デスクトップで通常時に劣化
   // させないよう、この場合は上限を掛けない（低・中は予算自体が
   // 8GB換算の上限より小さいため影響しない）
-  if ((level === 'high' || level === 'ultra') && deviceMemoryGb >= 8) return { ...base }
+  if ((level === 'high' || level === 'ultra') && deviceMemoryGb >= 8) return { ...base, level, deviceMemoryGb }
   // 端末メモリに対するヒープ予算の上限。WebView 全体（GPU・ネイティブ分を
   // 含む）で落ちるため、JS ヒープだけでも端末メモリの2割前後に抑える
   const capRatio = level === 'low' ? 0.2 : level === 'mid' ? 0.22 : 0.3
   const cap = deviceMemoryGb * 1024 * MB * capRatio
-  return { ...base, heapBytes: Math.min(base.heapBytes, Math.max(320 * MB, cap)) }
+  return { ...base, level, deviceMemoryGb, heapBytes: Math.min(base.heapBytes, Math.max(320 * MB, cap)) }
 }
 
 /**
@@ -168,18 +181,26 @@ export function budgetLevelFor(
 }
 
 /**
- * 予算に対する逼迫度（1 = 予算ちょうど）。ヒープ上限が取れる場合は
- * 「上限の78%」も予算として効かせる（上限に張り付く前に劣化させる。
- * 上限の値自体は端末・ブラウザで大きく違うため、画質別予算との
- * 小さい方を取る）。
+ * 予算に対する逼迫度（1 = 予算ちょうど）。
+ *
+ * R2 Muse 13 で「ヒープ上限の78%」一律制約を廃止した。旧方式は
+ * 上限2GB級で高画質でも約1.6GBで劣化が始まり（固定予算が無意味化）、
+ * 上限8GB級でも固定予算で頭打ちになる二重の過剰制限だった。
+ * 新方式は実効予算（memory/budget.ts）を使う: ハード上限＝上限−確保量
+ * （絶対量と割合の両方で決める）を守りつつ、余裕がある環境では
+ * 画質別に上限付きで予算を引き上げる。小さい上限・小さい端末では
+ * 従来と同等以上に守る。持続判定・解放優先・回復は
+ * MemoryPressureController が担う（docs/r2-muse-memory.md）。
  */
 export function memoryPressure(sample: MemorySample, budget: MemoryBudget): number {
   let pressure = 0
   if (sample.heapUsedBytes !== null && sample.heapUsedBytes > 0) {
-    let heapBudget = budget.heapBytes
-    if (sample.heapLimitBytes !== null && sample.heapLimitBytes > 0) {
-      heapBudget = Math.min(heapBudget, sample.heapLimitBytes * 0.78)
-    }
+    const heapBudget = effectiveHeapBudgetBytes({
+      level: budget.level ?? 'low',
+      softHeapBytes: budget.heapBytes,
+      heapLimitBytes: sample.heapLimitBytes,
+      deviceMemoryGb: budget.deviceMemoryGb ?? null,
+    })
     pressure = Math.max(pressure, sample.heapUsedBytes / heapBudget)
   }
   if (budget.geometries > 0) pressure = Math.max(pressure, sample.geometries / budget.geometries)

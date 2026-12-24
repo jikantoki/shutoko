@@ -21,7 +21,7 @@
  */
 import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
-import { insideTollBoothZone } from './tollBoothsData.ts'
+import { insideTollBoothZone, TOLL_BOOTHS } from './tollBoothsData.ts'
 import { footprintCoversTollZone, triangleHitsTollZoneWide } from './tollZone.ts'
 import { insideRoadStructure, isRoadStructureBuilding } from './roadStructuresData.ts'
 import {
@@ -35,6 +35,10 @@ export interface BuildingRequest {
   key: string
   buffer: ArrayBuffer
 }
+
+/** Worker からの返答。形状づくりに失敗したタイルは error だけを返す
+ * （1枚の破損タイルで Worker 全体を無効化しないため。2026-12-24） */
+export type BuildingResponse = BuildingResult | { key: string; error: string }
 
 export interface BuildingResult {
   key: string
@@ -56,6 +60,42 @@ export interface BuildingResult {
   beacons: Float32Array
   /** 屋上設備の置き場所（LOD1 のみ）: 中心x, 屋上高さ, 中心z, 乱数, 中心から壁までの最短距離 の並び */
   rooftops: Float32Array
+}
+
+/**
+ * 料金所ゾーン判定の事前絞り込み（2026-12-24）。
+ * insideTollBoothZone は料金所446件を毎回全走査するため、三角形・頂点ごとに
+ * 呼ぶと LOD2 タイル1枚で数万回×446件になる。100mセルの索引で
+ * 「半径 r 以内に料金所があるか」だけ先に見て、無ければ判定自体を省く。
+ * insideTollBoothZone は広い方でも中心から40m（r2=1600）、狭い方は30m
+ * （r2=900）より遠い料金所を対象外にするので、結果は変わらない。
+ */
+const TOLL_CELL = 100
+let tollGrid: Map<number, number[]> | null = null
+function tollNear(x: number, z: number, r: number): boolean {
+  if (!tollGrid) {
+    tollGrid = new Map()
+    for (let i = 0; i < TOLL_BOOTHS.length; i++) {
+      const b = TOLL_BOOTHS[i]
+      const k = (Math.floor(b.x / TOLL_CELL) + 32768) * 65536 + (Math.floor(b.z / TOLL_CELL) + 32768)
+      const list = tollGrid.get(k)
+      if (list) list.push(i)
+      else tollGrid.set(k, [i])
+    }
+  }
+  const r2 = r * r
+  for (let gx = Math.floor((x - r) / TOLL_CELL); gx <= Math.floor((x + r) / TOLL_CELL); gx++) {
+    for (let gz = Math.floor((z - r) / TOLL_CELL); gz <= Math.floor((z + r) / TOLL_CELL); gz++) {
+      const list = tollGrid.get((gx + 32768) * 65536 + (gz + 32768))
+      if (!list) continue
+      for (const i of list) {
+        const dx = TOLL_BOOTHS[i].x - x
+        const dz = TOLL_BOOTHS[i].z - z
+        if (dx * dx + dz * dz <= r2) return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -88,7 +128,7 @@ function buildingSeed2(cx: number, cz: number): number {
  * LOD2 の頂点ごとに seed2 を付ける。三角形でつながった頂点の塊を1棟とみなし、
  * その外接矩形の中心から乱数を決める（隣と頂点を共有する棟はまとめて1つになる）。
  */
-function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, originZ: number): Uint16Array {
+function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, originZ: number, clsScale: Uint16Array): Uint16Array {
   const vc = position.length / 3
   const parent = new Int32Array(vc)
   for (let i = 0; i < vc; i++) parent[i] = i
@@ -122,7 +162,7 @@ function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, o
       v = buildingSeed2((b[0] + b[1]) / 2, (b[2] + b[3]) / 2)
       cache.set(r, v)
     }
-    out[i] = v
+    out[i] = clsScale[i] | (v & 0x7ff)
   }
   return out
 }
@@ -149,11 +189,9 @@ function computeNormals(pos: ArrayLike<number>, idx: Uint32Array): Int16Array {
     const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2]
     // 外積（長さ＝面積の2倍。大きい三角形ほど重く数える）
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
-    for (const i of [a, b, c]) {
-      acc[i] += nx
-      acc[i + 1] += ny
-      acc[i + 2] += nz
-    }
+    acc[a] += nx; acc[a + 1] += ny; acc[a + 2] += nz
+    acc[b] += nx; acc[b + 1] += ny; acc[b + 2] += nz
+    acc[c] += nx; acc[c + 1] += ny; acc[c + 2] += nz
   }
   const out = new Int16Array(vc * 3)
   for (let i = 0; i < vc; i++) {
@@ -211,7 +249,14 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
   // 高架・JCT の構造物そのものを建物として拾った棟（roadStructuresData.ts。
   // 京橋JCT付近・銀座南・八重洲など）の三角形も描かない
   {
-    const kept: number[] = []
+    // 除外が無いタイルで全三角形を number[] に積み直さないよう、残すかどうかだけを
+    // 1バイト/三角形のマスクに記録し、除外があったときだけ index を作り直す
+    const triCount = Math.floor(index.length / 3)
+    const keepMask = new Uint8Array(triCount)
+    let keptTris = 0
+    // 料金所判定用の三角形座標（毎回配列を作らない）
+    const triXs: [number, number, number] = [0, 0, 0]
+    const triZs: [number, number, number] = [0, 0, 0]
     for (let t = 0; t + 2 < index.length; t += 3) {
       let cx = 0
       let cz = 0
@@ -233,35 +278,54 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
       // 狭いゾーンではキャノピーの側壁・屋根が外に残っていた）
       // 重心だけでなく三角形そのものがゾーンと交わるかでも見る
       // （大きな屋根三角形・壁の線分は重心が外でも車線に被るため。tollZone.ts）
-      const toll =
-        maxY <= 22 &&
-        (insideTollBoothZone(cx, cz, true) ||
-          triangleHitsTollZoneWide(
-            [
-              position[index[t] * 3] * 0.02 + originX,
-              position[index[t + 1] * 3] * 0.02 + originX,
-              position[index[t + 2] * 3] * 0.02 + originX,
-            ],
-            [
-              position[index[t] * 3 + 2] * 0.02 + originZ,
-              position[index[t + 1] * 3 + 2] * 0.02 + originZ,
-              position[index[t + 2] * 3 + 2] * 0.02 + originZ,
-            ],
-          ))
+      let toll = false
+      if (maxY <= 22) {
+        // 重心判定は料金所が40m以内にあるときだけ（tollNear の注記参照）。
+        // 三角形判定は tollZone 側の空間索引で絞られるのでそのまま呼ぶ
+        if (tollNear(cx, cz, 40) && insideTollBoothZone(cx, cz, true)) {
+          toll = true
+        } else {
+          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+          for (let k = 0; k < 3; k++) {
+            const vi = index[t + k] * 3
+            triXs[k] = position[vi] * 0.02 + originX
+            triZs[k] = position[vi + 2] * 0.02 + originZ
+            if (triXs[k] < minX) minX = triXs[k]
+            if (triXs[k] > maxX) maxX = triXs[k]
+            if (triZs[k] < minZ) minZ = triZs[k]
+            if (triZs[k] > maxZ) maxZ = triZs[k]
+          }
+          // ゾーン矩形（半奥行き12m・半幅最大約17.3m）の点は料金所から約21m以内。
+          // 三角形の外接矩形から22m以内に料金所が無ければ交わりようがない
+          const halfDiag = Math.hypot(maxX - minX, maxZ - minZ) / 2
+          if (tollNear((minX + maxX) / 2, (minZ + maxZ) / 2, halfDiag + 22)) {
+            toll = triangleHitsTollZoneWide(triXs, triZs)
+          }
+        }
+      }
       // 道路構造物は足元ポリゴンの中の、天端が構造物の高さ＋2m 以下の三角形だけ消す
       // （重なった隣の高いビルの壁は残す）
       const structure = !toll && maxY <= 26 ? insideRoadStructure(cx, cz) : null
       if (!insideLandmarkHide(cx, cz) && !toll && !(structure && maxY <= structure.h + 2)) {
-        kept.push(index[t], index[t + 1], index[t + 2])
+        keepMask[t / 3] = 1
+        keptTris++
       }
     }
-    if (kept.length !== index.length) index = new Uint32Array(kept)
+    if (keptTris !== triCount) {
+      const kept = new Uint32Array(keptTris * 3)
+      let kp = 0
+      for (let t = 0; t < triCount; t++) {
+        if (!keepMask[t]) continue
+        kept[kp++] = index[t * 3]
+        kept[kp++] = index[t * 3 + 1]
+        kept[kp++] = index[t * 3 + 2]
+      }
+      index = kept
+    }
   }
   o += ic * 4
   const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
-  const seed2raw = lod2Seed2(position, index, originX, originZ)
-  const seed2 = new Uint16Array(vc)
-  for (let i = 0; i < vc; i++) seed2[i] = clsScale[i] | (seed2raw[i] & 0x7ff)
+  const seed2 = lod2Seed2(position, index, originX, originZ, clsScale)
   return { key, count, position, normal: new Int16Array(0), seed, seed2, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
 }
 
@@ -315,21 +379,28 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     const usage = field.usage
     const h = baseH + jitter * 0.6
     o += headSize
-    pts.length = 0
     xs.length = 0
     zs.length = 0
     let cx = 0
     let cz = 0
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
     for (let i = 0; i < n; i++) {
       const x = dv.getFloat32(o, true)
       const z = dv.getFloat32(o + 4, true)
       o += 8
-      pts.push(new Vector2(x, z))
+      // Vector2 は棟ごとに作り直さず使い回す（タイルで数千棟×頂点数になる）
+      if (i < pts.length) pts[i].set(x, z)
+      else pts.push(new Vector2(x, z))
       xs.push(x)
       zs.push(z)
       cx += x
       cz += z
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
     }
+    pts.length = n
     // ランドマーク登録簿の hide 楕円内にある建物は描かない（型別生成器で作り直す）
     if (insideLandmarkHide(cx / n, cz / n)) continue
     // 料金所ゾーンに足元が重なる建物は描かない（PLATEAU が料金所キャノピーを
@@ -341,6 +412,9 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     if (
       baseH > 4 &&
       baseH <= 22 &&
+      // 狭いゾーンは料金所から30m以内だけが対象。足元の外接矩形から30m以内に
+      // 料金所が無ければ3判定とも false なので、446件全走査を省く（tollNear 参照）
+      tollNear((minX + maxX) / 2, (minZ + maxZ) / 2, Math.hypot(maxX - minX, maxZ - minZ) / 2 + 30) &&
       (insideTollBoothZone(cx / n, cz / n) ||
         xs.some((x, i) => insideTollBoothZone(x, zs[i])) ||
         footprintCoversTollZone(xs, zs))
@@ -362,7 +436,7 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     }
     // seed2 は足元の外接矩形の中心から（LOD2 の塊の外接矩形とそろえるため、縮める前に取る）
     const sd2 = packSeed2(
-      buildingSeed2((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2),
+      buildingSeed2((minX + maxX) / 2, (minZ + maxZ) / 2),
       cls,
       scaleTier,
     )
@@ -391,8 +465,13 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       const b1 = pushV(q.x, 0, q.y, sd, sd2)
       const t1 = pushV(q.x, h, q.y, sd, sd2)
       const t0 = pushV(p.x, h, p.y, sd, sd2)
-      if (!ccw) index.set([b0, b1, t1, b0, t1, t0], ip)
-      else index.set([b0, t1, b1, b0, t0, t1], ip)
+      if (!ccw) {
+        index[ip] = b0; index[ip + 1] = b1; index[ip + 2] = t1
+        index[ip + 3] = b0; index[ip + 4] = t1; index[ip + 5] = t0
+      } else {
+        index[ip] = b0; index[ip + 1] = t1; index[ip + 2] = b1
+        index[ip + 3] = b0; index[ip + 4] = t0; index[ip + 5] = t1
+      }
       ip += 6
     }
 
@@ -410,8 +489,9 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       const a = pts[f[0]], bb = pts[f[1]], c = pts[f[2]]
       if (!a || !bb || !c) continue
       const cross = (bb.x - a.x) * (c.y - a.y) - (bb.y - a.y) * (c.x - a.x)
-      if (cross < 0) index.set([first + f[0], first + f[1], first + f[2]], ip)
-      else index.set([first + f[0], first + f[2], first + f[1]], ip)
+      index[ip] = first + f[0]
+      if (cross < 0) { index[ip + 1] = first + f[1]; index[ip + 2] = first + f[2] }
+      else { index[ip + 1] = first + f[2]; index[ip + 2] = first + f[1] }
       ip += 3
     }
 
@@ -434,10 +514,13 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   return {
     key,
     count,
-    position,
+    // 除外した棟の分だけ確保した配列に未使用の尾が残る。subarray で切り詰めて
+    // 法線計算と GPU アップロードを実際に描く頂点だけにする（コピーはしない。
+    // Worker からの転送は buffer 全体だが、受け側も同じ長さのビューになる）
+    position: position.subarray(0, vp * 3),
     normal: new Int16Array(0),
-    seed,
-    seed2,
+    seed: seed.subarray(0, vp),
+    seed2: seed2.subarray(0, vp),
     index: index.slice(0, ip),
     scale: 1,
     originX,

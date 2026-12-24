@@ -22,6 +22,7 @@ import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import {
   parseHeightmapBin,
   sampleGridCm,
+  sampleTileCm,
   sampleTiledCm,
   terrainTileFileName,
   terrainTileKey,
@@ -76,7 +77,15 @@ export class Terrain {
   readonly root = new THREE.Group()
   /** メッシュタイルの定義（中心とグリッド範囲）。メッシュは近づいた分だけ作る */
   private tileDefs: { cx: number; cz: number; ix0: number; iz0: number; ix1: number; iz1: number }[] = []
+  /** メッシュタイル格子の列数（update の範囲走査用。tileDefs は行優先） */
+  private tileGridCols = 0
+  /** メッシュタイル中心の間隔（m。spacing 次第で TILE と少しずれる） */
+  private tilePitch = TILE
   private built = new Map<number, THREE.Mesh>()
+  /** sample() の直近詳細タイル（近傍を連続で引く配置・物理の高速化） */
+  private lastSampleTile: TerrainTileData | null = null
+  private uniformsCache: Record<string, THREE.IUniform> | null = null
+  private disposed = false
   private pendingWorkCount = 0
   private material: THREE.MeshStandardMaterial | null = null
   /**
@@ -91,6 +100,8 @@ export class Terrain {
   private coarseCm: Int16Array | null
   private dataTiles = new Map<string, TerrainTileData>()
   private loadingTiles = new Set<string>()
+  /** 直近に詳細タイル先読みを洗い直した中心と半径 */
+  private lastEnsure: { x: number; z: number; radius: number } | null = null
   private failedTiles = new Map<string, number>()
   private baseUrl: string
   private texture: THREE.DataTexture | null = null
@@ -221,13 +232,39 @@ export class Terrain {
   /** 地面の標高（m）。範囲外は 0。タイル形式で詳細が未読み込みの場所は粗グリッドの値 */
   sample(x: number, z: number): number {
     if (this.manifest && this.coarseCm) {
-      return sampleTiledCm(this.manifest, this.coarseCm, this.dataTiles, x, z)
+      // 配置・物理は近傍を連続で引くため、直近の詳細タイル内なら
+      // タイル検索（キー文字列と Map 引き）を省く。受け持ち範囲は
+      // 詳細タイルのセル範囲ちょうど（縁の1セル重なりは含めない。
+      // 含めると隣タイルの値と補間の閉じ方が変わるため）
+      const t = this.lastSampleTile
+      if (t) {
+        const gx = (x - this.manifest.originX) / this.manifest.spacing
+        const gz = (z - this.manifest.originZ) / this.manifest.spacing
+        const cells = this.manifest.tileCells
+        if (gx >= t.ix0 && gx < t.ix0 + cells && gz >= t.iz0 && gz < t.iz0 + cells &&
+            gx <= this.manifest.cols - 1 && gz <= this.manifest.rows - 1) {
+          return sampleTileCm(this.manifest, t, x, z)
+        }
+      }
+      const v = sampleTiledCm(this.manifest, this.coarseCm, this.dataTiles, x, z)
+      // 次回のために、座標の属する詳細タイルを覚える（無ければ消す）
+      const gx = (x - this.manifest.originX) / this.manifest.spacing
+      const gz = (z - this.manifest.originZ) / this.manifest.spacing
+      if (gx >= 0 && gz >= 0 && gx <= this.manifest.cols - 1 && gz <= this.manifest.rows - 1) {
+        const tx = Math.min(Math.floor(gx / this.manifest.tileCells), this.manifest.tileCols - 1)
+        const tz = Math.min(Math.floor(gz / this.manifest.tileCells), this.manifest.tileRows - 1)
+        this.lastSampleTile = this.dataTiles.get(terrainTileKey(tx, tz)) ?? null
+      } else {
+        this.lastSampleTile = null
+      }
+      return v
     }
     return sampleGridCm(this.groundCm!, this.meta, x, z)
   }
 
-  /** 建物シェーダー用の標高テクスチャと uniform */
+  /** 建物シェーダー用の標高テクスチャと uniform（同じオブジェクトを返す） */
   uniforms(): Record<string, THREE.IUniform> {
+    if (this.uniformsCache) return this.uniformsCache
     if (!this.texture) {
       // テクスチャの元は従来形式では全域の地面、タイル形式では粗グリッド。
       // 建物タイルは表示半径内だけ作られるが、シェーダーは全域の座標で
@@ -281,13 +318,14 @@ export class Terrain {
     const spacing = this.manifest ? this.manifest.coarse.spacing : this.meta.spacing
     const cols = this.manifest ? this.manifest.coarse.cols : this.meta.cols
     const rows = this.manifest ? this.manifest.coarse.rows : this.meta.rows
-    return {
+    this.uniformsCache = {
       terrainMap: { value: this.texture },
       terrainOrigin: { value: new THREE.Vector2(this.meta.originX, this.meta.originZ) },
       terrainSize: { value: new THREE.Vector2((cols - 1) * spacing, (rows - 1) * spacing) },
       terrainBase: { value: this.textureBase },
       terrainScale: { value: this.textureScale },
     }
+    return this.uniformsCache
   }
 
   /**
@@ -297,9 +335,31 @@ export class Terrain {
    * 触れる主因の一つだった。標高グリッド自体（sample 用）は保持する。
    * タイル形式では、メッシュの元になる詳細タイルの先読みと破棄もここで行う。
    */
-  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  /**
+   * 最終処理ダイアログ用: 直近の update でまだ生成できていない
+   * メッシュタイル数＋取得中の詳細タイル数。詳細タイルの取得中を
+   * 数えないと、メッシュ生成待ちが無い瞬間に「完了」扱いになり、
+   * 直後に届いた詳細タイルで生成待ちが増える（早すぎる完了）。
+   */
   get pendingWork(): number {
-    return this.pendingWorkCount
+    return this.pendingWorkCount + this.loadingTiles.size
+  }
+
+  /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
+  dispose(): void {
+    this.disposed = true
+    for (const mesh of this.built.values()) {
+      this.root.remove(mesh)
+      mesh.geometry.dispose()
+    }
+    this.built.clear()
+    this.material?.dispose()
+    this.texture?.dispose()
+    this.texture = null
+    this.uniformsCache = null
+    this.dataTiles.clear()
+    this.lastSampleTile = null
+    this.pendingWorkCount = 0
   }
 
   /** メモリ計測用: 保持している地形メッシュタイル数 */
@@ -318,6 +378,7 @@ export class Terrain {
   }
 
   update(x: number, z: number, radius: number): void {
+    if (this.disposed) return
     if (this.manifest) {
       // 詳細タイルはメッシュ半径より広く先読みし、遠いものは捨てる。
       // 読み込みは非同期で、届くまでの sample() は粗グリッドで答える
@@ -329,20 +390,42 @@ export class Terrain {
     const dropR = r + TILE
     let budget = 4 // 1回の update で作る上限（初回は足元から近い順）
     const want: { i: number; d: number }[] = []
-    for (let i = 0; i < this.tileDefs.length; i++) {
-      const t = this.tileDefs[i]
-      const d = Math.hypot(t.cx - x, t.cz - z)
-      const mesh = this.built.get(i)
-      if (mesh) {
-        if (d >= dropR) {
-          this.root.remove(mesh)
-          mesh.geometry.dispose()
-          this.built.delete(i)
-        } else {
-          mesh.visible = d < r
+    // 全メッシュタイル（一都三県で約1.1万枚）を毎回走査すると
+    // 定常でも約0.4ms/回かかるため、破棄半径にかかる格子範囲だけ見る。
+    // 範囲の外に残った生成済みタイルは中心距離が必ず dropR 以上なので捨てる
+    const cols = this.tileGridCols
+    const rows = cols > 0 ? Math.ceil(this.tileDefs.length / cols) : 0
+    const tx0 = Math.max(0, Math.floor((x - dropR - this.meta.originX) / this.tilePitch) - 1)
+    const tx1 = Math.min(cols - 1, Math.floor((x + dropR - this.meta.originX) / this.tilePitch) + 1)
+    const tz0 = Math.max(0, Math.floor((z - dropR - this.meta.originZ) / this.tilePitch) - 1)
+    const tz1 = Math.min(rows - 1, Math.floor((z + dropR - this.meta.originZ) / this.tilePitch) + 1)
+    for (const [i, mesh] of this.built) {
+      const tx = i % cols
+      const tz = Math.floor(i / cols)
+      if (tx < tx0 || tx > tx1 || tz < tz0 || tz > tz1) {
+        this.root.remove(mesh)
+        mesh.geometry.dispose()
+        this.built.delete(i)
+      }
+    }
+    for (let tz = tz0; tz <= tz1; tz++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const i = tz * cols + tx
+        if (i >= this.tileDefs.length) continue
+        const t = this.tileDefs[i]
+        const d = Math.hypot(t.cx - x, t.cz - z)
+        const mesh = this.built.get(i)
+        if (mesh) {
+          if (d >= dropR) {
+            this.root.remove(mesh)
+            mesh.geometry.dispose()
+            this.built.delete(i)
+          } else {
+            mesh.visible = d < r
+          }
+        } else if (d < r) {
+          want.push({ i, d })
         }
-      } else if (d < r) {
-        want.push({ i, d })
       }
     }
     want.sort((a, b) => a.d - b.d)
@@ -373,6 +456,15 @@ export class Terrain {
   private async ensureDataTiles(cx: number, cz: number, radius: number): Promise<void> {
     if (!this.manifest) return
     const now = Date.now()
+    // update のたびに洗い直さない。先読み半径はメッシュ半径より
+    // 290m以上広いため、中心が200m未満しか動いていなければ
+    // メッシュ生成に必要な詳細タイルは前回の範囲で足りる。
+    // 失敗タイルの再試行時刻が来たら洗い直す
+    const last = this.lastEnsure
+    const retryDue = [...this.failedTiles.values()].some((t) => t <= now)
+    if (last && !retryDue && last.radius === radius &&
+        Math.hypot(cx - last.x, cz - last.z) < 200) return
+    this.lastEnsure = { x: cx, z: cz, radius }
     const jobs: Promise<void>[] = []
     for (const { tx, tz } of terrainTilesInRadius(this.manifest, cx, cz, radius)) {
       const key = terrainTileKey(tx, tz)
@@ -383,6 +475,7 @@ export class Terrain {
       jobs.push(
         this.fetchDataTile(tx, tz)
           .then((tile) => {
+            if (this.disposed) return
             this.dataTiles.set(key, tile)
             this.failedTiles.delete(key)
           })
@@ -421,7 +514,10 @@ export class Terrain {
       const z0 = this.manifest.originZ + tile.tz * tileSize
       const dx = Math.max(x0 - cx, 0, cx - (x0 + tileSize))
       const dz = Math.max(z0 - cz, 0, cz - (z0 + tileSize))
-      if (Math.hypot(dx, dz) > DETAIL_DROP_RADIUS) this.dataTiles.delete(key)
+      if (Math.hypot(dx, dz) > DETAIL_DROP_RADIUS) {
+        this.dataTiles.delete(key)
+        if (this.lastSampleTile === tile) this.lastSampleTile = null
+      }
     }
   }
 
@@ -444,6 +540,8 @@ export class Terrain {
     if (groundPbr) applyPbrToMaterial(material, groundPbr)
     this.material = material
     const cellsPerTile = Math.round(TILE / spacing)
+    this.tilePitch = cellsPerTile * spacing
+    this.tileGridCols = Math.ceil((cols - 1) / cellsPerTile)
     for (let tz = 0; tz * cellsPerTile < rows - 1; tz++) {
       for (let tx = 0; tx * cellsPerTile < cols - 1; tx++) {
         const ix0 = tx * cellsPerTile
@@ -466,8 +564,12 @@ export class Terrain {
     const h = iz1 - iz0 + 1
     // 地表面の標高の出どころ: 従来形式は全域グリッド、タイル形式は
     // このメッシュタイルを含む詳細タイル（hasSurfaceData で確認済み。
-    // メッシュタイル50セルは詳細タイル250セルの内側に収まる）
-    let surfaceAt: (gx: number, gz: number) => number
+    // メッシュタイル50セルは詳細タイル250セルの内側に収まる）。
+    // 頂点ごとに閉包を呼ばず、配列と添字計算で直接読む
+    let surfaceCm: Int16Array
+    let stride: number
+    let baseGx = 0
+    let baseGz = 0
     // 勾配計算で隣のセルを読むときの範囲（詳細タイルの外は読まない）
     let gxMin = 0
     let gxMax = cols - 1
@@ -477,28 +579,35 @@ export class Terrain {
       const tx = Math.min(Math.floor(ix0 / this.manifest.tileCells), this.manifest.tileCols - 1)
       const tz = Math.min(Math.floor(iz0 / this.manifest.tileCells), this.manifest.tileRows - 1)
       const tile = this.dataTiles.get(terrainTileKey(tx, tz))!
-      surfaceAt = (gx, gz) => tile.surfaceCm[(gz - tile.iz0) * tile.cols + (gx - tile.ix0)]
+      surfaceCm = tile.surfaceCm
+      stride = tile.cols
+      baseGx = tile.ix0
+      baseGz = tile.iz0
       gxMin = tile.ix0
       gxMax = tile.ix0 + tile.cols - 1
       gzMin = tile.iz0
       gzMax = tile.iz0 + tile.rows - 1
     } else {
-      const surfaceCm = this.surfaceCm!
-      surfaceAt = (gx, gz) => surfaceCm[gz * cols + gx]
+      surfaceCm = this.surfaceCm!
+      stride = cols
     }
-    const clampGx = (gx: number) => Math.min(gxMax, Math.max(gxMin, gx))
-    const clampGz = (gz: number) => Math.min(gzMax, Math.max(gzMin, gz))
+    const gradSpan = 2 * Math.max(spacing, 1)
     const pos = new Float32Array(w * h * 3)
     const uv = new Float32Array(w * h * 2)
     const col = new Float32Array(w * h * 3)
     for (let j = 0; j < h; j++) {
+      const gz = iz0 + j
+      const z = originZ + gz * spacing
+      const rowIdx = (gz - baseGz) * stride - baseGx
+      // 勾配の隣セルへの添字ずれ（範囲の端では自分自身を読む＝従来の clamp と同じ）
+      const dzUp = gz < gzMax ? stride : 0
+      const dzDown = gz > gzMin ? stride : 0
       for (let k = 0; k < w; k++) {
         const gx = ix0 + k
-        const gz = iz0 + j
         const x = originX + gx * spacing
-        const z = originZ + gz * spacing
         const v = j * w + k
-        const y = surfaceAt(gx, gz) / 100 - 0.02
+        const idx = rowIdx + gx
+        const y = surfaceCm[idx] / 100 - 0.02
         pos[v * 3] = x
         pos[v * 3 + 1] = y
         pos[v * 3 + 2] = z
@@ -507,10 +616,9 @@ export class Terrain {
         // 頂点色: 標高・斜面・斜面の向き・低周波のむら（natureMath.terrainTint）。
         // 勾配は中央差分で取るので、メッシュタイル境界の頂点でも隣タイルと
         // 同じ値になり、色の継ぎ目が出ない。高さ自体は一切変えない
-        const gradX = (surfaceAt(clampGx(gx + 1), gz) - surfaceAt(clampGx(gx - 1), gz))
-          / 100 / (2 * Math.max(spacing, 1))
-        const gradZ = (surfaceAt(gx, clampGz(gz + 1)) - surfaceAt(gx, clampGz(gz - 1)))
-          / 100 / (2 * Math.max(spacing, 1))
+        const gradX = (surfaceCm[idx + (gx < gxMax ? 1 : 0)] - surfaceCm[idx - (gx > gxMin ? 1 : 0)])
+          / 100 / gradSpan
+        const gradZ = (surfaceCm[idx + dzUp] - surfaceCm[idx - dzDown]) / 100 / gradSpan
         const slope = Math.hypot(gradX, gradZ)
         const tint = terrainTint(y, slope, gradX, gradZ, x, z)
         col[v * 3] = tint[0]

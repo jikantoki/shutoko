@@ -97,27 +97,202 @@ function plainGeometry(src: THREE.BufferGeometry, color?: THREE.Color, withNorma
 
 const TRUCK_PAINT = [new THREE.Color('#ecece8'), new THREE.Color('#d9dadc'), new THREE.Color('#b8bcc2'), new THREE.Color('#3a5a8c')]
 
+/**
+ * インスタンス属性（行列・色など）の「変わった所だけ GPU へ送る」ための記録。
+ * 以前は詰めた分を毎フレーム全部送っていた（密集して止まっている車列でも同じ量）。
+ * 書き込む前に今の値と比べ、変わったインスタンスだけ印を付け、finish で
+ * 連続した印の区間だけを updateRanges にする。止まっている車は行列も色も
+ * 変わらないので転送はほぼ0になり、動いている車は従来どおり送られる。
+ * 描かれなかったフレーム（視錐台の外・昼間のヘッドライト等）の分は
+ * updateRanges に残り続け、次に描かれるときにまとめて送られる
+ * （区間が増えすぎたら全量1区間に畳む）。
+ */
+interface UploadAttr {
+  attr: THREE.BufferAttribute
+  /** インスタンスごとの変更印 */
+  flags: Uint8Array
+  /** 印の付いた範囲（min > max なら変更なし） */
+  min: number
+  max: number
+}
+
+function makeUpload(attr: THREE.BufferAttribute): UploadAttr {
+  attr.setUsage(THREE.DynamicDrawUsage)
+  return { attr, flags: new Uint8Array(attr.count), min: Infinity, max: -Infinity }
+}
+
+function markDirty(u: UploadAttr, idx: number): void {
+  u.flags[idx] = 1
+  if (idx < u.min) u.min = idx
+  if (idx > u.max) u.max = idx
+}
+
+/** 印の区間を updateRanges へ移す（既にある未送信の区間は消さない） */
+function flushUpload(u: UploadAttr): void {
+  if (u.max < u.min) return
+  const itemSize = u.attr.itemSize
+  // 数台分の隙間は区間を分けるより一緒に送る方が安い（転送呼び出し1回分と釣り合う）
+  const GAP = 4
+  let runStart = -1
+  let lastDirty = -1
+  for (let i = u.min; i <= u.max; i++) {
+    if (u.flags[i] !== 1) continue
+    u.flags[i] = 0
+    if (runStart < 0) runStart = i
+    else if (i - lastDirty > GAP + 1) {
+      u.attr.addUpdateRange(runStart * itemSize, (lastDirty + 1 - runStart) * itemSize)
+      runStart = i
+    }
+    lastDirty = i
+  }
+  if (runStart >= 0) u.attr.addUpdateRange(runStart * itemSize, (lastDirty + 1 - runStart) * itemSize)
+  u.min = Infinity
+  u.max = -Infinity
+  // 長く描かれないと区間が溜まるので、全量1区間に畳んで上限を切る
+  if (u.attr.updateRanges.length > 256) {
+    u.attr.clearUpdateRanges()
+    u.attr.addUpdateRange(0, u.attr.array.length)
+  }
+  u.attr.needsUpdate = true
+}
+
+/** 部品1つ分（InstancedMesh と、その行列・色の転送記録） */
+interface Part {
+  mesh: THREE.InstancedMesh
+  matrix: UploadAttr
+  color: UploadAttr | null
+}
+
+function makePart(mesh: THREE.InstancedMesh): Part {
+  return {
+    mesh,
+    matrix: makeUpload(mesh.instanceMatrix),
+    color: mesh.instanceColor ? makeUpload(mesh.instanceColor) : null,
+  }
+}
+
+/** 行列を書く（今と同じなら書かず、転送もしない）。移動量（平行移動）から比べると動いている車で早く気づける */
+function writeMatrix(part: Part, idx: number, mat: THREE.Matrix4): void {
+  const arr = part.mesh.instanceMatrix.array as Float32Array
+  const e = mat.elements
+  const o = idx * 16
+  // 配列は Float32 なので、比べる前に同じ精度へ丸める（丸めないと常時「変わった」になる）
+  if (
+    arr[o + 12] === Math.fround(e[12]) && arr[o + 13] === Math.fround(e[13]) && arr[o + 14] === Math.fround(e[14]) &&
+    arr[o] === Math.fround(e[0]) && arr[o + 1] === Math.fround(e[1]) && arr[o + 2] === Math.fround(e[2]) && arr[o + 3] === Math.fround(e[3]) &&
+    arr[o + 4] === Math.fround(e[4]) && arr[o + 5] === Math.fround(e[5]) && arr[o + 6] === Math.fround(e[6]) && arr[o + 7] === Math.fround(e[7]) &&
+    arr[o + 8] === Math.fround(e[8]) && arr[o + 9] === Math.fround(e[9]) && arr[o + 10] === Math.fround(e[10]) && arr[o + 11] === Math.fround(e[11]) &&
+    arr[o + 15] === Math.fround(e[15])
+  ) return
+  mat.toArray(arr, o)
+  markDirty(part.matrix, idx)
+}
+
+function writeColor(part: Part, idx: number, color: THREE.Color): void {
+  const up = part.color
+  if (!up) return
+  const arr = up.attr.array as Float32Array
+  const o = idx * 3
+  if (arr[o] === Math.fround(color.r) && arr[o + 1] === Math.fround(color.g) && arr[o + 2] === Math.fround(color.b)) return
+  arr[o] = color.r; arr[o + 1] = color.g; arr[o + 2] = color.b
+  markDirty(up, idx)
+}
+
+function writeVec3(u: UploadAttr, idx: number, x: number, y: number, z: number): void {
+  const arr = u.attr.array as Float32Array
+  const o = idx * 3
+  if (arr[o] === Math.fround(x) && arr[o + 1] === Math.fround(y) && arr[o + 2] === Math.fround(z)) return
+  arr[o] = x; arr[o + 1] = y; arr[o + 2] = z
+  markDirty(u, idx)
+}
+
+function writeScalar(u: UploadAttr, idx: number, v: number): void {
+  const arr = u.attr.array as Float32Array
+  if (arr[idx] === v) return
+  arr[idx] = v
+  markDirty(u, idx)
+}
+
+/**
+ * BatchedMesh の内部テクスチャ（行列・色）。three の公開APIには無いので、
+ * 無ければ undefined を返して従来どおり全量転送に任せる（three の版が変わっても壊れない）。
+ * 行列は1台16個・色は1台4個の float が並んだ DataTexture
+ */
+function farTexture(mesh: THREE.BatchedMesh, kind: '_matricesTexture' | '_colorsTexture'): THREE.DataTexture | undefined {
+  const tex = (mesh as unknown as Record<string, unknown>)[kind]
+  return tex instanceof THREE.DataTexture ? tex : undefined
+}
+
+/** 遠方モデルの変更印を、行列・色テクスチャの updateRanges（行をまたがない区間）へ移す */
+function flushFar(mesh: THREE.BatchedMesh, matrixDirty: UploadAttr, colorDirty: UploadAttr): void {
+  for (const [kind, perInstance, dirty] of [
+    ['_matricesTexture', 16, matrixDirty],
+    ['_colorsTexture', 4, colorDirty],
+  ] as const) {
+    if (dirty.max < dirty.min) continue
+    const tex = farTexture(mesh, kind)
+    if (!tex) {
+      // 内部テクスチャが読めない版では従来どおり全量転送（setMatrixAt 等が needsUpdate 済み）
+      for (let i = dirty.min; i <= dirty.max; i++) dirty.flags[i] = 0
+      dirty.min = Infinity
+      dirty.max = -Infinity
+      continue
+    }
+    const rowFloats = tex.image.width * 4
+    let runStart = -1
+    for (let i = dirty.min; i <= dirty.max + 1; i++) {
+      const d = i <= dirty.max && dirty.flags[i] === 1
+      if (d && runStart < 0) runStart = i
+      if (!d && runStart >= 0) {
+        // テクスチャの1行に収まる区間に割る（行をまたぐ区間は three が正しく送れない）
+        let start = runStart * perInstance
+        const end = i * perInstance
+        while (start < end) {
+          const rowEnd = (Math.floor(start / rowFloats) + 1) * rowFloats
+          const chunkEnd = Math.min(end, rowEnd)
+          tex.addUpdateRange(start, chunkEnd - start)
+          start = chunkEnd
+        }
+        runStart = -1
+      }
+    }
+    if (tex.updateRanges.length > 256) {
+      tex.clearUpdateRanges()
+      const total = tex.image.width * tex.image.height * 4
+      for (let start = 0; start < total; start += rowFloats) tex.addUpdateRange(start, rowFloats)
+    }
+    tex.needsUpdate = true
+    for (let i = dirty.min; i <= dirty.max; i++) dirty.flags[i] = 0
+    dirty.min = Infinity
+    dirty.max = -Infinity
+  }
+}
+
 interface TypeMeshes {
   geo: CarGeometry
   /** 前輪の中心の x（前輪・後輪の振り分け用。毎フレーム求めない） */
   frontWheelX: number
   /** この車種のインスタンス容量 */
   capacity: number
-  body: THREE.InstancedMesh
-  wheels: THREE.InstancedMesh
+  body: Part
+  wheels: Part
   /** 後輪（リアドラムの車種は奥の面がドラム） */
-  rearWheels: THREE.InstancedMesh
-  glass: THREE.InstancedMesh
+  rearWheels: Part
+  glass: Part
   /** 後ろのガラス（スモークの車は暗く） */
-  rearGlass: THREE.InstancedMesh
-  lights: THREE.InstancedMesh
+  rearGlass: Part
+  lights: Part
   /** ヘッドライト（車ごとの色） */
-  heads: THREE.InstancedMesh
+  heads: Part
   /** フォグランプ（付いている車だけ） */
-  fog: THREE.InstancedMesh
+  fog: Part
   /** ウィンカー・ハザード（左・右。前後とドアミラー。点滅の消灯時は潰して出さない） */
-  indicatorsL: THREE.InstancedMesh
-  indicatorsR: THREE.InstancedMesh
+  indicatorsL: Part
+  indicatorsR: Part
+  /** 全部品（finish の一括処理用） */
+  parts: Part[]
+  /** ブレーキキャリパーの色（ボディ形状のインスタンス属性） */
+  caliper: UploadAttr
   count: number
   fogCount: number
   /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
@@ -215,8 +390,8 @@ export class TrafficRenderer {
   private lightsMat: THREE.MeshBasicMaterial
   private glassMat: THREE.MeshStandardMaterial
   private rearGlassMat: THREE.MeshStandardMaterial
-  private plates: THREE.InstancedMesh
-  private plateIndex: THREE.InstancedBufferAttribute
+  private plates: Part
+  private plateIndex: UploadAttr
   private snap: TrafficSnapshot | null = null
   /** 届いた交通データ（古い順。最大 SNAP_BUFFER 個） */
   private snaps: BufferedSnap[] = []
@@ -268,6 +443,29 @@ export class TrafficRenderer {
   private farLightUsed = 0
   private farShown = 0
   private farLightShown = 0
+  /**
+   * 遠方モデルの行列・色テクスチャの変更印（BatchedMesh は内部でテクスチャに
+   * 行列と色を持ち、setMatrixAt / setColorAt のたびにテクスチャ全体が
+   * 毎フレーム送り直されていた。容量3600台分で2つ合わせて約562KiB/フレーム。
+   * 変わったインスタンスの区間だけ updateRanges にして部分転送にする）
+   */
+  private farBodyMatrixDirty: UploadAttr | null = null
+  private farBodyColorDirty: UploadAttr | null = null
+  private farLightMatrixDirty: UploadAttr | null = null
+  private farLightColorDirty: UploadAttr | null = null
+  /** 遠方モデルの広がり（boundingSphere 用。視錐台・影カメラで切れるようにする） */
+  private farMinX = 0
+  private farMaxX = 0
+  private farMinY = 0
+  private farMaxY = 0
+  private farMinZ = 0
+  private farMaxZ = 0
+  /** エッジ番号 → エッジ（1フレーム内キャッシュ。入れ物は使い回す） */
+  private edgeCache = new Map<number, Edge | undefined>()
+  /** 交通データの番号表（Map）の使い回し置き場 */
+  private indexPool: Map<number, number>[] = []
+  /** setNight で最後に当てた明るさ（同じなら色を書き直さない） */
+  private nightLevel = NaN
   private white = new THREE.Color(1, 1, 1)
   private wheelSteel = new THREE.Color(0.42, 0.42, 0.42)
   private caliperGray = new THREE.Color(MOB_CALIPER_GRAY)
@@ -315,12 +513,13 @@ export class TrafficRenderer {
       const indicatorsL = new THREE.InstancedMesh(geo.indicatorsL, this.lightsMat, capacity)
       const indicatorsR = new THREE.InstancedMesh(geo.indicatorsR, this.lightsMat, capacity)
       for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog, indicatorsL, indicatorsR]) {
-        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
         // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
         // 更新する（車種ごとに視錐台・影カメラで切れる）
         m.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
         m.visible = false
       }
+      // 色の入れ物を作る（makePart が行列・色とも DynamicDrawUsage にする。
+      // 以前は色だけ既定の StaticDrawUsage のまま毎フレーム書き換えていた）
       body.setColorAt(0, new THREE.Color())
       wheels.setColorAt(0, new THREE.Color())
       rearWheels.setColorAt(0, new THREE.Color())
@@ -333,19 +532,22 @@ export class TrafficRenderer {
       glass.renderOrder = 2
       rearGlass.renderOrder = 2
       this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR)
+      const parts = [body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR].map(makePart)
       this.meshes.push({
         geo,
         capacity,
-        body,
-        wheels,
-        rearWheels,
-        glass,
-        rearGlass,
-        lights,
-        heads,
-        fog,
-        indicatorsL,
-        indicatorsR,
+        body: parts[0],
+        wheels: parts[1],
+        rearWheels: parts[2],
+        rearGlass: parts[4],
+        glass: parts[3],
+        lights: parts[5],
+        heads: parts[6],
+        fog: parts[7],
+        indicatorsL: parts[8],
+        indicatorsR: parts[9],
+        parts,
+        caliper: makeUpload(caliper),
         count: 0,
         fogCount: 0,
         wheelCount: 0,
@@ -364,17 +566,17 @@ export class TrafficRenderer {
 
     // ナンバープレート（全車種まとめて1つ）
     const plateGeo = new THREE.PlaneGeometry(0.4, 0.2)
-    this.plateIndex = new THREE.InstancedBufferAttribute(new Float32Array(PLATE_CAPACITY), 1)
-    this.plateIndex.setUsage(THREE.DynamicDrawUsage)
-    plateGeo.setAttribute('aPlate', this.plateIndex)
-    this.plates = new THREE.InstancedMesh(plateGeo, createAtlasPlateMaterial(), PLATE_CAPACITY)
-    this.plates.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    const plateIndexAttr = new THREE.InstancedBufferAttribute(new Float32Array(PLATE_CAPACITY), 1)
+    plateGeo.setAttribute('aPlate', plateIndexAttr)
+    this.plateIndex = makeUpload(plateIndexAttr)
+    const platesMesh = new THREE.InstancedMesh(plateGeo, createAtlasPlateMaterial(), PLATE_CAPACITY)
     // ナンバーは自車の周り70m以内にしか付かないので、まとめてのカリングはしない
     // （台数0のときは finish で visible=false にする）
-    this.plates.frustumCulled = false
-    this.plates.count = 0
-    this.plates.visible = false
-    this.root.add(this.plates)
+    platesMesh.frustumCulled = false
+    platesMesh.count = 0
+    platesMesh.visible = false
+    this.plates = makePart(platesMesh)
+    this.root.add(platesMesh)
     try {
       this.buildFarLod()
     } catch (e) {
@@ -421,20 +623,41 @@ export class TrafficRenderer {
     this.farBody.castShadow = true
     this.farBody.receiveShadow = true
     this.farBody.sortObjects = false
-    this.farBody.frustumCulled = false
+    // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を更新し、
+    // 視錐台・影カメラで切れるようにする（以前は frustumCulled=false で常時描いていた）
+    this.farBody.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
     this.farBodyGeo = bodies.map((g) => (g ? this.farBody!.addGeometry(g) : -1))
     // 灯火（テール・ブレーキ・ヘッドライト）。色はインスタンスごと（ブレーキ・夜）
     this.farLights = new THREE.BatchedMesh(FAR_CAPACITY, Math.max(1, lightVerts), Math.max(3, lightIdx), new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }))
     this.farLights.sortObjects = false
-    this.farLights.frustumCulled = false
+    this.farLights.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
     this.farLightGeo = lights.map((g) => (g ? this.farLights!.addGeometry(g) : -1))
+    // 行列・色テクスチャの部分転送用（attr は使わないのでダミー。印と範囲だけ使う）
+    const dummy = new THREE.BufferAttribute(new Float32Array(1), 1)
+    const mkDirty = (): UploadAttr => ({ attr: dummy, flags: new Uint8Array(FAR_CAPACITY), min: Infinity, max: -Infinity })
+    this.farBodyMatrixDirty = mkDirty()
+    this.farBodyColorDirty = mkDirty()
+    this.farLightMatrixDirty = mkDirty()
+    this.farLightColorDirty = mkDirty()
     for (const g of [...bodies, ...lights]) g?.dispose()
     this.farBody.visible = this.farLights.visible = false
     this.root.add(this.farBody, this.farLights)
   }
 
-  /** 遠くの車を1台、簡略モデルに入れる */
+  /**
+   * 遠くの車を1台、簡略モデルに入れる。
+   * 行列・色は今の値と比べて、変わったときだけ書き換えて変更印を付ける
+   * （止まっている車列では転送がほぼ0になる。書き換え自体がテクスチャ全体の
+   * 再送を招くため、同じ値の書き直しも避ける）
+   */
   private putFar(type: number, matrix: THREE.Matrix4, paint: THREE.Color, braking: boolean): void {
+    const e = matrix.elements
+    if (e[12] < this.farMinX) this.farMinX = e[12]
+    if (e[12] > this.farMaxX) this.farMaxX = e[12]
+    if (e[13] < this.farMinY) this.farMinY = e[13]
+    if (e[13] > this.farMaxY) this.farMaxY = e[13]
+    if (e[14] < this.farMinZ) this.farMinZ = e[14]
+    if (e[14] > this.farMaxZ) this.farMaxZ = e[14]
     const fb = this.farBody!
     const gid = this.farBodyGeo[type]
     if (gid >= 0 && this.farUsed < FAR_CAPACITY) {
@@ -448,8 +671,14 @@ export class TrafficRenderer {
         fb.setGeometryIdAt(id, gid)
         this.farBodyIdGeo[k] = gid
       }
-      fb.setMatrixAt(id, matrix)
-      fb.setColorAt(id, paint)
+      if (this.farMatrixChanged(fb, id, matrix)) {
+        fb.setMatrixAt(id, matrix)
+        if (this.farBodyMatrixDirty) markDirty(this.farBodyMatrixDirty, id)
+      }
+      if (this.farColorChanged(fb, id, paint)) {
+        fb.setColorAt(id, paint)
+        if (this.farBodyColorDirty) markDirty(this.farBodyColorDirty, id)
+      }
       if (k >= this.farShown) fb.setVisibleAt(id, true)
     }
     const fl = this.farLights!
@@ -465,10 +694,41 @@ export class TrafficRenderer {
         fl.setGeometryIdAt(id, lid)
         this.farLightIdGeo[k] = lid
       }
-      fl.setMatrixAt(id, matrix)
-      fl.setColorAt(id, braking ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
+      const lamp = braking ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff
+      if (this.farMatrixChanged(fl, id, matrix)) {
+        fl.setMatrixAt(id, matrix)
+        if (this.farLightMatrixDirty) markDirty(this.farLightMatrixDirty, id)
+      }
+      if (this.farColorChanged(fl, id, lamp)) {
+        fl.setColorAt(id, lamp)
+        if (this.farLightColorDirty) markDirty(this.farLightColorDirty, id)
+      }
       if (k >= this.farLightShown) fl.setVisibleAt(id, true)
     }
+  }
+
+  /** 遠方モデルの行列が今と違うか（内部テクスチャが読めなければ「違う」扱いで従来どおり書く） */
+  private farMatrixChanged(mesh: THREE.BatchedMesh, id: number, matrix: THREE.Matrix4): boolean {
+    const tex = farTexture(mesh, '_matricesTexture')
+    if (!tex) return true
+    const arr = tex.image.data as Float32Array
+    const e = matrix.elements
+    const o = id * 16
+    return !(
+      arr[o + 12] === Math.fround(e[12]) && arr[o + 13] === Math.fround(e[13]) && arr[o + 14] === Math.fround(e[14]) &&
+      arr[o] === Math.fround(e[0]) && arr[o + 1] === Math.fround(e[1]) && arr[o + 2] === Math.fround(e[2]) && arr[o + 3] === Math.fround(e[3]) &&
+      arr[o + 4] === Math.fround(e[4]) && arr[o + 5] === Math.fround(e[5]) && arr[o + 6] === Math.fround(e[6]) && arr[o + 7] === Math.fround(e[7]) &&
+      arr[o + 8] === Math.fround(e[8]) && arr[o + 9] === Math.fround(e[9]) && arr[o + 10] === Math.fround(e[10]) && arr[o + 11] === Math.fround(e[11]) &&
+      arr[o + 15] === Math.fround(e[15])
+    )
+  }
+
+  private farColorChanged(mesh: THREE.BatchedMesh, id: number, color: THREE.Color): boolean {
+    const tex = farTexture(mesh, '_colorsTexture')
+    if (!tex) return true
+    const arr = tex.image.data as Float32Array
+    const o = id * 4
+    return arr[o] !== Math.fround(color.r) || arr[o + 1] !== Math.fround(color.g) || arr[o + 2] !== Math.fround(color.b)
   }
 
   /**
@@ -485,12 +745,16 @@ export class TrafficRenderer {
   /** 低画質ではホイールの描画とタイヤの回転を省略する */
   setWheelsEnabled(on: boolean): void {
     this.wheelsEnabled = on
-    for (const m of this.meshes) m.wheels.material = m.rearWheels.material = on ? this.wheelMat : createSimpleWheelMaterial()
+    for (const m of this.meshes) m.wheels.mesh.material = m.rearWheels.mesh.material = on ? this.wheelMat : createSimpleWheelMaterial()
   }
 
   /** 夜はライトを明るく、昼は控えめに */
   setNight(night: number): void {
-    this.lightsMat.color.setScalar(0.45 + 0.55 * night)
+    const level = 0.45 + 0.55 * night
+    if (level !== this.nightLevel) {
+      this.nightLevel = level
+      this.lightsMat.color.setScalar(level)
+    }
     // 昼間はヘッドライトとフォグランプを消して走る（テールランプはそのまま）
     const on = night > 0.3
     this.lightsOn = on
@@ -498,8 +762,8 @@ export class TrafficRenderer {
       // 昼間でもパッシング中はヘッドライトを表示する（setNight は
       // traffic.update の後に毎フレーム呼ばれるので、ここで消すと
       // クラクション連動パッシングが昼間だけ見えなくなる）
-      m.heads.visible = mobHeadsVisible(on, this.flashes.size, m.count)
-      m.fog.visible = on && m.fogCount > 0
+      m.heads.mesh.visible = mobHeadsVisible(on, this.flashes.size, m.count)
+      m.fog.mesh.visible = on && m.fogCount > 0
     }
   }
 
@@ -613,15 +877,21 @@ export class TrafficRenderer {
     if (last && snap.tick <= last.snap.tick) {
       // 順番が入れ替わって届いた古いデータは捨てる。大きく戻った（サーバーの再起動・オンライン/オフラインの切り替え）なら最初から
       if (last.snap.tick - snap.tick < 30) return
+      for (const b of this.snaps) this.indexPool.push(b.index)
       this.snaps.length = 0
       this.renderT = NaN
       this.rate = 1
     }
     const wall = wallClock()
-    const index = new Map<number, number>()
+    // 番号表の Map は使い回す（5Hzで数千台分を作り直すとGCの元になる）
+    const index = this.indexPool.pop() ?? new Map<number, number>()
+    index.clear()
     for (let i = 0; i < snap.count; i++) index.set(snap.id[i], i)
     this.snaps.push({ snap, t, wall, index })
-    if (this.snaps.length > SNAP_BUFFER) this.snaps.shift()
+    if (this.snaps.length > SNAP_BUFFER) {
+      const dropped = this.snaps.shift()
+      if (dropped) this.indexPool.push(dropped.index)
+    }
     this.snap = snap
     // シミュレーションの進む速さ（ためたデータの最初から最後まで、シミュレーション時刻 ÷ 実際の時刻）
     const first = this.snaps[0]
@@ -645,6 +915,8 @@ export class TrafficRenderer {
     this.audioVehicles.length = 0
     this.farUsed = 0
     this.farLightUsed = 0
+    this.farMinX = this.farMinY = this.farMinZ = Infinity
+    this.farMaxX = this.farMaxY = this.farMaxZ = -Infinity
     let plates = 0
     const newest = this.snaps[this.snaps.length - 1]
     if (!newest) {
@@ -675,7 +947,8 @@ export class TrafficRenderer {
     // スナップショットのエッジ番号は全域ID。部分構築では allEdges の添字と
     // 一致しないため添字で引いてはいけない（無関係なエッジを引く・逆向きIDは
     // 常に undefined になる）。同じエッジの車が多いので1フレーム内キャッシュする
-    const edgeCache = new Map<number, Edge | undefined>()
+    const edgeCache = this.edgeCache
+    edgeCache.clear()
     const edgeOf = (id: number): Edge | undefined => {
       let e = edgeCache.get(id)
       if (e === undefined && !edgeCache.has(id)) {
@@ -809,7 +1082,11 @@ export class TrafficRenderer {
       if (d2 > r2) continue
       // 前方優先（低画質）: 後方・側方の遠い車は描かない。近く（90m）は全方向で、
       // 障害物（自動運転・当たり判定）は上の収集で190mまで入っている
-      if (front && d2 > 90 * 90 && (dx * front.x + dz * front.z) / Math.sqrt(d2) <= -0.5) continue
+      if (front && d2 > 90 * 90) {
+        // 後方判定（内積 / 距離 <= -0.5）を平方根なしで: 内積が負で、内積^2 >= 距離^2 / 4
+        const dot = dx * front.x + dz * front.z
+        if (dot < 0 && dot * dot >= d2 * 0.25) continue
+      }
 
       const type = snap.type[i]
       const tm = this.meshes[type]
@@ -848,18 +1125,17 @@ export class TrafficRenderer {
       if (smp.y > tm.maxY) tm.maxY = smp.y
       if (smp.z < tm.minZ) tm.minZ = smp.z
       if (smp.z > tm.maxZ) tm.maxZ = smp.z
-      tm.body.setMatrixAt(k, this.bm)
-      tm.glass.setMatrixAt(k, this.bm)
-      tm.lights.setMatrixAt(k, this.bm)
+      writeMatrix(tm.body, k, this.bm)
+      writeMatrix(tm.glass, k, this.bm)
+      writeMatrix(tm.lights, k, this.bm)
       // タクシーは確実に黒色ボディで出現する
       const paint = vt.name === 'truck' ? TRUCK_PAINT[snap.id[i] % TRUCK_PAINT.length] : paintForType(snap.id[i], vt.name)
-      tm.body.setColorAt(k, paint)
-      tm.lights.setColorAt(k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
+      writeColor(tm.body, k, paint)
+      writeColor(tm.lights, k, snap.braking[i] ? this.brakeOn : this.lightsOn ? this.brakeOff : this.tailOff)
       // ブレーキキャリパー（灰色か黒。鉄チンホイールの車は付けない＝赤をマイナスにして描かない）
       const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
-      const calAttr = tm.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute
-      if (bicycle || opts.wheelMaterial === 'steel') calAttr.setXYZ(k, -1, 0, 0)
-      else calAttr.setXYZ(k, cal.r, cal.g, cal.b)
+      if (bicycle || opts.wheelMaterial === 'steel') writeVec3(tm.caliper, k, -1, 0, 0)
+      else writeVec3(tm.caliper, k, cal.r, cal.g, cal.b)
       // ホイールは近い車だけ詰める（遠くではタイヤは数ピクセル以下で、
       // ホイールアーチの暗さで十分に見える）
       if (d2 < wheel2) {
@@ -878,33 +1154,34 @@ export class TrafficRenderer {
         for (const c of tm.geo.wheelCenters) {
           // 後輪は rearWheels（リアドラムの車種は奥の面がドラム）
           const rear = c.x < frontX - 0.1
-          const mesh = rear ? tm.rearWheels : tm.wheels
+          const part = rear ? tm.rearWheels : tm.wheels
           const idx = rear ? tm.rearWheelCount++ : tm.wheelCount++
           this.tm2.makeTranslation(c.x, wheelCenterY(tm.geo), c.z)
           this.wm.multiplyMatrices(this.m, this.tm2).multiply(this.rm)
-          mesh.setMatrixAt(idx, this.wm)
-          mesh.setColorAt(idx, wheelTint)
+          writeMatrix(part, idx, this.wm)
+          writeColor(part, idx, wheelTint)
         }
       }
-      tm.rearGlass.setMatrixAt(k, this.bm)
-      tm.rearGlass.setColorAt(k, opts.smoke ? SMOKE_TINT : this.white)
+      writeMatrix(tm.rearGlass, k, this.bm)
+      writeColor(tm.rearGlass, k, opts.smoke ? SMOKE_TINT : this.white)
       // ヘッドライトは夜だけ表示。パッシング中は昼でも表示して強く光らせる
       // （昼に表示する場合は、パッシングしていない車の分を潰して出さない）
       const flashing = this.flashes.size > 0 && this.isFlashing(snap.id[i], now)
-      tm.heads.setMatrixAt(k, this.lightsOn || flashing ? this.bm : this.zeroMat)
-      tm.heads.setColorAt(
+      writeMatrix(tm.heads, k, this.lightsOn || flashing ? this.bm : this.zeroMat)
+      writeColor(
+        tm.heads,
         k,
         flashing ? this.flashColor.copy(HEAD_COLORS[opts.head]).multiplyScalar(2.4) : HEAD_COLORS[opts.head],
       )
       // ウィンカー・ハザード（点滅。車ごとに位相をずらす）
       const ind = snap.indicator[i]
       const lit = ind !== 0 && indicatorLit(now, (snap.id[i] % 10) * 0.07)
-      tm.indicatorsL.setMatrixAt(k, lit && (ind === 1 || ind === 3) ? this.bm : this.zeroMat)
-      tm.indicatorsR.setMatrixAt(k, lit && (ind === 2 || ind === 3) ? this.bm : this.zeroMat)
+      writeMatrix(tm.indicatorsL, k, lit && (ind === 1 || ind === 3) ? this.bm : this.zeroMat)
+      writeMatrix(tm.indicatorsR, k, lit && (ind === 2 || ind === 3) ? this.bm : this.zeroMat)
       if (opts.fog !== 'off') {
         const f = tm.fogCount++
-        tm.fog.setMatrixAt(f, this.bm)
-        tm.fog.setColorAt(f, FOG_COLORS[opts.fog])
+        writeMatrix(tm.fog, f, this.bm)
+        writeColor(tm.fog, f, FOG_COLORS[opts.fog])
       }
       if (used < this.positions.length / 2) {
         this.positions[used * 2] = smp.x
@@ -915,10 +1192,14 @@ export class TrafficRenderer {
       // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない。画質によらず出す）
       if (!bicycle && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
-        for (const local of tm.frontPlate ? [tm.rearPlate, tm.frontPlate] : [tm.rearPlate]) {
-          this.pm.multiplyMatrices(this.bm, local)
-          this.plates.setMatrixAt(plates, this.pm)
-          this.plateIndex.setX(plates, idx)
+        this.pm.multiplyMatrices(this.bm, tm.rearPlate)
+        writeMatrix(this.plates, plates, this.pm)
+        writeScalar(this.plateIndex, plates, idx)
+        plates++
+        if (tm.frontPlate) {
+          this.pm.multiplyMatrices(this.bm, tm.frontPlate)
+          writeMatrix(this.plates, plates, this.pm)
+          writeScalar(this.plateIndex, plates, idx)
           plates++
         }
       }
@@ -951,53 +1232,54 @@ export class TrafficRenderer {
       this.farLightShown = this.farLightUsed
       this.farBody.visible = this.farUsed > 0
       this.farLights.visible = this.farLightUsed > 0
+      // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる。灯火は車体の部分集合なので同じ範囲でよい）
+      if (this.farUsed > 0 || this.farLightUsed > 0) {
+        const cx = (this.farMinX + this.farMaxX) / 2
+        const cy = (this.farMinY + this.farMaxY) / 2 + 1
+        const cz = (this.farMinZ + this.farMaxZ) / 2
+        const radius = Math.hypot(this.farMaxX - this.farMinX, this.farMaxY - this.farMinY, this.farMaxZ - this.farMinZ) / 2 + 8
+        for (const bm of [this.farBody, this.farLights]) {
+          bm.boundingSphere?.center.set(cx, cy, cz)
+          if (bm.boundingSphere) bm.boundingSphere.radius = radius
+        }
+      }
+      // 変わったインスタンスの区間だけ行列・色テクスチャを部分転送する
+      if (this.farBodyMatrixDirty && this.farBodyColorDirty) flushFar(this.farBody, this.farBodyMatrixDirty, this.farBodyColorDirty)
+      if (this.farLightMatrixDirty && this.farLightColorDirty) flushFar(this.farLights, this.farLightMatrixDirty, this.farLightColorDirty)
     }
     for (const m of this.meshes) {
-      m.body.count = m.glass.count = m.lights.count = m.rearGlass.count = m.heads.count = m.indicatorsL.count = m.indicatorsR.count = m.count
-      m.wheels.count = m.wheelCount
-      m.rearWheels.count = m.rearWheelCount
-      m.fog.count = m.fogCount
+      m.body.mesh.count = m.glass.mesh.count = m.lights.mesh.count = m.rearGlass.mesh.count = m.heads.mesh.count = m.indicatorsL.mesh.count = m.indicatorsR.mesh.count = m.count
+      m.wheels.mesh.count = m.wheelCount
+      m.rearWheels.mesh.count = m.rearWheelCount
+      m.fog.mesh.count = m.fogCount
       // 台数0の部品は描画命令ごと省く。ヘッドライト・フォグは昼も消す
-      m.body.visible = m.glass.visible = m.lights.visible = m.rearGlass.visible = m.indicatorsL.visible = m.indicatorsR.visible = m.count > 0
-      m.wheels.visible = m.wheelCount > 0
-      m.rearWheels.visible = m.rearWheelCount > 0
-      m.heads.visible = mobHeadsVisible(this.lightsOn, this.flashes.size, m.count)
-      m.fog.visible = this.lightsOn && m.fogCount > 0
+      m.body.mesh.visible = m.glass.mesh.visible = m.lights.mesh.visible = m.rearGlass.mesh.visible = m.indicatorsL.mesh.visible = m.indicatorsR.mesh.visible = m.count > 0
+      m.wheels.mesh.visible = m.wheelCount > 0
+      m.rearWheels.mesh.visible = m.rearWheelCount > 0
+      m.heads.mesh.visible = mobHeadsVisible(this.lightsOn, this.flashes.size, m.count)
+      m.fog.mesh.visible = this.lightsOn && m.fogCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
       if (m.count > 0) {
         const cx = (m.minX + m.maxX) / 2
         const cy = (m.minY + m.maxY) / 2 + 1
         const cz = (m.minZ + m.maxZ) / 2
         const radius = Math.hypot(m.maxX - m.minX, m.maxY - m.minY, m.maxZ - m.minZ) / 2 + 8
-        for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog, m.indicatorsL, m.indicatorsR]) {
-          im.boundingSphere?.center.set(cx, cy, cz)
-          if (im.boundingSphere) im.boundingSphere.radius = radius
+        for (const part of m.parts) {
+          part.mesh.boundingSphere?.center.set(cx, cy, cz)
+          if (part.mesh.boundingSphere) part.mesh.boundingSphere.radius = radius
         }
       }
-      // バッファは車種ごとの容量分確保してある。
-      // needsUpdate だけだと毎フレーム全量がGPUへ送られて
-      // スマホでは描画時間が支配的になるため、実際に詰めた分だけ部分更新する
-      const upload = (attr: THREE.BufferAttribute, count: number) => {
-        if (count <= 0) return
-        attr.clearUpdateRanges()
-        attr.addUpdateRange(0, count * attr.itemSize)
-        attr.needsUpdate = true
-      }
-      upload(m.body.geometry.attributes.instanceCaliper as THREE.InstancedBufferAttribute, m.count)
-      for (const im of [m.body, m.wheels, m.rearWheels, m.glass, m.lights, m.rearGlass, m.heads, m.fog, m.indicatorsL, m.indicatorsR]) {
-        upload(im.instanceMatrix, im.count)
-        if (im.instanceColor) upload(im.instanceColor, im.count)
+      // バッファは車種ごとの容量分確保してある。変わったインスタンスの区間だけ
+      // 部分転送する（止まっている車列ではほぼ0、動いている車は従来どおり）
+      flushUpload(m.caliper)
+      for (const part of m.parts) {
+        flushUpload(part.matrix)
+        if (part.color) flushUpload(part.color)
       }
     }
-    this.plates.count = plates
-    this.plates.visible = plates > 0
-    if (plates > 0) {
-      this.plates.instanceMatrix.clearUpdateRanges()
-      this.plates.instanceMatrix.addUpdateRange(0, plates * 16)
-      this.plates.instanceMatrix.needsUpdate = true
-      this.plateIndex.clearUpdateRanges()
-      this.plateIndex.addUpdateRange(0, plates)
-      this.plateIndex.needsUpdate = true
-    }
+    this.plates.mesh.count = plates
+    this.plates.mesh.visible = plates > 0
+    flushUpload(this.plates.matrix)
+    flushUpload(this.plateIndex)
   }
 }

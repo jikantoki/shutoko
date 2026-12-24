@@ -69,15 +69,22 @@ export const terrainTileFileName = (tx: number, tz: number): string => `tile_${t
 /**
  * heightmap.bin 形式（メタJSON1行＋int16標高）を読む。
  * メタJSONの長さ次第で int16 の開始位置が奇数バイトになるため、
- * slice でコピーして先頭から読む（都区内全域化で実際に起きた
- * アライメント例外の吸収。従来形式・粗グリッド・詳細タイル共通）。
+ * その場合だけ slice でコピーして先頭から読む（都区内全域化で実際に
+ * 起きたアライメント例外の吸収。従来形式・粗グリッド・詳細タイル共通）。
+ * 開始位置が偶数バイトならコピーせず元のバッファをそのまま見る
+ * （従来形式は全域で約110MBあり、コピー自体が読み込みの山になる。
+ * 生成側はヘッダを空白で詰めて偶数に揃えるため通常はこちら）。
  */
 export function parseHeightmapBin<T extends object>(buf: ArrayBuffer): { meta: T; cm: Int16Array } {
   const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 8192))
   const nl = head.indexOf(10)
   if (nl < 0) throw new Error('heightmap.bin にメタJSONの行がありません')
   const meta = JSON.parse(new TextDecoder().decode(head.subarray(0, nl))) as T
-  return { meta, cm: new Int16Array(buf.slice(nl + 1)) }
+  const start = nl + 1
+  if (start % 2 === 0) {
+    return { meta, cm: new Int16Array(buf, start, Math.floor((buf.byteLength - start) / 2)) }
+  }
+  return { meta, cm: new Int16Array(buf.slice(start)) }
 }
 
 /**
@@ -194,6 +201,21 @@ export function sampleTiledCm(
   if (!at) return 0
   const tile = tiles.get(terrainTileKey(at.tx, at.tz))
   if (!tile) return sampleCoarseCm(coarseCm, manifest, x, z)
+  return sampleTileCm(manifest, tile, x, z)
+}
+
+/**
+ * 読み込み済み詳細タイル1枚から地面の標高（m）を引く。
+ * 呼び出し側が「このタイルの受け持ち範囲内」と分かっているとき用
+ * （Terrain.sample の直近タイルキャッシュ。範囲外の座標を渡すと
+ * 補間がタイル外のセルを読むため、判定は呼び出し側の責任）。
+ */
+export function sampleTileCm(
+  manifest: TerrainTilesManifest,
+  tile: TerrainTileData,
+  x: number,
+  z: number,
+): number {
   const gx = (x - manifest.originX) / manifest.spacing - tile.ix0
   const gz = (z - manifest.originZ) / manifest.spacing - tile.iz0
   return bilinearCm(tile.groundCm, tile.cols, tile.rows, gx, gz)

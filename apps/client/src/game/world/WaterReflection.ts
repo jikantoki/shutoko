@@ -24,6 +24,11 @@ export class WaterReflection {
   private target: THREE.WebGLRenderTarget
   private virtualCamera = new THREE.PerspectiveCamera()
   private baseMatrix = new THREE.Matrix4()
+  // 毎フレームの確保を避けるための再利用オブジェクト
+  private keepSet = new Set<THREE.Object3D>()
+  private hidden: THREE.Object3D[] = []
+  private clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WATER_PLANAR_Y)
+  private clipPlanes = [this.clipPlane]
   private tmpDir = new THREE.Vector3()
   private tmpLook = new THREE.Vector3()
   private tmpUp = new THREE.Vector3()
@@ -32,11 +37,16 @@ export class WaterReflection {
   constructor(size: number) {
     this.target = new THREE.WebGLRenderTarget(size, Math.max(64, Math.floor(size / 2)), {
       type: THREE.HalfFloatType,
+      // HalfFloat のミップ生成は環境依存で不完全になりうるため無効のまま、
+      // ぼかしは水面シェーダーの縦タップ（粗さ連動）で行う
       generateMipmaps: false,
       depthBuffer: true,
       stencilBuffer: true,
     })
     this.texture = this.target.texture
+    this.texture.minFilter = THREE.LinearFilter
+    this.texture.magFilter = THREE.LinearFilter
+    this.texture.anisotropy = 4
   }
 
   /**
@@ -78,8 +88,11 @@ export class WaterReflection {
     this.baseMatrix.multiply(vc.matrixWorldInverse)
     this.textureMatrix.copy(this.baseMatrix)
 
-    const keepSet = new Set<THREE.Object3D>(keep)
-    const hidden: THREE.Object3D[] = []
+    const keepSet = this.keepSet
+    keepSet.clear()
+    for (const o of keep) keepSet.add(o)
+    const hidden = this.hidden
+    hidden.length = 0
     for (const child of scene.children) {
       if (keepSet.has(child)) continue
       if ((child as THREE.Light).isLight) continue
@@ -98,7 +111,7 @@ export class WaterReflection {
     renderer.shadowMap.autoUpdate = false
     renderer.shadowMap.needsUpdate = false
     // 反射面より下にある物（水面下の地面・下の道路）は写さない
-    renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0), -planeY)]
+    renderer.clippingPlanes = this.clipPlanes
     renderer.setRenderTarget(this.target)
     renderer.setClearAlpha(0)
     renderer.clear(true, true, true)
@@ -109,6 +122,8 @@ export class WaterReflection {
     renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
     renderer.setRenderTarget(prevTarget)
     for (const o of hidden) o.visible = true
+    hidden.length = 0
+    keepSet.clear()
   }
 
   dispose(): void {

@@ -512,7 +512,10 @@ export class Shops {
   private litBucket = -1
   /** 一度でもタイルのメッシュを作ったか（初回だけ予算なしで全部作る） */
   private everBuilt = false
-  private pendingWorkCount = 0
+  /** 直近 update の中心・半径（pendingWork をその場で数えるため） */
+  private lastX = 0
+  private lastZ = 0
+  private lastRadius = -1
   /** 配置計画中のデータタイル数（営業時間の取得待ち含む） */
   private planningTiles = 0
   private readonly url: string
@@ -622,9 +625,23 @@ export class Shops {
    * 実店舗名プレートのアトラスは近いタイルから1回に最大4枚まで作り、
    * 遠ざかったタイルの分は捨てる（BuildingSigns と同じ方式）。
    */
-/** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+/** 最終処理ダイアログ用: まだ生成できていない件数（タイル＋名前アトラス＋計画中＋取得中） */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.planningTiles + this.resident.pendingWork
+    // 直近 update の集計を保持すると、update の間にデータタイルの計画が
+    // 終わって未生成タイルが増えた分が数に入らず、生成前なのに残作業0に
+    // 見える（合成テストで再現）。タイル数は近傍分だけなのでその場で数える
+    let work = this.planningTiles + this.resident.pendingWork
+    if (this.lastRadius < 0) return work
+    const nameView = Math.min(this.lastRadius, NAME_VIEW_DIST)
+    for (const t of this.tiles) {
+      const d = Math.hypot(t.cx - this.lastX, t.cz - this.lastZ)
+      if (d >= this.lastRadius + TILE * 0.71) continue
+      if (!t.built) work++
+      else if (d - TILE * 0.71 < nameView) {
+        for (const chunk of t.chunks) if (!chunk.mesh) work++
+      }
+    }
+    return work
   }
 
   update(x: number, z: number, radius: number, front?: FrontDir | null, hour = 12): void {
@@ -632,6 +649,9 @@ export class Shops {
     // 取得半径は実効表示半径（看板 VIEW_DIST.sign まで）＋余裕300m、
     // 保持半径はその＋600m（行き来で読み直さないため）
     const fetchRadius = Math.min(radius, VIEW_DIST.sign) + 300
+    this.lastX = x
+    this.lastZ = z
+    this.lastRadius = radius
     this.resident.update(x, z, fetchRadius, fetchRadius + 600)
     const bucket = litBucketOf(hour)
     this.litBucket = bucket
@@ -640,17 +660,21 @@ export class Shops {
     const sorted = sortByDistance(this.tiles, x, z)
     // 初回（データタイルが届いて最初に作るとき）は範囲内を全部作る
     let buildBudget = this.everBuilt ? BUILD_BUDGET : Infinity
-    this.pendingWorkCount = 0
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z)
       const inRange = d < radius + TILE * 0.71
       // 範囲に入ったタイルはメッシュを作る（近い順・1回の更新で BUILD_BUDGET まで。初回は全部）
       if (inRange && !t.built && buildBudget > 0) {
-        this.buildTile(t)
+        try {
+          this.buildTile(t)
+        } catch (e) {
+          // 途中まで作ったメッシュ・借りた層を返してから投げ直す。
+          // 残すと次の update の再試行でメッシュと層が二重になる
+          this.disposeTile(t)
+          throw e
+        }
         this.everBuilt = true
         buildBudget--
-      } else if (inRange && !t.built) {
-        this.pendingWorkCount++
       } else if (!inRange && t.built && d > radius + TILE * 0.71 + retainedMargin(DISPOSE_MARGIN)) {
         // 十分遠ざかったら捨てる（行き来で作り直さないよう余裕を持たせる）
         this.disposeTile(t)
@@ -682,8 +706,6 @@ export class Shops {
             if (!chunk.mesh && budget > 0) {
               this.buildNameChunk(t, chunk)
               budget--
-            } else if (!chunk.mesh) {
-              this.pendingWorkCount++
             }
           }
         }
@@ -735,34 +757,26 @@ export class Shops {
       const cy = p.y + p.signY - 0.38
       const ax = p.oz
       const az = -p.ox
-      const corners: [number, number][] = [
-        [-w / 2, -h / 2],
-        [w / 2, -h / 2],
-        [w / 2, h / 2],
-        [-w / 2, h / 2],
-      ]
-      corners.forEach(([along, up], j) => {
+      // コーナーごとのタプル配列を作らず、符号だけ切り替えて直接書く
+      for (let j = 0; j < 4; j++) {
+        const along = (j === 0 || j === 3 ? -w : w) / 2
+        const up = (j < 2 ? -h : h) / 2
         const o = (i * 4 + j) * 3
         pos[o] = px + ax * along
         pos[o + 1] = cy + up
         pos[o + 2] = pz + az * along
-      })
+      }
       const col = i % NAME_COLS
       const row = Math.floor(i / NAME_COLS)
       const u0 = col / NAME_COLS
       const u1 = (col + 1) / NAME_COLS
       const v1 = 1 - row / layout.rows
       const v0 = 1 - (row + 1) / layout.rows
-      const uvs: [number, number][] = [
-        [u0, v0],
-        [u1, v0],
-        [u1, v1],
-        [u0, v1],
-      ]
-      uvs.forEach(([u, v], j) => {
-        uv[(i * 4 + j) * 2] = u
-        uv[(i * 4 + j) * 2 + 1] = v
-      })
+      const uo = i * 8
+      uv[uo] = u0; uv[uo + 1] = v0
+      uv[uo + 2] = u1; uv[uo + 3] = v0
+      uv[uo + 4] = u1; uv[uo + 5] = v1
+      uv[uo + 6] = u0; uv[uo + 7] = v1
       const b = i * 4
       idx.set([b, b + 1, b + 2, b, b + 2, b + 3], i * 6)
     })
@@ -984,7 +998,7 @@ export class Shops {
         }
       }
       // 取得待ちの間に保持半径の外へ出て破棄されていたら配置しない
-      if (!this.resident.has(key)) return
+      if (!this.resident.isRetained(key)) return
       const candidates: Candidate[] = []
       let suppressedOnRoad = 0
       // 出店形態判定（shopForm.ts）の「周囲の店の密集」用に、このタイル内の
@@ -1006,7 +1020,9 @@ export class Shops {
             for (const oi of shopGrid.get(`${gx + i}_${gz + j}`) ?? []) {
               if (oi === self) continue
               const o = shops[oi]
-              if (Math.hypot(o.x - shop.x, o.z - shop.z) < 18) n++
+              const dx = o.x - shop.x
+              const dz = o.z - shop.z
+              if (dx * dx + dz * dz < 18 * 18) n++
             }
           }
         }
@@ -1021,6 +1037,8 @@ export class Shops {
         let footprint: number | undefined
         let centerDx = 0
         let centerDz = 0
+        // 前面道路幅の判定で使い回す（合う壁がない店は向き決めで引いた分）
+        let nearRoad: { x: number; z: number; dx: number; dz: number; width: number } | null = null
         if (f) {
           // 建物の道路側の壁（壁からわずかに外）
           ;[x, z, ox, oz, w] = f
@@ -1038,7 +1056,7 @@ export class Shops {
           }
         } else {
           // 合う壁がない: 店の点で、一番近い道路の方を向ける
-          const road = this.nearestRoad(shop.x, shop.z)
+          const road = (nearRoad = this.nearestRoad(shop.x, shop.z))
           if (!road) return
           const dist = Math.hypot(road.x - shop.x, road.z - shop.z)
           if (dist > 70 || dist < 0.5) return
@@ -1055,11 +1073,12 @@ export class Shops {
         // 歩道の狭い正常な店（壁面が車道の縁付近）まで消えないよう余裕を持たせる
         const txv = -oz
         const tzv = ox
-        let baseMin = Infinity
-        for (const s of [-0.35, 0, 0.35]) {
+        // 中心のクリアランスは左右の判定と中心判定で共用する（同じ点を2回引かない）
+        const centerClear = this.roadClearance(x, y, z)
+        let baseMin = centerClear
+        for (const s of [-0.35, 0.35]) {
           baseMin = Math.min(baseMin, this.roadClearance(x + txv * w * s, y, z + tzv * w * s))
         }
-        const centerClear = this.roadClearance(x, y, z)
         const tipClear = this.roadClearance(x + ox * 1.6, y, z + oz * 1.6)
         if (baseMin < -1 || (centerClear < -0.5 && tipClear < -2.2)) {
           suppressedOnRoad++
@@ -1068,7 +1087,7 @@ export class Shops {
         const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
         const bustleValue = this.bustle ? sampleBustle(this.bustle, shop.x, shop.z) : 0
         const neighborCount = neighborsOf(shop, si)
-        const roadWidth = this.nearestRoad(x, z)?.width ?? 0
+        const roadWidth = (nearRoad ?? this.nearestRoad(x, z))?.width ?? 0
         // 出店形態（テナント型/ロードサイド型）の判定。ロードサイド型は
         // 看板を建物幅に合わせて広げ、壁中心へ寄せ、ポール看板を立てる
         // （ポールが車道に入る配置ではポールだけ出さない）
@@ -1145,12 +1164,19 @@ export class Shops {
       this.candidatesBySrc.set(key, candidates)
       this.suppressedOnRoadBySrc.set(key, suppressedOnRoad)
       this.suppressedOnRoad += suppressedOnRoad
-      // 重複整理の相手（常駐分）も含めて、採否を決め直す候補を集める
-      const affected = new Set<Candidate>(candidates)
-      for (const c of candidates) this.registerCandidate(c, affected)
-      const dirty = new Set<string>()
-      for (const c of affected) this.refreshAcceptance(c, dirty)
-      for (const tileKey of dirty) this.rebuildTilePlan(tileKey)
+      try {
+        // 重複整理の相手（常駐分）も含めて、採否を決め直す候補を集める
+        const affected = new Set<Candidate>(candidates)
+        for (const c of candidates) this.registerCandidate(c, affected)
+        const dirty = new Set<string>()
+        for (const c of affected) this.refreshAcceptance(c, dirty)
+        for (const tileKey of dirty) this.rebuildTilePlan(tileKey)
+      } catch (e) {
+        // 部分登録のまま残すと件数がずれ、再計画も candidatesBySrc の
+        // ガードで弾かれる。このタイル分を丸ごと戻してから投げ直す
+        this.removeDataTile(key)
+        throw e
+      }
     } finally {
       this.planningTiles--
     }
@@ -1210,9 +1236,16 @@ export class Shops {
     if (c.dupKey) {
       let group = this.dupGroups.get(c.dupKey)
       if (!group) this.dupGroups.set(c.dupKey, (group = []))
-      group.push(c)
-      // 到着順に依らない決定的な順序（座標・向き・由来）で先頭を決める
-      group.sort(compareCandidates)
+      // 到着順に依らない決定的な順序（座標・向き・由来）で先頭を決める。
+      // 挿入のたびに全体を sort し直さず、二分探索で位置に入れる
+      let lo = 0
+      let hi = group.length
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (compareCandidates(group[mid], c) < 0) lo = mid + 1
+        else hi = mid
+      }
+      group.splice(lo, 0, c)
       for (const o of group) affected.add(o)
     }
   }
@@ -1271,16 +1304,27 @@ export class Shops {
     } else if (c.chain) {
       accepted = true
     } else {
-      accepted = !this.neighborsOf(c).some((o) => {
-        const dist = Math.hypot(o.x - c.x, o.z - c.z)
-        const sameFacing = o.ox * c.ox + o.oz * c.oz > 0.9
-        if (!sameFacing) return false
-        // カスタム看板と重なる汎用看板
-        if (o.chain && dist < 2.5) return true
-        // 名前が違っても同一地点・同じ向きの二重登録は
-        // 決定的な先頭だけ残す（店先幅2.5m以上が必ず重なる距離）
-        return dist < 1.0 && compareCandidates(o, c) < 0
-      })
+      accepted = true
+      const gx = Math.floor(c.x / 5)
+      const gz = Math.floor(c.z / 5)
+      outer: for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const o of this.candidateGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+            if (o === c) continue
+            if (o.ox * c.ox + o.oz * c.oz <= 0.9) continue
+            const dx = o.x - c.x
+            const dz = o.z - c.z
+            const dist2 = dx * dx + dz * dz
+            // カスタム看板と重なる汎用看板
+            // 名前が違っても同一地点・同じ向きの二重登録は
+            // 決定的な先頭だけ残す（店先幅2.5m以上が必ず重なる距離）
+            if ((o.chain && dist2 < 2.5 * 2.5) || (dist2 < 1.0 && compareCandidates(o, c) < 0)) {
+              accepted = false
+              break outer
+            }
+          }
+        }
+      }
     }
     if (accepted === c.accepted) return
     c.accepted = accepted
@@ -1549,11 +1593,13 @@ export class Shops {
     // 文字が反転しないよう裏面は向きを反転した板を重ねる）
     const vertical = items.filter((it) => it.s.profile.blade && it.s.profile.bladeVertical && !it.s.poleSign)
     if (vertical.length) {
-      const vg = instGeo(this.verticalBladeGeo, [...vertical, ...vertical], null, true)
+      // 両面分（表・裏）を1つの配列にし、属性・スケジュールで使い回す
+      const both = vertical.concat(vertical)
+      const vg = instGeo(this.verticalBladeGeo, both, null, true)
       vg.geo.setAttribute(
         'aCell',
         new THREE.InstancedBufferAttribute(
-          Float32Array.from([...vertical, ...vertical], (it) => verticalBladeCell(it.s.profile.archetype)),
+          Float32Array.from(both, (it) => verticalBladeCell(it.s.profile.archetype)),
           1,
         ),
       )
@@ -1578,8 +1624,8 @@ export class Shops {
       })
       tile.litGroups.push({
         attrs: [vg.litAttr!],
-        schedules: [...vertical, ...vertical].map((it) => it.s.schedule),
-        multipliers: [...vertical, ...vertical].map((it) => it.s.profile.nightBoost),
+        schedules: both.map((it) => it.s.schedule),
+        multipliers: both.map((it) => it.s.profile.nightBoost),
       })
       add(vBlades, VIEW_DIST.blade)
     }

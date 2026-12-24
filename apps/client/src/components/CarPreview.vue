@@ -5,7 +5,6 @@
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { settings } from '../game/state.ts'
 import {
   buildCarModel,
@@ -48,6 +47,33 @@ let carLength = 4
 let dragging = false
 let lastX = 0
 let lastTouch = 0
+
+/** ソフトボックス付きスタジオ環境（PMREM の元シーン。描画には使わない） */
+function buildStudioScene(): THREE.Scene {
+  const studio = new THREE.Scene()
+  studio.background = new THREE.Color(0.04, 0.045, 0.06)
+  const box = (w: number, h: number, x: number, y: number, z: number, rx: number, ry: number, gain: number, warm = false) => {
+    const mat = new THREE.MeshBasicMaterial()
+    // 1を超える色で発光面の明るさを表す（HDR のまま PMREM に入る）
+    mat.color.setRGB(gain, gain * (warm ? 0.88 : 0.97), gain * (warm ? 0.72 : 1.05))
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat)
+    mesh.position.set(x, y, z)
+    mesh.rotation.set(rx, ry, 0)
+    studio.add(mesh)
+  }
+  // 天井の長いソフトボックス2本（ルーフ・ボンネットに帯が流れる）
+  box(14, 2.2, 0, 7, -2.6, Math.PI / 2, 0, 7)
+  box(14, 2.2, 0, 7, 2.6, Math.PI / 2, 0, 7)
+  // 左右の縦長ソフトボックス（ドア・フェンダーの曲面用）
+  box(12, 3.2, 0, 3.2, -8, 0, 0, 3.2)
+  box(12, 3.2, 0, 3.2, 8, 0, Math.PI, 3.2)
+  // 前後の弱い面光（バンパー・リアの階調用）
+  box(7, 3, 9, 3, 0, 0, -Math.PI / 2, 1.6, true)
+  box(7, 3, -9, 3, 0, 0, Math.PI / 2, 1.2)
+  // 床の照り返し
+  box(18, 10, 0, -0.4, 0, -Math.PI / 2, 0, 0.35, true)
+  return studio
+}
 
 function buildCar(): THREE.Group {
   // model 指定時は未購入車種のプレビュー（乗っている車種は変えない）
@@ -145,15 +171,25 @@ onMounted(() => {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   el.appendChild(renderer.domElement)
   scene = new THREE.Scene()
-  // ボディ・ガラスに映す景色（明るい部屋の環境光。ゲーム中の映り込みの画像は別の描画先のものなので使わない）
+  // ボディ・ガラスに映す景色: 自動車撮影スタジオのソフトボックス。
+  // 長い発光面がルーフ・ドアの曲面に帯状に映り、黒い車でも形が読める。
+  // （ゲーム中の映り込みの画像は別の描画先のものなので使わない）
   const pmrem = new THREE.PMREMGenerator(renderer)
-  envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+  const studio = buildStudioScene()
+  envTex = pmrem.fromScene(studio, 0.04).texture
   pmrem.dispose()
+  studio.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.geometry.dispose()
+      ;(o.material as THREE.Material).dispose()
+    }
+  })
   scene.environment = envTex
-  scene.environmentIntensity = 0.55
+  scene.environmentIntensity = 0.95
+  renderer.toneMappingExposure = 1.06
   camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100)
-  const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x2a2f3a, 1.15)
-  const sun = new THREE.DirectionalLight(0xfff2dd, 2.4)
+  const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x2a2f3a, 0.85)
+  const sun = new THREE.DirectionalLight(0xfff2dd, 2.2)
   sun.position.set(5, 8, 4)
   sun.castShadow = true
   sun.shadow.mapSize.set(1024, 1024)
@@ -161,13 +197,16 @@ onMounted(() => {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   const fill = new THREE.DirectionalLight(0xbcd0ff, 0.7)
   fill.position.set(-6, 3, -5)
+  // 後方からのリムライト（黒い車の輪郭を背景から分ける）
+  const rim = new THREE.DirectionalLight(0xcfe0ff, 1.5)
+  rim.position.set(-4, 5, 7)
   const ground = new THREE.Mesh(
     new THREE.CircleGeometry(4.2, 48),
-    new THREE.ShadowMaterial({ opacity: 0.35 }),
+    new THREE.ShadowMaterial({ opacity: 0.42 }),
   )
   ground.rotation.x = -Math.PI / 2
   ground.receiveShadow = true
-  scene.add(hemi, sun, fill, ground)
+  scene.add(hemi, sun, fill, rim, ground)
   refresh()
 
   const resize = () => {

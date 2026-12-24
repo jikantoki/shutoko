@@ -50,6 +50,21 @@ export interface RegionStreamStats {
   lastIntegrateMs: number
   maxStepMs: number
   lagging: boolean
+  /** キュー内訳（取得待ち／取得中／取得済み統合待ち／統合中） */
+  queuedFetch: number
+  fetching: number
+  fetchedWaiting: number
+  integratingTiles: number
+  /** 向き直しで不要になったが再取得回避のため有界保持している取得済みタイル */
+  retainedTiles: number
+  retainedBytes: number
+  /** 直近の evict() で上限のため次回へ回した退避候補数 */
+  evictPendingTiles: number
+  /** 累計: 取得開始／到着時に不要だった取得／保持上限で捨てた取得済み／保持から再利用 */
+  fetchStartedTiles: number
+  staleFetchTiles: number
+  droppedFetchedTiles: number
+  retainedReusedTiles: number
 }
 
 interface QueuedTile {
@@ -89,6 +104,22 @@ export class RegionStream {
   private wanted = new Set<string>()
   private fetching = new Set<string>()
   private fetched: FetchedTile[] = []
+  /**
+   * 取得済みだが向き直し・ジャンプ先変更で一旦不要になったタイルの有界保持。
+   * 連続方向転換で戻ったときに同一タイルを再取得しないためのもので、
+   * 上限（枚数と推定バイト）を超えた分は古い順に捨てる。統合待ち
+   * （pendingIntegrate）には数えない＝完了判定を遅らせない。
+   */
+  private retained = new Map<string, FetchedTile>()
+  private retainedBytes = 0
+  /** manifest は不変なのでタイル推定バイトをキャッシュする（tileInfo は線形探索） */
+  private tileBytesCache = new Map<string, number>()
+  private residentBytes = 0
+  private evictPendingTiles = 0
+  private fetchStartedTiles = 0
+  private staleFetchTiles = 0
+  private droppedFetchedTiles = 0
+  private retainedReusedTiles = 0
   private integrating: {
     key: string
     gen: Generator<void, AddEdgesResult, void>
@@ -134,7 +165,10 @@ export class RegionStream {
     for (const key of initialTileKeys) {
       const data = loader.cachedTile(key)
       if (data) this.registerTile(key, data)
-      else this.resident.add(key)
+      else if (!this.resident.has(key)) {
+        this.resident.add(key)
+        this.residentBytes += this.tileBytes(key)
+      }
       // 初期常駐分は構築時に索引・描画へ入っている
       this.integratedKeys.add(key)
       // 統合済みタイルの復号データは保持しない（Edge 化済み）
@@ -154,6 +188,7 @@ export class RegionStream {
   private registerTile(key: string, data: NetworkData): void {
     if (this.resident.has(key)) return
     this.resident.add(key)
+    this.residentBytes += this.tileBytes(key)
     const ids: number[] = []
     const seen = new Set<number>()
     for (const e of data.edges) {
@@ -166,16 +201,54 @@ export class RegionStream {
   }
 
   private tileBytes(key: string): number {
+    const cached = this.tileBytesCache.get(key)
+    if (cached !== undefined) return cached
     const info = this.loader.tileInfo(key)
-    if (info?.bytes && info.bytes > 0) return info.bytes
     // bytes が無い生成データ向けの概算（エッジ数 × 約240B）
-    return (info?.edges ?? this.tileEdges.get(key)?.length ?? 0) * 240
+    const bytes = info?.bytes && info.bytes > 0
+      ? info.bytes
+      : (info?.edges ?? this.tileEdges.get(key)?.length ?? 0) * 240
+    this.tileBytesCache.set(key, bytes)
+    return bytes
   }
 
   cacheBytes(): number {
-    let total = 0
-    for (const key of this.resident) total += this.tileBytes(key)
-    return total
+    return this.residentBytes
+  }
+
+  /** 不要になった取得済みタイルを有界保持へ移す（上限超過分は古い順に捨てる） */
+  private retain(tile: FetchedTile): void {
+    if (this.disposed || this.resident.has(tile.key)) {
+      this.loader.dropTile(tile.key)
+      return
+    }
+    const prev = this.retained.get(tile.key)
+    if (prev) this.retainedBytes -= this.tileBytes(tile.key)
+    this.retained.delete(tile.key)
+    this.retained.set(tile.key, tile)
+    this.retainedBytes += this.tileBytes(tile.key)
+    const maxTiles = Math.max(2, this.profile.fetchConcurrency * 2)
+    const maxBytes = Math.max(1024 * 1024, Math.floor(this.profile.cacheBytes / 8))
+    while (this.retained.size > maxTiles || this.retainedBytes > maxBytes) {
+      const oldest = this.retained.keys().next().value as string
+      this.retained.delete(oldest)
+      this.retainedBytes -= this.tileBytes(oldest)
+      this.loader.dropTile(oldest)
+      this.droppedFetchedTiles++
+    }
+  }
+
+  /** 保持中のタイルを統合待ちへ戻す（再取得しない）。戻せたら true */
+  private reuseRetained(key: string, priority: number, dist: number): boolean {
+    const tile = this.retained.get(key)
+    if (!tile) return false
+    this.retained.delete(key)
+    this.retainedBytes -= this.tileBytes(key)
+    tile.priority = Math.min(tile.priority, priority)
+    tile.dist = Math.min(tile.dist, dist)
+    this.fetched.push(tile)
+    this.retainedReusedTiles++
+    return true
   }
 
   /**
@@ -194,29 +267,48 @@ export class RegionStream {
     this.protectedAreas = protectedAreas
     this.protectedEdgeIds = new Set(protectedEdgeIds)
     const want = new Map<string, QueuedTile>()
+    // 取得済み／保持中のタイルは再取得せず、優先度だけ更新する
+    const already = new Map<string, QueuedTile>()
+    const fetchedKeys = new Set(this.fetched.map((f) => f.key))
+    const now = Date.now()
     this.wanted.clear()
-    this.prepareAreas = this.prepareAreas.filter((a) => a.until > Date.now())
+    this.prepareAreas = this.prepareAreas.filter((a) => a.until > now)
     for (const area of [...desired, ...this.prepareAreas]) {
+      const priority = area.priority ?? 10
       for (const key of networkTilesInRadius(area.x, area.z, area.radius, this.manifest.tileSize)) {
         if (!this.loader.hasTile(key) || this.resident.has(key)) continue
         this.wanted.add(key)
         if (this.fetching.has(key)) continue
         const failedAt = this.failed.get(key)
-        if (failedAt && Date.now() - failedAt < 15000 && (area.priority ?? 10) > 0) continue
-        if (this.fetched.some((f) => f.key === key)) continue
+        if (failedAt && now - failedAt < 15000 && priority > 0) continue
+        const target = fetchedKeys.has(key) || this.retained.has(key) ? already : want
+        const prev = target.get(key)
+        // 既により高い優先度で入っている分は距離計算も省く
+        // （desired は同心の入れ子半径＋経路沿いエリアで重なりが多い）
+        if (prev && priority > prev.priority) continue
         const c = tileCenter(key, this.manifest.tileSize)
         const dist = Math.hypot(c.x - playerX, c.z - playerZ)
-        const priority = area.priority ?? 10
-        const prev = want.get(key)
-        if (!prev || priority < prev.priority || (priority === prev.priority && dist < prev.dist)) {
-          want.set(key, { key, priority, dist })
+        if (!prev || priority < prev.priority || dist < prev.dist) {
+          target.set(key, { key, priority, dist })
         }
       }
     }
-    // 統合開始後はネットワークを途中で切れない。未着手だけを破棄する。
+    // 保持中タイルが再び必要になったら統合待ちへ戻す（同一タイル再取得の回避）
+    let reused = false
+    for (const q of already.values()) {
+      if (this.reuseRetained(q.key, q.priority, q.dist)) reused = true
+      const f = this.fetched.find((t) => t.key === q.key)
+      if (f) {
+        f.priority = Math.min(f.priority, q.priority)
+        f.dist = Math.min(f.dist, q.dist)
+      }
+    }
+    if (reused) this.fetched.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
+    // 統合開始後はネットワークを途中で切れない。未着手で不要になった分は
+    // 即捨てず有界保持へ回し、向き直して戻ったときの再取得を避ける。
     this.fetched = this.fetched.filter(f => {
       if (this.wanted.has(f.key)) return true
-      this.loader.dropTile(f.key)
+      this.retain(f)
       return false
     })
     // 欲しい範囲から外れた取得待ちは捨てる（ジャンプ先変更・向き直しで無駄読みしない）
@@ -231,13 +323,24 @@ export class RegionStream {
       const next = this.fetchQueue.shift()!
       this.queued.delete(next.key)
       if (this.resident.has(next.key)) continue
+      // 保持中／取得済みを再取得しない（キュー再構築との競合対策）
+      if (this.retained.has(next.key) || this.fetched.some((f) => f.key === next.key)) continue
       this.fetching.add(next.key)
+      this.fetchStartedTiles++
       void this.loader
         .fetchTileData(next.key)
         .then((data) => {
           this.fetching.delete(next.key)
-          if (this.disposed || !this.wanted.has(next.key)) {
+          if (this.disposed) {
             this.loader.dropTile(next.key)
+            this.pumpFetch()
+            return
+          }
+          if (!this.wanted.has(next.key)) {
+            // 取得自体は共有ローダーの inflight を他利用者と共有しうるため
+            // 中断しない。到着分は有界保持へ回し、戻ったとき再取得しない。
+            this.staleFetchTiles++
+            if (data) this.retain({ key: next.key, data, priority: next.priority, dist: next.dist })
             this.pumpFetch()
             return
           }
@@ -297,7 +400,13 @@ export class RegionStream {
     let hooks = 0
     while (!progressed || performance.now() - started < budgetMs) {
       if (!this.integrating) {
-        const next = this.fetched.shift()
+        let next = this.fetched.shift()
+        // 統合済み／常駐済みの重複エントリは無効な再統合になるため捨てる
+        while (next && (this.integratedKeys.has(next.key) || this.resident.has(next.key))) {
+          this.loader.dropTile(next.key)
+          this.droppedFetchedTiles++
+          next = this.fetched.shift()
+        }
         if (!next) break
         this.registerTile(next.key, next.data)
         this.integrating = {
@@ -343,7 +452,16 @@ export class RegionStream {
     )
     const missing = [...keys].filter((k) => !this.integratedKeys.has(k))
     if (!missing.length) return Promise.resolve(true)
-    this.prepareAreas.push({ x, z, radius, priority, until: Date.now() + 25000 })
+    // 同じ目的地への重複呼び出しで prepareAreas を増やさない
+    // （updateDesired のタイル列挙が重複分だけ膨らむため）。期限だけ延ばす
+    const sameArea = this.prepareAreas.find(
+      (a) => a.x === x && a.z === z && a.radius === radius)
+    if (sameArea) {
+      sameArea.until = Date.now() + 25000
+      sameArea.priority = Math.min(sameArea.priority ?? priority, priority)
+    } else {
+      this.prepareAreas.push({ x, z, radius, priority, until: Date.now() + 25000 })
+    }
     for (const key of missing) {
       this.wanted.add(key)
       this.failed.delete(key)
@@ -356,11 +474,12 @@ export class RegionStream {
       f.dist = Math.min(f.dist, Math.hypot(c.x - x, c.z - z))
     }
     this.fetched.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
-    // 既存の先読みより優先して取得待ちへ入れる
+    // 既存の先読みより優先して取得待ちへ入れる（保持中は再取得せず統合待ちへ）
     for (const key of missing) {
       if (this.fetching.has(key) || this.fetched.some((f) => f.key === key)) continue
       const c = tileCenter(key, this.manifest.tileSize)
       const dist = Math.hypot(c.x - x, c.z - z)
+      if (this.reuseRetained(key, priority, dist)) continue
       const existing = this.fetchQueue.find((q) => q.key === key)
       if (existing) {
         existing.priority = Math.min(existing.priority, priority)
@@ -371,6 +490,7 @@ export class RegionStream {
       }
     }
     this.fetchQueue.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
+    this.fetched.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
     this.pumpFetch()
     return new Promise((resolve) => {
       // 取得失敗が続いても画面を止めない。一定時間で諦めて呼び出し側へ返す
@@ -414,29 +534,42 @@ export class RegionStream {
     const candidates: { key: string; dist: number; bytes: number }[] = []
     for (const key of this.resident) {
       const c = tileCenter(key, this.manifest.tileSize)
-      const dist = Math.min(...areas.map((a) => Math.hypot(c.x - a.x, c.z - a.z) - a.radius))
+      let dist = Infinity
+      for (const a of areas) {
+        const d = Math.hypot(c.x - a.x, c.z - a.z) - a.radius
+        if (d < dist) dist = d
+      }
       candidates.push({ key, dist, bytes: this.tileBytes(key) })
     }
     candidates.sort((a, b) => b.dist - a.dist)
     let bytes = this.cacheBytes()
     const dropKeys: string[] = []
+    let eligible = 0
     for (const cand of candidates) {
       const outsideKeep = cand.dist > keepRadius
       const overCache = bytes > this.profile.cacheBytes && cand.dist > this.profile.prefetchRadius
       if (!outsideKeep && !overCache) continue
+      // 統合中のタイルは退避しない。統合ジェネレータがエッジを追加中のため、
+      // ここで消すと完了後に常駐登録の無いエッジだけが残り、次回退避でも
+      // 消せない（リーク＋索引・描画との不整合）。完了後の evict で捨てる
+      if (this.integrating?.key === cand.key) continue
       // 保護エッジを含むタイルは残す（経路の詳細が消えて案内が粗くならないように）
       const ids = this.tileEdges.get(cand.key) ?? []
       if (ids.some((id) => this.protectedEdgeIds.has(id))) continue
+      eligible++
+      // 1回の破棄で固まらないよう上限を付ける（次回に続きを捨てる。
+      // ジャンプ直後は旧地域分が一斉に対象になるため小さく刻む）。
+      // 上限で回した分は evictPendingTiles として計測する（残件から隠さない）
+      if (dropKeys.length >= 2) continue
       dropKeys.push(cand.key)
       bytes -= cand.bytes
-      // 1回の破棄で固まらないよう上限を付ける（次回に続きを捨てる。
-      // ジャンプ直後は旧地域分が一斉に対象になるため小さく刻む）
-      if (dropKeys.length >= 2) break
     }
+    this.evictPendingTiles = eligible - dropKeys.length
     if (!dropKeys.length) return
     const dropIds = new Set<number>()
     for (const key of dropKeys) {
       this.resident.delete(key)
+      this.residentBytes -= this.tileBytes(key)
       this.integratedKeys.delete(key)
       this.evictedTiles++
       for (const id of this.tileEdges.get(key) ?? []) {
@@ -475,6 +608,17 @@ export class RegionStream {
       lastIntegrateMs: this.lastIntegrateMs,
       maxStepMs: this.maxStepMs,
       lagging: this.lagging,
+      queuedFetch: this.fetchQueue.length,
+      fetching: this.fetching.size,
+      fetchedWaiting: this.fetched.length,
+      integratingTiles: this.integrating ? 1 : 0,
+      retainedTiles: this.retained.size,
+      retainedBytes: this.retainedBytes,
+      evictPendingTiles: this.evictPendingTiles,
+      fetchStartedTiles: this.fetchStartedTiles,
+      staleFetchTiles: this.staleFetchTiles,
+      droppedFetchedTiles: this.droppedFetchedTiles,
+      retainedReusedTiles: this.retainedReusedTiles,
     }
   }
 
@@ -483,6 +627,10 @@ export class RegionStream {
     this.fetchQueue = []
     for (const f of this.fetched) this.loader.dropTile(f.key)
     this.fetched = []
+    for (const key of this.retained.keys()) this.loader.dropTile(key)
+    this.retained.clear()
+    this.retainedBytes = 0
+    this.prepareAreas = []
     this.integrating = null
     for (const w of this.waiters) w.resolve(false)
     this.waiters = []

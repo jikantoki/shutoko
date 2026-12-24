@@ -14,12 +14,20 @@
  *               時間帯とリアルタイム接続数、過去30日のチャット履歴。
  *               管理画面に入れるアカウント（ADMIN_USERS）だけが見られる）
  *     /stats.json その数値（JSON）
- *     /health   稼働確認（JSON）
+ *     /health   稼働確認（JSON。従来互換。ready / bootMs も含む）
+ *     /healthz/live   生存確認（listen 後だけ応答する）
+ *     /healthz/ready  準備完了確認（道路網構築・交通初期化の完了後だけ 200。
+ *                     デプロイの切替判定と Docker healthcheck はこちらを使う）
  *
  * 環境変数
  *   PORT           待ち受けポート（既定 8787）
  *   STATIC_DIR     クライアントのビルド結果（既定 ../client/dist）
- *   DATA_DIR       道路・建物データ（既定 ../client/public/data）
+ *   DATA_DIR       道路・建物データ（既定 ../client/public/data。Docker では
+ *                  読み取り専用マウントの /app/data）
+ *   STATIC_FALLBACK_DIR 静的ファイルが STATIC_DIR に無いときの予備置き場
+ *                  （Docker では /app/static/previous。クライアント差し替え直後に
+ *                  古いクライアントが旧ハッシュ付き asset を取りに来ても 404 に
+ *                  しないため。未設定なら予備なし）
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
  *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 36000、上限 150000。実体は8000台までで遠方は密度）
  *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 210000、上限 850000。実体は16000台までで遠方は密度）
@@ -48,7 +56,7 @@
  * 時刻の変更（例: 12時にして、1日を60分にする）
  *   curl "http://localhost:8787/admin/time?token=合言葉&hour=12&day=60"
  */
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -161,6 +169,7 @@ async function internalCoinAdjust(userId: string, delta: number, reason: string,
   return typeof data?.coins === 'number' ? data.coins : null
 }
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? '../client/dist')
+const STATIC_FALLBACK_DIR = process.env.STATIC_FALLBACK_DIR ? resolve(process.env.STATIC_FALLBACK_DIR) : null
 const DATA_DIR = resolve(process.env.DATA_DIR ?? '../client/public/data')
 // 環境変数の初期値も管理画面と同じ上限で丸める（上限超え・数値でない値で起動できなくならないように）
 const envMobCount = (name: string, fallback: number, max: number): number => {
@@ -201,6 +210,14 @@ const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${Stri
 // ---- 交通シミュレーション ----
 /** 起動所要時間の計測起点（道路網の読み込み開始。構築＋CSR詰め替えの所要を起動ログに出す） */
 const bootStartedAt = Date.now()
+/** 起動工程ごとの所要時間（ms）。どの工程が起動を支配しているか起動ログで分かるようにする */
+const bootPhases: [string, number][] = []
+let bootPhaseAt = bootStartedAt
+const bootPhase = (name: string): void => {
+  const now = Date.now()
+  bootPhases.push([name, now - bootPhaseAt])
+  bootPhaseAt = now
+}
 const networkBin = join(DATA_DIR, 'road', 'network.bin')
 const networkFile = existsSync(networkBin) ? networkBin : join(DATA_DIR, 'road', 'network.json')
 if (!existsSync(networkFile)) {
@@ -214,18 +231,23 @@ if (!existsSync(networkFile)) {
 // このうちイベント地点名（name / ref）だけ。候補の名前は詰め替え前に写しておく
 // （下の eventCandidateNames）。MOB・信号・渋滞・配信の値は通常構築と同一
 // （tools/test-sim-network-compact.ts でバイト一致まで検証済み）
-const net = new RoadNetwork(
-  networkFile.endsWith('.bin')
+// デコード直後の大きな中間データをモジュールの生存期間中保持しない。
+function readRoadData(): NetworkData {
+  const data = networkFile.endsWith('.bin')
     ? decodeNetwork((() => { const b = readFileSync(networkFile); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })())
-    : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData),
-  { simOnly: true },
-)
+    : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData)
+  bootPhase('network-read-decode')
+  return data
+}
+const net = new RoadNetwork(readRoadData(), { simOnly: true })
+bootPhase('road-network-build')
 const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express })
 // 一般道の MOB（番号は 100万から）
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
 // 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
 // 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
 const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
+bootPhase('traffic-sim-init')
 // 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
 const signalPriority = new SignalPriority(net)
 // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る
@@ -267,6 +289,7 @@ sim.refreshEdgeRefs()
 ground.refreshEdgeRefs()
 bicycle.refreshEdgeRefs()
 signalPriority.refreshEdgeRefs()
+bootPhase('post-init-compact')
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
 // プレイヤー名は誰でも同じ名前に変えられるので使わない。
@@ -300,9 +323,11 @@ const adminSessions = new Map<string, { exp: number; userId: string }>()
 console.log(
   `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
 )
+const bootMs = Date.now() - bootStartedAt
 console.log(
-  `[起動] 道路網構築＋CSR詰め替え ${((Date.now() - bootStartedAt) / 1000).toFixed(1)}秒 / 有向エッジ${compactStats.edges}本・折れ線${compactStats.points}点・CSR約${Math.round(compactStats.csrBytes / 1048576)}MB / イベント候補${eventCandidateIds.length}件`,
+  `[起動] 道路網構築＋CSR詰め替え ${(bootMs / 1000).toFixed(1)}秒 / 有向エッジ${compactStats.edges}本・折れ線${compactStats.points}点・CSR約${Math.round(compactStats.csrBytes / 1048576)}MB / イベント候補${eventCandidateIds.length}件`,
 )
+console.log(`[起動] 工程別: ${bootPhases.map(([name, ms]) => `${name}=${(ms / 1000).toFixed(2)}秒`).join(' ')}`)
 // ヒープ上限の実効値（NODE_OPTIONS の --max-old-space-size が効いているかの確認用。
 // 一都三県規模の全域構築はピーク約3.6〜4.2GB級のため、上限がそれ未満だと起動時OOMになる）
 console.log(
@@ -495,18 +520,45 @@ function applyPageMeta(html: string, path: string, meta: PageMeta): string {
 }
 
 /** 書き換え済み index.html のキャッシュ（元ファイルの更新時刻が変わったら作り直す） */
-const indexCache = new Map<string, { mtime: number; body: Buffer; gz: Buffer }>()
+const indexCache = new Map<string, { file: string; mtime: number; body: Buffer; gz: Buffer }>()
+
+/**
+ * 静的ファイルの実パス解決。STATIC_DIR（current）になければ
+ * STATIC_FALLBACK_DIR（previous）を見る。クライアント差し替え直後でも
+ * 古いクライアントが旧ハッシュ付き asset を取得できるようにするため。
+ * パスは呼び出し側で正規化済み（../ は除去済み）であること
+ */
+function resolveStaticFile(relPath: string): string | null {
+  const current = join(STATIC_DIR, relPath)
+  if (existsSync(current)) return current
+  if (STATIC_FALLBACK_DIR) {
+    const previous = join(STATIC_FALLBACK_DIR, relPath)
+    if (existsSync(previous)) return previous
+  }
+  return null
+}
+
+/** 静的ファイルを current → previous の順で探して配信する */
+function sendStaticFile(req: IncomingMessage, res: ServerResponse, relPath: string): boolean {
+  const file = resolveStaticFile(relPath)
+  return file !== null && sendFile(req, res, file)
+}
 
 /** SPA の入口（index.html）を、ページごとのメタタグに書き換えて返す */
 function sendIndex(req: IncomingMessage, res: ServerResponse, path: string): boolean {
-  const file = join(STATIC_DIR, 'index.html')
-  if (!existsSync(file)) return false
+  const file = resolveStaticFile('index.html')
+  if (file === null) return false
   const meta = PAGE_META[path] ?? PAGE_META['/']
   const mtime = statSync(file).mtimeMs
+  // current symlink の差し替え（クライアント高速デプロイ）でも確実に
+  // 作り直すため、実パス（realpath）もキャッシュ判定に入れる。
+  // mtime だけだと同ミリ秒に作られた release 同士で古い本文が残る
+  let realFile = file
+  try { realFile = realpathSync(file) } catch { /* そのまま */ }
   let hit = indexCache.get(path)
-  if (!hit || hit.mtime !== mtime) {
+  if (!hit || hit.mtime !== mtime || hit.file !== realFile) {
     const body = Buffer.from(applyPageMeta(readFileSync(file, 'utf8'), PAGE_META[path] ? path : '/', meta), 'utf8')
-    hit = { mtime, body, gz: gzipSync(body, { level: 6 }) }
+    hit = { file: realFile, mtime, body, gz: gzipSync(body, { level: 6 }) }
     indexCache.set(path, hit)
   }
   const headers: Record<string, string> = {
@@ -600,10 +652,19 @@ const http = createServer((req, res) => {
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
   if (path.startsWith('/data/')) {
     if (sendFile(req, res, join(DATA_DIR, path.slice('/data/'.length)))) return
+  } else if (path === '/healthz/live' || path === '/healthz/ready') {
+    // listen は道路網構築・交通初期化の完了後なので、ここに応答できる時点で
+    // 準備完了。構築中は接続自体できない（準備未完了を正常と偽装しない）。
+    // live は生存、ready は切替判定用（版数と起動所要を含む）
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify(path === '/healthz/live'
+      ? { ok: true, live: true }
+      : { ok: true, ready: true, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL, bootMs, uptimeSec: Math.floor(process.uptime()) }))
+    return
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
-    res.end(JSON.stringify({ ok: true, players: playerCount(), vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL }))
+    res.end(JSON.stringify({ ok: true, ready: true, bootMs, players: playerCount(), vehicles: sim.activeCount + ground.activeCount + bicycle.activeCount, time: fmtHour(clock.hour), weather: weather.state.weather, congestion: congestion.segments().length, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL }))
     return
   } else if (path === '/stats.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-cache' })
@@ -644,7 +705,7 @@ const http = createServer((req, res) => {
         recordPage()
         return
       }
-    } else if (sendFile(req, res, join(STATIC_DIR, path))) {
+    } else if (sendStaticFile(req, res, path)) {
       return
     } else if (sendIndex(req, res, pagePath)) {
       // SPA のほかの画面（/play 等）はトップ用のメタタグのまま返す
@@ -1919,6 +1980,25 @@ setInterval(() => {
   breakdown.other = ema(breakdown.other, other)
   if (tickCount % 10 === 0) stats.sample(players, tickMsAvg, breakdown, false)
 }, TICK * 1000)
+
+// ---- 終了処理（デプロイ切替・コンテナ再作成時）----
+// SIGTERM で即死すると WebSocket が異常切断（1006）になるため、
+// 1012（Service Restart）で閉じてクライアントの自動再接続に乗せる。
+// blue-green 切替では旧サーバー停止時にこれが効く
+let shuttingDown = false
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`[終了] ${signal} を受けました。接続を閉じて終了します（接続中 ${clients.size} 件）`)
+    for (const c of clients.values()) {
+      try { c.ws.close(1012, 'server restarting') } catch { /* 既に閉じている */ }
+    }
+    http.close(() => process.exit(0))
+    // 閉じ切れない接続があっても長居しない
+    setTimeout(() => process.exit(0), 5000).unref()
+  })
+}
 
 http.listen(PORT, () => {
   console.log(`サーバー起動: http://localhost:${PORT}`)

@@ -20,6 +20,9 @@
  * - 名前入り看板はタイルごとに1枚のテクスチャアトラスへ描き、
  *   UV を割り当てた板を1メッシュにまとめる（1タイル1描画命令）
  * 向きは一番近い道路の方を向ける（PoiProps / Facilities と同じ）。
+ * 同じデータタイルの再追加は置換として扱い（旧形式フォールバックの
+ * 疑似タイルだけは複数ファイル分を積み上げる）、構築に失敗したタイルは
+ * 完了扱いにせず残件に数えて次回再試行する。
  */
 import * as THREE from 'three'
 import { loadJsonCached, releaseJsonCache } from './dataCache.ts'
@@ -127,6 +130,8 @@ export class BusStops {
    * （key は疑似タイルキーで、複数ファイル分を積み上げる）。
    */
   private planDataTile(key: string, data: BusTileData): number {
+    // 同じデータタイルの再追加は置換（疑似タイルは複数ファイルの積み上げなので除く）
+    if (key !== LEGACY_TILE_KEY && this.byDataTile.has(key)) this.removeDataTile(key)
     const items = Array.isArray(data?.items) ? data.items : []
     let touched = this.byDataTile.get(key)
     if (!touched) this.byDataTile.set(key, (touched = new Set()))
@@ -227,6 +232,7 @@ export class BusStops {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
+          if (!t.built) this.pendingWorkCount++
         } else if (!t.built) {
           this.pendingWorkCount++
         }
@@ -238,7 +244,17 @@ export class BusStops {
   }
 
   private buildTile(tile: Tile): void {
-    tile.built = true
+    try {
+      this.buildTileInner(tile)
+      tile.built = true
+    } catch (e) {
+      // 部分構築を捨てて未構築に戻す（完了扱いにせず次回再試行する）
+      console.warn('[バス停] タイルの構築に失敗', e)
+      this.disposeTile(tile)
+    }
+  }
+
+  private buildTileInner(tile: Tile): void {
     const items = tile.items
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()

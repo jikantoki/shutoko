@@ -29,6 +29,7 @@ tools/
   overpass.py            Overpass API の区画分割取得（3エンドポイントを失敗時に即切り替え・4分割再試行・IDで重複排除。区画の n/m・リトライ先・件数を表示）
   progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
   run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
+  deploy.sh              高速デプロイ（client / server / account / full / blue-green。docs/r2-muse-deploy.md）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
   traffic-map.ts         交通マッピング検証（実データで交通シミュレーションを回し、エッジごとの交通量・平均速度・遅れ・渋滞時間を集計。--area ginza|kasumigaseki / --near / --region で地域フィルタ、停止継続・待ち閉路・密度jam環などのデッドロック指標も集計。--out でJSON保存、--compare で変更前後比較。解析は deadlock-analysis.ts）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
@@ -489,6 +490,14 @@ docker compose up -d --build
 ```
 
 ブラウザで `http://サーバーのIP:8787` を開くと、そのまま遊べます（自動でそのサーバーに接続）。
+
+地図データ（`apps/client/public/data`）とクライアント静的ファイルはイメージに
+入れず、ホストからマウントします（データは読み取り専用、静的ファイルは
+`deploy-static/` の `current` symlink 先）。そのため上記コマンドは
+チェックアウト上で実行する必要があります。変更範囲ごとの高速デプロイ
+（クライアントのみ無再起動反映、サービス別再構築、blue-green 無停止切替）は
+`tools/deploy.sh` を使ってください。詳細・移行・ロールバックは
+[docs/r2-muse-deploy.md](r2-muse-deploy.md)。
 
 `docker-compose.yml` の環境変数で、サーバーの動きを変えられます。
 

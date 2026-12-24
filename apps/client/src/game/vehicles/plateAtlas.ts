@@ -104,8 +104,15 @@ const GROUPS: Group[] = []
 }
 const CELLS_USED = GROUPS.reduce((a, g) => a + g.count, 0)
 
+/** 組の引き表（plateIndexFor は近くの車の分だけ毎フレーム呼ばれるので、線形探索も文字列キーも使わない） */
+const GROUP_TABLE = {} as Record<Category, (Group | undefined)[]>
+for (const g of GROUPS) {
+  const row = (GROUP_TABLE[g.cat] ??= [])
+  row[(g.biz ? 2 : 0) + (g.illuminated ? 1 : 0)] = g
+}
+
 function groupOf(cat: Category, biz: boolean, illuminated = false): Group {
-  return GROUPS.find((g) => g.cat === cat && g.biz === biz && !!g.illuminated === illuminated)!
+  return GROUP_TABLE[cat][(biz ? 2 : 0) + (illuminated ? 1 : 0)]!
 }
 
 function rand<T>(list: T[], r: () => number): T {
@@ -185,7 +192,18 @@ export function plateCategoryFor(id: number, type: string): Category {
         : ((h2 >>> 12) & 1) === 0 ? 'large' : 'small'
 }
 
+/**
+ * 車の番号 → [車種, プレート番号] の覚え書き。plateIndexFor はナンバーが付く範囲
+ * （70m以内）の車の分だけ毎フレーム呼ばれるが、結果は車の番号と車種だけで決まるので
+ * 覚えておく（同じ車はいつも同じナンバー、という仕様そのもの）。
+ * 車種が変わったら（番号の再利用・再接続後の車種変更）引き直す。
+ * 際限なく増えないよう、一定数を超えたら丸ごと捨てる（TrafficRenderer の装備キャッシュと同じ流儀）
+ */
+const plateIndexCache = new Map<number, [string, number]>()
+
 export function plateIndexFor(id: number, type: string): number {
+  const hit = plateIndexCache.get(id)
+  if (hit && hit[0] === type) return hit[1]
   const h = Math.imul(id ^ 0x5bd1e995, 2654435761) >>> 0
   const h2 = Math.imul(id ^ 0x27d4eb2f, 0x85ebca6b) >>> 0
   const biz = mobPlateIsCommercial(id, type)
@@ -193,7 +211,10 @@ export function plateIndexFor(id: number, type: string): number {
   const illuminated =
     !biz && (cat === 'large' || cat === 'small') && ((h2 >>> 20) % 1000) / 1000 < ILLUMINATED_RATE
   const g = groupOf(cat, biz, illuminated)
-  return g.start + (h % g.count)
+  const idx = g.start + (h % g.count)
+  if (plateIndexCache.size > 20000) plateIndexCache.clear()
+  plateIndexCache.set(id, [type, idx])
+  return idx
 }
 
 /**

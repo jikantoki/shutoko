@@ -428,10 +428,14 @@ export class Props {
   private place: Placements = emptyPlacements()
   /** 電線の区間 [x1,y1,z1,x2,y2,z2,threshold] の並び */
   private wires: number[] = []
-  /** タイルキー → 配置の添字範囲（sorted の中） */
-  private tileRanges = new Map<number, { start: number; end: number; wireStart: number; wireEnd: number }>()
-  private sorted: number[] = []
-  private wireSorted: number[] = []
+  /**
+   * タイルキー → そのタイルの配置添字 / 電線オフセット（添字の昇順）。
+   * 全配置を1本に並べて範囲で引く形だと、走行中の詳細エッジ追加の
+   * たびに全件の並べ替えと範囲表の作り直しが要る。タイル別リストなら
+   * 追加分を末尾に足すだけで済み、タイル内の並びも従来と同じになる
+   */
+  private tilePlaces = new Map<number, number[]>()
+  private tileWires = new Map<number, number[]>()
 
   private tiles = new Map<string, Tile>()
   private lastX = 0
@@ -441,7 +445,8 @@ export class Props {
   private hasUpdated = false
   /** 時間切れで作り残したタイルがある（次の update で続きを作る） */
   private pendingBuild = false
-  private pendingWorkCount = 0
+  /** buildTile の配置アイテムの再利用プール（生成は同期で、保持しない） */
+  private itemPool: BuildItem[] = []
   /** update の再入深さ（タイル破棄→作り直し要求で update を重ねないため） */
   private updateDepth = 0
   /** 店データの近傍タイル常駐（shopsUrl が無ければ null） */
@@ -802,7 +807,7 @@ export class Props {
     this.planRoadside(edges)
     this.appendRoadGrid(edges)
     if (this.place.x.length === placeFrom && this.wires.length === wireFrom) return
-    this.reindex()
+    this.appendIndex(placeFrom, wireFrom)
     const dirty = new Set<number>()
     for (let i = placeFrom; i < this.place.x.length; i++) dirty.add(tileKey(Math.floor(this.place.x[i] / TILE), Math.floor(this.place.z[i] / TILE)))
     for (let i = wireFrom; i + 6 < this.wires.length; i += 7) {
@@ -1009,44 +1014,56 @@ export class Props {
     }
   }
 
-  /** 配置をタイルごとに並べ替えて、タイルごとの範囲を作る */
+  /** 配置をタイルごとのリストに分ける（全件。構築時と evictFar 後） */
   private reindex(): void {
+    this.tilePlaces.clear()
+    this.tileWires.clear()
+    this.appendIndex(0, 0)
+  }
+
+  /** placeFrom / wireFrom 以降の追加分だけをタイル別リストへ足す */
+  private appendIndex(placeFrom: number, wireFrom: number): void {
     const p = this.place
-    const keyOf = (x: number, z: number) => tileKey(Math.floor(x / TILE), Math.floor(z / TILE))
-    const keys = new Int32Array(p.x.length)
-    for (let i = 0; i < p.x.length; i++) keys[i] = keyOf(p.x[i], p.z[i])
-    this.sorted = p.x.map((_, i) => i)
-    this.sorted.sort((a, b) => keys[a] - keys[b] || a - b)
-    this.wireSorted = []
-    for (let i = 0; i + 6 < this.wires.length; i += 7) this.wireSorted.push(i)
-    const wireKeys = new Map<number, number>()
-    for (const o of this.wireSorted) {
-      wireKeys.set(o, keyOf((this.wires[o] + this.wires[o + 3]) / 2, (this.wires[o + 2] + this.wires[o + 5]) / 2))
+    for (let i = placeFrom; i < p.x.length; i++) {
+      const key = tileKey(Math.floor(p.x[i] / TILE), Math.floor(p.z[i] / TILE))
+      let list = this.tilePlaces.get(key)
+      if (!list) this.tilePlaces.set(key, (list = []))
+      list.push(i)
     }
-    this.wireSorted.sort((a, b) => (wireKeys.get(a) ?? 0) - (wireKeys.get(b) ?? 0) || a - b)
-    this.tileRanges.clear()
-    const range = (key: number) => {
-      let r = this.tileRanges.get(key)
-      if (!r) this.tileRanges.set(key, (r = { start: -1, end: -1, wireStart: -1, wireEnd: -1 }))
-      return r
+    for (let o = wireFrom; o + 6 < this.wires.length; o += 7) {
+      const key = tileKey(
+        Math.floor(((this.wires[o] + this.wires[o + 3]) / 2) / TILE),
+        Math.floor(((this.wires[o + 2] + this.wires[o + 5]) / 2) / TILE),
+      )
+      let list = this.tileWires.get(key)
+      if (!list) this.tileWires.set(key, (list = []))
+      list.push(o)
     }
-    this.sorted.forEach((idx, pos) => {
-      const r = range(keyOf(p.x[idx], p.z[idx]))
-      if (r.start < 0) r.start = pos
-      r.end = pos + 1
-    })
-    this.wireSorted.forEach((off, pos) => {
-      const r = range(keyOf((this.wires[off] + this.wires[off + 3]) / 2, (this.wires[off + 2] + this.wires[off + 5]) / 2))
-      if (r.wireStart < 0) r.wireStart = pos
-      r.wireEnd = pos + 1
-    })
   }
 
   // ------------------------------------------------------------- 描画
 
-  /** 最終処理ダイアログ用: 未生成タイルが残っているか */
+  /** 最終処理ダイアログ用: 未生成タイル数＋店先小物の取得中 */
   get pendingWork(): number {
-    return this.pendingWorkCount + (this.shopResident?.pendingWork ?? 0)
+    if (this.disposed) return 0
+    let work = this.shopResident?.pendingWork ?? 0
+    if (!this.hasUpdated) return work
+    // 直近 update の集計を保持すると、update の間に無効化された
+    // タイル分が数に入らない。表示範囲の格子だけその場で数える
+    const r = this.lastRadius
+    const tx0 = Math.floor((this.lastX - r) / TILE)
+    const tx1 = Math.floor((this.lastX + r) / TILE)
+    const tz0 = Math.floor((this.lastZ - r) / TILE)
+    const tz1 = Math.floor((this.lastZ + r) / TILE)
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const cx = (tx + 0.5) * TILE
+        const cz = (tz + 0.5) * TILE
+        if (Math.hypot(cx - this.lastX, cz - this.lastZ) >= r + TILE * 0.71) continue
+        if (!this.tiles.has(`${tx}_${tz}`)) work++
+      }
+    }
+    return work
   }
 
   /** メモリ計測用: 保持しているタイル数 */
@@ -1059,6 +1076,16 @@ export class Props {
     this.front = front ?? null
     if (this.disposed) return
     this.updateDepth++
+    try {
+      this.updateInner(x, z, radius)
+    } finally {
+      // 生成で例外が出ても深さを戻す。戻らないと以後の無効化で
+      // 作り直しが走らなくなる
+      this.updateDepth--
+    }
+  }
+
+  private updateInner(x: number, z: number, radius: number): void {
     const r = Math.min(Math.max(radius, 0), MAX_RADIUS)
     // 店先小物のデータタイルは近傍だけ常駐させる。取得半径は店先小物の
     // 実効表示半径（袖看板 VIEW_DIST まで）＋余裕300m、保持はその＋600m
@@ -1068,12 +1095,10 @@ export class Props {
     this.treeBatch?.relod(x, z)
     const moved = Math.hypot(x - this.lastX, z - this.lastZ)
     if (this.hasUpdated && !this.pendingBuild && moved < 60 && Math.abs(r - this.lastRadius) < 1) {
-      this.pendingWorkCount = 0
       // 表示の切り替えだけ（タイルの中心との距離と種類ごとの表示距離）
       for (const t of this.tiles.values()) this.applyVisibility(t, x, z, r)
       this.lastX = x
       this.lastZ = z
-      this.updateDepth--
       return
     }
     this.lastX = x
@@ -1098,17 +1123,25 @@ export class Props {
     wanted.sort((a, b) => a.d - b.d)
     const deadline = performance.now() + 6
     this.pendingBuild = false
-    this.pendingWorkCount = 0
     for (const w of wanted) {
       let tile = this.tiles.get(w.key)
       if (!tile) {
         if (performance.now() > deadline && this.tiles.size > 0) {
           this.pendingBuild = true
-          this.pendingWorkCount = wanted.filter((v) => !this.tiles.has(v.key)).length
           break
         }
         this.builtTrees = []
-        tile = { key: w.key, cx: w.cx, cz: w.cz, group: this.buildTile(tileKey(w.tx, w.tz)), trees: this.builtTrees, treesVisible: true }
+        let group: THREE.Group | null
+        try {
+          group = this.buildTile(tileKey(w.tx, w.tz))
+        } catch (e) {
+          // 途中まで TreeBatch に置いた木を戻す（残すと消せない木が残る）
+          if (this.treeBatch) for (const h of this.builtTrees) this.treeBatch.remove(h)
+          this.builtTrees = []
+          this.pendingBuild = true
+          throw e
+        }
+        tile = { key: w.key, cx: w.cx, cz: w.cz, group, trees: this.builtTrees, treesVisible: true }
         this.tiles.set(w.key, tile)
         if (tile.group) this.group.add(tile.group)
       }
@@ -1123,7 +1156,6 @@ export class Props {
         this.applyVisibility(tile, x, z, r)
       }
     }
-    this.updateDepth--
   }
 
   /**
@@ -1174,6 +1206,7 @@ export class Props {
 
   dispose(): void {
     this.disposed = true
+    this.pendingBuild = false
     this.clearTiles()
     this.treeBatch?.dispose()
     for (const g of [...this.geos, ...this.treeGeos, ...this.hedgeGeos, ...this.carGeos]) g.dispose()
@@ -1214,32 +1247,44 @@ export class Props {
   }
 
   private buildTile(key: number): THREE.Group | null {
-    const range = this.tileRanges.get(key)
+    const placeIdx = this.tilePlaces.get(key)
+    const wireIdx = this.tileWires.get(key)
     const shopProps = this.shopPropsByTile.get(key)
-    if (!range && !shopProps?.length) return null
+    if (!placeIdx?.length && !wireIdx?.length && !shopProps?.length) return null
     const p = this.place
-    // 種類ごとに集める（車は車種ごと）。道路沿いと店先小物を同じ形に揃える
-    const buckets = new Map<string, BuildItem[]>()
+    // 種類ごとに集める（車は車種ごと）。道路沿いと店先小物を同じ形に揃える。
+    // バケットのキーは数値にし、アイテムはプールから借りて生成後に返す
+    // （タイル生成のたびに配置件数分のオブジェクトと文字列を作らない）
+    const buckets = new Map<number, BuildItem[]>()
+    const acquire = (): BuildItem =>
+      this.itemPool.pop() ?? { kind: 0, variant: 0, x: 0, y: 0, z: 0, yaw: 0, scale: 1, clear: Infinity, seed: 0 }
     const pushItem = (item: BuildItem) => {
-      const bk = item.kind === K_CAR ? `car${item.variant}` : item.kind === K_TREE || item.kind === K_HEDGE ? `k${item.kind}v${item.variant}` : `k${item.kind}`
+      const bk = item.kind === K_CAR
+        ? 10000 + item.variant
+        : item.kind === K_TREE || item.kind === K_HEDGE
+          ? item.kind * 100 + item.variant
+          : item.kind
       let list = buckets.get(bk)
       if (!list) buckets.set(bk, (list = []))
       list.push(item)
     }
-    if (range && range.start >= 0) {
-      for (let pos = range.start; pos < range.end; pos++) {
-        const i = this.sorted[pos]
+    if (placeIdx) {
+      for (const i of placeIdx) {
         if (p.threshold[i] >= this.densityOf(p.kind[i])) continue
-        pushItem({
-          kind: p.kind[i], variant: p.variant[i],
-          x: p.x[i], y: p.y[i], z: p.z[i], yaw: p.yaw[i],
-          scale: p.scale[i], clear: p.clear[i], seed: i,
-        })
+        const item = acquire()
+        item.kind = p.kind[i]; item.variant = p.variant[i]
+        item.x = p.x[i]; item.y = p.y[i]; item.z = p.z[i]; item.yaw = p.yaw[i]
+        item.scale = p.scale[i]; item.clear = p.clear[i]; item.seed = i
+        pushItem(item)
       }
     }
     for (const prop of shopProps ?? []) {
       if (prop.threshold >= this.densityOf(prop.kind)) continue
-      pushItem(prop)
+      const item = acquire()
+      item.kind = prop.kind; item.variant = prop.variant
+      item.x = prop.x; item.y = prop.y; item.z = prop.z; item.yaw = prop.yaw
+      item.scale = prop.scale; item.clear = prop.clear; item.seed = prop.seed
+      pushItem(item)
     }
     const group = new THREE.Group()
     const m = new THREE.Matrix4()
@@ -1248,11 +1293,11 @@ export class Props {
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
     for (const [bk, list] of buckets) {
-      const isCar = bk.startsWith('car')
-      const kind = isCar ? K_CAR : Number(bk.slice(1).split('v')[0])
-      const variant = bk.includes('v') ? Number(bk.split('v')[1]) : 0
+      const isCar = bk >= 10000
+      const kind = isCar ? K_CAR : bk >= K_TREE * 100 ? Math.floor(bk / 100) : bk
+      const variant = bk >= K_TREE * 100 ? bk % 100 : 0
       const geo = isCar
-        ? this.carGeos[Number(bk.slice(3))]
+        ? this.carGeos[variant]
         : kind === K_TREE
           ? this.treeGeos[variant]
           : kind === K_HEDGE
@@ -1335,13 +1380,17 @@ export class Props {
         group.add(mesh)
       }
     }
+    for (const list of buckets.values()) for (const item of list) this.itemPool.push(item)
     // 電線（たるみをつけて3区間で描く）
-    if (range && range.wireStart >= 0) {
-      const pts: number[] = []
-      for (let pos = range.wireStart; pos < range.wireEnd; pos++) {
-        const o = this.wireSorted[pos]
+    if (wireIdx?.length) {
+      // 上限サイズの型付き配列に直接書き、実件数で切り取る
+      // （number[] の伸長と slice の一時配列を作らない）
+      const pts = new Float32Array(wireIdx.length * 18)
+      let at = 0
+      for (const o of wireIdx) {
         if (this.wires[o + 6] >= this.propDensity) continue
-        const [x1, y1, z1, x2, y2, z2] = this.wires.slice(o, o + 6)
+        const x1 = this.wires[o], y1 = this.wires[o + 1], z1 = this.wires[o + 2]
+        const x2 = this.wires[o + 3], y2 = this.wires[o + 4], z2 = this.wires[o + 5]
         const sag = Math.min(0.55, Math.hypot(x2 - x1, z2 - z1) * 0.016)
         let px = x1, py = y1, pz = z1
         for (let k = 1; k <= 3; k++) {
@@ -1349,13 +1398,14 @@ export class Props {
           const cx = x1 + (x2 - x1) * t
           const cz = z1 + (z2 - z1) * t
           const cy = y1 + (y2 - y1) * t - sag * 4 * t * (1 - t)
-          pts.push(px, py, pz, cx, cy, cz)
+          pts[at++] = px; pts[at++] = py; pts[at++] = pz
+          pts[at++] = cx; pts[at++] = cy; pts[at++] = cz
           px = cx; py = cy; pz = cz
         }
       }
-      if (pts.length) {
+      if (at) {
         const geo = new THREE.BufferGeometry()
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+        geo.setAttribute('position', new THREE.BufferAttribute(pts.slice(0, at), 3))
         geo.computeBoundingSphere()
         const lines = new THREE.LineSegments(geo, this.wireMat)
         lines.userData.viewDist = WIRE_VIEW_DIST
