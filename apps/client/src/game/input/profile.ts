@@ -110,7 +110,7 @@ export function defaultTuning(): InputTuning {
       sensitivity: 1,
       curve: 1.35,
       linearity: 0,
-      smoothingMs: 35,
+      smoothingMs: 0, // 物理側（steering.ts）にもならしがあるため既定は素通し
       centerOffset: 0,
       invert: false,
       speedSensitivity: 0.55,

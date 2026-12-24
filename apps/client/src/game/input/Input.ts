@@ -1,13 +1,19 @@
 /**
- * 操作の入力（キーボード・ゲームパッド/ハンコン・タッチ）をまとめる。
+ * 操作の入力（キーボード・マウス・ゲームパッド/ハンコン・タッチ）をまとめる。
  *
- * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
- *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、F パッシング（押している間）、Q/E ウィンカー左/右、X ハザード、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、Y 配達を法定遵守で受注、U 配達をタイムアタックで受注、N 配達を拒否（いずれも依頼提示中のみ）、V 空ぶかし（押している間。ギアを N に入れて回転だけ上げる）、/ 全プレイヤー向けチャットの入力を開く（Enter 送信・Esc キャンセル。入力中は運転入力を通さない）、マウスのドラッグで視点を回す
- * ゲームパッド: 左スティック・十字キーの左右 ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、X パッシング、LB/RB ウィンカー左/右、Y 道路に戻る、BACK 視点切り替え
- * ハンドルコントローラー（標準マッピングでないもの）: 遊びをごく小さく、曲線なしでそのまま使う
- * 複数つながっているときは、最後に操作したものを使う
+ * 物理デバイスの評価は InputManager（manager.ts）、割り当てと調整値は
+ * プロファイル（profile.ts、設定画面「操作設定」で変更可能）が持つ。
+ * ここは従来の InputState へ変換する接続部分で、車両物理は変更しない。
+ * 既定の操作は docs/pages-controls.md と docs/r3-muse-input-devices.md を参照。
+ * キーボードとタッチは従来どおり。ゲームパッドは標準マッピングの一般的な配置で、
+ * すべて再割り当てできる。
  */
 import { chat } from '../chat.ts'
+import type { ActionId } from './actions.ts'
+import type { Modifier } from './bindings.ts'
+import type { DeviceInfo } from './devices.ts'
+import { InputManager } from './manager.ts'
+import { inputProfileStore } from './profile.ts'
 
 export interface InputState {
   /** -1（左）〜 1（右） */
@@ -15,52 +21,49 @@ export interface InputState {
   throttle: number
   brake: number
   handbrake: boolean
-  /** クラクション（押している間） */
+  /** サイドブレーキのアナログ量 0〜1 */
+  handbrakeValue?: number
+  /** クラッチ 0〜1 */
+  clutch?: number
   horn: boolean
-  /** パッシング（押している間ヘッドライトを強く点灯） */
   flash: boolean
-  /** ウィンカー（-1 = 左、1 = 右、0 = なし。手動は Q/E のトグルを Game が持ち、自動運転は autopilot が入れる） */
+  /** ウィンカー（-1 = 左、1 = 右、0 = なし。トグルは Game が持ち、自動運転は autopilot が入れる） */
   indicator: -1 | 0 | 1
   /** アナログ入力（スティック・ハンコン）か */
   analog: boolean
-  /** ブレーキで後退しない（自動運転用。手動入力では未設定） */
+  /** ブレーキで後退しない（自動運転用） */
   noReverse?: boolean
-  /** 空ぶかし（押している間。ギアを N に入れて、車は進めずにエンジンの回転だけ上げる） */
+  /** 空ぶかし（押している間。ギアを N に入れて回転だけ上げる） */
   rev?: boolean
-  /** 画面のボタンでハンドルを切っているか（指はキーより大ざっぱなので、少しゆっくり切る） */
+  /** 画面のボタンでハンドルを切っているか */
   touch?: boolean
+  cameraX?: number
+  cameraY?: number
+  lookX?: -1 | 0 | 1
+  lookBack?: boolean
+  transmission?: 'AT' | 'MT'
+  gear?: 'R' | 'N' | 'D' | number
 }
 
 /** 画面のタッチボタン（Vue のコンポーネントが書き込む。押している間 true） */
 export const touchInput = {
-  left: false,
-  right: false,
-  accel: false,
-  brake: false,
-  rev: false,
-  handbrake: false,
+  left: false, right: false, accel: false, brake: false, rev: false, handbrake: false,
 }
 
-/**
- * 指の位置で量を決めるタッチ操作（スライド式ハンドルなど）。null の間は使わず、
- * 入っていればボタンより優先する。書き込む側は touchPad.ts（つなぎ方は docs/driving-simulation.md）
- */
+/** 指の位置で量を決めるタッチ操作。null の間は使わない（touchPad.ts が書き込む） */
 export const touchAnalog = {
-  /** ハンドル（-1 = 左 〜 1 = 右） */
   steer: null as number | null,
-  /** アクセル・ブレーキ（0〜1） */
   throttle: null as number | null,
   brake: null as number | null,
 }
 
-/** ペダルのボタンを踏み込む・戻す速さ（1/秒）。キー・タッチの0か1を、足で踏むような立ち上がりにする */
+/** 操作設定画面・割り当てキャプチャ中は運転入力を通さない（InputSettings.vue が書き込む） */
+export const inputUiState = { settingsOpen: false, captureActive: false }
+
 const PEDAL_PRESS = 7
 const PEDAL_RELEASE = 12
 
-/**
- * スティックの遊びと曲線。遊びの分を除いて 0 から始め（従来は遊びを越えた瞬間に 8% 切れた）、
- * 中央付近を細かく、端は最大まで切れるようにする。curve = 1 で直線（ハンコン用）
- */
+/** スティックの遊びと曲線（touchPad 等の既存利用向け。curve = 1 で直線） */
 export function shapeAxis(raw: number, deadzone: number, curve: number): number {
   const a = Math.abs(raw)
   if (a <= deadzone) return 0
@@ -68,32 +71,35 @@ export function shapeAxis(raw: number, deadzone: number, curve: number): number 
   return Math.sign(raw) * Math.pow(x, curve)
 }
 
-/** トリガーの遊びと曲線（踏み始めをなめらかに、奥まで引かなくても最大になる） */
+/** トリガーの遊びと曲線 */
 export function shapeTrigger(raw: number, deadzone = 0.04, curve = 1.25): number {
   if (raw <= deadzone) return 0
   return Math.pow(Math.min(1, (raw - deadzone) / (0.96 - deadzone)), curve)
 }
 
+export type GearSelection = 'R' | 'N' | 'D' | number
+
 export class Input {
   readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
   private keys = new Set<string>()
+  private mouseButtons = new Set<number>()
+  private manager = new InputManager()
+  transmission: 'AT' | 'MT' = 'AT'
+  gear: GearSelection = 'D'
   onReset: () => void = () => {}
   onCamera: () => void = () => {}
   onMap: () => void = () => {}
   onLights: () => void = () => {}
   onShortcuts: () => void = () => {}
   onGauge: () => void = () => {}
-  /** ウィンカー（-1 = 左、1 = 右。同じ方向をもう一度で消すのは受け手側） */
   onIndicator: (dir: -1 | 1) => void = () => {}
   onHazard: () => void = () => {}
-  /** 配達依頼への回答（依頼提示中のみ有効。受け手側で判定する） */
   onDelivery: (action: 'legal' | 'time' | 'decline') => void = () => {}
-  /** 全プレイヤー向けチャットの入力を開く（/ キー） */
   onChat: () => void = () => {}
-  private prevPadButtons: boolean[] = []
-  /** 最後に操作されたゲームパッドの番号 */
-  private activePad = -1
-  /** 踏み込みの途中の量（キー・タッチのボタン用） */
+  /** すべてのアクションの押下通知（新規アクション用） */
+  onAction: (action: ActionId) => void = () => {}
+  onDeviceChange: (info: DeviceInfo, connected: boolean) => void = () => {}
+  onProfileAutoLoaded: (profileName: string, info: DeviceInfo) => void = () => {}
   private pedalGas = 0
   private pedalStop = 0
   private lastAt = 0
@@ -102,133 +108,178 @@ export class Input {
     window.addEventListener('keydown', this.down)
     window.addEventListener('keyup', this.up)
     window.addEventListener('blur', this.blur)
+    window.addEventListener('mousedown', this.mouseDown)
+    window.addEventListener('mouseup', this.mouseUp)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.visibility)
+    this.manager.onDeviceChange = (info, connected) => this.onDeviceChange(info, connected)
+    this.manager.onDeviceSeen = (info) => {
+      const store = inputProfileStore
+      if (!store.data.autoLoadByDevice) return
+      const assigned = store.profileForDevice(info.fingerprint)
+      if (assigned && assigned.id !== store.active.id) {
+        store.setActive(assigned.id)
+        this.onProfileAutoLoaded(assigned.name, info)
+      }
+    }
   }
 
   private down = (e: KeyboardEvent) => {
-    if ((e.target as HTMLElement)?.closest?.('input, select, textarea')) return
-    // チャット入力中・履歴ダイアログ表示中は運転まわりのキーを通さない（入力欄にフォーカスがない場合の保険）
+    const target = e.target as HTMLElement | null
+    if (target?.closest?.('input, select, textarea, [contenteditable="true"]')) return
+    if (inputUiState.captureActive) return
     if (chat.open || chat.historyOpen) return
-    if ((e.code === 'Slash' || e.code === 'NumpadDivide') && !e.repeat) {
-      e.preventDefault()
-      this.keys.clear()
-      this.onChat()
-      return
-    }
-    if (e.code === 'KeyR' && !this.keys.has(e.code)) this.onReset()
-    if (e.code === 'KeyC' && !this.keys.has(e.code)) this.onCamera()
-    if (e.code === 'KeyM' && !this.keys.has(e.code)) this.onMap()
-    if (e.code === 'KeyL' && !this.keys.has(e.code)) this.onLights()
-    if (e.code === 'KeyK' && !this.keys.has(e.code)) this.onShortcuts()
-    if (e.code === 'KeyG' && !this.keys.has(e.code)) this.onGauge()
-    if (e.code === 'KeyQ' && !this.keys.has(e.code)) this.onIndicator(-1)
-    if (e.code === 'KeyE' && !this.keys.has(e.code)) this.onIndicator(1)
-    if (e.code === 'KeyX' && !this.keys.has(e.code)) this.onHazard()
-    if (e.code === 'KeyY' && !this.keys.has(e.code)) this.onDelivery('legal')
-    if (e.code === 'KeyU' && !this.keys.has(e.code)) this.onDelivery('time')
-    if (e.code === 'KeyN' && !this.keys.has(e.code)) this.onDelivery('decline')
     this.keys.add(e.code)
-    if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault()
+    if (e.code.startsWith('Arrow') || ['Space', 'PageUp', 'PageDown', 'Slash', 'Tab'].includes(e.code)) {
+      if (!e.ctrlKey && !e.metaKey) e.preventDefault()
+    }
   }
 
-  private up = (e: KeyboardEvent) => {
-    this.keys.delete(e.code)
+  private up = (e: KeyboardEvent) => { this.keys.delete(e.code) }
+
+  private mouseDown = (e: MouseEvent) => {
+    if ((e.target as HTMLElement)?.closest?.('input, select, textarea, button, a')) return
+    this.mouseButtons.add(e.button)
   }
 
-  private blur = () => this.keys.clear()
+  private mouseUp = (e: MouseEvent) => { this.mouseButtons.delete(e.button) }
 
-  /** 押されているキーを忘れる（チャット入力を開くとき等に、押しっぱなしが残らないように） */
+  private blur = () => {
+    this.keys.clear()
+    this.mouseButtons.clear()
+    this.manager.reset()
+    this.pedalGas = 0
+    this.pedalStop = 0
+  }
+
+  private visibility = () => { if (document.hidden) this.blur() }
+
   clearKeys(): void {
     this.keys.clear()
+    this.mouseButtons.clear()
+    this.manager.reset()
   }
 
-  update(): InputState {
-    const k = this.keys
+  get profile() { return inputProfileStore.active }
+  get devices(): DeviceInfo[] { return this.manager.state.devices }
+
+  private mods(): Set<Modifier> {
+    const mods = new Set<Modifier>()
+    if (this.keys.has('ControlLeft') || this.keys.has('ControlRight')) mods.add('ctrl')
+    if (this.keys.has('AltLeft') || this.keys.has('AltRight')) mods.add('alt')
+    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) mods.add('shift')
+    if (this.keys.has('MetaLeft') || this.keys.has('MetaRight')) mods.add('meta')
+    return mods
+  }
+
+  private digitalHeld(action: ActionId): boolean {
+    for (const b of this.profile.bindings[action] ?? []) {
+      if (b.kind === 'key' && this.keys.has(b.code)) return true
+      if (b.kind === 'mouse' && this.mouseButtons.has(b.button)) return true
+    }
+    return false
+  }
+
+  private applyGearAction(action: ActionId): void {
+    const order: GearSelection[] = ['R', 'N', 1, 2, 3, 4, 5, 6, 7, 8]
+    if (action === 'transmissionToggle') {
+      this.transmission = this.transmission === 'AT' ? 'MT' : 'AT'
+      this.gear = this.transmission === 'AT' ? 'D' : 1
+    } else if (action === 'shiftUp' || action === 'shiftDown') {
+      if (this.transmission === 'AT') { this.transmission = 'MT'; this.gear = 1 }
+      const i = order.indexOf(this.gear)
+      this.gear = order[Math.min(order.length - 1, Math.max(0, i + (action === 'shiftUp' ? 1 : -1)))]
+    } else if (action === 'gearNeutral') { this.transmission = 'MT'; this.gear = 'N' }
+    else if (action === 'gearReverse') { this.transmission = 'MT'; this.gear = 'R' }
+    else if (/^gear[1-8]$/.test(action)) { this.transmission = 'MT'; this.gear = Number(action.slice(4)) }
+  }
+
+  private dispatch(action: ActionId): void {
+    this.applyGearAction(action)
+    switch (action) {
+      case 'reset': this.onReset(); break
+      case 'cameraChange': this.onCamera(); break
+      case 'map': this.onMap(); break
+      case 'lights': this.onLights(); break
+      case 'shortcuts': this.onShortcuts(); break
+      case 'gauge': this.onGauge(); break
+      case 'indicatorLeft': this.onIndicator(-1); break
+      case 'indicatorRight': this.onIndicator(1); break
+      case 'hazard': this.onHazard(); break
+      case 'deliveryLegal': this.onDelivery('legal'); break
+      case 'deliveryTime': this.onDelivery('time'); break
+      case 'deliveryDecline': this.onDelivery('decline'); break
+      case 'chat': this.clearKeys(); this.onChat(); break
+      default: break
+    }
+    this.onAction(action)
+  }
+
+  update(speedKmh = 0): InputState {
     const s = this.state
     const now = performance.now()
     const dt = Math.min(0.1, Math.max(0, (now - this.lastAt) / 1000))
     this.lastAt = now
-    const keyL = k.has('KeyA') || k.has('ArrowLeft')
-    const keyR = k.has('KeyD') || k.has('ArrowRight')
-    s.steer = (keyR || touchInput.right ? 1 : 0) - (keyL || touchInput.left ? 1 : 0)
-    s.touch = !keyL && !keyR && (touchInput.left || touchInput.right)
-    const gas = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel
-    const stop = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake
-    const move = (from: number, on: boolean) =>
-      on ? Math.min(1, Math.max(from, 0.35) + PEDAL_PRESS * dt) : Math.max(0, from - PEDAL_RELEASE * dt)
-    this.pedalGas = move(this.pedalGas, gas)
-    this.pedalStop = move(this.pedalStop, stop)
-    s.throttle = this.pedalGas
-    s.brake = this.pedalStop
-    s.handbrake = k.has('Space') || touchInput.handbrake
-    s.horn = k.has('KeyH')
-    s.flash = k.has('KeyF')
-    s.rev = k.has('KeyV') || touchInput.rev
-    s.analog = false
+    const suppressed = chat.open || chat.historyOpen || inputUiState.settingsOpen || inputUiState.captureActive
+    const pads = (navigator.getGamepads?.() ?? []) as readonly (Gamepad | null)[]
+    const action = this.manager.update(this.profile, this.keys, this.mouseButtons, this.mods(), pads, dt, now, { speedKmh, suppressed })
+    if (suppressed) {
+      this.pedalGas = 0
+      this.pedalStop = 0
+      return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false, transmission: this.transmission, gear: this.gear }
+    }
+    for (const pressed of action.pressed) this.dispatch(pressed)
+    const v = action.values
+
+    const digitalSteer = (v.steerRight > 0 || touchInput.right ? 1 : 0) - (v.steerLeft > 0 || touchInput.left ? 1 : 0)
+    if ((action.steerAnalog || v.steer !== 0) && Math.abs(v.steer) >= Math.abs(digitalSteer)) {
+      s.steer = v.steer
+      s.analog = true
+      s.touch = false
+    } else {
+      s.steer = digitalSteer
+      s.analog = false
+      s.touch = digitalSteer !== 0 && v.steerLeft === 0 && v.steerRight === 0
+    }
     if (touchAnalog.steer !== null) {
       s.steer = Math.max(-1, Math.min(1, touchAnalog.steer))
       s.analog = true
+      s.touch = false
     }
+
+    const move = (from: number, on: boolean) =>
+      on ? Math.min(1, Math.max(from, 0.35) + PEDAL_PRESS * dt) : Math.max(0, from - PEDAL_RELEASE * dt)
+    this.pedalGas = move(this.pedalGas, this.digitalHeld('throttle') || touchInput.accel)
+    this.pedalStop = move(this.pedalStop, this.digitalHeld('brake') || touchInput.brake)
+    s.throttle = Math.min(1, Math.max(this.pedalGas, this.digitalHeld('throttle') ? 0 : v.throttle))
+    s.brake = Math.min(1, Math.max(this.pedalStop, this.digitalHeld('brake') ? 0 : v.brake))
     if (touchAnalog.throttle !== null) s.throttle = Math.max(0, Math.min(1, touchAnalog.throttle))
     if (touchAnalog.brake !== null) s.brake = Math.max(0, Math.min(1, touchAnalog.brake))
-    // チャット入力中・履歴ダイアログ表示中は運転入力を通さない（タッチ・ゲームパッドも含む）
-    if (chat.open || chat.historyOpen) return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
 
-    // ゲームパッド・ハンドルコントローラー（標準マッピング）
-    const pads = navigator.getGamepads?.() ?? []
-    const pad = this.pickPad(pads)
-    if (pad) {
-      const wheel = pad.mapping !== 'standard'
-      const ax = shapeAxis(pad.axes[0] ?? 0, wheel ? 0.012 : 0.09, wheel ? 1 : 1.6)
-      const dpad = (pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0)
-      if (ax !== 0) {
-        s.steer = ax
-        s.analog = true
-        s.touch = false
-      } else if (dpad !== 0 && !wheel) s.steer = dpad
-      const rt = shapeTrigger(pad.buttons[7]?.value ?? 0)
-      const lt = shapeTrigger(pad.buttons[6]?.value ?? 0)
-      if (rt > 0) s.throttle = rt
-      if (lt > 0) s.brake = lt
-      if (pad.buttons[0]?.pressed) s.handbrake = true
-      if (pad.buttons[1]?.pressed) s.horn = true
-      if (pad.buttons[2]?.pressed) s.flash = true
-      const lb = !!pad.buttons[4]?.pressed
-      const rb = !!pad.buttons[5]?.pressed
-      if (lb && !this.prevPadButtons[4]) this.onIndicator(-1)
-      if (rb && !this.prevPadButtons[5]) this.onIndicator(1)
-      this.prevPadButtons[4] = lb
-      this.prevPadButtons[5] = rb
-      const y = !!pad.buttons[3]?.pressed
-      const back = !!pad.buttons[8]?.pressed
-      if (y && !this.prevPadButtons[3]) this.onReset()
-      if (back && !this.prevPadButtons[8]) this.onCamera()
-      this.prevPadButtons[3] = y
-      this.prevPadButtons[8] = back
-    }
+    s.handbrakeValue = Math.max(v.handbrake, touchInput.handbrake ? 1 : 0)
+    s.handbrake = s.handbrakeValue > 0.35
+    s.clutch = v.clutch
+    s.horn = v.horn > 0
+    s.flash = v.flash > 0
+    s.rev = v.rev > 0 || touchInput.rev
+    s.indicator = this.profile.actionSettings.indicatorLeft?.activation === 'press'
+      ? (v.indicatorRight > 0 ? 1 : v.indicatorLeft > 0 ? -1 : 0)
+      : 0
+    s.cameraX = v.cameraX
+    s.cameraY = v.cameraY
+    s.lookX = v.lookRight > 0 ? 1 : v.lookLeft > 0 ? -1 : 0
+    s.lookBack = v.lookBack > 0
+    s.transmission = this.transmission
+    s.gear = this.gear
     return s
-  }
-
-  /** 使うゲームパッドを選ぶ（最後に触られたもの。なければ最初のもの） */
-  private pickPad(pads: readonly (Gamepad | null)[]): Gamepad | null {
-    let first: Gamepad | null = null
-    for (let i = 0; i < pads.length; i++) {
-      const pad = pads[i]
-      if (!pad) continue
-      first ??= pad
-      let touched = Math.abs(pad.axes[0] ?? 0) > 0.3
-      for (let n = 0; n < pad.buttons.length && !touched; n++) touched = pad.buttons[n].value > 0.3
-      if (touched && i !== this.activePad) {
-        this.activePad = i
-        // 持ち替えた瞬間に、押しっぱなしのボタンを「今押した」と数えない
-        for (let n = 0; n < pad.buttons.length; n++) this.prevPadButtons[n] = pad.buttons[n].pressed
-      }
-    }
-    return pads[this.activePad] ?? first
   }
 
   dispose(): void {
     window.removeEventListener('keydown', this.down)
     window.removeEventListener('keyup', this.up)
     window.removeEventListener('blur', this.blur)
+    window.removeEventListener('mousedown', this.mouseDown)
+    window.removeEventListener('mouseup', this.mouseUp)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.visibility)
+    this.manager.reset()
   }
 }

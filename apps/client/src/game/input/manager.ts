@@ -118,6 +118,7 @@ export class InputManager {
     const tuning = profile.tuning
     let steerFromPad = 0
     let steerFromWheel = 0
+    let steerLegacy = false
     let steerAnalog = false
     // 円形デッドゾーン用に、標準パッドの左スティックだけ先に整える
     const circular = new Map<number, { x: number; y: number }>()
@@ -161,6 +162,7 @@ export class InputManager {
         const shaped = shapeBipolar(raw, { inner: 0.012, outer: 0.98, curve: 1 })
         if (Math.abs(shaped) > Math.abs(steerFromWheel)) {
           steerFromWheel = shaped
+          steerLegacy = true
           steerAnalog = true
         }
       })
@@ -173,13 +175,15 @@ export class InputManager {
     if (steerFromWheel !== 0 && Math.abs(steerFromWheel) >= Math.abs(steerFromPad)) {
       this.lastSteerSource = 'wheel'
       const t = tuning.steering
-      steer = shapeBipolar(steerFromWheel + t.centerOffset, {
+      steer = steerLegacy
+        ? steerFromWheel // 従来互換フォールバックは整形済み。二重に遊びを付けない
+        : shapeBipolar(steerFromWheel + t.centerOffset, {
         inner: t.wheelRaw ? Math.min(t.innerDeadzone, 0.02) : t.innerDeadzone,
         outer: t.outerDeadzone,
         curve: t.wheelRaw ? 1 : t.curve,
         linearity: t.wheelRaw ? 1 : t.linearity,
         sensitivity: t.sensitivity * rotationScale(t.physicalRotationDeg, t.gameRotationDeg),
-      })
+        })
       if (t.invert) steer = -steer
       steer *= speedSensitivityScale(speedKmh, t.wheelRaw ? t.speedSensitivity * 0.25 : t.speedSensitivity)
     } else if (steerFromPad !== 0 || values.steer !== 0) {
@@ -200,7 +204,7 @@ export class InputManager {
     }
     // スムージング（時間基準）。離したときの復帰はゲームパッド設定で速められる
     const tau = this.lastSteerSource === 'wheel' && tuning.steering.wheelRaw
-      ? Math.min(tuning.steering.smoothingMs, 20)
+      ? 0 // ハンコンは過剰なスムージングをしない（物理側のならしだけ）
       : tuning.steering.smoothingMs
     const returnTau = steer === 0 && this.lastSteerSource !== 'wheel'
       ? tau / Math.max(0.2, tuning.gamepad.steerReturnRate)
