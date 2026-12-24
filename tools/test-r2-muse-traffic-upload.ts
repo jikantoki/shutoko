@@ -310,6 +310,9 @@ function uploadBytes(tr: any): { total: number; batched: number } {
   tr.update(41.3, 0, 0, 0, 1500, { x: 1, z: 0 })
   assert(tr.visibleCount > 400, `再接続（tick巻き戻し）後も描かれる（visible=${tr.visibleCount}）`)
   // ブレーキの切り替えだけなら転送は小さい
+  // （描く時刻が、ためたデータの間に入るまで待つ。再接続の直後は、出てきた車を速度でさかのぼって
+  //   動かしているので、位置の転送が混ざる。2026-12-24 R3 の補間に合わせて追加）
+  for (let f = 0; f < 5; f++) { feed(); await new Promise((r) => setTimeout(r, 200)); tr.update(41.5 + f / 60, 0, 0, 0, 1500, { x: 1, z: 0 }) }
   for (let f = 0; f < 5; f++) { tr.update(42 + f / 60, 0, 0, 0, 1500, { x: 1, z: 0 }); uploadBytes(tr) }
   for (let i = 0; i < snap.count; i++) snap.braking[i] = snap.braking[i] ? 0 : 1
   feed()
