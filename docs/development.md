@@ -32,6 +32,7 @@ tools/
   deploy.sh              高速デプロイ（client / server / account / full / blue-green。docs/r2-muse-deploy.md）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
   traffic-map.ts         交通マッピング検証（実データで交通シミュレーションを回し、エッジごとの交通量・平均速度・遅れ・渋滞時間を集計。--area ginza|kasumigaseki / --near / --region で地域フィルタ、停止継続・待ち閉路・密度jam環などのデッドロック指標も集計。--out でJSON保存、--compare で変更前後比較。解析は deadlock-analysis.ts）
+  test-r3-mob-realism.ts MOB の動き（車線変更・右左折・舵角・通信の揺れ・路面照射・メモリ）の回帰テスト。bench-r3-mob-realism.ts は変更前後の数値比較、r3-mob-scenes.ts / r3-mob-stub.ts は共用の合成道路と DOM の代わり、qa/r3-mob-view/ は目視確認ページ（docs/r3-claude-mob-realism.md）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
   test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去）と路面判定（並走一般道を拾わない）の合成検証

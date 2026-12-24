@@ -6,7 +6,7 @@
  *  - 板の高さは、車の前方4か所の路面の高さ（mobPath.ts の道筋）に合わせて曲げる。坂・高架でも浮かず、
  *    深度テストで高架の上下・壁の向こうへは漏れない
  *  - 車道の左右の端（4か所）で光を切る。カーブの外の空中・分離された反対側の道路・壁の外には出ない
- *  - 前の車（自分の車も）の後ろで光を止める。車の下を突き抜けて先の路面が明るくなることはない
+ *  - 前の車（自分の車も）の後ろを影にする。車の下を突き抜けて先の路面が明るくなることはない
  *  - 合成はスクリーン合成（結果 = 光 + 路面 × (1 − 光)）。何台重なっても白飛びせず頭打ちになる
  *  - 点灯・消灯・距離の境目は、車ごとの明るさをなだらかに変えて切り替わりを見せない
  */
@@ -26,7 +26,7 @@ const BEAM_HALF_W = 8
 /** 路面の高さ・車道の端を取る位置（車の先端からの距離 m） */
 const STATIONS = [3, 9, 18, BEAM_REACH] as const
 /** 前の車を探し直す間隔（フレーム） */
-const BLOCK_EVERY = 6
+const BLOCK_EVERY = 3
 
 /** 配光（0〜1）。d = 先端からの距離、l = 横（プラス = 右）、lamp = 灯具の中心からの横位置（1灯なら 0） */
 export function beamPattern(d: number, l: number, lamp: number): number {
@@ -79,7 +79,7 @@ varying vec2 vBeam;
 varying vec2 vEdge;
 varying vec3 vLight;
 varying vec2 vWorld;
-varying float vClip;
+varying vec3 vClip;
 varying float vSingle;
 float station(vec4 v, float d) {
   return d < 9.0 ? mix(v.x, v.y, (d - 3.0) / 6.0) : d < 18.0 ? mix(v.y, v.z, (d - 9.0) / 9.0) : mix(v.z, v.w, (d - 18.0) / ${(BEAM_REACH - 18).toFixed(1)});
@@ -92,8 +92,8 @@ void main() {
   float e = max(d, 3.0);
   vEdge = vec2(station(iLeft, e), station(iRight, e));
   vLight = iColor.rgb * iPos.w;
-  vClip = iDir.z;
-  vSingle = iDir.w;
+  vClip = vec3(iDir.z, iColor.a, floor(iDir.w * 0.5));
+  vSingle = mod(iDir.w, 2.0);
   // 舗装の粒は世界座標に固定する（車と一緒に動かない）。桁落ちを避けるため、整数分は車ごとに引いておく
   vWorld = p.xz * 0.37 - floor(iPos.xz * 0.37);
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -108,7 +108,7 @@ varying vec2 vBeam;
 varying vec2 vEdge;
 varying vec3 vLight;
 varying vec2 vWorld;
-varying float vClip;
+varying vec3 vClip;
 varying float vSingle;
 void main() {
   float v = (clamp(vBeam.y / ${(BEAM_HALF_W * 2).toFixed(1)} + 0.5, 0.01, 0.99) + vSingle) * 0.5;
@@ -117,7 +117,11 @@ void main() {
   // 車道の端で切る。先へ行くほど広い幅でぼかす（交差点で道筋が曲がる所に硬い境目を出さない）
   float soft = 0.6 + vBeam.x * 0.12;
   e *= smoothstep(-vEdge.x - 0.2, -vEdge.x - 0.2 + soft, vBeam.y) * (1.0 - smoothstep(vEdge.y + 0.2 - soft, vEdge.y + 0.2, vBeam.y));
-  e *= 1.0 - smoothstep(vClip - 1.2, vClip, vBeam.x);
+  // 前の車の影: 前の車の後ろの面より先で、灯具から見て車体に隠れる幅だけを暗くする（車の脇を抜けた光は先へ届く）。
+  // vClip = (さえぎられる距離, 相手の横位置, 1 = 経路の終わりなので全幅で切る)
+  float behind = smoothstep(vClip.x - 0.8, vClip.x + 1.2, vBeam.x);
+  float hid = 1.0 - smoothstep(1.0, 1.7, abs(vBeam.y * vClip.x / max(vBeam.x, 0.1) - vClip.y));
+  e *= 1.0 - behind * max(hid, vClip.z);
   // 舗装の粒（街灯の光だまりと同じ詳細テクスチャ）で光にも粗さを出す
   float grain = texture2D(uDetail, vWorld).r;
   e *= mix(0.78 + 0.44 * grain, 0.62, uWet);
@@ -143,16 +147,20 @@ export class MobHeadlights {
   private range = BEAM_RANGE
   private over = false
   private frame = 0
+  /** 自分の車の足元の高さ */
+  private groundY = 0
   /** スロットごとの明るさ・光の止まる距離と、その持ち主の番号 */
   private level = new Float32Array(0)
   private clip = new Float32Array(0)
   private clipTo = new Float32Array(0)
+  private clipLat = new Float32Array(0)
+  private foundLat = 0
   private owner = new Float64Array(0)
-  /** 光をさえぎる車（中心・半分の長さ・半分の幅） */
-  private blockers = new Float32Array(512 * 4)
+  /** 光をさえぎる車（中心・向き・半分の長さ・半分の幅） */
+  private blockers = new Float32Array(512 * 6)
   private blockN = 0
   private prevBlockN = 0
-  private prevBlockers = new Float32Array(512 * 4)
+  private prevBlockers = new Float32Array(512 * 6)
 
   constructor() {
     const cols = 12, rows = 6
@@ -202,10 +210,12 @@ export class MobHeadlights {
     this.mesh.name = 'mob-beams'
     this.mesh.renderOrder = 6
     this.mesh.visible = false
-    this.mesh.onBeforeRender = (renderer) => {
+    this.mesh.onBeforeRender = (renderer, _scene, camera) => {
       // 低・中画質は画面へ直接描く（トーンマップ・sRGB 変換の後で合成される）ので、線形の描画先より弱い値で同じ見た目になる
       const direct = renderer.getRenderTarget() === null
-      this.mat.uniforms.uGain.value = direct ? 0.46 : 0.3
+      // 路面・水面の映り込み（路面の下から見上げるカメラ）には写さない。板を裏から見ると、路面全体が光って見えるため
+      const mirrored = camera.matrixWorld.elements[13] < this.groundY - 0.3
+      this.mat.uniforms.uGain.value = mirrored ? 0 : direct ? 0.46 : 0.3
       this.mat.uniformsNeedUpdate = true
     }
   }
@@ -227,22 +237,28 @@ export class MobHeadlights {
   }
 
   /** 光をさえぎる車（自分の車を含む）を登録する */
-  block(x: number, z: number, halfLen: number, halfWidth: number): void {
+  block(x: number, z: number, dx: number, dz: number, halfLen: number, halfWidth: number): void {
     if (this.blockN >= 512) return
-    const o = this.blockN++ * 4
-    this.blockers[o] = x; this.blockers[o + 1] = z; this.blockers[o + 2] = halfLen; this.blockers[o + 3] = halfWidth
+    const o = this.blockN++ * 6
+    const b = this.blockers
+    b[o] = x; b[o + 1] = z; b[o + 2] = dx; b[o + 3] = dz; b[o + 4] = halfLen; b[o + 5] = halfWidth
   }
 
   private findClip(x: number, z: number, dx: number, dz: number): number {
     let best = BEAM_REACH + 2
+    this.foundLat = 0
     const b = this.prevBlockers
     for (let i = 0; i < this.prevBlockN; i++) {
-      const o = i * 4
+      const o = i * 6
       const rx = b[o] - x, rz = b[o + 1] - z
       const f = rx * dx + rz * dz
       if (f < 0.6 || f > BEAM_REACH + 8) continue
-      if (Math.abs(rz * dx - rx * dz) > b[o + 3] + 0.5) continue
-      best = Math.min(best, Math.max(0.4, f - b[o + 2] * 0.96))
+      const side = rz * dx - rx * dz
+      // 斜め・横向きの車は、光の向きから見た前後と左右の長さで比べる
+      const c = Math.abs(b[o + 2] * dx + b[o + 3] * dz), n = Math.abs(b[o + 2] * dz - b[o + 3] * dx)
+      if (Math.abs(side) > c * b[o + 5] + n * b[o + 4] + 0.6) continue
+      const near = Math.max(0.4, f - (c * b[o + 4] + n * b[o + 5]) * 0.94)
+      if (near < best) { best = near; this.foundLat = side }
     }
     return best
   }
@@ -252,7 +268,7 @@ export class MobHeadlights {
     if (slot >= this.level.length) {
       const n = Math.max(256, slot + 1, this.level.length * 2)
       const g = (a: Float32Array) => { const b = new Float32Array(n); b.set(a); return b }
-      this.level = g(this.level); this.clip = g(this.clip); this.clipTo = g(this.clipTo)
+      this.level = g(this.level); this.clip = g(this.clip); this.clipTo = g(this.clipTo); this.clipLat = g(this.clipLat)
       const o = new Float64Array(n).fill(-1)
       o.set(this.owner)
       this.owner = o
@@ -272,9 +288,12 @@ export class MobHeadlights {
     if (this.count >= BEAM_CAPACITY) { this.over = true; return }
     const half = spec.length / 2
     const x = pose.x + pose.dx * half, z = pose.z + pose.dz * half
-    if (fresh || (this.frame + slot) % BLOCK_EVERY === 0) this.clipTo[slot] = this.findClip(x, z, pose.dx, pose.dz)
+    if (fresh || (this.frame + slot) % BLOCK_EVERY === 0) {
+      this.clipTo[slot] = this.findClip(x, z, pose.dx, pose.dz)
+      this.clipLat[slot] = this.foundLat
+    }
     if (fresh) this.clip[slot] = this.clipTo[slot]
-    else this.clip[slot] += (this.clipTo[slot] - this.clip[slot]) * (1 - Math.exp(-dt / 0.12))
+    else this.clip[slot] += (this.clipTo[slot] - this.clip[slot]) * (1 - Math.exp(-dt / 0.05))
     const i = this.count++ * 4
     const [aPos, aDir, aH, aL, aR, aC] = this.attrs
     const s = sf + spec.frontOverhang
@@ -283,8 +302,10 @@ export class MobHeadlights {
     const L = aL.array as Float32Array, R = aR.array as Float32Array, C = aC.array as Float32Array
     P[i] = x; P[i + 1] = y; P[i + 2] = z; P[i + 3] = level
     D[i] = pose.dx; D[i + 1] = pose.dz
-    D[i + 2] = Math.min(this.clip[slot], Math.max(0.5, path.end - s + 1))
-    D[i + 3] = spec.track > 0 ? 0 : 1
+    const end = Math.max(0.5, path.end - s + 1)
+    D[i + 2] = Math.min(this.clip[slot], end)
+    // 1 の位 = 1灯か、2 の位 = 経路の終わりで切るか
+    D[i + 3] = (spec.track > 0 ? 0 : 1) + (end < this.clip[slot] ? 2 : 0)
     for (let k = 0; k < 4; k++) {
       const d1 = STATIONS[k]
       evalPath(path, s + d1)
@@ -296,7 +317,7 @@ export class MobHeadlights {
       R[i + k] = path.right[j] - w
     }
     const c = TINT[tint]
-    C[i] = c[0]; C[i + 1] = c[1]; C[i + 2] = c[2]; C[i + 3] = 0
+    C[i] = c[0]; C[i + 1] = c[1]; C[i + 2] = c[2]; C[i + 3] = this.clipLat[slot]
   }
 
   /** このフレームの分を確定する（cx・cz は自分の車の位置） */
@@ -304,6 +325,7 @@ export class MobHeadlights {
     // 台数があふれたら、遠い車から消えるように照らす範囲をゆっくり縮める（空いたらゆっくり戻す）
     const want = this.over ? 40 : this.count > BEAM_CAPACITY * 0.85 ? this.range : BEAM_RANGE
     this.range += (want - this.range) * (1 - Math.exp(-dt / (this.over ? 0.5 : 3)))
+    this.groundY = cy
     this.geo.instanceCount = this.count
     this.mesh.visible = this.count > 0
     if (this.count === 0) return

@@ -957,7 +957,7 @@ export class TrafficRenderer {
     this.motion.beginFrame(dt)
     this.beams.begin()
     // 自分の車も、後ろの車のヘッドライトをさえぎる
-    this.beams.block(px, pz, 2.2, 0.9)
+    this.beams.block(px, pz, front?.x ?? 1, front?.z ?? 0, front ? 2.2 : 1.4, front ? 0.9 : 1.4)
     const newest = this.snaps[this.snaps.length - 1]
     if (!newest) {
       this.finish(0)
@@ -1096,7 +1096,7 @@ export class TrafficRenderer {
       const ind = this.indicatorOf(slot, snap.indicator[i], pose)
       // この車が後ろの車の光をさえぎる・自分の光で路面を照らす
       if (pose.detail && d2 < BEAM_RANGE * BEAM_RANGE) {
-        if (!bicycle) this.beams.block(pose.x, pose.z, vt.length / 2, vt.width / 2)
+        if (!bicycle) this.beams.block(pose.x, pose.z, pose.dx, pose.dz, vt.length / 2, vt.width / 2)
         const path = this.motion.pathOf(slot)
         if (path) {
           this.beams.add(slot, id, dt, lit || flashing, Math.sqrt(d2), pose, path, this.motion.frontS(slot, type), this.specs[type],

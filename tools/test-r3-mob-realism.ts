@@ -197,6 +197,9 @@ assert(ackermann(-0.4, 2.7, 1.5, -1) < -0.4 && Math.abs(ackermann(-0.4, 2.7, 1.5
   assert(beamsOf(day).count === 1, '昼はトンネルの中の車だけが点ける')
   const off = play(net, 6, 60, () => cars().map((c) => ({ ...c })), (tr, t) => tr.setNight(t < 2 ? 1 : 0), low, { x: -20, z: 0 })
   assert(beamsOf(off).count === 1, '夜から昼へ変わると消える')
+  const mesh = beamsOf(night).mesh as unknown as { onBeforeRender(...a: unknown[]): void; material: { uniforms: { uGain: { value: number } } } }
+  const gainAt = (y: number): number => { mesh.onBeforeRender({ getRenderTarget: () => null }, null, { matrixWorld: { elements: Array.from({ length: 16 }, (_, i) => (i === 13 ? y : 0)) } }); return mesh.material.uniforms.uGain.value }
+  assert(gainAt(3) > 0 && gainAt(-3) === 0, '濡れた路面・水面の映り込み（下から見上げるカメラ）には照射の板を写さない')
   const hold = (night as unknown as { brakeHold: Float32Array }).brakeHold
   assert(hold[0] > 0, '停車中はブレーキランプが点く')
 }
