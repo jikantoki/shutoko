@@ -1,9 +1,9 @@
 /**
  * Web Worker 並列処理基盤の入口と、既存処理への接続アダプター。
  *
- * 既存コード（Game.ts / Buildings.ts 等）にはまだ接続していない。
- * 接続する担当は createGameWorkerPool() で Pool を1つ作り、
- * 下のアダプター経由でタスクを投げる。手順は docs/r2-muse-workers.md。
+ * 使う側は sharedPool.ts の borrowGameWorkerPool() でゲーム全体に1つの Pool を
+ * 借りる。基盤の説明は docs/r2-muse-workers.md、最初の接続先である土地利用
+ * （landUse.ts）は docs/r4-opus6.md。
  */
 import { WorkerPool, planWorkerCount, type PoolOptions } from './pool.ts'
 import type {

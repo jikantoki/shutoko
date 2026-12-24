@@ -39,6 +39,7 @@ tools/
   test-r3-density-thread.ts 密度の先行計算（別スレッド）が逐次計算と毎tick一致することの検証
   test-r3-many-players.ts 同時接続が多いときの配信範囲・基準点の探索が総当たりと一致することの検証
   bench-r3-server-load.ts ローカルの検証サーバーと合成クライアントによる同時接続の負荷試験（本番へは向けない）
+  test-r4-opus6-landuse-worker.ts 土地利用の Worker 化が従来の形状と完全一致することと、所有権・順序逆転・破棄・異常時の検証。bench-r4-opus6-landuse.mjs は実ブラウザでの前後比較（docs/r4-opus6.md）
   test-r3-mob-realism.ts MOB の動き（車線変更・右左折・舵角・通信の揺れ・路面照射・メモリ）の回帰テスト。bench-r3-mob-realism.ts は変更前後の数値比較、r3-mob-scenes.ts / r3-mob-stub.ts は共用の合成道路と DOM の代わり、qa/r3-mob-view/ は目視確認ページ（docs/r3-claude-mob-realism.md）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証

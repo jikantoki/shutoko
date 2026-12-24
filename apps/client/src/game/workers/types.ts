@@ -4,7 +4,7 @@
  * 既存の buildingWorker.ts（建物1タイル専用・Worker 1本・キューなし）と
  * simWorker.ts（交通シミュレーション常駐）とは別に、ゲーム全体の
  * 「短時間の計算タスク」を複数 Worker へ振り分けるための基盤。
- * 既存コードには接続していない。接続方法は docs/r2-muse-workers.md。
+ * 接続方法は docs/r2-muse-workers.md、接続先の状況は docs/r4-opus6.md。
  */
 
 /** 優先度レーン。数値が大きいほど先に処理する。 */
