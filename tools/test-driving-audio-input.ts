@@ -45,18 +45,22 @@ const pad = (o: { ax?: number; b?: Record<number, number>; mapping?: string }) =
 })
 pads = [pad({}), pad({ ax: 0.6, b: { 7: 0.5 } })]
 let s = input.update()
-// 接続直後はアクセル安全確認のため一度離すまで通らない（第3弾 Muse33）
-check(s.throttle === 0, '接続直後のアクセルは安全確認で通さない')
+// 接続直後は中立確認のため一度離すまで通らない（第3弾 Muse33 / R4 Muse39で操舵・ボタンにも拡大）
+check(s.throttle === 0 && s.steer === 0, '接続直後のアクセル・操舵は中立確認で通さない')
 pads = [pad({}), pad({})]
 input.update()
 pads = [pad({}), pad({ ax: 0.6, b: { 7: 0.5 } })]
 s = input.update()
 check(s.device === 'stick' && s.analog && s.steer > 0.3 && s.steer < 0.6 && s.throttle > 0.3, '2台つながっていても、触っている方のパッドが使われる')
+pads = [pad({ mapping: '' })]
+input.update() // 中立確認
 pads = [pad({ ax: 0.05, mapping: '' })]
 s = input.update()
 check(s.device === 'wheel' && s.steer > 0.03, 'ハンコンは小さい切れ角も直線で通る')
 let mapOpened = false
 input.onMap = () => { mapOpened = true }
+pads = [pad({})]
+input.update() // 中立確認
 pads = [pad({ b: { 14: 1 } })]
 s = input.update()
 check(mapOpened, '十字キー左でマップ（第3弾 Muse33の既定配置）')

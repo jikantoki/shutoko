@@ -1,8 +1,8 @@
 /**
  * 既存 fetch 処理への接続アダプター。
  *
- * 既存コード（networkTilesClient / regionStream / world/dataCache 等）は
- * 編集範囲外のため、ここでは「差し替え可能な口」だけを用意する:
+ * 道路タイル（networkTilesClient）と地形タイル（Terrain）は接続済み。
+ * それ以外の既存コード向けには「差し替え可能な口」を用意する:
  *
  * - cachedFetch: fetch 互換。GET の地図データ（.bin / .json）だけ
  *   永続キャッシュ経由にし、それ以外（POST・API・認証付き）は素通しする。
@@ -22,7 +22,8 @@
  */
 import { decodeNetwork, peekNetworkHeader } from '../../../../../packages/shared/src/networkCodec.ts'
 import type { NetworkData } from '../../../../../packages/shared/src/network.ts'
-import { sharedMapCache, type FetchCachedOptions, type MapDataCache } from './mapCache.ts'
+import type { FetchCachedOptions, MapDataCache } from './mapCache.ts'
+import { getMapCache } from './mapCachePolicy.ts'
 
 /** キャッシュ対象にしてよい URL か（地図データの静的ファイルだけ） */
 export function isCacheableMapUrl(url: string): boolean {
@@ -47,7 +48,7 @@ function hasAuthHeader(headers: HeadersInit | undefined): boolean {
  * 置き換えるだけで永続キャッシュが効く。対象外の要求は元の fetch へ素通し。
  */
 export function createCachedFetch(
-  cache: MapDataCache = sharedMapCache(),
+  cache: MapDataCache = getMapCache(),
   opts: FetchCachedOptions = {},
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -84,7 +85,7 @@ export const cachedFetch: typeof fetch = createCachedFetch()
 export async function loadBinaryCached(
   url: string,
   opts: FetchCachedOptions = {},
-  cache: MapDataCache = sharedMapCache(),
+  cache: MapDataCache = getMapCache(),
 ): Promise<Uint8Array | null> {
   try {
     return await cache.fetchBytes(url, opts)
@@ -101,7 +102,7 @@ export async function loadBinaryCached(
 export async function loadJsonCachedPersistent<T>(
   url: string,
   opts: FetchCachedOptions = {},
-  cache: MapDataCache = sharedMapCache(),
+  cache: MapDataCache = getMapCache(),
 ): Promise<T | null> {
   const data = await loadBinaryCached(url, opts, cache)
   if (!data) return null
@@ -122,7 +123,7 @@ export async function loadJsonCachedPersistent<T>(
 export async function loadNetworkCached(
   url: string,
   opts: FetchCachedOptions = {},
-  cache: MapDataCache = sharedMapCache(),
+  cache: MapDataCache = getMapCache(),
 ): Promise<NetworkData | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const data = await loadBinaryCached(

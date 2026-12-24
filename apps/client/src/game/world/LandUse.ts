@@ -2,9 +2,28 @@
  * 土地利用（公園・農地・工業地帯など）の色分け面。
  * カテゴリごとに3種類の地面テクスチャを用意し、面ごとにどれかを使う
  * （同じ公園ばかり同じ絵にならないように）。地形の標高に沿わせて地面のすぐ上に重ねる。
+ *
+ * 常駐削減（L3、docs/r4-muse41.md）: 従来は全域（202,836面）を
+ * 同期で三角分割して全タイル分のジオメトリを常駐させていた。
+ * 現在は 2km タイル単位で、カメラ近傍（半径6km）だけ取得・構築し、
+ * 離れたタイルはジオメトリごと破棄する（上限64タイル）。
+ * タイル形式データ（manifest あり）では初期ダウンロードも近傍分だけ。
+ * 旧形式データでは landuse.json を1回読んで compact 化し（解析済み
+ * JSON は解放）、構築・常駐だけを近傍に絞るフォールバックで動く。
+ * カメラ位置は描画フック（不可視の tick メッシュ）で拾うため、
+ * 呼び出し側（Game.ts / Environment.ts）の変更は要らない。
+ * 明示的に update(x, z, radius) を呼んでもよい（統合時の接続例は
+ * docs/r4-muse41.md）。
  */
 import * as THREE from 'three'
-import { loadLandUseData, type LandUseData } from './landuseData.ts'
+import {
+  loadLandUseLegacyCompact,
+  loadLandUseManifest,
+  loadLandUseTile,
+  type CompactLandUse,
+  type LandUseManifest,
+} from './landuseData.ts'
+import { TileDedup, tileCenterDistance, tileKeyAt, tilesInRadius } from './tileResident.ts'
 import { landuseTexture } from './textures.ts'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { landUseVertexTint } from './natureMath.ts'
@@ -12,6 +31,14 @@ import type { Terrain } from './Terrain.ts'
 
 /** テクスチャ1枚が何m分か */
 const TILE_M = 24
+/** 詳細タイルを構築する半径（m）。遠景は地形・地面の色で受ける */
+const DETAIL_RADIUS = 6000
+/** 常駐タイル上限（L5）。半径6km・2kmセルで約29枚＋復帰用マージン */
+const MAX_RESIDENT_TILES = 64
+/** 1回の update で構築に使う時間予算（ms）。ジャンプ直後も固まらない */
+const BUILD_BUDGET_MS = 6
+/** 同時に取得するタイル数 */
+const MAX_CONCURRENT_FETCH = 4
 
 interface Bucket {
   positions: number[]
@@ -21,13 +48,30 @@ interface Bucket {
   indices: number[]
 }
 
-function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, Bucket> {
+/** compact の i 番目ポリゴンの点列を [x, z, ...] の通常配列で取り出す */
+function polyPts(data: CompactLandUse, i: number): number[] {
+  const start = data.offsets[i] * 2
+  const end = data.offsets[i + 1] * 2
+  const out = new Array<number>(end - start)
+  for (let j = start; j < end; j++) out[j - start] = data.pts[j]
+  return out
+}
+
+function buildBuckets(
+  data: CompactLandUse,
+  owned: ReadonlySet<number>,
+  terrain: Terrain | null,
+): Map<string, Bucket> {
   const buckets = new Map<string, Bucket>()
-  for (const poly of data.polygons) {
+  for (const i of owned) {
+    const k = data.k[i]
     const contour: THREE.Vector2[] = []
-    let cx = 0, cz = 0
-    for (let i = 0; i + 1 < poly.pts.length; i += 2) {
-      const v = new THREE.Vector2(poly.pts[i], poly.pts[i + 1])
+    let cx = 0
+    let cz = 0
+    const start = data.offsets[i]
+    const end = data.offsets[i + 1]
+    for (let j = start; j < end; j++) {
+      const v = new THREE.Vector2(data.pts[j * 2], data.pts[j * 2 + 1])
       cx += v.x
       cz += v.y
       if (contour.length === 0 || !contour[contour.length - 1].equals(v)) contour.push(v)
@@ -39,12 +83,10 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
     const h = Math.imul(Math.round(cx) | 0, 73856093) ^ Math.imul(Math.round(cz) | 0, 19349663)
     const variant = ((h >>> 8) % 3 + 3) % 3
     const tint = 0.88 + (((h >>> 16) % 100) / 100) * 0.2
-    // 明暗だけでなく色相も面ごとに少しずらす（公園・農地・工業地帯の単調さ解消。
-    // テクスチャ自体が色を持つため係数は控えめに0.94〜1.05）
     const tintR = tint * (0.94 + (((h >>> 3) % 100) / 100) * 0.11)
     const tintG = tint * (0.94 + (((h >>> 11) % 100) / 100) * 0.11)
     const tintB = tint * (0.94 + (((h >>> 19) % 100) / 100) * 0.11)
-    const key = `${poly.k}_${variant}`
+    const key = `${k}_${variant}`
     let b = buckets.get(key)
     if (!b) buckets.set(key, (b = { positions: [], normals: [], uvs: [], colors: [], indices: [] }))
     if (!THREE.ShapeUtils.isClockWise(contour)) contour.reverse()
@@ -60,13 +102,11 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
       b.positions.push(v.x, y, v.y)
       b.normals.push(0, 1, 0)
       b.uvs.push(v.x / TILE_M, v.y / TILE_M)
-      // 面ごとの色味に、ワールド座標の低周波むらを重ねる。大きな公園・
-      // 農地の内部が一色にならず、隣り合う面でも境界で色が跳ばない
-      const tint = landUseVertexTint(poly.k, v.x, v.y, [tintR, tintG, tintB])
-      b.colors.push(tint[0], tint[1], tint[2])
+      const tinted = landUseVertexTint(k, v.x, v.y, [tintR, tintG, tintB])
+      b.colors.push(tinted[0], tinted[1], tinted[2])
     }
     for (const face of faces) {
-      const [a, bb, c] = face.map((i) => contour[i])
+      const [a, bb, c] = face.map((idx) => contour[idx])
       const crossY = (bb.y - a.y) * (c.x - a.x) - (bb.x - a.x) * (c.y - a.y)
       if (Math.abs(crossY) < 1e-6) continue
       if (crossY > 0) b.indices.push(base + face[0], base + face[1], base + face[2])
@@ -76,10 +116,22 @@ function buildBuckets(data: LandUseData, terrain: Terrain | null): Map<string, B
   return buckets
 }
 
-interface YardPart { x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number; color: THREE.Color }
+interface YardPart {
+  x: number
+  y: number
+  z: number
+  yaw: number
+  sx: number
+  sy: number
+  sz: number
+  color: THREE.Color
+}
 
 function hash01(x: number, z: number, k: number): number {
-  let h = Math.imul(Math.round(x * 10) | 0, 374761393) ^ Math.imul(Math.round(z * 10) | 0, 668265263) ^ Math.imul(k, 974634211)
+  let h =
+    Math.imul(Math.round(x * 10) | 0, 374761393) ^
+    Math.imul(Math.round(z * 10) | 0, 668265263) ^
+    Math.imul(k, 974634211)
   h = Math.imul(h ^ (h >>> 13), 1274126177)
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296
 }
@@ -87,23 +139,28 @@ function hash01(x: number, z: number, k: number): number {
 function pointInPoly(pts: number[], x: number, z: number): boolean {
   let inside = false
   for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
-    const xi = pts[i], zi = pts[i + 1], xj = pts[j], zj = pts[j + 1]
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
+    const xi = pts[i]
+    const zi = pts[i + 1]
+    const xj = pts[j]
+    const zj = pts[j + 1]
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside
   }
   return inside
 }
 
-/**
- * ポリゴンの辺までの最短距離。limit 未満と分かった時点で打ち切る
- * （呼び出し側は「limit 以上離れているか」しか見ないため結果は同じ。
- * 辺の多い大きな面では全辺走査がヤード構築の主因になる）。
- */
 function distToEdge(pts: number[], x: number, z: number, limit = Infinity): number {
   let best = Infinity
   for (let i = 0; i + 3 < pts.length; i += 2) {
-    const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3]
-    const dx = bx - ax, dz = bz - az
-    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / Math.max(dx * dx + dz * dz, 1e-6)))
+    const ax = pts[i]
+    const az = pts[i + 1]
+    const bx = pts[i + 2]
+    const bz = pts[i + 3]
+    const dx = bx - ax
+    const dz = bz - az
+    const t = Math.max(
+      0,
+      Math.min(1, ((x - ax) * dx + (z - az) * dz) / Math.max(dx * dx + dz * dz, 1e-6)),
+    )
     best = Math.min(best, Math.hypot(x - (ax + dx * t), z - (az + dz * t)))
     if (best < limit) return best
   }
@@ -111,109 +168,382 @@ function distToEdge(pts: number[], x: number, z: number, limit = Infinity): numb
 }
 
 /**
- * 工業・倉庫用地（カテゴリ2）の大きな面に、コンテナ積みとガントリークレーン風の
- * フレームを置く。建物・道路との衝突は土地利用ポリゴンだけでは完全には避けられない
- * ため、辺から十分離れた内側だけに疎に置く推定配置（docs/visual-improvements.md）。
- * 2kmグリッドでバケット化し視錐台カリングを効かせる。上限で全体量を抑える。
+ * 工業・倉庫用地（カテゴリ2）の大きな面にコンテナ積みとクレーン風
+ * フレームを置く（従来どおり推定配置）。タイル単位で構築するため
+ * 上限もタイル単位（従来の全域上限3500個・40基に対し、近傍タイル
+ * 約29枚で同程度に収まるよう1タイル900個・6基）。
  */
-function buildYards(data: LandUseData, terrain: Terrain | null): Map<string, YardPart[]> {
-  const buckets = new Map<string, YardPart[]>()
-  const palette = [0x2456a6, 0xb03a2e, 0x2e7d5b, 0xc96a1e, 0x6b7280, 0x7a3b69, 0x1f7a8c, 0x8c6d1f]
-    .map((c) => new THREE.Color(c))
+function buildYards(
+  data: CompactLandUse,
+  owned: ReadonlySet<number>,
+  terrain: Terrain | null,
+): YardPart[] {
+  const parts: YardPart[] = []
+  const palette = [0x2456a6, 0xb03a2e, 0x2e7d5b, 0xc96a1e, 0x6b7280, 0x7a3b69, 0x1f7a8c, 0x8c6d1f].map(
+    (c) => new THREE.Color(c),
+  )
   let containers = 0
   let cranes = 0
-  const push = (part: YardPart) => {
-    const key = `${Math.floor(part.x / 2000)}_${Math.floor(part.z / 2000)}`
-    let arr = buckets.get(key)
-    if (!arr) buckets.set(key, (arr = []))
-    arr.push(part)
-  }
-  for (const poly of data.polygons) {
-    if (poly.k !== 2 || poly.pts.length < 8) continue
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
-    let area2 = 0, longLen = 0, longYaw = 0
-    for (let i = 0; i + 1 < poly.pts.length; i += 2) {
-      const x = poly.pts[i], z = poly.pts[i + 1]
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x)
-      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z)
-      const j = (i + 2) % poly.pts.length
-      area2 += x * poly.pts[j + 1] - poly.pts[j] * z
-      const dx = poly.pts[j] - x, dz = poly.pts[j + 1] - z
+  for (const i of owned) {
+    if (data.k[i] !== 2 || data.offsets[i + 1] - data.offsets[i] < 4) continue
+    const pts = polyPts(data, i)
+    const minX = data.bbox[i * 4]
+    const maxX = data.bbox[i * 4 + 1]
+    const minZ = data.bbox[i * 4 + 2]
+    const maxZ = data.bbox[i * 4 + 3]
+    let area2 = 0
+    let longLen = 0
+    let longYaw = 0
+    for (let j = 0; j + 1 < pts.length; j += 2) {
+      const x = pts[j]
+      const z = pts[j + 1]
+      const n = (j + 2) % pts.length
+      area2 += x * pts[n + 1] - pts[n] * z
+      const dx = pts[n] - x
+      const dz = pts[n + 1] - z
       const len = Math.hypot(dx, dz)
-      if (len > longLen) { longLen = len; longYaw = Math.atan2(-dz, dx) }
+      if (len > longLen) {
+        longLen = len
+        longYaw = Math.atan2(-dz, dx)
+      }
     }
     const area = Math.abs(area2) / 2
     if (area < 12000 || maxX - minX < 70 || maxZ - minZ < 70) continue
-    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2
-    const cos = Math.cos(-longYaw), sin = Math.sin(-longYaw)
-    // コンテナ列（長辺方向にそろえた格子。辺から18m以上離れた点だけ）
-    for (let gx = -Math.floor((maxX - minX) / 64) * 32; gx <= (maxX - minX) / 2 && containers < 3500; gx += 32) {
-      for (let gz = -Math.floor((maxZ - minZ) / 64) * 32; gz <= (maxZ - minZ) / 2 && containers < 3500; gz += 32) {
+    const cx = (minX + maxX) / 2
+    const cz = (minZ + maxZ) / 2
+    const cos = Math.cos(-longYaw)
+    const sin = Math.sin(-longYaw)
+    for (
+      let gx = -Math.floor((maxX - minX) / 64) * 32;
+      gx <= (maxX - minX) / 2 && containers < 900;
+      gx += 32
+    ) {
+      for (
+        let gz = -Math.floor((maxZ - minZ) / 64) * 32;
+        gz <= (maxZ - minZ) / 2 && containers < 900;
+        gz += 32
+      ) {
         const x = cx + gx * cos - gz * sin
         const z = cz + gx * sin + gz * cos
-        // 安いハッシュ判定を先に（条件の組み合わせは同じで結果は変わらない。
-        // 約58%の格子点で辺の全走査を省ける）
         if (hash01(x, z, 1) > 0.42) continue
-        if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z, 18) < 18) continue
+        if (!pointInPoly(pts, x, z) || distToEdge(pts, x, z, 18) < 18) continue
         const gy = terrain?.sample(x, z) ?? 0
         const levels = 1 + Math.floor(hash01(x, z, 2) * 3)
         const col = palette[Math.floor(hash01(x, z, 3) * palette.length)]
         for (let lv = 0; lv < levels; lv++) {
-          push({
-            x, y: gy + 1.3 + lv * 2.62, z, yaw: longYaw, sx: 12.2, sy: 2.6, sz: 2.44,
+          parts.push({
+            x,
+            y: gy + 1.3 + lv * 2.62,
+            z,
+            yaw: longYaw,
+            sx: 12.2,
+            sy: 2.6,
+            sz: 2.44,
             color: col.clone().multiplyScalar(0.85 + hash01(x, z, 10 + lv) * 0.3),
           })
           containers++
         }
       }
     }
-    // ガントリークレーン風フレーム（十分大きな面に最大1基、辺から45m以上）
-    if (area > 60000 && cranes < 40 && hash01(cx, cz, 7) < 0.75) {
+    if (area > 60000 && cranes < 6 && hash01(cx, cz, 7) < 0.75) {
       outer: for (let gx = -90; gx <= 90; gx += 45) {
         for (let gz = -90; gz <= 90; gz += 45) {
           const x = cx + gx * cos - gz * sin
           const z = cz + gx * sin + gz * cos
-          if (!pointInPoly(poly.pts, x, z) || distToEdge(poly.pts, x, z, 45) < 45) continue
+          if (!pointInPoly(pts, x, z) || distToEdge(pts, x, z, 45) < 45) continue
           const gy = terrain?.sample(x, z) ?? 0
           const col = new THREE.Color(hash01(x, z, 8) < 0.5 ? 0x8a9299 : 0xc7a23a)
-          const fx = Math.cos(longYaw), fz = -Math.sin(longYaw)
-          const rx = -fz, rz = fx
-          for (const a of [-16, 16]) for (const b of [-11, 11]) {
-            push({ x: x + fx * a + rx * b, y: gy + 14, z: z + fz * a + rz * b, yaw: longYaw, sx: 1.4, sy: 28, sz: 1.4, color: col })
-          }
+          const fx = Math.cos(longYaw)
+          const fz = -Math.sin(longYaw)
+          const rx = -fz
+          const rz = fx
+          for (const a of [-16, 16])
+            for (const b of [-11, 11]) {
+              parts.push({
+                x: x + fx * a + rx * b,
+                y: gy + 14,
+                z: z + fz * a + rz * b,
+                yaw: longYaw,
+                sx: 1.4,
+                sy: 28,
+                sz: 1.4,
+                color: col,
+              })
+            }
           for (const b of [-11, 11]) {
-            push({ x: x + rx * b, y: gy + 28.6, z: z + rz * b, yaw: longYaw, sx: 36, sy: 1.6, sz: 1.6, color: col })
+            parts.push({
+              x: x + rx * b,
+              y: gy + 28.6,
+              z: z + rz * b,
+              yaw: longYaw,
+              sx: 36,
+              sy: 1.6,
+              sz: 1.6,
+              color: col,
+            })
           }
-          push({ x, y: gy + 30.2, z, yaw: longYaw, sx: 1.8, sy: 1.8, sz: 52, color: col })
-          push({ x: x + rx * 14, y: gy + 28.8, z: z + rz * 14, yaw: longYaw, sx: 3.2, sy: 2.2, sz: 3.2, color: col.clone().multiplyScalar(0.7) })
-          push({ x: x + rx * 14, y: gy + 19, z: z + rz * 14, yaw: longYaw, sx: 0.14, sy: 17, sz: 0.14, color: new THREE.Color(0x222528) })
-          push({ x: x + rx * 14, y: gy + 10.2, z: z + rz * 14, yaw: longYaw, sx: 12.2, sy: 0.5, sz: 2.44, color: col.clone().multiplyScalar(0.8) })
+          parts.push({ x, y: gy + 30.2, z, yaw: longYaw, sx: 1.8, sy: 1.8, sz: 52, color: col })
+          parts.push({
+            x: x + rx * 14,
+            y: gy + 28.8,
+            z: z + rz * 14,
+            yaw: longYaw,
+            sx: 3.2,
+            sy: 2.2,
+            sz: 3.2,
+            color: col.clone().multiplyScalar(0.7),
+          })
+          parts.push({
+            x: x + rx * 14,
+            y: gy + 19,
+            z: z + rz * 14,
+            yaw: longYaw,
+            sx: 0.14,
+            sy: 17,
+            sz: 0.14,
+            color: new THREE.Color(0x222528),
+          })
+          parts.push({
+            x: x + rx * 14,
+            y: gy + 10.2,
+            z: z + rz * 14,
+            yaw: longYaw,
+            sx: 12.2,
+            sy: 0.5,
+            sz: 2.44,
+            color: col.clone().multiplyScalar(0.8),
+          })
           cranes++
           break outer
         }
       }
     }
   }
-  return buckets
+  return parts
+}
+
+type Source =
+  | { kind: 'tiles'; url: string; manifest: LandUseManifest; tileSet: Set<string> }
+  | { kind: 'legacy'; compact: CompactLandUse; cell: number; index: Map<string, number[]> }
+
+/** 旧形式 compact をタイル索引へ振り分ける（生成器と同じ規則） */
+function buildLegacyIndex(compact: CompactLandUse, cell: number): Map<string, number[]> {
+  const index = new Map<string, number[]>()
+  const push = (key: string, i: number) => {
+    let arr = index.get(key)
+    if (!arr) index.set(key, (arr = []))
+    arr.push(i)
+  }
+  for (let i = 0; i < compact.count; i++) {
+    const minX = compact.bbox[i * 4]
+    const maxX = compact.bbox[i * 4 + 1]
+    const minZ = compact.bbox[i * 4 + 2]
+    const maxZ = compact.bbox[i * 4 + 3]
+    if (maxX - minX > cell || maxZ - minZ > cell) {
+      // セルより大きい面は交わる全タイルへ（描画側で重複排除）
+      const tx0 = Math.floor(minX / cell)
+      const tx1 = Math.floor(maxX / cell)
+      const tz0 = Math.floor(minZ / cell)
+      const tz1 = Math.floor(maxZ / cell)
+      for (let tx = tx0; tx <= tx1; tx++)
+        for (let tz = tz0; tz <= tz1; tz++) push(`${tx}_${tz}`, i)
+    } else {
+      push(tileKeyAt((minX + maxX) / 2, (minZ + maxZ) / 2, cell), i)
+    }
+  }
+  return index
 }
 
 export class LandUse {
   readonly group = new THREE.Group()
+  private resident = new Map<string, THREE.Group>()
+  private dedup = new TileDedup()
+  private queue: string[] = []
+  private queued = new Set<string>()
+  private fetching = new Set<string>()
+  private focus = { x: 0, z: 0, radius: DETAIL_RADIUS }
+  private materials = new Map<string, THREE.MeshStandardMaterial>()
+  private yardGeo = new THREE.BoxGeometry(1, 1, 1)
+  private yardMat = new THREE.MeshStandardMaterial({
+    roughness: 0.62,
+    metalness: 0.35,
+    envMapIntensity: 0.55,
+  })
+  private disposed = false
+  private tickCount = 0
 
-  private constructor(data: LandUseData, terrain: Terrain | null) {
-    for (const [key, b] of buildBuckets(data, terrain)) {
-      if (b.indices.length === 0) continue
-      const [k, variant] = key.split('_').map(Number)
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.positions, 3))
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.normals, 3))
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uvs, 2))
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(b.colors, 3))
-      geo.setIndex(b.indices)
-      geo.computeBoundingSphere()
-      // 頂点は作った後に書き換えないので、GPUへ送ったらCPU側を手放す
-      releaseAfterUpload(geo)
-      const material = new THREE.MeshStandardMaterial({
+  private constructor(
+    private source: Source,
+    private terrain: Terrain | null,
+  ) {
+    // カメラ追従用 tick（不可視・1描画命令）。呼び出し側が update を
+    // 呼ぶ配線が無くても近傍タイルの取得・構築・破棄が進む。
+    const tick = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }),
+    )
+    tick.frustumCulled = false
+    tick.renderOrder = -999
+    tick.name = 'landuse_tick'
+    tick.onBeforeRender = (_renderer, _scene, camera) => {
+      if (this.disposed) return
+      this.tickCount++
+      const p = camera.position
+      const moved = Math.hypot(p.x - this.focus.x, p.z - this.focus.z)
+      if (moved > 250 || this.tickCount % 20 === 0) {
+        this.update(p.x, p.z, this.focus.radius)
+      } else if (this.queue.length > 0) {
+        this.processQueue()
+      }
+    }
+    this.group.add(tick)
+  }
+
+  static async load(url: string, terrain: Terrain | null): Promise<LandUse | null> {
+    const manifest = await loadLandUseManifest(url)
+    if (manifest) {
+      const landUse = new LandUse(
+        { kind: 'tiles', url, manifest, tileSet: new Set(manifest.tiles) },
+        terrain,
+      )
+      landUse.update(0, 0)
+      return landUse
+    }
+    // 旧形式フォールバック: 一括取得はするが compact 化して JSON を解放し、
+    // 構築・常駐は近傍タイルだけに絞る
+    const compact = await loadLandUseLegacyCompact(url)
+    if (!compact) return null
+    const cell = 2000
+    const landUse = new LandUse(
+      { kind: 'legacy', compact, cell, index: buildLegacyIndex(compact, cell) },
+      terrain,
+    )
+    landUse.update(0, 0)
+    return landUse
+  }
+
+  private get cell(): number {
+    return this.source.kind === 'tiles' ? this.source.manifest.cell : this.source.cell
+  }
+
+  /** 最終処理ダイアログ用: 取得・構築待ちタイル数（Environment への接続は未実施） */
+  get pendingWork(): number {
+    return this.queue.length + this.fetching.size
+  }
+
+  /** 常駐タイル数（上限 MAX_RESIDENT_TILES） */
+  get retainedTileCount(): number {
+    return this.resident.size
+  }
+
+  /** 常駐ヒープ内訳（L5 実測用） */
+  residentStats(): { tiles: number; maxTiles: number; ownedPolygons: number; sourceKind: string } {
+    return {
+      tiles: this.resident.size,
+      maxTiles: MAX_RESIDENT_TILES,
+      ownedPolygons: this.dedup.ownedCount,
+      sourceKind: this.source.kind,
+    }
+  }
+
+  /**
+   * 近傍タイルの取得・構築と遠方タイルの破棄。
+   * ジャンプ・復帰でも同じ経路（遠方は捨て、近傍はキュー先頭から）。
+   */
+  update(x: number, z: number, radius = DETAIL_RADIUS): void {
+    if (this.disposed) return
+    this.focus = { x, z, radius }
+    const cell = this.cell
+    const tileSet =
+      this.source.kind === 'tiles'
+        ? this.source.tileSet
+        : new Set(this.source.index.keys())
+    const wanted = tilesInRadius(cell, tileSet, x, z, radius)
+    const wantedSet = new Set(wanted)
+    // 遠方破棄（半径＋1.5セル超）と上限超過分の遠い順破棄
+    const evictRadius = radius + cell * 1.5
+    const residentKeys = [...this.resident.keys()].sort(
+      (a, b) => tileCenterDistance(b, cell, x, z) - tileCenterDistance(a, cell, x, z),
+    )
+    let excess = this.resident.size + wanted.filter((k) => !this.resident.has(k)).length - MAX_RESIDENT_TILES
+    for (const key of residentKeys) {
+      const d = tileCenterDistance(key, cell, x, z)
+      if (d > evictRadius || (excess > 0 && !wantedSet.has(key))) {
+        this.evictTile(key)
+        excess--
+      }
+    }
+    // 再構築待ちのまま対象外になった登録を掃除する（所有権の残留で
+    // 大きな面が欠けたり所有数が増えたりしないように）
+    for (const key of this.dedup.keys()) {
+      if (!this.resident.has(key) && !wantedSet.has(key)) {
+        for (const rebuildKey of this.dedup.release(key)) {
+          if (this.resident.has(rebuildKey) && !this.queued.has(rebuildKey)) {
+            // 常駐タイルへ所有権が移った分は再構築で描き直す
+            const old = this.resident.get(rebuildKey)!
+            this.resident.delete(rebuildKey)
+            this.group.remove(old)
+            old.traverse((obj) => {
+              if (obj instanceof THREE.Mesh && obj.geometry !== this.yardGeo) obj.geometry.dispose()
+            })
+          }
+        }
+      }
+    }
+    // キューは近傍優先で作り直す（ジャンプ先が先に揃う）
+    this.queue = wanted.filter((k) => !this.resident.has(k) && !this.fetching.has(k))
+    this.queued = new Set(this.queue)
+    this.processQueue()
+  }
+
+  private processQueue(): void {
+    if (this.disposed) return
+    const deadline = performance.now() + BUILD_BUDGET_MS
+    while (this.queue.length > 0) {
+      const key = this.queue[0]
+      if (this.resident.has(key)) {
+        this.queue.shift()
+        this.queued.delete(key)
+        continue
+      }
+      if (this.source.kind === 'legacy') {
+        this.queue.shift()
+        this.queued.delete(key)
+        const indices = this.source.index.get(key) ?? []
+        this.buildTile(key, this.source.compact, indices)
+        if (performance.now() > deadline) break
+      } else {
+        if (this.fetching.size >= MAX_CONCURRENT_FETCH) break
+        this.queue.shift()
+        this.queued.delete(key)
+        this.fetching.add(key)
+        const url = this.source.url
+        void loadLandUseTile(url, key)
+          .then((compact) => {
+            this.fetching.delete(key)
+            if (this.disposed || !compact || this.resident.has(key)) return
+            // 取得中に遠くへ移動していたら構築しない（キャッシュには残る）
+            const d = tileCenterDistance(key, this.cell, this.focus.x, this.focus.z)
+            if (d > this.focus.radius + this.cell * 1.5) return
+            this.buildTile(
+              key,
+              compact,
+              Array.from({ length: compact.count }, (_, i) => i),
+            )
+            this.processQueue()
+          })
+          .catch(() => {
+            this.fetching.delete(key)
+          })
+      }
+    }
+  }
+
+  private material(k: number, variant: number): THREE.MeshStandardMaterial {
+    const key = `${k}_${variant}`
+    let m = this.materials.get(key)
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({
         map: landuseTexture(k, variant),
         vertexColors: true,
         roughness: 1,
@@ -224,29 +554,51 @@ export class LandUse {
         stencilRef: 1,
         stencilFunc: THREE.NotEqualStencilFunc,
       })
-      const mesh = new THREE.Mesh(geo, material)
+      this.materials.set(key, m)
+    }
+    return m
+  }
+
+  private buildTile(key: string, data: CompactLandUse, indices: number[]): void {
+    // タイル境界の重複排除: 他タイルが所有する面はここでは描かない
+    const ownedIds = this.dedup.claim(
+      key,
+      indices.map((i) => data.ids[i]),
+    )
+    const ownedIdSet = new Set(ownedIds)
+    const owned = new Set(indices.filter((i) => ownedIdSet.has(data.ids[i])))
+    const group = new THREE.Group()
+    group.name = `landuse_${key}`
+    for (const [bucketKey, b] of buildBuckets(data, owned, this.terrain)) {
+      if (b.indices.length === 0) continue
+      const [k, variant] = bucketKey.split('_').map(Number)
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.positions, 3))
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.normals, 3))
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uvs, 2))
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(b.colors, 3))
+      geo.setIndex(b.indices)
+      geo.computeBoundingSphere()
+      releaseAfterUpload(geo)
+      const mesh = new THREE.Mesh(geo, this.material(k, variant))
       mesh.renderOrder = -4
       mesh.receiveShadow = true
-      // boundingSphere は計算済み。カテゴリ全体を1メッシュにしているので球は市全域に
-      // 及び、視錐台カリングが効く場面は限られるが、無効化する理由はない。
-      // タイル分割すると頂点は減る代わりに描画命令が数倍になる（全頂点でも約7.6万）ためしない
-      this.group.add(mesh)
+      group.add(mesh)
     }
-    // コンテナ・クレーン（2kmバケットごとのInstancedMesh）
-    const yardGeo = new THREE.BoxGeometry(1, 1, 1)
-    const yardMat = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0.35, envMapIntensity: 0.55 })
-    const m4 = new THREE.Matrix4()
-    const q = new THREE.Quaternion()
-    const eul = new THREE.Euler()
-    for (const parts of buildYards(data, terrain).values()) {
-      if (parts.length === 0) continue
-      const mesh = new THREE.InstancedMesh(yardGeo, yardMat, parts.length)
+    const parts = buildYards(data, owned, this.terrain)
+    if (parts.length > 0) {
+      const mesh = new THREE.InstancedMesh(this.yardGeo, this.yardMat, parts.length)
+      const m4 = new THREE.Matrix4()
+      const q = new THREE.Quaternion()
+      const eul = new THREE.Euler()
       parts.forEach((part, i) => {
         eul.set(0, part.yaw, 0)
         q.setFromEuler(eul)
         m4.compose(
-          new THREE.Vector3(part.x, part.y, part.z), q,
-          new THREE.Vector3(part.sx, part.sy, part.sz))
+          new THREE.Vector3(part.x, part.y, part.z),
+          q,
+          new THREE.Vector3(part.sx, part.sy, part.sz),
+        )
         mesh.setMatrixAt(i, m4)
         mesh.setColorAt(i, part.color)
       })
@@ -255,30 +607,56 @@ export class LandUse {
       mesh.computeBoundingSphere()
       mesh.castShadow = true
       mesh.receiveShadow = true
-      this.group.add(mesh)
+      group.add(mesh)
     }
+    this.resident.set(key, group)
+    this.group.add(group)
   }
 
-  static async load(url: string, terrain: Terrain | null): Promise<LandUse | null> {
-    const data = await loadLandUseData(url)
-    return data ? new LandUse(data, terrain) : null
+  private evictTile(key: string): void {
+    const group = this.resident.get(key)
+    if (!group) return
+    this.resident.delete(key)
+    this.group.remove(group)
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry !== this.yardGeo) obj.geometry.dispose()
+    })
+    // 所有していた大きな面が他タイルにも入っていれば、そちらを再構築して欠落を防ぐ
+    for (const rebuildKey of this.dedup.release(key)) {
+      const old = this.resident.get(rebuildKey)
+      if (old) {
+        this.resident.delete(rebuildKey)
+        this.group.remove(old)
+        old.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.geometry !== this.yardGeo) obj.geometry.dispose()
+        })
+        // 再構築はキュー先頭へ。dedup の登録は残し、buildTile の claim で
+        // 移転済みの所有権を含めて再確定する
+        if (!this.queued.has(rebuildKey) && !this.fetching.has(rebuildKey)) {
+          this.queue.unshift(rebuildKey)
+          this.queued.add(rebuildKey)
+        }
+      }
+    }
   }
 
   /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
   dispose(): void {
-    const geos = new Set<THREE.BufferGeometry>()
-    const mats = new Set<THREE.Material>()
-    this.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        geos.add(obj.geometry)
-        const m = obj.material
-        if (Array.isArray(m)) for (const x of m) mats.add(x)
-        else mats.add(m)
-      }
-    })
+    this.disposed = true
+    for (const key of [...this.resident.keys()]) {
+      const group = this.resident.get(key)!
+      this.group.remove(group)
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry !== this.yardGeo) obj.geometry.dispose()
+      })
+    }
+    this.resident.clear()
+    this.queue = []
+    this.queued.clear()
     this.group.clear()
-    // テクスチャは textures.ts の共有キャッシュなので捨てない
-    for (const g of geos) g.dispose()
-    for (const m of mats) m.dispose()
+    this.yardGeo.dispose()
+    this.yardMat.dispose()
+    for (const m of this.materials.values()) m.dispose()
+    this.materials.clear()
   }
 }

@@ -160,26 +160,39 @@ export function classifyBuilding(input: BuildingClassInput): BuildingClass {
 /**
  * LOD1 タイルの用途フィールド（u16）への詰め込み。
  * 下位4bitは従来の用途クラスのままなので、旧クライアント（&15 で読む）でも壊れない。
- *   bits 0-3 用途 / bits 4-6 分類 / bits 7-8 規模 / bits 9-10 確度
+ *   bits 0-3 用途 / bits 4-6 分類 / bits 7-8 規模 / bits 9-10 確度 /
+ *   bits 11-15 公共施設詳細分類 publicFacilityKind（R4 Muse52。旧データは0=none）
  */
-export function packUsageField(usage: number, c: BuildingClass): number {
-  return (usage & 15) | ((c.cls & 7) << 4) | ((c.scale & 3) << 7) | ((c.confidence & 3) << 9)
+export function packUsageField(usage: number, c: BuildingClass, publicKind = 0): number {
+  return (
+    (usage & 15) | ((c.cls & 7) << 4) | ((c.scale & 3) << 7) |
+    ((c.confidence & 3) << 9) | ((publicKind & 31) << 11)
+  )
 }
 
-export function unpackUsageField(field: number): { usage: number } & BuildingClass {
+export function unpackUsageField(
+  field: number,
+): { usage: number; publicKind: number } & BuildingClass {
   return {
     usage: field & 15,
     cls: (field >> 4) & 7,
     scale: (field >> 7) & 3,
     confidence: (field >> 9) & 3,
+    publicKind: (field >> 11) & 31,
   }
 }
 
 /**
  * シェーダーへ渡す seed2（16bit）への詰め込み。
- * 上位3bit=分類、次の2bit=規模、残り11bit=建物ごとの乱数。
- * 乱数が11bit（2048通り）あれば壁色・格子位相の繰り返しは目立たない。
+ * 上位3bit=分類、次の2bit=規模、次の5bit=公共施設詳細分類（R4 Muse52）、
+ * 残り6bit=建物ごとの乱数。乱数は11bit→6bitに減るが、seed側の4bit乱数と
+ * 合わせて壁色・格子位相の繰り返しは実用上目立たない（公共施設の識別を優先）。
  */
-export function packSeed2(random: number, cls: number, scale: number): number {
-  return ((cls & 7) << 13) | ((scale & 3) << 11) | (random & 0x7ff)
+export function packSeed2(random: number, cls: number, scale: number, publicKind = 0): number {
+  return ((cls & 7) << 13) | ((scale & 3) << 11) | ((publicKind & 31) << 6) | (random & 0x3f)
+}
+
+/** seed2 から公共施設詳細分類を取り出す（シェーダー側の復号と対応） */
+export function publicKindFromSeed2(seed2: number): number {
+  return (seed2 >> 6) & 31
 }

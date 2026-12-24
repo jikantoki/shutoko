@@ -45,7 +45,7 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   cushionDrumTexture, laneArrowTexture, expansionJointTexture, rubberPoleTexture } from './textures.ts'
 import {
   ASPHALT_OVERLAY_LENGTH, CROSS_GIRDER_STEP, EQUIPMENT_STEP, TUNNEL_STEP,
-  asphaltAge, asphaltOverlayPhase, barrierKind, cushionDrumAt, girderOffsets,
+  asphaltAge, asphaltOverlayPhase, barrierKind, girderOffsets,
   laneCenters, pierKind, positionsInRange, roadHash01, twinPierOffsets,
 } from './roadStructures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
@@ -65,6 +65,12 @@ import {
   vmsMessageForHash,
   zebraStripeU,
 } from './roadMarkings/markingRules.ts'
+import { endCapOwnedByPiece, goreNoses, roadsideFixtureAllowed } from './roadMarkings/goreMedian.ts'
+import {
+  CROSSWALK_DIAMOND_CENTER_M,
+  crosswalkSignalState,
+  shouldDrawCrosswalkDiamond,
+} from './roadMarkings/crosswalkDiamond.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
@@ -1897,12 +1903,12 @@ export class RoadBuilder {
         }
       }
       // ---- 横断歩道・停止線 ----
-      for (const a of j.arms) this.buildCrossing(a)
+      for (const a of j.arms) this.buildCrossing(a, j)
     }
   }
 
   /** 腕の横断歩道と停止線（と、その間の路面の白線を隠す舗装、横断歩道の両端の点字ブロック） */
-  private buildCrossing(a: JunctionArm): void {
+  private buildCrossing(a: JunctionArm, j: Junction): void {
     const cross = a.cw1 > a.cw0
     if (!cross && Number.isNaN(a.stop)) return
     const e = a.edge
@@ -1980,9 +1986,26 @@ export class RoadBuilder {
           tp.arrows.add(pt.x, pt.y, pt.z, roadYaw - Math.PI / 2 + (a.atStart ? Math.PI : 0), 1.25, 1, 3.8)
         }
         // 横断歩道予告のダイヤマーク（停止線の約35m手前、各流入車線の中央）。
-        // 横断歩道がある腕だけ。手前に別の交差点が近い場合はエッジ長で自然に落ちる
-        if (cross && a.stop + 38 < e.length) {
-          const tC = a.stop + 35
+        // 無信号と確定した横断歩道がある腕だけ（信号付き・未確定は描かない。
+        // 判定は roadMarkings/crosswalkDiamond.ts。腕が属する交差点と進入エッジ
+        // だけを見て、隣接交差点の信号や交差点の先の横断歩道では誤判定しない）。
+        // 手前に別の交差点が近い場合はエッジ長で自然に落ちる（従来条件）
+        const diamond = shouldDrawCrosswalkDiamond({
+          hasCrosswalk: cross,
+          signalState: crosswalkSignalState({
+            junctionSignal: j.signal,
+            midblock: j.midblock,
+            // 進入エッジが解決できない（逆向きエッジ未常駐など）場合は未確定として描かない。
+            // タイル到着で交差点が再計算されると addStreamed がタイルを作り直し、再評価される
+            approachSignal: approach ? approach.signal >= 0 : null,
+            approachInnerSignal: approach?.innerSignal ?? false,
+          }),
+          stopM: a.stop,
+          edgeLengthM: e.length,
+          arrowAllowed: allowed,
+        })
+        if (diamond) {
+          const tC = a.stop + CROSSWALK_DIAMOND_CENTER_M
           for (const latC of lats) {
             // 菱形の輪郭（縦5m・横1.5m・線幅0.15m）を4辺の帯で描く
             const pts: [number, number][] = [
@@ -2475,6 +2498,27 @@ export class RoadBuilder {
         continue
       }
       const cur = section(s, tp)
+      // 中央分離帯の先端（右折・横断のための切れ目の境目）の断面キャップ。
+      // 植え込み・縁石の断面が開いたまま交差点側から見えるのを閉じる
+      if (median && prev && (prev.plant > 0) !== (cur.plant > 0)) {
+        const capS = cur.plant > 0 ? s : prevS
+        const half = medianWidth(capS, true)
+        if (half >= 0.3) {
+          this.net.sample(e, capS, 0, smp)
+          const dir = cur.plant > 0 ? -1 : 1 // 切れ目側を向く
+          const nx = smp.dx * dir, nz = smp.dz * dir
+          const pt = (lat: number, yy: number) => {
+            this.net.sample(e, capS, side * lat, smp)
+            return tp!.curb.vertex(smp.x, yy, smp.z, nx, 0, nz, capS / 2, 0)
+          }
+          const yRoad = smp.y
+          const v0 = pt(hw + 0.02, yRoad - 0.05)
+          const v1 = pt(hw + half, yRoad - 0.05)
+          const v2 = pt(hw + 0.02, yRoad + 0.17)
+          const v3 = pt(hw + half, yRoad + 0.17)
+          tp.curb.quad(v0, v1, v2, v3)
+        }
+      }
       // 分離帯の切れ目（交差点の近く）は植え込みを作らず、分離帯の幅を舗装で埋める
       if (median && (cur.plant <= 0 || (prev && prev.plant <= 0))) {
         if (prev) {
@@ -3037,8 +3081,9 @@ export class RoadBuilder {
             pE = [-1, -1, -1, -1]
             continue
           }
-          const own = Math.abs(lay.zebra0[j]) < Math.abs(lay.zebra1[j]) ? lay.zebra0[j] : lay.zebra1[j]
-          z0 = z1 = (own / scale[j]) * scale[i]
+          // 端は鼻先としてゼブラ中心へ尖らせる（車線の線まで斜線が食い込まない）
+          const nose = (lay.zebra0[j] + lay.zebra1[j]) / 2
+          z0 = z1 = (nose / scale[j]) * scale[i]
         }
         const y = e.ys[i] + yOff + 0.01
         const v = e.cum[i] / 3
@@ -3167,6 +3212,8 @@ export class RoadBuilder {
         let pBarKind: 'metal' | 'clear' | 'mixed' | null = null
         // 中央分離帯（壁で仕切られていない上下線の間）のガードレール・上面、外側のパネル壁・フェンス
         let pGa0 = -1, pGa1 = -1, pGb0 = -1, pGb1 = -1, pMa = -1, pMb = -1, lastPostS = -Infinity
+        // 中央バリアのガードレール下の低い縁石（支柱が路面の境目に浮かないように）
+        let pBc0 = -1, pBc1 = -1, pBc2 = -1, pBc3 = -1
         let pPw0 = -1, pPw1 = -1, pFe0 = -1, pFe1 = -1, lastFenceS = -Infinity, lastOverPostS = -Infinity
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
@@ -3185,7 +3232,22 @@ export class RoadBuilder {
             const medHere = lay ? (side < 0 ? lay.medianL[i] : lay.medianR[i]) : NaN
             if (Number.isNaN(bar) || !(e.id < barPeer) || !Number.isNaN(medHere)) {
               pGa0 = pGa1 = pGb0 = pGb1 = -1
+              pBc0 = pBc1 = pBc2 = pBc3 = -1
               continue
+            }
+            // バリア位置の低い縁石（上面と両側面。当たり判定の境界の真下）
+            {
+              const cw = 0.25, ct = y + 0.18, cb = y - 0.05
+              const c0 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), cb, e.zs[i] + rz[i] * (bar - cw), -rx[i], 0, -rz[i], e.cum[i] / 4, 0)
+              const c1 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), ct, e.zs[i] + rz[i] * (bar - cw), 0, 1, 0, e.cum[i] / 4, 0)
+              const c2 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), ct, e.zs[i] + rz[i] * (bar + cw), 0, 1, 0, e.cum[i] / 4, 0.125)
+              const c3 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), cb, e.zs[i] + rz[i] * (bar + cw), rx[i], 0, rz[i], e.cum[i] / 4, 0)
+              if (pBc0 >= 0) {
+                wall.quad(pBc0, c0, pBc1, c1)
+                wall.quad(pBc1, c1, pBc2, c2)
+                wall.quad(pBc3, pBc2, c3, c2)
+              }
+              pBc0 = c0; pBc1 = c1; pBc2 = c2; pBc3 = c3
             }
             const u = e.cum[i] / 4
             const mx = e.xs[i] + rx[i] * bar, mz = e.zs[i] + rz[i] * bar
@@ -3290,9 +3352,11 @@ export class RoadBuilder {
               }
             } else {
               pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = -1
+              pBc0 = pBc1 = pBc2 = pBc3 = -1
             }
           } else {
             pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = -1
+            pBc0 = pBc1 = pBc2 = pBc3 = -1
           }
           // 壁の笠木（上面）と金属レール（実写の首都高らしい明るい縁取り）
           if (!tunnel && !isMed) {
@@ -3396,6 +3460,57 @@ export class RoadBuilder {
                 pBarKind = null
                 lastBarS = -Infinity
               }
+            }
+          }
+        }
+      }
+      // ---- 壁・中央分離帯ガードレールの終端キャップ ----
+      // 分岐・合流で壁が途切れる所、中央分離帯の区間が始まる/終わる所では、
+      // 壁は厚みのない面・ビームは2枚の面で終わるため、端が開いて中空に
+      // 見えた。終端に厚みぶんの面を張って閉じる。キャップは終端の距離が
+      // 入る piece だけが作る（piece境界で二重にしない。goreMedian.ts）
+      if (lay && !tunnel) {
+        const nPts = e.pointCount
+        for (const side of [-1, 1]) {
+          const wallArr = side < 0 ? lay.wallL : lay.wallR
+          const medArr = side < 0 ? lay.medianL : lay.medianR
+          const medPeer = side < 0 ? lay.medianPeerL : lay.medianPeerR
+          const barArr = side < 0 ? lay.barrierL : lay.barrierR
+          const barPeer = side < 0 ? lay.barrierPeerL : lay.barrierPeerR
+          const beamLat = (i: number): number => {
+            if (!Number.isNaN(medArr[i]) && e.id < medPeer[i]) return medArr[i]
+            if (Number.isNaN(wallArr[i]) && !Number.isNaN(barArr[i]) && e.id < barPeer[i] && Number.isNaN(medArr[i])) return barArr[i]
+            return NaN
+          }
+          for (let i = a; i <= b; i++) {
+            if (!endCapOwnedByPiece(e.cum[i], e.cum[a], e.cum[b], i === nPts - 1)) continue
+            const j0 = Math.max(0, i - 1), j1 = Math.min(nPts - 1, i + 1)
+            let tx = e.xs[j1] - e.xs[j0], tz = e.zs[j1] - e.zs[j0]
+            const tl = Math.hypot(tx, tz) || 1
+            tx /= tl; tz /= tl
+            const cap = (
+              g: GeoBuffer, lat: number, halfThick: number, yBot: number, yTop: number, dir: number,
+            ) => {
+              const nx = tx * dir, nz = tz * dir
+              const p = (l: number, yy: number) => g.vertex(
+                e.xs[i] + rx[i] * l, yy, e.zs[i] + rz[i] * l, nx, 0, nz, e.cum[i] / 4, yy / 4,
+              )
+              const v0 = p(lat - halfThick, yBot), v1 = p(lat + halfThick, yBot)
+              const v2 = p(lat - halfThick, yTop), v3 = p(lat + halfThick, yTop)
+              g.quad(v0, v1, v2, v3)
+            }
+            // 壁の終端（中央分離帯の低い縁石も含む）
+            if (!Number.isNaN(wallArr[i])) {
+              const top = e.ys[i] + (!Number.isNaN(medArr[i]) ? MEDIAN_CURB : PARAPET)
+              const bot = e.ys[i] - 0.3
+              if (i === 0 || Number.isNaN(wallArr[i - 1])) cap(wall, wallArr[i], 0.2, bot, top, -1)
+              if (i === nPts - 1 || Number.isNaN(wallArr[i + 1])) cap(wall, wallArr[i], 0.2, bot, top, 1)
+            }
+            // ガードレール・ビームの終端（開いた分離帯／中央バリア）
+            const bl = beamLat(i)
+            if (!Number.isNaN(bl)) {
+              if (i === 0 || Number.isNaN(beamLat(i - 1))) cap(tp.guard, bl, 0.09, e.ys[i] + 0.5, e.ys[i] + 0.85, -1)
+              if (i === nPts - 1 || Number.isNaN(beamLat(i + 1))) cap(tp.guard, bl, 0.09, e.ys[i] + 0.5, e.ys[i] + 0.85, 1)
             }
           }
         }
@@ -3630,7 +3745,9 @@ export class RoadBuilder {
         const i = Math.min(e.segmentAt(s), e.pointCount - 2)
         const side = Math.round(s / 24) % 2 === 0 ? -1 : 1
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
-        if (Number.isNaN(wall)) continue
+        const wallNext = side > 0 ? lay.wallR[i + 1] : lay.wallL[i + 1]
+        // 区間の両端に壁がある所だけ（分岐・合流の壁終端の先に浮かせない）
+        if (Number.isNaN(wall) || Number.isNaN(wallNext) || Math.abs(wallNext - wall) > 1) continue
         // 中央分離帯の側は低い縁石なので、壁の上の視線誘導標は付けない
         if (!Number.isNaN(side > 0 ? lay.medianR[i] : lay.medianL[i])) continue
         this.net.sample(e, s, wall - side * 0.14, smp)
@@ -3747,13 +3864,11 @@ export class RoadBuilder {
           }
         }
       }
-      // クッションドラム（ゼブラの鼻先。幅のある導流帯の中心に置く）
-      for (const sPos of positionsInRange(startS, endS, 60, 0, 0)) {
-        const i = Math.min(e.segmentAt(sPos), e.pointCount - 2)
-        const z0 = lay.zebra0[i], z1 = lay.zebra1[i]
-        if (Number.isNaN(z0) || Number.isNaN(z1)) continue
-        if (!cushionDrumAt(sPos, Math.abs(z1 - z0))) continue
-        this.net.sample(e, sPos, (z0 + z1) / 2, smp)
+      // クッションドラム（ゼブラの鼻先＝壁が始まる広い側の端に置く。goreMedian.ts）。
+      // 鼻先の距離がこの piece の範囲に入る分だけ置き、piece境界で二重にしない
+      for (const nose of goreNoses(lay.zebra0, lay.zebra1, e.cum)) {
+        if (nose.s < startS || (nose.s >= endS && b < e.pointCount - 1)) continue
+        this.net.sample(e, nose.s, nose.centerLat, smp)
         tp.drums.add(smp.x, smp.y + yOff + 0.48, smp.z, 0, 1, 1, 1)
       }
       // 電光掲示板（門型。両側に壁があり直線に近い所だけ、約1.2km間隔。
@@ -3802,13 +3917,12 @@ export class RoadBuilder {
       const studs = roadStudPositions(laneCenters(e.width, e.lanes, true, 3.5, 1), 3.5, e.width)
       for (const sPos of positionsInRange(startS, endS, ROAD_STUD_STEP_M, ROAD_STUD_STEP_M / 2, 20)) {
         const i = Math.min(e.segmentAt(sPos), e.pointCount - 2)
-        const z0 = lay?.zebra0[i], z1 = lay?.zebra1[i]
+        const z0 = lay?.zebra0[i] ?? NaN, z1 = lay?.zebra1[i] ?? NaN
+        // 車線減少テーパーで動く路面の端の外・ゼブラの縁にも置かない
+        const extL = lay ? lay.extL[i] * scale[i] : -hw
+        const extR = lay ? lay.extR[i] * scale[i] : hw
         for (const stud of studs) {
-          if (
-            z0 !== undefined && z1 !== undefined &&
-            !Number.isNaN(z0) && !Number.isNaN(z1) &&
-            stud.lat >= Math.min(z0, z1) && stud.lat <= Math.max(z0, z1)
-          ) continue
+          if (!roadsideFixtureAllowed(stud.lat, extL, extR, z0, z1)) continue
           this.net.sample(e, sPos, stud.lat, smp)
           tp.roadStuds.add(
             smp.x, smp.y + yOff + 0.026, smp.z, Math.atan2(-smp.dz, smp.dx),
@@ -4019,7 +4133,9 @@ export class RoadBuilder {
         const { side, dir } = chevronSide(dh) // 左カーブなら外側は右に左向き板
         const i = Math.min(e.segmentAt(s), e.pointCount - 2)
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
-        if (Number.isNaN(wall)) continue
+        const wallNext = side > 0 ? lay.wallR[i + 1] : lay.wallL[i + 1]
+        // 区間の両端に壁がある所だけ（ゴアの壁終端に板だけ残さない）
+        if (Number.isNaN(wall) || Number.isNaN(wallNext) || Math.abs(wallNext - wall) > 1) continue
         if (!Number.isNaN(side > 0 ? lay.medianR[i] : lay.medianL[i])) continue
         const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
         const cx = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t

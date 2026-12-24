@@ -43,6 +43,19 @@ export function monotonicProgress(previous: number, next: number): number {
 }
 
 /**
+ * プレイ画面が出たあとの「最終処理」の進み具合（0〜1）。表示用で、完了判定には使わない。
+ * 遅延タスク45%、周囲の残作業50%（これまでの最大に対する減り具合）、安定確認5%。
+ * 以前は遅延タスクだけで85%まで進み、残作業が減っても増えても止まって見えた。
+ */
+export function finalLoadingRatio(deferredRatio: number, work: number, peakWork: number, stableRatio: number): number {
+  const clamp = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0))
+  const deferred = clamp(deferredRatio)
+  // 遅延タスクが部品を足すまで残作業は少なく見えるので、その進みを上限にする
+  const settled = work <= 0 ? 1 : clamp(1 - work / Math.max(work, peakWork))
+  return deferred * 0.45 + Math.min(settled, deferred) * 0.5 + (work <= 0 ? clamp(stableRatio) * 0.05 : 0)
+}
+
+/**
  * 受信バイト数からダウンロードの進み具合（0〜1）を出す。
  * - Content-Length がある場合: 受信/全体。ただし gzip 等で圧縮されていると
  *   Content-Length は圧縮後のサイズで、受信バイト（展開後）の方が大きくなるため、
@@ -67,47 +80,47 @@ export interface FetchJsonResult<T> {
   data: T | null
 }
 
+/** 取り直すまでの待ち（ms）。この回数だけ試し、それでも駄目なら呼び出し側へ返す */
+export const FETCH_RETRY_DELAYS_MS: readonly number[] = [500, 1500]
+
+/** 時間をおけば直りうる応答か。404 等はデータが無いだけなので取り直さない */
+export function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500
+}
+
 /**
- * JSONをストリーム読みしながら取得し、受信バイト数で進捗を通知する。
- * ストリームが使えない環境では通常の res.json() にフォールバックする。
+ * ストリーム読みしながら取得し、受信バイト数で進捗を通知する。
+ * 起動に必須のデータなので、一時的な通信失敗（切断・5xx・受信途中の中断）は
+ * 短い間隔で取り直す。以前は1回の失敗で起動ごと失敗していた。
  */
+async function fetchBytesWithProgress(
+  url: string,
+  onRatio: (ratio: number) => void,
+): Promise<FetchJsonResult<ArrayBuffer>> {
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt >= FETCH_RETRY_DELAYS_MS.length
+    try {
+      const r = await fetchBytesOnce(url, onRatio)
+      if (r.ok || last || !isRetryableStatus(r.status)) return r
+      console.warn(`[読み込み] ${url} が ${r.status} のため取り直します（${attempt + 1}回目）`)
+    } catch (e) {
+      if (last) throw e
+      console.warn(`[読み込み] ${url} の取得に失敗したため取り直します（${attempt + 1}回目）`, e)
+    }
+    await new Promise((r) => setTimeout(r, FETCH_RETRY_DELAYS_MS[attempt]))
+  }
+}
+
+/** JSONを取得する。進捗と取り直しは fetchBytesWithProgress と同じ */
 export async function fetchJsonWithProgress<T>(
   url: string,
   onRatio: (ratio: number) => void,
   onParsing?: () => void,
 ): Promise<FetchJsonResult<T>> {
-  const res = await fetch(url)
-  if (!res.ok) return { ok: false, status: res.status, data: null }
-  const reader = res.body?.getReader()
-  if (!reader) {
-    onRatio(0.99)
-    return { ok: true, status: res.status, data: (await res.json()) as T }
-  }
-  const lengthHeader = res.headers.get('content-length')
-  const contentLength = lengthHeader ? Number(lengthHeader) : null
-  const contentEncoding = res.headers.get('content-encoding')
-  const chunks: Uint8Array[] = []
-  let received = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      received += value.byteLength
-      onRatio(byteRatio(received, contentLength, contentEncoding))
-    }
-  }
-  onRatio(1)
-  const buf = new Uint8Array(received)
-  let offset = 0
-  for (const chunk of chunks) {
-    buf.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  chunks.length = 0 // 解析の前に受信分を解放し、ピークを下げる
+  const r = await fetchBytesWithProgress(url, onRatio)
+  if (!r.ok || !r.data) return { ok: false, status: r.status, data: null }
   onParsing?.()
-  const text = new TextDecoder().decode(buf)
-  return { ok: true, status: res.status, data: JSON.parse(text) as T }
+  return { ok: true, status: r.status, data: JSON.parse(new TextDecoder().decode(r.data)) as T }
 }
 
 /**
@@ -128,7 +141,7 @@ export async function fetchNetworkWithProgress<T>(
   return fetchJsonWithProgress<T>(`${baseUrl}.json`, onRatio, onParsing)
 }
 
-async function fetchBytesWithProgress(
+async function fetchBytesOnce(
   url: string,
   onRatio: (ratio: number) => void,
 ): Promise<FetchJsonResult<ArrayBuffer>> {

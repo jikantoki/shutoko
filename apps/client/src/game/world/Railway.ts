@@ -5,10 +5,26 @@
  * 地下区間（フラグ32）は地表から見えない深さに側壁と天井のある箱型トンネルとして置き、
  * 地面に穴はあけない。坑口付近で浅くなった部分だけ掘割の形（擁壁＋地面の穴）にする。
  * 道路と同じく 1km タイルごとにまとめ、近くのタイルだけ表示する。
+ *
+ * 常駐削減（L3、docs/r4-muse41.md）: 従来は rail.json 全域
+ * （24,570区間・9,962,959バイト）を読み、全1kmタイル分の
+ * ジオメトリを同期構築して常駐させ、表示だけを切り替えていた。
+ * 現在は生成側（tools/osm/split_landuse_rail_tiles.py）が区間を
+ * 2km セル境界で切り分けたタイル形式を近傍だけ取得・構築し、
+ * 離れたタイルはジオメトリごと破棄する（上限64タイル）。
+ * manifest が無い旧形式では rail.json を1回読み、セル境界で
+ * 切り分けて Float32 へ compact 化し（解析済み JSON は解放）、
+ * 構築・常駐だけを近傍に絞るフォールバックで動く。
  */
 import * as THREE from 'three'
-import { showTile } from './frontFilter.ts'
-import { loadJsonCached } from './dataCache.ts'
+import { loadJsonCached, releaseJsonCache } from './dataCache.ts'
+import {
+  BoundedLruCache,
+  splitPolylineByCell,
+  tileCenterDistance,
+  tilesInRadius,
+} from './tileResident.ts'
+import { releaseAfterUpload } from './gpuOnly.ts'
 import { GeoBuffer } from './geoBuffer.ts'
 import { concreteTexture, railTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
@@ -23,7 +39,7 @@ interface RailSegment {
   /** フラグ: 1 = 橋・高架、2 = 築堤、4 = 掘割、8 = 架線あり、16 = 側線・基地内、32 = 地下区間 */
   f: number
   /** [x, y, z, x, y, z, ...] ゲーム内座標 */
-  pts: number[]
+  pts: ArrayLike<number>
 }
 
 interface RailData {
@@ -31,6 +47,44 @@ interface RailData {
 }
 
 const TILE = 1000
+/** データタイルのセル（m）。生成器の既定と揃える */
+const DATA_CELL = 2000
+/** 常駐タイル上限（L5） */
+const MAX_RESIDENT_TILES = 64
+/** 取得済みタイルデータのキャッシュ上限（L5） */
+const TILE_CACHE_MAX_ENTRIES = 64
+const TILE_CACHE_MAX_BYTES = 16 * 1024 * 1024
+/** 1回の update で構築に使う時間予算（ms） */
+const BUILD_BUDGET_MS = 6
+const MAX_CONCURRENT_FETCH = 4
+
+interface RailManifest {
+  version: 1
+  cell: number
+  tiles: string[]
+}
+
+function parseRailManifest(raw: unknown): RailManifest | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const m = raw as Record<string, unknown>
+  if (m.version !== 1) return null
+  if (typeof m.cell !== 'number' || !Number.isFinite(m.cell) || m.cell <= 0) return null
+  if (!Array.isArray(m.tiles) || !m.tiles.every((t) => typeof t === 'string')) return null
+  return { version: 1, cell: m.cell, tiles: m.tiles as string[] }
+}
+
+/** 区間群を Float32 化する（解析済み JSON を解放できる形にする） */
+function compactSegments(raw: unknown): { segments: RailSegment[]; bytes: number } | null {
+  const data = raw as { segments?: { k: number; g: number; f: number; pts: number[] }[] } | null
+  if (!data || !Array.isArray(data.segments)) return null
+  let bytes = 0
+  const segments = data.segments.map((seg) => {
+    const pts = Float32Array.from(seg.pts)
+    bytes += pts.byteLength + 32
+    return { k: seg.k, g: seg.g, f: seg.f, pts }
+  })
+  return { segments, bytes }
+}
 /** バラストの幅（m） */
 const BALLAST_W = 4.4
 /** 橋脚の間隔（m） */
@@ -89,7 +143,18 @@ interface TileParts {
 
 export class Railway {
   readonly root = new THREE.Group()
-  private tiles: { cx: number; cz: number; group: THREE.Group }[] = []
+  private resident = new Map<string, THREE.Group>()
+  private queue: string[] = []
+  private fetching = new Set<string>()
+  private focus = { x: 0, z: 0, radius: 3000 }
+  private manifest: RailManifest | null = null
+  private tileSet = new Set<string>()
+  /** 旧形式フォールバック: セルキー -> 切り分け済み小片 */
+  private legacyPieces: Map<string, RailSegment[]> | null = null
+  private tileCache = new BoundedLruCache<Promise<RailSegment[] | null>>(
+    TILE_CACHE_MAX_ENTRIES,
+    TILE_CACHE_MAX_BYTES,
+  )
   private loading = true
   private parts = new Map<string, TileParts>()
   private ballastMats = new Map<number, THREE.MeshStandardMaterial>()
@@ -136,14 +201,36 @@ export class Railway {
 
   private async load(url: string): Promise<void> {
     try {
-      const data = await loadJsonCached<RailData>(url)
-      if (!data) throw new Error('rail.json がありません')
+      const base = url.replace(/\/[^/]*(\?.*)?$/, '')
+      const manifestRaw = await fetch(`${base}/manifest.json`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      this.manifest = parseRailManifest(manifestRaw)
+      if (this.manifest) {
+        this.tileSet = new Set(this.manifest.tiles)
+      } else {
+        // 旧形式フォールバック: 一括取得は1回だけ。セル境界で切り分けて
+        // Float32 化したら解析済み JSON はキャッシュから外す
+        const data = await loadJsonCached<RailData>(url)
+        if (!data) throw new Error('rail.json がありません')
+        if (this.disposed) return
+        const pieces = new Map<string, RailSegment[]>()
+        for (const seg of data.segments) {
+          for (const [key, polys] of splitPolylineByCell(seg.pts, DATA_CELL)) {
+            let arr = pieces.get(key)
+            if (!arr) pieces.set(key, (arr = []))
+            for (const pts of polys) {
+              arr.push({ k: seg.k, g: seg.g, f: seg.f, pts: Float32Array.from(pts) })
+            }
+          }
+        }
+        this.legacyPieces = pieces
+        this.tileSet = new Set(pieces.keys())
+        releaseJsonCache([url])
+      }
       if (this.disposed) return
-      for (const seg of data.segments) this.buildSegment(seg)
-      this.finishTiles()
+      this.update(this.focus.x, this.focus.z, this.focus.radius)
     } catch (e) {
-      // 途中まで組み立てた部品を持ち続けない（失敗後に残ると
-      // メモリだけ食って表示にも出ない）
       this.parts.clear()
       this.lastTileParts = null
       console.warn('[鉄道] 線路データ（data/rail/rail.json）が読み込めませんでした。npm run data:rail で作成してください。', e)
@@ -152,9 +239,33 @@ export class Railway {
     }
   }
 
-  /** 最終処理ダイアログ用: 線路データの読み込み・組み立て中か */
+  private get cell(): number {
+    return this.manifest?.cell ?? DATA_CELL
+  }
+
+  private loadTile(key: string): Promise<RailSegment[] | null> {
+    const hit = this.tileCache.get(key)
+    if (hit) return hit
+    const base = this.url.replace(/\/[^/]*(\?.*)?$/, '')
+    const p: Promise<RailSegment[] | null> = fetch(`${base}/tiles/${key}.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((raw) => {
+        const compact = compactSegments(raw)
+        if (compact) {
+          this.tileCache.set(key, p, compact.bytes)
+          return compact.segments
+        }
+        if (this.tileCache.get(key) === p) this.tileCache.delete(key)
+        return null
+      })
+    this.tileCache.set(key, p, 0)
+    return p
+  }
+
+  /** 最終処理ダイアログ用: 線路データの読み込み・組み立て待ち件数 */
   get pendingWork(): number {
-    return this.loading ? 1 : 0
+    return (this.loading ? 1 : 0) + this.queue.length + this.fetching.size
   }
 
   /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
@@ -163,9 +274,9 @@ export class Railway {
     this.loading = false
     const geos = new Set<THREE.BufferGeometry>()
     const mats = new Set<THREE.Material>()
-    for (const t of this.tiles) {
-      this.root.remove(t.group)
-      t.group.traverse((obj) => {
+    for (const group of this.resident.values()) {
+      this.root.remove(group)
+      group.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
           geos.add(obj.geometry)
           const m = obj.material
@@ -174,7 +285,10 @@ export class Railway {
         }
       })
     }
-    this.tiles = []
+    this.resident.clear()
+    this.queue = []
+    this.tileCache.clear()
+    this.legacyPieces = null
     this.parts.clear()
     this.lastTileParts = null
     for (const g of geos) g.dispose()
@@ -188,15 +302,107 @@ export class Railway {
     this.wireMat.dispose()
   }
 
-  /** メモリ計測用: 保持しているタイル数（全タイル分を最初に作る） */
+  /** メモリ計測用: 常駐しているタイル数（上限 MAX_RESIDENT_TILES） */
   get retainedTileCount(): number {
-    return this.tiles.length
+    return this.resident.size
   }
 
-  /** 近くのタイルだけ表示する */
+  /** 常駐ヒープ内訳（L5 実測用） */
+  residentStats(): {
+    tiles: number
+    maxTiles: number
+    tileCacheEntries: number
+    tileCacheBytes: number
+    sourceKind: string
+  } {
+    return {
+      tiles: this.resident.size,
+      maxTiles: MAX_RESIDENT_TILES,
+      tileCacheEntries: this.tileCache.size,
+      tileCacheBytes: this.tileCache.bytes,
+      sourceKind: this.manifest ? 'tiles' : 'legacy',
+    }
+  }
+
+  /**
+   * 近傍タイルだけ取得・構築し、遠方タイルは破棄する。
+   * ジャンプ・復帰でも同じ経路（遠方は捨て、近傍はキュー先頭から）。
+   */
   update(x: number, z: number, radius: number): void {
-    const r = radius + TILE * 0.71
-    for (const t of this.tiles) showTile(this.root, t.group, Math.hypot(t.cx - x, t.cz - z) < r)
+    this.focus = { x, z, radius }
+    if (this.disposed || this.tileSet.size === 0) return
+    const cell = this.cell
+    const wanted = tilesInRadius(cell, this.tileSet, x, z, radius)
+    const wantedSet = new Set(wanted)
+    const evictRadius = radius + cell * 1.5
+    const residentKeys = [...this.resident.keys()].sort(
+      (a, b) => tileCenterDistance(b, cell, x, z) - tileCenterDistance(a, cell, x, z),
+    )
+    let excess =
+      this.resident.size + wanted.filter((k) => !this.resident.has(k)).length - MAX_RESIDENT_TILES
+    for (const key of residentKeys) {
+      const d = tileCenterDistance(key, cell, x, z)
+      if (d > evictRadius || (excess > 0 && !wantedSet.has(key))) {
+        this.evictTile(key)
+        excess--
+      }
+    }
+    this.queue = wanted.filter((k) => !this.resident.has(k) && !this.fetching.has(k))
+    this.processQueue()
+  }
+
+  private processQueue(): void {
+    if (this.disposed) return
+    const deadline = performance.now() + BUILD_BUDGET_MS
+    while (this.queue.length > 0) {
+      const key = this.queue[0]
+      if (this.resident.has(key)) {
+        this.queue.shift()
+        continue
+      }
+      if (this.legacyPieces) {
+        this.queue.shift()
+        this.buildTile(key, this.legacyPieces.get(key) ?? [])
+        if (performance.now() > deadline) break
+      } else {
+        if (this.fetching.size >= MAX_CONCURRENT_FETCH) break
+        this.queue.shift()
+        this.fetching.add(key)
+        void this.loadTile(key)
+          .then((segments) => {
+            this.fetching.delete(key)
+            if (this.disposed || !segments || this.resident.has(key)) return
+            const d = tileCenterDistance(key, this.cell, this.focus.x, this.focus.z)
+            if (d > this.focus.radius + this.cell * 1.5) return
+            this.buildTile(key, segments)
+            this.processQueue()
+          })
+          .catch(() => this.fetching.delete(key))
+      }
+    }
+  }
+
+  private buildTile(key: string, segments: RailSegment[]): void {
+    this.parts.clear()
+    this.lastTileKey = ''
+    this.lastTileParts = null
+    for (const seg of segments) this.buildSegment(seg)
+    const group = this.finishTiles()
+    group.name = `rail_tile_${key}`
+    this.resident.set(key, group)
+    this.root.add(group)
+  }
+
+  private evictTile(key: string): void {
+    const group = this.resident.get(key)
+    if (!group) return
+    this.resident.delete(key)
+    this.root.remove(group)
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+        if (obj.geometry !== this.boxGeo) obj.geometry.dispose()
+      }
+    })
   }
 
   private lastTileKey = ''
@@ -526,13 +732,15 @@ export class Railway {
     }
   }
 
-  private finishTiles(): void {
+  private finishTiles(): THREE.Group {
+    const tileGroup = new THREE.Group()
     for (const [key, p] of this.parts) {
       const [tx, tz] = key.split('_').map(Number)
       const group = new THREE.Group()
       group.name = `rail_${key}`
       const maskGeo = p.mask.toGeometry()
       if (maskGeo) {
+        releaseAfterUpload(maskGeo)
         const m = new THREE.Mesh(maskGeo, this.maskMat)
         m.renderOrder = -10
         group.add(m)
@@ -540,12 +748,14 @@ export class Railway {
       for (const [gauge, buf] of p.ballast) {
         const geo = buf.toGeometry()
         if (!geo) continue
+        releaseAfterUpload(geo)
         const m = new THREE.Mesh(geo, this.ballastMat(gauge))
         m.receiveShadow = true
         group.add(m)
       }
       const concreteGeo = p.concrete.toGeometry()
       if (concreteGeo) {
+        releaseAfterUpload(concreteGeo)
         const m = new THREE.Mesh(concreteGeo, this.concreteMat)
         m.castShadow = m.receiveShadow = true
         group.add(m)
@@ -564,12 +774,15 @@ export class Railway {
         const geo = new THREE.BufferGeometry()
         geo.setAttribute('position', new THREE.Float32BufferAttribute(p.wires, 3))
         geo.computeBoundingSphere()
+        releaseAfterUpload(geo)
         group.add(new THREE.LineSegments(geo, this.wireMat))
       }
-      this.root.add(group)
-      this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group })
+      void tx
+      void tz
+      tileGroup.add(group)
     }
     this.parts.clear()
     this.lastTileParts = null
+    return tileGroup
   }
 }

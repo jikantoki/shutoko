@@ -236,6 +236,28 @@ export interface Ghost {
   v: number
 }
 
+/**
+ * 車両1台分の移し替え用状態（オフラインWorkerの常駐ウィンドウ差し替え用）。
+ * edge / next は移し替え元・先で共通の番号体系に呼び出し側が揃えること
+ * （Worker では全域IDで受け渡し、アダプタが局所IDへ変換する）。
+ */
+export interface VehicleState {
+  id: number
+  edge: number
+  next: number
+  lane: number
+  lanePos: number
+  s: number
+  v: number
+  type: number
+  desire: number
+  cruise?: number
+  cooldown: number
+  odo?: number
+  tripEndOdo?: number
+  driver?: number
+}
+
 export interface TrafficOptions {
   /** 走らせる台数（見た目台数。entityCap を超えた分は遠方で密度として持つ） */
   count: number
@@ -790,6 +812,100 @@ export class TrafficSim {
    * 今はエッジ番号しか持たないので何もしない
    */
   refreshEdgeRefs(): void {}
+
+  /** 稼働中の車両の状態を書き出す（常駐ウィンドウ差し替えで新シミュレーションへ移す用） */
+  exportVehicles(): VehicleState[] {
+    const out: VehicleState[] = []
+    for (const v of this.vehicles) {
+      if (!v.active || v.ghost) continue
+      out.push({
+        id: v.id, edge: v.edge, next: v.next, lane: v.lane, lanePos: v.lanePos,
+        s: v.s, v: v.v, type: v.type, desire: v.desire, cruise: v.cruise,
+        cooldown: v.cooldown, odo: v.odo, tripEndOdo: v.tripEndOdo, driver: v.driver,
+      })
+    }
+    return out
+  }
+
+  /**
+   * 書き出した車両状態をこのシミュレーションへ復元する。台数（setCount 済みの
+   * 実体枠）は変えず、復元できなかった枠はスポーン待ちになるため、常駐外へ
+   * 出た車の分は通常の出現で補充される。edge が常駐していない状態は捨てる。
+   * 戻り値は復元できた台数。密度モデルは旧道路網のセルを指すため捨てて、
+   * 見た目台数に合わせて配り直す（オフラインの実体のみ構成では密度なし）。
+   */
+  restoreVehicles(states: readonly VehicleState[]): number {
+    for (const v of this.vehicles) {
+      if (v.active) this.removeLane(v)
+      this.lodDec(v)
+      v.active = false
+      v.held = false
+      v.heldExit = false
+    }
+    for (const g of this.ghosts) this.removeLane(g)
+    this.inactiveList.length = 0
+    this.reserveList.length = 0
+    for (const b of this.buckets) b.clear()
+    this.due.fill(0)
+    this.dueList.clear()
+    this.moveList.clear()
+    this.lodCounts.near = 0
+    this.lodCounts.mid = 0
+    this.lodCounts.far = 0
+    this.density?.clear()
+    let restored = 0
+    for (const st of states) {
+      if (restored >= this.vehicles.length) break
+      const e = this.net.allEdgeById(st.edge)
+      if (!e || e.length <= 0) continue
+      const v = this.vehicles[restored]
+      v.id = st.id
+      v.edge = st.edge
+      v.odo = st.odo ?? 0
+      v.tripEndOdo = st.tripEndOdo
+      v.next = st.next >= 0 && e.next.includes(st.next) && this.net.allEdgeById(st.next) ? st.next : this.chooseNext(e, v)
+      v.lane = Math.min(Math.max(0, Math.floor(st.lane)), Math.max(0, e.simLanes - 1))
+      v.lanePos = Math.min(Math.max(0, st.lanePos), Math.max(0, e.simLanes - 1))
+      v.s = Math.min(Math.max(0, st.s), e.length)
+      v.v = Math.max(0, st.v)
+      v.type = st.type
+      v.desire = st.desire
+      v.cruise = st.cruise
+      v.cooldown = st.cooldown
+      v.driver = st.driver ?? driverIndex(v.id, v.desire, VEHICLE_TYPES[v.type].name)
+      v.braking = false
+      v.a = 0
+      v.held = false
+      v.heldExit = false
+      v.stopped = false
+      v.stuck = 0
+      v.stuckOdo = v.odo
+      v.avoiding = false
+      v.indicator = 0
+      v.pendingLane = -1
+      v.pendingT = 0
+      v.stoppedT = 0
+      v.signalGraceUntil = undefined
+      v.turnHoldT = 0
+      v.turnHoldDir = 0
+      v.coarseT = 0
+      v.coarseGap = undefined
+      v.coarseLeaderV = 0
+      v.yieldT = 0
+      v.active = true
+      if (v.id >= this.nextId) this.nextId = v.id + 1
+      restored++
+    }
+    for (let i = restored; i < this.vehicles.length; i++) this.inactiveList.push(i)
+    for (let i = 0; i < restored; i++) this.insertLane(this.vehicles[i])
+    for (const g of this.ghosts) this.insertLane(g)
+    // 密度分（実体上限を超える見た目台数）を新しい道路網へ配り直す
+    this.setCount(this.apparentTarget)
+    this.visitAll = true
+    this.densityForce = true
+    this.densityAccum = 0
+    return restored
+  }
 
   /** 目標台数（見た目台数。実体＋密度。増やした直後はスポーン待ちの分だけ activeCount より多い） */
   get targetCount(): number {

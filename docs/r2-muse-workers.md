@@ -1,7 +1,9 @@
 # Web Worker 並列処理基盤（第二弾 Muse 15 担当）
 
 ゲーム全体で使える Worker Pool + タスクスケジューラー + データ転送層。
-既存コードには**まだ接続していない**。接続は各担当が本書の手順で行う。
+最初の接続先は土地利用の組み立て（R4 Opus6）。計測・アダプタ・接続差分は
+[r4-opus6.md](r4-opus6.md)（本体への適用は統合待ち）。ほかの処理は未接続で、
+接続は各担当が本書の手順で行う。
 
 ## 背景と既存調査
 
@@ -26,6 +28,8 @@
 | `sharedRing.ts` | SAB 判定と Atomics リングバッファ（任意経路） |
 | `workerEntry.ts` | Worker エントリ（Vite module worker） |
 | `index.ts` | ブラウザ用ファクトリと接続アダプター |
+| `sharedPool.ts` | ゲーム全体で1つの Pool を貸す `borrowGameWorkerPool()`（R4） |
+| `landUseMesh.ts` / `landUse.ts` | 土地利用の計算と呼出アダプタ（R4。[r4-opus6.md](r4-opus6.md)） |
 | `fakeWorker.ts` | テスト用 WorkerLike（本番から import しない） |
 
 ## API 仕様
@@ -92,6 +96,9 @@ Worker が使えない・1コア・予算不足の環境では inline 実行（�
 | `buildBoxMesh` | 箱集合→頂点/法線/インデックス | 建物LOD1・小物・駐車車両の配置計画 |
 | `terrainGradient` | 高さグリッド→法線・勾配 | 地形メッシュ・道路勾配 |
 | `decodePoints` | 地点レコード12B/件→SoA TypedArray | 地点タイル読み込み |
+| `buildLandUseMesh` | landuse.json のバイト列＋標高→色分け面・コンテナ配置（R4） | `world/LandUse.ts`（差分あり） |
+
+起動時の実測では、上の5種に当てはまる重い処理は見つからなかった（R4。候補の比較は r4-opus6.md）。
 
 新規タスクは `tasks.ts` の `TASK_HANDLERS` に純粋関数を足すだけ。
 入力・出力は TypedArray 中心にし、結果バッファは自動で transfer 返却される。
@@ -168,6 +175,6 @@ Worker が使えない・1コア・予算不足の環境では inline 実行（�
 4. **memoryGuard 連携**: 劣化段階に応じて `pool.setMemoryBudget()` で同時実行を絞る。
 5. **SAB 経路**: 上記 COOP/COEP 段階導入の後に、常駐共有が要る箇所だけ。
 
-接続時は Pool をゲーム全体で1つだけ作ること（担当ごとに作ると Worker 本数が
-予算を超える）。優先度レーンは画面内・近傍を優先し、先読みは
+接続時は `borrowGameWorkerPool()` で Pool を借り、終わったら `release()` すること。
+担当ごとに `createGameWorkerPool()` で作ると Worker 本数が予算を超える。優先度レーンは画面内・近傍を優先し、先読みは
 `prefetch`/`background` に置く。

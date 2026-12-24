@@ -167,10 +167,12 @@ export class Landmarks {
     const rand = Math.floor(this.hashName(lm.name, 7) * 16)
     const seed = Math.round(height) * 256 + rand * 16 + this.usageOf(lm)
     geo.setAttribute('seed', new THREE.BufferAttribute(new Float32Array(count).fill(seed), 1))
-    // seed2 上位3bitは建物分類・次の2bitは規模（buildingClass.ts）。
-    // ランドマークは分類不明（0）のまま、規模だけ高さで付ける
+    // seed2 上位3bitは建物分類・次の2bitは規模・次の5bitは公共施設詳細分類・
+    // 残り6bitは乱数（buildingClass.ts / R4 Muse52）。
+    // ランドマークは分類・詳細分類とも不明（0）のまま（用途6/7/8はシェーダー側で
+    // 汎用公共施設に寄る）、規模だけ高さで付ける
     const scaleTier = height >= 45 ? 3 : height >= 18 ? 2 : height >= 9 ? 1 : 0
-    const seed2 = (scaleTier << 11) | Math.floor(this.hashName(lm.name, 101) * 2048)
+    const seed2 = (scaleTier << 11) | Math.floor(this.hashName(lm.name, 101) * 64)
     geo.setAttribute('seed2', new THREE.BufferAttribute(new Float32Array(count).fill(seed2), 1))
     return geo
   }

@@ -18,6 +18,7 @@ import MapDialog from '../components/MapDialog.vue'
 import LandscapeGate from '../components/LandscapeGate.vue'
 import BenchmarkOverlay from '../components/BenchmarkOverlay.vue'
 import InviteDialog from '../components/InviteDialog.vue'
+import LoadingTips from '../components/LoadingTips.vue'
 
 const route = useRoute()
 
@@ -170,6 +171,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
           </div>
           <div class="loading-percent">{{ Math.round(hud.loadingProgress * 100) }}%</div>
         </template>
+        <LoadingTips variant="initial" :active="!!hud.loading" :error="loadFailed || loadStalled || hud.loadingProgress < 0" />
         <div v-if="hud.loadingDetail" class="loading-detail">{{ hud.loadingDetail }}</div>
         <button v-if="loadFailed || loadStalled || hud.loadingProgress < 0" class="btn loading-retry" @click="reloadLowQuality">
           省メモリ（低画質）で読み直す
@@ -192,6 +194,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
         <div class="loading-fill" :style="{ width: `${Math.round(hud.finalLoadingProgress * 100)}%` }" />
       </div>
       <div class="final-loading-percent">{{ Math.round(hud.finalLoadingProgress * 100) }}%</div>
+      <LoadingTips variant="final" :active="hud.finalLoading && !hud.loading" />
     </div>
     <!-- ショートカットキー一覧は配達・タクシーの依頼やイベントの表示より優先度が低いので、HUD より先に置いて下のレイヤーにする -->
     <ShortcutKeys />
@@ -247,9 +250,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
   font-size: 20px;
   background: #05070f;
   z-index: 10;
+  overflow-y: auto;
+  padding: 16px 0;
+  box-sizing: border-box;
 }
 .loading-inner {
-  width: min(420px, 80vw);
+  width: min(520px, 90vw);
   display: grid;
   gap: 14px;
   text-align: center;

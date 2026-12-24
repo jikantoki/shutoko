@@ -8,7 +8,7 @@ const { calibrateBipolar, calibrateUnipolar, shapeBipolar, shapeUnipolar, circul
   await import('../apps/client/src/game/input/normalize.ts')
 const { classifyDevice, deviceFingerprint, assignDeviceKeys, describePad } =
   await import('../apps/client/src/game/input/devices.ts')
-const { freshDefaultBindings, findConflicts, swapBinding, bindingLabel, browserReservedWarning } =
+const { freshDefaultBindings, findConflicts, swapBinding, bindingLabel, browserReservedWarning, bindingsOverlap, sameBinding } =
   await import('../apps/client/src/game/input/bindings.ts')
 const { defaultProfile, sanitizeProfile, sanitizeStoreData, InputProfileStore } =
   await import('../apps/client/src/game/input/profile.ts')
@@ -107,9 +107,12 @@ const noMods = new Set<never>()
   // Xbox標準: 左スティック操舵・RTアクセル・Aサイドブレーキ・Bシフトアップ
   const mgr = new InputManager()
   const profile = defaultProfile()
+  // 接続したばかりの機器は中立確認が済むまで通さない（押しっぱなし接続対策、R4 Muse39）
   let s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ axes: [0.8, 0, 0, 0], buttons: { 7: 1, 0: 1 } })], 1 / 60, 1000)
+  check(s.values.steer === 0 && s.values.throttle === 0 && s.values.handbrake === 0, '接続直後は中立確認まで操舵・アクセル・サイドブレーキを通さない')
+  mgr.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 1008)
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ axes: [0.8, 0, 0, 0] })], 1 / 60, 1012)
   check(s.values.steer > 0.2 && s.steerAnalog, `Xbox標準スティック操舵（${s.values.steer.toFixed(2)}）`)
-  check(s.values.throttle === 0, '接続直後はアクセル安全確認で通さない')
   s = mgr.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 1016)
   s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 0.5, 0: 1 } })], 1 / 60, 1032)
   check(s.values.throttle > 0.2 && s.values.throttle < 0.8, `アナログトリガー0〜100%（${s.values.throttle.toFixed(2)}）`)
@@ -165,6 +168,9 @@ const noMods = new Set<never>()
   const shifter = { id: 'USB Shifter', mapping: '', axes: [0], buttons: Array.from({ length: 8 }, (_, i) => ({ value: i === 2 ? 1 : 0, pressed: i === 2 })) }
   const shifterInfo = describePad(shifter, 1)
   profile.bindings.gear3 = [{ kind: 'padButton', device: shifterInfo.fingerprint, index: 2 }]
+  // 接続したばかりのシフターは中立確認が済むまで通さない（ギアに入れたまま接続対策）
+  const shifterNeutral = { ...shifter, buttons: shifter.buttons.map(() => ({ value: 0, pressed: false })) }
+  mgr.update(profile, noKeys, noMouse, noMods, [turned, shifterNeutral], 1 / 60, 40)
   const s3 = mgr.update(profile, noKeys, noMouse, noMods, [turned, shifter], 1 / 60, 48)
   check(s3.pressed.includes('gear3') && s3.devices.length === 2, '複数デバイス同時接続（ハンコン＋シフター）')
   // 未登録の非標準機器は従来互換フォールバック
@@ -231,6 +237,148 @@ const noMods = new Set<never>()
   }
   const [a, b, c] = [run(30), run(60), run(120)]
   check(Math.abs(a - b) < 0.03 && Math.abs(b - c) < 0.03, `30/60/120fpsで操舵が一致（${a.toFixed(3)}/${b.toFixed(3)}/${c.toFixed(3)}）`)
+}
+
+// ---- R4 Muse39: 再接続・フォーカス喪失・設定表示を挟んだ押しっぱなし ----
+{
+  const held = () => pad({ axes: [1, 0, 0, 0], buttons: { 7: 1, 6: 1, 8: 1, 1: 1, 0: 1 } })
+  const isNeutral = (s: ReturnType<InputManager['update']>) =>
+    s.pressed.length === 0 && s.values.steer === 0 && s.values.throttle === 0
+    && s.values.brake === 0 && s.values.handbrake === 0
+
+  // 切断→押しっぱなしで再接続: 全開・全切り・シフト・車両復帰が入らない
+  const mgr = new InputManager()
+  const profile = defaultProfile()
+  mgr.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 0)
+  mgr.update(profile, noKeys, noMouse, noMods, [null], 1 / 60, 16)
+  let s = mgr.update(profile, noKeys, noMouse, noMods, [held()], 1 / 60, 32)
+  check(isNeutral(s), '押しっぱなし再接続で暴走しない（操舵・ペダル・シフト・車両復帰すべて無効）')
+  s = mgr.update(profile, noKeys, noMouse, noMods, [held()], 1 / 60, 48)
+  check(isNeutral(s), '押しっぱなしが続く間は通さない')
+  mgr.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 64)
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 1: 1 } })], 1 / 60, 80)
+  check(s.pressed.includes('shiftUp'), '一度中立に戻れば通常どおり効く')
+
+  // 設定/チャット表示中（suppressed）に押したまま閉じても入らない
+  const mgr2 = new InputManager()
+  mgr2.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 0)
+  mgr2.update(profile, noKeys, noMouse, noMods, [held()], 1 / 60, 16, { suppressed: true })
+  s = mgr2.update(profile, noKeys, noMouse, noMods, [held()], 1 / 60, 32)
+  check(isNeutral(s), '設定/チャットを閉じた瞬間に押しっぱなしが入らない')
+  mgr2.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 48)
+  s = mgr2.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 1 } })], 1 / 60, 64)
+  check(s.values.throttle > 0.9, '中立確認後はアクセルが通常どおり効く')
+
+  // フォーカス喪失（reset）後も押しっぱなしを通さない。キーも一度離すまで通さない
+  const mgr3 = new InputManager()
+  mgr3.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 0)
+  mgr3.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 1 } })], 1 / 60, 16)
+  mgr3.reset()
+  s = mgr3.update(profile, new Set(['KeyW', 'KeyR']), noMouse, noMods, [held()], 1 / 60, 32)
+  check(isNeutral(s), 'フォーカス喪失後はパッドもキーも押しっぱなしを通さない')
+  mgr3.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 48)
+  s = mgr3.update(profile, new Set(['KeyW']), noMouse, noMods, [pad({})], 1 / 60, 64)
+  check(s.values.throttle === 1, '一度全部離せばキーボードも通常どおり効く')
+
+  // 切断で操舵スムージングが残らない
+  const mgr4 = new InputManager()
+  const smoothProfile = defaultProfile()
+  smoothProfile.tuning.steering.smoothingMs = 300
+  mgr4.update(smoothProfile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 0)
+  for (let i = 1; i <= 30; i++) {
+    s = mgr4.update(smoothProfile, noKeys, noMouse, noMods, [pad({ axes: [1, 0, 0, 0] })], 1 / 60, i * 16)
+  }
+  check(s.values.steer > 0.3, 'スムージング中は操舵が入る')
+  s = mgr4.update(smoothProfile, noKeys, noMouse, noMods, [null], 1 / 60, 600)
+  check(s.values.steer === 0, '切断した瞬間に操舵が中央へ戻る（残らない）')
+}
+
+{
+  // 組み合わせキーの最長一致と、修飾キー自体が別アクションの組み合わせ
+  const profile = defaultProfile()
+  profile.bindings.map = [{ kind: 'key', code: 'KeyW', mods: ['ctrl'] }]
+  const mgr = new InputManager()
+  let s = mgr.update(profile, new Set(['KeyW', 'ControlLeft']), noMouse, new Set(['ctrl']), [], 1 / 60, 0)
+  check(s.pressed.includes('map') && s.values.throttle === 0, 'Ctrl+Wでは地図だけが効き、アクセルは同時に入らない')
+  check(findConflicts(profile.bindings).length === 0, 'Ctrl+WとWは競合として警告しない（最長一致）')
+  const mgr2 = new InputManager()
+  s = mgr2.update(defaultProfile(), new Set(['KeyW', 'ShiftLeft']), noMouse, new Set(['shift']), [], 1 / 60, 0)
+  check(s.values.throttle === 1 && s.values.clutch === 1, 'Shift（クラッチ）+Wでは両方効く')
+  const shiftProfile = defaultProfile()
+  shiftProfile.bindings.shiftUp = [{ kind: 'key', code: 'PageUp', mods: ['shift'] }]
+  const mgr3 = new InputManager()
+  s = mgr3.update(shiftProfile, new Set(['PageUp', 'ShiftLeft']), noMouse, new Set(['shift']), [], 1 / 60, 0)
+  check(s.pressed.includes('shiftUp') && s.values.clutch === 1, 'Shift+PageUpではクラッチとシフトアップが両方効く')
+}
+
+{
+  // 競合検出の重なり（any/特定機器・軸方向・マウス修飾キー）
+  check(!sameBinding({ kind: 'mouse', button: 0, mods: ['ctrl'] }, { kind: 'mouse', button: 0 }), 'マウスは修飾キーが違えば別割り当て')
+  check(bindingsOverlap(
+    { kind: 'padButton', device: 'any', index: 7 },
+    { kind: 'padButton', device: 'any-standard', index: 7 },
+  ), 'anyとany-standardの同じボタンは競合')
+  check(bindingsOverlap(
+    { kind: 'padAxis', device: 'any-standard', index: 0, direction: 'both' },
+    { kind: 'padAxis', device: 'dev-x', index: 0, direction: 1 },
+  ), '軸bothと+方向は競合')
+  check(!bindingsOverlap(
+    { kind: 'padAxis', device: 'dev-x', index: 1, direction: 1 },
+    { kind: 'padAxis', device: 'dev-x', index: 1, direction: -1 },
+  ), '共通軸の+方向と-方向は競合にしない（アクセル/ブレーキ）')
+  const profile = defaultProfile()
+  profile.bindings.cameraX = [{ kind: 'padAxis', device: 'any', index: 0, direction: 1 }]
+  check(findConflicts(profile.bindings).some((c) => c.actions.includes('steer') && c.actions.includes('cameraX')),
+    '操舵軸とカメラ軸の重なりを警告する')
+}
+
+{
+  // 円形デッドゾーンは1回だけ掛かる（実効デッドゾーンが設定値どおり）
+  const mgr = new InputManager()
+  const profile = defaultProfile() // stickDeadzone 0.09、circularDeadzone 有効
+  mgr.update(profile, noKeys, noMouse, noMods, [pad({})], 1 / 60, 0)
+  let s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ axes: [0.08, 0, 0, 0] })], 1 / 60, 16)
+  check(s.values.steer === 0, 'スティック0.08はデッドゾーン内')
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ axes: [0.13, 0, 0, 0] })], 1 / 60, 32)
+  check(s.values.steer > 0, `スティック0.13はデッドゾーンを越えて効く（${s.values.steer.toFixed(3)}）`)
+  // トリガーはデッドゾーン+ペダル調整の二段だが、軽い踏み込みで効き始め全開に届く
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 0.05 } })], 1 / 60, 48)
+  check(s.values.throttle === 0, 'RT 5%は遊びの範囲')
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 0.15 } })], 1 / 60, 64)
+  check(s.values.throttle > 0 && s.values.throttle < 0.2, 'RT 15%で細かく効き始める')
+  s = mgr.update(profile, noKeys, noMouse, noMods, [pad({ buttons: { 7: 0.96 } })], 1 / 60, 80)
+  check(s.values.throttle === 1, 'RT 96%で全開に届く')
+}
+
+{
+  // 保存データの復旧（重複・空の機器指定・潰れたキャリブレーション・調整値の関係・保存失敗）
+  const broken = sanitizeProfile({
+    bindings: {
+      brake: [{ kind: 'key', code: 'KeyW' }, { kind: 'key', code: 'KeyW' }],
+      steer: [{ kind: 'padAxis', device: '', index: 0, direction: 'both' }],
+      throttle: [{ kind: 'padAxis', device: 'dev-x', index: 1, direction: 1, calibration: { rest: 0.5, full: 0.5 } }],
+    },
+    tuning: { steering: { innerDeadzone: 0.9, outerDeadzone: 0.1 }, throttle: { deadzone: 0.9, maxAt: 0.05 } },
+  })
+  check(broken.bindings.brake?.length === 1, '重複した割り当ては1つにまとめる')
+  check(broken.bindings.steer?.length === 0, '機器指定が空の割り当ては捨てる')
+  check(broken.bindings.throttle?.[0]?.kind === 'padAxis'
+    && !(broken.bindings.throttle[0] as { calibration?: unknown }).calibration,
+  '幅が潰れたペダルキャリブレーションは捨てる')
+  check(broken.tuning.steering.outerDeadzone > broken.tuning.steering.innerDeadzone
+    && broken.tuning.throttle.maxAt > broken.tuning.throttle.deadzone,
+  'デッドゾーンと最大到達位置の関係を保つ')
+  let failSave = true
+  const flaky = {
+    getItem: () => null,
+    setItem: () => { if (failSave) throw new Error('quota') },
+  }
+  const store = new InputProfileStore(flaky)
+  store.createProfile('保存失敗テスト')
+  check(store.saveError.length > 0, '保存失敗を黙らず知らせる')
+  failSave = false
+  store.save()
+  check(store.saveError === '', '保存できたら失敗表示を消す')
 }
 
 // ---- 振動・FFB ----

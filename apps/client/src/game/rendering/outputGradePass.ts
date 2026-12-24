@@ -12,12 +12,20 @@
  * 見た目は従来と同等かわずかに正確になる（ピクセル比較は
  * docs/r2-muse-render-core.md 参照）。
  *
- * グレードの数式は従来 Game.ts の GradeShader と同一。順序も
+ * グレード定数は rendering/colorGrade.ts が正で、CPU 参照実装と
+ * 同じ値を GLSL へ埋め込む（数値検証は tools/test-r4-color-grade.ts）。
+ * 数式の形は従来 Game.ts の GradeShader と同一。順序も
  * 「トーンマッピング＋sRGB変換の後」にグレードをかける従来どおりで、
  * 後段の SMAA が見る絵も変わらない。
  */
 import * as THREE from 'three'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { GRADE } from './colorGrade.ts'
+
+/** GLSL へ定数を埋め込む（小数点付きの float リテラルにする） */
+const glslFloat = (v: number): string => v.toFixed(4)
+const glslVec3 = (v: readonly number[]): string =>
+  `vec3(${v.map(glslFloat).join(', ')})`
 
 /** グレード側の uniform（従来 GradeShader と同じ名前・初期値） */
 export function gradeUniforms(): Record<string, THREE.IUniform> {
@@ -110,10 +118,10 @@ const FRAGMENT = /* glsl */ `
     if (fxLevel >= 2.0) {
       // カラーグレーディング: 彩度とコントラストを少し上げ、暗部は青緑・明部は暖色へ
       float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(lum0), col, 1.09);
-      col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
-      col += vec3(-0.006, 0.004, 0.010) * (1.0 - smoothstep(0.0, 0.45, lum0));
-      col += vec3(0.012, 0.004, -0.006) * smoothstep(0.55, 1.0, lum0) * (0.4 + sunset);
+      col = mix(vec3(lum0), col, ${glslFloat(GRADE.saturation)});
+      col = mix(col, col * col * (3.0 - 2.0 * col), ${glslFloat(GRADE.contrastMix)});
+      col += ${glslVec3(GRADE.shadowTint)} * (1.0 - smoothstep(0.0, 0.45, lum0));
+      col += ${glslVec3(GRADE.highlightTint)} * smoothstep(0.55, 1.0, lum0) * (0.4 + sunset);
       // レンズフレア（太陽の反対側にゴーストが並ぶ）
       if (flare > 0.003) {
         vec2 toSun = sunPos - 0.5;
@@ -132,10 +140,14 @@ const FRAGMENT = /* glsl */ `
     col *= 1.0 - r2 * vignette;
     // 暗部だけ、わずかに青へ寄せる（夜の空気感）
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col += vec3(-0.004, 0.0, 0.010) * night * (1.0 - smoothstep(0.0, 0.35, lum));
+    col += ${glslVec3(GRADE.nightTint)} * night * (1.0 - smoothstep(0.0, 0.35, lum));
     // 粒子感（夜のセンサー感度。明るい所では目立たせない）
     float grain = hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5;
-    col += grain * 0.016 * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
+    col += grain * ${glslFloat(GRADE.grain)} * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
+    // 表示参照色は [0, 1] に丸めて後段（SMAA / Sharpen）へ渡す。
+    // 彩度・明部寄せ・フレア・粒子感で範囲外へ出た値が残ると、
+    // SMAA のエッジ判定（LDR 前提）や最終段の丸めで色が跳ぶ
+    col = clamp(col, 0.0, 1.0);
     gl_FragColor = vec4(col, 1.0);
   }
 `

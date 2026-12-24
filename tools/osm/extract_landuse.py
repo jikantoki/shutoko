@@ -10,6 +10,8 @@ landuse.json を作るスクリプト（標準ライブラリのみ）。
 カテゴリ（k）:
   0 緑地（公園・庭園・森・草地） 1 農地 2 工業・倉庫 3 商業
   4 住宅地 5 学校・病院などの敷地 6 鉄道用地 7 墓地 8 砂浜・砂地 9 建設中・空き地
+敷地が公共施設の場合は pk（publicFacilityKind、public_facility.py）も付ける。
+学校敷地と病院敷地を分けるため（R4 Muse52。k は従来どおりで地面描画は不変）。
 座標はゲーム内座標（x = 東、z = 南、メートル）。変換式は geo.ts と同じ。
 """
 import argparse
@@ -26,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import divisions_for, fetch_elements  # noqa: E402
 from progress import log, wrote  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_facility import kind_from_tags  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -46,7 +50,8 @@ for v in ("industrial", "warehouse", "port", "depot"):
 for v in ("commercial", "retail"):
     CATEGORY[("landuse", v)] = 3
 CATEGORY[("landuse", "residential")] = 4
-for v in ("school", "hospital", "university", "college", "kindergarten", "public", "institutional", "religious"):
+for v in ("school", "hospital", "university", "college", "kindergarten", "public", "institutional", "religious",
+          "townhall", "fire_station", "police", "library", "community_centre", "education"):
     CATEGORY[("amenity", v)] = 5
     CATEGORY[("landuse", v)] = 5
 CATEGORY[("landuse", "railway")] = 6
@@ -72,8 +77,8 @@ def fetch_overpass():
   relation["leisure"~"^(park|garden|nature_reserve|pitch|golf_course|common)$"]{bbox};
   way["natural"~"^(wood|grassland|scrub|heath|beach|sand)$"]{bbox};
   relation["natural"~"^(wood|grassland|scrub|heath|beach|sand)$"]{bbox};
-  way["amenity"~"^(school|hospital|university|college|kindergarten|grave_yard)$"]{bbox};
-  relation["amenity"~"^(school|hospital|university|college|kindergarten|grave_yard)$"]{bbox};
+  way["amenity"~"^(school|hospital|university|college|kindergarten|grave_yard|townhall|fire_station|police|library|community_centre)$"]{bbox};
+  relation["amenity"~"^(school|hospital|university|college|kindergarten|grave_yard|townhall|fire_station|police|library|community_centre)$"]{bbox};
 );
 out geom;"""
     rows, cols = divisions_for(BBOX)
@@ -152,10 +157,14 @@ def main():
             for m in el.get("members", []):
                 if m.get("role") in ("outer", "") and m.get("geometry"):
                     geoms.append(m["geometry"])
+        pk = kind_from_tags(el.get("tags", {})) if k == 5 else 0
         for geom in geoms:
             poly = to_polygon(geom)
             if poly:
-                polygons.append({"k": k, "pts": poly})
+                entry = {"k": k, "pts": poly}
+                if pk:
+                    entry["pk"] = pk
+                polygons.append(entry)
                 counts[k] = counts.get(k, 0) + 1
     # 大きい面から描く（小さい面が上に来る）ため面積の降順に並べる
     polygons.sort(key=lambda p: -ring_area([(p["pts"][i], p["pts"][i + 1]) for i in range(0, len(p["pts"]), 2)]))

@@ -7,6 +7,7 @@
  * 入力バッファは transfer で渡す前提（呼び側では detach される）。
  * 残したい入力はコピーしてから渡すこと。
  */
+import { buildLandUseMesh } from './landUseMesh.ts'
 import { collectTransferables } from './types.ts'
 
 // ---- 1. 大量座標変換 -------------------------------------------------------
@@ -270,6 +271,7 @@ export type TaskKind =
   | 'buildBoxMesh'
   | 'terrainGradient'
   | 'decodePoints'
+  | 'buildLandUseMesh'
 
 export const TASK_HANDLERS: Record<string, (payload: never) => unknown> = {
   transformCoords: transformCoords as (payload: never) => unknown,
@@ -277,6 +279,8 @@ export const TASK_HANDLERS: Record<string, (payload: never) => unknown> = {
   buildBoxMesh: buildBoxMesh as (payload: never) => unknown,
   terrainGradient: terrainGradient as (payload: never) => unknown,
   decodePoints: decodePoints as (payload: never) => unknown,
+  // 6. 土地利用の色分け面（中身は landUseMesh.ts、呼び方は landUse.ts）
+  buildLandUseMesh: buildLandUseMesh as (payload: never) => unknown,
 }
 
 /**

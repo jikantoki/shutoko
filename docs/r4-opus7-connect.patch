@@ -1,0 +1,256 @@
+diff --git a/apps/client/src/game/Game.ts b/apps/client/src/game/Game.ts
+index 8aef473a7..13cbc0dcc 100644
+--- a/apps/client/src/game/Game.ts
++++ b/apps/client/src/game/Game.ts
+@@ -66,6 +66,7 @@ import {
+ import { benchmark, hud, settings, ui, type JumpTarget } from './state.ts'
+ import {
+   fetchNetworkWithProgress,
++  finalLoadingRatio,
+   monotonicProgress,
+   stageProgress,
+   type LoadingStage,
+@@ -79,6 +80,7 @@ import {
+   type TileNetworkResult,
+ } from './networkTilesClient.ts'
+ import { RegionStream, type StreamArea } from './regionStream.ts'
++import { R4Streaming, type BootReport } from './streaming/r4/index.ts'
+ import { EdgeGrid } from './ui/edgeGrid.ts'
+ import { DATA } from './dataSource.ts'
+ import {
+@@ -93,8 +95,6 @@ import {
+   FinalLoadingDiagnostics,
+   FinalLoadingTracker,
+   StreamSweepGate,
+-  finalIoGapMs,
+-  finalStreamBudgetMs,
+   runDeferredTasks,
+   type FinalLoadingReport,
+ } from './finalLoading.ts'
+@@ -408,6 +408,13 @@ export class Game {
+   private newSpawnPoint: SpawnPoint | null = null
+   private tileNet: TileNetworkResult | null = null
+   private regionStream: RegionStream | null = null
++  /** 起動の収束と走行中の先読みの判断（streaming/r4） */
++  private r4 = new R4Streaming()
++  /** 最終処理中の残作業の最大（進捗表示用） */
++  private finalPeakWork = 0
++  private lastBootWatchAt = 0
++  /** 経路から外れている（offRoute.ts の判定）。経路沿いの先読みを止める */
++  private navOffRoute = false
+   private streamProfile: StreamMemoryProfile | null = null
+   private lastRegionStreamAt = -10
+   private lastRegionEvictAt = -10
+@@ -1486,6 +1493,17 @@ export class Game {
+     this.finalLoading = new FinalLoadingTracker(finalStartedAt)
+     this.finalLoadingDiag = new FinalLoadingDiagnostics(finalStartedAt, FINAL_WORK_NAMES)
+     this.finalLoadingResult = null
++    this.finalPeakWork = 0
++    this.r4.bootStarted(finalStartedAt, () => {
++      const b = this.buildings?.pipelineStats
++      const g = this.guideSigns?.progress
++      const s = this.regionStream?.stats()
++      return {
++        ...(b ? { buildings: { failed: b.failures, retrying: b.retryWaiting } } : {}),
++        ...(g ? { guideSigns: { failed: g.failedJobs } } : {}),
++        ...(s ? { roadTiles: { failed: s.failedTiles } } : {}),
++      }
++    })
+     this.sweepGate.require()
+     hud.finalLoading = true
+     hud.finalLoadingProgress = 0
+@@ -1892,18 +1910,49 @@ export class Game {
+     return this.finalLoading && this.finalLoadingDiag ? this.finalLoadingDiag.report(this.finalLoading) : null
+   }
+ 
++  /** 直近に数えた残作業（項目名で引く） */
++  private finalWorkOf = (name: string): number =>
++    this.finalWork[(FINAL_WORK_NAMES as readonly string[]).indexOf(name)] ?? 0
++
++  /** 起動の台帳（打ち切り後の裏の読み込みを含む）。shutoko.debug=1 で __shutoko.bootReport から読める */
++  get bootReport(): BootReport | null {
++    return this.r4.bootReport
++  }
++
++  /** 残作業を台帳へ残す。finalWork は呼び出し側で数え直しておく */
++  private observeBoot(nowMs: number): void {
++    const s = this.regionStream?.stats()
++    const ended = this.r4.observeBoot(nowMs, FINAL_WORK_NAMES, this.finalWork, s
++      ? { roadTiles: s.pendingFetch + s.pendingIntegrate, roadIntegration: this.integrationJobs.length }
++      : undefined)
++    if (!ended) return
++    console.info(ended.phase === 'settled'
++      ? `[読み込み] 裏の読み込みが完了しました（開始から${(ended.settledMs! / 1000).toFixed(1)}秒）`
++      : `[読み込み] 裏の読み込みが終わっていません（残り ${ended.remaining.filter((r) => r.count > 0).map((r) => `${r.name}:${r.count}`).join(' ')}）`)
++  }
++
+   /** 最終処理ダイアログの進捗と完了を毎フレーム判定する */
+   private updateFinalLoading(nowMs: number, frameMs: number): void {
+     const tracker = this.finalLoading
+-    if (!tracker) return
++    if (!tracker) {
++      // 60秒で打ち切ったあとも、裏の読み込みが終わるまで1秒ごとに数える
++      if (this.r4.watchingBoot && nowMs - this.lastBootWatchAt >= 1000) {
++        this.lastBootWatchAt = nowMs
++        this.finalLoadingWorkRemaining()
++        this.observeBoot(nowMs)
++      }
++      return
++    }
+     const work = this.finalLoadingWorkRemaining()
+     const done = tracker.update(nowMs, frameMs, work)
+     this.finalLoadingDiag?.observe(nowMs, frameMs, this.finalWork, this.streamQueue.length, tracker)
++    this.finalPeakWork = Math.max(this.finalPeakWork, work)
++    this.observeBoot(nowMs)
+     const deferredRatio = this.deferredTotal > 0 ? this.deferredDone / this.deferredTotal : 1
+-    // 遅延読み込みが主（85%）、残作業0で95%、安定確認1.5秒で100%
+-    const progress = deferredRatio * 0.85 + (work === 0 ? 0.1 + tracker.stableRatio(nowMs) * 0.05 : 0)
++    const progress = finalLoadingRatio(deferredRatio, work, this.finalPeakWork, tracker.stableRatio(nowMs))
+     hud.finalLoadingProgress = Math.max(hud.finalLoadingProgress, Math.min(1, progress))
+     if (!done) return
++    this.r4.finalEnded(nowMs, tracker.timedOut)
+     this.finalLoadingResult = this.finalLoadingDiag?.report(tracker) ?? null
+     this.finalLoadingDiag = null
+     if (tracker.timedOut) {
+@@ -3668,6 +3717,7 @@ export class Game {
+           })
+         : null
+     const offRoute = need !== null
++    this.navOffRoute = offRoute
+     if (offRoute) {
+       this.nav.offTime += dt
+       if (this.nav.offTime > need && this.time - this.nav.replannedAt > 4) {
+@@ -5108,35 +5158,20 @@ export class Game {
+     const desired: StreamArea[] = []
+     const protectedAreas: StreamArea[] = []
+     const protectedIds = new Set<number>()
+-    const speed = Math.abs(this.player.speed)
+-    const lead = Math.sign(this.player.speed) * Math.min(2500, speed * 45)
+-    const lx = p.x + this.player.forwardX * lead
+-    const lz = p.z + this.player.forwardZ * lead
+-    // ジャンプ直後は先読み半径を2,600mから少しずつ広げる。最初から
+-    // 最大半径（最大9,000m）ぶんを一斉に取得・統合すると、移動先の
+-    // 周りが揃った後も30秒ほど読み込みで画面が重くなるため。
+-    // 進行方向と目的地・ジャンプ先の優先読みは従来どおり
+-    const rampAge = this.time - this.jumpRampAt
+-    const prefetchRadius = rampAge < 30
+-      ? Math.min(profile.prefetchRadius, 2600 + rampAge * 220)
+-      : profile.prefetchRadius
+-    desired.push({ x: p.x, z: p.z, radius: Math.min(750, prefetchRadius), priority: 0 })
+-    desired.push({ x: p.x, z: p.z, radius: prefetchRadius, priority: 2 })
+-    desired.push({ x: lx, z: lz, radius: prefetchRadius * 0.75, priority: 1 })
++    // 今の表示に必要な範囲と、着く前に必要になる範囲だけを予約する（streaming/r4/predictive.ts）
++    const plan = this.r4.planAreas({
++      x: p.x, z: p.z, forwardX: this.player.forwardX, forwardZ: this.player.forwardZ, speed: this.player.speed,
++      roadRadius: this.quality.roadRadius, prefetchRadius: profile.prefetchRadius, memoryStage: this.memoryStage,
++      route: this.nav ? this.nav.tracker.remainingXz() : null, offRoute: this.navOffRoute,
++    })
++    desired.push(...plan.areas)
+     protectedAreas.push({ x: p.x, z: p.z, radius: 0 })
+-    protectedAreas.push({ x: lx, z: lz, radius: prefetchRadius * 0.5 })
++    for (const a of plan.areas) if (a.kind === 'ahead') protectedAreas.push({ x: a.x, z: a.z, radius: 0 })
+     if (this.player.hit) protectedIds.add(this.player.hit.edge.id)
+     if (this.nav) {
+       desired.push({ x: this.nav.dest.x, z: this.nav.dest.z, radius: 900, priority: 3 })
+       protectedAreas.push({ x: this.nav.dest.x, z: this.nav.dest.z, radius: 900 })
+       for (const leg of this.nav.tracker.route.legs) protectedIds.add(leg.edge.id)
+-      const pts = this.nav.tracker.remainingXz()
+-      let acc = 0
+-      for (let i = 2; i + 1 < pts.length && acc < 14000; i += 2) {
+-        const d = Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1])
+-        acc += d
+-        if (i % 40 === 0) desired.push({ x: pts[i], z: pts[i + 1], radius: 1600, priority: 4 })
+-      }
+     }
+     const job = delivery.active ?? delivery.offer
+     if (job) {
+@@ -5181,7 +5216,10 @@ export class Game {
+       this.lastRegionStreamAt = this.time
+       const { desired, protectedAreas, protectedIds } = this.streamAreas()
+       stream.updateDesired(desired, protectedAreas, protectedIds, this.player.position.x, this.player.position.z)
++      if (this.r4.shouldRelease(this.memoryStage, !!this.nav && this.navOffRoute)) stream.releaseReservations()
+       const st = stream.stats()
++      const waiting = this.integrationJobs.filter((j) => j.result).length
++      this.r4.observeTiles(performance.now() / 1000, st.integratedTiles - waiting, st.pendingFetch + st.pendingIntegrate + waiting)
+       hud.streamStats =
+         `道路タイル ${st.residentTiles}枚 常駐${st.residentEdges.toLocaleString()}本 ` +
+         `先読み待ち${st.pendingFetch + st.pendingIntegrate} 統合後待ち${this.integrationJobs.length} ` +
+@@ -5481,7 +5519,7 @@ export class Game {
+     const rawDt = this.timer.getDelta()
+     // 次のフレームは最初に頼む（途中で例外が出ても止まらないように）。
+     // 最終処理中の極端な低fpsだけ、合間に受信処理の時間を少し空ける
+-    const ioGap = this.finalLoading ? finalIoGapMs(rawDt * 1000, this.prevFrameMs) : 0
++    const ioGap = this.finalLoading ? this.r4.ioGapMs(rawDt * 1000, this.prevFrameMs) : 0
+     this.scheduleFrame(ioGap)
+     const dt = Math.min(rawDt, 0.1)
+     this.frameNo++
+@@ -5813,11 +5851,28 @@ export class Game {
+       else if (yawTurned) this.streamRequeue = true
+     }
+     const streamBudget = this.finalLoading
+-      ? finalStreamBudgetMs(this.frameBudget(5, 3, 1.5), rawDt * 1000, this.prevFrameMs)
++      ? this.r4.streamBudgetMs(this.frameBudget(5, 3, 1.5), rawDt * 1000, this.prevFrameMs)
+       : this.frameBudget(5, 3, 1.5)
++    if (this.finalLoading && this.guideSigns && !this.guideSigns.initialPlanned) {
++      const guideMs = this.r4.guideBudgetMs(rawDt * 1000, this.prevFrameMs, this.perf.cpu)
++      if (guideMs > 0) this.guideSigns.pump(guideMs)
++    }
+     this.prevFrameMs = rawDt * 1000
+     this.frameParts.region = regionMs
+-    this.frameParts.stream = regionMs + this.runStreamTasks(streamBudget - regionMs, minimumTasks)
++    const streamStart = performance.now()
++    this.runStreamTasks(streamBudget - regionMs, minimumTasks)
++    if (this.finalLoading && this.firstStreamDone && this.streamTasks && this.streamQueue.length === 0) {
++      // 全系統の巡回の合間に、残っている系統だけをもう一度進める
++      const tasks = this.streamTasks
++      this.r4.runFocused({
++        budgetMs: streamBudget - regionMs - (performance.now() - streamStart),
++        now: () => performance.now(),
++        recount: () => this.finalLoadingWorkRemaining(),
++        work: this.finalWorkOf,
++        exec: (i) => tasks[i](),
++      })
++    }
++    this.frameParts.stream = regionMs + performance.now() - streamStart
+     const trafficStart = performance.now()
+     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
+     this.frameParts.traffic = performance.now() - trafficStart
+@@ -6553,6 +6608,7 @@ export class Game {
+     this.pendingJump = null
+     this.regionStream?.dispose()
+     this.regionStream = null
++    this.r4.dispose()
+     this.conn?.close()
+     this.weatherFx.dispose()
+     this.props?.dispose()
+diff --git a/apps/client/src/game/regionStream.ts b/apps/client/src/game/regionStream.ts
+index f9c2fed8a..f67c790b5 100644
+--- a/apps/client/src/game/regionStream.ts
++++ b/apps/client/src/game/regionStream.ts
+@@ -595,6 +595,26 @@ export class RegionStream {
+     this.net.evictEdges(dropIds)
+   }
+ 
++  /**
++   * 使っていない予約（保持中と、範囲外になった取得済み）を今すぐ手放す。
++   * メモリ圧迫・経路逸脱のとき、先に updateDesired で範囲を狭めてから呼ぶ。
++   * 必要な範囲・ジャンプ準備・統合中・常駐タイルには触れない。戻り値は手放した枚数
++   */
++  releaseReservations(): number {
++    const before = this.retained.size + this.fetched.length
++    this.fetched = this.fetched.filter((f) => {
++      if (this.wanted.has(f.key)) return true
++      this.loader.dropTile(f.key)
++      return false
++    })
++    for (const key of this.retained.keys()) this.loader.dropTile(key)
++    this.retained.clear()
++    this.retainedBytes = 0
++    const released = before - this.fetched.length
++    this.droppedFetchedTiles += released
++    return released
++  }
++
+   stats(): RegionStreamStats {
+     return {
+       residentTiles: this.resident.size,

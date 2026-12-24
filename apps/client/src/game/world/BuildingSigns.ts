@@ -16,7 +16,9 @@
  * Canvas で作り、板を1つの形状にまとめる。
  * アトラスは近くのタイルだけ作り、遠ざかったら捨てる（全部作るとメモリを圧迫するため。
  * 低画質では保持マージンも +600m から +200m に短くする）。
- * 夜間は店看板と同じく emissive で光る。
+ * 夜間は店看板と同じく emissive で光る（Muse35: 共有発光度で昼0.08→夜0.52へ
+ * 連続的に移し、用途係数で店舗・宿泊を明るく住宅・倉庫を控えめにする。
+ * 基準は nightEmission.ts、記録は docs/r4-muse35.md）。
  * 入口付近の低い看板（高さ8m以下）で、店データに同名の店が30m以内にあるものは
  * 店看板と重なるため出さない。屋上付近の高い看板は店先と併存してよい（2026-12-12）。
  * 店データも全域は読まず、看板タイルの近傍の店タイル
@@ -27,6 +29,12 @@ import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTile
 import type { Terrain } from './Terrain.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
 import { atlasLayout, retainedMargin } from './textureMemory.ts'
+import {
+  buildingSignUsageFactor,
+  EMISSIVE_CAPS,
+  nightEmissionUniform,
+  setNightEmission,
+} from './nightEmission.ts'
 
 /** [x, z, 外向きx, 外向きz, 看板の幅, 看板中心の高さ（地面から）, 用途クラス, 名前] */
 type SignData = [number, number, number, number, number, number, number, string]
@@ -54,6 +62,34 @@ const BAND: Record<number, string> = {
   8: '#44506a',
   9: '#6a5a3a',
   10: '#5c5c5c',
+}
+
+/**
+ * 発光の昼夜追随（Muse35）。従来は emissiveIntensity 0.4 固定で、
+ * 昼も夜も同じ強さで光っていた。共有発光度（nightEmission.ts。
+ * applySkyToBuildings が毎フレーム更新）で昼0.08→夜0.52へ連続的に
+ * 移し、用途係数 aGlow（店舗・宿泊は明るく住宅・倉庫は控えめ）を掛ける。
+ * アトラス・描画命令は従来どおり（属性1つ追加のみ）。
+ */
+function applyEmissionPatch(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uEmission = nightEmissionUniform
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uEmission;\nvarying float vGlow;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          float e = uEmission * uEmission * (3.0 - 2.0 * uEmission);
+          float dayScale = ${EMISSIVE_CAPS.buildingSignDay.toFixed(3)} / ${EMISSIVE_CAPS.buildingSignNight.toFixed(3)};
+          totalEmissiveRadiance *= mix(dayScale, 1.0, e) * vGlow;
+        }`,
+      )
+  }
+  mat.customProgramCacheKey = () => 'building-sign-emission'
 }
 
 interface Chunk {
@@ -282,6 +318,16 @@ export class BuildingSigns {
     return work
   }
 
+  /**
+   * 夜の強さ（0〜1）を共有発光度へ反映する。現行の接続では
+   * applySkyToBuildings が天候込みの発光度を毎フレーム書くため
+   * 呼び出しは不要だが、Game.ts 側で明示接続する場合の入口として残す。
+   * dispose は既存の chunk 破棄（material.dispose）で足りる。
+   */
+  setNight(night: number): void {
+    setNightEmission(Math.max(nightEmissionUniform.value, night))
+  }
+
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     const view = Math.min(radius, VIEW_DIST)
     this.lastX = x
@@ -357,10 +403,12 @@ export class BuildingSigns {
       roughness: 0.6,
       emissive: 0xffffff,
       emissiveMap: texture,
-      emissiveIntensity: 0.4,
+      // 夜の上限。昼は applyEmissionPatch が共有発光度で沈める
+      emissiveIntensity: EMISSIVE_CAPS.buildingSignNight,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     })
+    applyEmissionPatch(material)
     // 途中で失敗しても呼び出し側が解放できるよう先に持たせる
     chunk.texture = texture
     chunk.material = material
@@ -368,9 +416,12 @@ export class BuildingSigns {
     const n = chunk.signs.length
     const pos = new Float32Array(n * 4 * 3)
     const uv = new Float32Array(n * 4 * 2)
+    const glow = new Float32Array(n * 4)
     const idx = new Uint32Array(n * 6)
     chunk.signs.forEach((s, i) => {
       const [x, z, ox, oz, w, y] = s
+      // 用途係数は看板ごとに安定（再生成しても同じ値）
+      glow.fill(buildingSignUsageFactor(s[6]), i * 4, i * 4 + 4)
       const h = w * (CELL_H / CELL_W)
       const groundY = this.terrain?.sample(x, z) ?? 0
       const cy = groundY + y
@@ -406,6 +457,7 @@ export class BuildingSigns {
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    geo.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1))
     geo.setIndex(new THREE.BufferAttribute(idx, 1))
     geo.computeBoundingSphere()
     const mesh = new THREE.Mesh(geo, material)

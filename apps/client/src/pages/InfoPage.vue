@@ -5,6 +5,7 @@
  */
 import { RouterLink } from 'vue-router'
 import SiteFooter from '../components/SiteFooter.vue'
+import { DONATION_INFO } from '../game/ui/loadingTips.ts'
 </script>
 
 <template>
@@ -30,10 +31,12 @@ import SiteFooter from '../components/SiteFooter.vue'
 
       <section class="card">
         <h2>寄付のお願い</h2>
-        <p>エノキ電気は寄付によってプロジェクトを維持しています。皆様からの寄付をお待ちしております。</p>
+        <p>エノキ電気は寄付によってプロジェクトを維持しています。皆様からの寄付をお待ちしております。寄付は任意です。</p>
         <p>
-          Twitter（<a href="https://twitter.com/jikantoki" target="_blank" rel="noopener">@jikantoki</a>）のDMもしくは
-          <a href="mailto:info@enoki.xyz">info@enoki.xyz</a> 宛にAmazonギフトカードまたはPayPayを送って頂けますと大変励みになります
+          {{ DONATION_INFO.methods }}を、X（旧Twitter）
+          <a href="https://twitter.com/jikantoki" target="_blank" rel="noopener">{{ DONATION_INFO.xAccount }}</a> のDMもしくは
+          <a :href="`mailto:${DONATION_INFO.email}`">{{ DONATION_INFO.email }}</a>
+          宛にお送り頂けますと大変励みになります。ゲーム内の特典や優遇はありません。
         </p>
       </section>
 

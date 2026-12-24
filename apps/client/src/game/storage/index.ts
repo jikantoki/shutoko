@@ -26,6 +26,33 @@ export {
   type MapCacheStats,
 } from './mapCache.ts'
 export {
+  DataLoadGuardError,
+  JSON_MAX_BYTES,
+  LEGACY_NETWORK_MAX_BYTES,
+  LEGACY_TERRAIN_MAX_BYTES,
+  MANIFEST_MAX_BYTES,
+  assertLegacyFallbackAllowed,
+  fetchBytesGuarded,
+  isDataLoadGuardError,
+  manifestFingerprint,
+  probeManifest,
+  probeRemoteFile,
+  probeRemoteSize,
+  readBodyGuarded,
+  type DataLoadGuardCode,
+  type GuardedFetchOptions,
+  type ManifestParseResult,
+  type ManifestProbe,
+  type RemoteFileProbe,
+} from './fetchGuard.ts'
+export {
+  MAP_CACHE_BUDGET_FRACTION,
+  MAP_CACHE_MAX_BUDGET_BYTES,
+  clearMapCache,
+  getMapCache,
+  mapCacheStats,
+} from './mapCachePolicy.ts'
+export {
   cachedFetch,
   createCachedFetch,
   isCacheableMapUrl,
