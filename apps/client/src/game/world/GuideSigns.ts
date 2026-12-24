@@ -59,7 +59,13 @@ import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/sha
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
-import { isGreenSignFork, isRestAreaName, prefRouteLabel } from './guideSignFork.ts'
+import {
+  exitGuidableFromAny,
+  isGreenSignFork,
+  isRestAreaName,
+  prefRouteLabel,
+  selectGreenForkOuts,
+} from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
 
@@ -628,7 +634,7 @@ export class GuideSigns {
       // 分岐でないノードの走査も刻む（首都高のノード数ぶん回るため）
       if (++scan % 512 === 0) yield
       const ins = inOf.get(node) ?? []
-      if (outs.length !== 2 || ins.length === 0) continue
+      if (outs.length < 2 || ins.length === 0) continue
       const main = ins.reduce((a, b) => (b.lanes > a.lanes ? b : a))
       if (!isGreenSignFork(main)) continue
       const n = main.pointCount - 1
@@ -644,7 +650,14 @@ export class GuideSigns {
         const i = Math.min(e.segmentAt(s) + 1, e.pointCount - 1)
         return (e.xs[i] - nx) * rx + (e.zs[i] - nz) * rz
       }
-      const [a, b] = outs
+      // 3分岐以上（本線＋出口＋JCT が同一ノード等）は従来無言で欠落していた。
+      // 本線の続きと最も大きく分かれる分岐の2枚構成に落としてでも案内する
+      const picked = selectGreenForkOuts(
+        outs.map((e) => ({ e, link: e.link, lanes: e.lanes, name: e.name, ref: e.ref, side: side(e) })),
+        main,
+      )
+      if (!picked) continue
+      const [a, b] = [picked[0].e, picked[1].e]
       const sa = side(a), sb = side(b)
       const left = sa < sb ? a : b
       const right = left === a ? b : a
@@ -1439,10 +1452,18 @@ export class GuideSigns {
     // 近接交差点を統合した場合は、奥側の交差点で曲がる方向も含める
     const exits: { edge: Edge; angle: number }[] = []
     const seenExit = new Set<number>()
+    // 常時禁止（右左折禁止・指定方向外）の流出は案内しない。
+    // 規制標識（RegSigns）は禁止を出しているのに青看板がその方向を案内する
+    // 矛盾を防ぐ。時間帯規制は時刻で可否が変わるため除外しない。
+    // 統合した進入エッジのどれかから行ける方向は案内する
     for (const from of merged) {
       for (const id of from.next) {
         const e = net.allEdgeById(id)
         if (!e || e.kind === 'motorway' || e.link || seenExit.has(e.id)) continue
+        // その流出へ実際に進める進入エッジだけを禁止判定の対象にする
+        // （進めない進入エッジに禁止が無いことを根拠に案内しない）
+        const banSources = merged.filter((m) => m.next.includes(e.id)).map((m) => m.turnBans)
+        if (!exitGuidableFromAny(banSources, e.id)) continue
         const angle = angleDiff(heading, headingAtStart(e))
         if (Math.abs(angle) > 2.6) continue // Uターン
         seenExit.add(e.id)
