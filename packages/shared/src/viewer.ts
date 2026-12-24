@@ -27,7 +27,7 @@
  * 1回だけ行い、同じバッファを全観覧者へ配る。
  */
 import { createSample, RoadNetwork } from './network.ts'
-import { isBicycleType, type TrafficSim } from './traffic.ts'
+import { edgeGeom, isBicycleType, type TrafficSim } from './traffic.ts'
 
 /** バイナリの先頭バイト（交通スナップショットは 1、渋滞情報は 2） */
 export const MSG_VIEWER_MOB = 3
@@ -58,8 +58,9 @@ function coordShift(net: RoadNetwork): number {
   let shift = shiftCache.get(net)
   if (shift !== undefined) return shift
   let extent = 0
-  for (const e of net.allEdges) {
-    extent = Math.max(extent, Math.abs(e.cx) + e.radius, Math.abs(e.cz) + e.radius)
+  const { cx, cz, radius } = edgeGeom(net)
+  for (let i = 0; i < cx.length; i++) {
+    extent = Math.max(extent, Math.abs(cx[i]) + radius[i], Math.abs(cz[i]) + radius[i])
   }
   shift = 0
   // 値の範囲は 0..65534（0xFFFF は「いない」）なので、刻み × 32767 まで届く

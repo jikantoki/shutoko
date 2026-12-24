@@ -1,0 +1,6 @@
+{
+  "title": "昼夜・雨・水面・車両・道路・公園・トンネルの画像確認",
+  "scenarios": ["graphics"],
+  "unitTests": ["r2-asphalt", "r2-water", "r2-daynight", "r2-car-visuals", "water"],
+  "config": { "quality": "high", "width": 1920, "height": 1080 }
+}
