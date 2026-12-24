@@ -39,6 +39,10 @@
  *                       片持ち式に掲げ、近接するものは1枚にまとめ、同じ進入
  *                       方向に青看板がある場合は重なるので出さない。
  *                       表示できる内容が何もない青看板も出さない
+ *   入口（緑）         … 一般道から首都高・高速道路の入口ランプへ向かう進入方向の
+ *                       約100m手前に、入口名・路線名・方面・曲がる向きを出す。
+ *                       同じ進入方向から2方向の入口へ行ける場合は1枚にまとめる。
+ *                       出口ランプ・JCT渡り線・PA/SA入口には出さない
  *   路線番号           … 国道（おにぎり型）・都道（六角形＋路線名の補助標識）・首都高速（緑の盾型）を、
  *                       道路沿いに一定間隔で立てる。番号・路線名はエッジの ref / name から自動で作る。
  *                       青看板が出る規模の交差点では、通過した直後（20m先）にも
@@ -59,9 +63,26 @@ import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/sha
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
-import { isGreenSignFork, isRestAreaName, prefRouteLabel } from './guideSignFork.ts'
+import {
+  exitGuidableFromAny,
+  isGreenSignFork,
+  isRestAreaName,
+  prefRouteLabel,
+  selectGreenForkOuts,
+} from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
+import { roadTextPlacements } from './roadMarkings/roadText.ts'
+import { guideMarkingBrightness } from './roadMarkings/markingRules.ts'
+import {
+  entranceArrow,
+  entranceText,
+  entranceTitle,
+  isEntranceApproach,
+  isEntranceRamp,
+  type EntranceArrow,
+  type EntranceText,
+} from './guideSignEntrance.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -85,7 +106,7 @@ const TUNNEL_CEILING = 5.5
 const TUNNEL_SIGN_H = 1.0
 const TUNNEL_SIGN_BOTTOM = TUNNEL_CEILING - 0.1 - TUNNEL_SIGN_H
 
-type Kind = 'green' | 'blue' | 'blueDest' | 'marking' | 'route'
+type Kind = 'green' | 'blue' | 'blueDest' | 'entrance' | 'marking' | 'route'
 
 /** 路線番号看板のシールド1枚分 */
 interface RouteShield {
@@ -170,6 +191,21 @@ interface BlueDistanceRow {
   km?: number
 }
 
+/** 入口案内1方向分（同じ進入方向から複数入口へ行ける場合は複数並ぶ） */
+interface EntranceEntry extends EntranceText {
+  en?: string
+  /** 路線名2文字（都環・湾岸など。盾型シールド用） */
+  label?: string
+  arrow: EntranceArrow
+}
+
+interface EntranceSign {
+  header: string
+  /** 「100m先」など。近い場合は出さない */
+  distLabel?: string
+  entries: EntranceEntry[]
+}
+
 interface BlueSign {
   straight?: BlueDest
   left?: BlueDest
@@ -196,6 +232,8 @@ interface Spec {
   panels: Panel[]
   /** 青看板（交差点案内）の内容 */
   blue?: BlueSign
+  /** 入口案内（一般道から高速入口へ）の内容 */
+  entrance?: EntranceSign
   /** 路線番号看板の内容 */
   route?: RouteSign
   /** 青看板: 柱の位置（板の中心から。左がマイナス） */
@@ -211,6 +249,8 @@ interface Spec {
   spanR?: number
   /** トンネル内の小型看板（天井から吊るす）／トンネル内で壁の内側へ寄せた路線番号標識 */
   tunnel?: boolean
+  /** 路面文字（marking のみ。止まれ・バス専用・速度数字等。矢印なしで文字だけ描く） */
+  roadText?: string
   key: string
 }
 
@@ -274,7 +314,7 @@ export interface GuideSignsProgress {
 
 const GREEN = '#0a6b3a'
 const BLUE = '#0a62ad'
-const NEAR = { green: 900, blue: 320, blueDest: 320, marking: 700, route: 300 }
+const NEAR = { green: 900, blue: 320, blueDest: 320, entrance: 500, marking: 700, route: 300 }
 
 /** 「首都高速都心環状線」→「都心環状線」 */
 function shortRoute(name: string): string {
@@ -327,6 +367,8 @@ export class GuideSigns {
   /** 看板の裏側・側面（ただの金属板。シルバーで、夜間の発光は乗せない） */
   private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private glow = 0.2
+  /** 路面標示（分岐矢印・路面文字）の明るさ */
+  private markingBrightness = guideMarkingBrightness(0)
 
   private readonly nowFn: () => number
   private readonly queue: GuideSignJobQueue
@@ -336,7 +378,7 @@ export class GuideSigns {
   private readonly autoStart: boolean
   private disposedFlag = false
   private initialPlannedFlag = false
-  private initialJobsLeft = 4
+  private initialJobsLeft = 6
   private plannedWaiters: ((planned: boolean) => void)[] = []
   private pumpHandle: unknown = null
   private pumpUsesRaf = false
@@ -367,7 +409,7 @@ export class GuideSigns {
     this.meshBudgetMs = options.meshBudgetMs ?? 1.2
     this.autoStart = options.autoStart !== false
     if (options.focus) this.setFocus(options.focus.x, options.focus.z, options.focus.front)
-    // 順序は従来どおり緑→青→道路名→路線番号。重複判定・間隔判定・
+    // 順序は従来どおり緑→青→道路名→入口→路線番号。重複判定・間隔判定・
     // 青看板との重なり判定・通過直後の路線番号がこの順序に依存するため、
     // 優先度で入れ替えない。addEdges（走行中の近傍追加）は青の後・
     // 道路名の前に割り込ませる（優先度25）。青との重なり判定が済んでから
@@ -383,7 +425,9 @@ export class GuideSigns {
     this.queue.enqueue('guide-green', 10, this.buildGreenSteps(), settleInitial)
     this.queue.enqueue('guide-blue', 20, this.buildBlueSignsSteps(), settleInitial)
     this.queue.enqueue('guide-blue-dest', 30, this.buildBlueDestSteps(), settleInitial)
+    this.queue.enqueue('guide-entrance', 35, this.buildEntranceSteps(), settleInitial)
     this.queue.enqueue('guide-route', 40, this.buildRouteSignsSteps(), settleInitial)
+    this.queue.enqueue('guide-road-text', 45, this.buildRoadTextSteps(), settleInitial)
     this.schedulePump()
   }
 
@@ -523,6 +567,8 @@ export class GuideSigns {
     this.frameMat.dispose()
     this.silverMat.dispose()
     this.root.clear()
+    this.entranceRampsByNode = null
+    this.entranceInfoByRamp.clear()
     this.pendingMeshCount = 0
     const waiters = this.plannedWaiters
     this.plannedWaiters = []
@@ -582,6 +628,16 @@ export class GuideSigns {
   /** 道路名看板（行き先）の枚数と、青看板と重なるため出さなかった数 */
   blueDestCount = 0
   blueDestSkippedOverlap = 0
+  /** 入口案内の枚数・案内した入口方向数と、近すぎる/重なるため出さなかった進入方向数 */
+  entranceCount = 0
+  entranceDirectionCount = 0
+  entranceSkippedOverlap = 0
+  /** 入口ランプ候補（開始ノード→ランプ）と、ランプごとの合流先・表示文字の覚え */
+  private entranceRampsByNode: Map<number, Edge[]> | null = null
+  private entranceInfoByRamp = new Map<
+    number,
+    { main: Edge; text: EntranceText; en?: string } | null
+  >()
   /** 青看板の交差道路名の内訳（左右同じ／左右で違う／片側だけ／なし） */
   readonly blueCrossNameCounts = { same: 0, different: 0, oneSide: 0, none: 0 }
   /** 20m以内の近接交差点で1枚にまとめた進入方向グループ数と、吸収した進入エッジ数 */
@@ -628,7 +684,7 @@ export class GuideSigns {
       // 分岐でないノードの走査も刻む（首都高のノード数ぶん回るため）
       if (++scan % 512 === 0) yield
       const ins = inOf.get(node) ?? []
-      if (outs.length !== 2 || ins.length === 0) continue
+      if (outs.length < 2 || ins.length === 0) continue
       const main = ins.reduce((a, b) => (b.lanes > a.lanes ? b : a))
       if (!isGreenSignFork(main)) continue
       const n = main.pointCount - 1
@@ -644,7 +700,14 @@ export class GuideSigns {
         const i = Math.min(e.segmentAt(s) + 1, e.pointCount - 1)
         return (e.xs[i] - nx) * rx + (e.zs[i] - nz) * rz
       }
-      const [a, b] = outs
+      // 3分岐以上（本線＋出口＋JCT が同一ノード等）は従来無言で欠落していた。
+      // 本線の続きと最も大きく分かれる分岐の2枚構成に落としてでも案内する
+      const picked = selectGreenForkOuts(
+        outs.map((e) => ({ e, link: e.link, lanes: e.lanes, name: e.name, ref: e.ref, side: side(e) })),
+        main,
+      )
+      if (!picked) continue
+      const [a, b] = [picked[0].e, picked[1].e]
       const sa = side(a), sb = side(b)
       const left = sa < sb ? a : b
       const right = left === a ? b : a
@@ -896,6 +959,50 @@ export class GuideSigns {
 
   private static gridKey(x: number, z: number, cell: number): number {
     return (Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768)
+  }
+
+  /**
+   * 路面文字（止まれ・バス専用/優先・最高速度数字）。
+   * データのある規制だけを描く（roadMarkings/roadText.ts）。初期計画は
+   * 常駐エッジ分、addEdges では追加エッジ分だけを足す。
+   */
+  private *buildRoadTextSteps(onlyIds?: Set<number>): Generator<void, void, void> {
+    const net = this.net
+    let scan = 0
+    for (const e of net.simEdges) {
+      if (++scan % 1024 === 0) yield
+      if (onlyIds && !onlyIds.has(e.id)) continue
+      if (e.link) continue
+      const placements = roadTextPlacements(e)
+      for (const pl of placements) {
+        const off = RoadNetwork.laneOffset(e, pl.lane)
+        const ms = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+        net.sample(e, pl.at, off, ms)
+        // 近傍に同じ文字が既にあれば重複させない（addEdges の再投入対策）
+        let dup = false
+        this.specsNear(ms.x, ms.z, 8, (sp) => {
+          if (sp.roadText === pl.text && Math.hypot(sp.x - ms.x, sp.z - ms.z) < 8) {
+            dup = true
+            return true
+          }
+          return false
+        })
+        if (dup) continue
+        this.addSpec({
+          kind: 'marking',
+          x: ms.x,
+          y: ms.y + 0.07,
+          z: ms.z,
+          yaw: Math.atan2(-ms.dz, ms.dx),
+          w: 1.7,
+          h: 8,
+          panels: [],
+          span: 0,
+          roadText: pl.text,
+          key: `rt|${pl.text}`,
+        })
+      }
+    }
   }
 
   private *buildJunctionGridSteps(): Generator<void, void, void> {
@@ -1224,6 +1331,248 @@ export class GuideSigns {
   }
 
   // ---------------------------------------------------------------
+  // 入口案内（一般道から首都高・高速道路の入口ランプへ）
+  // 入口ランプは一般道の進入エッジが終わるノードから始まるため、
+  // ノードで進入方向と結び付ける。先が本線へ合流するランプだけを
+  // 対象にし、出口ランプ・JCT渡り線・PA/SA入口は出さない。
+  // 同じ進入方向から複数方向の入口へ行ける場合は1枚にまとめる
+  // ---------------------------------------------------------------
+  private *buildEntranceRampIndexSteps(): Generator<void, void, void> {
+    if (this.entranceRampsByNode) return
+    const map = new Map<number, Edge[]>()
+    let scan = 0
+    for (const e of this.net.simEdges) {
+      if (++scan % 2048 === 0) yield
+      if (!isEntranceRamp(e)) continue
+      ;(map.get(e.from) ?? map.set(e.from, []).get(e.from)!).push(e)
+    }
+    this.entranceRampsByNode = map
+  }
+
+  /**
+   * 入口ランプの合流先本線と表示文字。ランプをたどって本線（ランプでない
+   * motorway）へ届かなければ入口ではない（一般道へ降りる出口・行き止まり）。
+   * 分岐して一般道へ降りる枝があっても、本線へ届く枝があれば入口として扱う
+   */
+  private entranceInfo(
+    ramp: Edge,
+  ): { main: Edge; text: EntranceText; en?: string } | null {
+    const cached = this.entranceInfoByRamp.get(ramp.id)
+    if (cached !== undefined) return cached
+    const net = this.net
+    let main: Edge | null = null
+    const seen = new Set<number>()
+    const stack: { edge: Edge; len: number }[] = [{ edge: ramp, len: 0 }]
+    while (stack.length && !main) {
+      const { edge, len } = stack.pop()!
+      if (seen.has(edge.id) || len > 3000 || edge.kind !== 'motorway') continue
+      seen.add(edge.id)
+      if (!edge.link) {
+        main = edge
+        break
+      }
+      const nexts = [
+        ...edge.next.map((id) => net.allEdgeById(id)).filter((x): x is Edge => !!x),
+        ...(this.edgesFrom?.get(edge.to) ?? []),
+      ]
+      // 本線へ直接つながる枝を先に見る（合流先の路線名を安定させる）。
+      // stack は後入れ先出しなので、優先度の低い枝から積む
+      nexts.sort((a, b) => Number(b.link) - Number(a.link) || a.lanes - b.lanes)
+      for (const nx of nexts) {
+        if (nx.kind === 'motorway') stack.push({ edge: nx, len: len + edge.length })
+      }
+    }
+    if (!main) {
+      this.entranceInfoByRamp.set(ramp.id, null)
+      return null
+    }
+    // 合流先の名前・番号・行き先が欠けていれば、本線を少し先までたどって拾う
+    let mainName = main.name
+    let mainRef = main.ref
+    let mainDest = main.dest
+    let cur: Edge | undefined = main
+    let scanned = 0
+    const visited = new Set<number>()
+    while (cur && scanned < 1500 && (!mainName || !mainRef || !mainDest) && !visited.has(cur.id)) {
+      visited.add(cur.id)
+      scanned += cur.length
+      if (!mainName && cur.name) mainName = cur.name
+      if (!mainRef && cur.ref) mainRef = cur.ref
+      if (!mainDest && cur.dest) mainDest = cur.dest
+      cur = cur.next
+        .map((id) => net.allEdgeById(id))
+        .filter((x): x is Edge => !!x && x.kind === 'motorway' && !x.link)
+        .sort((a, b) => Number(b.name === mainName && !!mainName) - Number(a.name === mainName && !!mainName) || b.lanes - a.lanes)[0]
+    }
+    const x = ramp.xs[0]
+    const z = ramp.zs[0]
+    const jname = this.junctionNameNear(x, z)
+    const info = this.exitInfoAt(x, z, jname)
+    if (isRestAreaName(jname) || isRestAreaName(ramp.dest) || isRestAreaName(info?.name)) {
+      this.entranceInfoByRamp.set(ramp.id, null)
+      return null
+    }
+    const text = entranceText({
+      junctionName: jname,
+      infoName: info?.name,
+      rampDest: ramp.dest,
+      mainName,
+      mainRef,
+      mainDest,
+    })
+    const result = {
+      main,
+      text,
+      en: signEnglish(info?.en) || englishOf(text.name) || undefined,
+    }
+    this.entranceInfoByRamp.set(ramp.id, result)
+    return result
+  }
+
+  private *buildEntranceSteps(
+    only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; candidates?: Edge[]; groundCandidates?: Edge[] },
+  ): Generator<void, void, void> {
+    const net = this.net
+    yield* this.buildJunctionGridSteps()
+    yield* this.buildEdgesFromSteps()
+    yield* this.buildEntranceRampIndexSteps()
+    const rampsByNode = this.entranceRampsByNode!
+    // 進入方向ごとに、そこから行ける入口方向を集める
+    const groups = new Map<number, { approach: Edge; entries: EntranceEntry[]; rampIds: Set<number> }>()
+    const collect = (approach: Edge) => {
+      if (!isEntranceApproach(approach) || approach.length < 10) return
+      const ramps = rampsByNode.get(approach.to)
+      if (!ramps?.length) return
+      let group = groups.get(approach.id)
+      if (!group) {
+        group = { approach, entries: [], rampIds: new Set() }
+        groups.set(approach.id, group)
+      }
+      for (const ramp of ramps) {
+        if (group.rampIds.has(ramp.id)) continue
+        const arrow = entranceArrow(angleDiff(headingAtEnd(approach), headingAtStart(ramp)))
+        if (!arrow) continue
+        const info = this.entranceInfo(ramp)
+        if (!info) continue
+        group.rampIds.add(ramp.id)
+        const entry: EntranceEntry = {
+          ...info.text,
+          en: info.en,
+          label: expresswayLabel(info.text.route) || undefined,
+          arrow,
+        }
+        // 同じ進入方向で同じ案内が二重になるランプ（分離した入口車線等）は1方向にまとめる
+        const dup = group.entries.some(
+          (e) => e.arrow === entry.arrow && e.name === entry.name && e.route === entry.route && e.dest === entry.dest,
+        )
+        if (!dup) group.entries.push(entry)
+      }
+    }
+    let scan = 0
+    if (only) {
+      for (const e of only.groundCandidates ?? []) {
+        if (++scan % 1024 === 0) yield
+        if (only.ids.has(e.id)) collect(e)
+      }
+      // 入口ランプ自体が新しく常駐した場合は、既存の一般道進入方向も探す
+      // （通常は粗グラフでランプが常駐しているため、この走査はまれ）
+      const addedRampNodes = new Set(
+        (only.candidates ?? []).filter((e) => isEntranceRamp(e)).map((e) => e.from),
+      )
+      if (addedRampNodes.size) {
+        scan = 0
+        for (const e of net.groundEdges) {
+          if (++scan % 2048 === 0) yield
+          if (!addedRampNodes.has(e.to)) continue
+          if (Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius > only.radius + 500) continue
+          collect(e)
+        }
+      }
+    } else {
+      for (const e of net.groundEdges) {
+        if (++scan % 2048 === 0) yield
+        // 入口ランプの開始ノードで終わる進入方向だけが対象（大半はここで落ちる）
+        if (rampsByNode.has(e.to)) collect(e)
+      }
+    }
+
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const arrowOrder = { left: 0, up: 1, right: 2 } as const
+    for (const group of groups.values()) {
+      yield
+      if (!group.entries.length) continue
+      const entries = [...group.entries]
+        .sort((a, b) => arrowOrder[a.arrow] - arrowOrder[b.arrow] || a.route.localeCompare(b.route) || a.name.localeCompare(b.name))
+        .slice(0, 3)
+      const approach = group.approach
+      let place = this.bluePlacement(approach, undefined, smp, 100, false)
+      if (!place || place.dist < 25) {
+        this.entranceSkippedOverlap++
+        continue
+      }
+      const overlaps = (x: number, z: number, yaw: number, kinds: Kind[], dist: number): boolean => {
+        let hit = false
+        this.specsNear(x, z, dist, (sp) => {
+          if (
+            kinds.includes(sp.kind) &&
+            Math.hypot(sp.x - x, sp.z - z) < dist &&
+            Math.abs(angleDiff(sp.yaw, yaw)) < 0.5
+          ) {
+            hit = true
+            return true
+          }
+          return false
+        })
+        return hit
+      }
+      // 同じ進入方向の入口案内が既にあれば二重に立てない（addEdges の再投入・分離車線）
+      if (overlaps(place.x, place.z, place.yaw, ['entrance'], 45)) continue
+      // 青看板・道路名看板と重なる場合は、もう少し手前へ逃がす。逃がせなければ
+      // 板を重ねずに見送る（入口が近いこと自体は青看板の行き先でも分かる）
+      if (overlaps(place.x, place.z, place.yaw, ['blue', 'blueDest'], 30)) {
+        const farther = this.bluePlacement(approach, undefined, smp, 160, false)
+        if (farther && farther.dist >= 130 && !overlaps(farther.x, farther.z, farther.yaw, ['blue', 'blueDest', 'entrance'], 30)) {
+          place = farther
+        } else {
+          this.entranceSkippedOverlap++
+          continue
+        }
+      }
+      const header = entries.some((e) => e.header === '首都高速入口') ? '首都高速入口' : '高速入口'
+      const distLabel = place.dist >= 60 ? `${Math.round(place.dist / 10) * 10}m先` : undefined
+      const entrance: EntranceSign = { header, distLabel, entries }
+      // 入口名・路線・方面・矢印を読む板なので、青看板より少し大きくする。
+      // トンネル内は天井に収まる小型のまま（bluePlacement が縮小済み）
+      const W = place.tunnel ? place.W : Math.min(7.6, Math.max(place.W * 1.35, 3.4 + entries.length * 1.5))
+      const H = place.tunnel ? place.H : Math.max(place.H * 1.15, entries.length > 1 ? 2.6 : 2.3)
+      const key =
+        `e|${place.tunnel ? 't|' : ''}${header}|${distLabel ?? ''}|` +
+        entries.map((e) => `${e.arrow}:${e.name}:${e.en ?? ''}:${e.route}:${e.ref}:${e.label ?? ''}:${e.dest}`).join('|')
+      this.addSpec({
+        kind: 'entrance',
+        x: place.x,
+        // 板を大きくした分だけ中心を上げ、下端の clearance を保つ
+        y: place.y + (H - place.H) / 2,
+        z: place.z,
+        yaw: place.yaw,
+        w: W,
+        h: H,
+        panels: [],
+        entrance,
+        poleZ: place.poleLateral - place.boardLateral,
+        blueLanes: place.lanes,
+        blueDist: place.dist,
+        blueLateral: place.boardLateral,
+        span: 0,
+        tunnel: place.tunnel || undefined,
+        key,
+      })
+      this.entranceCount++
+      this.entranceDirectionCount += entries.length
+    }
+  }
+
+  // ---------------------------------------------------------------
   // 青看板（片道2車線以上の道路が交わる信号交差点の案内標識）
   // ---------------------------------------------------------------
   private *buildBlueSignsSteps(
@@ -1439,10 +1788,18 @@ export class GuideSigns {
     // 近接交差点を統合した場合は、奥側の交差点で曲がる方向も含める
     const exits: { edge: Edge; angle: number }[] = []
     const seenExit = new Set<number>()
+    // 常時禁止（右左折禁止・指定方向外）の流出は案内しない。
+    // 規制標識（RegSigns）は禁止を出しているのに青看板がその方向を案内する
+    // 矛盾を防ぐ。時間帯規制は時刻で可否が変わるため除外しない。
+    // 統合した進入エッジのどれかから行ける方向は案内する
     for (const from of merged) {
       for (const id of from.next) {
         const e = net.allEdgeById(id)
         if (!e || e.kind === 'motorway' || e.link || seenExit.has(e.id)) continue
+        // その流出へ実際に進める進入エッジだけを禁止判定の対象にする
+        // （進めない進入エッジに禁止が無いことを根拠に案内しない）
+        const banSources = merged.filter((m) => m.next.includes(e.id)).map((m) => m.turnBans)
+        if (!exitGuidableFromAny(banSources, e.id)) continue
         const angle = angleDiff(heading, headingAtStart(e))
         if (Math.abs(angle) > 2.6) continue // Uターン
         seenExit.add(e.id)
@@ -1974,7 +2331,7 @@ export class GuideSigns {
       let hit = false
       this.specsNear(x, z, 40, (sp) => {
         if (
-          (sp.kind === 'blue' || sp.kind === 'green' || sp.kind === 'blueDest') &&
+          (sp.kind === 'blue' || sp.kind === 'green' || sp.kind === 'blueDest' || sp.kind === 'entrance') &&
           Math.hypot(sp.x - x, sp.z - z) < 40
         ) {
           hit = true
@@ -2233,7 +2590,7 @@ export class GuideSigns {
   // 近くのものだけ作る
   // ---------------------------------------------------------------
   /**
-   * 走行中に常駐した詳細タイル分の青看板・道路名看板を足す。
+   * 走行中に常駐した詳細タイル分の青看板・道路名看板・入口案内を足す。
    * 緑看板・路線番号看板は粗グラフ（幹線・首都高）が全域常駐しているため
    * 初期構築で全域分が揃っており、追加は要らない。
    */
@@ -2254,17 +2611,20 @@ export class GuideSigns {
     function* job(): Generator<void, void, void> {
       yield* self.buildBlueSignsSteps(only)
       yield* self.buildBlueDestSteps(only)
+      yield* self.buildEntranceSteps(only)
+      yield* self.buildRoadTextSteps(only.ids)
     }
     this.queue.enqueue('guide-add-edges', 25, job(), () => this.queuedAddEdges.delete(dedupeKey))
     this.schedulePump()
   }
 
-  /** 遠ざかった青看板・道路名看板を捨てる（緑・路線番号は粗グラフ分として残す） */
+  /** 遠ざかった青看板・道路名看板・入口案内を捨てる（緑・路線番号は粗グラフ分として残す） */
   evictFar(x: number, z: number, keepRadius: number): void {
     if (this.disposedFlag) return
     const before = this.specs.length
     this.specs = this.specs.filter((sp) => {
-      if (sp.kind !== 'blue' && sp.kind !== 'blueDest') return true
+      // 青・道路名・入口案内・路面文字は近傍分だけ保持（緑・路線番号・分岐路面標示は残す）
+      if (sp.kind !== 'blue' && sp.kind !== 'blueDest' && sp.kind !== 'entrance' && !sp.roadText) return true
       return Math.hypot(sp.x - x, sp.z - z) <= keepRadius + 1000
     })
     if (this.specs.length === before) return
@@ -2297,7 +2657,7 @@ export class GuideSigns {
       // 優先順位: 近い順を基本に、前方にあるものと分岐案内（緑・青）を少し繰り上げる。
       // 距離そのものは変えないので、表示距離・標識数は従来どおり
       const frontDot = front && d > 1 ? ((s.x - x) * front.x + (s.z - z) * front.z) / d : 0
-      const kindBonus = s.kind === 'green' ? 60 : s.kind === 'blue' ? 40 : s.kind === 'blueDest' ? 20 : 0
+      const kindBonus = s.kind === 'green' ? 60 : s.kind === 'entrance' ? 50 : s.kind === 'blue' ? 40 : s.kind === 'blueDest' ? 20 : 0
       candidates.push({ spec: s, d, score: d - frontDot * 120 - kindBonus })
       return false
     })
@@ -2329,13 +2689,17 @@ export class GuideSigns {
     }
   }
 
-  /** 夜は少し光って見える（反射材） */
+  /** 夜は少し光って見える（反射材）。路面標示も再帰反射で少し浮かせる */
   setNight(night: number): void {
     this.glow = 0.12 + 0.45 * night
+    this.markingBrightness = guideMarkingBrightness(night)
     // マテリアルはテクスチャキーで共有しているので、共有分だけ更新する
     for (const entry of this.materials.values()) {
-      if (entry.kind === 'marking') continue
-      ;(entry.mat as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+      if (entry.kind === 'marking') {
+        ;(entry.mat as THREE.MeshBasicMaterial).color.setScalar(this.markingBrightness)
+      } else {
+        ;(entry.mat as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+      }
     }
   }
 
@@ -2355,6 +2719,7 @@ export class GuideSigns {
       s.kind === 'marking'
         ? new THREE.MeshBasicMaterial({
             map: tex,
+            color: new THREE.Color(this.markingBrightness, this.markingBrightness, this.markingBrightness),
             transparent: true,
             depthWrite: false,
             polygonOffset: true,
@@ -2508,7 +2873,7 @@ export class GuideSigns {
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
-    if (s.tunnel && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest')) {
+    if (s.tunnel && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest' || s.kind === 'entrance')) {
       // トンネル内小型看板: 門型フレームや支柱は天井・壁に当たるため使わず、
       // 板の裏の梁から天井へ吊り材を伸ばして吊るす（実写のトンネル内看板）
       let bz = 0
@@ -2570,7 +2935,7 @@ export class GuideSigns {
         diag.translate(0.35, 0, z)
         parts.push(diag)
       }
-    } else if (s.kind === 'blue' || s.kind === 'blueDest') {
+    } else if (s.kind === 'blue' || s.kind === 'blueDest' || s.kind === 'entrance') {
       // 片持ち式: 歩道側の太い支柱から水平アーム2本（上下）を板の裏へ伸ばして支える
       // （実写の案内標識の柱。2車線以上では板が道路中央に来るのでアームが長くなり、
       //   張り出しが長いほど支柱・アームを太くし、斜めの吊り材で支える）
@@ -2625,7 +2990,7 @@ export class GuideSigns {
     // トンネル内小型看板は、天井が低い所（Underpass.tunnel）では板も同じだけ下げる（板が上の道路に出ないように。
     // 下端は路面から2.6mより下にはしない）
     let drop = 0
-    if (s.tunnel && this.layout && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest')) {
+    if (s.tunnel && this.layout && (s.kind === 'green' || s.kind === 'blue' || s.kind === 'blueDest' || s.kind === 'entrance')) {
       const roadY = s.y - (TUNNEL_SIGN_BOTTOM + s.h / 2)
       const ceil = this.layout.underpass.ceilingOver(s.x, s.z, roadY)
       if (ceil !== null) drop = Math.min(TUNNEL_SIGN_BOTTOM - 2.6, Math.max(0, TUNNEL_CEILING - ceil))
@@ -2672,6 +3037,23 @@ export class GuideSigns {
       ctx.scale(factor, factor)
       ctx.clearRect(0, 0, 512, 128)
       ctx.fillStyle = 'rgba(235,235,228,0.88)'
+      if (s.roadText) {
+        // 路面文字: 運転者視点で読めるよう進行方向（右）へ縦長に伸ばす。
+        // 文字は進行方向の先から読む向きに並ぶ（実物の路面文字と同じ）
+        ctx.save()
+        ctx.translate(256, 64)
+        ctx.scale(2.6, 1)
+        ctx.font = 'bold 72px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(s.roadText, 0, 2)
+        ctx.restore()
+        const tex = new THREE.CanvasTexture(c)
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.anisotropy = 8
+        this.textures.set(s.key, { tex, refs: 1 })
+        return tex
+      }
       // 矢印（右が進行方向）
       ctx.beginPath()
       ctx.moveTo(500, 64)
@@ -2722,6 +3104,8 @@ export class GuideSigns {
     let rects: PanelRect[] = [{ x0: 0, x1: W, y0: 0, y1: H }]
     if (s.kind === 'green') {
       rects = drawGreen(ctx, s.panels, W, H)
+    } else if (s.kind === 'entrance' && s.entrance) {
+      rects = drawEntrance(ctx, s.entrance, W, H)
     } else if (s.kind === 'route' && s.route) {
       drawRouteSign(ctx, s.route, W, H)
     } else if (s.kind === 'blue' && s.blue) {
@@ -3017,6 +3401,115 @@ function drawExitGantry(ctx: CanvasRenderingContext2D, panels: Panel[], W: numbe
     x += pw + gap * k
   })
   return rects
+}
+
+/**
+ * 入口案内（一般道から高速入口へ）。緑地に、見出し（首都高速入口／高速入口）と
+ * 距離、方向ごとに盾型シールド・入口名・路線名／方面・曲がる向きの矢印を出す。
+ * 同じ進入方向から2方向の入口へ行ける場合は段を分けて1枚にまとめる
+ */
+function drawEntrance(ctx: CanvasRenderingContext2D, sign: EntranceSign, W: number, H: number): PanelRect[] {
+  const M = 4
+  ctx.fillStyle = GREEN
+  ctx.beginPath()
+  ctx.roundRect(M, M, W - M * 2, H - M * 2, H * 0.035)
+  ctx.fill()
+  const ins = H * 0.035
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = Math.max(3, H * 0.014)
+  ctx.beginPath()
+  ctx.roundRect(M + ins, M + ins, W - (M + ins) * 2, H - (M + ins) * 2, H * 0.04)
+  ctx.stroke()
+  ctx.fillStyle = '#ffffff'
+  ctx.textBaseline = 'middle'
+
+  const leftText = (text: string, x: number, y: number, px: number, maxW: number, en = false) => {
+    ctx.font = en ? fontEn(px) : font(px)
+    const w = ctx.measureText(text).width
+    const { sx, sy } = fitScale(w, maxW)
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(sx, sy)
+    ctx.textAlign = 'left'
+    ctx.fillText(text, 0, 0)
+    ctx.restore()
+    ctx.textAlign = 'center'
+  }
+
+  // 見出しと距離
+  const headerH = H * 0.19
+  const headerY = M + headerH / 2
+  leftText(sign.header, H * 0.09, headerY, H * 0.105, W * 0.42)
+  ctx.font = font(H * 0.105)
+  const headerW = Math.min(ctx.measureText(sign.header).width, W * 0.42)
+  ctx.font = fontEn(H * 0.07)
+  if (H * 0.09 + headerW + H * 0.12 + ctx.measureText('ENTRANCE').width < W * 0.72) {
+    ctx.textAlign = 'left'
+    ctx.fillText('ENTRANCE', H * 0.09 + headerW + H * 0.12, headerY + H * 0.008)
+    ctx.textAlign = 'center'
+  }
+  if (sign.distLabel) {
+    ctx.font = fontEn(H * 0.11)
+    const w = ctx.measureText(sign.distLabel).width
+    const { sx, sy } = fitScale(w, H * 0.48)
+    textAt(ctx, sign.distLabel, W - H * 0.3, headerY, sx, sy)
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)'
+  ctx.lineWidth = Math.max(2, H * 0.008)
+  ctx.beginPath()
+  ctx.moveTo(H * 0.07, M + headerH)
+  ctx.lineTo(W - H * 0.07, M + headerH)
+  ctx.stroke()
+
+  const areaY = M + headerH
+  const areaH = H - M - areaY
+  const rowH = areaH / Math.max(1, sign.entries.length)
+  sign.entries.forEach((entry, i) => {
+    const cy = areaY + rowH * (i + 0.5)
+    if (i > 0) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)'
+      ctx.beginPath()
+      ctx.moveTo(H * 0.07, areaY + rowH * i)
+      ctx.lineTo(W - H * 0.07, areaY + rowH * i)
+      ctx.stroke()
+    }
+    // 盾型シールド（路線名2文字＋路線記号）
+    let textX = H * 0.1
+    if (entry.ref || entry.label) {
+      const sw = Math.min(H * 0.58, rowH * 0.78)
+      const sh = rowH * 0.86
+      const sx = H * 0.1 + sw / 2
+      expresswayPath(ctx, sx, cy, sw, sh)
+      ctx.fillStyle = '#007a33'
+      ctx.fill()
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = Math.max(2.5, sh * 0.04)
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      if (entry.label) {
+        ctx.font = font(sh * ([...entry.label].length >= 3 ? 0.19 : 0.24))
+        spaced2(ctx, entry.label, sx, cy - sh * (entry.ref ? 0.27 : 0), sh * 0.2)
+      }
+      if (entry.ref) {
+        const px = sh * (entry.ref.length >= 2 ? 0.4 : 0.46)
+        ctx.font = fontEn(px)
+        const w = ctx.measureText(entry.ref).width
+        textAt(ctx, entry.ref, sx, cy + sh * (entry.label ? 0.18 : 0), Math.min(1, (sw * 0.78) / Math.max(1, w)), 1)
+      }
+      textX += sw + H * 0.09
+    }
+    const arrowX = W - H * 0.34
+    const textW = Math.max(H * 0.8, arrowX - H * 0.34 - textX)
+    const title = entranceTitle(entry)
+    const subParts = [entry.name ? entry.route : '', entry.dest].filter(Boolean)
+    let sub = subParts.join(' ・ ')
+    if (entry.en) sub = sub ? `${sub}  ${entry.en}` : entry.en
+    const titlePx = Math.min(H * 0.24, rowH * (sub ? 0.42 : 0.52))
+    leftText(title, textX, sub ? cy - rowH * 0.17 : cy, titlePx, textW)
+    if (sub) leftText(sub, textX, cy + rowH * 0.25, Math.min(H * 0.125, rowH * 0.27), textW)
+    drawArrow(ctx, arrowX, cy, rowH * 0.66, entry.arrow)
+  })
+  return [{ x0: 0, x1: W, y0: 0, y1: H }]
 }
 
 /**

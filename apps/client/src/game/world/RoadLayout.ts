@@ -589,7 +589,8 @@ export class RoadLayout {
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
             const own = -lw * sc
             lineL = tLine
-            if (tLine < own - 0.2 && cl > -w + 0.01) {
+            // 最小幅0.6m（切れ端のゼブラを出さない）
+              if (tLine < own - 0.6 && cl > -w + 0.01) {
               L.zebra0[i] = tLine
               L.zebra1[i] = own
             }
@@ -599,7 +600,7 @@ export class RoadLayout {
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
             const own = lw * sc
             lineR = tLine
-            if (tLine > own + 0.2 && cr < w - 0.01) {
+            if (tLine > own + 0.6 && cr < w - 0.01) {
               L.zebra0[i] = own
               L.zebra1[i] = tLine
             }

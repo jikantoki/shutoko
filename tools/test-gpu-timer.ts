@@ -21,20 +21,23 @@ function frame() {
 }
 frame()
 assert.equal(timer.emaMs, 9)
+assert.ok(timer.emaAgeMs(performance.now()) < 1000, 'fresh after resolve')
+// R3: 上限は32件（反射込み約8フレーム分）。飽和しても emaMs は
+// 最終正常値を保持する（鮮度で古さを判断する）
 available = false
-for (let i = 0; i < 40; i++) frame()
-assert.equal(outstanding, 8)
-assert.equal(timer.emaMs, null)
+for (let i = 0; i < 60; i++) frame()
+assert.equal(outstanding, 32)
+assert.equal(timer.emaMs, 9)
 disjoint = true
 frame()
 assert.equal(outstanding, 0)
+assert.equal(timer.emaMs, 9, 'disjoint keeps last good value')
+assert.ok(timer.emaAgeMs(performance.now()) > 1000, 'disjoint expires freshness')
 disjoint = false
 available = true
 frame()
 assert.equal(timer.emaMs, 9)
-disjoint = true
-frame()
-assert.equal(timer.emaMs, null)
+assert.ok(timer.emaAgeMs(performance.now()) < 1000, 'fresh again after recovery')
 timer.dispose()
 assert.equal(outstanding, 0)
 console.log('GPU timer saturation, disjoint, recovery OK')

@@ -43,3 +43,8 @@ export function releaseJsonCache(urls?: string[]): void {
   }
   for (const u of urls) cache.delete(u)
 }
+
+/** キャッシュ中の解析済みJSON件数（解放要求の診断用。バイト量は推定しない） */
+export function jsonCacheEntryCount(): number {
+  return cache.size
+}

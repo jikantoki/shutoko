@@ -7,6 +7,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { Game } from '../game/Game.ts'
 import { startScreenWakeLock, stopScreenWakeLock } from '../game/wakeLock.ts'
 import { benchmark, hud, ui } from '../game/state.ts'
+import { inputProfileStore } from '../game/input/profile.ts'
 import HudPanel from '../components/HudPanel.vue'
 import PlateEditor from '../components/PlateEditor.vue'
 import SettingsPanel from '../components/SettingsPanel.vue'
@@ -127,7 +128,15 @@ function closePanel() {
 
 /** 車・ナンバー／設定ダイアログは Esc でも閉じられる（全体地図・他プレイヤー一覧と同じ） */
 function onPanelKey(e: KeyboardEvent) {
-  if (e.code === 'Escape' && panel.value !== 'none') closePanel()
+  // Esc が menu/settings アクションに割り当てられている場合は Input 側のトグルに任せる（二重発火防止）
+  const escBound = (['menu', 'settings'] as const).some((a) =>
+    (inputProfileStore.active.bindings[a] ?? []).some((b) => b.kind === 'key' && b.code === 'Escape'))
+  if (e.code === 'Escape' && panel.value !== 'none' && !escBound) closePanel()
+}
+/** ゲームパッドの Start 等（menu/settings アクション）で設定パネルを開閉する */
+function onInputPanel() {
+  if (panel.value === 'settings') closePanel()
+  else panel.value = 'settings'
 }
 /**
  * ダイアログの外をクリックで閉じる。ダイアログ内からドラッグして外で離した場合も
@@ -138,8 +147,8 @@ function onBackdropClick() {
   if (backdropDown) closePanel()
   backdropDown = false
 }
-onMounted(() => window.addEventListener('keydown', onPanelKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onPanelKey))
+onMounted(() => { window.addEventListener('keydown', onPanelKey); window.addEventListener('shutoko:input-panel', onInputPanel) })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); window.removeEventListener('shutoko:input-panel', onInputPanel) })
 </script>
 
 <template>

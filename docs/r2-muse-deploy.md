@@ -145,6 +145,12 @@
 
 ## 高速デプロイ用コマンド
 
+`bash tools/deploy.sh client` はルートに `node_modules` があり Node.js と npm が使える場合、ホストでビルドする。初回、ルートと各ワークスペースの package.json または package-lock.json の変更時、Node.js・npm・OS・CPU アーキテクチャの変更時に、ルートで `npm ci --include=dev --ignore-scripts --no-audit --no-fund` を自動実行する。Web 配信用のためインストール時のスクリプトは実行しない。node_modules を再作成するので、開発用・Electron 用と共用しないことを推奨する。
+
+確認済みの状態を `node_modules/.shutoko-deploy-deps` に保存し、次回からは Vite の実行ファイルと client・shared の直接依存を検査する。不足やバージョン不一致があれば再インストールする。依存の復元や検査に失敗した場合は配信中の current を切り替えない。依存追加時は package-lock.json もコミットすること。
+
+ホスト環境がない場合、または `DEPLOY_CLIENT_BUILD=docker bash tools/deploy.sh client` を指定した場合は従来の Docker ビルドを使う。依存復旧のテストは `bash tools/test-deploy-client-deps.sh` で実行できる。
+
 ```bash
 # クライアントだけ（サーバー再起動なし。差し替えは一瞬）
 tools/deploy.sh client

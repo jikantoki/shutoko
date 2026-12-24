@@ -7,10 +7,10 @@
  */
 import { PLAYER_CARS, WHEELBASE } from '../apps/client/src/game/vehicles/CarFactory.ts'
 import { DYNAMICS } from '../apps/client/src/game/vehicles/dynamicsSpec.ts'
-import { BikeDynamics, VehicleDynamics, tireCurve } from '../apps/client/src/game/vehicles/vehicleDynamics.ts'
+import { BikeDynamics, VehicleDynamics, tireCurve, wetGrip } from '../apps/client/src/game/vehicles/vehicleDynamics.ts'
 import { Powertrain } from '../apps/client/src/game/vehicles/powertrain.ts'
 import { ENGINES, Gearbox } from '../apps/client/src/game/vehicles/engine.ts'
-import { SteeringFilter } from '../apps/client/src/game/input/steering.ts'
+import { SteeringFilter, steerLimit } from '../apps/client/src/game/input/steering.ts'
 import type { InputState } from '../apps/client/src/game/input/Input.ts'
 import { CAR_MODELS, type CarModel } from '../packages/shared/src/protocol.ts'
 import { isTwoWheelModel } from '../packages/shared/src/plate.ts'
@@ -36,7 +36,9 @@ class Car {
   readonly engine: Powertrain
   readonly filter = new SteeringFilter()
   readonly spec: (typeof PLAYER_CARS)[CarModel]
+  readonly model: CarModel
   constructor(model: CarModel, speed = 0) {
+    this.model = model
     this.spec = PLAYER_CARS[model]
     this.d = new VehicleDynamics(DYNAMICS[model], WHEELBASE[model], this.spec.grip, this.spec.brake ?? 11 * Math.sqrt(this.spec.grip / 10))
     this.bike = isTwoWheelModel(model) ? new BikeDynamics(WHEELBASE[model], this.spec.grip) : null
@@ -48,14 +50,21 @@ class Car {
   step(input: Partial<InputState>, dt = DT): void {
     const i = { ...NEUTRAL, ...input }
     const v = this.vx
-    this.steer = this.filter.update(dt, i, Math.abs(v), 0.6 / (1 + Math.abs(v) / 14), this.d.slipRear)
+    const spec = DYNAMICS[this.model]
+    const limit = steerLimit(v, WHEELBASE[this.model], this.spec.grip * 0.95 * wetGrip(this.wet, v), this.bike ? 0.002 : spec.slipFront * (i.analog ? 0.5 : 0.32))
+    const drift = this.bike || v < 3 ? 0 : Math.atan2(this.vy, v)
+    this.steer = this.filter.update(dt, i, Math.abs(v), limit, this.bike ? 0 : this.d.slipRear, drift)
     const r = Math.min(1.2, Math.max(0, v) / this.spec.maxSpeed)
     let drive = i.throttle * (this.spec.accel * (1 - r * r) + 1.2 * (1 - r))
     if (drive > 0) drive *= this.engine.factor(v)
-    const brake = v > 0 ? i.brake * this.d.brakeMax : 0
+    const brake = v > 0 ? (Math.max(0, i.brake - 0.05) / 0.95) * this.d.brakeMax : 0
     this.engine.update(dt, v, i.throttle, i.brake, false)
-    let resist = -0.00042 * (this.spec.dragScale ?? 1) * v * Math.abs(v)
-    if (Math.abs(v) > 0.1) resist -= (0.15 + this.engine.engineBrake(i.throttle)) * Math.sign(v)
+    const airBase = 0.00042 * (this.spec.dragScale ?? 1) * v * Math.abs(v)
+    const air = airBase * spec.drag
+    if (drive > 0) drive += (air - airBase) * i.throttle
+    if (Math.abs(v) > 0.1) drive -= this.engine.engineBrake(i.throttle) * Math.sign(v)
+    drive = this.engine.deliver(dt, drive)
+    const resist = -air - 0.15 * Math.max(-1, Math.min(1, v / 0.5))
     if (this.bike) {
       this.bike.step(dt, v, this.steer, this.wet, i.handbrake)
       const share = this.bike.longitudinal()
@@ -190,7 +199,7 @@ for (const m of ['sedan', 'compact-sport', 'coupe', 'kei-wagon', 'one-box', 'kei
 }
 {
   const c = corner('sedan', 40, 0.25)
-  const kin = 2.7 / Math.tan(0.25 * (0.6 / (1 + 40 / 3.6 / 14)))
+  const kin = 2.7 / Math.tan(c.car.steer)
   check(Math.abs(c.radius - kin) / kin < 0.15, `ゆるい旋回はほぼ切れ角どおり（半径 ${c.radius.toFixed(1)}m / 幾何 ${kin.toFixed(1)}m）`)
 }
 // 駆動方式: 限界の旋回中に全開にしたときの向きの変化

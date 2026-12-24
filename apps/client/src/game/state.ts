@@ -156,6 +156,10 @@ export const hud = reactive({
   memoryStage: 0,
   /** メモリ逼迫で省メモリ再読み込みを提案中か（段階4。ボタン表示用） */
   memoryReloadSuggested: false,
+  /** 性能詳細（解像度の内訳・最長フレーム。性能表示ONのときだけ更新） */
+  perfDetail: '',
+  /** メモリ判定の詳細（予算・逼迫内訳・主因。性能表示ONのときだけ更新） */
+  memoryDetail: '',
   mode: 'offline' as
     | 'online'
     | 'offline'

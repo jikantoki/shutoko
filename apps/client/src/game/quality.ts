@@ -19,16 +19,27 @@ export const RENDER_SCALES: RenderScale[] = [0.5, 0.75, 1, 1.5, 2]
 export function sanitizeRenderScale(v: unknown): RenderScale {
   return v === 0.5 || v === 0.75 || v === 1.5 || v === 2 ? v : 1
 }
-/** 内部解像度（3D描画のピクセル数）。表示サイズ×解像度倍率×レンダリング解像度×動的解像度 */
+/**
+ * 内部解像度（3D描画のピクセル数）。
+ * 表示サイズ×解像度倍率×レンダリング解像度×動的解像度×メモリ倍率。
+ * 総画素上限がある場合はそれも含める（実効式と一致させる。R3）。
+ */
 export function internalResolution(
   width: number,
   height: number,
   pixelRatio: number,
   renderScale: RenderScale,
   dynamicScale = 1,
+  memoryScale = 1,
+  maxPixels = Infinity,
 ): { width: number; height: number } {
-  const scale = pixelRatio * renderScale * dynamicScale
-  return { width: Math.round(width * scale), height: Math.round(height * scale) }
+  const w = Math.max(1, width)
+  const h = Math.max(1, height)
+  const scale = Math.min(
+    pixelRatio * renderScale * dynamicScale * memoryScale,
+    Math.sqrt(maxPixels / (w * h)),
+  )
+  return { width: Math.round(w * scale), height: Math.round(h * scale) }
 }
 export type AaMode = 'none' | 'fxaa' | 'smaa' | 'msaa' | 'msaa-smaa'
 
@@ -398,34 +409,61 @@ export function preserveDrawingBufferFor(preset: Pick<QualityPreset, 'postFx'>):
  */
 export class DynamicResolution {
   scale = 1
+  /** 直近の変更理由（診断表示用） */
+  lastReason = ''
   private emaMs = 16.7
-  /** GPU 実時間の移動平均（ms）。未計測は NaN */
+  /** GPU 実時間の移動平均（ms）。未計測は NaN。null化で即捨てず鮮度で扱う */
   private emaGpuMs = NaN
-  /**
-   * 次の変更までの待ち時間（ms）。以前はフレーム数（下げ90・上げ450・
-   * 反転900フレーム）で数えていたため、144〜240Hz では待ちが2〜4倍短く
-   * なって描画先の再確保が頻発し、30fps では下げの追随が3秒かかって
-   * いた。60fps 換算の時間（1.5秒/7.5秒/15秒）に直し、リフレッシュ
-   * レートによらず同じ間隔にする。倍率の上限・下限・刻みは変えない。
-   */
+  private gpuAgeMs = Infinity
+  /** 次の変更までの待ち時間（ms） */
   private cooldownMs = 0
   /** 直近の変更方向（1=上げた、-1=下げた、0=なし）。反転時は長く待つ */
   private lastDirection = 0
+  /** 下げ条件の持続時間（ms） */
+  private overMs = 0
+  /** 上げ条件の持続時間（ms） */
+  private underMs = 0
 
   reset(): void {
     this.scale = 1
     this.emaMs = 16.7
     this.emaGpuMs = NaN
+    this.gpuAgeMs = Infinity
     this.cooldownMs = 0
     this.lastDirection = 0
+    this.overMs = 0
+    this.underMs = 0
+    this.lastReason = ''
   }
 
   /**
    * 1フレーム進める。倍率が変わったら true。
    * maxScale は倍率の上限（通常1、最高画質で余力を回すときだけ1超）。
    * gpuMs は GPU 実時間の移動平均（取れない環境では null）。
+   * opts.freezeLower は最終読み込み・ジャンプ準備・メモリ画素上限支配中など、
+   * 下げても負荷が減らない／一時的な重さの間、下げだけを止める
+   * （anti-windup。上げは止めない）。
+   *
+   * R3の是正点:
+   * - 単発スパイク（GC・コンパイル・読み込み）では下げない。EMA入力を
+   *   目標の1.5倍で頭打ちにし、下げ条件の持続（GPU実測あり500ms／
+   *   なし1500ms）を要求する。旧方式はGPUタイマがnull化した瞬間に
+   *   100ms級1回で即0.85まで下がった。
+   * - GPUタイマの一時的なnullで「GPU余力あり」の記憶を捨てない。
+   *   最終正常値を鮮度1秒まで使う。
+   * - 上げ判定はGPU実測がある場合フレームEMA条件を外す。旧方式は
+   *   50Hz表示（フレーム20ms張り付き）等でGPU 4.8msでも永久に
+   *   回復しない死角があった。
+   * - 回復クールダウンを7.5秒→2.5秒（反転15秒→5秒）にし、
+   *   0.60→1.00 の回復を約24秒から約8秒へ。
    */
-  update(frameMs: number, preset: QualityPreset, maxScale = 1, gpuMs: number | null = null): boolean {
+  update(
+    frameMs: number,
+    preset: QualityPreset,
+    maxScale = 1,
+    gpuMs: number | null = null,
+    opts?: { freezeLower?: boolean },
+  ): boolean {
     if (!preset.dynamicResolution) {
       if (this.scale !== 1) {
         this.scale = 1
@@ -435,19 +473,18 @@ export class DynamicResolution {
     }
     if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs >= 250) return false
     const targetMs = 1000 / preset.targetFps
-    // 移動平均の重みは時間で正規化する（60fps で従来の 0.05/フレームと
-    // 同じ。240Hz で4倍速く振れたり、30fps で半分の速さになったりしない）
     const alpha = 1 - Math.pow(0.95, frameMs / (1000 / 60))
-    // 移動平均へ入れる値は目標の3倍で頭打ちにする。読み込み・シェーダー
-    // コンパイル・描画先の再確保のような単発の長いフレーム（50〜100ms級）を
-    // そのまま入れると、1回のスパイクだけで解像度を下げに行き、再確保の
-    // スパイクをもう1回作って黒いチラ付きのきっかけになる。持続的に
-    // 重い場合は頭打ちの値でも平均がしきい値を超えるので下げは効く
-    this.emaMs += (Math.min(frameMs, targetMs * 3) - this.emaMs) * alpha
+    // EMA入力は目標の1.5倍で頭打ち。単発100msでもEMAは閾値を越えず、
+    // 持続的に重い場合だけ平均が上がる
+    this.emaMs += (Math.min(frameMs, targetMs * 1.5) - this.emaMs) * alpha
     if (gpuMs !== null && gpuMs > 0 && gpuMs < 250) {
-      const capped = Math.min(gpuMs, targetMs * 3)
+      const capped = Math.min(gpuMs, targetMs * 1.5)
       this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? capped : this.emaGpuMs + (capped - this.emaGpuMs) * alpha
-    } else this.emaGpuMs = NaN
+      this.gpuAgeMs = 0
+    } else {
+      this.gpuAgeMs += frameMs
+    }
+    const gpuFresh = !Number.isNaN(this.emaGpuMs) && this.gpuAgeMs <= 1000
     if (this.cooldownMs > 0) {
       this.cooldownMs -= frameMs
       return false
@@ -455,30 +492,46 @@ export class DynamicResolution {
     const min = preset.minResolutionScale
     const max = Math.max(1, maxScale)
     let next = this.scale
-    // GPU 実時間が目標に収まっているのにフレーム時間が長いのは CPU 律速
-    // （読み込み・MOB・物理等）で、内部解像度を下げても速くならない。
-    // それでも下げ続けると描画先の再確保だけが繰り返されてチラ付きの
-    // きっかけになるため、GPU に余力がある間は下げない。GPU 実時間が
-    // 取れない環境では従来どおりフレーム時間だけで判定する
-    const gpuHasHeadroom = !Number.isNaN(this.emaGpuMs) && this.emaGpuMs < targetMs * 0.85
-    if (this.emaMs > targetMs * 1.2 && this.scale > min && !gpuHasHeadroom) {
-      // 重い: 目標フレーム時間に収まる倍率を推定して寄せる（1回で最大0.15下げる。
-      // 固定0.05刻みだと下限まで何度も再確保が走り、その間ずっと重いままになる）
-      const desired = this.scale * Math.sqrt((targetMs * 1.02) / this.emaMs)
-      next = Math.max(min, Math.max(this.scale - 0.15, Math.min(this.scale - 0.03, desired)))
-    } else if (this.scale < max && this.emaMs <= targetMs * 1.05 && frameMs <= targetMs * 1.2) {
-      // 余力がある: GPU 実時間を優先し、計測なしの場合はフレーム時間で判定する
-      // （vsync 上限ではフレーム時間が張り付くが、GPU 実時間には余力が現れる。
-      // CPU が詰まってフレーム時間が目標を超えているときは上げない）
-      const headroomMs = Number.isNaN(this.emaGpuMs) ? this.emaMs : this.emaGpuMs
-      if (headroomMs < targetMs * 0.65) {
-        const desired = this.scale * Math.sqrt((targetMs * 0.85) / headroomMs)
+    let reason = ''
+    // 下げ: GPU律速の証明を要求する。GPU実測がある場合はGPU自体が
+    // 目標近傍まで重いことが条件（CPU/GC/読み込みでは下げない）。
+    // 実測が無い場合はフレームEMAの持続で判定する
+    const lowerWanted =
+      !opts?.freezeLower &&
+      this.scale > min &&
+      this.emaMs > targetMs * 1.2 &&
+      (!gpuFresh || this.emaGpuMs > targetMs * 0.92)
+    this.overMs = lowerWanted ? this.overMs + frameMs : 0
+    const lowerSustainedMs = gpuFresh ? 500 : 1500
+    if (lowerWanted && this.overMs >= lowerSustainedMs) {
+      const loadMs = gpuFresh ? this.emaGpuMs : this.emaMs
+      const desired = this.scale * Math.sqrt((targetMs * 1.02) / Math.max(loadMs, targetMs))
+      next = Math.max(min, Math.max(this.scale - 0.1, Math.min(this.scale - 0.03, desired)))
+      reason = gpuFresh
+        ? `GPU律速持続（GPU平均${this.emaGpuMs.toFixed(1)}ms）`
+        : `フレーム時間持続（平均${this.emaMs.toFixed(1)}ms・GPU計測なし）`
+    } else {
+      // 上げ: GPU実測がある場合はフレームEMA条件を外す（vsync張り付き・
+      // CPU律速の死角を無くす）。実測が無い場合は従来条件
+      const raiseWanted =
+        this.scale < max &&
+        (gpuFresh
+          ? // フレームEMA条件は緩める（50Hz張り付き20msでも回復）が、
+            // CPUで大きく詰まっている間（平均25ms超）は上げない
+            this.emaGpuMs < targetMs * 0.7 && this.emaMs <= targetMs * 1.5 && frameMs <= targetMs * 1.5
+          : this.emaMs <= targetMs * 1.05 && frameMs <= targetMs * 1.2 && this.emaMs < targetMs * 0.65)
+      this.underMs = raiseWanted ? this.underMs + frameMs : 0
+      if (raiseWanted && this.underMs >= 500) {
+        const headroomMs = gpuFresh ? this.emaGpuMs : this.emaMs
+        const desired = this.scale * Math.sqrt((targetMs * 0.85) / Math.max(headroomMs, 0.1))
         next = Math.min(max, Math.min(this.scale + 0.15, Math.max(this.scale + 0.025, desired)))
+        reason = gpuFresh
+          ? `GPU余力（GPU平均${this.emaGpuMs.toFixed(1)}ms）`
+          : `フレーム余力（平均${this.emaMs.toFixed(1)}ms）`
       }
     }
-    // 倍率は0.05刻みに丸める。細かい刻みだと、負荷の境目で何度も
-    // ポストプロセスの描画先を再確保することになり、そのたびに
-    // フレームが引っかかって黒いチラ付きのきっかけになる
+    if (opts?.freezeLower) this.overMs = 0
+    // 倍率は0.05刻みに丸める（描画先再確保の頻度を下げる）
     if (next !== this.scale) next = Math.min(max, Math.max(min, Math.round(Math.round(next / 0.05) * 5) / 100))
     if (next !== this.scale) {
       const raised = next > this.scale
@@ -486,14 +539,10 @@ export class DynamicResolution {
       const reversed = this.lastDirection !== 0 && direction !== this.lastDirection
       this.lastDirection = direction
       this.scale = next
-      // 上げた直後は新しい負荷で測り直すため長めに待つ（振動と再確保の頻度を下げる。
-      // 下げは重さへの追随を優先して短めのまま）。負荷の境目で上下が
-      // 反転した場合は、景色の移り変わりで揺れているだけの可能性が高いので
-      // さらに長く待って、再確保を繰り返さない。再確保のたびにそのフレームが
-      // 重くなって黒いチラ付きのきっかけになるため、上げ・反転は従来より
-      // 長く待つ（下げの追随は変えない）
-      // 従来の 900/450/90 フレームを 60fps 換算した時間
-      this.cooldownMs = reversed ? 15000 : raised ? 7500 : 1500
+      this.lastReason = reason
+      this.overMs = 0
+      this.underMs = 0
+      this.cooldownMs = reversed ? 5000 : raised ? 2500 : 1500
       return true
     }
     return false
