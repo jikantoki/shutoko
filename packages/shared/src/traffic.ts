@@ -1443,6 +1443,32 @@ export class TrafficSim {
     } else this.focusGrid = null
   }
 
+  /**
+   * 前回の判定時の基準点（snap）のどれからも300mより離れた基準点があるか。
+   * 人数や並びが変わっただけ（近くの人の離脱・格子での重複除去の揺れ）では true にしない。
+   * 近くに誰もいなくなった snap は捨てる（人が去って遠方扱いに戻った場所へ、
+   * 後から誰かが来たときに判定し直すため）
+   */
+  private focusJumped(focus: FocusPoint[], snap: FocusPoint[]): boolean {
+    const near = (a: FocusPoint, b: FocusPoint) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2 <= 300 * 300
+    const used = new Uint8Array(snap.length)
+    // 並びがずれただけなら同じずれが続くので、前の人と同じずれの相手から見る
+    let shift = 0
+    for (let i = 0; i < focus.length; i++) {
+      let k = i + shift
+      if (!(k >= 0 && k < snap.length && near(focus[i], snap[k]))) {
+        k = snap.findIndex((s) => near(focus[i], s))
+        if (k < 0) return true
+        shift = k - i
+      }
+      used[k] = 1
+    }
+    let w = 0
+    for (let k = 0; k < snap.length; k++) if (used[k] || focus.some((f) => near(f, snap[k]))) snap[w++] = snap[k]
+    snap.length = w
+    return false
+  }
+
   /** マス (gx, gz) の周り range マスにある基準点（x, z の並び）。setFocus のたびに捨てる */
   private focusNearCell(gx: number, gz: number, range: number): number[] {
     const key = ((gx + 32768) * 65536 + (gz + 32768)) * 64 + range
@@ -2226,18 +2252,11 @@ export class TrafficSim {
     const focus = this.focus
     const nearM = this.mode === 'motorway' ? MOB_LOD_NEAR_M : MOB_LOD_NEAR_GROUND_M
     const farTicks = this.farSaver ? MOB_LOD_FAR_TICKS : 10
-    // 基準点が大きく動いた（ジャンプ・参加・離脱）ら区分を全車再判定する。
+    // 基準点が新しい場所に現れた（ジャンプ・離れた場所への参加・300mの移動）ら区分を全車再判定する。
     // 遠方だった車が描画範囲に入ったのに固まって見えるのを防ぐ
     let forceTier = false
-    if (focus && this.focusSnapshot) {
-      if (focus.length !== this.focusSnapshot.length) forceTier = true
-      else
-        for (let i = 0; i < focus.length; i++) {
-          const dx = focus[i].x - this.focusSnapshot[i].x
-          const dz = focus[i].z - this.focusSnapshot[i].z
-          if (dx * dx + dz * dz > 300 * 300) forceTier = true
-        }
-    } else if (focus) forceTier = true
+    if (focus && this.focusSnapshot) forceTier = this.focusJumped(focus, this.focusSnapshot)
+    else if (focus) forceTier = true
     if (forceTier && focus) this.focusSnapshot = focus.map((f) => ({ x: f.x, z: f.z }))
     if (!focus) this.focusSnapshot = null
     if (this.farSaver !== this.lastFarSaver) {
