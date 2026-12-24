@@ -74,6 +74,8 @@ import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
 import { TERRAIN_GLSL } from './Terrain.ts'
 import { CITY_DISTRICT_GLSL } from './cityDistrict.ts'
+import { AD_CELL_COUNT, adAtlasUniforms, getSharedAdAtlas } from '../advertising/adAtlasTexture.ts'
+import { advertisingGlsl } from '../advertising/wallAdGlsl.ts'
 
 export const FACADE_NAMES = [
   'オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫',
@@ -145,6 +147,11 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D bustleMap;
   uniform vec2 bustleOrigin;
   uniform vec2 bustleSize;
+  // 屋外広告の共有アトラス（advertising/。屋上広告と共通の1枚）
+  uniform sampler2D adAtlas;
+  uniform vec4 adCells[${AD_CELL_COUNT}];
+  uniform vec2 adGlow[${AD_CELL_COUNT}];
+  // __ADVERTISING_GLSL__
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec3 vTangent;
@@ -1292,7 +1299,9 @@ const fragmentShader = /* glsl */ `
       }
 
       // ---- 繁華街の看板（にぎやかさ busy に比例して増える。窓の細部より遠くまで見える） ----
-      if (busy > 0.04 && bh > 7.0) {
+      // 公共施設（用途 6 文化厚生・7 教育・8 官公庁）には商業広告を出さない
+      // （登録広告・架空広告とも。施設名看板は別系統で従来どおり）
+      if (busy > 0.04 && bh > 7.0 && usage != 6 && usage != 7 && usage != 8) {
         float signFade = 1.0 - smoothstep(0.06, 0.45, max(fwUv.x, fwUv.y));
         // 夜の店の明かり（遅くまで営業する店が多いので 10〜24時）
         float actLate = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(23.6, 23.95, hour)) + (1.0 - smoothstep(0.0, 0.5, hour)) * 0.6;
@@ -1335,7 +1344,22 @@ const fragmentShader = /* glsl */ `
         float y0 = 4.3;
         float nF = 2.0 + floor(fract(colH * 3.9) * 6.0);
         float y1 = min(bh - 0.8, y0 + nF * floorH);
-        if (colH < busy * 0.7 && lx < sw && vUv.y > y0 && vUv.y < y1) {
+        // 登録広告の縦長枠（初期値4%。advertising/config.ts）。
+        // 列の上部に縦長クリエイティブを1枚置き、下の階は従来の看板のまま
+        float adVertH = min(y1 - y0, sw * 4.0);
+        int adVertIdx = -1;
+        if (colH < busy * 0.7 && adHash(vec2(colId * 17.31, sd * 719.0)) < AD_RATE_VERTICAL) {
+          adVertIdx = adPickVertical(adHash(vec2(colId * 29.17, sd * 733.0)));
+        }
+        if (adVertIdx >= 0 && lx < sw && vUv.y > y1 - adVertH && vUv.y < y1) {
+          // vUv.x は壁の外から見て左向きに増えるため、文字が鏡にならないよう反転する
+          vec2 vp = vec2(1.0 - lx / sw, (vUv.y - (y1 - adVertH)) / max(adVertH, 0.01));
+          vec3 face = adSample(adVertIdx, vp) * adBrightness(adVertIdx, windowGlow);
+          float edge = max(max(step(lx, 0.05), step(sw - 0.05, lx)), max(step(vp.y, 0.012), step(0.988, vp.y)));
+          face = mix(face, vec3(0.16, 0.17, 0.18), edge);
+          over = mix(over, face * glow, signFade * 0.98 + (1.0 - signFade) * 0.6);
+          overA = 1.0;
+        } else if (colH < busy * 0.7 && lx < sw && vUv.y > y0 && vUv.y < y1) {
           float pi = floor((vUv.y - y0) / floorH);
           float py = fract((vUv.y - y0) / floorH);
           vec3 pc = adPalette(hash(vec3(pi, colId, sd * 21.0)));
@@ -1366,6 +1390,20 @@ const fragmentShader = /* glsl */ `
             float ay1 = min(bh - 1.2, ay0 + 9.0 + 12.0 * fract(ah * 9.1));
             if (ax > 1.5 && ax < 1.5 + aw && vUv.y > ay0 && vUv.y < ay1) {
               vec2 ap = vec2((ax - 1.5) / aw, (vUv.y - ay0) / (ay1 - ay0));
+              // 登録広告の大型壁面枠（初期値5%。advertising/config.ts）。
+              // 枠の縦横比で横長／正方形クリエイティブを使い分ける
+              int adWallIdx = -1;
+              if (adHash(vec2(aU * 13.73, sd * 811.0)) < AD_RATE_WALL) {
+                float adRoll = adHash(vec2(aU * 23.41, sd * 823.0));
+                adWallIdx = (aw / max(ay1 - ay0, 0.01) > 1.35) ? adPickWallLandscape(adRoll) : adPickWallSquare(adRoll);
+              }
+              if (adWallIdx >= 0) {
+                vec3 adCol = adSample(adWallIdx, vec2(1.0 - ap.x, ap.y)) * adBrightness(adWallIdx, windowGlow);
+                float frameA = max(max(step(ap.x, 0.012), step(0.988, ap.x)), max(step(ap.y, 0.012), step(0.988, ap.y)));
+                adCol = mix(adCol, vec3(0.92), frameA);
+                over = mix(over, adCol * glow, max(signFade, 0.7));
+                overA = 1.0;
+              } else {
               vec3 c1 = adPalette(fract(ah * 31.7));
               vec3 c2 = adPalette(fract(ah * 47.3));
               vec3 adCol = mix(c1, c2, smoothstep(0.1, 0.95, ap.y + 0.25 * sin(ap.x * 3.0 + ah * 9.0)));
@@ -1396,6 +1434,7 @@ const fragmentShader = /* glsl */ `
               adCol = mix(adCol, vec3(0.92), frameA);
               over = mix(over, adCol * glow, max(signFade, 0.7));
               overA = 1.0;
+              }
             }
           }
         }
@@ -1480,7 +1519,10 @@ export function createBuildingMaterial(
       },
     ]),
     vertexShader,
-    fragmentShader,
+    fragmentShader: fragmentShader.replace(
+      '// __ADVERTISING_GLSL__',
+      advertisingGlsl(getSharedAdAtlas().layout),
+    ),
     fog: true,
     // 影マップのサンプリング（shadowmap チャンク）にライトのユニフォームが要る
     lights: true,
@@ -1490,6 +1532,7 @@ export function createBuildingMaterial(
     side: lite ? THREE.FrontSide : THREE.DoubleSide,
   })
   Object.assign(mat.uniforms, terrainUniforms ?? dummyTerrainUniforms())
+  Object.assign(mat.uniforms, adAtlasUniforms())
   return mat
 }
 
