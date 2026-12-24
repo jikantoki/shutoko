@@ -59,7 +59,8 @@ export class Suspension {
     if (Number.isFinite(this.lastGround) && Math.abs(ground - this.lastGround) < 0.5) {
       const v = (ground - this.lastGround) / dt
       const smooth = this.groundV + (v - this.groundV) * (1 - Math.exp(-dt * 25))
-      this.h.v -= lim(smooth - this.groundV, 0.6)
+      // 道路データの高さは推定で、勾配が区間ごとに折れている。実際の道の縦曲線の分だけ和らげる
+      this.h.v -= lim((smooth - this.groundV) * 0.5, 0.3)
       this.groundV = smooth
     } else this.groundV = 0
     this.lastGround = ground
@@ -81,7 +82,9 @@ export class Suspension {
     this.p.step(dt, lim(ax * s.pitchPerG, 0.075) + (front - rear) / wheelbase, w * 1.15, s.damping)
     this.r.step(dt, lim(ay * s.rollPerG, 0.11), w * 1.1, s.damping)
     this.h.step(dt, (front + rear) / 2, w, s.damping)
-    this.h.x = lim(this.h.x, 0.07)
+    // ばねの行き止まり（バンプストップ）に近づくほど押し返す
+    if (Math.abs(this.h.x) > 0.03) this.h.v -= (this.h.x - Math.sign(this.h.x) * 0.03) * 260 * dt
+    this.h.x = lim(this.h.x, 0.06)
   }
 
   /** 着地・衝突の衝撃（下向きの速さ m/s） */
