@@ -974,13 +974,15 @@ function caliperGeometry(g: CarGeometry): THREE.BufferGeometry {
   const r = g.wheelRadius
   const recess = g.wheelWidth * WHEEL_RECESS
   const cy = wheelCenterY(g)
-  const depth = recess * 0.6
-  const r1 = r * 0.24
-  const r2 = r * 0.43
+  // kei-wagon は実車らしく小さく・奥に置く（ホイール面に張り付いて見えないように）
+  const kw = g.name === 'kei-wagon'
+  const depth = recess * (kw ? 0.45 : 0.6)
+  const r1 = r * (kw ? 0.27 : 0.24)
+  const r2 = r * (kw ? 0.345 : 0.43)
   // 角度は前（+x）から上回り。後ろ寄り・少し上（真後ろから 20° 上）を中心に ±27°
   const ac = Math.PI - 0.35
-  const a0 = ac - 0.47
-  const a1 = ac + 0.47
+  const a0 = ac - (kw ? 0.28 : 0.47)
+  const a1 = ac + (kw ? 0.28 : 0.47)
   const list: THREE.BufferGeometry[] = []
   const frontX = Math.max(...g.wheelCenters.map((c) => c.x))
   for (const c of g.wheelCenters) {
@@ -1002,7 +1004,7 @@ function caliperGeometry(g: CarGeometry): THREE.BufferGeometry {
     cal.deleteAttribute('uv')
     // ホイールの面（c.z ± 幅/2）から奥へ recess の真ん中あたり
     const zFace = c.z + (side * g.wheelWidth) / 2
-    cal.translate(c.x, cy, zFace - side * recess * 0.5 - depth / 2)
+    cal.translate(c.x, cy, zFace - side * recess * (kw ? 0.68 : 0.5) - depth / 2)
     list.push(colorize(cal, CALIPER_MARK))
   }
   return mergeGeometries(list)!
@@ -1057,7 +1059,7 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
       wheel: wagon ? buildKeiWagonWheel(p.wheelR, 0.21) : buildWheel(p.wheelR, 0.26),
       rearWheel: wagon ? buildKeiWagonWheel(p.wheelR, 0.21, rearDrum) : buildWheel(p.wheelR, 0.26, rearDrum),
       wheelWidth: wagon ? 0.21 : 0.26, wheelRadius: p.wheelR,
-      wheelCenters: wheels.flatMap(x => [-1, 1].map(side => ({ x, z: side * (W / 2 - 0.11) }))),
+      wheelCenters: wheels.flatMap(x => [-1, 1].map(side => ({ x, z: side * (wagon ? W / 2 - 0.16 : W / 2 - 0.11) }))),
       ...(wagon ? keiWagon() : coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR)),
     }
   }
