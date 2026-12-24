@@ -6,6 +6,7 @@ import { isSoftwareRenderer } from '../environment.mjs'
 import { redact } from '../report.mjs'
 import { exitCode, judge } from '../regression.mjs'
 import { ROUTES } from '../routes.mjs'
+import { barelyMoved } from '../scenario.mjs'
 import { SCENARIOS } from '../run.mjs'
 
 const env = { platform: 'win32', env: {} }
@@ -80,4 +81,8 @@ test('進めなかった走行を合格にしない', () => {
     const c = judge({ cfg, browser: { softwareRendering: false }, sessions: [], scenarios: [{ id: 'drive', title: '走行', status: 'done', drives: [{ route: 'c1', result, reason: 'x' }] }], unit: [], images: null })
     assert.equal(c.checks.find((x) => x.id === 'scenario-drive').verdict, 'INCONCLUSIVE')
   }
+})
+test('渋滞で少しだけ動いた走行は、走れたと数えない', () => {
+  assert.equal(barelyMoved(9, 20), true)
+  assert.equal(barelyMoved(103, 25), false)
 })

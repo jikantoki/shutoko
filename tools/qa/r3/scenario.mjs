@@ -18,6 +18,9 @@ export class CrashError extends Error {}
 /** 検証するコミットに、その操作の入口が無い（古い版との比較で起きる） */
 export class UnsupportedError extends Error {}
 
+/** 平均で時速3.6km（毎秒1m）未満。渋滞にはまった走行を、走れた扱いにしないため */
+export const barelyMoved = (distanceM, sec) => distanceM < Math.max(5, sec)
+
 export class Session {
   constructor(cfg, server, { dir, log = () => {}, name = 'session' }) {
     Object.assign(this, { cfg, server, dir, log, name })
@@ -403,10 +406,10 @@ export class Session {
       if (Date.now() > wallEnd) { result = 'wall-limit'; reason = '実時間の上限に達した（描画が遅く、ゲーム内の時間が進まない）'; break }
     }
     // 時間は過ぎたが進んでいない。走行を確かめられていないので、完了とは扱わない
-    if (result === 'time' && distance < 5) {
+    if (result === 'time' && barelyMoved(distance, last.gt - first.gt)) {
       const gap = await this.blocker(1, 10, 4).catch(() => null)
       result = 'no-move'
-      reason = `${sec}秒でほとんど進まなかった（${gap === null ? '前に車はいない。信号待ちなどの可能性' : `前か斜め前の車まで${gap}m。渋滞の可能性`}）`
+      reason = `${sec}秒で${Math.round(distance)}mしか進まなかった（${gap === null ? '前に車はいない。信号待ちなどの可能性' : `前か斜め前の車まで${gap}m。渋滞の可能性`}）`
     }
     return { result, reason, gameSec: r1(last.gt - first.gt), distanceM: Math.round(distance), maxKmh: Math.round(maxKmh), impacts, lastPos: { x: Math.round(last.x), z: Math.round(last.z), road: last.road } }
   }
