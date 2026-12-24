@@ -48,13 +48,13 @@ export function beltY(x: number): number {
 export function sideZ(x: number, y: number): number {
   let z = curve(
     [
-      [0.14, 0.648],
-      [0.24, 0.692],
-      [0.38, 0.728],
+      [0.14, 0.622],
+      [0.24, 0.678],
+      [0.38, 0.726],
       [0.58, 0.74],
-      [0.78, 0.736],
-      [0.94, 0.718],
-      [1.06, 0.702],
+      [0.78, 0.734],
+      [0.94, 0.706],
+      [1.06, 0.684],
     ],
     y,
   )
@@ -63,10 +63,12 @@ export function sideZ(x: number, y: number): number {
   z *= 1 - 0.085 * smooth((-1.24 - x) / 0.4) ** 2
   // フェンダーの膨らみ（車軸の上あたりで外へ張る）
   for (const wx of WHEEL_X) {
-    z += 0.011 * Math.exp(-(((x - wx) / 0.46) ** 2)) * Math.exp(-(((y - 0.6) / 0.34) ** 2))
+    z += 0.02 * Math.exp(-(((x - wx) / 0.46) ** 2)) * Math.exp(-(((y - 0.6) / 0.34) ** 2))
   }
   // ショルダーのプレスライン（ベルトライン少し下の細い張り）
-  z += 0.0045 * Math.exp(-(((y - 0.945) / 0.028) ** 2)) * smooth((1.45 - Math.abs(x + 0.05)) / 0.5)
+  z += 0.0085 * Math.exp(-(((y - 0.945) / 0.028) ** 2)) * smooth((1.45 - Math.abs(x + 0.05)) / 0.5)
+  // ドア中央の膨らみ（側面を平面にしない）
+  z += 0.009 * Math.exp(-(((x - 0.05) / 0.85) ** 2)) * Math.exp(-(((y - 0.62) / 0.3) ** 2))
   // ドア下部の彫り込み（サイドシルへ向けて面が落ちる）
   z -= 0.007 * Math.exp(-(((y - 0.4) / 0.09) ** 2)) * smooth((1.3 - Math.abs(x - 0.05)) / 0.6)
   return Math.min(z, HALF_W + 0.002)
@@ -93,9 +95,9 @@ function roundedRectWeight(y: number, z: number, cy: number, cz: number, hy: num
 }
 
 /** 下部グリル開口の中心と大きさ */
-export const LOWER_GRILLE = { cy: 0.5, hy: 0.155, hz: 0.44 }
+export const LOWER_GRILLE = { cy: 0.52, hy: 0.17, hz: 0.46 }
 /** 上部グリルの中心と大きさ */
-export const UPPER_GRILLE = { cy: 0.862, hy: 0.058, hz: 0.345 }
+export const UPPER_GRILLE = { cy: 0.875, hy: 0.055, hz: 0.295 }
 /** フォグランプ中心 */
 export const FOG_Y = 0.365
 export const FOG_Z = 0.545
@@ -118,9 +120,10 @@ export function frontX(y: number, z: number): number {
     y,
   )
   const t = Math.abs(z) / HALF_W
-  x -= 0.315 * t ** 6
-  // 凹み: 下部グリル（奥まった開口）
-  x -= 0.052 * roundedRectWeight(y, z, LOWER_GRILLE.cy, 0, LOWER_GRILLE.hy, LOWER_GRILLE.hz, 0.09)
+  x -= 0.34 * t ** 14 * (0.25 + 0.75 * smooth((y - 0.12) / 0.4))
+  // 凹み: 下部グリル（奥まった開口。上ほど広い台形）
+  const lgT = clamp((y - (LOWER_GRILLE.cy - LOWER_GRILLE.hy)) / (2 * LOWER_GRILLE.hy), 0, 1)
+  x -= 0.068 * roundedRectWeight(y, z, LOWER_GRILLE.cy, 0, LOWER_GRILLE.hy, LOWER_GRILLE.hz * mix(0.8, 1.04, lgT), 0.1)
   // 凹み: 上部グリル（浅い受け皿）
   x -= 0.026 * roundedRectWeight(y, z, UPPER_GRILLE.cy, 0, UPPER_GRILLE.hy, UPPER_GRILLE.hz, 0.05)
   // 凹み: フォグランプの受け皿
@@ -130,7 +133,7 @@ export function frontX(y: number, z: number): number {
   }
   // 凹み: ヘッドライトの受け皿（左右）
   for (const s of [-1, 1]) {
-    const d = Math.hypot((y - 0.862) / 0.105, (z - s * 0.515) / 0.21)
+    const d = Math.hypot((y - 0.868) / 0.125, (z - s * 0.5) / 0.245)
     x -= 0.02 * smooth((1.05 - d) / 0.45)
   }
   return x
@@ -151,7 +154,9 @@ export function rearX(y: number, z: number): number {
     y,
   )
   const t = Math.abs(z) / HALF_W
-  x += 0.27 * t ** 6
+  x += 0.26 * t ** 16 * (0.25 + 0.75 * smooth((y - 0.12) / 0.4))
+  // ゲート中央の膨らみ
+  x -= 0.02 * (1 - t * t) * smooth((y - 0.45) / 0.35) * (1 - smooth((y - 1.02) / 0.18))
   // ナンバープレートの凹部（右寄り）
   x += 0.03 * roundedRectWeight(y, z, 0.92, 0.19, 0.115, 0.2, 0.05)
   // ゲートハンドルの凹み（中央、ナンバー凹部の下）
@@ -172,16 +177,16 @@ export function hoodY(x: number, z: number): number {
     x,
   )
   const t = clamp(Math.abs(z) / 0.66, 0, 1)
-  return base - 0.055 * t ** 3 - 0.012 * (1 - t * t) * smooth((x - 1.3) / 0.3)
+  return base - 0.078 * t ** 3 - 0.012 * (1 - t * t) * smooth((x - 1.3) / 0.3)
 }
 
 /** ルーフ上面。中央が緩やかに盛り上がり、前後端で落ちる */
 export const ROOF_FRONT_X = 0.52
 export const ROOF_REAR_X = -1.34
-export const ROOF_HALF_W = 0.622
+export const ROOF_HALF_W = 0.6
 export function roofY(x: number, z: number): number {
   const t = clamp(Math.abs(z) / ROOF_HALF_W, 0, 1)
-  let y = HEIGHT - 0.042 * t ** 2.4
+  let y = HEIGHT - 0.062 * t ** 2.4
   y -= 0.05 * smooth((x - (ROOF_FRONT_X - 0.22)) / 0.22) ** 2
   y -= 0.045 * smooth((ROOF_REAR_X + 0.2 - x) / 0.2) ** 2
   return y
@@ -217,11 +222,42 @@ export function sideGlass(side: number, u: number, v: number): Pt {
   const xTop = mix(GLASS_REAR_X + 0.1, 0.58, u)
   const x = mix(xBot, xTop, Math.max(v, 0) ** 1.15)
   const y = mix(beltY(xBot) + 0.012, 1.662, v)
-  const z = side * (mix(0.7, ROOF_HALF_W + 0.012, v) + 0.014 * Math.sin(Math.PI * v) * Math.sin(Math.PI * u))
+  const z = side * (mix(0.705, ROOF_HALF_W - 0.018, v) + 0.016 * Math.sin(Math.PI * v) * Math.sin(Math.PI * u))
   return [x, y, z]
 }
 
 /** 側面ガラスの u 座標変換: x（ベルトライン上）→ u */
 export function glassU(x: number): number {
   return (x - GLASS_REAR_X) / (GLASS_FRONT_X - GLASS_REAR_X)
+}
+
+/**
+ * 側面シートと前面／後面シートの継ぎ目 x。これより先へ側面を伸ばすと
+ * バンパー面を突き抜けてタイヤに被る三角形の張り出しになるため、
+ * 側面パネルはこの線で止める（下部コーナーは body.ts のコーナーパッチが埋める）。
+ */
+export function frontSeamX(y: number): number {
+  return curve(
+    [
+      [0.3, 1.64],
+      [0.55, 1.632],
+      [0.7, 1.625],
+      [0.85, 1.61],
+      [1.0, 1.58],
+      [1.1, 1.55],
+    ],
+    y,
+  )
+}
+export function rearSeamX(y: number): number {
+  return curve(
+    [
+      [0.3, -1.62],
+      [0.55, -1.618],
+      [0.75, -1.61],
+      [0.95, -1.6],
+      [1.1, -1.585],
+    ],
+    y,
+  )
 }

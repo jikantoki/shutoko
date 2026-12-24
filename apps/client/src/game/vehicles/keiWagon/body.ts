@@ -2,7 +2,7 @@
  * ボディシェル: 側面・前面・後面・ボンネット・ルーフ・タイヤハウス・下回り。
  * すべて profile.ts の曲面関数から生成するロフトで、直方体の組み合わせは使わない。
  */
-import { BLACK, PAINT, RESIN, box, mix, panel, type Ctx } from './geometry.ts'
+import { BLACK, PAINT, RESIN, box, clamp, mix, panel, type Ctx } from './geometry.ts'
 import {
   ARCH_RX,
   ARCH_RY,
@@ -13,7 +13,9 @@ import {
   WHEEL_X,
   WHEEL_Y,
   beltY,
+  frontSeamX,
   frontX,
+  rearSeamX,
   hoodY,
   rearX,
   roofY,
@@ -24,7 +26,7 @@ import {
 /** 側面の x ステーション。アーチまわりは密に打って開口の曲線を滑らかにする */
 function sideStations(): number[] {
   const xs: number[] = []
-  for (let i = 0; i <= 44; i++) xs.push(mix(-1.66, 1.66, i / 44))
+  for (let i = 0; i <= 44; i++) xs.push(mix(-1.6, 1.6, i / 44))
   for (const wx of WHEEL_X) {
     for (let i = 0; i <= 18; i++) xs.push(wx + ARCH_RX * Math.cos((i / 18) * Math.PI))
     xs.push(wx - ARCH_RX - 0.012, wx + ARCH_RX + 0.012)
@@ -42,10 +44,12 @@ export function buildBody(ctx: Ctx): void {
       ctx.body,
       PAINT,
       stations.length - 1,
-      10,
+      9,
       (u, v) => {
-        const x = station(u)
-        const y = mix(sideBottomY(x), beltY(x), v)
+        const x0 = station(u)
+        const y = mix(sideBottomY(x0), beltY(x0), v)
+        // 前面／後面シートとの継ぎ目で止める（突き抜けてタイヤに被る張り出し防止）
+        const x = clamp(x0, rearSeamX(y), frontSeamX(y))
         return [x, y, side * sideZ(x, y)]
       },
       side < 0,
@@ -57,8 +61,9 @@ export function buildBody(ctx: Ctx): void {
       stations.length - 1,
       2,
       (u, v) => {
-        const x = station(u)
-        const y = sideBottomY(x)
+        const x0 = station(u)
+        const y = sideBottomY(x0)
+        const x = clamp(x0, rearSeamX(y), frontSeamX(y))
         return [x, y - 0.035 * v, side * mix(sideZ(x, y), HALF_W - 0.3, v)]
       },
       side < 0,
@@ -98,9 +103,10 @@ export function buildBody(ctx: Ctx): void {
         28,
         2,
         (u, v) => {
-          const a = Math.PI * mix(0.07, 0.93, u)
-          const rx = ARCH_RX + 0.024 * v
-          const ry = ARCH_RY + 0.024 * v
+          const a = Math.PI * mix(0.17, 0.83, u)
+          const taper = Math.sin(Math.PI * u) ** 0.6
+          const rx = ARCH_RX + 0.026 * v * taper
+          const ry = ARCH_RY + 0.026 * v * taper
           const x = wx + rx * Math.cos(a)
           const y = WHEEL_Y + ry * Math.sin(a)
           return [x, y, side * (sideZ(x, Math.min(y, 1.0)) + 0.002 + 0.0035 * Math.sin(Math.PI * v))]
@@ -132,15 +138,73 @@ export function buildBody(ctx: Ctx): void {
   panel(
     ctx.body,
     PAINT,
-    30,
-    18,
+    28,
+    16,
     (u, v) => {
-      const z = mix(-0.74, 0.74, u)
+      const z = mix(-0.705, 0.705, u)
       const y = mix(0.145, 0.965, v)
       return [frontX(y, z), y, z]
     },
     true,
   )
+  // 前バンパーのコーナーパッチ: 前面シートの縁からアーチ前縁へ回り込む面。
+  // これがないと前面シートの角がタイヤに被る三角形の張り出しになる
+  for (const side of [-1, 1]) {
+    panel(
+      ctx.body,
+      PAINT,
+      14,
+      8,
+      (u, v) => {
+        // 下辺: 前面下端の角 → アーチ前下端（タイヤの外側を通る）
+        const bx = mix(frontX(0.155, 0.705), 1.585, u ** 1.15)
+        const by = mix(0.155, 0.185, u) + 0.02 * Math.sin(Math.PI * u)
+        const bz = mix(0.705, 0.66, u) + 0.04 * Math.sin(Math.PI * u)
+        // 上辺: 前面シートと側面シートの継ぎ目付近
+        const tx = mix(frontX(0.66, 0.705), 1.6, u)
+        const ty = mix(0.66, 0.625, u)
+        const tz = mix(0.705, 0.67, u)
+        const t = v ** 0.92
+        const bulge = 0.012 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
+        return [mix(bx, tx, t), mix(by, ty, t), side * (mix(bz, tz, t) + bulge)]
+      },
+      side < 0,
+    )
+    // 後バンパーのコーナーパッチ（同上、リア側）
+    panel(
+      ctx.body,
+      PAINT,
+      14,
+      8,
+      (u, v) => {
+        const bx = mix(rearX(0.155, 0.71), -1.5, u ** 1.15)
+        const by = mix(0.155, 0.185, u) + 0.02 * Math.sin(Math.PI * u)
+        const bz = mix(0.71, 0.66, u) + 0.038 * Math.sin(Math.PI * u)
+        const tx = mix(rearX(0.68, 0.71), -1.585, u)
+        const ty = mix(0.68, 0.64, u)
+        const tz = mix(0.7, 0.69, u)
+        const t = v ** 0.92
+        const bulge = 0.012 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
+        return [mix(bx, tx, t), mix(by, ty, t), side * (mix(bz, tz, t) + bulge)]
+      },
+      side > 0,
+    )
+  }
+  // コーナーパッチ下端の暗い巻き込み（厚みと影を作り、板の張り出しに見せない）
+  for (const side of [-1, 1]) {
+    panel(ctx.body, RESIN, 14, 1, (u, v) => {
+      const bx = mix(frontX(0.155, 0.705), 1.585, u ** 1.15)
+      const by = mix(0.155, 0.185, u) + 0.02 * Math.sin(Math.PI * u)
+      const bz = mix(0.705, 0.66, u) + 0.04 * Math.sin(Math.PI * u)
+      return [bx - 0.05 * v, by - 0.035 * v, side * (bz - 0.07 * v)]
+    }, side < 0)
+    panel(ctx.body, RESIN, 14, 1, (u, v) => {
+      const bx = mix(rearX(0.155, 0.71), -1.5, u ** 1.15)
+      const by = mix(0.155, 0.185, u) + 0.02 * Math.sin(Math.PI * u)
+      const bz = mix(0.71, 0.66, u) + 0.038 * Math.sin(Math.PI * u)
+      return [bx + 0.05 * v, by - 0.035 * v, side * (bz - 0.07 * v)]
+    }, side > 0)
+  }
   // 前バンパー下端のリップ（中央は少し張り出し、左右は回り込む）
   panel(
     ctx.body,
@@ -158,10 +222,10 @@ export function buildBody(ctx: Ctx): void {
   panel(
     ctx.body,
     PAINT,
-    30,
-    20,
+    28,
+    18,
     (u, v) => {
-      const z = mix(-0.74, 0.74, u)
+      const z = mix(-0.71, 0.71, u)
       const y = mix(0.145, 1.13, v)
       return [rearX(y, z), y, z]
     },

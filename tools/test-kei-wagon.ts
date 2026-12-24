@@ -15,7 +15,15 @@ assert.equal(traffic.lens, undefined, '交通モデルに透明レンズはな�
 assert.equal(car.length, 3.4)
 assert.equal(car.width, 1.48)
 assert.equal(car.wheelRadius, traffic.wheelRadius)
-assert.deepEqual(car.wheelCenters, traffic.wheelCenters)
+assert.deepEqual(
+  car.wheelCenters.map((c) => c.x),
+  traffic.wheelCenters.map((c) => c.x),
+  '車軸の前後位置は交通モデルと同じ',
+)
+assert.ok(
+  car.wheelCenters.every((c) => Math.abs(c.z) + car.wheelWidth / 2 <= car.width / 2 - 0.04),
+  'タイヤ外側がフェンダー内へ引っ込んでいる',
+)
 const xs = [...new Set(car.wheelCenters.map((c) => c.x))].sort((a, b) => a - b)
 assert.ok(Math.abs(xs[1] - xs[0] - 2.4) < 1e-9, 'ホイールベース 2.40m')
 

@@ -72,20 +72,20 @@ export function buildKeiWagonWheel(radius: number, width: number, rearDrum = fal
   }
   // スポーク面と奥の面（ブレーキディスク／ドラム）。既存 buildWheel と同じ UV 配置
   const recess = width * 0.27
-  const faceZ = width / 2 - 0.022
-  for (const [half, u0] of [
-    [faceZ, 1 / 6],
-    [faceZ - recess, rearDrum ? 5 / 6 : 1 / 2],
+  const faceZ = width / 2 - 0.006
+  for (const [half, u0, shade] of [
+    [faceZ, 1 / 6, 0.66],
+    [faceZ - recess, rearDrum ? 5 / 6 : 1 / 2, 0.5],
   ] as const) {
     for (const side of [1, -1]) {
       const z = side * half
-      const center = push(0, 0, z, u0, 0.5, 1)
+      const center = push(0, 0, z, u0, 0.5, shade)
       const ringIdx: number[] = []
       for (let i = 0; i <= SEG; i++) {
         const a = (i / SEG) * Math.PI * 2
         const px = Math.cos(a)
         const py = Math.sin(a)
-        ringIdx.push(push(px * radius * 0.985, py * radius * 0.985, z, u0 + px / 6, 0.5 + py * 0.5, 1))
+        ringIdx.push(push(px * radius * 0.985, py * radius * 0.985, z, u0 + px / 6, 0.5 + py * 0.5, shade))
       }
       for (let i = 0; i < SEG; i++) {
         if (side > 0) idx.push(center, ringIdx[i], ringIdx[i + 1])

@@ -35,9 +35,9 @@ import { FOG_Y, FOG_Z, frontX, rearX, sideZ } from './profile.ts'
 /** ヘッドライトの中心線。a=0 が内側（グリル寄り）、a=1 が外側の尖端 */
 function headCenter(side: number, a: number): { y: number; z: number; h: number } {
   return {
-    y: 0.862 + 0.018 * a - 0.035 * a * a,
-    z: side * mix(0.29, 0.7, a ** 0.92),
-    h: 0.172 * (1 - 0.52 * a * a),
+    y: 0.868 + 0.02 * a - 0.03 * a * a,
+    z: side * mix(0.265, 0.715, a ** 0.92),
+    h: 0.19 * (1 - 0.42 * a * a),
   }
 }
 /** ヘッドライト面上の点。t は上下（0=下端、1=上端）、off は面からの張り出し */
@@ -66,26 +66,29 @@ function buildHeadlight(ctx: Ctx, side: number): void {
     return [p[0] + rib + bowl, p[1], p[2]]
   }, true)
   // ウインカー区画（内側。橙色のリフレクター + 発光部）
-  panel(ctx.body, AMBER_DARK, 10, 6, (u, v) => headPoint(side, mix(0.02, 0.27, u), mix(0.14, 0.86, v), 0.021), true)
+  panel(ctx.body, AMBER_DARK, 10, 6, (u, v) => headPoint(side, mix(0.03, 0.26, u), mix(0.2 + 0.08 * u, 0.8 - 0.08 * u, v), 0.021), true)
+  for (const t of [0.36, 0.5, 0.64]) {
+    panel(ctx.body, ALLOY, 8, 1, (u, v) => headPoint(side, mix(0.04, 0.25, u), t + 0.035 * v, 0.024), true)
+  }
   panel(ind, LAMP_AMBER, 10, 6, (u, v) => headPoint(side, mix(0.035, 0.255, u), mix(0.22, 0.78, v), 0.025), true)
   // 区画の仕切り（メッキの縦壁）
   for (const a of [0.29, 0.63]) {
     panel(ctx.body, ALLOY, 1, 6, (u, v) => headPoint(side, a + 0.012 * u, mix(0.08, 0.92, v), 0.018), true)
   }
   // プロジェクターユニット（中央の円筒 + 凸レンズ + 銀の縁取り）
-  const pc = headPoint(side, 0.46, 0.5, 0.012)
+  const pc = headPoint(side, 0.47, 0.5, 0.012)
   const axis: Pt = [1, 0.02, side * 0.16]
   const alen = Math.hypot(...axis)
   const dir: Pt = [axis[0] / alen, axis[1] / alen, axis[2] / alen]
   const at = (d: number): Pt => [pc[0] + dir[0] * d, pc[1] + dir[1] * d, pc[2] + dir[2] * d]
-  rod(ctx.body, BLACK, at(-0.055), at(0.002), 0.05, 0.052, 28)
-  disc(ctx.body, METAL, at(-0.01), dir, 0.05, 28)
-  torus(ctx.body, CHROME, at(0.006), dir, 0.048, 0.007)
-  ellipsoid(ctx.body, LENS_PALE, [0.02, 0.042, 0.042], at(0.008), [0, side * -0.16, 0], 28)
-  disc(ctx.body, DARK_GRAY, at(0.004), dir, 0.02, 20)
+  rod(ctx.body, BLACK, at(-0.06), at(0.002), 0.058, 0.06, 28)
+  disc(ctx.body, METAL, at(-0.01), dir, 0.058, 28)
+  torus(ctx.body, CHROME, at(0.006), dir, 0.056, 0.008)
+  ellipsoid(ctx.body, LENS_PALE, [0.024, 0.05, 0.05], at(0.008), [0, side * -0.16, 0], 28)
+  disc(ctx.body, DARK_GRAY, at(0.004), dir, 0.024, 20)
   // 発光部（点灯時のみ表示。レンズの中心が光る）
-  disc(ctx.heads, LAMP_WHITE, at(0.026), dir, 0.032, 28)
-  ring(ctx.heads, LAMP_WHITE, at(0.02), dir, 0.036, 0.046, 28)
+  disc(ctx.heads, LAMP_WHITE, at(0.03), dir, 0.038, 28)
+  ring(ctx.heads, LAMP_WHITE, at(0.022), dir, 0.042, 0.054, 28)
   // 外側のリフレクター内の小灯（ポジション）と発光ストリップ
   const sc = headPoint(side, 0.8, 0.5, 0.016)
   ellipsoid(ctx.body, LENS_PALE, [0.012, 0.022, 0.022], sc, undefined, 18)
@@ -96,7 +99,7 @@ function buildHeadlight(ctx: Ctx, side: number): void {
     return [p[0] + 0.007 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v), p[1], p[2]]
   }, true)
   // サイドマーカー（フェンダー側面への回り込み）
-  panel(ctx.body, AMBER_DARK, 8, 3, (u, v) => {
+  panel(ctx.body, METAL, 8, 3, (u, v) => {
     const x = mix(1.38, 1.49, u)
     const y = mix(0.815, 0.86, v)
     return [x, y, side * (sideZ(x, y) + 0.002)]
@@ -126,8 +129,8 @@ function buildFog(ctx: Ctx, side: number): void {
 /** テールランプ面上の点。u は内側→外側、v は下→上 */
 function tailPoint(side: number, u: number, v: number, off: number): Pt {
   const y = mix(1.0, 1.645, v)
-  const width = mix(0.145, 0.11, v)
-  const z = side * (0.548 + width * u)
+  const width = mix(0.165, 0.13, v)
+  const z = side * (0.532 + width * u)
   return [rearX(y, z) - off, y, z]
 }
 
@@ -160,6 +163,8 @@ function buildTail(ctx: Ctx, side: number): void {
   for (const v of [0.35, 0.51]) {
     panel(ctx.body, BLACK, 8, 1, (u, t) => tailPoint(side, u, v + 0.014 * t, 0.016), false)
   }
+  // 縦のメッキ仕切り（内側の明るい縁で区画を読ませる）
+  panel(ctx.body, ALLOY, 1, 12, (u, v) => tailPoint(side, 0.06 + 0.05 * u, mix(0.08, 0.97, v), 0.016), false)
   // スモーククリアのアウターレンズ
   panel(ctx.lens, LENS_SMOKE, 6, 12, (u, v) => {
     const p = tailPoint(side, u, v, 0.026)
@@ -167,15 +172,15 @@ function buildTail(ctx: Ctx, side: number): void {
   }, false)
   // 側面への回り込み（スモークレンズの縁と赤い発光の回り込み）
   panel(ctx.lens, LENS_SMOKE, 6, 12, (u, v) => {
-    const x = mix(-1.6, -1.42, u)
+    const x = mix(-1.52, -1.4, u)
     const y = mix(1.04, 1.6, v)
-    const z = side * (mix(0.7, 0.645, v) - 0.055 * u)
+    const z = side * (mix(0.695, 0.64, v) - 0.04 * u)
     return [x, y, z]
   }, side > 0)
   panel(ctx.lights, LAMP_RED, 5, 8, (u, v) => {
-    const x = mix(-1.585, -1.47, u)
+    const x = mix(-1.51, -1.43, u)
     const y = mix(1.32, 1.58, v)
-    const z = side * (mix(0.685, 0.64, v) - 0.045 * u)
+    const z = side * (mix(0.685, 0.64, v) - 0.035 * u)
     return [x, y, z]
   }, side > 0, 1)
 }

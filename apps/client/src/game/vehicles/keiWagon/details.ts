@@ -39,8 +39,8 @@ function buildGrille(ctx: Ctx): void {
     const y = UPPER_GRILLE.cy + dy
     const pts: Pt[] = []
     for (let i = 0; i <= 12; i++) {
-      const z = mix(-0.335, 0.335, i / 12)
-      pts.push([frontX(y, z) + 0.017, y - 0.006 * (1 - (z / 0.335) ** 2), z])
+      const z = mix(-0.288, 0.288, i / 12)
+      pts.push([frontX(y, z) + 0.017, y - 0.006 * (1 - (z / 0.288) ** 2), z])
     }
     tube(ctx.body, CHROME, pts, 0.0105, 36, 8)
   }
@@ -74,14 +74,14 @@ function buildGrille(ctx: Ctx): void {
   // ラジエーターの縦フィン（奥行きの手がかり）
   for (let i = 0; i < 17; i++) {
     const z = mix(-0.42, 0.42, i / 16)
-    box(ctx.body, [0.07, 0.07, 0.075], [0.01, 0.28, 0.007], [frontX(LOWER_GRILLE.cy, z) + 0.004, LOWER_GRILLE.cy, z])
+    box(ctx.body, [0.16, 0.16, 0.17], [0.01, 0.3, 0.007], [frontX(LOWER_GRILLE.cy, z) + 0.004, LOWER_GRILLE.cy, z])
   }
   // ハニカム: 六角形の筒壁を 1 つのジオメトリに統合（個別 Mesh にしない）
   const pos: number[] = []
   const idx: number[] = []
   let base = 0
-  const cellW = 0.041
-  const cellH = 0.031
+  const cellW = 0.047
+  const cellH = 0.035
   for (let row = 0; row < 10; row++) {
     const y = LOWER_GRILLE.cy - LOWER_GRILLE.hy + 0.03 + row * cellH
     const offset = row % 2 ? cellW / 2 : 0
@@ -91,7 +91,7 @@ function buildGrille(ctx: Ctx): void {
       const q = Math.hypot(Math.max(Math.abs(y - LOWER_GRILLE.cy) - 0.1, 0) / 0.075, Math.max(Math.abs(z) - 0.4, 0) / 0.075)
       if (q > 1 || Math.abs(z) > LOWER_GRILLE.hz * (0.84 + 0.16 * ((y - (LOWER_GRILLE.cy - LOWER_GRILLE.hy)) / (2 * LOWER_GRILLE.hy)))) continue
       const xb = frontX(y, z) + 0.012
-      const xf = xb + 0.015
+      const xf = xb + 0.022
       const hex: [number, number][] = []
       for (let k = 0; k < 6; k++) {
         const a = (k / 6) * Math.PI * 2
@@ -110,10 +110,35 @@ function buildGrille(ctx: Ctx): void {
   honey.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
   honey.setIndex(idx)
   honey.computeVertexNormals()
-  add(ctx.body, honey, [0.035, 0.035, 0.04])
-  // 開口の縁は前面パネルの凹み自体が作る（別部品の縁は付けない）
+  add(ctx.body, honey, [0.13, 0.13, 0.14])
+  // 開口の縁: 塗装のリップ（台形の輪郭を読み取れるようにする）
+  {
+    const per: Pt[] = []
+    const yb = LOWER_GRILLE.cy - LOWER_GRILLE.hy
+    const yt = LOWER_GRILLE.cy + LOWER_GRILLE.hy
+    for (let i = 0; i <= 10; i++) {
+      const z = mix(-0.37, 0.37, i / 10)
+      per.push([frontX(yb, z) + 0.012, yb, z])
+    }
+    for (let i = 1; i <= 4; i++) {
+      const y = mix(yb, yt, i / 4)
+      const z = LOWER_GRILLE.hz * mix(0.8, 1.04, i / 4)
+      per.push([frontX(y, z) + 0.012, y, z])
+    }
+    for (let i = 1; i <= 10; i++) {
+      const z = mix(0.478, -0.478, i / 10)
+      per.push([frontX(yt, z) + 0.012, yt, z])
+    }
+    for (let i = 1; i < 4; i++) {
+      const y = mix(yt, yb, i / 4)
+      const z = -LOWER_GRILLE.hz * mix(1.04, 0.8, i / 4)
+      per.push([frontX(y, z) + 0.012, y, z])
+    }
+    per.push(per[0])
+    tube(ctx.body, PAINT, per, 0.011, 64, 6)
+  }
   // ナンバープレート取付部（左寄り。実車の番号は使わない）
-  box(ctx.body, BLACK, [0.025, 0.2, 0.37], [1.655, 0.5, -0.17], { radius: 0.012 })
+  box(ctx.body, BLACK, [0.025, 0.2, 0.37], [1.662, 0.52, -0.17], { radius: 0.012 })
 }
 
 function buildMirror(ctx: Ctx, side: number): void {

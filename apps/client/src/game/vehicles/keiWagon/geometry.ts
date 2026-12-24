@@ -34,8 +34,8 @@ export const GRAY: Rgb = [0.38, 0.39, 0.41]
 export const LIGHT_GRAY: Rgb = [0.72, 0.74, 0.77]
 /** プロジェクターレンズ等の淡いガラス（樹脂扱いで色 × 0.55 になる分、明るめに取る） */
 export const LENS_PALE: Rgb = [0.42, 0.54, 0.68]
-export const AMBER_DARK: Rgb = [0.38, 0.13, 0.01]
-export const RED_DARK: Rgb = [0.27, 0.018, 0.018]
+export const AMBER_DARK: Rgb = [0.16, 0.04, 0.002]
+export const RED_DARK: Rgb = [0.52, 0.035, 0.035]
 export const INTERIOR: Rgb = [0.14, 0.14, 0.15]
 export const SEAT: Rgb = [0.16, 0.16, 0.18]
 export const SEAT_DARK: Rgb = [0.17, 0.17, 0.19]
@@ -48,7 +48,7 @@ export const LAMP_REVERSE: Rgb = [2.2, 2.2, 2.1]
 
 /** 透明レンズ（lens ジオメトリ）の頂点色。材質は半透明で、色で濃さを変える */
 export const LENS_CLEAR: Rgb = [0.92, 0.96, 1]
-export const LENS_SMOKE: Rgb = [0.15, 0.05, 0.05]
+export const LENS_SMOKE: Rgb = [0.42, 0.16, 0.16]
 
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))

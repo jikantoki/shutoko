@@ -22,7 +22,7 @@ import {
 } from './geometry.ts'
 import { glassU, rearWindow, sideGlass, windshield } from './profile.ts'
 
-const GLASS_COL = [0.05, 0.06, 0.07] as const
+const GLASS_COL = [0.02, 0.025, 0.032] as const
 
 /** 側面ガラスの区画（x 範囲と振り分け先）。ピラーは区画の隙間 */
 const SIDE_PANES: readonly { x0: number; x1: number; rear: boolean }[] = [
@@ -153,6 +153,10 @@ export function buildInterior(ctx: Ctx): void {
   box(b, INTERIOR, [0.62, 0.2, 0.24], [0.32, 0.56, 0], { radius: 0.05 })
   for (const s of [-1, 1]) {
     box(b, INTERIOR, [2.2, 0.52, 0.05], [-0.25, 0.74, s * 0.645], { radius: 0.02 })
+  }
+  // 窓の内側の暗い内張り（反対側の窓や空が透けて白飛びするのを防ぐ）
+  for (const s of [-1, 1]) {
+    box(b, BLACK, [2.1, 0.62, 0.03], [-0.35, 1.33, s * 0.585])
   }
   // 荷室の床（リアガラス越しの暗部）
   box(b, INTERIOR, [0.5, 0.05, 1.1], [-1.38, 0.78, 0])

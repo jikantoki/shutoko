@@ -50,7 +50,7 @@ export function keiWagon() {
     indicatorsL: mergeParts(ctx.indL),
     indicatorsR: mergeParts(ctx.indR),
     // ナンバーは写真どおり前が左寄り、後ろが右寄り
-    plateFront: { x: 1.685, y: 0.5, z: -0.17 },
+    plateFront: { x: 1.682, y: 0.52, z: -0.17 },
     plateRear: { x: -1.695, y: 0.92, z: 0.19 },
     plateScale: 1,
   }
