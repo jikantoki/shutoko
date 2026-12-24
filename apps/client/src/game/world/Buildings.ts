@@ -6,6 +6,13 @@
  *   - Web Worker が起動しない・返事がない → 形状づくりをメインの処理に切り替える
  *   - ビル用のシェーダーがその GPU で動かない → 単色のマテリアルに切り替える
  *   どちらもブラウザのコンソールに理由を出す
+ *
+ * 読み込みは完了駆動パイプライン（2026-12-24）:
+ *   取得待ち → fetch → 受信済み待ち → Worker群で形状づくり →
+ *   メイン反映待ち → Scene登録
+ * 各段階の完了・失敗・キャンセルで即座に次の仕事を補充し、次の
+ * update（巡回）や描画フレームを待たない。並列数と保持量の判定は
+ * buildingPipeline/scheduler.ts、詳細は docs/r2-muse-building-pipeline.md。
  */
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
@@ -15,6 +22,12 @@ import { buildTile, type BuildingResponse, type BuildingResult } from './buildin
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { createCityBeaconMaterial } from './cityBeacon.ts'
 import { CityLandmarks } from './cityLandmarks.ts'
+import {
+  AdaptiveBuildingConcurrency,
+  buildingPriorityScore,
+  buildingResultBytes,
+  type BuildingPipelineLimits,
+} from './buildingPipeline/scheduler.ts'
 
 export interface TileInfo {
   x: number
@@ -59,12 +72,89 @@ const RETRY_MAX_MS = 30000
 
 interface PendingTile {
   /** fetch 中か、形状づくり（Worker／メイン）待ちか */
-  stage: 'fetch' | 'build'
+  stage: 'fetch' | 'build' | 'apply'
   /** stage に入った時刻（滞留判定は build のときだけ使う） */
   since: number
   /** 世代番号。破棄・無効化後に届いた古い返答を捨てるため */
   token: number
 }
+
+/** 直近 update で欲しい層（優先度計算に必要な分だけ持つ） */
+interface DesiredTile {
+  id: string
+  distance: number
+  cx: number
+  cz: number
+  layerRank: number
+  lod2: boolean
+  firstSeenAt: number
+}
+
+type BuildingJobStage = 'fetch' | 'fetched' | 'build' | 'apply'
+
+interface BuildingJob {
+  id: string
+  token: number
+  stage: BuildingJobStage
+  stageSince: number
+  fetchStartedAt: number
+  abort: AbortController | null
+  buffer: ArrayBuffer | null
+  bufferBytes: number
+  result: BuildingResult | null
+  resultBytes: number
+  workerId: number | null
+  buildDeadline: number
+  cancelled: boolean
+}
+
+interface BuildingWorkerEntry {
+  id: number
+  worker: Worker
+  busy: Set<string>
+}
+
+/** pendingWork の内訳（最終処理の診断・統合担当向け。読み取り専用） */
+export interface BuildingPendingBreakdown {
+  total: number
+  desired: number
+  loadedDesired: number
+  queued: number
+  retryWaiting: number
+  fetching: number
+  fetched: number
+  building: number
+  applying: number
+}
+
+/** パイプラインの計測値（診断用。表示・判定には使わない） */
+export interface BuildingPipelineStats extends BuildingPendingBreakdown {
+  limits: BuildingPipelineLimits | null
+  workers: number
+  fetchedBytes: number
+  applyBytes: number
+  maxQueued: number
+  maxFetchedBytes: number
+  maxApplyBytes: number
+  fetchStarted: number
+  fetchCompleted: number
+  buildCompleted: number
+  applied: number
+  failures: number
+  cancelled: number
+  staleDropped: number
+  duplicateSuppressed: number
+  requeuedAfterWorkerDisable: number
+  fetchMsAvg: number | null
+  buildMsAvg: number | null
+  applyMsAvg: number | null
+  fetchMsMax: number
+  buildMsMax: number
+  applyMsMax: number
+  firstDesiredAt: number | null
+  firstLoadedAt: number | null
+}
+
 
 export class Buildings {
   readonly root = new THREE.Group()
@@ -92,7 +182,46 @@ export class Buildings {
   private loadSeq = 0
   private disposed = false
   private pendingWorkCount = 0
-  private worker: Worker | null = null
+  /** 直近 update で欲しい層。完了駆動の補充はこの集合を基準にする */
+  private desired = new Map<string, DesiredTile>()
+  /** 取得中〜反映待ちの仕事（1層につき1本だけ。重複要求はここで統合） */
+  private jobs = new Map<string, BuildingJob>()
+  private workers: BuildingWorkerEntry[] = []
+  private workerSeq = 0
+  private workerDisabled = false
+  private concurrency = new AdaptiveBuildingConcurrency()
+  private limits: BuildingPipelineLimits | null = null
+  private pumping = false
+  private pumpAgain = false
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private watchdogTimer: ReturnType<typeof setTimeout> | null = null
+  private applyTimer: ReturnType<typeof setTimeout> | null = null
+  private applyBurstStartedAt = 0
+  private applyBurstMs = 0
+  private lastApplyEndedAt = -Infinity
+  private viewRadius = 0
+  private viewLod2Radius = 0
+  private lastViewAt = 0
+  private speedMps = 0
+  private velocityX = 0
+  private velocityZ = 0
+  private lastTickAt = 0
+  private frameMsEma: number | null = null
+  private fetchMsEma: number | null = null
+  private buildMsEma: number | null = null
+  private applyMsEma: number | null = null
+  private averageTileBytes: number | null = null
+  /** 統合担当が memoryGuard の逼迫度を渡す場合の外部入力（0〜2、未接続ならnull） */
+  private externalMemoryPressure: number | null = null
+  private stats = {
+    maxQueued: 0, maxFetchedBytes: 0, maxApplyBytes: 0,
+    fetchStarted: 0, fetchCompleted: 0, buildCompleted: 0, applied: 0,
+    failures: 0, cancelled: 0, staleDropped: 0, duplicateSuppressed: 0,
+    requeuedAfterWorkerDisable: 0,
+    fetchMsMax: 0, buildMsMax: 0, applyMsMax: 0,
+    firstDesiredAt: null as number | null,
+    firstLoadedAt: null as number | null,
+  }
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
   private propGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
   private propCylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0)
@@ -123,15 +252,33 @@ export class Buildings {
     // 影も地形の分だけ持ち上げる
     this.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
     applyTerrainDisplacement(this.depthMaterial, terrain?.uniforms())
-    try {
-      this.worker = new Worker(new URL('./buildingWorker.ts', import.meta.url), { type: 'module' })
-      this.worker.onmessage = (ev: MessageEvent<BuildingResponse>) => this.onWorkerReply(ev.data)
-      this.worker.onerror = (e) => this.disableWorker(`Worker のエラー: ${e.message || '読み込めません'}`)
-      this.worker.onmessageerror = () => this.disableWorker('Worker から受け取れません')
-    } catch (e) {
-      this.disableWorker(`Worker を起動できません: ${String(e)}`)
+    // Worker はまず1本だけ作り、取得済みキューが伸びたときに
+    // 端末容量の範囲で遅延追加する（起動直後のメモリ・CPUを抑える）
+    if (!this.createWorker()) {
+      this.workerDisabled = true
+      this.problem = 'Worker が使えないため簡易モード'
     }
   }
+
+  /** 形状づくり Worker を1本追加する。追加失敗時は既存Workerを止めない */
+  private createWorker(): boolean {
+    if (this.disposed || this.workerDisabled) return false
+    try {
+      const worker = new Worker(new URL('./buildingWorker.ts', import.meta.url), { type: 'module' })
+      const entry: BuildingWorkerEntry = { id: ++this.workerSeq, worker, busy: new Set() }
+      worker.onmessage = (ev: MessageEvent<BuildingResponse>) => this.onWorkerReply(entry.id, ev.data)
+      worker.onerror = (e) => this.disableWorker(`Worker のエラー: ${e.message || '読み込めません'}`)
+      worker.onmessageerror = () => this.disableWorker('Worker から受け取れません')
+      this.workers.push(entry)
+      return true
+    } catch (e) {
+      if (this.workers.length === 0) {
+        console.warn(`[建物] Worker を起動できません: ${String(e)} → メインの処理で建物を作ります（少しカクつくことがあります）`)
+      }
+      return false
+    }
+  }
+
 
   async init(): Promise<void> {
     try {
@@ -173,24 +320,42 @@ export class Buildings {
         tile.props = []
       } else this.applyRooftopVisibility(tile)
     }
+    // lite では並列数・Worker本数・反映予算が変わるため即座に再評価する
+    this.pump()
+  }
+
+  /**
+   * メモリ逼迫度を外部から渡す任意API（統合担当向け）。
+   * memoryGuard の pressure（1=予算ちょうど）をそのまま渡せる。
+   * 未接続でも performance.memory / deviceMemory で判定する。
+   */
+  setMemoryPressure(pressure: number | null): void {
+    this.externalMemoryPressure =
+      pressure === null || !Number.isFinite(pressure)
+        ? null
+        : Math.max(0, Math.min(2, pressure))
+    this.pump()
   }
 
   /** Worker が使えないので、メインの処理で形状を作るように切り替える */
   private disableWorker(reason: string): void {
-    if (this.disposed) return
-    if (!this.worker && this.problem.startsWith('Worker')) return
+    if (this.disposed || this.workerDisabled) return
+    this.workerDisabled = true
     console.warn(`[建物] ${reason} → メインの処理で建物を作ります（少しカクつくことがあります）`)
     this.problem = 'Worker が使えないため簡易モード'
-    this.worker?.terminate()
-    this.worker = null
+    for (const entry of this.workers) entry.worker.terminate()
+    this.workers = []
     // Worker へ送ったタイルは buffer が転送済みで手元に無いため取り直す
     // （失敗に備えたコピーを保持するとタイル分メモリが倍になるため保持しない）。
-    // 取得中のタイルはそのまま続け、届いたらメインの処理で作る（二重取得しない）
-    for (const [key, pend] of [...this.pending]) {
-      if (pend.stage !== 'build') continue
-      this.pending.delete(key)
-      void this.load(key)
+    // 取得中・受信済み・反映待ちのタイルはそのまま続ける（二重取得しない）。
+    // 取り直しは失敗ではないので再試行間隔は置かず、優先キューへ戻す。
+    for (const job of [...this.jobs.values()]) {
+      if (job.stage !== 'build' || job.workerId === null) continue
+      this.jobs.delete(job.id)
+      this.pending.delete(job.id)
+      this.stats.requeuedAfterWorkerDisable++
     }
+    this.pump()
   }
 
   /** 失敗を記録して再試行間隔を置く（残件 pendingWork からは除外しない） */
@@ -198,6 +363,8 @@ export class Buildings {
     const attempts = (this.failed.get(key)?.attempts ?? 0) + 1
     const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1))
     this.failed.set(key, { attempts, retryAt: performance.now() + wait })
+    this.stats.failures++
+    this.scheduleRetry()
     console.warn(`[建物] ${what}`, key, e, `（${wait / 1000}秒後に再試行）`)
     this.problem = `タイル ${key} の読み込みに失敗`
   }
@@ -227,30 +394,48 @@ export class Buildings {
    */
   update(x: number, z: number, radius: number, lod2Radius: number, front?: FrontDir | null): void {
     if (this.disposed) return
+    const now = performance.now()
+    // 速度は update 位置の差から推定する（公開APIを変えずに進行方向優先へ使う）。
+    // ジャンプ直後は速度として扱わない。
+    if (this.hasView && this.lastViewAt > 0) {
+      const dt = (now - this.lastViewAt) / 1000
+      const dx = x - this.viewX
+      const dz = z - this.viewZ
+      const dist = Math.hypot(dx, dz)
+      if (dt >= 0.05 && dt <= 2 && dist <= 1000) {
+        const vx = dx / dt
+        const vz = dz / dt
+        const a = 0.45
+        this.velocityX += (vx - this.velocityX) * a
+        this.velocityZ += (vz - this.velocityZ) * a
+        this.speedMps = Math.hypot(this.velocityX, this.velocityZ)
+      } else if (dist > 1000) {
+        this.velocityX = 0
+        this.velocityZ = 0
+        this.speedMps = 0
+      }
+    }
     this.viewX = x
     this.viewZ = z
+    this.viewRadius = radius
+    this.viewLod2Radius = lod2Radius
+    this.lastViewAt = now
     this.hasView = true
     const ts = this.tileSize
     const half = ts * 0.71
-    const now = performance.now()
     // Worker へ送ってから返事がないまま時間が過ぎたら、Worker は使えないとみなす
-    // （取得中のタイルは数えない。遅い取得で誤発火して二重取得しないため）
-    if (this.worker) {
-      for (const pend of this.pending.values()) {
-        if (pend.stage === 'build' && now - pend.since > WORKER_TIMEOUT) {
-          this.disableWorker(`Worker から ${WORKER_TIMEOUT / 1000} 秒間返事がありません`)
-          break
-        }
-      }
-    }
+    // （取得中・受信済み待ちは数えない。Worker内待ちの分は期限を延ばしてある）
+    this.checkWorkerWatchdog(now)
     this.front = front ?? null
     this.cityLandmarks.update(x, z)
-    const want = new Map<string, number>() // 層の名前 → 距離
+    const want = new Map<string, DesiredTile>()
     // 保持ヒステリシス込みでも届かないタイルは距離計算の前に落とす（index 全走査の軽量化）
     const limit = radius + 200 + half
     for (const t of this.index) {
-      const dx = (t.x + 0.5) * ts - x
-      const dz = (t.z + 0.5) * ts - z
+      const cx = (t.x + 0.5) * ts
+      const cz = (t.z + 0.5) * ts
+      const dx = cx - x
+      const dz = cz - z
       if (dx > limit || dx < -limit || dz > limit || dz < -limit) continue
       const d = Math.hypot(dx, dz) - half
       const key = `${t.x}_${t.z}`
@@ -258,27 +443,24 @@ export class Buildings {
       // 読み込み・破棄を繰り返さない）。破棄には+200mのヒステリシスを持たせる
       const retained = this.loaded.has(key) || this.loaded.has(`${key}@2`) || this.loaded.has(`${key}_h`)
       if (d >= radius + (retained ? 200 : 0)) continue
-      want.set(key, d)
+      const add = (id: string, layerRank: number, lod2: boolean) => {
+        const prev = this.desired.get(id)
+        want.set(id, {
+          id, distance: d, cx, cz, layerRank, lod2,
+          firstSeenAt: prev?.firstSeenAt ?? now,
+        })
+      }
+      add(key, 0, false)
       if (t.lod2) {
         // 境目で行ったり来たりしないよう、今 LOD2 なら少し遠くまで LOD2 のまま
         const near = lod2Radius > 0 && d < lod2Radius + (this.loaded.has(`${key}@2`) ? 100 : 0)
-        want.set(near ? `${key}@2` : `${key}_h`, d)
+        add(near ? `${key}@2` : `${key}_h`, 1, near)
       }
     }
-    // 近い順に読み込む。pendingWork は「欲しいのにまだ表示できていない層」の数で、
-    // 未着手・取得中・失敗して再試行待ちの分も含む（残件から除外しない）
-    const order = [...want.entries()].sort((a, b) => a[1] - b[1])
-    let work = 0
-    for (const [id] of order) if (!this.loaded.has(id)) work++
-    this.pendingWorkCount = work
-    for (const [id] of order) {
-      if (this.loaded.has(id) || this.pending.has(id)) continue
-      // 失敗直後のタイルは間隔を置く。その間は次の近いタイルを先に読み込む
-      const fail = this.failed.get(id)
-      if (fail && now < fail.retryAt) continue
-      if (this.pending.size >= 3) break
-      void this.load(id)
-    }
+    this.desired = want
+    for (const id of want.keys()) if (this.jobs.has(id)) this.stats.duplicateSuppressed++
+    if (want.size > 0 && this.stats.firstDesiredAt === null) this.stats.firstDesiredAt = now
+    this.cancelObsoleteJobs(radius)
     // 欲しくなくなった層の失敗記録は捨てる（戻ってきたらすぐ試せる）
     for (const id of this.failed.keys()) {
       if (!want.has(id)) this.failed.delete(id)
@@ -293,6 +475,7 @@ export class Buildings {
       }
       this.unload(tile)
     }
+    this.refreshPendingWork()
     // 遠いタイルの屋上設備は消す（建物本体はそのまま。影も一緒に外れる）
     for (const tile of this.loaded.values()) {
       this.applyRooftopVisibility(tile)
@@ -302,6 +485,9 @@ export class Buildings {
       if (tile.beacons) tile.beacons.visible = visible
       if (!visible) for (const prop of tile.props) prop.visible = false
     }
+    // update は「欲しい集合の更新」だけが役割。実際の補充は pump が行い、
+    // 以後は各段階の完了イベントが pump を呼ぶため巡回を待たない。
+    this.pump()
   }
 
   /** 屋上設備だけを距離で切り替える（判定はタイルの最近点） */
@@ -328,56 +514,642 @@ export class Buildings {
     return this.pendingWorkCount
   }
 
-  private async load(key: string): Promise<void> {
-    // 二重取得の防止（無効化・再試行・update の競合でも1層につき1本だけ）
-    if (this.disposed || this.loaded.has(key) || this.pending.has(key)) return
-    const token = ++this.loadSeq
-    this.pending.set(key, { stage: 'fetch', since: performance.now(), token })
-    try {
-      const res = await fetch(this.urlFor(key))
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const buffer = await res.arrayBuffer()
-      // 破棄後・世代が変わった後の返答は捨てる
-      if (this.disposed || this.pending.get(key)?.token !== token) return
-      if (this.worker) {
-        this.pending.set(key, { stage: 'build', since: performance.now(), token })
-        this.worker.postMessage({ key, buffer }, [buffer])
-      } else {
-        this.buildOnMain(key, buffer, token)
+  /** pendingWork の段階別内訳（合計は pendingWork と一致する） */
+  get pendingWorkBreakdown(): BuildingPendingBreakdown {
+    const now = performance.now()
+    let loadedDesired = 0
+    let queued = 0
+    let retryWaiting = 0
+    for (const id of this.desired.keys()) {
+      if (this.loaded.has(id)) loadedDesired++
+      else if (!this.jobs.has(id)) {
+        queued++
+        const fail = this.failed.get(id)
+        if (fail && now < fail.retryAt) retryWaiting++
       }
-    } catch (e) {
-      if (this.pending.get(key)?.token === token) this.pending.delete(key)
-      if (!this.disposed) this.recordFailure(key, 'タイルの読み込みに失敗', e)
+    }
+    let fetching = 0
+    let fetched = 0
+    let building = 0
+    let applying = 0
+    for (const job of this.jobs.values()) {
+      if (!this.desired.has(job.id) || this.loaded.has(job.id)) continue
+      if (job.stage === 'fetch') fetching++
+      else if (job.stage === 'fetched') fetched++
+      else if (job.stage === 'build') building++
+      else applying++
+    }
+    return {
+      total: this.pendingWorkCount,
+      desired: this.desired.size,
+      loadedDesired,
+      queued,
+      retryWaiting,
+      fetching,
+      fetched,
+      building,
+      applying,
     }
   }
 
-  private buildOnMain(key: string, buffer: ArrayBuffer, token: number): void {
-    this.pending.set(key, { stage: 'build', since: performance.now(), token })
-    // 画面が固まらないよう、次の空き時間に1枚ずつ作る
-    setTimeout(() => {
-      if (this.disposed || this.pending.get(key)?.token !== token) return
-      try {
-        this.onBuilt(buildTile(key, buffer))
-      } catch (e) {
-        if (this.pending.get(key)?.token === token) this.pending.delete(key)
-        this.recordFailure(key, '形状を作れませんでした', e)
+  /** パイプライン診断値のコピー（統合担当・最終処理診断向け） */
+  get pipelineStats(): BuildingPipelineStats {
+    let fetchedBytes = 0
+    let applyBytes = 0
+    for (const job of this.jobs.values()) {
+      if (job.stage === 'fetched') fetchedBytes += job.bufferBytes
+      if (job.stage === 'apply') applyBytes += job.resultBytes
+    }
+    return {
+      ...this.pendingWorkBreakdown,
+      limits: this.limits ? { ...this.limits } : null,
+      workers: this.workers.length,
+      fetchedBytes,
+      applyBytes,
+      maxQueued: this.stats.maxQueued,
+      maxFetchedBytes: this.stats.maxFetchedBytes,
+      maxApplyBytes: this.stats.maxApplyBytes,
+      fetchStarted: this.stats.fetchStarted,
+      fetchCompleted: this.stats.fetchCompleted,
+      buildCompleted: this.stats.buildCompleted,
+      applied: this.stats.applied,
+      failures: this.stats.failures,
+      cancelled: this.stats.cancelled,
+      staleDropped: this.stats.staleDropped,
+      duplicateSuppressed: this.stats.duplicateSuppressed,
+      requeuedAfterWorkerDisable: this.stats.requeuedAfterWorkerDisable,
+      fetchMsAvg: this.fetchMsEma,
+      buildMsAvg: this.buildMsEma,
+      applyMsAvg: this.applyMsEma,
+      fetchMsMax: this.stats.fetchMsMax,
+      buildMsMax: this.stats.buildMsMax,
+      applyMsMax: this.stats.applyMsMax,
+      firstDesiredAt: this.stats.firstDesiredAt,
+      firstLoadedAt: this.stats.firstLoadedAt,
+    }
+  }
+
+  private refreshPendingWork(): void {
+    let work = 0
+    for (const id of this.desired.keys()) if (!this.loaded.has(id)) work++
+    this.pendingWorkCount = work
+  }
+
+  private stageCounts(): {
+    queued: number; activeFetch: number; fetchedCount: number; fetchedBytes: number
+    buildInFlight: number; applyCount: number; applyBytes: number
+  } {
+    let queued = 0
+    for (const id of this.desired.keys()) {
+      if (!this.loaded.has(id) && !this.jobs.has(id)) queued++
+    }
+    let activeFetch = 0
+    let fetchedCount = 0
+    let fetchedBytes = 0
+    let buildInFlight = 0
+    let applyCount = 0
+    let applyBytes = 0
+    for (const job of this.jobs.values()) {
+      if (job.stage === 'fetch') activeFetch++
+      else if (job.stage === 'fetched') { fetchedCount++; fetchedBytes += job.bufferBytes }
+      else if (job.stage === 'build') buildInFlight++
+      else { applyCount++; applyBytes += job.resultBytes }
+    }
+    this.stats.maxQueued = Math.max(this.stats.maxQueued, queued)
+    this.stats.maxFetchedBytes = Math.max(this.stats.maxFetchedBytes, fetchedBytes)
+    this.stats.maxApplyBytes = Math.max(this.stats.maxApplyBytes, applyBytes)
+    return { queued, activeFetch, fetchedCount, fetchedBytes, buildInFlight, applyCount, applyBytes }
+  }
+
+  private priorityOf(d: DesiredTile, now: number): number {
+    const dx = d.cx - this.viewX
+    const dz = d.cz - this.viewZ
+    const centerDist = Math.hypot(dx, dz)
+    let alignment = 0
+    const front = this.front ?? (this.speedMps > 1
+      ? { x: this.velocityX / this.speedMps, z: this.velocityZ / this.speedMps }
+      : null)
+    if (front && centerDist > 1) {
+      const fl = Math.hypot(front.x, front.z) || 1
+      alignment = (dx * front.x + dz * front.z) / (centerDist * fl)
+    }
+    return buildingPriorityScore({
+      distance: d.distance,
+      alignment,
+      speedMps: this.speedMps,
+      layerRank: d.layerRank,
+      waitMs: now - d.firstSeenAt,
+      lod2: d.lod2,
+    })
+  }
+
+  /** 条件に合う欲しい層のうち優先度が最も高いものを選ぶ（同点はID順で決定的に） */
+  private chooseDesired(now: number, accept: (d: DesiredTile) => boolean): DesiredTile | null {
+    let best: DesiredTile | null = null
+    let bestScore = Infinity
+    for (const d of this.desired.values()) {
+      if (!accept(d)) continue
+      const score = this.priorityOf(d, now)
+      if (score < bestScore || (score === bestScore && best !== null && d.id < best.id)) {
+        best = d
+        bestScore = score
       }
-    }, 0)
+    }
+    return best
+  }
+
+  private ema(prev: number | null, value: number): number {
+    return prev === null ? value : prev * 0.8 + value * 0.2
+  }
+
+  /**
+   * 完了駆動スケジューラ本体。update・取得完了・生成完了・反映完了・
+   * 失敗・キャンセル・再試行時刻・Worker無効化の全てから呼ばれる。
+   * 空いたスロットはその場で補充し、次の巡回・描画フレームを待たない。
+   */
+  private pump(): void {
+    if (this.disposed) return
+    if (this.pumping) {
+      this.pumpAgain = true
+      return
+    }
+    this.pumping = true
+    try {
+      do {
+        this.pumpAgain = false
+        this.pumpOnce()
+      } while (this.pumpAgain && !this.disposed)
+    } finally {
+      this.pumping = false
+    }
+  }
+
+  private pumpOnce(): void {
+    const now = performance.now()
+    const counts = this.stageCounts()
+    const nav = globalThis.navigator as
+      | { hardwareConcurrency?: number; deviceMemory?: number }
+      | undefined
+    const mem = (performance as unknown as {
+      memory?: { usedJSHeapSize?: number; jsHeapSizeLimit?: number }
+    }).memory
+    const heapUsedRatio = Math.max(
+      mem?.usedJSHeapSize && mem?.jsHeapSizeLimit
+        ? mem.usedJSHeapSize / mem.jsHeapSizeLimit
+        : 0,
+      this.externalMemoryPressure ?? 0,
+    ) || null
+    const limits = this.concurrency.update({
+      now,
+      queued: counts.queued,
+      activeFetch: counts.activeFetch,
+      fetchedCount: counts.fetchedCount,
+      fetchedBytes: counts.fetchedBytes,
+      buildInFlight: counts.buildInFlight,
+      applyCount: counts.applyCount,
+      applyBytes: counts.applyBytes,
+      lite: this.lite,
+      radius: this.viewRadius,
+      workerAvailable: !this.workerDisabled && this.workers.length > 0,
+      hardwareConcurrency: nav?.hardwareConcurrency ?? null,
+      deviceMemoryGb: nav?.deviceMemory ?? null,
+      heapUsedRatio,
+      frameMs: this.frameMsEma,
+      fetchMs: this.fetchMsEma,
+      buildMs: this.buildMsEma,
+      applyMs: this.applyMsEma,
+      averageTileBytes: this.averageTileBytes,
+    })
+    this.limits = limits
+    this.retireIdleWorkers(limits.workerTarget)
+    this.expandWorkers(limits, counts)
+    this.dispatchBuilds(limits, now)
+    this.startFetches(limits, now)
+    // 反映待ちが欲しい層に戻ってきた等でタイマーが無い場合は起こす
+    if (this.stageCounts().applyCount > 0 && this.applyTimer === null) {
+      const hasDesiredApply = [...this.jobs.values()].some(
+        (j) => j.stage === 'apply' && this.desired.has(j.id),
+      )
+      if (hasDesiredApply) this.scheduleApply()
+    }
+    this.scheduleRetry()
+    this.scheduleWatchdog()
+    this.refreshPendingWork()
+  }
+
+  private expandWorkers(
+    limits: BuildingPipelineLimits,
+    counts: ReturnType<Buildings['stageCounts']>,
+  ): void {
+    if (this.workerDisabled) return
+    while (this.workers.length < limits.workerTarget) {
+      const idle = this.workers.filter((w) => w.busy.size === 0).length
+      const demand = counts.fetchedCount + counts.buildInFlight
+      // 受信済みが空きWorkerを超えたときだけ増やす（起動コストとメモリの抑制）
+      if (counts.fetchedCount <= idle && demand < this.workers.length + 1) break
+      if (!this.createWorker()) break
+    }
+  }
+
+  private retireIdleWorkers(target: number): void {
+    while (this.workers.length > target) {
+      const at = this.workers.findIndex((w) => w.busy.size === 0)
+      if (at < 0) break
+      const [entry] = this.workers.splice(at, 1)
+      entry.worker.terminate()
+    }
+  }
+
+  private dispatchBuilds(limits: BuildingPipelineLimits, now: number): void {
+    for (;;) {
+      const counts = this.stageCounts()
+      if (counts.buildInFlight >= limits.buildDispatchConcurrency) return
+      // 反映待ちが上限なら生成を進めない（生成済みデータの山を作らない）
+      if (counts.applyCount > 0 &&
+          (counts.applyCount >= limits.applyQueueMaxCount ||
+           counts.applyBytes >= limits.applyQueueMaxBytes)) return
+      const desired = this.chooseDesired(now, (d) => {
+        const job = this.jobs.get(d.id)
+        return !!job && job.stage === 'fetched' && !job.cancelled && !this.loaded.has(d.id)
+      })
+      if (!desired) return
+      const job = this.jobs.get(desired.id)!
+      const buffer = job.buffer
+      if (!buffer) {
+        this.removeJob(job)
+        this.recordFailure(job.id, '受信データがありません', new Error('missing buffer'))
+        continue
+      }
+      if (this.workers.length > 0) {
+        const entry = [...this.workers].sort((a, b) => a.busy.size - b.busy.size)[0]
+        if (!entry || entry.busy.size >= 2) return
+        job.stage = 'build'
+        job.stageSince = now
+        job.workerId = entry.id
+        // Worker内待ちの分は開始通知（ack）で期限を張り直す。ack前の
+        // 暫定期限は直近の生成時間から見積もる。実行中タイル自体の
+        // 上限は従来どおり8秒で、詰まったWorkerは先頭の期限で検出する。
+        job.buildDeadline = now + WORKER_TIMEOUT + (this.buildMsEma ?? 1000) * entry.busy.size
+        job.buffer = null
+        entry.busy.add(job.id)
+        this.pending.set(job.id, { stage: 'build', since: now, token: job.token })
+        try {
+          entry.worker.postMessage({ key: job.id, buffer, ack: entry.busy.size > 1 }, [buffer])
+        } catch (e) {
+          entry.busy.delete(job.id)
+          this.removeJob(job)
+          this.disableWorker(`Worker へ送れません: ${String(e)}`)
+          return
+        }
+      } else {
+        // メイン生成は1枚ずつ。タイマーで進めるため描画フレームには依存しない
+        if (counts.buildInFlight > 0) return
+        job.stage = 'build'
+        job.stageSince = now
+        job.workerId = null
+        job.buildDeadline = 0
+        this.pending.set(job.id, { stage: 'build', since: now, token: job.token })
+        setTimeout(() => this.runMainBuild(job), 0)
+      }
+    }
+  }
+
+  private startFetches(limits: BuildingPipelineLimits, now: number): void {
+    for (;;) {
+      const counts = this.stageCounts()
+      if (counts.activeFetch >= limits.fetchConcurrency) return
+      // 下流の保持量で止める。取得中分の見込みも含めるため、
+      // 完了が集中しても受信済みデータが上限を超えて積み上がらない。
+      const avg = this.averageTileBytes ?? 512 * 1024
+      if (counts.fetchedCount >= limits.fetchedQueueMaxCount) return
+      if (counts.fetchedBytes >= limits.fetchedQueueMaxBytes) return
+      if (counts.activeFetch > 0 &&
+          counts.fetchedBytes + counts.activeFetch * avg >= limits.fetchedQueueMaxBytes) return
+      if (counts.applyCount >= limits.applyQueueMaxCount ||
+          counts.applyBytes >= limits.applyQueueMaxBytes) return
+      const desired = this.chooseDesired(now, (d) => {
+        if (this.loaded.has(d.id) || this.jobs.has(d.id)) return false
+        const fail = this.failed.get(d.id)
+        return !fail || now >= fail.retryAt
+      })
+      if (!desired) return
+      const job: BuildingJob = {
+        id: desired.id,
+        token: ++this.loadSeq,
+        stage: 'fetch',
+        stageSince: now,
+        fetchStartedAt: now,
+        abort: typeof AbortController !== 'undefined' ? new AbortController() : null,
+        buffer: null,
+        bufferBytes: 0,
+        result: null,
+        resultBytes: 0,
+        workerId: null,
+        buildDeadline: 0,
+        cancelled: false,
+      }
+      this.jobs.set(job.id, job)
+      this.pending.set(job.id, { stage: 'fetch', since: now, token: job.token })
+      this.stats.fetchStarted++
+      void this.runFetch(job)
+    }
+  }
+
+  private async runFetch(job: BuildingJob): Promise<void> {
+    try {
+      const res = await fetch(this.urlFor(job.id), job.abort ? { signal: job.abort.signal } : undefined)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const buffer = await res.arrayBuffer()
+      if (this.disposed || this.jobs.get(job.id) !== job || job.cancelled) {
+        this.stats.staleDropped++
+        return
+      }
+      const now = performance.now()
+      const fetchMs = now - job.fetchStartedAt
+      this.fetchMsEma = this.ema(this.fetchMsEma, fetchMs)
+      this.stats.fetchMsMax = Math.max(this.stats.fetchMsMax, fetchMs)
+      this.stats.fetchCompleted++
+      this.averageTileBytes = this.ema(this.averageTileBytes, buffer.byteLength)
+      job.stage = 'fetched'
+      job.stageSince = now
+      job.buffer = buffer
+      job.bufferBytes = buffer.byteLength
+      job.abort = null
+      // 取得完了のこの場で生成へ回し、空いた取得スロットへ次を入れる
+      this.pump()
+    } catch (e) {
+      if (this.disposed || this.jobs.get(job.id) !== job || job.cancelled ||
+          job.abort?.signal.aborted) {
+        this.stats.staleDropped++
+        return
+      }
+      this.removeJob(job)
+      this.recordFailure(job.id, 'タイルの読み込みに失敗', e)
+      this.pump()
+    }
+  }
+
+  private runMainBuild(job: BuildingJob): void {
+    if (this.disposed || this.jobs.get(job.id) !== job || job.stage !== 'build') return
+    if (job.cancelled) {
+      this.removeJob(job)
+      this.pump()
+      return
+    }
+    const buffer = job.buffer
+    job.buffer = null
+    if (!buffer) {
+      this.removeJob(job)
+      this.recordFailure(job.id, '受信データがありません', new Error('missing buffer'))
+      this.pump()
+      return
+    }
+    try {
+      const result = buildTile(job.id, buffer)
+      this.enqueueApply(job, result)
+    } catch (e) {
+      this.removeJob(job)
+      this.recordFailure(job.id, '形状を作れませんでした', e)
+      this.pump()
+    }
   }
 
   /** Worker からの返答。タイル単位の失敗は Worker を無効化せず再試行に回す */
-  private onWorkerReply(r: BuildingResponse): void {
-    if (this.disposed) return
-    if ('error' in r) {
-      this.pending.delete(r.key)
-      this.recordFailure(r.key, '形状を作れませんでした', r.error)
+  private onWorkerReply(workerId: number, r: BuildingResponse): void {
+    const entry = this.workers.find((w) => w.id === workerId)
+    if ('started' in r) {
+      const job = this.jobs.get(r.key)
+      if (job && job.stage === 'build' && job.workerId === workerId && !job.cancelled) {
+        const now = performance.now()
+        job.stageSince = now
+        job.buildDeadline = now + WORKER_TIMEOUT
+        this.pending.set(job.id, { stage: 'build', since: now, token: job.token })
+        this.scheduleWatchdog()
+      }
       return
     }
-    this.onBuilt(r)
+    entry?.busy.delete(r.key)
+    const job = this.jobs.get(r.key)
+    if (this.disposed || !job || job.stage !== 'build' || job.workerId !== workerId) {
+      this.stats.staleDropped++
+      return
+    }
+    if (job.cancelled) {
+      this.removeJob(job)
+      this.stats.staleDropped++
+      this.pump()
+      return
+    }
+    if ('error' in r) {
+      this.removeJob(job)
+      this.recordFailure(r.key, '形状を作れませんでした', r.error)
+      this.pump()
+      return
+    }
+    this.enqueueApply(job, r)
+  }
+
+  private enqueueApply(job: BuildingJob, result: BuildingResult): void {
+    const now = performance.now()
+    const buildMs = now - job.stageSince
+    this.buildMsEma = this.ema(this.buildMsEma, buildMs)
+    this.stats.buildMsMax = Math.max(this.stats.buildMsMax, buildMs)
+    this.stats.buildCompleted++
+    job.stage = 'apply'
+    job.stageSince = now
+    job.result = result
+    job.resultBytes = buildingResultBytes(result)
+    job.workerId = null
+    this.pending.set(job.id, { stage: 'apply', since: now, token: job.token })
+    this.stageCounts()
+    // 重いメイン反映の前に、空いた生成・取得スロットへ次の仕事を入れる
+    this.pump()
+    this.drainApply(false)
+  }
+
+  private scheduleApply(): void {
+    if (this.applyTimer !== null || this.disposed) return
+    this.applyTimer = setTimeout(() => {
+      this.applyTimer = null
+      this.drainApply(true)
+    }, this.limits?.applyIntervalMs ?? 0)
+  }
+
+  /**
+   * 生成済みタイルをメインへ反映する。1回目は即時（初回表示を遅らせない）、
+   * 返答が集中したときは時間予算で刻んでタイマーへ逃がす。
+   * 予算を超えても最低1枚は進めるため、低FPSでも止まらない。
+   */
+  private drainApply(fromTimer: boolean): void {
+    if (this.disposed) return
+    const budget = this.limits?.applyBudgetMs ?? 8
+    const startedAt = performance.now()
+    if (fromTimer || startedAt - this.lastApplyEndedAt > 8) {
+      this.applyBurstStartedAt = startedAt
+      this.applyBurstMs = 0
+    }
+    let applied = 0
+    for (;;) {
+      const now = performance.now()
+      const desired = this.chooseDesired(now, (d) => {
+        const job = this.jobs.get(d.id)
+        return !!job && job.stage === 'apply' && !job.cancelled && !this.loaded.has(d.id)
+      })
+      if (!desired) break
+      if (applied > 0 && now - startedAt >= budget) {
+        this.scheduleApply()
+        break
+      }
+      if (applied === 0 && !fromTimer &&
+          this.applyBurstMs >= budget && now - this.applyBurstStartedAt < 8) {
+        this.scheduleApply()
+        break
+      }
+      const job = this.jobs.get(desired.id)!
+      const t0 = performance.now()
+      this.applyJob(job)
+      const applyMs = performance.now() - t0
+      this.applyMsEma = this.ema(this.applyMsEma, applyMs)
+      this.stats.applyMsMax = Math.max(this.stats.applyMsMax, applyMs)
+      this.applyBurstMs += applyMs
+      this.lastApplyEndedAt = performance.now()
+      applied++
+    }
+    this.pump()
+  }
+
+  private applyJob(job: BuildingJob): void {
+    const result = job.result
+    this.removeJob(job)
+    if (!result) {
+      this.recordFailure(job.id, '生成結果がありません', new Error('missing result'))
+      return
+    }
+    if (this.loaded.has(job.id)) {
+      this.stats.staleDropped++
+      return
+    }
+    try {
+      this.onBuilt(result)
+      if (this.loaded.has(job.id)) {
+        this.stats.applied++
+        if (this.stats.firstLoadedAt === null) this.stats.firstLoadedAt = performance.now()
+      } else {
+        this.stats.staleDropped++
+      }
+    } catch (e) {
+      this.recordFailure(job.id, '建物を表示できませんでした', e)
+    }
+    this.refreshPendingWork()
+  }
+
+  private removeJob(job: BuildingJob): void {
+    if (this.jobs.get(job.id) === job) this.jobs.delete(job.id)
+    const pend = this.pending.get(job.id)
+    if (pend?.token === job.token) this.pending.delete(job.id)
+    if (job.workerId !== null) {
+      this.workers.find((w) => w.id === job.workerId)?.busy.delete(job.id)
+    }
+    job.buffer = null
+    job.result = null
+  }
+
+  private cancelJob(job: BuildingJob): void {
+    if (job.stage === 'build') {
+      // Worker内の同期計算は止められない。返答を捨て、スロットは返答時に空く
+      if (!job.cancelled) {
+        job.cancelled = true
+        this.stats.cancelled++
+      }
+      return
+    }
+    job.cancelled = true
+    this.stats.cancelled++
+    job.abort?.abort()
+    this.removeJob(job)
+  }
+
+  /**
+   * 欲しくなくなった仕事を整理する。保持ヒステリシス内（+200m）の
+   * 取得中・受信済みは戻ってきたときの再取得を避けるため残すが、
+   * LOD切替で不要になった層と遠方ジャンプ分は即座に止める。
+   */
+  private cancelObsoleteJobs(radius: number): void {
+    const desiredBases = new Set<string>()
+    for (const id of this.desired.keys()) desiredBases.add(id.replace(/(_h|@2)$/, ''))
+    for (const job of [...this.jobs.values()]) {
+      if (this.desired.has(job.id)) {
+        job.cancelled = false
+        continue
+      }
+      const base = job.id.replace(/(_h|@2)$/, '')
+      const obsoleteLayer = desiredBases.has(base)
+      const [tx, tz] = base.split('_').map(Number)
+      const cx = (tx + 0.5) * this.tileSize
+      const cz = (tz + 0.5) * this.tileSize
+      const d = Math.hypot(cx - this.viewX, cz - this.viewZ) - this.tileSize * 0.71
+      if (obsoleteLayer || d >= radius + 200) this.cancelJob(job)
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    if (this.disposed) return
+    const now = performance.now()
+    let earliest = Infinity
+    for (const [id, fail] of this.failed) {
+      if (!this.desired.has(id) || this.loaded.has(id) || this.jobs.has(id)) continue
+      if (fail.retryAt > now) earliest = Math.min(earliest, fail.retryAt)
+    }
+    if (!Number.isFinite(earliest)) return
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      this.pump()
+    }, Math.max(0, Math.min(RETRY_MAX_MS, earliest - now)))
+  }
+
+  private workerDeadline(job: BuildingJob): number {
+    const pend = this.pending.get(job.id)
+    // pending.since が外部（回帰テスト等）で巻き戻されていたらそれを正とする
+    if (pend && pend.since < job.stageSince - 1) return pend.since + WORKER_TIMEOUT
+    return job.buildDeadline
+  }
+
+  private checkWorkerWatchdog(now: number): void {
+    if (this.workers.length === 0) return
+    for (const job of this.jobs.values()) {
+      if (job.stage !== 'build' || job.workerId === null) continue
+      if (now > this.workerDeadline(job)) {
+        this.disableWorker(`Worker から ${WORKER_TIMEOUT / 1000} 秒間返事がありません`)
+        return
+      }
+    }
+  }
+
+  private scheduleWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      clearTimeout(this.watchdogTimer)
+      this.watchdogTimer = null
+    }
+    if (this.disposed || this.workers.length === 0) return
+    let earliest = Infinity
+    for (const job of this.jobs.values()) {
+      if (job.stage === 'build' && job.workerId !== null) {
+        earliest = Math.min(earliest, this.workerDeadline(job))
+      }
+    }
+    if (!Number.isFinite(earliest)) return
+    this.watchdogTimer = setTimeout(() => {
+      this.watchdogTimer = null
+      this.checkWorkerWatchdog(performance.now())
+      this.scheduleWatchdog()
+    }, Math.max(0, Math.min(WORKER_TIMEOUT * 2, earliest - performance.now())))
   }
 
   private onBuilt(r: BuildingResult): void {
-    this.pending.delete(r.key)
     if (this.disposed || this.loaded.has(r.key)) return
     this.failed.delete(r.key)
     const g = new THREE.BufferGeometry()
@@ -399,7 +1171,6 @@ export class Buildings {
     // 隣の建物・街路樹・高架の影を壁で受ける（2026-12-16。影が無効な画質では何も起きない）
     mesh.receiveShadow = true
     mesh.customDepthMaterial = this.depthMaterial
-    this.root.add(mesh)
 
     let beacons: THREE.InstancedMesh | null = null
     const nb = r.beacons.length / 3
@@ -413,10 +1184,13 @@ export class Buildings {
         beacons.setMatrixAt(i, m)
       }
       beacons.computeBoundingSphere()
-      this.root.add(beacons)
     }
     // 低画質では屋上設備を生成しない（見えない物の行列・色バッファを持たない）
     const props = this.lite ? [] : this.buildRooftopProps(r.rooftops)
+    // 全部品が作れてから Scene へ登録する。途中で例外が出ても
+    // 未登録メッシュが残って再試行時に二重表示にならないようにするため。
+    this.root.add(mesh)
+    if (beacons) this.root.add(beacons)
     for (const prop of props) this.root.add(prop)
     const [tx, tz] = r.key.replace(/(_h|@2)$/, '').split('_').map(Number)
     const tile: LoadedTile = {
@@ -696,11 +1470,25 @@ export class Buildings {
   dispose(): void {
     // 先に印を付けて、進行中の取得・タイマー・Worker の返答を全て捨てる
     this.disposed = true
+    for (const job of this.jobs.values()) {
+      job.cancelled = true
+      job.abort?.abort()
+      job.buffer = null
+      job.result = null
+    }
+    this.jobs.clear()
+    this.desired.clear()
     this.pending.clear()
     this.failed.clear()
     this.pendingWorkCount = 0
-    this.worker?.terminate()
-    this.worker = null
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer)
+    if (this.watchdogTimer !== null) clearTimeout(this.watchdogTimer)
+    if (this.applyTimer !== null) clearTimeout(this.applyTimer)
+    this.retryTimer = null
+    this.watchdogTimer = null
+    this.applyTimer = null
+    for (const entry of this.workers) entry.worker.terminate()
+    this.workers = []
     for (const t of [...this.loaded.values()]) this.unload(t)
     this.cityLandmarks.dispose()
     this.beacon.dispose()
@@ -722,6 +1510,13 @@ export class Buildings {
    * （昼0.25〜夜1.0）から取るので、昼夜切り替えと自動でそろう。
    */
   tick(time: number): void {
+    // フレーム時間はメイン反映予算の判定だけに使う（取得並列数は落とさない）
+    const now = performance.now()
+    if (this.lastTickAt > 0) {
+      const frameMs = now - this.lastTickAt
+      if (frameMs > 0 && frameMs < 5000) this.frameMsEma = this.ema(this.frameMsEma, frameMs)
+    }
+    this.lastTickAt = now
     const glow = (this.material.uniforms.windowGlow?.value as number | undefined) ?? 1
     const night = Math.min(1, Math.max(0, (glow - 0.25) / 0.75))
     this.beacon.update(time, night)

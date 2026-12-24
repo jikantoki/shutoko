@@ -44,6 +44,12 @@ export class BuildingCollider {
   private seq = 0
   /** 通信失敗したタイルの再試行時刻（HTTPエラーはデータ無しとして再試行しない） */
   private retryAt = new Map<string, number>()
+  /** 読み込み中タイルのキャンセル用（遠方ジャンプで不要になった取得を止める） */
+  private aborts = new Map<string, AbortController>()
+  private lastX = 0
+  private lastZ = 0
+  private hasView = false
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private baseUrl: string,
@@ -53,6 +59,9 @@ export class BuildingCollider {
 
   /** 車の近くのタイルを読み込み、遠いものを捨てる（0.5秒に1回くらい呼ぶ） */
   update(x: number, z: number): void {
+    this.lastX = x
+    this.lastZ = z
+    this.hasView = true
     const ts = this.tileSize
     const want = new Set<string>()
     const now = performance.now()
@@ -72,8 +81,28 @@ export class BuildingCollider {
       if (want.has(key)) continue
       this.tiles.delete(key)
       this.retryAt.delete(key)
+      this.aborts.get(key)?.abort()
+      this.aborts.delete(key)
       if (tile !== 'loading') this.removeFromCells(tile.list)
     }
+    this.scheduleRetry()
+  }
+
+  /** 再試行時刻に巡回を待たず取り直す（低FPS・静止中でも判定が戻る） */
+  private scheduleRetry(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    if (!this.hasView || this.retryAt.size === 0) return
+    const now = performance.now()
+    let earliest = Infinity
+    for (const at of this.retryAt.values()) earliest = Math.min(earliest, at)
+    if (!Number.isFinite(earliest)) return
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      this.update(this.lastX, this.lastZ)
+    }, Math.max(0, earliest - now))
   }
 
   private async load(key: string, hasLod2: boolean): Promise<void> {
@@ -82,24 +111,30 @@ export class BuildingCollider {
     const files = [`${this.baseUrl}/${key}.bin`]
     // LOD2 がある建物は別のファイル（_h）に箱の形が入っている
     if (hasLod2) files.push(`${this.baseUrl}/${key}_h.bin`)
-    const list: Footprint[] = []
+    const abort = typeof AbortController !== 'undefined' ? new AbortController() : null
+    if (abort) this.aborts.set(key, abort)
     let networkError = false
-    for (const f of files) {
+    // 2ファイルは並行取得する（結果の並びはファイル順に保つため判定は不変）。
+    // 完了した時点でセルへ登録するので、描画フレームや巡回は待たない。
+    const parts = await Promise.all(files.map(async (f): Promise<Footprint[]> => {
       try {
-        const res = await fetch(f)
-        if (!res.ok) continue
-        for (const fp of parse(await res.arrayBuffer(), seq)) list.push(fp)
+        const res = await fetch(f, abort ? { signal: abort.signal } : undefined)
+        if (!res.ok) return []
+        return parse(await res.arrayBuffer(), seq)
       } catch {
-        // 通信失敗は一時的なものとして後で取り直す（それまでは判定なしで走れる）。
-        // 以前は失敗したまま「読み込み済み」になり、そのタイルの判定が戻らなかった
-        networkError = true
+        if (!abort?.signal.aborted) networkError = true
+        return []
       }
-    }
+    }))
+    if (this.aborts.get(key) === abort) this.aborts.delete(key)
     if (this.tiles.get(key) !== 'loading') return // 読み込み中に遠くへ行った
+    const list: Footprint[] = []
+    for (const part of parts) for (const fp of part) list.push(fp)
     // 片方だけ読めた場合も中途半端な判定で固定せず、丸ごと取り直す
     if (networkError) {
       this.tiles.delete(key)
       this.retryAt.set(key, performance.now() + 5000)
+      this.scheduleRetry()
       return
     }
     this.retryAt.delete(key)
