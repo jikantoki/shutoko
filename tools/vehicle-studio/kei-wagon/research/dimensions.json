@@ -1,0 +1,212 @@
+{
+  "vehicle": "Suzuki Palette SW (MK21S系, 2009-09〜2013-02)。標準パレット(2008-2013, 同MK21S)とはフロント/リア造形が異なる派生モデル。",
+  "status_legend": {
+    "confirmed": "複数カタログ系出典で一致した確認値",
+    "calculated": "確認値からの算術",
+    "estimated": "写真・比率からの推定（実測ではない）"
+  },
+  "confirmed": {
+    "length_mm": 3395,
+    "width_mm": 1475,
+    "height_mm": {
+      "FF": 1735,
+      "4WD": 1745
+    },
+    "wheelbase_mm": 2400,
+    "track_front_mm": {
+      "FF": 1290,
+      "4WD": 1285
+    },
+    "track_rear_mm": 1280,
+    "ground_clearance_mm": 150,
+    "tire_size": "165/55R14 72V (前後とも, SW全グレード)",
+    "interior_mm": {
+      "length": "2070-2085 (年式/グレード差)",
+      "width": 1280,
+      "height": 1365
+    },
+    "turning_radius_m": 4.5,
+    "weight_kg": {
+      "GS_FF_4AT_2009-2010": 900,
+      "GS_4WD_4AT_2009-2010": 950,
+      "XS_FF_CVT": 930,
+      "XS_4WD_CVT": 980,
+      "XS_idling_stop_FF": 940,
+      "TS_FF_CVT_turbo": 960,
+      "TS_4WD_CVT_turbo": 1010,
+      "Limited_FF": 930,
+      "Limited_II_FF": 940
+    }
+  },
+  "calculated": {
+    "tire_outer_diameter_mm": 537.1,
+    "tire_outer_diameter_formula": "14*25.4 + 2*(165*0.55) = 355.6 + 181.5",
+    "tire_width_mm": 165,
+    "rim_diameter_mm": 355.6,
+    "sidewall_mm": 90.75,
+    "tire_radius_mm": 268.6,
+    "front_tire_outer_edge_span_mm": {
+      "FF": 1455,
+      "4WD": 1450
+    },
+    "rear_tire_outer_edge_span_mm": 1445,
+    "tire_to_body_side_inset_mm_per_side": {
+      "front_FF": 10,
+      "front_4WD": 12.5,
+      "rear": 15
+    },
+    "overhang_sum_mm": 995,
+    "overhang_sum_formula": "3395-2400 (前後配分は未確認)"
+  },
+  "estimated_from_photos": {
+    "front_overhang_mm_range": [
+      500,
+      560
+    ],
+    "rear_overhang_mm_range": [
+      435,
+      495
+    ],
+    "overhang_note": "合計995mmに合う範囲推定のみ。斜め写真のピクセル比からは出していない。図面/実測で要確認、低信頼。",
+    "beltline_height_mm_range": [
+      1050,
+      1130
+    ],
+    "side_window_top_height_mm_range": [
+      1520,
+      1600
+    ],
+    "side_window_height_mm_range": [
+      430,
+      520
+    ],
+    "cowl_hood_rear_height_mm_range": [
+      960,
+      1040
+    ],
+    "hood_front_edge_height_mm_range": [
+      880,
+      960
+    ],
+    "headlight_center_height_mm_range": [
+      780,
+      860
+    ],
+    "lower_grille_center_height_mm_range": [
+      420,
+      540
+    ],
+    "front_bumper_lower_edge_height_mm_range": [
+      180,
+      260
+    ],
+    "side_skirt_lower_edge_height_mm_range": [
+      150,
+      220
+    ],
+    "wheel_arch_apex_height_mm_range": [
+      570,
+      640
+    ],
+    "arch_gap_above_tire_mm_range": [
+      35,
+      105
+    ],
+    "roof_width_ratio_to_body_width_range": [
+      0.82,
+      0.9
+    ],
+    "windshield_width_ratio_to_body_width_range": [
+      0.78,
+      0.86
+    ],
+    "note": "側面写真の縦比率×全高1735mmからの概算。透視・車高姿勢・目視誤差を含む。Blender初期値用、確定値ではない。"
+  },
+  "grades": {
+    "GS": "NA K6A 54ps、4AT、2009-09〜2010-05で廃止。XSから装備簡素化した廉価版。900/950kg(FF/4WD)",
+    "XS": "NA K6A 54ps、CVT(副変速機構付)。930/980kg。パワースライド(片側)・ミラーLEDターン等",
+    "TS": "Sターボ K6A 64ps、CVT、両側電動スライド等最上級。960/1010kg",
+    "XS_idling_stop": "2012-06〜、NA、940kg(FF)",
+    "Limited_LimitedII": "特別仕様、930-990kg",
+    "common_SW": "トランスルーセント式ヘッドランプガーニッシュ、大開口ロアグリル、前後エアロバンパー、スモークリアコンビ、専用14inアルミ、フォグ。標準パレットとの外観差は主に前後バンパー/グリル/ランプ/エアロで、基本寸法・WB・タイヤは共通。",
+    "photo_grade_guess": "写真車両はフォグ・エアロ・14inアルミ・スモークテールからSWであることは確実。TS/XS/GSの判別は外観だけでは不可（ホイール意匠は年式/グレードで異なる可能性、社外交換もあり得る）。"
+  },
+  "game_provisional_vs_real": {
+    "game_mm": {
+      "length": 3400,
+      "width": 1480,
+      "height": 1735,
+      "wheelbase": 2400
+    },
+    "real_FF_mm": {
+      "length": 3395,
+      "width": 1475,
+      "height": 1735,
+      "wheelbase": 2400
+    },
+    "diff_game_minus_real_FF_mm": {
+      "length": 5,
+      "width": 5,
+      "height": 0,
+      "wheelbase": 0
+    },
+    "diff_game_minus_real_4WD_height_mm": -10,
+    "verdict": "ゲーム暫定寸法は実質正確（長・幅とも+5mm=軽規格上限ちょうど）。原型を実車に寄せるなら3395x1475x1735(FF)/1745(4WD)、WB2400に変更推奨。差は見た目ではほぼ判別不能。"
+  },
+  "sources": [
+    {
+      "name": "トヨタ認定中古車カタログ パレットSW TS 2009-09 FF",
+      "url": "https://toyota.jp/ucar/catalog/brand-SUZUKI/car-PALETTE_SW/200909/10057930/",
+      "supports": "3395x1475x1735, WB2400, トレッド1290/1280"
+    },
+    {
+      "name": "トヨタ認定中古車カタログ パレットSW TS 4WD",
+      "url": "https://toyota.jp/ucar/catalog/brand-SUZUKI/car-PALETTE_SW/201008/10064297/",
+      "supports": "全高1745, トレッド1285/1280"
+    },
+    {
+      "name": "GAZOO パレットSW GS 2009-09",
+      "url": "https://gazoo.com/catalog/maker/SUZUKI/PALETTE_SW/200909/10057922/",
+      "supports": "GS 3395x1475x1735, WB2400, 1290/1280, 900kg"
+    },
+    {
+      "name": "トヨタ パレットSW GS 4WD",
+      "url": "https://toyota.jp/ucar/catalog/brand-SUZUKI/car-PALETTE_SW/200909/10057924/",
+      "supports": "GS 4WD 全高1745, 1285/1280, 950kg"
+    },
+    {
+      "name": "みんカラ パレットSW TS 2012-06 スペック",
+      "url": "https://minkara.carview.co.jp/car/suzuki/palette_sw/spec/unit112223/?sls=16063&ti=112223",
+      "supports": "TS 960kg, 最低地上高150, 165/55R14 72V"
+    },
+    {
+      "name": "みんカラ パレットSW TS 4WD スペック",
+      "url": "https://minkara.carview.co.jp/car/suzuki/palette_sw/spec/unit112224/?sls=16063&ti=112224",
+      "supports": "TS 4WD 1010kg, 150mm, 165/55R14"
+    },
+    {
+      "name": "carview パレットSW TS カタログ",
+      "url": "https://carview.yahoo.co.jp/ncar/catalog/suzuki/palette_sw/gradeid/40241/",
+      "supports": "1735/1475/3395, WB2400, 150mm, 1290/1280, タイヤ (重量950表記は他出典960と不一致のため重量は採用せず)"
+    },
+    {
+      "name": "グーネット パレットSW 歴代グレード",
+      "url": "https://www.goo-net.com/catalog/SUZUKI/PALETTE_SW/",
+      "supports": "GS900/XS930/TS960等グレード別重量・寸法、SW装備概要"
+    },
+    {
+      "name": "Wikipedia スズキ・パレット",
+      "url": "http://ja.wikipedia.org/wiki/スズキ・パレット",
+      "supports": "SW追加経緯(2009-09)、GS/XS/TS体系、ターボ64ps、GS廃止2010-05"
+    },
+    {
+      "name": "MOTOR DAYS パレット X/TS 試乗記(標準車)",
+      "url": "https://www.motordays.com/newcar/articles/palette_suzuki_imp_20080314/",
+      "supports": "標準パレットも3395x1475x1735/WB2400/165/55R14であることの対照"
+    }
+  ],
+  "discrepancies": [
+    "carviewのTS重量950kg表記は、みんカラ/グーネット等の960kgと不一致。複数一致する960kgを採用。",
+    "全高1735/1745・前トレッド1290/1285はFF/4WD差であり、出典間の矛盾ではない。"
+  ]
+}

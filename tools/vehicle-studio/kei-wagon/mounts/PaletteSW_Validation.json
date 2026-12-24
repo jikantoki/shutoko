@@ -1,0 +1,5614 @@
+{
+  "expected": {
+    "length_m": 3.4,
+    "width_m": 1.478,
+    "height_m": 1.735,
+    "wheelbase_m": 2.4,
+    "front_axle_y": -1.18,
+    "rear_axle_y": 1.22,
+    "tyre_outer_diameter_m": 0.537,
+    "catalogue_mk21s": {
+      "length": 3.395,
+      "width": 1.475,
+      "height": 1.735,
+      "wheelbase": 2.4
+    }
+  },
+  "overall_bbox_evaluated": {
+    "min": [
+      -0.8653,
+      -1.6994,
+      0.1136
+    ],
+    "max": [
+      0.8653,
+      1.6998,
+      1.7353
+    ],
+    "size": [
+      1.7306,
+      3.3991,
+      1.6217
+    ]
+  },
+  "symmetry_error_m": 0.01659,
+  "totals": {
+    "control_faces": 6534,
+    "evaluated_faces": 127529,
+    "degenerate_faces": 25
+  },
+  "wheel_anchors_blender": {
+    "Wheel_FL": [
+      -0.645,
+      -1.18,
+      0.2685
+    ],
+    "Wheel_FR": [
+      0.645,
+      -1.18,
+      0.2685
+    ],
+    "Wheel_RL": [
+      -0.64,
+      1.22,
+      0.2685
+    ],
+    "Wheel_RR": [
+      0.64,
+      1.22,
+      0.2685
+    ]
+  },
+  "checks": [
+    {
+      "name": "overall_length",
+      "expected": 3.4,
+      "actual": 3.3991,
+      "ok": true
+    },
+    {
+      "name": "overall_width_excl_mirrors",
+      "expected": 1.478,
+      "actual": 1.4749,
+      "note": "mirrors extend beyond body width",
+      "ok": true
+    },
+    {
+      "name": "overall_height",
+      "expected": 1.735,
+      "actual": 1.7353,
+      "note": "origin is ground, height = max Z",
+      "ok": true
+    },
+    {
+      "name": "ground_clearance_min_z",
+      "expected": 0.0,
+      "actual": 0.1136,
+      "ok": true
+    },
+    {
+      "name": "wheelbase",
+      "expected": 2.4,
+      "actual": 2.4,
+      "ok": true
+    }
+  ],
+  "all_checks_ok": true,
+  "parts": {
+    "Body_Main": {
+      "control": {
+        "vertices": 252,
+        "faces": 234,
+        "quads": 216,
+        "triangles": 18,
+        "ngons": 0,
+        "quad_ratio": 0.9231,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 52,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 8527,
+        "faces": 8410,
+        "quads": 8386,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9971,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 248,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7375,
+          -1.6164,
+          0.1563
+        ],
+        "max": [
+          0.7375,
+          1.6676,
+          1.0799
+        ],
+        "size": [
+          1.4749,
+          3.284,
+          0.9236
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "MIRROR",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Bumper_Front": {
+      "control": {
+        "vertices": 564,
+        "faces": 460,
+        "quads": 460,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 200,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2953,
+        "faces": 2945,
+        "quads": 2825,
+        "triangles": 62,
+        "ngons": 58,
+        "quad_ratio": 0.9593,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.734,
+          -1.699,
+          0.1136
+        ],
+        "max": [
+          0.734,
+          -1.3501,
+          0.812
+        ],
+        "size": [
+          1.468,
+          0.3489,
+          0.6984
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Bumper_Rear": {
+      "control": {
+        "vertices": 146,
+        "faces": 116,
+        "quads": 116,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 56,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 700,
+        "faces": 696,
+        "quads": 668,
+        "triangles": 16,
+        "ngons": 12,
+        "quad_ratio": 0.9598,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.734,
+          1.3608,
+          0.1186
+        ],
+        "max": [
+          0.734,
+          1.699,
+          0.7721
+        ],
+        "size": [
+          1.468,
+          0.3382,
+          0.6535
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Cabin_Tub": {
+      "control": {
+        "vertices": 38,
+        "faces": 35,
+        "quads": 25,
+        "triangles": 10,
+        "ngons": 0,
+        "quad_ratio": 0.7143,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 14,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 268,
+        "faces": 260,
+        "quads": 260,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 16,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.57,
+          -0.76,
+          0.42
+        ],
+        "max": [
+          0.57,
+          1.5,
+          1.61
+        ],
+        "size": [
+          1.14,
+          2.26,
+          1.19
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "MIRROR",
+        "SUBSURF"
+      ]
+    },
+    "CowlFiller_L": {
+      "control": {
+        "vertices": 12,
+        "faces": 6,
+        "quads": 6,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 10,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 440,
+        "faces": 438,
+        "quads": 430,
+        "triangles": 4,
+        "ngons": 4,
+        "quad_ratio": 0.9817,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7092,
+          -0.8826,
+          0.9734
+        ],
+        "max": [
+          -0.597,
+          -0.4775,
+          1.4986
+        ],
+        "size": [
+          0.1122,
+          0.4051,
+          0.5252
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "CowlFiller_R": {
+      "control": {
+        "vertices": 12,
+        "faces": 6,
+        "quads": 6,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 10,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 440,
+        "faces": 438,
+        "quads": 430,
+        "triangles": 4,
+        "ngons": 4,
+        "quad_ratio": 0.9817,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.597,
+          -0.8826,
+          0.9734
+        ],
+        "max": [
+          0.7092,
+          -0.4775,
+          1.4986
+        ],
+        "size": [
+          0.1122,
+          0.4051,
+          0.5252
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Door_FL": {
+      "control": {
+        "vertices": 49,
+        "faces": 36,
+        "quads": 36,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2206,
+        "faces": 2204,
+        "quads": 2120,
+        "triangles": 44,
+        "ngons": 40,
+        "quad_ratio": 0.9619,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7367,
+          -0.8992,
+          0.2377
+        ],
+        "max": [
+          -0.6937,
+          -0.0453,
+          1.0148
+        ],
+        "size": [
+          0.043,
+          0.8539,
+          0.777
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Door_FR": {
+      "control": {
+        "vertices": 49,
+        "faces": 36,
+        "quads": 36,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2206,
+        "faces": 2204,
+        "quads": 2120,
+        "triangles": 44,
+        "ngons": 40,
+        "quad_ratio": 0.9619,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6937,
+          -0.8992,
+          0.2377
+        ],
+        "max": [
+          0.7367,
+          -0.0453,
+          1.0148
+        ],
+        "size": [
+          0.043,
+          0.8539,
+          0.777
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Door_RL": {
+      "control": {
+        "vertices": 49,
+        "faces": 36,
+        "quads": 36,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2114,
+        "faces": 2112,
+        "quads": 2048,
+        "triangles": 32,
+        "ngons": 32,
+        "quad_ratio": 0.9697,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7326,
+          0.0254,
+          0.238
+        ],
+        "max": [
+          -0.6937,
+          0.8346,
+          1.0295
+        ],
+        "size": [
+          0.0389,
+          0.8092,
+          0.7916
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Door_RR": {
+      "control": {
+        "vertices": 49,
+        "faces": 36,
+        "quads": 36,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2114,
+        "faces": 2112,
+        "quads": 2048,
+        "triangles": 32,
+        "ngons": 32,
+        "quad_ratio": 0.9697,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6937,
+          0.0254,
+          0.238
+        ],
+        "max": [
+          0.7326,
+          0.8346,
+          1.0295
+        ],
+        "size": [
+          0.0389,
+          0.8092,
+          0.7916
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorFrame_FL": {
+      "control": {
+        "vertices": 26,
+        "faces": 28,
+        "quads": 20,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.7143,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 634,
+        "faces": 632,
+        "quads": 552,
+        "triangles": 40,
+        "ngons": 40,
+        "quad_ratio": 0.8734,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.729,
+          -0.8957,
+          1.0035
+        ],
+        "max": [
+          -0.6027,
+          -0.04,
+          1.6079
+        ],
+        "size": [
+          0.1263,
+          0.8557,
+          0.6043
+        ]
+      },
+      "suspicious_downward_top_faces": 25,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorFrame_FR": {
+      "control": {
+        "vertices": 26,
+        "faces": 28,
+        "quads": 20,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.7143,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 634,
+        "faces": 632,
+        "quads": 552,
+        "triangles": 40,
+        "ngons": 40,
+        "quad_ratio": 0.8734,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6027,
+          -0.8957,
+          1.0035
+        ],
+        "max": [
+          0.729,
+          -0.04,
+          1.6079
+        ],
+        "size": [
+          0.1263,
+          0.8557,
+          0.6043
+        ]
+      },
+      "suspicious_downward_top_faces": 25,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorFrame_RL": {
+      "control": {
+        "vertices": 26,
+        "faces": 28,
+        "quads": 20,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.7143,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 676,
+        "faces": 674,
+        "quads": 570,
+        "triangles": 52,
+        "ngons": 52,
+        "quad_ratio": 0.8457,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7288,
+          0.024,
+          1.0211
+        ],
+        "max": [
+          -0.6027,
+          0.84,
+          1.6079
+        ],
+        "size": [
+          0.1261,
+          0.816,
+          0.5867
+        ]
+      },
+      "suspicious_downward_top_faces": 28,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorFrame_RR": {
+      "control": {
+        "vertices": 26,
+        "faces": 28,
+        "quads": 20,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.7143,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 676,
+        "faces": 674,
+        "quads": 570,
+        "triangles": 52,
+        "ngons": 52,
+        "quad_ratio": 0.8457,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6027,
+          0.024,
+          1.0211
+        ],
+        "max": [
+          0.7288,
+          0.84,
+          1.6079
+        ],
+        "size": [
+          0.1261,
+          0.816,
+          0.5867
+        ]
+      },
+      "suspicious_downward_top_faces": 28,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorHandle_FL": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7364,
+          -0.2118,
+          0.9262
+        ],
+        "max": [
+          -0.7108,
+          -0.0972,
+          0.9474
+        ],
+        "size": [
+          0.0257,
+          0.1146,
+          0.0212
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorHandle_FR": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7108,
+          -0.2128,
+          0.9262
+        ],
+        "max": [
+          0.7364,
+          -0.0972,
+          0.9474
+        ],
+        "size": [
+          0.0257,
+          0.1156,
+          0.0212
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorHandle_RL": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.735,
+          0.6682,
+          0.9408
+        ],
+        "max": [
+          -0.7093,
+          0.7828,
+          0.962
+        ],
+        "size": [
+          0.0257,
+          0.1146,
+          0.0212
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DoorHandle_RR": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7093,
+          0.6672,
+          0.9408
+        ],
+        "max": [
+          0.735,
+          0.7828,
+          0.962
+        ],
+        "size": [
+          0.0257,
+          0.1156,
+          0.0212
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DPanel_L": {
+      "control": {
+        "vertices": 20,
+        "faces": 12,
+        "quads": 12,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 14,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 740,
+        "faces": 738,
+        "quads": 722,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9783,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.705,
+          1.3643,
+          1.0554
+        ],
+        "max": [
+          -0.5492,
+          1.6588,
+          1.6138
+        ],
+        "size": [
+          0.1557,
+          0.2944,
+          0.5584
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DPanel_R": {
+      "control": {
+        "vertices": 20,
+        "faces": 12,
+        "quads": 12,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 14,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 740,
+        "faces": 738,
+        "quads": 722,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9783,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5492,
+          1.3643,
+          1.0554
+        ],
+        "max": [
+          0.705,
+          1.6588,
+          1.6138
+        ],
+        "size": [
+          0.1557,
+          0.2944,
+          0.5584
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DUpperFiller_L": {
+      "control": {
+        "vertices": 9,
+        "faces": 4,
+        "quads": 4,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 8,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 446,
+        "faces": 444,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 36,
+        "quad_ratio": 0.8288,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.659,
+          1.336,
+          1.3453
+        ],
+        "max": [
+          -0.6121,
+          1.4324,
+          1.5921
+        ],
+        "size": [
+          0.0469,
+          0.0964,
+          0.2468
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "DUpperFiller_R": {
+      "control": {
+        "vertices": 9,
+        "faces": 4,
+        "quads": 4,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 8,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 446,
+        "faces": 444,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 36,
+        "quad_ratio": 0.8288,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6121,
+          1.336,
+          1.3453
+        ],
+        "max": [
+          0.659,
+          1.4324,
+          1.5921
+        ],
+        "size": [
+          0.0469,
+          0.0964,
+          0.2468
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fender_FL": {
+      "control": {
+        "vertices": 60,
+        "faces": 42,
+        "quads": 42,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 34,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2587,
+        "faces": 2585,
+        "quads": 2387,
+        "triangles": 102,
+        "ngons": 96,
+        "quad_ratio": 0.9234,
+        "degenerate_faces": 5,
+        "duplicate_vertices": 2,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7371,
+          -1.5624,
+          0.2239
+        ],
+        "max": [
+          -0.6854,
+          -0.7976,
+          0.7158
+        ],
+        "size": [
+          0.0517,
+          0.7648,
+          0.492
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fender_FR": {
+      "control": {
+        "vertices": 60,
+        "faces": 42,
+        "quads": 42,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 34,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2587,
+        "faces": 2585,
+        "quads": 2387,
+        "triangles": 102,
+        "ngons": 96,
+        "quad_ratio": 0.9234,
+        "degenerate_faces": 3,
+        "duplicate_vertices": 2,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6854,
+          -1.5624,
+          0.2239
+        ],
+        "max": [
+          0.7371,
+          -0.7976,
+          0.7158
+        ],
+        "size": [
+          0.0517,
+          0.7648,
+          0.492
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fender_RL": {
+      "control": {
+        "vertices": 60,
+        "faces": 42,
+        "quads": 42,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 34,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2572,
+        "faces": 2570,
+        "quads": 2369,
+        "triangles": 104,
+        "ngons": 97,
+        "quad_ratio": 0.9218,
+        "degenerate_faces": 8,
+        "duplicate_vertices": 1,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7371,
+          0.8476,
+          0.225
+        ],
+        "max": [
+          -0.6929,
+          1.5924,
+          0.7086
+        ],
+        "size": [
+          0.0442,
+          0.7449,
+          0.4836
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fender_RR": {
+      "control": {
+        "vertices": 60,
+        "faces": 42,
+        "quads": 42,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 34,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2572,
+        "faces": 2570,
+        "quads": 2369,
+        "triangles": 104,
+        "ngons": 97,
+        "quad_ratio": 0.9218,
+        "degenerate_faces": 9,
+        "duplicate_vertices": 1,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6929,
+          0.8476,
+          0.225
+        ],
+        "max": [
+          0.7371,
+          1.5924,
+          0.7086
+        ],
+        "size": [
+          0.0442,
+          0.7449,
+          0.4836
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fog_Housing_L": {
+      "control": {
+        "vertices": 48,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 32,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2048,
+        "faces": 2048,
+        "quads": 2048,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6614,
+          -1.6925,
+          0.2853
+        ],
+        "max": [
+          -0.4884,
+          -1.6031,
+          0.3947
+        ],
+        "size": [
+          0.173,
+          0.0894,
+          0.1094
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fog_Housing_R": {
+      "control": {
+        "vertices": 48,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 32,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2048,
+        "faces": 2048,
+        "quads": 2048,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 1,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.4884,
+          -1.6925,
+          0.2853
+        ],
+        "max": [
+          0.6614,
+          -1.6031,
+          0.3947
+        ],
+        "size": [
+          0.173,
+          0.0894,
+          0.1094
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fog_L": {
+      "control": {
+        "vertices": 97,
+        "faces": 96,
+        "quads": 80,
+        "triangles": 16,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 16,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3202,
+        "faces": 3200,
+        "quads": 3200,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6365,
+          -1.6994,
+          0.3023
+        ],
+        "max": [
+          -0.5131,
+          -1.6743,
+          0.3777
+        ],
+        "size": [
+          0.1234,
+          0.025,
+          0.0754
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Fog_R": {
+      "control": {
+        "vertices": 97,
+        "faces": 96,
+        "quads": 80,
+        "triangles": 16,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 16,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3202,
+        "faces": 3200,
+        "quads": 3200,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5131,
+          -1.6994,
+          0.3023
+        ],
+        "max": [
+          0.6365,
+          -1.6743,
+          0.3777
+        ],
+        "size": [
+          0.1234,
+          0.025,
+          0.0754
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Gap_DoorBeltline_L": {
+      "control": {
+        "vertices": 18,
+        "faces": 8,
+        "quads": 8,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 138,
+        "faces": 136,
+        "quads": 136,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7176,
+          -0.8825,
+          1.0054
+        ],
+        "max": [
+          -0.7152,
+          0.8225,
+          1.0346
+        ],
+        "size": [
+          0.0023,
+          1.7051,
+          0.0292
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_DoorBeltline_R": {
+      "control": {
+        "vertices": 18,
+        "faces": 8,
+        "quads": 8,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 138,
+        "faces": 136,
+        "quads": 136,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7152,
+          -0.8825,
+          1.0054
+        ],
+        "max": [
+          0.7176,
+          0.8225,
+          1.0346
+        ],
+        "size": [
+          0.0023,
+          1.7051,
+          0.0292
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_DoorSill_L": {
+      "control": {
+        "vertices": 18,
+        "faces": 8,
+        "quads": 8,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 138,
+        "faces": 136,
+        "quads": 136,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.702,
+          -0.8336,
+          0.2403
+        ],
+        "max": [
+          -0.6999,
+          0.7736,
+          0.244
+        ],
+        "size": [
+          0.0021,
+          1.6071,
+          0.0037
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_DoorSill_R": {
+      "control": {
+        "vertices": 18,
+        "faces": 8,
+        "quads": 8,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 138,
+        "faces": 136,
+        "quads": 136,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6999,
+          -0.8336,
+          0.2403
+        ],
+        "max": [
+          0.702,
+          0.7736,
+          0.244
+        ],
+        "size": [
+          0.0021,
+          1.6071,
+          0.0037
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_FrontDoorFront_L": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7267,
+          -0.9018,
+          0.3281
+        ],
+        "max": [
+          -0.717,
+          -0.8982,
+          0.9719
+        ],
+        "size": [
+          0.0097,
+          0.0037,
+          0.6438
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_FrontDoorFront_R": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.717,
+          -0.9018,
+          0.3281
+        ],
+        "max": [
+          0.7267,
+          -0.8982,
+          0.9719
+        ],
+        "size": [
+          0.0097,
+          0.0037,
+          0.6438
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_FrontDoorRear_L": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7251,
+          -0.0418,
+          0.3
+        ],
+        "max": [
+          -0.7088,
+          -0.0382,
+          0.9851
+        ],
+        "size": [
+          0.0163,
+          0.0037,
+          0.6851
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_FrontDoorRear_R": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7088,
+          -0.0418,
+          0.3
+        ],
+        "max": [
+          0.7251,
+          -0.0382,
+          0.9851
+        ],
+        "size": [
+          0.0163,
+          0.0037,
+          0.6851
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_SlidingDoorFront_L": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7251,
+          0.0182,
+          0.3002
+        ],
+        "max": [
+          -0.7088,
+          0.0218,
+          0.9899
+        ],
+        "size": [
+          0.0163,
+          0.0037,
+          0.6897
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_SlidingDoorFront_R": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7088,
+          0.0182,
+          0.3002
+        ],
+        "max": [
+          0.7251,
+          0.0218,
+          0.9899
+        ],
+        "size": [
+          0.0163,
+          0.0037,
+          0.6897
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_SlidingDoorRear_L": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7265,
+          0.8382,
+          0.3293
+        ],
+        "max": [
+          -0.7164,
+          0.8418,
+          1.0007
+        ],
+        "size": [
+          0.0101,
+          0.0037,
+          0.6713
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Gap_SlidingDoorRear_R": {
+      "control": {
+        "vertices": 6,
+        "faces": 2,
+        "quads": 2,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 6,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 42,
+        "faces": 40,
+        "quads": 40,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7164,
+          0.8382,
+          0.3293
+        ],
+        "max": [
+          0.7265,
+          0.8418,
+          1.0007
+        ],
+        "size": [
+          0.0101,
+          0.0037,
+          0.6713
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Glass_FL": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7153,
+          -0.8221,
+          1.0361
+        ],
+        "max": [
+          -0.6199,
+          -0.0404,
+          1.5911
+        ],
+        "size": [
+          0.0953,
+          0.7817,
+          0.555
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Glass_FR": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6199,
+          -0.8221,
+          1.0361
+        ],
+        "max": [
+          0.7153,
+          -0.0404,
+          1.5911
+        ],
+        "size": [
+          0.0953,
+          0.7817,
+          0.555
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Glass_RL": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7144,
+          0.0319,
+          1.0495
+        ],
+        "max": [
+          -0.6199,
+          0.8363,
+          1.5913
+        ],
+        "size": [
+          0.0945,
+          0.8045,
+          0.5417
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Glass_RR": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6199,
+          0.0319,
+          1.0495
+        ],
+        "max": [
+          0.7144,
+          0.8363,
+          1.5913
+        ],
+        "size": [
+          0.0945,
+          0.8045,
+          0.5417
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Grille_ChromeBar": {
+      "control": {
+        "vertices": 22,
+        "faces": 24,
+        "quads": 16,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.6667,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 666,
+        "faces": 664,
+        "quads": 592,
+        "triangles": 40,
+        "ngons": 32,
+        "quad_ratio": 0.8916,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.4265,
+          -1.6924,
+          0.7535
+        ],
+        "max": [
+          0.4268,
+          -1.6525,
+          0.8096
+        ],
+        "size": [
+          0.8533,
+          0.0399,
+          0.0561
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Grille_Lower": {
+      "control": {
+        "vertices": 259,
+        "faces": 200,
+        "quads": 112,
+        "triangles": 88,
+        "ngons": 0,
+        "quad_ratio": 0.56,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 20,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 518,
+        "faces": 420,
+        "quads": 244,
+        "triangles": 176,
+        "ngons": 0,
+        "quad_ratio": 0.581,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.4407,
+          -1.656,
+          0.2324
+        ],
+        "max": [
+          0.4407,
+          -1.613,
+          0.537
+        ],
+        "size": [
+          0.8815,
+          0.043,
+          0.3046
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Grille_Upper": {
+      "control": {
+        "vertices": 241,
+        "faces": 240,
+        "quads": 200,
+        "triangles": 40,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 40,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1132,
+        "faces": 1170,
+        "quads": 1074,
+        "triangles": 88,
+        "ngons": 8,
+        "quad_ratio": 0.9179,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.42,
+          -1.686,
+          0.7322
+        ],
+        "max": [
+          0.42,
+          -1.6441,
+          0.8378
+        ],
+        "size": [
+          0.84,
+          0.0419,
+          0.1055
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Grille_UpperSlat1": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.4001,
+          -1.692,
+          0.76
+        ],
+        "max": [
+          0.4001,
+          -1.666,
+          0.766
+        ],
+        "size": [
+          0.8002,
+          0.026,
+          0.006
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Grille_UpperSlat2": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.4001,
+          -1.692,
+          0.804
+        ],
+        "max": [
+          0.4001,
+          -1.666,
+          0.81
+        ],
+        "size": [
+          0.8002,
+          0.026,
+          0.006
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Headlight_Housing_L": {
+      "control": {
+        "vertices": 120,
+        "faces": 80,
+        "quads": 80,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 657,
+        "faces": 657,
+        "quads": 653,
+        "triangles": 2,
+        "ngons": 2,
+        "quad_ratio": 0.9939,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7092,
+          -1.6865,
+          0.7036
+        ],
+        "max": [
+          -0.4209,
+          -1.5165,
+          0.8148
+        ],
+        "size": [
+          0.2884,
+          0.1699,
+          0.1111
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Headlight_Housing_R": {
+      "control": {
+        "vertices": 120,
+        "faces": 80,
+        "quads": 80,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 638,
+        "faces": 638,
+        "quads": 630,
+        "triangles": 4,
+        "ngons": 4,
+        "quad_ratio": 0.9875,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.4159,
+          -1.6835,
+          0.6978
+        ],
+        "max": [
+          0.7117,
+          -1.5105,
+          0.8205
+        ],
+        "size": [
+          0.2958,
+          0.173,
+          0.1227
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Headlight_L": {
+      "control": {
+        "vertices": 241,
+        "faces": 240,
+        "quads": 200,
+        "triangles": 40,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 40,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 759,
+        "faces": 797,
+        "quads": 701,
+        "triangles": 89,
+        "ngons": 7,
+        "quad_ratio": 0.8795,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7144,
+          -1.6959,
+          0.7016
+        ],
+        "max": [
+          -0.4194,
+          -1.5333,
+          0.8158
+        ],
+        "size": [
+          0.295,
+          0.1626,
+          0.1142
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Headlight_R": {
+      "control": {
+        "vertices": 241,
+        "faces": 240,
+        "quads": 200,
+        "triangles": 40,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 40,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 706,
+        "faces": 744,
+        "quads": 664,
+        "triangles": 80,
+        "ngons": 0,
+        "quad_ratio": 0.8925,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.42,
+          -1.6899,
+          0.7032
+        ],
+        "max": [
+          0.7098,
+          -1.5295,
+          0.8189
+        ],
+        "size": [
+          0.2898,
+          0.1604,
+          0.1157
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Hood": {
+      "control": {
+        "vertices": 40,
+        "faces": 28,
+        "quads": 28,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2662,
+        "faces": 2652,
+        "quads": 2612,
+        "triangles": 16,
+        "ngons": 24,
+        "quad_ratio": 0.9849,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6451,
+          -1.6826,
+          0.7709
+        ],
+        "max": [
+          0.6451,
+          -0.9426,
+          0.987
+        ],
+        "size": [
+          1.2901,
+          0.74,
+          0.2161
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "MIRROR",
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Mirror_L": {
+      "control": {
+        "vertices": 16,
+        "faces": 9,
+        "quads": 9,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 12,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 482,
+        "faces": 480,
+        "quads": 480,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.8653,
+          -0.9225,
+          1.0577
+        ],
+        "max": [
+          -0.8171,
+          -0.7693,
+          1.1864
+        ],
+        "size": [
+          0.0482,
+          0.1533,
+          0.1288
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Mirror_R": {
+      "control": {
+        "vertices": 16,
+        "faces": 9,
+        "quads": 9,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 12,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 482,
+        "faces": 480,
+        "quads": 480,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.8171,
+          -0.9225,
+          1.0577
+        ],
+        "max": [
+          0.8653,
+          -0.7693,
+          1.1864
+        ],
+        "size": [
+          0.0482,
+          0.1533,
+          0.1288
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Mirror_Stalk_L": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.8135,
+          -0.8925,
+          1.0299
+        ],
+        "max": [
+          -0.693,
+          -0.8267,
+          1.1175
+        ],
+        "size": [
+          0.1205,
+          0.0659,
+          0.0876
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Mirror_Stalk_R": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 362,
+        "faces": 360,
+        "quads": 328,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9111,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6917,
+          -0.8921,
+          1.0299
+        ],
+        "max": [
+          0.8135,
+          -0.8267,
+          1.1175
+        ],
+        "size": [
+          0.1218,
+          0.0655,
+          0.0876
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_A_L": {
+      "control": {
+        "vertices": 22,
+        "faces": 24,
+        "quads": 16,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.6667,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 522,
+        "faces": 520,
+        "quads": 472,
+        "triangles": 24,
+        "ngons": 24,
+        "quad_ratio": 0.9077,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6916,
+          -0.8926,
+          0.9597
+        ],
+        "max": [
+          -0.5523,
+          -0.3371,
+          1.6353
+        ],
+        "size": [
+          0.1392,
+          0.5554,
+          0.6756
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_A_R": {
+      "control": {
+        "vertices": 22,
+        "faces": 24,
+        "quads": 16,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.6667,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 522,
+        "faces": 520,
+        "quads": 472,
+        "triangles": 24,
+        "ngons": 24,
+        "quad_ratio": 0.9077,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5523,
+          -0.8926,
+          0.9597
+        ],
+        "max": [
+          0.6916,
+          -0.3371,
+          1.6353
+        ],
+        "size": [
+          0.1392,
+          0.5554,
+          0.6756
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_B_L": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 442,
+        "faces": 440,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 32,
+        "quad_ratio": 0.8364,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7326,
+          -0.0248,
+          1.015
+        ],
+        "max": [
+          -0.5833,
+          0.0089,
+          1.6056
+        ],
+        "size": [
+          0.1493,
+          0.0337,
+          0.5907
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_B_R": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 442,
+        "faces": 440,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 32,
+        "quad_ratio": 0.8364,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5833,
+          -0.0248,
+          1.015
+        ],
+        "max": [
+          0.7326,
+          0.0089,
+          1.6056
+        ],
+        "size": [
+          0.1493,
+          0.0337,
+          0.5907
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_C_L": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 442,
+        "faces": 440,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 32,
+        "quad_ratio": 0.8364,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7347,
+          0.8581,
+          1.0293
+        ],
+        "max": [
+          -0.5773,
+          0.9,
+          1.6066
+        ],
+        "size": [
+          0.1574,
+          0.042,
+          0.5773
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_C_R": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 442,
+        "faces": 440,
+        "quads": 368,
+        "triangles": 40,
+        "ngons": 32,
+        "quad_ratio": 0.8364,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5773,
+          0.8581,
+          1.0293
+        ],
+        "max": [
+          0.7347,
+          0.9,
+          1.6066
+        ],
+        "size": [
+          0.1574,
+          0.042,
+          0.5773
+        ]
+      },
+      "suspicious_downward_top_faces": 2,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_D_L": {
+      "control": {
+        "vertices": 18,
+        "faces": 20,
+        "quads": 12,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.6,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 502,
+        "faces": 500,
+        "quads": 404,
+        "triangles": 48,
+        "ngons": 48,
+        "quad_ratio": 0.808,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7315,
+          1.3796,
+          1.0441
+        ],
+        "max": [
+          -0.5374,
+          1.5302,
+          1.6451
+        ],
+        "size": [
+          0.1941,
+          0.1505,
+          0.601
+        ]
+      },
+      "suspicious_downward_top_faces": 1,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Pillar_D_R": {
+      "control": {
+        "vertices": 18,
+        "faces": 20,
+        "quads": 12,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.6,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 502,
+        "faces": 500,
+        "quads": 404,
+        "triangles": 48,
+        "ngons": 48,
+        "quad_ratio": 0.808,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5374,
+          1.3796,
+          1.0441
+        ],
+        "max": [
+          0.7314,
+          1.5302,
+          1.6451
+        ],
+        "size": [
+          0.1941,
+          0.1505,
+          0.601
+        ]
+      },
+      "suspicious_downward_top_faces": 1,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Plate_Front": {
+      "control": {
+        "vertices": 73,
+        "faces": 72,
+        "quads": 60,
+        "triangles": 12,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 12,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 726,
+        "faces": 724,
+        "quads": 708,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9779,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.1636,
+          -1.6637,
+          0.3233
+        ],
+        "max": [
+          0.1636,
+          -1.6528,
+          0.4867
+        ],
+        "size": [
+          0.3272,
+          0.011,
+          0.1634
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Plate_Rear": {
+      "control": {
+        "vertices": 73,
+        "faces": 72,
+        "quads": 60,
+        "triangles": 12,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 12,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 726,
+        "faces": 724,
+        "quads": 708,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9779,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.164,
+          1.6639,
+          0.7082
+        ],
+        "max": [
+          0.164,
+          1.6814,
+          0.8718
+        ],
+        "size": [
+          0.328,
+          0.0175,
+          0.1636
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "QuarterGlass_L": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7127,
+          0.8753,
+          1.0636
+        ],
+        "max": [
+          -0.6199,
+          1.3986,
+          1.5913
+        ],
+        "size": [
+          0.0928,
+          0.5233,
+          0.5277
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "QuarterGlass_R": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1010,
+        "faces": 1008,
+        "quads": 1008,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6199,
+          0.8753,
+          1.0636
+        ],
+        "max": [
+          0.7127,
+          1.3986,
+          1.5913
+        ],
+        "size": [
+          0.0928,
+          0.5233,
+          0.5277
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "RearGlass": {
+      "control": {
+        "vertices": 36,
+        "faces": 24,
+        "quads": 24,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1298,
+        "faces": 1296,
+        "quads": 1296,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.5684,
+          1.5147,
+          1.151
+        ],
+        "max": [
+          0.5684,
+          1.65,
+          1.5947
+        ],
+        "size": [
+          1.1368,
+          0.1354,
+          0.4438
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Reflector_Housing_L": {
+      "control": {
+        "vertices": 48,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 32,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2012,
+        "faces": 2012,
+        "quads": 1988,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9881,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6499,
+          1.6318,
+          0.3093
+        ],
+        "max": [
+          -0.4702,
+          1.6965,
+          0.3607
+        ],
+        "size": [
+          0.1797,
+          0.0647,
+          0.0515
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Reflector_Housing_R": {
+      "control": {
+        "vertices": 48,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 32,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 2012,
+        "faces": 2012,
+        "quads": 1988,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9881,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.4702,
+          1.6318,
+          0.3093
+        ],
+        "max": [
+          0.6499,
+          1.6965,
+          0.3607
+        ],
+        "size": [
+          0.1797,
+          0.0647,
+          0.0515
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Reflector_L": {
+      "control": {
+        "vertices": 97,
+        "faces": 96,
+        "quads": 80,
+        "triangles": 16,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 16,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3306,
+        "faces": 3304,
+        "quads": 3272,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9903,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 9,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6361,
+          1.6762,
+          0.3117
+        ],
+        "max": [
+          -0.4845,
+          1.6998,
+          0.3583
+        ],
+        "size": [
+          0.1515,
+          0.0236,
+          0.0466
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Reflector_R": {
+      "control": {
+        "vertices": 97,
+        "faces": 96,
+        "quads": 80,
+        "triangles": 16,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 16,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3306,
+        "faces": 3304,
+        "quads": 3272,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9903,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 8,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.4845,
+          1.6762,
+          0.3117
+        ],
+        "max": [
+          0.6361,
+          1.6998,
+          0.3583
+        ],
+        "size": [
+          0.1515,
+          0.0236,
+          0.0466
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Roof": {
+      "control": {
+        "vertices": 60,
+        "faces": 45,
+        "quads": 45,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 28,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 4082,
+        "faces": 4080,
+        "quads": 4048,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9922,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6458,
+          -0.4505,
+          1.4909
+        ],
+        "max": [
+          0.6458,
+          1.6197,
+          1.7353
+        ],
+        "size": [
+          1.2916,
+          2.0701,
+          0.2445
+        ]
+      },
+      "suspicious_downward_top_faces": 1034,
+      "modifiers": [
+        "MIRROR",
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "RoofSpoiler": {
+      "control": {
+        "vertices": 28,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 18,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1086,
+        "faces": 1084,
+        "quads": 1068,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9852,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.533,
+          1.5034,
+          1.6505
+        ],
+        "max": [
+          0.533,
+          1.6598,
+          1.7065
+        ],
+        "size": [
+          1.066,
+          0.1565,
+          0.0559
+        ]
+      },
+      "suspicious_downward_top_faces": 348,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SideSkirt_L": {
+      "control": {
+        "vertices": 20,
+        "faces": 12,
+        "quads": 12,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 14,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 810,
+        "faces": 808,
+        "quads": 784,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9703,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7324,
+          -0.7076,
+          0.1543
+        ],
+        "max": [
+          -0.6476,
+          0.7267,
+          0.2613
+        ],
+        "size": [
+          0.0849,
+          1.4343,
+          0.107
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SideSkirt_R": {
+      "control": {
+        "vertices": 20,
+        "faces": 12,
+        "quads": 12,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 14,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 810,
+        "faces": 808,
+        "quads": 784,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9703,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.6476,
+          -0.7076,
+          0.1543
+        ],
+        "max": [
+          0.7324,
+          0.7267,
+          0.2613
+        ],
+        "size": [
+          0.0849,
+          1.4343,
+          0.107
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRail_L": {
+      "control": {
+        "vertices": 42,
+        "faces": 44,
+        "quads": 36,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.8182,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 810,
+        "faces": 808,
+        "quads": 776,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9604,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7335,
+          0.8444,
+          0.8719
+        ],
+        "max": [
+          -0.7208,
+          1.4707,
+          0.9162
+        ],
+        "size": [
+          0.0127,
+          0.6263,
+          0.0443
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRail_R": {
+      "control": {
+        "vertices": 42,
+        "faces": 44,
+        "quads": 36,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.8182,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 810,
+        "faces": 808,
+        "quads": 776,
+        "triangles": 16,
+        "ngons": 16,
+        "quad_ratio": 0.9604,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7208,
+          0.8442,
+          0.8719
+        ],
+        "max": [
+          0.7335,
+          1.4707,
+          0.9162
+        ],
+        "size": [
+          0.0127,
+          0.6265,
+          0.0443
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailGroove_L": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1141,
+        "faces": 1139,
+        "quads": 1093,
+        "triangles": 26,
+        "ngons": 20,
+        "quad_ratio": 0.9596,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7344,
+          0.848,
+          0.8722
+        ],
+        "max": [
+          -0.7258,
+          1.4669,
+          0.9142
+        ],
+        "size": [
+          0.0085,
+          0.619,
+          0.0419
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailGroove_R": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1141,
+        "faces": 1139,
+        "quads": 1093,
+        "triangles": 26,
+        "ngons": 20,
+        "quad_ratio": 0.9596,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7258,
+          0.848,
+          0.8722
+        ],
+        "max": [
+          0.7344,
+          1.4669,
+          0.9142
+        ],
+        "size": [
+          0.0085,
+          0.619,
+          0.0419
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailLipLower_L": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1206,
+        "faces": 1204,
+        "quads": 1164,
+        "triangles": 20,
+        "ngons": 20,
+        "quad_ratio": 0.9668,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7363,
+          0.848,
+          0.8652
+        ],
+        "max": [
+          -0.7271,
+          1.4669,
+          0.9097
+        ],
+        "size": [
+          0.0091,
+          0.6189,
+          0.0445
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailLipLower_R": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1206,
+        "faces": 1204,
+        "quads": 1164,
+        "triangles": 20,
+        "ngons": 20,
+        "quad_ratio": 0.9668,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7271,
+          0.848,
+          0.8652
+        ],
+        "max": [
+          0.7363,
+          1.4669,
+          0.9097
+        ],
+        "size": [
+          0.0091,
+          0.6189,
+          0.0445
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailLipUpper_L": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1209,
+        "faces": 1207,
+        "quads": 1163,
+        "triangles": 22,
+        "ngons": 22,
+        "quad_ratio": 0.9635,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7349,
+          0.8482,
+          0.8795
+        ],
+        "max": [
+          -0.7264,
+          1.467,
+          0.9247
+        ],
+        "size": [
+          0.0085,
+          0.6188,
+          0.0451
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "SlidingRailLipUpper_R": {
+      "control": {
+        "vertices": 30,
+        "faces": 18,
+        "quads": 18,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1209,
+        "faces": 1207,
+        "quads": 1163,
+        "triangles": 22,
+        "ngons": 22,
+        "quad_ratio": 0.9635,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.7264,
+          0.8482,
+          0.8795
+        ],
+        "max": [
+          0.7349,
+          1.467,
+          0.9247
+        ],
+        "size": [
+          0.0085,
+          0.6188,
+          0.0451
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Tailgate": {
+      "control": {
+        "vertices": 45,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1602,
+        "faces": 1600,
+        "quads": 1600,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.619,
+          1.5533,
+          0.6632
+        ],
+        "max": [
+          0.619,
+          1.6798,
+          1.1352
+        ],
+        "size": [
+          1.2379,
+          0.1265,
+          0.4721
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Tailgate_Garnish": {
+      "control": {
+        "vertices": 14,
+        "faces": 16,
+        "quads": 8,
+        "triangles": 8,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 434,
+        "faces": 432,
+        "quads": 352,
+        "triangles": 40,
+        "ngons": 40,
+        "quad_ratio": 0.8148,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 36,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.3008,
+          1.6731,
+          1.0844
+        ],
+        "max": [
+          0.3008,
+          1.6936,
+          1.1256
+        ],
+        "size": [
+          0.6016,
+          0.0204,
+          0.0413
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Taillight_Housing_L": {
+      "control": {
+        "vertices": 120,
+        "faces": 80,
+        "quads": 80,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 708,
+        "faces": 708,
+        "quads": 708,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6452,
+          1.535,
+          0.8582
+        ],
+        "max": [
+          -0.5497,
+          1.6635,
+          1.5014
+        ],
+        "size": [
+          0.0956,
+          0.1285,
+          0.6432
+        ]
+      },
+      "suspicious_downward_top_faces": 4,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Taillight_Housing_R": {
+      "control": {
+        "vertices": 120,
+        "faces": 80,
+        "quads": 80,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 732,
+        "faces": 732,
+        "quads": 732,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5553,
+          1.5409,
+          0.8607
+        ],
+        "max": [
+          0.6404,
+          1.6686,
+          1.4995
+        ],
+        "size": [
+          0.0851,
+          0.1277,
+          0.6388
+        ]
+      },
+      "suspicious_downward_top_faces": 6,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Taillight_L": {
+      "control": {
+        "vertices": 241,
+        "faces": 240,
+        "quads": 200,
+        "triangles": 40,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 40,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 748,
+        "faces": 786,
+        "quads": 706,
+        "triangles": 80,
+        "ngons": 0,
+        "quad_ratio": 0.8982,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 1,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6409,
+          1.553,
+          0.86
+        ],
+        "max": [
+          -0.5551,
+          1.6698,
+          1.5
+        ],
+        "size": [
+          0.0859,
+          0.1167,
+          0.6399
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Taillight_R": {
+      "control": {
+        "vertices": 241,
+        "faces": 240,
+        "quads": 200,
+        "triangles": 40,
+        "ngons": 0,
+        "quad_ratio": 0.8333,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 40,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 718,
+        "faces": 756,
+        "quads": 676,
+        "triangles": 80,
+        "ngons": 0,
+        "quad_ratio": 0.8942,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5537,
+          1.5557,
+          0.8598
+        ],
+        "max": [
+          0.646,
+          1.6758,
+          1.5006
+        ],
+        "size": [
+          0.0923,
+          0.1201,
+          0.6408
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelArch_FL": {
+      "control": {
+        "vertices": 95,
+        "faces": 72,
+        "quads": 72,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 44,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3634,
+        "faces": 3632,
+        "quads": 3608,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9934,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7365,
+          -1.5224,
+          0.2216
+        ],
+        "max": [
+          -0.5029,
+          -0.8376,
+          0.6382
+        ],
+        "size": [
+          0.2336,
+          0.6848,
+          0.4166
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelArch_FR": {
+      "control": {
+        "vertices": 95,
+        "faces": 72,
+        "quads": 72,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 44,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3634,
+        "faces": 3632,
+        "quads": 3608,
+        "triangles": 12,
+        "ngons": 12,
+        "quad_ratio": 0.9934,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5029,
+          -1.5224,
+          0.2216
+        ],
+        "max": [
+          0.7365,
+          -0.8376,
+          0.6382
+        ],
+        "size": [
+          0.2336,
+          0.6848,
+          0.4166
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelArch_RL": {
+      "control": {
+        "vertices": 95,
+        "faces": 72,
+        "quads": 72,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 44,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3620,
+        "faces": 3618,
+        "quads": 3602,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9956,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7365,
+          0.8875,
+          0.2229
+        ],
+        "max": [
+          -0.5029,
+          1.5525,
+          0.6307
+        ],
+        "size": [
+          0.2336,
+          0.6649,
+          0.4078
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelArch_RR": {
+      "control": {
+        "vertices": 95,
+        "faces": 72,
+        "quads": 72,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 44,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 3620,
+        "faces": 3618,
+        "quads": 3602,
+        "triangles": 8,
+        "ngons": 8,
+        "quad_ratio": 0.9956,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5029,
+          0.8875,
+          0.2229
+        ],
+        "max": [
+          0.7365,
+          1.5525,
+          0.6307
+        ],
+        "size": [
+          0.2336,
+          0.6649,
+          0.4078
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Wheelhouse_FL": {
+      "control": {
+        "vertices": 39,
+        "faces": 36,
+        "quads": 18,
+        "triangles": 18,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 342,
+        "faces": 340,
+        "quads": 340,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.47,
+          -1.5338,
+          0.2012
+        ],
+        "max": [
+          -0.464,
+          -0.8262,
+          0.5982
+        ],
+        "size": [
+          0.006,
+          0.7077,
+          0.397
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Wheelhouse_FR": {
+      "control": {
+        "vertices": 39,
+        "faces": 36,
+        "quads": 18,
+        "triangles": 18,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 342,
+        "faces": 340,
+        "quads": 340,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.464,
+          -1.5338,
+          0.2012
+        ],
+        "max": [
+          0.47,
+          -0.8262,
+          0.5982
+        ],
+        "size": [
+          0.006,
+          0.7077,
+          0.397
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Wheelhouse_RL": {
+      "control": {
+        "vertices": 39,
+        "faces": 36,
+        "quads": 18,
+        "triangles": 18,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 342,
+        "faces": 340,
+        "quads": 340,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.47,
+          0.8759,
+          0.2031
+        ],
+        "max": [
+          -0.464,
+          1.5641,
+          0.591
+        ],
+        "size": [
+          0.006,
+          0.6883,
+          0.3879
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "Wheelhouse_RR": {
+      "control": {
+        "vertices": 39,
+        "faces": 36,
+        "quads": 18,
+        "triangles": 18,
+        "ngons": 0,
+        "quad_ratio": 0.5,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 22,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 342,
+        "faces": 340,
+        "quads": 340,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.464,
+          0.8759,
+          0.2031
+        ],
+        "max": [
+          0.47,
+          1.5641,
+          0.591
+        ],
+        "size": [
+          0.006,
+          0.6883,
+          0.3879
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF"
+      ]
+    },
+    "WheelRef_FL_Rim": {
+      "control": {
+        "vertices": 168,
+        "faces": 140,
+        "quads": 140,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 56,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 840,
+        "faces": 784,
+        "quads": 784,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 112,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7064,
+          -1.3565,
+          0.092
+        ],
+        "max": [
+          -0.59,
+          -1.0035,
+          0.445
+        ],
+        "size": [
+          0.1164,
+          0.353,
+          0.353
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_FL_Tyre": {
+      "control": {
+        "vertices": 280,
+        "faces": 240,
+        "quads": 240,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1040,
+        "faces": 960,
+        "quads": 960,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 160,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7275,
+          -1.4454,
+          0.0031
+        ],
+        "max": [
+          -0.5625,
+          -0.9146,
+          0.5339
+        ],
+        "size": [
+          0.165,
+          0.5308,
+          0.5308
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_FR_Rim": {
+      "control": {
+        "vertices": 168,
+        "faces": 140,
+        "quads": 140,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 56,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 840,
+        "faces": 784,
+        "quads": 784,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 112,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.59,
+          -1.3565,
+          0.092
+        ],
+        "max": [
+          0.7064,
+          -1.0035,
+          0.445
+        ],
+        "size": [
+          0.1164,
+          0.353,
+          0.353
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_FR_Tyre": {
+      "control": {
+        "vertices": 280,
+        "faces": 240,
+        "quads": 240,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1040,
+        "faces": 960,
+        "quads": 960,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 160,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5625,
+          -1.4454,
+          0.0031
+        ],
+        "max": [
+          0.7275,
+          -0.9146,
+          0.5339
+        ],
+        "size": [
+          0.165,
+          0.5308,
+          0.5308
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_RL_Rim": {
+      "control": {
+        "vertices": 168,
+        "faces": 140,
+        "quads": 140,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 56,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 840,
+        "faces": 784,
+        "quads": 784,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 112,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7014,
+          1.0435,
+          0.092
+        ],
+        "max": [
+          -0.585,
+          1.3965,
+          0.445
+        ],
+        "size": [
+          0.1164,
+          0.353,
+          0.353
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_RL_Tyre": {
+      "control": {
+        "vertices": 280,
+        "faces": 240,
+        "quads": 240,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1040,
+        "faces": 960,
+        "quads": 960,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 160,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.7225,
+          0.9546,
+          0.0031
+        ],
+        "max": [
+          -0.5575,
+          1.4854,
+          0.5339
+        ],
+        "size": [
+          0.165,
+          0.5308,
+          0.5308
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_RR_Rim": {
+      "control": {
+        "vertices": 168,
+        "faces": 140,
+        "quads": 140,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 56,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 840,
+        "faces": 784,
+        "quads": 784,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 112,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.585,
+          1.0435,
+          0.092
+        ],
+        "max": [
+          0.7014,
+          1.3965,
+          0.445
+        ],
+        "size": [
+          0.1164,
+          0.353,
+          0.353
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "WheelRef_RR_Tyre": {
+      "control": {
+        "vertices": 280,
+        "faces": 240,
+        "quads": 240,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 80,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1040,
+        "faces": 960,
+        "quads": 960,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 160,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          0.5575,
+          0.9546,
+          0.0031
+        ],
+        "max": [
+          0.7225,
+          1.4854,
+          0.5339
+        ],
+        "size": [
+          0.165,
+          0.5308,
+          0.5308
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SUBSURF",
+        "WEIGHTED_NORMAL"
+      ]
+    },
+    "Windshield": {
+      "control": {
+        "vertices": 45,
+        "faces": 32,
+        "quads": 32,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 24,
+        "nonmanifold_edges": 0
+      },
+      "evaluated": {
+        "vertices": 1602,
+        "faces": 1600,
+        "quads": 1600,
+        "triangles": 0,
+        "ngons": 0,
+        "quad_ratio": 1.0,
+        "degenerate_faces": 0,
+        "duplicate_vertices": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0
+      },
+      "bbox_evaluated": {
+        "min": [
+          -0.6308,
+          -0.9502,
+          0.9646
+        ],
+        "max": [
+          0.6308,
+          -0.3828,
+          1.6294
+        ],
+        "size": [
+          1.2616,
+          0.5674,
+          0.6648
+        ]
+      },
+      "suspicious_downward_top_faces": 0,
+      "modifiers": [
+        "SOLIDIFY",
+        "SUBSURF",
+        "BEVEL",
+        "WEIGHTED_NORMAL"
+      ]
+    }
+  }
+}

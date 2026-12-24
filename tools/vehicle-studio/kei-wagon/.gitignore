@@ -1,0 +1,19 @@
+# Blender軽ワゴン車体原型: 生成物・大容量・参照写真はリポジトリに入れない
+# （スクリプト・寸法・マウント/検証JSON・ドキュメントのみ保存する）
+ShutokoVehicleStudio/output/
+output/
+renders/
+checkpoints/
+reference_local_DO_NOT_PUBLISH/
+*.blend
+*.blend1
+*.glb
+*.gltf
+*.fbx
+*.obj
+*.png
+*.jpg
+*.jpeg
+*.exr
+__pycache__/
+*.pyc
