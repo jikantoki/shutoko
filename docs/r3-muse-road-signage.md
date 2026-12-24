@@ -41,8 +41,8 @@
 - **青看板が右左折禁止（turnBans）を無視していた（誤案内）**: `blueSpecFor` は
   流出エッジを角度だけで分類し、規制標識が禁止を出している方向を案内し得た。
   → 2026-12-24 修正済み（下記）。
-- **首都高「入口」案内が無い**: 緑看板は本線分岐（出口・JCT・PA/SA）のみ。
-  一般道から入口ランプへの案内（入口名・路線番号・方面）は未実装。残課題。
+- **首都高「入口」案内が無かった**: 緑看板は本線分岐（出口・JCT・PA/SA）のみだった。
+  → 2026-12-24 実装済み（下記）。実データ確認は残課題。
 - **3分岐以上が無言で欠落**: `outs.length !== 2` で緑看板が一切立たなかった。
   → 2026-12-24 修正済み（下記）。
 - **警戒標識がほぼ無い**: 合流注意・車線減少・幅員減少・信号機あり・横断歩道あり等は
@@ -62,7 +62,8 @@
 - `addEdges` は青・道路名のみ追加し、緑・路線番号は粗グラフ常駐前提。
   前提が崩れるエリアでは緑看板が永久に欠ける（残課題）。
 - 夜間反射は一様な自己発光（GuideSigns glow 0.12→0.57、RegSigns uGlow 0.12→0.62）。
-  路面標示（marking）は夜間発光から除外され沈む。交差点名板は emissive 固定。
+  路面標示（marking）と交差点名板の夜間連動は 2026-12-24 に追加済み（下記）。
+  ヘッドライト入射角依存の再帰反射は残課題。
 
 ### 路面標示・ゼブラ・中央分離帯・シェブロン・視線誘導
 
@@ -260,6 +261,30 @@ RoadLayout / Game 接続点）。要点:
 - 電光掲示板は安全運転／車間距離／前方注意を場所ごとに決定的に切り替える。
   交通情報は捏造しない。
 - 検証: `node tools/test-road-markings.ts`。実画面での色は未確認。
+
+## 総合検証（2026-12-24）
+
+- 合格: `test-guide-signs`、`test-entrance-signs`、`test-road-markings`、
+  `test-escort-lights`、`test-road-text`、`test-warning-signs`、
+  `test-median-warning`、`test-median-barrier`、`test-muse-road-structures`、
+  `test-r2-asphalt-core`、`test-r2-asphalt-material`、`test-signals-geometry`、
+  `test-guardrail`、`test-overpass`（いずれも
+  `node --experimental-transform-types tools/<name>.ts`）。
+- クライアント型チェック（`vue-tsc -p tsconfig.json --noEmit`）と
+  本番ビルド（`vite build`、448モジュール変換）も合格。
+- `test-r2-muse-guide-signs` は合成100格子で最大区間925msとなり
+  150ms上限に1件NG。ただし担当ブランチ起点の main `b6d5834` でも
+  同じテストが最大区間947msで同じ1件NGになることを確認したため、
+  今回の変更による回帰ではない。標識数・種類別件数・署名・収束・
+  二重登録なし・解放は合格している。
+- 性能の考え方: 追加分はタイル単位の共有マテリアル／InstancedMesh／
+  GeoBuffer に寄せ、marking LOD で中距離まで維持する代わりに小物は
+  近距離のみのままにした。エスコートライトは区間ごとに2メッシュ常駐で
+  毎フレーム uniform 更新のみ、灯具ごとの PointLight は無い。
+  実データ・実GPUでの fps 計測は未実施。
+- この作業コピーには実道路データが無く、実データ件数・密度・誤配置率と
+  実画面の見え方は未検証。確認できたのは合成ネットワーク・純粋判定・
+  型・ビルドまで。
 
 ## 残課題（未着手・未検証）
 
