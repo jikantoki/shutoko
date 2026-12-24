@@ -65,6 +65,11 @@ import {
   vmsMessageForHash,
   zebraStripeU,
 } from './roadMarkings/markingRules.ts'
+import {
+  CROSSWALK_DIAMOND_CENTER_M,
+  crosswalkSignalState,
+  shouldDrawCrosswalkDiamond,
+} from './roadMarkings/crosswalkDiamond.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
@@ -1897,12 +1902,12 @@ export class RoadBuilder {
         }
       }
       // ---- 横断歩道・停止線 ----
-      for (const a of j.arms) this.buildCrossing(a)
+      for (const a of j.arms) this.buildCrossing(a, j)
     }
   }
 
   /** 腕の横断歩道と停止線（と、その間の路面の白線を隠す舗装、横断歩道の両端の点字ブロック） */
-  private buildCrossing(a: JunctionArm): void {
+  private buildCrossing(a: JunctionArm, j: Junction): void {
     const cross = a.cw1 > a.cw0
     if (!cross && Number.isNaN(a.stop)) return
     const e = a.edge
@@ -1980,9 +1985,26 @@ export class RoadBuilder {
           tp.arrows.add(pt.x, pt.y, pt.z, roadYaw - Math.PI / 2 + (a.atStart ? Math.PI : 0), 1.25, 1, 3.8)
         }
         // 横断歩道予告のダイヤマーク（停止線の約35m手前、各流入車線の中央）。
-        // 横断歩道がある腕だけ。手前に別の交差点が近い場合はエッジ長で自然に落ちる
-        if (cross && a.stop + 38 < e.length) {
-          const tC = a.stop + 35
+        // 無信号と確定した横断歩道がある腕だけ（信号付き・未確定は描かない。
+        // 判定は roadMarkings/crosswalkDiamond.ts。腕が属する交差点と進入エッジ
+        // だけを見て、隣接交差点の信号や交差点の先の横断歩道では誤判定しない）。
+        // 手前に別の交差点が近い場合はエッジ長で自然に落ちる（従来条件）
+        const diamond = shouldDrawCrosswalkDiamond({
+          hasCrosswalk: cross,
+          signalState: crosswalkSignalState({
+            junctionSignal: j.signal,
+            midblock: j.midblock,
+            // 進入エッジが解決できない（逆向きエッジ未常駐など）場合は未確定として描かない。
+            // タイル到着で交差点が再計算されると addStreamed がタイルを作り直し、再評価される
+            approachSignal: approach ? approach.signal >= 0 : null,
+            approachInnerSignal: approach?.innerSignal ?? false,
+          }),
+          stopM: a.stop,
+          edgeLengthM: e.length,
+          arrowAllowed: allowed,
+        })
+        if (diamond) {
+          const tC = a.stop + CROSSWALK_DIAMOND_CENTER_M
           for (const latC of lats) {
             // 菱形の輪郭（縦5m・横1.5m・線幅0.15m）を4辺の帯で描く
             const pts: [number, number][] = [

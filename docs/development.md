@@ -42,6 +42,7 @@ tools/
   test-r3-mob-realism.ts MOB の動き（車線変更・右左折・舵角・通信の揺れ・路面照射・メモリ）の回帰テスト。bench-r3-mob-realism.ts は変更前後の数値比較、r3-mob-scenes.ts / r3-mob-stub.ts は共用の合成道路と DOM の代わり、qa/r3-mob-view/ は目視確認ページ（docs/r3-claude-mob-realism.md）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
+  test-crosswalk-diamond.ts 横断歩道予告ダイヤマーク（信号付き・押しボタン式・未確定では引かず、無信号確定でのみ残る）の純粋関数＋合成ネットワーク検証（docs/r4-muse49.md）
   test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去）と路面判定（並走一般道を拾わない）の合成検証
   test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
   test-blocker5-foundation.ts /view粗グラフ判定・データパックmanifest検証・部分構築＋CSR詰め替え＋TrafficSimの合成検証
