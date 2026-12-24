@@ -190,10 +190,10 @@ assert(finalIoGapMs(5_000, 5_000) === IO_GAP_MAX_MS, '合間は最大60ms')
   const expected = [
     'roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking',
     'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns',
-    'rooftopBillboards', 'largeFacilities', 'guideSigns',
+    'rooftopBillboards', 'largeFacilities', 'guideSigns', 'parks',
   ]
   assert(systems.length === expected.length && expected.every((n) => systems.includes(n)),
-    '案内標識を含む16系統すべてを数えている')
+    '案内標識・公園を含む17系統すべてを数えている')
 }
 
 console.log('すべて成功')
