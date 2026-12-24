@@ -26,6 +26,7 @@
 - [docs/r3-claude-automated-qa.md](docs/r3-claude-automated-qa.md) — 自動ゲームQA（起動・走行・性能・画像の自動検証と変更前後の比較）
 - [docs/r4-muse44.md](docs/r4-muse44.md) — 共通ベンチと1% LOWの信頼性（生フレーム集計・固定シーン計測・基準機再測定）
 - [docs/r3-claude-server-core.md](docs/r3-claude-server-core.md) — サーバーの起動・メモリ・tick（道路網キャッシュの仕組みと管理コマンド、負荷試験の結果）
+- [docs/r4-muse40.md](docs/r4-muse40.md) — 永続キャッシュと巨大読込防止（manifest失敗時のフォールバックガード、初期ダウンロード量の上限、OPFS/IDBとHTTP/SWの正の切り分け）
 - [ビルド方法（ブラウザ版・スマホアプリ版・Windows版）](#ビルド方法ブラウザ版スマホアプリ版windows版)（この README 内。要点のみ、詳細は docs/development.md）
 - [わかっている制限（デモ段階）](#わかっている制限デモ段階)（この README 内）
 - [データの出典](#データの出典)（この README 内）

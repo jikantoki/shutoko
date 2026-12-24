@@ -19,8 +19,21 @@ import { releaseAfterUpload } from './gpuOnly.ts'
 import { terrainTint } from './natureMath.ts'
 import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
+import { loadBinaryCached } from '../storage/adapter.ts'
 import {
+  DataLoadGuardError,
+  LEGACY_TERRAIN_MAX_BYTES,
+  assertLegacyFallbackAllowed,
+  fetchBytesGuarded,
+  manifestFingerprint,
+  probeManifest,
+} from '../storage/fetchGuard.ts'
+import {
+  TERRAIN_COARSE_MAX_BYTES,
+  TERRAIN_TILE_MAX_BYTES,
+  legacyTerrainBytes,
   parseHeightmapBin,
+  parseTerrainTilesManifest,
   sampleGridCm,
   sampleTileCm,
   sampleTiledCm,
@@ -71,6 +84,8 @@ interface TerrainSource {
   manifest: TerrainTilesManifest | null
   coarseCm: Int16Array | null
   baseUrl: string
+  /** 永続キャッシュの世代（manifest ETag / 指紋。従来形式では空） */
+  generation?: string
 }
 
 export class Terrain {
@@ -98,6 +113,7 @@ export class Terrain {
   private surfaceCm: Int16Array | null
   private manifest: TerrainTilesManifest | null
   private coarseCm: Int16Array | null
+  private generation = ''
   private dataTiles = new Map<string, TerrainTileData>()
   private loadingTiles = new Set<string>()
   /** 直近に詳細タイル先読みを洗い直した中心と半径 */
@@ -117,6 +133,7 @@ export class Terrain {
     this.manifest = source.manifest
     this.coarseCm = source.coarseCm
     this.baseUrl = source.baseUrl
+    this.generation = source.generation ?? ''
     this.prepareTiles()
   }
 
@@ -129,8 +146,10 @@ export class Terrain {
       const tiled = await Terrain.loadTiled(baseUrl, center ?? { x: 0, z: 0 })
       if (tiled) return tiled
     } catch (e) {
-      // manifest はあるのに粗グリッドが読めない等。従来形式が残っていれば
-      // そちらで続ける（23区へタイルを足した直後の切り戻しも効く）
+      // 巨大読込ガード（L9）は従来形式へ落とさず、そのまま失敗表示へ。
+      // それ以外（粗グリッド破損等）は従来形式が残っていればそちらで
+      // 続ける（23区へタイルを足した直後の切り戻しも効く）
+      if (e instanceof DataLoadGuardError) throw e
       console.warn('[地形] タイル形式が読めなかったため従来形式に切り替えます。', e)
     }
     try {
@@ -138,22 +157,33 @@ export class Terrain {
       // base64入りJSONより約4割小さく、解析も速い（npm run data:terrain-bin で作る）
       let meta!: HeightmapMeta
       let cm!: Int16Array
-      const binRes = await fetch(`${baseUrl}/heightmap.bin`).catch(() => null)
       let binOk = false
-      if (binRes?.ok) {
-        try {
-          const parsed = parseHeightmapBin<HeightmapMeta>(await binRes.arrayBuffer())
-          meta = parsed.meta
-          cm = parsed.cm
-          binOk = true
-        } catch (e) {
-          console.warn('[地形] heightmap.bin が読めなかったため heightmap.json に切り替えます。', e)
-        }
+      try {
+        // 上限つきストリーム読み。一都三県級の全域 heightmap（約110MB）は
+        // ここで打ち切り、heightmap.json（さらに大きい）へも落ちない
+        const binBytes = await fetchBytesGuarded(`${baseUrl}/heightmap.bin`, {
+          maxBytes: LEGACY_TERRAIN_MAX_BYTES,
+          retries: 0,
+          label: '地形データ',
+        })
+        const parsed = parseHeightmapBin<HeightmapMeta>(
+          binBytes.buffer.slice(binBytes.byteOffset, binBytes.byteOffset + binBytes.byteLength) as ArrayBuffer,
+        )
+        meta = parsed.meta
+        cm = parsed.cm
+        binOk = true
+      } catch (e) {
+        if (e instanceof DataLoadGuardError && e.code === 'response-too-large') throw e
+        console.warn('[地形] heightmap.bin が読めなかったため heightmap.json に切り替えます。', e)
       }
       if (!binOk) {
-        const res = await fetch(`${baseUrl}/heightmap.json`)
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        meta = (await res.json()) as HeightmapMeta
+        const jsonBytes = await fetchBytesGuarded(`${baseUrl}/heightmap.json`, {
+          // base64 で約1.33倍になる分だけ上限を広げる
+          maxBytes: Math.floor(LEGACY_TERRAIN_MAX_BYTES * 1.4),
+          retries: 0,
+          label: '地形データ',
+        })
+        meta = JSON.parse(new TextDecoder().decode(jsonBytes)) as HeightmapMeta
         const bin = atob(meta.data)
         const bytes = new Uint8Array(bin.length)
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
@@ -172,6 +202,7 @@ export class Terrain {
         baseUrl,
       })
     } catch (e) {
+      if (e instanceof DataLoadGuardError && e.code === 'response-too-large') throw e
       console.warn('[地形] 標高データ（data/terrain/heightmap）が読み込めませんでした。npm run data:terrain で作成してください。', e)
       return null
     }
@@ -187,30 +218,66 @@ export class Terrain {
     baseUrl: string,
     center: { x: number; z: number },
   ): Promise<Terrain | null> {
-    let manifest: TerrainTilesManifest
-    try {
-      const res = await fetch(`${baseUrl}/tiles/manifest.json`)
-      if (!res.ok) return null
-      manifest = (await res.json()) as TerrainTilesManifest
-    } catch {
-      // manifest がない（SPAフォールバックでHTMLが返る場合を含む）のは
-      // 従来形式のデータなので、警告なしで従来形式へ落とす
+    const probe = await probeManifest(
+      `${baseUrl}/tiles/manifest.json`,
+      // spacing が分からないとメッシュタイルのセル数は決まらないため、
+      // ここでは寸法だけ検証し、またぎ判定は取得後に行う
+      (raw) => parseTerrainTilesManifest(raw, 0),
+    )
+    if (probe.status !== 'ok') {
+      // manifest 欠落・破損・旧版・通信失敗。従来形式の大きさを確認し、
+      // 閾値以下（23区級）か、従来形式自体が無いときだけ従来経路へ。
+      // 閾値超え・容量不明は巨大取得へ落ちずエラーにする（L9）
+      const reason = probe.status === 'missing'
+        ? `manifest がありません（HTTP ${probe.httpStatus}）`
+        : probe.status === 'unavailable'
+          ? `manifest を取得できませんでした（${probe.reason}）`
+          : probe.reason
+      await assertLegacyFallbackAllowed(
+        [`${baseUrl}/heightmap.bin`, `${baseUrl}/heightmap.json`],
+        {
+          maxBytes: Math.floor(LEGACY_TERRAIN_MAX_BYTES * 1.4),
+          label: '地形データ',
+          reason,
+          allowMissing: true,
+        },
+      )
+      if (probe.status !== 'missing') {
+        console.warn(`[地形] タイル形式が使えません（${reason}）。従来形式で読み込みます。`)
+      }
       return null
     }
-    if (
-      manifest.version !== 1 ||
-      !(manifest.cols > 1) || !(manifest.rows > 1) ||
-      !(manifest.tileCells > 0) || !manifest.coarse?.file ||
-      // メッシュタイル（1km）が詳細タイルをまたぐと地表面を引けない
-      manifest.tileCells % Math.round(TILE / manifest.spacing) !== 0
-    ) {
+    const manifest = probe.manifest
+    // メッシュタイル（1km）が詳細タイルをまたぐと地表面を引けない
+    if (manifest.tileCells % Math.round(TILE / manifest.spacing) !== 0) {
       console.warn('[地形] tiles/manifest.json の形式が想定と違うため従来形式に切り替えます。')
       return null
     }
-    const coarseRes = await fetch(`${baseUrl}/tiles/${manifest.coarse.file}`)
-    if (!coarseRes.ok) throw new Error(`粗グリッド ${manifest.coarse.file} が HTTP ${coarseRes.status}`)
+    const generation = probe.etag
+      ? `terrain-etag:${probe.etag}`
+      : `terrain-${manifestFingerprint([
+          manifest.cols, manifest.rows, manifest.tileCells,
+          manifest.coarse.file, manifest.coarse.cols, manifest.coarse.rows,
+          manifest.minCm, manifest.maxCm, manifest.source ?? '',
+        ])}`
+    const coarseBytes = await loadBinaryCached(
+      `${baseUrl}/tiles/${manifest.coarse.file}`,
+      { generation, maxBytes: TERRAIN_COARSE_MAX_BYTES },
+    )
+    if (!coarseBytes) {
+      // 粗グリッドが取れないとき、全域が大きいなら従来形式へ落とさない
+      if (legacyTerrainBytes(manifest) > LEGACY_TERRAIN_MAX_BYTES) {
+        throw new DataLoadGuardError(
+          'response-unavailable', `${baseUrl}/tiles/${manifest.coarse.file}`,
+          '地形データの粗グリッドを取得できませんでした。全域データの読み込みは大きすぎるため止めました。再読み込みしてください',
+        )
+      }
+      throw new Error(`粗グリッド ${manifest.coarse.file} が取得できませんでした`)
+    }
     const coarse = parseHeightmapBin<HeightGridMeta & { faces?: number }>(
-      await coarseRes.arrayBuffer(),
+      coarseBytes.buffer.slice(
+        coarseBytes.byteOffset, coarseBytes.byteOffset + coarseBytes.byteLength,
+      ) as ArrayBuffer,
     )
     const coarseN = manifest.coarse.cols * manifest.coarse.rows
     if (coarse.cm.length < coarseN) {
@@ -223,6 +290,7 @@ export class Terrain {
       manifest,
       coarseCm: coarse.cm.subarray(0, coarseN),
       baseUrl,
+      generation,
     })
     // 足元の詳細タイルは配置・メッシュ生成の前に揃える
     await terrain.ensureDataTiles(center.x, center.z, DETAIL_RADIUS)
@@ -490,11 +558,16 @@ export class Terrain {
   }
 
   private async fetchDataTile(tx: number, tz: number): Promise<TerrainTileData> {
-    const res = await fetch(`${this.baseUrl}/tiles/${terrainTileFileName(tx, tz)}`)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    // 永続キャッシュ経由（世代は manifest ETag/指紋）。失敗時は
+    // ensureDataTiles 側で粗グリッドのまま続け、10秒後に再試行する
+    const bytes = await loadBinaryCached(
+      `${this.baseUrl}/tiles/${terrainTileFileName(tx, tz)}`,
+      { generation: this.generation, maxBytes: TERRAIN_TILE_MAX_BYTES },
+    )
+    if (!bytes) throw new Error('詳細タイルが取得できませんでした')
     const { meta, cm } = parseHeightmapBin<{
       tx: number; tz: number; ix0: number; iz0: number; cols: number; rows: number
-    }>(await res.arrayBuffer())
+    }>(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)
     const n = meta.cols * meta.rows
     if (meta.tx !== tx || meta.tz !== tz || cm.length < n * 2) {
       throw new Error(`詳細タイルの寸法が manifest と合いません（${meta.cols}×${meta.rows}）`)

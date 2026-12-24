@@ -17,6 +17,7 @@
  *   対象外で、clear() も地図キャッシュの名前空間しか消さない
  *   （ゲームのセーブデータには触れない）
  */
+import { DataLoadGuardError, readBodyGuarded } from './fetchGuard.ts'
 import {
   createDefaultBackend,
   sha256Hex,
@@ -56,6 +57,8 @@ export interface MapCacheOptions {
   budgetBytes?: number
   /** estimate の空き容量のうち地図キャッシュに使ってよい割合（既定 0.8） */
   budgetFraction?: number
+  /** 予算の上限（バイト）。estimate が大きくてもここで頭打ちにする */
+  maxBudgetBytes?: number
   /** fetch の差し替え（テスト・接続アダプター用） */
   fetchFn?: typeof fetch
   /** 通信失敗時の再試行回数（既定 2。4xx は再試行しない） */
@@ -85,6 +88,8 @@ export interface FetchCachedOptions {
   allowStaleOnError?: boolean
   /** 保存完了まで待つか（既定 false。保存は裏で行い flush() で待てる） */
   awaitStore?: boolean
+  /** 受信上限（バイト）。Content-Length・受信実績のどちらでも超えたら打ち切る */
+  maxBytes?: number
   signal?: AbortSignal
   headers?: Record<string, string>
 }
@@ -146,6 +151,7 @@ export class MapDataCache {
   private readonly now: () => number
   private readonly budgetOverride?: number
   private readonly budgetFraction: number
+  private readonly maxBudgetBytes?: number
   private index: IndexFile | null = null
   private indexLoading: Promise<IndexFile> | null = null
   private readonly inflight = new Map<string, Promise<Uint8Array>>()
@@ -164,6 +170,7 @@ export class MapDataCache {
     this.now = opts.now ?? (() => Date.now())
     this.budgetOverride = opts.budgetBytes
     this.budgetFraction = opts.budgetFraction ?? 0.8
+    this.maxBudgetBytes = opts.maxBudgetBytes
   }
 
   get backendKind(): MapCacheBackendKind {
@@ -367,7 +374,12 @@ export class MapDataCache {
           lastError = err
           continue
         }
-        const data = new Uint8Array(await res.arrayBuffer())
+        // 上限つきストリーム読み。大きなファイルの初回要求でも
+        // イベントループを止めず、上限超えは受信途中で打ち切る
+        const data = await readBodyGuarded(res, url, {
+          maxBytes: opts.maxBytes ?? opts.bytes ?? Number.MAX_SAFE_INTEGER,
+          label: '地図データ',
+        })
         // manifest の期待値と違う応答は保存しない（古い配信・途中切断の混入防止）
         if (opts.bytes !== undefined && data.byteLength !== opts.bytes) {
           throw new Error(`size mismatch ${url}: ${data.byteLength} != ${opts.bytes}`)
@@ -382,6 +394,7 @@ export class MapDataCache {
       } catch (e) {
         if (opts.signal?.aborted) throw e
         lastError = e
+        if (e instanceof DataLoadGuardError) throw e
         if (e instanceof Error && /failed: 4\d\d|mismatch/.test(e.message)) throw e
       }
     }
@@ -466,7 +479,8 @@ export class MapDataCache {
     // 空き + 自分が既に使っている分 の一定割合まで。セーブデータ等の
     // 他用途を圧迫しないよう、quota 全量は使わない
     const available = Math.max(0, est.quota - est.usage) + ownBytes
-    return Math.floor(available * this.budgetFraction)
+    const budget = Math.floor(available * this.budgetFraction)
+    return this.maxBudgetBytes !== undefined ? Math.min(budget, this.maxBudgetBytes) : budget
   }
 
   private async enforceBudgetLocked(keepKey: string): Promise<void> {
@@ -637,12 +651,20 @@ export class MapDataCache {
       if (res.status === 206) {
         // 部分だけでは全体を保存できないので、そのまま返す（保存は全量取得時）
         this.misses++
-        const data = new Uint8Array(await res.arrayBuffer())
+        // 上限つきストリーム読み。大きなファイルの初回要求でも
+        // イベントループを止めず、上限超えは受信途中で打ち切る
+        const data = await readBodyGuarded(res, url, {
+          maxBytes: endExclusive - start,
+          label: '地図データ',
+        })
         this.networkBytes += data.byteLength
         return data
       }
       if (!res.ok) throw new Error(`fetch ${url} failed: ${res.status}`)
-      const data = new Uint8Array(await res.arrayBuffer())
+      const data = await readBodyGuarded(res, url, {
+        maxBytes: opts.maxBytes ?? opts.bytes ?? Number.MAX_SAFE_INTEGER,
+        label: '地図データ',
+      })
       this.misses++
       this.networkBytes += data.byteLength
       const store = this.store(url, key, data, opts)
@@ -650,7 +672,7 @@ export class MapDataCache {
       else this.trackWrite(store)
       return data.subarray(start, Math.min(endExclusive, data.byteLength))
     } catch (e) {
-      if (opts.signal?.aborted) throw e
+      if (opts.signal?.aborted || e instanceof DataLoadGuardError) throw e
       // Range 非対応・通信断では通常取得に落とす
       const full = await this.fetchBytes(url, opts)
       return full.subarray(start, Math.min(endExclusive, full.byteLength))

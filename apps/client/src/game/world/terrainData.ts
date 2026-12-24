@@ -261,3 +261,57 @@ export function makeCoarseCm(
   }
   return { cols, rows, cm }
 }
+
+/** 詳細タイル1枚の受信上限（250セル四方×2面×2バイト=約250KB＋ヘッダ） */
+export const TERRAIN_TILE_MAX_BYTES = 1024 * 1024
+/** 粗グリッドの受信上限（一都三県で約3.4MB） */
+export const TERRAIN_COARSE_MAX_BYTES = 16 * 1024 * 1024
+
+/**
+ * タイル manifest の検証（取得側ガード用。Muse40）。
+ * 版違いは unsupported、それ以外の形崩れは corrupt に分ける。
+ * meshTileCells はメッシュタイル1辺のセル数（Terrain の TILE/spacing）。
+ * 詳細タイルがメッシュタイルをまたぐ形は従来どおり弾く。
+ */
+export function parseTerrainTilesManifest(
+  raw: unknown,
+  meshTileCells: number,
+): { ok: true; manifest: TerrainTilesManifest }
+  | { ok: false; kind: 'corrupt' | 'unsupported'; reason: string } {
+  if (typeof raw !== 'object' || raw === null) {
+    return { ok: false, kind: 'corrupt', reason: 'manifest がオブジェクトではありません' }
+  }
+  const m = raw as TerrainTilesManifest
+  if (m.version !== 1) {
+    return { ok: false, kind: 'unsupported', reason: `manifest の版 ${String(m.version)} は未対応です` }
+  }
+  const positive = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0
+  if (
+    !positive(m.cols) || m.cols <= 1 || !positive(m.rows) || m.rows <= 1 ||
+    !positive(m.tileCells) || !positive(m.tileCols) || !positive(m.tileRows) ||
+    !positive(m.spacing) || !positive(m.coarseFactor) ||
+    !m.coarse?.file || !positive(m.coarse.cols) || !positive(m.coarse.rows) ||
+    !positive(m.coarse.spacing) ||
+    !Number.isFinite(m.originX) || !Number.isFinite(m.originZ) ||
+    !Number.isFinite(m.minCm) || !Number.isFinite(m.maxCm)
+  ) {
+    return { ok: false, kind: 'corrupt', reason: 'manifest の寸法が不正です' }
+  }
+  if (meshTileCells > 0 && m.tileCells % meshTileCells !== 0) {
+    return { ok: false, kind: 'corrupt', reason: '詳細タイルがメッシュタイルをまたぎます' }
+  }
+  // 粗グリッド・詳細タイルが上限を超える寸法は、取得前に弾く
+  if (m.coarse.cols * m.coarse.rows * 2 > TERRAIN_COARSE_MAX_BYTES) {
+    return { ok: false, kind: 'corrupt', reason: '粗グリッドが大きすぎます' }
+  }
+  if ((m.tileCells + 1) * (m.tileCells + 1) * 4 > TERRAIN_TILE_MAX_BYTES) {
+    return { ok: false, kind: 'corrupt', reason: '詳細タイルが大きすぎます' }
+  }
+  return { ok: true, manifest: m }
+}
+
+/** 従来形式（全域2面）のバイト数見積もり。フォールバック判定用 */
+export function legacyTerrainBytes(manifest: TerrainTilesManifest): number {
+  return manifest.cols * manifest.rows * 4
+}
