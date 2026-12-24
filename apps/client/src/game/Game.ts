@@ -667,9 +667,10 @@ export class Game {
   private overSince = 0
   private resizeObserver: ResizeObserver | null = null
   private clock = new GameClock()
-  /** 空の見た目に使う時刻（「昼にする」設定の切り替えで急に変わらないよう、目標へ寄せていく。NaN = 初回） */
-  private displayHour = NaN
-  /** サーバーの時刻を一度でも受け取ったか（初回は見た目の時刻も即座に合わせる） */
+  /** 空の見た目に使う時刻（clock.displayHour の写し。補間は GameClock 側） */
+  private displayHour = 17
+  /** サーバーの時刻を一度でも受け取ったか（初回だけ見た目の時刻も即座に合わせ、
+   *  再接続・ベンチ終了では滑らかに寄せるため、接続のたびにリセットしない） */
   private timeSynced = false
   private sky = createSkyState()
   private minimap!: Minimap
@@ -3979,17 +3980,13 @@ export class Game {
     conn.onPlayersMeta = (list) => this.remotes.setMeta(list)
     // 時刻：オンラインはサーバーに合わせる。オフラインは設定の時刻から
     if (!url) {
-      this.clock.hour = settings.offlineHour
-      this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
+      this.clock.setHour(settings.offlineHour, rateFromDayMinutes(settings.offlineDayMinutes))
     }
-    this.timeSynced = false
     conn.onTime = (hour, rate) => {
       if (this.bench) return // ベンチマーク中は昼12時固定
-      this.clock.sync(hour, rate)
-      if (!this.timeSynced) {
-        this.timeSynced = true
-        this.displayHour = NaN
-      }
+      // 初回同期だけ即座に合わせ、再接続・管理者変更は表示を滑らかに寄せる
+      this.clock.sync(hour, rate, !this.timeSynced)
+      this.timeSynced = true
     }
     conn.onWind = (w) => {
       if (this.bench) return // ベンチマーク中は風なし固定
@@ -4014,8 +4011,7 @@ export class Game {
     if (what === 'time') {
       // サーバーにつないでいるときはサーバーの時刻が優先
       if (this.conn?.mode === 'offline') {
-        this.clock.hour = settings.offlineHour
-        this.clock.rate = rateFromDayMinutes(settings.offlineDayMinutes)
+        this.clock.setHour(settings.offlineHour, rateFromDayMinutes(settings.offlineDayMinutes))
       }
     } else if (what === 'memory') {
       // メモリ使用量だけの変更では省メモリ固定・劣化段階を解除しない
@@ -4144,8 +4140,7 @@ export class Game {
     benchmark.label = '準備中（オフラインで計測します）'
     benchmark.progress = 0
     this.connect(true)
-    this.clock.hour = BENCH_HOUR
-    this.clock.rate = 0
+    this.clock.setHour(BENCH_HOUR, 0, true)
     this.displayHour = BENCH_HOUR
     this.serverWeather = 'clear'
     this.cloudBlend = 0
@@ -4267,7 +4262,7 @@ export class Game {
       b.saved.z - this.player.forwardZ * 8,
     )
     this.lastStream = -1
-    this.displayHour = NaN
+    // 表示時刻は NaN リセットで跳ばせず、再接続後の同期で滑らかに戻す
     this.connect()
     benchmark.running = false
     benchmark.finished = true
@@ -5258,10 +5253,6 @@ export class Game {
       this.memoryCheckIn = 7.5
       this.checkMemoryBudget()
     }
-    // 影マップは間隔を空けて更新する
-    if (this.quality.shadows && this.frameNo % Math.max(1, this.quality.shadowUpdateInterval) === 0) {
-      this.renderer.shadowMap.needsUpdate = true
-    }
     this.time += dt
     const regionStart = performance.now()
     this.updateRegionStream(dt)
@@ -5559,17 +5550,11 @@ export class Game {
     this.tunnelBlend += ((inTunnel ? 1 : 0) - this.tunnelBlend) * (1 - Math.exp(-dt * (inTunnel ? 1.6 : 0.9)))
 
     // 時刻と明るさ（サーバーの時計は裏で進め続け、「昼にする」設定のときだけ見た目の時刻を12時に寄せる。
-    // HUD の時計と時間帯の規制はサーバーの時刻のまま）
-    this.clock.update(dt)
-    const targetHour = this.bench ? BENCH_HOUR : settings.alwaysDay ? 12 : this.clock.hour
-    if (Number.isNaN(this.displayHour)) this.displayHour = targetHour
-    else {
-      let dh = targetHour - this.displayHour
-      if (dh > 12) dh -= 24
-      if (dh < -12) dh += 24
-      const step = Math.max(-dt * 1.5, Math.min(dt * 1.5, dh))
-      this.displayHour = (((this.displayHour + step) % 24) + 24) % 24
-    }
+    // HUD の時計と時間帯の規制はサーバーの時刻のまま。表示時刻の補間は GameClock 内で、
+    // 同期補正・再接続・タブ復帰でも跳ばない。タブ復帰の経過を捨てないよう rawDt を渡す）
+    this.clock.setDisplayOverride(!this.bench && settings.alwaysDay ? 12 : null)
+    this.clock.update(rawDt)
+    this.displayHour = this.clock.displayHour
     const sky = computeSky(this.displayHour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night, this.tunnelBlend)
     setPlateNight(sky.night)
@@ -5645,6 +5630,14 @@ export class Game {
         (this.sunScreen.z < 1 ? 1 : 0)
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
+    // 影マップは太陽・月の角度変化と移動量で更新要否を決める
+    // （画質設定の間隔は最小間隔。静止時は描き直さず、高速走行では追いつく）
+    if (
+      this.quality.shadows &&
+      this.env.consumeShadowUpdate(this.frameNo, this.quality.shadowUpdateInterval)
+    ) {
+      this.renderer.shadowMap.needsUpdate = true
+    }
     this.signals?.update(simTime, this.camera.position, this.signalControl)
     this.medianWarnings?.update(simTime, this.camera.position)
     if (!this.bench) {
