@@ -23,7 +23,7 @@ import { PointTileResident, PointTileSource } from './pointTiles.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
-import { CALIPER_MARK, buildCarModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
+import { CALIPER_MARK, buildTrafficModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
@@ -286,7 +286,7 @@ function poleGeo(): THREE.BufferGeometry {
  * CarFactory は world から import しても循環しない（vehicles → shared のみ）。
  */
 function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
-  const car = buildCarModel(model)
+  const car = buildTrafficModel(model)
   const parts: THREE.BufferGeometry[] = []
   // ヘッドライトは駐車中は消えているので付けない（塗装色に染まるのも防ぐ）
   for (const src of [car.body, car.glass, car.rearGlass, car.lights]) {
@@ -471,6 +471,17 @@ export class Props {
   private wireMat = new THREE.LineBasicMaterial({ color: 0x24262b })
 
   constructor(opts: PropsOptions) {
+    // 自販機前面・袖看板パネル等は「夜に光って見える」意図で頂点色が1を超えている。
+    // 拡散色だけだと夜に沈むため、1を超えた分だけ小さな発光に変換する
+    // （最大でも約0.12でブルーム閾値には届かず、白飛びしない。夜判定の配線は不要）
+    this.mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        // vColor は vec4（three.js の color_pars_fragment）。vec3 の発光へ足すため .rgb で受ける
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += max(vColor.rgb - 1.0, 0.0) * 0.22;',
+      )
+    }
+    this.mat.customProgramCacheKey = () => 'props-glow'
     this.net = opts.net
     this.terrain = opts.terrain
     this.propDensity = clamp01(opts.propDensity)

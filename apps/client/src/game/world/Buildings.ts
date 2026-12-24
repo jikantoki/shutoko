@@ -13,6 +13,8 @@ import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMate
 import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResult } from './buildingGeometry.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
+import { createCityBeaconMaterial } from './cityBeacon.ts'
+import { CityLandmarks } from './cityLandmarks.ts'
 
 export interface TileInfo {
   x: number
@@ -32,6 +34,8 @@ interface LoadedTile {
   /** タイル中心（屋上設備の距離カリング用） */
   cx: number
   cz: number
+  /** 屋上設備の表示状態（境界で点滅しないようヒステリシスを持つ） */
+  propsVisible: boolean
 }
 
 /**
@@ -39,7 +43,11 @@ interface LoadedTile {
  * 数ピクセル以下になるので、タイルごと消す。建物本体と航空障害灯は
  * radius いっぱいまで出す（LOD1/LOD2 の切り替えは従来どおり lod2Radius）。
  */
-const ROOFTOP_VIEW_DIST = 650
+/** 屋上設備の表示/非表示の境目（ヒステリシス。高速走行時の点滅防止） */
+const ROOFTOP_SHOW_DIST = 600
+const ROOFTOP_HIDE_DIST = 720
+/** 1タイルの屋上設備インスタンス上限（密集タイルでも描画・メモリを抑える） */
+const ROOFTOP_PROP_BUDGET = 9000
 
 /** Worker からこの秒数返事がなければ、Worker は使えないとみなす */
 const WORKER_TIMEOUT = 8000
@@ -49,7 +57,11 @@ export class Buildings {
   /** 窓の模様を描くシェーダー（使えないときは fallbackMaterial に切り替える） */
   readonly material: THREE.ShaderMaterial
   private depthMaterial: THREE.MeshDepthMaterial
-  readonly beaconMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.15, 0.1), toneMapped: false })
+  /** 航空障害灯（棟ごとに位相がずれ、高さで赤/白が変わる。cityBeacon.ts） */
+  private beacon = createCityBeaconMaterial()
+  readonly beaconMaterial = this.beacon.material
+  /** 湾岸クレーン・煙突・タンクと高層ランドマークの障害灯（cityLandmarks.ts） */
+  private cityLandmarks: CityLandmarks
   private fallbackMaterial: THREE.MeshStandardMaterial | null = null
   private tileSize = 500
   /** タイルの大きさ（m） */
@@ -88,6 +100,8 @@ export class Buildings {
     private terrain: Terrain | null = null,
   ) {
     this.material = createBuildingMaterial(terrain?.uniforms())
+    this.cityLandmarks = new CityLandmarks(terrain)
+    this.root.add(this.cityLandmarks.group)
     // 影も地形の分だけ持ち上げる
     this.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
     applyTerrainDisplacement(this.depthMaterial, terrain?.uniforms())
@@ -125,6 +139,7 @@ export class Buildings {
   setLite(on: boolean): void {
     if (this.lite === on) return
     this.lite = on
+    this.cityLandmarks.setLite(on)
     if (on) this.material.defines = { LITE: 1 }
     else delete this.material.defines.LITE
     // 低画質はLOD2を使わないので表だけ描く
@@ -196,6 +211,7 @@ export class Buildings {
       }
     }
     this.front = front ?? null
+    this.cityLandmarks.update(x, z)
     const want = new Map<string, number>() // 層の名前 → 距離
     for (const t of this.index) {
       const d = Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) - half
@@ -244,7 +260,9 @@ export class Buildings {
   private applyRooftopVisibility(tile: LoadedTile): void {
     if (!this.hasView || tile.props.length === 0) return
     const d = Math.hypot(tile.cx - this.viewX, tile.cz - this.viewZ) - this.tileSize * 0.71
-    const visible = !this.lite && d < ROOFTOP_VIEW_DIST
+    // 表示中は遠くまで保持し、非表示からは近づいてから出す（境界の点滅防止）
+    const visible = !this.lite && d < (tile.propsVisible ? ROOFTOP_HIDE_DIST : ROOFTOP_SHOW_DIST)
+    tile.propsVisible = visible
     for (const prop of tile.props) prop.visible = visible
   }
 
@@ -338,6 +356,7 @@ export class Buildings {
     const tile: LoadedTile = {
       key: r.key, mesh, beacons, props, count: r.count,
       cx: (tx + 0.5) * this.tileSize, cz: (tz + 0.5) * this.tileSize,
+      propsVisible: true,
     }
     this.loaded.set(r.key, tile)
     this.applyRooftopVisibility(tile)
@@ -375,6 +394,7 @@ export class Buildings {
     const e = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
+    let propCount = 0
     const put = (
       b: Bucket, x: number, y: number, z: number, yaw: number,
       sx: number, sy: number, sz: number, col: THREE.Color, tiltX = 0,
@@ -383,6 +403,7 @@ export class Buildings {
       q.setFromEuler(e)
       pos.set(x, y, z)
       scl.set(sx, sy, sz)
+      propCount++
       b.mats.push(m.compose(pos, q, scl).clone())
       b.cols.push(col.clone())
     }
@@ -467,8 +488,9 @@ export class Buildings {
         put(cyls, x, baseY + th * 0.55, z, yaw, tr * 2.04, 0.1, tr * 2.04, gray(0.4))
         put(cones, x, baseY + th, z, yaw, tr * 2.15, 0.55 + tr * 0.25, tr * 2.15, gray(0.42))
       }
-      // 室外機（列に並ぶことが多い。天面のファン付き）
-      const acCount = Math.min(6, 1 + Math.floor(rad / 2.2) + Math.floor(rnd(seed, 30) * 3))
+      // 室外機（列に並ぶことが多い。天面のファン付き。
+      // インスタンス上限を超えたら小物から省略し、機械室等の大きな形を残す）
+      const acCount = propCount > ROOFTOP_PROP_BUDGET ? 0 : Math.min(6, 1 + Math.floor(rad / 2.2) + Math.floor(rnd(seed, 30) * 3))
       const acYaw = yaw + (rnd(seed, 31) > 0.5 ? 0 : Math.PI / 2)
       const rowX = clampOff((rnd(seed, 32) - 0.5) * rad * 0.6, Math.max(0, rad - 2.2))
       const rowZ = clampOff((rnd(seed, 33) - 0.5) * rad * 0.6, Math.max(0, rad - 2.2))
@@ -489,7 +511,7 @@ export class Buildings {
         }
       }
       // 換気筒（細い円筒＋傘）
-      const ventCount = rad > 5 ? 1 + Math.floor(rnd(seed, 110) * 3) : 1
+      const ventCount = propCount > ROOFTOP_PROP_BUDGET ? 0 : rad > 5 ? 1 + Math.floor(rnd(seed, 110) * 3) : 1
       for (let i = 0; i < ventCount; i++) {
         const lx = clampOff((rnd(seed, 120 + i) - 0.5) * rad * 1.1, Math.max(0, rad - 0.7))
         const lz = clampOff((rnd(seed, 130 + i) - 0.5) * rad * 1.1, Math.max(0, rad - 0.7))
@@ -531,7 +553,7 @@ export class Buildings {
         }
       }
       // 設備フェンス（機械まわりの囲い。支柱＋上下のレール）
-      if (rad > 7.5 && rnd(seed, 200) > 0.55) {
+      if (rad > 7.5 && rnd(seed, 200) > 0.55 && propCount <= ROOFTOP_PROP_BUDGET) {
         const hw = Math.min(rad * 0.52, 5.5)
         const hd = Math.min(rad * 0.42, 4.5)
         const fx = clampOff((rnd(seed, 201) - 0.5) * rad * 0.3, Math.max(0, rad - hw - 0.3))
@@ -606,11 +628,29 @@ export class Buildings {
   dispose(): void {
     this.worker?.terminate()
     for (const t of [...this.loaded.values()]) this.unload(t)
+    this.cityLandmarks.dispose()
+    this.beacon.dispose()
+    this.beaconGeo.dispose()
+    this.propGeo.dispose()
+    this.propCylGeo.dispose()
+    this.propConeGeo.dispose()
+    this.propMat.dispose()
+    this.propMetalMat.dispose()
+    this.propSolarMat.dispose()
+    this.depthMaterial.dispose()
+    this.material.dispose()
+    this.fallbackMaterial?.dispose()
   }
 
-  /** 航空障害灯の点滅 */
+  /**
+   * 航空障害灯の点滅。位相と色は棟ごとの位置・高さでシェーダーが決める
+   * （cityBeacon.ts）。夜の度合いは建物シェーダーの windowGlow
+   * （昼0.25〜夜1.0）から取るので、昼夜切り替えと自動でそろう。
+   */
   tick(time: number): void {
-    const on = time % 1.6 < 0.8
-    this.beaconMaterial.color.setRGB(on ? 3 : 0.25, on ? 0.15 : 0.02, on ? 0.1 : 0.01)
+    const glow = (this.material.uniforms.windowGlow?.value as number | undefined) ?? 1
+    const night = Math.min(1, Math.max(0, (glow - 0.25) / 0.75))
+    this.beacon.update(time, night)
+    this.cityLandmarks.tick(time, night)
   }
 }

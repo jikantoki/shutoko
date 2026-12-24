@@ -7,6 +7,7 @@
  * 曇り・雨の空色と光量は DayNight.computeSky() 側、路面の濡れは Game 側で扱う。
  */
 import * as THREE from 'three'
+import { gustFactor, rainActiveFraction, rainSpeedScale } from './natureMath.ts'
 
 /** 雨が降る範囲（カメラ中心、m） */
 const BOX_X = 76
@@ -18,8 +19,10 @@ export class Weather {
   private lines: THREE.LineSegments | null = null
   private material: THREE.LineBasicMaterial
   private positions: Float32Array | null = null
-  /** 雨粒の位置（箱の中の相対座標）と落下速度 */
+  /** 雨粒の位置（箱の中の相対座標）・落下速度・大きさの個体差（5要素×粒数） */
   private drops: Float32Array | null = null
+  /** 突風の位相用に積算した時間（dt の積分。時計の跳びに影響されない） */
+  private elapsed = 0
   private count = 0
   /** 風（横流れ。m/s）。雨粒が斜めに落ちる。サーバーの風（setWind）に合わせる */
   private windX = 0
@@ -55,12 +58,13 @@ export class Weather {
     this.drops = null
     if (n === 0) return
     this.positions = new Float32Array(n * 6)
-    this.drops = new Float32Array(n * 4)
+    this.drops = new Float32Array(n * 5)
     for (let i = 0; i < n; i++) {
-      this.drops[i * 4] = (Math.random() - 0.5) * BOX_X
-      this.drops[i * 4 + 1] = Math.random() * BOX_Y
-      this.drops[i * 4 + 2] = (Math.random() - 0.5) * BOX_Z
-      this.drops[i * 4 + 3] = 17 + Math.random() * 9 // 落下速度 m/s
+      this.drops[i * 5] = (Math.random() - 0.5) * BOX_X
+      this.drops[i * 5 + 1] = Math.random() * BOX_Y
+      this.drops[i * 5 + 2] = (Math.random() - 0.5) * BOX_Z
+      this.drops[i * 5 + 3] = 15 + Math.random() * 12 // 落下速度 m/s（粒の大きさで差が出る）
+      this.drops[i * 5 + 4] = 0.65 + Math.random() * 0.7 // 筋の長さの個体差
     }
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3))
@@ -78,24 +82,35 @@ export class Weather {
     const visible = rain > 0.02 && this.lines !== null
     this.root.visible = visible
     if (!visible || !this.positions || !this.drops || !this.lines) return
+    const step = Math.min(Math.max(dt, 0), 0.1)
+    this.elapsed += step
     // 昼は空に溶けて薄く、夜はヘッドライトや街灯で白く光る
-    // 主張しすぎないよう、元の15%の濃さ（透明度85%。従来の30%からさらに半分）
+    // 主張しすぎないよう、元の15%の濃さ（透明度85%。従来の30%からさらに半分）。
+    // 雨量の差は濃さではなく本数・速度・筋の長さで表し、視認性を落とさない
     this.material.opacity = rain * (0.16 + 0.3 * night) * 0.15
     this.material.color.setRGB(0.62 + 0.25 * night, 0.72 + 0.22 * night, 0.86 + 0.14 * night)
+    // 雨量に応じた本数だけ描く（弱い雨は疎らに、強い雨は密に）
+    const active = Math.max(1, Math.floor(this.count * rainActiveFraction(rain)))
+    this.lines.geometry.setDrawRange(0, active * 2)
+    const speedScale = rainSpeedScale(rain)
+    // 風は息をする（突風）。向きもわずかに振れて、雨脚が生きて見える
+    const gust = gustFactor(this.elapsed)
+    const wobble = Math.sin(this.elapsed * 0.53) * 0.18
+    const windX = (this.windX * Math.cos(wobble) - this.windZ * Math.sin(wobble)) * gust
+    const windZ = (this.windX * Math.sin(wobble) + this.windZ * Math.cos(wobble)) * gust
     const pos = this.positions
     const drops = this.drops
-    const tailX = this.windX * 0.028
-    const tailZ = this.windZ * 0.028
     const baseY = center.y - 6
-    for (let i = 0; i < this.count; i++) {
-      const j = i * 4
+    for (let i = 0; i < active; i++) {
+      const j = i * 5
       let x = drops[j]
       let y = drops[j + 1]
       let z = drops[j + 2]
-      const v = drops[j + 3]
-      y -= v * dt
-      x += this.windX * dt
-      z += this.windZ * dt
+      const v = drops[j + 3] * speedScale
+      const size = drops[j + 4]
+      y -= v * step
+      x += windX * step
+      z += windZ * step
       // 箱の外に出たら反対側・上へ戻す（カメラが動いた分もここで吸収する）
       if (y < 0) {
         y += BOX_Y
@@ -109,14 +124,18 @@ export class Weather {
       drops[j] = x
       drops[j + 1] = y
       drops[j + 2] = z
-      // 線分の長さは落下速度に比例（速い雨粒ほど長い筋になる）
+      // 線分の長さは落下速度と粒の大きさに比例（速い雨粒ほど長い筋になる）。
+      // 傾きは風速と落下速度の比そのものなので、突風で雨脚が斜めに流れる。
+      // カメラ至近（水平2m以内）の粒は巨大な筋になって標識・信号を一瞬隠すため描かない
       const k = i * 6
+      const nearCut = x * x + z * z < 4
+      const tail = 0.028 * size
       pos[k] = center.x + x
       pos[k + 1] = baseY + y
       pos[k + 2] = center.z + z
-      pos[k + 3] = pos[k] - tailX
-      pos[k + 4] = pos[k + 1] + 0.028 * v
-      pos[k + 5] = pos[k + 2] - tailZ
+      pos[k + 3] = nearCut ? pos[k] : pos[k] - windX * tail
+      pos[k + 4] = nearCut ? pos[k + 1] : pos[k + 1] + tail * v
+      pos[k + 5] = nearCut ? pos[k + 2] : pos[k + 2] - windZ * tail
     }
     this.lines.geometry.attributes.position.needsUpdate = true
   }

@@ -315,6 +315,10 @@ export class RegSigns {
         else totalEmissiveRadiance += diffuseColor.rgb * uGlow;`,
       )
     }
+    // rows はシェーダー文字列に埋め込まれるが、three の既定キャッシュキーは
+    // onBeforeCompile のソース文字列のため行数が違っても同一プログラムが
+    // 再利用され標識がずれる。行数をキーに含める
+    this.material.customProgramCacheKey = () => `reg-signs-${rows}`
     oldMat.map?.dispose()
     oldMat.dispose()
     this.buildMeshes(new Set(this.tiles.map((t) => t.key)))

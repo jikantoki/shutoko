@@ -42,6 +42,10 @@ export class GpuTimer {
   begin(): void {
     if (!this.gl || !this.ext || this.active) return
     this.poll()
+    if (this.pending.length >= 8 || this.gl.isContextLost()) {
+      this.emaMs = null
+      return
+    }
     const query = this.gl.createQuery()
     if (!query) return
     this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, query)
@@ -60,23 +64,23 @@ export class GpuTimer {
   private poll(): void {
     if (!this.gl || !this.ext) return
     const disjoint = this.gl.getParameter(this.ext.GPU_DISJOINT_EXT) as boolean
+    if (disjoint) {
+      this.emaMs = null
+      for (const query of this.pending) this.gl.deleteQuery(query)
+      this.pending.length = 0
+      return
+    }
     while (this.pending.length > 0) {
       const query = this.pending[0]
       if (!this.gl.getQueryParameter(query, this.gl.QUERY_RESULT_AVAILABLE)) break
       this.pending.shift()
-      if (!disjoint) {
-        const ms = (this.gl.getQueryParameter(query, this.gl.QUERY_RESULT) as number) / 1e6
-        if (ms > 0 && ms < 250) {
-          this.emaMs = this.emaMs === null ? ms : this.emaMs + (ms - this.emaMs) * 0.05
-        }
-      }
+      const ms = (this.gl.getQueryParameter(query, this.gl.QUERY_RESULT) as number) / 1e6
+      if (ms > 0 && ms < 250) {
+        this.emaMs = this.emaMs === null ? ms : this.emaMs + (ms - this.emaMs) * 0.05
+      } else this.emaMs = null
       this.gl.deleteQuery(query)
     }
-    // 結果が返ってこないクエリが溜まったら捨てる（ドライバ異常時の保険）
-    while (this.pending.length > 8) {
-      const query = this.pending.shift()!
-      this.gl.deleteQuery(query)
-    }
+
   }
 
   dispose(): void {

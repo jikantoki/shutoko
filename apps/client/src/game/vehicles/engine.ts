@@ -199,6 +199,8 @@ export class Gearbox {
   rpm: number
   /** 変速してからの時間（s） */
   sinceShift = 10
+  /** 最後の変速の向き（1 = シフトアップ、-1 = シフトダウン） */
+  shiftDir: 1 | -1 = 1
   /** 踏み込み（0〜1。アクセルそのまま。音と燃費の計算に使う） */
   load = 0
   /**
@@ -211,14 +213,18 @@ export class Gearbox {
   /** 変速の狙う回転数を決める踏み込みの度合い（0〜1。踏むと速く上がり、緩めるとゆっくり下がる） */
   private demand = 0
 
-  constructor(public spec: EngineSpec) {
+  spec: EngineSpec
+
+  constructor(spec: EngineSpec) {
+    this.spec = spec
     this.rpm = spec.idle
   }
 
   /**
-   * speed = 速さ（m/s。バックは負）、throttle = アクセル（0〜1）。回転数と段を進める
+   * speed = 速さ（m/s。バックは負）、throttle = アクセル（0〜1）。回転数と段を進める。
+   * brake（0〜1）を渡すと、強いブレーキのときに早めに段を下げてエンジンブレーキを使う
    */
-  update(dt: number, speed: number, throttle: number, rev = false): void {
+  update(dt: number, speed: number, throttle: number, rev = false, brake = 0): void {
     const s = this.spec
     const kmh = Math.abs(speed) * 3.6
     const g = s.gears
@@ -229,7 +235,7 @@ export class Gearbox {
     else if (this.neutral && (pedal > 0.05 || this.rpm < s.idle * 1.2)) this.neutral = false
     if (this.neutral) {
       if (rev) this.rpm = Math.min(s.redline, this.rpm + s.redline * 0.75 * dt)
-      else this.rpm = Math.max(s.idle, this.rpm - ((this.rpm - s.idle) * 2.2 + 300) * dt)
+      else this.rpm = Math.max(s.idle, s.idle + (this.rpm - s.idle) * Math.exp(-2.2 * dt) - 300 * dt)
       this.load = rev ? 1 : 0
       this.lastKmh = kmh
       this.sinceShift += dt
@@ -238,7 +244,7 @@ export class Gearbox {
     // 加速の度合い（m/s²。なめらかにする）
     const a = dt > 0 ? (kmh - this.lastKmh) / 3.6 / dt : 0
     this.lastKmh = kmh
-    this.accel += (a - this.accel) * Math.min(1, dt * 2.5)
+    this.accel += (a - this.accel) * (1 - Math.exp(-dt * 2.5))
     // 踏み込みの度合い。定速巡行ではアクセルを踏み続けていても（キー操作など）巡行扱いに
     // なるよう、加速していないときは上限を低くする。踏み込むと速く上がり（キックダウン用）、
     // 緩めたときはゆっくり下がる（すぐシフトアップしてハンチングしないため）
@@ -248,7 +254,9 @@ export class Gearbox {
       demandTarget = Math.min(pedal, cap)
     }
     const demandRate = demandTarget > this.demand ? (pedal >= 0.8 ? 6 : 1.2) : 0.8
-    this.demand += (demandTarget - this.demand) * Math.min(1, dt * demandRate)
+    // 強いブレーキの間は、離した後にすぐ加速できるよう回転を保つ段へ下げておく
+    if (brake > 0.5 && kmh > 25) demandTarget = Math.max(demandTarget, 0.35 + 0.25 * brake)
+    this.demand += (demandTarget - this.demand) * (1 - Math.exp(-dt * demandRate))
     // 段の選び方（バックは1速の表を使う）
     let gear = speed < -0.3 ? 1 : this.gear
     if (speed >= -0.3) {
@@ -281,19 +289,26 @@ export class Gearbox {
         // シフトダウン（キックダウン）。狙う回転数への近さに十分な差があるときだけ下げ、
         // 全開時は2段飛ばしも許して保持時間を短くする
         const benefit = Math.abs(rpmAt(gear) - targetRpm) - Math.abs(rpmAt(desired) - targetRpm)
-        const hold = pedal >= 0.8 ? 0.3 : 1.2
+        const hold = pedal >= 0.8 || brake > 0.5 ? 0.3 : 1.2
         if (this.sinceShift >= hold && (benefit > s.redline * 0.1 || rpmAt(gear) < floorRpm)) {
           gear -= pedal >= 0.85 && desired <= gear - 2 ? 2 : 1
         }
       }
     }
     if (gear !== this.gear) {
+      this.shiftDir = gear > this.gear ? 1 : -1
       this.gear = gear
       this.sinceShift = 0
     }
     this.sinceShift += dt
     // 音は回転数（＝段と速さ）と踏み込みだけで決める（巡航だからといって音や回転数を作り替えない）
     this.load = Math.max(0, Math.min(1, throttle))
+    if (!s.cvt && s.gears.length > 1 && speed > 3) {
+      // シフトアップの瞬間は点火を切って回転を落とす（スポーツ系はここでパンッと鳴る）。
+      // シフトダウンでは回転を合わせるために一瞬あおる（ブリッピング）
+      if (this.shiftDir > 0 && this.sinceShift < 0.09) this.load *= 0.15
+      else if (this.shiftDir < 0 && this.sinceShift < 0.16) this.load = Math.max(this.load, 0.45)
+    }
     // その段の回転数（速さに比例。上限の速さで redline）。最高速でもそのまま（勝手に回転数を落とさない）
     let target = (s.redline * kmh) / g[gear - 1]
     // 発進時: トルクコンバーターの滑りで、踏むと回転が先に上がる（1速の低い速さだけ）
@@ -311,8 +326,9 @@ export class Gearbox {
     }
     target = Math.min(s.redline, Math.max(s.idle, target))
     // 回転数は少し遅れて付いていく（変速で落ちるときは速く、踏んで上がるときは踏み込みに応じて）
-    const k = target < this.rpm ? 9 : 4 + throttle * 6
-    this.rpm += (target - this.rpm) * Math.min(1, k * dt)
+    // シフトダウンの直後は回転合わせで速く上がる
+    const k = target < this.rpm ? 9 : this.shiftDir < 0 && this.sinceShift < 0.3 ? 14 : 4 + throttle * 6
+    this.rpm += (target - this.rpm) * (1 - Math.exp(-k * dt))
   }
 
   /** 変速ショック（変速の直後 0.25 秒ほど 0 に近く、すぐ 1 に戻る） */

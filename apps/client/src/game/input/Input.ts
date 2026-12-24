@@ -3,7 +3,9 @@
  *
  * キーボード: W/↑ アクセル、S/↓ ブレーキ・バック、A D/← → ハンドル、Space サイドブレーキ、
  *             R 道路に戻る、C 視点切り替え、M 地図、L ライトのオン/オフ、H クラクション（押している間）、F パッシング（押している間）、Q/E ウィンカー左/右、X ハザード、K ショートカットキー一覧の表示/非表示、G メーターの表示/非表示、Y 配達を法定遵守で受注、U 配達をタイムアタックで受注、N 配達を拒否（いずれも依頼提示中のみ）、V 空ぶかし（押している間。ギアを N に入れて回転だけ上げる）、/ 全プレイヤー向けチャットの入力を開く（Enter 送信・Esc キャンセル。入力中は運転入力を通さない）、マウスのドラッグで視点を回す
- * ゲームパッド: 左スティック ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、X パッシング、LB/RB ウィンカー左/右、Y 道路に戻る
+ * ゲームパッド: 左スティック・十字キーの左右 ハンドル、RT アクセル、LT ブレーキ、A サイドブレーキ、B クラクション、X パッシング、LB/RB ウィンカー左/右、Y 道路に戻る、BACK 視点切り替え
+ * ハンドルコントローラー（標準マッピングでないもの）: 遊びをごく小さく、曲線なしでそのまま使う
+ * 複数つながっているときは、最後に操作したものを使う
  */
 import { chat } from '../chat.ts'
 
@@ -25,15 +27,51 @@ export interface InputState {
   noReverse?: boolean
   /** 空ぶかし（押している間。ギアを N に入れて、車は進めずにエンジンの回転だけ上げる） */
   rev?: boolean
+  /** 画面のボタンでハンドルを切っているか（指はキーより大ざっぱなので、少しゆっくり切る） */
+  touch?: boolean
 }
 
-/** 画面のタッチボタン（Vue のコンポーネントが書き込む） */
+/** 画面のタッチボタン（Vue のコンポーネントが書き込む。押している間 true） */
 export const touchInput = {
   left: false,
   right: false,
   accel: false,
   brake: false,
   rev: false,
+  handbrake: false,
+}
+
+/**
+ * 指の位置で量を決めるタッチ操作（スライド式ハンドルなど）。null の間は使わず、
+ * 入っていればボタンより優先する。書き込む側は touchPad.ts（つなぎ方は docs/driving-simulation.md）
+ */
+export const touchAnalog = {
+  /** ハンドル（-1 = 左 〜 1 = 右） */
+  steer: null as number | null,
+  /** アクセル・ブレーキ（0〜1） */
+  throttle: null as number | null,
+  brake: null as number | null,
+}
+
+/** ペダルのボタンを踏み込む・戻す速さ（1/秒）。キー・タッチの0か1を、足で踏むような立ち上がりにする */
+const PEDAL_PRESS = 7
+const PEDAL_RELEASE = 12
+
+/**
+ * スティックの遊びと曲線。遊びの分を除いて 0 から始め（従来は遊びを越えた瞬間に 8% 切れた）、
+ * 中央付近を細かく、端は最大まで切れるようにする。curve = 1 で直線（ハンコン用）
+ */
+export function shapeAxis(raw: number, deadzone: number, curve: number): number {
+  const a = Math.abs(raw)
+  if (a <= deadzone) return 0
+  const x = Math.min(1, (a - deadzone) / (0.98 - deadzone))
+  return Math.sign(raw) * Math.pow(x, curve)
+}
+
+/** トリガーの遊びと曲線（踏み始めをなめらかに、奥まで引かなくても最大になる） */
+export function shapeTrigger(raw: number, deadzone = 0.04, curve = 1.25): number {
+  if (raw <= deadzone) return 0
+  return Math.pow(Math.min(1, (raw - deadzone) / (0.96 - deadzone)), curve)
 }
 
 export class Input {
@@ -53,6 +91,12 @@ export class Input {
   /** 全プレイヤー向けチャットの入力を開く（/ キー） */
   onChat: () => void = () => {}
   private prevPadButtons: boolean[] = []
+  /** 最後に操作されたゲームパッドの番号 */
+  private activePad = -1
+  /** 踏み込みの途中の量（キー・タッチのボタン用） */
+  private pedalGas = 0
+  private pedalStop = 0
+  private lastAt = 0
 
   constructor() {
     window.addEventListener('keydown', this.down)
@@ -100,33 +144,51 @@ export class Input {
   update(): InputState {
     const k = this.keys
     const s = this.state
-    let steer = 0
-    if (k.has('KeyA') || k.has('ArrowLeft') || touchInput.left) steer -= 1
-    if (k.has('KeyD') || k.has('ArrowRight') || touchInput.right) steer += 1
-    s.steer = steer
-    s.throttle = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel ? 1 : 0
-    s.brake = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake ? 1 : 0
-    s.handbrake = k.has('Space')
+    const now = performance.now()
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastAt) / 1000))
+    this.lastAt = now
+    const keyL = k.has('KeyA') || k.has('ArrowLeft')
+    const keyR = k.has('KeyD') || k.has('ArrowRight')
+    s.steer = (keyR || touchInput.right ? 1 : 0) - (keyL || touchInput.left ? 1 : 0)
+    s.touch = !keyL && !keyR && (touchInput.left || touchInput.right)
+    const gas = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel
+    const stop = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake
+    const move = (from: number, on: boolean) =>
+      on ? Math.min(1, Math.max(from, 0.35) + PEDAL_PRESS * dt) : Math.max(0, from - PEDAL_RELEASE * dt)
+    this.pedalGas = move(this.pedalGas, gas)
+    this.pedalStop = move(this.pedalStop, stop)
+    s.throttle = this.pedalGas
+    s.brake = this.pedalStop
+    s.handbrake = k.has('Space') || touchInput.handbrake
     s.horn = k.has('KeyH')
     s.flash = k.has('KeyF')
     s.rev = k.has('KeyV') || touchInput.rev
     s.analog = false
+    if (touchAnalog.steer !== null) {
+      s.steer = Math.max(-1, Math.min(1, touchAnalog.steer))
+      s.analog = true
+    }
+    if (touchAnalog.throttle !== null) s.throttle = Math.max(0, Math.min(1, touchAnalog.throttle))
+    if (touchAnalog.brake !== null) s.brake = Math.max(0, Math.min(1, touchAnalog.brake))
     // チャット入力中・履歴ダイアログ表示中は運転入力を通さない（タッチ・ゲームパッドも含む）
     if (chat.open || chat.historyOpen) return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
 
     // ゲームパッド・ハンドルコントローラー（標準マッピング）
     const pads = navigator.getGamepads?.() ?? []
-    for (const pad of pads) {
-      if (!pad) continue
-      const ax = pad.axes[0] ?? 0
-      if (Math.abs(ax) > 0.08) {
+    const pad = this.pickPad(pads)
+    if (pad) {
+      const wheel = pad.mapping !== 'standard'
+      const ax = shapeAxis(pad.axes[0] ?? 0, wheel ? 0.012 : 0.09, wheel ? 1 : 1.6)
+      const dpad = (pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0)
+      if (ax !== 0) {
         s.steer = ax
         s.analog = true
-      }
-      const rt = pad.buttons[7]?.value ?? 0
-      const lt = pad.buttons[6]?.value ?? 0
-      if (rt > 0.05) s.throttle = rt
-      if (lt > 0.05) s.brake = lt
+        s.touch = false
+      } else if (dpad !== 0 && !wheel) s.steer = dpad
+      const rt = shapeTrigger(pad.buttons[7]?.value ?? 0)
+      const lt = shapeTrigger(pad.buttons[6]?.value ?? 0)
+      if (rt > 0) s.throttle = rt
+      if (lt > 0) s.brake = lt
       if (pad.buttons[0]?.pressed) s.handbrake = true
       if (pad.buttons[1]?.pressed) s.horn = true
       if (pad.buttons[2]?.pressed) s.flash = true
@@ -142,9 +204,26 @@ export class Input {
       if (back && !this.prevPadButtons[8]) this.onCamera()
       this.prevPadButtons[3] = y
       this.prevPadButtons[8] = back
-      break
     }
     return s
+  }
+
+  /** 使うゲームパッドを選ぶ（最後に触られたもの。なければ最初のもの） */
+  private pickPad(pads: readonly (Gamepad | null)[]): Gamepad | null {
+    let first: Gamepad | null = null
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i]
+      if (!pad) continue
+      first ??= pad
+      let touched = Math.abs(pad.axes[0] ?? 0) > 0.3
+      for (let n = 0; n < pad.buttons.length && !touched; n++) touched = pad.buttons[n].value > 0.3
+      if (touched && i !== this.activePad) {
+        this.activePad = i
+        // 持ち替えた瞬間に、押しっぱなしのボタンを「今押した」と数えない
+        for (let n = 0; n < pad.buttons.length; n++) this.prevPadButtons[n] = pad.buttons[n].pressed
+      }
+    }
+    return pads[this.activePad] ?? first
   }
 
   dispose(): void {

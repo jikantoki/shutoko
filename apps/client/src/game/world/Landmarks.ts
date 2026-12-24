@@ -19,11 +19,12 @@ import type { Terrain } from './Terrain.ts'
 import { inFront, type FrontDir } from './frontFilter.ts'
 import { applySkyToBuildings, createBuildingMaterial, dummyTerrainUniforms, setBuildingShadowRadius } from './buildingMaterial.ts'
 import type { SkyState } from './DayNight.ts'
+import { landmarkViewRadius } from './structureVariant.ts'
 
 export class Landmarks {
   readonly group = new THREE.Group()
   private nightMats: { mat: THREE.MeshStandardMaterial; base: number; night: number }[] = []
-  private items: { g: THREE.Group; x: number; z: number }[] = []
+  private items: { g: THREE.Group; x: number; z: number; height: number; iconic: boolean }[] = []
   /** ファサードシェーダーのマテリアル（ランドマークごとに色味 tint が違うため個別） */
   private facadeMats: THREE.ShaderMaterial[] = []
   /** 全ファサードで共有するダミー地形（標高0。1×1テクスチャを量産しない） */
@@ -51,7 +52,8 @@ export class Landmarks {
       if (scale !== 1) g.scale.set(scale, lm.type === 'shrine' ? scale : 1, scale)
       this.build(lm, g)
       this.group.add(g)
-      this.items.push({ g, x: lm.x, z: lm.z })
+      const iconic = lm.type === 'tower' || lm.type === 'skytree' || lm.type === 'bridge' || lm.type === 'twin-tower'
+      this.items.push({ g, x: lm.x, z: lm.z, height: lm.height ?? 30, iconic })
     }
   }
 
@@ -59,7 +61,10 @@ export class Landmarks {
   update(x: number, z: number, radius: number, front?: FrontDir | null): void {
     for (const it of this.items) {
       const d = Math.hypot(it.x - x, it.z - z)
-      it.g.visible = d < radius && inFront(it.x, it.z, x, z, front, 450)
+      // 高い・象徴的なものは遠くでもシルエットが残るよう表示半径を伸ばす
+      // （霧で消える距離との関係は実画面未検証）
+      it.g.visible = d < landmarkViewRadius(radius, it.height, it.iconic)
+        && inFront(it.x, it.z, x, z, front, 450)
     }
   }
 

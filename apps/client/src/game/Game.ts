@@ -98,6 +98,7 @@ import {
   deviceMemoryGb,
   isAbnormalPlaySession,
   memoryBudgetFor,
+  limitRenderRatio,
   memoryPressure,
   memoryRadiusScale,
   memoryResolutionScale,
@@ -650,6 +651,8 @@ export class Game {
    * 今は待ち行列に入れて、1フレームあたり数msの予算で少しずつ消化する。
    * 中心・向き・時刻は実行時に読むので、消化中に移動しても古い中心では作らない
    */
+  private firstStreamDone = false
+  private streamTasks: (() => void)[] | null = null
   private streamQueue: (() => void)[] = []
   private streamCx = NaN
   private streamCz = NaN
@@ -689,6 +692,28 @@ export class Game {
   private dragY = 0
   private lastDragAt = -10
   private disposed = false
+  private graphicsLost = false
+  private shaderErrors = 0
+  private peakFrameMs = 0
+  private stalls = 0
+
+  /** 位置・アカウント情報を含めず、直近の異常と定期計測を別々に残す。 */
+  private recordGraphics(event: string, work = 0): void {
+    const periodic = event === 'sample'
+    try {
+      localStorage.setItem(periodic ? 'shutoko.frameSample' : 'shutoko.graphicsEvent', JSON.stringify({
+        event, at: Date.now(), stage: this.loadingStage, work, shaderErrors: this.shaderErrors,
+        cpuMs: this.perf.cpu, submitMs: this.perf.render, gpuMs: this.gpuTimer?.emaMs ?? null,
+        frameMs: this.perf.frame, peakMs: this.peakFrameMs, stalls: this.stalls,
+        low1: this.frameStats.low1Fps(performance.now()), ...this.frameParts, ...this.memorySample(),
+        scale: this.dynRes.scale, resizes: this.resizeCount, queued: this.streamQueue.length,
+      }))
+    } catch { /* ストレージが使えない端末でも続ける */ }
+    if (periodic) {
+      this.peakFrameMs = 0
+      this.stalls = 0
+    }
+  }
   /** プレイヤー名の変更をゲームサーバーへ送り直す監視（ダイアログを「反映する」以外で閉じた場合や、アカウント同期で名前が替わった場合も追随する） */
   private stopNameWatch: (() => void) | null = null
   private nameSendTimer: ReturnType<typeof setTimeout> | null = null
@@ -762,6 +787,7 @@ export class Game {
 
   /** 読み込み進捗を進める（単調増加）。label を渡すと作業名も変える */
   private setLoading(stage: LoadingStage, ratio: number, label?: string): void {
+    if (this.graphicsLost || this.disposed) return
     if (this.loadingStage !== stage) {
       const now = performance.now()
       if (this.loadingStage) {
@@ -890,20 +916,26 @@ export class Game {
     setCarTextureScale(this.quality.textureScale)
     setTextureScale(this.quality.textureScale)
     // シェーダーが GPU で動かなかったとき：理由をコンソールに出し、ビルなら単色に切り替える
-    this.renderer.debug.onShaderError = (gl, _program, vs, fs) => {
+    this.renderer.debug.onShaderError = (gl, program, vs, fs) => {
       const log = `${gl.getShaderInfoLog(vs) ?? ''}\n${gl.getShaderInfoLog(fs) ?? ''}`.trim()
-      console.error('[シェーダー] コンパイルに失敗しました:', log)
+      this.shaderErrors++
+      if (this.shaderErrors <= 3) {
+        console.error('[シェーダー] コンパイルに失敗しました:', log, gl.getProgramInfoLog(program))
+        this.recordGraphics('shader')
+      }
       if (gl.getShaderSource(fs)?.includes('pickStyle')) this.buildings?.useFallbackMaterial(log)
     }
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault()
-      console.error('[画面] WebGLコンテキストが失われました（GPUドライバのリセット等）。復帰を待ちます')
-    })
-    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
-      console.info('[画面] WebGLコンテキストが復帰しました')
-      this.lastCanvasKey = ''
-      this.lastComposerKey = ''
-      this.resize(true)
+      if (this.disposed || this.graphicsLost) return
+      // gpuOnly で転送後の CPU 配列を解放済み。壊れたシーンを再描画しない。
+      this.graphicsLost = true
+      cancelAnimationFrame(this.raf)
+      this.recordGraphics('context-lost')
+      hud.loading = 'GPU の描画が停止しました'
+      hud.loadingDetail = '省メモリ設定で再読み込みすると、街と車両を再構築できます。'
+      hud.loadingProgress = -1
+      hud.finalLoading = false
     })
     this.container.appendChild(this.renderer.domElement)
     this.renderer.domElement.style.display = 'block'
@@ -1383,12 +1415,13 @@ export class Game {
     await this.yieldToPaint()
     this.updateCamera(1)
     await this.compileShaders(30000)
-    if (this.disposed) return
+    if (this.disposed || this.graphicsLost) return
     // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
     ;(globalThis as { __game?: Game }).__game = this
     this.loop()
     const shown = await this.waitForFirstFrames(3, 20000)
     if (this.disposed) return
+    if (this.graphicsLost) return
     if (!shown) {
       // 真っ黒のまま無表示で止めない。理由と省メモリ再読み込み手段を出す
       // （チェックポイントも残るので、次回は省メモリで起動し理由も表示される）
@@ -1397,6 +1430,7 @@ export class Game {
     // 100% を見せてから消す
     hud.loadingProgress = 1
     await this.yieldToPaint()
+    if (this.graphicsLost || this.disposed) return
     hud.loading = ''
     hud.loadingDetail = ''
     // プレイ画面は出たが、遅延読み込みと周囲タイルの生成がまだ続いて重い。
@@ -1470,6 +1504,7 @@ export class Game {
   /** セッションフラグを更新する（鮮度と、落ちたときの切り分け情報） */
   private writePlaySession(): void {
     if (!this.playSession) return
+    if (!this.graphicsLost) this.recordGraphics('sample')
     this.playSession.updatedAt = Date.now()
     const heap = this.memorySample().heapUsedBytes
     this.playSession.heapMb = heap === null ? -1 : heap / (1024 * 1024)
@@ -1593,9 +1628,11 @@ export class Game {
     const budget = memoryBudgetFor(level, deviceMemoryGb())
     const pressure = memoryPressure(sample, budget)
     const stage = memoryStageFor(pressure)
+    const raised = stage > this.memoryStage
+    if (raised) this.memoryStage = stage
     this.refreshStreamProfile()
-    if (stage <= this.memoryStage) return
-    this.memoryStage = stage
+    if (!raised) return
+    this.recordGraphics('memory-pressure', stage)
     hud.memoryStage = stage
     hud.memoryReloadSuggested = stage >= 4
     console.warn(
@@ -1653,7 +1690,7 @@ export class Game {
   private async waitForFirstFrames(count: number, timeoutMs: number): Promise<boolean> {
     const target = this.renderedFrames + count
     const deadline = performance.now() + timeoutMs
-    while (this.renderedFrames < target && !this.disposed) {
+    while (this.renderedFrames < target && !this.disposed && !this.graphicsLost) {
       if (performance.now() > deadline) return false
       await new Promise((r) => setTimeout(r, 50))
     }
@@ -1665,21 +1702,23 @@ export class Game {
     // 初回描画（シェーダーコンパイル・テクスチャ転送）のピークと重ねない
     await new Promise((r) => setTimeout(r, 1500))
     for (const task of this.deferredTasks) {
-      if (this.disposed) return
-      hud.finalLoadingDetail = task.label
+      if (this.disposed || this.graphicsLost) return
+      if (this.finalLoading) hud.finalLoadingDetail = task.label
       try {
         await task.run()
       } catch (e) {
         console.warn('[読み込み] 遅延読み込みに失敗しました（表示なしで続けます）', e)
       }
+      if (this.disposed || this.graphicsLost) return
       if (task.release?.length) releaseJsonCache(task.release)
       this.deferredDone++
       // 次の取得・解析の前に描画とGCの機会を挟む
       await this.yieldToPaint()
       await new Promise((r) => setTimeout(r, 120))
     }
+    if (this.disposed || this.graphicsLost) return
     this.deferredTasks = []
-    hud.finalLoadingDetail = '周りの街並みを仕上げています…'
+    if (this.finalLoading) hud.finalLoadingDetail = '周りの街並みを仕上げています…'
     // ジオメトリ化が済んだ解析済みJSONは持ち続けない
     releaseJsonCache()
   }
@@ -1708,7 +1747,7 @@ export class Game {
     work += this.rooftopBillboards?.pendingWork ?? 0
     work += this.largeFacilities?.pendingWork ?? 0
     // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
-    work += this.streamQueue.length
+    if (!this.firstStreamDone) work += this.streamQueue.length
     return work
   }
 
@@ -1723,6 +1762,7 @@ export class Game {
     const progress = deferredRatio * 0.85 + (work === 0 ? 0.1 + tracker.stableRatio(nowMs) * 0.05 : 0)
     hud.finalLoadingProgress = Math.max(hud.finalLoadingProgress, Math.min(1, progress))
     if (!done) return
+    if (tracker.timedOut) this.recordGraphics('loading-timeout', work)
     this.finalLoading = null
     hud.finalLoading = false
     hud.finalLoadingProgress = 1
@@ -3668,6 +3708,9 @@ export class Game {
   }
 
   private setupPostprocessing(): void {
+    // EffectComposer.dispose() は描画先と copyPass しか解放しないため、
+    // Bloom/GTAO/SMAA 等の各パスの描画先も先に解放する（画質変更・ベンチマーク時のGPUリーク対策）
+    this.composer?.passes.forEach((pass) => pass.dispose?.())
     this.composer?.dispose()
     this.composer = null
     this.bloom = null
@@ -3681,7 +3724,7 @@ export class Game {
     // 描画先は最初から内部解像度で確保する。表示サイズで作って直後の
     // resize(true) で当て直すと、確保し直しが1回余分に走る
     const cssSize = this.renderer.getSize(new THREE.Vector2())
-    const pr = this.effectivePixelRatio()
+    const pr = this.effectivePixelRatio(cssSize.x, cssSize.y)
     const size = new THREE.Vector2(Math.max(1, Math.round(cssSize.x * pr)), Math.max(1, Math.round(cssSize.y * pr)))
     // 環境遮蔽（GTAO）と被写界深度は、本番の描画の深度をそのまま使う
     // （シーンをもう一度描かずに済む。以前の被写界深度は BokehPass が深度用に
@@ -4307,9 +4350,11 @@ export class Game {
    * （動的解像度オフ時はレンダリング解像度どおりの固定スケール）。
    * 150/200% はスーパーサンプリングで、最後のパスで表示解像度へ縮小する。
    */
-  private effectivePixelRatio(): number {
+  private effectivePixelRatio(w: number, h: number): number {
     // メモリ予算制の劣化段階1以上では、動的解像度とは別にさらに下げる
-    return this.quality.pixelRatio * settings.renderScale * this.dynRes.scale * memoryResolutionScale(this.memoryStage)
+    const ratio = this.quality.pixelRatio * settings.renderScale * this.dynRes.scale * memoryResolutionScale(this.memoryStage)
+    const constrained = this.memorySaver || this.memoryStage >= 2
+    return limitRenderRatio(ratio, w, h, this.renderer.capabilities.maxTextureSize, constrained ? 1280 * 720 : Infinity)
   }
 
   /**
@@ -4356,8 +4401,10 @@ export class Game {
   private resize(force = false): void {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
-    const pr = this.effectivePixelRatio()
-    const out = this.outputPixelRatio()
+    const pr = this.effectivePixelRatio(w, h)
+    const constrained = this.memorySaver || this.memoryStage >= 2
+    const out = limitRenderRatio(this.outputPixelRatio(), w, h, this.renderer.capabilities.maxTextureSize,
+      constrained ? 1920 * 1080 : Infinity)
     // キャンバスと内部解像度（ポストプロセスの描画先）の変更を分けて扱う。
     // three.js の renderer.setSize は、大きさ・倍率が同じでも canvas.width へ
     // 代入するため描画バッファがクリアされる。動的解像度だけが変わったときに
@@ -4381,8 +4428,7 @@ export class Game {
     }
     hud.pixelRatio = pr
     if (canvasChanged) {
-      this.renderer.setPixelRatio(out)
-      this.renderer.setSize(w, h, false)
+      this.renderer.setDrawingBufferSize(w, h, out)
       this.renderer.domElement.style.width = '100%'
       this.renderer.domElement.style.height = '100%'
       this.camera.aspect = w / h
@@ -4414,6 +4460,10 @@ export class Game {
    * （低画質で描画命令2499・10fpsになったため。道路・建物より短くてよい）
    */
   private enqueueStreamTasks(): void {
+    if (this.streamTasks) {
+      this.streamQueue.push(...this.streamTasks)
+      return
+    }
     const q = this.streamQueue
     // メモリ予算制の劣化段階2以上では読み込み半径を縮める（保持タイルが
     // 減り、遠ざかった分の破棄が進む）。段階は実行時に読む
@@ -4444,19 +4494,22 @@ export class Game {
       () => this.busStops?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
       () => this.largeFacilities?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
     )
+    this.streamTasks = q.slice()
   }
 
   /**
    * 待ち行列を予算（ms）まで消化する。最低1系統は進めるので、
    * 重い系統が1つあっても止まらない。戻り値はかかった時間（ms）
    */
-  private runStreamTasks(budgetMs: number): number {
+  private runStreamTasks(budgetMs: number, minimum: number): number {
     if (this.streamQueue.length === 0) return 0
     const started = performance.now()
     do {
       const task = this.streamQueue.shift()!
       task()
-    } while (this.streamQueue.length > 0 && performance.now() - started < budgetMs)
+      minimum--
+    } while (this.streamQueue.length > 0 && (minimum > 0 || performance.now() - started < budgetMs))
+    if (!this.streamQueue.length) this.firstStreamDone = true
     if (this.streamQueue.length === 0 && this.streamRequeue) {
       this.streamRequeue = false
       this.enqueueStreamTasks()
@@ -4839,7 +4892,7 @@ export class Game {
     const protectedAreas: StreamArea[] = []
     const protectedIds = new Set<number>()
     const speed = Math.abs(this.player.speed)
-    const lead = Math.min(2500, speed * 45)
+    const lead = Math.sign(this.player.speed) * Math.min(2500, speed * 45)
     const lx = p.x + this.player.forwardX * lead
     const lz = p.z + this.player.forwardZ * lead
     // ジャンプ直後は先読み半径を2,600mから少しずつ広げる。最初から
@@ -4850,6 +4903,7 @@ export class Game {
     const prefetchRadius = rampAge < 30
       ? Math.min(profile.prefetchRadius, 2600 + rampAge * 220)
       : profile.prefetchRadius
+    desired.push({ x: p.x, z: p.z, radius: Math.min(750, prefetchRadius), priority: 0 })
     desired.push({ x: p.x, z: p.z, radius: prefetchRadius, priority: 2 })
     desired.push({ x: lx, z: lz, radius: prefetchRadius * 0.75, priority: 1 })
     protectedAreas.push({ x: p.x, z: p.z, radius: 0 })
@@ -4924,14 +4978,11 @@ export class Game {
     // 統合と統合後の増分更新は、フレームの余力に合わせて予算を絞る。
     // ジャンプ準備中だけ多めに消化して、待たせ過ぎないようにする
     const profile = this.streamProfile ?? this.computeStreamProfile()
-    stream.step(
-      this.pendingJump
-        ? this.frameBudget(6, 4, 2)
-        : this.frameBudget(profile.integrationBudgetMs, Math.max(1.5, profile.integrationBudgetMs * 0.6), 1),
-    )
-    this.processIntegrationJobs(
-      this.pendingJump ? this.frameBudget(6, 4, 2) : this.frameBudget(4, 2.5, 1.2),
-    )
+    const budget = this.pendingJump ? this.frameBudget(6, 4, 2) : this.frameBudget(5, 3, 1.5)
+    const started = performance.now()
+    stream.step(Math.min(profile.integrationBudgetMs, budget * (this.integrationJobs.length ? 0.5 : 1)))
+    // 予算超過時も統合後の更新を最低1段進めて滞留を防ぐ。
+    this.processIntegrationJobs(Math.max(0, budget - (performance.now() - started)))
     if (this.time - this.lastRegionEvictAt >= 1) {
       this.lastRegionEvictAt = this.time
       stream.evict(this.player.position.x, this.player.position.z)
@@ -4964,11 +5015,10 @@ export class Game {
     if (!this.integrationJobs.length) return
     const started = performance.now()
     const focus = this.pendingJump?.target ?? this.player.position
+    // 同期処理中は基準点が動かないため、キュー全体のソートは1回で足りる。
+    this.integrationJobs.sort((a, b) =>
+      (a.cx - focus.x) ** 2 + (a.cz - focus.z) ** 2 - ((b.cx - focus.x) ** 2 + (b.cz - focus.z) ** 2))
     do {
-      this.integrationJobs.sort(
-        (a, b) =>
-          Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z),
-      )
       const job = this.integrationJobs[0]
       try {
         if (this.stepIntegrationJob(job)) {
@@ -5192,7 +5242,7 @@ export class Game {
   }
 
   private loop = (timestamp?: number): void => {
-    if (this.disposed) return
+    if (this.disposed || this.graphicsLost) return
     this.raf = requestAnimationFrame(this.loop)
     const frameStart = performance.now()
     this.timer.update(timestamp)
@@ -5213,7 +5263,9 @@ export class Game {
       this.renderer.shadowMap.needsUpdate = true
     }
     this.time += dt
+    const regionStart = performance.now()
     this.updateRegionStream(dt)
+    const regionMs = performance.now() - regionStart
     const userInput = this.input.update()
     updateChatCooldown()
     if (this.bench) this.updateBenchmark(rawDt)
@@ -5417,6 +5469,7 @@ export class Game {
     const frontYaw = frontNow ? Math.atan2(frontNow.x, frontNow.z) : 0
     const yawTurned = frontNow !== null &&
       Math.abs(Math.atan2(Math.sin(frontYaw - this.lastFrontYaw), Math.cos(frontYaw - this.lastFrontYaw))) > 0.3
+    let minimumTasks = 1
     if (this.time - this.lastStream > 0.5 || yawTurned) {
       this.lastStream = this.time
       this.lastFrontYaw = frontYaw
@@ -5424,24 +5477,22 @@ export class Game {
       const sp = this.spectate ? this.remotes.get(this.spectate.id) : null
       const cx = sp ? sp.x : p.x
       const cz = sp ? sp.z : p.z
-      // 初回だけは空っぽの景色を見せないようその場で全部消化する。
-      // ジャンプ等の大きな移動では17系統を一斉に消化せず、足元に近い
-      // 系統から予算で少しずつ出す（移動先まわりはジャンプ準備で
-      // 先行描画済みのため、残りは後から埋まっても目立たない）
+      // 初回・大移動では道路、建物、衝突、地形まで先に揃える。
       const initial = Number.isNaN(this.streamCx)
       const teleported = initial || Math.hypot(cx - this.streamCx, cz - this.streamCz) > 300
       this.streamCx = cx
       this.streamCz = cz
       this.streamFront = frontNow
       this.streamLitHour = Number.isNaN(this.displayHour) ? 12 : this.displayHour
+      if (teleported) {
+        this.streamQueue.length = 0
+        this.streamRequeue = false
+        minimumTasks = 4
+      }
       if (this.streamQueue.length === 0) this.enqueueStreamTasks()
       else if (yawTurned) this.streamRequeue = true
-      if (teleported) {
-        this.streamRequeue = false
-        this.runStreamTasks(initial ? Infinity : 10)
-      }
     }
-    this.frameParts.stream = this.runStreamTasks(this.frameBudget(5, 3, 1.5))
+    this.frameParts.stream = regionMs + this.runStreamTasks(this.frameBudget(5, 3, 1.5) - regionMs, minimumTasks)
     const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
     this.frameParts.traffic = performance.now() - trafficStart
@@ -5709,8 +5760,11 @@ export class Game {
         this.remotes.root,
         ...(this.quality.reflectTraffic ? [] : [this.traffic.root]),
       )
-      this.reflection.update(this.renderer, this.scene, this.reflectPos, hide.filter((o): o is THREE.Object3D => o !== null))
-      this.roads.setReflectionView(false)
+      try {
+        this.reflection.update(this.renderer, this.scene, this.reflectPos, hide.filter((o): o is THREE.Object3D => o !== null))
+      } finally {
+        this.roads.setReflectionView(false)
+      }
       setBodyEnvMap(this.reflection.texture)
     }
 
@@ -5760,8 +5814,11 @@ export class Game {
         if (this.signals) keep.push(this.signals.root)
         if (this.medianWarnings) keep.push(this.medianWarnings.root)
         if (this.guideSigns) keep.push(this.guideSigns.root)
-        this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
-        this.roads.setReflectionView(false)
+        try {
+          this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
+        } finally {
+          this.roads.setReflectionView(false)
+        }
       }
       this.env.setWaterPlanar(
         this.waterReflection.texture,
@@ -5776,9 +5833,12 @@ export class Game {
     this.updateOtherEngineSounds(dt)
     const renderStart = performance.now()
     this.gpuTimer?.begin()
-    if (this.composer) this.composer.render(dt)
-    else this.renderer.render(this.scene, this.camera)
-    this.gpuTimer?.end()
+    try {
+      if (this.composer) this.composer.render(dt)
+      else this.renderer.render(this.scene, this.camera)
+    } finally {
+      this.gpuTimer?.end()
+    }
     this.renderedFrames++
     const nowMs = performance.now()
     const k = 0.05
@@ -5786,6 +5846,10 @@ export class Game {
     this.perf.render += (nowMs - renderStart - this.perf.render) * k
     this.perf.frame += (rawDt * 1000 - this.perf.frame) * k
     this.frameStats.push(nowMs, rawDt * 1000)
+    if (!document.hidden) {
+      this.peakFrameMs = Math.max(this.peakFrameMs, rawDt * 1000)
+      if (rawDt >= 0.25) this.stalls++
+    }
     this.updateFinalLoading(nowMs, rawDt * 1000)
     // カクつきの切り分け用：長いフレームがあったら、間隔を空けて内訳を出す。
     // CPU が短く描画（提出）も短いのにフレームが長い場合は、GPU の完了待ち
@@ -5970,7 +6034,7 @@ export class Game {
     hud.cpuMs = this.perf.cpu
     hud.renderMs = this.perf.render
     hud.gpuMs = this.gpuTimer?.emaMs ?? 0
-    hud.pixelRatio = this.effectivePixelRatio()
+    // hud.pixelRatio は実際に描画先が変わった resize() で更新済み。
     hud.mobVisible = this.traffic.visibleCount
     hud.buildings = this.buildings.buildingCount
     hud.lod2 = this.buildings.lod2Count
@@ -6096,7 +6160,11 @@ export class Game {
     this.weatherFx.dispose()
     this.props?.dispose()
     this.gpuTimer?.dispose()
+    this.composer?.passes.forEach((pass) => pass.dispose?.())
     this.composer?.dispose()
+    // 開発用フックが破棄済みGame全体を保持し続けないようにする（自分のときだけ消す）
+    const g = globalThis as { __game?: Game }
+    if (g.__game === this) delete g.__game
     this.renderer?.dispose()
     this.renderer?.domElement.remove()
   }

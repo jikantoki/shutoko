@@ -34,3 +34,20 @@ export function followSpeedLimit(gap: number, leadSpeed: number, decel: number):
   const excess = gap - followGapTarget(vLead)
   return Math.sqrt(Math.max(0, vLead * vLead + 2 * decel * excess))
 }
+
+/** 止まる直前にブレーキを抜き始めるまでの時間の目安（秒。大きいほど手前から緩める） */
+const STOP_EASE_SEC = 0.9
+
+/**
+ * 止まる位置までの残り dist（m）で出してよい速度（m/s）。
+ *
+ * 遠くでは一定の減速度 decel の式（√(2ad)）と同じで、止まる直前は残り距離に比例して
+ * 落ちる形へなめらかにつながる。一定の減速度のまま止まると最後に「カックン」となり、
+ * 以前は残り14mで別の式（残り距離×0.4）へ切り替えていたため、そこで目標が一段落ちて
+ * 強いブレーキを踏んでいた
+ */
+export function stopSpeedLimit(dist: number, decel: number): number {
+  if (dist <= 0) return 0
+  const lead = decel * STOP_EASE_SEC
+  return Math.sqrt(lead * lead + 2 * decel * dist) - lead
+}

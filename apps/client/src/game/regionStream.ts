@@ -86,6 +86,7 @@ export class RegionStream {
   private edgeTileCount = new Map<number, number>()
   private fetchQueue: QueuedTile[] = []
   private queued = new Set<string>()
+  private wanted = new Set<string>()
   private fetching = new Set<string>()
   private fetched: FetchedTile[] = []
   private integrating: {
@@ -193,10 +194,13 @@ export class RegionStream {
     this.protectedAreas = protectedAreas
     this.protectedEdgeIds = new Set(protectedEdgeIds)
     const want = new Map<string, QueuedTile>()
+    this.wanted.clear()
     this.prepareAreas = this.prepareAreas.filter((a) => a.until > Date.now())
     for (const area of [...desired, ...this.prepareAreas]) {
       for (const key of networkTilesInRadius(area.x, area.z, area.radius, this.manifest.tileSize)) {
-        if (!this.loader.hasTile(key) || this.resident.has(key) || this.fetching.has(key)) continue
+        if (!this.loader.hasTile(key) || this.resident.has(key)) continue
+        this.wanted.add(key)
+        if (this.fetching.has(key)) continue
         const failedAt = this.failed.get(key)
         if (failedAt && Date.now() - failedAt < 15000 && (area.priority ?? 10) > 0) continue
         if (this.fetched.some((f) => f.key === key)) continue
@@ -209,6 +213,12 @@ export class RegionStream {
         }
       }
     }
+    // 統合開始後はネットワークを途中で切れない。未着手だけを破棄する。
+    this.fetched = this.fetched.filter(f => {
+      if (this.wanted.has(f.key)) return true
+      this.loader.dropTile(f.key)
+      return false
+    })
     // 欲しい範囲から外れた取得待ちは捨てる（ジャンプ先変更・向き直しで無駄読みしない）
     this.fetchQueue = [...want.values()].sort((a, b) => a.priority - b.priority || a.dist - b.dist)
     this.queued = new Set(this.fetchQueue.map((q) => q.key))
@@ -226,7 +236,11 @@ export class RegionStream {
         .fetchTileData(next.key)
         .then((data) => {
           this.fetching.delete(next.key)
-          if (this.disposed) return
+          if (this.disposed || !this.wanted.has(next.key)) {
+            this.loader.dropTile(next.key)
+            this.pumpFetch()
+            return
+          }
           if (!data) {
             this.failedTiles++
             this.failed.set(next.key, Date.now())
@@ -241,6 +255,10 @@ export class RegionStream {
         })
         .catch(() => {
           this.fetching.delete(next.key)
+          if (this.disposed || !this.wanted.has(next.key)) {
+            this.pumpFetch()
+            return
+          }
           this.failedTiles++
           this.failed.set(next.key, Date.now())
           this.resolveWaiters()
@@ -326,7 +344,10 @@ export class RegionStream {
     const missing = [...keys].filter((k) => !this.integratedKeys.has(k))
     if (!missing.length) return Promise.resolve(true)
     this.prepareAreas.push({ x, z, radius, priority, until: Date.now() + 25000 })
-    for (const key of missing) this.failed.delete(key)
+    for (const key of missing) {
+      this.wanted.add(key)
+      this.failed.delete(key)
+    }
     // 取得済みで統合待ちの分も、ジャンプ先に近い順へ並べ直す
     for (const f of this.fetched) {
       if (!keys.has(f.key)) continue
@@ -352,15 +373,18 @@ export class RegionStream {
     this.fetchQueue.sort((a, b) => a.priority - b.priority || a.dist - b.dist)
     this.pumpFetch()
     return new Promise((resolve) => {
-      this.waiters.push({ keys, resolve })
       // 取得失敗が続いても画面を止めない。一定時間で諦めて呼び出し側へ返す
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         const i = this.waiters.findIndex((w) => w.keys === keys)
         if (i >= 0) {
           this.waiters.splice(i, 1)
           resolve([...keys].every((k) => this.integratedKeys.has(k)))
         }
       }, 20000)
+      this.waiters.push({ keys, resolve: ok => {
+        clearTimeout(timer)
+        resolve(ok)
+      } })
     })
   }
 
@@ -457,6 +481,7 @@ export class RegionStream {
   dispose(): void {
     this.disposed = true
     this.fetchQueue = []
+    for (const f of this.fetched) this.loader.dropTile(f.key)
     this.fetched = []
     this.integrating = null
     for (const w of this.waiters) w.resolve(false)

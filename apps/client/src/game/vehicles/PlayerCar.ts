@@ -1,10 +1,11 @@
 /**
- * プレイヤーの車。物理エンジンは使わず、アーケード寄りの簡易モデルで動かす。
+ * プレイヤーの車。汎用の物理エンジンは使わず、車の運動だけを計算する専用のモデルで動かす。
  *
- * - アクセル・ブレーキ・空気抵抗・坂道
- * - ハンドルは速度が上がるほど切れ角を小さく
- * - タイヤのグリップを超えると曲がりきれない（アンダーステア）
- * - 横滑りは少しずつ収まる。サイドブレーキ中は滑りやすい（ドリフト）
+ * - 動きの本体は vehicleDynamics.ts（荷重移動・スリップ角・摩擦円・ABS/TCS/横滑り防止、二輪はバンク）、
+ *   駆動力は powertrain.ts（トルク曲線・ギア・変速・ターボ）、車体の姿勢は suspension.ts。
+ *   車種ごとの諸元は dynamicsSpec.ts。最高速・加速・グリップの基準は CarFactory.ts の PLAYER_CARS のまま
+ * - このファイルは、操作の解釈（前進・後退の切り替え）、道路・壁・ほかの車との接触、見た目への反映を受け持つ
+ * - ハンドルは速度が上がるほど切れ角を小さく（自動運転 autopilot.ts と同じ式。変えるときは両方直すこと）
  * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
  * - 壁（ガードレール）との当たり判定は、車体の四隅と側面の中央で見る（車体がはみ出さない）。
  *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる。
@@ -24,7 +25,6 @@ import {
   createBodyMaterial,
   setCaliperColor,
   createGlassMaterial,
-  leanAngle,
   indicatorLit,
   createLightsMaterial,
   createWheelMaterial,
@@ -39,6 +39,12 @@ import {
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { HEADLIGHT_BASE_INTENSITY, HEADLIGHT_FLASH_INTENSITY, headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
+import { SteeringFilter } from '../input/steering.ts'
+import { DYNAMICS, type DynamicsSpec } from './dynamicsSpec.ts'
+import { BikeDynamics, VehicleDynamics, type DrivingAssists } from './vehicleDynamics.ts'
+import { ENGINES } from './engine.ts'
+import { Powertrain } from './powertrain.ts'
+import { Suspension } from './suspension.ts'
 
 export interface Obstacle {
   x: number
@@ -68,10 +74,7 @@ export interface Impact {
   where: 'rear' | 'front' | 'side'
 }
 
-/** 車の重さ（kg）。ぶつかったとき、重い方ほど動かない */
-const PLAYER_MASS: Record<string, number> = {
-  sedan: 1450, 'sedan-round': 1400, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, 'kei-round': 850, 'kei-wagon': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, taxi: 1500, coupe: 1350, bike: 240, 'super-bike': 240, moped: 85,
-}
+/** MOB の重さ（kg）。ぶつかったとき、重い方ほど動かない（自分の車は dynamicsSpec.ts の mass） */
 export const MOB_MASS: Record<string, number> = {
   sedan: 1450, 'sport-sedan': 1650, 'classic-sedan': 1450, matsuroku: 1550, 'compact-sport': 1020, 'eco-car': 1380, 'compact-car': 1080, kei: 850, minivan: 1800, 'luxury-minivan': 2100, 'one-box': 1950, truck: 9000, bus: 12000, bike: 240, 'kei-wagon': 950, 'kei-tall': 950, 'kei-truck': 800, 'kei-van': 950, 'kei-offroad': 1040, 'kei-special': 880, 'kei-basic': 820, taxi: 1500, moped: 85, mamachari: 90, 'sport-bicycle': 80,
 }
@@ -80,6 +83,12 @@ const RESTITUTION = 0.15
 
 const GRAVITY = 9.8
 const EMPTY: number[] = []
+/** 壁・車にこすったときの摩擦（ぶつかる向きの勢いに対する割合） */
+const SCRAPE = 0.28
+/** 壁との判定点（車体の長さの半分・幅の半分に対する割合）。前左・前右・中左・中右・後左・後右 */
+const HULL: readonly (readonly [number, number])[] = [[1, -1], [1, 1], [0, -1], [0, 1], [-1, -1], [-1, 1]]
+/** 建物・段差の高さの差をならす速さ（1/秒） */
+const STEP_EASE = 13
 
 export class PlayerCar {
   readonly object = new THREE.Group()
@@ -132,6 +141,41 @@ export class PlayerCar {
   model: CarModel
   private pitch = 0
   private roll = 0
+  /**
+   * 路面の濡れ（0〜1）。Game が wetBlend を毎フレーム入れる（docs/driving-simulation.md の接続依頼）。
+   * 入れなければ乾いた路面として動く
+   */
+  wetness = 0
+  /** 運転の補助（既定はすべて入）。切るとロック・空転・スピンが起きる */
+  get assists(): DrivingAssists {
+    return this.dynamics.assists
+  }
+  /** 駆動系（段・回転数・ターボ）。メーター・エンジン音をこれに合わせると物理と完全にそろう */
+  get powertrain(): Powertrain {
+    return this.engine
+  }
+  /** タイヤの滑り具合（0〜。1 を越えると滑っている）。スキール音・タイヤ痕・振動用 */
+  slip = 0
+  /** ABS・TCS・横滑り防止が働いているか（表示・振動用） */
+  get absActive(): boolean {
+    return !this.geo.leans && this.dynamics.absActive
+  }
+  get tcsActive(): boolean {
+    return !this.geo.leans && this.dynamics.tcsActive
+  }
+  get escActive(): boolean {
+    return !this.geo.leans && this.dynamics.escActive
+  }
+  private dynSpec!: DynamicsSpec
+  private dynamics!: VehicleDynamics
+  private bikeDynamics!: BikeDynamics
+  private engine!: Powertrain
+  private suspension = new Suspension()
+  private steering = new SteeringFilter()
+  /** 段差を越えたときに見た目だけ遅れてついていく高さ（m） */
+  private stepOffset = 0
+  /** 後退の加速・壁との接触の後など、タイヤ以外の理由で決まる向きの変わる速さ（rad/s） */
+  private spin = 0
   private lastRoadDir: [number, number] = [1, 0]
   private lastLateral = 0
   /** 移動前の中心位置と、そのときいた道路（中央バリアの越え判定用） */
@@ -166,6 +210,7 @@ export class PlayerCar {
     this.opts = opts
     this.plate = plate
     this.geo = buildCarModel(model)
+    this.setupDynamics()
     this.glassMat = createGlassMaterial(false)
     this.bodyMat = createBodyMaterial()
     this.bodyMat.color.set(color)
@@ -213,11 +258,43 @@ export class PlayerCar {
     this.setOptions(opts)
   }
 
+  /** 車種に合わせて運動の計算を作り直す */
+  private setupDynamics(): void {
+    const spec = PLAYER_CARS[this.model]
+    this.dynSpec = DYNAMICS[this.model]
+    const assists = this.dynamics?.assists
+    // グリップの良い車ほどブレーキも少し強い（従来は全車共通の 11m/s²。スーパーバイクなどの指定はそのまま）
+    const brake = spec.brake ?? 11 * Math.sqrt(spec.grip / 10)
+    this.dynamics = new VehicleDynamics(this.dynSpec, WHEELBASE[this.model], spec.grip, brake)
+    if (assists) Object.assign(this.dynamics.assists, assists)
+    this.bikeDynamics = new BikeDynamics(WHEELBASE[this.model], spec.grip)
+    this.engine = new Powertrain(ENGINES[this.model], this.dynSpec)
+    this.suspension.reset()
+  }
+
+  /** 止まった状態に戻す（ワープ・復帰） */
+  private resetMotion(): void {
+    this.vx = this.vz = this.vy = 0
+    this.speed = 0
+    this.steer = 0
+    this.spin = 0
+    this.slip = 0
+    this.stepOffset = 0
+    this.reverseLock = false
+    this.driveLock = false
+    this.dynamics.reset()
+    this.bikeDynamics.reset()
+    this.engine.reset()
+    this.suspension.reset()
+    this.steering.reset()
+  }
+
   /** 車種を変える（形・性能・ナンバーの位置） */
   setModel(model: CarModel): void {
     if (model === this.model) return
     this.model = model
     this.geo = buildCarModel(model)
+    this.setupDynamics()
     this.body.geometry = this.geo.body
     for (const w of this.wheels) this.object.remove(w)
     this.wheels = createWheelMeshes(
@@ -397,10 +474,7 @@ export class PlayerCar {
       edge.zs[i] + dz * t + ux * lateral,
     )
     this.heading = Math.atan2(-uz, ux)
-    this.vx = this.vz = this.vy = 0
-    this.speed = 0
-    this.reverseLock = false
-    this.driveLock = false
+    this.resetMotion()
     this.edge = edge
     this.syncObject()
   }
@@ -409,10 +483,7 @@ export class PlayerCar {
   placeAt(x: number, y: number, z: number, heading: number): void {
     this.position.set(x, y, z)
     this.heading = heading
-    this.vx = this.vz = this.vy = 0
-    this.speed = 0
-    this.reverseLock = false
-    this.driveLock = false
+    this.resetMotion()
     this.syncObject()
   }
 
@@ -433,74 +504,101 @@ export class PlayerCar {
   update(dt: number, input: InputState, obstacles: Obstacle[]): void {
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
     const rx = -fz, rz = fx
-    let vf = this.vx * fx + this.vz * fz
-    let vl = this.vx * rx + this.vz * rz
+    const vf0 = this.vx * fx + this.vz * fz
+    const vl0 = this.vx * rx + this.vz * rz
+    const leans = !!this.geo.leans
+    const spec = PLAYER_CARS[this.model]
+    const wet = Math.max(0, Math.min(1, this.wetness))
 
     // ---- ハンドル ----
-    const maxSteer = 0.6 / (1 + Math.abs(vf) / 14)
-    const target = -input.steer * maxSteer
-    const rate = input.analog ? 8 : 2.6
-    this.steer += Math.max(-rate * dt, Math.min(rate * dt, target - this.steer))
+    // 自動運転は autopilot.ts が切れ角から逆算して渡すので、癖を付けずそのまま使う
+    const maxSteer = 0.6 / (1 + Math.abs(vf0) / 14)
+    this.steer = this.steering.update(dt, input, Math.abs(vf0), maxSteer, this.dynamics.slipRear)
 
-    // ---- 加減速（車種ごとの性能） ----
-    const spec = PLAYER_CARS[this.model]
-    let acc = 0
+    // ---- 加減速の指示（m/s²） ----
+    let drive = 0
+    let brake = 0
     this.braking = false
     // アクセルを離したら前進ロック解除（アナログ入力は小さい値を離したとみなす）。
     // 自動運転（noReverse）のアクセルはドライブ扱いなので、後退中やロック中から
     // 引き継いでも0km/hで止まったままにならないよう、ここで解除する
     if (input.throttle <= 0.05 || input.noReverse) this.driveLock = false
     if (input.throttle > 0) {
-      if (!input.noReverse && vf < -0.15) this.driveLock = true
-      if (this.driveLock) {
+      if (!input.noReverse && vf0 < -0.15) this.driveLock = true
+      if (this.driveLock || vf0 < 0) {
         // 後退中（または後退から止まった保持中）: 減速して0km/hで止まり、そのままでは前進しない
-        if (vf < 0) acc += input.throttle * 9
-      } else {
-        const r = Math.max(0, vf) / spec.maxSpeed
-        acc += input.throttle * (vf < 0 ? 9 : spec.accel * (1 - r * r) + 1.2 * (1 - r))
+        if (vf0 < 0) brake += input.throttle * 9
+      }
+      if (!this.driveLock && vf0 >= -0.15) {
+        const r = Math.min(1.2, Math.max(0, vf0) / spec.maxSpeed)
+        drive = input.throttle * (spec.accel * (1 - r * r) + 1.2 * (1 - r))
+        if (drive > 0) drive *= this.engine.factor(vf0)
       }
       // 後退中にアクセルで止めようとしているときもブレーキランプを点ける
-      if (vf < -0.1) this.braking = true
+      if (vf0 < -0.1) this.braking = true
     }
     // ブレーキを離したら後退ロック解除（アナログ入力は小さい値を離したとみなす）
     if (input.brake <= 0.05) this.reverseLock = false
     if (input.brake > 0.05) {
-      if (vf > 0.15 || this.reverseLock || input.noReverse) {
+      if (vf0 > 0.15 || this.reverseLock || input.noReverse) {
         // 前進中（または前進から止まった保持中・自動運転）: 減速して0km/hで止まり、そのままでは後退しない
-        if (vf > 0.15) this.reverseLock = true
-        if (vf > 0) acc -= input.brake * (spec.brake ?? 11)
+        if (vf0 > 0.15) this.reverseLock = true
+        if (vf0 > 0) brake += input.brake * this.dynamics.brakeMax
         this.braking = true
-      } else if (vf > -14) {
-        acc -= input.brake * 4 // バック（止まっている状態から踏めば従来どおり）
+      } else if (vf0 > -14) {
+        drive -= input.brake * 4 // バック（止まっている状態から踏めば従来どおり）
       }
     }
-    // 空気抵抗・転がり抵抗
-    acc -= 0.00042 * (spec.dragScale ?? 1) * vf * Math.abs(vf)
-    if (Math.abs(vf) > 0.1) acc -= 0.15 * Math.sign(vf)
-    // 坂道
-    acc -= GRAVITY * Math.sin(this.pitch)
-    vf += acc * dt
+    this.engine.update(dt, vf0, this.driveLock ? 0 : input.throttle, input.brake, !!input.rev)
+    // 空気抵抗・転がり抵抗・エンジンブレーキ・坂道
+    let resist = -0.00042 * (spec.dragScale ?? 1) * vf0 * Math.abs(vf0)
+    if (Math.abs(vf0) > 0.1) resist -= (0.15 + this.engine.engineBrake(input.throttle)) * Math.sign(vf0)
+    resist -= GRAVITY * Math.sin(this.pitch)
+
+    // ---- 動かす ----
+    let vf: number
+    let vl: number
+    let yawRate: number
+    if (leans) {
+      const bike = this.bikeDynamics
+      bike.step(dt, vf0, this.steer, wet, input.handbrake)
+      yawRate = bike.yawRate
+      const share = bike.longitudinal()
+      const stop = brake * share * dt
+      vf = vf0 + (drive * share + resist) * dt
+      vf = Math.abs(vf) <= stop ? 0 : vf - Math.sign(vf) * stop
+      if (input.handbrake) vf *= Math.exp(-0.6 * dt)
+      // 二輪の横滑りはほとんど起きない（起きても足まわりがすぐ収める）
+      vl = vl0 * Math.exp(-(input.handbrake ? 2.5 : 9) * dt)
+      this.slip = Math.abs(vl) / 3
+    } else {
+      const d = this.dynamics
+      d.vx = vf0
+      d.vy = -vl0
+      d.step(dt, { steer: this.steer, drive, brake, handbrake: input.handbrake, resist, wet })
+      vf = d.vx
+      vl = -d.vy
+      yawRate = d.yawRate
+      this.slip = Math.abs(vf) > 3 ? Math.max(Math.abs(d.slipFront), Math.abs(d.slipRear)) : 0
+    }
     // 前進からブレーキで止まった保持中は、坂道でも後ろへ転がらず0km/hで保持する
     if ((this.reverseLock || input.noReverse) && input.brake > 0.05 && vf < 0) vf = 0
     // 後退からアクセルで止まった保持中も、坂道や1刻みで0km/hを越えて前進しない
     if (this.driveLock && input.throttle > 0.05 && vf > 0) vf = 0
     if (input.throttle === 0 && input.brake === 0 && Math.abs(vf) < 0.3) vf = 0
-    if (input.handbrake) vf *= Math.exp(-0.6 * dt)
+    // ぶつかって回された分（タイヤが踏ん張って消えていく）
+    this.spin *= Math.exp(-(leans ? 9 : 5) * dt)
+    this.heading += (yawRate + this.spin) * dt
 
-    // ---- 曲がる ----
-    let yawRate = (vf * Math.tan(this.steer)) / WHEELBASE[this.model]
-    const grip = input.handbrake ? 5 : spec.grip
-    if (Math.abs(yawRate * vf) > grip) yawRate = (Math.sign(yawRate) * grip) / Math.max(Math.abs(vf), 0.1)
-    this.heading += yawRate * dt
-
-    // 向きが変わった分、速度は横向きの成分になる → タイヤのグリップで少しずつ消える
     const nfx = Math.cos(this.heading), nfz = -Math.sin(this.heading)
     const nrx = -nfz, nrz = nfx
-    const wx = fx * vf + rx * vl
-    const wz = fz * vf + rz * vl
-    vf = wx * nfx + wz * nfz
-    vl = wx * nrx + wz * nrz
-    vl *= Math.exp(-(input.handbrake ? 1.3 : 8) * dt)
+    if (leans) {
+      // 向きが変わった分、速度は横向きの成分になる（四輪は VehicleDynamics の中で計算済み）
+      const wx = fx * vf + rx * vl
+      const wz = fz * vf + rz * vl
+      vf = wx * nfx + wz * nfz
+      vl = wx * nrx + wz * nrz
+    }
     this.vx = nfx * vf + nrx * vl
     this.vz = nfz * vf + nrz * vl
     this.speed = vf
@@ -537,21 +635,24 @@ export class PlayerCar {
       this.position.z = nz
       this.followGround(y, dt)
     } else if (y > 1.2 || y < -1.2) {
-      // 高架・トンネル・掘割の外 = 壁。道路の向きに沿った速度だけ残して跳ね返す
+      // 高架・トンネル・掘割の外 = 壁。壁に向かう速度を消し、こすった分だけ遅くして、道路に沿って滑らせる
       const [dx, dz] = this.lastRoadDir
       const along = this.vx * dx + this.vz * dz
-      this.vx = dx * along * 0.7
-      this.vz = dz * along * 0.7
-      this.crashed = 0.4
+      const side = Math.sign(this.lastLateral || 1)
+      const into = Math.max(0, (-this.vx * dz + this.vz * dx) * side)
+      const kept = along - Math.sign(along) * Math.min(Math.abs(along) * 0.3, into * SCRAPE + 6 * dt)
+      this.vx = dx * kept
+      this.vz = dz * kept
+      if (into > 1.5) this.crashed = Math.min(0.4, 0.1 + into * 0.03)
       // 壁から少し内側へ押し戻す（カーブの外側で壁に張り付いたままにならないように）
-      const inward = -Math.sign(this.lastLateral || 1) * 0.12
+      const inward = -side * 0.12
       this.position.x += -dz * inward
       this.position.z += dx * inward
-      // 向きも少し道路に沿わせる
+      // 向きも道路に沿わせる（1/120秒で3割だった従来の速さを、約0.1秒かけて向く速さに）
       const roadHeading = Math.atan2(-dz, dx) + (along < 0 ? Math.PI : 0)
       let d = roadHeading - this.heading
       d = Math.atan2(Math.sin(d), Math.cos(d))
-      this.heading += d * 0.3
+      this.heading += d * (1 - Math.exp(-dt * 10))
     } else {
       // 地上の道路の外（空き地など）は地面を走れる
       this.edge = null
@@ -574,16 +675,16 @@ export class PlayerCar {
     if (ahead && behind && this.hit) {
       const avgY = (ahead.y + behind.y) / 2
       if (Math.abs(avgY - this.position.y) < 0.45) {
-        this.position.y += (avgY - this.position.y) * Math.min(1, dt * 18)
+        this.position.y += (avgY - this.position.y) * (1 - Math.exp(-dt * 18))
       }
     }
     const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 4.0) : 0
-    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 10)
-    // 車は外側に少し沈む。バイクは内側へ大きく傾ける（yawRate はプラスが左曲がり）
-    const targetRoll = this.geo.leans
-      ? leanAngle(vf, -yawRate)
-      : Math.max(-0.06, Math.min(0.06, yawRate * vf * 0.006))
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * (this.geo.leans ? 6 : 5))
+    this.pitch += (targetPitch - this.pitch) * (1 - Math.exp(-dt * 10))
+    // 車は足まわりが外側へ沈み（bodyGroup）、二輪は車体ごと内側へ傾ける
+    this.roll = leans ? -this.bikeDynamics.lean : this.roll * Math.exp(-dt * 8)
+    const accel = leans ? Math.max(-14, Math.min(14, (vf - vf0) / dt - resist)) : this.dynamics.ax
+    this.suspension.step(dt, this.dynSpec, accel, leans ? 0 : this.dynamics.ay, this.position.y)
+    this.stepOffset *= Math.exp(-dt * STEP_EASE)
 
     this.syncObject()
   }
@@ -592,12 +693,25 @@ export class PlayerCar {
     const y = this.position.y
     if (groundY >= y - 0.6) {
       // 路面に張り付く（下り坂でも浮かない。大きな段差だけ重力で落ちる）
+      const landing = this.vy
       this.position.y = groundY
       this.vy = 0
+      if (landing < -0.8) this.suspension.hit(-landing)
+      // 坂の勾配（30%まで）で説明できない高さの変化は段差。位置はすぐ合わせ、見た目だけなめらかに乗り越える
+      const slope = Math.abs(this.speed) * dt * 0.3 + 0.004
+      const jump = groundY - y
+      if (Math.abs(jump) > slope) {
+        const step = jump - Math.sign(jump) * slope
+        this.stepOffset = Math.max(-0.35, Math.min(0.35, this.stepOffset - step))
+        this.suspension.hit(Math.min(1.5, Math.abs(step) * 6))
+      }
     } else {
       this.vy -= GRAVITY * dt
       this.position.y = Math.max(groundY, y + this.vy * dt)
-      if (this.position.y === groundY) this.vy = 0
+      if (this.position.y === groundY) {
+        this.suspension.hit(-this.vy)
+        this.vy = 0
+      }
     }
   }
 
@@ -629,50 +743,81 @@ export class PlayerCar {
     const dx = p.x - this.prevX, dz = p.z - this.prevZ
     if (dx * dx + dz * dz > 36) return // ジャンプ・ワープの直後は跨いだことにならない
     if (this.prevEdge?.kind !== 'motorway' && this.edge?.kind !== 'motorway') return
-    const seen = new Set<string>()
-    for (const [cx, cz] of [[p.x, p.z], [this.prevX, this.prevZ]] as const) {
-      const list = this.index.segmentsAt(cx, cz) ?? EMPTY
-      for (let k = 0; k < list.length; k += 2) {
-        const e = this.layoutEdge(list[k])
-        if (!e) continue
-        const { edge, lay } = e
-        const i = list[k + 1]
-        const ax = edge.xs[i], az = edge.zs[i]
-        const sx = edge.xs[i + 1] - ax, sz = edge.zs[i + 1] - az
-        const l2 = sx * sx + sz * sz
-        if (l2 < 1e-6) continue
-        const u = ((p.x - ax) * sx + (p.z - az) * sz) / l2
-        const uPrev = ((this.prevX - ax) * sx + (this.prevZ - az) * sz) / l2
-        if (u < -0.2 || u > 1.2 || uPrev < -0.2 || uPrev > 1.2) continue
-        const ey = edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * Math.max(0, Math.min(1, u))
-        if (Math.abs(ey - p.y) > 2) continue
-        const l = Math.sqrt(l2)
-        const nx = -sz / l, nz = sx / l
-        const lat = (p.x - ax) * nx + (p.z - az) * nz
-        const latPrev = (this.prevX - ax) * nx + (this.prevZ - az) * nz
-        for (const [side, arr] of [[-1, lay.barrierL], [1, lay.barrierR]] as const) {
-          const key = `${edge.id}:${i}:${side}`
-          if (seen.has(key)) continue
-          seen.add(key)
-          const w0 = arr[i] / lay.scale[i], w1 = arr[i + 1] / lay.scale[i + 1]
-          if (Number.isNaN(w0) || Number.isNaN(w1)) continue
-          const w = w0 + (w1 - w0) * Math.max(0, Math.min(1, u))
-          const before = latPrev - w, after = lat - w
-          if (before === 0 || after === 0 || Math.sign(before) === Math.sign(after)) continue
-          // 跨ぐ前の側へ押し戻し、境界へ向かう速度を消す
-          const target = w + Math.sign(before) * 0.03
-          p.x += nx * (target - lat)
-          p.z += nz * (target - lat)
-          const vn = this.vx * nx + this.vz * nz
-          if (Math.sign(vn) === Math.sign(after)) {
-            this.vx -= nx * vn
-            this.vz -= nz * vn
-            if (Math.abs(vn) > 4) this.crashed = 0.3
-          }
-          return
-        }
+    // 移動後の位置の升目と、違う升目なら移動前の位置の升目も見る（同じ壁を2回見ても結果は変わらない）
+    const here = this.index.segmentsAt(p.x, p.z)
+    if (here && this.crossBarrier(here)) return
+    const before = this.index.segmentsAt(this.prevX, this.prevZ)
+    if (before && before !== here) this.crossBarrier(before)
+  }
+
+  /** 中央バリアを跨いでいたら跨ぐ前の側へ戻す。戻したら true */
+  private crossBarrier(list: ArrayLike<number>): boolean {
+    const p = this.position
+    for (let k = 0; k < list.length; k += 2) {
+      const edge = this.index.edge(list[k])
+      const lay = edge && this.layout.get(edge)
+      if (!edge || !lay) continue
+      const i = list[k + 1]
+      const ax = edge.xs[i], az = edge.zs[i]
+      const sx = edge.xs[i + 1] - ax, sz = edge.zs[i + 1] - az
+      const l2 = sx * sx + sz * sz
+      if (l2 < 1e-6) continue
+      const u = ((p.x - ax) * sx + (p.z - az) * sz) / l2
+      const uPrev = ((this.prevX - ax) * sx + (this.prevZ - az) * sz) / l2
+      if (u < -0.2 || u > 1.2 || uPrev < -0.2 || uPrev > 1.2) continue
+      const uc = Math.max(0, Math.min(1, u))
+      const ey = edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * uc
+      if (Math.abs(ey - p.y) > 2) continue
+      const l = Math.sqrt(l2)
+      const nx = -sz / l, nz = sx / l
+      const lat = (p.x - ax) * nx + (p.z - az) * nz
+      const latPrev = (this.prevX - ax) * nx + (this.prevZ - az) * nz
+      for (let side = 0; side < 2; side++) {
+        const arr = side === 0 ? lay.barrierL : lay.barrierR
+        const w0 = arr[i] / lay.scale[i], w1 = arr[i + 1] / lay.scale[i + 1]
+        if (Number.isNaN(w0) || Number.isNaN(w1)) continue
+        const w = w0 + (w1 - w0) * uc
+        const before = latPrev - w, after = lat - w
+        if (before === 0 || after === 0 || Math.sign(before) === Math.sign(after)) continue
+        // 跨ぐ前の側へ押し戻し、境界へ向かう速度を消す
+        const back = Math.sign(before)
+        const target = w + back * 0.03
+        p.x += nx * (target - lat)
+        p.z += nz * (target - lat)
+        this.hitWall(nx * back, nz * back, 0)
+        return true
       }
     }
+    return false
+  }
+
+  /**
+   * 動かない壁に当たったときの速度の変化。(nx, nz) = 壁から離れる向き、
+   * arm = 当たった場所（重心から前後に何m。前がプラス）。
+   * 壁に向かう勢いを消し、こすった分だけ壁に沿う速さを落とし、当たった場所に応じて車体を回す。
+   * 速さは「ぶつかる勢い」に比例してだけ落とすので、壁に沿って走っている間に
+   * 刻みの数だけ減速し続けること（従来は触れている間ずっと毎刻み1.5%減速）はない
+   */
+  private hitWall(nx: number, nz: number, arm: number): void {
+    const vn = this.vx * nx + this.vz * nz
+    if (vn >= 0) return
+    const tx = -nz, tz = nx
+    const vt = this.vx * tx + this.vz * tz
+    const hit = -vn
+    const kept = vt - Math.sign(vt) * Math.min(Math.abs(vt) * 0.4, hit * SCRAPE)
+    // 強く当たったときだけ少しはね返る（弱い接触ではね返すと壁際で震える）
+    const bounce = hit > 3 ? Math.min(1.2, (hit - 3) * 0.12) : 0
+    this.vx = tx * kept + nx * bounce
+    this.vz = tz * kept + nz * bounce
+    // 車体の向きに対する左右どちらから押されたか（右から押されて前が左へ = 左回り）
+    const right = nx * Math.sin(this.heading) + nz * Math.cos(this.heading)
+    this.kick((-right * arm * hit) / (this.dynSpec.track * 4 + 6))
+    if (hit > 1.5) this.crashed = Math.min(0.4, 0.1 + hit * 0.03)
+  }
+
+  /** ぶつかって車体が回る（rad/s。左回りがプラス）。立て直せる範囲に抑える */
+  private kick(rate: number): void {
+    this.spin = Math.max(-1.6, Math.min(1.6, this.spin + rate))
   }
 
   private collideWalls(): void {
@@ -684,7 +829,8 @@ export class PlayerCar {
       const hl = (this.geo.length / 2) * 0.96
       const hw = this.geo.width / 2
       let pushed = false
-      for (const [a, b] of [[hl, -hw], [hl, hw], [0, -hw], [0, hw], [-hl, -hw], [-hl, hw]] as const) {
+      for (let n = 0; n < HULL.length; n++) {
+        const a = HULL[n][0] * hl, b = HULL[n][1] * hw
         const cx = p.x + fx * a + rx * b
         const cz = p.z + fz * a + rz * b
         // 交差点の床の中の角は壁・建物の判定なし（見えない壁にぶつからないように）
@@ -692,9 +838,9 @@ export class PlayerCar {
         const list = net.segmentsAt(cx, cz) ?? EMPTY
         let best = 0, bx = 0, bz = 0
         for (let k = 0; k < list.length; k += 2) {
-          const e = this.layoutEdge(list[k])
-          if (!e) continue
-          const { edge, lay } = e
+          const edge = net.edge(list[k])
+          const lay = edge && this.layout.get(edge)
+          if (!edge || !lay) continue
           const i = list[k + 1]
           const ax = edge.xs[i], az = edge.zs[i]
           const sx = edge.xs[i + 1] - ax, sz = edge.zs[i + 1] - az
@@ -708,7 +854,8 @@ export class PlayerCar {
           const nx = -sz / l, nz = sx / l
           const latC = (cx - ax) * nx + (cz - az) * nz
           const latP = (p.x - ax) * nx + (p.z - az) * nz
-          for (const arr of [lay.wallL, lay.wallR]) {
+          for (let side = 0; side < 2; side++) {
+            const arr = side === 0 ? lay.wallL : lay.wallR
             const w0 = arr[i] / lay.scale[i], w1 = arr[i + 1] / lay.scale[i + 1]
             if (Number.isNaN(w0) || Number.isNaN(w1)) continue
             const w = w0 + (w1 - w0) * u
@@ -740,26 +887,12 @@ export class PlayerCar {
         if (best > 0) {
           p.x += bx * best
           p.z += bz * best
-          const vn = this.vx * bx + this.vz * bz
-          if (vn < 0) {
-            this.vx -= bx * vn
-            this.vz -= bz * vn
-            this.vx *= 0.985
-            this.vz *= 0.985
-            if (vn < -4) this.crashed = 0.3
-          }
+          this.hitWall(bx, bz, a)
           pushed = true
         }
       }
       if (!pushed) break
     }
-  }
-
-  private layoutEdge(id: number) {
-    const edge = this.index.edge(id)
-    if (!edge) return null
-    const lay = this.layout.get(edge)
-    return lay ? { edge, lay } : null
   }
 
   /**
@@ -772,7 +905,7 @@ export class PlayerCar {
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
     const p = this.position
     const myR = this.geo.leans ? 0.55 : 1.0
-    const m1 = PLAYER_MASS[this.model] ?? 1400
+    const m1 = this.dynSpec.mass
     for (const o of obs) {
       if (Math.abs(o.y - p.y) > 2) continue
       const cdx = o.x - p.x, cdz = o.z - p.z
@@ -780,7 +913,7 @@ export class PlayerCar {
       // 自分（前・中・後）と相手（長さに沿って数個）の円どうしで、いちばん深くめり込んでいる所
       const theirR = o.width / 2
       const steps = Math.max(1, Math.round(o.len / 2))
-      let push = 0, nx = 0, nz = 0
+      let push = 0, nx = 0, nz = 0, arm = 0
       for (let a = -1; a <= 1; a++) {
         const ax = p.x + fx * a * (this.geo.leans ? 0.6 : 1.5), az = p.z + fz * a * (this.geo.leans ? 0.6 : 1.5)
         for (let b = 0; b <= steps; b++) {
@@ -792,6 +925,7 @@ export class PlayerCar {
             push = pen
             nx = dx / d
             nz = dz / d
+            arm = a * (this.geo.leans ? 0.6 : 1.5)
           }
         }
       }
@@ -812,11 +946,15 @@ export class PlayerCar {
         const j = (-(1 + RESTITUTION) * vRel) / (1 / m1 + (nh * nh) / m2)
         this.vx += (nx * j) / m1
         this.vz += (nz * j) / m1
-        // こすれる向きの速さは少し落ちる
-        const tvx = this.vx - nx * (this.vx * nx + this.vz * nz)
-        const tvz = this.vz - nz * (this.vx * nx + this.vz * nz)
-        this.vx -= tvx * 0.08
-        this.vz -= tvz * 0.08
+        // こすれる向きの速さの差は、ぶつかった勢いに応じて少し縮まる（相手の速さに寄る）
+        const tx = -nz, tz = nx
+        const slide = (this.vx - o.dx * o.v) * tx + (this.vz - o.dz * o.v) * tz
+        const rub = Math.sign(slide) * Math.min(Math.abs(slide) * 0.3, (j / m1) * SCRAPE)
+        this.vx -= tx * rub
+        this.vz -= tz * rub
+        // 当たった場所が車の中心から外れているほど回される
+        const right = nx * Math.sin(this.heading) + nz * Math.cos(this.heading)
+        this.kick((-right * arm * (j / m1)) / 9)
         dv = (-nh * j) / m2
         speed = -vRel
         if (speed > 2) this.crashed = Math.min(0.4, 0.1 + speed * 0.03)
@@ -827,7 +965,11 @@ export class PlayerCar {
 
   private syncObject(): void {
     this.object.position.copy(this.position)
+    this.object.position.y += this.stepOffset
     this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
+    // 車体だけがばねの上で傾き・上下する（タイヤは路面に付いたまま）
+    this.bodyGroup.rotation.set(this.suspension.roll, 0, this.suspension.pitch)
+    this.bodyGroup.position.y = this.opts.rideHeightMm / 1000 + this.suspension.heave
     // ブレーキランプ・バックランプ
     // テールランプは点灯時だけ。ブレーキは昼間でも明るく光る（消灯時は暗いレンズ色）
     this.lightsMat.color.setScalar(this.braking ? 1.7 : this.lightsOn ? this.lightLevel : 0.1)

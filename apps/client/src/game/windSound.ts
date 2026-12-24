@@ -8,10 +8,13 @@
  *   古いセダンはドアのすき間の笛の音、軽トラは荷台のばたつき、バイクはヘルメットに当たる風で一番大きい。
  *   横風が強いと「ボボボ」というばたつき（バフェッティング）が強くなる
  * - 25〜35km/h で2つの音を入れ替える
+ * - タイヤと路面の走行音（roadSound.ts）も、走っているときの音としてここで一緒に鳴らす（音量の設定も共通）
  * 物理（車の動き）には使わない
  */
 import type { CarModel } from '@shutoko/shared'
 import { audioOut } from './audio.ts'
+import { RoadSound } from './roadSound.ts'
+import { roadWetness } from './rainSound.ts'
 
 /** 車種ごとの風切り音の特徴 */
 export interface WindProfile {
@@ -187,6 +190,7 @@ export function createWindGraph(c: BaseAudioContext, dest: AudioNode) {
 /** 自分の車で聞こえる風の音・風切り音（毎フレーム update） */
 export class WindSound {
   private graph: ReturnType<typeof createWindGraph> | null = null
+  private road = new RoadSound()
 
   update(kmh: number, gust: number, head: number, cross: number, model: CarModel, volume: number, dt: number): void {
     const a = audioOut()
@@ -195,11 +199,13 @@ export class WindSound {
       this.stop()
       return
     }
+    this.road.update(kmh, model, roadWetness(), volume)
     if (!this.graph) this.graph = createWindGraph(a.ctx, a.master)
     this.graph.set(Math.abs(kmh), gust, head, cross, WIND_PROFILES[model] ?? WIND_PROFILES.sedan, volume, dt, a.ctx.currentTime)
   }
 
   stop(): void {
+    this.road.stop()
     const g = this.graph
     const a = audioOut()
     if (!g) return

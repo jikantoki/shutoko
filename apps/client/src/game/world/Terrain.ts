@@ -16,6 +16,7 @@
  */
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
+import { terrainTint } from './natureMath.ts'
 import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import {
@@ -430,6 +431,8 @@ export class Terrain {
     const material = new THREE.MeshStandardMaterial({
       map: groundTexture(),
       color: 0x9a9ca2,
+      // 標高・斜面・向きによる頂点色（buildTile で付ける）
+      vertexColors: true,
       roughness: 1,
       // 掘割の部分はステンシルで穴があく（道路・鉄道のマスク）
       stencilWrite: true,
@@ -457,7 +460,7 @@ export class Terrain {
   }
 
   private buildTile(i: number): void {
-    const { originX, originZ, spacing, cols } = this.meta
+    const { originX, originZ, spacing, cols, rows } = this.meta
     const { ix0, iz0, ix1, iz1 } = this.tileDefs[i]
     const w = ix1 - ix0 + 1
     const h = iz1 - iz0 + 1
@@ -465,17 +468,29 @@ export class Terrain {
     // このメッシュタイルを含む詳細タイル（hasSurfaceData で確認済み。
     // メッシュタイル50セルは詳細タイル250セルの内側に収まる）
     let surfaceAt: (gx: number, gz: number) => number
+    // 勾配計算で隣のセルを読むときの範囲（詳細タイルの外は読まない）
+    let gxMin = 0
+    let gxMax = cols - 1
+    let gzMin = 0
+    let gzMax = rows - 1
     if (this.manifest) {
       const tx = Math.min(Math.floor(ix0 / this.manifest.tileCells), this.manifest.tileCols - 1)
       const tz = Math.min(Math.floor(iz0 / this.manifest.tileCells), this.manifest.tileRows - 1)
       const tile = this.dataTiles.get(terrainTileKey(tx, tz))!
       surfaceAt = (gx, gz) => tile.surfaceCm[(gz - tile.iz0) * tile.cols + (gx - tile.ix0)]
+      gxMin = tile.ix0
+      gxMax = tile.ix0 + tile.cols - 1
+      gzMin = tile.iz0
+      gzMax = tile.iz0 + tile.rows - 1
     } else {
       const surfaceCm = this.surfaceCm!
       surfaceAt = (gx, gz) => surfaceCm[gz * cols + gx]
     }
+    const clampGx = (gx: number) => Math.min(gxMax, Math.max(gxMin, gx))
+    const clampGz = (gz: number) => Math.min(gzMax, Math.max(gzMin, gz))
     const pos = new Float32Array(w * h * 3)
     const uv = new Float32Array(w * h * 2)
+    const col = new Float32Array(w * h * 3)
     for (let j = 0; j < h; j++) {
       for (let k = 0; k < w; k++) {
         const gx = ix0 + k
@@ -483,11 +498,24 @@ export class Terrain {
         const x = originX + gx * spacing
         const z = originZ + gz * spacing
         const v = j * w + k
+        const y = surfaceAt(gx, gz) / 100 - 0.02
         pos[v * 3] = x
-        pos[v * 3 + 1] = surfaceAt(gx, gz) / 100 - 0.02
+        pos[v * 3 + 1] = y
         pos[v * 3 + 2] = z
         uv[v * 2] = x / 6
         uv[v * 2 + 1] = z / 6
+        // 頂点色: 標高・斜面・斜面の向き・低周波のむら（natureMath.terrainTint）。
+        // 勾配は中央差分で取るので、メッシュタイル境界の頂点でも隣タイルと
+        // 同じ値になり、色の継ぎ目が出ない。高さ自体は一切変えない
+        const gradX = (surfaceAt(clampGx(gx + 1), gz) - surfaceAt(clampGx(gx - 1), gz))
+          / 100 / (2 * Math.max(spacing, 1))
+        const gradZ = (surfaceAt(gx, clampGz(gz + 1)) - surfaceAt(gx, clampGz(gz - 1)))
+          / 100 / (2 * Math.max(spacing, 1))
+        const slope = Math.hypot(gradX, gradZ)
+        const tint = terrainTint(y, slope, gradX, gradZ, x, z)
+        col[v * 3] = tint[0]
+        col[v * 3 + 1] = tint[1]
+        col[v * 3 + 2] = tint[2]
       }
     }
     const idx = new Uint32Array((w - 1) * (h - 1) * 6)
@@ -505,6 +533,7 @@ export class Terrain {
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
     geo.setIndex(new THREE.BufferAttribute(idx, 1))
     geo.computeVertexNormals()
     geo.computeBoundingSphere()

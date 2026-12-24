@@ -53,6 +53,17 @@
  * 時刻が2分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
  *   6 ゲームセンター / 7 パチンコ・スロット（leisure / amenity=gambling から）
+ *
+ * 街並み改善（docs/muse-street.md）: 店先の型と地域の型を
+ * shopStreet.ts で判定し、ガラス店先は業態別店内アトラス
+ * （shopStreetTexture.ts、全店舗共有1枚）で描く。入口枠・方立・
+ * 看板筐体の厚み・のれん・提灯・メニューボード・ポスター・
+ * ネオン帯・プランターはタイルごとに1つの InstancedMesh
+ * （インスタンス色＋aLit/aGlow）にまとめ、店数で密度を落とす
+ * （detailLevel）。ラーメン・居酒屋・ホテル・銀行等は縦書き袖看板。
+ * 配置は壁長への看板幅クランプ、車道クリアランスによる
+ * 張り出し切り詰め、同名重複（チェーン無し含む）と同一地点の
+ * 重複登録の抑制で、浮き・はみ出し・重なりを減らす。
  */
 import * as THREE from 'three'
 import { loadJsonCached } from './dataCache.ts'
@@ -63,7 +74,6 @@ import {
   awningTexture,
   chainAwningTexture,
   chainSignTexture,
-  drawSignNamePlate,
   shopSignTexture,
   type ShopChain,
 } from './textures.ts'
@@ -80,6 +90,25 @@ import { SHOP_SIGN_EMISSIVE, shopGlassEmissive } from '../glare.ts'
 import { loadBustle, sampleBustle, type BustleGrid } from './Bustle.ts'
 import { chainRoadsideAffinity, classifyShopForm, type ShopForm } from './shopForm.ts'
 import { chainOf } from './shopChains.ts'
+import {
+  clampBladeAlong,
+  clampSignWidth,
+  detailLevel,
+  isAlwaysOpen,
+  namePlateLayout,
+  shopStreetProfile,
+  type ShopStreetProfile,
+} from './shopStreet.ts'
+import {
+  drawStreetNamePlate,
+  storefrontAtlasTexture,
+  STOREFRONT_ATLAS_COLS,
+  STOREFRONT_ATLAS_ROWS,
+  verticalBladeAtlasTexture,
+  verticalBladeCell,
+  VERTICAL_ATLAS_COLS,
+  VERTICAL_ATLAS_ROWS,
+} from './shopStreetTexture.ts'
 
 export { chainOf } from './shopChains.ts'
 import { LEGACY_TILE_KEY, PointTileResident, PointTileSource } from './pointTiles.ts'
@@ -122,9 +151,29 @@ function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute float aLit;\nvarying float vLit;\nvarying vec2 vShopUv;',
+        '#include <common>\nattribute float aLit;\nattribute float aCell;\nvarying float vLit;\nvarying vec2 vShopUv;',
       )
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;\nvShopUv = uv;')
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        vShopUv = uv;
+        {
+          // 業態別店内アトラスのコマへ。端の色にじみ防止に少し内側を使う
+          vec2 cellXY = vec2(mod(aCell, ${STOREFRONT_ATLAS_COLS}.0), floor(aCell / ${STOREFRONT_ATLAS_COLS}.0));
+          vec2 insetUv = 0.02 + 0.96 * uv;
+          vec2 atlasUv = vec2(
+            (cellXY.x + insetUv.x) / ${STOREFRONT_ATLAS_COLS}.0,
+            1.0 - (cellXY.y + 1.0 - insetUv.y) / ${STOREFRONT_ATLAS_ROWS}.0
+          );
+          #ifdef USE_MAP
+            vMapUv = atlasUv;
+          #endif
+          #ifdef USE_EMISSIVEMAP
+            vEmissiveMapUv = atlasUv;
+          #endif
+        }`,
+      )
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vLit;\nvarying vec2 vShopUv;')
       .replace(
@@ -165,10 +214,94 @@ function applyShutterPatch(mat: THREE.MeshStandardMaterial): void {
       )
       .replace(
         '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
+        `#include <emissivemap_fragment>
+        {
+          // 店内の奥行き: 天井帯は明るく、棚の横ラインと方立（縦枠）で陰影を付ける。
+          // 係数は1以下だけなので発光上限・ブルーム閾値には触れない。
+          // 閉店シャッター側は shopOpen で混ぜて従来どおり
+          float interiorPattern = 0.80 + 0.20 * smoothstep(0.78, 0.96, vShopUv.y);
+          interiorPattern -= 0.16 * (1.0 - smoothstep(0.0, 0.025, abs(vShopUv.y - 0.34)));
+          interiorPattern -= 0.13 * (1.0 - smoothstep(0.0, 0.025, abs(vShopUv.y - 0.57)));
+          float mullionDist = abs(fract(vShopUv.x * 4.0) - 0.5);
+          interiorPattern -= 0.18 * (1.0 - smoothstep(0.0, 0.03, mullionDist));
+          interiorPattern = clamp(interiorPattern, 0.55, 1.0);
+          totalEmissiveRadiance *= mix(1.0, interiorPattern, shopOpen) * vLit;
+        }`,
       )
   }
   mat.customProgramCacheKey = () => 'shop-shutter'
+}
+
+/**
+ * 立体ディテール（入口枠・のれん・提灯・ネオン帯等）専用。
+ * インスタンス色を拡散色にし、aGlow の分だけ自発光する。
+ * 閉店後も ATM・ホテル入口だけ aClosedGlow × 夜の強さで残る。
+ * 発光は色×0.85以下に抑え、ブルームで白飛びさせない（glare.ts）。
+ */
+function applyDetailPatch(mat: THREE.MeshStandardMaterial, night: { value: number }): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = night
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aLit;\nattribute float aGlow;\nattribute float aClosedGlow;\nvarying float vLit;\nvarying float vGlow;\nvarying float vClosedGlow;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvLit = aLit;\nvGlow = aGlow;\nvClosedGlow = aClosedGlow;',
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform float uNight;\nvarying float vLit;\nvarying float vGlow;\nvarying float vClosedGlow;',
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * max(vLit, vClosedGlow * uNight) * 0.85;',
+      )
+  }
+  mat.customProgramCacheKey = () => 'shop-detail'
+}
+
+/** 縦書き袖看板（アトラスのコマ選択＋営業時間の明暗） */
+function applyVerticalBladePatch(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aLit;\nattribute float aCell;\nvarying float vLit;',
+      )
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        {
+          vec2 cellXY = vec2(mod(aCell, ${VERTICAL_ATLAS_COLS}.0), floor(aCell / ${VERTICAL_ATLAS_COLS}.0));
+          vec2 insetUv = 0.02 + 0.96 * uv;
+          vec2 atlasUv = vec2(
+            (cellXY.x + insetUv.x) / ${VERTICAL_ATLAS_COLS}.0,
+            1.0 - (cellXY.y + 1.0 - insetUv.y) / ${VERTICAL_ATLAS_ROWS}.0
+          );
+          #ifdef USE_MAP
+            vMapUv = atlasUv;
+          #endif
+          #ifdef USE_EMISSIVEMAP
+            vEmissiveMapUv = atlasUv;
+          #endif
+        }`,
+      )
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLit;')
+      .replace(
+        '#include <map_fragment>',
+        '#include <map_fragment>\ndiffuseColor.rgb *= mix(0.55, 1.0, smoothstep(0.2, 0.8, vLit));',
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;',
+      )
+  }
+  mat.customProgramCacheKey = () => 'shop-vertical-blade'
 }
 
 /** 時刻（時）から2分刻みの区切り番号。曜日は現実の今日 */
@@ -241,7 +374,7 @@ type Front = [number, number, number, number, number, ...number[]]
  * 入口の段差やガラスは遠くでは見分けがつかず、発光する看板だけ遠くまで残す。
  * radius の具体値には依存しない。
  */
-const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, step: 220 }
+const VIEW_DIST = { sign: 1100, blade: 700, awning: 500, glass: 500, detail: 300, step: 220 }
 
 /**
  * 実店舗名プレートのアトラス（1コマ320×40を6列、最大24行＝144枚で1枚）。
@@ -277,6 +410,10 @@ interface NamePlace {
   signW: number
   signY: number
   name: string
+  /** 長い名前の2行レイアウト（shopStreet.ts namePlateLayout） */
+  main: string
+  sub: string
+  widthRatio: number
   schedule: OpeningSchedule
   /** 由来データタイルのキー（pointTiles.ts） */
   src: string
@@ -299,6 +436,12 @@ type Place = {
   /** 出店形態と、その見た目寸法（shopForm.ts） */
   form: ShopForm; signW: number; signH: number; signY: number
   glassH: number; awningDepth: number; poleSign: boolean
+  /** 店先の型・地域の型（shopStreet.ts） */
+  profile: ShopStreetProfile
+  /** 道路側の壁の長さ（袖看板位置のクランプ用） */
+  edgeLen?: number
+  /** 24時間営業か（夜間倍率の上乗せ用） */
+  alwaysOpen: boolean
 }
 
 /**
@@ -348,7 +491,7 @@ interface ShopTile {
   signKeys: string[]
   awningKeys: string[]
   /** 種類ごとのインスタンス群（看板・袖看板・ガラスの aLit と店ごとの営業時間） */
-  litGroups: { attrs: THREE.InstancedBufferAttribute[]; schedules: OpeningSchedule[] }[]
+  litGroups: { attrs: THREE.InstancedBufferAttribute[]; schedules: OpeningSchedule[]; multipliers?: number[] }[]
   litBucket: number
 }
 
@@ -363,6 +506,9 @@ export class Shops {
   private tiles: ShopTile[] = []
   private tileMap = new Map<string, ShopTile>()
   private glassMat: THREE.MeshStandardMaterial | null = null
+  private detailMat: THREE.MeshStandardMaterial | null = null
+  private verticalBladeMat: THREE.MeshStandardMaterial | null = null
+  private readonly nightUniform = { value: 0 }
   private litBucket = -1
   /** 一度でもタイルのメッシュを作ったか（初回だけ予算なしで全部作る） */
   private everBuilt = false
@@ -424,6 +570,14 @@ export class Shops {
   private glassGeo = new THREE.PlaneGeometry(1, 1)
   private bladeGeo = new THREE.BoxGeometry(1, 1, 1)
   private stepGeo = new THREE.BoxGeometry(1, 1, 1)
+  private detailGeo = (() => {
+    const geo = new THREE.BoxGeometry(1, 1, 1)
+    // インスタンス色と掛け合わせるため白の頂点色を付ける
+    const count = geo.getAttribute('position').count
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 3).fill(1), 3))
+    return geo
+  })()
+  private verticalBladeGeo = new THREE.PlaneGeometry(1, 1)
   private stepMat = new THREE.MeshStandardMaterial({ color: 0x6a675f, roughness: 0.95 })
   private poleGeo = new THREE.CylinderGeometry(0.09, 0.09, 6.4, 8)
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.4 })
@@ -431,6 +585,7 @@ export class Shops {
   /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
   setNight(night: number): void {
     if (this.glassMat) this.glassMat.emissiveIntensity = shopGlassEmissive(night)
+    this.nightUniform.value = Math.min(1, Math.max(0, night))
   }
 
   /** 営業時間の区切りが変わったタイルの aLit を書き換える */
@@ -438,7 +593,11 @@ export class Shops {
     tile.litBucket = bucket
     for (const group of tile.litGroups) {
       group.schedules.forEach((schedule, i) => {
-        const v = litFactor(schedule, bucket)
+        // 業態・地域ごとの夜間倍率は開店分だけに掛ける
+        // （閉店中の残り CLOSED_LIT は倍率で増やさない）
+        const base = litFactor(schedule, bucket)
+        const mult = group.multipliers?.[i] ?? 1
+        const v = Math.min(1.2, CLOSED_LIT + (base - CLOSED_LIT) * mult)
         for (const attr of group.attrs) attr.setX(i, v)
       })
       for (const attr of group.attrs) attr.needsUpdate = true
@@ -547,7 +706,7 @@ export class Shops {
     chunk.places.forEach((p, i) => {
       const cx = (i % NAME_COLS) * NAME_CELL_W
       const cy = Math.floor(i / NAME_COLS) * NAME_CELL_H
-      drawSignNamePlate(ctx, cx, cy, NAME_CELL_W, NAME_CELL_H, p.name)
+      drawStreetNamePlate(ctx, cx, cy, NAME_CELL_W, NAME_CELL_H, p.main, p.sub)
     })
     const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
@@ -569,7 +728,7 @@ export class Shops {
     const idx = new Uint32Array(n * 6)
     chunk.places.forEach((p, i) => {
       // 看板帯（中心3.1m・高さ1.15m）の下部に重ねるプレート
-      const w = p.signW * 0.98
+      const w = p.signW * 0.98 * p.widthRatio
       const h = 0.34
       const px = p.x + p.ox * 0.11
       const pz = p.z + p.oz * 0.11
@@ -649,19 +808,40 @@ export class Shops {
     this.terrain = terrain
     this.hours = hours
     this.bustle = bustle
+    // ガラス店先は業態別店内アトラス（全店舗共有1枚）を貼る。
+    // 昼は店内の絵が拡散色として見え、夜は同じ絵が発光する
+    const storefrontAtlas = storefrontAtlasTexture()
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x2a3d4a,
+      map: storefrontAtlas,
       // 映り込みが強すぎるとヘッドライトで白く光るため控えめに（glare.ts）
-      roughness: 0.24,
-      metalness: 0.25,
-      envMapIntensity: 0.7,
+      roughness: 0.32,
+      metalness: 0.08,
+      envMapIntensity: 0.5,
       side: THREE.DoubleSide,
-      // 店内の明かり（暖色）。夜の強さは setNight、閉店中はシャッターになる
-      emissive: 0xffc98a,
+      emissive: 0xffffff,
+      emissiveMap: storefrontAtlas,
       emissiveIntensity: shopGlassEmissive(0),
     })
     applyShutterPatch(glassMat)
     this.glassMat = glassMat
+    const detailMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.05,
+    })
+    applyDetailPatch(detailMat, this.nightUniform)
+    this.detailMat = detailMat
+    const verticalAtlas = verticalBladeAtlasTexture()
+    const verticalBladeMat = new THREE.MeshStandardMaterial({
+      map: verticalAtlas,
+      roughness: 0.6,
+      emissive: 0xffffff,
+      emissiveMap: verticalAtlas,
+      emissiveIntensity: SHOP_SIGN_EMISSIVE,
+      side: THREE.DoubleSide,
+    })
+    applyVerticalBladePatch(verticalBladeMat)
+    this.verticalBladeMat = verticalBladeMat
     this.buildRoadGrids(net)
     // 店データは近傍タイルだけ常駐させる（update で取得・破棄を駆動する）
     this.resident = new PointTileResident<ShopTileData>(
@@ -886,6 +1066,9 @@ export class Shops {
           return
         }
         const chain = chainOf(shop.name, shop.k, [shop.t, shop.c].filter(Boolean).join(' '))
+        const bustleValue = this.bustle ? sampleBustle(this.bustle, shop.x, shop.z) : 0
+        const neighborCount = neighborsOf(shop, si)
+        const roadWidth = this.nearestRoad(x, z)?.width ?? 0
         // 出店形態（テナント型/ロードサイド型）の判定。ロードサイド型は
         // 看板を建物幅に合わせて広げ、壁中心へ寄せ、ポール看板を立てる
         // （ポールが車道に入る配置ではポールだけ出さない）
@@ -895,11 +1078,31 @@ export class Shops {
           edgeLen,
           buildingH,
           footprint,
-          bustle: this.bustle ? sampleBustle(this.bustle, shop.x, shop.z) : 0,
-          neighbors: neighborsOf(shop, si),
-          roadWidth: this.nearestRoad(x, z)?.width ?? 0,
+          bustle: bustleValue,
+          neighbors: neighborCount,
+          roadWidth,
           affinity: chainRoadsideAffinity(chain, shop.k),
         })
+        // 店先の型・地域の型（業態別店内・小物・夜間・配置ガード）
+        const profile = shopStreetProfile(
+          {
+            k: shop.k,
+            chain,
+            name: shop.name ?? '',
+            tags: [shop.t, shop.c].filter(Boolean).join(' '),
+            bustle: bustleValue,
+            neighbors: neighborCount,
+            roadWidth,
+            edgeLen,
+            buildingH,
+            footprint,
+            form: formResult.form,
+            x,
+            z,
+            roadClearance: centerClear,
+          },
+          formResult.awningDepth,
+        )
         if (formResult.form === 'roadside') {
           x += centerDx
           z += centerDz
@@ -917,17 +1120,26 @@ export class Shops {
           shop,
           x, y, z, ox, oz, w, chain, schedule,
           form: formResult.form,
-          signW: formResult.signW,
+          // 看板は壁の長さに収める（壁からはみ出して浮いて見えるのを防ぐ）
+          signW: clampSignWidth(formResult.signW, edgeLen),
           signH: formResult.signH,
           signY: formResult.signY,
           glassH: formResult.glassH,
-          awningDepth: formResult.awningDepth,
+          // 日よけの出は車道クリアランスで安全側に切り詰め済み
+          awningDepth: profile.awningDepth,
           poleSign,
+          profile,
+          edgeLen,
+          alwaysOpen: isAlwaysOpen(schedule),
           src: key,
           idx: si,
           named: !!name && !GENERIC_NAMES.has(name.replace(/[\s　]/g, '')),
           accepted: false,
-          dupKey: chain ? `${chain}|${shop.name}|${Math.round(x / 2.5)}_${Math.round(z / 2.5)}` : null,
+          // 同名重複はチェーン判定の有無によらず1つにまとめる
+          // （同じ店の二重登録が看板を二重に重ねていた）
+          dupKey: name
+            ? `${chain ?? 'name'}|${name}|${Math.round(x / 2.5)}_${Math.round(z / 2.5)}`
+            : null,
         })
       })
       this.candidatesBySrc.set(key, candidates)
@@ -955,11 +1167,9 @@ export class Shops {
     const affected = new Set<Candidate>()
     const dirty = new Set<string>()
     for (const c of candidates) {
-      // カスタム看板が消えれば、近くの汎用看板が復活しうる
-      if (c.chain) {
-        for (const o of this.neighborsOf(c)) {
-          if (!o.chain && !removed.has(o)) affected.add(o)
-        }
+      // カスタム看板・同一地点の先頭が消えれば、近くの汎用看板が復活しうる
+      for (const o of this.neighborsOf(c)) {
+        if (!o.chain && !removed.has(o)) affected.add(o)
       }
       // 同名・同チェーンの先頭が消えれば、次の1件が復活しうる
       if (c.dupKey) {
@@ -990,8 +1200,9 @@ export class Shops {
     let set = this.candidatesByTile.get(tk)
     if (!set) this.candidatesByTile.set(tk, (set = new Set()))
     set.add(c)
-    if (c.chain) {
-      // 近くの汎用看板（常駐分含む）はこのカスタム看板に重なって落ちうる
+    {
+      // 近くの汎用看板（常駐分含む）はカスタム看板・同一地点の
+      // 先頭候補と重なって落ちうる。相手側も決め直す
       for (const o of this.neighborsOf(c)) {
         if (!o.chain && o.src !== c.src) affected.add(o)
       }
@@ -1054,12 +1265,22 @@ export class Shops {
    */
   private refreshAcceptance(c: Candidate, dirty: Set<string>): void {
     let accepted: boolean
-    if (c.chain) {
-      accepted = this.dupGroups.get(c.dupKey!)?.[0] === c
+    if (c.dupKey && this.dupGroups.get(c.dupKey)?.[0] !== c) {
+      // 同名・同チェーンの重複登録は決定的な先頭だけ
+      accepted = false
+    } else if (c.chain) {
+      accepted = true
     } else {
-      accepted = !this.neighborsOf(c).some(
-        (o) => o.chain && Math.hypot(o.x - c.x, o.z - c.z) < 2.5 && o.ox * c.ox + o.oz * c.oz > 0.9,
-      )
+      accepted = !this.neighborsOf(c).some((o) => {
+        const dist = Math.hypot(o.x - c.x, o.z - c.z)
+        const sameFacing = o.ox * c.ox + o.oz * c.oz > 0.9
+        if (!sameFacing) return false
+        // カスタム看板と重なる汎用看板
+        if (o.chain && dist < 2.5) return true
+        // 名前が違っても同一地点・同じ向きの二重登録は
+        // 決定的な先頭だけ残す（店先幅2.5m以上が必ず重なる距離）
+        return dist < 1.0 && compareCandidates(o, c) < 0
+      })
     }
     if (accepted === c.accepted) return
     c.accepted = accepted
@@ -1120,9 +1341,14 @@ export class Shops {
       if (!entry) byKind.set(kindKey, (entry = { k: c.shop.k, chain: c.chain, list: [] }))
       entry.list.push(c)
       if (c.named) {
+        const name = (c.shop.name ?? '').trim()
+        const layout = namePlateLayout(name)
         names.push({
           x: c.x, y: c.y, z: c.z, ox: c.ox, oz: c.oz, w: c.w, signW: c.signW, signY: c.signY,
-          name: (c.shop.name ?? '').trim(),
+          name,
+          main: layout.main,
+          sub: layout.sub,
+          widthRatio: layout.widthRatio,
           schedule: c.schedule,
           src: c.src,
         })
@@ -1220,13 +1446,15 @@ export class Shops {
         m.compose(pos, q, scl)
         signs.setMatrixAt(i, m)
         // 袖看板（店先の端で、壁から直角に突き出す。道路を走る車から見える。
-        // ロードサイド型はポール看板がその役目なので袖看板は出さない）
-        if (s.poleSign) {
+        // ロードサイド型はポール看板、縦書き型は専用アトラス、
+        // 住宅街の汎用小売は間引く。位置は壁の内側に収める）
+        if (s.poleSign || !s.profile.blade || s.profile.bladeVertical) {
           scl.set(0, 0, 0)
           m.compose(pos, q, scl)
         } else {
-          at(s, 0.55, 3.3, s.w / 2 + 0.1)
-          scl.set(0.16, 1.7, 0.85)
+          const along = clampBladeAlong(s.w / 2 + 0.1, s.edgeLen, s.signW)
+          at(s, s.profile.bladeOut / 2 + 0.08, 3.3, along)
+          scl.set(0.16, 1.7, s.profile.bladeOut)
           m.compose(pos, q, scl)
         }
         blades.setMatrixAt(i, m)
@@ -1258,7 +1486,11 @@ export class Shops {
         add(boards, VIEW_DIST.sign)
         add(poles, VIEW_DIST.blade)
       }
-      tile.litGroups.push({ attrs: [sg.litAttr!, bg.litAttr!], schedules: list.map((it) => it.s.schedule) })
+      tile.litGroups.push({
+        attrs: [sg.litAttr!, bg.litAttr!],
+        schedules: list.map((it) => it.s.schedule),
+        multipliers: list.map((it) => it.s.profile.nightBoost * (it.s.alwaysOpen ? 1.04 : 1)),
+      })
       add(signs, VIEW_DIST.sign)
       add(blades, VIEW_DIST.blade)
     }
@@ -1271,35 +1503,198 @@ export class Shops {
         orient(s)
         qTilt.copy(q).multiply(tilt)
         at(s, s.awningDepth * 0.48, s.glassH)
-        scl.set(s.signW * 0.96, 1, s.awningDepth)
+        // 商店街・繁華街は隣と連続して見えるよう全幅、住宅街は少し狭く
+        const awningW = s.profile.region === 'residential' || s.profile.region === 'industrial'
+          ? s.signW * 0.88
+          : s.signW * 0.98
+        scl.set(awningW, 1, s.awningDepth)
         m.compose(pos, qTilt, scl)
         awnings.setMatrixAt(i, m)
       })
       tile.litGroups.push({ attrs: [ag.litAttr!], schedules: list.map((it) => it.s.schedule) })
       add(awnings, VIEW_DIST.awning)
     }
-    // ガラスの店先と入口の段差（種類によらず同じ見た目なのでタイルに1つずつ）
+    // ガラスの店先（業態別店内アトラス）と入口の段差
     const gg = instGeo(this.glassGeo, items, null, true)
+    gg.geo.setAttribute(
+      'aCell',
+      new THREE.InstancedBufferAttribute(Float32Array.from(items, (it) => it.s.profile.cell), 1),
+    )
     const glasses = new THREE.InstancedMesh(gg.geo, this.glassMat!, items.length)
     const steps = new THREE.InstancedMesh(this.stepGeo, this.stepMat, items.length)
     items.forEach((it, i) => {
       const s = it.s
       orient(s)
-      // ガラスの店先（壁にほぼ密着。ロードサイド型は建物幅に合わせて広い）
       at(s, 0.03, s.glassH / 2)
       scl.set(s.signW * 0.94, s.glassH, 1)
       m.compose(pos, q, scl)
       glasses.setMatrixAt(i, m)
-      // 入口の段差・マット（壁の前）
-      at(s, 0.55, 0.06)
-      scl.set(s.signW * 0.7, 0.12, 1.1)
+      // 入口の段差・マットは自動ドアの前にだけ置く（店先全幅にしない）
+      const doorAlong = (s.profile.doorAt - 0.5) * s.signW * 0.94
+      at(s, s.profile.stepDepth / 2, 0.06, doorAlong)
+      scl.set(Math.max(1.6, s.profile.doorW + 0.9), 0.12, s.profile.stepDepth)
       m.compose(pos, q, scl)
       steps.setMatrixAt(i, m)
     })
-    tile.litGroups.push({ attrs: [gg.litAttr!], schedules: items.map((it) => it.s.schedule) })
+    tile.litGroups.push({
+      attrs: [gg.litAttr!],
+      schedules: items.map((it) => it.s.schedule),
+      multipliers: items.map((it) => it.s.profile.nightBoost * (it.s.alwaysOpen ? 1.05 : 1)),
+    })
     if (items.length) {
       add(glasses, VIEW_DIST.glass)
       add(steps, VIEW_DIST.step)
+    }
+    // 縦書き袖看板（ラーメン・居酒屋・ホテル・銀行等。両面とも
+    // 文字が反転しないよう裏面は向きを反転した板を重ねる）
+    const vertical = items.filter((it) => it.s.profile.blade && it.s.profile.bladeVertical && !it.s.poleSign)
+    if (vertical.length) {
+      const vg = instGeo(this.verticalBladeGeo, [...vertical, ...vertical], null, true)
+      vg.geo.setAttribute(
+        'aCell',
+        new THREE.InstancedBufferAttribute(
+          Float32Array.from([...vertical, ...vertical], (it) => verticalBladeCell(it.s.profile.archetype)),
+          1,
+        ),
+      )
+      const vBlades = new THREE.InstancedMesh(vg.geo, this.verticalBladeMat!, vertical.length * 2)
+      const qV = new THREE.Quaternion()
+      const rotPos = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2)
+      const rotNeg = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2)
+      vertical.forEach((it, i) => {
+        const s = it.s
+        orient(s)
+        const along = clampBladeAlong(s.w / 2 + 0.1, s.edgeLen, s.signW)
+        const out = s.profile.bladeOut / 2 + 0.08
+        qV.copy(q).multiply(rotPos)
+        at(s, out, 3.15, along + 0.045)
+        scl.set(s.profile.bladeOut, 1.7, 1)
+        m.compose(pos, qV, scl)
+        vBlades.setMatrixAt(i, m)
+        qV.copy(q).multiply(rotNeg)
+        at(s, out, 3.15, along - 0.045)
+        m.compose(pos, qV, scl)
+        vBlades.setMatrixAt(i + vertical.length, m)
+      })
+      tile.litGroups.push({
+        attrs: [vg.litAttr!],
+        schedules: [...vertical, ...vertical].map((it) => it.s.schedule),
+        multipliers: [...vertical, ...vertical].map((it) => it.s.profile.nightBoost),
+      })
+      add(vBlades, VIEW_DIST.blade)
+    }
+    // 立体ディテール（入口枠・方立・看板筐体・のれん・提灯・
+    // メニューボード・ポスター・ネオン帯・プランター等）。
+    // タイルごとに1つの InstancedMesh にまとめ、店数が多い
+    // タイルでは密度を落とす（detailLevel。描画命令は増えない）
+    {
+      interface Detail {
+        s: Place; along: number; out: number; up: number
+        sx: number; sy: number; sz: number; color: number
+        glow: number; closedGlow: number
+      }
+      const details: Detail[] = []
+      const level = detailLevel(items.length)
+      const push = (
+        s: Place, along: number, out: number, up: number,
+        sx: number, sy: number, sz: number, color: number,
+        glow = 0, closedGlow = 0,
+      ) => details.push({ s, along, out, up, sx, sy, sz, color, glow, closedGlow })
+      for (const it of items) {
+        const s = it.s
+        const prof = s.profile
+        const glassW = s.signW * 0.94
+        const doorAlong = (prof.doorAt - 0.5) * glassW
+        // 看板筐体の厚み（平面看板が壁に貼り付いて見えるのを防ぐ）
+        push(s, 0, 0.075 - prof.signDepth / 2, s.signY, s.signW + 0.12, s.signH + 0.12, prof.signDepth, prof.frameColor)
+        // 入口枠（両脇の柱＋上枠）と自動ドアの中央の継ぎ目
+        push(s, doorAlong - prof.doorW / 2, 0.07, s.glassH / 2, 0.09, s.glassH, 0.09, prof.frameColor)
+        push(s, doorAlong + prof.doorW / 2, 0.07, s.glassH / 2, 0.09, s.glassH, 0.09, prof.frameColor)
+        push(s, doorAlong, 0.07, s.glassH - 0.05, prof.doorW + 0.18, 0.1, 0.09, prof.frameColor)
+        push(s, doorAlong, 0.055, s.glassH / 2, 0.035, s.glassH * 0.94, 0.04, prof.frameColor)
+        // 窓の方立（縦枠）。入口にかかる位置は除く
+        const mullions = level === 0 ? Math.min(2, prof.mullions) : prof.mullions
+        for (let i = 1; i <= mullions; i++) {
+          const along = -glassW / 2 + (i * glassW) / (mullions + 1)
+          if (Math.abs(along - doorAlong) < prof.doorW / 2 + 0.18) continue
+          push(s, along, 0.055, s.glassH / 2, 0.06, s.glassH, 0.06, prof.frameColor)
+        }
+        // 足元の巾木帯
+        push(s, 0, 0.05, 0.09, glassW, 0.18, 0.07, prof.frameColor)
+        if (level >= 1) {
+          // 日よけ前縁の垂れ幕帯
+          push(s, 0, s.awningDepth * 0.94, s.glassH - 0.34, s.signW * 0.96, 0.24, 0.04, prof.accentColor, prof.region === 'downtown' ? 0.18 : 0.04)
+          if (prof.neonStrip) {
+            push(s, 0, 0.13, s.signY - s.signH / 2 - 0.1, s.signW * 0.96, 0.05, 0.05, prof.accentColor, 0.85)
+          }
+          if (prof.noren) {
+            // のれん（入口上部に3枚。竿付き）
+            push(s, doorAlong, 0.18, s.glassH - 0.12, prof.doorW + 0.3, 0.04, 0.04, 0x6a563e)
+            for (let i = -1; i <= 1; i++) {
+              push(s, doorAlong + i * (prof.doorW / 3), 0.18, s.glassH - 0.42, prof.doorW / 3 - 0.04, 0.56, 0.03, prof.accentColor, 0.06)
+            }
+          }
+          // 窓際ポスター板（アトラス内のポスターと重ねて立体感を出す）
+          const posterCount = level === 1 ? Math.min(1, prof.posters) : prof.posters
+          const posterColors = [prof.accentColor, 0xf4f1ea, 0xe8d8a8]
+          for (let i = 0; i < posterCount; i++) {
+            const along = (i % 2 === 0 ? -1 : 1) * (glassW / 2 - 0.42 - Math.floor(i / 2) * 0.68)
+            if (Math.abs(along - doorAlong) < prof.doorW / 2 + 0.4) continue
+            push(s, along, 0.065, 1.3, 0.52, 0.68, 0.03, posterColors[i % posterColors.length], 0.16)
+          }
+          // 銀行ATM・ホテル入口の閉店後も残る灯り
+          if (prof.closedGlow > 0) {
+            push(s, doorAlong, 0.12, s.glassH - 0.48, Math.min(1.6, prof.doorW), 0.09, 0.06, prof.interiorColor, 0.7, prof.closedGlow)
+          }
+        }
+        if (level >= 2) {
+          if (prof.lantern) {
+            for (const side of [-1, 1]) {
+              const along = doorAlong + side * (prof.doorW / 2 + 0.42)
+              push(s, along, 0.44, 2.42, 0.035, 0.34, 0.035, 0x3a342e)
+              push(s, along, 0.44, 2.12, 0.34, 0.42, 0.34, 0xff8a3a, 0.9)
+            }
+          }
+          if (prof.menuBoard) {
+            const along = doorAlong > 0 ? doorAlong - prof.doorW / 2 - 0.62 : doorAlong + prof.doorW / 2 + 0.62
+            push(s, along, 0.58, 0.56, 0.62, 1.12, 0.06, 0x4a423a, 0.1)
+            push(s, along, 0.62, 0.82, 0.5, 0.56, 0.02, 0xf4efe6, 0.22)
+            push(s, along, 0.63, 1.04, 0.5, 0.12, 0.02, prof.accentColor, 0.25)
+          }
+          if (prof.planter) {
+            const along = doorAlong > 0 ? doorAlong - prof.doorW / 2 - 0.85 : doorAlong + prof.doorW / 2 + 0.85
+            push(s, along, 0.52, 0.22, 1.1, 0.44, 0.42, 0x5a4a38)
+            push(s, along, 0.52, 0.52, 1.02, 0.2, 0.36, 0x3a6a34, 0.03)
+          }
+        }
+      }
+      if (details.length) {
+        const geo = this.detailGeo.clone()
+        const litAttr = new THREE.InstancedBufferAttribute(new Float32Array(details.length).fill(1), 1)
+        geo.setAttribute('aLit', litAttr)
+        geo.setAttribute('aGlow', new THREE.InstancedBufferAttribute(Float32Array.from(details, (d) => d.glow), 1))
+        geo.setAttribute(
+          'aClosedGlow',
+          new THREE.InstancedBufferAttribute(Float32Array.from(details, (d) => d.closedGlow), 1),
+        )
+        const mesh = new THREE.InstancedMesh(geo, this.detailMat!, details.length)
+        const color = new THREE.Color()
+        details.forEach((d, i) => {
+          orient(d.s)
+          at(d.s, d.out, d.up, d.along)
+          scl.set(d.sx, d.sy, d.sz)
+          m.compose(pos, q, scl)
+          mesh.setMatrixAt(i, m)
+          mesh.setColorAt(i, color.setHex(d.color))
+        })
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+        tile.litGroups.push({
+          attrs: [litAttr],
+          schedules: details.map((d) => d.s.schedule),
+          multipliers: details.map((d) => d.s.profile.nightBoost),
+        })
+        add(mesh, VIEW_DIST.detail)
+      }
     }
     tile.built = true
     // 明かりは次の update で今の時間帯に合わせて書き直す

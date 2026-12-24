@@ -53,6 +53,9 @@ const SUNSET_SHALLOW = new THREE.Color(0x2c4a4a)
 /** 雨の日の水（空の灰色を映して彩度が落ちる） */
 const RAIN_DEEP = new THREE.Color(0x1a242c)
 const RAIN_SHALLOW = new THREE.Color(0x2a3a3a)
+/** ブルーアワーの水（空の深い青を映す） */
+const BLUEHOUR_DEEP = new THREE.Color(0x10233c)
+const BLUEHOUR_SHALLOW = new THREE.Color(0x1c3a44)
 
 const WATER_PARS = /* glsl */ `
   uniform float uWaterTime;
@@ -66,6 +69,7 @@ const WATER_PARS = /* glsl */ `
   uniform float uDayW;
   uniform float uNightW;
   uniform float uSunsetW;
+  uniform float uTwilightW;
   uniform float uCloudW;
   uniform float uRainW;
   uniform float uMoonW;
@@ -102,7 +106,27 @@ const WATER_PARS = /* glsl */ `
     // 夕焼け（太陽側の地平線が焼ける）と夜の街明かり
     c += vec3(0.55, 0.20, 0.05) * exp(-h * 7.0) * pow(towardSun, 3.0) * uSunsetW * (1.0 - uCloudW * 0.75);
     c += vec3(0.22, 0.10, 0.16) * exp(-h * 3.2) * uSunsetW * (1.0 - uCloudW * 0.6);
+    // ブルーアワーの残照も水面に映る
+    c += vec3(0.3, 0.13, 0.08) * exp(-h * 7.0) * pow(towardSun, 2.0)
+      * uTwilightW * (1.0 - uCloudW * 0.7);
     c += vec3(0.20, 0.09, 0.035) * exp(-h * 9.0) * uNightW * (1.0 + 0.7 * uCloudW);
+    // 夜の街明かりの縦筋: 平面反射のない低・中画質でも、対岸の街灯列が
+    // 水面に伸びる夜景の要を解析計算で出す。方位角の帯に、円周上で連続な
+    // ノイズ（az そのものを座標にする）を重ねて規則性を消し、地平線際に
+    // 限定して上限を弱く保つ（法線で反射方向が揺れるため自然にきらめく。
+    // 高・最高では平面反射がこの上に重なる）
+    float azAngle = atan(az.y, az.x);
+    float streak = 0.5 + 0.5 * sin(azAngle * 23.0 + sin(azAngle * 7.0) * 2.1);
+    streak *= 0.5 + 0.5 * sin(azAngle * 41.0 - 1.7 + sin(azAngle * 13.0) * 1.3);
+    float streakNoise = waterNoise(az * 5.3 + vec2(0.0, h * 1.5));
+    streak *= 0.45 + 0.85 * streakNoise;
+    // 暖色（ナトリウム灯）と冷白色（LED・窓明かり）の混ざりも方位で変える
+    vec3 streakCol = mix(vec3(0.3, 0.17, 0.06), vec3(0.16, 0.2, 0.3),
+      waterNoise(az * 3.1 + 9.0) * 0.7);
+    c += streakCol * pow(streak, 3.0) * exp(-h * 11.0)
+      * uNightW * (1.0 - uCloudW * 0.55) * 0.2;
+    c += vec3(0.1, 0.14, 0.22) * pow(1.0 - streak, 4.0) * exp(-h * 13.0)
+      * uNightW * (1.0 - uCloudW * 0.55) * 0.1;
     // 曇りでは空全体が地平線の灰色に寄る
     c = mix(c, uHorizonW, uCloudW * 0.4);
     return c;
@@ -198,6 +222,7 @@ export class Water {
     uDayW: { value: 0 },
     uNightW: { value: 1 },
     uSunsetW: { value: 0 },
+    uTwilightW: { value: 0 },
     uCloudW: { value: 0 },
     uRainW: { value: 0 },
     uMoonW: { value: 0 },
@@ -260,10 +285,19 @@ export class Water {
            vec3 waterWorldNormal = vec3(0.0, 1.0, 0.0);
            {
              // 深い色と浅い・濁った色の大規模なまだら（運河の緑がかった水）
-             float patch = waterNoise(vWaterWorld.xz / 170.0 + uWaterTime * 0.0015);
-             float patch2 = waterNoise(vWaterWorld.xz / 43.0 - uWaterTime * 0.003);
+             // patch は GLSL の予約語（テッセレーション）なので変数名に使えない
+             float bodyPatch = waterNoise(vWaterWorld.xz / 170.0 + uWaterTime * 0.0015);
+             float bodyPatch2 = waterNoise(vWaterWorld.xz / 43.0 - uWaterTime * 0.003);
+             // 流れの筋: 流向に引き伸ばしたノイズがゆっくり移動し、
+             // 川・運河の水が止まって見えないようにする（海では弱める）
+             vec2 flowUv = vec2(
+               dot(vWaterWorld.xz, vec2(0.82, 0.57)) / 90.0 - uWaterTime * 0.004,
+               dot(vWaterWorld.xz, vec2(-0.57, 0.82)) / 16.0);
+             float currentStreak = (waterNoise(flowUv) - 0.5) * 2.0 * (0.35 + 0.65 * vWaterCalm);
+             // 混ぜ具合の決め方は natureMath.waterBodyMix と同じ式
              vec3 body = mix(uDeepColorW, uShallowColorW,
-               clamp(patch * 0.45 + patch2 * 0.2 + vWaterCalm * 0.3, 0.0, 1.0));
+               clamp(bodyPatch * 0.42 + bodyPatch2 * 0.18 + vWaterCalm * 0.34
+                 + currentStreak * 0.07, 0.0, 1.0));
              // 水中の散乱ぶんだけ拡散光を受ける（面全体が太陽で明るくならないように）
              diffuseColor.rgb = body * 0.42;
            }`,
@@ -298,6 +332,29 @@ export class Water {
              #if WATER_TIER >= 2
                grad += waterMicroGrad(wp, t) * 0.55 * fadeNear;
              #endif
+             // 大きいうねり（東京湾の波長20〜40m級）。穏やかな池・お堀では消す。
+             // 法線だけを傾けるので水面の高さや岸との位置関係は変わらない
+             float swellAmp = (1.0 - vWaterCalm) * (0.35 + 0.65 * fadeFar);
+             grad += vec2(0.82, 0.57)
+               * cos(dot(wp, vec2(0.82, 0.57)) * 0.21 + t * 0.85) * 0.085 * swellAmp;
+             grad += vec2(-0.57, 0.82)
+               * cos(dot(wp, vec2(-0.57, 0.82)) * 0.13 - t * 0.62) * 0.055 * swellAmp;
+             #if WATER_TIER >= 1
+               // 雨粒の波紋（セルごとのリング）。雨のときだけ、近くでだけ効かせる
+               if (uRainW > 0.03) {
+                 vec2 rainCellP = wp * 1.9;
+                 vec2 rainCellId = floor(rainCellP);
+                 float rainH = waterHash(rainCellId);
+                 vec2 rainC = rainCellId + 0.5
+                   + (vec2(rainH, fract(rainH * 7.31)) - 0.5) * 0.6;
+                 vec2 rainD = rainCellP - rainC;
+                 float rainR = fract(t * (0.5 + rainH * 0.35) + rainH * 3.7);
+                 float rainRing = smoothstep(0.06, 0.0, abs(length(rainD) - rainR * 0.46))
+                   * (1.0 - rainR);
+                 grad += normalize(rainD + vec2(1e-4)) * rainRing
+                   * 0.16 * uRainW * fadeNear;
+               }
+             #endif
              grad *= waveAmp * (0.3 + 0.7 * fadeFar);
              vec3 mapN = normalize(vec3(grad, 1.0));
              normal = normalize(tbn * mapN);
@@ -315,18 +372,27 @@ export class Water {
              reflDir.y = max(reflDir.y, 0.015);
              reflDir = normalize(reflDir);
              vec3 refl = waterSkyColor(reflDir);
-             // 太陽・月のきらめき（反射方向の鋭いローブ＋広いにじみ）
+             // 太陽・月のきらめき（反射方向の鋭いローブ＋広いにじみ）。
+             // 芯の上限を下げて裾を広げ、白飛びで対岸の標識・信号が潰れないようにする
+             // 遠くでは波の細部が潰れるので、きらめきの芯を広げて裾へ移し、
+             // 遠距離のちらつきを抑える（指数の決め方は natureMath.glitterExponent）
+             float glitterFade = smoothstep(250.0, 2400.0, waterViewDist);
              float sunAmt = max(dot(reflDir, uSunDirW), 0.0);
-             refl += uSunColorW * (pow(sunAmt, 720.0) * 2.8 + pow(sunAmt, 90.0) * 0.20);
+             refl += uSunColorW * (pow(sunAmt, 720.0 * (1.0 - 0.72 * glitterFade)) * 1.6
+               + pow(sunAmt, 90.0) * (0.28 + 0.1 * glitterFade));
              float moonAmt = max(dot(reflDir, uMoonDirW), 0.0);
-             refl += vec3(0.55, 0.62, 0.8) * uMoonW * (pow(moonAmt, 520.0) * 0.9 + pow(moonAmt, 70.0) * 0.08);
+             refl += vec3(0.55, 0.62, 0.8) * uMoonW
+               * (pow(moonAmt, 520.0 * (1.0 - 0.72 * glitterFade)) * 0.9
+                 + pow(moonAmt, 70.0) * 0.08);
              #if WATER_TIER >= 2
                // 平面反射（対岸のビル・橋・車）。海・大きな川の高さの水面だけに貼る
                if (uPlanarStrengthW > 0.001 && abs(vWaterWorld.y - 0.1) < 0.35) {
                  vec4 proj = uPlanarMatrixW * vec4(vWaterWorld, 1.0);
                  if (proj.w > 0.0) {
+                   // 穏やかな水ほど映り込みの歪みを小さくする
                    vec2 puv = proj.xy / proj.w
-                     + waterWorldNormal.xz * (0.05 * clamp(55.0 / max(waterViewDist, 18.0), 0.22, 1.5));
+                     + waterWorldNormal.xz * (0.05 * clamp(55.0 / max(waterViewDist, 18.0), 0.22, 1.5))
+                       * (1.15 - 0.65 * vWaterCalm);
                    vec4 pc = texture2D(uPlanarTexW, clamp(puv, 0.001, 0.999));
                    #if WATER_TIER >= 3
                      // 縦方向ににじませて、映り込みが水面で縦に伸びる感じにする
@@ -371,6 +437,8 @@ export class Water {
         uWaterTime: uniforms.uWaterTime,
         uDayW: uniforms.uDayW,
         uNightW: uniforms.uNightW,
+        uSunsetW: uniforms.uSunsetW,
+        uTwilightW: uniforms.uTwilightW,
         uHorizonW: uniforms.uHorizonW,
         uRainW: uniforms.uRainW,
       },
@@ -393,6 +461,8 @@ export class Water {
         uniform float uWaterTime;
         uniform float uDayW;
         uniform float uNightW;
+        uniform float uSunsetW;
+        uniform float uTwilightW;
         uniform vec3 uHorizonW;
         uniform float uRainW;
         varying float vShore;
@@ -415,12 +485,21 @@ export class Water {
           float foam = edge * 0.6 + lap * (1.0 - vShore) * 0.4;
           foam *= smoothstep(0.32, 0.78, n * 0.65 + n2 * 0.45);
           foam *= 1.0 - smoothstep(0.7, 1.0, vShore);
+          // 雨では水面が荒れて泡の輪郭が崩れるので弱める
+          foam *= 1.0 - 0.4 * uRainW;
           // 遠くでは泡は見えないので消して、ちらつきを防ぐ
           foam *= 1.0 - smoothstep(420.0, 1100.0, dist);
-          float alpha = clamp(foam, 0.0, 1.0) * 0.8;
+          // 岸際の濡れた帯: 泡の外側（岸に接する所）は水で暗く湿って見える
+          float wetEdge = (1.0 - smoothstep(0.0, 0.16, vShore))
+            * (1.0 - smoothstep(420.0, 1100.0, dist));
+          float alpha = max(clamp(foam, 0.0, 1.0) * 0.8, wetEdge * 0.32);
           if (alpha < 0.012) discard;
           vec3 foamCol = mix(vec3(0.03, 0.04, 0.05), vec3(0.72, 0.78, 0.8), uDayW)
-            + uHorizonW * 0.25 + vec3(0.05, 0.03, 0.01) * uNightW;
+            + uHorizonW * 0.25 + vec3(0.05, 0.03, 0.01) * uNightW
+            + vec3(0.3, 0.13, 0.05) * uSunsetW + vec3(0.1, 0.08, 0.14) * uTwilightW;
+          // 泡が薄い所は濡れた岸の暗色に寄せる
+          foamCol = mix(vec3(0.05, 0.055, 0.05), foamCol,
+            clamp(foam * 1.6, 0.0, 1.0));
           gl_FragColor = vec4(foamCol, alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -558,6 +637,7 @@ export class Water {
     u.uDayW.value = sky.day
     u.uNightW.value = sky.night
     u.uSunsetW.value = sky.sunset
+    u.uTwilightW.value = sky.twilight
     u.uCloudW.value = sky.cloud
     u.uRainW.value = sky.rain
     u.uMoonW.value = sky.moon
@@ -565,11 +645,13 @@ export class Water {
       .copy(NIGHT_DEEP)
       .lerp(DAY_DEEP, sky.day)
       .lerp(SUNSET_DEEP, sky.sunset * 0.55)
+      .lerp(BLUEHOUR_DEEP, sky.twilight * 0.6)
       .lerp(RAIN_DEEP, sky.rain * 0.7)
     u.uShallowColorW.value
       .copy(NIGHT_SHALLOW)
       .lerp(DAY_SHALLOW, sky.day)
       .lerp(SUNSET_SHALLOW, sky.sunset * 0.55)
+      .lerp(BLUEHOUR_SHALLOW, sky.twilight * 0.6)
       .lerp(RAIN_SHALLOW, sky.rain * 0.7)
     // 夜でも真っ黒にならないよう、色の分だけほんのり光らせる
     this.material.emissive.copy(u.uDeepColorW.value).multiplyScalar(0.1)

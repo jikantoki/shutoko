@@ -317,3 +317,12 @@ export function isAbnormalPlaySession(session: PlaySession | null, nowMs: number
   if (age > PLAY_SESSION_MAX_AGE_MS) return false
   return true
 }
+
+/** 描画先の縦横上限と、低メモリ時の総画素数を同じ倍率で守る。 */
+export function limitRenderRatio(
+  ratio: number, width: number, height: number, maxSide: number, maxPixels = Infinity,
+): number {
+  const w = Math.max(1, width)
+  const h = Math.max(1, height)
+  return Math.min(ratio, maxSide / Math.max(w, h), Math.sqrt(maxPixels / (w * h)))
+}

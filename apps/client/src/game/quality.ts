@@ -426,6 +426,7 @@ export class DynamicResolution {
       }
       return false
     }
+    if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs >= 250) return false
     const targetMs = 1000 / preset.targetFps
     // 移動平均へ入れる値は目標の3倍で頭打ちにする。読み込み・シェーダー
     // コンパイル・描画先の再確保のような単発の長いフレーム（50〜100ms級）を
@@ -438,7 +439,7 @@ export class DynamicResolution {
     if (gpuMs !== null && gpuMs > 0 && gpuMs < 250) {
       const capped = Math.min(gpuMs, targetMs * 3)
       this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? capped : this.emaGpuMs + (capped - this.emaGpuMs) * 0.05
-    }
+    } else this.emaGpuMs = NaN
     if (this.cooldown > 0) {
       this.cooldown--
       return false
@@ -458,10 +459,10 @@ export class DynamicResolution {
       const desired = this.scale * Math.sqrt((targetMs * 1.02) / this.emaMs)
       next = Math.max(min, Math.max(this.scale - 0.15, Math.min(this.scale - 0.03, desired)))
     } else if (this.scale < max && this.emaMs <= targetMs * 1.05 && frameMs <= targetMs * 1.2) {
-      // 余力がある: フレーム時間と GPU 実時間の小さい方で判定する
+      // 余力がある: GPU 実時間を優先し、計測なしの場合はフレーム時間で判定する
       // （vsync 上限ではフレーム時間が張り付くが、GPU 実時間には余力が現れる。
       // CPU が詰まってフレーム時間が目標を超えているときは上げない）
-      const headroomMs = Number.isNaN(this.emaGpuMs) ? this.emaMs : Math.min(this.emaMs, this.emaGpuMs)
+      const headroomMs = Number.isNaN(this.emaGpuMs) ? this.emaMs : this.emaGpuMs
       if (headroomMs < targetMs * 0.65) {
         const desired = this.scale * Math.sqrt((targetMs * 0.85) / headroomMs)
         next = Math.min(max, Math.min(this.scale + 0.15, Math.max(this.scale + 0.025, desired)))

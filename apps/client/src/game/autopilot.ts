@@ -58,7 +58,7 @@ import {
   type Sample,
 } from '@shutoko/shared'
 import { PedalControl } from './pedalControl.ts'
-import { followGapTarget, followSpeedLimit } from './followGap.ts'
+import { followGapTarget, followSpeedLimit, stopSpeedLimit } from './followGap.ts'
 import {
   curveSpeedLimit,
   curveWindowM,
@@ -148,6 +148,8 @@ export interface AutoUpdate {
 
 /** 速度プロファイルの減速度（快適に止まれる程度） */
 const PROFILE_DECEL = 2.2
+/** 先の経路を見る点の数の上限（カーブは10mおきに最大960m、前車は5mおきに最大260m） */
+const PREVIEW_MAX = 100
 /** 速度制限を無視するときの目標速度の上限（m/s）。実質は車両性能が頭打ちになる値 */
 const NO_LIMIT_SPEED = 80
 
@@ -600,6 +602,24 @@ export class Autopilot {
     }
     const last = route.legs[route.legs.length - 1]
     return this.net.sample(last.edge, last.sTo, 0, out)
+  }
+
+  /** 先の経路を等間隔に見た点（位置と向き）。毎フレーム使い回す */
+  private readonly pathX = new Float64Array(PREVIEW_MAX)
+  private readonly pathZ = new Float64Array(PREVIEW_MAX)
+  private readonly pathDx = new Float64Array(PREVIEW_MAX)
+  private readonly pathDz = new Float64Array(PREVIEW_MAX)
+  private readonly pathSample: Sample = createSample()
+
+  /** 経路上の 0, step, 2·step, ... m 先を count 点見て pathX などへ入れる */
+  private previewPath(count: number, step: number): void {
+    for (let i = 0; i < count; i++) {
+      const s = this.pointAhead(i * step, this.lanePos, this.pathSample)
+      this.pathX[i] = s.x
+      this.pathZ[i] = s.z
+      this.pathDx[i] = s.dx
+      this.pathDz[i] = s.dz
+    }
   }
 
   /** 点 (x, z) をエッジに投影する（s の範囲内） */
@@ -1108,9 +1128,9 @@ export class Autopilot {
     // 止まるべき地点（信号・一時停止・目的地・止まっている前車）までの距離。
     // 近づいたら直線的に速度を落として、停止線をクリープで越えないようにする
     let stopDist = Infinity
+    // 速度の上限は最後に stopSpeedLimit（止まり際をなめらかにする式）でまとめてかける
     const constrainStop = (dist: number) => {
-      constrain(dist, 0)
-      if (dist >= 0) stopDist = Math.min(stopDist, dist)
+      if (dist >= -1) stopDist = Math.min(stopDist, Math.max(0, dist))
     }
     // 目的地で止まる
     constrainStop(this.remaining - 1)
@@ -1185,17 +1205,14 @@ export class Autopilot {
       const step = 10
       const windowSteps = Math.max(3, Math.round(curveWindowM(v) / step))
       const latAccel = latAccelLimit(leg.edge.kind === 'motorway', ignoreLimit)
-      const dirs: [number, number][] = []
-      const s = createSample()
-      for (let d = 0; d <= lookahead + windowSteps * step; d += step) {
-        this.pointAhead(d, this.lanePos, s)
-        dirs.push([s.dx, s.dz])
-      }
-      for (let i = 0; i + windowSteps < dirs.length; i++) {
-        const a = dirs[i]
-        const b = dirs[i + windowSteps]
-        const cross = a[0] * b[1] - a[1] * b[0]
-        const dot = a[0] * b[0] + a[1] * b[1]
+      const count = Math.min(PREVIEW_MAX, Math.floor((lookahead + windowSteps * step) / step) + 1)
+      this.previewPath(count, step)
+      const dirX = this.pathDx
+      const dirZ = this.pathDz
+      for (let i = 0; i + windowSteps < count; i++) {
+        const j = i + windowSteps
+        const cross = dirX[i] * dirZ[j] - dirZ[i] * dirX[j]
+        const dot = dirX[i] * dirX[j] + dirZ[i] * dirZ[j]
         const kappa = smoothedCurvature(Math.atan2(cross, dot), windowSteps * step)
         if (kappa > 0.002) {
           // 窓の前寄り（1/4の位置）に速度の上限を置く。窓の中心に置くと
@@ -1206,36 +1223,36 @@ export class Autopilot {
     }
     // 前車・他車両（経路の廊下の中にいる車に追従・停止する）
     {
-      const samples: { d: number; x: number; z: number; dx: number; dz: number }[] = []
-      const s = createSample()
       // 速く走るときは前車を遠くから見て、車間を保てるよう手前から落とす
-      const corridor = ignoreLimit ? clamp(90 + Math.abs(v) * 3, 90, 260) : 90
-      for (let d = 0; d <= corridor; d += 5) {
-        this.pointAhead(d, this.lanePos, s)
-        samples.push({ d, x: s.x, z: s.z, dx: s.dx, dz: s.dz })
-      }
+      const corridor = clamp(70 + Math.abs(v) * 3, 90, ignoreLimit ? 260 : 160)
+      const count = Math.min(PREVIEW_MAX, Math.floor(corridor / 5) + 1)
+      this.previewPath(count, 5)
+      const { pathX, pathZ, pathDx, pathDz } = this
       for (const o of obstacles) {
         if (Math.abs(o.y - st.y) > 3) continue
-        if (Math.hypot(o.x - st.x, o.z - st.z) > corridor + 12) continue
-        let best: (typeof samples)[number] | null = null
-        let bestD = Infinity
-        for (const p of samples) {
-          const dd = Math.hypot(o.x - p.x, o.z - p.z)
-          if (dd < bestD) {
-            bestD = dd
-            best = p
+        const ox = o.x - st.x, oz = o.z - st.z
+        if (ox * ox + oz * oz > (corridor + 12) * (corridor + 12)) continue
+        let best = -1
+        let bestD2 = 2.1 * 2.1 + 2.5 * 2.5
+        for (let i = 0; i < count; i++) {
+          const ex = o.x - pathX[i], ez = o.z - pathZ[i]
+          const d2 = ex * ex + ez * ez
+          if (d2 < bestD2) {
+            bestD2 = d2
+            best = i
           }
         }
-        if (!best || bestD > 2.1) continue
-        const lon = (o.x - best.x) * best.dx + (o.z - best.z) * best.dz
-        const lat = (o.x - best.x) * -best.dz + (o.z - best.z) * best.dx
+        if (best < 0) continue
+        const bx = pathDx[best], bz = pathDz[best]
+        const lon = (o.x - pathX[best]) * bx + (o.z - pathZ[best]) * bz
+        const lat = (o.x - pathX[best]) * -bz + (o.z - pathZ[best]) * bx
         if (Math.abs(lat) > 2.0) continue
         // 左端を走る自転車は、横に1m以上離れていれば追従せず右を追い越す
         // （狭い道で自転車が車線の真ん中寄りにいる場合は従来どおり追従する）
         if (o.type !== undefined && isBicycleType(o.type) && Math.abs(lat) > 1.0) continue
-        const gap = best.d + lon - o.len / 2 - 2.4
+        const gap = best * 5 + lon - o.len / 2 - 2.4
         if (gap < -3) continue
-        const vObs = Math.max(0, (o.dx * best.dx + o.dz * best.dz) * o.v)
+        const vObs = Math.max(0, (o.dx * bx + o.dz * bz) * o.v)
         // 追い越しを決めて移る途中は、元の車線側（lat が右隣側でない）の
         // 前車への追従上限を緩める。車間が緊急水準まで詰まったら戻す
         // （移る先の前車は lat が右側になるので従来どおり上限が掛かる）
@@ -1250,16 +1267,16 @@ export class Autopilot {
           // 1秒車間（前車の速度×1秒、停車時は5m）を目標に追従する。
           // 詰まっているときは前車より遅い目標速度になって車間を開け直し、
           // 止まっている車の手前では5m空けて止まる（followGap.ts）
-          vTarget = Math.min(vTarget, followSpeedLimit(gap, vObs, PROFILE_DECEL))
-          if (vObs < 0.5 && gap - followGapTarget(vObs) >= 0) {
-            stopDist = Math.min(stopDist, gap - followGapTarget(vObs))
-          }
+          // 止まっている・止まりかけの車には、止まり際をなめらかにする式へ移る
+          // （目標車間の1.2m手前で止まる計算になるので、その分を足す）
+          if (vObs < 0.5) stopDist = Math.min(stopDist, Math.max(0, gap - followGapTarget(vObs)) + 1.2)
+          else vTarget = Math.min(vTarget, followSpeedLimit(gap, vObs, PROFILE_DECEL))
         }
         if (gap < 2 && v > vObs + 1) vTarget = Math.min(vTarget, vObs)
       }
     }
-    if (stopDist < 14) vTarget = Math.min(vTarget, Math.max(0, (stopDist - 1.2) * 0.4))
-    if (stopDist < 2.2) vTarget = 0
+    if (stopDist < Infinity) vTarget = Math.min(vTarget, stopSpeedLimit(stopDist - 1.2, PROFILE_DECEL))
+    if (stopDist < 1.6) vTarget = 0
     // 追い越しが長引いて相手の横から離れるときの速度上限
     if (this.overtakeSpeedCap < vTarget) vTarget = this.overtakeSpeedCap
     vTarget = Math.max(0, vTarget)

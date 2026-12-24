@@ -10,6 +10,7 @@
  */
 import type { CarModel } from '@shutoko/shared'
 import { audioOut } from './audio.ts'
+import { setTunnelAcoustics } from './acoustics.ts'
 
 /** 雨粒が当たる音の波形（seconds 秒、1秒あたり rate 粒、響きの高さ fLo〜fHi、減衰 tau 秒） */
 function dropsWave(sampleRate: number, seconds: number, rate: number, fLo: number, fHi: number, tau: number, seed: number): Float32Array<ArrayBuffer> {
@@ -154,12 +155,22 @@ export function createRainGraph(c: BaseAudioContext, dest: AudioNode) {
   }
 }
 
+let wetNow = 0
+/** 最後に渡された路面の濡れ（0〜1。走行音が水を切る音と入れ替わるのに使う） */
+export function roadWetness(): number {
+  return wetNow
+}
+
 /** 自分の車で聞こえる雨の音（毎フレーム update。雨も濡れもないときは止めておく） */
 export class RainSound {
   private graph: ReturnType<typeof createRainGraph> | null = null
 
   update(rain: number, wet: number, kmh: number, gust: number, tunnel: number, model: CarModel, volume: number): void {
     const a = audioOut()
+    // 毎フレームのトンネルの度合いと路面の濡れは、雨が降っていなくてもここに来る。
+    // 残響と走行音へも伝える
+    wetNow = wet
+    setTunnelAcoustics(tunnel, a?.ctx, a?.master)
     if (!a) return
     if (volume <= 0 || (rain < 0.01 && wet < 0.01)) {
       this.stop()
