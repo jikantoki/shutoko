@@ -484,6 +484,13 @@ if (flags.terrain && !existsSync(flags.terrain)) {
     `高さ: 点 ${r.points} 個 / PLATEAU の橋に合わせた点 ${r.deckPoints} 個 / 立体交差 ${r.crossings} か所・横に重なった所 ${r.overlaps} か所（高さが 0.5m 以上足りないまま ${r.unresolved} か所、最大 ${r.worst.toFixed(1)}m）` +
       ` / 本線の勾配 最大 ${(r.gradeMax * 100).toFixed(1)}%（上限 ${(r.gradeCap * 100).toFixed(0)}%・山岳最大 ${(r.gradeCapMountain * 100).toFixed(0)}% 超え ${r.gradeOver} 区間、上限適用で動かした最大 ${r.gradeMovedMax.toFixed(1)}m）`,
   )
+  // 未解決の上位は場所付きで出す（全件は DEBUG_HEIGHTS=1、生成後の検査は tools/road/audit-heights.ts）
+  for (const u of r.unresolvedList.slice(0, 10)) {
+    console.log(
+      `  未解決 ${u.kind === 'crossing' ? '立体交差' : '横重なり'}: 不足 ${u.short.toFixed(1)}m（必要 ${u.gap.toFixed(1)}m・実際 ${u.clearance.toFixed(1)}m、交差角 ${u.angleDeg.toFixed(0)}°）` +
+        ` 上 ${u.upper} / 下 ${u.lower}（${u.x.toFixed(0)}, ${u.z.toFixed(0)}）`,
+    )
+  }
 }
 
 // ---- 点（信号・一時停止・JCT名） ----

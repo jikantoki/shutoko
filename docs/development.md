@@ -42,7 +42,7 @@ tools/
   test-r3-mob-realism.ts MOB の動き（車線変更・右左折・舵角・通信の揺れ・路面照射・メモリ）の回帰テスト。bench-r3-mob-realism.ts は変更前後の数値比較、r3-mob-scenes.ts / r3-mob-stub.ts は共用の合成道路と DOM の代わり、qa/r3-mob-view/ は目視確認ページ（docs/r3-claude-mob-realism.md）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
-  test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去）と路面判定（並走一般道を拾わない）の合成検証
+  test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去、可変半径こぶ・ループ交差の上下・一般道高架の横重なり）と路面判定（並走一般道を拾わない）と高さ検査器の合成検証（合成地形のため実データ不要）
   test-road-retention.ts 道路タイル保持マージン・破棄上限・farSurface判定（低画質メモリ削減）の検証
   test-blocker5-foundation.ts /view粗グラフ判定・データパックmanifest検証・部分構築＋CSR詰め替え＋TrafficSimの合成検証
   test-view-detail-tiles.ts /view拡大時生活道路タイルの読み込み判定（縮尺・範囲・上限）・取得・LRU解放の検証
@@ -94,6 +94,7 @@ tools/
   road/build-network.ts  道路ネットワーク（network.bin）を作る
   road/convert-network.ts 既存の network.json／旧版network.bin を現行版（版2）の network.bin に変換する（再生成なしの移行用）
   road/heights.ts        道路の高さを道路網全体でまとめて決める（地形・PLATEAU の橋・立体交差。build-network.ts から使う）
+  road/audit-heights.ts  出荷済み network.bin の立体交差・横重なりの高さ離隔を再生成なしで検査する（場所・交差角・必要離隔・不足量・近傍勾配の一覧。平面交差と合流・分岐は除外）
   road/jartic.ts         JARTIC の交通規制を道路に当てはめる（build-network.ts から使う）
   road/signal-names.ts   交差点名の英語表記だけを network.bin に入れ直す
   road/split-network-tiles.ts network.bin を2kmタイル＋粗い全体グラフ（data/road/tiles/）に分割する（npm run data:network-tiles）
@@ -198,6 +199,9 @@ npm run data:plateau-inventory
 python3 tools/osm/extract_osm.py work/kanto-xxxx.osm.pbf work/osm/c1_area.geojson --signal-names
 npm run data:signal-names
 npm run data
+
+# 生成後の高さ離隔の検査（立体交差・横重なりの未解決一覧。全域は約20〜50秒）
+node --max-old-space-size=8192 tools/road/audit-heights.ts --top 50 --json audit.json
 
 # 鉄道の線路を作る（同じく Overpass API から取得）
 # 23区全域の rail.json を作り直すときは SHUTOKO_AREA=tokyo23 を付けること。
