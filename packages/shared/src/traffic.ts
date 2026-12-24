@@ -574,6 +574,14 @@ function makeVehicle(id: number, type: number, desire: number, cruise: number | 
     driver: driverIndex(id, desire, VEHICLE_TYPES[type].name), yieldT: 0,
   }
 }
+/** 空の車線リストの掃除で1tickに見る本数（10Hzで1分に約24万本） */
+const SWEEP_LANES = 400
+/**
+ * 道路ごとに覚えておく計算結果の数の上限。道路網から作り直せる値なので、超えたら全部捨てる
+ * （車が通った道の分だけ増え続けないように）
+ */
+const ROAD_CACHE_MAX = 20_000
+
 /** 車線内の並び替え（毎回クロージャを作らない） */
 const byS = (a: Vehicle, b: Vehicle) => a.s - b.s
 
@@ -1222,6 +1230,7 @@ export class TrafficSim {
       return [...weights].map(([edge, weight]) => ({ edge, weight }))
     }
     const out: [SignalExit[], SignalExit[]] = [build(entries[0]), build(entries[1])]
+    if (this.signalExitCache.size >= ROAD_CACHE_MAX) this.signalExitCache.clear()
     this.signalExitCache.set(group, out)
     return out
   }
@@ -1313,6 +1322,23 @@ export class TrafficSim {
     let list = this.lanesMap.get(k)
     if (!list) this.lanesMap.set(k, (list = []))
     return list
+  }
+
+  private laneSweep: IterableIterator<number> | null = null
+  /**
+   * 空になった車線リストを少しずつ捨てる（1tickに SWEEP_LANES 本だけ見る）。
+   * 車が通った車線の分だけ残り続けると、長時間の運転で最大100万本近くまで増える
+   */
+  private sweepLanes(): void {
+    this.laneSweep ??= this.lanesMap.keys()
+    for (let i = 0; i < SWEEP_LANES; i++) {
+      const r = this.laneSweep.next()
+      if (r.done) {
+        this.laneSweep = null
+        return
+      }
+      if (this.lanesMap.get(r.value)!.length === 0) this.lanesMap.delete(r.value)
+    }
   }
 
   /** 車を今のエッジ・車線のリストへ s の昇順で入れる */
@@ -1687,6 +1713,7 @@ export class TrafficSim {
     const merge = this.geom.merge
     for (const list of this.approachUsed) list.length = 0
     this.approachUsed.length = 0
+    if (this.approach.size > ROAD_CACHE_MAX) this.approach.clear()
     // 加速度を計算する車だけ見る（遠方の大半はこの tick では計算しないので全車走査は無駄）
     for (let di = 0; di < this.dueList.count; di++) {
       const i = this.dueList.items[di]
@@ -1826,6 +1853,7 @@ export class TrafficSim {
       }
     }
     out = Int32Array.from(list)
+    if (this.conflictCache.size >= ROAD_CACHE_MAX) this.conflictCache.clear()
     this.conflictCache.set(key, out)
     return out
   }
@@ -2735,6 +2763,7 @@ export class TrafficSim {
         }
       }
     }
+    this.sweepLanes()
     this.time += dt
     this.tick++
   }

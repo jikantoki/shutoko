@@ -640,7 +640,7 @@ const http = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(path === '/healthz/live'
       ? { ok: true, live: true }
-      : { ok: true, ready: true, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL, bootMs, uptimeSec: Math.floor(process.uptime()) }))
+      : { ok: true, ready: true, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL, bootMs, roads: roads.source, uptimeSec: Math.floor(process.uptime()) }))
     return
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
@@ -1512,6 +1512,8 @@ wss.on('connection', (ws, req) => {
                 accountApi('/me/state', { headers: { Authorization: `Bearer ${token}` } }),
               ])
             : [null, null]
+          // 確認を待つ間に切れた接続を参加させない（一覧や版の記録に残り続けるため）
+          if (!clients.has(ws)) return
           const user = me?.user as { userId?: unknown } | undefined
           if (!user || typeof user.userId !== 'string') {
             console.log(`未ログイン接続を拒否: 接続${c.id}`)
