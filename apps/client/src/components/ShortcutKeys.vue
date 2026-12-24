@@ -6,34 +6,59 @@
  * 表示・非表示は K キーで切り替え、設定に保存される（settings.showShortcuts）。
  * 非表示の間も、K キーで戻せることが分かるよう「K ショートカットキーを表示します」の
  * 1行だけは同じ位置・同じ見た目で残す。
- * 載せているキーは game/input/Input.ts と MapDialog.vue のキー処理と対応させること。
+ * 表示は現在の割り当て（操作設定プロファイル）に追従する。
  */
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { settings } from '../game/state.ts'
+import type { ActionId } from '../game/input/actions.ts'
+import { bindingLabel } from '../game/input/bindings.ts'
+import { inputProfileStore } from '../game/input/profile.ts'
 
 const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0)
+const version = ref(0)
+const unsubscribe = inputProfileStore.subscribe(() => { version.value++ })
+onBeforeUnmount(unsubscribe)
 
-const ROWS: [string, string][] = [
-  ['W / ↑', 'アクセル'],
-  ['S / ↓', 'ブレーキ・バック（自動運転解除）'],
-  ['A D / ← →', 'ハンドル'],
-  ['Space', 'サイドブレーキ'],
-  ['H', 'クラクション（押している間・1回1コイン）'],
-  ['V', '空ぶかし（押している間・ギアは N）'],
-  ['F', 'パッシング（押している間）'],
-  ['Q / E', 'ウィンカー左／右（もう一度で消す）'],
-  ['X', 'ハザードのオン/オフ'],
-  ['L', 'ライトのオン/オフ'],
-  ['C', '視点の切り替え'],
-  ['ドラッグ', '視点を回す'],
-  ['M', '地図を開く／閉じる（クリックで案内・自動運転・ジャンプ）'],
-  ['Enter / Esc', '地図でジャンプ確定／取消'],
-  ['R', '道路に戻る'],
-  ['K', 'この一覧の表示／非表示'],
-  ['G', 'メーターの表示／非表示'],
-  ['Y / U', '配達を受注（法定遵守／タイムアタック）'],
-  ['N', '配達を拒否'],
-  ['/', 'チャット入力（Enter送信・Esc取消・1回5コイン）'],
+const ROW_DEFS: [ActionId[], string][] = [
+  [['throttle'], 'アクセル'],
+  [['brake'], 'ブレーキ・バック（自動運転解除）'],
+  [['steerLeft', 'steerRight'], 'ハンドル'],
+  [['handbrake'], 'サイドブレーキ'],
+  [['horn'], 'クラクション（押している間・1回1コイン）'],
+  [['rev'], '空ぶかし（押している間・ギアは N）'],
+  [['flash'], 'パッシング（押している間）'],
+  [['indicatorLeft', 'indicatorRight'], 'ウィンカー左／右（もう一度で消す）'],
+  [['hazard'], 'ハザードのオン/オフ'],
+  [['lights'], 'ライトのオン/オフ'],
+  [['cameraChange'], '視点の切り替え'],
+  [['map'], '地図を開く／閉じる（クリックで案内・自動運転・ジャンプ）'],
+  [['reset'], '道路に戻る'],
+  [['shortcuts'], 'この一覧の表示／非表示'],
+  [['gauge'], 'メーターの表示／非表示'],
+  [['deliveryLegal', 'deliveryTime'], '配達を受注（法定遵守／タイムアタック）'],
+  [['deliveryDecline'], '配達を拒否'],
+  [['chat'], 'チャット入力（Enter送信・Esc取消・1回5コイン）'],
 ]
+
+/** 現在の割り当て（キーボード分）に追従する */
+const ROWS = computed<[string, string][]>(() => {
+  void version.value
+  const bindings = inputProfileStore.active.bindings
+  const rows: [string, string][] = ROW_DEFS.map(([actions, label]) => {
+    const keys = actions.flatMap((a) => bindings[a] ?? [])
+      .filter((b) => b.kind === 'key' || b.kind === 'mouse')
+      .map((b) => bindingLabel(b))
+    return [keys.join(' / ') || '—', label]
+  })
+  rows.splice(11, 0, ['ドラッグ', '視点を回す'], ['Enter / Esc', '地図でジャンプ確定／取消'])
+  return rows
+})
+const shortcutsKey = computed(() => {
+  void version.value
+  const keys = (inputProfileStore.active.bindings.shortcuts ?? [])
+    .filter((b) => b.kind === 'key').map((b) => bindingLabel(b))
+  return keys[0] ?? 'K'
+})
 </script>
 
 <template>
@@ -45,7 +70,7 @@ const ROWS: [string, string][] = [
   </div>
   <div v-else-if="!isTouch" class="shortcuts" aria-label="ショートカットキー一覧の表示方法">
     <div class="row">
-      <kbd>K</kbd>
+      <kbd>{{ shortcutsKey }}</kbd>
       <span>ショートカットキーを表示します</span>
     </div>
   </div>

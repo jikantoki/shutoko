@@ -319,7 +319,8 @@ function onKey(e: KeyboardEvent) {
     }
     return
   }
-  if (e.code === 'Escape' || e.code === 'KeyM') close()
+  // マップ開閉キーは Input 側の割り当て（既定 M / 十字キー左）でトグルする。ここでは Esc のみ
+  if (e.code === 'Escape') close()
 }
 
 function frame(t: number) {
