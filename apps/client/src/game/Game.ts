@@ -225,6 +225,7 @@ import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
 import { MedianWarnings } from './world/MedianWarnings.ts'
+import { EscortLights } from './world/roadEquipment/escortLights.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns, type ExitInfo } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
@@ -467,6 +468,7 @@ export class Game {
   private signals: Signals | null = null
   /** 中央分離帯の先端の二灯式警告灯（交互点滅） */
   private medianWarnings: MedianWarnings | null = null
+  private escortLights: EscortLights | null = null
   /** 案内標識（青・緑） */
   private guideSigns: GuideSigns | null = null
   /** 規制標識（道路の規制から自動で立てる） */
@@ -1073,6 +1075,10 @@ export class Game {
           this.scene.add(this.signals.root)
           this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
           this.scene.add(this.medianWarnings.root)
+          // エスコートライト（実在2区間のみ。位相は共通時刻でGPU計算）
+          this.escortLights = new EscortLights(this.net, this.roads.layout)
+          this.escortLights.setQuality(this.quality.lite)
+          this.scene.add(this.escortLights.root)
         }
       } },
       { label: '土地利用と鉄道を読み込み中…', run: async () => {
@@ -4217,6 +4223,7 @@ export class Game {
     this.buildings.setLite(lite)
     this.landmarks?.setLite(lite)
     this.roads.setLite(lite)
+    this.escortLights?.setQuality(lite) // 低画質でも光の流れは維持
     setReflectiveLite(lite)
     if (this.headFill) this.headFill.visible = !lite
     const shadowEnabled = this.quality.shadows
@@ -5050,6 +5057,7 @@ export class Game {
           this.roads.evictStreamed(ids, x, z, keepRadius)
           this.signals?.evictEdges(ids, x, z, keepRadius)
           this.medianWarnings?.evictFar(x, z, keepRadius)
+          this.escortLights?.evictFar(x, z, keepRadius)
           this.guideSigns?.evictFar(x, z, keepRadius)
           this.regSigns?.evictFar(x, z, keepRadius, removed)
           this.props?.evictFar(x, z, keepRadius, ids)
@@ -5314,6 +5322,7 @@ export class Game {
       }
       if (end > ground.length) {
         this.medianWarnings?.addEdges(near.slice(Math.max(0, cursor - ground.length), end - ground.length))
+        this.escortLights?.addEdges(near.slice(Math.max(0, cursor - ground.length), end - ground.length))
       }
       job.cursor = end
       return end >= total
@@ -5889,6 +5898,11 @@ export class Game {
     }
     this.signals?.update(simTime, this.camera.position, this.signalControl)
     this.medianWarnings?.update(simTime, this.camera.position)
+    // エスコートライトの位相は simTime（再接続で跳ぶ）でなく単調な this.time を使う。
+    // 光は誘導速度で道路上を一定速度で流れ、車速との相対で見え方が変わる
+    this.escortLights?.update(this.time, this.camera.position, {
+      night: sky.night, tunnel: this.tunnelBlend, wet: this.wetBlend,
+    })
     if (!this.bench) {
       this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
@@ -5994,6 +6008,7 @@ export class Game {
         this.countrySigns?.root ?? null,
         this.signals?.root ?? null,
         this.medianWarnings?.root ?? null,
+        this.escortLights?.root ?? null,
         this.railway.root,
         this.props?.group ?? null,
         this.tollBooths?.group ?? null,
