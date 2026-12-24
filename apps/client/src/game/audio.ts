@@ -23,13 +23,35 @@ import type { HornType } from '@shutoko/shared'
 let ctx: AudioContext | null = null
 let master: GainNode | null = null
 
+/**
+ * マスター出力の安全弁（ソフトクリップ）。|x| ≤ 0.8 はそのまま通し、それ以上は
+ * tanh でなめらかに頭を抑えて最大でも約0.945に収める。エンジン・走行音・雨・風・
+ * クラクション・トンネル残響など全部の合計が destination で硬く割れる（クリッピング）のを
+ * 防ぐための最後の段で、通常の音量では音に触れない。
+ * DynamicsCompressor はメイクアップゲインで全体を持ち上げてしまうため使わない。
+ * oversample は補間のはね返りでピークが曲線の上限を超えることがあるので付けない
+ * （実測は docs/r3-muse-tunnel-audio-fix.md）
+ */
+export function masterSafetyCurve(): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(1024)
+  for (let i = 0; i < curve.length; i++) {
+    const x = i / (curve.length / 2 - 0.5) - 1
+    const ax = Math.abs(x)
+    curve[i] = ax <= 0.8 ? x : Math.sign(x) * (0.8 + 0.18 * Math.tanh((ax - 0.8) / 0.18))
+  }
+  return curve
+}
+
 function unlock(): void {
   try {
     if (!ctx) {
       ctx = new AudioContext()
       master = ctx.createGain()
       master.gain.value = 0.9
-      master.connect(ctx.destination)
+      const safety = ctx.createWaveShaper()
+      safety.curve = masterSafetyCurve()
+      master.connect(safety)
+      safety.connect(ctx.destination)
     }
     if (ctx.state === 'suspended') void ctx.resume()
   } catch {
@@ -1031,6 +1053,12 @@ export class EngineSound {
     const t = ctx.currentTime
     if (this.mode === 'legacy') {
       if (!this.graph) this.graph = createEngineGraph(ctx, master, this.spec, Math.random())
+      // 従来の音でもトンネルの残響へ送る（物理モデル側と同じ。入ったときに1回だけつなぐ）
+      const tunnel = reverbInput()
+      if (tunnel && this.reverb !== tunnel) {
+        this.graph.out.connect(tunnel)
+        this.reverb = tunnel
+      }
       this.graph.set(rpm, load, dip, volume, t)
       return
     }
@@ -1086,6 +1114,7 @@ export class EngineSound {
     const g = this.graph
     if (g) {
       this.graph = null
+      this.reverb = null
       g.stop(ctx.currentTime)
       setTimeout(() => g.out.disconnect(), 500)
     }
