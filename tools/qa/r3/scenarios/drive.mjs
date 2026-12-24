@@ -7,7 +7,7 @@ async function driveRoute(s, route, cfg, run) {
   // 走り出しの揺れを計測へ入れない
   await s.gameWait(2)
   const drive = await s.segment('drive', `drive-${tag}`, () => s.autopilotTo(route, { sec: cfg.driveSec }))
-  if (['stuck', 'cancelled', 'refused'].includes(drive.result)) await s.snapshot(`stop-${tag.replace('#', '-')}`, { title: `${route.name}: ${drive.reason}` })
+  if (['stuck', 'cancelled', 'refused', 'no-move'].includes(drive.result)) await s.snapshot(`stop-${tag.replace('#', '-')}`, { title: `${route.name}: ${drive.reason}` })
   await s.stopAutopilot()
   return { route: route.id, run, ...drive }
 }

@@ -402,7 +402,31 @@ export class Session {
       else if (now.gt - mark.gt > stuckSec) { result = 'stuck'; reason = `${stuckSec}秒進まない`; break }
       if (Date.now() > wallEnd) { result = 'wall-limit'; reason = '実時間の上限に達した（描画が遅く、ゲーム内の時間が進まない）'; break }
     }
+    // 時間は過ぎたが進んでいない。走行を確かめられていないので、完了とは扱わない
+    if (result === 'time' && distance < 5) {
+      const gap = await this.blocker(1, 10, 4).catch(() => null)
+      result = 'no-move'
+      reason = `${sec}秒でほとんど進まなかった（${gap === null ? '前に車はいない。信号待ちなどの可能性' : `前か斜め前の車まで${gap}m。渋滞の可能性`}）`
+    }
     return { result, reason, gameSec: r1(last.gt - first.gt), distanceM: Math.round(distance), maxKmh: Math.round(maxKmh), impacts, lastPos: { x: Math.round(last.x), z: Math.round(last.z), road: last.road } }
+  }
+
+  /** 前（1）か後ろ（-1）をふさぐ車までの隙間（m）。いなければ null。width は左右に見る幅（m） */
+  blocker(side, within = 10, width = 2) {
+    return this.ev(({ side, within, width }) => {
+      const g = window.__qa.game()
+      const p = g.player
+      const fx = Math.cos(p.heading), fz = -Math.sin(p.heading)
+      let best = null
+      for (const o of g.traffic?.obstacles ?? []) {
+        const dx = o.x - p.position.x, dz = o.z - p.position.z
+        const along = (dx * fx + dz * fz) * side
+        if (along <= 0 || Math.abs(dz * fx - dx * fz) > width || Math.abs(o.y - p.position.y) > 2) continue
+        const gap = along - o.len / 2 - (p.geo?.length ?? 4) / 2
+        if (gap < within && (best === null || gap < best)) best = gap
+      }
+      return best === null ? null : Math.max(0, Math.round(best * 10) / 10)
+    }, { side, within, width })
   }
 
   async stopAutopilot() {

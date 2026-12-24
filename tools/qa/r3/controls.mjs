@@ -51,8 +51,10 @@ export async function runControls(s) {
   await step('後退', async () => {
     await key.down('KeyS')
     const v = await s.until(() => window.__qa.game().player.speed < -1, undefined, { wallSec: 40 })
+    const kmh = (await state()).kmh
     await key.up('KeyS')
-    add('後退', v ? 'PASS' : 'FAIL', `時速${Math.round((await state()).kmh)}km`)
+    const gap = v ? null : await s.blocker(-1, 3)
+    add('後退', v ? 'PASS' : gap === null ? 'FAIL' : 'INCONCLUSIVE', gap === null ? `時速${Math.round(kmh)}km` : `後ろの車（${gap}m）にふさがれて試せない`)
     await key.down('KeyW')
     await s.until(() => window.__qa.game().player.speed > -0.2, undefined, { wallSec: 30, everyMs: 80 })
     await key.up('KeyW')

@@ -75,3 +75,9 @@ test('ルートの番号に重複がなく、代表6分類がそろう', () => {
   assert.equal(new Set(ROUTES.map((r) => r.id)).size, ROUTES.length)
   assert.deepEqual(ROUTES.filter((r) => r.representative).map((r) => r.category).sort(), ['密集市街地', '首都高高速走行', 'トンネル進入退出', '湾岸・水面反射', '一般住宅街', '公園周辺'].sort())
 })
+test('進めなかった走行を合格にしない', () => {
+  for (const result of ['no-move', 'refused', 'wall-limit']) {
+    const c = judge({ cfg, browser: { softwareRendering: false }, sessions: [], scenarios: [{ id: 'drive', title: '走行', status: 'done', drives: [{ route: 'c1', result, reason: 'x' }] }], unit: [], images: null })
+    assert.equal(c.checks.find((x) => x.id === 'scenario-drive').verdict, 'INCONCLUSIVE')
+  }
+})

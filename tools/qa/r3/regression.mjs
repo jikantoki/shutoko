@@ -43,8 +43,8 @@ export function judge({ cfg, browser, sessions, scenarios, unit, images }) {
     else if (s.status === 'env') add(`scenario-${s.id}`, 'シナリオ', s.title, 'INCONCLUSIVE', s.reason, { kind: 'env' })
     else if (s.status === 'error') add(`scenario-${s.id}`, 'シナリオ', s.title, s.kind === 'game' ? 'FAIL' : 'INCONCLUSIVE', s.reason, { kind: s.kind })
     else {
-      const limited = (s.drives ?? []).filter((d) => d.result === 'wall-limit')
-      if (limited.length) add(`scenario-${s.id}`, 'シナリオ', s.title, 'INCONCLUSIVE', `${limited.map((d) => d.route).join('・')} は予定の時間を走り切れていない（${limited[0].reason}）`)
+      const limited = (s.drives ?? []).filter((d) => ['wall-limit', 'no-move', 'refused'].includes(d.result))
+      if (limited.length) add(`scenario-${s.id}`, 'シナリオ', s.title, 'INCONCLUSIVE', `${limited.map((d) => d.route).join('・')} は予定どおり走れていない（${limited[0].reason}）`)
       else if (s.stopped) add(`scenario-${s.id}`, 'シナリオ', s.title, 'INCONCLUSIVE', s.stopped)
       else add(`scenario-${s.id}`, 'シナリオ', s.title, 'PASS', '最後まで実行した')
     }
