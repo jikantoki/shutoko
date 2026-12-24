@@ -368,6 +368,11 @@ export function evictJunctions(
 
 const stopCache = new WeakMap<RoadNetwork, Float32Array>()
 
+/** 事前に計算した停止線を使わせる（サーバーの道路網イメージ simnet/ 用。以後 stopLinesOf は計算しない） */
+export function primeStopLines(net: RoadNetwork, stopEnd: Float32Array): void {
+  stopCache.set(net, stopEnd)
+}
+
 /**
  * エッジ終点の停止線までの距離（junctionsOf(net).stopEnd と同じ値）だけがほしいとき用。
  * 交差点の形（床・腕・角・当たり判定の索引）は描画にしか使わず、23区全域では数百MBになるため、
@@ -693,6 +698,11 @@ function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCor
   return r.value
 }
 
+/**
+ * 注意: 停止線（stopEnd）に効く規則（腕・束・まとめ方・口の探し方・横断歩道と停止線の位置）を変えたら、
+ * サーバー用に停止線だけを型付き配列で求める simnet/stopLines.ts も同じように直すこと。
+ * 食い違いは tools/test-r3-sim-image.ts が全エッジの一致で検出する
+ */
 function* computeJunctionCoreSteps(
   net: RoadNetwork,
   area?: JunctionArea,
