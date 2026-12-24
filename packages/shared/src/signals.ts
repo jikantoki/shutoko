@@ -29,6 +29,7 @@
 import {
   SIGNAL_CHANGE_TIME,
   SIGNAL_CYCLE,
+  SIGNAL_GREEN,
   SIGNAL_YELLOW,
   signalPhaseShifted,
   signalStartOf,
@@ -201,7 +202,16 @@ export class SignalControl {
   }
 
   state(edge: Edge, time: number): SignalColor {
-    return this.phase(edge, time).state
+    if (edge.signal < 0) return 0
+    const group = edge.signalGroup
+    if (group >= 0 && this.segs.size > 0 && this.segs.has(group)) return this.phase(edge, time).state
+    // 上書きのない交差点（大半）は、残り時間のオブジェクトを作らずに色だけ計算する。
+    // MOB が毎tick何千回も呼ぶため（結果は signalPhaseShifted と同じ）
+    const shift = this.shifts.size > 0 ? (this.shifts.get(group) ?? 0) : 0
+    const t = (((time + edge.signalOffset + shift) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    const local = (((t - signalStartOf(edge)) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+    const green = edge.signalGreen > 0 ? edge.signalGreen : SIGNAL_GREEN
+    return local < green ? 0 : local < green + SIGNAL_YELLOW ? 1 : 2
   }
 
   /**
@@ -454,7 +464,12 @@ export class SignalPriority {
         return
       }
       const ph = signalPhaseShifted(rep, now, this.control.shiftOf(group))
-      const green = rep.signalGreen > 0 ? rep.signalGreen : 26
+      if (!Number.isFinite(ph.remain)) {
+        // 信号が外された交差点（タイルの追加・破棄で割り当てが変わったなど）。1周期ごとに見直すだけにする
+        book(code, now + SIGNAL_CYCLE)
+        return
+      }
+      const green = rep.signalGreen > 0 ? rep.signalGreen : SIGNAL_GREEN
       if (ph.state === 0 && ph.remain >= decideMin && ph.remain <= decideMax) {
         hit(group, p, ph.remain, rep, cross)
         book(code, now + ph.remain + SIGNAL_CYCLE - Math.min(decideMax, green))
