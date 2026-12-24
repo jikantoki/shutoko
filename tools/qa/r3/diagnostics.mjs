@@ -22,15 +22,15 @@ export const finding = (id, severity, message, extra = {}) => ({ id, severity, k
 
 const PHYSICS = {
   nan: ['FAIL', '車両の位置・速度が数値でなくなった'], teleport: ['FAIL', '操作していないのに瞬間移動した'], fall: ['WARN', '急に落下した'],
-  accel: ['WARN', '衝突以外で説明しにくい急な速度変化'], spin: ['WARN', '不自然に速い車体の回転'],
+  accel: ['WARN', '衝突以外で説明しにくい急な速度変化'], spin: ['WARN', '不自然に速い車体の回転'], drift: ['FAIL', '止まっているはずの車が勝手に動いた'],
 }
 
 export function physicsFindings(events, samples) {
   const out = []
   for (const [kind, [severity, label]] of Object.entries(PHYSICS)) {
     // 衝突したときの速度変化・回転は正常な動き
-    const hits = events.filter((e) => e.kind === kind && !e.impact)
-    if (hits.length) out.push(finding(`physics-${kind}`, severity, `${label}（${hits.length}回）`, { at: hits[0].t, evidence: hits.slice(0, 5) }))
+    const hits = events.filter((e) => e.kind === kind && !e.impact && (kind !== 'drift' || e.value > 1))
+    if (hits.length) out.push(finding(`physics-${kind}`, severity, `${label}（${hits.length}回${kind === 'drift' ? `、最大${Math.max(...hits.map((h) => h.value))}m` : ''}）`, { at: hits[0].t, evidence: hits.slice(0, 5) }))
   }
   const live = samples.filter((s) => !s.loading && finite(s.x))
   const long = (test) => {
@@ -73,7 +73,10 @@ export function audioAnalysis(rows, totals) {
     findings.push(finding('audio-diverge', 'FAIL', `音の計算が発散した（最大 ${Math.max(...huge.map((r) => r.peak)).toExponential(1)}、正常は1以下、${huge[0].toneHz}Hz、トンネル度合い ${huge[0].tunnel}）`, { at: huge[0].t, evidence: evidence(huge.slice(0, grow > 0 ? grow : undefined)) }))
   }
   const bad = run.filter((r) => r.bad > 0)
-  if (bad.length) findings.push(finding('audio-nan', 'FAIL', `音の出力が壊れたまま（数値でない値）になった。以後は正しく鳴らない（${bad.length}回）`, { at: bad[0].t, evidence: evidence(bad) }))
+  if (bad.length) {
+    const after = run.filter((r) => r.t > bad[bad.length - 1].t).length
+    findings.push(finding('audio-nan', 'FAIL', `音の出力が壊れた（数値でない値が${bad.length}回）。${after >= 4 ? 'そのあと音は戻った' : '以後は正しく鳴らない'}`, { at: bad[0].t, evidence: evidence(bad) }))
+  }
   const streak = (test) => {
     let cur = []
     let best = []
@@ -82,6 +85,9 @@ export function audioAnalysis(rows, totals) {
   }
   const clip = streak((r) => r.clip > 0.002 && r.peak <= 8)
   if (clip.length >= 4) findings.push(finding('audio-clipping', 'WARN', `音割れが約${(clip.length * 0.25).toFixed(1)}秒続いた（最大 ${Math.max(...clip.map((r) => r.peak)).toFixed(2)}）`, { at: clip[0].t, evidence: evidence(clip) }))
+  // 振り切れ: 音量の上限に張り付くと波形が四角くなり、実効値が最大値とほぼ同じになる（普通の音は0.5以下）
+  const pinned = streak((r) => r.peak > 0.5 && r.peak <= 8 && r.rms > r.peak * 0.85)
+  if (pinned.length >= 6) findings.push(finding('audio-saturated', 'FAIL', `音量の上限に振り切れたままになった（約${Math.round((pinned[pinned.length - 1].t - pinned[0].t) / 1000)}秒、${pinned[0].toneHz}Hz、最大 ${Math.max(...pinned.map((r) => r.peak)).toFixed(2)}、トンネル度合い ${pinned[0].tunnel}）`, { at: pinned[0].t, evidence: evidence(pinned) }))
   // 発振: 1つの周波数がほぼ全部を占める大きな音が、同じ高さで続く
   const tone = streak((r) => r.toneDb !== null && r.toneDb > -1.5 && r.peak > 0.5 && r.peak <= 8 && r.toneHz > 60)
   if (tone.length >= 6 && Math.max(...tone.map((r) => r.toneHz)) - Math.min(...tone.map((r) => r.toneHz)) < 40) {

@@ -122,3 +122,16 @@ test('道路の上なのに路面が無い・地面に埋まる状態を候補�
   assert.deepEqual(physicsFindings([], s({ groundGap: -6 })), [])
   assert.deepEqual(physicsFindings([], s({ roadDrawn: null, groundGap: null })), [])
 })
+test('停止中に流された距離が1mを超えたら不合格にする', () => {
+  const f = physicsFindings([{ t: 1, kind: 'drift', value: 58.2 }, { t: 9, kind: 'drift', value: 0.3 }], [])
+  assert.equal(f.length, 1)
+  assert.match(f[0].message, /58\.2m/)
+})
+test('音量の上限に張り付いた音を見つけ、壊れたあと戻ったかを書き分ける', () => {
+  const row = (i, o) => ({ t: i * 400, state: 'running', peak: 0.2, rms: 0.06, clip: 0, bad: 0, toneHz: 54, toneDb: -5, tunnel: 1, ...o })
+  const rows = Array.from({ length: 40 }, (_, i) => row(i, i > 9 && i < 30 ? { peak: 0.945, rms: 0.944, toneHz: 1227, toneDb: -3.5 } : i === 30 ? { peak: 0, rms: 0, bad: 4096 } : {}))
+  const f = audioAnalysis(rows, null).findings
+  assert.ok(f.some((x) => x.id === 'audio-saturated' && x.severity === 'FAIL'))
+  assert.match(f.find((x) => x.id === 'audio-nan').message, /音は戻った/)
+  assert.ok(!audioAnalysis(rows.slice(0, 9), null).findings.length)
+})

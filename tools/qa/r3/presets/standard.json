@@ -1,6 +1,6 @@
 {
   "title": "代表ルートの走行・計測・画像取得",
   "scenarios": ["boot", "controls", "drive", "shots", "warm-boot"],
-  "unitTests": ["vehicle-dynamics", "player-car", "traffic-driving", "autopilot", "memory-guard", "dynamic-resolution", "r2-claude-loading", "driving-audio", "jump-prepare"],
+  "unitTests": ["vehicle-dynamics", "player-car", "traffic-driving", "autopilot", "memory-guard", "dynamic-resolution", "r2-claude-loading", "driving-audio", "jump-prepare", "tunnel-audio", "r3-performance-recovery"],
   "config": { "driveSec": 60 }
 }

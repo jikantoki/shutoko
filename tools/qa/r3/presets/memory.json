@@ -1,6 +1,6 @@
 {
   "title": "長時間走行・連続ジャンプ・リーク・画質回復",
   "scenarios": ["memory-idle", "memory-laps", "memory-jumps", "memory-menu", "memory-cars", "memory-quality", "memory-weather", "memory-daynight", "memory-drive"],
-  "unitTests": ["memory-guard", "r2-memory-adaptive", "texture-memory", "oom-data-structures"],
+  "unitTests": ["memory-guard", "r2-memory-adaptive", "texture-memory", "oom-data-structures", "r3-performance-recovery"],
   "config": { "durationMin": 10 }
 }

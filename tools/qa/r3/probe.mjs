@@ -190,6 +190,11 @@ export function installProbe(opts) {
       const row = { t, x: Math.round(x), y: Math.round(y * 100) / 100, z: Math.round(z), kmh: Math.round(p.speed * 3.6), road: p.edge?.name || p.edge?.kind || null }
       if (t > qa.expectTeleportUntil) {
         if (moved > vmax * dt * 1.6 + 4) qa.physics.push({ ...row, kind: 'teleport', value: Math.round(moved) })
+        // 速度0のまま位置だけが動く（押し戻し処理などの暴走）
+        if (Math.abs(p.speed) < 0.3 && Math.abs(last.speed) < 0.3 && moved / dt > 1 && moved > 0.1) {
+          const prev = qa.physics[qa.physics.length - 1]
+          if (prev?.kind === 'drift' && t - prev.until < 2500) { prev.value = Math.round((prev.value + moved) * 10) / 10; prev.until = t } else qa.physics.push({ ...row, kind: 'drift', value: Math.round(moved * 10) / 10, until: t, onRoad: p.hit != null })
+        }
         const acc = (p.speed - last.speed) / dt
         if (Math.abs(acc) > 60) qa.physics.push({ ...row, kind: 'accel', value: Math.round(acc), impact: p.crashed > 0 })
         if (last.y - y > 2.5 + Math.abs(p.speed) * dt * 0.35) qa.physics.push({ ...row, kind: 'fall', value: Math.round((last.y - y) * 10) / 10 })

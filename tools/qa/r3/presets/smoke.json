@@ -1,6 +1,6 @@
 {
   "title": "短時間の起動確認",
   "scenarios": ["boot", "controls"],
-  "unitTests": ["vehicle-dynamics", "player-car", "r2-claude-loading"],
+  "unitTests": ["vehicle-dynamics", "player-car", "r2-claude-loading", "tunnel-audio"],
   "config": { "width": 960, "height": 540 }
 }

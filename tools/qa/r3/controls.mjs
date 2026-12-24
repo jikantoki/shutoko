@@ -96,6 +96,21 @@ export async function runControls(s) {
     const r = await s.ev(() => { const p = window.__qa.game().player; return { on: !!p.hit, v: p.speed } })
     add('道路に戻る（リスポーン）', r.on && Math.abs(r.v) < 1 ? 'PASS' : 'FAIL', r.on ? '道路上で停止' : '道路上にいない')
   })
+  // 画面の説明では、どちらの画面も Esc で閉じる
+  for (const name of ['車・ナンバー', '設定']) {
+    await step(`Escで「${name}」を閉じる`, async () => {
+      await s.clearOverlays()
+      await page.locator('.buttons').getByRole('button', { name, exact: true }).click()
+      await page.locator('.panel').waitFor({ timeout: 30000 })
+      const title = () => page.locator('.panel').first().innerText({ timeout: 5000 }).then((t) => t.trim().split('\n')[0].slice(0, 20), () => '')
+      const before = await title()
+      await key.press('Escape')
+      const closed = await page.locator('.panel').waitFor({ state: 'detached', timeout: 15000 }).then(() => true, () => false)
+      const after = closed ? '' : await title()
+      add(`Escで「${name}」を閉じる`, closed ? 'PASS' : 'FAIL', closed ? '閉じた' : after === before ? '閉じない' : `閉じずに別の画面へ替わった（${before} → ${after}）`)
+      if (!closed) await closePanel(page)
+    })
+  }
   await step('車両選択', async () => {
     const before = await s.ev(() => window.__qa.game().player.model)
     const v = await changeCar(s, before === 'moped' ? 0 : 'moped')
@@ -112,6 +127,12 @@ export async function runControls(s) {
   return out
 }
 
+/** 画面を「閉じる」ボタンで閉じる。Esc の割り当ては変えられるので、ほかの試験の前提にしない */
+async function closePanel(page) {
+  await page.locator('.panel').getByRole('button', { name: '閉じる', exact: true }).last().click({ timeout: 30000 })
+  await page.locator('.panel').waitFor({ state: 'detached', timeout: 60000 })
+}
+
 /** 「車・ナンバー」の画面から乗り換える。target は車種（モデル名）か、一覧の番号 */
 export async function changeCar(s, target) {
   const { page } = s
@@ -124,8 +145,7 @@ export async function changeCar(s, target) {
   await page.locator('.panel .models .model').nth(i).click()
   const ride = page.getByRole('button', { name: /に乗る$/ })
   if (await ride.count()) await ride.first().click()
-  await page.keyboard.press('Escape')
-  await page.locator('.panel').waitFor({ state: 'detached', timeout: 30000 })
+  await closePanel(page)
   await s.until((m) => window.__qa.game().player.model === m, CAR_MODELS[i], { wallSec: 20 })
   return s.ev(() => window.__qa.game().player.model)
 }
@@ -142,7 +162,6 @@ async function selectQuality(s, quality) {
   await page.locator('.buttons').getByRole('button', { name: '設定', exact: true }).click()
   await page.locator('.panel select').first().selectOption(quality, { timeout: 30000 })
   const applied = await s.until((l) => window.__qa.game().quality?.label === l, LABEL[quality], { wallSec: 60 })
-  await page.keyboard.press('Escape')
-  await page.locator('.panel').waitFor({ state: 'detached', timeout: 60000 })
+  await closePanel(page)
   return { applied: !!applied, actual: await s.ev(() => window.__qa.game().quality?.label) }
 }

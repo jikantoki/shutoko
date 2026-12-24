@@ -319,6 +319,8 @@ export class Session {
         return !g.pendingJump && Math.hypot(g.player.position.x - t.x, g.player.position.z - t.z) < 60
       }, target, { wallSec })
       seg.movedMs = Date.now() - t0
+      // 着いたあとの動きは異常として見る（停止中の車が流される等）
+      if (ok) await this.ev(() => { window.__qa.expectTeleportUntil = performance.now() + 500 })
       const settled = ok && settle ? await this.settle() : null
       seg.settledMs = settled?.ok ? Date.now() - t0 : null
       seg.left = settled?.left ?? null

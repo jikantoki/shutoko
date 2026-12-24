@@ -21,6 +21,7 @@
     "qa:game": "node tools/qa/r3/run.mjs",
     "qa:compare": "node tools/qa/r3/compare.mjs",
     "qa:routes": "node tools/qa/r3/routes.mjs",
+    "qa:tunnel": "node tools/qa/r3/tunnelStability.mjs",
     "qa:selftest": "node tools/qa/r3/selftest.mjs",
     "qa:test": "node --test \"tools/qa/r3/tests/*.test.mjs\"",
     "data:osm": "node tools/run-data.mjs --label data:osm --out work/osm/c1_area.geojson -- python3 tools/osm/extract_osm.py",
