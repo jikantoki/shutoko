@@ -187,7 +187,13 @@ assert(finalIoGapMs(5_000, 5_000) === IO_GAP_MAX_MS, '合間は最大60ms')
   assert(rows.length === names.length, `残作業の項目数が一致（${names.length}）`)
   const systems = names.filter((n) => !['deferred', 'firstQueue', 'sweep'].includes(n))
   assert(systems.every((n) => rows[names.indexOf(n)].includes(`this.${n}`)), '名前と並びが一致')
-  assert(systems.length === 15, '15系統すべてを数えている（除外していない）')
+  const expected = [
+    'roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking',
+    'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns',
+    'rooftopBillboards', 'largeFacilities', 'guideSigns',
+  ]
+  assert(systems.length === expected.length && expected.every((n) => systems.includes(n)),
+    '案内標識を含む16系統すべてを数えている')
 }
 
 console.log('すべて成功')

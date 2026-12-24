@@ -10,7 +10,8 @@
 import { buildTile, type BuildingRequest, type BuildingResponse } from './buildingGeometry.ts'
 
 self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
-  const { key, buffer } = ev.data
+  const { key, buffer, ack } = ev.data
+  if (ack) (self as unknown as Worker).postMessage({ key, started: true })
   let r: BuildingResponse
   try {
     r = buildTile(key, buffer)

@@ -44,6 +44,15 @@
  * 配置前に近傍の営業時間タイルを ensure する。不明な施設は住宅以外として
  * 10:00-20:00が既定。ホテル・警察・消防・病院・公衆トイレは24時間、
  * 地下鉄入口は5:00-24:00とする。
+ *
+ * 参照データ（店の重複確認・営業時間）の取得は直列に待たない。
+ * 候補座標から本当に必要な参照タイルだけを列挙し（店30m・営業時間40m）、
+ * 施設タイルが判明した時点で全タイル分を一括先読みする
+ * （facilityPrefetch/dependencyTiles.ts）。配置自体も resident の
+ * onAdd から切り離し、依存が揃ったタイルから順に配置する。
+ * 低fpsで await の再開がフレームをまたいでも、タイル枚数ぶんの
+ * 直列待機にはならない。失敗した参照タイルは静止中でも再試行し、
+ * 揃うまでは重複判定・配置を確定しない。
  */
 import * as THREE from 'three'
 import { TextureLayers } from './textureLayers.ts'
@@ -54,7 +63,8 @@ import { chainOf, fuelChainOf } from './shopChains.ts'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir, showTile, sortByDistance } from './frontFilter.ts'
-import { LEGACY_TILE_KEY, PointTileResident, PointTileSource, pointTileDistance } from './pointTiles.ts'
+import { LEGACY_TILE_KEY, PointTileResident, PointTileSource, pointTileDistance, pointTilesInRadius } from './pointTiles.ts'
+import { RefLoadQueue, refTileCenter, refTileKeysNearPoints, refTilePriority } from './facilityPrefetch/dependencyTiles.ts'
 import {
   ALWAYS_OPEN,
   DEFAULT_NON_RESIDENTIAL,
@@ -142,6 +152,9 @@ const RETAIN_MARGIN = 600
 const DEDUP_DIST = 50
 /** 店と同名の重複除去半径（m）と格子の一辺 */
 const SHOP_DEDUP_DIST = 30
+/** 営業時間の対応付け半径（m。openingHours.ts の名前一致40mに合わせる） */
+const HOURS_REF_DIST = 40
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const normName = (n: string) => (n ?? '').replace(/[\s　]/g, '')
 
@@ -210,12 +223,18 @@ interface ShopRef {
   norm: string
 }
 
+interface PlacementJob {
+  sourceKey: string
+  source: PointTileSource
+  key: string
+  cancelled: boolean
+}
+
 export class Facilities {
   readonly group = new THREE.Group()
   /** 内部400mタイル（キー → タイル）。配置アイテムがある分だけ存在する */
   private tiles = new Map<string, Tile>()
   private litBucket = -1
-  private pendingWorkCount = 0
   private boardGeo = new THREE.BoxGeometry(3.6, 0.9, 0.1)
   private postGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 8)
   private postMat = new THREE.MeshStandardMaterial({ color: 0x6a6f76, roughness: 0.6, metalness: 0.5 })
@@ -236,7 +255,9 @@ export class Facilities {
   private roads: NearestRoadIndex
   private terrain: Terrain | null
   private hours: OpeningHoursIndex | null
+  private hoursSource: PointTileSource | null
   private mainSource: PointTileSource
+  private buildingSource: PointTileSource | null
   private shopsSource: PointTileSource | null
   private mainResident: PointTileResident<{ facilities?: Facility[] }>
   private buildingResident: PointTileResident<{ buildings?: [number, number, number, string][] }> | null
@@ -257,6 +278,19 @@ export class Facilities {
   private lastX = 0
   private lastZ = 0
   private lastFetchRadius = VIEW_DIST
+  private lastRetainRadius = Infinity
+  private lastViewRadius = 0
+  private lastFront: FrontDir | null = null
+  /** 参照タイル（店・営業時間）の共有取得キュー。先読みと配置時要求で共有する */
+  private refQueue = new RefLoadQueue(6)
+  /** manifest の一時障害で参照計画を待っている件数 */
+  private refManifestPending = 0
+  /** resident の onAdd から切り離した配置ジョブ（由来キー → ジョブ） */
+  private placementJobs = new Map<string, PlacementJob>()
+  private lastPrefetchX = Infinity
+  private lastPrefetchZ = Infinity
+  private lastPrefetchRadius = -1
+  private prefetchStatsData = { batches: 0, plannedShopKeys: 0, plannedHoursKeys: 0, skippedAbsentKeys: 0 }
   private lastShopSyncX = Infinity
   private lastShopSyncZ = Infinity
   /** update から単独で走らせた店同期の進行中件数（残件に数える） */
@@ -269,68 +303,428 @@ export class Facilities {
     net: RoadNetwork
     terrain: Terrain | null
     hours: OpeningHoursIndex | null
+    hoursSource?: PointTileSource | null
   }) {
     this.mainSource = opts.mainSource
+    this.buildingSource = opts.buildingSource
     this.shopsSource = opts.shopsSource
     this.terrain = opts.terrain
     this.hours = opts.hours
+    this.hoursSource = opts.hoursSource ?? null
     this.roads = new NearestRoadIndex(opts.net)
+    // onAdd では配置完了まで待たない。ジョブとして登録してすぐ返し、
+    // 参照データが揃ったタイルから配置する（resident の直列ループが
+    // 1枚の参照待ちで後続タイル全部を止めないため）。破棄時は
+    // ジョブを取り消し、遅れて配置が復活しないようにする
     this.mainResident = new PointTileResident(
       opts.mainSource,
-      async (key, data) => {
-        await this.ensureRefs(opts.mainSource, key)
-        this.addCandidates(`main:${key}`, data?.facilities ?? [], 1, false)
+      (key, data) => {
+        this.queuePlacement(opts.mainSource, `main:${key}`, key, data?.facilities ?? [], 1, false)
       },
-      (key) => this.removeSourceTile(`main:${key}`),
+      (key) => {
+        this.cancelPlacement(`main:${key}`)
+        this.removeSourceTile(`main:${key}`)
+      },
     )
     this.buildingResident = opts.buildingSource
       ? new PointTileResident(
           opts.buildingSource,
-          async (key, data) => {
-            await this.ensureRefs(opts.buildingSource!, key)
-            this.addCandidates(`bld:${key}`, buildingFacilities(data?.buildings ?? []), 2, true)
+          (key, data) => {
+            this.queuePlacement(
+              opts.buildingSource!,
+              `bld:${key}`,
+              key,
+              buildingFacilities(data?.buildings ?? []),
+              2,
+              true,
+            )
           },
-          (key) => this.removeSourceTile(`bld:${key}`),
+          (key) => {
+            this.cancelPlacement(`bld:${key}`)
+            this.removeSourceTile(`bld:${key}`)
+          },
         )
       : null
   }
 
   /**
-   * データタイル1枚分の配置前に、その範囲の店名（重複除去）と営業時間を
-   * 近傍タイルから取り込む。タイル内の候補から30m（店）・40m（営業時間）以内の
-   * 参照が全部入る半径にする。疑似タイル（旧形式の全域）はプレイヤー周辺分でよい
-   * （参照側も旧形式なら全域が入る。混在時は update の店同期と昇格時の再判定で追随）。
+   * 配置ジョブを登録する。参照データ（店・営業時間）が揃ったタイルから
+   * 配置し、resident の直列ループを塞がない。同じ由来タイルの再登録は
+   * 旧ジョブを取り消して置換する。失敗時は部分配置を掃除して再試行し、
+   * 保持半径の外へ出た分は配置しない／配置してもすぐ外す
+   * （古い位置の施設が遅れて復活しないため）。
    */
-  private async ensureRefs(source: PointTileSource, key: string): Promise<void> {
-    let cx = this.lastX
-    let cz = this.lastZ
-    let radius = this.lastFetchRadius + SHOP_DEDUP_DIST
-    if (key !== LEGACY_TILE_KEY) {
-      const [tx, tz] = key.split('_').map(Number)
-      cx = (tx + 0.5) * source.tileSize
-      cz = (tz + 0.5) * source.tileSize
-      radius = source.tileSize * 0.71 + 100
+  private queuePlacement(
+    source: PointTileSource,
+    sourceKey: string,
+    key: string,
+    facilities: Facility[],
+    priority: number,
+    buildingDerived: boolean,
+  ): void {
+    this.cancelPlacement(sourceKey)
+    const job: PlacementJob = { sourceKey, source, key, cancelled: false }
+    this.placementJobs.set(sourceKey, job)
+    void (async () => {
+      let failures = 0
+      try {
+        while (!job.cancelled) {
+          try {
+            const ok = await this.ensureRefs(source, key, facilities)
+            if (job.cancelled) return
+            if (!ok) {
+              if (this.placementFar(source, key)) return
+              await sleepMs(500)
+              continue
+            }
+            this.addCandidates(sourceKey, facilities, priority, buildingDerived)
+            if (this.placementFar(source, key)) this.removeSourceTile(sourceKey)
+            return
+          } catch (e) {
+            console.warn('[施設] タイルの配置に失敗。再試行する', sourceKey, e)
+            this.removeSourceTile(sourceKey)
+            failures++
+            await sleepMs([500, 1500, 4000][Math.min(failures - 1, 2)])
+          }
+        }
+      } finally {
+        if (this.placementJobs.get(sourceKey) === job) this.placementJobs.delete(sourceKey)
+      }
+    })()
+  }
+
+  private cancelPlacement(sourceKey: string): void {
+    const job = this.placementJobs.get(sourceKey)
+    if (!job) return
+    job.cancelled = true
+    this.placementJobs.delete(sourceKey)
+  }
+
+  private placementFar(source: PointTileSource, key: string): boolean {
+    if (key === LEGACY_TILE_KEY) return false
+    return pointTileDistance(key, source.tileSize, this.lastX, this.lastZ) > this.lastRetainRadius
+  }
+
+  private placementJobCount(prefix: string): number {
+    let n = 0
+    for (const key of this.placementJobs.keys()) if (key.startsWith(prefix)) n++
+    return n
+  }
+
+  /**
+   * データタイル1枚分の配置前に、候補から本当に必要な参照タイルだけを
+   * 取り込む。店は同名30m、営業時間は名前一致40mが判定範囲なので、
+   * 候補座標からその範囲に入りうるタイルだけを列挙する
+   * （以前はタイル中心半径810m分の全参照タイルを待っていた）。
+   * 疑似タイル（旧形式の全域）は候補が全域に散るため、従来どおり
+   * プレイヤー周辺分でよい。戻り値 false は取り消し・遠方化のときだけ
+   * （取得失敗はキュー側で再試行し、揃うまで解決しない）。
+   */
+  private async ensureRefs(source: PointTileSource, key: string, facilities: Facility[]): Promise<boolean> {
+    if (key === LEGACY_TILE_KEY) {
+      const radius = this.lastFetchRadius + SHOP_DEDUP_DIST
+      const [shopsOk, hoursOk] = await Promise.all([
+        this.shopsSource
+          ? this.refQueue.enqueue('shop:__legacy__', this.lastX, this.lastZ, 0, async () => {
+              await this.syncShopsRadius(this.lastX, this.lastZ, radius)
+              return true
+            })
+          : Promise.resolve(true),
+        this.hours
+          ? this.refQueue.enqueue('hours:__legacy__', this.lastX, this.lastZ, 0, () =>
+              this.loadHoursRadius(radius),
+            )
+          : Promise.resolve(true),
+      ])
+      return shopsOk && hoursOk
     }
-    await Promise.all([
-      this.syncShops(cx, cz, radius),
-      this.hours ? this.hours.ensure(cx, cz, radius) : Promise.resolve(),
+    const center = refTileCenter(key, source.tileSize)
+    return this.loadRefsForPoints(facilities, center.x, center.z)
+  }
+
+  /**
+   * 候補群に必要な店・営業時間タイルを一括で要求する。
+   * manifest に無いキー（その場所にデータが無い）は取得せず、
+   * manifest に在るのに読めなかったキーだけを失敗として再試行する
+   * （「データなし」と「取得失敗」を区別するため）。
+   * 同じ参照タイルへの要求はキューで共有され、重複取得しない。
+   */
+  private async loadRefsForPoints(points: Facility[], centerX: number, centerZ: number): Promise<boolean> {
+    const shopPoints = points.filter((f) => normName(f.name))
+    const wantShops = !!this.shopsSource && !this.shopsSource.gated && shopPoints.length > 0
+    const wantHours = !!this.hours && points.length > 0
+    if (!wantShops && !wantHours) return true
+
+    // manifest の一時障害（pointTiles 側で null 未確定）では、タイル形式か
+    // 旧形式か・タイルサイズが分からないため計画せず、間隔を空けて
+    // 取り直す。遠ざかったら諦める（タイマーを残さない）
+    let [shopsManifest, hoursManifest] = await Promise.all([
+      wantShops ? this.shopsSource!.init().catch(() => null) : Promise.resolve(null),
+      wantHours && this.hoursSource ? this.hoursSource.init().catch(() => null) : Promise.resolve(null),
     ])
+    const transient = () =>
+      (wantShops && !shopsManifest && !this.shopsSource!.isLegacy) ||
+      (wantHours && !!this.hoursSource && !hoursManifest && !this.hoursSource.isLegacy)
+    if (transient()) {
+      this.refManifestPending++
+      try {
+        let attempt = 0
+        while (transient()) {
+          if (Math.hypot(centerX - this.lastX, centerZ - this.lastZ) > this.lastRetainRadius + 2000) {
+            return false
+          }
+          await sleepMs([500, 1500, 4000][Math.min(attempt++, 2)])
+          ;[shopsManifest, hoursManifest] = await Promise.all([
+            wantShops ? this.shopsSource!.init().catch(() => null) : Promise.resolve(null),
+            wantHours && this.hoursSource
+              ? this.hoursSource.init().catch(() => null)
+              : Promise.resolve(null),
+          ])
+        }
+      } finally {
+        this.refManifestPending--
+      }
+    }
+
+    interface RefTask {
+      id: string
+      cx: number
+      cz: number
+      priority: number
+      load: () => Promise<boolean>
+    }
+    const tasks: RefTask[] = []
+    if (wantShops) {
+      const source = this.shopsSource!
+      if (shopsManifest) {
+        const keys = refTileKeysNearPoints(shopPoints, source.tileSize, SHOP_DEDUP_DIST)
+        for (const key of keys) {
+          if (!(key in shopsManifest.tiles)) {
+            this.prefetchStatsData.skippedAbsentKeys++
+            continue
+          }
+          this.prefetchStatsData.plannedShopKeys++
+          const c = refTileCenter(key, source.tileSize)
+          tasks.push({
+            id: `shop:${key}`,
+            cx: c.x,
+            cz: c.z,
+            priority: refTilePriority(key, source.tileSize, this.lastX, this.lastZ, this.lastFront),
+            load: () => this.loadShopRef(key),
+          })
+        }
+      } else {
+        // 旧形式（全域JSONの疑似タイル）。プレイヤー周辺分を取り込む
+        tasks.push({
+          id: 'shop:__legacy__',
+          cx: this.lastX,
+          cz: this.lastZ,
+          priority: 0,
+          load: async () => {
+            await this.syncShopsRadius(this.lastX, this.lastZ, this.lastFetchRadius + SHOP_DEDUP_DIST)
+            return true
+          },
+        })
+      }
+    }
+    if (wantHours) {
+      if (this.hoursSource && hoursManifest) {
+        const source = this.hoursSource
+        const keys = refTileKeysNearPoints(points, source.tileSize, HOURS_REF_DIST)
+        for (const key of keys) {
+          if (!(key in hoursManifest.tiles)) {
+            this.prefetchStatsData.skippedAbsentKeys++
+            continue
+          }
+          this.prefetchStatsData.plannedHoursKeys++
+          const c = refTileCenter(key, source.tileSize)
+          tasks.push({
+            id: `hours:${key}`,
+            cx: c.x,
+            cz: c.z,
+            priority: refTilePriority(key, source.tileSize, this.lastX, this.lastZ, this.lastFront),
+            load: () => this.loadHoursRef(key),
+          })
+        }
+      } else {
+        tasks.push({
+          id: 'hours:__legacy__',
+          cx: this.lastX,
+          cz: this.lastZ,
+          priority: 0,
+          load: () => this.loadHoursRadius(this.lastFetchRadius + HOURS_REF_DIST),
+        })
+      }
+    }
+    // 近い順に投入する（キューの同時実行枠を足元から使うため）
+    tasks.sort((a, b) => a.priority - b.priority)
+    const results = await Promise.all(
+      tasks.map((t) => this.refQueue.enqueue(t.id, t.cx, t.cz, t.priority, t.load)),
+    )
+    return results.every(Boolean)
+  }
+
+  /** 店参照タイル1枚を取り込む。読めなければ false（キューが再試行する） */
+  private async loadShopRef(key: string): Promise<boolean> {
+    if (!this.shopsSource) return true
+    if (this.shopTiles.has(key)) return true
+    const c = refTileCenter(key, this.shopsSource.tileSize)
+    const tiles = await this.shopsSource.ensure<{ shops?: { x: number; z: number; name: string }[] }>(
+      c.x,
+      c.z,
+      0,
+    )
+    const tile = tiles.find((t) => t.key === key)
+    if (!tile) return false
+    this.addShopTile(tile.key, tile.data?.shops ?? [])
+    this.flushDirty()
+    return true
+  }
+
+  /** 営業時間参照タイル1枚を取り込む。読めなければ false（キューが再試行する） */
+  private async loadHoursRef(key: string): Promise<boolean> {
+    if (!this.hours) return true
+    const tileSize = this.hoursSource?.tileSize ?? 1000
+    const c = refTileCenter(key, tileSize)
+    await this.hours.ensure(c.x, c.z, 0)
+    // 索引へ入ったかは取得源のキャッシュで確かめる（ensure は成否を返さないため）
+    return !this.hoursSource || this.hoursSource.data(key) !== undefined
+  }
+
+  /** プレイヤー周辺の営業時間を取り込む（旧形式・混在時の半径指定版） */
+  private async loadHoursRadius(radius: number): Promise<boolean> {
+    if (!this.hours) return true
+    await this.hours.ensure(this.lastX, this.lastZ, radius)
+    if (!this.hoursSource) return true
+    const manifest = await this.hoursSource.init().catch(() => null)
+    if (manifest) {
+      return pointTilesInRadius(manifest, this.lastX, this.lastZ, radius).every(
+        (key) => this.hoursSource!.data(key) !== undefined,
+      )
+    }
+    return !this.hoursSource.isLegacy || this.hoursSource.data(LEGACY_TILE_KEY) !== undefined
+  }
+
+  /**
+   * 近傍の施設・建物名タイルが判明した時点で、その候補全部に必要な
+   * 参照タイルを一括先読みする。取得源は resident と共有するため
+   * 施設タイル自体の二重取得にはならない。配置済み・配置ジョブ登録済みの
+   * タイル分は除く。先読み範囲は既存の取得半径内だけに留め、
+   * 表示範囲の外を余分に読まない。
+   */
+  private prefetchRefs(x: number, z: number, fetchRadius: number, retainRadius: number): void {
+    if (Math.hypot(x - this.lastPrefetchX, z - this.lastPrefetchZ) < 200 &&
+        fetchRadius === this.lastPrefetchRadius) return
+    this.lastPrefetchX = x
+    this.lastPrefetchZ = z
+    this.lastPrefetchRadius = fetchRadius
+    this.prefetchStatsData.batches++
+    const configs: {
+      source: PointTileSource
+      prefix: string
+      extract: (data: never) => Facility[]
+    }[] = [
+      {
+        source: this.mainSource,
+        prefix: 'main:',
+        extract: (data: { facilities?: Facility[] }) => data?.facilities ?? [],
+      },
+    ]
+    if (this.buildingSource) {
+      configs.push({
+        source: this.buildingSource,
+        prefix: 'bld:',
+        extract: (data: { buildings?: [number, number, number, string][] }) =>
+          buildingFacilities(data?.buildings ?? []),
+      })
+    }
+    for (const config of configs) {
+      void config.source
+        .ensure(x, z, fetchRadius)
+        .then((tiles) => {
+          const points: Facility[] = []
+          for (const tile of tiles) {
+            if (tile.key === LEGACY_TILE_KEY) continue
+            if (pointTileDistance(tile.key, config.source.tileSize, x, z) > retainRadius) continue
+            const sourceKey = `${config.prefix}${tile.key}`
+            if (this.candidatesBySource.has(sourceKey) || this.placementJobs.has(sourceKey)) continue
+            points.push(...config.extract(tile.data as never))
+          }
+          if (points.length) void this.loadRefsForPoints(points, x, z)
+        })
+        .catch((e) => console.warn('[施設] 参照データの先読みに失敗', e))
+    }
   }
 
   /**
    * 店タイルを取り込んで店名格子へ足す。後から来た店と重なる配置済み施設は抑制する。
-   * 配置時の ensureRefs 経由は resident の残件に含まれるため数えず、update から
-   * 単独で走らせる分だけ track=true で残件に数える（取得中に完了扱いにしないため）。
+   * update から単独で走らせる分だけ track=true で残件に数える
+   * （取得中に完了扱いにしないため）。
+   * タイル形式では参照キュー経由で取得し、配置時の参照取得・先読みと
+   * 共有する（同じタイルを別経路で再試行して通信を増幅させない）。
+   * 失敗はキューの再試行で静止中も復帰し、揃うまで完了にしない。
    */
   private async syncShops(x: number, z: number, radius: number, track = false): Promise<void> {
     if (!this.shopsSource) return
     if (track) this.shopSyncPending++
     try {
-      const tiles = await this.shopsSource.ensure<{ shops?: { x: number; z: number; name: string }[] }>(x, z, radius)
-      for (const tile of tiles) this.addShopTile(tile.key, tile.data?.shops ?? [])
-      this.flushDirty()
+      const manifest = this.shopsSource.init
+        ? await this.shopsSource.init().catch(() => null)
+        : null
+      if (manifest) {
+        const source = this.shopsSource
+        const keys = pointTilesInRadius(manifest, x, z, radius)
+          .filter((key) => !this.shopTiles.has(key))
+          .sort(
+            (a, b) =>
+              refTilePriority(a, source.tileSize, x, z, this.lastFront) -
+              refTilePriority(b, source.tileSize, x, z, this.lastFront),
+          )
+        const results = await Promise.all(
+          keys.map((key) => {
+            const c = refTileCenter(key, source.tileSize)
+            return this.refQueue.enqueue(
+              `shop:${key}`,
+              c.x,
+              c.z,
+              refTilePriority(key, source.tileSize, x, z, this.lastFront),
+              () => this.loadShopRef(key),
+            )
+          }),
+        )
+        if (!results.every(Boolean)) throw new Error('店タイルの取得が取り消された')
+        return
+      }
+      if (this.shopsSource.isLegacy) {
+        const ok = await this.refQueue.enqueue('shop:__legacy__', x, z, 0, async () => {
+          await this.syncShopsRadius(x, z, radius)
+          return true
+        })
+        if (!ok) throw new Error('店データ（旧形式）の取得が取り消された')
+        return
+      }
+      // manifest 一時障害・取得源が init を持たない場合の従来経路
+      await this.syncShopsRadius(x, z, radius)
     } finally {
       if (track) this.shopSyncPending--
+    }
+  }
+
+  /** 半径内の店タイルをまとめて取り込む（旧形式・混在時の従来経路） */
+  private async syncShopsRadius(x: number, z: number, radius: number): Promise<void> {
+    if (!this.shopsSource) return
+    const [manifest, tiles] = await Promise.all([
+      this.shopsSource.init ? this.shopsSource.init().catch(() => null) : Promise.resolve(null),
+      this.shopsSource.ensure<{ shops?: { x: number; z: number; name: string }[] }>(x, z, radius),
+    ])
+    for (const tile of tiles) this.addShopTile(tile.key, tile.data?.shops ?? [])
+    this.flushDirty()
+    if (manifest) {
+      const got = new Set(tiles.map((t) => t.key))
+      const missing = pointTilesInRadius(manifest, x, z, radius).filter((key) => !got.has(key))
+      if (missing.length) throw new Error(`店タイルを取得できなかった: ${missing.join(',')}`)
+    } else if (this.shopsSource.isLegacy && !tiles.length) {
+      throw new Error('店データ（旧形式）を取得できなかった')
     }
   }
 
@@ -674,10 +1068,52 @@ export class Facilities {
     for (const mesh of tile.boardMeshes) (mesh.geometry.getAttribute('aLit') as THREE.InstancedBufferAttribute).needsUpdate = true
   }
 
-  /** 最終処理ダイアログ用: 直近の update でまだ生成できていない件数 */
+  /**
+   * 最終処理ダイアログ用: まだ終わっていない作業件数。
+   * 未構築タイルは直近 update の集計ではなくその場で数える
+   * （非同期配置で update の間に増えた分を完了扱いにしないため）。
+   * resident の取得中と配置ジョブは同じタイルの作業なので
+   * 系統ごとに大きい方だけを数え、二重計上しない。参照取得だけが
+   * 残っている場合も0にならないよう1件として数える。
+   */
   get pendingWork(): number {
-    return this.pendingWorkCount + this.shopSyncPending +
-      this.mainResident.pendingWork + (this.buildingResident?.pendingWork ?? 0)
+    let unbuilt = 0
+    for (const t of this.tiles.values()) {
+      if (t.built) continue
+      const d = Math.hypot(t.cx - this.lastX, t.cz - this.lastZ) - TILE * 0.71
+      if (this.lastViewRadius > 0 && d < this.lastViewRadius) unbuilt++
+    }
+    const mainWork = Math.max(this.mainResident.pendingWork, this.placementJobCount('main:'))
+    const buildingWork = Math.max(
+      this.buildingResident?.pendingWork ?? 0,
+      this.placementJobCount('bld:'),
+    )
+    const refWork =
+      (this.refQueue.pendingCount > 0 || this.refManifestPending > 0) &&
+      mainWork + buildingWork + this.shopSyncPending === 0
+        ? 1
+        : 0
+    return unbuilt + this.shopSyncPending + mainWork + buildingWork + refWork
+  }
+
+  /**
+   * 終了処理。進行中の参照取得・配置ジョブを取り消し、タイマーを残さない。
+   * 遅れて配置が復活することもない。再利用は想定せず、作り直す場合は
+   * Facilities.load から新しいインスタンスを作る（取得源は共有される）。
+   */
+  dispose(): void {
+    for (const job of [...this.placementJobs.values()]) this.cancelPlacement(job.sourceKey)
+    this.refQueue.dispose()
+  }
+
+  /** 参照先読みの計測値（最終読み込みの内訳・検証用） */
+  get facilityPrefetchStats() {
+    return {
+      ...this.refQueue.stats,
+      ...this.prefetchStatsData,
+      manifestPending: this.refManifestPending,
+      placementJobs: this.placementJobs.size,
+    }
   }
 
   /** 近くのタイルだけ表示し、その看板を作る。遠ざかったタイルは捨てる */
@@ -692,6 +1128,20 @@ export class Facilities {
     this.lastX = x
     this.lastZ = z
     this.lastFetchRadius = fetchRadius
+    this.lastRetainRadius = retainRadius
+    this.lastViewRadius = view
+    this.lastFront = front ?? null
+    // 遠距離ジャンプで不要になった参照取得・配置ジョブを取り消す
+    // （古い位置の施設が遅れて配置・復活しないため）
+    this.refQueue.cancelWhere(
+      (e) => Math.hypot(e.cx - x, e.cz - z) > retainRadius + this.mainSource.tileSize * 2,
+    )
+    for (const job of [...this.placementJobs.values()]) {
+      if (this.placementFar(job.source, job.key)) this.cancelPlacement(job.sourceKey)
+    }
+    // resident より先に参照先読みを始める。施設タイルの取得は共有され、
+    // 判明した候補分の店・営業時間を一括で要求する
+    this.prefetchRefs(x, z, fetchRadius, retainRadius)
     this.mainResident.update(x, z, fetchRadius, retainRadius)
     this.buildingResident?.update(x, z, fetchRadius, retainRadius)
     this.pruneShops(x, z, retainRadius)
@@ -711,7 +1161,6 @@ export class Facilities {
     // 施設数が増えた（約2.9万件）ため、1回の更新で作るタイル数を抑えて
     // テクスチャ生成のスパイクを防ぐ（近い順に作るので見た目の遅れは小さい）
     let budget = 6
-    this.pendingWorkCount = 0
     const sorted = sortByDistance([...this.tiles.values()], x, z)
     for (const t of sorted) {
       const d = Math.hypot(t.cx - x, t.cz - z) - TILE * 0.71
@@ -720,10 +1169,7 @@ export class Facilities {
         if (!t.built && budget > 0) {
           this.buildTile(t)
           budget--
-          // 構築に失敗したら未構築のまま残件に数え、次の update で再試行する
-          if (!t.built) this.pendingWorkCount++
-        } else if (!t.built) {
-          this.pendingWorkCount++
+          // 構築に失敗したら未構築のまま残り、pendingWork がその場で数える
         }
         if (t.built && t.litBucket !== bucket) this.applyLit(t, bucket)
         if (t.built && t.group.visible) {
@@ -965,21 +1411,36 @@ export class Facilities {
     const shopsSource = shopsUrl !== url ? PointTileSource.for(shopsUrl) : null
     const hoursUrl = url.replace(/facilities\/(facilities|auto)\.json$/, 'extras/opening-hours.json')
 
-    const manifest = await mainSource.init()
-    if (!manifest) {
+    const hoursSource = hoursUrl !== url ? PointTileSource.for(hoursUrl) : null
+    // manifest 群（施設・建物名・店・営業時間）は互いに独立なので並列に読む。
+    // 以前は施設→営業時間と直列で、低fpsでは段数ぶんフレームをまたいだ。
+    // 店・営業時間の manifest を先に知ることで、参照タイルの要否と
+    // タイルサイズを配置前に正確に判定できる
+    const [manifest, buildingManifest, hours] = await Promise.all([
+      mainSource.init().catch(() => null),
+      buildingSource ? buildingSource.init().catch(() => null) : Promise.resolve(null),
+      // 営業時間（extras/opening-hours.json。読めなければカテゴリごとの既定）
+      hoursUrl !== url ? OpeningHoursIndex.load(hoursUrl) : Promise.resolve(null),
+      shopsSource ? shopsSource.init().catch(() => null) : Promise.resolve(null),
+      hoursSource ? hoursSource.init().catch(() => null) : Promise.resolve(null),
+    ])
+    if (!manifest && mainSource.isLegacy) {
       // 旧形式フォールバック: 旧JSONが在るか確かめる（在れば疑似タイルとして
-      // update 時に配置される）。施設データが無くても建物名由来の分は出す
+      // update 時に配置される）。施設データが無くても建物名由来の分は出す。
+      // manifest の一時障害（isLegacy でない null）では旧形式と決めつけず、
+      // resident の再試行に任せてインスタンスを返す
       const mainTiles = await mainSource.ensure(0, 0, 0)
       if (!mainTiles.length) {
         console.warn('[施設] facilities.json の読み込みに失敗（manifestも旧JSONも無い）', url)
         if (!buildingSource || buildingSource.gated) return null
-        const buildingManifest = await buildingSource.init()
-        if (!buildingManifest && !(await buildingSource.ensure(0, 0, 0)).length) return null
+        if (
+          !buildingManifest &&
+          buildingSource.isLegacy &&
+          !(await buildingSource.ensure(0, 0, 0)).length
+        ) return null
       }
     }
-    // 営業時間（extras/opening-hours.json。読めなければカテゴリごとの既定）
-    const hours = hoursUrl !== url ? await OpeningHoursIndex.load(hoursUrl) : null
-    return new Facilities({ mainSource, buildingSource, shopsSource, net, terrain, hours })
+    return new Facilities({ mainSource, buildingSource, shopsSource, net, terrain, hours, hoursSource })
   }
 }
 

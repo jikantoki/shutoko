@@ -34,11 +34,16 @@ import {
 export interface BuildingRequest {
   key: string
   buffer: ArrayBuffer
+  /** Worker内待ちの2枚目以降だけ、処理開始を通知させる（滞留判定を正確にする） */
+  ack?: boolean
 }
 
 /** Worker からの返答。形状づくりに失敗したタイルは error だけを返す
  * （1枚の破損タイルで Worker 全体を無効化しないため。2026-12-24） */
-export type BuildingResponse = BuildingResult | { key: string; error: string }
+export type BuildingResponse =
+  | BuildingResult
+  | { key: string; error: string }
+  | { key: string; started: true }
 
 export interface BuildingResult {
   key: string

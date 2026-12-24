@@ -331,7 +331,7 @@ const POINT_TILE_FILES = [
 const FINAL_WORK_NAMES = [
   'deferred', 'roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking',
   'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns', 'rooftopBillboards',
-  'largeFacilities', 'firstQueue', 'sweep',
+  'largeFacilities', 'guideSigns', 'firstQueue', 'sweep',
 ] as const
 
 export class Game {
@@ -1055,7 +1055,10 @@ export class Game {
       { label: '標識を組み立て中…', run: async () => {
         if (!this.disposed) {
           const exitsData = await exitsPromise
-          this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [], boundaries)
+          if (this.disposed) return
+          this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [], boundaries, {
+            focus: { x: this.streamCx, z: this.streamCz, front: this.streamFront },
+          })
           this.scene.add(this.guideSigns.root)
           this.regSigns = new RegSigns(this.net)
           this.scene.add(this.regSigns.root)
@@ -1592,6 +1595,7 @@ export class Game {
     const decision = this.memoryController.update({
       ...sample, atMs: performance.now(), gpuEstimatedBytes: null,
     }, budget)
+    this.buildings?.setMemoryPressure(Math.max(decision.cpuPressure, decision.gpuPressure))
     const stage = decision.stage
     const previous = this.memoryStage
     this.memoryStage = stage
@@ -1764,6 +1768,7 @@ export class Game {
     w[i++] = this.buildingSigns?.pendingWork ?? 0
     w[i++] = this.rooftopBillboards?.pendingWork ?? 0
     w[i++] = this.largeFacilities?.pendingWork ?? 0
+    w[i++] = this.guideSigns?.pendingWork ?? 0
     // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
     w[i++] = this.firstStreamDone ? 0 : this.streamQueue.length
     w[i++] = this.sweepGate.pendingWork
@@ -6232,6 +6237,10 @@ export class Game {
     window.removeEventListener('pointermove', this.onPointerMove)
     window.removeEventListener('pointerup', this.onPointerUp)
     window.removeEventListener('pointercancel', this.onPointerUp)
+    this.guideSigns?.dispose()
+    this.guideSigns = null
+    this.facilities?.dispose()
+    this.autoFacilities?.dispose()
     this.buildings?.dispose()
     ui.worldMap = null
     ui.mapLive = null
