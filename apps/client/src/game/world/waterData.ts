@@ -107,6 +107,22 @@ async function fetchJson(url: string): Promise<unknown | null> {
   }
 }
 
+/**
+ * 失敗（null）の結果はキャッシュに残さない。一時的な取得失敗を
+ * 覚えたままだと、呼び出し側が再試行しても二度と読めなくなるため
+ * （dataCache.ts の loadJsonCached と同じ扱い）。同時呼び出しの
+ * 共有は保たれる。解放後に始まった別リクエストは消さない。
+ */
+function evictOnNull<T>(
+  cache: Map<string, Promise<T | null>>,
+  key: string,
+  p: Promise<T | null>,
+): void {
+  void p.then((data) => {
+    if (data === null && cache.get(key) === p) cache.delete(key)
+  })
+}
+
 /** data/water/manifest.json を読む。無ければ null（旧形式データ） */
 export function loadWaterManifest(baseUrl: string): Promise<WaterManifest | null> {
   const base = trimBase(baseUrl)
@@ -114,6 +130,7 @@ export function loadWaterManifest(baseUrl: string): Promise<WaterManifest | null
   if (!p) {
     p = fetchJson(`${base}/manifest.json`).then(parseWaterManifest)
     manifestCache.set(base, p)
+    evictOnNull(manifestCache, base, p)
   }
   return p
 }
@@ -123,19 +140,25 @@ export function loadWaterTile(baseUrl: string, key: string): Promise<WaterData |
   const base = trimBase(baseUrl)
   const cacheKey = `${base}|${key}`
   let p = tileCache.get(cacheKey)
-  if (!p) {
-    p = fetchJson(`${base}/tiles/${key}.json`).then((raw) => {
-      const data = raw as WaterData | null
-      return data && Array.isArray(data.polygons) ? data : null
-    })
+  if (p) {
+    // 最近使ったタイルを古い順の破棄から守る（境界を行き来しても再取得しない）
+    tileCache.delete(cacheKey)
     tileCache.set(cacheKey, p)
-    // 常駐は呼び出し側が管理するが、Promise キャッシュ自体も際限なく
-    // 溜めない（長距離移動で全タイル分を保持しないため上限で古い順に捨てる。
-    // 捨てたタイルへ戻ったら再取得するだけで済む）
-    if (tileCache.size > 256) {
-      const oldest = tileCache.keys().next().value
-      if (oldest !== undefined && oldest !== cacheKey) tileCache.delete(oldest)
-    }
+    return p
+  }
+  p = fetchJson(`${base}/tiles/${key}.json`).then((raw) => {
+    const data = raw as WaterData | null
+    return data && Array.isArray(data.polygons) ? data : null
+  })
+  tileCache.set(cacheKey, p)
+  evictOnNull(tileCache, cacheKey, p)
+  // 常駐は呼び出し側が管理するが、Promise キャッシュ自体も際限なく
+  // 溜めない（長距離移動で全タイル分を保持しないため上限で古い順に捨てる。
+  // 捨てたタイルへ戻ったら再取得するだけで済む）
+  while (tileCache.size > 256) {
+    const oldest = tileCache.keys().next().value
+    if (oldest === undefined || oldest === cacheKey) break
+    tileCache.delete(oldest)
   }
   return p
 }
@@ -150,6 +173,7 @@ export function loadWaterCoarse(baseUrl: string): Promise<WaterData | null> {
       return data && Array.isArray(data.polygons) ? data : null
     })
     coarseCache.set(base, p)
+    evictOnNull(coarseCache, base, p)
   }
   return p
 }
@@ -173,6 +197,7 @@ export function loadWaterLegacy(baseUrl: string): Promise<WaterData | null> {
       return data
     })
     legacyCache.set(base, p)
+    evictOnNull(legacyCache, base, p)
   }
   return p
 }

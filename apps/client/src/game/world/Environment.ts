@@ -274,7 +274,9 @@ export class Environment {
   private waterTier: WaterTier = 1
   private pendingLoads = 0
   private landTerrain: Terrain | null = null
+  private landUse: LandUse | null = null
   private landUseStarted = false
+  private disposed = false
   private envNight: THREE.Texture
   private envDay: THREE.Texture
   private envSunset: THREE.Texture
@@ -400,10 +402,15 @@ export class Environment {
     void Water.load(waterUrl)
       .then((water) => {
         if (!water) return
+        if (this.disposed) {
+          water.dispose()
+          return
+        }
         this.water = water
         water.setTier(this.waterTier)
         scene.add(water.mesh)
       })
+      .catch((e) => console.warn('[水面] 読み込みに失敗しました。水面なしで続けます。', e))
       .finally(() => this.pendingLoads--)
 
     // 車の塗装に映り込む環境マップ（夜の街・昼の空）
@@ -422,19 +429,30 @@ export class Environment {
    */
   /** 土地利用（公園・農地など）の色分け面を読み込む（初回表示後の遅延読み込み用） */
   loadLandUse(url: string): void {
-    if (this.landUseStarted || !url) return
+    if (this.landUseStarted || !url || this.disposed) return
     this.landUseStarted = true
     this.pendingLoads++
     void LandUse.load(url, this.landTerrain)
       .then((landuse) => {
-        if (landuse) this.scene.add(landuse.group)
+        if (!landuse) return
+        if (this.disposed) {
+          landuse.dispose()
+          return
+        }
+        this.landUse = landuse
+        this.scene.add(landuse.group)
       })
+      .catch((e) => console.warn('[土地利用] 読み込みに失敗しました。土地利用なしで続けます。', e))
       .finally(() => this.pendingLoads--)
   }
 
-  /** 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数 */
+  /**
+   * 最終処理ダイアログ用: 水面・土地利用の読み込みが残っている件数。
+   * 水面は manifest を読んだ後も近傍タイルの取得・構築が続くため、
+   * その分も数える（数えないと水面が揃う前に「完了」扱いになる）。
+   */
   get pendingWork(): number {
-    return this.pendingLoads
+    return this.pendingLoads + (this.water?.pendingWork ?? 0)
   }
 
   setShadows(on: boolean, mapSize: number, radius = this.shadowRadius): void {
@@ -684,6 +702,17 @@ export class Environment {
   }
   /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
   dispose(): void {
+    this.disposed = true
+    if (this.water) {
+      this.scene.remove(this.water.mesh)
+      this.water.dispose()
+      this.water = null
+    }
+    if (this.landUse) {
+      this.scene.remove(this.landUse.group)
+      this.landUse.dispose()
+      this.landUse = null
+    }
     this.sky.geometry.dispose()
     this.skyMat.dispose()
     this.ground.geometry.dispose()

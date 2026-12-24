@@ -100,6 +100,7 @@ export class Railway {
   private boxGeo = new THREE.BoxGeometry(1, 1, 1)
 
   private started = false
+  private disposed = false
   constructor(private url: string, private terrain: Terrain | null = null, private occupancy: RoadOccupancy | null = null, defer = false) {
     const concrete = concreteTexture()
     this.concreteMat = new THREE.MeshStandardMaterial({
@@ -137,9 +138,14 @@ export class Railway {
     try {
       const data = await loadJsonCached<RailData>(url)
       if (!data) throw new Error('rail.json がありません')
+      if (this.disposed) return
       for (const seg of data.segments) this.buildSegment(seg)
       this.finishTiles()
     } catch (e) {
+      // 途中まで組み立てた部品を持ち続けない（失敗後に残ると
+      // メモリだけ食って表示にも出ない）
+      this.parts.clear()
+      this.lastTileParts = null
       console.warn('[鉄道] 線路データ（data/rail/rail.json）が読み込めませんでした。npm run data:rail で作成してください。', e)
     } finally {
       this.loading = false
@@ -149,6 +155,37 @@ export class Railway {
   /** 最終処理ダイアログ用: 線路データの読み込み・組み立て中か */
   get pendingWork(): number {
     return this.loading ? 1 : 0
+  }
+
+  /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
+  dispose(): void {
+    this.disposed = true
+    this.loading = false
+    const geos = new Set<THREE.BufferGeometry>()
+    const mats = new Set<THREE.Material>()
+    for (const t of this.tiles) {
+      this.root.remove(t.group)
+      t.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+          geos.add(obj.geometry)
+          const m = obj.material
+          if (Array.isArray(m)) for (const x of m) mats.add(x)
+          else mats.add(m)
+        }
+      })
+    }
+    this.tiles = []
+    this.parts.clear()
+    this.lastTileParts = null
+    for (const g of geos) g.dispose()
+    this.boxGeo.dispose()
+    for (const m of mats) m.dispose()
+    for (const m of this.ballastMats.values()) m.dispose()
+    this.ballastMats.clear()
+    this.concreteMat.dispose()
+    this.poleMat.dispose()
+    this.maskMat.dispose()
+    this.wireMat.dispose()
   }
 
   /** メモリ計測用: 保持しているタイル数（全タイル分を最初に作る） */
@@ -162,8 +199,13 @@ export class Railway {
     for (const t of this.tiles) showTile(this.root, t.group, Math.hypot(t.cx - x, t.cz - z) < r)
   }
 
+  private lastTileKey = ''
+  private lastTileParts: TileParts | null = null
+
   private tileParts(x: number, z: number): TileParts {
     const key = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
+    // 架線・小片は連続して同じタイルへ入るため直近を覚える
+    if (key === this.lastTileKey && this.lastTileParts) return this.lastTileParts
     let t = this.parts.get(key)
     if (!t) {
       t = {
@@ -176,6 +218,8 @@ export class Railway {
       }
       this.parts.set(key, t)
     }
+    this.lastTileKey = key
+    this.lastTileParts = t
     return t
   }
 
@@ -298,6 +342,11 @@ export class Railway {
     // 地下区間には電柱・架線を付けない（第三軌条の路線が主で、天井に当たる）
     const electrified = (seg.f & 8) !== 0 && !guideway && !tunnel
 
+    // 地面の標高は点ごとに1回だけ引く（小片ごとの最大・最小と、
+    // 掘割の擁壁・法面の標高で同じ点を何度も引いていた）。
+    // ガイドウェイ（ゆりかもめ・モノレール）は標高を使わない
+    const ground = guideway ? null : pts.map((p) => this.terrain?.sample(p.x, p.z) ?? 0)
+
     // 200mごとの小片に分けてタイルへ入れる（地下区間は坑口の浅い部分と深い部分を
     // 分けるため50mごとに切る）
     const pieceLen = tunnel ? 50 : 200
@@ -305,15 +354,27 @@ export class Railway {
     while (start < pts.length - 1) {
       let end = start + 1
       while (end < pts.length - 1 && pts[end].s - pts[start].s < pieceLen) end++
-      this.buildPiece(seg, pts.slice(start, end + 1), guideway, bridge, cutting, tunnel)
+      this.buildPiece(
+        seg, pts.slice(start, end + 1), guideway, bridge, cutting, tunnel,
+        ground ? ground.slice(start, end + 1) : null,
+      )
       start = end
     }
 
     // 橋脚と電柱と架線（区間全体に一定間隔で）
     const total = pts[pts.length - 1].s
     const at = (dist: number): Pt => {
-      let i = 1
-      while (i < pts.length - 1 && pts[i].s < dist) i++
+      // pts[i].s >= dist になる最初の i（1〜末尾）。橋脚・電柱は
+      // 一定間隔で何度も引くため、先頭からの線形走査だと長い区間で
+      // 二乗の手間になる（50km級の区間で実測の主因だった）
+      let lo = 1
+      let hi = pts.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (pts[mid].s < dist) lo = mid + 1
+        else hi = mid
+      }
+      const i = lo
       const a = pts[i - 1]
       const b = pts[i]
       const t = b.s > a.s ? (dist - a.s) / (b.s - a.s) : 0
@@ -393,16 +454,24 @@ export class Railway {
     bridge: boolean,
     cutting: boolean,
     tunnel = false,
+    ground: number[] | null = null,
   ): void {
     const mid = pts[Math.floor(pts.length / 2)]
     const tp = this.tileParts(mid.x, mid.z)
+    // 点ごとの地面標高（buildSegment で1回だけ引いたもの）。
+    // コールバックは Pt しか受け取らないため、点→標高の対応表にする
+    const groundOf = new Map<Pt, number>()
+    if (ground) for (let i = 0; i < pts.length; i++) groundOf.set(pts[i], ground[i])
+    const groundAt = (p: Pt) => groundOf.get(p) ?? this.terrain?.sample(p.x, p.z) ?? 0
     // 点数比例の spread は引数上限でスタックが溢れるためループで求める
     let maxAbove = -Infinity
     let minAbove = Infinity
-    for (const p of pts) {
-      const a = p.y - (this.terrain?.sample(p.x, p.z) ?? 0)
-      if (a > maxAbove) maxAbove = a
-      if (a < minAbove) minAbove = a
+    if (!guideway) {
+      for (const p of pts) {
+        const a = p.y - groundAt(p)
+        if (a > maxAbove) maxAbove = a
+        if (a < minAbove) minAbove = a
+      }
     }
     const elevated = bridge || maxAbove > 2.5
 
@@ -436,7 +505,6 @@ export class Railway {
       this.ribbon(tp.concrete, pts, 0, 5.2, -1.3, 4)
     } else if ((cutting || tunnel) && minAbove < -0.5) {
       // 掘割と、坑口付近で浅くなった地下区間: 地面に穴をあけて、擁壁を立てる
-      const groundAt = (p: Pt) => this.terrain?.sample(p.x, p.z) ?? 0
       this.ribbon(tp.mask, pts, 0, 6.8, 0, 4, undefined, groundAt)
       for (const side of [-1, 1] as const) {
         this.wall(tp.concrete, pts, side * 3.4, -0.2, (p) => groundAt(p) + 0.6)
@@ -451,9 +519,8 @@ export class Railway {
           side,
           BALLAST_W / 2,
           0.12,
-          (p) =>
-            BALLAST_W / 2 + 0.7 + Math.max(0, p.y - (this.terrain?.sample(p.x, p.z) ?? 0)) * 0.9,
-          (p) => (this.terrain?.sample(p.x, p.z) ?? 0) - 0.05,
+          (p) => BALLAST_W / 2 + 0.7 + Math.max(0, p.y - groundAt(p)) * 0.9,
+          (p) => groundAt(p) - 0.05,
         )
       }
     }
@@ -503,5 +570,6 @@ export class Railway {
       this.tiles.push({ cx: (tx + 0.5) * TILE, cz: (tz + 0.5) * TILE, group })
     }
     this.parts.clear()
+    this.lastTileParts = null
   }
 }
