@@ -151,3 +151,26 @@ Blender 不要の純ロジック検証: `python3 tests/test_pure_logic.py`。
   `reports/progress_v2.md`、定量結果: `reports/compare_v2/`。
 - 実行: `build_v2.ps1`（生成）/ `render_v2.ps1`（最終レンダー）。
   大容量blend/GLB/レンダー/実車写真はローカルのみ（コミット禁止）。
+
+## v2仕上げ確認（2026-12-24 夜）
+
+- ENOMAIN `C:\Users\tokis\ShutokoVehicleStudio\output\` に v2 一式
+  （Master/Evaluated blend、Preview glb、Mounts/Validation/MeshQuality JSON、
+  renders_v2 73枚、checkpoints、v1バックアップ）を確認。src 7ファイルは
+  Linux原本とSHA256一致。
+- 提出レンダー36点（全体10/写真比較4/品質8/接写14）は renders_v2 に
+  全て存在（1920x1080、Cycles GPU）。回収先
+  `~/workspace/your_files/blender-kei-wagon/renders/v2_final/`（38枚）。
+- 特徴点定量比較（車体幅比、調整点除外）: 平均誤差
+  フロント斜め3.65% / リア側面6.40% / 真正面8.96% / 銀リア斜め14.76%。
+  目標（平均1.5%以内・最大3%）は未達。IoUはマスク未生成で未算出。
+  詳細は `reports/compare_v2/compare_result.md`。
+- メッシュ検査: 評価面18,138、縮退/零面積/非多様体/重複面0。
+  ただし境界辺（未説明）5,606、重複頂点698、細長三角形1,432、
+  対称未対応頂点5.18%（最悪距離4.94mm）。must_pass_ok=false。
+  全高最大1.858mはアンテナ含む値（車体1.736m）。
+- 自己採点 約58/100（前回35〜40、目標85は未達）。残欠陥:
+  前後フェンダー肩のドーム状膨らみ、Aピラー下カウルのフラップ、
+  ドア面の平坦さ、グリル枠の角張り、テール黒帯の突出感、
+  ヘッドライト帯の黒さ。次工程は断面テンプレート肩部と
+  アーチリフトの再設計、カメラ推定の再検証から。

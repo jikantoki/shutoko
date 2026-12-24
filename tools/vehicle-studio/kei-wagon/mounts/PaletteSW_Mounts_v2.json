@@ -1,0 +1,245 @@
+{
+ "vehicle": "Suzuki Palette SW (MK21S) v2 master-surface prototype",
+ "units": "metres",
+ "blender_axes": "+X right, -Y forward, +Z up; origin ground/body centre",
+ "three_axes": "+X forward, +Y up, +Z right",
+ "conversion": "three=(-y,z,x), determinant -1 (flip winding)",
+ "dimensions": {
+  "length": 3.395,
+  "width": 1.475,
+  "height": 1.735,
+  "wheelbase": 2.4,
+  "front_axle_y": -1.1775,
+  "rear_axle_y": 1.2225
+ },
+ "mounts": [
+  {
+   "name": "Grille_Lower",
+   "centre_blender": [
+    0,
+    -1.6905,
+    0.44
+   ],
+   "centre_three": [
+    1.6905,
+    0.44,
+    0
+   ],
+   "size_blender_xyz": [
+    0.93,
+    0.07,
+    0.33
+   ],
+   "note": "trapezoid opening, honeycomb bars"
+  },
+  {
+   "name": "Grille_Upper",
+   "centre_blender": [
+    0,
+    -1.6905,
+    0.73
+   ],
+   "centre_three": [
+    1.6905,
+    0.73,
+    0
+   ],
+   "size_blender_xyz": [
+    0.63,
+    0.04,
+    0.15
+   ],
+   "note": "chrome 3-bar band"
+  },
+  {
+   "name": "Plate_Front",
+   "centre_blender": [
+    -0.15,
+    -1.6898,
+    0.38
+   ],
+   "centre_three": [
+    1.6898,
+    0.38,
+    -0.15
+   ],
+   "size_blender_xyz": [
+    0.33,
+    0.01,
+    0.165
+   ],
+   "note": "offset left on lower grille"
+  },
+  {
+   "name": "Plate_Rear",
+   "centre_blender": [
+    -0.195,
+    1.6886,
+    0.89
+   ],
+   "centre_three": [
+    -1.6886,
+    0.89,
+    -0.195
+   ],
+   "size_blender_xyz": [
+    0.33,
+    0.01,
+    0.165
+   ],
+   "note": "offset left on tailgate"
+  },
+  {
+   "name": "Headlight_R",
+   "centre_blender": [
+    0.51,
+    -1.6543,
+    0.74
+   ],
+   "centre_three": [
+    1.6543,
+    0.74,
+    0.51
+   ],
+   "size_blender_xyz": [
+    0.41,
+    0.09,
+    0.17
+   ],
+   "note": "wedge band, projector at x=+-0.545"
+  },
+  {
+   "name": "Fog_R",
+   "centre_blender": [
+    0.565,
+    -1.6402,
+    0.345
+   ],
+   "centre_three": [
+    1.6402,
+    0.345,
+    0.565
+   ],
+   "size_blender_xyz": [
+    0.124,
+    0.05,
+    0.124
+   ],
+   "note": "recess ring + lens"
+  },
+  {
+   "name": "Taillight_R",
+   "centre_blender": [
+    0.668,
+    1.6125,
+    1.27
+   ],
+   "centre_three": [
+    -1.6125,
+    1.27,
+    0.668
+   ],
+   "size_blender_xyz": [
+    0.105,
+    0.06,
+    0.62
+   ],
+   "note": "tall smoked corner lamp + wrap"
+  },
+  {
+   "name": "Mirror_R",
+   "centre_blender": [
+    0.8,
+    -0.795,
+    1.165
+   ],
+   "centre_three": [
+    0.795,
+    1.165,
+    0.8
+   ],
+   "size_blender_xyz": [
+    0.075,
+    0.15,
+    0.115
+   ],
+   "note": "mirror head"
+  },
+  {
+   "name": "Headlight_L",
+   "centre_blender": [
+    -0.51,
+    -1.6543,
+    0.74
+   ],
+   "centre_three": [
+    1.6543,
+    0.74,
+    -0.51
+   ],
+   "size_blender_xyz": [
+    0.41,
+    0.09,
+    0.17
+   ],
+   "note": "wedge band, projector at x=+-0.545"
+  },
+  {
+   "name": "Fog_L",
+   "centre_blender": [
+    -0.565,
+    -1.6402,
+    0.345
+   ],
+   "centre_three": [
+    1.6402,
+    0.345,
+    -0.565
+   ],
+   "size_blender_xyz": [
+    0.124,
+    0.05,
+    0.124
+   ],
+   "note": "recess ring + lens"
+  },
+  {
+   "name": "Taillight_L",
+   "centre_blender": [
+    -0.668,
+    1.6125,
+    1.27
+   ],
+   "centre_three": [
+    -1.6125,
+    1.27,
+    -0.668
+   ],
+   "size_blender_xyz": [
+    0.105,
+    0.06,
+    0.62
+   ],
+   "note": "tall smoked corner lamp + wrap"
+  },
+  {
+   "name": "Mirror_L",
+   "centre_blender": [
+    -0.8,
+    -0.795,
+    1.165
+   ],
+   "centre_three": [
+    0.795,
+    1.165,
+    -0.8
+   ],
+   "size_blender_xyz": [
+    0.075,
+    0.15,
+    0.115
+   ],
+   "note": "mirror head"
+  }
+ ]
+}
