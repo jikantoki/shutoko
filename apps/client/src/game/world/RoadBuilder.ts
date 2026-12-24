@@ -42,7 +42,7 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   roadPatchTexture, roadsideSignTexture,
   asphaltOverlayTexture, steelGirderTexture, tunnelWallTexture, tunnelCeilingTexture,
   emergencyExitTexture, emergencyPhoneTexture, distanceMarkerTexture, messageSignTexture,
-  cushionDrumTexture, laneArrowTexture, expansionJointTexture } from './textures.ts'
+  cushionDrumTexture, laneArrowTexture, expansionJointTexture, rubberPoleTexture } from './textures.ts'
 import {
   ASPHALT_OVERLAY_LENGTH, CROSS_GIRDER_STEP, EQUIPMENT_STEP, TUNNEL_STEP,
   asphaltAge, asphaltOverlayPhase, barrierKind, cushionDrumAt, girderOffsets,
@@ -474,8 +474,11 @@ export class RoadBuilder {
   private manholeMat = new THREE.MeshStandardMaterial({ color: 0x33353a, roughness: 0.55, metalness: 0.55 })
   private grateMat = new THREE.MeshStandardMaterial({ color: 0x2a2b2e, roughness: 0.6, metalness: 0.5 })
   private delineatorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
-  /** 一般道オーバーパスのラバーポール（オレンジのゴム製視線誘導標） */
-  private overpassPoleMat = new THREE.MeshStandardMaterial({ color: 0xe8641c, roughness: 0.65, envMapIntensity: 0.5 })
+  /** 一般道オーバーパスのラバーポール（オレンジのゴム＋白い反射帯。夜は反射帯が光る） */
+  private overpassPoleMat = new THREE.MeshStandardMaterial({
+    map: rubberPoleTexture(), roughness: 0.65, envMapIntensity: 0.5,
+    emissive: 0xffffff, emissiveMap: rubberPoleTexture(true), emissiveIntensity: 0.04,
+  })
   /** 一般道オーバーパスの中央分離帯の両脇のオレンジ線 */
   private overpassLineMat = new THREE.MeshStandardMaterial({
     color: 0xe8862a, roughness: 0.85,
@@ -1761,6 +1764,7 @@ export class RoadBuilder {
     this.chevronMatL.emissiveIntensity = this.chevronMatR.emissiveIntensity = 0.18 + 0.35 * lampOn
     this.arrowMat.emissiveIntensity = 0.14 * lampOn
     this.overpassLineMat.emissiveIntensity = 0.1 * lampOn
+    this.overpassPoleMat.emissiveIntensity = 0.04 + 0.34 * lampOn // 反射帯の再帰反射
     this.bikeLaneMat.emissiveIntensity = 0.06 * lampOn
     this.reflectorMat.color.setScalar(0.55 + 0.9 * lampOn) // 昼のトンネルでも反射板を暗くしない
     if (lampOn !== this.lampOn) {

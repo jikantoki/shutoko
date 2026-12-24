@@ -246,6 +246,38 @@ export class MedianWarnings {
     this.active.forEach((s, k) => this.put(this.lamps, k, s, -HEAD.d / 2 - 0.004, 0.1 + y))
     this.upload(this.lamps.instanceMatrix, this.lamps.count)
   }
+
+  /** 夜の度合い（0=昼、1=夜）。昼は眩しくしすぎず、夜は灯と反射ストライプを強める */
+  setNight(night: number): void {
+    const on = Math.min(1, Math.max(0, night))
+    const lampMat = this.lamps.material as THREE.MeshBasicMaterial
+    const k = 0.55 + 0.45 * on
+    lampMat.color.setRGB(3.4 * k, 2.0 * k, 0.05 * k)
+    const stripeMat = this.stripes.material as THREE.MeshStandardMaterial
+    stripeMat.emissiveIntensity = 0.18 + 0.3 * on
+  }
+
+  /** GPUリソースを解放する（共有マテリアルは部品ごとに1回だけ） */
+  dispose(): void {
+    const mats = new Set<THREE.Material>()
+    for (const im of [this.bases, this.stripes, this.heads, this.lamps]) {
+      im.geometry.dispose()
+      const mat = im.material as THREE.Material
+      if (!mats.has(mat)) {
+        mats.add(mat)
+        const m = mat as THREE.MeshStandardMaterial
+        m.map?.dispose()
+        mat.dispose()
+      }
+      im.dispose()
+    }
+    this.root.clear()
+    this.sites = []
+    this.active = []
+    this.grid.clear()
+    this.placed.clear()
+    this.planned.clear()
+  }
 }
 
 function paint(g: THREE.BufferGeometry, c: THREE.Color): THREE.BufferGeometry {

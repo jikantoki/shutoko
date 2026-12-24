@@ -5813,6 +5813,7 @@ export class Game {
     this.displayHour = this.clock.displayHour
     const sky = computeSky(this.displayHour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night, this.tunnelBlend)
+    this.medianWarnings?.setNight(Math.max(sky.night, this.tunnelBlend))
     setPlateNight(sky.night)
     this.traffic.setNight(sky.night)
     // トンネル内では昼でもヘッドライトが点く
@@ -6419,6 +6420,10 @@ export class Game {
     window.removeEventListener('pointercancel', this.onPointerUp)
     this.guideSigns?.dispose()
     this.guideSigns = null
+    this.medianWarnings?.dispose()
+    this.medianWarnings = null
+    this.escortLights?.dispose()
+    this.escortLights = null
     this.parks?.dispose()
     this.parks = null
     this.facilities?.dispose()

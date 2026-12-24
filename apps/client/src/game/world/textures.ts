@@ -2901,12 +2901,14 @@ export function plantingTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#4a3b2a'
   ctx.fillRect(0, 0, 128, 96)
   // 植え込み（丸い葉のかたまりを重ねる）
-  const greens = ['#2f5a24', '#376a2a', '#41772f', '#2a4f20', '#4b8236']
+  const greens = ['#2f5a24', '#376a2a', '#41772f', '#2a4f20', '#4b8236', '#5a8f3e', '#24401c']
+  // 決定的な乱数（起動ごとに絵が変わらない）。色と高さのばらつきは葉の明暗で出す
+  const rnd = seededRng('planting')
   for (let i = 0; i < 520; i++) {
-    const x = Math.random() * 128
-    const y = 6 + Math.random() * 84
-    const r = 3 + Math.random() * 6
-    ctx.fillStyle = greens[Math.floor(Math.random() * greens.length)]
+    const x = rnd() * 128
+    const y = 6 + rnd() * 84
+    const r = 3 + rnd() * 6
+    ctx.fillStyle = greens[Math.floor(rnd() * greens.length)]
     ctx.beginPath()
     ctx.arc(x, y, r, 0, Math.PI * 2)
     ctx.fill()
@@ -4203,11 +4205,52 @@ function resetTextureCaches(): void {
     asphaltNormal, zebra, laneDash, concrete, guardrail, pier, roadPatch,
     panelWall, fence, tokyoFence, sidewalk, ground, pool, waterNormal,
     crosswalkTex, bikeLaneTex, plantingTex, asphaltOverlay, steelGirder,
-    tunnelWall, tunnelCeil,
+    tunnelWall, tunnelCeil, rubberPoleTex, rubberPoleEmissiveTex,
   ]
   for (const t of singles) t?.dispose()
   asphaltNormal = zebra = laneDash = concrete = guardrail = pier = roadPatch = null
   panelWall = fence = tokyoFence = sidewalk = ground = pool = waterNormal = null
   crosswalkTex = bikeLaneTex = plantingTex = asphaltOverlay = steelGirder = null
   tunnelWall = tunnelCeil = null
+  rubberPoleTex = rubberPoleEmissiveTex = null
+}
+
+/**
+ * ラバーポール（車線分離標）の絵。オレンジのゴムに白い反射帯が1本入る実物どおり。
+ * 円柱UVの v は高さ方向（0=下、1=上）なので、反射帯は上寄りに描く。
+ * emissive=true は夜間反射用で、反射帯だけを白くし、ゴム部分は発光させない。
+ */
+let rubberPoleTex: THREE.CanvasTexture | null = null
+let rubberPoleEmissiveTex: THREE.CanvasTexture | null = null
+export function rubberPoleTexture(emissive = false): THREE.CanvasTexture {
+  const cached = emissive ? rubberPoleEmissiveTex : rubberPoleTex
+  if (cached) return cached
+  const c = document.createElement('canvas')
+  c.width = 32
+  c.height = 128
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = emissive ? '#000000' : '#e8641c'
+  ctx.fillRect(0, 0, 32, 128)
+  if (!emissive) {
+    // 汚れ・擦り傷
+    const rnd = seededRng('rubber-pole')
+    for (let i = 0; i < 90; i++) {
+      ctx.fillStyle = `rgba(60,40,25,${0.05 + rnd() * 0.16})`
+      ctx.fillRect(rnd() * 32, rnd() * 128, 1 + rnd() * 3, 2 + rnd() * 9)
+    }
+  }
+  // 白い反射帯（上から約15〜30%の位置。Canvasは上がv=1）
+  ctx.fillStyle = '#f2f2ea'
+  ctx.fillRect(0, 18, 32, 20)
+  if (!emissive) {
+    ctx.fillStyle = 'rgba(120,120,110,0.35)'
+    ctx.fillRect(0, 36, 32, 2)
+  }
+  const t = new THREE.CanvasTexture(c)
+  t.wrapS = THREE.RepeatWrapping
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 4
+  if (emissive) rubberPoleEmissiveTex = t
+  else rubberPoleTex = t
+  return t
 }
