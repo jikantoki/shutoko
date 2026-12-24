@@ -18,6 +18,7 @@
  */
 import type { Edge, RoadNetwork } from '@shutoko/shared'
 import { Underpass } from './Underpass.ts'
+import { cleanGoreZebra, goreZebraValid } from './roadMarkings/goreMedian.ts'
 
 const CELL = 40
 /** 壁は路面の端から少し外 */
@@ -582,15 +583,21 @@ export class RoadLayout {
           const t0 = (-hwf - nb.lat) / c
           const t1 = (hwf - nb.lat) / c
           if (priority(f) <= prio || !this.within(nb)) continue
+          // 相手の中心の横位置（自分の座標系）と、車線減少テーパーで動く自分の外側線。
+          // ゼブラは相手の中心が相手の線の向こうにある所だけ（分岐前・合流後の
+          // 中心線が重なる区間では2本の線の間が相手の走行車線になるため描かない。
+          // goreMedian.ts の goreZebraValid）
+          const peerCenter = -nb.lat / c
+          const cutL = L.extL[i] + e.width / 2
+          const cutR = e.width / 2 - L.extR[i]
           if (t0 <= cl + 0.01 && t1 > cl) {
             cl = Math.max(cl, t1)
             // 導流帯: 本線の右の線 〜 自分の左の線
             const lf = laneHalf(f)
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
-            const own = -lw * sc
+            const own = -(lw - cutL) * sc
             lineL = tLine
-            // 最小幅0.6m（切れ端のゼブラを出さない）
-              if (tLine < own - 0.6 && cl > -w + 0.01) {
+            if (goreZebraValid(peerCenter, own, tLine) && cl > -w + 0.01) {
               L.zebra0[i] = tLine
               L.zebra1[i] = own
             }
@@ -598,9 +605,9 @@ export class RoadLayout {
             cr = Math.min(cr, t0)
             const lf = laneHalf(f)
             const tLine = (Math.sign(-nb.lat || 1) * -lf - nb.lat) / c
-            const own = lw * sc
+            const own = (lw - cutR) * sc
             lineR = tLine
-            if (tLine > own + 0.6 && cr < w - 0.01) {
+            if (goreZebraValid(peerCenter, own, tLine) && cr < w - 0.01) {
               L.zebra0[i] = own
               L.zebra1[i] = tLine
             }
@@ -789,6 +796,15 @@ export class RoadLayout {
         }
         a = b + 1
       }
+    }
+    // ゼブラ区間の整形（欠け埋め・切れ端除去・飛び出し均し。goreMedian.ts）。
+    // エッジ全体で1回だけ行うのでタイル・piece境界で形が変わらない。
+    // 整形でゼブラが入った所の点線は重なるため消す
+    {
+      const cleaned = cleanGoreZebra(L.zebra0, L.zebra1, e.cum)
+      L.zebra0 = cleaned.z0
+      L.zebra1 = cleaned.z1
+      for (let k = 0; k < n; k++) if (!Number.isNaN(L.zebra0[k])) L.dash[k] = NaN
     }
     return L
   }
