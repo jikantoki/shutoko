@@ -13,11 +13,19 @@ export const ROAD_TEX_LENGTH = 20
 
 /**
  * 生成テクスチャの解像度倍率（画質プリセットの textureScale）。
- * 既に作ったテクスチャは差し替わらないので、画質変更時は次回起動から効く想定。
  * 親（Game.ts）が起動時に setTextureScale(quality.textureScale) を呼ぶ。
+ * 値が変わったら、このモジュールのキャッシュを全部破棄する。以前は
+ * キーに倍率が入っていないため、画質を変えて再入場（同一ページで
+ * Game を作り直す）しても前画質の解像度の絵が返り続け、CPU 側の
+ * Canvas と GPU 側の確保も前画質のまま残っていた。同じ値の再設定
+ * （同じ画質での再入場）では破棄しないので、再生成は走らない。
+ * 破棄は dispose（GPU 解放）だけで Canvas は消さない。古いマテリアルが
+ * まだ参照していれば、three.js が Canvas から再転送して描ける。
  */
 export function setTextureScale(scale: number): void {
+  const before = currentTextureScale()
   setTextureScaleValue(scale)
+  if (currentTextureScale() !== before) resetTextureCaches()
 }
 const TS = () => currentTextureScale()
 
@@ -4169,4 +4177,37 @@ export function expansionJointTexture(): THREE.CanvasTexture {
   })
   t.wrapS = THREE.RepeatWrapping
   return t
+}
+
+/**
+ * textureScale 変更時に全キャッシュを破棄する（setTextureScale から）。
+ * 単体保持（let）と Map の両方を列挙する。新しいキャッシュを足したら
+ * ここにも足すこと（漏れると画質切替後も旧解像度が返る）。
+ * 外部 PBR（cachedPbrSet）はアセット側の管理なので触らない。
+ */
+function resetTextureCaches(): void {
+  const maps: Map<unknown, THREE.CanvasTexture>[] = [
+    roadCache, roadRoughCache, chevronCache, barrierCache, roadsideCache,
+    railCache, landuseCache, parkingSignCache, signCache,
+  ]
+  for (const m of maps) {
+    for (const t of m.values()) t.dispose()
+    m.clear()
+  }
+  for (const d of largeDesignCache.values()) {
+    d.wall.dispose()
+    d.sign.dispose()
+  }
+  largeDesignCache.clear()
+  const singles: (THREE.CanvasTexture | null)[] = [
+    asphaltNormal, zebra, laneDash, concrete, guardrail, pier, roadPatch,
+    panelWall, fence, tokyoFence, sidewalk, ground, pool, waterNormal,
+    crosswalkTex, bikeLaneTex, plantingTex, asphaltOverlay, steelGirder,
+    tunnelWall, tunnelCeil,
+  ]
+  for (const t of singles) t?.dispose()
+  asphaltNormal = zebra = laneDash = concrete = guardrail = pier = roadPatch = null
+  panelWall = fence = tokyoFence = sidewalk = ground = pool = waterNormal = null
+  crosswalkTex = bikeLaneTex = plantingTex = asphaltOverlay = steelGirder = null
+  tunnelWall = tunnelCeil = null
 }

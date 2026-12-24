@@ -16,6 +16,11 @@
  *   新しい層はなるべく埋まっているチャンクへ寄せ、空にできるチャンクを増やす
  * - 元絵（make が返す CanvasTexture）は層へ写した直後に破棄し、CPU 側に残さない
  *   （呼び出し側の元絵キャッシュも廃止済み。textures.ts 参照）
+ * - 転送前に返された層は保持画素と転送予約を捨てる。生成に失敗したら
+ *   借用を巻き戻す（チャンクが空にならなくなる漏れを防ぐ）
+ * - CPU 側に画素を持たない代わり、WebGL コンテキスト喪失からの復帰では
+ *   層を再転送できない。Game.ts は喪失時に描画を止めて再読み込みを
+ *   案内するので、その前提で使うこと（gpuOnly.ts と同じ割り切り）
  */
 import * as THREE from 'three'
 
@@ -102,7 +107,13 @@ export class TextureLayers {
     if (!chunk) return
     chunk.live--
     if (chunk.live <= 0) this.disposeChunk(ref.chunk)
-    else this.free.push({ chunk: ref.chunk, layer: ref.layer })
+    else {
+      // まだ GPU へ送っていない層を返されたら、保持中の画素と転送予約も
+      // 一緒に捨てる（残すと誰も使わない絵が CPU に残り、次回描画で
+      // 空き層へ無駄な転送まで走る。タイルが描画前に捨てられる経路で起きる）
+      if (chunk.pending.delete(ref.layer)) chunk.tex.layerUpdates.delete(ref.layer)
+      this.free.push({ chunk: ref.chunk, layer: ref.layer })
+    }
   }
 
   private create(key: string, make: () => THREE.Texture): LayerRef {
@@ -123,8 +134,24 @@ export class TextureLayers {
     }
     const chunk = this.chunks[slot.chunk]!
     chunk.live++
-    const src = make()
-    chunk.pending.set(slot.layer, this.pixelsOf(src))
+    let src: THREE.Texture | undefined
+    try {
+      src = make()
+      chunk.pending.set(slot.layer, this.pixelsOf(src))
+    } catch (e) {
+      // 生成・画素化に失敗したら借用を巻き戻す。漏らすとチャンクが
+      // 二度と空にならず、GPU メモリが残り続ける
+      if (src) {
+        const img = src.image as HTMLCanvasElement | undefined
+        if (img && typeof img.width === 'number') img.width = img.height = 0
+        src.dispose()
+      }
+      chunk.pending.delete(slot.layer)
+      chunk.live--
+      if (chunk.live <= 0) this.disposeChunk(slot.chunk)
+      else this.free.push(slot)
+      throw e
+    }
     // 元絵は層へ写し終えたので即時解放する（CPU 側の Canvas を残さない）
     const img = src.image as HTMLCanvasElement | undefined
     if (img && typeof img.width === 'number') img.width = img.height = 0
@@ -155,23 +182,43 @@ export class TextureLayers {
     return this.chunks.filter(Boolean).length
   }
 
-  /** 絵を幅×高さに描き直し、上下を反転した RGBA の画素にする（配列テクスチャは flipY が効かないため） */
+  /**
+   * 絵を上下反転した RGBA の画素にする（配列テクスチャは flipY が効かないため）。
+   * 元絵が層と同寸（中画質以上のチェーン看板・施設看板・日よけは全部これ）なら
+   * 写し取り用 Canvas への drawImage を挟まず、元絵から直接読む。
+   * 以前は層1枚ごとに同寸 Canvas の確保＋全面コピー＋反転用の別配列確保が
+   * 走っていた（店看板 1024×192 で 786,432 バイトの確保が2回）。
+   * getImageData の戻りはコピーなので、その場で行を入れ替えて反転し、
+   * 追加の全面配列は作らない。寸法が違う場合（低画質の縮小、非チェーン
+   * 店看板 512×128 の拡大）だけ従来どおり写し取り用 Canvas で拡縮する。
+   */
   private pixelsOf(tex: THREE.Texture): Uint8Array {
     const w = this.width, h = this.height
-    // 写し取り用の Canvas は保持しない（使うたびに作り、終わったら寸法を0にして解放する）
-    const scratch = document.createElement('canvas')
-    scratch.width = w
-    scratch.height = h
-    const ctx = scratch.getContext('2d', { willReadFrequently: true })!
-    ctx.clearRect(0, 0, w, h)
-    const img = tex.image as CanvasImageSource | undefined
-    if (img) ctx.drawImage(img, 0, 0, w, h)
-    const src = ctx.getImageData(0, 0, w, h).data
-    scratch.width = scratch.height = 0
-    const out = new Uint8Array(this.layerBytes)
+    const img = tex.image as HTMLCanvasElement | undefined
+    let data: Uint8ClampedArray
+    if (img && img.width === w && img.height === h && typeof img.getContext === 'function') {
+      data = img.getContext('2d')!.getImageData(0, 0, w, h).data
+    } else {
+      // 写し取り用の Canvas は保持しない（使うたびに作り、終わったら寸法を0にして解放する）
+      const scratch = document.createElement('canvas')
+      scratch.width = w
+      scratch.height = h
+      const ctx = scratch.getContext('2d', { willReadFrequently: true })!
+      ctx.clearRect(0, 0, w, h)
+      if (img) ctx.drawImage(img, 0, 0, w, h)
+      data = ctx.getImageData(0, 0, w, h).data
+      scratch.width = scratch.height = 0
+    }
     const row = w * 4
-    for (let y = 0; y < h; y++) out.set(src.subarray(y * row, (y + 1) * row), (h - 1 - y) * row)
-    return out
+    const tmp = new Uint8ClampedArray(row)
+    for (let y = 0; y < (h >> 1); y++) {
+      const a = y * row
+      const b = (h - 1 - y) * row
+      tmp.set(data.subarray(a, a + row))
+      data.copyWithin(a, b, b + row)
+      data.set(tmp, b)
+    }
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
   }
 
   private addChunk(): number {
