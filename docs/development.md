@@ -57,6 +57,7 @@ tools/
   osm/extract_rail.py    OSM から鉄道の線路（rail.json）を作る（既存より bbox が縮む生成は --allow-shrink なしでは上書きしない。SHUTOKO_AREA 付け忘れで線路だけ狭い範囲になる事故防止）
   osm/extract_stations.py OSM から駅の場所と名前（stations.json）を作る
   osm/extract_landuse.py OSM から土地利用（landuse.json）を作る
+  osm/extract_parks.py  OSM から公園・緑地・運動場・園路・設備を1kmタイル（data/parks/manifest.json・tiles/）へ切り分けて書く（docs/r3-muse-parks.md。既存より範囲が縮む生成は --allow-shrink なしでは上書きしない）
   osm/extract_shops.py  OSM から店の場所（shops.json）を作る
   osm/extract_parking.py OSM の amenity=parking から駐車場（parking/parking.json）を作る
   osm/extract_facilities.py OSM の amenity/leisure/tourism/historic/office/craft 等から施設名看板用データ（facilities/facilities.json）を作る
@@ -203,6 +204,11 @@ npm run data:stations
 
 # 土地利用（公園・農地・工業地帯などの色分け）を作る
 npm run data:landuse
+
+# 公園・緑地・運動場の内部構造データ（data/parks/）を作る
+# 範囲は SHUTOKO_AREA のプロファイルに従う。同梱分は tokyo23 で生成済み。
+# 一都三県全域は SHUTOKO_AREA=metro-expanded npm run data:parks（長時間）
+npm run data:parks
 
 # 店の場所（看板・店先の表示用）を作る
 # 続けて店先を沿わせる建物の壁（shops/fronts.json）も決める（建物タイルと道路が先に必要。npm run data:shop-fronts だけでもやり直せる）

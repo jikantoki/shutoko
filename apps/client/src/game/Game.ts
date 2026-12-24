@@ -210,6 +210,7 @@ import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
 import { TollBooths, type TollVehicle } from './world/TollBooths.ts'
 import { Props } from './world/Props.ts'
+import { ParkSystem } from './world/parks/index.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
 import { Terrain, applyTerrainToNetwork } from './world/Terrain.ts'
@@ -331,7 +332,7 @@ const POINT_TILE_FILES = [
 const FINAL_WORK_NAMES = [
   'deferred', 'roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking',
   'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns', 'rooftopBillboards',
-  'largeFacilities', 'guideSigns', 'firstQueue', 'sweep',
+  'largeFacilities', 'guideSigns', 'parks', 'firstQueue', 'sweep',
 ] as const
 
 export class Game {
@@ -422,6 +423,8 @@ export class Game {
   private index!: RoadIndex
   private roads!: RoadBuilder
   private props: Props | null = null
+  /** 公園・緑地・運動場（data/parks/ のタイル遅延読み込み） */
+  private parks: ParkSystem | null = null
   private shops: Shops | null = null
   private buildingSigns: BuildingSigns | null = null
   /** 繁華街のビルの屋上の広告塔（buildings/billboards.json） */
@@ -1052,6 +1055,22 @@ export class Game {
         ui.worldMap?.startDeferredLayers()
         this.railway.start()
       } },
+      { label: '公園と運動場を読み込み中…', run: async () => {
+        // 公園内部構造（野球場・園路・樹林・防球ネット）は data/parks/ の
+        // 1kmタイルを近傍だけ遅延読み込みする。データが無い場所では
+        // 土地利用面のまま（フォールバック）。docs/r3-muse-parks.md
+        if (!this.disposed && !this.parks) {
+          this.parks = new ParkSystem({
+            baseUrl: `${DATA}/parks`,
+            terrain: this.terrain,
+            net: this.net,
+            quality: this.parkQuality(),
+          })
+          this.parks.setMemoryStage(this.memoryStage)
+          this.scene.add(this.parks.group)
+          this.parks.start()
+        }
+      } },
       { label: '標識を組み立て中…', run: async () => {
         if (!this.disposed) {
           const exitsData = await exitsPromise
@@ -1599,6 +1618,7 @@ export class Game {
     const stage = decision.stage
     const previous = this.memoryStage
     this.memoryStage = stage
+    this.parks?.setMemoryStage(stage)
     this.refreshStreamProfile()
     if (decision.action === 'reclaim') releaseJsonCache()
     if (stage === previous) return
@@ -1638,6 +1658,7 @@ export class Game {
     this.memoryController.reset()
     if (this.memoryStage === 0) return
     this.memoryStage = 0
+    this.parks?.setMemoryStage(0)
     hud.memoryStage = 0
     hud.memoryReloadSuggested = false
     this.lastStream = -1
@@ -1769,6 +1790,7 @@ export class Game {
     w[i++] = this.rooftopBillboards?.pendingWork ?? 0
     w[i++] = this.largeFacilities?.pendingWork ?? 0
     w[i++] = this.guideSigns?.pendingWork ?? 0
+    w[i++] = this.parks?.pendingWork ?? 0
     // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
     w[i++] = this.firstStreamDone ? 0 : this.streamQueue.length
     w[i++] = this.sweepGate.pendingWork
@@ -4121,6 +4143,16 @@ export class Game {
     }
   }
 
+  /** 公園システム向けの画質読み替え（低画質でも主要な樹木群と構造は残す） */
+  private parkQuality(): { treeDensity: number; propDensity: number; detail: boolean; shadows: boolean } {
+    return {
+      treeDensity: this.quality.treeDensity,
+      propDensity: this.quality.propDensity,
+      detail: this.quality.treeDensity >= 0.35,
+      shadows: this.quality.shadows,
+    }
+  }
+
   /** this.quality の内容を描画へ反映する（設定変更とベンチマークのプリセット切替で共用） */
   private applyQualityEffects(): void {
     // 低画質の軽量表示: インテリア・影・反射・環境マップの計算自体をしない。
@@ -4151,6 +4183,7 @@ export class Game {
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
     this.props?.setDensity(this.quality.propDensity, this.quality.treeDensity)
+    this.parks?.setQuality(this.parkQuality())
     const shadowType = shadowMapTypeFor(this.quality)
     if (this.renderer.shadowMap.type !== shadowType) {
       this.renderer.shadowMap.type = shadowType
@@ -4569,6 +4602,7 @@ export class Game {
       () => this.poiProps?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
       () => this.busStops?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
       () => this.largeFacilities?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      () => this.parks?.update(this.streamCx, this.streamCz, detail()),
     )
     this.streamTasks = q.slice()
   }
@@ -5741,6 +5775,8 @@ export class Game {
         (this.sunScreen.z < 1 ? 1 : 0)
     }
     this.env.update(this.camera, this.time, this.quality.viewDistance, sky, this.player.position)
+    // 公園灯の点灯・地面の濡れ・立体草の風（PointLight は使わない）
+    this.parks?.tick(this.time, sky.cityLights, this.wetBlend, 1 + this.rainBlend * 0.8)
     // 影マップは太陽・月の角度変化と移動量で更新要否を決める
     // （画質設定の間隔は最小間隔。静止時は描き直さず、高速走行では追いつく）
     if (
@@ -6239,6 +6275,8 @@ export class Game {
     window.removeEventListener('pointercancel', this.onPointerUp)
     this.guideSigns?.dispose()
     this.guideSigns = null
+    this.parks?.dispose()
+    this.parks = null
     this.facilities?.dispose()
     this.autoFacilities?.dispose()
     this.buildings?.dispose()
