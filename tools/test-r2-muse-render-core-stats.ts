@@ -15,6 +15,8 @@ import { UploadBudgetQueue } from '../apps/client/src/game/performance/uploadBud
 import { OutputGradePass } from '../apps/client/src/game/rendering/outputGradePass.ts'
 import { createGtaoComposite } from '../apps/client/src/game/rendering/gtaoComposite.ts'
 import { prepareSceneForRender, useManualMatrixUpdate } from '../apps/client/src/game/rendering/frameRender.ts'
+import { shadowMapTypeFor } from '../apps/client/src/game/rendering/shadowType.ts'
+import * as THREE from 'three'
 
 // ---- RollingFrameStats: 従来の 1% Low と詳細統計が一致する ----
 {
@@ -212,7 +214,11 @@ import { prepareSceneForRender, useManualMatrixUpdate } from '../apps/client/src
   assert.equal(scene.matrixWorldAutoUpdate, false)
   prepareSceneForRender(scene as never)
   assert.equal(updates, 1)
-  console.log('OK: OutputGradePass / GTAO合成 / 行列更新の構築')
+  // three 0.187 で PCFSoft は削除済み。希望値を実態（PCF）に合わせ、
+  // 画質変更ごとの全マテリアル再コンパイルを避ける
+  assert.equal(shadowMapTypeFor(QUALITY.ultra), THREE.PCFShadowMap)
+  assert.equal(shadowMapTypeFor(QUALITY.low), THREE.PCFShadowMap)
+  console.log('OK: OutputGradePass / GTAO合成 / 行列更新 / 影方式の構築')
 }
 
 console.log('全て合格')
