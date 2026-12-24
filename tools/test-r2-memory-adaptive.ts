@@ -133,9 +133,14 @@ assert(platformKindFor('Mozilla/5.0 (Windows NT 10.0) Chrome/140') === 'desktop-
   c.update(mk(22500, 3560), budget)
   d = c.update(mk(30000, 3570), budget)
   assert(d.stage >= 1 && d.action === 'degrade', '持続的圧迫で段階劣化')
-  // 回復: 圧迫0.8以下が持続＋クールダウン経過で1段階復帰
-  for (let i = 0; i < 4; i++) d = c.update(mk(100000 + i * 7500, 1800), budget)
-  assert(d.action === 'recover' && d.stage === 0, '回復持続＋クールダウンで復帰（単調増加の解消）')
+  // 回復: 圧迫が段階閾値を下回って持続＋クールダウン経過で復帰
+  // （R3: 回復は2サンプル・15秒クールダウンで速くなったため途中で復帰する）
+  let recovered = false
+  for (let i = 0; i < 4; i++) {
+    d = c.update(mk(100000 + i * 7500, 1800), budget)
+    if (d.action === 'recover') recovered = true
+  }
+  assert(recovered && d.stage === 0, '回復持続＋クールダウンで復帰（単調増加の解消）')
 }
 
 // ---- 8. 危険域は即時劣化 / GPUのみ逼迫 ----

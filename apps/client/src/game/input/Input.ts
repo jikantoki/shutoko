@@ -23,6 +23,8 @@ export interface InputState {
   indicator: -1 | 0 | 1
   /** アナログ入力（スティック・ハンコン）か */
   analog: boolean
+  /** ハンドルの入力元（steering.ts のならし方を選ぶ。省略時は analog ならスティック、そうでなければキー） */
+  device?: 'key' | 'touch' | 'stick' | 'slide' | 'wheel'
   /** ブレーキで後退しない（自動運転用。手動入力では未設定） */
   noReverse?: boolean
   /** 空ぶかし（押している間。ギアを N に入れて、車は進めずにエンジンの回転だけ上げる） */
@@ -77,6 +79,8 @@ export function shapeTrigger(raw: number, deadzone = 0.04, curve = 1.25): number
 export class Input {
   readonly state: InputState = { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false }
   private keys = new Set<string>()
+  /** 前の update から今までに押されたキー。1フレームより短いちょん押しも、低い fps で消えないようにする */
+  private tapped = new Set<string>()
   onReset: () => void = () => {}
   onCamera: () => void = () => {}
   onMap: () => void = () => {}
@@ -110,7 +114,7 @@ export class Input {
     if (chat.open || chat.historyOpen) return
     if ((e.code === 'Slash' || e.code === 'NumpadDivide') && !e.repeat) {
       e.preventDefault()
-      this.keys.clear()
+      this.clearKeys()
       this.onChat()
       return
     }
@@ -127,6 +131,7 @@ export class Input {
     if (e.code === 'KeyU' && !this.keys.has(e.code)) this.onDelivery('time')
     if (e.code === 'KeyN' && !this.keys.has(e.code)) this.onDelivery('decline')
     this.keys.add(e.code)
+    this.tapped.add(e.code)
     if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault()
   }
 
@@ -134,11 +139,17 @@ export class Input {
     this.keys.delete(e.code)
   }
 
-  private blur = () => this.keys.clear()
+  private blur = () => this.clearKeys()
 
   /** 押されているキーを忘れる（チャット入力を開くとき等に、押しっぱなしが残らないように） */
   clearKeys(): void {
     this.keys.clear()
+    this.tapped.clear()
+  }
+
+  /** a か b のキーが押されている（または前の update の後に一瞬押された）か */
+  private pressed(a: string, b: string): boolean {
+    return this.keys.has(a) || this.keys.has(b) || this.tapped.has(a) || this.tapped.has(b)
   }
 
   update(): InputState {
@@ -147,12 +158,13 @@ export class Input {
     const now = performance.now()
     const dt = Math.min(0.1, Math.max(0, (now - this.lastAt) / 1000))
     this.lastAt = now
-    const keyL = k.has('KeyA') || k.has('ArrowLeft')
-    const keyR = k.has('KeyD') || k.has('ArrowRight')
+    const keyL = this.pressed('KeyA', 'ArrowLeft')
+    const keyR = this.pressed('KeyD', 'ArrowRight')
     s.steer = (keyR || touchInput.right ? 1 : 0) - (keyL || touchInput.left ? 1 : 0)
     s.touch = !keyL && !keyR && (touchInput.left || touchInput.right)
-    const gas = k.has('KeyW') || k.has('ArrowUp') || touchInput.accel
-    const stop = k.has('KeyS') || k.has('ArrowDown') || touchInput.brake
+    const gas = this.pressed('KeyW', 'ArrowUp') || touchInput.accel
+    const stop = this.pressed('KeyS', 'ArrowDown') || touchInput.brake
+    this.tapped.clear()
     const move = (from: number, on: boolean) =>
       on ? Math.min(1, Math.max(from, 0.35) + PEDAL_PRESS * dt) : Math.max(0, from - PEDAL_RELEASE * dt)
     this.pedalGas = move(this.pedalGas, gas)
@@ -164,9 +176,11 @@ export class Input {
     s.flash = k.has('KeyF')
     s.rev = k.has('KeyV') || touchInput.rev
     s.analog = false
+    s.device = s.touch ? 'touch' : 'key'
     if (touchAnalog.steer !== null) {
       s.steer = Math.max(-1, Math.min(1, touchAnalog.steer))
       s.analog = true
+      s.device = 'slide'
     }
     if (touchAnalog.throttle !== null) s.throttle = Math.max(0, Math.min(1, touchAnalog.throttle))
     if (touchAnalog.brake !== null) s.brake = Math.max(0, Math.min(1, touchAnalog.brake))
@@ -184,6 +198,7 @@ export class Input {
         s.steer = ax
         s.analog = true
         s.touch = false
+        s.device = wheel ? 'wheel' : 'stick'
       } else if (dpad !== 0 && !wheel) s.steer = dpad
       const rt = shapeTrigger(pad.buttons[7]?.value ?? 0)
       const lt = shapeTrigger(pad.buttons[6]?.value ?? 0)

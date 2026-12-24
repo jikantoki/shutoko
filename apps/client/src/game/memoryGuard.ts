@@ -170,14 +170,38 @@ export function memoryBudgetFor(level: QualityLevel, deviceMemoryGb: number | nu
  */
 export function budgetLevelFor(
   choice: QualityChoice,
-  preset: { lite: boolean; buildingRadius: number },
+  preset: { lite: boolean; buildingRadius: number; viewDistance?: number },
   memorySaver: boolean,
 ): QualityLevel {
   if (memorySaver) return 'low'
   if (choice !== 'custom') return choice
   if (preset.lite || preset.buildingRadius <= 700) return 'low'
   if (preset.buildingRadius <= 1500) return 'mid'
+  // R3: 最高相当のカスタムでも高予算止まりだったため、半径・描画距離が
+  // 最高プリセット級なら最高予算にする
+  if (preset.buildingRadius > 2400 || (preset.viewDistance ?? 0) > 3200) return 'ultra'
   return 'high'
+}
+
+/**
+ * 異常終了がメモリ起因らしいか（R3）。残留フラグだけでは省メモリ起動に
+ * しない。タブの強制終了・更新タイミングでもフラグは残り、そのたびに
+ * 低画質・低予算へ落ちて段階4に張り付く経路があった。最後に記録された
+ * 劣化段階・ヒープが危険域だった場合だけメモリ起因とみなす。
+ */
+export function isMemoryRelatedAbnormalSession(session: PlaySession | null): boolean {
+  if (!session) return false
+  return session.stage >= 3 || session.heapMb >= 2048
+}
+
+/**
+ * 地域再読み込み復元時の劣化段階（R3）。再読み込み自体でメモリは
+ * 解放されているため、段階4をそのまま持ち込まない。段階2まで丸めて
+ * 保護（半径縮小）は残し、持続圧迫・危険域では再び劣化する。
+ */
+export function restoredMemoryStage(stage: number): MemoryStage {
+  const s = Math.max(0, Math.min(4, Math.floor(stage) || 0))
+  return Math.min(s, 2) as MemoryStage
 }
 
 /**
@@ -203,8 +227,13 @@ export function memoryPressure(sample: MemorySample, budget: MemoryBudget): numb
     })
     pressure = Math.max(pressure, sample.heapUsedBytes / heapBudget)
   }
-  if (budget.geometries > 0) pressure = Math.max(pressure, sample.geometries / budget.geometries)
-  if (budget.textures > 0) pressure = Math.max(pressure, sample.textures / budget.textures)
+  // 個数逼迫はバイト量の裏付け（ヒープ逼迫>0.85）が無い限り段階2相当で
+  // 頭打ち（pressure.ts と同じ規則。小さいテクスチャの枚数だけで
+  // 段階4にしない）
+  let count = 0
+  if (budget.geometries > 0) count = Math.max(count, sample.geometries / budget.geometries)
+  if (budget.textures > 0) count = Math.max(count, sample.textures / budget.textures)
+  pressure = Math.max(pressure, pressure > 0.85 ? count : Math.min(count, 1.18))
   return pressure
 }
 
@@ -217,9 +246,15 @@ export function memoryStageFor(pressure: number): MemoryStage {
   return 0
 }
 
-/** 段階ごとの内部解像度倍率（動的解像度とは別に掛ける） */
+/**
+ * 段階ごとの内部解像度倍率（動的解像度とは別に掛ける）。
+ * R3: 旧方式は段階1で0.75・段階3以上で0.6に加えて総画素上限も重なり、
+ * JSヒープ逼迫（道路データ等が原因）でもGPU解像度を大きく落としていた。
+ * 解像度低下はヒープ逼迫の解決にならないため、段階1-2では触らず
+ * （解放・先読み抑制・半径で対処）、段階3で0.85・段階4で0.75まで緩める。
+ */
 export function memoryResolutionScale(stage: MemoryStage): number {
-  return stage >= 3 ? 0.6 : stage >= 1 ? 0.75 : 1
+  return stage >= 4 ? 0.75 : stage >= 3 ? 0.85 : 1
 }
 
 /** 段階ごとの表示半径倍率（道路・建物・小物・MOB 等の読み込み半径に掛ける） */

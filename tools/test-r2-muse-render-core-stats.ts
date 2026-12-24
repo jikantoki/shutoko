@@ -119,11 +119,11 @@ import * as THREE from 'three'
 {
   const d = new DynamicResolution()
   let changes = 0
-  // 240Hz（4.17ms）で余力がある最高画質。従来は450フレーム=1.9秒で
-  // 次の上げが来たが、時間基準では7.5秒待つため 2400フレーム（10秒）で
-  // 変更は2回まで（初回＋7.5秒後）
+  // 240Hz（4.17ms）で余力がある最高画質。R3で上げクールダウンは
+  // 7.5秒→2.5秒（回復高速化）。時間基準であることは変わらず、
+  // 2400フレーム（10秒）で変更は4回まで（初回＋2.5秒ごと）
   for (let i = 0; i < 2400; i++) if (d.update(1000 / 240, QUALITY.ultra, 1.5, 2)) changes++
-  assert.ok(changes <= 2, `240Hz 10秒で変更${changes}回`)
+  assert.ok(changes <= 4, `240Hz 10秒で変更${changes}回`)
   assert.ok(d.scale > 1, `余力で上がる（倍率${d.scale}）`)
   // 画質プリセットの値自体は変えていない（下限・解像度・描画距離）
   assert.equal(QUALITY.high.minResolutionScale, 0.6)

@@ -35,6 +35,9 @@ check(first >= 0.35 && first < 0.8 && later === 1, `アクセルのキーは踏�
 key('keyup', 'KeyW')
 await sleep(120)
 check(input.update().throttle === 0, '離すと戻る')
+key('keydown', 'KeyA')
+key('keyup', 'KeyA')
+check(input.update().steer === -1 && input.update().steer === 0, '1フレームより短いちょん押しも1回分は効く')
 // ---- ゲームパッド ----
 const pad = (o: { ax?: number; b?: Record<number, number>; mapping?: string }) => ({
   axes: [o.ax ?? 0, 0], mapping: o.mapping ?? 'standard',
@@ -78,8 +81,13 @@ const timeTo = (speed: number, amount: number) => {
   for (let i = 1; i < 400; i++) { f.update(1 / 120, { ...base, steer: 1, analog: false }, speed, 0.2); if (f.amount >= amount) return i / 120 }
   return Infinity
 }
-check(timeTo(5, 1) < 0.35 && timeTo(45, 1) > 0.5, `キー: 高速ほどゆっくり切れる（いっぱいまで 低速${timeTo(5, 1).toFixed(2)}秒・高速${timeTo(45, 1).toFixed(2)}秒）`)
-check(timeTo(45, 0.4) < 0.2, `切り始めは速い（4割まで ${timeTo(45, 0.4).toFixed(2)}秒）`)
+check(timeTo(5, 1) < 0.35 && timeTo(45, 1) > timeTo(5, 1) * 1.3, `キー: 高速ほどゆっくり切れる（いっぱいまで 低速${timeTo(5, 1).toFixed(2)}秒・高速${timeTo(45, 1).toFixed(2)}秒）`)
+check(timeTo(45, 0.05) < 0.05 && timeTo(45, 0.4) < 0.3, `押した瞬間から切れ始める（5%まで ${(timeTo(45, 0.05) * 1000).toFixed(0)}ミリ秒・4割まで ${timeTo(45, 0.4).toFixed(2)}秒）`)
+{
+  // 入力の種類ごとにならし方が違う: ハンコンは素通し、スライドは速く、スティックは弾いても急に端まで行かない
+  const after = (device: 'wheel' | 'slide' | 'stick', sec: number) => { const f = new SteeringFilter(); for (let i = 0; i < sec * 120; i++) f.update(1 / 120, { ...base, steer: 1, analog: true, device }, 30, 0.1); return f.amount }
+  check(after('wheel', 0.01) === 1 && after('slide', 0.05) > after('stick', 0.05) && after('stick', 0.05) < 0.6 && after('stick', 0.25) > 0.95, `ハンコンは素通し・スライドは ${after('slide', 0.05).toFixed(2)}・スティックは ${after('stick', 0.05).toFixed(2)}（0.05秒後）`)
+}
 {
   const run = (hz: number) => { const f = new SteeringFilter(); for (let i = 0; i < hz * 0.3; i++) f.update(1 / hz, { ...base, steer: 1, analog: false }, 20, 0.2); return f.amount }
   check(Math.abs(run(120) - run(60)) < 0.03, '刻みの細かさで切れ方が変わらない')

@@ -20,8 +20,12 @@
  * - クエリオブジェクトはプールで使い回す（毎フレーム createQuery しない）
  * - 結果の回収（poll）はフレームに1回だけ（以前は begin と end の2回で、
  *   GPU_DISJOINT の getParameter も毎回払っていた）
- * - 未回収クエリが上限（8件）に達したら発行を止め、emaMs を null にする
- *   （古い値を余力判定に使わない。tools/test-gpu-timer.ts の従来仕様）
+ * - 未回収クエリが上限（32件＝反射込み約8フレーム分）に達したら発行を
+ *   止める。旧上限8件は反射3系統＋本描画で実質2フレーム分しかなく、
+ *   高fps時に飽和して emaMs が常時 null 化し、動的解像度がフレーム
+ *   時間だけの判定へ落ちて単発スパイクで下がる経路があった（R3）。
+ *   飽和・不連続では emaMs を即 null にせず、最終正常値と鮮度
+ *   （emaAgeMs）を保持する。古い値かどうかは呼び出し側が鮮度で判断する
  * 拡張が無い環境では何もしない。
  */
 import type * as THREE from 'three'
@@ -32,7 +36,7 @@ interface TimerQueryExt {
 }
 
 /** 未回収クエリの上限。これを超えたら発行を止めて未計測扱いにする */
-const MAX_PENDING = 8
+const MAX_PENDING = 32
 /** 1フレームで測れる区間の上限（反射3系統＋本描画＋予備） */
 const MAX_SEGMENTS = 6
 
@@ -67,6 +71,12 @@ export class GpuTimer {
   emaMs: number | null = null
   /** 直近に解決したフレームの GPU 実時間（ms）。未計測は null */
   lastMs: number | null = null
+  /** emaMs が最後に更新された時刻（performance.now 基準）。未計測は -Infinity */
+  private emaUpdatedAtMs = -Infinity
+  /** emaMs の鮮度（ms）。呼び出し側は古い値を余力判定に使わないこと */
+  emaAgeMs(nowMs: number): number {
+    return nowMs - this.emaUpdatedAtMs
+  }
   private gl: WebGL2RenderingContext | null = null
   private ext: TimerQueryExt | null = null
   /** 解決待ちフレーム（古い順）。スロット自体も使い回す */
@@ -110,9 +120,9 @@ export class GpuTimer {
     }
     const slot = this.current
     if (slot.issued >= MAX_SEGMENTS || this.pendingQueries >= MAX_PENDING || this.gl.isContextLost()) {
-      // 測り切れないフレームの合計は実態より小さく出るため、余力判定には使わない
+      // 測り切れないフレームの合計は実態より小さく出るため、そのサンプル
+      // だけ捨てる。emaMs は最終正常値を保持し、鮮度で古さを判断する
       slot.incomplete = true
-      this.emaMs = null
       return
     }
     const query = this.queryPool.pop() ?? this.gl.createQuery()
@@ -162,9 +172,9 @@ export class GpuTimer {
     if (!this.gl || !this.ext || this.pending.length === 0) return
     const disjoint = this.gl.getParameter(this.ext.GPU_DISJOINT_EXT) as boolean
     if (disjoint) {
-      // 不連続が起きた区間の結果は信用できない。未回収を全部捨てて測り直す
-      this.emaMs = null
-      this.lastMs = null
+      // 不連続が起きた区間の結果は信用できない。未回収を全部捨てて測り直す。
+      // emaMs は最終正常値を残すが鮮度を失効させ、余力判定には使わせない
+      this.emaUpdatedAtMs = -Infinity
       for (const slot of this.pending) {
         for (let i = 0; i < slot.issued; i++) {
           const q = slot.queries[i]
@@ -201,10 +211,9 @@ export class GpuTimer {
       if (!slot.incomplete && ms > 0 && ms < 250) {
         this.lastMs = ms
         this.emaMs = this.emaMs === null ? ms : this.emaMs + (ms - this.emaMs) * 0.05
-      } else if (!slot.incomplete) {
-        this.emaMs = null
-        this.lastMs = null
+        this.emaUpdatedAtMs = performance.now()
       }
+      // 不完全・異常値のサンプルは捨てるだけ（emaMs は鮮度で判断）
       this.releaseSlot(slot)
     }
   }
