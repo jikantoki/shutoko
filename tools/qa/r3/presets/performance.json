@@ -1,0 +1,6 @@
+{
+  "title": "FPS・1% LOW・CPU/GPU・長時間フレームの分析",
+  "scenarios": ["boot", "idle", "drive", "jumps"],
+  "unitTests": ["muse-qa-stats", "r2-muse-render-core-stats", "gpu-timer"],
+  "config": { "quality": "high", "width": 1920, "height": 1080, "driveSec": 90, "runs": 3 }
+}
