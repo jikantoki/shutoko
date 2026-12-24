@@ -37,6 +37,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import { setCarVisualEnvironment, updateCarVisualsPlayer } from './carVisuals/carVisuals.ts'
 import { HEADLIGHT_BASE_INTENSITY, HEADLIGHT_FLASH_INTENSITY, headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
 import { SteeringFilter } from '../input/steering.ts'
@@ -211,8 +212,9 @@ export class PlayerCar {
     this.plate = plate
     this.geo = buildCarModel(model)
     this.setupDynamics()
-    this.glassMat = createGlassMaterial(false)
-    this.bodyMat = createBodyMaterial()
+    // 自車専用シェーダー（街灯ストリーク・周囲車両ライト・水滴・解析環境反射）
+    this.glassMat = createGlassMaterial(false, false, { player: true })
+    this.bodyMat = createBodyMaterial(false, { player: true })
     this.bodyMat.color.set(color)
     setCaliperColor(this.bodyMat, opts.caliper, opts.wheelMaterial)
     this.lightsMat = createLightsMaterial()
@@ -225,7 +227,7 @@ export class PlayerCar {
     this.lights = new THREE.Mesh(this.geo.lights, this.lightsMat)
     this.reverseLamp = new THREE.Mesh(this.geo.reverse, createLightsMaterial())
     this.reverseLamp.visible = false
-    this.rearGlassMat = createGlassMaterial(false)
+    this.rearGlassMat = createGlassMaterial(false, false, { player: true })
     this.rearGlass = new THREE.Mesh(this.geo.rearGlass, this.rearGlassMat)
     this.rearGlass.renderOrder = 2
     this.headsMat = createLightsMaterial()
@@ -364,6 +366,8 @@ export class PlayerCar {
 
   setNight(night: number): void {
     this.night = night
+    // 車両質感へ夜度を渡す（トンネル混合済みの値。解析環境反射と街灯に使う）
+    setCarVisualEnvironment({ night })
     this.lightLevel = 0.45 + 0.55 * night
     this.applyLights()
   }
@@ -964,6 +968,8 @@ export class PlayerCar {
   }
 
   private syncObject(): void {
+    // 街灯ストリークの位相（走行距離）と水滴の流れを質感へ反映する
+    updateCarVisualsPlayer(this.position.x, this.position.z, this.speed, performance.now() / 1000)
     this.object.position.copy(this.position)
     this.object.position.y += this.stepOffset
     this.object.rotation.set(this.roll, this.heading, this.pitch, 'YXZ')
