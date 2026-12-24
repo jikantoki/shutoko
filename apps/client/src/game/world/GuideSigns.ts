@@ -45,6 +45,13 @@
  *                       流出方向の国道・都道標識を立てる
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
+ *
+ * 配置計画（全標識の Spec 生成）はコンストラクタで同期実行しない。
+ * 緑→青→道路名→路線番号の順序（重複判定・間隔判定がこの順序に依存する）を
+ * 保ったまま、各工程をジェネレータにして実時間予算で少しずつ進める。
+ * 進捗と残作業は progress / pendingWork で読め、Game 側の最終読み込み判定へ
+ * そのまま足せる。メッシュ・テクスチャ生成も update() の中で予算化し、
+ * プレイヤーに近く・前方にある標識から作る。
  */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -54,6 +61,7 @@ import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type S
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
 import { isGreenSignFork, isRestAreaName, prefRouteLabel } from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
+import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -209,6 +217,59 @@ interface Spec {
 interface Live {
   spec: Spec
   mesh: THREE.Group
+  /** 共有マテリアルのキー（remove で参照を返す） */
+  matKey: string
+  /** 共有ジオメトリのキー（remove で参照を返す） */
+  geoKeys: string[]
+}
+
+/** GuideSigns の生成・進行オプション（省略時は従来どおり自動で進む） */
+export interface GuideSignsOptions {
+  /** false なら自動ポンプを回さない（pump() を外から呼ぶ。テスト・統合用） */
+  autoStart?: boolean
+  /** 初期計画中の1フレーム予算（ms）。既定 4 */
+  loadingBudgetMs?: number
+  /** 初期計画後の1フレーム予算（ms）。既定 1.2 */
+  budgetMs?: number
+  /** update() 1回でメッシュ生成に使う予算（ms）。既定 1.2 */
+  meshBudgetMs?: number
+  /** 最初の注視点（メッシュ生成の優先順位に使う。update() でも更新される） */
+  focus?: { x: number; z: number; front?: { x: number; z: number } | null }
+  /** 時刻取得（テスト用） */
+  now?: () => number
+}
+
+/** 生成の進捗・残作業・実測値。pendingWork は最終読み込みの残作業へ足せる件数 */
+export interface GuideSignsProgress {
+  /** 計画ジョブの残り（待ち＋実行中）＋近傍で未生成のメッシュ数 */
+  pendingWork: number
+  queuedJobs: number
+  runningJobs: number
+  completedJobs: number
+  failedJobs: number
+  cancelledJobs: number
+  /** 初期計画（緑・青・道路名・路線番号）が終わったか */
+  initialPlanned: boolean
+  disposed: boolean
+  /** 計画済み標識数 */
+  plannedSpecs: number
+  /** メッシュ化して保持している標識数 */
+  liveMeshes: number
+  /** 近傍にあるが予算待ちで未生成のメッシュ数（直近 update 時点） */
+  pendingMeshes: number
+  textures: number
+  materials: number
+  /** 保持中メッシュの描画命令数の目安（子メッシュ総数） */
+  drawCallEstimate: number
+  /** 生成に使った実時間の合計（ms、計画のみ） */
+  planningMs: number
+  /** 1回の pump の最大実時間（ms） */
+  maxPumpMs: number
+  /** ジェネレータ1区間の最大実時間（ms） */
+  maxStepMs: number
+  /** メッシュ1件生成の最大実時間（ms。テクスチャ描画を含む） */
+  maxCreateMs: number
+  lastError: string | null
 }
 
 const GREEN = '#0a6b3a'
@@ -252,13 +313,42 @@ function englishOf(text: string): string {
 export class GuideSigns {
   readonly root = new THREE.Group()
   private specs: Spec[] = []
+  /** 計画済み標識の空間索引（重複判定と近傍検索用。300m格子） */
+  private specGrid = new Map<number, Spec[]>()
   private live = new Map<Spec, Live>()
   private textures = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
+  /** テクスチャキーごとの共有マテリアル（同じ絵の看板で使い回す） */
+  private materials = new Map<string, { mat: THREE.Material; refs: number; kind: Kind }>()
+  /** 形が同じ部品の共有ジオメトリ（路線番号の板・柱、路面標示） */
+  private geometries = new Map<string, { geo: THREE.BufferGeometry; refs: number }>()
+  private sharedGeos = new WeakSet<THREE.BufferGeometry>()
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
   private frameMat = new THREE.MeshStandardMaterial({ color: 0xcfc8b8, roughness: 0.55, metalness: 0.35 })
   /** 看板の裏側・側面（ただの金属板。シルバーで、夜間の発光は乗せない） */
   private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private glow = 0.2
+
+  private readonly nowFn: () => number
+  private readonly queue: GuideSignJobQueue
+  private readonly loadingBudgetMs: number
+  private readonly budgetMs: number
+  private readonly meshBudgetMs: number
+  private readonly autoStart: boolean
+  private disposedFlag = false
+  private initialPlannedFlag = false
+  private initialJobsLeft = 4
+  private plannedWaiters: ((planned: boolean) => void)[] = []
+  private pumpHandle: unknown = null
+  private pumpUsesRaf = false
+  private lastPumpAt = 0
+  private focusX = NaN
+  private focusZ = NaN
+  private focusFront: { x: number; z: number } | null = null
+  private pendingMeshCount = 0
+  private lastDetailRadius = 900
+  private maxCreateMs = 0
+  /** addEdges の重複投入防止（同じ中心・半径が待ち行列にある間は足さない） */
+  private queuedAddEdges = new Set<string>()
 
   constructor(
     private net: RoadNetwork,
@@ -268,11 +358,207 @@ export class GuideSigns {
     private exits: ExitInfo[] = [],
     /** 行政界（都道府県道標識の都道府県名を所在地に合わせる。無ければ東京式） */
     private boundaries?: BoundaryIndex | null,
+    options: GuideSignsOptions = {},
   ) {
-    this.buildGreen()
-    this.buildBlueSigns()
-    this.buildBlueDest()
-    this.buildRouteSigns()
+    this.nowFn = options.now ?? (() => performance.now())
+    this.queue = new GuideSignJobQueue(this.nowFn)
+    this.loadingBudgetMs = options.loadingBudgetMs ?? 4
+    this.budgetMs = options.budgetMs ?? 1.2
+    this.meshBudgetMs = options.meshBudgetMs ?? 1.2
+    this.autoStart = options.autoStart !== false
+    if (options.focus) this.setFocus(options.focus.x, options.focus.z, options.focus.front)
+    // 順序は従来どおり緑→青→道路名→路線番号。重複判定・間隔判定・
+    // 青看板との重なり判定・通過直後の路線番号がこの順序に依存するため、
+    // 優先度で入れ替えない。addEdges（走行中の近傍追加）は青の後・
+    // 道路名の前に割り込ませる（優先度25）。青との重なり判定が済んでから
+    // 道路名を計画でき、初期計画の残りを待たずに近傍分が出る
+    const settleInitial = () => {
+      if (--this.initialJobsLeft <= 0 && !this.initialPlannedFlag) {
+        this.initialPlannedFlag = true
+        const waiters = this.plannedWaiters
+        this.plannedWaiters = []
+        for (const w of waiters) w(!this.disposedFlag)
+      }
+    }
+    this.queue.enqueue('guide-green', 10, this.buildGreenSteps(), settleInitial)
+    this.queue.enqueue('guide-blue', 20, this.buildBlueSignsSteps(), settleInitial)
+    this.queue.enqueue('guide-blue-dest', 30, this.buildBlueDestSteps(), settleInitial)
+    this.queue.enqueue('guide-route', 40, this.buildRouteSignsSteps(), settleInitial)
+    this.schedulePump()
+  }
+
+  /** 注視点（プレイヤー位置と前方）。メッシュ生成の優先順位に使う */
+  setFocus(x: number, z: number, front?: { x: number; z: number } | null): void {
+    this.focusX = x
+    this.focusZ = z
+    if (front !== undefined) this.focusFront = front
+  }
+
+  /** 最終読み込みの残作業に足せる件数。計画が終わるまで0にならない */
+  get pendingWork(): number {
+    return this.queue.pendingWork + this.pendingMeshCount
+  }
+
+  get initialPlanned(): boolean {
+    return this.initialPlannedFlag
+  }
+
+  get disposed(): boolean {
+    return this.disposedFlag
+  }
+
+  /** 初期計画の完了を待つ。dispose されたら false で解決する */
+  whenPlanned(): Promise<boolean> {
+    if (this.initialPlannedFlag) return Promise.resolve(!this.disposedFlag)
+    return new Promise((resolve) => this.plannedWaiters.push(resolve))
+  }
+
+  get progress(): GuideSignsProgress {
+    const q = this.queue.stats()
+    let drawCalls = 0
+    for (const l of this.live.values()) {
+      l.mesh.traverse((o) => {
+        if (o instanceof THREE.Mesh) drawCalls++
+      })
+    }
+    return {
+      pendingWork: this.pendingWork,
+      queuedJobs: q.queued,
+      runningJobs: q.running,
+      completedJobs: q.completed,
+      failedJobs: q.failed,
+      cancelledJobs: q.cancelled,
+      initialPlanned: this.initialPlannedFlag,
+      disposed: this.disposedFlag,
+      plannedSpecs: this.specs.length,
+      liveMeshes: this.live.size,
+      pendingMeshes: this.pendingMeshCount,
+      textures: this.textures.size,
+      materials: this.materials.size,
+      drawCallEstimate: drawCalls,
+      planningMs: q.totalMs,
+      maxPumpMs: q.maxPumpMs,
+      maxStepMs: q.maxStepMs,
+      maxCreateMs: this.maxCreateMs,
+      lastError: q.lastError,
+    }
+  }
+
+  /**
+   * 計画ジョブを予算（ms）まで進める。自動ポンプとは別に、Game 側が
+   * 最終読み込みの予算で追加で進めたいときに呼ぶ。予算が0でも最低1区間進む
+   */
+  pump(budgetMs: number): GuideSignPumpResult {
+    if (this.disposedFlag) {
+      return { steps: 0, elapsedMs: 0, completed: 0, failed: 0, remaining: 0 }
+    }
+    const result = this.queue.pump(budgetMs)
+    if (result.remaining > 0) this.schedulePump()
+    return result
+  }
+
+  /** 自動ポンプ: 1フレームに1回、予算分だけ計画を進める */
+  private schedulePump(): void {
+    if (!this.autoStart || this.disposedFlag || this.pumpHandle !== null) return
+    if (this.queue.idle && this.pendingMeshCount === 0) return
+    const tick = () => {
+      this.pumpHandle = null
+      if (this.disposedFlag) return
+      const at = this.nowFn()
+      const interval = this.lastPumpAt ? at - this.lastPumpAt : 16.7
+      this.lastPumpAt = at
+      // 初期計画中は読み込み予算、終わったら通常予算。低fpsでは
+      // フレーム間隔の8%まで広げて、実時間で終わらない事態を避ける
+      // （上限12ms。フレーム自体が数百msの環境では相対的に小さい）
+      const base = this.initialPlannedFlag ? this.budgetMs : this.loadingBudgetMs
+      const budget = Math.min(12, Math.max(base, interval * 0.08))
+      this.queue.pump(budget)
+      // 予算待ちの近傍メッシュも自動で進める。update() が止まっても
+      // pendingWork が0へ収束する（最終読み込みが終わらない事態を避ける）
+      if (this.pendingMeshCount > 0 && Number.isFinite(this.focusX)) {
+        this.update(this.focusX, this.focusZ, this.lastDetailRadius, this.focusFront)
+      }
+      this.schedulePump()
+    }
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => unknown }).requestAnimationFrame
+    if (typeof raf === 'function') {
+      this.pumpUsesRaf = true
+      this.pumpHandle = raf(tick)
+    } else {
+      this.pumpUsesRaf = false
+      this.pumpHandle = setTimeout(tick, 16)
+    }
+  }
+
+  private cancelScheduledPump(): void {
+    if (this.pumpHandle === null) return
+    if (this.pumpUsesRaf) {
+      const cancel = (globalThis as { cancelAnimationFrame?: (h: unknown) => void }).cancelAnimationFrame
+      cancel?.(this.pumpHandle)
+    } else {
+      clearTimeout(this.pumpHandle as ReturnType<typeof setTimeout>)
+    }
+    this.pumpHandle = null
+  }
+
+  /**
+   * 破棄する。待ち行列・自動ポンプを止め、保持中のメッシュ・テクスチャ・
+   * マテリアル・共有ジオメトリを解放する。以後の update / addEdges / pump は
+   * 何もしない。再初期化は新しい GuideSigns を作ること
+   */
+  dispose(): void {
+    if (this.disposedFlag) return
+    this.disposedFlag = true
+    this.cancelScheduledPump()
+    this.queue.dispose()
+    for (const live of [...this.live.values()]) this.remove(live)
+    this.live.clear()
+    for (const t of this.textures.values()) t.tex.dispose()
+    this.textures.clear()
+    for (const m of this.materials.values()) m.mat.dispose()
+    this.materials.clear()
+    for (const g of this.geometries.values()) g.geo.dispose()
+    this.geometries.clear()
+    this.poleMat.dispose()
+    this.frameMat.dispose()
+    this.silverMat.dispose()
+    this.root.clear()
+    this.pendingMeshCount = 0
+    const waiters = this.plannedWaiters
+    this.plannedWaiters = []
+    for (const w of waiters) w(false)
+  }
+
+  // ---------------------------------------------------------------
+  // 計画済み標識の空間索引
+  // ---------------------------------------------------------------
+  private static readonly SPEC_CELL = 300
+  private static specCellKey(x: number, z: number): number {
+    const gx = Math.floor(x / GuideSigns.SPEC_CELL)
+    const gz = Math.floor(z / GuideSigns.SPEC_CELL)
+    return (gx + 32768) * 65536 + (gz + 32768)
+  }
+
+  private addSpec(spec: Spec): void {
+    this.specs.push(spec)
+    const k = GuideSigns.specCellKey(spec.x, spec.z)
+    ;(this.specGrid.get(k) ?? this.specGrid.set(k, []).get(k)!).push(spec)
+  }
+
+  /** 半径 r 以内の計画済み標識を列挙する（判定は呼び出し側） */
+  private specsNear(x: number, z: number, r: number, visit: (s: Spec) => boolean): void {
+    const cell = GuideSigns.SPEC_CELL
+    const gx0 = Math.floor((x - r) / cell)
+    const gx1 = Math.floor((x + r) / cell)
+    const gz0 = Math.floor((z - r) / cell)
+    const gz1 = Math.floor((z + r) / cell)
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const list = this.specGrid.get((gx + 32768) * 65536 + (gz + 32768))
+        if (!list) continue
+        for (const s of list) if (visit(s)) return
+      }
+    }
   }
 
   get count(): number {
@@ -323,32 +609,32 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 緑看板（首都高の分岐）
   // ---------------------------------------------------------------
-  private buildGreen(): void {
+  private *buildGreenSteps(): Generator<void, void, void> {
     const net = this.net
     const outOf = new Map<number, Edge[]>()
     const inOf = new Map<number, Edge[]>()
+    let scan = 0
     for (const e of net.simEdges) {
       ;(outOf.get(e.from) ?? outOf.set(e.from, []).get(e.from)!).push(e)
       ;(inOf.get(e.to) ?? inOf.set(e.to, []).get(e.to)!).push(e)
+      if (++scan % 1024 === 0) yield
     }
-    const junctions = net.points.filter((p) => p.kind === 'motorway_junction' && p.name)
+    // 分岐点の名前は格子索引で引く。従来は分岐ごとに全件を線形探索していた
+    yield* this.buildJunctionGridSteps()
+    // ランプの先が一般道かを見るための、ランプ終点ノードから出るエッジだけの索引
+    yield* this.buildEdgesFromSteps()
+    scan = 0
     for (const [node, outs] of outOf) {
+      // 分岐でないノードの走査も刻む（首都高のノード数ぶん回るため）
+      if (++scan % 512 === 0) yield
       const ins = inOf.get(node) ?? []
       if (outs.length !== 2 || ins.length === 0) continue
       const main = ins.reduce((a, b) => (b.lanes > a.lanes ? b : a))
       if (!isGreenSignFork(main)) continue
       const n = main.pointCount - 1
       const nx = main.xs[n], nz = main.zs[n]
-      // 分岐点の名前（○○出口・○○JCT）
-      let jname = ''
-      let best = 80
-      for (const p of junctions) {
-        const d = Math.hypot(p.x - nx, p.z - nz)
-        if (d < best) {
-          best = d
-          jname = p.name!
-        }
-      }
+      // 分岐点の名前（○○出口・○○JCT）。80m以内で最も近いもの
+      const jname = this.junctionNameNear(nx, nz)
       // 左右の判定（分岐して 60m 先の位置を、本線の向きの右方向で比べる）
       const fdx = main.xs[n] - main.xs[n - 1], fdz = main.zs[n] - main.zs[n - 1]
       const fl = Math.hypot(fdx, fdz) || 1
@@ -385,8 +671,12 @@ export class GuideSigns {
       const mainEdge = exitEdge === left ? right : left
       let icExit = !!exitEdge && !mainEdge.link && !/ジャンクション|JCT/.test(jname) && !isRestAreaName(jname)
       let exitInfo: { side: 'left' | 'right'; num?: string; name: string; en?: string } | null = null
-      // 出口の名前（分岐点に名前が無ければ、ランプの少し先＝100m の出入口の点からも探す）
+      // 出口の名前（分岐点に名前が無ければ、ランプの少し先＝100m の出入口の点からも探す）。
+      // 同じ分岐で複数回引くのでエッジごとに覚える
+      const exitLookupCache = new Map<number, { info: ExitInfo | undefined; name: string }>()
       const exitLookup = (edge: Edge) => {
+        const cached = exitLookupCache.get(edge.id)
+        if (cached) return cached
         let info = this.exitInfoAt(nx, nz, jname)
         if (!info?.name && !jname) {
           const rs = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
@@ -394,7 +684,9 @@ export class GuideSigns {
           info = this.exitInfoAt(rs.x, rs.z, '', 400) ?? info
         }
         const name = junctionBase(jname) || (info?.name ? junctionBase(info.name) : '') || edge.dest.split(/[;|]/)[0] || ''
-        return { info, name }
+        const result = { info, name }
+        exitLookupCache.set(edge.id, result)
+        return result
       }
       // PA・SA（休憩施設）の入口は出口ではない。「出口 EXIT」看板にせず、
       // 施設名＋英語＋「休憩施設」の板にする（実物の休憩施設案内）。
@@ -509,7 +801,7 @@ export class GuideSigns {
         const tunnel = this.underCeiling(pos.edge, pos.at)
         const w = tunnel ? w0 * (TUNNEL_SIGN_H / GREEN_H) : w0
         if (tunnel) this.greenTunnelCount++
-        this.specs.push({
+        this.addSpec({
           kind: 'green',
           x: smp.x,
           y: smp.y + (tunnel ? TUNNEL_SIGN_BOTTOM + TUNNEL_SIGN_H / 2 : GREEN_Y),
@@ -534,7 +826,7 @@ export class GuideSigns {
           const off = RoadNetwork.laneOffset(cur, lane)
           const ms = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
           net.sample(cur, pos.at, off, ms)
-          this.specs.push({
+          this.addSpec({
             kind: 'marking',
             x: ms.x,
             y: ms.y + 0.07,
@@ -548,6 +840,8 @@ export class GuideSigns {
           })
         }
       }
+      // 1分岐ぶん（予告3枚＋本標識＋路面標示）で区切る
+      yield
     }
   }
 
@@ -593,11 +887,113 @@ export class GuideSigns {
     return { l, r, inner: ir - il }
   }
 
+  // ---------------------------------------------------------------
+  // 分岐点名・出口番号の索引（従来は分岐ごとに全件を線形探索していた）
+  // ---------------------------------------------------------------
+  private junctionGrid: Map<number, { x: number; z: number; name: string; order: number }[]> | null = null
+  private exitsByBase: Map<string, { info: ExitInfo; order: number }[]> | null = null
+  private exitsGrid: Map<number, { info: ExitInfo; order: number }[]> | null = null
+
+  private static gridKey(x: number, z: number, cell: number): number {
+    return (Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768)
+  }
+
+  private *buildJunctionGridSteps(): Generator<void, void, void> {
+    if (this.junctionGrid) return
+    const grid = new Map<number, { x: number; z: number; name: string; order: number }[]>()
+    let order = 0
+    let scan = 0
+    for (const pt of this.net.points) {
+      if (++scan % 2048 === 0) yield
+      if (pt.kind !== 'motorway_junction' || !pt.name) continue
+      const item = { x: pt.x, z: pt.z, name: pt.name, order: order++ }
+      const k = GuideSigns.gridKey(pt.x, pt.z, 80)
+      ;(grid.get(k) ?? grid.set(k, []).get(k)!).push(item)
+    }
+    this.junctionGrid = grid
+    // 出口番号データもここで索引化する（名前引きと、名前なし時の近傍引き）
+    const byBase = new Map<string, { info: ExitInfo; order: number }[]>()
+    const egrid = new Map<number, { info: ExitInfo; order: number }[]>()
+    this.exits.forEach((info, i) => {
+      if (info.name) {
+        const base = junctionBase(info.name)
+        ;(byBase.get(base) ?? byBase.set(base, []).get(base)!).push({ info, order: i })
+      }
+      const k = GuideSigns.gridKey(info.x, info.z, 200)
+      ;(egrid.get(k) ?? egrid.set(k, []).get(k)!).push({ info, order: i })
+    })
+    this.exitsByBase = byBase
+    this.exitsGrid = egrid
+  }
+
+  /** 80m以内で最も近い分岐点名。同距離は従来の全件走査と同じく先に出たもの */
+  private junctionNameNear(x: number, z: number): string {
+    if (!this.junctionGrid) {
+      // 索引未構築（通常は buildGreenSteps が先に作る）でも従来どおり答える
+      let name = ''
+      let best = 80
+      for (const pt of this.net.points) {
+        if (pt.kind !== 'motorway_junction' || !pt.name) continue
+        const d = Math.hypot(pt.x - x, pt.z - z)
+        if (d < best) {
+          best = d
+          name = pt.name
+        }
+      }
+      return name
+    }
+    let name = ''
+    let best = 80
+    let bestOrder = Infinity
+    const cell = 80
+    for (let gx = Math.floor((x - 80) / cell); gx <= Math.floor((x + 80) / cell); gx++) {
+      for (let gz = Math.floor((z - 80) / cell); gz <= Math.floor((z + 80) / cell); gz++) {
+        for (const pt of this.junctionGrid.get((gx + 32768) * 65536 + (gz + 32768)) ?? []) {
+          const d = Math.hypot(pt.x - x, pt.z - z)
+          if (d < best || (bestOrder !== Infinity && d === best && pt.order < bestOrder)) {
+            best = d
+            bestOrder = pt.order
+            name = pt.name
+          }
+        }
+      }
+    }
+    return name
+  }
+
+  /**
+   * ランプ終点ノードから出るエッジの索引を作る。従来は全エッジ分の
+   * Map を作っていたが、要るのは首都高ランプの終点（と、その先のランプの
+   * 終点）から出る分だけなので、対象ノードを先に集めてから走査する。
+   * 走査自体は全エッジぶん残るため、刻んで yield する
+   */
+  private *buildEdgesFromSteps(): Generator<void, void, void> {
+    if (this.edgesFrom) return
+    const targets = new Set<number>()
+    let scan = 0
+    for (const e of this.net.simEdges) {
+      if (e.link) targets.add(e.to)
+      if (++scan % 2048 === 0) yield
+    }
+    const map = new Map<number, Edge[]>()
+    scan = 0
+    for (const x of this.net.edges) {
+      if (targets.has(x.from)) {
+        ;(map.get(x.from) ?? map.set(x.from, []).get(x.from)!).push(x)
+      }
+      if (++scan % 2048 === 0) yield
+    }
+    this.edgesFrom = map
+  }
+
   /**
    * ランプが一般道へ降りるか（IC の出口）。ランプをたどって首都高の本線に合流すれば JCT。
    * 3km 先までに一般道（motorway 以外）へつながれば出口とみなす
    */
+  private leadsToGroundCache = new Map<number, boolean>()
   private leadsToGround(e: Edge): boolean {
+    const cached = this.leadsToGroundCache.get(e.id)
+    if (cached !== undefined) return cached
     // 首都高の道路の next には首都高の道路しか入っていないので、終点から出る一般道は節点で引く
     if (!this.edgesFrom) {
       this.edgesFrom = new Map()
@@ -605,20 +1001,33 @@ export class GuideSigns {
     }
     const seen = new Set<number>()
     const stack: { edge: Edge; len: number }[] = [{ edge: e, len: 0 }]
+    let result = false
     while (stack.length) {
       const { edge, len } = stack.pop()!
       if (seen.has(edge.id) || len > 3000) continue
       seen.add(edge.id)
       const nexts = [...edge.next.map((n) => this.net.edgeById(n)).filter((x): x is Edge => !!x), ...(this.edgesFrom.get(edge.to) ?? [])]
       // ランプがそこで終わる（一般道へ降りた先がデータに無い）のも出口
-      if (nexts.length === 0) return true
+      if (nexts.length === 0) {
+        result = true
+        break
+      }
+      let hit = false
       for (const nx of nexts) {
-        if (nx.kind !== 'motorway') return true
+        if (nx.kind !== 'motorway') {
+          hit = true
+          break
+        }
         if (!nx.link) continue // 本線に合流 = JCT 側
         stack.push({ edge: nx, len: len + edge.length })
       }
+      if (hit) {
+        result = true
+        break
+      }
     }
-    return false
+    this.leadsToGroundCache.set(e.id, result)
+    return result
   }
   private edgesFrom: Map<number, Edge[]> | null = null
 
@@ -633,17 +1042,37 @@ export class GuideSigns {
     const base = junctionBase(jname)
     let best: ExitInfo | undefined
     let bestD = range
-    for (const r of this.exits) {
+    let bestOrder = Infinity
+    const consider = (r: ExitInfo, order: number) => {
       const dist = Math.hypot(r.x - x, r.z - z)
-      if (base) {
-        if (!r.name || junctionBase(r.name) !== base) continue
-      } else if (dist > 150) continue
+      if (!base && dist > 150) return
       const d = dist + (r.ref ? 0 : 50)
-      if (d < bestD) {
+      if (d < bestD || (best !== undefined && d === bestD && order < bestOrder)) {
         bestD = d
+        bestOrder = order
         best = r
       }
     }
+    if (base && this.exitsByBase) {
+      for (const { info, order } of this.exitsByBase.get(base) ?? []) consider(info, order)
+      return best
+    }
+    if (!base && this.exitsGrid) {
+      const cell = 200
+      for (let gx = Math.floor((x - 150) / cell); gx <= Math.floor((x + 150) / cell); gx++) {
+        for (let gz = Math.floor((z - 150) / cell); gz <= Math.floor((z + 150) / cell); gz++) {
+          for (const { info, order } of this.exitsGrid.get((gx + 32768) * 65536 + (gz + 32768)) ?? []) {
+            consider(info, order)
+          }
+        }
+      }
+      return best
+    }
+    // 索引未構築時の従来経路
+    this.exits.forEach((r, i) => {
+      if (base && (!r.name || junctionBase(r.name) !== base)) return
+      consider(r, i)
+    })
     return best
   }
 
@@ -651,11 +1080,14 @@ export class GuideSigns {
    * 本線をたどって、次の JCT（首都高どうしの分岐）を探す（20km 先まで）。
    * 名前は「竹橋JCT」、英語は exits.json の英語名から「Junction」を外したもの
    */
+  private nextJunctionCache = new Map<number, { name: string; en?: string } | null>()
   private nextJunction(from: Edge, outOf: Map<number, Edge[]>): { name: string; en?: string } | null {
-    const points = this.net.points.filter((p) => p.kind === 'motorway_junction' && p.name)
+    const cached = this.nextJunctionCache.get(from.id)
+    if (cached !== undefined) return cached
     let cur: Edge | undefined = from
     let len = 0
     const seen = new Set<number>()
+    let result: { name: string; en?: string } | null = null
     while (cur && len < 20000 && !seen.has(cur.id)) {
       seen.add(cur.id)
       len += cur.length
@@ -663,27 +1095,21 @@ export class GuideSigns {
       const x = cur.xs[n], z = cur.zs[n]
       const outs: Edge[] = outOf.get(cur.to) ?? []
       if (outs.length >= 2) {
-        let jname = ''
-        let best = 80
-        for (const p of points) {
-          const d = Math.hypot(p.x - x, p.z - z)
-          if (d < best) {
-            best = d
-            jname = p.name!
-          }
-        }
+        const jname = this.junctionNameNear(x, z)
         if (/ジャンクション|JCT/.test(jname)) {
           const base = junctionBase(jname)
           const info = this.exitInfoAt(x, z, jname)
           const en = (info?.en ?? '').replace(/\s*(Junction|junction|JCT)$/, '').trim() || EN[base] || undefined
-          return { name: `${base}JCT`, en }
+          result = { name: `${base}JCT`, en }
+          break
         }
       }
       const name: string = cur.name
       const ahead: Edge[] = outs.filter((e) => !e.link)
       cur = ahead.find((e) => !!name && e.name === name) ?? ahead[0]
     }
-    return null
+    this.nextJunctionCache.set(from.id, result)
+    return result
   }
 
   /** 分岐の先の行き先（出口の名前、または合流する路線の名前） */
@@ -709,19 +1135,28 @@ export class GuideSigns {
   // 車線で同じ行き先が重なる場合は1枚にまとめ、同じ進入方向に青看板が
   // 既にある場合は重なるので出さない（行き先は青看板側にも出る）
   // ---------------------------------------------------------------
-  private buildBlueDest(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; candidates?: Edge[] }): void {
+  private *buildBlueDestSteps(
+    only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; candidates?: Edge[] },
+  ): Generator<void, void, void> {
     const net = this.net
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    const placed: Spec[] = only
-      ? this.specs.filter((sp) => sp.kind === 'blueDest' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500)
-      : []
-    const blueNear = only ? this.specs.filter((sp) => sp.kind === 'blue' && Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500) : this.specs
+    // 重なり・重複判定は計画済み標識の空間索引で引く。従来は候補ごとに
+    // 全標識を走査していて、標識数×候補数の二重ループになっていた。
+    // 増分更新で従来が対象範囲（中心から半径+500m以内）に限っていた分は、
+    // その条件もそのまま残す（今回置いた分は範囲外でも重複判定に入れる）
+    const runPlaced = new Set<Spec>()
+    const inScope = (sp: Spec) =>
+      !only || runPlaced.has(sp) || Math.hypot(sp.x - only.x, sp.z - only.z) <= only.radius + 500
     // 増分更新では常駐全エッジ（粗グラフ全域分を含む）を毎タイル走査しない。
     // 呼び出し側が渡す近傍候補だけを見る（判定条件は従来どおり）
+    let scan = 0
     for (const e of only?.candidates ?? net.edges) {
+      if (++scan % 1024 === 0) yield
       if (only && !only.ids.has(e.id) && Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius > only.radius) continue
       const text = e.dest.trim()
       if (!text || e.kind === 'motorway' || e.length < 20) continue
+      // 配置判定（交差点・路側の判定を含む）は候補ごとに重いので刻む
+      yield
       for (const pid of e.prev) {
         const approach = net.allEdgeById(pid)
         if (!approach || approach.kind === 'motorway') continue
@@ -747,26 +1182,41 @@ export class GuideSigns {
           key: `d|${place.tunnel ? 't|' : ''}${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
         }
         // 同じ進入方向の青看板と重なる場合は出さない
-        const overlapsBlue = blueNear.some(
-          (s) =>
-            s.kind === 'blue' &&
-            Math.hypot(s.x - spec.x, s.z - spec.z) < 35 &&
-            Math.abs(angleDiff(s.yaw, spec.yaw)) < 0.5,
-        )
+        let overlapsBlue = false
+        this.specsNear(spec.x, spec.z, 35, (sp) => {
+          if (
+            sp.kind === 'blue' &&
+            inScope(sp) &&
+            Math.hypot(sp.x - spec.x, sp.z - spec.z) < 35 &&
+            Math.abs(angleDiff(sp.yaw, spec.yaw)) < 0.5
+          ) {
+            overlapsBlue = true
+            return true
+          }
+          return false
+        })
         if (overlapsBlue) {
           this.blueDestSkippedOverlap++
           continue
         }
         // 近接交差点・分離車線で同じ行き先が重なる場合は1枚にまとめる
-        const dup = placed.some(
-          (s) =>
-            s.panels[0].text === text &&
-            Math.hypot(s.x - spec.x, s.z - spec.z) < 45 &&
-            Math.abs(angleDiff(s.yaw, spec.yaw)) < 0.5,
-        )
+        let dup = false
+        this.specsNear(spec.x, spec.z, 45, (sp) => {
+          if (
+            sp.kind === 'blueDest' &&
+            inScope(sp) &&
+            sp.panels[0].text === text &&
+            Math.hypot(sp.x - spec.x, sp.z - spec.z) < 45 &&
+            Math.abs(angleDiff(sp.yaw, spec.yaw)) < 0.5
+          ) {
+            dup = true
+            return true
+          }
+          return false
+        })
         if (dup) continue
-        placed.push(spec)
-        this.specs.push(spec)
+        runPlaced.add(spec)
+        this.addSpec(spec)
         this.blueDestCount++
         if (spec.tunnel) this.blueDestTunnelCount++
       }
@@ -776,19 +1226,29 @@ export class GuideSigns {
   // ---------------------------------------------------------------
   // 青看板（片道2車線以上の道路が交わる信号交差点の案内標識）
   // ---------------------------------------------------------------
-  private buildBlueSigns(only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; groundCandidates?: Edge[] }): void {
+  private *buildBlueSignsSteps(
+    only?: { ids: ReadonlySet<number>; x: number; z: number; radius: number; groundCandidates?: Edge[] },
+  ): Generator<void, void, void> {
     const net = this.net
+    // 名前付き信号の索引を先に刻んで作る（初回問い合わせで一括構築しない）
+    yield* this.buildNamedSignalGridSteps()
     // 進入エッジ: 信号があり、ランプでない一般道。
     // 片道1車線でも、幹線（trunk〜secondary）や名前・路線番号のある道は
     // 交差する道として数える（名前のない細い道との交差だけでは出さない）
-    const approaches = (only?.groundCandidates ?? net.groundEdges).filter(
-      (e) =>
+    const approaches: Edge[] = []
+    let scan = 0
+    for (const e of only?.groundCandidates ?? net.groundEdges) {
+      if (++scan % 1024 === 0) yield
+      if (
         (!only || only.ids.has(e.id) || Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius <= only.radius + 120) &&
         (e.signal >= 0 || e.innerSignal) &&
         !e.link &&
         (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary' || e.kind === 'tertiary') &&
-        (e.simLanes >= 2 || e.kind !== 'tertiary' || e.name !== '' || e.ref !== ''),
-    )
+        (e.simLanes >= 2 || e.kind !== 'tertiary' || e.name !== '' || e.ref !== '')
+      ) {
+        approaches.push(e)
+      }
+    }
     // 進入エッジの終点は交差点ごとに分かれている（停止線の位置）ので、
     // 終点が45m以内のものを1つの交差点としてまとめる
     const parent = approaches.map((_, i) => i)
@@ -815,14 +1275,16 @@ export class GuideSigns {
       compSize[ra] += compSize[rb]
     }
     const CELL = 45
-    const grid = new Map<string, number[]>()
-    approaches.forEach((e, i) => {
+    const grid = new Map<number, number[]>()
+    for (let i = 0; i < approaches.length; i++) {
+      if (i % 512 === 1023) yield
+      const e = approaches[i]
       const n = e.pointCount - 1
       const cx = Math.floor(e.xs[n] / CELL)
       const cz = Math.floor(e.zs[n] / CELL)
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
-          for (const j of grid.get(`${cx + dx},${cz + dz}`) ?? []) {
+          for (const j of grid.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
             const o = approaches[j]
             const m = o.pointCount - 1
             if (Math.hypot(e.xs[n] - o.xs[m], e.zs[n] - o.zs[m]) < CELL) {
@@ -831,18 +1293,25 @@ export class GuideSigns {
           }
         }
       }
-      const k = `${cx},${cz}`
+      const k = (cx + 32768) * 65536 + (cz + 32768)
       ;(grid.get(k) ?? grid.set(k, []).get(k)!).push(i)
-    })
+    }
     const clusters = new Map<number, Edge[]>()
-    approaches.forEach((e, i) => {
+    for (let i = 0; i < approaches.length; i++) {
+      if (i % 1024 === 1023) yield
       const r = find(i)
-      ;(clusters.get(r) ?? clusters.set(r, []).get(r)!).push(e)
-    })
+      ;(clusters.get(r) ?? clusters.set(r, []).get(r)!).push(approaches[i])
+    }
 
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-    const blueExitIds = new Set<number>()
+    const blueExitIds = new Set(this.blueExitEdges.map((e) => e.id))
+    // 同じ流出エッジの行き先探索を交差点ごとに繰り返さないための覚え
+    // （この実行の中だけ。タイル追加で先の道路が増えたら作り直す）
+    const destCache = new Map<string, BlueDest>()
+    const distCache = new Map<string, BlueDistanceRow[]>()
+    let clusterScan = 0
     for (const cluster of clusters.values()) {
+      if (++clusterScan % 2 === 0) yield
       if (only && !cluster.some((e) => only.ids.has(e.id))) continue
       // 進入方向ごとにまとめる（中央分離帯のある道路は同じ方向に2本ある）。
       // 方向が24度以内のものは同じ腕の候補として集め、その中で終点が
@@ -929,10 +1398,25 @@ export class GuideSigns {
         // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない。
         // 統合した場合は、どれか1つでも条件を満たせば出す
         if (!arm.approaches.some((e) => e.simLanes >= 2 || e.kind !== 'tertiary')) continue
-        for (const spec of this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes)) {
-          const dup = this.specs.some((sp) => sp.kind === spec.kind && sp.key === spec.key && Math.hypot(sp.x - spec.x, sp.z - spec.z) < 6 && Math.abs(angleDiff(sp.yaw, spec.yaw)) < 0.2)
-          if (!dup) this.specs.push(spec)
+        for (const spec of this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes, destCache, distCache)) {
+          // 重複判定は空間索引で引く（従来は全標識走査だった）
+          let dup = false
+          this.specsNear(spec.x, spec.z, 6, (sp) => {
+            if (
+              sp.kind === spec.kind &&
+              sp.key === spec.key &&
+              Math.hypot(sp.x - spec.x, sp.z - spec.z) < 6 &&
+              Math.abs(angleDiff(sp.yaw, spec.yaw)) < 0.2
+            ) {
+              dup = true
+              return true
+            }
+            return false
+          })
+          if (!dup) this.addSpec(spec)
         }
+        // 1進入方向ぶん（行き先探索＋配置判定）で区切る
+        yield
       }
     }
   }
@@ -946,6 +1430,9 @@ export class GuideSigns {
     merged: Edge[] = [approach],
     /** 板の大きさに使う車線数（統合した中での最大） */
     lanesOverride?: number,
+    /** 同じ実行の中での行き先探索の覚え（流出エッジ＋直進かどうか） */
+    destCache?: Map<string, BlueDest>,
+    distCache?: Map<string, BlueDistanceRow[]>,
   ): Spec[] {
     const net = this.net
     // 交差点から出ていく方向を直進・左折・右折に分ける。
@@ -970,15 +1457,29 @@ export class GuideSigns {
     const leftEdge = pick((a) => a < -0.5, -Math.PI / 2)
     const rightEdge = pick((a) => a > 0.5, Math.PI / 2)
     if (!straightEdge && !leftEdge && !rightEdge) return []
+    const destOf = (exit: Edge, straight: boolean): BlueDest => {
+      const key = `${exit.id}|${straight ? 1 : 0}`
+      const hit = destCache?.get(key)
+      if (hit) return hit
+      const made = this.blueDestOf(exit, straight)
+      destCache?.set(key, made)
+      return made
+    }
     const blue: BlueSign = {
-      straight: straightEdge ? this.blueDestOf(straightEdge, true) : undefined,
-      left: leftEdge ? this.blueDestOf(leftEdge, false) : undefined,
-      right: rightEdge ? this.blueDestOf(rightEdge, false) : undefined,
+      straight: straightEdge ? destOf(straightEdge, true) : undefined,
+      left: leftEdge ? destOf(leftEdge, false) : undefined,
+      right: rightEdge ? destOf(rightEdge, false) : undefined,
     }
     // 直進のみの看板は、十字矢印ではなく距離標識風（左に上向き矢印と
     // シールド、右に行き先＋距離を複数段）にする
     if (straightEdge && !leftEdge && !rightEdge) {
-      blue.distance = this.blueDistanceRows(straightEdge, approach, blue.straight)
+      const key = `${straightEdge.id}|${approach.id}`
+      const hit = distCache?.get(key)
+      if (hit) blue.distance = hit
+      else {
+        blue.distance = this.blueDistanceRows(straightEdge, approach, blue.straight)
+        distCache?.set(key, blue.distance)
+      }
     }
     // 横矢印中央の帯: 交差する道路（左折先・右折先）の名前。
     // 走っている道路の名前ではない。左右で名前が違う場合は帯を左右に分けて
@@ -1354,7 +1855,21 @@ export class GuideSigns {
   // 全件（2026-12-24実測18,325件）を線形探索していて、常駐分だけで
   // 約59,678回×全件となり青看板生成の大半（VM実測約33秒）を占めていた。
   // 問い合わせ半径は30mなので100m格子の近傍9セルだけ見れば足りる
-  private namedSignalGrid: Map<string, { x: number; z: number; name: string; en?: string; order: number }[]> | null = null
+  private namedSignalGrid: Map<number, { x: number; z: number; name: string; en?: string; order: number }[]> | null = null
+  private *buildNamedSignalGridSteps(): Generator<void, void, void> {
+    if (this.namedSignalGrid) return
+    const grid = new Map<number, { x: number; z: number; name: string; en?: string; order: number }[]>()
+    let order = 0
+    let scan = 0
+    for (const p of this.net.points) {
+      if (++scan % 2048 === 0) yield
+      if (p.kind !== 'traffic_signals' || !p.name) continue
+      const item = { x: p.x, z: p.z, name: p.name, en: p.en, order: order++ }
+      const key = GuideSigns.gridKey(p.x, p.z, 100)
+      ;(grid.get(key) ?? grid.set(key, []).get(key)!).push(item)
+    }
+    this.namedSignalGrid = grid
+  }
   private namedSignalInfoNear(
     x: number,
     z: number,
@@ -1362,14 +1877,9 @@ export class GuideSigns {
   ): { name: string; en?: string } | null {
     const CELL = 100
     if (!this.namedSignalGrid) {
-      this.namedSignalGrid = new Map()
-      let order = 0
-      for (const p of this.net.points) {
-        if (p.kind !== 'traffic_signals' || !p.name) continue
-        const item = { x: p.x, z: p.z, name: p.name, en: p.en, order: order++ }
-        const key = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`
-        ;(this.namedSignalGrid.get(key) ?? this.namedSignalGrid.set(key, []).get(key)!).push(item)
-      }
+      // 通常は buildBlueSignsSteps が刻んで作る。未構築でも従来どおり答える
+      const gen = this.buildNamedSignalGridSteps()
+      while (!gen.next().done) { /* 同期で最後まで */ }
     }
     let best: { name: string; en?: string } | null = null
     let bestOrder = Infinity
@@ -1380,7 +1890,7 @@ export class GuideSigns {
     const cz1 = Math.floor((z + r) / CELL)
     for (let cx = cx0; cx <= cx1; cx++) {
       for (let cz = cz0; cz <= cz1; cz++) {
-        for (const p of this.namedSignalGrid.get(`${cx},${cz}`) ?? []) {
+        for (const p of this.namedSignalGrid!.get((cx + 32768) * 65536 + (cz + 32768)) ?? []) {
           const d = Math.hypot(p.x - x, p.z - z)
           // 同距離は従来の全件走査と同じく先に出たものを残す
           if (d < bd || (d === bd && p.order < bestOrder)) {
@@ -1411,7 +1921,7 @@ export class GuideSigns {
    * 候補は100mごとに置き、同じ看板が同じ向きで間隔未満の距離にあれば捨てることで、
    * エッジが細切れでも間隔がそろう。青看板・緑看板の近く（40m以内）には立てない。
    */
-  private buildRouteSigns(): void {
+  private *buildRouteSignsSteps(): Generator<void, void, void> {
     const net = this.net
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     // 番号や名前が欠けたエッジのために、路線名⇔番号の対応をデータ全体から作る
@@ -1423,7 +1933,9 @@ export class GuideSigns {
       const inner = m.get(k) ?? m.set(k, new Map()).get(k)!
       inner.set(v, (inner.get(v) ?? 0) + len)
     }
+    let scan = 0
     for (const e of net.edges) {
+      if (++scan % 2048 === 0) yield
       if (e.kind !== 'motorway' || e.link) continue
       tally(refOfName, e.name, e.ref, e.length)
       tally(nameOfRef, e.ref, e.name, e.length)
@@ -1440,45 +1952,41 @@ export class GuideSigns {
       return best
     }
 
-    // 置いた看板の場所（同じ看板・同じ向きの間隔チェックと、看板同士の重なり回避）
-    const placed = new Map<string, { x: number; z: number; fx: number; fz: number }[]>()
-    const allPlaced = new Map<string, { x: number; z: number }[]>()
+    // 置いた看板の場所（同じ看板・同じ向きの間隔チェックと、看板同士の重なり回避）。
+    // 間隔チェックは従来、同じ看板の全設置場所を候補ごとに走査していた
+    // （候補数×設置数）。500m格子で近傍だけ見る形に替える（最大間隔460m）
+    const placedGrid = new Map<number, { key: string; x: number; z: number; fx: number; fz: number }[]>()
+    const allPlaced = new Map<number, { x: number; z: number }[]>()
     const nearPlaced = (x: number, z: number): boolean => {
       const cx = Math.floor(x / 50)
       const cz = Math.floor(z / 50)
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
-          for (const p of allPlaced.get(`${cx + dx},${cz + dz}`) ?? []) {
+          for (const p of allPlaced.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
             if (Math.hypot(p.x - x, p.z - z) < 12) return true
           }
         }
       }
       return false
     }
-    const CELL = 400
-    const cellKey = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
-    // 既存の青看板・緑看板の近くには立てない
-    const guidePts = this.specs
-      .filter((s) => s.kind === 'blue' || s.kind === 'green' || s.kind === 'blueDest')
-      .map((s) => ({ x: s.x, z: s.z }))
-    const guideGrid = new Map<string, { x: number; z: number }[]>()
-    for (const p of guidePts) {
-      const k = cellKey(p.x, p.z)
-      ;(guideGrid.get(k) ?? guideGrid.set(k, []).get(k)!).push(p)
-    }
+    // 既存の青看板・緑看板の近くには立てない（計画済み標識の索引をそのまま使う）
     const nearGuide = (x: number, z: number): boolean => {
-      const cx = Math.floor(x / CELL)
-      const cz = Math.floor(z / CELL)
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          for (const p of guideGrid.get(`${cx + dx},${cz + dz}`) ?? []) {
-            if (Math.hypot(p.x - x, p.z - z) < 40) return true
-          }
+      let hit = false
+      this.specsNear(x, z, 40, (sp) => {
+        if (
+          (sp.kind === 'blue' || sp.kind === 'green' || sp.kind === 'blueDest') &&
+          Math.hypot(sp.x - x, sp.z - z) < 40
+        ) {
+          hit = true
+          return true
         }
-      }
-      return false
+        return false
+      })
+      return hit
     }
 
+    // 看板内容のキーは route オブジェクトごとに覚える（候補ごとに文字列を作らない）
+    const routeKeyCache = new WeakMap<RouteSign, string>()
     const tryPlace = (
       e: Edge,
       s: number,
@@ -1491,26 +1999,39 @@ export class GuideSigns {
       opts: { ignoreGuide?: boolean; tunnel?: boolean } = {},
     ): boolean => {
       net.sample(e, s, lateral, smp)
-      const key =
-        'r|' +
-        route.shields.map((sh) => `${sh.kind}:${sh.ref}:${sh.label ?? ''}:${sh.pref ?? ''}`).join('+') +
-        '|' +
-        (route.aux ?? '')
-      // 同じ看板が同じ向きで gap 未満の距離にあれば立てない
-      const list = placed.get(key) ?? []
-      for (const p of list) {
-        if (p.fx * smp.dx + p.fz * smp.dz > 0.6 && Math.hypot(p.x - smp.x, p.z - smp.z) < gap) return false
+      let key = routeKeyCache.get(route)
+      if (key === undefined) {
+        key =
+          'r|' +
+          route.shields.map((sh) => `${sh.kind}:${sh.ref}:${sh.label ?? ''}:${sh.pref ?? ''}`).join('+') +
+          '|' +
+          (route.aux ?? '')
+        routeKeyCache.set(route, key)
+      }
+      // 同じ看板が同じ向きで gap 未満の距離にあれば立てない（近傍格子だけ見る）
+      const cell = 500
+      const cx = Math.floor(smp.x / cell)
+      const cz = Math.floor(smp.z / cell)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (const p of placedGrid.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
+            if (p.key !== key) continue
+            if (p.fx * smp.dx + p.fz * smp.dz > 0.6 && Math.hypot(p.x - smp.x, p.z - smp.z) < gap) return false
+          }
+        }
       }
       // 別の路線の看板と重なる場所（交差点の角など）にも立てない
       if (nearPlaced(smp.x, smp.z)) return false
       if (!opts.ignoreGuide && nearGuide(smp.x, smp.z)) return false
-      list.push({ x: smp.x, z: smp.z, fx: smp.dx, fz: smp.dz })
-      placed.set(key, list)
-      const pk = `${Math.floor(smp.x / 50)},${Math.floor(smp.z / 50)}`
-      ;(allPlaced.get(pk) ?? allPlaced.set(pk, []).get(pk)!).push({ x: smp.x, z: smp.z })
+      const pk = (cx + 32768) * 65536 + (cz + 32768)
+      ;(placedGrid.get(pk) ?? placedGrid.set(pk, []).get(pk)!).push({
+        key, x: smp.x, z: smp.z, fx: smp.dx, fz: smp.dz,
+      })
+      const ak = GuideSigns.gridKey(smp.x, smp.z, 50)
+      ;(allPlaced.get(ak) ?? allPlaced.set(ak, []).get(ak)!).push({ x: smp.x, z: smp.z })
       this.routeCounts[route.shields[0].kind]++
       if (opts.tunnel) this.routeTunnelCount++
-      this.specs.push({
+      this.addSpec({
         kind: 'route',
         x: smp.x,
         y: smp.y + centerY,
@@ -1537,12 +2058,18 @@ export class GuideSigns {
     }
     // 一般道の路線番号看板の内容を作る（重複区間は国道を上に、最大2枚まで。
     // 都道は路線名の補助標識を下に付ける。国道だけのときは付けない）
+    // 同じ路線・同じ道路名の候補が何万件も来るので、内容は覚えて使い回す
+    // （route は読み取り専用。spec 間で共有しても描画は変わらない）
+    const groundSignCache = new Map<string, { route: RouteSign; w: number; h: number; centerY: number }>()
     const groundRouteSign = (
       refs: string[],
       roadName: string,
       postJunction = false,
       pref?: string,
     ): { route: RouteSign; w: number; h: number; centerY: number } => {
+      const cacheKey = `${refs.join(';')}|${roadName}|${postJunction ? 1 : 0}|${pref ?? ''}`
+      const hit = groundSignCache.get(cacheKey)
+      if (hit) return hit
       const shields: RouteShield[] = [...new Set(refs)]
         .sort((a, b) => Number(isNational(roadName, b)) - Number(isNational(roadName, a)))
         .slice(0, 2)
@@ -1560,18 +2087,26 @@ export class GuideSigns {
       const h = shieldH + auxH
       const w = Math.max(1.05, aux ? Math.min(1.5, 0.3 * aux.length + 0.25) : 0) * scale
       const centerY = postJunction ? 2.45 - auxH / 2 : 2.15 + h / 2
-      return {
+      const made = {
         route: { shields, aux: aux || undefined, poleDrop: centerY },
         w,
         h,
         centerY,
       }
+      groundSignCache.set(cacheKey, made)
+      return made
     }
-    const refsOf = (e: Edge): string[] =>
-      e.ref
+    const refsCache = new Map<string, string[]>()
+    const refsOf = (e: Edge): string[] => {
+      const hit = refsCache.get(e.ref)
+      if (hit) return hit
+      const made = e.ref
         .split(/[;,\s]/)
         .map((t) => t.trim())
         .filter((t) => /^\d{1,3}$/.test(t) || /^副\d{1,2}$/.test(t))
+      refsCache.set(e.ref, made)
+      return made
+    }
 
     // 左脇の横位置。トンネル内ではそのままだと壁（路面端+0.15m）の外側に出て
     // 見えなくなるため、看板一枚分内側へ寄せる。寄せても板の外側の縁が壁に
@@ -1586,7 +2121,9 @@ export class GuideSigns {
     // 一定間隔の看板より先に置くことで、間隔チェックにより近くの
     // 一定間隔分が間引かれて重複しない（交差点直後の標識を優先する）。
     // 青看板自体は交差点の30m手前にあるので、40m以内の回避は適用しない
+    let postScan = 0
     for (const exit of this.blueExitEdges) {
+      if (++postScan % 16 === 0) yield
       // 流出方向の先の路線番号と道路名を拾う。番号は原則その道路自体の
       // ものだけを使い、短い接続区間（30m以下）を挟む場合だけ真っ直ぐに
       // 近い方をたどって先の番号を見る（別の道路の番号を誤って出さない）
@@ -1645,12 +2182,16 @@ export class GuideSigns {
 
     // 一般道（国道・都道）
     const GROUND_GAP = 400
+    scan = 0
     for (const e of net.groundEdges) {
+      if (++scan % 256 === 0) yield
       if (e.link || e.length < 30) continue
       if (e.kind !== 'trunk' && e.kind !== 'primary' && e.kind !== 'secondary') continue
       const refs = refsOf(e)
       if (!refs.length) continue
+      let cand = 0
       for (let s = 25; s < e.length - 15; s += 50) {
+        if (++cand % 8 === 0) yield
         const { route, w, h, centerY } = groundRouteSign(refs, e.name, false, prefAt(e, s))
         tryPlace(e, s, sideLateral(e, w, 0.9), route, w, h, centerY, GROUND_GAP * 0.92, { tunnel: e.tunnel })
       }
@@ -1658,7 +2199,9 @@ export class GuideSigns {
 
     // 首都高速
     const MW_GAP = 500
+    scan = 0
     for (const e of net.simEdges) {
+      if (++scan % 256 === 0) yield
       if (e.link || e.length < 30) continue
       const name = e.name || bestOf(nameOfRef, e.ref)
       let ref = e.ref || bestOf(refOfName, e.name)
@@ -1678,7 +2221,9 @@ export class GuideSigns {
         // トンネル内は壁の上ではなく内側に寄せるため、柱は路面まで伸ばす
         poleDrop: e.tunnel ? centerY : centerY - WALL_TOP,
       }
+      let cand = 0
       for (let s = 40; s < e.length - 20; s += 50) {
+        if (++cand % 8 === 0) yield
         tryPlace(e, s, sideLateral(e, 1.15, 0.45), route, 1.15, h, centerY, MW_GAP * 0.92, { tunnel: e.tunnel })
       }
     }
@@ -1693,53 +2238,175 @@ export class GuideSigns {
    * 初期構築で全域分が揃っており、追加は要らない。
    */
   addEdges(added: Edge[], addedGround: Edge[], x: number, z: number, radius: number): void {
+    if (this.disposedFlag) return
     const ids = new Set<number>()
     for (const e of added) ids.add(e.id)
     for (const e of addedGround) ids.add(e.id)
     if (!ids.size) return
+    // 同期実行せず計画ジョブとして積む。優先度は初期計画の青（20）の後・
+    // 道路名（30）の前。初期計画が終わっていれば次のフレームから進む。
+    // 同じ中心・半径の重複投入は1件にまとめる（近傍再確認のたびに積まない）
+    const dedupeKey = `${Math.round(x)},${Math.round(z)},${radius}`
+    if (this.queuedAddEdges.has(dedupeKey)) return
+    this.queuedAddEdges.add(dedupeKey)
     const only = { ids, x, z, radius, candidates: added, groundCandidates: addedGround }
-    this.buildBlueSigns(only)
-    this.buildBlueDest(only)
+    const self = this
+    function* job(): Generator<void, void, void> {
+      yield* self.buildBlueSignsSteps(only)
+      yield* self.buildBlueDestSteps(only)
+    }
+    this.queue.enqueue('guide-add-edges', 25, job(), () => this.queuedAddEdges.delete(dedupeKey))
+    this.schedulePump()
   }
 
   /** 遠ざかった青看板・道路名看板を捨てる（緑・路線番号は粗グラフ分として残す） */
   evictFar(x: number, z: number, keepRadius: number): void {
+    if (this.disposedFlag) return
     const before = this.specs.length
     this.specs = this.specs.filter((sp) => {
       if (sp.kind !== 'blue' && sp.kind !== 'blueDest') return true
       return Math.hypot(sp.x - x, sp.z - z) <= keepRadius + 1000
     })
     if (this.specs.length === before) return
+    // 空間索引を作り直す（捨てた標識を重複判定・近傍検索に残さない）
+    this.specGrid.clear()
+    for (const sp of this.specs) {
+      const k = GuideSigns.specCellKey(sp.x, sp.z)
+      ;(this.specGrid.get(k) ?? this.specGrid.set(k, []).get(k)!).push(sp)
+    }
     const kept = new Set(this.specs)
     for (const [spec, live] of [...this.live]) if (!kept.has(spec)) this.remove(live)
     this.blueExitEdges = this.blueExitEdges.filter((e) => Math.hypot(e.cx - x, e.cz - z) <= keepRadius + 1000)
   }
 
   update(x: number, z: number, detailRadius = 900, front?: { x: number; z: number } | null): void {
+    if (this.disposedFlag) return
+    this.setFocus(x, z, front)
+    this.lastDetailRadius = detailRadius
     // 低画質では表示距離を縮める（ただし青看板は案内として要るので75%まで）
     const scale = Math.min(1, Math.max(0.75, detailRadius / 900))
-    for (const s of this.specs) {
+    const maxNear = NEAR.green * scale
+    // 近傍の未生成標識を集める（全標識走査ではなく空間索引）。
+    // 生成・保持は全方向（振り向きでテクスチャを作り直さない。破棄は1.3倍のヒステリシス）、
+    // 描画だけ前方に絞る
+    const candidates: { spec: Spec; d: number; score: number }[] = []
+    this.specsNear(x, z, maxNear, (s) => {
+      if (this.live.has(s)) return false
       const d = Math.hypot(s.x - x, s.z - z)
-      const near = NEAR[s.kind] * scale
-      const l = this.live.get(s)
-      // 生成・保持は全方向（振り向きでテクスチャを作り直さない。破棄は1.3倍のヒステリシス）、
-      // 描画だけ前方に絞る
-      if (!l && d < near) this.create(s)
-      else if (l && d > near * 1.3) this.remove(l)
-      const live = this.live.get(s)
-      if (live) live.mesh.visible = !front || d < 180 || ((s.x - x) * front.x + (s.z - z) * front.z) / (d || 1) > -0.5
+      if (d >= NEAR[s.kind] * scale) return false
+      // 優先順位: 近い順を基本に、前方にあるものと分岐案内（緑・青）を少し繰り上げる。
+      // 距離そのものは変えないので、表示距離・標識数は従来どおり
+      const frontDot = front && d > 1 ? ((s.x - x) * front.x + (s.z - z) * front.z) / d : 0
+      const kindBonus = s.kind === 'green' ? 60 : s.kind === 'blue' ? 40 : s.kind === 'blueDest' ? 20 : 0
+      candidates.push({ spec: s, d, score: d - frontDot * 120 - kindBonus })
+      return false
+    })
+    candidates.sort((a, b) => a.score - b.score)
+    // メッシュ・テクスチャ生成は予算内で。最低1件は進めるので、
+    // 重いテクスチャが1枚あっても生成が永久に止まることはない。
+    // 残りは pendingMeshes として残作業に数え、次の update で続きを作る
+    const started = this.nowFn()
+    let created = 0
+    for (const c of candidates) {
+      if (created > 0 && this.nowFn() - started >= this.meshBudgetMs) break
+      if (this.live.has(c.spec)) continue
+      const createStarted = this.nowFn()
+      this.create(c.spec)
+      const createMs = this.nowFn() - createStarted
+      if (createMs > this.maxCreateMs) this.maxCreateMs = createMs
+      created++
+    }
+    this.pendingMeshCount = candidates.length - created
+    // 遠ざかったものの破棄と前方表示の更新は保持中だけを見る
+    for (const live of [...this.live.values()]) {
+      const s = live.spec
+      const d = Math.hypot(s.x - x, s.z - z)
+      if (d > NEAR[s.kind] * scale * 1.3) {
+        this.remove(live)
+        continue
+      }
+      live.mesh.visible = !front || d < 180 || ((s.x - x) * front.x + (s.z - z) * front.z) / (d || 1) > -0.5
     }
   }
 
   /** 夜は少し光って見える（反射材） */
   setNight(night: number): void {
     this.glow = 0.12 + 0.45 * night
-    for (const l of this.live.values()) {
-      if (l.spec.kind === 'marking') continue
-      // 最初の子は板（緑看板は板が複数ある Group。材質は共通）
-      const board = l.mesh.children[0]
-      const mesh = (board instanceof THREE.Mesh ? board : board.children[0]) as THREE.Mesh
-      ;(mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+    // マテリアルはテクスチャキーで共有しているので、共有分だけ更新する
+    for (const entry of this.materials.values()) {
+      if (entry.kind === 'marking') continue
+      ;(entry.mat as THREE.MeshStandardMaterial).emissiveIntensity = this.glow
+    }
+  }
+
+  /**
+   * 同じ絵（テクスチャキー）のマテリアルを共有する。以前は標識ごとに
+   * 新規生成していて、同じ路線番号看板でもマテリアルが増え続けていた。
+   * 参照カウントで最後の1枚が消えたときに解放する
+   */
+  private acquireMaterial(s: Spec, tex: THREE.CanvasTexture): { mat: THREE.Material; key: string } {
+    const key = `${s.kind}|${s.key}`
+    const hit = this.materials.get(key)
+    if (hit) {
+      hit.refs++
+      return { mat: hit.mat, key }
+    }
+    const mat: THREE.Material =
+      s.kind === 'marking'
+        ? new THREE.MeshBasicMaterial({
+            map: tex,
+            transparent: true,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -6,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: tex,
+            emissiveMap: tex,
+            emissive: 0xffffff,
+            emissiveIntensity: this.glow,
+            roughness: 0.6,
+            // 路線番号看板はシールドの形に切り抜く（四隅は透明）
+            alphaTest: s.kind === 'route' ? 0.5 : 0,
+          })
+    this.materials.set(key, { mat, refs: 1, kind: s.kind })
+    return { mat, key }
+  }
+
+  private releaseMaterial(key: string): void {
+    const entry = this.materials.get(key)
+    if (!entry) return
+    if (--entry.refs <= 0) {
+      entry.mat.dispose()
+      this.materials.delete(key)
+    }
+  }
+
+  /**
+   * 形が同じ部品（路線番号の板・裏板＋柱、路面標示、同じ寸法の看板の表裏）の
+   * ジオメトリを共有する。make は初回だけ呼ばれる
+   */
+  private acquireGeometry(
+    key: string,
+    make: () => THREE.BufferGeometry,
+  ): THREE.BufferGeometry {
+    const hit = this.geometries.get(key)
+    if (hit) {
+      hit.refs++
+      return hit.geo
+    }
+    const geo = make()
+    this.geometries.set(key, { geo, refs: 1 })
+    this.sharedGeos.add(geo)
+    return geo
+  }
+
+  private releaseGeometry(key: string): void {
+    const entry = this.geometries.get(key)
+    if (!entry) return
+    if (--entry.refs <= 0) {
+      entry.geo.dispose()
+      this.geometries.delete(key)
     }
   }
 
@@ -1747,55 +2414,54 @@ export class GuideSigns {
     if (s.kind === 'marking') {
       const g = new THREE.Group()
       const tex = this.texture(s)
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -6,
-      })
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(s.h, s.w), mat)
+      const { mat, key: matKey } = this.acquireMaterial(s, tex)
+      const geoKey = `marking|${s.h.toFixed(3)}|${s.w.toFixed(3)}`
+      const geo = this.acquireGeometry(geoKey, () => new THREE.PlaneGeometry(s.h, s.w))
+      const mesh = new THREE.Mesh(geo, mat)
       mesh.rotation.set(-Math.PI / 2, 0, 0)
       g.add(mesh)
       g.position.set(s.x, s.y, s.z)
       g.rotation.set(0, s.yaw, 0)
       this.root.add(g)
-      this.live.set(s, { spec: s, mesh: g })
+      this.live.set(s, { spec: s, mesh: g, matKey, geoKeys: [geoKey] })
       return
     }
     const g = new THREE.Group()
     const tex = this.texture(s)
-    const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      emissiveMap: tex,
-      emissive: 0xffffff,
-      emissiveIntensity: this.glow,
-      roughness: 0.6,
-      // 路線番号看板はシールドの形に切り抜く（四隅は透明）
-      alphaTest: s.kind === 'route' ? 0.5 : 0,
-    })
+    const { mat, key: matKey } = this.acquireMaterial(s, tex)
+    const geoKeys: string[] = []
     if (s.kind === 'route' && s.route) {
-      // 表はシールドの絵、裏はシルバーの金属板、柱は板の後ろ
+      // 表はシールドの絵、裏はシルバーの金属板、柱は板の後ろ。
+      // 板の寸法と柱の長さが同じものはジオメトリを共有する
+      const route = s.route
       const boardMesh = new THREE.Group()
-      const front = new THREE.Mesh(new THREE.PlaneGeometry(s.w, s.h), mat)
+      const frontKey = `route-front|${s.w.toFixed(3)}|${s.h.toFixed(3)}`
+      const frontGeo = this.acquireGeometry(frontKey, () => new THREE.PlaneGeometry(s.w, s.h))
+      geoKeys.push(frontKey)
+      const front = new THREE.Mesh(frontGeo, mat)
       front.rotation.y = -Math.PI / 2 // 来る車の方（-x）を向く
       boardMesh.add(front)
       g.add(boardMesh)
-      const back = new THREE.PlaneGeometry(s.w, s.h)
-      back.rotateY(Math.PI / 2)
-      back.translate(0.04, 0, 0)
-      const poleH = s.h / 2 + s.route.poleDrop
-      const pole = new THREE.BoxGeometry(0.09, poleH, 0.09)
-      pole.translate(0.09, s.h / 2 - poleH / 2, 0)
-      const frame = mergeGeometries([back, pole], false)
-      back.dispose()
-      pole.dispose()
+      const frameKey = `route-frame|${s.w.toFixed(3)}|${s.h.toFixed(3)}|${route.poleDrop.toFixed(3)}`
+      const frame = this.acquireGeometry(frameKey, () => {
+        const back = new THREE.PlaneGeometry(s.w, s.h)
+        back.rotateY(Math.PI / 2)
+        back.translate(0.04, 0, 0)
+        const poleH = s.h / 2 + route.poleDrop
+        const pole = new THREE.BoxGeometry(0.09, poleH, 0.09)
+        pole.translate(0.09, s.h / 2 - poleH / 2, 0)
+        const merged = mergeGeometries([back, pole], false)
+        back.dispose()
+        pole.dispose()
+        return merged
+      })
+      geoKeys.push(frameKey)
       g.add(new THREE.Mesh(frame, this.silverMat))
       g.position.set(s.x, s.y, s.z)
       g.rotation.set(0, s.yaw, 0)
       g.updateMatrixWorld()
       this.root.add(g)
-      this.live.set(s, { spec: s, mesh: g })
+      this.live.set(s, { spec: s, mesh: g, matKey, geoKeys })
       return
     }
     // 看板（表は文字の絵、裏側と側面はシルバーの金属板）。
@@ -1803,34 +2469,42 @@ export class GuideSigns {
     // 表は絵の平面、裏と側面はその後ろの金属の箱で作る（夜間の発光は表だけ）
     const boardMesh = new THREE.Group()
     const rects: UvRect[] = tex.userData.rects ?? [{ u0: 0, u1: 1, v0: 0, v1: 1 }]
-    const fronts: THREE.BufferGeometry[] = []
-    const backs: THREE.BufferGeometry[] = []
-    for (const r of rects) {
-      const bw = (r.u1 - r.u0) * s.w
-      const bh = (r.v1 - r.v0) * s.h
-      const cy = ((r.v0 + r.v1) / 2 - 0.5) * s.h
-      const cz = ((r.u0 + r.u1) / 2 - 0.5) * s.w
-      // 表（-x = 来る車の方を向く平面。u は右へ、v は上へ増える）
-      const front = new THREE.PlaneGeometry(bw, bh)
-      const uv = front.getAttribute('uv') as THREE.BufferAttribute
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
+    const buildBoard = (side: 'front' | 'back'): THREE.BufferGeometry => {
+      const parts: THREE.BufferGeometry[] = []
+      for (const r of rects) {
+        const bw = (r.u1 - r.u0) * s.w
+        const bh = (r.v1 - r.v0) * s.h
+        const cy = ((r.v0 + r.v1) / 2 - 0.5) * s.h
+        const cz = ((r.u0 + r.u1) / 2 - 0.5) * s.w
+        if (side === 'front') {
+          // 表（-x = 来る車の方を向く平面。u は右へ、v は上へ増える）
+          const front = new THREE.PlaneGeometry(bw, bh)
+          const uv = front.getAttribute('uv') as THREE.BufferAttribute
+          for (let i = 0; i < uv.count; i++) {
+            uv.setXY(i, r.u0 + uv.getX(i) * (r.u1 - r.u0), r.v0 + uv.getY(i) * (r.v1 - r.v0))
+          }
+          front.rotateY(-Math.PI / 2)
+          front.translate(-0.061, cy, cz)
+          parts.push(front)
+        } else {
+          // 裏側と側面（厚み0.12mの金属板）
+          const back = new THREE.BoxGeometry(0.12, bh, bw)
+          back.translate(0, cy, cz)
+          parts.push(back)
+        }
       }
-      front.rotateY(-Math.PI / 2)
-      front.translate(-0.061, cy, cz)
-      fronts.push(front)
-      // 裏側と側面（厚み0.12mの金属板）
-      const back = new THREE.BoxGeometry(0.12, bh, bw)
-      back.translate(0, cy, cz)
-      backs.push(back)
+      // 表・裏それぞれまとめて1つのメッシュにする（描画命令を減らす）
+      const merged = parts.length > 1 ? mergeGeometries(parts, false) : parts[0]
+      if (merged !== parts[0]) for (const b of parts) b.dispose()
+      return merged
     }
-    // 表・裏それぞれまとめて1つのメッシュにする（描画命令を減らす）
-    const mergedFront = fronts.length > 1 ? mergeGeometries(fronts, false) : fronts[0]
-    if (mergedFront !== fronts[0]) for (const b of fronts) b.dispose()
-    boardMesh.add(new THREE.Mesh(mergedFront, mat))
-    const mergedBack = backs.length > 1 ? mergeGeometries(backs, false) : backs[0]
-    if (mergedBack !== backs[0]) for (const b of backs) b.dispose()
-    boardMesh.add(new THREE.Mesh(mergedBack, this.silverMat))
+    // 板の表裏は絵と寸法が同じ看板で共有する（rects はテクスチャ由来でキーに含まれる）
+    const boardKey = `${s.kind}|${s.key}|${s.w.toFixed(3)}|${s.h.toFixed(3)}`
+    const frontKey = `board-front|${boardKey}`
+    const backKey = `board-back|${boardKey}`
+    boardMesh.add(new THREE.Mesh(this.acquireGeometry(frontKey, () => buildBoard('front')), mat))
+    boardMesh.add(new THREE.Mesh(this.acquireGeometry(backKey, () => buildBoard('back')), this.silverMat))
+    geoKeys.push(frontKey, backKey)
     g.add(boardMesh)
     // 柱
     const parts: THREE.BufferGeometry[] = []
@@ -1960,17 +2634,20 @@ export class GuideSigns {
     g.rotation.set(0, s.yaw, 0)
     g.updateMatrixWorld()
     this.root.add(g)
-    this.live.set(s, { spec: s, mesh: g })
+    this.live.set(s, { spec: s, mesh: g, matKey, geoKeys })
   }
 
   private remove(l: Live): void {
     this.root.remove(l.mesh)
+    // 共有ジオメトリは参照を返し、共有でないもの（柱・フレーム等）だけ直接解放する。
+    // マテリアルは共有分を参照返却し、共通材（pole/frame/silver）は残す
     l.mesh.traverse((o) => {
-      if (o instanceof THREE.Mesh) {
+      if (o instanceof THREE.Mesh && !this.sharedGeos.has(o.geometry)) {
         o.geometry.dispose()
-        if (o.material !== this.poleMat && o.material !== this.frameMat && o.material !== this.silverMat) (o.material as THREE.Material).dispose()
       }
     })
+    for (const key of l.geoKeys) this.releaseGeometry(key)
+    this.releaseMaterial(l.matKey)
     const t = this.textures.get(l.spec.key)
     if (t && --t.refs <= 0) {
       t.tex.dispose()
