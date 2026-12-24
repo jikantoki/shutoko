@@ -49,6 +49,9 @@
  * 営業時間が不明な店は住宅以外として10:00-20:00を既定にするため、
  * 不明な店も20時以降はシャッターが下りる。24時間営業の店は下りない。
  * 発光の強さは glare.ts で抑え、高画質のブルームで白飛びしないようにする。
+ * Muse35: 看板・袖看板・名前プレート・ガラス店先・閉店後残光は共有発光度
+ * （nightEmission.ts。cityLights＋天候）で昼→夜へ連続的に移す。看板は
+ * 昼0.07→夜0.36（従来0.22固定）。基準表と記録は docs/r4-muse35.md。
  * インスタンスごとの明暗は aLit 属性でシェーダーの emissive に掛け、
  * 時刻が2分刻みの区切りを跨いだときだけ近くのタイル分を書き換える。
  *   0 コンビニ / 1 スーパー / 2 飲食 / 3 小売 / 4 薬局 / 5 銀行・郵便
@@ -86,7 +89,8 @@ import {
   realWeekday,
   type OpeningSchedule,
 } from './openingHours.ts'
-import { SHOP_SIGN_EMISSIVE, shopGlassEmissive } from '../glare.ts'
+import { shopGlassEmissive } from '../glare.ts'
+import { nightEmissionUniform, shopSignEmissive } from './nightEmission.ts'
 import { loadBustle, sampleBustle, type BustleGrid } from './Bustle.ts'
 import { chainRoadsideAffinity, classifyShopForm, type ShopForm } from './shopForm.ts'
 import { chainOf } from './shopChains.ts'
@@ -509,6 +513,13 @@ export class Shops {
   private detailMat: THREE.MeshStandardMaterial | null = null
   private verticalBladeMat: THREE.MeshStandardMaterial | null = null
   private readonly nightUniform = { value: 0 }
+  /**
+   * 生成済みの看板マテリアル（テクスチャ配列のチャンク＋名前プレート）。
+   * setNight で emissiveIntensity を昼夜ランプへ追随させる（Muse35）。
+   * チャンクが解放されても参照だけ残るが、数はチャンク生成回数程度で、
+   * 解放済みマテリアルへの代入は無害。名前プレートは破棄時に外す
+   */
+  private signMats = new Set<THREE.MeshStandardMaterial>()
   private litBucket = -1
   /** 一度でもタイルのメッシュを作ったか（初回だけ予算なしで全部作る） */
   private everBuilt = false
@@ -550,7 +561,7 @@ export class Shops {
   private signLayers = (() => {
     const spec = layerSpec(1024, 192, 64)
     return new TextureLayers(spec.width, spec.height, spec.chunkSize, {
-      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: SHOP_SIGN_EMISSIVE, side: THREE.DoubleSide },
+      params: { roughness: 0.6, emissive: 0xffffff, emissiveIntensity: shopSignEmissive(nightEmissionUniform.value), side: THREE.DoubleSide },
       emissiveFromMap: true,
       lit: true,
       dimWhenClosed: 0.55,
@@ -585,10 +596,20 @@ export class Shops {
   private poleGeo = new THREE.CylinderGeometry(0.09, 0.09, 6.4, 8)
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.4 })
 
-  /** 夜ほどガラスの店先（店内の明かり）を強く光らせる。閉店中は aLit で消える */
+  /**
+   * 夜ほど店先・看板を強く光らせる。閉店中は aLit で消える。
+   * Muse35: 駆動は共有発光度（nightEmission.ts。applySkyToBuildings が
+   * cityLights＋天候で毎フレーム更新し、Game ではこの直前に呼ばれる）を
+   * 主にし、引数 night は下限として使う。看板は従来0.22固定だったため
+   * 昼も光って見えたが、昼0.07→夜0.36へ連続的に移し、昼の白飛びを
+   * 抑えつつ夜の発光密度を上げる（上限はブルーム閾値1.35未満）
+   */
   setNight(night: number): void {
-    if (this.glassMat) this.glassMat.emissiveIntensity = shopGlassEmissive(night)
-    this.nightUniform.value = Math.min(1, Math.max(0, night))
+    const e = Math.min(1, Math.max(0, night, nightEmissionUniform.value))
+    if (this.glassMat) this.glassMat.emissiveIntensity = shopGlassEmissive(e)
+    if (this.verticalBladeMat) this.verticalBladeMat.emissiveIntensity = shopSignEmissive(e)
+    for (const mat of this.signMats) mat.emissiveIntensity = shopSignEmissive(e)
+    this.nightUniform.value = e
   }
 
   /** 営業時間の区切りが変わったタイルの aLit を書き換える */
@@ -738,12 +759,13 @@ export class Shops {
       roughness: 0.6,
       emissive: 0xffffff,
       emissiveMap: texture,
-      emissiveIntensity: SHOP_SIGN_EMISSIVE,
+      emissiveIntensity: shopSignEmissive(nightEmissionUniform.value),
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     })
     applyLitPatch(material)
+    this.signMats.add(material)
     const n = chunk.places.length
     const pos = new Float32Array(n * 4 * 3)
     const uv = new Float32Array(n * 4 * 2)
@@ -802,6 +824,7 @@ export class Shops {
     tile.group.remove(chunk.mesh)
     chunk.mesh.geometry.dispose()
     chunk.texture?.dispose()
+    if (chunk.material) this.signMats.delete(chunk.material)
     chunk.material?.dispose()
     chunk.mesh = null
     chunk.texture = null
@@ -851,7 +874,7 @@ export class Shops {
       roughness: 0.6,
       emissive: 0xffffff,
       emissiveMap: verticalAtlas,
-      emissiveIntensity: SHOP_SIGN_EMISSIVE,
+      emissiveIntensity: shopSignEmissive(nightEmissionUniform.value),
       side: THREE.DoubleSide,
     })
     applyVerticalBladePatch(verticalBladeMat)
@@ -1476,6 +1499,9 @@ export class Shops {
     // 看板と袖看板（同じ絵。テクスチャ配列ごと）
     for (const [chunk, list] of byChunk((it) => it.sign.chunk)) {
       const mat = this.signLayers.material(chunk)
+      // 生成済み看板マテリアルとして登録し、現在の発光度へ即合わせる
+      this.signMats.add(mat)
+      mat.emissiveIntensity = shopSignEmissive(nightEmissionUniform.value)
       const sg = instGeo(this.signGeo, list, (it) => it.sign.layer, true)
       const bg = instGeo(this.bladeGeo, list, (it) => it.sign.layer, true)
       const signs = new THREE.InstancedMesh(sg.geo, mat, list.length)
