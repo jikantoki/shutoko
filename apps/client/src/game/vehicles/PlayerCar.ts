@@ -649,9 +649,11 @@ export class PlayerCar {
     }
     // ブレーキを離したら後退ロック解除（アナログ入力は小さい値を離したとみなす）
     if (input.brake <= 0.05) this.reverseLock = false
+    // 手動のペダルで後退を防ぐときも自動運転用の操舵補正には切り替えない。
+    const brakeOnly = input.noReverse || input.rev || (input.transmission === 'MT' && !input.reverseDrive)
     let reversing = false
     if (input.brake > 0.05) {
-      if (vf0 > 0.15 || this.reverseLock || input.noReverse) {
+      if (vf0 > 0.15 || this.reverseLock || brakeOnly) {
         // 前進中（または前進から止まった保持中・自動運転）: 減速して0km/hで止まり、そのままでは後退しない
         if (vf0 > 0.15) this.reverseLock = true
         // 踏み始めの遊び（0.05）の分を除いて 0 から始める（離し際に制動が急に消えない）
@@ -725,7 +727,7 @@ export class PlayerCar {
     // 上り坂で踏み込みが足りないときは、後ろへ転がさず止まったまま待つ（ヒルスタートの補助。後退は妨げない）
     if (input.throttle > 0 && !reversing && vf < 0 && vf0 >= 0) vf = 0
     // 前進からブレーキで止まった保持中は、坂道でも後ろへ転がらず0km/hで保持する
-    if ((this.reverseLock || input.noReverse) && input.brake > 0.05 && vf < 0) vf = 0
+    if ((this.reverseLock || brakeOnly) && input.brake > 0.05 && vf < 0) vf = 0
     // 後退からアクセルで止まった保持中も、坂道や1刻みで0km/hを越えて前進しない
     if (this.driveLock && input.throttle > 0.05 && vf > 0) vf = 0
     if (input.throttle === 0 && input.brake === 0 && Math.abs(vf) < 0.3) vf = 0

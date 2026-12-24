@@ -64,6 +64,7 @@ import { RoadNetwork, SignalControl, junctionsOf, roadsideBlock, type Edge } fro
 import { sidewalkWidth } from './textures.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { cachedModelParts } from '../assets/loader.ts'
+import { signalSignGlow } from './roadMarkings/markingRules.ts'
 
 /** 腕・灯器中心の高さ（路面から）。灯器下端が最低地上高5.1mになる高さ */
 const ARM_Y = 5.32
@@ -245,6 +246,10 @@ export class Signals {
   private silverMat = new THREE.MeshStandardMaterial({ color: 0xb9bdc4, roughness: 0.35, metalness: 0.85 })
   private nameTex = new Map<string, { tex: THREE.CanvasTexture; refs: number }>()
   private nameMat = new Map<string, THREE.MeshStandardMaterial>()
+  /** 交差点名板・歩行者信号補助標識の夜間発光 */
+  private signGlow = signalSignGlow(0)
+  private pedSignMat: THREE.MeshStandardMaterial | null = null
+  private pedSignTokyoMat: THREE.MeshStandardMaterial | null = null
   /** 実効信号（優先制御の写し。ゲーム側が渡さなければ通常周期） */
   private defaultControl = new SignalControl()
   private lastX = Infinity
@@ -329,19 +334,21 @@ export class Signals {
     this.peds = partMeshes('signal/ped-head', pedGeometry(), headMat)
     const signTex = pedSignTexture()
     const pedSign = new THREE.PlaneGeometry(0.27, 0.52)
-    this.pedSigns = new THREE.InstancedMesh(
-      pedSign,
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: signTex, emissiveIntensity: 0.12 }),
-      CAPACITY,
-    )
+    this.pedSignMat = new THREE.MeshStandardMaterial({
+      map: signTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: signTex, emissiveIntensity: this.signGlow,
+    })
+    this.pedSigns = new THREE.InstancedMesh(pedSign, this.pedSignMat, CAPACITY)
     this.pedsTokyo = new THREE.InstancedMesh(pedGeometryTokyo(), headMat, CAPACITY)
     this.pedRodsTokyo = new THREE.InstancedMesh(pedRodTokyoGeometry(), metal, CAPACITY)
     const pedWireGeo = paint(new THREE.CylinderGeometry(0.007, 0.007, 1, 5), SEAM)
     this.pedWiresTokyo = new THREE.InstancedMesh(pedWireGeo, metal, CAPACITY)
     const tokyoSignTex = pedSignTextureTokyo()
+    this.pedSignTokyoMat = new THREE.MeshStandardMaterial({
+      map: tokyoSignTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tokyoSignTex, emissiveIntensity: this.signGlow,
+    })
     this.pedSignsTokyo = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(0.28, 0.72),
-      new THREE.MeshStandardMaterial({ map: tokyoSignTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tokyoSignTex, emissiveIntensity: 0.12 }),
+      this.pedSignTokyoMat,
       CAPACITY,
     )
     const countdownGeo = new THREE.PlaneGeometry(0.26, 0.26)
@@ -969,7 +976,7 @@ export class Signals {
       return this.nameMat.get(key)!
     }
     const tex = nameTexture(name, en, city, signW, signH)
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 })
+    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: this.signGlow })
     this.nameTex.set(key, { tex, refs: 1 })
     this.nameMat.set(key, mat)
     return mat
@@ -983,6 +990,14 @@ export class Signals {
     this.nameMat.get(key)?.dispose()
     this.nameTex.delete(key)
     this.nameMat.delete(key)
+  }
+
+  /** 夜は交差点名板と歩行者信号の補助標識を反射材のように少し光らせる（裏側は光らせない） */
+  setNight(night: number): void {
+    this.signGlow = signalSignGlow(night)
+    for (const mat of this.nameMat.values()) mat.emissiveIntensity = this.signGlow
+    if (this.pedSignMat) this.pedSignMat.emissiveIntensity = this.signGlow
+    if (this.pedSignTokyoMat) this.pedSignTokyoMat.emissiveIntensity = this.signGlow
   }
 
   /**

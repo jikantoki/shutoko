@@ -45,13 +45,21 @@ const pad = (o: { ax?: number; b?: Record<number, number>; mapping?: string }) =
 })
 pads = [pad({}), pad({ ax: 0.6, b: { 7: 0.5 } })]
 let s = input.update()
-check(s.analog && s.steer > 0.3 && s.steer < 0.6 && s.throttle > 0.3, '2台つながっていても、触っている方のパッドが使われる')
+// 接続直後はアクセル安全確認のため一度離すまで通らない（第3弾 Muse33）
+check(s.throttle === 0, '接続直後のアクセルは安全確認で通さない')
+pads = [pad({}), pad({})]
+input.update()
+pads = [pad({}), pad({ ax: 0.6, b: { 7: 0.5 } })]
+s = input.update()
+check(s.device === 'stick' && s.analog && s.steer > 0.3 && s.steer < 0.6 && s.throttle > 0.3, '2台つながっていても、触っている方のパッドが使われる')
 pads = [pad({ ax: 0.05, mapping: '' })]
 s = input.update()
-check(s.steer > 0.03, 'ハンコンは小さい切れ角も直線で通る')
+check(s.device === 'wheel' && s.steer > 0.03, 'ハンコンは小さい切れ角も直線で通る')
+let mapOpened = false
+input.onMap = () => { mapOpened = true }
 pads = [pad({ b: { 14: 1 } })]
 s = input.update()
-check(s.steer === -1 && !s.analog, '十字キーでも曲がれる')
+check(mapOpened, '十字キー左でマップ（第3弾 Muse33の既定配置）')
 pads = []
 // ---- タッチ ----
 touchInput.left = true
@@ -62,7 +70,7 @@ const wheel = new TouchSteer(80)
 wheel.down(1, 200)
 wheel.move(1, 240)
 s = input.update()
-check(s.analog && s.steer > 0.2 && s.steer < 0.5, `スライド式ハンドルは動かした量で切れる（${s.steer.toFixed(2)}）`)
+check(s.device === 'slide' && s.analog && s.steer > 0.2 && s.steer < 0.5, `スライド式ハンドルは動かした量で切れる（${s.steer.toFixed(2)}）`)
 wheel.move(1, 400)
 wheel.move(1, 340)
 check(touchAnalog.steer! < 0.3, '端まで切ったあと戻すとすぐ反応する')

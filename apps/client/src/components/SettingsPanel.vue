@@ -5,6 +5,7 @@ import HornSettings from './HornSettings.vue'
 import ServerSettings from './ServerSettings.vue'
 import OfflineSettings from './OfflineSettings.vue'
 import DeliverySettings from './DeliverySettings.vue'
+import InputSettings from './InputSettings.vue'
 
 type What = 'quality' | 'memory' | 'server' | 'plate' | 'traffic' | 'time'
 const emit = defineEmits<{ apply: [what: What]; close: [] }>()
@@ -15,6 +16,8 @@ const forward = (w: What) => emit('apply', w)
   <div class="panel">
     <h2>設定</h2>
     <GraphicsSettings @apply="forward" @benchmark="emit('close')" />
+    <h2 class="sub">操作設定（キーコンフィグ・ゲームパッド・ハンコン）</h2>
+    <InputSettings @close="emit('close')" />
     <h2 class="sub">配達</h2>
     <DeliverySettings />
     <h2 class="sub">クラクション</h2>

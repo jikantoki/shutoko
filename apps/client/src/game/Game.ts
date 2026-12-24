@@ -198,9 +198,10 @@ import { WindSound } from './windSound.ts'
 import { setPlateNight } from './vehicles/plateTexture.ts'
 import { RainSound } from './rainSound.ts'
 import { ENGINES, Gearbox } from './vehicles/engine.ts'
-import { GamepadHaptics } from './input/haptics.ts'
 import { GaugeModel, setGaugeSaver } from './gauges.ts'
 import { Input, type InputState } from './input/Input.ts'
+import { GamepadHaptics } from './input/haptics.ts'
+import { ForceFeedback } from './input/ffb.ts'
 import { Autopilot, type AutoObstacle, type PlannedRoute } from './autopilot.ts'
 import { offRouteNeedSeconds } from './offRoute.ts'
 import { RouteTracker, maneuverLabel } from './navigation.ts'
@@ -225,6 +226,7 @@ import { CarReflection } from './vehicles/CarReflection.ts'
 import { BuildingCollider } from './world/BuildingCollider.ts'
 import { Signals } from './world/Signals.ts'
 import { MedianWarnings } from './world/MedianWarnings.ts'
+import { EscortLights } from './world/roadEquipment/escortLights.ts'
 import { loadRoadside } from './world/Roadside.ts'
 import { GuideSigns, type ExitInfo } from './world/GuideSigns.ts'
 import { RegSigns } from './world/RegSigns.ts'
@@ -467,6 +469,7 @@ export class Game {
   private signals: Signals | null = null
   /** 中央分離帯の先端の二灯式警告灯（交互点滅） */
   private medianWarnings: MedianWarnings | null = null
+  private escortLights: EscortLights | null = null
   /** 案内標識（青・緑） */
   private guideSigns: GuideSigns | null = null
   /** 規制標識（道路の規制から自動で立てる） */
@@ -497,6 +500,12 @@ export class Game {
   private traffic!: TrafficRenderer
   private remotes = new RemotePlayers()
   private input = new Input()
+  /** ゲームパッド振動（Muse33。強さは操作設定プロファイル） */
+  /** FFB要求計算（出力先は未対応のため実機命令は送らない。input/ffb.ts） */
+  private ffb = new ForceFeedback()
+  private highBeamOn = false
+  private prevGearLabel = ''
+  private lookBackWas = false
   /** 自動運転（地図で目的地を選んで開始。ブレーキで解除） */
   private autopilot: Autopilot | null = null
   /** ナビ案内（目的地・経路の追跡・コース表示。手動案内と自動運転中の両方で使う） */
@@ -1073,6 +1082,10 @@ export class Game {
           this.scene.add(this.signals.root)
           this.medianWarnings = new MedianWarnings(this.net, this.roads.layout)
           this.scene.add(this.medianWarnings.root)
+          // エスコートライト（実在2区間のみ。位相は共通時刻でGPU計算）
+          this.escortLights = new EscortLights(this.net, this.roads.layout)
+          this.escortLights.setQuality(this.quality.lite)
+          this.scene.add(this.escortLights.root)
         }
       } },
       { label: '土地利用と鉄道を読み込み中…', run: async () => {
@@ -1402,6 +1415,27 @@ export class Game {
       const i = CAMERA_MODES.indexOf(hud.camera)
       hud.camera = CAMERA_MODES[(i + 1) % CAMERA_MODES.length]
     }
+    // Muse33: 新規アクション・デバイス通知（接続部分のみ。物理は変更しない）
+    this.input.onAction = (action) => {
+      if (action === 'highBeam') this.highBeamOn = !this.highBeamOn
+      else if (action === 'lookFront') { this.camYaw = 0; this.camPitch = 0 }
+      else if (action === 'menu' || action === 'settings') {
+        window.dispatchEvent(new CustomEvent('shutoko:input-panel', { detail: action }))
+      } else if (action === 'autopilotCancel' && this.autopilot?.active) {
+        this.cancelAutopilot('手動操作のため、自動運転を解除しました')
+      } else if (action === 'navClear') {
+        this.clearNavigation()
+      } else if (action === 'transmissionToggle' || action.startsWith('shift') || action.startsWith('gear')) {
+        const label = this.input.transmission === 'AT' ? 'AT' : `MT ${this.input.gear}`
+        this.showNotice(`トランスミッション: ${label}`)
+      }
+    }
+    this.input.onDeviceChange = (info, connected) => {
+      this.showNotice(connected ? `入力機器を接続: ${info.label}` : `入力機器を切断: ${info.label}`)
+      if (!connected) { this.haptics.stop(); this.ffb.emergencyStop() }
+      else this.ffb.resume()
+    }
+    this.input.onProfileAutoLoaded = (name) => this.showNotice(`操作プロファイル「${name}」を読み込みました`)
 
     // タブを閉じる・切り替える直前にも現在地を保存する
     window.addEventListener('pagehide', this.savePosition)
@@ -4217,6 +4251,7 @@ export class Game {
     this.buildings.setLite(lite)
     this.landmarks?.setLite(lite)
     this.roads.setLite(lite)
+    this.escortLights?.setQuality(lite) // 低画質でも光の流れは維持
     setReflectiveLite(lite)
     if (this.headFill) this.headFill.visible = !lite
     const shadowEnabled = this.quality.shadows
@@ -5050,6 +5085,7 @@ export class Game {
           this.roads.evictStreamed(ids, x, z, keepRadius)
           this.signals?.evictEdges(ids, x, z, keepRadius)
           this.medianWarnings?.evictFar(x, z, keepRadius)
+          this.escortLights?.evictFar(x, z, keepRadius)
           this.guideSigns?.evictFar(x, z, keepRadius)
           this.regSigns?.evictFar(x, z, keepRadius, removed)
           this.props?.evictFar(x, z, keepRadius, ids)
@@ -5314,6 +5350,7 @@ export class Game {
       }
       if (end > ground.length) {
         this.medianWarnings?.addEdges(near.slice(Math.max(0, cursor - ground.length), end - ground.length))
+        this.escortLights?.addEdges(near.slice(Math.max(0, cursor - ground.length), end - ground.length))
       }
       job.cursor = end
       return end >= total
@@ -5489,7 +5526,7 @@ export class Game {
     const regionStart = performance.now()
     this.updateRegionStream(dt)
     const regionMs = performance.now() - regionStart
-    const userInput = this.input.update()
+    const userInput = this.input.update(Math.abs(this.player.speed) * 3.6)
     updateChatCooldown()
     if (this.bench) this.updateBenchmark(rawDt)
     let input: InputState = userInput
@@ -5588,13 +5625,43 @@ export class Game {
 
     // 空ぶかし（V キーを押している間。自動運転・他プレイヤー視点中は無効）:
     // ギアを N に入れたことにして、車にはアクセルを伝えない（ブレーキ・ハンドルはそのまま効く）
-    const revving = !!userInput.rev && !this.autopilot?.active && !this.spectate
-    if (revving) input = { ...input, throttle: 0 }
+    // クラッチ・MTのNでも駆動を切る（空ぶかしと同じ扱い）
+    const clutchCut = (userInput.clutch ?? 0) > 0.6 || (userInput.transmission === 'MT' && userInput.gear === 'N')
+    const revving = (!!userInput.rev || clutchCut) && !this.autopilot?.active && !this.spectate
+    if (revving) input = { ...input, rev: true, throttle: 0 }
     else if (input.rev) input = { ...input, rev: false }
     // 路面の濡れと風を物理へ（風は下で前フレームに求めた値。トンネルの中では乾き、風も止む）
     {
       const w = windVector(this.windDir)
       this.player.setRoadWeather(this.wetBlend, w.x * this.windGust, w.z * this.windGust, this.tunnelBlend)
+    }
+    // MTのRではアクセルで後退する（ブレーキペダルは止まるためだけに使う）
+    if (!this.autopilot?.active && !this.spectate && userInput.transmission === 'MT' && userInput.gear === 'R' && !revving) {
+      input = userInput.brake > 0.05
+        ? { ...input, throttle: 0, brake: userInput.brake }
+        : { ...input, throttle: 0, brake: userInput.throttle, reverseDrive: true }
+    }
+    // カメラ軸・左右/後方確認（右スティック等）
+    if (!this.spectate) {
+      const camX = userInput.cameraX ?? 0
+      const camY = userInput.cameraY ?? 0
+      const camSens = this.input.profile.tuning.gamepad.cameraSensitivity
+      if (camX !== 0 || camY !== 0) {
+        this.camYaw -= camX * dt * 2.4 * camSens
+        this.camPitch = Math.min(0.9, Math.max(-0.25, this.camPitch + camY * dt * 1.6 * camSens))
+        this.lastDragAt = this.time
+      }
+      if (userInput.lookBack) {
+        this.camYaw = Math.PI
+        this.lastDragAt = this.time
+        this.lookBackWas = true
+      } else if (this.lookBackWas) {
+        this.camYaw = 0
+        this.lookBackWas = false
+      } else if (userInput.lookX) {
+        this.camYaw = userInput.lookX * (Math.PI / 2)
+        this.lastDragAt = this.time
+      }
     }
     // 物理は細かい一定の刻みで進める（速度が上がっても安定するように）
     this.accum += dt
@@ -5604,7 +5671,6 @@ export class Game {
     }
     // 画面の更新は刻みと揃わないので、最後の刻みの途中の位置を描く（144Hz などでのがたつきを消す）
     this.player.interpolate(this.accum / PHYSICS_STEP)
-    this.haptics.update(performance.now(), this.player.feel)
     // MOB にぶつかった: 相手を押す（サーバーへ）・交通事故を数える
     this.handleImpacts()
     // 運転中は1分で1コイン溜まる。時速20kmを超えて走っている間だけカウントし、
@@ -5638,9 +5704,9 @@ export class Game {
       else this.myHorn.stop()
     }
     // パッシング（F キー／ゲームパッド X を押している間）
-    this.player.setFlash(input.flash)
+    this.player.setFlash(input.flash || this.highBeamOn)
     // ウィンカー・ハザード（自動運転中は自動運転の指示、ハザードは手動トグルが優先）
-    const indicator = this.autopilot?.active ? input.indicator : this.manualIndicator
+    const indicator = this.autopilot?.active ? input.indicator : (userInput.indicator !== 0 ? userInput.indicator : this.manualIndicator)
     this.player.setIndicator(this.hazardOn ? 2 : indicator, this.time)
     // バック中の警告音。このゲームには R ギアの状態がないので、実際に後退している間だけ鳴らす
     // （バックランプと同じ -0.3m/s で鳴らし始め、止まりかけの境目で鳴ったり止んだりしないよう -0.1m/s で止める）
@@ -5657,6 +5723,27 @@ export class Game {
     this.gaugeInput.load = this.gearbox.load
     this.gaugeInput.speedKmh = Math.abs(this.player.speed) * 3.6
     this.gauges.update(dt, this.gaugeInput)
+    // ゲームパッド振動・FFB要求（FFBは出力先未対応のため計算のみ）
+    {
+      const gearLabel = this.gearbox.neutral ? 'N' : `${this.gearbox.gear}`
+      const shifted = this.prevGearLabel !== '' && gearLabel !== this.prevGearLabel
+      this.prevGearLabel = gearLabel
+      const feel = this.player.feel
+      feel.abs = this.player.absActive
+      feel.tcs = this.player.tcsActive
+      feel.brake = input.reverseDrive ? 0 : input.brake
+      feel.rpmRatio = this.gearbox.spec.redline > 0 ? this.gearbox.rpm / this.gearbox.spec.redline : 0
+      feel.shifted = shifted
+      this.haptics.update(performance.now(), feel, this.input.profile.tuning.gamepad.vibration)
+      this.ffb.update({
+        speedKmh: Math.abs(this.player.speed) * 3.6,
+        steer: userInput.steer,
+        frontGrip: Math.max(0, 1 - Math.max(0, this.player.slip - 0.7)),
+        kickback: 0,
+        crash: Math.min(1, this.player.crashed * 2.5),
+        steerVelocity: 0,
+      }, this.input.profile.tuning.ffb)
+    }
     // エンジン音の大きさ: 止まっているとき（アイドリング）は 70%、走っているとき・空ぶかし中は 200%
     // （時速0〜10kmでなめらかに切り替え。空ぶかしは N に入っている間 200%）
     {
@@ -5804,12 +5891,14 @@ export class Game {
     this.displayHour = this.clock.displayHour
     const sky = computeSky(this.displayHour, this.sky, this.cloudBlend, this.rainBlend)
     this.roads.setNight(sky.night, this.tunnelBlend)
+    this.medianWarnings?.setNight(Math.max(sky.night, this.tunnelBlend))
     setPlateNight(sky.night)
     this.traffic.setNight(sky.night)
     // トンネル内では昼でもヘッドライトが点く
     this.player.setNight(Math.max(sky.night, this.tunnelBlend * 0.9))
     this.remotes.setNight(sky.night)
     this.guideSigns?.setNight(sky.night)
+    this.signals?.setNight(sky.night)
     this.regSigns?.setNight(sky.night)
     this.countrySigns?.setNight(sky.night)
     applySkyToBuildings(this.buildings.material, sky)
@@ -5889,6 +5978,11 @@ export class Game {
     }
     this.signals?.update(simTime, this.camera.position, this.signalControl)
     this.medianWarnings?.update(simTime, this.camera.position)
+    // エスコートライトの位相は simTime（再接続で跳ぶ）でなく単調な this.time を使う。
+    // 光は誘導速度で道路上を一定速度で流れ、車速との相対で見え方が変わる
+    this.escortLights?.update(this.time, this.camera.position, {
+      night: sky.night, tunnel: this.tunnelBlend, wet: this.wetBlend,
+    })
     if (!this.bench) {
       this.checkSignals(simTime, dt)
       this.checkBlocking(simTime)
@@ -5994,6 +6088,7 @@ export class Game {
         this.countrySigns?.root ?? null,
         this.signals?.root ?? null,
         this.medianWarnings?.root ?? null,
+        this.escortLights?.root ?? null,
         this.railway.root,
         this.props?.group ?? null,
         this.tollBooths?.group ?? null,
@@ -6339,7 +6434,9 @@ export class Game {
     const kmh = this.player.speed * 3.6
     hud.speedKmh = Math.round(Math.abs(kmh))
     // 段（バックは R、前進は D と段の数字）と回転数
-    hud.gear = this.gearbox.neutral ? 'N' : kmh < -1 ? 'R' : `D${this.gearbox.gear}`
+    hud.gear = this.input.transmission === 'MT'
+      ? String(this.input.gear)
+      : this.gearbox.neutral ? 'N' : kmh < -1 ? 'R' : `D${this.gearbox.gear}`
     hud.rpm = Math.round(this.gearbox.rpm / 50) * 50
     hud.redline = this.gearbox.spec.redline
     // スピードメーターの上限は車種の最高段の上限を20km/h刻みに切り上げ
@@ -6397,6 +6494,8 @@ export class Game {
     this.waterReflection?.dispose()
     setBodyEnvMap(null)
     this.resizeObserver?.disconnect()
+    this.haptics.stop()
+    this.ffb.emergencyStop()
     this.input.dispose()
     this.renderer?.domElement.removeEventListener('pointerdown', this.onPointerDown)
     window.removeEventListener('pointermove', this.onPointerMove)
@@ -6404,6 +6503,10 @@ export class Game {
     window.removeEventListener('pointercancel', this.onPointerUp)
     this.guideSigns?.dispose()
     this.guideSigns = null
+    this.medianWarnings?.dispose()
+    this.medianWarnings = null
+    this.escortLights?.dispose()
+    this.escortLights = null
     this.parks?.dispose()
     this.parks = null
     this.facilities?.dispose()

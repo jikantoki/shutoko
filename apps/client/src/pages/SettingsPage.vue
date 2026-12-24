@@ -13,6 +13,7 @@ import DeliverySettings from '../components/DeliverySettings.vue'
 import ServerSettings from '../components/ServerSettings.vue'
 import OfflineSettings from '../components/OfflineSettings.vue'
 import ControlsTable from '../components/ControlsTable.vue'
+import InputSettings from '../components/InputSettings.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 
@@ -75,6 +76,11 @@ const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' }
         <section class="card">
           <h2>オフライン（1人用）</h2>
           <OfflineSettings @apply="noop" />
+        </section>
+
+        <section class="card wide">
+          <h2>操作設定（キーコンフィグ・ゲームパッド・ハンコン）</h2>
+          <InputSettings />
         </section>
 
         <section class="card wide">
