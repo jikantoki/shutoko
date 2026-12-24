@@ -119,6 +119,19 @@ function buildingRandom(xs: number[], zs: number[]): number {
 }
 
 /**
+ * LOD切替で同じ建物が同じ外壁パターンになるための乱数4bit（2026-12-25）。
+ * BLU3（LOD2）の seed には buildingRandom の1bitしか残っていないため、
+ * LOD2 は高さ・用途・分類から乱数4bitを作り直している。LOD1 の _h 層
+ * （LOD2 がある建物の遠景）も同じ式にそろえることで、切替境界で
+ * style（外壁パターン・色）が跳ばないようにする。実タイル4枚の計測では
+ * 従来は一致率3〜8%（ほぼ全棟で切替時にパターンが変わっていた）。
+ * seed2 の乱数は LOD2 では面の塊単位で棟内でも変わるため使わない。
+ */
+function lodSwitchRand4(height: number, usage: number, cls: number): number {
+  return (height * 7 + usage * 5 + cls * 3) & 15
+}
+
+/**
  * 建物ごとの16bit乱数。足元の外接矩形の中心（1m単位に丸める）から決める。
  * LOD1（足元の形）と LOD2（三角形の塊）で中心がそろえば同じ値になる。
  */
@@ -240,9 +253,8 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
     }
     clsScale[i] = packSeed2(0, cls, buildingScale(height, 0))
     // シェーダー側の seed 解釈（乱数4bit × 16 + 用途）にそろえ直す。
-    // 乱数4bitは分類で上書きされていた分を高さと用途から作り直す
-    const rand4 = (height * 7 + usage * 5 + cls * 3) & 15
-    seed[i] = height * 256 + rand4 * 16 + usage
+    // 乱数4bitは分類で上書きされていた分を作り直す（_h 層と共通の式）
+    seed[i] = height * 256 + lodSwitchRand4(height, usage, cls) * 16 + usage
   }
   o += vc * 2
   if (o % 4) o += 4 - (o % 4)
@@ -428,7 +440,6 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // 高架・JCT の構造物そのものを建物として拾った棟は描かない
     // （roadStructuresData.ts。中心と高さの一致で見分けるので隣の棟は消えない）
     if (isRoadStructureBuilding(cx / n, cz / n, baseH)) continue
-    const sd = Math.min(255, Math.floor(baseH)) * 256 + (buildingRandom(xs, zs) & 0xf0) + usage
     // 分類が詰まっていない旧タイルは用途・高さ・足元面積から推定する（確度C）
     let cls = field.cls
     let scaleTier = field.scale
@@ -439,6 +450,14 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       cls = c.cls
       scaleTier = c.scale
     }
+    // _h 層（LOD2 がある建物の遠景）は LOD2 と同じ式で乱数4bitを作り、
+    // 切替境界で外壁パターンが跳ばないようにする。切替のない通常層は
+    // 従来どおり足元中心の乱数（見た目の分布を変えない）
+    const heightInt = Math.min(255, Math.floor(baseH))
+    const randBits = key.endsWith('_h')
+      ? lodSwitchRand4(heightInt, usage, cls) * 16
+      : buildingRandom(xs, zs) & 0xf0
+    const sd = heightInt * 256 + randBits + usage
     // seed2 は足元の外接矩形の中心から（LOD2 の塊の外接矩形とそろえるため、縮める前に取る）
     const sd2 = packSeed2(
       buildingSeed2((minX + maxX) / 2, (minZ + maxZ) / 2),
