@@ -16,7 +16,11 @@
  */
 import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
-import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
+import {
+  applyTerrainDisplacement,
+  createBuildingMaterial,
+  setBuildingEdgeFade,
+} from './buildingMaterial.ts'
 import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResponse, type BuildingResult } from './buildingGeometry.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
@@ -131,6 +135,12 @@ export interface BuildingPendingBreakdown {
 export interface BuildingPipelineStats extends BuildingPendingBreakdown {
   limits: BuildingPipelineLimits | null
   workers: number
+  /** 表示中タイル層の総数（長時間走行で有界かの確認用） */
+  loadedTiles: number
+  /** うち欲しい集合の外で保持ヒステリシスにより残っている層数 */
+  retainedTiles: number
+  /** 取得中〜反映待ちの仕事の総数（欲しい集合の外の保持分も含む） */
+  activeJobs: number
   fetchedBytes: number
   applyBytes: number
   maxQueued: number
@@ -417,6 +427,10 @@ export class Buildings {
     }
     this.viewX = x
     this.viewZ = z
+    if (radius !== this.viewRadius) {
+      // 遠端フェード（霧色への溶け込み）を描画半径に合わせる
+      setBuildingEdgeFade(this.material, radius)
+    }
     this.viewRadius = radius
     this.viewLod2Radius = lod2Radius
     this.lastViewAt = now
@@ -480,7 +494,15 @@ export class Buildings {
     for (const tile of this.loaded.values()) {
       this.applyRooftopVisibility(tile)
       // 前方優先（低画質）は描画スキップだけ。タイル自体はメモリに保持する
-      const visible = inFrontRect(tile.cx, tile.cz, this.tileSize / 2, x, z, this.front, lod2Radius > 0 ? 450 : 300)
+      let visible = inFrontRect(tile.cx, tile.cz, this.tileSize / 2, x, z, this.front, lod2Radius > 0 ? 450 : 300)
+      // 保持ヒステリシスで残っているタイルでも、遠端フェードの終端より
+      // 遠ければ建物は霧色そのもので見えない。描画命令と三角形を
+      // 無駄にしないよう描画自体を止める（戻れば update で再表示。
+      // 単色フォールバック時はフェードが無いので従来どおり描く）
+      if (visible && !this.fallbackMaterial) {
+        const nearest = Math.hypot(tile.cx - x, tile.cz - z) - this.tileSize * 0.71
+        if (nearest > radius) visible = false
+      }
       tile.mesh.visible = visible
       if (tile.beacons) tile.beacons.visible = visible
       if (!visible) for (const prop of tile.props) prop.visible = false
@@ -560,10 +582,15 @@ export class Buildings {
       if (job.stage === 'fetched') fetchedBytes += job.bufferBytes
       if (job.stage === 'apply') applyBytes += job.resultBytes
     }
+    let retainedTiles = 0
+    for (const id of this.loaded.keys()) if (!this.desired.has(id)) retainedTiles++
     return {
       ...this.pendingWorkBreakdown,
       limits: this.limits ? { ...this.limits } : null,
       workers: this.workers.length,
+      loadedTiles: this.loaded.size,
+      retainedTiles,
+      activeJobs: this.jobs.size,
       fetchedBytes,
       applyBytes,
       maxQueued: this.stats.maxQueued,
@@ -1173,20 +1200,31 @@ export class Buildings {
     mesh.customDepthMaterial = this.depthMaterial
 
     let beacons: THREE.InstancedMesh | null = null
-    const nb = r.beacons.length / 3
-    if (nb > 0) {
-      beacons = new THREE.InstancedMesh(this.beaconGeo, this.beaconMaterial, nb)
-      const m = new THREE.Matrix4()
-      for (let i = 0; i < nb; i++) {
-        const bx = r.beacons[i * 3]
-        const bz = r.beacons[i * 3 + 2]
-        m.makeTranslation(bx, r.beacons[i * 3 + 1] + (this.terrain?.sample(bx, bz) ?? 0) - 0.3, bz)
-        beacons.setMatrixAt(i, m)
+    let props: THREE.InstancedMesh[] = []
+    try {
+      const nb = r.beacons.length / 3
+      if (nb > 0) {
+        beacons = new THREE.InstancedMesh(this.beaconGeo, this.beaconMaterial, nb)
+        const m = new THREE.Matrix4()
+        for (let i = 0; i < nb; i++) {
+          const bx = r.beacons[i * 3]
+          const bz = r.beacons[i * 3 + 2]
+          m.makeTranslation(bx, r.beacons[i * 3 + 1] + (this.terrain?.sample(bx, bz) ?? 0) - 0.3, bz)
+          beacons.setMatrixAt(i, m)
+        }
+        beacons.computeBoundingSphere()
       }
-      beacons.computeBoundingSphere()
+      // 低画質では屋上設備を生成しない（見えない物の行列・色バッファを持たない）
+      props = this.lite ? [] : this.buildRooftopProps(r.rooftops)
+    } catch (e) {
+      // 部品づくりで失敗したら、未登録のまま残る形状・インスタンス
+      // バッファを解放してから失敗として扱う（再試行のたびに漏らさない。
+      // 共有 geometry/material はタイル所有ではないので触らない）
+      g.dispose()
+      beacons?.dispose()
+      for (const prop of props) prop.dispose()
+      throw e
     }
-    // 低画質では屋上設備を生成しない（見えない物の行列・色バッファを持たない）
-    const props = this.lite ? [] : this.buildRooftopProps(r.rooftops)
     // 全部品が作れてから Scene へ登録する。途中で例外が出ても
     // 未登録メッシュが残って再試行時に二重表示にならないようにするため。
     this.root.add(mesh)
@@ -1199,6 +1237,18 @@ export class Buildings {
       propsVisible: true,
     }
     this.loaded.set(r.key, tile)
+    // LOD切替の反対側の層がまだ表示中なら、この場で外す。次の update
+    // まで待つと _h と @2 が数フレーム重なって描かれ、壁が二重に
+    // チラつく（欲しい集合に反対側が残っている場合だけ保持する）
+    const counterpart = r.key.endsWith('@2')
+      ? `${r.key.slice(0, -2)}_h`
+      : r.key.endsWith('_h')
+        ? `${r.key.slice(0, -2)}@2`
+        : null
+    if (counterpart && !this.desired.has(counterpart)) {
+      const old = this.loaded.get(counterpart)
+      if (old) this.unload(old)
+    }
     this.applyRooftopVisibility(tile)
     if (this.hasView && !inFrontRect(tile.cx, tile.cz, this.tileSize / 2, this.viewX, this.viewZ, this.front, 300)) {
       tile.mesh.visible = false
@@ -1444,6 +1494,12 @@ export class Buildings {
     return out
   }
 
+  /**
+   * タイル層を外して所有リソースを解放する。タイル所有は本体 geometry と
+   * beacons/props のインスタンスバッファだけ。共有 geometry/material
+   * （beaconGeo・propGeo 群・material・propMat 群）は dispose() まで保持し、
+   * ここでは触らない（他タイルが使い続けているため）。
+   */
   private unload(t: LoadedTile): void {
     this.root.remove(t.mesh)
     t.mesh.geometry.dispose()

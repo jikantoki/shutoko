@@ -144,6 +144,9 @@ const fragmentShader = /* glsl */ `
   uniform vec3 skyColor;
   // 影カメラの半径（m）。影の縁を薄める距離に使う（setBuildingShadowRadius で画質に合わせる）
   uniform float shadowRadiusM;
+  // 描画半径の縁で霧色へ溶かす距離範囲（m。x=開始 y=終了。
+  // setBuildingEdgeFade で半径に合わせる。既定は無効＝遠く）
+  uniform vec2 edgeFade;
   // 壁色の色味（既定は白＝無効。ランドマークが登録色の色味だけを残すために使う）
   uniform vec3 tint;
   // 街のにぎやかさ（Bustle.ts。0〜1、40m 格子を線形補間）
@@ -1460,6 +1463,14 @@ const fragmentShader = /* glsl */ `
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+    #ifdef USE_FOG
+    // 描画半径の縁: タイルの出現・消失が跳ばないよう、霧そのものより
+    // 手前から霧色へ溶かす。昼の低〜中画質では半径の縁でも霧が
+    // 5〜37%しかかからず、そのままでは建物が突然現れて見えるため。
+    // 終端では霧色そのものになるので、後段の fog_fragment とも連続する
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor,
+      smoothstep(edgeFade.x, edgeFade.y, vFogDepth));
+    #endif
     #include <fog_fragment>
   }
 `
@@ -1504,6 +1515,7 @@ export function createBuildingMaterial(
         day: { value: 0 },
         skyColor: { value: new THREE.Color(0.5, 0.6, 0.75) },
         shadowRadiusM: { value: 240 },
+        edgeFade: { value: new THREE.Vector2(1e7, 1e7 + 1) },
         tint: { value: new THREE.Color(1, 1, 1) },
         // にぎやかさ（setBuildingBustle で差し替える。既定はどこでも 0）
         bustleMap: { value: emptyBustle() },
@@ -1537,6 +1549,26 @@ function emptyBustle(): THREE.DataTexture {
 /** 影カメラの半径（画質の shadowRadius）を建物シェーダーに渡す（影の縁を薄める距離） */
 export function setBuildingShadowRadius(mat: THREE.ShaderMaterial, radius: number): void {
   mat.uniforms.shadowRadiusM.value = radius
+}
+
+/**
+ * 描画半径 radius に対する遠端フェードの開始・終了距離（m）。
+ * 終了は半径ちょうど（タイルは最近点が半径未満で現れるため、現れた
+ * 瞬間の建物は霧色そのもので、近づくにつれて姿を現す。保持
+ * ヒステリシスで残る分も霧色のまま消える）。幅は半径の3割
+ * （120〜700m）で、遠景のスカイラインが霧へ溶ける帯になる。
+ * radius が無効（0以下）ならフェード自体を無効化する。
+ */
+export function buildingEdgeFadeRange(radius: number): { start: number; end: number } {
+  if (!Number.isFinite(radius) || radius <= 0) return { start: 1e7, end: 1e7 + 1 }
+  const width = Math.min(700, Math.max(120, radius * 0.3))
+  return { start: radius - width, end: radius }
+}
+
+/** 建物の描画半径をシェーダーに渡し、遠端を霧色へ溶かす（Buildings.update から） */
+export function setBuildingEdgeFade(mat: THREE.ShaderMaterial, radius: number): void {
+  const { start, end } = buildingEdgeFadeRange(radius)
+  ;(mat.uniforms.edgeFade.value as THREE.Vector2).set(start, end)
 }
 
 /** 街のにぎやかさ（Bustle.ts の格子）を建物シェーダーに渡す */
