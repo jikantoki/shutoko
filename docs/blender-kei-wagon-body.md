@@ -128,3 +128,26 @@ Blender 不要の純ロジック検証: `python3 tests/test_pure_logic.py`。
    スクリプトを直したら純ロジックテストと Validation JSON の寸法チェックを必ず通す。
 5. 実車写真は公開・コミット禁止（参照はローカルのみ）。寸法の出典は
    `research/dimensions.json` の sources を参照。
+
+## 第2ラウンド（v2）: 共通マスターサーフェス方式で全面再構築
+
+前回原型は実車写真との比較で35〜40/100点評価（部品バラバラ・平面的・
+ピラー/ガラス接続不良・バンパー乖離・リアゲート未再現・縮退25面・
+白飛びで検証困難）。v2では制作方式を根本変更した。
+
+- `src/master_surface.py`: 寸法・基準断面・上面プロファイル・側面幅・
+  アーチ・窓/ピラー/ドア配置の単一の真実。全パネルが同じ関数から
+  生成され、隣接境界が構造的に一致する（浮き/穴/突き抜けの排除）。
+- `src/build_v2.py`: v2生成（Master/Evaluated/Preview glb/Mounts/
+  Validation）。寸法誤差0.15%以内、縮退面0、評価面数約18,100。
+- `src/render_v2.py` + `src/cameras_v2.py`: 検証環境。13モード
+  （中間/ダーク/セミクレイ、白/黒/銀、ゼブラ、MatCap、ワイヤー、
+  法線、AO、パネルID、シルエット）×36ビュー、AgX、輝度統計。
+- `src/compare_landmarks.py` + `src/landmarks_model.py`: 328特徴点の
+  定量比較（写真ごとカメラ推定、調整点/評価点分離、部位別誤差、IoU）。
+- `src/validation_v2.py`: メッシュ自動検査（縮退/重複/細長/非多様体/
+  境界/浮遊/非対称）。
+- 自己評価: `reports/self_eval_v2.md`、進捗・引き継ぎ:
+  `reports/progress_v2.md`、定量結果: `reports/compare_v2/`。
+- 実行: `build_v2.ps1`（生成）/ `render_v2.ps1`（最終レンダー）。
+  大容量blend/GLB/レンダー/実車写真はローカルのみ（コミット禁止）。

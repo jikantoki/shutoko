@@ -1,0 +1,7946 @@
+{
+  "tool": "compare_landmarks.py",
+  "landmarks_file": "/home/hatch/workspace/blender-kei-wagon/research/landmarks.json",
+  "vehicle": "Suzuki Palette SW (MK21S, 2009-09 to 2013-02)",
+  "landmark_method": "目視推定 (visual estimation by eye from the supplied photos; NOT measured / NOT photogrammetry)",
+  "landmark_error_estimate": "明瞭な輪郭点 ±0.005-0.015、斜め・遮蔽・ぼけのある点 ±0.02-0.03 程度。斜め写真のピクセル比を実寸に変換しないこと。",
+  "model_landmarks": {
+    "path": "/home/hatch/workspace/blender-kei-wagon/ShutokoVehicleStudio/src/landmarks_model.py",
+    "loaded_points": 93,
+    "error": null,
+    "fallback_used": true,
+    "status": "MODEL_LANDMARKS loaded (93 points)"
+  },
+  "error_unit": "fraction of in-image body width (x-extent of real landmarks)",
+  "photos": [
+    {
+      "photo_id": "white_front_diagonal",
+      "view": "白・フロント斜め（左側面+前面、走行中）",
+      "size_px": [
+        1280,
+        959
+      ],
+      "aspect": 1.3347,
+      "body_width_norm_in_image": 0.75,
+      "landmarks_total": 89,
+      "resolved": 88,
+      "resolved_from_model": 87,
+      "resolved_from_fallback": 1,
+      "unevaluable": [
+        {
+          "name": "wiper_pivot_near",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        }
+      ],
+      "camera": {
+        "azimuth_deg": -30.44,
+        "elevation_deg": 2.44,
+        "distance_m": 8.289,
+        "focal_norm_width": 2.1658,
+        "principal_point": [
+          0.4325,
+          0.4609
+        ],
+        "roll_deg": 0.149,
+        "target": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "position_m": [
+          -4.196,
+          -7.14,
+          1.203
+        ]
+      },
+      "camera_fit_loss": 0.007573,
+      "calibration_points": [
+        "front_tire_center",
+        "front_tire_top",
+        "rear_tire_center",
+        "rear_tire_top",
+        "front_arch_apex",
+        "front_arch_front_edge",
+        "front_arch_rear_edge",
+        "rear_arch_apex",
+        "rear_arch_rear_edge",
+        "roof_rear_top",
+        "roof_front_top_windshield",
+        "roof_side_front_corner",
+        "front_bumper_bottom_center"
+      ],
+      "status": "ok",
+      "calibration_error_norm": {
+        "count": 13,
+        "mean": 0.03867,
+        "median": 0.03162,
+        "max": 0.08228,
+        "p95": 0.0763,
+        "rms": 0.04323
+      },
+      "evaluation_error_norm": {
+        "count": 75,
+        "mean": 0.03647,
+        "median": 0.02976,
+        "max": 0.11842,
+        "p95": 0.08909,
+        "rms": 0.04329
+      },
+      "evaluation_by_region": {
+        "bumpers_plate": {
+          "count": 8,
+          "mean": 0.03852,
+          "median": 0.03441,
+          "max": 0.09087,
+          "p95": 0.07404,
+          "rms": 0.04443
+        },
+        "front_face": {
+          "count": 22,
+          "mean": 0.0468,
+          "median": 0.04222,
+          "max": 0.11842,
+          "p95": 0.08799,
+          "rms": 0.05423
+        },
+        "glass": {
+          "count": 16,
+          "mean": 0.03291,
+          "median": 0.02819,
+          "max": 0.09758,
+          "p95": 0.07293,
+          "rms": 0.03885
+        },
+        "mirrors": {
+          "count": 3,
+          "mean": 0.03251,
+          "median": 0.02845,
+          "max": 0.05647,
+          "p95": 0.05367,
+          "rms": 0.03723
+        },
+        "pillars": {
+          "count": 8,
+          "mean": 0.02675,
+          "median": 0.0225,
+          "max": 0.04758,
+          "p95": 0.0432,
+          "rms": 0.02858
+        },
+        "roof": {
+          "count": 3,
+          "mean": 0.05866,
+          "median": 0.04969,
+          "max": 0.10271,
+          "p95": 0.09741,
+          "rms": 0.06727
+        },
+        "side_body": {
+          "count": 9,
+          "mean": 0.02332,
+          "median": 0.0213,
+          "max": 0.04762,
+          "p95": 0.04124,
+          "rms": 0.02566
+        },
+        "wheels_arches": {
+          "count": 6,
+          "mean": 0.02889,
+          "median": 0.02688,
+          "max": 0.04504,
+          "p95": 0.04376,
+          "rms": 0.03096
+        }
+      },
+      "worst_evaluation_points": [
+        {
+          "name": "hood_front_left",
+          "region": "front_face",
+          "error_norm": 0.11842,
+          "source": "model"
+        },
+        {
+          "name": "antenna_base",
+          "region": "roof",
+          "error_norm": 0.10271,
+          "source": "model"
+        },
+        {
+          "name": "windshield_tr",
+          "region": "glass",
+          "error_norm": 0.09758,
+          "source": "model"
+        },
+        {
+          "name": "front_bumper_bottom_near",
+          "region": "bumpers_plate",
+          "error_norm": 0.09087,
+          "source": "model"
+        },
+        {
+          "name": "near_headlight_outer_tip",
+          "region": "front_face",
+          "error_norm": 0.08833,
+          "source": "model"
+        },
+        {
+          "name": "near_headlight_top",
+          "region": "front_face",
+          "error_norm": 0.08155,
+          "source": "model"
+        },
+        {
+          "name": "upper_grille_tl",
+          "region": "front_face",
+          "error_norm": 0.07429,
+          "source": "model"
+        },
+        {
+          "name": "near_headlight_inner_tip",
+          "region": "front_face",
+          "error_norm": 0.07057,
+          "source": "model"
+        },
+        {
+          "name": "near_headlight_bottom",
+          "region": "front_face",
+          "error_norm": 0.06768,
+          "source": "model"
+        },
+        {
+          "name": "windshield_tl",
+          "region": "glass",
+          "error_norm": 0.06472,
+          "source": "model"
+        }
+      ],
+      "points": [
+        {
+          "name": "a_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            -0.905,
+            1.075
+          ],
+          "real": [
+            0.41,
+            0.41
+          ],
+          "projected": [
+            0.3887,
+            0.3894
+          ],
+          "error_norm": 0.03507,
+          "error_raw_norm": 0.02964
+        },
+        {
+          "name": "a_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            -0.475,
+            1.6
+          ],
+          "real": [
+            0.36,
+            0.185
+          ],
+          "projected": [
+            0.3435,
+            0.1847
+          ],
+          "error_norm": 0.02201,
+          "error_raw_norm": 0.01651
+        },
+        {
+          "name": "antenna_base",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "antenna_base",
+          "model_xyz": [
+            0.0,
+            1.36,
+            1.735
+          ],
+          "real": [
+            0.205,
+            0.13
+          ],
+          "projected": [
+            0.2747,
+            0.1738
+          ],
+          "error_norm": 0.10271,
+          "error_raw_norm": 0.08231
+        },
+        {
+          "name": "b_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            0.21,
+            1.105
+          ],
+          "real": [
+            0.255,
+            0.37
+          ],
+          "projected": [
+            0.243,
+            0.372
+          ],
+          "error_norm": 0.01615,
+          "error_raw_norm": 0.01219
+        },
+        {
+          "name": "b_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            0.21,
+            1.585
+          ],
+          "real": [
+            0.26,
+            0.185
+          ],
+          "projected": [
+            0.2574,
+            0.2009
+          ],
+          "error_norm": 0.01626,
+          "error_raw_norm": 0.01611
+        },
+        {
+          "name": "beltline_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_front",
+          "model_xyz": [
+            -0.705,
+            -0.8,
+            1.08
+          ],
+          "real": [
+            0.405,
+            0.405
+          ],
+          "projected": [
+            0.372,
+            0.3867
+          ],
+          "error_norm": 0.04762,
+          "error_raw_norm": 0.03771
+        },
+        {
+          "name": "beltline_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_rear",
+          "model_xyz": [
+            -0.7,
+            1.4,
+            1.08
+          ],
+          "real": [
+            0.115,
+            0.345
+          ],
+          "projected": [
+            0.1213,
+            0.3756
+          ],
+          "error_norm": 0.03168,
+          "error_raw_norm": 0.03122
+        },
+        {
+          "name": "c_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            1.02,
+            1.105
+          ],
+          "real": [
+            0.17,
+            0.355
+          ],
+          "projected": [
+            0.1571,
+            0.3689
+          ],
+          "error_norm": 0.02218,
+          "error_raw_norm": 0.01903
+        },
+        {
+          "name": "c_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            1.02,
+            1.585
+          ],
+          "real": [
+            0.175,
+            0.18
+          ],
+          "projected": [
+            0.1704,
+            0.2114
+          ],
+          "error_norm": 0.03193,
+          "error_raw_norm": 0.0317
+        },
+        {
+          "name": "d_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_left_bottom",
+          "model_xyz": [
+            -0.695,
+            1.525,
+            1.105
+          ],
+          "real": [
+            0.115,
+            0.345
+          ],
+          "projected": [
+            0.1111,
+            0.3673
+          ],
+          "error_norm": 0.02282,
+          "error_raw_norm": 0.02259
+        },
+        {
+          "name": "d_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_left_top",
+          "model_xyz": [
+            -0.63,
+            1.525,
+            1.585
+          ],
+          "real": [
+            0.13,
+            0.17
+          ],
+          "projected": [
+            0.125,
+            0.2172
+          ],
+          "error_norm": 0.04758,
+          "error_raw_norm": 0.04743
+        },
+        {
+          "name": "far_fog_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_fog_center",
+          "model_xyz": [
+            0.565,
+            -1.6402,
+            0.345
+          ],
+          "real": [
+            0.817,
+            0.66
+          ],
+          "projected": [
+            0.8295,
+            0.6847
+          ],
+          "error_norm": 0.02971,
+          "error_raw_norm": 0.02762
+        },
+        {
+          "name": "far_headlight_bottom",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_headlight_bottom",
+          "model_xyz": [
+            0.52,
+            -1.6519,
+            0.675
+          ],
+          "real": [
+            0.8,
+            0.545
+          ],
+          "projected": [
+            0.8224,
+            0.5531
+          ],
+          "error_norm": 0.0309,
+          "error_raw_norm": 0.02379
+        },
+        {
+          "name": "far_headlight_inner_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_headlight_inner_tip",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.73
+          ],
+          "real": [
+            0.772,
+            0.51
+          ],
+          "projected": [
+            0.78,
+            0.5343
+          ],
+          "error_norm": 0.0265,
+          "error_raw_norm": 0.02558
+        },
+        {
+          "name": "far_headlight_outer_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_headlight_outer_tip",
+          "model_xyz": [
+            0.705,
+            -1.5883,
+            0.78
+          ],
+          "real": [
+            0.822,
+            0.48
+          ],
+          "projected": [
+            0.8526,
+            0.5073
+          ],
+          "error_norm": 0.04906,
+          "error_raw_norm": 0.04098
+        },
+        {
+          "name": "front_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_apex",
+          "model_xyz": [
+            -0.735,
+            -1.1775,
+            0.627
+          ],
+          "real": [
+            0.432,
+            0.605
+          ],
+          "projected": [
+            0.4207,
+            0.5788
+          ],
+          "error_norm": 0.03025,
+          "error_raw_norm": 0.02857
+        },
+        {
+          "name": "front_arch_front_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_front_edge",
+          "model_xyz": [
+            -0.725,
+            -1.5325,
+            0.3
+          ],
+          "real": [
+            0.485,
+            0.66
+          ],
+          "projected": [
+            0.4815,
+            0.7322
+          ],
+          "error_norm": 0.07231,
+          "error_raw_norm": 0.07232
+        },
+        {
+          "name": "front_arch_rear_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_rear_edge",
+          "model_xyz": [
+            -0.725,
+            -0.8225,
+            0.3
+          ],
+          "real": [
+            0.38,
+            0.67
+          ],
+          "projected": [
+            0.3697,
+            0.6985
+          ],
+          "error_norm": 0.03162,
+          "error_raw_norm": 0.03031
+        },
+        {
+          "name": "front_bumper_bottom_center",
+          "region": "bumpers_plate",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_bumper_bottom_center",
+          "model_xyz": [
+            0.0,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.65,
+            0.765
+          ],
+          "projected": [
+            0.6911,
+            0.7627
+          ],
+          "error_norm": 0.05487,
+          "error_raw_norm": 0.04118
+        },
+        {
+          "name": "front_bumper_bottom_far",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_bumper_bottom_far",
+          "model_xyz": [
+            0.62,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.835,
+            0.735
+          ],
+          "projected": [
+            0.8401,
+            0.7448
+          ],
+          "error_norm": 0.01194,
+          "error_raw_norm": 0.01106
+        },
+        {
+          "name": "front_bumper_bottom_near",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_bumper_bottom_near",
+          "model_xyz": [
+            -0.62,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.46,
+            0.775
+          ],
+          "projected": [
+            0.5279,
+            0.7823
+          ],
+          "error_norm": 0.09087,
+          "error_raw_norm": 0.06832
+        },
+        {
+          "name": "front_bumper_corner_far",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_bumper_corner_far",
+          "model_xyz": [
+            0.72,
+            -1.5812,
+            0.45
+          ],
+          "real": [
+            0.845,
+            0.62
+          ],
+          "projected": [
+            0.8535,
+            0.6373
+          ],
+          "error_norm": 0.02065,
+          "error_raw_norm": 0.01925
+        },
+        {
+          "name": "front_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_door_handle",
+          "model_xyz": [
+            -0.725,
+            -0.015,
+            0.935
+          ],
+          "real": [
+            0.268,
+            0.425
+          ],
+          "projected": [
+            0.2634,
+            0.4352
+          ],
+          "error_norm": 0.01189,
+          "error_raw_norm": 0.01119
+        },
+        {
+          "name": "front_side_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_side_window_left_bl",
+          "model_xyz": [
+            -0.7,
+            0.155,
+            1.105
+          ],
+          "real": [
+            0.265,
+            0.375
+          ],
+          "projected": [
+            0.2494,
+            0.3723
+          ],
+          "error_norm": 0.02104,
+          "error_raw_norm": 0.01588
+        },
+        {
+          "name": "front_side_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_side_window_left_br",
+          "model_xyz": [
+            -0.7,
+            -0.875,
+            1.105
+          ],
+          "real": [
+            0.395,
+            0.405
+          ],
+          "projected": [
+            0.3843,
+            0.3771
+          ],
+          "error_norm": 0.03133,
+          "error_raw_norm": 0.02989
+        },
+        {
+          "name": "front_side_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_side_window_left_tl",
+          "model_xyz": [
+            -0.64,
+            0.155,
+            1.585
+          ],
+          "real": [
+            0.275,
+            0.19
+          ],
+          "projected": [
+            0.2638,
+            0.2001
+          ],
+          "error_norm": 0.01802,
+          "error_raw_norm": 0.01509
+        },
+        {
+          "name": "front_side_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_side_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            -0.475,
+            1.585
+          ],
+          "real": [
+            0.355,
+            0.195
+          ],
+          "projected": [
+            0.3435,
+            0.1905
+          ],
+          "error_norm": 0.01599,
+          "error_raw_norm": 0.01236
+        },
+        {
+          "name": "front_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_bottom",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.0
+          ],
+          "real": [
+            0.431,
+            0.845
+          ],
+          "projected": [
+            0.4443,
+            0.8361
+          ],
+          "error_norm": 0.01988,
+          "error_raw_norm": 0.01603
+        },
+        {
+          "name": "front_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_center",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.431,
+            0.735
+          ],
+          "projected": [
+            0.4446,
+            0.7255
+          ],
+          "error_norm": 0.02043,
+          "error_raw_norm": 0.01656
+        },
+        {
+          "name": "front_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_left",
+          "model_xyz": [
+            -0.645,
+            -0.909,
+            0.2685
+          ],
+          "real": [
+            0.385,
+            0.735
+          ],
+          "projected": [
+            0.4033,
+            0.7129
+          ],
+          "error_norm": 0.03289,
+          "error_raw_norm": 0.02868
+        },
+        {
+          "name": "front_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_right",
+          "model_xyz": [
+            -0.645,
+            -1.446,
+            0.2685
+          ],
+          "real": [
+            0.478,
+            0.735
+          ],
+          "projected": [
+            0.4887,
+            0.739
+          ],
+          "error_norm": 0.01477,
+          "error_raw_norm": 0.01139
+        },
+        {
+          "name": "front_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_top",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.537
+          ],
+          "real": [
+            0.431,
+            0.625
+          ],
+          "projected": [
+            0.4448,
+            0.6146
+          ],
+          "error_norm": 0.02116,
+          "error_raw_norm": 0.01731
+        },
+        {
+          "name": "grille_emblem_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "grille_emblem_center",
+          "model_xyz": [
+            0.0,
+            -1.6905,
+            0.732
+          ],
+          "real": [
+            0.67,
+            0.535
+          ],
+          "projected": [
+            0.7036,
+            0.538
+          ],
+          "error_norm": 0.04494,
+          "error_raw_norm": 0.03376
+        },
+        {
+          "name": "hood_front_left",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_front_left",
+          "model_xyz": [
+            -0.6,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.44,
+            0.475
+          ],
+          "projected": [
+            0.5287,
+            0.4686
+          ],
+          "error_norm": 0.11842,
+          "error_raw_norm": 0.08891
+        },
+        {
+          "name": "hood_front_right",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_front_right",
+          "model_xyz": [
+            0.6,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.825,
+            0.465
+          ],
+          "projected": [
+            0.8313,
+            0.4586
+          ],
+          "error_norm": 0.0105,
+          "error_raw_norm": 0.00893
+        },
+        {
+          "name": "hood_rear_left",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_rear_left",
+          "model_xyz": [
+            -0.6,
+            -0.99,
+            1.045
+          ],
+          "real": [
+            0.425,
+            0.42
+          ],
+          "projected": [
+            0.4278,
+            0.4019
+          ],
+          "error_norm": 0.01851,
+          "error_raw_norm": 0.01836
+        },
+        {
+          "name": "hood_rear_right",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_rear_right",
+          "model_xyz": [
+            0.6,
+            -0.99,
+            1.045
+          ],
+          "real": [
+            0.755,
+            0.405
+          ],
+          "projected": [
+            0.718,
+            0.3978
+          ],
+          "error_norm": 0.04981,
+          "error_raw_norm": 0.03766
+        },
+        {
+          "name": "lower_grille_bl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_bl",
+          "model_xyz": [
+            -0.375,
+            -1.673,
+            0.295
+          ],
+          "real": [
+            0.575,
+            0.715
+          ],
+          "projected": [
+            0.6019,
+            0.7315
+          ],
+          "error_norm": 0.03949,
+          "error_raw_norm": 0.03157
+        },
+        {
+          "name": "lower_grille_br",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_br",
+          "model_xyz": [
+            0.375,
+            -1.673,
+            0.295
+          ],
+          "real": [
+            0.775,
+            0.71
+          ],
+          "projected": [
+            0.7911,
+            0.711
+          ],
+          "error_norm": 0.02154,
+          "error_raw_norm": 0.01617
+        },
+        {
+          "name": "lower_grille_tl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_tl",
+          "model_xyz": [
+            -0.455,
+            -1.6653,
+            0.585
+          ],
+          "real": [
+            0.552,
+            0.595
+          ],
+          "projected": [
+            0.5796,
+            0.6077
+          ],
+          "error_norm": 0.03889,
+          "error_raw_norm": 0.03036
+        },
+        {
+          "name": "lower_grille_tr",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_tr",
+          "model_xyz": [
+            0.455,
+            -1.6653,
+            0.585
+          ],
+          "real": [
+            0.788,
+            0.585
+          ],
+          "projected": [
+            0.8095,
+            0.591
+          ],
+          "error_norm": 0.02927,
+          "error_raw_norm": 0.02231
+        },
+        {
+          "name": "mirror_center",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_center",
+          "model_xyz": [
+            -0.8,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.325,
+            0.35
+          ],
+          "projected": [
+            0.3462,
+            0.3527
+          ],
+          "error_norm": 0.02845,
+          "error_raw_norm": 0.02141
+        },
+        {
+          "name": "mirror_inner",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_inner",
+          "model_xyz": [
+            -0.74,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.36,
+            0.365
+          ],
+          "projected": [
+            0.3621,
+            0.3527
+          ],
+          "error_norm": 0.01261,
+          "error_raw_norm": 0.01248
+        },
+        {
+          "name": "mirror_outer",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_outer",
+          "model_xyz": [
+            -0.86,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.29,
+            0.335
+          ],
+          "projected": [
+            0.3302,
+            0.3527
+          ],
+          "error_norm": 0.05647,
+          "error_raw_norm": 0.04395
+        },
+        {
+          "name": "near_fog_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_fog_center",
+          "model_xyz": [
+            -0.565,
+            -1.6402,
+            0.345
+          ],
+          "real": [
+            0.512,
+            0.685
+          ],
+          "projected": [
+            0.5447,
+            0.7136
+          ],
+          "error_norm": 0.05207,
+          "error_raw_norm": 0.0434
+        },
+        {
+          "name": "near_headlight_bottom",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_headlight_bottom",
+          "model_xyz": [
+            -0.52,
+            -1.6519,
+            0.675
+          ],
+          "real": [
+            0.51,
+            0.555
+          ],
+          "projected": [
+            0.5596,
+            0.5693
+          ],
+          "error_norm": 0.06768,
+          "error_raw_norm": 0.05163
+        },
+        {
+          "name": "near_headlight_inner_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_headlight_inner_tip",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.73
+          ],
+          "real": [
+            0.572,
+            0.515
+          ],
+          "projected": [
+            0.6206,
+            0.5431
+          ],
+          "error_norm": 0.07057,
+          "error_raw_norm": 0.0561
+        },
+        {
+          "name": "near_headlight_outer_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_headlight_outer_tip",
+          "model_xyz": [
+            -0.705,
+            -1.5883,
+            0.78
+          ],
+          "real": [
+            0.44,
+            0.48
+          ],
+          "projected": [
+            0.4973,
+            0.5243
+          ],
+          "error_norm": 0.08833,
+          "error_raw_norm": 0.07246
+        },
+        {
+          "name": "near_headlight_top",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_headlight_top",
+          "model_xyz": [
+            -0.52,
+            -1.65,
+            0.825
+          ],
+          "real": [
+            0.5,
+            0.485
+          ],
+          "projected": [
+            0.5595,
+            0.5037
+          ],
+          "error_norm": 0.08155,
+          "error_raw_norm": 0.06241
+        },
+        {
+          "name": "plate_bl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_bl",
+          "model_xyz": [
+            -0.315,
+            -1.6898,
+            0.3005
+          ],
+          "real": [
+            0.592,
+            0.71
+          ],
+          "projected": [
+            0.621,
+            0.7283
+          ],
+          "error_norm": 0.04276,
+          "error_raw_norm": 0.03428
+        },
+        {
+          "name": "plate_br",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_br",
+          "model_xyz": [
+            0.015,
+            -1.6898,
+            0.3005
+          ],
+          "real": [
+            0.686,
+            0.705
+          ],
+          "projected": [
+            0.7062,
+            0.7191
+          ],
+          "error_norm": 0.03036,
+          "error_raw_norm": 0.0246
+        },
+        {
+          "name": "plate_center",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_center",
+          "model_xyz": [
+            -0.15,
+            -1.6898,
+            0.383
+          ],
+          "real": [
+            0.639,
+            0.672
+          ],
+          "projected": [
+            0.6643,
+            0.6886
+          ],
+          "error_norm": 0.0376,
+          "error_raw_norm": 0.03026
+        },
+        {
+          "name": "plate_tl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tl",
+          "model_xyz": [
+            -0.315,
+            -1.6898,
+            0.4655
+          ],
+          "real": [
+            0.592,
+            0.64
+          ],
+          "projected": [
+            0.6213,
+            0.6573
+          ],
+          "error_norm": 0.04278,
+          "error_raw_norm": 0.03407
+        },
+        {
+          "name": "plate_tr",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tr",
+          "model_xyz": [
+            0.015,
+            -1.6898,
+            0.4655
+          ],
+          "real": [
+            0.686,
+            0.635
+          ],
+          "projected": [
+            0.7066,
+            0.6498
+          ],
+          "error_norm": 0.03122,
+          "error_raw_norm": 0.02539
+        },
+        {
+          "name": "rear_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_arch_apex",
+          "model_xyz": [
+            -0.735,
+            1.2225,
+            0.647
+          ],
+          "real": [
+            0.137,
+            0.545
+          ],
+          "projected": [
+            0.1302,
+            0.5158
+          ],
+          "error_norm": 0.03056,
+          "error_raw_norm": 0.02999
+        },
+        {
+          "name": "rear_arch_rear_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_arch_rear_edge",
+          "model_xyz": [
+            -0.725,
+            1.5775,
+            0.3
+          ],
+          "real": [
+            0.095,
+            0.6
+          ],
+          "projected": [
+            0.1007,
+            0.6173
+          ],
+          "error_norm": 0.01889,
+          "error_raw_norm": 0.01824
+        },
+        {
+          "name": "rear_quarter_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_bl",
+          "model_xyz": [
+            -0.695,
+            1.47,
+            1.105
+          ],
+          "real": [
+            0.115,
+            0.345
+          ],
+          "projected": [
+            0.1161,
+            0.3674
+          ],
+          "error_norm": 0.02245,
+          "error_raw_norm": 0.02246
+        },
+        {
+          "name": "rear_quarter_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_br",
+          "model_xyz": [
+            -0.7,
+            1.065,
+            1.105
+          ],
+          "real": [
+            0.17,
+            0.35
+          ],
+          "projected": [
+            0.1527,
+            0.3688
+          ],
+          "error_norm": 0.02976,
+          "error_raw_norm": 0.02556
+        },
+        {
+          "name": "rear_quarter_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_tl",
+          "model_xyz": [
+            -0.635,
+            1.445,
+            1.585
+          ],
+          "real": [
+            0.135,
+            0.175
+          ],
+          "projected": [
+            0.1311,
+            0.2163
+          ],
+          "error_norm": 0.04153,
+          "error_raw_norm": 0.04143
+        },
+        {
+          "name": "rear_quarter_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            1.065,
+            1.585
+          ],
+          "real": [
+            0.175,
+            0.18
+          ],
+          "projected": [
+            0.166,
+            0.2119
+          ],
+          "error_norm": 0.03407,
+          "error_raw_norm": 0.03315
+        },
+        {
+          "name": "rear_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_bottom",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.0
+          ],
+          "real": [
+            0.136,
+            0.755
+          ],
+          "projected": [
+            0.1519,
+            0.7211
+          ],
+          "error_norm": 0.03991,
+          "error_raw_norm": 0.0374
+        },
+        {
+          "name": "rear_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_tire_center",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.2685
+          ],
+          "real": [
+            0.136,
+            0.66
+          ],
+          "projected": [
+            0.1517,
+            0.6357
+          ],
+          "error_norm": 0.03203,
+          "error_raw_norm": 0.02891
+        },
+        {
+          "name": "rear_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_left",
+          "model_xyz": [
+            -0.64,
+            1.491,
+            0.2685
+          ],
+          "real": [
+            0.103,
+            0.66
+          ],
+          "projected": [
+            0.1269,
+            0.6282
+          ],
+          "error_norm": 0.04504,
+          "error_raw_norm": 0.03982
+        },
+        {
+          "name": "rear_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_right",
+          "model_xyz": [
+            -0.64,
+            0.954,
+            0.2685
+          ],
+          "real": [
+            0.168,
+            0.66
+          ],
+          "projected": [
+            0.1777,
+            0.6436
+          ],
+          "error_norm": 0.02087,
+          "error_raw_norm": 0.01903
+        },
+        {
+          "name": "rear_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_tire_top",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.537
+          ],
+          "real": [
+            0.136,
+            0.565
+          ],
+          "projected": [
+            0.1515,
+            0.5501
+          ],
+          "error_norm": 0.02548,
+          "error_raw_norm": 0.02151
+        },
+        {
+          "name": "roof_front_top_windshield",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_front_top_far",
+          "model_xyz": [
+            0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.695,
+            0.175
+          ],
+          "projected": [
+            0.6333,
+            0.1755
+          ],
+          "error_norm": 0.08228,
+          "error_raw_norm": 0.06171
+        },
+        {
+          "name": "roof_highest_visible",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "roof_highest",
+          "model_xyz": [
+            0.0,
+            0.4,
+            1.735
+          ],
+          "real": [
+            0.38,
+            0.135
+          ],
+          "projected": [
+            0.382,
+            0.1584
+          ],
+          "error_norm": 0.02358,
+          "error_raw_norm": 0.02354
+        },
+        {
+          "name": "roof_rear_top",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_rear_top",
+          "model_xyz": [
+            -0.55,
+            1.53,
+            1.71
+          ],
+          "real": [
+            0.145,
+            0.145
+          ],
+          "projected": [
+            0.1419,
+            0.1788
+          ],
+          "error_norm": 0.03403,
+          "error_raw_norm": 0.03395
+        },
+        {
+          "name": "roof_side_front_corner",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_front_top",
+          "model_xyz": [
+            -0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.39,
+            0.165
+          ],
+          "projected": [
+            0.3535,
+            0.1615
+          ],
+          "error_norm": 0.04883,
+          "error_raw_norm": 0.0367
+        },
+        {
+          "name": "roof_side_mid",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "fallback",
+          "canonical": "roof_side_mid",
+          "model_xyz": [
+            -0.6,
+            0.55,
+            1.685
+          ],
+          "real": [
+            0.26,
+            0.145
+          ],
+          "projected": [
+            0.2284,
+            0.1714
+          ],
+          "error_norm": 0.04969,
+          "error_raw_norm": 0.04117
+        },
+        {
+          "name": "side_skirt_bottom_mid",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_bottom_mid",
+          "model_xyz": [
+            -0.72,
+            0.0275,
+            0.18
+          ],
+          "real": [
+            0.27,
+            0.73
+          ],
+          "projected": [
+            0.2597,
+            0.7082
+          ],
+          "error_norm": 0.02578,
+          "error_raw_norm": 0.02415
+        },
+        {
+          "name": "side_skirt_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_front",
+          "model_xyz": [
+            -0.72,
+            -0.8,
+            0.2
+          ],
+          "real": [
+            0.375,
+            0.725
+          ],
+          "projected": [
+            0.3677,
+            0.737
+          ],
+          "error_norm": 0.01544,
+          "error_raw_norm": 0.01406
+        },
+        {
+          "name": "side_skirt_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_rear",
+          "model_xyz": [
+            -0.72,
+            0.855,
+            0.2
+          ],
+          "real": [
+            0.165,
+            0.695
+          ],
+          "projected": [
+            0.1694,
+            0.6708
+          ],
+          "error_norm": 0.0249,
+          "error_raw_norm": 0.02463
+        },
+        {
+          "name": "slide_rail_front_end",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_front_end",
+          "model_xyz": [
+            -0.735,
+            0.985,
+            0.685
+          ],
+          "real": [
+            0.145,
+            0.51
+          ],
+          "projected": [
+            0.1528,
+            0.5076
+          ],
+          "error_norm": 0.01064,
+          "error_raw_norm": 0.00814
+        },
+        {
+          "name": "slide_rail_rear_start",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_rear_start",
+          "model_xyz": [
+            -0.73,
+            1.455,
+            0.685
+          ],
+          "real": [
+            0.095,
+            0.495
+          ],
+          "projected": [
+            0.11,
+            0.4998
+          ],
+          "error_norm": 0.02062,
+          "error_raw_norm": 0.01579
+        },
+        {
+          "name": "sliding_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_handle",
+          "model_xyz": [
+            -0.725,
+            0.355,
+            0.935
+          ],
+          "real": [
+            0.222,
+            0.41
+          ],
+          "projected": [
+            0.2206,
+            0.4312
+          ],
+          "error_norm": 0.0213,
+          "error_raw_norm": 0.02129
+        },
+        {
+          "name": "sliding_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_bl",
+          "model_xyz": [
+            -0.7,
+            0.975,
+            1.105
+          ],
+          "real": [
+            0.175,
+            0.355
+          ],
+          "projected": [
+            0.1615,
+            0.3691
+          ],
+          "error_norm": 0.02289,
+          "error_raw_norm": 0.01955
+        },
+        {
+          "name": "sliding_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_br",
+          "model_xyz": [
+            -0.7,
+            0.265,
+            1.105
+          ],
+          "real": [
+            0.25,
+            0.365
+          ],
+          "projected": [
+            0.2367,
+            0.3718
+          ],
+          "error_norm": 0.01901,
+          "error_raw_norm": 0.01495
+        },
+        {
+          "name": "sliding_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_tl",
+          "model_xyz": [
+            -0.64,
+            0.975,
+            1.585
+          ],
+          "real": [
+            0.185,
+            0.185
+          ],
+          "projected": [
+            0.1749,
+            0.2108
+          ],
+          "error_norm": 0.02913,
+          "error_raw_norm": 0.02774
+        },
+        {
+          "name": "sliding_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            0.265,
+            1.585
+          ],
+          "real": [
+            0.255,
+            0.19
+          ],
+          "projected": [
+            0.251,
+            0.2017
+          ],
+          "error_norm": 0.01282,
+          "error_raw_norm": 0.01233
+        },
+        {
+          "name": "upper_grille_bl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_bl",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.655
+          ],
+          "real": [
+            0.575,
+            0.57
+          ],
+          "projected": [
+            0.6204,
+            0.5754
+          ],
+          "error_norm": 0.06079,
+          "error_raw_norm": 0.04573
+        },
+        {
+          "name": "upper_grille_br",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_br",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.655
+          ],
+          "real": [
+            0.765,
+            0.565
+          ],
+          "projected": [
+            0.7797,
+            0.5652
+          ],
+          "error_norm": 0.01966,
+          "error_raw_norm": 0.01474
+        },
+        {
+          "name": "upper_grille_tl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_tl",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.805
+          ],
+          "real": [
+            0.565,
+            0.51
+          ],
+          "projected": [
+            0.6207,
+            0.5107
+          ],
+          "error_norm": 0.07429,
+          "error_raw_norm": 0.05572
+        },
+        {
+          "name": "upper_grille_tr",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_tr",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.805
+          ],
+          "real": [
+            0.775,
+            0.505
+          ],
+          "projected": [
+            0.7802,
+            0.5034
+          ],
+          "error_norm": 0.00709,
+          "error_raw_norm": 0.00542
+        },
+        {
+          "name": "windshield_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_bl",
+          "model_xyz": [
+            -0.655,
+            -0.975,
+            1.062
+          ],
+          "real": [
+            0.425,
+            0.415
+          ],
+          "projected": [
+            0.4111,
+            0.395
+          ],
+          "error_norm": 0.02724,
+          "error_raw_norm": 0.02434
+        },
+        {
+          "name": "windshield_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_br",
+          "model_xyz": [
+            0.655,
+            -0.975,
+            1.062
+          ],
+          "real": [
+            0.755,
+            0.405
+          ],
+          "projected": [
+            0.7277,
+            0.3912
+          ],
+          "error_norm": 0.03895,
+          "error_raw_norm": 0.03061
+        },
+        {
+          "name": "windshield_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_tl",
+          "model_xyz": [
+            -0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.395,
+            0.195
+          ],
+          "projected": [
+            0.3535,
+            0.1615
+          ],
+          "error_norm": 0.06472,
+          "error_raw_norm": 0.05338
+        },
+        {
+          "name": "windshield_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_tr",
+          "model_xyz": [
+            0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.705,
+            0.195
+          ],
+          "projected": [
+            0.6333,
+            0.1755
+          ],
+          "error_norm": 0.09758,
+          "error_raw_norm": 0.07431
+        }
+      ],
+      "silhouette": {
+        "status": "skipped",
+        "reason": "no model mask image (--mask-dir / <photo_id>.png)"
+      }
+    },
+    {
+      "photo_id": "white_rear_side",
+      "view": "白・リア斜め側面（右向き、左側面+後面寄り）",
+      "size_px": [
+        1280,
+        850
+      ],
+      "aspect": 1.5059,
+      "body_width_norm_in_image": 0.76,
+      "landmarks_total": 84,
+      "resolved": 83,
+      "resolved_from_model": 83,
+      "resolved_from_fallback": 0,
+      "unevaluable": [
+        {
+          "name": "rear_wiper_pivot",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        }
+      ],
+      "camera": {
+        "azimuth_deg": -119.41,
+        "elevation_deg": -0.74,
+        "distance_m": 7.735,
+        "focal_norm_width": 1.4227,
+        "principal_point": [
+          0.5752,
+          0.5433
+        ],
+        "roll_deg": 0.088,
+        "target": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "position_m": [
+          -6.738,
+          3.798,
+          0.75
+        ]
+      },
+      "camera_fit_loss": 0.008295,
+      "calibration_points": [
+        "front_tire_center",
+        "front_tire_top",
+        "rear_tire_center",
+        "rear_tire_top",
+        "front_arch_apex",
+        "front_arch_front_edge",
+        "front_arch_rear_edge",
+        "rear_arch_apex",
+        "rear_arch_front_edge",
+        "rear_arch_rear_edge",
+        "roof_rear_top",
+        "roof_front_top"
+      ],
+      "status": "ok",
+      "calibration_error_norm": {
+        "count": 12,
+        "mean": 0.04186,
+        "median": 0.02463,
+        "max": 0.23084,
+        "p95": 0.12693,
+        "rms": 0.07141
+      },
+      "evaluation_error_norm": {
+        "count": 71,
+        "mean": 0.06397,
+        "median": 0.03776,
+        "max": 0.28503,
+        "p95": 0.22578,
+        "rms": 0.09364
+      },
+      "evaluation_by_region": {
+        "bumpers_plate": {
+          "count": 9,
+          "mean": 0.09666,
+          "median": 0.06183,
+          "max": 0.28398,
+          "p95": 0.25275,
+          "rms": 0.1319
+        },
+        "front_face": {
+          "count": 4,
+          "mean": 0.05815,
+          "median": 0.06656,
+          "max": 0.08152,
+          "p95": 0.08068,
+          "rms": 0.06325
+        },
+        "glass": {
+          "count": 16,
+          "mean": 0.06683,
+          "median": 0.0322,
+          "max": 0.22747,
+          "p95": 0.20955,
+          "rms": 0.09416
+        },
+        "mirrors": {
+          "count": 3,
+          "mean": 0.04302,
+          "median": 0.04339,
+          "max": 0.07749,
+          "p95": 0.07408,
+          "rms": 0.05149
+        },
+        "pillars": {
+          "count": 8,
+          "mean": 0.02513,
+          "median": 0.02815,
+          "max": 0.04095,
+          "p95": 0.03993,
+          "rms": 0.02789
+        },
+        "rear_face": {
+          "count": 8,
+          "mean": 0.10574,
+          "median": 0.06273,
+          "max": 0.24385,
+          "p95": 0.23693,
+          "rms": 0.13102
+        },
+        "roof": {
+          "count": 4,
+          "mean": 0.15744,
+          "median": 0.1437,
+          "max": 0.28503,
+          "p95": 0.27066,
+          "rms": 0.18026
+        },
+        "side_body": {
+          "count": 13,
+          "mean": 0.02751,
+          "median": 0.01499,
+          "max": 0.1016,
+          "p95": 0.07261,
+          "rms": 0.0377
+        },
+        "wheels_arches": {
+          "count": 6,
+          "mean": 0.03446,
+          "median": 0.03696,
+          "max": 0.04876,
+          "p95": 0.04836,
+          "rms": 0.03683
+        }
+      },
+      "worst_evaluation_points": [
+        {
+          "name": "roof_highest_visible",
+          "region": "roof",
+          "error_norm": 0.28503,
+          "source": "model"
+        },
+        {
+          "name": "rear_bumper_corner",
+          "region": "bumpers_plate",
+          "error_norm": 0.28398,
+          "source": "model"
+        },
+        {
+          "name": "rear_gate_bottom_left",
+          "region": "rear_face",
+          "error_norm": 0.24385,
+          "source": "model"
+        },
+        {
+          "name": "rear_glass_bl",
+          "region": "glass",
+          "error_norm": 0.22747,
+          "source": "model"
+        },
+        {
+          "name": "rear_reflector",
+          "region": "rear_face",
+          "error_norm": 0.22409,
+          "source": "model"
+        },
+        {
+          "name": "rear_bumper_bottom",
+          "region": "bumpers_plate",
+          "error_norm": 0.2059,
+          "source": "model"
+        },
+        {
+          "name": "rear_glass_tl",
+          "region": "glass",
+          "error_norm": 0.20357,
+          "source": "model"
+        },
+        {
+          "name": "rear_spoiler_rear_tip",
+          "region": "roof",
+          "error_norm": 0.18925,
+          "source": "model"
+        },
+        {
+          "name": "rear_glass_tr",
+          "region": "glass",
+          "error_norm": 0.14134,
+          "source": "model"
+        },
+        {
+          "name": "rear_glass_br",
+          "region": "glass",
+          "error_norm": 0.12236,
+          "source": "model"
+        }
+      ],
+      "points": [
+        {
+          "name": "a_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            -0.905,
+            1.075
+          ],
+          "real": [
+            0.79,
+            0.475
+          ],
+          "projected": [
+            0.7879,
+            0.4796
+          ],
+          "error_norm": 0.00484,
+          "error_raw_norm": 0.00502
+        },
+        {
+          "name": "a_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            -0.475,
+            1.6
+          ],
+          "real": [
+            0.695,
+            0.29
+          ],
+          "projected": [
+            0.715,
+            0.3259
+          ],
+          "error_norm": 0.04095,
+          "error_raw_norm": 0.04111
+        },
+        {
+          "name": "antenna_base",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "antenna_base",
+          "model_xyz": [
+            0.0,
+            1.36,
+            1.735
+          ],
+          "real": [
+            0.405,
+            0.225
+          ],
+          "projected": [
+            0.3374,
+            0.2723
+          ],
+          "error_norm": 0.09815,
+          "error_raw_norm": 0.08257
+        },
+        {
+          "name": "b_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            0.21,
+            1.105
+          ],
+          "real": [
+            0.59,
+            0.45
+          ],
+          "projected": [
+            0.6078,
+            0.4628
+          ],
+          "error_norm": 0.02598,
+          "error_raw_norm": 0.02196
+        },
+        {
+          "name": "b_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            0.21,
+            1.585
+          ],
+          "real": [
+            0.59,
+            0.285
+          ],
+          "projected": [
+            0.6018,
+            0.3185
+          ],
+          "error_norm": 0.03315,
+          "error_raw_norm": 0.03555
+        },
+        {
+          "name": "beltline_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_front",
+          "model_xyz": [
+            -0.705,
+            -0.8,
+            1.08
+          ],
+          "real": [
+            0.735,
+            0.455
+          ],
+          "projected": [
+            0.7727,
+            0.4774
+          ],
+          "error_norm": 0.05328,
+          "error_raw_norm": 0.04383
+        },
+        {
+          "name": "beltline_mid",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_mid",
+          "model_xyz": [
+            -0.705,
+            0.4,
+            1.08
+          ],
+          "real": [
+            0.5,
+            0.44
+          ],
+          "projected": [
+            0.5748,
+            0.469
+          ],
+          "error_norm": 0.1016,
+          "error_raw_norm": 0.08019
+        },
+        {
+          "name": "beltline_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_rear",
+          "model_xyz": [
+            -0.7,
+            1.4,
+            1.08
+          ],
+          "real": [
+            0.375,
+            0.44
+          ],
+          "projected": [
+            0.3818,
+            0.4608
+          ],
+          "error_norm": 0.02025,
+          "error_raw_norm": 0.02187
+        },
+        {
+          "name": "c_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            1.02,
+            1.105
+          ],
+          "real": [
+            0.46,
+            0.44
+          ],
+          "projected": [
+            0.4583,
+            0.456
+          ],
+          "error_norm": 0.01414,
+          "error_raw_norm": 0.01607
+        },
+        {
+          "name": "c_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            1.02,
+            1.585
+          ],
+          "real": [
+            0.46,
+            0.27
+          ],
+          "projected": [
+            0.4532,
+            0.3032
+          ],
+          "error_norm": 0.03032,
+          "error_raw_norm": 0.03386
+        },
+        {
+          "name": "d_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_left_bottom",
+          "model_xyz": [
+            -0.695,
+            1.525,
+            1.105
+          ],
+          "real": [
+            0.345,
+            0.45
+          ],
+          "projected": [
+            0.3553,
+            0.4514
+          ],
+          "error_norm": 0.01359,
+          "error_raw_norm": 0.01038
+        },
+        {
+          "name": "d_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_left_top",
+          "model_xyz": [
+            -0.63,
+            1.525,
+            1.585
+          ],
+          "real": [
+            0.355,
+            0.25
+          ],
+          "projected": [
+            0.3505,
+            0.293
+          ],
+          "error_norm": 0.03803,
+          "error_raw_norm": 0.04323
+        },
+        {
+          "name": "front_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_apex",
+          "model_xyz": [
+            -0.735,
+            -1.1775,
+            0.627
+          ],
+          "real": [
+            0.822,
+            0.63
+          ],
+          "projected": [
+            0.8323,
+            0.606
+          ],
+          "error_norm": 0.02499,
+          "error_raw_norm": 0.02614
+        },
+        {
+          "name": "front_arch_front_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_front_edge",
+          "model_xyz": [
+            -0.725,
+            -1.5325,
+            0.3
+          ],
+          "real": [
+            0.885,
+            0.7
+          ],
+          "projected": [
+            0.8815,
+            0.6946
+          ],
+          "error_norm": 0.00659,
+          "error_raw_norm": 0.00644
+        },
+        {
+          "name": "front_arch_rear_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_rear_edge",
+          "model_xyz": [
+            -0.725,
+            -0.8225,
+            0.3
+          ],
+          "real": [
+            0.76,
+            0.7
+          ],
+          "projected": [
+            0.7784,
+            0.7
+          ],
+          "error_norm": 0.02427,
+          "error_raw_norm": 0.01844
+        },
+        {
+          "name": "front_bumper_bottom",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_bumper_bottom",
+          "model_xyz": [
+            -0.62,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.88,
+            0.765
+          ],
+          "projected": [
+            0.8825,
+            0.7219
+          ],
+          "error_norm": 0.03776,
+          "error_raw_norm": 0.04313
+        },
+        {
+          "name": "front_bumper_corner",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_bumper_corner",
+          "model_xyz": [
+            -0.72,
+            -1.5812,
+            0.45
+          ],
+          "real": [
+            0.885,
+            0.66
+          ],
+          "projected": [
+            0.8876,
+            0.6533
+          ],
+          "error_norm": 0.00676,
+          "error_raw_norm": 0.00716
+        },
+        {
+          "name": "front_door_front_seam_bottom",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_door_front_seam_bottom",
+          "model_xyz": [
+            -0.72,
+            -0.905,
+            0.2
+          ],
+          "real": [
+            0.77,
+            0.75
+          ],
+          "projected": [
+            0.7903,
+            0.7277
+          ],
+          "error_norm": 0.03308,
+          "error_raw_norm": 0.03016
+        },
+        {
+          "name": "front_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_door_handle",
+          "model_xyz": [
+            -0.725,
+            -0.015,
+            0.935
+          ],
+          "real": [
+            0.64,
+            0.505
+          ],
+          "projected": [
+            0.649,
+            0.5155
+          ],
+          "error_norm": 0.01499,
+          "error_raw_norm": 0.01382
+        },
+        {
+          "name": "front_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_bottom",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.0
+          ],
+          "real": [
+            0.822,
+            0.835
+          ],
+          "projected": [
+            0.8217,
+            0.7792
+          ],
+          "error_norm": 0.04876,
+          "error_raw_norm": 0.0558
+        },
+        {
+          "name": "front_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_center",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.822,
+            0.745
+          ],
+          "projected": [
+            0.8216,
+            0.7048
+          ],
+          "error_norm": 0.03511,
+          "error_raw_norm": 0.04018
+        },
+        {
+          "name": "front_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_left",
+          "model_xyz": [
+            -0.645,
+            -0.909,
+            0.2685
+          ],
+          "real": [
+            0.762,
+            0.745
+          ],
+          "projected": [
+            0.7822,
+            0.707
+          ],
+          "error_norm": 0.0425,
+          "error_raw_norm": 0.043
+        },
+        {
+          "name": "front_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_right",
+          "model_xyz": [
+            -0.645,
+            -1.446,
+            0.2685
+          ],
+          "real": [
+            0.882,
+            0.745
+          ],
+          "projected": [
+            0.8598,
+            0.7027
+          ],
+          "error_norm": 0.04716,
+          "error_raw_norm": 0.04781
+        },
+        {
+          "name": "front_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_top",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.537
+          ],
+          "real": [
+            0.822,
+            0.655
+          ],
+          "projected": [
+            0.8216,
+            0.6305
+          ],
+          "error_norm": 0.02141,
+          "error_raw_norm": 0.0245
+        },
+        {
+          "name": "front_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_left_bl",
+          "model_xyz": [
+            -0.7,
+            0.155,
+            1.105
+          ],
+          "real": [
+            0.6,
+            0.445
+          ],
+          "projected": [
+            0.6174,
+            0.4633
+          ],
+          "error_norm": 0.02786,
+          "error_raw_norm": 0.0252
+        },
+        {
+          "name": "front_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_left_br",
+          "model_xyz": [
+            -0.7,
+            -0.875,
+            1.105
+          ],
+          "real": [
+            0.735,
+            0.455
+          ],
+          "projected": [
+            0.7834,
+            0.4709
+          ],
+          "error_norm": 0.0652,
+          "error_raw_norm": 0.05095
+        },
+        {
+          "name": "front_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_left_tl",
+          "model_xyz": [
+            -0.64,
+            0.155,
+            1.585
+          ],
+          "real": [
+            0.6,
+            0.285
+          ],
+          "projected": [
+            0.6113,
+            0.3195
+          ],
+          "error_norm": 0.03361,
+          "error_raw_norm": 0.03632
+        },
+        {
+          "name": "front_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            -0.475,
+            1.585
+          ],
+          "real": [
+            0.685,
+            0.3
+          ],
+          "projected": [
+            0.715,
+            0.3303
+          ],
+          "error_norm": 0.04748,
+          "error_raw_norm": 0.04259
+        },
+        {
+          "name": "headlight_lower_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "headlight_lower_tip",
+          "model_xyz": [
+            -0.52,
+            -1.6519,
+            0.675
+          ],
+          "real": [
+            0.865,
+            0.575
+          ],
+          "projected": [
+            0.873,
+            0.5916
+          ],
+          "error_norm": 0.01795,
+          "error_raw_norm": 0.01844
+        },
+        {
+          "name": "headlight_visible_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "headlight_visible_tip",
+          "model_xyz": [
+            -0.705,
+            -1.5883,
+            0.78
+          ],
+          "real": [
+            0.845,
+            0.545
+          ],
+          "projected": [
+            0.8867,
+            0.5636
+          ],
+          "error_norm": 0.05719,
+          "error_raw_norm": 0.04564
+        },
+        {
+          "name": "hood_front_tip",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_front_tip",
+          "model_xyz": [
+            0.0,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.865,
+            0.545
+          ],
+          "projected": [
+            0.8079,
+            0.5326
+          ],
+          "error_norm": 0.07593,
+          "error_raw_norm": 0.05845
+        },
+        {
+          "name": "hood_rear_cowl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_rear_cowl",
+          "model_xyz": [
+            0.0,
+            -0.99,
+            1.045
+          ],
+          "real": [
+            0.785,
+            0.475
+          ],
+          "projected": [
+            0.7244,
+            0.4945
+          ],
+          "error_norm": 0.08152,
+          "error_raw_norm": 0.06365
+        },
+        {
+          "name": "mirror_center",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_center",
+          "model_xyz": [
+            -0.8,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.752,
+            0.435
+          ],
+          "projected": [
+            0.783,
+            0.4519
+          ],
+          "error_norm": 0.04339,
+          "error_raw_norm": 0.03531
+        },
+        {
+          "name": "mirror_inner",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_inner",
+          "model_xyz": [
+            -0.74,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.77,
+            0.45
+          ],
+          "projected": [
+            0.776,
+            0.4527
+          ],
+          "error_norm": 0.00819,
+          "error_raw_norm": 0.00654
+        },
+        {
+          "name": "mirror_outer",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_outer",
+          "model_xyz": [
+            -0.86,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.735,
+            0.42
+          ],
+          "projected": [
+            0.7902,
+            0.4511
+          ],
+          "error_norm": 0.07749,
+          "error_raw_norm": 0.0633
+        },
+        {
+          "name": "plate_bl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_bl",
+          "model_xyz": [
+            -0.36,
+            1.6886,
+            0.8055
+          ],
+          "real": [
+            0.208,
+            0.535
+          ],
+          "projected": [
+            0.2959,
+            0.5523
+          ],
+          "error_norm": 0.11659,
+          "error_raw_norm": 0.08955
+        },
+        {
+          "name": "plate_br",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_br",
+          "model_xyz": [
+            -0.03,
+            1.6886,
+            0.8055
+          ],
+          "real": [
+            0.272,
+            0.535
+          ],
+          "projected": [
+            0.274,
+            0.553
+          ],
+          "error_norm": 0.01598,
+          "error_raw_norm": 0.01815
+        },
+        {
+          "name": "plate_center",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_center",
+          "model_xyz": [
+            -0.195,
+            1.6886,
+            0.888
+          ],
+          "real": [
+            0.24,
+            0.505
+          ],
+          "projected": [
+            0.2848,
+            0.5265
+          ],
+          "error_norm": 0.06183,
+          "error_raw_norm": 0.04965
+        },
+        {
+          "name": "plate_tl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tl",
+          "model_xyz": [
+            -0.36,
+            1.6886,
+            0.9705
+          ],
+          "real": [
+            0.208,
+            0.475
+          ],
+          "projected": [
+            0.296,
+            0.4987
+          ],
+          "error_norm": 0.11764,
+          "error_raw_norm": 0.09115
+        },
+        {
+          "name": "plate_tr",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tr",
+          "model_xyz": [
+            -0.03,
+            1.6886,
+            0.9705
+          ],
+          "real": [
+            0.272,
+            0.475
+          ],
+          "projected": [
+            0.2742,
+            0.5017
+          ],
+          "error_norm": 0.02347,
+          "error_raw_norm": 0.02675
+        },
+        {
+          "name": "rear_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_arch_apex",
+          "model_xyz": [
+            -0.735,
+            1.2225,
+            0.647
+          ],
+          "real": [
+            0.425,
+            0.615
+          ],
+          "projected": [
+            0.4208,
+            0.6046
+          ],
+          "error_norm": 0.01059,
+          "error_raw_norm": 0.01117
+        },
+        {
+          "name": "rear_arch_front_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_arch_front_edge",
+          "model_xyz": [
+            -0.725,
+            0.8675,
+            0.3
+          ],
+          "real": [
+            0.49,
+            0.68
+          ],
+          "projected": [
+            0.4898,
+            0.7153
+          ],
+          "error_norm": 0.03089,
+          "error_raw_norm": 0.03535
+        },
+        {
+          "name": "rear_arch_rear_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_arch_rear_edge",
+          "model_xyz": [
+            -0.725,
+            1.5775,
+            0.3
+          ],
+          "real": [
+            0.36,
+            0.68
+          ],
+          "projected": [
+            0.3459,
+            0.723
+          ],
+          "error_norm": 0.04191,
+          "error_raw_norm": 0.04524
+        },
+        {
+          "name": "rear_bumper_bottom",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_bumper_bottom",
+          "model_xyz": [
+            0.0,
+            1.6414,
+            0.24
+          ],
+          "real": [
+            0.125,
+            0.745
+          ],
+          "projected": [
+            0.2811,
+            0.7282
+          ],
+          "error_norm": 0.2059,
+          "error_raw_norm": 0.15699
+        },
+        {
+          "name": "rear_bumper_corner",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_bumper_corner",
+          "model_xyz": [
+            -0.71,
+            1.5968,
+            0.45
+          ],
+          "real": [
+            0.125,
+            0.66
+          ],
+          "projected": [
+            0.3407,
+            0.672
+          ],
+          "error_norm": 0.28398,
+          "error_raw_norm": 0.21601
+        },
+        {
+          "name": "rear_gate_bottom_left",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_bottom_left",
+          "model_xyz": [
+            -0.6,
+            1.634,
+            0.55
+          ],
+          "real": [
+            0.14,
+            0.665
+          ],
+          "projected": [
+            0.3244,
+            0.6373
+          ],
+          "error_norm": 0.24385,
+          "error_raw_norm": 0.18648
+        },
+        {
+          "name": "rear_gate_bottom_right",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_bottom_right",
+          "model_xyz": [
+            0.6,
+            1.634,
+            0.55
+          ],
+          "real": [
+            0.33,
+            0.665
+          ],
+          "projected": [
+            0.2471,
+            0.6278
+          ],
+          "error_norm": 0.11384,
+          "error_raw_norm": 0.09089
+        },
+        {
+          "name": "rear_gate_handle",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_handle",
+          "model_xyz": [
+            -0.195,
+            1.6886,
+            0.73
+          ],
+          "real": [
+            0.23,
+            0.565
+          ],
+          "projected": [
+            0.2846,
+            0.5767
+          ],
+          "error_norm": 0.07262,
+          "error_raw_norm": 0.05588
+        },
+        {
+          "name": "rear_glass_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_bl",
+          "model_xyz": [
+            -0.585,
+            1.6381,
+            1.095
+          ],
+          "real": [
+            0.15,
+            0.455
+          ],
+          "projected": [
+            0.3229,
+            0.4554
+          ],
+          "error_norm": 0.22747,
+          "error_raw_norm": 0.17288
+        },
+        {
+          "name": "rear_glass_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_br",
+          "model_xyz": [
+            0.585,
+            1.6381,
+            1.095
+          ],
+          "real": [
+            0.34,
+            0.455
+          ],
+          "projected": [
+            0.2476,
+            0.471
+          ],
+          "error_norm": 0.12236,
+          "error_raw_norm": 0.09375
+        },
+        {
+          "name": "rear_glass_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_tl",
+          "model_xyz": [
+            -0.585,
+            1.6154,
+            1.598
+          ],
+          "real": [
+            0.175,
+            0.255
+          ],
+          "projected": [
+            0.3281,
+            0.2884
+          ],
+          "error_norm": 0.20357,
+          "error_raw_norm": 0.15672
+        },
+        {
+          "name": "rear_glass_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_tr",
+          "model_xyz": [
+            0.585,
+            1.6154,
+            1.598
+          ],
+          "real": [
+            0.345,
+            0.245
+          ],
+          "projected": [
+            0.2523,
+            0.3268
+          ],
+          "error_norm": 0.14134,
+          "error_raw_norm": 0.1236
+        },
+        {
+          "name": "rear_quarter_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_bl",
+          "model_xyz": [
+            -0.695,
+            1.47,
+            1.105
+          ],
+          "real": [
+            0.375,
+            0.44
+          ],
+          "projected": [
+            0.3668,
+            0.4519
+          ],
+          "error_norm": 0.01494,
+          "error_raw_norm": 0.01442
+        },
+        {
+          "name": "rear_quarter_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_br",
+          "model_xyz": [
+            -0.7,
+            1.065,
+            1.105
+          ],
+          "real": [
+            0.455,
+            0.435
+          ],
+          "projected": [
+            0.4495,
+            0.4556
+          ],
+          "error_norm": 0.01939,
+          "error_raw_norm": 0.02131
+        },
+        {
+          "name": "rear_quarter_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_tl",
+          "model_xyz": [
+            -0.635,
+            1.445,
+            1.585
+          ],
+          "real": [
+            0.375,
+            0.26
+          ],
+          "projected": [
+            0.3676,
+            0.2945
+          ],
+          "error_norm": 0.03171,
+          "error_raw_norm": 0.03532
+        },
+        {
+          "name": "rear_quarter_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            1.065,
+            1.585
+          ],
+          "real": [
+            0.45,
+            0.27
+          ],
+          "projected": [
+            0.4445,
+            0.3023
+          ],
+          "error_norm": 0.02912,
+          "error_raw_norm": 0.03274
+        },
+        {
+          "name": "rear_reflector",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_reflector",
+          "model_xyz": [
+            -0.545,
+            1.6477,
+            0.353
+          ],
+          "real": [
+            0.147,
+            0.71
+          ],
+          "projected": [
+            0.3172,
+            0.7024
+          ],
+          "error_norm": 0.22409,
+          "error_raw_norm": 0.17041
+        },
+        {
+          "name": "rear_side_reflector",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_side_reflector",
+          "model_xyz": [
+            -0.72,
+            1.5,
+            0.353
+          ],
+          "real": [
+            0.322,
+            0.71
+          ],
+          "projected": [
+            0.362,
+            0.7041
+          ],
+          "error_norm": 0.05284,
+          "error_raw_norm": 0.0404
+        },
+        {
+          "name": "rear_spoiler_rear_tip",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_spoiler_rear_tip",
+          "model_xyz": [
+            -0.55,
+            1.675,
+            1.688
+          ],
+          "real": [
+            0.17,
+            0.235
+          ],
+          "projected": [
+            0.313,
+            0.2586
+          ],
+          "error_norm": 0.18925,
+          "error_raw_norm": 0.1449
+        },
+        {
+          "name": "rear_spoiler_top",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_spoiler_top",
+          "model_xyz": [
+            0.0,
+            1.675,
+            1.688
+          ],
+          "real": [
+            0.27,
+            0.215
+          ],
+          "projected": [
+            0.2756,
+            0.2801
+          ],
+          "error_norm": 0.05733,
+          "error_raw_norm": 0.0653
+        },
+        {
+          "name": "rear_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_bottom",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.0
+          ],
+          "real": [
+            0.425,
+            0.835
+          ],
+          "projected": [
+            0.4123,
+            0.8153
+          ],
+          "error_norm": 0.02401,
+          "error_raw_norm": 0.02343
+        },
+        {
+          "name": "rear_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_tire_center",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.2685
+          ],
+          "real": [
+            0.425,
+            0.745
+          ],
+          "projected": [
+            0.4124,
+            0.7277
+          ],
+          "error_norm": 0.02243,
+          "error_raw_norm": 0.02142
+        },
+        {
+          "name": "rear_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_left",
+          "model_xyz": [
+            -0.64,
+            1.491,
+            0.2685
+          ],
+          "real": [
+            0.36,
+            0.745
+          ],
+          "projected": [
+            0.3574,
+            0.7307
+          ],
+          "error_norm": 0.01292,
+          "error_raw_norm": 0.0145
+        },
+        {
+          "name": "rear_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_left_tire_right",
+          "model_xyz": [
+            -0.64,
+            0.954,
+            0.2685
+          ],
+          "real": [
+            0.485,
+            0.745
+          ],
+          "projected": [
+            0.4653,
+            0.7247
+          ],
+          "error_norm": 0.03143,
+          "error_raw_norm": 0.02831
+        },
+        {
+          "name": "rear_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_left_tire_top",
+          "model_xyz": [
+            -0.64,
+            1.2225,
+            0.537
+          ],
+          "real": [
+            0.425,
+            0.64
+          ],
+          "projected": [
+            0.4126,
+            0.6401
+          ],
+          "error_norm": 0.01631,
+          "error_raw_norm": 0.01239
+        },
+        {
+          "name": "roof_front_top",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_front_top",
+          "model_xyz": [
+            -0.55,
+            -0.46,
+            1.688
+          ],
+          "real": [
+            0.715,
+            0.265
+          ],
+          "projected": [
+            0.7028,
+            0.3031
+          ],
+          "error_norm": 0.03698,
+          "error_raw_norm": 0.04002
+        },
+        {
+          "name": "roof_highest_visible",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "roof_highest",
+          "model_xyz": [
+            0.0,
+            0.4,
+            1.735
+          ],
+          "real": [
+            0.3,
+            0.21
+          ],
+          "projected": [
+            0.5098,
+            0.2914
+          ],
+          "error_norm": 0.28503,
+          "error_raw_norm": 0.225
+        },
+        {
+          "name": "roof_rear_top",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_rear_top",
+          "model_xyz": [
+            -0.55,
+            1.53,
+            1.71
+          ],
+          "real": [
+            0.17,
+            0.215
+          ],
+          "projected": [
+            0.3434,
+            0.2548
+          ],
+          "error_norm": 0.23084,
+          "error_raw_norm": 0.17795
+        },
+        {
+          "name": "side_skirt_bottom_mid",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_bottom_mid",
+          "model_xyz": [
+            -0.72,
+            0.0275,
+            0.18
+          ],
+          "real": [
+            0.62,
+            0.77
+          ],
+          "projected": [
+            0.6411,
+            0.7435
+          ],
+          "error_norm": 0.03618,
+          "error_raw_norm": 0.03388
+        },
+        {
+          "name": "side_skirt_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_front",
+          "model_xyz": [
+            -0.72,
+            -0.8,
+            0.2
+          ],
+          "real": [
+            0.755,
+            0.765
+          ],
+          "projected": [
+            0.7744,
+            0.7288
+          ],
+          "error_norm": 0.04071,
+          "error_raw_norm": 0.04112
+        },
+        {
+          "name": "side_skirt_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_rear",
+          "model_xyz": [
+            -0.72,
+            0.855,
+            0.2
+          ],
+          "real": [
+            0.49,
+            0.76
+          ],
+          "projected": [
+            0.4916,
+            0.7472
+          ],
+          "error_norm": 0.01137,
+          "error_raw_norm": 0.01288
+        },
+        {
+          "name": "slide_rail_front_end",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_front_end",
+          "model_xyz": [
+            -0.735,
+            0.985,
+            0.685
+          ],
+          "real": [
+            0.465,
+            0.595
+          ],
+          "projected": [
+            0.4681,
+            0.5918
+          ],
+          "error_norm": 0.00494,
+          "error_raw_norm": 0.00444
+        },
+        {
+          "name": "slide_rail_rear_start",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_rear_start",
+          "model_xyz": [
+            -0.73,
+            1.455,
+            0.685
+          ],
+          "real": [
+            0.37,
+            0.585
+          ],
+          "projected": [
+            0.3725,
+            0.5924
+          ],
+          "error_norm": 0.00722,
+          "error_raw_norm": 0.00777
+        },
+        {
+          "name": "sliding_door_front_seam_bottom",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_front_seam_bottom",
+          "model_xyz": [
+            -0.72,
+            0.24,
+            0.2
+          ],
+          "real": [
+            0.605,
+            0.755
+          ],
+          "projected": [
+            0.6044,
+            0.7399
+          ],
+          "error_norm": 0.01325,
+          "error_raw_norm": 0.01515
+        },
+        {
+          "name": "sliding_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_handle",
+          "model_xyz": [
+            -0.725,
+            0.355,
+            0.935
+          ],
+          "real": [
+            0.58,
+            0.5
+          ],
+          "projected": [
+            0.5848,
+            0.5138
+          ],
+          "error_norm": 0.01365,
+          "error_raw_norm": 0.01466
+        },
+        {
+          "name": "sliding_door_rear_seam_bottom",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_rear_seam_bottom",
+          "model_xyz": [
+            -0.72,
+            1.02,
+            0.2
+          ],
+          "real": [
+            0.465,
+            0.75
+          ],
+          "projected": [
+            0.4596,
+            0.7493
+          ],
+          "error_norm": 0.0071,
+          "error_raw_norm": 0.00542
+        },
+        {
+          "name": "sliding_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_bl",
+          "model_xyz": [
+            -0.7,
+            0.975,
+            1.105
+          ],
+          "real": [
+            0.465,
+            0.435
+          ],
+          "projected": [
+            0.4671,
+            0.4564
+          ],
+          "error_norm": 0.01889,
+          "error_raw_norm": 0.02149
+        },
+        {
+          "name": "sliding_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_br",
+          "model_xyz": [
+            -0.7,
+            0.265,
+            1.105
+          ],
+          "real": [
+            0.585,
+            0.44
+          ],
+          "projected": [
+            0.5982,
+            0.4624
+          ],
+          "error_norm": 0.02616,
+          "error_raw_norm": 0.026
+        },
+        {
+          "name": "sliding_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_tl",
+          "model_xyz": [
+            -0.64,
+            0.975,
+            1.585
+          ],
+          "real": [
+            0.47,
+            0.275
+          ],
+          "projected": [
+            0.4619,
+            0.3041
+          ],
+          "error_norm": 0.02753,
+          "error_raw_norm": 0.03017
+        },
+        {
+          "name": "sliding_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_left_tr",
+          "model_xyz": [
+            -0.64,
+            0.265,
+            1.585
+          ],
+          "real": [
+            0.58,
+            0.285
+          ],
+          "projected": [
+            0.5922,
+            0.3176
+          ],
+          "error_norm": 0.03268,
+          "error_raw_norm": 0.03477
+        },
+        {
+          "name": "tail_lamp_bottom",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "tail_lamp_bottom",
+          "model_xyz": [
+            -0.668,
+            1.6125,
+            0.965
+          ],
+          "real": [
+            0.345,
+            0.44
+          ],
+          "projected": [
+            0.3345,
+            0.4981
+          ],
+          "error_norm": 0.05257,
+          "error_raw_norm": 0.059
+        },
+        {
+          "name": "tail_lamp_outer",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "tail_lamp_outer",
+          "model_xyz": [
+            -0.708,
+            1.6125,
+            1.275
+          ],
+          "real": [
+            0.365,
+            0.35
+          ],
+          "projected": [
+            0.3379,
+            0.3928
+          ],
+          "error_norm": 0.05173,
+          "error_raw_norm": 0.0507
+        },
+        {
+          "name": "tail_lamp_top",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "tail_lamp_top",
+          "model_xyz": [
+            -0.668,
+            1.5985,
+            1.585
+          ],
+          "real": [
+            0.35,
+            0.255
+          ],
+          "projected": [
+            0.338,
+            0.29
+          ],
+          "error_norm": 0.03439,
+          "error_raw_norm": 0.03697
+        }
+      ],
+      "silhouette": {
+        "status": "skipped",
+        "reason": "no model mask image (--mask-dir / <photo_id>.png)"
+      }
+    },
+    {
+      "photo_id": "white_front",
+      "view": "白・真正面",
+      "size_px": [
+        512,
+        341
+      ],
+      "aspect": 1.5015,
+      "body_width_norm_in_image": 0.65,
+      "landmarks_total": 73,
+      "resolved": 71,
+      "resolved_from_model": 67,
+      "resolved_from_fallback": 4,
+      "unevaluable": [
+        {
+          "name": "left_wiper_pivot",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        },
+        {
+          "name": "right_wiper_pivot",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        }
+      ],
+      "camera": {
+        "azimuth_deg": 0.0,
+        "elevation_deg": 3.93,
+        "distance_m": 5.977,
+        "focal_norm_width": 1.8376,
+        "principal_point": [
+          0.5,
+          0.4662
+        ],
+        "roll_deg": -0.0,
+        "target": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "position_m": [
+          0.0,
+          -5.963,
+          1.26
+        ]
+      },
+      "camera_fit_loss": 0.003599,
+      "calibration_points": [
+        "left_tire_center",
+        "right_tire_center",
+        "roof_tl",
+        "roof_tr",
+        "roof_highest_center",
+        "hood_front_center",
+        "bumper_bottom_center"
+      ],
+      "status": "ok",
+      "calibration_error_norm": {
+        "count": 7,
+        "mean": 0.03723,
+        "median": 0.0257,
+        "max": 0.09737,
+        "p95": 0.08198,
+        "rms": 0.04678
+      },
+      "evaluation_error_norm": {
+        "count": 64,
+        "mean": 0.08963,
+        "median": 0.08293,
+        "max": 0.20756,
+        "p95": 0.18417,
+        "rms": 0.1043
+      },
+      "evaluation_by_region": {
+        "bumpers_plate": {
+          "count": 9,
+          "mean": 0.15167,
+          "median": 0.16214,
+          "max": 0.20756,
+          "p95": 0.1999,
+          "rms": 0.15667
+        },
+        "front_face": {
+          "count": 25,
+          "mean": 0.10081,
+          "median": 0.10032,
+          "max": 0.16765,
+          "p95": 0.15951,
+          "rms": 0.10969
+        },
+        "glass": {
+          "count": 6,
+          "mean": 0.04032,
+          "median": 0.04279,
+          "max": 0.06726,
+          "p95": 0.06726,
+          "rms": 0.0485
+        },
+        "mirrors": {
+          "count": 6,
+          "mean": 0.04375,
+          "median": 0.04929,
+          "max": 0.05218,
+          "p95": 0.05218,
+          "rms": 0.04487
+        },
+        "pillars": {
+          "count": 4,
+          "mean": 0.02313,
+          "median": 0.02313,
+          "max": 0.0298,
+          "p95": 0.0298,
+          "rms": 0.02408
+        },
+        "roof": {
+          "count": 2,
+          "mean": 0.0687,
+          "median": 0.0687,
+          "max": 0.0687,
+          "p95": 0.0687,
+          "rms": 0.0687
+        },
+        "side_body": {
+          "count": 2,
+          "mean": 0.06281,
+          "median": 0.06281,
+          "max": 0.06281,
+          "p95": 0.06281,
+          "rms": 0.06281
+        },
+        "wheels_arches": {
+          "count": 10,
+          "mean": 0.09911,
+          "median": 0.07427,
+          "max": 0.18281,
+          "p95": 0.18281,
+          "rms": 0.11345
+        }
+      },
+      "worst_evaluation_points": [
+        {
+          "name": "plate_bl",
+          "region": "bumpers_plate",
+          "error_norm": 0.20756,
+          "source": "model"
+        },
+        {
+          "name": "plate_tl",
+          "region": "bumpers_plate",
+          "error_norm": 0.18841,
+          "source": "model"
+        },
+        {
+          "name": "plate_center",
+          "region": "bumpers_plate",
+          "error_norm": 0.18451,
+          "source": "model"
+        },
+        {
+          "name": "plate_br",
+          "region": "bumpers_plate",
+          "error_norm": 0.18441,
+          "source": "model"
+        },
+        {
+          "name": "left_arch_apex_visible",
+          "region": "wheels_arches",
+          "error_norm": 0.18281,
+          "source": "model"
+        },
+        {
+          "name": "right_arch_apex_visible",
+          "region": "wheels_arches",
+          "error_norm": 0.18281,
+          "source": "model"
+        },
+        {
+          "name": "lower_grille_bottom_center",
+          "region": "front_face",
+          "error_norm": 0.16765,
+          "source": "model"
+        },
+        {
+          "name": "plate_tr",
+          "region": "bumpers_plate",
+          "error_norm": 0.16214,
+          "source": "model"
+        },
+        {
+          "name": "lower_grille_bl",
+          "region": "front_face",
+          "error_norm": 0.15951,
+          "source": "model"
+        },
+        {
+          "name": "lower_grille_br",
+          "region": "front_face",
+          "error_norm": 0.15951,
+          "source": "model"
+        }
+      ],
+      "points": [
+        {
+          "name": "a_pillar_left_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_bottom",
+          "model_xyz": [
+            -0.7,
+            -0.905,
+            1.075
+          ],
+          "real": [
+            0.265,
+            0.38
+          ],
+          "projected": [
+            0.2457,
+            0.3776
+          ],
+          "error_norm": 0.0298,
+          "error_raw_norm": 0.01945
+        },
+        {
+          "name": "a_pillar_left_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_left_top",
+          "model_xyz": [
+            -0.64,
+            -0.475,
+            1.6
+          ],
+          "real": [
+            0.285,
+            0.12
+          ],
+          "projected": [
+            0.2843,
+            0.104
+          ],
+          "error_norm": 0.01647,
+          "error_raw_norm": 0.01605
+        },
+        {
+          "name": "a_pillar_right_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_right_bottom",
+          "model_xyz": [
+            0.7,
+            -0.905,
+            1.075
+          ],
+          "real": [
+            0.735,
+            0.38
+          ],
+          "projected": [
+            0.7543,
+            0.3776
+          ],
+          "error_norm": 0.0298,
+          "error_raw_norm": 0.01945
+        },
+        {
+          "name": "a_pillar_right_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_right_top",
+          "model_xyz": [
+            0.64,
+            -0.475,
+            1.6
+          ],
+          "real": [
+            0.715,
+            0.12
+          ],
+          "projected": [
+            0.7157,
+            0.104
+          ],
+          "error_norm": 0.01647,
+          "error_raw_norm": 0.01605
+        },
+        {
+          "name": "body_left_shoulder",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "body_left_shoulder",
+          "model_xyz": [
+            -0.7275,
+            -0.6,
+            1.08
+          ],
+          "real": [
+            0.245,
+            0.43
+          ],
+          "projected": [
+            0.2507,
+            0.3693
+          ],
+          "error_norm": 0.06281,
+          "error_raw_norm": 0.06097
+        },
+        {
+          "name": "body_right_shoulder",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "body_right_shoulder",
+          "model_xyz": [
+            0.7275,
+            -0.6,
+            1.08
+          ],
+          "real": [
+            0.755,
+            0.43
+          ],
+          "projected": [
+            0.7493,
+            0.3693
+          ],
+          "error_norm": 0.06281,
+          "error_raw_norm": 0.06097
+        },
+        {
+          "name": "bumper_bottom_center",
+          "region": "bumpers_plate",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "bumper_bottom_center",
+          "model_xyz": [
+            0.0,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.5,
+            0.855
+          ],
+          "projected": [
+            0.5,
+            0.95
+          ],
+          "error_norm": 0.09737,
+          "error_raw_norm": 0.09503
+        },
+        {
+          "name": "bumper_bottom_left",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "bumper_bottom_left",
+          "model_xyz": [
+            -0.62,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.235,
+            0.845
+          ],
+          "projected": [
+            0.2407,
+            0.95
+          ],
+          "error_norm": 0.10797,
+          "error_raw_norm": 0.10518
+        },
+        {
+          "name": "bumper_bottom_right",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "bumper_bottom_right",
+          "model_xyz": [
+            0.62,
+            -1.6325,
+            0.19
+          ],
+          "real": [
+            0.765,
+            0.845
+          ],
+          "projected": [
+            0.7593,
+            0.95
+          ],
+          "error_norm": 0.10797,
+          "error_raw_norm": 0.10518
+        },
+        {
+          "name": "bumper_left_widest",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "bumper_left_widest",
+          "model_xyz": [
+            -0.7375,
+            -1.5812,
+            0.55
+          ],
+          "real": [
+            0.22,
+            0.62
+          ],
+          "projected": [
+            0.1934,
+            0.7207
+          ],
+          "error_norm": 0.11105,
+          "error_raw_norm": 0.10419
+        },
+        {
+          "name": "bumper_right_widest",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "bumper_right_widest",
+          "model_xyz": [
+            0.7375,
+            -1.5812,
+            0.55
+          ],
+          "real": [
+            0.78,
+            0.62
+          ],
+          "projected": [
+            0.8066,
+            0.7207
+          ],
+          "error_norm": 0.11105,
+          "error_raw_norm": 0.10419
+        },
+        {
+          "name": "grille_emblem_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "grille_emblem_center",
+          "model_xyz": [
+            0.0,
+            -1.6905,
+            0.732
+          ],
+          "real": [
+            0.5,
+            0.53
+          ],
+          "projected": [
+            0.5,
+            0.6162
+          ],
+          "error_norm": 0.08829,
+          "error_raw_norm": 0.08617
+        },
+        {
+          "name": "hood_front_center",
+          "region": "front_face",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "hood_front_center",
+          "model_xyz": [
+            0.0,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.5,
+            0.485
+          ],
+          "projected": [
+            0.5,
+            0.5008
+          ],
+          "error_norm": 0.01615,
+          "error_raw_norm": 0.01576
+        },
+        {
+          "name": "hood_front_left",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_front_left",
+          "model_xyz": [
+            -0.6,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.25,
+            0.48
+          ],
+          "projected": [
+            0.2481,
+            0.5008
+          ],
+          "error_norm": 0.02148,
+          "error_raw_norm": 0.02085
+        },
+        {
+          "name": "hood_front_right",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_front_right",
+          "model_xyz": [
+            0.6,
+            -1.6,
+            0.905
+          ],
+          "real": [
+            0.75,
+            0.48
+          ],
+          "projected": [
+            0.7519,
+            0.5008
+          ],
+          "error_norm": 0.02148,
+          "error_raw_norm": 0.02085
+        },
+        {
+          "name": "hood_tl_cowl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_tl_cowl",
+          "model_xyz": [
+            -0.6,
+            -0.99,
+            1.045
+          ],
+          "real": [
+            0.265,
+            0.39
+          ],
+          "projected": [
+            0.2784,
+            0.396
+          ],
+          "error_norm": 0.0215,
+          "error_raw_norm": 0.01466
+        },
+        {
+          "name": "hood_tr_cowl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "hood_tr_cowl",
+          "model_xyz": [
+            0.6,
+            -0.99,
+            1.045
+          ],
+          "real": [
+            0.735,
+            0.39
+          ],
+          "projected": [
+            0.7216,
+            0.396
+          ],
+          "error_norm": 0.0215,
+          "error_raw_norm": 0.01466
+        },
+        {
+          "name": "left_arch_apex_visible",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_arch_apex_visible",
+          "model_xyz": [
+            -0.735,
+            -1.1775,
+            0.627
+          ],
+          "real": [
+            0.272,
+            0.8
+          ],
+          "projected": [
+            0.2196,
+            0.6399
+          ],
+          "error_norm": 0.18281,
+          "error_raw_norm": 0.16849
+        },
+        {
+          "name": "left_fog_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_fog_center",
+          "model_xyz": [
+            -0.565,
+            -1.6402,
+            0.345
+          ],
+          "real": [
+            0.285,
+            0.71
+          ],
+          "projected": [
+            0.2627,
+            0.8549
+          ],
+          "error_norm": 0.15235,
+          "error_raw_norm": 0.14657
+        },
+        {
+          "name": "left_headlight_bottom",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_headlight_bottom",
+          "model_xyz": [
+            -0.52,
+            -1.6519,
+            0.675
+          ],
+          "real": [
+            0.285,
+            0.56
+          ],
+          "projected": [
+            0.2798,
+            0.6492
+          ],
+          "error_norm": 0.09171,
+          "error_raw_norm": 0.08932
+        },
+        {
+          "name": "left_headlight_inner",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_headlight_inner",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.73
+          ],
+          "real": [
+            0.335,
+            0.5
+          ],
+          "projected": [
+            0.3656,
+            0.6168
+          ],
+          "error_norm": 0.12862,
+          "error_raw_norm": 0.12076
+        },
+        {
+          "name": "left_headlight_outer",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_headlight_outer",
+          "model_xyz": [
+            -0.705,
+            -1.5883,
+            0.78
+          ],
+          "real": [
+            0.225,
+            0.485
+          ],
+          "projected": [
+            0.2053,
+            0.5784
+          ],
+          "error_norm": 0.10032,
+          "error_raw_norm": 0.0954
+        },
+        {
+          "name": "left_headlight_top",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_headlight_top",
+          "model_xyz": [
+            -0.52,
+            -1.65,
+            0.825
+          ],
+          "real": [
+            0.28,
+            0.475
+          ],
+          "projected": [
+            0.2794,
+            0.5541
+          ],
+          "error_norm": 0.08109,
+          "error_raw_norm": 0.07913
+        },
+        {
+          "name": "left_mirror_center",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_mirror_center",
+          "model_xyz": [
+            -0.8,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.2,
+            0.285
+          ],
+          "projected": [
+            0.2152,
+            0.3274
+          ],
+          "error_norm": 0.04929,
+          "error_raw_norm": 0.045
+        },
+        {
+          "name": "left_mirror_inner",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_mirror_inner",
+          "model_xyz": [
+            -0.74,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.23,
+            0.3
+          ],
+          "projected": [
+            0.2366,
+            0.3274
+          ],
+          "error_norm": 0.02979,
+          "error_raw_norm": 0.02813
+        },
+        {
+          "name": "left_mirror_outer",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "left_mirror_outer",
+          "model_xyz": [
+            -0.86,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.175,
+            0.285
+          ],
+          "projected": [
+            0.1938,
+            0.3274
+          ],
+          "error_norm": 0.05218,
+          "error_raw_norm": 0.04635
+        },
+        {
+          "name": "left_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_bottom",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.0
+          ],
+          "real": [
+            0.272,
+            0.925
+          ],
+          "projected": [
+            0.2561,
+            0.9934
+          ],
+          "error_norm": 0.07427,
+          "error_raw_norm": 0.07027
+        },
+        {
+          "name": "left_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_center",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.272,
+            0.88
+          ],
+          "projected": [
+            0.2552,
+            0.8428
+          ],
+          "error_norm": 0.04606,
+          "error_raw_norm": 0.04082
+        },
+        {
+          "name": "left_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_left",
+          "model_xyz": [
+            -0.7275,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.245,
+            0.88
+          ],
+          "projected": [
+            0.2239,
+            0.8428
+          ],
+          "error_norm": 0.05008,
+          "error_raw_norm": 0.04277
+        },
+        {
+          "name": "left_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_right",
+          "model_xyz": [
+            -0.5625,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.3,
+            0.88
+          ],
+          "projected": [
+            0.2865,
+            0.8428
+          ],
+          "error_norm": 0.0434,
+          "error_raw_norm": 0.03957
+        },
+        {
+          "name": "left_tire_top_visible",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_top_visible",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.537
+          ],
+          "real": [
+            0.272,
+            0.83
+          ],
+          "projected": [
+            0.2543,
+            0.691
+          ],
+          "error_norm": 0.14501,
+          "error_raw_norm": 0.14012
+        },
+        {
+          "name": "lower_grille_bl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_bl",
+          "model_xyz": [
+            -0.375,
+            -1.673,
+            0.295
+          ],
+          "real": [
+            0.345,
+            0.735
+          ],
+          "projected": [
+            0.3414,
+            0.8906
+          ],
+          "error_norm": 0.15951,
+          "error_raw_norm": 0.15562
+        },
+        {
+          "name": "lower_grille_bottom_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_bottom_center",
+          "model_xyz": [
+            0.0,
+            -1.6765,
+            0.275
+          ],
+          "real": [
+            0.5,
+            0.74
+          ],
+          "projected": [
+            0.5,
+            0.9036
+          ],
+          "error_norm": 0.16765,
+          "error_raw_norm": 0.16361
+        },
+        {
+          "name": "lower_grille_br",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_br",
+          "model_xyz": [
+            0.375,
+            -1.673,
+            0.295
+          ],
+          "real": [
+            0.655,
+            0.735
+          ],
+          "projected": [
+            0.6586,
+            0.8906
+          ],
+          "error_norm": 0.15951,
+          "error_raw_norm": 0.15562
+        },
+        {
+          "name": "lower_grille_tl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_tl",
+          "model_xyz": [
+            -0.455,
+            -1.6653,
+            0.585
+          ],
+          "real": [
+            0.315,
+            0.585
+          ],
+          "projected": [
+            0.307,
+            0.7072
+          ],
+          "error_norm": 0.12584,
+          "error_raw_norm": 0.12249
+        },
+        {
+          "name": "lower_grille_top_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_top_center",
+          "model_xyz": [
+            0.0,
+            -1.6905,
+            0.6
+          ],
+          "real": [
+            0.5,
+            0.58
+          ],
+          "projected": [
+            0.5,
+            0.7002
+          ],
+          "error_norm": 0.12317,
+          "error_raw_norm": 0.12021
+        },
+        {
+          "name": "lower_grille_tr",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "lower_grille_tr",
+          "model_xyz": [
+            0.455,
+            -1.6653,
+            0.585
+          ],
+          "real": [
+            0.685,
+            0.585
+          ],
+          "projected": [
+            0.693,
+            0.7072
+          ],
+          "error_norm": 0.12584,
+          "error_raw_norm": 0.12249
+        },
+        {
+          "name": "plate_bl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_bl",
+          "model_xyz": [
+            -0.315,
+            -1.6898,
+            0.3005
+          ],
+          "real": [
+            0.445,
+            0.725
+          ],
+          "projected": [
+            0.3663,
+            0.8895
+          ],
+          "error_norm": 0.20756,
+          "error_raw_norm": 0.18237
+        },
+        {
+          "name": "plate_br",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_br",
+          "model_xyz": [
+            0.015,
+            -1.6898,
+            0.3005
+          ],
+          "real": [
+            0.555,
+            0.725
+          ],
+          "projected": [
+            0.5064,
+            0.8895
+          ],
+          "error_norm": 0.18441,
+          "error_raw_norm": 0.17153
+        },
+        {
+          "name": "plate_center",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_center",
+          "model_xyz": [
+            -0.15,
+            -1.6898,
+            0.383
+          ],
+          "real": [
+            0.5,
+            0.685
+          ],
+          "projected": [
+            0.4362,
+            0.8375
+          ],
+          "error_norm": 0.18451,
+          "error_raw_norm": 0.16531
+        },
+        {
+          "name": "plate_tl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tl",
+          "model_xyz": [
+            -0.315,
+            -1.6898,
+            0.4655
+          ],
+          "real": [
+            0.445,
+            0.645
+          ],
+          "projected": [
+            0.3659,
+            0.7854
+          ],
+          "error_norm": 0.18841,
+          "error_raw_norm": 0.16114
+        },
+        {
+          "name": "plate_tr",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tr",
+          "model_xyz": [
+            0.015,
+            -1.6898,
+            0.4655
+          ],
+          "real": [
+            0.555,
+            0.645
+          ],
+          "projected": [
+            0.5064,
+            0.7854
+          ],
+          "error_norm": 0.16214,
+          "error_raw_norm": 0.14858
+        },
+        {
+          "name": "right_arch_apex_visible",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_right_arch_apex_visible",
+          "model_xyz": [
+            0.735,
+            -1.1775,
+            0.627
+          ],
+          "real": [
+            0.728,
+            0.8
+          ],
+          "projected": [
+            0.7804,
+            0.6399
+          ],
+          "error_norm": 0.18281,
+          "error_raw_norm": 0.16849
+        },
+        {
+          "name": "right_fog_center",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_fog_center",
+          "model_xyz": [
+            0.565,
+            -1.6402,
+            0.345
+          ],
+          "real": [
+            0.715,
+            0.71
+          ],
+          "projected": [
+            0.7373,
+            0.8549
+          ],
+          "error_norm": 0.15235,
+          "error_raw_norm": 0.14657
+        },
+        {
+          "name": "right_headlight_bottom",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_headlight_bottom",
+          "model_xyz": [
+            0.52,
+            -1.6519,
+            0.675
+          ],
+          "real": [
+            0.715,
+            0.56
+          ],
+          "projected": [
+            0.7202,
+            0.6492
+          ],
+          "error_norm": 0.09171,
+          "error_raw_norm": 0.08932
+        },
+        {
+          "name": "right_headlight_inner",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_headlight_inner",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.73
+          ],
+          "real": [
+            0.665,
+            0.5
+          ],
+          "projected": [
+            0.6344,
+            0.6168
+          ],
+          "error_norm": 0.12862,
+          "error_raw_norm": 0.12076
+        },
+        {
+          "name": "right_headlight_outer",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_headlight_outer",
+          "model_xyz": [
+            0.705,
+            -1.5883,
+            0.78
+          ],
+          "real": [
+            0.775,
+            0.485
+          ],
+          "projected": [
+            0.7947,
+            0.5784
+          ],
+          "error_norm": 0.10032,
+          "error_raw_norm": 0.0954
+        },
+        {
+          "name": "right_headlight_top",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_headlight_top",
+          "model_xyz": [
+            0.52,
+            -1.65,
+            0.825
+          ],
+          "real": [
+            0.72,
+            0.475
+          ],
+          "projected": [
+            0.7206,
+            0.5541
+          ],
+          "error_norm": 0.08109,
+          "error_raw_norm": 0.07913
+        },
+        {
+          "name": "right_mirror_center",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_mirror_center",
+          "model_xyz": [
+            0.8,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.8,
+            0.285
+          ],
+          "projected": [
+            0.7848,
+            0.3274
+          ],
+          "error_norm": 0.04929,
+          "error_raw_norm": 0.045
+        },
+        {
+          "name": "right_mirror_inner",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_mirror_inner",
+          "model_xyz": [
+            0.74,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.77,
+            0.3
+          ],
+          "projected": [
+            0.7634,
+            0.3274
+          ],
+          "error_norm": 0.02979,
+          "error_raw_norm": 0.02813
+        },
+        {
+          "name": "right_mirror_outer",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "right_mirror_outer",
+          "model_xyz": [
+            0.86,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.825,
+            0.285
+          ],
+          "projected": [
+            0.8062,
+            0.3274
+          ],
+          "error_norm": 0.05218,
+          "error_raw_norm": 0.04635
+        },
+        {
+          "name": "right_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_right_tire_bottom",
+          "model_xyz": [
+            0.645,
+            -1.1775,
+            0.0
+          ],
+          "real": [
+            0.728,
+            0.925
+          ],
+          "projected": [
+            0.7439,
+            0.9934
+          ],
+          "error_norm": 0.07427,
+          "error_raw_norm": 0.07027
+        },
+        {
+          "name": "right_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_right_tire_center",
+          "model_xyz": [
+            0.645,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.728,
+            0.88
+          ],
+          "projected": [
+            0.7448,
+            0.8428
+          ],
+          "error_norm": 0.04606,
+          "error_raw_norm": 0.04082
+        },
+        {
+          "name": "right_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_right_tire_left",
+          "model_xyz": [
+            0.5625,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.7,
+            0.88
+          ],
+          "projected": [
+            0.7135,
+            0.8428
+          ],
+          "error_norm": 0.0434,
+          "error_raw_norm": 0.03957
+        },
+        {
+          "name": "right_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_right_tire_right",
+          "model_xyz": [
+            0.7275,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.755,
+            0.88
+          ],
+          "projected": [
+            0.7761,
+            0.8428
+          ],
+          "error_norm": 0.05008,
+          "error_raw_norm": 0.04277
+        },
+        {
+          "name": "right_tire_top_visible",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_right_tire_top_visible",
+          "model_xyz": [
+            0.645,
+            -1.1775,
+            0.537
+          ],
+          "real": [
+            0.728,
+            0.83
+          ],
+          "projected": [
+            0.7457,
+            0.691
+          ],
+          "error_norm": 0.14501,
+          "error_raw_norm": 0.14012
+        },
+        {
+          "name": "roof_highest_center",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_highest",
+          "model_xyz": [
+            0.0,
+            0.4,
+            1.735
+          ],
+          "real": [
+            0.5,
+            0.065
+          ],
+          "projected": [
+            0.5,
+            0.0685
+          ],
+          "error_norm": 0.00354,
+          "error_raw_norm": 0.00345
+        },
+        {
+          "name": "roof_left_edge_mid",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "fallback",
+          "canonical": "roof_left_edge_mid",
+          "model_xyz": [
+            -0.62,
+            0.35,
+            1.675
+          ],
+          "real": [
+            0.275,
+            0.11
+          ],
+          "projected": [
+            0.3183,
+            0.0934
+          ],
+          "error_norm": 0.0687,
+          "error_raw_norm": 0.04634
+        },
+        {
+          "name": "roof_right_edge_mid",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "fallback",
+          "canonical": "roof_right_edge_mid",
+          "model_xyz": [
+            0.62,
+            0.35,
+            1.675
+          ],
+          "real": [
+            0.725,
+            0.11
+          ],
+          "projected": [
+            0.6817,
+            0.0934
+          ],
+          "error_norm": 0.0687,
+          "error_raw_norm": 0.04634
+        },
+        {
+          "name": "roof_tl",
+          "region": "roof",
+          "role": "calibration",
+          "source": "fallback",
+          "canonical": "roof_left_front_corner",
+          "model_xyz": [
+            -0.58,
+            -0.42,
+            1.65
+          ],
+          "real": [
+            0.29,
+            0.075
+          ],
+          "projected": [
+            0.3063,
+            0.0804
+          ],
+          "error_norm": 0.0257,
+          "error_raw_norm": 0.01719
+        },
+        {
+          "name": "roof_tr",
+          "region": "roof",
+          "role": "calibration",
+          "source": "fallback",
+          "canonical": "roof_right_front_corner",
+          "model_xyz": [
+            0.58,
+            -0.42,
+            1.65
+          ],
+          "real": [
+            0.71,
+            0.075
+          ],
+          "projected": [
+            0.6937,
+            0.0804
+          ],
+          "error_norm": 0.0257,
+          "error_raw_norm": 0.01719
+        },
+        {
+          "name": "upper_grille_bl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_bl",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.655
+          ],
+          "real": [
+            0.355,
+            0.565
+          ],
+          "projected": [
+            0.3657,
+            0.6645
+          ],
+          "error_norm": 0.10332,
+          "error_raw_norm": 0.10011
+        },
+        {
+          "name": "upper_grille_br",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_br",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.655
+          ],
+          "real": [
+            0.645,
+            0.565
+          ],
+          "projected": [
+            0.6343,
+            0.6645
+          ],
+          "error_norm": 0.10332,
+          "error_raw_norm": 0.10011
+        },
+        {
+          "name": "upper_grille_tl",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_tl",
+          "model_xyz": [
+            -0.315,
+            -1.6827,
+            0.805
+          ],
+          "real": [
+            0.335,
+            0.5
+          ],
+          "projected": [
+            0.3654,
+            0.569
+          ],
+          "error_norm": 0.08478,
+          "error_raw_norm": 0.07541
+        },
+        {
+          "name": "upper_grille_tr",
+          "region": "front_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "upper_grille_tr",
+          "model_xyz": [
+            0.315,
+            -1.6827,
+            0.805
+          ],
+          "real": [
+            0.665,
+            0.5
+          ],
+          "projected": [
+            0.6346,
+            0.569
+          ],
+          "error_norm": 0.08478,
+          "error_raw_norm": 0.07541
+        },
+        {
+          "name": "windshield_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_bl",
+          "model_xyz": [
+            -0.655,
+            -0.975,
+            1.062
+          ],
+          "real": [
+            0.27,
+            0.375
+          ],
+          "projected": [
+            0.2588,
+            0.3862
+          ],
+          "error_norm": 0.02076,
+          "error_raw_norm": 0.01587
+        },
+        {
+          "name": "windshield_bottom_center",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_bottom_center",
+          "model_xyz": [
+            0.0,
+            -0.993,
+            1.072
+          ],
+          "real": [
+            0.5,
+            0.38
+          ],
+          "projected": [
+            0.5,
+            0.381
+          ],
+          "error_norm": 0.00108,
+          "error_raw_norm": 0.00105
+        },
+        {
+          "name": "windshield_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_br",
+          "model_xyz": [
+            0.655,
+            -0.975,
+            1.062
+          ],
+          "real": [
+            0.73,
+            0.375
+          ],
+          "projected": [
+            0.7412,
+            0.3862
+          ],
+          "error_norm": 0.02076,
+          "error_raw_norm": 0.01587
+        },
+        {
+          "name": "windshield_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_tl",
+          "model_xyz": [
+            -0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.285,
+            0.135
+          ],
+          "projected": [
+            0.2984,
+            0.0725
+          ],
+          "error_norm": 0.06726,
+          "error_raw_norm": 0.06389
+        },
+        {
+          "name": "windshield_top_center",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_top_center",
+          "model_xyz": [
+            0.0,
+            -0.488,
+            1.672
+          ],
+          "real": [
+            0.5,
+            0.13
+          ],
+          "projected": [
+            0.5,
+            0.0667
+          ],
+          "error_norm": 0.06481,
+          "error_raw_norm": 0.06325
+        },
+        {
+          "name": "windshield_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "windshield_tr",
+          "model_xyz": [
+            0.598,
+            -0.47,
+            1.662
+          ],
+          "real": [
+            0.715,
+            0.135
+          ],
+          "projected": [
+            0.7016,
+            0.0725
+          ],
+          "error_norm": 0.06726,
+          "error_raw_norm": 0.06389
+        }
+      ],
+      "silhouette": {
+        "status": "skipped",
+        "reason": "no model mask image (--mask-dir / <photo_id>.png)"
+      }
+    },
+    {
+      "photo_id": "silver_rear_diagonal",
+      "view": "銀・リア斜め（左側面+後面）",
+      "size_px": [
+        640,
+        480
+      ],
+      "aspect": 1.3333,
+      "body_width_norm_in_image": 0.625,
+      "landmarks_total": 82,
+      "resolved": 80,
+      "resolved_from_model": 80,
+      "resolved_from_fallback": 0,
+      "unevaluable": [
+        {
+          "name": "rear_wiper_pivot",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        },
+        {
+          "name": "rear_wiper_tip",
+          "region": "other",
+          "reason": "no model landmark and no dimension-derived fallback"
+        }
+      ],
+      "camera": {
+        "azimuth_deg": 139.12,
+        "elevation_deg": 3.99,
+        "distance_m": 5.87,
+        "focal_norm_width": 1.5365,
+        "principal_point": [
+          0.299,
+          0.4723
+        ],
+        "roll_deg": 0.15,
+        "target": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "position_m": [
+          3.833,
+          4.428,
+          1.258
+        ]
+      },
+      "camera_fit_loss": 0.007943,
+      "calibration_points": [
+        "near_rear_tire_center",
+        "near_rear_tire_top",
+        "far_front_tire_center",
+        "far_front_tire_top",
+        "near_rear_arch_apex",
+        "near_rear_arch_front_edge",
+        "near_rear_arch_rear_edge",
+        "far_front_arch_apex",
+        "roof_rear_top_near",
+        "rear_gate_bottom_center",
+        "rear_bumper_bottom_center"
+      ],
+      "status": "ok",
+      "calibration_error_norm": {
+        "count": 11,
+        "mean": 0.05466,
+        "median": 0.05014,
+        "max": 0.1266,
+        "p95": 0.12561,
+        "rms": 0.06719
+      },
+      "evaluation_error_norm": {
+        "count": 69,
+        "mean": 0.14764,
+        "median": 0.10725,
+        "max": 0.4182,
+        "p95": 0.38603,
+        "rms": 0.18638
+      },
+      "evaluation_by_region": {
+        "bumpers_plate": {
+          "count": 8,
+          "mean": 0.1162,
+          "median": 0.12099,
+          "max": 0.18046,
+          "p95": 0.18019,
+          "rms": 0.12623
+        },
+        "glass": {
+          "count": 18,
+          "mean": 0.14942,
+          "median": 0.10324,
+          "max": 0.4182,
+          "p95": 0.34143,
+          "rms": 0.18409
+        },
+        "mirrors": {
+          "count": 1,
+          "mean": 0.39644,
+          "median": 0.39644,
+          "max": 0.39644,
+          "p95": 0.39644,
+          "rms": 0.39644
+        },
+        "pillars": {
+          "count": 8,
+          "mean": 0.1905,
+          "median": 0.17173,
+          "max": 0.4159,
+          "p95": 0.37708,
+          "rms": 0.22734
+        },
+        "rear_face": {
+          "count": 10,
+          "mean": 0.07179,
+          "median": 0.073,
+          "max": 0.16817,
+          "p95": 0.14618,
+          "rms": 0.08874
+        },
+        "roof": {
+          "count": 6,
+          "mean": 0.16984,
+          "median": 0.16131,
+          "max": 0.37041,
+          "p95": 0.34297,
+          "rms": 0.20956
+        },
+        "side_body": {
+          "count": 12,
+          "mean": 0.2208,
+          "median": 0.2555,
+          "max": 0.40323,
+          "p95": 0.38301,
+          "rms": 0.24736
+        },
+        "wheels_arches": {
+          "count": 6,
+          "mean": 0.04351,
+          "median": 0.03957,
+          "max": 0.06874,
+          "p95": 0.06341,
+          "rms": 0.04522
+        }
+      },
+      "worst_evaluation_points": [
+        {
+          "name": "front_window_bl",
+          "region": "glass",
+          "error_norm": 0.4182,
+          "source": "model"
+        },
+        {
+          "name": "a_pillar_bottom",
+          "region": "pillars",
+          "error_norm": 0.4159,
+          "source": "model"
+        },
+        {
+          "name": "beltline_front",
+          "region": "side_body",
+          "error_norm": 0.40323,
+          "source": "model"
+        },
+        {
+          "name": "mirror_visible_center",
+          "region": "mirrors",
+          "error_norm": 0.39644,
+          "source": "model"
+        },
+        {
+          "name": "antenna_base",
+          "region": "roof",
+          "error_norm": 0.37041,
+          "source": "model"
+        },
+        {
+          "name": "side_skirt_front",
+          "region": "side_body",
+          "error_norm": 0.36647,
+          "source": "model"
+        },
+        {
+          "name": "front_window_tl",
+          "region": "glass",
+          "error_norm": 0.32788,
+          "source": "model"
+        },
+        {
+          "name": "a_pillar_top",
+          "region": "pillars",
+          "error_norm": 0.30498,
+          "source": "model"
+        },
+        {
+          "name": "front_door_handle",
+          "region": "side_body",
+          "error_norm": 0.27949,
+          "source": "model"
+        },
+        {
+          "name": "slide_rail_front_end",
+          "region": "side_body",
+          "error_norm": 0.27516,
+          "source": "model"
+        }
+      ],
+      "points": [
+        {
+          "name": "a_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_right_bottom",
+          "model_xyz": [
+            0.7,
+            -0.905,
+            1.075
+          ],
+          "real": [
+            0.275,
+            0.415
+          ],
+          "projected": [
+            0.0157,
+            0.3904
+          ],
+          "error_norm": 0.4159,
+          "error_raw_norm": 0.26044
+        },
+        {
+          "name": "a_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "a_pillar_right_top",
+          "model_xyz": [
+            0.64,
+            -0.475,
+            1.6
+          ],
+          "real": [
+            0.27,
+            0.28
+          ],
+          "projected": [
+            0.0874,
+            0.2069
+          ],
+          "error_norm": 0.30498,
+          "error_raw_norm": 0.19665
+        },
+        {
+          "name": "antenna_base",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "antenna_base",
+          "model_xyz": [
+            0.0,
+            1.36,
+            1.735
+          ],
+          "real": [
+            0.36,
+            0.195
+          ],
+          "projected": [
+            0.5856,
+            0.1258
+          ],
+          "error_norm": 0.37041,
+          "error_raw_norm": 0.23599
+        },
+        {
+          "name": "b_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_right_bottom",
+          "model_xyz": [
+            0.7,
+            0.21,
+            1.105
+          ],
+          "real": [
+            0.34,
+            0.42
+          ],
+          "projected": [
+            0.1842,
+            0.3892
+          ],
+          "error_norm": 0.252,
+          "error_raw_norm": 0.15881
+        },
+        {
+          "name": "b_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "b_pillar_right_top",
+          "model_xyz": [
+            0.64,
+            0.21,
+            1.585
+          ],
+          "real": [
+            0.34,
+            0.255
+          ],
+          "projected": [
+            0.198,
+            0.2012
+          ],
+          "error_norm": 0.23622,
+          "error_raw_norm": 0.15187
+        },
+        {
+          "name": "beltline_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_front",
+          "model_xyz": [
+            0.705,
+            -0.8,
+            1.08
+          ],
+          "real": [
+            0.28,
+            0.41
+          ],
+          "projected": [
+            0.0284,
+            0.3896
+          ],
+          "error_norm": 0.40323,
+          "error_raw_norm": 0.25238
+        },
+        {
+          "name": "beltline_mid",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_mid",
+          "model_xyz": [
+            0.705,
+            0.4,
+            1.08
+          ],
+          "real": [
+            0.375,
+            0.42
+          ],
+          "projected": [
+            0.2173,
+            0.4011
+          ],
+          "error_norm": 0.25335,
+          "error_raw_norm": 0.15884
+        },
+        {
+          "name": "beltline_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "beltline_rear",
+          "model_xyz": [
+            0.7,
+            1.4,
+            1.08
+          ],
+          "real": [
+            0.5,
+            0.425
+          ],
+          "projected": [
+            0.4361,
+            0.4143
+          ],
+          "error_norm": 0.10305,
+          "error_raw_norm": 0.06479
+        },
+        {
+          "name": "c_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_right_bottom",
+          "model_xyz": [
+            0.7,
+            1.02,
+            1.105
+          ],
+          "real": [
+            0.41,
+            0.42
+          ],
+          "projected": [
+            0.3451,
+            0.3977
+          ],
+          "error_norm": 0.10725,
+          "error_raw_norm": 0.06864
+        },
+        {
+          "name": "c_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "c_pillar_right_top",
+          "model_xyz": [
+            0.64,
+            1.02,
+            1.585
+          ],
+          "real": [
+            0.41,
+            0.23
+          ],
+          "projected": [
+            0.3605,
+            0.1849
+          ],
+          "error_norm": 0.09597,
+          "error_raw_norm": 0.067
+        },
+        {
+          "name": "d_pillar_bottom",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_right_bottom",
+          "model_xyz": [
+            0.695,
+            1.525,
+            1.105
+          ],
+          "real": [
+            0.51,
+            0.445
+          ],
+          "projected": [
+            0.4701,
+            0.4042
+          ],
+          "error_norm": 0.08052,
+          "error_raw_norm": 0.05711
+        },
+        {
+          "name": "d_pillar_top",
+          "region": "pillars",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "d_pillar_right_top",
+          "model_xyz": [
+            0.63,
+            1.525,
+            1.585
+          ],
+          "real": [
+            0.505,
+            0.185
+          ],
+          "projected": [
+            0.4879,
+            0.1726
+          ],
+          "error_norm": 0.03119,
+          "error_raw_norm": 0.02116
+        },
+        {
+          "name": "far_front_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_arch_apex",
+          "model_xyz": [
+            -0.735,
+            -1.1775,
+            0.627
+          ],
+          "real": [
+            0.24,
+            0.525
+          ],
+          "projected": [
+            0.2534,
+            0.508
+          ],
+          "error_norm": 0.02954,
+          "error_raw_norm": 0.0216
+        },
+        {
+          "name": "far_front_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_bottom",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.0
+          ],
+          "real": [
+            0.24,
+            0.66
+          ],
+          "projected": [
+            0.2385,
+            0.6862
+          ],
+          "error_norm": 0.03159,
+          "error_raw_norm": 0.02629
+        },
+        {
+          "name": "far_front_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_center",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.2685
+          ],
+          "real": [
+            0.24,
+            0.6
+          ],
+          "projected": [
+            0.2385,
+            0.6108
+          ],
+          "error_norm": 0.01318,
+          "error_raw_norm": 0.01091
+        },
+        {
+          "name": "far_front_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_left",
+          "model_xyz": [
+            -0.645,
+            -1.446,
+            0.2685
+          ],
+          "real": [
+            0.225,
+            0.6
+          ],
+          "projected": [
+            0.2038,
+            0.603
+          ],
+          "error_norm": 0.03416,
+          "error_raw_norm": 0.02144
+        },
+        {
+          "name": "far_front_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_left_tire_right",
+          "model_xyz": [
+            -0.645,
+            -0.909,
+            0.2685
+          ],
+          "real": [
+            0.255,
+            0.6
+          ],
+          "projected": [
+            0.2752,
+            0.6191
+          ],
+          "error_norm": 0.0396,
+          "error_raw_norm": 0.02777
+        },
+        {
+          "name": "far_front_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "front_left_tire_top",
+          "model_xyz": [
+            -0.645,
+            -1.1775,
+            0.537
+          ],
+          "real": [
+            0.24,
+            0.535
+          ],
+          "projected": [
+            0.2385,
+            0.535
+          ],
+          "error_norm": 0.00244,
+          "error_raw_norm": 0.00152
+        },
+        {
+          "name": "far_reflector",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_reflector",
+          "model_xyz": [
+            -0.545,
+            1.6477,
+            0.353
+          ],
+          "real": [
+            0.825,
+            0.705
+          ],
+          "projected": [
+            0.7549,
+            0.7016
+          ],
+          "error_norm": 0.11218,
+          "error_raw_norm": 0.07015
+        },
+        {
+          "name": "far_tail_bottom",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_tail_bottom",
+          "model_xyz": [
+            -0.668,
+            1.6125,
+            0.965
+          ],
+          "real": [
+            0.845,
+            0.44
+          ],
+          "projected": [
+            0.7708,
+            0.4496
+          ],
+          "error_norm": 0.1193,
+          "error_raw_norm": 0.07484
+        },
+        {
+          "name": "far_tail_top",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "far_tail_top",
+          "model_xyz": [
+            -0.668,
+            1.5985,
+            1.585
+          ],
+          "real": [
+            0.835,
+            0.2
+          ],
+          "projected": [
+            0.7715,
+            0.1983
+          ],
+          "error_norm": 0.10156,
+          "error_raw_norm": 0.06348
+        },
+        {
+          "name": "front_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_door_handle",
+          "model_xyz": [
+            0.725,
+            -0.015,
+            0.935
+          ],
+          "real": [
+            0.315,
+            0.455
+          ],
+          "projected": [
+            0.1403,
+            0.4518
+          ],
+          "error_norm": 0.27949,
+          "error_raw_norm": 0.17469
+        },
+        {
+          "name": "front_door_rear_seam_bottom",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_door_rear_seam_bottom",
+          "model_xyz": [
+            0.72,
+            0.21,
+            0.2
+          ],
+          "real": [
+            0.34,
+            0.69
+          ],
+          "projected": [
+            0.1802,
+            0.7401
+          ],
+          "error_norm": 0.26265,
+          "error_raw_norm": 0.16748
+        },
+        {
+          "name": "front_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_right_bl",
+          "model_xyz": [
+            0.7,
+            -0.875,
+            1.105
+          ],
+          "real": [
+            0.28,
+            0.41
+          ],
+          "projected": [
+            0.0196,
+            0.3805
+          ],
+          "error_norm": 0.4182,
+          "error_raw_norm": 0.2621
+        },
+        {
+          "name": "front_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_right_br",
+          "model_xyz": [
+            0.7,
+            0.155,
+            1.105
+          ],
+          "real": [
+            0.335,
+            0.415
+          ],
+          "projected": [
+            0.1746,
+            0.3887
+          ],
+          "error_norm": 0.25853,
+          "error_raw_norm": 0.16251
+        },
+        {
+          "name": "front_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_right_tl",
+          "model_xyz": [
+            0.64,
+            -0.475,
+            1.585
+          ],
+          "real": [
+            0.285,
+            0.285
+          ],
+          "projected": [
+            0.0875,
+            0.2123
+          ],
+          "error_norm": 0.32788,
+          "error_raw_norm": 0.2105
+        },
+        {
+          "name": "front_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "front_window_right_tr",
+          "model_xyz": [
+            0.64,
+            0.155,
+            1.585
+          ],
+          "real": [
+            0.335,
+            0.265
+          ],
+          "projected": [
+            0.1883,
+            0.2021
+          ],
+          "error_norm": 0.24651,
+          "error_raw_norm": 0.15958
+        },
+        {
+          "name": "mirror_visible_center",
+          "region": "mirrors",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "mirror_visible_center",
+          "model_xyz": [
+            0.8,
+            -0.795,
+            1.165
+          ],
+          "real": [
+            0.255,
+            0.375
+          ],
+          "projected": [
+            0.0075,
+            0.3608
+          ],
+          "error_norm": 0.39644,
+          "error_raw_norm": 0.24796
+        },
+        {
+          "name": "near_rear_arch_apex",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_right_arch_apex",
+          "model_xyz": [
+            0.735,
+            1.2225,
+            0.647
+          ],
+          "real": [
+            0.38,
+            0.625
+          ],
+          "projected": [
+            0.3825,
+            0.6098
+          ],
+          "error_norm": 0.01862,
+          "error_raw_norm": 0.01536
+        },
+        {
+          "name": "near_rear_arch_front_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_right_arch_front_edge",
+          "model_xyz": [
+            0.725,
+            1.5775,
+            0.3
+          ],
+          "real": [
+            0.44,
+            0.7
+          ],
+          "projected": [
+            0.4737,
+            0.7937
+          ],
+          "error_norm": 0.12462,
+          "error_raw_norm": 0.09952
+        },
+        {
+          "name": "near_rear_arch_rear_edge",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_right_arch_rear_edge",
+          "model_xyz": [
+            0.725,
+            0.8675,
+            0.3
+          ],
+          "real": [
+            0.32,
+            0.7
+          ],
+          "projected": [
+            0.3048,
+            0.7411
+          ],
+          "error_norm": 0.05506,
+          "error_raw_norm": 0.04387
+        },
+        {
+          "name": "near_rear_tire_bottom",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_right_tire_bottom",
+          "model_xyz": [
+            0.64,
+            1.2225,
+            0.0
+          ],
+          "real": [
+            0.375,
+            0.885
+          ],
+          "projected": [
+            0.404,
+            0.8929
+          ],
+          "error_norm": 0.04742,
+          "error_raw_norm": 0.0301
+        },
+        {
+          "name": "near_rear_tire_center",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_right_tire_center",
+          "model_xyz": [
+            0.64,
+            1.2225,
+            0.2685
+          ],
+          "real": [
+            0.375,
+            0.765
+          ],
+          "projected": [
+            0.4047,
+            0.7746
+          ],
+          "error_norm": 0.0489,
+          "error_raw_norm": 0.03121
+        },
+        {
+          "name": "near_rear_tire_left",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_right_tire_left",
+          "model_xyz": [
+            0.64,
+            0.954,
+            0.2685
+          ],
+          "real": [
+            0.32,
+            0.765
+          ],
+          "projected": [
+            0.3437,
+            0.7555
+          ],
+          "error_norm": 0.03955,
+          "error_raw_norm": 0.02551
+        },
+        {
+          "name": "near_rear_tire_right",
+          "region": "wheels_arches",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_right_tire_right",
+          "model_xyz": [
+            0.64,
+            1.491,
+            0.2685
+          ],
+          "real": [
+            0.435,
+            0.765
+          ],
+          "projected": [
+            0.4714,
+            0.7954
+          ],
+          "error_norm": 0.06874,
+          "error_raw_norm": 0.04744
+        },
+        {
+          "name": "near_rear_tire_top",
+          "region": "wheels_arches",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_right_tire_top",
+          "model_xyz": [
+            0.64,
+            1.2225,
+            0.537
+          ],
+          "real": [
+            0.375,
+            0.645
+          ],
+          "projected": [
+            0.4054,
+            0.6553
+          ],
+          "error_norm": 0.05014,
+          "error_raw_norm": 0.03206
+        },
+        {
+          "name": "near_reflector",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_reflector",
+          "model_xyz": [
+            0.545,
+            1.6477,
+            0.353
+          ],
+          "real": [
+            0.525,
+            0.775
+          ],
+          "projected": [
+            0.5362,
+            0.762
+          ],
+          "error_norm": 0.02372,
+          "error_raw_norm": 0.01712
+        },
+        {
+          "name": "near_tail_bottom",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_tail_bottom",
+          "model_xyz": [
+            0.668,
+            1.6125,
+            0.965
+          ],
+          "real": [
+            0.525,
+            0.45
+          ],
+          "projected": [
+            0.4998,
+            0.4733
+          ],
+          "error_norm": 0.04899,
+          "error_raw_norm": 0.03427
+        },
+        {
+          "name": "near_tail_outer",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_tail_outer",
+          "model_xyz": [
+            0.708,
+            1.6125,
+            1.275
+          ],
+          "real": [
+            0.5,
+            0.32
+          ],
+          "projected": [
+            0.4913,
+            0.3219
+          ],
+          "error_norm": 0.01416,
+          "error_raw_norm": 0.00894
+        },
+        {
+          "name": "near_tail_top",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "near_tail_top",
+          "model_xyz": [
+            0.668,
+            1.5985,
+            1.585
+          ],
+          "real": [
+            0.515,
+            0.175
+          ],
+          "projected": [
+            0.4986,
+            0.1696
+          ],
+          "error_norm": 0.02698,
+          "error_raw_norm": 0.01724
+        },
+        {
+          "name": "plate_bl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_bl",
+          "model_xyz": [
+            -0.36,
+            1.6886,
+            0.8055
+          ],
+          "real": [
+            0.625,
+            0.54
+          ],
+          "projected": [
+            0.7366,
+            0.5233
+          ],
+          "error_norm": 0.17968,
+          "error_raw_norm": 0.11284
+        },
+        {
+          "name": "plate_br",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_br",
+          "model_xyz": [
+            -0.03,
+            1.6886,
+            0.8055
+          ],
+          "real": [
+            0.75,
+            0.535
+          ],
+          "projected": [
+            0.674,
+            0.5321
+          ],
+          "error_norm": 0.12163,
+          "error_raw_norm": 0.07604
+        },
+        {
+          "name": "plate_center",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_center",
+          "model_xyz": [
+            -0.195,
+            1.6886,
+            0.888
+          ],
+          "real": [
+            0.685,
+            0.495
+          ],
+          "projected": [
+            0.7066,
+            0.492
+          ],
+          "error_norm": 0.03473,
+          "error_raw_norm": 0.0218
+        },
+        {
+          "name": "plate_tl",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tl",
+          "model_xyz": [
+            -0.36,
+            1.6886,
+            0.9705
+          ],
+          "real": [
+            0.625,
+            0.455
+          ],
+          "projected": [
+            0.7378,
+            0.4535
+          ],
+          "error_norm": 0.18046,
+          "error_raw_norm": 0.11279
+        },
+        {
+          "name": "plate_tr",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "plate_tr",
+          "model_xyz": [
+            -0.03,
+            1.6886,
+            0.9705
+          ],
+          "real": [
+            0.75,
+            0.45
+          ],
+          "projected": [
+            0.6751,
+            0.4591
+          ],
+          "error_norm": 0.12035,
+          "error_raw_norm": 0.07545
+        },
+        {
+          "name": "rear_bumper_bottom_center",
+          "region": "bumpers_plate",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_bumper_bottom_center",
+          "model_xyz": [
+            0.0,
+            1.6414,
+            0.24
+          ],
+          "real": [
+            0.69,
+            0.805
+          ],
+          "projected": [
+            0.6515,
+            0.7781
+          ],
+          "error_norm": 0.06959,
+          "error_raw_norm": 0.047
+        },
+        {
+          "name": "rear_bumper_bottom_far",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_bumper_bottom_far",
+          "model_xyz": [
+            -0.62,
+            1.6414,
+            0.24
+          ],
+          "real": [
+            0.85,
+            0.76
+          ],
+          "projected": [
+            0.7652,
+            0.7428
+          ],
+          "error_norm": 0.13723,
+          "error_raw_norm": 0.08652
+        },
+        {
+          "name": "rear_bumper_bottom_near",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_bumper_bottom_near",
+          "model_xyz": [
+            0.62,
+            1.6414,
+            0.24
+          ],
+          "real": [
+            0.455,
+            0.845
+          ],
+          "projected": [
+            0.5162,
+            0.82
+          ],
+          "error_norm": 0.10242,
+          "error_raw_norm": 0.06611
+        },
+        {
+          "name": "rear_bumper_corner_near",
+          "region": "bumpers_plate",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_bumper_corner_near",
+          "model_xyz": [
+            0.71,
+            1.5968,
+            0.45
+          ],
+          "real": [
+            0.45,
+            0.72
+          ],
+          "projected": [
+            0.4831,
+            0.7225
+          ],
+          "error_norm": 0.0531,
+          "error_raw_norm": 0.03323
+        },
+        {
+          "name": "rear_gate_bottom_center",
+          "region": "rear_face",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "rear_gate_bottom_center",
+          "model_xyz": [
+            0.0,
+            1.634,
+            0.55
+          ],
+          "real": [
+            0.69,
+            0.735
+          ],
+          "projected": [
+            0.6514,
+            0.6429
+          ],
+          "error_norm": 0.1266,
+          "error_raw_norm": 0.09984
+        },
+        {
+          "name": "rear_gate_bottom_far",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_bottom_far",
+          "model_xyz": [
+            -0.6,
+            1.634,
+            0.55
+          ],
+          "real": [
+            0.835,
+            0.72
+          ],
+          "projected": [
+            0.7621,
+            0.6191
+          ],
+          "error_norm": 0.16817,
+          "error_raw_norm": 0.1245
+        },
+        {
+          "name": "rear_gate_bottom_near",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_bottom_near",
+          "model_xyz": [
+            0.6,
+            1.634,
+            0.55
+          ],
+          "real": [
+            0.545,
+            0.745
+          ],
+          "projected": [
+            0.5203,
+            0.6711
+          ],
+          "error_norm": 0.09701,
+          "error_raw_norm": 0.07786
+        },
+        {
+          "name": "rear_gate_handle",
+          "region": "rear_face",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_gate_handle",
+          "model_xyz": [
+            -0.195,
+            1.6886,
+            0.73
+          ],
+          "real": [
+            0.705,
+            0.565
+          ],
+          "projected": [
+            0.7055,
+            0.5602
+          ],
+          "error_norm": 0.00587,
+          "error_raw_norm": 0.00487
+        },
+        {
+          "name": "rear_glass_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_bl",
+          "model_xyz": [
+            0.585,
+            1.6381,
+            1.095
+          ],
+          "real": [
+            0.545,
+            0.46
+          ],
+          "projected": [
+            0.5276,
+            0.4095
+          ],
+          "error_norm": 0.06675,
+          "error_raw_norm": 0.05346
+        },
+        {
+          "name": "rear_glass_bottom_center",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_bottom_center",
+          "model_xyz": [
+            0.0,
+            1.6905,
+            1.033
+          ],
+          "real": [
+            0.69,
+            0.465
+          ],
+          "projected": [
+            0.6701,
+            0.4317
+          ],
+          "error_norm": 0.0511,
+          "error_raw_norm": 0.03878
+        },
+        {
+          "name": "rear_glass_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_br",
+          "model_xyz": [
+            -0.585,
+            1.6381,
+            1.095
+          ],
+          "real": [
+            0.84,
+            0.465
+          ],
+          "projected": [
+            0.7645,
+            0.3982
+          ],
+          "error_norm": 0.14493,
+          "error_raw_norm": 0.10079
+        },
+        {
+          "name": "rear_glass_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_tl",
+          "model_xyz": [
+            0.585,
+            1.6154,
+            1.598
+          ],
+          "real": [
+            0.545,
+            0.175
+          ],
+          "projected": [
+            0.5236,
+            0.1649
+          ],
+          "error_norm": 0.03632,
+          "error_raw_norm": 0.02367
+        },
+        {
+          "name": "rear_glass_top_center",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_top_center",
+          "model_xyz": [
+            0.0,
+            1.6678,
+            1.598
+          ],
+          "real": [
+            0.685,
+            0.175
+          ],
+          "projected": [
+            0.6673,
+            0.1778
+          ],
+          "error_norm": 0.02846,
+          "error_raw_norm": 0.01788
+        },
+        {
+          "name": "rear_glass_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_glass_tr",
+          "model_xyz": [
+            -0.585,
+            1.6154,
+            1.598
+          ],
+          "real": [
+            0.825,
+            0.185
+          ],
+          "projected": [
+            0.762,
+            0.1911
+          ],
+          "error_norm": 0.10102,
+          "error_raw_norm": 0.06326
+        },
+        {
+          "name": "rear_quarter_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_right_bl",
+          "model_xyz": [
+            0.7,
+            1.065,
+            1.105
+          ],
+          "real": [
+            0.41,
+            0.42
+          ],
+          "projected": [
+            0.3553,
+            0.3982
+          ],
+          "error_norm": 0.09137,
+          "error_raw_norm": 0.05889
+        },
+        {
+          "name": "rear_quarter_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_right_br",
+          "model_xyz": [
+            0.695,
+            1.47,
+            1.105
+          ],
+          "real": [
+            0.5,
+            0.425
+          ],
+          "projected": [
+            0.4555,
+            0.4034
+          ],
+          "error_norm": 0.07574,
+          "error_raw_norm": 0.04944
+        },
+        {
+          "name": "rear_quarter_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_right_tl",
+          "model_xyz": [
+            0.64,
+            1.065,
+            1.585
+          ],
+          "real": [
+            0.43,
+            0.205
+          ],
+          "projected": [
+            0.3708,
+            0.1838
+          ],
+          "error_norm": 0.09809,
+          "error_raw_norm": 0.06289
+        },
+        {
+          "name": "rear_quarter_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_quarter_window_right_tr",
+          "model_xyz": [
+            0.635,
+            1.445,
+            1.585
+          ],
+          "real": [
+            0.5,
+            0.19
+          ],
+          "projected": [
+            0.4654,
+            0.1746
+          ],
+          "error_norm": 0.05838,
+          "error_raw_norm": 0.03789
+        },
+        {
+          "name": "rear_spoiler_far_tip",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_spoiler_far_tip",
+          "model_xyz": [
+            -0.55,
+            1.675,
+            1.688
+          ],
+          "real": [
+            0.845,
+            0.165
+          ],
+          "projected": [
+            0.773,
+            0.1513
+          ],
+          "error_norm": 0.11632,
+          "error_raw_norm": 0.07326
+        },
+        {
+          "name": "rear_spoiler_near_tip",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_spoiler_near_tip",
+          "model_xyz": [
+            0.55,
+            1.675,
+            1.688
+          ],
+          "real": [
+            0.545,
+            0.14
+          ],
+          "projected": [
+            0.5492,
+            0.1197
+          ],
+          "error_norm": 0.02525,
+          "error_raw_norm": 0.02071
+        },
+        {
+          "name": "rear_spoiler_top_center",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "rear_spoiler_top_center",
+          "model_xyz": [
+            0.0,
+            1.675,
+            1.688
+          ],
+          "real": [
+            0.695,
+            0.135
+          ],
+          "projected": [
+            0.67,
+            0.1368
+          ],
+          "error_norm": 0.04011,
+          "error_raw_norm": 0.0251
+        },
+        {
+          "name": "roof_front_visible",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "roof_front_top",
+          "model_xyz": [
+            0.55,
+            -0.46,
+            1.688
+          ],
+          "real": [
+            0.27,
+            0.215
+          ],
+          "projected": [
+            0.1096,
+            0.1767
+          ],
+          "error_norm": 0.26066,
+          "error_raw_norm": 0.16487
+        },
+        {
+          "name": "roof_highest_visible",
+          "region": "roof",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "roof_highest",
+          "model_xyz": [
+            0.0,
+            0.4,
+            1.735
+          ],
+          "real": [
+            0.5,
+            0.125
+          ],
+          "projected": [
+            0.3727,
+            0.152
+          ],
+          "error_norm": 0.2063,
+          "error_raw_norm": 0.13016
+        },
+        {
+          "name": "roof_rear_top_near",
+          "region": "roof",
+          "role": "calibration",
+          "source": "model",
+          "canonical": "roof_rear_top",
+          "model_xyz": [
+            0.55,
+            1.53,
+            1.71
+          ],
+          "real": [
+            0.545,
+            0.135
+          ],
+          "projected": [
+            0.5091,
+            0.1144
+          ],
+          "error_norm": 0.06262,
+          "error_raw_norm": 0.04145
+        },
+        {
+          "name": "side_skirt_bottom_mid",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_bottom_mid",
+          "model_xyz": [
+            0.72,
+            0.0275,
+            0.18
+          ],
+          "real": [
+            0.29,
+            0.73
+          ],
+          "projected": [
+            0.1494,
+            0.7371
+          ],
+          "error_norm": 0.22509,
+          "error_raw_norm": 0.14076
+        },
+        {
+          "name": "side_skirt_front",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_front",
+          "model_xyz": [
+            0.72,
+            -0.8,
+            0.2
+          ],
+          "real": [
+            0.255,
+            0.655
+          ],
+          "projected": [
+            0.0273,
+            0.6878
+          ],
+          "error_norm": 0.36647,
+          "error_raw_norm": 0.23007
+        },
+        {
+          "name": "side_skirt_rear",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "side_skirt_rear",
+          "model_xyz": [
+            0.72,
+            0.855,
+            0.2
+          ],
+          "real": [
+            0.325,
+            0.795
+          ],
+          "projected": [
+            0.3033,
+            0.7822
+          ],
+          "error_norm": 0.03801,
+          "error_raw_norm": 0.02521
+        },
+        {
+          "name": "slide_rail_front_end",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_front_end",
+          "model_xyz": [
+            0.735,
+            0.985,
+            0.685
+          ],
+          "real": [
+            0.5,
+            0.59
+          ],
+          "projected": [
+            0.3281,
+            0.5823
+          ],
+          "error_norm": 0.27516,
+          "error_raw_norm": 0.17205
+        },
+        {
+          "name": "slide_rail_rear_start",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "slide_rail_rear_start",
+          "model_xyz": [
+            0.73,
+            1.455,
+            0.685
+          ],
+          "real": [
+            0.415,
+            0.585
+          ],
+          "projected": [
+            0.4415,
+            0.6033
+          ],
+          "error_norm": 0.04781,
+          "error_raw_norm": 0.03224
+        },
+        {
+          "name": "sliding_door_handle",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_handle",
+          "model_xyz": [
+            0.725,
+            0.355,
+            0.935
+          ],
+          "real": [
+            0.365,
+            0.445
+          ],
+          "projected": [
+            0.2043,
+            0.4587
+          ],
+          "error_norm": 0.25764,
+          "error_raw_norm": 0.16128
+        },
+        {
+          "name": "sliding_door_rear_seam_bottom",
+          "region": "side_body",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_door_rear_seam_bottom",
+          "model_xyz": [
+            0.72,
+            1.02,
+            0.2
+          ],
+          "real": [
+            0.41,
+            0.73
+          ],
+          "projected": [
+            0.3389,
+            0.7944
+          ],
+          "error_norm": 0.1376,
+          "error_raw_norm": 0.09597
+        },
+        {
+          "name": "sliding_window_bl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_right_bl",
+          "model_xyz": [
+            0.7,
+            0.265,
+            1.105
+          ],
+          "real": [
+            0.34,
+            0.42
+          ],
+          "projected": [
+            0.1939,
+            0.3897
+          ],
+          "error_norm": 0.23652,
+          "error_raw_norm": 0.14918
+        },
+        {
+          "name": "sliding_window_br",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_right_br",
+          "model_xyz": [
+            0.7,
+            0.975,
+            1.105
+          ],
+          "real": [
+            0.405,
+            0.425
+          ],
+          "projected": [
+            0.335,
+            0.3972
+          ],
+          "error_norm": 0.11681,
+          "error_raw_norm": 0.07529
+        },
+        {
+          "name": "sliding_window_tl",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_right_tl",
+          "model_xyz": [
+            0.64,
+            0.265,
+            1.585
+          ],
+          "real": [
+            0.345,
+            0.25
+          ],
+          "projected": [
+            0.2078,
+            0.2002
+          ],
+          "error_norm": 0.22749,
+          "error_raw_norm": 0.14595
+        },
+        {
+          "name": "sliding_window_tr",
+          "region": "glass",
+          "role": "evaluation",
+          "source": "model",
+          "canonical": "sliding_window_right_tr",
+          "model_xyz": [
+            0.64,
+            0.975,
+            1.585
+          ],
+          "real": [
+            0.405,
+            0.235
+          ],
+          "projected": [
+            0.3503,
+            0.1859
+          ],
+          "error_norm": 0.10546,
+          "error_raw_norm": 0.07349
+        }
+      ],
+      "silhouette": {
+        "status": "skipped",
+        "reason": "no model mask image (--mask-dir / <photo_id>.png)"
+      }
+    }
+  ]
+}
