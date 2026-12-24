@@ -74,6 +74,11 @@ import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
 import { TERRAIN_GLSL } from './Terrain.ts'
 import { CITY_DISTRICT_GLSL } from './cityDistrict.ts'
+import {
+  buildingLitRatio,
+  buildingWindowGlow,
+  setNightEmissionFromSky,
+} from './nightEmission.ts'
 
 export const FACADE_NAMES = [
   'オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫',
@@ -361,8 +366,10 @@ const fragmentShader = /* glsl */ `
   // 住宅8-23時 / オフィス8-22時＋残業の尾 / 店舗・官公庁10-20時 /
   // 教育・文化厚生8-18時 / 倉庫・工場は夜勤で薄く点き続ける / 宿泊24時間。
   // 深夜（23時〜5時）に向けて住宅・オフィスの残り明かりも段階的に消える。
-  float deepNight = (hour >= 23.0 || hour < 5.0)
-    ? max(smoothstep(23.0, 24.5, hour), 1.0 - smoothstep(2.0, 5.0, hour)) : 0.0;
+  // 0時跨ぎで跳ばないよう12時起点の24〜36時へ写す（nightEmission.ts と同じ式。
+  // 従来は23:59→0:00で約0.74→1.0へ跳び、残り明かりが一段落ちていた）
+  float hourT = hour < 12.0 ? hour + 24.0 : hour;
+  float deepNight = smoothstep(23.0, 24.5, hourT) * (1.0 - smoothstep(26.0, 29.0, hourT));
   float actHome = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(23.0, 23.5, hour));
   float actWork = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(20.0, 20.5, hour));
   float actOffice = smoothstep(7.5, 8.0, hour) * (1.0 - smoothstep(22.0, 22.5, hour));
@@ -741,8 +748,10 @@ const fragmentShader = /* glsl */ `
       // 点灯パターン: 建物全体の稼働率 × 階ごとの偏り（オフィスは階単位で明暗が分かれる）
       float density = litRatio * litScale * mix(0.4, 1.35, hash(vec3(sd * 7.0, 5.0, 9.0)));
       // にぎやかさで夜の点灯率に地域差を付ける（繁華街は窓が多く、郊外・住宅地は静か。
-      // busy は住宅・倉庫で既に0.2倍済み。点灯上限0.92と窓色の上限は従来どおり）
-      density *= 0.85 + 0.5 * busy;
+      // busy は住宅・倉庫で既に0.2倍済み。点灯上限0.92と窓色の上限は従来どおり。
+      // Muse35: 繁華街1.35→1.50倍で発光密度を上げ、住宅地は0.85→0.82で静かに。
+      // nightEmission.ts windowBusyFactor と同じ式）
+      density *= 0.82 + 0.68 * busy;
       if (homeLike < 0.5) density *= 0.3 + 1.25 * hash(vec3(id.y, sd * 47.0, 2.0));
       else density *= 0.75 + 0.5 * hash(vec3(id.y, sd * 47.0, 2.0));
       if (style == 6) density *= 0.55; // 工場・倉庫は窓が少なく、点く窓は下で明るくする
@@ -807,6 +816,11 @@ const fragmentShader = /* glsl */ `
       float fade = 1.0 - smoothstep(0.12, 0.38, max(fwCell.x, fwCell.y));
       float area = (win.y - win.x) * (win.w - win.z);
       vec3 avg = mix(wall, mix(glass, wc, clamp(density, 0.0, 1.0)), area);
+      // 遠景のフェイクグロー（Muse35）: 点灯窓のにじみを平均色へ薄く足し、
+      // 遠くの繁華街が点の集合ではなく明かりの面として読めるようにする。
+      // 加算は wc（上限1.0）×点灯率（上限0.92）×面積×0.35 で最大約0.08。
+      // ブルーム閾値1.35には触れず、低・中画質でも同じく効く
+      avg += wc * clamp(density, 0.0, 0.92) * area * 0.35 * windowGlow;
       col = avg;
 
       if (fade > 0.02) {
@@ -1291,11 +1305,23 @@ const fragmentShader = /* glsl */ `
         #endif
       }
 
+      // 近景のフェイクグロー（Muse35）: 点灯窓の周囲の壁へ明かりを薄くにじませる。
+      // 窓矩形をセル単位で0.09広げた帯だけに加算し、上限は wc×0.10（EMISSIVE_CAPS.windowHalo）。
+      // 追加ジオメトリ・追加テクスチャなしで、低・中画質（LITE含む）でも効く
+      {
+        float halo = step(win.x - 0.09, f.x) * step(f.x, win.y + 0.09)
+          * step(win.z - 0.09, f.y) * step(f.y, win.w + 0.09) * (1.0 - inWin);
+        col += wc * lit * halo * fade * windowGlow * 0.10;
+      }
+
       // ---- 繁華街の看板（にぎやかさ busy に比例して増える。窓の細部より遠くまで見える） ----
       if (busy > 0.04 && bh > 7.0) {
         float signFade = 1.0 - smoothstep(0.06, 0.45, max(fwUv.x, fwUv.y));
         // 夜の店の明かり（遅くまで営業する店が多いので 10〜24時）
-        float actLate = smoothstep(9.5, 10.0, hour) * (1.0 - smoothstep(23.6, 23.95, hour)) + (1.0 - smoothstep(0.0, 0.5, hour)) * 0.6;
+        // 0時跨ぎで跳ばない（従来は23:57→0:00で0→0.6へ跳んでいた。
+        // nightEmission.ts lateActivityFactor と同じ式）
+        float hourL = hour < 9.5 ? hour + 24.0 : hour;
+        float actLate = smoothstep(9.5, 10.0, hourL) * (1.0 - smoothstep(23.6, 24.4, hourL));
         float glow = 0.3 * day + 0.14 + 0.68 * windowGlow * mix(0.05, 1.0, actLate);
         vec3 over = col;
         float overA = 0.0;
@@ -1445,9 +1471,15 @@ export function applySkyToBuildings(mat: THREE.ShaderMaterial, sky: SkyState): v
   u.lightColor.value.copy(sky.lightColor).multiplyScalar(sky.lightIntensity)
   u.hemiSky.value.copy(sky.hemiSky).multiplyScalar(sky.hemiIntensity)
   u.hemiGround.value.copy(sky.hemiGround).multiplyScalar(sky.hemiIntensity)
-  // 夜は3割ほどの窓に明かり、昼はまばらで暗め
-  u.litRatio.value = 0.1 + 0.22 * sky.night
-  u.windowGlow.value = 0.25 + 0.75 * sky.night
+  // 夜は3割ほどの窓に明かり、昼はまばらで暗め。
+  // Muse35: 駆動を night（太陽高度-1〜-9度）から cityLights（+2〜-4度）へ
+  // 前倒しし、街灯が点く頃から窓も点き始めて夕暮れの段差をなくす。
+  // 昼の窓明かりは0.25→0.18へ沈め、夜の上限（litRatio0.34/windowGlow1.0）は
+  // 従来とほぼ同じに保つ。曇天の上乗せは Game 側がこの後に足す（従来どおり）。
+  // あわせて店看板・建物名看板と共有する発光度（nightEmission.ts）を更新する
+  u.litRatio.value = buildingLitRatio(sky.cityLights)
+  u.windowGlow.value = buildingWindowGlow(sky.cityLights)
+  setNightEmissionFromSky(sky)
   u.hour.value = sky.hour
   u.day.value = sky.day
   u.skyColor.value.copy(sky.horizon)
