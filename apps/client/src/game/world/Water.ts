@@ -204,9 +204,12 @@ export class Water {
   private tier: WaterTier = 1
   /** 常駐タイル（キー -> メッシュ群と近傍判定グリッド） */
   private tiles = new Map<string, { group: THREE.Group; edgeGrid: Set<string> }>()
-  /** 取得中・構築待ちのタイルキー */
+  /** 取得中・構築待ちのタイルキー（旧形式の全域分は '__legacy'） */
   private pending = new Set<string>()
   private buildQueue: { key: string; data: WaterData }[] = []
+  /** 取得・構築に失敗したタイルの再試行時刻（毎フレーム叩かない） */
+  private failedTiles = new Map<string, number>()
+  private disposed = false
   private tileSet: ReadonlySet<string>
   private lastFocus: { x: number; z: number; radius: number } | null = null
   /** 水面シェーダーと泡帯で共有する uniform（同じオブジェクトを両方に渡す） */
@@ -509,7 +512,10 @@ export class Water {
     })
     // 旧形式（manifest 無し）では全域分を1タイルとして構築キューへ入れる。
     // 新規データでは近傍タイルだけを update で読み込む
-    if (legacyData) this.buildQueue.push({ key: '__legacy', data: legacyData })
+    if (legacyData) {
+      this.pending.add('__legacy')
+      this.buildQueue.push({ key: '__legacy', data: legacyData })
+    }
   }
 
   /** タイル1枚分の水面＋泡帯メッシュを作って常駐させる */
@@ -557,7 +563,15 @@ export class Water {
     while (this.buildQueue.length > 0) {
       const item = this.buildQueue.shift()!
       this.pending.delete(item.key)
-      this.buildTile(item.key, item.data)
+      try {
+        this.buildTile(item.key, item.data)
+        this.failedTiles.delete(item.key)
+      } catch (e) {
+        // 構築に失敗したタイルは少し待ってから取得し直す（例外を
+        // update の外へ漏らすと残りのキューもそのフレームで止まる）
+        console.warn(`[水面] タイル ${item.key} の構築に失敗しました。後で再試行します。`, e)
+        this.failedTiles.set(item.key, Date.now() + 10_000)
+      }
       if (performance.now() >= deadline) break
     }
     if (!this.manifest) return
@@ -565,16 +579,35 @@ export class Water {
     // 海の水平線が途切れないよう、視距離より広め・最低6kmを常駐させる
     const radius = Math.max(6000, viewDistance + cell)
     const last = this.lastFocus
-    if (last && Math.hypot(focus.x - last.x, focus.z - last.z) < cell / 2 &&
+    // 失敗タイルの再試行時刻が来ていたら、中心が動いていなくても洗い直す
+    const retryDue = [...this.failedTiles.values()].some((t) => t <= Date.now())
+    if (last && !retryDue && Math.hypot(focus.x - last.x, focus.z - last.z) < cell / 2 &&
         Math.abs(radius - last.radius) < 1) return
     this.lastFocus = { x: focus.x, z: focus.z, radius }
+    const now = Date.now()
     const wanted = new Set(waterTilesInRadius(this.manifest, this.tileSet, focus.x, focus.z, radius))
     for (const key of wanted) {
       if (this.tiles.has(key) || this.pending.has(key)) continue
+      if ((this.failedTiles.get(key) ?? 0) > now) continue
       this.pending.add(key)
       void loadWaterTile(this.baseUrl, key).then((data) => {
-        if (data) this.buildQueue.push({ key, data })
-        else this.pending.delete(key)
+        if (this.disposed) {
+          this.pending.delete(key)
+          return
+        }
+        if (!data) {
+          this.pending.delete(key)
+          this.failedTiles.set(key, Date.now() + 10_000)
+          return
+        }
+        this.failedTiles.delete(key)
+        // 取得中に常駐範囲の外へ出ていたら構築しない（戻ったら
+        // waterData のキャッシュからすぐ組み直せる）
+        if (!this.inKeepRange(key)) {
+          this.pending.delete(key)
+          return
+        }
+        this.buildQueue.push({ key, data })
       })
     }
     // 常駐範囲＋1セル分より外のタイルは捨てる（境界での出入りを繰り返さない）
@@ -584,7 +617,23 @@ export class Water {
     for (const key of [...this.tiles.keys()]) {
       if (!keep.has(key)) this.dropTile(key)
     }
-    this.buildQueue = this.buildQueue.filter((item) => keep.has(item.key))
+    // 構築待ちのまま範囲外になった分も捨てる。pending からも必ず外す
+    // （外し忘れると、そのタイルは二度と取得されず水面が欠けたままになる）
+    this.buildQueue = this.buildQueue.filter((item) => {
+      if (keep.has(item.key)) return true
+      this.pending.delete(item.key)
+      return false
+    })
+  }
+
+  /** タイルが現在の常駐範囲（取得半径＋1セル）に入っているか */
+  private inKeepRange(key: string): boolean {
+    if (!this.manifest || !this.lastFocus) return true
+    const cell = this.manifest.cell
+    const [tx, tz] = key.split('_').map(Number)
+    const nx = Math.max(tx * cell, Math.min(this.lastFocus.x, (tx + 1) * cell))
+    const nz = Math.max(tz * cell, Math.min(this.lastFocus.z, (tz + 1) * cell))
+    return Math.hypot(nx - this.lastFocus.x, nz - this.lastFocus.z) <= this.lastFocus.radius + cell
   }
 
   /**
@@ -597,6 +646,23 @@ export class Water {
     if (manifest) return new Water(baseUrl, manifest, null)
     const legacy = await loadWaterLegacy(baseUrl)
     return legacy ? new Water(baseUrl, null, legacy) : null
+  }
+
+  /** 最終処理ダイアログ用: 取得中・構築待ちの水面タイル数 */
+  get pendingWork(): number {
+    return this.pending.size
+  }
+
+  /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
+  dispose(): void {
+    this.disposed = true
+    for (const key of [...this.tiles.keys()]) this.dropTile(key)
+    this.buildQueue = []
+    this.pending.clear()
+    this.failedTiles.clear()
+    // 法線テクスチャは textures.ts の共有キャッシュなので捨てない
+    this.material.dispose()
+    this.foamMaterial.dispose()
   }
 
   /** 画質段階（0=低〜3=最高）。変わったときだけシェーダーを作り直す */
@@ -624,6 +690,7 @@ export class Water {
   }
 
   update(time: number, sky: SkyState, focus?: THREE.Vector3, viewDistance = 2600): void {
+    if (this.disposed) return
     if (focus) this.updateTiles(focus, viewDistance)
     else if (this.buildQueue.length > 0) this.updateTiles(new THREE.Vector3(), viewDistance)
     const u = this.uniforms
