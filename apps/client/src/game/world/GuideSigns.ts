@@ -68,6 +68,7 @@ import {
 } from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
+import { roadTextPlacements } from './roadMarkings/roadText.ts'
 
 /** 壁（ガードレール）の高さ。RoadBuilder の PARAPET と同じ */
 const WALL_TOP = 1.0
@@ -217,6 +218,8 @@ interface Spec {
   spanR?: number
   /** トンネル内の小型看板（天井から吊るす）／トンネル内で壁の内側へ寄せた路線番号標識 */
   tunnel?: boolean
+  /** 路面文字（marking のみ。止まれ・バス専用・速度数字等。矢印なしで文字だけ描く） */
+  roadText?: string
   key: string
 }
 
@@ -342,7 +345,7 @@ export class GuideSigns {
   private readonly autoStart: boolean
   private disposedFlag = false
   private initialPlannedFlag = false
-  private initialJobsLeft = 4
+  private initialJobsLeft = 5
   private plannedWaiters: ((planned: boolean) => void)[] = []
   private pumpHandle: unknown = null
   private pumpUsesRaf = false
@@ -390,6 +393,7 @@ export class GuideSigns {
     this.queue.enqueue('guide-blue', 20, this.buildBlueSignsSteps(), settleInitial)
     this.queue.enqueue('guide-blue-dest', 30, this.buildBlueDestSteps(), settleInitial)
     this.queue.enqueue('guide-route', 40, this.buildRouteSignsSteps(), settleInitial)
+    this.queue.enqueue('guide-road-text', 45, this.buildRoadTextSteps(), settleInitial)
     this.schedulePump()
   }
 
@@ -909,6 +913,50 @@ export class GuideSigns {
 
   private static gridKey(x: number, z: number, cell: number): number {
     return (Math.floor(x / cell) + 32768) * 65536 + (Math.floor(z / cell) + 32768)
+  }
+
+  /**
+   * 路面文字（止まれ・バス専用/優先・最高速度数字）。
+   * データのある規制だけを描く（roadMarkings/roadText.ts）。初期計画は
+   * 常駐エッジ分、addEdges では追加エッジ分だけを足す。
+   */
+  private *buildRoadTextSteps(onlyIds?: Set<number>): Generator<void, void, void> {
+    const net = this.net
+    let scan = 0
+    for (const e of net.simEdges) {
+      if (++scan % 1024 === 0) yield
+      if (onlyIds && !onlyIds.has(e.id)) continue
+      if (e.link) continue
+      const placements = roadTextPlacements(e)
+      for (const pl of placements) {
+        const off = RoadNetwork.laneOffset(e, pl.lane)
+        const ms = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+        net.sample(e, pl.at, off, ms)
+        // 近傍に同じ文字が既にあれば重複させない（addEdges の再投入対策）
+        let dup = false
+        this.specsNear(ms.x, ms.z, 8, (sp) => {
+          if (sp.roadText === pl.text && Math.hypot(sp.x - ms.x, sp.z - ms.z) < 8) {
+            dup = true
+            return true
+          }
+          return false
+        })
+        if (dup) continue
+        this.addSpec({
+          kind: 'marking',
+          x: ms.x,
+          y: ms.y + 0.07,
+          z: ms.z,
+          yaw: Math.atan2(-ms.dz, ms.dx),
+          w: 1.7,
+          h: 8,
+          panels: [],
+          span: 0,
+          roadText: pl.text,
+          key: `rt|${pl.text}`,
+        })
+      }
+    }
   }
 
   private *buildJunctionGridSteps(): Generator<void, void, void> {
@@ -2275,6 +2323,7 @@ export class GuideSigns {
     function* job(): Generator<void, void, void> {
       yield* self.buildBlueSignsSteps(only)
       yield* self.buildBlueDestSteps(only)
+      yield* self.buildRoadTextSteps(only.ids)
     }
     this.queue.enqueue('guide-add-edges', 25, job(), () => this.queuedAddEdges.delete(dedupeKey))
     this.schedulePump()
@@ -2285,7 +2334,8 @@ export class GuideSigns {
     if (this.disposedFlag) return
     const before = this.specs.length
     this.specs = this.specs.filter((sp) => {
-      if (sp.kind !== 'blue' && sp.kind !== 'blueDest') return true
+      // 青・道路名・路面文字は近傍分だけ保持（緑・路線番号・分岐路面標示は残す）
+      if (sp.kind !== 'blue' && sp.kind !== 'blueDest' && !sp.roadText) return true
       return Math.hypot(sp.x - x, sp.z - z) <= keepRadius + 1000
     })
     if (this.specs.length === before) return
@@ -2693,6 +2743,23 @@ export class GuideSigns {
       ctx.scale(factor, factor)
       ctx.clearRect(0, 0, 512, 128)
       ctx.fillStyle = 'rgba(235,235,228,0.88)'
+      if (s.roadText) {
+        // 路面文字: 運転者視点で読めるよう進行方向（右）へ縦長に伸ばす。
+        // 文字は進行方向の先から読む向きに並ぶ（実物の路面文字と同じ）
+        ctx.save()
+        ctx.translate(256, 64)
+        ctx.scale(2.6, 1)
+        ctx.font = 'bold 72px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(s.roadText, 0, 2)
+        ctx.restore()
+        const tex = new THREE.CanvasTexture(c)
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.anisotropy = 8
+        this.textures.set(s.key, { tex, refs: 1 })
+        return tex
+      }
       // 矢印（右が進行方向）
       ctx.beginPath()
       ctx.moveTo(500, 64)
