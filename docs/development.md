@@ -112,6 +112,11 @@ tools/
   plateau/building-signs.ts 建物名の看板を置く建物の壁（位置・外向き・幅・高さ）を決める（buildings/signs.json）
   plateau/rooftop-billboards.ts 繁華街のビルの屋上に置く広告塔の位置・向き・大きさを決める（buildings/billboards.json）
   plateau/road-structures.ts 高架・JCT の構造物を建物として拾った棟の表（roadStructuresData.ts）を作る
+  plateau/road-overlap.ts 車道にはみ出した建物を全域で数え、足元（LOD1・LOD2）を車道に沿って切る（docs/r4-opus8.md）
+  plateau/roadOverlap.ts 上の判定と切り取りの本体（副作用なし）。plateau/roadContext.ts・road-segments.ts は車道の区間と標高の用意、plateau/bldgTile.ts は建物タイルの読み書き
+  plateau/refit-walls.ts 切った壁へ店先・建物名看板・屋上広告を寄せる。plateau/refit-shells.ts は大型施設の外装とランドマークを同じ規則で切る
+  test-r4-opus8-road-overlap.ts 建物×道路の判定・切り取りの検証（実データの再現例は plateau/fixtures/road-overlap.json）
+  qa/r4-opus8-shots.mjs  建物タイルだけを差し替えて、代表地点を同じ構図で撮る
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png / icon.ico）
   bench-expand.ts       範囲拡大（metro12／kanto1to3）を見越したデータ量・network.bin版1/版2・地形・構築メモリの計測と外挿見積もり（--networkでRoadNetwork構築も実測）
@@ -328,6 +333,10 @@ npm run data:toll
 # → apps/client/src/game/world/roadStructuresData.ts
 # （道路ネットワークか建物タイルを作り直したら続けて実行。約15秒）
 npm run data:road-structures
+
+# 車道にはみ出した建物の切り取り（data:road か data:bldg を作り直したら必ず実行。約3分）
+npm run data:road-overlap        # 数えるだけ（一覧は work/r4-opus8/report.json）
+npm run data:road-overlap:write  # 建物タイル・店先・看板・大型施設・ランドマークを書き換える
 ```
 
 - `extras/*.json`（`npm run data:extras`）は、2026-12-13 の棚卸しで挙がった未取り込み候補14カテゴリの取得済みデータです。内訳は送電鉄塔等704件、橋名・トンネル名6,211件（bridge:name 668・tunnel:name 84・名前付き橋/トンネル区間5,459）、踏切・ホーム6,131件（踏切657・ホーム5,474。public_transport=platform を含む）、バス停・バス路線5,374件（バス停4,659・路線715）、地下鉄1,785件（線1,118・駅599・路線68）、地名1,960件、スポーツ面2,610件、店・施設属性41,727件（opening_hours / brand / operator / name:en / wikidata のいずれかを持つ shop/amenity 等。中心点のみ）、駐車場属性・区画4,251件、自転車・歩行者網17,717件（steps 8,493・cyclewayタグ3,749・pedestrian 2,689・sidewalkタグ2,443・cycleway 343。footway 全件は重いため含めない）、barrier 9,066件、小さい取りこぼし30,954件（住所19,824・入口3,504・消火栓/消火器等・無名の神社仏閣/公園/史跡/オフィス等・広告物・ヘリポート・路上盤・監視カメラ等。中心点のみ）、建物属性13,858件（building:part 11,175・色/屋根形状/素材2,683）、道路属性46,613件（surface 46,257・turn:lanes 356）です。形式はカテゴリごとに `{"items": [{"id", "t"（n/w/r）, "k"（種別）, "x", "z"（代表点）, "pts"（線・面の外形、1.5m簡略化）?, "lines"（relation の構成線）?, "stops"（路線の停留所点列）?, "tags"（描画・検索に使う分だけ）}]}` で、件数とファイル一覧は `extras/index.json` にまとめています。1.6MBを超えるカテゴリは `{カテゴリ}-01.json` 等に分割します（大きいJSONはpushが413になるため。橋名・トンネル名だけは分割前にpush済みのため単一ファイルのままです）。**描画側は地下鉄（地図の拡大表示）とバス停（ポール＋名前入り看板）と、attributes の opening_hours を切り出した opening-hours.json による店・施設の明かりの点け消しと、地名・住所点から作った address.json による抜き打ちイベントと配達／タクシー依頼の住所表示だけ実装済みで、残りは未実装です**（残りはデータだけ先に用意し、将来の描画・検索・MOB に使う前提。読まない分は初期読み込み量に影響しません）

@@ -817,7 +817,16 @@ for (const [key, t] of tiles) {
   writeFileSync(join(out1, `${key}.bin`), encodeLod1(t.lod1))
   if (t.lod2.length > 0) {
     writeFileSync(join(out1, `${key}_h.bin`), encodeLod1(t.lod2))
-    const b2 = encodeLod2(t.lod2, x * TILE_SIZE - MARGIN, z * TILE_SIZE - MARGIN)
+    // 原点より外側の頂点は 0 に切り詰められて壁がつぶれるので、100m より大きく
+    // はみ出す棟（駅・大型施設。一都三県で16棟）があるタイルは原点を外へ出す
+    let ox = x * TILE_SIZE - MARGIN, oz = z * TILE_SIZE - MARGIN
+    for (const b of t.lod2) {
+      for (let i = 0; i < b.pos.length; i += 3) {
+        if (b.pos[i] < ox) ox = Math.floor(b.pos[i])
+        if (b.pos[i + 2] < oz) oz = Math.floor(b.pos[i + 2])
+      }
+    }
+    const b2 = encodeLod2(t.lod2, ox, oz)
     writeFileSync(join(out2, `${key}.bin`), b2)
     bytes2 += b2.length
   }

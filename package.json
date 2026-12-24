@@ -37,7 +37,7 @@
     "data:bridges": "node tools/run-data.mjs --label data:bridges --out work/plateau/bridge_decks.bin -- python3 tools/plateau/extract_bridges.py work/13100_tokyo23-ku_2022_citygml_1_2_op.zip work/plateau/bridge_decks.bin",
     "data:bldg": "node tools/run-data.mjs --label data:bldg --out-dir apps/client/public/data/bldg --out-dir apps/client/public/data/bldg2 -- node tools/plateau/convert-bldg.ts work/plateau/bldg apps/client/public/data --landuse apps/client/public/data/landuse/landuse.json --shops apps/client/public/data/shops/shops.json --osm-buildings apps/client/public/data/buildings/osm-buildings.json",
     "data:plateau-inventory": "node tools/plateau/inventory.ts",
-    "data": "npm run data:road && npm run data:bldg && npm run data:setback",
+    "data": "npm run data:road && npm run data:bldg && npm run data:road-overlap:write && npm run data:setback",
     "data:rail": "node tools/run-data.mjs --label data:rail --out apps/client/public/data/rail/rail.json -- python3 tools/osm/extract_rail.py apps/client/public/data/rail/rail.json --terrain apps/client/public/data/terrain/heightmap.json",
     "data:terrain": "node tools/run-data.mjs --label data:terrain --out apps/client/public/data/terrain/heightmap.json --out-dir apps/client/public/data/water -- python3 tools/terrain/extract_terrain.py apps/client/public/data/terrain/heightmap.json apps/client/public/data/water",
     "data:stations": "node tools/run-data.mjs --label data:stations --out apps/client/public/data/rail/stations.json -- python3 tools/osm/extract_stations.py apps/client/public/data/rail/stations.json",
@@ -67,6 +67,8 @@
     "data:boundaries": "node tools/run-data.mjs --label data:boundaries --out apps/client/public/data/extras/boundaries.json -- python3 tools/osm/extract_boundaries.py apps/client/public/data/extras/boundaries.json",
     "data:toll": "node tools/run-data.mjs --label data:toll --out apps/client/src/game/world/tollBoothsData.ts --out apps/client/public/data/extras/toll.json -- python3 tools/osm/extract_toll.py",
     "data:road-structures": "node tools/run-data.mjs --label data:road-structures --out apps/client/src/game/world/roadStructuresData.ts -- node tools/plateau/road-structures.ts apps/client/public/data/road/network.bin apps/client/public/data/bldg apps/client/src/game/world/roadStructuresData.ts",
+    "data:road-overlap": "node --max-old-space-size=5000 tools/plateau/road-overlap.ts apps/client/public/data --report work/r4-opus8/report.json",
+    "data:road-overlap:write": "npm run data:road-overlap -- --write && node tools/plateau/refit-walls.ts apps/client/public/data --write && node tools/plateau/refit-shells.ts apps/client/public/data apps/client/src/game/world/landmarkFit.ts --write",
     "assets:trees": "npm --prefix tools/assets install --no-audit --no-fund && npx -y freegame3d@1 download model/town-street-tree-kit model/nature-tree-seasonal-kit model/nature-tree-cherry-kit model/nature-tree-broadleaf-kit model/nature-tree-japan-conifer-kit model/nature-tree-mediterranean-broadleaf-kit --out work/assets/freegame3d && node tools/assets/build-tree-glb.mjs work/assets/freegame3d apps/client/public/assets/models/tree/street-trees.glb"
   },
   "engines": {
