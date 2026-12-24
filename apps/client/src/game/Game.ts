@@ -129,6 +129,11 @@ import { OutputGradePass } from './rendering/outputGradePass.ts'
 import { createGtaoComposite } from './rendering/gtaoComposite.ts'
 import { prepareSceneForRender, useManualMatrixUpdate } from './rendering/frameRender.ts'
 import { precompilePassMaterials } from './rendering/shaderWarmup.ts'
+import { ResourceLedger } from './memory/ledger.ts'
+import { OffFrameMeter, UploadBudgetQueue, uploadFrameBudget } from './performance/uploadBudget.ts'
+import { GpuUploader, UploadGate } from './performance/gpuUpload.ts'
+import { RoadTileSlicer } from './performance/roadTileSlicer.ts'
+import { deferTiles } from './performance/deferTiles.ts'
 import { LongTaskMonitor } from './performance/longTasks.ts'
 import { FrameSpikeRecorder, resolutionBreakdown, type FrameParts } from './performance/frameDiagnostics.ts'
 import { shadowMapTypeFor } from './rendering/shadowType.ts'
@@ -374,6 +379,23 @@ export class Game {
   private spikeRecorder = new FrameSpikeRecorder()
   private prevFrameParts: FrameParts = { stream: 0, region: 0, traffic: 0, reflect: 0, render: 0, otherCpu: 0 }
   private hasPrevFrameParts = false
+  /**
+   * 生成・GPU 転送の共通予算（R4。performance/uploadBudget.ts）。行列はこれ1つで、
+   * 路面・店・施設のタイル生成と、路面・建物の形状の転送が同じ1フレームの予算を分け合う
+   */
+  private uploadQueue = new UploadBudgetQueue()
+  private gpuUploader: GpuUploader | null = null
+  private uploadGate: UploadGate | null = null
+  private roadSlicer: RoadTileSlicer | null = null
+  /** ジャンプ先のタイルの保護を、移れなかった場合も含めて終える時刻 */
+  private roadGuardUntil = 0
+  /** フレームの外で走る建物の反映・標識の計画の時間。次のフレームの予算から引く */
+  private offFrame = new OffFrameMeter()
+  private leaveFrame = (): void => { this.offFrame.inFrame = false }
+  /** 直近フレームで共通予算が使った時間（ms。frameParts.stream の内数） */
+  private uploadMs = 0
+  /** 送った形状の推定バイト数（表示用。テクスチャ・描画先を含まない下限値） */
+  private uploadLedger = new ResourceLedger()
   /** 直近のメモリ判定（診断表示用。なぜこの段階かを答える） */
   private lastMemoryDecision: PressureDecision | null = null
   private lastMemoryBudget: AdaptiveBudget | null = null
@@ -435,6 +457,8 @@ export class Game {
     junctionGen?: Generator<void, ExtendJunctionsResult, void>
     junctionExt?: ExtendJunctionsResult
   }[] = []
+  /** 遠ざかった範囲の片付けの残り（1フレームに分けて進める） */
+  private evictionSteps: (() => void)[] = []
   /** 直近ジャンプの時刻。先読み半径を少しずつ広げて読み込みを均す */
   private jumpRampAt = -Infinity
   private index!: RoadIndex
@@ -675,7 +699,7 @@ export class Game {
         cpuMs: this.perf.cpu, submitMs: this.perf.render, gpuMs: this.gpuTimer?.emaMs ?? null,
         frameMs: this.perf.frame, peakMs: this.peakFrameMs, stalls: this.stalls,
         low1: this.frameStats.low1Fps(performance.now()), ...this.frameParts, ...this.memorySample(),
-        ...(periodic ? { frame: this.frameStats.snapshot(performance.now()), longTasks: this.longTasks.snapshot(), spikes: this.spikeRecorder.snapshot() } : {}),
+        ...(periodic ? { frame: this.frameStats.snapshot(performance.now()), longTasks: this.longTasks.snapshot(), spikes: this.spikeRecorder.snapshot(), uploads: this.uploadQueue.stats() } : {}),
         memory: this.lastMemoryDecision ? {
           level: this.lastMemoryLevel, stage: this.lastMemoryDecision.stage,
           targetStage: this.lastMemoryDecision.targetStage, dominant: this.lastMemoryDecision.dominant,
@@ -692,6 +716,7 @@ export class Game {
       this.peakFrameMs = 0
       this.stalls = 0
       this.longTasks.reset()
+      this.uploadQueue.resetPeaks()
     }
   }
   /** プレイヤー名の変更をゲームサーバーへ送り直す監視（ダイアログを「反映する」以外で閉じた場合や、アカウント同期で名前が替わった場合も追随する） */
@@ -1121,6 +1146,10 @@ export class Game {
             focus: { x: this.streamCx, z: this.streamCz, front: this.streamFront },
           })
           this.scene.add(this.guideSigns.root)
+          // 案内標識の計画は独自の rAF で進む。時間を共通予算へ申告する
+          const signJobs = this.guideSigns['queue']
+          const pumpSigns = signJobs.pump.bind(signJobs)
+          signJobs.pump = (budgetMs) => this.offFrame.run('案内標識', () => pumpSigns(budgetMs))
           this.regSigns = new RegSigns(this.net)
           this.scene.add(this.regSigns.root)
           if (!boundaries) {
@@ -1152,6 +1181,7 @@ export class Game {
       { label: '店の看板を読み込み中…', run: async () => {
         const shops = await Shops.load(`${DATA}/shops/shops.json`, this.net, this.terrain)
         if (shops && !this.disposed) {
+          this.deferShopTiles(shops)
           this.shops = shops
           this.scene.add(shops.group)
         }
@@ -1180,6 +1210,7 @@ export class Game {
         // 学校・郵便局・警察・病院などの施設名看板（データがなければ何も出ない）
         const facilities = await Facilities.load(`${DATA}/facilities/facilities.json`, this.net, this.terrain)
         if (facilities && !this.disposed) {
+          this.deferFacilityTiles(facilities)
           this.facilities = facilities
           this.scene.add(facilities.group)
         }
@@ -1188,6 +1219,7 @@ export class Game {
         // ガソリンスタンド・ディーラー・整備工場（データがなければ何も出ない）
         const auto = await Facilities.load(`${DATA}/facilities/auto.json`, this.net, this.terrain, false)
         if (auto && !this.disposed) {
+          this.deferFacilityTiles(auto)
           this.autoFacilities = auto
           this.scene.add(auto.group)
         }
@@ -1247,6 +1279,12 @@ export class Game {
       boundaries,
     })
     this.scene.add(this.roads.root)
+    this.gpuUploader = new GpuUploader(this.renderer)
+    this.uploadGate = new UploadGate(this.gpuUploader, this.uploadQueue, this.uploadLedger)
+    this.roadSlicer = new RoadTileSlicer({
+      roads: this.roads, queue: this.uploadQueue, uploader: this.gpuUploader, ledger: this.uploadLedger,
+      onTile: () => this.refreshRoadTiles(),
+    })
     this.setLoading('roads', 1)
     this.setLoading('propsRailway', 0, '小物と鉄道を組み立て中…')
     await this.yieldToPaint()
@@ -1261,6 +1299,11 @@ export class Game {
     this.setLoading('buildings', 0, '建物を読み込み中…')
     await this.yieldToPaint()
     this.buildings = new Buildings(`${DATA}/bldg`, this.terrain)
+    // 建物の反映は Worker の返答ごとにフレームの外で走る。反映そのものは止めず、
+    // かかった時間を次のフレームの予算から引き、形状の転送だけを共通予算で分ける
+    const applyBuildings = this.buildings['drainApply'].bind(this.buildings)
+    this.buildings['drainApply'] = (fromTimer) => this.offFrame.run('建物の反映', () => applyBuildings(fromTimer))
+    this.uploadGate?.watch(this.buildings.root, '建物の転送', () => this.streamFocus())
     await this.buildings.init()
     // 配達・タクシーの集荷地点／配送先を、立体の建物が入っていない地域に
     // 選ばないための判定（地図のグレーアウト・サーバーイベントと同じ判定。
@@ -1459,6 +1502,8 @@ export class Game {
     this.setLoading('finishing', 0.85, '初回描画の準備中…')
     await this.yieldToPaint()
     this.updateCamera(1)
+    await this.primeRoadTiles(10000)
+    if (this.disposed || this.graphicsLost) return
     await this.compileShaders(30000)
     if (this.disposed || this.graphicsLost) return
     // 開発用：ブラウザのコンソールから window.__game で中身を見られるようにする
@@ -4676,8 +4721,9 @@ export class Game {
     const detail = () => Math.min(this.quality.roadRadius, this.quality.detailRadius) * radiusScale()
     q.push(
       () => {
-        this.roads.update(this.streamCx, this.streamCz, this.quality.roadRadius * radiusScale(), this.streamFront)
-        this.collectRoadMaterials()
+        this.refreshRoadTiles()
+        // もう要らない場所の生成を取り消す（ジャンプ・遠ざかり）
+        this.uploadQueue.advanceGeneration()
       },
       () => this.buildings.update(this.streamCx, this.streamCz, this.quality.buildingRadius * radiusScale(), this.quality.lod2Radius * radiusScale(), this.streamFront),
       () => this.buildingCollider.update(this.streamCx, this.streamCz),
@@ -4701,6 +4747,75 @@ export class Game {
       () => this.parks?.update(this.streamCx, this.streamCz, detail()),
     )
     this.streamTasks = q.slice()
+  }
+
+  /** 店の看板タイルを、1回の更新でまとめて作らず共通予算で1枚ずつ作る */
+  private deferShopTiles(shops: Shops): void {
+    shops['buildTile'] = deferTiles({
+      queue: this.uploadQueue, kind: '店', build: shops['buildTile'].bind(shops),
+      layers: [shops['signLayers'], shops['awningLayers']],
+      alive: (t) => !t.built && shops['tiles'].includes(t),
+      distance: (t) => this.focusDistance(t.cx, t.cz),
+      discard: (t) => shops['disposeTile'](t),
+    })
+  }
+
+  /** 施設の看板タイル（給油所・コンビニ等の自動配置も同じ仕組み） */
+  private deferFacilityTiles(facilities: Facilities): void {
+    facilities['buildTile'] = deferTiles({
+      queue: this.uploadQueue, kind: '施設', layers: [facilities['layers']],
+      build: (t) => { facilities['buildTileInner'](t); t.built = true },
+      alive: (t) => {
+        if (t.built) return false
+        for (const v of facilities['tiles'].values()) if (v === t) return true
+        return false
+      },
+      distance: (t) => this.focusDistance(t.cx, t.cz),
+      discard: (t) => facilities['disposeTile'](t),
+    })
+  }
+
+  private focusDistance(x: number, z: number): number {
+    const f = this.streamFocus()
+    return Math.hypot(x - f.x, z - f.z)
+  }
+
+  private streamFocus(): { x: number; z: number } {
+    return Number.isNaN(this.streamCx) ? this.player.position : { x: this.streamCx, z: this.streamCz }
+  }
+
+  /**
+   * 路面タイルの要・不要、表示範囲、LOD を当て直す。生成そのものは
+   * roadSlicer が共通予算で進めるので、ここは待ち行列へ入れるだけで軽い
+   */
+  private refreshRoadTiles(): void {
+    const { x, z } = this.streamFocus()
+    const scale = memoryRadiusScale(this.memoryStage) * (this.regionStream?.lagging ? 0.85 : 1)
+    this.roads.update(x, z, this.quality.roadRadius * scale, this.streamFront)
+    this.collectRoadMaterials()
+    // 先に作った移動先のタイルは、そこが更新の中心になるまで守る。移った直後は
+    // まだ元の場所が中心なので、すぐ外すと足元の路面が捨てられる
+    if (!this.pendingJump && this.roadSlicer) {
+      if (performance.now() > this.roadGuardUntil) this.roadSlicer.protect(null)
+      else this.roadSlicer.releaseGuardAt(x, z)
+    }
+  }
+
+  /**
+   * 読み込み画面が出ている間に、足元まわりの路面を作っておく。以前は最初の
+   * 1フレームで4枚以上をまとめて作り、そのフレームだけで数秒止まることがあった。
+   * 材質も揃うので、続くシェーダーの事前コンパイルの対象にもなる
+   */
+  private async primeRoadTiles(timeoutMs: number): Promise<void> {
+    const started = performance.now()
+    this.refreshRoadTiles()
+    while (this.roadSlicer?.pending && !this.disposed && !this.graphicsLost) {
+      const spent = performance.now() - started
+      if (spent > timeoutMs) break
+      this.uploadQueue.drain(16, 16 * 1024 * 1024)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    console.info(`[読み込み] 足元の路面: ${Math.round(performance.now() - started)}ms（残り${this.roadSlicer?.pending ?? 0}枚）`)
   }
 
   /**
@@ -5080,19 +5195,24 @@ export class Game {
           this.integrationJobs.push({ result, cx, cz, stage: 0 })
         },
         onEvict: (ids, removed, x, z, keepRadius) => {
+          // 道路番号から道路を引く索引は、番号が消えるのと同時に外す
           this.index.evictEdges(ids)
-          this.roads.layout.evictEdges(ids)
-          this.roads.evictStreamed(ids, x, z, keepRadius)
-          this.signals?.evictEdges(ids, x, z, keepRadius)
-          this.medianWarnings?.evictFar(x, z, keepRadius)
-          this.escortLights?.evictFar(x, z, keepRadius)
-          this.guideSigns?.evictFar(x, z, keepRadius)
-          this.regSigns?.evictFar(x, z, keepRadius, removed)
-          this.props?.evictFar(x, z, keepRadius, ids)
           new EdgeGrid(this.net).evictEdges(ids)
           evictRoadSegCells(this.net, x, z, keepRadius)
-          evictJunctions(this.net, x, z, keepRadius + 1000)
           this.deliveryCandidateGrid = null
+          // 残りは数km先の見えない物の片付け。まとめると1フレームで数百msになる
+          // ため、1系統ずつ分ける（順番は変えない。processIntegrationJobs）
+          this.evictionSteps.push(
+            () => this.roads.layout.evictEdges(ids),
+            () => this.roadSlicer!.evictStreamed(ids, x, z, keepRadius),
+            () => this.signals?.evictEdges(ids, x, z, keepRadius),
+            () => this.medianWarnings?.evictFar(x, z, keepRadius),
+            () => this.escortLights?.evictFar(x, z, keepRadius),
+            () => this.guideSigns?.evictFar(x, z, keepRadius),
+            () => this.regSigns?.evictFar(x, z, keepRadius, removed),
+            () => this.props?.evictFar(x, z, keepRadius, ids),
+            () => evictJunctions(this.net, x, z, keepRadius + 1000),
+          )
         },
       },
     )
@@ -5229,8 +5349,18 @@ export class Game {
    * ジャンプ準備中は移動先に近いジョブを優先する
    */
   private processIntegrationJobs(budgetMs: number): void {
-    if (!this.integrationJobs.length) return
     const started = performance.now()
+    // 片付けを先に終える。同じ道路が戻ってきたとき、統合（追加）の後に
+    // 古い片付けが走って消してしまわないように、順番を守る
+    while (this.evictionSteps.length) {
+      try {
+        this.evictionSteps.shift()!()
+      } catch (e) {
+        console.warn('[道路タイル] 遠ざかった範囲の片付けに失敗しました（走行は続けます）', e)
+      }
+      if (performance.now() - started >= budgetMs) return
+    }
+    if (!this.integrationJobs.length) return
     const focus = this.pendingJump?.target ?? this.player.position
     // 同期処理中は基準点が動かないため、キュー全体のソートは1回で足りる。
     this.integrationJobs.sort((a, b) =>
@@ -5265,7 +5395,11 @@ export class Game {
       const phase = job.phase ?? 0
       if (phase === 0) {
         if (job.result) {
-          addRoadSegEdges(this.net, job.result.added)
+          const added = job.result.added
+          const end = Math.min(added.length, cursor + 1000)
+          addRoadSegEdges(this.net, added.slice(cursor, end))
+          job.cursor = end
+          if (end < added.length) return false
           job.junctionGen = extendJunctionsSteps(
             this.net,
             job.cx,
@@ -5315,7 +5449,7 @@ export class Game {
       }
       if (phase === 4) {
         const near = job.nearResident ?? []
-        const end = Math.min(near.length, cursor + 3000)
+        const end = Math.min(near.length, cursor + 500)
         this.index.addEdges(near.slice(cursor, end))
         job.cursor = end
         if (end < near.length) return false
@@ -5325,7 +5459,9 @@ export class Game {
       }
       if (phase === 5 && job.result) {
         const added = job.result.added
-        const end = Math.min(added.length, cursor + 3000)
+        // 1本ごとに、計算済みの配置すべてと近さを比べる（配置数×本数）。
+        // 3,000本ずつだと1回で400ms級になったため細かく刻む（R4 実測）
+        const end = Math.min(added.length, cursor + 200)
         this.roads.layout.addEdges(added.slice(cursor, end))
         job.cursor = end
         if (end < added.length) return false
@@ -5335,7 +5471,7 @@ export class Game {
       }
       if (job.result && job.junctionExt) {
         const ext = job.junctionExt
-        this.roads.addStreamed(job.result.added, ext.added, ext.removed, ext.touchedEdgeIds, job.cx, job.cz)
+        this.roadSlicer!.addStreamed(job.result.added, ext.added, ext.removed, ext.touchedEdgeIds, job.cx, job.cz)
         job.junctionExt = undefined
       }
       return true
@@ -5421,9 +5557,20 @@ export class Game {
       // 入力も描画も止まってブラウザが固まって見えるため）
       const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
       try {
+        // 路面は共通予算で少しずつ作る。移る前に足元が揃うまで待ち、
+        // その間、今いる場所の更新で移動先のタイルが捨てられないよう守る
+        this.roadSlicer?.protect({ x: t.x, z: t.z, radius: this.quality.roadRadius })
         this.roads.update(t.x, t.z, this.quality.roadRadius, null)
+        const waitFrom = performance.now()
+        do {
+          await nextFrame()
+          if (this.disposed || seq !== this.jumpPrepSeq) return
+          const waited = performance.now() - waitFrom
+          // 立つ場所の1枚は必ず待つ。周りは待たせすぎない範囲で待つ（遅い端末向け）
+          const within = waited < 2000 ? 700 : waited < 5000 ? 300 : 0
+          if (waited > 15000 || !this.roadSlicer?.missingAt(t.x, t.z, within)) break
+        } while (true)
         this.collectRoadMaterials()
-        await nextFrame()
         if (this.disposed || seq !== this.jumpPrepSeq) return
         this.buildings.update(t.x, t.z, this.quality.buildingRadius, this.quality.lod2Radius, null)
         await nextFrame()
@@ -5450,6 +5597,7 @@ export class Game {
         this.showNotice('ジャンプ先の道路データを読み込めませんでした（その場に留まります）')
       }
     } finally {
+      this.roadGuardUntil = performance.now() + 3000
       // 自分の準備が最新のときだけ表示と保留を片付ける（後発のジャンプ
       // 準備や通常ジャンプが既に引き継いでいたら触らない）
       if (seq === this.jumpPrepSeq && this.pendingJump?.seq === seq) {
@@ -5477,6 +5625,11 @@ export class Game {
   private loop = (timestamp?: number): void => {
     if (this.disposed || this.graphicsLost) return
     const frameStart = performance.now()
+    // 前のフレームとの間に、フレームの外で走った処理（途中で例外が出ても
+    // 計測が止まらないよう、抜けたことはマイクロタスクで知る）
+    const off = this.offFrame.take()
+    this.offFrame.inFrame = true
+    queueMicrotask(this.leaveFrame)
     this.timer.update(timestamp)
     const rawDt = this.timer.getDelta()
     // 次のフレームは最初に頼む（途中で例外が出ても止まらないように）。
@@ -5496,7 +5649,7 @@ export class Game {
         const fp = this.prevFrameParts
         const attributed = fp.stream + fp.traffic + fp.reflect + fp.render + fp.otherCpu
         console.info(
-          `[画面] 長いフレーム ${Math.round(prevMs)}ms（前フレーム内訳: 読み込み${fp.stream.toFixed(1)}［地域${fp.region.toFixed(1)}］・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}・描画提出${fp.render.toFixed(1)}・その他CPU${fp.otherCpu.toFixed(1)}・未帰属${Math.max(0, prevMs - attributed).toFixed(1)}ms［GC/非同期完了/GPU待ち等の候補］、GPU平均${this.gpuTimer?.emaMs != null ? `${this.gpuTimer.emaMs.toFixed(1)}ms` : '計測なし'}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
+          `[画面] 長いフレーム ${Math.round(prevMs)}ms（前フレーム内訳: 読み込み${fp.stream.toFixed(1)}［地域${fp.region.toFixed(1)}］・MOB${fp.traffic.toFixed(1)}・反射${fp.reflect.toFixed(1)}・描画提出${fp.render.toFixed(1)}・その他CPU${fp.otherCpu.toFixed(1)}・うち共通予算${this.uploadMs.toFixed(1)}・フレーム外${off.ms.toFixed(1)}${off.detail ? `［${off.detail}］` : ''}・未帰属${Math.max(0, prevMs - attributed - off.ms).toFixed(1)}ms［GC/非同期完了/GPU待ち等の候補］、GPU平均${this.gpuTimer?.emaMs != null ? `${this.gpuTimer.emaMs.toFixed(1)}ms` : '計測なし'}、動的解像度${this.dynRes.scale.toFixed(2)}、解像度変更${this.resizeCount}回）`,
         )
       }
     }
@@ -5817,7 +5970,17 @@ export class Game {
       : this.frameBudget(5, 3, 1.5)
     this.prevFrameMs = rawDt * 1000
     this.frameParts.region = regionMs
-    this.frameParts.stream = regionMs + this.runStreamTasks(streamBudget - regionMs, minimumTasks)
+    this.frameParts.stream = regionMs + this.runStreamTasks(streamBudget - regionMs - off.ms, minimumTasks)
+    // 路面の生成と形状の転送。ほかの読み込みとフレーム外の処理が使った残りで進める
+    const target = this.pendingJump?.target
+    const share = uploadFrameBudget({
+      baseMs: streamBudget, usedMs: this.frameParts.stream, offFrameMs: off.ms, frameMs: rawDt * 1000,
+      oldestWaitMs: this.uploadQueue.oldestWaitMs(), loading: this.finalLoading !== null,
+      urgent: !!this.roadSlicer && (this.roadSlicer.missingAt(p.x, p.z) || (!!target && this.roadSlicer.missingAt(target.x, target.z, 300))),
+      stale: !!this.roadSlicer?.busyAt(p.x, p.z),
+    })
+    this.uploadMs = this.uploadQueue.drain(share.ms, share.bytes).elapsedMs
+    this.frameParts.stream += this.uploadMs
     const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
     this.frameParts.traffic = performance.now() - trafficStart
@@ -6416,11 +6579,13 @@ export class Game {
         maxPixels: this.memoryPixelCap(),
       })
       const spike = this.spikeRecorder.snapshot()
+      const up = this.uploadQueue.stats()
       hud.perfDetail =
         `解像度内訳 ユーザー×${bd.userScale.toFixed(2)} 動的×${bd.dynamicScale.toFixed(2)} メモリ×${bd.memoryScale.toFixed(2)}` +
         `${Number.isFinite(bd.pixelCapScale) ? ` 画素上限×${bd.pixelCapScale.toFixed(2)}` : ''} → ×${bd.effective.toFixed(2)}（要因:${bd.limiter}）` +
         ` / 実描画 ${Math.round(w * bd.effective)}x${Math.round(h * bd.effective)}` +
         (spike.worstMs > 0 ? ` / 最長${Math.round(spike.worstMs)}ms（主因:${spike.dominantPart} 未帰属${Math.round(spike.worstUnattributedMs)}ms）` : '') +
+        ` / 共通予算 待ち${up.queued}件・1回の最大${up.maxStepMs.toFixed(1)}ms${up.maxStepKind ? `（${up.maxStepKind}）` : ''}・最長待ち${(up.maxWaitMs / 1000).toFixed(1)}秒・形状${Math.round((this.uploadLedger.snapshot(0).gpuEstimatedBytes) / 1048576)}MB以上` +
         (this.dynRes.lastReason ? ` / 動的:${this.dynRes.lastReason}` : '')
       const d = this.lastMemoryDecision
       hud.memoryDetail = d && this.lastMemoryBudget
@@ -6502,6 +6667,12 @@ export class Game {
     window.removeEventListener('pointermove', this.onPointerMove)
     window.removeEventListener('pointerup', this.onPointerUp)
     window.removeEventListener('pointercancel', this.onPointerUp)
+    // 途中の形状と待ち行列を先に片付ける（各系統の破棄はそのあと）
+    this.uploadGate?.dispose()
+    this.roadSlicer?.dispose()
+    this.uploadQueue.clear()
+    this.gpuUploader?.dispose()
+    this.uploadLedger.clear()
     this.guideSigns?.dispose()
     this.guideSigns = null
     this.medianWarnings?.dispose()

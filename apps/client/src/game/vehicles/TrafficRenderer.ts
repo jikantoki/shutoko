@@ -14,6 +14,8 @@
  * カリング: 車種ごとに毎フレーム表示範囲の boundingSphere を更新して
  * 視錐台・影カメラで切れるようにし、台数0の部品は visible=false にする。
  * ホイールは遠くでは見分けがつかないので WHEEL_DISTANCE 以内だけ詰める。
+ * 110m の簡略モデル切り替えと 70m のナンバー表示にはヒステリシスを付け、
+ * 接地影は全台まとめた楕円1描画命令で出す（mob/mobLod.ts。docs/r4-muse42.md）。
  *
  * 位置・向き・舵角・車体の傾きは mob/mobMotion.ts（経路に沿った補間と二輪モデル）、
  * ヘッドライトの路面照射は mob/mobHeadlights.ts が受け持つ（docs/r3-claude-mob-realism.md）。
@@ -44,6 +46,7 @@ import type { Obstacle } from './PlayerCar.ts'
 import { MAX_LEAD, MobMotion, type MobPose } from './mob/mobMotion.ts'
 import { ackermann, mobSpec, type MobSpec } from './mob/mobSpec.ts'
 import { BEAM_RANGE, MobHeadlights } from './mob/mobHeadlights.ts'
+import { contactShadowAlpha, contactShadowScale, nextFarState, nextPlateState, } from './mob/mobLod.ts'
 
 /**
  * 車種ごとのインスタンス容量の合計の目安。
@@ -63,9 +66,11 @@ function capacityFor(type: number): number {
   const totalWeight = VEHICLE_TYPES.reduce((a, v) => a + v.weight, 0)
   return Math.max(80, Math.round((TOTAL_CAPACITY * t.weight) / totalWeight))
 }
-/** ナンバーを付ける距離（これより遠いと読めないので省く） */
-const PLATE_DISTANCE = 70
 const PLATE_CAPACITY = 600
+/** 接地影を描く台数の上限（260m以内だけ描くので通常はこれよりずっと少ない） */
+const CONTACT_CAPACITY = 1400
+/** ウィンカー（全車種まとめた BatchedMesh）の容量。260m以内で点いている分だけ */
+const INDICATOR_CAPACITY = 1600
 /** ホイールを詰める距離（m）。これより遠い車はボディ・ガラス・ライトだけ */
 const WHEEL_DISTANCE = 400
 /**
@@ -74,9 +79,6 @@ const WHEEL_DISTANCE = 400
  * 全車種を BatchedMesh 2つ（車体・灯火）に入れて描画命令を2回（影を入れて3回）にする。
  * ナンバーは70m以内、障害物収集は描画とは別に190mまで行うので影響しない
  */
-const FAR_LOD_M = 110
-/** 簡略モデルとの切り替えの遊び（m）。境目の車が毎フレーム切り替わってちらつかないように */
-const FAR_LOD_SLACK_M = 5
 /** 簡略モデルの車にもウィンカーを出す距離（m） */
 const INDICATOR_DISTANCE = 260
 const FAR_CAPACITY = 3600
@@ -283,6 +285,8 @@ interface TypeMeshes {
   frontWheelX: number
   /** この車種のインスタンス容量 */
   capacity: number
+  /** 車種番号（ウィンカーの形状引きに使う） */
+  type: number
   body: Part
   wheels: Part
   /** 後輪（リアドラムの車種は奥の面がドラム） */
@@ -403,6 +407,12 @@ export class TrafficRenderer {
   private rearGlassMat: THREE.MeshStandardMaterial
   private plates: Part
   private plateIndex: UploadAttr
+  /** 接地影（全車種まとめて1つの InstancedMesh。低・中画質は影マップが無く浮いて見えるため） */
+  private contact: Part
+  private contactAlpha: UploadAttr
+  private contactUsed = 0
+  /** setNight で受けた夜の度合い（接地影の濃さに使う） */
+  private night01 = 0
   private snap: TrafficSnapshot | null = null
   /** 届いた交通データ（古い順。最大 SNAP_BUFFER 個） */
   private snaps: BufferedSnap[] = []
@@ -422,6 +432,7 @@ export class TrafficRenderer {
   private tm2 = new THREE.Matrix4()
   private rm = new THREE.Matrix4()
   private pm = new THREE.Matrix4()
+  private cm = new THREE.Matrix4()
   /** 経路に沿った補間・向き・舵角・車体の傾き */
   private motion: MobMotion
   private specs: MobSpec[] = []
@@ -430,6 +441,7 @@ export class TrafficRenderer {
   /** スロットごとの状態（タイヤの回転角・簡略モデルか・ブレーキランプの残り時間・最後のウィンカー） */
   private spin = new Float32Array(0)
   private farState = new Uint8Array(0)
+  private plateState = new Uint8Array(0)
   private brakeHold = new Float32Array(0)
   private lastIndicator = new Uint8Array(0)
   /** 車の番号 → 装備（mobCarOptions の結果。番号で決まるので使い回す） */
@@ -471,6 +483,22 @@ export class TrafficRenderer {
   private farLightMatrixDirty: UploadAttr | null = null
   private farLightColorDirty: UploadAttr | null = null
   /** 遠方モデルの広がり（boundingSphere 用。視錐台・影カメラで切れるようにする） */
+  /** ウィンカー全車種まとめた BatchedMesh（車種×左右で描くと繁華街で描画命令が18回前後になるため1回に） */
+  private indBatch: THREE.BatchedMesh | null = null
+  private indMat: THREE.MeshBasicMaterial | null = null
+  /** 車種×左右 → 形状番号（[type*2]=左, [type*2+1]=右。-1 = なし） */
+  private indGeo: number[] = []
+  private indIds: number[] = []
+  private indIdGeo: number[] = []
+  private indUsed = 0
+  private indShown = 0
+  private indMatrixDirty: UploadAttr | null = null
+  private indMinX = 0
+  private indMaxX = 0
+  private indMinY = 0
+  private indMaxY = 0
+  private indMinZ = 0
+  private indMaxZ = 0
   private farMinX = 0
   private farMaxX = 0
   private farMinY = 0
@@ -552,6 +580,7 @@ export class TrafficRenderer {
       this.meshes.push({
         geo,
         capacity,
+        type: i,
         body: parts[0],
         wheels: parts[1],
         rearWheels: parts[2],
@@ -596,10 +625,54 @@ export class TrafficRenderer {
     platesMesh.visible = false
     this.plates = makePart(platesMesh)
     this.root.add(platesMesh)
+
+    // 接地影（車体の真下の楕円。坂・高架・トンネルでも車と同じ姿勢・高さに置くので浮かない。
+    // 影マップは拡大せず、描画命令は全台まとめて1回・1台2三角形）
+    const contactGeo = new THREE.PlaneGeometry(1, 1)
+    contactGeo.rotateX(-Math.PI / 2)
+    const contactAlphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(CONTACT_CAPACITY), 1)
+    contactGeo.setAttribute('aAlpha', contactAlphaAttr)
+    this.contactAlpha = makeUpload(contactAlphaAttr)
+    const contactMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      vertexShader: `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          float d = length((vUv - 0.5) * 2.0);
+          float a = smoothstep(1.0, 0.3, d);
+          gl_FragColor = vec4(0.0, 0.0, 0.0, a * a * vAlpha);
+        }`,
+    })
+    const contactMesh = new THREE.InstancedMesh(contactGeo, contactMat, CONTACT_CAPACITY)
+    contactMesh.frustumCulled = false
+    contactMesh.count = 0
+    contactMesh.visible = false
+    contactMesh.renderOrder = 1
+    this.contact = makePart(contactMesh)
+    this.root.add(contactMesh)
     this.specs = VEHICLE_TYPES.map((vt, i) => mobSpec(vt.name, vt.length, vt.width, this.meshes[i].geo))
     this.motion = new MobMotion(net, this.specs, isBicycleType)
     this.beams = new MobHeadlights()
     this.root.add(this.beams.mesh)
+    try {
+      this.buildIndicators()
+    } catch (e) {
+      console.warn('[MOB] ウィンカーの統合モデルを作れませんでした', e)
+      this.indBatch = null
+    }
     try {
       this.buildFarLod()
     } catch (e) {
@@ -607,6 +680,32 @@ export class TrafficRenderer {
       console.warn('[MOB] 遠くの車の簡略モデルを作れませんでした', e)
       this.farBody = this.farLights = null
     }
+  }
+
+  /** ウィンカー（左右×全車種）を1つの BatchedMesh にまとめる。作れたら車種別メッシュは描かない */
+  private buildIndicators(): void {
+    const geos: (THREE.BufferGeometry | null)[] = []
+    let verts = 0, idx = 0
+    for (const tm of this.meshes) {
+      for (const g of [tm.geo.indicatorsL, tm.geo.indicatorsR]) {
+        const plain = g && g.attributes.position.count > 0 ? plainGeometry(g, undefined, false) : null
+        geos.push(plain)
+        if (plain) { verts += plain.attributes.position.count; idx += plain.index?.count ?? plain.attributes.position.count }
+      }
+    }
+    if (verts === 0) return
+    this.indMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
+    this.indBatch = new THREE.BatchedMesh(INDICATOR_CAPACITY, verts, Math.max(3, idx), this.indMat)
+    this.indBatch.sortObjects = false
+    this.indBatch.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
+    this.indGeo = geos.map((g) => (g ? this.indBatch!.addGeometry(g) : -1))
+    const dummy = new THREE.BufferAttribute(new Float32Array(1), 1)
+    this.indMatrixDirty = { attr: dummy, flags: new Uint8Array(INDICATOR_CAPACITY), min: Infinity, max: -Infinity }
+    for (const g of geos) g?.dispose()
+    this.indBatch.visible = false
+    this.root.add(this.indBatch)
+    // 車種別のウィンカーメッシュは統合側で描くので外す（作れなかったときの受け皿として部品自体は残す）
+    for (const tm of this.meshes) this.root.remove(tm.indicatorsL.mesh, tm.indicatorsR.mesh)
   }
 
   /** 車種ごとの簡略モデルを作り、全車種まとめた BatchedMesh を用意する */
@@ -773,10 +872,12 @@ export class TrafficRenderer {
 
   /** 夜はライトを明るく、昼は控えめに */
   setNight(night: number): void {
+    this.night01 = night
     const level = 0.45 + 0.55 * night
     if (level !== this.nightLevel) {
       this.nightLevel = level
       this.lightsMat.color.setScalar(level)
+      this.indMat?.color.setScalar(level)
     }
     // 昼間はヘッドライトとフォグランプを消して走る（テールランプはそのまま）
     // （日の出・日の入りで行き来しないよう、消すときは少し低い明るさまで待つ）
@@ -951,9 +1052,13 @@ export class TrafficRenderer {
     this.audioVehicles.length = 0
     this.farUsed = 0
     this.farLightUsed = 0
+    this.indUsed = 0
+    this.indMinX = this.indMinY = this.indMinZ = Infinity
+    this.indMaxX = this.indMaxY = this.indMaxZ = -Infinity
     this.farMinX = this.farMinY = this.farMinZ = Infinity
     this.farMaxX = this.farMaxY = this.farMaxZ = -Infinity
     let plates = 0
+    this.contactUsed = 0
     this.motion.beginFrame(dt)
     this.beams.begin()
     // 自分の車も、後ろの車のヘッドライトをさえぎる
@@ -991,7 +1096,6 @@ export class TrafficRenderer {
       return e
     }
     const r2 = radius * radius
-    const plate2 = PLATE_DISTANCE * PLATE_DISTANCE
     const wheel2 = WHEEL_DISTANCE * WHEEL_DISTANCE
     let used = 0
     // 早期除外の上限: 描画半径と他車エンジン音の500mの大きい方。
@@ -1108,10 +1212,22 @@ export class TrafficRenderer {
       this.q.setFromEuler(this.e)
       this.p.set(pose.x, pose.y + 0.03, pose.z)
       this.m.compose(this.p, this.q, this.one)
-      // 詳細モデルと簡略モデルの切り替え（境目で行き来しないよう少し遊びを付ける）
-      const lodM = this.farState[slot] === 1 ? FAR_LOD_M - FAR_LOD_SLACK_M : FAR_LOD_M + FAR_LOD_SLACK_M
-      const far = d2 > lodM * lodM
+      // 詳細モデルと簡略モデルの切り替え（境目で行き来しないようヒステリシスを付ける）
+      const far = nextFarState(this.farState[slot] === 1, d2)
       this.farState[slot] = far ? 1 : 0
+      // 接地影（詳細・簡略のどちらでも。車と同じ姿勢行列に楕円の大きさを掛ける）
+      if (this.contactUsed < CONTACT_CAPACITY && ((far && this.farBody && !flashing) || tm.count < tm.capacity)) {
+        const alpha = contactShadowAlpha(Math.sqrt(d2), this.night01, pose.edge?.tunnel === true, bicycle)
+        if (alpha > 0) {
+          const sc = contactShadowScale(vt.length, vt.width)
+          this.tm2.makeScale(sc.x, 1, sc.z)
+          this.tm2.setPosition(0, 0.02, 0)
+          this.cm.multiplyMatrices(this.m, this.tm2)
+          writeMatrix(this.contact, this.contactUsed, this.cm)
+          writeScalar(this.contactAlpha, this.contactUsed, alpha)
+          this.contactUsed++
+        }
+      }
       // 遠くの車は簡略モデルでまとめて描く（パッシング中の車は光を見せるため詳細のまま）
       if (this.farBody && far && !flashing) {
         const farPaint = vt.name === 'truck' ? TRUCK_PAINT[id % TRUCK_PAINT.length] : paintForType(id, vt.name)
@@ -1206,7 +1322,9 @@ export class TrafficRenderer {
       used++
 
       // 近くの車にだけナンバーを付ける（前後2枚。自転車には付けない。画質によらず出す）
-      if (!bicycle && d2 < plate2 && plates + 2 <= PLATE_CAPACITY) {
+      const plateOn = !bicycle && nextPlateState(this.plateState[slot] === 1, d2)
+      this.plateState[slot] = plateOn ? 1 : 0
+      if (plateOn && plates + 2 <= PLATE_CAPACITY) {
         const idx = plateIndexFor(snap.id[i], vt.name)
         this.pm.multiplyMatrices(this.bm, tm.rearPlate)
         writeMatrix(this.plates, plates, this.pm)
@@ -1236,9 +1354,9 @@ export class TrafficRenderer {
   private growSlots(n: number): void {
     const size = Math.max(256, n, this.spin.length * 2)
     const spin = new Float32Array(size), hold = new Float32Array(size)
-    const far = new Uint8Array(size), ind = new Uint8Array(size)
-    spin.set(this.spin); hold.set(this.brakeHold); far.set(this.farState); ind.set(this.lastIndicator)
-    this.spin = spin; this.brakeHold = hold; this.farState = far; this.lastIndicator = ind
+    const far = new Uint8Array(size), ind = new Uint8Array(size), plate = new Uint8Array(size)
+    spin.set(this.spin); hold.set(this.brakeHold); far.set(this.farState); ind.set(this.lastIndicator); plate.set(this.plateState)
+    this.spin = spin; this.brakeHold = hold; this.farState = far; this.lastIndicator = ind; this.plateState = plate
   }
 
   /**
@@ -1268,8 +1386,38 @@ export class TrafficRenderer {
 
   private putIndicators(tm: TypeMeshes, ind: number, id: number, now: number, matrix: THREE.Matrix4, pose: MobPose): void {
     if (!indicatorLit(now, (id % 10) * 0.07)) return
-    if (ind !== 2 && tm.indLCount < tm.capacity) writeMatrix(tm.indicatorsL, tm.indLCount++, matrix)
-    if (ind !== 1 && tm.indRCount < tm.capacity) writeMatrix(tm.indicatorsR, tm.indRCount++, matrix)
+    if (this.indBatch) {
+      for (const side of [0, 1] as const) {
+        if (side === 0 ? ind === 2 : ind === 1) continue
+        const gid = this.indGeo[tm.type * 2 + side]
+        if (gid < 0 || this.indUsed >= INDICATOR_CAPACITY) continue
+        const k = this.indUsed++
+        let iid = this.indIds[k]
+        if (iid === undefined) {
+          iid = this.indBatch.addInstance(gid)
+          this.indIds[k] = iid
+          this.indIdGeo[k] = gid
+        } else if (this.indIdGeo[k] !== gid) {
+          this.indBatch.setGeometryIdAt(iid, gid)
+          this.indIdGeo[k] = gid
+        }
+        if (this.farMatrixChanged(this.indBatch, iid, matrix)) {
+          this.indBatch.setMatrixAt(iid, matrix)
+          if (this.indMatrixDirty) markDirty(this.indMatrixDirty, iid)
+        }
+        if (k >= this.indShown) this.indBatch.setVisibleAt(iid, true)
+        if (side === 0) tm.indLCount++; else tm.indRCount++
+      }
+      if (pose.x < this.indMinX) this.indMinX = pose.x
+      if (pose.x > this.indMaxX) this.indMaxX = pose.x
+      if (pose.y < this.indMinY) this.indMinY = pose.y
+      if (pose.y > this.indMaxY) this.indMaxY = pose.y
+      if (pose.z < this.indMinZ) this.indMinZ = pose.z
+      if (pose.z > this.indMaxZ) this.indMaxZ = pose.z
+    } else {
+      if (ind !== 2 && tm.indLCount < tm.capacity) writeMatrix(tm.indicatorsL, tm.indLCount++, matrix)
+      if (ind !== 1 && tm.indRCount < tm.capacity) writeMatrix(tm.indicatorsR, tm.indRCount++, matrix)
+    }
     this.include(tm, pose)
   }
 
@@ -1341,9 +1489,25 @@ export class TrafficRenderer {
         if (part.color) flushUpload(part.color)
       }
     }
+    if (this.indBatch) {
+      for (let k = this.indUsed; k < this.indShown; k++) this.indBatch.setVisibleAt(this.indIds[k], false)
+      this.indShown = this.indUsed
+      this.indBatch.visible = this.indUsed > 0
+      if (this.indUsed > 0 && this.indBatch.boundingSphere) {
+        this.indBatch.boundingSphere.center.set(
+          (this.indMinX + this.indMaxX) / 2, (this.indMinY + this.indMaxY) / 2 + 1, (this.indMinZ + this.indMaxZ) / 2)
+        this.indBatch.boundingSphere.radius =
+          Math.hypot(this.indMaxX - this.indMinX, this.indMaxY - this.indMinY, this.indMaxZ - this.indMinZ) / 2 + 8
+      }
+      if (this.indMatrixDirty) flushFar(this.indBatch, this.indMatrixDirty, this.indMatrixDirty)
+    }
     this.plates.mesh.count = plates
     this.plates.mesh.visible = plates > 0
     flushUpload(this.plates.matrix)
     flushUpload(this.plateIndex)
+    this.contact.mesh.count = this.contactUsed
+    this.contact.mesh.visible = this.contactUsed > 0
+    flushUpload(this.contact.matrix)
+    flushUpload(this.contactAlpha)
   }
 }

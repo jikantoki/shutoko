@@ -11,8 +11,9 @@
  * （シェーダーで位置の変化から求めると、座標が大きい場所で誤差が出て窓がザラつくため）
  * seed = 建物の高さ(m) × 256 + 乱数上位4bit × 16 + 用途クラス(0〜11)。外壁パターンを選ぶのに使う。
  * seed2 = 建物ごとの16bit値。上位3bitが建物分類（一軒家／アパート寄り／
- * マンション寄り／その他）、次の2bitが規模、残り11bitが乱数（2026-12-23。
- * 以前は16bit全部が乱数だった。11bitでも壁色・窓格子の位相の繰り返しは目立たない）。
+ * マンション寄り／その他）、次の2bitが規模、次の5bitが公共施設詳細分類
+ * （R4 Muse52。LOD1は用途フィールド bits11-15、LOD2/旧データは用途6/7/8から
+ * 汎用公共施設を導く）、残り6bitが乱数。
  * seed の乱数が4bit（16通り）しかなく壁色・窓格子の位相が繰り返して見えたため、
  * 足元の外接矩形の中心から作って足した。
  * データ形式は変えず、形状づくりのときに生成する。LOD1 は足元の外接矩形、
@@ -30,6 +31,7 @@ import {
   packSeed2,
   unpackUsageField,
 } from '../../../../../packages/shared/src/buildingClass.ts'
+import { kindFromUsage } from '../../../../../packages/shared/src/publicFacility.ts'
 
 export interface BuildingRequest {
   key: string
@@ -53,7 +55,7 @@ export interface BuildingResult {
   /** 面の向き（-32767〜32767 で -1〜1） */
   normal: Int16Array
   seed: Uint16Array
-  /** 上位3bit分類＋2bit規模＋11bit乱数（壁色の色相・階高/窓間隔・格子の位相のばらつき用） */
+  /** 上位3bit分類＋2bit規模＋5bit公共施設詳細分類＋6bit乱数（R4 Muse52） */
   seed2: Uint16Array
   index: Uint32Array
   /** Uint16 の位置を m に戻すための倍率と原点（LOD1 は 1 と 0） */
@@ -180,7 +182,7 @@ function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, o
       v = buildingSeed2((b[0] + b[1]) / 2, (b[2] + b[3]) / 2)
       cache.set(r, v)
     }
-    out[i] = clsScale[i] | (v & 0x7ff)
+    out[i] = clsScale[i] | (v & 0x3f)
   }
   return out
 }
@@ -251,7 +253,11 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
       // BLU2 / BLD2 は分類が無いため用途と高さから推定する（確度C）
       cls = classifyBuilding({ usage, usageKnown: false, height, area: 0 }).cls
     }
-    clsScale[i] = packSeed2(0, cls, buildingScale(height, 0))
+    // LOD2 タイルには詳細分類の空きbitが無いため、用途6/7/8から汎用公共施設を
+    // 導く（既存データでも学校/庁舎/汎用公共の外観になる。詳細はLOD1側の
+    // 用途フィールド bits11-15 とデータ再生成で入る）
+    const publicKind = kindFromUsage(usage)?.kind ?? 0
+    clsScale[i] = packSeed2(0, cls, buildingScale(height, 0), publicKind)
     // シェーダー側の seed 解釈（乱数4bit × 16 + 用途）にそろえ直す。
     // 乱数4bitは分類で上書きされていた分を作り直す（_h 層と共通の式）
     seed[i] = height * 256 + lodSwitchRand4(height, usage, cls) * 16 + usage
@@ -392,7 +398,9 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     // 建物ごとにばらばらの値（0〜1）。屋上の高さと壁の位置をほんの少しずらして、重なりのチラつきを防ぐ
     const jitter = ((Math.imul(b + 1, 2654435761) >>> 0) % 10007) / 10007
     const baseH = dv.getUint16(o + 2, true) / 10
-    const field = hasUsage ? unpackUsageField(dv.getUint16(o + 4, true)) : { usage: 0, cls: 0, scale: 0, confidence: 0 }
+    const field = hasUsage
+      ? unpackUsageField(dv.getUint16(o + 4, true))
+      : { usage: 0, cls: 0, scale: 0, confidence: 0, publicKind: 0 }
     const usage = field.usage
     const h = baseH + jitter * 0.6
     o += headSize
@@ -459,10 +467,13 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       : buildingRandom(xs, zs) & 0xf0
     const sd = heightInt * 256 + randBits + usage
     // seed2 は足元の外接矩形の中心から（LOD2 の塊の外接矩形とそろえるため、縮める前に取る）
+    // 詳細分類が入っていない旧タイルは用途6/7/8から汎用公共施設を導く
+    const publicKind = field.publicKind || (kindFromUsage(usage)?.kind ?? 0)
     const sd2 = packSeed2(
       buildingSeed2((minX + maxX) / 2, (minZ + maxZ) / 2),
       cls,
       scaleTier,
+      publicKind,
     )
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3
