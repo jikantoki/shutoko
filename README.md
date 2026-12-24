@@ -23,6 +23,7 @@
 - [docs/graphics.md](docs/graphics.md) — 昼と夜・天候・画質、性能の確認
 - [docs/r4-muse35.md](docs/r4-muse35.md) — 夜景発光の統一基準（店・建物名看板・窓の発光上限と昼夜ランプ）
 - [docs/development.md](docs/development.md) — 開発（フォルダ構成・外部アセット・データを作る・動かし方・Docker・Android・Windows）
+- [docs/r4-opus7.md](docs/r4-opus7.md) — 起動の最終処理の収束と走行中の先読み（原因・実測・接続手順）
 - [docs/r3-claude-automated-qa.md](docs/r3-claude-automated-qa.md) — 自動ゲームQA（起動・走行・性能・画像の自動検証と変更前後の比較）
 - [docs/r4-muse44.md](docs/r4-muse44.md) — 共通ベンチと1% LOWの信頼性（生フレーム集計・固定シーン計測・基準機再測定）
 - [docs/r3-claude-server-core.md](docs/r3-claude-server-core.md) — サーバーの起動・メモリ・tick（道路網キャッシュの仕組みと管理コマンド、負荷試験の結果）

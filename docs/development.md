@@ -41,6 +41,10 @@ tools/
   bench-r3-server-load.ts ローカルの検証サーバーと合成クライアントによる同時接続の負荷試験（本番へは向けない）
   test-r4-opus6-landuse-worker.ts 土地利用の Worker 化が従来の形状と完全一致することと、所有権・順序逆転・破棄・異常時の検証。bench-r4-opus6-landuse.mjs は実ブラウザでの前後比較（docs/r4-opus6.md）
   test-r3-mob-realism.ts MOB の動き（車線変更・右左折・舵角・通信の揺れ・路面照射・メモリ）の回帰テスト。bench-r3-mob-realism.ts は変更前後の数値比較、r3-mob-scenes.ts / r3-mob-stub.ts は共用の合成道路と DOM の代わり、qa/r3-mob-view/ は目視確認ページ（docs/r3-claude-mob-realism.md）
+  test-r4-opus7-streaming.ts 起動の収束（予算・台帳・取り直し）と走行中の先読み範囲の単体テスト（docs/r4-opus7.md）
+  bench-r4-opus7-guide-plan.ts 案内標識の初期計画に要るCPU時間を実データで測る
+  bench-r4-opus7-drive.ts 実データの道路タイルで連続走行・遠方ジャンプ・メモリ圧迫を早送りし、先読みを前後比較する
+  qa/r4-boot-matrix.mjs  実機で各画質のコールド／ウォーム起動を繰り返し測り、表にする（測定は qa/r3/ を使う）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
   test-heights.ts   道路の高さ決定（本線の下をくぐるランプ・一般道高架で本線にこぶを作らない、床版の段選択、本線の勾配上限6%・山岳最大7%の包絡線法・床版の孤立スパイク除去、可変半径こぶ・ループ交差の上下・一般道高架の横重なり）と路面判定（並走一般道を拾わない）と高さ検査器の合成検証（合成地形のため実データ不要）
