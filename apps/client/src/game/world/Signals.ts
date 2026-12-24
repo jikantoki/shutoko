@@ -5,7 +5,14 @@
  * そこから道路の上へ横に腕を伸ばして横型の信号を掛ける（東京の街なかの、灰色の柱と腕の信号機）。
  *
  *   柱       … 灰色の鋼管（高さ 7.2m、上ほど細い）。左側の歩道の上（車道の端から歩道の幅の半分ほど外）
- *   腕       … 柱の高さ 5.4m から、左の車線の上（柱から 3m 以上）まで横に伸びる鋼管
+ *   腕       … 柱から左の車線の上（柱から 3m 以上）まで横に伸びる鋼管。
+ *              表裏2台の灯器がある所では腕が2台の間を通り、一方は腕の上側、
+ *              反対向きのもう一方は腕の下側に付く上下オフセット形（2026-12-24
+ *              鹿骨中学校入口の実写リファレンス）。表向き・裏向きはそれぞれ
+ *              別の物体で、同じ取付位置に固定される。以前は両方とも腕と同じ
+ *              高さで背中合わせに重なっていたため、腕が反対側灯器の前面を
+ *              横切り、取付金具が互いの筐体に食い込んで、反対側のレンズ色が
+ *              透ける・リングが二重に見える表示崩れが出ていた
  *   灯器     … 薄型の LED 信号（灰色の箱 1.22m × 0.42m、丸い灯 3つ）。
  *              運転席から見て左から 青・黄・赤。点いている灯だけ明るく、ほかは黒く沈む。
  *              東京都内はレンズごとのモジュールで、レンズ同士の間に線と、その上下に
@@ -27,7 +34,7 @@
  *              LED の粒は1個ずつ作らず、粒の形の穴を空けた黒い板でマスクする
  *              シェーダー（ledDotMask）で描く。画面上で粒が1ピクセル以下に潰れる遠方だけ
  *              fwidth で平均色へ寄せるので、モアレにならず負荷もほぼ変わらない
- *   交差点名 … 名前のある交差点では、柱と灯器の間の腕に白い板（紺色の文字、下に英語表記）。
+ *   交差点名 … 名前のある交差点では、灯器の左側で腕の上に白い板（紺色の文字、下に英語表記）。
  *              東京以外は板を約10%小さくし、左上に自治体名を表示する
  *   歩行者用 … 柱の 2.5m あたりに、道路を渡る人に向けた縦型の灯器（上が赤・下が青の人の形の灯）と、
  *              東京以外は電柱から上下二本の横棒が伸びて灯器の上下に90度に曲がって付き、
@@ -85,6 +92,23 @@ export const SIGNAL_OTHER_SCALE = 0.9
 const OTHER_SCALE = SIGNAL_OTHER_SCALE
 /** 東京都内歩行者信号の、車両用信号機の電柱からの距離（進む向きへ） */
 export const PED_TOKYO_OFFSET = 0.75
+/**
+ * 表裏ペアの上下間隔（中心同士）。上側灯器の中心は従来どおり ARM_Y で、
+ * 反対向きの下側灯器はこの分だけ下に付く。間隔は灯器の高さ＋腕が通る
+ * すき間（約13cm）で、腕は2台の間を通る（実写リファレンスの形）。
+ * 片面だけの信号（上側）の中心高さは変えない。
+ */
+export function signalHeadSeparation(tokyo: boolean): number {
+  return HEAD.h * (tokyo ? 1 : OTHER_SCALE) + 0.13
+}
+/** 腕の高さ。上側灯器の下端と下側灯器の上端の間（すき間の中心） */
+export function signalArmY(tokyo: boolean): number {
+  return ARM_Y - (HEAD.h * (tokyo ? 1 : OTHER_SCALE)) / 2 - 0.065
+}
+/** 灯器中心の高さ。共有ペアの反対向き（下側）だけ腕の下に下がる */
+export function signalHeadCenterY(shared: boolean, tokyo: boolean): number {
+  return shared ? ARM_Y - signalHeadSeparation(tokyo) : ARM_Y
+}
 /** 柱を立てられる所を、停止線から手前へ探す距離（m） */
 const POLE_SEARCH = 40
 
@@ -123,7 +147,7 @@ interface Site {
    * 共有時は柱・腕・ワイヤー・補助棒をこちらでは描かない（対向側が描く）
    */
   sharedPole: boolean
-  /** 灯器中心の前後ずれ（共有時は対向灯器の裏側へ HEAD.d ぶん手前） */
+  /** 灯器中心の前後ずれ（共有時は腕が前面を横切らないよう対向灯器から離す） */
   headDx: number
   /** 歩行者信号機だけの配置か（中央分離帯のある大きな道路の左手前。車両用灯器は出さない） */
   pedOnly: boolean
@@ -190,6 +214,10 @@ export class Signals {
   /** 東京都内の遠距離簡略版（レンズ間の線・へこみ省略） */
   private headsTokyoFar: THREE.InstancedMesh[]
   private headsOther: THREE.InstancedMesh[]
+  /** 共有ペアの下側灯器（反対向き・腕の下。取付金具が上向き） */
+  private headsTokyoLower: THREE.InstancedMesh[]
+  private headsTokyoFarLower: THREE.InstancedMesh[]
+  private headsOtherLower: THREE.InstancedMesh[]
   private peds: THREE.InstancedMesh[]
   /** 東京都内の歩行者信号（吊り棒・ワイヤー・残り秒数粒・横の標識） */
   private pedsTokyo: THREE.InstancedMesh
@@ -293,6 +321,9 @@ export class Signals {
     this.headsTokyoFar = [new THREE.InstancedMesh(signalHeadGeometry(true, false), headMat, CAPACITY)]
     // 道府県式は外部モデルがあっても一枚板の手続き生成（地域で形を分けるため）
     this.headsOther = [new THREE.InstancedMesh(signalHeadGeometry(false), headMat, CAPACITY)]
+    this.headsTokyoLower = partMeshes('signal/head', signalHeadGeometry(true, true, 'up'), headMat)
+    this.headsTokyoFarLower = [new THREE.InstancedMesh(signalHeadGeometry(true, false, 'up'), headMat, CAPACITY)]
+    this.headsOtherLower = [new THREE.InstancedMesh(signalHeadGeometry(false, true, 'up'), headMat, CAPACITY)]
     this.peds = partMeshes('signal/ped-head', pedGeometry(), headMat)
     const signTex = pedSignTexture()
     const pedSign = new THREE.PlaneGeometry(0.27, 0.52)
@@ -336,7 +367,7 @@ export class Signals {
     const pedLampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
     applyPedLampPatch(pedLampMat)
     this.pedLamps = new THREE.InstancedMesh(pedLamp, pedLampMat, CAPACITY)
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.count = 0
       // 中身は選び直しのたびに入れ替わるので、refresh で boundingSphere を
       // 表示範囲に合わせて更新する（視錐台・影カメラの両方で切れる）
@@ -345,7 +376,7 @@ export class Signals {
     }
     for (const im of this.poles) im.castShadow = true
     // 腕は細い管で影は1テクセル以下になるので落とさない（柱と灯器の影は残す）
-    for (const im of [...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther]) im.castShadow = true
+    for (const im of [...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower]) im.castShadow = true
     // 色の配列を最初に作っておく
     this.lamps.setColorAt(0, this.colors[0])
     this.lampsFar.setColorAt(0, this.colors[0])
@@ -553,7 +584,9 @@ export class Signals {
         signH: place === 'farLeft' ? signH : 0,
         tokyo, place, primary: place === primaryPlace,
         sharedPole: useShared,
-        headDx: useShared ? -HEAD.d : 0,
+        // 共有時は下側灯器を腕の下へ下げ（signalHeadCenterY）、前後も
+        // 対向灯器の裏側から離して、腕が下側灯器の前面を横切らないようにする
+        headDx: useShared ? -(HEAD.d + 0.16) : 0,
         pedOnly: place === 'nearLeftPed',
       }
       created.push(site)
@@ -730,6 +763,9 @@ export class Signals {
     let armTokyoK = 0
     let armOtherK = 0
     let otherK = 0
+    let tokyoLowerK = 0
+    let tokyoFarLowerK = 0
+    let otherLowerK = 0
     let lampK = 0
     let lampFarK = 0
     let pedK = 0
@@ -754,8 +790,10 @@ export class Signals {
           const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
           const len = Math.abs(armTip - s.poleLat)
           this.sc.set(1, 1, len)
-          if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
-          else this.put(this.armsOther, armOtherK++, s, BACK, ARM_Y, (s.poleLat + armTip) / 2, this.sc)
+          // 腕は表裏2台の間を通る（上側灯器の下）。片面だけでも同じ高さで、
+          // 灯器は腕の上に乗る形になる（実写リファレンス）
+          if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, signalArmY(true), (s.poleLat + armTip) / 2, this.sc)
+          else this.put(this.armsOther, armOtherK++, s, BACK, signalArmY(false), (s.poleLat + armTip) / 2, this.sc)
         }
       }
       const near = (s.x - x) ** 2 + (s.z - z) ** 2 < DETAIL_SHOW * DETAIL_SHOW
@@ -773,26 +811,42 @@ export class Signals {
       if (s.pedOnly) {
         // 車両用灯器なし
       } else if (s.tokyo) {
+        // 共有ペアの反対向きは腕の下側（取付金具が上向きの別物体）
+        const headY = signalHeadCenterY(s.sharedPole, true)
         if (near) {
-          for (const im of this.headsTokyo) this.put(im, tokyoK, s, s.headDx, ARM_Y, s.headLat)
-          if (!s.sharedPole) this.putWire(wireK++, s, s.headLat)
-          tokyoK++
+          if (s.sharedPole) {
+            for (const im of this.headsTokyoLower) this.put(im, tokyoLowerK, s, s.headDx, headY, s.headLat)
+            tokyoLowerK++
+          } else {
+            for (const im of this.headsTokyo) this.put(im, tokyoK, s, s.headDx, headY, s.headLat)
+            this.putWire(wireK++, s, s.headLat)
+            tokyoK++
+          }
         } else {
           // 遠距離簡略版はレンズ間の線・へこみを省略（フードとワイヤーは残す）
-          for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, s.headDx, ARM_Y, s.headLat)
-          if (!s.sharedPole) this.putWire(wireK++, s, s.headLat)
-          tokyoFarK++
+          if (s.sharedPole) {
+            for (const im of this.headsTokyoFarLower) this.put(im, tokyoFarLowerK, s, s.headDx, headY, s.headLat)
+            tokyoFarLowerK++
+          } else {
+            for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, s.headDx, headY, s.headLat)
+            this.putWire(wireK++, s, s.headLat)
+            tokyoFarK++
+          }
         }
       } else {
         // 道府県式は東京式より約10%小さく、下向きに10度傾く（東京は0度）
         this.sc.set(OTHER_SCALE, OTHER_SCALE, OTHER_SCALE)
-        for (const im of this.headsOther) this.put(im, otherK, s, s.headDx, ARM_Y, s.headLat, this.sc, OTHER_TILT)
-        if (!s.sharedPole) {
+        const headY = signalHeadCenterY(s.sharedPole, false)
+        if (s.sharedPole) {
+          for (const im of this.headsOtherLower) this.put(im, otherLowerK, s, s.headDx, headY, s.headLat, this.sc, OTHER_TILT)
+          otherLowerK++
+        } else {
+          for (const im of this.headsOther) this.put(im, otherK, s, s.headDx, headY, s.headLat, this.sc, OTHER_TILT)
           this.putBrace(braceK++, s)
           // ワイヤーの先端も補助棒と同じく信号機本体の丁度中央に来る
           this.putWire(wireK++, s, s.headLat)
+          otherK++
         }
-        otherK++
       }
       // 歩行者用（道路を渡る人の方 = 右を向く）。柱の右側に付ける。近いものだけ詰める
       if (s.primary && (s.x - x) ** 2 + (s.z - z) ** 2 < PED_SHOW * PED_SHOW) {
@@ -845,6 +899,18 @@ export class Signals {
       im.count = otherK
       this.upload(im.instanceMatrix, otherK)
     }
+    for (const im of this.headsTokyoLower) {
+      im.count = tokyoLowerK
+      this.upload(im.instanceMatrix, tokyoLowerK)
+    }
+    for (const im of this.headsTokyoFarLower) {
+      im.count = tokyoFarLowerK
+      this.upload(im.instanceMatrix, tokyoFarLowerK)
+    }
+    for (const im of this.headsOtherLower) {
+      im.count = otherLowerK
+      this.upload(im.instanceMatrix, otherLowerK)
+    }
     for (const im of [...this.peds, this.pedRodsOther]) {
       im.count = pedK
       this.upload(im.instanceMatrix, pedK)
@@ -857,7 +923,7 @@ export class Signals {
     this.lamps.count = lampK
     this.lampsFar.count = lampFarK
     this.pedLamps.count = pedK + pedTokyoK
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.boundingSphere?.center.set(gx, gy + POLE_H / 2, gz)
       if (im.boundingSphere) im.boundingSphere.radius = range + 20
     }
@@ -883,10 +949,10 @@ export class Signals {
       frontGeo.translate(-0.026, 0, 0)
       mesh.add(new THREE.Mesh(frontGeo, this.nameMaterial(s.name, s.en, s.city, s.signW, s.signH)))
       mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, s.signH, s.signW), this.silverMat))
-      // 腕の前に掛ける（板の下の端が腕より少し下）
+      // 灯器の左側で腕の上に付ける（板の下の端が腕の少し下。実写リファレンス）
       const lat = s.poleLat + Math.sign(s.headLat - s.poleLat || 1) * (0.35 + s.signW / 2)
       const fx = s.rz, fz = -s.rx
-      mesh.position.set(s.x + fx * (BACK - 0.1) + s.rx * lat, s.y + ARM_Y - 0.12 + s.signH / 2, s.z + fz * (BACK - 0.1) + s.rz * lat)
+      mesh.position.set(s.x + fx * (BACK - 0.1) + s.rx * lat, s.y + signalArmY(s.tokyo) - 0.02 + s.signH / 2, s.z + fz * (BACK - 0.1) + s.rz * lat)
       mesh.rotation.set(0, s.yaw, 0)
       this.root.add(mesh)
       this.names.set(s, mesh)
@@ -945,7 +1011,7 @@ export class Signals {
         this.put(
           lampMesh, li, s,
           s.headDx + ldx * Math.cos(pitch),
-          ARM_Y + ldx * Math.sin(pitch),
+          signalHeadCenterY(s.sharedPole, s.tokyo) + ldx * Math.sin(pitch),
           s.headLat + (st - 1) * HEAD.gap * hs,
           sc, pitch,
         )
@@ -1145,7 +1211,7 @@ const HOOD_INNER = new THREE.Color(0.09, 0.095, 0.1)
  *
  * 黒い3つの灯（点いている灯は別に上から重ねる）と、後ろの取り付け金具。
  */
-export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferGeometry {
+export function signalHeadGeometry(tokyo: boolean, detail = true, mount: 'down' | 'up' = 'down'): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
   if (tokyo && detail) {
     // レンズごとのモジュール（間に8mmの継ぎ目が線として見える）。
@@ -1242,9 +1308,18 @@ export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferG
       parts.push(paint(rim, GRAY))
     }
   }
-  // 腕への取り付け金具（灯器の後ろ、腕の高さ）
-  const bracket = new THREE.BoxGeometry(0.16, 0.16, 0.12)
-  bracket.translate(HEAD.d / 2 + 0.07, 0, 0)
+  // 裏蓋は灯室ごとに丸みのあるカバー（実写リファレンスの下側灯器の裏側）。
+  // 平らな背面だと表裏ペアで同一平面に重なって見えたため、灯室ごとに膨らませる
+  for (const z of [-HEAD.gap, 0, HEAD.gap]) {
+    const cover = new THREE.SphereGeometry(0.155, 8, 5)
+    cover.scale(0.42, 1, 1)
+    cover.translate(HEAD.d / 2 - 0.01, 0, z)
+    parts.push(paint(cover, GRAY))
+  }
+  // 腕への取り付け金具（灯器の後ろ）。上側灯器は下へ、下側灯器は上へ
+  // 伸びて、2台の間を通る腕に届く
+  const bracket = new THREE.BoxGeometry(0.16, 0.42, 0.12)
+  bracket.translate(HEAD.d / 2 + 0.07, mount === 'down' ? -0.14 : 0.14, 0)
   parts.push(paint(bracket, GRAY))
   return merge(parts)
 }
@@ -1308,7 +1383,7 @@ export function pedRodTokyoGeometry(): THREE.BufferGeometry {
  * マーク部分と反対側段の左右フチの残り秒数粒だけが光る。
  * 中心が原点、表は +z。上側の棒から吊るす金具付き。
  */
-function pedGeometryTokyo(): THREE.BufferGeometry {
+export function pedGeometryTokyo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
   const box = new THREE.BoxGeometry(0.36, 0.9, 0.16)
   parts.push(paint(box, GRAY))
@@ -1436,7 +1511,7 @@ function applyPedLampPatch(mat: THREE.MeshBasicMaterial): void {
 }
 
 /** 歩行者用の灯器（縦型、上が赤・下が青）。中心が原点、表は +z */
-function pedGeometry(): THREE.BufferGeometry {
+export function pedGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
   const box = new THREE.BoxGeometry(0.34, 0.72, 0.18)
   parts.push(paint(box, GRAY))

@@ -12,6 +12,9 @@ import {
   SIGNAL_OTHER_TILT,
   PED_TOKYO_OFFSET,
   pedRodTokyoGeometry,
+  signalArmY,
+  signalHeadCenterY,
+  signalHeadSeparation,
   pedRodsOtherGeometry,
   signalHeadGeometry,
   signalPlacements,
@@ -127,4 +130,34 @@ assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 60, oneway: true, m
 // 右側配置の腕の長さは左奥の鏡写し（右手前だけ生成される場合も同じ計算）
 assert(Math.abs(signalRightHeadLat(5.0, 3.2) - 1.8) < 1e-9, '右手前の灯器は電柱から左奥と同じ長さの腕で付く')
 assert(Math.abs(signalRightHeadLat(4.0, 3.0) - 1.0) < 1e-9, '右手前の腕は道路幅いっぱいに伸びない')
+// 表裏ペア（2026-12-24 鹿骨中学校入口の実写リファレンス）: 表向き・裏向きは
+// 別物体で、支持棒が2台の間を通り、上側は腕の上・反対向きは腕の下に付く。
+// 以前は同じ高さで背中合わせに重なり、腕が反対側灯器の前面を横切って
+// レンズ色が透ける・リングが二重に見える表示崩れがあった
+for (const tokyo of [true, false]) {
+  const scale = tokyo ? 1 : SIGNAL_OTHER_SCALE
+  const upper = signalHeadCenterY(false, tokyo)
+  const lower = signalHeadCenterY(true, tokyo)
+  const arm = signalArmY(tokyo)
+  assert(Math.abs(upper - 5.32) < 1e-9, `上側（片面）灯器中心は従来どおり5.32m（tokyo=${tokyo}）`)
+  assert(Math.abs((upper - lower) - signalHeadSeparation(tokyo)) < 1e-9, '表裏の中心間隔は分離量どおり')
+  // 筐体同士が重ならない（すき間は腕が通る約13cm）
+  const gap = (upper - 0.21 * scale) - (lower + 0.21 * scale)
+  assert(gap > 0.1 && gap < 0.16, `表裏の筐体間に腕のすき間がある（${gap.toFixed(3)}m, tokyo=${tokyo}）`)
+  assert(arm > lower + 0.21 * scale && arm < upper - 0.21 * scale, `腕は2台の間を通る（腕${arm.toFixed(2)}m, tokyo=${tokyo}）`)
+  assert(lower - 0.21 * scale > 4.5, `下側灯器の下端は4.5mより上（${(lower - 0.21 * scale).toFixed(2)}m, tokyo=${tokyo}）`)
+}
+{
+  const upperGeo = signalHeadGeometry(true, true, 'down')
+  const lowerGeo = signalHeadGeometry(true, true, 'up')
+  upperGeo.computeBoundingBox(); lowerGeo.computeBoundingBox()
+  assert(upperGeo.boundingBox!.min.y < -0.3, '上側灯器の取付金具は下へ伸びて腕に届く')
+  assert(lowerGeo.boundingBox!.max.y > 0.3, '下側灯器の取付金具は上へ伸びて腕に届く')
+  // 裏蓋は灯室ごとに丸みのあるカバーで背面より膨らむ（平らな同一平面で重ならない）
+  assert(upperGeo.boundingBox!.max.x > 0.12, `裏蓋カバーが背面より膨らむ（maxX=${upperGeo.boundingBox!.max.x.toFixed(3)}）`)
+  const src = (await import('node:fs')).readFileSync(new URL('../apps/client/src/game/world/Signals.ts', import.meta.url), 'utf8')
+  assert(src.includes('headDx: useShared ? -(HEAD.d + 0.16) : 0'), '共有時は前後も離して腕が下側灯器の前面を横切らない')
+  assert(src.includes('signalHeadCenterY(s.sharedPole, s.tokyo)'), '点灯灯の高さは下側灯器に追随する')
+  assert(src.includes('headsTokyoLower') && src.includes('headsOtherLower'), '下側灯器は別インスタンス群（別物体）で描く')
+}
 console.log('all OK')
