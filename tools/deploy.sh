@@ -37,7 +37,7 @@
 #   SHUTOKO_PUBLIC_HEALTH_URL  切替後の公開URL確認先（任意。例 https://shutoko.enoki.xyz/healthz/ready）
 #   BLUEGREEN_DRAIN_SEC   切替後に旧を止めるまでの待ち秒（既定 5）
 #   DEPLOY_CLIENT_BUILD   client のビルド方法。docker で強制 Docker ビルド
-#                         （既定は node_modules があればホスト、無ければ Docker）
+#                         （既定は node_modules と npm があればホスト、無ければ Docker）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -113,6 +113,40 @@ swap_symlink() {
 }
 
 # ---- client ----
+# npm ci は node_modules を再作成するので、成功記録もその中に置く。
+# lockfile が変わらなくても手動削除・dev 省略による不足を検出する。
+client_deps_ok() {
+  [ -x node_modules/.bin/vite ] &&
+    npm ls --depth=0 --include=dev -w apps/client -w packages/shared >/dev/null
+}
+
+ensure_client_deps() {
+  local stamp=node_modules/.shutoko-deploy-deps fingerprint reason
+  fingerprint=$(
+    { node -p 'process.version + ":" + process.platform + ":" + process.arch'
+      npm --version
+      sha256sum package-lock.json package.json apps/*/package.json packages/*/package.json
+    } | sha256sum
+  )
+  if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$fingerprint" ]; then
+    reason="初回または依存定義・実行環境の変更"
+  elif ! client_deps_ok 2>/dev/null; then
+    reason="依存パッケージの不足またはバージョン不一致"
+  else
+    log "クライアント依存関係を確認済み（インストール省略）"
+    return 0
+  fi
+  log "${reason}のため npm ci を実行します"
+  run npm ci --include=dev --ignore-scripts --no-audit --no-fund
+  if [ "$DRY_RUN" != "1" ]; then
+    if ! client_deps_ok; then
+      echo "[deploy] エラー: npm ci 後もクライアント依存関係が不足しています" >&2
+      return 1
+    fi
+    printf '%s\n' "$fingerprint" > "$stamp"
+  fi
+}
+
 deploy_client() {
   local releases="$DEPLOY_STATIC_DIR/releases"
   run mkdir -p "$releases"
@@ -121,13 +155,15 @@ deploy_client() {
   local release_name
   release_name="$(date +%Y%m%d%H%M%S)-$sha-$$"
   local tmp_dist="$DEPLOY_STATIC_DIR/.tmp-dist.$$"
-  rm -rf "$tmp_dist"
+  run rm -rf "$tmp_dist"
 
   # 切替前にサーバーが生きていたか（生きていたのに切替後死んだら戻す）
   local was_ready=0
   if [ "$DRY_RUN" != "1" ] && is_ready "$(game_ready_url)"; then was_ready=1; fi
 
-  if [ -d "$ROOT/node_modules/vite" ] && [ "${DEPLOY_CLIENT_BUILD:-}" != "docker" ]; then
+  if [ "${DEPLOY_CLIENT_BUILD:-}" != "docker" ] && [ -d "$ROOT/node_modules" ] &&
+      command -v npm >/dev/null && command -v node >/dev/null; then
+    ensure_client_deps
     log "クライアントをホストでビルドします（public/data はコピーしません）"
     run env SHUTOKO_SKIP_PUBLIC_DATA=1 npm -w apps/client run build:web
     run cp -a "$ROOT/apps/client/dist" "$tmp_dist"
