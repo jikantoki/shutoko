@@ -21,6 +21,9 @@
  *
  * 車道に 1m より深くかかる建物は、道路側を切った形（landmarkFit.ts の LARGE_FIT）で覆い、
  * 元の建物は隠す。切りきれない（道路をまたぐ）建物には外装を付けない。
+ * 同じデータタイルの再追加は置換として扱う。形状が不正で構築できない棟は
+ * 終端状態として確定させ（再試行も残件計上もしない）、構築中の例外は
+ * 未構築のまま残件に数えて次回再試行する。
  */
 import * as THREE from 'three'
 import { PointTileResident, PointTileSource } from './pointTiles.ts'
@@ -59,6 +62,8 @@ interface Placed {
   group: THREE.Group | null
   cx: number
   cz: number
+  /** 形状不正で構築できないことが確定した棟（終端状態。再試行しない） */
+  unbuildable: boolean
 }
 
 export class LargeFacilities {
@@ -66,6 +71,8 @@ export class LargeFacilities {
   private placed: Placed[] = []
   private terrain: Terrain | null
   private resident: PointTileResident<{ buildings: LargeBuilding[] }>
+  /** 配置済みの由来データタイルキー（再追加を置換にするため） */
+  private dataKeys = new Set<string>()
   private pendingBuildCount = 0
   private wallMats = new Map<string, THREE.MeshStandardMaterial>()
   private signMats = new Map<string, THREE.MeshStandardMaterial>()
@@ -80,10 +87,13 @@ export class LargeFacilities {
     )
   }
 
-  /** データタイル1枚分を配置計画する（ジオメトリは表示範囲に入ってから） */
+  /** データタイル1枚分を配置計画する（ジオメトリは表示範囲に入ってから。再追加は置換） */
   private addDataTile(key: string, data: { buildings: LargeBuilding[] }): void {
+    if (this.dataKeys.has(key)) this.removeDataTile(key)
+    this.dataKeys.add(key)
     for (const src of data?.buildings ?? []) {
-      if (!src.poly || src.poly.length < 6 || src.h < 3) continue
+      if (!src.poly || src.poly.length < 6 || src.poly.length % 2 !== 0 || src.h < 3) continue
+      if (!src.poly.every((v) => Number.isFinite(v)) || !Number.isFinite(src.h)) continue
       const fit = LARGE_FIT.find((f) => Math.abs(f.x - src.poly[0]) < 0.05 && Math.abs(f.z - src.poly[1]) < 0.05)
       if (fit && !fit.poly) continue
       const fitted = fit?.poly ? { ...src, poly: fit.poly } : src
@@ -95,12 +105,13 @@ export class LargeFacilities {
         cx += b.poly[i * 2]
         cz += b.poly[i * 2 + 1]
       }
-      this.placed.push({ dataKey: key, building: b, group: null, cx: cx / n, cz: cz / n })
+      this.placed.push({ dataKey: key, building: b, group: null, cx: cx / n, cz: cz / n, unbuildable: false })
     }
   }
 
   /** データタイル1枚分の配置を外す（構築済みならジオメトリも捨てる） */
   private removeDataTile(key: string): void {
+    this.dataKeys.delete(key)
     const kept: Placed[] = []
     for (const p of this.placed) {
       if (p.dataKey === key) this.disposePlaced(p)
@@ -395,10 +406,19 @@ export class LargeFacilities {
     for (const p of sortByDistance(this.placed, x, z)) {
       const d = Math.hypot(p.cx - x, p.cz - z)
       const visible = d < view && inFront(p.cx, p.cz, x, z, front, 350)
-      if (visible && !p.group && budget > 0) {
-        p.group = this.buildOne(p.building, this.terrain)
+      if (visible && !p.group && !p.unbuildable && budget > 0) {
         budget--
-      } else if (visible && !p.group) {
+        try {
+          p.group = this.buildOne(p.building, this.terrain)
+          // 形状不正で構築できない棟は終端状態として確定させる
+          // （未完了なのに残件0にも、収束しない再試行にもしない）
+          if (!p.group) p.unbuildable = true
+        } catch (e) {
+          // 例外は未構築のまま残件に数え、次の update で再試行する
+          console.warn('[大型施設] 外装の構築に失敗', e)
+          this.pendingBuildCount++
+        }
+      } else if (visible && !p.group && !p.unbuildable) {
         this.pendingBuildCount++
       }
       if (p.group) showTile(this.group, p.group, visible)

@@ -9,7 +9,9 @@
  * 配置計画（道路への向き・看板位置・地形高さ）はデータタイルが来たときに
  * その分だけ行い、400m内部タイルのジオメトリは表示範囲に入ってから作る。
  * データタイルが破棄されたら、その由来の配置だけを内部タイルから外し、
- * 構築済みならジオメトリを捨てて再構築対象にする。
+ * 構築済みならジオメトリを捨てて再構築対象にする。同じデータタイルの
+ * 再追加は置換として扱い、表示件数と利用可能な駐車場数を一致させる。
+ * 構築に失敗したタイルは完了扱いにせず、残件に数えて次回再試行する。
  *
  * 地面にアスファルト面と白線（外周＋駐車枠）を描き、道路側の縁に
  * 会社ごとの看板（タイムズ・三井のリパーク等、判別できないものは一般的なP看板）を立てる。
@@ -104,6 +106,8 @@ export class Parking {
   private roads: NearestRoadIndex
   private terrain: Terrain | null
   private resident: PointTileResident<{ lots: Lot[] }>
+  /** 配置済みの由来データタイルキー（再追加を置換にするため） */
+  private dataKeys = new Set<string>()
   private asphaltMat = new THREE.MeshStandardMaterial({
     color: 0x3a3d42,
     roughness: 0.95,
@@ -162,6 +166,7 @@ export class Parking {
           if (budget > 0) {
             this.buildTile(t)
             budget--
+            if (!t.built) this.pendingWorkCount++
           } else {
             this.pendingWorkCount++
           }
@@ -176,6 +181,7 @@ export class Parking {
               if (!chunk.mesh && budget > 0) {
                 this.buildNameChunk(t, chunk)
                 budget--
+                if (!chunk.mesh) this.pendingWorkCount++
               } else if (!chunk.mesh) {
                 this.pendingWorkCount++
               }
@@ -194,8 +200,10 @@ export class Parking {
     return (this.terrain?.sample(x, z) ?? 0) + 0.04
   }
 
-  /** データタイル1枚分を配置計画して内部タイルへ足す */
+  /** データタイル1枚分を配置計画して内部タイルへ足す（再追加は置換） */
   private addDataTile(key: string, data: { lots: Lot[] }): void {
+    if (this.dataKeys.has(key)) this.removeDataTile(key)
+    this.dataKeys.add(key)
     const affected = new Set<ParkingTile>()
     for (const lot of data?.lots ?? []) {
       if (!Number.isFinite(lot.x) || !Number.isFinite(lot.z)) continue
@@ -218,6 +226,7 @@ export class Parking {
 
   /** データタイル1枚分の配置を内部タイルから外す */
   private removeDataTile(key: string): void {
+    this.dataKeys.delete(key)
     for (const [tileKey, tile] of [...this.tiles]) {
       if (!tile.items.some((it) => it.dataKey === key)) continue
       tile.items = tile.items.filter((it) => it.dataKey !== key)
@@ -302,7 +311,17 @@ export class Parking {
 
   /** 内部タイル1枚分の地面・白線・看板をまとめた形状を作る */
   private buildTile(tile: ParkingTile): void {
-    tile.built = true
+    try {
+      this.buildTileInner(tile)
+      tile.built = true
+    } catch (e) {
+      // 部分構築を捨てて未構築に戻す（完了扱いにせず次回再試行する）
+      console.warn('[駐車場] タイルの構築に失敗', e)
+      this.disposeTileGeometry(tile)
+    }
+  }
+
+  private buildTileInner(tile: ParkingTile): void {
     const namePlaces: NamePlace[] = []
     const positions: number[] = []
     const linePositions: number[] = []
@@ -462,6 +481,21 @@ export class Parking {
 
   /** 駐車場の実名プレートのアトラス1枚と、その板をまとめた形状を作る */
   private buildNameChunk(tile: ParkingTile, chunk: NameChunk): void {
+    try {
+      this.buildNameChunkInner(tile, chunk)
+    } catch (e) {
+      // 失敗したら未構築のまま残し、次回再試行する（部分生成物は捨てる）
+      console.warn('[駐車場] 実名プレートの構築に失敗', e)
+      this.disposeNameChunk(tile, chunk)
+      chunk.texture?.dispose()
+      chunk.material?.dispose()
+      chunk.mesh = null
+      chunk.texture = null
+      chunk.material = null
+    }
+  }
+
+  private buildNameChunkInner(tile: ParkingTile, chunk: NameChunk): void {
     const layout = atlasLayout(chunk.places.length, NAME_COLS, NAME_ROWS, NAME_CELL_W, NAME_CELL_H)
     const canvas = document.createElement('canvas')
     canvas.width = layout.width
