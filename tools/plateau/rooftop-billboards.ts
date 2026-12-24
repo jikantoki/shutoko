@@ -11,7 +11,8 @@
  *
  * 選び方（件数は実行時に出す）:
  *   - 建物の高さ 9〜48m（高層ビルの屋上には実物でもほとんど載らない）、足元 70m² 以上
- *   - 用途: 住宅・運輸倉庫・工場は除く。共同住宅は確率を半分にする
+ *   - 用途: 住宅・運輸倉庫・工場は除く。共同住宅は確率を半分にする。
+ *     文化厚生(6)・教育(7)・官公庁(8) は公共施設として商業広告を置かない（2026-12-25）
  *   - 建物の中心のにぎやかさが 0.3 以上。確率は smoothstep(0.3, 0.9, にぎやかさ) × 0.6
  *     （乱数は建物の位置から決めるので、何度作っても同じになる）
  *   - 大型施設の建物全体外装（facilities/large.json）の棟は、自前の看板があるので除く
@@ -22,7 +23,7 @@
  *     屋上の内側に収まらない建物は除く
  *   - ほかの広告塔から 22m 以内には置かない
  *
- * 出力: { "billboards": [[x, z, 外向きx, 外向きz, 幅, 面の高さ, 屋上の高さ, 屋上から面の下端まで, 奥行き, 乱数], ...] }
+ * 出力: { "billboards": [[x, z, 外向きx, 外向きz, 幅, 面の高さ, 屋上の高さ, 屋上から面の下端まで, 奥行き, 乱数, 用途クラス], ...] }
  * x, z は看板の面の中心（屋上の上）。高さは地面（建物の足元）から。クライアントが地形の標高を足す。
  */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -153,6 +154,7 @@ interface Cand {
   lift: number
   depth: number
   seed: number
+  usage: number
   order: number
   mw: boolean
 }
@@ -184,7 +186,7 @@ for (const f of readdirSync(bldgDir)) {
       stats.height++
       continue
     }
-    if (usage === 1 || usage === 9 || usage === 10) {
+    if (usage === 1 || usage === 6 || usage === 7 || usage === 8 || usage === 9 || usage === 10) {
       stats.usage++
       continue
     }
@@ -264,7 +266,7 @@ for (const f of readdirSync(bldgDir)) {
     }
     cands.push({
       x: ex, z: ez, ox: best.ox, oz: best.oz, w, ph, h,
-      lift: 1.2 + r3 * 1.6, depth, seed: Math.floor(hash01(cx, cz, 5) * 1000),
+      lift: 1.2 + r3 * 1.6, depth, seed: Math.floor(hash01(cx, cz, 5) * 1000), usage,
       order: hash01(cx, cz, 6) - busy, mw: best.mw,
     })
   }
@@ -300,7 +302,7 @@ for (const c of cands) {
 }
 
 const r2 = (v: number) => Math.round(v * 100) / 100
-const billboards = placed.map((c) => [r2(c.x), r2(c.z), r2(c.ox), r2(c.oz), r2(c.w), r2(c.ph), r2(c.h), r2(c.lift), r2(c.depth), c.seed])
+const billboards = placed.map((c) => [r2(c.x), r2(c.z), r2(c.ox), r2(c.oz), r2(c.w), r2(c.ph), r2(c.h), r2(c.lift), r2(c.depth), c.seed, c.usage])
 writeFileSync(outPath, JSON.stringify({ billboards }))
 console.log(`建物 ${stats.total} 棟のうち広告塔 ${stats.placed} 基（首都高向き ${stats.motorway}）→ ${outPath}（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`)
 console.log(
