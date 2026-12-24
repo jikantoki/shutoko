@@ -12,6 +12,12 @@ function tunnelShift(size: number, offset: number): number {
  *   駐車禁止・駐停車禁止・路線バス等専用／優先通行帯・転回禁止（時間帯があれば補助標識「8-20」）
  *   一方通行・車両進入禁止（一方通行の出口側）・止まれ・指定方向外進行禁止（進める向きの矢印）
  *
+ * 警戒標識（黄色菱形）も同じ仕組みで立てる: 合流交通あり（一方通行同士の鋭角合流のみ）、
+ * 車線数減少・幅員減少（直進継続先で減る所。信号交差点・分岐・右折レーン疑いは除く）、
+ * 急カーブ（一般道のみ。首都高は RoadBuilder の壁面菱形が担当し重複させない）、
+ * 信号機あり（幹線で信号の手前が屈曲している所のみ）。判定は warningSigns.ts。
+ * 横断歩道ありは無信号横断歩道のデータが無いため立てない。
+ *
  * 同じ標識は、同じ向きで一定の距離（最高速度 220m、駐車禁止 120m など）をあけて、進む向きの左側に立てる。
  * トンネル内では左脇の位置のままだと壁の外側に出て見えなくなるため、看板一枚分
  * （壁に埋まる分はさらに）内側へ寄せて立てる。首都高の最高速度も同様に寄せ、
@@ -21,6 +27,11 @@ function tunnelShift(size: number, offset: number): number {
 import * as THREE from 'three'
 import { showTile } from './frontFilter.ts'
 import { RoadNetwork, junctionsOf, roadsideBlock, turnType, type Edge } from '@shutoko/shared'
+import {
+  advanceFor, approachBend, curveEvents, curveThreshold, isMajorKind, kindRank, laneDecision,
+  leftAngle, mergeDecision, mergeMainScore, signalDecision, warningSuppressed,
+  type Heading, type PlacedWarning,
+} from './warningSigns.ts'
 
 const COLS = 16
 const CELL = 128
@@ -71,6 +82,8 @@ export class RegSigns {
   private poles: PoleInst[] = []
   /** 同じ標識を近くに重ねないための升目（key → 置いた場所） */
   private placed = new Map<string, Map<number, { x: number; z: number; fx: number; fz: number }[]>>()
+  /** 警戒標識の設置場所（種類を問わず近接で重ねないため） */
+  private warnPlaced: PlacedWarning[] = []
   private material: THREE.MeshStandardMaterial
   private poleMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.5, metalness: 0.6 })
   private glow = { value: 0.15 }
@@ -159,6 +172,8 @@ export class RegSigns {
         const time = e.turnBans.find((b) => b.t)?.t
         if (k) this.place(e, Math.max(0, e.length - 12), `turn:${k}`, 20, 0.62, time)
       }
+      // 警戒標識（合流・車線減少・急カーブ・信号機あり）
+      this.warnings(e)
     }
     // 車両進入禁止: 一方通行の出口（逆向きに入ろうとする車に見える向き）
     if (!onlyEdges) {
@@ -269,6 +284,7 @@ export class RegSigns {
     const before = this.signs.length + this.poles.length
     this.signs = this.signs.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
     this.poles = this.poles.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
+    this.warnPlaced = this.warnPlaced.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
     for (const [key, m] of this.placed) {
       for (const [cell, list] of m) {
         const kept = list.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
@@ -354,22 +370,242 @@ export class RegSigns {
     this.add(key, this.smp.x, this.smp.y, this.smp.z, this.smp.dx, this.smp.dz, size, gap, time, 2.45, hFactor, e.tunnel)
   }
 
+  // ---------------------------------------------------------------
+  // 警戒標識（判定は warningSigns.ts。ここは事実集めと配置だけ）
+  // ---------------------------------------------------------------
+
+  /** エッジの始点・終点での向き（長さ0の区間は飛ばす） */
+  private endHeading(e: Edge, end: boolean): Heading {
+    const n = e.pointCount
+    for (let k = 0; k < n - 1; k++) {
+      const i = end ? n - 2 - k : k
+      const dx = e.xs[i + 1] - e.xs[i]
+      const dz = e.zs[i + 1] - e.zs[i]
+      const l = Math.hypot(dx, dz)
+      if (l > 0.01) return { dx: dx / l, dz: dz / l }
+    }
+    return { dx: 1, dz: 0 }
+  }
+
+  private headingAtS(e: Edge, s: number): Heading {
+    this.net.sample(e, Math.max(0, Math.min(e.length, s)), 0, this.smp)
+    const l = Math.hypot(this.smp.dx, this.smp.dz)
+    return l > 0.01 ? { dx: this.smp.dx / l, dz: this.smp.dz / l } : this.endHeading(e, s > e.length / 2)
+  }
+
+  private pointAtS(e: Edge, s: number): { x: number; z: number } {
+    this.net.sample(e, Math.max(0, Math.min(e.length, s)), 0, this.smp)
+    return { x: this.smp.x, z: this.smp.z }
+  }
+
+  /** 警戒標識を左側に立てる。同じ向きで25m以内に別の警戒標識があれば重ねない */
+  private placeWarn(e: Edge, s: number, key: string, gap: number): void {
+    const size = 0.72
+    const shift = e.tunnel ? tunnelShift(size, 0.7) : 0
+    if (!this.findClear(e, s, -(e.width / 2 + 0.7 - shift))) return
+    const { x, y, z, dx, dz } = this.smp
+    if (this.nearPlaced(key, x, z, dx, dz, gap)) return
+    if (warningSuppressed(this.warnPlaced, x, z, dx, dz)) return
+    this.warnPlaced.push({ x, z, fx: dx, fz: dz })
+    this.add(key, x, y, z, dx, dz, size, gap, undefined, 2.45, 1, e.tunnel)
+  }
+
+  private warnings(e: Edge): void {
+    if (!isMajorKind(e.kind)) return
+    // 優先順: 合流 → 車線減少 → 急カーブ → 信号機あり（近接時は先に置いた方を残す）
+    this.mergeAsMain(e)
+    this.mergeAsOutgoing(e)
+    this.laneFrom(e)
+    this.laneInto(e)
+    this.curveWarn(e)
+    this.signalWarn(e)
+  }
+
+  /** e を本線候補として、合流点の手前に合流交通ありを立てる */
+  private mergeAsMain(e: Edge): void {
+    if (!e.oneway || e.length < 45 || e.signal >= 0 || e.stopSign) return
+    const net = this.net
+    const eh = this.endHeading(e, true)
+    // 直進継続先と、交差する流出の有無
+    let out: Edge | undefined
+    let outAngle = Infinity
+    for (const id of e.next) {
+      const f = net.allEdgeById(id)
+      if (!f || f.kind === 'motorway') continue
+      const a = leftAngle(eh, this.endHeading(f, false))
+      if (isMajorKind(f.kind) && Math.abs(a) > 1.15) return // 交差点
+      if (f.oneway && isMajorKind(f.kind) && f.length >= 25 && Math.abs(a) < Math.abs(outAngle)) {
+        out = f
+        outAngle = a
+      }
+    }
+    if (!out || Math.abs(outAngle) > 0.5) return
+    const oh = this.endHeading(out, false)
+    const mainScore = mergeMainScore(e.simLanes, kindRank(e.kind), outAngle)
+    const mainPt = this.pointAtS(e, e.length - Math.min(25, e.length / 2))
+    // 合流相手は継続先への流入（e 以外）。格の高い相手から見る
+    const others: Edge[] = []
+    for (const id of out.prev) {
+      if (id === e.id) continue
+      const o = net.allEdgeById(id)
+      if (o && o.kind !== 'motorway') others.push(o)
+    }
+    others.sort((a, b) => kindRank(b.kind) - kindRank(a.kind) || b.simLanes - a.simLanes)
+    for (const o of others) {
+      if (!isMajorKind(o.kind)) continue // 細い道の出入りは合流標識の対象にしない
+      if (o.signal >= 0 || o.stopSign) return // 制御された交差点
+      if (!o.oneway || o.length < 25) continue
+      const oeh = this.endHeading(o, true)
+      if (Math.abs(leftAngle(eh, oeh)) > 1.15) return // 交差交通がある = 交差点
+      const otherScore = mergeMainScore(o.simLanes, kindRank(o.kind), leftAngle(oeh, oh))
+      const oPt = this.pointAtS(o, o.length - Math.min(25, o.length / 2))
+      // 本線の右方向 (-dz, dx) への射影が正なら、合流側は右にいる
+      const lateral = (oPt.x - mainPt.x) * -eh.dz + (oPt.z - mainPt.z) * eh.dx
+      const side = mergeDecision({
+        mainHeading: eh,
+        otherHeading: oeh,
+        otherLateral: lateral,
+        mainToOutAngle: outAngle,
+        otherToOutAngle: leftAngle(oeh, oh),
+        crossTraffic: false,
+        crossOutgoing: false,
+        controlled: false,
+        designatedMain: mainScore > otherScore || (mainScore === otherScore && e.id < o.id),
+      })
+      if (!side) continue
+      this.placeWarn(e, Math.max(15, e.length - advanceFor(e.limit)), `warnMerge:${side}`, 80)
+      return
+    }
+  }
+
+  /** e が合流先の継続路のとき、流入側を本線候補として評価し直す（タイル追加で継続路が後から来た場合） */
+  private mergeAsOutgoing(e: Edge): void {
+    if (!e.oneway || e.length < 25) return
+    for (const id of e.prev) {
+      const p = this.net.allEdgeById(id)
+      if (p && isMajorKind(p.kind)) this.mergeAsMain(p)
+    }
+  }
+
+  /** e から直進継続先への車線減少・幅員減少 */
+  private laneFrom(e: Edge): void {
+    const eh = this.endHeading(e, true)
+    let best: Edge | undefined
+    let bestAngle = Infinity
+    for (const id of e.next) {
+      const f = this.net.allEdgeById(id)
+      if (!f || !isMajorKind(f.kind)) continue
+      const a = Math.abs(leftAngle(eh, this.endHeading(f, false)))
+      if (a < bestAngle) {
+        bestAngle = a
+        best = f
+      }
+    }
+    if (best && bestAngle <= 0.35) this.laneTransition(e, best)
+  }
+
+  /** e へ入ってくる側からの車線減少・幅員減少（タイル追加で先が後から来た場合） */
+  private laneInto(e: Edge): void {
+    for (const id of e.prev) {
+      const p = this.net.allEdgeById(id)
+      if (p && isMajorKind(p.kind)) this.laneTransition(p, e)
+    }
+  }
+
+  private laneTransition(p: Edge, f: Edge): void {
+    if (p.signal >= 0 || p.stopSign || p.length < 40 || f.length < 40) return
+    const ph = this.endHeading(p, true)
+    const straightAngle = leftAngle(ph, this.endHeading(f, false))
+    if (Math.abs(straightAngle) > 0.35) return
+    // ほかに直進に近い流出があれば分岐（車線が分かれるだけ）
+    let fork = false
+    for (const id of p.next) {
+      if (id === f.id) continue
+      const o = this.net.allEdgeById(id)
+      if (o && isMajorKind(o.kind) && Math.abs(leftAngle(ph, this.endHeading(o, false))) <= 0.5) fork = true
+    }
+    // 中心線の横ずれ（前後30m地点で測る。前後が曲がっている所では測れないものとする）
+    let centerShift: number | null = null
+    const bendP = Math.abs(leftAngle(this.headingAtS(p, p.length - 30), ph))
+    const bendF = Math.abs(leftAngle(this.endHeading(f, false), this.headingAtS(f, 30)))
+    if (Math.abs(straightAngle) <= 0.2 && bendP <= 0.25 && bendF <= 0.25) {
+      const pp = this.pointAtS(p, p.length - 30)
+      const fp = this.pointAtS(f, 30)
+      centerShift = (fp.x - pp.x) * -ph.dz + (fp.z - pp.z) * ph.dx
+    }
+    const dirWidth = (v: Edge) => (v.oneway ? v.width : v.width / 2)
+    const d = laneDecision({
+      fromSimLanes: p.simLanes,
+      toSimLanes: f.simLanes,
+      fromDirWidth: dirWidth(p),
+      toDirWidth: dirWidth(f),
+      centerShift,
+      straightAngle,
+      signalized: false,
+      sameOneway: p.oneway === f.oneway,
+      sameRoad: p.kind === f.kind || (!!p.name && p.name === f.name) || (!!p.ref && p.ref === f.ref),
+      oddLanes: !p.oneway && (p.lanes % 2 === 1 || f.lanes % 2 === 1),
+      fork,
+      fromLength: p.length,
+      toLength: f.length,
+    })
+    if (!d) return
+    const key = d.type === 'lane' ? `warnLane:${d.side}` : 'warnNarrow'
+    this.placeWarn(p, Math.max(15, p.length - advanceFor(p.limit)), key, 80)
+  }
+
+  /** 一般道の急カーブ（首都高は RoadBuilder の壁面菱形・シェブロンが担当） */
+  private curveWarn(e: Edge): void {
+    if (e.length < 90 || e.limit < 30 || e.pointCount < 3) return
+    for (const ev of curveEvents(e.xs, e.zs, e.cum, e.length, curveThreshold(e.limit))) {
+      // エッジ端の屈曲は前後の交差点での曲がりと区別できないため立てない
+      if (ev.sCenter < 25 || ev.sCenter > e.length - 25) continue
+      if (e.signal >= 0 && ev.sStart > e.length - 60) continue
+      const s = ev.sStart - advanceFor(e.limit)
+      if (s < 12 && ev.sStart - 12 < 25) continue // カーブの手前に置く場所が無い
+      this.placeWarn(e, Math.max(12, s), `warnCurve:${ev.dir}`, 150)
+    }
+  }
+
+  /** 信号機あり（幹線で、信号の手前が屈曲している所のみ） */
+  private signalWarn(e: Edge): void {
+    if (e.signal < 0 || e.innerSignal || e.length < 110 || e.limit < 40) return
+    const bend = approachBend(e.xs, e.zs, e.cum, e.length)
+    if (!signalDecision({
+      kind: e.kind, limit: e.limit, length: e.length,
+      bendAngle: bend.angle, bendFromEnd: e.length - bend.sPeak,
+    })) return
+    // 屈曲の手前、かつ信号の55m以上手前に立てる
+    const s = Math.max(12, Math.min(e.length - 55, bend.sPeak - 40))
+    this.placeWarn(e, s, 'warnSignal', 250)
+  }
+
+  /** 同じ標識が、同じ向きで gap 以内にあるか */
+  private nearPlaced(key: string, x: number, z: number, fx: number, fz: number, gap: number): boolean {
+    const m = this.placed.get(key)
+    if (!m) return false
+    const g = Math.max(20, gap)
+    const cx = Math.floor(x / g), cz = Math.floor(z / g)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const p of m.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
+          if (p.fx * fx + p.fz * fz > 0.6 && Math.hypot(p.x - x, p.z - z) < gap) return true
+        }
+      }
+    }
+    return false
+  }
+
   private add(
     key: string, x: number, y: number, z: number, fx: number, fz: number, size: number, gap: number,
     time?: [number, number], height = 2.45, hFactor = 1, tunnel = false,
   ): void {
     // 同じ標識が、同じ向きで近くにあれば立てない
+    if (this.nearPlaced(key, x, z, fx, fz, gap)) return
     const g = Math.max(20, gap)
     let m = this.placed.get(key)
     if (!m) this.placed.set(key, (m = new Map()))
     const cx = Math.floor(x / g), cz = Math.floor(z / g)
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        for (const p of m.get((cx + dx + 32768) * 65536 + (cz + dz + 32768)) ?? []) {
-          if (p.fx * fx + p.fz * fz > 0.6 && Math.hypot(p.x - x, p.z - z) < gap) return
-        }
-      }
-    }
     const k = (cx + 32768) * 65536 + (cz + 32768)
     let l = m.get(k)
     if (!l) m.set(k, (l = []))
@@ -575,6 +811,32 @@ function text(ctx: CanvasRenderingContext2D, s: string, y: number, px: number, c
   ctx.fillText(s, CELL / 2, y)
 }
 
+const WARN_YELLOW = '#f5c400'
+const INK = '#151515'
+
+/** 警戒標識の黄色菱形（白縁・黒枠） */
+function diamond(ctx: CanvasRenderingContext2D) {
+  const c = CELL / 2
+  const path = (r: number) => {
+    ctx.beginPath()
+    ctx.moveTo(c, c - r)
+    ctx.lineTo(c + r, c)
+    ctx.lineTo(c, c + r)
+    ctx.lineTo(c - r, c)
+    ctx.closePath()
+  }
+  ctx.fillStyle = '#ffffff'
+  path(c - 3)
+  ctx.fill()
+  ctx.fillStyle = WARN_YELLOW
+  path(c - 8)
+  ctx.fill()
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 5
+  path(c - 11)
+  ctx.stroke()
+}
+
 function drawSign(ctx: CanvasRenderingContext2D, key: string): void {
   const c = CELL / 2
   const i = key.indexOf(':')
@@ -662,6 +924,88 @@ function drawSign(ctx: CanvasRenderingContext2D, key: string): void {
       disk(ctx, BLUE)
       for (const d of arg as string) arrow(ctx, d as 'S' | 'L' | 'R')
       break
+    case 'warnMerge': {
+      // 合流交通あり: 本線（縦線）へ、合流側（arg=L/R）の下から枝線が寄る
+      diamond(ctx)
+      const s = arg === 'L' ? -1 : 1
+      ctx.strokeStyle = INK
+      ctx.lineCap = 'butt'
+      ctx.lineWidth = 10
+      ctx.beginPath()
+      ctx.moveTo(c - s * 12, c + 42)
+      ctx.lineTo(c - s * 12, c - 42)
+      ctx.stroke()
+      ctx.lineWidth = 8
+      ctx.beginPath()
+      ctx.moveTo(c + s * 34, c + 40)
+      ctx.quadraticCurveTo(c + s * 16, c + 16, c - s * 12, c - 4)
+      ctx.stroke()
+      break
+    }
+    case 'warnLane': {
+      // 車線数減少: arg 側の車線が消え、そちら側の線が内側へ寄る
+      diamond(ctx)
+      const s = arg === 'L' ? -1 : 1
+      ctx.strokeStyle = INK
+      ctx.lineCap = 'butt'
+      ctx.lineWidth = 8
+      ctx.beginPath()
+      // 消えない側の線
+      ctx.moveTo(c - s * 26, c + 42)
+      ctx.lineTo(c - s * 26, c - 42)
+      // 消える側の線（下は外側、上は内側へ）
+      ctx.moveTo(c + s * 26, c + 42)
+      ctx.lineTo(c + s * 26, c + 8)
+      ctx.lineTo(c + s * 2, c - 42)
+      ctx.stroke()
+      break
+    }
+    case 'warnNarrow': {
+      // 幅員減少: 両側の線が内側へ寄る
+      diamond(ctx)
+      ctx.strokeStyle = INK
+      ctx.lineCap = 'butt'
+      ctx.lineWidth = 8
+      ctx.beginPath()
+      for (const s of [-1, 1]) {
+        ctx.moveTo(c + s * 28, c + 42)
+        ctx.lineTo(c + s * 28, c + 8)
+        ctx.lineTo(c + s * 14, c - 42)
+      }
+      ctx.stroke()
+      break
+    }
+    case 'warnCurve': {
+      // 急カーブ: arg の向きへ曲がる太い矢印
+      diamond(ctx)
+      const s = arg === 'L' ? -1 : 1
+      ctx.strokeStyle = INK
+      ctx.fillStyle = INK
+      ctx.lineCap = 'butt'
+      ctx.lineWidth = 11
+      ctx.beginPath()
+      ctx.moveTo(c - s * 10, c + 42)
+      ctx.lineTo(c - s * 10, c + 4)
+      ctx.quadraticCurveTo(c - s * 10, c - 24, c + s * 14, c - 24)
+      ctx.stroke()
+      head(ctx, c + s * 38, c - 24, s < 0 ? Math.PI : 0)
+      break
+    }
+    case 'warnSignal': {
+      // 信号機あり: 縦型信号機の絵文字（実物どおり白黒）
+      diamond(ctx)
+      ctx.fillStyle = INK
+      ctx.beginPath()
+      ctx.roundRect(c - 15, c - 36, 30, 72, 7)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      for (const dy of [-22, 0, 22]) {
+        ctx.beginPath()
+        ctx.arc(c, c + dy, 7, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      break
+    }
     case 'time':
       // 補助標識（白地に黒字）。板は横長なので、縦に伸ばして描いておく
       ctx.fillStyle = '#ffffff'
