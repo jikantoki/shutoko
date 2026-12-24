@@ -117,6 +117,7 @@ import { createGtaoComposite } from './rendering/gtaoComposite.ts'
 import { prepareSceneForRender, useManualMatrixUpdate } from './rendering/frameRender.ts'
 import { precompilePassMaterials } from './rendering/shaderWarmup.ts'
 import { LongTaskMonitor } from './performance/longTasks.ts'
+import { shadowMapTypeFor } from './rendering/shadowType.ts'
 import { chat, chatCooldownUntilMs, restoreChatCooldown, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
@@ -829,8 +830,10 @@ export class Game {
     // 影マップは毎フレームではなく間隔を空けて更新する（軽量化）
     this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.needsUpdate = true
-    this.renderer.shadowMap.type =
-      this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+    // three.js 0.187 では PCFSoft が削除され PCF へ書き換わるため、
+    // 希望値を実態に合わせる（画質変更ごとの全マテリアル再コンパイル回避。
+    // rendering/shadowType.ts）
+    this.renderer.shadowMap.type = shadowMapTypeFor(this.quality)
     setCarTextureScale(this.quality.textureScale)
     setTextureScale(this.quality.textureScale)
     // シェーダーが GPU で動かなかったとき：理由をコンソールに出し、ビルなら単色に切り替える
@@ -4024,8 +4027,7 @@ export class Game {
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
     this.props?.setDensity(this.quality.propDensity, this.quality.treeDensity)
-    const shadowType =
-      this.quality.shadows && this.quality.postFx >= 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+    const shadowType = shadowMapTypeFor(this.quality)
     if (this.renderer.shadowMap.type !== shadowType) {
       this.renderer.shadowMap.type = shadowType
       this.scene.traverse((o) => {
