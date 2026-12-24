@@ -12,7 +12,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ACTIONS, ACTION_CATEGORIES, type ActionId } from '../game/input/actions.ts'
 import {
-  bindingLabel, browserReservedWarning, findConflicts, freshDefaultBindings, sameBinding,
+  bindingLabel, bindingsOverlap, browserReservedWarning, findConflicts, freshDefaultBindings, sameBinding,
   type Activation, type InputBinding, type Modifier,
 } from '../game/input/bindings.ts'
 import { KNOWN_DEVICE_FAMILIES } from '../game/input/devices.ts'
@@ -26,12 +26,15 @@ import InputMonitor from './InputMonitor.vue'
 const emit = defineEmits<{ close: [] }>()
 const store = inputProfileStore
 const version = ref(0)
-const unsubscribe = store.subscribe(() => { version.value++ })
+const message = ref(store.recoveredNote)
+const unsubscribe = store.subscribe(() => {
+  version.value++
+  if (store.saveError) message.value = store.saveError
+})
 const profile = computed(() => { void version.value; return store.active })
 const tab = ref<string>('driving')
 const root = ref<HTMLElement>()
 const snapshots = ref<PadSnapshot[]>([])
-const message = ref(store.recoveredNote)
 const renameText = ref('')
 const importText = ref('')
 const showImport = ref(false)
@@ -60,8 +63,15 @@ function poll() {
 // ゲームパッドだけで設定画面を操作する
 function padNav(snaps: PadSnapshot[]) {
   if (capture.value || wizard.value) return
+  // 切断された機器は忘れる。再接続時は押しっぱなしを「押した瞬間」にしない
+  const present = new Set(snaps.map((s) => s.deviceKey))
+  for (const key of [...prevPadButtons.keys()]) if (!present.has(key)) prevPadButtons.delete(key)
   for (const snap of snaps) {
     if (!snap.info.standard) continue
+    if (!prevPadButtons.has(snap.deviceKey)) {
+      prevPadButtons.set(snap.deviceKey, snap.buttons.map((v) => v > 0.5))
+      continue
+    }
     const prev = prevPadButtons.get(snap.deviceKey) ?? []
     const pressed = (i: number) => (snap.buttons[i] ?? 0) > 0.5 && !prev[i]
     const focusables = () =>
@@ -107,7 +117,7 @@ function finishCapture(binding: InputBinding) {
   if (!action) return
   const warning = browserReservedWarning(binding)
   const others = (Object.entries(profile.value.bindings) as [ActionId, InputBinding[]][])
-    .filter(([id, list]) => id !== action && (list ?? []).some((b) => sameBinding(b, binding)))
+    .filter(([id, list]) => id !== action && (list ?? []).some((b) => bindingsOverlap(b, binding)))
     .map(([id]) => id)
   if (others.length) {
     pendingConflict.value = { action, binding, others }
@@ -135,7 +145,7 @@ function resolveConflict(mode: 'both' | 'swap' | 'cancel') {
   if (!pending || mode === 'cancel') { message.value = ''; return }
   if (mode === 'swap') {
     for (const other of pending.others) {
-      profile.value.bindings[other] = (profile.value.bindings[other] ?? []).filter((b) => !sameBinding(b, pending.binding))
+      profile.value.bindings[other] = (profile.value.bindings[other] ?? []).filter((b) => !bindingsOverlap(b, pending.binding))
     }
   }
   addBinding(pending.action, pending.binding)
@@ -159,14 +169,19 @@ function onCaptureKey(e: KeyboardEvent) {
 }
 function onCaptureKeyUp(e: KeyboardEvent) {
   if (!capture.value) return
-  if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'].includes(e.code)) {
+  if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) {
     finishCapture({ kind: 'key', code: e.code })
   }
 }
 function onCaptureMouse(e: MouseEvent) {
   if (!capture.value) return
   e.preventDefault()
-  finishCapture({ kind: 'mouse', button: e.button })
+  const mods: Modifier[] = []
+  if (e.ctrlKey) mods.push('ctrl')
+  if (e.altKey) mods.push('alt')
+  if (e.shiftKey) mods.push('shift')
+  if (e.metaKey) mods.push('meta')
+  finishCapture({ kind: 'mouse', button: e.button, ...(mods.length ? { mods } : {}) })
 }
 
 function removeBinding(action: ActionId, binding: InputBinding) {

@@ -10,6 +10,7 @@
 import { isActionId, type ActionId } from './actions.ts'
 import {
   freshDefaultBindings,
+  sameBinding,
   type ActionSettingsMap,
   type BindingMap,
   type InputBinding,
@@ -164,7 +165,7 @@ function sanitizeBinding(v: unknown): InputBinding | null {
   if (!v || typeof v !== 'object') return null
   const b = v as Record<string, unknown>
   const mods = Array.isArray(b.mods)
-    ? (b.mods.filter((m) => ['ctrl', 'alt', 'shift', 'meta'].includes(m as string)) as Modifier[])
+    ? [...new Set(b.mods.filter((m) => ['ctrl', 'alt', 'shift', 'meta'].includes(m as string)) as Modifier[])]
     : undefined
   if (b.kind === 'key' && typeof b.code === 'string' && b.code.length <= 32) {
     return { kind: 'key', code: b.code, ...(mods?.length ? { mods } : {}) }
@@ -172,10 +173,10 @@ function sanitizeBinding(v: unknown): InputBinding | null {
   if (b.kind === 'mouse' && typeof b.button === 'number') {
     return { kind: 'mouse', button: clamp(Math.round(b.button), 0, 10), ...(mods?.length ? { mods } : {}) }
   }
-  if (b.kind === 'padButton' && typeof b.device === 'string' && typeof b.index === 'number') {
+  if (b.kind === 'padButton' && typeof b.device === 'string' && b.device.trim() && typeof b.index === 'number') {
     return { kind: 'padButton', device: b.device.slice(0, 80), index: clamp(Math.round(b.index), 0, 127) }
   }
-  if (b.kind === 'padAxis' && typeof b.device === 'string' && typeof b.index === 'number') {
+  if (b.kind === 'padAxis' && typeof b.device === 'string' && b.device.trim() && typeof b.index === 'number') {
     const cal = (b.calibration ?? {}) as Record<string, unknown>
     const calNum = (k: string) =>
       typeof cal[k] === 'number' && Number.isFinite(cal[k] as number) ? clamp(cal[k] as number, -2, 2) : undefined
@@ -183,6 +184,14 @@ function sanitizeBinding(v: unknown): InputBinding | null {
       min: calNum('min'), center: calNum('center'), max: calNum('max'),
       rest: calNum('rest'), full: calNum('full'),
       invert: typeof cal.invert === 'boolean' ? cal.invert : undefined,
+    }
+    // 幅が潰れたキャリブレーション（手編集・破損）は軸が常に0になるため捨てる
+    if (calibration.min !== undefined && calibration.center !== undefined && calibration.max !== undefined
+      && calibration.min === calibration.center && calibration.max === calibration.center) {
+      calibration.min = calibration.center = calibration.max = undefined
+    }
+    if (calibration.rest !== undefined && calibration.rest === calibration.full) {
+      calibration.rest = calibration.full = undefined
     }
     const hasCal = Object.values(calibration).some((x) => x !== undefined)
     return {
@@ -201,7 +210,11 @@ export function sanitizeBindings(v: unknown): BindingMap {
   if (!v || typeof v !== 'object') return out
   for (const [action, list] of Object.entries(v as Record<string, unknown>)) {
     if (!isActionId(action) || !Array.isArray(list)) continue
-    const clean = list.map(sanitizeBinding).filter((b): b is InputBinding => b !== null).slice(0, 12)
+    const clean: InputBinding[] = []
+    for (const b of list.map(sanitizeBinding)) {
+      if (b && !clean.some((x) => sameBinding(x, b))) clean.push(b)
+      if (clean.length >= 12) break
+    }
     out[action as ActionId] = clean
   }
   return out
@@ -209,9 +222,11 @@ export function sanitizeBindings(v: unknown): BindingMap {
 
 function sanitizePedal(v: unknown, base: PedalTuning): PedalTuning {
   const o = (v ?? {}) as Record<string, unknown>
+  const deadzone = num(o.deadzone, base.deadzone, 0, 0.9)
   return {
-    deadzone: num(o.deadzone, base.deadzone, 0, 0.9),
-    maxAt: num(o.maxAt, base.maxAt, 0.05, 1),
+    deadzone,
+    // 最大到達位置がデッドゾーン以下だと踏んでも効かないため、関係を保つ
+    maxAt: Math.max(num(o.maxAt, base.maxAt, 0.05, 1), Math.min(1, deadzone + 0.01)),
     invert: bool(o.invert, base.invert),
     gamma: num(o.gamma, base.gamma, 0.3, 3),
     sensitivity: num(o.sensitivity, base.sensitivity, 0.1, 2),
@@ -224,10 +239,15 @@ export function sanitizeTuning(v: unknown): InputTuning {
   const s = o.steering ?? {}
   const g = o.gamepad ?? {}
   const f = o.ffb ?? {}
+  const innerDeadzone = num(s.innerDeadzone, base.steering.innerDeadzone, 0, 0.9)
   return {
     steering: {
-      innerDeadzone: num(s.innerDeadzone, base.steering.innerDeadzone, 0, 0.9),
-      outerDeadzone: num(s.outerDeadzone, base.steering.outerDeadzone, 0.1, 1),
+      innerDeadzone,
+      // 外側デッドゾーンが内側以下だと操舵がほぼ効かないため、関係を保つ
+      outerDeadzone: Math.max(
+        num(s.outerDeadzone, base.steering.outerDeadzone, 0.1, 1),
+        Math.min(1, innerDeadzone + 0.01),
+      ),
       sensitivity: num(s.sensitivity, base.steering.sensitivity, 0.1, 2.5),
       curve: num(s.curve, base.steering.curve, 0.4, 3),
       linearity: clamp01(num(s.linearity, base.steering.linearity, 0, 1)),
@@ -349,6 +369,8 @@ export class InputProfileStore {
   private listeners = new Set<Listener>()
   /** 保存が壊れていた場合の説明（UI表示用。空なら正常） */
   recoveredNote = ''
+  /** 保存に失敗した場合の説明（UI表示用。空なら保存できている） */
+  saveError = ''
 
   constructor(storage: StorageLike | null = defaultStorage()) {
     this.storage = storage
@@ -384,9 +406,12 @@ export class InputProfileStore {
   save(): void {
     this.active.updatedAt = Date.now()
     try {
-      this.storage?.setItem(INPUT_STORAGE_KEY, JSON.stringify(this.data))
+      if (!this.storage) throw new Error('storage unavailable')
+      this.storage.setItem(INPUT_STORAGE_KEY, JSON.stringify(this.data))
+      this.saveError = ''
     } catch {
-      // 保存できなくてもその場では使える
+      // 保存できなくてもその場では使えるが、黙って消えると困るためUIへ知らせる
+      this.saveError = '操作設定を保存できませんでした（ブラウザの保存容量やプライベートモードを確認してください）。このまま閉じると設定が戻る場合があります'
     }
     for (const fn of this.listeners) fn(this.data)
   }

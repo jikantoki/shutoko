@@ -18,10 +18,13 @@
 - [docs/world.md](docs/world.md) — 何が入っているか（世界・道路と交通の概要・ゲーム要素）、建物・土地利用・店
 - [docs/pages-controls.md](docs/pages-controls.md) — ページ一覧、操作、地図
 - [docs/r3-muse-input-devices.md](docs/r3-muse-input-devices.md) — ゲームパッド・ハンコン・キーコンフィグ（操作設定）
+- [docs/r4-muse39.md](docs/r4-muse39.md) — 入力の再接続・フォーカス喪失時の安全確認と走行回帰の検証記録（実機未検証の範囲を含む）
 - [docs/vehicles.md](docs/vehicles.md) — 車（車種・車体・タイヤ・ライト・走行・ナンバー・映り込み）
 - [docs/roads-traffic.md](docs/roads-traffic.md) — 道路と交通（高さの推定・交差点・MOB・信号・交通規制・標識）
 - [docs/graphics.md](docs/graphics.md) — 昼と夜・天候・画質、性能の確認
 - [docs/development.md](docs/development.md) — 開発（フォルダ構成・外部アセット・データを作る・動かし方・Docker・Android・Windows）
+- [docs/r3-claude-automated-qa.md](docs/r3-claude-automated-qa.md) — 自動ゲームQA（起動・走行・性能・画像の自動検証と変更前後の比較）
+- [docs/r3-claude-server-core.md](docs/r3-claude-server-core.md) — サーバーの起動・メモリ・tick（道路網キャッシュの仕組みと管理コマンド、負荷試験の結果）
 - [ビルド方法（ブラウザ版・スマホアプリ版・Windows版）](#ビルド方法ブラウザ版スマホアプリ版windows版)（この README 内。要点のみ、詳細は docs/development.md）
 - [わかっている制限（デモ段階）](#わかっている制限デモ段階)（この README 内）
 - [データの出典](#データの出典)（この README 内）

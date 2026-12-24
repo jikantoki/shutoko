@@ -170,16 +170,41 @@ export function bindingLabel(b: InputBinding, deviceLabel?: (device: string) => 
   }
 }
 
-/** 同じ入力を指すか（競合検出・重複登録防止用） */
+const sameMods = (a: Modifier[] | undefined, b: Modifier[] | undefined): boolean =>
+  [...(a ?? [])].sort().join() === [...(b ?? [])].sort().join()
+
+/** 同じ入力を指すか（重複登録防止・付け替え用） */
 export function sameBinding(a: InputBinding, b: InputBinding): boolean {
   if (a.kind !== b.kind) return false
-  if (a.kind === 'key' && b.kind === 'key') {
-    return a.code === b.code && [...(a.mods ?? [])].sort().join() === [...(b.mods ?? [])].sort().join()
-  }
-  if (a.kind === 'mouse' && b.kind === 'mouse') return a.button === b.button
+  if (a.kind === 'key' && b.kind === 'key') return a.code === b.code && sameMods(a.mods, b.mods)
+  if (a.kind === 'mouse' && b.kind === 'mouse') return a.button === b.button && sameMods(a.mods, b.mods)
   if (a.kind === 'padButton' && b.kind === 'padButton') return a.device === b.device && a.index === b.index
   if (a.kind === 'padAxis' && b.kind === 'padAxis') {
     return a.device === b.device && a.index === b.index && a.direction === b.direction
+  }
+  return false
+}
+
+/**
+ * 同じ物理入力で同時に効きうるか（競合警告用、R4 Muse39）。
+ * sameBinding より広く見る:
+ * - 機器指定 'any' / 'any-standard' と特定機器の割り当ては重なりうる
+ * - 軸の 'both' は '+1' / '-1' のどちらとも重なる（'+1' と '-1' 同士は重ならない。
+ *   アクセル/ブレーキ共通軸はこの形なので競合にしない）
+ * - キー/マウスは修飾キーの組み合わせが違うもの同士は競合にしない
+ *   （実行時は最長一致で長い方だけが効く。manager.ts）
+ */
+export function bindingsOverlap(a: InputBinding, b: InputBinding): boolean {
+  if (a.kind === 'key' && b.kind === 'key') return a.code === b.code && sameMods(a.mods, b.mods)
+  if (a.kind === 'mouse' && b.kind === 'mouse') return a.button === b.button && sameMods(a.mods, b.mods)
+  const devicesOverlap = (x: string, y: string): boolean =>
+    x === 'any' || y === 'any' || x === y || x === 'any-standard' || y === 'any-standard'
+  if (a.kind === 'padButton' && b.kind === 'padButton') {
+    return a.index === b.index && devicesOverlap(a.device, b.device)
+  }
+  if (a.kind === 'padAxis' && b.kind === 'padAxis') {
+    const directionsOverlap = a.direction === 'both' || b.direction === 'both' || a.direction === b.direction
+    return a.index === b.index && directionsOverlap && devicesOverlap(a.device, b.device)
   }
   return false
 }
@@ -189,12 +214,12 @@ export interface BindingConflict {
   actions: ActionId[]
 }
 
-/** 同じ入力が複数アクションに割り当てられている箇所を列挙する（警告表示用） */
+/** 同じ物理入力が複数アクションに割り当てられている箇所を列挙する（警告表示用） */
 export function findConflicts(map: BindingMap): BindingConflict[] {
   const seen: { binding: InputBinding; actions: ActionId[] }[] = []
   for (const [action, list] of Object.entries(map) as [ActionId, InputBinding[]][]) {
     for (const b of list ?? []) {
-      const hit = seen.find((s) => sameBinding(s.binding, b))
+      const hit = seen.find((s) => bindingsOverlap(s.binding, b))
       if (hit) {
         if (!hit.actions.includes(action)) hit.actions.push(action)
       } else {

@@ -1,0 +1,6 @@
+{
+  "title": "全シナリオ（長時間）",
+  "scenarios": ["boot", "controls", "idle", "drive", "drive-all", "tunnel-audio", "jumps", "shots", "graphics", "warm-boot", "memory-idle", "memory-laps", "memory-jumps", "memory-menu", "memory-cars", "memory-quality", "memory-weather", "memory-daynight", "memory-drive"],
+  "unitTests": [""],
+  "config": { "quality": "high", "width": 1920, "height": 1080, "durationMin": 30 }
+}

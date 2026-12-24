@@ -154,11 +154,19 @@ export class Input {
 
   private mouseUp = (e: MouseEvent) => { this.mouseButtons.delete(e.button) }
 
+  /** タッチボタンの押しっぱなしを忘れる（touchend を取りこぼしても残らないように） */
+  private clearTouch(): void {
+    touchInput.left = touchInput.right = touchInput.accel = false
+    touchInput.brake = touchInput.rev = touchInput.handbrake = false
+    touchAnalog.steer = touchAnalog.throttle = touchAnalog.brake = null
+  }
+
   private blur = () => {
     this.released.clear()
     this.tapped.clear()
     this.keys.clear()
     this.mouseButtons.clear()
+    this.clearTouch()
     this.manager.reset()
     this.pedalGas = 0
     this.pedalStop = 0
@@ -171,6 +179,7 @@ export class Input {
     this.tapped.clear()
     this.keys.clear()
     this.mouseButtons.clear()
+    this.clearTouch()
     this.manager.reset()
   }
 
@@ -245,6 +254,8 @@ export class Input {
     if (suppressed) {
       this.pedalGas = 0
       this.pedalStop = 0
+      // 設定/チャットを閉じた瞬間にタッチの押しっぱなしが復活しないようにする
+      this.clearTouch()
       return { steer: 0, throttle: 0, brake: 0, handbrake: false, horn: false, flash: false, indicator: 0, analog: false, transmission: this.transmission, gear: this.gear }
     }
     for (const pressed of action.pressed) this.dispatch(pressed)
@@ -302,6 +313,7 @@ export class Input {
     window.removeEventListener('mousedown', this.mouseDown)
     window.removeEventListener('mouseup', this.mouseUp)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.visibility)
+    this.clearTouch()
     this.manager.reset()
   }
 }
