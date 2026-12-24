@@ -89,7 +89,15 @@ import {
   type SpawnPoint,
 } from './spawnPoints.ts'
 import { WrongWayTracker, wrongWaySpeedMps } from './wrongWay.ts'
-import { FinalLoadingTracker } from './finalLoading.ts'
+import {
+  FinalLoadingDiagnostics,
+  FinalLoadingTracker,
+  StreamSweepGate,
+  finalIoGapMs,
+  finalStreamBudgetMs,
+  runDeferredTasks,
+  type FinalLoadingReport,
+} from './finalLoading.ts'
 import { RollingFrameStats } from './frameStats.ts'
 import {
   PLAY_SESSION_HEARTBEAT_MS,
@@ -230,6 +238,7 @@ import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
 import { loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
+import { PointTileSource } from './world/pointTiles.ts'
 import { isIPhone } from '../platform.ts'
 
 /**
@@ -400,6 +409,21 @@ function validSavedPosition(
     saved.y < 200
   )
 }
+
+/** 遅延タスクが使う点データ（preloadPointTiles が一覧と足元のタイルを先読みする） */
+const POINT_TILE_FILES = [
+  'shops/shops.json', 'extras/opening-hours.json', 'parking/parking.json',
+  'facilities/facilities.json', 'buildings/building-names.json', 'facilities/auto.json',
+  'facilities/large.json', 'extras/bus.json', 'facilities/poi.json',
+  'buildings/signs.json', 'buildings/billboards.json',
+]
+
+/** 最終処理の残作業の項目。finalLoadingWorkRemaining が書く順と同じにする */
+const FINAL_WORK_NAMES = [
+  'deferred', 'roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking',
+  'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns', 'rooftopBillboards',
+  'largeFacilities', 'firstQueue', 'sweep',
+] as const
 
 export class Game {
   private renderer!: THREE.WebGLRenderer
@@ -754,6 +778,15 @@ export class Game {
   private finalLoading: FinalLoadingTracker | null = null
   private deferredTotal = 0
   private deferredDone = 0
+  /** 部品を追加したあと、周囲の全系統をひととおり更新し終えたか */
+  private sweepGate = new StreamSweepGate()
+  /** 最終処理の推移の記録。完了・打ち切り後も finalLoadingReport で読めるよう残す（固定長） */
+  private finalLoadingDiag: FinalLoadingDiagnostics | null = null
+  private finalLoadingResult: FinalLoadingReport | null = null
+  /** 残作業の内訳（FINAL_WORK_NAMES と同じ並び。毎フレーム使い回す） */
+  private finalWork = new Float64Array(FINAL_WORK_NAMES.length)
+  /** 直前のフレーム間隔（ms）。単発の引っかかりと、続く低fpsの区別に使う */
+  private prevFrameMs = 0
 
   constructor(private container: HTMLElement) {
     // 性能調査用: localStorage の shutoko.debug が '1' のときだけ、開発者ツールから
@@ -1437,7 +1470,11 @@ export class Game {
     // 完璧に終わる（残作業0＋重いフレームが1.5秒出ない）まで最終処理ダイアログを出す
     this.deferredTotal = this.deferredTasks.length
     this.deferredDone = 0
-    this.finalLoading = new FinalLoadingTracker(performance.now())
+    const finalStartedAt = performance.now()
+    this.finalLoading = new FinalLoadingTracker(finalStartedAt)
+    this.finalLoadingDiag = new FinalLoadingDiagnostics(finalStartedAt, FINAL_WORK_NAMES)
+    this.finalLoadingResult = null
+    this.sweepGate.require()
     hud.finalLoading = true
     hud.finalLoadingProgress = 0
     hud.finalLoadingDetail = '周りの街並みを仕上げています…'
@@ -1697,25 +1734,61 @@ export class Game {
     return !this.disposed
   }
 
-  /** 必須でない読み込みを、表示開始後に1つずつ（間隔を空けて）実行する */
+  /**
+   * 遅延タスクが順に読む点データの、一覧（manifest。合計約0.4MB）と足元のタイルを先に取り寄せる。
+   *
+   * 各タスクは「一覧を取得 → 次の巡回 → 近くのタイルを取得 → 次の巡回で形を作る」と
+   * 順に待ち、低fpsでは待ち1回ごとに1フレームかかる。標識などの重い組み立ての間に
+   * 取得を済ませておく。取得源は共有で同時取得数にも上限があるため、二重には読まない。
+   * 旧形式（一覧が無い全域JSON）はここでは読まない。省メモリ起動では一覧だけにする
+   */
+  private preloadPointTiles(): void {
+    const { x, z } = this.player.position
+    const radius = Math.min(this.quality.roadRadius, this.quality.detailRadius)
+    for (const path of POINT_TILE_FILES) {
+      const source = PointTileSource.for(`${DATA}/${path}`)
+      void source.init()
+        .then((manifest) => {
+          if (manifest && !this.memorySaver && !this.disposed) return source.ensure(x, z, radius)
+        })
+        .catch(() => {
+          // 先読みの失敗は無視する（本来の読み込みで取り直す）
+        })
+    }
+  }
+
+  /**
+   * 必須でない読み込みを、表示開始後に1つずつ（間隔を空けて）実行する。
+   * 応答が返らないものがあっても残りは進める（finalLoading.ts の runDeferredTasks）
+   */
   private async runDeferredTasks(): Promise<void> {
     // 初回描画（シェーダーコンパイル・テクスチャ転送）のピークと重ねない
     await new Promise((r) => setTimeout(r, 1500))
-    for (const task of this.deferredTasks) {
-      if (this.disposed || this.graphicsLost) return
-      if (this.finalLoading) hud.finalLoadingDetail = task.label
-      try {
-        await task.run()
-      } catch (e) {
-        console.warn('[読み込み] 遅延読み込みに失敗しました（表示なしで続けます）', e)
-      }
-      if (this.disposed || this.graphicsLost) return
-      if (task.release?.length) releaseJsonCache(task.release)
-      this.deferredDone++
-      // 次の取得・解析の前に描画とGCの機会を挟む
-      await this.yieldToPaint()
-      await new Promise((r) => setTimeout(r, 120))
-    }
+    if (this.disposed || this.graphicsLost) return
+    this.preloadPointTiles()
+    await runDeferredTasks(this.deferredTasks, {
+      aborted: () => this.disposed || this.graphicsLost,
+      now: () => performance.now(),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      // 次の取得・解析の前に描画とGCの機会を挟む（同時に待ち、低fpsで何フレームも空けない）
+      gap: async () => {
+        await Promise.all([this.yieldToPaint(), new Promise((r) => setTimeout(r, 150))])
+      },
+      onStart: (i, task) => {
+        this.finalLoadingDiag?.taskStarted(i, task.label, performance.now())
+        if (this.finalLoading) hud.finalLoadingDetail = task.label
+      },
+      onSettled: (i, task, error) => {
+        if (error !== undefined) {
+          console.warn('[読み込み] 遅延読み込みに失敗しました（表示なしで続けます）', error)
+        }
+        this.finalLoadingDiag?.taskSettled(i, performance.now(), error !== undefined)
+        if (task.release?.length) releaseJsonCache(task.release)
+        this.deferredDone++
+        // 追加した部品が一度も更新されないうちに「残り0」と数えない
+        this.sweepGate.require()
+      },
+    })
     if (this.disposed || this.graphicsLost) return
     this.deferredTasks = []
     if (this.finalLoading) hud.finalLoadingDetail = '周りの街並みを仕上げています…'
@@ -1728,27 +1801,42 @@ export class Game {
    * 未生成・未取得分（道路・地形・建物・小物・店・施設・看板等）の合計。
    * 移動に伴う通常のストリーミングは、開始地点まわりが落ち着いた時点で
    * ダイアログを消すため、ここでは初期分の完了判定にだけ使う。
+   * 内訳は finalWork に残す（並びは FINAL_WORK_NAMES）
    */
   private finalLoadingWorkRemaining(): number {
-    let work = Math.max(0, this.deferredTotal - this.deferredDone)
-    work += this.roads.pendingWork
-    work += this.terrain?.pendingWork ?? 0
-    work += this.buildings.pendingWork
-    work += this.props?.pendingWork ?? 0
-    work += this.env.pendingWork
-    work += this.railway.pendingWork
-    work += this.shops?.pendingWork ?? 0
-    work += this.parking?.pendingWork ?? 0
-    work += this.facilities?.pendingWork ?? 0
-    work += this.autoFacilities?.pendingWork ?? 0
-    work += this.poiProps?.pendingWork ?? 0
-    work += this.busStops?.pendingWork ?? 0
-    work += this.buildingSigns?.pendingWork ?? 0
-    work += this.rooftopBillboards?.pendingWork ?? 0
-    work += this.largeFacilities?.pendingWork ?? 0
+    const w = this.finalWork
+    let i = 0
+    w[i++] = Math.max(0, this.deferredTotal - this.deferredDone)
+    w[i++] = this.roads.pendingWork
+    w[i++] = this.terrain?.pendingWork ?? 0
+    w[i++] = this.buildings.pendingWork
+    w[i++] = this.props?.pendingWork ?? 0
+    w[i++] = this.env.pendingWork
+    w[i++] = this.railway.pendingWork
+    w[i++] = this.shops?.pendingWork ?? 0
+    w[i++] = this.parking?.pendingWork ?? 0
+    w[i++] = this.facilities?.pendingWork ?? 0
+    w[i++] = this.autoFacilities?.pendingWork ?? 0
+    w[i++] = this.poiProps?.pendingWork ?? 0
+    w[i++] = this.busStops?.pendingWork ?? 0
+    w[i++] = this.buildingSigns?.pendingWork ?? 0
+    w[i++] = this.rooftopBillboards?.pendingWork ?? 0
+    w[i++] = this.largeFacilities?.pendingWork ?? 0
     // 周囲読み込みの待ち行列（分散消化中）の分も残作業に数える
-    if (!this.firstStreamDone) work += this.streamQueue.length
+    w[i++] = this.firstStreamDone ? 0 : this.streamQueue.length
+    w[i++] = this.sweepGate.pendingWork
+    let work = 0
+    for (let k = 0; k < w.length; k++) work += w[k]
     return work
+  }
+
+  /**
+   * 最終処理の診断（docs/r2-claude-loading.md）。進行中はその時点まで、
+   * 終わったあとは終わった瞬間のもの。まだ始まっていなければ null
+   */
+  get finalLoadingReport(): FinalLoadingReport | null {
+    if (this.finalLoadingResult) return this.finalLoadingResult
+    return this.finalLoading && this.finalLoadingDiag ? this.finalLoadingDiag.report(this.finalLoading) : null
   }
 
   /** 最終処理ダイアログの進捗と完了を毎フレーム判定する */
@@ -1757,12 +1845,28 @@ export class Game {
     if (!tracker) return
     const work = this.finalLoadingWorkRemaining()
     const done = tracker.update(nowMs, frameMs, work)
+    this.finalLoadingDiag?.observe(nowMs, frameMs, this.finalWork, this.streamQueue.length, tracker)
     const deferredRatio = this.deferredTotal > 0 ? this.deferredDone / this.deferredTotal : 1
     // 遅延読み込みが主（85%）、残作業0で95%、安定確認1.5秒で100%
     const progress = deferredRatio * 0.85 + (work === 0 ? 0.1 + tracker.stableRatio(nowMs) * 0.05 : 0)
     hud.finalLoadingProgress = Math.max(hud.finalLoadingProgress, Math.min(1, progress))
     if (!done) return
-    if (tracker.timedOut) this.recordGraphics('loading-timeout', work)
+    this.finalLoadingResult = this.finalLoadingDiag?.report(tracker) ?? null
+    this.finalLoadingDiag = null
+    if (tracker.timedOut) {
+      this.recordGraphics('loading-timeout', work)
+      const report = this.finalLoadingResult
+      if (report) {
+        try {
+          localStorage.setItem('shutoko.finalLoading', JSON.stringify({ at: Date.now(), ...report }))
+        } catch { /* ストレージが使えない端末でも続ける */ }
+        const left = report.systems.filter((s) => s.last > 0).map((s) => `${s.name}:${s.last}`).join(' ')
+        console.info(
+          `[読み込み] 最終処理の内訳: ${report.stall}、${report.frames}フレーム、巡回${report.sweeps}回、` +
+            `安定のやり直し（再投入${report.resets.work}・重いフレーム${report.resets.heavy}）、残り ${left || 'なし'}`,
+        )
+      }
+    }
     this.finalLoading = null
     hud.finalLoading = false
     hud.finalLoadingProgress = 1
@@ -4460,6 +4564,7 @@ export class Game {
    * （低画質で描画命令2499・10fpsになったため。道路・建物より短くてよい）
    */
   private enqueueStreamTasks(): void {
+    this.sweepGate.begin()
     if (this.streamTasks) {
       this.streamQueue.push(...this.streamTasks)
       return
@@ -4509,7 +4614,11 @@ export class Game {
       task()
       minimum--
     } while (this.streamQueue.length > 0 && (minimum > 0 || performance.now() - started < budgetMs))
-    if (!this.streamQueue.length) this.firstStreamDone = true
+    if (!this.streamQueue.length) {
+      this.firstStreamDone = true
+      this.sweepGate.finish()
+      this.finalLoadingDiag?.sweepFinished()
+    }
     if (this.streamQueue.length === 0 && this.streamRequeue) {
       this.streamRequeue = false
       this.enqueueStreamTasks()
@@ -5241,12 +5350,30 @@ export class Game {
     }
   }
 
+  /** 次のフレームを頼む。delayMs は受信処理のために空ける時間（finalIoGapMs） */
+  private scheduleFrame(delayMs: number): void {
+    if (delayMs <= 0) {
+      this.raf = requestAnimationFrame(this.loop)
+      return
+    }
+    // このフレームの描画の反映（待たされるのは主にここ）が終わってから数え始める。
+    // 先に数えると、待っている間に期限が来て合間が空かない
+    setTimeout(() => {
+      setTimeout(() => {
+        if (!this.disposed && !this.graphicsLost) this.raf = requestAnimationFrame(this.loop)
+      }, delayMs)
+    }, 0)
+  }
+
   private loop = (timestamp?: number): void => {
     if (this.disposed || this.graphicsLost) return
-    this.raf = requestAnimationFrame(this.loop)
     const frameStart = performance.now()
     this.timer.update(timestamp)
     const rawDt = this.timer.getDelta()
+    // 次のフレームは最初に頼む（途中で例外が出ても止まらないように）。
+    // 最終処理中の極端な低fpsだけ、合間に受信処理の時間を少し空ける
+    const ioGap = this.finalLoading ? finalIoGapMs(rawDt * 1000, this.prevFrameMs) : 0
+    this.scheduleFrame(ioGap)
     const dt = Math.min(rawDt, 0.1)
     this.frameNo++
     // 動的解像度: 実フレーム時間と GPU 実時間で調整する（最高画質は余力を
@@ -5263,6 +5390,9 @@ export class Game {
       this.renderer.shadowMap.needsUpdate = true
     }
     this.time += dt
+    // 最終処理中の周囲更新は実時間で0.5秒ごとにする。this.time は1フレーム0.1秒までしか
+    // 進まないため、低fpsでは「0.5秒」が数秒〜十数秒に伸びて残作業がなかなか減らない
+    if (this.finalLoading && rawDt > dt) this.lastStream -= rawDt - dt
     const regionStart = performance.now()
     this.updateRegionStream(dt)
     const regionMs = performance.now() - regionStart
@@ -5492,7 +5622,11 @@ export class Game {
       if (this.streamQueue.length === 0) this.enqueueStreamTasks()
       else if (yawTurned) this.streamRequeue = true
     }
-    this.frameParts.stream = regionMs + this.runStreamTasks(this.frameBudget(5, 3, 1.5) - regionMs, minimumTasks)
+    const streamBudget = this.finalLoading
+      ? finalStreamBudgetMs(this.frameBudget(5, 3, 1.5), rawDt * 1000, this.prevFrameMs)
+      : this.frameBudget(5, 3, 1.5)
+    this.prevFrameMs = rawDt * 1000
+    this.frameParts.stream = regionMs + this.runStreamTasks(streamBudget - regionMs, minimumTasks)
     const trafficStart = performance.now()
     this.traffic.update(this.time, p.x, p.y, p.z, Math.min(this.quality.viewDistance, this.quality.mobRadius * memoryRadiusScale(this.memoryStage)), this.quality.frontOnly ? this.cameraForward() : null)
     this.frameParts.traffic = performance.now() - trafficStart
@@ -6145,6 +6279,8 @@ export class Game {
     hud.finalLoading = false
     hud.finalLoadingDetail = ''
     this.finalLoading = null
+    this.finalLoadingDiag = null
+    this.finalLoadingResult = null
     hud.autopilot = ''
     hud.navArrow = ''
     hud.navText = ''
