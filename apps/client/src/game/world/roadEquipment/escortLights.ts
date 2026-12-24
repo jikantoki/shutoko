@@ -207,6 +207,9 @@ export class EscortLights {
       const localS = Math.min(edge.length, Math.max(0, s - offsetM))
       for (const side of sides) {
         const lateral = this.wallLateral(edge, localS, side)
+        // 壁が無い所（分岐・合流のゴア開口部、中央分離帯側）には置かない。
+        // 路面端に浮いた灯具がゴアの輪郭を誤って示すため（Muse37）
+        if (lateral === null) continue
         this.net.sample(edge, localS, lateral, smp)
         // 灯具の表（レンズ）は来る車の方（-進行方向）を向く。対向方向には置かない
         const yaw = Math.atan2(-smp.dz, smp.dx)
@@ -237,10 +240,12 @@ export class EscortLights {
 
   /**
    * 灯具を付ける横位置（中心から、右がプラス）。
-   * RoadLayout の壁位置（wallL/wallR）を優先し、壁が無い所（NaN）は
-   * 路面端の少し外に置く。壁面から車道側へ少しだけ出して埋没を防ぐ。
+   * RoadLayout の壁位置（wallL/wallR）の壁面から車道側へ少しだけ出す。
+   * 区間の両端に壁が無い所（分岐・合流のゴア開口部）、中央分離帯の側
+   * （低い縁石＋ガードレールで壁面が無い）、ゼブラ（導流帯）の中は
+   * null を返して置かない。layout が無い道路だけ路面端の少し外に置く。
    */
-  private wallLateral(edge: Edge, localS: number, side: number): number {
+  private wallLateral(edge: Edge, localS: number, side: number): number | null {
     const fallback = side * (edge.width / 2 + 0.15)
     const lay = this.layout.get(edge)
     if (!lay) return fallback
@@ -250,9 +255,15 @@ export class EscortLights {
     const arr = side < 0 ? lay.wallL : lay.wallR
     const a = arr[i]
     const b = arr[Math.min(i + 1, arr.length - 1)]
-    const wall = Number.isNaN(a) ? b : Number.isNaN(b) ? a : a + (b - a) * t
-    if (Number.isNaN(wall) || Math.sign(wall) !== side) return fallback
-    return wall - side * 0.07
+    if (Number.isNaN(a) || Number.isNaN(b)) return null
+    const wall = a + (b - a) * t
+    if (Math.sign(wall) !== side) return null
+    const med = side < 0 ? lay.medianL[i] : lay.medianR[i]
+    if (!Number.isNaN(med)) return null
+    const lat = wall - side * 0.07
+    const z0 = lay.zebra0[i], z1 = lay.zebra1[i]
+    if (!Number.isNaN(z0) && !Number.isNaN(z1) && lat >= Math.min(z0, z1) && lat <= Math.max(z0, z1)) return null
+    return lat
   }
 
   /**
