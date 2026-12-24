@@ -112,6 +112,11 @@ import {
   type PlaySession,
 } from './memoryGuard.ts'
 import { GpuTimer } from './gpuTimer.ts'
+import { OutputGradePass } from './rendering/outputGradePass.ts'
+import { createGtaoComposite } from './rendering/gtaoComposite.ts'
+import { prepareSceneForRender, useManualMatrixUpdate } from './rendering/frameRender.ts'
+import { precompilePassMaterials } from './rendering/shaderWarmup.ts'
+import { LongTaskMonitor } from './performance/longTasks.ts'
 import { chat, chatCooldownUntilMs, restoreChatCooldown, startChatCooldown, updateChatCooldown } from './chat.ts'
 import { clearServerEvent, serverEvent, setServerEvent } from './event.ts'
 import { lookupAddress, lookupAddressSync, preloadAddress } from './address.ts'
@@ -233,103 +238,6 @@ import { loadJsonCached, releaseJsonCache } from './world/dataCache.ts'
 import { isIPhone } from '../platform.ts'
 
 /**
- * 仕上げ（実写のカメラっぽさ）: 周辺減光と、夜だけ少しの粒子感。
- * トーンマッピング後の色に対してかけるので、OutputPass の後ろに置く。
- */
-const GradeShader = {
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    time: { value: 0 },
-    night: { value: 1 },
-    /** ポストプロセス段階（1 = ブルーム+グレード / 2 = +色収差・フレア・色調 / 3 = +速度ブラー） */
-    fxLevel: { value: 1 },
-    /** 太陽の画面位置（uv）とフレアの強さ */
-    sunPos: { value: new THREE.Vector2(0.5, 0.5) },
-    flare: { value: 0 },
-    sunset: { value: 0 },
-    /** 速度感ブラーの強さ 0〜1（最高画質のみ） */
-    speedBlur: { value: 0 },
-    vignette: { value: 0.42 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float time;
-    uniform float night;
-    uniform float fxLevel;
-    uniform vec2 sunPos;
-    uniform float flare;
-    uniform float sunset;
-    uniform float speedBlur;
-    uniform float vignette;
-    varying vec2 vUv;
-    float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-    }
-    void main() {
-      vec2 d = vUv - 0.5;
-      float r2 = dot(d, d);
-      vec3 col;
-      if (fxLevel >= 2.0) {
-        // 色収差（レンズの色ずれ。画面の端ほど強い）
-        vec2 ca = d * r2 * 0.0025;
-        col = vec3(
-          texture2D(tDiffuse, vUv + ca).r,
-          texture2D(tDiffuse, vUv).g,
-          texture2D(tDiffuse, vUv - ca).b
-        );
-      } else {
-        col = texture2D(tDiffuse, vUv).rgb;
-      }
-      if (fxLevel >= 3.0 && speedBlur > 0.003) {
-        // 速度感ブラー（中心から放射状に流す簡易モーションブラー）
-        vec3 acc = col;
-        for (int i = 1; i <= 5; i++) {
-          float f = float(i) / 5.0;
-          acc += texture2D(tDiffuse, vUv - d * speedBlur * 0.035 * f).rgb;
-        }
-        col = acc / 6.0;
-      }
-      if (fxLevel >= 2.0) {
-        // カラーグレーディング: 彩度とコントラストを少し上げ、暗部は青緑・明部は暖色へ
-        float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(lum0), col, 1.09);
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
-        col += vec3(-0.006, 0.004, 0.010) * (1.0 - smoothstep(0.0, 0.45, lum0));
-        col += vec3(0.012, 0.004, -0.006) * smoothstep(0.55, 1.0, lum0) * (0.4 + sunset);
-        // レンズフレア（太陽の反対側にゴーストが並ぶ）
-        if (flare > 0.003) {
-          vec2 toSun = sunPos - 0.5;
-          float halo = (1.0 - smoothstep(0.0, 0.42, abs(length(d) - 0.34))) * 0.05;
-          col += vec3(0.5, 0.62, 0.85) * halo * flare;
-          for (int i = 1; i <= 4; i++) {
-            vec2 gp = 0.5 - toSun * (float(i) * 0.55);
-            float g = 1.0 - smoothstep(0.0, 0.16 - float(i) * 0.022, length(vUv - gp));
-            col += vec3(0.45, 0.55, 0.8) * g * g * 0.055 * flare;
-          }
-          float core = 1.0 - smoothstep(0.0, 0.3, length(vUv - sunPos));
-          col += vec3(1.0, 0.82, 0.55) * core * core * 0.12 * flare;
-        }
-      }
-      // 周辺減光（レンズの自然な落ち込み。夜・トンネルでは少し強く）
-      col *= 1.0 - r2 * vignette;
-      // 暗部だけ、わずかに青へ寄せる（夜の空気感）
-      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col += vec3(-0.004, 0.0, 0.010) * night * (1.0 - smoothstep(0.0, 0.35, lum));
-      // 粒子感（夜のセンサー感度。明るい所では目立たせない）
-      float grain = hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5;
-      col += grain * 0.016 * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
-      gl_FragColor = vec4(col, 1.0);
-    }
-  `,
-}
-/**
  * 拡大＋輪郭くっきり（最後のパス）。内部の解像度（動的解像度込み）で描いた絵を、画面の本来の解像度へ
  * 拡大しながら、AMD の CAS（Contrast Adaptive Sharpening）と同じ考え方でぼやけを戻す。
  * 周り4点との明るさの差に応じてかけ具合を変えるので、輪郭にギラつき（白い縁）が出にくい。テクスチャ5回読むだけで軽い
@@ -408,7 +316,8 @@ export class Game {
   private camera = new THREE.PerspectiveCamera(65, 1, 0.5, 10000)
   private composer: EffectComposer | null = null
   private bloom: UnrealBloomPass | null = null
-  private grade: ShaderPass | null = null
+  /** OutputPass＋仕上げグレードの融合パス（rendering/outputGradePass.ts） */
+  private grade: OutputGradePass | null = null
   private fxaa: ShaderPass | null = null
   private smaa: SMAAPass | null = null
   /** 拡大＋輪郭くっきり（最後のパス） */
@@ -424,6 +333,8 @@ export class Game {
   private dof: ShaderPass | null = null
   /** GPU 実時間の計測（余力判定と性能表示用。拡張が無い環境では null のまま） */
   private gpuTimer: GpuTimer | null = null
+  /** Long Task（50ms以上のメインスレッド占有）の集計。スタッター切り分け用 */
+  private longTasks = new LongTaskMonitor()
   /** 雨粒 */
   private weatherFx = new Weather()
   /** サーバー（オフラインではブラウザ内）が決めた今の天気 */
@@ -501,6 +412,8 @@ export class Game {
   private tollVehicles: TollVehicle[] = []
   /** 車体の映り込みに写さない物の一覧（使い回す） */
   private reflectHide: (THREE.Object3D | null)[] = []
+  /** reflectHide から null を除いた一覧（使い回す） */
+  private reflectHideFiltered: THREE.Object3D[] = []
   private tollVehiclePool: TollVehicle[] = []
   /** 自動運転に渡す障害物の一覧（使い回す） */
   private autoObstacles: AutoObstacle[] = []
@@ -706,6 +619,7 @@ export class Game {
         cpuMs: this.perf.cpu, submitMs: this.perf.render, gpuMs: this.gpuTimer?.emaMs ?? null,
         frameMs: this.perf.frame, peakMs: this.peakFrameMs, stalls: this.stalls,
         low1: this.frameStats.low1Fps(performance.now()), ...this.frameParts, ...this.memorySample(),
+        ...(periodic ? { frame: this.frameStats.snapshot(performance.now()), longTasks: this.longTasks.snapshot() } : {}),
         scale: this.dynRes.scale, resizes: this.resizeCount, queued: this.streamQueue.length,
       }))
     } catch { /* ストレージが使えない端末でも続ける */ }
@@ -906,6 +820,10 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.info.autoReset = false
     this.gpuTimer = new GpuTimer(this.renderer)
+    // シーングラフの行列更新は1フレーム1回だけにする（反射描画のたびに
+    // 全走査が繰り返されるのを避ける。rendering/frameRender.ts）
+    useManualMatrixUpdate(this.scene)
+    this.longTasks.start()
     // 影の仕組みは常に有効にしておき、影を落とすかどうかは光の側で切り替える
     this.renderer.shadowMap.enabled = true
     // 影マップは毎フレームではなく間隔を空けて更新する（軽量化）
@@ -1673,6 +1591,7 @@ export class Game {
   private async compileShaders(timeoutMs: number): Promise<void> {
     const started = performance.now()
     try {
+      prepareSceneForRender(this.scene)
       const done = this.renderer.compileAsync(this.scene, this.camera)
       const timedOut = await Promise.race([
         done.then(() => false),
@@ -3757,6 +3676,7 @@ export class Game {
       this.composer.addPass(new OutputPass())
       this.sharpen = new ShaderPass(SharpenShader)
       this.composer.addPass(this.sharpen)
+      precompilePassMaterials(this.renderer, this.composer.passes)
       return
     }
     // 被写界深度は GTAO より前に置く。本番描画の深度が入っている描画先を
@@ -3826,10 +3746,35 @@ export class Game {
       const aoIn = ao as unknown as AoInternals
       const aoRenderPass = aoIn._renderPass.bind(ao)
       let aoReadBuffer: THREE.WebGLRenderTarget | null = null
+      // 被写界深度がない場合の「入力コピー＋乗算ブレンド」2パスを、
+      // 入力×AO係数の1パスへ融合する（rendering/gtaoComposite.ts）。
+      // 深度テクスチャは読まず、書き先も入力と別の描画先なので、
+      // 直接乗算で起きたフィードバック（路面が真っ黒）にはならない
+      const composite = directBlend ? null : createGtaoComposite()
+      if (composite) {
+        const aoDispose = ao.dispose.bind(ao)
+        ao.dispose = () => {
+          composite.dispose()
+          aoDispose()
+        }
+      }
       aoIn._renderPass = (renderer, material, target, clearColor, clearAlpha) => {
         if (directBlend && material === aoIn.copyMaterial) return // コピーは省略（下の乗算を入力へ直接かける）
         if (directBlend && material === aoIn.blendMaterial && aoReadBuffer) {
           aoRenderPass(renderer, material, aoReadBuffer)
+          return
+        }
+        if (composite && aoReadBuffer && material === aoIn.copyMaterial &&
+          aoIn.copyMaterial.uniforms.tDiffuse.value === aoReadBuffer.texture) {
+          return // コピーは省略（次の融合パスで入力を直接読む）
+        }
+        if (composite && aoReadBuffer && material === aoIn.blendMaterial) {
+          composite.setInputs(
+            aoReadBuffer.texture,
+            aoIn.blendMaterial.uniforms.tDiffuse.value as THREE.Texture,
+            ao.blendIntensity,
+          )
+          aoRenderPass(renderer, composite.material, target, clearColor, clearAlpha)
           return
         }
         aoRenderPass(renderer, material, target, clearColor, clearAlpha)
@@ -3870,8 +3815,10 @@ export class Game {
       bloom0.threshold,
     )
     this.composer.addPass(this.bloom)
-    this.composer.addPass(new OutputPass())
-    this.grade = new ShaderPass(GradeShader)
+    // トーンマッピング＋色空間変換と仕上げグレードは1パスに融合する
+    // （内部解像度の描画先の読み書き1往復を省く。計算と順序は従来どおり。
+    // rendering/outputGradePass.ts）
+    this.grade = new OutputGradePass()
     this.grade.uniforms.fxLevel.value = this.quality.postFx
     this.composer.addPass(this.grade)
     // ポストAAは最後に1パスでかける。SMAAはFXAAより輪郭のジャギーが
@@ -3887,6 +3834,9 @@ export class Game {
     // 最後に画面の本来の解像度へ拡大しながら輪郭をくっきりさせる（FXAA・内部解像度の低さによるぼやけを戻す）
     this.sharpen = new ShaderPass(SharpenShader)
     this.composer.addPass(this.sharpen)
+    // パスのシェーダーを並行コンパイル開始しておく（初回描画・画質変更
+    // 直後のフレームでまとめてコンパイルが走る停止を避ける）
+    precompilePassMaterials(this.renderer, this.composer.passes)
   }
 
   /** 自分の画面の天気（設定で晴れ固定なら晴れ。サーバーの天気そのものは変えない） */
@@ -5728,6 +5678,13 @@ export class Game {
     // MOB は画質「最高」だけ写す。影マップ更新（間隔の倍数フレーム）と
     // 同じフレームに重ならないよう、位相をずらして撮る
     const reflectStart = performance.now()
+    // 変換が確定したので、行列更新はここで1回だけ。以後の反射・影・
+    // 本描画は同じ matrixWorld を使い回す（rendering/frameRender.ts）
+    prepareSceneForRender(this.scene)
+    // 描画命令数の集計は反射も含めた1フレーム分にする（従来は本描画だけ）
+    this.renderer.info.reset()
+    // GPU 実時間は反射区間＋本描画区間の合計で測る（gpuTimer.ts）
+    this.gpuTimer?.beginFrame()
     const reflectInterval = Math.max(1, this.quality.reflectionInterval)
     if (this.reflection && this.frameNo % reflectInterval === reflectInterval - 1) {
       this.reflectPos.set(p.x, p.y + 1.2, p.z)
@@ -5760,9 +5717,14 @@ export class Game {
         this.remotes.root,
         ...(this.quality.reflectTraffic ? [] : [this.traffic.root]),
       )
+      const hideFiltered = this.reflectHideFiltered
+      hideFiltered.length = 0
+      for (const o of hide) if (o !== null) hideFiltered.push(o)
+      this.gpuTimer?.begin()
       try {
-        this.reflection.update(this.renderer, this.scene, this.reflectPos, hide.filter((o): o is THREE.Object3D => o !== null))
+        this.reflection.update(this.renderer, this.scene, this.reflectPos, hideFiltered)
       } finally {
+        this.gpuTimer?.end()
         this.roads.setReflectionView(false)
       }
       setBodyEnvMap(this.reflection.texture)
@@ -5773,6 +5735,7 @@ export class Game {
     if (this.wetReflection) {
       const interval = this.quality.wetReflectionSize >= 1024 ? 1 : 2
       if (this.wetBlend > 0.01 && this.frameNo % interval === interval - 1) {
+        this.gpuTimer?.begin()
         this.wetReflection.update(
           this.renderer,
           this.scene,
@@ -5783,6 +5746,7 @@ export class Game {
           sky.night,
           this.time,
         )
+        this.gpuTimer?.end()
       } else {
         this.wetReflection.setStrength(this.wetBlend, sky.night, this.time, p)
       }
@@ -5814,9 +5778,11 @@ export class Game {
         if (this.signals) keep.push(this.signals.root)
         if (this.medianWarnings) keep.push(this.medianWarnings.root)
         if (this.guideSigns) keep.push(this.guideSigns.root)
+        this.gpuTimer?.begin()
         try {
           this.waterReflection.update(this.renderer, this.scene, this.camera, keep)
         } finally {
+          this.gpuTimer?.end()
           this.roads.setReflectionView(false)
         }
       }
@@ -5828,7 +5794,6 @@ export class Game {
     }
 
     this.frameParts.reflect = performance.now() - reflectStart
-    this.renderer.info.reset()
     updateListener(this.camera)
     this.updateOtherEngineSounds(dt)
     const renderStart = performance.now()
@@ -5838,6 +5803,7 @@ export class Game {
       else this.renderer.render(this.scene, this.camera)
     } finally {
       this.gpuTimer?.end()
+      this.gpuTimer?.endFrame()
     }
     this.renderedFrames++
     const nowMs = performance.now()
@@ -6160,6 +6126,7 @@ export class Game {
     this.weatherFx.dispose()
     this.props?.dispose()
     this.gpuTimer?.dispose()
+    this.longTasks.dispose()
     this.composer?.passes.forEach((pass) => pass.dispose?.())
     this.composer?.dispose()
     // 開発用フックが破棄済みGame全体を保持し続けないようにする（自分のときだけ消す）
