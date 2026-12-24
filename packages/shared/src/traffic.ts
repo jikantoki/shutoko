@@ -715,6 +715,8 @@ export class TrafficSim {
   /** 更新頻度の基準点（null = 全車毎tick計算、空 = 全車遠方扱い） */
   private focus: FocusPoint[] | null = null
   private focusGrid: Map<number, FocusPoint[]> | null = null
+  /** 格子のマスごとに集めた、近くの基準点（focusNearCell） */
+  private readonly focusNear = new Map<number, number[]>()
   /** 前回区分を全車再判定したときの基準点（大きく動いたら再判定する） */
   private focusSnapshot: FocusPoint[] | null = null
   /**
@@ -1427,8 +1429,9 @@ export class TrafficSim {
    */
   setFocus(points: FocusPoint[] | null): void {
     this.focus = points
-    // 基準点が多いとき（同時接続1000人）は格子で引く。全基準点の走査を車ごとにやらない
-    if (points && points.length > 32) {
+    this.focusNear.clear()
+    // 基準点が多いときは格子で引く。全基準点の走査を車ごとにやらない
+    if (points && points.length > 8) {
       const grid = new Map<number, FocusPoint[]>()
       for (const f of points) {
         const key = (Math.floor(f.x / 2500) + 32768) * 65536 + (Math.floor(f.z / 2500) + 32768)
@@ -1440,6 +1443,21 @@ export class TrafficSim {
     } else this.focusGrid = null
   }
 
+  /** マス (gx, gz) の周り range マスにある基準点（x, z の並び）。setFocus のたびに捨てる */
+  private focusNearCell(gx: number, gz: number, range: number): number[] {
+    const key = ((gx + 32768) * 65536 + (gz + 32768)) * 64 + range
+    let near = this.focusNear.get(key)
+    if (near) return near
+    near = []
+    for (let ix = gx - range; ix <= gx + range; ix++)
+      for (let iz = gz - range; iz <= gz + range; iz++) {
+        const list = this.focusGrid!.get((ix + 32768) * 65536 + (iz + 32768))
+        if (list) for (const f of list) near.push(f.x, f.z)
+      }
+    this.focusNear.set(key, near)
+    return near
+  }
+
   /** 半径 cap 以内にある基準点までの距離の2乗（無ければ Infinity） */
   private nearestFocusD2(x: number, z: number, cap: number): number {
     const focus = this.focus
@@ -1447,20 +1465,14 @@ export class TrafficSim {
     let best = Infinity
     const cap2 = cap * cap
     if (this.focusGrid) {
-      const range = Math.ceil(cap / 2500)
-      const gx = Math.floor(x / 2500)
-      const gz = Math.floor(z / 2500)
-      for (let ix = gx - range; ix <= gx + range; ix++) {
-        for (let iz = gz - range; iz <= gz + range; iz++) {
-          const list = this.focusGrid.get((ix + 32768) * 65536 + (iz + 32768))
-          if (!list) continue
-          for (const f of list) {
-            const dx = x - f.x
-            const dz = z - f.z
-            const d = dx * dx + dz * dz
-            if (d < best) best = d
-          }
-        }
+      // 同じマスの車は周りのマスから集めた候補を使い回す（車ごとに25マス以上を引かない）。
+      // 候補は cap 以内の基準点をすべて含むので、結果は総当たりと同じになる
+      const near = this.focusNearCell(Math.floor(x / 2500), Math.floor(z / 2500), Math.ceil(cap / 2500))
+      for (let i = 0; i < near.length; i += 2) {
+        const dx = x - near[i]
+        const dz = z - near[i + 1]
+        const d = dx * dx + dz * dz
+        if (d < best) best = d
       }
       return best <= cap2 ? best : Infinity
     }
@@ -2452,9 +2464,8 @@ export class TrafficSim {
         let parkedGap = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s - TYPE_LENGTH[aheadVeh.type] - v.s : -1
         let parkedS = aheadVeh?.ghost && aheadVeh.parked ? aheadVeh.s : -1
         if (parkedGap < 0 && !aheadVeh && v.next >= 0) {
-          const ne = net.allEdgeById(v.next)
-          if (ne && ne.simLanes >= 2) {
-            const firstList = this.lanesMap.get(laneKey(ne.id, 0))
+          if (geom.simLanes[v.next] >= 2) {
+            const firstList = this.lanesMap.get(laneKey(v.next, 0))
             this.ensureSorted(firstList)
             const first = firstList?.[0]
             if (first?.ghost && first.parked) {
@@ -2864,6 +2875,29 @@ export function encodeSimsNear(
   return encodeSimsNearMulti(net, sims, [{ x, z }], radius, groundRadius)[0]
 }
 
+const CENTER_CELL = 500
+const centerHead = new Int32Array(65536)
+
+/** 中心を、配信半径＋CENTER_CELL が届くマスすべてに登録した格子（マスごとの連結リスト） */
+function centerGrid(xs: Float64Array, zs: Float64Array, radii: Float64Array, groundRadii: Float64Array): { head: Int32Array; next: number[]; center: number[] } {
+  const next: number[] = [], center: number[] = []
+  centerHead.fill(-1)
+  for (let c = 0; c < xs.length; c++) {
+    const reach = Math.max(radii[c], groundRadii[c]) + CENTER_CELL
+    // 折り返しで同じマスへ2度登録しない（256マス＝128km を超える半径は全マス）
+    const span = Math.min(256, Math.ceil((2 * reach) / CENTER_CELL) + 1)
+    const x0 = Math.floor((xs[c] - reach) / CENTER_CELL) | 0, z0 = Math.floor((zs[c] - reach) / CENTER_CELL) | 0
+    for (let j = 0; j < span; j++)
+      for (let i = 0; i < span; i++) {
+        const cell = (((z0 + j) & 255) << 8) | ((x0 + i) & 255)
+        next.push(centerHead[cell])
+        center.push(c)
+        centerHead[cell] = center.length - 1
+      }
+  }
+  return { head: centerHead, next, center }
+}
+
 /**
  * 複数の中心（プレイヤーごとの格子中心）のスナップショットを、全車を1回だけ走査して作る。
  * 中心ごとに encodeSimsNear を呼ぶと、プレイヤーが5人いれば全車走査も5回になるため。
@@ -2893,73 +2927,37 @@ export function encodeSimsNearMulti(
     radii[c] = centers[c].radius ?? radius
     groundRadii[c] = centers[c].groundRadius ?? groundRadius
   }
-  if (centers.length <= 8) {
-    // 車ごとの要約（TrafficSim.scan）を順に読み、範囲に入った車だけオブジェクトを引く
-    const xs = new Float64Array(centers.length), zs = new Float64Array(centers.length)
-    for (let c = 0; c < centers.length; c++) {
-      xs[c] = centers[c].x
-      zs[c] = centers[c].z
-    }
-    for (const sim of sims) {
-      const { x: vx, z: vz, reach, motorway } = sim.scan
-      for (let i = 0; i < sim.vehicles.length; i++) {
-        const er = reach[i]
-        if (er === -Infinity) continue
-        const x0 = vx[i], z0 = vz[i]
-        const base = motorway[i] ? radii : groundRadii
-        for (let c = 0; c < xs.length; c++) {
-          const r = base[c] + er
-          const dx = x0 - xs[c]
-          if (dx > r || dx < -r) continue
-          const dz = z0 - zs[c]
-          if (dx * dx + dz * dz >= r * r) continue
-          if (ns[c] < 65535) lists[c][ns[c]++] = sim.vehicles[i]
-        }
+  const xs = new Float64Array(centers.length), zs = new Float64Array(centers.length)
+  for (let c = 0; c < centers.length; c++) {
+    xs[c] = centers[c].x
+    zs[c] = centers[c].z
+  }
+  // 車ごとの要約（TrafficSim.scan）を順に読み、範囲に入った車だけオブジェクトを引く。
+  // 中心が多いときは、中心の側を500mの格子に登録しておき、車のいるマスに届く中心だけを
+  // 調べる（車×中心の総当たりにしない）。格子は256マスで折り返す。折り返しで余分な候補が
+  // 混ざっても距離の判定で落ちるので、結果は総当たりと同じ（並びも車の順で同じ）
+  const grid = centers.length > 8 ? centerGrid(xs, zs, radii, groundRadii) : null
+  for (const sim of sims) {
+    const { x: vx, z: vz, reach, motorway } = sim.scan
+    const vehicles = sim.vehicles
+    for (let i = 0; i < vehicles.length; i++) {
+      const er = reach[i]
+      if (er === -Infinity) continue
+      const x0 = vx[i], z0 = vz[i]
+      const base = motorway[i] ? radii : groundRadii
+      // 外接円が大きい長いエッジの車は、格子の余裕を超えるので全中心を調べる（少数）
+      const near = grid !== null && er <= CENTER_CELL
+      let k = near ? grid!.head[((Math.floor(z0 / CENTER_CELL) & 255) << 8) | (Math.floor(x0 / CENTER_CELL) & 255)] : 0
+      while (near ? k >= 0 : k < xs.length) {
+        const c = near ? grid!.center[k] : k
+        k = near ? grid!.next[k] : k + 1
+        const r = base[c] + er
+        const dx = x0 - xs[c]
+        if (dx > r || dx < -r) continue
+        const dz = z0 - zs[c]
+        if (dx * dx + dz * dz >= r * r) continue
+        if (ns[c] < 65535) lists[c][ns[c]++] = vehicles[i]
       }
-    }
-  } else {
-    const { cx, cz, radius: er, motorway } = edgeGeom(net)
-    const accept = (v: Vehicle, c: number): void => {
-      const i = v.edge
-      const r = (motorway[i] ? radii[c] : groundRadii[c]) + er[i]
-      const dx = cx[i] - centers[c].x
-      if (dx > r || dx < -r) return
-      const dz = cz[i] - centers[c].z
-      if (dx * dx + dz * dz >= r * r) return
-      if (ns[c] < 65535) lists[c][ns[c]++] = v
-    }
-    // 中心が多い（同時接続1000人）ときは車×中心の総当たり（実体4.4万台×1000中心で
-    // 4400万回の判定）が符号化の支配要因になる。車をエッジ中心の500m格子へ振り分け、
-    // 中心ごとに半径内の格子だけを見る（判定回数は出力台数に比例する）。
-    // 外接円の半径が大きい長いエッジの車は格子引きの範囲を広げてしまうため、
-    // 別枠で全中心に対して判定する（本数は少ない）
-    const CELL = 500
-    const buckets = new Map<number, Vehicle[]>()
-    const big: Vehicle[] = []
-    for (const sim of sims)
-      for (const v of sim.vehicles) {
-        if (!v.active) continue
-        if (er[v.edge] > CELL) {
-          big.push(v)
-          continue
-        }
-        const key = (Math.floor(cx[v.edge] / CELL) + 32768) * 65536 + (Math.floor(cz[v.edge] / CELL) + 32768)
-        const b = buckets.get(key)
-        if (b) b.push(v)
-        else buckets.set(key, [v])
-      }
-    for (let c = 0; c < centers.length; c++) {
-      const reach = Math.max(radii[c], groundRadii[c]) + CELL
-      const bx0 = Math.floor((centers[c].x - reach) / CELL)
-      const bx1 = Math.floor((centers[c].x + reach) / CELL)
-      const bz0 = Math.floor((centers[c].z - reach) / CELL)
-      const bz1 = Math.floor((centers[c].z + reach) / CELL)
-      for (let bx = bx0; bx <= bx1; bx++)
-        for (let bz = bz0; bz <= bz1; bz++) {
-          const b = buckets.get((bx + 32768) * 65536 + (bz + 32768))
-          if (b) for (const v of b) accept(v, c)
-        }
-      for (const v of big) accept(v, c)
     }
   }
   const out: ArrayBuffer[] = []
