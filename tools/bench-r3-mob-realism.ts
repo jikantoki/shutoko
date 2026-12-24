@@ -17,16 +17,14 @@ import {
   RoadNetwork, TrafficSim, VEHICLE_TYPES, createSample, decodeNetwork, decodeTraffic, encodeSimsNearMulti, isBicycleType, mergeNetworkData,
   networkTilesInRadius, type NetworkData, type NetworkTilesManifest, type TrafficSnapshot,
 } from '../packages/shared/src/index.ts'
-import { installDomStub } from './r3-mob-stub.ts'
+import { installDomStub, installVirtualClock, realNow, virtualClock } from './r3-mob-stub.ts'
 import { makeNet, scenes, type SceneName } from './r3-mob-scenes.ts'
 
 const args = process.argv.slice(2)
 const opt = (n: string, d: string): string => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d }
 installDomStub()
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const realNow = performance.now.bind(performance)
-let clock = 1000
-performance.now = () => clock
+installVirtualClock()
 
 const { TrafficRenderer } = await import(
   process.env.RENDERER ? pathToFileURL(process.env.RENDERER).href : '../apps/client/src/game/vehicles/TrafficRenderer.ts'
@@ -81,7 +79,7 @@ export function run(net: RoadNetwork, sims: TrafficSim[], o: {
   const total = Math.round(o.sec * o.fps)
   for (let f = 0; f < total; f++) {
     time += dt
-    clock += dt * 1000
+    virtualClock.ms += dt * 1000
     while ((tick + 1) * 0.1 <= time + 1e-9) {
       for (const s of sims) s.step(0.1)
       tick++
@@ -189,7 +187,7 @@ const main = async (): Promise<void> => {
     console.log(Object.entries(r).map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(v < 10 ? 3 : 1)}`).join(' / '))
   }
   for (const [name, def] of Object.entries(scenes)) {
-    if (which !== 'all' && which !== 'synthetic' && which !== name) continue
+    if (which !== 'synthetic' && which !== 'all' && which !== name) continue
     const net = makeNet(def)
     const sims = def.sims(net)
     show(name, run(net, sims, { sec, warm: 20, fps, x: def.x, z: def.z }))

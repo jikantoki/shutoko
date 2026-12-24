@@ -32,12 +32,12 @@ const BLOCK_EVERY = 6
 export function beamPattern(d: number, l: number, lamp: number): number {
   if (d <= 0 || d >= BEAM_REACH) return 0
   // 手前はバンパーの陰、5〜8m 先がいちばん明るく、先へ行くほど弱い
-  const near = Math.min(1, Math.max(0, (d - 0.5) / 4))
+  const near = Math.min(1, Math.max(0, (d - 0.2) / 3.4))
   const along = near * near * (3 - 2 * near) / (1 + Math.pow(d / 11, 2.1))
   const end = 1 - Math.pow(d / BEAM_REACH, 3)
   // 日本の左側通行のすれ違い灯: 光軸はわずかに左（路肩側）へ寄る
   const shift = -0.022 * d
-  const w = 0.42 + 0.085 * d
+  const w = 0.32 + 0.085 * d
   const lobe = (c: number) => Math.exp(-((l - c - shift) ** 2) / (2 * w * w))
   const core = lamp > 0 ? 0.62 * (lobe(-lamp) + lobe(lamp)) : 0.8 * lobe(0)
   const ww = 1.3 + 0.17 * d
@@ -94,7 +94,8 @@ void main() {
   vLight = iColor.rgb * iPos.w;
   vClip = iDir.z;
   vSingle = iDir.w;
-  vWorld = p.xz;
+  // 舗装の粒は世界座標に固定する（車と一緒に動かない）。桁落ちを避けるため、整数分は車ごとに引いておく
+  vWorld = p.xz * 0.37 - floor(iPos.xz * 0.37);
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`
 
@@ -113,10 +114,12 @@ void main() {
   float v = (clamp(vBeam.y / ${(BEAM_HALF_W * 2).toFixed(1)} + 0.5, 0.01, 0.99) + vSingle) * 0.5;
   float e = texture2D(uPattern, vec2(vBeam.x / ${BEAM_REACH.toFixed(1)}, v)).r;
   e *= e;
-  e *= smoothstep(-vEdge.x - 0.2, -vEdge.x + 0.7, vBeam.y) * (1.0 - smoothstep(vEdge.y - 0.7, vEdge.y + 0.2, vBeam.y));
+  // 車道の端で切る。先へ行くほど広い幅でぼかす（交差点で道筋が曲がる所に硬い境目を出さない）
+  float soft = 0.6 + vBeam.x * 0.12;
+  e *= smoothstep(-vEdge.x - 0.2, -vEdge.x - 0.2 + soft, vBeam.y) * (1.0 - smoothstep(vEdge.y + 0.2 - soft, vEdge.y + 0.2, vBeam.y));
   e *= 1.0 - smoothstep(vClip - 1.2, vClip, vBeam.x);
   // 舗装の粒（街灯の光だまりと同じ詳細テクスチャ）で光にも粗さを出す
-  float grain = texture2D(uDetail, fract(vWorld * 0.37)).r;
+  float grain = texture2D(uDetail, vWorld).r;
   e *= mix(0.78 + 0.44 * grain, 0.62, uWet);
   vec3 c = vLight * e * uGain;
   gl_FragColor = vec4(c, 1.0);
@@ -202,7 +205,7 @@ export class MobHeadlights {
     this.mesh.onBeforeRender = (renderer) => {
       // 低・中画質は画面へ直接描く（トーンマップ・sRGB 変換の後で合成される）ので、線形の描画先より弱い値で同じ見た目になる
       const direct = renderer.getRenderTarget() === null
-      this.mat.uniforms.uGain.value = direct ? 0.2 : 0.17
+      this.mat.uniforms.uGain.value = direct ? 0.46 : 0.3
       this.mat.uniformsNeedUpdate = true
     }
   }

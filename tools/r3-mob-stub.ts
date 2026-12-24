@@ -1,3 +1,11 @@
+/** 検証用の仮想時刻（ms）。描画の時計（performance.now）をこれに差し替え、結果が計測機の速さに左右されないようにする */
+export const virtualClock = { ms: 1000 }
+/** 実時間（CPU 時間の計測用） */
+export const realNow = performance.now.bind(performance)
+export function installVirtualClock(): void {
+  performance.now = () => virtualClock.ms
+}
+
 /** Node で TrafficRenderer を動かすための最小の DOM の代わり（ナンバー等の絵は描かない） */
 export function installDomStub(): void {
   const g = globalThis as unknown as Record<string, unknown>

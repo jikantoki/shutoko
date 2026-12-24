@@ -129,6 +129,44 @@ function addCorner(
   c.nx = nx; c.nz = nz; c.lat = (latA + latB) / 2; c.twoWay = twoWay; c.motorway = motorway
 }
 
+/** 経路のエッジごとの、車線の中心の横位置（作業用） */
+const lats = new Float64Array(ROUTE_MAX + 8)
+/** これより短いエッジだけ車線数が違うときは、横へ振らずに前後の車線をまっすぐつなぐ（m） */
+const FLICKER_M = 45
+
+/** エッジ a から b へほぼまっすぐ進むか */
+function straight(a: Edge, b: Edge): boolean {
+  const n = a.cum.length - 1
+  const ax = a.xs[n] - a.xs[n - 1], az = a.zs[n] - a.zs[n - 1], bx = b.xs[1] - b.xs[0], bz = b.zs[1] - b.zs[0]
+  return ax * bx + az * bz > 0.95 * Math.hypot(ax, az) * Math.hypot(bx, bz)
+}
+
+/**
+ * 経路の各エッジで車線の中心の横位置を求める。実際の道路データには、交差点のそばの 10m ほどだけ
+ * 2車線 → 4車線 → 2車線と車線数が変わる短いエッジが多く、そのまま辿ると同じ車線のまま走っているのに
+ * 左右へ3m以上振られる。短いエッジの横位置だけが前後から飛び出しているときは、近い方の隣に合わせる
+ * （先がまだ分からない短いエッジは、手前の横位置のまま進むとみなす）
+ */
+function laneLaterals(route: MobRoute, lane: number, bicycle: boolean): void {
+  const n = route.edges.length
+  for (let k = 0; k < n; k++) lats[k] = mobLateral(route.edges[k], lane, bicycle)
+  for (let k = 1; k < n; k++) {
+    const e = route.edges[k], a = route.edges[k - 1]
+    if (e.length > FLICKER_M || !straight(a, e)) continue
+    let want = lats[k - 1]
+    if (k + 1 < n) {
+      const b = route.edges[k + 1]
+      if (!straight(e, b)) continue
+      const la = lats[k - 1], lb = lats[k + 1]
+      if ((lats[k] - la) * (lats[k] - lb) <= 0) continue
+      want = Math.abs(lats[k] - la) < Math.abs(lats[k] - lb) ? la : lb
+    }
+    // 道路からはみ出す位置には合わせない
+    const lim = Math.max(0.3, e.width / 2 - 1)
+    lats[k] = Math.min(e.oneway ? lim : -0.8, Math.max(-lim, want))
+  }
+}
+
 /** σ の位置のエッジの番号 */
 export function routeIndexAt(route: MobRoute, s: number): number {
   let k = 0
@@ -136,10 +174,10 @@ export function routeIndexAt(route: MobRoute, s: number): number {
   return k
 }
 
-function lanePoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: boolean, s: number): void {
+function lanePoint(net: RoadNetwork, route: MobRoute, s: number): void {
   const k = routeIndexAt(route, s)
   const e = route.edges[k]
-  net.sample(e, Math.min(Math.max(s - route.start[k], 0), e.length), mobLateral(e, lane, bicycle), smp)
+  net.sample(e, Math.min(Math.max(s - route.start[k], 0), e.length), lats[k], smp)
   // 経路の端より外は、端の向きにまっすぐ延ばす
   const over = s - route.start[k] - e.length
   if (over > 0) { smp.x += smp.dx * over; smp.z += smp.dz * over; smp.y += smp.grade * over }
@@ -150,15 +188,15 @@ function lanePoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: boo
 }
 
 /** 角 c に入る車線（side = -1）・出る車線（+1）の σ の点。角を越えた分はその車線の端の向きに延ばす */
-function legPoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: boolean, c: Corner, side: number, s: number): void {
+function legPoint(net: RoadNetwork, route: MobRoute, c: Corner, side: number, s: number): void {
   if (side < 0 && s > c.s - 0.01) {
     smp.x = c.pax + c.ax * (s - c.s); smp.z = c.paz + c.az * (s - c.s)
   } else if (side > 0 && s < c.s + 0.01) {
     smp.x = c.pbx + c.bx * (s - c.s); smp.z = c.pbz + c.bz * (s - c.s)
-  } else lanePoint(net, route, lane, bicycle, s)
+  } else lanePoint(net, route, s)
 }
 
-function collectCorners(route: MobRoute, lane: number, bicycle: boolean, from: number, to: number): void {
+function collectCorners(route: MobRoute, from: number, to: number): void {
   cornerCount = 0
   const n = route.edges.length
   for (let k = 0; k < n; k++) {
@@ -166,7 +204,7 @@ function collectCorners(route: MobRoute, lane: number, bicycle: boolean, from: n
     const s0 = route.start[k]
     if (s0 > to) break
     if (s0 + e.length < from) continue
-    const lat = mobLateral(e, lane, bicycle)
+    const lat = lats[k]
     const last = e.cum.length - 1
     // 首都高の中心線は約4m間隔の曲線に補間済みなので、途中の角は二項フィルタだけで足りる
     if (e.kind !== 'motorway' && last > 1) {
@@ -180,24 +218,29 @@ function collectCorners(route: MobRoute, lane: number, bicycle: boolean, from: n
     if (k + 1 < n && s0 + e.length >= from && s0 + e.length <= to) {
       const f = route.edges[k + 1]
       addCorner(route.start[k + 1], e.xs[last] - e.xs[last - 1], e.zs[last] - e.zs[last - 1], f.xs[1] - f.xs[0], f.zs[1] - f.zs[0],
-        e.xs[last], e.zs[last], lat, mobLateral(f, lane, bicycle), f.xs[0], f.zs[0], !e.oneway || !f.oneway,
+        e.xs[last], e.zs[last], lat, lats[k + 1], f.xs[0], f.zs[0], !e.oneway || !f.oneway,
         e.kind === 'motorway' && f.kind === 'motorway')
     }
   }
 }
 
+/** 前後の区間を分け合う重み（曲がる角度と、車線の段差の大きさ） */
+function cornerWeight(c: Corner): number {
+  return Math.abs(c.turn) + 0.02 + (Math.abs(c.turn) < 0.3 ? Math.hypot(c.pax - c.pbx, c.paz - c.pbz) * 0.12 : 0)
+}
+
 /** 角の面取りの寸法を決める */
-function shapeCorners(net: RoadNetwork, route: MobRoute, lane: number, bicycle: boolean, spec: MobSpec): void {
+function shapeCorners(net: RoadNetwork, route: MobRoute, spec: MobSpec): void {
   const lastEdge = route.edges.length - 1
   const begin = route.start[0], end = route.start[lastEdge] + route.edges[lastEdge].length
   for (let m = 0; m < cornerCount; m++) {
     const c = corners[m]
-    const w = Math.abs(c.turn) + 0.02
+    const w = cornerWeight(c)
     const prev = m > 0 ? corners[m - 1] : null
     const next = m + 1 < cornerCount ? corners[m + 1] : null
     // 隣の角との間は、曲がる角度の大きい方に多く配る（短いエッジでも大きい角の半径を確保する）
-    c.ra = Math.min(ZONE, prev ? ((c.s - prev.s) * w) / (w + Math.abs(prev.turn) + 0.02) : c.s - begin)
-    c.rb = Math.min(ZONE, next ? ((next.s - c.s) * w) / (w + Math.abs(next.turn) + 0.02) : end - c.s)
+    c.ra = Math.min(ZONE, prev ? ((c.s - prev.s) * w) / (w + cornerWeight(prev)) : c.s - begin)
+    c.rb = Math.min(ZONE, next ? ((next.s - c.s) * w) / (w + cornerWeight(next)) : end - c.s)
   }
   for (let m = 0; m < cornerCount; m++) {
     const c = corners[m]
@@ -224,9 +267,9 @@ function shapeCorners(net: RoadNetwork, route: MobRoute, lane: number, bicycle: 
       // 折り返し・交点が遠い・エッジが短すぎる: 両側の車線をエルミート曲線でつなぐ
       c.hermite = true
       c.ra = Math.min(c.ra, 12); c.rb = Math.min(c.rb, 12)
-      lanePoint(net, route, lane, bicycle, c.s - c.ra)
+      lanePoint(net, route, c.s - c.ra)
       c.hx0 = smp.x; c.hz0 = smp.z
-      lanePoint(net, route, lane, bicycle, c.s + c.rb)
+      lanePoint(net, route, c.s + c.rb)
       c.hx1 = smp.x; c.hz1 = smp.z
       const chord = Math.hypot(c.hx1 - c.hx0, c.hz1 - c.hz0)
       c.handle = th >= 2.7 ? Math.max(4, chord * 1.4) : chord * 1.1
@@ -261,9 +304,9 @@ function shapeCorners(net: RoadNetwork, route: MobRoute, lane: number, bicycle: 
     paceCorner(c, th)
     c.sx = px - c.ax * c.leg; c.sz = pz - c.az * c.leg
     const ex = px + c.bx * c.leg, ez = pz + c.bz * c.leg
-    legPoint(net, route, lane, bicycle, c, -1, c.s - c.ca - c.leg)
+    legPoint(net, route, c, -1, c.s - c.ca - c.leg)
     c.dax = c.sx - smp.x; c.daz = c.sz - smp.z
-    legPoint(net, route, lane, bicycle, c, 1, c.s + c.cb + c.leg)
+    legPoint(net, route, c, 1, c.s + c.cb + c.leg)
     c.dbx = ex - smp.x; c.dbz = ez - smp.z
   }
 }
@@ -306,7 +349,7 @@ function paceArea(c: Corner, x: number): number {
 const smooth01 = (u: number): number => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u))
 
 /** 角 c の区間の中の点を out（tx・tz の番号 j）へ書く */
-function cornerPoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: boolean, c: Corner, s: number, j: number): void {
+function cornerPoint(net: RoadNetwork, route: MobRoute, c: Corner, s: number, j: number): void {
   if (c.hermite) {
     const u = (s - (c.s - c.ra)) / Math.max(1e-3, c.ra + c.rb)
     const u2 = u * u, u3 = u2 * u
@@ -321,7 +364,7 @@ function cornerPoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: b
     ? t1 + c.arc / 2 - (c.ka * -x + (c.rho - c.ka) * paceArea(c, -x))
     : t1 + c.arc / 2 + (c.kb * x + (c.rho - c.kb) * paceArea(c, x))
   if (g < t1) {
-    legPoint(net, route, lane, bicycle, c, -1, c.s - c.ra + g)
+    legPoint(net, route, c, -1, c.s - c.ra + g)
     const w = smooth01(g / t1)
     tx[j] = smp.x + c.dax * w
     tz[j] = smp.z + c.daz * w
@@ -333,7 +376,7 @@ function cornerPoint(net: RoadNetwork, route: MobRoute, lane: number, bicycle: b
     tz[j] = c.sz + c.az * si + c.ax * co
   } else {
     const over = g - t1 - c.arc
-    legPoint(net, route, lane, bicycle, c, 1, c.s + c.cb + c.leg + over)
+    legPoint(net, route, c, 1, c.s + c.cb + c.leg + over)
     const w = 1 - smooth01(over / Math.max(t3, 1e-3))
     tx[j] = smp.x + c.dbx * w
     tz[j] = smp.z + c.dbz * w
@@ -356,13 +399,14 @@ function boxFilter(a: Float64Array, half: number): void {
 export function buildMobPath(
   out: MobPath, net: RoadNetwork, route: MobRoute, lane: number, bicycle: boolean, spec: MobSpec, s: number,
 ): void {
+  laneLaterals(route, lane, bicycle)
   const s0 = Math.floor(s) - PATH_BEHIND
   const s1 = s0 + PATH_POINTS - 1
   out.s0 = s0
   const last = route.edges.length - 1
   out.end = route.start[last] + route.edges[last].length
-  collectCorners(route, lane, bicycle, s0 - ZONE * 2, s1 + ZONE * 2)
-  shapeCorners(net, route, lane, bicycle, spec)
+  collectCorners(route, s0 - ZONE * 2, s1 + ZONE * 2)
+  shapeCorners(net, route, spec)
   out.cornerAhead = Infinity
   for (let m = 0; m < cornerCount; m++) {
     const c = corners[m]
@@ -372,20 +416,20 @@ export function buildMobPath(
   for (let j = 0; j < PATH_POINTS; j++) {
     const sj = s0 + j
     while (m < cornerCount && sj > corners[m].s + corners[m].rb) m++
-    lanePoint(net, route, lane, bicycle, sj)
+    lanePoint(net, route, sj)
     ty[j] = smp.y
     tx[j] = smp.x
     tz[j] = smp.z
     const k = routeIndexAt(route, sj)
     const e = route.edges[k]
-    const lat = mobLateral(e, lane, bicycle)
+    const lat = lats[k]
     const c = m < cornerCount ? corners[m] : null
     const inZone = c !== null && sj >= c.s - c.ra
     // 交差点の中は舗装が広いので、車道の端の制限を緩める
     const wide = inZone && Math.abs(c!.turn) > TURN_BIG && Math.abs(sj - c!.s) < 12 ? 6 : 0
     out.left[j] = Math.max(0.6, e.width / 2 + lat) + wide
     out.right[j] = Math.max(0.6, e.width / 2 - lat) + wide
-    if (inZone) cornerPoint(net, route, lane, bicycle, c!, sj, j)
+    if (inZone) cornerPoint(net, route, c!, sj, j)
   }
   const here = route.edges[routeIndexAt(route, s)]
   if (here.kind === 'motorway') {

@@ -512,7 +512,10 @@ export class MobMotion {
     if (!moved && !changed) return p!
     const had = p !== null && continuous
     let ox = 0, oz = 0, tx = 1, tz = 0, curve = 0
+    let bx = 0, bz = 0, bdx = 1, bdz = 0
     if (had) {
+      evalPath(p!, s)
+      bx = pathOut.x; bz = pathOut.z; bdx = pathOut.dx; bdz = pathOut.dz
       this.frontAt(k, p!, s)
       ox = this.frontX; oz = this.frontZ; tx = this.tanX; tz = this.tanZ
       if (this.qd[k] > 0) { this.evalLat(k, s); curve = this.latCurve }
@@ -531,6 +534,8 @@ export class MobMotion {
     // 今の位置・進む向きから、新しい道筋へ 5次多項式で合流する
     evalPath(p, s)
     const dx = pathOut.dx, dz = pathOut.dz
+    // 窓をずらしただけで形が同じなら、横ずれの続きをそのまま使う（引き直すと少しずつ長引く）
+    if (Math.hypot(pathOut.x - bx, pathOut.z - bz) < 0.004 && Math.abs(bdx * dz - bdz * dx) < 0.001) return p
     const ex = ox - pathOut.x, ez = oz - pathOut.z
     const lat = -ex * dz + ez * dx, lon = ex * dx + ez * dz
     const along = tx * dx + tz * dz, side = -tx * dz + tz * dx
@@ -544,6 +549,8 @@ export class MobMotion {
     const running = this.qd[k] > 0
     if (Math.abs(lat) < 0.004 && Math.abs(lon) < 0.004 && Math.abs(slope) < 0.002 && !running) return p
     const v = this.vAt
+    // 横加速度を 2m/s² ほどに抑えるのに要る長さ（5次多項式の最大値から）
+    const gentle = Math.min(70, Math.max(v * Math.sqrt(2.9 * Math.abs(lat)), 2 * Math.abs(slope) * v * v))
     const laneMove = !bicycle && laneFrom !== lane && Math.abs(lat) > 1
     let D: number
     if (laneMove) {
@@ -554,9 +561,9 @@ export class MobMotion {
       this.qdir[k] = lat > 0 ? 1 : 2
     } else if (running) {
       // 車線変更の途中で先の経路だけが変わった: 残りの距離のまま引き直す
-      D = Math.max(spec.laneMin * 0.5, this.qs[k] + this.qd[k] - s)
+      D = Math.max(spec.laneMin * 0.5, this.qs[k] + this.qd[k] - s, gentle * 0.8)
     } else {
-      D = Math.min(45, Math.max(6, Math.abs(lat) * 11, Math.abs(lon) * 6, Math.abs(slope) * 40, Math.abs(lat) * v * 1.2))
+      D = Math.max(6, gentle, Math.min(45, Math.max(Math.abs(lat) * 11, Math.abs(lon) * 6, Math.abs(slope) * 40)))
       this.qdir[k] = 0
     }
     this.qs[k] = s
@@ -644,15 +651,16 @@ export class MobMotion {
       const d = target - this.latPos[k]
       const step = Math.min(Math.abs(d), Math.abs(moved) * 0.02 * 1.6)
       lat = this.latPos[k] + Math.sign(d) * step
-      if (step > 1e-4 && moved > 0.01) slope = (Math.sign(d) * step * 3.25) / moved
+      if (step > 1e-4 && moved > 0.01) slope = (Math.sign(d) * step * 3.5) / moved
     }
     this.latPos[k] = lat
     this.net.sample(e, Math.min(Math.max(c - this.edgeStart, 0), e.length), mobLateral(e, lat, bicycle), smp)
     let tx = smp.dx - smp.dz * slope, tz = smp.dz + smp.dx * slope
     const n = Math.hypot(tx, tz) || 1
     tx /= n; tz /= n
-    if (continuous && Math.abs(moved) < 12) {
-      const cos = this.hx[k] * tx + this.hz[k] * tz, sin = this.hx[k] * tz - this.hz[k] * tx
+    const sin = this.hx[k] * tz - this.hz[k] * tx, cos = this.hx[k] * tx + this.hz[k] * tz
+    // まっすぐ走っている大半の車は、向きの追従の計算を省く
+    if (continuous && Math.abs(moved) < 12 && (cos < 0 || Math.abs(sin) > 1e-3)) {
       const diff = Math.atan2(sin, cos)
       const max = (Math.abs(moved) / spec.wheelbase) * 0.7
       const a = Math.max(-max, Math.min(max, diff * Math.min(1, Math.abs(moved) / spec.wheelbase)))
