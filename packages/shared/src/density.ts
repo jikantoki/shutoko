@@ -23,6 +23,7 @@
  * 戻す漏れ口を開く（DENSITY_DEADLOCK_* のコメント参照。台数は保存する）。
  */
 import { MAJOR_KINDS, SIGNAL_CYCLE, roadKindWeight, type Edge, type RoadNetwork } from './network.ts'
+import { edgeGeom } from './traffic.ts'
 
 /** セルの長さの目安（m。渋滞集計の区間と同じ） */
 export const DENSITY_BIN_M = 150
@@ -146,9 +147,14 @@ const sliceTables = new WeakMap<RoadNetwork, SliceTable>()
 
 /** 2つの16bit整数のビットを交互に並べる（Z階数曲線。近い場所ほど近い値になる） */
 function morton(x: number, z: number): number {
-  let r = 0
-  for (let i = 0; i < 16; i++) r += (((x >> i) & 1) + ((z >> i) & 1) * 2) * 4 ** i
-  return r
+  return (spreadBits(x) | (spreadBits(z) << 1)) >>> 0
+}
+/** 16bit整数のビットの間を1つずつ空ける */
+function spreadBits(v: number): number {
+  v = (v | (v << 8)) & 0x00ff00ff
+  v = (v | (v << 4)) & 0x0f0f0f0f
+  v = (v | (v << 2)) & 0x33333333
+  return (v | (v << 1)) & 0x55555555
 }
 
 /**
@@ -169,12 +175,13 @@ function sliceTable(net: RoadNetwork): SliceTable {
   t = { slice: new Uint8Array(net.allEdgeIdCapacity), order: new Float64Array(net.allEdgeIdCapacity) }
   const tiles = new Map<number, number>()
   const tileOf = (e: Edge) => (Math.floor(e.cx / SLICE_TILE_M) + 32768) * 65536 + (Math.floor(e.cz / SLICE_TILE_M) + 32768)
-  for (const e of net.allEdges) {
+  const { slice, order } = t
+  net.eachEdge((e) => {
     const k = tileOf(e)
     tiles.set(k, (tiles.get(k) ?? 0) + Math.max(1, Math.ceil(e.length / DENSITY_BIN_M)))
     // 約15m刻みのZ階数曲線（±490km まで）
-    t.order[e.id] = morton((Math.floor(e.cx / 15) + 32768) & 0xffff, (Math.floor(e.cz / 15) + 32768) & 0xffff)
-  }
+    order[e.id] = morton((Math.floor(e.cx / 15) + 32768) & 0xffff, (Math.floor(e.cz / 15) + 32768) & 0xffff)
+  })
   const load = new Float64Array(SLICE_LISTS)
   const sliceOfTile = new Map<number, number>()
   for (const [k, n] of [...tiles].sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
@@ -183,7 +190,9 @@ function sliceTable(net: RoadNetwork): SliceTable {
     load[best] += n
     sliceOfTile.set(k, best)
   }
-  for (const e of net.allEdges) t.slice[e.id] = sliceOfTile.get(tileOf(e))!
+  net.eachEdge((e) => {
+    slice[e.id] = sliceOfTile.get(tileOf(e))!
+  })
   sliceTables.set(net, t)
   return t
 }
@@ -194,7 +203,12 @@ function sliceTable(net: RoadNetwork): SliceTable {
  * 別々の回に集計されると、台数が半分ずつに見えてしまう）。slices は20の約数を使う
  */
 export function trafficSliceTable(net: RoadNetwork): Uint8Array {
-  return sliceTable(net).slice
+  return primedSlices.get(net) ?? sliceTable(net).slice
+}
+const primedSlices = new WeakMap<RoadNetwork, Uint8Array>()
+/** 事前に計算した分割の表を使わせる（サーバーの道路網イメージ simnet/ 用） */
+export function primeTrafficSliceTable(net: RoadNetwork, slice: Uint8Array): void {
+  primedSlices.set(net, slice)
 }
 
 /** よく使う定数（fix）と変わる値（dyn）の、1セルあたりの並び */
@@ -234,6 +248,38 @@ export interface DensityCellView {
   deadlockLeaking: boolean
 }
 
+/**
+ * 密度モデルの静的な表。道路網と mode だけで決まり、走行中は変わらない。
+ * サーバーは道路網イメージ（simnet/）から復元し、毎回の起動では作り直さない
+ */
+export interface DensityStatics {
+  edgeOf: Int32Array
+  binOf: Uint8Array
+  cx: Float32Array
+  cz: Float32Array
+  s0: Float32Array
+  s1: Float32Array
+  lanes: Uint8Array
+  freeSpeed: Float32Array
+  fix: Float32Array
+  downOffset: Int32Array
+  downTarget: Int32Array
+  downWeight: Float32Array
+  exitWeight: Float32Array
+  sourceWeight: Float32Array
+  recycleWeight: Float32Array
+  recycleCells: Int32Array
+  firstCell: Int32Array
+  binsOf: Uint8Array
+  sliceStart: Int32Array
+  /** 分割ごとの戻し先の重みの合計（初期値。走行中は写しを更新する） */
+  sliceOpenWeight: Float64Array
+  /** 空間格子（CSR）: 升目の鍵と、その升目に入るセル */
+  gridKeys: Float64Array
+  gridStart: Int32Array
+  gridItems: Int32Array
+}
+
 export class DensityField {
   readonly cellCount: number
   /** 直近の step の所要時間（ms。計測用） */
@@ -257,7 +303,6 @@ export class DensityField {
    */
   private fix: Float32Array
   private dyn: Float64Array
-  private sliceOfEdge: Uint8Array
   private speed: Float32Array
   /** 上限付近に張り付き流出ほぼゼロが続いた秒数（漏れ口の発火判定・診断用） */
   private jamStuckSec: Float32Array
@@ -275,7 +320,7 @@ export class DensityField {
   private sourceWeight: Float32Array
   /** 出口で消えた台数を戻す重み（首都高は入口だけ、一般道は幹線全体） */
   private recycleWeight: Float32Array
-  private recycleCells: number[] = []
+  private recycleCells: Int32Array
   /** エッジ番号 → 先頭セル（-1 = 対象外） */
   private firstCell: Int32Array
   private binsOf: Uint8Array
@@ -283,169 +328,50 @@ export class DensityField {
   private active: number[] = []
   private activeFlag: Uint8Array
   /** 空間格子（実体化の候補探し。格子は実体化半径の半分） */
-  private grid = new Map<number, number[]>()
+  private grid = new Map<number, number>()
+  private gridStart: Int32Array
+  private gridItems: Int32Array
   // step の作業用（確保を繰り返さない）
   private demandTouched: number[] = []
   /** 分割ごとのセルの範囲（番号 k のセルは sliceStart[k]〜sliceStart[k+1]-1） */
-  private sliceStart = new Int32Array(SLICE_LISTS + 1)
+  private sliceStart: Int32Array
   /** 分割ごとの「戻し先として空きのあるセルの重みの合計」（前回通ったときの値） */
-  private sliceOpenWeight = new Float64Array(SLICE_LISTS)
+  private sliceOpenWeight: Float64Array
   private compactedAt = -Infinity
 
-  constructor(net: RoadNetwork, edgeList: Edge[], mode: 'motorway' | 'ground') {
+  constructor(net: RoadNetwork, edgeList: Edge[] | Int32Array, mode: 'motorway' | 'ground', statics?: DensityStatics) {
     this.mode = mode
-    const table = sliceTable(net)
-    this.sliceOfEdge = table.slice
-    // 分割の番 → 近い順に並べ、番ごとのセルがメモリ上で連続するようにする
-    const edges = [...edgeList].sort(
-      (a, b) => table.slice[a.id] - table.slice[b.id] || table.order[a.id] - table.order[b.id] || a.id - b.id,
-    )
-    this.firstCell = new Int32Array(net.allEdgeIdCapacity).fill(-1)
-    this.binsOf = new Uint8Array(net.allEdgeIdCapacity)
-    let cells = 0
-    for (const e of edges) {
-      const nb = Math.max(1, Math.ceil(e.length / DENSITY_BIN_M))
-      this.firstCell[e.id] = cells
-      this.binsOf[e.id] = nb
-      cells += nb
-    }
-    this.cellCount = cells
-    this.edgeOf = new Int32Array(cells)
-    this.binOf = new Uint8Array(cells)
-    this.cx = new Float32Array(cells)
-    this.cz = new Float32Array(cells)
-    this.s0 = new Float32Array(cells)
-    this.s1 = new Float32Array(cells)
-    this.lanes = new Uint8Array(cells)
-    this.freeSpeed = new Float32Array(cells)
-    this.fix = new Float32Array(cells * FIX)
+    const st = statics ?? buildDensityStatics(net, edgeList, mode)
+    const cells = (this.cellCount = st.edgeOf.length)
+    this.edgeOf = st.edgeOf
+    this.binOf = st.binOf
+    this.cx = st.cx
+    this.cz = st.cz
+    this.s0 = st.s0
+    this.s1 = st.s1
+    this.lanes = st.lanes
+    this.freeSpeed = st.freeSpeed
+    this.fix = st.fix
+    this.downOffset = st.downOffset
+    this.downTarget = st.downTarget
+    this.downWeight = st.downWeight
+    this.downDyn = new Float32Array(st.downWeight.length)
+    this.exitWeight = st.exitWeight
+    this.sourceWeight = st.sourceWeight
+    this.recycleWeight = st.recycleWeight
+    this.recycleCells = st.recycleCells
+    this.firstCell = st.firstCell
+    this.binsOf = st.binsOf
+    this.sliceStart = st.sliceStart
+    this.sliceOpenWeight = st.sliceOpenWeight.slice()
     this.dyn = new Float64Array(cells * DYN)
-    this.speed = new Float32Array(cells)
+    this.speed = st.freeSpeed.slice()
     this.jamStuckSec = new Float32Array(cells)
     this.lastOutflowPerSec = new Float32Array(cells)
-    this.exitWeight = new Float32Array(cells)
-    this.sourceWeight = new Float32Array(cells)
-    this.recycleWeight = new Float32Array(cells)
     this.activeFlag = new Uint8Array(cells)
-    const downLists: { target: number; weight: number }[][] = new Array(cells)
-    for (const e of edges) {
-      const first = this.firstCell[e.id]
-      const nb = this.binsOf[e.id]
-      const binLen = e.length / nb
-      // 首都高は入口（手前につながる道がない本線・入口ランプ）から戻し、
-      // 一般道は幹線のどこからでも戻す（実体のスポーンと同じ考え方）
-      const isSource = mode === 'ground' || e.prev.length === 0
-      for (let b = 0; b < nb; b++) {
-        const c = first + b
-        this.edgeOf[c] = e.id
-        this.binOf[c] = b
-        // セルの中心はエッジ中心から進行方向へずらして近似する（実体化の距離判定用）
-        const m = e.pointCount - 1
-        const dx = e.xs[m] - e.xs[0]
-        const dz = e.zs[m] - e.zs[0]
-        const len = Math.hypot(dx, dz) || 1
-        const off = ((b + 0.5) / nb - 0.5) * e.length
-        this.cx[c] = e.cx + (dx / len) * off
-        this.cz[c] = e.cz + (dz / len) * off
-        this.s0[c] = binLen * b
-        this.s1[c] = binLen * (b + 1)
-        this.lanes[c] = e.simLanes
-        const limitMs = e.limit / 3.6
-        this.freeSpeed[c] = limitMs * MEAN_DESIRE
-        const f = c * FIX
-        this.fix[f + F_RHO] = 1000 / (binLen * e.simLanes)
-        this.fix[f + F_LIMIT] = limitMs
-        this.fix[f + F_FREE_RATE] = (limitMs * MEAN_DESIRE) / binLen
-        this.fix[f + F_CAP] = e.simLanes * CAPACITY_PER_LANE[mode]
-        this.fix[f + F_JAM] = (binLen * e.simLanes) / JAM_SPACING_M
-        this.fix[f + F_TRIP] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
-        // 信号・一時停止の容量制限は最後の区間だけにかける。青の始まりはオフセット込みの時刻で持つ
-        const last = b === nb - 1
-        this.fix[f + F_GREEN] = !last ? GATE_NONE : e.signal >= 0 ? (e.signalGreen > 0 ? e.signalGreen : 26) : e.stopSign ? GATE_STOP : GATE_NONE
-        const start = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
-        this.fix[f + F_GATE_AT] = (((start - e.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
-        this.speed[c] = this.freeSpeed[c]
-        // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）。
-        // 種別重みは平方根で弱める: 車線数でも既に幹線が重いため、生の重み
-        // （trunk4倍）だと車線密度の高い都心へ発生が二重に集中していた
-        // （実体のスポーンと同じ重み）
-        const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : Math.sqrt(roadKindWeight(e.kind))
-        this.sourceWeight[c] = binLen * e.simLanes * kindW
-        if (isSource) {
-          this.recycleWeight[c] = this.sourceWeight[c]
-          this.recycleCells.push(c)
-        }
-        const key = gridKey(this.cx[c], this.cz[c])
-        const gridList = this.grid.get(key)
-        if (gridList) gridList.push(c)
-        else this.grid.set(key, [c])
-        if (b + 1 < nb) {
-          downLists[c] = [{ target: c + 1, weight: 1 }]
-          continue
-        }
-        // 最後の区間: 次のエッジへ、実体の経路選択（chooseNext）と同じ重みで分ける
-        const list: { target: number; weight: number }[] = []
-        let totalW = 0
-        let exitW = 0
-        for (const nid of e.next) {
-          const ne = net.allEdgeById(nid); if (!ne) continue
-          const w = this.routeWeight(e, ne)
-          totalW += w
-          const target = this.firstCell[nid]
-          if (target < 0) exitW += w
-          else list.push({ target, weight: w })
-        }
-        if (totalW <= 0) {
-          downLists[c] = []
-          this.exitWeight[c] = 1
-        } else {
-          for (const d of list) d.weight /= totalW
-          downLists[c] = list
-          this.exitWeight[c] = exitW / totalW
-        }
-      }
-    }
-    if (this.recycleCells.length === 0) {
-      // 入口が見つからない場合は全セルを戻し先にする
-      for (let c = 0; c < cells; c++) {
-        this.recycleWeight[c] = this.sourceWeight[c]
-        this.recycleCells.push(c)
-      }
-    }
-    for (let c = 0; c < cells; c++) {
-      const k = this.sliceOfEdge[this.edgeOf[c]]
-      this.sliceStart[k + 1] = c + 1
-      this.sliceOpenWeight[k] += this.recycleWeight[c]
-    }
-    for (let k = 1; k <= SLICE_LISTS; k++) this.sliceStart[k] = Math.max(this.sliceStart[k], this.sliceStart[k - 1])
-    this.downOffset = new Int32Array(cells + 1)
-    let links = 0
-    for (let c = 0; c < cells; c++) {
-      this.downOffset[c] = links
-      links += downLists[c].length
-    }
-    this.downOffset[cells] = links
-    this.downTarget = new Int32Array(links)
-    this.downWeight = new Float32Array(links)
-    this.downDyn = new Float32Array(links)
-    for (let c = 0; c < cells; c++) {
-      const list = downLists[c]
-      for (let i = 0; i < list.length; i++) {
-        this.downTarget[this.downOffset[c] + i] = list[i].target
-        this.downWeight[this.downOffset[c] + i] = list[i].weight
-      }
-    }
-  }
-
-  /** 実体の経路選択（TrafficSim.chooseNext）と同じ重み */
-  private routeWeight(e: Edge, ne: Edge): number {
-    if (this.mode === 'motorway') return ne.link && !e.link ? 1 : 3
-    const m = e.pointCount - 1
-    const a0 = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
-    const a1 = Math.atan2(ne.zs[1] - ne.zs[0], ne.xs[1] - ne.xs[0])
-    const straight = Math.cos(a1 - a0) > 0.85
-    const kindW = MAJOR_KINDS.includes(ne.kind) ? Math.sqrt(roadKindWeight(ne.kind)) : 0.02
-    return (straight ? 5 : 1) * kindW
+    this.gridItems = st.gridItems
+    this.gridStart = st.gridStart
+    for (let i = 0; i < st.gridKeys.length; i++) this.grid.set(st.gridKeys[i], i)
   }
 
   /** そのエッジが密度セルの対象か */
@@ -676,7 +602,9 @@ export class DensityField {
       }
       const r2 = radius * radius
       for (const [key, near] of cover) {
-        for (const c of this.grid.get(key)!) {
+        const g = this.grid.get(key)!
+        for (let gi = this.gridStart[g]; gi < this.gridStart[g + 1]; gi++) {
+          const c = this.gridItems[gi]
           if (this.dyn[c * DYN + D_COUNT] < 1) continue
           for (const p of near) {
             const dx = this.cx[c] - p.x
@@ -699,9 +627,10 @@ export class DensityField {
       const gz1 = Math.floor((p.z + radius) / cellM)
       for (let gx = gx0; gx <= gx1; gx++) {
         for (let gz = gz0; gz <= gz1; gz++) {
-          const list = this.grid.get((gx + 32768) * 65536 + (gz + 32768))
-          if (!list) continue
-          for (const c of list) {
+          const g = this.grid.get((gx + 32768) * 65536 + (gz + 32768))
+          if (g === undefined) continue
+          for (let gi = this.gridStart[g]; gi < this.gridStart[g + 1]; gi++) {
+            const c = this.gridItems[gi]
             if (seen.has(c) || this.dyn[c * DYN + D_COUNT] < 1) continue
             const dx = this.cx[c] - p.x
             const dz = this.cz[c] - p.z
@@ -984,4 +913,170 @@ export class DensityField {
 const GRID_M = 900
 function gridKey(x: number, z: number): number {
   return (Math.floor(x / GRID_M) + 32768) * 65536 + (Math.floor(z / GRID_M) + 32768)
+}
+
+/** 密度モデルの静的な表を作る（edgeList は対象エッジ。Int32Array ならエッジ番号） */
+export function buildDensityStatics(
+  net: RoadNetwork,
+  edgeList: Edge[] | Int32Array,
+  mode: 'motorway' | 'ground',
+): DensityStatics {
+  const table = sliceTable(net)
+  // 分割の番 → 近い順に並べ、番ごとのセルがメモリ上で連続するようにする
+  const ids = edgeList instanceof Int32Array ? edgeList.slice() : Int32Array.from(edgeList, (e) => e.id)
+  ids.sort((a, b) => table.slice[a] - table.slice[b] || table.order[a] - table.order[b] || a - b)
+  const capacity = net.allEdgeIdCapacity
+  const lengths = edgeGeom(net).length
+  const firstCell = new Int32Array(capacity).fill(-1)
+  const binsOf = new Uint8Array(capacity)
+  let cells = 0
+  for (const id of ids) {
+    const nb = Math.max(1, Math.ceil(lengths[id] / DENSITY_BIN_M))
+    firstCell[id] = cells
+    binsOf[id] = nb
+    cells += nb
+  }
+  const st = {
+    edgeOf: new Int32Array(cells), binOf: new Uint8Array(cells),
+    cx: new Float32Array(cells), cz: new Float32Array(cells),
+    s0: new Float32Array(cells), s1: new Float32Array(cells),
+    lanes: new Uint8Array(cells), freeSpeed: new Float32Array(cells),
+    fix: new Float32Array(cells * FIX),
+    exitWeight: new Float32Array(cells), sourceWeight: new Float32Array(cells), recycleWeight: new Float32Array(cells),
+    downOffset: new Int32Array(cells + 1), firstCell, binsOf,
+    sliceStart: new Int32Array(SLICE_LISTS + 1), sliceOpenWeight: new Float64Array(SLICE_LISTS),
+  }
+  const recycleCells: number[] = []
+  const downTarget: number[] = []
+  const downWeight: number[] = []
+  const gridOf = new Float64Array(cells)
+  for (const id of ids) {
+    const e = net.allEdgeById(id)!
+    const first = firstCell[id]
+    const nb = binsOf[id]
+    const binLen = e.length / nb
+    // 首都高は入口（手前につながる道がない本線・入口ランプ）から戻し、
+    // 一般道は幹線のどこからでも戻す（実体のスポーンと同じ考え方）
+    const isSource = mode === 'ground' || e.prev.length === 0
+    const m = e.pointCount - 1
+    const dx = e.px(m) - e.px(0)
+    const dz = e.pz(m) - e.pz(0)
+    const len = Math.hypot(dx, dz) || 1
+    // 幹線ほど交通量が多い形に寄せる（全セルへ薄く配ると密度が立たないため）。
+    // 種別重みは平方根で弱める: 車線数でも既に幹線が重いため、生の重み
+    // （trunk4倍）だと車線密度の高い都心へ発生が二重に集中していた
+    // （実体のスポーンと同じ重み）
+    const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : Math.sqrt(roadKindWeight(e.kind))
+    const simLanes = e.simLanes
+    const limitMs = e.limit / 3.6
+    for (let b = 0; b < nb; b++) {
+      const c = first + b
+      st.edgeOf[c] = id
+      st.binOf[c] = b
+      // セルの中心はエッジ中心から進行方向へずらして近似する（実体化の距離判定用）
+      const off = ((b + 0.5) / nb - 0.5) * e.length
+      st.cx[c] = e.cx + (dx / len) * off
+      st.cz[c] = e.cz + (dz / len) * off
+      st.s0[c] = binLen * b
+      st.s1[c] = binLen * (b + 1)
+      st.lanes[c] = simLanes
+      st.freeSpeed[c] = limitMs * MEAN_DESIRE
+      const f = c * FIX
+      st.fix[f + F_RHO] = 1000 / (binLen * simLanes)
+      st.fix[f + F_LIMIT] = limitMs
+      st.fix[f + F_FREE_RATE] = (limitMs * MEAN_DESIRE) / binLen
+      st.fix[f + F_CAP] = simLanes * CAPACITY_PER_LANE[mode]
+      st.fix[f + F_JAM] = (binLen * simLanes) / JAM_SPACING_M
+      st.fix[f + F_TRIP] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
+      // 信号・一時停止の容量制限は最後の区間だけにかける。青の始まりはオフセット込みの時刻で持つ
+      const last = b === nb - 1
+      st.fix[f + F_GREEN] = !last ? GATE_NONE : e.signal >= 0 ? (e.signalGreen > 0 ? e.signalGreen : 26) : e.stopSign ? GATE_STOP : GATE_NONE
+      const start = e.signalStart >= 0 ? e.signalStart : e.signal === 1 ? SIGNAL_CYCLE / 2 : 0
+      st.fix[f + F_GATE_AT] = (((start - e.signalOffset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE
+      st.sourceWeight[c] = binLen * simLanes * kindW
+      if (isSource) {
+        st.recycleWeight[c] = st.sourceWeight[c]
+        recycleCells.push(c)
+      }
+      gridOf[c] = gridKey(st.cx[c], st.cz[c])
+      st.downOffset[c] = downTarget.length
+      if (!last) {
+        downTarget.push(c + 1)
+        downWeight.push(1)
+        continue
+      }
+      // 最後の区間: 次のエッジへ、実体の経路選択（chooseNext）と同じ重みで分ける
+      const from = downTarget.length
+      let totalW = 0
+      let exitW = 0
+      const next = e.next
+      for (let i = 0; i < next.length; i++) {
+        const ne = net.allEdgeById(next[i])
+        if (!ne) continue
+        const w = routeWeight(mode, e, ne)
+        totalW += w
+        const target = firstCell[next[i]]
+        if (target < 0) exitW += w
+        else {
+          downTarget.push(target)
+          downWeight.push(w)
+        }
+      }
+      if (totalW <= 0) st.exitWeight[c] = 1
+      else {
+        for (let i = from; i < downWeight.length; i++) downWeight[i] /= totalW
+        st.exitWeight[c] = exitW / totalW
+      }
+    }
+  }
+  st.downOffset[cells] = downTarget.length
+  if (recycleCells.length === 0) {
+    // 入口が見つからない場合は全セルを戻し先にする
+    for (let c = 0; c < cells; c++) {
+      st.recycleWeight[c] = st.sourceWeight[c]
+      recycleCells.push(c)
+    }
+  }
+  for (let c = 0; c < cells; c++) {
+    const k = table.slice[st.edgeOf[c]]
+    st.sliceStart[k + 1] = c + 1
+    st.sliceOpenWeight[k] += st.recycleWeight[c]
+  }
+  for (let k = 1; k <= SLICE_LISTS; k++) st.sliceStart[k] = Math.max(st.sliceStart[k], st.sliceStart[k - 1])
+  // 空間格子は升目の鍵 → 並びの CSR（升目の中はセル番号順）
+  const index = new Map<number, number>()
+  const counts: number[] = []
+  for (let c = 0; c < cells; c++) {
+    let g = index.get(gridOf[c])
+    if (g === undefined) {
+      index.set(gridOf[c], (g = counts.length))
+      counts.push(0)
+    }
+    counts[g]++
+  }
+  const gridStart = new Int32Array(counts.length + 1)
+  for (let g = 0; g < counts.length; g++) gridStart[g + 1] = gridStart[g] + counts[g]
+  const gridItems = new Int32Array(cells)
+  const fill = gridStart.slice()
+  for (let c = 0; c < cells; c++) gridItems[fill[index.get(gridOf[c])!]++] = c
+  return {
+    ...st,
+    recycleCells: Int32Array.from(recycleCells),
+    downTarget: Int32Array.from(downTarget),
+    downWeight: Float32Array.from(downWeight),
+    gridKeys: Float64Array.from(index.keys()),
+    gridStart,
+    gridItems,
+  }
+}
+
+/** 実体の経路選択（TrafficSim.chooseNext）と同じ重み */
+function routeWeight(mode: 'motorway' | 'ground', e: Edge, ne: Edge): number {
+  if (mode === 'motorway') return ne.link && !e.link ? 1 : 3
+  const m = e.pointCount - 1
+  const a0 = Math.atan2(e.pz(m) - e.pz(m - 1), e.px(m) - e.px(m - 1))
+  const a1 = Math.atan2(ne.pz(1) - ne.pz(0), ne.px(1) - ne.px(0))
+  const straight = Math.cos(a1 - a0) > 0.85
+  const kindW = MAJOR_KINDS.includes(ne.kind) ? Math.sqrt(roadKindWeight(ne.kind)) : 0.02
+  return (straight ? 5 : 1) * kindW
 }

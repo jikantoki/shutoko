@@ -12,7 +12,7 @@
  */
 import { trafficSliceTable } from './density.ts'
 import type { Edge, RoadNetwork } from './network.ts'
-import type { TrafficSim } from './traffic.ts'
+import { edgeGeom, type TrafficSim } from './traffic.ts'
 
 /** 区間の長さの目安（m）。長いエッジはこの長さごとに割る */
 export const CONGESTION_BIN_M = 150
@@ -68,7 +68,7 @@ interface SegmentState {
  * エッジごとの集計用定数を型付き配列に写したもの（道路網ごとに1回だけ作る）。
  * 集計は全車を回すので、Edge オブジェクトと箱入りの小数を引かないようにする
  */
-interface CongestionGeom {
+export interface CongestionGeom {
   bins: Uint8Array
   /** 制限速度の逆数（割合 = v × これ） */
   invLimitMs: Float32Array
@@ -79,25 +79,30 @@ interface CongestionGeom {
   length: Float64Array
 }
 const congestionGeomCache = new WeakMap<RoadNetwork, CongestionGeom>()
-function congestionGeom(net: RoadNetwork): CongestionGeom {
+/** 事前に計算した集計用の表を使わせる（サーバーの道路網イメージ simnet/ 用） */
+export function primeCongestionGeom(net: RoadNetwork, g: CongestionGeom): void {
+  congestionGeomCache.set(net, g)
+}
+export function congestionGeom(net: RoadNetwork): CongestionGeom {
   let g = congestionGeomCache.get(net)
   if (!g) {
     const n = net.allEdgeIdCapacity
     g = {
       bins: new Uint8Array(n), invLimitMs: new Float32Array(n),
       densityFactor: new Float32Array(n), eligible: new Uint8Array(n),
-      length: new Float64Array(n),
+      // 長さは交通側の表と同じ値なので共有する（有向エッジ342万本で約27MB）
+      length: edgeGeom(net).length,
     }
-    for (const e of net.allEdges) {
+    const { bins, invLimitMs, densityFactor, eligible } = g
+    net.eachEdge((e) => {
       const nb = congestionBins(e)
-      g.bins[e.id] = nb
-      g.invLimitMs[e.id] = 3.6 / e.limit
+      bins[e.id] = nb
+      invLimitMs[e.id] = 3.6 / e.limit
       const binLen = e.length / nb
       // 短いエッジは1台いるだけで密度が跳ねるので、長さは60m以上として数える
-      g.densityFactor[e.id] = 1 / ((Math.max(binLen, 60) / 1000) * e.simLanes)
-      g.eligible[e.id] = e.kind !== 'residential' && e.kind !== 'service' ? 1 : 0
-      g.length[e.id] = e.length
-    }
+      densityFactor[e.id] = 1 / ((Math.max(binLen, 60) / 1000) * e.simLanes)
+      eligible[e.id] = e.kind !== 'residential' && e.kind !== 'service' ? 1 : 0
+    })
     congestionGeomCache.set(net, g)
   }
   return g

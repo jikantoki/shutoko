@@ -16,7 +16,7 @@
  */
 import { MAJOR_KINDS, roadKindWeight, signalState, type Edge, type RoadNetwork } from './network.ts'
 import { SIGNAL_PASS_GRACE_M, type SignalControl } from './signals.ts'
-import { DEFAULT_STOP_LINE, stopLinesOf } from './junctions.ts'
+import { stopLinesOf } from './junctions.ts'
 import { DRIVER, driverIndex } from './drivers.ts'
 import {
   DensityField,
@@ -25,6 +25,7 @@ import {
   MOB_TRIP_MEAN_M,
   ROUTE_CONGESTION_HALF_JAM_RATIO,
   type DensityCellView,
+  type DensityStatics,
 } from './density.ts'
 
 export { DENSITY_MATERIALIZE_M, DENSITY_DEMATERIALIZE_M } from './density.ts'
@@ -409,7 +410,7 @@ const TYPE_BICYCLE_ACCEL = new Float32Array(
  * ヒープ上に散らばったオブジェクトと箱入りの小数を読みに行くキャッシュミスが主コストになる。
  * 遠方間引きの距離判定・停止線の判定・配信範囲の判定はこの配列だけで済ませる
  */
-interface EdgeGeomCache {
+export interface EdgeGeomCache {
   cx: Float32Array
   cz: Float32Array
   radius: Float32Array
@@ -458,6 +459,57 @@ function curveSpeedOf(e: Edge): number {
 }
 
 const edgeGeomCache = new WeakMap<RoadNetwork, EdgeGeomCache>()
+/** 事前に計算した表を使わせる（サーバーの道路網イメージ simnet/ 用。以後 edgeGeom は計算しない） */
+export function primeEdgeGeom(net: RoadNetwork, g: EdgeGeomCache): void {
+  edgeGeomCache.set(net, g)
+}
+
+/** 出現・初期配置に使う静的な表（道路網と mode だけで決まる） */
+export interface TrafficPools {
+  /** 走る（出現する）エッジの番号 */
+  pool: Int32Array
+  /** 首都高の入口（一般道・自転車は pool と同じ） */
+  entries: Int32Array
+  /** pool の重み（長さ×車線×種別）の累積。二分探索で引く */
+  weights: Float64Array
+  /** 密度モデルの表（自転車・まだ作っていないときは null） */
+  density: DensityStatics | null
+}
+export type TrafficMode = 'motorway' | 'ground' | 'bicycle'
+const primedPools = new WeakMap<RoadNetwork, Record<TrafficMode, TrafficPools>>()
+/** 事前に計算した出現用の表を使わせる（サーバーの道路網イメージ simnet/ 用） */
+export function primeTrafficPools(net: RoadNetwork, pools: Record<TrafficMode, TrafficPools>): void {
+  primedPools.set(net, pools)
+}
+
+/** 出現・初期配置に使う表を作る（事前に計算した表があればそれを返す） */
+export function trafficPools(net: RoadNetwork, mode: TrafficMode): TrafficPools {
+  const primed = primedPools.get(net)
+  if (primed) return primed[mode]
+  const pool: number[] = []
+  const entries: number[] = []
+  const weights: number[] = []
+  let total = 0
+  const add = (e: Edge): void => {
+    pool.push(e.id)
+    weights.push((total += e.length * (mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))))
+  }
+  if (mode === 'motorway') {
+    net.eachSimEdge((e) => {
+      add(e)
+      // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
+      if (e.prev.length === 0 && e.next.length > 0) entries.push(e.id)
+    })
+  } else {
+    // 自転車は幹線（国道・都道・区道の幹線）のうち、橋・トンネル・ランプでない所から出る。
+    // 交差点では生活道路へ曲がることもある（chooseNext）が、スポーンは幹線だけ
+    net.eachGroundEdge((e) => {
+      if (MAJOR_KINDS.includes(e.kind) && (mode === 'ground' || bicycleAllowed(e))) add(e)
+    })
+  }
+  const ids = Int32Array.from(pool)
+  return { pool: ids, entries: entries.length ? Int32Array.from(entries) : ids, weights: Float64Array.from(weights), density: null }
+}
 
 export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
   let g = edgeGeomCache.get(net)
@@ -471,7 +523,9 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       signalOffset: new Float32Array(n), startAng: new Float32Array(n), endAng: new Float32Array(n),
       curveMs: new Float32Array(n).fill(99), merge: new Uint8Array(n),
     }
-    for (const e of net.allEdges) {
+    const geom = g
+    net.eachEdge((e) => {
+      const g = geom
       g.cx[e.id] = e.cx
       g.cz[e.id] = e.cz
       g.radius[e.id] = e.radius
@@ -485,18 +539,16 @@ export function edgeGeom(net: RoadNetwork): EdgeGeomCache {
       g.signalOffset[e.id] = e.signalOffset
       if (e.kind === 'motorway') g.curveMs[e.id] = curveSpeedOf(e)
       const m = e.pointCount - 1
-      g.startAng[e.id] = Math.atan2(e.zs[1] - e.zs[0], e.xs[1] - e.xs[0])
-      g.endAng[e.id] = Math.atan2(e.zs[m] - e.zs[m - 1], e.xs[m] - e.xs[m - 1])
-    }
-    for (const e of net.allEdges) {
-      let feeds = 0
+      g.startAng[e.id] = Math.atan2(e.pz(1) - e.pz(0), e.px(1) - e.px(0))
+      g.endAng[e.id] = Math.atan2(e.pz(m) - e.pz(m - 1), e.px(m) - e.px(m - 1))
+    })
+    net.eachEdge((e) => {
+      const { merge, simLanes } = geom
+      const prev = e.prev
       let widest = 0
-      for (const p of e.prev) {
-        feeds++
-        widest = Math.max(widest, g.simLanes[p])
-      }
-      g.merge[e.id] = feeds > 1 || widest > g.simLanes[e.id] ? 1 : 0
-    }
+      for (let i = 0; i < prev.length; i++) widest = Math.max(widest, simLanes[prev[i]])
+      merge[e.id] = prev.length > 1 || widest > simLanes[e.id] ? 1 : 0
+    })
     edgeGeomCache.set(net, g)
   }
   return g
@@ -590,7 +642,8 @@ export class TrafficSim {
   time = 0
   tick = 0
   private rng: () => number
-  private entries: Edge[]
+  /** 出てくるエッジの番号 */
+  private entries: Int32Array
   private slow = new Map<number, number>()
   private nextId = 1
   private readonly idBase: number
@@ -671,11 +724,11 @@ export class TrafficSim {
   hour = 12
   /** 信号優先制御の実効色（サーバー／オフラインWorkerが入れる。なければ通常周期） */
   signalControl: SignalControl | null = null
-  /** 走るエッジ */
-  private pool: Edge[]
-  /** 一般道: 長さの累積（どこからでも出てくる） */
-  private poolWeights: number[] = []
-  private poolTotal = 0
+  /** 走るエッジの番号と、重みの累積（初期配置・一般道の出し直しで使う） */
+  private pool: Int32Array
+  private poolWeights: Float64Array
+  private poolTotal: number
+  private densityStatics: DensityStatics | null
 
   constructor(net: RoadNetwork, opts: TrafficOptions) {
     this.net = net
@@ -684,26 +737,15 @@ export class TrafficSim {
     this.nextId = opts.idBase ?? 1
     this.idBase = this.nextId
     this.rng = makeRng((opts.seed ?? 12345) + (this.mode === 'ground' ? 777 : this.mode === 'bicycle' ? 4242 : 0))
-    this.pool =
-      this.mode === 'bicycle'
-        ? // 自転車は幹線（国道・都道・区道の幹線）のうち、橋・トンネル・ランプでない所から出る。
-          // 交差点では生活道路へ曲がることもある（chooseNext）が、スポーンは幹線だけ
-          net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind) && bicycleAllowed(e))
-        : this.mode === 'ground'
-          ? net.groundEdges.filter((e) => MAJOR_KINDS.includes(e.kind))
-          : net.simEdges
-    this.stopLine =
-      this.mode === 'motorway' ? new Float32Array(net.allEdgeIdCapacity).fill(DEFAULT_STOP_LINE) : stopLinesOf(net)
-    if (this.mode !== 'motorway') {
-      // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す
-      this.entries = this.pool
-      for (const e of this.pool)
-        this.poolWeights.push((this.poolTotal += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))))
-    } else {
-      // 入口 = 手前につながる道がない高速道路（範囲外から入ってくる本線・一般道からの入口ランプ）
-      this.entries = net.simEdges.filter((e) => e.prev.length === 0 && e.next.length > 0)
-      if (this.entries.length === 0) this.entries = net.simEdges
-    }
+    // 一般道は道が細かいので、出口で消えた車は道路網のどこからでも出し直す（entries = pool）
+    const pools = trafficPools(net, this.mode)
+    this.pool = pools.pool
+    this.entries = pools.entries
+    this.poolWeights = pools.weights
+    this.poolTotal = pools.weights.length ? pools.weights[pools.weights.length - 1] : 0
+    this.densityStatics = pools.density
+    // 首都高は停止線を見ない（全エッジ分の配列を持たない）
+    this.stopLine = this.mode === 'motorway' ? new Float32Array(0) : stopLinesOf(net)
     VEHICLE_TYPES.forEach((t, i) => {
       // 原付は高速道路に入れないので、首都高のシミュレーションでは出さない
       if (this.mode === 'motorway' && t.name === 'moped') return
@@ -715,15 +757,11 @@ export class TrafficSim {
   }
 
   /**
-   * pool / entries が抱える Edge 参照を、現在の net.allEdges へ差し替える。
-   * RoadNetwork.compactForSimulation()（サーバー／オフラインWorkerのCSR詰め替え）の後に呼ぶ。
-   * 詰め替え前の旧 Edge を pool 経由で生かし続けないためで、並び順・エッジ番号は
-   * 同じなので MOB の挙動は変わらない
+   * RoadNetwork.compactForSimulation() の後に呼ぶ約束の入口（呼び出し側の手順を変えないために残す）。
+   * 以前は pool / entries が Edge を抱えており、詰め替え後の Edge へ差し替えていた。
+   * 今はエッジ番号しか持たないので何もしない
    */
-  refreshEdgeRefs(): void {
-    this.pool = this.pool.map((e) => this.net.allEdgeById(e.id)!)
-    this.entries = this.entries.map((e) => this.net.allEdgeById(e.id)!)
-  }
+  refreshEdgeRefs(): void {}
 
   /** 目標台数（見た目台数。実体＋密度。増やした直後はスポーン待ちの分だけ activeCount より多い） */
   get targetCount(): number {
@@ -761,7 +799,7 @@ export class TrafficSim {
   /** 密度モデルを用意する（対象は首都高・一般道の幹線だけ。自転車は密度化しない） */
   private ensureDensity(): DensityField | null {
     if (this.mode === 'bicycle') return null
-    if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode)
+    if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode, this.densityStatics ?? undefined)
     return this.density
   }
 
@@ -1453,17 +1491,13 @@ export class TrafficSim {
   private scatter(): void {
     const edges = this.pool
     if (edges.length === 0) return
-    let total = 0
-    const weights = new Float64Array(edges.length)
-    for (let i = 0; i < edges.length; i++) {
-      const e = edges[i]
-      weights[i] = total += e.length * (this.mode === 'bicycle' ? 1 : e.simLanes * Math.sqrt(roadKindWeight(e.kind)))
-    }
+    const weights = this.poolWeights
+    const total = this.poolTotal
     for (const v of this.vehicles) {
       const r = this.rng() * total
       // 累積重みへの二分探索（線形探索だと台数×プール本数で、一都三県の
       // 一般道プールでは初期配置が秒級に伸びる）。選ばれる添字は従来と同一
-      const e = edges[weightedPickIndex(weights, r)]
+      const e = this.net.allEdgeById(edges[weightedPickIndex(weights, r)])!
       v.edge = e.id
       // 自転車は必ず一番左（lane 0。描画側で道路の左端から0.5mの位置に置く）
       v.lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)
@@ -2046,13 +2080,14 @@ export class TrafficSim {
   }
 
   private spawn(v: Vehicle): boolean {
-    let e = this.entries[Math.floor(this.rng() * this.entries.length)]
+    let id = this.entries[Math.floor(this.rng() * this.entries.length)]
     let s0 = 0
     if (this.mode !== 'motorway') {
       const r = this.rng() * this.poolTotal
-      e = this.pool[weightedPickIndex(this.poolWeights, r)]
-      s0 = this.rng() * e.length * 0.5
+      id = this.pool[weightedPickIndex(this.poolWeights, r)]
+      s0 = this.rng() * this.geom.length[id] * 0.5
     }
+    const e = this.net.allEdgeById(id)!
     const lane = this.mode === 'bicycle' ? 0 : Math.floor(this.rng() * e.simLanes)
     const list = this.lanesMap.get(laneKey(e.id, lane))
     if (list) {
@@ -2678,7 +2713,7 @@ export function encodeSims(sims: TrafficSim[], visible?: Uint8Array, compact = f
 const nearScratch: { lists: Vehicle[][]; ns: number[] } = { lists: [], ns: [] }
 
 function writeSnapshot(sims: TrafficSim[], list: Vehicle[], n: number, compact = false, net?: RoadNetwork): ArrayBuffer {
-  if (compact && net && net.allEdges.length < 0x400000) {
+  if (compact && net && net.allEdgeCount < 0x400000) {
     // 版3（圧縮形式・1台12バイト）: hello で compact を申し出たクライアントだけ。
     // ビット詰め（番号24bit・エッジ22bit（約419万本まで）・次のエッジは接続先一覧の
     // 何番目か4bit（15=なし。復元には道路網が要る）・位置はdm単位20bit（約104kmまで）・

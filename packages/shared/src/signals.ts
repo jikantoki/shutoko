@@ -307,13 +307,13 @@ export class SignalPriority {
 
   constructor(net: RoadNetwork) {
     this.net = net
-    for (const e of net.allEdges) {
-      if (e.signal < 0 || e.signalGroup < 0) continue
+    net.eachSignalEdge((e) => {
+      if (e.signalGroup < 0) return
       let reps = this.groupReps.get(e.signalGroup)
       if (!reps) this.groupReps.set(e.signalGroup, (reps = [null, null]))
       const p = e.signal as 0 | 1
       if (!reps[p] || e.simLanes > reps[p]!.simLanes) reps[p] = e
-    }
+    })
   }
 
   /**

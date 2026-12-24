@@ -167,7 +167,7 @@ function allocF32(n: number): Float32Array {
   return a
 }
 /** 方向規制のないエッジで共有する空の配列（エッジごとに [] を持たない。足すときは新しい配列に置き換える） */
-const NO_TURN_BANS: { to: number; t?: [number, number] }[] = []
+export const NO_TURN_BANS: { to: number; t?: [number, number] }[] = []
 
 /**
  * エッジは逆向き含め約83万本あるため、1本あたりのプロパティ枠がそのまま数百MBになる。
@@ -500,6 +500,13 @@ export class Edge {
   get pointCount(): number {
     return this.xs.length
   }
+  /** i 番目の点の x / z（サーバーの道路網イメージでは subarray を作らずに読める） */
+  px(i: number): number {
+    return this.xs[i]
+  }
+  pz(i: number): number {
+    return this.zs[i]
+  }
 
   /** 距離 s が何番目の区間にあるか（二分探索） */
   segmentAt(s: number): number {
@@ -726,7 +733,7 @@ export class RoadNetwork {
   /** 信号の統計（交差点数・200m連動のつながり数。検証・計測用） */
   signalStats = { groups: 0, linkedLinks: 0 }
   private readonly simOnly: boolean
-  private compactStats: SimCompactStats | null = null
+  protected compactStats: SimCompactStats | null = null
   /** 部分構築（近傍タイルだけ）か */
   readonly partial: boolean
   /** エッジIDの容量（ID添字の型付き配列を確保する側用。全域構築では edges.length と同じ） */
@@ -815,6 +822,41 @@ export class RoadNetwork {
     if (this.allEdgesSorted) this.allEdgeMap = null
     // simOnly では信号・一時停止の割り当てが終わった points（交差点名等）を常駐させない
     if (this.simOnly) (this as { points: PointData[] }).points = []
+  }
+
+  /** 道路の本数（edges.length。サーバーの道路網イメージでは配列を作らずに答える） */
+  get edgeCount(): number {
+    return this.edges.length
+  }
+  /** 有向エッジの本数（allEdges.length） */
+  get allEdgeCount(): number {
+    return this.allEdges.length
+  }
+
+  /**
+   * 有向エッジを allEdges の並び順に1本ずつ渡す。渡したエッジを呼び出しの外で保持しないこと
+   * （サーバーの道路網イメージ simnet/ では、使い回しの読み取り口を渡すため）
+   */
+  eachEdge(fn: (e: Edge) => void): void {
+    for (const e of this.allEdges) fn(e)
+  }
+
+  /** 首都高の MOB が走るエッジ（simEdges）・一般道のエッジ（groundEdges）を並び順に渡す */
+  eachSimEdge(fn: (e: Edge) => void): void {
+    for (const e of this.simEdges) fn(e)
+  }
+  eachGroundEdge(fn: (e: Edge) => void): void {
+    for (const e of this.groundEdges) fn(e)
+  }
+
+  /** 信号のある有向エッジを番号順に渡す（渡したエッジは保持してよい） */
+  eachSignalEdge(fn: (e: Edge) => void): void {
+    for (const e of this.allEdges) if (e.signal >= 0) fn(e)
+  }
+
+  /** nodes のどれかにつながる道路（edges 側）を並び順に渡す（markInnerSignals 用） */
+  protected eachEdgeTouching(nodes: ReadonlySet<number>, fn: (e: Edge) => void): void {
+    for (const e of this.edges) if (nodes.has(e.from) || nodes.has(e.to)) fn(e)
   }
 
   /** 全域IDでエッジを引く（部分構築では常駐外は undefined） */
@@ -1973,6 +2015,19 @@ export class RoadNetwork {
     // 大きな一時Mapは使い終わったら明示的に空にする。ヒープが大きい状態では
     // 参照が残っているだけでGCの走査対象になり、構築が数十秒級に膨らむ
     fromNode.clear()
+    this.assignControls(out, turns)
+    return out
+  }
+
+  /**
+   * 信号・一時停止・方向規制を一般道エッジの終点へ割り当てる。
+   *
+   * サーバーの直接構築（simnet/buildSimImage.ts）も、信号・規制の点の近くで終わるエッジだけを
+   * 元と同じ順に渡してこの処理を共用する（規則を二重に持たないため）。そのため、ここでは
+   * 「点の近くにないエッジ」が out に含まれることを前提にしないこと。点から終点を探す半径
+   * （信号40m・一時停止24m・方向規制32m）を広げるときは、そちらの CONTROL_REACH も広げること
+   */
+  protected assignControls(out: Edge[], turns: TurnData[] | undefined): void {
     // ---- 信号・一時停止をエッジの終点に割り当てる ----
     const CELL = 20
     const grid = new Map<number, PointData[]>()
@@ -2271,7 +2326,6 @@ export class RoadNetwork {
       }
       return best
     }
-    const allById = new Map(this.allEdges.map((e) => [e.id, e]))
     let applied = 0
     for (const tr of turns ?? []) {
       // 進入する道路: 交差点の近くで終わり、進入方向の点が手前にあるもの
@@ -2293,7 +2347,7 @@ export class RoadNetwork {
         let s = 20
         if (e.length < s && e.next.length === 1) {
           s -= e.length
-          e = allById.get(e.next[0]) ?? e
+          e = this.allEdgeById(e.next[0]) ?? e
         }
         const k = Math.min(e.segmentAt(Math.min(s, e.length)) + 1, e.pointCount - 1)
         return Math.atan2(e.zs[k] - nz, e.xs[k] - nx)
@@ -2308,7 +2362,7 @@ export class RoadNetwork {
           let best = -1
           let bd = 0.8
           for (const id of from.next) {
-            const t = allById.get(id); if (!t) continue; const d = angDiff(headAngle(t), want)
+            const t = this.allEdgeById(id); if (!t) continue; const d = angDiff(headAngle(t), want)
             if (d < bd) {
               bd = d
               best = id
@@ -2319,7 +2373,7 @@ export class RoadNetwork {
         if (ok.size === 0) continue // うまく当てはめられなかった
         for (const id of from.next) if (!ok.has(id)) banned.push(id)
       } else if (tr.ban) {
-        for (const id of from.next) { const t = allById.get(id); if (t && tr.ban.includes(turnType(from, t))) banned.push(id) }
+        for (const id of from.next) { const t = this.allEdgeById(id); if (t && tr.ban.includes(turnType(from, t))) banned.push(id) }
       }
       if (banned.length === 0 || banned.length >= from.next.length) continue
       if (from.turnBans === NO_TURN_BANS) from.turnBans = []
@@ -2364,7 +2418,6 @@ export class RoadNetwork {
     }
     this.markInnerSignals(out)
     this.assignSignalTiming(out)
-    return out
   }
 
   /**
@@ -2564,15 +2617,15 @@ export class RoadNetwork {
     for (const e of short) nodes.add(e.from).add(e.to)
     /** 点につながる一般道（施設内の道を除く。対面通行は1本と数える） */
     const touch = new Map<number, Edge[]>()
-    for (const e of this.edges) {
-      if (e.kind === 'motorway' || e.kind === 'service') continue
+    this.eachEdgeTouching(nodes, (e) => {
+      if (e.kind === 'motorway' || e.kind === 'service') return
       for (const n of [e.from, e.to]) {
         if (!nodes.has(n)) continue
         let l = touch.get(n)
         if (!l) touch.set(n, (l = []))
         l.push(e)
       }
-    }
+    })
     /** 点 n での一方通行の向き（単位ベクトル） */
     const dirAt = (e: Edge, n: number): [number, number] => {
       const i = e.from === n ? 0 : e.pointCount - 2
@@ -2830,6 +2883,9 @@ class SimEdge {
   get pointCount(): number {
     return this.s.ptStart[this.idx + 1] - this.s.ptStart[this.idx]
   }
+
+  px(i: number): number { return this.s.xs[this.s.ptStart[this.idx] + i] }
+  pz(i: number): number { return this.s.zs[this.s.ptStart[this.idx] + i] }
 
   /** 距離 s が何番目の区間にあるか（Edge.segmentAt と同じ二分探索） */
   segmentAt(s: number): number {
