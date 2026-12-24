@@ -1,0 +1,12 @@
+{
+  "name": "@shutoko/qa-tools",
+  "private": true,
+  "type": "module",
+  "description": "自動QA（tools/qa）専用の依存。ゲーム本体のワークスペースには含めない",
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

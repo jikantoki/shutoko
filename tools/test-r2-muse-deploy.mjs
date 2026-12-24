@@ -223,6 +223,9 @@ function testDeployScript() {
       'blue-green 状態が保存される')
     const stubLog = readFileSync(log, 'utf8')
     assert(stubLog.includes('stop shutoko-server'), '切替後に旧サーバーを止める')
+    const prewarmAt = stubLog.indexOf('src/simCacheCli.ts build')
+    assert(prewarmAt >= 0 && prewarmAt < stubLog.indexOf('run -d --name'), '新サーバーの起動前に道路網キャッシュを作る')
+    assert(/run -d .*-v shutoko-sim-cache:\/app\/cache/.test(stubLog), '新サーバーへ道路網キャッシュのボリュームを付ける')
     assert(stubLog.includes('--network shutoko_default'), '新サーバーは既存ネットワークへ相乗りする（account 中継維持）')
 
     r = runDeploy(['blue-green'], bgEnv)
@@ -233,6 +236,13 @@ function testDeployScript() {
     assert(r.status === 0 && r.stdout.includes('compose build shutoko')
       && !r.stdout.includes('build account'),
       'server モードは account を再構築しない（dry-run）')
+    assert(r.stdout.indexOf('simCacheCli.ts build') > r.stdout.indexOf('compose build shutoko')
+      && r.stdout.indexOf('simCacheCli.ts build') < r.stdout.indexOf('compose up -d --no-build shutoko'),
+      'server モードは旧サーバーを止める前にキャッシュを作る（dry-run）')
+    for (const mode of ['status', 'build', 'rebuild']) {
+      r = runDeploy([`cache-${mode}`, '--dry-run'], baseEnv)
+      assert(r.status === 0 && r.stdout.includes(`simCacheCli.ts ${mode}`) && r.stdout.includes('/app/data:ro'), `cache-${mode} が管理コマンドを呼ぶ（dry-run）`)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -257,6 +267,8 @@ function testStaticFiles() {
   const compose = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8')
   assert(compose.includes('/app/data:ro'), 'compose が地図データを読み取り専用マウントする')
   assert(compose.includes('/app/static'), 'compose が静的ファイル置き場をマウントする')
+  assert(compose.includes('sim-cache:/app/cache') && compose.includes('shutoko-sim-cache')
+    && dockerfile.includes('ENV SIM_CACHE_DIR=/app/cache/sim'), '道路網キャッシュを永続ボリュームへ置く')
   assert(compose.includes('SHUTOKO_PORT'), 'compose のポートが変数化されている（blue-green 用）')
 
   const vite = readFileSync(join(ROOT, 'apps/client/vite.config.ts'), 'utf8')

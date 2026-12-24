@@ -47,9 +47,9 @@ const renderer = readFileSync(
   'utf8',
 )
 assert(
-  renderer.includes('m.heads.visible = mobHeadsVisible(on, this.flashes.size, m.count)'),
+  /setNight[\s\S]*?m\.heads\.mesh\.visible = mobHeadsVisible\([^\n]*this\.flashes\.size/.test(renderer),
   'TrafficRenderer.setNight: パッシング中は昼間でも表示',
 )
-assert(!renderer.includes('m.heads.visible = on && m.count > 0'), '旧来の昼間一律非表示が残っていない')
+assert(!/m\.heads\.(mesh\.)?visible = on && m\.count > 0/.test(renderer), '旧来の昼間一律非表示が残っていない')
 
 console.log('全て合格')
