@@ -401,7 +401,14 @@ export class DynamicResolution {
   private emaMs = 16.7
   /** GPU 実時間の移動平均（ms）。未計測は NaN */
   private emaGpuMs = NaN
-  private cooldown = 0
+  /**
+   * 次の変更までの待ち時間（ms）。以前はフレーム数（下げ90・上げ450・
+   * 反転900フレーム）で数えていたため、144〜240Hz では待ちが2〜4倍短く
+   * なって描画先の再確保が頻発し、30fps では下げの追随が3秒かかって
+   * いた。60fps 換算の時間（1.5秒/7.5秒/15秒）に直し、リフレッシュ
+   * レートによらず同じ間隔にする。倍率の上限・下限・刻みは変えない。
+   */
+  private cooldownMs = 0
   /** 直近の変更方向（1=上げた、-1=下げた、0=なし）。反転時は長く待つ */
   private lastDirection = 0
 
@@ -409,7 +416,7 @@ export class DynamicResolution {
     this.scale = 1
     this.emaMs = 16.7
     this.emaGpuMs = NaN
-    this.cooldown = 0
+    this.cooldownMs = 0
     this.lastDirection = 0
   }
 
@@ -428,20 +435,21 @@ export class DynamicResolution {
     }
     if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs >= 250) return false
     const targetMs = 1000 / preset.targetFps
+    // 移動平均の重みは時間で正規化する（60fps で従来の 0.05/フレームと
+    // 同じ。240Hz で4倍速く振れたり、30fps で半分の速さになったりしない）
+    const alpha = 1 - Math.pow(0.95, frameMs / (1000 / 60))
     // 移動平均へ入れる値は目標の3倍で頭打ちにする。読み込み・シェーダー
     // コンパイル・描画先の再確保のような単発の長いフレーム（50〜100ms級）を
     // そのまま入れると、1回のスパイクだけで解像度を下げに行き、再確保の
     // スパイクをもう1回作って黒いチラ付きのきっかけになる。持続的に
     // 重い場合は頭打ちの値でも平均がしきい値を超えるので下げは効く
-    if (frameMs > 0 && frameMs < 250) {
-      this.emaMs += (Math.min(frameMs, targetMs * 3) - this.emaMs) * 0.05
-    }
+    this.emaMs += (Math.min(frameMs, targetMs * 3) - this.emaMs) * alpha
     if (gpuMs !== null && gpuMs > 0 && gpuMs < 250) {
       const capped = Math.min(gpuMs, targetMs * 3)
-      this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? capped : this.emaGpuMs + (capped - this.emaGpuMs) * 0.05
+      this.emaGpuMs = Number.isNaN(this.emaGpuMs) ? capped : this.emaGpuMs + (capped - this.emaGpuMs) * alpha
     } else this.emaGpuMs = NaN
-    if (this.cooldown > 0) {
-      this.cooldown--
+    if (this.cooldownMs > 0) {
+      this.cooldownMs -= frameMs
       return false
     }
     const min = preset.minResolutionScale
@@ -484,7 +492,8 @@ export class DynamicResolution {
       // さらに長く待って、再確保を繰り返さない。再確保のたびにそのフレームが
       // 重くなって黒いチラ付きのきっかけになるため、上げ・反転は従来より
       // 長く待つ（下げの追随は変えない）
-      this.cooldown = reversed ? 900 : raised ? 450 : 90
+      // 従来の 900/450/90 フレームを 60fps 換算した時間
+      this.cooldownMs = reversed ? 15000 : raised ? 7500 : 1500
       return true
     }
     return false
