@@ -50,6 +50,13 @@
  *
  * 数が多いので、車の近くのものだけ作り、遠くなったら捨てる（文字の画像も使い回す）。
  *
+ * 重なり・過密の間引き（guideSigns/crowd.ts）: 緑・青・道路名・入口案内は、
+ * 運転者が見える距離から見た投影矩形が重なる2枚を同時に出さない。
+ * 本標識（分岐・交差点の地点）を最優先に、予告看板から先に間引く。
+ * 高架の上下・対向方向・平行な隣の道路は投影が重ならないので残る。
+ * 分岐の矢印は板の並び順ではなく、接続先の実際のずれで決める
+ * （両方向とも左へ分かれる分岐で右矢印を出す誤案内を防ぐ）。
+ *
  * 配置計画（全標識の Spec 生成）はコンストラクタで同期実行しない。
  * 緑→青→道路名→路線番号の順序（重複判定・間隔判定がこの順序に依存する）を
  * 保ったまま、各工程をジェネレータにして実時間予算で少しずつ進める。
@@ -72,6 +79,7 @@ import {
 } from './guideSignFork.ts'
 import type { BoundaryIndex } from './boundaries.ts'
 import { GuideSignJobQueue, type GuideSignPumpResult } from './guideSigns/scheduler.ts'
+import { blueExitBucket, crowdConflict, forkArrow } from './guideSigns/crowd.ts'
 import { roadTextPlacements } from './roadMarkings/roadText.ts'
 import { guideMarkingBrightness } from './roadMarkings/markingRules.ts'
 import {
@@ -249,6 +257,10 @@ interface Spec {
   spanR?: number
   /** トンネル内の小型看板（天井から吊るす）／トンネル内で壁の内側へ寄せた路線番号標識 */
   tunnel?: boolean
+  /** 重なり間引きの優先度（大きい方が残る。本標識 > 予告看板） */
+  priority?: number
+  /** 同じ分岐・交差点の看板群（群内は物理的に交わる場合だけ間引く） */
+  crowdGroup?: string
   /** 路面文字（marking のみ。止まれ・バス専用・速度数字等。矢印なしで文字だけ描く） */
   roadText?: string
   key: string
@@ -307,6 +319,15 @@ export interface GuideSignsProgress {
   maxPumpMs: number
   /** ジェネレータ1区間の最大実時間（ms） */
   maxStepMs: number
+  /**
+   * 共有索引（交差点・路側）の初回構築を除く1区間の最大実時間（ms）。
+   * 初回構築はネットワークごとに1回だけの同期処理で、初期読み込み中の
+   * guide-warmup ジョブに分離してある（warmupMs）。走行中の追加計画
+   * （addEdges）は構築済みのため、この値がフレーム影響の目安になる
+   */
+  maxStepMsExcludingWarmup: number
+  /** 共有索引の初回構築にかかった実時間（ms。構築済みならほぼ0） */
+  warmupMs: number
   /** メッシュ1件生成の最大実時間（ms。テクスチャ描画を含む） */
   maxCreateMs: number
   lastError: string | null
@@ -378,7 +399,7 @@ export class GuideSigns {
   private readonly autoStart: boolean
   private disposedFlag = false
   private initialPlannedFlag = false
-  private initialJobsLeft = 6
+  private initialJobsLeft = 7
   private plannedWaiters: ((planned: boolean) => void)[] = []
   private pumpHandle: unknown = null
   private pumpUsesRaf = false
@@ -423,6 +444,9 @@ export class GuideSigns {
       }
     }
     this.queue.enqueue('guide-green', 10, this.buildGreenSteps(), settleInitial)
+    // 青看板の配置判定が使う共有索引（交差点・路側）は初回だけ同期構築が重い。
+    // 青の計画の途中で不意に止まる形にせず、初期読み込み中の専用ジョブに分離する
+    this.queue.enqueue('guide-warmup', 15, this.warmupSteps(), settleInitial)
     this.queue.enqueue('guide-blue', 20, this.buildBlueSignsSteps(), settleInitial)
     this.queue.enqueue('guide-blue-dest', 30, this.buildBlueDestSteps(), settleInitial)
     this.queue.enqueue('guide-entrance', 35, this.buildEntranceSteps(), settleInitial)
@@ -483,6 +507,13 @@ export class GuideSigns {
       planningMs: q.totalMs,
       maxPumpMs: q.maxPumpMs,
       maxStepMs: q.maxStepMs,
+      maxStepMsExcludingWarmup: Math.max(
+        0,
+        ...Object.entries(q.maxStepMsByLabel)
+          .filter(([label]) => label !== 'guide-warmup')
+          .map(([, ms]) => ms),
+      ),
+      warmupMs: q.maxStepMsByLabel['guide-warmup'] ?? 0,
       maxCreateMs: this.maxCreateMs,
       lastError: q.lastError,
     }
@@ -607,6 +638,106 @@ export class GuideSigns {
     }
   }
 
+  /**
+   * 重なり間引きの内訳。checked は候補数、thinned は優先度の低い候補を
+   * 出さなかった数、removedLower は後から来た本標識のために先に置いた
+   * 予告看板を取り除いた数。conflicts は判定で重なった組の総数
+   */
+  readonly crowdCounts = {
+    checked: 0,
+    conflicts: 0,
+    thinned: 0,
+    removedLower: 0,
+    byReason: { physical: 0, occlusion: 0, spacing: 0 } as Record<string, number>,
+    thinnedByKind: {} as Record<string, number>,
+    /** 間引いた組の例（最大8件。実画面確認の場所特定用） */
+    examples: [] as string[],
+  }
+
+  /** 共有索引の初回構築だけを行うジョブ（青看板の計画前に済ませる） */
+  private *warmupSteps(): Generator<void, void, void> {
+    yield
+    // 交差点の床判定と路側判定の索引。構築済みのネットワークではほぼ即返る。
+    // 実データ（中心部半径5km・一般道7.5万本）では初回構築が最大区間になるため、
+    // ここに分離して progress.warmupMs で測れるようにする
+    junctionsOf(this.net).contains(0, 0)
+    roadsideBlock(this.net, 0, 0)
+  }
+
+  /** 計画済み標識を1枚取り除く（索引・保持メッシュ・件数も合わせる） */
+  private removeSpec(spec: Spec): void {
+    const i = this.specs.indexOf(spec)
+    if (i >= 0) this.specs.splice(i, 1)
+    const list = this.specGrid.get(GuideSigns.specCellKey(spec.x, spec.z))
+    if (list) {
+      const j = list.indexOf(spec)
+      if (j >= 0) list.splice(j, 1)
+    }
+    const live = this.live.get(spec)
+    if (live) this.remove(live)
+    if (spec.kind === 'blue' && spec.blue?.advance300) this.blueAdvanceCount--
+    if (spec.kind === 'blueDest') this.blueDestCount--
+    if (spec.kind === 'entrance') {
+      this.entranceCount--
+      this.entranceDirectionCount -= spec.entrance?.entries.length ?? 0
+    }
+    if (spec.tunnel) {
+      if (spec.kind === 'green') this.greenTunnelCount--
+      else if (spec.kind === 'blue') this.blueTunnelCount--
+      else if (spec.kind === 'blueDest') this.blueDestTunnelCount--
+    }
+  }
+
+  /**
+   * 重なり判定を通してから標識を置く。投影矩形が重なる既存の板があれば、
+   * 優先度の低い方を間引く（本標識が後から来たら先の予告看板を外す）。
+   * 同じ分岐・交差点の群内は、板どうしが物理的に交わる場合だけ間引く
+   * （予告と本標識は距離が離れているので通常は当たらない）。
+   * 置けたら true、間引いたら false
+   */
+  private addSpecCrowd(spec: Spec): boolean {
+    this.crowdCounts.checked++
+    const priority = spec.priority ?? 0
+    const losers: Spec[] = []
+    let blocked = false
+    this.specsNear(spec.x, spec.z, 70, (sp) => {
+      if (sp.kind !== 'green' && sp.kind !== 'blue' && sp.kind !== 'blueDest' && sp.kind !== 'entrance') {
+        return false
+      }
+      if (Math.hypot(sp.x - spec.x, sp.z - spec.z) > 70) return false
+      const verdict = crowdConflict(sp, spec)
+      if (!verdict.conflict) return false
+      if (spec.crowdGroup && sp.crowdGroup === spec.crowdGroup && verdict.reason !== 'physical') {
+        return false
+      }
+      this.crowdCounts.conflicts++
+      this.crowdCounts.byReason[verdict.reason!]++
+      if (this.crowdCounts.examples.length < 8) {
+        this.crowdCounts.examples.push(
+          `${sp.kind}+${spec.kind} ${verdict.reason} along=${verdict.along.toFixed(1)} ` +
+            `lat=${verdict.lateral.toFixed(1)} ratio=${verdict.overlapRatio.toFixed(2)} ` +
+            `at ${spec.x.toFixed(0)},${spec.z.toFixed(0)} y=${sp.y.toFixed(1)}/${spec.y.toFixed(1)} ` +
+            `yaw=${sp.yaw.toFixed(2)}/${spec.yaw.toFixed(2)} w=${sp.w.toFixed(1)}/${spec.w.toFixed(1)}`,
+        )
+      }
+      if ((sp.priority ?? 0) >= priority) blocked = true
+      else losers.push(sp)
+      return false
+    })
+    if (blocked) {
+      this.crowdCounts.thinned++
+      this.crowdCounts.thinnedByKind[spec.kind] = (this.crowdCounts.thinnedByKind[spec.kind] ?? 0) + 1
+      return false
+    }
+    for (const loser of losers) {
+      this.removeSpec(loser)
+      this.crowdCounts.removedLower++
+      this.crowdCounts.thinnedByKind[loser.kind] = (this.crowdCounts.thinnedByKind[loser.kind] ?? 0) + 1
+    }
+    this.addSpec(spec)
+    return true
+  }
+
   get count(): number {
     return this.specs.length
   }
@@ -712,9 +843,11 @@ export class GuideSigns {
       const left = sa < sb ? a : b
       const right = left === a ? b : a
       const straight = (e: Edge) => !e.link && (e.name === main.name || (!left.link === !right.link ? false : true))
-      const panelFor = (e: Edge, dir: 'left' | 'right'): Panel => {
+      const panelFor = (e: Edge, sideValue: number): Panel => {
         const text = e.dest || this.routeAhead(e, jname)
-        const arrow = straight(e) && !e.link ? 'up' : dir
+        // 矢印は板の並び順ではなく接続先の実際のずれで決める。両方向とも
+        // 左へ分かれる分岐（本線が右へ曲がる等）で右矢印を出さない
+        const arrow = straight(e) && !e.link ? 'up' : forkArrow(sideValue)
         const sub = e.link && (isRestAreaName(text) || isRestAreaName(jname))
           ? '休憩施設'
           : e.link && /出口|出入口/.test(jname)
@@ -724,7 +857,8 @@ export class GuideSigns {
         const ref = !e.link ? (num ? num[1] : e.ref || undefined) : undefined
         return { arrow, text, sub, ref, en: englishOf(text) || undefined }
       }
-      let basePanels = [panelFor(left, 'left'), panelFor(right, 'right')]
+      const sideOf = (e: Edge) => (e === left ? Math.min(sa, sb) : Math.max(sa, sb))
+      let basePanels = [panelFor(left, sideOf(left)), panelFor(right, sideOf(right))]
       const jshort = jname
         ? jname.replace(/ジャンクション$/, ' JCT').replace(/出入口$/, '').replace(/出口$/, '')
         : ''
@@ -759,8 +893,9 @@ export class GuideSigns {
       )
       if (restEdge) {
         icExit = false
-        const side = restEdge === left ? 'left' : 'right'
-        const other = side === 'left' ? right : left
+        const panelSide = restEdge === left ? 'left' : 'right'
+        const side = forkArrow(sideOf(restEdge)) === 'right' ? 'right' : 'left'
+        const other = panelSide === 'left' ? right : left
         const { info, name } = exitLookup(restEdge)
         const restName = isRestAreaName(jname)
           ? jname
@@ -773,11 +908,13 @@ export class GuideSigns {
           en: signEnglish(info?.en) || englishOf(restName) || undefined,
           sub: '休憩施設',
         }
-        const mainPanel: Panel = { ...panelFor(other, side === 'left' ? 'right' : 'left'), arrow: 'up' }
-        basePanels = side === 'left' ? [restPanel, mainPanel] : [mainPanel, restPanel]
+        const mainPanel: Panel = { ...panelFor(other, sideOf(other)), arrow: 'up' }
+        basePanels = panelSide === 'left' ? [restPanel, mainPanel] : [mainPanel, restPanel]
       }
       if (icExit && exitEdge) {
-        const side = exitEdge === left ? 'left' : 'right'
+        const panelSide = exitEdge === left ? 'left' : 'right'
+        // 出口の側は板の並びではなく実際のずれで決める（出口板の矢印方向になる）
+        const side = forkArrow(sideOf(exitEdge)) === 'right' ? 'right' : 'left'
         const { info, name } = exitLookup(exitEdge)
         exitInfo = { side, num: info?.ref && /^\d+$/.test(info.ref) ? info.ref : undefined, name, en: name ? signEnglish(info?.en) || englishOf(name) || undefined : undefined }
         // 本線側の板: 次の JCT（「次は Next 竹橋JCT」）。見つからなければ本線の行き先。
@@ -786,9 +923,9 @@ export class GuideSigns {
         const nextJ = this.nextJunction(mainEdge, outOf)
         const mainPanel: Panel = nextJ
           ? { arrow: 'up', text: nextJ.name, en: nextJ.en, ref: mainEdge.ref || main.ref || undefined, next: true }
-          : { ...panelFor(mainEdge, side === 'left' ? 'right' : 'left'), arrow: 'up' }
+          : { ...panelFor(mainEdge, sideOf(mainEdge)), arrow: 'up' }
         const exitPanel: Panel = { arrow: side, text: name, en: exitInfo.en, exit: { side, num: exitInfo.num } }
-        basePanels = side === 'left' ? [exitPanel, mainPanel] : [mainPanel, exitPanel]
+        basePanels = panelSide === 'left' ? [exitPanel, mainPanel] : [mainPanel, exitPanel]
         this.exitSignCounts.junctions++
         this.exitSignCounts[side]++
         if (exitInfo.num) this.exitSignCounts.numbered++
@@ -796,7 +933,7 @@ export class GuideSigns {
       }
       // JCT（首都高どうしの分岐）は、実写の JCT の標識にする（jctSigns.ts）
       const jct = !icExit && !restEdge && /ジャンクション|JCT$/.test(jname)
-        ? { ...this.jctRows(nx, nz, basePanels), arrows: jctArrows(main, left, right, sa, sb, left === a), ...jctSignName(jname) }
+        ? { ...this.jctRows(nx, nz, basePanels), arrows: jctArrows(main, left, right, sideOf(left), sideOf(right)), ...jctSignName(jname) }
         : null
       // 分岐から dist m 手前の位置。前の分岐より手前になる場合は null（配置しない）
       const walkBack = (dist: number): { edge: Edge; at: number } | null => {
@@ -818,8 +955,10 @@ export class GuideSigns {
         if (!cur) return null
         return { edge: cur, at: cur.length - remain }
       }
-      // 緑看板は分岐の 1km・500m・200m・0m 手前の4か所
-      for (const dist of [1000, 500, 200, 0]) {
+      // 緑看板は分岐の 1km・500m・200m・0m 手前の4か所。
+      // 置く順序は本標識（0m）から予告の順にする。近い分岐が続く所で
+      // 下流の予告が上流の本標識と重なる場合は、予告の方が間引かれる
+      for (const dist of [0, 200, 500, 1000]) {
         const pos = walkBack(dist)
         if (!pos) continue
         let panels: Panel[] = basePanels.map((p) => ({ ...p, exit: p.exit ? { ...p.exit } : undefined }))
@@ -863,8 +1002,7 @@ export class GuideSigns {
         // レイアウトは通常版と同一で、行き先・英語・矢印・距離パネルは全部入る
         const tunnel = this.underCeiling(pos.edge, pos.at)
         const w = tunnel ? w0 * (TUNNEL_SIGN_H / GREEN_H) : w0
-        if (tunnel) this.greenTunnelCount++
-        this.addSpec({
+        const placed = this.addSpecCrowd({
           kind: 'green',
           x: smp.x,
           y: smp.y + (tunnel ? TUNNEL_SIGN_BOTTOM + TUNNEL_SIGN_H / 2 : GREEN_Y),
@@ -877,8 +1015,13 @@ export class GuideSigns {
           spanL: sp.l,
           spanR: sp.r,
           tunnel: tunnel || undefined,
+          priority: dist === 0 ? 100 : dist === 200 ? 80 : dist === 500 ? 70 : 60,
+          crowdGroup: `fork:${node}`,
           key: `g|${tunnel ? 't|' : ''}${w.toFixed(1)}|${panels.map((p) => p.arrow + p.text + (p.sub ?? '') + (p.ref ?? '') + (p.exit ? `x${p.exit.side}${p.exit.num ?? ''}${p.exit.dist ?? ''}` : '') + (p.next ? 'n' : '') + (p.jct ? `j${JSON.stringify(p.jct)}` : '')).join('|')}`,
         })
+        if (placed && tunnel) this.greenTunnelCount++
+        // 1枚ごとに区切る（分岐1件で予告3枚＋本標識を一括で置かない）
+        yield
       }
       // 路面標示は分岐の手前 500m・200m・100m の3か所だけ（各車線に矢印＋路線番号）
       for (const dist of [500, 200, 100]) {
@@ -1286,6 +1429,8 @@ export class GuideSigns {
           blueLateral: place.boardLateral,
           span: 0,
           tunnel: place.tunnel || undefined,
+          priority: 50,
+          crowdGroup: `dest:${approach.id}`,
           key: `d|${place.tunnel ? 't|' : ''}${text}|${angle < -0.5 ? 'l' : angle > 0.5 ? 'r' : 'u'}`,
         }
         // 同じ進入方向の青看板と重なる場合は出さない
@@ -1322,8 +1467,12 @@ export class GuideSigns {
           return false
         })
         if (dup) continue
+        // 投影矩形の重なりでも間引く（中心距離だけでは板幅の重なりを見落とす）
+        if (!this.addSpecCrowd(spec)) {
+          this.blueDestSkippedOverlap++
+          continue
+        }
         runPlaced.add(spec)
-        this.addSpec(spec)
         this.blueDestCount++
         if (spec.tunnel) this.blueDestTunnelCount++
       }
@@ -1472,7 +1621,11 @@ export class GuideSigns {
     if (only) {
       for (const e of only.groundCandidates ?? []) {
         if (++scan % 1024 === 0) yield
-        if (only.ids.has(e.id)) collect(e)
+        // 入口ランプの合流先探索は1件ごとに区切る（長い単一処理にしない）
+        if (only.ids.has(e.id)) {
+          collect(e)
+          yield
+        }
       }
       // 入口ランプ自体が新しく常駐した場合は、既存の一般道進入方向も探す
       // （通常は粗グラフでランプが常駐しているため、この走査はまれ）
@@ -1486,13 +1639,18 @@ export class GuideSigns {
           if (!addedRampNodes.has(e.to)) continue
           if (Math.hypot(e.cx - only.x, e.cz - only.z) - e.radius > only.radius + 500) continue
           collect(e)
+          yield
         }
       }
     } else {
       for (const e of net.groundEdges) {
         if (++scan % 2048 === 0) yield
-        // 入口ランプの開始ノードで終わる進入方向だけが対象（大半はここで落ちる）
-        if (rampsByNode.has(e.to)) collect(e)
+        // 入口ランプの開始ノードで終わる進入方向だけが対象（大半はここで落ちる）。
+        // 合流先探索は1件ごとに区切る
+        if (rampsByNode.has(e.to)) {
+          collect(e)
+          yield
+        }
       }
     }
 
@@ -1548,7 +1706,7 @@ export class GuideSigns {
       const key =
         `e|${place.tunnel ? 't|' : ''}${header}|${distLabel ?? ''}|` +
         entries.map((e) => `${e.arrow}:${e.name}:${e.en ?? ''}:${e.route}:${e.ref}:${e.label ?? ''}:${e.dest}`).join('|')
-      this.addSpec({
+      const placed = this.addSpecCrowd({
         kind: 'entrance',
         x: place.x,
         // 板を大きくした分だけ中心を上げ、下端の clearance を保つ
@@ -1565,8 +1723,14 @@ export class GuideSigns {
         blueLateral: place.boardLateral,
         span: 0,
         tunnel: place.tunnel || undefined,
+        priority: 85,
+        crowdGroup: `entrance:${approach.id}`,
         key,
       })
+      if (!placed) {
+        this.entranceSkippedOverlap++
+        continue
+      }
       this.entranceCount++
       this.entranceDirectionCount += entries.length
     }
@@ -1747,7 +1911,10 @@ export class GuideSigns {
         // （trunk〜secondary）の進入方向に出す。1車線の tertiary 側には出さない。
         // 統合した場合は、どれか1つでも条件を満たせば出す
         if (!arm.approaches.some((e) => e.simLanes >= 2 || e.kind !== 'tertiary')) continue
-        for (const spec of this.blueSpecFor(arm.edge, arm.heading, smp, arm.approaches, arm.lanes, destCache, distCache)) {
+        const armSpecs = yield* this.blueSpecForSteps(
+          arm.edge, arm.heading, smp, arm.approaches, arm.lanes, destCache, distCache,
+        )
+        for (const spec of armSpecs) {
           // 重複判定は空間索引で引く（従来は全標識走査だった）
           let dup = false
           this.specsNear(spec.x, spec.z, 6, (sp) => {
@@ -1762,7 +1929,13 @@ export class GuideSigns {
             }
             return false
           })
-          if (!dup) this.addSpec(spec)
+          if (dup) continue
+          // 本標識を先に置き、予告は重なれば間引く（優先度は blueSpecForSteps 側）。
+          // 件数は実際に置けた分だけ数える
+          if (this.addSpecCrowd(spec)) {
+            if (spec.blue?.advance300) this.blueAdvanceCount++
+            if (spec.tunnel) this.blueTunnelCount++
+          }
         }
         // 1進入方向ぶん（行き先探索＋配置判定）で区切る
         yield
@@ -1770,8 +1943,12 @@ export class GuideSigns {
     }
   }
 
-  /** 1つの進入方向分の青看板（交差点の30m手前、歩道側の支柱から片持ち）と、条件を満たせば予告青看板 */
-  private blueSpecFor(
+  /**
+   * 1つの進入方向分の青看板（交差点の30m手前、歩道側の支柱から片持ち）と、
+   * 条件を満たせば予告青看板。行き先探索・距離標識・配置判定を区切って
+   * yield する（1進入方向ぶんを単一の長い処理にしない）
+   */
+  private *blueSpecForSteps(
     approach: Edge,
     heading: number,
     smp: { x: number; y: number; z: number; dx: number; dz: number; grade: number },
@@ -1782,7 +1959,7 @@ export class GuideSigns {
     /** 同じ実行の中での行き先探索の覚え（流出エッジ＋直進かどうか） */
     destCache?: Map<string, BlueDest>,
     distCache?: Map<string, BlueDistanceRow[]>,
-  ): Spec[] {
+  ): Generator<void, Spec[], void> {
     const net = this.net
     // 交差点から出ていく方向を直進・左折・右折に分ける。
     // 近接交差点を統合した場合は、奥側の交差点で曲がる方向も含める
@@ -1806,14 +1983,17 @@ export class GuideSigns {
         exits.push({ edge: e, angle })
       }
     }
-    const pick = (test: (a: number) => boolean, target: number): Edge | undefined =>
+    // 1つの流出は直進・左折・右折のどれか1つにだけ入れる。従来は範囲が
+    // 重なっていて、斜めの流出が直進と左折の両方に同じ行き先で出ていた
+    const pick = (bucket: 'straight' | 'left' | 'right', target: number): Edge | undefined =>
       exits
-        .filter((x) => test(x.angle))
+        .filter((x) => blueExitBucket(x.angle) === bucket)
         .sort((a, b) => Math.abs(a.angle - target) - Math.abs(b.angle - target))[0]?.edge
-    const straightEdge = pick((a) => Math.abs(a) < 0.7, 0)
-    const leftEdge = pick((a) => a < -0.5, -Math.PI / 2)
-    const rightEdge = pick((a) => a > 0.5, Math.PI / 2)
+    const straightEdge = pick('straight', 0)
+    const leftEdge = pick('left', -Math.PI / 2)
+    const rightEdge = pick('right', Math.PI / 2)
     if (!straightEdge && !leftEdge && !rightEdge) return []
+    yield
     const destOf = (exit: Edge, straight: boolean): BlueDest => {
       const key = `${exit.id}|${straight ? 1 : 0}`
       const hit = destCache?.get(key)
@@ -1862,6 +2042,7 @@ export class GuideSigns {
       }
       return undefined
     }
+    yield
     blue.crossNameLeft = crossName(leftEdge)
     blue.crossNameRight = crossName(rightEdge)
     // 直進シールドの補完用に、走っている道路の番号だけは保持する
@@ -1886,6 +2067,7 @@ export class GuideSigns {
       this.blueCrossNameCounts[blue.crossNameLeft === blue.crossNameRight ? 'same' : 'different']++
     } else if (blue.crossNameLeft || blue.crossNameRight) this.blueCrossNameCounts.oneSide++
     else this.blueCrossNameCounts.none++
+    yield
     const place = this.bluePlacement(approach, lanesOverride, smp)
     if (!place) return []
     const { W, H, poleLateral, boardLateral, lanes, dist } = place
@@ -1919,10 +2101,12 @@ export class GuideSigns {
       blueLateral: boardLateral,
       span: 0,
       tunnel: place.tunnel || undefined,
+      priority: 90,
+      crowdGroup: `blue:${approach.id}`,
       key: place.tunnel ? `${key}|t` : key,
     }
-    if (place.tunnel) this.blueTunnelCount++
     const specs = [spec]
+    yield
     // 予告青看板: 青看板から更に300m手前まで信号が1つもなく、300m手前の
     // 地点が同じ道路の続きにある場合だけ、同じ内容＋「この先300m」を出す。
     // 距離標識風の場合は段の距離に0.3kmを足す
@@ -1952,10 +2136,11 @@ export class GuideSigns {
         blueLateral: advPlace.boardLateral,
         span: 0,
         tunnel: advPlace.tunnel || undefined,
+        // 予告は本標識より優先度を下げ、重なれば予告から間引く
+        priority: 40,
+        crowdGroup: `blue:${approach.id}`,
         key: `${key}|adv300${advPlace.tunnel ? '|t' : ''}`,
       })
-      this.blueAdvanceCount++
-      if (advPlace.tunnel) this.blueTunnelCount++
     }
     return specs
   }
@@ -3223,12 +3408,22 @@ const jctSignName = (jname: string): { name: string; en?: string } => {
  * 両方とも本線なら手前と同じ路線名の方、それでも決まらなければ曲がりの小さい方）。
  * 両方ともランプの分岐は、左右に分かれる矢印にする
  */
-function jctArrows(main: Edge, left: Edge, right: Edge, sa: number, sb: number, leftIsA: boolean): [SignArrow, SignArrow] {
+function jctArrows(
+  main: Edge,
+  left: Edge,
+  right: Edge,
+  sideLeft: number,
+  sideRight: number,
+): [SignArrow, SignArrow] {
+  // 両方向とも同じ側へ分かれる分岐は、板の並びで左右に振り分けず実際のずれで出す
+  if ((sideLeft < -1.5 && sideRight < -1.5) || (sideLeft > 1.5 && sideRight > 1.5)) {
+    return [forkArrow(sideLeft), forkArrow(sideRight)]
+  }
   if (left.link && right.link) return ['left', 'right']
   let leftOn: boolean
   if (left.link !== right.link) leftOn = !left.link
   else if ((left.name === main.name) !== (right.name === main.name)) leftOn = left.name === main.name
-  else leftOn = Math.abs(leftIsA ? sa : sb) < Math.abs(leftIsA ? sb : sa)
+  else leftOn = Math.abs(sideLeft) < Math.abs(sideRight)
   return leftOn ? ['up', 'right'] : ['left', 'up']
 }
 

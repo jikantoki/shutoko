@@ -55,6 +55,8 @@ export interface GuideSignQueueStats {
   maxPumpMs: number
   /** ジェネレータ1区間の最大実時間（ms）。yield の粒度が足りているかの目安 */
   maxStepMs: number
+  /** ジョブ名ごとの1区間の最大実時間（ms）。長い区間がどの工程か切り分ける */
+  maxStepMsByLabel: Record<string, number>
   lastError: string | null
 }
 
@@ -71,6 +73,7 @@ export class GuideSignJobQueue {
   private totalMs = 0
   private maxPumpMs = 0
   private maxStepMs = 0
+  private maxStepMsByLabel = new Map<string, number>()
   private lastError: string | null = null
   private disposed = false
 
@@ -157,6 +160,9 @@ export class GuideSignJobQueue {
         steps++
         this.steps++
         if (stepMs > this.maxStepMs) this.maxStepMs = stepMs
+        if (stepMs > (this.maxStepMsByLabel.get(job.label) ?? 0)) {
+          this.maxStepMsByLabel.set(job.label, stepMs)
+        }
         if (threw) {
           job.state = 'failed'
           this.failedCount++
@@ -217,6 +223,7 @@ export class GuideSignJobQueue {
       totalMs: this.totalMs,
       maxPumpMs: this.maxPumpMs,
       maxStepMs: this.maxStepMs,
+      maxStepMsByLabel: Object.fromEntries(this.maxStepMsByLabel),
       lastError: this.lastError,
     }
   }

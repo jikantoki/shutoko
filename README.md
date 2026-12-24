@@ -20,8 +20,11 @@
 - [docs/r3-muse-input-devices.md](docs/r3-muse-input-devices.md) — ゲームパッド・ハンコン・キーコンフィグ（操作設定）
 - [docs/vehicles.md](docs/vehicles.md) — 車（車種・車体・タイヤ・ライト・走行・ナンバー・映り込み）
 - [docs/roads-traffic.md](docs/roads-traffic.md) — 道路と交通（高さの推定・交差点・MOB・信号・交通規制・標識）
+- [docs/r4-muse38.md](docs/r4-muse38.md) — 標識の誤案内・重なりの間引き（投影矩形判定・実データ前後・生成区間の分割）
 - [docs/graphics.md](docs/graphics.md) — 昼と夜・天候・画質、性能の確認
 - [docs/development.md](docs/development.md) — 開発（フォルダ構成・外部アセット・データを作る・動かし方・Docker・Android・Windows）
+- [docs/r3-claude-automated-qa.md](docs/r3-claude-automated-qa.md) — 自動ゲームQA（起動・走行・性能・画像の自動検証と変更前後の比較）
+- [docs/r3-claude-server-core.md](docs/r3-claude-server-core.md) — サーバーの起動・メモリ・tick（道路網キャッシュの仕組みと管理コマンド、負荷試験の結果）
 - [ビルド方法（ブラウザ版・スマホアプリ版・Windows版）](#ビルド方法ブラウザ版スマホアプリ版windows版)（この README 内。要点のみ、詳細は docs/development.md）
 - [わかっている制限（デモ段階）](#わかっている制限デモ段階)（この README 内）
 - [データの出典](#データの出典)（この README 内）
