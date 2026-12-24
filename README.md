@@ -17,6 +17,7 @@
 
 - [docs/world.md](docs/world.md) — 何が入っているか（世界・道路と交通の概要・ゲーム要素）、建物・土地利用・店
 - [docs/pages-controls.md](docs/pages-controls.md) — ページ一覧、操作、地図
+- [docs/r3-muse-input-devices.md](docs/r3-muse-input-devices.md) — ゲームパッド・ハンコン・キーコンフィグ（操作設定）
 - [docs/vehicles.md](docs/vehicles.md) — 車（車種・車体・タイヤ・ライト・走行・ナンバー・映り込み）
 - [docs/roads-traffic.md](docs/roads-traffic.md) — 道路と交通（高さの推定・交差点・MOB・信号・交通規制・標識）
 - [docs/graphics.md](docs/graphics.md) — 昼と夜・天候・画質、性能の確認
