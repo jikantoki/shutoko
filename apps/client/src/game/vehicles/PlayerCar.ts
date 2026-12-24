@@ -41,6 +41,7 @@ import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { setCarVisualEnvironment, updateCarVisualsPlayer } from './carVisuals/carVisuals.ts'
 import { HEADLIGHT_BASE_INTENSITY, HEADLIGHT_FLASH_INTENSITY, headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
+import type { HapticState } from '../input/haptics.ts'
 import { autopilotSteerLimit, SteeringFilter, steerLimit } from '../input/steering.ts'
 import { DYNAMICS, type DynamicsSpec } from './dynamicsSpec.ts'
 import { BikeDynamics, VehicleDynamics, wetGrip, type DrivingAssists, type DynamicsInput } from './vehicleDynamics.ts'
@@ -576,6 +577,17 @@ export class PlayerCar {
     this.object.position.y += this.stepOffset
     this.object.rotation.y = this.heading
   }
+
+  /** 手に伝える感触（ゲームパッドの振動用。使い回す入れ物なので持ち続けないこと） */
+  get feel(): HapticState {
+    const f = this.feelState
+    f.speed = Math.abs(this.speed)
+    f.slip = this.slip
+    f.assist = this.absActive || this.tcsActive
+    f.crashed = this.crashed
+    return f
+  }
+  private readonly feelState: HapticState = { speed: 0, slip: 0, assist: false, crashed: 0 }
 
   /** interpolate で動かした位置を物理の位置へ戻す */
   private restore(): void {
