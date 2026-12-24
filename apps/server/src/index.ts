@@ -28,6 +28,12 @@
  *                  （Docker では /app/static/previous。クライアント差し替え直後に
  *                  古いクライアントが旧ハッシュ付き asset を取りに来ても 404 に
  *                  しないため。未設定なら予備なし）
+ *   SIM_CACHE_DIR  道路網キャッシュ（起動を速くする派生データ約630MB）の置き場。既定は 一時フォルダ/shutoko-sim-cache。
+ *                  Docker では永続ボリュームの /app/cache/sim。0・off・空文字で使わない
+ *   SIM_NETWORK    legacy にすると従来の道路網構築を強制する（問題の切り分け用。遅く、ヒープ6GBが要る）
+ *   DENSITY_THREAD 0 にすると、遠方MOBの密度計算を別スレッドで先に行うのをやめる（コアが1つなら自動でやめる）
+ *   BOOT_PROFILE   1 で起動工程の詳しい表（件数・メモリ・GC）をログに出す
+ *   BOOT_PROFILE_JSON 起動計測を JSON で書き出すファイル名
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
  *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 36000、上限 150000。実体は8000台までで遠方は密度）
  *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 210000、上限 850000。実体は16000台までで遠方は密度）
@@ -69,10 +75,10 @@ import { ServerStats, type TickBreakdown } from './stats.ts'
 import { PlayerDistributor, dedupeFocus, mobIntervalTicks, mobRadiusTier, nearIntervalTicks, playerMeta, PLAYER_FAR_EVERY } from './distribution.ts'
 import { AccessLogger, clientIp } from './access.ts'
 import { ChatLogger } from './chatLog.ts'
+import { BootProfiler } from './bootProfile.ts'
+import { bootRoads, readRoadInputs } from './roadBoot.ts'
+import { densityThreadEnabled, startDensityThread } from './densityThread.ts'
 import {
-  BuildingCoverage,
-  RoadNetwork,
-  decodeNetwork,
   TrafficSim,
   CongestionTracker,
   SignalPriority,
@@ -101,12 +107,12 @@ import {
   encodeSimsNearMulti,
   encodeViewerMob,
   type ClientMessage,
+  type DensityField,
   type GameTime,
   WindModel,
   WeatherModel,
   sanitizeWeatherKind,
   type Ghost,
-  type NetworkData,
   type PlayerState,
   type RemotePlayer,
   type ServerEvent,
@@ -208,88 +214,61 @@ const weatherMessage = () => JSON.stringify({ t: 'weather', ...weather.state } s
 const fmtHour = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`
 
 // ---- 交通シミュレーション ----
-/** 起動所要時間の計測起点（道路網の読み込み開始。構築＋CSR詰め替えの所要を起動ログに出す） */
-const bootStartedAt = Date.now()
-/** 起動工程ごとの所要時間（ms）。どの工程が起動を支配しているか起動ログで分かるようにする */
-const bootPhases: [string, number][] = []
-let bootPhaseAt = bootStartedAt
-const bootPhase = (name: string): void => {
-  const now = Date.now()
-  bootPhases.push([name, now - bootPhaseAt])
-  bootPhaseAt = now
-}
-const networkBin = join(DATA_DIR, 'road', 'network.bin')
-const networkFile = existsSync(networkBin) ? networkBin : join(DATA_DIR, 'road', 'network.json')
-if (!existsSync(networkFile)) {
-  console.error(`道路データがありません: ${networkFile}\n先に npm run data を実行してください。`)
+/** 起動工程の計測（工程別の時間・件数・メモリ・GC。BOOT_PROFILE=1 で詳しい表を出す） */
+const boot = new BootProfiler()
+let roadInputs = readRoadInputs(DATA_DIR)
+if (!roadInputs) {
+  console.error(`道路データがありません: ${join(DATA_DIR, 'road', 'network.bin')}\n先に npm run data を実行してください。`)
   process.exit(1)
 }
-// サーバーは交通シミュレーション・信号・渋滞・配信しかしないため simOnly で構築し、
-// 構築後に compactForSimulation() で型付き配列CSRへ詰め替えて常駐を落とす（L1）。
-// simOnly / CSR詰め替えで欠けるのは dest・駐車禁止・バスレーン・制限速度の出どころ・
-// テーパー・転回禁止・points と、詰め替え後の name / ref で、サーバーが使うのは
-// このうちイベント地点名（name / ref）だけ。候補の名前は詰め替え前に写しておく
-// （下の eventCandidateNames）。MOB・信号・渋滞・配信の値は通常構築と同一
-// （tools/test-sim-network-compact.ts でバイト一致まで検証済み）
-// デコード直後の大きな中間データをモジュールの生存期間中保持しない。
-function readRoadData(): NetworkData {
-  const data = networkFile.endsWith('.bin')
-    ? decodeNetwork((() => { const b = readFileSync(networkFile); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })())
-    : (JSON.parse(readFileSync(networkFile, 'utf8')) as NetworkData)
-  bootPhase('network-read-decode')
-  return data
-}
-const net = new RoadNetwork(readRoadData(), { simOnly: true })
-bootPhase('road-network-build')
-const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express })
+boot.mark('read-files', null, roadInputs.network.length)
+// 道路網は、静的な表をまとめた道路網イメージから作る。通常はキャッシュ（SIM_CACHE_DIR）を読むだけで、
+// 有向エッジ342万本の構築はしない。キャッシュがなければ network.bin から直接作って保存する。
+// 経路と失敗時の戻り方は roadBoot.ts、形式と一致の検証は docs/r3-claude-server-core.md
+const useDensityThread = densityThreadEnabled()
+const roads = bootRoads(roadInputs, boot, process.env, useDensityThread)
+roadInputs = null // network.bin の中身（約77MB）を抱え続けない
+const { net, buildingCoverage, events: eventPlaces } = roads
+const sim = new TrafficSim(net, { count: TRAFFIC_COUNT, entityCap: MOB_ENTITY_CAP.express, sharedDensity: useDensityThread })
+boot.mark('traffic-express', TRAFFIC_COUNT, sim.vehicles.length)
 // 一般道の MOB（番号は 100万から）
-const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
+const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground, sharedDensity: useDensityThread })
+boot.mark('traffic-ground', GROUND_TRAFFIC, ground.vehicles.length)
 // 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
 // 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
 const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
-bootPhase('traffic-sim-init')
+boot.mark('traffic-bicycle', BICYCLE_TRAFFIC, bicycle.vehicles.length)
 // 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
 const signalPriority = new SignalPriority(net)
 // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る
 signalPriority.demandProvider = () => ground.signalQueueDemand()
 ground.signalControl = signalPriority.control
 bicycle.signalControl = signalPriority.control
+boot.mark('signal-priority', net.allEdgeCount, net.signalStats.groups)
 // 渋滞情報（地図の黄色・赤い線）。2秒ごとに集計して全員へ配る
 const congestion = new CongestionTracker(net)
-// 立体の建物が入っている地域の判定（建物タイル索引から。地図のグレーアウト・
-// 配達の目的地除外と同じ判定。索引が読めなければ null で従来どおり選ぶ）
-const buildingCoverage = ((): BuildingCoverage | null => {
-  try {
-    const index = JSON.parse(readFileSync(join(DATA_DIR, 'bldg', 'index.json'), 'utf8'))
-    return index.tiles?.length ? new BuildingCoverage(index) : null
-  } catch (e) {
-    console.warn('[イベント] 建物タイル索引が読めないため無建物地域の除外をしません', e)
-    return null
+// 抜き打ちイベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道と、
+// 立体の建物が入っていない地域は除く。開催時に拾った地点でも再判定する）は eventPlaces。
+// 従来経路で作ったときだけ、ここで型付き配列へ詰め替えて Edge オブジェクトを捨てる
+roads.afterSims([sim, ground, bicycle, signalPriority])
+// 遠方MOBの密度の計算は、tick と tick の間に別スレッドで先に済ませる（結果は同じ。densityThread.ts）。
+// 密度モデルは台数の設定で後から作られることもあるので、毎tickの終わりに確かめて繋ぐ
+const densityLinked = new Set<DensityField>()
+let densityThreadOk = useDensityThread
+function beginDensitySteps(): void {
+  if (!densityThreadOk) return
+  const fresh: DensityField[] = []
+  for (const s of [sim, ground]) if (s.densityField && !densityLinked.has(s.densityField)) fresh.push(s.densityField)
+  if (fresh.length) {
+    for (const f of fresh) densityLinked.add(f)
+    startDensityThread(fresh, (reason) => {
+      densityThreadOk = false
+      console.warn(`[密度] 別スレッドを使えないため、同じスレッドで計算します（${reason}）`)
+    })
   }
-})()
-// 抜き打ちイベント地点の候補（停車・到達できる下道。首都高・ランプ・トンネル・施設内の道は除く。
-// 立体の建物が入っていない地域も除く。エッジ中心で粗く除き、開催時に拾った
-// 地点でも再判定する）。
-// 旧 Edge 参照を持ち続けると CSR詰め替え後も旧 Edge 一式（と折れ線プール）が
-// 生き残って常駐削減が効かないため、エッジIDと地点名だけを持つ。
-// 名前は詰め替えで捨てられる name / ref の写し（文字列自体は復号時の文字列表と共有）
-const eventCandidateIds: number[] = []
-const eventCandidateNames: string[] = []
-for (const e of net.edges) {
-  if (!e.sim || e.kind === 'motorway' || e.kind === 'service' || e.link || e.tunnel || e.length < 60 || e.next.length === 0) continue
-  if (buildingCoverage && !buildingCoverage.hasBuildings(e.cx, e.cz)) continue
-  eventCandidateIds.push(e.id)
-  eventCandidateNames.push(e.name || e.ref || '一般道')
+  sim.beginDensityStep()
+  ground.beginDensityStep()
 }
-// 構築時キャッシュ（edgeGeom・停止線・密度セル）が揃った後で CSR へ詰め替える。
-// TrafficSim の pool / entries と SignalPriority の代表エッジが抱える旧 Edge 参照も
-// 差し替えないと旧 Edge が生き残るため、続けて寄せ直す（オフラインWorkerと同じ手順）
-const compactStats = net.compactForSimulation()
-sim.refreshEdgeRefs()
-ground.refreshEdgeRefs()
-bicycle.refreshEdgeRefs()
-signalPriority.refreshEdgeRefs()
-bootPhase('post-init-compact')
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
 // プレイヤー名は誰でも同じ名前に変えられるので使わない。
@@ -321,15 +300,17 @@ let eventSeq = 0
 /** 管理画面のセッション（トークン → 有効期限 ms とユーザーID）。サーバー再起動で全て切れる */
 const adminSessions = new Map<string, { exp: number; userId: string }>()
 console.log(
-  `道路 ${net.edges.length} 本（首都高 ${net.simEdges.length} 本・一般道 ${net.groundEdges.length} 本）/ MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
+  `道路 ${net.edgeCount} 本・有向エッジ ${net.allEdgeCount} 本 / MOB 首都高 ${TRAFFIC_COUNT} 台・一般道 ${GROUND_TRAFFIC} 台・自転車 ${BICYCLE_TRAFFIC} 台`,
 )
-const bootMs = Date.now() - bootStartedAt
+const compactStats = net.compactForSimulation()
+const bootMs = Math.round(performance.now() - boot.startedAt)
+for (const line of roads.notes) console.log(line)
 console.log(
-  `[起動] 道路網構築＋CSR詰め替え ${(bootMs / 1000).toFixed(1)}秒 / 有向エッジ${compactStats.edges}本・折れ線${compactStats.points}点・CSR約${Math.round(compactStats.csrBytes / 1048576)}MB / イベント候補${eventCandidateIds.length}件`,
+  `[起動] 道路網と交通の準備 ${(bootMs / 1000).toFixed(1)}秒（${{ cache: 'キャッシュ', build: '直接構築', legacy: '従来の構築' }[roads.source]}）/ 有向エッジ${compactStats.edges}本・折れ線${compactStats.points}点・道路データ約${Math.round(compactStats.csrBytes / 1048576)}MB / イベント候補${eventPlaces.length}件`,
 )
-console.log(`[起動] 工程別: ${bootPhases.map(([name, ms]) => `${name}=${(ms / 1000).toFixed(2)}秒`).join(' ')}`)
+for (const line of boot.finish()) console.log(line)
 // ヒープ上限の実効値（NODE_OPTIONS の --max-old-space-size が効いているかの確認用。
-// 一都三県規模の全域構築はピーク約3.6〜4.2GB級のため、上限がそれ未満だと起動時OOMになる）
+// キャッシュ・直接構築なら Node の既定値でも足りる。従来の構築に切り替わったときだけ6GBが要る）
 console.log(
   `[メモリ] Nodeヒープ上限 約${Math.round(getHeapStatistics().heap_size_limit / 1048576)}MB / 使用中 約${Math.round(process.memoryUsage().heapUsed / 1048576)}MB / RSS 約${Math.round(process.memoryUsage().rss / 1048576)}MB`,
 )
@@ -659,7 +640,7 @@ const http = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(path === '/healthz/live'
       ? { ok: true, live: true }
-      : { ok: true, ready: true, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL, bootMs, uptimeSec: Math.floor(process.uptime()) }))
+      : { ok: true, ready: true, protocol: PROTOCOL_VERSION, minProtocol: MIN_SUPPORTED_PROTOCOL, bootMs, roads: roads.source, uptimeSec: Math.floor(process.uptime()) }))
     return
   } else if (path === '/health') {
     // アプリ（Android・Windows）の設定画面から確認できるように、ほかのサイトからの読み取りも許可
@@ -1332,15 +1313,15 @@ function eventMessageFor(c: Client): ServerMessage {
 
 /** 抜き打ちイベントを開始する（場所は到達できる下道からランダム、報酬は1000〜5000の500刻み） */
 function startServerEvent(): void {
-  if (activeEvent || eventCandidateIds.length === 0) return
+  if (activeEvent || eventPlaces.length === 0) return
   // 立体の建物が入っていない地域は目的地にしない（候補はエッジ中心で
   // 除外済みだが、長いエッジが境界をまたぐ場合に備えて地点でも判定し、
   // 外れたら候補を引き直す）
   let candIdx = -1
   let smp: ReturnType<typeof net.sample> | null = null
   for (let i = 0; i < 20 && !smp; i++) {
-    candIdx = Math.floor(Math.random() * eventCandidateIds.length)
-    const e = net.allEdgeById(eventCandidateIds[candIdx])!
+    candIdx = Math.floor(Math.random() * eventPlaces.length)
+    const e = net.allEdgeById(eventPlaces.idAt(candIdx))!
     const s = 25 + Math.random() * Math.max(1, e.length - 50)
     const pt = net.sample(e, s, 0, { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 })
     if (!buildingCoverage || buildingCoverage.hasBuildings(pt.x, pt.z)) smp = pt
@@ -1352,7 +1333,7 @@ function startServerEvent(): void {
     y: smp.y,
     z: smp.z,
     // 詰め替え後のエッジは name / ref を持たないため、候補抽出時に写した名前を使う
-    name: eventCandidateNames[candIdx],
+    name: eventPlaces.nameAt(candIdx),
     radius: EVENT_RADIUS_M,
     reward: 1000 + 500 * Math.floor(Math.random() * 9),
     endsAt: Date.now() + EVENT_DURATION_MS,
@@ -1531,6 +1512,8 @@ wss.on('connection', (ws, req) => {
                 accountApi('/me/state', { headers: { Authorization: `Bearer ${token}` } }),
               ])
             : [null, null]
+          // 確認を待つ間に切れた接続を参加させない（一覧や版の記録に残り続けるため）
+          if (!clients.has(ws)) return
           const user = me?.user as { userId?: unknown } | undefined
           if (!user || typeof user.userId !== 'string') {
             console.log(`未ログイン接続を拒否: 接続${c.id}`)
@@ -1967,6 +1950,8 @@ setInterval(() => {
     }
   }
   bd.send = performance.now() - phaseStart
+  // 密度を読む処理はここまでに全部終わっている。次の tick の1歩を始めさせる
+  beginDensitySteps()
 
   const tickMs = performance.now() - tickStart
   tickMsAvg = tickMsAvg === 0 ? tickMs : tickMsAvg * 0.95 + tickMs * 0.05

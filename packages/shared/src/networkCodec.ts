@@ -28,7 +28,7 @@ import type { EdgeData, NetworkData, PointData, RoadKind, TurnData } from './net
 
 const MAGIC = 'SHNT'
 const VERSION = 2
-const KINDS: RoadKind[] = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
+export const NETWORK_KINDS: RoadKind[] = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service']
 const POINT_KINDS: PointData['kind'][] = ['traffic_signals', 'stop', 'motorway_junction']
 
 class Writer {
@@ -73,10 +73,11 @@ class Writer {
  * 破損キャッシュ・途中切断を掴んでも巨大確保や無限ループにならないよう、
  * 全読み取りで境界を確かめ、varint の長さと値の範囲も制限する。
  */
-class Reader {
+export class NetworkReader {
   private view: DataView
-  private bytes: Uint8Array
-  private o = 0
+  /** 生のバイト列と読み取り位置（simnet/ の復号が主経路をまとめて回すために触る） */
+  readonly bytes: Uint8Array
+  o = 0
   constructor(input: ArrayBuffer | Uint8Array) {
     this.bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
     this.view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength)
@@ -138,7 +139,7 @@ class FloatPool {
   }
 }
 
-interface Header {
+export interface NetworkFileHeader {
   origin: NetworkData['origin']
   terrain?: NetworkData['terrain']
   area?: string
@@ -190,7 +191,7 @@ export function encodeNetwork(data: NetworkData, opts?: EncodeNetworkOptions): U
     points: data.points.length,
     turns: data.turns?.length ?? 0,
     hasTurns: data.turns !== undefined,
-  } satisfies Header))
+  } satisfies NetworkFileHeader))
   const w = new Writer()
   w.raw(new TextEncoder().encode(MAGIC))
   w.u16(VERSION)
@@ -205,7 +206,7 @@ export function encodeNetwork(data: NetworkData, opts?: EncodeNetworkOptions): U
     w.svarint(from - prevFrom); prevFrom = from
     w.svarint(to - prevTo); prevTo = to
     // 種類（3bit）＋ link / oneway / bridge / tunnel（各1bit）
-    w.u8(KINDS.indexOf(e.kind) |
+    w.u8(NETWORK_KINDS.indexOf(e.kind) |
       ((e.link ? 1 : 0) | (e.oneway ? 2 : 0) | (e.bridge ? 4 : 0) | (e.tunnel ? 8 : 0)) << 3)
     w.varint(e.lanes)
     w.varint(Math.round(e.width * 100))
@@ -274,7 +275,8 @@ export interface NetworkHeaderInfo {
   stringCount: number
 }
 
-function parseHeader(r: Reader): { version: 1 | 2; header: Header; headerBytes: number } {
+/** ヘッダーを読む（r は本体の先頭へ進む）。サーバーの直接構築（simnet/）とも共用する */
+export function parseNetworkHeader(r: NetworkReader): { version: 1 | 2; header: NetworkFileHeader; headerBytes: number } {
   const magic = new TextDecoder().decode(r.raw(4))
   if (magic !== MAGIC) throw new Error(`network.bin ではありません（magic=${magic}）`)
   const version = r.u16()
@@ -286,7 +288,7 @@ function parseHeader(r: Reader): { version: 1 | 2; header: Header; headerBytes: 
   if (headerBytes > r.remaining) {
     throw new Error(`network.bin のヘッダーが壊れています（${headerBytes} > 残り ${r.remaining}）`)
   }
-  const header = JSON.parse(new TextDecoder().decode(r.raw(headerBytes))) as Header
+  const header = JSON.parse(new TextDecoder().decode(r.raw(headerBytes))) as NetworkFileHeader
   for (const field of ['edges', 'points', 'turns'] as const) {
     const v = header[field]
     if (!Number.isSafeInteger(v) || v < 0) {
@@ -315,7 +317,7 @@ function parseHeader(r: Reader): { version: 1 | 2; header: Header; headerBytes: 
  * 壊れていれば例外を投げる。
  */
 export function peekNetworkHeader(buf: ArrayBuffer | Uint8Array): NetworkHeaderInfo {
-  const { version, header, headerBytes } = parseHeader(new Reader(buf))
+  const { version, header, headerBytes } = parseNetworkHeader(new NetworkReader(buf))
   return {
     version,
     edges: header.edges,
@@ -335,14 +337,9 @@ export function peekNetworkHeader(buf: ArrayBuffer | Uint8Array): NetworkHeaderI
  * OPFS / IndexedDB から取り出したバイト列をそのまま渡せる）。
  */
 export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
-  const r = new Reader(buf)
-  const { version, header } = parseHeader(r)
-  const str = (id: number) => {
-    if (!Number.isSafeInteger(id) || id < 0 || id >= header.strings.length) {
-      throw new Error(`network.bin の文字列IDが範囲外です（${id}）`)
-    }
-    return header.strings[id] || undefined
-  }
+  const r = new NetworkReader(buf)
+  const { version, header } = parseNetworkHeader(r)
+  const str = stringLookup(header)
   const pool = new FloatPool()
   const edges: EdgeData[] = new Array(header.edges)
   if (version === 1) {
@@ -350,7 +347,7 @@ export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
       const id = r.u32(), from = r.u64(), to = r.u64()
       const ptsLen = r.u32()
       if (ptsLen > r.remaining / 4) throw new Error('network.bin の折れ線長が壊れています')
-      const lanes = r.u8(), width = r.f32(), limit = r.u16(), kind = KINDS[r.u8()]
+      const lanes = r.u8(), width = r.f32(), limit = r.u16(), kind = NETWORK_KINDS[r.u8()]
       if (!kind) throw new Error('network.bin の道路種別が範囲外です')
       const flags = r.u8()
       const ls = r.u8(), np = r.u8(), bus = r.u8(), nu = r.u8()
@@ -383,7 +380,7 @@ export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
       const from = prevFrom + r.svarint(); prevFrom = from
       const to = prevTo + r.svarint(); prevTo = to
       const kindFlags = r.u8()
-      const kind = KINDS[kindFlags & 7]
+      const kind = NETWORK_KINDS[kindFlags & 7]
       if (!kind) throw new Error('network.bin の道路種別が範囲外です')
       const flags = kindFlags >> 3
       const lanes = r.varint()
@@ -428,6 +425,33 @@ export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
       }
     }
   }
+  const { points, turns } = decodeNetworkTail(r, version, header)
+  return {
+    version: 1,
+    origin: header.origin,
+    ...(header.area ? { area: header.area } : {}),
+    edges, points,
+    ...(header.hasTurns ? { turns } : {}),
+    ...(header.terrain ? { terrain: header.terrain } : {}),
+  }
+}
+
+function stringLookup(header: NetworkFileHeader): (id: number) => string | undefined {
+  return (id) => {
+    if (!Number.isSafeInteger(id) || id < 0 || id >= header.strings.length) {
+      throw new Error(`network.bin の文字列IDが範囲外です（${id}）`)
+    }
+    return header.strings[id] || undefined
+  }
+}
+
+/** エッジの後ろに続く地点と方向規制を読む（r はエッジ本文の直後）。simnet/ とも共用する */
+export function decodeNetworkTail(
+  r: NetworkReader,
+  version: 1 | 2,
+  header: NetworkFileHeader,
+): { points: PointData[]; turns: TurnData[] } {
+  const str = stringLookup(header)
   const points: PointData[] = new Array(header.points)
   for (let i = 0; i < header.points; i++) {
     if (version === 1) {
@@ -482,12 +506,5 @@ export function decodeNetwork(buf: ArrayBuffer | Uint8Array): NetworkData {
       }
     }
   }
-  return {
-    version: 1,
-    origin: header.origin,
-    ...(header.area ? { area: header.area } : {}),
-    edges, points,
-    ...(header.hasTurns ? { turns } : {}),
-    ...(header.terrain ? { terrain: header.terrain } : {}),
-  }
+  return { points, turns }
 }
