@@ -11,7 +11,8 @@
  */
 import { RoadNetwork, type EdgeData, type NetworkData } from '../packages/shared/src/index.ts'
 import { RoadIndex } from '../apps/client/src/game/world/RoadIndex.ts'
-import { loadGround, solveHeights, type Decks, type HeightInfo } from './road/heights.ts'
+import { solveHeights, syntheticGround, type Decks, type HeightInfo } from './road/heights.ts'
+import { auditNetwork } from './road/audit-heights.ts'
 
 let failures = 0
 const check = (name: string, cond: boolean, detail = '') => {
@@ -19,8 +20,10 @@ const check = (name: string, cond: boolean, detail = '') => {
   if (!cond) failures++
 }
 
-const ground = loadGround('apps/client/public/data/terrain/heightmap.json')
-// 池袋付近（地面の標高 約30m）。合成道路はこの周辺に置く
+// 実データの heightmap.json はタイル化でリポジトリに無いため、合成地形で検証する
+// （地面の標高34mの平地。床版48m・目安 地面+13.7m の関係は従来の実地形版と同じ）
+const ground = syntheticGround(() => 34)
+// 池袋付近を想定した合成道路の置き場所
 const OX = -4500
 const OZ = -5600
 
@@ -244,6 +247,8 @@ const yAt = (e: EdgeData, x: number, z: number): number => {
 // 設計速度80km/h・山地部の特例7%以内）へ寄せるはず
 {
   const MX = -16763, MZ = 7656
+  // 半径500mの起伏90m（x方向に9%で上がる地形）→ 上限は最大7%まで緩む
+  const mountain = syntheticGround((x) => (x - MX) * 0.09)
   const main = edge(0, 1, 2, line(MX, MZ, MX + 1000, MZ), 'motorway', { name: '山岳の本線' })
   const levels = new Map<number, Float32Array>()
   const n = main.pts.length / 3
@@ -254,10 +259,108 @@ const yAt = (e: EdgeData, x: number, z: number): number => {
   }
   const decks: Decks = { cell: 2, levels }
   const edges = [main]
-  const r = solveHeights(edges, [info(main, 3, 13.7)], ground, decks)
+  const r = solveHeights(edges, [info(main, 3, 13.7)], mountain, decks)
   check('山岳緩和: 上限が6%より緩む', maxGrade(main) > 6.0, `最大 ${maxGrade(main).toFixed(1)}%`)
   check('山岳緩和: 特例の7%程度は超えない', maxGrade(main) < 7.6, `最大 ${maxGrade(main).toFixed(1)}%`)
   check('山岳緩和: 統計の上限超えが0', r.gradeOver === 0, `gradeMax ${(r.gradeMax * 100).toFixed(1)}%`)
+}
+
+// ---- 11. 大きな不足: 可変半径こぶで本線の急勾配にせず埋める ----
+// 床版に固定された本線どうし（意図した上48m・下50m、必要6.5mで8.5m不足）。
+// 従来（半径100m固定・量4m上限のこぶ、包絡線後の再修正なし）では未解決4か所・
+// 最大0.8m不足が残った。半径を広げて包絡線後も直し直せば、急勾配にせず埋まるはず
+{
+  const upper = edge(0, 1, 2, line(OX, OZ, OX + 1200, OZ), 'motorway', { name: '上の本線' })
+  const lower = edge(1, 3, 4, line(OX + 600, OZ - 400, OX + 600, OZ + 400), 'motorway', { name: '下の本線' })
+  const levels = new Map<number, Float32Array>()
+  const put = (e: EdgeData, lv: number) => {
+    for (let i = 0; i < e.pts.length / 3; i++) {
+      const ix = Math.floor(e.pts[i * 3] / 2), iz = Math.floor(e.pts[i * 3 + 2] / 2)
+      const k = (ix + 32768) * 65536 + (iz + 32768)
+      const cur = levels.get(k)
+      levels.set(k, Float32Array.from(cur ? [...cur, lv].sort((a, b) => a - b) : [lv]))
+    }
+  }
+  put(upper, 48)
+  put(lower, 50)
+  const decks: Decks = { cell: 2, levels }
+  const edges = [upper, lower]
+  const r = solveHeights(edges, [info(upper, 3, 13.7), info(lower, 2, 9.3)], ground, decks)
+  const gap = yAt(upper, OX + 600, OZ) - yAt(lower, OX + 600, OZ)
+  check('大きな不足: 上下の間隔が確保される', gap > 5.5, `間隔 ${gap.toFixed(1)}m（必要6.5m）`)
+  check('大きな不足: 本線が急勾配にならない', maxGrade(upper) < 6.6 && maxGrade(lower) < 6.6,
+    `最大 ${Math.max(maxGrade(upper), maxGrade(lower)).toFixed(1)}%`)
+  check('大きな不足: 未解決一覧が空', r.unresolved === 0 && r.unresolvedList.length === 0,
+    `未解決 ${r.unresolved} か所`)
+}
+
+// ---- 12. ループ交差: 同じ2本でも交差ごとに上下が入れ替わる ----
+// 本線A（layer3・平ら）と、最初はAの下・後半はAの上を通る本線B（layer2、目安が上がる）。
+// 組で上下を固定すると後半が未解決になる。交差ごとに決めれば両方とも離隔が取れる
+{
+  const a = edge(0, 1, 2, line(OX, OZ, OX + 800, OZ), 'motorway', { name: '本線A' })
+  const bPts = [
+    ...line(OX, OZ - 200, OX + 200, OZ + 200),
+    ...line(OX + 200, OZ + 200, OX + 600, OZ + 200).slice(3),
+    ...line(OX + 600, OZ + 200, OX + 400, OZ - 200).slice(3),
+  ]
+  const b = edge(1, 3, 4, bPts, 'motorway', { name: '本線B' })
+  const relB: number[] = []
+  for (let i = 0; i < b.pts.length / 3; i++) {
+    const x = b.pts[i * 3]
+    relB.push(x < OX + 200 ? 5 : x > OX + 400 ? 21 : 5 + ((x - OX - 200) / 200) * 16)
+  }
+  const edges = [a, b]
+  const r = solveHeights(edges, [info(a, 3, 14), { layer: 2, rel: relB }], ground, null)
+  const gap1 = yAt(a, OX + 100, OZ) - yAt(b, OX + 100, OZ)
+  const gap2 = yAt(b, OX + 500, OZ) - yAt(a, OX + 500, OZ)
+  check('ループ交差: 前半はAが上', gap1 > 5, `間隔 ${gap1.toFixed(1)}m`)
+  check('ループ交差: 後半はBが上（上下取り違えにしない）', gap2 > 5, `間隔 ${gap2.toFixed(1)}m`)
+  check('ループ交差: 未解決が残らない', r.unresolved === 0, `未解決 ${r.unresolved} か所・最大不足 ${r.worst.toFixed(1)}m`)
+}
+
+// ---- 13. 横重なり: 一般道の高架が本線と横に重なる所も離す ----
+// 本線（layer2）の真下3m横に一般道の高架（layer1）が並走し、間隔は約2.5mしかない。
+// 以前は横重なりが首都高どうし限定で対象外だった。本線は動かさず下を下げるはず
+{
+  const main = edge(0, 1, 2, line(OX, OZ, OX + 800, OZ), 'motorway', { name: '本線' })
+  const trunk = edge(1, 3, 4, line(OX, OZ + 3, OX + 800, OZ + 3), 'trunk', { width: 7.5, name: '一般道高架' })
+  const edges = [main, trunk]
+  const r = solveHeights(edges, [info(main, 2, 9.3), info(trunk, 1, 0.5)], ground, null)
+  const gap = yAt(main, OX + 400, OZ) - yAt(trunk, OX + 400, OZ + 3)
+  check('横重なり一般道: 上下の間隔が確保される', gap > 5, `間隔 ${gap.toFixed(1)}m（必要6m）`)
+  check('横重なり一般道: 本線にこぶができない', maxGrade(main) < 3, `最大 ${maxGrade(main).toFixed(1)}%`)
+  check('横重なり一般道: 重なりとして検出される', r.overlaps > 0, `重なり ${r.overlaps} か所`)
+}
+
+// ---- 14. オフライン検査器: network.bin 相当の合成データで未解決を数える ----
+// 立体交差の不足1・横重なりの不足1を数え、平面交差（一般道どうし）は数えない
+{
+  const mk = (id: number, from: number, to: number, pts: number[], kind: EdgeData['kind'], extra: Partial<EdgeData> = {}) =>
+    edge(id, from, to, pts, kind, extra)
+  const data: NetworkData = {
+    version: 1,
+    origin: { lat: 35.6795, lon: 139.7625 },
+    edges: [
+      // 交差: 本線橋 y=48 の下を一般道橋 y=46 がくぐる（必要6m・実際2m）
+      mk(0, 1, 2, [-400, 48, 0, 400, 48, 0], 'motorway', { name: '本線' }),
+      mk(1, 3, 4, [0, 46, -400, 0, 46, 400], 'trunk', { width: 7.5, name: '一般道橋' }),
+      // 平面交差: 一般道どうし（構造物でない）は対象外
+      mk(2, 5, 6, [1000, 34, 0, 1800, 34, 0], 'residential', { bridge: false }),
+      mk(3, 7, 8, [1400, 34, -400, 1400, 34, 400], 'residential', { bridge: false }),
+      // 横重なり: 本線橋どうしが3m横・間隔3mで並走（必要6.5m）
+      mk(4, 9, 10, [-400, 60, 1000, 400, 60, 1000], 'motorway', { name: '並走上' }),
+      mk(5, 11, 12, [-400, 57, 1003, 400, 57, 1003], 'motorway', { name: '並走下' }),
+    ],
+    points: [],
+  }
+  const r = auditNetwork(data)
+  check('検査器: 立体交差の不足を数える', r.crossingUnresolved === 1, `交差不足 ${r.crossingUnresolved} か所`)
+  check('検査器: 横重なりの不足を数える', r.overlapUnresolved >= 1, `重なり不足 ${r.overlapUnresolved} か所`)
+  check('検査器: 平面交差を数えない', r.crossings === 1, `立体交差 ${r.crossings} か所`)
+  check('検査器: 一覧に場所と不足量が入る',
+    r.entries.length >= 2 && r.entries[0].short > 3 && Number.isFinite(r.entries[0].lat),
+    `最大不足 ${r.worstShort.toFixed(1)}m`)
 }
 
 console.log(failures ? `\n${failures} 件 NG` : '\n全て OK')
