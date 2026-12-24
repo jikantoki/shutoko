@@ -14,7 +14,7 @@ import {
   pedRodTokyoGeometry,
   signalArmY,
   signalHeadCenterY,
-  signalHeadSeparation,
+  signalPairSeparation,
   pedRodsOtherGeometry,
   signalHeadGeometry,
   signalPlacements,
@@ -130,34 +130,52 @@ assert(JSON.stringify(signalPlacements({ simLanes: 3, limit: 60, oneway: true, m
 // 右側配置の腕の長さは左奥の鏡写し（右手前だけ生成される場合も同じ計算）
 assert(Math.abs(signalRightHeadLat(5.0, 3.2) - 1.8) < 1e-9, '右手前の灯器は電柱から左奥と同じ長さの腕で付く')
 assert(Math.abs(signalRightHeadLat(4.0, 3.0) - 1.0) < 1e-9, '右手前の腕は道路幅いっぱいに伸びない')
-// 表裏ペア（2026-12-24 鹿骨中学校入口の実写リファレンス）: 表向き・裏向きは
-// 別物体で、支持棒が2台の間を通り、上側は腕の上・反対向きは腕の下に付く。
-// 以前は同じ高さで背中合わせに重なり、腕が反対側灯器の前面を横切って
+// 表裏ペア（2026-12-24 ユーザー訂正）: 表向き・裏向きは別物体で、高さも
+// 左右の位置も変えず完全に揃え、前後方向だけ離して背中合わせにする。
+// 支持棒は2台の背面の間を通り、同じ取付位置で両方を固定する。
+// 以前は前後の間隔が足りず重なり、腕が反対側灯器の前面を横切って
 // レンズ色が透ける・リングが二重に見える表示崩れがあった
-for (const tokyo of [true, false]) {
-  const scale = tokyo ? 1 : SIGNAL_OTHER_SCALE
-  const upper = signalHeadCenterY(false, tokyo)
-  const lower = signalHeadCenterY(true, tokyo)
-  const arm = signalArmY(tokyo)
-  assert(Math.abs(upper - 5.32) < 1e-9, `上側（片面）灯器中心は従来どおり5.32m（tokyo=${tokyo}）`)
-  assert(Math.abs((upper - lower) - signalHeadSeparation(tokyo)) < 1e-9, '表裏の中心間隔は分離量どおり')
-  // 筐体同士が重ならない（すき間は腕が通る約13cm）
-  const gap = (upper - 0.21 * scale) - (lower + 0.21 * scale)
-  assert(gap > 0.1 && gap < 0.16, `表裏の筐体間に腕のすき間がある（${gap.toFixed(3)}m, tokyo=${tokyo}）`)
-  assert(arm > lower + 0.21 * scale && arm < upper - 0.21 * scale, `腕は2台の間を通る（腕${arm.toFixed(2)}m, tokyo=${tokyo}）`)
-  assert(lower - 0.21 * scale > 4.5, `下側灯器の下端は4.5mより上（${(lower - 0.21 * scale).toFixed(2)}m, tokyo=${tokyo}）`)
-}
 {
-  const upperGeo = signalHeadGeometry(true, true, 'down')
-  const lowerGeo = signalHeadGeometry(true, true, 'up')
-  upperGeo.computeBoundingBox(); lowerGeo.computeBoundingBox()
-  assert(upperGeo.boundingBox!.min.y < -0.3, '上側灯器の取付金具は下へ伸びて腕に届く')
-  assert(lowerGeo.boundingBox!.max.y > 0.3, '下側灯器の取付金具は上へ伸びて腕に届く')
-  // 裏蓋は灯室ごとに丸みのあるカバーで背面より膨らむ（平らな同一平面で重ならない）
-  assert(upperGeo.boundingBox!.max.x > 0.12, `裏蓋カバーが背面より膨らむ（maxX=${upperGeo.boundingBox!.max.x.toFixed(3)}）`)
+  const sep = signalPairSeparation()
+  const armX = sep / 2 // 腕は表向き灯器中心から BACK=0.2m 後ろ = 2台の真ん中
+  assert(Math.abs(sep - 0.4) < 1e-9, `表裏の前後間隔（中心同士）は0.40m（${sep.toFixed(3)}m）`)
+  assert(Math.abs(signalHeadCenterY() - 5.32) < 1e-9, '灯器中心の高さは表裏とも5.32m（高さ差ゼロ）')
+  for (const tokyo of [true, false]) {
+    const scale = tokyo ? 1 : SIGNAL_OTHER_SCALE
+    const geo = signalHeadGeometry(tokyo, true)
+    geo.computeBoundingBox()
+    const bb = geo.boundingBox!
+    // 表向き中心0・裏向き中心sep（前後軸）。裏向きは180度回転するので
+    // 形状の前後範囲は sep-maxX .. sep-minX になる
+    const frontBack = bb.max.x * scale // 表向きの背面側の最奥（取付金具の端）
+    const rearBack = sep - bb.max.x * scale // 裏向きの背面側の最奥
+    const gap = rearBack - frontBack
+    assert(gap > 0, `表裏の筐体・金具は前後で重ならない（すき間${gap.toFixed(3)}m, tokyo=${tokyo}）`)
+    assert(frontBack < armX && rearBack > armX, `腕は2台の背面の間を通る（腕x=${armX.toFixed(2)}, 背面 ${frontBack.toFixed(3)}..${rearBack.toFixed(3)}, tokyo=${tokyo}）`)
+    const armR = tokyo ? 0.075 : 0.045
+    assert(armX - frontBack < armR && rearBack - armX < armR, `取付金具は両側から腕に届く（tokyo=${tokyo}）`)
+    // 腕はどちらの前面も横切らない（前面は表向き bb.min.x / 裏向き sep-bb.min.x）
+    assert(armX > bb.min.x * scale && armX < sep - bb.min.x * scale, `腕は前面を横切らない（tokyo=${tokyo}）`)
+    const armY = signalArmY(tokyo)
+    const headBottom = signalHeadCenterY() - 0.21 * scale
+    assert(armY < headBottom, `腕は灯器の下を通る（腕${armY.toFixed(3)}m < 下端${headBottom.toFixed(3)}m, tokyo=${tokyo}）`)
+    assert(headBottom >= 5.1, `灯器下端は最低地上高5.1m以上（${headBottom.toFixed(3)}m, tokyo=${tokyo}）`)
+    assert(bb.min.y < -0.3, `取付金具は下の腕へ届く（minY=${bb.min.y.toFixed(3)}, tokyo=${tokyo}）`)
+    // 裏蓋カバー: 金具（|z|<=0.06）の外側で背面より膨らむ頂点がある
+    const pos = geo.attributes.position
+    let coverVerts = 0
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) > 0.1 && Math.abs(pos.getZ(i)) > 0.3) coverVerts++
+    }
+    assert(coverVerts > 0, `裏蓋は灯室ごとの丸みカバー（tokyo=${tokyo}）`)
+    console.log(`pair tokyo=${tokyo} sep=${sep.toFixed(3)} gap=${gap.toFixed(3)} armY=${armY.toFixed(3)} headBottom=${headBottom.toFixed(3)}`)
+  }
   const src = (await import('node:fs')).readFileSync(new URL('../apps/client/src/game/world/Signals.ts', import.meta.url), 'utf8')
-  assert(src.includes('headDx: useShared ? -(HEAD.d + 0.16) : 0'), '共有時は前後も離して腕が下側灯器の前面を横切らない')
-  assert(src.includes('signalHeadCenterY(s.sharedPole, s.tokyo)'), '点灯灯の高さは下側灯器に追随する')
-  assert(src.includes('headsTokyoLower') && src.includes('headsOtherLower'), '下側灯器は別インスタンス群（別物体）で描く')
+  assert(src.includes('headDx: useShared ? -signalPairSeparation() : 0'), '共有時は前後だけ離す（高さ・左右は不変）')
+  assert(src.includes('const headY = signalHeadCenterY()'), '表裏とも同じ中心高さで置く')
+  assert(src.includes('signalHeadCenterY() + ldx * Math.sin(pitch)'), '点灯灯の高さも表裏で揃う')
+  assert(src.includes('s.headLat') && src.includes('headLat: -oheadLatL'), '左右位置は対向側の鏡写しで表裏が揃う')
+  assert(src.includes('headsTokyoRear') && src.includes('headsOtherRear'), '裏向き灯器は別インスタンス群（別物体）で描く')
+  assert(!src.includes('headsTokyoLower') && !src.includes('signalHeadSeparation'), '上下オフセットの名残がない')
 }
 console.log('all OK')

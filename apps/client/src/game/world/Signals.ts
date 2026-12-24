@@ -6,13 +6,15 @@
  *
  *   柱       … 灰色の鋼管（高さ 7.2m、上ほど細い）。左側の歩道の上（車道の端から歩道の幅の半分ほど外）
  *   腕       … 柱から左の車線の上（柱から 3m 以上）まで横に伸びる鋼管。
- *              表裏2台の灯器がある所では腕が2台の間を通り、一方は腕の上側、
- *              反対向きのもう一方は腕の下側に付く上下オフセット形（2026-12-24
- *              鹿骨中学校入口の実写リファレンス）。表向き・裏向きはそれぞれ
- *              別の物体で、同じ取付位置に固定される。以前は両方とも腕と同じ
- *              高さで背中合わせに重なっていたため、腕が反対側灯器の前面を
- *              横切り、取付金具が互いの筐体に食い込んで、反対側のレンズ色が
- *              透ける・リングが二重に見える表示崩れが出ていた
+ *              表裏2台の灯器がある所では、表向き・裏向きはそれぞれ別の物体で、
+ *              高さも左右の位置も変えず完全に揃え、前後方向だけ離して背中合わせに
+ *              する（2026-12-24 ユーザー訂正。一度は実写リファレンスに寄せて
+ *              上下オフセット形にしたが、高さ・左右は揃えるのが正）。腕は2台の
+ *              背面の間（平面で見て背面同士の真ん中）を通り、同じ取付位置で
+ *              両方を固定する。以前は前後の間隔が足りず背中合わせに重なって
+ *              いたため、腕が反対側灯器の前面を横切り、取付金具が互いの筐体に
+ *              食い込んで、反対側のレンズ色が透ける・リングが二重に見える
+ *              表示崩れが出ていた
  *   灯器     … 薄型の LED 信号（灰色の箱 1.22m × 0.42m、丸い灯 3つ）。
  *              運転席から見て左から 青・黄・赤。点いている灯だけ明るく、ほかは黒く沈む。
  *              東京都内はレンズごとのモジュールで、レンズ同士の間に線と、その上下に
@@ -93,21 +95,21 @@ const OTHER_SCALE = SIGNAL_OTHER_SCALE
 /** 東京都内歩行者信号の、車両用信号機の電柱からの距離（進む向きへ） */
 export const PED_TOKYO_OFFSET = 0.75
 /**
- * 表裏ペアの上下間隔（中心同士）。上側灯器の中心は従来どおり ARM_Y で、
- * 反対向きの下側灯器はこの分だけ下に付く。間隔は灯器の高さ＋腕が通る
- * すき間（約13cm）で、腕は2台の間を通る（実写リファレンスの形）。
- * 片面だけの信号（上側）の中心高さは変えない。
+ * 表裏ペアの前後間隔（中心同士）。表向き・裏向きで高さも左右の位置も
+ * 変えず、離すのは前後方向だけ（2026-12-24 ユーザー訂正）。腕は灯器中心
+ * から BACK だけ後ろを通るので、間隔をその2倍にすると腕が2台の背面の
+ * ちょうど真ん中を通り、筐体・裏蓋カバー・取付金具は互いに重ならない。
  */
-export function signalHeadSeparation(tokyo: boolean): number {
-  return HEAD.h * (tokyo ? 1 : OTHER_SCALE) + 0.13
+export function signalPairSeparation(): number {
+  return BACK * 2
 }
-/** 腕の高さ。上側灯器の下端と下側灯器の上端の間（すき間の中心） */
+/** 腕の高さ。灯器の下端より少し下で、平面で見ると2台の背面の間を通る */
 export function signalArmY(tokyo: boolean): number {
   return ARM_Y - (HEAD.h * (tokyo ? 1 : OTHER_SCALE)) / 2 - 0.065
 }
-/** 灯器中心の高さ。共有ペアの反対向き（下側）だけ腕の下に下がる */
-export function signalHeadCenterY(shared: boolean, tokyo: boolean): number {
-  return shared ? ARM_Y - signalHeadSeparation(tokyo) : ARM_Y
+/** 灯器中心の高さ。表裏ペアでも片面でも同じ（高さは変えない） */
+export function signalHeadCenterY(): number {
+  return ARM_Y
 }
 /** 柱を立てられる所を、停止線から手前へ探す距離（m） */
 const POLE_SEARCH = 40
@@ -214,10 +216,10 @@ export class Signals {
   /** 東京都内の遠距離簡略版（レンズ間の線・へこみ省略） */
   private headsTokyoFar: THREE.InstancedMesh[]
   private headsOther: THREE.InstancedMesh[]
-  /** 共有ペアの下側灯器（反対向き・腕の下。取付金具が上向き） */
-  private headsTokyoLower: THREE.InstancedMesh[]
-  private headsTokyoFarLower: THREE.InstancedMesh[]
-  private headsOtherLower: THREE.InstancedMesh[]
+  /** 共有ペアの裏向き灯器（反対向き・別物体。高さ・左右は表向きと同一） */
+  private headsTokyoRear: THREE.InstancedMesh[]
+  private headsTokyoFarRear: THREE.InstancedMesh[]
+  private headsOtherRear: THREE.InstancedMesh[]
   private peds: THREE.InstancedMesh[]
   /** 東京都内の歩行者信号（吊り棒・ワイヤー・残り秒数粒・横の標識） */
   private pedsTokyo: THREE.InstancedMesh
@@ -321,9 +323,9 @@ export class Signals {
     this.headsTokyoFar = [new THREE.InstancedMesh(signalHeadGeometry(true, false), headMat, CAPACITY)]
     // 道府県式は外部モデルがあっても一枚板の手続き生成（地域で形を分けるため）
     this.headsOther = [new THREE.InstancedMesh(signalHeadGeometry(false), headMat, CAPACITY)]
-    this.headsTokyoLower = partMeshes('signal/head', signalHeadGeometry(true, true, 'up'), headMat)
-    this.headsTokyoFarLower = [new THREE.InstancedMesh(signalHeadGeometry(true, false, 'up'), headMat, CAPACITY)]
-    this.headsOtherLower = [new THREE.InstancedMesh(signalHeadGeometry(false, true, 'up'), headMat, CAPACITY)]
+    this.headsTokyoRear = partMeshes('signal/head', signalHeadGeometry(true, true), headMat)
+    this.headsTokyoFarRear = [new THREE.InstancedMesh(signalHeadGeometry(true, false), headMat, CAPACITY)]
+    this.headsOtherRear = [new THREE.InstancedMesh(signalHeadGeometry(false, true), headMat, CAPACITY)]
     this.peds = partMeshes('signal/ped-head', pedGeometry(), headMat)
     const signTex = pedSignTexture()
     const pedSign = new THREE.PlaneGeometry(0.27, 0.52)
@@ -367,7 +369,7 @@ export class Signals {
     const pedLampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
     applyPedLampPatch(pedLampMat)
     this.pedLamps = new THREE.InstancedMesh(pedLamp, pedLampMat, CAPACITY)
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoRear, ...this.headsTokyoFarRear, ...this.headsOtherRear, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.count = 0
       // 中身は選び直しのたびに入れ替わるので、refresh で boundingSphere を
       // 表示範囲に合わせて更新する（視錐台・影カメラの両方で切れる）
@@ -376,7 +378,7 @@ export class Signals {
     }
     for (const im of this.poles) im.castShadow = true
     // 腕は細い管で影は1テクセル以下になるので落とさない（柱と灯器の影は残す）
-    for (const im of [...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower]) im.castShadow = true
+    for (const im of [...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoRear, ...this.headsTokyoFarRear, ...this.headsOtherRear]) im.castShadow = true
     // 色の配列を最初に作っておく
     this.lamps.setColorAt(0, this.colors[0])
     this.lampsFar.setColorAt(0, this.colors[0])
@@ -584,9 +586,9 @@ export class Signals {
         signH: place === 'farLeft' ? signH : 0,
         tokyo, place, primary: place === primaryPlace,
         sharedPole: useShared,
-        // 共有時は下側灯器を腕の下へ下げ（signalHeadCenterY）、前後も
-        // 対向灯器の裏側から離して、腕が下側灯器の前面を横切らないようにする
-        headDx: useShared ? -(HEAD.d + 0.16) : 0,
+        // 共有時は高さ・左右を変えず、前後だけ対向灯器から離す。
+        // 腕（BACK の位置）が2台の背面の真ん中を通り、どちらの前面も横切らない
+        headDx: useShared ? -signalPairSeparation() : 0,
         pedOnly: place === 'nearLeftPed',
       }
       created.push(site)
@@ -763,9 +765,9 @@ export class Signals {
     let armTokyoK = 0
     let armOtherK = 0
     let otherK = 0
-    let tokyoLowerK = 0
-    let tokyoFarLowerK = 0
-    let otherLowerK = 0
+    let tokyoRearK = 0
+    let tokyoFarRearK = 0
+    let otherRearK = 0
     let lampK = 0
     let lampFarK = 0
     let pedK = 0
@@ -790,8 +792,8 @@ export class Signals {
           const armTip = s.poleLat < s.headLat ? s.headLat + HEAD.w / 2 - 0.1 : s.headLat - HEAD.w / 2 + 0.1
           const len = Math.abs(armTip - s.poleLat)
           this.sc.set(1, 1, len)
-          // 腕は表裏2台の間を通る（上側灯器の下）。片面だけでも同じ高さで、
-          // 灯器は腕の上に乗る形になる（実写リファレンス）
+          // 腕は灯器の下を通り、平面で見ると表裏2台の背面の間を通る。
+          // 片面だけでも同じ高さで、灯器は腕の上に乗る形になる
           if (s.tokyo) this.put(this.arms, armTokyoK++, s, BACK, signalArmY(true), (s.poleLat + armTip) / 2, this.sc)
           else this.put(this.armsOther, armOtherK++, s, BACK, signalArmY(false), (s.poleLat + armTip) / 2, this.sc)
         }
@@ -811,12 +813,12 @@ export class Signals {
       if (s.pedOnly) {
         // 車両用灯器なし
       } else if (s.tokyo) {
-        // 共有ペアの反対向きは腕の下側（取付金具が上向きの別物体）
-        const headY = signalHeadCenterY(s.sharedPole, true)
+        // 共有ペアの裏向きも高さ・左右は表向きと同一（別物体、前後だけ離す）
+        const headY = signalHeadCenterY()
         if (near) {
           if (s.sharedPole) {
-            for (const im of this.headsTokyoLower) this.put(im, tokyoLowerK, s, s.headDx, headY, s.headLat)
-            tokyoLowerK++
+            for (const im of this.headsTokyoRear) this.put(im, tokyoRearK, s, s.headDx, headY, s.headLat)
+            tokyoRearK++
           } else {
             for (const im of this.headsTokyo) this.put(im, tokyoK, s, s.headDx, headY, s.headLat)
             this.putWire(wireK++, s, s.headLat)
@@ -825,8 +827,8 @@ export class Signals {
         } else {
           // 遠距離簡略版はレンズ間の線・へこみを省略（フードとワイヤーは残す）
           if (s.sharedPole) {
-            for (const im of this.headsTokyoFarLower) this.put(im, tokyoFarLowerK, s, s.headDx, headY, s.headLat)
-            tokyoFarLowerK++
+            for (const im of this.headsTokyoFarRear) this.put(im, tokyoFarRearK, s, s.headDx, headY, s.headLat)
+            tokyoFarRearK++
           } else {
             for (const im of this.headsTokyoFar) this.put(im, tokyoFarK, s, s.headDx, headY, s.headLat)
             this.putWire(wireK++, s, s.headLat)
@@ -836,10 +838,10 @@ export class Signals {
       } else {
         // 道府県式は東京式より約10%小さく、下向きに10度傾く（東京は0度）
         this.sc.set(OTHER_SCALE, OTHER_SCALE, OTHER_SCALE)
-        const headY = signalHeadCenterY(s.sharedPole, false)
+        const headY = signalHeadCenterY()
         if (s.sharedPole) {
-          for (const im of this.headsOtherLower) this.put(im, otherLowerK, s, s.headDx, headY, s.headLat, this.sc, OTHER_TILT)
-          otherLowerK++
+          for (const im of this.headsOtherRear) this.put(im, otherRearK, s, s.headDx, headY, s.headLat, this.sc, OTHER_TILT)
+          otherRearK++
         } else {
           for (const im of this.headsOther) this.put(im, otherK, s, s.headDx, headY, s.headLat, this.sc, OTHER_TILT)
           this.putBrace(braceK++, s)
@@ -899,17 +901,17 @@ export class Signals {
       im.count = otherK
       this.upload(im.instanceMatrix, otherK)
     }
-    for (const im of this.headsTokyoLower) {
-      im.count = tokyoLowerK
-      this.upload(im.instanceMatrix, tokyoLowerK)
+    for (const im of this.headsTokyoRear) {
+      im.count = tokyoRearK
+      this.upload(im.instanceMatrix, tokyoRearK)
     }
-    for (const im of this.headsTokyoFarLower) {
-      im.count = tokyoFarLowerK
-      this.upload(im.instanceMatrix, tokyoFarLowerK)
+    for (const im of this.headsTokyoFarRear) {
+      im.count = tokyoFarRearK
+      this.upload(im.instanceMatrix, tokyoFarRearK)
     }
-    for (const im of this.headsOtherLower) {
-      im.count = otherLowerK
-      this.upload(im.instanceMatrix, otherLowerK)
+    for (const im of this.headsOtherRear) {
+      im.count = otherRearK
+      this.upload(im.instanceMatrix, otherRearK)
     }
     for (const im of [...this.peds, this.pedRodsOther]) {
       im.count = pedK
@@ -923,7 +925,7 @@ export class Signals {
     this.lamps.count = lampK
     this.lampsFar.count = lampFarK
     this.pedLamps.count = pedK + pedTokyoK
-    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoLower, ...this.headsTokyoFarLower, ...this.headsOtherLower, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
+    for (const im of [...this.poles, this.arms, this.armsOther, this.bracesOther, this.wires, ...this.headsTokyo, ...this.headsTokyoFar, ...this.headsOther, ...this.headsTokyoRear, ...this.headsTokyoFarRear, ...this.headsOtherRear, ...this.peds, this.pedsTokyo, this.pedRodsTokyo, this.pedWiresTokyo, this.pedSignsTokyo, this.pedCountdown, this.pedSigns, this.pedRodsOther, this.lamps, this.lampsFar, this.pedLamps]) {
       im.boundingSphere?.center.set(gx, gy + POLE_H / 2, gz)
       if (im.boundingSphere) im.boundingSphere.radius = range + 20
     }
@@ -1011,7 +1013,7 @@ export class Signals {
         this.put(
           lampMesh, li, s,
           s.headDx + ldx * Math.cos(pitch),
-          signalHeadCenterY(s.sharedPole, s.tokyo) + ldx * Math.sin(pitch),
+          signalHeadCenterY() + ldx * Math.sin(pitch),
           s.headLat + (st - 1) * HEAD.gap * hs,
           sc, pitch,
         )
@@ -1211,7 +1213,7 @@ const HOOD_INNER = new THREE.Color(0.09, 0.095, 0.1)
  *
  * 黒い3つの灯（点いている灯は別に上から重ねる）と、後ろの取り付け金具。
  */
-export function signalHeadGeometry(tokyo: boolean, detail = true, mount: 'down' | 'up' = 'down'): THREE.BufferGeometry {
+export function signalHeadGeometry(tokyo: boolean, detail = true): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = []
   if (tokyo && detail) {
     // レンズごとのモジュール（間に8mmの継ぎ目が線として見える）。
@@ -1308,7 +1310,7 @@ export function signalHeadGeometry(tokyo: boolean, detail = true, mount: 'down' 
       parts.push(paint(rim, GRAY))
     }
   }
-  // 裏蓋は灯室ごとに丸みのあるカバー（実写リファレンスの下側灯器の裏側）。
+  // 裏蓋は灯室ごとに丸みのあるカバー（実写リファレンスの灯器の裏側）。
   // 平らな背面だと表裏ペアで同一平面に重なって見えたため、灯室ごとに膨らませる
   for (const z of [-HEAD.gap, 0, HEAD.gap]) {
     const cover = new THREE.SphereGeometry(0.155, 8, 5)
@@ -1316,10 +1318,11 @@ export function signalHeadGeometry(tokyo: boolean, detail = true, mount: 'down' 
     cover.translate(HEAD.d / 2 - 0.01, 0, z)
     parts.push(paint(cover, GRAY))
   }
-  // 腕への取り付け金具（灯器の後ろ）。上側灯器は下へ、下側灯器は上へ
-  // 伸びて、2台の間を通る腕に届く
-  const bracket = new THREE.BoxGeometry(0.16, 0.42, 0.12)
-  bracket.translate(HEAD.d / 2 + 0.07, mount === 'down' ? -0.14 : 0.14, 0)
+  // 腕への取り付け金具（灯器の後ろから下の腕へ届く）。
+  // 前後の長さは、表裏ペアで互いの金具が重ならず、背面の間を通る腕に
+  // 両方から届く長さに留める（中心から後ろ0.19mまで。腕は0.2m後ろ）
+  const bracket = new THREE.BoxGeometry(0.14, 0.42, 0.12)
+  bracket.translate(0.12, -0.14, 0)
   parts.push(paint(bracket, GRAY))
   return merge(parts)
 }
