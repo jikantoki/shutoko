@@ -48,19 +48,19 @@ export function checkConditions(a, b) {
 
 /**
  * 差の判定。ばらつきの範囲が重なる差や、小さな差を「改善・悪化」と言わない。
- * どちらも2回以上測っていなければ「1回だけ（参考）」。
+ * どちらも3回以上測っていなければ「参考」。
  */
 export function verdictOf(base, head, better) {
   if (!base || !head) return { change: null, verdict: '測定なし' }
   const change = base.median ? (head.median - base.median) / Math.abs(base.median) : head.median === base.median ? 0 : null
   if (head.median === base.median) return { change: 0, verdict: '同じ' }
   const overlap = base.min <= head.max && head.min <= base.max
-  const enough = base.n >= 2 && head.n >= 2
+  const enough = base.n >= 3 && head.n >= 3
   if (change !== null && Math.abs(change) < 0.03) return { change, verdict: '差は3%未満' }
-  if (enough && overlap) return { change, verdict: 'ばらつきの範囲' }
+  if (base.n > 1 && head.n > 1 && overlap) return { change, verdict: 'ばらつきの範囲' }
   if (better === 0) return { change, verdict: '変化' }
   const word = Math.sign(head.median - base.median) === better ? '改善' : '悪化'
-  return { change, verdict: enough ? word : `${word}（1回だけ・参考）` }
+  return { change, verdict: enough ? word : `${word}（${Math.min(base.n, head.n)}回・参考）` }
 }
 
 /** results はそれぞれ results.json の配列（反復ぶん） */
@@ -87,8 +87,14 @@ export function compareResults(base, head) {
     const y = of(head)
     for (const [m, [label, better]] of Object.entries(BOOT_METRICS)) if (x[m] && y[m]) rows.push({ group: `起動（${cache === 'cold' ? 'コールド' : 'ウォーム'}）`, metric: m, label, base: x[m], head: y[m], ...verdictOf(x[m], y[m], better) })
   }
-  const rss = (list) => spread(list.flatMap((r) => r.sessions.filter((s) => s.rss).map((s) => ({ rss: s.rss.totalMb }))), ['rss']).values.rss
-  if (rss(base) && rss(head)) rows.push({ group: '全体', metric: 'rssMb', label: 'ブラウザの常駐メモリ (MB)', base: rss(base), head: rss(head), ...verdictOf(rss(base), rss(head), -1) })
+  // 起動の種類ごとに中身が違うので、混ぜずに同じ種類どうしで比べる
+  const kinds = [...new Set(head.flatMap((r) => r.sessions.filter((s) => s.rss).map((s) => s.id)))]
+  for (const id of kinds) {
+    const rss = (list) => spread(list.flatMap((r) => r.sessions.filter((s) => s.rss && s.id === id).map((s) => ({ rss: s.rss.totalMb }))), ['rss']).values.rss
+    const x = rss(base)
+    const y = rss(head)
+    if (x && y) rows.push({ group: '全体', metric: `rssMb-${id}`, label: `ブラウザの常駐メモリ・${id} (MB)`, base: x, head: y, ...verdictOf(x, y, -1) })
+  }
   const errors = (list) => ({ median: median(list.map((r) => r.counts.FAIL)), min: Math.min(...list.map((r) => r.counts.FAIL)), max: Math.max(...list.map((r) => r.counts.FAIL)), n: list.length })
   rows.push({ group: '全体', metric: 'fails', label: 'FAIL の件数', base: errors(base), head: errors(head), ...verdictOf(errors(base), errors(head), -1) })
 
@@ -109,10 +115,12 @@ export function compareResults(base, head) {
   const fb = ids(head)
   const text = (k) => k.split('|')[1]
   const conditions = checkConditions(base, head)
+  // 片方だけ実行できなかったシナリオを、黙って「差なし」に見せない
+  const undone = (list, side) => list.flatMap((r) => r.scenarios.filter((s) => s.status !== 'done').map((s) => `${side}: ${s.title}（${s.reason}）`))
   const regressions = rows.filter((r) => r.verdict === '悪化')
   return {
     schema: 'r3-compare/1', comparable: conditions.length === 0, conditions, runs: { base: base.length, head: head.length }, rows, cautions,
-    newFindings: [...fb].filter((k) => !fa.has(k)).map(text), goneFindings: [...fa].filter((k) => !fb.has(k)).map(text),
+    incomplete: [...new Set([...undone(base, '変更前'), ...undone(head, '変更後')])], newFindings: [...fb].filter((k) => !fa.has(k)).map(text), goneFindings: [...fa].filter((k) => !fb.has(k)).map(text),
     regressions: regressions.map((r) => `${r.group}: ${r.label}`), base: base.map((r) => r.git), head: head.map((r) => r.git), performanceReference: [...base, ...head].some((r) => !r.performanceJudged),
   }
 }

@@ -1,5 +1,6 @@
 /** 実行環境の記録と、ソフトウェア描画の検出 */
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import { REPO_ROOT } from './paths.mjs'
 
@@ -32,6 +33,14 @@ export function hostInfo() {
     freeRamGb: Math.round((os.freemem() / 2 ** 30) * 10) / 10, load1: process.platform === 'win32' ? null : Math.round(os.loadavg()[0] * 100) / 100,
     node: process.version,
   }
+}
+
+/** 今すぐ使える空きメモリ（MB）。Linux はキャッシュを除いた実際の空き */
+export function availableMemoryMb() {
+  if (process.platform === 'linux') {
+    try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024 } catch { /* 下の値で代用 */ }
+  }
+  return os.freemem() / 1048576
 }
 
 /** ブラウザから見えるGPU・画面の情報と、何も描いていないページでの更新間隔 */
@@ -90,7 +99,6 @@ export async function browserRss(context) {
     const pids = processInfo.map((p) => p.id)
     const byPid = new Map()
     if (process.platform === 'linux') {
-      const { readFileSync } = await import('node:fs')
       for (const pid of pids) {
         const m = /VmRSS:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))
         if (m) byPid.set(pid, Number(m[1]) / 1024)

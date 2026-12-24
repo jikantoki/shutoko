@@ -115,3 +115,10 @@ test('音の計算の発散を、ただの音割れと分けて不合格にす�
   const f = audioAnalysis(rows, null).findings
   assert.deepEqual(f.map((x) => [x.id, x.severity]), [['audio-diverge', 'FAIL'], ['audio-nan', 'FAIL']])
 })
+test('道路の上なのに路面が無い・地面に埋まる状態を候補に挙げ、掘割は挙げない', () => {
+  const s = (o) => Array.from({ length: 3 }, (_, i) => ({ t: i * 1000, x: 0, z: 0, onRoad: true, finalActive: false, roadGap: 0, inTunnelEdge: false, onBridge: false, roadKind: 'tertiary', roadDrawn: true, groundGap: 0, ...o }))
+  assert.deepEqual(physicsFindings([], s({ roadDrawn: false })).map((f) => f.id), ['road-not-drawn'])
+  assert.deepEqual(physicsFindings([], s({ groundGap: -0.77 })).map((f) => f.id), ['ground-above-road'])
+  assert.deepEqual(physicsFindings([], s({ groundGap: -6 })), [])
+  assert.deepEqual(physicsFindings([], s({ roadDrawn: null, groundGap: null })), [])
+})

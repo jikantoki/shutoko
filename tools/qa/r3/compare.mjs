@@ -61,6 +61,7 @@ async function main() {
   if (cmp.performanceReference) console.log('ソフトウェア描画を含むため、速さは実機の判断に使えません')
   for (const r of cmp.rows.filter((r) => ['改善', '悪化'].some((w) => r.verdict.startsWith(w)))) console.log(`  ${r.verdict} ${r.group} ${r.label}: ${f2(r.base.median)} → ${f2(r.head.median)}${r.change === null ? '' : `（${r.change > 0 ? '+' : ''}${(r.change * 100).toFixed(1)}%）`}`)
   for (const c of cmp.cautions) console.log(`  注意: ${c}`)
+  for (const c of cmp.incomplete) console.log(`  未実行 ${c}`)
   for (const c of cmp.newFindings) console.log(`  新しい異常: ${c}`)
   console.log(`\nレポート: ${join(out, 'compare.html')}`)
   if (!cmp.comparable) return EXIT.INCONCLUSIVE

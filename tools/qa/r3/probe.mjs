@@ -155,12 +155,19 @@ export function installProbe(opts) {
   } catch { event('error', 'Resource Timing が使えない') }
 
   // ---- ゲームへの取り付け ----
-  const game = () => window.__shutoko ?? window.__game ?? null
+  let attached = null
+  const game = () => {
+    const g = window.__shutoko ?? window.__game ?? null
+    if (!g?.disposed) return g
+    // 画面を離れたあとのゲームを、検証側の参照で生かし続けない（漏れに見えてしまう）
+    window.__shutoko = undefined
+    attached = null
+    return window.__game && !window.__game.disposed ? window.__game : null
+  }
   qa.game = game
   const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
   const safe = (f) => { try { return f() } catch { return null } }
   const K = 0.05
-  let attached = null
   let prevCpu = 0
   let prevRender = 0
   let physicsAt = 0
@@ -283,7 +290,8 @@ export function installProbe(opts) {
       audioContexts: qa.audioNodes.contexts, domNodes: document.getElementsByTagName('*').length,
       x: num(pl?.position?.x), y: num(pl?.position?.y), z: num(pl?.position?.z), h: num(pl?.heading), kmh: pl ? num(pl.speed * 3.6) : null,
       road: pl?.edge?.name || pl?.edge?.kind || null, tunnel: num(g?.tunnelBlend), onRoad: pl ? pl.hit != null : null,
-      roadGap: null, groundGap: null, camGap: null,
+      roadGap: null, groundGap: null, camGap: null, roadDrawn: null, roadKind: pl?.edge?.kind ?? null, inTunnelEdge: pl?.edge ? pl.edge.tunnel === true : null, onBridge: pl?.edge ? pl.edge.bridge === true : null,
+      integration: num(g?.integrationJobs?.length),
       autopilot: g?.autopilot?.active ?? null, navRemaining: num(safe(() => g.nav.tracker.route.totalLength - g.nav.tracker.progress)),
       sunX: num(g?.sky?.sunDir?.x), sunY: num(g?.sky?.sunDir?.y), sunZ: num(g?.sky?.sunDir?.z), exposure: num(g?.exposure),
       hour: num(g?.displayHour), wet: num(g?.wetBlend), rain: num(g?.rainBlend),
@@ -301,6 +309,13 @@ export function installProbe(opts) {
         const cg = num(safe(() => g.terrain.sample(cam.x, cam.z)))
         const under = pl.edge?.tunnel || (row.tunnel ?? 0) > 0.05 || (row.groundGap !== null && row.groundGap < -0.5)
         if (cg !== null && !under) row.camGap = Math.round((cam.y - cg) * 100) / 100
+      }
+      // 走れる道の上にいるのに、その道の路面がまだ作られていない（見た目は草地や穴の上を走る）
+      const e = pl.edge
+      const tileOf = `${Math.floor(row.x / 1000)}_${Math.floor(row.z / 1000)}`
+      if (e && g.roads?.tileEdges instanceof Map && g.roads.built instanceof Map) {
+        const list = g.roads.tileEdges.get(tileOf)
+        row.roadDrawn = g.roads.built.has(tileOf) && !!list?.some((q) => q.id === e.id || q.id === e.reverseOf)
       }
       row.nearWater = safe(() => g.env.waterNear(row.x, row.z, 380))
     }

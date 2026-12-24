@@ -40,11 +40,14 @@ export function physicsFindings(events, samples) {
     for (const s of live) { if (test(s)) { run.push(s); if (run.length > best.length) best = [...run] } else run = [] }
     return best.length >= 2 ? best : null
   }
-  const pick = (r) => r.slice(0, 3).map((s) => ({ t: s.t, x: Math.round(s.x), z: Math.round(s.z), road: s.road, kmh: Math.round(s.kmh ?? 0), roadGap: s.roadGap, camGap: s.camGap }))
+  const pick = (r) => r.slice(0, 3).map((s) => ({ t: s.t, x: Math.round(s.x), z: Math.round(s.z), road: s.road, kmh: Math.round(s.kmh ?? 0), roadGap: s.roadGap, camGap: s.camGap, groundGap: s.groundGap, integration: s.integration }))
   const checks = [
     ['car-floating', 'WARN', (s) => finite(s.roadGap) && s.onRoad && s.roadGap > 0.35, '車両が路面から浮いている'],
     ['car-sinking', 'WARN', (s) => finite(s.roadGap) && s.onRoad && s.roadGap < -0.3, '車両が路面に沈んでいる'],
     ['camera-underground', 'WARN', (s) => finite(s.camGap) && s.camGap < 0, 'カメラが地面の下にある'],
+    ['road-not-drawn', 'WARN', (s) => s.roadDrawn === false && s.onRoad && s.finalActive === false, '道路の上にいるのに、その道路の路面が描かれていない'],
+    // 掘割（周りの地面が高い）は正常なので、浅い食い違いだけを目視の候補にする
+    ['ground-above-road', 'WARN', (s) => finite(s.groundGap) && s.onRoad && s.inTunnelEdge === false && s.onBridge === false && s.roadKind !== 'motorway' && s.groundGap < -0.4 && s.groundGap > -2.5, '一般道の路面より地面が高く、車が埋まって見える可能性がある'],
   ]
   for (const [id, sev, test, label] of checks) {
     const r = long(test)

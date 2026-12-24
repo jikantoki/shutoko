@@ -258,6 +258,7 @@ export function inspectShot(shot) {
   const out = []
   const s = shot.stats
   if (!s) return out
+  if (shot.roadDrawn === false) out.push({ id: 'image-no-road', severity: 'WARN', kind: 'game', message: `${shot.id}: 走行中の道路の路面が描かれていない（未処理の道路統合 ${shot.integration ?? '不明'}件）`, shot: shot.id })
   const day = shot.hour > 7 && shot.hour < 16.5 && !(shot.tunnel > 0.05)
   const push = (id, severity, message) => out.push({ id, severity, kind: 'game', message: `${shot.id}: ${message}`, shot: shot.id })
   if (s.blank) push('image-blank', 'FAIL', '画面がほぼ単色')

@@ -31,6 +31,7 @@ tools/
   run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
   deploy.sh              高速デプロイ（client / server / account / full / blue-green。docs/r2-muse-deploy.md）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
+  qa/run.ps1・qa/run.sh  自動ゲームQAの入口（Windows／Linux・macOS）。中身は qa/r3/。起動・操作・自動運転・計測・撮影・比較・レポート（docs/r3-claude-automated-qa.md）
   traffic-map.ts         交通マッピング検証（実データで交通シミュレーションを回し、エッジごとの交通量・平均速度・遅れ・渋滞時間を集計。--area ginza|kasumigaseki / --near / --region で地域フィルタ、停止継続・待ち閉路・密度jam環などのデッドロック指標も集計。--out でJSON保存、--compare で変更前後比較。解析は deadlock-analysis.ts）
   test-signal-control.ts 信号制御（幹線優先の青配分・200m連動・渋滞方向優先）の合成ネットワーク検証
   test-junctions.ts 交差点の形（腕の口・横断歩道・点字ブロック・歩道の角）の合成ネットワーク検証
@@ -480,6 +481,15 @@ npm run dev:server      # ゲームサーバー（ws://localhost:8787）
 ```
 
 設定画面の「サーバー」に `ws://localhost:8787` を入れるとオンラインになります。
+
+### 変更前後を自動で確かめる（自動ゲームQA）
+
+描画・性能・メモリ・走行に関わる変更は、型検査に加えて実際のゲームで確かめます。使い方と結果の読み方は [r3-claude-automated-qa.md](r3-claude-automated-qa.md)。
+
+```bash
+npm run qa:game                                          # 短時間の起動確認
+npm run qa:compare -- --base origin/main --head current  # 変更前後の比較
+```
 
 ### 自宅サーバー（Docker）で動かす
 

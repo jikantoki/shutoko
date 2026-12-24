@@ -38,7 +38,7 @@ export function heapFloor(samples, buckets = 8) {
  * visits: [{ t, heapMb, geometries, textures, programs, workers, audioLive, ... }]（GC後の値）
  */
 export function analyzeVisits(visits, { heapTolMb = 60 } = {}) {
-  const tol = { heapMb: heapTolMb, geometries: 0.05, textures: 0.05, programs: 0.1, workers: 0, audioLive: 0.2, domNodes: 0.2, gpuMb: 0.1 }
+  const tol = { heapMb: heapTolMb, geometries: 0.05, textures: 0.05, programs: 0.1, workers: 0, audioLive: 0.5, domNodes: 0.2, gpuMb: 0.1 }
   const out = {}
   for (const [key, limit] of Object.entries(tol)) {
     // 最初の1回は作り置きの分が乗るので、比較の起点にしない

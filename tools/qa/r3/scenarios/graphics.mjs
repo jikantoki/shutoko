@@ -1,11 +1,11 @@
 /** 画像の取得。性能測定とは別の走行（別のブラウザ起動）で行う */
 
-async function shootRoute(s, route, conditions, poses) {
+async function shootRoute(s, route, conditions, poses, jumps) {
   let ok = 0
   for (const p of poses) {
     if (!p.edgeId && p.edgeId !== 0) continue
     const j = await s.jump(p, { name: `shot-${route.id}` })
-    if (!j.ok) continue
+    if (!j.ok) { jumps.push({ route: `${route.id} ${Math.round(p.at * 100)}%地点`, ok: false }); continue }
     for (const c of conditions) {
       await s.setConditions({ ...c, instant: true })
       await s.shot(`${route.id}-${Math.round(p.at * 100)}-${c.id}`, p, { route: route.id, title: `${route.name} ${Math.round(p.at * 100)}%地点・${c.title}`, condition: c.id })
@@ -27,8 +27,9 @@ export default [
     async run(s, ctx) {
       await s.prepareForShots()
       let n = 0
-      for (const r of ctx.routes) n += await shootRoute(s, r, [DAY], r.shots.slice(0, 2))
-      return n ? { shotCount: n } : { skip: '撮影地点へ移動できない' }
+      const jumps = []
+      for (const r of ctx.routes) n += await shootRoute(s, r, [DAY], r.shots.slice(0, 2), jumps)
+      return n || jumps.length ? { shotCount: n, jumps } : { skip: '撮影地点へ移動できない' }
     },
   },
   {
@@ -36,8 +37,9 @@ export default [
     async run(s, ctx) {
       await s.prepareForShots()
       let n = 0
-      for (const r of ctx.routes) n += await shootRoute(s, r, r.id === 'tunnel' ? [DAY, ALL[2]] : ALL, r.shots.slice(0, 2))
-      return n ? { shotCount: n } : { skip: '撮影地点へ移動できない' }
+      const jumps = []
+      for (const r of ctx.routes) n += await shootRoute(s, r, r.id === 'tunnel' ? [DAY, ALL[2]] : ALL, r.shots.slice(0, 2), jumps)
+      return n || jumps.length ? { shotCount: n, jumps } : { skip: '撮影地点へ移動できない' }
     },
   },
 ]

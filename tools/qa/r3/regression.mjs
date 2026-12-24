@@ -106,7 +106,7 @@ export function judge({ cfg, browser, sessions, scenarios, unit, images }) {
   const findings = [...sessions.flatMap((x) => x.findings.map((f) => ({ ...f, session: x.id }))), ...scenarios.flatMap((x) => x.findings ?? [])]
   for (const f of findings) {
     if (f.severity === 'INFO' || f.id === 'js-error' || f.id.startsWith('audio-') || f.id === 'control' || f.id.startsWith('leak-')) continue
-    add(`finding-${f.session ?? f.scenario}-${f.id}`, '異常検出', `${f.session ? `${f.session}: ` : ''}${f.message}`, f.severity, f.session ?? f.scenario, { kind: f.kind })
+    add(`finding-${f.session ?? f.scenario}-${f.id}${f.shot ? `-${f.shot}` : ''}`, '異常検出', `${f.session ? `${f.session}: ` : ''}${f.message}`, f.severity, f.session ?? f.scenario, { kind: f.kind })
   }
 
   const counts = { PASS: 0, WARN: 0, FAIL: 0, SKIP: 0, INCONCLUSIVE: 0 }

@@ -23,7 +23,7 @@ import { BASELINE_DIR, CACHE_DIR, DATA_DIR, RESULTS_DIR, WORK_DIR } from './path
 import { exitCode, judge, runUnitTests } from './regression.mjs'
 import { writeReports } from './report.mjs'
 import { ROUTES, REPRESENTATIVE, loadResolvedRoutes, resolveAll, routeById } from './routes.mjs'
-import { CrashError, Session } from './scenario.mjs'
+import { CrashError, Session, UnsupportedError } from './scenario.mjs'
 import { startServer } from './server.mjs'
 import basic from './scenarios/basic.mjs'
 import drive from './scenarios/drive.mjs'
@@ -135,14 +135,18 @@ export async function runQa(cfg, build, { log = console.log } = {}) {
         const cloudy = group === 'images' || cfg.weather !== 'clear' || list.some((x) => x.id === 'memory-weather')
         await s.boot({ cache: warm ? 'warm' : 'cold', start: routes[0].start, settings: { alwaysClear: !cloudy, ...(group === 'images' ? { showStats: false } : {}) } })
         if (s.usable && cloudy) await s.setConditions({ hour: cfg.hour, weather: cfg.weather })
-      } catch (e) { bootError = e }
+      } catch (e) {
+        bootError = e
+        log(`  準備に失敗: ${maskText(e.message, 300)}`)
+      }
       for (const def of list) {
         const rec = { id: def.id, title: def.title, session: group, status: 'done', startedAt: new Date().toISOString() }
         records.push(rec)
         const t0 = Date.now()
         // 起動の結果だけを見るシナリオは、起動に失敗していても記録する
         const bootOnly = def.id === 'boot' || def.id === 'warm-boot'
-        if (bootError) Object.assign(rec, failure(bootError))
+        if (bootError) Object.assign(rec, failure(bootError, s))
+        else if (s.crashed && !bootOnly) Object.assign(rec, { status: 'skip', reason: '前のシナリオでページが落ちたため未実施' })
         else if (!s.usable && !bootOnly) Object.assign(rec, { status: 'skip', reason: `起動できていないため未実施（${s.boots[0]?.verdict.label ?? '起動記録なし'}）` })
         else {
           log(`\n■ ${def.title}`)
@@ -151,7 +155,7 @@ export async function runQa(cfg, build, { log = console.log } = {}) {
             if (r?.skip) Object.assign(rec, { status: 'skip', reason: r.skip })
             else Object.assign(rec, r)
           } catch (e) {
-            if (!(bootOnly && s.boots.length)) Object.assign(rec, failure(e))
+            if (!(bootOnly && s.boots.length)) Object.assign(rec, failure(e, s))
             log(`  中断: ${maskText(e.message, 200)}`)
           }
         }
@@ -203,7 +207,9 @@ export async function runQa(cfg, build, { log = console.log } = {}) {
   return { out, result }
 }
 
-function failure(e) {
+function failure(e, session) {
+  if (e instanceof UnsupportedError) return { status: 'skip', reason: e.message }
+  if (e instanceof CrashError && session?.lowMemoryCrash) return { status: 'env', reason: `${e.message}（PC全体の空きメモリが${Math.round(session.minFreeMb)}MBまで減っていた）` }
   if (e instanceof CrashError) return { status: 'error', kind: 'game', reason: e.message }
   if (e.environment || /ENOSPC|ENOMEM|Failed to launch|Target page, context or browser has been closed/.test(e.message)) return { status: 'env', reason: maskText(e.message, 300) }
   return { status: 'error', kind: 'harness', reason: maskText(e.message, 300) }

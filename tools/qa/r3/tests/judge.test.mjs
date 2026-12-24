@@ -55,11 +55,11 @@ const v = (median, min = median, max = median, n = 3) => ({ median, min, max, n 
 test('ばらつきの範囲の差を改善・悪化と言わない', () => {
   assert.equal(verdictOf(v(60, 50, 66), v(64, 58, 70), 1).verdict, 'ばらつきの範囲')
   assert.equal(verdictOf(v(60, 59, 61), v(45, 44, 46), 1).verdict, '悪化')
-  assert.match(verdictOf(v(60, 60, 60, 1), v(45, 45, 45, 1), 1).verdict, /1回だけ/)
+  assert.match(verdictOf(v(60, 60, 60, 1), v(45, 45, 45, 1), 1).verdict, /1回・参考/)
   assert.equal(verdictOf(null, v(1), 1).verdict, '測定なし')
 })
 const result = (fps, scale, renderer = 'GTX', o = {}) => ({
-  git: { sha: 'a' }, performanceJudged: true, counts: { FAIL: 0 }, findings: [], boots: [], roadData: 'r', browser: { renderer, version: '1' }, host: { os: 'w', cpu: 'c' }, config: { ...cfg },
+  git: { sha: 'a' }, performanceJudged: true, counts: { FAIL: 0 }, scenarios: [], findings: [], boots: [], roadData: 'r', browser: { renderer, version: '1' }, host: { os: 'w', cpu: 'c' }, config: { ...cfg },
   sessions: [{ rss: null, segments: [{ name: 'drive-c1', kind: 'drive', metrics: { avgFps: fps, scale, memoryStage: 0, buildings: 100, mob: 30 } }] }], ...o,
 })
 test('解像度を落としてfpsが上がっても、改善とみなさない注意を出す', () => {

@@ -8,12 +8,15 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openBrowser, removeProfile } from './browser.mjs'
 import { maskText } from './diagnostics.mjs'
+import { availableMemoryMb } from './environment.mjs'
 import { classifyLoading, consoleOutcome, parseStages, workTimeline } from './loadingAnalysis.mjs'
 import { decodePng, luminanceStats } from './imageCompare.mjs'
 import { estimateGpu, installProbe } from './probe.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 export class CrashError extends Error {}
+/** 検証するコミットに、その操作の入口が無い（古い版との比較で起きる） */
+export class UnsupportedError extends Error {}
 
 export class Session {
   constructor(cfg, server, { dir, log = () => {}, name = 'session' }) {
@@ -70,7 +73,12 @@ export class Session {
     this.crashSignal = new Promise((_, reject) => { this.onCrash = () => reject(new CrashError('ページのプロセスが落ちた')) })
     this.crashSignal.catch(() => {})
     this.timeOrigin = Date.now()
-    this.page.on('crash', () => { this.crashed = true; this.onCrash() })
+    this.page.on('crash', () => {
+      this.crashed = true
+      // PC 全体の空きが尽きて落ちたのか、ゲームの中だけの問題かを分ける材料
+      this.lowMemoryCrash = this.minFreeMb !== null && this.minFreeMb < 700
+      this.onCrash()
+    })
     this.page.on('console', (m) => {
       if (this.console.length < 5000) this.console.push({ t: this.now(), type: m.type(), text: maskText(m.text()) })
     })
@@ -98,6 +106,13 @@ export class Session {
 
   startDraining() {
     this.drainTimer = setInterval(() => { this.drain().catch(() => {}) }, 4000)
+    this.recentFree = []
+    this.minFreeMb = null
+    this.memoryTimer = setInterval(() => {
+      this.recentFree.push(availableMemoryMb())
+      if (this.recentFree.length > 40) this.recentFree.shift()
+      this.minFreeMb = Math.min(...this.recentFree)
+    }, 500)
   }
 
   sample() { return this.ev(() => window.__qa.sampleNow()) }
@@ -295,6 +310,8 @@ export class Session {
         const g = window.__qa.game()
         window.__qa.expectTeleportUntil = Infinity
         g.autopilot?.cancel?.()
+        // 前の走行の案内が残ると、移動先から引き直しが走って計測に混ざる
+        g.clearNavigation?.()
         g.jumpTo({ edgeId: t.edgeId, s: t.s, x: t.x, z: t.z, name: 'QA', distance: 0 }, true)
       }, target)
       const ok = await this.until((t) => {
@@ -303,23 +320,42 @@ export class Session {
       }, target, { wallSec })
       seg.movedMs = Date.now() - t0
       const settled = ok && settle ? await this.settle() : null
-      seg.settledMs = settled ? Date.now() - t0 : null
+      seg.settledMs = settled?.ok ? Date.now() - t0 : null
+      seg.left = settled?.left ?? null
+      if (seg.left) this.log(`  周囲の生成が終わらない: ${Object.entries(seg.left).map(([k, v]) => `${k} ${v}`).join('、')}`)
       await this.ev(() => { window.__qa.expectTeleportUntil = performance.now() + 500 })
       seg.ok = !!ok
       return { ok: !!ok, settled }
     })
   }
 
-  /** 周りの生成・取得が落ち着くまで待つ */
+  /**
+   * 周りの生成・取得が落ち着くまで待つ。残りが25秒変わらなければ、待っても無駄とみて打ち切る。
+   * 戻り値の left は、終わらなかった系統と残り件数
+   */
   async settle(wallSec = 90) {
-    let calm = 0
-    return !!(await this.until(() => {
+    const read = () => this.ev(() => {
       const g = window.__qa.game()
-      const p = (o) => { try { return o?.pendingWork ?? 0 } catch { return 0 } }
-      const work = ['roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking', 'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns', 'rooftopBillboards', 'largeFacilities'].reduce((a, k) => a + p(g[k]), 0)
-      const stream = g.regionStream ? (g.regionStream.fetchQueue?.length ?? 0) + (g.regionStream.fetching?.size ?? 0) : 0
-      return work + stream + (g.integrationJobs?.length ?? 0) === 0
-    }, undefined, { wallSec, everyMs: 400 }).then(async (v) => { if (v) { calm++; await this.gameWait(1) } return calm > 0 }))
+      const left = {}
+      const put = (k, v) => { if (v > 0) left[k] = v }
+      for (const k of ['roads', 'terrain', 'buildings', 'props', 'env', 'railway', 'shops', 'parking', 'facilities', 'autoFacilities', 'poiProps', 'busStops', 'buildingSigns', 'rooftopBillboards', 'largeFacilities']) { try { put(k, g[k]?.pendingWork ?? 0) } catch { /* 無い版 */ } }
+      put('道路タイルの取得', (g.regionStream?.fetchQueue?.length ?? 0) + (g.regionStream?.fetching?.size ?? 0))
+      put('道路の統合', g.integrationJobs?.length ?? 0)
+      return left
+    })
+    const end = Date.now() + wallSec * 1000
+    let left = await read()
+    let key = JSON.stringify(left)
+    let changedAt = Date.now()
+    while (Object.keys(left).length && Date.now() < end && Date.now() - changedAt < 25000) {
+      await sleep(400)
+      left = await read()
+      const k = JSON.stringify(left)
+      if (k !== key) { key = k; changedAt = Date.now() }
+    }
+    const ok = !Object.keys(left).length
+    if (ok) await this.gameWait(1)
+    return { ok, left: ok ? null : left }
   }
 
   /**
@@ -376,9 +412,14 @@ export class Session {
 
   /** 時刻と天候を固定する。画像用に、混ざり具合も一気に目標へ寄せられる */
   async setConditions({ hour, weather, instant = false }) {
-    await this.ev(({ hour, weather, instant }) => {
+    const applied = await this.ev(({ hour, weather, instant }) => {
       const g = window.__qa.game()
-      if (hour !== undefined) g.clock.setHour(hour, 0)
+      let ok = true
+      if (hour !== undefined) {
+        if (typeof g.clock?.setHour === 'function') g.clock.setHour(hour, 0)
+        // 時刻を変える入口が無い版でも、起動時の設定で同じ時刻になっていれば続けられる
+        else ok = window.__qa.opts.settings.offlineHour === hour
+      }
       if (weather !== undefined) {
         // オフラインの天気は1秒ごとに書き戻されるため、受け口ごと止める
         if (g.conn) g.conn.onWeather = () => {}
@@ -388,8 +429,10 @@ export class Session {
           g.rainBlend = g.wetBlend = weather === 'rain' ? 1 : 0
         }
       }
+      return !ok ? 'unsupported' : typeof g.clock?.setHour === 'function' ? 'set' : 'as-is'
     }, { hour, weather, instant })
-    if (hour !== undefined) await this.until((h) => { const d = Math.abs(((window.__qa.game().displayHour - h + 36) % 24) - 12); return d < 0.03 }, hour, { wallSec: 90 })
+    if (applied === 'unsupported') throw new UnsupportedError('この版のゲームでは、走行中に時刻を変えられない')
+    if (applied === 'set' && hour !== undefined) await this.until((h) => { const d = Math.abs(((window.__qa.game().displayHour - h + 36) % 24) - 12); return d < 0.03 }, hour, { wallSec: 90 })
   }
 
   async capture() {
@@ -442,7 +485,7 @@ export class Session {
     writeFileSync(join(this.dir, `shots/${id}.2.png`), b)
     const shot = {
       id, file, second: `shots/${id}.2.png`, ...meta, t: state.t, scale: state.scale, memoryStage: state.memoryStage, hour: state.hour, wet: state.wet,
-      buildings: state.buildings, x: state.x, z: state.z, road: state.road, nearWater: state.nearWater, waterPlanar: state.waterPlanar, tunnel: state.tunnel,
+      buildings: state.buildings, x: state.x, z: state.z, road: state.road, nearWater: state.nearWater, roadDrawn: state.roadDrawn, groundGap: state.groundGap, integration: state.integration, waterPlanar: state.waterPlanar, tunnel: state.tunnel,
       carRegion: car, stats: luminanceStats(decodePng(a), car),
     }
     this.shots.push(shot)
@@ -480,6 +523,7 @@ export class Session {
   /** 正常終了として閉じる（いきなり落とすと、次回「異常終了」とみなされ省メモリ起動になる） */
   async close({ keepProfile = false } = {}) {
     clearInterval(this.drainTimer)
+    clearInterval(this.memoryTimer)
     if (this.page && !this.crashed) {
       await this.drain().catch(() => {})
       await this.page.goto('about:blank', { timeout: 20000 }).catch(() => {})

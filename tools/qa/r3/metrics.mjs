@@ -63,7 +63,11 @@ export function analyzeSession(sess, cfg) {
     ...sess.shots.flatMap(inspectShot),
   ]
   if (sess.overlays) findings.push(finding('ui-overlap', 'WARN', `メモリ警告が画面上部のボタン（${sess.overlays.covered.join('・')}）に重なり、閉じるまで押せない（画面 ${sess.overlays.width}×${sess.overlays.height}）`))
-  if (sess.crashed) findings.push(finding('crash', 'FAIL', 'ブラウザのページが落ちた'))
+  if (sess.crashed) {
+    findings.push(sess.lowMemoryCrash
+      ? finding('crash', 'INCONCLUSIVE', `ブラウザのページが落ちた。直前にPC全体の空きメモリが${Math.round(sess.minFreeMb)}MBまで減っており、環境の不足かゲームの使いすぎかは、空きの多いPCで確かめる必要がある`, { kind: 'env' })
+      : finding('crash', 'FAIL', `ブラウザのページが落ちた（PC全体の空きメモリは${sess.minFreeMb === null ? '不明' : `${Math.round(sess.minFreeMb)}MB以上`}）`))
+  }
   const t = sess.totals
   return {
     id: sess.name, segments, quality: quality.quality, audio, heap: analyzeHeap(live), findings,

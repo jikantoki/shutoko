@@ -54,7 +54,7 @@ export default [
       for (const r of ctx.routes) {
         const j = await s.jump(r.start, { name: `jumps-${r.id}` })
         const seg = s.segments[s.segments.length - 1]
-        jumps.push({ route: r.id, ok: j.ok, movedMs: seg.movedMs, settledMs: seg.settledMs })
+        jumps.push({ route: r.id, ok: j.ok, movedMs: seg.movedMs, settledMs: seg.settledMs, left: seg.left })
       }
       return { jumps }
     },
