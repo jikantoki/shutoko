@@ -14,6 +14,12 @@
 regionStream.ts / world/dataCache.ts / Service Worker / Vite 設定）自体は
 変更していない。接続はアダプター経由で、統合担当が下の手順で差し替える。
 
+追記（2026-12-25、Muse40）: 道路タイル・粗グラフと地形タイル・
+粗グリッドはアダプター経由で接続済みになった。世代は manifest ETag、
+容量は最大768MiB・LRU、JSONはHTTP/SWを正とする切り分けと、
+manifest失敗時の巨大読込ガードは [docs/r4-muse40.md](r4-muse40.md)。
+SW runtimeCaching の /data/ 二重保持の解消は未実施のまま残る。
+
 ## 構成
 
 | ファイル | 役割 |
