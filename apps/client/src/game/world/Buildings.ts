@@ -11,7 +11,7 @@ import * as THREE from 'three'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { applyTerrainDisplacement, createBuildingMaterial } from './buildingMaterial.ts'
 import type { Terrain } from './Terrain.ts'
-import { buildTile, type BuildingResult } from './buildingGeometry.ts'
+import { buildTile, type BuildingResponse, type BuildingResult } from './buildingGeometry.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { createCityBeaconMaterial } from './cityBeacon.ts'
 import { CityLandmarks } from './cityLandmarks.ts'
@@ -49,8 +49,22 @@ const ROOFTOP_HIDE_DIST = 720
 /** 1タイルの屋上設備インスタンス上限（密集タイルでも描画・メモリを抑える） */
 const ROOFTOP_PROP_BUDGET = 9000
 
-/** Worker からこの秒数返事がなければ、Worker は使えないとみなす */
+/** Worker へ送ってからこの秒数返事がなければ、Worker は使えないとみなす
+ * （取得中の時間は含めない。遅い回線で誤って無効化し二重取得しないため） */
 const WORKER_TIMEOUT = 8000
+/** タイル取得・形状づくりに失敗したときの再試行間隔（ms）。失敗のたびに倍、最大30秒。
+ * 失敗した層も pendingWork には数え続ける（残件から除外しない） */
+const RETRY_BASE_MS = 2000
+const RETRY_MAX_MS = 30000
+
+interface PendingTile {
+  /** fetch 中か、形状づくり（Worker／メイン）待ちか */
+  stage: 'fetch' | 'build'
+  /** stage に入った時刻（滞留判定は build のときだけ使う） */
+  since: number
+  /** 世代番号。破棄・無効化後に届いた古い返答を捨てるため */
+  token: number
+}
 
 export class Buildings {
   readonly root = new THREE.Group()
@@ -71,8 +85,12 @@ export class Buildings {
   /** タイルの一覧（当たり判定でも使う） */
   index: TileInfo[] = []
   private loaded = new Map<string, LoadedTile>()
-  /** 形状づくりを待っているタイル（いつ頼んだか） */
-  private pending = new Map<string, number>()
+  /** 読み込み中のタイル（取得中／形状づくり待ち） */
+  private pending = new Map<string, PendingTile>()
+  /** 失敗したタイルの再試行時刻と連続失敗回数 */
+  private failed = new Map<string, { attempts: number; retryAt: number }>()
+  private loadSeq = 0
+  private disposed = false
   private pendingWorkCount = 0
   private worker: Worker | null = null
   private beaconGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7)
@@ -107,7 +125,7 @@ export class Buildings {
     applyTerrainDisplacement(this.depthMaterial, terrain?.uniforms())
     try {
       this.worker = new Worker(new URL('./buildingWorker.ts', import.meta.url), { type: 'module' })
-      this.worker.onmessage = (ev: MessageEvent<BuildingResult>) => this.onBuilt(ev.data)
+      this.worker.onmessage = (ev: MessageEvent<BuildingResponse>) => this.onWorkerReply(ev.data)
       this.worker.onerror = (e) => this.disableWorker(`Worker のエラー: ${e.message || '読み込めません'}`)
       this.worker.onmessageerror = () => this.disableWorker('Worker から受け取れません')
     } catch (e) {
@@ -120,6 +138,7 @@ export class Buildings {
       const res = await fetch(`${this.baseUrl}/index.json`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const idx = (await res.json()) as { tileSize: number; tiles: TileInfo[] }
+      if (this.disposed) return
       this.tileSize = idx.tileSize
       this.index = idx.tiles
       console.info(`[建物] タイル ${idx.tiles.length} 枚の一覧を読み込みました`)
@@ -158,17 +177,29 @@ export class Buildings {
 
   /** Worker が使えないので、メインの処理で形状を作るように切り替える */
   private disableWorker(reason: string): void {
+    if (this.disposed) return
     if (!this.worker && this.problem.startsWith('Worker')) return
     console.warn(`[建物] ${reason} → メインの処理で建物を作ります（少しカクつくことがあります）`)
     this.problem = 'Worker が使えないため簡易モード'
     this.worker?.terminate()
     this.worker = null
-    // 待っていたタイルは取り直してメインの処理で作り直す
-    // （失敗に備えたコピーを保持するとタイル分メモリが倍になるため保持しない）
-    for (const key of [...this.pending.keys()]) {
+    // Worker へ送ったタイルは buffer が転送済みで手元に無いため取り直す
+    // （失敗に備えたコピーを保持するとタイル分メモリが倍になるため保持しない）。
+    // 取得中のタイルはそのまま続け、届いたらメインの処理で作る（二重取得しない）
+    for (const [key, pend] of [...this.pending]) {
+      if (pend.stage !== 'build') continue
       this.pending.delete(key)
       void this.load(key)
     }
+  }
+
+  /** 失敗を記録して再試行間隔を置く（残件 pendingWork からは除外しない） */
+  private recordFailure(key: string, what: string, e: unknown): void {
+    const attempts = (this.failed.get(key)?.attempts ?? 0) + 1
+    const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1))
+    this.failed.set(key, { attempts, retryAt: performance.now() + wait })
+    console.warn(`[建物] ${what}`, key, e, `（${wait / 1000}秒後に再試行）`)
+    this.problem = `タイル ${key} の読み込みに失敗`
   }
 
   /** ビル用のシェーダーが動かないとき、単色のマテリアルに切り替える */
@@ -195,16 +226,18 @@ export class Buildings {
    *   {key}@2  LOD2（近くで見るとき）
    */
   update(x: number, z: number, radius: number, lod2Radius: number, front?: FrontDir | null): void {
+    if (this.disposed) return
     this.viewX = x
     this.viewZ = z
     this.hasView = true
     const ts = this.tileSize
     const half = ts * 0.71
     const now = performance.now()
-    // Worker から返事がないまま時間が過ぎたら、Worker は使えないとみなす
+    // Worker へ送ってから返事がないまま時間が過ぎたら、Worker は使えないとみなす
+    // （取得中のタイルは数えない。遅い取得で誤発火して二重取得しないため）
     if (this.worker) {
-      for (const t of this.pending.values()) {
-        if (now - t > WORKER_TIMEOUT) {
+      for (const pend of this.pending.values()) {
+        if (pend.stage === 'build' && now - pend.since > WORKER_TIMEOUT) {
           this.disableWorker(`Worker から ${WORKER_TIMEOUT / 1000} 秒間返事がありません`)
           break
         }
@@ -213,8 +246,13 @@ export class Buildings {
     this.front = front ?? null
     this.cityLandmarks.update(x, z)
     const want = new Map<string, number>() // 層の名前 → 距離
+    // 保持ヒステリシス込みでも届かないタイルは距離計算の前に落とす（index 全走査の軽量化）
+    const limit = radius + 200 + half
     for (const t of this.index) {
-      const d = Math.hypot((t.x + 0.5) * ts - x, (t.z + 0.5) * ts - z) - half
+      const dx = (t.x + 0.5) * ts - x
+      const dz = (t.z + 0.5) * ts - z
+      if (dx > limit || dx < -limit || dz > limit || dz < -limit) continue
+      const d = Math.hypot(dx, dz) - half
       const key = `${t.x}_${t.z}`
       // 読み込み・保持は全方向（前方判定は描画スキップだけ。振り向くたびに
       // 読み込み・破棄を繰り返さない）。破棄には+200mのヒステリシスを持たせる
@@ -227,13 +265,23 @@ export class Buildings {
         want.set(near ? `${key}@2` : `${key}_h`, d)
       }
     }
-    // 近い順に読み込む
+    // 近い順に読み込む。pendingWork は「欲しいのにまだ表示できていない層」の数で、
+    // 未着手・取得中・失敗して再試行待ちの分も含む（残件から除外しない）
     const order = [...want.entries()].sort((a, b) => a[1] - b[1])
-    this.pendingWorkCount = order.filter(([id]) => !this.loaded.has(id)).length
+    let work = 0
+    for (const [id] of order) if (!this.loaded.has(id)) work++
+    this.pendingWorkCount = work
     for (const [id] of order) {
       if (this.loaded.has(id) || this.pending.has(id)) continue
+      // 失敗直後のタイルは間隔を置く。その間は次の近いタイルを先に読み込む
+      const fail = this.failed.get(id)
+      if (fail && now < fail.retryAt) continue
       if (this.pending.size >= 3) break
-      this.load(id)
+      void this.load(id)
+    }
+    // 欲しくなくなった層の失敗記録は捨てる（戻ってきたらすぐ試せる）
+    for (const id of this.failed.keys()) {
+      if (!want.has(id)) this.failed.delete(id)
     }
     // いらなくなった層を捨てる（LOD の切り替えは、もう片方が表示できてから）
     for (const [id, tile] of this.loaded) {
@@ -281,39 +329,57 @@ export class Buildings {
   }
 
   private async load(key: string): Promise<void> {
-    this.pending.set(key, performance.now())
+    // 二重取得の防止（無効化・再試行・update の競合でも1層につき1本だけ）
+    if (this.disposed || this.loaded.has(key) || this.pending.has(key)) return
+    const token = ++this.loadSeq
+    this.pending.set(key, { stage: 'fetch', since: performance.now(), token })
     try {
       const res = await fetch(this.urlFor(key))
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const buffer = await res.arrayBuffer()
+      // 破棄後・世代が変わった後の返答は捨てる
+      if (this.disposed || this.pending.get(key)?.token !== token) return
       if (this.worker) {
-        this.pending.set(key, performance.now())
+        this.pending.set(key, { stage: 'build', since: performance.now(), token })
         this.worker.postMessage({ key, buffer }, [buffer])
       } else {
-        this.buildOnMain(key, buffer)
+        this.buildOnMain(key, buffer, token)
       }
     } catch (e) {
-      console.warn('[建物] タイルの読み込みに失敗', key, e)
-      this.problem = `タイル ${key} の読み込みに失敗`
-      this.pending.delete(key)
+      if (this.pending.get(key)?.token === token) this.pending.delete(key)
+      if (!this.disposed) this.recordFailure(key, 'タイルの読み込みに失敗', e)
     }
   }
 
-  private buildOnMain(key: string, buffer: ArrayBuffer): void {
+  private buildOnMain(key: string, buffer: ArrayBuffer, token: number): void {
+    this.pending.set(key, { stage: 'build', since: performance.now(), token })
     // 画面が固まらないよう、次の空き時間に1枚ずつ作る
     setTimeout(() => {
+      if (this.disposed || this.pending.get(key)?.token !== token) return
       try {
         this.onBuilt(buildTile(key, buffer))
       } catch (e) {
-        console.warn('[建物] 形状を作れませんでした', key, e)
-        this.pending.delete(key)
+        if (this.pending.get(key)?.token === token) this.pending.delete(key)
+        this.recordFailure(key, '形状を作れませんでした', e)
       }
     }, 0)
   }
 
+  /** Worker からの返答。タイル単位の失敗は Worker を無効化せず再試行に回す */
+  private onWorkerReply(r: BuildingResponse): void {
+    if (this.disposed) return
+    if ('error' in r) {
+      this.pending.delete(r.key)
+      this.recordFailure(r.key, '形状を作れませんでした', r.error)
+      return
+    }
+    this.onBuilt(r)
+  }
+
   private onBuilt(r: BuildingResult): void {
     this.pending.delete(r.key)
-    if (this.loaded.has(r.key)) return
+    if (this.disposed || this.loaded.has(r.key)) return
+    this.failed.delete(r.key)
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(r.position, 3))
     g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3, true))
@@ -379,8 +445,11 @@ export class Buildings {
     interface Bucket {
       geo: THREE.BufferGeometry
       mat: THREE.Material
-      mats: THREE.Matrix4[]
-      cols: THREE.Color[]
+      /** インスタンス行列の要素（16個/件）をそのまま並べたもの。
+       * Matrix4/Color を件数分 clone しない（上限9,000件級・メインスレッド） */
+      mats: number[]
+      /** インスタンス色の要素（3個/件） */
+      cols: number[]
     }
     const buckets: Bucket[] = [
       { geo: this.propGeo, mat: this.propMat, mats: [], cols: [] },
@@ -404,8 +473,9 @@ export class Buildings {
       pos.set(x, y, z)
       scl.set(sx, sy, sz)
       propCount++
-      b.mats.push(m.compose(pos, q, scl).clone())
-      b.cols.push(col.clone())
+      const el = m.compose(pos, q, scl).elements
+      for (let i = 0; i < 16; i++) b.mats.push(el[i])
+      b.cols.push(col.r, col.g, col.b)
     }
     const col = new THREE.Color()
     const gray = (v: number, warm = 0) => col.setRGB(v + warm, v, v - warm * 0.6)
@@ -588,11 +658,9 @@ export class Buildings {
     const out: THREE.InstancedMesh[] = []
     for (const b of buckets) {
       if (b.mats.length === 0) continue
-      const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.mats.length)
-      b.mats.forEach((mm, i) => {
-        mesh.setMatrixAt(i, mm)
-        mesh.setColorAt(i, b.cols[i])
-      })
+      const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.mats.length / 16)
+      ;(mesh.instanceMatrix.array as Float32Array).set(b.mats)
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(b.cols), 3)
       // 屋上の設備の影は屋根の上にしか落ちず、街路からはほぼ見えないので落とさない
       // （タイルごとに最大4回の影描画を省く。建物本体の影は従来どおり）
       mesh.castShadow = false
@@ -626,7 +694,13 @@ export class Buildings {
   }
 
   dispose(): void {
+    // 先に印を付けて、進行中の取得・タイマー・Worker の返答を全て捨てる
+    this.disposed = true
+    this.pending.clear()
+    this.failed.clear()
+    this.pendingWorkCount = 0
     this.worker?.terminate()
+    this.worker = null
     for (const t of [...this.loaded.values()]) this.unload(t)
     this.cityLandmarks.dispose()
     this.beacon.dispose()
