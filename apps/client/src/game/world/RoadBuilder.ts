@@ -53,6 +53,8 @@ import { evenlySpacedPositions } from './lampSpacing.ts'
 import { farSurfaceNeeded, roadBuildBudget, roadDisposeBudget, roadKeepMarginM, roadPendingCount } from './roadRetention.ts'
 import { setLiteDataGating } from './dataGating.ts'
 import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
+// Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
+import { enhancePoolMaterial, enhanceRoadMaterial, setAsphaltEnvironment, setAsphaltQuality } from './asphalt/index.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -682,6 +684,15 @@ export class RoadBuilder {
       polygonOffsetFactor: -6,
       polygonOffsetUnits: -6,
     })
+    // Muse 20 接続: 街灯プールの解析配光と、標示・交差点床の質感。
+    // ライト・描画パスは増やさず、既存マテリアルへシェーダーを差し込むだけ
+    enhancePoolMaterial(this.poolMat)
+    enhancePoolMaterial(this.tunnelPoolMat, { tunnel: true })
+    enhanceRoadMaterial(this.junctionMat, { kind: 'primary' })
+    for (const m of [this.zebraMat, this.dashMat, this.taperMat, this.crosswalkMat,
+      this.junctionMarkMat, this.arrowMat, this.bikeLaneMat, this.redPaveMat, this.jointMat]) {
+      enhanceRoadMaterial(m, { markingOnly: true, autoWet: false })
+    }
     this.layout = new RoadLayout(net, (x, z) => this.groundY(x, z))
     this.indexTiles()
   }
@@ -871,6 +882,11 @@ export class RoadBuilder {
         m.normalMap = null
         m.envMapIntensity = 0
       }
+      // Muse 20 接続: 道路種別・トンネル・橋梁・幅を渡して質感を分ける
+      enhanceRoadMaterial(m, {
+        kind: e.kind, tunnel: e.tunnel, bridge: e.bridge,
+        widthM: e.width, lanes: e.oneway ? e.lanes : Math.max(2, e.lanes),
+      })
       this.surfaceMats.set(key, m)
       this.applyLiteRoadGlow(m)
     }
@@ -1479,6 +1495,7 @@ export class RoadBuilder {
    * 消えない（画質を下げても表示は残る。次回起動から効く）。
    */
   setLite(on: boolean): void {
+    setAsphaltQuality(on) // Muse 20: 低画質は粗いスケールのみ（粒はアルベドに残る）
     setLiteDataGating(on)
     if (this.lite === on) return
     this.lite = on
@@ -1704,9 +1721,13 @@ export class RoadBuilder {
     this.headMat.color.setScalar(0.12 + 0.88 * on)
     // 視線誘導標の反射板は夜にヘッドライトで光って見える
     this.delineatorMat.color.setScalar(0.5 + 0.85 * on)
-    this.poolMat.opacity = 0.075 * on
+    // Muse 20: 解析配光は灯具直下に寄り街灯間が暗くなるため、平均の明るさが
+    // 従来と大きく変わらないよう濃さを上げる。トンネルは昼も点灯したまま
+    this.poolMat.opacity = 0.09 * on
     this.poolMat.visible = this.lightPoolsEnabled && on > 0.02
+    this.tunnelPoolMat.opacity = 0.11
     const lampOn = Math.max(on, Math.min(1, Math.max(0, tunnel)))
+    setAsphaltEnvironment({ night: on, shelter: Math.min(1, Math.max(0, tunnel)) }) // Muse 20 接続
     // 路面標示の再帰反射（横断歩道・停止線・斜め白線が夜とトンネルで浮かぶ。
     // 0.05 はブルーム閾値・店看板上限より桁違いに下で、白飛びしない）
     const markingGlow = 0.05 * lampOn

@@ -60,6 +60,8 @@ export class WetRoadReflection {
         /** 今降っている強さ 0〜1（濡れの増え方から推定。波紋は雨中だけ） */
         uRaining: { value: 0 },
         uNight: { value: 0 },
+        /** 雨が直接当たらない度合い 0〜1（トンネル内・高架下。setShelter で設定） */
+        uShelter: { value: 0 },
         uTime: { value: 0 },
         uCenter: { value: new THREE.Vector3() },
         uExtent: { value: extent },
@@ -81,7 +83,18 @@ export class WetRoadReflection {
         uniform float uWet;
         uniform float uRaining;
         uniform float uNight;
+        uniform float uShelter;
         uniform float uTime;
+        float aspHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float aspNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(aspHash(i), aspHash(i + vec2(1.0, 0.0)), u.x),
+                     mix(aspHash(i + vec2(0.0, 1.0)), aspHash(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
         uniform vec3 uCenter;
         uniform float uExtent;
         varying vec4 vUv4;
@@ -96,11 +109,13 @@ export class WetRoadReflection {
           vec2 uv = vUv4.xy / max(vUv4.w, 1e-4) + ripple;
           if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
           // 縦方向に少しにじませて、濡れた路面の伸びた映り込みらしくする
+          // 濡れるほど縦の伸びが長くなる（水膜の鏡面反射）
+          float stretch = 0.003 + 0.011 * uWet;
           vec4 col = texture2D(tReflect, uv) * 0.4;
-          col += texture2D(tReflect, uv + vec2(0.0, 0.004)) * 0.2;
-          col += texture2D(tReflect, uv - vec2(0.0, 0.004)) * 0.2;
-          col += texture2D(tReflect, uv + vec2(0.0, 0.010)) * 0.1;
-          col += texture2D(tReflect, uv - vec2(0.0, 0.010)) * 0.1;
+          col += texture2D(tReflect, uv + vec2(0.0, stretch * 0.4)) * 0.2;
+          col += texture2D(tReflect, uv - vec2(0.0, stretch * 0.4)) * 0.2;
+          col += texture2D(tReflect, uv + vec2(0.0, stretch)) * 0.1;
+          col += texture2D(tReflect, uv - vec2(0.0, stretch)) * 0.1;
           if (col.a <= 0.001) discard;
           // 灯りの芯の明るさの頭を抑える（映り込みが白飛びして
           // ブルームでにじまないよう、明るい所ほど圧縮する）
@@ -116,13 +131,19 @@ export class WetRoadReflection {
           // 閾値は濡れ具合で動き、乾くにつれて水たまりが縮んでいく。
           // 濃さの上限（wetReflectionStrength）とソフトクリップは従来どおり
           vec2 puddleP = vWorld.xz;
-          float puddle = sin(puddleP.x * 0.9 + sin(puddleP.y * 0.7) * 1.8)
-            * sin(puddleP.y * 0.83 + sin(puddleP.x * 0.61) * 1.6);
-          puddle += 0.55 * sin(puddleP.x * 2.7 + 1.3) * sin(puddleP.y * 2.45 - 0.7);
-          float puddleLo = 0.55 - 0.95 * uWet;
-          float puddleCore = smoothstep(puddleLo, puddleLo + 0.9, puddle);
-          // 水たまりの外も薄く湿って映る（全面が鏡にはしない）
-          float puddleMask = 0.3 + 0.7 * puddleCore;
+          // 水たまりの形: 周期の合わない値ノイズ2スケール＋方向性のある伸び。
+          // 正弦波の積だと規則的な格子模様になるため使わない。
+          // 排水性舗装（首都高）は雨水が空隙へ抜けるので、全面が鏡にはならず
+          // 低所と排水不良部だけが強く映る（asphaltCore.puddleMask と同じ考え方）
+          float puddleN = aspNoise(puddleP * 0.13) * 0.55
+            + aspNoise(puddleP * 0.045 + 31.7) * 0.30
+            + aspNoise(vec2(puddleP.x * 0.05 + puddleP.y * 0.11,
+                            puddleP.y * 0.05 - puddleP.x * 0.11)) * 0.15;
+          float wetEff = uWet * (1.0 - 0.85 * uShelter);
+          float puddleLo = 1.25 - wetEff * 0.75;
+          float puddleCore = smoothstep(puddleLo, puddleLo + 0.28, puddleN);
+          // 水たまりの外は薄く湿って映るだけ（下限は濡れ具合で変わる）
+          float puddleMask = (0.10 + 0.22 * wetEff) + 0.78 * puddleCore;
           float a = col.a * uStrength * fade * (0.35 + 0.65 * fresnel) * puddleMask;
           // 雨粒の波紋リング（雨が降っている間だけ。水たまりの中に限る）。
           // セルごとに中心と位相をずらし、2つの大きさで規則性を消す
@@ -266,6 +287,14 @@ export class WetRoadReflection {
     renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
     renderer.setRenderTarget(prevTarget)
     for (const o of hidden) o.visible = true
+  }
+
+  /**
+   * 雨が直接当たらない度合い（トンネル内・高架下は1に近い）。
+   * 任意接続: 呼ばなければ従来どおり全面が濡れる扱い。
+   */
+  setShelter(shelter: number): void {
+    this.material.uniforms.uShelter.value = Math.min(1, Math.max(0, shelter))
   }
 
   /** 濃さだけ更新する（反射画像を撮らないフレーム用） */
