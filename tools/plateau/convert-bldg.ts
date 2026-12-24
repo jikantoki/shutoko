@@ -12,6 +12,8 @@
  *   （登録簿 tools/plateau/sources.json、棚卸し npm run data:plateau-inventory）
  *   用途の推定（任意）: --landuse apps/client/public/data/landuse/landuse.json
  *                        --shops apps/client/public/data/shops/shops.json
+ *                        --facilities apps/client/public/data/facilities/facilities.json
+ *                        （施設POIが足元内にある建物だけ詳細分類に使う）
  *   この PLATEAU データ（2022年版・東京23区）には用途属性が入っていないため、
  *   bldg:usage がない建物は土地利用と店の場所から用途を推定する。
  *   PLATEAU が無い自治体の補完（任意）:
@@ -32,7 +34,8 @@
  *   u32 'BLU1' / u32 建物数
  *   建物ごと: u16 点の数 n / u16 高さ（0.1m単位） / u16 用途フィールド / f32 x, f32 z を n 組
  *   用途フィールドは下位4bitが用途クラス、上位に建物分類（一軒家／アパート寄り／
- *   マンション寄り／その他）・規模・確度を詰める（packages/shared/src/buildingClass.ts）。
+ *   マンション寄り／その他）・規模・確度・公共施設詳細分類（bits11-15、
+ *   packages/shared/src/publicFacility.ts）を詰める（buildingClass.ts）。
  *   旧クライアントは &15 で用途だけ読むため後方互換。旧形式 BLD1 は用途なし
  *
  * ---- LOD2 の形式（BLU3。旧 BLU2 / BLD2 もクライアントは読める）----
@@ -53,6 +56,15 @@ import {
   type BuildingClass,
   type StructureKind,
 } from '../../packages/shared/src/buildingClass.ts'
+import {
+  classifyPublicFacility,
+  kindFromFacilityCategory,
+  kindFromName,
+  kindFromUsage,
+  kindWithinSite,
+  PF_HOSPITAL,
+  PUBLIC_FACILITY_NAMES,
+} from '../../packages/shared/src/publicFacility.ts'
 import { cacheNameFor, isBuildingGmlPath } from './sourceRegistry.ts'
 
 export const TILE_SIZE = 500
@@ -61,7 +73,8 @@ const UNIT = 0.02
 /** LOD2 のタイル原点はタイルの角から少し外側（はみ出す建物があるため） */
 const MARGIN = 100
 // v6: 用途コードの対応表修正＋階数・構造・建物分類の追加で再変換させる
-const CACHE_VERSION = 'v6'
+// v7: 公共施設詳細分類（publicFacilityKind）の追加で再変換させる（R4 Muse52）
+const CACHE_VERSION = 'v7'
 
 const args = process.argv.slice(2)
 const [srcDir, outRoot] = args
@@ -75,6 +88,7 @@ const landusePath = optPath('--landuse')
 const shopsPath = optPath('--shops')
 const osmBuildingsPath = optPath('--osm-buildings')
 const osmSupplementPath = optPath('--osm-supplement')
+const facilitiesPath = optPath('--facilities')
 if (!srcDir || !outRoot) {
   console.error('使い方: node tools/plateau/convert-bldg.ts <CityGMLのフォルダ> <出力フォルダ（public/data）> [--max-seconds 秒]')
   process.exit(1)
@@ -99,6 +113,10 @@ interface Building {
   osmKind: number
   /** 建物分類（一軒家／アパート寄り／マンション寄り／その他）・規模・確度。推定後に確定 */
   bclass: BuildingClass
+  /** 公共施設詳細分類（publicFacility.ts。0=none。推定後に確定） */
+  publicKind: number
+  /** 建物名（CityGML gml:name 等。あれば分類の根拠に使う） */
+  name: string
   /** LOD1 の足元（x, z の並び） */
   xz: number[]
   /** LOD2 の頂点（x, y, z の並び。y は地面からの高さ）。ない建物は空 */
@@ -214,6 +232,30 @@ function usageClass(block: string): number {
   ]
   for (const [w, c] of words) if (v.includes(w)) return c
   return 11
+}
+
+/** CityGML の建物名（gml:name / uro:buildingName 等） */
+function buildingName(block: string): string {
+  const m = /<gml:name[^>]*>([^<]+)<\/gml:name>/.exec(block) ??
+    /<[^>]*buildingName[^>]*>([^<]+)<\//.exec(block)
+  return m ? m[1].trim() : ''
+}
+
+/**
+ * PLATEAU 用途＋建物名から公共施設詳細分類を決める。
+ * 422 文教厚生は学校と病院が混ざるため、名前で分ける（名前が無ければ
+ * 汎用公共のままにし、学校/病院を捏造しない）。421 官公庁は名前で
+ * 市役所/区役所/警察/消防まで分ける。
+ */
+function publicKindFromPlateau(usage: number, name: string): number {
+  const byName = name ? kindFromName(name) : null
+  if (usage === 6 || usage === 7 || usage === 8) {
+    if (byName) return byName.kind
+    return kindFromUsage(usage)?.kind ?? 0
+  }
+  // 用途が住宅・店舗等でも、名前がはっきり公共施設なら名前を優先しない
+  // （「○○小学校前マンション」等の誤変換防止。元の用途を維持する）
+  return 0
 }
 
 /** 地上階数（bldg:storeysAboveGround）。9999 等の不明プレースホルダは 0 */
@@ -414,6 +456,7 @@ function parseFile(file: string): Building[] {
     }
     if (xz.length < 6) continue
     const usage = usageClass(block)
+    const name = buildingName(block)
     out.push({
       height: Math.max(2.5, maxZ - minZ),
       usage,
@@ -422,6 +465,8 @@ function parseFile(file: string): Building[] {
       structure: structureKind(block, cityCodeOf(block)),
       osmKind: 0,
       bclass: { cls: 0, scale: 0, confidence: 0 },
+      publicKind: publicKindFromPlateau(usage, name),
+      name,
       xz,
       pos: new Float32Array(pos),
       idx: new Uint32Array(idx),
@@ -437,7 +482,7 @@ const STRUCTURE_CODES: StructureKind[] = ['unknown', 'wood', 'nonwood', 'firepro
 // ---------------------------------------------------------------
 function encodeCache(list: Building[]): Buffer {
   let size = 8
-  for (const b of list) size += 10 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
+  for (const b of list) size += 11 + b.xz.length * 4 + 8 + b.pos.length * 4 + b.idx.length * 4
   const buf = Buffer.alloc(size)
   let o = 0
   buf.writeUInt32LE(list.length, o); o += 8
@@ -449,7 +494,8 @@ function encodeCache(list: Building[]): Buffer {
     buf.writeUInt8(Math.min(255, b.floors), o + 7)
     buf.writeUInt8(STRUCTURE_CODES.indexOf(b.structure), o + 8)
     buf.writeUInt8(b.osmKind, o + 9)
-    o += 10
+    buf.writeUInt8(b.publicKind & 31, o + 10)
+    o += 11
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
     buf.writeUInt32LE(b.pos.length / 3, o)
     buf.writeUInt32LE(b.idx.length, o + 4)
@@ -472,7 +518,8 @@ function decodeCache(buf: Buffer): Building[] {
     const floors = buf.readUInt8(o + 7)
     const structure = STRUCTURE_CODES[buf.readUInt8(o + 8)] ?? 'unknown'
     const osmKind = buf.readUInt8(o + 9)
-    o += 10
+    const publicKind = buf.readUInt8(o + 10) & 31
+    o += 11
     const xz: number[] = []
     for (let k = 0; k < cnt * 2; k++) { xz.push(buf.readFloatLE(o)); o += 4 }
     const vc = buf.readUInt32LE(o)
@@ -482,7 +529,7 @@ function decodeCache(buf: Buffer): Building[] {
     for (let k = 0; k < vc * 3; k++) { pos[k] = buf.readFloatLE(o); o += 4 }
     const idx = new Uint32Array(ic)
     for (let k = 0; k < ic; k++) { idx[k] = buf.readUInt32LE(o); o += 4 }
-    out.push({ height, usage, usageKnown, floors, structure, osmKind, bclass: { cls: 0, scale: 0, confidence: 0 }, xz, pos, idx })
+    out.push({ height, usage, usageKnown, floors, structure, osmKind, bclass: { cls: 0, scale: 0, confidence: 0 }, publicKind, name: '', xz, pos, idx })
   }
   return out
 }
@@ -500,7 +547,7 @@ function encodeLod1(list: Building[]): Buffer {
   for (const b of list) {
     buf.writeUInt16LE(b.xz.length / 2, o)
     buf.writeUInt16LE(Math.min(65535, Math.round(b.height * 10)), o + 2)
-    buf.writeUInt16LE(packUsageField(b.usage, b.bclass), o + 4)
+    buf.writeUInt16LE(packUsageField(b.usage, b.bclass, b.publicKind), o + 4)
     o += 6
     for (const v of b.xz) { buf.writeFloatLE(v, o); o += 4 }
   }
@@ -627,7 +674,7 @@ if (skipped > 0) {
 
 // ---- 1.5 用途の推定（bldg:usage がない建物向け）----
 // 土地利用の面と店の点を格子に入れて、建物の中心で引けるようにする
-interface LandPoly { k: number; pts: number[] }
+interface LandPoly { k: number; pts: number[]; /** 敷地の公共施設種別（extract_landuse.py の pk。旧データには無い） */ pk?: number }
 const landGrid = new Map<string, LandPoly[]>()
 if (landusePath && existsSync(landusePath)) {
   const data = JSON.parse(readFileSync(landusePath, 'utf8')) as { polygons: LandPoly[] }
@@ -659,17 +706,34 @@ if (shopsPath && existsSync(shopsPath)) {
   }
   console.log(`店 ${data.shops.length} 件を読み込みました`)
 }
-const osmGrid = new Map<string, { x: number; z: number; k: number }[]>()
+const osmGrid = new Map<string, { x: number; z: number; k: number; pk: number }[]>()
 if (osmBuildingsPath && existsSync(osmBuildingsPath)) {
-  const data = JSON.parse(readFileSync(osmBuildingsPath, 'utf8')) as { buildings: [number, number, number][] }
-  for (const [bx, bz, bk] of data.buildings) {
-    const b = { x: bx, z: bz, k: bk }
+  const data = JSON.parse(readFileSync(osmBuildingsPath, 'utf8')) as {
+    buildings: [number, number, number, number?][]
+  }
+  for (const [bx, bz, bk, bpk = 0] of data.buildings) {
+    const b = { x: bx, z: bz, k: bk, pk: bpk }
     const key = `${Math.floor(b.x / 100)}_${Math.floor(b.z / 100)}`
     let list = osmGrid.get(key)
     if (!list) osmGrid.set(key, (list = []))
     list.push(b)
   }
   console.log(`OSM建物 ${data.buildings.length} 件を読み込みました`)
+}
+// 施設POI（--facilities facilities.json）。建物の足元ポリゴン内に点がある
+// 場合だけ、その建物の種別として採用する（近接だけでは変えない）
+const facilityGrid = new Map<string, { x: number; z: number; k: number; name: string }[]>()
+if (facilitiesPath && existsSync(facilitiesPath)) {
+  const data = JSON.parse(readFileSync(facilitiesPath, 'utf8')) as {
+    facilities: { x: number; z: number; k: number; name?: string }[]
+  }
+  for (const f of data.facilities ?? []) {
+    const key = `${Math.floor(f.x / 100)}_${Math.floor(f.z / 100)}`
+    let list = facilityGrid.get(key)
+    if (!list) facilityGrid.set(key, (list = []))
+    list.push({ x: f.x, z: f.z, k: f.k, name: f.name ?? '' })
+  }
+  console.log(`施設POI ${(data.facilities ?? []).length} 件を読み込みました`)
 }
 function pointInPoly(x: number, z: number, pts: number[]): boolean {
   let inside = false
@@ -685,7 +749,7 @@ function inferUsage(b: Building, cx: number, cz: number): number {
   // OSM の建物タグが一番近いもの（25m以内）を最優先する
   {
     const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
-    let best: { x: number; z: number; k: number } | null = null
+    let best: { x: number; z: number; k: number; pk: number } | null = null
     let bestD = 25
     for (let i = -1; i <= 1; i++) {
       for (let j = -1; j <= 1; j++) {
@@ -717,12 +781,85 @@ function inferUsage(b: Building, cx: number, cz: number): number {
       case 2: return 10 // 工業・倉庫 → 工場
       case 3: return b.height >= 25 ? 4 : 3 // 商業 → 店舗／業務
       case 4: return b.height >= 12 ? 2 : 1 // 住宅地 → 共同住宅／住宅
-      case 5: return 7 // 学校・病院 → 教育
+      case 5: {
+        // 学校・病院などの敷地。pk があれば学校と病院を分ける
+        // （旧データは pk 無しで従来どおり教育。混同は pk 付き再生成で解消）
+        const pk = polys[i].pk ?? 0
+        if (pk === PF_HOSPITAL || pk === 16 || pk === 17) return 6 // 病院・診療所 → 文化厚生
+        if (pk === 13 || pk === 14 || pk === 15 || pk === 11 || pk === 9) return 8 // 官公庁
+        return 7 // 学校等 → 教育
+      }
       case 6: return 9 // 鉄道用地 → 運輸倉庫
       default: return 0
     }
   }
   return 0
+}
+
+/**
+ * 公共施設詳細分類を確定する（R4 Muse52）。
+ * 優先順: 既に直接根拠で決まっている分 > 施設POIが足元内 > OSM建物点が足元内 >
+ * 施設敷地（landuse pk）内 > 用途クラスからの汎用フォールバック。
+ * 近いだけの施設では変えない（隣のマンション・住宅の誤変換防止）。
+ */
+function finalizePublicKind(b: Building, cx: number, cz: number): void {
+  if (b.publicKind > 0 && b.usageKnown) return
+  const area = footprintArea(b.xz)
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+  for (let i = 0; i + 1 < b.xz.length; i += 2) {
+    minX = Math.min(minX, b.xz[i]); maxX = Math.max(maxX, b.xz[i])
+    minZ = Math.min(minZ, b.xz[i + 1]); maxZ = Math.max(maxZ, b.xz[i + 1])
+  }
+  const aspect = Math.max(maxX - minX, maxZ - minZ) / Math.max(1, Math.min(maxX - minX, maxZ - minZ))
+  // 施設POIが足元ポリゴン内にある場合だけ採用
+  {
+    const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const f of facilityGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          if (!pointInPoly(f.x, f.z, b.xz)) continue
+          const byCat = kindFromFacilityCategory(f.k, f.name)
+          if (!byCat) continue
+          // 学校敷地内の体育館・付属棟は規模で分ける
+          const inSite = kindWithinSite({
+            siteKind: byCat.kind, name: f.name, area, height: b.height, aspect,
+          })
+          b.publicKind = inSite?.kind ?? byCat.kind
+          return
+        }
+      }
+    }
+  }
+  // OSM建物タグの中心点が足元内にある場合だけ採用（直接タグ付け相当）
+  {
+    const gx = Math.floor(cx / 100), gz = Math.floor(cz / 100)
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const o of osmGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          if (o.pk > 0 && pointInPoly(o.x, o.z, b.xz)) {
+            b.publicKind = o.pk
+            return
+          }
+        }
+      }
+    }
+  }
+  // 施設敷地ポリゴン内（landuse pk）
+  {
+    const polys = landGrid.get(`${Math.floor(cx / 500)}_${Math.floor(cz / 500)}`) ?? []
+    for (let i = polys.length - 1; i >= 0; i--) {
+      const pk = polys[i].pk ?? 0
+      if (pk <= 0 || !pointInPoly(cx, cz, polys[i].pts)) continue
+      const inSite = kindWithinSite({ siteKind: pk, name: b.name, area, height: b.height, aspect })
+      if (inSite) {
+        b.publicKind = inSite.kind
+        return
+      }
+    }
+  }
+  if (b.publicKind === 0) {
+    b.publicKind = classifyPublicFacility({ usage: b.usage, name: b.name }).kind
+  }
 }
 
 // ---- 2. タイルに振り分け ----
@@ -733,6 +870,7 @@ interface Tile {
 const tiles = new Map<string, Tile>()
 const classStats = [0, 0, 0, 0, 0]
 const confidenceStats = [0, 0, 0]
+const publicKindStats = new Array(PUBLIC_FACILITY_NAMES.length).fill(0) as number[]
 let total = 0
 let total2 = 0
 let tris = 0
@@ -746,9 +884,11 @@ for (const f of files) {
       cz += b.xz[i * 2 + 1]
     }
     b.usage = inferUsage(b, cx / n, cz / n)
+    finalizePublicKind(b, cx / n, cz / n)
     finalizeClass(b)
     classStats[b.bclass.cls]++
     confidenceStats[b.bclass.confidence]++
+    publicKindStats[b.publicKind]++
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
     if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
@@ -772,11 +912,11 @@ if (osmSupplementPath) {
     process.exit(1)
   }
   const data = JSON.parse(readFileSync(osmSupplementPath, 'utf8')) as {
-    // [高さ, 用途クラス, 足元, OSM種類コード?, 階数?]（後ろ2つは旧形式では無い）
-    buildings: [number, number, number[], number?, number?][]
+    // [高さ, 用途クラス, 足元, OSM種類コード?, 階数?, 公共施設種別?]（後ろは旧形式では無い）
+    buildings: [number, number, number[], number?, number?, number?][]
   }
   let added = 0
-  for (const [height, usage, xz, osmKind = 0, floors = 0] of data.buildings) {
+  for (const [height, usage, xz, osmKind = 0, floors = 0, publicKind = 0] of data.buildings) {
     if (!Number.isFinite(height) || xz.length < 6) continue
     const b: Building = {
       height: Math.max(2.5, height),
@@ -786,6 +926,8 @@ if (osmSupplementPath) {
       structure: 'unknown',
       osmKind,
       bclass: { cls: 0, scale: 0, confidence: 0 },
+      publicKind,
+      name: '',
       xz,
       pos: new Float32Array(),
       idx: new Uint32Array(),
@@ -797,9 +939,11 @@ if (osmSupplementPath) {
       cz += xz[i * 2 + 1]
     }
     b.usage = inferUsage(b, cx / n, cz / n)
+    finalizePublicKind(b, cx / n, cz / n)
     finalizeClass(b)
     classStats[b.bclass.cls]++
     confidenceStats[b.bclass.confidence]++
+    publicKindStats[b.publicKind]++
     const key = `${Math.floor(cx / n / TILE_SIZE)}_${Math.floor(cz / n / TILE_SIZE)}`
     let t = tiles.get(key)
     if (!t) tiles.set(key, (t = { lod1: [], lod2: [] }))
@@ -826,6 +970,13 @@ for (const [key, t] of tiles) {
 writeFileSync(join(out1, 'index.json'), JSON.stringify(index))
 console.log(
   `建物 ${total} 棟（LOD2 ${total2} 棟・${(tris / 1e6).toFixed(2)}百万三角形・${(bytes2 / 1e6).toFixed(1)}MB）/ タイル ${tiles.size} 枚 → ${outRoot}（${((Date.now() - t0) / 1000).toFixed(0)}秒）`,
+)
+console.log(
+  '公共施設詳細分類: ' +
+    PUBLIC_FACILITY_NAMES.map((n, i) => (publicKindStats[i] ? `${n} ${publicKindStats[i]}` : ''))
+      .filter(Boolean)
+      .join(' / ') +
+    ' 棟',
 )
 console.log(
   `建物分類: 不明 ${classStats[0]} / 一軒家 ${classStats[1]} / アパート寄り ${classStats[2]} / ` +

@@ -9,8 +9,13 @@
  * （packages/shared/src/buildingClass.ts）。規模（seed2 の次の2bit）も窓間隔等に反映する。
  * 用途が不明な建物は高さと乱数で選ぶ（高い建物ほどオフィス・ガラス張りが多い）。
  *   分類: 一軒家→13・5・12 / アパート寄り→14・5 / マンション寄り→3・7・11
- *   用途: 3 店舗→4 / 4 業務→0・1・2 / 5 宿泊→0・1 /
- *         6 文化厚生・7 教育・8 官公庁→0・1 / 9 運輸倉庫・10 工場→6
+ *   用途: 3 店舗→4 / 4 業務→0・1・2 / 5 宿泊→0・1 / 9 運輸倉庫・10 工場→6
+ * 公共施設（R4 Muse52）: seed2 の5bit詳細分類（publicFacilityKind）で
+ *   17〜19 校舎3系統 / 20 体育館 / 21 消防署 / 22 警察署 / 23 交番 /
+ *   24 庁舎 / 25 病院 / 26 図書館・公民館 / 27 公営住宅 / 28 学校付属棟
+ * の専用外壁に切り替える（publicFacilities/facade.glsl.ts）。詳細分類が無い
+ * 旧データは用途6/7/8から汎用公共施設として同じ系統に入る。公共施設では
+ * 1階店舗・バルコニー・住宅カーテン・繁華街広告（busy）を出さない。
  *
  *   0 オフィス     … 格子状の窓
  *   1 連続窓       … 横一列につながった窓（白いパネル）
@@ -74,11 +79,14 @@ import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
 import { TERRAIN_GLSL } from './Terrain.ts'
 import { CITY_DISTRICT_GLSL } from './cityDistrict.ts'
+import { PUBLIC_FACADE_GLSL } from './publicFacilities/facade.glsl.ts'
 
 export const FACADE_NAMES = [
   'オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫',
   'タイル張り', '石張り', '金属パネル', 'フィン付きガラス', '打ちっぱなし', 'レンガ',
   '一軒家', 'アパート', '立体駐車場', '大型倉庫・商業施設',
+  '校舎A（旧）', '校舎B（改修済み）', '校舎C（新RC）', '体育館', '消防署', '警察署',
+  '交番', '庁舎', '病院', '図書館・公民館', '公営住宅', '学校付属棟',
 ]
 
 const vertexShader = /* glsl */ `
@@ -238,6 +246,7 @@ const fragmentShader = /* glsl */ `
   }
 
   ${CITY_DISTRICT_GLSL}
+  ${PUBLIC_FACADE_GLSL}
   // 分類と用途クラスで外壁パターンを選ぶ（不明なときは高さと乱数）。r / r2 は建物ごとの乱数
   //   0 オフィス / 1 連続窓 / 2 ガラス張り / 3 マンション / 4 雑居ビル / 5 低層タイル / 6 工場・倉庫
   //   7 タイル張り / 8 石張り / 9 金属パネル / 10 フィン付きガラス / 11 打ちっぱなし / 12 レンガ
@@ -259,8 +268,9 @@ const fragmentShader = /* glsl */ `
       return r < 0.42 ? 0 : (r < 0.62 ? 1 : (r < 0.78 ? 8 : (r < 0.9 ? 9 : 7)));
     }
     if (u == 5) return r < 0.45 ? 1 : (r < 0.68 ? 0 : (r < 0.86 ? 8 : 7));         // 宿泊
-    if (u == 6 || u == 7 || u == 8)                                                // 文化厚生・教育・官公庁
-      return r < 0.4 ? 1 : (r < 0.62 ? 8 : (r < 0.82 ? 0 : 11));
+    if (u == 7) return r < 0.38 ? 17 : (r < 0.74 ? 18 : 19);                       // 教育→校舎
+    if (u == 8) return 24;                                                          // 官公庁→庁舎
+    if (u == 6) return 26;                                                          // 文化厚生→汎用公共
     if (u == 9 || u == 10) return r < 0.68 ? 6 : 9;                                 // 運輸倉庫・工場
     if (h >= 60.0) return r < 0.38 ? 2 : (r < 0.58 ? 10 : (r < 0.84 ? 0 : 1));
     if (h >= 20.0) return r < 0.24 ? 0 : (r < 0.4 ? 1 : (r < 0.5 ? 2 : (r < 0.66 ? 3 : (r < 0.8 ? 7 : (r < 0.9 ? 8 : 9)))));
@@ -318,6 +328,14 @@ const fragmentShader = /* glsl */ `
       // 立体駐車場のスラブ縁
       return -0.8 * gridLine(vec2(uv.x / 7.5, uv.y / floorH), 0.02);
     }
+    if (style >= 17) {
+      // 公共施設: 吹付/タイルの細かい目地＋階ごとの梁・柱の凹凸
+      float joint = style == 19 || style == 25
+        ? gridLine(vec2(uv.x / 1.8, uv.y / 0.9), 0.008)
+        : gridLine(uv / vec2(0.3, 0.15), 0.04);
+      float frame = gridLine(vec2(uv.x / bayW, uv.y / floorH), 0.02);
+      return -0.45 * joint - 0.7 * frame;
+    }
     // その他（オフィス・連続窓・マンション・雑居ビル）: 階ごとのスラブと縦の目地
     return -0.8 * gridLine(vec2(uv.x / 3.6, uv.y / floorH), 0.012);
   }
@@ -344,10 +362,16 @@ const fragmentShader = /* glsl */ `
     float sd = floor(vSeed * 4096.0 + 0.5) / 4096.0; // 建物ごとの乱数（4bit。パターン選択用）
     // seed2（16bit）から建物ごとに独立した乱数を4つ作る（B4。低画質では使わない）
     float sd2 = floor(vSeed2 + 0.5);
-    // seed2 上位3bit=建物分類、次の2bit=規模、残り11bit=乱数
+    // seed2 上位3bit=建物分類、次の2bit=規模、次の5bit=公共施設詳細分類、残り6bit=乱数
     int bcls = int(floor(sd2 / 8192.0) + 0.5);
     int bscale = int(floor(mod(sd2, 8192.0) / 2048.0) + 0.5);
-    float sd2r = mod(sd2, 2048.0);
+    int pubKind = int(floor(mod(sd2, 2048.0) / 64.0) + 0.5);
+    float sd2r = mod(sd2, 64.0);
+    // 詳細分類が無い経路（ランドマーク等）でも用途6/7/8は汎用公共施設にする
+    if (pubKind == 0) {
+      int u0 = int(vUsage + 0.5);
+      pubKind = u0 == 7 ? 23 : (u0 == 8 ? 13 : (u0 == 6 ? 22 : 0));
+    }
     #ifndef LITE
     float rA = hash(vec3(sd2r * 0.25, 11.0, 3.0));
     float rB = hash(vec3(sd2r * 0.25, 23.0, 7.0));
@@ -385,6 +409,19 @@ const fragmentShader = /* glsl */ `
   float litScale = mix(residual, 1.0, act);
   // 1階店舗の発光（看板帯・袖看板・入口）は住宅以外の既定10:00-20:00
   float shopLit = mix(0.04, 1.0, actWork);
+  // 公共施設の夜間（R4 Muse52）: 学校・庁舎は大半消灯＋職員室の偏り、
+  // 消防・警察・病院は一部点灯、交番は室内灯。act は smoothstep で徐々に
+  // 変わるため一斉点滅はしない。店舗発光は出さない。
+  if (pubKind > 0) {
+    float pubAct = (pubKind == 9 || pubKind == 10 || pubKind == 11 || pubKind == 12 ||
+        pubKind == 16 || pubKind == 24)
+      ? max(actWork, 0.55)
+      : publicIsSchool(pubKind) ? actSchool
+      : (pubKind == 13 || pubKind == 14 || pubKind == 15) ? actOffice
+      : actWork;
+    litScale = mix(publicNightResidual(pubKind), 1.0, pubAct);
+    shopLit = 0.0;
+  }
     int style = pickStyle(bh, hash(vec3(sd * 57.0, 2.0, 8.0)), hash(vec3(sd * 23.0, 6.0, 1.0)), vUsage, bcls, bscale);
     // ---- 街のにぎやかさ（秋葉原・新宿などの繁華街ほど 1）。住宅・倉庫・低い建物は控えめ ----
     float busy = texture2D(bustleMap, (vWorld.xz - bustleOrigin) / bustleSize).r;
@@ -442,6 +479,13 @@ const fragmentShader = /* glsl */ `
     if (baySide > 0.35 && usage == 0 && bcls == 0 && bh < 22.0
         && hash(vec3(sd * 97.0, 8.0, 4.0)) < baySide * 0.55) {
       style = hash(vec3(sd * 101.0, 3.0, 6.0)) < 0.6 ? 6 : 9;
+    }
+    // 公共施設は地区・繁華街の上書きより優先する（R4 Muse52）。
+    // 商業広告・店舗・バルコニーは出さない（busy=0 で看板系統も止まる）。
+    if (pubKind > 0) {
+      int pubStyle = publicStyleForKind(pubKind, hash(vec3(sd * 16.0, 1.0, 4.0)));
+      if (pubStyle >= 17) style = pubStyle;
+      busy = 0.0;
     }
     float v1 = hash(vec3(sd * 91.0, 1.0, 2.0));
     float v2 = hash(vec3(sd * 17.0, 3.0, 1.0));
@@ -556,12 +600,67 @@ const fragmentShader = /* glsl */ `
       wallCol = v2 < 0.5 ? mix(vec3(0.52, 0.52, 0.5), vec3(0.46, 0.48, 0.5), v1)
                          : mix(vec3(0.5, 0.47, 0.42), vec3(0.44, 0.45, 0.47), v1);
       shops = 0.0; balcony = 0.0; homeLike = 0.0; metal = 0.55;
+    } else if (style >= 17) {
+      // 公共施設専用（R4 Muse52。寸法・素材は publicFacilities/materials.ts と対応）
+      shops = 0.0; balcony = 0.0; homeLike = 0.0;
+      if (style == 17) {        // 校舎A: 吹付タイル・黄ばみ
+        floorH = 3.6; bayW = 3.6; win = vec4(0.06, 0.94, 0.34, 0.86);
+        wallCol = mix(vec3(0.56, 0.52, 0.44), vec3(0.52, 0.5, 0.43), v2);
+      } else if (style == 18) { // 校舎B: 改修済み淡ベージュ
+        floorH = 3.6; bayW = 3.6; win = vec4(0.06, 0.94, 0.34, 0.86);
+        wallCol = mix(vec3(0.61, 0.58, 0.51), vec3(0.58, 0.56, 0.5), v2);
+      } else if (style == 19) { // 校舎C: 新RC灰白パネル
+        floorH = 3.7; bayW = 3.6; win = vec4(0.07, 0.93, 0.32, 0.87);
+        wallCol = mix(vec3(0.59, 0.6, 0.59), vec3(0.55, 0.57, 0.57), v2);
+      } else if (style == 20) { // 体育館: 無窓壁＋上部採光窓（1層として扱う）
+        floorH = max(bh, 6.0); bayW = 3.6; win = vec4(0.08, 0.92, 0.64, 0.88);
+        wallCol = mix(vec3(0.59, 0.56, 0.48), vec3(0.55, 0.53, 0.47), v2);
+        metal = 0.25;
+      } else if (style == 21) { // 消防署: 白灰
+        floorH = 3.8; bayW = 3.7; win = vec4(0.18, 0.82, 0.32, 0.82);
+        wallCol = mix(vec3(0.6, 0.61, 0.61), vec3(0.56, 0.58, 0.59), v2);
+      } else if (style == 22) { // 警察署: ベージュ/茶タイル
+        floorH = 3.8; bayW = 3.0; win = vec4(0.2, 0.8, 0.3, 0.8);
+        wallCol = v2 < 0.55 ? mix(vec3(0.55, 0.5, 0.43), vec3(0.51, 0.46, 0.4), v1)
+                             : mix(vec3(0.5, 0.44, 0.38), vec3(0.46, 0.41, 0.36), v1);
+      } else if (style == 23) { // 交番: 白/グレー・正面ガラス寄り
+        floorH = 3.1; bayW = 2.6; win = vec4(0.12, 0.88, 0.3, 0.84);
+        wallCol = mix(vec3(0.61, 0.62, 0.61), vec3(0.57, 0.59, 0.59), v2);
+      } else if (style == 24) { // 庁舎: 水平連続窓
+        floorH = 3.9; bayW = 3.2; win = vec4(0.08, 0.92, 0.3, 0.82);
+        wallCol = v2 < 0.5 ? mix(vec3(0.57, 0.54, 0.48), vec3(0.53, 0.51, 0.46), v1)
+                           : mix(vec3(0.55, 0.55, 0.53), vec3(0.51, 0.52, 0.51), v1);
+      } else if (style == 25) { // 病院: 白/クリーム
+        floorH = 3.7; bayW = 3.0; win = vec4(0.16, 0.84, 0.32, 0.84);
+        wallCol = mix(vec3(0.63, 0.62, 0.58), vec3(0.6, 0.6, 0.56), v2);
+      } else if (style == 26) { // 図書館・公民館
+        floorH = 3.8; bayW = 3.4; win = vec4(0.1, 0.9, 0.28, 0.84);
+        wallCol = mix(vec3(0.56, 0.52, 0.46), vec3(0.52, 0.5, 0.45), v2);
+      } else if (style == 27) { // 公営住宅
+        floorH = 2.9; bayW = 3.4; win = vec4(0.14, 0.66, 0.34, 0.88);
+        wallCol = mix(vec3(0.57, 0.55, 0.5), vec3(0.53, 0.52, 0.48), v2);
+        homeLike = 0.55;
+      } else {                  // 28 学校付属棟
+        floorH = 3.2; bayW = 3.0; win = vec4(0.24, 0.76, 0.48, 0.86);
+        wallCol = mix(vec3(0.53, 0.51, 0.46), vec3(0.49, 0.48, 0.44), v2);
+        metal = 0.3;
+      }
+      // 幼稚園・保育園は低層で窓を低く大きく、大学は階高を少し高く
+      if (pubKind == 5 || pubKind == 6) { floorH = 3.2; win = vec4(0.08, 0.92, 0.26, 0.84); }
+      if (pubKind == 4) { floorH = 4.0; }
+      if (pubKind == 17) { floorH = 3.4; bayW = 3.2; }
     }
 
     // 分類による上書き（パターンが他用途寄りでも住まいらしく寄せる）
-    if (bcls == 1) { shops = 0.0; balcony = 0.0; homeLike = 1.0; }
-    if (bcls == 2) { shops = 0.0; balcony = 1.0; homeLike = 1.0; }
-    if (bcls == 3 && style != 15 && style != 16) { balcony = 1.0; homeLike = 1.0; if (usage != 3) shops = 0.0; }
+    if (pubKind == 0) {
+      if (bcls == 1) { shops = 0.0; balcony = 0.0; homeLike = 1.0; }
+      if (bcls == 2) { shops = 0.0; balcony = 1.0; homeLike = 1.0; }
+      if (bcls == 3 && style != 15 && style != 16) { balcony = 1.0; homeLike = 1.0; if (usage != 3) shops = 0.0; }
+    } else {
+      // 公共施設: 店舗・バルコニーを戻さない（公営住宅の homeLike だけ残す）
+      shops = 0.0; balcony = 0.0;
+      if (style != 27) homeLike = 0.0;
+    }
     // 規模: 大きい建物は窓間隔を少し広げて住戸・区画の単位を大きく見せ、
     // 小さい建物は窓をまばらにして一軒家らしくする
     if (bscale >= 2) bayW *= 1.12;
@@ -639,7 +738,9 @@ const fragmentShader = /* glsl */ `
         wall = wallCol * ((lightColor * max(dot(nB, lightDir), 0.0) * shadowMask + ambient) * 0.34);
         // 粗さ: 金属は鋭く、石・タイルは鈍く、コンクリートはほぼ無し
         float rough = style == 9 ? 0.32
-          : (style == 6 ? 0.45 : (style == 8 ? 0.55 : (style == 7 || style == 5 ? 0.7 : 0.85)));
+          : (style == 6 ? 0.45 : (style == 8 ? 0.55 : (style == 7 || style == 5 ? 0.7
+          : (style == 17 ? 0.92 : (style == 19 || style == 25 ? 0.68
+          : (style >= 21 ? 0.78 : 0.85))))));
         float shin = mix(90.0, 8.0, rough);
         float specAmt = mix(0.5, 0.06, rough) * (0.35 + 0.65 * metal + (style == 8 ? 0.3 : 0.0));
         vec3 hv = normalize(lightDir + viewDir);
@@ -699,6 +800,17 @@ const fragmentShader = /* glsl */ `
           float joint = gridLine(vec2(vUv.x / 3.0, vUv.y / 0.18), 0.02);
           float band = style == 14 ? 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.12, fract(vUv.y / floorH))) : 1.0;
           wall *= mix(1.0, siding * band * (1.0 - 0.22 * joint), texFade);
+        } else if (style >= 17) {
+          // 公共施設の素材感: 吹付/リシンの粒状、タイル・パネル目地、波板
+          float speckle = 0.94 + 0.12 * hash21(floor(vUv * 90.0) + sd * 13.0);
+          float joint = style == 19 || style == 25 || style == 24
+            ? gridLine(vec2(vUv.x / 1.8, vUv.y / 0.9), 0.008)
+            : gridLine(vUv / vec2(0.3, 0.15), 0.04);
+          float tileVar = 0.95 + 0.1 * hash(vec3(floor(vUv / vec2(0.3, 0.15)), sd * 3.0));
+          float ribShade = (style == 20 || style == 28)
+            ? 0.88 + 0.2 * smoothstep(0.0, 0.5, fract(vUv.x / 0.34)) * (1.0 - smoothstep(0.5, 1.0, fract(vUv.x / 0.34)))
+            : 1.0;
+          wall *= mix(1.0, speckle * tileVar * ribShade * (1.0 - 0.24 * joint), texFade);
         } else if (style == 4 && v1 > 0.55) {
           vec2 tp = vUv / vec2(0.3, 0.15);
           wall *= mix(1.0, (0.92 + 0.16 * hash(vec3(floor(tp), sd * 3.0))) * (1.0 - 0.26 * gridLine(tp, 0.045)), texFade);
@@ -749,6 +861,14 @@ const fragmentShader = /* glsl */ `
       if (style == 3) density *= 1.3; // マンションは夜に明かりが多い
       if (style == 14) density *= 1.15; // アパートも住戸の明かりが並ぶ
       if (style == 13) density *= 0.8; // 一軒家は窓が少なく明かりも控えめ
+      if (pubKind > 0) {
+        // 職員室・事務室・病棟など「一部の階だけ」点く偏り（均等に光らせない）
+        float staffBias = publicIsSchool(pubKind) || pubKind == 13 || pubKind == 14 || pubKind == 15
+          ? 0.9 : 0.5;
+        density *= mix(1.0, 0.18 + 1.7 * hash(vec3(id.y, sd * 47.0, 2.0)), staffBias * (1.0 - day));
+        if (style == 20 || style == 28) density *= 0.3; // 体育館・付属棟は夜ほぼ消灯
+        if (pubKind == 12) density = max(density, 0.75); // 交番は室内灯
+      }
       if (style == 15) density *= 0.22; // 立体駐車場はデッキの常夜灯だけ
       if (style == 16) density *= 0.5; // 大型倉庫・商業施設は高窓がまばら
       density *= 1.0 - district.w * 0.25; // 湾岸は夜も静かめ
@@ -781,6 +901,8 @@ const fragmentShader = /* glsl */ `
       // 昼のガラスは空を映して明るく見える（ガラス張りは特に）
       float mirror = style == 2 || style == 10 ? 0.3 : 0.15;
       vec3 glass = mix(glassCol + wallCol * 0.06, skyColor * mirror + light * 0.1, day);
+      // 公共施設の窓は空の映り込みで白く飛ばさず、青灰色のガラスにする
+      if (pubKind > 0 && style != 27) glass = mix(glass, vec3(0.045, 0.07, 0.1), 0.78 * day);
       glass *= 0.72 + 0.55 * hash(vec3(id, sd * 61.0));
       glass += skyColor * fres * (0.15 + 0.35 * day);
       #ifndef LITE
@@ -795,7 +917,7 @@ const fragmentShader = /* glsl */ `
         reflCol = mix(reflCol, reflCol * 0.5, (1.0 - skyMix) * step(0.4, bStripe) * 0.6);
         float winSpeck = step(0.93, hash21(vec2(floor(ang * 90.0), floor(vWorld.y / 2.8) + sd * 57.0)));
         reflCol += vec3(1.0, 0.8, 0.55) * winSpeck * (1.0 - skyMix) * windowGlow * 0.35;
-        glass = mix(glass, reflCol, (0.18 + 0.5 * fres) * (0.35 + 0.65 * day));
+        glass = mix(glass, reflCol, (0.18 + 0.5 * fres) * (0.35 + 0.65 * day) * (pubKind > 0 && style != 27 ? 0.45 : 1.0));
         // 太陽の映り込みのきらめき（影の中では出ない）
         float glint = pow(max(dot(reflect(-lightDir, n), viewDir), 0.0), 60.0);
         glass += lightColor * glint * shadowMask * (0.1 + 0.3 * day);
@@ -876,7 +998,7 @@ const fragmentShader = /* glsl */ `
         // ---- 窓ごとの個性: カーテン / ブラインド / 開いた窓 / 窓際の物 ----
         float hDeco = hash(vec3(id.yx, sd * 71.0));
         float hDeco2 = hash(vec3(id + 19.0, sd * 43.0));
-        float curtainP = mix(0.16, 0.58, homeLike);
+        float curtainP = pubKind > 0 && style != 27 ? 0.02 : mix(0.16, 0.58, homeLike);
         if (hDeco < curtainP) {
           vec3 cCol = pastel(hDeco2) * (0.08 + 0.5 * day + 0.35 * lit * windowGlow) + wc * lit * 0.22;
           float folds = 0.8 + 0.2 * abs(fract(roomUv.x * 9.0) - 0.5) * 2.0;
@@ -890,12 +1012,13 @@ const fragmentShader = /* glsl */ `
                               smoothstep(1.0 - cover - 0.05, 1.0 - cover + 0.05, roomUv.x));
             w = mix(w, cCol * folds, cMask * 0.92);
           }
-        } else if (hDeco < curtainP + 0.34) {
+        } else if (hDeco < curtainP + (pubKind > 0 && style != 27 ? 0.10 : 0.34)) {
           // ブラインド（下ろし具合と羽根の縞。昼も夜も見える）
           float blindY = 0.25 + 0.7 * hDeco2;
           float slat = 0.78 + 0.22 * step(0.5, fract(roomUv.y * 20.0));
           vec3 bCol = vec3(0.72, 0.71, 0.68) * (0.1 + 0.55 * day + 0.4 * lit * windowGlow) * slat
             + wc * lit * 0.3;
+          if (pubKind > 0 && style != 27) bCol *= 0.5; // 公共施設のブラインドは白く飛ばさない
           w = mix(w, bCol, step(blindY, roomUv.y) * 0.9);
         }
         // 窓際の物の影（植木・段ボール・人の頭）
@@ -1168,7 +1291,7 @@ const fragmentShader = /* glsl */ `
             }
           }
           // 窓下の室外機（ベランダの無い住まい・中低層オフィス）
-          if (balcony < 0.5 && (homeLike > 0.5 || style == 0 || style == 4) && id.y > 0.5
+          if (balcony < 0.5 && (homeLike > 0.5 || style == 0 || style == 4 || pubKind > 0) && id.y > 0.5
               && hash(vec3(id, sd * 157.0)) < 0.34) {
             float acBox = rectMask(f, vec4(0.66, 0.92, 0.06, 0.24));
             if (acBox > 0.5) {
@@ -1181,7 +1304,7 @@ const fragmentShader = /* glsl */ `
             }
           }
           // 換気口（ガラリ。倉庫・オフィス・大型施設の壁面に規則的に）
-          if ((style == 6 || style == 16 || style == 0) && hash(vec3(id, sd * 163.0)) < 0.55) {
+          if ((style == 6 || style == 16 || style == 0 || pubKind > 0) && hash(vec3(id, sd * 163.0)) < 0.55) {
             float vent = rectMask(f, vec4(0.05, 0.2, 0.8, 0.95));
             if (vent > 0.5) {
               float louver = 0.55 + 0.45 * step(0.5, fract(f.y * 34.0));
@@ -1276,7 +1399,7 @@ const fragmentShader = /* glsl */ `
         pattern *= 1.0 - 0.28 * copingShadow;
         // 高層ビルの頂部ライトアップ（夜だけ。色は建物ごとに決定的、
         // 繁華街では色付きも混ざる。発光は白飛びしない上限に抑える）
-        if (bh >= 55.0 || towerMansion > 0.5) {
+        if ((bh >= 55.0 || towerMansion > 0.5) && pubKind == 0) {
           float crownBand = smoothstep(bh - 2.6, bh - 1.7, vUv.y) * step(vUv.y, bh - 0.3);
           float crownH = hash(vec3(sd * 181.0, 4.0, 8.0));
           vec3 crownCol = crownH < 0.45 ? vec3(1.0, 0.82, 0.58)
@@ -1289,6 +1412,13 @@ const fragmentShader = /* glsl */ `
         pattern += skyColor * pow(fres, 1.6) * (0.035 + 0.09 * day) * (1.0 - inWin * 0.55);
         col = mix(avg, pattern, fade);
         #endif
+        // 公共施設の上描き（腰壁・梁柱・欄間・階段室・玄関・車庫等）。
+        // 低画質（LITE）でも同じ上描きを使い、用途を住宅に戻さない。
+        if (pubKind > 0 && style >= 17) {
+          col = publicFacadeOverlay(
+            col, vUv, f, id, win, pubKind, style, bh, floorH, bayW, sd,
+            day, windowGlow, wallCol, light, n, max(texFade, 0.55));
+        }
       }
 
       // ---- 繁華街の看板（にぎやかさ busy に比例して増える。窓の細部より遠くまで見える） ----
@@ -1428,6 +1558,18 @@ const fragmentShader = /* glsl */ `
       float drain = (1.0 - smoothstep(0.02, 0.045, length(drainC) * 13.0))
         * step(0.55, hash(vec3(floor(rp / 13.0), sd * 193.0)));
       col *= 1.0 - 0.4 * drain * texFade;
+      // 公共施設の屋上: 学校はフェンス/塔屋の影、警察・庁舎はアンテナ基部の影
+      // （実ジオメトリはプレビュー props 側。ここは屋上面の情報量として描く）
+      if (pubKind > 0) {
+        float fenceLine = max(
+          1.0 - smoothstep(0.0, 0.12, abs(fract(rp.x / 2.4) - 0.5) * 2.4 - 1.14),
+          1.0 - smoothstep(0.0, 0.12, abs(fract(rp.y / 2.4) - 0.5) * 2.4 - 1.14));
+        if (publicIsSchool(pubKind)) col *= 1.0 - 0.16 * fenceLine * texFade;
+        if (pubKind == 11 || pubKind == 13 || pubKind == 14 || pubKind == 15) {
+          float antBase = 1.0 - smoothstep(0.4, 0.7, length(fract(rp / 17.0) - 0.5) * 17.0);
+          col = mix(col, col * 0.55, antBase * texFade);
+        }
+      }
       #endif
     }
 

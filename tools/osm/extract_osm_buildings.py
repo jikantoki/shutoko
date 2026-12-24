@@ -14,7 +14,7 @@
       --boundaries work/metro-expanded/boundaries.json
 
 出力は convert-bldg.ts --osm-supplement が読む形式:
-  {"buildings": [[高さm, 用途クラス, [x,z,x,z,...], 種類コード, 階数], ...],
+  {"buildings": [[高さm, 用途クラス, [x,z,x,z,...], 種類コード, 階数, 公共施設種別], ...],
    "stats": {...}}
 種類コードは building=* の区別（0不明 / 1一戸建て系 / 2集合住宅 /
 3 residential / 4長屋・二戸建て）で、建物分類（一軒家／アパート寄り／
@@ -37,6 +37,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON  # noqa: E402
 from progress import log, source_file, wrote  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_facility import kind_from_tags  # noqa: E402
 
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -424,7 +426,8 @@ def main():
             levels = parse_levels(tags.get("building:levels")) or 0
             kind = building_kind(tags)
             buildings.append([round(height, 1), usage, pts, kind,
-                              int(levels) if levels <= 200 else 0])
+                              int(levels) if levels <= 200 else 0,
+                              kind_from_tags(tags)])
             by_kind[kind] += 1
             by_city[city] += 1
             by_basis[basis] += 1

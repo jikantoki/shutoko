@@ -11,6 +11,7 @@ osm-buildings.json を作るスクリプト（標準ライブラリのみ、Over
 
 k は用途クラス（1 住宅 / 2 共同住宅 / 3 店舗 / 4 業務 / 5 宿泊 / 6 文化厚生 /
 7 教育 / 8 官公庁 / 9 運輸倉庫 / 10 工場）。convert-bldg.ts が位置で突き合わせる。
+4番目の値 pk は公共施設詳細分類（public_facility.py。R4 Muse52）。
 座標はゲーム内座標（x = 東、z = 南、メートル）。
 """
 import argparse
@@ -27,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from area import ORIGIN_LAT, ORIGIN_LON, bbox as _area_bbox  # noqa: E402
 from overpass import OverpassUnavailable, divisions_for, fetch_query, log_browser_test_url, log_sources  # noqa: E402
 from progress import log, wrote  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_facility import kind_from_tags  # noqa: E402
 BBOX = _area_bbox("context")
 M_PER_DEG_LAT = 110_950
 M_PER_DEG_LON = 111_320 * math.cos(math.radians(ORIGIN_LAT))
@@ -38,9 +41,10 @@ BUILDING_USAGE = {
     "commercial": 3, "retail": 3, "kiosk": 3, "supermarket": 3,
     "office": 4,
     "hotel": 5,
-    "hospital": 6, "church": 6, "temple": 6, "shrine": 6, "chapel": 6, "mosque": 6,
+    "church": 6, "temple": 6, "shrine": 6, "chapel": 6, "mosque": 6,
     "school": 7, "university": 7, "kindergarten": 7, "college": 7,
     "government": 8, "public": 8, "civic": 8, "fire_station": 8,
+    "police": 8, "townhall": 8, "library": 6, "sports_hall": 6, "hospital": 6,
     "warehouse": 9, "train_station": 9, "transportation": 9, "hangar": 9,
     "industrial": 10, "factory": 10, "manufacture": 10,
 }
@@ -52,7 +56,8 @@ def proj(lon, lat):
 
 def fetch_area(s, w, n, e, depth=0, what=""):
     bbox = f"({s},{w},{n},{e})"
-    query = f'[out:json][timeout:120];(way["building"]{bbox};);out center;'
+    query = (f'[out:json][timeout:120];(way["building"]{bbox};'
+             f'way["amenity"~"^(school|hospital|fire_station|police|townhall|library|kindergarten|university|community_centre)$"]{bbox};);out center;')
     log_sources("建物種類", query)
     try:
         els = fetch_query(query, "shutoko-buildings-extract/1.0", label=f"建物種類{what}", base_wait=10)
@@ -103,13 +108,19 @@ def main():
         if el["id"] in seen:
             continue
         seen.add(el["id"])
-        k = BUILDING_USAGE.get((el.get("tags") or {}).get("building", ""))
+        tags = el.get("tags") or {}
+        k = BUILDING_USAGE.get(tags.get("building", ""))
+        if k is None:
+            pk0 = kind_from_tags(tags)
+            k = {1: 7, 2: 7, 3: 7, 4: 7, 5: 7, 6: 7, 23: 7, 16: 6, 24: 6, 17: 6,
+                 18: 6, 19: 6, 20: 6, 9: 8, 10: 8, 11: 8, 12: 8, 13: 8, 14: 8, 15: 8}.get(pk0)
         # way は center、node は lat/lon そのもの（--input の node 要素にも対応）
         center = el.get("center") or el
         if k is None or "lat" not in center or "lon" not in center:
             continue
         x, z = proj(center["lon"], center["lat"])
-        buildings.append([round(x, 1), round(z, 1), k])
+        pk = kind_from_tags(el.get("tags") or {})
+        buildings.append([round(x, 1), round(z, 1), k, pk] if pk else [round(x, 1), round(z, 1), k])
         counts[k] = counts.get(k, 0) + 1
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump({"buildings": buildings}, f, separators=(",", ":"))

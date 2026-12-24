@@ -79,9 +79,10 @@ check('規模: 低層小足元=0 / 中層=1 / 高層=2 / 超高層・大足元=3
   check('用途フィールド下位4bitは従来用途のまま（旧クライアント互換）', (packed & 15) === 2)
   const u = unpackUsageField(packed)
   check('用途フィールドの往復', u.usage === 2 && u.cls === 3 && u.scale === 2 && u.confidence === 2)
-  const s2 = packSeed2(0xffff, BLDG_CLASS_APARTMENT, 1)
-  check('seed2 上位3bit分類・次2bit規模・残り11bit乱数',
-    Math.floor(s2 / 8192) === 2 && Math.floor((s2 % 8192) / 2048) === 1 && (s2 & 0x7ff) === 0x7ff)
+  const s2 = packSeed2(0xffff, BLDG_CLASS_APARTMENT, 1, 9)
+  check('seed2 上位3bit分類・次2bit規模・次5bit公共施設種別・残り6bit乱数',
+    Math.floor(s2 / 8192) === 2 && Math.floor((s2 % 8192) / 2048) === 1 &&
+    ((s2 >> 6) & 31) === 9 && (s2 & 0x3f) === 0x3f)
 }
 
 // ---- タイル読み取り ----
