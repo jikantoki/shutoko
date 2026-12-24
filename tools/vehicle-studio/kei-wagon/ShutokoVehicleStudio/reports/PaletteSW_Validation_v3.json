@@ -1,0 +1,667 @@
+{
+ "bbox_min": [
+  -0.7388,
+  -1.7015,
+  0.165
+ ],
+ "bbox_max": [
+  0.7388,
+  1.6985,
+  1.7354
+ ],
+ "dimensions_m": {
+  "width": 1.4776,
+  "length": 3.4,
+  "height": 1.7354
+ },
+ "dimension_error_pct": {
+  "width": 0.175,
+  "length": 0.147,
+  "height": 0.022
+ },
+ "wheelbase_m": 2.4,
+ "evaluated_faces": 142626,
+ "degenerate_faces": 0,
+ "per_object": {
+  "Antenna": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "ArchLip_FL": {
+   "faces": 144,
+   "degenerate": 0
+  },
+  "ArchLip_FR": {
+   "faces": 144,
+   "degenerate": 0
+  },
+  "ArchLip_RL": {
+   "faces": 144,
+   "degenerate": 0
+  },
+  "ArchLip_RR": {
+   "faces": 144,
+   "degenerate": 0
+  },
+  "BeltlineTrim_L": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "BeltlineTrim_R": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "Body_Floor": {
+   "faces": 240,
+   "degenerate": 0
+  },
+  "Body_Side_L": {
+   "faces": 41510,
+   "degenerate": 0
+  },
+  "Body_Side_R": {
+   "faces": 41510,
+   "degenerate": 0
+  },
+  "Bumper_Front": {
+   "faces": 9422,
+   "degenerate": 0
+  },
+  "BumperFront_Line": {
+   "faces": 44,
+   "degenerate": 0
+  },
+  "BumperFront_Lip": {
+   "faces": 44,
+   "degenerate": 0
+  },
+  "BumperRear_Lift": {
+   "faces": 44,
+   "degenerate": 0
+  },
+  "BumperRear_Line": {
+   "faces": 44,
+   "degenerate": 0
+  },
+  "Cowl": {
+   "faces": 216,
+   "degenerate": 0
+  },
+  "DoorGap_front_L": {
+   "faces": 56,
+   "degenerate": 0
+  },
+  "DoorGap_front_R": {
+   "faces": 56,
+   "degenerate": 0
+  },
+  "DoorGap_sliding_L": {
+   "faces": 56,
+   "degenerate": 0
+  },
+  "DoorGap_sliding_R": {
+   "faces": 56,
+   "degenerate": 0
+  },
+  "Emblem": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Emblem_Rear": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Fog_L": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Fog_R": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "FogRecess_L": {
+   "faces": 96,
+   "degenerate": 0
+  },
+  "FogRecess_R": {
+   "faces": 96,
+   "degenerate": 0
+  },
+  "FuelFlap": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Glass_FL": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Glass_FR": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Glass_RL": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Glass_RR": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Grille_Chrome_0": {
+   "faces": 20,
+   "degenerate": 0
+  },
+  "Grille_Chrome_1": {
+   "faces": 20,
+   "degenerate": 0
+  },
+  "Grille_Chrome_2": {
+   "faces": 20,
+   "degenerate": 0
+  },
+  "Grille_Honeycomb": {
+   "faces": 486,
+   "degenerate": 0
+  },
+  "Grille_Lower_Frame": {
+   "faces": 74,
+   "degenerate": 0
+  },
+  "Grille_Lower_Recess": {
+   "faces": 880,
+   "degenerate": 0
+  },
+  "Grille_Lower_Walls": {
+   "faces": 146,
+   "degenerate": 0
+  },
+  "Grille_Upper": {
+   "faces": 432,
+   "degenerate": 0
+  },
+  "Handle_front_L": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Handle_front_R": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Handle_sliding_L": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Handle_sliding_R": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Headlight_L": {
+   "faces": 432,
+   "degenerate": 0
+  },
+  "Headlight_R": {
+   "faces": 432,
+   "degenerate": 0
+  },
+  "HighMountStop": {
+   "faces": 30,
+   "degenerate": 0
+  },
+  "Hood": {
+   "faces": 2816,
+   "degenerate": 0
+  },
+  "HoodPress_L": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "HoodPress_R": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "Indicator_L": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Indicator_R": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "InteriorBlock": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Mirror_L": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Mirror_R": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "MirrorGlass_L": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "MirrorGlass_R": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "MirrorStalk_L": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "MirrorStalk_R": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Pillar_AL": {
+   "faces": 128,
+   "degenerate": 0
+  },
+  "Pillar_AR": {
+   "faces": 128,
+   "degenerate": 0
+  },
+  "Pillar_BL": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Pillar_BR": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Pillar_CL": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Pillar_CR": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Pillar_DL": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Pillar_DR": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "Plate_Front": {
+   "faces": 50,
+   "degenerate": 0
+  },
+  "Plate_Rear": {
+   "faces": 50,
+   "degenerate": 0
+  },
+  "PlateLamp": {
+   "faces": 10,
+   "degenerate": 0
+  },
+  "PlateRecess_Rear": {
+   "faces": 112,
+   "degenerate": 0
+  },
+  "Projector_L": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Projector_R": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "ProjectorLens_L": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "ProjectorLens_R": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "QuarterGlass_L": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "QuarterGlass_R": {
+   "faces": 864,
+   "degenerate": 0
+  },
+  "RearGlass": {
+   "faces": 1320,
+   "degenerate": 0
+  },
+  "RearGlassBorder": {
+   "faces": 1320,
+   "degenerate": 0
+  },
+  "RearWiper": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Reflector_L": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "Reflector_R": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "ReflectorRecess_L": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "ReflectorRecess_R": {
+   "faces": 48,
+   "degenerate": 0
+  },
+  "Roof": {
+   "faces": 4840,
+   "degenerate": 0
+  },
+  "RoofRail_L": {
+   "faces": 180,
+   "degenerate": 0
+  },
+  "RoofRail_R": {
+   "faces": 180,
+   "degenerate": 0
+  },
+  "SideSkirtLine_L": {
+   "faces": 40,
+   "degenerate": 0
+  },
+  "SideSkirtLine_R": {
+   "faces": 40,
+   "degenerate": 0
+  },
+  "SlideRailGroove_L": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "SlideRailGroove_R": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "SlideRailLipBot_L": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "SlideRailLipBot_R": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "SlideRailLipTop_L": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "SlideRailLipTop_R": {
+   "faces": 24,
+   "degenerate": 0
+  },
+  "Spoiler": {
+   "faces": 664,
+   "degenerate": 0
+  },
+  "Spoke_FL_0-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_01": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_1-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_11": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_2-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_21": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_3-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_31": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_4-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FL_41": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_0-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_01": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_1-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_11": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_2-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_21": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_3-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_31": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_4-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_FR_41": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_0-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_01": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_1-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_11": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_2-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_21": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_3-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_31": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_4-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RL_41": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_0-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_01": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_1-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_11": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_2-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_21": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_3-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_31": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_4-1": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Spoke_RR_41": {
+   "faces": 98,
+   "degenerate": 0
+  },
+  "Tailgate": {
+   "faces": 9900,
+   "degenerate": 0
+  },
+  "Tailgate_Gap": {
+   "faces": 74,
+   "degenerate": 0
+  },
+  "TailgateHandle": {
+   "faces": 40,
+   "degenerate": 0
+  },
+  "Taillight_L": {
+   "faces": 360,
+   "degenerate": 0
+  },
+  "Taillight_R": {
+   "faces": 360,
+   "degenerate": 0
+  },
+  "TaillightWrap_L": {
+   "faces": 420,
+   "degenerate": 0
+  },
+  "TaillightWrap_R": {
+   "faces": 420,
+   "degenerate": 0
+  },
+  "Wheel_FL_Hub": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_FL_Rim": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_FL_Tyre": {
+   "faces": 336,
+   "degenerate": 0
+  },
+  "Wheel_FR_Hub": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_FR_Rim": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_FR_Tyre": {
+   "faces": 336,
+   "degenerate": 0
+  },
+  "Wheel_RL_Hub": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_RL_Rim": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_RL_Tyre": {
+   "faces": 336,
+   "degenerate": 0
+  },
+  "Wheel_RR_Hub": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_RR_Rim": {
+   "faces": 42,
+   "degenerate": 0
+  },
+  "Wheel_RR_Tyre": {
+   "faces": 336,
+   "degenerate": 0
+  },
+  "WheelTub_FL": {
+   "faces": 108,
+   "degenerate": 0
+  },
+  "WheelTub_FR": {
+   "faces": 108,
+   "degenerate": 0
+  },
+  "WheelTub_RL": {
+   "faces": 108,
+   "degenerate": 0
+  },
+  "WheelTub_RR": {
+   "faces": 108,
+   "degenerate": 0
+  },
+  "Windshield": {
+   "faces": 1760,
+   "degenerate": 0
+  },
+  "WindshieldBorder": {
+   "faces": 1760,
+   "degenerate": 0
+  }
+ }
+}
