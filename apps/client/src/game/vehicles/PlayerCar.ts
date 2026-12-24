@@ -5,7 +5,8 @@
  *   駆動力は powertrain.ts（トルク曲線・ギア・変速・ターボ）、車体の姿勢は suspension.ts。
  *   車種ごとの諸元は dynamicsSpec.ts。最高速・加速・グリップの基準は CarFactory.ts の PLAYER_CARS のまま
  * - このファイルは、操作の解釈（前進・後退の切り替え）、道路・壁・ほかの車との接触、見た目への反映を受け持つ
- * - ハンドルは速度が上がるほど切れ角を小さく（自動運転 autopilot.ts と同じ式。変えるときは両方直すこと）
+ * - ハンドルは速度が上がるほど切れ角を小さく（input/steering.ts。自動運転のときだけ autopilot.ts と同じ式）
+ * - 物理は 1/120 秒固定で進み、描画はその途中の位置を補う（interpolate。docs/driving-simulation.md）
  * - 路面の高さは RoadIndex から取る。高架・トンネルで道路の外に出ようとすると壁に当たる
  * - 壁（ガードレール）との当たり判定は、車体の四隅と側面の中央で見る（車体がはみ出さない）。
  *   壁の位置は RoadLayout と同じなので、見えている壁は必ず通れず、壁のない所は通れる。
@@ -40,9 +41,9 @@ import { createPlateMesh, plateTexture } from './plateTexture.ts'
 import { setCarVisualEnvironment, updateCarVisualsPlayer } from './carVisuals/carVisuals.ts'
 import { HEADLIGHT_BASE_INTENSITY, HEADLIGHT_FLASH_INTENSITY, headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
-import { SteeringFilter } from '../input/steering.ts'
+import { autopilotSteerLimit, SteeringFilter, steerLimit } from '../input/steering.ts'
 import { DYNAMICS, type DynamicsSpec } from './dynamicsSpec.ts'
-import { BikeDynamics, VehicleDynamics, type DrivingAssists } from './vehicleDynamics.ts'
+import { BikeDynamics, VehicleDynamics, wetGrip, type DrivingAssists, type DynamicsInput } from './vehicleDynamics.ts'
 import { ENGINES } from './engine.ts'
 import { Powertrain } from './powertrain.ts'
 import { Suspension } from './suspension.ts'
@@ -84,12 +85,26 @@ const RESTITUTION = 0.15
 
 const GRAVITY = 9.8
 const EMPTY: number[] = []
+/** 後退の最高速（m/s。約50km/h）と加速の強さ（m/s²） */
+const REVERSE_MAX = 14
+const REVERSE_ACCEL = 3.8
 /** 壁・車にこすったときの摩擦（ぶつかる向きの勢いに対する割合） */
 const SCRAPE = 0.28
 /** 壁との判定点（車体の長さの半分・幅の半分に対する割合）。前左・前右・中左・中右・後左・後右 */
 const HULL: readonly (readonly [number, number])[] = [[1, -1], [1, 1], [0, -1], [0, 1], [-1, -1], [-1, 1]]
 /** 建物・段差の高さの差をならす速さ（1/秒） */
 const STEP_EASE = 13
+
+/**
+ * 車高の調整を足まわりに反映する。下げるほど重心が低く、ばねが硬く、傾きが小さくなる（±50mm の範囲）。
+ * 調整していなければ元の諸元をそのまま使う
+ */
+export function tunedSpec(spec: DynamicsSpec, rideHeightMm: number): DynamicsSpec {
+  if (!rideHeightMm) return spec
+  const h = rideHeightMm / 1000
+  const soft = 1 + h * 3
+  return { ...spec, cgHeight: spec.cgHeight + h, rideHz: spec.rideHz / Math.sqrt(soft), pitchPerG: spec.pitchPerG * soft, rollPerG: spec.rollPerG * soft }
+}
 
 export class PlayerCar {
   readonly object = new THREE.Group()
@@ -143,10 +158,16 @@ export class PlayerCar {
   private pitch = 0
   private roll = 0
   /**
-   * 路面の濡れ（0〜1）。Game が wetBlend を毎フレーム入れる（docs/driving-simulation.md の接続依頼）。
-   * 入れなければ乾いた路面として動く
+   * 路面の濡れ（0〜1）。Game が毎フレーム setRoadWeather で入れる。入れなければ乾いた路面として動く。
+   * タイヤに効くのは、これを約1.5秒かけてならした値（トンネルの出入口でグリップが急に変わらないように）
    */
   wetness = 0
+  private tireWet = 0
+  /** 風の速さ（m/s。世界座標の吹いていく向き。建物・トンネルで弱まった後の値） */
+  private windX = 0
+  private windZ = 0
+  /** 横から押される力の、いつもの分（運転者が無意識に当て舵で打ち消している分） */
+  private windTrim = 0
   /** 運転の補助（既定はすべて入）。切るとロック・空転・スピンが起きる */
   get assists(): DrivingAssists {
     return this.dynamics.assists
@@ -168,11 +189,21 @@ export class PlayerCar {
     return !this.geo.leans && this.dynamics.escActive
   }
   private dynSpec!: DynamicsSpec
+  /** 毎刻み作り直さないための入れ物 */
+  private readonly dynInput: DynamicsInput = { steer: 0, drive: 0, brake: 0, handbrake: false, resist: 0, wet: 0, side: 0 }
+  /** 描画のために位置を補っている間、物理の本当の位置を覚えておく */
+  private readonly simPos = new THREE.Vector3()
+  private simHeading = 0
+  private readonly lastPos = new THREE.Vector3()
+  private lastHeading = 0
+  private shown = false
   private dynamics!: VehicleDynamics
   private bikeDynamics!: BikeDynamics
   private engine!: Powertrain
   private suspension = new Suspension()
   private steering = new SteeringFilter()
+  /** ブレーキの効き（m/s²。踏んだ量に油圧とパッドの分だけ遅れて付いてくる） */
+  private brakeForce = 0
   /** 段差を越えたときに見た目だけ遅れてついていく高さ（m） */
   private stepOffset = 0
   /** 後退の加速・壁との接触の後など、タイヤ以外の理由で決まる向きの変わる速さ（rad/s） */
@@ -263,7 +294,7 @@ export class PlayerCar {
   /** 車種に合わせて運動の計算を作り直す */
   private setupDynamics(): void {
     const spec = PLAYER_CARS[this.model]
-    this.dynSpec = DYNAMICS[this.model]
+    this.dynSpec = tunedSpec(DYNAMICS[this.model], this.opts.rideHeightMm)
     const assists = this.dynamics?.assists
     // グリップの良い車ほどブレーキも少し強い（従来は全車共通の 11m/s²。スーパーバイクなどの指定はそのまま）
     const brake = spec.brake ?? 11 * Math.sqrt(spec.grip / 10)
@@ -281,6 +312,11 @@ export class PlayerCar {
     this.steer = 0
     this.spin = 0
     this.slip = 0
+    this.windTrim = 0
+    this.brakeForce = 0
+    this.shown = false
+    this.lastPos.copy(this.position)
+    this.lastHeading = this.heading
     this.stepOffset = 0
     this.reverseLock = false
     this.driveLock = false
@@ -411,6 +447,8 @@ export class PlayerCar {
     this.opts = opts
     // 車高（タイヤは地面に残し、車体側だけ上下させる。タイヤが埋まる・浮くことはない）
     this.bodyGroup.position.y = opts.rideHeightMm / 1000
+    this.dynSpec = tunedSpec(DYNAMICS[this.model], opts.rideHeightMm)
+    this.dynamics.spec = this.dynSpec
     for (const w of this.wheels) w.material = this.wheelsEnabled ? createWheelMaterial(opts) : createSimpleWheelMaterial()
     setGlassSmoke(this.rearGlassMat, opts.smoke)
     setCaliperColor(this.bodyMat, opts.caliper, opts.wheelMaterial)
@@ -493,6 +531,7 @@ export class PlayerCar {
 
   /** 一番近い道路に戻す（R キー） */
   reset(): void {
+    this.restore()
     const hit = this.index.query(this.position.x, this.position.z, this.position.y, 50, 30)
     if (hit) this.placeOn(hit.edge, hit.s, 0)
   }
@@ -505,24 +544,79 @@ export class PlayerCar {
     return -Math.sin(this.heading)
   }
 
+  /**
+   * 路面と風の様子を入れる（Game が毎フレーム呼ぶ）。wet = 外の路面の濡れ（0〜1）、
+   * windX・windZ = 風の速さ（m/s。吹いていく向き）、shelter = トンネルの中にいる度合い（0〜1）
+   */
+  setRoadWeather(wet: number, windX: number, windZ: number, shelter: number): void {
+    // トンネルの中も、出入りする車が水を持ち込むので完全には乾かない
+    this.wetness = wet * (1 - 0.8 * shelter)
+    this.windX = windX * (1 - shelter)
+    this.windZ = windZ * (1 - shelter)
+  }
+
+  /**
+   * 描画用に、最後の1刻みの間の位置へ動かす（alpha = 0〜1。たまっている時間 ÷ 刻み）。
+   * 刻みの回数は画面の更新と揃わないので、そのまま描くと1刻み分（時速100kmで23cm）の
+   * がたつきが出る。次の update・置き直しの前に本当の位置へ戻る
+   */
+  interpolate(alpha: number): void {
+    this.restore()
+    const t = Math.max(0, Math.min(1, alpha))
+    const { position: p, lastPos: q } = this
+    this.simPos.copy(p)
+    this.simHeading = this.heading
+    // ワープ・壁の押し戻しなど、走った距離で説明できない動きは補わない
+    if (p.distanceToSquared(q) < 4) {
+      p.lerpVectors(q, this.simPos, t)
+      this.heading = this.lastHeading + (this.simHeading - this.lastHeading) * t
+    }
+    this.shown = true
+    this.object.position.copy(p)
+    this.object.position.y += this.stepOffset
+    this.object.rotation.y = this.heading
+  }
+
+  /** interpolate で動かした位置を物理の位置へ戻す */
+  private restore(): void {
+    if (!this.shown) return
+    this.shown = false
+    this.position.copy(this.simPos)
+    this.heading = this.simHeading
+  }
+
   update(dt: number, input: InputState, obstacles: Obstacle[]): void {
+    this.restore()
+    this.lastPos.copy(this.position)
+    this.lastHeading = this.heading
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
     const rx = -fz, rz = fx
     const vf0 = this.vx * fx + this.vz * fz
     const vl0 = this.vx * rx + this.vz * rz
+    const speed0 = Math.abs(vf0)
     const leans = !!this.geo.leans
     const spec = PLAYER_CARS[this.model]
-    const wet = Math.max(0, Math.min(1, this.wetness))
+    const wheelbase = WHEELBASE[this.model]
+    this.tireWet += (Math.max(0, Math.min(1, this.wetness)) - this.tireWet) * (1 - Math.exp(-dt / 1.5))
+    const wet = this.tireWet
 
     // ---- ハンドル ----
     // 自動運転は autopilot.ts が切れ角から逆算して渡すので、癖を付けずそのまま使う
-    const maxSteer = 0.6 / (1 + Math.abs(vf0) / 14)
-    this.steer = this.steering.update(dt, input, Math.abs(vf0), maxSteer, this.dynamics.slipRear)
+    let maxSteer = autopilotSteerLimit(vf0)
+    if (!input.noReverse && input.device !== 'wheel') {
+      const latMax = spec.grip * 0.95 * wetGrip(wet, vf0)
+      // 二輪は傾きで曲がるので前輪のスリップ角の分は要らない
+      const margin = leans ? 0.002 : this.dynSpec.slipFront * (input.analog ? 0.5 : 0.32)
+      maxSteer = steerLimit(vf0, wheelbase, latMax, margin)
+    }
+    const drift = leans || vf0 < 3 ? 0 : Math.atan2(-vl0, vf0)
+    this.steer = this.steering.update(dt, input, speed0, maxSteer, leans ? 0 : this.dynamics.slipRear, drift)
 
     // ---- 加減速の指示（m/s²） ----
     let drive = 0
     let brake = 0
     this.braking = false
+    const grade = GRAVITY * Math.sin(this.pitch)
     // アクセルを離したら前進ロック解除（アナログ入力は小さい値を離したとみなす）。
     // 自動運転（noReverse）のアクセルはドライブ扱いなので、後退中やロック中から
     // 引き継いでも0km/hで止まったままにならないよう、ここで解除する
@@ -543,21 +637,44 @@ export class PlayerCar {
     }
     // ブレーキを離したら後退ロック解除（アナログ入力は小さい値を離したとみなす）
     if (input.brake <= 0.05) this.reverseLock = false
+    let reversing = false
     if (input.brake > 0.05) {
       if (vf0 > 0.15 || this.reverseLock || input.noReverse) {
         // 前進中（または前進から止まった保持中・自動運転）: 減速して0km/hで止まり、そのままでは後退しない
         if (vf0 > 0.15) this.reverseLock = true
-        if (vf0 > 0) brake += input.brake * this.dynamics.brakeMax
+        // 踏み始めの遊び（0.05）の分を除いて 0 から始める（離し際に制動が急に消えない）
+        if (vf0 > 0) brake += ((input.brake - 0.05) / 0.95) * this.dynamics.brakeMax
         this.braking = true
-      } else if (vf0 > -14) {
-        drive -= input.brake * 4 // バック（止まっている状態から踏めば従来どおり）
+      } else {
+        // バック（止まっている状態から踏めば従来どおり）。速くなるほど弱まり、上限でつり合う
+        const u = Math.min(1, speed0 / REVERSE_MAX)
+        drive -= input.brake * REVERSE_ACCEL * (1 - u * u)
+        reversing = true
       }
     }
+    // 踏む・離すとも加速度に段が付かないようにする（離した後に引きずらない長さ）
+    this.brakeForce += (brake - this.brakeForce) * (1 - Math.exp(-dt / (brake > this.brakeForce ? 0.025 : 0.045)))
+    brake = this.brakeForce < 0.02 ? 0 : this.brakeForce
     this.engine.update(dt, vf0, this.driveLock ? 0 : input.throttle, input.brake, !!input.rev)
-    // 空気抵抗・転がり抵抗・エンジンブレーキ・坂道
-    let resist = -0.00042 * (spec.dragScale ?? 1) * vf0 * Math.abs(vf0)
-    if (Math.abs(vf0) > 0.1) resist -= (0.15 + this.engine.engineBrake(input.throttle)) * Math.sign(vf0)
-    resist -= GRAVITY * Math.sin(this.pitch)
+    // 空気抵抗（車種の形による差は、最高速が変わらないよう踏んだ分だけ駆動力で補う）
+    const airBase = 0.00042 * (spec.dragScale ?? 1) * vf0 * speed0
+    const air = airBase * this.dynSpec.drag
+    if (drive > 0) drive += (air - airBase) * input.throttle
+    // エンジンブレーキは駆動輪から伝わる（後輪駆動は後ろ、前輪駆動は前の横力を少し使う）
+    if (speed0 > 0.1) drive -= this.engine.engineBrake(input.throttle) * Math.sign(vf0)
+    drive = this.engine.deliver(dt, drive)
+    // 転がり抵抗は止まる間際に 0 へ（止まる瞬間に加速度が跳ねない）。坂道の重力
+    const resist = -air - 0.15 * Math.max(-1, Math.min(1, vf0 / 0.5)) - grade
+
+    // ---- 横風 ----
+    // 吹き続けている分は運転者が自然に打ち消しているとみなし、突風・トンネルの出口など変わった分を感じさせる
+    let side = 0
+    if (this.windX !== 0 || this.windZ !== 0 || this.windTrim !== 0) {
+      const across = -(this.windX * rx + this.windZ * rz)
+      const push = Math.max(-1.1, Math.min(1.1, across * speed0 * this.dynSpec.windSide * 0.6))
+      this.windTrim += (push * 0.85 - this.windTrim) * (1 - Math.exp(-dt / 0.7))
+      side = push - this.windTrim
+    }
 
     // ---- 動かす ----
     let vf: number
@@ -565,7 +682,7 @@ export class PlayerCar {
     let yawRate: number
     if (leans) {
       const bike = this.bikeDynamics
-      bike.step(dt, vf0, this.steer, wet, input.handbrake)
+      bike.step(dt, vf0, this.steer, wet, input.handbrake, side)
       yawRate = bike.yawRate
       const share = bike.longitudinal()
       const stop = brake * share * dt
@@ -574,17 +691,27 @@ export class PlayerCar {
       if (input.handbrake) vf *= Math.exp(-0.6 * dt)
       // 二輪の横滑りはほとんど起きない（起きても足まわりがすぐ収める）
       vl = vl0 * Math.exp(-(input.handbrake ? 2.5 : 9) * dt)
-      this.slip = Math.abs(vl) / 3
+      this.slip = Math.max(Math.abs(vl) / 3, bike.use)
     } else {
       const d = this.dynamics
+      const di = this.dynInput
       d.vx = vf0
       d.vy = -vl0
-      d.step(dt, { steer: this.steer, drive, brake, handbrake: input.handbrake, resist, wet })
+      di.steer = this.steer
+      di.drive = drive
+      di.brake = brake
+      di.handbrake = input.handbrake
+      di.resist = resist
+      di.wet = wet
+      di.side = side
+      d.step(dt, di)
       vf = d.vx
       vl = -d.vy
       yawRate = d.yawRate
-      this.slip = Math.abs(vf) > 3 ? Math.max(Math.abs(d.slipFront), Math.abs(d.slipRear)) : 0
+      this.slip = Math.abs(vf) > 3 || Math.abs(vl) > 3 ? d.skid : 0
     }
+    // 上り坂で踏み込みが足りないときは、後ろへ転がさず止まったまま待つ（ヒルスタートの補助。後退は妨げない）
+    if (input.throttle > 0 && !reversing && vf < 0 && vf0 >= 0) vf = 0
     // 前進からブレーキで止まった保持中は、坂道でも後ろへ転がらず0km/hで保持する
     if ((this.reverseLock || input.noReverse) && input.brake > 0.05 && vf < 0) vf = 0
     // 後退からアクセルで止まった保持中も、坂道や1刻みで0km/hを越えて前進しない
@@ -624,7 +751,8 @@ export class PlayerCar {
     this.hit = hit
     if (hit) {
       this.edge = hit.edge
-      this.lastRoadDir = [hit.dx, hit.dz]
+      this.lastRoadDir[0] = hit.dx
+      this.lastRoadDir[1] = hit.dz
       this.lastLateral = hit.lateral
       this.position.x = nx
       this.position.z = nz
@@ -668,8 +796,8 @@ export class PlayerCar {
 
     this.collideBarrier()
     this.collideWalls()
-    this.collide(obstacles)
-    this.collideWalls()
+    // ほかの車に押されて動いたときだけ、壁をもう一度見る
+    if (this.collide(obstacles)) this.collideWalls()
     this.crashed = Math.max(0, this.crashed - dt)
 
     // 見た目用の傾き（前後の路面の高さの差）。
@@ -687,7 +815,7 @@ export class PlayerCar {
     // 車は足まわりが外側へ沈み（bodyGroup）、二輪は車体ごと内側へ傾ける
     this.roll = leans ? -this.bikeDynamics.lean : this.roll * Math.exp(-dt * 8)
     const accel = leans ? Math.max(-14, Math.min(14, (vf - vf0) / dt - resist)) : this.dynamics.ax
-    this.suspension.step(dt, this.dynSpec, accel, leans ? 0 : this.dynamics.ay, this.position.y)
+    this.suspension.step(dt, this.dynSpec, accel, leans ? 0 : this.dynamics.ay, this.position.y, vf * dt, wheelbase, this.edge?.bridge === true)
     this.stepOffset *= Math.exp(-dt * STEP_EASE)
 
     this.syncObject()
@@ -905,7 +1033,8 @@ export class PlayerCar {
    * （impacts に入れて Game がサーバーへ送る）、横向きの分は自分の車が受け持つ。
    * 追突すると、相手は前へ押し出されて速くなり、自分は相手の重さの分だけ遅くなる（軽い車に追突すれば押していく）
    */
-  private collide(obs: Obstacle[]): void {
+  private collide(obs: Obstacle[]): boolean {
+    let touched = false
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading)
     const p = this.position
     const myR = this.geo.leans ? 0.55 : 1.0
@@ -934,6 +1063,7 @@ export class PlayerCar {
         }
       }
       if (push <= 0) continue
+      touched = true
       const vt = VEHICLE_TYPES[o.type]
       const m2 = MOB_MASS[vt?.name ?? 'sedan'] ?? 1450
       // n（相手から自分へ）のうち、相手の進む向きの成分
@@ -965,6 +1095,7 @@ export class PlayerCar {
       }
       this.impacts.push({ id: o.id, type: o.type, dv, ds, speed, where: nh < -0.6 ? 'rear' : nh > 0.6 ? 'front' : 'side' })
     }
+    return touched
   }
 
   private syncObject(): void {

@@ -8,6 +8,7 @@
  *   - 最大トルクの回転数に近いほど強い（段ごとに盛り上がりがある。ターボ・高回転型・ディーゼルで形が違う）
  *   - 変速の間は力が抜ける（変速機の種類で長さが違う）
  *   - ターボは踏んでから効くまで少し遅れる
+ *   - 踏んだ力・戻した力は駆動系のねじれの分だけ遅れて車輪へ届く（踏み替えで加速度に段が付かない）
  * を重ねる。段と回転数の決め方は音・メーターと同じ Gearbox を使う
  */
 import { Gearbox, type EngineSpec } from './engine.ts'
@@ -25,6 +26,8 @@ export class Powertrain {
   readonly gearbox: Gearbox
   /** ターボの効き（0〜1） */
   boost = 0
+  /** 車輪へ届いている駆動力（m/s²。エンジンブレーキはマイナス） */
+  private force = 0
   private engine: EngineSpec
   private dyn: DynamicsSpec
 
@@ -36,6 +39,7 @@ export class Powertrain {
 
   reset(): void {
     this.boost = 0
+    this.force = 0
     this.gearbox.gear = 1
     this.gearbox.rpm = this.engine.idle
   }
@@ -74,7 +78,9 @@ export class Powertrain {
     const x = gb.rpm / e.redline
     const swell = this.dyn.transmission === 'cvt' ? 1 : 0.76 + 0.29 * torqueAt(curve, x)
     const shift = SHIFT[this.dyn.transmission]
-    const cut = gb.sinceShift < shift.time ? shift.keep : 1
+    // 変速の間は力が抜け、後半でなめらかにつながる
+    const u = shift.time > 0 ? Math.min(1, gb.sinceShift / shift.time) : 1
+    const cut = shift.keep + (1 - shift.keep) * u * u * u
     const turbo = e.turbo ? 0.8 + 0.24 * this.boost : 1
     return match * swell * cut * turbo
   }
@@ -85,5 +91,15 @@ export class Powertrain {
     const off = Math.max(0, 1 - throttle * 6)
     const x = Math.max(0, (this.gearbox.rpm - this.engine.idle * 1.15) / this.engine.redline)
     return off * x * (this.dyn.transmission === 'cvt' ? 0.9 : 1.3)
+  }
+
+  /**
+   * 出したい力（m/s²）を車輪へ届く力へ。戻す方はやや遅く、加速から惰行への切り替わりをなめらかにする。
+   * 発進・巡航の応答を鈍らせないよう、時定数は 0.04〜0.09 秒に抑える
+   */
+  deliver(dt: number, want: number): number {
+    const tau = this.dyn.transmission === 'dct' || this.dyn.transmission === 'seq' ? 0.035 : 0.055
+    this.force += (want - this.force) * (1 - Math.exp(-dt / (want < this.force ? tau * 1.6 : tau)))
+    return this.force
   }
 }
