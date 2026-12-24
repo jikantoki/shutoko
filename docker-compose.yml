@@ -32,11 +32,17 @@ services:
       # クライアント静的ファイル（releases/ + current/previous symlink。
       # tools/deploy.sh client がホスト側で差し替え、再起動なしで反映される）
       - "${SHUTOKO_STATIC_PATH:-./deploy-static}:/app/static"
+      # 道路網キャッシュ（サーバーが書く派生データ。消しても次の起動で作り直される）。
+      # 名前付きボリュームなので、イメージの再構築・コンテナの作り直しでも残る。
+      # 中身は入力データと処理の識別子ごとに別ファイルなので、blue-green の新旧で共用してよい
+      - "sim-cache:/app/cache"
     environment:
-      # Nodeのヒープ上限。一都三県規模の全域構築（ピーク約3.6〜4.2GB級）でも
-      # 起動時OOMにならないよう既定を明示する（Dockerfile側の既定と同じ値）。
-      # .env に NODE_OPTIONS を書けばそちらが優先される。上限は確保量ではないため
-      # 23区データでも余分なメモリは使わない。実効値は起動ログに出る
+      # 道路網キャッシュの置き場（0 にすると使わず、毎回作り直す）
+      SIM_CACHE_DIR: "${SIM_CACHE_DIR:-/app/cache/sim}"
+      # Nodeのヒープ上限。通常の起動はヒープ約0.1GBで足りるが、従来の構築に
+      # 切り替わったとき（直接構築が扱えないデータ）に起動時OOMにならないよう、
+      # 既定を明示する（Dockerfile側の既定と同じ値）。.env に NODE_OPTIONS を
+      # 書けばそちらが優先される。上限は確保量ではない。実効値は起動ログに出る
       NODE_OPTIONS: "${NODE_OPTIONS:---max-old-space-size=6144}"
       # アカウントAPI（PHP）への中継先。ブラウザは同一オリジンの /account-api を叩く
       ACCOUNT_API_URL: "http://account:80"
@@ -64,3 +70,8 @@ services:
       timeout: 5s
       retries: 6
       start_period: 180s
+
+volumes:
+  sim-cache:
+    # tools/deploy.sh（blue-green の docker run）からも同じ名前で使うため、固定の名前にする
+    name: "${SHUTOKO_CACHE_VOLUME:-shutoko-sim-cache}"

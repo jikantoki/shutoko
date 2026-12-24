@@ -10,6 +10,9 @@
   "scripts": {
     "dev:client": "npm -w apps/client run dev",
     "dev:server": "npm -w apps/server run dev",
+    "server:cache:status": "npm -w apps/server run cache -- status",
+    "server:cache:build": "npm -w apps/server run cache -- build",
+    "server:cache:rebuild": "npm -w apps/server run cache -- rebuild",
     "build": "npm -w apps/client run build:web",
     "android:sync": "npm -w apps/client run android:sync",
     "android:open": "npm -w apps/client run android:open",
