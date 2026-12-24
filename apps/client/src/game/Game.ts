@@ -5545,7 +5545,7 @@ export class Game {
       this.engineMix += (want - this.engineMix) * Math.min(1, dt * 3)
     }
     this.engineSound.update(this.gearbox.rpm, this.gearbox.load, this.gearbox.shiftDip, settings.engineVolume * this.engineMix)
-    // 風: 1秒ごとの値をなめらかにつなぎ、向かい風・横風に分けて風の音へ。雨粒も風で流す（物理には使わない）
+    // 風: 1秒ごとの値をなめらかにつなぎ、向かい風・横風に分けて風の音へ。雨粒も風で流す（物理へは上の setRoadWeather で渡す）
     {
       const w = this.windTarget
       this.windGust += (w.gust - this.windGust) * Math.min(1, dt * 1.2)
