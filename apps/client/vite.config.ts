@@ -1,12 +1,42 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
+import { cpSync, existsSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const clientRoot = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * Docker / 高速デプロイ用ビルド（SHUTOKO_SKIP_PUBLIC_DATA=1）では
+ * public/data（地図データ約1.3GB・6.5万ファイル）を dist へコピーしない。
+ * データはサーバーが DATA_DIR（読み取り専用マウント）から /data/ で配信する。
+ * data 以外の public（icons・images・assets・.well-known 等）は従来どおり
+ * コピーする。環境変数が無い通常ビルド（Android / Electron 含む）は無変更で、
+ * アプリ版には今までどおりデータが同梱される。
+ */
+const skipPublicData = process.env.SHUTOKO_SKIP_PUBLIC_DATA === '1'
+const skipPublicDataPlugin: Plugin = {
+  name: 'shutoko-skip-public-data',
+  apply: 'build',
+  writeBundle(options) {
+    const publicDir = join(clientRoot, 'public')
+    const outDir = resolve(clientRoot, options.dir ?? 'dist')
+    const dataDir = join(publicDir, 'data')
+    if (!existsSync(publicDir)) return
+    cpSync(publicDir, outDir, {
+      recursive: true,
+      filter: (src) => src !== dataDir && !src.startsWith(dataDir + sep),
+    })
+  },
+}
 
 export default defineConfig({
   // /play・/settings のようなページの切り替え（history モード）に合わせて、絶対パスにする
   // Electron は app://game/、Capacitor は http://localhost/ がそれぞれの「/」になる
   base: '/',
   plugins: [
+    ...(skipPublicData ? [skipPublicDataPlugin] : []),
     vue(),
     VitePWA({
       registerType: 'autoUpdate',
@@ -109,6 +139,10 @@ export default defineConfig({
     },
   },
   build: {
+    // skipPublicData のときは Vite の public 全コピーを止め、
+    // 上のプラグインが data 以外だけをコピーする（publicDir 自体は
+    // /images/... 等の絶対パス import 解決に必要なため無効化しない）
+    copyPublicDir: !skipPublicData,
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
   },

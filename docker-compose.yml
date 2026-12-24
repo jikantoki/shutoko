@@ -1,11 +1,37 @@
+# ゲームサーバー（Node.js + WebSocket + クライアント静的配信）
+#
+# 地図データとクライアント静的ファイルはイメージに入れず、ホストから
+# マウントする（docs/r2-muse-deploy.md）:
+#   - 地図データ: ./apps/client/public/data を読み取り専用で /app/data へ
+#   - 静的ファイル: ./deploy-static を /app/static へ（current symlink 先を配信。
+#     初回起動時にイメージ内の種付け用 dist から自動で用意される）
+# そのため通常の `docker compose up -d --build` は従来どおり使えるが、
+# ホスト側チェックアウトに apps/client/public/data が必要。
+# 高速デプロイ（クライアントのみ10秒級・サービス別再構築・無停止切替）は
+# tools/deploy.sh を使う。
+#
+# オンラインアカウント（MySQL + PHP）は docker-compose.account.yml に分離。
+# 通常起動では読み込まないため、MySQL のパスワード環境変数は不要。
+# 試すときだけ .env を用意して:
+#   docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
+# （--profile account を付けないと account が古いまま残るので注意）
+
 services:
   shutoko:
     build: .
-    image: shutoko-server
-    container_name: shutoko-server
+    image: "${SHUTOKO_IMAGE:-shutoko-server}"
+    # blue-green 切替で新旧を並走させるため、名前とポートは変数で変えられる
+    # （既定は従来どおり shutoko-server / 8787）
+    container_name: "${SHUTOKO_CONTAINER_NAME:-shutoko-server}"
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      - "${SHUTOKO_PORT:-8787}:8787"
+    volumes:
+      # 地図データ（読み取り専用。サーバーは書かない）
+      - "${SHUTOKO_DATA_PATH:-./apps/client/public/data}:/app/data:ro"
+      # クライアント静的ファイル（releases/ + current/previous symlink。
+      # tools/deploy.sh client がホスト側で差し替え、再起動なしで反映される）
+      - "${SHUTOKO_STATIC_PATH:-./deploy-static}:/app/static"
     environment:
       # Nodeのヒープ上限。一都三県規模の全域構築（ピーク約3.6〜4.2GB級）でも
       # 起動時OOMにならないよう既定を明示する（Dockerfile側の既定と同じ値）。
@@ -30,8 +56,11 @@ services:
       # 管理画面（/admin・/analysis）に入れるオンラインアカウントのユーザーID（カンマ区切り）。
       # .env に設定する。空なら誰も入れない
       ADMIN_USERS: "${ADMIN_USERS:-}"
-
-# オンラインアカウント（MySQL + PHP、準備構造）は docker-compose.account.yml に分離。
-# 通常起動では読み込まないため、MySQL のパスワード環境変数は不要。
-# 試すときだけ .env を用意して:
-#   docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
+    # /healthz/ready は道路網構築・交通初期化完了後の listen 後だけ 200。
+    # start_period の間は構築中でも unhealthy にならない
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 180s

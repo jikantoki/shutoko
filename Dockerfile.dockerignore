@@ -1,0 +1,26 @@
+# ルート Dockerfile（ゲームサーバー）専用のビルドコンテキスト絞り込み。
+# BuildKit は Dockerfile と同名の .dockerignore を優先して読むため、
+# アカウント側（docker/account/Dockerfile.dockerignore）と別々に絞れる。
+# 許可リスト方式: 必要なものだけ通し、地図データ（約1.3GB・6.5万ファイル）を
+# コンテキストから外す。これが差分ビルド高速化の要。
+*
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!packages
+!packages/shared
+!packages/shared/**
+!apps
+!apps/client
+!apps/client/**
+!apps/server
+!apps/server/**
+!docker
+!docker/entrypoint.sh
+# 許可した範囲の中でも不要なものは外す（後ろの行が優先）
+apps/client/public/data
+apps/client/android
+apps/client/release
+**/node_modules
+**/dist
+**/*.log

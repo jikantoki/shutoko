@@ -1,0 +1,10 @@
+# アカウント API（docker/account/Dockerfile）専用のコンテキスト絞り込み。
+# 従来はリポジトリ全体（地図データ6.5万ファイル含む）がコンテキストに
+# 入っていたが、実際に使うのは apps/account だけ。許可リスト方式で絞る。
+*
+!apps
+!apps/account
+!apps/account/**
+# 秘密情報と生成物は入れない（env.php は実値、vendor はイメージ内で作る）
+apps/account/env.php
+apps/account/vendor
