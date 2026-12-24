@@ -1,4 +1,5 @@
 import { coachwork } from './coachwork.ts'
+import { buildKeiWagonWheel, keiWagon } from './keiWagon/index.ts'
 /**
  * 車を「横から見たシルエット」を押し出して作る（モデリング不要）。
  *
@@ -756,6 +757,11 @@ export interface CarGeometry {
   glass: THREE.BufferGeometry
   /** 後ろのガラス（リアガラススモークで暗くする部分。ない車種は空） */
   rearGlass: THREE.BufferGeometry
+  /**
+   * 灯火類の透明アウターレンズ（任意拡張。持つ車種だけ描く）。
+   * 頂点の色でクリア／スモークの濃さを変え、createLensMaterial で描く
+   */
+  lens?: THREE.BufferGeometry
   /** テールランプ・ナンバー灯（ブレーキで明るくなる） */
   lights: THREE.BufferGeometry
   /** ヘッドライト（色は車ごとに変える。形は白） */
@@ -917,7 +923,7 @@ export function buildCar(typeIndex: number): CarGeometry {
 }
 
 const trafficCache = new Map<ModelName, CarGeometry>()
-const detailedModels = new Set<ModelName>(['kei', 'coupe', 'minivan', 'sedan'])
+const detailedModels = new Set<ModelName>(['kei', 'coupe', 'minivan', 'sedan', 'kei-wagon'])
 
 /** 大量表示する一般車・駐車車両には従来の軽量な形状を使う。 */
 export function buildTrafficModel(name: ModelName): CarGeometry {
@@ -1043,12 +1049,16 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
   if (detailed && detailedModels.has(name)) {
     const wheels = p.wheels.map(x => x - L / 2)
     const rearDrum = REAR_DRUM_MODELS.has(name)
+    // 軽スーパーハイトワゴンは専用モジュール（keiWagon/）の曲面モデルを使う。
+    // 交通・駐車車両（detailed = false）は従来の軽量モデルのまま
+    const wagon = name === 'kei-wagon'
     return {
       name, length: L, width: W, rearDrum, leans: false,
-      wheel: buildWheel(p.wheelR, 0.26), rearWheel: buildWheel(p.wheelR, 0.26, rearDrum),
-      wheelWidth: 0.26, wheelRadius: p.wheelR,
+      wheel: wagon ? buildKeiWagonWheel(p.wheelR, 0.21) : buildWheel(p.wheelR, 0.26),
+      rearWheel: wagon ? buildKeiWagonWheel(p.wheelR, 0.21, rearDrum) : buildWheel(p.wheelR, 0.26, rearDrum),
+      wheelWidth: wagon ? 0.21 : 0.26, wheelRadius: p.wheelR,
       wheelCenters: wheels.flatMap(x => [-1, 1].map(side => ({ x, z: side * (W / 2 - 0.11) }))),
-      ...coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR),
+      ...(wagon ? keiWagon() : coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR)),
     }
   }
   const parts: THREE.BufferGeometry[] = []
@@ -5258,6 +5268,33 @@ export function setGlassTransparent(m: THREE.MeshStandardMaterial, transparent: 
 export function setGlassSmoke(m: THREE.MeshStandardMaterial, smoke: boolean): void {
   m.userData.smoke = smoke
   setGlassTransparent(m, m.userData.transparent === true)
+}
+
+/**
+ * 灯火類の透明アウターレンズ用マテリアル（lens ジオメトリを持つ車種だけ使う）。
+ * 頂点の色でクリア／スモークの濃さを変え、内部のリフレクターや発光部が透けて見える。
+ * 深度は書かず、ガラス（renderOrder 2）より後に描く前提（描く側で renderOrder 3）。
+ * standalone = true は設定画面のプレビュー用（createBodyMaterial と同じ扱い）
+ */
+export function createLensMaterial(standalone = false): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.34,
+    roughness: 0.06,
+    metalness: 0,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
+    envMapIntensity: 2.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  })
+  if (!standalone) {
+    m.envMap = bodyEnvMap
+    reflectiveMaterials.add(m)
+    if (reflectiveLite) m.envMapIntensity = 0
+  }
+  return m
 }
 
 export function createLightsMaterial(): THREE.MeshBasicMaterial {

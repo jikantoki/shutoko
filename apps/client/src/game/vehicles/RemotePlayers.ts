@@ -8,6 +8,7 @@ import {
   createBodyMaterial,
   setCaliperColor,
   createGlassMaterial,
+  createLensMaterial,
   createLightsMaterial,
   createWheelMaterial,
   createSimpleWheelMaterial,
@@ -76,6 +77,9 @@ interface Entry {
   fogMat: THREE.MeshBasicMaterial
   indicatorsL: THREE.Mesh
   indicatorsR: THREE.Mesh
+  /** 灯火類の透明アウターレンズ（持つ車種だけ表示） */
+  lens: THREE.Mesh
+  lensMat: THREE.MeshPhysicalMaterial
   optsKey: string
 }
 
@@ -160,15 +164,19 @@ export class RemotePlayers {
         const indicatorsL = new THREE.Mesh(geo.indicatorsL, indMat)
         const indicatorsR = new THREE.Mesh(geo.indicatorsR, indMat)
         indicatorsL.visible = indicatorsR.visible = false
+        const lensMat = createLensMaterial()
+        const lens = new THREE.Mesh(geo.lens ?? new THREE.BufferGeometry(), lensMat)
+        lens.visible = geo.lens !== undefined
+        lens.renderOrder = 3
         const bodyGroup = new THREE.Group()
-        bodyGroup.add(body, glass, rearGlass, lights, heads, fog, reverse, indicatorsL, indicatorsR)
+        bodyGroup.add(body, glass, rearGlass, lights, heads, fog, reverse, indicatorsL, indicatorsR, lens)
         group.add(bodyGroup, ...wheels)
         group.position.set(p.x, p.y, p.z)
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
           group, bodyGroup, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], plateKey: '', label: null, name: '', target: p, seen: now,
-          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, optsKey: '',
+          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, lens, lensMat, optsKey: '',
         }
         this.entries.set(p.id, e)
       }
@@ -190,6 +198,8 @@ export class RemotePlayers {
         e.fog.geometry = e.geo.fog
         e.indicatorsL.geometry = e.geo.indicatorsL
         e.indicatorsR.geometry = e.geo.indicatorsR
+        e.lens.geometry = e.geo.lens ?? new THREE.BufferGeometry()
+        e.lens.visible = e.geo.lens !== undefined
         e.plateKey = ''
       }
       e.reverse.visible = p.v < -0.3
@@ -369,6 +379,7 @@ export class RemotePlayers {
         if (e.label) disposeLabel(e.label)
         disposeBodyMaterial(e.mat)
         disposeBodyMaterial(e.rearGlassMat)
+        disposeBodyMaterial(e.lensMat)
         e.headsMat.dispose()
         e.fogMat.dispose()
         e.lightsMat.dispose()

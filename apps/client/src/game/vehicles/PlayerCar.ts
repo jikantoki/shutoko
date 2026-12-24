@@ -25,6 +25,7 @@ import {
   createBodyMaterial,
   setCaliperColor,
   createGlassMaterial,
+  createLensMaterial,
   indicatorLit,
   createLightsMaterial,
   createWheelMaterial,
@@ -195,6 +196,8 @@ export class PlayerCar {
   /** ウィンカー・ハザード（左・右。前後とドアミラー） */
   private indicatorsL: THREE.Mesh
   private indicatorsR: THREE.Mesh
+  /** 灯火類の透明アウターレンズ（持つ車種だけ表示） */
+  private lens: THREE.Mesh
   private opts: CarOptions
   private geo: CarGeometry
 
@@ -236,7 +239,10 @@ export class PlayerCar {
     this.indicatorsL = new THREE.Mesh(this.geo.indicatorsL, indMat)
     this.indicatorsR = new THREE.Mesh(this.geo.indicatorsR, indMat)
     this.indicatorsL.visible = this.indicatorsR.visible = false
-    this.bodyGroup.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp, this.indicatorsL, this.indicatorsR)
+    this.lens = new THREE.Mesh(this.geo.lens ?? new THREE.BufferGeometry(), createLensMaterial())
+    this.lens.visible = this.geo.lens !== undefined
+    this.lens.renderOrder = 3
+    this.bodyGroup.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp, this.indicatorsL, this.indicatorsR, this.lens)
     this.object.add(this.bodyGroup, ...this.wheels)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 主灯は狭く遠くまで届く配光。手前〜中距離の広がりは Game 側の
@@ -310,6 +316,8 @@ export class PlayerCar {
     this.fog.geometry = this.geo.fog
     this.indicatorsL.geometry = this.geo.indicatorsL
     this.indicatorsR.geometry = this.geo.indicatorsR
+    this.lens.geometry = this.geo.lens ?? new THREE.BufferGeometry()
+    this.lens.visible = this.geo.lens !== undefined
     this.headlight.position.x = this.geo.length / 2 + (this.geo.leans ? -0.1 : 0.14)
     this.headlight.position.y = this.geo.leans ? 1.0 : 0.8
     this.roll = 0

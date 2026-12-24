@@ -12,6 +12,7 @@ import {
   createBodyMaterial,
   setCaliperColor,
   createGlassMaterial,
+  createLensMaterial,
   createLightsMaterial,
   createWheelMaterial,
   createWheelMeshes,
@@ -80,6 +81,12 @@ function buildCar(): THREE.Group {
     new THREE.Mesh(geo.heads, headsMat),
     fog,
   )
+  // 灯火類の透明アウターレンズ（持つ車種だけ）
+  if (geo.lens) {
+    const lens = new THREE.Mesh(geo.lens, createLensMaterial(true))
+    lens.renderOrder = 3
+    bodyGroup.add(lens)
+  }
   g.add(bodyGroup, ...createWheelMeshes(geo, createWheelMaterial(opts)))
   const plate = sanitizePlate(props.plate ?? settings.plate, model)
   const tex = plateTexture(plate, isTwoWheelModel(model))
