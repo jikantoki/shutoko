@@ -1,0 +1,60 @@
+Kei Drive is an open-world driving game where players share the streets of a real city.
+
+The setting is Tokyo and its surrounding area, built from actual map data. Elevated expressways, wide avenues and narrow back streets all connect. Drive past places you have visited, or explore a neighborhood you have never seen.
+
+■ A city made from real data
+・About 5.94 million buildings, based on sources including PLATEAU, the 3D city model by Japan's Ministry of Land, Infrastructure, Transport and Tourism
+・Roads, railways, rivers and moats recreated from OpenStreetMap
+・Real elevation data, so hills and slopes are where they should be
+・Tokyo Tower, Tokyo Skytree, Rainbow Bridge and Tokyo Station in their actual locations
+
+■ Living traffic
+・Around 380,000 server-simulated vehicles obey signals, change lanes and give way at merges
+・Traffic jams form naturally when roads get busy
+・Other players can see and hear your turn signals, hazards, horn and headlight flashes
+
+■ Drive, earn, collect
+・Earn coins by delivering parcels or carrying taxi passengers
+・Join surprise events and reach the marked spot in time
+・Coins are earned by playing and are never sold for real money
+
+■ Choose your ride
+・Kei cars, kei trucks, sedans, coupes, minivans, taxis, motorbikes, mopeds and more
+・Change the color, equipment, wheels and license plate with a 3D preview
+
+■ Day, night and rain
+・Time passes from sunrise to a city lit up at night
+・Windows, street lights and shop signs glow after dark
+・Wet roads reflect the lights of the city
+
+■ Real traffic rules
+・Red lights, stop signs, wrong-way driving and speeding are recorded
+・Compare your safe-driving record on the rankings
+・Or switch on autopilot and enjoy the view
+
+■ Drive together
+・Other players share the same streets
+・Chat with everyone on the server
+・Progress is saved to your account and continues in the browser version
+
+■ Controls and graphics
+・Touch, gamepad and steering-wheel controller support
+・A built-in benchmark helps you choose the right graphics quality
+
+■ Before you play
+・An account (email address required) and an internet connection are required. Map data loads as you drive, so Wi-Fi is recommended
+・This is a beta version. Performance varies by device, and some roads and buildings may overlap
+・The map covers selected parts of Tokyo, Saitama, Chiba and Kanagawa, not every municipality
+・Most in-game text is in Japanese
+・The city is generated from map data and differs from reality in places. Do not use it for real-world navigation
+・This is an independent work, not affiliated with any road operator, car maker, shop or facility
+
+■ Data sources
+Buildings: PLATEAU (MLIT Japan)
+Roads, railways, shops: © OpenStreetMap contributors
+Elevation: Geospatial Information Authority of Japan
+Traffic regulations: JARTIC
+
+Made by ENOKI ELECTRONICS
+Website: https://kei.enoki.xyz
+Contact: info@enoki.xyz

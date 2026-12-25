@@ -1,0 +1,5 @@
+First public beta of Kei Drive.
+・Drive the real streets of Tokyo and its surroundings online
+・Deliveries, taxi rides and surprise events
+・Kei cars, sedans, motorbikes and customization
+Please send bug reports and feedback to info@enoki.xyz.
