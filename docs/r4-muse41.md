@@ -45,8 +45,11 @@
 - 3D 土地利用（`LandUse.ts`）: カメラ半径6kmのタイルだけ
   取得・構築し、遠方（半径＋1.5セル超）と上限64タイル超過分は
   ジオメトリごと破棄。構築は1回6ms予算・取得は同時4件までで
-  ジャンプ直後も固まらない。カメラ位置は不可視 tick メッシュの
-  `onBeforeRender` で拾う（描画命令+1）。マテリアルは
+  ジャンプ直後も固まらない。カメラ追従は `Environment.update` が
+  毎フレーム、描画の前に `LandUse.tick(x, z)` を呼んで進める。
+  当初は不可視メッシュの `onBeforeRender` で拾っていたが、
+  反射の撮影中にタイルを捨てて例外になり、自車・MOB・信号・標識が
+  消えたため廃止（2026-12-25、docs/graphics.md）。マテリアルは
   カテゴリ×variant で共有（従来はタイルごとに生成）。
   工業ヤードの上限は全域上限からタイル単位（900個・6基）へ。
 - 3D 鉄道（`Railway.ts`）: 既存の `update(x, z, radius)` 配線の
@@ -149,8 +152,8 @@ python3 tools/osm/test_split_landuse_rail_tiles.py
   `Environment.pendingWork` への接続は担当外のため未実施。
   接続例: `Environment` の `pendingWork` に
   `+ (this.landUse?.pendingWork ?? 0)` を足すだけ。
-- `LandUse.update(x, z, radius)` は明示呼び出しも可能。将来
-  Game.ts 側で streamQueue に載せる場合は tick メッシュを外せる。
+- `LandUse.update(x, z, radius)` は明示呼び出しも可能。ただし
+  `tick` と同じく、描画の途中（`onBeforeRender` 等）では呼ばない。
 - 土地利用の詳細半径は6km固定（画質非依存）。低画質でも同じ
   タイル経路で初期ダウンロードが近傍分に収まるため、低画質で
   読まない対処は入れていない（見た目を消さないため）。

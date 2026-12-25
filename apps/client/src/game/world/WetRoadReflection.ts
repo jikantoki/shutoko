@@ -277,16 +277,20 @@ export class WetRoadReflection {
     // 反射面より下にある物（下の道路の車など）は写さない
     this.clipPlane.constant = -planeY
     renderer.clippingPlanes = [this.clipPlane]
-    renderer.setRenderTarget(this.target)
-    renderer.setClearAlpha(0)
-    renderer.clear(true, true, false)
-    renderer.render(scene, vc)
-    renderer.clippingPlanes = prevClipping
-    renderer.setClearAlpha(prevClearAlpha)
-    renderer.shadowMap.autoUpdate = prevShadowAuto
-    renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
-    renderer.setRenderTarget(prevTarget)
-    for (const o of hidden) o.visible = true
+    // 例外が出ても、隠した物と描画の設定は必ず戻す
+    try {
+      renderer.setRenderTarget(this.target)
+      renderer.setClearAlpha(0)
+      renderer.clear(true, true, false)
+      renderer.render(scene, vc)
+    } finally {
+      renderer.clippingPlanes = prevClipping
+      renderer.setClearAlpha(prevClearAlpha)
+      renderer.shadowMap.autoUpdate = prevShadowAuto
+      renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
+      renderer.setRenderTarget(prevTarget)
+      for (const o of hidden) o.visible = true
+    }
   }
 
   /**

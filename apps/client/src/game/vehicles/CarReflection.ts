@@ -103,24 +103,28 @@ export class CarReflection {
       hide[i].visible = false
     }
 
-    for (let k = 0; k < this.facesPerFrame; k++) {
-      renderer.setRenderTarget(this.target, this.face)
-      renderer.render(scene, cam.children[this.face] as THREE.Camera)
-      this.face++
-      if (this.face === 6) {
-        this.face = 0
-        this.ready = true
-        this.target.texture.needsPMREMUpdate = true
-        break
+    // 撮影中に例外が出ても必ず戻す。戻し損ねると、次からは「元から非表示」
+    // として退避され、自車・MOB・信号・標識が消えたままになる
+    try {
+      for (let k = 0; k < this.facesPerFrame; k++) {
+        renderer.setRenderTarget(this.target, this.face)
+        renderer.render(scene, cam.children[this.face] as THREE.Camera)
+        this.face++
+        if (this.face === 6) {
+          this.face = 0
+          this.ready = true
+          this.target.texture.needsPMREMUpdate = true
+          break
+        }
       }
+    } finally {
+      hide.forEach((o, i) => (o.visible = vis[i]))
+      renderer.shadowMap.autoUpdate = shadowAuto
+      renderer.shadowMap.needsUpdate = shadowNeedsUpdate
+      renderer.autoClear = prevAutoClear
+      renderer.setClearColor(this.clearColor, prevClearAlpha)
+      renderer.setRenderTarget(prevTarget, prevFace, prevMip)
     }
-
-    hide.forEach((o, i) => (o.visible = vis[i]))
-    renderer.shadowMap.autoUpdate = shadowAuto
-    renderer.shadowMap.needsUpdate = shadowNeedsUpdate
-    renderer.autoClear = prevAutoClear
-    renderer.setClearColor(this.clearColor, prevClearAlpha)
-    renderer.setRenderTarget(prevTarget, prevFace, prevMip)
   }
 
   dispose(): void {

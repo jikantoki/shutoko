@@ -112,18 +112,22 @@ export class WaterReflection {
     renderer.shadowMap.needsUpdate = false
     // 反射面より下にある物（水面下の地面・下の道路）は写さない
     renderer.clippingPlanes = this.clipPlanes
-    renderer.setRenderTarget(this.target)
-    renderer.setClearAlpha(0)
-    renderer.clear(true, true, true)
-    renderer.render(scene, vc)
-    renderer.clippingPlanes = prevClipping
-    renderer.setClearAlpha(prevClearAlpha)
-    renderer.shadowMap.autoUpdate = prevShadowAuto
-    renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
-    renderer.setRenderTarget(prevTarget)
-    for (const o of hidden) o.visible = true
-    hidden.length = 0
-    keepSet.clear()
+    // 例外が出ても、隠した物と描画の設定は必ず戻す
+    try {
+      renderer.setRenderTarget(this.target)
+      renderer.setClearAlpha(0)
+      renderer.clear(true, true, true)
+      renderer.render(scene, vc)
+    } finally {
+      renderer.clippingPlanes = prevClipping
+      renderer.setClearAlpha(prevClearAlpha)
+      renderer.shadowMap.autoUpdate = prevShadowAuto
+      renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate
+      renderer.setRenderTarget(prevTarget)
+      for (const o of hidden) o.visible = true
+      hidden.length = 0
+      keepSet.clear()
+    }
   }
 
   dispose(): void {

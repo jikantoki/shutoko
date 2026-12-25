@@ -10,10 +10,10 @@
  * タイル形式データ（manifest あり）では初期ダウンロードも近傍分だけ。
  * 旧形式データでは landuse.json を1回読んで compact 化し（解析済み
  * JSON は解放）、構築・常駐だけを近傍に絞るフォールバックで動く。
- * カメラ位置は描画フック（不可視の tick メッシュ）で拾うため、
- * 呼び出し側（Game.ts / Environment.ts）の変更は要らない。
- * 明示的に update(x, z, radius) を呼んでもよい（統合時の接続例は
- * docs/r4-muse41.md）。
+ * カメラ追従は Environment.update が毎フレーム、描画の前に tick() を
+ * 呼んで進める。onBeforeRender など描画の途中で更新してはいけない:
+ * 描く予定のタイルを捨てて例外になり、反射用カメラ（position が常に
+ * 原点の CubeCamera の子など）の位置でも動いてしまう（docs/r4-muse41.md）。
  */
 import * as THREE from 'three'
 import {
@@ -375,28 +375,21 @@ export class LandUse {
   private constructor(
     private source: Source,
     private terrain: Terrain | null,
-  ) {
-    // カメラ追従用 tick（不可視・1描画命令）。呼び出し側が update を
-    // 呼ぶ配線が無くても近傍タイルの取得・構築・破棄が進む。
-    const tick = new THREE.Mesh(
-      new THREE.BufferGeometry(),
-      new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }),
-    )
-    tick.frustumCulled = false
-    tick.renderOrder = -999
-    tick.name = 'landuse_tick'
-    tick.onBeforeRender = (_renderer, _scene, camera) => {
-      if (this.disposed) return
-      this.tickCount++
-      const p = camera.position
-      const moved = Math.hypot(p.x - this.focus.x, p.z - this.focus.z)
-      if (moved > 250 || this.tickCount % 20 === 0) {
-        this.update(p.x, p.z, this.focus.radius)
-      } else if (this.queue.length > 0) {
-        this.processQueue()
-      }
+  ) {}
+
+  /**
+   * カメラ追従。毎フレーム、どの描画（反射・影・本描画）よりも前に
+   * 本番カメラの位置で1回呼ぶ。描画の途中では呼ばないこと
+   */
+  tick(x: number, z: number): void {
+    if (this.disposed) return
+    this.tickCount++
+    const moved = Math.hypot(x - this.focus.x, z - this.focus.z)
+    if (moved > 250 || this.tickCount % 20 === 0) {
+      this.update(x, z, this.focus.radius)
+    } else if (this.queue.length > 0) {
+      this.processQueue()
     }
-    this.group.add(tick)
   }
 
   static async load(url: string, terrain: Terrain | null): Promise<LandUse | null> {

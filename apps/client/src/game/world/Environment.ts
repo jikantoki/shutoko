@@ -711,6 +711,8 @@ export class Environment {
   }
 
   update(camera: THREE.Camera, time: number, viewDistance: number, sky: SkyState, focus: THREE.Vector3): void {
+    // 土地利用タイルの取得・破棄は、反射も含めた描画が始まる前に済ませる
+    this.landUse?.tick(camera.position.x, camera.position.z)
     this.sky.position.copy(camera.position)
     const u = this.skyMat.uniforms
     u.zenith.value.copy(sky.zenith)
