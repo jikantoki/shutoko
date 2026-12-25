@@ -1,5 +1,5 @@
 /**
- * Android App Links（https://shutoko.enoki.xyz/... を開くとアプリが開く）の受け口。
+ * Android App Links（https://kei.enoki.xyz/... および旧 https://shutoko.enoki.xyz/... を開くとアプリが開く）の受け口。
  *
  * - AndroidManifest.xml の intent-filter（autoVerify）と、サイト側の
  *   /.well-known/assetlinks.json でドメインとアプリを紐付ける
@@ -12,7 +12,8 @@ import { App } from '@capacitor/app'
 import type { Router } from 'vue-router'
 import { isCapacitor } from './platform.ts'
 
-const APP_LINK_HOST = 'shutoko.enoki.xyz'
+// 正式URL kei.enoki.xyz と旧URL shutoko.enoki.xyz（リダイレクト前・旧リンク互換）の両方を受ける
+const APP_LINK_HOSTS = new Set(['kei.enoki.xyz', 'shutoko.enoki.xyz'])
 
 /** ページでないパス（開いても画面が無いもの） */
 const NON_PAGE_PREFIXES = ['/data/', '/account-api/', '/.well-known/', '/assets/', '/icons/', '/images/']
@@ -25,7 +26,7 @@ export function appLinkPath(rawUrl: string): string | null {
   } catch {
     return null
   }
-  if (url.protocol !== 'https:' || url.hostname !== APP_LINK_HOST) return null
+  if (url.protocol !== 'https:' || !APP_LINK_HOSTS.has(url.hostname)) return null
   if (NON_PAGE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return null
   return `${url.pathname}${url.search}${url.hash}`
 }

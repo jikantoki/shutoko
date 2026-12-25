@@ -1,6 +1,6 @@
 {
   "name": "@shutoko/shared",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "サーバーとクライアントで共用する道路網・交通シミュレーション・通信形式",

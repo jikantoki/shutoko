@@ -13,13 +13,33 @@ import { DONATION_INFO } from '../game/ui/loadingTips.ts'
     <header class="bar">
       <RouterLink to="/" class="logo">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
-        <span>Shutoko Drive</span>
+        <span>Kei Drive</span>
       </RouterLink>
       <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
     </header>
 
     <main>
       <h1>運営情報</h1>
+
+      <section class="card">
+        <h2>ベータ版について</h2>
+        <p>
+          現在ベータ版（バージョン 0.2.0）として公開しています。正式版に向けて改善を続けているため、
+          動作や表示が変わることがあります。
+        </p>
+        <p>既知の問題:</p>
+        <ul class="links">
+          <li>動作が重い場面があります。画質設定を「低」にすると軽くなります</li>
+          <li>建物と道路が重なって見える箇所がまれにあります</li>
+          <li>分岐・合流の見た目が少しおかしい箇所があります</li>
+        </ul>
+        <p>
+          不具合や感想は X（旧Twitter）
+          <a href="https://twitter.com/jikantoki" target="_blank" rel="noopener">@jikantoki</a>
+          または <a href="mailto:info@enoki.xyz">info@enoki.xyz</a> へお願いします。
+          場所が分かるスクリーンショットがあると直しやすいです。
+        </p>
+      </section>
 
       <section class="card">
         <h2>運営</h2>
@@ -99,7 +119,8 @@ h1 {
   margin-top: 0;
   font-size: 19px;
 }
-.card p {
+.card p,
+.card li {
   line-height: 1.8;
   color: #d4dae8;
 }

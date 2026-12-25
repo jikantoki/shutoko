@@ -33,7 +33,7 @@
  * Worker を横取りできない）。
  *
  * 使い方:
- *   node tools/qa/serve.mjs --port 4173 --data-proxy https://shutoko.enoki.xyz/data &
+ *   node tools/qa/serve.mjs --port 4173 --data-proxy https://kei.enoki.xyz/data &
  *   node tools/qa/r2/measure.mjs --url http://localhost:4173 \
  *     --scenario stop|drive|jump --quality low --viewport 848x480 \
  *     --hour 12 --weather clear --cache cold|warm --runs 3 \

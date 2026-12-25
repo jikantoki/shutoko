@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shutoko Drive 高速デプロイ
+# Kei Drive 高速デプロイ
 #
 # 従来の `docker compose -f docker-compose.yml -f docker-compose.account.yml
 # --profile account up -d --build`（全サービス再構築＋再作成、構築完了から
@@ -38,7 +38,7 @@
 #                         （127.0.0.1:8787 等の転送先を含むもの。未設定なら
 #                         切替は行わず、手順を表示して両方起動したまま終わる）
 #   APACHE_RELOAD_CMD     Apache 再読み込みコマンド（既定 "apachectl graceful"）
-#   SHUTOKO_PUBLIC_HEALTH_URL  切替後の公開URL確認先（任意。例 https://shutoko.enoki.xyz/healthz/ready）
+#   SHUTOKO_PUBLIC_HEALTH_URL  切替後の公開URL確認先（任意。例 https://kei.enoki.xyz/healthz/ready）
 #   BLUEGREEN_DRAIN_SEC   切替後に旧を止めるまでの待ち秒（既定 5）
 #   DEPLOY_CLIENT_BUILD   client のビルド方法。docker で強制 Docker ビルド
 #                         （既定は node_modules と npm があればホスト、無ければ Docker）

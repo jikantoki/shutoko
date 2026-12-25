@@ -141,7 +141,7 @@ const wanted = [
   {
     label: 'Windowsインストーラー',
     path: firstExisting([
-      join(ROOT, `apps/client/release/Shutoko Drive Setup ${version}.exe`),
+      join(ROOT, `apps/client/release/Kei Drive Setup ${version}.exe`),
       // バージョン違いでも Setup exe があれば拾う（警告は後で出す）。
       // 複数ある場合は一番新しいものを優先する
       ...(() => {
@@ -152,7 +152,7 @@ const wanted = [
           .map((n) => join(dir, n))
           .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
       })(),
-      join(ROOT, `Shutoko Drive Setup ${version}.exe`),
+      join(ROOT, `Kei Drive Setup ${version}.exe`),
     ]),
     hint: 'npm run electron:build で作れます',
   },
@@ -317,13 +317,13 @@ if (!ghCmd) {
 
 // ---- リリース作成／更新 -----------------------------------------------------
 const notes = [
-  `Shutoko Drive ${tag}`,
+  `Kei Drive ${tag}`,
   '',
   ...artifacts.map((a) => `- ${a.label}: ${basename(a.path)}（${mb(a.size)}）`),
   '',
   '- Windows版はインストーラー（Setup.exe）を実行してください。コード署名が無いため SmartScreen の警告が出ることがあります（「詳細情報」→「実行」）',
   '- Android版はAPKを端末へ入れるか、AABをストア提出に使ってください',
-  '- ブラウザ版: https://shutoko.enoki.xyz',
+  '- ブラウザ版: https://kei.enoki.xyz',
 ].join('\n');
 
 const files = artifacts.map((a) => a.path);
@@ -363,7 +363,7 @@ if (existing.status === 0) {
   result = runGh([
     'release', 'create', tag, ...files,
     '--repo', repo,
-    '--title', `Shutoko Drive ${tag}`,
+    '--title', `Kei Drive ${tag}`,
     '--notes', notes,
     ...(draft ? ['--draft'] : []),
   ]);

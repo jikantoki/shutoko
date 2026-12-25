@@ -126,7 +126,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#05070f',
     autoHideMenuBar: true,
-    title: 'Shutoko Drive',
+    title: 'Kei Drive',
     icon: windowIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

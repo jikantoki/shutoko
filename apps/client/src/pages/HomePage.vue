@@ -8,6 +8,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
+import BetaBadge from '../components/BetaBadge.vue'
 import ControlsTable from '../components/ControlsTable.vue'
 import InstallButton from '../components/InstallButton.vue'
 import SiteFooter from '../components/SiteFooter.vue'
@@ -145,7 +146,8 @@ const HINTS: Record<typeof kind, string[]> = {
     <!-- ===== 開始画面（全形態共通の骨格、見た目と案内を形態で変える） ===== -->
     <header class="hero">
       <nav class="nav" :class="{ 'has-admin': canAdmin }">
-        <span class="logo"><img src="/icons/icon-192.png" alt="" width="30" height="30" />Shutoko Drive</span>
+        <span class="logo"><img src="/icons/icon-192.png" alt="" width="30" height="30" />Kei Drive</span>
+        <BetaBadge />
         <span class="badge">{{ PLATFORM_LABEL }}</span>
         <span v-if="isBrowser" class="links">
           <RouterLink to="/about">紹介</RouterLink>
@@ -678,6 +680,9 @@ h1 {
 }
 /* 狭い縦画面: ロゴ＋バッジ＋ナビが1行に収まらないのでバッジを隠す */
 @media (max-width: 560px) {
+  .nav {
+    gap: 8px;
+  }
   .badge {
     display: none;
   }

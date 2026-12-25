@@ -44,9 +44,9 @@ export default defineConfig({
       injectRegister: false,
       includeAssets: ['icons/*.png', 'images/*.webp'],
       manifest: {
-        name: 'Shutoko Drive',
-        short_name: 'Shutoko',
-        description: '夜の首都高を走る3Dドライブゲーム',
+        name: 'Kei Drive',
+        short_name: 'Kei Drive',
+        description: '実在の街を、みんなで走る。',
         lang: 'ja',
         start_url: '/',
         scope: '/',
@@ -62,38 +62,38 @@ export default defineConfig({
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
           { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
-        // インストール画面に出るスクリーンショット（https://shutoko.enoki.xyz 前提）
+        // インストール画面に出るスクリーンショット（https://kei.enoki.xyz 前提）
         screenshots: [
           {
-            src: 'https://shutoko.enoki.xyz/images/intro/01_night_expressway.webp',
+            src: 'https://kei.enoki.xyz/images/intro/01_night_expressway.webp',
             sizes: '1280x720',
             type: 'image/webp',
             form_factor: 'wide',
             label: '夜の首都高を走る',
           },
           {
-            src: 'https://shutoko.enoki.xyz/images/intro/03_night_shinjuku.webp',
+            src: 'https://kei.enoki.xyz/images/intro/03_night_shinjuku.webp',
             sizes: '1280x720',
             type: 'image/webp',
             form_factor: 'wide',
             label: 'ネオンが灯る新宿の街',
           },
           {
-            src: 'https://shutoko.enoki.xyz/images/intro/04_sunset_skytree.webp',
+            src: 'https://kei.enoki.xyz/images/intro/04_sunset_skytree.webp',
             sizes: '1280x720',
             type: 'image/webp',
             form_factor: 'wide',
             label: '夕暮れのスカイツリー',
           },
           {
-            src: 'https://shutoko.enoki.xyz/images/intro/06_day_expressway.webp',
+            src: 'https://kei.enoki.xyz/images/intro/06_day_expressway.webp',
             sizes: '1280x720',
             type: 'image/webp',
             form_factor: 'wide',
             label: '街を流れる、たくさんの車',
           },
           {
-            src: 'https://shutoko.enoki.xyz/images/intro/05_rainbow_bridge.webp',
+            src: 'https://kei.enoki.xyz/images/intro/05_rainbow_bridge.webp',
             sizes: '1280x720',
             type: 'image/webp',
             form_factor: 'wide',

@@ -10,7 +10,7 @@
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import os
 
-TITLE = 'Shutoko Drive'          # 仮タイトル。決まったらここを変える
+TITLE = 'Kei Drive'          # 仮タイトル。決まったらここを変える
 TAGLINE = '東京の街を、自由に走れ。'
 
 BOLD = '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'

@@ -64,7 +64,7 @@ services:
       SMTP_USERNAME: "${SMTP_USERNAME:-}"
       SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
-      SMTP_FROM_NAME: "${SMTP_FROM_NAME:-Shutoko Drive}"
+      SMTP_FROM_NAME: "${SMTP_FROM_NAME:-Kei Drive}"
 
 volumes:
   mysql-data:

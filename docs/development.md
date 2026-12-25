@@ -628,7 +628,7 @@ curl "https://s.shutoko.enoki.xyz/admin/time?token=合言葉&day=60"
 cp .env.example .env        # MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD / SMTP_* を実値に書き換える（.env は git 管理外）
 docker compose -f docker-compose.yml -f docker-compose.account.yml --profile account up -d --build
 curl http://localhost:8788/health   # {"ok":true,"service":"account","db":"ok"} になれば疎通OK
-curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが実際に叩く経路の確認
+curl https://api-kei.enoki.xyz/account-api/health   # 本番でブラウザが実際に叩く経路の確認
 ```
 
 **本番（https）での経路**: ブラウザは同一オリジンの `/account-api/*` だけを叩き、
@@ -658,7 +658,7 @@ curl https://shutoko.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `SMTP_USERNAME` / `SMTP_Username` | SMTP ユーザー名 | ログインに必須 |
 | `SMTP_PASSWORD` / `SMTP_Password` | SMTP パスワード | ログインに必須 |
 | `SMTP_FROM_ADDRESS` / `SMTP_Mailaddress` | 送信元メールアドレス | ログインに必須 |
-| `SMTP_FROM_NAME` / `SMTP_Name` | 差出名（既定 Shutoko Drive） | 任意 |
+| `SMTP_FROM_NAME` / `SMTP_Name` | 差出名（既定 Kei Drive） | 任意 |
 | `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
 | `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
 | `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
@@ -924,9 +924,9 @@ Authorization ヘッダーが Apache で `$_SERVER` に入らない環境向け�
 
 スマホアプリ版は、Web 版と同じクライアント（`apps/client`）を Capacitor で
 Android アプリに包んだものです。設定は `apps/client/capacitor.config.ts`
-（appId `xyz.enoki.shutoko`、アプリ名 `Shutoko Drive`、`webDir: 'dist'`。
+（appId `xyz.enoki.shutoko`、アプリ名 `Kei Drive`、`webDir: 'dist'`。
 ログイン情報のオートフィルと App Links のため、アプリ内のオリジンは
-本番サイトと同じ `https://shutoko.enoki.xyz` にしています
+旧URLと同じ `https://shutoko.enoki.xyz` に据え置いています（正式URLは kei.enoki.xyz。オリジンを変えると保存済み localStorage・ログイン状態が引き継がれないため）
 （`server.hostname: 'shutoko.enoki.xyz'`、`server.androidScheme: 'https'`。
 中身は同梱の `dist/` をローカル配信するもので、サイトへ取りに行くわけでは
 ありません）。自宅サーバーへ `ws://`（暗号化なし）でつなぐため
@@ -1001,7 +1001,7 @@ npm run android:sync    # 生成後に同期し直してからアプリをビル
   上げるときはここだけ変えてください。Android の `versionName` /
   `versionCode`（major×10000＋minor×100＋patch。例: 0.1.2 → 102）は
   `npm run android:sync` の自動パッチが `app/build.gradle` へ反映し、
-  Electron のインストーラー名（`Shutoko Drive Setup <version>.exe`）と
+  Electron のインストーラー名（`Kei Drive Setup <version>.exe`）と
   GitHub Releases のタグ（`v<version>`）も同じ値から作ります。
   サーバー・共有パッケージ（`apps/server/package.json` /
   `packages/shared/package.json`）の `version` も揃えて上げてください。
@@ -1019,7 +1019,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.2）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.2 なら 102）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
 - `MainActivity.java` に、WebView レンダラ異常終了（`onRenderProcessGone`）とメモリ逼迫（`onTrimMemory`）からの省メモリ復帰（下記）。旧パッチ適用済みの形には不足分だけを足します。`android:largeHeap` は WebView のレンダラプロセスには効かないため入れません
-- App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
+- App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://kei.enoki.xyz` と旧 `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
 
 権限はゲームの実機能から必要なものだけに絞っています（いずれも通常権限で、実行時の許可ダイアログは出ません）:
 
@@ -1083,7 +1083,7 @@ Web 側へ通知します（現状イベントのハンドラは無く、将来�
 
 #### App Links とログイン情報のオートフィル
 
-`https://shutoko.enoki.xyz/...` のリンクをスマホで開くとアプリが開き
+`https://kei.enoki.xyz/...`（旧 shutoko.enoki.xyz も可）のリンクをスマホで開くとアプリが開き
 （Android App Links）、ログイン画面ではブラウザで保存した
 shutoko.enoki.xyz のログイン情報（ログインID＋パスワード）が
 オートフィルの候補に出るようにしています。仕組みは次の組み合わせです。
@@ -1164,7 +1164,7 @@ AudioWorklet が使えなくなり、エンジン音が物理モデル
 中身は同梱 `dist/` の配信だけなので https と同じ扱いにしています）。
 インストーラーの設定は
 `apps/client/package.json` の `build`（appId `xyz.enoki.shutoko`、
-productName `Shutoko Drive`、出力先 `release/`、Windows ターゲットは NSIS）です。
+productName `Kei Drive`、出力先 `release/`、Windows ターゲットは NSIS）です。
 
 前提:
 
@@ -1192,7 +1192,7 @@ npm run electron:build   # vite build → electron-builder --win --x64
 ```
 
 - `npm run electron:build` の生成物は `apps/client/release/` の
-  NSIS インストーラー（`Shutoko Drive Setup <バージョン>.exe`）です。
+  NSIS インストーラー（`Kei Drive Setup <バージョン>.exe`）です。
   バージョンは `apps/client/package.json` の `version` が使われるので、
   リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
 - インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
@@ -1232,7 +1232,7 @@ npm run electron:build   # vite build → electron-builder --win --x64
 
 ### 成果物を GitHub Releases へ上げる
 
-Windows インストーラー（`Shutoko Drive Setup <バージョン>.exe`、約250MB）と
+Windows インストーラー（`Kei Drive Setup <バージョン>.exe`、約250MB）と
 Android の `app-release.apk` / `app-release.aab`（各約190MB）は、GitHub の
 ファイルサイズ制限（100MB）を超えるため通常の `git push` では上げられません
 （2026-12-15 に実際に弾かれました）。リポジトリには入れず
@@ -1251,7 +1251,7 @@ Android の `app-release.apk` / `app-release.aab`（各約190MB）は、GitHub �
   フルパスで使うので、そのまま実行できます。PowerShell を開き直せば
   PATH も反映されます
 - 成果物がビルド済みであること
-  - Windows: `npm run electron:build` → `apps/client/release/Shutoko Drive Setup <バージョン>.exe`
+  - Windows: `npm run electron:build` → `apps/client/release/Kei Drive Setup <バージョン>.exe`
   - Android APK: `apps/client/android/app/build/outputs/apk/release/app-release.apk`
   - Android AAB: `apps/client/android/app/build/outputs/bundle/release/app-release.aab`
     （APK/AAB は Android Studio の Build → Generate Signed App Bundle / APK で作ります。
@@ -1291,7 +1291,7 @@ npm run release -- --help    # 使い方を表示する
 ```powershell
 cd D:\Shutoko
 git rm --cached -r --ignore-unmatch apps/client/release apps/client/android/app/build/outputs
-git rm --cached --ignore-unmatch app-release.apk app-release.aab "Shutoko Drive Setup 0.1.1.exe"
+git rm --cached --ignore-unmatch app-release.apk app-release.aab "Kei Drive Setup 0.1.1.exe"
 git status --short   # 成果物が untracked / ignored 側に出ていないか確認
 ```
 

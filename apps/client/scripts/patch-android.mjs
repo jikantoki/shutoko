@@ -157,7 +157,7 @@ if (!existsSync(manifestPath)) {
   const buildGradlePath = join(clientDir, 'android', 'app', 'build.gradle')
   if (existsSync(buildGradlePath)) {
     // バージョンの正本は apps/client/package.json の version。
-    // Electron のインストーラー名（Shutoko Drive Setup <version>.exe）と
+    // Electron のインストーラー名（Kei Drive Setup <version>.exe）と
     // GitHub Releases のタグ（v<version>）もここから作るので、Android も揃える。
     // versionCode は major×10000＋minor×100＋patch（例: 0.1.1 → 101）で、
     // version を上げるたびに必ず増える
@@ -485,15 +485,18 @@ ${RECOVERY_METHODS}}
   }
 }
 
-// ---- 6. App Links（https://shutoko.enoki.xyz をアプリで開く）とログイン情報共有 ----
+// ---- 6. App Links（https://kei.enoki.xyz および旧 https://shutoko.enoki.xyz をアプリで開く）とログイン情報共有 ----
 {
+  // assetlinks / ログイン情報共有は旧ホスト基準のまま（アプリ内オリジン据え置き）。
+  // App Links の intent-filter には正式URL kei.enoki.xyz も並べ、両方でアプリが開くようにする
   const HOST = 'shutoko.enoki.xyz'
+  const HOSTS = ['kei.enoki.xyz', HOST]
   let after = readFileSync(manifestPath, 'utf8')
   const before = after
 
   // MainActivity の intent-filter（autoVerify）。Android がサイト側の
   // /.well-known/assetlinks.json を検証し、合えばリンクを直接アプリで開く
-  if (!after.includes(`android:host="${HOST}"`)) {
+  if (!HOSTS.every((h) => after.includes(`android:host="${h}"`))) {
     const activityRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/s
     const m = after.match(activityRe)
     const closeAt = m ? after.indexOf('</activity>', m.index) : -1
@@ -504,7 +507,7 @@ ${RECOVERY_METHODS}}
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="${HOST}" />
+${HOSTS.map((h) => `<data android:scheme="https" android:host="${h}" />`).join('\n                ')}
             </intent-filter>
         `
       after = after.slice(0, closeAt) + intentFilter + after.slice(closeAt)

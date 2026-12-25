@@ -81,7 +81,7 @@ watch(() => route.params.userId, load)
     <header class="bar">
       <RouterLink to="/" class="logo">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
-        <span>Shutoko Drive</span>
+        <span>Kei Drive</span>
       </RouterLink>
       <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
     </header>

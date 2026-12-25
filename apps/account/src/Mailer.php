@@ -55,7 +55,7 @@ final class Mailer
         $mail->SMTPSecure = $secure !== ''
             ? $secure
             : ($mail->Port === 465 ? PHPMailer::ENCRYPTION_SMTPS : PHPMailer::ENCRYPTION_STARTTLS);
-        $mail->setFrom($from, Database::config('SMTP_FROM_NAME', 'SMTP_Name', 'Shutoko Drive'));
+        $mail->setFrom($from, Database::config('SMTP_FROM_NAME', 'SMTP_Name', 'Kei Drive'));
         $mail->isHTML(true);
         $mail->addAddress($to);
         $mail->Subject = $subject;

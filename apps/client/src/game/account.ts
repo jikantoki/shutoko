@@ -150,7 +150,7 @@ export function accountApiBase(): string {
       const trimmed = saved.replace(/\/$/, '')
       // スマホアプリでは相対パスはローカル配信に吸われるため絶対URLにする
       return Capacitor.isNativePlatform() && trimmed.startsWith('/')
-        ? `https://shutoko.enoki.xyz${trimmed}`
+        ? `https://api-kei.enoki.xyz${trimmed}`
         : trimmed
     }
   } catch {
@@ -159,16 +159,16 @@ export function accountApiBase(): string {
   const fromEnv = (import.meta.env.VITE_ACCOUNT_API_URL as string | undefined) ?? ''
   if (fromEnv) return fromEnv.replace(/\/$/, '')
   if (Capacitor.isNativePlatform()) {
-    // スマホアプリはオリジンが https://shutoko.enoki.xyz でも中身は同梱ファイルの
+    // スマホアプリはオリジンが https://shutoko.enoki.xyz（保存データ互換のため据え置き）でも中身は同梱ファイルの
     // ローカル配信なので、相対パス /account-api は実サーバーへ届かない。
     // 絶対URLにして、下の api() が CapacitorHttp（ネイティブHTTP）で呼ぶ
-    return 'https://shutoko.enoki.xyz/account-api'
+    return 'https://api-kei.enoki.xyz/account-api'
   }
   if (location.protocol === 'http:' || location.protocol === 'https:') {
     return '/account-api'
   }
   // Electron 等、同一オリジンにゲームサーバーが無い環境
-  return 'https://shutoko.enoki.xyz/account-api'
+  return 'https://api-kei.enoki.xyz/account-api'
 }
 
 const API_TIMEOUT_MS = 15_000
@@ -778,12 +778,12 @@ export async function redeemInviteCode(inviteCode: string): Promise<InviteInfo> 
 
 /** 招待リンク（開くと新規登録画面に招待コードが入った状態になる） */
 export function inviteLink(code: string): string {
-  return `https://shutoko.enoki.xyz/account?mode=register&invite=${encodeURIComponent(code)}`
+  return `https://kei.enoki.xyz/account?mode=register&invite=${encodeURIComponent(code)}`
 }
 
 /** 共有用の文面（招待コードとリンク） */
 export function inviteShareText(code: string): string {
-  return `Shutoko Drive で一緒に走ろう！招待コード ${code} を新規登録時に入れると10万コインもらえます。${inviteLink(code)}`
+  return `Kei Drive で一緒に走ろう！招待コード ${code} を新規登録時に入れると10万コインもらえます。${inviteLink(code)}`
 }
 
 /** ログイン第1段階の結果（まだ未ログイン。6桁コード入力へ進む） */

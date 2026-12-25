@@ -5,11 +5,12 @@ import type { CapacitorConfig } from '@capacitor/cli'
 // 外す（unspecified）。プレイページの横向き促しは LandscapeGate が行う。
 const config: CapacitorConfig = {
   appId: 'xyz.enoki.shutoko',
-  appName: 'Shutoko Drive',
+  appName: 'Kei Drive',
   webDir: 'dist',
   server: {
-    // ログイン情報のオートフィルと App Links のため、アプリ内のオリジンを
-    // 本番サイトと同じ https://shutoko.enoki.xyz にする（既定の
+    // ログイン情報のオートフィルと App Links のため、アプリ内のオリジンは
+    // 旧URL https://shutoko.enoki.xyz のまま据え置く（正式URLは kei.enoki.xyz だが、
+    // オリジンを変えると保存済み localStorage・ログイン状態が引き継がれないため。既定の
     // http://localhost だと、ブラウザで保存した shutoko.enoki.xyz の
     // ログイン情報が候補に出ない）。中身は従来どおりアプリ同梱の dist/ を
     // ローカル配信するので、サイトへ取りに行くわけではない。

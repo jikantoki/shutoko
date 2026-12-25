@@ -7,6 +7,7 @@
  * （元画像は store/google-play/ が正。差し替え時はそちらから作り直す）。
  */
 import { RouterLink } from 'vue-router'
+import BetaBadge from '../components/BetaBadge.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 
 const SHOTS = [
@@ -22,7 +23,7 @@ const SHOTS = [
 /** listing.md の詳しい説明を、短い箇条書きに整えたもの（文面は素材を尊重する） */
 const SECTIONS = [
   {
-    title: '本物のデータで作った東京',
+    title: '本物のデータで作った実在の街',
     points: [
       '建物は国土交通省の 3D 都市モデル「PLATEAU」。近くのビルは屋根の形や屋上の設備まで再現',
       '道路・鉄道・川・お堀・土地利用は OpenStreetMap から自動生成',
@@ -96,8 +97,9 @@ const SECTIONS = [
     <header class="hero">
       <nav class="nav">
         <RouterLink to="/" class="logo">
-          <img src="/images/intro/icon.webp" alt="" width="34" height="34" />Shutoko Drive
+          <img src="/images/intro/icon.webp" alt="" width="34" height="34" />Kei Drive
         </RouterLink>
+        <BetaBadge />
         <span class="links">
           <a href="#shots">スクリーンショット</a>
           <a href="#features">特徴</a>
@@ -108,16 +110,15 @@ const SECTIONS = [
       </nav>
 
       <div class="hero-body">
-        <p class="eyebrow">東京オープンワールドドライブ</p>
-        <h1>Shutoko Drive</h1>
-        <p class="tagline">東京の街を、自由に走れ。</p>
+        <p class="eyebrow">マルチプレイ・オープンワールド</p>
+        <h1>Kei Drive</h1>
+        <p class="tagline">実在の街を、みんなで走る。</p>
         <p class="lead">
-          本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。
-          配達やタクシーの仕事でコインを稼げる、3D オープンワールド・ドライブゲームです。
+          実在の日本を100km超再現したオープンワールドを、みんなで走るマルチプレイ・ドライブゲーム。
+          自分の家まで走って帰れる。配達やタクシーの仕事でコインを稼ぐこともできます。
         </p>
         <p class="lead sub">
-          都心環状線を中心に、西は池袋・新宿・渋谷・目黒まで。
-          高架の都市高速から路地裏の生活道路まで、車が通れる道はすべて走れます。
+          首都高から路地裏の生活道路まで、車が通れる道はすべて走れます。エリアは今後も拡大していきます。
         </p>
         <div class="cta">
           <RouterLink to="/play" class="btn primary big">ブラウザで走る</RouterLink>

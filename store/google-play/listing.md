@@ -1,8 +1,8 @@
-# Google Play ストア掲載情報 — Shutoko Drive
+# Google Play ストア掲載情報 — Kei Drive
 
 アプリID: xyz.enoki.shutoko ／ デベロッパー名: エノキ電気 ENOKI ELECTRONICS
 カテゴリ（推奨）: ゲーム > レース（またはシミュレーション）
-連絡先メール: info@enoki.xyz ／ ウェブサイト: https://shutoko.enoki.xyz
+連絡先メール: info@enoki.xyz ／ ウェブサイト: https://kei.enoki.xyz
 プライバシーポリシー: https://enoki.xyz/privacy
 
 ---
@@ -11,17 +11,17 @@
 
 ### アプリ名（30文字以内）
 
-Shutoko Drive 東京オープンワールドドライブ
+Kei Drive ― 実在の街を、みんなで走る。
 
 ### 簡単な説明（80文字以内）
 
-本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。配達やタクシーの仕事でコインを稼げる
+実在の街を、みんなで走る。実在の日本100km超をマルチプレイで走り、自分の家まで帰れるドライブゲーム
 
 ### 詳しい説明（4000文字以内）
 
-Shutoko Drive は、東京の都心をまるごと再現した街を自由に走れる 3D オープンワールド・ドライブゲームです。都心環状線を中心に、西は池袋・新宿・渋谷・目黒まで。高架の都市高速から路地裏の生活道路まで、車が通れる道はすべて走れます。
+Kei Drive ― 実在の街を、みんなで走る。実在の日本を100km超再現したオープンワールドをマルチプレイで走れるドライブゲームです。自分の家まで走って帰れる。高架の都市高速から路地裏の生活道路まで、車が通れる道はすべて走れます。
 
-■ 本物のデータで作った東京
+■ 本物のデータで作った実在の街
 ・建物は国土交通省の 3D 都市モデル「PLATEAU」。近くのビルは屋根の形や屋上の設備まで再現
 ・道路・鉄道・川・お堀・土地利用は OpenStreetMap から自動生成
 ・国土地理院の標高データで、台地や坂道の高低差もそのまま
@@ -81,7 +81,7 @@ Shutoko Drive は、東京の都心をまるごと再現した街を自由に走
 
 ### App name (max 30)
 
-Shutoko Drive - Tokyo Driving
+Kei Drive - Real Japan Driving
 
 ### Short description (max 80)
 
@@ -89,7 +89,7 @@ Drive freely through central Tokyo, rebuilt from real map data. Earn coins.
 
 ### Full description (max 4000)
 
-Shutoko Drive is a 3D open-world driving game set in a faithful recreation of central Tokyo. From the inner circular expressway out to Ikebukuro, Shinjuku, Shibuya and Meguro, every road a car can use is drivable — elevated expressways, big avenues and narrow back streets alike.
+Kei Drive is a 3D open-world driving game set in a faithful recreation of central Tokyo. From the inner circular expressway out to Ikebukuro, Shinjuku, Shibuya and Meguro, every road a car can use is drivable — elevated expressways, big avenues and narrow back streets alike.
 
 ■ Tokyo, built from real data
 - Buildings come from PLATEAU, the 3D city model by Japan's Ministry of Land, Infrastructure, Transport and Tourism. Nearby buildings show real roof shapes and rooftop equipment

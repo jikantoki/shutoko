@@ -53,7 +53,7 @@ async function share(): Promise<void> {
   error.value = ''
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'Shutoko Drive', text, url: inviteLink(info.value.inviteCode) })
+      await navigator.share({ title: 'Kei Drive', text, url: inviteLink(info.value.inviteCode) })
       return
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return
@@ -92,7 +92,7 @@ function dateText(ts: number): string {
     <header class="bar">
       <RouterLink to="/" class="logo">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
-        <span>Shutoko Drive</span>
+        <span>Kei Drive</span>
       </RouterLink>
       <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
     </header>

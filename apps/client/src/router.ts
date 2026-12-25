@@ -25,69 +25,69 @@ export const router = createRouter({
     {
       path: '/',
       component: () => import('./pages/HomePage.vue'),
-      meta: { title: 'Shutoko Drive — 夜の首都高を走る' },
+      meta: { title: 'Kei Drive ― 実在の街を、みんなで走る。' },
     },
-    { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '設定 — Shutoko Drive' } },
-    { path: '/play', component: () => import('./pages/PlayPage.vue'), meta: { title: 'Shutoko Drive' } },
+    { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: '設定 — Kei Drive' } },
+    { path: '/play', component: () => import('./pages/PlayPage.vue'), meta: { title: 'Kei Drive' } },
     {
       path: '/violations',
       component: () => import('./pages/ViolationsPage.vue'),
-      meta: { title: '違反履歴 — Shutoko Drive' },
+      meta: { title: '違反履歴 — Kei Drive' },
     },
     {
       path: '/view',
       component: () => import('./pages/ViewPage.vue'),
-      meta: { title: '観覧 — Shutoko Drive' },
+      meta: { title: '観覧 — Kei Drive' },
     },
     {
       path: '/stats',
       component: () => import('./pages/StatsPage.vue'),
-      meta: { title: 'サーバーの使用状況 — Shutoko Drive' },
+      meta: { title: 'サーバーの使用状況 — Kei Drive' },
     },
     {
       path: '/profile',
       component: () => import('./pages/ProfilePage.vue'),
-      meta: { title: 'プロフィール — Shutoko Drive' },
+      meta: { title: 'プロフィール — Kei Drive' },
     },
     {
       path: '/account',
       component: () => import('./pages/AccountPage.vue'),
-      meta: { title: 'オンラインアカウント — Shutoko Drive' },
+      meta: { title: 'オンラインアカウント — Kei Drive' },
     },
     {
       path: '/invite',
       component: () => import('./pages/InvitePage.vue'),
-      meta: { title: '招待コード — Shutoko Drive' },
+      meta: { title: '招待コード — Kei Drive' },
     },
     {
       path: '/user/:userId',
       component: () => import('./pages/UserProfilePage.vue'),
-      meta: { title: 'ユーザープロフィール — Shutoko Drive' },
+      meta: { title: 'ユーザープロフィール — Kei Drive' },
     },
     {
       path: '/about',
       component: () => import('./pages/IntroPage.vue'),
-      meta: { title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介' },
+      meta: { title: 'Kei Drive ― 実在の街を、みんなで走る。紹介' },
     },
     {
       path: '/info',
       component: () => import('./pages/InfoPage.vue'),
-      meta: { title: '運営情報 — Shutoko Drive' },
+      meta: { title: '運営情報 — Kei Drive' },
     },
     {
       path: '/credits',
       component: () => import('./pages/CreditsPage.vue'),
-      meta: { title: 'クレジット — Shutoko Drive' },
+      meta: { title: 'クレジット — Kei Drive' },
     },
     {
       path: '/admin',
       component: () => import('./pages/AdminPage.vue'),
-      meta: { title: 'サーバー管理 — Shutoko Drive' },
+      meta: { title: 'サーバー管理 — Kei Drive' },
     },
     {
       path: '/analysis',
       component: () => import('./pages/AnalysisPage.vue'),
-      meta: { title: 'アクセス統計 — Shutoko Drive' },
+      meta: { title: 'アクセス統計 — Kei Drive' },
     },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
@@ -118,24 +118,24 @@ router.beforeEach(async (to) => {
  */
 const PAGE_META: Record<string, { title: string; description: string; image: string; imageAlt: string }> = {
   '/': {
-    title: 'Shutoko Drive | 夜の首都高を走る3Dドライブゲーム',
+    title: 'Kei Drive ― 実在の街を、みんなで走る。',
     description:
-      '夜の首都高を走る3Dドライブゲーム。PLATEAUの街並み、渋滞するMOB、自由に書き換えられるナンバープレート。ブラウザ・Android・Windowsで遊べます。',
-    image: 'https://shutoko.enoki.xyz/images/ogp/top.jpg',
+      '実在の日本を100km超再現したオープンワールドを、みんなで走るマルチプレイ・ドライブゲーム。自分の家まで走って帰れる。ブラウザ・Android・Windowsで遊べます。',
+    image: 'https://kei.enoki.xyz/images/ogp/top.jpg',
     imageAlt: '夜の首都高を走る赤い車と、窓明かりのビル群',
   },
   '/about': {
-    title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介',
+    title: 'Kei Drive ― 実在の街を、みんなで走る。紹介',
     description:
-      '東京の街を、自由に走れ。本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。配達やタクシーの仕事でコインを稼げる3Dオープンワールド・ドライブゲームです。',
-    image: 'https://shutoko.enoki.xyz/images/ogp/about.jpg',
-    imageAlt: '夜の東京タワーへ向かって赤いスポーツカーが走る、東京の街を再現したドライブゲームの画面',
+      '実在の街を、みんなで走る。実在の日本を100km超再現したオープンワールドをマルチプレイで走り、自分の家まで帰れるドライブゲームです。',
+    image: 'https://kei.enoki.xyz/images/ogp/about.jpg',
+    imageAlt: '黄色い軽自動車ナンバープレートのアイコンと、実在の街を走るドライブゲーム Kei Drive',
   },
   '/view': {
-    title: '観覧 — Shutoko Drive | 東京の交通をリアルタイムで見る',
+    title: '観覧 — Kei Drive | 東京の交通をリアルタイムで見る',
     description:
-      'Shutoko Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
-    image: 'https://shutoko.enoki.xyz/images/ogp/view.jpg',
+      'Kei Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
+    image: 'https://kei.enoki.xyz/images/ogp/view.jpg',
     imageAlt: '上空から見た東京の街並みと、窓明かりのビル群の中を走る都市高速',
   },
 }
@@ -143,7 +143,7 @@ const PAGE_META: Record<string, { title: string; description: string; image: str
 function applyPageMeta(path: string): void {
   const meta = PAGE_META[path]
   if (!meta) return
-  const url = 'https://shutoko.enoki.xyz' + (path === '/' ? '/' : path)
+  const url = 'https://kei.enoki.xyz' + (path === '/' ? '/' : path)
   const set = (selector: string, value: string) => {
     document.querySelector(selector)?.setAttribute('content', value)
   }

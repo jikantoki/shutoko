@@ -250,7 +250,7 @@ final class AccountService
             try {
                 Mailer::send(
                     (string) $row['mailAddress'],
-                    '【Shutoko Drive】ログイン検知のお知らせ',
+                    '【Kei Drive】ログイン検知のお知らせ',
                     '<p>アカウントで新規のログインを検知しました。</p>'
                     . '<p>もし身に覚えがない場合は、今すぐパスワードを変更してください。</p>'
                 );
@@ -303,7 +303,7 @@ final class AccountService
         try {
             Mailer::send(
                 trim($mailAddress),
-                '【Shutoko Drive】パスワード再設定コードのお知らせ',
+                '【Kei Drive】パスワード再設定コードのお知らせ',
                 '<p>パスワード再設定用の確認コードはこちらです。</p>'
                 . "<h1>{$formatted}</h1>"
                 . '<p>このコードは10分間・1回のみ有効です。</p>'
@@ -363,7 +363,7 @@ final class AccountService
         try {
             Mailer::send(
                 trim($mailAddress),
-                '【Shutoko Drive】パスワード変更のお知らせ',
+                '【Kei Drive】パスワード変更のお知らせ',
                 '<p>アカウントのパスワードが変更されました。</p>'
                 . '<p>もし身に覚えがない場合は、管理者に連絡してください。</p>'
             );
@@ -467,7 +467,7 @@ final class AccountService
         try {
             Mailer::send(
                 (string) $row['mailAddress'],
-                '【Shutoko Drive】ログイン用確認コードのお知らせ',
+                '【Kei Drive】ログイン用確認コードのお知らせ',
                 '<p>ログイン用の確認コードはこちらです。</p>'
                 . "<h1>{$formatted}</h1>"
                 . '<p>このコードは10分間・1回のみ有効です。</p>'

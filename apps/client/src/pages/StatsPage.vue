@@ -9,7 +9,7 @@ import ServerStats from '../components/ServerStats.vue'
 <template>
   <div class="stats">
     <header class="nav">
-      <RouterLink to="/" class="logo">Shutoko Drive</RouterLink>
+      <RouterLink to="/" class="logo">Kei Drive</RouterLink>
       <span class="links">
         <RouterLink to="/play">走る</RouterLink>
         <RouterLink to="/view">観覧</RouterLink>

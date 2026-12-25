@@ -1,6 +1,6 @@
 {
   "name": "@shutoko/client",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "首都高ドライブ クライアント（Vue + Three.js / Web・Android・Windows）",
@@ -43,7 +43,7 @@
   },
   "build": {
     "appId": "xyz.enoki.shutoko",
-    "productName": "Shutoko Drive",
+    "productName": "Kei Drive",
     "electronVersion": "45.6.1",
     "directories": {
       "output": "release"

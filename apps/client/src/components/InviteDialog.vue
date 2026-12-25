@@ -54,7 +54,7 @@ async function share(): Promise<void> {
   error.value = ''
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'Shutoko Drive', text, url: inviteLink(info.value.inviteCode) })
+      await navigator.share({ title: 'Kei Drive', text, url: inviteLink(info.value.inviteCode) })
       return
     } catch (e) {
       // 共有シートを閉じただけなら何も出さない

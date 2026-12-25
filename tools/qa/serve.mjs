@@ -10,7 +10,7 @@
  *
  * 使い方:
  *   node tools/qa/serve.mjs [--port 4173] [--root apps/client/dist]
- *        [--data-proxy https://shutoko.enoki.xyz/data]
+ *        [--data-proxy https://kei.enoki.xyz/data]
  * --data-proxy を付けない場合は dist 内の data をそのまま配信する。
  */
 import { createReadStream, existsSync, statSync } from 'node:fs'

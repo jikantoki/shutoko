@@ -29,7 +29,7 @@ const goBenchmark = () => router.push({ path: '/play', query: { benchmark: '1' }
     <header class="bar">
       <RouterLink to="/" class="logo" title="トップ画面へ">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
-        <span>Shutoko Drive</span>
+        <span>Kei Drive</span>
       </RouterLink>
       <RouterLink to="/play" class="btn primary">走りに行く</RouterLink>
     </header>

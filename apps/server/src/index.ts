@@ -444,33 +444,33 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string): bool
  * SPA の index.html はトップ用の内容が書いてあるので、/about・/view へ
  * 直接アクセスしたとき（SNS のクローラーは JS を実行しない）は、配信時に
  * ここで title・description・og:*・twitter:*・canonical を書き換えて返す。
- * ドメインは https://shutoko.enoki.xyz 前提で、og:url・og:image は絶対URL。
+ * ドメインは https://kei.enoki.xyz 前提で、og:url・og:image は絶対URL。
  * 画像は apps/client/public/images/ogp/ の 1200×630 JPEG
  * （元画像: top=images/hero.webp、about=store/google-play/feature-graphic.png、
  *   view=images/aerial.webp。WebP は一部のSNSが読めないため JPEG にしている）。
  * 文面を変えるときは index.html（トップ）とクライアントの router.ts も合わせること。
  */
-const SITE_ORIGIN = 'https://shutoko.enoki.xyz'
+const SITE_ORIGIN = 'https://kei.enoki.xyz'
 interface PageMeta { title: string; description: string; image: string; imageAlt: string }
 const PAGE_META: Record<string, PageMeta> = {
   '/': {
-    title: 'Shutoko Drive | 夜の首都高を走る3Dドライブゲーム',
+    title: 'Kei Drive ― 実在の街を、みんなで走る。',
     description:
-      '夜の首都高を走る3Dドライブゲーム。PLATEAUの街並み、渋滞するMOB、自由に書き換えられるナンバープレート。ブラウザ・Android・Windowsで遊べます。',
+      '実在の日本を100km超再現したオープンワールドを、みんなで走るマルチプレイ・ドライブゲーム。自分の家まで走って帰れる。ブラウザ・Android・Windowsで遊べます。',
     image: `${SITE_ORIGIN}/images/ogp/top.jpg`,
-    imageAlt: '夜の首都高を走る赤い車と、窓明かりのビル群',
+    imageAlt: '黄色い軽自動車ナンバープレートのアイコンと、実在の街を走るドライブゲーム Kei Drive',
   },
   '/about': {
-    title: 'Shutoko Drive 東京オープンワールドドライブ — 紹介',
+    title: 'Kei Drive ― 実在の街を、みんなで走る。紹介',
     description:
-      '東京の街を、自由に走れ。本物の地図データで再現した東京の都心を、車やバイクで自由に走ろう。配達やタクシーの仕事でコインを稼げる3Dオープンワールド・ドライブゲームです。',
+      '実在の街を、みんなで走る。実在の日本を100km超再現したオープンワールドをマルチプレイで走り、自分の家まで帰れるドライブゲームです。',
     image: `${SITE_ORIGIN}/images/ogp/about.jpg`,
-    imageAlt: '夜の東京タワーへ向かって赤いスポーツカーが走る、東京の街を再現したドライブゲームの画面',
+    imageAlt: '黄色い軽自動車ナンバープレートのアイコンと、実在の街を走るドライブゲーム Kei Drive',
   },
   '/view': {
-    title: '観覧 — Shutoko Drive | 東京の交通をリアルタイムで見る',
+    title: '観覧 — Kei Drive | 東京の交通をリアルタイムで見る',
     description:
-      'Shutoko Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
+      'Kei Driveの観覧画面。全体地図の上に全MOBと全プレイヤーの位置をリアルタイム表示し、サーバー負荷も確認できます。プレイせずに東京の交通を眺められます。',
     image: `${SITE_ORIGIN}/images/ogp/view.jpg`,
     imageAlt: '上空から見た東京の街並みと、窓明かりのビル群の中を走る都市高速',
   },

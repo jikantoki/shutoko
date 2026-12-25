@@ -11,7 +11,7 @@ import { setupAndroidRendererRecovery } from './androidRecovery.ts'
 setupAndroidRendererRecovery()
 createApp(App).use(router).mount('#app')
 setupPwa()
-// Android App Links（https://shutoko.enoki.xyz/...）で開かれたらその画面へ行く
+// Android App Links（https://kei.enoki.xyz/... および旧 shutoko.enoki.xyz）で開かれたらその画面へ行く
 setupDeepLinks(router)
 // 保存済みトークンがあればログイン状態を復元して同期する（プレイにはログイン必須）
 void restoreAccount()

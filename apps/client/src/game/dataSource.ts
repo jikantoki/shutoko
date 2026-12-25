@@ -10,7 +10,7 @@
  * - DATA: 全データ取得の基点。既定は従来どおり `${BASE_URL}data`（同梱・
  *   サイト配信の相対パス）で、挙動は変わらない。ビルド時に
  *   VITE_DATA_BASE_URL を渡すと取得先を差し替えられる（例: 本番サイトの
- *   https://shutoko.enoki.xyz/data を指すアプリ版ビルドの検証用）。
+ *   https://kei.enoki.xyz/data を指すアプリ版ビルドの検証用）。
  *   末尾スラッシュは落とす（呼び出し側は `${DATA}/road/...` とつなぐ前提）
  * - データパックmanifest（pack-manifest.json）の型・検証・取得。
  *   サーバー側に版数・ファイル一覧・サイズ・ハッシュを置き、アプリが版を

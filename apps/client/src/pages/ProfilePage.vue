@@ -108,7 +108,7 @@ async function shareImage() {
     const blob = await makeCardBlob()
     const file = new File([blob], 'shutoko-profile.png', { type: 'image/png' })
     if (navigator.canShare?.({ files: [file] })) {
-      await navigator.share({ files: [file], title: 'Shutoko Drive プロフィールカード' })
+      await navigator.share({ files: [file], title: 'Kei Drive プロフィールカード' })
     } else {
       // Web Share API でファイルを共有できない環境ではダウンロードにフォールバック
       downloadBlob(blob)
@@ -131,7 +131,7 @@ async function shareImage() {
     <header class="bar">
       <RouterLink to="/" class="logo">
         <img src="/icons/icon-192.png" alt="" width="28" height="28" />
-        <span>Shutoko Drive</span>
+        <span>Kei Drive</span>
       </RouterLink>
       <nav>
         <RouterLink to="/settings">設定</RouterLink>
