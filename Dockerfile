@@ -70,8 +70,9 @@ ENV PORT=8787 \
     STATIC_FALLBACK_DIR=/app/static/previous \
     STATIC_SEED_DIR=/app/apps/client/dist \
     DATA_DIR=/app/data \
-    TRAFFIC_COUNT=4500 \
-    GROUND_TRAFFIC=9500 \
+    TRAFFIC_COUNT=50000 \
+    GROUND_TRAFFIC=200000 \
+    BICYCLE_TRAFFIC=30000 \
     START_HOUR=17 \
     DAY_MINUTES=20
 # 道路網キャッシュ（起動を速くする派生データ。一都三県で約630MB）の置き場。

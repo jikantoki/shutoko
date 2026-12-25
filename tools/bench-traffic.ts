@@ -2,7 +2,7 @@
  * サーバー交通シミュレーションの負荷ベンチマーク。
  *
  * 使い方:
- *   node tools/bench-traffic.ts              既定台数（首都高54000・一般道315000・自転車15000）
+ *   node tools/bench-traffic.ts              既定台数（首都高50000・一般道200000・自転車30000）
  *   node tools/bench-traffic.ts 0.54         既定台数の0.54倍（約5.6万台。本番で限界突破した条件の近似）
  *   node tools/bench-traffic.ts 20000,50000,30000   台数を直接指定（首都高,一般道,自転車）
  *   node tools/bench-traffic.ts 150000,850000,7500  見た目100万台（実体は上限まで、遠方は密度）

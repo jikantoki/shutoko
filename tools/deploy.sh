@@ -402,9 +402,9 @@ deploy_blue_green() {
     -v "${SHUTOKO_CACHE_VOLUME:-shutoko-sim-cache}:/app/cache"
     -e ACCOUNT_API_URL=http://account:80
     -e "NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=6144}"
-    -e "TRAFFIC_COUNT=${TRAFFIC_COUNT:-54000}"
-    -e "GROUND_TRAFFIC=${GROUND_TRAFFIC:-315000}"
-    -e "BICYCLE_TRAFFIC=${BICYCLE_TRAFFIC:-15000}"
+    -e "TRAFFIC_COUNT=${TRAFFIC_COUNT:-50000}"
+    -e "GROUND_TRAFFIC=${GROUND_TRAFFIC:-200000}"
+    -e "BICYCLE_TRAFFIC=${BICYCLE_TRAFFIC:-30000}"
     -e START_HOUR=17 -e DAY_MINUTES=20 -e ADMIN_TOKEN=
   )
   if [ -n "$network" ]; then run_args+=(--network "$network"); fi
