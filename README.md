@@ -41,8 +41,12 @@
 
 前提は Node.js 22.18 以上。最初にリポジトリのルートで `npm install` しておきます
 （ワークスペース構成なので、クライアント・サーバー・共有パッケージの依存がまとめて入ります）。
-3形態とも同じクライアント（`apps/client`）をビルドしたもので、道路・建物等のデータ
-（`apps/client/public/data/`）もビルド成果物に含まれます。詳細・前提・生成物の場所は
+3形態とも同じクライアント（`apps/client`）をビルドしたものです。道路・建物等のデータ
+（`apps/client/public/data/`）はブラウザ版・Windows版ではビルド成果物に含まれますが、
+スマホアプリ版（Android）だけは同梱しません（タイルが6.5万ファイル超あり、APKの
+zipエントリ上限65,535件を超えてビルドできないため）。Android版は実行時に
+`https://kei.enoki.xyz/data` からオンライン取得するので、初回表示に通信が必要です
+（その分APKは軽くなります）。詳細・前提・生成物の場所は
 [docs/development.md](docs/development.md) の「Android 版（Capacitor）」「Windows 版（Electron）」へ。
 
 ```bash
@@ -56,7 +60,8 @@ cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
 cd ../..
 npm run android:sync    # Webビルドして Android プロジェクトへコピー＋自動パッチ
-                        #   （アプリID xyz.enoki.shutoko、compileSdk 37 / targetSdk 36、必要な権限はここで当たる）
+                        #   （アプリID xyz.enoki.shutoko、compileSdk 37 / targetSdk 36、必要な権限はここで当たる。
+                        #     地図データは同梱せず https://kei.enoki.xyz/data からオンライン取得）
 npm run android:assets  # アイコン・スプラッシュ生成（元画像は apps/client/assets/。
                         #   作り直しは python tools/icons/make_icons.py apps/client/public/icons）
 npm run android:open    # Android Studio で開いてビルド・実行・署名付きAAB作成

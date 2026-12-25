@@ -392,7 +392,7 @@ npm run data:road-overlap:write  # 建物タイル・店先・看板・大型施
 - **部分構築では全域IDを配列添字に使わない（2026-12-24）**: タイル部分構築では常駐エッジの添字と全域IDが一致しません。`findMedians` の格子と `packJunctions` の `armEdge` が全域IDを `edges` の添字として引いていたため、スタック溢れ対策後に読み込みが交差点構築まで進むようになった一都三県データで `Cannot read properties of undefined (reading 'xs')` となり、省メモリ（低画質）でも起動できませんでした。格子には候補配列の添字、`armEdge` には `net.edges` の添字を入れるよう直し、同根だった MOB 描画（スナップショットの全域IDを `allEdges` 添字で引いていた）とベンチマーク経路探索も全域ID引き（`allEdgeById` / ID→エッジMap）へ揃えました。回帰テストは `tools/test-network-tiles.ts` の疎な全域ID（1000〜1005）・部分構築ケースです。今後も `edges[id]` / `allEdges[id]` の形は、全域構築で添字=IDが保証される場合以外は使わないでください
 - **巨大配列の `push(...配列)` 禁止（2026-12-23）**: スプレッド push は要素数ぶん関数引数としてスタックを使うため、V8 の引数上限（実測約12.5万）を超えると `Maximum call stack size exceeded` で落ちます。一都三県投入直後、粗グラフの全域 points 226,558件を `mergeNetworkData` で `points.push(...d.points)` していたため、省メモリ（低画質）でも読み込み自体が失敗しました（facilities 153,123件の同型も catch 内で静かに欠落していました）。データ件数に比例する配列の結合は必ず `for-of` ループ push にすること（配列リテラル `[...a]` や `new Set(a)` は反復子経由で安全）。union-find の `find` も再帰から反復（経路圧縮つき）へ変えました。青看板の交差点まとめ（GuideSigns）に残っていた再帰 `find` は、橋渡し順の挿入で parent 鎖が伸びて数万件で溢れる形だったため、2026-12-24に反復＋union by size へ直しました（読み込みで溢れると読み込み失敗画面になります）。鉄道区間の `Math.max(...点列)` もループ化済みです。回帰テストは `tools/test-network-tiles.ts` の points/turns 30万件マージです。読み込み失敗時は理由に加えてスタック先頭も画面に出します
 - **観覧画面（/view）の粗グラフ化（2026-12-23）**: /view は道路網を地図・渋滞描画のためだけに持つため、全域60万本超では粗グラフのみを部分構築します（仕様は docs/pages-controls.md）。拡大時に表示範囲の生活道路タイルを追加読み込みする段階2も実装済みです（2026-12-23、静的レイヤーキャッシュ等の軽量化とセット。仕様は docs/pages-controls.md）
-- **データ取得先の抽象化（2026-12-23、配布方式決定前の基盤）**: クライアントの全データ取得は apps/client/src/game/dataSource.ts の DATA を基点にし、既定は従来どおり `${BASE_URL}data`、ビルド時の VITE_DATA_BASE_URL で差し替えられます。データパックmanifest（data/pack-manifest.json、版数・ファイル一覧・サイズ・sha256）の型・検証・取得の受け口も同ファイルにあります。Android/Electron の配布方式（初回ダウンロード／地域パック／同梱継続／WebView）は未決定で、保存層・進捗UI・manifest生成側は方式決定後に実装します
+- **データ取得先の抽象化（2026-12-23、配布方式決定前の基盤）**: クライアントの全データ取得は apps/client/src/game/dataSource.ts の DATA を基点にし、既定は従来どおり `${BASE_URL}data`、ビルド時の VITE_DATA_BASE_URL で差し替えられます。データパックmanifest（data/pack-manifest.json、版数・ファイル一覧・サイズ・sha256）の型・検証・取得の受け口も同ファイルにあります。Android は2026-12-25に「データ同梱なし・本番 https://kei.enoki.xyz/data からオンライン取得」と決定し、`android:sync` に組み込み済みです（APKのzipエントリ上限対策。詳細は下記「Android 版（Capacitor）」）。Electron は当面同梱継続で、保存層・進捗UI・manifest生成側は未実装です
 - **オフラインWorkerのタイル部分構築（2026-12-25、Muse46・L8対策済み）**: 前提改修（compactForSimulation() のCSR添字分離・TrafficSimの全域ID引き）に続き、Worker自体を粗グラフ＋近傍タイル（半径3,500m）の部分構築へ切り替えました。常駐分は局所IDへ連番化するため、edgeGeom・停止線等の全域ID容量配列も常駐規模になります。スナップショット・渋滞・信号グループはWorker境界で全域IDへ変換し、中心から1,500m離れたら車両状態を引き継いでウィンドウを差し替えます（失敗時は旧ウィンドウで継続・15秒後再試行、全域構築へは落としません）。MOB台数の意味は「常駐グラフ上の総台数」と決定しました。詳細・検証・残課題は [docs/r4-muse46.md](r4-muse46.md)
 - **店・施設・建物名看板・駐車場**は初回表示に必須ではないため、表示開始後に遅延タスクとして1つずつ用意します。遅延タスク自体は点データのmanifest確認と仕組みの初期化だけで、全域JSONは読みません（下記「点データのタイル分割」）。rail.json のように同じJSONを複数の仕組みが読む分は共有キャッシュ（world/dataCache.ts）で取得と解析を1回だけにします
 - **地形**は heightmap.bin（メタJSON1行＋int16標高。23区で約11.9MB）があれば優先して読みます。標高2面（地表面・地面）は元データどおりint16のまま保持し（23区で約11.3MB。Float32×2面の約22.7MBから半減）、補間・メッシュ生成時にメートルへ変換します。建物シェーダーへ渡す標高テクスチャのスケールも、従来の-2〜100m固定から範囲内の最低・最高標高に合わせた動的スケールにし、横浜・大宮方面の丘陵や100m超の山間部でも飽和しないようにしています。`npm run data:terrain-bin` で既存JSONから変換できます（binのgit投入はWindows側）。メタJSONの長さ次第でint16の開始位置が奇数バイトになるため、クライアントは `buf.slice()` でコピーしてから読み、アライメント例外を吸収します（都区内全域化のbinはヘッダ189バイトで、直す前は地形全体が読めず、建物・看板等が標高0に置かれて道路だけ標高ぶん浮き、文京区など標高の高い場所で道路が建物の屋根の上を通って見えました）。binが読めない場合は heightmap.json にフォールバックします。変換スクリプト側でもヘッダを空白で詰めて開始位置を偶数バイトに揃えます
@@ -987,9 +987,22 @@ npm run android:sync    # 生成後に同期し直してからアプリをビル
 - 元画像の PNG 自体は、生成したマシンからコミットしておくと次回から
   `make_icons.py` の実行を省略できます（図形の正本は `tools/icons/make_icons.py`）
 
-- `npm run android:sync` は Web ビルド（`apps/client/dist/`。道路・建物等の
-  `public/data/` も含む）を Android プロジェクトへコピーし、最後に自動パッチを当てます。
-  クライアントのソースやデータを変えたら、毎回これを実行してからアプリをビルドし直してください
+- `npm run android:sync` は Web ビルド（`apps/client/dist/`）を Android
+  プロジェクトへコピーし、最後に自動パッチを当てます。**地図データ
+  （`public/data/`）は Android 版に同梱しません**（2026-12-25決定）。
+  タイルが6.5万ファイル超あり、同梱すると APK の zip エントリ上限
+  65,535件を超えて `:app:packageDebug` が
+  「Too many zip entries」で失敗するためです。`android:sync` は
+  `SHUTOKO_SKIP_PUBLIC_DATA=1` で dist へのデータコピーを止め、
+  `VITE_DATA_BASE_URL=https://kei.enoki.xyz/data` で取得先を本番配信へ
+  向けます（取得の基点は `src/game/dataSource.ts` の `DATA`、Worker へも
+  URL で渡るため追随します。本番 `/data/` は
+  `Access-Control-Allow-Origin: *` 付きで配信されているため、アプリの
+  オリジン `https://shutoko.enoki.xyz` からの fetch でも CORS で止まりません）。
+  初回表示には通信が必要で、オフラインでは地図データが読めません。
+  その分 APK は大幅に軽くなります。クライアントのソースを変えたら、
+  毎回これを実行してからアプリをビルドし直してください（データだけの
+  更新は本番配信側の反映で足り、アプリの再ビルドは不要です）
 - 実機・実機確認用 APK は Android Studio の Run（▶）でビルド・インストールします。
   デバッグ APK の生成物は `apps/client/android/app/build/outputs/apk/debug/app-debug.apk`
 - ストア提出用の署名付き AAB は Android Studio の

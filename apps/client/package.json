@@ -11,7 +11,7 @@
     "build:web": "vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc -p tsconfig.json",
-    "android:sync": "vite build && cap sync android && node scripts/patch-android.mjs",
+    "android:sync": "cross-env SHUTOKO_SKIP_PUBLIC_DATA=1 VITE_DATA_BASE_URL=https://kei.enoki.xyz/data vite build && cap sync android && node scripts/patch-android.mjs",
     "android:open": "cap open android",
     "android:assets": "capacitor-assets generate --android",
     "electron:dev": "cross-env ELECTRON_DEV_URL=http://localhost:5173 electron .",

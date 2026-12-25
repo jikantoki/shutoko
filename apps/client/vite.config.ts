@@ -8,12 +8,15 @@ import { fileURLToPath } from 'node:url'
 const clientRoot = dirname(fileURLToPath(import.meta.url))
 
 /**
- * Docker / 高速デプロイ用ビルド（SHUTOKO_SKIP_PUBLIC_DATA=1）では
- * public/data（地図データ約1.3GB・6.5万ファイル）を dist へコピーしない。
- * データはサーバーが DATA_DIR（読み取り専用マウント）から /data/ で配信する。
+ * Docker / 高速デプロイ用ビルドと Android 版ビルド
+ * （SHUTOKO_SKIP_PUBLIC_DATA=1）では public/data（地図データ約1.3GB・
+ * 6.5万ファイル）を dist へコピーしない。Web 版はサーバーが DATA_DIR
+ * （読み取り専用マウント）から /data/ で配信し、Android 版は
+ * VITE_DATA_BASE_URL=https://kei.enoki.xyz/data でオンライン取得する
+ * （同梱すると APK の zip エントリ上限 65,535 件を超えてビルドできない）。
  * data 以外の public（icons・images・assets・.well-known 等）は従来どおり
- * コピーする。環境変数が無い通常ビルド（Android / Electron 含む）は無変更で、
- * アプリ版には今までどおりデータが同梱される。
+ * コピーする。環境変数が無い通常ビルド（Electron 含む）は無変更で、
+ * Windows 版には今までどおりデータが同梱される。
  */
 const skipPublicData = process.env.SHUTOKO_SKIP_PUBLIC_DATA === '1'
 const skipPublicDataPlugin: Plugin = {
