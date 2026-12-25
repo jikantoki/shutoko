@@ -924,7 +924,7 @@ Authorization ヘッダーが Apache で `$_SERVER` に入らない環境向け�
 
 スマホアプリ版は、Web 版と同じクライアント（`apps/client`）を Capacitor で
 Android アプリに包んだものです。設定は `apps/client/capacitor.config.ts`
-（appId `xyz.enoki.shutoko`、アプリ名 `Kei Drive`、`webDir: 'dist'`。
+（appId `xyz.enoki.kei`、アプリ名 `Kei Drive`、`webDir: 'dist'`。
 ログイン情報のオートフィルと App Links のため、アプリ内のオリジンは
 旧URLと同じ `https://shutoko.enoki.xyz` に据え置いています（正式URLは kei.enoki.xyz。オリジンを変えると保存済み localStorage・ログイン状態が引き継がれないため）
 （`server.hostname: 'shutoko.enoki.xyz'`、`server.androidScheme: 'https'`。
@@ -1029,7 +1029,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `AndroidManifest.xml` の `MainActivity` の向き固定を外す（`android:screenOrientation="unspecified"`。以前の `sensorLandscape` 固定もこれで解除されます。反映には `npm run android:sync` の再実行とアプリの再ビルドが必要です）
 - `AndroidManifest.xml` に必要な権限だけを定義する（下表）と、自宅サーバーへの `ws://` 接続のための `android:usesCleartextTraffic="true"`（`capacitor.config.ts` の `server.cleartext: true` と対。暗号化なしの自宅サーバーにつなぐためのもので、サーバーを `wss://` 化したら両方外してください）
 - `android/variables.gradle` の `compileSdkVersion` を **37**、`targetSdkVersion` を **36** に固定する（`app/build.gradle` に数値が直書きされている場合も同様。`rootProject.ext.*` 参照は触りません。compileSdk だけ 37 なのは、Capacitor 9.1.1 の androidx.core:core / core-ktx 1.19.1 が compileSdk 37 以上を要求し、36 だと AAR metadata チェックでビルドが止まるためです。targetSdk は実行時の挙動の対象なので 36 のままです。Capacitor 9 のテンプレートは `app/build.gradle` に targetSdk の行が無く、そのままだと compileSdk 扱いになるため、無い場合は `defaultConfig` に `targetSdkVersion rootProject.ext.targetSdkVersion` を足します。ビルドには Android Studio の SDK Manager で API 37 の SDK Platform が必要です）
-- `app/build.gradle` の `applicationId` を `xyz.enoki.shutoko` に固定する（正本は `capacitor.config.ts` の `appId`）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.2）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.2 なら 102）
+- `app/build.gradle` の `applicationId` と `namespace` を `xyz.enoki.kei` に固定する（正本は `capacitor.config.ts` の `appId`。2026-12-25に旧アプリIDから変更し、既存 `android/` の Java パッケージも新ID配下へ自動で移す。Android では旧アプリとは別アプリ扱いになり、ログイン・端末設定は引き継がれず、Google Play でも新規アプリ登録になる。Electron の `build.appId` も同じ値に揃えてある）。あわせて `versionName` / `versionCode` を `apps/client/package.json` の `version`（正本。現在 0.1.2）に合わせる（`versionCode` は major×10000＋minor×100＋patch で、0.1.2 なら 102）
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
 - `MainActivity.java` に、WebView レンダラ異常終了（`onRenderProcessGone`）とメモリ逼迫（`onTrimMemory`）からの省メモリ復帰（下記）。旧パッチ適用済みの形には不足分だけを足します。`android:largeHeap` は WebView のレンダラプロセスには効かないため入れません
 - App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://kei.enoki.xyz` と旧 `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
@@ -1155,7 +1155,7 @@ Google Play で配布する場合は、Play Console の
    （リダイレクトがあると検証に失敗します）
 3. `npm install` → `npm run android:sync` → アプリを再ビルドして実機へ入れ直す
    （App Links の検証はインストール時に行われます）
-4. `adb shell pm get-app-links xyz.enoki.shutoko` で
+4. `adb shell pm get-app-links xyz.enoki.kei` で
    `shutoko.enoki.xyz` が `verified` になっていることを確認する
 5. ブラウザや他アプリから `https://shutoko.enoki.xyz/play` 等を開いて
    アプリが開くこと、ログイン画面で保存済みログイン情報の候補が出ることを確認する
@@ -1177,7 +1177,7 @@ AudioWorklet が使えなくなり、エンジン音が物理モデル
 （2026-12-15 に「Electron 版だけエンジン音が古い」と報告され判明。
 中身は同梱 `dist/` の配信だけなので https と同じ扱いにしています）。
 インストーラーの設定は
-`apps/client/package.json` の `build`（appId `xyz.enoki.shutoko`、
+`apps/client/package.json` の `build`（appId `xyz.enoki.kei`、
 productName `Kei Drive`、出力先 `release/`、Windows ターゲットは NSIS）です。
 
 前提:

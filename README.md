@@ -8,7 +8,7 @@
 - サーバーなしでも、ブラウザ内でシミュレーションを動かして1人で遊べます（オフライン）
 
 
-- 正式名称は **Kei Drive**（2026-12-25決定。旧称 Shutoko Drive）。サブタイトルは「実在の街を、みんなで走る。」、アイコンは軽自動車の黄色ナンバープレートです。改名は表示名・アイコン・公開URLのみで、内部識別子（appId `xyz.enoki.shutoko`、`shutoko.*` 保存キー、DB名、`SHUTOKO_*` 環境変数、パッケージ／コンテナ名、protocol 2、リポジトリ名）は既存ユーザーの更新・ログイン・保存を壊さないため据え置きます。ライセンスは将来的に GPL にする予定です
+- 正式名称は **Kei Drive**（2026-12-25決定。旧称 Shutoko Drive）。サブタイトルは「実在の街を、みんなで走る。」、アイコンは軽自動車の黄色ナンバープレートです。アプリIDは Android・Electron とも `xyz.enoki.kei` です（2026-12-25に旧IDから変更。Android では旧アプリとは別アプリ扱いになり、ログイン・端末設定は引き継がれません）。それ以外の内部識別子（`shutoko.*` 保存キー、DB名、`SHUTOKO_*` 環境変数、パッケージ／コンテナ名、protocol 2、リポジトリ名、Capacitor の hostname）は既存ユーザーの更新・ログイン・保存を壊さないため据え置きます。ライセンスは将来的に GPL にする予定です
 
 ## 目次（詳細は docs/ へ分割）
 
@@ -60,7 +60,7 @@ cd apps/client
 npx cap add android     # 最初の1回だけ（android/ フォルダができる）
 cd ../..
 npm run android:sync    # Webビルドして Android プロジェクトへコピー＋自動パッチ
-                        #   （アプリID xyz.enoki.shutoko、compileSdk 37 / targetSdk 36、必要な権限はここで当たる。
+                        #   （アプリID xyz.enoki.kei、compileSdk 37 / targetSdk 36、必要な権限はここで当たる。
                         #     地図データは同梱せず https://kei.enoki.xyz/data からオンライン取得）
 npm run android:assets  # アイコン・スプラッシュ生成（元画像は apps/client/assets/。
                         #   作り直しは python tools/icons/make_icons.py apps/client/public/icons）

@@ -42,7 +42,7 @@
     "workbox-window": "^7.4.1"
   },
   "build": {
-    "appId": "xyz.enoki.shutoko",
+    "appId": "xyz.enoki.kei",
     "productName": "Kei Drive",
     "electronVersion": "45.6.1",
     "directories": {

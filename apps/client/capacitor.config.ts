@@ -4,7 +4,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 // Android 側は scripts/patch-android.mjs が AndroidManifest.xml の向き固定を
 // 外す（unspecified）。プレイページの横向き促しは LandscapeGate が行う。
 const config: CapacitorConfig = {
-  appId: 'xyz.enoki.shutoko',
+  appId: 'xyz.enoki.kei',
   appName: 'Kei Drive',
   webDir: 'dist',
   server: {

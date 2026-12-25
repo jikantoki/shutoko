@@ -15,8 +15,11 @@
  *    （android/variables.gradle と、数値が直書きされている場合の app/build.gradle。
  *     Capacitor 9.1.1 の androidx.core 1.19.1 が compileSdk 37 以上を要求するため
  *     compileSdk だけ 37 にし、実行時の挙動を決める targetSdk は 36 のままにする）
- * 4. app/build.gradle の applicationId を xyz.enoki.shutoko に固定する
- *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする）
+ * 4. app/build.gradle の applicationId と namespace を xyz.enoki.kei に固定する
+ *    （正本は capacitor.config.ts の appId。生成し直してもずれないようにする。
+ *     2026-12-25 に旧アプリIDから変更したため、既存 android/ の Java
+ *     パッケージ（MainActivity 等）も xyz.enoki.kei 配下へ移す。Android では
+ *     旧アプリとは別アプリ扱いになり、ログイン・端末設定は引き継がれない）
  *    あわせて versionName / versionCode を apps/client/package.json の version
  *    （正本。Electron のインストーラー名と GitHub Releases のタグもここから作る）に
  *    合わせる。versionCode は major×10000＋minor×100＋patch（例: 0.1.1 → 101）
@@ -44,8 +47,8 @@
  * EdgeToEdge.enable(this) だけの onCreate）でない（手で書き換えている）場合は上書きせず、
  * 警告だけ出して終わる。その場合は README の「Android 版」の手順で手作業で入れること。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const clientDir = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -127,7 +130,7 @@ if (!existsSync(manifestPath)) {
 
 // ---- 3・4. compileSdk 37 / targetSdk 36 と applicationId・バージョンの固定 ----
 {
-  const APP_ID = 'xyz.enoki.shutoko' // 正本は capacitor.config.ts の appId
+  const APP_ID = 'xyz.enoki.kei' // 正本は capacitor.config.ts の appId
   // Capacitor 9.1.1 同梱の androidx.core:core / core-ktx 1.19.1 は
   // compileSdk 37 以上でコンパイルすることを要求する（AAR metadata チェック）。
   // compileSdk は使えるAPIの上限で、targetSdk（実行時の挙動の対象）とは別に上げられるため、
@@ -180,7 +183,9 @@ if (!existsSync(manifestPath)) {
     }
     const before = readFileSync(buildGradlePath, 'utf8')
     let after = before
-      .replace(/(applicationId\s+)"[^"]*"/, `$1"${APP_ID}"`)
+      .replace(/(applicationId\s*=?\s*)"[^"]*"/, `$1"${APP_ID}"`)
+      .replace(/(namespace\s*=?\s*)"[^"]*"/, `$1"${APP_ID}"`)
+      .replace(/(namespace\s*=?\s*)'[^']*'/, `$1'${APP_ID}'`)
       .replace(/(compileSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${COMPILE_SDK}`)
       .replace(/(targetSdk(?:Version)?\s+)\d+(?:\.\d+)?/, `$1${TARGET_SDK}`)
     if (versionCode !== null) {
@@ -220,6 +225,58 @@ if (!existsSync(manifestPath)) {
     }
   } else {
     console.warn('[patch-android] android/app/build.gradle が見つかりません。applicationId と SDK の固定は手作業で入れてください')
+  }
+}
+
+// ---- 4b. Java パッケージをアプリID（xyz.enoki.kei）配下へ移す ----
+// 2026-12-25 のアプリID変更前（旧ID）で cap add した既存 android/ では、
+// MainActivity.java が旧パッケージ配下に残る。applicationId だけ変えると
+// AndroidManifest の ".MainActivity" が新ID配下を探して起動できなくなるため、
+// 旧パッケージ配下の .java を package 宣言ごと新パッケージへ移す（冪等）。
+{
+  const APP_ID = 'xyz.enoki.kei' // 正本は capacitor.config.ts の appId
+  const OLD_PACKAGE = 'xyz.enoki.' + 'shutoko' // 変更前のアプリID（移行元）
+  const javaRoot = join(mainDir, 'java')
+  const collectJava = (dir) => {
+    const found = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) found.push(...collectJava(path))
+      else if (entry.name.endsWith('.java')) found.push(path)
+    }
+    return found
+  }
+  if (existsSync(javaRoot)) {
+    let moved = 0
+    for (const path of collectJava(javaRoot)) {
+      const before = readFileSync(path, 'utf8')
+      const pkgMatch = before.match(/^package\s+([\w.]+);/m)
+      if (!pkgMatch || (pkgMatch[1] !== OLD_PACKAGE && !pkgMatch[1].startsWith(`${OLD_PACKAGE}.`))) {
+        continue
+      }
+      const newPkg = APP_ID + pkgMatch[1].slice(OLD_PACKAGE.length)
+      const destDir = join(javaRoot, ...newPkg.split('.'))
+      const destPath = join(destDir, relative(dirname(path), path))
+      mkdirSync(destDir, { recursive: true })
+      writeFileSync(destPath, before.replace(/^package\s+[\w.]+;/m, `package ${newPkg};`))
+      if (destPath !== path) rmSync(path)
+      moved += 1
+      // 空になった旧パッケージのフォルダを java/ まで遡って掃除する
+      let dir = dirname(path)
+      while (dir !== javaRoot && dir.startsWith(javaRoot + sep)) {
+        try {
+          rmdirSync(dir)
+        } catch {
+          break // 空でなければ残す
+        }
+        dir = dirname(dir)
+      }
+    }
+    if (moved > 0) {
+      console.log(`[patch-android] Java パッケージ ${moved} ファイルを ${APP_ID} 配下へ移しました`)
+    } else {
+      console.log(`[patch-android] Java パッケージは ${APP_ID} 配下です`)
+    }
   }
 }
 

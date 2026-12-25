@@ -1,6 +1,6 @@
 # Google Play ストア掲載情報 — Kei Drive
 
-アプリID: xyz.enoki.shutoko ／ デベロッパー名: エノキ電気 ENOKI ELECTRONICS
+アプリID: xyz.enoki.kei ／ デベロッパー名: エノキ電気 ENOKI ELECTRONICS
 カテゴリ（推奨）: ゲーム > レース（またはシミュレーション）
 連絡先メール: info@enoki.xyz ／ ウェブサイト: https://kei.enoki.xyz
 プライバシーポリシー: https://enoki.xyz/privacy
