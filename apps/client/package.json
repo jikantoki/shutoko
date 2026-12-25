@@ -15,7 +15,7 @@
     "android:open": "cap open android",
     "android:assets": "capacitor-assets generate --android",
     "electron:dev": "cross-env ELECTRON_DEV_URL=http://localhost:5173 electron .",
-    "electron:build": "vite build && electron-builder --win --x64"
+    "electron:build": "cross-env SHUTOKO_SKIP_PUBLIC_DATA=1 VITE_DATA_BASE_URL=https://kei.enoki.xyz/data vite build && electron-builder --win --x64"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",

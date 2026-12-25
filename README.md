@@ -42,11 +42,12 @@
 前提は Node.js 22.18 以上。最初にリポジトリのルートで `npm install` しておきます
 （ワークスペース構成なので、クライアント・サーバー・共有パッケージの依存がまとめて入ります）。
 3形態とも同じクライアント（`apps/client`）をビルドしたものです。道路・建物等のデータ
-（`apps/client/public/data/`）はブラウザ版・Windows版ではビルド成果物に含まれますが、
-スマホアプリ版（Android）だけは同梱しません（タイルが6.5万ファイル超あり、APKの
-zipエントリ上限65,535件を超えてビルドできないため）。Android版は実行時に
+（`apps/client/public/data/`）はブラウザ版ではビルド成果物に含まれますが、
+スマホアプリ版（Android）とWindows版（Electron）には同梱しません（Androidはタイルが
+6.5万ファイル超ありAPKのzipエントリ上限65,535件を超えるため、Windows版は
+インストーラーが563MBになるため）。どちらも実行時に
 `https://kei.enoki.xyz/data` からオンライン取得するので、初回表示に通信が必要です
-（その分APKは軽くなります）。詳細・前提・生成物の場所は
+（その分APK・インストーラーは軽くなります）。詳細・前提・生成物の場所は
 [docs/development.md](docs/development.md) の「Android 版（Capacitor）」「Windows 版（Electron）」へ。
 
 ```bash
@@ -70,7 +71,8 @@ npm run android:open    # Android Studio で開いてビルド・実行・署名
 python tools/icons/make_icons.py apps/client/public/icons
                         # アプリアイコン生成（apps/client/build/icon.png / icon.ico。初回と
                         #   デザイン変更時。無いと既定の Electron アイコンになる）
-npm run electron:build  # リポジトリのルートで実行
+npm run electron:build  # リポジトリのルートで実行（地図データは同梱せず
+                        #   https://kei.enoki.xyz/data からオンライン取得）
 
 # 成果物を GitHub Releases へ上げる（要 gh CLI + gh auth login）
 npm run release -- --dry-run # まず何が上がるか確認だけ（アップロードしない）

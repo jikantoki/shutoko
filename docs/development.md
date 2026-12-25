@@ -392,7 +392,7 @@ npm run data:road-overlap:write  # 建物タイル・店先・看板・大型施
 - **部分構築では全域IDを配列添字に使わない（2026-12-24）**: タイル部分構築では常駐エッジの添字と全域IDが一致しません。`findMedians` の格子と `packJunctions` の `armEdge` が全域IDを `edges` の添字として引いていたため、スタック溢れ対策後に読み込みが交差点構築まで進むようになった一都三県データで `Cannot read properties of undefined (reading 'xs')` となり、省メモリ（低画質）でも起動できませんでした。格子には候補配列の添字、`armEdge` には `net.edges` の添字を入れるよう直し、同根だった MOB 描画（スナップショットの全域IDを `allEdges` 添字で引いていた）とベンチマーク経路探索も全域ID引き（`allEdgeById` / ID→エッジMap）へ揃えました。回帰テストは `tools/test-network-tiles.ts` の疎な全域ID（1000〜1005）・部分構築ケースです。今後も `edges[id]` / `allEdges[id]` の形は、全域構築で添字=IDが保証される場合以外は使わないでください
 - **巨大配列の `push(...配列)` 禁止（2026-12-23）**: スプレッド push は要素数ぶん関数引数としてスタックを使うため、V8 の引数上限（実測約12.5万）を超えると `Maximum call stack size exceeded` で落ちます。一都三県投入直後、粗グラフの全域 points 226,558件を `mergeNetworkData` で `points.push(...d.points)` していたため、省メモリ（低画質）でも読み込み自体が失敗しました（facilities 153,123件の同型も catch 内で静かに欠落していました）。データ件数に比例する配列の結合は必ず `for-of` ループ push にすること（配列リテラル `[...a]` や `new Set(a)` は反復子経由で安全）。union-find の `find` も再帰から反復（経路圧縮つき）へ変えました。青看板の交差点まとめ（GuideSigns）に残っていた再帰 `find` は、橋渡し順の挿入で parent 鎖が伸びて数万件で溢れる形だったため、2026-12-24に反復＋union by size へ直しました（読み込みで溢れると読み込み失敗画面になります）。鉄道区間の `Math.max(...点列)` もループ化済みです。回帰テストは `tools/test-network-tiles.ts` の points/turns 30万件マージです。読み込み失敗時は理由に加えてスタック先頭も画面に出します
 - **観覧画面（/view）の粗グラフ化（2026-12-23）**: /view は道路網を地図・渋滞描画のためだけに持つため、全域60万本超では粗グラフのみを部分構築します（仕様は docs/pages-controls.md）。拡大時に表示範囲の生活道路タイルを追加読み込みする段階2も実装済みです（2026-12-23、静的レイヤーキャッシュ等の軽量化とセット。仕様は docs/pages-controls.md）
-- **データ取得先の抽象化（2026-12-23、配布方式決定前の基盤）**: クライアントの全データ取得は apps/client/src/game/dataSource.ts の DATA を基点にし、既定は従来どおり `${BASE_URL}data`、ビルド時の VITE_DATA_BASE_URL で差し替えられます。データパックmanifest（data/pack-manifest.json、版数・ファイル一覧・サイズ・sha256）の型・検証・取得の受け口も同ファイルにあります。Android は2026-12-25に「データ同梱なし・本番 https://kei.enoki.xyz/data からオンライン取得」と決定し、`android:sync` に組み込み済みです（APKのzipエントリ上限対策。詳細は下記「Android 版（Capacitor）」）。Electron は当面同梱継続で、保存層・進捗UI・manifest生成側は未実装です
+- **データ取得先の抽象化（2026-12-23、配布方式決定前の基盤）**: クライアントの全データ取得は apps/client/src/game/dataSource.ts の DATA を基点にし、既定は従来どおり `${BASE_URL}data`、ビルド時の VITE_DATA_BASE_URL で差し替えられます。データパックmanifest（data/pack-manifest.json、版数・ファイル一覧・サイズ・sha256）の型・検証・取得の受け口も同ファイルにあります。Android は2026-12-25に「データ同梱なし・本番 https://kei.enoki.xyz/data からオンライン取得」と決定し、`android:sync` に組み込み済みです（APKのzipエントリ上限対策。詳細は下記「Android 版（Capacitor）」）。Electron も2026-12-25に同方式へ切り替え済みです（インストーラー軽量化。詳細は下記「Windows 版（Electron）」）。保存層・進捗UI・manifest生成側は未実装です
 - **オフラインWorkerのタイル部分構築（2026-12-25、Muse46・L8対策済み）**: 前提改修（compactForSimulation() のCSR添字分離・TrafficSimの全域ID引き）に続き、Worker自体を粗グラフ＋近傍タイル（半径3,500m）の部分構築へ切り替えました。常駐分は局所IDへ連番化するため、edgeGeom・停止線等の全域ID容量配列も常駐規模になります。スナップショット・渋滞・信号グループはWorker境界で全域IDへ変換し、中心から1,500m離れたら車両状態を引き継いでウィンドウを差し替えます（失敗時は旧ウィンドウで継続・15秒後再試行、全域構築へは落としません）。MOB台数の意味は「常駐グラフ上の総台数」と決定しました。詳細・検証・残課題は [docs/r4-muse46.md](r4-muse46.md)
 - **店・施設・建物名看板・駐車場**は初回表示に必須ではないため、表示開始後に遅延タスクとして1つずつ用意します。遅延タスク自体は点データのmanifest確認と仕組みの初期化だけで、全域JSONは読みません（下記「点データのタイル分割」）。rail.json のように同じJSONを複数の仕組みが読む分は共有キャッシュ（world/dataCache.ts）で取得と解析を1回だけにします
 - **地形**は heightmap.bin（メタJSON1行＋int16標高。23区で約11.9MB）があれば優先して読みます。標高2面（地表面・地面）は元データどおりint16のまま保持し（23区で約11.3MB。Float32×2面の約22.7MBから半減）、補間・メッシュ生成時にメートルへ変換します。建物シェーダーへ渡す標高テクスチャのスケールも、従来の-2〜100m固定から範囲内の最低・最高標高に合わせた動的スケールにし、横浜・大宮方面の丘陵や100m超の山間部でも飽和しないようにしています。`npm run data:terrain-bin` で既存JSONから変換できます（binのgit投入はWindows側）。メタJSONの長さ次第でint16の開始位置が奇数バイトになるため、クライアントは `buf.slice()` でコピーしてから読み、アライメント例外を吸収します（都区内全域化のbinはヘッダ189バイトで、直す前は地形全体が読めず、建物・看板等が標高0に置かれて道路だけ標高ぶん浮き、文京区など標高の高い場所で道路が建物の屋根の上を通って見えました）。binが読めない場合は heightmap.json にフォールバックします。変換スクリプト側でもヘッダを空白で詰めて開始位置を偶数バイトに揃えます
@@ -1202,15 +1202,22 @@ python tools/icons/make_icons.py apps/client/public/icons
 # リポジトリのルートからそのまま実行できます
 npm run electron:dev     # 開発（先に別ターミナルで npm run dev:client を起動しておく。
                          #   http://localhost:5173 を Electron で開く）
-npm run electron:build   # vite build → electron-builder --win --x64
+npm run electron:build   # vite build（データ同梱なし）→ electron-builder --win --x64
 ```
 
 - `npm run electron:build` の生成物は `apps/client/release/` の
   NSIS インストーラー（`Kei Drive Setup <バージョン>.exe`）です。
   バージョンは `apps/client/package.json` の `version` が使われるので、
   リリース時はそこを上げてください。`release/` は `.gitignore` 対象です
-- インストーラーには Web ビルド成果物（`dist/`。道路・建物等の `public/data/` を含む）と
-  `electron/` が入ります。クライアントのソースやデータを変えたら作り直してください
+- インストーラーには Web ビルド成果物（`dist/`）と `electron/` が入ります。
+  道路・建物等のデータ（`public/data/`）は同梱しません（2026-12-25決定。
+  同梱するとインストーラーが563MBになるため）。`electron:build` が
+  `SHUTOKO_SKIP_PUBLIC_DATA=1` と
+  `VITE_DATA_BASE_URL=https://kei.enoki.xyz/data` を付けてビルドするので、
+  実行時に本番サイトからオンライン取得します。初回表示に通信が必要で、
+  オフラインでは地図データが読めません。その分インストーラーは数十MBに
+  軽くなり、データ更新だけなら再配布も不要です。開発用の `electron:dev` は
+  従来どおりローカルの dev サーバー（同梱データ参照）を使います
 - アプリアイコンは `apps/client/build/icon.png`（1024x1024、角丸・透明背景）と
   `apps/client/build/icon.ico`（16〜256px の複数サイズ入り）を
   `apps/client/package.json` で指定しています。`build.win.icon` は `icon.png`
