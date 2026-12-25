@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS user_list (
   userId VARCHAR(64) NOT NULL COMMENT 'ログインID（表示用ID）',
   createdAt INT NOT NULL COMMENT '登録時間のunixtime',
   lastLoginAt INT NULL COMMENT '最終ログイン時間のunixtime（未ログインなら NULL）',
-  status TEXT COMMENT 'ユーザーステータス（active / admin / disabled。disabled は無効アカウント）',
+  status TEXT COMMENT 'ユーザーステータス（active / admin / review / disabled。review は審査用でメールコードなしログイン可、disabled は無効アカウント）',
   role VARCHAR(32) NOT NULL DEFAULT 'user' COMMENT 'ユーザー権限 (admin / user)',
   inviteCode VARCHAR(8) NULL COMMENT '自分の招待コード（8文字。全アカウントに発行。既存分はAPIが後付け）',
   PRIMARY KEY (secretId),

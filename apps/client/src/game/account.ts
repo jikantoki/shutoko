@@ -786,7 +786,7 @@ export function inviteShareText(code: string): string {
   return `Kei Drive で一緒に走ろう！招待コード ${code} を新規登録時に入れると10万コインもらえます。${inviteLink(code)}`
 }
 
-/** ログイン第1段階の結果（まだ未ログイン。6桁コード入力へ進む） */
+/** ログイン第1段階の結果（通常はまだ未ログインで、6桁コード入力へ進む） */
 export interface LoginStep {
   otpRequired: boolean
   /** メール未登録の既存アカウント（先にメール登録が必要） */
@@ -795,6 +795,8 @@ export interface LoginStep {
   mailHint: string | null
   expiresInSec: number
   resendAfterSec: number
+  /** 審査用アカウント等でコードなしにログイン完了した場合 true（トークン保存済み） */
+  loggedIn: boolean
 }
 
 function toLoginStep(data: Record<string, unknown>): LoginStep {
@@ -804,19 +806,27 @@ function toLoginStep(data: Record<string, unknown>): LoginStep {
     mailHint: typeof data.mailHint === 'string' ? data.mailHint : null,
     expiresInSec: Number(data.expiresInSec ?? 0),
     resendAfterSec: Number(data.resendAfterSec ?? 0),
+    loggedIn: false,
   }
 }
 
 /**
  * ログイン第1段階。パスワードが合うと登録メールへ6桁コードが送られる
  * （再送もこれを呼ぶ。前回送信から60秒あける必要がある）。
+ * 審査用アカウント（サーバー側 status='review'）だけは応答にトークンが
+ * 入って即ログイン完了になるため、その場合はここで保存まで済ませる。
  */
 export async function loginAccount(userId: string, password: string): Promise<LoginStep> {
   const data = await api('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ userId, password }),
   })
-  return toLoginStep(data)
+  const step = toLoginStep(data)
+  if (typeof data.token === 'string' && data.token !== '' && data.user) {
+    await afterLogin(data.token, data.user as AccountUser)
+    step.loggedIn = true
+  }
+  return step
 }
 
 /** メール未登録の既存アカウント向け。メールを登録して6桁コードを送る */
@@ -829,7 +839,12 @@ export async function registerMailForLogin(
     method: 'POST',
     body: JSON.stringify({ userId, password, mailAddress }),
   })
-  return toLoginStep(data)
+  const step = toLoginStep(data)
+  if (typeof data.token === 'string' && data.token !== '' && data.user) {
+    await afterLogin(data.token, data.user as AccountUser)
+    step.loggedIn = true
+  }
+  return step
 }
 
 /** ログイン第2段階。6桁コードが合って初めてログイン完了する */

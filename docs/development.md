@@ -673,7 +673,7 @@ API（`apps/account/public/index.php`）:
 |---|---|
 | `GET /health` | 疎通確認 |
 | `POST /auth/register` | 登録（`userId` / `password` / `mailAddress` 必須 / `playerName` / `inviteCode` 任意）。メール認証は無く、そのままトークンを返す。招待コードが合えば即時10万コイン。成否とも `access_event_log` へ時刻＋実IP＋表示ID＋内部IDを無期限保管（成功 `register` / 失敗 `register_ng`） |
-| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`）。パスワード失敗・無効アカウント・ロック中は `access_event_log` へ `login_ng` を記録 |
+| `POST /auth/login` | ログイン第1段階。パスワードが合うと登録メールへ6桁コードを送る（トークンは返さない。メール未登録の既存アカウントは `needsMailAddress`）。審査用アカウント（`status='review'`）だけはコードなしでトークンを返してログイン完了。パスワード失敗・無効アカウント・ロック中は `access_event_log` へ `login_ng` を記録 |
 | `POST /auth/login/otp` | ログイン第2段階（`userId` / `password` / `code`）。コードが合えばトークンを返す。完了は `access_event_log` へ `login`、コード失敗・期限切れは `login_ng` を記録 |
 | `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
 | `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
@@ -718,6 +718,12 @@ API（`apps/account/public/index.php`）:
 - ログイン画面（`/account`）は2段階です。ID・パスワードを入れると登録メールへ6桁コードが
   送られ、コード入力画面（送信先は伏せ字表示、再送は60秒あけて可能）で合って初めて
   ログイン完了します。メール未登録の既存アカウントは、ログイン時にメール登録画面が出ます
+- **審査用アカウント**: Google Play 審査のようにメール6桁コードを受け取れない審査員向けに、
+  `user_list.status='review'` のアカウントだけはパスワード確認後にコードなしで
+  ログイン完了します（2026-12-25追加）。登録APIでは作れず、運営がDBへ直接INSERTします
+  （作成SQLは下記「審査用アカウントの作成・無効化」）。通常アカウントの挙動は変わりません。
+  審査が終わったら必ず `status='disabled'` にして無効化してください
+  （既存トークンも失効させるため、無効化SQLでトークンも消します）
 - データは自動的にサーバーと同期されます。設定（プレイヤー名・ナンバー・車種・色・装備・
   ホーン・配達受注・公安委員会・チュートリアル完了）は変更のたびに即時（約0.8秒の
   デバウンス）送り、30秒ごとの定期取得で管理者増減・イベント付与・別端末の変更も取り込みます。
@@ -911,6 +917,50 @@ ALTER TABLE user_secret_list
   ADD COLUMN otpSentAt INT NULL, ADD COLUMN resetOtp TEXT NULL,
   ADD COLUMN resetOtpExpiresAt INT NULL, ADD COLUMN resetOtpAttempts INT NOT NULL DEFAULT 0,
   ADD COLUMN resetOtpSentAt INT NULL;
+```
+
+#### 審査用アカウントの作成・無効化
+
+Google Play 審査等でメール6桁コードを受け取れない審査員向けに、
+`user_list.status='review'` のアカウントだけパスワード確認後にコードなしで
+ログイン完了します（通常アカウントは従来どおり2段階）。登録APIでは作れないため、
+サーバーのLinux上で以下のコマンドを実行してDBへ直接作成します。
+パスワードは対話入力（履歴に残りません）で、ハッシュ化は `shutoko-account`
+コンテナの PHP `password_hash()` で行います。DB接続情報は `shutoko-mysql`
+コンテナ内の環境変数を使うため、コマンド内に実値は書きません。
+
+```bash
+REVIEW_USER_ID='play-review'   # ← ログインID（半角英数字と _ . - の3〜64文字）
+REVIEW_NAME='Play Review'      # ← 表示名
+read -rsp '審査用パスワード（8文字以上）: ' REVIEW_PASSWORD; echo
+HASH=$(docker exec shutoko-account php -r 'echo password_hash($argv[1], PASSWORD_DEFAULT);' -- "$REVIEW_PASSWORD")
+unset REVIEW_PASSWORD
+docker exec -i shutoko-mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --default-character-set=utf8mb4 -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<SQL
+START TRANSACTION;
+SET @secretId = LOWER(HEX(RANDOM_BYTES(24)));
+SET @now = UNIX_TIMESTAMP();
+INSERT INTO user_list (secretId, userId, createdAt, lastLoginAt, status, role, inviteCode)
+  VALUES (@secretId, '$REVIEW_USER_ID', @now, NULL, 'review', 'user', NULL);
+INSERT INTO user_secret_list (secretId, password, otp) VALUES (@secretId, '$HASH', NULL);
+INSERT INTO user_mail_list (secretId, mailAddress, status, token) VALUES (@secretId, NULL, 'None', NULL);
+INSERT INTO user_profile_list (secretId, icon, coverImg, name, message) VALUES (@secretId, NULL, NULL, '$REVIEW_NAME', NULL);
+INSERT INTO player_state (secretId, coins, totalEarned, updatedAt) VALUES (@secretId, 1000, 0, @now);
+COMMIT;
+SELECT userId, status FROM user_list WHERE userId = '$REVIEW_USER_ID';
+SQL
+```
+
+審査が終わったら必ず無効化してください（ログイン不可＋既存トークン失効）:
+
+```bash
+REVIEW_USER_ID='play-review'   # ← 作成したログインID
+docker exec -i shutoko-mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --default-character-set=utf8mb4 -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<SQL
+UPDATE user_list SET status = 'disabled' WHERE userId = '$REVIEW_USER_ID';
+DELETE t FROM user_accesstoken_list t
+  JOIN user_list u ON u.secretId = t.secretId
+ WHERE u.userId = '$REVIEW_USER_ID';
+SELECT userId, status FROM user_list WHERE userId = '$REVIEW_USER_ID';
+SQL
 ```
 
 公開プロフィールの免許証表示も直しました。`/profile` と `/user/{userId}` で共通の

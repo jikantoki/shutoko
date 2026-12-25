@@ -130,8 +130,13 @@ async function submit(): Promise<void> {
       afterAuth()
     } else if (loginStep.value === 'credentials') {
       // 第1段階: パスワードが合うと登録メールへ6桁コードが送られる
+      // （審査用アカウントだけはコードなしでここでログイン完了する）
       const step = await loginAccount(userId.value, password.value)
-      if (step.needsMailAddress) {
+      if (step.loggedIn) {
+        afterAuth()
+        password.value = ''
+        loginStep.value = 'credentials'
+      } else if (step.needsMailAddress) {
         loginStep.value = 'mail'
       } else {
         mailHint.value = step.mailHint
@@ -140,9 +145,15 @@ async function submit(): Promise<void> {
       }
     } else if (loginStep.value === 'mail') {
       const step = await registerMailForLogin(userId.value, password.value, mailAddress.value)
-      mailHint.value = step.mailHint
-      loginStep.value = 'otp'
-      startResendCountdown(step.resendAfterSec)
+      if (step.loggedIn) {
+        afterAuth()
+        password.value = ''
+        loginStep.value = 'credentials'
+      } else {
+        mailHint.value = step.mailHint
+        loginStep.value = 'otp'
+        startResendCountdown(step.resendAfterSec)
+      }
     } else {
       // 第2段階: 6桁コードが合って初めてログイン完了
       await verifyLoginCode(userId.value, password.value, code.value)

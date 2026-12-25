@@ -158,11 +158,20 @@ final class AccountService
      * メール未登録の既存アカウントは needsMailAddress=true を返し、
      * クライアントがメール登録（registerMailForLogin）へ進める。
      *
-     * @return array{otpRequired:bool, needsMailAddress:bool, mailHint:?string, expiresInSec:int, resendAfterSec:int}
+     * 例外: status='review' の審査用アカウント（Google Play 審査等で
+     * メールコードを受け取れない審査員向けに運営がDBへ直接作る）だけは、
+     * パスワード確認後にコードなしでトークンを返してログイン完了とする。
+     * 審査終了後は status='disabled' にすれば即無効化できる
+     * （disabled 判定は verifyPassword 内で先に効く）。
+     *
+     * @return array{otpRequired:bool, needsMailAddress:bool, mailHint:?string, expiresInSec:int, resendAfterSec:int, token?:string, user?:array<string,mixed>}
      */
     public function login(string $userId, string $password, string $ip): array
     {
         $row = $this->verifyPassword($userId, $password, $ip);
+        if (($row['status'] ?? '') === 'review') {
+            return $this->completeReviewLogin($row, $userId, $ip);
+        }
         if (empty($row['mailAddress'])) {
             return [
                 'otpRequired' => false,
@@ -176,6 +185,32 @@ final class AccountService
     }
 
     /**
+     * 審査用アカウント（status='review'）のログイン完了処理。
+     * メール6桁コードを省略し、パスワード確認だけでトークンを発行する。
+     * 通常アカウントからは到達しない（status は運営がDBへ直接設定する値で、
+     * 登録APIでは作れない）。ログイン完了の記録は通常経路と同じに残す。
+     *
+     * @param array<string,mixed> $row verifyPassword の行
+     * @return array{otpRequired:bool, needsMailAddress:bool, mailHint:null, expiresInSec:int, resendAfterSec:int, token:string, user:array<string,mixed>}
+     */
+    private function completeReviewLogin(array $row, string $userId, string $ip): array
+    {
+        $this->clearLoginCode((string) $row['secretId']);
+        $this->pdo->prepare('UPDATE user_list SET lastLoginAt = ? WHERE secretId = ?')
+            ->execute([time(), $row['secretId']]);
+        $this->recordAccessEvent('login', trim($userId), (string) $row['secretId'], $ip);
+        return [
+            'otpRequired' => false,
+            'needsMailAddress' => false,
+            'mailHint' => null,
+            'expiresInSec' => 0,
+            'resendAfterSec' => 0,
+            'token' => $this->issueToken((string) $row['secretId']),
+            'user' => $this->publicUser((string) $row['secretId']),
+        ];
+    }
+
+    /**
      * メール未登録の既存アカウント向け。パスワード確認のうえで
      * メールアドレスを登録し、そのまま6桁コードを送る。
      * （新規登録ではメール必須にしたため、これは移行用）
@@ -185,6 +220,10 @@ final class AccountService
     public function registerMailForLogin(string $userId, string $password, string $mailAddress, string $ip): array
     {
         $row = $this->verifyPassword($userId, $password, $ip);
+        // 審査用アカウントはメール登録経路に入れず、そのままログイン完了とする
+        if (($row['status'] ?? '') === 'review') {
+            return $this->completeReviewLogin($row, $userId, $ip);
+        }
         if (!empty($row['mailAddress'])) {
             throw new ApiException(409, 'メールアドレスは既に登録されています');
         }
@@ -215,6 +254,11 @@ final class AccountService
     public function verifyLoginCode(string $userId, string $password, string $code, string $ip): array
     {
         $row = $this->verifyPassword($userId, $password, $ip);
+        // 審査用アカウントはコード確認経路でもコードなしでログイン完了とする
+        if (($row['status'] ?? '') === 'review') {
+            $done = $this->completeReviewLogin($row, $userId, $ip);
+            return ['token' => $done['token'], 'user' => $done['user']];
+        }
         $code = preg_replace('/\D/', '', $code) ?? '';
         $stmt = $this->pdo->prepare(
             'SELECT otp, otpExpiresAt, otpAttempts FROM user_secret_list WHERE secretId = ?'
