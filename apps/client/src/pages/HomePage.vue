@@ -107,9 +107,9 @@ onMounted(async () => {
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 const FEATURES = [
-  { title: '都区内全域を走れる', text: 'OpenStreetMap の道路網から、首都高全線と23区の下道を自動で組み立て。高速も一般道もそのまま走れる。' },
-  { title: 'PLATEAU の街並み', text: '国土交通省の3D都市モデルから約176万棟。夜は窓にひとつずつ明かりが灯る。' },
-  { title: '渋滞する MOB', text: 'サーバーで約2万台が自動運転。JCT の合流や信号で、本当に渋滞が起きる。' },
+  { title: '一都三県を走れる', text: 'OpenStreetMap の道路網から、一都三県の高速も下道も自動で組み立て。実在の道をそのまま走れる。' },
+  { title: 'PLATEAU の街並み', text: '国土交通省の3D都市モデル等から約594万棟。夜は窓にひとつずつ明かりが灯る。' },
+  { title: '渋滞する MOB', text: 'サーバーで約38万台が自動運転。JCT の合流や信号で、本当に渋滞が起きる。' },
   { title: '好きなナンバーで', text: '地名・分類番号・ひらがな・番号を自由に。ほかのプレイヤーにもそのまま見える。' },
   { title: '配達とタクシー', text: '依頼を受注して配達・送迎するとコインがもらえる。受注するとナビが自動でセットされる。' },
   { title: 'どこでも走れる', text: 'ブラウザ・スマホアプリ・Windows に対応。アカウントでコインや車種が同期される。' },
@@ -167,12 +167,12 @@ const HINTS: Record<typeof kind, string[]> = {
       <div class="hero-body">
         <div class="title-block">
           <p class="eyebrow">
-            {{ isMobileApp ? 'スマホで、夜の首都高を。' : isWindowsApp ? 'デスクトップで、夜の首都高を。' : '夜の首都高を、ブラウザで。' }}
+            実在の街を、みんなで走る。
           </p>
-          <h1>SHUTOKO<br />DRIVE</h1>
+          <h1>KEI<br />DRIVE</h1>
           <p class="tagline">
-            PLATEAU の街並みと、本物の道路網。<br />
-            都区内全域を、自分だけのナンバーで走る。
+            実在の街並みと、本物の道路網。<br />
+            自分の家まで帰れる、オープンワールド。
           </p>
           <ul class="hints">
             <li v-for="h in HINTS[kind]" :key="h">{{ h }}</li>

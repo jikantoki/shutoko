@@ -88,7 +88,7 @@ const fuelLow = computed(() => disp.fuel <= 0.15)
         d="M60 26 L150 12 L410 12 L500 26 L538 78 L528 196 Q524 224 492 226 L68 226 Q36 224 32 196 L22 78 Z"
         class="case"
       />
-      <text x="280" y="220" class="brand">SHUTOKO</text>
+      <text x="280" y="220" class="brand">KEI DRIVE</text>
       <text x="86" y="216" class="case-label">SEL</text>
       <text x="474" y="216" class="case-label">ADJ</text>
 
