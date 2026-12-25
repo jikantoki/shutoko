@@ -35,6 +35,10 @@
  *     androidRecovery.ts が既存の省メモリ起動チェックポイントへ書き換えて
  *     次回プレイを低画質固定にする。android:largeHeap は WebView の
  *     レンダラプロセスには効かないため入れない）
+ * 8. アプリ名（ランチャー／タスク表示名）を Kei Drive に固定する
+ *    （正本は capacitor.config.ts の appName。cap add 時点の旧名が既存
+ *     android/ の strings.xml / AndroidManifest.xml に残り、cap sync では
+ *     更新されないため、ここで毎回揃える）
  *
  * MainActivity.java が生成直後の形（空のクラス、または Capacitor 9 のテンプレートの
  * EdgeToEdge.enable(this) だけの onCreate）でない（手で書き換えている）場合は上書きせず、
@@ -566,3 +570,55 @@ ${HOSTS.map((h) => `<data android:scheme="https" android:host="${h}" />`).join('
   }
 }
 
+
+// ---- 8. アプリ名（ランチャー／タスク表示名）を Kei Drive に固定する ----
+{
+  // 正本は capacitor.config.ts の appName。cap add 時点の旧名が既存 android/ の
+  // strings.xml / AndroidManifest.xml に残り、cap sync では更新されないため、
+  // strings.xml の app_name / title_activity_main と manifest の android:label を
+  // 毎回ここで揃える（冪等）
+  const APP_NAME = 'Kei Drive'
+  const valuesDir = join(mainDir, 'res', 'values')
+  const stringsPath = join(valuesDir, 'strings.xml')
+  mkdirSync(valuesDir, { recursive: true })
+  let strings = existsSync(stringsPath)
+    ? readFileSync(stringsPath, 'utf8')
+    : '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n</resources>\n'
+  const stringsBefore = strings
+  for (const key of ['app_name', 'title_activity_main']) {
+    const entry = `    <string name="${key}">${APP_NAME}</string>\n`
+    const re = new RegExp(`[ \\t]*<string name="${key}"[^>]*>[\\s\\S]*?</string>\\n?`)
+    if (re.test(strings)) {
+      strings = strings.replace(re, entry)
+    } else if (strings.includes('</resources>')) {
+      strings = strings.replace(/<\/resources>/, `${entry}</resources>`)
+    } else {
+      console.warn(`[patch-android] strings.xml に </resources> が見つかりません。${key} は手作業で入れてください`)
+    }
+  }
+  if (strings !== stringsBefore) {
+    writeFileSync(stringsPath, strings)
+    console.log(`[patch-android] strings.xml: app_name / title_activity_main を「${APP_NAME}」にしました`)
+  } else {
+    console.log(`[patch-android] strings.xml: アプリ名は「${APP_NAME}」です`)
+  }
+
+  // AndroidManifest.xml: <application> と MainActivity の android:label を
+  // @string/app_name に寄せる（直書きの旧名が残っていても strings 側で一元化する）
+  let manifest = readFileSync(manifestPath, 'utf8')
+  const manifestBefore = manifest
+  const setLabel = (tag) =>
+    /android:label="[^"]*"/.test(tag)
+      ? tag.replace(/android:label="[^"]*"/, 'android:label="@string/app_name"')
+      : tag.replace(/^(<\w+)/, '$1\n        android:label="@string/app_name"')
+  const appTag = manifest.match(/<application\b[^>]*>/s)
+  if (appTag) manifest = manifest.replace(appTag[0], setLabel(appTag[0]))
+  const activityTag = manifest.match(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>/s)
+  if (activityTag) manifest = manifest.replace(activityTag[0], setLabel(activityTag[0]))
+  if (manifest !== manifestBefore) {
+    writeFileSync(manifestPath, manifest)
+    console.log('[patch-android] AndroidManifest.xml: android:label を @string/app_name に揃えました')
+  } else {
+    console.log('[patch-android] AndroidManifest.xml: android:label は @string/app_name です')
+  }
+}

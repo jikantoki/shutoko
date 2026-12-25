@@ -1033,6 +1033,7 @@ Android アプリは向きを固定しません（トップ・ログイン・設
 - `MainActivity.java` に、ステータスバーとナビゲーションバーを隠す没入モード（端からスワイプすると一時的に表示）と、WebView のオートフィル有効化（`setImportantForAutofill`）。生成直後の形（空のクラス、または Capacitor 9 のテンプレートの `EdgeToEdge.enable(this)` だけの `onCreate`。`EdgeToEdge` は消さずに残します）だけを置き換えます。旧パッチ適用済み（没入モードだけ）の形にはオートフィル有効化だけを足します
 - `MainActivity.java` に、WebView レンダラ異常終了（`onRenderProcessGone`）とメモリ逼迫（`onTrimMemory`）からの省メモリ復帰（下記）。旧パッチ適用済みの形には不足分だけを足します。`android:largeHeap` は WebView のレンダラプロセスには効かないため入れません
 - App Links とログイン情報共有の紐付け（下記）: `MainActivity` に `https://kei.enoki.xyz` と旧 `https://shutoko.enoki.xyz` の intent-filter（`android:autoVerify="true"`）と、`asset_statements` の meta-data＋`res/values/strings.xml` の定義（サイト側 `/.well-known/assetlinks.json` への参照）を入れます
+- アプリ名（ランチャー／タスク表示名）を `Kei Drive` に固定する（正本は `capacitor.config.ts` の `appName`。`cap add` 時点の旧名が既存 `android/` の `strings.xml` / `AndroidManifest.xml` に残り `cap sync` では更新されないため、`strings.xml` の `app_name` / `title_activity_main` と manifest の `android:label` を毎回揃えます）
 
 権限はゲームの実機能から必要なものだけに絞っています（いずれも通常権限で、実行時の許可ダイアログは出ません）:
 
