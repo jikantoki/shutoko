@@ -17,6 +17,7 @@ import { RouterLink } from 'vue-router'
       <RouterLink to="/about">紹介</RouterLink>
       <RouterLink to="/info">運営情報</RouterLink>
       <RouterLink to="/credits">クレジット</RouterLink>
+      <RouterLink to="/account-deletion">アカウント削除</RouterLink>
       <a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a>
       <a href="https://enoki.xyz/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>
     </nav>

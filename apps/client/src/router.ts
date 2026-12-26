@@ -10,6 +10,7 @@
  *   /admin     サーバー管理者向け設定（一般向けナビには出さず、管理者ログイン時のトップにだけ導線）
  *   /analysis  アクセス統計（管理者向け。過去1ヶ月のアクセス数・接続地域・平均プレイ時間・時間帯）
  *   /account   オンラインアカウント（登録・ログイン必須。データは自動同期）
+ *   /account-deletion アカウント削除（ログイン不要。プレイ画面を開かなくても削除できる）
  *   /invite    招待コード（自分のコード・共有・使ってくれた人の一覧。ログイン必須）
  *   /user/{userId} 公開プロフィール（表示IDで引く）
  *   /about     紹介ページ（Google Play 掲載素材に合わせた紹介用ホームページ）
@@ -53,6 +54,11 @@ export const router = createRouter({
       path: '/account',
       component: () => import('./pages/AccountPage.vue'),
       meta: { title: 'オンラインアカウント — Kei Drive' },
+    },
+    {
+      path: '/account-deletion',
+      component: () => import('./pages/AccountDeletionPage.vue'),
+      meta: { title: 'アカウント削除 — Kei Drive' },
     },
     {
       path: '/invite',

@@ -224,6 +224,7 @@ async function logout(): Promise<void> {
           <RouterLink class="btn" to="/invite">招待コード{{ account.user.inviteCode ? `（${account.user.inviteCode}）` : '' }}</RouterLink>
           <button class="btn" :disabled="busy" @click="pushState(true)">今すぐ同期</button>
           <button class="btn" :disabled="busy" @click="logout">ログアウト</button>
+          <RouterLink class="btn" to="/account-deletion">アカウントを削除する</RouterLink>
         </div>
         <p class="sub">
           公開プロフィール（/user/{{ account.user.userId }}）では、プレイヤー名・車・ナンバー・
@@ -363,6 +364,11 @@ async function logout(): Promise<void> {
       </section>
 
       <p class="sub">アカウントAPI: {{ accountApiBase() }}</p>
+      <p class="sub">
+        アカウントを削除したい場合は、ログインしなくても
+        <RouterLink to="/account-deletion">アカウント削除ページ</RouterLink>
+        から手続きできます。
+      </p>
     </main>
 
     <SiteFooter />

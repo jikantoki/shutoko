@@ -766,6 +766,92 @@ export async function fetchChatHistory(beforeAt?: number, beforeId?: string): Pr
   return { messages, hasMore: data.hasMore === true }
 }
 
+/** チャット通報の理由（サーバー側 ModerationTrait::REPORT_REASONS と合わせる） */
+export const CHAT_REPORT_REASONS = [
+  { value: 'spam', label: 'スパム・宣伝' },
+  { value: 'harassment', label: '誹謗中傷・嫌がらせ' },
+  { value: 'sexual', label: '性的・不適切な内容' },
+  { value: 'violence', label: '暴力・脅迫' },
+  { value: 'personal_info', label: '個人情報の公開' },
+  { value: 'other', label: 'その他' },
+] as const
+
+/**
+ * チャット発言を通報する（要ログイン）。通報内容はサーバーから運営の
+ * 通知先メールへ送られる。通知先が未設定のサーバーではエラーになる
+ * （黙って成功にはならない）。
+ */
+export async function reportChatMessage(randId: string, reason: string, detail = ''): Promise<void> {
+  await api('/me/chat/report', {
+    method: 'POST',
+    body: JSON.stringify({ randId, reason, detail }),
+  })
+}
+
+/** アカウント削除の第1段階の結果 */
+export interface AccountDeletionStep {
+  /** 登録メールへ6桁コードを送ったか（審査用・メール未登録は false） */
+  otpRequired: boolean
+  mailHint: string | null
+  expiresInSec: number
+  resendAfterSec: number
+}
+
+/**
+ * アカウント削除の第1段階（ログイン不要。/account-deletion から使う）。
+ * パスワードと登録メールアドレスが合えば、登録メールへ6桁コードが送られる。
+ */
+export async function requestAccountDeletion(
+  userId: string,
+  password: string,
+  mailAddress: string,
+): Promise<AccountDeletionStep> {
+  const data = await api('/auth/account-deletion/request', {
+    method: 'POST',
+    body: JSON.stringify({ userId: userId.trim(), password, mailAddress: mailAddress.trim() }),
+  })
+  return {
+    otpRequired: data.otpRequired === true,
+    mailHint: typeof data.mailHint === 'string' ? data.mailHint : null,
+    expiresInSec: Number(data.expiresInSec ?? 0),
+    resendAfterSec: Number(data.resendAfterSec ?? 0),
+  }
+}
+
+/**
+ * アカウント削除の実行（ログイン不要）。成功したらこの端末のログイン情報も消す。
+ * アカウントと関連データはサーバー側で実際に削除され、元に戻せない
+ * （アクセスログだけは運営方針により保持される）。
+ */
+export async function deleteAccount(
+  userId: string,
+  password: string,
+  mailAddress: string,
+  code: string,
+): Promise<void> {
+  await api('/auth/account-deletion', {
+    method: 'POST',
+    body: JSON.stringify({
+      userId: userId.trim(),
+      password,
+      mailAddress: mailAddress.trim(),
+      code,
+    }),
+  })
+  token = ''
+  lastSettingsHash = ''
+  account.loggedIn = false
+  account.user = null
+  account.syncStatus = ''
+  account.loginBonus = null
+  clearSettingsDirty()
+  try {
+    localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // 消せなくても進める（サーバー側のトークンは削除済み）
+  }
+}
+
 /** 招待コードを後から使う（登録から1ヶ月以内・1回だけ。即時10万コイン） */
 export async function redeemInviteCode(inviteCode: string): Promise<InviteInfo> {
   const data = await api('/me/invite/redeem', {

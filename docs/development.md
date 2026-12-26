@@ -672,6 +672,7 @@ curl https://api-kei.enoki.xyz/account-api/health   # 本番でブラウザが�
 | `ACCOUNT_MAIL_MODE=log` / `Account_Mail_Mode` | 開発用にコードをログへ出す（本番では使わない） | 任意 |
 | `ACCOUNT_PORT` | アカウントAPIの公開ポート（既定8788） | 任意 |
 | `ACCOUNT_INTERNAL_KEY` / `Account_Internal_Key` | ゲームサーバー⇔アカウントAPIの内部付与キー（イベント報酬・管理画面増減をDBへ直接反映。両サービスに同じ値を設定） | 付与に必須 |
+| `REPORT_NOTIFICATION_EMAIL` / `Report_Notification_Email` | チャット通報の通知先メールアドレス（通報内容がここへ届く） | 通報に必須（未設定だと通報を受け付けず503） |
 | `ACCESS_LOG` | アクセス統計（`/analysis`）の記録。`0` で止める（ゲームサーバー側） | 任意（既定オン） |
 | `ACCESS_GEOIP_CSV` | 地域判定用のローカルGeoIP CSVのパス（`開始IP,終了IP,国,都道府県／州,市区町村`、IPv4範囲。外部サービスへIPは送らない） | 任意 |
 | `ADMIN_USERS` | 管理画面（`/admin`・`/analysis`）に入れるオンラインアカウントのユーザーID（カンマ区切り。例 `enoki,tanaka_01`）。空なら誰も入れない。**必ず登録済みのIDを書く**（未登録のIDは他人が登録すると入れてしまう） | 管理画面を使う場合 |
@@ -688,11 +689,14 @@ API（`apps/account/public/index.php`）:
 | `POST /auth/login/mail` | メール未登録の既存アカウント向け。パスワード確認のうえメールを登録し、6桁コードを送る |
 | `POST /auth/password/request` | パスワード再設定コードの送信（表示ID＋登録メールが一致した場合だけ送る。存在は漏らさない） |
 | `POST /auth/password/reset` | パスワード再設定の実行（コード有効期限10分・試行5回・再送60秒。成功で既存トークンは全失効） |
+| `POST /auth/account-deletion/request` | アカウント削除の第1段階（ログイン不要。`userId` / `password` / `mailAddress` が合えば登録メールへ削除用6桁コードを送る。審査用・メール未登録はコード不要） |
+| `POST /auth/account-deletion` | アカウント削除の実行（ログイン不要。パスワード＋6桁コード確認のうえ、アカウントと関連データを実際に削除。自分のチャット発言・通報も消し、アクセスログ `access_event_log` / `access_sessions` は保持して削除自体を `account_delete` として記録） |
 | `POST /auth/logout` | トークンを失効させる |
 | `GET /me` | ログイン中のユーザー情報（`role` / `isAdmin` / 自分の `inviteCode` 含む） |
 | `GET /me/invite` | 自分の招待コード・後入力の可否と期限・使ってくれた人の一覧（走行距離と特典支払い状況） |
 | `POST /me/invite/redeem` | 招待コードを後から使う（登録から1ヶ月以内・1回だけ・自分のコード不可。即時10万コイン） |
 | `GET /me/chat/history` | チャット履歴（要ログイン。`?limit=&beforeAt=&beforeId=` で全期間を新しい順にページング。`randId` / `userId` / `userName` / `text` / `sentAt` のみ返し、IPアドレスと内部ID `secretId` は返さない） |
+| `POST /me/chat/report` | チャット通報（要ログイン。`randId` / `reason` / `detail` 任意。対象の本文・投稿者はDBから取り、`REPORT_NOTIFICATION_EMAIL` 宛てにメール送信して `chat_reports` へ記録。未設定・送信失敗は503で記録もしない。同じ発言は1人1回、1時間10件まで） |
 | `GET /me/state` | サーバー側を正とする現在状態（設定・実績・進捗）の取得 |
 | `PUT /me/state` | 旧形式。設定だけ取り込み、実績は無視する |
 | `PUT /me/settings` | 設定（名前・ナンバー・車種・色・装備・ホーン等）だけ更新 |

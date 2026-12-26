@@ -17,12 +17,20 @@ declare(strict_types=1);
  *   POST /auth/login/mail {userId, password, mailAddress} → メール未登録の既存アカウント用
  *   POST /auth/password/request {userId, mailAddress} → 再設定用6桁コード送信（存在は漏らさない）
  *   POST /auth/password/reset   {userId, mailAddress, code, newPassword}
+ *   POST /auth/account-deletion/request {userId, password, mailAddress}
+ *                         → 削除用6桁コードを登録メールへ送信（ログイン不要。
+ *                         プレイ画面を開かなくても /account-deletion から使える）
+ *   POST /auth/account-deletion {userId, password, mailAddress, code}
+ *                         → アカウントと関連データを実際に削除
+ *                         （アクセスログ access_event_log/access_sessions は保持）
  *   POST /auth/logout     Authorization: Bearer <token>
  *   GET  /me              Authorization: Bearer <token>
  *   GET  /me/invite       自分の招待コード・入力可否・使ってくれた人の一覧
  *   POST /me/invite/redeem {inviteCode} 登録から1ヶ月以内に招待コードを使う（即時10万コイン）
  *   GET  /me/chat/history ?limit=&beforeAt=&beforeId= チャット履歴（要ログイン。全期間を新しい順にページング。
  *                         randId/userId/userName/text/sentAt のみ返し、IP・secretId は返さない）
+ *   POST /me/chat/report  {randId, reason, detail?} チャット通報（要ログイン。
+ *                         REPORT_NOTIFICATION_EMAIL 宛てにメール送信。未設定は503）
  *   GET  /me/state        サーバー側を正とする現在状態（設定・実績・進捗）
  *   PUT  /me/state        旧形式。設定だけ取り込み、実績は無視する
  *   PUT  /me/settings     {settings} 設定（名前・ナンバー・車・装備等）だけ更新
@@ -74,6 +82,7 @@ if (is_file($autoload)) {
     require dirname(__DIR__) . '/src/AccessLogTrait.php';
     require dirname(__DIR__) . '/src/ChatTrait.php';
     require dirname(__DIR__) . '/src/InviteTrait.php';
+    require dirname(__DIR__) . '/src/ModerationTrait.php';
     require dirname(__DIR__) . '/src/AccountService.php';
 }
 
@@ -230,6 +239,31 @@ try {
         return;
     }
 
+    if ($method === 'POST' && $path === '/auth/account-deletion/request') {
+        $body = jsonBody();
+        $result = $service->requestAccountDeletion(
+            (string) ($body['userId'] ?? ''),
+            (string) ($body['password'] ?? ''),
+            (string) ($body['mailAddress'] ?? ''),
+            $service->clientIp(),
+        );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
+    if ($method === 'POST' && $path === '/auth/account-deletion') {
+        $body = jsonBody();
+        $result = $service->deleteAccount(
+            (string) ($body['userId'] ?? ''),
+            (string) ($body['password'] ?? ''),
+            (string) ($body['mailAddress'] ?? ''),
+            (string) ($body['code'] ?? ''),
+            $service->clientIp(),
+        );
+        respond(200, ['ok' => true] + $result);
+        return;
+    }
+
     // ゲームサーバー専用（抜き打ちイベント報酬・管理画面のコイン増減）。
     // 共有秘密が未設定なら付与できない（クライアントからは呼べない）
     if ($method === 'POST' && $path === '/internal/coins/adjust') {
@@ -358,6 +392,16 @@ try {
             is_numeric($_GET['limit'] ?? null) ? (int) $_GET['limit'] : 100,
             is_numeric($_GET['beforeAt'] ?? null) ? (int) $_GET['beforeAt'] : null,
             is_string($_GET['beforeId'] ?? null) ? mb_substr($_GET['beforeId'], 0, 64) : '',
+        ));
+        return;
+    }
+    if ($method === 'POST' && $path === '/me/chat/report') {
+        $body = jsonBody();
+        respond(201, ['ok' => true] + $service->reportChatMessage(
+            $secretId,
+            (string) ($body['randId'] ?? ''),
+            (string) ($body['reason'] ?? ''),
+            (string) ($body['detail'] ?? ''),
         ));
         return;
     }

@@ -34,6 +34,7 @@ final class AccountService
     use AccessLogTrait;
     use ChatTrait;
     use InviteTrait;
+    use ModerationTrait;
 
     /** ログイン失敗がこの回数に達したら一時ロックする */
     private const MAX_LOGIN_FAILURES = 10;
@@ -428,7 +429,7 @@ final class AccountService
      *
      * @return array<string,mixed>
      */
-    private function verifyPassword(string $userId, string $password, string $ip): array
+    private function verifyPassword(string $userId, string $password, string $ip, bool $allowDisabled = false): array
     {
         $attemptKey = hash('sha256', $ip . '|' . strtolower(trim($userId)));
         $stmt = $this->pdo->prepare('SELECT failedCount, lockedUntil FROM auth_attempt_list WHERE attemptKey = ?');
@@ -469,7 +470,8 @@ final class AccountService
         }
 
         // 無効化されたアカウントは、パスワードが合っていてもログインさせない
-        if (($row['status'] ?? '') === 'disabled') {
+        // （アカウント削除だけは無効化中でも本人確認を通す）
+        if (!$allowDisabled && ($row['status'] ?? '') === 'disabled') {
             $this->recordAccessEvent('login_ng', trim($userId), (string) $row['secretId'], $ip);
             throw new ApiException(403, 'このアカウントは無効化されています');
         }

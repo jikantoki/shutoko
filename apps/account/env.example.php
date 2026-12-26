@@ -32,3 +32,7 @@ define('SMTP_Mailaddress', '送信に使うメールアドレス');
 define('SMTP_Password', 'SMTPパスワード');
 define('SMTP_Server', 'SMTPサーバー');
 define('SMTP_Port', 587); // 基本は587を使えば大丈夫（465は暗黙TLS）
+
+// チャット通報の通知先メールアドレス（環境変数 REPORT_NOTIFICATION_EMAIL 相当。
+// 未設定だと通報を受け付けず503を返す）
+define('Report_Notification_Email', '');

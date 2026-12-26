@@ -59,6 +59,8 @@ services:
       ACCOUNT_MAIL_MODE: "${ACCOUNT_MAIL_MODE:-}"
       # ゲームサーバーからの内部付与キー（docker-compose.yml 側と同じ値）
       ACCOUNT_INTERNAL_KEY: "${ACCOUNT_INTERNAL_KEY:-}"
+      # チャット通報の通知先（未設定だと通報を受け付けず503を返す）
+      REPORT_NOTIFICATION_EMAIL: "${REPORT_NOTIFICATION_EMAIL:-}"
       SMTP_HOST: "${SMTP_HOST:-}"
       SMTP_PORT: "${SMTP_PORT:-587}"
       SMTP_USERNAME: "${SMTP_USERNAME:-}"

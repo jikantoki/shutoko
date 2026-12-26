@@ -39,6 +39,8 @@ import { WorldMap, type MapView } from '../game/ui/WorldMap.ts'
 import { ViewDetailTiles } from '../game/ui/viewDetailTiles.ts'
 import type { OtherPlayer } from '../game/vehicles/RemotePlayers.ts'
 import ServerStats from '../components/ServerStats.vue'
+import ChatHistoryDialog from '../components/ChatHistoryDialog.vue'
+import { account } from '../game/account.ts'
 import { classifyClose, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
 import { platformKind } from '../platform.ts'
 
@@ -51,6 +53,8 @@ const mobCount = ref(0)
 const mobSampled = ref(false)
 const playerCount = ref(0)
 const gameTime = ref('')
+/** チャット履歴ダイアログ（閲覧＋通報）を開いているか */
+const showChatHistory = ref(false)
 
 let net: RoadNetwork | null = null
 let worldMap: WorldMap | null = null
@@ -436,6 +440,20 @@ onBeforeUnmount(() => {
         ドラッグで移動、ホイール・ピンチで拡大縮小できます。地図は北が上です。
         <template v-if="coarseMap">範囲が広いため引いた地図は幹線のみ表示です。拡大すると生活道路も表示されます（生活道路の渋滞表示は出ません）。</template>
       </p>
+
+      <h2 class="stats-title">チャット履歴</h2>
+      <p class="note">
+        全体チャットの履歴を閲覧できます。不適切な発言は、各発言の「通報」ボタンから
+        理由を選んで通報できます（通報内容は運営へメールで届きます）。
+      </p>
+      <p v-if="account.loggedIn">
+        <button class="btn" @click="showChatHistory = true">チャットの履歴を見る・通報する</button>
+      </p>
+      <p v-else class="note">
+        チャット履歴の閲覧と通報にはログインが必要です。
+        <RouterLink to="/account?redirect=/view">ログインする</RouterLink>
+      </p>
+      <ChatHistoryDialog v-if="showChatHistory" @close="showChatHistory = false" />
 
       <h2 class="stats-title">サーバー負荷</h2>
       <ServerStats />

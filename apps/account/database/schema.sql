@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS user_secret_list (
   resetOtpExpiresAt INT NULL COMMENT '再設定コードの有効期限unixtime（発行から10分）',
   resetOtpAttempts INT NOT NULL DEFAULT 0 COMMENT '再設定コードの入力失敗回数（5回で無効化）',
   resetOtpSentAt INT NULL COMMENT '再設定コードの最終送信unixtime（再送は60秒あける）',
+  deleteOtp TEXT COMMENT 'アカウント削除用6桁コードの password_hash()（1回のみ有効。2026-12-26追加）',
+  deleteOtpExpiresAt INT NULL COMMENT '削除コードの有効期限unixtime（発行から10分）',
+  deleteOtpAttempts INT NOT NULL DEFAULT 0 COMMENT '削除コードの入力失敗回数（5回で無効化）',
+  deleteOtpSentAt INT NULL COMMENT '削除コードの最終送信unixtime（再送は60秒あける）',
   PRIMARY KEY (secretId),
   CONSTRAINT fk_user_secret_user FOREIGN KEY (secretId) REFERENCES user_list (secretId) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -357,7 +361,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 -- しない）。画面・APIへの公開は無い。
 CREATE TABLE IF NOT EXISTS access_event_log (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  eventType VARCHAR(32) NOT NULL COMMENT 'register / register_ng / login / login_ng',
+  eventType VARCHAR(32) NOT NULL COMMENT 'register / register_ng / login / login_ng / account_delete',
   userId VARCHAR(64) NULL COMMENT '表示ID（分かる場合。失敗試行では入力されたID）',
   secretId VARCHAR(64) NULL COMMENT '内部ID（分かる場合。存在しないIDへの試行は NULL）',
   ipAddress VARCHAR(45) NOT NULL DEFAULT '' COMMENT '実クライアントIP（IPv4/IPv6）',
@@ -389,4 +393,29 @@ CREATE TABLE IF NOT EXISTS invite_redemptions (
   KEY idx_invite_inviter (inviterSecretId, redeemedAt),
   CONSTRAINT fk_invite_invitee FOREIGN KEY (inviteeSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE,
   CONSTRAINT fk_invite_inviter FOREIGN KEY (inviterSecretId) REFERENCES user_list (secretId) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- チャット通報（2026-12-26追加。Google Play の通報機能必須対応）
+-- ログイン済みプレイヤーが閲覧ページ／チャット履歴から発言を通報すると
+-- 1通報1行で記録し、REPORT_NOTIFICATION_EMAIL 宛てにメール送信する。
+-- 本文・投稿者は通報時点の chat_messages の写し（対象発言が後で消えても
+-- 通報内容が分かるように）。同じ発言への通報は1人1回まで
+-- （uq_chat_report）。アカウント削除時は、その人の通報とその人への
+-- 通報を一緒に消す（FKは張らず、削除処理で明示的に消す）。
+CREATE TABLE IF NOT EXISTS chat_reports (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  randId VARCHAR(64) NOT NULL COMMENT '通報対象の発言ID（chat_messages.randId）',
+  reporterSecretId VARCHAR(64) NOT NULL COMMENT '通報者の内部ID',
+  reporterUserId VARCHAR(64) NOT NULL DEFAULT '' COMMENT '通報者の表示ID',
+  targetUserId VARCHAR(64) NOT NULL DEFAULT '' COMMENT '対象投稿者の表示ID',
+  targetUserName VARCHAR(64) NOT NULL DEFAULT '' COMMENT '対象投稿者の送信時名前',
+  message VARCHAR(255) NOT NULL DEFAULT '' COMMENT '対象発言の本文（通報時点の写し）',
+  messageSentAt BIGINT NOT NULL DEFAULT 0 COMMENT '対象発言の送信日時 epoch ms',
+  reason VARCHAR(32) NOT NULL COMMENT 'spam / harassment / sexual / violence / personal_info / other',
+  detail VARCHAR(500) NOT NULL DEFAULT '' COMMENT '通報者の詳細（任意）',
+  createdAt INT NOT NULL COMMENT '通報時刻unixtime',
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_chat_report (randId, reporterSecretId),
+  KEY idx_chat_report_reporter (reporterSecretId, createdAt),
+  KEY idx_chat_report_target (targetUserId, createdAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -10,9 +10,17 @@
  *   （足した分だけスクロール位置をずらして、読んでいた場所が飛ばないようにする）
  * - 表示中は chat.historyOpen を立てて運転入力を通さない（Input.ts が見る）。
  *   Esc・背景クリック・閉じるボタンで閉じる
+ * - 他人の発言には「通報」ボタンを出し、理由を選んで通報できる
+ *   （POST /me/chat/report。運営の通知先メールへ送られる）
  */
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { account, fetchChatHistory, type ChatHistoryMessage } from '../game/account.ts'
+import {
+  account,
+  CHAT_REPORT_REASONS,
+  fetchChatHistory,
+  reportChatMessage,
+  type ChatHistoryMessage,
+} from '../game/account.ts'
 import { chat } from '../game/chat.ts'
 import PlayerName from './PlayerName.vue'
 
@@ -26,6 +34,36 @@ const loadingMore = ref(false)
 const error = ref('')
 const listEl = ref<HTMLElement | null>(null)
 const dialogEl = ref<HTMLElement | null>(null)
+/** 通報フォームを開いている発言ID（空なら閉じている） */
+const reportTarget = ref('')
+const reportReason = ref<string>('harassment')
+const reportDetail = ref('')
+const reportBusy = ref(false)
+const reportError = ref('')
+/** 通報済みの発言ID */
+const reportedIds = ref<Set<string>>(new Set())
+
+function openReport(m: ChatHistoryMessage): void {
+  reportTarget.value = reportTarget.value === m.randId ? '' : m.randId
+  reportReason.value = 'harassment'
+  reportDetail.value = ''
+  reportError.value = ''
+}
+
+async function submitReport(m: ChatHistoryMessage): Promise<void> {
+  reportBusy.value = true
+  reportError.value = ''
+  try {
+    await reportChatMessage(m.randId, reportReason.value, reportDetail.value)
+    reportedIds.value = new Set([...reportedIds.value, m.randId])
+    reportTarget.value = ''
+  } catch (e) {
+    reportError.value = e instanceof Error ? e.message : '通報できませんでした'
+  } finally {
+    reportBusy.value = false
+  }
+}
+
 let lastScrollTop = 0
 let backdropDown = false
 let backdropUp = false
@@ -191,6 +229,48 @@ onBeforeUnmount(() => {
                 <span class="when">{{ fmt(m.sentAt) }}</span>
               </div>
               <div class="text">{{ m.text }}</div>
+              <div
+                v-if="!account.user || m.userId !== account.user.userId"
+                class="report-row"
+              >
+                <span v-if="reportedIds.has(m.randId)" class="reported" role="status">通報済み</span>
+                <button
+                  v-else
+                  type="button"
+                  class="report-btn"
+                  :aria-expanded="reportTarget === m.randId"
+                  @click="openReport(m)"
+                >
+                  通報
+                </button>
+              </div>
+              <form
+                v-if="reportTarget === m.randId"
+                class="report-form"
+                @submit.prevent="submitReport(m)"
+              >
+                <label>
+                  理由
+                  <select v-model="reportReason">
+                    <option v-for="r in CHAT_REPORT_REASONS" :key="r.value" :value="r.value">
+                      {{ r.label }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  詳細（任意・500文字まで）
+                  <textarea v-model="reportDetail" maxlength="500" rows="2" />
+                </label>
+                <p v-if="reportError" class="error" role="alert">{{ reportError }}</p>
+                <div class="report-actions">
+                  <button type="submit" class="report-submit" :disabled="reportBusy" :aria-busy="reportBusy">
+                    {{ reportBusy ? '送信中…' : '通報する' }}
+                  </button>
+                  <button type="button" class="report-cancel" :disabled="reportBusy" @click="reportTarget = ''">
+                    キャンセル
+                  </button>
+                </div>
+              </form>
             </li>
           </ul>
           <p v-if="error && !messages.length" class="error" role="alert">
@@ -338,6 +418,72 @@ h2 {
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+.report-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+.report-btn,
+.report-cancel {
+  font-size: 12px;
+  color: #aab3c8;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  padding: 3px 12px;
+  cursor: pointer;
+}
+.report-btn:hover,
+.report-cancel:hover:not(:disabled) {
+  color: #e8ecf5;
+  background: rgba(255, 255, 255, 0.08);
+}
+.reported {
+  font-size: 12px;
+  color: #8fd0a8;
+}
+.report-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.report-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: #aab3c8;
+}
+.report-form select,
+.report-form textarea {
+  background: rgba(13, 17, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  color: #e8ecf5;
+  padding: 8px;
+  font: inherit;
+}
+.report-actions {
+  display: flex;
+  gap: 8px;
+}
+.report-submit {
+  font-size: 13px;
+  color: #fff;
+  background: #b3261e;
+  border: 1px solid #b3261e;
+  border-radius: 999px;
+  padding: 6px 16px;
+  cursor: pointer;
+}
+.report-submit:disabled,
+.report-cancel:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .error {
   color: #ffb3a8;
