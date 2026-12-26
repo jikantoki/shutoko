@@ -1,13 +1,15 @@
 /**
- * 生垣・フェンス・門の描画（G8、2026-12-26）。配置計画は barrierPlan.ts。
+ * 生垣・フェンス・門（G8）と bollard（車止め、K8）の描画（2026-12-26）。
+ * 配置計画は barrierPlan.ts。
  *
  * データ: extras/barrier-tiles/ の1kmタイル（tools/osm/tile_points.py が
- * extras/barrier*.json から hedge/fence/gate だけに絞って切る）を
+ * extras/barrier*.json から hedge/fence/gate/bollard だけに絞って切る）を
  * プレイヤー近傍だけ遅延読み込みし、離れたら捨てる（pointTiles.ts、
  * BusStops.ts と同じ流儀。load には実ファイルの無い extras/barrier.json を
  * 渡す）。中画質以上だけ有効（barrierGate）。描画は250m内部タイル単位・
- * 種類ごとの InstancedMesh（タイルあたり最大8描画命令）で、タイル上限と
- * 表示距離で抑える。
+ * 種類ごとの InstancedMesh（タイルあたり最大10描画命令）で、タイル上限と
+ * 表示距離で抑える。bollard は本体＋反射帯の2描画命令で、区間とは別上限
+ * （中60・高90・最高120/250mタイル）・近距離だけ（中150m・高190m・最高230m）。
  *
  * データ不在時の扱い（重要）: barrier の抽出自体は extract_extras.py に
  * 既にあるが、タイル化は G8 で足したばかりで、生成済みデータに
@@ -19,6 +21,11 @@
  *   python3 tools/osm/tile_points.py apps/client/public/data/extras
  * （2行目は extras フォルダ渡しで bus と barrier の両方をタイル化する。
  *  barrier だけなら barrier.json / barrier-01.json 等を直接渡してもよい）
+ * K8 注意: bollard は barrier*.json には入っている（ENOMAIN 生成分で1,307件）
+ * が、旧 tile_points.py がタイル化で落としていたため、生成済み
+ * barrier-tiles/ には入っていない。bollard を出すには上記2行目
+ * （tile_points.py の再実行）だけが要る。旧タイルのままでは bollard は
+ * 0件で、他は従来どおり描かれる（フォールバック）。
  *
  * 接続（統合担当向け。Game.ts / Props.ts / docs はこのモジュールからは触らない）:
  * - 生成: `const barriers = await Barriers.load(`${DATA}/extras/barrier.json`,
@@ -35,7 +42,8 @@
  *
  * 見た目: hedge は頂点を決定的にずらした緑の体積（ノイズシルエット＋
  * 頂点色の明暗）、fence は支柱＋上下レール＋金網（斜め格子のアルファ
- * テクスチャ。板塀/金属板は不透明パネル）、gate は両柱＋上桟＋扉板。
+ * テクスチャ。板塀/金属板は不透明パネル）、gate は両柱＋上桟＋扉板、
+ * bollard は円柱本体（colour タグ優先の個体色）＋上部の反射帯。
  * どれもデータの線分の上に中心を置き、横へは広げない。
  */
 import * as THREE from 'three'
@@ -84,6 +92,8 @@ export interface BarrierGeometries {
   gatePost: THREE.BufferGeometry
   gateSlab: THREE.BufferGeometry
   gateRail: THREE.BufferGeometry
+  bollard: THREE.BufferGeometry
+  bollardBand: THREE.BufferGeometry
 }
 
 /** 決定的な乱数（ジオメトリ生成専用。Shrubs.ts と同じ形） */
@@ -131,7 +141,10 @@ export function buildBarrierGeometries(): BarrierGeometries {
   const gatePost = new THREE.BoxGeometry(0.13, 1, 0.13).translate(0, 0.5, 0)
   const gateSlab = new THREE.BoxGeometry(0.06, 1, 1).translate(0, 0.5, 0)
   const gateRail = new THREE.BoxGeometry(0.09, 0.09, 1)
-  return { hedge, post, rail, meshPanel, woodPanel, gatePost, gateSlab, gateRail }
+  // bollard: 直径約15cm・高さ1の円柱（scale.y=実高さ）。反射帯は上部に巻く輪
+  const bollard = new THREE.CylinderGeometry(0.07, 0.082, 1, 10).translate(0, 0.5, 0)
+  const bollardBand = new THREE.CylinderGeometry(0.079, 0.079, 0.09, 10)
+  return { hedge, post, rail, meshPanel, woodPanel, gatePost, gateSlab, gateRail, bollard, bollardBand }
 }
 
 /** 金網の斜め格子アルファテクスチャ（canvas が無い環境では null） */
@@ -165,7 +178,7 @@ export class Barriers {
   private roads: NearestRoadIndex | null
   private gate: BarrierGate
   private geos: BarrierGeometries | null = null
-  private mats: Record<'hedge' | 'metal' | 'mesh' | 'wood' | 'metalPanel' | 'gate' | 'slab', THREE.Material> | null = null
+  private mats: Record<'hedge' | 'metal' | 'mesh' | 'wood' | 'metalPanel' | 'gate' | 'slab' | 'bollard' | 'bollardBand', THREE.Material> | null = null
   private meshTex: THREE.Texture | null = null
   private pendingBuilds = 0
   private lastX = 0
@@ -254,6 +267,10 @@ export class Barriers {
       const d = Math.hypot(tile.cx - x, tile.cz - z) - BARRIER_TILE * 0.71
       if (d < view) {
         showTile(this.group, tile.group, inFrontRect(tile.cx, tile.cz, BARRIER_TILE / 2, x, z, front, 250))
+        // bollard は小さいので区間より近くだけ出す（K8。タイル近端距離で判定）
+        for (const mesh of tile.meshes) {
+          if (mesh.userData.bollard) mesh.visible = d < this.gate.bollardViewDist
+        }
         if (!tile.built && budget > 0) {
           this.buildTile(tile)
           budget--
@@ -341,6 +358,12 @@ export class Barriers {
         metalPanel: new THREE.MeshStandardMaterial({ color: 0x7e8891, roughness: 0.55, metalness: 0.55 }),
         gate: new THREE.MeshStandardMaterial({ color: 0x4c565e, roughness: 0.5, metalness: 0.6 }),
         slab: new THREE.MeshStandardMaterial({ color: 0x5d6a72, roughness: 0.6, metalness: 0.45 }),
+        // 本体色はインスタンス色で付けるため白地。反射帯は夜も少し光る
+        bollard: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.35 }),
+        bollardBand: new THREE.MeshStandardMaterial({
+          color: 0xffffff, roughness: 0.35, metalness: 0.1,
+          emissive: 0x888888, emissiveIntensity: 0.35,
+        }),
       }
     }
     return this.geos
@@ -362,6 +385,7 @@ export class Barriers {
     const hedges = items.filter((s) => s.kind === 'hedge')
     const fences = items.filter((s) => s.kind === 'fence')
     const gates = items.filter((s) => s.kind === 'gate')
+    const bollards = items.filter((s) => s.kind === 'bollard')
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const e = new THREE.Euler()
@@ -461,6 +485,28 @@ export class Barriers {
     const gateRailMesh = make(geos.gateRail, this.mats!.gate, gates.length)
     gates.forEach((s, i) => setSeg(gateRailMesh!, i, s, s.height + 0.1, 1, 1, s.len + 0.15))
     finish(gateRailMesh)
+
+    // bollard（K8）: 円柱本体＋反射帯。帯は明るい本体では赤、暗い本体では白
+    const bollardMesh = make(geos.bollard, this.mats!.bollard, bollards.length)
+    const bandMesh = make(geos.bollardBand, this.mats!.bollardBand, bollards.length)
+    bollards.forEach((s, i) => {
+      setSeg(bollardMesh!, i, s, 0, 1, s.height, 1)
+      setSeg(bandMesh!, i, s, s.height - 0.15, 1, 1, 1)
+      const tint = s.tint ?? 0x3a3f42
+      bollardMesh!.setColorAt(i, col.setHex(tint))
+      const lum = ((tint >> 16) & 255) * 0.3 + ((tint >> 8) & 255) * 0.59 + (tint & 255) * 0.11
+      bandMesh!.setColorAt(i, col.setHex(lum > 150 ? 0xc23a30 : 0xe8ecee))
+    })
+    if (bollardMesh) bollardMesh.userData.bollard = true
+    if (bandMesh) bandMesh.userData.bollard = true
+    // 構築直後（次の update 前）も表示距離を守る
+    if (this.hasUpdated) {
+      const d = Math.hypot(tile.cx - this.lastX, tile.cz - this.lastZ) - BARRIER_TILE * 0.71
+      if (bollardMesh) bollardMesh.visible = d < this.gate.bollardViewDist
+      if (bandMesh) bandMesh.visible = d < this.gate.bollardViewDist
+    }
+    finish(bollardMesh)
+    finish(bandMesh)
 
     const slabMesh = make(geos.gateSlab, this.mats!.slab, gates.length)
     gates.forEach((s, i) => {

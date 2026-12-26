@@ -50,7 +50,16 @@ export const GRADE = {
 /**
  * 位相パラメータの係数。CPU 参照実装と GLSL（outputGradePass.ts）は
  * この表だけを共有し、数式の形も両者で同じに保つ。
- * warm = 夕焼け・朝焼けの暖かさ、blueHour = 日没後・日の出前の青さ。
+ * warm = 夕焼け・朝焼けの暖かさ、blueHour = 日没後・日の出前の青さ、
+ * daylight = 夏の昼（高い太陽・快晴）の効き（K4、2026-12-26）。
+ *
+ * K4 の意図: 夏の正午の実写は、直射の明部がわずかに暖かく鮮やかな一方、
+ * 影は青空の拡散光で青灰色に持ち上がり、黒く潰れない。昼の基準値
+ * （彩度1.04・ほぼ中立）のままだと影が灰色に沈んで眠く見えるため、
+ * 太陽高度が高い快晴の昼だけ、彩度と露出トリムを少し上げ、コントラストを
+ * 緩め、暗部を青灰色にリフトし、白壁・コンクリートの明部はショルダーで
+ * 飛ばさない。高度40度以下（冬の正午・朝夕・夜）では daylight=0 で
+ * G1 の夕方・夜のグレードは一切変わらない。
  */
 export const GRADE_TUNING = {
   /** warm を night で弱める率（沈んだ後は暖色を残しすぎない） */
@@ -59,30 +68,50 @@ export const GRADE_TUNING = {
   warmCloudDamp: 0.65,
   /** 曇天で blueHour を弱める率 */
   blueHourCloudDamp: 0.5,
+  /** daylight が立ち上がる太陽高度（度）。これ以下は G1 の昼のまま */
+  daylightElevationStart: 40,
+  /** daylight が最大になる太陽高度（度。東京の夏の正午は約78度） */
+  daylightElevationFull: 64,
+  /** 曇天で daylight を弱める率（曇りの昼は青空の拡散光がない） */
+  daylightCloudDamp: 0.75,
   saturationWarm: 0.035,
   saturationBlueHour: 0.01,
   saturationNight: -0.02,
   /** 曇天の昼の彩度低下（灰色の空に合わせる） */
   saturationCloudDay: -0.025,
+  /** 夏の昼の彩度増し（鮮やかだが夕方1.075は超えない） */
+  saturationDaylight: 0.028,
   contrastWarm: 0.045,
   contrastBlueHour: 0.01,
   /** 夜はコントラストを下げ、路面の黒潰れを避ける */
   contrastNight: -0.035,
+  /** 夏の昼はコントラストを緩め、影の段差を潰さない */
+  contrastDaylight: -0.018,
   shoulderBase: 0.15,
   shoulderWarm: 0.24,
   shoulderBlueHour: 0.09,
   shoulderNight: 0.1,
+  /** 夏の昼の明部ショルダー増し（白壁・コンクリートを飛ばさない） */
+  shoulderDaylight: 0.06,
+  /** 夏の昼の露出トリム（表示参照空間のゲイン増し。明部はショルダーが受ける） */
+  gainDaylight: 0.025,
   shadowWarm: [-0.008, -0.001, 0.01] as Rgb,
   shadowBlueHour: [-0.005, 0, 0.004] as Rgb,
   shadowNight: [-0.002, 0, 0.004] as Rgb,
+  /** 夏の昼の暗部（青空の拡散光で青灰色へ。赤も潰さない範囲） */
+  shadowDaylight: [-0.002, 0, 0.007] as Rgb,
   highlightWarm: [0.029, 0.004, -0.017] as Rgb,
   highlightBlueHour: [0.004, 0.001, -0.004] as Rgb,
   highlightNight: [0.005, 0.002, -0.001] as Rgb,
+  /** 夏の昼の明部（直射のわずかな暖かさ。夕方の分離よりずっと弱い） */
+  highlightDaylight: [0.002, 0.001, -0.004] as Rgb,
   /** 暗部の持ち上げ（黒潰れ防止。青寄りで夜の路面の段差を残す） */
   liftBase: [0.0012, 0.0014, 0.0016] as Rgb,
   liftWarm: [0.0008, 0.001, 0.0012] as Rgb,
   liftBlueHour: [0.002, 0.0024, 0.0016] as Rgb,
   liftNight: [0.0025, 0.003, 0.002] as Rgb,
+  /** 夏の昼の暗部リフト（青灰色に持ち上げ、純黒も青灰色に留める） */
+  liftDaylight: [0.0045, 0.0042, 0.0048] as Rgb,
 } as const
 
 export interface GradePhaseInput {
@@ -92,6 +121,13 @@ export interface GradePhaseInput {
   sunset: number
   /** 雲量 0〜1（省略時 0 = 快晴として扱う） */
   cloud?: number
+  /**
+   * 夏の昼の効き 0〜1（K4。省略時 0 = 従来の昼）。
+   * 本番は daylightFactorForSunElevation(sky.sunElevationDeg) を
+   * daylight uniform へ渡す。曇天・夕方・夜では内部で弱まるため、
+   * 高度由来の値をそのまま渡してよい。
+   */
+  daylight?: number
 }
 
 export interface GradeParams {
@@ -99,10 +135,14 @@ export interface GradeParams {
   warm: number
   /** ブルーアワーの青さ 0〜1（night の中間で最大） */
   blueHour: number
+  /** 夏の昼の効き 0〜1（曇天・夕方・夜で弱めた後の実効値） */
+  daylight: number
   saturation: number
   contrastMix: number
   /** 明部ショルダーの圧縮率 0〜1 */
   shoulder: number
+  /** 露出トリム（表示参照空間のゲイン。昼の基準は 1） */
+  gain: number
   shadowTint: [number, number, number]
   highlightTint: [number, number, number]
   lift: [number, number, number]
@@ -139,27 +179,60 @@ export function skyPhaseForSunElevation(sunElevationDeg: number): {
   }
 }
 
+/**
+ * 太陽高度（度）から夏の昼の効き daylight を作る（K4）。
+ * 高度40度以下は 0（冬の正午・朝夕は G1 の昼のまま）、64度以上で 1
+ * （東京の夏の正午は約78度、春秋の正午は約55度で半分強）。
+ * 5次スムースステップなので高度に対して跳びはない。
+ */
+export function daylightFactorForSunElevation(sunElevationDeg: number): number {
+  const el = Number.isFinite(sunElevationDeg) ? sunElevationDeg : 35
+  return smootherstep(
+    GRADE_TUNING.daylightElevationStart,
+    GRADE_TUNING.daylightElevationFull,
+    el,
+  )
+}
+
 const mixTint = (
   base: Rgb,
   warmDelta: Rgb,
   blueHourDelta: Rgb,
   nightDelta: Rgb,
+  daylightDelta: Rgb,
   warm: number,
   blueHour: number,
   night: number,
+  daylight: number,
 ): [number, number, number] => [
-  base[0] + warmDelta[0] * warm + blueHourDelta[0] * blueHour + nightDelta[0] * night,
-  base[1] + warmDelta[1] * warm + blueHourDelta[1] * blueHour + nightDelta[1] * night,
-  base[2] + warmDelta[2] * warm + blueHourDelta[2] * blueHour + nightDelta[2] * night,
+  base[0] +
+    warmDelta[0] * warm +
+    blueHourDelta[0] * blueHour +
+    nightDelta[0] * night +
+    daylightDelta[0] * daylight,
+  base[1] +
+    warmDelta[1] * warm +
+    blueHourDelta[1] * blueHour +
+    nightDelta[1] * night +
+    daylightDelta[1] * daylight,
+  base[2] +
+    warmDelta[2] * warm +
+    blueHourDelta[2] * blueHour +
+    nightDelta[2] * night +
+    daylightDelta[2] * daylight,
 ]
 
 /**
- * 時刻位相からグレードパラメータを決める（G1）。
+ * 時刻位相からグレードパラメータを決める（G1＋K4）。
  * 代表値（快晴）: 昼（高度35度）彩度1.040/コントラスト0.110、
+ * 夏の正午（72度）1.068/0.092＋露出トリム1.025＋青灰色の暗部リフト、
  * 夕方（2度）1.075/0.155＋明部暖色・暗部青の分離最大、
  * 薄明（-4度）1.051/0.119＋青い暗部と残照の明部、
  * 夜（-15度）1.020/0.075＋暗部リフトで黒を潰さない。
- * すべて night / sunset / cloud の連続関数で、段階切替はない。
+ * すべて night / sunset / cloud / daylight の連続関数で、段階切替はない。
+ * daylight は曇天で弱め、夕方・夜では消え薄明でもほぼ消えるよう
+ * (1-night)(1-sunset)^2(1-blueHour)^2 を掛ける
+ * （高度由来なら夕方・薄明・夜では元々0だが、誤って渡されても G1 を壊さない）。
  */
 export function gradeParamsForPhase(input: GradePhaseInput): GradeParams {
   const night = finite01(input.night)
@@ -168,39 +241,79 @@ export function gradeParamsForPhase(input: GradePhaseInput): GradeParams {
   const t = GRADE_TUNING
   const warm = clamp01(sunset * (1 - t.warmNightDamp * night)) * (1 - t.warmCloudDamp * cloud)
   const blueHour = clamp01(4 * night * (1 - night)) * (1 - t.blueHourCloudDamp * cloud)
+  const daylight =
+    finite01(input.daylight) *
+    (1 - night) *
+    (1 - sunset) * (1 - sunset) *
+    (1 - blueHour) * (1 - blueHour) *
+    (1 - t.daylightCloudDamp * cloud)
   return {
     warm,
     blueHour,
+    daylight,
     saturation:
       GRADE.saturation +
       t.saturationWarm * warm +
       t.saturationBlueHour * blueHour +
       t.saturationNight * night +
-      t.saturationCloudDay * cloud * (1 - night),
+      t.saturationCloudDay * cloud * (1 - night) +
+      t.saturationDaylight * daylight,
     contrastMix:
-      GRADE.contrastMix + t.contrastWarm * warm + t.contrastBlueHour * blueHour + t.contrastNight * night,
+      GRADE.contrastMix +
+      t.contrastWarm * warm +
+      t.contrastBlueHour * blueHour +
+      t.contrastNight * night +
+      t.contrastDaylight * daylight,
     shoulder:
       t.shoulderBase +
       t.shoulderWarm * warm +
       t.shoulderBlueHour * blueHour +
-      t.shoulderNight * night * (1 - warm),
-    shadowTint: mixTint(GRADE.shadowTint, t.shadowWarm, t.shadowBlueHour, t.shadowNight, warm, blueHour, night),
+      t.shoulderNight * night * (1 - warm) +
+      t.shoulderDaylight * daylight,
+    gain: 1 + t.gainDaylight * daylight,
+    shadowTint: mixTint(
+      GRADE.shadowTint,
+      t.shadowWarm,
+      t.shadowBlueHour,
+      t.shadowNight,
+      t.shadowDaylight,
+      warm,
+      blueHour,
+      night,
+      daylight,
+    ),
     highlightTint: mixTint(
       GRADE.highlightTint,
       t.highlightWarm,
       t.highlightBlueHour,
       t.highlightNight,
+      t.highlightDaylight,
       warm,
       blueHour,
       night,
+      daylight,
     ),
-    lift: mixTint(t.liftBase, t.liftWarm, t.liftBlueHour, t.liftNight, warm, blueHour, night),
+    lift: mixTint(
+      t.liftBase,
+      t.liftWarm,
+      t.liftBlueHour,
+      t.liftNight,
+      t.liftDaylight,
+      warm,
+      blueHour,
+      night,
+      daylight,
+    ),
   }
 }
 
 /** 太陽高度（度）と雲量から直接グレードパラメータを決める */
 export function gradeParamsForSunElevation(sunElevationDeg: number, cloud = 0): GradeParams {
-  return gradeParamsForPhase({ ...skyPhaseForSunElevation(sunElevationDeg), cloud })
+  return gradeParamsForPhase({
+    ...skyPhaseForSunElevation(sunElevationDeg),
+    cloud,
+    daylight: daylightFactorForSunElevation(sunElevationDeg),
+  })
 }
 
 /**
@@ -256,14 +369,21 @@ export interface GradeOptions extends GradePhaseInput {
 /**
  * グレード本体（色収差・速度ブラー・フレアのタップを除く点演算）。
  * 入力は sampleOutputRgb 済みの表示参照色。出力は [0,1] に丸める。
- * 順序: 彩度 → コントラスト → 明部ショルダー → スプリットトーン＋リフト
+ * 順序: 露出トリム（K4 の夏の昼のみ）→ 彩度 → コントラスト
+ * → 明部ショルダー → スプリットトーン＋リフト
  * → 周辺減光（段階1以上）→ 夜の青寄せ → 粒子感（段階1以上）。
  * ショルダーを色寄せの前に置くことで、暖色に寄せても赤が先に
  * 振り切れて白へ潰れる前に圧縮され、明部の暖/冷分離が残る。
+ * 露出トリムで明部が持ち上がっても、直後のショルダー増し（K4）が
+ * 白壁・コンクリートの飛びを抑える。
  */
 export function applyGradeRgb(input: Rgb, opts: GradeOptions): [number, number, number] {
   const params = gradeParamsForPhase(opts)
-  let col: [number, number, number] = [input[0], input[1], input[2]]
+  let col: [number, number, number] = [
+    input[0] * params.gain,
+    input[1] * params.gain,
+    input[2] * params.gain,
+  ]
   const lum0 = luminance(col)
   col = col.map((v) => lum0 + (v - lum0) * params.saturation) as [number, number, number]
   col = col.map((v) => v + (v * v * (3 - 2 * v) - v) * params.contrastMix) as [

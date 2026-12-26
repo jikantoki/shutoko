@@ -60,16 +60,17 @@ const items: BarrierItem[] = [
 ]
 
 const segs = planBarriers({ items })
-const byKind = { hedge: 0, fence: 0, gate: 0 }
+const byKind = { hedge: 0, fence: 0, gate: 0, bollard: 0 }
 for (const s of segs) byKind[s.kind]++
 check(byKind.hedge === 7, `生垣区間 7（20m→5 + relation 8m→2）実測=${byKind.hedge}`)
 check(byKind.fence === 11, `フェンス区間 11（7+2+2）実測=${byKind.fence}`)
 check(byKind.gate === 2, `門 2（線1 + direction点1、向き不明は除外）実測=${byKind.gate}`)
-check(segs.length === 20, `合計20区間 実測=${segs.length}`)
+check(byKind.bollard === 1, `bollard 1（K8で対象化）実測=${byKind.bollard}`)
+check(segs.length === 21, `合計21件 実測=${segs.length}`)
 
 // 種類対応
-check(barrierKindOf('hedge') === 'hedge' && barrierKindOf('fence') === 'fence' && barrierKindOf('gate') === 'gate', '種類対応 hedge/fence/gate')
-check(['wall', 'guard_rail', 'bollard', 'retaining_wall', 'kerb', undefined, 3].every((k) => barrierKindOf(k) === null), '対象外は null')
+check(barrierKindOf('hedge') === 'hedge' && barrierKindOf('fence') === 'fence' && barrierKindOf('gate') === 'gate' && barrierKindOf('bollard') === 'bollard', '種類対応 hedge/fence/gate/bollard（K8）')
+check(['wall', 'guard_rail', 'retaining_wall', 'kerb', undefined, 3].every((k) => barrierKindOf(k) === null), '対象外は null')
 
 // variant と高さ
 const wood = segs.filter((s) => s.srcId === 3)
@@ -111,7 +112,7 @@ check(filterBarriersByGate(segs, barrierGate('low')).length === 0, '低画質で
 const ultra = filterBarriersByGate(segs, barrierGate('ultra'))
 check(ultra.length === segs.length, `最高画質では全件 (${ultra.length}/${segs.length})`)
 const mid = filterBarriersByGate(segs, barrierGate('mid'))
-check(mid.length <= segs.length && mid.every((s) => s.kind === 'gate' || s.threshold <= 0.7), `中画質は密度0.7で間引き (${mid.length}件)`)
+check(mid.length <= segs.length && mid.every((s) => s.kind === 'gate' || s.kind === 'bollard' || s.threshold <= 0.7), `中画質は密度0.7で間引き（門・bollard除く） (${mid.length}件)`)
 
 // ---------- タイル上限 ----------
 const dense: BarrierItem[] = []

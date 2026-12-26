@@ -7,6 +7,7 @@ import { LANE_WIDTH, sidewalkWidth, type Edge } from '@shutoko/shared'
 import { cachedPbrSet } from '../assets/loader.ts'
 import { currentTextureScale, setTextureScaleValue } from './textureMemory.ts'
 import { OVERPASS_CENTER_LINE, overpassCenterLineOrange } from './overpass.ts'
+import { SIDEWALK_UV, type SidewalkPaving } from './sidewalkPaving.ts'
 
 /** テクスチャ1枚が道路の何m分か（長さ方向） */
 export const ROAD_TEX_LENGTH = 20
@@ -1291,67 +1292,196 @@ export function tokyoFenceTexture(): THREE.CanvasTexture {
   return tokyoFence
 }
 
-let sidewalk: THREE.CanvasTexture | null = null
+/** 舗装種別ごとのキャッシュ（K6。最大3枚、必要な種別だけ生成する） */
+let sidewalk: (THREE.CanvasTexture | null)[] = [null, null, null]
+
 /**
- * 立体歩道の上面（RoadBuilder の curb）。横 = 2m 繰り返し、縦 = 歩道の幅全体。
- * v=0 側（canvas の下）が車道側で、縁石と点字ブロックがそちらにある。
+ * 点字ブロック帯と縁石帯（全舗装共通。K6）。
+ * 舗装模様の後に上書きするので、どの舗装でも黄色い帯と突起・縁石の
+ * 明るい帯は同じ UV・同じ色で残る（UV 定数は sidewalkPaving.ts が正）。
  */
-export function sidewalkTexture(): THREE.Texture {
-  // 外部PBR（texture/sidewalk）が登録・読み込み済みならベースカラーはそちら。
-  // 注意: 手続き生成の点字ブロック・縁石の帯も一緒に消える（registry.ts 参照）
-  const ext = cachedPbrSet('texture/sidewalk')?.map
-  if (ext) return ext
-  if (sidewalk) return sidewalk
-  const W = Math.round(256 * TS())
-  const H = Math.round(256 * TS())
-  const [c, ctx] = canvas(W, H)
-  const rnd = seededRng('sidewalk')
-  ctx.fillStyle = '#97938b'
-  ctx.fillRect(0, 0, W, H)
-  for (let i = 0; i < 4200 * TS() * TS(); i++) {
-    const v = 122 + rnd() * 52
-    ctx.fillStyle = `rgba(${v},${v - 3},${v - 10},${0.25 + rnd() * 0.4})`
-    ctx.fillRect(rnd() * W, rnd() * H, (1 + rnd() * 2.5) * TS(), (1 + rnd() * 2.5) * TS())
-  }
-  // タイルの目地（0.5m 四方）
-  ctx.fillStyle = 'rgba(60,58,54,0.55)'
-  for (let i = 0; i <= 4; i++) {
-    ctx.fillRect((i * W) / 4 - TS() * 0.7, 0, 1.4 * TS(), H)
-    ctx.fillRect(0, (i * H) / 4 - TS() * 0.7, W, 1.4 * TS())
-  }
-  // 汚れのまだら
-  for (let i = 0; i < 18; i++) {
-    const x = rnd() * W
-    const y = rnd() * H
-    const r = (14 + rnd() * 44) * TS()
-    const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
-    grad.addColorStop(0, `rgba(66,62,54,${0.08 + rnd() * 0.12})`)
-    grad.addColorStop(1, 'rgba(66,62,54,0)')
-    ctx.fillStyle = grad
-    ctx.beginPath()
-    ctx.arc(x, y, r, 0, Math.PI * 2)
-    ctx.fill()
-  }
-  // 点字ブロック（車道側 = canvas の下から少し上）
-  const ty = H * 0.74
-  const th = H * 0.17
-  ctx.fillStyle = '#c39a1f'
+function paintTactileAndKerb(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+  // 点字ブロック（車道側 = canvas の下から少し上。v 0.09〜0.26）
+  const ty = H * (1 - SIDEWALK_UV.tactileV1)
+  const th = H * (SIDEWALK_UV.tactileV1 - SIDEWALK_UV.tactileV0)
+  ctx.fillStyle = SIDEWALK_UV.tactileColor
   ctx.fillRect(0, ty, W, th)
-  ctx.fillStyle = 'rgba(90,66,10,0.55)'
-  for (let x = W * 0.06; x < W; x += W * 0.125) {
-    for (const fy of [0.3, 0.7]) {
+  ctx.fillStyle = SIDEWALK_UV.tactileDotColor
+  for (let x = W * SIDEWALK_UV.tactileDotFirstU; x < W; x += W * SIDEWALK_UV.tactileDotStepU) {
+    for (const fy of SIDEWALK_UV.tactileDotRows) {
       ctx.beginPath()
-      ctx.arc(x, ty + th * fy, 3.2 * TS(), 0, Math.PI * 2)
+      ctx.arc(x, ty + th * fy, SIDEWALK_UV.tactileDotRadiusPx * TS(), 0, Math.PI * 2)
       ctx.fill()
     }
   }
-  // 縁石（一番下の明るい帯）
-  ctx.fillStyle = '#b6b2a7'
-  ctx.fillRect(0, H * 0.93, W, H * 0.07)
+  // 縁石（一番下の明るい帯。v 0〜0.07）
+  ctx.fillStyle = SIDEWALK_UV.kerbColor
+  ctx.fillRect(0, H * (1 - SIDEWALK_UV.kerbV1), W, H * SIDEWALK_UV.kerbV1)
   ctx.fillStyle = 'rgba(70,68,62,0.6)'
-  ctx.fillRect(0, H * 0.93, W, 1.6 * TS())
-  sidewalk = finish(c)
-  return sidewalk
+  ctx.fillRect(0, H * (1 - SIDEWALK_UV.kerbV1), W, 1.6 * TS())
+}
+
+/** 汚れのまだら（u 方向の繰り返し境界で途切れないよう左右にも描く） */
+function sidewalkDirt(
+  ctx: CanvasRenderingContext2D, W: number, H: number, rnd: () => number, count: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    const x = rnd() * W
+    const y = rnd() * H
+    const r = (14 + rnd() * 44) * TS()
+    const a = 0.08 + rnd() * 0.12
+    for (const dx of [-W, 0, W]) {
+      const grad = ctx.createRadialGradient(x + dx, y, 0, x + dx, y, r)
+      grad.addColorStop(0, `rgba(66,62,54,${a})`)
+      grad.addColorStop(1, 'rgba(66,62,54,0)')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(x + dx, y, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+}
+
+/**
+ * 赤茶色インターロッキング（K6）。ブロックは長さ0.25m×幅約0.13mの
+ * 千鳥張りで、1個ごとに色を決定的に振る（灰茶の差し色ブロック混じり）。
+ * 目地は砂色の暗い線。点字・縁石帯は呼び出し側で上書きする。
+ */
+function paintInterlocking(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+  const rnd = seededRng('sidewalk-interlocking')
+  ctx.fillStyle = '#5d4a3e' // 目地（砂・土）
+  ctx.fillRect(0, 0, W, H)
+  const rows = 16
+  const cols = 8
+  const bw = W / cols
+  const bh = H / rows
+  const gap = Math.max(1, 1.6 * TS())
+  for (let row = 0; row < rows; row++) {
+    const offset = row % 2 ? bw / 2 : 0
+    for (let col = -1; col < cols; col++) {
+      const x = col * bw + offset
+      const y = row * bh
+      const t = rnd()
+      if (rnd() < 0.12) {
+        // 差し色（灰茶）。実物の張り分け・補修ブロックの混じり方
+        const v = 118 + t * 26
+        ctx.fillStyle = `rgb(${v + 8},${v},${v - 12})`
+      } else {
+        ctx.fillStyle = `rgb(${140 + t * 34},${84 + t * 24},${66 + t * 18})`
+      }
+      ctx.fillRect(x + gap / 2, y + gap / 2, bw - gap, bh - gap)
+      // 上辺の明るい面取りと下辺の影（斜光でブロックの段差が見える）
+      ctx.fillStyle = 'rgba(255,232,214,0.12)'
+      ctx.fillRect(x + gap / 2, y + gap / 2, bw - gap, Math.max(1, TS()))
+      ctx.fillStyle = 'rgba(40,24,18,0.18)'
+      ctx.fillRect(x + gap / 2, y + bh - gap / 2 - Math.max(1, TS()), bw - gap, Math.max(1, TS()))
+    }
+  }
+  // 骨材の粒
+  for (let i = 0; i < 2600 * TS() * TS(); i++) {
+    const v = 90 + rnd() * 110
+    ctx.fillStyle = `rgba(${v},${v * 0.72},${v * 0.58},${0.18 + rnd() * 0.3})`
+    ctx.fillRect(rnd() * W, rnd() * H, (1 + rnd() * 2) * TS(), (1 + rnd() * 2) * TS())
+  }
+  sidewalkDirt(ctx, W, H, rnd, 14)
+}
+
+/**
+ * 石張り（K6）。0.5m四方の御影石タイルで、1枚ごとに明るさと
+ * 暖色・寒色の寄りを決定的に振り、結晶の粒を打つ。目地は太めで暗い。
+ */
+function paintStone(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+  const rnd = seededRng('sidewalk-stone')
+  ctx.fillStyle = '#4e4c48' // 目地
+  ctx.fillRect(0, 0, W, H)
+  const n = 4
+  const tw = W / n
+  const th = H / n
+  const gap = Math.max(1.5, 2.2 * TS())
+  for (let row = 0; row < n; row++) {
+    for (let col = 0; col < n; col++) {
+      const x = col * tw
+      const y = row * th
+      const v = 126 + rnd() * 30
+      const warm = (rnd() - 0.5) * 14
+      ctx.fillStyle = `rgb(${v + warm},${v + warm * 0.4},${v - warm})`
+      ctx.fillRect(x + gap / 2, y + gap / 2, tw - gap, th - gap)
+      // 御影石の結晶（暗い粒と明るい粒）
+      for (let i = 0; i < 260 * TS() * TS(); i++) {
+        const dark = rnd() < 0.55
+        ctx.fillStyle = dark
+          ? `rgba(52,52,56,${0.25 + rnd() * 0.4})`
+          : `rgba(226,224,216,${0.2 + rnd() * 0.35})`
+        const s = (0.8 + rnd() * 1.6) * TS()
+        ctx.fillRect(x + gap / 2 + rnd() * (tw - gap), y + gap / 2 + rnd() * (th - gap), s, s)
+      }
+      // 面取り（上・左が明るく、下・右が暗い）
+      ctx.fillStyle = 'rgba(255,255,250,0.14)'
+      ctx.fillRect(x + gap / 2, y + gap / 2, tw - gap, Math.max(1, TS()))
+      ctx.fillRect(x + gap / 2, y + gap / 2, Math.max(1, TS()), th - gap)
+      ctx.fillStyle = 'rgba(30,30,32,0.22)'
+      ctx.fillRect(x + gap / 2, y + th - gap / 2 - Math.max(1, TS()), tw - gap, Math.max(1, TS()))
+      ctx.fillRect(x + tw - gap / 2 - Math.max(1, TS()), y + gap / 2, Math.max(1, TS()), th - gap)
+    }
+  }
+  sidewalkDirt(ctx, W, H, rnd, 10)
+}
+
+/**
+ * 立体歩道の上面（RoadBuilder の curb）。横 = 2m 繰り返し、縦 = 歩道の幅全体。
+ * v=0 側（canvas の下）が車道側で、縁石と点字ブロックがそちらにある。
+ * variant は舗装種別（K6、sidewalkPaving.ts）。0 平板は従来の絵そのもの
+ * （低画質は常にこれ）、1 インターロッキング、2 石張り。どの種別でも
+ * 点字ブロック・縁石帯は共通に上書きする。
+ */
+export function sidewalkTexture(variant: SidewalkPaving = 0): THREE.Texture {
+  // 外部PBR（texture/sidewalk）が登録・読み込み済みならベースカラーはそちら。
+  // 注意: 手続き生成の点字ブロック・縁石の帯も一緒に消える（registry.ts 参照）。
+  // その場合は舗装種別も分かれない（外部絵が1枚のため）
+  const ext = cachedPbrSet('texture/sidewalk')?.map
+  if (ext) return ext
+  const cached = sidewalk[variant]
+  if (cached) return cached
+  const W = Math.round(256 * TS())
+  const H = Math.round(256 * TS())
+  const [c, ctx] = canvas(W, H)
+  if (variant === 1) {
+    paintInterlocking(ctx, W, H)
+  } else if (variant === 2) {
+    paintStone(ctx, W, H)
+  } else {
+    const rnd = seededRng('sidewalk')
+    ctx.fillStyle = '#97938b'
+    ctx.fillRect(0, 0, W, H)
+    for (let i = 0; i < 4200 * TS() * TS(); i++) {
+      const v = 122 + rnd() * 52
+      ctx.fillStyle = `rgba(${v},${v - 3},${v - 10},${0.25 + rnd() * 0.4})`
+      ctx.fillRect(rnd() * W, rnd() * H, (1 + rnd() * 2.5) * TS(), (1 + rnd() * 2.5) * TS())
+    }
+    // タイルの目地（0.5m 四方）
+    ctx.fillStyle = 'rgba(60,58,54,0.55)'
+    for (let i = 0; i <= 4; i++) {
+      ctx.fillRect((i * W) / 4 - TS() * 0.7, 0, 1.4 * TS(), H)
+      ctx.fillRect(0, (i * H) / 4 - TS() * 0.7, W, 1.4 * TS())
+    }
+    // 汚れのまだら
+    for (let i = 0; i < 18; i++) {
+      const x = rnd() * W
+      const y = rnd() * H
+      const r = (14 + rnd() * 44) * TS()
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
+      grad.addColorStop(0, `rgba(66,62,54,${0.08 + rnd() * 0.12})`)
+      grad.addColorStop(1, 'rgba(66,62,54,0)')
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(x, y, r, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  paintTactileAndKerb(ctx, W, H)
+  const tex = finish(c)
+  sidewalk[variant] = tex
+  return tex
 }
 
 /**
@@ -4203,13 +4333,14 @@ function resetTextureCaches(): void {
   largeDesignCache.clear()
   const singles: (THREE.CanvasTexture | null)[] = [
     asphaltNormal, zebra, laneDash, concrete, guardrail, pier, roadPatch,
-    panelWall, fence, tokyoFence, sidewalk, ground, pool, waterNormal,
+    panelWall, fence, tokyoFence, ...sidewalk, ground, pool, waterNormal,
     crosswalkTex, bikeLaneTex, plantingTex, asphaltOverlay, steelGirder,
     tunnelWall, tunnelCeil, rubberPoleTex, rubberPoleEmissiveTex,
   ]
   for (const t of singles) t?.dispose()
   asphaltNormal = zebra = laneDash = concrete = guardrail = pier = roadPatch = null
-  panelWall = fence = tokyoFence = sidewalk = ground = pool = waterNormal = null
+  panelWall = fence = tokyoFence = ground = pool = waterNormal = null
+  sidewalk = [null, null, null]
   crosswalkTex = bikeLaneTex = plantingTex = asphaltOverlay = steelGirder = null
   tunnelWall = tunnelCeil = null
   rubberPoleTex = rubberPoleEmissiveTex = null

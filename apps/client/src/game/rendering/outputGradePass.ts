@@ -40,6 +40,12 @@ export function gradeUniforms(): Record<string, THREE.IUniform> {
     sunset: { value: 0 },
     /** 雲量 0〜1（曇天では夕焼けの暖色寄せを弱める。未接続でも快晴として動く） */
     cloud: { value: 0 },
+    /**
+     * 夏の昼の効き 0〜1（K4）。Game が
+     * daylightFactorForSunElevation(sky.sunElevationDeg) を渡す。
+     * 未接続（0）でも従来の昼として動く
+     */
+    daylight: { value: 0 },
     /** 速度感ブラーの強さ 0〜1（最高画質のみ） */
     speedBlur: { value: 0 },
     vignette: { value: 0.42 },
@@ -59,6 +65,7 @@ const FRAGMENT = /* glsl */ `
   uniform float flare;
   uniform float sunset;
   uniform float cloud;
+  uniform float daylight;
   uniform float speedBlur;
   uniform float vignette;
   uniform vec2 texel;
@@ -98,41 +105,56 @@ const FRAGMENT = /* glsl */ `
   }
 
 
-  // 時刻位相グレード（G1）。colorGrade.ts の gradeParamsForPhase /
-  // applyGradeRgb と同じ数式・同じ係数表（GRADE_TUNING）を埋め込む。
-  // 色調は全画質段階で効く。低・中画質は素の OutputPass の代わりに
-  // このパスを1枚通すだけで、パス数・テクスチャは増えない
-  // （周辺減光・粒子感は段階1以上、色収差・フレアは2以上に分離）。
+  // 時刻位相グレード（G1＋K4 夏の昼）。colorGrade.ts の
+  // gradeParamsForPhase / applyGradeRgb と同じ数式・同じ係数表
+  // （GRADE_TUNING）を埋め込む。色調は全画質段階で効く。低・中画質は
+  // 素の OutputPass の代わりにこのパスを1枚通すだけで、パス数・
+  // テクスチャは増えない（周辺減光・粒子感は段階1以上、色収差・
+  // フレアは2以上に分離）。daylight は曇天で弱まり、夕方・夜で消え
+  // 薄明でもほぼ消える（CPU 側と同じガード）
   vec3 applyTimeGrade(vec3 col) {
     float warm = clamp(sunset * (1.0 - ${glslFloat(GRADE_TUNING.warmNightDamp)} * night), 0.0, 1.0)
       * (1.0 - ${glslFloat(GRADE_TUNING.warmCloudDamp)} * cloud);
     float blueHour = clamp(4.0 * night * (1.0 - night), 0.0, 1.0)
       * (1.0 - ${glslFloat(GRADE_TUNING.blueHourCloudDamp)} * cloud);
+    float daylightEff = clamp(daylight, 0.0, 1.0)
+      * (1.0 - night)
+      * (1.0 - sunset) * (1.0 - sunset)
+      * (1.0 - blueHour) * (1.0 - blueHour)
+      * (1.0 - ${glslFloat(GRADE_TUNING.daylightCloudDamp)} * cloud);
     float saturation = ${glslFloat(GRADE.saturation)}
       + ${glslFloat(GRADE_TUNING.saturationWarm)} * warm
       + ${glslFloat(GRADE_TUNING.saturationBlueHour)} * blueHour
       + ${glslFloat(GRADE_TUNING.saturationNight)} * night
-      + ${glslFloat(GRADE_TUNING.saturationCloudDay)} * cloud * (1.0 - night);
+      + ${glslFloat(GRADE_TUNING.saturationCloudDay)} * cloud * (1.0 - night)
+      + ${glslFloat(GRADE_TUNING.saturationDaylight)} * daylightEff;
     float contrastMix = ${glslFloat(GRADE.contrastMix)}
       + ${glslFloat(GRADE_TUNING.contrastWarm)} * warm
       + ${glslFloat(GRADE_TUNING.contrastBlueHour)} * blueHour
-      + ${glslFloat(GRADE_TUNING.contrastNight)} * night;
+      + ${glslFloat(GRADE_TUNING.contrastNight)} * night
+      + ${glslFloat(GRADE_TUNING.contrastDaylight)} * daylightEff;
     float shoulder = ${glslFloat(GRADE_TUNING.shoulderBase)}
       + ${glslFloat(GRADE_TUNING.shoulderWarm)} * warm
       + ${glslFloat(GRADE_TUNING.shoulderBlueHour)} * blueHour
-      + ${glslFloat(GRADE_TUNING.shoulderNight)} * night * (1.0 - warm);
+      + ${glslFloat(GRADE_TUNING.shoulderNight)} * night * (1.0 - warm)
+      + ${glslFloat(GRADE_TUNING.shoulderDaylight)} * daylightEff;
     vec3 shadowTint = ${glslVec3(GRADE.shadowTint)}
       + ${glslVec3(GRADE_TUNING.shadowWarm)} * warm
       + ${glslVec3(GRADE_TUNING.shadowBlueHour)} * blueHour
-      + ${glslVec3(GRADE_TUNING.shadowNight)} * night;
+      + ${glslVec3(GRADE_TUNING.shadowNight)} * night
+      + ${glslVec3(GRADE_TUNING.shadowDaylight)} * daylightEff;
     vec3 highlightTint = ${glslVec3(GRADE.highlightTint)}
       + ${glslVec3(GRADE_TUNING.highlightWarm)} * warm
       + ${glslVec3(GRADE_TUNING.highlightBlueHour)} * blueHour
-      + ${glslVec3(GRADE_TUNING.highlightNight)} * night;
+      + ${glslVec3(GRADE_TUNING.highlightNight)} * night
+      + ${glslVec3(GRADE_TUNING.highlightDaylight)} * daylightEff;
     vec3 lift = ${glslVec3(GRADE_TUNING.liftBase)}
       + ${glslVec3(GRADE_TUNING.liftWarm)} * warm
       + ${glslVec3(GRADE_TUNING.liftBlueHour)} * blueHour
-      + ${glslVec3(GRADE_TUNING.liftNight)} * night;
+      + ${glslVec3(GRADE_TUNING.liftNight)} * night
+      + ${glslVec3(GRADE_TUNING.liftDaylight)} * daylightEff;
+    // 露出トリム（K4。明部は直後のショルダー増しが受ける）
+    col *= 1.0 + ${glslFloat(GRADE_TUNING.gainDaylight)} * daylightEff;
     float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = mix(vec3(lum0), col, saturation);
     col = mix(col, col * col * (3.0 - 2.0 * col), contrastMix);

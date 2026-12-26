@@ -1,5 +1,9 @@
 /**
- * G13: 固定点撮影（スクリーンショット⇔実写比較）の条件定義。
+ * G13/K13: 固定点撮影（スクリーンショット⇔実写比較）の条件定義。
+ * K13（2026-12-26）で昼・晴天の条件セット（夏・正午・快晴・乾いた路面）と
+ * 横浜港北JCTの固定点、並置コンタクトシート（captureContactSheet.ts）を追加した。
+ * 夕方・雨上がりだけでは昼の白飛び・影の濃さ・空の青さ・乾いた路面の色が
+ * 検証できないため、同じ固定点を条件セットだけ替えて撮り比べる。
  *
  * 見た目の調整は実写との比較が基準（AGENTS.md）だが、比較のたびに
  * 場所・向き・時刻・天候・画質がずれると「直ったのか、条件が変わった
@@ -92,6 +96,8 @@ import type { WeatherKind } from '../../../../packages/shared/src/weather.ts'
 import type { QualityLevel } from './quality.ts'
 
 export type CaptureWeather = WeatherKind | 'after-rain'
+/** 条件セット id（光の条件の束。場所・向き・画角は固定点側が持つ） */
+export type CaptureConditionSetId = 'evening-after-rain' | 'summer-noon-clear'
 export type CaptureRoadKind = 'any' | 'surface' | 'motorway'
 
 export const CAPTURE_WEATHERS: readonly CaptureWeather[] = [
@@ -107,6 +113,8 @@ export const CAPTURE_ROAD_KINDS: readonly CaptureRoadKind[] = ['any', 'surface',
 export interface CaptureParams {
   /** 固定点の id（自由指定の撮影では null） */
   pointId: string | null
+  /** 条件セット id（個別指定で条件セットから外れた場合は null） */
+  conditionSet: CaptureConditionSetId | null
   lat: number
   lon: number
   /** 車アンカー（null ならカメラ位置を使う） */
@@ -157,7 +165,67 @@ export const CAPTURE_DEFAULTS = {
   roadKind: 'any' as CaptureRoadKind,
 } as const
 
+export interface CaptureConditionSet {
+  id: CaptureConditionSetId
+  label: string
+  hour: number
+  weather: CaptureWeather
+  wet: number
+  dayOfYear: number
+  /** この条件で特に見るもの */
+  note: string
+}
+
+/**
+ * 条件セット一覧。固定点の既定は evening-after-rain（G13）。
+ * summer-noon-clear（K13）は夏（通日196 = 7月15日ごろ）・正午12:00・
+ * 快晴・乾いた路面（wet=0）で、昼の白飛び・影・空・乾いた舗装の色を見る。
+ * 画角・カメラ高さ・画質・種は固定点側の値をそのまま使う（条件差を光だけにする）。
+ */
+export const CAPTURE_CONDITION_SETS: readonly CaptureConditionSet[] = [
+  {
+    id: 'evening-after-rain',
+    label: '夕方・雨上がり',
+    hour: CAPTURE_DEFAULTS.hour,
+    weather: CAPTURE_DEFAULTS.weather,
+    wet: CAPTURE_DEFAULTS.wet,
+    dayOfYear: CAPTURE_DEFAULTS.dayOfYear,
+    note: '17:24・曇り空＋濡れた路面。店明かりと反射、暖色と青の分離を見る',
+  },
+  {
+    id: 'summer-noon-clear',
+    label: '夏・正午・快晴',
+    hour: 12,
+    weather: 'clear',
+    wet: 0,
+    dayOfYear: 196,
+    note: '12:00・快晴・乾いた路面。白壁・看板の白飛び、影の濃さと向き、空の青さ、乾いた舗装・植栽の色を見る',
+  },
+]
+
+export function captureConditionSetById(id: string): CaptureConditionSet | null {
+  return CAPTURE_CONDITION_SETS.find((c) => c.id === id) ?? null
+}
+
+/** 条件セットを当てる（光の4値だけを替え、場所・向き・画角・画質は保つ） */
+export function applyCaptureConditionSet(
+  p: CaptureParams,
+  setId: CaptureConditionSetId,
+): CaptureParams {
+  const set = captureConditionSetById(setId)
+  if (!set) throw new Error(`未知の条件セット: ${setId}`)
+  return {
+    ...p,
+    conditionSet: set.id,
+    hour: set.hour,
+    weather: set.weather,
+    wet: set.wet,
+    dayOfYear: set.dayOfYear,
+  }
+}
+
 const base = {
+  conditionSet: 'evening-after-rain' as CaptureConditionSetId,
   carLat: null,
   carLon: null,
   hour: CAPTURE_DEFAULTS.hour,
@@ -344,6 +412,29 @@ export const CAPTURE_POINTS: readonly CapturePoint[] = [
       '遠景の建物・明かりが霧で消えすぎず、湾岸らしい開け方か',
     ],
   },
+  {
+    ...base,
+    id: 'yokohama-kohoku-jct',
+    label: '横浜港北JCT',
+    lat: 35.5174,
+    lon: 139.5924,
+    headingDeg: 140,
+    pitchDeg: -4,
+    cameraHeightM: 8,
+    quality: 'ultra',
+    roadKind: 'motorway',
+    coordSource: 'approx',
+    coordNote:
+      '概ねの位置（±300m級）。横浜市都筑区川向町、第三京浜・港北ICと同位置の横浜港北JCT（首都高神奈川7号横浜北線・横浜北西線との接続部）付近を想定した概算座標で、OSM実データ・現地では未照合。収録範囲は metro-expanded（神奈川4市＝川崎・横浜・相模原・大和を含む。docs/development.md）なので範囲内のはずだが、この座標付近の道路・建物タイルが実際に生成・配信されているかは未確認。車アンカーは motorway エッジだけに寄せる前提で、下道へ寄った場合は座標の精密化が必要。なお jctSigns.ts の「江北（Kohoku）」は足立区の江北JCTで別物',
+    photoNote:
+      'JCTのランプが重なる構図を南東向きに。高速道路上では実写を撮れない（立入・停車禁止）ため、参照画像は本人が公道から撮った写真か、国土地理院の空中写真（出典明示）だけを使う。ストリートビューのスクレイピングはしない',
+    looksFakeChecks: [
+      'ランプの高さ関係・重なり順が実物らしいか（上下が逆転していないか）',
+      '昼の快晴でコンクリート床版・防音壁が白飛びせず、影が濃すぎないか',
+      '案内標識・分岐の矢印・車線標示が昼でも読めるか',
+      '周辺の住宅・植栽・丘陵の緑が夏の昼らしく、郊外らしい密度か',
+    ],
+  },
 ]
 
 export function capturePointById(id: string): CapturePoint | null {
@@ -402,6 +493,19 @@ export function validateCaptureParams(p: CaptureParams): string[] {
   num('dayOfYear', p.dayOfYear)
   if (!Number.isInteger(p.dayOfYear)) issues.push(`dayOfYear=${p.dayOfYear} が整数でない`)
   if (!CAPTURE_WEATHERS.includes(p.weather)) issues.push(`weather=${p.weather} が不正`)
+  if (p.conditionSet !== null) {
+    const set = captureConditionSetById(p.conditionSet)
+    if (!set) issues.push(`conditionSet=${p.conditionSet} が不正`)
+    else if (
+      p.hour !== set.hour ||
+      p.weather !== set.weather ||
+      p.wet !== set.wet ||
+      p.dayOfYear !== set.dayOfYear
+    )
+      issues.push(
+        `cond=${set.id} と hour/weather/wet/doy が一致しない（条件セットから外すなら cond を外す）`,
+      )
+  }
   if (!CAPTURE_QUALITIES.includes(p.quality)) issues.push(`quality=${p.quality} が不正`)
   if (!CAPTURE_ROAD_KINDS.includes(p.roadKind)) issues.push(`roadKind=${p.roadKind} が不正`)
   if (!Number.isInteger(p.seed) || p.seed < 0 || p.seed > 0xffffffff)
@@ -423,6 +527,7 @@ export function encodeCaptureQuery(p: CaptureParams): string {
   const q = new URLSearchParams()
   q.set('cap', '1')
   if (p.pointId) q.set('point', p.pointId)
+  if (p.conditionSet) q.set('cond', p.conditionSet)
   q.set('lat', fmt(p.lat, 6))
   q.set('lon', fmt(p.lon, 6))
   if (p.carLat !== null && p.carLon !== null) {
@@ -481,6 +586,13 @@ export function decodeCaptureQuery(search: string | URLSearchParams): DecodedCap
     params.pointId = null
   }
 
+  const cond = q.get('cond')
+  if (cond !== null) {
+    const set = captureConditionSetById(cond)
+    if (!set) issues.push(`cond=${cond} が不正（${CAPTURE_CONDITION_SETS.map((c) => c.id).join('/')}）`)
+    else params = applyCaptureConditionSet(params, set.id)
+  }
+
   const num = (key: string, apply: (v: number) => void) => {
     const raw = q.get(key)
     if (raw === null) return
@@ -522,6 +634,21 @@ export function decodeCaptureQuery(search: string | URLSearchParams): DecodedCap
     if ((CAPTURE_ROAD_KINDS as readonly string[]).includes(road))
       params.roadKind = road as CaptureRoadKind
     else issues.push(`road=${road} が不正（${CAPTURE_ROAD_KINDS.join('/')}）`)
+  }
+
+  // cond を明示したURLで明示値が条件セットと食い違うのは記録の嘘になるため
+  // 不正にする。cond 無しで固定点の既定から継いだラベルは、個別上書きで
+  // 外れたら黙って外す（従来の point+上書きの使い方を壊さない）
+  if (cond === null && params.conditionSet !== null) {
+    const set = captureConditionSetById(params.conditionSet)
+    if (
+      set &&
+      (params.hour !== set.hour ||
+        params.weather !== set.weather ||
+        params.wet !== set.wet ||
+        params.dayOfYear !== set.dayOfYear)
+    )
+      params.conditionSet = null
   }
 
   issues.push(...validateCaptureParams(params))

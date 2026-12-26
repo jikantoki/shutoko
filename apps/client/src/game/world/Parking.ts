@@ -13,7 +13,10 @@
  * 再追加は置換として扱い、表示件数と利用可能な駐車場数を一致させる。
  * 構築に失敗したタイルは完了扱いにせず、残件に数えて次回再試行する。
  *
- * 地面にアスファルト面と白線（外周＋駐車枠）を描き、道路側の縁に
+ * 地面にアスファルト面と白線（外周＋駐車枠）を描き、枠の奥側には
+ * 車輪止め（K8、2026-12-26。枠ごとに2個、parkingBays.ts）を置く。
+ * 車輪止めは中画質相当（detail半径700m以上）・220m以内だけ出し、
+ * 400mタイルあたり800個が上限。道路側の縁に
  * 会社ごとの看板（タイムズ・三井のリパーク等、判別できないものは一般的なP看板）を立てる。
  * 駐車場の実名（「タイムズ神田駅前」等）は看板の下の名前プレートで出す。
  * 名前ごとに絵が違うため、タイルごとのアトラスで近くの分だけ作って捨てる
@@ -37,6 +40,14 @@ import {
 import type { Terrain } from './Terrain.ts'
 import { atlasLayout, retainedMargin } from './textureMemory.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
+import {
+  capWheelStops,
+  planParkingBays,
+  planWheelStops,
+  WHEEL_STOP_MIN_RADIUS,
+  WHEEL_STOP_VIEW_DIST,
+  type WheelStop,
+} from './parkingBays.ts'
 
 interface Lot {
   x: number
@@ -116,6 +127,8 @@ export class Parking {
   })
   private lineMat = new THREE.LineBasicMaterial({ color: 0xf2f2ee, transparent: true, opacity: 0.9 })
   private postMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6, metalness: 0.5 })
+  // 車輪止め（K8）。色はインスタンス色で付けるため白地（コンクリート灰・一部黄）
+  private wheelStopMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 })
   private signMats = new Map<ParkingCompany, THREE.MeshStandardMaterial>()
 
   private constructor(source: PointTileSource, net: RoadNetwork, terrain: Terrain | null) {
@@ -174,7 +187,9 @@ export class Parking {
         if (t.built) {
           for (const child of t.group.children) {
             const dist = child.userData.viewDist as number | undefined
-            child.visible = dist === undefined || near < Math.min(radius, dist)
+            const minRadius = child.userData.minRadius as number | undefined
+            child.visible = (dist === undefined || near < Math.min(radius, dist))
+              && (minRadius === undefined || radius >= minRadius)
           }
           if (near < nameView) {
             for (const chunk of t.chunks) {
@@ -326,6 +341,7 @@ export class Parking {
     const positions: number[] = []
     const linePositions: number[] = []
     const signsByCompany = new Map<ParkingCompany, PlannedLot['sign'][]>()
+    const wheelStops: Array<WheelStop & { y: number }> = []
 
     for (const item of tile.items) {
       const ring = item.ring
@@ -398,6 +414,13 @@ export class Parking {
         }
       }
 
+      // 車輪止め（K8）: 白線と同じ枠（parkingBays.ts）の奥側に2個ずつ。
+      // 奥側は看板方向（最寄り道路への向き）で判定する
+      const bays = planParkingBays(ring.map(([x, , z]) => [x, z] as [number, number]), item.cx, item.cz)
+      for (const stop of planWheelStops(bays, { x: item.sign.ox, z: item.sign.oz })) {
+        wheelStops.push({ ...stop, y: this.groundY(stop.x, stop.z) })
+      }
+
       let list = signsByCompany.get(item.sign.company)
       if (!list) signsByCompany.set(item.sign.company, (list = []))
       list.push(item.sign)
@@ -458,6 +481,31 @@ export class Parking {
       boards.userData.viewDist = VIEW_DIST.sign
       posts.userData.viewDist = VIEW_DIST.sign
       tile.group.add(boards, posts)
+    }
+    // 車輪止め（K8）: 55×13×15cm のコンクリート塊を枠方向へ平行に置く。
+    // 中画質相当・近距離だけ（userData の viewDist/minRadius で update が切る）
+    const cappedStops = capWheelStops(wheelStops)
+    if (cappedStops.length) {
+      const stopGeo = new THREE.BoxGeometry(0.55, 0.13, 0.15).translate(0, 0.065, 0)
+      const stopsMesh = new THREE.InstancedMesh(stopGeo, this.wheelStopMat, cappedStops.length)
+      const col = new THREE.Color()
+      cappedStops.forEach((stop, i) => {
+        // ローカル+X（長辺）を枠の辺方向 (dx,dz) へ向ける
+        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-stop.dz, stop.dx))
+        pos.set(stop.x, stop.y, stop.z)
+        m.compose(pos, q, scl)
+        stopsMesh.setMatrixAt(i, m)
+        // ほとんどコンクリート灰、一部は黄塗り（priority 由来で決定的）
+        if (stop.priority < 0.15) col.setHex(0xc9a227)
+        else col.setScalar(0.62 + stop.priority * 0.25)
+        stopsMesh.setColorAt(i, col)
+      })
+      stopsMesh.instanceMatrix.needsUpdate = true
+      if (stopsMesh.instanceColor) stopsMesh.instanceColor.needsUpdate = true
+      stopsMesh.computeBoundingSphere()
+      stopsMesh.userData.viewDist = WHEEL_STOP_VIEW_DIST
+      stopsMesh.userData.minRadius = WHEEL_STOP_MIN_RADIUS
+      tile.group.add(stopsMesh)
     }
     // boardGeo / postGeo は会社数ぶんの InstancedMesh で共有する。
     // 破棄時は disposeTileGeometry が子の geometry を捨てる（共有分は

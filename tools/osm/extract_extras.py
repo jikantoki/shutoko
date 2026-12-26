@@ -89,7 +89,7 @@ KEEP_TAGS = {
     "historic", "office", "craft", "club", "advertising", "aeroway",
     "emergency", "entrance", "parking", "addr:housenumber", "addr:street",
     "addr:city", "addr:postcode", "place", "population", "wikidata",
-    "direction", "material", "fence_type", "hedge", "guard_rail",
+    "direction", "material", "fence_type", "hedge", "guard_rail", "bollard",
 }
 
 

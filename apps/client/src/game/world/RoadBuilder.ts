@@ -79,7 +79,8 @@ import {
   shouldDrawCrosswalkDiamond,
 } from './roadMarkings/crosswalkDiamond.ts'
 import { setLiteDataGating } from './dataGating.ts'
-import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, loadPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
+import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, loadPbrSet, modelPartsHeight, type ModelPart, type PbrSet } from '../assets/loader.ts'
+import { sidewalkPavingVariant, type SidewalkPaving } from './sidewalkPaving.ts'
 import { HERO_SPECS, applyHeroPbr, heroApplied, setHeroEnabled, setHeroWet } from '../assets/heroPbr.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
 import { enhancePoolMaterial, enhanceRoadMaterial, setAsphaltEnvironment, setAsphaltQuality } from './asphalt/index.ts'
@@ -223,8 +224,8 @@ interface TileParts {
   /** バス専用・優先レーンのカラー舗装（左端車線） */
   busLaneDedicated: GeoBuffer
   busLanePriority: GeoBuffer
-  /** 幹線道路の縁石と立体歩道 */
-  curb: GeoBuffer
+  /** 幹線道路の縁石と立体歩道（K6: 舗装種別ごとに分ける。最大3描画命令/タイル） */
+  curb: [GeoBuffer, GeoBuffer, GeoBuffer]
   /** 首都高の遮音壁パネル */
   barrier: GeoBuffer
   /** 橋脚の上の梁（横桁） */
@@ -454,6 +455,60 @@ export class RoadBuilder {
     roughness: 0.95,
     side: THREE.DoubleSide,
   })
+  /**
+   * K6 舗装種別の共有マテリアル（1 インターロッキング / 2 石張り）。
+   * 中画質以上でその種別の歩道が初めて必要になったときだけ作る
+   * （低画質ではテクスチャもマテリアルも増えない。最大3個で固定）。
+   */
+  private curbMats: (THREE.MeshStandardMaterial | null)[] = [null, null, null]
+  /** hero PBR 読み込み済みセット（後から作る舗装マテリアルへも適用するため） */
+  private heroSidewalkSet: PbrSet | null = null
+  private heroCurbSet: PbrSet | null = null
+
+  /** 舗装種別の共有マテリアル（0 は従来の curbMat） */
+  private curbMaterial(variant: SidewalkPaving): THREE.MeshStandardMaterial {
+    if (variant === 0) return this.curbMat
+    let mat = this.curbMats[variant]
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        map: sidewalkTexture(variant),
+        roughness: 0.95,
+        side: THREE.DoubleSide,
+      })
+      const pbr = cachedPbrSet('texture/sidewalk')
+      if (pbr) applyPbrToMaterial(mat, pbr)
+      if (this.heroSidewalkSet) {
+        applyHeroPbr(mat, this.heroSidewalkSet, HERO_SPECS.sidewalk,
+          this.heroCurbSet ? { set: this.heroCurbSet, spec: HERO_SPECS.curb } : undefined)
+        setHeroEnabled(mat, this.heroOn && !this.lite)
+        setHeroWet(mat, this.heroWet)
+      }
+      this.curbMats[variant] = mat
+    }
+    return mat
+  }
+
+  /** hero PBR を適用するマテリアル一式（舗装種別＋壁＋ガードレール） */
+  private heroMats(): THREE.MeshStandardMaterial[] {
+    return [this.curbMat,
+      ...this.curbMats.filter((m): m is THREE.MeshStandardMaterial => m !== null),
+      this.wallMat, this.guardBeamMat]
+  }
+
+  /**
+   * K6: エッジの歩道舗装（地区・道路の格・エッジIDで決定的に決める。
+   * sidewalkPaving.ts）。低画質は常に平板＝従来表示。両側・逆向き
+   * エッジでそろうよう側は入力に入れず、IDは元エッジへ正規化する。
+   */
+  private pavingVariant(e: Edge): SidewalkPaving {
+    return sidewalkPavingVariant({
+      kind: e.kind,
+      x: e.cx,
+      z: e.cz,
+      edgeId: e.reverseOf >= 0 ? e.reverseOf : e.id,
+      lite: this.lite,
+    })
+  }
   private barrierMat = new THREE.MeshStandardMaterial({
     map: barrierTexture(),
     // 同じ絵をバンプにも使い、横桟・継ぎ目に斜光で陰影を付ける（lite時は外す）
@@ -843,8 +898,15 @@ export class RoadBuilder {
       ]).then(([sidewalk, curb, wall, guardrail]) => {
         this.heroLoading = false
         if (sidewalk) {
-          applyHeroPbr(this.curbMat, sidewalk, HERO_SPECS.sidewalk,
-            curb ? { set: curb, spec: HERO_SPECS.curb } : undefined)
+          this.heroSidewalkSet = sidewalk
+          this.heroCurbSet = curb ?? null
+          // 舗装種別マテリアル（K6）にも同じ変調を重ねる（ベースカラーの
+          // 舗装模様と点字ブロックは残る）。後から作る分は curbMaterial が適用する
+          for (const mat of [this.curbMat,
+            ...this.curbMats.filter((m): m is THREE.MeshStandardMaterial => m !== null)]) {
+            applyHeroPbr(mat, sidewalk, HERO_SPECS.sidewalk,
+              curb ? { set: curb, spec: HERO_SPECS.curb } : undefined)
+          }
         }
         if (wall) applyHeroPbr(this.wallMat, wall, HERO_SPECS.wall)
         if (guardrail) applyHeroPbr(this.guardBeamMat, guardrail, HERO_SPECS.guardrail)
@@ -858,12 +920,12 @@ export class RoadBuilder {
   /** 濡れ具合 0〜1（雨・雨上がり）。統合側が wetBlend を渡す想定 */
   setHeroWet(wet: number): void {
     this.heroWet = wet
-    for (const m of [this.curbMat, this.wallMat, this.guardBeamMat]) setHeroWet(m, wet)
+    for (const m of this.heroMats()) setHeroWet(m, wet)
   }
 
   private refreshHero(): void {
     const on = this.heroOn && !this.lite
-    for (const m of [this.curbMat, this.wallMat, this.guardBeamMat]) {
+    for (const m of this.heroMats()) {
       setHeroEnabled(m, on)
       setHeroWet(m, this.heroWet)
     }
@@ -1067,7 +1129,7 @@ export class RoadBuilder {
         bikeLane: new GeoBuffer(),
         busLaneDedicated: new GeoBuffer(),
         busLanePriority: new GeoBuffer(),
-        curb: new GeoBuffer(),
+        curb: [new GeoBuffer(), new GeoBuffer(), new GeoBuffer()],
         barrier: new GeoBuffer(),
         beams: new InstanceList(),
         pipes: new InstanceList(),
@@ -1492,10 +1554,13 @@ export class RoadBuilder {
         m.receiveShadow = true
         group.add(m)
       }
-      const curbGeo = p.curb.toGeometry()
-      if (curbGeo) {
-        const m = new THREE.Mesh(curbGeo, this.curbMat)
+      // 歩道は舗装種別ごとに最大3メッシュ（K6。そのタイルに現れる種別だけ）
+      for (let variant = 0; variant < p.curb.length; variant++) {
+        const curbGeo = p.curb[variant].toGeometry()
+        if (!curbGeo) continue
+        const m = new THREE.Mesh(curbGeo, this.curbMaterial(variant as SidewalkPaving))
         m.name = 'surface'
+        m.userData.pavingVariant = variant
         m.receiveShadow = true
         m.castShadow = true
         group.add(m)
@@ -1799,6 +1864,16 @@ export class RoadBuilder {
     setLiteDataGating(on)
     if (this.lite === on) return
     this.lite = on
+    // K6: 生成済みタイルの歩道舗装は、低画質では平板マテリアルへ差し替えて
+    // 従来表示に戻す（ジオメトリは種別バッファのまま。描画命令は増えた分だけ
+    // 残る）。中画質へ戻すと種別マテリアルに戻るが、低画質中に生成した
+    // タイルは平板バッファに統合済みのため、再生成されるまで平板のまま
+    for (const t of this.tiles) {
+      for (const c of t.group.children) {
+        const v = (c as THREE.Mesh).userData?.pavingVariant as SidewalkPaving | undefined
+        if (v) (c as THREE.Mesh).material = on ? this.curbMat : this.curbMaterial(v)
+      }
+    }
     this.refreshHero() // 軽量シェーダーでは hero 変調も外す
     if (on && this.farSurfaceTiles > 0 && !farSurfaceNeeded(true, this.lastRadius, ROAD_TILE, FAR_R)) {
       // 中画質以上で作った farSurface の複製は、低画質では表示条件に
@@ -2614,6 +2689,8 @@ export class RoadBuilder {
    */
   private buildRoadside(e: Edge, side: number, s0: number, s1: number, median = false): void {
     const STEP = 2.5
+    // K6 舗装種別（中央分離帯は歩道上面が無く縁石面だけなので平板のまま）
+    const variant: SidewalkPaving = median ? 0 : this.pavingVariant(e)
     const hw = e.width / 2
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const w = { plant: 0, walk: 0 }
@@ -2678,7 +2755,7 @@ export class RoadBuilder {
             tp.bikeLane.vertex(bx1, yRoad + 0.035, bz1, 0, 1, 0, bikeU, 0),
           ]
         : null
-      const curb = tp.curb
+      const curb = tp.curb[variant]
       const pl = tp.planting
       // 隣の車道との間の狭い島には点字ブロックを描かない（歩道の絵の、点字ブロックより外の部分を使う）
       const v0 = w.walk < 1.6 || near.level ? 0.45 : 0.07
@@ -2737,14 +2814,14 @@ export class RoadBuilder {
           const nx = smp.dx * dir, nz = smp.dz * dir
           const pt = (lat: number, yy: number) => {
             this.net.sample(e, capS, side * lat, smp)
-            return tp!.curb.vertex(smp.x, yy, smp.z, nx, 0, nz, capS / 2, 0)
+            return tp!.curb[variant].vertex(smp.x, yy, smp.z, nx, 0, nz, capS / 2, 0)
           }
           const yRoad = smp.y
           const v0 = pt(hw + 0.02, yRoad - 0.05)
           const v1 = pt(hw + half, yRoad - 0.05)
           const v2 = pt(hw + 0.02, yRoad + 0.17)
           const v3 = pt(hw + half, yRoad + 0.17)
-          tp.curb.quad(v0, v1, v2, v3)
+          tp.curb[variant].quad(v0, v1, v2, v3)
         }
       }
       // 分離帯の切れ目（交差点の近く）は植え込みを作らず、分離帯の幅を舗装で埋める
@@ -2765,13 +2842,13 @@ export class RoadBuilder {
       }
       if (prev && !prev.none && !cur.none) {
         const a = prev.v, b = cur.v
-        tp.curb.quad(a[0], b[0], a[1], b[1])
+        tp.curb[variant].quad(a[0], b[0], a[1], b[1])
         if (prev.plant > 0.15 || cur.plant > 0.15) face(tp.planting, a[2], b[2], a[3], b[3])
         // 自転車通行帯は植樹帯が両端とも出ている区間だけ（交差点内・植樹帯の切れ目には描かない）
         if (prev.bike && cur.bike && prev.plant > 0.15 && cur.plant > 0.15)
           face(tp.bikeLane, prev.bike[0], cur.bike[0], prev.bike[1], cur.bike[1])
-        face(tp.curb, a[4], b[4], a[5], b[5])
-        tp.curb.quad(a[6], b[6], a[7], b[7])
+        face(tp.curb[variant], a[4], b[4], a[5], b[5])
+        tp.curb[variant].quad(a[6], b[6], a[7], b[7])
       }
       prev = cur
       prevS = s
@@ -3263,7 +3340,7 @@ export class RoadBuilder {
 
     // ---- 縁石と立体歩道（幹線道路。路面テクスチャの歩道の上に少し持ち上げて重ねる） ----
     if (walk > 0 && (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary')) {
-      const curb = tp.curb
+      const curb = tp.curb[this.pavingVariant(e)]
       for (const side of [-1, 1]) {
         if (isMedianSide(J, e, side) || this.solidSide(e, side)) continue
         let pFb = -1, pFt = -1, pTi = -1, pTo = -1

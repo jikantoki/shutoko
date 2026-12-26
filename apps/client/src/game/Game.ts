@@ -125,6 +125,7 @@ import {
 } from './memoryGuard.ts'
 import { GpuTimer } from './gpuTimer.ts'
 import { OutputGradePass } from './rendering/outputGradePass.ts'
+import { daylightFactorForSunElevation } from './rendering/colorGrade.ts'
 import { createGtaoComposite } from './rendering/gtaoComposite.ts'
 import { prepareSceneForRender, useManualMatrixUpdate } from './rendering/frameRender.ts'
 import { precompilePassMaterials } from './rendering/shaderWarmup.ts'
@@ -6453,6 +6454,8 @@ export class Game {
       u.sunset.value = sky.sunset
       // 曇天では夕焼けの暖色寄せ・ブルーアワーを弱める（G1）
       u.cloud.value = this.cloudBlend
+      // 夏の正午グレード（K4）: 太陽高度が高い昼だけ効く
+      u.daylight.value = daylightFactorForSunElevation(sky.sunElevationDeg)
       u.vignette.value = 0.4 + 0.14 * sky.night + 0.12 * this.tunnelBlend
       u.speedBlur.value = Math.min(1, Math.max(0, (Math.abs(this.player.speed) - 22) / 45))
       // 太陽の画面位置（レンズフレア用。画面外・背後・曇り・トンネルでは消える）
