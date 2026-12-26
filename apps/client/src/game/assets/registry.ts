@@ -93,7 +93,17 @@ export interface PbrAssetEntry extends AssetEntryBase {
     metalnessMap?: string
     /** AO（リニア。UV2ではなく通常UVで使う前提） */
     aoMap?: string
+    /**
+     * detail 変調（輝度を平均 0.5 に正規化したグレースケール。リニア）。
+     * ベースカラーを置き換えず、手続き生成の色へ掛けるためのもの（heroPbr.ts）
+     */
+    detailMap?: string
   }
+  /**
+   * 起動時の先読み（preloadRegisteredAssets）から外し、必要になったときに
+   * loadPbrSet で読む。高画質以上でだけ使う重いテクスチャ用（G14 hero）
+   */
+  lazy?: boolean
   /** タイル繰り返し [u, v]（省略時 [1, 1]） */
   repeat?: [number, number]
   /** 法線の強さ（省略時 1） */
@@ -116,7 +126,7 @@ export type AssetEntry = ModelAssetEntry | PbrAssetEntry | DecalAssetEntry | Sky
 
 /**
  * 登録簿本体。キーは「要素カテゴリ/名前」（ASSET_SLOTS 参照）。
- * 現在登録済みなのは街路樹7樹種だけで、ほかの要素は手続き生成のまま。
+ * 登録済みなのは街路樹7樹種と G14 hero-surface 4件（遅延読み込み）。
  */
 export const ASSET_REGISTRY: Record<string, AssetEntry> = {
   // 街路樹（Free Game 3D Assets・CC0）。7樹種を tools/assets/build-tree-glb.mjs で1つの GLB に
@@ -183,6 +193,66 @@ export const ASSET_REGISTRY: Record<string, AssetEntry> = {
     source: 'https://3d.freegameui.net/ town-street-tree-kit の TDW（ハナミズキ。LOD は元モデル付属）（取得日 2026-12-14）',
     note: 'ハナミズキの代わり。LOD0〜2つき',
     transform: { targetHeight: 5.2, foliage: true },
+  },
+  // G14 hero-surface（歩道・縁石・コンクリート壁・ガードレール）。
+  // Poly Haven CC0 写真を detail / 法線 / 粗さの変調として重ねる
+  // （ベースカラーは手続き生成のまま。assets/heroPbr.ts）。
+  // 高画質以上でのみ遅延読み込み（lazy）。合計 1.52MiB・1枚 1024px 以内。
+  // 加工は tools/assets/build-hero-pbr.py、台帳は public/assets/LICENSES.md
+  'texture/hero-sidewalk': {
+    kind: 'pbr',
+    lazy: true,
+    maps: {
+      detailMap: 'assets/textures/ground/hero-sidewalk-detail.webp',
+      normalMap: 'assets/textures/ground/hero-sidewalk-normal.webp',
+      roughnessMap: 'assets/textures/ground/hero-sidewalk-rough.webp',
+    },
+    license: 'CC0',
+    source: 'https://polyhaven.com/a/brushed_concrete_03 （取得日 2026-12-26）',
+    note: '歩道上面。実寸2.0m。detailは輝度を平均0.5へ正規化',
+    repeat: [1, 1.07],
+    normalScale: 0.35,
+  },
+  'texture/hero-curb': {
+    kind: 'pbr',
+    lazy: true,
+    maps: {
+      detailMap: 'assets/textures/ground/hero-curb-detail.webp',
+      roughnessMap: 'assets/textures/ground/hero-curb-rough.webp',
+    },
+    license: 'CC0',
+    source: 'https://polyhaven.com/a/granular_concrete （取得日 2026-12-26）',
+    note: '縁石の面。実寸2.4m。法線は歩道と同一マテリアルのため歩道側を共有',
+    repeat: [0.83, 0.78],
+    normalScale: 0.35,
+  },
+  'texture/hero-wall': {
+    kind: 'pbr',
+    lazy: true,
+    maps: {
+      detailMap: 'assets/textures/ground/hero-wall-detail.webp',
+      normalMap: 'assets/textures/ground/hero-wall-normal.webp',
+      roughnessMap: 'assets/textures/ground/hero-wall-rough.webp',
+    },
+    license: 'CC0',
+    source: 'https://polyhaven.com/a/concrete_wall_006 （取得日 2026-12-26）',
+    note: 'コンクリート壁。実寸2.0m',
+    repeat: [2, 2],
+    normalScale: 0.3,
+  },
+  'texture/hero-guardrail': {
+    kind: 'pbr',
+    lazy: true,
+    maps: {
+      detailMap: 'assets/textures/prop/hero-guardrail-detail.webp',
+      normalMap: 'assets/textures/prop/hero-guardrail-normal.webp',
+      roughnessMap: 'assets/textures/prop/hero-guardrail-rough.webp',
+    },
+    license: 'CC0',
+    source: 'https://polyhaven.com/a/blue_metal_plate （取得日 2026-12-26）',
+    note: 'ガードレールの白ビーム。塗装金属・実寸2.5m。色は使わず傷と粗さだけ',
+    repeat: [1.6, 0.15],
+    normalScale: 0.25,
   },
 }
 
@@ -256,6 +326,13 @@ export const ASSET_SLOTS: AssetSlot[] = [
     hook: 'world/textures.ts groundTexture / sidewalkTexture / concreteTexture（ベースカラー）＋ Terrain.ts / Environment.ts / RoadBuilder.ts / Railway.ts のマテリアルへ applyPbrToMaterial（法線・粗さ等）',
     fallback: 'Canvas 生成テクスチャ',
     convention: '継ぎ目なくタイルできること。地面はUVが6m周期なので repeat はその倍率で考える。歩道は差し替えると手続き生成の点字ブロック・縁石の帯も消える',
+  },
+  {
+    key: 'texture/hero-sidewalk, texture/hero-curb, texture/hero-wall, texture/hero-guardrail',
+    element: '歩道・縁石・コンクリート壁・ガードレール（G14 hero-surface）',
+    hook: 'RoadBuilder.ts setHeroPbrEnabled（高画質以上で loadPbrSet を遅延読み込みし assets/heroPbr.ts applyHeroPbr で curbMat / wallMat / guardBeamMat へ変調として適用。濡れは setHeroWet）',
+    fallback: '手続き生成テクスチャのみ（ベースカラーは常時手続き生成のまま）',
+    convention: 'detailMap は輝度を平均0.5へ正規化したグレースケール。repeat は実寸基準（heroPbr.ts HERO_SPECS と一致させる）',
   },
   {
     key: 'vehicle/<車種名>',

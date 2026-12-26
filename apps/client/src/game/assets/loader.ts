@@ -278,6 +278,8 @@ export function instancedMeshesForParts(
 /** 読み込み済みPBR一式（無いマップは undefined） */
 export interface PbrSet {
   map?: THREE.Texture
+  /** detail 変調（平均0.5のグレースケール。heroPbr.ts が色へ掛ける） */
+  detailMap?: THREE.Texture
   normalMap?: THREE.Texture
   roughnessMap?: THREE.Texture
   metalnessMap?: THREE.Texture
@@ -322,14 +324,15 @@ export function loadPbrSet(key: string): Promise<PbrSet | null> {
 
 async function loadPbrEntry(entry: PbrAssetEntry): Promise<PbrSet> {
   const repeat = entry.repeat ?? [1, 1]
-  const [map, normalMap, roughnessMap, metalnessMap, aoMap] = await Promise.all([
+  const [map, detailMap, normalMap, roughnessMap, metalnessMap, aoMap] = await Promise.all([
     entry.maps.map ? loadTexture(entry.maps.map, true, repeat) : undefined,
+    entry.maps.detailMap ? loadTexture(entry.maps.detailMap, false, repeat) : undefined,
     entry.maps.normalMap ? loadTexture(entry.maps.normalMap, false, repeat) : undefined,
     entry.maps.roughnessMap ? loadTexture(entry.maps.roughnessMap, false, repeat) : undefined,
     entry.maps.metalnessMap ? loadTexture(entry.maps.metalnessMap, false, repeat) : undefined,
     entry.maps.aoMap ? loadTexture(entry.maps.aoMap, false, repeat) : undefined,
   ])
-  return { map, normalMap, roughnessMap, metalnessMap, aoMap, normalScale: entry.normalScale ?? 1 }
+  return { map, detailMap, normalMap, roughnessMap, metalnessMap, aoMap, normalScale: entry.normalScale ?? 1 }
 }
 
 /** 読み込み済みPBR一式を同期で引く。未登録・失敗時は null */
@@ -414,7 +417,9 @@ export async function preloadRegisteredAssets(): Promise<void> {
       console.warn(`[assets] ${key} は license / source が未記入です。LICENSES.md と合わせて記録してください`)
     }
     if (entry.kind === 'model') jobs.push(loadModelParts(key))
-    else if (entry.kind === 'pbr') jobs.push(loadPbrSet(key))
+    // lazy な PBR（G14 hero 等）は起動時に読まず、使う側が必要なときに
+    // loadPbrSet で遅延読み込みする（高画質以上でだけ読むため）
+    else if (entry.kind === 'pbr' && !entry.lazy) jobs.push(loadPbrSet(key))
     else if (entry.kind === 'skybox' && key === 'skybox/day') jobs.push(loadSkybox())
     // デカールは貼る側が必要になったときに loadDecalTexture で読む
   }

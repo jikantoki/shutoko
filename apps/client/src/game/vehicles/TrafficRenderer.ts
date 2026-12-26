@@ -36,6 +36,7 @@ import {
   paintForType,
   SMOKE_TINT,
   setGlassTransparent,
+  setTyreArchDetailEnabled,
   type CarGeometry,
 } from './CarFactory.ts'
 import { createAtlasPlateMaterial, plateIndexFor } from './plateAtlas.ts'
@@ -894,6 +895,10 @@ export class TrafficRenderer {
   setHighDetail(on: boolean): void {
     setGlassTransparent(this.glassMat, on)
     setGlassTransparent(this.rearGlassMat, on)
+    // G11: タイヤ溝・サイドウォール／アーチ暗さ（高画質・近距離のみ）。
+    // uniform は全車共通なので自車・他プレイヤーにも同じゲートが効く。
+    // 距離フェードはシェーダー側（45〜90m）で、毎フレーム計算は増えない
+    setTyreArchDetailEnabled(on)
   }
 
   /** 低画質ではホイールの描画とタイヤの回転を省略する */

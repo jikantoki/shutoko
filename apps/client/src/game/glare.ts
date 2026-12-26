@@ -23,23 +23,41 @@ export interface BloomParams {
   threshold: number
   strength: number
   radius: number
+  /** 夕方・朝焼けの効き 0〜1（G2。閾値を下げた分量の内訳） */
+  evening: number
 }
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 
 /**
- * ブルーム（高・最高のみ）。day / rain / tunnel は0〜1。
+ * ブルーム（高・最高のみ）。day / rain / tunnel / sunset は0〜1。
  * 夜・雨・トンネルでも強さ0.45を超えず、閾値は店の看板帯（上限約0.85）や
  * 店内（約0.7）がにじまない1.35から始める。昼は白線等が光らないよう高くする。
+ *
+ * G2（2026-12-26）時刻位相の再調整:
+ * - 昼（day=1）: 閾値3.5のまま。白線・白壁はにじまない
+ * - 夕方（sunset≈1、太陽高度2度で day≈0.21）: 閾値を約1.12まで下げ、
+ *   点き始めた街灯・ヘッドライト・水面の反射の芯だけが暖かくにじむ。
+ *   店の看板帯・壁看板（上限約0.82）や窓明かり（約1.0）は閾値未満に残る
+ * - 夜（day=0、sunset=0）: 閾値1.35・強さ0.30で従来どおり抑える
+ *   （2026-12-19 の夜の眩しさ対策を緩めない）
+ * sunset を渡さない呼び出し（従来の Game.ts 等）では day の中間で
+ * 山になる近似で夕方分を補う。正確な位相には sky.sunset を渡すこと。
  */
-export function bloomParams(day: number, rain: number, tunnel: number): BloomParams {
-  const d = clamp01(day)
-  const r = clamp01(rain)
-  const t = clamp01(tunnel)
+export function bloomParams(day: number, rain: number, tunnel: number, sunset?: number): BloomParams {
+  const d = clamp01(Number.isFinite(day) ? day : 0)
+  const r = clamp01(Number.isFinite(rain) ? rain : 0)
+  const t = clamp01(Number.isFinite(tunnel) ? tunnel : 0)
+  const evening =
+    sunset !== undefined && Number.isFinite(sunset)
+      ? clamp01(sunset)
+      : clamp01(4 * d * (1 - d)) * 0.85
   return {
-    threshold: 1.35 + 2.15 * d * (1 - t),
-    strength: 0.3 - 0.14 * d + 0.07 * r + 0.08 * t,
-    radius: 0.22 + 0.08 * r,
+    // 夕方の下げ幅はトンネル内では効かせない（外の夕焼けで中がにじまない）
+    threshold: Math.max(1.05, 1.35 + 2.15 * d * (1 - t) - 0.7 * evening * (1 - t)),
+    strength: Math.min(0.45, 0.3 - 0.14 * d + 0.07 * r + 0.08 * t + 0.06 * evening * (1 - t)),
+    radius: Math.min(0.34, 0.22 + 0.08 * r + 0.06 * evening * (1 - t)),
+    evening,
   }
 }
 

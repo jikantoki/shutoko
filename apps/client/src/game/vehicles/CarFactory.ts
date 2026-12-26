@@ -1,4 +1,5 @@
 import { coachwork } from './coachwork.ts'
+import { PAINT_DISTRIBUTION, paintEntryForId } from './vehicleDetailPolicy.ts'
 import {
   PAINT_FINISHES,
   applyPaintFinish,
@@ -5014,21 +5015,17 @@ export function leanAngle(v: number, yawRateRight: number): number {
   return Math.max(-0.75, Math.min(0.75, a))
 }
 
-/** 塗装の色（白・黒・シルバーが多い、日本の道路っぽい割合） */
-const PAINT: [string, number][] = [
-  ['#e9e9e4', 27], ['#121315', 18], ['#a9adb2', 15], ['#56595f', 10], ['#1d2b4a', 7],
-  ['#d8d4c8', 6], ['#8e1a20', 5], ['#2f5ca8', 3], ['#2f4d3a', 3], ['#d6ae2c', 2], ['#5a4334', 2],
-  ['#f0f0ec', 2],
-]
-const PAINT_TABLE: THREE.Color[] = []
-for (const [hex, w] of PAINT) {
-  const c = new THREE.Color(hex)
-  for (let i = 0; i < w; i++) PAINT_TABLE.push(c)
-}
+/**
+ * 塗装の色（G9）。分布は vehicleDetailPolicy.ts の PAINT_DISTRIBUTION が正:
+ * 白34・黒20・銀13・灰10（無彩色77%）で、日本の道路の実比率に寄せた。
+ * 車の番号から決定的に選ぶので、同じ車はいつも同じ色。
+ */
+const PAINT_COLORS = new Map<string, THREE.Color>(
+  PAINT_DISTRIBUTION.map((e) => [e.id, new THREE.Color(e.hex)]),
+)
 
 export function paintFor(id: number): THREE.Color {
-  const h = Math.imul(id ^ 0x9e3779b9, 2654435761) >>> 0
-  return PAINT_TABLE[h % PAINT_TABLE.length]
+  return PAINT_COLORS.get(paintEntryForId(id).id) ?? PAINT_COLORS.get('pearl-white')!
 }
 
 /** タクシーの黒（MOB・駐車車両は確実にこの色。プレイヤーは設定のボディカラーどおり） */
@@ -5056,6 +5053,22 @@ export function paintForType(id: number, type: string): THREE.Color {
     return h % 2 === 0 ? KEI_VAN_WHITE : KEI_VAN_SILVER
   }
   return paintFor(id)
+}
+
+/**
+ * G11: タイヤ溝・サイドウォール／ホイールアーチの近距離詳細の効き。
+ * 高画質以上（carDetail）でのみ 1。ボディ・ホイール両マテリアルが
+ * 同じ uniform オブジェクトを共有するので、切り替えは画質変更時の
+ * 1回だけで毎フレームの CPU 計算は無い。距離フェード（45〜90m）は
+ * シェーダー側が視距離で評価する（vehicleDetailPolicy.ts が CPU 参照）。
+ * 自車はカメラから数mなので常に対象、MOB は詳細モデルの近距離だけ。
+ */
+const tyreArchDetailUniform = { value: 0 }
+export function setTyreArchDetailEnabled(on: boolean): void {
+  tyreArchDetailUniform.value = on ? 1 : 0
+}
+export function tyreArchDetailEnabled(): boolean {
+  return tyreArchDetailUniform.value > 0.5
 }
 
 /** 景色の映り込みを使うマテリアル（ボディ・ガラス。映り込みの画像をまとめて差し替えるため） */
@@ -5141,12 +5154,13 @@ export function createBodyMaterial(
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uCaliper = caliper
     shader.uniforms.uPedalPhaseAmp = pedalPhaseAmp
+    shader.uniforms.uTyreArchDetail = tyreArchDetailUniform
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         '#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;\n' +
           'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;\n' +
-          'varying float vCaliper;\nvarying vec3 vCaliperCol;\n' +
+          'varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;\n' +
           '#ifdef USE_INSTANCING\nattribute vec3 instanceCaliper;\nattribute vec2 instancePedal;\n#else\nuniform vec3 uCaliper;\nuniform vec2 uPedalPhaseAmp;\n#endif\nattribute vec4 aPedal;',
       )
       .replace(
@@ -5187,6 +5201,9 @@ export function createBodyMaterial(
         }
         // 部品の仕上げ（頂点の色で見分ける）
         vRaw = color.rgb;
+        // G11: タイヤハウス内側（ARCH 色 0.012 / coachwork の rubber）。
+        // 他の暗色部品（DARK 0.06・BLACK 0.05・ガラス 0.05）とは離れている
+        vArch = step(max(color.r, max(color.g, color.b)), 0.02);
         vPaint = step(0.985, min(color.r, min(color.g, color.b)));
         vChrome = (1.0 - vPaint) * max(
           step(distance(color.rgb, vec3(${CHROME.r}, ${CHROME.g}, ${CHROME.b})), 0.015),
@@ -5217,7 +5234,8 @@ export function createBodyMaterial(
         '#include <common>',
         `#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;
         varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;
-        varying float vCaliper;\nvarying vec3 vCaliperCol;`,
+        varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;
+        uniform float uTyreArchDetail;`,
       )
       .replace(
         '#include <color_fragment>',
@@ -5225,6 +5243,14 @@ export function createBodyMaterial(
         // 塗装以外の部品は塗装色に染めない
         diffuseColor.rgb = mix(vRaw * mix(0.72, 1.0, vChrome), diffuseColor.rgb, vPaint);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.62, 0.57, 0.5) + vec3(0.014, 0.012, 0.009), clamp(vDirt, 0.0, 0.55));
+        // G11: ホイールアーチ内側の暗さ（高画質・近距離のみ。上ほど・奥ほど暗く、
+        // 下端は路面の照り返しを残す。式は vehicleDetailPolicy.archDarknessFactor）
+        if (vArch > 0.5 && uTyreArchDetail > 0.001) {
+          float archDetail = uTyreArchDetail * (1.0 - smoothstep(45.0, 90.0, length(vViewPosition)));
+          float archH = clamp(vLocal.y / 0.85, 0.0, 1.0);
+          float archDepth = 1.0 - clamp(abs(vLocal.z) / 0.85, 0.0, 1.0);
+          diffuseColor.rgb *= 1.0 - archDetail * (0.55 * archH + 0.3 * archDepth);
+        }
         // キャリパーは汚れの上から選んだ色で塗る（色がはっきり見えるように）。色の赤がマイナス = 付けない（鉄チンホイール）
         if (vCaliper > 0.5 && vCaliperCol.r < -0.5) discard;
         diffuseColor.rgb = mix(diffuseColor.rgb, vCaliperCol, vCaliper);`,
@@ -5673,6 +5699,115 @@ export function wheelTexture(
   return t
 }
 
+/**
+ * G11: タイヤ溝・サイドウォールの近距離詳細（高画質・45〜90mフェード）。
+ * テクスチャは増やさず、ホイール形状のローカル座標から手続き生成する:
+ * - 接地面（法線が横向き）: 縦溝2本＋斜め横溝36ブロック。回転に追従する
+ * - サイドウォール（法線が軸向き・外周部）: 同心リング＋文字状ブロック
+ * 溝は拡散色の暗さと法線の傾きの両方で出す（疑似法線詳細）。
+ * 式の CPU 参照は vehicleDetailPolicy.ts の treadGroove。
+ * 対象は自車と近くの MOB（遠方 MOB は簡略モデルの黒タイヤ、駐車車両は
+ * 簡易円柱なので自然に対象外）。毎フレームの CPU 計算は無い。
+ */
+function injectTyreDetailShader(shader: THREE.WebGLProgramParametersWithUniforms): void {
+  shader.uniforms.uTyreArchDetail = tyreArchDetailUniform
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      '#include <common>\nvarying vec3 vTyreLocal;\nvarying vec3 vTyreObjN;\nvarying vec3 vTyreTanV;\nvarying vec3 vTyreRadV;',
+    )
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vTyreLocal = position;
+      vTyreObjN = normal;
+      {
+        mat3 tyreIm = mat3(1.0);
+        #ifdef USE_INSTANCING
+          tyreIm = mat3(instanceMatrix);
+        #endif
+        float tyreA = atan(position.y, position.x);
+        vTyreTanV = normalMatrix * (tyreIm * vec3(-sin(tyreA), cos(tyreA), 0.0));
+        vTyreRadV = normalMatrix * (tyreIm * vec3(cos(tyreA), sin(tyreA), 0.0));
+      }`,
+    )
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      varying vec3 vTyreLocal;
+      varying vec3 vTyreObjN;
+      varying vec3 vTyreTanV;
+      varying vec3 vTyreRadV;
+      uniform float uTyreArchDetail;
+      // G11 の効き（高画質のみ・45mまで最大・90mで消える）
+      float tyreDetail() {
+        return uTyreArchDetail * (1.0 - smoothstep(45.0, 90.0, length(vViewPosition)));
+      }
+      // トレッド溝 0〜1（vehicleDetailPolicy.treadGroove と同じ式）
+      float treadGroove(float angle, float across) {
+        float az = abs(across);
+        float lon = max(
+          exp(-pow(az - 0.18, 2.0) / 0.004),
+          exp(-pow(az - 0.62, 2.0) / 0.004) * 0.8);
+        float phase = angle / 6.2831853 * 36.0 + az * 0.9;
+        float lat = exp(-pow(fract(phase) - 0.5, 2.0) / 0.01) * (1.0 - az * 0.35);
+        return clamp(max(lon, lat), 0.0, 1.0);
+      }`,
+    )
+    .replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        float td = tyreDetail();
+        if (td > 0.001) {
+          float angle = atan(vTyreLocal.y, vTyreLocal.x);
+          if (abs(vTyreObjN.z) < 0.5) {
+            // 接地面: 溝を暗くする
+            float groove = treadGroove(angle, clamp(vTyreLocal.z * 7.5, -1.0, 1.0));
+            diffuseColor.rgb *= 1.0 - 0.5 * groove * td;
+          } else {
+            // サイドウォール: uv の左パネルから半径比を作り、外周部だけに
+            // 同心リングと文字状ブロックを刻む（スポーク・リムには触れない）
+            vec2 disc = vec2((vMapUv.x - 0.1666667) * 6.0, (vMapUv.y - 0.5) * 2.0);
+            float r01 = length(disc);
+            float side = smoothstep(0.8, 0.88, r01) * (1.0 - smoothstep(0.995, 1.0, r01));
+            if (side > 0.001) {
+              float rings = max(
+                exp(-pow(r01 - 0.93, 2.0) / 0.0004),
+                exp(-pow(r01 - 0.86, 2.0) / 0.0004) * 0.7);
+              float blocks = step(0.55, fract(angle / 6.2831853 * 72.0))
+                * exp(-pow(r01 - 0.895, 2.0) / 0.0006);
+              diffuseColor.rgb *= 1.0 - (0.3 * rings + 0.22 * blocks) * side * td;
+            }
+          }
+        }
+      }`,
+    )
+    .replace(
+      '#include <normal_fragment_begin>',
+      `#include <normal_fragment_begin>
+      {
+        float td = tyreDetail();
+        if (td > 0.001) {
+          float angle = atan(vTyreLocal.y, vTyreLocal.x);
+          if (abs(vTyreObjN.z) < 0.5) {
+            // 溝の縁で法線を傾け、光の当たり方にも溝を出す
+            float groove = treadGroove(angle, clamp(vTyreLocal.z * 7.5, -1.0, 1.0));
+            normal = normalize(normal + normalize(vTyreTanV) * (groove - 0.5) * 0.4 * td);
+          } else {
+            vec2 disc = vec2((vMapUv.x - 0.1666667) * 6.0, (vMapUv.y - 0.5) * 2.0);
+            float r01 = length(disc);
+            float side = smoothstep(0.8, 0.88, r01);
+            float rings = exp(-pow(r01 - 0.93, 2.0) / 0.0004);
+            normal = normalize(normal + normalize(vTyreRadV) * (rings - 0.3) * 0.25 * side * td);
+          }
+          nonPerturbedNormal = normal;
+        }
+      }`,
+    )
+}
+
 const wheelMatCache = new Map<string, THREE.MeshStandardMaterial>()
 /** タイヤとホイールのマテリアル（設定の組み合わせごとに作り置き） */
 export function createWheelMaterial(
@@ -5700,7 +5835,10 @@ export function createWheelMaterial(
     const wheelUniforms = createCarVisualUniforms(wheelVisualOpts)
     m.userData.carVisualUniforms = wheelUniforms
     m.userData.carVisualKind = 'wheel'
-    m.onBeforeCompile = (shader) => injectCarVisualShader(shader, wheelVisualOpts, wheelUniforms)
+    m.onBeforeCompile = (shader) => {
+      injectCarVisualShader(shader, wheelVisualOpts, wheelUniforms)
+      injectTyreDetailShader(shader)
+    }
     m.customProgramCacheKey = () => 'car-wheel-visuals'
     wheelMatCache.set(key, m)
   }

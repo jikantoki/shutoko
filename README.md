@@ -121,3 +121,5 @@ npm run release         # Setup.exe / app-release.apk / app-release.aab を探�
 - 建物: [PLATEAU](https://www.mlit.go.jp/plateau/)（国土交通省）
 - 道路・信号・水面・鉄道・駅: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors（ODbL）
 - 地形: [国土地理院](https://www.gsi.go.jp/) 標高タイル（DEM5A）
+- 街路樹モデル: Free Game 3D Assets（CC0。生成AI素材を含むため公開・販売時は各ストアの規約に従って申告。台帳は `apps/client/public/assets/LICENSES.md`）
+- 歩道・縁石・コンクリート壁・ガードレールの写真PBR（G14 hero-surface、2026-12-26）: [Poly Haven](https://polyhaven.com/)（CC0。brushed_concrete_03・granular_concrete・concrete_wall_006・blue_metal_plate を加工した WebP 11枚・合計1,588,382バイト。高画質以上でのみ遅延読み込みし、無ければ手続き生成に戻ります。再生成は `python3 tools/assets/build-hero-pbr.py`。バイナリは snapshot push では送れないため Windows 側コピーで `git add` するか再生成してください。詳細は docs/graphics.md、台帳は `apps/client/public/assets/LICENSES.md`）

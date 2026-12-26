@@ -29,6 +29,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { isMedianSide, junctionsOf, roadsideBlock, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { CALIPER_MARK, buildTrafficModel, paintForType, type ModelName } from '../vehicles/CarFactory.ts'
+import {
+  PARKED_SHADOW_ALPHA,
+  PARKED_SHADOW_LIFT_M,
+  PARKED_SHADOW_VIEW_DIST_M,
+  parkedContactShadowEnabled,
+  parkedContactShadowScale,
+} from '../vehicles/vehicleDetailPolicy.ts'
 import { buildHedgeGeometries, buildTreeGeometries, pickTreeSpecies, TREE_SPECIES } from './Trees.ts'
 import { sideAt, sideProfile } from './Roadside.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
@@ -343,15 +350,34 @@ function parkedCarGeo(model: ModelName): THREE.BufferGeometry {
     parts.push(g)
   }
   for (const c of car.wheelCenters) {
-    const g = new THREE.CylinderGeometry(car.wheelRadius, car.wheelRadius, 0.22, 12)
-    g.rotateX(Math.PI / 2)
-    g.translate(c.x, car.wheelRadius, c.z)
-    parts.push(paint(g, [0.05, 0.05, 0.055]))
-    // ホイールの中心だけ少し明るく
-    const hub = new THREE.CylinderGeometry(car.wheelRadius * 0.45, car.wheelRadius * 0.45, 0.235, 8)
+    // G9: 近くで見たときのタイヤ／ホイール。トレッド帯・サイドウォール・
+    // リム・スポークを焼き込んだ同心円柱で分ける（形状は車種ごとに
+    // 作り置きを共有するので、台数が増えても描画命令は増えない）
+    const tyre = new THREE.CylinderGeometry(car.wheelRadius, car.wheelRadius, 0.22, 20)
+    tyre.rotateX(Math.PI / 2)
+    tyre.translate(c.x, car.wheelRadius, c.z)
+    parts.push(paint(tyre, [0.035, 0.035, 0.04]))
+    // サイドウォール（トレッドより一段明るい帯）
+    const sidewall = new THREE.CylinderGeometry(car.wheelRadius * 0.82, car.wheelRadius * 0.82, 0.232, 20)
+    sidewall.rotateX(Math.PI / 2)
+    sidewall.translate(c.x, car.wheelRadius, c.z)
+    parts.push(paint(sidewall, [0.09, 0.09, 0.095]))
+    // リムとハブ
+    const rim = new THREE.CylinderGeometry(car.wheelRadius * 0.58, car.wheelRadius * 0.58, 0.238, 16)
+    rim.rotateX(Math.PI / 2)
+    rim.translate(c.x, car.wheelRadius, c.z)
+    parts.push(paint(rim, [0.32, 0.33, 0.35]))
+    const hub = new THREE.CylinderGeometry(car.wheelRadius * 0.2, car.wheelRadius * 0.2, 0.245, 10)
     hub.rotateX(Math.PI / 2)
     hub.translate(c.x, car.wheelRadius, c.z)
     parts.push(paint(hub, [0.45, 0.46, 0.48]))
+    // スポーク5本（リムの上へ少しだけ出す）
+    for (let i = 0; i < 5; i++) {
+      const spoke = new THREE.BoxGeometry(car.wheelRadius * 0.95, car.wheelRadius * 0.17, 0.242)
+      spoke.rotateZ((i / 5) * Math.PI * 2)
+      spoke.translate(c.x, car.wheelRadius, c.z)
+      parts.push(paint(spoke, [0.42, 0.43, 0.45]))
+    }
   }
   return merge(parts)
 }
@@ -559,6 +585,39 @@ export class Props {
   private builtTrees: number[] = []
   private hedgeGeos: THREE.BufferGeometry[] = []
   private carGeos: THREE.BufferGeometry[] = []
+  /** 駐車車両の車種ごとの全長・全幅（G9 接地影の大きさ用） */
+  private carDims: { length: number; width: number }[] = []
+  /**
+   * G9: 駐車車両の接地影（blob クアッド）。タイルごとに車種をまたいで
+   * 1つの InstancedMesh にまとめるので、増える描画命令はタイルあたり
+   * 最大1回。形状・マテリアルは全タイルで共有する
+   */
+  private parkedShadowGeo = (() => {
+    const g = new THREE.PlaneGeometry(1, 1)
+    g.rotateX(-Math.PI / 2)
+    return g
+  })()
+  private parkedShadowMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    uniforms: { uAlpha: { value: PARKED_SHADOW_ALPHA } },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uAlpha;
+      varying vec2 vUv;
+      void main() {
+        float d = length((vUv - 0.5) * 2.0);
+        float a = smoothstep(1.0, 0.3, d);
+        gl_FragColor = vec4(0.0, 0.0, 0.0, a * a * uAlpha);
+      }`,
+  })
   /** 電柱の金物（変圧器の缶の数 0 / 1 / 2 ごと） */
   private poleHwGeos: THREE.BufferGeometry[] = []
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
@@ -606,6 +665,10 @@ export class Props {
     this.poleHwGeos = [poleHwGeo(0), poleHwGeo(1), poleHwGeo(2)]
     this.hedgeGeos = buildHedgeGeometries()
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
+    this.carDims = CAR_MODELS.map((name) => {
+      const car = buildTrafficModel(name)
+      return { length: car.length, width: car.width }
+    })
     this.planRoadside()
     this.reindex()
     if (opts.shopsUrl) {
@@ -1610,6 +1673,8 @@ export class Props {
     this.mat.dispose()
     this.leafMat.dispose()
     this.carMat.dispose()
+    this.parkedShadowGeo.dispose()
+    this.parkedShadowMat.dispose()
     this.wireMat.dispose()
     this.group.clear()
   }
@@ -1693,6 +1758,9 @@ export class Props {
     const eul = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
+    // G9: 駐車車両の接地影の行列（車種をまたいで集め、タイルで1描画命令）
+    const parkedShadows: THREE.Matrix4[] = []
+    const parkedShadowOn = parkedContactShadowEnabled(this.propDensity)
     for (const [bk, rawList] of buckets) {
       const isCar = bk >= 10000
       const kind = isCar ? K_CAR : bk >= K_TREE * 100 ? Math.floor(bk / 100) : bk
@@ -1763,6 +1831,13 @@ export class Props {
         m.compose(pos, q, scl)
         if (external) matrices.push(m.clone())
         mesh.setMatrixAt(n, m)
+        if (isCar && parkedShadowOn) {
+          const dims = this.carDims[item.variant] ?? { length: 4.4, width: 1.8 }
+          const sc = parkedContactShadowScale(dims.length, dims.width)
+          const shadowPos = new THREE.Vector3(item.x, item.y + PARKED_SHADOW_LIFT_M, item.z)
+          const shadowScl = new THREE.Vector3(sc.x * item.scale, 1, sc.z * item.scale)
+          parkedShadows.push(new THREE.Matrix4().compose(shadowPos, q, shadowScl))
+        }
         // 駐車車両のタクシーも黒で統一する
         if (isCar) mesh.setColorAt(n, paintForType(item.seed * 31 + 7, CAR_MODELS[item.variant]))
         else if (tints) mesh.setColorAt(n, tints[Math.floor(hash01(item.seed, 51, kind) * tints.length)])
@@ -1791,6 +1866,24 @@ export class Props {
       } else {
         group.add(mesh)
       }
+    }
+    // G9: 駐車車両の接地影（中画質以上。タイルあたり最大1描画命令・1台2三角形。
+    // 影マップが無い中画質でも浮いて見えず、高・最高では真下の暗がりとして
+    // 影マップと重なっても二重影に見えない薄さ。反射面より下なので
+    // 濡れ路面の反射（G3）には映さない）
+    if (parkedShadows.length) {
+      const shadowMesh = new THREE.InstancedMesh(
+        this.parkedShadowGeo,
+        this.parkedShadowMat,
+        parkedShadows.length,
+      )
+      parkedShadows.forEach((mat, i) => shadowMesh.setMatrixAt(i, mat))
+      shadowMesh.instanceMatrix.needsUpdate = true
+      shadowMesh.renderOrder = 1
+      shadowMesh.computeBoundingSphere()
+      shadowMesh.userData.viewDist = PARKED_SHADOW_VIEW_DIST_M
+      shadowMesh.userData.wetReflect = 'exclude'
+      group.add(shadowMesh)
     }
     for (const list of buckets.values()) for (const item of list) this.itemPool.push(item)
     // 電線（たるみをつけて3区間で描く。1ピクセルの線）。

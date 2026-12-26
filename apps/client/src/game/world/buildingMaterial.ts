@@ -84,6 +84,16 @@
  * 手続き生成で、色なし（0）の建物・旧データ・ランドマークは従来色のまま。
  * 混色は LITE でも行う（頂点属性を読むだけで追加の取得・計算はほぼ無い）。
  * 出典は CreditsPage.vue。
+ *
+ * 屋根材質（G6、2026-12-26。roofMaterial.ts）: 屋上面を陸屋根防水／瓦／
+ * 化粧スレート／金属に分け、分類（建物分類・用途・高さ・規模・公共施設・
+ * 外壁・勾配・決定的ハッシュ）と実寸の手続き模様（瓦の段、スレートの段、
+ * 立平・折板の縦ハゼ、防水シート継ぎ目と砂利）を中画質以上で描く。
+ * 航空写真色がある建物は地色を写真色のままにし、模様の明暗（平均≒1）と
+ * 粗さ・鏡面だけを掛ける。模様は距離フェードでモアレを避け、低画質（LITE）
+ * では従来の単色屋根のまま。設備パッド・歩廊・排水口・水たまりは陸屋根
+ * 防水の面だけに出す。濡れは sky.rain、積雪は setBuildingRoofSnow
+ * （既定0。季節側の接続待ち）。
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
@@ -97,6 +107,7 @@ import {
 import { AD_CELL_COUNT, adAtlasUniforms, getSharedAdAtlas } from '../advertising/adAtlasTexture.ts'
 import { advertisingGlsl } from '../advertising/wallAdGlsl.ts'
 import { PUBLIC_FACADE_GLSL } from './publicFacilities/facade.glsl.ts'
+import { ROOF_GLSL } from './roofMaterial.ts'
 
 export const FACADE_NAMES = [
   'オフィス', '連続窓', 'ガラス張り', 'マンション', '雑居ビル', '低層タイル', '工場・倉庫',
@@ -121,6 +132,9 @@ const vertexShader = /* glsl */ `
   varying vec2 vAerial;
   varying float vHeight;
   varying float vUsage;
+  // タイル原点からの相対位置（屋根模様の座標用。ワールド座標のままでは
+  // 遠方で fract の精度が落ちるため）
+  varying vec3 vLocal;
   #include <common>
   #include <fog_pars_vertex>
   #include <shadowmap_pars_vertex>
@@ -144,6 +158,7 @@ const vertexShader = /* glsl */ `
     vec2 th = normalize(vec2(-normal.z, normal.x) + vec2(1e-4, 0.0));
     vTangent = vec3(th.x, 0.0, th.y);
     vUv = vec2(dot(lp.xz, th), lp.y);
+    vLocal = lp;
     vec4 mvPosition = viewMatrix * world;
     // 影を受けるための座標（shadowmap_vertex が transformedNormal と worldPosition を読む。
     // 地形の持ち上げ済みの world を渡すので、影を落とす側（customDepthMaterial）とそろう）
@@ -191,6 +206,7 @@ const fragmentShader = /* glsl */ `
   varying vec2 vAerial;
   varying float vHeight;
   varying float vUsage;
+  varying vec3 vLocal;
   #include <fog_pars_fragment>
   #include <bsdfs>
   #include <lights_pars_begin>
@@ -239,6 +255,7 @@ const fragmentShader = /* glsl */ `
   float rectMask(vec2 p, vec4 r) {
     return step(r.x, p.x) * step(p.x, r.y) * step(r.z, p.y) * step(p.y, r.w);
   }
+${ROOF_GLSL}
 
   // 文字っぽい模様（升目 lp は 0〜1。横棒・縦棒・斜めの画を乱数 gh で組み合わせる）
   float glyphMask(vec2 lp, float gh) {
@@ -1642,43 +1659,109 @@ const fragmentShader = /* glsl */ `
         col = mix(col, over, min(overA, 1.0));
       }
     } else {
-      // 屋上: 防水シートの継ぎ目、雨水の溜まった暗いまだら、砂利の粒
-      // （地色は roofCol。航空写真の平均色があればそちらへ寄せてある）
+      // 屋根（G6）: 材質を陸屋根防水／瓦／化粧スレート／金属に分け、
+      // 実寸の手続き模様と粗さ・鏡面を出す（roofMaterial.ts）。
+      // 地色は roofCol（航空写真の平均色があれば写真色へ寄せてある）。
+      // 写真色がある建物は地色を上書きせず模様の明暗だけを掛けるので、
+      // 色相は写真のまま模様が残る。低画質（LITE）は単色のまま
       col = roofCol * light;
       #ifndef LITE
-      vec2 rp = vWorld.xz;
-      float seamR = max(
-        (1.0 - smoothstep(0.0, 0.06, abs(fract(rp.x / 4.5) - 0.5) - 0.47)),
-        (1.0 - smoothstep(0.0, 0.06, abs(fract(rp.y / 4.5) - 0.5) - 0.47)));
-      col *= 1.0 - 0.22 * seamR;
-      float pond = vnoise(rp * 0.09, sd * 19.0);
-      col *= 0.82 + 0.3 * pond;
-      col = mix(col, col * vec3(0.7, 0.78, 0.9), smoothstep(0.68, 0.85, pond) * 0.35 * day);
-      col *= 0.94 + 0.12 * hash(vec3(floor(rp * 5.0), sd * 23.0)) * texFade;
-      // 屋上の設備パッド・点検歩廊・排水口（LOD2 の屋根でも情報量を出す。
-      // 実ジオメトリの屋上設備は LOD1 タイル側で別途付く）
-      vec2 roofCell = floor(rp / 9.0);
-      float roofH = hash(vec3(roofCell, sd * 191.0));
-      float pad = step(0.7, roofH) * rectMask(fract(rp / 9.0), vec4(0.22, 0.78, 0.28, 0.72));
-      col = mix(col, col * 1.3 + vec3(0.015), pad * texFade * 0.8);
-      float walkway = max(
-        1.0 - smoothstep(0.0, 0.35, abs(fract(rp.x / 18.0) - 0.5) * 18.0 - 8.4),
-        1.0 - smoothstep(0.0, 0.35, abs(fract(rp.y / 18.0) - 0.5) * 18.0 - 8.4));
-      col *= 1.0 - 0.16 * walkway * texFade;
-      vec2 drainC = fract(rp / 13.0) - 0.5;
-      float drain = (1.0 - smoothstep(0.02, 0.045, length(drainC) * 13.0))
-        * step(0.55, hash(vec3(floor(rp / 13.0), sd * 193.0)));
-      col *= 1.0 - 0.4 * drain * texFade;
-      // 公共施設の屋上: 学校はフェンス/塔屋の影、警察・庁舎はアンテナ基部の影
-      // （実ジオメトリはプレビュー props 側。ここは屋上面の情報量として描く）
-      if (pubKind > 0) {
-        float fenceLine = max(
-          1.0 - smoothstep(0.0, 0.12, abs(fract(rp.x / 2.4) - 0.5) * 2.4 - 1.14),
-          1.0 - smoothstep(0.0, 0.12, abs(fract(rp.y / 2.4) - 0.5) * 2.4 - 1.14));
-        if (publicIsSchool(pubKind)) col *= 1.0 - 0.16 * fenceLine * texFade;
-        if (pubKind == 11 || pubKind == 13 || pubKind == 14 || pubKind == 15) {
-          float antBase = 1.0 - smoothstep(0.4, 0.7, length(fract(rp / 17.0) - 0.5) * 17.0);
-          col = mix(col, col * 0.55, antBase * texFade);
+      {
+        float rRoof = hash(vec3(sd * 251.0 + sd2r, 71.0, 29.0));
+        int roofKind = classifyRoof(bh, usage, bcls, bscale, pubKind, style, n.y, rRoof);
+        // 模様の向き: 勾配面は軒方向と勾配を下る方向、水平面（LOD1 の箱の
+        // 上面含む）は建物ごとの決定的な向き（棟の向きはデータに無いため
+        // 90度単位＋僅かな揺らぎ。全棟が同じ向きにそろわないようにする）
+        float slopeSin = sqrt(max(1.0 - n.y * n.y, 0.0));
+        vec2 downH;
+        vec2 eaveH;
+        if (slopeSin > 0.08) {
+          downH = normalize(n.xz);
+          eaveH = vec2(-downH.y, downH.x);
+        } else {
+          float rAng = hash(vec3(sd * 263.0 + sd2r, 83.0, 31.0));
+          float ang = floor(rAng * 4.0) * 1.5708 + (fract(rAng * 7.0) - 0.5) * 0.12;
+          eaveH = vec2(cos(ang), sin(ang));
+          downH = vec2(-sin(ang), cos(ang));
+        }
+        // 軒方向 u・勾配を下る方向 v の m 座標。v は斜面上の実距離
+        // （水平距離 / cos勾配）にして、段の間隔が勾配で伸びないようにする。
+        // 位相は建物ごとにずらす
+        vec2 rp = vec2(dot(vLocal.xz, eaveH), dot(vLocal.xz, downH) / max(n.y, 0.55));
+        rp += vec2(hash(vec3(sd * 271.0 + sd2r, 89.0, 37.0)) * 7.3,
+                   hash(vec3(sd * 281.0 + sd2r, 97.0, 41.0)) * 5.1);
+        float seamW = (bscale >= 2 || usage == 9 || usage == 10) ? 0.6 : 0.4;
+        float periodFine;
+        float periodCoarse;
+        roofPeriods(roofKind, seamW, periodFine, periodCoarse);
+        vec2 fwRp = fwidth(rp);
+        float metersPerPixel = max(fwRp.x, fwRp.y);
+        float fadeFine = roofFade(periodFine, metersPerPixel);
+        float fadeCoarse = roofFade(periodCoarse, metersPerPixel);
+        float roofShadeV;
+        vec2 roofGrad;
+        float roofRough;
+        float roofSpec;
+        roofPattern(roofKind, rp, fadeFine, fadeCoarse, seamW,
+          sd * 23.0 + sd2r, roofShadeV, roofGrad, roofRough, roofSpec);
+        float rVariant = hash(vec3(sd * 293.0 + sd2r, 101.0, 43.0));
+        vec3 roofBase = vAerial.y > 0.5
+          ? roofCol
+          : mix(roofCol, roofPalette(roofKind, rVariant), 0.78);
+        // 濡れ（雨）: 暗く沈み、粗さが下がって鏡面が強くなる
+        float wet = clamp(roofWet, 0.0, 1.0);
+        roofBase *= 1.0 - 0.22 * wet * (roofKind == 0 ? 0.7 : 1.0);
+        roofRough *= 1.0 - 0.45 * wet;
+        roofSpec *= 1.0 + 1.6 * wet;
+        // 模様の高さ勾配で法線を傾け直して光を計算する（段・ハゼの陰影）
+        vec3 down3 = normalize(vec3(downH.x * n.y, -slopeSin, downH.y * n.y));
+        vec3 nR = normalize(n - (vec3(eaveH.x, 0.0, eaveH.y) * roofGrad.x + down3 * roofGrad.y));
+        vec3 lightR = (lightColor * max(dot(nR, lightDir), 0.0) * shadowMask + ambient) * 0.34;
+        col = roofBase * roofShadeV * lightR;
+        vec3 hvR = normalize(lightDir + viewDir);
+        float shinR = mix(90.0, 8.0, roofRough);
+        col += lightColor * pow(max(dot(nR, hvR), 0.0), shinR) * roofSpec * shadowMask * 0.34;
+        // 積雪（既定0。setBuildingRoofSnow で季節側が入れる）: 陸屋根に厚く、
+        // 急勾配・金属では滑って薄い。模様は雪の下に沈める
+        if (roofSnow > 0.001) {
+          float hold = roofKind == 0 ? 1.0 : (roofKind == 1 ? 0.55 : (roofKind == 2 ? 0.7 : 0.45));
+          float snowAmt = clamp(roofSnow, 0.0, 1.0) * hold
+            * smoothstep(0.55, 0.95, n.y);
+          col = mix(col, vec3(0.92, 0.94, 0.98) * lightR, snowAmt * 0.9);
+        }
+        // 陸屋根防水の面だけ: 水たまり・設備パッド・点検歩廊・排水口
+        // （勾配屋根と立体駐車場デッキには出さない。実ジオメトリの屋上設備は
+        // LOD1 タイル側で別途付く）
+        if (roofKind == 0 && style != 15) {
+          vec2 wp = vWorld.xz;
+          float pond = vnoise(wp * 0.09, sd * 19.0);
+          col *= 0.82 + 0.3 * pond;
+          col = mix(col, col * vec3(0.7, 0.78, 0.9),
+            smoothstep(0.68, 0.85, pond) * (0.35 + 0.4 * wet) * day);
+          vec2 roofCell = floor(wp / 9.0);
+          float roofH = hash(vec3(roofCell, sd * 191.0));
+          float pad = step(0.7, roofH) * rectMask(fract(wp / 9.0), vec4(0.22, 0.78, 0.28, 0.72));
+          col = mix(col, col * 1.3 + vec3(0.015), pad * texFade * 0.8);
+          float walkway = max(
+            1.0 - smoothstep(0.0, 0.35, abs(fract(wp.x / 18.0) - 0.5) * 18.0 - 8.4),
+            1.0 - smoothstep(0.0, 0.35, abs(fract(wp.y / 18.0) - 0.5) * 18.0 - 8.4));
+          col *= 1.0 - 0.16 * walkway * texFade;
+          vec2 drainC = fract(wp / 13.0) - 0.5;
+          float drain = (1.0 - smoothstep(0.02, 0.045, length(drainC) * 13.0))
+            * step(0.55, hash(vec3(floor(wp / 13.0), sd * 193.0)));
+          col *= 1.0 - 0.4 * drain * texFade;
+          // 公共施設の屋上: 学校はフェンス/塔屋の影、警察・庁舎はアンテナ基部の影
+          // （実ジオメトリはプレビュー props 側。ここは屋上面の情報量として描く）
+          if (pubKind > 0) {
+            float fenceLine = max(
+              1.0 - smoothstep(0.0, 0.12, abs(fract(wp.x / 2.4) - 0.5) * 2.4 - 1.14),
+              1.0 - smoothstep(0.0, 0.12, abs(fract(wp.y / 2.4) - 0.5) * 2.4 - 1.14));
+            if (publicIsSchool(pubKind)) col *= 1.0 - 0.16 * fenceLine * texFade;
+            if (pubKind == 11 || pubKind == 13 || pubKind == 14 || pubKind == 15) {
+              float antBase = 1.0 - smoothstep(0.4, 0.7, length(fract(wp / 17.0) - 0.5) * 17.0);
+              col = mix(col, col * 0.55, antBase * texFade);
+            }
+          }
         }
       }
       #endif
@@ -1718,6 +1801,8 @@ export function applySkyToBuildings(mat: THREE.ShaderMaterial, sky: SkyState): v
   u.hour.value = sky.hour
   u.day.value = sky.day
   u.skyColor.value.copy(sky.horizon)
+  // 屋根の濡れ（G6。雨で暗く・鏡面が強くなる）
+  if (u.roofWet) u.roofWet.value = sky.rain
 }
 
 export function createBuildingMaterial(
@@ -1741,6 +1826,9 @@ export function createBuildingMaterial(
         shadowRadiusM: { value: 240 },
         edgeFade: { value: new THREE.Vector2(1e7, 1e7 + 1) },
         tint: { value: new THREE.Color(1, 1, 1) },
+        // 屋根の濡れ・積雪（G6。roofMaterial.ts。積雪は既定0）
+        roofWet: { value: 0 },
+        roofSnow: { value: 0 },
         // にぎやかさ（setBuildingBustle で差し替える。既定はどこでも 0）
         bustleMap: { value: emptyBustle() },
         bustleOrigin: { value: new THREE.Vector2(0, 0) },
@@ -1772,6 +1860,16 @@ function emptyBustle(): THREE.DataTexture {
     emptyBustleTex.needsUpdate = true
   }
   return emptyBustleTex
+}
+
+/**
+ * 屋根の積雪量 0〜1（G6）。天候側に積雪の既存フックが無いため入口だけ用意し、
+ * 既定は 0（見た目は変わらない）。季節システムが接続したらここへ渡す。
+ */
+export function setBuildingRoofSnow(mat: THREE.ShaderMaterial, snow01: number): void {
+  if (mat.uniforms.roofSnow) {
+    mat.uniforms.roofSnow.value = Math.min(1, Math.max(0, Number.isFinite(snow01) ? snow01 : 0))
+  }
 }
 
 /** 影カメラの半径（画質の shadowRadius）を建物シェーダーに渡す（影の縁を薄める距離） */

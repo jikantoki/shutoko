@@ -20,7 +20,7 @@
  */
 import * as THREE from 'three'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { GRADE, GRADE_TUNING } from './colorGrade.ts'
+import { GRADE, GRADE_TUNING, HALATION } from './colorGrade.ts'
 
 /** GLSL へ定数を埋め込む（小数点付きの float リテラルにする） */
 const glslFloat = (v: number): string => v.toFixed(4)
@@ -43,6 +43,8 @@ export function gradeUniforms(): Record<string, THREE.IUniform> {
     /** 速度感ブラーの強さ 0〜1（最高画質のみ） */
     speedBlur: { value: 0 },
     vignette: { value: 0.42 },
+    /** 1テクセルの大きさ（ハレーション G2 の近傍タップ用。setSize で更新） */
+    texel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
   }
 }
 
@@ -59,6 +61,7 @@ const FRAGMENT = /* glsl */ `
   uniform float cloud;
   uniform float speedBlur;
   uniform float vignette;
+  uniform vec2 texel;
 
   #include <tonemapping_pars_fragment>
   #include <colorspace_pars_fragment>
@@ -143,6 +146,44 @@ const FRAGMENT = /* glsl */ `
     return col;
   }
 
+  // ハレーション（G2）。近傍8タップのリニア HDR 平均から、位相ごとの
+  // 閾値を超えた光源の芯だけを暖色で薄く回す。定数と式は
+  // colorGrade.ts の HALATION / halationParamsForPhase /
+  // halationContribution と同じ。G1 の warm が強い夕方ほど暖色混ぜ率を
+  // 下げ、二重に暖かくしない。fxLevel>=2（高・最高）でのみ呼ぶ
+  vec3 halation(vec2 uv) {
+    float warm = clamp(sunset * (1.0 - ${glslFloat(GRADE_TUNING.warmNightDamp)} * night), 0.0, 1.0)
+      * (1.0 - ${glslFloat(GRADE_TUNING.warmCloudDamp)} * cloud);
+    float evening = clamp(
+        max(sunset, 3.6 * night * (1.0 - night)) * (1.0 - 0.3 * night), 0.0, 1.0)
+      * (1.0 - 0.5 * cloud);
+    float threshold = mix(
+      mix(${glslFloat(HALATION.thresholdDay)}, ${glslFloat(HALATION.thresholdNight)}, night),
+      ${glslFloat(HALATION.thresholdEvening)}, evening);
+    float strength = mix(
+      mix(${glslFloat(HALATION.strengthDay)}, ${glslFloat(HALATION.strengthNight)}, night),
+      ${glslFloat(HALATION.strengthEvening)}, evening);
+    // 半径は画面高さの約0.8%。texel 経由なので解像度が変わっても同じ見え方
+    vec2 r = texel * max(4.0, ${glslFloat(HALATION.radiusScreenH)} / texel.y);
+    vec3 acc = vec3(0.0);
+    acc += texture2D(tDiffuse, uv + vec2(r.x, 0.0)).rgb;
+    acc += texture2D(tDiffuse, uv - vec2(r.x, 0.0)).rgb;
+    acc += texture2D(tDiffuse, uv + vec2(0.0, r.y)).rgb;
+    acc += texture2D(tDiffuse, uv - vec2(0.0, r.y)).rgb;
+    vec2 rd = r * 0.7071;
+    acc += texture2D(tDiffuse, uv + rd).rgb;
+    acc += texture2D(tDiffuse, uv - rd).rgb;
+    acc += texture2D(tDiffuse, uv + vec2(rd.x, -rd.y)).rgb;
+    acc += texture2D(tDiffuse, uv + vec2(-rd.x, rd.y)).rgb;
+    vec3 src = acc * 0.125;
+    float lum = dot(src, vec3(0.2126, 0.7152, 0.0722));
+    float excess = max(lum - threshold, 0.0);
+    float amount = excess / (1.0 + excess) * strength;
+    vec3 srcN = src / max(lum, 0.000001);
+    float warmMix = ${glslFloat(HALATION.warmMixBase)} - ${glslFloat(HALATION.warmMixWarmDamp)} * warm;
+    return amount * mix(srcN, ${glslVec3(HALATION.warmTint)}, warmMix);
+  }
+
   void main() {
     vec2 d = vUv - 0.5;
     float r2 = dot(d, d);
@@ -169,6 +210,8 @@ const FRAGMENT = /* glsl */ `
     }
     col = applyTimeGrade(col);
     if (fxLevel >= 2.0) {
+      // ハレーション（G2。夕方の街灯・反射の芯の暖色のにじみ）
+      col += halation(vUv);
       // レンズフレア（太陽の反対側にゴーストが並ぶ）
       if (flare > 0.003) {
         vec2 toSun = sunPos - 0.5;
@@ -217,5 +260,12 @@ export class OutputGradePass extends OutputPass {
     internals._outputColorSpace = THREE.SRGBColorSpace
     internals._toneMapping = THREE.ACESFilmicToneMapping
     this.material.needsUpdate = true
+  }
+
+  /** composer のリサイズでハレーション（G2）のタップ間隔を実解像度へ合わせる */
+  override setSize(width: number, height: number): void {
+    super.setSize(width, height)
+    const texel = this.uniforms.texel?.value as THREE.Vector2 | undefined
+    if (texel && width > 0 && height > 0) texel.set(1 / width, 1 / height)
   }
 }

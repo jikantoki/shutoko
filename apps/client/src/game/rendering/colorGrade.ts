@@ -308,6 +308,110 @@ export function displayRgb(linear: Rgb, exposure: number, opts: GradeOptions): [
 }
 
 /**
+ * ハレーション（G2、2026-12-26）。夕方の街灯・ヘッドライト・水面反射の
+ * 芯から暖色がにじむ現象を、グレードパス内の近傍タップで足す。
+ * ブルーム（glare.ts bloomParams、高・最高のみ）とは役割を分ける:
+ * ブルームは光源そのものの明るさのにじみ、ハレーションはその周囲へ
+ * 暖色だけが薄く回る分。閾値は位相で変え、明るい光源の芯だけが対象。
+ *
+ * G1 グレードとの二重暖色を避けるため、グレードの warm が強い夕方ほど
+ * ハレーション側の暖色混ぜ率を下げる（warmMix）。夕方の明部は G1 が
+ * 既に暖色へ寄せているので、こちらはにじみの形だけを足す。
+ * 段階は fxLevel>=2（高・最高。色収差・フレアと同じ段）。
+ */
+export const HALATION = {
+  /** 昼の閾値（リニア HDR。太陽・強い鏡面反射だけ） */
+  thresholdDay: 2.6,
+  /** 夕方の閾値（点き始めた街灯・反射の芯が対象。看板帯0.82・窓1.0は未満） */
+  thresholdEvening: 0.85,
+  /** 夜の閾値（ブルーム夜1.35より少し低く、芯の周囲だけ薄く回す） */
+  thresholdNight: 1.15,
+  /** 夕方の強さ（表示参照色への加算上限の目安） */
+  strengthEvening: 0.16,
+  strengthNight: 0.09,
+  strengthDay: 0.03,
+  /** にじみの暖色（表示参照） */
+  warmTint: [1, 0.62, 0.34] as Rgb,
+  /** 暖色混ぜ率の基準。グレード warm が強いほど下げる */
+  warmMixBase: 0.5,
+  warmMixWarmDamp: 0.25,
+  /** 近傍タップ半径（画面高さに対する割合） */
+  radiusScreenH: 0.008,
+} as const
+
+export interface HalationParams {
+  /** 対象になる光源の明るさの下限（リニア HDR の輝度） */
+  threshold: number
+  /** 加算の強さ 0〜。fxLevel<2 では 0 */
+  strength: number
+  /** 光源色へ暖色を混ぜる率 0〜1 */
+  warmMix: number
+  /** 夕方の効き 0〜1（内訳） */
+  evening: number
+}
+
+export function halationParamsForPhase(input: GradePhaseInput & { fxLevel: number }): HalationParams {
+  const night = finite01(input.night)
+  const sunset = finite01(input.sunset)
+  const cloud = finite01(input.cloud)
+  const grade = gradeParamsForPhase(input)
+  // 夕方 = sunset が立つ帯と、night が中間の薄明帯の広い方。
+  // sunset だけだと太陽高度-4度（薄明・街灯点灯済み）で0.28しかなく、
+  // 肝心の薄明でにじみが消えてしまうため。曇天では弱める
+  const evening =
+    clamp01(Math.max(sunset, 3.6 * night * (1 - night)) * (1 - 0.3 * night)) *
+    (1 - 0.5 * cloud)
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t
+  const threshold = mix(
+    mix(HALATION.thresholdDay, HALATION.thresholdNight, night),
+    HALATION.thresholdEvening,
+    evening,
+  )
+  const strength =
+    input.fxLevel >= 2
+      ? mix(
+          mix(HALATION.strengthDay, HALATION.strengthNight, night),
+          HALATION.strengthEvening,
+          evening,
+        )
+      : 0
+  return {
+    threshold,
+    strength,
+    warmMix: HALATION.warmMixBase - HALATION.warmMixWarmDamp * grade.warm,
+    evening,
+  }
+}
+
+/**
+ * 近傍で平均したリニア HDR 色から、ハレーションの加算分（表示参照色）を
+ * 作る CPU 参照実装。outputGradePass.ts の GLSL と同じ式。
+ * 閾値未満の光源（看板帯・窓明かり・白壁）は 0 を返す。
+ */
+export function halationContribution(
+  sourceLinear: Rgb,
+  params: HalationParams,
+): [number, number, number] {
+  if (params.strength <= 0) return [0, 0, 0]
+  const lum = luminance(sourceLinear)
+  const excess = Math.max(lum - params.threshold, 0)
+  if (excess <= 0) return [0, 0, 0]
+  // 芯がどれだけ明るくても加算は strength で頭打ち（白飛びさせない）
+  const amount = (excess / (1 + excess)) * params.strength
+  const inv = 1 / Math.max(lum, 1e-6)
+  const src: [number, number, number] = [
+    sourceLinear[0] * inv,
+    sourceLinear[1] * inv,
+    sourceLinear[2] * inv,
+  ]
+  return [
+    amount * (src[0] + (HALATION.warmTint[0] - src[0]) * params.warmMix),
+    amount * (src[1] + (HALATION.warmTint[1] - src[1]) * params.warmMix),
+    amount * (src[2] + (HALATION.warmTint[2] - src[2]) * params.warmMix),
+  ]
+}
+
+/**
  * 露出の目標値。Game.ts の毎フレーム更新と同じ式をここに写し、
  * テストが Game.ts 側の係数と一致することを確かめる
  * （Game.ts は統合担当のみ編集のため、接続はしていない）。

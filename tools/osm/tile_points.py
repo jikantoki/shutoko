@@ -17,6 +17,7 @@
                                             後勝ちで上書き衝突していた）
   bus-01.json 等の複数 → bus-tiles/       （k=bus_stop だけの軽量版に絞る。
                                             路線等の使わない分は落とす）
+  barrier*.json        → barrier-tiles/   （hedge/fence/gate だけに絞る。G8）
 
 各タイルフォルダに manifest.json（tileSize / key / total / tiles{キー:件数}）と
 <tx>_<tz>.json（tx=floor(x/1000), tz=floor(z/1000)）を書く。
@@ -34,6 +35,8 @@
   street-lamps.json   {"lamps": [[x, z], ...]}（実在の街灯。P6）
   opening-hours.json  {"hours": [[x, z, ...], ...]}
   bus-*.json          {"items": [{"k":"bus_stop","x":..,"z":..}, ...]}
+  barrier*.json       {"items": [{"k":"hedge"|"fence"|"gate","x":..,"z":..,
+                                  "pts":[x,z,...]}, ...]}（G8。他の barrier 種は落とす）
 
 使い方: python3 tools/osm/tile_points.py apps/client/public/data/shops/shops.json [...]
         （bus-*.json は複数まとめて渡すと1つの bus-tiles/ に統合する）
@@ -137,6 +140,35 @@ def split_bus(paths: list[Path]) -> None:
     write_tiles(paths[0].parent / 'bus-tiles', 'items', tiles, kept)
 
 
+BARRIER_KINDS = {'hedge', 'fence', 'gate'}
+BARRIER_KEEP_TAGS = {'height', 'width', 'direction', 'fence_type', 'material', 'colour'}
+
+
+def split_barrier(paths: list[Path]) -> None:
+    """extras/barrier*.json 群から hedge/fence/gate だけを抜いて barrier-tiles/ に統合する。
+
+    wall/retaining_wall/guard_rail/bollard は描画対象外（barrierPlan.ts 参照）
+    なのでタイルには入れない。タグも描画に使う分だけ残して軽くする。
+    代表点 (x, z) でタイルを決めるため、タイル境界をまたぐ長い線は
+    代表点側のタイルに丸ごと入る（クライアントは表示半径+400m で取得する）。
+    """
+    items = []
+    for path in paths:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for item in data.get('items', []):
+            if item.get('k') not in BARRIER_KINDS:
+                continue
+            if 'x' not in item or 'z' not in item:
+                continue
+            kept = {k: item[k] for k in ('id', 't', 'k', 'x', 'z', 'pts', 'lines') if k in item}
+            tags = {k: v for k, v in (item.get('tags') or {}).items() if k in BARRIER_KEEP_TAGS}
+            if tags:
+                kept['tags'] = tags
+            items.append(kept)
+    tiles, kept_n = split_items(items, 'items')
+    write_tiles(paths[0].parent / 'barrier-tiles', 'items', tiles, kept_n)
+
+
 # ---- にぎやかさ格子の焼き込み（apps/client/src/game/world/bustleGrid.ts と同じ計算） ----
 
 def _bustle_weight(s) -> float:
@@ -222,12 +254,15 @@ if __name__ == '__main__':
     for a in sys.argv[1:]:
         path = Path(a)
         if path.is_dir():
-            # フォルダを渡したら中の bus-*.json を拾う（Windows の cmd は glob 展開しないため）
+            # フォルダを渡したら中の bus-*.json / barrier*.json を拾う
+            # （Windows の cmd は glob 展開しないため）
             paths.extend(sorted(path.glob('bus-*.json')))
+            paths.extend(sorted(path.glob('barrier*.json')))
         else:
             paths.append(path)
     bus = [p for p in paths if re.fullmatch(r'bus-\d+', p.stem)]
-    rest = [p for p in paths if p not in bus]
+    barrier = [p for p in paths if re.fullmatch(r'barrier(-\d+)?', p.stem)]
+    rest = [p for p in paths if p not in bus and p not in barrier]
     log(f'点データを1kmタイルに分割します（{len(paths)} ファイル）')
     for index, path in enumerate(rest, 1):
         log(f'{index}/{len(rest)} ファイル目: {path}')
@@ -235,3 +270,6 @@ if __name__ == '__main__':
     if bus:
         log(f'バス停 {len(bus)} ファイルを bus-tiles/ に統合します')
         split_bus(bus)
+    if barrier:
+        log(f'生垣・フェンス・門 {len(barrier)} ファイルを barrier-tiles/ に統合します')
+        split_barrier(barrier)

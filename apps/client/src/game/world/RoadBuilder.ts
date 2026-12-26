@@ -79,7 +79,8 @@ import {
   shouldDrawCrosswalkDiamond,
 } from './roadMarkings/crosswalkDiamond.ts'
 import { setLiteDataGating } from './dataGating.ts'
-import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
+import { applyPbrToMaterial, cachedModelParts, cachedPbrSet, loadPbrSet, modelPartsHeight, type ModelPart } from '../assets/loader.ts'
+import { HERO_SPECS, applyHeroPbr, heroApplied, setHeroEnabled, setHeroWet } from '../assets/heroPbr.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
 import { enhancePoolMaterial, enhanceRoadMaterial, setAsphaltEnvironment, setAsphaltQuality } from './asphalt/index.ts'
 
@@ -674,6 +675,10 @@ export class RoadBuilder {
   private lampRoads: NearestRoadIndex | null = null
   /** 橋の高欄（P8）の有効判定。null = 自動（表示半径から高画質以上とみなす） */
   private bridgeRailingOverride: boolean | null = null
+  /** G14 hero-surface PBR（高画質以上で遅延読み込み。assets/heroPbr.ts） */
+  private heroOn = false
+  private heroLoading = false
+  private heroWet = 0
   private bridgeRailMats: Record<BridgeRailingType, THREE.MeshStandardMaterial>
 
   constructor(
@@ -814,6 +819,54 @@ export class RoadBuilder {
   private bridgeRailingOn(): boolean {
     if (this.lite) return false
     return this.bridgeRailingOverride ?? this.lastRadius >= 2000
+  }
+
+  /**
+   * G14 hero-surface PBR（歩道・縁石・コンクリート壁・ガードレール）を
+   * 有効にするか。統合側が applyQualityEffects で
+   * setHeroPbrEnabled(heroGate(quality.detailRadius, quality.lite)) のように
+   * 渡す想定（高画質以上だけ true）。初回有効化でテクスチャを遅延読み込みし、
+   * 読めた面だけ手続き生成の色へ detail / 法線 / 粗さの変調を重ねる。
+   * 読み込み失敗・無効化時は手続き生成のまま／手続き生成へ戻る。
+   * タイルの作り直しは不要（共有マテリアルへの適用のため）。
+   */
+  setHeroPbrEnabled(on: boolean): void {
+    this.heroOn = on
+    if (on && !this.heroLoading && !heroApplied(this.curbMat)
+      && !heroApplied(this.wallMat) && !heroApplied(this.guardBeamMat)) {
+      this.heroLoading = true
+      void Promise.all([
+        loadPbrSet(HERO_SPECS.sidewalk.key),
+        loadPbrSet(HERO_SPECS.curb.key),
+        loadPbrSet(HERO_SPECS.wall.key),
+        loadPbrSet(HERO_SPECS.guardrail.key),
+      ]).then(([sidewalk, curb, wall, guardrail]) => {
+        this.heroLoading = false
+        if (sidewalk) {
+          applyHeroPbr(this.curbMat, sidewalk, HERO_SPECS.sidewalk,
+            curb ? { set: curb, spec: HERO_SPECS.curb } : undefined)
+        }
+        if (wall) applyHeroPbr(this.wallMat, wall, HERO_SPECS.wall)
+        if (guardrail) applyHeroPbr(this.guardBeamMat, guardrail, HERO_SPECS.guardrail)
+        this.refreshHero()
+      })
+      return
+    }
+    this.refreshHero()
+  }
+
+  /** 濡れ具合 0〜1（雨・雨上がり）。統合側が wetBlend を渡す想定 */
+  setHeroWet(wet: number): void {
+    this.heroWet = wet
+    for (const m of [this.curbMat, this.wallMat, this.guardBeamMat]) setHeroWet(m, wet)
+  }
+
+  private refreshHero(): void {
+    const on = this.heroOn && !this.lite
+    for (const m of [this.curbMat, this.wallMat, this.guardBeamMat]) {
+      setHeroEnabled(m, on)
+      setHeroWet(m, this.heroWet)
+    }
   }
 
   /**
@@ -1746,6 +1799,7 @@ export class RoadBuilder {
     setLiteDataGating(on)
     if (this.lite === on) return
     this.lite = on
+    this.refreshHero() // 軽量シェーダーでは hero 変調も外す
     if (on && this.farSurfaceTiles > 0 && !farSurfaceNeeded(true, this.lastRadius, ROAD_TILE, FAR_R)) {
       // 中画質以上で作った farSurface の複製は、低画質では表示条件に
       // 到達しないので捨てて GPU メモリを返す（roadRetention.ts）
