@@ -135,6 +135,57 @@ function hash01(a: number, b: number, c: number): number {
 }
 const DASH_PERIOD = 12
 
+/**
+ * 交差点の床の輪郭（x, y, z の並び、n 点）を耳切り法で三角形分割する。
+ * 凹多角形でも中心が外に出ない。返り値は頂点番号の三つ組で、上向きの面になる向きにそろえる。
+ * 耳が見つからない退化した形では、頂点0からの扇形に落とす（描画を止めないため）
+ */
+function triangulateRing(ring: Float32Array, n: number): [number, number, number][] {
+  const px = (i: number) => ring[i * 3]
+  const pz = (i: number) => ring[i * 3 + 2]
+  let area2 = 0
+  for (let i = 0; i < n; i++) {
+    const k = (i + 1) % n
+    area2 += px(i) * pz(k) - px(k) * pz(i)
+  }
+  const sign = area2 >= 0 ? 1 : -1
+  const cross = (a: number, b: number, c: number) =>
+    (px(b) - px(a)) * (pz(c) - pz(a)) - (pz(b) - pz(a)) * (px(c) - px(a))
+  const inTri = (p: number, a: number, b: number, c: number) => {
+    // 辺の上に乗る頂点も内側として扱う。凹頂点が耳の対角線上にある形で
+    // その耳を切ると、多角形の外まで三角形が張り出してしまう
+    const d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p)
+    return sign > 0 ? d1 >= -1e-9 && d2 >= -1e-9 && d3 >= -1e-9 : d1 <= 1e-9 && d2 <= 1e-9 && d3 <= 1e-9
+  }
+  const rest = Array.from({ length: n }, (_, i) => i)
+  const tris: [number, number, number][] = []
+  let guard = n * n + 10
+  while (rest.length > 3 && guard-- > 0) {
+    let clipped = false
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[(i + rest.length - 1) % rest.length]
+      const b = rest[i]
+      const c = rest[(i + 1) % rest.length]
+      if (cross(a, b, c) * sign <= 1e-9) continue // 凹み・直線の頂点は耳にしない
+      if (rest.some((p) => p !== a && p !== b && p !== c && inTri(p, a, b, c))) continue
+      tris.push(sign > 0 ? [a, c, b] : [a, b, c])
+      rest.splice(i, 1)
+      clipped = true
+      break
+    }
+    if (!clipped) break
+  }
+  if (rest.length === 3) {
+    const [a, b, c] = rest
+    tris.push(sign > 0 ? [a, c, b] : [a, b, c])
+    return tris
+  }
+  // 退化した形: 頂点0からの扇形（従来の描き方に近い落とし方）
+  const fan: [number, number, number][] = []
+  for (let i = 1; i + 1 < n; i++) fan.push(sign > 0 ? [0, i + 1, i] : [0, i, i + 1])
+  return fan
+}
+
 /** 街灯の色 */
 const LAMP_WARM = new THREE.Color(2.6, 1.9, 1.1)
 const LAMP_WHITE = new THREE.Color(2.2, 2.3, 2.5)
@@ -2249,7 +2300,8 @@ export class RoadBuilder {
       // 床は交差点中心のタイルに全部入る。中心が生成中タイルの外なら
       // 捨て先へ作るだけなので生成自体を省く（横断歩道は腕ごとに判定）
       const tp = this.inBuildingTile(j.x, j.z) ? this.tileParts(j.x, j.z) : null
-      // ---- 交差点の床（凸多角形を中心から扇形に） ----
+      // ---- 交差点の床（凹多角形を耳切り法で三角形分割。中心が多角形の外に
+      // 出る形でも壊れないよう、従来の中心からの扇形は使わない。2026-12-26 P1） ----
       if (tp && !j.midblock && j.ring.length >= 9) {
         const g = tp.junction
         const n = j.ring.length / 3
@@ -2258,15 +2310,10 @@ export class RoadBuilder {
           cx += j.ring[i * 3]; cy += j.ring[i * 3 + 1]; cz += j.ring[i * 3 + 2]
         }
         cx /= n; cy /= n; cz /= n
-        const c = g.vertex(cx, cy + 0.02, cz, 0, 1, 0, 0, 0)
         const idx: number[] = []
         for (let i = 0; i < n; i++) idx.push(g.vertex(j.ring[i * 3], j.ring[i * 3 + 1] + 0.02, j.ring[i * 3 + 2], 0, 1, 0, 0, 0))
-        // 向き: 最初の三角形の外積で決める
-        const cr = (j.ring[0] - cx) * (j.ring[5] - cz) - (j.ring[2] - cz) * (j.ring[3] - cx)
-        for (let i = 0; i < n; i++) {
-          if (cr < 0) g.tri(c, idx[i], idx[(i + 1) % n])
-          else g.tri(c, idx[(i + 1) % n], idx[i])
-        }
+        const tris = triangulateRing(j.ring, n)
+        for (const [a, b, c2] of tris) g.tri(idx[a], idx[b], idx[c2])
         // 交差点の床も地面・土地利用に埋まらないよう、同じ形の型を作る。
         // 半地下の交差点では床の高さの型だけだと地面・水面が手前に出て車に被るため、
         // 地面が床より0.3m超高い所は地面の高さに型を張る（groundMask.ts）
@@ -2275,13 +2322,9 @@ export class RoadBuilder {
             const gy = this.groundY(x, z)
             return needsGroundHeightMask(gy - y) ? gy + 0.01 : y + 0.02
           }
-          const mc = tp.mask.vertex(cx, maskY(cx, cy, cz), cz, 0, 1, 0, 0, 0)
           const midx: number[] = []
           for (let i = 0; i < n; i++) midx.push(tp.mask.vertex(j.ring[i * 3], maskY(j.ring[i * 3], j.ring[i * 3 + 1], j.ring[i * 3 + 2]), j.ring[i * 3 + 2], 0, 1, 0, 0, 0))
-          for (let i = 0; i < n; i++) {
-            if (cr < 0) tp.mask.tri(mc, midx[i], midx[(i + 1) % n])
-            else tp.mask.tri(mc, midx[(i + 1) % n], midx[i])
-          }
+          for (const [a, b, c2] of tris) tp.mask.tri(midx[a], midx[b], midx[c2])
         }
         // 歩道の角（コンクリート）
         for (let k = 0; k + 11 < j.corners.length; k += 12) {

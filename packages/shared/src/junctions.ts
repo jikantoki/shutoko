@@ -4,7 +4,9 @@
  * OSM の道路は中心線しかないので、幅を付けて描くと交差点では道路の帯がぶつかり合い、
  * 相手の車線の上に歩道や白線や電柱が出てしまう。ここでは交差点ごとに次を決める。
  *
- *   交差点の床（ring）… 交差点に入ってくる道路（腕）の「口」の車道の角を結んだ凸多角形。白線のない舗装で描く
+ *   交差点の床（ring）… 腕を角度順に並べ、隣り合う腕の車道の縁線の交点を角として結んだ凹多角形。
+ *                         白線のない舗装で描く。交点が取れない角は口の角どうしの弦でつなぎ、
+ *                         輪郭が自己交差する・交差点の中の道路を切り落とす場合は従来の凸包に戻す
  *   腕の口（mouth）     … 交差点の中心から、その腕の歩道が他の道路の車道にかからなくなるまでの距離。
  *                         道路の帯（歩道・白線つき）はここから先だけを描く（trimStart / trimEnd）
  *   横断歩道・停止線    … 口のすぐ外に横断歩道、その手前に停止線（入ってくる側の車線だけ）
@@ -78,7 +80,7 @@ export interface Junction {
   y: number
   z: number
   /**
-   * 交差点の床（x, y, z の並び。反時計回りとは限らない凸多角形）。
+   * 交差点の床（x, y, z の並び。凹多角形のことがある。向きは一定でない）。
    * 全交差点で共有する大きな Float32Array の切り出し（subarray）で、読むたびに新しいビューが返る。
    * 書き換えたり、同一性（===）に頼ったりしないこと
    */
@@ -125,6 +127,13 @@ export interface JunctionData {
    * 車道へ入り込む側の歩道だけを止めるのに使う
    */
   walkBlock: Float32Array
+  /**
+   * 床の輪郭の内訳（全域計算時点。extendJunctions の範囲再計算では更新しない）。
+   * concave = 凹多角形で作れた交差点・分岐の数、fallback = 凸包に戻した数、
+   * cornerFallback = 縁線の交点が取れず弦でつないだ角の数（凹多角形で作れた分だけ）。
+   * 計測は tools/measure-junction-floor.ts
+   */
+  floorStats: { concave: number; fallback: number; cornerFallback: number }
 }
 
 /** 中央分離帯の側か（side: -1 = エッジの向きの左、1 = 右） */
@@ -201,6 +210,133 @@ function convexHull(pts: { x: number; z: number }[]): number[] {
   upper.pop()
   lower.pop()
   return lower.concat(upper)
+}
+
+/** 床の輪郭の頂点（arm = 腕の番号、side = その腕の横位置の符号。交点・内部の点は arm = -1） */
+interface FloorPt { x: number; y: number; z: number; arm: number; side: number }
+/** 腕の口の面（中心・外向き・車道の両角） */
+interface FloorFace {
+  arm: number
+  cx: number
+  cz: number
+  /** 外向き（交差点から腕へ出ていく向き） */
+  dx: number
+  dz: number
+  hw: number
+  /** 口までの距離（交点が中心側へ入り込みすぎていないかの上限に使う） */
+  mouth: number
+  corners: [FloorPt, FloorPt]
+}
+/** 隣り合う腕の角の組（歩道の角を作る相手。c は縁線の交点、取れなければ null で弦） */
+interface FloorCornerPair { u: FloorPt; v: FloorPt; c: FloorPt | null }
+
+/**
+ * 床の輪郭を凹多角形で作る（2026-12-26、P1）。
+ * 腕の口の面を交差点中心の周りに角度順に並べ、隣り合う腕の車道の縁線
+ * （口の角を通り腕の向きに伸びる直線）の交点を輪郭の角にする。
+ * 凸包だと T字・斜交・上下線分離・複合交差点の凹部を直線で塞いで
+ * 歩道や島の場所まで舗装が張り出していた。
+ *
+ * 交点が遠い・縁線が平行に近い・口より外へ大きく出る・中心を越えて
+ * 食い込む角は交点を使わず、口の角どうしの弦でつなぐ（cornerFallback に数える）。
+ * 輪郭が自己交差する、mustContain（交差点のノード・内部の道路の角）を
+ * 切り落とす場合は null を返し、呼び出し側が従来の凸包に戻す。
+ */
+function buildConcaveRing(
+  center: { x: number; z: number },
+  faces: FloorFace[],
+  mustContain: { x: number; z: number }[],
+): { ring: FloorPt[]; pairs: FloorCornerPair[]; cornerFallback: number } | null {
+  if (faces.length < 2) return null
+  const norm = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
+  const sorted = faces
+    .map((f) => ({ f, ang: Math.atan2(f.cz - center.z, f.cx - center.x) }))
+    .sort((a, b) => a.ang - b.ang)
+    .map(({ f, ang }) => {
+      // 面の両角を、角度が小さい側（trailing）→大きい側（leading）にそろえる
+      const off = f.corners.map((c) => norm(Math.atan2(c.z - center.z, c.x - center.x) - ang))
+      const trail = off[0] <= off[1] ? f.corners[0] : f.corners[1]
+      const lead = off[0] <= off[1] ? f.corners[1] : f.corners[0]
+      return { f, trail, lead }
+    })
+  const ring: FloorPt[] = []
+  const pairs: FloorCornerPair[] = []
+  let cornerFallback = 0
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i]
+    const nxt = sorted[(i + 1) % sorted.length]
+    ring.push(cur.trail, cur.lead)
+    const u = cur.lead
+    const v = nxt.trail
+    // 縁線どうしの交点: u - tA * 外向きA = v - tB * 外向きB（t は口から中心側への距離）
+    const ax = cur.f.dx, az = cur.f.dz, bx = nxt.f.dx, bz = nxt.f.dz
+    const det = ax * bz - az * bx
+    let c: FloorPt | null = null
+    if (Math.abs(det) > Math.sin((8 * Math.PI) / 180)) {
+      const wx = v.x - u.x, wz = v.z - u.z
+      const tA = -(wx * bz - wz * bx) / det
+      const tB = -(wx * az - wz * ax) / det
+      const x = u.x - tA * ax
+      const z = u.z - tA * az
+      const maxDist = Math.max(
+        Math.hypot(cur.f.cx - center.x, cur.f.cz - center.z),
+        Math.hypot(nxt.f.cx - center.x, nxt.f.cz - center.z),
+      ) + Math.max(cur.f.hw, nxt.f.hw) + 2
+      if (
+        tA >= -1 && tB >= -1 &&
+        tA <= cur.f.mouth + cur.f.hw + 2 &&
+        tB <= nxt.f.mouth + nxt.f.hw + 2 &&
+        Math.hypot(x - center.x, z - center.z) <= maxDist
+      ) {
+        c = { x, y: (u.y + v.y) / 2, z, arm: -1, side: 0 }
+      }
+    }
+    if (c) {
+      // 口の角とほぼ同じ所なら頂点を増やさない
+      if (Math.hypot(c.x - u.x, c.z - u.z) > 0.05 && Math.hypot(c.x - v.x, c.z - v.z) > 0.05) ring.push(c)
+      else c = null
+    }
+    if (!c) cornerFallback++
+    pairs.push({ u, v, c })
+  }
+  // 検証: 面積・自己交差・mustContain の切り落とし
+  let area2 = 0
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length]
+    area2 += p.x * q.z - q.x * p.z
+  }
+  if (Math.abs(area2) < 1) return null
+  const cross = (a: FloorPt, b: FloorPt, p: { x: number; z: number }) =>
+    (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x)
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length]
+    for (let k = i + 2; k < ring.length; k++) {
+      if (i === 0 && k === ring.length - 1) continue
+      const c2 = ring[k], d = ring[(k + 1) % ring.length]
+      const d1 = cross(c2, d, a), d2 = cross(c2, d, b), d3 = cross(a, b, c2), d4 = cross(a, b, d)
+      if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return null
+    }
+  }
+  for (const p of mustContain) {
+    let inside = false
+    let near = false
+    for (let i = 0, k = ring.length - 1; i < ring.length; k = i++) {
+      const a = ring[i], b = ring[k]
+      if (a.z > p.z !== b.z > p.z && p.x < ((b.x - a.x) * (p.z - a.z)) / (b.z - a.z) + a.x) inside = !inside
+      if (!near && segDist(p.x, p.z, a.x, a.z, b.x, b.z) < 0.1) near = true
+    }
+    if (!inside && !near) return null
+  }
+  return { ring, pairs, cornerFallback }
+}
+
+/** 腕の口の面を作る */
+function floorFace(e: Edge, atStart: boolean, mouth: number, hw: number, arm: number): FloorFace {
+  const p = pointAt(e, atStart, mouth)
+  const dx = atStart ? p.dx : -p.dx
+  const dz = atStart ? p.dz : -p.dz
+  const corner = (side: number): FloorPt => ({ ...offsetAt(e, atStart, mouth, side * hw), arm, side })
+  return { arm, cx: p.x, cz: p.z, dx, dz, hw, mouth, corners: [corner(-1), corner(1)] }
 }
 
 const cache = new WeakMap<RoadNetwork, JunctionData>()
@@ -656,6 +792,7 @@ function computeJunctions(net: RoadNetwork): JunctionData {
     containsJunctionAt: (x, z, y, pad) => pick(x, z).containsJunctionAt(x, z, y, pad),
     median: core.median,
     walkBlock: core.walkBlock as Float32Array,
+    floorStats: core.floorStats,
   }
   state.data = data
   states.set(net, state)
@@ -689,6 +826,7 @@ interface JunctionCore {
   stopMap: Map<number, number> | null
   /** 範囲計算: median を書き換えたエッジID */
   medianIds: number[] | null
+  floorStats: { concave: number; fallback: number; cornerFallback: number }
 }
 
 function computeJunctionCore(net: RoadNetwork, area?: JunctionArea): JunctionCore {
@@ -867,6 +1005,7 @@ function* computeJunctionCoreSteps(
     }
   }
   const junctions: RawJunction[] = []
+  const floorStats = { concave: 0, fallback: 0, cornerFallback: 0 }
   const armOf = new Map<number, JunctionArm>() // edge.id * 2 + (atStart ? 0 : 1)
   // 中央分離帯の側は歩道がないので、口の判定で歩道の外端として相手にしない
   const { median, medianIds } = yield* findMediansSteps(net, area)
@@ -1018,12 +1157,31 @@ function* computeJunctionCoreSteps(
       }
     }
     for (const m of members) hullPts.push({ x: m.x, y: m.y, z: m.z, arm: -1, side: 0 })
-    const hull = convexHull(hullPts)
+    // 床の輪郭: 腕の縁線の交点を角とする凹多角形（P1）。自己交差する・
+    // 交差点の中の道路やノードを切り落とす場合は従来の凸包に戻す
+    const faces = arms.map((a, i) => floorFace(a.edge, a.atStart, a.mouth, a.hw, i))
+    const concave = buildConcaveRing(
+      { x: cx, z: cz },
+      faces,
+      hullPts.filter((p) => p.arm < 0),
+    )
     const ring: number[] = []
-    for (const i of hull) ring.push(hullPts[i].x, hullPts[i].y, hullPts[i].z)
+    let pairs: FloorCornerPair[]
+    if (concave) {
+      floorStats.concave++
+      floorStats.cornerFallback += concave.cornerFallback
+      for (const p of concave.ring) ring.push(p.x, p.y, p.z)
+      pairs = concave.pairs
+    } else {
+      floorStats.fallback++
+      const hull = convexHull(hullPts)
+      for (const i of hull) ring.push(hullPts[i].x, hullPts[i].y, hullPts[i].z)
+      pairs = hull.map((h, k) => ({ u: hullPts[h], v: hullPts[hull[(k + 1) % hull.length]], c: null }))
+    }
     // 歩道の角: 床の縁で、別の腕の角どうしが隣り合う所。
-    // ただし角の四角が他の車道に被る所（凸包の縁が近くの別交差点・合流路の車道を横切る所）と、
-    // 四角がねじれる（蝶結びになる）所には作らない。コンクリートの板が車道の中に浮くのを防ぐ
+    // ただし角の四角が他の車道に被る所（床の縁が近くの別交差点・合流路の車道を横切る所）と、
+    // 四角がねじれる（蝶結びになる）所には作らない。コンクリートの板が車道の中に浮くのを防ぐ。
+    // 凹多角形では弦と交点の間の三角形も歩道の角として埋める（床から切り取った凹部）
     const corners: number[] = []
     const candList = [...candAll].filter((id) => net.edgeById(segIndex.edgeId[id])?.kind !== 'service')
     const segCross = (
@@ -1036,10 +1194,11 @@ function* computeJunctionCoreSteps(
       const d3 = d(ax, az, bx, bz, cx2, cz2), d4 = d(ax, az, bx, bz, dx, dz)
       return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
     }
-    for (let k = 0; k < hull.length; k++) {
-      const u = hullPts[hull[k]]
-      const v = hullPts[hull[(k + 1) % hull.length]]
+    for (const pair of pairs) {
+      const u = pair.u
+      const v = pair.v
       if (u.arm < 0 || v.arm < 0 || u.arm === v.arm) continue
+      if (Math.hypot(u.x - v.x, u.z - v.z) > 60) continue
       const au = arms[u.arm], av = arms[v.arm]
       if (au.walk <= 0 && av.walk <= 0) continue
       const uo = offsetAt(au.edge, au.atStart, au.mouth, u.side * (au.hw + au.walk))
@@ -1058,6 +1217,22 @@ function* computeJunctionCoreSteps(
       }
       if (over) continue
       corners.push(u.x, u.y, u.z, uo.x, uo.y, uo.z, vo.x, vo.y, vo.z, v.x, v.y, v.z)
+      // 弦と縁線交点の間の三角形（凹部）。四角と弦の反対側にあり、
+      // 他の車道に被らない所だけ、退化した四角（4点目=交点）として足す
+      const c = pair.c
+      if (c) {
+        const sideOf = (p: { x: number; z: number }) =>
+          (v.x - u.x) * (p.z - u.z) - (v.z - u.z) * (p.x - u.x)
+        const triArea = Math.abs(sideOf(c)) / 2
+        const gx = (u.x + v.x + c.x) / 3, gy = (u.y + v.y + c.y) / 3, gz = (u.z + v.z + c.z) / 3
+        if (
+          triArea > 0.1 &&
+          sideOf(c) * sideOf(uo) < 0 &&
+          !hitsSegs(segIndex, candList, gx, gy, gz, -0.2)
+        ) {
+          corners.push(u.x, u.y, u.z, v.x, v.y, v.z, c.x, c.y, c.z, c.x, c.y, c.z)
+        }
+      }
     }
     junctions.push({ x: cx, y: cy, z: cz, ring, arms, corners, signal: clusterSignal[ci], midblock: false })
   }
@@ -1069,6 +1244,7 @@ function* computeJunctionCoreSteps(
     const connected = new Set<number>(n.arms.map((a) => a.edge.id))
     const arms: JunctionArm[] = []
     const hullPts: { x: number; y: number; z: number }[] = [{ x: n.x, y: n.y, z: n.z }]
+    const faces: FloorFace[] = []
     n.arms.forEach((a, idx) => {
       const e = a.edge
       const pi = n.branchOf[idx]
@@ -1086,15 +1262,47 @@ function* computeJunctionCoreSteps(
       arms.push(arm)
       armOf.set(e.id * 2 + (a.atStart ? 0 : 1), arm)
       for (const side of [-1, 1]) hullPts.push(offsetAt(e, a.atStart, mouth, side * hw))
+      faces.push(floorFace(e, a.atStart, mouth, hw, arms.length - 1))
+      // 分かれていく道路の根元の面。口と本線の面だけだと輪郭が口先の細片になり、
+      // 根元から口までの楔（切った帯の跡とゴア）が床から外れてしまう
+      const root = floorFace(e, a.atStart, 0, hw, -1)
+      root.cx -= root.dx
+      root.cz -= root.dz
+      root.dx = -root.dx
+      root.dz = -root.dz
+      faces.push(root)
       // 束の主（本線）の、同じ所までの車道
       const p = n.arms[pi]
       const pt = Math.min(mouth, p.edge.length / 2)
       for (const side of [-1, 1]) hullPts.push(offsetAt(p.edge, p.atStart, pt, side * (p.edge.width / 2)))
+      // 本線の面は輪郭に入れない。本線の帯は切っていないので床で覆う必要がなく、
+      // 入れると本線の車道の上にまで舗装の板が張る。口は本線の車道から
+      // 外れた所で決まるため、本線との間のゴアの残りは細い三角形だけになる
     })
     if (!arms.length) continue
+    // 交差点と同じく凹多角形（P1）。本線の帯は切っていないのでノードの包含は求めない。
+    // 凸包より大きくなる輪郭（交点の突き出し）は凸包に戻す
     const hull = convexHull(hullPts)
+    const hullArea = Math.abs(hull.reduce((s, h, k) => {
+      const p = hullPts[h], q = hullPts[hull[(k + 1) % hull.length]]
+      return s + p.x * q.z - q.x * p.z
+    }, 0)) / 2
+    const concave = buildConcaveRing({ x: n.x, z: n.z }, faces, [{ x: n.x, z: n.z }])
     const ring: number[] = []
-    for (const i of hull) ring.push(hullPts[i].x, hullPts[i].y, hullPts[i].z)
+    const concaveArea = concave
+      ? Math.abs(concave.ring.reduce((s, p, k) => {
+          const q = concave.ring[(k + 1) % concave.ring.length]
+          return s + p.x * q.z - q.x * p.z
+        }, 0)) / 2
+      : Infinity
+    if (concave && concaveArea <= hullArea * 1.05 + 1) {
+      floorStats.concave++
+      floorStats.cornerFallback += concave.cornerFallback
+      for (const p of concave.ring) ring.push(p.x, p.y, p.z)
+    } else {
+      floorStats.fallback++
+      for (const i of hull) ring.push(hullPts[i].x, hullPts[i].y, hullPts[i].z)
+    }
     junctions.push({ x: n.x, y: n.y, z: n.z, ring, arms, corners: [], signal: false, midblock: false })
   }
 
@@ -1158,7 +1366,7 @@ function* computeJunctionCoreSteps(
   jnodes.length = 0
   clusterSignal.length = 0
 
-  return { junctions, trimStart, trimEnd, stopEnd, median, walkBlock, trimMap, stopMap, medianIds }
+  return { junctions, trimStart, trimEnd, stopEnd, median, walkBlock, trimMap, stopMap, medianIds, floorStats }
 }
 
 /**

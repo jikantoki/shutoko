@@ -152,4 +152,65 @@ function armOf(net: RoadNetwork, edgeId: number, atStart: boolean) {
   }
 }
 
+// ---- 7. 凹多角形の床（2026-12-26 P1）: 凹部に舗装が張り出さない ----
+{
+  const ringArea = (ring: Float32Array): number => {
+    let a = 0
+    const n = ring.length / 3
+    for (let i = 0; i < n; i++) {
+      const k = (i + 1) % n
+      a += ring[i * 3] * ring[k * 3 + 2] - ring[k * 3] * ring[i * 3 + 2]
+    }
+    return Math.abs(a) / 2
+  }
+  // T字: 北東の凹部（幹線の北縁と従道路の東縁の交点の外側）は床に入らない。
+  // 凸包のときは弦の内側として床に入っていた点
+  const tNet = makeNet((road) => {
+    road([[-150, 0], [0, 0]], 'trunk', 4)
+    road([[0, 0], [150, 0]], 'trunk', 4)
+    road([[0, 0], [0, 150]], 'tertiary', 2)
+  })
+  const tJ = junctionsOf(tNet)
+  assert(tJ.containsJunction(0, 0), 'T字凹部: 中心は床の中')
+  assert(!tJ.containsJunction(6, 8), 'T字凹部: 北東の凹部は床の外')
+  assert(tJ.floorStats.concave >= 1 && tJ.floorStats.fallback === 0, `T字凹部: 凹多角形で作れている（${JSON.stringify(tJ.floorStats)}）`)
+
+  // 斜交: 凸包（約535m²）より床が小さい
+  const sNet = makeNet((road) => {
+    road([[-150, 0], [0, 0]], 'trunk', 4)
+    road([[0, 0], [150, 0]], 'trunk', 4)
+    road([[-96, -115], [0, 0]], 'secondary', 2)
+    road([[0, 0], [96, 115]], 'secondary', 2)
+  })
+  const sJ = junctionsOf(sNet)
+  const sArea = Math.max(...sJ.junctions.map((j) => ringArea(j.ring)))
+  assert(sArea < 480, `斜交: 床面積が凸包より小さい（${sArea.toFixed(1)}m²）`)
+  assert(sJ.junctions.every((j) => j.ring.length < 9 || sJ.containsJunction(j.x, j.z)), '斜交: 中心は床の中')
+
+  // 上下線分離: 凹多角形で作れ、床が中央分離帯の先まで張り出さない
+  const dNet = makeNet((road) => {
+    road([[-180, -6], [0, -6]], 'trunk', 2, { oneway: true })
+    road([[0, -6], [180, -6]], 'trunk', 2, { oneway: true })
+    road([[180, 6], [0, 6]], 'trunk', 2, { oneway: true })
+    road([[0, 6], [-180, 6]], 'trunk', 2, { oneway: true })
+    road([[0, -150], [0, -6]], 'tertiary', 2)
+    road([[0, -6], [0, 6]], 'tertiary', 2)
+    road([[0, 6], [0, 150]], 'tertiary', 2)
+  })
+  const dJ = junctionsOf(dNet)
+  assert(dJ.floorStats.concave >= 1, `上下線分離: 凹多角形で作れている（${JSON.stringify(dJ.floorStats)}）`)
+  assert(!dJ.containsJunction(30, 0), '上下線分離: 離れた中央分離帯は床の外')
+
+  // 分岐: 床は分かれていく道路の回廊だけで、本線の車道の上には張らない
+  const fNet = makeNet((road) => {
+    road([[-180, 0], [0, 0]], 'trunk', 4, { oneway: true })
+    road([[0, 0], [180, 0]], 'trunk', 4, { oneway: true })
+    road([[0, 0], [170, 46]], 'trunk', 2, { oneway: true, link: true })
+  })
+  const fJ = junctionsOf(fNet)
+  assert(fJ.floorStats.concave >= 1 && fJ.floorStats.fallback === 0, `分岐: 凹多角形で作れている（${JSON.stringify(fJ.floorStats)}）`)
+  assert(!fJ.containsJunction(20, 0), '分岐: 本線の車道の上は床の外')
+  assert(fJ.containsJunction(20, 5.4), '分岐: 分かれていく道路の根元は床の中')
+}
+
 console.log('all junction tests passed')
