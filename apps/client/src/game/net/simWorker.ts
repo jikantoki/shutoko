@@ -20,7 +20,7 @@
  */
 import {
   RoadNetwork, TrafficSim, CongestionTracker, SignalPriority, decodeNetwork, encodeSimsNear,
-  encodeCongestionDelta, OFFLINE_TRAFFIC_MAX, sanitizeMobCount,
+  encodeCongestionDelta, MOB_ENTITY_CAP, OFFLINE_TRAFFIC_MAX, sanitizeMobCount,
   type Ghost, type NetworkData, type NetworkTilesManifest, type SignalUpdate, type VehicleState,
 } from '@shutoko/shared'
 import {
@@ -38,7 +38,8 @@ type InMsg =
 let sim: TrafficSim | null = null
 /** 一般道の MOB（首都高の台数の 0.8 倍） */
 let ground: TrafficSim | null = null
-/** 自転車 MOB（首都高の台数の 5/3 倍。既定1500台なら2500台。サーバー既定5000台の半分に当たる。オフライン既定はサーバー既定の変更に連動させていない） */
+/** 自転車 MOB（首都高の台数の 5/3 倍。既定1500台なら2500台。オフライン既定はサーバー既定30,000台の変更に連動させていない。
+ * 実体上限8,000台を超えた分はサーバーと同じく遠方を密度で持つ。既定2,500台では全部実体） */
 let bicycle: TrafficSim | null = null
 let net: RoadNetwork | null = null
 /** 部分構築時のID変換アダプタ（全域構築フォールバック時は null＝IDは全域のまま） */
@@ -97,7 +98,7 @@ function installSims(built: RoadNetwork, nextGraph: OfflineGraph | null, transfe
   const count = mobCount
   sim = new TrafficSim(net, { count })
   ground = new TrafficSim(net, { count: Math.round(count * 0.8), mode: 'ground', idBase: 1_000_000 })
-  bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000 })
+  bicycle = new TrafficSim(net, { count: Math.round((count * 5) / 3), mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle })
   signalPriority = new SignalPriority(net)
   // 渋滞方向優先（感応制御）の需要は一般道MOBの待ち行列から取る（サーバーと同じ）
   signalPriority.demandProvider = () => ground!.signalQueueDemand()

@@ -37,7 +37,7 @@
  *   GZ_CACHE_DIR   配信データの gzip 済みファイルを置くフォルダ（既定 一時フォルダ/shutoko-gz）
  *   TRAFFIC_COUNT  首都高の MOB の台数（見た目台数。既定 50000、上限 150000。実体は8000台までで遠方は密度）
  *   GROUND_TRAFFIC 一般道の MOB の台数（見た目台数。既定 200000、上限 850000。実体は16000台までで遠方は密度）
- *   BICYCLE_TRAFFIC 自転車 MOB の台数（既定 30000、上限 30000。一般道の左端を時速15〜30kmで走る）
+ *   BICYCLE_TRAFFIC 自転車 MOB の台数（見た目台数。既定 30000、上限 30000。実体は8000台までで遠方は密度。一般道の左端を時速15〜30kmで走る）
  *                  上限を超えた分は上限に丸め、数値として読めない場合は既定値で起動する
  *   START_HOUR     起動したときのゲーム内の時刻（0〜24、既定 17 = 夕方）
  *   DAY_MINUTES    ゲーム内の1日が現実の何分か（既定 20。0 にすると時刻が止まる）
@@ -235,8 +235,9 @@ boot.mark('traffic-express', TRAFFIC_COUNT, sim.vehicles.length)
 const ground = new TrafficSim(net, { count: GROUND_TRAFFIC, mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground, sharedDensity: useDensityThread })
 boot.mark('traffic-ground', GROUND_TRAFFIC, ground.vehicles.length)
 // 自転車 MOB（番号は 200万から。一般道の左端を走り、首都高・橋・トンネルには入らない。
-// 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない）
-const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000 })
+// 車とは別シミュレーションなので、車は自転車の右を追い越せて渋滞の原因にならない。
+// 2026-12-26から車と同じく遠方は密度・近傍だけ実体（実体上限8000台））
+const bicycle = new TrafficSim(net, { count: BICYCLE_TRAFFIC, mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle, sharedDensity: useDensityThread })
 boot.mark('traffic-bicycle', BICYCLE_TRAFFIC, bicycle.vehicles.length)
 // 信号優先制御（自動運転車の接近でサーバーが位相をずらす。MOB も同じ実効色を見る）
 const signalPriority = new SignalPriority(net)
@@ -258,7 +259,7 @@ let densityThreadOk = useDensityThread
 function beginDensitySteps(): void {
   if (!densityThreadOk) return
   const fresh: DensityField[] = []
-  for (const s of [sim, ground]) if (s.densityField && !densityLinked.has(s.densityField)) fresh.push(s.densityField)
+  for (const s of [sim, ground, bicycle]) if (s.densityField && !densityLinked.has(s.densityField)) fresh.push(s.densityField)
   if (fresh.length) {
     for (const f of fresh) densityLinked.add(f)
     startDensityThread(fresh, (reason) => {
@@ -268,6 +269,7 @@ function beginDensitySteps(): void {
   }
   sim.beginDensityStep()
   ground.beginDensityStep()
+  bicycle.beginDensityStep()
 }
 // ---- 管理画面（/admin・/analysis） ----
 // 入れるのは、環境変数 ADMIN_USERS に書いたユーザーIDのオンラインアカウントだけ。
@@ -658,7 +660,7 @@ const http = createServer((req, res) => {
           mobLod: {
             near: sim.lodCounts.near + ground.lodCounts.near + bicycle.lodCounts.near,
             mid: sim.lodCounts.mid + ground.lodCounts.mid + bicycle.lodCounts.mid,
-            far: sim.lodCounts.far + ground.lodCounts.far + bicycle.lodCounts.far + Math.round(sim.densityCount + ground.densityCount),
+            far: sim.lodCounts.far + ground.lodCounts.far + bicycle.lodCounts.far + Math.round(sim.densityCount + ground.densityCount + bicycle.densityCount),
           },
         }),
       ),

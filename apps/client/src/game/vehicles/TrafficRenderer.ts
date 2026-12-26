@@ -57,7 +57,7 @@ import { contactShadowAlpha, contactShadowScale, nextFarState, nextPlateState, }
  * ずっと少なく、あふれた分は描画を省くだけでシミュレーションには影響しない。
  */
 const TOTAL_CAPACITY = 3200
-/** 自転車は台数が多い（既定5000台）ので車とは別に確保する */
+/** 自転車は見た目台数が多い（既定30,000台。実体は近傍だけ）ので車とは別に確保する */
 const BICYCLE_CAPACITY = 400
 /** 車種ごとの容量（weight 比で配分し、最低でもこれだけ確保する） */
 function capacityFor(type: number): number {

@@ -426,7 +426,8 @@ onBeforeUnmount(() => {
             {{ MOB_COUNT_MAX.ground.toLocaleString() }} 台（車合計 {{ MOB_CAR_COUNT_MAX.toLocaleString() }} 台）・自転車
             {{ MOB_COUNT_MAX.bicycle.toLocaleString() }} 台（全体 {{ MOB_TOTAL_COUNT_MAX.toLocaleString() }} 台）です。
             1台ずつ動かす実体は首都高 {{ MOB_ENTITY_CAP.express.toLocaleString() }} 台・一般道
-            {{ MOB_ENTITY_CAP.ground.toLocaleString() }} 台までで、プレイヤー近傍だけを実体にし、遠方は密度で持ちます。
+            {{ MOB_ENTITY_CAP.ground.toLocaleString() }} 台・自転車 {{ MOB_ENTITY_CAP.bicycle.toLocaleString() }} 台までで、
+            プレイヤー近傍だけを実体にし、遠方は密度で持ちます。
             上限まで上げると全線が重い渋滞になるため、現実の密度感は一般道22万〜44万台＋首都高1.4万〜3.5万台が目安です。
             既定は首都高 {{ MOB_COUNT_DEFAULT.express.toLocaleString() }} 台・一般道
             {{ MOB_COUNT_DEFAULT.ground.toLocaleString() }} 台・自転車 {{ MOB_COUNT_DEFAULT.bicycle.toLocaleString() }} 台で、

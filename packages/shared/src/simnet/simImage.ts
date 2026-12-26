@@ -20,8 +20,10 @@ import { primeTrafficSliceTable, type DensityStatics } from '../density.ts'
 import { primeCongestionGeom, type CongestionGeom } from '../congestion.ts'
 import { SimRoadNetwork, type SimNetworkInfo, type SimStore } from './simNetwork.ts'
 
-/** 区画の増減・型・意味を変えたら上げる（古いキャッシュは読まれず、作り直される） */
-export const SIM_IMAGE_VERSION = 1
+/** 区画の増減・型・意味を変えたら上げる（古いキャッシュは読まれず、作り直される）。
+ * 版2（2026-12-26）: 自転車の密度表（density.bicycle.*）を追加したため、
+ * 版1のキャッシュは読まずに作り直す（初回起動だけ構築が重くなる） */
+export const SIM_IMAGE_VERSION = 2
 const MAGIC = 'SHSIMNET'
 const FIXED_HEADER = 32
 const ALIGN = 64
@@ -192,7 +194,7 @@ function primeStatics(net: RoadNetwork, image: SimImage, geom: EdgeGeomCache): v
     const p = group<TrafficPools>(sections, `pool.${mode}.`)
     return { pool: p.pool, entries: p.entries ?? p.pool, weights: p.weights, density: density ? group<DensityStatics>(sections, `density.${mode}.`) : null }
   }
-  primeTrafficPools(net, { motorway: pools('motorway', true), ground: pools('ground', true), bicycle: pools('bicycle', false) })
+  primeTrafficPools(net, { motorway: pools('motorway', true), ground: pools('ground', true), bicycle: pools('bicycle', true) })
 }
 
 /** 抜き打ちイベントの候補（停車・到達できる下道）の番号と名前 */

@@ -215,7 +215,7 @@ export function buildSimImage(input: Uint8Array, opts: BuildSimImageOptions = {}
     const pools = trafficPools(net, mode)
     poolSize += pools.pool.length
     add(`pool.${mode}.`, pools, pools.entries === pools.pool ? ['entries'] : [])
-    if (mode !== 'bicycle') add(`density.${mode}.`, buildDensityStatics(net, pools.pool, mode))
+    add(`density.${mode}.`, buildDensityStatics(net, pools.pool, mode))
   }
   phase('spawn-density', A, poolSize)
   add('congestion.', congestionGeom(net), ['length'])

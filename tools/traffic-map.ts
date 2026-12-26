@@ -203,7 +203,7 @@ console.log(`network 読み込み+構築 ${((performance.now() - tLoad) / 1000).
 
 const sim = new TrafficSim(net, { count: counts[0], entityCap: MOB_ENTITY_CAP.express, seed })
 const ground = new TrafficSim(net, { count: counts[1], mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground, seed })
-const bicycle = new TrafficSim(net, { count: counts[2] ?? 0, mode: 'bicycle', idBase: 2_000_000, seed })
+const bicycle = new TrafficSim(net, { count: counts[2] ?? 0, mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle, seed })
 const signalPriority = new SignalPriority(net)
 signalPriority.demandProvider = () => ground.signalQueueDemand()
 ground.signalControl = signalPriority.control

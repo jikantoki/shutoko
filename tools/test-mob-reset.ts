@@ -79,7 +79,7 @@ sim.resetAll()
 const idsThird = sim.vehicles.filter((v) => v.active).map((v) => v.id)
 assert(idsThird.every((id) => !idsSecond.has(id)), '2回目の全削除でも番号が前回と重ならない')
 
-// 自転車（密度化しない区分）も全削除＋再出現の対象
+// 自転車（2026-12-26から密度化する区分）も全削除＋再出現の対象
 const bicycle = new TrafficSim(net, { count: 500, mode: 'bicycle', idBase: 2_000_000 })
 bicycle.setFocus([{ x: 250, z: 0 }])
 for (let i = 0; i < 50; i++) bicycle.step(0.1)

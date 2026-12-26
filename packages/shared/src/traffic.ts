@@ -264,7 +264,8 @@ export interface TrafficOptions {
   /**
    * 実体（Vehicle）として持つ上限。count がこれを超えると、超えた分と
    * プレイヤーから遠い実体は密度モデル（density.ts）で持つ。
-   * 省略すると count 全部を実体で持つ（従来どおり。自転車は密度化しない）
+   * 省略すると count 全部を実体で持つ（従来どおり。自転車も entityCap を
+   * 渡せば車と同じく遠方は密度で持つ。2026-12-26）
    */
   entityCap?: number
   seed?: number
@@ -498,7 +499,7 @@ export interface TrafficPools {
   entries: Int32Array
   /** pool の重み（長さ×車線×種別）の累積。二分探索で引く */
   weights: Float64Array
-  /** 密度モデルの表（自転車・まだ作っていないときは null） */
+  /** 密度モデルの表（まだ作っていないときは null） */
   density: DensityStatics | null
 }
 export type TrafficMode = 'motorway' | 'ground' | 'bicycle'
@@ -801,7 +802,7 @@ export class TrafficSim {
       if (this.mode === 'motorway' && t.name === 'moped') return
       for (let k = 0; k < t.weight; k++) this.typeTable.push(i)
     })
-    this.entityCap = this.mode === 'bicycle' ? Infinity : (opts.entityCap ?? Infinity)
+    this.entityCap = opts.entityCap ?? Infinity
     this.setCount(opts.count)
     this.scatter()
   }
@@ -953,9 +954,8 @@ export class TrafficSim {
     return this.density !== null && (this.apparentTarget > this.entityCap || this.density.total > 0.5)
   }
 
-  /** 密度モデルを用意する（対象は首都高・一般道の幹線だけ。自転車は密度化しない） */
+  /** 密度モデルを用意する（対象は幹線だけ。自転車は走れる幹線だけにセルがある） */
   private ensureDensity(): DensityField | null {
-    if (this.mode === 'bicycle') return null
     if (!this.density) this.density = new DensityField(this.net, this.pool, this.mode, this.densityStatics ?? undefined, this.sharedDensity)
     return this.density
   }
@@ -1200,8 +1200,9 @@ export class TrafficSim {
       let want = Math.floor(cell.count)
       if (want <= 0) continue
       const edge = this.net.allEdgeById(cell.edge)!
-      // 車線ごとに置ける台数（車間9m以上を空ける）
-      const perLane = Math.max(1, Math.floor((cell.s1 - cell.s0) / 9))
+      // 車線ごとに置ける台数（車は車間9m以上、自転車は左端1列で詰まり車間4.5m以上を空ける）
+      const spacing = this.mode === 'bicycle' ? 4.5 : 9
+      const perLane = Math.max(1, Math.floor((cell.s1 - cell.s0) / spacing))
       want = Math.min(want, perLane * cell.lanes, budget)
       let placed = 0
       for (let k = 0; k < want; k++) {
@@ -1214,7 +1215,9 @@ export class TrafficSim {
         let blocked = false
         if (list) {
           for (const o of list) {
-            if (Math.abs(o.s - s) < 8 + TYPE_LENGTH[o.type]) {
+            // 自転車は停止時車間（IDM_S0）ぶん空けば置ける。車は従来どおり8m＋車長
+            const need = this.mode === 'bicycle' ? IDM_S0 + TYPE_LENGTH[o.type] : 8 + TYPE_LENGTH[o.type]
+            if (Math.abs(o.s - s) < need) {
               blocked = true
               break
             }
@@ -1279,7 +1282,7 @@ export class TrafficSim {
       const room = Math.max(0, lead.s - TYPE_LENGTH[lead.type] - back.s - IDM_S0)
       back.v = Math.min(back.v, Math.sqrt(lead.v * lead.v + 2 * IDM_B * room))
     }
-    if (this.mode === 'ground' && (e.signal >= 0 || e.stopSign)) {
+    if (this.mode !== 'motorway' && (e.signal >= 0 || e.stopSign)) {
       const toLine = this.geom.length[v.edge] - v.s - this.stopLine[v.edge]
       if (toLine > 0 && (e.signal < 0 || this.signalColor(e) !== 0)) v.v = Math.min(v.v, Math.sqrt(2 * IDM_B * toLine))
     }
@@ -1713,7 +1716,6 @@ export class TrafficSim {
 
   /** トリップ終了までの距離（指数分布。密度側の漏れ率と平均を揃える） */
   private sampleTripEndOdo(): number {
-    if (this.mode === 'bicycle') return Infinity
     return -Math.log(1 - this.rng()) * MOB_TRIP_MEAN_M[this.mode]
   }
 
@@ -1767,7 +1769,8 @@ export class TrafficSim {
     if (!c) return 0
     let entities = 0
     for (let lane = 0; lane < c.simLanes; lane++) entities += this.lanesMap.get(laneKey(id, lane))?.length ?? 0
-    const jam = (c.length * c.simLanes) / 8
+    // 自転車は左端1列・詰まり車間4.5mで数える（密度側と同じ）
+    const jam = this.mode === 'bicycle' ? c.length / 4.5 : (c.length * c.simLanes) / 8
     const ratio = (jam > 0 ? entities / jam : 0) + (this.density?.edgeJamRatio(id) ?? 0)
     const q = ratio / ROUTE_CONGESTION_HALF_JAM_RATIO
     return 1 / (1 + q * q)
@@ -1777,6 +1780,10 @@ export class TrafficSim {
     const n = e.next
     if (n.length === 0) return -1
     if (this.mode === 'bicycle') {
+      // トリップ終了後、生活道路の終わりでは目的地到達として消える
+      // （密度側のトリップ終了・生活道路への出口と平均長を揃える。2026-12-26）
+      const tripDone = v !== undefined && v.tripEndOdo !== undefined && (v.odo ?? 0) >= v.tripEndOdo
+      if (tripDone && !MAJOR_KINDS.includes(e.kind)) return -1
       // 自転車は首都高・橋・トンネル・ランプ・施設内の道へは進まない。
       // 進める先がなければ出口で消えて、別の場所から出し直す
       const ok = n.filter((id) => {
@@ -1795,8 +1802,10 @@ export class TrafficSim {
         if (!c || e.banned(id, this.hour)) { w[i] = total; continue }
         const a1 = this.geom.startAng[id]
         const straight = Math.cos(a1 - a0) > 0.85
-        // 幹線を主に走り、生活道路へはときどき曲がる（ママチャリらしい寄り道）
-        const kindW = MAJOR_KINDS.includes(c.kind) ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.25
+        // 幹線を主に走り、生活道路へはときどき曲がる（ママチャリらしい寄り道）。
+        // トリップ終了後は生活道路へ曲がって目的地に着く（一般道の車と同じ考え方）
+        const major = MAJOR_KINDS.includes(c.kind)
+        const kindW = tripDone ? (major ? 0.02 : 5) : major ? (c.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.25
         w[i] = total += (straight ? 5 : 1) * kindW
       }
       if (total <= 0) return -1

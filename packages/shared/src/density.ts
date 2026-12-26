@@ -15,7 +15,11 @@
  *
  * セルは対象エッジ（首都高・一般道の幹線）だけに作る。生活道路へ曲がる分は
  * 密度側では出口として扱い、幹線へ戻す（経路選択の重みでは全体の0.4%程度）。
- * 自転車は密度化しない（左端を走る実体のまま。台数の上限は3万台）。
+ * 自転車も2026-12-26から同じ方式で密度化する（セルは自転車が走れる幹線だけ。
+ * 首都高・橋・トンネル・ランプ・施設内の道にはセルを作らず、そちらへの流れも
+ * 経路重み0で作らない。生活道路へ曲がる分は出口として幹線へ戻す。
+ * 左端1列として数え、自由速度・詰まり車間・容量・トリップ長は自転車用の値
+ * （densityStep.ts）を使う。実体化した自転車は必ず lane 0 に置く）
  *
  * セル上限は jam の85%で統一する（流入・初期配置・実体戻し）。短いエッジが
  * 環状に並ぶ格子では全セルが上限に張り付くと受け入れゼロで固定されるため、
@@ -23,12 +27,12 @@
  * 戻す漏れ口を開く（DENSITY_DEADLOCK_* のコメント参照。台数は保存する）。
  */
 import {
-  CAPACITY_PER_LANE, DENSITY_CELL_CAP_RATIO, DYN, D_COUNT, D_JAM, D_LANES, D_RHO, D_STUCK, DensityStepper, FIX, F_CAP, F_FREE_RATE, F_GATE_AT, F_GREEN,
-  F_JAM, F_LIMIT, F_RHO, F_TRIP, GATE_NONE, GATE_STOP, JAM_SPACING_M, MEAN_DESIRE, MOB_TRIP_MEAN_M, SLICE_LISTS, SUMS, S_ACTIVE, S_BACKLOG,
+  BICYCLE_MEAN_CRUISE_MS, CAPACITY_PER_LANE, DENSITY_CELL_CAP_RATIO, DENSITY_JAM_SPACING_M, DYN, D_COUNT, D_JAM, D_LANES, D_RHO, D_STUCK, DensityStepper, FIX, F_CAP, F_FREE_RATE, F_GATE_AT, F_GREEN,
+  F_JAM, F_LIMIT, F_RHO, F_TRIP, GATE_NONE, GATE_STOP, MEAN_DESIRE, MOB_TRIP_MEAN_M, SLICE_LISTS, SUMS, S_ACTIVE, S_BACKLOG,
   S_COMPACTED_AT, S_EPOCH, S_STEP_MS, S_TOTAL, type DensityStepMemory,
 } from './densityStep.ts'
 import { MAJOR_KINDS, SIGNAL_CYCLE, roadKindWeight, type Edge, type RoadNetwork } from './network.ts'
-import { edgeGeom } from './traffic.ts'
+import { bicycleAllowed, edgeGeom } from './traffic.ts'
 
 export {
   DENSITY_CELL_CAP_RATIO, DENSITY_DEADLOCK_DELAY_SEC, DENSITY_DEADLOCK_LEAK_PER_SEC, DENSITY_DEADLOCK_RELEASE_RATIO, DENSITY_DEADLOCK_STUCK_RATIO,
@@ -205,7 +209,7 @@ export class DensityField {
   private ahead: { dt: number; time: number; slice: number; slices: number; running: boolean } | null = null
 
   /** shared にすると、別スレッドと共有できる場所（SharedArrayBuffer）に状態を置く */
-  constructor(net: RoadNetwork, edgeList: Edge[] | Int32Array, mode: 'motorway' | 'ground', statics?: DensityStatics, shared = false) {
+  constructor(net: RoadNetwork, edgeList: Edge[] | Int32Array, mode: 'motorway' | 'ground' | 'bicycle', statics?: DensityStatics, shared = false) {
     const st = (this.st = statics ?? buildDensityStatics(net, edgeList, mode))
     const cells = (this.cellCount = st.edgeOf.length)
     const room = (bytes: number): ArrayBuffer => (shared ? (new SharedArrayBuffer(bytes) as unknown as ArrayBuffer) : new ArrayBuffer(bytes))
@@ -651,7 +655,7 @@ function gridKey(x: number, z: number): number {
 export function buildDensityStatics(
   net: RoadNetwork,
   edgeList: Edge[] | Int32Array,
-  mode: 'motorway' | 'ground',
+  mode: 'motorway' | 'ground' | 'bicycle',
 ): DensityStatics {
   const table = sliceTable(net)
   // 分割の番 → 近い順に並べ、番ごとのセルがメモリ上で連続するようにする
@@ -689,7 +693,7 @@ export function buildDensityStatics(
     const binLen = e.length / nb
     // 首都高は入口（手前につながる道がない本線・入口ランプ）から戻し、
     // 一般道は幹線のどこからでも戻す（実体のスポーンと同じ考え方）
-    const isSource = mode === 'ground' || e.prev.length === 0
+    const isSource = mode !== 'motorway' || e.prev.length === 0
     const m = e.pointCount - 1
     const dx = e.px(m) - e.px(0)
     const dz = e.pz(m) - e.pz(0)
@@ -698,9 +702,12 @@ export function buildDensityStatics(
     // 種別重みは平方根で弱める: 車線数でも既に幹線が重いため、生の重み
     // （trunk4倍）だと車線密度の高い都心へ発生が二重に集中していた
     // （実体のスポーンと同じ重み）
-    const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : Math.sqrt(roadKindWeight(e.kind))
-    const simLanes = e.simLanes
+    // 自転車のスポーン重みは長さだけ（trafficPools）なので、密度の配分も長さ比例に揃える
+    const kindW = mode === 'motorway' ? (e.link ? 0.3 : 1) : mode === 'bicycle' ? 1 : Math.sqrt(roadKindWeight(e.kind))
+    // 自転車は車線数によらず左端1列として数える（実体化も lane 0 だけ）
+    const simLanes = mode === 'bicycle' ? 1 : e.simLanes
     const limitMs = e.limit / 3.6
+    const freeSpeed = mode === 'bicycle' ? BICYCLE_MEAN_CRUISE_MS : limitMs * MEAN_DESIRE
     for (let b = 0; b < nb; b++) {
       const c = first + b
       st.edgeOf[c] = id
@@ -712,13 +719,13 @@ export function buildDensityStatics(
       st.s0[c] = binLen * b
       st.s1[c] = binLen * (b + 1)
       st.lanes[c] = simLanes
-      st.freeSpeed[c] = limitMs * MEAN_DESIRE
+      st.freeSpeed[c] = freeSpeed
       const f = c * FIX
       st.fix[f + F_RHO] = 1000 / (binLen * simLanes)
       st.fix[f + F_LIMIT] = limitMs
-      st.fix[f + F_FREE_RATE] = (limitMs * MEAN_DESIRE) / binLen
+      st.fix[f + F_FREE_RATE] = freeSpeed / binLen
       st.fix[f + F_CAP] = simLanes * CAPACITY_PER_LANE[mode]
-      st.fix[f + F_JAM] = (binLen * simLanes) / JAM_SPACING_M
+      st.fix[f + F_JAM] = (binLen * simLanes) / DENSITY_JAM_SPACING_M[mode]
       st.fix[f + F_TRIP] = 1 - Math.exp(-binLen / MOB_TRIP_MEAN_M[mode])
       // 信号・一時停止の容量制限は最後の区間だけにかける。青の始まりはオフセット込みの時刻で持つ
       const last = b === nb - 1
@@ -803,8 +810,19 @@ export function buildDensityStatics(
 }
 
 /** 実体の経路選択（TrafficSim.chooseNext）と同じ重み */
-function routeWeight(mode: 'motorway' | 'ground', e: Edge, ne: Edge): number {
+function routeWeight(mode: 'motorway' | 'ground' | 'bicycle', e: Edge, ne: Edge): number {
   if (mode === 'motorway') return ne.link && !e.link ? 1 : 3
+  if (mode === 'bicycle') {
+    // 実体（chooseNext）と同じく、走れない先（首都高・橋・トンネル・ランプ・
+    // 施設内の道）へは流れを作らない。生活道路はセルがないため出口になる
+    if (!bicycleAllowed(ne)) return 0
+    const m = e.pointCount - 1
+    const a0 = Math.atan2(e.pz(m) - e.pz(m - 1), e.px(m) - e.px(m - 1))
+    const a1 = Math.atan2(ne.pz(1) - ne.pz(0), ne.px(1) - ne.px(0))
+    const straight = Math.cos(a1 - a0) > 0.85
+    const kindW = MAJOR_KINDS.includes(ne.kind) ? (ne.kind === 'tertiary' && e.kind !== 'tertiary' ? 0.4 : 1) : 0.25
+    return (straight ? 5 : 1) * kindW
+  }
   const m = e.pointCount - 1
   const a0 = Math.atan2(e.pz(m) - e.pz(m - 1), e.px(m) - e.px(m - 1))
   const a1 = Math.atan2(ne.pz(1) - ne.pz(0), ne.px(1) - ne.px(0))

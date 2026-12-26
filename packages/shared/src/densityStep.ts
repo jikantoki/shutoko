@@ -11,6 +11,19 @@ import { wrapSignalCycle } from './network.ts'
 
 /** 詰まった状態の車間（m/台/車線。約125台/km/車線） */
 export const JAM_SPACING_M = 8
+/**
+ * 自転車の詰まった状態の車間（m/台。左端を1列で走るため車線は1つとして数える。
+ * 車長約1.85m＋停止時車間2.5m（IDM_S0）＝約4.35mを少し丸めた値）
+ */
+export const BICYCLE_JAM_SPACING_M = 4.5
+/** 区分ごとの詰まった状態の車間（m/台/列） */
+export const DENSITY_JAM_SPACING_M = { motorway: JAM_SPACING_M, ground: JAM_SPACING_M, bicycle: BICYCLE_JAM_SPACING_M } as const
+/**
+ * 自転車の平均巡航速度（m/s。ママチャリ65%・時速15〜22kmの平均18.5km/hと
+ * スポーツ35%・時速22〜30kmの平均26km/hの加重平均で約21.1km/h）。
+ * 密度側の自由速度は制限速度ではなくこれを使う（実体の巡航速度と同じ分布の平均）
+ */
+export const BICYCLE_MEAN_CRUISE_MS = (0.65 * 18.5 + 0.35 * 26) / 3.6
 /** 希望速度の倍率の平均（MOB_SPEED_DISTRIBUTION の期待値） */
 export const MEAN_DESIRE = 1.14
 /**
@@ -27,10 +40,20 @@ export const MEAN_DESIRE = 1.14
  * 15km/h に置く
  */
 export const WAVE_SPEED_KMH = 15
+/**
+ * 自転車の渋滞波の速度（km/h）。巡航約21km/h・詰まり密度約222台/km（車間4.5m）で、
+ * 密度約60台/km（車間約17m）までは巡航速度を保ち、それ以上で緩やかに落ちる形にする。
+ * 車と同じ15km/hにすると密度100台/km（車間10m）でもほぼ巡航速度のままになり、
+ * 左端1列の詰まりが密度側で見えなくなるため低めに置く
+ */
+export const BICYCLE_WAVE_SPEED_KMH = 8
+/** 区分ごとの渋滞波の速度（km/h） */
+export const DENSITY_WAVE_SPEED_KMH = { motorway: WAVE_SPEED_KMH, ground: WAVE_SPEED_KMH, bicycle: BICYCLE_WAVE_SPEED_KMH } as const
 /** 詰まった状態の密度（台/km/車線。JAM_SPACING_M から） */
 export const JAM_RHO = 1000 / JAM_SPACING_M
-/** 車線容量（台/秒/車線。首都高は合流・分岐の多い都市高速、一般道は信号交差点込みの実効値） */
-export const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43 } as const
+/** 車線容量（台/秒/車線。首都高は合流・分岐の多い都市高速、一般道は信号交差点込みの実効値。
+ * 自転車は左端1列で、三角型基本図の最大流量（密度約61台/km×巡航約21km/h＝約1,290台/時）に合わせる） */
+export const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43, bicycle: 0.36 } as const
 /**
  * MOB の平均トリップ長（m。OD-lite の目的地到達＝流れの漏れ口）。
  * 以前は一般道の車が目的地を持たず、直進優先＋幹線優先のランダムウォークで
@@ -46,9 +69,13 @@ export const CAPACITY_PER_LANE = { motorway: 0.55, ground: 0.43 } as const
  * 一般道6kmは都区内の平均的な車の移動距離の目安。首都高は出口選択の
  * 既存確率でも降りていくうえ、戻し先が入口に寄るため短くすると
  * 範囲端の入口に流入が集中して詰まる（15kmで実測し首都高の遅れが悪化）。
- * そのため30kmと長めにして、C1環状の循環を緩める程度に留める
+ * そのため30kmと長めにして、C1環状の循環を緩める程度に留める。
+ * 自転車（2026-12-26に密度化）は平均3km。実体側も同じ平均長の指数分布で
+ * トリップを終え、生活道路へ曲がって目的地に着く（traffic.ts chooseNext）。
+ * 密度側では生活道路への出口（経路重み0.25）でも抜けるため、車より短くても
+ * 幹線の密度が薄くなりすぎない
  */
-export const MOB_TRIP_MEAN_M = { motorway: 30000, ground: 6000 } as const
+export const MOB_TRIP_MEAN_M = { motorway: 30000, ground: 6000, bicycle: 3000 } as const
 /**
  * 混雑回避の経路選択の強さ。下流セルの jam 比がこの値のとき重みが半分になる。
  * 以前は経路選択が直進・種別だけの静的重みで、詰まった幹線へも同じ割合で
@@ -132,7 +159,7 @@ export const S_TOTAL = 0, S_BACKLOG = 1, S_ACTIVE = 2, S_COMPACTED_AT = 3, S_STE
 export const SUMS = 8
 
 export interface DensityStepMemory {
-  mode: 'motorway' | 'ground'
+  mode: 'motorway' | 'ground' | 'bicycle'
   cellCount: number
   // ---- 道路網で決まる値 ----
   fix: Float32Array
@@ -207,9 +234,12 @@ export class DensityStepper {
 
   /** 密度から平均速度を決める基本図（三角型。WAVE_SPEED_KMH のコメント参照） */
   private speedMs(rhoPerLaneKm: number, limitMs: number): number {
-    const free = limitMs * MEAN_DESIRE
+    const mode = this.m.mode
+    // 自転車の自由速度は制限速度ではなく巡航速度の平均（実体と同じ分布の平均）
+    const free = mode === 'bicycle' ? BICYCLE_MEAN_CRUISE_MS : limitMs * MEAN_DESIRE
     if (rhoPerLaneKm <= 1) return free
-    const congested = (WAVE_SPEED_KMH / 3.6) * ((JAM_RHO - rhoPerLaneKm) / rhoPerLaneKm)
+    const jamRho = 1000 / DENSITY_JAM_SPACING_M[mode]
+    const congested = (DENSITY_WAVE_SPEED_KMH[mode] / 3.6) * ((jamRho - rhoPerLaneKm) / rhoPerLaneKm)
     return Math.max(0.4, Math.min(free, congested))
   }
 
@@ -256,7 +286,12 @@ export class DensityStepper {
       const n = dyn[o + D_COUNT]
       const space = Math.max(0, dyn[o + D_JAM] * DENSITY_CELL_CAP_RATIO - n)
       // 供給流量: 下流が混むほど受け入れを絞り、渋滞を上流へ伝播させる（CTMの供給関数）
-      const supplyPerLane = Math.min(capPerLane, (WAVE_SPEED_KMH / 3.6) * Math.max(0, JAM_RHO - n * dyn[o + D_RHO]) / 1000)
+      const supplyPerLane = Math.min(
+        capPerLane,
+        (DENSITY_WAVE_SPEED_KMH[this.m.mode] / 3.6) *
+          Math.max(0, 1000 / DENSITY_JAM_SPACING_M[this.m.mode] - n * dyn[o + D_RHO]) /
+          1000,
+      )
       const receive = Math.min(space, dyn[o + D_LANES] * supplyPerLane * h)
       const d = dyn[o + D_DEMAND]
       dyn[o + D_DEMAND] = d > receive && d > 0 ? receive / d : 1

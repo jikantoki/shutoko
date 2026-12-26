@@ -38,7 +38,7 @@ const t0 = performance.now()
 const net = new RoadNetwork(load(), { simOnly: true })
 const sim = new TrafficSim(net, { count: counts[0], entityCap: MOB_ENTITY_CAP.express })
 const ground = new TrafficSim(net, { count: counts[1], mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
-const bicycle = new TrafficSim(net, { count: counts[2], mode: 'bicycle', idBase: 2_000_000 })
+const bicycle = new TrafficSim(net, { count: counts[2], mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle })
 const signals = new SignalPriority(net)
 signals.demandProvider = () => ground.signalQueueDemand()
 ground.signalControl = signals.control

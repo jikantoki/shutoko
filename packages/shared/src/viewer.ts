@@ -139,7 +139,11 @@ export function encodeViewerMob(net: RoadNetwork, sims: TrafficSim[]): ArrayBuff
       const dots = Math.min(4, Math.floor(cell.count / 3))
       for (let d = 0; d < dots && k < n; d++) {
         const sPos = cell.s0 + ((cell.s1 - cell.s0) * (d + 0.5)) / dots
-        const lat = RoadNetwork.laneOffset(e, Math.min(d % cell.lanes, e.simLanes - 1))
+        // 自転車の密度分も実体と同じく道路の左端に出す
+        const lat =
+          sim.mode === 'bicycle'
+            ? -Math.max(e.width / 2 - 0.5, 0.3)
+            : RoadNetwork.laneOffset(e, Math.min(d % cell.lanes, e.simLanes - 1))
         net.sample(e, sPos, lat, smp)
         u16[o >> 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.x / unit) + OFFSET))
         u16[(o >> 1) + 1] = Math.min(ABSENT - 1, Math.max(0, Math.round(smp.z / unit) + OFFSET))

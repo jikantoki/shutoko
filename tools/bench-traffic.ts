@@ -36,7 +36,7 @@ const counts = arg.includes(',')
 console.log(`台数 首都高${counts[0]} 一般道${counts[1]} 自転車${counts[2]} 合計${counts[0] + counts[1] + counts[2]}`)
 const sim = new TrafficSim(net, { count: counts[0], entityCap: MOB_ENTITY_CAP.express })
 const ground = new TrafficSim(net, { count: counts[1], mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
-const bicycle = new TrafficSim(net, { count: counts[2], mode: 'bicycle', idBase: 2_000_000 })
+const bicycle = new TrafficSim(net, { count: counts[2], mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle })
 const sims = [sim, ground, bicycle]
 // プレイヤー5人の基準点（首都高エッジの中心から散らばるように選ぶ）
 const sorted = [...net.simEdges].sort((a, c) => a.cx - c.cx)

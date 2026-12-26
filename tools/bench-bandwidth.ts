@@ -91,7 +91,7 @@ for (const counts of [
 
     const sim = new TrafficSim(net, { count: counts.counts[0], entityCap: MOB_ENTITY_CAP.express })
     const ground = new TrafficSim(net, { count: counts.counts[1], mode: 'ground', idBase: 1_000_000, entityCap: MOB_ENTITY_CAP.ground })
-    const bicycle = new TrafficSim(net, { count: counts.counts[2], mode: 'bicycle', idBase: 2_000_000 })
+    const bicycle = new TrafficSim(net, { count: counts.counts[2], mode: 'bicycle', idBase: 2_000_000, entityCap: MOB_ENTITY_CAP.bicycle })
     const sims = [sim, ground, bicycle]
     const focus: { x: number; z: number }[] = []
     dedupeFocus(positions, focus, new Set())
