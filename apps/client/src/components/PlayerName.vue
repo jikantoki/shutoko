@@ -35,6 +35,7 @@ defineProps<{ name: string; userId?: string | null }>()
   white-space: nowrap;
   font-size: 0.78em;
   font-weight: 400;
-  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
 }
 </style>

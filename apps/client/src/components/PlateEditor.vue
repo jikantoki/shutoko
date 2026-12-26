@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** ナンバープレートと車の色の編集。入力すると下のプレビューがすぐ変わる */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, useId, watch } from 'vue'
 import { settings } from '../game/state.ts'
 import { drawPlate } from '../game/vehicles/plateTexture.ts'
 import {
@@ -27,6 +27,7 @@ import CarPreview from './CarPreview.vue'
 
 /** embedded: 設定ページに埋め込むとき（閉じるボタンなし・入力するとすぐ保存） */
 const props = defineProps<{ embedded?: boolean }>()
+const uid = useId()
 /** ボディカラーの候補 */
 const COLORS = [
   ['#c8102e', 'レッド'], ['#f2f2ee', 'ホワイト'], ['#111214', 'ブラック'], ['#a9adb2', 'シルバー'],
@@ -115,15 +116,15 @@ function save() {
 
 <template>
   <div :class="props.embedded ? 'plate-editor' : 'panel'">
-    <h2 v-if="!props.embedded">車・ナンバー</h2>
-    <label>プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
-    <input v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
+    <h2 v-if="!props.embedded" class="band">車・ナンバー</h2>
+    <label :for="`${uid}-name`">プレイヤー名（ほかのプレイヤーの画面で車の上に出ます）</label>
+    <input :id="`${uid}-name`" v-model="settings.playerName" maxlength="16" placeholder="ドライバー" />
     <div v-if="account.syncStatus" class="note">アカウント同期: {{ account.syncStatus }}</div>
 
-    <label>プレビュー（ドラッグで回せます。未購入の車種も見られます）</label>
+    <h3 class="group">プレビュー<span class="group-note">ドラッグで回せます。未購入の車種も見られます</span></h3>
     <CarPreview :model="previewModel" />
 
-    <label>車種（軽自動車と原付は最初から解放、それ以外は{{ CAR_PRICE.toLocaleString() }}コインで購入）</label>
+    <h3 class="group">車種<span class="group-note">軽自動車と原付は最初から解放、それ以外は{{ CAR_PRICE.toLocaleString() }}コインで購入</span></h3>
     <div class="coin-balance">所持コイン: <strong :class="{ negative: delivery.coins < 0 }">{{ delivery.coins.toLocaleString() }}</strong> コイン</div>
     <div class="models">
       <button
@@ -131,6 +132,7 @@ function save() {
         :key="m"
         class="model"
         :class="{ on: previewModel === m, riding: settings.carModel === m, locked: !settings.ownedCars.includes(m), wide: PLAYER_CARS[m].label.length > 8 }"
+        :aria-pressed="previewModel === m"
         @click="previewModel = m; buyMessage = ''"
       >
         {{ PLAYER_CARS[m].label }}
@@ -152,13 +154,13 @@ function save() {
     </div>
     <div v-if="buyMessage" class="note buy-message">{{ buyMessage }}</div>
 
-    <label>ボディカラー</label>
+    <h3 class="group">ボディカラー</h3>
     <div class="swatches">
       <button
         v-for="[c, name] in COLORS"
         :key="c"
         class="swatch"
-        :class="{ on: settings.carColor.toLowerCase() === c }"
+        :class="{ on: settings.carColor.toLowerCase() === c }" :aria-pressed="settings.carColor.toLowerCase() === c"
         :style="{ background: c }"
         :title="name"
         :aria-label="name"
@@ -169,12 +171,12 @@ function save() {
       </label>
     </div>
 
-    <label>装備</label>
+    <h3 class="group">装備</h3>
     <div class="opt-row">
       <span class="opt-name">リアガラススモーク</span>
       <div class="seg">
-        <button :class="{ on: !settings.carOptions.smoke }" @click="settings.carOptions.smoke = false">なし</button>
-        <button :class="{ on: settings.carOptions.smoke }" @click="settings.carOptions.smoke = true">あり</button>
+        <button :class="{ on: !settings.carOptions.smoke }" :aria-pressed="!settings.carOptions.smoke" @click="settings.carOptions.smoke = false">なし</button>
+        <button :class="{ on: settings.carOptions.smoke }" :aria-pressed="settings.carOptions.smoke" @click="settings.carOptions.smoke = true">あり</button>
       </div>
     </div>
     <div class="opt-row">
@@ -183,7 +185,7 @@ function save() {
         <button
           v-for="[v, label] in FOG_LABELS.filter(([v]) => (settings.carModel !== 'taxi' && settings.carModel !== 'kei-van') || v === 'off')"
           :key="v"
-          :class="{ on: settings.carOptions.fog === v }"
+          :class="{ on: settings.carOptions.fog === v }" :aria-pressed="settings.carOptions.fog === v"
           @click="settings.carOptions.fog = v"
         >
           {{ label }}
@@ -196,7 +198,7 @@ function save() {
         <button
           v-for="[v, label] in HEAD_LABELS.filter(([v]) => (settings.carModel !== 'taxi' || v === 'white') && (settings.carModel !== 'kei-van' || v !== 'yellow'))"
           :key="v"
-          :class="{ on: settings.carOptions.head === v }"
+          :class="{ on: settings.carOptions.head === v }" :aria-pressed="settings.carOptions.head === v"
           @click="settings.carOptions.head = v"
         >
           {{ label }}
@@ -206,14 +208,14 @@ function save() {
     <div class="opt-row">
       <span class="opt-name">タイヤ扁平率</span>
       <div class="aspect">
-        <input v-model.number="settings.carOptions.wheelAspect" type="range" min="35" max="65" step="5" />
+        <input v-model.number="settings.carOptions.wheelAspect" type="range" aria-label="タイヤ扁平率" min="35" max="65" step="5" />
         <span class="aspect-val">{{ settings.carOptions.wheelAspect }}</span>
       </div>
     </div>
     <div class="opt-row">
       <span class="opt-name">車高</span>
       <div class="aspect">
-        <input v-model.number="settings.carOptions.rideHeightMm" type="range" min="-50" max="50" step="5" />
+        <input v-model.number="settings.carOptions.rideHeightMm" type="range" aria-label="車高" min="-50" max="50" step="5" />
         <span class="aspect-val ride-val">{{ settings.carOptions.rideHeightMm > 0 ? '+' : '' }}{{ settings.carOptions.rideHeightMm }}mm</span>
       </div>
     </div>
@@ -223,7 +225,7 @@ function save() {
         <button
           v-for="[v, label] in WHEEL_MATERIAL_LABELS.filter(([m]) => !fixedWheel || m === fixedWheel)"
           :key="v"
-          :class="{ on: settings.carOptions.wheelMaterial === v }"
+          :class="{ on: settings.carOptions.wheelMaterial === v }" :aria-pressed="settings.carOptions.wheelMaterial === v"
           @click="settings.carOptions.wheelMaterial = v"
         >
           {{ label }}
@@ -236,7 +238,7 @@ function save() {
         <button
           v-for="[v, label] in WHEEL_COLOR_LABELS"
           :key="v"
-          :class="{ on: settings.carOptions.wheelColor === v }"
+          :class="{ on: settings.carOptions.wheelColor === v }" :aria-pressed="settings.carOptions.wheelColor === v"
           @click="settings.carOptions.wheelColor = v"
         >
           {{ label }}
@@ -249,14 +251,14 @@ function save() {
     <div v-if="settings.carModel === 'taxi'" class="note">タクシーはフォグランプなし・ヘッドライトは白で固定です。</div>
     <div v-if="settings.carModel === 'kei-van'" class="note">軽バンはフォグランプなし、ヘッドライトは白かハロゲンだけです（黄色は出ません）。</div>
 
-    <label>ブレーキキャリパー</label>
+    <h3 class="group">ブレーキキャリパー</h3>
     <div v-if="settings.carOptions.wheelMaterial === 'steel'" class="note">鉄チンホイールのときはキャリパーは見えません（アルミホイールにすると色を選べます）。</div>
     <div v-else class="swatches">
       <button
         v-for="[c, name] in CALIPER_COLORS"
         :key="c"
         class="swatch"
-        :class="{ on: settings.carOptions.caliper.toLowerCase() === c }"
+        :class="{ on: settings.carOptions.caliper.toLowerCase() === c }" :aria-pressed="settings.carOptions.caliper.toLowerCase() === c"
         :style="{ background: c }"
         :title="name"
         :aria-label="name"
@@ -268,10 +270,10 @@ function save() {
     </div>
     <div v-if="settings.carOptions.wheelMaterial !== 'steel'" class="note">ホイールのすき間から見えるブレーキの部品です。<span v-if="REAR_DRUM_MODELS.has(settings.carModel)">この車種はリアがドラムブレーキなので、キャリパーはフロントだけに付きます。</span></div>
 
-    <label>ナンバープレート</label>
+    <h3 class="group">ナンバープレート</h3>
     <canvas ref="preview" class="preview" />
-    <label>種類</label>
-    <select v-model="plateUseSelection">
+    <label :for="`${uid}-use`">種類</label>
+    <select :id="`${uid}-use`" v-model="plateUseSelection">
       <option value="private">自家用</option>
       <option value="commercial">事業用</option>
     </select>
@@ -279,18 +281,18 @@ function save() {
     <label v-if="settings.plate.kind === 'private'" class="check">
       <input type="checkbox" v-model="settings.plate.illuminated" /> 字光式（文字が光る）
     </label>
-    <label>地名</label>
+    <label :for="`${uid}-region`">地名</label>
     <div class="region-row">
-      <input v-model="settings.plate.region" maxlength="4" placeholder="品川" />
+      <input :id="`${uid}-region`" v-model="settings.plate.region" maxlength="4" placeholder="品川" />
       <button type="button" class="btn region-random" @click="settings.plate.region = randomPlateRegion()">ランダム</button>
     </div>
     <div class="note">ランダムは全国138の表示地名（ご当地ナンバー含む）から完全ランダムに選びます。</div>
-    <label>分類番号</label>
-    <input v-model="settings.plate.classNo" maxlength="3" placeholder="300" />
-    <label>ひらがな</label>
-    <input v-model="settings.plate.kana" maxlength="1" placeholder="さ" />
-    <label>番号（1〜4桁）</label>
-    <input v-model="settings.plate.number" maxlength="4" inputmode="numeric" placeholder="1234" />
+    <label :for="`${uid}-class`">分類番号</label>
+    <input :id="`${uid}-class`" v-model="settings.plate.classNo" maxlength="3" placeholder="300" />
+    <label :for="`${uid}-kana`">ひらがな</label>
+    <input :id="`${uid}-kana`" v-model="settings.plate.kana" maxlength="1" placeholder="さ" />
+    <label :for="`${uid}-number`">番号（1〜4桁）</label>
+    <input :id="`${uid}-number`" v-model="settings.plate.number" maxlength="4" inputmode="numeric" placeholder="1234" />
     <div v-if="!props.embedded" class="row">
       <button class="btn" @click="emit('close')">閉じる</button>
       <button class="btn primary" @click="save">反映する</button>
@@ -300,6 +302,44 @@ function save() {
 </template>
 
 <style scoped>
+.plate-editor, .panel { min-width: 0; font-variant-numeric: tabular-nums; }
+.band {
+  margin: -16px -16px 12px;
+  padding: 10px 16px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.group {
+  margin: 22px 0 8px;
+  padding-bottom: 3px;
+  border-bottom: 2px solid var(--sign);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.group-note {
+  display: block;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 400;
+}
+.check {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--tap);
+  margin: 0 !important;
+  color: var(--text) !important;
+  font-size: 14px !important;
+  cursor: pointer;
+}
+.check input {
+  width: 20px !important;
+  height: 20px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
 .region-row {
   display: flex;
   gap: 8px;
@@ -318,14 +358,17 @@ function save() {
   gap: 10px;
   flex: 1;
   justify-content: flex-end;
+  min-width: 0;
 }
 .aspect input[type='range'] {
   width: min(180px, 45vw);
+  min-height: var(--tap);
+  accent-color: var(--accent);
+  padding: 0 !important;
 }
 .aspect-val {
   min-width: 2em;
   text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .ride-val {
   min-width: 4.2em;
@@ -334,24 +377,24 @@ function save() {
   /* ダイアログが広くなってもナンバーのプレビューだけ巨大にならないようにする */
   width: min(100%, 520px);
   aspect-ratio: 2 / 1;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 .models {
   display: grid;
   /* 画面の幅に合わせて列の数を変える（狭い画面でも枠からはみ出さない） */
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(84px, 100%), 1fr));
   gap: 6px;
 }
 .model {
-  background: #1a1f30;
+  min-height: var(--tap);
+  background: var(--surface);
   color: var(--text);
-  border: 1px solid #333a52;
-  border-radius: 8px;
-  padding: 7px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 4px;
   cursor: pointer;
   font-size: 13px;
-  line-height: 1.25;
-  /* 長い車種名（軽スーパーハイトワゴン）はボタンの中で折り返す。単語の切れ目で折れるブラウザではそこで折る */
+  line-height: 1.3;
   min-width: 0;
   white-space: normal;
   word-break: auto-phrase;
@@ -359,22 +402,26 @@ function save() {
 }
 .model-tag {
   display: block;
-  font-size: 10px;
-  color: #ffd88a;
+  font-size: 11px;
+  color: var(--accent);
   margin-top: 2px;
 }
 .model.locked {
   opacity: 0.75;
 }
 .model.riding {
-  border-color: rgba(110, 231, 168, 0.7);
+  border-color: var(--accent);
+  border-width: 2px;
 }
 .coin-balance {
-  font-size: 13px;
+  font-size: 14px;
   margin-bottom: 8px;
 }
+.coin-balance strong {
+  font-size: 18px;
+}
 .coin-balance .negative {
-  color: #ff3b30;
+  color: var(--danger);
   font-weight: 900;
 }
 .buy-row {
@@ -382,46 +429,54 @@ function save() {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 8px 0 4px;
+  margin: 10px 0 4px;
 }
 .buy-warn {
   font-size: 12px;
-  color: #ffb35c;
+  color: var(--accent);
 }
 .buy-message {
-  color: #7ee2a8;
+  color: var(--ok);
 }
 /* 長い車種名は2列ぶんの幅を使う */
 .model.wide {
   grid-column: span 2;
 }
 .model.on {
-  border-color: var(--accent);
-  background: rgba(240, 162, 58, 0.16);
+  background: var(--sign);
+  color: var(--sign-text);
+  border-color: rgba(255, 255, 255, 0.55);
   font-weight: 700;
+}
+.model.on .model-tag {
+  color: var(--accent);
 }
 .opt-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin: 4px 0 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 2px 0 6px;
+  min-height: var(--tap);
 }
 .opt-name {
-  font-size: 13px;
+  font-size: 14px;
 }
 .seg {
   display: flex;
-  border: 1px solid #333a52;
-  border-radius: 8px;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   overflow: hidden;
 }
 .seg button {
-  background: #1a1f30;
+  min-height: var(--tap);
+  background: var(--surface);
   color: var(--text);
   border: none;
-  border-left: 1px solid #333a52;
-  padding: 7px 11px;
+  border-left: 1px solid var(--line);
+  padding: 8px 12px;
   font-size: 13px;
   cursor: pointer;
 }
@@ -429,30 +484,34 @@ function save() {
   border-left: none;
 }
 .seg button.on {
-  background: rgba(240, 162, 58, 0.22);
-  color: var(--accent);
+  background: var(--sign);
+  color: var(--sign-text);
   font-weight: 700;
 }
 .swatches {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--tap), 1fr));
   gap: 8px;
 }
 .swatch {
   aspect-ratio: 1;
+  min-height: var(--tap);
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.2);
+  border: 2px solid rgba(240, 242, 235, 0.25);
   cursor: pointer;
   padding: 0;
   margin: 0 !important;
+  box-sizing: border-box;
 }
 .swatch.on {
   border-color: #fff;
-  box-shadow: 0 0 0 2px var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .swatch.custom {
   display: grid !important;
   place-items: center;
+  /* 自由色の入口であることを示す色相環（装飾ではなく機能表示） */
   background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
   overflow: hidden;
   position: relative;
@@ -463,5 +522,13 @@ function save() {
   opacity: 0;
   cursor: pointer;
   padding: 0 !important;
+}
+@media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
+  .band {
+    margin-top: calc(-1 * max(16px, env(safe-area-inset-top)));
+    margin-right: calc(-1 * max(16px, env(safe-area-inset-right)));
+    margin-left: calc(-1 * max(16px, env(safe-area-inset-left)));
+    border-radius: 0;
+  }
 }
 </style>

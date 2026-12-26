@@ -10,19 +10,20 @@
 </template>
 
 <style scoped>
+/* ベータ表示は案内標識の緑地に白文字（橙グラデーションのピルにしない） */
 .beta-badge {
   display: inline-flex;
   align-items: center;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  line-height: 1;
-  color: #1a0e02;
-  background: linear-gradient(135deg, #ffd166, #f0a23a);
-  border-radius: 999px;
-  padding: 4px 8px;
+  line-height: 1.4;
+  color: var(--sign-text);
+  background: var(--sign);
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 3px rgba(255, 255, 255, 0.9);
+  padding: 6px 10px;
   white-space: nowrap;
   flex-shrink: 0;
-  text-shadow: none;
 }
 </style>

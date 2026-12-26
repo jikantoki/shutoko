@@ -85,10 +85,10 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
         </div>
         <div class="bars">
           <div v-for="row in [
-            ['アクセル', values.throttle, '#2e9e5b'],
-            ['ブレーキ', values.brake, '#d64545'],
-            ['クラッチ', values.clutch, '#4a7dd6'],
-            ['サイドブレーキ', values.handbrake, '#f0a23a'],
+            ['アクセル', values.throttle, 'var(--ok)'],
+            ['ブレーキ', values.brake, 'var(--danger)'],
+            ['クラッチ', values.clutch, '#7fb8a4'],
+            ['サイドブレーキ', values.handbrake, 'var(--accent)'],
           ] as const" :key="row[0]" class="bar-row">
             <span class="bar-label">{{ row[0] }}</span>
             <div class="bar"><div class="bar-fill" :style="{ width: pct(row[1]), background: row[2] }" /></div>
@@ -97,7 +97,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
           <div class="note">押下中のボタン: {{ pressedButtons.length ? pressedButtons.join(', ') : 'なし' }}</div>
           <svg class="curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="ステアリング応答曲線">
             <line x1="0" y1="100" x2="100" y2="0" stroke="rgba(255,255,255,0.18)" stroke-width="0.7" />
-            <polyline :points="curvePoints" fill="none" stroke="#f0a23a" stroke-width="1.6" />
+            <polyline :points="curvePoints" fill="none" stroke="#ffd400" stroke-width="1.6" />
           </svg>
           <div class="note">ステアリング応答曲線（横=入力、縦=出力）</div>
         </div>
@@ -126,41 +126,44 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
 </template>
 
 <style scoped>
-.monitor { display: grid; gap: 12px; }
-.note { color: var(--sub); font-size: 13px; line-height: 1.6; }
+.monitor { display: grid; gap: 12px; min-width: 0; font-variant-numeric: tabular-nums; }
+.note { color: var(--sub); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .devices { display: flex; flex-wrap: wrap; gap: 8px; }
 .device {
   display: grid; gap: 2px; text-align: left; cursor: pointer;
-  background: rgba(255,255,255,0.05); color: var(--text);
-  border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+  min-height: var(--tap); box-sizing: border-box;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px;
+  max-width: 100%;
 }
-.device.active { border-color: var(--accent); }
-.device-name { font-weight: 700; font-size: 14px; }
+.device.active { background: var(--sign); color: var(--sign-text); border-color: rgba(255, 255, 255, 0.55); }
+.device.active .device-meta { color: rgba(255, 255, 255, 0.85); }
+.device-name { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
 .device-meta { color: var(--sub); font-size: 12px; }
-.grid { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: start; }
+.grid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; align-items: start; }
 .wheel-box { display: grid; justify-items: center; gap: 6px; }
 .wheel {
   width: 110px; height: 110px; border-radius: 50%;
-  border: 10px solid #2a3049; position: relative;
+  border: 10px solid #2b2e2a; position: relative;
   transition: transform 0.03s linear;
 }
-.wheel-spoke { position: absolute; left: 8%; right: 8%; top: calc(50% - 5px); height: 10px; background: #2a3049; border-radius: 5px; }
-.wheel-top { position: absolute; left: calc(50% - 4px); top: -10px; width: 8px; height: 18px; background: var(--accent); border-radius: 4px; }
-.wheel-label { font-size: 13px; color: var(--sub); }
-.bars { display: grid; gap: 7px; }
-.bar-row { display: grid; grid-template-columns: 92px 1fr 52px; gap: 8px; align-items: center; font-size: 13px; }
-.bar-label { color: var(--sub); }
-.bar { height: 12px; background: rgba(255,255,255,0.09); border-radius: 999px; overflow: hidden; position: relative; }
-.bar-fill { height: 100%; border-radius: 999px; }
-.bar-value { font-variant-numeric: tabular-nums; text-align: right; }
+.wheel-spoke { position: absolute; left: 8%; right: 8%; top: calc(50% - 5px); height: 10px; background: #2b2e2a; }
+.wheel-top { position: absolute; left: calc(50% - 4px); top: -10px; width: 8px; height: 18px; background: var(--accent); }
+.wheel-label { font-size: 13px; color: var(--sub); text-align: center; }
+.bars { display: grid; gap: 7px; min-width: 0; }
+.bar-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 52px; gap: 8px; align-items: center; font-size: 13px; }
+.bar-label { color: var(--sub); overflow-wrap: anywhere; }
+.bar { height: 12px; background: rgba(240, 242, 235, 0.1); border-radius: 2px; overflow: hidden; position: relative; }
+.bar-fill { height: 100%; }
+.bar-value { text-align: right; }
 .bar.axis { overflow: visible; }
-.axis-center { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: rgba(255,255,255,0.35); }
-.axis-fill { position: absolute; top: 0; bottom: 0; background: #7ea2e8; border-radius: 999px; }
-.curve { width: 100%; height: 90px; background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 8px; }
-.raw { display: grid; gap: 6px; }
-.raw-title { font-weight: 700; font-size: 14px; }
+.axis-center { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: rgba(240, 242, 235, 0.4); }
+.axis-fill { position: absolute; top: 0; bottom: 0; background: #7fb8a4; }
+.curve { width: 100%; height: 90px; background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); box-sizing: border-box; }
+.raw { display: grid; gap: 6px; min-width: 0; }
+.raw-title { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
-  .grid { grid-template-columns: 1fr; }
-  .bar-row { grid-template-columns: 78px 1fr 46px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .bar-row { grid-template-columns: 78px minmax(0, 1fr) 46px; }
 }
 </style>

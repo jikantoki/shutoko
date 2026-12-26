@@ -57,11 +57,12 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
   gap: 10px;
   max-width: min(420px, 40vw);
   box-sizing: border-box;
-  background: rgba(8, 10, 18, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  padding: 6px 14px;
-  color: #e8ecf5;
+  /* 現在地は案内標識そのもの: 緑地に白文字、白い縁取り */
+  background: var(--sign);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: var(--radius);
+  padding: 5px 12px;
+  color: #fff;
   font-size: 13px;
   line-height: 1.35;
   pointer-events: none;
@@ -73,21 +74,25 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 時刻・天気は副情報: 現在地より小さく、区切り線の右に落とす */
 .clock {
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #c6cede;
+  color: rgba(255, 255, 255, 0.82);
+  border-left: 1px solid rgba(255, 255, 255, 0.4);
+  padding-left: 10px;
 }
 .weather {
-  font-weight: 700;
-  color: #c6cede;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
 }
 .weather .glyph {
   margin-right: 4px;
 }
-.weather.clear { color: #ffd88a; }
-.weather.rain { color: #8fd0ff; }
-.weather.cloudy { color: #c6cede; }
+.weather.clear .glyph { color: var(--accent); }
+.weather.rain .glyph { color: #bfe0ff; }
 
 .place-card {
   position: absolute;
@@ -95,17 +100,15 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
   left: max(12px, env(safe-area-inset-left));
   max-width: min(440px, calc(100vw - 24px));
   box-sizing: border-box;
-  background: linear-gradient(135deg, rgba(8, 10, 18, 0.78), rgba(8, 10, 18, 0.52));
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-left: 4px solid rgba(255, 200, 80, 0.85);
-  border-radius: 12px;
-  padding: 14px 20px 12px;
-  color: #f2f5fb;
+  background: var(--sign);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  padding: 12px 18px 10px;
+  color: #fff;
   pointer-events: none;
   opacity: 1;
   transition: opacity 0.7s ease;
   animation: place-card-in 0.25s ease-out;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
   /* 性能表示（.stats）の上に重なっても読めるように（数秒で消える） */
   z-index: 6;
 }
@@ -124,14 +127,13 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
   font-weight: 900;
   letter-spacing: 0.03em;
   line-height: 1.25;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
   overflow-wrap: anywhere;
 }
 .place-card-sub {
   margin-top: 4px;
   font-size: 13px;
   font-weight: 700;
-  color: #ffd88a;
+  color: rgba(255, 255, 255, 0.85);
   font-variant-numeric: tabular-nums;
 }
 
@@ -148,7 +150,7 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
     left: max(8px, env(safe-area-inset-left));
     gap: 8px;
     max-width: min(320px, 46vw);
-    padding: 5px 11px;
+    padding: 4px 10px;
     font-size: 12px;
   }
   .place-card {
@@ -156,7 +158,6 @@ const weatherClass = computed(() => weatherKindOf(placeHud.weather))
     left: max(8px, env(safe-area-inset-left));
     max-width: min(340px, calc(100vw - 16px));
     padding: 10px 14px 9px;
-    border-radius: 10px;
   }
   .place-card-name { font-size: clamp(19px, 4.5vw, 24px); }
   .place-card-sub { font-size: 12px; margin-top: 2px; }

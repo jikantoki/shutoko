@@ -69,13 +69,27 @@ const rows = computed(() => {
 </template>
 
 <style scoped>
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { color: var(--sub); font-weight: 600; font-size: 12px; }
-kbd {
-  background: #1a1f30; border: 1px solid #333a52; border-bottom-width: 2px;
-  border-radius: 4px; padding: 1px 6px; font-family: inherit; font-size: 13px;
+/* 360pxでも横スクロールさせない: 列幅を固定して折り返す */
+.table-wrap { max-width: 100%; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; font-variant-numeric: tabular-nums; }
+th:nth-child(1) { width: 34%; }
+th:nth-child(2) { width: 24%; }
+th:nth-child(3) { width: 24%; }
+th:nth-child(4) { width: 18%; }
+th, td {
+  text-align: left; padding: 8px; vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere; line-height: 1.5;
 }
-.note { color: var(--sub); font-size: 13px; line-height: 1.7; }
+th {
+  background: var(--sign); color: var(--sign-text);
+  font-weight: 700; font-size: 12px;
+}
+tbody tr:nth-child(even) td { background: rgba(240, 242, 235, 0.03); }
+kbd {
+  background: var(--bg2); border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: var(--radius); padding: 1px 6px; font-family: inherit; font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.note { color: var(--sub); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; }
 </style>

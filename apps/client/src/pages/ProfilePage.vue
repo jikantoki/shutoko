@@ -162,15 +162,16 @@ async function shareImage() {
       <div class="actions">
         <button class="btn primary" :disabled="imageBusy" @click="downloadImage">画像をダウンロード</button>
         <button class="btn" :disabled="imageBusy" @click="shareImage">共有</button>
-        <span v-if="imageMessage" class="note">{{ imageMessage }}</span>
+        <span v-if="imageMessage" class="note" role="status">{{ imageMessage }}</span>
       </div>
 
       <section class="card">
-        <h2>公安委員会の都道府県</h2>
-        <p class="note">カード右下の発行者を選べます。選択はアカウントに保存されます。</p>
-        <select v-model="settings.prefecture" aria-label="都道府県">
+        <h2>カードの発行者</h2>
+        <label class="field-label" for="prefecture">公安委員会の都道府県</label>
+        <select id="prefecture" v-model="settings.prefecture">
           <option v-for="p in PREFECTURES" :key="p" :value="p">{{ p }}（{{ commissionName(p) }}）</option>
         </select>
+        <p class="note">カード右下の発行者として表示されます。選択はアカウントに保存されます。</p>
       </section>
 
       <p class="note">
@@ -183,6 +184,7 @@ async function shareImage() {
 </template>
 
 <style scoped>
+/* 免許証カード自体が主役。周りは標識板と罫線だけに留める */
 .profile-page {
   min-height: 100dvh;
 }
@@ -190,60 +192,110 @@ async function shareImage() {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 14px 20px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: max(8px, env(safe-area-inset-top)) 16px 8px;
+  border-bottom: 1px solid var(--line);
 }
 .logo {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: var(--tap);
   font-weight: 700;
   color: var(--text);
   text-decoration: none;
 }
 nav {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
   align-items: center;
 }
 nav a {
-  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 10px;
+  color: var(--sub);
   text-decoration: none;
   font-size: 14px;
+}
+nav a:hover {
+  color: var(--text);
+}
+nav a.btn {
+  color: var(--accent-ink);
+  padding: 8px 16px;
+  margin-left: 6px;
 }
 main {
   max-width: 760px;
   margin: 0 auto;
-  padding: 8px 20px 48px;
+  padding: 16px 16px 48px;
+  box-sizing: border-box;
+}
+h1 {
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 12px;
 }
 .lead {
-  opacity: 0.85;
+  color: var(--sub);
+  line-height: 1.8;
+  margin: 0 0 16px;
 }
 .note {
   font-size: 13px;
-  opacity: 0.8;
+  color: var(--sub);
+  line-height: 1.8;
 }
 .actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   flex-wrap: wrap;
   margin-top: 16px;
 }
+.actions .note {
+  flex-basis: 100%;
+}
 .card {
-  margin-top: 20px;
-  padding: 16px;
-  border: 1px solid var(--line, #2a3049);
-  border-radius: 12px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 24px;
 }
 .card h2 {
-  margin: 0 0 6px;
-  font-size: 16px;
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+  margin: 0 0 14px;
+}
+.field-label {
+  margin-top: 0;
+  display: block;
+  font-size: 14px;
+  color: var(--sub);
+  margin-bottom: 6px;
 }
 .card select {
   width: 100%;
   max-width: 320px;
-  padding: 8px;
+  box-sizing: border-box;
+  min-height: var(--tap);
+  background: var(--bg2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
   font-size: 15px;
 }
-
 </style>

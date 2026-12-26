@@ -9,17 +9,21 @@ import { settings } from '../game/state.ts'
 
 <template>
   <label class="check">
-    <input v-model="settings.autopilotIgnoreSpeedLimit" type="checkbox" />
-    速度制限を無視する
-  </label>
-  <label class="check">
-    <input v-model="settings.autopilotIgnoreSignals" type="checkbox" />
-    信号を無視する
-  </label>
-  <label class="check">
     <input v-model="settings.autopilotSignalPriority" type="checkbox" />
     信号優先制御（近づいた信号を青に寄せる）
   </label>
+  <!-- 違反に記録される設定は、通常の補助と混ぜず分けて置く -->
+  <div class="risk">
+    <p class="risk-title">違反に記録される設定</p>
+    <label class="check">
+      <input v-model="settings.autopilotIgnoreSpeedLimit" type="checkbox" />
+      速度制限を無視する
+    </label>
+    <label class="check">
+      <input v-model="settings.autopilotIgnoreSignals" type="checkbox" />
+      信号を無視する
+    </label>
+  </div>
   <ul class="note">
     <li>通常は制限+15km/h程度で走行（住宅街+10、施設内は制限どおり）</li>
     <li>カーブ・右左折・信号・前車追従では速度を落とす</li>
@@ -36,17 +40,43 @@ import { settings } from '../game/state.ts'
 .check {
   display: flex !important;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-height: var(--tap);
+  margin: 0 !important;
+  padding: 4px 0;
+  box-sizing: border-box;
+  color: var(--text) !important;
+  font-size: 14px !important;
+  cursor: pointer;
 }
 .check input {
-  width: auto !important;
+  width: 20px !important;
+  height: 20px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.risk {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+}
+.risk-title {
+  margin: 0 0 4px;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 700;
 }
 .note {
   color: var(--sub);
   font-size: 12px;
   line-height: 1.55;
-  margin: 6px 0 0;
+  margin: 10px 0 0;
   padding-left: 18px;
+  font-variant-numeric: tabular-nums;
 }
 .note .indent {
   list-style: none;

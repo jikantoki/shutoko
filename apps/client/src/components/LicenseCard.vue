@@ -124,12 +124,12 @@ defineExpose({ snapshot: () => carPreview.value?.snapshot() ?? null })
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: linear-gradient(160deg, #fdfdf8, #f3f1e4);
+  /* 実物の免許証の紙色。有効期限帯の金・青も実物どおり単色で */
+  background: #f7f5ea;
   color: var(--ink);
   border: 1px solid #c9c4ae;
   border-radius: 2.5cqw;
   padding: 1.94cqw 2.22cqw;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   font-family: 'Hiragino Mincho ProN', 'Yu Mincho', serif;
   line-height: 1.25;
 }
@@ -204,10 +204,10 @@ defineExpose({ snapshot: () => carPreview.value?.snapshot() ?? null })
   white-space: nowrap;
 }
 .band.gold {
-  background: linear-gradient(90deg, #c9a86a, #e3cf9e);
+  background: #d9c08a;
 }
 .band.blue {
-  background: linear-gradient(90deg, #7fa8c9, #b8d2e8);
+  background: #a8c6e0;
 }
 .middle {
   display: flex;

@@ -154,7 +154,8 @@ function deadlineText(ts: number): string {
   background: rgba(0, 0, 0, 0.55);
   display: grid;
   place-items: center;
-  padding: 12px;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   box-sizing: border-box;
 }
 .invite-dialog {
@@ -162,10 +163,10 @@ function deadlineText(ts: number): string {
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   box-sizing: border-box;
-  background: #10141f;
-  color: var(--text, #e8ecf4);
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.18));
-  border-radius: 14px;
+  background: rgba(16, 18, 16, 0.98);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   padding: 16px;
   display: grid;
   gap: 10px;
@@ -175,20 +176,26 @@ function deadlineText(ts: number): string {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  border-bottom: 2px solid var(--sign);
+  padding-bottom: 8px;
 }
 .head h2 {
   margin: 0;
   font-size: 18px;
 }
+/* 招待コードは軽自動車ナンバープレートそのもの: 黄地に黒文字 */
 .code {
   font-size: 34px;
   font-weight: 800;
   letter-spacing: 0.18em;
   text-align: center;
   padding: 10px 4px 10px calc(4px + 0.18em);
-  border: 1px dashed var(--accent, #f5a623);
-  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 2px solid var(--accent-ink);
+  border-radius: var(--radius);
   user-select: all;
+  overflow-wrap: anywhere;
 }
 .actions {
   display: flex;
@@ -201,7 +208,7 @@ function deadlineText(ts: number): string {
 .notes {
   margin: 0;
   padding-left: 1.2em;
-  color: var(--sub, #aab3c5);
+  color: var(--sub);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -209,7 +216,7 @@ function deadlineText(ts: number): string {
   display: grid;
   gap: 6px;
   font-size: 13px;
-  color: var(--sub, #aab3c5);
+  color: var(--sub);
 }
 .redeem-row {
   display: flex;
@@ -218,24 +225,29 @@ function deadlineText(ts: number): string {
 .redeem-row input {
   flex: 1;
   min-width: 0;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.18));
-  border-radius: 8px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   color: inherit;
+  min-height: var(--tap);
+  box-sizing: border-box;
+  font-size: 16px;
+  letter-spacing: 0.12em;
   padding: 9px 10px;
   text-transform: uppercase;
 }
 .sub {
-  color: var(--sub, #aab3c5);
+  color: var(--sub);
   font-size: 13px;
   line-height: 1.6;
   margin: 0;
 }
 .ok {
-  color: #7ee2a8;
+  color: var(--ok);
+  font-weight: 700;
 }
 .error {
-  color: #ff7a7a;
+  color: #ff8a7e;
   font-size: 13px;
   margin: 0;
 }

@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
   z-index: 60;
   display: grid;
   place-items: center;
-  background: rgba(3, 5, 10, 0.6);
+  background: rgba(0, 0, 0, 0.6);
   pointer-events: auto;
 }
 .dialog {
@@ -302,12 +302,11 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  background: rgba(13, 17, 30, 0.97);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 16px;
-  padding: 18px 20px 14px;
-  color: #e8ecf5;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  background: rgba(16, 18, 16, 0.98);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 20px 14px;
+  color: var(--text);
   outline: none;
 }
 header {
@@ -315,34 +314,36 @@ header {
   align-items: center;
   justify-content: space-between;
   flex: none;
+  border-bottom: 2px solid var(--sign);
+  padding-bottom: 8px;
 }
 h2 {
   margin: 0;
   font-size: 20px;
 }
 .close {
-  width: 34px;
-  height: 34px;
+  width: var(--tap);
+  height: var(--tap);
   flex: none;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e8ecf5;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
   cursor: pointer;
   font-size: 15px;
 }
 .close:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--surface);
 }
 .lead {
   flex: none;
-  color: #aab3c8;
+  color: var(--sub);
   margin: 8px 0 0;
   font-size: 13px;
   line-height: 1.5;
 }
 .empty {
-  color: #aab3c8;
+  color: var(--sub);
   margin: 16px 0 0;
   font-size: 14px;
 }
@@ -364,16 +365,17 @@ h2 {
 .more,
 .retry {
   font-size: 13px;
-  color: #e8ecf5;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 999px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: var(--tap);
   padding: 6px 16px;
   cursor: pointer;
 }
 .more:hover:not(:disabled),
 .retry:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--surface);
 }
 .more:disabled {
   opacity: 0.6;
@@ -386,11 +388,12 @@ h2 {
 }
 .messages li {
   padding: 7px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 6px;
+  border-bottom: 1px solid var(--line);
 }
+/* 自分の発言は案内標識の緑の左線で示す */
 .messages li.mine {
-  background: rgba(80, 140, 255, 0.12);
+  border-left: 3px solid var(--sign);
+  background: rgba(11, 92, 70, 0.18);
 }
 .meta {
   display: flex;
@@ -399,7 +402,7 @@ h2 {
   min-width: 0;
 }
 .name {
-  color: #8fd0ff;
+  color: var(--text);
   font-weight: 800;
   font-size: 13.5px;
   min-width: 0;
@@ -407,7 +410,7 @@ h2 {
 .when {
   flex: none;
   margin-left: auto;
-  color: #aab3c8;
+  color: var(--sub);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -426,58 +429,68 @@ h2 {
 }
 .report-btn,
 .report-cancel {
-  font-size: 12px;
-  color: #aab3c8;
+  font-size: 12.5px;
+  color: var(--sub);
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  min-width: 72px;
+  padding: 4px 14px;
   cursor: pointer;
 }
 .report-btn:hover,
 .report-cancel:hover:not(:disabled) {
-  color: #e8ecf5;
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  background: var(--surface);
 }
 .reported {
   font-size: 12px;
-  color: #8fd0a8;
+  font-weight: 700;
+  color: var(--ok);
+  align-self: center;
 }
 .report-form {
   display: grid;
   gap: 8px;
   margin-top: 8px;
-  padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--bg2);
 }
 .report-form label {
   display: grid;
   gap: 4px;
   font-size: 13px;
-  color: #aab3c8;
+  color: var(--sub);
 }
 .report-form select,
 .report-form textarea {
-  background: rgba(13, 17, 30, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 8px;
-  color: #e8ecf5;
-  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
+  min-height: var(--tap);
+  box-sizing: border-box;
+  padding: 8px 10px;
   font: inherit;
+  font-size: 16px;
 }
 .report-actions {
   display: flex;
   gap: 8px;
 }
 .report-submit {
-  font-size: 13px;
+  font-size: 13.5px;
+  font-weight: 800;
   color: #fff;
-  background: #b3261e;
-  border: 1px solid #b3261e;
-  border-radius: 999px;
-  padding: 6px 16px;
+  background: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  padding: 6px 18px;
   cursor: pointer;
 }
 .report-submit:disabled,
@@ -486,7 +499,7 @@ h2 {
   cursor: default;
 }
 .error {
-  color: #ffb3a8;
+  color: #ff8a7e;
   font-size: 13.5px;
   line-height: 1.6;
   margin: 10px 0;
@@ -496,7 +509,7 @@ h2 {
 }
 .count {
   flex: none;
-  color: #aab3c8;
+  color: var(--sub);
   font-size: 12px;
   margin: 10px 0 0;
   text-align: right;
@@ -523,8 +536,8 @@ h2 {
     margin-top: 4px;
   }
   .close {
-    width: 38px;
-    height: 38px;
+    width: var(--tap);
+    height: var(--tap);
   }
 }
 </style>

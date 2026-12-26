@@ -57,33 +57,38 @@ function close() {
   transform: translateX(-50%);
   z-index: 20;
   width: min(430px, calc(100vw - 24px));
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: rgba(5, 7, 15, 0.82);
+  box-sizing: border-box;
+  padding: 0 16px 14px;
+  border-radius: var(--radius);
+  background: rgba(14, 16, 15, 0.94);
   border: 1px solid var(--line);
   color: var(--text);
-  backdrop-filter: blur(8px);
   pointer-events: auto;
+  font-variant-numeric: tabular-nums;
 }
 .title {
+  margin: 0 -16px 10px;
+  padding: 9px 16px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius) var(--radius) 0 0;
   font-weight: 800;
   font-size: 15px;
 }
 .label {
   color: var(--sub);
   font-size: 13px;
-  margin-top: 2px;
 }
 .bar {
-  height: 8px;
+  height: 10px;
   margin-top: 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+  background: rgba(240, 242, 235, 0.14);
   overflow: hidden;
 }
 .fill {
   height: 100%;
-  background: linear-gradient(90deg, #2e9e5b, #7ee2a8);
+  background: var(--accent);
   transition: width 0.2s linear;
 }
 .results {
@@ -94,16 +99,22 @@ function close() {
 }
 .results th,
 .results td {
-  padding: 4px 6px;
+  padding: 6px;
   text-align: right;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.results th {
+  background: var(--sign);
+  color: var(--sign-text);
+  font-size: 12px;
 }
 .results th:first-child,
 .results td:first-child {
   text-align: left;
 }
 .results tr.adopted td {
-  color: #7ee2a8;
+  background: rgba(11, 92, 70, 0.45);
   font-weight: 700;
 }
 .message {
@@ -118,22 +129,20 @@ function close() {
 .row {
   display: flex;
   justify-content: flex-end;
-  margin-top: 10px;
+  margin-top: 12px;
 }
-
 @media (pointer: coarse) and (max-height: 600px), (max-width: 700px) {
   .bench {
     top: max(8px, env(safe-area-inset-top));
     width: min(400px, calc(100vw - 16px));
     max-height: calc(100dvh - 16px);
     overflow-y: auto;
-    box-sizing: border-box;
-    padding: 10px 12px;
+    padding: 0 12px 12px;
   }
-  .title { font-size: 14px; }
+  .title { margin: 0 -12px 8px; padding: 8px 12px; font-size: 14px; }
   .label, .message { font-size: 12px; }
   .results { font-size: 12px; }
-  .results th, .results td { padding: 3px 4px; }
+  .results th, .results td { padding: 5px 4px; }
   .note { font-size: 11px; }
 }
 </style>

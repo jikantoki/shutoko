@@ -304,16 +304,16 @@ watch(
 </template>
 
 <style scoped>
+/* プレビューはアスファルトの平面。装飾グラデーションは使わない */
 .car-preview {
   width: 100%;
   height: 210px;
-  border-radius: 10px;
-  background:
-    radial-gradient(420px 180px at 50% 78%, rgba(240, 162, 58, 0.14), transparent 70%),
-    linear-gradient(180deg, rgba(30, 38, 60, 0.55), rgba(10, 14, 24, 0.75));
-  border: 1px solid var(--line, #2a3049);
+  border-radius: var(--radius);
+  background: var(--bg2);
+  border: 1px solid var(--line);
   cursor: grab;
   overflow: hidden;
+  box-sizing: border-box;
 }
 .car-preview:active {
   cursor: grabbing;
@@ -322,9 +322,9 @@ watch(
 .car-preview.still {
   height: 100%;
   min-height: 120px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   border: none;
-  background: linear-gradient(180deg, #cfe4f2, #a9c8de);
+  background: #c3d9e8;
   cursor: default;
   pointer-events: none;
 }

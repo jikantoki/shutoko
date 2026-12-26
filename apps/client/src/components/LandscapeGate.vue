@@ -190,21 +190,26 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(92vw, 560px);
-  padding: 8px 10px;
-  border-radius: 12px;
-  background: rgba(5, 7, 15, 0.82);
-  color: #e8ecf4;
+  /* 左右のタッチボタン帯(各172px)を避けて中央に収める */
+  max-width: min(560px, calc(100vw - 360px));
+  min-width: min(300px, calc(100vw - 24px));
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: rgba(14, 16, 15, 0.94);
+  color: var(--text);
   font-size: 13px;
   line-height: 1.5;
   box-sizing: border-box;
 }
 .fs-btn {
   border: 0;
-  border-radius: 8px;
-  padding: 9px 14px;
-  background: #2e9e5b;
-  color: #fff;
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  padding: 8px 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
@@ -214,10 +219,12 @@ onBeforeUnmount(() => {
 .fs-close {
   border: 0;
   background: transparent;
-  color: #9aa4ba;
+  color: var(--sub);
   font-size: 18px;
   line-height: 1;
-  padding: 4px 6px;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
   cursor: pointer;
   flex: none;
 }
@@ -227,7 +234,7 @@ onBeforeUnmount(() => {
   z-index: 50;
   display: grid;
   place-items: center;
-  background: rgba(5, 7, 15, 0.94);
+  background: var(--bg);
   padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
     max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
   box-sizing: border-box;
@@ -251,7 +258,7 @@ onBeforeUnmount(() => {
 }
 .rotate-icon .arrow {
   fill: none;
-  stroke: #9aa4ba;
+  stroke: var(--sub);
   stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -274,7 +281,7 @@ onBeforeUnmount(() => {
 .rotate-sub {
   margin: 0;
   font-size: 14px;
-  color: #9aa4ba;
+  color: var(--sub);
   line-height: 1.6;
 }
 </style>

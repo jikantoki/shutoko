@@ -87,7 +87,7 @@ watch(() => route.params.userId, load)
     </header>
 
     <main>
-      <p v-if="loading" class="sub">読み込み中…</p>
+      <p v-if="loading" class="sub" role="status">読み込み中…</p>
 
       <section v-else-if="notFound" class="card">
         <h1>ユーザーが見つかりません</h1>
@@ -95,10 +95,10 @@ watch(() => route.params.userId, load)
         <RouterLink to="/" class="btn">トップへ戻る</RouterLink>
       </section>
 
-      <section v-else-if="error" class="card">
+      <section v-else-if="error" class="card" role="alert">
         <h1>プロフィールを読み込めませんでした</h1>
         <p class="sub">{{ error }}（アカウントサーバーが起動していない可能性があります）</p>
-        <button class="btn" @click="load">再読み込み</button>
+        <button type="button" class="btn" @click="load">再読み込み</button>
       </section>
 
       <template v-else-if="profile">
@@ -123,18 +123,23 @@ watch(() => route.params.userId, load)
           :accidents="profile.accidents"
         />
 
-        <section class="stats">
-          <div class="stat"><span>所持コイン</span><strong>{{ profile.coins.toLocaleString() }}</strong></div>
-          <div class="stat"><span>配達・タクシー完了</span><strong>{{ profile.jobsCompleted.toLocaleString() }} 件</strong></div>
-          <div class="stat"><span>累計獲得</span><strong>{{ profile.totalEarned.toLocaleString() }} コイン</strong></div>
-          <div class="stat"><span>違反</span><strong>{{ profile.violations.toLocaleString() }} 件</strong></div>
-          <div class="stat"><span>事故</span><strong>{{ profile.accidents.toLocaleString() }} 件</strong></div>
-          <div class="stat"><span>クエスト進捗</span><strong>{{ profile.questProgress }} / 5</strong></div>
+        <section class="section">
+          <h2>記録</h2>
+          <dl class="stats">
+            <div class="stat"><dt>所持コイン</dt><dd>{{ profile.coins.toLocaleString() }}</dd></div>
+            <div class="stat"><dt>配達・タクシー完了</dt><dd>{{ profile.jobsCompleted.toLocaleString() }} 件</dd></div>
+            <div class="stat"><dt>累計獲得</dt><dd>{{ profile.totalEarned.toLocaleString() }} コイン</dd></div>
+            <div class="stat"><dt>違反</dt><dd>{{ profile.violations.toLocaleString() }} 件</dd></div>
+            <div class="stat"><dt>事故</dt><dd>{{ profile.accidents.toLocaleString() }} 件</dd></div>
+            <div class="stat"><dt>クエスト進捗</dt><dd>{{ profile.questProgress }} / 5</dd></div>
+          </dl>
         </section>
 
-        <section v-if="ownedLabels.length" class="card">
+        <section v-if="ownedLabels.length" class="section">
           <h2>所有車両（{{ ownedLabels.length }}）</h2>
-          <p class="sub">{{ ownedLabels.join('、') }}</p>
+          <ul class="owned">
+            <li v-for="label in ownedLabels" :key="label">{{ label }}</li>
+          </ul>
         </section>
       </template>
     </main>
@@ -143,62 +148,113 @@ watch(() => route.params.userId, load)
 </template>
 
 <style scoped>
+/* 免許証カードが主役、記録は台帳の罫線行で並べる */
 .user-page {
   max-width: 760px;
   margin: 0 auto;
   padding: 16px;
+  box-sizing: border-box;
 }
 .bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 .logo {
   display: inline-flex;
   gap: 8px;
   align-items: center;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
 }
 h1 {
   margin: 0 0 4px;
-  font-size: clamp(24px, 4vw, 32px);
-}
-h2 {
-  margin: 0 0 8px;
-  font-size: 17px;
+  font-size: clamp(22px, 5vw, 30px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .sub {
   color: var(--sub);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.8;
 }
 .card {
-  margin-top: 16px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 20px;
+}
+.card h1 {
+  font-size: 20px;
 }
 .license-card {
   margin-top: 16px;
 }
+.section {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 24px;
+}
+.section h2 {
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+  margin: 0 0 8px;
+}
+/* 360pxでも2列に収まる台帳（旧minmax(160px)は1列化していた） */
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-  margin-top: 16px;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
 }
 .stat {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 12px;
-  display: grid;
-  gap: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 12px 10px 2px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
 }
-.stat span {
+.stat:nth-child(even) {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.stat dt {
   color: var(--sub);
   font-size: 13px;
+  line-height: 1.5;
 }
-.stat strong {
-  font-size: 19px;
+.stat dd {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.owned {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.owned li {
+  padding: 10px 12px 10px 2px;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.owned li:nth-child(even) {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
 }
 </style>

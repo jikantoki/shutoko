@@ -139,13 +139,13 @@ function drawChart(
 function drawCharts() {
   const hist = stats.value?.history ?? []
   requestAnimationFrame(() => {
-    drawChart(chartCpu.value, [{ values: hist.map((s) => s.cpu), color: '#ffb454' }], 100)
-    drawChart(chartMem.value, [{ values: hist.map((s) => s.rss / 1e6), color: '#6fd3a7' }], 100)
+    drawChart(chartCpu.value, [{ values: hist.map((s) => s.cpu), color: '#ffd400' }], 100)
+    drawChart(chartMem.value, [{ values: hist.map((s) => s.rss / 1e6), color: '#3fae6a' }], 100)
     drawChart(
       chartNet.value,
       [
-        { values: hist.map((s) => s.tx), color: '#5ab0ff' },
-        { values: hist.map((s) => s.rx), color: '#ff7ab0' },
+        { values: hist.map((s) => s.tx), color: '#ffd400' },
+        { values: hist.map((s) => s.rx), color: '#3fae6a' },
       ],
       10_000,
     )
@@ -218,7 +218,7 @@ function drawCharts() {
           接続中のソケット {{ stats.network.connections }} 本
         </p>
         <canvas ref="chartNet" class="chart" />
-        <p class="legend">直近3分（bytes/s、青 = 送信・ピンク = 受信）</p>
+        <p class="legend">直近3分（bytes/s、黄 = 送信・緑 = 受信）</p>
       </section>
     </div>
   </template>
@@ -226,64 +226,74 @@ function drawCharts() {
 
 <style scoped>
 .note {
-  opacity: 0.8;
+  color: var(--sub);
   line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .error {
-  color: #ff8a8a;
+  color: var(--danger);
   line-height: 1.7;
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 16px;
   margin-top: 20px;
 }
 .card {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 14px;
-  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 18px 18px;
+  box-sizing: border-box;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 .card.wide {
   grid-column: 1 / -1;
 }
 .card h2 {
+  margin: 0 -18px 12px;
+  padding: 8px 18px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius) var(--radius) 0 0;
   font-size: 15px;
-  margin: 0 0 10px;
-  opacity: 0.85;
-  letter-spacing: 0.08em;
+  line-height: 1.4;
 }
 .big {
   font-size: 40px;
   font-weight: 800;
   line-height: 1.1;
-  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .unit {
   font-size: 20px;
-  opacity: 0.7;
+  color: var(--sub);
 }
 .sub {
-  opacity: 0.8;
+  color: var(--sub);
   line-height: 1.7;
   font-size: 14px;
+  overflow-wrap: anywhere;
 }
 .rates {
   display: flex;
-  gap: 48px;
+  gap: 24px 48px;
   flex-wrap: wrap;
 }
 .rate-label {
   display: block;
   font-size: 13px;
   margin-bottom: 4px;
+  font-weight: 700;
 }
 .rate-label.tx {
-  color: #5ab0ff;
+  color: var(--accent);
 }
 .rate-label.rx {
-  color: #ff7ab0;
+  color: var(--ok);
 }
 .chart {
   width: 100%;
@@ -293,7 +303,12 @@ function drawCharts() {
 }
 .legend {
   font-size: 12px;
-  opacity: 0.55;
+  color: var(--sub);
   margin: 6px 0 0;
+}
+@media (max-width: 480px) {
+  .big { font-size: 32px; }
+  .card { padding: 0 14px 16px; }
+  .card h2 { margin: 0 -14px 10px; padding: 8px 14px; }
 }
 </style>

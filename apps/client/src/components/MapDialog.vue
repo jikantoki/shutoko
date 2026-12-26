@@ -525,9 +525,9 @@ onBeforeUnmount(() => {
   width: 80dvw;
   height: 80vh;
   height: 80dvh;
-  background: #0a0e18;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -541,18 +541,39 @@ onBeforeUnmount(() => {
     border: none;
     border-radius: 0;
   }
+  /* 全画面時は見出し帯もノッチを避ける */
+  .head {
+    padding-top: max(8px, env(safe-area-inset-top));
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-left: max(12px, env(safe-area-inset-left));
+  }
+  .hint { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+/* 地図の見出し帯は案内標識: 緑地に白文字 */
 .head {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  background: var(--sign);
+  color: #fff;
+}
+.head strong {
+  font-size: 17px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 .hint {
   flex: 1;
   font-size: 12px;
-  color: var(--sub);
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.85);
+}
+.head .btn {
+  flex: none;
+  background: rgba(14, 16, 15, 0.35);
+  border-color: rgba(255, 255, 255, 0.6);
+  color: #fff;
 }
 .map {
   flex: 1;
@@ -563,17 +584,17 @@ onBeforeUnmount(() => {
 }
 .legend {
   position: absolute;
-  left: 12px;
-  bottom: 44px;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 32px);
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 5px 9px;
   font-size: 12px;
   color: var(--sub);
-  background: rgba(10, 14, 24, 0.75);
+  background: rgba(14, 16, 15, 0.85);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 2px;
   pointer-events: none;
 }
 .legend .swatch {
@@ -583,7 +604,7 @@ onBeforeUnmount(() => {
   border-radius: 2px;
 }
 .legend .yellow {
-  background: #ffc400;
+  background: var(--accent);
 }
 .legend .red {
   background: #ff2d20;
@@ -594,30 +615,32 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
+  border-radius: 2px;
   color: #fff;
   font-size: 10px;
   font-weight: 800;
   margin-left: 8px;
 }
 .legend .route { background: #2f7bff; margin-left: 8px; }
-.legend .pin.pickup { background: #e07b1f; }
-.legend .pin.dropoff { background: #1f9d55; }
+.legend .pin.pickup { background: var(--accent); color: var(--accent-ink); }
+.legend .pin.dropoff { background: var(--sign); }
 .tools {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 .tools .btn {
   min-width: 56px;
+  min-height: var(--tap);
+  background: rgba(14, 16, 15, 0.9);
 }
 .confirm {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: max(16px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   min-width: 280px;
   width: 440px;
@@ -627,18 +650,22 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   padding: 14px 16px;
-  background: rgba(14, 18, 30, 0.96);
+  background: rgba(14, 16, 15, 0.97);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
 }
 .confirm .q {
+  font-size: 13px;
   font-weight: 700;
-  margin-bottom: 4px;
+  color: var(--sub);
+  margin-bottom: 2px;
 }
 .confirm .where {
-  font-size: 14px;
+  font-size: 17px;
+  font-weight: 800;
   margin-bottom: 12px;
+  overflow-wrap: anywhere;
 }
 .confirm .sub {
   color: var(--sub);
@@ -665,11 +692,11 @@ onBeforeUnmount(() => {
 }
 .confirm .btn-autopilot {
   width: 100%;
+  min-height: 56px;
   padding: 12px 16px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   font-size: 17px;
   font-weight: 800;
-  box-shadow: 0 4px 18px rgba(240, 162, 58, 0.35);
 }
 .confirm .secondary-row {
   justify-content: stretch;
@@ -677,16 +704,18 @@ onBeforeUnmount(() => {
 .confirm .secondary-row .btn {
   /* 狭い画面では縦に折り返して、ラベルがはみ出さないようにする */
   flex: 1 1 150px;
+  min-height: var(--tap);
   padding: 7px 10px;
 }
+/* 案内は標識緑、ジャンプは控えめに（優先順位を色でも示す） */
 .confirm .btn-navigation {
-  border-color: rgba(47, 123, 255, 0.65);
-  background: rgba(47, 123, 255, 0.16);
-  color: #bcd6ff;
-  font-weight: 700;
+  border-color: var(--sign);
+  background: var(--sign);
+  color: #fff;
+  font-weight: 800;
 }
 .confirm .btn-jump {
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: var(--line);
   background: transparent;
   color: var(--sub);
   font-size: 13px;
@@ -695,8 +724,9 @@ onBeforeUnmount(() => {
   justify-content: space-between;
 }
 .confirm .btn-subtle {
-  padding: 5px 10px;
-  border-color: rgba(255, 255, 255, 0.1);
+  min-height: var(--tap);
+  padding: 5px 12px;
+  border-color: transparent;
   background: transparent;
   color: var(--sub);
   font-size: 13px;
@@ -720,7 +750,7 @@ onBeforeUnmount(() => {
   margin-bottom: 4px;
 }
 .auto-error {
-  color: #ffb35c;
+  color: var(--accent);
   font-size: 13px;
   margin-bottom: 12px;
 }
@@ -728,10 +758,11 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 700;
   line-height: 1.55;
-  color: #ff5a5a;
-  background: rgba(255, 45, 32, 0.12);
-  border: 1px solid rgba(255, 45, 32, 0.45);
-  border-radius: 8px;
+  color: #ffd7d4;
+  background: rgba(14, 16, 15, 0.9);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius);
   padding: 6px 10px;
   margin: 8px 0;
 }
@@ -739,29 +770,32 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.55;
   padding-left: 28px;
-  color: #ffd88a;
-  background: rgba(255, 180, 60, 0.1);
-  border: 1px solid rgba(255, 180, 60, 0.35);
-  border-radius: 8px;
+  color: var(--text);
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
   padding: 6px 10px;
   margin: 8px 0;
 }
 
 .nav-dest {
   position: absolute;
-  left: 12px;
-  bottom: 84px;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 72px);
   min-width: 240px;
   max-width: calc(100% - 24px);
 }
 .players-button {
   position: absolute;
-  left: 12px;
-  top: 56px;
+  left: max(12px, env(safe-area-inset-left));
+  top: calc(max(12px, env(safe-area-inset-top)) + 56px);
   max-width: calc(100% - 24px);
+  min-height: var(--tap);
   padding: 8px 12px;
-  background: rgba(14, 18, 30, 0.88);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  background: rgba(14, 16, 15, 0.9);
+  color: var(--sub);
+  font-size: 13px;
 }
 /* 専用ダイアログも設定・車種ダイアログと同じ大きさ。
    パソコンは画面の80%（80dvw×80dvh）、スマホは全画面。
@@ -781,9 +815,9 @@ onBeforeUnmount(() => {
   height: 80dvh;
   max-width: 100%;
   max-height: 100%;
-  background: #0a0e18;
+  background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -820,7 +854,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 6px 0;
   font-size: 13px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--line);
 }
 .player-name {
   flex: 1 1 160px;

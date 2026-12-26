@@ -403,13 +403,15 @@ onBeforeUnmount(() => {
 
     <main>
       <h1>観覧</h1>
-      <p class="note">
-        {{ status }}
-        <template v-if="mobCount > 0 || playerCount > 0">
-          ・ MOB {{ mobCount.toLocaleString() }} 台<template v-if="mobSampled">（点は間引き表示）</template> ・ プレイヤー {{ playerCount }} 人
-          <template v-if="gameTime"> ・ ゲーム内 {{ gameTime }}</template>
-        </template>
-      </p>
+      <p class="note">{{ status }}</p>
+      <dl v-if="mobCount > 0 || playerCount > 0" class="readings">
+        <div>
+          <dt>MOB</dt>
+          <dd>{{ mobCount.toLocaleString() }} 台<template v-if="mobSampled">（点は間引き表示）</template></dd>
+        </div>
+        <div><dt>プレイヤー</dt><dd>{{ playerCount }} 人</dd></div>
+        <div v-if="gameTime"><dt>ゲーム内時刻</dt><dd>{{ gameTime }}</dd></div>
+      </dl>
 
       <div class="map-wrap">
         <canvas
@@ -431,9 +433,9 @@ onBeforeUnmount(() => {
           </template>
         </div>
         <div class="tools">
-          <button class="btn" @click="zoom(1.5)">＋</button>
-          <button class="btn" @click="zoom(1 / 1.5)">－</button>
-          <button class="btn" @click="fitAll">全体</button>
+          <button type="button" class="btn" aria-label="地図を拡大" @click="zoom(1.5)">＋</button>
+          <button type="button" class="btn" aria-label="地図を縮小" @click="zoom(1 / 1.5)">－</button>
+          <button type="button" class="btn" @click="fitAll">全体</button>
         </div>
       </div>
       <p class="hint">
@@ -441,71 +443,120 @@ onBeforeUnmount(() => {
         <template v-if="coarseMap">範囲が広いため引いた地図は幹線のみ表示です。拡大すると生活道路も表示されます（生活道路の渋滞表示は出ません）。</template>
       </p>
 
-      <h2 class="stats-title">チャット履歴</h2>
-      <p class="note">
-        全体チャットの履歴を閲覧できます。不適切な発言は、各発言の「通報」ボタンから
-        理由を選んで通報できます（通報内容は運営へメールで届きます）。
-      </p>
-      <p v-if="account.loggedIn">
-        <button class="btn" @click="showChatHistory = true">チャットの履歴を見る・通報する</button>
-      </p>
-      <p v-else class="note">
-        チャット履歴の閲覧と通報にはログインが必要です。
-        <RouterLink to="/account?redirect=/view">ログインする</RouterLink>
-      </p>
-      <ChatHistoryDialog v-if="showChatHistory" @close="showChatHistory = false" />
+      <section class="section">
+        <h2>チャット履歴</h2>
+        <p class="note">
+          全体チャットの履歴を閲覧できます。不適切な発言は、各発言の「通報」ボタンから
+          理由を選んで通報できます（通報内容は運営へメールで届きます）。
+        </p>
+        <p v-if="account.loggedIn" class="section-action">
+          <button type="button" class="btn primary" @click="showChatHistory = true">チャットの履歴を見る・通報する</button>
+        </p>
+        <p v-else class="note">
+          チャット履歴の閲覧と通報にはログインが必要です。
+          <RouterLink to="/account?redirect=/view">ログインする</RouterLink>
+        </p>
+        <ChatHistoryDialog v-if="showChatHistory" @close="showChatHistory = false" />
+      </section>
 
-      <h2 class="stats-title">サーバー負荷</h2>
-      <ServerStats />
+      <section class="section">
+        <h2>サーバー負荷</h2>
+        <ServerStats />
+      </section>
     </main>
   </div>
 </template>
 
 <style scoped>
+/* 案内標識の階層。凡例の色は地図上の実色なのでそのまま残す */
 .view {
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 .nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: max(14px, env(safe-area-inset-top)) clamp(16px, 4vw, 48px) 14px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: max(8px, env(safe-area-inset-top)) clamp(16px, 4vw, 48px) 8px;
+  border-bottom: 1px solid var(--line);
 }
 .logo {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
   font-weight: 800;
   color: var(--text);
   text-decoration: none;
 }
 .links {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
   font-size: 14px;
 }
 .links a {
-  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 10px;
+  color: var(--sub);
   text-decoration: none;
-  opacity: 0.8;
+}
+.links a:hover {
+  color: var(--text);
 }
 main {
   max-width: 1280px;
   margin: 0 auto;
-  padding: 12px clamp(16px, 4vw, 48px) 64px;
+  padding: 16px clamp(16px, 4vw, 48px) 64px;
+  box-sizing: border-box;
 }
 h1 {
-  font-size: clamp(26px, 4vw, 38px);
-  margin: 12px 0 8px;
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 12px;
 }
 .note {
-  opacity: 0.8;
-  line-height: 1.7;
+  color: var(--sub);
+  line-height: 1.8;
+  margin: 0 0 12px;
+}
+/* 台数・時刻は計器の読み取り値として罫線で並べる */
+.readings {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.readings > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 16px 8px 0;
+  margin-right: 16px;
+}
+.readings dt {
+  color: var(--sub);
+  font-size: 13px;
+}
+.readings dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 .map-wrap {
   position: relative;
-  height: min(72vh, 820px);
+  height: min(72dvh, 820px);
   min-height: 380px;
-  background: #0a0e18;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
-  border-radius: 14px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   overflow: hidden;
 }
 .map {
@@ -515,23 +566,29 @@ h1 {
   touch-action: none;
   cursor: grab;
 }
+/* 凡例は狭い画面で折り返し、操作ボタンと重ならない幅に収める */
 .legend {
   position: absolute;
   left: 12px;
   bottom: 12px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  max-width: calc(100% - 96px);
+  box-sizing: border-box;
+  padding: 6px 9px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.75);
-  background: rgba(10, 14, 24, 0.75);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(14, 16, 15, 0.88);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   pointer-events: none;
 }
 .legend .dot {
   display: inline-block;
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -545,9 +602,9 @@ h1 {
 }
 .legend .swatch {
   display: inline-block;
+  flex: none;
   width: 18px;
   height: 4px;
-  border-radius: 2px;
   margin-left: 8px;
 }
 .legend .yellow {
@@ -559,7 +616,6 @@ h1 {
 .legend .dot.event {
   background: #ff4fb8;
   margin-left: 8px;
-  box-shadow: 0 0 0 3px rgba(255, 79, 184, 0.35);
 }
 .tools {
   position: absolute;
@@ -571,13 +627,26 @@ h1 {
 }
 .tools .btn {
   min-width: 56px;
+  background: rgba(14, 16, 15, 0.88);
 }
 .hint {
   font-size: 13px;
-  opacity: 0.65;
+  color: var(--sub);
+  line-height: 1.8;
 }
-.stats-title {
-  font-size: clamp(20px, 3vw, 28px);
-  margin: 36px 0 4px;
+.section {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 28px;
+}
+.section h2 {
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
+  font-size: 18px;
+  line-height: 1.4;
+  margin: 0 0 12px;
+}
+.section-action {
+  margin: 0;
 }
 </style>

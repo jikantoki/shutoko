@@ -173,7 +173,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
         </template>
         <LoadingTips variant="initial" :active="!!hud.loading" :error="loadFailed || loadStalled || hud.loadingProgress < 0" />
         <div v-if="hud.loadingDetail" class="loading-detail">{{ hud.loadingDetail }}</div>
-        <button v-if="loadFailed || loadStalled || hud.loadingProgress < 0" class="btn loading-retry" @click="reloadLowQuality">
+        <button v-if="loadFailed || loadStalled || hud.loadingProgress < 0" class="btn primary loading-retry" @click="reloadLowQuality">
           省メモリ（低画質）で読み直す
         </button>
       </div>
@@ -248,7 +248,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
   display: grid;
   place-items: center;
   font-size: 20px;
-  background: #05070f;
+  background: var(--bg);
   z-index: 10;
   overflow-y: auto;
   padding: 16px 0;
@@ -261,31 +261,35 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
   text-align: center;
 }
 .loading-label {
-  color: #e8ecf4;
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
 }
+/* 進捗バーは計器の目盛り: 角を立て、案内標識の緑で単色に塗る */
 .loading-bar {
-  height: 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  height: 6px;
+  border-radius: 2px;
+  background: var(--line);
   overflow: hidden;
 }
 .loading-fill {
   height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #2e9e5b, #7ee2a8);
+  background: var(--sign);
   transition: width 0.15s ease-out;
 }
 .loading-detail {
   font-size: 13px;
   line-height: 1.6;
-  color: rgba(232, 236, 244, 0.75);
+  color: var(--sub);
 }
 .loading-retry {
   justify-self: center;
 }
 .loading-percent {
-  font-size: 15px;
-  color: rgba(232, 236, 244, 0.75);
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .final-loading {
@@ -298,17 +302,17 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
   display: grid;
   gap: 8px;
   padding: 14px 18px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 14px;
-  background: rgba(5, 8, 18, 0.78);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
-  color: #e8ecf4;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--sign);
+  border-radius: var(--radius);
+  background: rgba(14, 16, 15, 0.88);
+  color: var(--text);
   text-align: center;
   pointer-events: none;
   z-index: 9;
 }
 .final-loading-title {
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -316,14 +320,15 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
   min-height: 1.4em;
   font-size: 13px;
   line-height: 1.4;
-  color: rgba(232, 236, 244, 0.78);
+  color: var(--sub);
 }
 .final-loading-bar {
   height: 8px;
 }
 .final-loading-percent {
   font-size: 13px;
-  color: rgba(232, 236, 244, 0.75);
+  color: var(--accent);
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 /* 車・ナンバー／設定ダイアログの背景。全体地図の overlay と同じ暗さにする。
@@ -337,16 +342,17 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
 .buttons {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
-  right: 12px;
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 7;
   display: flex;
   gap: 8px;
 }
 .credit {
   position: absolute;
-  right: 8px;
-  bottom: 4px;
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(4px, env(safe-area-inset-bottom));
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgba(240, 242, 235, 0.45);
   pointer-events: none;
 }
 /* スマホ横画面: 上部ボタンを詰め、クレジットはアクセルボタンと重なるため隠す */
@@ -356,10 +362,11 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onPanelKey); windo
     right: max(8px, env(safe-area-inset-right));
     gap: 6px;
   }
-  .buttons .btn { font-size: 13px; padding: 7px 11px; }
+  /* 横画面でもタップ44pxは落とさない（横の余白だけ詰める） */
+  .buttons .btn { font-size: 13px; min-height: var(--tap); padding: 4px 10px; }
   .credit { display: none; }
   .final-loading {
-    top: max(48px, calc(env(safe-area-inset-top) + 42px));
+    top: max(92px, calc(env(safe-area-inset-top) + 84px));
     width: min(320px, calc(100vw - 24px));
     gap: 5px;
     padding: 10px 14px 8px;

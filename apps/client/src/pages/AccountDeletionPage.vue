@@ -51,6 +51,7 @@ function validateCredentials(): string {
 }
 
 async function requestCode(): Promise<void> {
+  if (busy.value) return
   error.value = ''
   notice.value = ''
   const problem = validateCredentials()
@@ -76,6 +77,7 @@ async function requestCode(): Promise<void> {
 }
 
 async function executeDeletion(): Promise<void> {
+  if (busy.value) return
   error.value = ''
   if (otpRequired.value && code.value.replace(/[^0-9]/g, '').length !== 6) {
     error.value = '確認コードは6桁で入力してください'
@@ -119,6 +121,12 @@ function back(): void {
         開かなくても、このページから手続きできます。ログインは不要です。
       </p>
 
+      <ol class="steps" aria-label="手続きの手順">
+        <li :class="{ current: step === 'credentials' }" :aria-current="step === 'credentials' ? 'step' : undefined">1. 本人確認</li>
+        <li :class="{ current: step === 'otp' }" :aria-current="step === 'otp' ? 'step' : undefined">2. 削除の実行</li>
+        <li :class="{ current: step === 'done' }" :aria-current="step === 'done' ? 'step' : undefined">3. 完了</li>
+      </ol>
+
       <section class="card">
         <h2>削除されるもの</h2>
         <ul>
@@ -134,7 +142,7 @@ function back(): void {
             ログインIDの記録）。不正利用調査のため運営方針により保持します。
           </li>
         </ul>
-        <p class="sub">削除すると元に戻せません。同じログインIDで再登録はできますが、データは引き継がれません。</p>
+        <p class="warn">削除すると元に戻せません。同じログインIDで再登録はできますが、データは引き継がれません。</p>
       </section>
 
       <section v-if="step === 'done'" class="card" role="status">
@@ -158,8 +166,8 @@ function back(): void {
               <input v-model="password" name="password" type="password" autocomplete="current-password" required />
             </label>
             <label>
-              登録メールアドレス
-              <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required />
+              登録メールアドレス（登録していない場合は空欄）
+              <input v-model="mailAddress" name="email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" />
             </label>
             <p class="sub">
               パスワードと登録メールアドレスが合えば、登録メールへ6桁の確認コードを送ります。
@@ -167,7 +175,7 @@ function back(): void {
             </p>
           </template>
           <template v-else>
-            <p v-if="notice" class="sub">{{ notice }}</p>
+            <p v-if="notice" class="notice" role="status">{{ notice }}</p>
             <label v-if="otpRequired">
               確認コード（6桁）
               <input
@@ -224,74 +232,154 @@ function back(): void {
 </template>
 
 <style scoped>
+/* 案内標識の階層。削除実行だけ赤で、他は緑の標識板と罫線で示す */
 .deletion-page {
   max-width: 720px;
   margin: 0 auto;
   padding: 16px;
+  box-sizing: border-box;
 }
 .bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 .logo {
   display: inline-flex;
   gap: 8px;
   align-items: center;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
 }
+h1 {
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 12px;
+}
 .lead {
   color: var(--sub);
-  line-height: 1.7;
+  line-height: 1.8;
+  margin: 0;
+}
+/* 手順は標識の行き先表示のように、現在地だけ緑地 */
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 20px 0 0;
+  padding: 0;
+}
+.steps li {
+  flex: 1 1 auto;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--sub);
+  padding: 8px 10px;
+  line-height: 1.4;
+  font-size: 14px;
+}
+.steps li.current {
+  background: var(--sign);
+  border-color: var(--sign);
+  color: var(--sign-text);
+  font-weight: 700;
 }
 .card {
-  margin-top: 16px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 20px;
+}
+.card h2 {
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+  margin: 0 0 12px;
+}
+.card h2:not(:first-child) {
+  margin-top: 20px;
 }
 .card ul {
   color: var(--sub);
-  line-height: 1.7;
+  line-height: 1.8;
   padding-left: 1.4em;
+  margin: 0;
 }
 form {
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 label {
+  margin: 0; /* 共通.card labelの余白と二重にしない */
   display: grid;
-  gap: 4px;
+  gap: 6px;
   font-size: 14px;
   color: var(--sub);
+  line-height: 1.6;
 }
 input {
-  background: rgba(255, 255, 255, 0.06);
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--tap);
+  background: var(--bg2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   padding: 10px;
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 4px;
 }
 .error {
-  color: #ff7a7a;
+  color: var(--text);
+  border-left: 4px solid var(--danger);
+  background: rgba(229, 72, 77, 0.12);
+  padding: 10px 12px;
+  margin: 0;
+  line-height: 1.7;
+}
+.notice {
+  color: var(--text);
+  border-left: 4px solid var(--sign);
+  background: rgba(11, 92, 70, 0.25);
+  padding: 10px 12px;
+  margin: 0;
+  line-height: 1.7;
 }
 .warn {
-  color: #ffb3a8;
-  line-height: 1.6;
+  color: var(--text);
+  border-left: 4px solid var(--danger);
+  background: rgba(229, 72, 77, 0.12);
+  padding: 10px 12px;
+  line-height: 1.8;
 }
 .sub {
   color: var(--sub);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.8;
 }
 .btn.danger {
-  background: #b3261e;
-  border-color: #b3261e;
+  background: var(--danger);
+  border-color: var(--danger);
   color: #fff;
+  font-weight: 700;
 }
 </style>

@@ -29,30 +29,44 @@ import { RouterLink } from 'vue-router'
 </template>
 
 <style scoped>
+/* フッターは中央寄せの定型にせず、左揃えの案内板として出す */
 .site-footer {
-  margin-top: 56px;
-  text-align: center;
+  margin-top: 64px;
   color: var(--sub);
   font-size: 12px;
-  line-height: 1.8;
-  padding: 28px 16px max(28px, env(safe-area-inset-bottom));
+  line-height: 1.7;
+  padding: 28px clamp(16px, 4vw, 48px) max(28px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
+  box-sizing: border-box;
 }
 .site-footer p {
   margin: 0;
 }
 .operator {
   font-size: 13px;
+  color: var(--text);
+}
+.site-footer a {
+  color: var(--text);
+  text-underline-offset: 3px;
 }
 .links {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px 20px;
-  margin: 8px 0;
+  gap: 0 8px;
+  margin: 6px 0 6px -8px;
   font-size: 13px;
+}
+.links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 8px;
 }
 .credits {
   font-size: 11px;
+}
+.credits a {
+  color: var(--sub);
 }
 </style>

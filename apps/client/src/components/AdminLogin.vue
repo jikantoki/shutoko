@@ -15,53 +15,54 @@ const route = useRoute()
       <p>@{{ account.user?.userId }} でログイン中です。</p>
       <p v-if="error" class="error">{{ error }}</p>
       <div class="actions">
-        <button type="button" :disabled="busy" @click="$emit('enter')">管理画面に入る</button>
-        <RouterLink to="/account">アカウントを切り替える</RouterLink>
+        <button type="button" class="btn primary" :disabled="busy" @click="$emit('enter')">管理画面に入る</button>
+        <RouterLink class="link" to="/account">アカウントを切り替える</RouterLink>
       </div>
     </template>
     <template v-else>
       <p>管理者のオンラインアカウントでログインしてください。</p>
       <p v-if="error" class="error">{{ error }}</p>
-      <RouterLink :to="{ path: '/account', query: { redirect: route.path } }">ログインする</RouterLink>
+      <RouterLink class="btn primary" :to="{ path: '/account', query: { redirect: route.path } }">ログインする</RouterLink>
     </template>
   </section>
 </template>
 
 <style scoped>
 .admin-login {
-  background: var(--panel, rgba(127, 127, 127, 0.12));
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   padding: 18px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
+  box-sizing: border-box;
+  max-width: 100%;
 }
 p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .actions {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
 }
-button {
-  padding: 9px 18px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
-  font-size: 14px;
-  cursor: pointer;
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 6px 4px;
+  box-sizing: border-box;
 }
 button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 .error {
-  color: #e5484d;
+  color: var(--danger);
   font-size: 14px;
 }
 </style>

@@ -17,6 +17,7 @@
 
 - [docs/world.md](docs/world.md) — 何が入っているか（世界・道路と交通の概要・ゲーム要素）、建物・土地利用・店
 - [docs/pages-controls.md](docs/pages-controls.md) — ページ一覧、操作、地図
+- [docs/ui-redesign-2026-12-26.md](docs/ui-redesign-2026-12-26.md) — UI全面再設計（案内標識・軽ナンバー由来のデザイン言語、全画面監査と統合・分割の判断）
 - [docs/r3-muse-input-devices.md](docs/r3-muse-input-devices.md) — ゲームパッド・ハンコン・キーコンフィグ（操作設定）
 - [docs/r4-muse39.md](docs/r4-muse39.md) — 入力の再接続・フォーカス喪失時の安全確認と走行回帰の検証記録（実機未検証の範囲を含む）
 - [docs/vehicles.md](docs/vehicles.md) — 車（車種・車体・タイヤ・ライト・走行・ナンバー・映り込み）

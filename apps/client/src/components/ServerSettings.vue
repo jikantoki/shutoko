@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /** 接続先サーバーの設定と、つながるかどうかの確認 */
-import { ref } from 'vue'
+import { ref, useId } from 'vue'
 import { settings } from '../game/state.ts'
 import { classifyHealth, maintenanceText, updateRequiredText } from '../game/connectionStatus.ts'
 import { platformKind } from '../platform.ts'
 
 const emit = defineEmits<{ apply: [what: 'server'] }>()
+const uid = useId()
 const status = ref('')
 const checking = ref(false)
 
@@ -46,18 +47,43 @@ async function check() {
 </script>
 
 <template>
-  <label>サーバー（空欄ならオフライン・1人用）</label>
-  <input v-model.lazy="settings.serverUrl" placeholder="wss://s.shutoko.enoki.xyz" @change="emit('apply', 'server')" />
+  <label :for="`${uid}-url`">サーバー（空欄ならオフライン・1人用）</label>
+  <input
+    :id="`${uid}-url`"
+    v-model.lazy="settings.serverUrl"
+    type="url"
+    inputmode="url"
+    autocomplete="off"
+    autocapitalize="off"
+    spellcheck="false"
+    placeholder="wss://s.shutoko.enoki.xyz"
+    @change="emit('apply', 'server')"
+  />
+  <div class="note current">現在: {{ settings.serverUrl.trim() ? settings.serverUrl.trim() : 'オフライン（1人用）' }}</div>
   <div class="row left">
     <button class="btn" :disabled="checking" @click="check">接続を確認</button>
     <button class="btn" @click="settings.serverUrl = ''; emit('apply', 'server')">オフラインにする</button>
   </div>
-  <div v-if="status" class="note">{{ status }}</div>
+  <div v-if="status" class="note status" role="status">{{ status }}</div>
   <div class="note">自宅サーバーの Docker で動かしているゲームサーバーのアドレス（例: wss://s.shutoko.enoki.xyz）。</div>
 </template>
 
 <style scoped>
 .row.left {
   justify-content: flex-start;
+  flex-wrap: wrap;
+}
+input {
+  min-height: var(--tap);
+  overflow-wrap: anywhere;
+}
+.current {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.status {
+  color: var(--text) !important;
+  border-left: 3px solid var(--sign);
+  padding-left: 10px;
 }
 </style>

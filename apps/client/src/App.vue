@@ -33,11 +33,10 @@ import { account, dismissLoginBonus } from './game/account.ts'
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   padding: 10px 40px 10px 16px;
-  border-radius: 12px;
-  border: 1px solid rgba(240, 162, 58, 0.65);
-  background: rgba(24, 18, 8, 0.94);
-  color: #f5e9d5;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: rgba(16, 18, 16, 0.96);
+  color: var(--text);
   text-align: center;
 }
 .login-bonus-main {
@@ -50,7 +49,7 @@ import { account, dismissLoginBonus } from './game/account.ts'
 .login-bonus-sub {
   margin-top: 2px;
   font-size: 12px;
-  color: #cbb894;
+  color: var(--sub);
 }
 .login-bonus-close {
   position: absolute;
@@ -58,7 +57,7 @@ import { account, dismissLoginBonus } from './game/account.ts'
   right: 6px;
   border: none;
   background: transparent;
-  color: #cbb894;
+  color: var(--sub);
   font-size: 18px;
   line-height: 1;
   padding: 6px;
@@ -69,13 +68,23 @@ import { account, dismissLoginBonus } from './game/account.ts'
 <style>
 /* ---- 全ページ共通 ---- */
 :root {
-  --bg: #05070f;
-  --bg2: #0c1020;
-  --line: rgba(255, 255, 255, 0.14);
-  --text: #e8ecf5;
-  --sub: #9aa4ba;
-  --accent: #f0a23a;
-  --accent2: #ff6b3d;
+  /* Kei Drive デザイン言語: 実物の道路から取る。
+     アスファルトの黒、案内標識の緑、軽自動車ナンバーの黄、標識の白。
+     紫青グラデーションや均一カードの影は使わない（docs/ui-redesign-2026-12-26.md） */
+  --bg: #0e100f;
+  --bg2: #161916;
+  --surface: #1b1e1a;
+  --line: rgba(240, 242, 235, 0.16);
+  --text: #f0f2eb;
+  --sub: #a9aea2;
+  --accent: #ffd400; /* 軽ナンバーの黄: 主操作と現在地だけ */
+  --accent-ink: #1a1a05;
+  --sign: #0b5c46; /* 案内標識の緑: 見出し帯と選択状態 */
+  --sign-text: #ffffff;
+  --danger: #e5484d;
+  --ok: #3fae6a;
+  --radius: 4px; /* 標識・ナンバープレートの角。丸みは状態表示の点だけ */
+  --tap: 44px;
   color-scheme: dark;
 }
 html,
@@ -83,7 +92,9 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', 'Meiryo', sans-serif;
+  font-family: 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans JP', 'Meiryo', sans-serif;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
   -webkit-text-size-adjust: 100%;
 }
 /* プレイ中は画面を固定（スクロールやバウンドを防ぐ） */
@@ -108,11 +119,12 @@ select {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  background: rgba(20, 24, 38, 0.82);
+  background: var(--surface);
   color: var(--text);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  padding: 8px 16px;
   cursor: pointer;
   text-decoration: none;
   font-size: 15px;
@@ -122,18 +134,28 @@ select {
   border-color: rgba(255, 255, 255, 0.35);
 }
 .btn.primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  border: none;
-  color: #1a0e02;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--accent-ink);
   font-weight: 700;
+}
+.btn:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
 /* 設定の部品（プレイ中は浮いたパネル、設定ページではカード） */
 .panel,
 .card {
-  background: rgba(12, 15, 26, 0.94);
+  background: rgba(16, 18, 16, 0.96);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   padding: 16px;
   box-sizing: border-box;
 }
@@ -182,7 +204,7 @@ select {
   display: block;
   margin: 12px 0 4px;
   font-size: 13px;
-  color: #aab3c8;
+  color: var(--sub);
 }
 .panel input,
 .panel select,
@@ -190,10 +212,11 @@ select {
 .card select {
   width: 100%;
   box-sizing: border-box;
-  background: #1a1f30;
+  background: var(--bg2);
   color: #fff;
-  border: 1px solid #333a52;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: var(--tap);
   padding: 8px 10px;
 }
 .panel .row,
@@ -206,7 +229,7 @@ select {
 .panel .note,
 .card .note {
   font-size: 12px;
-  color: #8d96ab;
+  color: var(--sub);
   margin-top: 6px;
   line-height: 1.6;
 }

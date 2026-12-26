@@ -39,9 +39,12 @@ function fmt(at: number): string {
     <main>
       <h1>違反・事故履歴</h1>
       <p class="lead">
-        アカウントに保存されています（端末を変えても引き継がれ、消すことはできません）。違反
-        <strong>{{ violations }} 件</strong>・交通事故 <strong class="acc-total">{{ accidents }} 件</strong>。
+        アカウントに保存されています（端末を変えても引き継がれ、消すことはできません）。
       </p>
+      <dl class="totals">
+        <div><dt>違反</dt><dd>{{ violations }} 件</dd></div>
+        <div><dt>交通事故</dt><dd class="acc-total">{{ accidents }} 件</dd></div>
+      </dl>
 
       <section class="card">
         <h2>よくやる違反・事故ランキング</h2>
@@ -76,11 +79,9 @@ function fmt(at: number): string {
 </template>
 
 <style scoped>
+/* 記録簿の階層: 罫線と単色の棒だけ。グラデーションとぼかしは使わない */
 .violations-page {
-  min-height: 100vh;
-  background:
-    radial-gradient(1200px 500px at 80% -10%, rgba(240, 162, 58, 0.12), transparent 60%),
-    var(--bg);
+  min-height: 100dvh;
 }
 .bar {
   position: sticky;
@@ -89,54 +90,109 @@ function fmt(at: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
-  background: rgba(5, 7, 15, 0.8);
-  backdrop-filter: blur(10px);
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: max(8px, env(safe-area-inset-top)) 16px 8px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .logo {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 800;
 }
 .bar nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
 }
 .bar nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 10px;
   color: var(--sub);
   text-decoration: none;
+}
+.bar nav a:hover {
+  color: var(--text);
+}
+.bar nav a.btn {
+  color: var(--accent-ink);
+  padding: 8px 16px;
+  margin-left: 6px;
 }
 main {
   max-width: 760px;
   margin: 0 auto;
-  padding: 24px 16px 40px;
+  padding: 16px 16px 40px;
+  box-sizing: border-box;
 }
 h1 {
-  margin: 8px 0 4px;
-  font-size: 28px;
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 12px;
 }
 .lead {
   color: var(--sub);
-  margin: 0 0 20px;
+  line-height: 1.8;
+  margin: 0 0 16px;
+}
+/* 合計は2区画の計器表示 */
+.totals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.totals > div {
+  padding: 12px 16px;
+}
+.totals > div + div {
+  border-left: 1px solid var(--line);
+}
+.totals dt {
+  color: var(--sub);
+  font-size: 13px;
+}
+.totals dd {
+  margin: 2px 0 0;
+  font-size: 24px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.acc-total {
+  color: var(--danger);
 }
 .card {
-  background: var(--card, rgba(20, 26, 44, 0.6));
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 18px;
-  margin-bottom: 16px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 20px;
 }
 .card h2 {
-  margin: 0 0 14px;
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
   font-size: 17px;
+  line-height: 1.4;
+  margin: 0 0 14px;
 }
 .empty {
   color: var(--sub);
+  line-height: 1.8;
   margin: 0;
 }
 .ranking {
@@ -144,55 +200,82 @@ h1 {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 10px;
 }
 .ranking li {
   display: grid;
-  grid-template-columns: 3em minmax(8em, auto) 1fr 4.5em 3em;
+  grid-template-columns: 3em minmax(0, 1.2fr) minmax(0, 1fr) 4.5em 3em;
+  grid-template-areas: 'rank kind bar count share';
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
 }
 .rank {
+  grid-area: rank;
   font-weight: 800;
   color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.ranking .kind {
+  grid-area: kind;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
 }
 .bar-wrap {
-  height: 12px;
-  border-radius: 6px;
+  grid-area: bar;
+  height: 10px;
   background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 .bar-fill {
   display: block;
   height: 100%;
-  border-radius: 6px;
-  background: linear-gradient(90deg, #e86a10, #f2c200);
+  background: var(--accent);
+}
+.bar-fill.acc {
+  background: var(--danger);
 }
 .count {
+  grid-area: count;
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
 .share {
+  grid-area: share;
   text-align: right;
   color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
+.tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
 .history {
   list-style: none;
-  margin: 0 0 14px;
+  margin: 0;
   padding: 0;
-  display: grid;
-  gap: 0;
   max-height: 420px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .history li {
   display: flex;
-  gap: 12px;
-  padding: 8px 2px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 2px;
   border-bottom: 1px solid var(--line);
   font-size: 14px;
+  line-height: 1.6;
 }
 .when {
   color: var(--sub);
@@ -201,40 +284,23 @@ h1 {
 }
 .history .kind {
   font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.history li.accident .kind {
+  color: var(--danger);
 }
 .road {
   color: var(--sub);
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
-.danger {
-  color: #ff8a7a;
-  border-color: rgba(255, 120, 100, 0.4);
-}
+/* 狭い画面では棒を2行目いっぱいに（隠さない） */
 @media (max-width: 560px) {
   .ranking li {
-    grid-template-columns: 2.6em 1fr 4em 2.6em;
+    grid-template-columns: 2.6em minmax(0, 1fr) 4em 2.8em;
+    grid-template-areas:
+      'rank kind count share'
+      'rank bar bar bar';
   }
-  .bar-wrap {
-    display: none;
-  }
-}
-.tag {
-  display: inline-block;
-  margin-right: 6px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: #d8342c;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  vertical-align: 1px;
-}
-.bar-fill.acc {
-  background: linear-gradient(90deg, #ff6a5a, #d8342c);
-}
-.history li.accident .kind {
-  color: #ff8a7e;
-}
-.acc-total {
-  color: #ff8a7e;
 }
 </style>

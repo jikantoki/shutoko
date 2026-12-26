@@ -63,6 +63,7 @@ async function share(): Promise<void> {
 }
 
 async function redeem(): Promise<void> {
+  if (busy.value) return
   const code = inputCode.value.replace(/[\s-]/g, '').toUpperCase()
   if (code.length !== 8) {
     error.value = '招待コードは8文字で入力してください'
@@ -140,14 +141,17 @@ function dateText(ts: number): string {
             {{ info.inviteeBonusCoins.toLocaleString() }} コインが入ります（1回だけ）。
           </p>
           <form class="redeem" @submit.prevent="redeem">
+            <label class="redeem-label" for="invite-input">招待コード（8文字）</label>
             <input
+              id="invite-input"
               v-model="inputCode"
+              name="invite-code"
+              autocomplete="off"
               maxlength="10"
               autocapitalize="characters"
               autocorrect="off"
               spellcheck="false"
               placeholder="8文字のコード"
-              aria-label="招待コード"
             />
             <button type="submit" class="btn primary" :disabled="busy" :aria-busy="busy">
               {{ busy ? '通信中…' : '使う' }}
@@ -169,7 +173,14 @@ function dateText(ts: number): string {
               <div class="sub">
                 登録 {{ dateText(p.createdAt) }} ／ コード使用 {{ dateText(p.redeemedAt) }}
               </div>
-              <div class="progress" aria-hidden="true">
+              <div
+                class="progress"
+                role="progressbar"
+                :aria-label="`${p.playerName || p.userId} の累計走行距離`"
+                :aria-valuenow="Math.min(p.targetKm, Math.round(p.odometerKm * 10) / 10)"
+                aria-valuemin="0"
+                :aria-valuemax="p.targetKm"
+              >
                 <div
                   class="fill"
                   :style="{ width: `${Math.min(100, (p.odometerKm / p.targetKm) * 100)}%` }"
@@ -200,43 +211,71 @@ function dateText(ts: number): string {
 </template>
 
 <style scoped>
+/* 招待コードは軽ナンバーの黄プレート、それ以外は罫線の台帳 */
 .invite-page {
   max-width: 720px;
   margin: 0 auto;
   padding: 16px;
+  box-sizing: border-box;
 }
 .bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 .logo {
   display: inline-flex;
   gap: 8px;
   align-items: center;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
 }
+h1 {
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 4px;
+}
 .card {
-  margin-top: 16px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 20px;
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 .card h2 {
-  margin: 0;
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
   font-size: 17px;
+  line-height: 1.4;
+  margin: 0;
 }
+/* 軽自動車ナンバーの黄地に黒文字 */
 .code {
-  font-size: 36px;
+  font-size: clamp(28px, 9vw, 36px);
   font-weight: 800;
   letter-spacing: 0.18em;
   text-align: center;
-  padding: 12px 4px 12px calc(4px + 0.18em);
-  border: 1px dashed var(--accent);
-  border-radius: 10px;
+  padding: 14px 4px 14px calc(4px + 0.18em);
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 2px solid var(--accent-ink);
+  border-radius: var(--radius);
   user-select: all;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
 }
 .actions {
   display: flex;
@@ -248,58 +287,84 @@ function dateText(ts: number): string {
   padding-left: 1.2em;
   color: var(--sub);
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.8;
 }
 .redeem {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+  align-items: stretch;
+}
+.redeem-label {
+  flex-basis: 100%;
+  font-size: 14px;
+  color: var(--sub);
 }
 .redeem input {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
-  background: rgba(255, 255, 255, 0.06);
+  box-sizing: border-box;
+  min-height: var(--tap);
+  background: var(--bg2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   padding: 10px;
   text-transform: uppercase;
+  letter-spacing: 0.12em;
 }
 .invitees {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 14px;
+}
+.invitees li {
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.invitees li:first-child {
+  border-top: 1px solid var(--line);
 }
 .who {
   display: flex;
   gap: 8px;
   align-items: baseline;
   flex-wrap: wrap;
+  line-height: 1.6;
+}
+.who a {
+  overflow-wrap: anywhere;
 }
 .progress {
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  height: 10px;
+  background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
-  margin: 6px 0 4px;
+  margin: 8px 0 6px;
 }
 .progress .fill {
   height: 100%;
-  background: linear-gradient(90deg, #2e9e5b, #7ee2a8);
+  background: var(--sign);
+  border-right: 2px solid var(--accent);
+  box-sizing: border-box;
 }
 .sub {
   color: var(--sub);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.8;
   margin: 0;
 }
 .ok {
-  color: #7ee2a8;
-  margin-top: 12px;
+  color: var(--text);
+  border-left: 4px solid var(--sign);
+  background: rgba(11, 92, 70, 0.25);
+  padding: 10px 12px;
+  margin-top: 16px;
 }
 .error {
-  color: #ff7a7a;
-  margin-top: 12px;
+  color: var(--text);
+  border-left: 4px solid var(--danger);
+  background: rgba(229, 72, 77, 0.12);
+  padding: 10px 12px;
+  margin-top: 16px;
 }
 </style>

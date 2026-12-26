@@ -348,24 +348,30 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="input-settings">
+    <!-- プロファイル操作は「選ぶ・作る」「名前・入出力」「危険な操作」に分ける -->
     <div class="profile-bar">
-      <label>プロファイル
+      <label class="profile-select">プロファイル
         <select :value="profile.id" @change="onSelectProfile">
           <option v-for="p in store.data.profiles" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
       </label>
       <button class="btn small" @click="store.createProfile('新しいプロファイル')">新規</button>
       <button class="btn small" @click="store.duplicateProfile(profile.id)">複製</button>
-      <input v-model="renameText" class="rename" :placeholder="profile.name" aria-label="プロファイル名">
-      <button class="btn small" :disabled="!renameText.trim()" @click="store.renameProfile(profile.id, renameText); renameText = ''">名称変更</button>
-      <button class="btn small" :disabled="store.data.profiles.length <= 1" @click="store.deleteProfile(profile.id)">削除</button>
-      <button class="btn small" @click="exportProfile">JSON出力</button>
-      <button class="btn small" @click="showImport = !showImport">JSON取込</button>
-      <button class="btn small danger" @click="resetAll">全設定初期化</button>
       <label class="check">
         <input type="checkbox" v-model="store.data.autoLoadByDevice" @change="store.save()">
         接続時に機種別プロファイルを自動で読み込む
       </label>
+    </div>
+    <div class="profile-bar">
+      <input v-model="renameText" class="rename" :placeholder="profile.name" aria-label="プロファイル名">
+      <button class="btn small" :disabled="!renameText.trim()" @click="store.renameProfile(profile.id, renameText); renameText = ''">名称変更</button>
+      <button class="btn small" @click="exportProfile">JSON出力</button>
+      <button class="btn small" :aria-expanded="showImport" @click="showImport = !showImport">JSON取込</button>
+    </div>
+    <div class="danger-zone">
+      <span class="danger-title">危険な操作</span>
+      <button class="btn small danger" :disabled="store.data.profiles.length <= 1" @click="store.deleteProfile(profile.id)">このプロファイルを削除</button>
+      <button class="btn small danger" @click="resetAll">全設定を初期化</button>
     </div>
     <div v-if="showImport" class="import-box">
       <textarea v-model="importText" rows="5" placeholder="エクスポートしたJSONを貼り付け" />
@@ -389,7 +395,7 @@ onBeforeUnmount(() => {
     <nav class="tabs" aria-label="操作カテゴリ">
       <button
         v-for="c in ACTION_CATEGORIES" :key="c.id"
-        class="tab" :class="{ active: tab === c.id }" @click="tab = c.id"
+        class="tab" :class="{ active: tab === c.id }" :aria-pressed="tab === c.id" @click="tab = c.id"
       >{{ c.label }}</button>
     </nav>
 
@@ -558,61 +564,89 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.input-settings { display: grid; gap: 12px; }
+.input-settings { display: grid; gap: 12px; min-width: 0; font-variant-numeric: tabular-nums; }
 .profile-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.profile-bar label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
-.rename { width: 130px; }
-.check { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--sub); }
-.btn.small { padding: 5px 10px; font-size: 13px; }
+.profile-bar label { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 0; color: var(--text); }
+.profile-select select { min-width: min(200px, 60vw); }
+.rename { width: min(180px, 100%); flex: 1 1 140px; }
+.check {
+  display: flex; gap: 10px; align-items: center; min-height: var(--tap);
+  font-size: 13px; color: var(--text); cursor: pointer;
+}
+.check input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--accent); }
+.danger-zone {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--danger); border-left-width: 4px; border-radius: var(--radius);
+}
+.danger-title { color: var(--danger); font-size: 13px; font-weight: 700; margin-right: auto; }
+.btn.small { min-height: var(--tap); padding: 8px 12px; font-size: 13px; }
 .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--sub); }
-.btn.danger { color: #ff9a9a; }
-.message { color: var(--accent); font-size: 14px; margin: 0; }
-.warn { color: #ffb35c; font-size: 13px; margin: 0; }
+.btn.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+.message { color: var(--text); border-left: 3px solid var(--sign); padding-left: 10px; font-size: 14px; margin: 0; }
+.warn { color: var(--accent); font-size: 13px; margin: 0; }
 .note { color: var(--sub); font-size: 13px; line-height: 1.6; }
 .conflict-box, .capture-box {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; font-size: 14px;
+  border: 1px solid var(--accent); border-left-width: 4px;
+  border-radius: var(--radius); padding: 10px 12px; font-size: 14px;
 }
-.import-box { display: grid; gap: 8px; }
+.import-box { display: grid; gap: 8px; justify-items: start; }
 .import-box textarea { width: 100%; box-sizing: border-box; }
 .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .tab {
-  background: rgba(255,255,255,0.05); color: var(--sub); cursor: pointer;
-  border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 13px;
+  min-height: var(--tap); padding: 8px 14px;
+  background: var(--surface); color: var(--sub); cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px;
 }
-.tab.active { color: var(--text); border-color: var(--accent); background: rgba(240,162,58,0.14); }
+.tab.active {
+  color: var(--sign-text); background: var(--sign);
+  border-color: rgba(255, 255, 255, 0.55); font-weight: 700;
+}
 .actions { display: grid; gap: 4px; }
 .action-row {
-  display: grid; grid-template-columns: 220px 1fr; gap: 10px; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 10px; align-items: start;
   padding: 8px 0; border-bottom: 1px solid var(--line);
 }
 .action-label { font-weight: 700; font-size: 14px; display: block; }
 .action-note { color: var(--sub); font-size: 12px; line-height: 1.5; display: block; }
-.bindings { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bindings { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
 .chip {
-  display: inline-flex; gap: 4px; align-items: center;
-  background: #1a1f30; border: 1px solid #333a52; border-bottom-width: 2px;
-  border-radius: 6px; padding: 3px 6px 3px 9px; font-size: 13px;
+  display: inline-flex; gap: 2px; align-items: center; min-height: var(--tap);
+  box-sizing: border-box;
+  background: var(--bg2); border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: var(--radius); padding: 2px 2px 2px 10px; font-size: 13px;
+  overflow-wrap: anywhere;
 }
-.chip-x { background: none; border: none; color: var(--sub); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.chip-x {
+  min-width: 40px; min-height: var(--tap);
+  background: none; border: none; color: var(--sub); cursor: pointer; font-size: 16px; padding: 0;
+}
 .unbound { color: var(--sub); font-size: 13px; }
-.long-ms { font-size: 13px; color: var(--sub); display: flex; gap: 4px; align-items: center; }
-.long-ms input { width: 76px; }
-.pane { display: grid; gap: 12px; }
-.pane h3 { margin: 8px 0 0; font-size: 16px; }
-.sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 18px; }
-.sliders label { display: grid; gap: 4px; font-size: 13px; color: var(--sub); }
-.sliders label.check { display: flex; }
+.long-ms { font-size: 13px; color: var(--sub); display: flex; gap: 4px; align-items: center; margin: 0; }
+.long-ms input { width: 84px; }
+.pane { display: grid; gap: 12px; min-width: 0; }
+.pane h3 {
+  margin: 10px 0 0; padding-bottom: 3px;
+  border-bottom: 2px solid var(--sign); font-size: 15px;
+}
+.sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 6px 18px; }
+.sliders label { display: grid; gap: 2px; font-size: 13px; color: var(--sub); margin: 0; }
+.sliders label.check { display: flex; color: var(--text); font-size: 14px; }
+.sliders input[type='range'] { min-height: var(--tap); accent-color: var(--accent); padding: 0; }
 .wizard { display: grid; gap: 10px; justify-items: start; }
 .wizard-step { font-weight: 700; margin: 0; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 select, input[type='number'], input[type='text'], .rename, textarea {
-  background: #141927; color: var(--text); border: 1px solid var(--line);
-  border-radius: 8px; padding: 6px 8px; font-size: 14px;
+  background: var(--bg2); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); min-height: var(--tap); padding: 8px 10px;
+  font-size: 14px; box-sizing: border-box; max-width: 100%;
 }
-button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
 @media (max-width: 640px) {
-  .action-row { grid-template-columns: 1fr; }
-  .profile-bar .rename { width: 100px; }
+  .action-row { grid-template-columns: minmax(0, 1fr); }
+  .danger-title { width: 100%; }
 }
 </style>

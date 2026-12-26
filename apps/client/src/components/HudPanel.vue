@@ -339,18 +339,18 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   transform: translateX(-50%);
   width: min(560px, calc(100vw - 24px));
   box-sizing: border-box;
-  background: rgba(8, 10, 18, 0.82);
-  border: 1px solid rgba(255, 201, 120, 0.55);
-  border-radius: 10px;
-  color: #ffe9c9;
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--danger);
+  border-radius: var(--radius);
+  color: var(--text);
   padding: 10px 14px;
   text-align: center;
   pointer-events: none;
   z-index: 30;
 }
 .connection-banner.update {
-  border-color: rgba(120, 200, 255, 0.65);
-  color: #dff2ff;
+  border-top-color: var(--sign);
 }
 .connection-title {
   font-size: 16px;
@@ -358,6 +358,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   line-height: 1.35;
 }
 .connection-detail {
+  color: var(--sub);
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -384,21 +385,24 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   gap: 4px;
 }
 .violation-line {
-  background: rgba(8, 10, 18, 0.62);
-  color: #ffd9a8;
+  background: rgba(14, 16, 15, 0.78);
+  border-left: 3px solid var(--accent);
+  color: var(--text);
   font-size: 14px;
   font-weight: 700;
   line-height: 1.35;
   padding: 5px 10px;
-  border-radius: 4px;
+  border-radius: 2px;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
   animation: violation-line-life 30s linear forwards;
 }
 .violation-line.accident {
-  color: #ffb3a8;
+  border-left-color: var(--danger);
+  color: #ffd7d4;
 }
 .violation-line.chat {
-  color: #e8f4ff;
+  border-left-color: var(--line);
+  color: var(--text);
   font-weight: 600;
   max-width: min(520px, calc(100vw - 32px));
   overflow-wrap: anywhere;
@@ -406,62 +410,66 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   animation: chat-line-life 60s linear forwards;
 }
 .chat-name {
-  color: #8fd0ff;
+  color: var(--accent);
   font-weight: 800;
   margin-right: 6px;
 }
 /* 管理者（admin）発言は金色のバッジと枠で見分ける */
 .violation-line.chat.admin {
-  color: #fff3d6;
-  border: 1px solid rgba(255, 199, 84, 0.75);
-  background: rgba(46, 34, 8, 0.78);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  background: rgba(14, 16, 15, 0.9);
 }
 .violation-line.chat.admin .chat-name {
-  color: #ffc754;
+  color: var(--accent);
 }
 .admin-tag {
   display: inline-block;
   margin-right: 6px;
   padding: 1px 6px;
-  border-radius: 6px;
-  background: #ffc754;
-  color: #2e2208;
+  border-radius: 2px;
+  background: var(--accent);
+  color: var(--accent-ink);
   font-size: 12px;
   font-weight: 800;
 }
 .chat-box {
   pointer-events: auto;
   width: min(460px, calc(100vw - 32px));
-  background: rgba(8, 10, 18, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 8px;
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--sign);
+  border-radius: var(--radius);
   padding: 8px;
 }
 .chat-box input {
   width: 100%;
   box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 6px;
-  color: #fff;
-  font-size: 15px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
+  /* 16px未満だとiOSが入力時に画面を拡大する */
+  font-size: 16px;
+  min-height: var(--tap);
   padding: 8px 10px;
   outline: none;
 }
 .chat-box input:focus {
-  border-color: #8fd0ff;
+  border-color: var(--accent);
 }
 .chat-note {
   display: flex;
   justify-content: space-between;
   gap: 12px;
   margin-top: 6px;
-  color: rgba(232, 236, 244, 0.85);
+  color: var(--sub);
   font-size: 12px;
   line-height: 1.4;
 }
 .chat-error {
-  color: #ffb3a8;
+  color: #ff8a7e;
   font-weight: 700;
 }
 .chat-count {
@@ -469,18 +477,18 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   opacity: 0.75;
 }
 .chat-cooldown {
-  background: rgba(8, 10, 18, 0.5);
-  color: rgba(232, 236, 244, 0.85);
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
+  background: rgba(14, 16, 15, 0.66);
+  color: var(--sub);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 2px;
 }
 .violation-tag {
   display: inline-block;
   margin-right: 6px;
   padding: 1px 6px;
-  border-radius: 6px;
-  background: #d8342c;
+  border-radius: 2px;
+  background: var(--danger);
   color: #fff;
   font-size: 11px;
   font-weight: 800;
@@ -526,34 +534,49 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   gap: 8px;
   max-width: 100%;
 }
+/* 履歴ボタンは副操作: 見た目は控えめに、タップ面は44px確保する */
 .hud-button {
   pointer-events: auto;
   white-space: nowrap;
   font-size: 12px;
-  color: #e8ecf5;
-  background: rgba(8, 10, 18, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 999px;
-  padding: 5px 12px;
+  color: var(--sub);
+  background: rgba(14, 16, 15, 0.66);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  padding: 4px 12px;
   cursor: pointer;
 }
 .hud-button:hover {
-  background: rgba(40, 48, 72, 0.75);
+  color: var(--text);
+  background: rgba(27, 30, 26, 0.9);
 }
+/* 計器盤: 黒地に白い数字。速度が最優先、道路名はその上、違反件数は最下段に小さく */
 .speed {
-  background: rgba(8, 10, 18, 0.55);
-  border-radius: 12px;
-  padding: 10px 16px;
-  min-width: 190px;
+  background: rgba(10, 11, 10, 0.78);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--sign);
+  border-radius: var(--radius);
+  padding: 8px 14px 9px;
+  min-width: 204px;
+  box-sizing: border-box;
   pointer-events: none;
+}
+.speed.over {
+  border-top-color: var(--danger);
 }
 .road {
   font-size: 13px;
-  color: #aab3c8;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wind {
-  font-size: 12px;
-  color: #9fc3e0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sub);
   margin-left: 10px;
 }
 .kmh {
@@ -562,27 +585,31 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   gap: 6px;
 }
 .num {
-  font-size: 46px;
-  font-weight: 700;
+  font-size: 52px;
+  line-height: 1.05;
+  font-weight: 800;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 .unit {
-  font-size: 14px;
-  color: #aab3c8;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sub);
 }
 .rpm {
   margin-left: 8px;
-  font-size: 12px;
-  opacity: 0.75;
+  font-size: 11.5px;
+  color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
 .gear {
   margin-left: auto;
-  font-size: 18px;
-  color: #7fd1ff;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--accent);
 }
 .over .num {
-  color: #ff5a4f;
+  color: #ff6a5f;
 }
 .limit-row {
   display: flex;
@@ -596,38 +623,43 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  border: 4px solid #d8282b;
+  border: 4px solid var(--danger);
   background: #fff;
   color: #1b3f9a;
   font-weight: 800;
   font-size: 14px;
 }
 .warn {
-  color: #ff5a4f;
-  font-weight: 700;
+  color: #ff6a5f;
+  font-weight: 800;
 }
+/* 違反・事故の累計は運転の判断に要らない副情報として小さく落とす */
 .viol {
-  color: #aab3c8;
+  color: var(--sub);
+  font-size: 11.5px;
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 .problem {
-  color: #ffb35c;
+  color: var(--accent);
 }
 .autopilot {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(10, 40, 24, 0.72);
-  border: 1px solid rgba(110, 231, 168, 0.55);
-  color: #c9f5da;
-  font-size: 14px;
+  background: rgba(14, 16, 15, 0.82);
+  border: 1px solid var(--sign);
+  border-left: 4px solid var(--sign);
+  color: var(--text);
+  font-size: 13px;
   font-weight: 700;
-  padding: 7px 14px;
-  border-radius: 999px;
+  padding: 6px 12px;
+  border-radius: var(--radius);
   pointer-events: none;
   white-space: nowrap;
-  max-width: calc(100vw - 32px);
+  /* 左の現在地標識と右の上部ボタンに被らない幅まで */
+  max-width: min(560px, max(240px, calc(100vw - 640px)));
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -639,32 +671,36 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   display: flex;
   align-items: baseline;
   gap: 10px;
-  background: rgba(8, 24, 56, 0.78);
-  border: 1px solid rgba(47, 123, 255, 0.65);
-  color: #dbe9ff;
-  padding: 7px 16px;
-  border-radius: 12px;
+  /* 次の行動は案内標識そのもの: 緑地・白文字・白い縁取りで最優先に置く */
+  background: var(--sign);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: var(--radius);
   pointer-events: none;
   white-space: nowrap;
-  max-width: calc(100vw - 32px);
+  max-width: min(600px, max(260px, calc(100vw - 640px)));
   overflow: hidden;
 }
 .nav-guide.below {
   top: calc(max(12px, env(safe-area-inset-top)) + 48px);
 }
 .nav-arrow {
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 900;
   line-height: 1;
-  color: #6aa8ff;
+  color: #fff;
 }
 .nav-main {
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 800;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .nav-sub {
   font-size: 13px;
-  color: #a9c4ee;
+  color: rgba(255, 255, 255, 0.82);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -676,22 +712,24 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(20, 24, 60, 0.78);
-  border: 1px solid rgba(140, 160, 255, 0.55);
-  color: #dbe2ff;
+  background: rgba(14, 16, 15, 0.9);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  color: var(--text);
   font-size: 14px;
   font-weight: 700;
-  padding: 7px 8px 7px 14px;
-  border-radius: 999px;
+  padding: 4px 4px 4px 14px;
+  border-radius: var(--radius);
   white-space: nowrap;
   max-width: calc(100vw - 32px);
 }
 .spectate button {
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  background: rgba(255, 255, 255, 0.12);
-  color: inherit;
-  border-radius: 999px;
-  padding: 4px 12px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--text);
+  border-radius: var(--radius);
+  min-height: var(--tap);
+  padding: 4px 14px;
   font-size: 13px;
   cursor: pointer;
 }
@@ -700,34 +738,33 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background: rgba(8, 10, 18, 0.72);
-  border: 1px solid rgba(255, 200, 80, 0.55);
-  color: #e8ecf5;
-  padding: 16px 28px;
-  border-radius: 14px;
+  background: rgba(10, 11, 10, 0.86);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--accent);
+  color: var(--text);
+  padding: 14px 26px;
+  border-radius: var(--radius);
   pointer-events: none;
   text-align: center;
   max-width: calc(100vw - 32px);
-  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.5);
 }
 .center-notice-main {
   font-size: clamp(22px, 4vw, 34px);
   font-weight: 900;
   letter-spacing: 0.04em;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
 }
 .center-notice-sub {
   margin-top: 6px;
   font-size: 14px;
   font-weight: 700;
-  color: #ffd88a;
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .center-notice-sub2 {
   margin-top: 3px;
   font-size: 12px;
   font-weight: 600;
-  color: rgba(232, 236, 245, 0.8);
+  color: var(--sub);
   font-variant-numeric: tabular-nums;
 }
 .stream-notice {
@@ -737,11 +774,11 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   transform: translateX(-50%);
   max-width: min(520px, calc(100vw - 24px));
   box-sizing: border-box;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: rgba(8, 12, 22, 0.62);
-  border: 1px solid rgba(160, 190, 255, 0.35);
-  color: #dbe8ff;
+  padding: 4px 10px;
+  border-radius: 2px;
+  background: rgba(14, 16, 15, 0.78);
+  border: 1px solid var(--line);
+  color: var(--sub);
   font-size: 12px;
   text-align: center;
   pointer-events: none;
@@ -752,13 +789,14 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   top: calc(max(12px, env(safe-area-inset-top)) + 48px);
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(8, 10, 18, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: #e8ecf5;
+  background: rgba(14, 16, 15, 0.9);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  color: var(--text);
   font-size: 15px;
   font-weight: 700;
-  padding: 9px 16px;
-  border-radius: 10px;
+  padding: 8px 14px;
+  border-radius: var(--radius);
   pointer-events: none;
   text-align: center;
   max-width: calc(100vw - 32px);
@@ -769,15 +807,15 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   top: calc(max(12px, env(safe-area-inset-top)) + 104px);
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(46, 16, 10, 0.85);
-  border: 2px solid rgba(255, 150, 80, 0.8);
-  color: #ffe9d6;
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--danger);
+  color: var(--text);
   padding: 12px 26px;
-  border-radius: 14px;
+  border-radius: var(--radius);
   pointer-events: none;
   text-align: center;
   max-width: min(560px, calc(100vw - 32px));
-  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
   animation: autopilot-end-in 0.25s ease-out;
 }
 @keyframes autopilot-end-in {
@@ -788,14 +826,13 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-size: clamp(20px, 3.6vw, 30px);
   font-weight: 900;
   letter-spacing: 0.04em;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
   white-space: nowrap;
 }
 .autopilot-end-sub {
   margin-top: 4px;
   font-size: 14px;
   font-weight: 700;
-  color: #ffc79a;
+  color: var(--sub);
 }
 /*
  * 表示領域に余裕があるとき（パソコン等）は二眼メーターを画面中央下に出す。
@@ -828,23 +865,25 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   }
   .gauge-name {
     font-size: 12px;
-    color: #aab3c8;
-    background: rgba(8, 10, 18, 0.55);
-    border-radius: 999px;
-    padding: 4px 10px;
+    color: var(--sub);
+    background: rgba(14, 16, 15, 0.66);
+    border-radius: 2px;
+    padding: 4px 8px;
   }
   .gauge-toggle {
     pointer-events: auto;
     font-size: 12px;
-    color: #e8ecf5;
-    background: rgba(8, 10, 18, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    border-radius: 999px;
-    padding: 5px 12px;
+    color: var(--sub);
+    background: rgba(14, 16, 15, 0.66);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-height: var(--tap);
+    padding: 4px 12px;
     cursor: pointer;
   }
   .gauge-toggle:hover {
-    background: rgba(40, 48, 72, 0.75);
+    color: var(--text);
+    background: rgba(27, 30, 26, 0.9);
   }
   .gauge-opacity {
     pointer-events: auto;
@@ -852,16 +891,18 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     align-items: center;
     gap: 6px;
     font-size: 12px;
-    color: #e8ecf5;
-    background: rgba(8, 10, 18, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    border-radius: 999px;
+    color: var(--sub);
+    background: rgba(14, 16, 15, 0.66);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-height: var(--tap);
+    box-sizing: border-box;
     padding: 4px 12px;
     font-variant-numeric: tabular-nums;
   }
   .gauge-opacity input {
     width: 110px;
-    accent-color: #ff7a1a;
+    accent-color: var(--accent);
     cursor: pointer;
   }
   .gauge-size {
@@ -870,29 +911,35 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     align-items: center;
     gap: 4px;
     font-size: 12px;
-    color: #e8ecf5;
-    background: rgba(8, 10, 18, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    border-radius: 999px;
-    padding: 4px 8px 4px 12px;
+    color: var(--sub);
+    background: rgba(14, 16, 15, 0.66);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    min-height: var(--tap);
+    box-sizing: border-box;
+    padding: 2px 4px 2px 12px;
     font-variant-numeric: tabular-nums;
   }
   .gauge-size button {
     font-size: 12px;
-    color: #c6cede;
+    color: var(--sub);
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 999px;
+    border-radius: 2px;
+    min-height: var(--tap);
+    min-width: var(--tap);
     padding: 2px 8px;
     cursor: pointer;
   }
   .gauge-size button:hover {
-    background: rgba(40, 48, 72, 0.75);
+    color: var(--text);
+    background: rgba(27, 30, 26, 0.9);
   }
   .gauge-size button.active {
-    color: #fff;
-    background: rgba(255, 122, 26, 0.85);
-    border-color: rgba(255, 255, 255, 0.35);
+    color: var(--accent-ink);
+    font-weight: 800;
+    background: var(--accent);
+    border-color: var(--accent);
   }
   .gauge-row {
     display: flex;
@@ -909,14 +956,15 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     width: 44px;
     height: 64px;
     font-size: 18px;
-    color: #e8ecf5;
-    background: rgba(8, 10, 18, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    border-radius: 12px;
+    color: var(--sub);
+    background: rgba(14, 16, 15, 0.66);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     cursor: pointer;
   }
   .gauge-nav:hover:not(:disabled) {
-    background: rgba(40, 48, 72, 0.75);
+    color: var(--text);
+    background: rgba(27, 30, 26, 0.9);
   }
   .gauge-nav:disabled {
     opacity: 0.35;
@@ -930,10 +978,11 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   transform: translateX(-50%);
   width: min(520px, calc(100vw - 24px));
   box-sizing: border-box;
-  background: rgba(40, 16, 8, 0.88);
-  border: 1px solid rgba(255, 160, 120, 0.65);
-  border-radius: 10px;
-  color: #ffe3d3;
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--danger);
+  border-radius: var(--radius);
+  color: var(--text);
   padding: 10px 14px;
   text-align: center;
   font-size: 13px;
@@ -949,20 +998,34 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 .memory-warning-actions button {
   pointer-events: auto;
   cursor: pointer;
+  min-height: var(--tap);
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+}
+.memory-warning-actions button:first-child {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 .stats .retained {
   max-width: 420px;
   overflow-wrap: anywhere;
 }
-/* 左上の場所・時刻・天気ピル（PlaceHud、高さ約34px）の下に出す */
+/* 左上の現在地標識（PlaceHud、高さ約30px）の下に出す。性能表示は副情報 */
 .stats {
   position: absolute;
-  top: calc(max(12px, env(safe-area-inset-top)) + 44px);
+  top: calc(max(12px, env(safe-area-inset-top)) + 38px);
   left: max(12px, env(safe-area-inset-left));
-  font-size: 12px;
-  line-height: 1.6;
-  background: rgba(8, 10, 18, 0.55);
-  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--sub);
+  background: rgba(14, 16, 15, 0.72);
+  border-left: 2px solid var(--line);
+  border-radius: 2px;
   padding: 6px 10px;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
@@ -981,25 +1044,25 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     gap: 5px;
     max-width: min(320px, calc(100vw - 16px));
   }
-  .speed { min-width: 0; width: 176px; box-sizing: border-box; padding: 6px 10px; border-radius: 10px; }
+  .speed { min-width: 0; width: 184px; padding: 5px 10px 6px; }
   .road { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .wind { font-size: 11px; margin-left: 6px; }
-  .num { font-size: 32px; }
+  .num { font-size: 34px; }
   .unit { font-size: 12px; }
   .gear { font-size: 15px; }
   .rpm { font-size: 11px; margin-left: 5px; }
   .limit { width: 27px; height: 27px; border-width: 3px; font-size: 12px; }
   .limit-row { font-size: 11.5px; gap: 7px; }
   .hud-buttons { gap: 6px; }
-  .hud-button { font-size: 11px; padding: 4px 10px; }
+  .hud-button { font-size: 11.5px; min-height: var(--tap); padding: 4px 10px; }
   .violation-feed { max-width: min(300px, 44vw); }
   .violation-line { font-size: 12px; padding: 4px 8px; overflow-wrap: anywhere; }
   .chat-box { width: clamp(260px, calc(100vw - 380px), 420px); }
-  .chat-box input { font-size: 14px; padding: 7px 9px; }
+  .chat-box input { font-size: 16px; padding: 7px 9px; }
   .chat-note { font-size: 11px; }
   .stats {
-    /* 場所・時刻・天気ピル（高さ約29px）の下 */
-    top: calc(max(8px, env(safe-area-inset-top)) + 37px);
+    /* 現在地標識（高さ約26px）の下 */
+    top: calc(max(8px, env(safe-area-inset-top)) + 34px);
     left: max(8px, env(safe-area-inset-left));
     font-size: 10.5px;
     line-height: 1.45;
@@ -1019,8 +1082,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
     max-width: calc(100vw - 400px);
   }
   .nav-guide.below { top: calc(max(8px, env(safe-area-inset-top)) + 42px); }
-  .nav-arrow { font-size: 20px; }
-  .nav-main { font-size: 14px; }
+  .nav-arrow { font-size: 22px; }
+  .nav-main { font-size: 15px; }
   .nav-sub { font-size: 11.5px; }
   .notice {
     top: calc(max(8px, env(safe-area-inset-top)) + 42px);
@@ -1035,44 +1098,7 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   }
   .autopilot-end-main { font-size: clamp(17px, 4vw, 22px); }
   .autopilot-end-sub { font-size: 12px; }
-  .nav-guide {
-  position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  background: rgba(8, 24, 56, 0.78);
-  border: 1px solid rgba(47, 123, 255, 0.65);
-  color: #dbe9ff;
-  padding: 7px 16px;
-  border-radius: 12px;
-  pointer-events: none;
-  white-space: nowrap;
-  max-width: calc(100vw - 32px);
-  overflow: hidden;
-}
-.nav-guide.below {
-  top: calc(max(12px, env(safe-area-inset-top)) + 48px);
-}
-.nav-arrow {
-  font-size: 26px;
-  font-weight: 900;
-  line-height: 1;
-  color: #6aa8ff;
-}
-.nav-main {
-  font-size: 18px;
-  font-weight: 800;
-}
-.nav-sub {
-  font-size: 13px;
-  color: #a9c4ee;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.spectate {
+  .spectate {
     top: calc(max(8px, env(safe-area-inset-top)) + 42px);
     font-size: 12.5px;
     max-width: calc(100vw - 380px);

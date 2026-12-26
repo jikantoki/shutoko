@@ -135,36 +135,49 @@ const fmt = (ms: number) =>
   <section class="chat-card">
     <h2>チャット履歴（過去30日）</h2>
     <form class="admin-send" @submit.prevent="sendAdminChat">
-      <label class="admin-send-label" for="admin-chat-text">管理者（admin）としてチャットを実行</label>
+      <label class="admin-send-label" for="admin-chat-text">管理者としてチャットを送る</label>
       <div class="tools">
         <input
           id="admin-chat-text"
           v-model="adminText"
+          name="admin-chat-text"
+          autocomplete="off"
           type="text"
           :maxlength="CHAT_MAX_LENGTH"
           placeholder="全プレイヤーへ送る本文"
-          aria-label="管理者として送るチャット本文"
         />
         <button type="submit" :disabled="sending || !adminText.trim()">{{ sending ? '送信中…' : '送信' }}</button>
         <span class="hint">{{ adminText.length }}/{{ CHAT_MAX_LENGTH }}</span>
       </div>
       <p class="hint">インターバル（60秒クールダウン）なし・コイン消費なしで送れます。ゲーム内では「管理者」バッジ付きで表示され、この履歴にも残ります。</p>
-      <p v-if="sendError" class="error">{{ sendError }}</p>
-      <p v-if="sendNotice" class="send-notice">{{ sendNotice }}</p>
+      <p v-if="sendError" class="error" role="alert">{{ sendError }}</p>
+      <p v-if="sendNotice" class="send-notice" role="status">{{ sendNotice }}</p>
     </form>
     <form class="tools" @submit.prevent="load(false)">
-      <input v-model="query" type="search" maxlength="100" placeholder="本文・名前・ユーザーID・IPで絞り込み" aria-label="チャット履歴の絞り込み" />
-      <button type="submit" :disabled="busy">{{ query.trim() ? '検索' : '更新' }}</button>
-      <span v-if="loaded" class="hint">{{ total.toLocaleString() }} 件</span>
+      <label class="search-label" for="chat-history-query">絞り込み</label>
+      <input
+        id="chat-history-query"
+        v-model="query"
+        name="chat-history-query"
+        autocomplete="off"
+        type="search"
+        maxlength="100"
+        placeholder="本文・名前・ユーザーID・IPで絞り込み"
+      />
+      <button type="submit" :disabled="busy" :aria-busy="busy">{{ busy ? '読み込み中…' : query.trim() ? '検索' : '更新' }}</button>
+      <span v-if="loaded" class="hint" role="status">{{ total.toLocaleString() }} 件</span>
     </form>
-    <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="loaded && messages.length === 0" class="hint">
       {{ applied ? '一致する発言はありません。' : 'まだ発言の記録がありません。' }}
     </p>
     <div v-if="messages.length" class="table-wrap">
       <table>
         <thead>
-          <tr><th>送信日時</th><th>ユーザー名</th><th>ユーザーID</th><th>本文</th><th>IPアドレス</th><th>randid</th></tr>
+          <tr>
+            <th scope="col">送信日時</th><th scope="col">ユーザー名</th><th scope="col">ユーザーID</th>
+            <th scope="col">本文</th><th scope="col">IPアドレス</th><th scope="col">randid</th>
+          </tr>
         </thead>
         <tbody>
           <tr v-for="m in messages" :key="m.randId">
@@ -178,7 +191,9 @@ const fmt = (ms: number) =>
         </tbody>
       </table>
     </div>
-    <button v-if="hasMore" type="button" :disabled="busy" @click="load(true)">さらに読み込む</button>
+    <button v-if="hasMore" type="button" :disabled="busy" :aria-busy="busy" @click="load(true)">
+      {{ busy ? '読み込み中…' : 'さらに読み込む' }}
+    </button>
     <p class="hint">
       日本時間・新しい順。画面には過去30日分だけ出します（30日を過ぎた発言もDBには残ります）。randid は触れると全体が出ます。<template v-if="dropped">
         DBへ送れずに捨てた発言が {{ dropped.toLocaleString() }} 件あります。</template
@@ -188,39 +203,49 @@ const fmt = (ms: number) =>
 </template>
 
 <style scoped>
+/* 管理画面の台帳。見出し帯は標識の緑、罫線で区切る。
+   親画面の --panel / --border があればそれに従う */
 .chat-card {
-  background: var(--panel, rgba(127, 127, 127, 0.12));
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 12px;
-  padding: 18px;
+  background: var(--panel, transparent);
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius);
+  padding: 16px;
   margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
 }
 h2 {
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
   font-size: 18px;
+  line-height: 1.4;
   margin: 0;
 }
+/* 管理者送信は黄の左罫で通常操作と見分ける */
 .admin-send {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border: 1px solid rgba(255, 199, 84, 0.55);
-  border-radius: 10px;
+  border-left: 4px solid var(--accent);
+  background: rgba(255, 212, 0, 0.06);
   padding: 12px;
 }
 .admin-send-label {
   font-weight: 700;
   font-size: 15px;
+  line-height: 1.6;
 }
 .admin-send input {
   max-width: none;
 }
 .send-notice {
-  color: #57c98a;
+  color: var(--ok);
   margin: 0;
   font-size: 14px;
+  line-height: 1.7;
 }
 .tools {
   display: flex;
@@ -228,25 +253,33 @@ h2 {
   gap: 10px;
   flex-wrap: wrap;
 }
+.search-label {
+  font-size: 14px;
+  font-weight: 700;
+}
 input {
-  flex: 1;
-  min-width: 200px;
+  flex: 1 1 200px;
+  min-width: 0;
   max-width: 360px;
+  box-sizing: border-box;
+  min-height: var(--tap);
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  border-radius: var(--radius);
+  border: 1px solid var(--border, var(--line));
+  background: var(--bg2);
+  color: var(--text);
   font-size: 15px;
 }
 button {
   align-self: flex-start;
-  padding: 9px 18px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  min-height: var(--tap);
+  padding: 8px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border, var(--line));
+  background: var(--surface);
+  color: var(--text);
   font-size: 14px;
+  line-height: 1.3;
   cursor: pointer;
 }
 button:disabled {
@@ -254,18 +287,25 @@ button:disabled {
   cursor: default;
 }
 .error {
-  color: #e5484d;
+  color: var(--danger);
   margin: 0;
   font-size: 14px;
+  line-height: 1.7;
 }
 .hint {
-  opacity: 0.7;
+  color: var(--sub);
   font-size: 13px;
+  line-height: 1.8;
   margin: 0;
 }
+/* 表は枠の中でだけ横スクロールし、ページ全体は横に伸ばさない */
 .table-wrap {
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: 520px;
+  max-width: 100%;
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius);
 }
 table {
   border-collapse: collapse;
@@ -273,12 +313,19 @@ table {
   font-size: 14px;
   white-space: nowrap;
 }
+thead th {
+  background: var(--sign);
+  color: var(--sign-text);
+  position: sticky;
+  top: 0;
+}
 th,
 td {
   text-align: left;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  padding: 8px;
+  border-bottom: 1px solid var(--border, var(--line));
   vertical-align: top;
+  line-height: 1.6;
 }
 .text {
   white-space: normal;
@@ -287,6 +334,6 @@ td {
 }
 .id {
   font-family: ui-monospace, monospace;
-  opacity: 0.7;
+  color: var(--sub);
 }
 </style>

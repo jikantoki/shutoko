@@ -88,10 +88,10 @@ const shortcutsKey = computed(() => {
   display: grid;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(8, 10, 18, 0.42);
+  border-radius: var(--radius);
+  background: rgba(14, 16, 15, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  color: rgba(232, 236, 244, 0.88);
+  color: rgba(240, 242, 235, 0.92);
   font-size: 12px;
   line-height: 1.45;
   pointer-events: none;
@@ -109,11 +109,12 @@ kbd {
   flex: none;
   min-width: 64px;
   text-align: center;
-  background: rgba(26, 31, 48, 0.65);
+  background: rgba(22, 25, 22, 0.8);
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: var(--radius);
   padding: 0 5px;
+  font-variant-numeric: tabular-nums;
   font-family: inherit;
   font-size: 11px;
 }

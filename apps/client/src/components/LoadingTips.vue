@@ -222,7 +222,6 @@ onBeforeUnmount(() => {
       <svg class="tips-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path :d="CATEGORY_ICONS[current.category]" />
       </svg>
-      <span class="tips-badge">TIPS</span>
       <span class="tips-category">{{ LOADING_TIP_CATEGORY_LABELS[current.category] }}</span>
     </div>
     <p class="tips-text">{{ currentText }}</p>
@@ -246,11 +245,11 @@ onBeforeUnmount(() => {
   align-content: start;
   gap: 7px;
   padding: 13px 16px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-left: 3px solid #2e9e5b;
-  border-radius: 12px;
-  background: rgba(12, 16, 32, 0.82);
-  color: #e8ecf4;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--sign);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
   text-align: left;
   opacity: 1;
   transition: opacity 0.28s ease;
@@ -260,33 +259,28 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 .loading-tips.donation {
-  border-left-color: var(--accent, #f0a23a);
-  background: rgba(28, 21, 10, 0.85);
+  border-left-color: var(--accent);
+  background: var(--surface);
 }
 .tips-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #7ee2a8;
+  color: var(--sub);
 }
 .donation .tips-head {
-  color: var(--accent, #f0a23a);
+  color: var(--accent);
 }
 .tips-icon {
   width: 17px;
   height: 17px;
   flex: none;
 }
-.tips-badge {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-}
 .tips-category {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  color: rgba(232, 236, 244, 0.85);
+  color: var(--text);
 }
 .tips-text {
   margin: 0;
@@ -304,10 +298,14 @@ onBeforeUnmount(() => {
   pointer-events: auto;
   text-decoration: none;
   appearance: none;
-  border: 1px solid rgba(240, 162, 58, 0.55);
-  border-radius: 999px;
-  background: rgba(240, 162, 58, 0.12);
-  color: #f5e9d5;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
   font: inherit;
   font-size: 12.5px;
   padding: 6px 12px;
@@ -315,15 +313,15 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .tips-copy-btn:active {
-  background: rgba(240, 162, 58, 0.28);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 /* 最終処理中: 運転を妨げないコンパクト表示 */
 .loading-tips.final {
   min-height: 0;
   gap: 4px;
   padding: 9px 12px 10px;
-  border-radius: 10px;
-  background: rgba(5, 8, 18, 0.55);
+  background: rgba(14, 16, 15, 0.72);
 }
 .loading-tips.final .tips-text {
   font-size: 12.5px;

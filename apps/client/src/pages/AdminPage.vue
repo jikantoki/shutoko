@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
             最終更新 {{ updatedAt.toLocaleTimeString('ja-JP') }}（5秒ごとに自動更新）
           </span>
           <span v-if="refreshError" class="refresh-error">{{ refreshError }}</span>
-          <RouterLink to="/analysis">アクセス統計</RouterLink>
+          <RouterLink class="bar-link" to="/analysis">アクセス統計</RouterLink>
           <button type="button" @click="refresh()">再読み込み</button>
           <button type="button" @click="logout">ログアウト</button>
         </div>
@@ -468,7 +468,7 @@ onBeforeUnmount(() => {
           <p class="hint">変更は再起動なしでその場で反映されます。永続化はしないので、サーバーを再起動すると環境変数の既定に戻ります。</p>
         </section>
 
-        <section class="card">
+        <section class="card danger-card">
           <h2>MOBの全削除</h2>
           <p class="hint">何かあったときに、全MOBを消して新規に出現させ直します。</p>
           <button v-if="!mobResetConfirm" type="button" class="danger-outline" :disabled="busy" @click="mobResetConfirm = true">
@@ -603,11 +603,14 @@ onBeforeUnmount(() => {
 <style scoped>
 .admin {
   min-height: 100vh;
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
 }
 main {
   max-width: 920px;
   margin: 0 auto;
-  padding: max(24px, env(safe-area-inset-top)) clamp(16px, 4vw, 32px) 64px;
+  padding: max(24px, env(safe-area-inset-top)) clamp(12px, 4vw, 32px) 64px;
+  box-sizing: border-box;
 }
 h1 {
   font-size: clamp(24px, 4vw, 34px);
@@ -624,33 +627,54 @@ h1 {
 .page-head h1 {
   margin: 0;
 }
-.back-link {
-  display: inline-block;
-  padding: 9px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  color: inherit;
+.back-link, .bar-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 8px 16px;
+  box-sizing: border-box;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  color: var(--text);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
-.back-link:hover {
-  border-color: rgba(255, 255, 255, 0.35);
-}
-h2 {
-  font-size: 18px;
-  margin: 0 0 12px;
+.bar-link {
+  border: none;
+  padding: 8px 6px;
+  color: var(--accent);
 }
 .card {
-  background: var(--panel, rgba(127, 127, 127, 0.12));
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 12px;
-  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 18px 18px;
   margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.card > h2 {
+  margin: 0 -18px 2px;
+  padding: 9px 18px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius) var(--radius) 0 0;
+  font-size: 17px;
+  line-height: 1.4;
+}
+/* 破壊的操作の区画は通常の設定と色で分ける */
+.danger-card {
+  border-color: var(--danger);
+  border-left-width: 4px;
+}
+.danger-card > h2 {
+  background: var(--danger);
+  color: #fff;
 }
 label {
   display: flex;
@@ -659,9 +683,9 @@ label {
   gap: 16px;
   font-size: 14px;
 }
-/* 共通CSS（App.vue）の .card label の余白を打ち消す（カード側の gap で間隔を取る） */
 .card > label {
   margin: 0;
+  color: var(--text);
 }
 .field-label {
   flex: 1;
@@ -670,22 +694,19 @@ label {
 }
 label.check {
   justify-content: flex-start;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
+  min-height: var(--tap);
   margin: 0;
   cursor: pointer;
 }
-/*
- * チェックボックスは共通CSSの .card input { width: 100% } を受けると
- * 横いっぱいに広がり、ラベルが右端へ押し出されて崩れる。ここで明示的に戻す。
- */
 label.check input[type='checkbox'] {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  margin: 2px 0 0;
+  margin: 0;
   padding: 0;
-  accent-color: var(--accent, #f0a23a);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .check-text {
@@ -696,29 +717,28 @@ label.check input[type='checkbox'] {
 }
 input[type='number'],
 select {
+  min-height: var(--tap);
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--text);
   font-size: 15px;
   width: 180px;
   flex: 0 1 180px;
   min-width: 0;
   box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
 }
 .updated {
-  opacity: 0.7;
+  color: var(--sub);
   font-size: 13px;
-  white-space: nowrap;
 }
 .refresh-error {
-  color: #e5484d;
+  color: var(--danger);
   font-size: 13px;
-  white-space: nowrap;
 }
 @media (max-width: 600px) {
-  /* 狭い画面では項目名の上に置かず、入力欄を下に全幅で出す */
   .card > label:not(.check) {
     flex-direction: column;
     align-items: stretch;
@@ -729,18 +749,17 @@ select {
     width: 100%;
     flex: none;
   }
-  .updated,
-  .refresh-error {
-    white-space: normal;
-  }
+  .card { padding: 0 14px 16px; }
+  .card > h2 { margin: 0 -14px 2px; padding: 9px 14px; }
 }
 button {
   align-self: flex-start;
-  padding: 9px 18px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  min-height: var(--tap);
+  padding: 8px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
   font-size: 14px;
   cursor: pointer;
 }
@@ -749,17 +768,22 @@ button:disabled {
   cursor: default;
 }
 button.danger {
-  padding: 4px 12px;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: transparent;
+  padding: 8px 12px;
+  white-space: nowrap;
 }
 button.danger-outline {
-  border-color: #e5484d;
-  color: #e5484d;
-  font-weight: 600;
+  border-color: var(--danger);
+  color: var(--danger);
+  background: transparent;
+  font-weight: 700;
 }
-/* MOB全削除の確認（スマホ画面でも収まるよう、文は折り返してボタンは並べる） */
 .confirm-box {
-  border: 1px solid #e5484d;
-  border-radius: 10px;
+  border: 1px solid var(--danger);
+  border-left-width: 4px;
+  border-radius: var(--radius);
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -788,48 +812,56 @@ button.danger-outline {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .coin-adjust input {
   width: 110px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  min-height: var(--tap);
+  padding: 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--text);
   font-size: 14px;
+  box-sizing: border-box;
 }
 .coin-adjust button {
-  padding: 5px 10px;
+  padding: 8px 10px;
   white-space: nowrap;
 }
 .bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   flex-wrap: wrap;
   margin-bottom: 16px;
   font-size: 14px;
 }
+.card .bar { margin-bottom: 0; }
 .spacer {
   flex: 1;
 }
 .error {
-  color: #e5484d;
+  color: var(--danger);
   margin: 0;
   font-size: 14px;
 }
 .notice {
-  color: #30a46c;
+  color: var(--ok);
   margin: 0;
   font-size: 14px;
 }
 .hint {
-  opacity: 0.7;
+  color: var(--sub);
   font-size: 13px;
   margin: 0;
+  line-height: 1.65;
 }
+/* 広い表だけは表の内側で横スクロールさせ、ページ自体は横に動かさない */
 .table-wrap {
   overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 tr.disabled {
   opacity: 0.55;
@@ -844,6 +876,15 @@ th,
 td {
   text-align: left;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+th {
+  background: var(--sign);
+  color: var(--sign-text);
+  font-size: 12px;
+}
+tbody tr:nth-child(even) td {
+  background: rgba(240, 242, 235, 0.03);
 }
 </style>

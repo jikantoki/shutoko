@@ -46,19 +46,19 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
     <div v-else class="coin-hint">運転1分で1コイン／配達・タクシーで稼ぐ／車は30,000コインで購入</div>
     <!-- クエスト進捗（配達＋タクシー合算で5回成功ごとに5000コイン） -->
     <div class="quest-hint" title="クエスト: 配達とタクシーの成功を合算して5回成功するごとに5000コイン追加付与">
-      🎯 クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}<span class="quest-detail">（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）</span>
+      クエスト {{ delivery.questProgress }}/{{ QUEST_GOAL }}<span class="quest-detail">（あと{{ QUEST_GOAL - delivery.questProgress }}回成功で +{{ QUEST_BONUS.toLocaleString() }} コイン）</span>
     </div>
    </div>
    <div class="card-stack">
 
     <!-- サーバー抜き打ちイベント（30分に1回・10分以内に半径100mへ入れば報酬） -->
     <div v-if="serverEvent.current" class="card event">
-      <div class="title">★ 抜き打ちイベント <span class="remain">残り{{ mmss(serverEvent.remainSec) }}</span></div>
-      <div v-if="serverEvent.address" class="sub address">📍 {{ serverEvent.address }} 付近</div>
+      <div class="title">抜き打ちイベント <span class="remain">残り{{ mmss(serverEvent.remainSec) }}</span></div>
+      <div v-if="serverEvent.address" class="sub address">{{ serverEvent.address }} 付近</div>
       <div class="sub">
         <strong>{{ serverEvent.current.name }}</strong> 付近（半径{{ serverEvent.current.radius }}m）で
         <strong>{{ serverEvent.current.reward.toLocaleString() }} コイン</strong>・
-        <template v-if="serverEvent.achieved">達成済み🎉</template>
+        <template v-if="serverEvent.achieved">達成済み</template>
         <template v-else-if="serverEvent.jumped">ジャンプのため対象外</template>
         <template v-else>あと {{ km(serverEvent.distM) }}（地図の★とピンクのビーコン。ジャンプは対象外）</template>
       </div>
@@ -66,7 +66,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 
     <!-- コインのチュートリアル（初回のみ・3段階。依頼やイベントが出ている間は隠す） -->
     <div v-if="showTutorial && !delivery.offer && !delivery.active && !serverEvent.current" class="card tutorial">
-      <div class="title">🪙 {{ ['コインの稼ぎ方', 'コインの使い道と減り方', '抜き打ちイベント'][tutorialStep] }}
+      <div class="title">{{ ['コインの稼ぎ方', 'コインの使い道と減り方', '抜き打ちイベント'][tutorialStep] }}
         <span class="remain">{{ tutorialStep + 1 }} / 3</span>
       </div>
       <!-- 長文だと読むのが疲れるため、短い箇条書きで1項目1行にする -->
@@ -112,14 +112,14 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 
     <!-- 依頼の提示 -->
     <div v-else-if="delivery.offer && !delivery.active" class="card offer">
-      <div class="title">{{ delivery.offer.kind === 'taxi' ? '🚕 タクシー仕事の依頼（報酬3倍）' : '📦 配達の依頼' }} <span class="remain">残り{{ Math.ceil(delivery.offerRemainSec) }}秒</span></div>
+      <div class="title">{{ delivery.offer.kind === 'taxi' ? 'タクシー仕事の依頼（報酬3倍）' : '配達の依頼' }} <span class="remain">残り{{ Math.ceil(delivery.offerRemainSec) }}秒</span></div>
       <div class="countdown"><div class="countdown-bar" :style="{ width: `${Math.max(0, Math.min(100, (delivery.offerRemainSec / 60) * 100))}%` }" /></div>
       <div class="route">
         <div class="route-point">
           <span class="tag pickup">{{ delivery.offer.kind === 'taxi' ? '客' : '集' }}</span>
           <span class="route-text">
             <span class="route-name">{{ delivery.offer.pickup.name }}</span>
-            <span v-if="delivery.offer.pickup.address" class="point-address">📍 {{ delivery.offer.pickup.address }} 付近</span>
+            <span v-if="delivery.offer.pickup.address" class="point-address">{{ delivery.offer.pickup.address }} 付近</span>
           </span>
         </div>
         <div class="route-arrow" aria-hidden="true">↓</div>
@@ -127,7 +127,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
           <span class="tag dropoff">{{ delivery.offer.kind === 'taxi' ? '目' : '配' }}</span>
           <span class="route-text">
             <span class="route-name">{{ delivery.offer.dropoff.name }}</span>
-            <span v-if="delivery.offer.dropoff.address" class="point-address">📍 {{ delivery.offer.dropoff.address }} 付近</span>
+            <span v-if="delivery.offer.dropoff.address" class="point-address">{{ delivery.offer.dropoff.address }} 付近</span>
           </span>
         </div>
       </div>
@@ -161,7 +161,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
     <!-- 受注中 -->
     <div v-else-if="delivery.active" class="card active">
       <div class="title">
-        {{ delivery.active.kind === 'taxi' ? (delivery.active.phase === 'pickup' ? '🚕 乗客の所へ' : '🚕 目的地へ') : delivery.active.phase === 'pickup' ? '📦 集荷地点へ' : '📦 配達地点へ' }}
+        {{ delivery.active.kind === 'taxi' ? (delivery.active.phase === 'pickup' ? '乗客の所へ' : '目的地へ') : delivery.active.phase === 'pickup' ? '集荷地点へ' : '配達地点へ' }}
         <span class="mode">{{ delivery.active.mode === 'legal' ? '法定遵守' : 'タイムアタック' }}</span>
       </div>
       <div class="route">
@@ -178,7 +178,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
               v-if="delivery.active.phase === 'pickup' ? delivery.active.pickup.address : delivery.active.dropoff.address"
               class="point-address"
             >
-              📍 {{ delivery.active.phase === 'pickup' ? delivery.active.pickup.address : delivery.active.dropoff.address }} 付近
+              {{ delivery.active.phase === 'pickup' ? delivery.active.pickup.address : delivery.active.dropoff.address }} 付近
             </span>
           </span>
         </div>
@@ -208,7 +208,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
         </template>
         <template v-if="delivery.result.autoUsed">・自動運転で70%</template>
       </div>
-      <div v-if="delivery.result.questBonusCoins > 0" class="sub quest-done">🎯 クエスト達成！ 5回成功で +{{ delivery.result.questBonusCoins.toLocaleString() }} コイン追加</div>
+      <div v-if="delivery.result.questBonusCoins > 0" class="sub quest-done">クエスト達成！ 5回成功で +{{ delivery.result.questBonusCoins.toLocaleString() }} コイン追加</div>
       <div class="total">+{{ (delivery.result.totalCoins + delivery.result.questBonusCoins).toLocaleString() }} コイン</div>
       <div class="row">
         <button type="button" class="btn" @click="delivery.result = null">閉じる</button>
@@ -230,8 +230,9 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
  */
 .delivery-stack {
   position: absolute;
-  top: calc(max(12px, env(safe-area-inset-top)) + 250px);
-  right: 12px;
+  /* 上部ボタン44px+ミニマップ190px の下 */
+  top: calc(max(12px, env(safe-area-inset-top)) + 258px);
+  right: max(12px, env(safe-area-inset-right));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -261,8 +262,8 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   }
   .coin-stack {
     position: absolute;
-    /* 上部ボタン(約38px) + ミニマップ112px の下 */
-    top: calc(max(8px, env(safe-area-inset-top)) + 158px);
+    /* 上部ボタン44px + ミニマップ112px の下 */
+    top: calc(max(8px, env(safe-area-inset-top)) + 170px);
     right: max(8px, env(safe-area-inset-right));
     width: 188px;
     gap: 4px;
@@ -274,7 +275,8 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
     left: 50%;
     bottom: max(8px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    width: clamp(260px, calc(100vw - 360px), 440px);
+    /* 左の速度表示(184px)と右のペダル帯に被らない幅 */
+    width: clamp(260px, calc(100vw - 384px), 440px);
     max-height: calc(100dvh - 16px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -293,7 +295,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   .coin-hint { display: none; }
   .quest-detail { display: none; }
   .toll-dist { display: none; }
-  .coin { font-size: 13px; padding: 4px 10px; }
+  .coin { font-size: 13px; padding: 3px 9px; }
   .toll-estimate {
     font-size: 11px;
     padding: 4px 9px;
@@ -302,7 +304,7 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   }
   .coin-alert { font-size: 12px; padding: 4px 9px; }
   .quest-hint { font-size: 11px; white-space: nowrap; }
-  .card { padding: 9px 11px; border-radius: 10px; }
+  .card { padding: 9px 11px; }
   .title { font-size: 14px; margin-bottom: 4px; }
   .route { font-size: 13px; line-height: 1.4; }
   .point-address { font-size: 11.5px; }
@@ -313,139 +315,150 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   .card.active .note { display: none; }
   .note { font-size: 10.5px; margin-top: 5px; }
   .row { gap: 6px; margin-top: 7px; }
-  .row .btn { font-size: 12.5px; padding: 7px 10px; }
+  .row .btn { font-size: 12.5px; min-height: var(--tap); padding: 6px 10px; }
   /* キーボードのないスマホではショートカット表記を出さない */
   .row .btn kbd { display: none; }
   .total { font-size: 19px; }
   .off-hint { font-size: 11.5px; padding: 6px 10px; }
 }
+/* コイン残高は計器の表示窓: 黒地・黄の数字・四角 */
 .coin {
-  background: rgba(8, 10, 18, 0.55);
-  border: 1px solid rgba(255, 200, 80, 0.45);
-  color: #ffd88a;
-  font-size: 14px;
+  background: rgba(10, 11, 10, 0.78);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  color: var(--accent);
+  font-size: 15px;
   font-weight: 800;
-  padding: 5px 12px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 2px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .coin-icon {
-  color: #ffc832;
+  color: var(--accent);
   margin-right: 4px;
 }
 .coin.negative {
-  color: #ff3b30;
+  color: #ff6a5f;
   font-weight: 900;
-  border-color: rgba(255, 59, 48, 0.8);
+  border-left-color: var(--danger);
   animation: coin-blink 0.8s steps(2, start) infinite;
 }
 .coin.negative .coin-icon {
-  color: #ff3b30;
+  color: #ff6a5f;
 }
 @keyframes coin-blink {
   50% { opacity: 0.25; }
 }
+/* 高速料金は料金所の表示: 案内標識の緑地に白文字 */
 .toll-estimate {
-  background: rgba(6, 42, 28, 0.72);
-  border: 1px solid rgba(74, 222, 128, 0.5);
-  color: #bbf7d0;
+  background: var(--sign);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  color: #fff;
   font-size: 13px;
   font-weight: 800;
-  padding: 5px 12px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 2px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .toll-dist {
   font-size: 11px;
   font-weight: 600;
-  color: rgba(187, 247, 208, 0.75);
+  color: rgba(255, 255, 255, 0.8);
 }
 .coin-hint {
-  font-size: 11px;
-  color: rgba(232, 236, 245, 0.65);
+  font-size: 10.5px;
+  color: rgba(240, 242, 235, 0.55);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   text-align: right;
 }
 .coin-alert {
-  background: rgba(120, 10, 10, 0.85);
-  border: 1px solid rgba(255, 80, 70, 0.8);
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--danger);
   color: #ffd7d4;
   font-size: 13px;
   font-weight: 800;
-  padding: 6px 12px;
-  border-radius: 10px;
+  padding: 6px 10px;
+  border-radius: 2px;
   text-align: right;
 }
 .countdown {
   height: 5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+  background: var(--line);
   overflow: hidden;
   margin-bottom: 8px;
 }
 .countdown-bar {
   height: 100%;
-  background: linear-gradient(90deg, #e07b1f, #ffc832);
+  background: var(--accent);
   transition: width 0.25s linear;
 }
 .btn.decline {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffb3ad;
+  background: transparent;
+  color: var(--sub);
 }
 .row .btn kbd {
   background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border: 1px solid var(--line);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: 2px;
   padding: 0 5px;
   font-family: inherit;
   font-size: 11px;
   margin-left: 4px;
 }
 .off-hint {
-  background: rgba(8, 10, 18, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: rgba(232, 236, 245, 0.75);
+  background: rgba(14, 16, 15, 0.66);
+  border: 1px solid var(--line);
+  color: var(--sub);
   font-size: 12px;
   line-height: 1.5;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   text-align: right;
 }
+/* 仕事カードは次の行動: 黒地に上辺の色だけ種類で変える（依頼=黄/受注中=緑/イベント=黄） */
 .card {
   pointer-events: auto;
   width: 100%;
   box-sizing: border-box;
-  background: rgba(10, 14, 24, 0.88);
-  border: 1px solid rgba(255, 180, 60, 0.5);
-  border-radius: 12px;
-  padding: 12px 14px;
-  color: #e8ecf5;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  background: rgba(14, 16, 15, 0.94);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 11px 14px;
+  color: var(--text);
 }
 .quest-hint {
   font-size: 11px;
-  font-weight: 700;
-  color: rgba(255, 216, 138, 0.85);
+  font-weight: 600;
+  color: rgba(240, 242, 235, 0.62);
+  font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   text-align: right;
 }
 .card.event {
-  border-color: rgba(255, 79, 184, 0.85);
-  background: rgba(36, 28, 4, 0.9);
+  border-top-color: var(--accent);
 }
 .quest-done {
-  color: #ffd88a;
+  color: var(--accent);
   font-weight: 800;
 }
 .card.active {
-  border-color: rgba(110, 231, 168, 0.55);
+  border-top-color: var(--sign);
+}
+.card.result {
+  border-top-color: var(--ok);
+}
+.card.tutorial {
+  border-top-color: var(--sign);
 }
 .title {
   font-weight: 800;
-  font-size: 15px;
+  font-size: 16px;
   margin-bottom: 6px;
   display: flex;
   align-items: center;
@@ -453,9 +466,10 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
 }
 .remain, .mode {
   margin-left: auto;
-  font-size: 12px;
-  font-weight: 700;
-  color: #ffd88a;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .route {
@@ -475,43 +489,46 @@ const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec %
   min-width: 0;
 }
 .route-name {
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
 /* 集荷・配達地点（タクシーは乗客・目的地）の住所。道路名の下に小さく添える */
 .point-address {
   font-size: 12px;
   line-height: 1.4;
-  color: #9fb4d8;
+  color: var(--sub);
   overflow-wrap: anywhere;
 }
 .route-arrow {
   margin-left: 6px;
   line-height: 1.1;
-  color: #aab3c8;
+  color: var(--sub);
 }
 .tag {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 2px;
   color: #fff;
   font-size: 12px;
   font-weight: 800;
   margin-right: 5px;
   vertical-align: -4px;
 }
-.tag.pickup { background: #e07b1f; }
-.tag.dropoff { background: #1f9d55; }
-.dist { margin-left: 8px; font-weight: 800; color: #ffd88a; }
+/* 集荷=黄地に黒、配達=標識緑に白。受注中の現在フェーズも同じ色分け */
+.tag.pickup { background: var(--accent); color: var(--accent-ink); }
+.tag.dropoff { background: var(--sign); }
+.tag.pickup, .tag.dropoff { font-weight: 800; }
+.dist { margin-left: 8px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
 .sub {
   font-size: 13px;
-  color: #c6cede;
+  color: var(--sub);
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
 }
-.sub.stop { color: #7ee2a8; font-weight: 700; }
+.sub.stop { color: var(--ok); font-weight: 800; }
 /* 箇条書き（チュートリアル・依頼カードの注記）。長文を避けて1項目1行で読めるようにする */
 ul.points {
   margin: 0;
@@ -525,15 +542,15 @@ ul.points li.indent {
   margin-left: 1em;
   list-style: circle;
   font-size: 0.92em;
-  color: #9aa5bd;
+  color: var(--sub);
 }
 ul.note.points {
   margin-top: 8px;
 }
-.warn { color: #ffb35c; }
+.warn { color: var(--accent); font-weight: 700; }
 .note {
   font-size: 11px;
-  color: #8b94ab;
+  color: var(--sub);
   line-height: 1.55;
   margin-top: 8px;
 }
@@ -545,15 +562,19 @@ ul.note.points {
 }
 .row .btn {
   font-size: 13px;
-  padding: 7px 12px;
+  min-height: var(--tap);
+  padding: 6px 12px;
 }
+/* タイムアタックは法定遵守（黄）と色で分ける: 赤地に白 */
 .btn.primary.time {
-  background: linear-gradient(180deg, #e04a3a, #b92e20);
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
 }
 .total {
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 800;
-  color: #ffd88a;
+  color: var(--accent);
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }

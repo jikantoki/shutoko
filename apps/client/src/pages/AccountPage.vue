@@ -94,6 +94,7 @@ function validate(): string {
 }
 
 async function submit(): Promise<void> {
+  if (busy.value) return
   error.value = ''
   notice.value = ''
   const problem = validate()
@@ -170,6 +171,7 @@ async function submit(): Promise<void> {
 }
 
 async function resendCode(): Promise<void> {
+  if (busy.value) return
   error.value = ''
   busy.value = true
   try {
@@ -184,6 +186,7 @@ async function resendCode(): Promise<void> {
 }
 
 async function logout(): Promise<void> {
+  if (busy.value) return
   busy.value = true
   try {
     await logoutAccount()
@@ -213,18 +216,23 @@ async function logout(): Promise<void> {
 
       <section v-if="account.loggedIn && account.user" class="card">
         <h2>ログイン中</h2>
-        <p>
-          ログインID: <strong>{{ account.user.userId }}</strong>
-          <span v-if="account.user.isAdmin" class="admin-badge">管理者</span>
-        </p>
-        <p>プレイヤー名: {{ settings.playerName }} ／ 所持コイン: {{ delivery.coins.toLocaleString() }} コイン</p>
-        <p v-if="account.syncStatus" class="sub">{{ account.syncStatus }}</p>
+        <dl class="ledger">
+          <div>
+            <dt>ログインID</dt>
+            <dd>
+              <strong>{{ account.user.userId }}</strong>
+              <span v-if="account.user.isAdmin" class="admin-badge">管理者</span>
+            </dd>
+          </div>
+          <div><dt>プレイヤー名</dt><dd>{{ settings.playerName }}</dd></div>
+          <div><dt>所持コイン</dt><dd>{{ delivery.coins.toLocaleString() }} コイン</dd></div>
+          <div v-if="account.syncStatus"><dt>同期</dt><dd>{{ account.syncStatus }}</dd></div>
+        </dl>
         <div class="actions">
           <RouterLink class="btn" :to="`/user/${account.user.userId}`">公開プロフィールを見る</RouterLink>
           <RouterLink class="btn" to="/invite">招待コード{{ account.user.inviteCode ? `（${account.user.inviteCode}）` : '' }}</RouterLink>
-          <button class="btn" :disabled="busy" @click="pushState(true)">今すぐ同期</button>
-          <button class="btn" :disabled="busy" @click="logout">ログアウト</button>
-          <RouterLink class="btn" to="/account-deletion">アカウントを削除する</RouterLink>
+          <button type="button" class="btn" :disabled="busy" @click="pushState(true)">今すぐ同期</button>
+          <button type="button" class="btn" :disabled="busy" @click="logout">ログアウト</button>
         </div>
         <p class="sub">
           公開プロフィール（/user/{{ account.user.userId }}）では、プレイヤー名・車・ナンバー・
@@ -234,9 +242,9 @@ async function logout(): Promise<void> {
 
       <section v-else class="card">
         <div class="tabs">
-          <button :class="{ active: mode === 'login' }" @click="mode = 'login'">ログイン</button>
-          <button :class="{ active: mode === 'register' }" @click="mode = 'register'">新規登録</button>
-          <button :class="{ active: mode === 'reset' }" @click="mode = 'reset'; resetStep = 'request'">パスワード再設定</button>
+          <button type="button" :class="{ active: mode === 'login' }" :aria-pressed="mode === 'login'" @click="mode = 'login'">ログイン</button>
+          <button type="button" :class="{ active: mode === 'register' }" :aria-pressed="mode === 'register'" @click="mode = 'register'">新規登録</button>
+          <button type="button" :class="{ active: mode === 'reset' }" :aria-pressed="mode === 'reset'" @click="mode = 'reset'; resetStep = 'request'">パスワード再設定</button>
         </div>
         <form name="account" method="post" novalidate @submit.prevent="submit">
           <template v-if="mode === 'reset'">
@@ -277,6 +285,8 @@ async function logout(): Promise<void> {
               招待コード（任意。入れると即時100,000コイン。登録から1ヶ月以内なら後からでも入れられます）
               <input
                 v-model="inviteCode"
+                name="invite-code"
+                autocomplete="off"
                 maxlength="10"
                 autocapitalize="characters"
                 autocorrect="off"
@@ -321,7 +331,7 @@ async function logout(): Promise<void> {
             登録することで、<a href="https://enoki.xyz/terms" target="_blank" rel="noopener">利用規約</a>と
             <a href="https://enoki.xyz/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>に同意したものとみなします。
           </p>
-          <p v-if="notice" class="sub">{{ notice }}</p>
+          <p v-if="notice" class="notice" role="status">{{ notice }}</p>
           <p v-if="error" class="error" role="alert">{{ error }}</p>
           <p v-if="account.unavailable && loginStep === 'credentials'" class="sub">前回の接続: {{ account.unavailable }}</p>
           <button class="btn primary" type="submit" :disabled="busy" :aria-busy="busy">
@@ -363,12 +373,14 @@ async function logout(): Promise<void> {
         </p>
       </section>
 
-      <p class="sub">アカウントAPI: {{ accountApiBase() }}</p>
-      <p class="sub">
-        アカウントを削除したい場合は、ログインしなくても
-        <RouterLink to="/account-deletion">アカウント削除ページ</RouterLink>
-        から手続きできます。
-      </p>
+      <section class="procedures">
+        <h2>手続き</h2>
+        <RouterLink to="/account-deletion" class="signpost">
+          <span>アカウントを削除する</span>
+          <span class="signpost-sub">ログインしなくても手続きできます</span>
+        </RouterLink>
+        <p class="sub">アカウントAPI: {{ accountApiBase() }}</p>
+      </section>
     </main>
 
     <SiteFooter />
@@ -376,86 +388,194 @@ async function logout(): Promise<void> {
 </template>
 
 <style scoped>
+/* 案内標識の階層: 見出しは緑の標識板、区切りは罫線、主操作だけ黄。
+   均一な丸カードと影は使わない */
 .account-page {
   max-width: 720px;
   margin: 0 auto;
   padding: 16px;
+  box-sizing: border-box;
 }
 .bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 .logo {
   display: inline-flex;
   gap: 8px;
   align-items: center;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
 }
+h1 {
+  background: var(--sign);
+  color: var(--sign-text);
+  box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius);
+  font-size: 22px;
+  line-height: 1.4;
+  padding: 12px 16px;
+  margin: 0 0 12px;
+}
 .lead {
   color: var(--sub);
-  line-height: 1.7;
+  line-height: 1.8;
+  margin: 0;
 }
 .card {
-  margin-top: 16px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px 0 4px;
+  margin-top: 20px;
 }
+.card h2,
+.procedures h2 {
+  border-left: 6px solid var(--sign);
+  padding-left: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+  margin: 0 0 14px;
+}
+/* 免許証の記載欄のような台帳行 */
+.ledger {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.ledger > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.ledger dt {
+  color: var(--sub);
+  font-size: 13px;
+  flex: none;
+}
+.ledger dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+/* 標識の行き先切り替え: 選択中は緑地に白文字 */
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 .tabs button {
+  flex: 1 1 auto;
+  min-height: var(--tap);
   background: transparent;
   color: var(--sub);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px 14px;
+  border-radius: var(--radius);
+  padding: 8px 14px;
   cursor: pointer;
+  line-height: 1.3;
 }
 .tabs button.active {
-  color: var(--text);
-  border-color: var(--accent);
+  background: var(--sign);
+  border-color: var(--sign);
+  color: var(--sign-text);
+  font-weight: 700;
 }
 form {
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 label {
+  margin: 0; /* 共通.card labelの余白と二重にしない */
   display: grid;
-  gap: 4px;
+  gap: 6px;
   font-size: 14px;
   color: var(--sub);
+  line-height: 1.6;
 }
 input {
-  background: rgba(255, 255, 255, 0.06);
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--tap);
+  background: var(--bg2);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--text);
   padding: 10px;
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 16px;
 }
 .error {
-  color: #ff7a7a;
+  color: var(--text);
+  border-left: 4px solid var(--danger);
+  background: rgba(229, 72, 77, 0.12);
+  padding: 10px 12px;
+  margin: 0;
+  line-height: 1.7;
+}
+.notice {
+  color: var(--text);
+  border-left: 4px solid var(--sign);
+  background: rgba(11, 92, 70, 0.25);
+  padding: 10px 12px;
+  margin: 0;
+  line-height: 1.7;
 }
 .sub {
   color: var(--sub);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.8;
 }
 .admin-badge {
   background: var(--accent);
-  color: #1a0e02;
-  border-radius: 6px;
+  color: var(--accent-ink);
+  border-radius: 2px;
   padding: 1px 8px;
   font-size: 12px;
   font-weight: 700;
   margin-left: 8px;
+  white-space: nowrap;
+}
+/* 削除は目立たせすぎず、罫線の行き先表示として常時見つけられる場所に */
+.procedures {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 24px;
+}
+.signpost {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: var(--tap);
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+  line-height: 1.5;
+}
+.signpost:hover {
+  border-color: var(--danger);
+}
+.signpost-sub {
+  color: var(--sub);
+  font-size: 13px;
 }
 </style>

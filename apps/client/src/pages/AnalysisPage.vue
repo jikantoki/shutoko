@@ -158,7 +158,7 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
             >
           </span>
           <span class="spacer" />
-          <RouterLink to="/admin">サーバー管理</RouterLink>
+          <RouterLink class="bar-link" to="/admin">サーバー管理</RouterLink>
           <button type="button" @click="refresh">再読み込み</button>
           <button type="button" @click="logout">ログアウト</button>
         </div>
@@ -247,7 +247,7 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
                 <span class="day-label">{{ shortDate(d.date) }}</span>
               </div>
             </div>
-            <p class="hint">青＝ページ表示、橙＝接続（プレイ・観覧）。棒に触れると内訳が出ます。</p>
+            <p class="hint">緑＝ページ表示、黄＝接続（プレイ・観覧）。棒に触れると内訳が出ます。</p>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -293,7 +293,8 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
           <section class="card">
             <h2>上位の接続地域（過去30日）</h2>
             <p v-if="summary.regions.length === 0" class="hint">まだ接続の記録がありません。</p>
-            <table v-else>
+            <div v-else class="table-wrap">
+            <table>
               <thead>
                 <tr><th>地域</th><th>接続</th><th>ユニークIP</th><th></th></tr>
               </thead>
@@ -308,6 +309,7 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
                 </tr>
               </tbody>
             </table>
+            </div>
             <p class="hint">
               地域の判定方法:
               <template v-for="(s, i) in summary.regionSources" :key="s.source">
@@ -321,7 +323,8 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
           <section class="card">
             <h2>ページ別アクセス（過去30日）</h2>
             <p v-if="summary.pages.length === 0" class="hint">まだページ表示の記録がありません。</p>
-            <table v-else>
+            <div v-else class="table-wrap">
+            <table>
               <thead>
                 <tr><th>ページ</th><th>表示回数</th></tr>
               </thead>
@@ -332,6 +335,7 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
                 </tr>
               </tbody>
             </table>
+            </div>
             <p class="hint">
               数え方: アクセス数は既知の画面のページ表示（静的ファイル・道路データ・管理画面・この画面は除く）、
               接続数はWebSocket接続の回数です。接続ごとにIPアドレス・地域・開始／終了時刻をDBに保管し、
@@ -350,11 +354,14 @@ const shortDate = (date: string) => date.slice(5).replace('-', '/')
 <style scoped>
 .analysis {
   min-height: 100vh;
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
 }
 main {
   max-width: 960px;
   margin: 0 auto;
-  padding: max(24px, env(safe-area-inset-top)) clamp(16px, 4vw, 32px) 64px;
+  padding: max(24px, env(safe-area-inset-top)) clamp(12px, 4vw, 32px) 64px;
+  box-sizing: border-box;
 }
 h1 {
   font-size: clamp(24px, 4vw, 34px);
@@ -371,41 +378,54 @@ h1 {
 .page-head h1 {
   margin: 0;
 }
-.back-link {
-  display: inline-block;
-  padding: 9px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  color: inherit;
+.back-link, .bar-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 8px 16px;
+  box-sizing: border-box;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  color: var(--text);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
-.back-link:hover {
-  border-color: rgba(255, 255, 255, 0.35);
-}
-h2 {
-  font-size: 18px;
-  margin: 0 0 12px;
+.bar-link {
+  border: none;
+  padding: 8px 6px;
+  color: var(--accent);
 }
 .card {
-  background: var(--panel, rgba(127, 127, 127, 0.12));
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 12px;
-  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 18px 18px;
   margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.card > h2 {
+  margin: 0 -18px 2px;
+  padding: 9px 18px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius) var(--radius) 0 0;
+  font-size: 17px;
+  line-height: 1.4;
 }
 button {
   align-self: flex-start;
-  padding: 9px 18px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
-  background: transparent;
-  color: inherit;
+  min-height: var(--tap);
+  padding: 8px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
   font-size: 14px;
   cursor: pointer;
 }
@@ -416,7 +436,7 @@ button:disabled {
 .bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   flex-wrap: wrap;
   margin-bottom: 16px;
   font-size: 14px;
@@ -424,42 +444,46 @@ button:disabled {
 .spacer {
   flex: 1;
 }
+/* 主要数値は均一カードにせず、罫線で区切った一覧にする */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 0 24px;
+  margin-bottom: 20px;
+  border-top: 2px solid var(--sign);
 }
 .stat {
-  background: var(--panel, rgba(127, 127, 127, 0.12));
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  border-radius: 12px;
-  padding: 16px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  min-width: 0;
 }
 .stat .label {
   font-size: 13px;
-  opacity: 0.75;
+  color: var(--sub);
 }
 .stat strong {
   font-size: 30px;
-  line-height: 1.1;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
 }
 .error {
-  color: #e5484d;
+  color: var(--danger);
   margin: 0;
   font-size: 14px;
 }
 .error-card {
-  color: #e5484d;
+  color: var(--danger);
   font-size: 14px;
+  padding-top: 16px;
 }
 .hint {
-  opacity: 0.7;
+  color: var(--sub);
   font-size: 13px;
   margin: 0;
+  line-height: 1.65;
 }
 .daily-chart {
   display: flex;
@@ -488,17 +512,16 @@ button:disabled {
 .bar-conn {
   width: 45%;
   min-height: 1px;
-  border-radius: 2px 2px 0 0;
 }
 .bar-page {
-  background: #4c8dff;
+  background: #2f9e77;
 }
 .bar-conn {
-  background: #f2994a;
+  background: var(--accent);
 }
 .day-label {
   font-size: 9px;
-  opacity: 0.65;
+  color: var(--sub);
   writing-mode: vertical-rl;
   height: 34px;
 }
@@ -526,20 +549,21 @@ button:disabled {
 .hour-bar {
   width: 100%;
   min-height: 1px;
-  border-radius: 3px 3px 0 0;
-  background: rgba(76, 141, 255, 0.55);
+  background: rgba(47, 158, 119, 0.55);
 }
 .hour-bar.peak {
-  background: #f2994a;
+  background: var(--accent);
 }
 .hour-label {
   font-size: 10px;
-  opacity: 0.65;
+  color: var(--sub);
 }
 .table-wrap {
   overflow-x: auto;
   max-height: 320px;
   overflow-y: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 table {
   border-collapse: collapse;
@@ -550,8 +574,19 @@ table {
 th,
 td {
   text-align: left;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+}
+th {
+  background: var(--sign);
+  color: var(--sign-text);
+  font-size: 12px;
+}
+td:not(:first-child), th:not(:first-child) {
+  text-align: right;
+}
+tbody tr:nth-child(even) td {
+  background: rgba(240, 242, 235, 0.03);
 }
 .region-bar-cell {
   width: 35%;
@@ -559,7 +594,11 @@ td {
 .region-bar {
   height: 10px;
   min-width: 2px;
-  border-radius: 3px;
-  background: #4c8dff;
+  background: #2f9e77;
+}
+@media (max-width: 600px) {
+  .card { padding: 0 14px 16px; }
+  .card > h2 { margin: 0 -14px 2px; padding: 9px 14px; }
+  .stat strong { font-size: 26px; }
 }
 </style>

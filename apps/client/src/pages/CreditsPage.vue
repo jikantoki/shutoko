@@ -54,59 +54,110 @@ import SiteFooter from '../components/SiteFooter.vue'
 </template>
 
 <style scoped>
+/* 案内ページは装飾の光を敷かず、標識の緑帯の見出しと罫区切りで読ませる */
 .credits-page {
   min-height: 100vh;
-  background:
-    radial-gradient(1200px 500px at 80% -10%, rgba(240, 162, 58, 0.12), transparent 60%),
-    radial-gradient(900px 500px at 0% 0%, rgba(80, 110, 220, 0.12), transparent 60%),
-    var(--bg);
+  min-height: 100dvh;
+  background: var(--bg);
+  overflow-x: clip;
 }
 .bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   max-width: 720px;
   margin: 0 auto;
-  padding: max(14px, env(safe-area-inset-top)) 16px 14px;
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  box-sizing: border-box;
 }
 .logo {
   display: inline-flex;
   gap: 8px;
   align-items: center;
+  min-height: var(--tap);
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
+  white-space: nowrap;
+}
+.logo img {
+  border-radius: var(--radius);
 }
 main {
   max-width: 720px;
   margin: 0 auto;
-  padding: 8px 16px 8px;
-  display: grid;
-  gap: 16px;
+  padding: 8px 16px 24px;
+  box-sizing: border-box;
 }
 h1 {
-  margin: 8px 0 0;
-  font-size: 28px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius);
+  /* 案内標識の白い縁取り */
+  box-shadow: inset 0 0 0 3px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.9);
 }
-.lead {
-  margin: 0;
-  color: var(--sub);
-  line-height: 1.8;
+h1 {
+  margin: 12px 0 8px;
+  font-size: 24px;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  padding: 12px 18px;
+}
+/* 共通 .card の面と影を消し、罫で区切る節にする */
+.card {
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 22px 0 8px;
 }
 .card h2 {
-  margin-top: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
   font-size: 19px;
+  line-height: 1.5;
+}
+.card h2::before {
+  content: '';
+  flex: none;
+  width: 4px;
+  height: 20px;
+  background: var(--sign);
+}
+.card p,
+.card li {
+  line-height: 1.7;
+  color: var(--text);
 }
 .card p {
-  line-height: 1.8;
-  color: #d4dae8;
+  margin: 10px 0;
+}
+/* 黄は主操作だけ。本文リンクは白文字＋下線 */
+main a:not(.btn) {
+  color: var(--text);
+  text-underline-offset: 3px;
   overflow-wrap: anywhere;
+}
+main a:not(.btn):hover {
+  text-decoration-thickness: 2px;
+}
+
+.lead {
+  margin: 14px 2px 6px;
+  color: var(--sub);
+  line-height: 1.7;
 }
 .notes {
   margin: 0;
   padding-left: 1.25em;
-  line-height: 1.9;
-  color: #d4dae8;
+  line-height: 1.7;
+  color: var(--text);
   overflow-wrap: anywhere;
+}
+.notes li {
+  margin: 6px 0;
 }
 </style>

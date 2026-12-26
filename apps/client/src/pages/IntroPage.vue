@@ -206,12 +206,15 @@ const SECTIONS = [
 </template>
 
 <style scoped>
+/* 実物由来の見た目: 案内標識の緑帯＋白文字、黄は主操作（走る）だけ、角は 4px。
+   写真の上の暗い帯は文字を読むためのスクリム */
 .intro {
   min-height: 100vh;
   min-height: 100dvh;
+  overflow-x: clip;
 }
 
-/* ---- ヒーロー（フィーチャーグラフィックの夜景＋左の暗い帯） ---- */
+/* ---- ヒーロー（実画面の夜景＋左の暗い帯） ---- */
 .hero {
   position: relative;
   display: flex;
@@ -219,8 +222,8 @@ const SECTIONS = [
   min-height: 92svh;
   min-height: 92dvh;
   background:
-    linear-gradient(90deg, rgba(5, 7, 15, 0.95) 0%, rgba(5, 7, 15, 0.66) 52%, rgba(5, 7, 15, 0.18) 100%),
-    linear-gradient(0deg, var(--bg) 0%, rgba(5, 7, 15, 0) 38%),
+    linear-gradient(90deg, rgba(14, 16, 15, 0.95) 0%, rgba(14, 16, 15, 0.66) 52%, rgba(14, 16, 15, 0.18) 100%),
+    linear-gradient(0deg, var(--bg) 0%, rgba(14, 16, 15, 0) 38%),
     url('/images/intro/feature.webp') 72% center / cover no-repeat;
 }
 .hero::before {
@@ -228,7 +231,7 @@ const SECTIONS = [
   position: absolute;
   inset: 0 0 auto;
   height: 120px;
-  background: linear-gradient(180deg, rgba(5, 7, 15, 0.78) 0%, rgba(5, 7, 15, 0.45) 55%, rgba(5, 7, 15, 0) 100%);
+  background: linear-gradient(180deg, rgba(14, 16, 15, 0.8) 0%, rgba(14, 16, 15, 0.45) 55%, rgba(14, 16, 15, 0) 100%);
   pointer-events: none;
 }
 .nav {
@@ -236,17 +239,18 @@ const SECTIONS = [
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding:
-    max(14px, env(safe-area-inset-top))
+    max(10px, env(safe-area-inset-top))
     max(clamp(16px, 4vw, 48px), env(safe-area-inset-right))
-    14px
+    10px
     max(clamp(16px, 4vw, 48px), env(safe-area-inset-left));
 }
 .logo {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: var(--tap);
   font-weight: 800;
   letter-spacing: 0.03em;
   color: #fff;
@@ -255,28 +259,36 @@ const SECTIONS = [
   white-space: nowrap;
 }
 .logo img {
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .links {
   display: flex;
-  gap: 20px;
+  align-items: center;
+  gap: 2px;
   margin-left: auto;
   font-size: 14px;
-  background: rgba(5, 7, 15, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  padding: 9px 18px;
-  backdrop-filter: blur(8px);
+  background: rgba(14, 16, 15, 0.8);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0 6px;
 }
 .links a {
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 10px;
+  color: var(--text);
   text-decoration: none;
   font-weight: 600;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
   white-space: nowrap;
+  transition: background-color 0.12s ease;
 }
 .links a:hover {
-  color: var(--accent);
+  background: var(--surface);
+}
+.links a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .hero-body {
   flex: 1;
@@ -289,41 +301,50 @@ const SECTIONS = [
   padding: 32px clamp(16px, 6vw, 64px) 64px;
   box-sizing: border-box;
 }
+/* ジャンル表示は案内標識の緑帯 */
 .eyebrow {
-  color: var(--accent);
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius);
+  /* 案内標識の白い縁取り */
+  box-shadow: inset 0 0 0 3px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.9);
+}
+.eyebrow {
+  align-self: flex-start;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  margin: 0 0 12px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  padding: 7px 16px;
+  margin: 0 0 16px;
 }
 h1 {
   margin: 0;
   font-size: clamp(48px, 9vw, 104px);
-  line-height: 0.98;
+  line-height: 1;
   font-weight: 900;
   letter-spacing: 0.01em;
-  background: linear-gradient(180deg, #ffffff 30%, #ffd9a0 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: #fff;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
 }
 .tagline {
   margin: 14px 0 0;
   font-size: clamp(22px, 4vw, 34px);
+  line-height: 1.5;
   font-weight: 800;
-  color: #ffbe5a;
+  color: #fff;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.8);
 }
 .lead {
   max-width: 640px;
   font-size: clamp(15px, 2vw, 18px);
-  line-height: 1.85;
-  color: #e2e7f2;
+  line-height: 1.7;
+  color: var(--text);
   margin: 20px 0 0;
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.85);
 }
 .lead.sub {
   margin-top: 8px;
-  color: #c3cbdd;
+  color: var(--sub);
   font-size: clamp(14px, 1.8vw, 16px);
 }
 .cta {
@@ -336,24 +357,21 @@ h1 {
   justify-content: center;
   margin-top: 32px;
 }
-.btn {
-  display: inline-block;
-  text-decoration: none;
-  text-align: center;
-}
 .btn.big {
   font-size: 17px;
-  padding: 14px 30px;
-  border-radius: 12px;
+  min-height: 52px;
+  padding: 12px 30px;
+  border-radius: var(--radius);
 }
 .btn.ghost {
   color: var(--text);
-  background: rgba(8, 11, 22, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 16, 15, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: var(--radius);
 }
 .btn.ghost:hover {
-  border-color: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.6);
+  background: var(--surface);
 }
 .note {
   margin: 16px 0 0;
@@ -366,26 +384,31 @@ h1 {
 .section {
   max-width: 1120px;
   margin: 0 auto;
-  padding: 64px clamp(16px, 4vw, 32px) 24px;
+  padding: 56px clamp(16px, 4vw, 32px) 24px;
+  box-sizing: border-box;
 }
 .section h2 {
-  font-size: 28px;
-  margin: 0 0 24px;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius);
+  /* 案内標識の白い縁取り */
+  box-shadow: inset 0 0 0 3px var(--sign), inset 0 0 0 4px rgba(255, 255, 255, 0.9);
 }
-.section h2::before {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 22px;
-  margin-right: 12px;
-  vertical-align: -2px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, var(--accent), var(--accent2));
+.section h2 {
+  font-size: 22px;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  padding: 10px 18px;
+  margin: 0 0 28px;
+}
+.section a:not(.btn) {
+  color: var(--text);
+  text-underline-offset: 3px;
 }
 .shots {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
-  gap: 20px 16px;
+  gap: 24px 16px;
 }
 figure {
   margin: 0;
@@ -394,12 +417,15 @@ figure img {
   width: 100%;
   height: auto;
   display: block;
-  border-radius: 12px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
+  box-sizing: border-box;
 }
 figcaption {
   margin-top: 8px;
-  line-height: 1.6;
+  line-height: 1.7;
+  border-left: 3px solid var(--sign);
+  padding-left: 10px;
 }
 figcaption strong {
   display: block;
@@ -410,49 +436,55 @@ figcaption span {
   font-size: 13px;
   color: var(--sub);
 }
+/* 特徴は均一カードでなく、番号札＋罫区切りの行で出す */
 .features {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(460px, 100%), 1fr));
-  gap: 16px;
+  column-gap: 44px;
 }
 .feature {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 20px;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  column-gap: 14px;
+  border-top: 1px solid var(--line);
+  padding: 20px 0 22px;
 }
 .feature .num {
-  color: var(--accent);
+  grid-row: span 2;
+  align-self: start;
+  background: var(--sign);
+  color: var(--sign-text);
+  border-radius: var(--radius);
   font-weight: 800;
   font-size: 13px;
-  letter-spacing: 0.1em;
+  line-height: 32px;
+  text-align: center;
 }
 .feature h3 {
-  margin: 6px 0 10px;
-  font-size: 19px;
+  margin: 2px 0 8px;
+  font-size: 18px;
+  line-height: 1.5;
 }
-.feature ul,
-.notes ul {
+.feature ul {
+  grid-column: 2;
   margin: 0;
   padding-left: 1.25em;
-  line-height: 1.8;
-  color: #d4dae8;
+  line-height: 1.7;
+  color: var(--text);
   font-size: 14px;
 }
-.feature li,
-.notes li {
-  margin: 4px 0;
+.feature li {
+  margin: 5px 0;
 }
+/* 形態の選択はカードでなく、緑の上罫で区切る3列 */
 .downloads {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
-  gap: 16px;
+  gap: 28px 36px;
 }
 .download {
-  background: linear-gradient(180deg, rgba(255, 140, 40, 0.1), rgba(255, 255, 255, 0.015));
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 22px;
+  border-top: 3px solid var(--sign);
+  padding-top: 18px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -460,18 +492,29 @@ figcaption span {
 }
 .download h3 {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
+  line-height: 1.5;
 }
 .download p {
   margin: 0;
   flex: 1;
   color: var(--sub);
-  line-height: 1.75;
+  line-height: 1.7;
   font-size: 14px;
 }
+.notes ul {
+  margin: 0;
+  padding-left: 1.25em;
+  line-height: 1.7;
+  color: var(--text);
+  font-size: 14px;
+}
+.notes li {
+  margin: 5px 0;
+}
 .notes p {
-  line-height: 1.85;
-  color: #d4dae8;
+  line-height: 1.7;
+  color: var(--text);
   font-size: 14px;
 }
 
@@ -480,7 +523,7 @@ figcaption span {
   .hero {
     min-height: 0;
     background:
-      linear-gradient(180deg, rgba(5, 7, 15, 0.72) 0%, rgba(5, 7, 15, 0.88) 62%, var(--bg) 100%),
+      linear-gradient(180deg, rgba(14, 16, 15, 0.72) 0%, rgba(14, 16, 15, 0.9) 62%, var(--bg) 100%),
       url('/images/intro/feature.webp') 68% center / cover no-repeat;
   }
   .hero-body {
@@ -490,12 +533,18 @@ figcaption span {
     display: none;
   }
   .section {
-    padding-top: 48px;
+    padding-top: 44px;
   }
 }
 @media (max-width: 560px) {
+  .nav {
+    gap: 8px;
+  }
   .links {
-    padding: 8px 14px;
+    padding: 0 2px;
+  }
+  .links a {
+    padding: 0 8px;
   }
   .cta .btn {
     flex: 1 1 100%;
