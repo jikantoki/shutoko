@@ -18,6 +18,8 @@
   bus-01.json 等の複数 → bus-tiles/       （k=bus_stop だけの軽量版に絞る。
                                             路線等の使わない分は落とす）
   barrier*.json        → barrier-tiles/   （hedge/fence/gate/bollard だけに絞る。G8/K8）
+  power*.json          → power-tiles/     （tower/line/minor_line だけに絞る。K9。
+                                            線はタイル境界で切って各タイルへ入れる）
 
 各タイルフォルダに manifest.json（tileSize / key / total / tiles{キー:件数}）と
 <tx>_<tz>.json（tx=floor(x/1000), tz=floor(z/1000)）を書く。
@@ -37,6 +39,8 @@
   bus-*.json          {"items": [{"k":"bus_stop","x":..,"z":..}, ...]}
   barrier*.json       {"items": [{"k":"hedge"|"fence"|"gate"|"bollard","x":..,"z":..,
                                   "pts":[x,z,...]}, ...]}（G8/K8。他の barrier 種は落とす）
+  power*.json         {"items": [{"k":"tower"|"line"|"minor_line","x":..,"z":..,
+                                  "pts":[x,z,...]}, ...]}（K9。他の power 種は落とす）
 
 使い方: python3 tools/osm/tile_points.py apps/client/public/data/shops/shops.json [...]
         （bus-*.json は複数まとめて渡すと1つの bus-tiles/ に統合する）
@@ -171,6 +175,95 @@ def split_barrier(paths: list[Path]) -> None:
     write_tiles(paths[0].parent / 'barrier-tiles', 'items', tiles, kept_n)
 
 
+POWER_KINDS = {'tower', 'line', 'minor_line'}  # K9（2026-12-26）
+POWER_KEEP_TAGS = {'height', 'voltage', 'cables'}
+
+
+def _clip_line_to_tiles(pts):
+    """折れ線 [(x,z),...] を1kmタイル境界で切り、{タイルキー: [(x,z),...]} を返す。
+
+    長い送電線を代表点（頂点平均）のタイルへ丸ごと入れると、線の端の
+    近くではタイルが取得されず導体が欠けるため、区間ごとに境界で割る。
+    """
+    chunks: dict[str, list] = {}
+
+    def add(tkey, p):
+        chunk = chunks.setdefault(tkey, [])
+        if not chunk or math.hypot(p[0] - chunk[-1][0], p[1] - chunk[-1][1]) > 0.05:
+            chunk.append(p)
+
+    for (ax, az), (bx, bz) in zip(pts, pts[1:]):
+        # 区間が跨ぐタイル境界のパラメータ t を集める
+        cuts = [0.0, 1.0]
+        for a, b in ((ax, bx), (az, bz)):
+            if a == b:
+                continue
+            lo, hi = min(a, b), max(a, b)
+            g = math.floor(lo / TILE) * TILE + TILE
+            while g < hi:
+                cuts.append((g - a) / (b - a))
+                g += TILE
+        cuts = sorted(set(cuts))
+        for t0, t1 in zip(cuts, cuts[1:]):
+            if t1 - t0 < 1e-9:
+                continue
+            tm = (t0 + t1) / 2
+            mx, mz = ax + (bx - ax) * tm, az + (bz - az) * tm
+            tkey = f'{math.floor(mx / TILE)}_{math.floor(mz / TILE)}'
+            add(tkey, (ax + (bx - ax) * t0, az + (bz - az) * t0))
+            add(tkey, (ax + (bx - ax) * t1, az + (bz - az) * t1))
+    return {k: v for k, v in chunks.items() if len(v) >= 2}
+
+
+def split_power(paths: list[Path]) -> None:
+    """extras/power*.json 群から tower/line/minor_line だけを抜いて power-tiles/ に統合する。
+
+    substation/plant/generator/mast 等は建物・施設側と二重になるため落とす。
+    tower は代表点のタイルへ、line/minor_line はタイル境界で切った
+    チャンクごとに各タイルへ入れる（チャンクの x,z は頂点平均）。
+    旧タイル（power-tiles/ 無し）のままではクライアントは何も描かず
+    エラーにもならない。出すにはこのタイル化の再実行が要る
+    （power*.json 自体には抽出済みのため extract_extras.py の再実行は不要）。
+    """
+    tiles: dict[str, dict] = {}
+    total = 0
+    for path in paths:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        for item in data.get('items', []):
+            if item.get('k') not in POWER_KINDS:
+                continue
+            tags = {k: v for k, v in (item.get('tags') or {}).items() if k in POWER_KEEP_TAGS}
+            base = {k: item[k] for k in ('id', 't', 'k') if k in item}
+            if tags:
+                base['tags'] = tags
+            if item['k'] == 'tower':
+                if 'x' not in item or 'z' not in item:
+                    continue
+                kept = {**base, 'x': item['x'], 'z': item['z']}
+                tkey = f'{math.floor(item["x"] / TILE)}_{math.floor(item["z"] / TILE)}'
+                tiles.setdefault(tkey, {'items': []})['items'].append(kept)
+                total += 1
+                continue
+            polylines = []
+            if item.get('pts'):
+                polylines.append(item['pts'])
+            polylines.extend(item.get('lines') or [])
+            for flat in polylines:
+                pts = [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
+                if len(pts) < 2:
+                    continue
+                for tkey, chunk in _clip_line_to_tiles(pts).items():
+                    kept = {
+                        **base,
+                        'x': round(sum(p[0] for p in chunk) / len(chunk), 1),
+                        'z': round(sum(p[1] for p in chunk) / len(chunk), 1),
+                        'pts': [round(v, 1) for p in chunk for v in p],
+                    }
+                    tiles.setdefault(tkey, {'items': []})['items'].append(kept)
+                    total += 1
+    write_tiles(paths[0].parent / 'power-tiles', 'items', tiles, total)
+
+
 # ---- にぎやかさ格子の焼き込み（apps/client/src/game/world/bustleGrid.ts と同じ計算） ----
 
 def _bustle_weight(s) -> float:
@@ -256,15 +349,17 @@ if __name__ == '__main__':
     for a in sys.argv[1:]:
         path = Path(a)
         if path.is_dir():
-            # フォルダを渡したら中の bus-*.json / barrier*.json を拾う
+            # フォルダを渡したら中の bus-*.json / barrier*.json / power*.json を拾う
             # （Windows の cmd は glob 展開しないため）
             paths.extend(sorted(path.glob('bus-*.json')))
             paths.extend(sorted(path.glob('barrier*.json')))
+            paths.extend(sorted(path.glob('power*.json')))
         else:
             paths.append(path)
     bus = [p for p in paths if re.fullmatch(r'bus-\d+', p.stem)]
     barrier = [p for p in paths if re.fullmatch(r'barrier(-\d+)?', p.stem)]
-    rest = [p for p in paths if p not in bus and p not in barrier]
+    power = [p for p in paths if re.fullmatch(r'power(-\d+)?', p.stem)]
+    rest = [p for p in paths if p not in bus and p not in barrier and p not in power]
     log(f'点データを1kmタイルに分割します（{len(paths)} ファイル）')
     for index, path in enumerate(rest, 1):
         log(f'{index}/{len(rest)} ファイル目: {path}')
@@ -275,3 +370,6 @@ if __name__ == '__main__':
     if barrier:
         log(f'生垣・フェンス・門 {len(barrier)} ファイルを barrier-tiles/ に統合します')
         split_barrier(barrier)
+    if power:
+        log(f'送電鉄塔・送電線 {len(power)} ファイルを power-tiles/ に統合します')
+        split_power(power)

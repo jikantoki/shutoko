@@ -225,7 +225,9 @@ import { TollBooths, type TollVehicle } from './world/TollBooths.ts'
 import { Props } from './world/Props.ts'
 import { Shrubs } from './world/Shrubs.ts'
 import { Barriers, type BarrierQualityLevel } from './world/Barriers.ts'
+import { PowerLines } from './world/PowerLines.ts'
 import { heroGate } from './assets/heroPbr.ts'
+import { heroJctQualityFor } from './world/heroJct.ts' // K3 essential hook
 import { setRoadDecalQuality, type DecalQualityLevel } from './world/asphalt/index.ts'
 import { ParkSystem } from './world/parks/index.ts'
 import { setTextureScale } from './world/textures.ts'
@@ -486,6 +488,8 @@ export class Game {
   private shrubs: Shrubs | null = null
   /** 生垣・フェンス・門（G8）。extras/barrier-tiles/ が無ければ available=false で何も描かない */
   private barriers: Barriers | null = null
+  /** 送電鉄塔・送電線（K9）。extras/power-tiles/ が無ければ available=false で何も描かない */
+  private powerLines: PowerLines | null = null
   /** Shrubs へ渡し済みの入力件数（増えた分だけ addInputs する） */
   private shrubFedTrees = 0
   private shrubFedStrips = 0
@@ -1310,6 +1314,8 @@ export class Game {
           if (this.disposed) return
           this.guideSigns = new GuideSigns(this.net, this.roads.layout, exitsData?.exits ?? [], boundaries, {
             focus: { x: this.streamCx, z: this.streamCz, front: this.streamFront },
+            // K3 essential hook: 計画開始時点の画質段階を渡す
+            heroJctQuality: heroJctQualityFor(this.quality.detailRadius, this.quality.lite),
           })
           this.scene.add(this.guideSigns.root)
           // 案内標識の計画は独自の rAF で進む。時間を共通予算へ申告する
@@ -1427,6 +1433,22 @@ export class Game {
         barriers.setQuality(this.barrierQualityLevel(), this.quality.lite)
         if (Number.isFinite(this.streamCx)) {
           barriers.update(this.streamCx, this.streamCz, this.quality.detailRadius, this.streamFront)
+        }
+      } },
+      { label: '送電鉄塔を読み込み中…', run: async () => {
+        // 送電鉄塔・送電線（K9）は extras/power-tiles/ の近傍タイルだけ
+        // 遅延読み込みする。manifest が無い旧データでは available=false の
+        // まま何も描かず、全域 power.json の一括読み込みへは落とさない。
+        // 固定点撮影でも世界の詳細として表示する（隠さない）
+        const power = await PowerLines.load(
+          `${DATA}/extras/power.json`, this.terrain, this.barrierQualityLevel(),
+        )
+        if (this.disposed) { power.dispose(); return }
+        this.powerLines = power
+        this.scene.add(power.group)
+        power.setQuality(this.barrierQualityLevel(), this.quality.lite)
+        if (Number.isFinite(this.streamCx)) {
+          power.update(this.streamCx, this.streamCz, this.quality.detailRadius, this.streamFront)
         }
       } },
       { label: '大型施設の外装を読み込み中…', run: async () => {
@@ -4592,8 +4614,16 @@ export class Game {
     // hero-surface PBR（G14）は高画質以上だけ。初回有効化で遅延読み込みし、
     // 読めなければ手続き生成のまま（撮影モードでも世界の詳細として残す）
     this.roads.setHeroPbrEnabled(heroGate(this.quality.detailRadius, this.quality.lite))
+    // K3 ヒーローJCT上書き（essential hook）: 高画質以上=全部、中画質=部分。
+    // 道路タイルは作り直し、案内標識は以後の計画分から効く
+    const heroJctQ = heroJctQualityFor(this.quality.detailRadius, this.quality.lite)
+    this.roads.setHeroJctQuality(heroJctQ)
+    this.guideSigns?.setHeroJctQuality(heroJctQ)
     // 生垣・フェンス・門（G8）は中画質以上だけ（低・lite では描かない）
     this.barriers?.setQuality(this.barrierQualityLevel(), lite)
+    // 送電鉄塔・送電線（K9）と物流密度（K10）も中画質以上だけ
+    this.powerLines?.setQuality(this.barrierQualityLevel(), lite)
+    this.env.setLogisticsQuality(this.barrierQualityLevel(), lite)
     // 建物のファサード凹凸（G5）は高・最高だけ（橋の高欄と同じゲート。
     // 内部でも LOD2 半径と lite で止まる）
     this.buildings.setFacadeReliefEnabled(this.quality.detailRadius >= 1400)
@@ -5045,6 +5075,8 @@ export class Game {
       // 生垣・フェンス・門（G8）。表示距離は画質ゲート側で頭打ちになる。
       // 撮影モードでも世界の詳細として残す（実写比較で比べるため隠さない）
       () => this.barriers?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
+      // 送電鉄塔・送電線（K9）。表示距離は画質ゲート側で頭打ちになる
+      () => this.powerLines?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
       // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
       () => this.shops?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
       () => this.buildingSigns?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
@@ -7137,6 +7169,11 @@ export class Game {
       this.scene.remove(this.barriers.group)
       this.barriers.dispose()
       this.barriers = null
+    }
+    if (this.powerLines) {
+      this.scene.remove(this.powerLines.group)
+      this.powerLines.dispose()
+      this.powerLines = null
     }
     this.gpuTimer?.dispose()
     this.longTasks.dispose()

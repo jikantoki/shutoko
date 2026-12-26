@@ -24,6 +24,7 @@ import {
   buildMobPath, createMobPath, edgeUsable, evalPath, mobLateral, pathOut, pathY,
   type MobPath, type MobRoute,
 } from './mobPath.ts'
+import { bankingFor } from '../../world/roadBanking.ts' // K2 バンク
 
 /** 1台あたりに覚えておく交通データの数 */
 const RING = 6
@@ -60,6 +61,8 @@ export interface MobPose {
   pitch: number
   /** 二輪の傾き（プラス = 右） */
   lean: number
+  /** K2: 路面バンクによる車体全体の傾き（rad、プラス = 右下がり。タイヤごと傾く） */
+  bank: number
   /** 車体の旋回の速さ（rad/s、プラス = 右） */
   yawRate: number
   /** 車線変更の途中（1 = 左へ、2 = 右へ、0 = していない） */
@@ -141,7 +144,7 @@ export class MobMotion {
   /** update の結果（使い回す） */
   readonly pose: MobPose = {
     x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0, v: 0, moved: 0, steer: 0, roll: 0, pitch: 0, lean: 0, yawRate: 0,
-    laneChange: 0, edge: null as unknown as Edge, detail: false,
+    laneChange: 0, bank: 0, edge: null as unknown as Edge, detail: false,
   }
 
   constructor(private net: RoadNetwork, private specs: MobSpec[], private isBicycle: (type: number) => boolean) {}
@@ -611,7 +614,7 @@ export class MobMotion {
     pose.v = v
     pose.moved = moved
     pose.laneChange = 0
-    pose.steer = pose.roll = pose.pitch = pose.lean = 0
+    pose.steer = pose.roll = pose.pitch = pose.lean = pose.bank = 0
     const bicycle = this.isBicycle(type)
 
     let near = this.dist[k]
@@ -654,7 +657,13 @@ export class MobMotion {
       if (step > 1e-4 && moved > 0.01) slope = (Math.sign(d) * step * 3.5) / moved
     }
     this.latPos[k] = lat
-    this.net.sample(e, Math.min(Math.max(c - this.edgeStart, 0), e.length), mobLateral(e, lat, bicycle), smp)
+    const sLocal = Math.min(Math.max(c - this.edgeStart, 0), e.length)
+    const latM = mobLateral(e, lat, bicycle)
+    this.net.sample(e, sLocal, latM, smp)
+    // K2: バンクした路面の高さと傾き（二輪は lean が鉛直基準なので足さない）
+    const cant = bankingFor(this.net).cantAt(e, sLocal)
+    smp.y += cant * latM
+    pose.bank = spec.leans ? 0 : -Math.atan(cant)
     let tx = smp.dx - smp.dz * slope, tz = smp.dz + smp.dx * slope
     const n = Math.hypot(tx, tz) || 1
     tx /= n; tz /= n
@@ -702,6 +711,9 @@ export class MobMotion {
     pose.y = yf - pose.grade * spec.frontAxle
     pose.dx = dx; pose.dz = dz
     pose.edge = this.edgeAt(r, Math.max(r.start[0], s - spec.length / 2))
+    // K2: バンクの傾き（高さは mobPath の道筋に cant 込み。二輪は lean が絶対角）
+    pose.bank = spec.leans ? 0 : -Math.atan(bankingFor(this.net).cantAt(
+      pose.edge, Math.min(Math.max(s - spec.length / 2 - this.edgeStart, 0), pose.edge.length)))
     pose.detail = true
     pose.laneChange = this.qd[k] > 0 && sf - this.qs[k] < this.qd[k] * 0.86 ? this.qdir[k] : 0
     // 旋回の速さ（プラス = 右）

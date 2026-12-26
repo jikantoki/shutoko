@@ -39,6 +39,7 @@ import {
 } from '../../../../../packages/shared/src/buildingClass.ts'
 import { kindFromUsage } from '../../../../../packages/shared/src/publicFacility.ts'
 import {
+  openingStyleFor,
   packFacadeSegments,
   type FacadeSegment,
 } from './facadeRelief.ts'
@@ -225,13 +226,17 @@ function extractFacades(
   clsScale: Uint16Array, aerial: Uint16Array,
   originX: number, originZ: number,
 ): Float32Array {
-  // 低層の棟が1つも無いタイルでは塊づくり自体を省く
-  let hasLowRise = false
+  // 低層（G5）も開口対象（K11: style15/16）も無いタイルでは塊づくり自体を省く
+  let hasCandidate = false
   for (let i = 0; i < seed.length; i++) {
     const h = Math.floor(seed[i] / 256)
-    if (h >= 3.2 && h <= 15) { hasLowRise = true; break }
+    if (h >= 3.2 && h <= 15) { hasCandidate = true; break }
+    if (openingStyleFor({
+      usage: seed[i] & 15, height: h,
+      cls: (clsScale[i] >> 13) & 7, scale: (clsScale[i] >> 11) & 3,
+    }) !== 0) { hasCandidate = true; break }
   }
-  if (!hasLowRise) return new Float32Array(0)
+  if (!hasCandidate) return new Float32Array(0)
   // 建物の塊は「位置が一致する頂点」でつなぐ。LOD2 は面ごとに頂点が
   // 分かれていることがあり、頂点番号だけでつなぐと壁1面が1塊になって
   // 中心が壁面の上に来てしまう（外向きを判定できない）。
@@ -282,7 +287,11 @@ function extractFacades(
   for (let t = 0; t + 2 < index.length && segs.length < FACADE_SEGMENT_CAP; t += 3) {
     const v = [index[t], index[t + 1], index[t + 2]]
     const height = Math.floor(seed[v[0]] / 256)
-    if (height < 3.2 || height > 15) continue
+    const lowRise = height >= 3.2 && height <= 15
+    if (!lowRise && openingStyleFor({
+      usage: seed[v[0]] & 15, height,
+      cls: (clsScale[v[0]] >> 13) & 7, scale: (clsScale[v[0]] >> 11) & 3,
+    }) === 0) continue
     // 地面に接する辺（両端 y≦0.4m）で最も長いものを下辺とする
     let bottom: [number, number] | null = null
     let bottomLen = 0
@@ -342,6 +351,7 @@ function extractFacades(
       height,
       usage: seed[v[0]] & 15,
       cls: (clsScale[v[0]] >> 13) & 7,
+      scale: (clsScale[v[0]] >> 11) & 3,
       aerialWall: aerial[bottom[0] * 2],
       cx, cz,
     })

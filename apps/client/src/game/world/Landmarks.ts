@@ -294,6 +294,11 @@ export class Landmarks {
       case 'shrine':
         this.buildShrine(lm, g)
         break
+      case 'jct':
+        // K3 ヒーローJCT: 専用形状は作らない。道路そのものがランドマークで、
+        // 橋脚・桁・遮音壁・案内標識のパラメータ上書き（heroJct.ts）が
+        // RoadBuilder / GuideSigns 側で効く
+        break
     }
   }
 

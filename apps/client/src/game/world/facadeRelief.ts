@@ -57,7 +57,21 @@ export const FACADE_RELIEF_CAPS = {
   total: 2800,
 } as const
 
-export type ReliefKind = 'awning' | 'bay' | 'steps' | 'railing' | 'ac'
+/** 開口レリーフ（K11）の表示距離。G5 より近距離だけ（視差が読める範囲） */
+export const OPENING_RELIEF_MAX_DIST = 240
+export const OPENING_RELIEF_FADE_START = 180
+/** 1タイル（500m）の開口レリーフ上限（G5 の2,800とは別枠だが同規模以下） */
+export const OPENING_RELIEF_CAPS = {
+  slab: 260,
+  column: 340,
+  interior: 240,
+  glow: 180,
+  total: 850,
+} as const
+
+export type ReliefKind =
+  | 'awning' | 'bay' | 'steps' | 'railing' | 'ac'
+  | 'slab' | 'column' | 'interior' | 'glow'
 
 /**
  * 壁面の下辺1本。buildingGeometry.ts が LOD2 三角形から抜き出す。
@@ -82,10 +96,12 @@ export interface FacadeSegment {
   aerialWall: number
   cx: number
   cz: number
+  /** 規模コード0〜3（seed2。K11 の style15/16 判定用。旧データは0） */
+  scale?: number
 }
 
 /** Float32Array へ詰めるときの1件あたりの要素数（Worker 転送用） */
-export const FACADE_SEGMENT_STRIDE = 13
+export const FACADE_SEGMENT_STRIDE = 14
 
 export function packFacadeSegments(segs: FacadeSegment[]): Float32Array {
   const out = new Float32Array(segs.length * FACADE_SEGMENT_STRIDE)
@@ -95,6 +111,7 @@ export function packFacadeSegments(segs: FacadeSegment[]): Float32Array {
     out[o + 4] = s.nx; out[o + 5] = s.nz; out[o + 6] = s.wallTop
     out[o + 7] = s.height; out[o + 8] = s.usage; out[o + 9] = s.cls
     out[o + 10] = s.aerialWall; out[o + 11] = s.cx; out[o + 12] = s.cz
+    out[o + 13] = s.scale ?? 0
   })
   return out
 }
@@ -106,7 +123,7 @@ export function parseFacadeSegments(buf: Float32Array): FacadeSegment[] {
       x1: buf[o], z1: buf[o + 1], x2: buf[o + 2], z2: buf[o + 3],
       nx: buf[o + 4], nz: buf[o + 5], wallTop: buf[o + 6],
       height: buf[o + 7], usage: buf[o + 8], cls: buf[o + 9],
-      aerialWall: buf[o + 10], cx: buf[o + 11], cz: buf[o + 12],
+      aerialWall: buf[o + 10], cx: buf[o + 11], cz: buf[o + 12], scale: buf[o + 13],
     })
   }
   return out
@@ -120,7 +137,7 @@ export function parseFacadeSegments(buf: Float32Array): FacadeSegment[] {
  */
 export interface ReliefInstance {
   kind: ReliefKind
-  shape: 'box' | 'disc'
+  shape: 'box' | 'disc' | 'glow'
   x: number
   y: number
   z: number
@@ -219,7 +236,7 @@ export function mergeFacadeSegments(segs: FacadeSegment[]): MergedFacade[] {
   const groups = new Map<string, Group>()
   for (const s of segs) {
     const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1)
-    if (len < 0.4 || !isLowRise(s.height)) continue
+    if (len < 0.4 || (!isLowRise(s.height) && openingStyleFor(s) === 0)) continue
     const nl = Math.hypot(s.nx, s.nz)
     if (nl < 0.5) continue
     const nx = s.nx / nl
@@ -233,7 +250,7 @@ export function mergeFacadeSegments(segs: FacadeSegment[]): MergedFacade[] {
     const angle = Math.round(Math.atan2(nz, nx) / 0.03)
     const key = [
       Math.round(s.cx), Math.round(s.cz), angle, plane,
-      Math.round(s.height), s.usage,
+      Math.round(s.height), s.usage, s.scale ?? 0,
     ].join(',')
     const a = s.x1 * tx + s.z1 * tz
     const b = s.x2 * tx + s.z2 * tz
@@ -314,13 +331,14 @@ export function generateFacadeRelief(
   const instances: ReliefInstance[] = []
   const counts: Record<ReliefKind, number> = {
     awning: 0, bay: 0, steps: 0, railing: 0, ac: 0,
+    slab: 0, column: 0, interior: 0, glow: 0,
   }
   const buildings = new Set<string>()
   let usedFacades = 0
   // 密集タイルでは確率を下げて上限を多くの棟へ散らす（上限で切れて
   // 一部の棟だけ濃く、残りが素の壁になるのを避ける）。壁面数だけで
   // 決まるので決定的で、移動しても付く棟は変わらない。
-  const eligible = facades.filter((f) => f.usage < 6 && f.wallTop >= 2.8).length
+  const eligible = facades.filter((f) => f.usage < 6 && isLowRise(f.height) && f.wallTop >= 2.8).length
   const density = Math.max(0.2, Math.min(1, 220 / Math.max(1, eligible)))
 
   // 入口を付ける壁面は建物ごとに1面だけ（最長面を決定的に選ぶ）
@@ -340,7 +358,8 @@ export function generateFacadeRelief(
     const byKind = new Map<ReliefKind, number>()
     for (const u of unit) byKind.set(u.kind, (byKind.get(u.kind) ?? 0) + 1)
     for (const [kind, n] of byKind) {
-      if (counts[kind] + n > caps[kind]) return false
+      const cap = (caps as Record<string, number>)[kind] ?? 0
+      if (counts[kind] + n > cap) return false
     }
     if (instances.length + unit.length > caps.total) return false
     for (const u of unit) {
@@ -351,6 +370,7 @@ export function generateFacadeRelief(
   }
 
   for (const f of facades) {
+    if (!isLowRise(f.height)) continue // K11 開口対象（中層）には低層部品を付けない
     if (f.usage >= 6) continue // 公共系・倉庫・工場・その他(11含む)は対象外
     if (f.wallTop < 2.8) continue
     // 地面の傾斜: 壁の下辺両端と中央で高さが大きく違う所は、
@@ -374,7 +394,7 @@ export function generateFacadeRelief(
     const part = (
       kind: ReliefKind, s: number, d: number, y: number,
       sx: number, sy: number, sz: number, col: RGB,
-      rotX = 0, shape: 'box' | 'disc' = 'box',
+      rotX = 0, shape: 'box' | 'disc' | 'glow' = 'box',
     ): ReliefInstance => {
       const x = f.mx + f.tx * s + f.nx * d
       const z = f.mz + f.tz * s + f.nz * d
@@ -509,5 +529,169 @@ export function generateFacadeRelief(
     }
   }
 
+  return { instances, counts, buildings: buildings.size, facades: usedFacades }
+}
+
+/**
+ * K11（2026-12-26）: 立体駐車場（style15）・大型倉庫/商業施設（style16）の
+ * 開口レリーフ。buildingMaterial.ts のシェーダーが描く開放デッキ・
+ * 搬入口シャッターは平面なので、近距離（240m以内・高画質以上）だけ
+ * スラブ縁・柱・内部の暗がり・常夜灯（パイロットライト）を実ジオメトリで
+ * 重ねて視差を付ける（参考: kotohibi_3d の昼の街並み表現
+ * https://twitter.com/kotohibi_3d/status/2136350596752085348 。
+ * 絵・データは流用せず手続き生成）。
+ *
+ * 対象判定はシェーダーの style 決定のうち CPU で確実に再現できる
+ * 部分集合だけに絞る（地区・ハッシュで style16 になる棟には付けない。
+ * シェーダーが開口を描いていない壁に開口部品が浮くのを避けるため）:
+ * - 15: 用途11（その他）・高さ8〜36m・規模1以上・住宅分類でない
+ * - 16: 用途9（運輸倉庫）/3（店舗）・規模3・高さ28m以下
+ * 部品は G5 と同じ InstancedMesh（箱＋発光箱）で、建物ごとの
+ * マテリアルは作らない。壁面そのものは固体なので、内部の暗がりは
+ * 壁面の少し手前に置いた暗色パネル、柱・スラブはそこから張り出す
+ * 形で奥行きの段差を作る（実際の開口・当たり判定には触らない）。
+ */
+export function openingStyleFor(
+  s: Pick<FacadeSegment, 'usage' | 'height' | 'cls' | 'scale'>,
+): 0 | 15 | 16 {
+  const scale = s.scale ?? 0
+  const homeUse = s.usage === 1 || s.usage === 2 || (s.cls >= 1 && s.cls <= 3)
+  if (s.usage === 11 && !homeUse && s.height >= 8 && s.height <= 36 && scale >= 1) return 15
+  if ((s.usage === 9 || s.usage === 3) && scale >= 3 && s.height <= 28) return 16
+  return 0
+}
+
+/** 開口レリーフの距離フェード率（シェーダー側と同じ式） */
+export function openingReliefFade(dist: number): number {
+  if (dist <= OPENING_RELIEF_FADE_START) return 1
+  if (dist >= OPENING_RELIEF_MAX_DIST) return 0
+  const t = (dist - OPENING_RELIEF_FADE_START) /
+    (OPENING_RELIEF_MAX_DIST - OPENING_RELIEF_FADE_START)
+  return 1 - t * t * (3 - 2 * t)
+}
+
+export interface OpeningReliefOptions {
+  groundAt?: (x: number, z: number) => number
+  caps?: Partial<typeof OPENING_RELIEF_CAPS>
+}
+
+export function generateOpeningRelief(
+  segs: FacadeSegment[],
+  opts: OpeningReliefOptions = {},
+): ReliefResult {
+  const caps = { ...OPENING_RELIEF_CAPS, ...opts.caps }
+  const groundAt = opts.groundAt ?? (() => 0)
+  const facades = mergeFacadeSegments(segs)
+  const instances: ReliefInstance[] = []
+  const counts: Record<ReliefKind, number> = {
+    awning: 0, bay: 0, steps: 0, railing: 0, ac: 0,
+    slab: 0, column: 0, interior: 0, glow: 0,
+  }
+  const buildings = new Set<string>()
+  let usedFacades = 0
+  const addUnit = (unit: ReliefInstance[]): boolean => {
+    const byKind = new Map<ReliefKind, number>()
+    for (const u of unit) byKind.set(u.kind, (byKind.get(u.kind) ?? 0) + 1)
+    for (const [kind, n] of byKind) {
+      const cap = (caps as Record<string, number>)[kind] ?? 0
+      if (counts[kind] + n > cap) return false
+    }
+    if (instances.length + unit.length > caps.total) return false
+    for (const u of unit) {
+      instances.push(u)
+      counts[u.kind]++
+    }
+    return true
+  }
+
+  for (const f of facades) {
+    const style = openingStyleFor(f)
+    if (style === 0 || f.len < 9) continue
+    const gEnds = [groundAt(f.x1, f.z1), groundAt(f.mx, f.mz), groundAt(f.x2, f.z2)]
+    if (Math.max(...gEnds) - Math.min(...gEnds) > 1.8) continue
+    const yaw = Math.atan2(f.nx, f.nz)
+    const wall: RGB = f.aerialWall !== 0
+      ? decodeRgb565(f.aerialWall)
+      : [0.5, 0.5, 0.49]
+    const concrete = mix(wall, [0.56, 0.56, 0.55], 0.65)
+    const part = (
+      kind: ReliefKind, s: number, d: number, y: number,
+      sx: number, sy: number, sz: number, col: RGB,
+      shape: ReliefInstance['shape'] = 'box',
+    ): ReliefInstance => {
+      const x = f.mx + f.tx * s + f.nx * d
+      const z = f.mz + f.tz * s + f.nz * d
+      return {
+        kind, shape, x, y: groundAt(x, z) + y, z, yaw, rotX: 0,
+        sx, sy, sz, r: col[0], g: col[1], b: col[2],
+      }
+    }
+    let facadeUsed = false
+    const top = Math.min(f.wallTop, f.height)
+
+    if (style === 15) {
+      // 開放デッキ: 階高3.1m（シェーダーの floorH と同じ）ごとに
+      // スラブ縁（張り出し0.5m）＋内部の暗がり＋常夜灯、柱は7.5mごと
+      const decks = Math.max(1, Math.floor(top / 3.1))
+      const phase = (rnd(f.seed, 700) - 0.5) * 7.5
+      for (let deck = 0; deck < decks; deck++) {
+        const y0 = deck * 3.1
+        const unit: ReliefInstance[] = [
+          // 天井際の内部の暗がり（壁面手前0.05mの暗色パネル）。下半分は
+          // シェーダーの停車車両・ガードレールをそのまま見せるため覆わない
+          part('interior', 0, 0.05, y0 + 1.95, f.len * 0.97, 0.92, 0.1,
+            [0.035, 0.042, 0.052]),
+          // スラブ縁（明るいコンクリート帯。デッキ床の厚み）
+          part('slab', 0, 0.24, y0, f.len * 0.98, 0.52, 0.58,
+            scale(concrete, 1.12)),
+        ]
+        // 常夜灯（天井際の細い発光帯を15mごとに。昼も薄暗い内部で見える）
+        for (let s = -f.len / 2 + 7.5 + phase; s < f.len / 2 - 2; s += 15) {
+          unit.push(part('glow', s, 0.18, y0 + 2.62, 2.6, 0.07, 0.06,
+            [1.5, 1.65, 1.85], 'glow'))
+        }
+        if (addUnit(unit)) facadeUsed = true
+      }
+      const colUnit: ReliefInstance[] = []
+      for (let s = -f.len / 2 + 3.75 + phase; s < f.len / 2 - 1; s += 7.5) {
+        colUnit.push(part('column', s, 0.3, 0, 0.55, top, 0.62,
+          scale(concrete, 0.94)))
+      }
+      if (colUnit.length > 0 && addUnit(colUnit)) facadeUsed = true
+    } else {
+      // 大型倉庫: シェーダーのシャッター（9m周期）の位相は seed 由来で
+      // CPU から同期できないため、シャッター自体は複製せず、開口帯の
+      // 連続部材（ドック基壇・まぐさ帯・庇スラブ・上部の暗がり）と
+      // 9mごとの柱・常夜灯で視差を付ける（位相がずれても二重の
+      // シャッターにならない）
+      const unit: ReliefInstance[] = [
+        // ドック基壇（足元の段差。張り出し0.45m）
+        part('slab', 0, 0.22, 0, f.len * 0.98, 0.9, 0.5, scale(concrete, 0.72)),
+        // 開口上部の暗がり（まぐさ下の影帯）
+        part('interior', 0, 0.05, 4.55, f.len * 0.97, 0.5, 0.1,
+          [0.05, 0.055, 0.06]),
+        // まぐさ帯と庇スラブ（雨よけ。薄く張り出す）
+        part('slab', 0, 0.28, 5.05, f.len * 0.98, 0.48, 0.62, scale(concrete, 1.08)),
+        part('slab', 0, 0.52, 5.58, f.len * 0.98, 0.12, 1.05, scale(concrete, 0.88)),
+      ]
+      if (addUnit(unit)) facadeUsed = true
+      const colUnit: ReliefInstance[] = []
+      const phase = (rnd(f.seed, 710) - 0.5) * 9
+      for (let s = -f.len / 2 + 4.5 + phase; s < f.len / 2 - 1; s += 9) {
+        colUnit.push(part('column', s, 0.3, 0, 0.45, 5.55, 0.62,
+          scale(concrete, 0.96)))
+        // 柱脚の当てゴムと、まぐさ上の常夜灯（昼も点く搬入口灯）
+        colUnit.push(part('column', s, 0.42, 0.1, 0.5, 0.7, 0.24,
+          [0.04, 0.04, 0.045]))
+        colUnit.push(part('glow', s + 4.5, 0.66, 5.3, 0.55, 0.09, 0.08,
+          [1.7, 1.45, 0.95], 'glow'))
+      }
+      if (colUnit.length > 0 && addUnit(colUnit)) facadeUsed = true
+    }
+    if (facadeUsed) {
+      usedFacades++
+      buildings.add(`${Math.round(f.cx)},${Math.round(f.cz)}`)
+    }
+  }
   return { instances, counts, buildings: buildings.size, facades: usedFacades }
 }

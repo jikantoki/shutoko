@@ -38,6 +38,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import { drlIntensity } from './vehicleDetailPolicy.ts'
 import { setCarVisualEnvironment, updateCarVisualsPlayer } from './carVisuals/carVisuals.ts'
 import { HEADLIGHT_BASE_INTENSITY, HEADLIGHT_FLASH_INTENSITY, headlightGroundScale, HIGH_BEAM, LOW_BEAM } from '../glare.ts'
 import type { InputState } from '../input/Input.ts'
@@ -223,6 +224,9 @@ export class PlayerCar {
   /** ヘッドライト・フォグランプ（色を変えられる） */
   private heads: THREE.Mesh
   private headsMat: THREE.MeshBasicMaterial
+  /** DRL（K14。昼も点き、ヘッドライト点灯時は減光する） */
+  private drl: THREE.Mesh
+  private drlMat: THREE.MeshBasicMaterial
   private fog: THREE.Mesh
   private fogMat: THREE.MeshBasicMaterial
   /** ウィンカー・ハザード（左・右。前後とドアミラー） */
@@ -264,13 +268,15 @@ export class PlayerCar {
     this.rearGlass.renderOrder = 2
     this.headsMat = createLightsMaterial()
     this.heads = new THREE.Mesh(this.geo.heads, this.headsMat)
+    this.drlMat = createLightsMaterial()
+    this.drl = new THREE.Mesh(this.geo.drl, this.drlMat)
     this.fogMat = createLightsMaterial()
     this.fog = new THREE.Mesh(this.geo.fog, this.fogMat)
     const indMat = createLightsMaterial()
     this.indicatorsL = new THREE.Mesh(this.geo.indicatorsL, indMat)
     this.indicatorsR = new THREE.Mesh(this.geo.indicatorsR, indMat)
     this.indicatorsL.visible = this.indicatorsR.visible = false
-    this.bodyGroup.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.fog, this.reverseLamp, this.indicatorsL, this.indicatorsR)
+    this.bodyGroup.add(this.body, this.glass, this.rearGlass, this.lights, this.heads, this.drl, this.fog, this.reverseLamp, this.indicatorsL, this.indicatorsR)
     this.object.add(this.bodyGroup, ...this.wheels)
     // 前照灯が路面を照らす（ライト1つだけなので軽い）
     // 主灯は狭く遠くまで届く配光。手前〜中距離の広がりは Game 側の
@@ -346,6 +352,7 @@ export class PlayerCar {
     this.reverseLamp.geometry = this.geo.reverse
     this.rearGlass.geometry = this.geo.rearGlass
     this.heads.geometry = this.geo.heads
+    this.drl.geometry = this.geo.drl
     this.fog.geometry = this.geo.fog
     this.indicatorsL.geometry = this.geo.indicatorsL
     this.indicatorsR.geometry = this.geo.indicatorsR
@@ -465,6 +472,10 @@ export class PlayerCar {
     this.headsMat.color
       .copy(HEAD_COLORS[this.opts.head])
       .multiplyScalar(this.flashing ? 2.4 : this.lightLevel)
+    // DRL は昼も点き、ヘッドライト点灯時は減光（K14）
+    this.drlMat.color
+      .copy(HEAD_COLORS[this.opts.head])
+      .multiplyScalar(drlIntensity(this.night, this.lightsOn || this.flashing))
     if (this.opts.fog !== 'off') this.fogMat.color.copy(FOG_COLORS[this.opts.fog]).multiplyScalar(this.lightLevel)
   }
 
@@ -513,7 +524,8 @@ export class PlayerCar {
     const ux = dx / len, uz = dz / len
     this.position.set(
       edge.xs[i] + dx * t - uz * lateral,
-      edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * t,
+      // K2: バンクした路面の高さ（RoadIndex.query と同じ cant）
+      edge.ys[i] + (edge.ys[i + 1] - edge.ys[i]) * t + this.index.cantAt(edge, s) * lateral,
       edge.zs[i] + dz * t + ux * lateral,
     )
     this.heading = Math.atan2(-uz, ux)
@@ -826,8 +838,20 @@ export class PlayerCar {
     }
     const targetPitch = ahead && behind ? Math.atan2(ahead.y - behind.y, 4.0) : 0
     this.pitch += (targetPitch - this.pitch) * (1 - Math.exp(-dt * 10))
-    // 車は足まわりが外側へ沈み（bodyGroup）、二輪は車体ごと内側へ傾ける
-    this.roll = leans ? -this.bikeDynamics.lean : this.roll * Math.exp(-dt * 8)
+    // 車は足まわりが外側へ沈み（bodyGroup）、二輪は車体ごと内側へ傾ける。
+    // K2: 四輪は路面のバンクぶん車体ごと傾く（cant を車の右方向へ射影。
+    // 逆向きに走れば符号も反転する）。二輪の lean は鉛直基準の絶対角なので足さない
+    if (leans) {
+      this.roll = -this.bikeDynamics.lean
+    } else if (this.hit) {
+      const carRightX = Math.sin(this.heading), carRightZ = Math.cos(this.heading)
+      const roadRightX = -this.hit.dz, roadRightZ = this.hit.dx
+      // rotation.x 正 = 車体の上が右へ傾く。右カーブは cant 負で上が右へ傾くので符号は逆
+      const bankRoll = -Math.atan(this.hit.cant * (carRightX * roadRightX + carRightZ * roadRightZ))
+      this.roll += (bankRoll - this.roll) * (1 - Math.exp(-dt * 10))
+    } else {
+      this.roll *= Math.exp(-dt * 8)
+    }
     const accel = leans ? Math.max(-14, Math.min(14, (vf - vf0) / dt - resist)) : this.dynamics.ax
     this.suspension.step(dt, this.dynSpec, accel, leans ? 0 : this.dynamics.ay, this.position.y, vf * dt, wheelbase, this.edge?.bridge === true)
     this.stepOffset *= Math.exp(-dt * STEP_EASE)

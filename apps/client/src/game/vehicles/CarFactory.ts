@@ -65,6 +65,13 @@ interface Profile {
 const BODY = new THREE.Color(1, 1, 1) // インスタンスの色（塗装）がそのまま出る
 const GLASS = new THREE.Color(0.035, 0.04, 0.05)
 const DARK = new THREE.Color(0.06, 0.06, 0.065)
+/**
+ * パネルライン（K14）の印の色。ドア・ボンネットの合わせ目バーだけに付け、
+ * ボディのマテリアルが近距離・高画質で色を沈めクリア層を落として溝らしく
+ * 見せる（vehicleDetailPolicy.panelLineDarkening）。DARK・ARCH・GLASS とは
+ * 距離が離れているので取り違えない。coachwork 側は sRGB 0x3e3f41 が相当。
+ */
+export const PANEL_SEAM_MARK = new THREE.Color(0.045, 0.047, 0.052)
 const INTERIOR = new THREE.Color(0.04, 0.04, 0.045)
 /** メッキ（グリルバー）。ボディのマテリアルはこの色の所を金属として描く */
 const CHROME = new THREE.Color(0.82, 0.84, 0.86)
@@ -780,6 +787,8 @@ export interface CarGeometry {
   lights: THREE.BufferGeometry
   /** ヘッドライト（色は車ごとに変える。形は白） */
   heads: THREE.BufferGeometry
+  /** DRL（K14。昼も点く細い発光帯。形は白、明るさは描く側。無い車種は空） */
+  drl: THREE.BufferGeometry
   /** フォグランプ（付いている車だけ描く。形は白） */
   fog: THREE.BufferGeometry
   /** ウィンカー・ハザード（左側の前後。橙色。点滅は描く側で表示・非表示を切り替える） */
@@ -931,6 +940,39 @@ function seamBar(a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, up: T
   return g
 }
 
+/**
+ * DRL（K14）の形をヘッドライト形状の外接矩形から作る。左右それぞれの
+ * ランプ下縁に細い発光帯（高さ3.5cm）を置く。車種ごとのランプ位置に
+ * 自動で追従するので、全車種へ手作業で置かなくてよい。左右に分かれて
+ * いない（バイク等）・幅の狭い車種は空を返す。追加は2箱=24三角形。
+ */
+export function drlGeometryFromHeads(
+  heads: THREE.BufferGeometry, width: number,
+): THREE.BufferGeometry {
+  const pos = heads.attributes.position
+  if (!pos || pos.count === 0 || width < 1.2) return emptyGeometry()
+  const parts: THREE.BufferGeometry[] = []
+  for (const side of [-1, 1]) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    let minZ = Infinity, maxZ = -Infinity
+    for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i)
+      if (side < 0 ? z >= -0.08 : z <= 0.08) continue
+      minX = Math.min(minX, pos.getX(i)); maxX = Math.max(maxX, pos.getX(i))
+      minY = Math.min(minY, pos.getY(i)); maxY = Math.max(maxY, pos.getY(i))
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z)
+    }
+    if (!Number.isFinite(minX) || maxZ - minZ < 0.16 || maxY - minY < 0.05) {
+      return emptyGeometry()
+    }
+    const bar = new THREE.BoxGeometry(0.03, 0.035, (maxZ - minZ) * 0.8)
+    bar.translate(maxX + 0.004, minY + 0.028, (minZ + maxZ) / 2)
+    bar.deleteAttribute('uv')
+    parts.push(smokeAttr(colorize(bar, WHITE), false))
+  }
+  return mergeGeometries(parts)!
+}
+
 /** MOB の車種番号から作る */
 export function buildCar(typeIndex: number): CarGeometry {
   return buildTrafficModel(VEHICLE_TYPES[typeIndex].name)
@@ -1063,12 +1105,14 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
   if (detailed && detailedModels.has(name)) {
     const wheels = p.wheels.map(x => x - L / 2)
     const rearDrum = REAR_DRUM_MODELS.has(name)
+    const cw = coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR)
     return {
       name, length: L, width: W, rearDrum, leans: false,
       wheel: buildWheel(p.wheelR, 0.26), rearWheel: buildWheel(p.wheelR, 0.26, rearDrum),
       wheelWidth: 0.26, wheelRadius: p.wheelR,
       wheelCenters: wheels.flatMap(x => [-1, 1].map(side => ({ x, z: side * (W / 2 - 0.11) }))),
-      ...coachwork(name, L, W, wheels, p.wheelR + WHEEL_LIFT, p.wheelR),
+      ...cw,
+      drl: drlGeometryFromHeads(cw.heads, W),
     }
   }
   const parts: THREE.BufferGeometry[] = []
@@ -3376,6 +3420,49 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
       parts.push(colorize(housing, ARCH))
     }
   }
+  // パネルライン（K14）: ドア前後縁とボンネット左右・前端の合わせ目。
+  // 既存の手置き合わせ目（車種別）とは別に、ガラス位置から決まる
+  // 共通位置へ細いバーを足す（両側で最大8箱=96三角形）。バス・トラックは
+  // ドア位置の前提が合わないため付けない。色は PANEL_SEAM_MARK で、
+  // 近距離・高画質の強調はボディマテリアル側（45〜90mフェード）。
+  if (name !== 'bus' && name !== 'truck' && Number.isFinite(beltY) &&
+      beltY > 0.75 && beltY < 1.3 && Number.isFinite(bPillarX)) {
+    const sideZ = W / 2 - 0.04 + bevel
+    const doorFrontX = glassMaxX - 0.62
+    const doorRearX = glassMinX + 0.3
+    for (const side of [-1, 1]) {
+      const out = new THREE.Vector3(0, 0, side)
+      const P = (x: number, y: number) =>
+        new THREE.Vector3(x - L / 2, y, side * sideZ)
+      if (doorFrontX > bPillarX + 0.2) {
+        parts.push(colorize(seamBar(
+          P(doorFrontX, 0.45), P(doorFrontX + 0.06, beltY - 0.04),
+          0.014, 0.008, out), PANEL_SEAM_MARK))
+      }
+      if (doorRearX < bPillarX - 0.2) {
+        parts.push(colorize(seamBar(
+          P(doorRearX, 0.45), P(doorRearX - 0.04, beltY - 0.04),
+          0.014, 0.008, out), PANEL_SEAM_MARK))
+      }
+      // ボンネット左右の合わせ目（鼻先へ向けて少し下げる）
+      const bonnetX0 = glassMaxX + 0.08
+      const bonnetX1 = L - 0.22
+      if (bonnetX1 - bonnetX0 > 0.55 && !wagon && !oneBox && !luxury &&
+          !keiVan && !keiTruck) {
+        const up = new THREE.Vector3(0, 1, 0)
+        parts.push(colorize(seamBar(
+          new THREE.Vector3(bonnetX0 - L / 2, beltY - 0.03, side * (W / 2 - 0.2)),
+          new THREE.Vector3(bonnetX1 - L / 2, beltY - 0.14, side * (W / 2 - 0.2)),
+          0.014, 0.008, up), PANEL_SEAM_MARK))
+        if (side > 0) {
+          parts.push(colorize(seamBar(
+            new THREE.Vector3(bonnetX1 - L / 2, beltY - 0.14, -(W / 2 - 0.2)),
+            new THREE.Vector3(bonnetX1 - L / 2, beltY - 0.14, W / 2 - 0.2),
+            0.014, 0.008, up), PANEL_SEAM_MARK))
+        }
+      }
+    }
+  }
   for (const g of parts) g.deleteAttribute('uv')
   for (const g of [...glassParts, ...rearParts]) g.deleteAttribute('uv')
   const body = mergeGeometries(parts)!
@@ -3936,6 +4023,7 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
     }
   }
   const headsGeo = mergeGeometries(lights)!
+  const drlGeo = drlGeometryFromHeads(headsGeo, W)
   // フォグランプ（バンパーの下の方）。タクシーと軽バンはフォグランプなし（形そのものを作らない）
   lights.length = 0
   for (const side of taxi || keiVan ? [] : [-1, 1]) {
@@ -3986,7 +4074,7 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
   const indicatorsR = indicatorGeo(1)
   if (XS !== 1) {
     // 前後だけ縮める（タクシー）。タイヤの形は縮めない
-    for (const g of [reverseGeo, body, glass, rearGlass, lightsGeo, headsGeo, fogGeo, indicatorsL, indicatorsR]) g.scale(XS, 1, 1)
+    for (const g of [reverseGeo, body, glass, rearGlass, lightsGeo, headsGeo, drlGeo, fogGeo, indicatorsL, indicatorsR]) g.scale(XS, 1, 1)
   }
   return {
     name,
@@ -4006,6 +4094,7 @@ function createCar(name: ModelName, detailed: boolean): CarGeometry {
     rearGlass,
     lights: lightsGeo,
     heads: headsGeo,
+    drl: drlGeo,
     fog: fogGeo,
     indicatorsL,
     indicatorsR,
@@ -4316,6 +4405,7 @@ function createBicycle(sport: boolean): CarGeometry {
     rearGlass: emptyGeometry(),
     lights: lightsGeo,
     heads: headsGeo,
+    drl: emptyGeometry(),
     fog: emptyGeometry(),
     indicatorsL: emptyGeometry(),
     indicatorsR: emptyGeometry(),
@@ -4676,6 +4766,7 @@ function createBike(): CarGeometry {
     rearGlass: emptyGeometry(),
     lights: lightsGeo,
     heads: headsGeo,
+    drl: emptyGeometry(),
     fog: emptyGeometry(),
     indicatorsL: bikeIndicator(-1),
     indicatorsR: bikeIndicator(1),
@@ -4996,6 +5087,7 @@ function createMoped(): CarGeometry {
     rearGlass: emptyGeometry(),
     lights: lightsGeo,
     heads: headsGeo,
+    drl: emptyGeometry(),
     fog: emptyGeometry(),
     indicatorsL: mopedIndicator(-1),
     indicatorsR: mopedIndicator(1),
@@ -5160,7 +5252,7 @@ export function createBodyMaterial(
         '#include <common>',
         '#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;\n' +
           'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;\n' +
-          'varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;\n' +
+          'varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;\nvarying float vPanel;\n' +
           '#ifdef USE_INSTANCING\nattribute vec3 instanceCaliper;\nattribute vec2 instancePedal;\n#else\nuniform vec3 uCaliper;\nuniform vec2 uPedalPhaseAmp;\n#endif\nattribute vec4 aPedal;',
       )
       .replace(
@@ -5204,6 +5296,8 @@ export function createBodyMaterial(
         // G11: タイヤハウス内側（ARCH 色 0.012 / coachwork の rubber）。
         // 他の暗色部品（DARK 0.06・BLACK 0.05・ガラス 0.05）とは離れている
         vArch = step(max(color.r, max(color.g, color.b)), 0.02);
+        // K14: パネルラインの印（PANEL_SEAM_MARK）
+        vPanel = step(distance(color.rgb, vec3(${PANEL_SEAM_MARK.r}, ${PANEL_SEAM_MARK.g}, ${PANEL_SEAM_MARK.b})), 0.012);
         vPaint = step(0.985, min(color.r, min(color.g, color.b)));
         vChrome = (1.0 - vPaint) * max(
           step(distance(color.rgb, vec3(${CHROME.r}, ${CHROME.g}, ${CHROME.b})), 0.015),
@@ -5234,7 +5328,7 @@ export function createBodyMaterial(
         '#include <common>',
         `#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;
         varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;
-        varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;
+        varying float vCaliper;\nvarying vec3 vCaliperCol;\nvarying float vArch;\nvarying float vPanel;
         uniform float uTyreArchDetail;`,
       )
       .replace(
@@ -5251,6 +5345,10 @@ export function createBodyMaterial(
           float archDepth = 1.0 - clamp(abs(vLocal.z) / 0.85, 0.0, 1.0);
           diffuseColor.rgb *= 1.0 - archDetail * (0.55 * archH + 0.3 * archDepth);
         }
+        // K14: ヒーロー詳細の効き（高画質・45〜90mフェード。G11 と共通）。
+        // パネルラインは近距離で色を沈める（panelLineDarkening と同じ式）
+        float heroDetail = uTyreArchDetail * (1.0 - smoothstep(45.0, 90.0, length(vViewPosition)));
+        if (vPanel > 0.5) diffuseColor.rgb *= 1.0 - 0.55 * heroDetail;
         // キャリパーは汚れの上から選んだ色で塗る（色がはっきり見えるように）。色の赤がマイナス = 付けない（鉄チンホイール）
         if (vCaliper > 0.5 && vCaliperCol.r < -0.5) discard;
         diffuseColor.rgb = mix(diffuseColor.rgb, vCaliperCol, vCaliper);`,
@@ -5261,11 +5359,18 @@ export function createBodyMaterial(
         roughnessFactor = mix(mix(0.58, 0.1, vChrome), roughnessFactor, vPaint);
         roughnessFactor = mix(roughnessFactor, 0.82, clamp(vDirt, 0.0, 0.85));
         roughnessFactor = mix(roughnessFactor, 0.3, vCaliper);
+        // K14: 合わせ目は艶を落として溝らしく（塗装との艶差で読める）
+        roughnessFactor = mix(roughnessFactor, 0.85, vPanel * heroDetail);
         ${CAR_WET_ROUGHNESS_GLSL}`,
       )
       .replace(
         '#include <normal_fragment_begin>',
         `#include <normal_fragment_begin>
+        // K14: 合わせ目の法線をわずかに傾け、溝の縁の光の当たり方を付ける
+        if (vPanel > 0.5 && heroDetail > 0.01) {
+          normal = normalize(normal + normalize(vUpV) * 0.14 * heroDetail);
+          nonPerturbedNormal = normalize(nonPerturbedNormal + normalize(vUpV) * 0.14 * heroDetail);
+        }
         if (vPaint > 0.5) {
           vec3 on = normalize(vObjN);
           float side = smoothstep(0.55, 0.9, abs(on.z));
@@ -5295,7 +5400,7 @@ export function createBodyMaterial(
         `#include <lights_physical_fragment>
         // クリア層とフレークは塗装の所だけ（汚れた所はクリア層も曇る）
         #ifdef USE_CLEARCOAT
-          material.clearcoat *= vPaint * (1.0 - 0.7 * clamp(vDirt, 0.0, 1.0));
+          material.clearcoat *= vPaint * (1.0 - 0.7 * clamp(vDirt, 0.0, 1.0)) * (1.0 - vPanel * heroDetail);
         #endif
         #ifdef USE_IRIDESCENCE
           material.iridescence *= vPaint;
@@ -5359,7 +5464,7 @@ export function setReflectiveLite(on: boolean): void {
     }
     // 低画質でも環境反射をゼロにしない。解析環境反射（carVisuals）が
     // 主役になり、環境マップが残っているカスタム設定では補助として効く
-    m.envMapIntensity = on ? (isGlass ? 0.8 : 0.55) : isGlass ? 1.6 : 1.1
+    m.envMapIntensity = on ? (isGlass ? 0.8 : 0.55) : isGlass ? 1.85 : 1.1
     m.needsUpdate = true
   }
 }
@@ -5398,10 +5503,12 @@ export function createGlassMaterial(
     roughness: 0.06,
     metalness: 0,
     clearcoat: 1,
-    clearcoatRoughness: 0.04,
+    // K14: 反射を締める（クリア層の粗さを下げ、環境反射と鏡面を少し上げる。
+    // 遠距離の粗さ0.06は維持し、近距離だけシェーダーでさらに締める）
+    clearcoatRoughness: 0.025,
     ior: 1.52,
-    specularIntensity: 1.0,
-    envMapIntensity: 1.6,
+    specularIntensity: 1.12,
+    envMapIntensity: 1.85,
   })
   const visualOpts = {
     kind: 'glass' as const,
@@ -5414,10 +5521,20 @@ export function createGlassMaterial(
   m.userData.carVisualKind = 'glass'
   m.onBeforeCompile = (shader) => {
     injectCarVisualShader(shader, visualOpts, visualUniforms)
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <roughnessmap_fragment>',
-      `#include <roughnessmap_fragment>${CAR_WET_ROUGHNESS_GLSL}`,
-    )
+    // K14: 近距離・高画質ではガラスの粗さを下げて景色の映り込みを締める
+    // （vehicleDetailPolicy.glassRoughness と同じ式。45〜90mフェード）
+    shader.uniforms.uTyreArchDetail = tyreArchDetailUniform
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform float uTyreArchDetail;',
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor *= 1.0 - 0.45 * uTyreArchDetail *
+          (1.0 - smoothstep(45.0, 90.0, length(vViewPosition)));${CAR_WET_ROUGHNESS_GLSL}`,
+      )
   }
   m.customProgramCacheKey = () => (visualOpts.player ? 'car-glass-player' : 'car-glass')
   setGlassTransparent(m, transparent)

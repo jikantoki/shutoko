@@ -8,7 +8,7 @@ import { groundTexture } from './textures.ts'
 import { applyPbrToMaterial, cachedPbrSet } from '../assets/loader.ts'
 import { Water } from './Water.ts'
 import type { WaterTier } from './waterShader.ts'
-import { LandUse } from './LandUse.ts'
+import { LandUse, type LogisticsQualityLevel } from './LandUse.ts'
 import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
@@ -325,6 +325,9 @@ export class Environment {
   private landTerrain: Terrain | null = null
   private landUse: LandUse | null = null
   private landUseStarted = false
+  /** K10 物流配置の画質（土地利用の読み込み前に設定されたら読み込み後に当てる） */
+  private logisticsLevel: LogisticsQualityLevel = 'mid'
+  private logisticsLite = false
   private disposed = false
   private envNight: THREE.Texture
   private envDay: THREE.Texture
@@ -505,10 +508,18 @@ export class Environment {
           return
         }
         this.landUse = landuse
+        landuse.setQuality(this.logisticsLevel, this.logisticsLite)
         this.scene.add(landuse.group)
       })
       .catch((e) => console.warn('[土地利用] 読み込みに失敗しました。土地利用なしで続けます。', e))
       .finally(() => this.pendingLoads--)
+  }
+
+  /** K10 物流密度の画質（中以上で前面整列配置。Game の画質反映から呼ぶ） */
+  setLogisticsQuality(level: LogisticsQualityLevel, lite = false): void {
+    this.logisticsLevel = level
+    this.logisticsLite = lite
+    this.landUse?.setQuality(level, lite)
   }
 
   /**

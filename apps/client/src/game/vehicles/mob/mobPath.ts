@@ -17,6 +17,7 @@
  */
 import { RoadNetwork, createSample, type Edge } from '@shutoko/shared'
 import type { MobSpec } from './mobSpec.ts'
+import { bankingFor } from '../../world/roadBanking.ts' // K2 バンク
 
 /** 制御点の数（1m 間隔）と、現在地より後ろに持つ長さ */
 export const PATH_POINTS = 90
@@ -177,7 +178,10 @@ export function routeIndexAt(route: MobRoute, s: number): number {
 function lanePoint(net: RoadNetwork, route: MobRoute, s: number): void {
   const k = routeIndexAt(route, s)
   const e = route.edges[k]
-  net.sample(e, Math.min(Math.max(s - route.start[k], 0), e.length), lats[k], smp)
+  const sLocal = Math.min(Math.max(s - route.start[k], 0), e.length)
+  net.sample(e, sLocal, lats[k], smp)
+  // K2: バンクした路面の高さ（描画・プレイヤーと同じ cant * 横位置）
+  smp.y += bankingFor(net).cantAt(e, sLocal) * lats[k]
   // 経路の端より外は、端の向きにまっすぐ延ばす
   const over = s - route.start[k] - e.length
   if (over > 0) { smp.x += smp.dx * over; smp.z += smp.dz * over; smp.y += smp.grade * over }

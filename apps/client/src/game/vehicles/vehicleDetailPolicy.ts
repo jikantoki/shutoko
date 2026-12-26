@@ -173,3 +173,64 @@ export function archDarknessFactor(detail: number, height01: number, depth01: nu
   const target = 1 - 0.55 * h - 0.3 * dep
   return 1 + (target - 1) * d
 }
+
+// ---------------------------------------------------------------------------
+// K14: ヒーロー車両のパネルライン・DRL・ガラス反射（2026-12-26）
+// 参考: kotohibi_3d の昼の街並み表現
+// https://twitter.com/kotohibi_3d/status/2136350596752085348
+// （絵・データは流用せず手続き生成）
+// ---------------------------------------------------------------------------
+
+/** ヒーロー詳細（パネルライン強調・ガラス反射）を最大で出す距離（m） */
+export const HERO_DETAIL_FULL_M = TYRE_DETAIL_FULL_M
+/** ヒーロー詳細が消える距離（m）。G11 と同じ45〜90mフェードを共有する */
+export const HERO_DETAIL_FADE_M = TYRE_DETAIL_FADE_M
+
+/**
+ * ヒーロー詳細の効き 0〜1。高画質以上（carDetail）でのみ有効で、
+ * 自車（own）は常に対象、MOB は90m以内の近距離だけ。
+ * シェーダー側（CarFactory のボディ／ガラス）が視距離で同じ式を評価する。
+ */
+export function heroDetailFactor(highDetail: boolean, distM: number, own = false): number {
+  return tyreArchDetailFactor(highDetail, distM, own)
+}
+
+/** DRL を描く MOB の最大距離（m）。これより遠い MOB には描画命令を出さない */
+export const DRL_NEAR_M = HERO_DETAIL_FADE_M
+
+/**
+ * DRL（デイタイムランニングライト）の明るさ倍率。HEAD_COLORS（約2.0）に
+ * 掛ける値で、昼は消灯中のヘッドライトよりはっきり光り（絶対値で約1.24）、
+ * ヘッドライト点灯時はポジションランプ相当まで減光する（実車の挙動）。
+ * night01 は 0=昼・1=夜。flashing（パッシング）中は DRL 側では変えない。
+ */
+export function drlIntensity(night01: number, lightsOn: boolean): number {
+  const night = Math.min(1, Math.max(0, Number.isFinite(night01) ? night01 : 0))
+  const base = 0.62 - 0.17 * night
+  return lightsOn ? base * 0.45 : base
+}
+
+/**
+ * パネルライン（ドア・ボンネットの合わせ目）の色の倍率（CPU 参照実装）。
+ * 合わせ目バー自体は暗色で常時薄く見え、ヒーロー詳細が効く近距離では
+ * さらに沈めてクリア層も落とすことで、塗装の艶との差で溝らしく読める。
+ */
+export function panelLineDarkening(detail: number): number {
+  const d = Math.min(1, Math.max(0, Number.isFinite(detail) ? detail : 0))
+  return 1 - 0.55 * d
+}
+
+/** ガラスの粗さ（CPU 参照実装）。近距離では反射を締めて景色を映す */
+export const GLASS_ROUGHNESS_FAR = 0.06
+export function glassRoughness(detail: number): number {
+  const d = Math.min(1, Math.max(0, Number.isFinite(detail) ? detail : 0))
+  return GLASS_ROUGHNESS_FAR * (1 - 0.45 * d)
+}
+
+/**
+ * ヒーロー車両（coachwork の sedan/kei/minivan/coupe）の三角形予算。
+ * 自車・近距離 MOB で常時描くため約2万を上限とし、K14 の追加分
+ * （パネルライン＋DRL）は1台あたり160三角形以内に収める。
+ */
+export const HERO_TRI_BUDGET = 20000
+export const K14_ADDED_TRI_CAP = 160

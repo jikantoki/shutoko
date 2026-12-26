@@ -32,6 +32,9 @@ import {
   FACADE_RELIEF_SHOW_DIST,
   facadeReliefQualityOk,
   generateFacadeRelief,
+  generateOpeningRelief,
+  OPENING_RELIEF_FADE_START,
+  OPENING_RELIEF_MAX_DIST,
   parseFacadeSegments,
 } from './facadeRelief.ts'
 import { CityLandmarks } from './cityLandmarks.ts'
@@ -266,6 +269,9 @@ export class Buildings {
   private facadeReliefEnabled = true
   private reliefMat: THREE.MeshStandardMaterial | null = null
   private reliefFanMat: THREE.MeshStandardMaterial | null = null
+  /** 開口レリーフ（K11）用。G5 より近い240mでフェードする共有マテリアル */
+  private openingMat: THREE.MeshStandardMaterial | null = null
+  private openingGlowMat: THREE.MeshBasicMaterial | null = null
   /** 距離フェード用（330〜400mで画面ドア方式に薄れる） */
   private reliefUniforms = { uReliefView: { value: new THREE.Vector2() } }
   private viewZ = 0
@@ -1358,7 +1364,11 @@ export class Buildings {
    * 描画順・深度の問題がなく、400mより遠くの部品はフラグメントで
    * 捨てられる（タイル単位の表示判定と併用）。
    */
-  private makeReliefMaterial(roughness: number, metalness: number): THREE.MeshStandardMaterial {
+  private makeReliefMaterial(
+    roughness: number, metalness: number,
+    fadeStart = FACADE_RELIEF_FADE_START, maxDist = FACADE_RELIEF_MAX_DIST,
+    cacheKey = 'facade-relief-g5',
+  ): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({ roughness, metalness })
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uReliefView = this.reliefUniforms.uReliefView
@@ -1384,12 +1394,52 @@ export class Buildings {
           '#include <clipping_planes_fragment>',
           `#include <clipping_planes_fragment>
           float reliefDist = distance(vReliefWorld.xz, uReliefView);
-          float reliefFade = 1.0 - smoothstep(${FACADE_RELIEF_FADE_START}.0, ${FACADE_RELIEF_MAX_DIST}.0, reliefDist);
+          float reliefFade = 1.0 - smoothstep(${fadeStart}.0, ${maxDist}.0, reliefDist);
           float reliefHash = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
           if (reliefHash > reliefFade) discard;`,
         )
     }
-    mat.customProgramCacheKey = () => 'facade-relief-g5'
+    mat.customProgramCacheKey = () => cacheKey
+    return mat
+  }
+
+  /**
+   * 開口レリーフの常夜灯（K11）。発光色はインスタンス色（1超えのHDR値で
+   * ブルームに乗る）で、距離フェードは G5 と同じ画面ドア方式（180〜240m）。
+   * 共有マテリアル1個だけ（建物ごとのマテリアルは作らない）。
+   */
+  private makeOpeningGlowMaterial(): THREE.MeshBasicMaterial {
+    const mat = new THREE.MeshBasicMaterial({ toneMapped: false })
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uReliefView = this.reliefUniforms.uReliefView
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vReliefWorld;')
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+          vec4 reliefWp = modelMatrix * vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            reliefWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+          #endif
+          vReliefWorld = reliefWp.xyz;`,
+        )
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vReliefWorld;
+          uniform vec2 uReliefView;`,
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+          float reliefDist = distance(vReliefWorld.xz, uReliefView);
+          float reliefFade = 1.0 - smoothstep(${OPENING_RELIEF_FADE_START}.0, ${OPENING_RELIEF_MAX_DIST}.0, reliefDist);
+          float reliefHash = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+          if (reliefHash > reliefFade) discard;`,
+        )
+    }
+    mat.customProgramCacheKey = () => 'opening-relief-glow-k11'
     return mat
   }
 
@@ -1400,15 +1450,28 @@ export class Buildings {
    * タイルごとに増やさないため。屋上設備と同じ判断）。影は受ける。
    */
   private buildFacadeRelief(facades: Float32Array): THREE.InstancedMesh[] {
-    const { instances } = generateFacadeRelief(parseFacadeSegments(facades), {
-      groundAt: (x, z) => this.terrain?.sample(x, z) ?? 0,
-    })
-    if (instances.length === 0) return []
+    const segs = parseFacadeSegments(facades)
+    const groundAt = (x: number, z: number) => this.terrain?.sample(x, z) ?? 0
+    const { instances } = generateFacadeRelief(segs, { groundAt })
+    // K11: 立体駐車場・大型倉庫の開口レリーフ（240m以内・高画質以上。
+    // 表示ゲートは G5 と共通で、距離フェードだけ近い側に寄せる）
+    const opening = generateOpeningRelief(segs, { groundAt }).instances
+    if (instances.length === 0 && opening.length === 0) return []
     this.reliefMat ??= this.makeReliefMaterial(0.85, 0.08)
     this.reliefFanMat ??= this.makeReliefMaterial(0.6, 0.3)
-    const buckets = [
+    this.openingMat ??= this.makeReliefMaterial(
+      0.82, 0.1, OPENING_RELIEF_FADE_START, OPENING_RELIEF_MAX_DIST,
+      'opening-relief-k11')
+    this.openingGlowMat ??= this.makeOpeningGlowMaterial()
+    const buckets: {
+      geo: THREE.BufferGeometry
+      mat: THREE.Material
+      list: typeof instances
+    }[] = [
       { geo: this.propGeo, mat: this.reliefMat, list: instances.filter((i) => i.shape === 'box') },
       { geo: this.propCylGeo, mat: this.reliefFanMat, list: instances.filter((i) => i.shape === 'disc') },
+      { geo: this.propGeo, mat: this.openingMat, list: opening.filter((i) => i.shape === 'box') },
+      { geo: this.propGeo, mat: this.openingGlowMat, list: opening.filter((i) => i.shape === 'glow') },
     ]
     const out: THREE.InstancedMesh[] = []
     const m = new THREE.Matrix4()
@@ -1740,6 +1803,8 @@ export class Buildings {
     this.propMat.dispose()
     this.reliefMat?.dispose()
     this.reliefFanMat?.dispose()
+    this.openingMat?.dispose()
+    this.openingGlowMat?.dispose()
     this.propMetalMat.dispose()
     this.propSolarMat.dispose()
     this.depthMaterial.dispose()

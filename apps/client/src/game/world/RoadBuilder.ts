@@ -18,6 +18,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoadNetwork, isMedianSide, junctionsOf, roadsideBlock, type Edge, type Junction, type JunctionArm } from '@shutoko/shared'
 import { GeoBuffer } from './geoBuffer.ts'
 import { RoadLayout, WALL_GAP, edgeNormals, laneHalf, type EdgeLayout } from './RoadLayout.ts'
+import { bankingFor } from './roadBanking.ts' // K2 バンク（路面・壁・標示を同じ cant で傾ける）
 import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import {
   GUARDRAIL_FENCE_LAT, GUARDRAIL_FENCE_SPAN, GUARDRAIL_FENCE_TOP,
@@ -87,6 +88,14 @@ import { HERO_SPECS, applyHeroPbr, heroApplied, setHeroEnabled, setHeroWet } fro
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
 import { enhancePoolMaterial, enhanceRoadMaterial, setAsphaltEnvironment, setAsphaltQuality } from './asphalt/index.ts'
 import { enhanceFaceVariationMaterial } from './faceVariationMaterial.ts'
+// K3 ヒーローJCT: 登録簿の中心・パラメータを K1 橋脚・桁計画と遮音壁へ
+// パラメータとして渡す（形状は分岐させない。heroJct.ts）
+import { HERO_JCT_SITES } from './landmarkRegistry.ts'
+import {
+  heroJctBarrierSection, heroJctGirderDepth, heroJctGirderKind,
+  heroJctOverrideAt, heroJctPierKind,
+  type HeroJctOverride, type HeroJctQuality,
+} from './heroJct.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -179,22 +188,22 @@ class InstanceList {
   private p = new THREE.Vector3()
   private s = new THREE.Vector3()
 
-  add(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, color?: THREE.Color, pitch = 0): void {
-    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch)
+  add(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, color?: THREE.Color, pitch = 0, roll = 0): void {
+    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch, roll)
     if (color) this.colors.push(color.r, color.g, color.b)
   }
 
   /** 色成分を直接渡す版（橋脚の濃淡・補修跡など、色が毎回変わる所で Color を作らない） */
   addRgb(
     x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number,
-    r: number, g: number, b: number, pitch = 0,
+    r: number, g: number, b: number, pitch = 0, roll = 0,
   ): void {
-    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch)
+    this.pushMatrix(x, y, z, yaw, sx, sy, sz, pitch, roll)
     this.colors.push(r, g, b)
   }
 
-  private pushMatrix(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, pitch: number): void {
-    this.e.set(0, yaw, pitch, 'YXZ')
+  private pushMatrix(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, pitch: number, roll = 0): void {
+    this.e.set(roll, yaw, pitch, 'YXZ') // K2: roll はバンク（既定0で従来どおり）
     this.q.setFromEuler(this.e)
     this.p.set(x, y, z)
     this.s.set(sx, sy, sz)
@@ -777,6 +786,8 @@ export class RoadBuilder {
   private bridgeRailingOverride: boolean | null = null
   /** G14 hero-surface PBR（高画質以上で遅延読み込み。assets/heroPbr.ts） */
   private heroOn = false
+  /** K3 ヒーローJCT上書きの画質段階（Game.applyQualityEffects が渡す） */
+  private heroJctQuality: HeroJctQuality = 'off'
   private heroLoading = false
   private heroWet = 0
   private bridgeRailMats: Record<BridgeRailingType, THREE.MeshStandardMaterial>
@@ -921,6 +932,21 @@ export class RoadBuilder {
     const before = this.bridgeRailingOn()
     this.bridgeRailingOverride = on
     if (this.bridgeRailingOn() === before) return
+    for (const t of [...this.tiles]) this.disposeTile(t)
+    this.refreshPending()
+  }
+
+  /**
+   * K3 ヒーローJCT上書き（heroJct.ts）を出すか。統合側が
+   * applyQualityEffects で
+   * setHeroJctQuality(heroJctQualityFor(quality.detailRadius, quality.lite))
+   * のように渡す想定（高画質以上=全部、中画質=橋脚・桁だけ半分）。
+   * 切り替わったら生成済みタイルを作り直す（橋脚間隔・桁形式・遮音壁
+   * 区間が生成時に決まるため。橋の高欄と同じ扱い）。
+   */
+  setHeroJctQuality(q: HeroJctQuality): void {
+    if (this.heroJctQuality === q) return
+    this.heroJctQuality = q
     for (const t of [...this.tiles]) this.disposeTile(t)
     this.refreshPending()
   }
@@ -2494,12 +2520,13 @@ export class RoadBuilder {
     interface Section { s: number; v: number[]; tp: TileParts; green: boolean }
     const section = (s: number, tp: TileParts, green: boolean): Section => {
       this.net.sample(e, s, 0, smp)
+      const cant = bankingFor(this.net).cantAt(e, s) // K2
       const ox = -smp.dz * side, oz = smp.dx * side
       const buf = green ? tp.walkGuardGreen : tp.walkGuard
       if (green) {
         // 東京都道はフェンスの帯（下端〜上端）。絵は2mごとにアーチが繰り返される
         const v = [0.04, GUARDRAIL_FENCE_TOP].map((y) => buf.vertex(
-          smp.x + ox * (hw + GUARDRAIL_FENCE_LAT), smp.y + y, smp.z + oz * (hw + GUARDRAIL_FENCE_LAT),
+          smp.x + ox * (hw + GUARDRAIL_FENCE_LAT), smp.y + cant * side * (hw + GUARDRAIL_FENCE_LAT) + y, smp.z + oz * (hw + GUARDRAIL_FENCE_LAT),
           -ox, 0, -oz, s / GUARDRAIL_FENCE_SPAN, y / GUARDRAIL_FENCE_TOP,
         ))
         return { s, v, tp, green }
@@ -2507,7 +2534,7 @@ export class RoadBuilder {
       const v = GUARDRAIL_PROFILE.map((p, i) => {
         const n = this.guardNormals[i]
         return buf.vertex(
-          smp.x + ox * (hw + p.lat), smp.y + p.y, smp.z + oz * (hw + p.lat),
+          smp.x + ox * (hw + p.lat), smp.y + cant * side * (hw + p.lat) + p.y, smp.z + oz * (hw + p.lat),
           ox * n.lat, n.y, oz * n.lat, s / 4, (p.y - 0.45) / 0.37,
         )
       })
@@ -2599,12 +2626,12 @@ export class RoadBuilder {
           ? this.tileParts(smp.x, smp.z).walkGuardPostsGreen
           : this.tileParts(smp.x, smp.z).walkGuardPosts
         const d = green ? 0.09 : GUARDRAIL_POST_R * 2
-        posts.add(smp.x, smp.y + 0.02 + postH / 2, smp.z, 0, d, postH, d)
+        posts.add(smp.x, smp.y + bankingFor(this.net).cantAt(e, s) * side * (hw + lat) + 0.02 + postH / 2, smp.z, 0, d, postH, d) // K2
         // 支柱の反射板（車道側。左白・右橙の規則）
         this.net.sample(e, s, side * (hw + lat - 0.09), smp)
         const orange = reflectorColorForSide(side) === 'orange'
         this.tileParts(smp.x, smp.z).guardReflectors.add(
-          smp.x, smp.y + 0.68, smp.z, Math.atan2(-smp.dz, smp.dx), 0.04, 0.14, 0.18,
+          smp.x, smp.y + bankingFor(this.net).cantAt(e, s) * side * (hw + lat - 0.09) + 0.68, smp.z, Math.atan2(-smp.dz, smp.dx), 0.04, 0.14, 0.18,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
@@ -2791,7 +2818,9 @@ export class RoadBuilder {
       this.net.sample(e, s, 0, smp)
       const yRoad = smp.y
       const rx = -smp.dz * side, rz = smp.dx * side
-      const top = yRoad + 0.15
+      // K2: 歩道・植樹帯も路面と同じ cant で傾ける（lat は中心からの絶対値）
+      const cant = bankingFor(this.net).cantAt(e, s)
+      const yAt = (lat: number) => yRoad + cant * side * lat
       const inner = hw + 0.15
       const plantOuter = hw + Math.max(w.plant, 0.15)
       const outer = plantOuter + w.walk
@@ -2811,8 +2840,8 @@ export class RoadBuilder {
       const bikeU = (side < 0 ? s : -s) / 12 // 進行方向にピクトグラムが向くように
       const bike = bikeEligible
         ? [
-            tp.bikeLane.vertex(bx0, yRoad + 0.035, bz0, 0, 1, 0, bikeU, 1),
-            tp.bikeLane.vertex(bx1, yRoad + 0.035, bz1, 0, 1, 0, bikeU, 0),
+            tp.bikeLane.vertex(bx0, yAt(hw - 1) + 0.035, bz0, 0, 1, 0, bikeU, 1),
+            tp.bikeLane.vertex(bx1, yAt(hw) + 0.035, bz1, 0, 1, 0, bikeU, 0),
           ]
         : null
       const curb = tp.curb[variant]
@@ -2825,17 +2854,17 @@ export class RoadBuilder {
         bike,
         v: [
           // 縁石の面（車道側）
-          curb.vertex(fx0, yRoad + 0.02, fz0, -rx, 0, -rz, u, 0),
-          curb.vertex(fx1, top, fz1, -rx, 0, -rz, u, 0.07),
+          curb.vertex(fx0, yAt(hw + 0.02) + 0.02, fz0, -rx, 0, -rz, u, 0),
+          curb.vertex(fx1, yAt(inner) + 0.15, fz1, -rx, 0, -rz, u, 0.07),
           // 植樹帯（植え込みの上面）
-          pl.vertex(fx1, top + 0.02, fz1, 0, 1, 0, u, 0),
-          pl.vertex(px1, top + 0.02, pz1, 0, 1, 0, u, Math.max(w.plant, 0.15) / 1.5),
+          pl.vertex(fx1, yAt(inner) + 0.17, fz1, 0, 1, 0, u, 0),
+          pl.vertex(px1, yAt(plantOuter) + 0.17, pz1, 0, 1, 0, u, Math.max(w.plant, 0.15) / 1.5),
           // 歩道の上面
-          curb.vertex(px1, top, pz1, 0, 1, 0, u, v0),
-          curb.vertex(ox, top, oz, 0, 1, 0, u, 1),
+          curb.vertex(px1, yAt(plantOuter) + 0.15, pz1, 0, 1, 0, u, v0),
+          curb.vertex(ox, yAt(outer) + 0.15, oz, 0, 1, 0, u, 1),
           // 外側の側面（地面まで）
-          curb.vertex(ox, top, oz, rx, 0, rz, u, 0),
-          curb.vertex(ox, yRoad - 0.4, oz, rx, 0, rz, u, 0.3),
+          curb.vertex(ox, yAt(outer) + 0.15, oz, rx, 0, rz, u, 0),
+          curb.vertex(ox, yAt(outer) - 0.4, oz, rx, 0, rz, u, 0.3),
         ],
       }
     }
@@ -2877,10 +2906,11 @@ export class RoadBuilder {
             return tp!.curb[variant].vertex(smp.x, yy, smp.z, nx, 0, nz, capS / 2, 0)
           }
           const yRoad = smp.y
-          const v0 = pt(hw + 0.02, yRoad - 0.05)
-          const v1 = pt(hw + half, yRoad - 0.05)
-          const v2 = pt(hw + 0.02, yRoad + 0.17)
-          const v3 = pt(hw + half, yRoad + 0.17)
+          const cantC = bankingFor(this.net).cantAt(e, capS) // K2
+          const v0 = pt(hw + 0.02, yRoad + cantC * side * (hw + 0.02) - 0.05)
+          const v1 = pt(hw + half, yRoad + cantC * side * (hw + half) - 0.05)
+          const v2 = pt(hw + 0.02, yRoad + cantC * side * (hw + 0.02) + 0.17)
+          const v3 = pt(hw + half, yRoad + cantC * side * (hw + half) + 0.17)
           tp.curb[variant].quad(v0, v1, v2, v3)
         }
       }
@@ -2891,7 +2921,7 @@ export class RoadBuilder {
           if (hA > 0.3 && hB > 0.3) {
             const pts = [[prevS, hw - 0.05], [prevS, hw + hA], [s, hw - 0.05], [s, hw + hB]].map(([ss, lat]) => {
               this.net.sample(e, ss, side * lat, smp)
-              return tp!.junction.vertex(smp.x, smp.y + 0.021, smp.z, 0, 1, 0, 0, 0)
+              return tp!.junction.vertex(smp.x, smp.y + bankingFor(this.net).cantAt(e, ss) * side * lat + 0.021, smp.z, 0, 1, 0, 0, 0) // K2
             })
             face(tp.junction, pts[0], pts[2], pts[1], pts[3])
           }
@@ -3195,7 +3225,7 @@ export class RoadBuilder {
         const top = c.y + Math.max(0, rise) + CUT_PARAPET * Math.max(0.2, Math.min(1, rise / 0.6))
         return {
           x, z, top,
-          b: parts.walls.vertex(x, c.y - 0.3, z, -c.rx * side, 0, -c.rz * side, s / 4, (c.y - 0.3) / 4),
+          b: parts.walls.vertex(x, c.y + bankingFor(this.net).cantAt(e, s) * t - 0.3, z, -c.rx * side, 0, -c.rz * side, s / 4, (c.y - 0.3) / 4), // K2: 根元はバンクした路面に合わせる（天端は地表基準のまま）
           t: parts.walls.vertex(x, top, z, -c.rx * side, 0, -c.rz * side, s / 4, top / 4),
           st: { rx: c.rx, rz: c.rz, s },
         }
@@ -3240,11 +3270,25 @@ export class RoadBuilder {
   ): void {
     const mid = (a + b) >> 1
     const tp = this.tileParts(e.xs[mid], e.zs[mid])
+    // K3 ヒーローJCT: piece が登録半径にかかる時だけ地点ごとの上書きを引く
+    // （遠い piece では判定自体を省く。半径外は従来表示と完全一致）
+    const heroNear = this.heroJctQuality !== 'off' && HERO_JCT_SITES.some((site) =>
+      Math.hypot(e.xs[mid] - site.x, e.zs[mid] - site.z)
+        < site.params.radius + (e.cum[b] - e.cum[a]) / 2 + 40)
+    const heroAt = (x: number, z: number): HeroJctOverride | null =>
+      heroNear ? heroJctOverrideAt(HERO_JCT_SITES, x, z, this.heroJctQuality) : null
     const surfKey = roadTextureKey(e)
     let surf = tp.surfaces.get(surfKey)
     if (!surf) tp.surfaces.set(surfKey, (surf = { geo: new GeoBuffer(), edge: e }))
 
     const yOff = motorway ? 0.03 : 0.02
+    // K2 バンク: 頂点ごとの横断勾配。路面・壁・標示はすべて
+    // 「中心高さ + cant * 横位置」で傾ける（プレイヤー/MOB の高さ・ロールも同じ関数）
+    const bank = bankingFor(this.net)
+    const cantArr: number[] = []
+    for (let i = a; i <= b; i++) cantArr.push(bank.cantAt(e, e.cum[i]))
+    const cantI = (i: number) => cantArr[i - a]
+    const cy = (i: number, lat: number, y: number) => y + cantI(i) * lat
 
     // ---- 路面（本線に覆われている部分は描かない） ----
     const g = surf.geo
@@ -3294,8 +3338,8 @@ export class RoadBuilder {
       const y = e.ys[i] + yOff
       // 路面の絵には歩道も入っているので、歩道を描かない坂でも絵の幅は歩道込みで合わせる
       const tw = w + (lay && !approach ? 0 : walk * scale[i])
-      const yl = sink && !Number.isNaN(sink.l[i]) ? sink.l[i] : y
-      const yr = sink && !Number.isNaN(sink.r[i]) ? sink.r[i] : y
+      const yl = sink && !Number.isNaN(sink.l[i]) ? sink.l[i] : cy(i, cl, y)
+      const yr = sink && !Number.isNaN(sink.r[i]) ? sink.r[i] : cy(i, cr, y)
       const L = g.vertex(e.xs[i] + rx[i] * cl, yl, e.zs[i] + rz[i] * cl, 0, 1, 0, (cl + tw) / (2 * tw), v)
       const R = g.vertex(e.xs[i] + rx[i] * cr, yr, e.zs[i] + rz[i] * cr, 0, 1, 0, (cr + tw) / (2 * tw), v)
       if (prevL >= 0 && !(hidden && prevHidden)) {
@@ -3338,8 +3382,8 @@ export class RoadBuilder {
         // 点線(+0.012)より下にして、急カーブのゴアで斜線が赤に沈まないようにする
         const lh = laneHalf(e) * scale[i]
         const rl = Math.max(cl, -lh), rr = Math.min(cr, lh)
-        const RL = rg.vertex(e.xs[i] + rx[i] * rl, y + 0.008, e.zs[i] + rz[i] * rl, 0, 1, 0, 0, v)
-        const RR = rg.vertex(e.xs[i] + rx[i] * rr, y + 0.008, e.zs[i] + rz[i] * rr, 0, 1, 0, 1, v)
+        const RL = rg.vertex(e.xs[i] + rx[i] * rl, cy(i, rl, y + 0.008), e.zs[i] + rz[i] * rl, 0, 1, 0, 0, v)
+        const RR = rg.vertex(e.xs[i] + rx[i] * rr, cy(i, rr, y + 0.008), e.zs[i] + rz[i] * rr, 0, 1, 0, 1, v)
         if (prevRedL >= 0) {
           rg.tri(prevRedL, prevRedR, RL)
           rg.tri(prevRedR, RR, RL)
@@ -3366,8 +3410,8 @@ export class RoadBuilder {
         const hidden = cr - cl < 0.02
         const y = e.ys[i] + yOff + 0.006
         const v = (e.cum[i] + phase) / ASPHALT_OVERLAY_LENGTH
-        const L = ov.vertex(e.xs[i] + rx[i] * cl, y, e.zs[i] + rz[i] * cl, 0, 1, 0, 0, v)
-        const R = ov.vertex(e.xs[i] + rx[i] * cr, y, e.zs[i] + rz[i] * cr, 0, 1, 0, 1, v)
+        const L = ov.vertex(e.xs[i] + rx[i] * cl, cy(i, cl, y), e.zs[i] + rz[i] * cl, 0, 1, 0, 0, v)
+        const R = ov.vertex(e.xs[i] + rx[i] * cr, cy(i, cr, y), e.zs[i] + rz[i] * cr, 0, 1, 0, 1, v)
         if (pL >= 0 && !(hidden && pHidden)) {
           ov.tri(pL, pR, L)
           ov.tri(pR, R, L)
@@ -3386,8 +3430,8 @@ export class RoadBuilder {
           const lat0 = band.lat0 * scale[i]
           const lat1 = band.lat1 * scale[i]
           const v = e.cum[i] / ROAD_TEX_LENGTH
-          const A = geo.vertex(e.xs[i] + rx[i] * lat0, y, e.zs[i] + rz[i] * lat0, 0, 1, 0, 0, v)
-          const B = geo.vertex(e.xs[i] + rx[i] * lat1, y, e.zs[i] + rz[i] * lat1, 0, 1, 0, 1, v)
+          const A = geo.vertex(e.xs[i] + rx[i] * lat0, cy(i, lat0, y), e.zs[i] + rz[i] * lat0, 0, 1, 0, 0, v)
+          const B = geo.vertex(e.xs[i] + rx[i] * lat1, cy(i, lat1, y), e.zs[i] + rz[i] * lat1, 0, 1, 0, 1, v)
           if (p0 >= 0) {
             geo.tri(p0, p1, A)
             geo.tri(p1, B, A)
@@ -3415,10 +3459,10 @@ export class RoadBuilder {
           const at = (lat: number, yy: number, nx: number, ny: number, nz: number, vv: number) =>
             curb.vertex(e.xs[i] + rx[i] * lat, yy, e.zs[i] + rz[i] * lat, nx, ny, nz, u, vv)
           // 縁石の面（車道側）と歩道の上面。点字ブロックはテクスチャの v 小さい側
-          const fb = at(side * (w + 0.02), y + 0.02, -rx[i] * side, 0, -rz[i] * side, 0)
-          const ft = at(side * (w + 0.2), y + 0.15, -rx[i] * side, 0, -rz[i] * side, 0.07)
-          const ti = at(side * (w + 0.2), y + 0.15, 0, 1, 0, 0.07)
-          const to = at(side * (w + walk), y + 0.15, 0, 1, 0, 1)
+          const fb = at(side * (w + 0.02), cy(i, side * (w + 0.02), y + 0.02), -rx[i] * side, 0, -rz[i] * side, 0)
+          const ft = at(side * (w + 0.2), cy(i, side * (w + 0.2), y + 0.15), -rx[i] * side, 0, -rz[i] * side, 0.07)
+          const ti = at(side * (w + 0.2), cy(i, side * (w + 0.2), y + 0.15), 0, 1, 0, 0.07)
+          const to = at(side * (w + walk), cy(i, side * (w + walk), y + 0.15), 0, 1, 0, 1)
           if (pFb >= 0) {
             curb.quad(pFb, fb, pFt, ft)
             // 上から見て表になる向き（左右で逆。裏返しだと暗く見える）
@@ -3454,8 +3498,8 @@ export class RoadBuilder {
         const v = e.cum[i] / 3
         // 斜線は道路座標基準で太さ・密度一定、左右ゴアで鏡像（markingRules.ts）
         const zc = (z0 + z1) / 2
-        const A = z.vertex(e.xs[i] + rx[i] * z0, y, e.zs[i] + rz[i] * z0, 0, 1, 0, zebraStripeU(z0, zc), v)
-        const B = z.vertex(e.xs[i] + rx[i] * z1, y, e.zs[i] + rz[i] * z1, 0, 1, 0, zebraStripeU(z1, zc), v)
+        const A = z.vertex(e.xs[i] + rx[i] * z0, cy(i, z0, y), e.zs[i] + rz[i] * z0, 0, 1, 0, zebraStripeU(z0, zc), v)
+        const B = z.vertex(e.xs[i] + rx[i] * z1, cy(i, z1, y), e.zs[i] + rz[i] * z1, 0, 1, 0, zebraStripeU(z1, zc), v)
         if (pA >= 0) {
           z.tri(pA, pB, A)
           z.tri(pB, B, A)
@@ -3467,7 +3511,7 @@ export class RoadBuilder {
         const ew = Math.min(0.15, Math.abs(z1 - z0) / 2)
         const ey = y + 0.002
         const eVerts = [z0, z0 + Math.sign(z1 - z0 || 1) * ew, z1 - Math.sign(z1 - z0 || 1) * ew, z1].map(
-          (lat) => tg.vertex(e.xs[i] + rx[i] * lat, ey, e.zs[i] + rz[i] * lat, 0, 1, 0, 0, 0),
+          (lat) => tg.vertex(e.xs[i] + rx[i] * lat, cy(i, lat, ey), e.zs[i] + rz[i] * lat, 0, 1, 0, 0, 0),
         )
         if (pE[0] >= 0) {
           tg.tri(pE[0], pE[1], eVerts[0]); tg.tri(pE[1], eVerts[1], eVerts[0])
@@ -3487,8 +3531,8 @@ export class RoadBuilder {
         const y = e.ys[i] + yOff + 0.012
         const v = e.cum[i] / DASH_PERIOD
         const h = DASH_STRIP / 2
-        const A = d.vertex(e.xs[i] + rx[i] * (t - h), y, e.zs[i] + rz[i] * (t - h), 0, 1, 0, 0, v)
-        const B = d.vertex(e.xs[i] + rx[i] * (t + h), y, e.zs[i] + rz[i] * (t + h), 0, 1, 0, 1, v)
+        const A = d.vertex(e.xs[i] + rx[i] * (t - h), cy(i, t - h, y), e.zs[i] + rz[i] * (t - h), 0, 1, 0, 0, v)
+        const B = d.vertex(e.xs[i] + rx[i] * (t + h), cy(i, t + h, y), e.zs[i] + rz[i] * (t + h), 0, 1, 0, 1, v)
         if (pD0 >= 0) {
           d.tri(pD0, pD1, A)
           d.tri(pD1, B, A)
@@ -3509,8 +3553,8 @@ export class RoadBuilder {
           continue
         }
         const y = e.ys[i] + yOff + 0.012
-        const A = tg.vertex(e.xs[i] + rx[i] * (t - 0.08), y, e.zs[i] + rz[i] * (t - 0.08), 0, 1, 0, 0, 0)
-        const B = tg.vertex(e.xs[i] + rx[i] * (t + 0.08), y, e.zs[i] + rz[i] * (t + 0.08), 0, 1, 0, 1, 0)
+        const A = tg.vertex(e.xs[i] + rx[i] * (t - 0.08), cy(i, t - 0.08, y), e.zs[i] + rz[i] * (t - 0.08), 0, 1, 0, 0, 0)
+        const B = tg.vertex(e.xs[i] + rx[i] * (t + 0.08), cy(i, t + 0.08, y), e.zs[i] + rz[i] * (t + 0.08), 0, 1, 0, 1, 0)
         if (p0 >= 0) {
           tg.tri(p0, p1, A)
           tg.tri(p1, B, A)
@@ -3586,6 +3630,7 @@ export class RoadBuilder {
         let pBridge: number[] = []
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
+          const cI = cantI(i) // K2
           // 壁の位置（相手の路面に入る部分は作らない）
           const t = lay ? (side < 0 ? lay.wallL[i] : lay.wallR[i]) : (hw * scale[i] + WALL_GAP) * side
           if (tunnel || Number.isNaN(t)) {
@@ -3607,11 +3652,11 @@ export class RoadBuilder {
             }
             // バリア位置の低い縁石（上面と両側面。当たり判定の境界の真下）
             {
-              const cw = 0.25, ct = y + 0.18, cb = y - 0.05
-              const c0 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), cb, e.zs[i] + rz[i] * (bar - cw), -rx[i], 0, -rz[i], e.cum[i] / 4, 0)
-              const c1 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), ct, e.zs[i] + rz[i] * (bar - cw), 0, 1, 0, e.cum[i] / 4, 0)
-              const c2 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), ct, e.zs[i] + rz[i] * (bar + cw), 0, 1, 0, e.cum[i] / 4, 0.125)
-              const c3 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), cb, e.zs[i] + rz[i] * (bar + cw), rx[i], 0, rz[i], e.cum[i] / 4, 0)
+              const cw = 0.25
+              const c0 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), y + cI * (bar - cw) - 0.05, e.zs[i] + rz[i] * (bar - cw), -rx[i], 0, -rz[i], e.cum[i] / 4, 0)
+              const c1 = wall.vertex(e.xs[i] + rx[i] * (bar - cw), y + cI * (bar - cw) + 0.18, e.zs[i] + rz[i] * (bar - cw), 0, 1, 0, e.cum[i] / 4, 0)
+              const c2 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), y + cI * (bar + cw) + 0.18, e.zs[i] + rz[i] * (bar + cw), 0, 1, 0, e.cum[i] / 4, 0.125)
+              const c3 = wall.vertex(e.xs[i] + rx[i] * (bar + cw), y + cI * (bar + cw) - 0.05, e.zs[i] + rz[i] * (bar + cw), rx[i], 0, rz[i], e.cum[i] / 4, 0)
               if (pBc0 >= 0) {
                 wall.quad(pBc0, c0, pBc1, c1)
                 wall.quad(pBc1, c1, pBc2, c2)
@@ -3622,7 +3667,7 @@ export class RoadBuilder {
             const u = e.cum[i] / 4
             const mx = e.xs[i] + rx[i] * bar, mz = e.zs[i] + rz[i] * bar
             const g = tp.guard
-            const gb = y + 0.5, gt = y + 0.85
+            const gb = y + cI * bar + 0.5, gt = y + cI * bar + 0.85
             const ax = mx - rx[i] * 0.09, az = mz - rz[i] * 0.09
             const bx = mx + rx[i] * 0.09, bz = mz + rz[i] * 0.09
             const a0 = g.vertex(ax, gb, az, -rx[i], 0, -rz[i], u, 0)
@@ -3648,7 +3693,7 @@ export class RoadBuilder {
                 const px = e.xs[i] + dx * (ps - e.cum[i]) + rxk * barK
                 const pz = e.zs[i] + dz * (ps - e.cum[i]) + rzk * barK
                 const py = y + (e.ys[i + 1] - y) * k
-                tp.guardPosts.add(px, py + 0.33, pz, gyaw, 0.12, 0.66, 0.1)
+                tp.guardPosts.add(px, py + (cI + (cantI(i + 1) - cI) * k) * barK + 0.33, pz, gyaw, 0.12, 0.66, 0.1) // K2
                 lastPostS = ps
               }
             }
@@ -3662,11 +3707,14 @@ export class RoadBuilder {
           const isMed = !Number.isNaN(med)
           const outerOfMed = !isMed && !!lay && !tunnel && !Number.isNaN(side < 0 ? lay.medianR[i] : lay.medianL[i])
           const railSpec = railing && !isMed && !outerOfMed ? BRIDGE_RAILING_SPECS[railing] : null
-          let top = y + PARAPET
-          if (isMed) top = y + MEDIAN_CURB
-          else if (railSpec) top = y + railSpec.curbTop // 高欄の地覆（低い縁石）まで
-          else if (y - gy < -2) top = Math.max(y + PARAPET, gy + 0.8)
-          const bottom = y - gy > 1.5 ? y - SLAB : y - 0.3
+          // K2: 壁の天端はバンクした路面から測る。高架の壁下端は床版裏（水平）に
+          // 残し、床版の厚みが横方向に変わる形にする（桁・床版裏は構造側の担当）
+          const yW = y + cI * t
+          let top = yW + PARAPET
+          if (isMed) top = yW + MEDIAN_CURB
+          else if (railSpec) top = yW + railSpec.curbTop // 高欄の地覆（低い縁石）まで
+          else if (y - gy < -2) top = Math.max(yW + PARAPET, gy + 0.8)
+          const bottom = y - gy > 1.5 ? y - SLAB : yW - 0.3
           const u = e.cum[i] / 4
           const B = wall.vertex(x, bottom, z, rx[i] * side, 0, rz[i] * side, u, bottom / 4)
           const T = wall.vertex(x, top, z, rx[i] * side, 0, rz[i] * side, u, top / 4)
@@ -3686,13 +3734,13 @@ export class RoadBuilder {
               // 分離帯の上面（自分の縁石から相手の縁石まで）
               const far = 2 * med - t
               const ma = wall.vertex(x, top, z, 0, 1, 0, u, 0)
-              const mb = wall.vertex(e.xs[i] + rx[i] * far, top, e.zs[i] + rz[i] * far, 0, 1, 0, u, Math.abs(far - t) / 4)
+              const mb = wall.vertex(e.xs[i] + rx[i] * far, y + cI * far + MEDIAN_CURB, e.zs[i] + rz[i] * far, 0, 1, 0, u, Math.abs(far - t) / 4) // K2
               if (pMa >= 0) wall.quad(pMa, ma, pMb, mb)
               pMa = ma
               pMb = mb
               // 白いガードレールのビーム（両面。中心から ±0.09m、路面から 0.5〜0.85m）
               const g = tp.guard
-              const gb = y + 0.5, gt = y + 0.85
+              const gb = y + cI * med + 0.5, gt = y + cI * med + 0.85
               const ax = mx - rx[i] * 0.09, az = mz - rz[i] * 0.09
               const bx = mx + rx[i] * 0.09, bz = mz + rz[i] * 0.09
               const a0 = g.vertex(ax, gb, az, -rx[i], 0, -rz[i], u, 0)
@@ -3718,7 +3766,7 @@ export class RoadBuilder {
                   const px = e.xs[i] + dx * (ps - e.cum[i]) + rxk * medK
                   const pz = e.zs[i] + dz * (ps - e.cum[i]) + rzk * medK
                   const py = y + (e.ys[i + 1] - y) * k
-                  tp.guardPosts.add(px, py + MEDIAN_CURB + 0.33, pz, gyaw, 0.12, 0.66, 0.1)
+                  tp.guardPosts.add(px, py + (cI + (cantI(i + 1) - cI) * k) * medK + MEDIAN_CURB + 0.33, pz, gyaw, 0.12, 0.66, 0.1) // K2
                   lastPostS = ps
                 }
               }
@@ -3739,8 +3787,8 @@ export class RoadBuilder {
             const buf = tp.bridgeRails[railing]
             const cur: number[] = []
             for (const h of railSpec.railHeights) {
-              const lo = buf.vertex(x, y + h - railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, 0)
-              const hi = buf.vertex(x, y + h + railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, railSpec.railThick)
+              const lo = buf.vertex(x, yW + h - railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, 0)
+              const hi = buf.vertex(x, yW + h + railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, railSpec.railThick)
               cur.push(lo, hi)
             }
             if (pBridge.length === cur.length) {
@@ -3765,7 +3813,7 @@ export class RoadBuilder {
                 const py = y + (e.ys[i + 1] - y) * k
                 const postH = topRail - railSpec.curbTop + 0.04
                 tp.bridgeRailPosts[railing].add(
-                  px, py + railSpec.curbTop + postH / 2, pz,
+                  px, py + (cI + (cantI(i + 1) - cI) * k) * tK + railSpec.curbTop + postH / 2, pz, // K2
                   Math.atan2(-dz, dx), railSpec.postSize, postH, railSpec.postSize,
                 )
               }
@@ -3811,7 +3859,7 @@ export class RoadBuilder {
               pRailB = pRailT = pBarB = pBarT = -1
               pFe0 = pFe1 = -1
               lastBarS = -Infinity
-              const barTop = y + OVERPASS_BARRIER_TOP
+              const barTop = yW + OVERPASS_BARRIER_TOP // K2
               if (barTop > top + 0.1) {
                 const pw0 = tp.panelWall.vertex(rx2, top + 0.02, rz2, -rx[i] * side, 0, -rz[i] * side, u, 1)
                 const pw1 = tp.panelWall.vertex(rx2, barTop, rz2, -rx[i] * side, 0, -rz[i] * side, u, 0)
@@ -3839,10 +3887,14 @@ export class RoadBuilder {
             if (motorway) {
               const block = Math.floor(e.cum[i] / 60)
               const rate = cut ? 0.8 : elevated ? 0.32 : 0.14
-              if (hash01(e.id, side, block) < rate) {
+              // K3 ヒーローJCT内（高画質以上）は登録した区間長・被覆率・素材で
+              // 決定的に区切る。半径外・中画質以下は従来抽選のまま
+              const heroBar = heroJctBarrierSection(heroAt(x, z), e.id, side, e.cum[i])
+              if (heroBar ? heroBar.present : hash01(e.id, side, block) < rate) {
                 // 高架の一部は透明板（景色を残す）、掘割・地上は金属パネル
-                const kind = barrierKind(roadHash01(e.id, side + 9, block), elevated, cut) === 'clear'
-                  ? 'clear' : barrierVariant(e.id, side, block) === 1 ? 'metal' : 'mixed'
+                const kind = heroBar ? heroBar.kind
+                  : barrierKind(roadHash01(e.id, side + 9, block), elevated, cut) === 'clear'
+                    ? 'clear' : barrierVariant(e.id, side, block) === 1 ? 'metal' : 'mixed'
                 if (kind !== pBarKind) {
                   // 透明/金属の切替で前区間の末端（最大7m手前）から切替点まで
                   // すき間が空かないよう、旧素材の帯を切替点まで伸ばして閉じる
@@ -3914,18 +3966,18 @@ export class RoadBuilder {
             }
             // 壁の終端（中央分離帯の低い縁石も含む）
             if (!Number.isNaN(wallArr[i])) {
-              const top = e.ys[i] + (!Number.isNaN(medArr[i])
+              const top = e.ys[i] + cantI(i) * wallArr[i] + (!Number.isNaN(medArr[i])
                 ? MEDIAN_CURB
                 : railing ? BRIDGE_RAILING_SPECS[railing].curbTop : PARAPET)
-              const bot = e.ys[i] - 0.3
+              const bot = e.ys[i] + cantI(i) * wallArr[i] - 0.3
               if (i === 0 || Number.isNaN(wallArr[i - 1])) cap(wall, wallArr[i], 0.2, bot, top, -1)
               if (i === nPts - 1 || Number.isNaN(wallArr[i + 1])) cap(wall, wallArr[i], 0.2, bot, top, 1)
             }
             // ガードレール・ビームの終端（開いた分離帯／中央バリア）
             const bl = beamLat(i)
             if (!Number.isNaN(bl)) {
-              if (i === 0 || Number.isNaN(beamLat(i - 1))) cap(tp.guard, bl, 0.09, e.ys[i] + 0.5, e.ys[i] + 0.85, -1)
-              if (i === nPts - 1 || Number.isNaN(beamLat(i + 1))) cap(tp.guard, bl, 0.09, e.ys[i] + 0.5, e.ys[i] + 0.85, 1)
+              if (i === 0 || Number.isNaN(beamLat(i - 1))) cap(tp.guard, bl, 0.09, e.ys[i] + cantI(i) * bl + 0.5, e.ys[i] + cantI(i) * bl + 0.85, -1)
+              if (i === nPts - 1 || Number.isNaN(beamLat(i + 1))) cap(tp.guard, bl, 0.09, e.ys[i] + cantI(i) * bl + 0.5, e.ys[i] + cantI(i) * bl + 0.85, 1)
             }
           }
         }
@@ -3958,9 +4010,14 @@ export class RoadBuilder {
         // 逆向きエッジと形式・支間をそろえる（上下線で桁の種類が食い違わない）
         const canonId = e.reverseId >= 0 ? Math.min(e.id, e.reverseId)
           : e.reverseOf >= 0 ? Math.min(e.id, e.reverseOf) : e.id
-        const kind = girderKindForEdge(canonId, motorway, e.width)
+        // K3 ヒーローJCT: 桁形式は piece 中心の上書きで決め（半径の縁では
+        // piece 境界で形式が切り替わる。実物の橋の形式変更点と同じ扱い）、
+        // 桁高は地点ごとの効きで連続的に深くする（K1 の上限で頭打ち）
+        const kind = heroJctGirderKind(
+          heroAt(e.xs[mid], e.zs[mid]), e.width, girderKindForEdge(canonId, motorway, e.width))
         const s0 = e.cum[0], s1 = e.cum[e.pointCount - 1]
-        const depthAt = (s: number) => girderDepthAt(canonId, s, s0, s1, motorway, kind, detail)
+        const depthAt = (s: number, x: number, z: number) => heroJctGirderDepth(
+          heroAt(x, z), girderDepthAt(canonId, s, s0, s1, motorway, kind, detail), motorway, kind)
         // 桁の帯を張る標本点。詳細時は9m以下に分けてハンチの膨らみを拾う
         // （頂点は桁帯だけ増え、路面・壁の頂点数は変えない）
         interface GirderSample { x: number; y: number; z: number; rx: number; rz: number; scale: number; s: number; depth: number }
@@ -3982,7 +4039,7 @@ export class RoadBuilder {
           }
           samples.push({ x: e.xs[i], y: e.ys[i], z: e.zs[i], rx: rx[i], rz: rz[i], scale: scale[i], s: e.cum[i], depth: 0 })
         }
-        for (const sm of samples) sm.depth = depthAt(sm.s)
+        for (const sm of samples) sm.depth = depthAt(sm.s, sm.x, sm.z)
         if (kind === 'steel') {
           for (const off of girderOffsets(e.width)) {
             let pWebT = -1, pWebB = -1, pFlL = -1, pFlR = -1
@@ -4010,7 +4067,7 @@ export class RoadBuilder {
             const gy = this.groundY(smpG.x, smpG.z)
             if (smpG.y - gy < 4.2) continue
             const yawG = Math.atan2(-smpG.dz, smpG.dx)
-            const depth = depthAt(sPos)
+            const depth = depthAt(sPos, smpG.x, smpG.z)
             tp.crossGirders.add(
               smpG.x, smpG.y - SLAB - depth / 2, smpG.z, yawG,
               0.28, depth, Math.max(2, e.width - 1.2),
@@ -4072,7 +4129,7 @@ export class RoadBuilder {
               if (smpR.y - gy < 4.2) continue // 下の道路に当たる高さでは付けない
               const yawR = Math.atan2(-smpR.dz, smpR.dx)
               tp.boxRibs.add(
-                smpR.x, smpR.y - SLAB - depthAt(sPos) - 0.08, smpR.z, yawR,
+                smpR.x, smpR.y - SLAB - depthAt(sPos, smpR.x, smpR.z) - 0.08, smpR.z, yawR,
                 0.24, 0.34, sec.bottomHalf * 2,
               )
             }
@@ -4100,7 +4157,7 @@ export class RoadBuilder {
           let pIn = -1, pOut = -1, pRailB = -1, pRailT = -1
           for (let i = a; i <= b; i++) {
             const latIn = -(hw * scale[i] - 1.15), latOut = -(hw * scale[i] - 0.35)
-            const y = e.ys[i] - SLAB - depthAt(e.cum[i]) - 0.05
+            const y = e.ys[i] - SLAB - depthAt(e.cum[i], e.xs[i], e.zs[i]) - 0.05
             const u = e.cum[i] / 2
             const vIn = tp.walkwayUnder.vertex(e.xs[i] + rx[i] * latIn, y, e.zs[i] + rz[i] * latIn, 0, 1, 0, u, 0)
             const vOut = tp.walkwayUnder.vertex(e.xs[i] + rx[i] * latOut, y, e.zs[i] + rz[i] * latOut, 0, 1, 0, u, 0.4)
@@ -4127,10 +4184,10 @@ export class RoadBuilder {
           const u = e.cum[i] / 4
           const at = (lat: number, yy: number, nx: number, ny: number, nz: number, vv: number) =>
             wall.vertex(e.xs[i] + rx[i] * lat, yy, e.zs[i] + rz[i] * lat, nx, ny, nz, u, vv)
-          const tl = at(-OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H, 0, 1, 0, 0)
-          const tr = at(OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H, 0, 1, 0, OVERPASS_MEDIAN_HALF * 2 / 4)
-          const bl = at(-OVERPASS_MEDIAN_HALF, y - 0.02, -rx[i], 0, -rz[i], 0)
-          const br = at(OVERPASS_MEDIAN_HALF, y - 0.02, rx[i], 0, rz[i], 0)
+          const tl = at(-OVERPASS_MEDIAN_HALF, cy(i, -OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H), 0, 1, 0, 0)
+          const tr = at(OVERPASS_MEDIAN_HALF, cy(i, OVERPASS_MEDIAN_HALF, y + OVERPASS_MEDIAN_H), 0, 1, 0, OVERPASS_MEDIAN_HALF * 2 / 4)
+          const bl = at(-OVERPASS_MEDIAN_HALF, cy(i, -OVERPASS_MEDIAN_HALF, y - 0.02), -rx[i], 0, -rz[i], 0)
+          const br = at(OVERPASS_MEDIAN_HALF, cy(i, OVERPASS_MEDIAN_HALF, y - 0.02), rx[i], 0, rz[i], 0)
           if (pTl >= 0) {
             wall.quad(pTl, tl, pTr, tr)
             wall.quad(pBl, bl, pTl, tl)
@@ -4138,7 +4195,7 @@ export class RoadBuilder {
           }
           pTl = tl; pTr = tr; pBl = bl; pBr = br
           const lat = (lat: number) => line.vertex(
-            e.xs[i] + rx[i] * lat, y + 0.005, e.zs[i] + rz[i] * lat, 0, 1, 0, 0, u)
+            e.xs[i] + rx[i] * lat, cy(i, lat, y + 0.005), e.zs[i] + rz[i] * lat, 0, 1, 0, 0, u)
           const ll0 = lat(-OVERPASS_LINE_LAT - OVERPASS_LINE_W / 2)
           const ll1 = lat(-OVERPASS_LINE_LAT + OVERPASS_LINE_W / 2)
           const lr0 = lat(OVERPASS_LINE_LAT - OVERPASS_LINE_W / 2)
@@ -4160,16 +4217,24 @@ export class RoadBuilder {
     const lampStep = tunnel ? 6 : motorway ? 45 : minor ? 38 : 34
     const yaw = (i: number) => Math.atan2(-(e.zs[i + 1] - e.zs[i]), e.xs[i + 1] - e.xs[i])
 
-    for (let s = Math.ceil(startS / pillarStep) * pillarStep; (motorway || e.bridge) && !tunnel && s < endS; s += pillarStep) {
+    // 橋脚1本分。extra は K3 ヒーローJCTで間隔を詰めるための追加分で、
+    // 位置は登録間隔の倍数（s 基準）なので piece 境界で欠け・二重にならない
+    const addPier = (s: number, extra: boolean): void => {
       const i = Math.min(e.segmentAt(s), e.pointCount - 2)
       const t = (s - e.cum[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
       const x = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t
       const z = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t
+      // K3 ヒーローJCT: 追加橋脚（extra）は登録間隔の倍数位置で、効きが
+      // 十分な所だけ置く（間隔の詰めは中心寄りだけ＝増分に上限がある）
+      const hero = heroAt(x, z)
+      if (extra && (!hero || hero.pierStep >= pillarStep
+        || Math.round(s) % hero.pierStep !== 0)) return
+      const pierScale = hero?.pierScale ?? 1
       const gy = this.groundY(x, z)
-      if (y - gy < 4) continue
+      if (y - gy < 4) return
       // 吊り橋の中央部のような高さ 40m を超える所（レインボーブリッジの海の上）には橋脚を立てない
-      if (y - gy > 40) continue
+      if (y - gy > 40) return
       // 下の道路にぶつかる橋脚は描かない。橋脚（排水管込み）の footprint 全体と、
       // 他の道路の路面の帯が重なるかで見る（上下2層の橋の下の道路、高架の下の一般道など。
       // 自分の道路は除く）。下の路面は地面より少し下にあることが多い（標高をならして決めるため）ので、
@@ -4178,15 +4243,18 @@ export class RoadBuilder {
       const across = Math.min(e.width * 0.45, 3.5)
       const fx = (e.xs[i + 1] - e.xs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
       const fz = (e.zs[i + 1] - e.zs[i]) / Math.max(e.cum[i + 1] - e.cum[i], 0.01)
-      if (this.layout.occupancy.overlaps(x, z, fx, fz, 1.32, rx[i], rz[i], across / 2, gy - 1.5, y - 0.3, e.id)) continue
+      // footprint は実際の太さ（K3 の pierScale 込み）で判定する
+      if (this.layout.occupancy.overlaps(x, z, fx, fz, 1.32 * pierScale, rx[i], rz[i], (across / 2) * pierScale, gy - 1.5, y - 0.3, e.id)) return
       const h = y - SLAB - gy
       // 橋脚の形式（壁式・2柱式・円柱・T形）。footprint は従来の判定範囲内に収める
       // K1: 汚れ・明暗は橋脚ごと・面単位（柱上部/下部・頭部・フーチング・
       // 前後面）に決定的にばらつかせる。中画質以上では柱を上下2段に分けて
       // 下部の跳ね返り汚れを出し、低画質では1段のまま（far simplified）
-      const pierIndex = Math.round(s / pillarStep)
+      const pierIndex = Math.round(s / (hero?.pierStep ?? pillarStep))
       const tint = pierTintPlan(e.id, pierIndex)
-      const kind = pierKind(h, e.width, roadHash01(e.id, 501, pierIndex))
+      // K3: 形式は登録候補からエッジごとに決定的に選ぶ（半径外は従来どおり）
+      const kind = heroJctPierKind(
+        hero, e.id, e.width, pierKind(h, e.width, roadHash01(e.id, 501, pierIndex)))
       const detail = !this.lite
       const addShaft = (
         list: InstanceList, cx: number, cz: number, sx: number, sz: number,
@@ -4201,33 +4269,33 @@ export class RoadBuilder {
       }
       if (kind === 'twin') {
         for (const off of twinPierOffsets(across)) {
-          addShaft(tp.roundPiers, x + rx[i] * off, z + rz[i] * off, 1.5, 1.5)
+          addShaft(tp.roundPiers, x + rx[i] * off, z + rz[i] * off, 1.5 * pierScale, 1.5 * pierScale)
         }
       } else if (kind === 'round') {
-        addShaft(tp.roundPiers, x, z, 2.0, 2.0)
+        addShaft(tp.roundPiers, x, z, 2.0 * pierScale, 2.0 * pierScale)
       } else if (kind === 't') {
-        addShaft(tp.pillars, x, z, 1.9, Math.min(across, 2.4))
+        addShaft(tp.pillars, x, z, 1.9 * pierScale, Math.min(across, 2.4 * pierScale))
       } else {
-        addShaft(tp.pillars, x, z, 2.2, across)
+        addShaft(tp.pillars, x, z, 2.2 * pierScale, across)
       }
       // 雨垂れ面（K1・detail）: 箱断面の橋脚の前後面に、頭部下から垂れる
       // 汚れ板を貼る。前後で明暗を別に引く。円柱・2柱式には付けない
       if (detail && h > 3) {
         const streak = pierStreakPlan(kind, across, h)
         if (streak.count > 0) {
-          const off = pierShaftThickness(kind) / 2 + 0.03
+          const off = (pierShaftThickness(kind) * pierScale) / 2 + 0.03
           const cy = y - SLAB - 1.1 - streak.height / 2 + 0.1
           tp.pierFaces.addRgb(x + fx * off, cy, z + fz * off, yaw(i), 0.06, streak.height, streak.width, ...tint.faceFront)
           tp.pierFaces.addRgb(x - fx * off, cy, z - fz * off, yaw(i), 0.06, streak.height, streak.width, ...tint.faceBack)
         }
       }
       // フーチング（基礎の張り出し）と支承（桁と橋脚の間の沓）
-      tp.footings.addRgb(x, gy + 0.3, z, yaw(i), 3.0, 0.6, across + 0.7, ...tint.footing)
+      tp.footings.addRgb(x, gy + 0.3, z, yaw(i), 3.0 * pierScale, 0.6, across + 0.7, ...tint.footing)
       {
         // 支承の位置は桁形式に合わせる（箱桁は下フランジの2点、鋼桁は主桁位置）
         const canonId = e.reverseId >= 0 ? Math.min(e.id, e.reverseId)
           : e.reverseOf >= 0 ? Math.min(e.id, e.reverseOf) : e.id
-        const gKind = girderKindForEdge(canonId, motorway, e.width)
+        const gKind = heroJctGirderKind(hero, e.width, girderKindForEdge(canonId, motorway, e.width))
         const offs = gKind === 'box'
           ? [-boxGirderSection(e.width).bottomHalf * 0.6, boxGirderSection(e.width).bottomHalf * 0.6]
           : girderOffsets(e.width).filter((_, k) => k % 2 === 0)
@@ -4244,39 +4312,53 @@ export class RoadBuilder {
         const jx0 = x - rx[i] * (jw / 2), jz0 = z - rz[i] * (jw / 2)
         const jx1 = x + rx[i] * (jw / 2), jz1 = z + rz[i] * (jw / 2)
         const jy = y + yOff + 0.012
-        const a0 = tp.joints.vertex(jx0 - fx * 0.22, jy, jz0 - fz * 0.22, 0, 1, 0, 0, 0)
-        const a1 = tp.joints.vertex(jx0 + fx * 0.22, jy, jz0 + fz * 0.22, 0, 1, 0, 0, 1)
-        const b0 = tp.joints.vertex(jx1 - fx * 0.22, jy, jz1 - fz * 0.22, 0, 1, 0, jw / 0.9, 0)
-        const b1 = tp.joints.vertex(jx1 + fx * 0.22, jy, jz1 + fz * 0.22, 0, 1, 0, jw / 0.9, 1)
+        const jyL = jy - bank.cantAt(e, s) * (jw / 2), jyR = jy + bank.cantAt(e, s) * (jw / 2) // K2
+        const a0 = tp.joints.vertex(jx0 - fx * 0.22, jyL, jz0 - fz * 0.22, 0, 1, 0, 0, 0)
+        const a1 = tp.joints.vertex(jx0 + fx * 0.22, jyL, jz0 + fz * 0.22, 0, 1, 0, 0, 1)
+        const b0 = tp.joints.vertex(jx1 - fx * 0.22, jyR, jz1 - fz * 0.22, 0, 1, 0, jw / 0.9, 0)
+        const b1 = tp.joints.vertex(jx1 + fx * 0.22, jyR, jz1 + fz * 0.22, 0, 1, 0, jw / 0.9, 1)
         tp.joints.quad(a0, b0, a1, b1)
       }
       // 頭部（梁）: K1 で張り出し形（上端が長く下端が絞れた台形＋天端
       // リップ）にした。長さは従来どおり across+2.4（リップ分だけ判定を
       // 0.15m広げる）。下の道路の上に出て車に当たりそうな高さ（梁の
       // 下端から4.5m以内に路面がある）所では付けない。十分に高ければ付ける
-      const cap = pierCapPlan(across, pierShaftAcross(kind, across))
+      // K3: 頭部も太さに合わせて少し長くする（下の道路との判定は lipLength で行う）
+      const cap = pierCapPlan(across * pierScale, pierShaftAcross(kind, across))
       const beamHalf = cap.lipLength / 2
       const beamBlocked = this.layout.occupancy.overlaps(
         x, z, fx, fz, 1.3, rx[i], rz[i], beamHalf, y - SLAB - cap.height - 4.5, y - SLAB, e.id)
       if (!beamBlocked && h > 2.2) {
         tp.beams.addRgb(
           x, y - SLAB - cap.height / 2, z, yaw(i),
-          cap.thickness, cap.height, cap.length, ...tint.cap,
+          cap.thickness * pierScale, cap.height, cap.length, ...tint.cap,
         )
         if (detail) {
           // 天端リップ（張り出し板）。同じインスタンス列・同じ描画命令
           tp.beams.addRgb(
             x, y - SLAB - cap.lipHeight / 2 + 0.02, z, yaw(i),
-            cap.lipThickness, cap.lipHeight, cap.lipLength, ...tint.cap,
+            cap.lipThickness * pierScale, cap.lipHeight, cap.lipLength, ...tint.cap,
           )
         }
       }
       // 排水管（橋脚の脇を床版から地面まで下りる縦樋）
       const pipeOff = across / 2 - 0.32
       tp.pipes.add(
-        x + fx * 1.18 + rx[i] * pipeOff, gy + h / 2, z + fz * 1.18 + rz[i] * pipeOff,
+        x + fx * 1.18 * pierScale + rx[i] * pipeOff, gy + h / 2, z + fz * 1.18 * pierScale + rz[i] * pipeOff,
         yaw(i), 0.22, h, 0.22,
       )
+    }
+    for (let s = Math.ceil(startS / pillarStep) * pillarStep; (motorway || e.bridge) && !tunnel && s < endS; s += pillarStep) {
+      addPier(s, false)
+    }
+    // K3: 高画質以上・登録半径にかかる piece だけ追加候補を試す。候補は
+    // 位置そのものが入る piece が担当する（36m格子の橋脚にぶら下げると
+    // piece 境界を跨いだ追加分が欠けるため）。実際に置くかは addPier 内の
+    // 効き・間隔判定（登録間隔の倍数位置だけが残る）
+    if ((motorway || e.bridge) && !tunnel && heroNear && this.heroJctQuality === 'high') {
+      for (let s = Math.ceil(startS / 6) * 6; s < endS; s += 6) {
+        if (s % pillarStep !== 0) addPier(s, true)
+      }
     }
 
     // ---- マンホール・排水溝の蓋・視線誘導標（細部。近いタイルだけ描く） ----
@@ -4286,14 +4368,14 @@ export class RoadBuilder {
         if (hash01(e.id, 71, Math.round(s / 55)) > 0.72) continue
         const lat = (hash01(e.id, 72, Math.round(s / 55)) - 0.5) * Math.max(e.width - 2.4, 0.5)
         this.net.sample(e, s, lat, smp)
-        tp.manholes.add(smp.x, smp.y + 0.045, smp.z, 0, 1, 1, 1)
+        tp.manholes.add(smp.x, smp.y + bank.cantAt(e, s) * lat + 0.045, smp.z, 0, 1, 1, 1) // K2
       }
       // 排水溝の蓋は路面テクスチャのグレーチング（5m おき、2.2m 位置）に重ねる
       if (e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary') {
         for (let s = Math.ceil((startS - 2.45) / 20) * 20 + 2.45; s < endS; s += 20) {
           for (const side of [-1, 1]) {
             this.net.sample(e, s, side * (hw - 0.25), smp)
-            tp.grates.add(smp.x, smp.y + 0.04, smp.z, Math.atan2(-smp.dz, smp.dx), 0.52, 1, 0.42)
+            tp.grates.add(smp.x, smp.y + bank.cantAt(e, s) * side * (hw - 0.25) + 0.04, smp.z, Math.atan2(-smp.dz, smp.dx), 0.52, 1, 0.42) // K2
           }
         }
       }
@@ -4312,7 +4394,7 @@ export class RoadBuilder {
         this.net.sample(e, s, wall - side * 0.14, smp)
         const orange = reflectorColorForSide(side) === 'orange' // 左白・右橙
         tp.delineators.add(
-          smp.x, smp.y + PARAPET + 0.3, smp.z, Math.atan2(-smp.dz, smp.dx), 0.09, 0.6, 0.17,
+          smp.x, smp.y + bank.cantAt(e, s) * (wall - side * 0.14) + PARAPET + 0.3, smp.z, Math.atan2(-smp.dz, smp.dx), 0.09, 0.6, 0.17,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
@@ -4336,10 +4418,10 @@ export class RoadBuilder {
         const wall = side > 0 ? lay.wallR[i] : lay.wallL[i]
         if (Number.isNaN(wall)) continue
         this.net.sample(e, s, wall - side * 0.18, smp)
-        tp.roadsideGear.add(smp.x, smp.y + 1.5, smp.z, 0, 0.09, 2.2, 0.09, GEAR_GALV)
+        tp.roadsideGear.add(smp.x, smp.y + bank.cantAt(e, s) * (wall - side * 0.18) + 1.5, smp.z, 0, 0.09, 2.2, 0.09, GEAR_GALV) // K2
         this.net.sample(e, s - 0.08, wall - side * 0.18, smp)
         const list = dh > 0 ? tp.curveFacesL : tp.curveFacesR
-        list.add(smp.x, smp.y + 2.15, smp.z, Math.atan2(-smp.dx, -smp.dz), 0.95, 0.95, 1)
+        list.add(smp.x, smp.y + bank.cantAt(e, s) * (wall - side * 0.18) + 2.15, smp.z, Math.atan2(-smp.dx, -smp.dz), 0.95, 0.95, 1) // K2
       }
     }
     // ---- 路面補修デカール（37m周期。基底テクスチャ20m周期とずらす） ----
@@ -4354,8 +4436,8 @@ export class RoadBuilder {
         this.net.sample(e, s, lat, smp)
         const v = 0.82 + structureHash(e.id, 304, k) * 0.3
         tp.roadPatches.addRgb(
-          smp.x, smp.y + yOff + 0.02, smp.z, Math.atan2(-smp.dz, smp.dx), len, 1, wid,
-          v, v, v, Math.atan(smp.grade),
+          smp.x, smp.y + bank.cantAt(e, s) * lat + yOff + 0.02, smp.z, Math.atan2(-smp.dz, smp.dx), len, 1, wid,
+          v, v, v, Math.atan(smp.grade), -Math.atan(bank.cantAt(e, s)), // K2: バンクに沿わせる
         )
       }
     }
@@ -4380,16 +4462,16 @@ export class RoadBuilder {
         if (Number.isNaN(wall)) continue
         this.net.sample(e, sPos, wall + 0.05, smp)
         const yawP = Math.atan2(-smp.dz, smp.dx)
-        tp.phones.add(smp.x, smp.y + PARAPET + 0.55, smp.z, yawP, 0.34, 1.1, 0.62)
+        tp.phones.add(smp.x, smp.y + bank.cantAt(e, sPos) * (wall + 0.05) + PARAPET + 0.55, smp.z, yawP, 0.34, 1.1, 0.62) // K2
         this.net.sample(e, sPos - 0.2, wall + 0.05, smp)
-        tp.phoneSigns.add(smp.x, smp.y + PARAPET + 0.62, smp.z, signYaw(), 0.56, 0.72, 1)
+        tp.phoneSigns.add(smp.x, smp.y + bank.cantAt(e, sPos) * (wall + 0.05) + PARAPET + 0.62, smp.z, signYaw(), 0.56, 0.72, 1) // K2
       }
       // 距離標（右側の壁面、100m間隔）と壁面反射板（48m間隔、低い位置）
       for (const sPos of positionsInRange(startS, endS, EQUIPMENT_STEP.distanceMarker, 30, 0)) {
         const wall = wallAt(sPos, 1)
         if (Number.isNaN(wall)) continue
         this.net.sample(e, sPos, wall - 0.08, smp)
-        tp.distanceMarkers.add(smp.x, smp.y + 0.78, smp.z, signYaw(), 0.34, 0.46, 1)
+        tp.distanceMarkers.add(smp.x, smp.y + bank.cantAt(e, sPos) * (wall - 0.08) + 0.78, smp.z, signYaw(), 0.34, 0.46, 1) // K2
       }
       for (const sPos of positionsInRange(startS, endS, EQUIPMENT_STEP.wallReflector, 12, 0)) {
         const side = Math.round(sPos / EQUIPMENT_STEP.wallReflector) % 2 === 0 ? -1 : 1
@@ -4398,7 +4480,7 @@ export class RoadBuilder {
         this.net.sample(e, sPos, wall - side * 0.06, smp)
         const orange = reflectorColorForSide(side) === 'orange' // 左白・右橙
         tp.wallReflectors.add(
-          smp.x, smp.y + 0.62, smp.z, Math.atan2(-smp.dz, smp.dx), 0.05, 0.16, 0.22,
+          smp.x, smp.y + bank.cantAt(e, sPos) * (wall - side * 0.06) + 0.62, smp.z, Math.atan2(-smp.dz, smp.dx), 0.05, 0.16, 0.22,
           orange ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
         )
       }
@@ -4408,7 +4490,7 @@ export class RoadBuilder {
           const wall = wallAt(sPos, side)
           if (Number.isNaN(wall)) continue
           this.net.sample(e, sPos, wall - side * 0.05, smp)
-          tp.scuppers.add(smp.x, smp.y + 0.14, smp.z, Math.atan2(-smp.dz, smp.dx), 0.06, 0.22, 0.5)
+          tp.scuppers.add(smp.x, smp.y + bank.cantAt(e, sPos) * (wall - side * 0.05) + 0.14, smp.z, Math.atan2(-smp.dz, smp.dx), 0.06, 0.22, 0.5) // K2
         }
       }
       // 路面の進行方向矢印（本線は約300m間隔で各車線。分岐手前の既存矢印とは別に
@@ -4419,7 +4501,7 @@ export class RoadBuilder {
           for (const lat of laneCenters(e.width, e.lanes, e.oneway, 3.5, 1)) {
             this.net.sample(e, sPos, lat, smp)
             const roadYaw = Math.atan2(-smp.dz, smp.dx)
-            tp.arrows.add(smp.x, smp.y + yOff + 0.018, smp.z, roadYaw - Math.PI / 2, 1.5, 1, 4.6)
+            tp.arrows.add(smp.x, smp.y + bank.cantAt(e, sPos) * lat + yOff + 0.018, smp.z, roadYaw - Math.PI / 2, 1.5, 1, 4.6) // K2
           }
         }
       }
@@ -4428,7 +4510,7 @@ export class RoadBuilder {
       for (const nose of goreNoses(lay.zebra0, lay.zebra1, e.cum)) {
         if (nose.s < startS || (nose.s >= endS && b < e.pointCount - 1)) continue
         this.net.sample(e, nose.s, nose.centerLat, smp)
-        tp.drums.add(smp.x, smp.y + yOff + 0.48, smp.z, 0, 1, 1, 1)
+        tp.drums.add(smp.x, smp.y + bank.cantAt(e, nose.s) * nose.centerLat + yOff + 0.48, smp.z, 0, 1, 1, 1) // K2
       }
       // 電光掲示板（門型。両側に壁があり直線に近い所だけ、約1.2km間隔。
       // 表示は一般的な注意喚起のみで、渋滞・規制などの交通情報は偽らない）
@@ -4450,19 +4532,19 @@ export class RoadBuilder {
           const rxv = -smp.dz, rzv = smp.dx
           for (const wall of [wallL, wallR]) {
             tp.vmsPosts.add(
-              smp.x + rxv * wall, smp.y + PARAPET + 3.1, smp.z + rzv * wall,
+              smp.x + rxv * wall, smp.y + bank.cantAt(e, sPos) * wall + PARAPET + 3.1, smp.z + rzv * wall, // K2
               yawV, 0.34, 6.2, 0.34,
             )
           }
           const mid = (wallL + wallR) / 2
-          tp.vmsBoards.add(smp.x + rxv * mid, smp.y + 6.1, smp.z + rzv * mid, yawV, 0.32, 1.7, span)
+          tp.vmsBoards.add(smp.x + rxv * mid, smp.y + bank.cantAt(e, sPos) * mid + 6.1, smp.z + rzv * mid, yawV, 0.32, 1.7, span) // K2
           this.net.sample(e, sPos, mid, smp)
           // 板の前面（進行方向の手前側）に表示面を貼る
           const fx = smp.dx, fz = smp.dz
           const vmsMessage = vmsMessageForHash(roadHash01(e.id, 604, Math.round(sPos / EQUIPMENT_STEP.messageSign)))
           const vmsList = vmsMessage === '車間距離' ? tp.vmsSignsB : vmsMessage === '前方注意' ? tp.vmsSignsC : tp.vmsSigns
           vmsList.add(
-            smp.x - fx * 0.18, smp.y + 6.1, smp.z - fz * 0.18,
+            smp.x - fx * 0.18, smp.y + bank.cantAt(e, sPos) * mid + 6.1, smp.z - fz * 0.18, // K2
             Math.atan2(-fx, -fz), Math.min(span - 0.6, 11), 1.5, 1,
           )
         }
@@ -4484,7 +4566,7 @@ export class RoadBuilder {
           if (!roadsideFixtureAllowed(stud.lat, extL, extR, z0, z1)) continue
           this.net.sample(e, sPos, stud.lat, smp)
           tp.roadStuds.add(
-            smp.x, smp.y + yOff + 0.026, smp.z, Math.atan2(-smp.dz, smp.dx),
+            smp.x, smp.y + bank.cantAt(e, sPos) * stud.lat + yOff + 0.026, smp.z, Math.atan2(-smp.dz, smp.dx),
             0.18, 0.035, 0.18,
             stud.color === 'orange' ? REFLECTOR_ORANGE : REFLECTOR_WHITE,
           )
@@ -4503,7 +4585,7 @@ export class RoadBuilder {
             this.net.sample(e, sPos, lat, smp)
             const roadYaw = Math.atan2(-smp.dz, smp.dx)
             tp.arrows.add(
-              smp.x, smp.y + yOff + 0.018, smp.z,
+              smp.x, smp.y + bank.cantAt(e, sPos) * lat + yOff + 0.018, smp.z, // K2
               roadYaw - Math.PI / 2 + (dir < 0 ? Math.PI : 0), 1.3, 1, 4.0,
             )
           }
@@ -4596,7 +4678,7 @@ export class RoadBuilder {
           !motorway && !e.bridge &&
           (junctionsOf(this.net).contains(px, pz, 0.3) ||
             (medianSide ? Math.min(s - e.cum[0], e.cum[e.pointCount - 1] - s) < MEDIAN_OPENING : roadsideBlock(this.net, px, pz) === 'median')))
-        const baseY = motorway ? y + PARAPET : y + (walk > 0 ? 0.15 : 0)
+        const baseY = (motorway ? y + PARAPET : y + (walk > 0 ? 0.15 : 0)) + bank.cantAt(e, s) * side * w // K2: 柱の足元はバンクした壁天端/歩道に合わせる
         const poleH = motorway ? 7.5 : minor ? 5.5 : 8.5
         const color = motorway ? LAMP_WARM : hash01(e.id, 81, k) < 0.18 ? LAMP_SODIUM : LAMP_WHITE
         if (!medianLamps && !noPole) {
@@ -4636,8 +4718,9 @@ export class RoadBuilder {
           // 両側に街灯がある道は左右の光だまりが道の真ん中で重なるので、1つずつは弱める
           const c = poolDim.copy(color).multiplyScalar(mul * (both ? 0.62 : 1))
           tp.pools.add(
-            poolSmp.x, poolSmp.y + 0.06, poolSmp.z, Math.atan2(-poolSmp.dz, poolSmp.dx),
+            poolSmp.x, poolSmp.y + bank.cantAt(e, ss) * side * poolLat + 0.06, poolSmp.z, Math.atan2(-poolSmp.dz, poolSmp.dx),
             Math.max(lampSpacing, lampStep * 0.6) * 0.95, 1, across, c, Math.atan(poolSmp.grade),
+            -Math.atan(bank.cantAt(e, ss)), // K2: 光だまりもバンクに沿わせる
           )
         }
       }
@@ -4660,7 +4743,7 @@ export class RoadBuilder {
           const px = e.xs[i] + (e.xs[i + 1] - e.xs[i]) * t + rxi * m
           const pz = e.zs[i] + (e.zs[i + 1] - e.zs[i]) * t + rzi * m
           const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
-          const baseY = y + MEDIAN_CURB
+          const baseY = y + bank.cantAt(e, s) * m + MEDIAN_CURB // K2
           const poleH = 9.5
           const ry = yaw(i)
           tp.poles.add(px, baseY + poleH / 2, pz, ry, 1.15, poleH, 1.15)
@@ -4707,7 +4790,7 @@ export class RoadBuilder {
         // 判定境界（壁位置）より内側への突出は板厚ぶんの最小限にする
         const off = wall - side * 0.02
         const list = dir === 'L' ? tp.chevronL : tp.chevronR
-        list.add(cx + rx[i] * off, y + PARAPET + 0.3, cz + rz[i] * off, yaw(i) + side * (Math.PI / 2), 0.08, 0.75, 2.0)
+        list.add(cx + rx[i] * off, y + bank.cantAt(e, s) * off + PARAPET + 0.3, cz + rz[i] * off, yaw(i) + side * (Math.PI / 2), 0.08, 0.75, 2.0) // K2
       }
     }
   }

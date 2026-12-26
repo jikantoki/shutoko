@@ -69,6 +69,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoadNetwork, junctionsOf, roadsideBlock, type Edge } from '@shutoko/shared'
 import { WALL_GAP, type RoadLayout } from './RoadLayout.ts'
 import { drawJctAdvance, drawJctMain, jctName, jctSignAt, type SignArrow, type SignRow } from './jctSigns.ts'
+// K3 ヒーローJCT: 緑看板の位置上書き（heroJct.ts。登録簿の半径内・高画質以上だけ）
+import { HERO_JCT_SITES } from './landmarkRegistry.ts'
+import {
+  heroJctGuideSignShift, heroJctOverrideAt, type HeroJctQuality,
+} from './heroJct.ts'
 import { guidePxPerM, textureFactor } from './textureMemory.ts'
 import {
   exitGuidableFromAny,
@@ -289,6 +294,8 @@ export interface GuideSignsOptions {
   focus?: { x: number; z: number; front?: { x: number; z: number } | null }
   /** 時刻取得（テスト用） */
   now?: () => number
+  /** K3 ヒーローJCT上書きの画質段階（計画時に効く。既定 off） */
+  heroJctQuality?: HeroJctQuality
 }
 
 /** 生成の進捗・残作業・実測値。pendingWork は最終読み込みの残作業へ足せる件数 */
@@ -409,6 +416,8 @@ export class GuideSigns {
   private focusFront: { x: number; z: number } | null = null
   private pendingMeshCount = 0
   private lastDetailRadius = 900
+  /** K3 ヒーローJCT上書きの画質段階（計画済み標識は動かさず、以後の計画に効く） */
+  private heroJctQuality: HeroJctQuality = 'off'
   private maxCreateMs = 0
   /** addEdges の重複投入防止（同じ中心・半径が待ち行列にある間は足さない） */
   private queuedAddEdges = new Set<string>()
@@ -426,6 +435,7 @@ export class GuideSigns {
     this.nowFn = options.now ?? (() => performance.now())
     this.queue = new GuideSignJobQueue(this.nowFn)
     this.loadingBudgetMs = options.loadingBudgetMs ?? 4
+    this.heroJctQuality = options.heroJctQuality ?? 'off'
     this.budgetMs = options.budgetMs ?? 1.2
     this.meshBudgetMs = options.meshBudgetMs ?? 1.2
     this.autoStart = options.autoStart !== false
@@ -695,7 +705,30 @@ export class GuideSigns {
    * （予告と本標識は距離が離れているので通常は当たらない）。
    * 置けたら true、間引いたら false
    */
+  /**
+   * K3 ヒーローJCT上書きの画質段階。計画済みの標識は動かさないため、
+   * 画質変更後に計画される分（addEdges 等）から効く。起動時の段階は
+   * Game がコンストラクタの heroJctQuality で渡す（essential hook）。
+   */
+  setHeroJctQuality(q: HeroJctQuality): void {
+    this.heroJctQuality = q
+  }
+
   private addSpecCrowd(spec: Spec): boolean {
+    // K3 ヒーローJCT内（高画質以上）の緑看板は、分岐の鼻先や遮音壁に
+    // 隠れにくいよう進行方向の手前へ少し寄せる（移動量は登録値×効きで
+    // 上限つき。重なり間引きは移動後の位置で判定する。トンネル内の
+    // 小型看板は天井・壁との関係があるため動かさない。勾配・カーブに
+    // 沿った高さ・横位置の補正はしない近似で、移動量は最大8m級に抑える）
+    if (spec.kind === 'green' && !spec.tunnel && this.heroJctQuality === 'high') {
+      const shift = heroJctGuideSignShift(
+        heroJctOverrideAt(HERO_JCT_SITES, spec.x, spec.z, this.heroJctQuality))
+      if (shift > 0) {
+        // yaw = atan2(-dz, dx) なので進行方向は (cos yaw, -sin yaw)
+        spec.x -= Math.cos(spec.yaw) * shift
+        spec.z += Math.sin(spec.yaw) * shift
+      }
+    }
     this.crowdCounts.checked++
     const priority = spec.priority ?? 0
     const losers: Spec[] = []

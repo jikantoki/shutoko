@@ -27,7 +27,14 @@ import { TileDedup, tileCenterDistance, tileKeyAt, tilesInRadius } from './tileR
 import { landuseTexture } from './textures.ts'
 import { releaseAfterUpload } from './gpuOnly.ts'
 import { landUseVertexTint } from './natureMath.ts'
+import {
+  logisticsCaps,
+  planLogistics,
+  type LogisticsQualityLevel,
+} from './logisticsPlan.ts'
 import type { Terrain } from './Terrain.ts'
+
+export type { LogisticsQualityLevel } from './logisticsPlan.ts'
 
 /** テクスチャ1枚が何m分か */
 const TILE_M = 24
@@ -168,15 +175,23 @@ function distToEdge(pts: number[], x: number, z: number, limit = Infinity): numb
 }
 
 /**
- * 工業・倉庫用地（カテゴリ2）の大きな面にコンテナ積みとクレーン風
- * フレームを置く（従来どおり推定配置）。タイル単位で構築するため
- * 上限もタイル単位（従来の全域上限3500個・40基に対し、近傍タイル
- * 約29枚で同程度に収まるよう1タイル900個・6基）。
+ * 工業・倉庫用地（カテゴリ2）の大きな面にヤード部品を置く（推定配置）。
+ * タイル単位で構築するため上限もタイル単位（従来の全域上限3500個・40基に
+ * 対し、近傍タイル約29枚で同程度に収まるよう1タイル900個・6基）。
+ *
+ * mode='generic' は従来の32m格子コンテナ積み（低画質用）。
+ * mode='logistics' は K10（2026-12-26）: 面の最長辺を倉庫前面として
+ * ドック列・トラック・前面平行コンテナ列・作業車両を置く
+ * （logisticsPlan.ts。中画質以上だけ表示。建物 style 16 はシェーダー内
+ * 判定でここからは読めないため前面は landuse 面からの推定）。
+ * 物流配置が何も置けなかった面は格子配置で補う。クレーンは両モード共通。
  */
 function buildYards(
   data: CompactLandUse,
   owned: ReadonlySet<number>,
   terrain: Terrain | null,
+  mode: 'generic' | 'logistics' = 'generic',
+  level: LogisticsQualityLevel = 'mid',
 ): YardPart[] {
   const parts: YardPart[] = []
   const palette = [0x2456a6, 0xb03a2e, 0x2e7d5b, 0xc96a1e, 0x6b7280, 0x7a3b69, 0x1f7a8c, 0x8c6d1f].map(
@@ -184,6 +199,10 @@ function buildYards(
   )
   let containers = 0
   let cranes = 0
+  const caps = logisticsCaps(level) ?? logisticsCaps('mid')!
+  let berthsLeft = caps.berths
+  let trucksLeft = caps.trucks
+  let vehiclesLeft = caps.vehicles
   for (const i of owned) {
     if (data.k[i] !== 2 || data.offsets[i + 1] - data.offsets[i] < 4) continue
     const pts = polyPts(data, i)
@@ -208,14 +227,47 @@ function buildYards(
       }
     }
     const area = Math.abs(area2) / 2
-    if (area < 12000 || maxX - minX < 70 || maxZ - minZ < 70) continue
+    const genericEligible = area >= 12000 && maxX - minX >= 70 && maxZ - minZ >= 70
+    if (!genericEligible && mode === 'generic') continue
     const cx = (minX + maxX) / 2
     const cz = (minZ + maxZ) / 2
     const cos = Math.cos(-longYaw)
     const sin = Math.sin(-longYaw)
+    // K10: 前面整列の物流配置。置けたら格子配置はしない（置換）。
+    // 置けなかった面だけ従来の格子で補う（補完）
+    let logisticsPlaced = false
+    if (mode === 'logistics') {
+      const plan = planLogistics(pts, {
+        containers: Math.max(0, caps.containers - containers),
+        berths: berthsLeft,
+        trucks: trucksLeft,
+        vehicles: vehiclesLeft,
+        density: caps.density,
+      })
+      if (plan.parts.length > 0) {
+        logisticsPlaced = true
+        containers += plan.counts.containers
+        berthsLeft -= plan.counts.berths
+        trucksLeft -= plan.counts.trucks
+        vehiclesLeft -= plan.counts.vehicles
+        for (const p of plan.parts) {
+          parts.push({
+            x: p.x,
+            y: (terrain?.sample(p.x, p.z) ?? 0) + p.yOff,
+            z: p.z,
+            yaw: p.yaw,
+            sx: p.sx,
+            sy: p.sy,
+            sz: p.sz,
+            color: new THREE.Color(p.color),
+          })
+        }
+      }
+    }
+    if (!genericEligible) continue
     for (
       let gx = -Math.floor((maxX - minX) / 64) * 32;
-      gx <= (maxX - minX) / 2 && containers < 900;
+      !logisticsPlaced && gx <= (maxX - minX) / 2 && containers < 900;
       gx += 32
     ) {
       for (
@@ -371,6 +423,9 @@ export class LandUse {
   })
   private disposed = false
   private tickCount = 0
+  /** K10 物流配置の画質（中以上で logistics、低・lite で generic を表示） */
+  private yardLevel: LogisticsQualityLevel = 'mid'
+  private yardLite = false
 
   private constructor(
     private source: Source,
@@ -422,6 +477,24 @@ export class LandUse {
   /** 最終処理ダイアログ用: 取得・構築待ちタイル数（Environment への接続は未実施） */
   get pendingWork(): number {
     return this.queue.length + this.fetching.size
+  }
+
+  /**
+   * K10 の画質ゲート。中以上・lite でないとき前面整列の物流配置、
+   * それ以外は従来の格子配置を表示する。両モードともタイル構築時に
+   * 作って表示だけ切り替える（構築済みタイルの密度は構築時の画質の
+   * まま。K6 の歩道舗装と同じ扱い）。
+   */
+  setQuality(level: LogisticsQualityLevel, lite = false): void {
+    this.yardLevel = level
+    this.yardLite = lite
+    const logistics = logisticsCaps(level, lite) !== null
+    for (const group of this.resident.values()) {
+      for (const child of group.children) {
+        const mode = child.userData.yardMode as string | undefined
+        if (mode) child.visible = logistics ? mode === 'logistics' : mode === 'generic'
+      }
+    }
   }
 
   /** 常駐タイル数（上限 MAX_RESIDENT_TILES） */
@@ -578,8 +651,12 @@ export class LandUse {
       mesh.receiveShadow = true
       group.add(mesh)
     }
-    const parts = buildYards(data, owned, this.terrain)
-    if (parts.length > 0) {
+    // ヤード部品は generic（低画質）と logistics（K10・中以上）の両方を作り、
+    // setQuality で表示を切り替える（各1描画命令/タイル）
+    const logisticsOn = logisticsCaps(this.yardLevel, this.yardLite) !== null
+    for (const mode of ['generic', 'logistics'] as const) {
+      const parts = buildYards(data, owned, this.terrain, mode, this.yardLevel)
+      if (parts.length === 0) continue
       const mesh = new THREE.InstancedMesh(this.yardGeo, this.yardMat, parts.length)
       const m4 = new THREE.Matrix4()
       const q = new THREE.Quaternion()
@@ -600,6 +677,8 @@ export class LandUse {
       mesh.computeBoundingSphere()
       mesh.castShadow = true
       mesh.receiveShadow = true
+      mesh.userData.yardMode = mode
+      mesh.visible = logisticsOn ? mode === 'logistics' : mode === 'generic'
       group.add(mesh)
     }
     this.resident.set(key, group)

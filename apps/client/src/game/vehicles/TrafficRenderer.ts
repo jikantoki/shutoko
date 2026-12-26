@@ -40,11 +40,13 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createAtlasPlateMaterial, plateIndexFor } from './plateAtlas.ts'
+import { DRL_NEAR_M, drlIntensity } from './vehicleDetailPolicy.ts'
 import { mobFlashDone, mobFlashLit, mobHeadsVisible } from './mobFlash.ts'
 import { clusterSimplify } from './lodGeometry.ts'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Obstacle } from './PlayerCar.ts'
 import { MAX_LEAD, MobMotion, type MobPose } from './mob/mobMotion.ts'
+import { bankingFor } from '../world/roadBanking.ts' // K2 バンク
 import { ackermann, mobSpec, type MobSpec } from './mob/mobSpec.ts'
 import { BEAM_RANGE, MobHeadlights } from './mob/mobHeadlights.ts'
 import { contactShadowAlpha, contactShadowScale, nextFarState, nextPlateState, } from './mob/mobLod.ts'
@@ -307,6 +309,8 @@ interface TypeMeshes {
   lights: Part
   /** ヘッドライト（車ごとの色） */
   heads: Part
+  /** DRL（K14。近距離90m以内の MOB だけ。昼も点く） */
+  drl: Part
   /** フォグランプ（付いている車だけ） */
   fog: Part
   /** ウィンカー・ハザード（左・右。前後とドアミラー。点滅の消灯時は潰して出さない） */
@@ -322,6 +326,7 @@ interface TypeMeshes {
   fogCount: number
   /** 点いているヘッドライト・ウィンカー（左・右）の数（点いている分だけ詰める） */
   headCount: number
+  drlCount: number
   indLCount: number
   indRCount: number
   /** 詰めたホイールの数（近い車の分だけ。count とは別に数える） */
@@ -471,6 +476,8 @@ export class TrafficRenderer {
   private brakeOff = new THREE.Color(1, 1, 1)
   private tailOff = new THREE.Color(0.1, 0.1, 0.1)
   private lightsOn = true
+  /** 高画質（carDetail）か。K14 の DRL は近距離 MOB でも高画質だけ */
+  private heroDetailOn = false
   /** 遠くの車の簡略モデル（車体＋ガラス＋タイヤ）と灯火。全車種を1つずつの BatchedMesh で描く */
   private farBody: THREE.BatchedMesh | null = null
   private farLights: THREE.BatchedMesh | null = null
@@ -576,10 +583,11 @@ export class TrafficRenderer {
       const lights = new THREE.InstancedMesh(geo.lights, this.lightsMat, capacity)
       const rearGlass = new THREE.InstancedMesh(geo.rearGlass, this.rearGlassMat, capacity)
       const heads = new THREE.InstancedMesh(geo.heads, this.lightsMat, capacity)
+      const drl = new THREE.InstancedMesh(geo.drl, this.lightsMat, capacity)
       const fog = new THREE.InstancedMesh(geo.fog, this.lightsMat, capacity)
       const indicatorsL = new THREE.InstancedMesh(geo.indicatorsL, this.lightsMat, capacity)
       const indicatorsR = new THREE.InstancedMesh(geo.indicatorsR, this.lightsMat, capacity)
-      for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, fog, indicatorsL, indicatorsR]) {
+      for (const m of [body, wheels, rearWheels, glass, lights, rearGlass, heads, drl, fog, indicatorsL, indicatorsR]) {
         // 中身は毎フレーム入れ替わるので、finish で表示範囲の boundingSphere を
         // 更新する（車種ごとに視錐台・影カメラで切れる）
         m.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0)
@@ -593,13 +601,14 @@ export class TrafficRenderer {
       lights.setColorAt(0, new THREE.Color())
       rearGlass.setColorAt(0, new THREE.Color())
       heads.setColorAt(0, new THREE.Color())
+      drl.setColorAt(0, new THREE.Color())
       fog.setColorAt(0, new THREE.Color())
-      body.count = wheels.count = rearWheels.count = glass.count = lights.count = rearGlass.count = heads.count = fog.count = indicatorsL.count = indicatorsR.count = 0
+      body.count = wheels.count = rearWheels.count = glass.count = lights.count = rearGlass.count = heads.count = drl.count = fog.count = indicatorsL.count = indicatorsR.count = 0
       body.castShadow = true
       glass.renderOrder = 2
       rearGlass.renderOrder = 2
-      this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR)
-      const parts = [body, wheels, rearWheels, glass, rearGlass, lights, heads, fog, indicatorsL, indicatorsR].map(makePart)
+      this.root.add(body, wheels, rearWheels, glass, rearGlass, lights, heads, drl, fog, indicatorsL, indicatorsR)
+      const parts = [body, wheels, rearWheels, glass, rearGlass, lights, heads, drl, fog, indicatorsL, indicatorsR].map(makePart)
       this.meshes.push({
         geo,
         capacity,
@@ -611,15 +620,17 @@ export class TrafficRenderer {
         glass: parts[3],
         lights: parts[5],
         heads: parts[6],
-        fog: parts[7],
-        indicatorsL: parts[8],
-        indicatorsR: parts[9],
+        drl: parts[7],
+        fog: parts[8],
+        indicatorsL: parts[9],
+        indicatorsR: parts[10],
         parts,
         caliper: makeUpload(caliper),
         pedal: makeUpload(pedal),
         count: 0,
         fogCount: 0,
         headCount: 0,
+        drlCount: 0,
         indLCount: 0,
         indRCount: 0,
         wheelCount: 0,
@@ -899,6 +910,7 @@ export class TrafficRenderer {
     // uniform は全車共通なので自車・他プレイヤーにも同じゲートが効く。
     // 距離フェードはシェーダー側（45〜90m）で、毎フレーム計算は増えない
     setTyreArchDetailEnabled(on)
+    this.heroDetailOn = on
   }
 
   /** 低画質ではホイールの描画とタイヤの回転を省略する */
@@ -1025,8 +1037,11 @@ export class TrafficRenderer {
     }
     if (best < 0) return null
     const e = this.net.allEdgeById(snap.edge[best])!
-    const smp = this.net.sample(e, snap.s[best], RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1)), this.sample)
-    return { id: snap.id[best], x: smp.x, y: smp.y, z: smp.z, v: snap.v[best], type: snap.type[best], s: bestS }
+    const lat = RoadNetwork.laneOffset(e, Math.min(snap.lanePos[best], e.simLanes - 1))
+    const smp = this.net.sample(e, snap.s[best], lat, this.sample)
+    // K2: バンクした路面の高さ
+    const y = smp.y + bankingFor(this.net).cantAt(e, snap.s[best]) * lat
+    return { id: snap.id[best], x: smp.x, y, z: smp.z, v: snap.v[best], type: snap.type[best], s: bestS }
   }
 
   /** MOB にパッシングさせる（pattern はクラクションと同じ [点灯秒, 消灯秒, ...]。now は Game の時刻） */
@@ -1081,7 +1096,7 @@ export class TrafficRenderer {
     this.lastUpdate = now
     if (this.optsCache.size > 20000) this.optsCache.clear()
     for (const m of this.meshes) {
-      m.count = m.fogCount = m.wheelCount = m.rearWheelCount = m.headCount = m.indLCount = m.indRCount = 0
+      m.count = m.fogCount = m.wheelCount = m.rearWheelCount = m.headCount = m.drlCount = m.indLCount = m.indRCount = 0
       m.minX = m.minY = m.minZ = Infinity
       m.maxX = m.maxY = m.maxZ = -Infinity
     }
@@ -1245,7 +1260,7 @@ export class TrafficRenderer {
         }
       }
       const yaw = Math.atan2(-pose.dz, pose.dx)
-      this.e.set(pose.lean, yaw, Math.atan(pose.grade), 'YXZ')
+      this.e.set(pose.lean + pose.bank, yaw, Math.atan(pose.grade), 'YXZ') // K2: バンクはタイヤごと
       this.q.setFromEuler(this.e)
       this.p.set(pose.x, pose.y + 0.03, pose.z)
       this.m.compose(this.p, this.q, this.one)
@@ -1282,7 +1297,7 @@ export class TrafficRenderer {
       const opts = this.optionsOf(id, vt.name)
       // 車体側の行列（車高の分だけ車の上向きにずらし、荷重移動の分だけ傾ける。タイヤは地面に残る）
       if (pose.roll !== 0 || pose.pitch !== 0) {
-        this.e.set(pose.lean + pose.roll, yaw, Math.atan(pose.grade) + pose.pitch, 'YXZ')
+        this.e.set(pose.lean + pose.bank + pose.roll, yaw, Math.atan(pose.grade) + pose.pitch, 'YXZ') // K2
         this.q.setFromEuler(this.e)
       }
       this.up.set(0, 1, 0).applyQuaternion(this.q)
@@ -1356,6 +1371,15 @@ export class TrafficRenderer {
           h,
           flashing ? this.flashColor.copy(HEAD_COLORS[opts.head]).multiplyScalar(2.4) : HEAD_COLORS[opts.head],
         )
+      }
+      // DRL（K14）: 高画質・90m以内の近距離 MOB だけ。昼も点き、
+      // ヘッドライト点灯時（夜・トンネル）は減光する
+      if (this.heroDetailOn && d2 < DRL_NEAR_M * DRL_NEAR_M) {
+        const di = tm.drlCount++
+        writeMatrix(tm.drl, di, this.bm)
+        writeColor(tm.drl, di,
+          this.flashColor.copy(HEAD_COLORS[opts.head])
+            .multiplyScalar(drlIntensity(this.night01, lit || flashing)))
       }
       // ウィンカー・ハザード（点滅。車ごとに位相をずらす）
       if (ind !== 0) this.putIndicators(tm, ind, id, now, this.bm, pose)
@@ -1507,6 +1531,7 @@ export class TrafficRenderer {
     for (const m of this.meshes) {
       m.body.mesh.count = m.glass.mesh.count = m.lights.mesh.count = m.rearGlass.mesh.count = m.count
       m.heads.mesh.count = m.headCount
+      m.drl.mesh.count = m.drlCount
       m.indicatorsL.mesh.count = m.indLCount
       m.indicatorsR.mesh.count = m.indRCount
       m.wheels.mesh.count = m.wheelCount
@@ -1520,6 +1545,7 @@ export class TrafficRenderer {
       m.rearWheels.mesh.visible = m.rearWheelCount > 0
       m.heads.mesh.visible = mobHeadsVisible(this.lightsOn || m.headCount > 0, this.flashes.size, m.headCount)
       m.fog.mesh.visible = m.fogCount > 0
+      m.drl.mesh.visible = m.drlCount > 0
       // 表示範囲の boundingSphere（車の長さ・高さの分だけ広げる）
       if (m.count + m.indLCount + m.indRCount > 0) {
         const cx = (m.minX + m.maxX) / 2

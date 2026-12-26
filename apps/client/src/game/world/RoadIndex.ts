@@ -10,6 +10,7 @@
  * （エッジ番号順・区間番号順）なので、query の同点の選び方も変わらない。
  */
 import { junctionsOf, type Edge, type JunctionData, type RoadNetwork } from '@shutoko/shared'
+import { bankingFor } from './roadBanking.ts' // K2 バンク
 
 const CELL = 32
 
@@ -24,6 +25,8 @@ export interface RoadHit {
   /** 進行方向 */
   dx: number
   dz: number
+  /** K2: 横断勾配（dy/dlat、右が上がプラス）。y はこの傾き込み */
+  cant: number
 }
 
 export class RoadIndex {
@@ -103,6 +106,11 @@ export class RoadIndex {
     for (let i = 0; i < start.length; i++) start[i] *= 2
     this.start = start
     this.items = items
+  }
+
+  /** K2: エッジ距離 s の横断勾配（placeOn 用） */
+  cantAt(e: Edge, s: number): number {
+    return bankingFor(this.net).cantAt(e, s)
   }
 
   edge(id: number): Edge {
@@ -221,14 +229,16 @@ export class RoadIndex {
       const lateral = (x - px) * -dz + (z - pz) * dx
       const along = Math.hypot(x - px, z - pz)
       if (along > e.width / 2 + margin) continue
-      const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t
+      // K2: バンクした路面の高さ（中心高さ + cant * 横位置）。描画と同じ関数
+      const cant = bankingFor(this.net).cantAt(e, e.cum[i] + len * t)
+      const y = e.ys[i] + (e.ys[i + 1] - e.ys[i]) * t + cant * lateral
       const dy = Math.abs(y - nearY)
       if (dy > maxDy) continue
       // 高さを主、横距離を従にした点数（小さいほどよい）
       const score = dy * 2 + along * 0.5
       if (score >= bestScore) continue
       bestScore = score
-      best = { edge: e, y, s: e.cum[i] + len * t, lateral, dx, dz }
+      best = { edge: e, y, s: e.cum[i] + len * t, lateral, dx, dz, cant }
     }
     return best
   }

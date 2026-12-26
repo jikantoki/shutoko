@@ -19,6 +19,7 @@
  */
 import { lonLatToLocal } from '@shutoko/shared'
 import { LANDMARK_FIT, LARGE_FIT, type LandmarkFit } from './landmarkFit.ts'
+import type { HeroJctParams, HeroJctSite } from './heroJct.ts'
 
 export type LandmarkType =
   | 'tower' // 鉄骨格子の塔（東京タワー）
@@ -32,6 +33,7 @@ export type LandmarkType =
   | 'generic' // 汎用（色・高さ・看板文字だけ差し替え。駅舎・ビル・美術館・大学・区役所・商業施設）
   | 'stadium' // 競技場・ドーム球場（楕円のすり鉢＋屋根リング）
   | 'shrine' // 神社仏閣（鳥居＋本殿）
+  | 'jct' // ヒーローJCT（K3。専用形状は作らず、道路側の生成パラメータを半径内で上書きする。heroJct.ts）
 
 export interface Landmark {
   /** 表示名（README・確認用） */
@@ -51,6 +53,8 @@ export interface Landmark {
   hide?: [number, number]
   /** 橋型: 反対側の端の緯度経度と橋桁の高さ */
   bridge?: { lat2: number; lon2: number; deckY: number }
+  /** JCT型: 半径内の橋脚・桁・遮音壁・案内標識の上書きパラメータ（heroJct.ts） */
+  jct?: HeroJctParams
 }
 
 export const LANDMARKS: Landmark[] = [
@@ -78,6 +82,24 @@ export const LANDMARKS: Landmark[] = [
   { name: '東京都庁', type: 'twin-tower', lat: 35.6896, lon: 139.6922, height: 243, hide: [75, 75], nightColor: '#cfe4ff' },
   // 皇居（二重橋付近の石垣と櫓。敷地全体ではなく代表部だけ）
   { name: '皇居（伏見櫓）', type: 'castle', lat: 35.6805, lon: 139.7565, height: 22, rotation: 20 },
+  // 横浜港北JCT（K3 ヒーローJCT第1号。第三京浜・港北ICと同位置で、
+  // 首都高神奈川7号横浜北線・横浜北西線との接続部。多層ランプ・太い橋脚・
+  // 緑看板という性格を、形状の分岐ではなく生成パラメータで寄せる。
+  // 座標は K13 固定点の概算 35.5174, 139.5924（±300m級・未照合）のため
+  // 半径は誤差を飲み込む450m。hide は付けない（PLATEAU の建物は残し、
+  // 構造物の建物化除外は roadStructuresData.ts の既存仕組みに任せる）。
+  // 収録範囲 metro-expanded（横浜市を含む）の内側だが、この付近の
+  // 道路・建物タイルの生成・配信は未確認）
+  {
+    name: '横浜港北JCT', type: 'jct', lat: 35.5174, lon: 139.5924, height: 28,
+    jct: {
+      radius: 450, coreRadius: 260,
+      pierStep: 18, pierKinds: ['twin', 't'], pierScale: 1.3,
+      girderKind: 'box', girderDepthScale: 1.22,
+      barrier: { sectionLength: 48, coverage: 0.9, kind: 'metal' },
+      guideSignUpstreamM: 8,
+    },
+  },
   // ---- 都区内全域のランドマーク（将来の23区全域データ取得に備えて先行登録。
   // 現在のデータ範囲外のものは、データが来たら効く。座標は既存データ
   // （建物名・施設・店・駅）との照合、範囲外は概ねの位置） ----
@@ -399,6 +421,11 @@ export const LANDMARKS_LOCAL: LandmarkLocal[] = LANDMARKS.filter((lm) => LANDMAR
   }
   return out
 })
+
+/** ヒーローJCT（type:'jct'）の解決済み一覧。RoadBuilder / GuideSigns が使う */
+export const HERO_JCT_SITES: HeroJctSite[] = LANDMARKS_LOCAL
+  .filter((lm) => lm.type === 'jct' && lm.jct)
+  .map((lm) => ({ name: lm.name, x: lm.x, z: lm.z, params: lm.jct! }))
 
 /** 隠す範囲。poly があれば多角形、なければ楕円（landmarkFit.ts に載っていないもの） */
 interface HideShape {

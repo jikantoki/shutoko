@@ -7,6 +7,8 @@ type Point = [number, number, number]
 type Parts = T.BufferGeometry[]
 const paint = 0xffffff,
   rubber = 0x191d23,
+  // K14 パネルラインの印（CarFactory.PANEL_SEAM_MARK の sRGB 相当）
+  seam = 0x3e3f41,
   alloy = 0xa3afbb,
   glass = 0x343942
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
@@ -172,7 +174,7 @@ export function coachwork(
     for (const start of [a + 0.02, ...(coupe ? [] : [0.075]), b - 0.04]) {
       panel(
         body,
-        rubber,
+        seam,
         1,
         12,
         (u, v) => {
@@ -188,6 +190,19 @@ export function coachwork(
     box(glass, [0.018, 0.083, 0.161], [front - 0.304, belt + 0.09, s * (w + 0.113)], 0.009)
   }
 
+  // K14: ボンネット左右・前端の合わせ目（crown 面に沿う細い帯）
+  for (const s of [-1, 1]) {
+    panel(body, seam, 12, 1, (u, v) => {
+      const x = mix(front + 0.02, l - 0.28, u),
+        t = s * (0.68 + 0.025 * v)
+      return [x, crown(x, t) + 0.004, span(x) * t]
+    }, s < 0)
+  }
+  panel(body, seam, 1, 12, (u, v) => {
+    const x = l - 0.28 + 0.014 * u,
+      t = mix(-0.68, 0.68, v)
+    return [x, crown(x, t) + 0.004, span(x) * t]
+  })
   const roofW = w - (tall ? 0.137 : 0.22)
   const roofY = (x: number, t: number) =>
     h - 0.037 * t * t - 0.04 * ((2 * x - frontRoof - backRoof) / (frontRoof - backRoof)) ** 2

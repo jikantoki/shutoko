@@ -22,6 +22,7 @@ import {
   type CarGeometry,
 } from './CarFactory.ts'
 import { createPlateMesh, plateTexture } from './plateTexture.ts'
+import { drlIntensity } from './vehicleDetailPolicy.ts'
 import { NAME_STYLE, disposeLabel, makeLabel } from '../world/labels.ts'
 import { Horn, ReverseBeeper } from '../audio.ts'
 import { settings } from '../state.ts'
@@ -71,6 +72,8 @@ interface Entry {
   rearGlassMat: THREE.MeshStandardMaterial
   heads: THREE.Mesh
   headsMat: THREE.MeshBasicMaterial
+  drl: THREE.Mesh
+  drlMat: THREE.MeshBasicMaterial
   fog: THREE.Mesh
   fogMat: THREE.MeshBasicMaterial
   indicatorsL: THREE.Mesh
@@ -142,6 +145,9 @@ export class RemotePlayers {
     e.lightsMat.color.setScalar(e.target.brake ? 1.7 : on ? this.level : 0.1)
     e.reverseMat.color.setScalar(1)
     e.headsMat.color.copy(HEAD_COLORS[o.head]).multiplyScalar(e.target.flash ? 2.4 : this.level)
+    // DRL は昼も点き、ヘッドライト点灯時は減光（K14。level から夜度を戻す）
+    e.drlMat.color.copy(HEAD_COLORS[o.head])
+      .multiplyScalar(drlIntensity((this.level - 0.45) / 0.55, on || e.target.flash === true))
     if (o.fog !== 'off') e.fogMat.color.copy(FOG_COLORS[o.fog]).multiplyScalar(this.level)
   }
 
@@ -170,6 +176,8 @@ export class RemotePlayers {
         rearGlass.renderOrder = 2
         const headsMat = createLightsMaterial()
         const heads = new THREE.Mesh(geo.heads, headsMat)
+        const drlMat = createLightsMaterial()
+        const drl = new THREE.Mesh(geo.drl, drlMat)
         const fogMat = createLightsMaterial()
         const fog = new THREE.Mesh(geo.fog, fogMat)
         const indMat = createLightsMaterial()
@@ -177,14 +185,14 @@ export class RemotePlayers {
         const indicatorsR = new THREE.Mesh(geo.indicatorsR, indMat)
         indicatorsL.visible = indicatorsR.visible = false
         const bodyGroup = new THREE.Group()
-        bodyGroup.add(body, glass, rearGlass, lights, heads, fog, reverse, indicatorsL, indicatorsR)
+        bodyGroup.add(body, glass, rearGlass, lights, heads, drl, fog, reverse, indicatorsL, indicatorsR)
         group.add(bodyGroup, ...wheels)
         group.position.set(p.x, p.y, p.z)
         group.rotation.set(0, p.h, 0, 'YXZ')
         this.root.add(group)
         e = {
           group, bodyGroup, mat, body, wheels, wheelAngle: 0, glass, lights, lightsMat, reverse, reverseMat, geo, plates: [], label: null, name: '', target: p, seen: now,
-          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, fog, fogMat, indicatorsL, indicatorsR, indMat,
+          heading: p.h, lean: 0, rearGlass, rearGlassMat, heads, headsMat, drl, drlMat, fog, fogMat, indicatorsL, indicatorsR, indMat,
           optsSeen: null, opts: sanitizeCarOptions(p.opts, p.model), plateSeen: null, plateTex: null, userIdRaw: undefined,
         }
         this.entries.set(p.id, e)
@@ -204,6 +212,7 @@ export class RemotePlayers {
         e.reverse.geometry = e.geo.reverse
         e.rearGlass.geometry = e.geo.rearGlass
         e.heads.geometry = e.geo.heads
+        e.drl.geometry = e.geo.drl
         e.fog.geometry = e.geo.fog
         e.indicatorsL.geometry = e.geo.indicatorsL
         e.indicatorsR.geometry = e.geo.indicatorsR
@@ -432,6 +441,7 @@ export class RemotePlayers {
         disposeBodyMaterial(e.mat)
         disposeBodyMaterial(e.rearGlassMat)
         e.headsMat.dispose()
+        e.drlMat.dispose()
         e.fogMat.dispose()
         e.lightsMat.dispose()
         e.reverseMat.dispose()

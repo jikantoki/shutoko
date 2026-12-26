@@ -406,7 +406,8 @@ const fits: Record<string, Fit | null> = {}
 const log: Record<string, string[]> = { 足元の形: [], '足元の形（道路側を切った）': [], 空いた所に置いた: [], '出さない（場所が不明・建物なし）': [], '出さない（道路をまたぐ建物）': [], '出さない（同じ建物に別の名前）': [], '出さない（入る場所なし）': [], データ範囲外: [] }
 const used = new Map<number, string>()
 const isStation = (name: string) => name.endsWith('駅')
-const order = LANDMARKS.filter((l) => l.type !== 'bridge')
+// jct 型は建物ではない（K3。道路側パラメータ上書きのみ）ので合わせ対象にしない
+const order = LANDMARKS.filter((l) => l.type !== 'bridge' && l.type !== 'jct')
   // 専用の形 → 建物 → 神社・競技場 → 駅（駅名でビル名を上書きしない）→ PLATEAU に建物がない所
   .map((l, i) => ({ l, i, k: SPECIAL[l.type] ? 0 : l.type !== 'generic' ? 2 : isStation(l.name) ? 3 : 1 }))
   .sort((a, b) => a.k - b.k || a.i - b.i)
