@@ -27,6 +27,9 @@ import {
   DECAL_QUALITY, decalParamsForRoad,
   type DecalParams, type DecalQualityLevel,
 } from './roadDecals.ts'
+import {
+  setFaceVariationQuality, setFaceVariationSuspended,
+} from '../faceVariationMaterial.ts'
 
 interface Uniform<T> { value: T }
 
@@ -235,6 +238,8 @@ export function setAsphaltQuality(lite: boolean): void {
   // G4 デカールは中画質以上だけ。低画質では止め、戻したら元の段階を復元する
   decalState.suspended = lite
   applyDecalQuality()
+  // K7 面ごとの明度抽選も同じゲート（低画質は強さ0で従来表示）
+  setFaceVariationSuspended(lite)
 }
 
 /**
@@ -245,6 +250,9 @@ export function setAsphaltQuality(lite: boolean): void {
 export function setRoadDecalQuality(level: DecalQualityLevel): void {
   decalState.level = level
   applyDecalQuality()
+  // K7 面ごとの明度抽選・標示摩耗も同じ段階（標示摩耗はシェーダー側で
+  // uDecalQuality を直接見るため、ここでは面抽選の強さだけ渡す）
+  setFaceVariationQuality(level)
 }
 
 /** 現在のデカール画質（実効段階と、lite 解除後に戻る段階） */

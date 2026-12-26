@@ -297,7 +297,12 @@ export function applyHeroPbr(
     Object.assign(shader.uniforms, uniforms)
     injectHeroShader(shader, !!secondary)
   }
-  mat.customProgramCacheKey = () => `hero-pbr-v1${secondary ? '-secondary' : ''}`
+  // 既存の注入（K7 面ごとの明度抽選等）がある場合、そのキャッシュキーも
+  // 合成する。合成しないと、注入付きマテリアルと注入無しマテリアルで
+  // プログラムを取り違える恐れがある（2026-12-26、K7）
+  const prevKey = mat.customProgramCacheKey
+  mat.customProgramCacheKey = () =>
+    `hero-pbr-v1${secondary ? '-secondary' : ''}|${prevKey.call(mat)}`
   if (secondary) mat.defines = { ...(mat.defines ?? {}), HERO_SECONDARY: 1 }
   setHeroEnabled(mat, true)
   return true

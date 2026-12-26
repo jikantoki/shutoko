@@ -52,8 +52,10 @@ import { ROAD_TEX_LENGTH, barrierTexture, concreteTexture, lightPoolTexture, lan
   cushionDrumTexture, laneArrowTexture, expansionJointTexture, rubberPoleTexture } from './textures.ts'
 import {
   ASPHALT_OVERLAY_LENGTH, CROSS_GIRDER_STEP, EQUIPMENT_STEP, TUNNEL_STEP,
-  asphaltAge, asphaltOverlayPhase, barrierKind, girderOffsets,
-  laneCenters, pierKind, positionsInRange, roadHash01, twinPierOffsets,
+  asphaltAge, asphaltOverlayPhase, barrierKind, boxGirderSection, boxRibPositions,
+  girderDepthAt, girderKindForEdge, girderOffsets, laneCenters, pierCapPlan,
+  pierKind, pierShaftAcross, pierShaftThickness, pierStreakPlan, pierTintPlan,
+  positionsInRange, roadHash01, twinPierOffsets,
 } from './roadStructures.ts'
 import { inFrontRect, rectDistance, type FrontDir } from './frontFilter.ts'
 import { evenlySpacedPositions } from './lampSpacing.ts'
@@ -84,6 +86,7 @@ import { sidewalkPavingVariant, type SidewalkPaving } from './sidewalkPaving.ts'
 import { HERO_SPECS, applyHeroPbr, heroApplied, setHeroEnabled, setHeroWet } from '../assets/heroPbr.ts'
 // Muse 20: アスファルト質感・街灯配光（接続のみ。詳細は docs/r2-muse-asphalt.md）
 import { enhancePoolMaterial, enhanceRoadMaterial, setAsphaltEnvironment, setAsphaltQuality } from './asphalt/index.ts'
+import { enhanceFaceVariationMaterial } from './faceVariationMaterial.ts'
 
 export const ROAD_TILE = 1000
 /**
@@ -132,6 +135,40 @@ const REFLECTOR_ORANGE = new THREE.Color(1.5, 0.62, 0.14)
 const REFLECTOR_WHITE = new THREE.Color(1.35, 1.35, 1.3)
 const REFLECTOR_PORTAL = new THREE.Color(1.6, 0.7, 0.12)
 const GEAR_GALV = new THREE.Color(0.55, 0.58, 0.6)
+
+/**
+ * K1: 橋脚頭部（梁）の張り出し形ジオメトリ（単位サイズ、インスタンスで拡大）。
+ * 上端は横（z）±0.5・道路方向（x）±0.5、下端は横±0.36（上端の72%）・
+ * 道路方向±0.42に絞れた台形で、柱より両端へ張り出した頭部の形になる。
+ * pierCapPlan の bottomLength=length*0.72 と対応する。
+ */
+function makePierCapGeometry(): THREE.BufferGeometry {
+  const t = 0.5, bx = 0.42, bz = 0.36
+  // 上面4隅（y=+0.5）と下面4隅（y=-0.5）
+  const T = [[-t, t, -t], [t, t, -t], [t, t, t], [-t, t, t]]
+  const B = [[-bx, -t, -bz], [bx, -t, -bz], [bx, -t, bz], [-bx, -t, bz]]
+  const faces: number[][][] = [
+    [T[0], T[1], T[2], T[3]], // 上面
+    [B[3], B[2], B[1], B[0]], // 下面
+    [B[0], B[1], T[1], T[0]], // 背面（-z）
+    [B[2], B[3], T[3], T[2]], // 前面（+z）
+    [B[1], B[2], T[2], T[1]], // 右端（+x）
+    [B[3], B[0], T[0], T[3]], // 左端（-x）
+  ]
+  const pos: number[] = []
+  const uv: number[] = []
+  for (const f of faces) {
+    for (const idx of [0, 1, 2, 0, 2, 3]) {
+      pos.push(f[idx][0], f[idx][1], f[idx][2])
+      uv.push(f[idx][0] + 0.5, f[idx][2] + 0.5)
+    }
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  g.computeVertexNormals()
+  return g
+}
 
 class InstanceList {
   matrices: number[] = []
@@ -279,6 +316,12 @@ interface TileParts {
   /** 橋梁の伸縮継手（路面の指板） */
   joints: GeoBuffer
   crossGirders: InstanceList
+  /** K1: コンクリート箱桁（傾斜ウェブ＋下フランジ＋縦リブ） */
+  boxGirders: GeoBuffer
+  /** K1: 箱桁の横リブ（detail。近距離のみ） */
+  boxRibs: InstanceList
+  /** K1: 橋脚前後面の雨垂れ面（detail。近距離のみ） */
+  pierFaces: InstanceList
   bearings: InstanceList
   footings: InstanceList
   roundPiers: InstanceList
@@ -712,6 +755,8 @@ export class RoadBuilder {
   private drumGeo = new THREE.CylinderGeometry(0.42, 0.46, 0.95, 14)
   private fanGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 14, 1, true).rotateZ(Math.PI / 2)
   private roundPierGeo = new THREE.CylinderGeometry(0.5, 0.56, 1, 14)
+  /** K1: 橋脚頭部の張り出し形（単位台形。上端が長く下端は72%に絞れる） */
+  private pierCapGeo = makePierCapGeometry()
   private lampBaseGeo = new THREE.CylinderGeometry(0.22, 0.28, 0.5, 10)
 
   private terrain: Terrain | null
@@ -833,6 +878,15 @@ export class RoadBuilder {
       this.junctionMarkMat, this.arrowMat, this.bikeLaneMat, this.redPaveMat, this.jointMat]) {
       enhanceRoadMaterial(m, { markingOnly: true, autoWet: false })
     }
+    // K7（2026-12-26）: 擁壁・壁高欄／鋼桁／遮音壁パネル／金属パネルの
+    // 面（パネル）ごとの明度抽選。既存共有マテリアル5個へシェーダーを
+    // 注入するだけ（新規マテリアル・描画命令なし。faceVariation.ts）。
+    // 画質ゲートは G4 デカールと同じ状態で中画質以上だけ、低画質は従来表示
+    enhanceFaceVariationMaterial(this.wallMat, 'wall')
+    enhanceFaceVariationMaterial(this.steelMat, 'girder')
+    enhanceFaceVariationMaterial(this.barrierMat, 'noisePanel')
+    enhanceFaceVariationMaterial(this.barrierMetalMat, 'noisePanel')
+    enhanceFaceVariationMaterial(this.panelWallMat, 'panelWall')
     this.layout = new RoadLayout(net, (x, z) => this.groundY(x, z))
     this.indexTiles()
     // 実在の街灯（P6）: 1kmタイルを近傍だけ読む。manifest が無いデータでは
@@ -1163,6 +1217,9 @@ export class RoadBuilder {
       guideStrip: new GeoBuffer(),
       joints: new GeoBuffer(),
       crossGirders: new InstanceList(),
+      boxGirders: new GeoBuffer(),
+      boxRibs: new InstanceList(),
+      pierFaces: new InstanceList(),
       bearings: new InstanceList(),
       footings: new InstanceList(),
       roundPiers: new InstanceList(),
@@ -1599,7 +1656,7 @@ export class RoadBuilder {
         pillars.name = 'pillars'
         group.add(pillars)
       }
-      const beams = p.beams.toMesh(this.boxGeo, this.pierMat)
+      const beams = p.beams.toMesh(this.pierCapGeo, this.pierMat)
       if (beams) {
         beams.castShadow = beams.receiveShadow = true
         beams.name = 'pillars'
@@ -1760,6 +1817,7 @@ export class RoadBuilder {
       }
       addGeo(p.overlay, this.overlayMat, 'surface', 0)
       addGeo(p.girders, this.steelMat, 'walls', 0, true)
+      addGeo(p.boxGirders, this.wallMat, 'walls', 0, true)
       addGeo(p.drain, this.darkSteelMat, 'walls')
       addGeo(p.walkwayUnder, this.darkSteelMat, 'walls')
       addGeo(p.barrierMetal, this.barrierMetalMat, 'barrier')
@@ -1777,6 +1835,8 @@ export class RoadBuilder {
         group.add(m)
       }
       addInst(p.crossGirders, this.boxGeo, this.steelMat, 'pillars', true)
+      addInst(p.boxRibs, this.boxGeo, this.pierMat, 'detail', true)
+      addInst(p.pierFaces, this.boxGeo, this.pierMat, 'detail')
       addInst(p.bearings, this.boxGeo, this.darkSteelMat, 'pillars')
       addInst(p.footings, this.boxGeo, this.pierMat, 'pillars', true)
       addInst(p.roundPiers, this.roundPierGeo, this.pierMat, 'pillars', true)
@@ -1819,7 +1879,7 @@ export class RoadBuilder {
       }
       // タイルの路面・標示・縁石などの形状は作った後に変えないので、GPU に送ったら JS 側の配列を捨てる
       // （共有の形状と、インスタンス行列を持つ InstancedMesh はそのまま）
-      const sharedGeos = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
+      const sharedGeos = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.pierCapGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
       group.traverse((o) => {
         const mesh = o as THREE.Mesh
         if (!mesh.isMesh || (o as THREE.InstancedMesh).isInstancedMesh || !mesh.geometry || sharedGeos.has(mesh.geometry)) return
@@ -1834,7 +1894,7 @@ export class RoadBuilder {
 
   /** 遠ざかったタイルのジオメトリを破棄する（共有ジオメトリ・マテリアルは残す） */
   private disposeTile(tile: RoadTile): void {
-    const shared = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
+    const shared = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.pierCapGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
     tile.group.traverse((o) => {
       const mesh = o as THREE.Mesh
       if (mesh.geometry && !shared.has(mesh.geometry) && !mesh.geometry.userData.sharedAsset) mesh.geometry.dispose()
@@ -3885,43 +3945,138 @@ export class RoadBuilder {
           pR = R
         }
       }
-      // ---- 高架下面の鋼桁・排水・点検歩廊（下から見たリアリティ） ----
-      // 主桁はウェブ（縦板）＋下フランジ（横板）の帯で床版裏に沿わせ、
-      // 横桁は6mおきの箱でつなぐ。排水トレイは両端の桁の外側、
-      // 点検歩廊は片側だけ（手すりの横棒つき）。すべて統合/インスタンス化
+      // ---- 高架下面の桁・排水・点検歩廊（下から見たリアリティ） ----
+      // K1（2026-12-26）: 桁高は支間連動（長い支間ほど深く上下限つき、
+      // エッジ端では従来値へ寄せて段差を作らない）。形式は鋼I桁
+      // （ウェブ＋下フランジ＋横桁）とコンクリート箱桁（傾斜ウェブ＋
+      // 下フランジ＋横リブ＋支点上ハンチ）をエッジごとに決定的に選ぶ。
+      // ハンチ・横リブ・縦リブは中画質以上（!lite）だけの詳細分で、
+      // 横リブは detail LOD（近距離のみ）。低画質・遠方は桁の輪郭だけ残る。
+      // 排水トレイは両端の外側、点検歩廊は片側だけ。すべて統合/インスタンス化
       if (elevated && (motorway || e.bridge)) {
-        const offsets = girderOffsets(e.width)
-        const girderDepth = motorway ? 0.85 : 0.65
-        for (const off of offsets) {
-          let pWebT = -1, pWebB = -1, pFlL = -1, pFlR = -1
-          for (let i = a; i <= b; i++) {
-            const lat = off * scale[i]
-            const cx = e.xs[i] + rx[i] * lat, cz = e.zs[i] + rz[i] * lat
-            const yTop = e.ys[i] - SLAB + 0.02
-            const yBot = yTop - girderDepth
-            const u = e.cum[i] / 4
-            const webT = tp.girders.vertex(cx, yTop, cz, rx[i], 0, rz[i], u, 1)
-            const webB = tp.girders.vertex(cx, yBot, cz, rx[i], 0, rz[i], u, 0)
-            const flL = tp.girders.vertex(cx - rx[i] * 0.22, yBot, cz - rz[i] * 0.22, 0, -1, 0, u, 0)
-            const flR = tp.girders.vertex(cx + rx[i] * 0.22, yBot, cz + rz[i] * 0.22, 0, -1, 0, u, 0.11)
-            if (pWebT >= 0) {
-              tp.girders.quad(pWebT, webT, pWebB, webB)
-              tp.girders.quad(pFlL, flL, pFlR, flR)
+        const detail = !this.lite
+        // 逆向きエッジと形式・支間をそろえる（上下線で桁の種類が食い違わない）
+        const canonId = e.reverseId >= 0 ? Math.min(e.id, e.reverseId)
+          : e.reverseOf >= 0 ? Math.min(e.id, e.reverseOf) : e.id
+        const kind = girderKindForEdge(canonId, motorway, e.width)
+        const s0 = e.cum[0], s1 = e.cum[e.pointCount - 1]
+        const depthAt = (s: number) => girderDepthAt(canonId, s, s0, s1, motorway, kind, detail)
+        // 桁の帯を張る標本点。詳細時は9m以下に分けてハンチの膨らみを拾う
+        // （頂点は桁帯だけ増え、路面・壁の頂点数は変えない）
+        interface GirderSample { x: number; y: number; z: number; rx: number; rz: number; scale: number; s: number; depth: number }
+        const samples: GirderSample[] = []
+        for (let i = a; i <= b; i++) {
+          if (i > a && detail) {
+            const segLen = e.cum[i] - e.cum[i - 1]
+            const div = Math.floor(segLen / 9)
+            for (let k = 1; k <= div; k++) {
+              const t = k / (div + 1)
+              const lerp = (u: number, v: number) => u + (v - u) * t
+              samples.push({
+                x: lerp(e.xs[i - 1], e.xs[i]), y: lerp(e.ys[i - 1], e.ys[i]),
+                z: lerp(e.zs[i - 1], e.zs[i]), rx: lerp(rx[i - 1], rx[i]),
+                rz: lerp(rz[i - 1], rz[i]), scale: lerp(scale[i - 1], scale[i]),
+                s: lerp(e.cum[i - 1], e.cum[i]), depth: 0,
+              })
             }
-            pWebT = webT; pWebB = webB; pFlL = flL; pFlR = flR
           }
+          samples.push({ x: e.xs[i], y: e.ys[i], z: e.zs[i], rx: rx[i], rz: rz[i], scale: scale[i], s: e.cum[i], depth: 0 })
         }
-        // 横桁（対傾構）: 下の道路に当たる高さでは付けない
-        const smpG = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
-        for (const sPos of positionsInRange(e.cum[a], e.cum[b], CROSS_GIRDER_STEP)) {
-          this.net.sample(e, sPos, 0, smpG)
-          const gy = this.groundY(smpG.x, smpG.z)
-          if (smpG.y - gy < 4.2) continue
-          const yawG = Math.atan2(-smpG.dz, smpG.dx)
-          tp.crossGirders.add(
-            smpG.x, smpG.y - SLAB - girderDepth / 2, smpG.z, yawG,
-            0.28, girderDepth, Math.max(2, e.width - 1.2),
-          )
+        for (const sm of samples) sm.depth = depthAt(sm.s)
+        if (kind === 'steel') {
+          for (const off of girderOffsets(e.width)) {
+            let pWebT = -1, pWebB = -1, pFlL = -1, pFlR = -1
+            for (const sm of samples) {
+              const lat = off * sm.scale
+              const cx = sm.x + sm.rx * lat, cz = sm.z + sm.rz * lat
+              const yTop = sm.y - SLAB + 0.02
+              const yBot = yTop - sm.depth
+              const u = sm.s / 4
+              const webT = tp.girders.vertex(cx, yTop, cz, sm.rx, 0, sm.rz, u, 1)
+              const webB = tp.girders.vertex(cx, yBot, cz, sm.rx, 0, sm.rz, u, 0)
+              const flL = tp.girders.vertex(cx - sm.rx * 0.22, yBot, cz - sm.rz * 0.22, 0, -1, 0, u, 0)
+              const flR = tp.girders.vertex(cx + sm.rx * 0.22, yBot, cz + sm.rz * 0.22, 0, -1, 0, u, 0.11)
+              if (pWebT >= 0) {
+                tp.girders.quad(pWebT, webT, pWebB, webB)
+                tp.girders.quad(pFlL, flL, pFlR, flR)
+              }
+              pWebT = webT; pWebB = webB; pFlL = flL; pFlR = flR
+            }
+          }
+          // 横桁（対傾構）: 下の道路に当たる高さでは付けない
+          const smpG = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+          for (const sPos of positionsInRange(e.cum[a], e.cum[b], CROSS_GIRDER_STEP)) {
+            this.net.sample(e, sPos, 0, smpG)
+            const gy = this.groundY(smpG.x, smpG.z)
+            if (smpG.y - gy < 4.2) continue
+            const yawG = Math.atan2(-smpG.dz, smpG.dx)
+            const depth = depthAt(sPos)
+            tp.crossGirders.add(
+              smpG.x, smpG.y - SLAB - depth / 2, smpG.z, yawG,
+              0.28, depth, Math.max(2, e.width - 1.2),
+            )
+          }
+        } else {
+          // コンクリート箱桁: 傾斜ウェブ2枚＋下フランジ（床版裏の平板は
+          // 張り出し翼として残る）。詳細時は下フランジ下に縦リブ2本と
+          // 横リブ（6m間隔、detail LOD）を足す
+          const sec = boxGirderSection(e.width)
+          const buf = tp.boxGirders
+          // 帯の頂点列: [左ウェブ上, 左ウェブ下, 右ウェブ下, 右ウェブ上, 縦リブ…]
+          let prev: number[] = []
+          for (const sm of samples) {
+            const depth = sm.depth
+            const yTop = sm.y - SLAB + 0.02
+            const yBot = yTop - depth
+            const u = sm.s / 4
+            const topLat = sec.topHalf * sm.scale
+            const botLat = sec.bottomHalf * sm.scale
+            // 傾斜ウェブの法線（横成分と下成分）
+            const slope = Math.hypot(topLat - botLat, depth) || 1
+            const nLat = depth / slope, nY = -(topLat - botLat) / slope
+            const at = (lat: number, y: number, nx: number, ny: number, nz: number, v: number) =>
+              buf.vertex(sm.x + sm.rx * lat, y, sm.z + sm.rz * lat, nx, ny, nz, u, v)
+            const cur = [
+              at(-topLat, yTop, -sm.rx * nLat, nY, -sm.rz * nLat, 0),
+              at(-botLat, yBot, -sm.rx * nLat, nY, -sm.rz * nLat, 0.3),
+              at(botLat, yBot, sm.rx * nLat, nY, sm.rz * nLat, 0.3),
+              at(topLat, yTop, sm.rx * nLat, nY, sm.rz * nLat, 0),
+              // 下フランジ下面（法線は真下。ウェブ下端と頂点を分ける）
+              at(-botLat, yBot, 0, -1, 0, -botLat / 4),
+              at(botLat, yBot, 0, -1, 0, botLat / 4),
+            ]
+            if (detail) {
+              for (const side of [-1, 1]) {
+                const lat = side * botLat * 0.55
+                cur.push(
+                  at(lat, yBot + 0.02, sm.rx * side, 0, sm.rz * side, 0.1),
+                  at(lat, yBot - 0.16, sm.rx * side, 0, sm.rz * side, 0),
+                )
+              }
+            }
+            if (prev.length === cur.length) {
+              buf.quad(prev[0], cur[0], prev[1], cur[1]) // 左ウェブ
+              buf.quad(prev[3], cur[3], prev[2], cur[2]) // 右ウェブ
+              buf.quad(prev[4], cur[4], prev[5], cur[5]) // 下フランジ
+              for (let k = 6; k + 1 < cur.length; k += 2) {
+                buf.quad(prev[k], cur[k], prev[k + 1], cur[k + 1]) // 縦リブ
+              }
+            }
+            prev = cur
+          }
+          if (detail) {
+            const smpR = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+            for (const sPos of boxRibPositions(e.cum[a], e.cum[b])) {
+              this.net.sample(e, sPos, 0, smpR)
+              const gy = this.groundY(smpR.x, smpR.z)
+              if (smpR.y - gy < 4.2) continue // 下の道路に当たる高さでは付けない
+              const yawR = Math.atan2(-smpR.dz, smpR.dx)
+              tp.boxRibs.add(
+                smpR.x, smpR.y - SLAB - depthAt(sPos) - 0.08, smpR.z, yawR,
+                0.24, 0.34, sec.bottomHalf * 2,
+              )
+            }
+          }
         }
         // 排水トレイ（両端）と点検歩廊（左側のみ）
         for (const side of [-1, 1]) {
@@ -3945,7 +4100,7 @@ export class RoadBuilder {
           let pIn = -1, pOut = -1, pRailB = -1, pRailT = -1
           for (let i = a; i <= b; i++) {
             const latIn = -(hw * scale[i] - 1.15), latOut = -(hw * scale[i] - 0.35)
-            const y = e.ys[i] - SLAB - girderDepth - 0.05
+            const y = e.ys[i] - SLAB - depthAt(e.cum[i]) - 0.05
             const u = e.cum[i] / 2
             const vIn = tp.walkwayUnder.vertex(e.xs[i] + rx[i] * latIn, y, e.zs[i] + rz[i] * latIn, 0, 1, 0, u, 0)
             const vOut = tp.walkwayUnder.vertex(e.xs[i] + rx[i] * latOut, y, e.zs[i] + rz[i] * latOut, 0, 1, 0, u, 0.4)
@@ -4026,26 +4181,62 @@ export class RoadBuilder {
       if (this.layout.occupancy.overlaps(x, z, fx, fz, 1.32, rx[i], rz[i], across / 2, gy - 1.5, y - 0.3, e.id)) continue
       const h = y - SLAB - gy
       // 橋脚の形式（壁式・2柱式・円柱・T形）。footprint は従来の判定範囲内に収める
-      const tintV = 0.85 + structureHash(e.id, 131, Math.round(s / pillarStep)) * 0.15
-      const kind = pierKind(h, e.width, roadHash01(e.id, 501, Math.round(s / pillarStep)))
+      // K1: 汚れ・明暗は橋脚ごと・面単位（柱上部/下部・頭部・フーチング・
+      // 前後面）に決定的にばらつかせる。中画質以上では柱を上下2段に分けて
+      // 下部の跳ね返り汚れを出し、低画質では1段のまま（far simplified）
+      const pierIndex = Math.round(s / pillarStep)
+      const tint = pierTintPlan(e.id, pierIndex)
+      const kind = pierKind(h, e.width, roadHash01(e.id, 501, pierIndex))
+      const detail = !this.lite
+      const addShaft = (
+        list: InstanceList, cx: number, cz: number, sx: number, sz: number,
+      ) => {
+        if (!detail || h < 3) {
+          list.addRgb(cx, gy + h / 2, cz, yaw(i), sx, h, sz, ...tint.shaft)
+          return
+        }
+        const lowerH = Math.min(2.2, h * 0.35)
+        list.addRgb(cx, gy + lowerH / 2, cz, yaw(i), sx, lowerH, sz, ...tint.lower)
+        list.addRgb(cx, gy + lowerH + (h - lowerH) / 2, cz, yaw(i), sx, h - lowerH, sz, ...tint.shaft)
+      }
       if (kind === 'twin') {
         for (const off of twinPierOffsets(across)) {
-          tp.roundPiers.addRgb(x + rx[i] * off, gy + h / 2, z + rz[i] * off, yaw(i), 1.5, h, 1.5, tintV, tintV * 0.99, tintV * 0.97)
+          addShaft(tp.roundPiers, x + rx[i] * off, z + rz[i] * off, 1.5, 1.5)
         }
       } else if (kind === 'round') {
-        tp.roundPiers.addRgb(x, gy + h / 2, z, yaw(i), 2.0, h, 2.0, tintV, tintV * 0.99, tintV * 0.97)
+        addShaft(tp.roundPiers, x, z, 2.0, 2.0)
       } else if (kind === 't') {
-        tp.pillars.addRgb(x, gy + h / 2, z, yaw(i), 1.9, h, Math.min(across, 2.4), tintV, tintV * 0.99, tintV * 0.97)
+        addShaft(tp.pillars, x, z, 1.9, Math.min(across, 2.4))
       } else {
-        tp.pillars.addRgb(x, gy + h / 2, z, yaw(i), 2.2, h, across, tintV, tintV * 0.99, tintV * 0.97)
+        addShaft(tp.pillars, x, z, 2.2, across)
+      }
+      // 雨垂れ面（K1・detail）: 箱断面の橋脚の前後面に、頭部下から垂れる
+      // 汚れ板を貼る。前後で明暗を別に引く。円柱・2柱式には付けない
+      if (detail && h > 3) {
+        const streak = pierStreakPlan(kind, across, h)
+        if (streak.count > 0) {
+          const off = pierShaftThickness(kind) / 2 + 0.03
+          const cy = y - SLAB - 1.1 - streak.height / 2 + 0.1
+          tp.pierFaces.addRgb(x + fx * off, cy, z + fz * off, yaw(i), 0.06, streak.height, streak.width, ...tint.faceFront)
+          tp.pierFaces.addRgb(x - fx * off, cy, z - fz * off, yaw(i), 0.06, streak.height, streak.width, ...tint.faceBack)
+        }
       }
       // フーチング（基礎の張り出し）と支承（桁と橋脚の間の沓）
-      tp.footings.add(x, gy + 0.3, z, yaw(i), 3.0, 0.6, across + 0.7)
-      for (const off of girderOffsets(e.width).filter((_, k) => k % 2 === 0)) {
-        tp.bearings.add(
-          x + rx[i] * off * scale[i], y - SLAB - 0.12, z + rz[i] * off * scale[i],
-          yaw(i), 0.62, 0.24, 0.62,
-        )
+      tp.footings.addRgb(x, gy + 0.3, z, yaw(i), 3.0, 0.6, across + 0.7, ...tint.footing)
+      {
+        // 支承の位置は桁形式に合わせる（箱桁は下フランジの2点、鋼桁は主桁位置）
+        const canonId = e.reverseId >= 0 ? Math.min(e.id, e.reverseId)
+          : e.reverseOf >= 0 ? Math.min(e.id, e.reverseOf) : e.id
+        const gKind = girderKindForEdge(canonId, motorway, e.width)
+        const offs = gKind === 'box'
+          ? [-boxGirderSection(e.width).bottomHalf * 0.6, boxGirderSection(e.width).bottomHalf * 0.6]
+          : girderOffsets(e.width).filter((_, k) => k % 2 === 0)
+        for (const off of offs) {
+          tp.bearings.add(
+            x + rx[i] * off * scale[i], y - SLAB - 0.12, z + rz[i] * off * scale[i],
+            yaw(i), 0.62, 0.24, 0.62,
+          )
+        }
       }
       // 伸縮継手（支点位置の路面に指板の帯。壁にも縦の目地を入れる）
       {
@@ -4059,13 +4250,26 @@ export class RoadBuilder {
         const b1 = tp.joints.vertex(jx1 + fx * 0.22, jy, jz1 + fz * 0.22, 0, 1, 0, jw / 0.9, 1)
         tp.joints.quad(a0, b0, a1, b1)
       }
-      // 梁（横桁）: 床版を支える横長の梁。下の道路の上に出て車に当たりそうな高さ
-      // （梁の下端から4.5m以内に路面がある）所では付けない。十分に高ければ付ける
-      const beamHalf = across / 2 + 1.2
+      // 頭部（梁）: K1 で張り出し形（上端が長く下端が絞れた台形＋天端
+      // リップ）にした。長さは従来どおり across+2.4（リップ分だけ判定を
+      // 0.15m広げる）。下の道路の上に出て車に当たりそうな高さ（梁の
+      // 下端から4.5m以内に路面がある）所では付けない。十分に高ければ付ける
+      const cap = pierCapPlan(across, pierShaftAcross(kind, across))
+      const beamHalf = cap.lipLength / 2
       const beamBlocked = this.layout.occupancy.overlaps(
-        x, z, fx, fz, 1.3, rx[i], rz[i], beamHalf, y - SLAB - 1.1 - 4.5, y - SLAB, e.id)
+        x, z, fx, fz, 1.3, rx[i], rz[i], beamHalf, y - SLAB - cap.height - 4.5, y - SLAB, e.id)
       if (!beamBlocked && h > 2.2) {
-        tp.beams.add(x, y - SLAB - 0.55, z, yaw(i), 2.6, 1.1, across + 2.4)
+        tp.beams.addRgb(
+          x, y - SLAB - cap.height / 2, z, yaw(i),
+          cap.thickness, cap.height, cap.length, ...tint.cap,
+        )
+        if (detail) {
+          // 天端リップ（張り出し板）。同じインスタンス列・同じ描画命令
+          tp.beams.addRgb(
+            x, y - SLAB - cap.lipHeight / 2 + 0.02, z, yaw(i),
+            cap.lipThickness, cap.lipHeight, cap.lipLength, ...tint.cap,
+          )
+        }
       }
       // 排水管（橋脚の脇を床版から地面まで下りる縦樋）
       const pipeOff = across / 2 - 0.32

@@ -13,6 +13,7 @@ import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 import { fogDensityFactor, wetGroundStep } from './natureMath.ts'
+import { CUMULUS_GLSL, CUMULUS_SAMPLES, cumulusFactor } from './cumulus.ts'
 import { SakuraPetals } from './SakuraPetals.ts'
 import { setCanopyBacklight } from './Trees.ts'
 import {
@@ -58,6 +59,7 @@ const skyFragment = /* glsl */ `
   uniform float cloudCover;
   uniform float rain;
   uniform float forwardScatter;
+  uniform float cumulus;
   uniform float time;
   uniform vec2 cityDir;
   uniform float cityFocus;
@@ -89,6 +91,9 @@ const skyFragment = /* glsl */ `
     return noise(p) * 0.62 + noise(p * 2.13 + vec2(17.3, 9.1)) * 0.31;
   }
 
+#ifndef LITE
+${CUMULUS_GLSL}
+#endif
   void main() {
     vec3 d = normalize(vDir);
     float y = max(d.y, 0.0);
@@ -196,6 +201,27 @@ const skyFragment = /* glsl */ `
       // 快晴でも少しだけ浮かぶ。曇り・雨では全面を覆う
       float cover = mix(0.3, 0.98, cloudCover);
       float cloudA = smoothstep(1.02 - cover, 1.28 - cover, density);
+      // 積雲の形（K5）: 雲層を底・中・頂の3高度でサンプルし、密度の
+      // 鉛直分布（cumulusProfile）で重み付けする。底は低い閾値を鋭い縁で
+      // 切って平らにそろえ、頂は高い閾値を広い縁で切って強い柱だけを
+      // 盛り上がらせる。高い高度ほど投影UVを天頂側へ寄せる視差付き。
+      // cumulus uniform（夏の昼で最大、cumulus.ts）が0なら従来どおり。
+      // 追加サンプルは2オクターブ2系統だけで、パス・テクスチャは増えない
+      float cumulusTopFrac = 0.0;
+      if (cumulus > 0.001) {
+        float densityBase = cloudNoise2(cuvW * ${(CUMULUS_SAMPLES.baseUvScale * 0.55).toFixed(3)} + drift) * 0.866 + n2 * 0.36;
+        float densityTop = cloudNoise2(cuvW * ${(CUMULUS_SAMPLES.topUvScale * 0.55).toFixed(3)} + drift) * 0.866 + n2 * 0.36;
+        float aBase = smoothstep(0.96 - cover, 1.03 - cover, densityBase);
+        float aTop = smoothstep(1.10 - cover, 1.32 - cover, densityTop);
+        float wBase = cumulusProfile(${CUMULUS_SAMPLES.baseH.toFixed(2)});
+        float wMid = cumulusProfile(${CUMULUS_SAMPLES.midH.toFixed(2)});
+        float wTop = cumulusProfile(${CUMULUS_SAMPLES.topH.toFixed(2)});
+        float cumulusA = clamp(
+          (wBase * aBase + wMid * cloudA + wTop * aTop) / (wBase + wMid + wTop) * 1.08,
+          0.0, 1.0);
+        cumulusTopFrac = (wTop * aTop) / max(wBase * aBase + wMid * cloudA + wTop * aTop, 0.0001);
+        cloudA = mix(cloudA, cumulusA, cumulus);
+      }
       // 地平線のすぐ上は霧に溶け込ませる
       cloudA *= smoothstep(0.005, 0.09, d.y);
       if (cloudA > 0.001) {
@@ -211,6 +237,10 @@ const skyFragment = /* glsl */ `
         cloudCol *= mix(1.04, 0.86, smoothstep(0.04, 0.5, y) * (0.4 + 0.6 * day));
         // 厚みの陰影（昼と夕方だけ。夜は街明かりの下照りが主役）
         cloudCol *= 1.0 + cloudShade * (0.35 + 0.65 * day) * (1.0 - cloudCover * 0.5);
+        // 積雲の鉛直陰影（K5）: 頂の寄与が大きい所は白く光り、
+        // 底だけの所は平らな雲底として少し暗い灰青色に沈む
+        cloudCol *= mix(1.0, mix(0.84, 1.14, clamp(cumulusTopFrac * 2.2, 0.0, 1.0)),
+          cumulus * day);
         // 太陽に近い縁が光る（銀の縁）と、夕焼け・残照の染まり。
         // 雲底は地平線に近いほど橙〜桃色に染まる
         cloudCol += vec3(1.0, 0.85, 0.65) * pow(s, 5.0) * 0.35 * day * (1.0 - cloudCover * 0.7);
@@ -350,6 +380,7 @@ export class Environment {
         cloudCover: { value: 0 },
         rain: { value: 0 },
         forwardScatter: { value: 0 },
+        cumulus: { value: 0 },
         time: { value: 0 },
         cityDir: { value: new THREE.Vector2(0, 1) },
         cityFocus: { value: 0 },
@@ -742,6 +773,14 @@ export class Environment {
     // 前方散乱は太陽が低いほど・雲が薄いほど強い（夕方の空の明るさの偏り）
     u.forwardScatter.value =
       0.1 * sky.day * (1 - sky.cloud * 0.8) + 0.16 * sky.sunset * (1 - sky.cloud * 0.7)
+    // 積雲の形（K5）は夏の昼・快晴で最大。低画質（LITE）はシェーダー側で
+    // 計算自体が外れているので、ここでは画質によらず値を渡すだけ
+    u.cumulus.value = cumulusFactor({
+      dayOfYear: sky.dayOfYear,
+      sunElevationDeg: sky.sunElevationDeg,
+      cloud: sky.cloud,
+      rain: sky.rain,
+    })
     u.time.value = time
     // 街明かりは都市中心（原点）方向へ寄せる。都心では全周が明るく、
     // 郊外では中心方向の地平線だけが強く光る

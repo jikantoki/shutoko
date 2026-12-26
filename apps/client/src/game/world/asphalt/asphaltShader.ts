@@ -9,6 +9,7 @@
  */
 
 import { DECAL_CELL, DECAL_JITTER_M, DECAL_PROB_CAP, DECAL_WET } from './roadDecals.ts'
+import { MARKING_WEAR } from '../faceVariation.ts'
 
 /** GLSL へ埋め込む数値（小数点を必ず付ける） */
 const gf = (n: number): string => n.toFixed(4)
@@ -155,6 +156,30 @@ float aspDarken = 1.0 - (0.34 * aspFilm + 0.12 * aspPuddle) * (1.0 - aspMarking 
 aspCol *= aspDarken;
 // 標示の摩耗とタイヤの黒ずみ、ガラスビーズの粒
 aspCol *= 1.0 - aspMarking * ((1.0 - aspD1.a) * 0.16 * aspMicroFade + aspRut * 0.22);
+// ---- K7 路面標示の摩耗・剥げ（2026-12-26。faceVariation.ts が定数の正）
+// 7mセル単位の経年抽選（部分的な塗り直し区間）×骨材詳細のチップ模様で
+// 白線・横断歩道・停止線・矢印が場所ごとに剥げる。ゲートは G4 デカールと
+// 同じ画質状態（中以上だけ。標示専用マテリアルにも効かせるため
+// uDecalParams2.y では止めない）。剥げの混ぜ率と汚れには上限があり、
+// 標示輝度は元の ${MARKING_WEAR.legibilityFloor} 倍を下回らない（視認性の下限）。
+// emissive（夜間の再帰反射）は触らない
+float k7Peel = 0.0;
+if (uDecalQuality.x > 0.5 && aspMarking > 0.003) {
+  float k7Strength = clamp(0.55 + 0.45 * uDecalQuality.w, 0.0, 1.0);
+  ivec2 k7Cell = ivec2(floor(vAsphaltWorld.xz / ${gf(MARKING_WEAR.cellM)}));
+  float k7Age = decHash(k7Cell, ${MARKING_WEAR.seed});
+  float k7EffAge = clamp(k7Age + aspRut * ${gf(MARKING_WEAR.rutAgeBoost)}, 0.0, 1.0);
+  float k7Chip = clamp(aspD1.a * 0.65 + aspD2.b * 0.35 + (aspD1.r - 0.5) * 0.20, 0.0, 1.0);
+  float k7Thr = ${gf(MARKING_WEAR.thresholdBase)} - k7EffAge * ${gf(MARKING_WEAR.thresholdSlope)};
+  float k7PeelFade = 1.0 - smoothstep(0.03, 0.16, aspFoot);
+  k7Peel = smoothstep(k7Thr, k7Thr + 0.10, k7Chip)
+    * aspMarking * k7PeelFade * k7Strength;
+  float k7Grime = k7EffAge * ${gf(MARKING_WEAR.grimeMax)} * aspMarking * aspMidFade * k7Strength;
+  aspCol *= 1.0 - k7Grime;
+  aspCol = mix(aspCol,
+    vec3(${gf(MARKING_WEAR.asphaltRgb[0])}, ${gf(MARKING_WEAR.asphaltRgb[1])}, ${gf(MARKING_WEAR.asphaltRgb[2])}),
+    clamp(k7Peel * ${gf(MARKING_WEAR.peelMaxMix)}, 0.0, 1.0));
+}
 diffuseColor.rgb = max(aspCol, vec3(0.0));
 float aspHeight = aspD1.r * aspMicroFade + aspD2.r * 0.55 * aspMidFade;
 // ---- G4 路面近距離デカール（ひび・パッチ・マンホール・排水桝・汚れ筋）
@@ -384,6 +409,8 @@ const ROAD_ROUGHNESS_BODY = /* glsl */ `
   }
   // 標示塗料の粗さ（アスファルトより滑らかだが、ビーズでむらがある）
   aspRough = mix(aspRough, 0.52 + 0.30 * aspD1.g, aspMarking * 0.65);
+  // K7: 剥げた所は塗料が無くアスファルトの粗さへ戻る
+  aspRough = mix(aspRough, 0.95, clamp(k7Peel * 0.7, 0.0, 1.0));
   // 細部が見えない距離では法線分散ぶん粗くしてギラつきを抑える
   aspRough += (1.0 - aspMicroFade) * 0.06;
   roughnessFactor = clamp(aspRough, 0.05, 1.0);

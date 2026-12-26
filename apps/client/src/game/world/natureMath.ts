@@ -186,14 +186,16 @@ export function landUseVertexTint(
   z: number,
   base: [number, number, number],
 ): [number, number, number] {
-  // 緑地・農地・墓地・空き地は植生のむらが強く、工業・商業・住宅は弱い
+  // 緑地・農地・墓地・空き地は植生のむらが強く、工業・商業・住宅は弱い。
+  // K12: 芝・草地の明るさむらを強め（amp 0.09→0.13）、立体草の個体むら
+  // （shrubPlan.grassBrightness）と合わせて一様な緑の面に見えないようにする
   const veg = category === 0 || category === 1 || category === 7 || category === 9
-  const amp = veg ? 0.09 : category === 8 ? 0.05 : 0.035
+  const amp = veg ? 0.13 : category === 8 ? 0.05 : 0.035
   const n1 = Math.sin(x * 0.013 + Math.sin(z * 0.009) * 2.3) * Math.sin(z * 0.011 - Math.sin(x * 0.008) * 1.9)
   const n2 = Math.sin(x * 0.047 + 0.7) * Math.sin(z * 0.041 - 1.1)
   const m = 1 + amp * n1 + amp * 0.45 * n2
   // 緑地・農地はむらの山で黄緑へ、谷で深緑へ寄せる
-  const hue = veg ? n1 * 0.045 : 0
+  const hue = veg ? n1 * 0.06 : 0
   return [
     base[0] * m * (1 + hue),
     base[1] * m * (1 + hue * 0.4),

@@ -515,8 +515,10 @@ export class Props {
   /**
    * 低木・植栽帯（G10、Shrubs.ts）への入力。配置計画で実際に植えた
    * 街路樹（樹冠が収まらず植えなかった木・交差点等で落とした木は含まない）と、
-   * 植樹帯（plant>=0.9）が続く区間を記録する。addEdges で増え、evictFar で
-   * 遠方分が減る。Game が Shrubs へ setInputs / addInputs で渡す
+   * 植樹帯（plant>=0.9）が続く区間を記録する。K12 の緑マス区間
+   * （盛土法面・高架下・敷地境界・河川敷。context つき）も同じ配列に入る。
+   * addEdges で増え、evictFar で遠方分が減る。Game が Shrubs へ
+   * setInputs / addInputs で渡す
    */
   readonly shrubTrees: ShrubTreeInput[] = []
   readonly shrubStrips: ShrubStripInput[] = []
@@ -725,6 +727,130 @@ export class Props {
     }
   }
 
+  /**
+   * K12 緑マスの文脈つき区間を shrubStrips へ記録する（配置は shrubPlan）。
+   * - 盛土法面: 路面が地形より1.1〜7.5m高く、その側へ斜面が落ちる区間
+   * - 高架下: 高速道路（橋梁含む）が地形より4.2m以上高い区間の桁下の縁
+   * - 河川敷: 一般道の橋（3m以上）の橋下の土手（地上に道路が無い所だけ）
+   * - 敷地境界: setback 実測で歩道が3.2m以上広く植樹帯の無い側の、
+   *   歩道の奥（敷地の境目）。全ての敷地に生垣があるわけではないので
+   *   エッジ・側ごとに決定的に半分だけ採用する
+   * 地上の道路・交差点の床に重なる区間は、区間中心と両端の探針
+   * （roadsideBlock / junctions.contains）で落として区間を分ける。
+   * 中央分離帯の側は上下線で二重になるため対象外。生活道路・施設内道路は
+   * 対象外（法面・境界の推定が当てはまらず、計画コストも抑える）。
+   * 高さは地形グリッドとの差からの推定で、実測の法面・桁下ではない。
+   */
+  private planGreenMasses(e: Edge, J: JunctionData): void {
+    if (e.tunnel || e.length < 28) return
+    const major = e.kind === 'trunk' || e.kind === 'primary' || e.kind === 'secondary'
+    if (e.kind !== 'motorway' && !e.bridge && !major && e.kind !== 'tertiary') return
+    const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
+    const hw = e.width / 2
+    const rs = { plant: 0, walk: 0 }
+    type Cand = {
+      context: 'embankment' | 'viaduct' | 'boundary' | 'riverside'
+      centerLat: number; width: number; clear: number; y: number; dropY: number
+    }
+    for (const side of [-1, 1]) {
+      if (isMedianSide(J, e, side)) continue
+      const boundaryGate = hash01(e.id, 91, side < 0 ? 0 : 1) < 0.5
+      const custom = !e.bridge && e.kind !== 'motorway' && boundaryGate
+        ? sideProfile(this.net, e, side)
+        : null
+      let run: (Cand & {
+        s0: number; s1: number; n: number; dirX: number; dirZ: number
+        widthSum: number; clearSum: number; ySum: number; dropSum: number; latSum: number
+      }) | null = null
+      const flush = () => {
+        if (!run) return
+        const length = run.s1 - run.s0 + 9
+        if (length >= (run.context === 'boundary' ? 14 : 18)) {
+          this.net.sample(e, (run.s0 + run.s1) / 2, run.latSum / run.n, smp)
+          this.shrubStrips.push({
+            x: smp.x, y: run.ySum / run.n, z: smp.z,
+            dirX: smp.dx, dirZ: smp.dz,
+            length, width: run.widthSum / run.n, clear: run.clearSum / run.n,
+            outX: side * -smp.dz, outZ: side * smp.dx,
+            context: run.context, dropY: run.dropSum / run.n,
+          })
+        }
+        run = null
+      }
+      for (let s = 7; s <= e.length - 7; s += 9) {
+        this.net.sample(e, s, 0, smp)
+        const roadY = smp.y
+        const dirX = smp.dx, dirZ = smp.dz
+        const groundC = this.terrain ? this.terrain.sample(smp.x, smp.z) : null
+        const elev = groundC !== null ? roadY - groundC : 0
+        let cand: Cand | null = null
+        if (this.terrain && groundC !== null && (e.kind === 'motorway' || e.bridge) &&
+            elev >= (e.kind === 'motorway' ? 4.2 : 3.0) && hw >= 2.2) {
+          // 桁下の縁（デッキの内側1m）。地上の道路が無いことは下の探針で確かめる
+          const centerLat = side * (hw - 1.0)
+          this.net.sample(e, s, centerLat, smp)
+          cand = {
+            context: e.kind === 'motorway' ? 'viaduct' : 'riverside',
+            centerLat, width: 2.0, clear: 1.15,
+            y: this.terrain.sample(smp.x, smp.z), dropY: 0,
+          }
+        } else if (this.terrain && groundC !== null && !e.bridge && elev >= 1.1 && elev <= 7.5) {
+          const runW = Math.min(5.5, Math.max(1.6, elev * 1.4))
+          this.net.sample(e, s, side * (hw + 0.35 + runW), smp)
+          const groundToe = this.terrain.sample(smp.x, smp.z)
+          this.net.sample(e, s, side * (hw + 0.3), smp)
+          const groundShoulder = this.terrain.sample(smp.x, smp.z)
+          // その側へ実際に斜面が落ちている所だけ（切土・擁壁側には置かない）
+          if (roadY - groundToe >= 1.0 && groundShoulder <= roadY - 0.45) {
+            cand = {
+              context: 'embankment',
+              centerLat: side * (hw + 0.35 + runW / 2), width: runW,
+              clear: 0.35 + runW / 2, y: (roadY + groundToe) / 2,
+              dropY: (roadY - groundToe) * 0.92,
+            }
+          }
+        }
+        if (!cand && custom && elev < 1.1) {
+          sideAt(this.net, e, side, s, rs)
+          if (rs.plant < 0.9 && rs.walk >= 3.2) {
+            cand = {
+              context: 'boundary',
+              centerLat: side * (hw + rs.walk - 0.55), width: 1.1,
+              clear: rs.walk - 0.55, y: roadY + 0.15, dropY: 0,
+            }
+          }
+        }
+        if (cand) {
+          // 地上の道路・交差点の床に重なるなら落とす（中心と両端の探針）
+          for (const lat of [cand.centerLat, cand.centerLat - side * (cand.width / 2 - 0.1), cand.centerLat + side * (cand.width / 2 - 0.1)]) {
+            this.net.sample(e, s, lat, smp)
+            if (J.contains(smp.x, smp.z, 0.5) || roadsideBlock(this.net, smp.x, smp.z)) {
+              cand = null
+              break
+            }
+          }
+        }
+        if (!cand) { flush(); continue }
+        if (run && (run.context !== cand.context || s - run.s0 > 54 ||
+            dirX * run.dirX + dirZ * run.dirZ < 0.94)) flush()
+        if (!run) {
+          run = {
+            ...cand, s0: s, s1: s, n: 0, dirX, dirZ,
+            widthSum: 0, clearSum: 0, ySum: 0, dropSum: 0, latSum: 0,
+          }
+        }
+        run.s1 = s
+        run.n++
+        run.widthSum += cand.width
+        run.clearSum += cand.clear
+        run.ySum += cand.y
+        run.dropSum += cand.dropY
+        run.latSum += cand.centerLat
+      }
+      flush()
+    }
+  }
+
   private planRoadside(only?: Edge[]): void {
     const smp = { x: 0, y: 0, z: 0, dx: 1, dz: 0, grade: 0 }
     const J = junctionsOf(this.net)
@@ -732,6 +858,8 @@ export class Props {
     for (const e of only ?? this.net.edges) {
       if (this.plannedEdges.has(e.id)) continue
       this.plannedEdges.add(e.id)
+      // K12: 高速・橋梁も対象になる緑マスは、通常の沿道計画の除外より前に記録する
+      this.planGreenMasses(e, J)
       if (e.kind === 'motorway' || e.tunnel || e.bridge || e.length < 18) continue
       // 交差点の中に丸ごと入っている道路（床として描く）には置かない
       if (J.trimStart[e.id] + J.trimEnd[e.id] >= e.length - 1) continue

@@ -22,9 +22,27 @@
  * 配置は座標由来の決定的乱数だけで決まる（入力の順序・到着順に依らない）。
  * 密度（threshold）とタイル上限（priority）は配置に焼き込み、描画側が
  * 画質ゲートで間引く（Props.ts の threshold 方式と同じ）。
+ *
+ * K12（2026-12-26）: 緑の量感（green masses）を文脈つき区間で足す。
+ * 盛土法面（embankment）・高架下（viaduct）・敷地境界（boundary）・
+ * 橋下の河川敷/土手（riverside）に、低木と立体草（grass）の体積
+ * インスタンスを寄せる。入力は ShrubStripInput.context で区別し、
+ * 既存の植樹帯（planting）と同じ経路（Props → Game → Shrubs）で流れる。
+ * 車道への食い込み防止は G10 と同じ保証: 配置中心から最も近い車道の
+ * 縁までの距離 clearDist が、横方向の張り出し半径 lateralRadius +
+ * SHRUB_EDGE_MARGIN 以上になる位置にしか置かない（区間の幅の内側にも
+ * 収める）。clear の意味は文脈ごとに供給側（Props.ts）が決める
+ * （法面・境界は自道路の車道縁、高架下・河川敷は桁/橋の縁で、
+ * 地上の道路が無いことは供給側が roadsideBlock で区間ごとに確かめる）。
+ * 緑マスは G10 分とは別のタイル上限（massCapPerTile）で間引き、
+ * 街路樹の足元を押し出さない。草は個体ごとに明るさ・黄緑の寄りを
+ * 大きく振る（grassBrightness）。
  */
 
-export type ShrubKind = 'round' | 'trimmed' | 'flower' | 'soilRing' | 'soilStrip'
+export type ShrubKind = 'round' | 'trimmed' | 'flower' | 'soilRing' | 'soilStrip' | 'grass'
+
+/** 配置の文脈（K12）。planting = G10 の植樹帯 */
+export type ShrubContext = 'planting' | 'embankment' | 'viaduct' | 'boundary' | 'riverside'
 
 export type ShrubHabitat = 'street' | 'park' | 'riverside'
 
@@ -80,6 +98,13 @@ export interface ShrubStripInput {
   /** 低木を置かない点（並木の幹など。1.1m 以内には置かない。土の帯は敷く） */
   avoid?: readonly { x: number; z: number }[]
   seed?: number
+  /** K12: 配置の文脈。省略時は planting（G10 の植樹帯） */
+  context?: ShrubContext
+  /**
+   * K12 embankment: 法面の総落差（m。車道側の縁から法尻まで）。
+   * 区間中心 y は法面の中間の高さで、配置 y は横位置で線形に下げる
+   */
+  dropY?: number
 }
 
 export interface ShrubPlacement {
@@ -104,6 +129,8 @@ export interface ShrubPlacement {
   tintSeed: number
   /** サクラの木の足元か（開花期の色付け用） */
   sakura: boolean
+  /** K12: 配置の文脈（色付けと上限の振り分け用。G10 分は planting） */
+  context: ShrubContext
 }
 
 /** 描画タイルの一辺（m）。Props の300mより小さく、低木の表示距離に合わせる */
@@ -168,6 +195,7 @@ function pushShrub(
   seed: number,
   slot: number,
   sakura: boolean,
+  context: ShrubContext = 'planting',
 ): void {
   // ジオメトリは幅1m（半径0.5m）基準。刈り込みは道路方向に長くする
   const long = kind === 'trimmed' ? 1.9 : 1
@@ -181,9 +209,12 @@ function pushShrub(
     lateralRadius: radius,
     clearDist,
     threshold: shrubHash01(seed, 31, slot),
-    priority: 0.25 + shrubHash01(seed, 32, slot) * 0.75,
+    // 緑マス（K12）は G10 分より上限で残りにくくする（別上限だが同点対策）
+    priority: (context === 'planting' ? 0.25 : 0.4) +
+      shrubHash01(seed, 32, slot) * (context === 'planting' ? 0.75 : 0.6),
     tintSeed: shrubHash01(seed, 33, slot),
     sakura,
+    context,
   })
 }
 
@@ -211,6 +242,7 @@ function planTree(ctx: Ctx, t: ShrubTreeInput): void {
       priority: shrubHash01(seed, 3, 0) * 0.15,
       tintSeed: shrubHash01(seed, 4, 0),
       sakura,
+      context: 'planting',
     })
   }
 
@@ -270,8 +302,94 @@ function planTree(ctx: Ctx, t: ShrubTreeInput): void {
   })
 }
 
+/**
+ * K12 緑マスの文脈ごとの形。step = 進行方向の間隔、rate = 置く確率、
+ * grass = 立体草の割合、rMin/rMax = 半径、hMin/hMax = 高さ倍率。
+ * 高架下は影で育ちにくいので疎らに・花は付けず、敷地境界は刈り込み主体、
+ * 河川敷は大きく明るく、法面は草主体で斜面に沿わせる。
+ */
+const MASS_SHAPE: Record<
+  Exclude<ShrubContext, 'planting'>,
+  { step: number; rate: number; grass: number; trimmed: number; flower: number; rMin: number; rMax: number; hMin: number; hMax: number }
+> = {
+  embankment: { step: 2.2, rate: 0.78, grass: 0.55, trimmed: 0.05, flower: 0.08, rMin: 0.42, rMax: 0.78, hMin: 0.55, hMax: 0.95 },
+  viaduct: { step: 2.6, rate: 0.42, grass: 0.3, trimmed: 0.1, flower: 0, rMin: 0.38, rMax: 0.62, hMin: 0.6, hMax: 1.0 },
+  boundary: { step: 1.8, rate: 0.85, grass: 0.12, trimmed: 0.62, flower: 0.16, rMin: 0.36, rMax: 0.55, hMin: 0.85, hMax: 1.25 },
+  riverside: { step: 2.0, rate: 0.8, grass: 0.5, trimmed: 0.02, flower: 0.1, rMin: 0.45, rMax: 0.85, hMin: 0.6, hMax: 1.05 },
+}
+
+const MASS_SALT: Record<Exclude<ShrubContext, 'planting'>, number> = {
+  embankment: 61, viaduct: 62, boundary: 63, riverside: 64,
+}
+
+/**
+ * K12: 文脈つき区間に緑マスを置く。保証は2つ:
+ * (1) clearDist - lateralRadius >= SHRUB_EDGE_MARGIN（車道/桁の縁へ食い込まない）
+ * (2) 横方向の張り出しが区間の幅の内側に収まる（供給側が確かめた範囲の外へ出ない）
+ * 縦方向も区間の端から張り出し分だけ内側に収める。収まらない半径は
+ * 縮め、SHRUB_MIN_RADIUS 未満になる所では置かない。
+ */
+function planGreenMassStrip(
+  ctx: Ctx,
+  s: ShrubStripInput,
+  context: Exclude<ShrubContext, 'planting'>,
+): void {
+  const dir = unit(s.dirX, s.dirZ)
+  if (!dir || !(s.length > 3) || !(s.width > 0.5)) return
+  const out = unit(s.outX, s.outZ) ?? { x: -dir.z, z: dir.x }
+  const seed = s.seed ?? coordSeed(s.x, s.z, MASS_SALT[context])
+  const clear = finite(s.clear, s.width / 2)
+  const dirYaw = Math.atan2(-dir.z, dir.x)
+  const half = s.length / 2
+  const shape = MASS_SHAPE[context]
+  const dropY = context === 'embankment' ? clamp(finite(s.dropY, 0), 0, 8) : 0
+
+  const n = Math.floor((s.length - 2) / shape.step)
+  for (let i = 0; i <= n; i++) {
+    const slot = i
+    if (shrubHash01(seed, 71, slot) > shape.rate) continue
+    const along = -half + 1 + i * shape.step + (shrubHash01(seed, 72, slot) - 0.5) * shape.step * 0.45
+    let r = shape.rMin + shrubHash01(seed, 73, slot) * (shape.rMax - shape.rMin)
+    // 区間の幅に収まる半径まで縮める（両側に少し余白）
+    r = Math.min(r, s.width / 2 - 0.06)
+    if (r < SHRUB_MIN_RADIUS) continue
+    // 横位置: 幅の内側に収め、かつ車道/桁の縁から半径+余白を確保する
+    const latRoom = Math.max(0, s.width / 2 - r - 0.04)
+    let lat = (shrubHash01(seed, 74, slot) * 2 - 1) * latRoom
+    const needLat = r + SHRUB_EDGE_MARGIN - clear
+    if (lat < needLat) lat = needLat
+    if (lat > latRoom) continue // 寄せると区間の外へ出るなら置かない
+    const px = s.x + dir.x * along + out.x * lat
+    const pz = s.z + dir.z * along + out.z * lat
+    if (s.avoid?.some((a) => Math.hypot(a.x - px, a.z - pz) < 1.1)) continue
+    const u = shrubHash01(seed, 75, slot)
+    const kind: ShrubKind =
+      u < shape.grass ? 'grass'
+      : u < shape.grass + shape.trimmed ? 'trimmed'
+      : u < shape.grass + shape.trimmed + shape.flower ? 'flower'
+      : 'round'
+    // 縦方向の張り出し（刈り込みは長い）も区間の端の内側に収める
+    const longHalf = r * (kind === 'trimmed' ? 1.9 : 1)
+    if (Math.abs(along) > half - longHalf - 0.1) continue
+    const yaw = kind === 'trimmed'
+      ? dirYaw + (shrubHash01(seed, 76, slot) - 0.5) * 0.1
+      : shrubHash01(seed, 76, slot) * Math.PI * 2
+    // 法面は横位置で高さを下げる（中心 y は法面の中間。少し沈めて浮きを防ぐ）
+    const y = s.y - (dropY * lat) / s.width - 0.04
+    pushShrub(
+      ctx, kind, px, y, pz, yaw, r,
+      shape.hMin + shrubHash01(seed, 77, slot) * (shape.hMax - shape.hMin),
+      clear + lat, seed, 400 + slot, false, context,
+    )
+  }
+}
+
 function planStrip(ctx: Ctx, s: ShrubStripInput): void {
   if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.z)) return
+  if (s.context && s.context !== 'planting') {
+    planGreenMassStrip(ctx, s, s.context)
+    return
+  }
   const dir = unit(s.dirX, s.dirZ)
   if (!dir || !(s.length > 1) || !(s.width > 0.3)) return
   // out 省略時は dir の右側（進行方向の右 = 日本の歩道側の目安）
@@ -303,6 +421,7 @@ function planStrip(ctx: Ctx, s: ShrubStripInput): void {
         priority: 0.05 + shrubHash01(seed, 42, i) * 0.15,
         tintSeed: shrubHash01(seed, 43, i),
         sakura: false,
+        context: 'planting',
       })
     }
   }
@@ -368,8 +487,10 @@ export interface ShrubGate {
   density: number
   /** 表示距離の上限（m） */
   viewDist: number
-  /** 200mタイル1枚あたりの配置上限（土・低木の合計） */
+  /** 200mタイル1枚あたりの配置上限（土・低木の合計。G10 分） */
   capPerTile: number
+  /** K12 緑マスのタイル上限（G10 分とは別枠。街路樹の足元を押し出さない） */
+  massCapPerTile: number
 }
 
 /**
@@ -378,11 +499,11 @@ export interface ShrubGate {
  * G10 は「間を埋める」追加分なので低画質では切って負荷を増やさない。
  */
 export function shrubGate(level: ShrubQualityLevel, lite = false): ShrubGate {
-  if (lite || level === 'low') return { enabled: false, density: 0, viewDist: 0, capPerTile: 0 }
+  if (lite || level === 'low') return { enabled: false, density: 0, viewDist: 0, capPerTile: 0, massCapPerTile: 0 }
   switch (level) {
-    case 'mid': return { enabled: true, density: 0.55, viewDist: 240, capPerTile: 200 }
-    case 'high': return { enabled: true, density: 0.8, viewDist: 320, capPerTile: 300 }
-    case 'ultra': return { enabled: true, density: 1, viewDist: 400, capPerTile: 420 }
+    case 'mid': return { enabled: true, density: 0.55, viewDist: 240, capPerTile: 200, massCapPerTile: 90 }
+    case 'high': return { enabled: true, density: 0.8, viewDist: 320, capPerTile: 300, massCapPerTile: 140 }
+    case 'ultra': return { enabled: true, density: 1, viewDist: 400, capPerTile: 420, massCapPerTile: 200 }
   }
 }
 
@@ -411,22 +532,27 @@ export function filterShrubsByGate(
   gate: ShrubGate,
 ): ShrubPlacement[] {
   if (!gate.enabled) return []
-  const byTile = new Map<string, ShrubPlacement[]>()
+  // G10 分と K12 緑マスは別枠の上限で間引く（緑マスが土・寄せ植えを押し出さない）
+  const byTile = new Map<string, { base: ShrubPlacement[]; mass: ShrubPlacement[] }>()
   for (const p of placements) {
     if (p.threshold > gate.density) continue
     const key = shrubTileKey(p.x, p.z)
-    const arr = byTile.get(key)
-    if (arr) arr.push(p)
-    else byTile.set(key, [p])
+    let entry = byTile.get(key)
+    if (!entry) byTile.set(key, (entry = { base: [], mass: [] }))
+    ;(p.context === 'planting' ? entry.base : entry.mass).push(p)
   }
   const out: ShrubPlacement[] = []
-  for (const arr of byTile.values()) {
-    if (arr.length > gate.capPerTile) {
+  const cap = (arr: ShrubPlacement[], limit: number) => {
+    if (arr.length > limit) {
       arr.sort((a, b) =>
         a.priority - b.priority || a.x - b.x || a.z - b.z || a.kind.localeCompare(b.kind))
-      arr.length = gate.capPerTile
+      arr.length = limit
     }
     out.push(...arr)
+  }
+  for (const entry of byTile.values()) {
+    cap(entry.base, gate.capPerTile)
+    cap(entry.mass, gate.massCapPerTile)
   }
   return out
 }
@@ -466,5 +592,35 @@ export function seasonalShrubTint(
     }
     if (doy < 55 || doy > 352) { r *= 0.94; g *= 0.97; bl *= 0.92 }
   }
+  if (kind === 'grass') {
+    // 草は秋に藁色へ、冬は枯れて沈む。夏は黄緑に明るく
+    const autumn = clamp(Math.min((doy - 268) / 26, (352 - doy) / 22), 0, 1)
+    if (autumn > 0) { r += 0.24 * autumn; g -= 0.05 * autumn; bl -= 0.26 * autumn }
+    if (doy < 55 || doy > 352) { r *= 1.02; g *= 0.9; bl *= 0.82 }
+    if (doy >= 150 && doy <= 250) { r *= 1.05; g *= 1.06 }
+  }
   return [r, g, bl]
+}
+
+/**
+ * K12: 立体草の個体ごとの明るさ・色むら（tintSeed 0〜1 → RGB倍率）。
+ * 低木（0.88〜1.08）より大きく振り、明るい黄緑〜深い緑の幅を作る。
+ * 平面の土地利用の芝（natureMath.landUseVertexTint）のむらと重ねて、
+ * 一様な緑の面に見えないようにする。
+ */
+export function grassBrightness(tintSeed: number): [number, number, number] {
+  const t = clamp(finite(tintSeed, 0.5), 0, 1)
+  const bright = 0.7 + t * 0.62 // 0.70〜1.32
+  // 明るい個体ほど黄緑（R寄り）、暗い個体ほど深緑（B寄り）
+  return [bright * (0.9 + t * 0.22), bright, bright * (1.04 - t * 0.24)]
+}
+
+/** K12: 文脈による色の寄せ（高架下は影で暗く冷たく、河川敷は明るく） */
+export function contextTint(context: ShrubContext): [number, number, number] {
+  switch (context) {
+    case 'viaduct': return [0.72, 0.78, 0.82]
+    case 'riverside': return [1.06, 1.08, 0.98]
+    case 'embankment': return [1.02, 1.03, 0.96]
+    default: return [1, 1, 1]
+  }
 }

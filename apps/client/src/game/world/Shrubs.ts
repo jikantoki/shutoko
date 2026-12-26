@@ -2,7 +2,9 @@
  * 低木・植栽帯・樹木足元の土の描画（G10、2026-12-26）。
  *
  * 配置計画は shrubPlan.ts（純粋計算）。ここは 200m タイルごとの
- * InstancedMesh（種類ごとに最大1つ = タイルあたり最大5描画命令）で、
+ * InstancedMesh（種類ごとに最大1つ = タイルあたり最大6描画命令。K12 の
+ * 立体草を含む）で、文脈つき区間（盛土法面・高架下・敷地境界・河川敷）も
+ * 同じ setInputs/addInputs の strips で受ける。
  * update() で近くのタイルだけ作って表示し、遠ざかったタイルは捨てる
  * （Props.ts と同じ流儀）。中画質以上だけ有効（shrubGate）。
  *
@@ -28,13 +30,16 @@
 import * as THREE from 'three'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import {
+  contextTint,
   filterShrubsByGate,
+  grassBrightness,
   planShrubs,
   seasonalShrubTint,
   shrubGate,
   shrubGateForDensity,
   shrubTileKey,
   SHRUB_TILE,
+  type ShrubContext,
   type ShrubGate,
   type ShrubKind,
   type ShrubPlacement,
@@ -47,13 +52,18 @@ import { applyTreeWindSway } from './Trees.ts'
 
 export type { ShrubQualityLevel, ShrubStripInput, ShrubTreeInput } from './shrubPlan.ts'
 
-const KINDS: ShrubKind[] = ['round', 'trimmed', 'flower', 'soilRing', 'soilStrip']
+const KINDS: ShrubKind[] = ['round', 'trimmed', 'flower', 'soilRing', 'soilStrip', 'grass']
 const KIND_INDEX: Record<ShrubKind, number> = {
-  round: 0, trimmed: 1, flower: 2, soilRing: 3, soilStrip: 4,
+  round: 0, trimmed: 1, flower: 2, soilRing: 3, soilStrip: 4, grass: 5,
 }
 /** 種類ごとの表示距離の倍率（土は小さいので早めに消す） */
 const KIND_VIEW_FACTOR: Record<ShrubKind, number> = {
-  round: 1, trimmed: 1, flower: 1, soilRing: 0.75, soilStrip: 0.85,
+  round: 1, trimmed: 1, flower: 1, soilRing: 0.75, soilStrip: 0.85, grass: 0.85,
+}
+/** K12 文脈の詰め込み番号（配置の空き要素に入れる） */
+const CONTEXTS: ShrubContext[] = ['planting', 'embankment', 'viaduct', 'boundary', 'riverside']
+const CONTEXT_INDEX: Record<ShrubContext, number> = {
+  planting: 0, embankment: 1, viaduct: 2, boundary: 3, riverside: 4,
 }
 /** 1回の update で作るタイル数の上限（残りは次の update。Props の時間予算と同趣旨） */
 const MAX_BUILDS_PER_UPDATE = 3
@@ -269,7 +279,30 @@ export function buildShrubGeometries(): Record<ShrubKind, THREE.BufferGeometry> 
     g.setAttribute('color', new THREE.BufferAttribute(arr, 3))
     return merge([g])
   })()
-  return { round, trimmed, flower, soilRing, soilStrip }
+  // 立体草（K12）: 低い草の山＋細い葉の房（円錐）。アルファカードにせず
+  // 体積で持つので両面描画が要らず、法面・河川敷の量感になる。
+  // 明るさのむらは個体色（grassBrightness）で大きく振る
+  const grassPal: Palette = { dark: [0.07, 0.17, 0.05], base: [0.18, 0.38, 0.11], light: [0.42, 0.6, 0.2] }
+  const grassParts: THREE.BufferGeometry[] = [
+    leafCluster(0, 0.16, 0, 0.48, 0.2, 0.46, grassPal, 701),
+    leafCluster(-0.28, 0.12, 0.16, 0.3, 0.15, 0.28, grassPal, 708),
+    leafCluster(0.3, 0.13, -0.14, 0.28, 0.16, 0.27, grassPal, 715),
+  ]
+  {
+    const rand = rng(721)
+    for (let i = 0; i < 9; i++) {
+      const ang = rand() * Math.PI * 2
+      const dist = rand() * 0.34
+      const h = 0.34 + rand() * 0.3
+      const cone = new THREE.ConeGeometry(0.055 + rand() * 0.04, h, 5, 1)
+      cone.translate(Math.cos(ang) * dist, h / 2, Math.sin(ang) * dist)
+      grassParts.push(colorize(cone, [0.3, 0.52, 0.16], {
+        seed: 730 + i, jitter: 0.2, y0: 0, y1: 0.6, dark: [0.1, 0.24, 0.07],
+      }))
+    }
+  }
+  const grass = merge(grassParts)
+  return { round, trimmed, flower, soilRing, soilStrip, grass }
 }
 
 export interface ShrubsOptions {
@@ -305,7 +338,7 @@ function packPlacements(list: readonly ShrubPlacement[]): Float32Array {
     out[o + 5] = p.sx; out[o + 6] = p.sy; out[o + 7] = p.sz
     out[o + 8] = p.threshold; out[o + 9] = p.priority; out[o + 10] = p.tintSeed
     out[o + 11] = p.sakura ? 1 : 0
-    out[o + 12] = 0
+    out[o + 12] = CONTEXT_INDEX[p.context]
   })
   return out
 }
@@ -324,6 +357,7 @@ function unpackPlacements(packed: Float32Array): ShrubPlacement[] {
       priority: packed[o + 9],
       tintSeed: packed[o + 10],
       sakura: packed[o + 11] > 0,
+      context: CONTEXTS[packed[o + 12]] ?? 'planting',
     })
   }
   return out
@@ -445,7 +479,8 @@ export class Shrubs {
       gate.enabled === this.gate.enabled &&
       gate.density === this.gate.density &&
       gate.viewDist === this.gate.viewDist &&
-      gate.capPerTile === this.gate.capPerTile
+      gate.capPerTile === this.gate.capPerTile &&
+      gate.massCapPerTile === this.gate.massCapPerTile
     this.gate = gate
     if (same || this.disposed) return
     this.clearTiles()
@@ -580,8 +615,15 @@ export class Shrubs {
     for (const { kind, mesh, items } of tile.meshes) {
       items.forEach((p, i) => {
         const [r, g, b] = seasonalShrubTint(kind, p.sakura, this.bloom, this.dayOfYear)
-        const bright = 0.88 + p.tintSeed * 0.2
-        col.setRGB(r * bright, g * bright, b * bright)
+        const [cr, cg, cb] = contextTint(p.context)
+        if (kind === 'grass') {
+          // 草は明るさ・黄緑のむらを大きく振る（K12）
+          const [br, bg, bb] = grassBrightness(p.tintSeed)
+          col.setRGB(r * cr * br, g * cg * bg, b * cb * bb)
+        } else {
+          const bright = 0.88 + p.tintSeed * 0.2
+          col.setRGB(r * cr * bright, g * cg * bright, b * cb * bright)
+        }
         mesh.setColorAt(i, col)
       })
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
