@@ -8,6 +8,11 @@
  * 呼び出し側は従来マテリアルのまま使う（three 更新で真っ黒にしないため）。
  */
 
+import { DECAL_CELL, DECAL_JITTER_M, DECAL_PROB_CAP, DECAL_WET } from './roadDecals.ts'
+
+/** GLSL へ埋め込む数値（小数点を必ず付ける） */
+const gf = (n: number): string => n.toFixed(4)
+
 export interface InjectResult {
   vertexShader: string
   fragmentShader: string
@@ -50,8 +55,29 @@ uniform vec3 uAsphaltHeadPos;
 uniform vec3 uAsphaltHeadDir;
 uniform vec3 uAsphaltHeadColor;
 uniform float uAsphaltHeadIntensity; // 0 = 無効（既存SpotLightと二重にしない）
+uniform vec4 uDecalQuality;  // G4: x:有効 y:フェード開始(m) z:フェード終了(m) w:密度倍率
+uniform vec4 uDecalParams;   // G4: x:マンホール y:排水桝 z:ひび w:パッチ（出現確率）
+uniform vec4 uDecalParams2;  // G4: x:汚れ y:このマテリアルで有効（標示専用は0）
 varying vec3 vAsphaltWorld;
 varying vec2 vAsphaltUv;
+
+// G4 路面デカール: roadDecals.ts の hash01 と同じ整数ハッシュ。
+// ワールド座標のセルで決まるため、カメラ移動やタイル出入りで泳がない
+float decHash(ivec2 cell, int seed) {
+  uint h = uint(cell.x) * 374761393u ^ uint(cell.y) * 668265263u
+    ^ uint(seed) * 1442695041u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return float(h ^ (h >> 16u)) * (1.0 / 4294967296.0);
+}
+float decSegDist(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return length(p - (a + ab * t));
+}
+float decRoundedRectSd(vec2 p, vec2 halfExt, float corner) {
+  vec2 q = abs(p) - halfExt + corner;
+  return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - corner;
+}
 
 // 画面微分によるバンプ（接線が無くても法線を傾けられる）
 vec3 aspPerturbNormal(vec3 surfPos, vec3 surfNormal, vec2 dHdxy) {
@@ -131,6 +157,190 @@ aspCol *= aspDarken;
 aspCol *= 1.0 - aspMarking * ((1.0 - aspD1.a) * 0.16 * aspMicroFade + aspRut * 0.22);
 diffuseColor.rgb = max(aspCol, vec3(0.0));
 float aspHeight = aspD1.r * aspMicroFade + aspD2.r * 0.55 * aspMidFade;
+// ---- G4 路面近距離デカール（ひび・パッチ・マンホール・排水桝・汚れ筋）
+// 別ジオメトリを重ねず路面シェーダー内で描くため、描画命令は増えず
+// z-fighting も起きない。配置はワールド座標セル＋決定的ハッシュ
+// （roadDecals.ts と同じ式）。中画質以上・近距離だけ、標示の上では抑える
+float decManhole = 0.0;
+float decManholePattern = 0.0;
+float decDrain = 0.0;
+float decDrainSlot = 0.0;
+float decCrack = 0.0;
+float decPatch = 0.0;
+float decPatchSeam = 0.0;
+float decPatchVariant = 0.5;
+float decDirt = 0.0;
+float decGate = 0.0;
+if (uDecalParams2.y > 0.5 && uDecalQuality.x > 0.5) {
+  float decDist = length(cameraPosition - vAsphaltWorld);
+  decGate = (1.0 - smoothstep(uDecalQuality.y, uDecalQuality.z, decDist))
+    * (1.0 - ${gf(DECAL_WET.markingSuppress)} * aspMarking)
+    * clamp(0.75 + 0.25 * uDecalQuality.w, 0.0, 1.0);
+  if (decGate > 0.003) {
+    float decDetailFade = 1.0 - smoothstep(0.05, 0.14, aspFoot);
+    vec2 decP = vAsphaltWorld.xz;
+    // 汚れ筋（細長いカプセル＋轍の黒ずみ）
+    {
+      ivec2 cell = ivec2(floor(decP / ${gf(DECAL_CELL.dirt.sizeM)}));
+      if (decHash(cell, ${DECAL_CELL.dirt.seed}) < min(${gf(DECAL_PROB_CAP)}, uDecalParams2.x * uDecalQuality.w)) {
+        vec2 c = (vec2(cell) + 0.5) * ${gf(DECAL_CELL.dirt.sizeM)}
+          + (vec2(decHash(cell, ${DECAL_CELL.dirt.seed + 1}), decHash(cell, ${DECAL_CELL.dirt.seed + 2})) - 0.5) * 2.0 * ${gf(DECAL_JITTER_M.dirt)};
+        float variant = decHash(cell, ${DECAL_CELL.dirt.seed + 3});
+        float rot = decHash(cell, ${DECAL_CELL.dirt.seed + 4}) * 6.2831853;
+        float size = decHash(cell, ${DECAL_CELL.dirt.seed + 5});
+        float halfLen = 1.8 + 2.4 * size;
+        float halfWid = 0.22 + 0.38 * variant;
+        vec2 dir = vec2(cos(rot), sin(rot));
+        float d = decSegDist(decP, c - dir * halfLen, c + dir * halfLen) - halfWid;
+        decDirt = (1.0 - smoothstep(-0.1, 0.35, d)) * (0.55 + 0.45 * aspD2.b);
+      }
+      float rutDirt = aspRut * smoothstep(0.58, 0.85, aspD2.a) * uDecalParams2.x * 0.7;
+      decDirt = max(decDirt, rutDirt);
+    }
+    // 補修パッチ（角丸矩形＋縁のタール継ぎ目）
+    {
+      ivec2 cell = ivec2(floor(decP / ${gf(DECAL_CELL.patch.sizeM)}));
+      if (decHash(cell, ${DECAL_CELL.patch.seed}) < min(${gf(DECAL_PROB_CAP)}, uDecalParams.w * uDecalQuality.w)) {
+        vec2 c = (vec2(cell) + 0.5) * ${gf(DECAL_CELL.patch.sizeM)}
+          + (vec2(decHash(cell, ${DECAL_CELL.patch.seed + 1}), decHash(cell, ${DECAL_CELL.patch.seed + 2})) - 0.5) * 2.0 * ${gf(DECAL_JITTER_M.patch)};
+        float variant = decHash(cell, ${DECAL_CELL.patch.seed + 3});
+        float rot = decHash(cell, ${DECAL_CELL.patch.seed + 4}) * 6.2831853;
+        float size = decHash(cell, ${DECAL_CELL.patch.seed + 5});
+        vec2 halfExt = vec2(0.9 + 1.5 * size, 0.6 + 0.9 * variant);
+        vec2 l = decP - c;
+        float cs = cos(-rot);
+        float sn = sin(-rot);
+        vec2 lr = vec2(l.x * cs - l.y * sn, l.x * sn + l.y * cs);
+        float sd = decRoundedRectSd(lr, halfExt, 0.18);
+        decPatch = 1.0 - smoothstep(-0.03, 0.03, sd);
+        decPatchSeam = (1.0 - smoothstep(0.02, 0.09, abs(sd + 0.045))) * decPatch;
+        decPatchVariant = variant;
+      }
+    }
+    // ひび割れ（折れ線＋枝。個体によって平行な副ひび）
+    {
+      ivec2 cell = ivec2(floor(decP / ${gf(DECAL_CELL.crack.sizeM)}));
+      if (decHash(cell, ${DECAL_CELL.crack.seed}) < min(${gf(DECAL_PROB_CAP)}, uDecalParams.z * uDecalQuality.w)) {
+        vec2 c = (vec2(cell) + 0.5) * ${gf(DECAL_CELL.crack.sizeM)}
+          + (vec2(decHash(cell, ${DECAL_CELL.crack.seed + 1}), decHash(cell, ${DECAL_CELL.crack.seed + 2})) - 0.5) * 2.0 * ${gf(DECAL_JITTER_M.crack)};
+        float variant = decHash(cell, ${DECAL_CELL.crack.seed + 3});
+        float rot = decHash(cell, ${DECAL_CELL.crack.seed + 4}) * 6.2831853;
+        float size = decHash(cell, ${DECAL_CELL.crack.seed + 5});
+        float l0 = 1.1 + 1.1 * decHash(cell, ${DECAL_CELL.crack.seed + 10});
+        float l1 = 1.1 + 1.1 * decHash(cell, ${DECAL_CELL.crack.seed + 11});
+        float l2 = 1.1 + 1.1 * decHash(cell, ${DECAL_CELL.crack.seed + 12});
+        float ang = rot;
+        vec2 pt = c - vec2(cos(ang), sin(ang)) * (l0 + l1 + l2) * 0.5;
+        vec2 p0 = pt;
+        ang += (decHash(cell, ${DECAL_CELL.crack.seed + 20}) - 0.5) * 0.9;
+        pt += vec2(cos(ang), sin(ang)) * l0;
+        vec2 p1 = pt;
+        ang += (decHash(cell, ${DECAL_CELL.crack.seed + 21}) - 0.5) * 0.9;
+        pt += vec2(cos(ang), sin(ang)) * l1;
+        vec2 p2 = pt;
+        ang += (decHash(cell, ${DECAL_CELL.crack.seed + 22}) - 0.5) * 0.9;
+        pt += vec2(cos(ang), sin(ang)) * l2;
+        vec2 p3 = pt;
+        float d = min(min(decSegDist(decP, p0, p1), decSegDist(decP, p1, p2)),
+          decSegDist(decP, p2, p3));
+        float branchAng = rot + (variant > 0.5 ? 0.8 : -0.8);
+        float branchLen = 0.7 + 0.7 * decHash(cell, ${DECAL_CELL.crack.seed + 30});
+        d = min(d, decSegDist(decP, p1,
+          p1 + vec2(cos(branchAng), sin(branchAng)) * branchLen));
+        if (variant > 0.7) {
+          float off = 0.3 + 0.3 * decHash(cell, ${DECAL_CELL.crack.seed + 31});
+          vec2 o = vec2(-sin(rot), cos(rot)) * off;
+          d = min(d, min(min(decSegDist(decP, p0 + o, p1 + o),
+            decSegDist(decP, p1 + o, p2 + o)), decSegDist(decP, p2 + o, p3 + o)));
+        }
+        float w = 0.016 + 0.028 * size;
+        decCrack = (1.0 - smoothstep(w, w + 0.02 + aspFoot * 0.5, d)) * decDetailFade;
+      }
+    }
+    // 排水桝（四角いグレーチング。路肩寄りで強く、蓋・桝は密度倍率なし）
+    {
+      ivec2 cell = ivec2(floor(decP / ${gf(DECAL_CELL.drain.sizeM)}));
+      if (decHash(cell, ${DECAL_CELL.drain.seed}) < uDecalParams.y) {
+        vec2 c = (vec2(cell) + 0.5) * ${gf(DECAL_CELL.drain.sizeM)}
+          + (vec2(decHash(cell, ${DECAL_CELL.drain.seed + 1}), decHash(cell, ${DECAL_CELL.drain.seed + 2})) - 0.5) * 2.0 * ${gf(DECAL_JITTER_M.drain)};
+        float rot = (decHash(cell, ${DECAL_CELL.drain.seed + 4}) - 0.5) * 0.35;
+        float size = decHash(cell, ${DECAL_CELL.drain.seed + 5});
+        float halfExt = 0.24 + 0.06 * size;
+        vec2 l = decP - c;
+        float cs = cos(-rot);
+        float sn = sin(-rot);
+        vec2 lr = vec2(l.x * cs - l.y * sn, l.x * sn + l.y * cs);
+        float sd = decRoundedRectSd(lr, vec2(halfExt), 0.04);
+        float edgeBoost = uAsphaltLane.x > 0.5
+          ? 0.35 + 0.65 * smoothstep(0.30, 0.46, abs(vAsphaltUv.x - 0.5))
+          : 1.0;
+        decDrain = (1.0 - smoothstep(-0.012, 0.012, sd)) * edgeBoost;
+        float slotPhase = abs(fract(lr.x / 0.09) - 0.5);
+        float slot = smoothstep(0.16, 0.3, slotPhase)
+          * (1.0 - smoothstep(halfExt * 0.66, halfExt * 0.78, abs(lr.y)));
+        decDrainSlot = decDrain * slot * decDetailFade;
+      }
+    }
+    // マンホール（鋳鉄蓋。縁リング＋同心円＋滑り止め突起）
+    {
+      ivec2 cell = ivec2(floor(decP / ${gf(DECAL_CELL.manhole.sizeM)}));
+      if (decHash(cell, ${DECAL_CELL.manhole.seed}) < uDecalParams.x) {
+        vec2 c = (vec2(cell) + 0.5) * ${gf(DECAL_CELL.manhole.sizeM)}
+          + (vec2(decHash(cell, ${DECAL_CELL.manhole.seed + 1}), decHash(cell, ${DECAL_CELL.manhole.seed + 2})) - 0.5) * 2.0 * ${gf(DECAL_JITTER_M.manhole)};
+        float variant = decHash(cell, ${DECAL_CELL.manhole.seed + 3});
+        float size = decHash(cell, ${DECAL_CELL.manhole.seed + 5});
+        float radius = 0.3 + 0.1 * size;
+        vec2 l = decP - c;
+        float r = length(l);
+        decManhole = 1.0 - smoothstep(radius - 0.015, radius + 0.015, r);
+        float ring = 0.5 + 0.5 * sin(r * 90.0 + variant * 6.2831853);
+        float seg = fract(atan(l.y, l.x) / 6.2831853 * 18.0 + variant);
+        float blocks = step(0.5, seg)
+          * smoothstep(radius * 0.5, radius * 0.58, r)
+          * (1.0 - smoothstep(radius * 0.78, radius * 0.86, r));
+        decManholePattern = clamp(ring * 0.45 + blocks * 0.55, 0.0, 1.0) * decManhole;
+      }
+    }
+    decDirt *= decGate * 0.85;
+    decPatch *= decGate;
+    decPatchSeam *= decGate;
+    decCrack *= decGate;
+    decDrain *= decGate;
+    decDrainSlot *= decGate;
+    decManhole *= decGate;
+    decManholePattern *= decGate;
+    // アルベド: 汚れ→パッチ→ひび→桝→蓋の順（設備が一番上）。
+    // 濡れるとどれも沈み、水たまりの下ではさらに暗くなる
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.dirt.albedoDry)}, ${gf(DECAL_WET.dirt.albedoWet)}, aspFilm)) * vec3(1.04, 0.99, 0.88),
+      clamp(decDirt * 0.8, 0.0, 1.0));
+    float decPatchMul = mix(mix(1.14, 0.6, decPatchVariant),
+      mix(0.82, 0.48, decPatchVariant), aspFilm);
+    diffuseColor.rgb *= mix(vec3(1.0), vec3(decPatchMul), clamp(decPatch * 0.9, 0.0, 1.0));
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.patchSeam.albedoDry)}, ${gf(DECAL_WET.patchSeam.albedoWet)}, aspFilm)),
+      clamp(decPatchSeam * 0.85, 0.0, 1.0));
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.crack.albedoDry)}, ${gf(DECAL_WET.crack.albedoWet)}, aspFilm)),
+      clamp(decCrack * 0.9, 0.0, 1.0));
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.drain.albedoDry)}, ${gf(DECAL_WET.drain.albedoWet)}, aspFilm)) * vec3(0.96, 0.99, 1.05),
+      clamp(decDrain * 0.92, 0.0, 1.0));
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.drainSlot.albedoDry)}, ${gf(DECAL_WET.drainSlot.albedoWet)}, aspFilm)),
+      clamp(decDrainSlot * 0.95, 0.0, 1.0));
+    diffuseColor.rgb *= mix(vec3(1.0),
+      vec3(mix(${gf(DECAL_WET.manhole.albedoDry)}, ${gf(DECAL_WET.manhole.albedoWet)}, aspFilm)
+        * (0.85 + 0.35 * decManholePattern)) * vec3(0.95, 0.99, 1.07),
+      clamp(decManhole * 0.94, 0.0, 1.0));
+    float decCombined = max(max(decManhole, decDrain),
+      max(decPatch, max(decCrack, decDirt)));
+    diffuseColor.rgb *= 1.0 - 0.18 * aspPuddle * decCombined;
+    // 高さ差は既存のマイクロ法線へ足す（蓋の模様は +, ひび・溝は -）
+    aspHeight += decCrack * -0.5 + decPatchSeam * -0.35 + decDrainSlot * -0.55
+      + decManholePattern * 0.22 - decManhole * 0.1 + decDirt * 0.02;
+  }
+}
 `
 
 const ROAD_ROUGHNESS_BODY = /* glsl */ `
@@ -146,11 +356,52 @@ const ROAD_ROUGHNESS_BODY = /* glsl */ `
   aspRough *= 1.0 - filmRough * aspFilm * (1.0 - aspMarking * 0.5);
   // 水たまりだけ粗さが大きく下がり、街灯・テールランプが縦に伸びる
   aspRough = mix(aspRough, 0.07, aspPuddle * 0.88);
+  // G4 デカール: 汚れ・ひびは乾くと粗く、濡れると水が入って滑らかになる。
+  // 鋳鉄の蓋・桝は濡れると粗さが下がって少し映る（鏡にはしない）
+  if (decGate > 0.003) {
+    aspRough = mix(aspRough, mix(${gf(DECAL_WET.dirt.roughDry)}, ${gf(DECAL_WET.dirt.roughWet)}, aspFilm),
+      clamp(decDirt * 0.7, 0.0, 1.0));
+    aspRough = mix(aspRough,
+      mix(mix(0.92, 0.68, decPatchVariant), mix(0.5, 0.3, decPatchVariant), aspFilm),
+      clamp(decPatch * 0.85, 0.0, 1.0));
+    aspRough = mix(aspRough, mix(${gf(DECAL_WET.patchSeam.roughDry)}, ${gf(DECAL_WET.patchSeam.roughWet)}, aspFilm),
+      clamp(decPatchSeam * 0.8, 0.0, 1.0));
+    aspRough = mix(aspRough, mix(${gf(DECAL_WET.crack.roughDry)}, ${gf(DECAL_WET.crack.roughWet)}, aspFilm),
+      clamp(decCrack * 0.8, 0.0, 1.0));
+    aspRough = mix(aspRough, mix(${gf(DECAL_WET.drain.roughDry)}, ${gf(DECAL_WET.drain.roughWet)}, aspFilm),
+      clamp(decDrain * 0.9, 0.0, 1.0));
+    aspRough = mix(aspRough, mix(${gf(DECAL_WET.drainSlot.roughDry)}, ${gf(DECAL_WET.drainSlot.roughWet)}, aspFilm),
+      clamp(decDrainSlot * 0.9, 0.0, 1.0));
+    aspRough = mix(aspRough,
+      mix(${gf(DECAL_WET.manhole.roughDry)}, ${gf(DECAL_WET.manhole.roughWet)}, aspFilm)
+        + 0.06 * decManholePattern,
+      clamp(decManhole * 0.92, 0.0, 1.0));
+    // 水たまりの下では粗さが水面へ寄る。蓋だけ水面から少し出ている分を残す
+    float decCombinedR = max(max(decManhole, decDrain),
+      max(decPatch, max(decCrack, decDirt)));
+    aspRough = mix(aspRough, ${gf(DECAL_WET.puddleRoughness)},
+      aspPuddle * decCombinedR * 0.55 * (1.0 - decManhole * 0.45));
+  }
   // 標示塗料の粗さ（アスファルトより滑らかだが、ビーズでむらがある）
   aspRough = mix(aspRough, 0.52 + 0.30 * aspD1.g, aspMarking * 0.65);
   // 細部が見えない距離では法線分散ぶん粗くしてギラつきを抑える
   aspRough += (1.0 - aspMicroFade) * 0.06;
   roughnessFactor = clamp(aspRough, 0.05, 1.0);
+}
+`
+
+const ROAD_METALNESS_BODY = /* glsl */ `
+#include <metalnessmap_fragment>
+{
+  // G4: 鋳鉄の蓋・排水桝だけ金属。濡れると少し上がり、環境反射が乗る
+  if (decGate > 0.003) {
+    metalnessFactor = mix(metalnessFactor,
+      mix(${gf(DECAL_WET.drain.metalDry)}, ${gf(DECAL_WET.drain.metalWet)}, aspFilm),
+      clamp(decDrain * 0.9, 0.0, 1.0));
+    metalnessFactor = mix(metalnessFactor,
+      mix(${gf(DECAL_WET.manhole.metalDry)}, ${gf(DECAL_WET.manhole.metalWet)}, aspFilm),
+      clamp(decManhole * 0.92, 0.0, 1.0));
+  }
 }
 `
 
@@ -210,9 +461,15 @@ function inject(
 
 /** 路面（MeshStandardMaterial）へアスファルト質感を注入する */
 export function injectRoadShader(vertexShader: string, fragmentShader: string): InjectResult {
+  // 金属度アンカーだけは任意（G4 の蓋・桝の金属感）。欠けても
+  // アスファルト質感全体を落とさず、その分だけ静かに諦める
+  const metalness: [string, string][] = fragmentShader.includes('#include <metalnessmap_fragment>')
+    ? [['#include <metalnessmap_fragment>', ROAD_METALNESS_BODY]]
+    : []
   return inject(vertexShader, fragmentShader, ROAD_FRAGMENT_HEADER, [
     ['#include <map_fragment>', ROAD_MAP_BODY],
     ['#include <roughnessmap_fragment>', ROAD_ROUGHNESS_BODY],
+    ...metalness,
     ['#include <normal_fragment_maps>', ROAD_NORMAL_BODY],
     ['#include <emissivemap_fragment>', ROAD_EMISSIVE_BODY],
   ])
@@ -291,7 +548,8 @@ float aspPoolMapA = 1.0;
 export function shaderStats(): { roadFragmentChars: number; poolFragmentChars: number; detailFetchesRoad: number } {
   return {
     roadFragmentChars: ROAD_FRAGMENT_HEADER.length + ROAD_MAP_BODY.length
-      + ROAD_ROUGHNESS_BODY.length + ROAD_NORMAL_BODY.length + ROAD_EMISSIVE_BODY.length,
+      + ROAD_ROUGHNESS_BODY.length + ROAD_METALNESS_BODY.length
+      + ROAD_NORMAL_BODY.length + ROAD_EMISSIVE_BODY.length,
     poolFragmentChars: POOL_FRAGMENT_HEADER.length + POOL_COLOR_BODY.length,
     detailFetchesRoad: (ROAD_MAP_BODY.match(/texture2D\(uAsphaltDetail/g) ?? []).length,
   }

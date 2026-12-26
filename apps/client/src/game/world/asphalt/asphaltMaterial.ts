@@ -15,10 +15,18 @@
  *     既存SpotLightと二重にしないため既定 intensity=0。
  *     白線の再帰反射と濡れた路面の光の伸びだけを足したい場合に使う。
  *   setAsphaltQuality(lite)  低画質では粗いスケールのみ（粒はアルベドに残る）
+ *   setRoadDecalQuality(level)  G4 路面デカール（ひび・パッチ・マンホール・
+ *     排水桝・汚れ筋）。0=低（無効）1=中 2=高 3=最高。既定は中。
+ *     setAsphaltQuality(true) で一時停止し、false で元の段階へ戻る。
+ *     高・最高へ上げたい場合は画質側から明示的に呼ぶ（統合フック）。
  */
 import * as THREE from 'three'
 import { generateDetailData, roadTypeParams, type RoadKind } from './asphaltCore.ts'
 import { injectPoolShader, injectRoadShader } from './asphaltShader.ts'
+import {
+  DECAL_QUALITY, decalParamsForRoad,
+  type DecalParams, type DecalQualityLevel,
+} from './roadDecals.ts'
 
 interface Uniform<T> { value: T }
 
@@ -34,6 +42,20 @@ const shared = {
   uAsphaltHeadDir: { value: new THREE.Vector3(1, 0, 0) } as Uniform<THREE.Vector3>,
   uAsphaltHeadColor: { value: new THREE.Color(1, 0.95, 0.85) } as Uniform<THREE.Color>,
   uAsphaltHeadIntensity: { value: 0 } as Uniform<number>,
+  // G4 デカール画質（x:有効 y:フェード開始 z:フェード終了 w:密度倍率）
+  uDecalQuality: { value: new THREE.Vector4(1, 55, 95, 0.75) } as Uniform<THREE.Vector4>,
+}
+
+/** G4 デカールの画質段階。lite 中は suspended で実効0、解除で戻る */
+const decalState: { level: DecalQualityLevel; suspended: boolean } = {
+  level: 1,
+  suspended: false,
+}
+
+function applyDecalQuality(): void {
+  const level = decalState.suspended ? 0 : decalState.level
+  const q = DECAL_QUALITY[level]
+  shared.uDecalQuality.value.set(q.enabled ? 1 : 0, q.fadeStartM, q.fadeEndM, q.densityScale)
 }
 
 let detailTexture: THREE.DataTexture | null = null
@@ -66,6 +88,8 @@ export interface RoadMaterialOptions {
   markingOnly?: boolean
   /** 濡れを material.roughness から自動推定するか（路面は true） */
   autoWet?: boolean
+  /** G4 デカール。false で無効、部分指定で出現確率を上書き（既定は道路種別から） */
+  decals?: boolean | Partial<DecalParams>
 }
 
 const enhanced = new WeakSet<THREE.Material>()
@@ -89,6 +113,16 @@ export function enhanceRoadMaterial(mat: THREE.MeshStandardMaterial, opts: RoadM
   const type2 = new THREE.Vector4(p.albedoScale, p.shoulderDust, p.porous ? 1 : 0, p.aggregateScale)
   const lane = new THREE.Vector2(opts.widthM ?? 0, laneW)
   const shelterMat = opts.tunnel ? 1 : 0
+  // G4 デカール: 標示専用マテリアルには出さない（白線・横断歩道を守る）。
+  // 路面テクスチャ内の標示はシェーダー側の aspMarking 抑制で守る
+  const decalBase = decalParamsForRoad(kind, { tunnel: opts.tunnel, bridge: opts.bridge })
+  const decalParams: DecalParams = typeof opts.decals === 'object'
+    ? { ...decalBase, ...opts.decals }
+    : decalBase
+  const decalEnabled = !opts.markingOnly && opts.decals !== false ? 1 : 0
+  const decalVec = new THREE.Vector4(
+    decalParams.manhole, decalParams.drain, decalParams.crack, decalParams.patch)
+  const decalVec2 = new THREE.Vector4(decalParams.dirt, decalEnabled, 0, 0)
   const prev = mat.onBeforeCompile
   mat.onBeforeCompile = (shader, renderer) => {
     prev?.call(mat, shader, renderer)
@@ -106,6 +140,9 @@ export function enhanceRoadMaterial(mat: THREE.MeshStandardMaterial, opts: RoadM
       uAsphaltType: { value: type },
       uAsphaltType2: { value: type2 },
       uAsphaltLane: { value: lane },
+      uDecalQuality: shared.uDecalQuality,
+      uDecalParams: { value: decalVec },
+      uDecalParams2: { value: decalVec2 },
     })
   }
   mat.customProgramCacheKey = () => 'r2-asphalt-road-v1'
@@ -195,10 +232,32 @@ export function setAsphaltHeadlight(h: AsphaltHeadlight): void {
 /** 低画質では粗いスケールのみ引く（骨材の粒はアルベド側に残る） */
 export function setAsphaltQuality(lite: boolean): void {
   shared.uAsphaltDetailLevel.value = lite ? 0 : 1
+  // G4 デカールは中画質以上だけ。低画質では止め、戻したら元の段階を復元する
+  decalState.suspended = lite
+  applyDecalQuality()
+}
+
+/**
+ * G4 路面デカールの画質段階（0=低・無効、1=中、2=高、3=最高）。
+ * 既定は中（setAsphaltQuality(false) の経路だけでも中までは効く）。
+ * 高・最高の距離・密度へ上げる場合は画質適用側から明示的に呼ぶこと。
+ */
+export function setRoadDecalQuality(level: DecalQualityLevel): void {
+  decalState.level = level
+  applyDecalQuality()
+}
+
+/** 現在のデカール画質（実効段階と、lite 解除後に戻る段階） */
+export function roadDecalQualityState(): { effective: DecalQualityLevel; level: DecalQualityLevel; suspended: boolean } {
+  return {
+    effective: decalState.suspended ? 0 : decalState.level,
+    level: decalState.level,
+    suspended: decalState.suspended,
+  }
 }
 
 /** 現在の共有状態（デバッグ・テスト用） */
-export function asphaltEnvironmentState(): Required<AsphaltEnvironment> & { detailLevel: number; headlightIntensity: number } {
+export function asphaltEnvironmentState(): Required<AsphaltEnvironment> & { detailLevel: number; headlightIntensity: number; decalQuality: DecalQualityLevel } {
   return {
     wet: shared.uAsphaltWet.value,
     raining: shared.uAsphaltRaining.value,
@@ -207,5 +266,6 @@ export function asphaltEnvironmentState(): Required<AsphaltEnvironment> & { deta
     shelter: shared.uAsphaltShelter.value,
     detailLevel: shared.uAsphaltDetailLevel.value,
     headlightIntensity: shared.uAsphaltHeadIntensity.value,
+    decalQuality: roadDecalQualityState().effective,
   }
 }

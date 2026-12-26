@@ -39,6 +39,10 @@ import {
 } from '../../../../../packages/shared/src/buildingClass.ts'
 import { kindFromUsage } from '../../../../../packages/shared/src/publicFacility.ts'
 import {
+  packFacadeSegments,
+  type FacadeSegment,
+} from './facadeRelief.ts'
+import {
   AERIAL_KIND_PER_BUILDING,
   AERIAL_KIND_PER_VERTEX,
   parseAerialTrailer,
@@ -80,6 +84,12 @@ export interface BuildingResult {
   beacons: Float32Array
   /** 屋上設備の置き場所（LOD1 のみ）: 中心x, 屋上高さ, 中心z, 乱数, 中心から壁までの最短距離 の並び */
   rooftops: Float32Array
+  /**
+   * 近距離ファサードレリーフ（G5）の壁面（LOD2 のみ）:
+   * facadeRelief.ts の FACADE_SEGMENT_STRIDE ごとに1面。
+   * 地面に接する垂直な壁の下辺で、外向きが確かな面だけ。
+   */
+  facades: Float32Array
 }
 
 /**
@@ -198,6 +208,145 @@ function lod2Seed2(position: Uint16Array, index: Uint32Array, originX: number, o
     out[i] = clsScale[i] | (v & 0x3f)
   }
   return out
+}
+
+/**
+ * ファサードレリーフ（G5）用の壁面を LOD2 三角形から抜き出す。
+ * 対象は「地面（y≦0.4m）に接する下辺を持ち、反対の頂点が2.6m以上に
+ * ある垂直な壁」の三角形だけ。斜めの屋根・庇状の面・浮いた面は除く。
+ * 外向きは三角形の巻き方向だけでは信用せず、建物（三角形の塊）の
+ * 外接矩形中心から壁面中心へ向かう方向と法線を突き合わせる。
+ * 中心から見て横向き（内庭の壁・L字の入隅など向きが曖昧）な面は
+ * 捨てる。低層（3.2〜15m）以外もここで落として転送量を抑える。
+ */
+const FACADE_SEGMENT_CAP = 5000
+function extractFacades(
+  position: Uint16Array, index: Uint32Array, seed: Uint16Array,
+  clsScale: Uint16Array, aerial: Uint16Array,
+  originX: number, originZ: number,
+): Float32Array {
+  // 低層の棟が1つも無いタイルでは塊づくり自体を省く
+  let hasLowRise = false
+  for (let i = 0; i < seed.length; i++) {
+    const h = Math.floor(seed[i] / 256)
+    if (h >= 3.2 && h <= 15) { hasLowRise = true; break }
+  }
+  if (!hasLowRise) return new Float32Array(0)
+  // 建物の塊は「位置が一致する頂点」でつなぐ。LOD2 は面ごとに頂点が
+  // 分かれていることがあり、頂点番号だけでつなぐと壁1面が1塊になって
+  // 中心が壁面の上に来てしまう（外向きを判定できない）。
+  const vc = position.length / 3
+  const parent = new Int32Array(vc)
+  for (let i = 0; i < vc; i++) parent[i] = i
+  const find = (a: number): number => {
+    let r = a
+    while (parent[r] !== r) r = parent[r]
+    while (parent[a] !== r) { const nxt = parent[a]; parent[a] = r; a = nxt }
+    return r
+  }
+  const union = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    union(index[t], index[t + 1])
+    union(index[t], index[t + 2])
+  }
+  const byPos = new Map<number, number>()
+  for (let i = 0; i < vc; i++) {
+    const key = (position[i * 3] * 65536 + position[i * 3 + 1]) * 65536 +
+      position[i * 3 + 2]
+    const prev = byPos.get(key)
+    if (prev === undefined) byPos.set(key, i)
+    else union(prev, i)
+  }
+  const bounds = new Map<number, [number, number, number, number]>()
+  for (let i = 0; i < vc; i++) {
+    const r = find(i)
+    const x = position[i * 3] * 0.02 + originX
+    const z = position[i * 3 + 2] * 0.02 + originZ
+    const b = bounds.get(r)
+    if (!b) bounds.set(r, [x, x, z, z])
+    else {
+      if (x < b[0]) b[0] = x
+      if (x > b[1]) b[1] = x
+      if (z < b[2]) b[2] = z
+      if (z > b[3]) b[3] = z
+    }
+  }
+  const segs: FacadeSegment[] = []
+  const px = (v: number) => position[v * 3] * 0.02 + originX
+  const py = (v: number) => position[v * 3 + 1] * 0.02
+  const pz = (v: number) => position[v * 3 + 2] * 0.02 + originZ
+  for (let t = 0; t + 2 < index.length && segs.length < FACADE_SEGMENT_CAP; t += 3) {
+    const v = [index[t], index[t + 1], index[t + 2]]
+    const height = Math.floor(seed[v[0]] / 256)
+    if (height < 3.2 || height > 15) continue
+    // 地面に接する辺（両端 y≦0.4m）で最も長いものを下辺とする
+    let bottom: [number, number] | null = null
+    let bottomLen = 0
+    let topY = 0
+    for (let k = 0; k < 3; k++) {
+      const a = v[k]
+      const b = v[(k + 1) % 3]
+      topY = Math.max(topY, py(a))
+      if (py(a) <= 0.4 && py(b) <= 0.4) {
+        const len = Math.hypot(px(b) - px(a), pz(b) - pz(a))
+        if (len > bottomLen) {
+          bottomLen = len
+          bottom = [a, b]
+        }
+      }
+    }
+    if (!bottom || bottomLen < 2.2 || bottomLen > 60 || topY < 2.6) continue
+    // 三角形の法線（巻き方向由来）。垂直な壁だけ残す
+    const [a, b, c] = v
+    const ux = px(b) - px(a), uy = py(b) - py(a), uz = pz(b) - pz(a)
+    const vx = px(c) - px(a), vy = py(c) - py(a), vz = pz(c) - pz(a)
+    let nx = uy * vz - uz * vy
+    const ny = uz * vx - ux * vz
+    let nz = ux * vy - uy * vx
+    const nl = Math.hypot(nx, ny, nz)
+    if (nl === 0 || Math.abs(ny) / nl > 0.15) continue
+    const hl = Math.hypot(nx, nz)
+    if (hl === 0) continue
+    nx /= hl
+    nz /= hl
+    // 法線が下辺とほぼ直交していない面は壁として扱わない
+    const tx = (px(bottom[1]) - px(bottom[0])) / bottomLen
+    const tz = (pz(bottom[1]) - pz(bottom[0])) / bottomLen
+    if (Math.abs(tx * nx + tz * nz) > 0.2) continue
+    const mx = (px(bottom[0]) + px(bottom[1])) / 2
+    const mz = (pz(bottom[0]) + pz(bottom[1])) / 2
+    const bd = bounds.get(find(v[0]))
+    if (!bd) continue
+    const cx = (bd[0] + bd[1]) / 2
+    const cz = (bd[2] + bd[3]) / 2
+    const dx = mx - cx
+    const dz = mz - cz
+    const dist = Math.hypot(dx, dz)
+    // 建物中心から壁への方向と法線がそろわない面は向きが曖昧なので捨てる。
+    // 逆向き（巻きが内向き）なら法線を反転して外向きにそろえる
+    const align = dist > 0 ? (dx * nx + dz * nz) / dist : 0
+    if (dist < 1.2 || Math.abs(align) < 0.3) continue
+    if (align < 0) {
+      nx = -nx
+      nz = -nz
+    }
+    segs.push({
+      x1: px(bottom[0]), z1: pz(bottom[0]),
+      x2: px(bottom[1]), z2: pz(bottom[1]),
+      nx, nz,
+      wallTop: Math.min(topY, height),
+      height,
+      usage: seed[v[0]] & 15,
+      cls: (clsScale[v[0]] >> 13) & 7,
+      aerialWall: aerial[bottom[0] * 2],
+      cx, cz,
+    })
+  }
+  return packFacadeSegments(segs)
 }
 
 export function buildTile(key: string, buffer: ArrayBuffer): BuildingResult {
@@ -364,7 +513,11 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
   const seed2 = lod2Seed2(position, index, originX, originZ, clsScale)
   // 航空写真の平均色（P5）: 障害灯の後ろの trailer（頂点ごと）。無ければ全頂点色なし
   const aerial = parseAerialTrailer(buffer, o + bc * 12, AERIAL_KIND_PER_VERTEX, vc) ?? new Uint16Array(vc * 2)
-  return { key, count, position, normal: new Int16Array(0), seed, seed2, aerial, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
+  // ファサードレリーフ（G5）の壁面。除外済みの三角形だけから抜くので、
+  // ランドマーク・料金所・道路構造物の壁には付かない
+  const facades = extractFacades(
+    position, index, seed, clsScale, aerial, originX, originZ)
+  return { key, count, position, normal: new Int16Array(0), seed, seed2, aerial, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0), facades }
 }
 
 function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): BuildingResult {
@@ -589,5 +742,7 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     originZ,
     beacons: new Float32Array(beacons),
     rooftops: new Float32Array(rooftops),
+    // レリーフは LOD2 範囲だけ（LOD1 の箱には付けない）
+    facades: new Float32Array(0),
   }
 }

@@ -25,6 +25,15 @@ import type { Terrain } from './Terrain.ts'
 import { buildTile, type BuildingResponse, type BuildingResult } from './buildingGeometry.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { createCityBeaconMaterial } from './cityBeacon.ts'
+import {
+  FACADE_RELIEF_FADE_START,
+  FACADE_RELIEF_HIDE_DIST,
+  FACADE_RELIEF_MAX_DIST,
+  FACADE_RELIEF_SHOW_DIST,
+  facadeReliefQualityOk,
+  generateFacadeRelief,
+  parseFacadeSegments,
+} from './facadeRelief.ts'
 import { CityLandmarks } from './cityLandmarks.ts'
 import {
   AdaptiveBuildingConcurrency,
@@ -47,6 +56,10 @@ interface LoadedTile {
   beacons: THREE.InstancedMesh | null
   /** 屋上設備（機械室・室外機・給水タンク等。形状ごとに分かれる） */
   props: THREE.InstancedMesh[]
+  /** ファサードレリーフ（G5。LOD2層だけ。箱と室外機ファンの円盤） */
+  relief: THREE.InstancedMesh[]
+  /** レリーフの表示状態（400m境界のヒステリシス） */
+  reliefVisible: boolean
   count: number
   /** タイル中心（屋上設備の距離カリング用） */
   cx: number
@@ -244,6 +257,17 @@ export class Buildings {
   private front: FrontDir | null = null
   /** 低画質の軽量表示（屋上設備を描かない） */
   private lite = false
+  /**
+   * ファサードレリーフ（G5）の統合側ゲート。既定は有効で、内部の
+   * 画質判定（lod2Radius が中画質の400m超＝高画質以上）でも止まる。
+   * 統合側は画質確定時に setFacadeReliefEnabled(detailRadius >= 1400)
+   * のように明示すると、中画質では生成自体も省ける。
+   */
+  private facadeReliefEnabled = true
+  private reliefMat: THREE.MeshStandardMaterial | null = null
+  private reliefFanMat: THREE.MeshStandardMaterial | null = null
+  /** 距離フェード用（330〜400mで画面ドア方式に薄れる） */
+  private reliefUniforms = { uReliefView: { value: new THREE.Vector2() } }
   private viewZ = 0
   private hasView = false
   buildingCount = 0
@@ -306,7 +330,7 @@ export class Buildings {
   }
 
   /**
-   * 低画質の軽量シェーダーに切り替える（インテリア等の計算を外し、屋上設備も描かない）。
+   * 低画質の軽量シェーダーに切り替える（インテリア等の計算を外し、屋上設備とファサードレリーフも描かない）。
    * 屋上設備は低画質では生成自体をしない（onBuilt）。既に生成済みの分も
    * ここで破棄してメモリを空ける。そのため途中で低→中以上に戻しても、
    * 読み込み済みタイルの屋上設備はタイルが読み直されるまで戻らない
@@ -328,7 +352,17 @@ export class Buildings {
           prop.dispose()
         }
         tile.props = []
-      } else this.applyRooftopVisibility(tile)
+        // レリーフも低画質では生成しない約束なので、既存分も捨てる
+        for (const mesh of tile.relief) {
+          this.root.remove(mesh)
+          mesh.dispose()
+        }
+        tile.relief = []
+        tile.reliefVisible = false
+      } else {
+        this.applyRooftopVisibility(tile)
+        this.applyReliefVisibility(tile)
+      }
     }
     // lite では並列数・Worker本数・反映予算が変わるため即座に再評価する
     this.pump()
@@ -339,6 +373,28 @@ export class Buildings {
    * memoryGuard の pressure（1=予算ちょうど）をそのまま渡せる。
    * 未接続でも performance.memory / deviceMemory で判定する。
    */
+  /**
+   * ファサードレリーフ（G5）の明示ゲート（統合担当向け）。
+   * 画質「高」以上で true にする想定（例: detailRadius >= 1400）。
+   * false の間は表示せず、タイル生成時も作らない（メモリを省く）。
+   * 既に生成済みの分は保持するので、true に戻せばすぐ表示される。
+   * 内部判定（lod2Radius・lite・400m距離）はこのゲートと併せて効く。
+   */
+  setFacadeReliefEnabled(on: boolean): void {
+    if (this.facadeReliefEnabled === on) return
+    this.facadeReliefEnabled = on
+    for (const tile of this.loaded.values()) this.applyReliefVisibility(tile)
+  }
+
+  /** 表示中タイルのレリーフ部品数（診断用） */
+  get facadeReliefCount(): number {
+    let n = 0
+    for (const tile of this.loaded.values()) {
+      for (const mesh of tile.relief) n += mesh.count
+    }
+    return n
+  }
+
   setMemoryPressure(pressure: number | null): void {
     this.externalMemoryPressure =
       pressure === null || !Number.isFinite(pressure)
@@ -427,6 +483,7 @@ export class Buildings {
     }
     this.viewX = x
     this.viewZ = z
+    this.reliefUniforms.uReliefView.value.set(x, z)
     if (radius !== this.viewRadius) {
       // 遠端フェード（霧色への溶け込み）を描画半径に合わせる
       setBuildingEdgeFade(this.material, radius)
@@ -493,6 +550,7 @@ export class Buildings {
     // 遠いタイルの屋上設備は消す（建物本体はそのまま。影も一緒に外れる）
     for (const tile of this.loaded.values()) {
       this.applyRooftopVisibility(tile)
+      this.applyReliefVisibility(tile)
       // 前方優先（低画質）は描画スキップだけ。タイル自体はメモリに保持する
       let visible = inFrontRect(tile.cx, tile.cz, this.tileSize / 2, x, z, this.front, lod2Radius > 0 ? 450 : 300)
       // 保持ヒステリシスで残っているタイルでも、遠端フェードの終端より
@@ -505,7 +563,10 @@ export class Buildings {
       }
       tile.mesh.visible = visible
       if (tile.beacons) tile.beacons.visible = visible
-      if (!visible) for (const prop of tile.props) prop.visible = false
+      if (!visible) {
+        for (const prop of tile.props) prop.visible = false
+        for (const mesh of tile.relief) mesh.visible = false
+      }
     }
     // update は「欲しい集合の更新」だけが役割。実際の補充は pump が行い、
     // 以後は各段階の完了イベントが pump を呼ぶため巡回を待たない。
@@ -520,6 +581,23 @@ export class Buildings {
     const visible = !this.lite && d < (tile.propsVisible ? ROOFTOP_HIDE_DIST : ROOFTOP_SHOW_DIST)
     tile.propsVisible = visible
     for (const prop of tile.props) prop.visible = visible
+  }
+
+  /**
+   * ファサードレリーフだけを距離・画質で切り替える（判定はタイルの
+   * 最近点）。部品ごとの400m境界はシェーダーの距離フェードが担うので、
+   * ここではタイル最近点が400m未満のタイルだけ描く。
+   */
+  private applyReliefVisibility(tile: LoadedTile): void {
+    if (tile.relief.length === 0) return
+    const d = Math.hypot(tile.cx - this.viewX, tile.cz - this.viewZ) - this.tileSize * 0.71
+    const visible =
+      this.hasView &&
+      this.facadeReliefEnabled &&
+      facadeReliefQualityOk(this.viewLod2Radius, this.lite) &&
+      d < (tile.reliefVisible ? FACADE_RELIEF_HIDE_DIST : FACADE_RELIEF_SHOW_DIST)
+    tile.reliefVisible = visible
+    for (const mesh of tile.relief) mesh.visible = visible
   }
 
   private urlFor(id: string): string {
@@ -1203,6 +1281,7 @@ export class Buildings {
 
     let beacons: THREE.InstancedMesh | null = null
     let props: THREE.InstancedMesh[] = []
+    let relief: THREE.InstancedMesh[] = []
     try {
       const nb = r.beacons.length / 3
       if (nb > 0) {
@@ -1218,6 +1297,14 @@ export class Buildings {
       }
       // 低画質では屋上設備を生成しない（見えない物の行列・色バッファを持たない）
       props = this.lite ? [] : this.buildRooftopProps(r.rooftops)
+      // ファサードレリーフ（G5）は LOD2 層だけ。統合側ゲートが閉じて
+      // いる間と低画質では生成自体をしない。画質（lod2Radius）の内部
+      // 判定は表示側で効くので、中→高への切替でも生成済み分が出る
+      relief =
+        r.key.endsWith('@2') && this.facadeReliefEnabled && !this.lite &&
+        r.facades.length > 0
+          ? this.buildFacadeRelief(r.facades)
+          : []
     } catch (e) {
       // 部品づくりで失敗したら、未登録のまま残る形状・インスタンス
       // バッファを解放してから失敗として扱う（再試行のたびに漏らさない。
@@ -1225,6 +1312,7 @@ export class Buildings {
       g.dispose()
       beacons?.dispose()
       for (const prop of props) prop.dispose()
+      for (const mesh of relief) mesh.dispose()
       throw e
     }
     // 全部品が作れてから Scene へ登録する。途中で例外が出ても
@@ -1232,11 +1320,13 @@ export class Buildings {
     this.root.add(mesh)
     if (beacons) this.root.add(beacons)
     for (const prop of props) this.root.add(prop)
+    for (const mesh of relief) this.root.add(mesh)
     const [tx, tz] = r.key.replace(/(_h|@2)$/, '').split('_').map(Number)
     const tile: LoadedTile = {
-      key: r.key, mesh, beacons, props, count: r.count,
+      key: r.key, mesh, beacons, props, relief, count: r.count,
       cx: (tx + 0.5) * this.tileSize, cz: (tz + 0.5) * this.tileSize,
       propsVisible: true,
+      reliefVisible: true,
     }
     this.loaded.set(r.key, tile)
     // LOD切替の反対側の層がまだ表示中なら、この場で外す。次の update
@@ -1252,12 +1342,101 @@ export class Buildings {
       if (old) this.unload(old)
     }
     this.applyRooftopVisibility(tile)
+    this.applyReliefVisibility(tile)
     if (this.hasView && !inFrontRect(tile.cx, tile.cz, this.tileSize / 2, this.viewX, this.viewZ, this.front, 300)) {
       tile.mesh.visible = false
       if (tile.beacons) tile.beacons.visible = false
       for (const prop of tile.props) prop.visible = false
+      for (const mesh of tile.relief) mesh.visible = false
     }
     this.countIn(r.key, r.count)
+  }
+
+  /**
+   * ファサードレリーフ（G5）のマテリアル。距離フェード（330〜400m、
+   * 画面ドア方式）を標準マテリアルへ差し込む。透明化しないので
+   * 描画順・深度の問題がなく、400mより遠くの部品はフラグメントで
+   * 捨てられる（タイル単位の表示判定と併用）。
+   */
+  private makeReliefMaterial(roughness: number, metalness: number): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({ roughness, metalness })
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uReliefView = this.reliefUniforms.uReliefView
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vReliefWorld;')
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+          vec4 reliefWp = modelMatrix * vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            reliefWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+          #endif
+          vReliefWorld = reliefWp.xyz;`,
+        )
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vReliefWorld;
+          uniform vec2 uReliefView;`,
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+          float reliefDist = distance(vReliefWorld.xz, uReliefView);
+          float reliefFade = 1.0 - smoothstep(${FACADE_RELIEF_FADE_START}.0, ${FACADE_RELIEF_MAX_DIST}.0, reliefDist);
+          float reliefHash = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+          if (reliefHash > reliefFade) discard;`,
+        )
+    }
+    mat.customProgramCacheKey = () => 'facade-relief-g5'
+    return mat
+  }
+
+  /**
+   * ファサードレリーフ（庇・出窓・段差・手すり・室外機。facadeRelief.ts）
+   * をタイル分まとめて InstancedMesh にする。描画命令は箱と円盤の最大2回。
+   * 影は落とさない（小さい部品の影は街路からほぼ見えず、影描画を
+   * タイルごとに増やさないため。屋上設備と同じ判断）。影は受ける。
+   */
+  private buildFacadeRelief(facades: Float32Array): THREE.InstancedMesh[] {
+    const { instances } = generateFacadeRelief(parseFacadeSegments(facades), {
+      groundAt: (x, z) => this.terrain?.sample(x, z) ?? 0,
+    })
+    if (instances.length === 0) return []
+    this.reliefMat ??= this.makeReliefMaterial(0.85, 0.08)
+    this.reliefFanMat ??= this.makeReliefMaterial(0.6, 0.3)
+    const buckets = [
+      { geo: this.propGeo, mat: this.reliefMat, list: instances.filter((i) => i.shape === 'box') },
+      { geo: this.propCylGeo, mat: this.reliefFanMat, list: instances.filter((i) => i.shape === 'disc') },
+    ]
+    const out: THREE.InstancedMesh[] = []
+    const m = new THREE.Matrix4()
+    const q = new THREE.Quaternion()
+    const e = new THREE.Euler()
+    const pos = new THREE.Vector3()
+    const scl = new THREE.Vector3()
+    for (const b of buckets) {
+      if (b.list.length === 0) continue
+      const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.list.length)
+      const cols = new Float32Array(b.list.length * 3)
+      b.list.forEach((inst, i) => {
+        e.set(inst.rotX, inst.yaw, 0, 'YXZ')
+        q.setFromEuler(e)
+        pos.set(inst.x, inst.y, inst.z)
+        scl.set(inst.sx, inst.sy, inst.sz)
+        mesh.setMatrixAt(i, m.compose(pos, q, scl))
+        cols[i * 3] = inst.r
+        cols[i * 3 + 1] = inst.g
+        cols[i * 3 + 2] = inst.b
+      })
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(cols, 3)
+      mesh.castShadow = false
+      mesh.receiveShadow = true
+      mesh.computeBoundingSphere()
+      out.push(mesh)
+    }
+    return out
   }
 
   /**
@@ -1513,6 +1692,10 @@ export class Buildings {
       this.root.remove(prop)
       prop.dispose()
     }
+    for (const mesh of t.relief) {
+      this.root.remove(mesh)
+      mesh.dispose()
+    }
     this.loaded.delete(t.key)
     this.countIn(t.key, -t.count)
   }
@@ -1555,6 +1738,8 @@ export class Buildings {
     this.propCylGeo.dispose()
     this.propConeGeo.dispose()
     this.propMat.dispose()
+    this.reliefMat?.dispose()
+    this.reliefFanMat?.dispose()
     this.propMetalMat.dispose()
     this.propSolarMat.dispose()
     this.depthMaterial.dispose()

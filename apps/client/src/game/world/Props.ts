@@ -17,6 +17,11 @@
  * 小さい種類ほど短い表示距離（VIEW_DIST）でタイルごと消える。
  * 密度（propDensity / treeDensity）は各配置の「しきい値」と比べて間引くので、
  * setDensity() で作り直せば低画質でも軽く、高画質では全部出る。
+ *
+ * 電線（G7）: 幹線（trunk / primary / secondary）は5〜7本、生活道路側は3〜5本。
+ * 6・7本目と店データ（建物）への引き込み線、碍子・柱上変圧器の金物は
+ * 近距離（420m）・中画質以上だけの詳細分（utilityWires.ts）。高速道路を
+ * 横切る区間は桁・車両クリアランスを確かめ、当たる区間には張らない。
  */
 import * as THREE from 'three'
 import { PointTileResident, PointTileSource } from './pointTiles.ts'
@@ -30,6 +35,14 @@ import { evenlySpacedPositions } from './lampSpacing.ts'
 import { inFrontRect, type FrontDir } from './frontFilter.ts'
 import { cachedModelParts, instancedMeshesForParts, type ModelPart } from '../assets/loader.ts'
 import { TreeBatch } from './TreeBatch.ts'
+import type { ShrubStripInput, ShrubTreeInput } from './shrubPlan.ts'
+import {
+  BASE_WIRE_COUNT, INSULATOR_POINTS, MAX_BASE_WIRES_PER_TILE, MAX_DETAIL_WIRES_PER_TILE,
+  MAX_DROPS_PER_SHOP_TILE, MAX_POLE_HW_PER_TILE, WIRE_DETAIL_VIEW_DIST, WIRE_VIEW_DIST,
+  attachmentsFor, cappedCount, clampSagForClearance, detailThreshold, expresswayClearanceOk,
+  hasUtilityPoles, pointSegmentDist, poleScaleFor, sagFor, segmentIntersectT,
+  serviceDropWanted, transformerVariantFor, wireCountFor,
+} from './utilityWires.ts'
 
 export interface PropsOptions {
   net: RoadNetwork
@@ -59,6 +72,7 @@ const K_POLE = 8 // 電柱
 const K_TREE = 9 // 街路樹
 const K_HEDGE = 10 // 植え込み
 const K_CAR = 11 // 駐車車両（variant = 車種）
+const K_POLE_HW = 12 // 電柱の金物（碍子・柱上変圧器。variant = 変圧器の缶の数。近距離・中画質以上だけ）
 
 /** 外部アセット登録キー（assets/registry.ts）。登録があれば手続き生成の代わりに使う */
 const PROP_ASSET_KEYS: Record<number, string> = {
@@ -94,9 +108,8 @@ const VIEW_DIST: Record<number, number> = {
   [K_TREE]: MAX_RADIUS,
   [K_HEDGE]: 400,
   [K_CAR]: 1000,
+  [K_POLE_HW]: WIRE_DETAIL_VIEW_DIST,
 }
-/** 電線の表示距離（1ピクセルの線は遠くでは見えない） */
-const WIRE_VIEW_DIST = 750
 
 /** 決定的な 0〜1 の乱数 */
 function hash01(a: number, b: number, c: number): number {
@@ -264,7 +277,7 @@ function trashGeo(): THREE.BufferGeometry {
   ])
 }
 
-/** 電柱（腕木と柱上変圧器つき） */
+/** 電柱（腕木つき。碍子・柱上変圧器は近距離だけの金物 poleHwGeo に分ける） */
 function poleGeo(): THREE.BufferGeometry {
   const concrete: Col = [0.52, 0.51, 0.49]
   return merge([
@@ -272,12 +285,36 @@ function poleGeo(): THREE.BufferGeometry {
     box(1.9, 0.11, 0.11, 0, 9.9, 0, [0.4, 0.4, 0.42]),
     box(1.5, 0.1, 0.1, 0, 9.25, 0, [0.4, 0.4, 0.42]),
     box(1.1, 0.09, 0.09, 0, 8.55, 0, [0.42, 0.42, 0.44]),
-    // 柱上変圧器（円筒の缶）
-    cyl(0.34, 0.34, 0.95, 8, 0.48, 8.0, 0, [0.46, 0.48, 0.5], 0, 0, true),
-    cyl(0.36, 0.36, 0.08, 9, 0.48, 8.5, 0, [0.38, 0.4, 0.42]),
     // 足元の黄色い注意帯
     cyl(0.175, 0.185, 0.5, 7, 0, 1.1, 0, [0.85, 0.68, 0.12]),
   ])
+}
+
+/**
+ * 電柱の金物（G7）。腕木の各取り付け位置の碍子（小さい笠つきの栓）と、
+ * 柱上変圧器の缶（variant = 0 / 1 / 2 缶）。電柱と同じ位置・向き・倍率で
+ * 別インスタンスとして置き、近距離・中画質以上だけ出す（K_POLE_HW）。
+ * 遠方では缶も碍子も数ピクセル以下なので、電柱本体からは外してある。
+ */
+function poleHwGeo(cans: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = []
+  for (const [ox, oy] of INSULATOR_POINTS) {
+    // 碍子: 腕木の上に立つ栓と笠（電線はこの少し上に来る）
+    parts.push(cyl(0.035, 0.045, 0.17, 5, ox, oy + 0.1, 0, [0.62, 0.6, 0.58]))
+    parts.push(cyl(0.08, 0.055, 0.06, 6, ox, oy + 0.16, 0, [0.5, 0.48, 0.46]))
+  }
+  // 柱上変圧器（円筒の缶。2缶は腕木方向の両側に並ぶ）
+  const canAt = (x: number) => {
+    parts.push(cyl(0.34, 0.34, 0.95, 8, x, 8.0, 0, [0.46, 0.48, 0.5], 0, 0, true))
+    parts.push(cyl(0.36, 0.36, 0.08, 9, x, 8.5, 0, [0.38, 0.4, 0.42]))
+    // 缶の上のブッシング（小さい碍子3つ）
+    for (const bx of [-0.16, 0, 0.16]) parts.push(cyl(0.03, 0.04, 0.16, 5, x + bx, 8.62, 0, [0.55, 0.53, 0.5]))
+    // 支持金物
+    parts.push(box(0.72, 0.07, 0.07, x, 7.48, 0, [0.4, 0.4, 0.42]))
+  }
+  if (cans >= 1) canAt(0.48)
+  if (cans >= 2) canAt(-0.48)
+  return merge(parts)
 }
 
 /**
@@ -403,6 +440,38 @@ interface BuildItem {
   seed: number
 }
 
+/** 電線1区間のレコード長（Props.wires / ShopDrop.rec 共通） */
+const WIRE_STRIDE = 9
+
+/** 引き込み線1本（由来データタイルと内部300mタイル付き） */
+interface ShopDrop {
+  tile: number
+  /** [x1,y1,z1,x2,y2,z2,threshold,sag,detail]（detail は常に1） */
+  rec: number[]
+}
+
+/** 引き込み線の相手になる電柱1本 */
+interface PoleRef {
+  x: number
+  y: number
+  z: number
+  scale: number
+  threshold: number
+  idx: number
+}
+
+/** 高速道路の区間1つ（クリアランス判定用。seen は問い合わせごとの重複除け） */
+interface MotorwaySeg {
+  ax: number
+  ay: number
+  az: number
+  bx: number
+  by: number
+  bz: number
+  halfWidth: number
+  seen: number
+}
+
 interface Tile {
   key: string
   cx: number
@@ -417,6 +486,15 @@ interface Tile {
 export class Props {
   readonly group = new THREE.Group()
 
+  /**
+   * 低木・植栽帯（G10、Shrubs.ts）への入力。配置計画で実際に植えた
+   * 街路樹（樹冠が収まらず植えなかった木・交差点等で落とした木は含まない）と、
+   * 植樹帯（plant>=0.9）が続く区間を記録する。addEdges で増え、evictFar で
+   * 遠方分が減る。Game が Shrubs へ setInputs / addInputs で渡す
+   */
+  readonly shrubTrees: ShrubTreeInput[] = []
+  readonly shrubStrips: ShrubStripInput[] = []
+
   private net: RoadNetwork
   /** 交差点の形（道路沿いの物を交差点の中に置かないため） */
   private junctions: JunctionData | null = null
@@ -426,8 +504,20 @@ export class Props {
   private disposed = false
 
   private place: Placements = emptyPlacements()
-  /** 電線の区間 [x1,y1,z1,x2,y2,z2,threshold] の並び */
+  /**
+   * 電線の区間 [x1,y1,z1,x2,y2,z2,threshold,sag,detail] の並び（WIRE_STRIDE 刻み）。
+   * detail=1 は6・7本目（近距離・中画質以上だけ。threshold にも下限が敷いてある）
+   */
   private wires: number[] = []
+  /** 店データ（建物）への引き込み線。データタイル由来で、タイル破棄でまとめて消える */
+  private shopDropsBySrc = new Map<string, ShopDrop[]>()
+  private shopDropsByTile = new Map<number, ShopDrop[]>()
+  /** 引き込み線の相手探し用の電柱格子（配置が変わったら作り直す） */
+  private poleGrid: Map<string, PoleRef[]> | null = null
+  /** 高速道路の区間格子（電線が桁・車両クリアランスに当たる区間を避けるため） */
+  private motorwayGrid: Map<string, MotorwaySeg[]> | null = null
+  private motorwayIndexed = new Set<number>()
+  private motorwayQuery = 0
   /**
    * タイルキー → そのタイルの配置添字 / 電線オフセット（添字の昇順）。
    * 全配置を1本に並べて範囲で引く形だと、走行中の詳細エッジ追加の
@@ -469,6 +559,8 @@ export class Props {
   private builtTrees: number[] = []
   private hedgeGeos: THREE.BufferGeometry[] = []
   private carGeos: THREE.BufferGeometry[] = []
+  /** 電柱の金物（変圧器の缶の数 0 / 1 / 2 ごと） */
+  private poleHwGeos: THREE.BufferGeometry[] = []
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.7 })
   private leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, envMapIntensity: 0.35 })
   private carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.25, envMapIntensity: 1.1 })
@@ -511,6 +603,7 @@ export class Props {
       if (parts) return crownRadiusOf(parts.filter((pt) => pt.lod <= 1).map((pt) => pt.geometry))
       return crownRadiusOf([this.treeGeos[v]])
     })
+    this.poleHwGeos = [poleHwGeo(0), poleHwGeo(1), poleHwGeo(2)]
     this.hedgeGeos = buildHedgeGeometries()
     this.carGeos = CAR_MODELS.map(parkedCarGeo)
     this.planRoadside()
@@ -527,32 +620,34 @@ export class Props {
 
   // ------------------------------------------------------------- 配置計画
 
-  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity, sink?: ShopProp[], src = ''): void {
+  /** 置けたら true（交差点・中央分離帯・車道の上では置かず false。G10 の入力記録で使う） */
+  private add(kind: number, x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant = 0, clear = Infinity, sink?: ShopProp[], src = ''): boolean {
     // 交差点の床と横断歩道の上には何も置かない（道路がぶつかる所には歩道も電柱もない）
-    if (this.junctions?.contains(x, z, 0.6)) return
+    if (this.junctions?.contains(x, z, 0.6)) return false
     // 中央分離帯（交差点の中のその延長も）と、ほかの道路の車道の上にも置かない。
     // コーン・ドラム・駐車車両は自分の道路の車道の端に置く物なので、車道の上かは見ない
     const block = roadsideBlock(this.net, x, z)
-    if (block === 'median' || (block === 'road' && kind !== K_CONE && kind !== K_DRUM && kind !== K_CAR)) return
+    if (block === 'median' || (block === 'road' && kind !== K_CONE && kind !== K_DRUM && kind !== K_CAR)) return false
     if (sink) {
       // 店先小物（データタイル単位で増減する分）
       sink.push({ kind, x, y, z, yaw, scale, threshold, variant, clear, seed: coordSeed(x, z), src })
-      return
+      return true
     }
     const p = this.place
     p.x.push(x); p.y.push(y); p.z.push(z); p.yaw.push(yaw)
     p.scale.push(scale); p.threshold.push(threshold); p.kind.push(kind); p.variant.push(variant)
     p.clear.push(clear)
+    return true
   }
 
   /**
    * 街路樹を置く。幹から車道の縁までの距離 clear に樹冠が収まるよう、置くときに横幅を絞る。
    * 絞りすぎて棒のようになる所（MIN_CROWN_FACTOR 未満）には植えない
    */
-  private addTree(x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant: number, clear: number): void {
+  private addTree(x: number, y: number, z: number, yaw: number, scale: number, threshold: number, variant: number, clear: number): boolean {
     const r = this.crownRadius[variant] ?? 3
-    if (r > 0 && clear / r < MIN_CROWN_FACTOR) return
-    this.add(K_TREE, x, y, z, yaw, scale, threshold, variant, clear)
+    if (r > 0 && clear / r < MIN_CROWN_FACTOR) return false
+    return this.add(K_TREE, x, y, z, yaw, scale, threshold, variant, clear)
   }
 
   /** 歩道の幅の目安（textures.ts の sidewalkWidth と合わせる） */
@@ -692,8 +787,17 @@ export class Props {
             // 両側も同じ樹種にして、区間が変わると樹種も変わる
             const segment = Math.floor(s / 140)
             const variant = pickTreeSpecies(hash01(e.id, 19, segment))
+            const scale = 0.82 + hash01(e.id, 17, slot) * 0.45
             // 樹冠は幹から車道の縁（|lat| - 車道の半幅）までに収める
-            this.addTree(smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, 0.82 + hash01(e.id, 17, slot) * 0.45, threshold, variant, Math.abs(lat) - hw)
+            const clear = Math.abs(lat) - hw
+            if (this.addTree(smp.x, y, smp.z, hash01(e.id, 16, slot) * Math.PI * 2, scale, threshold, variant, clear)) {
+              // G10: 実際に植えた木だけを低木の寄せ植え入力に記録する。
+              // out は車道から歩道へ向かう向き（右方向 (-dz, dx) に side を掛けたもの）
+              this.shrubTrees.push({
+                x: smp.x, y, z: smp.z, species: variant, habitat: 'street', clear,
+                outX: side * -smp.dz, outZ: side * smp.dx, dirX: smp.dx, dirZ: smp.dz, scale,
+              })
+            }
           }
         }
       }
@@ -702,22 +806,59 @@ export class Props {
       for (const side of [-1, 1]) {
         if (!custom[side < 0 ? 0 : 1]) continue
         setSide(side)
+        // G10: plant>=0.9 が続く区間を植栽帯の入力として蓄積する。
+        // 曲がり（向きの変化）と長さ（約45m）で区切って道路の曲線に沿わせる
+        let run: {
+          s0: number; s1: number; plantSum: number; n: number
+          dirX: number; dirZ: number; avoid: { x: number; z: number }[]
+        } | null = null
+        const flushRun = () => {
+          if (!run) return
+          const plant = run.plantSum / run.n
+          this.net.sample(e, (run.s0 + run.s1) / 2, side * (hw + plant / 2 + 0.07), smp)
+          this.shrubStrips.push({
+            x: smp.x, y: baseY(smp.x, smp.z, smp.y) + 0.02, z: smp.z,
+            dirX: smp.dx, dirZ: smp.dz,
+            length: run.s1 - run.s0 + 9, width: plant, clear: plant / 2 + 0.07,
+            outX: side * -smp.dz, outZ: side * smp.dx,
+            avoid: run.avoid,
+          })
+          run = null
+        }
         for (let s = margin + 4; s < e.length - margin - 4; s += 9) {
           sideAt(this.net, e, side, s, rs)
-          if (rs.plant < 0.9) continue
+          if (rs.plant < 0.9) { flushRun(); continue }
           const slot = Math.round(s / 9)
           const threshold = hash01(e.id, 41, slot) * 0.8
           this.net.sample(e, s, side * (hw + rs.plant / 2 + 0.07), smp)
           const y = baseY(smp.x, smp.z, smp.y) + 0.02
           const variant = pickTreeSpecies(hash01(e.id, 42, Math.floor(s / 140)))
+          const scale = 0.85 + hash01(e.id, 44, slot) * 0.35
           // 植樹帯の真ん中から車道の縁まで（植樹帯の幅の半分）に樹冠を収める
-          this.addTree(smp.x, y, smp.z, hash01(e.id, 43, slot) * Math.PI * 2, 0.85 + hash01(e.id, 44, slot) * 0.35, threshold, variant, rs.plant / 2 + 0.07)
+          const clear = rs.plant / 2 + 0.07
+          const accepted = this.addTree(smp.x, y, smp.z, hash01(e.id, 43, slot) * Math.PI * 2, scale, threshold, variant, clear)
+          const tx = smp.x, tz = smp.z, tdx = smp.dx, tdz = smp.dz
+          if (accepted) {
+            this.shrubTrees.push({
+              x: tx, y, z: tz, species: variant, habitat: 'street', clear,
+              outX: side * -tdz, outZ: side * tdx, dirX: tdx, dirZ: tdz, scale,
+            })
+          }
+          if (run && (s - run.s0 > 45 || tdx * run.dirX + tdz * run.dirZ < 0.94)) flushRun()
+          if (!run) run = { s0: s, s1: s, plantSum: 0, n: 0, dirX: tdx, dirZ: tdz, avoid: [] }
+          run.s1 = s
+          run.plantSum += rs.plant
+          run.n++
+          // 並木の幹の上には低木を置かない（土の帯だけ敷く）
+          if (accepted) run.avoid.push({ x: tx, z: tz })
         }
+        flushRun()
       }
 
-      // ---- 電柱と電線（生活道路・区道・都道。片側に並ぶ） ----
-      if (e.kind === 'residential' || e.kind === 'tertiary' || e.kind === 'secondary') {
-        const poleStep = 38
+      // ---- 電柱と電線（G7。幹線5〜7本・生活道路側3〜5本。片側に並ぶ） ----
+      if (hasUtilityPoles(e.kind)) {
+        // 幹線は間隔を少し広げ、背の高い電柱に多めの電線を張る
+        const poleStep = e.kind === 'trunk' || e.kind === 'primary' ? 44 : 38
         const side = pickSide(hash01(e.id, 21, 0) < 0.5 ? -1 : 1)
         setSide(side)
         // 位置はエッジの表示範囲を等分して決める。以前は始点から38mおきに
@@ -725,6 +866,8 @@ export class Props {
         // リセットと乱数の欠落が重なって、数十m〜100m以上電柱が出ない所が
         // 不規則にできていた（2026-12-24 環七・板橋付近の実画面）
         const polePositions = evenlySpacedPositions(margin, e.length - margin, poleStep)
+        // 本数はエッジ単位で決める（同じ道の途中でころころ変わらない）
+        const attachments = attachmentsFor(wireCountFor(e.kind, hash01(e.id, 25, 0)))
         const poleAt = (slot: number) => {
           if (!side) return null // 両側とも中央分離帯
           // 立てられない所（交差点の床・車道・分離帯）は前後にずらして探し、
@@ -740,11 +883,17 @@ export class Props {
             }
             this.net.sample(e, s, lat, smp)
             if (J.contains(smp.x, smp.z, 0.6) || roadsideBlock(this.net, smp.x, smp.z)) continue
+            // 高架の上（路面が地形より大きく高い所）には電柱を立てない
+            if (this.terrain && smp.y - this.terrain.sample(smp.x, smp.z) > 4.5) continue
             return {
               x: smp.x, z: smp.z,
               y: baseY(smp.x, smp.z, smp.y),
+              s, lat,
+              slot,
               // 腕木（ローカルX）が道路と直角になる向き
               yaw: Math.atan2(-smp.dx, -smp.dz),
+              // 高さのばらつき（幹線は背が高い。電線の取り付け高さにも同じ倍率を掛ける）
+              scale: poleScaleFor(e.kind, hash01(e.id, 24, slot)),
               // 電柱は密度を下げても残りやすい（しきい値を小さく）
               threshold: hash01(e.id, 23, slot) * 0.55,
             }
@@ -755,20 +904,49 @@ export class Props {
         for (let slot = 0; slot < polePositions.length; slot++) {
           const cur = poleAt(slot)
           if (cur) {
-            this.add(K_POLE, cur.x, cur.y, cur.z, cur.yaw, 0.94 + hash01(e.id, 24, slot) * 0.12, cur.threshold)
+            this.add(K_POLE, cur.x, cur.y, cur.z, cur.yaw, cur.scale, cur.threshold)
+            // 碍子・柱上変圧器の金物（近距離・中画質以上だけ。電柱と同じ姿勢）
+            this.add(
+              K_POLE_HW, cur.x, cur.y, cur.z, cur.yaw, cur.scale,
+              detailThreshold(cur.threshold),
+              transformerVariantFor(e.kind, hash01(e.id, 26, slot)),
+            )
+            this.poleGrid = null // 引き込み線の相手探し格子を作り直させる
             if (prev) {
-              // 電線3本（腕木の両端と中央）。両端の電柱が表示されるときだけ出す
+              // 両端の電柱が表示されるときだけ出す。6・7本目は詳細分
+              // （しきい値の下限で低画質では出ず、表示距離も短い）
               const t = Math.max(prev.threshold, cur.threshold)
-              const offs: [number, number][] = [[-0.85, 9.9], [0.85, 9.9], [0, 9.25], [-0.65, 8.55], [0.65, 8.55]]
-              for (const [ox, oy] of offs) {
-                // 腕木は道路と直角（ローカルX）。向きは yaw から
-                const px = Math.cos(prev.yaw), pz = -Math.sin(prev.yaw)
-                const qx = Math.cos(cur.yaw), qz = -Math.sin(cur.yaw)
-                this.wires.push(
-                  prev.x + px * ox, prev.y + oy, prev.z + pz * ox,
-                  cur.x + qx * ox, cur.y + oy, cur.z + qz * ox,
-                  t,
-                )
+              const span = Math.hypot(cur.x - prev.x, cur.z - prev.z)
+              // 区間中央の路面高さ（たるみで電線が路面に近づきすぎないよう抑える）
+              this.net.sample(e, (prev.s + cur.s) / 2, (prev.lat + cur.lat) / 2, smp)
+              const groundMidY = smp.y
+              // 高速道路を横切って桁・車両に当たる区間には張らない
+              // （一番低い電線で判定する。地下化されて途切れるのが実物らしい）
+              const lowOy = Math.min(...attachments.map((a) => a[1]))
+              const clear = !this.wireHitsExpressway(
+                prev.x, prev.y + lowOy * prev.scale, prev.z,
+                cur.x, cur.y + lowOy * cur.scale, cur.z,
+                sagFor(span, hash01(e.id, 27, slot)),
+              )
+              if (clear) {
+                attachments.forEach(([ox, oy], wi) => {
+                  // 腕木は道路と直角（ローカルX）。向きは yaw から。
+                  // 取り付け高さは電柱の倍率と、電柱ごとの小さなばらつき
+                  // （±0.1m。同じ電柱では前後の区間で同じ値になり連続する）
+                  const px = Math.cos(prev!.yaw), pz = -Math.sin(prev!.yaw)
+                  const qx = Math.cos(cur.yaw), qz = -Math.sin(cur.yaw)
+                  const y1 = prev!.y + oy * prev!.scale + (hash01(e.id, 70 + wi, prev!.slot) - 0.5) * 0.2
+                  const y2 = cur.y + oy * cur.scale + (hash01(e.id, 70 + wi, cur.slot) - 0.5) * 0.2
+                  const sag = clampSagForClearance(
+                    sagFor(span, hash01(e.id, 80 + wi, slot)), y1, y2, groundMidY,
+                  )
+                  const detail = wi >= BASE_WIRE_COUNT ? 1 : 0
+                  this.wires.push(
+                    prev!.x + px * ox * prev!.scale, y1, prev!.z + pz * ox * prev!.scale,
+                    cur.x + qx * ox * cur.scale, y2, cur.z + qz * ox * cur.scale,
+                    detail ? detailThreshold(t) : t, sag, detail,
+                  )
+                })
               }
             }
             prev = cur
@@ -803,18 +981,208 @@ export class Props {
     }
   }
 
+
+  // ------------------------------------------------- 電線のクリアランス・引き込み線
+
+  /** 高速道路の区間を格子に入れる（電線が桁・車両に当たる区間を避けるため） */
+  private indexMotorwayEdges(edges: Iterable<Edge>): void {
+    if (!this.motorwayGrid) this.motorwayGrid = new Map()
+    const cell = 90
+    for (const e of edges) {
+      if (e.kind !== 'motorway' || e.tunnel || this.motorwayIndexed.has(e.id)) continue
+      this.motorwayIndexed.add(e.id)
+      for (let i = 0; i < e.pointCount - 1; i++) {
+        const seg: MotorwaySeg = {
+          ax: e.xs[i], ay: e.ys[i], az: e.zs[i],
+          bx: e.xs[i + 1], by: e.ys[i + 1], bz: e.zs[i + 1],
+          halfWidth: e.width / 2, seen: 0,
+        }
+        // 区間が通るセルへ登録する（長い区間は約45mごとに標本化）
+        const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az)
+        const steps = Math.max(1, Math.ceil(len / 45))
+        let lastKey = ''
+        for (let t = 0; t <= steps; t++) {
+          const px = seg.ax + ((seg.bx - seg.ax) * t) / steps
+          const pz = seg.az + ((seg.bz - seg.az) * t) / steps
+          const key = `${Math.floor(px / cell)}_${Math.floor(pz / cell)}`
+          if (key === lastKey) continue
+          lastKey = key
+          let list = this.motorwayGrid.get(key)
+          if (!list) this.motorwayGrid.set(key, (list = []))
+          list.push(seg)
+        }
+      }
+    }
+  }
+
+  /**
+   * 電線（両端とたるみ）が高速道路の桁・車両クリアランスに当たるか。
+   * 交点と標本点で、路面の上なら5.5m以上・桁下なら路面-2.2m以下を確かめる。
+   * 高速道路が常駐していない範囲では判定できないので張る（where checkable）。
+   */
+  private wireHitsExpressway(
+    x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, sag: number,
+  ): boolean {
+    if (!this.motorwayGrid) this.indexMotorwayEdges(this.net.edges)
+    const grid = this.motorwayGrid!
+    if (!grid.size) return false
+    const cell = 90
+    const query = ++this.motorwayQuery
+    const gx0 = Math.floor((Math.min(x1, x2) - 2) / cell)
+    const gx1 = Math.floor((Math.max(x1, x2) + 2) / cell)
+    const gz0 = Math.floor((Math.min(z1, z2) - 2) / cell)
+    const gz1 = Math.floor((Math.max(z1, z2) + 2) / cell)
+    const wireYAt = (t: number) => y1 + (y2 - y1) * t - sag * 4 * t * (1 - t)
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        for (const seg of grid.get(`${gx}_${gz}`) ?? []) {
+          if (seg.seen === query) continue
+          seg.seen = query
+          // 外接矩形が離れている区間は即棄却（インターチェンジ付近の走査を抑える）
+          if (Math.max(seg.ax, seg.bx) < Math.min(x1, x2) - seg.halfWidth
+            || Math.min(seg.ax, seg.bx) > Math.max(x1, x2) + seg.halfWidth
+            || Math.max(seg.az, seg.bz) < Math.min(z1, z2) - seg.halfWidth
+            || Math.min(seg.az, seg.bz) > Math.max(z1, z2) + seg.halfWidth) continue
+          // 交点で判定（路面高さは高速道路側も補間する）
+          const t = segmentIntersectT(x1, z1, x2, z2, seg.ax, seg.az, seg.bx, seg.bz)
+          if (t !== null) {
+            const u = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az) > 0
+              ? Math.min(1, Math.max(0, ((x1 + (x2 - x1) * t - seg.ax) * (seg.bx - seg.ax)
+                  + (z1 + (z2 - z1) * t - seg.az) * (seg.bz - seg.az))
+                  / ((seg.bx - seg.ax) ** 2 + (seg.bz - seg.az) ** 2)))
+              : 0
+            if (!expresswayClearanceOk(wireYAt(t), seg.ay + (seg.by - seg.ay) * u)) return true
+            continue
+          }
+          // 交わらなくても車道の上をかすめる所（平行に重なる等）は標本点で見る
+          for (const st of [0, 0.25, 0.5, 0.75, 1]) {
+            const px = x1 + (x2 - x1) * st
+            const pz = z1 + (z2 - z1) * st
+            if (pointSegmentDist(px, pz, seg.ax, seg.az, seg.bx, seg.bz) >= seg.halfWidth) continue
+            const deckY = (seg.ay + seg.by) / 2
+            if (!expresswayClearanceOk(wireYAt(st), deckY)) return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  /** 引き込み線の相手探し用の電柱格子（配置が変わるたびに作り直す） */
+  private nearestPole(x: number, z: number): PoleRef | null {
+    if (!this.poleGrid) {
+      const cell = 32
+      const grid = new Map<string, PoleRef[]>()
+      const p = this.place
+      for (let i = 0; i < p.x.length; i++) {
+        if (p.kind[i] !== K_POLE) continue
+        const key = `${Math.floor(p.x[i] / cell)}_${Math.floor(p.z[i] / cell)}`
+        let list = grid.get(key)
+        if (!list) grid.set(key, (list = []))
+        list.push({ x: p.x[i], y: p.y[i], z: p.z[i], scale: p.scale[i], threshold: p.threshold[i], idx: i })
+      }
+      this.poleGrid = grid
+    }
+    const cell = 32
+    const gx = Math.floor(x / cell)
+    const gz = Math.floor(z / cell)
+    let best: PoleRef | null = null
+    let bestD = Infinity
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const pole of this.poleGrid.get(`${gx + i}_${gz + j}`) ?? []) {
+          const d = (pole.x - x) ** 2 + (pole.z - z) ** 2
+          // 同距離は配置添字の小さい方（到着順・走査順に依らない）
+          if (d < bestD || (d === bestD && best && pole.idx < best.idx)) {
+            bestD = d
+            best = pole
+          }
+        }
+      }
+    }
+    return best
+  }
+
+  /**
+   * 店データタイル1枚分の引き込み線を計画する（G7）。
+   * 店の点は建物の中にあるので「建物が電柱の近くにある」証拠として使い、
+   * 近い電柱から建物の壁際（点の少し手前）へ1本張る。車道をまたぐ線と
+   * 高速道路に当たる線は張らない。近距離・中画質以上だけの詳細分。
+   */
+  private planShopDrops(
+    key: string,
+    data: { shops: { x: number; z: number; k: number; name: string }[] },
+  ): Set<number> {
+    const drops: ShopDrop[] = []
+    for (const shop of data?.shops ?? []) {
+      if (drops.length >= MAX_DROPS_PER_SHOP_TILE) break
+      const seed = coordSeed(shop.x, shop.z)
+      const pole = this.nearestPole(shop.x, shop.z)
+      if (!pole) continue
+      const dist = Math.hypot(shop.x - pole.x, shop.z - pole.z)
+      if (!serviceDropWanted(dist, hash01(seed, 91, shop.k))) continue
+      // 終点は建物の点そのものではなく、電柱側へ22%戻した壁際あたり
+      const ex = shop.x + (pole.x - shop.x) * 0.22
+      const ez = shop.z + (pole.z - shop.z) * 0.22
+      // 車道をまたぐ引き込み線は張らない（中点が車道・分離帯の上なら見送る）
+      if (roadsideBlock(this.net, (pole.x + ex) / 2, (pole.z + ez) / 2)) continue
+      const startY = pole.y + 8.55 * pole.scale
+      const groundY = this.terrain?.sample(shop.x, shop.z) ?? pole.y
+      const endY = groundY + 5.6 + hash01(seed, 92, shop.k) * 1.6
+      const sag = sagFor(dist, hash01(seed, 93, shop.k), true)
+      if (this.wireHitsExpressway(pole.x, startY, pole.z, ex, endY, ez, sag)) continue
+      drops.push({
+        tile: tileKey(Math.floor(((pole.x + ex) / 2) / TILE), Math.floor(((pole.z + ez) / 2) / TILE)),
+        rec: [
+          pole.x, startY, pole.z, ex, endY, ez,
+          detailThreshold(pole.threshold), sag, 1,
+        ],
+      })
+    }
+    this.shopDropsBySrc.set(key, drops)
+    const dirty = new Set<number>()
+    for (const drop of drops) {
+      let list = this.shopDropsByTile.get(drop.tile)
+      if (!list) this.shopDropsByTile.set(drop.tile, (list = []))
+      list.push(drop)
+      dirty.add(drop.tile)
+    }
+    return dirty
+  }
+
+  /** 店データタイル1枚分の引き込み線を捨てる */
+  private removeShopDrops(key: string): Set<number> {
+    const drops = this.shopDropsBySrc.get(key)
+    if (!drops) return new Set()
+    this.shopDropsBySrc.delete(key)
+    if (this.disposed) return new Set()
+    const removed = new Set(drops)
+    const dirty = new Set<number>()
+    for (const drop of drops) dirty.add(drop.tile)
+    for (const tk of dirty) {
+      const list = this.shopDropsByTile.get(tk)
+      if (!list) continue
+      const kept = list.filter((drop) => !removed.has(drop))
+      if (kept.length) this.shopDropsByTile.set(tk, kept)
+      else this.shopDropsByTile.delete(tk)
+    }
+    return dirty
+  }
+
   /** 走行中に常駐した詳細エッジ分の小物を足す */
   addEdges(edges: Edge[]): void {
     if (!edges.length) return
     const placeFrom = this.place.x.length
     const wireFrom = this.wires.length
+    // 高速道路の格子を先に更新する（同じ便で来た一般道の電線判定に使う）
+    if (this.motorwayGrid) this.indexMotorwayEdges(edges)
     this.planRoadside(edges)
     this.appendRoadGrid(edges)
     if (this.place.x.length === placeFrom && this.wires.length === wireFrom) return
     this.appendIndex(placeFrom, wireFrom)
     const dirty = new Set<number>()
     for (let i = placeFrom; i < this.place.x.length; i++) dirty.add(tileKey(Math.floor(this.place.x[i] / TILE), Math.floor(this.place.z[i] / TILE)))
-    for (let i = wireFrom; i + 6 < this.wires.length; i += 7) {
+    for (let i = wireFrom; i + WIRE_STRIDE - 1 < this.wires.length; i += WIRE_STRIDE) {
       dirty.add(tileKey(Math.floor(((this.wires[i] + this.wires[i + 3]) / 2) / TILE), Math.floor(((this.wires[i + 2] + this.wires[i + 5]) / 2) / TILE)))
     }
     this.invalidateTiles(dirty)
@@ -828,14 +1196,27 @@ export class Props {
       if (Math.hypot(e.cx - x, e.cz - z) - e.radius > keepRadius + 1000) this.plannedEdges.delete(e.id)
     }
     const keep = keepRadius + 1000
+    // G10 の入力も同じ範囲で捨てる（戻れば addEdges で再計画され、
+    // Game 側が Shrubs へ全件渡し直すので二重にならない）
+    const nearShrub = (t: { x: number; z: number }) => Math.hypot(t.x - x, t.z - z) <= keep
+    const keptTrees = this.shrubTrees.filter(nearShrub)
+    if (keptTrees.length !== this.shrubTrees.length) {
+      this.shrubTrees.length = 0
+      this.shrubTrees.push(...keptTrees)
+    }
+    const keptStrips = this.shrubStrips.filter(nearShrub)
+    if (keptStrips.length !== this.shrubStrips.length) {
+      this.shrubStrips.length = 0
+      this.shrubStrips.push(...keptStrips)
+    }
     const p = this.place
     const keepIdx: number[] = []
     for (let i = 0; i < p.x.length; i++) if (Math.hypot(p.x[i] - x, p.z[i] - z) <= keep) keepIdx.push(i)
     const wires: number[] = []
-    for (let i = 0; i + 6 < this.wires.length; i += 7) {
+    for (let i = 0; i + WIRE_STRIDE - 1 < this.wires.length; i += WIRE_STRIDE) {
       const mx = (this.wires[i] + this.wires[i + 3]) / 2
       const mz = (this.wires[i + 2] + this.wires[i + 5]) / 2
-      if (Math.hypot(mx - x, mz - z) <= keep) wires.push(...this.wires.slice(i, i + 7))
+      if (Math.hypot(mx - x, mz - z) <= keep) wires.push(...this.wires.slice(i, i + WIRE_STRIDE))
     }
     if (keepIdx.length === p.x.length && wires.length === this.wires.length) return
     const pick = <T,>(arr: T[]) => keepIdx.map((i) => arr[i])
@@ -844,6 +1225,15 @@ export class Props {
       threshold: pick(p.threshold), kind: pick(p.kind), variant: pick(p.variant), clear: pick(p.clear),
     }
     this.wires = wires
+    this.poleGrid = null
+    if (this.motorwayGrid) {
+      for (const id of evictedIds) this.motorwayIndexed.delete(id)
+      for (const [key, list] of this.motorwayGrid) {
+        const kept = list.filter((seg) => Math.hypot((seg.ax + seg.bx) / 2 - x, (seg.az + seg.bz) / 2 - z) <= keep)
+        if (kept.length) this.motorwayGrid.set(key, kept)
+        else this.motorwayGrid.delete(key)
+      }
+    }
     if (this.roadGrid) {
       for (const [key, list] of this.roadGrid) {
         const kept = list.filter((v) => Math.hypot(v.x - x, v.z - z) <= keep)
@@ -980,6 +1370,8 @@ export class Props {
       list.push(prop)
       dirty.add(tk)
     }
+    // 建物（店の点）への引き込み線も同じタイルの増減に合わせる（G7）
+    for (const tk of this.planShopDrops(key, data)) dirty.add(tk)
     this.invalidateTiles(dirty)
   }
 
@@ -999,6 +1391,7 @@ export class Props {
       if (kept.length) this.shopPropsByTile.set(tk, kept)
       else this.shopPropsByTile.delete(tk)
     }
+    for (const tk of this.removeShopDrops(key)) dirty.add(tk)
     this.invalidateTiles(dirty)
   }
 
@@ -1034,7 +1427,7 @@ export class Props {
       if (!list) this.tilePlaces.set(key, (list = []))
       list.push(i)
     }
-    for (let o = wireFrom; o + 6 < this.wires.length; o += 7) {
+    for (let o = wireFrom; o + WIRE_STRIDE - 1 < this.wires.length; o += WIRE_STRIDE) {
       const key = tileKey(
         Math.floor(((this.wires[o] + this.wires[o + 3]) / 2) / TILE),
         Math.floor(((this.wires[o + 2] + this.wires[o + 5]) / 2) / TILE),
@@ -1213,7 +1606,7 @@ export class Props {
     this.pendingBuild = false
     this.clearTiles()
     this.treeBatch?.dispose()
-    for (const g of [...this.geos, ...this.treeGeos, ...this.hedgeGeos, ...this.carGeos]) g.dispose()
+    for (const g of [...this.geos, ...this.treeGeos, ...this.hedgeGeos, ...this.carGeos, ...this.poleHwGeos]) g.dispose()
     this.mat.dispose()
     this.leafMat.dispose()
     this.carMat.dispose()
@@ -1254,7 +1647,11 @@ export class Props {
     const placeIdx = this.tilePlaces.get(key)
     const wireIdx = this.tileWires.get(key)
     const shopProps = this.shopPropsByTile.get(key)
-    if (!placeIdx?.length && !wireIdx?.length && !shopProps?.length) return null
+    const shopDrops = this.shopDropsByTile.get(key)
+    if (!placeIdx?.length && !wireIdx?.length && !shopProps?.length && !shopDrops?.length) return null
+    // 外部モデルの電柱がある場合は金物（碍子・変圧器）を重ねない
+    // （外部モデルの腕木位置・付属物が分からないため）
+    const externalPole = cachedModelParts(PROP_ASSET_KEYS[K_POLE])
     const p = this.place
     // 種類ごとに集める（車は車種ごと）。道路沿いと店先小物を同じ形に揃える。
     // バケットのキーは数値にし、アイテムはプールから借りて生成後に返す
@@ -1265,7 +1662,7 @@ export class Props {
     const pushItem = (item: BuildItem) => {
       const bk = item.kind === K_CAR
         ? 10000 + item.variant
-        : item.kind === K_TREE || item.kind === K_HEDGE
+        : item.kind === K_TREE || item.kind === K_HEDGE || item.kind === K_POLE_HW
           ? item.kind * 100 + item.variant
           : item.kind
       let list = buckets.get(bk)
@@ -1296,17 +1693,24 @@ export class Props {
     const eul = new THREE.Euler()
     const pos = new THREE.Vector3()
     const scl = new THREE.Vector3()
-    for (const [bk, list] of buckets) {
+    for (const [bk, rawList] of buckets) {
       const isCar = bk >= 10000
       const kind = isCar ? K_CAR : bk >= K_TREE * 100 ? Math.floor(bk / 100) : bk
       const variant = bk >= K_TREE * 100 ? bk % 100 : 0
+      if (kind === K_POLE_HW && externalPole) continue
+      // 電柱金物のインスタンス上限（密集地でも決定的順序で切り取る）
+      const list = kind === K_POLE_HW
+        ? rawList.slice(0, cappedCount(rawList.length, MAX_POLE_HW_PER_TILE))
+        : rawList
       const geo = isCar
         ? this.carGeos[variant]
         : kind === K_TREE
           ? this.treeGeos[variant]
           : kind === K_HEDGE
             ? this.hedgeGeos[variant]
-            : this.geos[kind]
+            : kind === K_POLE_HW
+              ? this.poleHwGeos[variant]
+              : this.geos[kind]
       if (kind === K_TREE && this.treeBatch) {
         // 外部モデルの街路樹は全タイル共通の TreeBatch に置く（タイルのメッシュは作らない）
         const tints = TINTS[kind]
@@ -1389,35 +1793,48 @@ export class Props {
       }
     }
     for (const list of buckets.values()) for (const item of list) this.itemPool.push(item)
-    // 電線（たるみをつけて3区間で描く）
-    if (wireIdx?.length) {
-      // 上限サイズの型付き配列に直接書き、実件数で切り取る
-      // （number[] の伸長と slice の一時配列を作らない）
-      const pts = new Float32Array(wireIdx.length * 18)
-      let at = 0
-      for (const o of wireIdx) {
-        if (this.wires[o + 6] >= this.propDensity) continue
-        const x1 = this.wires[o], y1 = this.wires[o + 1], z1 = this.wires[o + 2]
-        const x2 = this.wires[o + 3], y2 = this.wires[o + 4], z2 = this.wires[o + 5]
-        const sag = Math.min(0.55, Math.hypot(x2 - x1, z2 - z1) * 0.016)
-        let px = x1, py = y1, pz = z1
-        for (let k = 1; k <= 3; k++) {
-          const t = k / 3
-          const cx = x1 + (x2 - x1) * t
-          const cz = z1 + (z2 - z1) * t
-          const cy = y1 + (y2 - y1) * t - sag * 4 * t * (1 - t)
-          pts[at++] = px; pts[at++] = py; pts[at++] = pz
-          pts[at++] = cx; pts[at++] = cy; pts[at++] = cz
-          px = cx; py = cy; pz = cz
+    // 電線（たるみをつけて3区間で描く。1ピクセルの線）。
+    // 基本分（5本まで）は750m、詳細分（6・7本目と引き込み線）は420mまで。
+    // タイルごとの区間数に上限を敷き、密集地でも頂点数が膨らまないようにする
+    {
+      const caps = [MAX_BASE_WIRES_PER_TILE, MAX_DETAIL_WIRES_PER_TILE]
+      for (let detail = 0; detail <= 1; detail++) {
+        const cap = caps[detail]
+        // 上限サイズの型付き配列に直接書き、実件数で切り取る
+        const pts = new Float32Array(Math.min(cap, (wireIdx?.length ?? 0) + (shopDrops?.length ?? 0)) * 18)
+        let at = 0
+        let drawn = 0
+        const emit = (rec: ArrayLike<number>, o: number) => {
+          if (drawn >= cap || rec[o + 6] >= this.propDensity) return
+          const x1 = rec[o], y1 = rec[o + 1], z1 = rec[o + 2]
+          const x2 = rec[o + 3], y2 = rec[o + 4], z2 = rec[o + 5]
+          const sag = rec[o + 7]
+          let px = x1, py = y1, pz = z1
+          for (let k = 1; k <= 3; k++) {
+            const t = k / 3
+            const cx = x1 + (x2 - x1) * t
+            const cz = z1 + (z2 - z1) * t
+            const cy = y1 + (y2 - y1) * t - sag * 4 * t * (1 - t)
+            pts[at++] = px; pts[at++] = py; pts[at++] = pz
+            pts[at++] = cx; pts[at++] = cy; pts[at++] = cz
+            px = cx; py = cy; pz = cz
+          }
+          drawn++
         }
-      }
-      if (at) {
-        const geo = new THREE.BufferGeometry()
-        geo.setAttribute('position', new THREE.BufferAttribute(pts.slice(0, at), 3))
-        geo.computeBoundingSphere()
-        const lines = new THREE.LineSegments(geo, this.wireMat)
-        lines.userData.viewDist = WIRE_VIEW_DIST
-        group.add(lines)
+        for (const o of wireIdx ?? []) {
+          if ((this.wires[o + 8] ? 1 : 0) === detail) emit(this.wires, o)
+        }
+        if (detail === 1) {
+          for (const drop of shopDrops ?? []) emit(drop.rec, 0)
+        }
+        if (at) {
+          const geo = new THREE.BufferGeometry()
+          geo.setAttribute('position', new THREE.BufferAttribute(pts.slice(0, at), 3))
+          geo.computeBoundingSphere()
+          const lines = new THREE.LineSegments(geo, this.wireMat)
+          lines.userData.viewDist = detail ? WIRE_DETAIL_VIEW_DIST : WIRE_VIEW_DIST
+          group.add(lines)
+        }
       }
     }
     // 木だけのタイルでも、表示の切り替えのためにグループは残す

@@ -274,9 +274,10 @@ export function buildingResultBytes(r: {
   index: ArrayLike<number> & { byteLength?: number }
   beacons: ArrayLike<number> & { byteLength?: number }
   rooftops: ArrayLike<number> & { byteLength?: number }
+  facades?: ArrayLike<number> & { byteLength?: number }
 }): number {
   let total = 0
-  for (const a of [r.position, r.normal, r.seed, r.seed2, r.aerial, r.index, r.beacons, r.rooftops]) {
+  for (const a of [r.position, r.normal, r.seed, r.seed2, r.aerial, r.index, r.beacons, r.rooftops, r.facades]) {
     if (!a) continue
     total += typeof a.byteLength === 'number' ? a.byteLength : a.length * 4
   }

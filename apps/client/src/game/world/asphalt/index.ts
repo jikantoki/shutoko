@@ -5,3 +5,4 @@
 export * from './asphaltCore.ts'
 export * from './asphaltShader.ts'
 export * from './asphaltMaterial.ts'
+export * from './roadDecals.ts'

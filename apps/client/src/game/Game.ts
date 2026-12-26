@@ -222,6 +222,8 @@ import { LargeFacilities } from './world/LargeFacilities.ts'
 import { Landmarks } from './world/Landmarks.ts'
 import { TollBooths, type TollVehicle } from './world/TollBooths.ts'
 import { Props } from './world/Props.ts'
+import { Shrubs } from './world/Shrubs.ts'
+import { setRoadDecalQuality, type DecalQualityLevel } from './world/asphalt/index.ts'
 import { ParkSystem } from './world/parks/index.ts'
 import { setTextureScale } from './world/textures.ts'
 import { Railway } from './world/Railway.ts'
@@ -477,6 +479,13 @@ export class Game {
   private index!: RoadIndex
   private roads!: RoadBuilder
   private props: Props | null = null
+  /** 低木・植栽帯（G10）。Props の街路樹・植樹帯の記録を入力にする */
+  private shrubs: Shrubs | null = null
+  /** Shrubs へ渡し済みの入力件数（増えた分だけ addInputs する） */
+  private shrubFedTrees = 0
+  private shrubFedStrips = 0
+  /** setInputs 済みか（evict で減ったら false に戻して全件渡し直す） */
+  private shrubFed = false
   /** 公園・緑地・運動場（data/parks/ のタイル遅延読み込み） */
   private parks: ParkSystem | null = null
   private shops: Shops | null = null
@@ -1324,6 +1333,11 @@ export class Game {
             treeDensity: this.quality.treeDensity,
           })
           this.scene.add(this.props.group)
+          // 低木・植栽帯（G10）は街路樹の足元を埋める追加レイヤー。
+          // 入力は Props の配置記録（受理された街路樹と植樹帯区間）
+          this.shrubs = new Shrubs({ treeDensity: this.quality.treeDensity, lite: this.quality.lite })
+          this.scene.add(this.shrubs.group)
+          this.syncShrubInputs()
         }
       } },
       { label: '住所データを読み込み中…', run: async () => {
@@ -4483,6 +4497,33 @@ export class Game {
     }
   }
 
+  /**
+   * Props の低木入力（G10）を Shrubs へ渡す。増えた分だけ追加し、
+   * evict で減ったら全件渡し直す（戻ったときに二重にならないため）。
+   * 低画質で無効な間は計画自体を遅らせ、有効化されたときに渡す。
+   * 公園の木（habitat 'park'）は ParkSystem が木の位置を公開していないため
+   * 未接続（公園内部の低木は公園側の描画で出る）
+   */
+  private syncShrubInputs(): void {
+    if (!this.props || !this.shrubs) return
+    const trees = this.props.shrubTrees
+    const strips = this.props.shrubStrips
+    if (trees.length < this.shrubFedTrees || strips.length < this.shrubFedStrips) {
+      this.shrubFed = false
+    }
+    if (!this.shrubs.enabled) return
+    if (!this.shrubFed) {
+      this.shrubs.setInputs(trees, strips)
+      this.shrubFed = true
+    } else if (trees.length > this.shrubFedTrees || strips.length > this.shrubFedStrips) {
+      this.shrubs.addInputs(trees.slice(this.shrubFedTrees), strips.slice(this.shrubFedStrips))
+    } else {
+      return
+    }
+    this.shrubFedTrees = trees.length
+    this.shrubFedStrips = strips.length
+  }
+
   /** this.quality の内容を描画へ反映する（設定変更とベンチマークのプリセット切替で共用） */
   private applyQualityEffects(): void {
     // 低画質の軽量表示: インテリア・影・反射・環境マップの計算自体をしない。
@@ -4516,7 +4557,23 @@ export class Game {
     this.env.setPetalCount(this.quality.petalParticles)
     this.pedestrians?.setQuality(clampWaterTier(this.quality.waterQuality))
     this.roads.setBridgeRailingEnabled(this.quality.detailRadius >= 1400)
+    // 建物のファサード凹凸（G5）は高・最高だけ（橋の高欄と同じゲート。
+    // 内部でも LOD2 半径と lite で止まる）
+    this.buildings.setFacadeReliefEnabled(this.quality.detailRadius >= 1400)
+    // 路面デカール（G4）: 低0・中1・高2・最高3。プリセットの詳細半径
+    // （低500・中900・高1400・最高2000）で判定し、カスタムも同じ物差しにする
+    const decalLevel: DecalQualityLevel = lite
+      ? 0
+      : this.quality.detailRadius >= 2000
+        ? 3
+        : this.quality.detailRadius >= 1400
+          ? 2
+          : 1
+    setRoadDecalQuality(decalLevel)
     this.props?.setDensity(this.quality.propDensity, this.quality.treeDensity)
+    // 低木（G10）は中画質以上だけ。有効化されたら未投入の入力を渡す
+    this.shrubs?.setDensity(this.quality.treeDensity, lite)
+    this.syncShrubInputs()
     this.parks?.setQuality(this.parkQuality())
     const shadowType = shadowMapTypeFor(this.quality)
     if (this.renderer.shadowMap.type !== shadowType) {
@@ -4945,6 +5002,9 @@ export class Game {
       () => this.regSigns?.update(this.streamCx, this.streamCz, Math.min(900, detail())),
       () => this.countrySigns?.update(this.streamCx, this.streamCz, Math.min(900, detail())),
       () => this.props?.update(this.streamCx, this.streamCz, Math.min(1400, detail()), this.streamFront),
+      // 低木（G10）は表示距離を画質ゲート側で頭打ちにする。撮影モードでも
+      // 世界の詳細として残す（実写比較で植栽も比べるため隠さない）
+      () => this.shrubs?.update(this.streamCx, this.streamCz, detail()),
       // 店・施設の明かりは営業時間で点け消しする（表示時刻。昼固定設定では昼の営業状態）
       () => this.shops?.update(this.streamCx, this.streamCz, detail(), this.streamFront, this.streamLitHour),
       () => this.buildingSigns?.update(this.streamCx, this.streamCz, detail(), this.streamFront),
@@ -5421,7 +5481,10 @@ export class Game {
             () => this.escortLights?.evictFar(x, z, keepRadius),
             () => this.guideSigns?.evictFar(x, z, keepRadius),
             () => this.regSigns?.evictFar(x, z, keepRadius, removed),
-            () => this.props?.evictFar(x, z, keepRadius, ids),
+            () => {
+              this.props?.evictFar(x, z, keepRadius, ids)
+              this.syncShrubInputs()
+            },
             () => evictJunctions(this.net, x, z, keepRadius + 1000),
           )
         },
@@ -5715,6 +5778,7 @@ export class Game {
       return true
     }
     this.props?.addEdges(job.nearResident ?? [])
+    this.syncShrubInputs()
     if (job.result) {
       new EdgeGrid(this.net).addEdges(job.result.added)
       this.deliveryCandidateGrid = null
@@ -7020,6 +7084,11 @@ export class Game {
     this.conn?.close()
     this.weatherFx.dispose()
     this.props?.dispose()
+    if (this.shrubs) {
+      this.scene.remove(this.shrubs.group)
+      this.shrubs.dispose()
+      this.shrubs = null
+    }
     this.gpuTimer?.dispose()
     this.longTasks.dispose()
     this.composer?.passes.forEach((pass) => pass.dispose?.())
