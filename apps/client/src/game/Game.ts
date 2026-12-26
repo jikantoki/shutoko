@@ -242,6 +242,7 @@ import { RoadIndex } from './world/RoadIndex.ts'
 import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
+import { Pedestrians } from './world/Pedestrians.ts'
 import { WetRoadReflection } from './world/WetRoadReflection.ts'
 import { bloomParams, FOG_BEAM, headlightBoost, HEADLIGHT_FILL_RATIO, LOW_BEAM, wetRoadParams } from './glare.ts'
 import { WaterReflection } from './world/WaterReflection.ts'
@@ -402,6 +403,8 @@ export class Game {
   private lastMemoryLevel = ''
   /** 雨粒 */
   private weatherFx = new Weather()
+  /** 歩行者（クライアントのみの環境演出。P12） */
+  private pedestrians: Pedestrians | null = null
   /** サーバー（オフラインではブラウザ内）が決めた今の天気 */
   private serverWeather: WeatherKind = 'clear'
   /** 天候のなめらかな値（天気が変わっても数秒かけて移る） */
@@ -1279,6 +1282,8 @@ export class Game {
       boundaries,
     })
     this.scene.add(this.roads.root)
+    this.pedestrians = new Pedestrians(this.net)
+    this.scene.add(this.pedestrians.group)
     this.gpuUploader = new GpuUploader(this.renderer)
     this.uploadGate = new UploadGate(this.gpuUploader, this.uploadQueue, this.uploadLedger)
     this.roadSlicer = new RoadTileSlicer({
@@ -4316,6 +4321,9 @@ export class Game {
     this.env.setWaterTier(clampWaterTier(this.quality.waterQuality))
     setCarTextureScale(this.quality.textureScale)
     this.weatherFx.setCount(this.effectiveWeather() === 'rain' ? this.quality.rainParticles : 0)
+    this.env.setPetalCount(this.quality.petalParticles)
+    this.pedestrians?.setQuality(clampWaterTier(this.quality.waterQuality))
+    this.roads.setBridgeRailingEnabled(this.quality.detailRadius >= 1400)
     this.props?.setDensity(this.quality.propDensity, this.quality.treeDensity)
     this.parks?.setQuality(this.parkQuality())
     const shadowType = shadowMapTypeFor(this.quality)
@@ -6111,6 +6119,7 @@ export class Game {
     this.updateCamera(dt)
     // 雨粒はカメラの周りに降らせる
     this.weatherFx.update(dt, this.camera.position, this.rainBlend, sky.night)
+    this.pedestrians?.update(dt, this.player.position)
     if (this.grade) {
       const u = this.grade.uniforms
       u.time.value = this.time
@@ -6673,6 +6682,8 @@ export class Game {
     this.uploadQueue.clear()
     this.gpuUploader?.dispose()
     this.uploadLedger.clear()
+    this.pedestrians?.dispose()
+    this.pedestrians = null
     this.guideSigns?.dispose()
     this.guideSigns = null
     this.medianWarnings?.dispose()

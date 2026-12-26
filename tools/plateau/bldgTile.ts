@@ -2,6 +2,10 @@
  * 建物タイル（BLU1 = 足元と高さ、BLU3 = LOD2 の三角形）の読み書き。
  * 形式の定義は convert-bldg.ts の先頭。後処理（road-overlap.ts）が、触らない棟を
  * 1バイトも変えずに書き戻すために使う。
+ *
+ * 注意（P5、2026-12-26）: 航空写真の平均色 trailer（aerialTint.ts）は
+ * decode では無視され、encodeFootprints / encodeMesh では落ちる。
+ * 色付け（tools/plateau/aerial-tint.ts）はデータ生成の最後に実行すること。
  */
 import { inside, type Mesh, type Poly } from './roadOverlap.ts'
 

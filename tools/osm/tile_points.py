@@ -31,6 +31,7 @@
   signs.json          {"signs": [[x, z, ...], ...]}
   poi.json            {"poi": [[x, z, ...], ...]}
   billboards.json     {"billboards": [{"x":..,"z":..}, ...]}
+  street-lamps.json   {"lamps": [[x, z], ...]}（実在の街灯。P6）
   opening-hours.json  {"hours": [[x, z, ...], ...]}
   bus-*.json          {"items": [{"k":"bus_stop","x":..,"z":..}, ...]}
 
@@ -48,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from progress import log  # noqa: E402
 
 TILE = 1000
-KEYS = ('shops', 'facilities', 'signs', 'buildings', 'lots', 'poi', 'billboards', 'hours', 'items')
+KEYS = ('shops', 'facilities', 'signs', 'buildings', 'lots', 'poi', 'billboards', 'hours', 'items', 'lamps')
 # 既存の出力先を維持するもの（生成済みタイルの作り直し・git差分を避ける）
 LEGACY_TILE_DIR = {'shops': 'tiles', 'facilities': 'tiles', 'building-names': 'tiles'}
 

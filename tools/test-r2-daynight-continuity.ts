@@ -23,6 +23,11 @@ import {
   shadowUpdateDue,
   snapShadowCamera,
 } from '../apps/client/src/game/world/daynight/shadow.ts'
+import { setSeasonSetting } from '../apps/client/src/game/world/season.ts'
+
+// computeSky の既定日付は季節設定（既定は現実の日付）に従うため、
+// この検証の前提である春分付近の代表日（通日80）に固定する（2026-12-26 P1）
+setSeasonSetting('manual', 80)
 
 let failures = 0
 function check(cond: boolean, msg: string): void {

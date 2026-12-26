@@ -25,13 +25,17 @@ export interface WaterTierParams {
   planarBlurTaps: number
   /** 岸際の泡帯を描くか */
   shoreFoam: boolean
+  /** 浅瀬コースティクスの強さ 0..1（P9。低=なし、中=簡略、高・最高=フル） */
+  causticStrength: number
+  /** 頂点波（P10。最高のみ。近くの水面だけ小さく波打つ） */
+  vertexWaves: boolean
 }
 
 const TIER_PARAMS: Record<WaterTier, WaterTierParams> = {
-  0: { normalSamples: 2, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true },
-  1: { normalSamples: 3, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true },
-  2: { normalSamples: 3, microWaves: true, planarSize: 512, planarInterval: 3, planarBlurTaps: 3, shoreFoam: true },
-  3: { normalSamples: 3, microWaves: true, planarSize: 1024, planarInterval: 2, planarBlurTaps: 5, shoreFoam: true },
+  0: { normalSamples: 2, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true, causticStrength: 0, vertexWaves: false },
+  1: { normalSamples: 3, microWaves: false, planarSize: 0, planarInterval: 0, planarBlurTaps: 1, shoreFoam: true, causticStrength: 0.4, vertexWaves: false },
+  2: { normalSamples: 3, microWaves: true, planarSize: 512, planarInterval: 3, planarBlurTaps: 3, shoreFoam: true, causticStrength: 0.85, vertexWaves: false },
+  3: { normalSamples: 3, microWaves: true, planarSize: 1024, planarInterval: 2, planarBlurTaps: 5, shoreFoam: true, causticStrength: 1, vertexWaves: true },
 }
 
 export function clampWaterTier(v: unknown): WaterTier {
@@ -103,11 +107,14 @@ export function buildShoreRibbon(
   polygons: WaterPolygonLike[],
   width = 2.4,
   tileCell = 0,
+  rowFractions: readonly number[] = [0, 0.45, 1],
 ): ShoreRibbon {
   const positions: number[] = []
   const shore: number[] = []
   const indices: number[] = []
-  const rows = [0, 0.45, 1]
+  // 行の位置（0=岸際、1=帯の内側の端）。コースティクス帯（P9）は
+  // 岸からの距離の勾配を細かく出すため行を増やして呼ぶ
+  const rows = rowFractions
 
   const addRing = (flat: number[], isHole: boolean, y: number) => {
     // 連続する重複点を除く

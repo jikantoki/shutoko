@@ -13,6 +13,8 @@ import { BACKUP_GROUND_Y } from './groundMask.ts'
 import type { Terrain } from './Terrain.ts'
 import type { SkyState } from './DayNight.ts'
 import { fogDensityFactor, wetGroundStep } from './natureMath.ts'
+import { SakuraPetals } from './SakuraPetals.ts'
+import { setCanopyBacklight } from './Trees.ts'
 import {
   createShadowUpdateState,
   recordShadowUpdate,
@@ -300,6 +302,8 @@ export class Environment {
   private envSize: number
   /** 低画質の軽量表示（環境マップ反射なし・空のノイズなし） */
   private lite = false
+  /** 桜の花びら（開花期だけ。Environment が所有し update で駆動する） */
+  private petals = new SakuraPetals()
   private shadowRadius = 200
   private groundMat: THREE.MeshStandardMaterial
   /** 地面の元の色（濡れると暗くする基準） */
@@ -376,6 +380,7 @@ export class Environment {
     this.light.shadow.bias = -0.0004
     this.light.shadow.normalBias = 0.6
     scene.add(this.light, this.light.target)
+    scene.add(this.petals.root)
 
     if (terrain) {
       // 地面は標高グリッドの地形メッシュ。その下と外側は大きな平面でふさぐ。
@@ -574,6 +579,11 @@ export class Environment {
       this.scene.environment = this.envNight
     }
     this.skyMat.needsUpdate = true
+  }
+
+  /** 桜の花びらの上限を画質に合わせる（quality.petalParticles。低画質は0） */
+  setPetalCount(count: number): void {
+    this.petals.setCap(count)
   }
 
   /** 環境マップの解像度を画質に合わせる（変わったときだけ作り直す） */
@@ -821,10 +831,23 @@ export class Environment {
     this.scene.environmentIntensity =
       (0.45 + 0.35 * sky.day + 0.15 * sky.sunset) * (1 - 0.3 * sky.cloud) +
       0.18 * this.wetGround
+
+    // 樹冠の逆光透過（P2）: 太陽光の強さに比例。低画質（LITE）・夜・曇天では0。
+    // sunIntensity は雲・雨で既に弱まっているので二重に落とさない
+    setCanopyBacklight(
+      sky.sunDir,
+      sky.lightColor,
+      this.lite ? 0 : Math.min(1, sky.sunIntensity / 2.6) * 0.5,
+    )
+    // 桜の花びら（P4）: 開花度×画質上限。夜は街灯でうっすら見える程度に落とす
+    this.petals.update(time, focus, sky.bloom, 0.12 + 0.88 * sky.day + 0.25 * sky.cityLights * sky.night)
   }
   /** GPUリソースを解放する（シーンから外すのは呼び出し側） */
   dispose(): void {
     this.disposed = true
+    this.scene.remove(this.petals.root)
+    this.petals.dispose()
+    setCanopyBacklight(new THREE.Vector3(0, 1, 0), new THREE.Color(1, 1, 1), 0)
     if (this.water) {
       this.scene.remove(this.water.mesh)
       this.water.dispose()

@@ -19,6 +19,12 @@
  * データ形式は変えず、形状づくりのときに生成する。LOD1 は足元の外接矩形、
  * LOD2 は三角形でつながった頂点の塊（≒1棟）の外接矩形から作るので、
  * 中心が1m単位で一致する限り LOD 切替でも同じ値になる。
+ *
+ * 航空写真の平均色（P5、2026-12-26）: タイル末尾の append-only trailer
+ * （packages/shared/src/aerialTint.ts。LOD1 は建物ごと、LOD2 は頂点ごとの
+ * 壁・屋根 RGB565）を頂点属性 aerial へ配る。trailer の無い旧データは
+ * 全頂点 0（色なし）で、シェーダーが手続き色へフォールバックする。
+ * 旧クライアントは trailer を読まないので、新データでもそのまま表示できる。
  */
 import { ShapeUtils, Vector2 } from 'three'
 import { insideLandmarkHide } from './landmarkRegistry.ts'
@@ -32,6 +38,11 @@ import {
   unpackUsageField,
 } from '../../../../../packages/shared/src/buildingClass.ts'
 import { kindFromUsage } from '../../../../../packages/shared/src/publicFacility.ts'
+import {
+  AERIAL_KIND_PER_BUILDING,
+  AERIAL_KIND_PER_VERTEX,
+  parseAerialTrailer,
+} from '../../../../../packages/shared/src/aerialTint.ts'
 
 export interface BuildingRequest {
   key: string
@@ -57,6 +68,8 @@ export interface BuildingResult {
   seed: Uint16Array
   /** 上位3bit分類＋2bit規模＋5bit公共施設詳細分類＋6bit乱数（R4 Muse52） */
   seed2: Uint16Array
+  /** 航空写真の平均色（P5）: 頂点ごとに (壁 RGB565, 屋根 RGB565)。0 は色なし */
+  aerial: Uint16Array
   index: Uint32Array
   /** Uint16 の位置を m に戻すための倍率と原点（LOD1 は 1 と 0） */
   scale: number
@@ -349,7 +362,9 @@ function buildLod2(key: string, buffer: ArrayBuffer, magic: string): BuildingRes
   o += ic * 4
   const beacons = new Float32Array(buffer.slice(o, o + bc * 12))
   const seed2 = lod2Seed2(position, index, originX, originZ, clsScale)
-  return { key, count, position, normal: new Int16Array(0), seed, seed2, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
+  // 航空写真の平均色（P5）: 障害灯の後ろの trailer（頂点ごと）。無ければ全頂点色なし
+  const aerial = parseAerialTrailer(buffer, o + bc * 12, AERIAL_KIND_PER_VERTEX, vc) ?? new Uint16Array(vc * 2)
+  return { key, count, position, normal: new Int16Array(0), seed, seed2, aerial, index, scale: 0.02, originX, originZ, beacons, rooftops: new Float32Array(0) }
 }
 
 function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): BuildingResult {
@@ -368,9 +383,13 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     tris += n * 2 + (n - 2)
   }
 
+  // 航空写真の平均色（P5）: 建物ごとの trailer は旧形式の末尾（o）から。
+  // 旧形式 BLD1（用途なし）には付かない想定だが、あれば同じく読む
+  const aerialEntries = parseAerialTrailer(buffer, o, AERIAL_KIND_PER_BUILDING, count)
   const position = new Float32Array(verts * 3)
   const seed = new Uint16Array(verts)
   const seed2 = new Uint16Array(verts)
+  const aerial = new Uint16Array(verts * 2)
   const index = new Uint32Array(tris * 3)
   const beacons: number[] = []
   const rooftops: number[] = []
@@ -380,12 +399,17 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
   // 原点は最初の建物の位置（座標を小さくして、窓の計算の誤差を減らす）
   const originX = count > 0 ? Math.round(dv.getFloat32(8 + headSize, true)) : 0
   const originZ = count > 0 ? Math.round(dv.getFloat32(12 + headSize, true)) : 0
+  // 今組み立てている棟の航空写真色（pushV が全頂点へ配る）
+  let curAerialWall = 0
+  let curAerialRoof = 0
   const pushV = (x: number, y: number, z: number, sd: number, sd2: number) => {
     position[vp * 3] = x - originX
     position[vp * 3 + 1] = y
     position[vp * 3 + 2] = z - originZ
     seed[vp] = sd
     seed2[vp] = sd2
+    aerial[vp * 2] = curAerialWall
+    aerial[vp * 2 + 1] = curAerialRoof
     return vp++
   }
 
@@ -475,6 +499,8 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
       scaleTier,
       publicKind,
     )
+    curAerialWall = aerialEntries ? aerialEntries[b * 2] : 0
+    curAerialRoof = aerialEntries ? aerialEntries[b * 2 + 1] : 0
     // 隣の建物と壁がぴったり重なるとチラつくので、建物ごとに少しだけ内側へ縮める（3〜33cm）
     const shrink = 0.03 + jitter * 0.3
     const mx = cx / n, mz = cz / n
@@ -556,6 +582,7 @@ function buildLod1(key: string, buffer: ArrayBuffer, hasUsage: boolean): Buildin
     normal: new Int16Array(0),
     seed: seed.subarray(0, vp),
     seed2: seed2.subarray(0, vp),
+    aerial: aerial.subarray(0, vp * 2),
     index: index.slice(0, ip),
     scale: 1,
     originX,

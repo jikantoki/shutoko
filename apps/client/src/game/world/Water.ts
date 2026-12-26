@@ -44,11 +44,15 @@ import {
   waterKind5,
   waterNearGrid,
   waterPolygonShape,
+  waterTierParams,
   WATER_KIND5_CODE,
   type WaterTier,
 } from './waterShader.ts'
 import { waterSurfaceNormalTexture } from './water/waterNormalTexture.ts'
+import { CAUSTIC_OCTAVES, CAUSTIC_WIDTH_M } from './water/waterShallow.ts'
 import {
+  WATER_CAUSTIC_FRAGMENT,
+  WATER_CAUSTIC_VERTEX,
   WATER_COLOR_MAIN,
   WATER_FOAM_FRAGMENT,
   WATER_FOAM_VERTEX,
@@ -56,6 +60,7 @@ import {
   WATER_NORMAL_MAIN,
   WATER_REFLECTION_MAIN,
   WATER_ROUGHNESS_MAIN,
+  WATER_VERTEX_DISPLACE,
   WATER_VERTEX_MAIN,
   WATER_VERTEX_PARS,
 } from './water/waterGlsl.ts'
@@ -154,6 +159,7 @@ export class Water {
   readonly mesh: THREE.Group
   private material: THREE.MeshStandardMaterial
   private foamMaterial: THREE.ShaderMaterial
+  private causticMaterial: THREE.ShaderMaterial
   private tier: WaterTier = 1
   /** 常駐タイル（キー -> メッシュ群と近傍判定グリッド） */
   private tiles = new Map<string, { group: THREE.Group; edgeGrid: Set<string> }>()
@@ -189,6 +195,11 @@ export class Water {
     // 風ベクトル（吹いていく向き×風速m/s）。既定は北西風2.4m/s相当で、
     // setWind で環境側から実風を渡せる（後方互換API）
     uWindW: { value: new THREE.Vector2(1.7, 1.7) },
+    // 頂点波の振幅（P10。最高画質だけ1、それ以外0）と
+    // 浅瀬コースティクス（P9）の強さ・格子オクターブ数
+    uWaveAmpW: { value: 0 },
+    uCausticStrengthW: { value: 0 },
+    uCausticOctavesW: { value: 0 },
   }
 
   private constructor(
@@ -223,6 +234,7 @@ export class Water {
       Object.assign(shader.uniforms, uniforms)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${WATER_VERTEX_PARS}`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WATER_VERTEX_DISPLACE}`)
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>\n${WATER_VERTEX_MAIN}`,
@@ -262,10 +274,43 @@ export class Water {
         uTwilightW: uniforms.uTwilightW,
         uHorizonW: uniforms.uHorizonW,
         uRainW: uniforms.uRainW,
+        uWaveAmpW: uniforms.uWaveAmpW,
       },
       vertexShader: WATER_FOAM_VERTEX,
       fragmentShader: WATER_FOAM_FRAGMENT,
     })
+    // 浅瀬コースティクス帯（P9）。加算合成で水面の上に薄く重ねる。
+    // 低画質では material.visible=false で描画自体を止める
+    this.causticMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      uniforms: {
+        fogColor: { value: new THREE.Color() },
+        fogDensity: { value: 0 },
+        uWaterTime: uniforms.uWaterTime,
+        uWaveAmpW: uniforms.uWaveAmpW,
+        uDayW: uniforms.uDayW,
+        uNightW: uniforms.uNightW,
+        uSunsetW: uniforms.uSunsetW,
+        uCloudW: uniforms.uCloudW,
+        uRainW: uniforms.uRainW,
+        uShallowColorW: uniforms.uShallowColorW,
+        uCausticStrengthW: uniforms.uCausticStrengthW,
+        uCausticOctavesW: uniforms.uCausticOctavesW,
+      },
+      vertexShader: WATER_CAUSTIC_VERTEX,
+      fragmentShader: WATER_CAUSTIC_FRAGMENT,
+    })
+    this.applyTierParams()
     // 旧形式（manifest 無し）では全域分を1タイルとして構築キューへ入れる。
     // 新規データでは近傍タイルだけを update で読み込む
     if (legacyData) {
@@ -291,8 +336,23 @@ export class Water {
       geo.setIndex(ribbon.indices)
       geo.computeBoundingSphere()
       const foam = new THREE.Mesh(geo, this.foamMaterial)
-      foam.renderOrder = -3
+      foam.renderOrder = -2
       group.add(foam)
+    }
+    // 浅瀬コースティクス帯（岸から12m。距離勾配のため行を細かくする）
+    const caustic = buildShoreRibbon(
+      data.polygons, CAUSTIC_WIDTH_M, this.manifest?.cell ?? 0,
+      [0, 0.05, 0.12, 0.25, 0.45, 0.7, 1],
+    )
+    if (caustic.indices.length > 0) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(caustic.positions, 3))
+      geo.setAttribute('aShore', new THREE.Float32BufferAttribute(caustic.shore, 1))
+      geo.setIndex(caustic.indices)
+      geo.computeBoundingSphere()
+      const mesh = new THREE.Mesh(geo, this.causticMaterial)
+      mesh.renderOrder = -3
+      group.add(mesh)
     }
     this.mesh.add(group)
     this.tiles.set(key, { group, edgeGrid: buildWaterEdgeGrid(data.polygons) })
@@ -419,6 +479,7 @@ export class Water {
     // 法線テクスチャは textures.ts の共有キャッシュなので捨てない
     this.material.dispose()
     this.foamMaterial.dispose()
+    this.causticMaterial.dispose()
   }
 
   /** 画質段階（0=低〜3=最高）。変わったときだけシェーダーを作り直す */
@@ -428,6 +489,16 @@ export class Water {
     this.tier = t
     this.material.defines = { WATER_TIER: t }
     this.material.needsUpdate = true
+    this.applyTierParams()
+  }
+
+  /** 画質段階ごとのコースティクス・頂点波の有効化（P9/P10） */
+  private applyTierParams(): void {
+    const params = waterTierParams(this.tier)
+    this.uniforms.uCausticStrengthW.value = params.causticStrength
+    this.uniforms.uCausticOctavesW.value = CAUSTIC_OCTAVES[this.tier]
+    this.uniforms.uWaveAmpW.value = params.vertexWaves ? 1 : 0
+    if (this.causticMaterial) this.causticMaterial.visible = params.causticStrength > 0
   }
 
   /** 平面反射の画像と行列・濃さを渡す（null / 0 で解析反射だけに戻る） */

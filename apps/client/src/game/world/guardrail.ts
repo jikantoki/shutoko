@@ -146,3 +146,78 @@ export function guardrailProfileNormals(): { lat: number; y: number }[] {
     return { lat: lat / l, y: y / l }
   })
 }
+
+/**
+ * 橋の高欄（P8）。一般道の橋は、従来のコンクリート壁（高さ1mの帯）の代わりに
+ * 低い地覆（縁石）＋支柱＋横桟の高欄にする。橋ごとの実測再現はせず、
+ * 道路クラスで 3 型に分ける代表形:
+ *   - steel:    国道・主要都道（trunk / primary）。横桟3本・上端1.1m・支柱2mおき
+ *   - standard: 都道・区道クラス（secondary / tertiary）。横桟2本・上端1.0m・支柱2.5mおき
+ *   - slim:     生活道路・施設内（residential / service）。横桟2本・上端0.9m・支柱3mおき・細身
+ * 高速道路（motorway）の橋と、一般道オーバーパスの防音壁区間、中央分離帯の側は
+ * 従来の壁のまま（対象外）。描画は RoadBuilder が detail 扱い（近距離のみ）で出し、
+ * 地覆だけは遠くでも残る。高画質以上でのみ高欄に替える判定は RoadBuilder 側。
+ */
+export type BridgeRailingType = 'steel' | 'standard' | 'slim'
+
+export interface BridgeRailingSpec {
+  type: BridgeRailingType
+  /** 地覆（低いコンクリート縁石）の上端高さ（路面から m）。支柱はここから立つ */
+  curbTop: number
+  /** 横桟の中心高さ（路面から m）。上から下へ */
+  railHeights: readonly number[]
+  /** 横桟の太さ（高さ方向 m） */
+  railThick: number
+  /** 支柱の間隔（m） */
+  postStep: number
+  /** 支柱の太さ（m） */
+  postSize: number
+  /** 色（鋼製高欄の代表色。型で分ける） */
+  color: number
+}
+
+export const BRIDGE_RAILING_SPECS: Record<BridgeRailingType, BridgeRailingSpec> = {
+  steel: {
+    type: 'steel', curbTop: 0.3, railHeights: [1.08, 0.78, 0.5],
+    railThick: 0.09, postStep: 2, postSize: 0.11, color: 0x8f979e,
+  },
+  standard: {
+    type: 'standard', curbTop: 0.28, railHeights: [0.98, 0.62],
+    railThick: 0.08, postStep: 2.5, postSize: 0.09, color: 0x7e8a8f,
+  },
+  slim: {
+    type: 'slim', curbTop: 0.25, railHeights: [0.88, 0.55],
+    railThick: 0.06, postStep: 3, postSize: 0.07, color: 0x6d7a72,
+  },
+}
+
+/**
+ * そのエッジの橋側面を高欄にするか、するなら型。対象外は null。
+ * bridge でない・トンネル・高速道路は対象外（従来の壁・ガードレールのまま）。
+ */
+export function bridgeRailingType(e: {
+  kind: string
+  bridge: boolean
+  tunnel: boolean
+}): BridgeRailingType | null {
+  if (!e.bridge || e.tunnel) return null
+  if (e.kind === 'trunk' || e.kind === 'primary') return 'steel'
+  if (e.kind === 'secondary' || e.kind === 'tertiary') return 'standard'
+  if (e.kind === 'residential' || e.kind === 'service') return 'slim'
+  return null
+}
+
+/**
+ * 区間 [s0, s1]（エッジ座標 m）内の支柱位置。間隔の倍数に揃えて
+ * piece 境界で二重・欠落しないようにし、区間の端から 0.4m 以内は落とす
+ * （橋の端で地覆が切れる所に支柱だけ立たないように）。
+ */
+export function bridgeRailingPosts(s0: number, s1: number, step: number): number[] {
+  if (!(s1 > s0) || !(step > 0)) return []
+  const out: number[] = []
+  for (let s = Math.ceil(s0 / step) * step; s <= s1; s += step) {
+    if (s - s0 < 0.4 || s1 - s < 0.4) continue
+    out.push(s)
+  }
+  return out
+}

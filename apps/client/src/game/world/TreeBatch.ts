@@ -12,7 +12,8 @@
  */
 import * as THREE from 'three'
 import { maxLodOf, type ModelPart } from '../assets/loader.ts'
-import { applyTreeWindSway, setTreeWind } from './Trees.ts'
+import { applyTreeWindSway, SAKURA_SPECIES, setTreeWind } from './Trees.ts'
+import { currentBloom } from './season.ts'
 
 /**
  * LOD の切り替え距離（m、プレイヤーから1本ずつ）。
@@ -23,6 +24,13 @@ export const TREE_LOD_DIST = [70, 220]
 /** LOD を振り分け直す移動量（m） */
 const RELOD_STEP = 12
 const WHITE = new THREE.Color(1, 1, 1)
+/**
+ * 満開時のサクラ（GLB）の葉色倍率。GLB の葉は緑（葉桜）のため、
+ * インスタンス色で緑を落として赤を持ち上げ、淡い桃色に寄せる（2026-12-26 P3）。
+ * 手続き生成のサクラは頂点色自体を桃色にする（Trees.ts sakura()）。
+ */
+const SAKURA_BLOOM_TINT = new THREE.Color(1.85, 0.58, 0.98)
+const tintTmp = new THREE.Color()
 
 interface BatchSlot {
   mesh: THREE.BatchedMesh
@@ -144,7 +152,16 @@ export class TreeBatch {
       }
       slot.mesh.setMatrixAt(id, matrix)
       // 色味は葉（透過マテリアル）だけ。樹皮は頂点色で樹種の色が付いている
-      if ((slot.mesh.material as THREE.Material).alphaTest > 0) slot.mesh.setColorAt(id, tint ?? WHITE)
+      if ((slot.mesh.material as THREE.Material).alphaTest > 0) {
+        // 開花期のサクラは花色に寄せる（置いた時点の開花度。設定変更は走り直しで反映）
+        const bloom = variant === SAKURA_SPECIES ? currentBloom() : 0
+        if (bloom > 0) {
+          tintTmp.copy(tint ?? WHITE).lerp(SAKURA_BLOOM_TINT, bloom)
+          slot.mesh.setColorAt(id, tintTmp)
+        } else {
+          slot.mesh.setColorAt(id, tint ?? WHITE)
+        }
+      }
       this.instances[s][h!] = id
     })
     return h

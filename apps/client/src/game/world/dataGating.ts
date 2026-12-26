@@ -20,6 +20,7 @@
  *   - buildings/signs.json    建物名看板（約1.4MB）
  *   - buildings/billboards.json 屋上広告塔（約0.2MB）
  *   - facilities/poi.json     小物POI（ポスト・ベンチ・自販機等、約1.1MB）
+ *   - facilities/street-lamps.json 実在の街灯の実位置（P6。低画質は等間隔配置のまま）
  *   - extras/opening-hours.json 営業時間（約1.2MB）。店・施設の明かりは
  *                             既定の営業時間（住宅以外10:00-20:00等）で
  *                             点け消しする。看板自体は消えない
@@ -44,6 +45,7 @@ const LITE_GATED_PATTERNS: RegExp[] = [
   /(?:^|\/)buildings\/signs\.json(?:\?.*)?$/,
   /(?:^|\/)buildings\/billboards\.json(?:\?.*)?$/,
   /(?:^|\/)facilities\/poi\.json(?:\?.*)?$/,
+  /(?:^|\/)facilities\/street-lamps\.json(?:\?.*)?$/,
   /(?:^|\/)extras\/opening-hours\.json(?:\?.*)?$/,
   /(?:^|\/)extras\/address\.json(?:\?.*)?$/,
 ]

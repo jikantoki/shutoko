@@ -1184,6 +1184,8 @@ export class Buildings {
     g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3, true))
     g.setAttribute('seed', new THREE.BufferAttribute(r.seed, 1))
     g.setAttribute('seed2', new THREE.BufferAttribute(r.seed2, 1))
+    // 航空写真の平均色（P5。壁・屋根の RGB565。色なしタイルは全て0）
+    g.setAttribute('aerialTint', new THREE.BufferAttribute(r.aerial, 2))
     g.setIndex(new THREE.BufferAttribute(r.index, 1))
     g.computeBoundingSphere()
     // 建物の頂点は作った後に書き換えも読みもしないので、GPU に送ったら JS 側の配列を捨てる

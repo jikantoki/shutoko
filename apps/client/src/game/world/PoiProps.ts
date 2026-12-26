@@ -12,6 +12,9 @@
  * 遠ざかったら捨てる（Props / Facilities と同じ方式）。形状は種類ごとに共有する
  * 簡単な箱・円柱で、色で種類が分かるようにする。向きはデータにないため、
  * 一番近い道路の方を向ける（NearestRoadIndex）。
+ * ベンチ（座面・背もたれの板）と駐輪場・シェアサイクル（ラック＋並んだ
+ * 自転車）だけは部品を統合した立体形状にする（propShapes.ts。P7）。
+ * 低画質では読まない・表示は近傍700m以内なので、中画質以上・近距離のみ。
  *
  * 件数は合計約2万件だが、配置・表示とも近傍だけなので、描画命令は
  * 近傍タイル数×種類数程度に収まる。低画質では detailRadius（500m）で切れる
@@ -23,6 +26,8 @@ import type { RoadNetwork } from '@shutoko/shared'
 import type { Terrain } from './Terrain.ts'
 import { NearestRoadIndex } from './nearestRoad.ts'
 import { inFrontRect, type FrontDir, sortByDistance, showTile } from './frontFilter.ts'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { propPartsForKind, type PropPart } from './propShapes.ts'
 
 const TILE = 500
 const VIEW_DIST = 700
@@ -166,10 +171,15 @@ export class PoiProps {
   private geoFor(k: number): THREE.BufferGeometry {
     let geo = this.geos.get(k)
     if (!geo) {
-      const [w, h, d, , cyl] = STYLES[k] ?? STYLES[1]
-      geo = cyl
-        ? new THREE.CylinderGeometry(w / 2, w / 2, h, 10).translate(0, h / 2, 0)
-        : new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0)
+      const parts = propPartsForKind(k)
+      if (parts) {
+        geo = mergedPropGeometry(parts)
+      } else {
+        const [w, h, d, , cyl] = STYLES[k] ?? STYLES[1]
+        geo = cyl
+          ? new THREE.CylinderGeometry(w / 2, w / 2, h, 10).translate(0, h / 2, 0)
+          : new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0)
+      }
       this.geos.set(k, geo)
     }
     return geo
@@ -178,7 +188,10 @@ export class PoiProps {
   private matFor(k: number): THREE.MeshStandardMaterial {
     let mat = this.mats.get(k)
     if (!mat) {
-      mat = new THREE.MeshStandardMaterial({ color: STYLES[k]?.[3] ?? 0x888888, roughness: 0.7 })
+      // 立体形状（ベンチ・駐輪場・シェアサイクル）は部品ごとの頂点色で描く
+      mat = propPartsForKind(k)
+        ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })
+        : new THREE.MeshStandardMaterial({ color: STYLES[k]?.[3] ?? 0x888888, roughness: 0.7 })
       this.mats.set(k, mat)
     }
     return mat
@@ -292,4 +305,37 @@ export class PoiProps {
       return null
     }
   }
+}
+
+/**
+ * 部品仕様（propShapes.ts）を 1 つのジオメトリに統合する。
+ * 部品ごとに頂点色を焼き、種類ごとに共有して InstancedMesh で出すため、
+ * 部品数が増えても描画命令は種類×タイルのまま増えない。
+ */
+function mergedPropGeometry(parts: readonly PropPart[]): THREE.BufferGeometry {
+  const geos: THREE.BufferGeometry[] = []
+  const color = new THREE.Color()
+  for (const part of parts) {
+    const geo = part.kind === 'cyl'
+      ? new THREE.CylinderGeometry(part.sx / 2, part.sx / 2, part.sy, 10)
+      : new THREE.BoxGeometry(part.sx, part.sy, part.sz)
+    geo.rotateX(part.rx ?? 0)
+    geo.rotateY(part.ry ?? 0)
+    geo.rotateZ(part.rz ?? 0)
+    geo.translate(part.x, part.y, part.z)
+    color.setHex(part.color)
+    const n = geo.getAttribute('position').count
+    const colors = new Float32Array(n * 3)
+    for (let i = 0; i < n; i++) {
+      colors[i * 3] = color.r
+      colors[i * 3 + 1] = color.g
+      colors[i * 3 + 2] = color.b
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    geos.push(geo)
+  }
+  const merged = mergeGeometries(geos, false)
+  for (const g of geos) g.dispose()
+  if (!merged) throw new Error('小物POIの形状統合に失敗')
+  return merged
 }

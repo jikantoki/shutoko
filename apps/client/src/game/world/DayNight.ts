@@ -2,8 +2,9 @@
  * 時刻から「太陽・月の位置、空の色、光の色と強さ、影の強さ」を計算する。
  *
  * 太陽・月は東京（原点 35.6795, 139.7625）の実際の軌道を解析近似で求める
- * （daynight/solar.ts）。代表日は春分付近で、日の出5時52分ごろ・南中11時48分ごろ
- * （高度約54度）・日没17時45分ごろ。季節は computeSky の第5引数（通日）で変えられる。
+ * （daynight/solar.ts）。日付は season.ts の設定（既定は現実の日付に同期、
+ * 春固定・手動指定も可）で決まり、日の出・南中高度・日没が季節で変わる。
+ * 春分付近では日の出5時52分ごろ・南中11時48分ごろ（高度約54度）・日没17時45分ごろ。
  *
  * 連続性の要点（実測と変更前後比較は docs/r2-muse-daynight.md）:
  * - すべての係数は太陽高度の滑らかな関数で、朝/昼/夕/夜の段階切替はない。
@@ -23,6 +24,7 @@ import {
   type BodyPosition,
 } from './daynight/solar.ts'
 import { DisplayClock, wrapHour } from './daynight/clock.ts'
+import { bloomFactor, currentDayOfYear } from './season.ts'
 
 export { wrapHour, hourDelta, DisplayClock } from './daynight/clock.ts'
 export {
@@ -39,6 +41,10 @@ export {
 
 export interface SkyState {
   hour: number
+  /** 季節の通日（1〜365。season.ts の設定で決まる。太陽軌道・開花の基準） */
+  dayOfYear: number
+  /** サクラの開花度 0〜1（season.ts の山。花色・花びらの量に使う） */
+  bloom: number
   /** 太陽の方向（単位ベクトル。+x東・+y上・+z南） */
   sunDir: THREE.Vector3
   /** 太陽高度（度、地平線で0） */
@@ -97,6 +103,8 @@ export interface SkyState {
 export function createSkyState(): SkyState {
   return {
     hour: 0,
+    dayOfYear: DEFAULT_DAY_OF_YEAR,
+    bloom: 0,
     sunDir: new THREE.Vector3(),
     sunElevationDeg: -90,
     sunAzimuthDeg: 0,
@@ -178,7 +186,9 @@ const MOON_POS: BodyPosition = createBodyPosition()
 
 /**
  * cloud / rain は 0〜1 のなめらかな値（天候の切り替えを数秒かけて混ぜるため）。
- * 省略すれば快晴。dayOfYear は季節（1〜365、既定は春分付近の代表日）。
+ * 省略すれば快晴。dayOfYear は季節（1〜365）。省略時は season.ts の
+ * 現在設定（既定は現実の日付に同期）を使うので、呼び出し側が渡さなくても
+ * 日の出・南中高度・日没が季節で変わる（2026-12-26 P1）。
  * hour は有限でない値を渡されても NaN を伝播させない（12時として扱う）。
  */
 export function computeSky(
@@ -186,8 +196,10 @@ export function computeSky(
   out: SkyState,
   cloud = 0,
   rain = 0,
-  dayOfYear = DEFAULT_DAY_OF_YEAR,
+  dayOfYear = currentDayOfYear(),
 ): SkyState {
+  out.dayOfYear = dayOfYear
+  out.bloom = bloomFactor(dayOfYear)
   out.cloud = clamp01(Number.isFinite(cloud) ? cloud : 0)
   out.rain = clamp01(Number.isFinite(rain) ? rain : 0)
   const h = Number.isFinite(hour) ? wrapHour(hour) : 12

@@ -47,6 +47,7 @@ import { MAX_LEAD, MobMotion, type MobPose } from './mob/mobMotion.ts'
 import { ackermann, mobSpec, type MobSpec } from './mob/mobSpec.ts'
 import { BEAM_RANGE, MobHeadlights } from './mob/mobHeadlights.ts'
 import { contactShadowAlpha, contactShadowScale, nextFarState, nextPlateState, } from './mob/mobLod.ts'
+import { advancePedalPhase, pedalAmplitude } from './pedal.ts'
 
 /**
  * 車種ごとのインスタンス容量の合計の目安。
@@ -217,6 +218,14 @@ function writeVec3(u: UploadAttr, idx: number, x: number, y: number, z: number):
   markDirty(u, idx)
 }
 
+function writeVec2(u: UploadAttr, idx: number, x: number, y: number): void {
+  const arr = u.attr.array as Float32Array
+  const o = idx * 2
+  if (arr[o] === Math.fround(x) && arr[o + 1] === Math.fround(y)) return
+  arr[o] = x; arr[o + 1] = y
+  markDirty(u, idx)
+}
+
 function writeScalar(u: UploadAttr, idx: number, v: number): void {
   const arr = u.attr.array as Float32Array
   if (arr[idx] === v) return
@@ -306,6 +315,8 @@ interface TypeMeshes {
   parts: Part[]
   /** ブレーキキャリパーの色（ボディ形状のインスタンス属性） */
   caliper: UploadAttr
+  /** ペダリングの [位相, 振幅]（P11。自転車以外は振幅0） */
+  pedal: UploadAttr
   count: number
   fogCount: number
   /** 点いているヘッドライト・ウィンカー（左・右）の数（点いている分だけ詰める） */
@@ -443,6 +454,8 @@ export class TrafficRenderer {
   private farState = new Uint8Array(0)
   private plateState = new Uint8Array(0)
   private brakeHold = new Float32Array(0)
+  /** スロットごとのペダリング位相（P11。近くの自転車だけ進める） */
+  private pedalPhase = new Float32Array(0)
   private lastIndicator = new Uint8Array(0)
   /** 車の番号 → 装備（mobCarOptions の結果。番号で決まるので使い回す） */
   private optsCache = new Map<number, ReturnType<typeof mobCarOptions>>()
@@ -546,6 +559,15 @@ export class TrafficRenderer {
       const caliper = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
       caliper.setUsage(THREE.DynamicDrawUsage)
       bodyGeo.setAttribute('instanceCaliper', caliper)
+      // ペダリング（P11）: 自転車の形状には aPedal が入っている。
+      // 他の車種は0で埋めて、シェーダーの変形を通らないようにする
+      if (!bodyGeo.attributes.aPedal) {
+        bodyGeo.setAttribute('aPedal',
+          new THREE.BufferAttribute(new Float32Array(bodyGeo.attributes.position.count * 4), 4))
+      }
+      const pedal = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 2), 2)
+      pedal.setUsage(THREE.DynamicDrawUsage)
+      bodyGeo.setAttribute('instancePedal', pedal)
       const body = new THREE.InstancedMesh(bodyGeo, bodyMat, capacity)
       const wheels = new THREE.InstancedMesh(geo.wheel, wheelMat, wheelCapacity)
       const rearWheels = new THREE.InstancedMesh(geo.rearWheel, wheelMat, wheelCapacity)
@@ -593,6 +615,7 @@ export class TrafficRenderer {
         indicatorsR: parts[9],
         parts,
         caliper: makeUpload(caliper),
+        pedal: makeUpload(pedal),
         count: 0,
         fogCount: 0,
         headCount: 0,
@@ -1264,6 +1287,18 @@ export class TrafficRenderer {
       const cal = opts.caliper === MOB_CALIPER_BLACK ? this.caliperBlack : this.caliperGray
       if (bicycle || opts.wheelMaterial === 'steel') writeVec3(tm.caliper, k, -1, 0, 0)
       else writeVec3(tm.caliper, k, cal.r, cal.g, cal.b)
+      // ペダリング（P11）: 近くの動いている自転車だけ位相を進める。
+      // 傾き・舵角は行列側のままで、脚の動きはその上に重なる
+      if (bicycle) {
+        const amp = pedalAmplitude(v, Math.sqrt(d2))
+        if (amp > 0) {
+          this.pedalPhase[slot] = advancePedalPhase(
+            this.pedalPhase[slot], v, dt, vt.name === 'sport-bicycle')
+        }
+        writeVec2(tm.pedal, k, this.pedalPhase[slot], amp)
+      } else {
+        writeVec2(tm.pedal, k, 0, 0)
+      }
       // ホイールは近い車だけ詰める（遠くではタイヤは数ピクセル以下で、
       // ホイールアーチの暗さで十分に見える）
       if (d2 < wheel2) {
@@ -1354,9 +1389,10 @@ export class TrafficRenderer {
   private growSlots(n: number): void {
     const size = Math.max(256, n, this.spin.length * 2)
     const spin = new Float32Array(size), hold = new Float32Array(size)
+    const pedal = new Float32Array(size)
     const far = new Uint8Array(size), ind = new Uint8Array(size), plate = new Uint8Array(size)
-    spin.set(this.spin); hold.set(this.brakeHold); far.set(this.farState); ind.set(this.lastIndicator); plate.set(this.plateState)
-    this.spin = spin; this.brakeHold = hold; this.farState = far; this.lastIndicator = ind; this.plateState = plate
+    spin.set(this.spin); hold.set(this.brakeHold); far.set(this.farState); ind.set(this.lastIndicator); plate.set(this.plateState); pedal.set(this.pedalPhase)
+    this.spin = spin; this.brakeHold = hold; this.farState = far; this.lastIndicator = ind; this.plateState = plate; this.pedalPhase = pedal
   }
 
   /**
@@ -1484,6 +1520,7 @@ export class TrafficRenderer {
       // バッファは車種ごとの容量分確保してある。変わったインスタンスの区間だけ
       // 部分転送する（止まっている車列ではほぼ0、動いている車は従来どおり）
       flushUpload(m.caliper)
+      flushUpload(m.pedal)
       for (const part of m.parts) {
         flushUpload(part.matrix)
         if (part.color) flushUpload(part.color)

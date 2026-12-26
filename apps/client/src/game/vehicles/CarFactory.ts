@@ -4081,8 +4081,25 @@ function createBicycle(sport: boolean): CarGeometry {
   const L = DIMS[name].length
   const X = (x: number) => x - L / 2
   const parts: THREE.BufferGeometry[] = []
-  const add = (g: THREE.BufferGeometry, c: THREE.Color, list = parts) => {
+  // ペダリング（P11）用の印。aPedal = [左右(±1), 重み0..1, 種別, BBのx]。
+  // 種別1=脚（重みは股関節0→足1）、2=クランク・ペダル（BB中心に剛体回転）、
+  // 0=動かない。変形はボディ材質の頂点シェーダーが行う
+  type PedalTag = { side: number; kind: number; w0: number; w1: number }
+  const add = (g: THREE.BufferGeometry, c: THREE.Color, list = parts, tag?: PedalTag & { ax: number; ay: number; bx: number; by: number }) => {
     g.deleteAttribute('uv')
+    const pos = g.attributes.position
+    const pedal = new Float32Array(pos.count * 4)
+    if (tag) {
+      const ax = X(tag.ax), bx = X(tag.bx)
+      const dx = bx - ax, dy = tag.by - tag.ay
+      const len2 = dx * dx + dy * dy || 1
+      for (let i = 0; i < pos.count; i++) {
+        const t = Math.min(1, Math.max(0,
+          ((pos.getX(i) - ax) * dx + (pos.getY(i) - tag.ay) * dy) / len2))
+        pedal.set([tag.side, tag.w0 + (tag.w1 - tag.w0) * t, tag.kind, X(bb[0])], i * 4)
+      }
+    }
+    g.setAttribute('aPedal', new THREE.BufferAttribute(pedal, 4))
     list.push(colorize(g, c))
   }
   const SKIN = new THREE.Color(0.52, 0.36, 0.27)
@@ -4094,7 +4111,7 @@ function createBicycle(sport: boolean): CarGeometry {
   /** 2点を結ぶ丸い棒（フレームのチューブ・スポーク以外の細部） */
   const tube = (
     ax: number, ay: number, az: number, bx: number, by: number, bz: number,
-    r: number, c: THREE.Color, seg = 10,
+    r: number, c: THREE.Color, seg = 10, tag?: PedalTag,
   ) => {
     const a = new THREE.Vector3(X(ax), ay, az)
     const b = new THREE.Vector3(X(bx), by, bz)
@@ -4103,12 +4120,12 @@ function createBicycle(sport: boolean): CarGeometry {
     const g = new THREE.CylinderGeometry(r, r, len, seg)
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()))
     g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
-    add(g, c)
+    add(g, c, parts, tag && { ...tag, ax, ay, bx, by })
   }
   /** 2点を結ぶカプセル（ライダーの腕・脚・胴） */
   const limb = (
     ax: number, ay: number, az: number, bx: number, by: number, bz: number,
-    r: number, c: THREE.Color,
+    r: number, c: THREE.Color, tag?: PedalTag,
   ) => {
     const a = new THREE.Vector3(X(ax), ay, az)
     const b = new THREE.Vector3(X(bx), by, bz)
@@ -4117,7 +4134,7 @@ function createBicycle(sport: boolean): CarGeometry {
     const g = new THREE.CapsuleGeometry(r, len, 6, 12)
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()))
     g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
-    add(g, c)
+    add(g, c, parts, tag && { ...tag, ax, ay, bx, by })
   }
   const ball = (x: number, y: number, z: number, rx: number, ry: number, rz: number, c: THREE.Color) => {
     const g = new THREE.SphereGeometry(1, 18, 12)
@@ -4125,11 +4142,11 @@ function createBicycle(sport: boolean): CarGeometry {
     g.translate(X(x), y, z)
     add(g, c)
   }
-  const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, rotZ = 0) => {
+  const box = (sx: number, sy: number, sz: number, x: number, y: number, z: number, c: THREE.Color, rotZ = 0, tag?: PedalTag) => {
     const b = new THREE.BoxGeometry(sx, sy, sz)
     if (rotZ) b.rotateZ(rotZ)
     b.translate(X(x), y, z)
-    add(b, c)
+    add(b, c, parts, tag && { ...tag, ax: x, ay: y, bx: x, by: y })
   }
 
   const R = sport ? 0.35 : 0.34
@@ -4215,10 +4232,10 @@ function createBicycle(sport: boolean): CarGeometry {
   add(ring, ENGINE)
   const pedalR: [number, number, number] = sport ? [0.88, 0.2, 0.14] : [0.92, 0.24, 0.15]
   const pedalL: [number, number, number] = sport ? [0.64, 0.42, -0.14] : [0.68, 0.44, -0.15]
-  tube(bb[0], bb[1], 0.06, pedalR[0], pedalR[1], pedalR[2], 0.014, METAL, 6)
-  tube(bb[0], bb[1], -0.06, pedalL[0], pedalL[1], pedalL[2], 0.014, METAL, 6)
-  box(0.16, 0.025, 0.09, pedalR[0], pedalR[1] - 0.02, pedalR[2], BLACK)
-  box(0.16, 0.025, 0.09, pedalL[0], pedalL[1] - 0.02, pedalL[2], BLACK)
+  tube(bb[0], bb[1], 0.06, pedalR[0], pedalR[1], pedalR[2], 0.014, METAL, 6, { side: 1, kind: 2, w0: 1, w1: 1 })
+  tube(bb[0], bb[1], -0.06, pedalL[0], pedalL[1], pedalL[2], 0.014, METAL, 6, { side: -1, kind: 2, w0: 1, w1: 1 })
+  box(0.16, 0.025, 0.09, pedalR[0], pedalR[1] - 0.02, pedalR[2], BLACK, 0, { side: 1, kind: 2, w0: 1, w1: 1 })
+  box(0.16, 0.025, 0.09, pedalL[0], pedalL[1] - 0.02, pedalL[2], BLACK, 0, { side: -1, kind: 2, w0: 1, w1: 1 })
 
   // ---- ライダー ----
   if (sport) {
@@ -4233,12 +4250,12 @@ function createBicycle(sport: boolean): CarGeometry {
       limb(1.22, 1.06, side * 0.21, 1.45, 0.95, side * 0.2, 0.042, SKIN) // 前腕
       ball(1.46, 0.95, side * 0.2, 0.045, 0.04, 0.045, SKIN) // 手
     }
-    limb(0.6, 1.02, 0.1, 0.9, 0.72, 0.14, 0.075, BLACK)
-    limb(0.9, 0.72, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.05, SKIN)
-    limb(0.6, 1.02, -0.1, 0.84, 0.78, -0.14, 0.075, BLACK)
-    limb(0.84, 0.78, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.05, SKIN)
-    box(0.2, 0.05, 0.08, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK)
-    box(0.2, 0.05, 0.08, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK)
+    limb(0.6, 1.02, 0.1, 0.9, 0.72, 0.14, 0.075, BLACK, { side: 1, kind: 1, w0: 0, w1: 0.55 })
+    limb(0.9, 0.72, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.05, SKIN, { side: 1, kind: 1, w0: 0.55, w1: 1 })
+    limb(0.6, 1.02, -0.1, 0.84, 0.78, -0.14, 0.075, BLACK, { side: -1, kind: 1, w0: 0, w1: 0.55 })
+    limb(0.84, 0.78, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.05, SKIN, { side: -1, kind: 1, w0: 0.55, w1: 1 })
+    box(0.2, 0.05, 0.08, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK, 0, { side: 1, kind: 1, w0: 1, w1: 1 })
+    box(0.2, 0.05, 0.08, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK, 0, { side: -1, kind: 1, w0: 1, w1: 1 })
   } else {
     limb(0.62, 1.04, 0, 0.8, 1.42, 0, 0.145, COAT) // 胴（上体を起こす）
     ball(0.62, 1.03, 0, 0.16, 0.13, 0.15, COAT) // 腰
@@ -4255,12 +4272,12 @@ function createBicycle(sport: boolean): CarGeometry {
       limb(1.05, 1.19, side * 0.26, 1.28, 1.09, side * 0.27, 0.045, COAT)
       ball(1.29, 1.08, side * 0.27, 0.042, 0.038, 0.042, SKIN)
     }
-    limb(0.62, 1.0, 0.1, 0.88, 0.68, 0.14, 0.07, SLACKS)
-    limb(0.88, 0.68, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.052, SLACKS)
-    limb(0.62, 1.0, -0.1, 0.83, 0.75, -0.14, 0.07, SLACKS)
-    limb(0.83, 0.75, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.052, SLACKS)
-    box(0.2, 0.05, 0.085, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK)
-    box(0.2, 0.05, 0.085, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK)
+    limb(0.62, 1.0, 0.1, 0.88, 0.68, 0.14, 0.07, SLACKS, { side: 1, kind: 1, w0: 0, w1: 0.55 })
+    limb(0.88, 0.68, 0.14, pedalR[0], pedalR[1] + 0.05, pedalR[2], 0.052, SLACKS, { side: 1, kind: 1, w0: 0.55, w1: 1 })
+    limb(0.62, 1.0, -0.1, 0.83, 0.75, -0.14, 0.07, SLACKS, { side: -1, kind: 1, w0: 0, w1: 0.55 })
+    limb(0.83, 0.75, -0.14, pedalL[0], pedalL[1] + 0.05, pedalL[2], 0.052, SLACKS, { side: -1, kind: 1, w0: 0.55, w1: 1 })
+    box(0.2, 0.05, 0.085, pedalR[0] + 0.02, pedalR[1] + 0.03, pedalR[2], BLACK, 0, { side: 1, kind: 1, w0: 1, w1: 1 })
+    box(0.2, 0.05, 0.085, pedalL[0] + 0.02, pedalL[1] + 0.03, pedalL[2], BLACK, 0, { side: -1, kind: 1, w0: 1, w1: 1 })
   }
   const body = mergeGeometries(parts)!
 
@@ -5115,21 +5132,53 @@ export function createBodyMaterial(
   // ブレーキキャリパーの色（setCaliperColor で変える。MOB はインスタンスごとの色を使う）
   const caliper = { value: new THREE.Color(DEFAULT_CAR_OPTIONS.caliper) }
   m.userData.caliper = caliper
+  // ペダリング（P11）。MOB はインスタンスごとの [位相, 振幅]、
+  // 非インスタンス（プレビュー等）は振幅0で静止姿勢のまま
+  const pedalPhaseAmp = { value: new THREE.Vector2(0, 0) }
+  m.userData.pedalPhaseAmp = pedalPhaseAmp
   // 車体の下部（タイヤの跳ね上げ・排気のすす）の汚れ。
   // 頂点のローカル高さと位置のまだらで、色を落として粗くする
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uCaliper = caliper
+    shader.uniforms.uPedalPhaseAmp = pedalPhaseAmp
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         '#include <common>\nvarying float vDirt;\nvarying vec3 vRaw;\nvarying float vPaint;\nvarying float vChrome;\n' +
           'varying vec3 vLocal;\nvarying vec3 vObjN;\nvarying vec3 vUpV;\nvarying vec3 vFwdV;\nvarying vec3 vSideV;\n' +
           'varying float vCaliper;\nvarying vec3 vCaliperCol;\n' +
-          '#ifdef USE_INSTANCING\nattribute vec3 instanceCaliper;\n#else\nuniform vec3 uCaliper;\n#endif',
+          '#ifdef USE_INSTANCING\nattribute vec3 instanceCaliper;\nattribute vec2 instancePedal;\n#else\nuniform vec3 uCaliper;\nuniform vec2 uPedalPhaseAmp;\n#endif\nattribute vec4 aPedal;',
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        {
+          // ペダリング（P11）: 脚は股関節を支点に足の円運動へ重みで追従し、
+          // クランク・ペダルはBB中心に剛体回転する。式は pedal.ts の写し。
+          // aPedal の無い車種は属性が0で、ここを通らない
+          vec2 pedalPA =
+            #ifdef USE_INSTANCING
+              instancePedal;
+            #else
+              uPedalPhaseAmp;
+            #endif
+          if (aPedal.z > 0.5 && pedalPA.y > 0.001) {
+            float rest = -0.785398 + (aPedal.x < 0.0 ? 3.141593 : 0.0);
+            float ang = rest - pedalPA.x;
+            if (aPedal.z < 1.5) {
+              float w = clamp(aPedal.y, 0.0, 1.0);
+              vec2 delta = 0.17 * (vec2(cos(ang), sin(ang)) - vec2(cos(rest), sin(rest)));
+              transformed.xy += delta * (w * w * (3.0 - 2.0 * w)) * pedalPA.y;
+            } else {
+              vec2 bb = vec2(aPedal.w, 0.31);
+              float ca = cos(-pedalPA.x);
+              float sa = sin(-pedalPA.x);
+              vec2 rel = transformed.xy - bb;
+              vec2 rot = bb + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+              transformed.xy = mix(transformed.xy, rot, pedalPA.y);
+            }
+          }
+        }
         {
           float lowBand = 1.0 - smoothstep(0.12, 0.62, position.y);
           float mottle = fract(sin(dot(floor(position.xz * 14.0) + floor(position.yy * 14.0), vec2(12.9898, 78.233))) * 43758.5453);

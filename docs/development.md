@@ -260,6 +260,14 @@ npm run data:auto
 # 小物 POI（ポスト・ベンチ・自販機・バス停などの実位置）を作る
 npm run data:poi
 
+# 実位置街灯（OSM highway=street_lamp）を作る（2026-12-26追加。未生成でも従来の等間隔街灯で動く）
+npm run data:street-lamps
+
+# 建物タイルへ航空写真の平均色 trailer を付ける（P5、2026-12-26追加。tools/plateau/aerial-tint.ts＋aerial_tile_pixels.py、python3+Pillow が必要。
+# 写真タイルは work/aerial-cache に保存して再利用し、色付け済みタイルは飛ばすので中断・再開できる。road-overlap 等の後処理より後に、データ生成の最後に実行すること。
+# 未生成でも手続き色で動く。出典＋加工注記はクレジットページに表示済み）
+npm run data:aerial-tint
+
 # 大型施設の建物全体外装の対象棟を決める（店・建物名データと建物タイルが先に必要）
 npm run data:large
 

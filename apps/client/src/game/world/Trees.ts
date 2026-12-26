@@ -13,6 +13,7 @@
 import * as THREE from 'three'
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { gustFactor } from './natureMath.ts'
+import { currentBloom } from './season.ts'
 
 type Col = [number, number, number]
 
@@ -25,9 +26,11 @@ export interface TreeSpecies {
 
 /**
  * 樹種。並び（番号）は GLB・登録簿（tree/0〜6）と対応しているので変えないこと。
- * 樹冠の広い木（ケヤキ・サクラ・クスノキ・プラタナス・マツ）は歩道から車道の上へ枝が張り出すため
- * 植えない（重み 0。2026-12-14）。樹冠の細いイチョウとハナミズキだけを使い、さらに Props.ts で
- * 幹から車道の縁までの距離に樹冠が収まるよう横幅を絞る
+ * 樹冠の広い木（ケヤキ・クスノキ・プラタナス・マツ）は歩道から車道の上へ枝が張り出すため
+ * 街路樹には植えない（重み 0。2026-12-14）。通常は樹冠の細いイチョウとハナミズキだけを使い、
+ * さらに Props.ts で幹から車道の縁までの距離に樹冠が収まるよう横幅を絞る。
+ * 例外として開花期（season.ts）だけサクラも街路樹の抽選に入る（2026-12-26 P3。
+ * 横幅を絞る処理と樹冠が収まらない場所には植えない判定は従来どおり効く）。
  */
 export const TREE_SPECIES: TreeSpecies[] = [
   { name: 'ケヤキ風', weight: 0 },
@@ -38,6 +41,9 @@ export const TREE_SPECIES: TreeSpecies[] = [
   { name: 'マツ風', weight: 0 },
   { name: 'ハナミズキ風', weight: 0.4 },
 ]
+
+/** サクラの樹種番号（TREE_SPECIES・GLB tree/2 と対応） */
+export const SAKURA_SPECIES = 2
 
 export const HEDGE_KINDS = ['刈り込み', '丸い低木', '花つき低木'] as const
 
@@ -356,13 +362,19 @@ function icho(): THREE.BufferGeometry {
   return merge(parts)
 }
 
-function sakura(): THREE.BufferGeometry {
-  // サクラ: 横に広い傘型。淡い緑に、控えめに薄桃色が混ざる
+function sakura(bloom: number): THREE.BufferGeometry {
+  // サクラ: 横に広い傘型。開花期以外は淡い緑に薄桃色が少し混ざる葉桜、
+  // 満開（bloom=1）では樹冠全体が淡い桃色〜白桃色になる（2026-12-26 P3）。
+  // ジオメトリは起動時に1回作るため、花色はその時点の開花度で決まる
   const rand = rng(303)
   const bark: Col = [0.24, 0.19, 0.17]
+  const b = Math.min(1, Math.max(0, bloom))
   const pal: Palette = {
-    dark: [0.09, 0.18, 0.08], base: [0.2, 0.38, 0.16], light: [0.4, 0.56, 0.24],
-    accent: [0.74, 0.5, 0.52], accentRate: 0.12,
+    dark: mix([0.09, 0.18, 0.08], [0.4, 0.24, 0.29], b),
+    base: mix([0.2, 0.38, 0.16], [0.76, 0.52, 0.58], b),
+    light: mix([0.4, 0.56, 0.24], [0.97, 0.8, 0.84], b),
+    accent: mix([0.74, 0.5, 0.52], [1.0, 0.91, 0.93], b),
+    accentRate: 0.12 + 0.1 * b,
   }
   const parts: THREE.BufferGeometry[] = [...planter(3)]
   parts.push(limb([0, 0.1, 0], [-0.12, 1.5, 0.06], 0.23, 0.17, bark, 2, 7))
@@ -479,8 +491,8 @@ function hanamizuki(): THREE.BufferGeometry {
 }
 
 /** 樹種パターン全件（TREE_SPECIES と同じ順） */
-export function buildTreeGeometries(): THREE.BufferGeometry[] {
-  return [keyaki(), icho(), sakura(), kusunoki(), platanus(), matsu(), hanamizuki()]
+export function buildTreeGeometries(bloom = currentBloom()): THREE.BufferGeometry[] {
+  return [keyaki(), icho(), sakura(bloom), kusunoki(), platanus(), matsu(), hanamizuki()]
 }
 
 // ---------------------------------------------------------------------------
@@ -587,15 +599,27 @@ export function buildHedgeGeometries(): THREE.BufferGeometry[] {
   return [hedgeTrimmed(), hedgeRound(), hedgeFlower()]
 }
 
-/** 重みつき抽選（u は 0〜1 の決定的乱数） */
-export function pickTreeSpecies(u: number): number {
-  const total = TREE_SPECIES.reduce((s, t) => s + t.weight, 0)
+/**
+ * 街路樹の樹種の重み（合計1）。通常はイチョウ0.6・ハナミズキ0.4でサクラ0だが、
+ * 開花期は開花度に比例してサクラが最大28%まで入る（2026-12-26 P3）。
+ * 公園24%・河川敷30%（HABITAT_WEIGHTS）より控えめにし、並木が全部桃色にはならない。
+ */
+export function streetSpeciesWeights(bloom: number): number[] {
+  const b = Math.min(1, Math.max(0, Number.isFinite(bloom) ? bloom : 0))
+  const sakuraShare = 0.28 * b
+  const rest = 1 - sakuraShare
+  return TREE_SPECIES.map((t, i) => (i === SAKURA_SPECIES ? sakuraShare : t.weight * rest))
+}
+
+/** 重みつき抽選（u は 0〜1 の決定的乱数。bloom 省略時は現在の開花度） */
+export function pickTreeSpecies(u: number, bloom = currentBloom()): number {
+  const weights = streetSpeciesWeights(bloom)
   let acc = 0
-  for (let i = 0; i < TREE_SPECIES.length; i++) {
-    acc += TREE_SPECIES[i].weight / total
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i]
     if (u < acc) return i
   }
-  return TREE_SPECIES.length - 1
+  return weights.length - 1
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +641,30 @@ export const TREE_WIND_UNIFORMS = {
 }
 
 /** 揺れの時刻・強さ・向きを更新する（毎フレーム呼んでよい。割り当てなし） */
+/**
+ * 樹冠の逆光透過（2026-12-26 P2）用 uniform（全葉マテリアルで共有）。
+ * 太陽へ向かって樹冠を見ると、葉を透けた光で樹冠が明るく光る分を足す。
+ * Environment.update が毎フレーム setCanopyBacklight() で更新する。
+ * 低画質（LITE）では強さを0にして計算結果を消す（分岐は uniform 乗算のみ）。
+ */
+export const CANOPY_BACKLIGHT_UNIFORMS = {
+  /** 太陽方向（ワールド、単位ベクトル。地表から太陽へ向かう向き） */
+  uCanopyLightDir: { value: new THREE.Vector3(0, 1, 0) },
+  uCanopyLightColor: { value: new THREE.Color(1, 0.96, 0.9) },
+  /** 強さ 0〜約0.5（0 = 無効。夜・曇天・低画質） */
+  uCanopyBacklight: { value: 0 },
+}
+
+/** 逆光透過の太陽方向・色・強さを更新する（毎フレーム呼んでよい。割り当てなし） */
+export function setCanopyBacklight(
+  dir: THREE.Vector3, color: THREE.Color, strength: number,
+): void {
+  CANOPY_BACKLIGHT_UNIFORMS.uCanopyLightDir.value.copy(dir)
+  CANOPY_BACKLIGHT_UNIFORMS.uCanopyLightColor.value.copy(color)
+  CANOPY_BACKLIGHT_UNIFORMS.uCanopyBacklight.value =
+    Number.isFinite(strength) ? Math.min(1, Math.max(0, strength)) : 0
+}
+
 export function setTreeWind(time: number, strength = 1, dirX = 0.82, dirZ = 0.57): void {
   TREE_WIND_UNIFORMS.uTreeWindTime.value = time
   // 突風の息を重ね、雨粒の横流れと同じ風が吹いている感じにする
@@ -628,7 +676,13 @@ export function setTreeWind(time: number, strength = 1, dirX = 0.82, dirZ = 0.57
 const windPatched = new WeakSet<THREE.Material>()
 
 /**
- * 葉マテリアルへ風の揺れを足す。頂点シェーダーで樹冠の上ほど大きく
+ * 葉マテリアルへ風の揺れと樹冠の逆光透過（P2）を足す。
+ * 逆光透過はフラグメントで pow(max(dot(太陽方向, 視線方向), 0), n) を
+ * 拡散色に掛けて足すだけなので描画命令は増えない。桃色の樹冠
+ * （満開のサクラ。拡散色の赤が緑より強い）ほど強く・広く光らせ、
+ * 常緑・緑の樹冠は弱くする。強さは uniform で、低画質（LITE）と
+ * 夜・曇天では0になる（Environment 側で制御）。
+ * 頂点シェーダーで樹冠の上ほど大きく
  * ずらすだけなので描画命令・テクスチャは増えない。個体ごとの位相は
  * インスタンス（または BatchedMesh）のワールド位置から作るため、
  * 並木が一斉に同じ動きをしない。影の深度マテリアルには効かないが、
@@ -641,18 +695,21 @@ export function applyTreeWindSway(material: THREE.Material): void {
   const prev = material.onBeforeCompile
   material.onBeforeCompile = (shader, renderer) => {
     prev?.call(material, shader, renderer)
-    Object.assign(shader.uniforms, TREE_WIND_UNIFORMS)
+    Object.assign(shader.uniforms, TREE_WIND_UNIFORMS, CANOPY_BACKLIGHT_UNIFORMS)
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
          uniform float uTreeWindTime;
          uniform float uTreeWindStrength;
-         uniform vec2 uTreeWindDir;`,
+         uniform vec2 uTreeWindDir;
+         uniform vec3 uCanopyLightDir;
+         varying vec3 vCanopyLightDirView;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+         vCanopyLightDirView = normalize((viewMatrix * vec4(uCanopyLightDir, 0.0)).xyz);
          {
            // 個体のワールド位置から位相を作る（並木の同期を防ぐ）
            vec2 treePhasePos = vec2(0.0);
@@ -672,9 +729,34 @@ export function applyTreeWindSway(material: THREE.Material): void {
            transformed.y += sin(uTreeWindTime * 3.4 + treePhase * 2.3) * treeAmp * 0.22;
          }`,
       )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform vec3 uCanopyLightColor;
+         uniform float uCanopyBacklight;
+         varying vec3 vCanopyLightDirView;`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+           // 逆光透過: 太陽へ向かって見るほど樹冠が透けて光る。
+           // vViewPosition は地表→カメラ向きなので、視線方向はその逆
+           vec3 canopyLook = normalize(-vViewPosition);
+           float canopyDot = max(dot(normalize(vCanopyLightDirView), canopyLook), 0.0);
+           // 桃色（満開のサクラ）ほど強く広く、緑の樹冠は弱く狭く
+           float canopyPink = clamp((diffuseColor.r - diffuseColor.g) * 2.2, 0.0, 1.0);
+           float canopyTrans = pow(canopyDot, mix(3.0, 1.6, canopyPink));
+           float canopyStrength = mix(0.35, 1.0, canopyPink);
+           outgoingLight += uCanopyLightColor
+             * (diffuseColor.rgb * 1.6 + vec3(0.07, 0.03, 0.035) * canopyPink)
+             * canopyTrans * canopyStrength * uCanopyBacklight;
+         }
+         #include <opaque_fragment>`,
+      )
   }
   const prevKey = material.customProgramCacheKey
-  material.customProgramCacheKey = () => `${prevKey?.call(material) ?? ''}|tree-wind`
+  material.customProgramCacheKey = () => `${prevKey?.call(material) ?? ''}|tree-wind-canopy`
   material.needsUpdate = true
 }
 
@@ -697,8 +779,9 @@ const HABITAT_WEIGHTS: Record<TreeHabitat, number[]> = {
 }
 
 /** 場所に応じた樹種の重みつき抽選（u は 0〜1 の決定的乱数） */
-export function pickTreeSpeciesFor(habitat: TreeHabitat, u: number): number {
-  const weights = HABITAT_WEIGHTS[habitat]
+export function pickTreeSpeciesFor(habitat: TreeHabitat, u: number, bloom = currentBloom()): number {
+  // 街路樹だけ開花期にサクラが入る（公園・河川敷は通年サクラあり）
+  const weights = habitat === 'street' ? streetSpeciesWeights(bloom) : HABITAT_WEIGHTS[habitat]
   const total = weights.reduce((a, b) => a + b, 0)
   let acc = 0
   for (let i = 0; i < weights.length; i++) {

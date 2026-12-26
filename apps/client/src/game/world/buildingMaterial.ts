@@ -74,6 +74,16 @@
  *   B4 建物ごとの乱数 … seed2（16bit）で壁色の色相、階高・窓間隔の±10%、
  *      窓格子と店舗区画の横位置オフセットを建物ごとに変える（従来は16通りの繰り返し）。
  * いずれもジオメトリは増やさず、低画質（LITE）では計算自体を外して従来どおりにする。
+ *
+ * 航空写真の平均色（P5、2026-12-26）: データ生成時に国土地理院の地理院タイル
+ * 「全国最新写真（シームレス）」から建物ごとの平均色を求め、タイル末尾の
+ * trailer に壁・屋根の RGB565 として焼き込んだもの（aerialTint.ts）を、
+ * 手続き壁色へ混ぜる。屋根は写真で直接見えている色なので強く（0.8）、
+ * 壁は色相の気配として弱めに混ぜ、ガラス張り・立体駐車場・公共施設は
+ * 分類の見た目を壊さないようさらに弱める。窓・看板・夜の明かりは従来どおり
+ * 手続き生成で、色なし（0）の建物・旧データ・ランドマークは従来色のまま。
+ * 混色は LITE でも行う（頂点属性を読むだけで追加の取得・計算はほぼ無い）。
+ * 出典は CreditsPage.vue。
  */
 import * as THREE from 'three'
 import type { SkyState } from './DayNight.ts'
@@ -99,6 +109,8 @@ export const FACADE_NAMES = [
 const vertexShader = /* glsl */ `
   attribute float seed;
   attribute float seed2;
+  // 航空写真の平均色（P5）: (壁 RGB565, 屋根 RGB565)。0 は色なし
+  attribute vec2 aerialTint;
   ${TERRAIN_GLSL}
   varying vec3 vWorld;
   varying vec3 vNormal;
@@ -106,6 +118,7 @@ const vertexShader = /* glsl */ `
   varying vec2 vUv;
   varying float vSeed;
   varying float vSeed2;
+  varying vec2 vAerial;
   varying float vHeight;
   varying float vUsage;
   #include <common>
@@ -118,6 +131,7 @@ const vertexShader = /* glsl */ `
     vUsage = mod(low, 16.0);
     vSeed = floor(low / 16.0) / 16.0;
     vSeed2 = seed2;
+    vAerial = aerialTint;
     vec4 world = modelMatrix * vec4(position, 1.0);
     // 地形の標高ぶん持ち上げる（足元が少し埋まるよう 0.3m 下げる）
     world.y += terrainHeight(world.xz) - 0.3;
@@ -174,6 +188,7 @@ const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   varying float vSeed;
   varying float vSeed2;
+  varying vec2 vAerial;
   varying float vHeight;
   varying float vUsage;
   #include <fog_pars_fragment>
@@ -205,6 +220,14 @@ const fragmentShader = /* glsl */ `
     float c = hash21(i + vec2(0.0, 1.0) + o);
     float d = hash21(i + vec2(1.0, 1.0) + o);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  // 航空写真の平均色 RGB565 を 0〜1 の色へ（P5。0 は色なしで呼ばない）
+  vec3 aerialRgb(float v) {
+    float r = floor(v / 2048.0);
+    float g = floor(mod(v, 2048.0) / 32.0);
+    float b = mod(v, 32.0);
+    return vec3(r / 31.0, g / 63.0, b / 31.0);
   }
 
   // 格子の目地（p は格子単位の座標、w は目地の半分の太さ）
@@ -718,6 +741,25 @@ const fragmentShader = /* glsl */ `
     wallCol = mix(wallCol, wallCol * vec3(1.06, 1.0, 0.9), district.z * 0.45 + suburbanW * 0.35);
     wallCol = mix(wallCol, wallCol * vec3(0.94, 0.99, 1.07), district.x * 0.4 + district.w * 0.3);
     wallCol *= tint;
+
+    // 航空写真の平均色（P5）。壁は手続き色の明暗の関係を残したまま色相を
+    // 寄せ、屋根は写真で見えている色へ強く寄せる。窓・看板・明かりは
+    // この後の手続き生成のままなので、分類と夜景は壊れない
+    if (vAerial.x > 0.5) {
+      vec3 aerialWall = aerialRgb(vAerial.x);
+      float aerialLum = max(dot(aerialWall, vec3(0.2126, 0.7152, 0.0722)), 0.05);
+      float wallLum = dot(wallCol, vec3(0.2126, 0.7152, 0.0722));
+      aerialWall *= clamp(pow(wallLum / aerialLum, 0.35), 0.8, 1.2);
+      float aerialAmt = (style == 2 || style == 10) ? 0.25
+        : style == 15 ? 0.3
+        : style >= 17 ? 0.45
+        : 0.65;
+      wallCol = mix(wallCol, aerialWall, aerialAmt);
+    }
+    vec3 roofCol = wallCol * (style == 2 || style == 10 ? 0.6 : 0.75);
+    if (vAerial.y > 0.5) {
+      roofCol = mix(roofCol, aerialRgb(vAerial.y), 0.8);
+    }
 
     // 太陽（月）の光＋空からの光。B1: 影マップで直接光だけを弱める
     // （影が無効な画質では getShadowMask() が常に 1 を返す）
@@ -1601,7 +1643,8 @@ const fragmentShader = /* glsl */ `
       }
     } else {
       // 屋上: 防水シートの継ぎ目、雨水の溜まった暗いまだら、砂利の粒
-      col = wallCol * (style == 2 || style == 10 ? 0.6 : 0.75) * light;
+      // （地色は roofCol。航空写真の平均色があればそちらへ寄せてある）
+      col = roofCol * light;
       #ifndef LITE
       vec2 rp = vWorld.xz;
       float seamR = max(

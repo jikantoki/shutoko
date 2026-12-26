@@ -50,6 +50,13 @@ import {
 } from './profile.ts'
 import type { MapLive, WorldMap } from './ui/WorldMap.ts'
 import type { DeliveryMode } from './delivery.ts'
+import {
+  sanitizeDayOfYear,
+  sanitizeSeasonMode,
+  setSeasonSetting,
+  SPRING_FIXED_DAY,
+  type SeasonMode,
+} from './world/season.ts'
 
 /**
  * 初回プレイヤー名の候補（ユニークな名前＋ナンバーの4桁で初期名にする）。
@@ -338,6 +345,10 @@ export interface Settings {
   alwaysDay: boolean
   /** サーバーの天気に関わらず晴れにする（自分の画面だけ） */
   alwaysClear: boolean
+  /** 季節（日付）の決め方。real=現実の日付に同期（既定）/ spring=春・満開に固定 / manual=通日を指定 */
+  seasonMode: SeasonMode
+  /** seasonMode='manual' のときの通日（1〜365） */
+  seasonDay: number
   /** クラクションの種類（渦巻き／平型） */
   hornType: HornType
   /** クラクションの重ね合わせの数（1〜3） */
@@ -465,6 +476,8 @@ function load(): Settings {
     minimapRange: 400,
     alwaysDay: false,
     alwaysClear: false,
+    seasonMode: 'real',
+    seasonDay: SPRING_FIXED_DAY,
     hornType: 'spiral',
     hornCount: 2,
     hornFreqs: [400, 500, 600],
@@ -523,6 +536,8 @@ function load(): Settings {
         deliveryEnabled: saved.deliveryEnabled !== false,
         tutorialDone: saved.tutorialDone === true,
         alwaysClear: saved.alwaysClear === true,
+        seasonMode: sanitizeSeasonMode(saved.seasonMode),
+        seasonDay: sanitizeDayOfYear(saved.seasonDay),
         carModel,
         // ナンバーの色は用途（自家用／事業用）と車種から決め直す（旧データの色選択を移行）
         plate: sanitizePlate(saved.plate ?? base.plate, carModel),
@@ -566,6 +581,15 @@ function load(): Settings {
 }
 
 export const settings = reactive<Settings>(load())
+
+// 季節設定を season.ts へ同期する（太陽・開花・街路樹抽選が同じ日付を見る）。
+// 起動時の同期は配置計画（Props）より前に済む。変更時は太陽と花びらが即時、
+// 樹種抽選と花色は走り直しで反映される
+setSeasonSetting(settings.seasonMode, settings.seasonDay)
+watch(
+  () => [settings.seasonMode, settings.seasonDay] as const,
+  ([mode, day]) => setSeasonSetting(mode, day),
+)
 
 // ナンバーの色は用途（自家用／事業用）と車種から自動で決める。
 // 車種変更・アカウント同期で車種やナンバーが差し替わっても色が合うようにする

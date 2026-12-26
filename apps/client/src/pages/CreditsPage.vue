@@ -43,6 +43,7 @@ import SiteFooter from '../components/SiteFooter.vue'
           <li>建物: <a href="https://www.mlit.go.jp/plateau/" target="_blank" rel="noopener">PLATEAU</a>（国土交通省の3D都市モデル）</li>
           <li>道路・鉄道・水面・土地利用・店・信号など: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</li>
           <li>地形: 国土地理院の標高タイル（DEM5A）</li>
+          <li>建物の色: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a>の地理院タイル「全国最新写真（シームレス）」を加工して作成（航空写真から建物ごとの平均色だけを算出し、壁と屋根の色に使っています）</li>
           <li>交通規制: JARTIC（日本道路交通情報センター）の交通規制情報</li>
         </ul>
       </section>

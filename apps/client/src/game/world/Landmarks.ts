@@ -174,6 +174,9 @@ export class Landmarks {
     const scaleTier = height >= 45 ? 3 : height >= 18 ? 2 : height >= 9 ? 1 : 0
     const seed2 = (scaleTier << 11) | Math.floor(this.hashName(lm.name, 101) * 64)
     geo.setAttribute('seed2', new THREE.BufferAttribute(new Float32Array(count).fill(seed2), 1))
+    // 航空写真の平均色（P5）はランドマークには付けない（0 = 色なしで手続き色のまま。
+    // 登録色の tint が優先される）
+    geo.setAttribute('aerialTint', new THREE.BufferAttribute(new Uint16Array(count * 2), 2))
     return geo
   }
 

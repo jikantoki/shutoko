@@ -14,7 +14,23 @@
  * - 水域種別（湾/港湾運河/大河川/都市河川/池お堀）で色・波・流れを変える
  */
 
+
+/** 頂点波（P10）の高さ。waterShallow.waveHeight と同じ式。
+ * ワールド座標だけの関数なのでタイルの継ぎ目でも同じ高さになる */
+const WAVE_GLSL = /* glsl */ `
+  float waterWaveHeight(vec2 p, float t, float camDist) {
+    float fade = 1.0 - smoothstep(140.0, 360.0, camDist);
+    if (fade <= 0.0) return 0.0;
+    float h = 0.045 * sin(0.11 * p.x + 0.07 * p.y + 0.9 * t)
+      + 0.032 * sin(-0.06 * p.x + 0.13 * p.y - 0.7 * t)
+      + 0.018 * sin(0.21 * p.x - 0.17 * p.y + 1.4 * t);
+    return h * fade;
+  }
+`
+
 export const WATER_VERTEX_PARS = /* glsl */ `
+  uniform float uWaterTime;
+  uniform float uWaveAmpW;
   attribute float aCalm;
   attribute float aKind;
   attribute vec2 aFlow;
@@ -22,10 +38,24 @@ export const WATER_VERTEX_PARS = /* glsl */ `
   varying float vWaterCalm;
   varying float vWaterKind;
   varying vec2 vWaterFlow;
+` + WAVE_GLSL
+
+/**
+ * begin_vertex の後ろへ差し込む頂点波（P10、最高画質のみ）。
+ * 変位はワールド座標だけの関数で、カメラから360m超では0。
+ * vWaterWorld は変位前の高さで作る（平面反射の投影をずらさない）。
+ */
+export const WATER_VERTEX_DISPLACE = /* glsl */ `
+  float waterBaseY = transformed.y;
+  #if WATER_TIER >= 3
+    transformed.y += waterWaveHeight(
+      (modelMatrix * vec4(transformed, 1.0)).xz, uWaterTime,
+      length(cameraPosition.xz - (modelMatrix * vec4(transformed, 1.0)).xz)) * uWaveAmpW;
+  #endif
 `
 
 export const WATER_VERTEX_MAIN = /* glsl */ `
-  vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  vWaterWorld = (modelMatrix * vec4(transformed.x, waterBaseY, transformed.z, 1.0)).xyz;
   vWaterCalm = aCalm;
   vWaterKind = aKind;
   vWaterFlow = aFlow;
@@ -356,13 +386,19 @@ export const WATER_REFLECTION_MAIN = /* glsl */ `
 `
 
 export const WATER_FOAM_VERTEX = /* glsl */ `
+  uniform float uWaterTime;
+  uniform float uWaveAmpW;
   attribute float aShore;
   varying float vShore;
   varying vec3 vFoamWorld;
   varying float vFogDepth;
+` + WAVE_GLSL + /* glsl */ `
   void main() {
     vShore = aShore;
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vec3 pos = position;
+    pos.y += waterWaveHeight((modelMatrix * vec4(position, 1.0)).xz, uWaterTime,
+      length(cameraPosition.xz - (modelMatrix * vec4(position, 1.0)).xz)) * uWaveAmpW;
+    vec4 wp = modelMatrix * vec4(pos, 1.0);
     vFoamWorld = wp.xyz;
     vec4 mvPosition = viewMatrix * wp;
     vFogDepth = -mvPosition.z;
@@ -420,5 +456,102 @@ export const WATER_FOAM_FRAGMENT = /* glsl */ `
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     #include <fog_fragment>
+  }
+`
+
+/**
+ * 浅瀬コースティクス帯（P9）。岸から12mだけ水側へ入る帯ジオメトリ
+ * （aShore = 岸からの割合）に、格子屈折近似の光の網を加算で描く。
+ * 帯の外では幾何的に存在しないため深水では必ず0。
+ * 式は waterShallow.ts（causticField / causticShoreFade）の写し。
+ */
+export const WATER_CAUSTIC_VERTEX = /* glsl */ `
+  uniform float uWaterTime;
+  uniform float uWaveAmpW;
+  attribute float aShore;
+  varying float vShore;
+  varying vec3 vCausticWorld;
+  varying float vFogDepth;
+` + WAVE_GLSL + /* glsl */ `
+  void main() {
+    vShore = aShore;
+    vec3 pos = position;
+    pos.y += waterWaveHeight((modelMatrix * vec4(position, 1.0)).xz, uWaterTime,
+      length(cameraPosition.xz - (modelMatrix * vec4(position, 1.0)).xz)) * uWaveAmpW;
+    vec4 wp = modelMatrix * vec4(pos, 1.0);
+    vCausticWorld = wp.xyz;
+    vec4 mvPosition = viewMatrix * wp;
+    vFogDepth = -mvPosition.z;
+    gl_Position = projectionMatrix * mvPosition;
+  }
+`
+
+export const WATER_CAUSTIC_FRAGMENT = /* glsl */ `
+  uniform float uWaterTime;
+  uniform float uDayW;
+  uniform float uNightW;
+  uniform float uSunsetW;
+  uniform float uCloudW;
+  uniform float uRainW;
+  uniform float uCausticStrengthW;
+  uniform float uCausticOctavesW;
+  uniform vec3 uShallowColorW;
+  varying float vShore;
+  varying vec3 vCausticWorld;
+
+  // 格子屈折近似: 座標を波で歪ませ、ヤコビアン行列式の逆数
+  // （面積の圧縮率）で明るさを決める。圧縮される所ほど明るい
+  float causticField(vec2 p, float t, float octaves) {
+    float sum = 0.0;
+    vec2 q = p;
+    float tt = t;
+    float weight = 1.0;
+    for (int o = 0; o < 2; o++) {
+      if (float(o) >= octaves) break;
+      float a1 = 0.9 * q.y + 1.3 * tt;
+      float a2 = 1.7 * q.x - 0.9 * tt + 1.7;
+      float b1 = 0.8 * q.x - 1.1 * tt + 0.6;
+      float b2 = 1.9 * q.y + 0.8 * tt + 4.1;
+      vec2 w = q + vec2(0.35 * sin(a1) + 0.21 * sin(a2),
+                        0.35 * sin(b1) + 0.21 * sin(b2));
+      float det = (1.0 + 0.357 * cos(a2)) * (1.0 + 0.399 * cos(b2))
+        - (0.315 * cos(a1)) * (0.28 * cos(b1));
+      float compression = clamp(1.0 / max(0.35, det), 0.45, 2.4);
+      vec2 g = vec2(w.x * 0.83 - w.y * 0.55, w.x * 0.55 + w.y * 0.83) * 2.4;
+      float ridge = pow(max(1.0 - abs(sin(g.x)), 1.0 - abs(sin(g.y))), 6.0);
+      sum += ridge * compression * weight;
+      q = vec2(p.x * 0.6 - p.y * 0.8, p.x * 0.8 + p.y * 0.6) * 2.3;
+      tt = t * 1.31 + 7.3;
+      weight = 0.5;
+    }
+    return sum;
+  }
+
+  void main() {
+    // aShore は帯幅12mに対する割合（マイターで多少前後する近似）
+    float shoreDist = vShore * 12.0;
+    float shoreFade = smoothstep(0.0, 0.6, shoreDist)
+      * (1.0 - smoothstep(2.0, 12.0, shoreDist));
+    if (shoreFade <= 0.001 || uCausticStrengthW <= 0.001) discard;
+    float dist = length(cameraPosition - vCausticWorld);
+    float distFade = 1.0 - smoothstep(500.0, 1100.0, dist);
+    // 1ピクセルが格子より粗くなったら消す（モアレ防止）
+    float footprint = length(fwidth(vCausticWorld.xz));
+    float fpFade = 1.0 - smoothstep(0.18, 0.45, footprint);
+    if (distFade * fpFade <= 0.001) discard;
+    float field = causticField(vCausticWorld.xz, uWaterTime, uCausticOctavesW);
+    // 日差しが主役。曇り・雨で弱まり、夜は月明かり程度に残る
+    float light = (0.08 + 0.92 * uDayW + 0.35 * uSunsetW)
+      * (1.0 - 0.75 * uCloudW) * (1.0 - 0.6 * uRainW)
+      + 0.05 * uNightW;
+    // 浅い色の勾配（岸際ほど明るい浅瀬色。光の網の間も浅く見せる）
+    float shallowGrad = clamp(1.0 - shoreDist / 12.0, 0.0, 1.0);
+    vec3 col = uShallowColorW * 1.6 + vec3(0.55, 0.62, 0.58) * uDayW;
+    float alpha = (field * 0.34 + shallowGrad * shallowGrad * 0.10)
+      * shoreFade * distFade * fpFade * light * uCausticStrengthW;
+    if (alpha < 0.004) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.85));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `

@@ -20,5 +20,5 @@ self.onmessage = (ev: MessageEvent<BuildingRequest>) => {
     ;(self as unknown as Worker).postMessage(r)
     return
   }
-  ;(self as unknown as Worker).postMessage(r, [r.position.buffer, r.normal.buffer, r.seed.buffer, r.seed2.buffer, r.index.buffer, r.beacons.buffer, r.rooftops.buffer])
+  ;(self as unknown as Worker).postMessage(r, [r.position.buffer, r.normal.buffer, r.seed.buffer, r.seed2.buffer, r.aerial.buffer, r.index.buffer, r.beacons.buffer, r.rooftops.buffer])
 }

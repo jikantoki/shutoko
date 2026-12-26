@@ -100,6 +100,8 @@ export interface QualityPreset {
   treeDensity: number
   /** 雨粒パーティクルの数（0 = 雨粒なし。路面の濡れだけ） */
   rainParticles: number
+  /** 桜の花びらパーティクルの上限（0 = なし。開花期だけ開花度に比例して出す。低画質は0） */
+  petalParticles: number
   /** ポストプロセスの段階。0 = なし / 1 = ブルーム+グレード / 2 = +色収差・フレア等 / 3 = +被写界深度・モーションブラー */
   postFx: number
   /** 環境マップ（空の映り込み）の解像度 */
@@ -152,6 +154,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     propDensity: 0.05,
     treeDensity: 0.1,
     rainParticles: 0,
+    petalParticles: 0,
     postFx: 0,
     envSize: 64,
     shadowRadius: 120,
@@ -196,6 +199,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     propDensity: 0.35,
     treeDensity: 0.4,
     rainParticles: 1000,
+    petalParticles: 1500,
     postFx: 0,
     envSize: 128,
     shadowRadius: 200,
@@ -236,6 +240,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     propDensity: 0.7,
     treeDensity: 0.7,
     rainParticles: 3000,
+    petalParticles: 6000,
     postFx: 2,
     envSize: 256,
     shadowRadius: 240,
@@ -276,6 +281,7 @@ export const QUALITY: Record<QualityLevel, QualityPreset> = {
     propDensity: 1,
     treeDensity: 1,
     rainParticles: 9000,
+    petalParticles: 16000,
     postFx: 3,
     envSize: 512,
     shadowRadius: 400,
@@ -334,6 +340,7 @@ export function sanitizeQuality(input: unknown, base: QualityPreset = QUALITY.mi
     propDensity: clamp(o.propDensity, 0, 1, base.propDensity),
     treeDensity: clamp(o.treeDensity, 0, 1, base.treeDensity),
     rainParticles: Math.round(clamp(o.rainParticles, 0, 12000, base.rainParticles)),
+    petalParticles: Math.round(clamp(o.petalParticles, 0, 20000, base.petalParticles)),
     postFx: Math.round(clamp(o.postFx, 0, 3, base.postFx)),
     envSize: [64, 128, 256, 512].includes(o.envSize as number) ? (o.envSize as number) : base.envSize,
     shadowRadius: clamp(o.shadowRadius, 60, 600, base.shadowRadius),

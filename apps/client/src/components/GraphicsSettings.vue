@@ -2,6 +2,7 @@
 /** グラフィックの設定（画質プリセット／カスタム・天候・ミニマップ・性能表示） */
 import { benchmark, settings, ui } from '../game/state.ts'
 import { QUALITY, RENDER_SCALES, type QualityChoice, type QualityLevel } from '../game/quality.ts'
+import { bloomFactor, currentDayOfYear, dayOfYearLabel } from '../game/world/season.ts'
 
 const emit = defineEmits<{ apply: [what: 'quality' | 'memory']; benchmark: [] }>()
 const levels = Object.keys(QUALITY) as QualityLevel[]
@@ -207,6 +208,8 @@ function lastResultText(): string {
     <input v-model.number="c().treeDensity" type="range" min="0" max="1" step="0.05" @change="onCustom" />
     <label>雨粒の数 {{ c().rainParticles }}</label>
     <input v-model.number="c().rainParticles" type="range" min="0" max="12000" step="500" @change="onCustom" />
+    <label>桜の花びらの数（開花期のみ） {{ c().petalParticles }}</label>
+    <input v-model.number="c().petalParticles" type="range" min="0" max="20000" step="500" @change="onCustom" />
     <label class="check"><input v-model="c().lightPools" type="checkbox" @change="onCustom" /> 路面の光だまり</label>
     <label class="check"><input v-model="c().carDetail" type="checkbox" @change="onCustom" /> 車の細部（ガラス透過）</label>
     <label class="check"><input v-model="c().wheels" type="checkbox" @change="onCustom" /> ホイールの描画と回転</label>
@@ -222,6 +225,24 @@ function lastResultText(): string {
     ページを開いた直後の自動フルスクリーンはできません）。iPhone の Safari は要素フルスクリーンに
     対応していないため、ホーム画面に追加して開くとアドレスバーのないフルスクリーン表示になります。
     オフにすると自動では切り替わりません（プレイ画面のボタンからは手動で切り替えられます）。
+  </div>
+  <label>季節（日付）</label>
+  <select v-model="settings.seasonMode">
+    <option value="real">現実の日付に同期</option>
+    <option value="spring">春に固定（桜・満開）</option>
+    <option value="manual">日付を指定</option>
+  </select>
+  <template v-if="settings.seasonMode === 'manual'">
+    <label>日付 {{ dayOfYearLabel(settings.seasonDay) }}</label>
+    <input v-model.number="settings.seasonDay" type="range" min="1" max="365" step="1" />
+  </template>
+  <div class="note">
+    現在は{{ dayOfYearLabel(currentDayOfYear()) }}として描きます{{
+      bloomFactor(currentDayOfYear()) > 0
+        ? `（桜の開花度 ${Math.round(bloomFactor(currentDayOfYear()) * 100)}%）`
+        : '（桜は咲いていません）'
+    }}。太陽の高さ・日の出と日没の時刻が季節で変わり、3月下旬〜4月上旬は桜が咲いて花びらが舞います（低画質では花びらなし）。
+    太陽と花びらは設定を変えるとすぐ反映され、街路樹の樹種と花色は走り直したときに反映されます。自分の画面だけに効きます。
   </div>
   <label class="check"><input v-model="settings.alwaysDay" type="checkbox" /> サーバーの時間に関わらず昼にする</label>
   <label class="check"><input v-model="settings.alwaysClear" type="checkbox" /> サーバーの天気に関わらず晴れにする</label>

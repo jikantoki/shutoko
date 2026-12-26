@@ -22,9 +22,16 @@ import { medianAt, medianProfile, sideAt, sideProfile } from './Roadside.ts'
 import {
   GUARDRAIL_FENCE_LAT, GUARDRAIL_FENCE_SPAN, GUARDRAIL_FENCE_TOP,
   GUARDRAIL_MIN_ROOM, GUARDRAIL_POST_LAT, GUARDRAIL_POST_R, GUARDRAIL_POST_TOP, GUARDRAIL_PROFILE,
-  GUARDRAIL_TOKYO_GREEN, guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
-  guardrailTokyoGreen,
+  BRIDGE_RAILING_SPECS, GUARDRAIL_TOKYO_GREEN, bridgeRailingPosts, bridgeRailingType,
+  guardrailEligible, guardrailPosts, guardrailProfileNormals, guardrailRuns,
+  guardrailTokyoGreen, type BridgeRailingType,
 } from './guardrail.ts'
+import {
+  REAL_LAMP_SUPPRESS_M, RealLampIndex, parseStreetLampTile,
+} from './streetLamps.ts'
+import { PointTileResident, PointTileSource } from './pointTiles.ts'
+import { NearestRoadIndex } from './nearestRoad.ts'
+import { DATA } from '../dataSource.ts'
 import {
   OVERPASS_BARRIER_POST_STEP, OVERPASS_BARRIER_TOP, OVERPASS_LINE_LAT, OVERPASS_LINE_W,
   OVERPASS_MEDIAN_H, OVERPASS_MEDIAN_HALF,
@@ -296,6 +303,10 @@ interface TileParts {
   lampBases: InstanceList
   lampHousings: InstanceList
   guardReflectors: InstanceList
+  /** 橋の高欄の横桟（型ごと。P8。detail 扱いで近距離のみ） */
+  bridgeRails: Record<BridgeRailingType, GeoBuffer>
+  /** 橋の高欄の支柱（型ごと） */
+  bridgeRailPosts: Record<BridgeRailingType, InstanceList>
 }
 
 export interface RoadTile {
@@ -653,6 +664,17 @@ export class RoadBuilder {
   /** 外部街灯モデル（未登録なら null で手続き生成の柱・アーム・灯具） */
   private streetlightParts: ModelPart[] | null = null
   private streetlightHeight = 0
+  /** 実在の街灯（P6）。データが無い・低画質では空のままで等間隔配置になる */
+  private realLamps = new RealLampIndex()
+  private lampSource: PointTileSource
+  private lampResident: PointTileResident<{ lamps: [number, number][] }>
+  /** manifest の状態。absent = データ未配置（このセッションでは再試行しない） */
+  private lampManifest: 'unknown' | 'ready' | 'absent' = 'unknown'
+  private lampRetryAt = 0
+  private lampRoads: NearestRoadIndex | null = null
+  /** 橋の高欄（P8）の有効判定。null = 自動（表示半径から高画質以上とみなす） */
+  private bridgeRailingOverride: boolean | null = null
+  private bridgeRailMats: Record<BridgeRailingType, THREE.MeshStandardMaterial>
 
   constructor(
     private net: RoadNetwork,
@@ -753,6 +775,148 @@ export class RoadBuilder {
     }
     this.layout = new RoadLayout(net, (x, z) => this.groundY(x, z))
     this.indexTiles()
+    // 実在の街灯（P6）: 1kmタイルを近傍だけ読む。manifest が無いデータでは
+    // 全域JSONを読まずに諦める（update 側で判定。未配置でも従来表示のまま）
+    this.lampSource = PointTileSource.for(`${DATA}/facilities/street-lamps.json`)
+    this.lampResident = new PointTileResident(
+      this.lampSource,
+      (key, data) => {
+        const points = parseStreetLampTile(data)
+        if (this.realLamps.addTile(key, points) > 0) this.invalidateLampTiles(key, points)
+      },
+      (key) => {
+        if (this.realLamps.removeTile(key) > 0) this.invalidateLampTiles(key)
+      },
+    )
+    this.bridgeRailMats = {
+      steel: new THREE.MeshStandardMaterial({ color: BRIDGE_RAILING_SPECS.steel.color, roughness: 0.42, metalness: 0.6, envMapIntensity: 0.8, side: THREE.DoubleSide }),
+      standard: new THREE.MeshStandardMaterial({ color: BRIDGE_RAILING_SPECS.standard.color, roughness: 0.48, metalness: 0.55, envMapIntensity: 0.7, side: THREE.DoubleSide }),
+      slim: new THREE.MeshStandardMaterial({ color: BRIDGE_RAILING_SPECS.slim.color, roughness: 0.52, metalness: 0.5, envMapIntensity: 0.6, side: THREE.DoubleSide }),
+    }
+  }
+
+  /**
+   * 橋の高欄（P8）を出すか。既定は自動で、表示半径 2000m 以上
+   * （高・最高画質の roadRadius）を高画質以上とみなす。画質側から
+   * 明示したい場合は統合側が applyQualityEffects で
+   * setBridgeRailingEnabled(quality.detailRadius >= 1400) のように渡す。
+   * 切り替わったら生成済みタイルを作り直す（壁⇄高欄が生成時に決まるため）。
+   */
+  setBridgeRailingEnabled(on: boolean | null): void {
+    if (this.bridgeRailingOverride === on) return
+    const before = this.bridgeRailingOn()
+    this.bridgeRailingOverride = on
+    if (this.bridgeRailingOn() === before) return
+    for (const t of [...this.tiles]) this.disposeTile(t)
+    this.refreshPending()
+  }
+
+  private bridgeRailingOn(): boolean {
+    if (this.lite) return false
+    return this.bridgeRailingOverride ?? this.lastRadius >= 2000
+  }
+
+  /**
+   * 実街灯データタイルの出入りで、影響する生成済み道路タイルを作り直させる。
+   * 同じタイルは常に対象。隣タイルは、抑制半径が境界をまたぐ点がある
+   * 場合だけ（初期読み込みで周囲を何度も作り直さないため）。
+   * 削除時は点が分からないので周囲 3x3 枚を対象にする（遠ざかった時だけ）。
+   */
+  private invalidateLampTiles(dataKey: string, points?: readonly { x: number; z: number }[]): void {
+    const [tx, tz] = dataKey.split('_').map(Number)
+    if (!Number.isFinite(tx) || !Number.isFinite(tz)) return
+    const margin = REAL_LAMP_SUPPRESS_M + 5
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        if (points && (i !== 0 || j !== 0)) {
+          const nearBorder = points.some((pt) =>
+            (i < 0 ? pt.x - tx * ROAD_TILE < margin : i > 0 ? (tx + 1) * ROAD_TILE - pt.x < margin : true) &&
+            (j < 0 ? pt.z - tz * ROAD_TILE < margin : j > 0 ? (tz + 1) * ROAD_TILE - pt.z < margin : true))
+          if (!nearBorder) continue
+        }
+        const tile = this.built.get(`${tx + i}_${tz + j}`)
+        if (tile) this.disposeTile(tile)
+      }
+    }
+    this.refreshPending()
+  }
+
+  /** 実街灯タイルの近傍読み込みを進める（update から呼ぶ） */
+  private updateRealLamps(x: number, z: number, radius: number): void {
+    if (this.lite || this.lampManifest === 'absent') return
+    if (this.lampManifest === 'unknown') {
+      if (Date.now() < this.lampRetryAt) return
+      this.lampRetryAt = Date.now() + 5000
+      void this.lampSource.init().then((manifest) => {
+        if (manifest) this.lampManifest = 'ready'
+        // manifest が無く旧形式と確定した = データ未配置。全域JSONは読まない
+        else if (this.lampSource.isLegacy) this.lampManifest = 'absent'
+        // 一時障害は unknown のまま 5 秒後に再試行
+      }).catch(() => { /* 次回再試行 */ })
+      return
+    }
+    this.lampResident.update(x, z, radius + ROAD_TILE, radius + ROAD_TILE + 1500)
+  }
+
+  /**
+   * 生成中タイルの中の実位置の街灯を立てる（P6）。
+   * アームは一番近い一般道の方へ張り出し、光だまりは道路側に置く。
+   * 他の道路の路面に刺さる位置・道路から遠すぎる位置（公園の奥など）は
+   * 柱を立てない（等間隔側の抑制もその分だけ効くが、暗くはならない範囲）。
+   */
+  private buildRealLamps(key: string): void {
+    if (this.realLamps.size === 0) return
+    const [tx, tz] = key.split('_').map(Number)
+    const points = this.realLamps.pointsInRect(
+      tx * ROAD_TILE, tz * ROAD_TILE, (tx + 1) * ROAD_TILE, (tz + 1) * ROAD_TILE,
+    )
+    if (points.length === 0) return
+    this.lampRoads ??= new NearestRoadIndex(this.net)
+    const tp = this.tileParts((tx + 0.5) * ROAD_TILE, (tz + 0.5) * ROAD_TILE)
+    const CAP = 800
+    let placed = 0
+    for (const p of points) {
+      if (placed >= CAP) break
+      const road = this.lampRoads.query(p.x, p.z)
+      if (!road || road.dist > 45) continue
+      const baseY = this.groundY(p.x, p.z)
+      if (this.layout.occupancy.inside(p.x, p.z, baseY - 1, baseY + 8)) continue
+      const poleH = 7
+      // 道路への向き（単位ベクトル）。道路の真上なら進行方向の左へ倒す
+      let ax = road.x - p.x
+      let az = road.z - p.z
+      const al = Math.hypot(ax, az)
+      if (al < 0.5) {
+        ax = -road.dz
+        az = road.dx
+      } else {
+        ax /= al
+        az /= al
+      }
+      const arm = 1.6
+      const hx = p.x + ax * arm
+      const hz = p.z + az * arm
+      const roadYaw = Math.atan2(-road.dz, road.dx)
+      if (this.streetlightParts && this.streetlightHeight > 0) {
+        const sc = poleH / this.streetlightHeight
+        tp.lampModels.add(p.x, baseY, p.z, Math.atan2(-az, ax), sc, sc, sc)
+      } else {
+        tp.poles.add(p.x, baseY + poleH / 2, p.z, roadYaw, 1, poleH, 1)
+        tp.lampBases.add(p.x, baseY + 0.25, p.z, 0, 1, 1, 1)
+        tp.arms.add(
+          p.x + (ax * arm) / 2, baseY + poleH - 0.06, p.z + (az * arm) / 2,
+          Math.atan2(-az, ax), arm + 0.25, 0.09, 0.09,
+        )
+        tp.heads.add(hx, baseY + poleH, hz, roadYaw, 1.0, 0.16, 0.48, LAMP_WHITE)
+        tp.lampHousings.add(hx, baseY + poleH + 0.13, hz, roadYaw, 1.14, 0.12, 0.6)
+      }
+      // 光だまりは灯具の下寄りの路面へ（実位置の間隔が空く所は等間隔側が補う）
+      tp.pools.add(
+        hx + ax * 1.5, baseY + 0.06, hz + az * 1.5, roadYaw,
+        30, 1, 15, LAMP_WHITE,
+      )
+      placed++
+    }
   }
 
   private tileParts(x: number, z: number): TileParts {
@@ -909,6 +1073,8 @@ export class RoadBuilder {
       lampBases: new InstanceList(),
       lampHousings: new InstanceList(),
       guardReflectors: new InstanceList(),
+      bridgeRails: { steel: new GeoBuffer(), standard: new GeoBuffer(), slim: new GeoBuffer() },
+      bridgeRailPosts: { steel: new InstanceList(), standard: new InstanceList(), slim: new InstanceList() },
     }
   }
 
@@ -1105,6 +1271,7 @@ export class RoadBuilder {
     try {
       for (const e of this.tileEdges.get(key) ?? []) this.buildEdge(e)
       this.buildJunctions(this.tileJunctions.get(key) ?? [])
+      this.buildRealLamps(key)
     } finally {
       // 生成中に例外が出ても buildingKey を残さない。残ると以後のタイルの
       // パーツが全部 sink へ捨てられ、道路が二度と出なくなる
@@ -1527,6 +1694,11 @@ export class RoadBuilder {
       addInst(p.curveFacesL, this.signGeo, this.curveMatL, MARKING_LOD_NAME)
       addInst(p.curveFacesR, this.signGeo, this.curveMatR, MARKING_LOD_NAME)
       addInst(p.guardReflectors, this.boxGeo, this.reflectorMat, MARKING_LOD_NAME)
+      // 橋の高欄（P8）は detail 扱い（近距離のみ。地覆は壁として遠くでも残る）
+      for (const type of ['steel', 'standard', 'slim'] as const) {
+        addGeo(p.bridgeRails[type], this.bridgeRailMats[type], 'detail', 0, true)
+        addInst(p.bridgeRailPosts[type], this.boxGeo, this.bridgeRailMats[type], 'detail', true)
+      }
       // タイルの路面・標示・縁石などの形状は作った後に変えないので、GPU に送ったら JS 側の配列を捨てる
       // （共有の形状と、インスタンス行列を持つ InstancedMesh はそのまま）
       const sharedGeos = new Set<THREE.BufferGeometry>([this.boxGeo, this.poleGeo, this.manholeGeo, this.grateGeo, this.poolGeo, this.signGeo, this.drumGeo, this.fanGeo, this.roundPierGeo, this.lampBaseGeo, this.guardPostGeo, this.overpassPoleGeo])
@@ -1668,6 +1840,7 @@ export class RoadBuilder {
       this.farSurfaceTiles = 0
     }
     const detailR = this.lite ? 350 : DETAIL_R
+    this.updateRealLamps(x, z, radius)
     // 近づいたタイルだけジオメトリを作る（初回とジャンプ直後は周りをまとめて作り、
     // 通常の移動では近い順に少しずつ作ってフレーム落ちを避ける）
     const want: { key: string; d: number }[] = []
@@ -2067,8 +2240,9 @@ export class RoadBuilder {
       }
       // 中央分離帯（縁石と植え込み。真ん中まで）
       else if (medianProfile(this.net, edge, side)) this.buildRoadside(edge, side, e.cum[0], e.cum[e.pointCount - 1], true)
-      // 歩道と車道の間のガードレール（幹線の歩道側。判定は guardrail.ts）
-      if (guardrailEligible({
+      // 歩道と車道の間のガードレール（幹線の歩道側。判定は guardrail.ts）。
+      // 高欄にする橋（P8）ではガードレールと二重にしない
+      if (!(edge.bridge && this.bridgeRailingOn() && bridgeRailingType(edge)) && guardrailEligible({
         kind: edge.kind,
         walk: sidewalkWidth(edge),
         median: isMedianSide(J, edge, side),
@@ -3159,6 +3333,8 @@ export class RoadBuilder {
     // 一般道オーバーパス（陸橋）: 防音壁・オレンジの中央線・低い中央分離帯（overpass.ts）
     const overpass = overpassEligible(e)
     const overMedian = overpassMedian(e)
+    // 橋の高欄（P8）: 一般道の橋だけ。オーバーパスの防音壁区間は従来どおり
+    const railing = !motorway && !overpass && this.bridgeRailingOn() ? bridgeRailingType(e) : null
     // 高架か掘割かは、地形の標高からの高さで決める
     let minAbove = Infinity
     let maxAbove = -Infinity
@@ -3215,12 +3391,15 @@ export class RoadBuilder {
         // 中央バリアのガードレール下の低い縁石（支柱が路面の境目に浮かないように）
         let pBc0 = -1, pBc1 = -1, pBc2 = -1, pBc3 = -1
         let pPw0 = -1, pPw1 = -1, pFe0 = -1, pFe1 = -1, lastFenceS = -Infinity, lastOverPostS = -Infinity
+        // 橋の高欄の横桟の前断面（桟ごとに下端・上端の頂点番号。-1 = 切れている）
+        let pBridge: number[] = []
         for (let i = a; i <= b; i++) {
           const y = e.ys[i]
           // 壁の位置（相手の路面に入る部分は作らない）
           const t = lay ? (side < 0 ? lay.wallL[i] : lay.wallR[i]) : (hw * scale[i] + WALL_GAP) * side
           if (tunnel || Number.isNaN(t)) {
             pb = pt = pCapL = pCapR = pRailB = pRailT = pBarB = pBarT = -1
+            pBridge = []
             pBarKind = null
             pMa = pMb = pPw0 = pPw1 = pFe0 = pFe1 = -1
             lastBarS = -Infinity
@@ -3291,8 +3470,10 @@ export class RoadBuilder {
           const med = lay && !tunnel ? (side < 0 ? lay.medianL[i] : lay.medianR[i]) : NaN
           const isMed = !Number.isNaN(med)
           const outerOfMed = !isMed && !!lay && !tunnel && !Number.isNaN(side < 0 ? lay.medianR[i] : lay.medianL[i])
+          const railSpec = railing && !isMed && !outerOfMed ? BRIDGE_RAILING_SPECS[railing] : null
           let top = y + PARAPET
           if (isMed) top = y + MEDIAN_CURB
+          else if (railSpec) top = y + railSpec.curbTop // 高欄の地覆（低い縁石）まで
           else if (y - gy < -2) top = Math.max(y + PARAPET, gy + 0.8)
           const bottom = y - gy > 1.5 ? y - SLAB : y - 0.3
           const u = e.cum[i] / 4
@@ -3358,8 +3539,49 @@ export class RoadBuilder {
             pGa0 = pGa1 = pGb0 = pGb1 = pMa = pMb = -1
             pBc0 = pBc1 = pBc2 = pBc3 = -1
           }
-          // 壁の笠木（上面）と金属レール（実写の首都高らしい明るい縁取り）
-          if (!tunnel && !isMed) {
+          if (railSpec && railing) {
+            // 橋の高欄（P8）: 地覆の上に支柱と横桟。横桟は帯（両面）で、
+            // 支柱は間隔の倍数位置に立てる（piece 境界で二重・欠落しない）
+            pCapL = pCapR = pRailB = pRailT = pBarB = pBarT = -1
+            pPw0 = pPw1 = pFe0 = pFe1 = -1
+            lastBarS = -Infinity
+            const buf = tp.bridgeRails[railing]
+            const cur: number[] = []
+            for (const h of railSpec.railHeights) {
+              const lo = buf.vertex(x, y + h - railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, 0)
+              const hi = buf.vertex(x, y + h + railSpec.railThick / 2, z, -rx[i] * side, 0, -rz[i] * side, u, railSpec.railThick)
+              cur.push(lo, hi)
+            }
+            if (pBridge.length === cur.length) {
+              for (let k = 0; k + 1 < cur.length; k += 2) {
+                buf.quad(pBridge[k], cur[k], pBridge[k + 1], cur[k + 1])
+              }
+            }
+            pBridge = cur
+            if (i < e.pointCount - 1 && i + 1 <= b) {
+              const segLen = e.cum[i + 1] - e.cum[i]
+              const dx = (e.xs[i + 1] - e.xs[i]) / (segLen || 1)
+              const dz = (e.zs[i + 1] - e.zs[i]) / (segLen || 1)
+              const topRail = railSpec.railHeights[0]
+              for (const ps of bridgeRailingPosts(e.cum[i], e.cum[i + 1], railSpec.postStep)) {
+                const k = (ps - e.cum[i]) / (segLen || 1)
+                const tK = t + ((lay ? (side < 0 ? lay.wallL[i + 1] : lay.wallR[i + 1]) : t) - t) * k
+                if (Number.isNaN(tK)) continue
+                const rxk = rx[i] + (rx[i + 1] - rx[i]) * k
+                const rzk = rz[i] + (rz[i + 1] - rz[i]) * k
+                const px = e.xs[i] + dx * (ps - e.cum[i]) + rxk * tK
+                const pz = e.zs[i] + dz * (ps - e.cum[i]) + rzk * tK
+                const py = y + (e.ys[i + 1] - y) * k
+                const postH = topRail - railSpec.curbTop + 0.04
+                tp.bridgeRailPosts[railing].add(
+                  px, py + railSpec.curbTop + postH / 2, pz,
+                  Math.atan2(-dz, dx), railSpec.postSize, postH, railSpec.postSize,
+                )
+              }
+            }
+          } else if (!tunnel && !isMed) {
+            pBridge = []
+            // 壁の笠木（上面）と金属レール（実写の首都高らしい明るい縁取り）
             const rail = tp.rails
             const capY = top + 0.02
             const cl = rail.vertex(x - rx[i] * side * 0.2, capY, z - rz[i] * side * 0.2, 0, 1, 0, u, 0)
@@ -3501,7 +3723,9 @@ export class RoadBuilder {
             }
             // 壁の終端（中央分離帯の低い縁石も含む）
             if (!Number.isNaN(wallArr[i])) {
-              const top = e.ys[i] + (!Number.isNaN(medArr[i]) ? MEDIAN_CURB : PARAPET)
+              const top = e.ys[i] + (!Number.isNaN(medArr[i])
+                ? MEDIAN_CURB
+                : railing ? BRIDGE_RAILING_SPECS[railing].curbTop : PARAPET)
               const bot = e.ys[i] - 0.3
               if (i === 0 || Number.isNaN(wallArr[i - 1])) cap(wall, wallArr[i], 0.2, bot, top, -1)
               if (i === nPts - 1 || Number.isNaN(wallArr[i + 1])) cap(wall, wallArr[i], 0.2, bot, top, 1)
@@ -4021,6 +4245,9 @@ export class RoadBuilder {
         }
         const px = cx + rx[i] * w * side
         const pz = cz + rz[i] * w * side
+        // 実位置の街灯が近くにある所は等間隔側を立てない（柱も光だまりも。
+        // 実位置側が buildRealLamps で立つ。高速道路・トンネルは対象外）
+        if (!motorway && this.realLamps.hasNear(px, pz, REAL_LAMP_SUPPRESS_M)) continue
         // 柱を立てられない所でも路面の光だまりは残す（以前は光だまりごと消えて
         // その区間だけ暗くなった）。他の道路の路面に刺さる柱、トンネルの開いた
         // 区間（掘割）の中の柱は立てない
