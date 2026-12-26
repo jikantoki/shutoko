@@ -500,7 +500,11 @@ export class Props {
       TREE_SPECIES.map((_, v) => cachedModelParts(`tree/${v}`, 'tree/default')),
       true,
     )
-    if (this.treeBatch) this.group.add(this.treeBatch.object)
+    if (this.treeBatch) {
+      // 濡れ路面の反射（G3）で街路樹だけを映すための印
+      this.treeBatch.object.userData.wetReflect = 'tree'
+      this.group.add(this.treeBatch.object)
+    }
     // 樹種ごとの樹冠の半径（外部モデルは LOD0・LOD1 の大きい方、手続き生成はその形状から）
     this.crownRadius = TREE_SPECIES.map((_, v) => {
       const parts = cachedModelParts(`tree/${v}`, 'tree/default')
@@ -1369,11 +1373,15 @@ export class Props {
       mesh.receiveShadow = true
       mesh.computeBoundingSphere()
       mesh.userData.viewDist = VIEW_DIST[kind] ?? MAX_RADIUS
+      // 濡れ路面の反射（G3）では街路樹・植え込みだけを映し、小物は映さない
+      if (kind === K_TREE) mesh.userData.wetReflect = 'tree'
+      else if (kind === K_HEDGE) mesh.userData.wetReflect = 'hedge'
       if (external) {
         // 外部モデルは部品ごとに InstancedMesh（色味の個体差は付けない）
         mesh.dispose()
         for (const partMesh of instancedMeshesForParts(external, matrices, { castShadow: mesh.castShadow })) {
           partMesh.userData.viewDist = mesh.userData.viewDist
+          if (mesh.userData.wetReflect) partMesh.userData.wetReflect = mesh.userData.wetReflect
           group.add(partMesh)
         }
       } else {

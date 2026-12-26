@@ -646,6 +646,8 @@ export class TrafficRenderer {
     platesMesh.frustumCulled = false
     platesMesh.count = 0
     platesMesh.visible = false
+    // 濡れ路面の反射（G3）には映さない（小さくて読めず、描画命令だけ増える）
+    platesMesh.userData.wetReflect = 'exclude'
     this.plates = makePart(platesMesh)
     this.root.add(platesMesh)
 
@@ -684,11 +686,15 @@ export class TrafficRenderer {
     contactMesh.count = 0
     contactMesh.visible = false
     contactMesh.renderOrder = 1
+    // 接地影は反射面より下の物なので濡れ路面の反射（G3）には映さない
+    contactMesh.userData.wetReflect = 'exclude'
     this.contact = makePart(contactMesh)
     this.root.add(contactMesh)
     this.specs = VEHICLE_TYPES.map((vt, i) => mobSpec(vt.name, vt.length, vt.width, this.meshes[i].geo))
     this.motion = new MobMotion(net, this.specs, isBicycleType)
     this.beams = new MobHeadlights()
+    // 路面の光だまりは反射面より下の物なので濡れ路面の反射（G3）には映さない
+    this.beams.mesh.userData.wetReflect = 'exclude'
     this.root.add(this.beams.mesh)
     try {
       this.buildIndicators()
@@ -786,6 +792,9 @@ export class TrafficRenderer {
     this.farLightColorDirty = mkDirty()
     for (const g of [...bodies, ...lights]) g?.dispose()
     this.farBody.visible = this.farLights.visible = false
+    // 濡れ路面の反射（G3）では遠方MOBの本体は映さず、灯火だけ映す
+    // （近くの詳細モデルと灯火の伸びで十分で、遠方の台数分の頂点処理を避ける）
+    this.farBody.userData.wetReflect = 'exclude'
     this.root.add(this.farBody, this.farLights)
   }
 

@@ -20,7 +20,7 @@
  */
 import * as THREE from 'three'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { GRADE } from './colorGrade.ts'
+import { GRADE, GRADE_TUNING } from './colorGrade.ts'
 
 /** GLSL へ定数を埋め込む（小数点付きの float リテラルにする） */
 const glslFloat = (v: number): string => v.toFixed(4)
@@ -32,12 +32,14 @@ export function gradeUniforms(): Record<string, THREE.IUniform> {
   return {
     time: { value: 0 },
     night: { value: 1 },
-    /** ポストプロセス段階（1 = ブルーム+グレード / 2 = +色収差・フレア・色調 / 3 = +速度ブラー） */
+    /** ポストプロセス段階（0 = 色調のみ / 1 = +周辺減光・粒子感 / 2 = +色収差・フレア / 3 = +速度ブラー） */
     fxLevel: { value: 1 },
     /** 太陽の画面位置（uv）とフレアの強さ */
     sunPos: { value: new THREE.Vector2(0.5, 0.5) },
     flare: { value: 0 },
     sunset: { value: 0 },
+    /** 雲量 0〜1（曇天では夕焼けの暖色寄せを弱める。未接続でも快晴として動く） */
+    cloud: { value: 0 },
     /** 速度感ブラーの強さ 0〜1（最高画質のみ） */
     speedBlur: { value: 0 },
     vignette: { value: 0.42 },
@@ -54,6 +56,7 @@ const FRAGMENT = /* glsl */ `
   uniform vec2 sunPos;
   uniform float flare;
   uniform float sunset;
+  uniform float cloud;
   uniform float speedBlur;
   uniform float vignette;
 
@@ -91,6 +94,55 @@ const FRAGMENT = /* glsl */ `
     return col.rgb;
   }
 
+
+  // 時刻位相グレード（G1）。colorGrade.ts の gradeParamsForPhase /
+  // applyGradeRgb と同じ数式・同じ係数表（GRADE_TUNING）を埋め込む。
+  // 色調は全画質段階で効く。低・中画質は素の OutputPass の代わりに
+  // このパスを1枚通すだけで、パス数・テクスチャは増えない
+  // （周辺減光・粒子感は段階1以上、色収差・フレアは2以上に分離）。
+  vec3 applyTimeGrade(vec3 col) {
+    float warm = clamp(sunset * (1.0 - ${glslFloat(GRADE_TUNING.warmNightDamp)} * night), 0.0, 1.0)
+      * (1.0 - ${glslFloat(GRADE_TUNING.warmCloudDamp)} * cloud);
+    float blueHour = clamp(4.0 * night * (1.0 - night), 0.0, 1.0)
+      * (1.0 - ${glslFloat(GRADE_TUNING.blueHourCloudDamp)} * cloud);
+    float saturation = ${glslFloat(GRADE.saturation)}
+      + ${glslFloat(GRADE_TUNING.saturationWarm)} * warm
+      + ${glslFloat(GRADE_TUNING.saturationBlueHour)} * blueHour
+      + ${glslFloat(GRADE_TUNING.saturationNight)} * night
+      + ${glslFloat(GRADE_TUNING.saturationCloudDay)} * cloud * (1.0 - night);
+    float contrastMix = ${glslFloat(GRADE.contrastMix)}
+      + ${glslFloat(GRADE_TUNING.contrastWarm)} * warm
+      + ${glslFloat(GRADE_TUNING.contrastBlueHour)} * blueHour
+      + ${glslFloat(GRADE_TUNING.contrastNight)} * night;
+    float shoulder = ${glslFloat(GRADE_TUNING.shoulderBase)}
+      + ${glslFloat(GRADE_TUNING.shoulderWarm)} * warm
+      + ${glslFloat(GRADE_TUNING.shoulderBlueHour)} * blueHour
+      + ${glslFloat(GRADE_TUNING.shoulderNight)} * night * (1.0 - warm);
+    vec3 shadowTint = ${glslVec3(GRADE.shadowTint)}
+      + ${glslVec3(GRADE_TUNING.shadowWarm)} * warm
+      + ${glslVec3(GRADE_TUNING.shadowBlueHour)} * blueHour
+      + ${glslVec3(GRADE_TUNING.shadowNight)} * night;
+    vec3 highlightTint = ${glslVec3(GRADE.highlightTint)}
+      + ${glslVec3(GRADE_TUNING.highlightWarm)} * warm
+      + ${glslVec3(GRADE_TUNING.highlightBlueHour)} * blueHour
+      + ${glslVec3(GRADE_TUNING.highlightNight)} * night;
+    vec3 lift = ${glslVec3(GRADE_TUNING.liftBase)}
+      + ${glslVec3(GRADE_TUNING.liftWarm)} * warm
+      + ${glslVec3(GRADE_TUNING.liftBlueHour)} * blueHour
+      + ${glslVec3(GRADE_TUNING.liftNight)} * night;
+    float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(lum0), col, saturation);
+    col = mix(col, col * col * (3.0 - 2.0 * col), contrastMix);
+    // 明部ショルダー: 膝より上を圧縮してから暖色へ寄せる（白飛び防止）
+    vec3 over = max(col - ${glslFloat(GRADE.shoulderKnee)}, 0.0);
+    vec3 sh = smoothstep(${glslFloat(GRADE.shoulderKnee)}, 1.05, col);
+    col -= shoulder * sh * sh * over;
+    float shadow = 1.0 - smoothstep(0.0, 0.45, lum0);
+    float highlight = smoothstep(0.55, 1.0, lum0);
+    col += shadowTint * shadow + highlightTint * highlight + lift * shadow * shadow;
+    return col;
+  }
+
   void main() {
     vec2 d = vUv - 0.5;
     float r2 = dot(d, d);
@@ -115,13 +167,8 @@ const FRAGMENT = /* glsl */ `
       }
       col = acc / 6.0;
     }
+    col = applyTimeGrade(col);
     if (fxLevel >= 2.0) {
-      // カラーグレーディング: 彩度とコントラストを少し上げ、暗部は青緑・明部は暖色へ
-      float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(lum0), col, ${glslFloat(GRADE.saturation)});
-      col = mix(col, col * col * (3.0 - 2.0 * col), ${glslFloat(GRADE.contrastMix)});
-      col += ${glslVec3(GRADE.shadowTint)} * (1.0 - smoothstep(0.0, 0.45, lum0));
-      col += ${glslVec3(GRADE.highlightTint)} * smoothstep(0.55, 1.0, lum0) * (0.4 + sunset);
       // レンズフレア（太陽の反対側にゴーストが並ぶ）
       if (flare > 0.003) {
         vec2 toSun = sunPos - 0.5;
@@ -136,14 +183,18 @@ const FRAGMENT = /* glsl */ `
         col += vec3(1.0, 0.82, 0.55) * core * core * 0.12 * flare;
       }
     }
-    // 周辺減光（レンズの自然な落ち込み。夜・トンネルでは少し強く）
-    col *= 1.0 - r2 * vignette;
+    // 周辺減光（レンズの自然な落ち込み。夜・トンネルでは少し強く。
+    // 低・中画質（段階0）では付けない）
+    if (fxLevel >= 1.0) col *= 1.0 - r2 * vignette;
     // 暗部だけ、わずかに青へ寄せる（夜の空気感）
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col += ${glslVec3(GRADE.nightTint)} * night * (1.0 - smoothstep(0.0, 0.35, lum));
     // 粒子感（夜のセンサー感度。明るい所では目立たせない）
-    float grain = hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5;
-    col += grain * ${glslFloat(GRADE.grain)} * (0.35 + 0.65 * night) * (1.0 - lum * 0.7);
+    float grain = fxLevel >= 1.0
+      ? (hash(vUv * vec2(1920.0, 1080.0) + fract(time) * 371.0) - 0.5)
+        * ${glslFloat(GRADE.grain)} * (0.35 + 0.65 * night) * (1.0 - lum * 0.7)
+      : 0.0;
+    col += grain;
     // 表示参照色は [0, 1] に丸めて後段（SMAA / Sharpen）へ渡す。
     // 彩度・明部寄せ・フレア・粒子感で範囲外へ出た値が残ると、
     // SMAA のエッジ判定（LDR 前提）や最終段の丸めで色が跳ぶ

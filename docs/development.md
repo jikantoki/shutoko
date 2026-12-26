@@ -122,6 +122,7 @@ tools/
   plateau/refit-walls.ts 切った壁へ店先・建物名看板・屋上広告を寄せる。plateau/refit-shells.ts は大型施設の外装とランドマークを同じ規則で切る
   test-r4-opus8-road-overlap.ts 建物×道路の判定・切り取りの検証（実データの再現例は plateau/fixtures/road-overlap.json）
   qa/r4-opus8-shots.mjs  建物タイルだけを差し替えて、代表地点を同じ構図で撮る
+  qa/capture-points.ts  固定点撮影（G13）の道具。固定点8件の一覧・撮影URL生成・実写比較シート雛形（list / urls / url <id> / sheet。条件定義は apps/client/src/game/capturePoints.ts、詳細は docs/graphics.md の「固定点撮影」）
   plateau/extract_bridges.py PLATEAU の橋梁モデル（udx/brid）から橋の床版の高さ（bridge_decks.bin）を取り出す
   icons/make_icons.py    アプリのアイコンを作る（PWA・ファビコン、Android 用の元画像 apps/client/assets/、Windows 用 apps/client/build/icon.png / icon.ico）
   bench-expand.ts       範囲拡大（metro12／kanto1to3）を見越したデータ量・network.bin版1/版2・地形・構築メモリの計測と外挿見積もり（--networkでRoadNetwork構築も実測）

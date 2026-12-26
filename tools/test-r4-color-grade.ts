@@ -63,28 +63,36 @@ assert(
 )
 assert(gradePass.includes('clamp(col, 0.0, 1.0)'), 'グレード出力は [0,1] に丸めて後段へ渡す')
 assert(
-  gradePass.includes('GRADE.saturation') && gradePass.includes('GRADE.contrastMix'),
-  'グレード定数は colorGrade.ts が正で GLSL へ埋め込む',
+  gradePass.includes('GRADE.saturation') && gradePass.includes('GRADE.contrastMix') &&
+    gradePass.includes('GRADE_TUNING') && gradePass.includes('uniform float cloud'),
+  'グレード定数と位相係数（G1）は colorGrade.ts が正で GLSL へ埋め込む',
 )
 assert(
   count(game, 'renderer.toneMapping = THREE.ACESFilmicToneMapping') === 1 &&
     count(game, 'renderer.outputColorSpace = THREE.SRGBColorSpace') === 1,
   'レンダラーの ACES＋sRGB 設定は各1箇所',
 )
-assert(count(game, 'new OutputGradePass()') === 1, 'OutputGradePass の生成は1箇所')
+// G1: 低・中画質も OutputGradePass（段階0=色調のみ）へ寄せる統合が入れば
+// 生成は2箇所・素の OutputPass は消える。どちらでも変換は1回だけであること
 assert(
-  game.includes('this.composer.addPass(new OutputPass())'),
-  '低・中画質は素の OutputPass（変換は同じく1回）',
+  count(game, 'new OutputGradePass()') >= 1 && count(game, 'new OutputGradePass()') <= 2,
+  'OutputGradePass の生成は高/最高用と低/中用の最大2箇所',
+)
+assert(
+  game.includes('this.composer.addPass(new OutputPass())') ||
+    count(game, 'new OutputGradePass()') === 2,
+  '低・中画質は素の OutputPass か段階0の OutputGradePass（変換は同じく1回）',
 )
 // パイプライン順序: RenderPass → Bloom → OutputGradePass → SMAA → Sharpen
 const setup = game.slice(game.indexOf('private setupPostprocessing'))
 const order = [
   'new RenderPass',
   'new UnrealBloomPass',
-  'new OutputGradePass',
   'new SMAAPass',
 ].map((n) => setup.indexOf(n))
-// Sharpen は低・中画質の分岐にも現れるため最後の生成位置で比べる
+// Grade と Sharpen は低・中画質の分岐にも現れるため、
+// 高・最高画質側（最後）の生成位置で比べる
+order.splice(2, 0, setup.lastIndexOf('new OutputGradePass'))
 order.push(setup.lastIndexOf('new ShaderPass(SharpenShader)'))
 assert(
   order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])),
@@ -202,7 +210,7 @@ for (const scene of PROBE_SCENES) {
 }
 assert(legacyOutOfRange > 0, `変更前は表示範囲外のプローブが ${legacyOutOfRange} 件あった`)
 console.log(
-  `グレード定数: saturation=${GRADE.saturation} contrastMix=${GRADE.contrastMix}（変更前 1.09 / 0.16、クランプなし）`,
+  `グレード定数（昼基準）: saturation=${GRADE.saturation} contrastMix=${GRADE.contrastMix}（位相依存は tools/test-g1-evening-grade.ts）`,
 )
 
 // ---- 4. R2 グラフィック4系統の検証材料 ----

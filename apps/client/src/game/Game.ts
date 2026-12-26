@@ -7,7 +7,6 @@ import { watch } from 'vue'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js'
@@ -243,7 +242,7 @@ import { Buildings } from './world/Buildings.ts'
 import { Environment } from './world/Environment.ts'
 import { Weather } from './world/Weather.ts'
 import { Pedestrians } from './world/Pedestrians.ts'
-import { WetRoadReflection } from './world/WetRoadReflection.ts'
+import { WetRoadReflection, type WetReflectionSource } from './world/WetRoadReflection.ts'
 import { bloomParams, FOG_BEAM, headlightBoost, HEADLIGHT_FILL_RATIO, LOW_BEAM, wetRoadParams } from './glare.ts'
 import { WaterReflection } from './world/WaterReflection.ts'
 import { clampWaterTier, waterTierParams } from './world/waterShader.ts'
@@ -256,6 +255,17 @@ import { GameClock, computeSky, createSkyState } from './world/DayNight.ts'
 import { applySkyToBuildings, setBuildingBustle, setBuildingShadowRadius } from './world/buildingMaterial.ts'
 import { bustleTexture, loadBustle } from './world/Bustle.ts'
 import { Minimap } from './ui/Minimap.ts'
+import { resetPlaceHud, showPlaceCard, updatePlaceHud } from './ui/placeHudStore.ts'
+import {
+  captureAnchorXz,
+  captureCameraXz,
+  captureLookDirection,
+  captureSettingsPatch,
+  decodeCaptureQuery,
+  weatherBlends,
+  type CaptureParams,
+  type CaptureRoadKind,
+} from './capturePoints.ts'
 import { cachedSkyboxTexture, preloadRegisteredAssets } from './assets/loader.ts'
 import { WorldMap } from './ui/WorldMap.ts'
 import { JunctionLabels } from './world/JunctionLabels.ts'
@@ -516,6 +526,20 @@ export class Game {
   private reflection: CarReflection | null = null
   /** 雨で濡れた路面に車が映る反射（高・最高画質のみ） */
   private wetReflection: WetRoadReflection | null = null
+  /** 濡れ路面反射に映す系統の一覧（毎フレーム使い回す。G3） */
+  private wetSources: WetReflectionSource[] = []
+  private wetSourcePool: WetReflectionSource[] = []
+  /** ジャンプ直後など、間隔によらず濡れ路面反射を撮り直す印 */
+  private wetForceCapture = false
+  /**
+   * 固定点撮影モードの条件（G13。capturePoints.ts）。URL に cap=1 が
+   * 無い通常プレイでは null のまま、以下の撮影用分岐は一切通らない
+   */
+  private capture: CaptureParams | null = null
+  /** 撮影用に当てた設定パッチを元へ戻す関数（保存設定へは書き込まない） */
+  private captureSettingsRestore: (() => void) | null = null
+  /** 撮影中だけ HUD を隠す注入スタイル（dispose で外す） */
+  private captureStyle: HTMLStyleElement | null = null
   /** 水面への平面反射（水面画質2以上のみ。水域の近くでだけ撮る） */
   private waterReflection: WaterReflection | null = null
   /** 平面反射の濃さ（水域に近づくと上がり、離れると下がる） */
@@ -844,7 +868,126 @@ export class Game {
     })
   }
 
+  /**
+   * 固定点撮影モード（G13。capturePoints.ts）の開始判定。URL に cap=1 が
+   * 無ければ何もしない（通常プレイは従来どおり）。条件が不正なら撮影に
+   * 入らずコンソールへ出す（黙って別の条件で撮らない）。
+   * 設定パッチは一時条件なので保存設定へ書き込まない: 当てる前の値を
+   * 控え、撮影中は settings の保存（state.ts の deep watch が
+   * localStorage へ書く）を止め、dispose で値を戻してから保存し直す。
+   * 途中でタブを閉じても localStorage には撮影前の設定が残る。
+   */
+  private beginCaptureMode(): void {
+    let search = ''
+    try {
+      search = location.search
+    } catch {
+      return
+    }
+    const { params, issues } = decodeCaptureQuery(search)
+    if (!params) return
+    if (issues.length > 0) {
+      console.error('[撮影] 条件が不正なため撮影モードに入りません:', issues.join(' / '))
+      return
+    }
+    this.capture = params
+    const patch = captureSettingsPatch(params)
+    const record = settings as unknown as Record<string, unknown>
+    const saved: Record<string, unknown> = {}
+    for (const key of Object.keys(patch)) saved[key] = record[key]
+    let origSetItem: typeof localStorage.setItem | null = null
+    try {
+      origSetItem = localStorage.setItem.bind(localStorage)
+      const orig = origSetItem
+      localStorage.setItem = (key: string, value: string) => {
+        if (key !== 'shutoko.settings.v1') orig(key, value)
+      }
+    } catch {
+      origSetItem = null
+    }
+    Object.assign(settings, patch)
+    this.captureSettingsRestore = () => {
+      Object.assign(settings, saved)
+      if (origSetItem) {
+        localStorage.setItem = origSetItem
+        try {
+          origSetItem('shutoko.settings.v1', JSON.stringify(settings))
+        } catch {
+          // 保存できなくても撮影前の値には戻っている
+        }
+      }
+    }
+    // 天候の初期値を即時に合わせる（以後は毎フレーム固定する）
+    const blends = weatherBlends(params)
+    this.serverWeather = blends.gameWeather
+    this.cloudBlend = blends.cloudBlend
+    this.rainBlend = blends.rainBlend
+    this.wetBlend = blends.wetBlend
+    this.clock.setHour(params.hour, 0, true)
+    this.displayHour = params.hour
+    this.windTarget = { dir: 0, speed: 0, gust: 0 }
+    this.windGust = 0
+    // HUD・ボタン・クレジット等を隠す（読み込み画面だけ残す）。
+    // プレイ画面の部品構成は PlayPage.vue（.play > .view + HUD類）
+    const play = this.container.parentElement
+    if (play && play !== document.body) {
+      play.classList.add('capture-mode')
+      const style = document.createElement('style')
+      style.textContent =
+        '.capture-mode > *:not(.view):not(.loading) { display: none !important; }'
+      document.head.appendChild(style)
+      this.captureStyle = style
+    }
+    console.info(
+      `[撮影] 固定点撮影モード: ${params.pointId ?? '自由指定'} ` +
+        `lat=${params.lat} lon=${params.lon} hdg=${params.headingDeg} pitch=${params.pitchDeg} ` +
+        `fov=${params.fovDeg} hour=${params.hour} wx=${params.weather} wet=${params.wet} ` +
+        `doy=${params.dayOfYear} q=${params.quality} seed=${params.seed} road=${params.roadKind}`,
+    )
+  }
+
+  /** 撮影モードの後片付け（dispose から呼ぶ。通常プレイでは何もしない） */
+  private endCaptureMode(): void {
+    if (!this.capture) return
+    this.capture = null
+    this.container.parentElement?.classList.remove('capture-mode')
+    this.captureStyle?.remove()
+    this.captureStyle = null
+    this.captureSettingsRestore?.()
+    this.captureSettingsRestore = null
+  }
+
+  /**
+   * 撮影モードで車をアンカー（carLat/carLon、無ければカメラ位置）の
+   * 道路へ置く。roadKind='motorway' の点は首都高エッジだけを候補にし、
+   * 下道へ寄らないようにする。料金は取らない（free）。
+   * 候補が見つからなければその場に留め、コンソールへ出す
+   * （カメラ位置・時刻・天候の固定はそのまま効く）。
+   */
+  private placeCaptureCar(): void {
+    const cap = this.capture
+    if (!cap) return
+    const anchor = captureAnchorXz(cap)
+    const target = this.findJump(anchor.x, anchor.z, cap.roadKind, 1000)
+    if (target) {
+      this.jumpTo(target, true, true)
+      console.info(
+        `[撮影] 車アンカー: ${target.name}（edge ${target.edgeId}、指定地点から${Math.round(target.distance)}m）`,
+      )
+    } else {
+      console.warn(
+        `[撮影] 車アンカー付近（半径1000m、road=${cap.roadKind}）に道路が見つかりません。` +
+          '座標の精密化が必要です（カメラ固定は継続します）',
+      )
+      this.camPos.set(anchor.x, this.player.position.y + cap.cameraHeightM, anchor.z)
+    }
+    // 自車は実写側に無いものとして写さない（カメラは車から切り離してある）
+    this.player.object.visible = false
+  }
+
   async start(): Promise<void> {
+    // 固定点撮影（G13）はタイル常駐中心を決める前に読む
+    this.beginCaptureMode()
     hud.loadingProgress = 0
     hud.loadingDetail = ''
     hud.finalLoading = false
@@ -888,7 +1031,7 @@ export class Game {
     // 勝手に低へ落とすと次回以降も低予算が続くため。今回だけ実行時
     // 省メモリにし、設定で上げ直せる）
     const memoryCrash = isMemoryRelatedAbnormalSession(prevSession)
-    this.memorySaver = isIPhone() || prevCheckpoint !== '' || memoryCrash
+    this.memorySaver = !this.capture && (isIPhone() || prevCheckpoint !== '' || memoryCrash)
     this.setLoading('prepare', 0, '準備中…')
     this.quality = this.memorySaver ? { ...QUALITY.low } : resolveQuality(settings.quality, settings.customQuality)
     if (this.memorySaver) {
@@ -978,11 +1121,15 @@ export class Game {
     // 新規スポーン地点は全11件（行幸通り＋10件）からランダムに選ぶが、
     // 赤羽・葛西臨海公園のように原点から遠い地点は、読み込み前に決めて
     // その地点を中心にタイルを読まないとスポーン先の道路が常駐しない
-    const regionPos = takeRegionPos()
+    // 撮影モードでは車アンカーを最優先にし、保存位置・新規スポーン・
+    // 地域再読み込み位置は使わない（地域位置は消費せず次回へ残す）
+    const captureAnchor = this.capture ? captureAnchorXz(this.capture) : null
+    const regionPos = this.capture ? null : takeRegionPos()
     const savedPos = accountProgress.position
     this.newSpawnPoint =
-      !regionPos && !validSavedPosition(savedPos) ? pickSpawnPoint() : null
+      !this.capture && !regionPos && !validSavedPosition(savedPos) ? pickSpawnPoint() : null
     const tileCenter =
+      captureAnchor ??
       regionPos ??
       (validSavedPosition(savedPos)
         ? { x: savedPos.x, z: savedPos.z }
@@ -992,7 +1139,9 @@ export class Game {
     // 地域再読み込みで残した継続状態があれば、ナビ・配達の目的地まわりも
     // 常駐させる（目的地エッジが常駐外だと経路探索が失敗するため）。
     // ここでは消さず、復元時に takeRegionResume で取り出す
-    const resumePeek = peekRegionResume(Date.now(), account.user?.userId ?? '')
+    const resumePeek = this.capture
+      ? null
+      : peekRegionResume(Date.now(), account.user?.userId ?? '')
     // ネットワーク取得と並行に、後段で要る取得を先に走らせる。
     // 従来はネットワーク→アセット→地形→setback→境界→出口が全部直列で、
     // 取得待ちだけで数秒積み上がっていた（普通のパソコンでも起動が重い一因）
@@ -1332,6 +1481,11 @@ export class Game {
 
     this.traffic = new TrafficRenderer(this.net)
     this.scene.add(this.traffic.root, this.remotes.root)
+    if (this.capture) {
+      // 撮影条件の再現性のため MOB・他プレイヤーは写さない（台数も0固定）
+      this.traffic.root.visible = false
+      this.remotes.root.visible = false
+    }
     // 信号機・中央分離帯警告灯は初回表示後の遅延読み込み（deferredTasks）
     // 案内標識・規制標識・カントリーサインの配置計画は初回表示後の遅延読み込み
     // （deferredTasks。常駐分＝粗グラフ全域＋近傍タイルの全エッジをなめるため、
@@ -1354,6 +1508,13 @@ export class Game {
     this.setupHeadlight()
     this.player.buildings = this.buildingCollider
     this.spawn()
+    if (this.capture) {
+      // 固定点撮影: 車アンカーの道路へ寄せる（料金なし。カメラは別に固定する）
+      this.placeCaptureCar()
+    } else if (!this.bench) {
+      // 現在地の場所カード（G12。読み込み画面が消えてから出る）
+      showPlaceCard('spawn', this.player.position.x, this.player.position.z, this.clock.label, this.serverWeather)
+    }
     // オドメーター・燃料の定期保存は現在位置と一緒にサーバーへ送る
     setGaugeSaver(() => this.savePosition())
 
@@ -1385,7 +1546,7 @@ export class Game {
     this.autopilot.signalControl = this.signalControl
     ui.startAutopilot = (t) => this.startAutopilot(t)
     this.setupRegionStream()
-    const pendingJump = takeRegionJump()
+    const pendingJump = this.capture ? null : takeRegionJump()
     if (pendingJump && this.net.edgeById(pendingJump.edgeId)) {
       // 手動リロード前に残ったジャンプ先。料金は未徴収なので通常どおり
       setTimeout(() => this.jumpTo(pendingJump), 0)
@@ -1393,7 +1554,7 @@ export class Game {
     // 地域再読み込み・手動リロードをまたいだ配達・ナビ等の復元。
     // 常駐外ジャンプが残っている場合はジャンプ先で案内を引き直すため、
     // ジャンプ実行より前に目的地をセットしておく（jumpTo は案内を消さない）
-    this.restoreRegionResume()
+    if (!this.capture) this.restoreRegionResume()
     ui.startNavigation = (t) => this.startNavigation(t)
     ui.navigationDest = () =>
       this.nav
@@ -1979,6 +2140,14 @@ export class Game {
         ? `[読み込み] 最終処理は60秒で打ち切りました（残作業${work}件。読み込み自体は裏で続けます）`
         : '[読み込み] 最終処理が完了しました',
     )
+    if (this.capture) {
+      // HUD を隠しているため、撮ってよい合図はコンソールに出す
+      console.info(
+        `[撮影] 周囲の生成が${tracker.timedOut ? '打ち切り（残作業あり）' : '落ち着きました'}。` +
+          `メモリ段階=${this.memoryStage} 画質=${this.capture.quality} ` +
+          `表示半径=${this.quality.viewDistance}m。2枚撮って動く部分を切り分けてください`,
+      )
+    }
   }
 
   /**
@@ -2877,11 +3046,19 @@ export class Game {
    * 地図でクリックした (x, z) の近くにある道路を探す（半径 300m 以内で一番近いもの）。
    * 高架と下の一般道が重なっているときは、少しだけ首都高を優先する。
    */
-  private findJump(x: number, z: number): JumpTarget | null {
+  private findJump(
+    x: number,
+    z: number,
+    roadKind: CaptureRoadKind = 'any',
+    radius = 300,
+  ): JumpTarget | null {
     let best: JumpTarget | null = null
     let bestScore = Infinity
     for (const e of this.net.edges) {
-      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > 300) continue
+      // 撮影モードの車アンカー用（通常の地図ジャンプは any・半径300mのまま）
+      if (roadKind === 'motorway' && e.kind !== 'motorway') continue
+      if (roadKind === 'surface' && e.kind === 'motorway') continue
+      if (Math.hypot(e.cx - x, e.cz - z) - e.radius > radius) continue
       for (let i = 0; i < e.pointCount - 1; i++) {
         const ax = e.xs[i], az = e.zs[i]
         const sx = e.xs[i + 1] - ax, sz = e.zs[i + 1] - az
@@ -2891,7 +3068,7 @@ export class Game {
         const px = ax + sx * t, pz = az + sz * t
         const d = Math.hypot(x - px, z - pz)
         const score = d - (e.kind === 'motorway' ? 6 : 0) - (e.kind === 'service' ? -4 : 0)
-        if (d > 300 || score >= bestScore) continue
+        if (d > radius || score >= bestScore) continue
         bestScore = score
         const name = e.name || e.ref || (e.kind === 'motorway' ? '首都高速' : '一般道')
         best = { edgeId: e.id, s: e.cum[i] + Math.sqrt(l2) * t, x: px, z: pz, name, distance: d }
@@ -3007,6 +3184,12 @@ export class Game {
     // 周りの読み込み中心も移動先へ寄せておき、次フレームで17系統を
     // 一斉に消化する「テレポート直後の重さ」を出さない
     this.jumpRampAt = this.time
+    // 移動先の景色で濡れ路面反射を撮り直す（前の場所の映り込みを残さない）
+    this.wetForceCapture = true
+    // ジャンプ先の場所カード（G12。ベンチ等の内部移動 free では出さない）
+    if (!free && !this.capture) {
+      showPlaceCard('jump', this.player.position.x, this.player.position.z, this.clock.label, this.serverWeather)
+    }
     this.streamCx = this.player.position.x
     this.streamCz = this.player.position.z
     this.streamRequeue = false
@@ -3804,7 +3987,7 @@ export class Game {
   }
 
   private savePosition = (): void => {
-    if (this.bench) return // ベンチマーク中の位置で再開位置を上書きしない
+    if (this.bench || this.capture) return // ベンチマーク・撮影中の位置で再開位置を上書きしない
     // 現在位置・オドメーター・燃料はサーバーDBへ保存する（localStorage には保存しない）
     const p = this.player.position
     sendProgress({
@@ -3824,6 +4007,7 @@ export class Game {
    */
   private spawn(): void {
     this.gauges.setInitial(accountProgress.fuel, accountProgress.odometerKm)
+    if (this.capture) return // 車アンカーへの配置は placeCaptureCar が行う
     const region = takeRegionPos()
     if (region) {
       this.player.placeAt(region.x, region.y, region.z, region.h)
@@ -3930,7 +4114,9 @@ export class Game {
     this.smaa = null
     this.dof = null
     this.sharpen = null
-    // postFx 0（低画質）は効果なし。内部の解像度で描いて、拡大＋輪郭くっきりだけかける
+    // postFx 0（低・中画質）は色調グレードのみ（G1。時刻位相の暖/冷分離は
+    // 全画質で効かせる）。素の OutputPass の代わりに融合パスを1枚通すだけで、
+    // パス数・描画先は増えない。周辺減光・粒子感等は fxLevel で止める
     const light = this.quality.postFx < 1 || !this.quality.bloom
     // 描画先は最初から内部解像度で確保する。表示サイズで作って直後の
     // resize(true) で当て直すと、確保し直しが1回余分に走る
@@ -3965,7 +4151,9 @@ export class Game {
     composerInternals._height = cssSize.y
     this.composer.addPass(new RenderPass(this.scene, this.camera))
     if (light) {
-      this.composer.addPass(new OutputPass())
+      this.grade = new OutputGradePass()
+      this.grade.uniforms.fxLevel.value = this.quality.postFx
+      this.composer.addPass(this.grade)
       this.sharpen = new ShaderPass(SharpenShader)
       this.composer.addPass(this.sharpen)
       precompilePassMaterials(this.renderer, this.composer.passes)
@@ -4134,6 +4322,7 @@ export class Game {
   /** 自分の画面の天気（設定で晴れ固定なら晴れ。サーバーの天気そのものは変えない） */
   private effectiveWeather(): WeatherKind {
     if (this.bench) return 'clear' // ベンチマークは晴れ固定
+    if (this.capture) return weatherBlends(this.capture).gameWeather
     return settings.alwaysClear ? 'clear' : this.serverWeather
   }
 
@@ -4220,21 +4409,24 @@ export class Game {
     }
     conn.onPlayersMeta = (list) => this.remotes.setMeta(list)
     // 時刻：オンラインはサーバーに合わせる。オフラインは設定の時刻から
-    if (!url) {
+    if (this.capture) {
+      this.clock.setHour(this.capture.hour, 0, true)
+      this.displayHour = this.capture.hour
+    } else if (!url) {
       this.clock.setHour(settings.offlineHour, rateFromDayMinutes(settings.offlineDayMinutes))
     }
     conn.onTime = (hour, rate) => {
-      if (this.bench) return // ベンチマーク中は昼12時固定
+      if (this.bench || this.capture) return // ベンチマーク・撮影中は時刻固定
       // 初回同期だけ即座に合わせ、再接続・管理者変更は表示を滑らかに寄せる
       this.clock.sync(hour, rate, !this.timeSynced)
       this.timeSynced = true
     }
     conn.onWind = (w) => {
-      if (this.bench) return // ベンチマーク中は風なし固定
+      if (this.bench || this.capture) return // ベンチマーク・撮影中は風なし固定
       this.windTarget = w
     }
     conn.onWeather = (w) => {
-      if (this.bench) return // ベンチマーク中は晴れ固定
+      if (this.bench || this.capture) return // ベンチマーク・撮影中は天候固定
       this.serverWeather = w
     }
     conn.onStatus = (status, myId, detail) => {
@@ -4248,7 +4440,7 @@ export class Game {
 
   /** 設定画面で変更されたときに呼ぶ */
   applySettings(what: 'quality' | 'memory' | 'server' | 'plate' | 'traffic' | 'time'): void {
-    if (!this.player || this.bench) return
+    if (!this.player || this.bench || this.capture) return // 撮影中は条件を変えない
     if (what === 'time') {
       // サーバーにつないでいるときはサーバーの時刻が優先
       if (this.conn?.mode === 'offline') {
@@ -4349,6 +4541,7 @@ export class Game {
   // 終了・中断したら元の位置・車種・カメラ・接続・設定に戻す（採用時は画質だけ変わる）。
 
   private startBenchmark(): string | null {
+    if (this.capture) return '撮影モード中はベンチマークを開始できません'
     if (delivery.active) return '配達受注中はベンチマークを開始できません（配達をキャンセルしてください）'
     if (this.bench) return 'ベンチマーク実行中です'
     // 劣化中だと計測条件が変わるため、段階を戻してから測る
@@ -4544,16 +4737,25 @@ export class Game {
     if (this.quality.reflectionSize > 0) {
       this.reflection = new CarReflection(this.quality.reflectionSize, this.quality.reflectionFaces)
     }
-    // 雨の路面反射（低・中ではなし。高は512・170m四方、最高は1024・260m四方）
-    if (this.wetReflection) {
-      this.scene.remove(this.wetReflection.root)
-      this.wetReflection.dispose()
-      this.wetReflection = null
-    }
-    if (this.quality.wetReflectionSize > 0) {
+    // 雨の路面反射（低・中ではなし。高は512・170m四方、最高は1024・260m四方。
+    // G3: 高・最高では車だけでなく空・近くの建物・街路樹も映す。
+    // 画質変更では作り直さず resize で大きさだけ替える）
+    if (this.quality.wetReflectionSize <= 0) {
+      if (this.wetReflection) {
+        this.scene.remove(this.wetReflection.root)
+        this.wetReflection.dispose()
+        this.wetReflection = null
+      }
+    } else if (this.wetReflection) {
+      const extent = this.quality.wetReflectionSize >= 1024 ? 260 : 170
+      if (this.wetReflection.resize(this.quality.wetReflectionSize, extent)) {
+        this.wetForceCapture = true
+      }
+    } else {
       const extent = this.quality.wetReflectionSize >= 1024 ? 260 : 170
       this.wetReflection = new WetRoadReflection(this.quality.wetReflectionSize, extent)
       this.scene.add(this.wetReflection.root)
+      this.wetForceCapture = true
     }
     // 水面の平面反射（高は512を3フレームに1回、最高は1024を2フレームに1回。
     // 撮るのは水域の近くにいるときだけなので、陸地では負荷ゼロ）
@@ -4570,6 +4772,7 @@ export class Game {
 
   // ---- ドラッグで視点を回す ----
   private onPointerDown = (e: PointerEvent): void => {
+    if (this.capture) return // 撮影中はドラッグで視点を動かさない
     if (this.dragId !== -1) return
     this.dragId = e.pointerId
     this.dragSign = -1 // マウスもタッチも、ドラッグした向きに視点が向く
@@ -4857,7 +5060,7 @@ export class Game {
    * 復元時にサーバーの現在仕事と照合する。
    */
   private snapshotRegionResume = (): void => {
-    if (this.bench || !this.player || this.disposed) return
+    if (this.bench || this.capture || !this.player || this.disposed) return
     const point = (pt: DeliveryPoint) => ({
       x: pt.x, y: pt.y, z: pt.z, edgeId: pt.edgeId, s: pt.s,
       name: pt.name, address: pt.address ?? '',
@@ -5673,7 +5876,13 @@ export class Game {
     const freezeLower = this.finalLoading !== null
       || this.time - this.jumpRampAt < 3
       || uncapped > capRatio * 1.01
-    if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null, { freezeLower })) this.resize()
+    if (this.capture) {
+      // 撮影中は動的解像度を止めて scale=1 固定（解像度が条件に混ざらないように）
+      if (this.dynRes.scale !== 1) {
+        this.dynRes.scale = 1
+        this.resize()
+      }
+    } else if (this.dynRes.update(rawDt * 1000, this.quality, this.dynamicMaxScale(), this.gpuTimer?.emaMs ?? null, { freezeLower })) this.resize()
     // メモリ予算チェック（7.5秒ごと。ヒープとジオメトリ／テクスチャ数を見る）
     this.memoryCheckIn -= rawDt
     if (this.memoryCheckIn <= 0) {
@@ -6038,16 +6247,27 @@ export class Game {
     }
 
     // 天候（サーバーが決めた天気。変わっても数秒かけて移る。路面は雨が止んでもしばらく濡れている）
-    const weather = this.effectiveWeather()
-    const cloudTarget = weather === 'clear' ? 0 : weather === 'cloudy' ? 0.72 : 1
-    const rainTarget = weather === 'rain' ? 1 : 0
-    const blendK = 1 - Math.exp(-dt * 0.45)
-    this.cloudBlend += (cloudTarget - this.cloudBlend) * blendK
-    this.rainBlend += (rainTarget - this.rainBlend) * blendK
-    const wetTarget = Math.max(this.rainBlend, weather === 'rain' ? 1 : 0)
-    this.wetBlend += (wetTarget - this.wetBlend) * (1 - Math.exp(-dt * (wetTarget > this.wetBlend ? 0.5 : 0.06)))
-    if (weather === 'rain') this.weatherFx.setCount(this.quality.rainParticles)
-    else if (this.rainBlend < 0.02) this.weatherFx.setCount(0)
+    if (this.capture) {
+      // 撮影中はブレンドを毎フレーム固定する（1回入れるだけでは
+      // after-rain の濡れが乾く方向へ戻り、雲量も目標へ寄ってしまう）
+      const blends = weatherBlends(this.capture)
+      this.serverWeather = blends.gameWeather
+      this.cloudBlend = blends.cloudBlend
+      this.rainBlend = blends.rainBlend
+      this.wetBlend = blends.wetBlend
+      this.weatherFx.setCount(this.rainBlend > 0 ? this.quality.rainParticles : 0)
+    } else {
+      const weather = this.effectiveWeather()
+      const cloudTarget = weather === 'clear' ? 0 : weather === 'cloudy' ? 0.72 : 1
+      const rainTarget = weather === 'rain' ? 1 : 0
+      const blendK = 1 - Math.exp(-dt * 0.45)
+      this.cloudBlend += (cloudTarget - this.cloudBlend) * blendK
+      this.rainBlend += (rainTarget - this.rainBlend) * blendK
+      const wetTarget = Math.max(this.rainBlend, weather === 'rain' ? 1 : 0)
+      this.wetBlend += (wetTarget - this.wetBlend) * (1 - Math.exp(-dt * (wetTarget > this.wetBlend ? 0.5 : 0.06)))
+      if (weather === 'rain') this.weatherFx.setCount(this.quality.rainParticles)
+      else if (this.rainBlend < 0.02) this.weatherFx.setCount(0)
+    }
 
     // トンネルの明暗順応（今いる道路がトンネルかどうか。出入口の天井のない掘割は外とみなす）
     const on = this.player.hit
@@ -6057,7 +6277,8 @@ export class Game {
     // 時刻と明るさ（サーバーの時計は裏で進め続け、「昼にする」設定のときだけ見た目の時刻を12時に寄せる。
     // HUD の時計と時間帯の規制はサーバーの時刻のまま。表示時刻の補間は GameClock 内で、
     // 同期補正・再接続・タブ復帰でも跳ばない。タブ復帰の経過を捨てないよう rawDt を渡す）
-    this.clock.setDisplayOverride(!this.bench && settings.alwaysDay ? 12 : null)
+    if (this.capture) this.clock.setHour(this.capture.hour, 0, true)
+    this.clock.setDisplayOverride(!this.bench && !this.capture && settings.alwaysDay ? 12 : null)
     this.clock.update(rawDt)
     this.displayHour = this.clock.displayHour
     const sky = computeSky(this.displayHour, this.sky, this.cloudBlend, this.rainBlend)
@@ -6125,6 +6346,8 @@ export class Game {
       u.time.value = this.time
       u.night.value = sky.night
       u.sunset.value = sky.sunset
+      // 曇天では夕焼けの暖色寄せ・ブルーアワーを弱める（G1）
+      u.cloud.value = this.cloudBlend
       u.vignette.value = 0.4 + 0.14 * sky.night + 0.12 * this.tunnelBlend
       u.speedBlur.value = Math.min(1, Math.max(0, (Math.abs(this.player.speed) - 22) / 45))
       // 太陽の画面位置（レンズフレア用。画面外・背後・曇り・トンネルでは消える）
@@ -6290,23 +6513,53 @@ export class Game {
       setBodyEnvMap(this.reflection.texture)
     }
 
-    // 雨で濡れた路面への車の映り込み（高・最高のみ。最高は毎フレーム、高は2フレームに1回撮る）。
+    // 雨で濡れた路面への映り込み（高・最高のみ。G3: 車に加えて空・近くの
+    // 建物の塊・大型施設・ランドマーク・街路樹も映す。撮る間隔・近距離
+    // ゲート・追加描画命令の上限は wetRoadReflectionPolicy.ts が決め、
+    // 高は3フレームに1回・最高は2フレームに1回が最小間隔になる）。
     // 濃さは路面の濡れ具合に連動するので、雨が止んで乾くにつれて消える
     if (this.wetReflection) {
-      const interval = this.quality.wetReflectionSize >= 1024 ? 1 : 2
-      if (this.wetBlend > 0.01 && this.frameNo % interval === interval - 1) {
+      if (this.wetBlend > 0.01) {
+        const sources = this.wetSources
+        sources.length = 0
+        const pushSource = (
+          object: THREE.Object3D,
+          kind: WetReflectionSource['kind'],
+          filterByTag = false,
+        ) => {
+          let src = this.wetSourcePool[sources.length]
+          if (!src) this.wetSourcePool.push((src = { object, kind }))
+          src.object = object
+          src.kind = kind
+          src.filterByTag = filterByTag
+          sources.push(src)
+        }
+        pushSource(this.env.sky, 'sky')
+        pushSource(this.buildings.root, 'building')
+        if (this.largeFacilities) pushSource(this.largeFacilities.group, 'building')
+        if (this.landmarks) pushSource(this.landmarks.group, 'building')
+        // 小物と街路樹が混ざるため、樹木・生垣の印が付いた物だけを映す
+        if (this.props) pushSource(this.props.group, 'tree', true)
+        pushSource(this.player.object, 'car')
+        pushSource(this.traffic.root, 'car')
+        pushSource(this.remotes.root, 'car')
         this.gpuTimer?.begin()
-        this.wetReflection.update(
-          this.renderer,
-          this.scene,
-          this.camera,
-          p,
-          [this.player.object, this.traffic.root, this.remotes.root],
-          this.wetBlend,
-          sky.night,
-          this.time,
-        )
-        this.gpuTimer?.end()
+        try {
+          this.wetReflection.update(
+            this.renderer,
+            this.scene,
+            this.camera,
+            p,
+            [this.player.object, this.traffic.root, this.remotes.root],
+            this.wetBlend,
+            sky.night,
+            this.time,
+            { sources, frameNo: this.frameNo, forceCapture: this.wetForceCapture },
+          )
+        } finally {
+          this.gpuTimer?.end()
+          this.wetForceCapture = false
+        }
       } else {
         this.wetReflection.setStrength(this.wetBlend, sky.night, this.time, p)
       }
@@ -6525,6 +6778,26 @@ export class Game {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3)
       this.camera.updateProjectionMatrix()
     }
+    if (this.capture) {
+      // 固定点撮影: カメラを車から切り離して条件どおりに固定する
+      // （ドラッグ復帰・衝突揺れ・速度連動FOVはここで上書きされる）。
+      // 高さは車アンカー路面（車を置いたエッジの高さ）からの cameraHeightM
+      const cap = this.capture
+      const xz = captureCameraXz(cap)
+      const dir = captureLookDirection(cap)
+      this.camera.position.set(xz.x, this.player.position.y + cap.cameraHeightM, xz.z)
+      this.camPos.copy(this.camera.position)
+      this.camLook.set(
+        xz.x + dir.x * 100,
+        this.camera.position.y + dir.y * 100,
+        xz.z + dir.z * 100,
+      )
+      this.camera.lookAt(this.camLook)
+      if (this.camera.fov !== cap.fovDeg) {
+        this.camera.fov = cap.fovDeg
+        this.camera.updateProjectionMatrix()
+      }
+    }
   }
 
   /** 自動運転に渡す障害物（MOB＋他プレイヤー）。配列は使い回す */
@@ -6605,6 +6878,9 @@ export class Game {
     }
     hud.problem = this.buildings.problem
     hud.clock = this.clock.label
+    // 場所・時刻・天気の常時表示（G12。天気はサーバーの天気で、
+    // 「晴れ固定」でも表示はサーバー側のまま。住所引きは間引かれる）
+    updatePlaceHud(this.player.position.x, this.player.position.z, this.serverWeather)
 
     const kmh = this.player.speed * 3.6
     hud.speedKmh = Math.round(Math.abs(kmh))
@@ -6639,8 +6915,14 @@ export class Game {
   }
 
   dispose(): void {
+    // 場所HUDのカード・タイマーを残さない（G12）
+    resetPlaceHud()
+    const wasCapture = this.capture !== null
+    // 撮影モードの後片付け（HUD表示と設定パッチを元へ戻す。G13）
+    this.endCaptureMode()
     // プレイ画面を離れて戻ってきたときも配達・ナビ等を継続できるよう残す
-    this.snapshotRegionResume()
+    // （撮影中の位置・状態は残さない）
+    if (!wasCapture) this.snapshotRegionResume()
     this.myHorn.stop()
     this.myReverseBeeper.stop()
     this.mobHorn.stop()
@@ -6648,7 +6930,7 @@ export class Game {
     this.otherEngineSounds.stop()
     this.windSound.stop()
     this.rainSound.stop()
-    this.savePosition()
+    if (!wasCapture) this.savePosition()
     // プレイ終了は正常終了としてセッションフラグを消す
     window.removeEventListener('pageshow', this.onPageShowPlaySession)
     this.endPlaySession()

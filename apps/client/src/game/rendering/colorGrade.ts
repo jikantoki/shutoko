@@ -20,30 +20,93 @@
 export type Rgb = readonly [number, number, number]
 
 /**
- * グレード定数（2026-12-25、Muse45 で1回だけ再調整）。
- * 変更前は saturation 1.09 / contrastMix 0.16 で、最終段の
- * クランプがなかった。固定シーンのプローブ実測（合成）で
- * - 夕方の灯具芯が 1.010 まで振り切り、純黒の赤成分が -0.010 と
- *   表示範囲 [0,1] の外へ出て後段 SMAA / Sharpen へ渡っていた
- * - 空と霧の境界の色差がグレードで増幅されていた
- *   （夕方 最大0.084 → 0.090、夜 0.039 → 0.045）
- * ため、彩度とコントラストを少し戻し、最後に [0,1] へ丸める。
- * 黒い自車の中間調はわずかに持ち上がり、白い看板はわずかに下がる。
+ * グレード定数（昼の基準値。2026-12-26 G1 で時刻位相依存へ拡張）。
+ *
+ * G1 の意図: 低い暖色の太陽光（明部の暖色）と青い環境光（暗部の青寄せ）の
+ * 分離を、夕方に最も強く、昼はほぼ中立、夜は黒を潰さない範囲で弱くする。
+ * 位相は太陽高度から DayNight.ts が作る night / sunset 係数で表すため、
+ * 季節で日の出・日没・南中高度が変わっても（P1）同じ高度で同じ色になる。
+ * 朝焼けと夕焼けは高度が同じなら同じグレード（方位では変えない）。
+ * 彩度・コントラストの増幅は空と霧の境界差を legacy 以下に保つ範囲に抑え、
+ * 分離の主役はスプリットトーンと明部ショルダー（白飛び前の圧縮）に置く。
  */
 export const GRADE = {
-  /** 彩度の倍率（表示参照空間） */
-  saturation: 1.05,
-  /** smoothstep 型コントラストの混ぜ率 */
-  contrastMix: 0.12,
-  /** 暗部の色寄せ（青緑） */
-  shadowTint: [-0.006, 0.004, 0.01] as Rgb,
-  /** 明部の色寄せ（暖色。夕方は sunset 係数で強まる） */
-  highlightTint: [0.012, 0.004, -0.006] as Rgb,
-  /** 夜の暗部の青寄せ */
+  /** 昼の彩度の倍率（表示参照空間） */
+  saturation: 1.04,
+  /** 昼の smoothstep 型コントラストの混ぜ率 */
+  contrastMix: 0.11,
+  /** 昼の暗部の色寄せ（わずかに青） */
+  shadowTint: [-0.003, 0.001, 0.005] as Rgb,
+  /** 昼の明部の色寄せ（わずかに暖色） */
+  highlightTint: [0.005, 0.002, -0.003] as Rgb,
+  /** 夜の暗部の青寄せ（shadowTint の夜分と合算される） */
   nightTint: [-0.004, 0, 0.01] as Rgb,
   /** 粒子感の振幅 */
   grain: 0.016,
+  /** 明部ショルダーの膝（表示参照値。これより上をなだらかに圧縮する） */
+  shoulderKnee: 0.77,
 } as const
+
+/**
+ * 位相パラメータの係数。CPU 参照実装と GLSL（outputGradePass.ts）は
+ * この表だけを共有し、数式の形も両者で同じに保つ。
+ * warm = 夕焼け・朝焼けの暖かさ、blueHour = 日没後・日の出前の青さ。
+ */
+export const GRADE_TUNING = {
+  /** warm を night で弱める率（沈んだ後は暖色を残しすぎない） */
+  warmNightDamp: 0.55,
+  /** 曇天で warm を弱める率（曇りの夕方は橙に寄せない） */
+  warmCloudDamp: 0.65,
+  /** 曇天で blueHour を弱める率 */
+  blueHourCloudDamp: 0.5,
+  saturationWarm: 0.035,
+  saturationBlueHour: 0.01,
+  saturationNight: -0.02,
+  /** 曇天の昼の彩度低下（灰色の空に合わせる） */
+  saturationCloudDay: -0.025,
+  contrastWarm: 0.045,
+  contrastBlueHour: 0.01,
+  /** 夜はコントラストを下げ、路面の黒潰れを避ける */
+  contrastNight: -0.035,
+  shoulderBase: 0.15,
+  shoulderWarm: 0.24,
+  shoulderBlueHour: 0.09,
+  shoulderNight: 0.1,
+  shadowWarm: [-0.008, -0.001, 0.01] as Rgb,
+  shadowBlueHour: [-0.005, 0, 0.004] as Rgb,
+  shadowNight: [-0.002, 0, 0.004] as Rgb,
+  highlightWarm: [0.029, 0.004, -0.017] as Rgb,
+  highlightBlueHour: [0.004, 0.001, -0.004] as Rgb,
+  highlightNight: [0.005, 0.002, -0.001] as Rgb,
+  /** 暗部の持ち上げ（黒潰れ防止。青寄りで夜の路面の段差を残す） */
+  liftBase: [0.0012, 0.0014, 0.0016] as Rgb,
+  liftWarm: [0.0008, 0.001, 0.0012] as Rgb,
+  liftBlueHour: [0.002, 0.0024, 0.0016] as Rgb,
+  liftNight: [0.0025, 0.003, 0.002] as Rgb,
+} as const
+
+export interface GradePhaseInput {
+  /** 0 = 昼、1 = 夜（DayNight.ts の sky.night） */
+  night: number
+  /** 夕焼け・朝焼けの強さ 0〜1（sky.sunset） */
+  sunset: number
+  /** 雲量 0〜1（省略時 0 = 快晴として扱う） */
+  cloud?: number
+}
+
+export interface GradeParams {
+  /** 夕焼け・朝焼けの暖かさ 0〜1 */
+  warm: number
+  /** ブルーアワーの青さ 0〜1（night の中間で最大） */
+  blueHour: number
+  saturation: number
+  contrastMix: number
+  /** 明部ショルダーの圧縮率 0〜1 */
+  shoulder: number
+  shadowTint: [number, number, number]
+  highlightTint: [number, number, number]
+  lift: [number, number, number]
+}
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
 const smoothstep = (a: number, b: number, x: number): number => {
@@ -51,6 +114,94 @@ const smoothstep = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t)
 }
 const luminance = (c: Rgb): number => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+/** 5次スムースステップ（DayNight.ts の smoother と同じ形） */
+const smootherstep = (a: number, b: number, x: number): number => {
+  const t = clamp01((x - a) / (b - a))
+  return t * t * t * (t * (t * 6 - 15) + 10)
+}
+const finite01 = (v: number | undefined): number =>
+  v !== undefined && Number.isFinite(v) ? clamp01(v) : 0
+
+/**
+ * 太陽高度（度）から DayNight.ts と同じ night / sunset 係数を作る。
+ * 本番は sky.night / sky.sunset をそのまま uniform へ渡すため不要だが、
+ * 代表高度での検証と、高度から直接グレードを決めたい呼び出し側のために置く。
+ */
+export function skyPhaseForSunElevation(sunElevationDeg: number): {
+  night: number
+  sunset: number
+} {
+  const el = Number.isFinite(sunElevationDeg) ? sunElevationDeg : 35
+  return {
+    night: 1 - smootherstep(-9, -1, el),
+    sunset: smootherstep(-7, 1, el) * (1 - smootherstep(3, 14, el)),
+  }
+}
+
+const mixTint = (
+  base: Rgb,
+  warmDelta: Rgb,
+  blueHourDelta: Rgb,
+  nightDelta: Rgb,
+  warm: number,
+  blueHour: number,
+  night: number,
+): [number, number, number] => [
+  base[0] + warmDelta[0] * warm + blueHourDelta[0] * blueHour + nightDelta[0] * night,
+  base[1] + warmDelta[1] * warm + blueHourDelta[1] * blueHour + nightDelta[1] * night,
+  base[2] + warmDelta[2] * warm + blueHourDelta[2] * blueHour + nightDelta[2] * night,
+]
+
+/**
+ * 時刻位相からグレードパラメータを決める（G1）。
+ * 代表値（快晴）: 昼（高度35度）彩度1.040/コントラスト0.110、
+ * 夕方（2度）1.075/0.155＋明部暖色・暗部青の分離最大、
+ * 薄明（-4度）1.051/0.119＋青い暗部と残照の明部、
+ * 夜（-15度）1.020/0.075＋暗部リフトで黒を潰さない。
+ * すべて night / sunset / cloud の連続関数で、段階切替はない。
+ */
+export function gradeParamsForPhase(input: GradePhaseInput): GradeParams {
+  const night = finite01(input.night)
+  const sunset = finite01(input.sunset)
+  const cloud = finite01(input.cloud)
+  const t = GRADE_TUNING
+  const warm = clamp01(sunset * (1 - t.warmNightDamp * night)) * (1 - t.warmCloudDamp * cloud)
+  const blueHour = clamp01(4 * night * (1 - night)) * (1 - t.blueHourCloudDamp * cloud)
+  return {
+    warm,
+    blueHour,
+    saturation:
+      GRADE.saturation +
+      t.saturationWarm * warm +
+      t.saturationBlueHour * blueHour +
+      t.saturationNight * night +
+      t.saturationCloudDay * cloud * (1 - night),
+    contrastMix:
+      GRADE.contrastMix + t.contrastWarm * warm + t.contrastBlueHour * blueHour + t.contrastNight * night,
+    shoulder:
+      t.shoulderBase +
+      t.shoulderWarm * warm +
+      t.shoulderBlueHour * blueHour +
+      t.shoulderNight * night * (1 - warm),
+    shadowTint: mixTint(GRADE.shadowTint, t.shadowWarm, t.shadowBlueHour, t.shadowNight, warm, blueHour, night),
+    highlightTint: mixTint(
+      GRADE.highlightTint,
+      t.highlightWarm,
+      t.highlightBlueHour,
+      t.highlightNight,
+      warm,
+      blueHour,
+      night,
+    ),
+    lift: mixTint(t.liftBase, t.liftWarm, t.liftBlueHour, t.liftNight, warm, blueHour, night),
+  }
+}
+
+/** 太陽高度（度）と雲量から直接グレードパラメータを決める */
+export function gradeParamsForSunElevation(sunElevationDeg: number, cloud = 0): GradeParams {
+  return gradeParamsForPhase({ ...skyPhaseForSunElevation(sunElevationDeg), cloud })
+}
 
 /**
  * three.js の ACESFilmicToneMapping（ShaderChunk tonemapping_pars_fragment）
@@ -89,12 +240,12 @@ export function sampleOutputRgb(linear: Rgb, exposure: number): [number, number,
   return srgbOetfRgb(acesFilmicRgb(linear, exposure))
 }
 
-export interface GradeOptions {
-  /** 0 = 昼、1 = 夜 */
-  night: number
-  /** 夕焼けの強さ 0〜1 */
-  sunset: number
-  /** ポストプロセス段階（2以上で色調が効く） */
+export interface GradeOptions extends GradePhaseInput {
+  /**
+   * ポストプロセス段階（quality.postFx）。
+   * 色調そのものは全段階で効く（低・中も同じ1パスで受ける想定）。
+   * 周辺減光と粒子感は段階1以上、色収差・フレアは2以上（GLSL 側）。
+   */
   fxLevel: number
   /** 周辺減光の係数（画面中心では 1 - r2 * vignette の r2 = 0） */
   vignetteFactor?: number
@@ -105,35 +256,48 @@ export interface GradeOptions {
 /**
  * グレード本体（色収差・速度ブラー・フレアのタップを除く点演算）。
  * 入力は sampleOutputRgb 済みの表示参照色。出力は [0,1] に丸める。
+ * 順序: 彩度 → コントラスト → 明部ショルダー → スプリットトーン＋リフト
+ * → 周辺減光（段階1以上）→ 夜の青寄せ → 粒子感（段階1以上）。
+ * ショルダーを色寄せの前に置くことで、暖色に寄せても赤が先に
+ * 振り切れて白へ潰れる前に圧縮され、明部の暖/冷分離が残る。
  */
 export function applyGradeRgb(input: Rgb, opts: GradeOptions): [number, number, number] {
+  const params = gradeParamsForPhase(opts)
   let col: [number, number, number] = [input[0], input[1], input[2]]
-  if (opts.fxLevel >= 2) {
-    const lum0 = luminance(col)
-    col = col.map((v) => lum0 + (v - lum0) * GRADE.saturation) as [number, number, number]
-    col = col.map((v) => v + (v * v * (3 - 2 * v) - v) * GRADE.contrastMix) as [
-      number,
-      number,
-      number,
-    ]
-    const shadow = 1 - smoothstep(0, 0.45, lum0)
-    const highlight = smoothstep(0.55, 1, lum0) * (0.4 + opts.sunset)
-    col = [
-      col[0] + GRADE.shadowTint[0] * shadow + GRADE.highlightTint[0] * highlight,
-      col[1] + GRADE.shadowTint[1] * shadow + GRADE.highlightTint[1] * highlight,
-      col[2] + GRADE.shadowTint[2] * shadow + GRADE.highlightTint[2] * highlight,
-    ]
+  const lum0 = luminance(col)
+  col = col.map((v) => lum0 + (v - lum0) * params.saturation) as [number, number, number]
+  col = col.map((v) => v + (v * v * (3 - 2 * v) - v) * params.contrastMix) as [
+    number,
+    number,
+    number,
+  ]
+  const knee = GRADE.shoulderKnee
+  col = col.map((v) => {
+    const s = smoothstep(knee, 1.05, v)
+    return v - params.shoulder * s * s * Math.max(v - knee, 0)
+  }) as [number, number, number]
+  const shadow = 1 - smoothstep(0, 0.45, lum0)
+  const highlight = smoothstep(0.55, 1, lum0)
+  col = [
+    col[0] + params.shadowTint[0] * shadow + params.highlightTint[0] * highlight + params.lift[0] * shadow * shadow,
+    col[1] + params.shadowTint[1] * shadow + params.highlightTint[1] * highlight + params.lift[1] * shadow * shadow,
+    col[2] + params.shadowTint[2] * shadow + params.highlightTint[2] * highlight + params.lift[2] * shadow * shadow,
+  ]
+  if (opts.fxLevel >= 1) {
+    const vignetteFactor = opts.vignetteFactor ?? 1
+    col = col.map((v) => v * vignetteFactor) as [number, number, number]
   }
-  const vignetteFactor = opts.vignetteFactor ?? 1
-  col = col.map((v) => v * vignetteFactor) as [number, number, number]
   const lum = luminance(col)
-  const nightBand = opts.night * (1 - smoothstep(0, 0.35, lum))
+  const nightBand = finite01(opts.night) * (1 - smoothstep(0, 0.35, lum))
   col = [
     col[0] + GRADE.nightTint[0] * nightBand,
     col[1] + GRADE.nightTint[1] * nightBand,
     col[2] + GRADE.nightTint[2] * nightBand,
   ]
-  const grain = (opts.grainValue ?? 0) * GRADE.grain * (0.35 + 0.65 * opts.night) * (1 - lum * 0.7)
+  const grain =
+    opts.fxLevel >= 1
+      ? (opts.grainValue ?? 0) * GRADE.grain * (0.35 + 0.65 * finite01(opts.night)) * (1 - lum * 0.7)
+      : 0
   col = col.map((v) => clamp01(v + grain)) as [number, number, number]
   return col
 }

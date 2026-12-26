@@ -10,6 +10,7 @@ import GaugeSport from './GaugeSport.vue'
 import ViolationDialog from './ViolationDialog.vue'
 import ChatHistoryDialog from './ChatHistoryDialog.vue'
 import DeliveryPanel from './DeliveryPanel.vue'
+import PlaceHud from './PlaceHud.vue'
 import PlayerName from './PlayerName.vue'
 import { violationFeed } from '../game/violations.ts'
 import { chat } from '../game/chat.ts'
@@ -125,6 +126,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
 </script>
 
 <template>
+  <!-- 場所・時刻・天気（左上）とスポーン／ジャンプ時の場所カード（G12） -->
+  <PlaceHud />
   <!--
     左下は下から、従来表示パネル・事故違反歴／チャット履歴ボタン（横並び）・違反チャットの順に積む。
     違反チャットは違反・事故やコイン消費（ホーン1回1コイン）のたびに1行増え、30秒で消える（violations.ts）。
@@ -181,7 +184,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
       <button type="button" class="hud-button" @click="showChatHistory = true">チャットの履歴を見る</button>
     </div>
     <div class="speed" :class="{ over: hud.overSpeed }">
-    <div class="road"><span class="clock">{{ hud.clock }}</span>{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
+    <!-- 時刻は左上の場所・時刻・天気表示（PlaceHud）へ移したので、ここは道路名と風だけ -->
+    <div class="road">{{ hud.roadName }}<span v-if="hud.wind" class="wind">風 {{ hud.wind }}</span></div>
     <div class="kmh">
       <span class="num">{{ hud.speedKmh }}</span><span class="unit">km/h</span><span class="gear">{{ hud.gear }}</span><span class="rpm">{{ hud.rpm.toLocaleString() }} rpm</span>
     </div>
@@ -551,12 +555,6 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   font-size: 12px;
   color: #9fc3e0;
   margin-left: 10px;
-}
-.clock {
-  color: #e8ecf5;
-  font-weight: 700;
-  margin-right: 8px;
-  font-variant-numeric: tabular-nums;
 }
 .kmh {
   display: flex;
@@ -956,10 +954,11 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   max-width: 420px;
   overflow-wrap: anywhere;
 }
+/* 左上の場所・時刻・天気ピル（PlaceHud、高さ約34px）の下に出す */
 .stats {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  left: 12px;
+  top: calc(max(12px, env(safe-area-inset-top)) + 44px);
+  left: max(12px, env(safe-area-inset-left));
   font-size: 12px;
   line-height: 1.6;
   background: rgba(8, 10, 18, 0.55);
@@ -999,7 +998,8 @@ const camLabel = { chase: '後方', far: '後方（遠）', hood: 'ボンネッ�
   .chat-box input { font-size: 14px; padding: 7px 9px; }
   .chat-note { font-size: 11px; }
   .stats {
-    top: max(8px, env(safe-area-inset-top));
+    /* 場所・時刻・天気ピル（高さ約29px）の下 */
+    top: calc(max(8px, env(safe-area-inset-top)) + 37px);
     left: max(8px, env(safe-area-inset-left));
     font-size: 10.5px;
     line-height: 1.45;
