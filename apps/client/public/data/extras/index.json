@@ -704,23 +704,18 @@
    ]
   },
   "barrier": {
-   "count": 67193,
+   "count": 9116,
    "kinds": {
-    "bollard": 18937,
-    "fence": 14822,
-    "hedge": 10567,
-    "gate": 7650,
-    "retaining_wall": 7565,
-    "wall": 4975,
-    "guard_rail": 2677
+    "hedge": 2324,
+    "fence": 1788,
+    "gate": 1403,
+    "bollard": 1307,
+    "guard_rail": 945,
+    "wall": 839,
+    "retaining_wall": 510
    },
    "files": [
-    "barrier-01.json",
-    "barrier-02.json",
-    "barrier-03.json",
-    "barrier-04.json",
-    "barrier-05.json",
-    "barrier-06.json"
+    "barrier.json"
    ]
   },
   "misc": {
