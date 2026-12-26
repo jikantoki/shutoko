@@ -29,6 +29,7 @@ tools/
   overpass.py            Overpass API の区画分割取得（3エンドポイントを失敗時に即切り替え・4分割再試行・IDで重複排除。区画の n/m・リトライ先・件数を表示）
   progress.py            データ生成スクリプト共通の進捗表示（経過時間つき・即時出力。Windows の cmd でも文字化けで落ちない）
   run-data.mjs           npm run data:* 共通の実行ラッパー（開始・実行中・完了／失敗と生成ファイルを表示。下記）
+  run-python.mjs         実際に動く Python インタプリタを探してスクリプトを実行するラッパー（run-data の外でつなぐ段用。下記）
   deploy.sh              高速デプロイ（client / server / account / full / blue-green。docs/r2-muse-deploy.md）と道路網キャッシュの管理（cache-status / cache-build / cache-rebuild）
   network-file.ts        network.bin / network.json のどちらでも読む（生成ツール共通）
   qa/run.ps1・qa/run.sh  自動ゲームQAの入口（Windows／Linux・macOS）。中身は qa/r3/。起動・操作・自動運転・計測・撮影・比較・レポート（docs/r3-claude-automated-qa.md）
@@ -160,7 +161,7 @@ CC0等の外部アセットでグラフィックを強くするための仕組�
 - Overpass のエンドポイントは `maps.mail.ru` → `overpass-api.de` → `overpass.private.coffee` の3つで、いずれも全世界カバーの公開インスタンスのため取得できる OpenStreetMap データは同じです（各インスタンスの更新の遅れが数分〜数時間ずれることはありますが、ゲーム用データ生成では問題にならない差です）。そのため失敗時は待たずに次のエンドポイントへすぐ切り替え、3つ全てで失敗したときだけ5秒（店・建物種類は10秒）待ってから再試行します
 - Overpass 取得の負荷対策（2026-12-13、23区全域化で追加）: クエリごとに開始エンドポイントを回して3台に分散し、リクエスト開始間隔は全体で1秒以上空けます（`SHUTOKO_OVERPASS_MIN_INTERVAL` 秒で変更可）。並行数は既定2で `SHUTOKO_OVERPASS_WORKERS` で変更できます。429（rate limit）を返したエンドポイントは `Retry-After`（無ければ10分、`SHUTOKO_OVERPASS_429_COOLDOWN` 秒で変更可）の間使わず、残りのエンドポイントで試します。全てクールダウン中なら区画を細分化せず取得を打ち切るので、時間をおいて再実行してください。成功したクエリは `work/overpass-cache/` にキャッシュされ（既定7日、`SHUTOKO_OVERPASS_CACHE_TTL_HOURS` で変更、`SHUTOKO_OVERPASS_CACHE=0` で無効）、再実行では成功済み区画を再取得しません。店・建物種類は範囲の広さから区画数を決めるようになり（23区で8×9区画）、建物名も同じく最大で8×9区画・並行2が既定です
 - スクリプトが成功扱いで終わっても生成ファイルが作られていない／更新されていない場合は、ラッパーが失敗として終了コード1にします
-- Python は実際に動くインタプリタを探して使います。Windows では `python3` が Microsoft Store のエイリアス（何もせず終了する）になっていることがあり、そのまま使うと「出力なし・成功扱い」で終わってしまうため、実行前にバージョンを確認して `py -3` → `python` → `python3` の順で使えるものを選び、使った Python のパスとバージョンを表示します。明示したいときは環境変数 `SHUTOKO_PYTHON` に `python.exe` のパスを設定してください
+- Python は実際に動くインタプリタを探して使います。Windows では `python3` が Microsoft Store のエイリアス（何もせず終了する）になっていることがあり、そのまま使うと「出力なし・成功扱い」で終わってしまうため、実行前にバージョンを確認して `py -3` → `python` → `python3` の順で使えるものを選び、使った Python のパスとバージョンを表示します。明示したいときは環境変数 `SHUTOKO_PYTHON` に `python.exe` のパスを設定してください。run-data の外で `&&` でつなぐ後段（`data:street-lamps` のタイル分割段など）も素の `python3` は使わず、`tools/run-python.mjs` 経由で同じ解決を行います（2026-12-26、ENOMAIN で抽出成功後に後段の素の `python3` が Store エイリアスで終了コード1になったため）。この文書内の `python3 tools/...` という直接実行の例は、Windows では `python` か `py -3` に読み替えるか、`node tools/run-python.mjs tools/...` としてください。基本は `npm run data:*` の npm スクリプト経由が安全です
 - 日本語の表示は Windows の cmd（cp932）でも落ちないよう、出せない文字は置き換えて表示します（`tools/progress.py`）
 - 取得元が明確な場合は、開始時に取得元URLをそのままコピーできる形（URLだけの行）で表示します。Overpass は3エンドポイントのURLと、ブラウザで開いてJSONが返るか試せる `?data=` 付きGET URL（最初のクエリの例。実際の取得はクエリをPOSTし、最終的に失敗したクエリはそのGET URLも表示します）。国土地理院の標高タイルはURLの形（`https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{z}/{x}/{y}.png`）と最初の1枚の例を表示し、取れなかったタイルはそのURLを表示します。取得元がローカルファイル（Geofabrik の関東 `.osm.pbf`、PLATEAU CityGML の zip、JARTIC の zip、`--input` で渡すJSON等）の場合は、そのパスを表示します（外部URLからは取得しません）
 
