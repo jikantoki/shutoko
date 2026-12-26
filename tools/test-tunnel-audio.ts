@@ -15,7 +15,7 @@
  */
 const {
   TUNNEL_DELAYS, TUNNEL_RT60, TUNNEL_DAMP_HZ, TUNNEL_HP_HZ, TUNNEL_FILTER_Q_DB,
-  TUNNEL_INPUT_GAIN, TUNNEL_OUTPUT_GAIN, decayGain, createTunnelSpace, setTunnelAcoustics, reverbInput,
+  TUNNEL_INPUT_GAIN, TUNNEL_OUTPUT_GAIN, TUNNEL_REVERB_ENABLED, decayGain, createTunnelSpace, setTunnelAcoustics, reverbInput, tunnelAcoustics,
 } = await import('../apps/client/src/game/acoustics.ts')
 
 let failed = 0
@@ -155,7 +155,18 @@ function fakeCtx() {
   }
   return ctx as unknown as AudioContext & { currentTime: number }
 }
-{
+if (!TUNNEL_REVERB_ENABLED) {
+  // 2026-12-27 無効化中: トンネルに入っても残響部品を作らず、度合いも 0 のまま
+  // （走行音の壁反射ゲインも効かず、普通の道路と同じ音になる）
+  const ctx = fakeCtx()
+  const dest = {} as AudioNode
+  setTunnelAcoustics(1, ctx, dest)
+  check(reverbInput() === null, '無効化中はトンネル進入でも残響が作られない')
+  check(tunnelAcoustics() === 0, '無効化中はトンネル度合いが常に0')
+  for (let i = 0; i < 100; i++) { ctx.currentTime += 1 / 60; setTunnelAcoustics(1, ctx, dest) }
+  check(reverbInput() === null && tunnelAcoustics() === 0, '無効化中は毎フレーム更新しても残響が作られない')
+  check(typeof createTunnelSpace === 'function', 'createTunnelSpace が公開されている（復活時に使える）')
+} else {
   const ctx = fakeCtx()
   const dest = {} as AudioNode
   setTunnelAcoustics(1, ctx, dest)

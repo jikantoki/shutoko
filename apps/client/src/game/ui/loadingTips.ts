@@ -224,7 +224,7 @@ export const LOADING_TIPS: LoadingTip[] = [
   t({ id: 'world-car-reflection', category: 'world', text: '車体に映り込む周囲の景色にも注目してみましょう。塗装の曲面に合わせて映り込みが曲がります。' }),
   t({ id: 'world-compare-areas', category: 'world', text: '東京の住宅街とオフィス街を走り比べてみましょう。建物の高さと店の並びがまるで違います。' }),
   t({ id: 'world-streetlight', category: 'world', text: '街灯の下を通る瞬間の車体の見え方にも注目です。' }),
-  t({ id: 'world-tunnel-sound', category: 'world', text: 'トンネルではエンジン音の響きが変化します。窓を開けている気分で聞いてみましょう。' }),
+  t({ id: 'world-tunnel-sound', category: 'world', text: 'トンネルでは照明や案内表示が実物に合わせて再現されています。' }),
   t({ id: 'world-under-elevated', category: 'world', text: '高架道路の下には別の道路が通っていることがあります。下道から見上げる首都高も格別です。' }),
   t({ id: 'world-rainbow', category: 'world', text: 'レインボーブリッジ周辺で夜景を楽しんでみましょう。主塔とケーブルも再現されています。' }),
   t({ id: 'world-skytree', category: 'world', text: '東京スカイツリーを目印にドライブしてみましょう。高さ634mの塔は遠くからでも見えます。' }),

@@ -1,6 +1,12 @@
 /**
  * 周りの空間の響き（トンネルの残響）。
  *
+ * 【2026-12-27 無効化中】トンネルに入ると音が鳴らなくなったりおかしくなったりする
+ * 不具合の原因が未特定のため、TUNNEL_REVERB_ENABLED=false で残響と走行音の
+ * 壁反射ゲインを止め、トンネル内も普通の道路と同じ音にしている。
+ * 原因が分かったらこのフラグを true に戻すだけで復活する。
+ * トンネル判定自体（照明など）と雨音のトンネル減衰は反響ではないので残している。
+ *
  * エンジン・タイヤ・クラクションの音を分けて送り、長さの違う4本の遅延を互いに混ぜながら
  * 繰り返す（フィードバック遅延網）。録音した響きを畳み込む方式より計算がずっと軽く、
  * スマホでも使える。トンネルの外では送りを 0 にし、しばらくしたら部品ごと切り離して
@@ -45,6 +51,12 @@ export const TUNNEL_FILTER_Q_DB = -3.0103
 export const TUNNEL_INPUT_GAIN = 0.55
 /** 残響出力のゲイン（4本の遅延の合算に対して） */
 export const TUNNEL_OUTPUT_GAIN = 0.5
+/**
+ * トンネル残響の有効フラグ。2026-12-27、不具合（トンネルで音が消える/おかしくなる）
+ * の原因未特定のため false。false の間は残響部品を作らず、tunnelAcoustics() も
+ * 常に 0 になるので走行音の壁反射ゲインも効かず、普通の道路と同じ音になる
+ */
+export const TUNNEL_REVERB_ENABLED = false
 
 /** その長さの遅延を1周するごとの減り方（全部の遅延が同じ時間で消えるように） */
 export function decayGain(delay: number, rt60 = TUNNEL_RT60): number {
@@ -103,7 +115,8 @@ export function tunnelAcoustics(): number {
 
 /** トンネルの度合いを合わせる（毎フレーム）。ctx・dest は audioOut() のもの */
 export function setTunnelAcoustics(amount: number, ctx?: AudioContext, dest?: AudioNode): void {
-  tunnel = Math.max(0, Math.min(1, amount))
+  // 無効化中はトンネル度合いを常に 0 にし、残響部品を作らない（普通の道路と同じ音）
+  tunnel = TUNNEL_REVERB_ENABLED ? Math.max(0, Math.min(1, amount)) : 0
   if (!ctx || !dest) return
   if (tunnel > 0.02) {
     if (!space || space.ctx !== ctx) {
@@ -132,5 +145,6 @@ export function setTunnelAcoustics(amount: number, ctx?: AudioContext, dest?: Au
 
 /** 響かせたい音のつなぎ先（トンネルに入ったことがなければ null。そのまま鳴らせばよい） */
 export function reverbInput(): AudioNode | null {
+  if (!TUNNEL_REVERB_ENABLED) return null
   return space?.input ?? null
 }
